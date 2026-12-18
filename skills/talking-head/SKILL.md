@@ -3,6 +3,7 @@ name: talking-head
 description: "End-to-end edit for talking-head videos: tight dialogue cuts, clean balanced voice audio, purposeful camera punch-ins, framed screen demos when present, supporting B-roll and motion graphics, and cohesive color."
 category: Getting started
 suggested: 1
+on-request: add-captions, hook, clips
 ---
 
 # Talking-head video edit

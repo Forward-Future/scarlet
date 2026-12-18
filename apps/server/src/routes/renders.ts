@@ -1,7 +1,7 @@
 import { resolve } from "node:path";
 import { stat } from "node:fs/promises";
 import { createHash, randomUUID } from "node:crypto";
-import { TRANSITION_RENDER_REVISION, effectKind, endsAtCut, extractFrame, extractFilmstrip, fileInDirectory, fileInDirectoryAsync, graphicFileStamp, isStillAsset, lutFileStamps, mediaFilePath, nativePictureKey, packFiles, parseRate, probeMedia, renderTimelineFrame, timelinePreviewDecoder, transitionPackStamps, webmAlpha, webmAlphaPacks, type CaptionFonts } from "@scarlet/render";
+import { TRANSITION_RENDER_REVISION, effectKind, extractFrame, extractFilmstrip, fileInDirectory, fileInDirectoryAsync, graphicFileStamp, isStillAsset, lutFileStamps, mediaFilePath, nativePictureKey, packFiles, parseRate, probeMedia, renderTimelineFrame, timelinePreviewDecoder, transitionPackStamps, webmAlpha, webmAlphaPacks, type CaptionFonts } from "@scarlet/render";
 import { clipEnd, intervalCandidates, isPlaybackWindow, previewPixelHeight, FILMSTRIP_SEEK_BATCH, MAX_CUT_PLAYBACK_SECONDS, planTransitions, snapToFrame, timelineDuration, type MediaAsset, type Project, type Timeline, type TimeRange, type TransitionMotion } from "@scarlet/timeline";
 import { Hono } from "hono";
 import { z } from "zod/v3";
@@ -103,9 +103,9 @@ function frameSources(ctx: Ctx, project: Project, timeline: Timeline, paths: Map
         // A clip with effects uses the original for stills. Don't serve a resized copy
         // from a plain shot in its place, even if the effect only changes the sound.
         const { audioFadeIn, audioFadeOut, audioTrack, volume, volumeKeyframes, splitEdit, effects, ...picture } = clip;
-        // The window can still hold a frame drawn without the still that ends partway into it, where another clip starts.
-        const toCut = (clip.freezeFrame || stills.has(clip.mediaId)) && endsAtCut(clip, visible, fps);
-        return { ...picture, original: effects.length > 0, effects: effects.filter(e => effectKind(e.type) !== "audio"), ...(toCut && { toCut }) };
+        // The window can still hold a frame drawn without the photo or the held frame that ends in its first half.
+        const ranShort = (clip.freezeFrame || stills.has(clip.mediaId)) && clip.timelineIn <= range.start && clipEnd(clip) - range.start < 0.5 / fps;
+        return { ...picture, original: effects.length > 0, effects: effects.filter(e => effectKind(e.type) !== "audio"), ...(ranShort && { ranShort }) };
       }),
     }));
     return { layers, source: plainSourceFrame(visible, range, project, aligned), dependencies: [...stamps, ...luts, ...(captions ? [captions] : [])] };

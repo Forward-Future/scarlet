@@ -87,6 +87,7 @@ const { dirname, join } = require("node:path");
 const { createInterface } = require("node:readline");
 const dir = process.env.FAKE_DIR;
 writeFileSync(dir + "/args", process.argv.slice(2).join("\\n") + "\\n");
+writeFileSync(dir + "/tmpdir", process.env.TMPDIR ?? "");
 if (process.env.FAKE_ERR) process.stderr.write(process.env.FAKE_ERR + "\\n");
 if (process.env.FAKE_CODE) process.exit(Number(process.env.FAKE_CODE));
 const send = message => console.log(JSON.stringify({ jsonrpc: "2.0", ...message }));
@@ -1070,6 +1071,13 @@ describe("runGemini", { timeout: 20_000 }, () => {
     expect(prompts.at(-1).params.prompt).toEqual([{ type: "text", text: "run_command isn't one of Scarlet's tools (run_command refused). Carry on." }]);
   });
 
+  it.skipIf(process.platform === "win32")("gives agy's shell the folder the task's files go in, which it opens only as its temporary folder", async () => {
+    const shell = await run(runGemini, { acp: true }, { agent: "gemini", workspace: { readDirs: [] } });
+    expect(await shell.read("tmpdir")).toBe(join(shell.cwd, "artifacts"));
+    const none = await run(runGemini, { acp: true }, { agent: "gemini", env: { TMPDIR: "/tmp" } });
+    expect(await none.read("tmpdir")).toBe("/tmp");
+  });
+
   it("ends a finished run promptly when agy stays up after its input closes", async () => {
     const started = Date.now();
     const { result } = await run(runGemini, { acp: true, lines: [upd({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Done." } })] },
@@ -1943,6 +1951,83 @@ done
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
+  });
+});
+
+describe.runIf(process.platform !== "win32")("Gemini opened without Scarlet's tools", () => {
+  /** An agy whose session has Scarlet's tools from its `upOn`th start, and whose model uses one when `uses`. */
+  const run = async (upOn: number, uses: boolean, saysReady = true) => {
+    const dir = await mkdtemp(join(tmpdir(), "scarlet-gemini-tools-")), home = join(dir, "home"), task = join(dir, "task"), did = join(dir, "did");
+    await mkdir(home);
+    await mkdir(task);
+    await writeFile(did, "");
+    const script = join(dir, "fake-agy");
+    await writeFile(script, `#!/bin/sh
+while [ $# -gt 0 ]; do
+  if [ "$1" = "--gemini-dir" ]; then gemini_dir="$2"; fi
+  shift
+done
+echo start >> '${did}'
+starts=$(grep -c start '${did}')
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | grep -o '"id":[0-9]*' | head -1 | cut -d: -f2)
+  case "$line" in
+    *'"method":"initialize"'*)
+      echo '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentCapabilities":{"_meta":{"antigravity":{"systemPrompt":{"append":true}}}}}}'
+      ;;
+    *'"method":"session/new"'*)
+      # Each start is given a file of its own: a stopped one's tools can still take theirs up.
+      ready=$(printf '%s' "$line" | grep -o 'scarlet-tools-ready-[0-9a-f-]*' | head -1)
+      if [ -z "$ready" ]; then echo unnamed >> '${did}'; ready=none
+      elif grep -q "$ready" '${did}.files' 2>/dev/null; then echo reused >> '${did}'; fi
+      echo "$ready" >> '${did}.files'
+      if [ "$starts" -ge ${upOn} ]; then : > "$gemini_dir/$ready"; fi
+      echo '{"jsonrpc":"2.0","id":2,"result":{"sessionId":"s-tools","configOptions":[]}}'
+      ;;
+    *'"method":"session/prompt"'*)
+      echo prompt >> '${did}'
+      if [ ${uses ? 1 : 0} = 1 ]; then
+        echo '{"jsonrpc":"2.0","id":91,"method":"session/request_permission","params":{"toolCall":{"toolCallId":"t1","name":"call_mcp_tool","kind":"execute","title":"MCP Tool project_get","rawInput":{"ServerName":"scarlet","ToolName":"project_get","Arguments":{}},"args":{"ServerName":"scarlet","ToolName":"project_get","Arguments":{}}},"options":[{"optionId":"allow_once","kind":"allow_once"},{"optionId":"reject_once","kind":"reject_once"}]}}'
+        IFS= read -r permission
+      fi
+      echo "{\\"jsonrpc\\":\\"2.0\\",\\"id\\":$id,\\"result\\":{\\"stopReason\\":\\"end_turn\\"}}"
+      ;;
+  esac
+done
+`);
+    await chmod(script, 0o755);
+    const events: RunnerEvent[] = [];
+    try {
+      const res = await runGemini({
+        agent: "gemini", systemPrompt: "SYS", instruction: "edit", cwd: task, bin: script, workspace: { readDirs: [] }, refusedTool: "Continue without it.",
+        mcp: { ...mcp, saysReady }, env: { ...process.env, HOME: home, USERPROFILE: home }, onEvent: ev => events.push(ev),
+      });
+      return { res, did: (await readFile(did, "utf8")).trim().split("\n"), restarts: events.filter(e => e.text.includes("starts again")).length };
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  };
+
+  it("starts again before anything is asked of the model", async () => {
+    const late = await run(2, true);
+    expect(late.res.ok, late.res.error).toBe(true);
+    expect(late.did).toEqual(["start", "start", "prompt"]);
+    expect(late.restarts).toBe(1);
+    expect((await run(1, true)).did).toEqual(["start", "prompt"]);
+  });
+
+  it("fails with the reason when they never come, and not when the model has them after all", async () => {
+    const never = await run(9, false);
+    expect(never.res).toMatchObject({ ok: false, error: expect.stringContaining("took too long to start") });
+    expect(never.did).toEqual(["start", "start", "start", "prompt"]);
+    const later = await run(9, true);
+    expect(later.res.ok, later.res.error).toBe(true);
+  });
+
+  it("asks nothing of a server that doesn't say when it is ready", async () => {
+    const quiet = await run(9, false, false);
+    expect(quiet.res.ok, quiet.res.error).toBe(true);
+    expect(quiet.did).toEqual(["start", "unnamed", "prompt"]);
   });
 });
 

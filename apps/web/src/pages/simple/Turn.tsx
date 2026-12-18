@@ -1,9 +1,8 @@
 import { Fragment, memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactElement, type ReactNode } from "react";
 import { useShallow } from "zustand/react/shallow";
 import type { Change, Note } from "@scarlet/timeline";
-import { closingCheckFailed, continuousBrollSections, editRevisionCount, editVersion, exportOfferRange, isAddRequest, isProjectEditTask, isRejectRequest, matchesEdit, offersExport, requestTargetKey, requestText, threadEditList, type Learning, type RunChoice, type Task, type ThreadEdit } from "@scarlet/shared";
+import { closingCheckFailed, continuousBrollSections, editRevisionCount, editVersion, exportOfferRange, isAddRequest, isProjectEditTask, isRejectRequest, matchesEdit, offersExport, requestTargetKey, requestText, threadEditList, type RunChoice, type Task, type ThreadEdit } from "@scarlet/shared";
 import { currentRunChoice, PROJECT_MODEL_UNAVAILABLE } from "../../components/agent/AgentChip";
-import { skillDisplayLabel } from "../../components/agent/skillSuggestions";
 import { ModelRecovery, retryModelKey, ReviewModelProblem } from "../../components/agent/ModelRecovery";
 import { modelRequestError } from "../../components/agent/modelWarnings";
 import { MessageAttachments } from "../../components/agent/ComposerAttachments";
@@ -28,8 +27,8 @@ import { useNearView } from "../../lib/useNearView";
 import { useHostsStore } from "../../stores/hosts";
 import { useProjectStore } from "../../stores/project";
 import { useShownCut } from "../../stores/shownCut";
-import { useSkillsStore } from "../../stores/skills";
 import { CreatedMixLinks } from "./CreatedMixLinks";
+import { FromNowOn } from "./FromNowOn";
 import { OpenExportPill } from "./OpenExportPill";
 import { RevisionRecovery } from "./RevisionRecovery";
 import { ReplyJumpPill } from "./ReplyJumpPill";
@@ -61,47 +60,6 @@ function AnsweredQuestion({ text }: { text: string }) {
     <span ref={ref}>{open ? text : preview}</span>
     {expandable && <Icon name="chevron" size={11} />}
   </button>;
-}
-
-/** "Learned for <skill>". What the rule came from ("from 3 cuts you rejected") is said in Learnings, not in the chat. */
-function learnedLead(skill: string | undefined): string {
-  return skill ? `Learned for ${skill}` : "Learned";
-}
-
-/**
- * A rule Scarlet picked up from this request, under what the request did, on two lines: the skill it is for, with
- * Review, which opens Learnings at it, and Decline, which turns the rule down from here, at the right; under it the rule
- * in quotes on one line, cut short with an ellipsis when long and whole on hover. They are read in that order (skill,
- * rule, Review, Decline); the stylesheet places them. It goes once the editor decides, here or in Learnings.
- */
-function LearnedLine({ learning, onReview }: { learning: Learning; onReview?(id: string): void }) {
-  const skill = useSkillsStore(s => {
-    const found = s.skills.find(k => k.id === learning.skillId);
-    return found && skillDisplayLabel(found);
-  });
-  // The line names the skill, so the library is read once if nothing has read it yet. A read that failed isn't asked
-  // again from here: the line says "Learned:" without the name, and Learnings tries again as it opens.
-  const loadSkills = useSkillsStore(s => s.load);
-  useEffect(() => { if (useSkillsStore.getState().status === "idle") void loadSkills(); }, [loadSkills]);
-  const [declining, setDeclining] = useState(false);
-  const [failed, setFailed] = useState("");
-  const decline = () => {
-    setDeclining(true);
-    setFailed("");
-    useProjectStore.getState().declineLearning(learning.id)
-      .catch(e => setFailed(errorMessage(e)))
-      .finally(() => setDeclining(false));
-  };
-  return <p className="simple-learned">
-    <Icon name="bulb" size={13} />
-    <span className="simple-learned-lead" title={skill}>{learnedLead(skill)}</span>
-    {" "}<span className="simple-learned-rule" title={learning.rule}>“{learning.rule}”</span>
-    {onReview && <>{" "}<button type="button" className="simple-learned-review" onClick={() => onReview(learning.id)}
-      title="Approve or revise it in Learnings">Review</button></>}
-    {" "}<button type="button" className="simple-learned-decline" disabled={declining} onClick={decline}
-      title="Don’t learn this">Decline</button>
-    {failed && <span className="simple-learned-failed" role="alert">Couldn’t decline. {failed}</span>}
-  </p>;
 }
 
 /** The frame the editor drew on for a request, with their marks, before their words in its band. */
@@ -290,8 +248,6 @@ export const Turn = memo(function Turn({ projectId, history, thread, threadOrder
     }
     return undefined;
   };
-  // The rules this thread's requests taught Scarlet that still wait on the editor's call.
-  const learned = useProjectStore(useShallow(s => (s.current?.learnings ?? []).filter(l => l.state === "suggested" && runOf.has(l.taskId))));
   // The thread's edits list on the card of the run that made them: the dialogue pass, else the first request. A
   // request about one cut never holds the pass: when its revision is the latest proposal, the pass stays on the card
   // of the request that asked for it, and the revision's card says what it did to its cut.
@@ -474,13 +430,6 @@ export const Turn = memo(function Turn({ projectId, history, thread, threadOrder
     }
     for (const [key, attempts] of about) { const took = spentLabel(attempts, events, usage); if (took) spent.set(key, took); }
   }
-  // A rule reads at the end of the block of the request it came from. A request about one cut or edit that has left the
-  // chat hands its rule to the block it belongs to.
-  const learnedIn = (run: Run) => learned.filter(l => {
-    const from = runOf.get(l.taskId)!;
-    return from === run || (run === owner && settled(from));
-  });
-
   // The lists of the request's edits: the pass's calls and edits, or the thread's edits. The block that holds them adds
   // `more`; with no request behind the edits they list in a card of their own.
   const editLists = (more?: { aside: ReactNode; working: boolean; nests: Nest[]; replyHasPill?: boolean; fallbackPill?: ReactNode }) => {
@@ -843,7 +792,6 @@ export const Turn = memo(function Turn({ projectId, history, thread, threadOrder
           {requestControl}</div></div>}
       {bundle}
       {!closingEntries.length && createdMixNotice}
-      {learnedIn(run).map(l => <LearnedLine key={l.id} learning={l} onReview={actions.reviewLearning} />)}
       {wrong}
     </div>;
     // Scarlet's closing words on what it applied read under the block and go where it goes.
@@ -888,5 +836,8 @@ export const Turn = memo(function Turn({ projectId, history, thread, threadOrder
       </>} />
     </div>}
     {nodes}
+    {/* What these requests left to keep for every video is asked at the end of the conversation that's open. */}
+    {showStages && <FromNowOn projectId={projectId} rail={rail} onReview={actions.reviewLearning}
+      about={taskId => { const run = runOf.get(taskId); return !!run && inConversation(run); }} />}
   </section>;
 });

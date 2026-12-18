@@ -13,6 +13,7 @@ import type { Duplex, Readable, Writable } from "node:stream";
 import { fileInDirectoryAsync } from "./assetPath.js";
 import { AbortError, logElapsed, logReason, logRender } from "./exec.js";
 import { removeTemporary } from "./heldFile.js";
+import { pictureStrips } from "./pictureStrips.js";
 
 /** The browser's program name for the log, without its folder: "Google Chrome", "msedge". */
 function chromeName(chrome: string): string {
@@ -121,10 +122,10 @@ export interface GraphicPageOptions {
   answerMs?: number;
 }
 
-/** How long a page may take over each answer, and what is said of one that takes longer. */
+/** How long a page may take over each answer, and what is said of one that takes longer. `when` names the moment it was asked for. */
 export interface AnswerLimit {
   ms: number;
-  message: string;
+  message: (when?: string) => string;
 }
 
 export interface CdpPage {
@@ -327,6 +328,8 @@ export async function openPage(
   // The load of the navigation started below, by its loader: the first page, about:blank, may still report its own.
   const loads = new Set<string>(), reads = new Set<string>();
   let loaderId: string | undefined;
+  /** What the address answered with, where the network is listened to. */
+  let answer: string | undefined;
   let loaded: () => void = () => undefined, read: () => void = () => undefined;
   // What the page itself is made of. A script that asks its server for news again and again would never be done.
   const parts = new Set<unknown>();
@@ -363,6 +366,9 @@ export async function openPage(
       readable();
     }
     else if (m.method === "Network.responseReceived" || m.method === "Network.dataReceived") {
+      const response = m.params?.response as { mimeType?: string; status?: number } | undefined;
+      // 204 and 205 stop the loading too: there is nothing to show.
+      if (m.params?.type === "Document" && response?.status !== 204 && response?.status !== 205) answer ??= response?.mimeType;
       if (PAGE_PARTS.has(m.params?.type)) parts.add(m.params?.requestId);
       if (parts.has(m.params?.requestId)) heardAt = performance.now();
     }
@@ -406,6 +412,10 @@ export async function openPage(
     const asked = performance.now();
     const navigated = await within(browser.send("Page.navigate", { url }, sessionId), PAGE_LOAD_MS,
       "The graphic's page didn't finish loading within 30 s.", signal) as { errorText?: string; loaderId?: string };
+    // Chrome stops loading an address that turns out to be a download.
+    if (navigated.errorText === "net::ERR_ABORTED" && answer) {
+      throw new Error(`Chrome couldn't open the graphic's page: that address is ${/pdf/i.test(answer) ? "a PDF" : `a file (${answer})`} to download, not a web page. Download it and turn the part you need into a picture, or open a page that shows it.`);
+    }
     if (navigated.errorText) throw new Error(`Chrome couldn't open the graphic's page: ${navigated.errorText}`);
     loaderId = navigated.loaderId;
     if (!loaderId || loads.has(loaderId)) loaded();
@@ -450,10 +460,16 @@ export async function closePage(browser: Browser, page: CdpPage): Promise<void> 
 /** The page's own script failed. */
 export class PageError extends GraphicPageError {}
 
-/** Ask the page something, for as long as its limit allows. One that takes longer never answers, whatever it is asked next, so it is given up on. */
-export async function ask(browser: Browser, page: CdpPage, method: string, params: Record<string, unknown> = {}): Promise<Record<string, unknown>> {
+/** The page never answered, so nothing more can be drawn from it. */
+export class PageStuck extends GraphicPageError {}
+
+/**
+ * Ask the page something, for as long as its limit allows. One that takes longer never answers, whatever it is asked
+ * next, so it is given up on. `when` names the moment for that error.
+ */
+export async function ask(browser: Browser, page: CdpPage, method: string, params: Record<string, unknown> = {}, when?: string): Promise<Record<string, unknown>> {
   const { limit } = page;
-  const timer = limit && setTimeout(() => browser.fail(new GraphicPageError(limit.message, page.problems)), limit.ms);
+  const timer = limit && setTimeout(() => browser.fail(new PageStuck(limit.message(when), page.problems)), limit.ms);
   try {
     return await browser.send(method, params, page.sessionId);
   } catch (error) {
@@ -483,8 +499,9 @@ export async function filesArrive(browser: Browser, page: CdpPage, ms: number): 
   }
 }
 
-export async function evaluate<T>(browser: Browser, page: CdpPage, expression: string): Promise<T> {
-  const result = await ask(browser, page, "Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true }) as {
+/** What `expression` gives in the page. `when` names the moment for the error when the page never answers. */
+export async function evaluate<T>(browser: Browser, page: CdpPage, expression: string, when?: string): Promise<T> {
+  const result = await ask(browser, page, "Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true }, when) as {
     result?: { value?: T }; exceptionDetails?: { text?: string; exception?: { description?: string } };
   };
   if (result.exceptionDetails) {
@@ -543,8 +560,20 @@ const ASSET_MIME: Record<string, string> = {
  * the local filesystem and every other loopback/network service. Every address starts with a name only this render
  * knows, so another account on this computer can't read the files while they are served.
  */
-async function startGraphicAssetServer(rootDir: string): Promise<{ origin: string; urlFor: (fileName: string) => string; close: () => Promise<void> }> {
+async function startGraphicAssetServer(rootDir: string, ffmpegPath?: string): Promise<{ origin: string; urlFor: (fileName: string) => string; close: () => Promise<void> }> {
   const sockets = new Set<Duplex>();
+  const stopStrips = new AbortController();
+  /** Large pictures in strips (pictureStrips.ts), each made once for every browser drawing the page. */
+  const strips = new Map<string, Promise<Buffer | undefined>>();
+  const inStrips = (file: string) => {
+    const made = strips.get(file) ?? pictureStrips(file, { ffmpegPath, signal: stopStrips.signal }).catch(error => {
+      // The picture itself still draws, only slower.
+      if (!stopStrips.signal.aborted) logRender(() => `[graphics] a large picture was not cut into strips: ${logReason(error)}`);
+      return undefined;
+    });
+    strips.set(file, made);
+    return made;
+  };
   const folder = `/${randomBytes(16).toString("hex")}/`;
   let ownOrigin = "";
   const server = createServer((req: IncomingMessage, res: ServerResponse) => {
@@ -591,6 +620,13 @@ async function startGraphicAssetServer(rootDir: string): Promise<{ origin: strin
         return;
       }
       const contentType = ASSET_MIME[extname(file).toLowerCase()] ?? "application/octet-stream";
+      // Only where the page shows it as a picture: a script that fetches the file reads the file.
+      const striped = contentType === "image/png" && req.headers["sec-fetch-dest"] === "image" ? await inStrips(file) : undefined;
+      if (striped) {
+        res.writeHead(200, { "content-type": "image/svg+xml", "content-length": String(striped.length), "cache-control": "no-store" });
+        res.end(req.method === "HEAD" ? undefined : striped);
+        return;
+      }
       const headers = { "content-type": contentType, "accept-ranges": "bytes", "cache-control": "no-store" };
       // Chrome can only move through a clip whose parts it can ask for.
       const [, from, to] = /^bytes=(\d*)-(\d*)$/.exec(req.headers.range ?? "") ?? [];
@@ -633,7 +669,9 @@ async function startGraphicAssetServer(rootDir: string): Promise<{ origin: strin
     origin: ownOrigin,
     urlFor: (fileName: string) => ownOrigin + folder + encodeURIComponent(fileName),
     close: async () => {
+      stopStrips.abort();
       for (const s of sockets) s.destroy();
+      await Promise.all(strips.values());
       await new Promise<void>(resolve => server.close(() => resolve()));
     },
   };
@@ -645,11 +683,11 @@ async function startGraphicAssetServer(rootDir: string): Promise<{ origin: strin
  * `browsers` start together, for the caller to open as it needs them.
  */
 export async function withGraphicBrowsers<T>(
-  opts: GraphicPageOptions & { extraArgs?: readonly string[]; browsers?: number },
+  opts: GraphicPageOptions & { extraArgs?: readonly string[]; ffmpegPath?: string; browsers?: number },
   run: (browser: Browser, url: string, openBrowser: () => Promise<Browser>) => Promise<T>,
 ): Promise<T> {
   if (!existsSync(opts.htmlFile)) throw new Error(`No graphic page at ${opts.htmlFile}`);
-  const server = await startGraphicAssetServer(dirname(opts.htmlFile));
+  const server = await startGraphicAssetServer(dirname(opts.htmlFile), opts.ffmpegPath);
   const chrome = findChrome(opts.chromePath);
   const extraArgs = [`--proxy-server=${server.origin}`, "--proxy-bypass-list=<-loopback>", ...(opts.extraArgs ?? [])];
   const browsers: Array<Promise<Browser>> = [];

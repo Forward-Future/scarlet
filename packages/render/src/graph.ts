@@ -66,7 +66,6 @@ import {
   atempoFactors,
   canPerspective,
   clipPlacement,
-  endsAtCut,
   fadeOutLead,
   ffColor,
   fillsFrames,
@@ -113,7 +112,6 @@ export {
   atempoFactors,
   clipPlacement,
   directExportPicture,
-  endsAtCut,
   ffColor,
   fillsFrames,
   holdsFrame,
@@ -1125,7 +1123,7 @@ async function writeFilterGraph(
       const showVideo = !!picture && !opts.audioOnly && track.kind === "video" && !track.hidden && holdsFrame(p, fps) && !covered(trackIndex, p, clip);
 
       if (clip.kind === "color") {
-        if (showVideo) videoForColor(clip, p, stopsShort(p, fps, endsAtCut(clip, timeline.tracks, fps), true), track.effects);
+        if (showVideo) videoForColor(clip, p, stopsShort(p, fps, true), track.effects);
         continue;
       }
       if (clip.kind !== "media") continue;
@@ -1141,8 +1139,7 @@ async function writeFilterGraph(
       const reversed = Boolean(clip.reverse) && !freeze;
       const ramped = !freeze && Boolean(clip.speedKeyframes?.length);
       const clipEffects = playedEffects(track.effects?.length ? [...clip.effects, ...track.effects] : clip.effects, effectCtx);
-      const atCut = (still || freeze) && endsAtCut(clip, timeline.tracks, fps);
-      const wantVideo = showVideo && asset.kind !== "audio" && holdsFrame(p, fps, (still || freeze) && !atCut);
+      const wantVideo = showVideo && asset.kind !== "audio";
       const speed = clip.speed ?? 1;
       const win = mediaSourceWindow(clip, p.local0, p.vis);
       const audioWindow = heard && heard !== p ? mediaSourceWindow(clip, heard.local0, heard.vis) : win;
@@ -1424,7 +1421,7 @@ async function writeFilterGraph(
           opening: coarse ? [`settb=${timeBase}/512`, ...opening] : opening,
           held,
           heldStatic,
-          short: (still || freeze) && stopsShort(p, fps, atCut),
+          short: (still || freeze) && stopsShort(p, fps),
           // A single frame already seeks to the picture shown at its time.
           filled: !opts.singleFrame && (loose || fillsFrames(clip, timed, fps)),
           trimByEnd: !opts.singleFrame && !still && !freeze && !heldStatic && !shared && !clock && !pastEnd && !onBeat &&

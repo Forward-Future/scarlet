@@ -2,6 +2,7 @@
 name: video-essay
 description: "End-to-end edit for documentaries, video essays, and narrated deep dives: deliberate story pacing, balanced voiceover and interview audio over score, J and L cuts, archival B-roll and highlighted visual evidence, chapter titles, and cohesive color."
 category: Getting started
+on-request: add-captions, hook, fit-length
 ---
 
 # Documentary and video essay edit

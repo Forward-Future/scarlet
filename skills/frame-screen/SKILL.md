@@ -2,6 +2,7 @@
 name: frame-screen
 description: Frame a screen recording tight on what the speaker is doing or showing, with smooth zooms in and out as the subject changes.
 category: Picture and graphics
+read-before: screen_area, screen_reading, screen_motion, timeline_framing
 ---
 
 # Frame the screen on what I'm doing

@@ -1,5 +1,5 @@
 /** Phase 2 of planning dialogue cuts: every removal's edges, measured against the audio and placed. */
-import { cutSliverLimit, snapRangeToCutJoins, timelineCutJoins, type Project, type TimeRange } from "@scarlet/timeline";
+import { cutSliverLimit, cutStopName, cutStops, snapRangeToCutJoins, type Project, type TimeRange } from "@scarlet/timeline";
 import { round2 as r2 } from "./analysis.js";
 import type { DialoguePlanSources } from "./dialogue-cut-resolve.js";
 import { dialogueJoinChecker, edgesAsGiven, quietFrameNote, SAME_WORD_UNHEARD, sameWordEnd } from "./dialogue-join.js";
@@ -167,14 +167,22 @@ export async function adjustDecisionEdges(
       .filter(Boolean).join(" ").slice(0, 800);
     if (found.inWord) d.inWord = true;
   }));
+  // A pause trim with a whole sound in it waits for the model's word on that sound, whatever its join measured.
+  removals.forEach((c, i) => {
+    if (!c.soundHeld) return;
+    const d = decisions[i]!;
+    if (c.decision === "cut") Object.assign(d, { review: true, held: [d.held, c.soundHeld].filter(Boolean).join(" ").slice(0, 800) });
+    report.push({ cut: c.input, kind: c.kind, ...(c.words && { words: c.words }), asked: c.decision, outcome: "review", range: [r2(d.start), r2(d.end)], evidence: c.soundHeld });
+  });
   // A cut the model decided that Scarlet held only for how its join measured applies as placed when the model said
-  // so. A hold for the selection or footage marked to keep stays: that is the editor's, not a measurement. So does an
+  // so. A hold for the selection or footage marked to keep stays: that is the editor's, not a measurement. So does one
+  // for a sound a pause trim takes with it, which no join measures. So does an
   // edge inside a word that is sounding there: offered the way round, one pass sent 21 of its 33 saves with
   // unsureJoins cut and applied ten such edges (2026-11-16). A same-word join applies too (2026-11-21): no word is
   // clipped there, and whether a join no one has heard goes in is the model's call, by its skill.
   if (req.unsureJoins === "cut") decisions.forEach((d, i) => {
     const c = removals[i]!;
-    if (c.decision !== "cut" || !d.review || !d.held || d.held === CROSSES_SCOPE || inSound.get(c.input)?.inWord) return;
+    if (c.decision !== "cut" || !d.review || !d.held || d.held === CROSSES_SCOPE || c.soundHeld || inSound.get(c.input)?.inWord) return;
     const { unheard: _staged, ...applied } = d;
     decisions[i] = { ...applied, review: false, held: undefined, originalRange: undefined, appliedAsPlaced: true };
     const line = report.findLast(l => l.cut === c.input);
@@ -235,17 +243,27 @@ export async function adjustDecisionEdges(
   // A removal (applied or staged for review) that stops a few frames short of a join an earlier save made leaves
   // those frames playing between the two, a flash of picture and a blip of sound: one pass left four of 1-3 frames,
   // each where a cut given in seconds ended or began just beside an earlier one (2026-11-16), and staged review cuts
-  // left 2-frame slivers beside earlier cuts (2026-11-30). The edge goes on to the join, and the gate says so.
-  const joinsHere = timelineCutJoins(tl);
+  // left 2-frame slivers beside earlier cuts (2026-11-30). The edge goes on to the join, and the gate says so. So does
+  // one that stops as far short of the video's own start or end.
+  const stops = cutStops(tl), ends = stops.at(-1)!;
+  // A word said in those few frames at the very start or end stays: it is what the video opens or closes on. Its time in the
+  // transcript says nothing of that: an “I” there was 40 ms long, and others are drawn out past where the cut begins.
+  const said = (await Promise.all([...(decisions.some(d => d.start > 1e-6 && d.start <= sliver) ? [{ start: 0, end: sliver }] : []),
+    ...(decisions.some(d => ends - d.end > 1e-6 && ends - d.end <= sliver) ? [{ start: ends - sliver, end: ends }] : [])]
+    .map(range => timelineWordsNear(tl, project, range, mediaId => sources.words(mediaId, undefined, false), 2)))).flat();
+  /** Only the words a cut takes give way: those it names, or those in the seconds it gives. */
+  const opensOrCloses = (reach: TimeRange, taken: TimeRange) => (reach.start <= 1e-6 || reach.end >= ends - 1e-6)
+    && said.some(w => w.start < reach.end - 1e-6 && w.end > reach.start + 1e-6 && (w.at < taken.start || w.at > taken.end));
   const decisionReach = (d: PlannedDecision) => ({ start: Math.min(d.start, d.originalRange?.start ?? d.start), end: Math.max(d.end, d.originalRange?.end ?? d.end) });
   decisions.forEach((d, i) => {
     const c = removals[i]!;
     const { range, snapped } = snapRangeToCutJoins(
       d,
-      joinsHere,
+      stops,
       sliver,
       { min: scope.start, max: scope.end },
       reach => kept.some(k => k.start < reach.end - 1e-9 && k.end > reach.start + 1e-9)
+        || opensOrCloses(reach, c.spoken ?? d)
         || decisions.some((o, k) => {
           if (k === i) return false;
           const other = decisionReach(o);
@@ -257,8 +275,9 @@ export async function adjustDecisionEdges(
     d.end = range.end;
     if (d.originalRange) d.originalRange = { start: Math.min(d.originalRange.start, d.start), end: Math.max(d.originalRange.end, d.end) };
     for (const s of snapped) {
+      if (!s.gapMs) continue;
       report.push({ cut: c.input, kind: c.kind, ...(c.words && { words: c.words }), asked: c.decision, outcome: d.review ? "review" : "cut", range: [r2(d.start), r2(d.end)],
-        evidence: `The ${s.side} met the join at ${r2(s.to)} s: the ${s.gapMs} ms between would have played as a flash between two cuts.` });
+        evidence: `The ${s.side} met ${cutStopName(s.to, ends)}: the ${s.gapMs} ms between would have played as a flash.` });
     }
   });
   return decisions;

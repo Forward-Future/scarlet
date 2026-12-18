@@ -654,31 +654,8 @@ button.learn-decision-time:focus-visible, .learn-from:focus-visible { outline: 1
 .learn-decide .btn-primary { background: color-mix(in srgb, var(--color-fg) 10%, var(--color-raised)); color: var(--color-fg); box-shadow: none; }
 .learn-decide .btn-primary:enabled:hover { background: color-mix(in srgb, var(--color-fg) 15%, var(--color-raised)); }
 .learn-saving { font-size: 12px; }
-/* A rule opened from its line in the chat is the one the editor came for: a faint band says which. */
+/* A rule opened from where it was asked about is the one the editor came for: a faint band says which. */
 .learn-item[aria-current="true"] { margin: 0 -18px; padding-left: 18px; padding-right: 18px; background: rgb(255 255 255 / 4%); }
-/* The line under a request that taught Scarlet a rule: the skill, the rule in quotes, Review in amber, which opens
-   Learnings at it, and Decline, muted as the chat's other links rest. It goes once the editor decides. */
-.simple-learned { display: grid; grid-template-columns: auto minmax(0, 1fr) auto auto; align-items: baseline; column-gap: 7px; margin: 6px 0 2px;
-  font-size: 12.5px; line-height: 1.45; color: var(--color-muted); }
-/* Two lines, so the rule has the chat's width to itself: first the skill, which gives way with an ellipsis, with Review
-   and Decline at the right; under it the rule on one line, cut short with an ellipsis when long and whole on hover and
-   in Learnings. Nothing runs past the chat's edge. Why a decline failed goes on the line under the rule. */
-.simple-learned-lead, .simple-learned-rule { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.simple-learned-rule { grid-row: 2; grid-column: 2 / -1; color: var(--color-fg); }
-.simple-learned-failed { grid-row: 3; grid-column: 2 / -1; overflow-wrap: anywhere; }
-.simple-learned > svg { position: relative; top: 2px; color: var(--color-warn); }
-.simple-learned-review { grid-row: 1; grid-column: 3; }
-.simple-learned-decline { grid-row: 1; grid-column: 4; }
-.simple-learned-review { margin-left: 2px; padding: 0; border: 0; background: none; font: inherit; font-weight: 500; color: var(--color-warn); white-space: nowrap; cursor: pointer;
-  text-decoration: underline; text-decoration-color: transparent; text-underline-offset: 3px; transition: text-decoration-color .12s ease; }
-.simple-learned-review:is(:hover, :focus-visible) { text-decoration-color: currentColor; }
-.simple-learned-review:focus-visible { outline: 1px solid var(--color-focus); outline-offset: 2px; border-radius: 3px; }
-.simple-learned-decline { margin-left: 6px; padding: 0; border: 0; background: none; font: inherit; font-weight: 500; color: var(--color-muted); white-space: nowrap; cursor: pointer;
-  text-decoration: underline; text-decoration-color: transparent; text-underline-offset: 3px; transition: color .12s ease, text-decoration-color .12s ease; }
-.simple-learned-decline:hover:not(:disabled) { color: var(--color-fg); text-decoration-color: var(--color-dim); }
-.simple-learned-decline:disabled { opacity: .6; cursor: default; }
-.simple-learned-decline:focus-visible { outline: 1px solid var(--color-focus); outline-offset: 2px; border-radius: 3px; }
-.simple-learned-failed { color: var(--color-warn); }
 .learn-empty { padding: 11px 0 12px; }
 .learn-empty p { margin: 0; font-size: 13.5px; line-height: 1.45; color: var(--color-fg); }
 .learn-empty p + p { margin-top: 2px; font-size: 12.5px; color: var(--color-dim); }

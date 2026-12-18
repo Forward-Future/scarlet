@@ -3,8 +3,9 @@ import { clipEnd, makeTimeMap, mergeRanges, sourceAt, sourceToTimeline, straight
 
 /** A stretch of a recording: what a join skips, or what a cut took out. */
 export type Footage = { mediaId: string; start: number; end: number };
-export type RemovedPiece = Footage & { clip: MediaClip };
-export type MediaPiece = MediaClip & { end: number };
+export type RemovedPiece = Footage & { clip: MediaPiece };
+/** `track` is the id of the track that plays it. */
+export type MediaPiece = MediaClip & { end: number; track: string };
 /** Footage a save took out, in the clock of a version that plays it. */
 export interface CutOut { version: string; removed: TimeRange }
 
@@ -14,7 +15,7 @@ const length = ({ start, end }: TimeRange) => end - start;
 export const piecesOf = (tracks: readonly Track[]): MediaPiece[][] => tracks.map(track => track.clips.flatMap((clip): MediaPiece[] => {
   if (clip.kind !== "media" || clip.enabled === false) return [];
   // A held frame shows one moment of its recording and plays none of it, however long it stands.
-  return [{ ...clip, ...(clip.freezeFrame && { sourceOut: clip.sourceIn }), end: clipEnd(clip) }];
+  return [{ ...clip, ...(clip.freezeFrame && { sourceOut: clip.sourceIn }), end: clipEnd(clip), track: track.id }];
 }).sort((x, y) => x.timelineIn - y.timelineIn)).filter(track => track.length);
 
 /** The footage a cut took out, on each track of the version it was cut from. */

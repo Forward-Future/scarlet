@@ -11,7 +11,7 @@ import { blurredParts, flippedBy, hasSdrGrade, isBlur, type BlurredPart } from "
 import { even, fnum } from "./exec.js";
 import { buildFilterGraph, type GraphOptions } from "./graph.js";
 import { overlayWindow, sectionPictureClock } from "./graphOptimize.js";
-import { COARSE_TICK, FRAME_SLACK, clipPlacement, colorToRgba, endsAtCut, fillsFrames, fittedLayerSize, hasAnimatedCrop, holdsFrame, pictureEase, previewCopyHeight,
+import { COARSE_TICK, FRAME_SLACK, clipPlacement, colorToRgba, fillsFrames, fittedLayerSize, hasAnimatedCrop, holdsFrame, pictureEase, previewCopyHeight,
   proxyHeightForClip, needsPerspectiveStage, ramps, resolveTransform, roundedCanvasAspect, smoothWorkingSize, stopsShort, usesCanvasStage, wholeFrameShift, type Placement,
   type AnimatedMask, type AnimatedTransform, type FrameAspect } from "./graphTransform.js";
 import { ROUNDED, beatOf, counted, earlyEnd, exactRate, hair, hasSteadyRate, isUneven, nearsEnd, pictureAt, pictureFrom, pictureOn, sameRate } from "./pictureSeek.js";
@@ -492,7 +492,7 @@ export async function nativePlan(project: Project, timeline: Timeline, opts: Nat
     if (opacity < 1 && (tf.base.borderWidth || tf.base.shadow)) return "alpha styling";
     const draw = layout(tf, clip, { path: plainPicture(r, g, b), width, height, pixFmt: "yuva420p" }, 0, width, height);
     if (!draw) return "empty crop";
-    const short = stopsShort(p, fps, endsAtCut(clip, plan.timeline.tracks, fps), true);
+    const short = stopsShort(p, fps, true);
     const shift = Math.round(precision(p.pos) * fps), length = Math.round(precision(p.vis + (short ? 1 / fps : 0)) * 1e6);
     for (let i = Math.max(first, shift); i < last && Math.round((i - shift) / fps * 1e6) < length; i++) {
       const reason = !covered[i] && show(i, draw(0, opacity, carried(moves, i / fps, width, height)), moves);
@@ -535,8 +535,6 @@ export async function nativePlan(project: Project, timeline: Timeline, opts: Nat
       if (!asset) return fallback("missing asset");
       if (asset.kind === "audio" || clip.opacity === 0) continue;
       const still = isStillAsset(asset), held = still || !!clip.freezeFrame;
-      const atCut = held && endsAtCut(clip, plan.timeline.tracks, fps);
-      if (!holdsFrame(p, fps, held && !atCut)) continue;
       if (clip.reverse && !clip.freezeFrame) return fallback("reverse");
       const blend = nativeBlend(clip);
       if (clip.blendMode && clip.blendMode !== "normal" && (!blend || opts.outputHdr)) return fallback("blend mode");
@@ -650,11 +648,8 @@ export async function nativePlan(project: Project, timeline: Timeline, opts: Nat
         : usesCanvasStage(tf) ? Math.floor(p.pos * fps + .001)
         : fillsFrames(clip, timed, fps) ? wholeFrameShift(clip, timed, p, fps) ?? p.pos * fps
         : Math.round(p.pos * fps);
-      // A recorded hold represents the same pictures as normal decoding through
-      // the last visible tick. Only stills and explicit freezes round their duration,
-      // unless that would stop them short.
-      const end = held && !shown && !stopsShort(p, fps, atCut) ? Math.min(last, shift + Math.round(precision(p.vis) * fps)) : last;
-      for (let i = first; i < end; i++) {
+      // One picture held, whether a still, a freeze or a recorded hold, lasts through the last frame it covers, as footage does.
+      for (let i = first; i < last; i++) {
         const given = shown?.[i];
         if (covered[i] || (shown && !given)) continue;
         const elapsed = given ? given.n / fps : Math.max(0, i - shift) / fps;

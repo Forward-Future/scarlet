@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { createReadStream, existsSync, renameSync } from "node:fs";
-import { mkdir, mkdtemp, readFile, rm, stat } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, readFile, rm, stat } from "node:fs/promises";
 import { basename, extname, join } from "node:path";
 import { Readable } from "node:stream";
 import { lutProblem } from "@scarlet/render";
@@ -28,26 +28,27 @@ type Kind = z.infer<typeof Kind>;
 const Revision = z.object({kind:Kind,id:Id,time:z.number().int().nonnegative().safe(),origin:z.string().uuid(),deleted:z.boolean(),
   /** On a delete: the time of the revision it deleted. An edit made after that one wasn't there to see. */
   over:z.number().int().nonnegative().safe().optional(),
-  /** On a style: the format its copy is whole in, or PASSED_ON. A Scarlet from before formats says none, and leaves out what it doesn't know. */
+  /** On a style: the format its copy is whole in, or passedOn. A Scarlet from before formats says none, and leaves out what it doesn't know. */
   format:z.number().positive().finite().optional()});
 type Revision = z.infer<typeof Revision>;
 /**
- * The format of a style here. 2 added a color look's grade, reference stills and LUT purpose. The next field a style
- * gains takes the next number, and needs its own line wherever this file says 2 and in keepNewerLook.
+ * The format of a style here. 2 added a color look's grade, reference stills and LUT purpose, and 3 its saved shots. The
+ * next field a style gains takes the next number, and needs its own line wherever this file says 2 or 3.
  */
-const STYLE_FORMAT = 2;
+const STYLE_FORMAT = 3;
 /**
- * As good as whole, of a copy that came by way of another computer than the one that made the change: what was missing is
- * filled in here, or may have been taken off. The word of the computer that made the change counts more.
+ * As good as whole in that format, of a copy that came by way of another computer than the one that made the change: what
+ * was missing is filled in here, or may have been taken off. The word of the computer that made the change counts more.
  */
-const PASSED_ON = STYLE_FORMAT - 0.5;
+const passedOn = (format:number) => format - 0.5;
 /** Never more than this Scarlet can hold: what a later one adds is dropped here as it arrives. */
 const formatOf = (r:Revision|undefined) => Math.min(r?.format ?? 1,STYLE_FORMAT);
+const hasNewerLook = (g:StyleGuideRecord) => !!(g.colorLook?.grade || g.colorLook?.references || g.colorLook?.lutPurpose);
 /**
- * The format a copy is whole in: the one said, or 2 for one that has any of what 2 added, since it was never cut down.
- * Releases from 0.1.1455 on can hold all of that, and the first of them don't say so.
+ * The format a copy is whole in: the one said, or 2 for one that has any of what 2 added and 3 for one with a saved shot,
+ * since it was never cut down. Releases from 0.1.1455 on can hold all that 2 added, and the first of them don't say so.
  */
-const wholeIn = (g:StyleGuideRecord, said:number) => g.colorLook?.grade || g.colorLook?.references || g.colorLook?.lutPurpose ? Math.max(said,2) : said;
+const wholeIn = (g:StyleGuideRecord, said:number) => Math.max(said,g.shots?.length ? 3 : hasNewerLook(g) ? 2 : 1);
 /** A look changed on a Scarlet that couldn't hold these keeps what this computer has of them. Another look chosen there is taken as it was made. */
 function keepNewerLook(guide:StyleGuideRecord, mine:StyleGuideRecord): StyleGuideRecord {
   const look = guide.colorLook, had = mine.colorLook;
@@ -59,9 +60,9 @@ function keepNewerLook(guide:StyleGuideRecord, mine:StyleGuideRecord): StyleGuid
 }
 /**
  * Whether that copy is this one but for these, so they were taken off there: a Scarlet that couldn't hold them saves a
- * style only when something else of it changed.
+ * style only when something else of it changed. One that can't hold saved shots leaves those out as well.
  */
-const onlyWithout = (guide:StyleGuideRecord, mine:StyleGuideRecord) => sameJson({...guide,updatedAt:""},
+const onlyWithout = (guide:StyleGuideRecord, mine:StyleGuideRecord) => sameJson({...guide,updatedAt:"",shots:guide.shots ?? mine.shots},
   {...mine,updatedAt:"",colorLook:{...mine.colorLook,grade:undefined,references:undefined,lutPurpose:undefined}});
 type Saved = Revision & { fingerprint:string;
   /** On a style: whether its copy came from the computer that made the change, which may have more of it than another passed on. */
@@ -509,7 +510,7 @@ export class SharedLibrary {
       if (old?.fingerprint === fingerprint && !old.deleted) continue;
       const r = {kind,id,time:++time,origin:this.links.id,deleted:false,fingerprint,
         // An edit to a copy that was cut down leaves it cut down, until another computer fills it in. One that was filled in here is whole.
-        ...(kind === "style" && {format:old && !old.deleted && ![PASSED_ON,STYLE_FORMAT].includes(formatOf(old)) ? least : STYLE_FORMAT})};
+        ...(kind === "style" && {format:old && !old.deleted ? Math.max(Math.ceil(formatOf(old)),least) : STYLE_FORMAT})};
       this.save(r); saved.set(k,r);
       if (this.initializedScan && !this.applying) this.localEditsSinceStart.add(k);
     }
@@ -794,21 +795,30 @@ export class SharedLibrary {
         } else if (kind === "style") {
           const {saved} = this.scan(), had = saved.get(key), mine = this.ctx.repos.styleGuides.get(id), asked = peer === revision.origin;
           let guide = StyleGuideRecord.parse(item), kept = {...revision,format:revision.format === undefined ? wholeIn(guide,1) : formatOf(revision),asked};
-          if (mine && wholeIn(mine,1) === STYLE_FORMAT && kept.format < STYLE_FORMAT) {
-            // It doesn't say that it can hold these, but had them taken off: nothing else changed, or this computer has them
+          const from = kept.format, lacks = (format:number) => from < format || !Number.isInteger(from);
+          const look = !!mine && hasNewerLook(mine) && lacks(2), shots = !guide.shots?.length && lacks(3) ? mine?.shots ?? [] : [];
+          if (mine && (look || shots.length)) {
+            // It doesn't say that it can hold a look's, but had them taken off: nothing else changed, or this computer has them
             // from it. Taken off with another change, on a style last changed elsewhere or heard of first through another
-            // computer, they come back until it is updated.
-            const again = had?.time === revision.time && had.origin === revision.origin;
-            if (!again && onlyWithout(guide,mine) || asked && had?.origin === peer && formatOf(had) === STYLE_FORMAT) kept.format = asked ? STYLE_FORMAT : PASSED_ON;
-            else {
-              const whole = keepNewerLook(guide,mine);
-              // The filled-in copy comes right after the change it was made from, so every computer takes it, and a later
-              // change still wins. One that was passed on stays under the change itself, which its own computer may still have whole.
-              if (!sameJson(whole,guide)) {
-                guide = whole;
-                kept = asked ? {...kept,time:revision.time + 1,origin:this.links.id,format:STYLE_FORMAT} : {...kept,format:PASSED_ON};
+            // computer, they come back until it is updated. Every Scarlet that can hold saved shots says so.
+            const again = had?.time === revision.time && had.origin === revision.origin, known = formatOf(had);
+            const takenOff = look && (!again && onlyWithout(guide,mine) || asked && had?.origin === peer && known >= 2 && Number.isInteger(known));
+            const whole = look && !takenOff ? keepNewerLook(guide,mine) : {...guide};
+            if (shots.length) {
+              // Their pictures come along: there one is a file like any other, which the editor may have taken out.
+              const pictured = new Set(shots.map(s => s.pictureAssetId)), folder = join(this.ctx.paths.styleGuideDir(id),"assets");
+              whole.shots = shots; whole.assets = [...whole.assets];
+              for (const a of mine.assets) if (pictured.has(a.id) && !whole.assets.some(b => b.id === a.id)) {
+                await cp(join(folder,a.id),join(tmp,"assets",a.id),{recursive:true}).then(() => whole.assets.push(a),() => undefined);
               }
             }
+            const format = look || from >= 2 ? wholeIn(whole,2) : from;
+            // The filled-in copy comes right after the change it was made from, so every computer takes it, and a later
+            // change still wins. One that was passed on stays under the change itself, which its own computer may still have whole.
+            if (!sameJson(whole,guide)) {
+              guide = whole;
+              kept = asked ? {...kept,time:revision.time + 1,origin:this.links.id,format} : {...kept,format:Math.max(from,passedOn(format))};
+            } else if (takenOff) kept.format = asked ? format : Math.max(from,passedOn(format));
           }
           if (findDuplicateStyleGuide(this.ctx,guide.name,id)) guide.name += "-" + id.slice(-6).toLowerCase();
           const defaults = listStyleGuides(this.ctx).filter(g => g.isDefault && g.id !== id);

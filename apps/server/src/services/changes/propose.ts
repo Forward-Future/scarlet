@@ -1,5 +1,5 @@
 import { resolveLutFile } from "@scarlet/render";
-import { addedTodoMarkers, afterRemoval, boundedRippleOps, changeEdits, classifyEdits, cutAnchorOn, cutScope, driftOp, editMarkerIds, markedStretches, namesOnFrames, onLimits, reviewItemPath, rippleDrift, selectedRange, selectionPlacements, todoRowLabel, unlistedTodoMarkers, type ProposeChangeRequest, type User } from "@scarlet/shared";
+import { addedTodoMarkers, afterRemoval, boundedRippleOps, changeEdits, classifyEdits, cutAnchorOn, cutScope, driftOp, editMarkerIds, markedStretches, NAMED_SLACK, namesOnFrames, onLimits, reviewItemPath, rippleDrift, selectedRange, selectionPlacements, todoRowLabel, unlistedTodoMarkers, type ProposeChangeRequest, type User } from "@scarlet/shared";
 import {
   applyOpInPlace,
   applyOps,
@@ -470,6 +470,11 @@ export function persistProposal(ctx: Ctx, user: User, projectId: string, body: P
         ...(replaces && { replaces }),
       }],
     };
+  }
+  // Times are named to the hundredth or the millisecond, so a cut at the very end of the video is named a hair past it.
+  const atEnd = ({ range }: { range: TimeRange }) => range.start === range.end && range.end > ends && range.end <= ends + NAMED_SLACK;
+  if (body.timelineEdits?.some(atEnd)) {
+    body = { ...body, timelineEdits: body.timelineEdits.map(e => atEnd(e) ? { ...e, range: { start: ends, end: ends } } : e) };
   }
   if (body.timelineEdits?.some(({ range }) => range.end > ends + 1e-6 && range.start < ends)) {
     body = { ...body, timelineEdits: body.timelineEdits.map(e => e.range.end > ends && e.range.start < ends ? { ...e, range: { ...e.range, end: ends } } : e) };

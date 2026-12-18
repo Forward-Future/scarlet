@@ -155,7 +155,9 @@ export function timelineWords(tl: Timeline, transcripts: Map<string, TranscriptW
 const HESITATION = /^(?:uh+|um+|uhm|ah+|er+|erm|hm+|mm+|mhm)$/;
 
 /** Words the verbatim reading plays where the transcript has none, with source seconds and a few words either side. */
-export interface HeardOnly { mediaId: string; start: number; end: number; source: TimeRange; text: string; context: string }
+export interface HeardOnly { mediaId: string; start: number; end: number; source: TimeRange; text: string; context: string;
+  /** The transcript's next words, when it puts them over these: the second it lists them at, and the one they are said at. */
+  next?: { text: string; listed: number; said: number } }
 
 /**
  * Runs of words the scan's verbatim reading hears that the transcript doesn't have: a restart, a stutter or a false
@@ -194,6 +196,62 @@ export function heardOnlyVerbatim(said: readonly TimelineWord[], heard: readonly
   return found.sort((a, b) => a.start - b.start);
 }
 
+/** How far from where a word is said the transcript can put it: over a take of its line that it left out, which is no longer than this either. */
+const MISPLACED = 20;
+
+/**
+ * Runs of words the transcript left out and then laid its own next words over. A line begun again is written once, and
+ * the words after the part left out are stretched back over it, seconds before they are said. The two readings put
+ * their words at different times there, so heardOnlyVerbatim can't confirm the run: here they are lined up by the order of
+ * their words. Read without this, such a line looked cut, and a page was shown with no highlight on it as it was read
+ * (2026-12-15).
+ */
+export function misplacedVerbatim(said: readonly TimelineWord[], heard: readonly TimelineWord[],
+  source: (w: TimelineWord) => TimeRange, reach = 1.5): HeardOnly[] {
+  const key = (w: TimelineWord) => normalizeTranscriptToken(w.text);
+  const found: HeardOnly[] = [];
+  for (const mediaId of new Set(heard.map(w => w.mediaId))) {
+    const s = said.filter(w => w.mediaId === mediaId), h = heard.filter(w => w.mediaId === mediaId);
+    const places = new Map<string, number[]>();
+    s.forEach((w, i) => { const token = key(w); if (token) places.set(token, [...places.get(token) ?? [], i]); });
+    // The longest list of words both hold in the same order, those near in time preferred. `tree` answers which list
+    // ending before a word of the transcript is the best so far.
+    const pairs: Array<{ k: number; i: number; score: number; before: number }> = [];
+    const tree = new Int32Array(s.length + 1).fill(-1);
+    const better = (a: number, b: number) => a >= 0 && (b < 0 || pairs[a]!.score > pairs[b]!.score) ? a : b;
+    h.forEach((w, k) => {
+      for (const i of [...places.get(key(w)) ?? []].reverse()) {
+        const off = Math.abs(s[i]!.start - w.start);
+        if (off > MISPLACED) continue;
+        let before = -1;
+        for (let n = i; n > 0; n -= n & -n) before = better(tree[n]!, before);
+        const id = pairs.push({ k, i, score: (before < 0 ? 0 : pairs[before]!.score) + 1 - off / (2 * MISPLACED), before }) - 1;
+        for (let n = i + 1; n <= s.length; n += n & -n) tree[n] = better(id, tree[n]!);
+      }
+    });
+    const list: typeof pairs = [];
+    for (let id = pairs.reduce((best, _, i) => better(i, best), -1); id >= 0; id = pairs[id]!.before) list.unshift(pairs[id]!);
+    list.forEach((next, n) => {
+      const last = list[n - 1];
+      if (!last || Math.abs(s[next.i]!.start - h[next.k]!.start) <= reach) return;
+      const run = h.slice(last.k + 1, next.k).filter(w => key(w)), skipped = next.i - last.i - 1;
+      if (run.filter(w => !HESITATION.test(key(w))).length - skipped < 3) return;
+      // The transcript's words lie over the run, and are said straight after it. Words a reader makes up over silence
+      // ("Thank you.", on and on) run for minutes or stand far from the next ones.
+      const begins = run[0]!.start, ends = run.at(-1)!.end, listed = s[next.i]!.start, comes = h[next.k]!.start;
+      if (listed < begins - reach || listed > ends || comes - ends > reach || ends - begins > MISPLACED) return;
+      // Two of its words in a row heard where it has them are said there: it was the scan that misread a word of the line.
+      // One alone is chance, “the” being in most lines.
+      const inPlace = s.slice(next.i).filter(w => w.start <= ends && key(w)).map(w => h.some(x => key(x) === key(w) && Math.abs(x.start - w.start) < 0.5));
+      if (inPlace.some((is, i) => is && inPlace[i + 1]) || inPlace.filter(Boolean).length >= inPlace.length / 2) return;
+      found.push({ mediaId, start: begins, end: ends, source: { start: source(run[0]!).start, end: source(run.at(-1)!).end },
+        text: run.map(x => x.text).join(" "), context: h.slice(Math.max(0, last.k - 3), next.k + 4).map(x => x.text).join(" "),
+        next: { text: s.slice(next.i, next.i + 3).map(w => w.text).join(" "), listed, said: comes } });
+    });
+  }
+  return found.sort((a, b) => a.start - b.start);
+}
+
 /**
  * Compact playback-order transcript. `lines` groups words between joins and pauses; `words` lists
  * each word with its index and timeline times. Join lines show the source jump and the words
@@ -207,7 +265,7 @@ export function formatTimelineTranscript(words: TimelineWord[], joins: TimelineJ
   const lines: string[] = [];
   const heard = opts.heard ?? [];
   let j = 0, h = 0, line: TimelineWord[] = [];
-  const heardLine = (x: HeardOnly) => `  + heard ${x.start.toFixed(2)}-${x.end.toFixed(2)} ${x.mediaId} ${x.source.start.toFixed(2)}-${x.source.end.toFixed(2)}, not in the transcript: “${x.text}” in “${x.context}”`;
+  const heardLine = (x: HeardOnly) => `  + heard ${x.start.toFixed(2)}-${x.end.toFixed(2)} ${x.mediaId} ${x.source.start.toFixed(2)}-${x.source.end.toFixed(2)}, not in the transcript: “${x.text}” in “${x.context}”${x.next ? `. “${x.next.text}” is said after it, from ${x.next.said.toFixed(2)}, not at ${x.next.listed.toFixed(2)}` : ""}`;
   const flush = () => {
     if (!line.length) return;
     const head = line[0]!, who = line.find(w => w.speaker)?.speaker;

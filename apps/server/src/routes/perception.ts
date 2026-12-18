@@ -1,4 +1,5 @@
 import { stat } from "node:fs/promises";
+import { parseMultipartRequest } from "@remix-run/multipart-parser/future";
 import { heardAudio, resolveMediaFileAsync } from "@scarlet/render";
 import { Hono, type Context } from "hono";
 import { z } from "zod/v3";
@@ -18,14 +19,19 @@ import { lipSync } from "../services/lipSync.js";
 import { MOUTH_MAX_STRETCHES, MOUTH_MAX_STRETCH_SECONDS, MOUTH_MAX_TOTAL_SECONDS, mouthActivity } from "../services/mouthActivity.js";
 import { musicBeats } from "../services/musicBeats.js";
 import { pictureCuts } from "../services/pictureCuts.js";
+import { clickSync } from "../services/clickSync.js";
 import { readPreviewSync } from "../services/readPreviewSync.js";
 import { screenMotion } from "../services/screenMotion.js";
 import { screenText } from "../services/screenText.js";
+import { stillText } from "../services/stillText.js";
 import { listenFor, watchFor } from "../services/listening.js";
 import { handOff } from "../services/taskModels.js";
 import { askAreas, editShowAreas, showArea, type ShowAreaEdit } from "../services/showArea.js";
 import { requestAttempt, requireActiveAttempt } from "../services/taskAttempt.js";
-import { jsonBody, optionalNumberParam, requireMedia, requireProjectHeader } from "./util.js";
+import { jsonBody, multipartError, optionalNumberParam, requireMedia, requireProjectHeader } from "./util.js";
+
+/** A picture sent to be read. A long page captured sharp is tens of megabytes. */
+const MOST_PICTURE_BYTES = 128 * 1024 * 1024;
 
 function requireSourceRange(from: number | undefined, to: number | undefined) {
   if ((from !== undefined && from < 0) || (from !== undefined && to !== undefined && to <= from)) {
@@ -119,6 +125,24 @@ export function perceptionRoutes(ctx: Ctx) {
   r.get("/projects/:projectId/media/:mediaId/screen-text", readPicture("screen text", (media, range, opts, c) =>
     screenText(ctx, media, range, { ...opts, query: c.req.query("q") || undefined })));
 
+  // The text in one picture the agent holds, such as a page it captured or a crop it will show: each line, its box and
+  // where its letters sit.
+  r.post("/projects/:projectId/picture-text", async c => {
+    const project = requireProjectHeader(ctx, c.req.param("projectId"));
+    let picture: Uint8Array | undefined;
+    try {
+      for await (const part of parseMultipartRequest(c.req.raw, { maxFileSize: MOST_PICTURE_BYTES, maxParts: 4 })) {
+        if (part.isFile) picture = await part.bytes();
+      }
+    } catch (error) {
+      multipartError(error, { tooLarge: () => new HttpError(413, "picture_too_large", "This picture is too large to read."),
+        invalid: () => badRequest("bad_upload", "Incomplete or invalid upload.") });
+    }
+    if (!picture?.length) throw badRequest("missing_file", "Send the picture to read.");
+    const signal = AbortSignal.any([ctx.projectSignal(project.id), c.req.raw.signal]);
+    return c.json(await ctx.track(stillText(ctx, picture, signal), project.id));
+  });
+
   r.get("/projects/:projectId/media/:mediaId/preview-sync/:screenId", async c => {
     const projectId = c.req.param("projectId");
     const camera = requireMedia(ctx, c.req.param("mediaId"), projectId);
@@ -126,6 +150,16 @@ export function perceptionRoutes(ctx: Ctx) {
     if (camera.kind !== "video" || screen.kind !== "video" || camera.id === screen.id)
       throw badRequest("bad_pair", "Choose two different video recordings.");
     return c.json({ match: await ctx.track(readPreviewSync(ctx, camera, screen, c.req.raw.signal), projectId) });
+  });
+
+  // Where a screen recording starts against the one that heard the keys and clicks made on it. Waits up to `wait` seconds
+  // (default 60) for the screen to be read; it is read on meanwhile, and kept.
+  r.get("/projects/:projectId/media/:mediaId/click-sync/:screenId", async c => {
+    const projectId = c.req.param("projectId"), wait = optionalNumberParam(c.req.query("wait"), "wait");
+    const heard = requireMedia(ctx, c.req.param("mediaId"), projectId), screen = requireMedia(ctx, c.req.param("screenId"), projectId);
+    if (screen.kind !== "video" || (heard.kind !== "video" && heard.kind !== "audio") || heard.hasAudio === false || heard.id === screen.id)
+      throw badRequest("bad_pair", "Choose a recording with sound, then another that is a video.");
+    return c.json(await ctx.track(clickSync(ctx, heard, screen, { waitMs: Math.max(0, Math.min(240, wait ?? 60)) * 1000, signal: c.req.raw.signal }), projectId));
   });
 
   // Where a video's picture changes in a range, second by second, read once and kept as screen text is.

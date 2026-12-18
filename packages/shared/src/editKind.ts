@@ -134,7 +134,7 @@ const TEXT_KEYS = new Set(["text", "words", "style"]);
 const OVERLAY_KEYS = new Set(["opacity", "videoFadeIn", "videoFadeOut", "color", "blendMode"]);
 const SPEED_KEYS = new Set(["speed", "speedKeyframes", "reverse", "freezeFrame"]);
 /** Trims and moves that follow a cut or a restore, and the label, say nothing on their own. */
-const NEUTRAL_KEYS = new Set(["sourceIn", "sourceOut", "timelineIn", "timelineOut", "label", "enabled"]);
+const NEUTRAL_KEYS = new Set(["sourceIn", "sourceOut", "timelineIn", "timelineOut", "label", "shot", "enabled"]);
 /** A change this close to the old length kept it. */
 const SAME_LENGTH = 0.02;
 /** A keyed level that goes this far under the clip's own and never over it ducks the clip: a dip. */

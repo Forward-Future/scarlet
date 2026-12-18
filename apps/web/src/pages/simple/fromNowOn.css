@@ -1,0 +1,30 @@
+/* What Scarlet asks about keeping for every video: the look's picture, one question, Yes and No. It sits over Working,
+   out of the way of the rows under review, and at the end of a conversation. */
+[data-workspace] .from-now-on { flex: none; padding: 14px 18px 15px 23px; }
+[data-workspace] .review-rail > .from-now-on { border-top: 1px solid var(--color-seam); }
+/* A picture lines up with the posters of the rows. A rule has none, and lines up with the headings. */
+[data-workspace] .from-now-on:not(:has(.from-now-on-picture)) { padding-left: 20px; }
+[data-workspace] .simple-turn > .from-now-on { margin-top: 16px; padding: 0; }
+[data-workspace] .from-now-on-row { display: flex; align-items: flex-start; gap: 13px; }
+[data-workspace] .from-now-on-picture { position: relative; flex: none; height: 74px; max-width: 132px; padding: 0; border: 0; border-radius: 6px; overflow: hidden;
+  background: #2b2b2b; box-shadow: inset 0 0 0 1px #383838; cursor: zoom-in; }
+[data-workspace] .from-now-on-picture img { display: block; width: 100%; height: 100%; object-fit: cover; }
+[data-workspace] .from-now-on-picture:focus-visible { outline: 1px solid var(--color-focus); outline-offset: 2px; }
+[data-workspace] .from-now-on-words { flex: 1; min-width: 0; }
+[data-workspace] .from-now-on-ask { display: flex; align-items: baseline; gap: 8px; margin: 0; font-size: 14px; line-height: 20px; font-weight: 500; color: var(--color-fg); }
+[data-workspace] .from-now-on-ask > span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+[data-workspace] .from-now-on-ask > small { flex: none; font-size: 12px; font-weight: 400; color: var(--color-dim); font-variant-numeric: tabular-nums; }
+[data-workspace] :is(.from-now-on-for, .from-now-on-rule) { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden;
+  margin: 1px 0 0; font-size: 13px; line-height: 18px; color: var(--color-muted); overflow-wrap: anywhere; text-wrap: pretty; }
+[data-workspace] .from-now-on-rule { -webkit-line-clamp: 4; width: 100%; padding: 0; border: 0; background: none; font-family: inherit; text-align: left; cursor: pointer; }
+[data-workspace] .from-now-on-rule:is(:hover, :focus-visible) { color: var(--color-fg); }
+[data-workspace] .from-now-on-rule:focus-visible { outline: 1px solid var(--color-focus); outline-offset: 2px; border-radius: 3px; }
+[data-workspace] .from-now-on-answers { display: flex; gap: 6px; margin-top: 9px; }
+[data-workspace] .from-now-on-failed { margin: 7px 0 0; font-size: 13px; line-height: 18px; color: var(--color-warn); overflow-wrap: anywhere; }
+@container (width < 380px) {
+  [data-workspace] .review-rail > .from-now-on { padding-left: 20px; }
+  [data-workspace] .from-now-on-picture { height: 58px; max-width: 104px; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  [data-workspace] .from-now-on { animation: polish-rise-in .18s ease-out backwards; }
+}

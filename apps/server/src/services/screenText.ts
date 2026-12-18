@@ -27,7 +27,7 @@ const SCREEN_TEXT_FPS = 1;
 /** Frames handed to the reader in one go, so it holds about 60 MB of a recording that changes every second at once. */
 const BATCH_FRAMES = 10;
 /** A line the reader is less sure of than this is left out: on real screens, those were icons read as letters. */
-const MIN_CONFIDENCE = 0.7;
+export const MIN_CONFIDENCE = 0.7;
 
 /** A line of text on screen: source seconds, its words, and its box as fractions of the frame (left, top, right, bottom). */
 export interface ScreenTextSpan { start: number; end: number; text: string; box: [number, number, number, number]; confidence: number }
@@ -169,6 +169,12 @@ function modelsFor(ctx: Ctx) {
   return list;
 }
 
+/** The reader's files, fetched when this computer hasn't got them yet: the line finder, the letter reader and its letters. */
+export const screenTextModels = (ctx: Ctx, signal: AbortSignal) => Promise.all(modelsFor(ctx).map(m => m.get(signal))) as Promise<[string, string, string]>;
+
+/** Whether the reader's files are all here, so that reading waits for no download. */
+export const screenTextReady = async (ctx: Ctx) => (await Promise.all(modelsFor(ctx).map(m => m.status()))).every(s => s.state === "ready");
+
 export function screenTextIdentity(media: MediaAsset, version = SCREEN_TEXT_VERSION) {
   return readingIdentity(version, media, Object.values(SCREEN_TEXT_MODELS).map(m => m.sha256), SCREEN_TEXT_FPS, SCREEN_TEXT_CHUNK);
 }
@@ -194,7 +200,7 @@ export function lineReaders({ cores = availableParallelism(), available = availa
  */
 async function readWindow(ctx: Ctx, media: VideoMedia, file: string, { start, end, unasked, turn }: ReadingWindow, signal: AbortSignal): Promise<ScreenTextSpan[]> {
   const { width, height } = await readingFrameSize(media, file);
-  const [finder, reader, letters] = await Promise.all(modelsFor(ctx).map(m => m.get(signal))) as [string, string, string];
+  const [finder, reader, letters] = await screenTextModels(ctx, signal);
   let last: Float32Array | undefined;
   const read = await withFrames(ctx, media, file, "screen-text", { start, end, fps: SCREEN_TEXT_FPS, width, height, signal, batch: BATCH_FRAMES, unasked, turn }, (_, rgb) => {
     const grid = pictureGrid(rgb, width, height);

@@ -38,7 +38,7 @@ export function checkFramingReads(ctx: Ctx, project: { id: string; head: string 
         (planned !== current && planned !== seen && !sameJson(planned(time), now));
     });
     if (changed.length) {
-      throw conflict("stale_framing", `The framing no longer matches the layout at ${changed.slice(0, 6).join(", ")} s (seen on ${version}, planned on ${base.version}). ` +
+      throw conflict("stale_framing", `The framing no longer matches the layout at ${changed.slice(0, 12).map(round3).join(", ")} s (seen on ${version}, planned on ${base.version}). ` +
         `Nothing was saved. Look again at those times with timeline_frame on version ${project.head} and replan the framing for the current layout.`);
     }
   }

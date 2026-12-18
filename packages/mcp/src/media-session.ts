@@ -17,6 +17,7 @@ import {
   clipDuration,
   clipEnd,
   intervalCandidates,
+  makeTimeMap,
   sourceToTimeline as clipSourceToTimeline,
   timelineToSource,
   type AudioTrackSelection,
@@ -69,6 +70,8 @@ const EDGE_WAIT_MS = 40_000;
 const CHUNK = 300;
 /** The most source seconds the engine reads voice activity for in one waveform request (`bad_speech_range`). */
 const SPEECH_READ_SECONDS = 60;
+/** Two looks at the edit this close in seconds, about a frame, are of one picture: a sheet gives its exact time, a look back at it a rounded one. */
+const SAME_PICTURE = 0.05;
 /** The most words and gaps the engine reads in one other-input request (`/media/:id/other-input`). */
 const OTHER_INPUT_WORDS = 5000, OTHER_INPUT_GAPS = 2000;
 
@@ -137,7 +140,24 @@ export function createMediaSession(deps: MediaSessionDeps) {
   function sawPictures(version: string, times: number[], asked: number) {
     if (target.getStore()) return;
     for (const time of times) {
-      if ((pictures.get(time)?.asked ?? -1) <= asked) pictures.set(time, { version, asked });
+      const near = [...pictures].filter(([t]) => Math.abs(t - time) <= SAME_PICTURE);
+      if (near.some(([, seen]) => seen.asked > asked)) continue;
+      for (const [t, seen] of near) if (seen.version !== version) pictures.delete(t);
+      pictures.set(time, { version, asked });
+    }
+  }
+
+  /**
+   * Leave behind the pictures whose moment the run's own save moved or cut: their times play something else now. A sheet
+   * of the whole recording, looked at before it was cut, had three framings of the cut video refused as planned on an
+   * old layout, until a look at exactly 21.82178249861051 s (2026-12-17). Without the two timelines, all of them.
+   */
+  function forgetMoved(before?: Timeline | null, after?: Timeline) {
+    if (target.getStore()) return;
+    const map = before && after ? makeTimeMap(before, after) : undefined;
+    for (const time of [...pictures.keys()]) {
+      const now = map?.(time) ?? undefined;
+      if (now === undefined || Math.abs(now - time) > SAME_PICTURE) pictures.delete(time);
     }
   }
 
@@ -459,12 +479,14 @@ export function createMediaSession(deps: MediaSessionDeps) {
   // Which words of a recording were heard only on the input its dialogue isn't on, by transcript index, once their times are final.
   const inputLabels = new Map<string, Map<number, boolean>>();
   const noInputs = new Set<string>();
-  function showSnapshot(mediaId: string, snapshot: WordSnapshot) {
+  /** `asked`: the model read these words. A save's receipt gives numbers from them unasked. */
+  function showSnapshot(mediaId: string, snapshot: WordSnapshot, asked = true) {
     const shown = wordsShown.get(mediaId) ?? [];
     // Words found since moved the indices on: which input each index was heard on is read again.
     if (shown.at(-1)?.print !== snapshot.print) inputLabels.delete(mediaId);
     // Told its indices moved, the model has read again: the lists before this one are behind it.
-    const kept = staleWords.delete(mediaId) ? [] : shown.filter(s => s.print !== snapshot.print).slice(-4);
+    const kept = asked && staleWords.delete(mediaId) ? [] : shown.filter(s => s.print !== snapshot.print).slice(-4);
+    if (asked) fixedWords.delete(mediaId);
     wordsShown.set(mediaId, [...kept, snapshot]);
   }
   const latestShownSnapshot = (mediaId: string) => wordsShown.get(mediaId)?.at(-1);
@@ -472,6 +494,38 @@ export function createMediaSession(deps: MediaSessionDeps) {
   const showWords = (mediaId: string, words: readonly TranscriptWord[] | null | undefined) => {
     if (words) showSnapshot(mediaId, wordSnapshot(words));
   };
+  /**
+   * Note the list a save's receipt numbers words from, so those numbers are taken. It is no read of the passage: a number
+   * the model still held from before its words moved was taken after any save (2026-12-16).
+   */
+  const noteWords = (mediaId: string, words: readonly TranscriptWord[] | null | undefined) => {
+    if (words) showSnapshot(mediaId, wordSnapshot(words), false);
+  };
+  /** Recordings whose words the model's own transcript_fix moved, until it reads them again. */
+  const fixedWords = new Set<string>();
+  /**
+   * Note the list a transcript_fix left, so the model's own fix is never what refuses its next reference: a pass that had
+   * read the passage again was refused once more for the list from before its fix (2026-12-15). A fix that `moved` the
+   * indices after it said so: the next read puts the lists before this one behind the model, as a refusal does, and until
+   * then an index is still held against each of them. One that didn't leaves every index naming the word it did, so the
+   * lists shown before read as fixed too.
+   */
+  function wordsFixed(mediaId: string, words: readonly TranscriptWord[], places: ReadonlyArray<{ index: number; before: string }>, moved: boolean) {
+    const snapshot = wordSnapshot(words), shown = wordsShown.get(mediaId) ?? [];
+    const asFixed = (list: WordSnapshot) => {
+      const texts = [...list.texts];
+      for (const { index, before } of places) {
+        const count = before.split(" ").length;
+        if (texts.slice(index, index + count).join(" ") === before) texts.splice(index, count, ...snapshot.texts.slice(index, index + count));
+      }
+      return snapshotOf(texts, list.searchId);
+    };
+    if (shown.at(-1)?.print !== snapshot.print) inputLabels.delete(mediaId);
+    wordsShown.set(mediaId, [...(moved ? shown : shown.map(asFixed)).filter(s => s.print !== snapshot.print).slice(-4), snapshot]);
+    if (!moved) return;
+    staleWords.add(mediaId);
+    fixedWords.add(mediaId);
+  }
   function sameWordsAsRead(mediaId: string, words: readonly TranscriptWord[], from?: number, to?: number) {
     const shown = wordsShown.get(mediaId);
     if (!shown?.length) return;
@@ -482,7 +536,7 @@ export function createMediaSession(deps: MediaSessionDeps) {
       : shown.find(s => s.print !== current.print && named(s.texts) !== named(current.texts));
     if (!other) return;
     staleWords.add(mediaId);
-    throw new Error(`The transcript of ${mediaId} changed since you read it: Scarlet placed its words on the audio and found words it had missed ` +
+    throw new Error(`The transcript of ${mediaId} changed since you read it: ${fixedWords.has(mediaId) ? "your transcript_fix gave it another number of words" : "Scarlet placed its words on the audio and found words it had missed"} ` +
       `(${other.texts.length} words then, ${words.length} now), so word indices from that read name other words now. Nothing was placed or saved. ` +
       "Read the passage again (transcript_get, timeline_transcript or dialogue_scan) and give the indices it shows.");
   }
@@ -881,6 +935,7 @@ export function createMediaSession(deps: MediaSessionDeps) {
     set localRange(value) { localRange = value; },
     nextBaseAsk,
     sawPictures,
+    forgetMoved,
     framingReads,
     moveBase,
     aboutToSave,
@@ -904,6 +959,8 @@ export function createMediaSession(deps: MediaSessionDeps) {
     snapshotOf,
     showSnapshot,
     showWords,
+    noteWords,
+    wordsFixed,
     sameWordsAsRead,
     readLevels,
     otherInput,

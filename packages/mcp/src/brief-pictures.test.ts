@@ -759,6 +759,114 @@ describe("briefPictures across full-screen graphics and fades over A-roll", () =
   });
 });
 
+describe("a full-screen page a hair after the cut it was laid for", () => {
+  it("goes onto the cut, so no frame of the recording beneath it shows first", () => {
+    // 5:55 of an edit (2026-12-16): he goes to the corner on the cut at 355.2881, and the page he reads came at 355.29.
+    const FPS = 30_000 / 1001, hd = { width: 1920, height: 1080, fps: FPS }, cut = 10_648 / FPS - 0.00014;
+    const assets = [
+      { id: "camera", kind: "video", width: 1920, height: 1080, hasAudio: true },
+      { id: "screen", kind: "video", width: 1920, height: 1080 },
+      { id: "page", kind: "graphic", duration: 17.717691, width: 1920, height: 1080, hasAlpha: false, graphic: { source: "page.html", fullFrame: true } },
+    ] as MediaAsset[];
+    const small = { x: 0.345, y: 0.332, scale: 0.293, rotation: 0, cropLeft: 0, cropRight: 0, cropTop: 0, cropBottom: 0 };
+    const media = (id: string, mediaId: string, timelineIn: number, to: number, sourceIn: number, extra = {}) => ({ op: "addClip", trackId: { screen: "v1", page: "pages", camera: "cam" }[mediaId]!,
+      clip: { id, kind: "media", mediaId, volume: 0, timelineIn, sourceIn, sourceOut: sourceIn + to - timelineIn, ...extra } });
+    const before = applyOps(emptyTimeline("p"), [
+      { op: "addTrack", track: { id: "pages", kind: "video", name: "Pages", clips: [] } }, { op: "addTrack", track: { id: "cam", kind: "video", name: "Camera", clips: [] } },
+      media("s1", "screen", 346, cut, 1001), media("s2", "screen", cut, 373, 1040), media("c1", "camera", 346, cut, 1002), media("c2", "camera", cut, 373, 1041, { transform: small }),
+    ] as never);
+    for (const late of [0.0012, 0.0019, 0.0026, 0.0049]) {
+      const after = applyOps(before, [media("page", "page", cut + late, 373, 0)] as never), { ops, met } = flashesOntoCuts(before, after, assets, hd, () => true);
+      expect(met.map(m => m.clips), `${late}`).toEqual([["page"]]);
+      const saved = applyOps(after, ops), page = saved.tracks.find(t => t.id === "pages")!.clips[0]!;
+      expect([page.timelineIn, clipEnd(page)].map(t => Math.round(t * 1e6))).toEqual([cut, 373].map(t => Math.round(t * 1e6)));
+      expect(newBriefPictures(before, saved, assets, hd)).toEqual([]);
+    }
+  });
+});
+
+describe("a card a few frames off the camera's cut", () => {
+  const FPS = 30_000 / 1001, hd = { width: 1920, height: 1080, fps: FPS }, all = () => true;
+  const cut = 2159 / FPS;
+  const assets = [
+    { id: "camera", kind: "video", width: 1920, height: 1080, hasAudio: true },
+    { id: "maths", kind: "graphic", duration: 7.5, width: 1920, height: 1080, hasAlpha: true, graphic: { source: "maths.html", opaqueShare: 0.3 } },
+    { id: "fades", kind: "graphic", duration: 7.5, width: 1920, height: 1080, hasAlpha: true, graphic: { source: "fades.html", opaqueShare: 0.3, fadesIn: true, fadesOut: true } },
+    { id: "badge", kind: "graphic", duration: 7.5, width: 1920, height: 1080, hasAlpha: true, graphic: { source: "badge.html", opaqueShare: 0.04 } },
+    { id: "leaves", kind: "graphic", duration: 7.5, width: 1920, height: 1080, hasAlpha: true, graphic: { source: "leaves.html", opaqueShare: 0.3, fadesIn: true, fadesOut: true, holds: [{ start: 0.8, end: 6.8 }] } },
+  ] as MediaAsset[];
+  /** 1:12 of an edit (2026-12-15): him pushed in beside a card, then the next take at full frame. */
+  const camera = applyOps(emptyTimeline("p"), [
+    { op: "addTrack", track: { id: "cards", kind: "video", name: "Cards", clips: [] } },
+    { op: "addClip", trackId: "v1", clip: { id: "beside", kind: "media", mediaId: "camera", volume: 0, sourceIn: 228.586, sourceOut: 228.586 + cut - 65, timelineIn: 65, transform: tight } },
+    { op: "addClip", trackId: "v1", clip: { id: "next", kind: "media", mediaId: "camera", volume: 0, sourceIn: 238.763, sourceOut: 248.763, timelineIn: cut } },
+  ] as never);
+  const card = (from: number, to: number, mediaId = "maths", extra: object[] = [], sourceIn = 0) => applyOps(camera, [
+    { op: "addClip", trackId: "cards", clip: { id: "card", kind: "media", mediaId, volume: 0, sourceIn, sourceOut: sourceIn + to - from, timelineIn: from } }, ...extra] as never);
+
+  it("takes a card given in hundredths of a second off the first frame of the next take", () => {
+    const after = card(66, 72.04);
+    expect(briefPictures(after, assets, hd)).toEqual([{ from: 72.039, to: 72.04, seconds: 0.001,
+      shows: ["card", "next"], before: ["card", "beside"], after: ["next"], card: "card" }]);
+    const { ops, met } = flashesOntoCuts(camera, after, assets, hd, all);
+    expect(met).toEqual([{ from: 72.039, to: 72.04, seconds: 0.001, clips: ["card"] }]);
+    const saved = applyOps(after, ops);
+    expect(clipEnd(saved.tracks.find(t => t.id === "cards")!.clips[0]!)).toBeCloseTo(cut, 6);
+    expect(briefPictures(saved, assets, hd)).toEqual([]);
+  });
+
+  it("does the same for one that comes or goes up to three frames either side, and with the card that takes over from it", () => {
+    for (const [from, to] of [[cut + 2 / FPS, 78], [cut - 2 / FPS, 78], [66, cut - 2 / FPS], [66, cut + 3 / FPS]] as const) {
+      const after = card(from, to), { ops, met } = flashesOntoCuts(camera, after, assets, hd, all);
+      expect(met, `${from} to ${to}`).toHaveLength(1);
+      expect(briefPictures(applyOps(after, ops), assets, hd), `${from} to ${to}`).toEqual([]);
+    }
+    const handover = card(66, 72.04, "maths", [{ op: "addClip", trackId: "cards", clip: { id: "second", kind: "media", mediaId: "maths", volume: 0, sourceIn: 0.2, sourceOut: 5, timelineIn: 72.04 } }]);
+    const { ops, met } = flashesOntoCuts(camera, handover, assets, hd, all);
+    expect(met).toEqual([{ from: 72.039, to: 72.04, seconds: 0.001, clips: ["card", "second"] }]);
+    const [first, second] = applyOps(handover, ops).tracks.find(t => t.id === "cards")!.clips;
+    expect([clipEnd(first!), second!.timelineIn].map(t => Math.round(t * 1e6))).toEqual([cut, cut].map(t => Math.round(t * 1e6)));
+  });
+
+  it("leaves one that fades by itself, a small badge, one a beat off, one on the cut's own frame and one no frame falls past", () => {
+    // Laid to its last frame, a card that fades out has gone by its edge.
+    for (const after of [card(66, 72.04, "fades", [], 7.5 - 6.04), card(66, 72.04, "badge"), card(66, cut + 0.2), card(66, cut), card(66, cut + 0.0002), card(cut - 0.004, 78)]) {
+      expect(flashesOntoCuts(camera, after, assets, hd, all).ops).toEqual([]);
+      expect(newBriefPictures(camera, after, assets, hd)).toEqual([]);
+    }
+  });
+
+  it("leaves one trimmed a couple of frames short of its own fade, and still catches one trimmed while it shows", () => {
+    // Its last 0.7 s take it off the picture: 0.07 s short of the end it has gone, half way through it hasn't.
+    expect(newBriefPictures(camera, card(66, 72.04, "leaves", [], 7.43 - 6.04), assets, hd)).toEqual([]);
+    expect(newBriefPictures(camera, card(cut - 2 / FPS, 78, "leaves", [], 0.1), assets, hd)).toEqual([]);
+    expect(newBriefPictures(camera, card(66, 72.04, "leaves", [], 7.15 - 6.04), assets, hd)).toHaveLength(1);
+    expect(newBriefPictures(camera, card(cut - 2 / FPS, 78, "leaves", [], 0.4), assets, hd)).toHaveLength(1);
+  });
+
+  it("leaves one where the recording only plays on across a split, one hidden under a full picture, and one that was there before", () => {
+    const split = applyOps(emptyTimeline("p"), [
+      { op: "addTrack", track: { id: "cards", kind: "video", name: "Cards", clips: [] } },
+      { op: "addTrack", track: { id: "top", kind: "video", name: "Top", clips: [] } },
+      { op: "addClip", trackId: "v1", clip: { id: "one", kind: "media", mediaId: "camera", volume: 0, sourceIn: 0, sourceOut: cut, timelineIn: 0 } },
+      { op: "addClip", trackId: "v1", clip: { id: "two", kind: "media", mediaId: "camera", volume: 0, sourceIn: cut, sourceOut: cut + 10, timelineIn: cut } },
+    ] as never);
+    const over = applyOps(split, [{ op: "addClip", trackId: "cards", clip: { id: "card", kind: "media", mediaId: "maths", volume: 0, sourceIn: 0, sourceOut: 6.04, timelineIn: 66 } }] as never);
+    expect(newBriefPictures(split, over, assets, hd)).toEqual([]);
+    const covered = applyOps(card(66, 72.04), [
+      { op: "addTrack", track: { id: "top", kind: "video", name: "Top", clips: [] } },
+      { op: "addClip", trackId: "top", clip: { id: "full", kind: "media", mediaId: "camera", volume: 0, sourceIn: 0, sourceOut: 8, timelineIn: 70 } }] as never);
+    expect(briefPictures(covered, assets, hd)).toEqual([]);
+    expect(flashesOntoCuts(card(66, 72.04), card(66, 72.04), assets, hd, all).ops).toEqual([]);
+  });
+
+  it("leaves one it can't name to the run", () => {
+    const after = card(66, 72.04);
+    expect(flashesOntoCuts(camera, after, assets, hd, id => id !== "card").ops).toEqual([]);
+    expect(newPictureWarnings(camera, after, assets, hd).brief).toHaveLength(1);
+  });
+});
+
 describe("graphicEndsBeforeCut", () => {
   const hd = { width: 1920, height: 1080 };
   const gfxMedia = [
@@ -801,6 +909,15 @@ describe("graphicEndsBeforeCut", () => {
     ]);
     expect(graphicEndsBeforeCut(bothFades, gfxMedia, hd)).toEqual([
       { clip: "g1", mediaId: "card_fade", graphicEnd: 10, cutAt: 10, gap: 0, fade: "both", videoFadeOut: 0.25 },
+    ]);
+
+    // Trimmed a tenth of a second short of its 0.7 s fade, it has still faded by the cut.
+    const nearlyWhole = withJumpCut([
+      { op: "addClip", trackId: "v2", clip: { id: "g1", kind: "media", mediaId: "lt_fade", sourceIn: 0, sourceOut: 4.9, timelineIn: 5.1 } },
+    ]);
+    const held = gfxMedia.map(m => m.id === "lt_fade" ? { ...m, graphic: { ...m.graphic!, holds: [{ start: 0.7, end: 4.3 }] } } : m);
+    expect(graphicEndsBeforeCut(nearlyWhole, held, hd)).toEqual([
+      { clip: "g1", mediaId: "lt_fade", graphicEnd: 10, cutAt: 10, gap: 0, fade: "graphic" },
     ]);
 
     // Trimming past a baked-in fade-out so the clip survives to the cut clears the finding.
@@ -1034,6 +1151,17 @@ describe("graphicEndsBeforeCut", () => {
       clip: "cirg", mediaId: "lt_fade", graphicEnd: 9.96, moveFrom: 9.25, moveTo: 10, underClip: "cam1", underMediaId: "camera",
     }]);
 
+    // A pass drew each card a tenth of a second longer than it played it, and all eleven were read as staying up (2026-12-16).
+    // Its last 0.7 s take this one off the picture, so 0.1 s short of its end it has gone, and 0.3 s short it hasn't.
+    // One that moves all along isn't taken to be leaving since its last still stretch.
+    const media = (stillUntil: number) => gfxMedia.map(m => m.id === "lt_fade" ? { ...m, graphic: { ...m.graphic!, holds: [{ start: 0.7, end: stillUntil }] } } : m);
+    const short = (by: number) => withReturn([
+      { op: "addClip", trackId: "v2", clip: { id: "cirg", kind: "media", mediaId: "lt_fade", sourceIn: 0, sourceOut: 5 - by, timelineIn: 4.96 + by } },
+    ]);
+    expect(graphicHoldsDuringReturn(short(0.1), media(4.3), hd)).toEqual([]);
+    expect(graphicHoldsDuringReturn(short(0.3), media(4.3), hd)).toHaveLength(1);
+    expect(graphicHoldsDuringReturn(short(0.3), media(1), hd)).toHaveLength(1);
+
     // 4. Full-screen opaque graphic hides the camera completely and is not flagged by graphicHoldsDuringReturn.
     const fullCard = withReturn([
       { op: "addClip", trackId: "v2", clip: { id: "c1", kind: "media", mediaId: "card", sourceIn: 0, sourceOut: 4.96, timelineIn: 5 } },
@@ -1090,6 +1218,17 @@ describe("general quick-scene-switch detection and flash closing", () => {
   const base = applyOps(emptyTimeline("p"), [
     { op: "addClip", trackId: "v1", clip: { id: "cam", kind: "media", mediaId: "camera", sourceIn: 0, sourceOut: 40, timelineIn: 0 } },
   ] as never);
+
+  it("reports a recording's change just inside a clip only when a frame of the video is drawn before it", () => {
+    // A third of a frame of the old scene leads the insert in: at 30 fps, frames are drawn at 5.0 and 5.033.
+    const cuts = new Map([["screen", [fullCut(10.0)]]]);
+    const leadIn = (timelineIn: number) => briefPictures(applyOps(base, [
+      { op: "addTrack", track: { id: "v_broll", kind: "video", name: "B-roll", clips: [] } },
+      { op: "addClip", trackId: "v_broll", clip: { id: "broll", kind: "media", mediaId: "screen", sourceIn: 9.99, sourceOut: 15, timelineIn, volume: 0 } },
+    ] as never), media, { ...canvas, fps: 30 }, undefined, cuts).map(b => b.from);
+    expect(leadIn(4.995)).toEqual([4.995]);
+    expect(leadIn(5.005)).toEqual([]);
+  });
 
   it("still detects and trims a hard recording scene cut inside a fading or transitioned overlay", () => {
     const cuts = new Map([["screen", [fullCut(10.0), fullCut(14.8)]]]);

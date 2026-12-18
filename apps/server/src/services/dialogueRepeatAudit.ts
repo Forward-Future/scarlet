@@ -19,7 +19,7 @@ import { joinKey } from "./joinsHeard.js";
 import { getWaveform } from "./waveforms.js";
 
 interface Word extends TimeRange { text: string }
-interface Placement { track: string; clip: MediaClip; source: TimeRange }
+export interface Placement { track: string; clip: MediaClip; source: TimeRange }
 export interface Heard extends Word { mediaId: string; source: number; sourceEnd: number; clip: string; track: string; clipStart: number; clipEnd: number;
   /** Source bounds of the clip holding this word, used to distinguish a real cut from a continuous split (e.g. a punch-in). */
   clipSourceIn?: number; clipSourceOut?: number;
@@ -147,7 +147,8 @@ export function joinSides(sides: JoinSide[]) {
     .sort(([a], [b]) => a.timelineEnd - b.timelineEnd);
 }
 
-function placements(project: Project, tl: Timeline): Placement[] {
+/** Every clip of a version whose sound plays, by its track and the stretch of its recording. */
+export function placements(project: Project, tl: Timeline): Placement[] {
   const audible = new Set(project.media.filter(carriesAudio).map(m => m.id));
   return tl.tracks.filter(t => t.kind !== "caption" && !t.muted).flatMap(t => t.clips.flatMap(c =>
     c.kind === "media" && c.enabled && c.volume > 0 && audible.has(c.mediaId)

@@ -323,8 +323,8 @@ describe("style_guide_edit authoring flow and project isolation", () => {
   });
 });
 
-describe("prompt resolution priority (chat @mention > skill @mention > default)", () => {
-  it("applies default style guide automatically and honors @mention overrides", async () => {
+describe("which styles reach the prompt: the editor's own @mention, else a skill's beside the default", () => {
+  it("applies the default style automatically, and puts one a skill names over it", async () => {
     const defGuide = (await (await api("POST", "/style-guides", {
       name: "channel-default",
       description: "Default cream look",
@@ -358,7 +358,7 @@ describe("prompt resolution priority (chat @mention > skill @mention > default)"
     expect(p2).toContain("NEON_DARK_RULE");
     expect(p2).not.toContain("DEFAULT_CREAM_RULE");
 
-    // 3. Skill mentioning @neon-dark overrides default when chat has no @mention.
+    // 3. A skill can name one for part of a video, so it comes first and the default stays for the rest (2026-12-14).
     const skillRes = await api("POST", "/skills", {
       name: "chapter-cards",
       description: "Builds chapter cards",
@@ -374,9 +374,9 @@ describe("prompt resolution priority (chat @mention > skill @mention > default)"
     const p3 = await prompt(t3);
     expect(p3).toContain("@neon-dark");
     expect(p3).toContain("NEON_DARK_RULE");
-    expect(p3).not.toContain("DEFAULT_CREAM_RULE");
+    expect(p3.indexOf("DEFAULT_CREAM_RULE")).toBeGreaterThan(p3.indexOf("NEON_DARK_RULE"));
 
-    // 4. Skill mentioning @neon-dark next to markdown formatting still overrides default.
+    // 4. A name beside markdown formatting is read the same.
     const boldSkillRes = await api("POST", "/skills", {
       name: "chapter-cards-bold",
       description: "Builds chapter cards",
@@ -390,8 +390,8 @@ describe("prompt resolution priority (chat @mention > skill @mention > default)"
       context: { skillIds: [boldSkill.id] },
     })).json() as { task: Task }).task;
     const p4 = await prompt(t4);
+    expect(p4.indexOf("DEFAULT_CREAM_RULE")).toBeGreaterThan(p4.indexOf("NEON_DARK_RULE"));
     expect(p4).toContain("NEON_DARK_RULE");
-    expect(p4).not.toContain("DEFAULT_CREAM_RULE");
     expect(defGuide.id).not.toBe(altGuide.id);
   });
 

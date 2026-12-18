@@ -182,6 +182,11 @@ const ClipBase = z.object({
   pictureLayer: z.number().int().optional(),
   /** Free-form label shown in the UI. */
   label: z.string().optional(),
+  /**
+   * The saved shot that laid this clip and which of its layers it is, so laying one there again takes its place.
+   * `recording`: the video's own footage, framed as the shot has it, until something frames it another way.
+   */
+  shot: z.object({ id: Id, layer: z.number().int().nonnegative(), fixed: z.literal(true).optional(), recording: z.literal(true).optional() }).optional(),
   /** Soft-disable without removing. */
   enabled: z.boolean().default(true),
 });

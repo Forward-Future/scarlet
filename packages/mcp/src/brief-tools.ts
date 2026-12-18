@@ -8,6 +8,8 @@ import { errorText } from "./tool-result.js";
 export const TOOL_HELP = "tool_help";
 /** The tool a harness that lists tools briefly calls every tool not listed on its own through. */
 export const TOOL_CALL = "tool_call";
+/** The one tool a run has to call itself. */
+const QUESTION = "task_question";
 /**
  * Claude Code's `_meta` key for a tool it sends whole from the start instead of behind tool search. A harness that lists
  * tools briefly sends the same tools whole, so "the tools nearly every request reads" is said once.
@@ -31,6 +33,32 @@ const scarletName = (given: string) => given.trim().replace(/^(mcp__scarlet__|mc
 const CALL_LEAD = "Calls one of Scarlet's tools listed below by its name, with its arguments, and returns that tool's own result. " +
   `For argument forms Scarlet hasn't already documented in the request, read ${TOOL_HELP} before first use. The tool checks its own arguments ` +
   "and says what it couldn't take. A tool listed on its own, outside this list, is called directly.";
+
+/** What agy names a call's tool and arguments in its own wrapper, which runs copied here in 76 of 8,649 calls to 2026-12-14. */
+const NAMED = ["name", "Name", "tool", "Tool", "toolName", "ToolName", "tool_name"];
+const GIVEN = ["arguments", "Arguments", "args", "Args", "params", "Params", "parameters", "Parameters", "input"];
+
+/** What a call to `tool_help` asks for, under whatever name it gives them: `{"Name": …}` was sent back for a second try (2026-12-16). */
+function helpAsMeant(given: Record<string, unknown>): Record<string, unknown> {
+  const names = [...NAMED, "names", "Names", "tools", "Tools"].flatMap(key => given[key]).filter((name): name is string => typeof name === "string" && !!name.trim());
+  return names.length > 1 ? { names } : names.length ? { name: names[0] } : given;
+}
+
+/** A call's arguments as given, or written out as text, as agy writes its own. */
+function asObject(value: unknown): Record<string, unknown> | undefined {
+  if (isSchema(value)) return value;
+  if (typeof value !== "string" || !value.trim().startsWith("{")) return undefined;
+  try { const read: unknown = JSON.parse(value); return isSchema(read) ? read : undefined; } catch { return undefined; }
+}
+
+/** The tool a call through `tool_call` names and what it gives it: under those names, or its arguments with none round them. */
+export function callAsMeant(given: Record<string, unknown>): { name?: string; args: Record<string, unknown> } {
+  const name = NAMED.map(key => given[key]).find((value): value is string => typeof value === "string" && !!value.trim());
+  const named = GIVEN.map(key => asObject(given[key])).find(value => value !== undefined);
+  if (named) return { ...(name && { name }), args: named };
+  const wrapper = new Set([...NAMED, ...GIVEN, "ServerName"]);
+  return { ...(name && { name }), args: Object.fromEntries(Object.entries(given).filter(([key]) => !wrapper.has(key))) };
+}
 
 type ListTools = (request: { method: "tools/list"; params?: unknown }, extra: unknown) => Promise<{ tools: Tool[] }>;
 type CallTool = (request: { method: "tools/call"; params: { name: string; arguments?: Record<string, unknown> } }, extra: unknown) => Promise<CallToolResult>;
@@ -121,9 +149,10 @@ function unionAnnotations(tools: readonly Tool[]): ToolAnnotations {
  * whole, and every other tool by its name and first sentence in `tool_call`'s description, which calls it by name.
  * `tool_help` gives a tool's whole description and parameters, budgeted under `maxChars` (`AgentCapabilities.resultChars`)
  * so the harness keeps replies inline instead of spilling them to a file. The listing grows by one index line per tool,
- * whatever the tool's size. Called once every tool is registered.
+ * whatever the tool's size. Called once every tool is registered. `taking` names the tools that take a call's arguments
+ * as they stand, for one sent without a tool's name.
  */
-export function listToolsBriefly(server: McpServer, maxChars = DEFAULT_RESULT_CHARS, maxDescriptionChars?: number) {
+export function listToolsBriefly(server: McpServer, maxChars = DEFAULT_RESULT_CHARS, maxDescriptionChars?: number, taking?: (args: Record<string, unknown>) => string[]) {
   // The SDK lists registered tools from this handler. Wrapping it keeps its conversion of each tool's input schema.
   const handlers = (server.server as unknown as { _requestHandlers?: Map<string, ListTools | CallTool> })._requestHandlers;
   const listed = handlers?.get("tools/list") as ListTools | undefined;
@@ -185,12 +214,26 @@ export function listToolsBriefly(server: McpServer, maxChars = DEFAULT_RESULT_CH
     const tool = scarletTools(tools).find(t => t.name === scarletName(name));
     if (!tool) return scarletName(name) === TOOL_CALL ? errorText(`Give ${TOOL_CALL} the name of the tool to call.`) : errorText(unknownName([name], tools));
     // A question stops the run once its harness sees it asked, which it sees only of a call made directly.
-    if (isWhole(tool)) return errorText(`${tool.name} is listed on its own: call it directly.`);
+    if (tool.name === QUESTION) return errorText(`${tool.name} is listed on its own: call it directly.`);
     // The SDK's own call, as the harness would make it: the tool's parameters check the arguments, and its result,
     // pictures and errors included, comes back as it is. Read at the call, so whatever wraps the handler sees it.
     const call = handlers.get("tools/call") as CallTool;
     return await call({ method: "tools/call", params: { name: tool.name, arguments: args ?? {} } }, extra);
   });
+
+  const called = handlers.get("tools/call") as CallTool;
+  handlers.set("tools/call", (async (request: Parameters<CallTool>[0], extra: unknown) => {
+    if (request.params.name === TOOL_HELP) return called({ ...request, params: { ...request.params, arguments: helpAsMeant(request.params.arguments ?? {}) } }, extra);
+    if (request.params.name !== TOOL_CALL) return called(request, extra);
+    const { name, args } = callAsMeant(request.params.arguments ?? {});
+    const through = (name: string) => called({ ...request, params: { ...request.params, arguments: { name, arguments: args } } }, extra);
+    if (name) return through(name);
+    // Its arguments may say which tool it is. One that only reads is called; one that changes something is named, to be called by name.
+    const fits = Object.keys(args).length ? taking?.(args) ?? [] : [];
+    const only = fits.length === 1 ? (await everyTool(extra)).find(t => t.name === fits[0]) : undefined;
+    if (only?.annotations?.readOnlyHint) return through(only.name);
+    return errorText(`Give ${TOOL_CALL} the name of the tool to call.${fits.length ? ` These arguments fit ${fits.slice(0, 6).join(", ")}.` : ""}`);
+  }) satisfies CallTool);
 
   handlers.set("tools/list", (async (_request: unknown, extra: unknown) => {
     const tools = await everyTool(extra);

@@ -5,13 +5,12 @@
  */
 import { createHash, randomUUID } from "node:crypto";
 import { lstat, readdir, readFile, realpath } from "node:fs/promises";
-import { basename, dirname, isAbsolute, join, relative, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { z } from "zod/v3";
 import {
   BUILT_IN_STYLE_SOUNDS,
   CapturePhrases,
   dbToLinearGain,
-  decodeHtmlEntities,
   extractGraphicSlots,
   GraphicFieldValue,
   GraphicReplacement,
@@ -33,18 +32,29 @@ import {
   type StyleGuideRecord,
   type Task,
   type TaskEvent,
+  styleGuideShot,
+  StyleGuideShotEdits,
+  readOnAPhone,
 } from "@scarlet/shared";
-import { applyOps, makeMediaClip, makeTrack, type Author } from "@scarlet/timeline";
+import { applyOps, describeShot, makeMediaClip, makeTrack, type Author } from "@scarlet/timeline";
 import type { MediaSession } from "./media-session.js";
 import type { SessionErrorHelpers } from "./media-state.js";
 import type { RecordingAreas } from "./show-area.js";
 import { CAMERA_MOTION_NEXT, newCameraMotions, type CameraMotionIssue } from "./camera-motion.js";
 import { computeFramingPlan, FramingSpecSchema, type PlanFramingDeps } from "./framing-plan.js";
 import { clearanceOption, type CameraCheck } from "./graphic-clearance.js";
+import { DRAWN_NEXT, drawnOffTheVoice } from "./highlight-timing.js";
 import { graphicChecks, visualWords } from "./visual-cues.js";
 import { round3 } from "./analysis.js";
 import { percentBox } from "./mcp-schema.js";
+import type { Explained } from "./explained.js";
+import { fromPageFolder, fromTaskFolder, namedFiles } from "./page-files.js";
+import { biggerThanSaved, ShotCheckInput, styleFiles, type ShotCard, type Shots, type ShotUse } from "./shots.js";
 import { errorText, json, notePreparing, type ToolRegistrar, type ToolResult } from "./tool-result.js";
+
+/** Search results a call returns at most. One that asks for more gets as many: refused, five searches for 20 were each sent again (2026-12-16). */
+const MOST_RESULTS = 8;
+const resultLimit = z.number().int().min(1).transform(n => Math.min(n, MOST_RESULTS)).optional().describe(`Search results to return, default 6; ${MOST_RESULTS} is the most there are`);
 
 const TemplateField = z.union([
   ...GraphicFieldValue.options,
@@ -57,6 +67,9 @@ const TemplateField = z.union([
     area: percentBox.optional().describe("Optional crop [left, top, right, bottom] in percent of the source picture, kept at full native pixels"),
   }),
 ]);
+
+const textTallNext = (canvas: { width: number; height: number }, inShot: boolean) => `\`textTall\` is how tall most of the text is at that check, in percent of the video's height, with the graphic at ${inShot ? "the size the shot plays it" : "its own size"}. ` +
+  readOnAPhone(canvas);
 
 interface GraphicsDeps {
   session: MediaSession;
@@ -74,6 +87,8 @@ interface GraphicsDeps {
   /** Ephemeral harness directory (`SCARLET_GEMINI_DIR`) for reading generated images saved in the run's own brain folder. */
   geminiDir?: string;
   postEvent?(ev: Omit<TaskEvent, "taskId">): Promise<{ posted: boolean; error?: string }>;
+  /** The task artifact directory. */
+  artifactDir(): Promise<string> | string;
   /** A file in the task artifact directory. */
   readArtifact(path: string): Promise<Buffer<ArrayBuffer>>;
   /** Write a file there, and say where it went. */
@@ -83,7 +98,13 @@ interface GraphicsDeps {
   /** Saved show-area bounds for in-memory `framing` previews. */
   recordingAreas?(mediaId: string, waitSeconds?: number): Promise<RecordingAreas | undefined>;
   errors?: Pick<SessionErrorHelpers, "withoutOnce" | "unavailableOnce">;
+  /** The editor's saved shots. */
+  shots?: Shots;
+  explained?: Explained;
 }
+
+/** A picture drawn for a saved shot, checked with the whole shot laid. `alone` when it is only part of the shot's stretch. */
+interface ShotCheck { use: ShotUse; card: ShotCard; version: string; alone?: { from: number; to: number } }
 
 const MAX_INLINE_GENERATED_IMAGE_BYTES = 4 * 1024 * 1024;
 const MAX_SUBMIT_IMAGE_BYTES = 32 * 1024 * 1024;
@@ -168,52 +189,27 @@ async function readBrainImage(geminiDir: string, requestedPath: string): Promise
   return undefined;
 }
 
-/**
- * The files a page links to by a path relative to it, each once, as a browser reads the link: HTML escapes and percent
- * codes decoded, and as written when it isn't valid percent-encoding. Links with a scheme and absolute paths are left out.
- */
-export function relativeLinks(html: string): string[] {
-  const links = new Set<string>();
-  for (const match of html.matchAll(/(?:\b(?:src|href)\s*=\s*|url\(\s*)(?:"([^"]*)"|'([^']*)'|([^"')\s>]+))/gi)) {
-    let link = decodeHtmlEntities(match[1] ?? match[2] ?? match[3] ?? "").trim().split(/[?#]/, 1)[0]!;
-    if (!link) continue;
-    try { link = decodeURIComponent(link); } catch { /* A stray % is part of the file's name. */ }
-    if (/^[a-z][a-z0-9+.-]*:/i.test(link) || link.startsWith("/") || link.startsWith("\\")) continue;
-    links.add(link);
-  }
-  return [...links];
-}
-
-/** Quoted local asset filenames inside inline scripts (e.g. `"shot.png"`), bundled only when the file exists on disk. */
-function scriptAssetLinks(html: string): string[] {
-  const links = new Set<string>();
-  for (const match of html.matchAll(/(?:"([^"\r\n<>]{1,240})"|'([^'\r\n<>]{1,240})')/g)) {
-    let link = (match[1] ?? match[2] ?? "").trim().split(/[?#]/, 1)[0]!;
-    if (!link || !/\.(?:png|jpe?g|webp|gif|svg|avif|woff2?|ttf|otf)$/i.test(link)) continue;
-    try { link = decodeURIComponent(link); } catch { /* Keep literal if not percent-encoded. */ }
-    if (/^[a-z][a-z0-9+.-]*:/i.test(link) || link.startsWith("/") || link.startsWith("\\")) continue;
-    links.add(link);
-  }
-  return [...links];
-}
-
 function offersGraphicOptions(task?: Task): boolean {
   // A follow-up repair can have "none" even when the original request was a dialogue pass.
   // Leave older tasks without a recorded operation on their original tool listing too.
   if (!task) return false;
-  // A whole-video edit can include both a first cut and graphics in the same request.
-  const operation = task.context.dialogueOperation;
-  if (operation !== "none" && !(operation === "first-cut" && task.kind === "edit")) return false;
-  const { reviewRepair, dialogueRange, layers, cutIndex, reviewAllCuts, handOff } = task.context;
+  const { dialogueOperation: operation, reviewRepair, dialogueRange, layers, cutIndex, reviewAllCuts, handOff } = task.context;
+  const graphicsHandOff = task.kind === "hand_off" && handOff?.typeId === "motion-graphics";
+  // A whole-video edit can include both a first cut and graphics in the same request, and often hands the graphics to
+  // another model. That one draws the most: 57 calls and 66 minutes of waiting in one edit (2026-12-15).
+  if (operation !== "none" && !(operation === "first-cut" && (task.kind === "edit" || graphicsHandOff))) return false;
   if (reviewRepair || dialogueRange || layers?.includes("footage")) return false;
   if (cutIndex !== undefined || reviewAllCuts || task.stagedCutRevision || task.cutConflict) return false;
-  return isProjectEditTask(task) || (task.kind === "hand_off" && handOff?.typeId === "motion-graphics");
+  return isProjectEditTask(task) || graphicsHandOff;
 }
 
 export function registerGraphics(deps: GraphicsDeps) {
   const { tool, client } = deps;
   // Retain only the geometry and what the planned camera does across a queued render, never the pictures or timeline.
   const queuedChecks = new Map<string, { camera?: CameraCheck; motion: CameraMotionIssue[] }>();
+  const queuedShots = new Map<string, ShotCheck>();
+  /** Queued drawings whose place in the video was given. */
+  const queuedPlaces = new Set<string>();
   const planDeps: PlanFramingDeps = {
     client, projectId: deps.projectId,
     recordingAreas: deps.recordingAreas ?? (async () => undefined),
@@ -221,19 +217,39 @@ export function registerGraphics(deps: GraphicsDeps) {
     unavailableOnce: deps.errors?.unavailableOnce ?? (() => {}),
   };
 
-  /** The page a harness with file tools wrote, and the files it links to by relative path (HTML attributes, CSS url, or JS strings). */
-  async function pageFromArtifact(path: string, extraAssets: readonly string[] = []): Promise<{ html: string; assets: Array<{ name: string; data: Buffer<ArrayBuffer> }> }> {
-    const html = (await deps.readArtifact(path)).toString("utf8");
-    const folder = dirname(path);
-    const assets: Array<{ name: string; data: Buffer<ArrayBuffer> }> = [];
-    const seen = new Set<string>();
-    for (const link of [...relativeLinks(html), ...scriptAssetLinks(html), ...extraAssets]) {
-      if (seen.has(link)) continue;
-      seen.add(link);
-      const data = await deps.readArtifact(join(folder, link)).catch(() => undefined);
-      if (data) assets.push({ name: link, data });
+  type SentFile = { name: string; data: Buffer<ArrayBuffer> };
+
+  /** What the model wrote for a page, with the task files it names: by a path relative to the page, or by their whole address. `pagePath` is where the page itself is, when it was sent as a file. */
+  async function withItsFiles<T extends { html?: string; replacements?: GraphicReplacement[]; fields?: Record<string, z.infer<typeof TemplateField>> }>(
+    written: T, pagePath?: string, extraAssets: readonly string[] = [],
+  ): Promise<T & { assets: SentFile[] }> {
+    const dir = await deps.artifactDir();
+    const dirs = [...new Set([dir, await realpath(dir).catch(() => dir)])];
+    const own = (text: string) => fromTaskFolder(text, dirs);
+    // Inside the task's folder, however the path was written: the prompt gives that folder by its whole address.
+    const inside = pagePath && dirs.map(d => relative(d, resolve(dir, pagePath))).find(p => p && !p.startsWith("..") && !isAbsolute(p));
+    const folder = inside ? dirname(inside) : undefined;
+    const html = written.html === undefined ? undefined : fromPageFolder(own(written.html), dir, folder ?? ".");
+    // The page it changes was saved with the addresses rewritten, so what is looked for in it is rewritten too. A path
+    // that climbs can only be from a page in a folder of the task's.
+    const change = (text: string) => fromPageFolder(own(text), dir, "page");
+    const replacements = written.replacements?.map(c => ({ ...c, find: change(c.find), replace: change(c.replace) }));
+    const fields = written.fields && Object.fromEntries(Object.entries(written.fields).map(([slot, value]) => [slot, typeof value === "string" ? own(value) : value]));
+    const assets: SentFile[] = [];
+    const bring = async (name: string, path: string) => {
+      if (assets.some(asset => asset.name === name)) return;
+      const data = await deps.readArtifact(path).catch(() => undefined);
+      if (data) assets.push({ name, data });
+    };
+    // A slot's words can themselves be a file's name: only a whole address brings one in.
+    const slots = Object.entries(fields ?? {}).flatMap(([slot, value]) => typeof value === "string" && value !== written.fields![slot] ? [JSON.stringify(value)] : []);
+    // A change can be a whole piece of the page, or a name alone.
+    const changes = (replacements ?? []).flatMap(({ replace }) => [replace, JSON.stringify(replace)]);
+    for (const text of [html, ...changes, ...slots]) {
+      if (text) for (const { name, path } of namedFiles(text, dir, folder)) await bring(name, path);
     }
-    return { html, assets };
+    for (const name of extraAssets) await bring(name, join(folder ?? ".", name));
+    return { ...written, ...(html !== undefined && { html }), ...(replacements && { replacements }), ...(fields && { fields }), assets };
   }
 
   /**
@@ -245,7 +261,7 @@ export function registerGraphics(deps: GraphicsDeps) {
   /** Only an explicit file or recording-frame slot attaches an image. A caption can itself be a file name. */
   async function picturesInFields(given: Record<string, z.infer<typeof TemplateField>>) {
     const fields: Record<string, GraphicFieldValue> = {};
-    const assets: Array<{ name: string; data: Buffer<ArrayBuffer> }> = [];
+    const assets: SentFile[] = [];
     const attached = new Map<string, string>();
     for (const [slot, value] of Object.entries(given)) {
       if (typeof value !== "object" || Array.isArray(value)) { fields[slot] = value; continue; }
@@ -279,7 +295,31 @@ export function registerGraphics(deps: GraphicsDeps) {
     return { fields, assets };
   }
 
-  const checkPictures = (checks: GraphicRenderResponse["checks"]): ToolResult["content"] => {
+  /** The whole shot as it will play with a picture just drawn for it: its framing, copies, shade and card, moving together. */
+  const shotPictures = async (check: ShotCheck, mediaId: string, times: readonly number[], problems: string[]): Promise<ToolResult["content"]> => {
+    if (!deps.shots) return [];
+    try {
+      const [base, { project }] = await Promise.all([deps.session.peekTimeline(check.version), deps.session.getProject()]);
+      const laid = await deps.shots.lay(base, project, { ...check.use, pictures: [{ mediaId, part: check.card.part, ...check.alone }] }, { found: check.card.found, withoutPictures: true });
+      for (const landed of laid.landed) {
+        const further = biggerThanSaved(landed);
+        if (further) problems.push(`In the shot it ${further}: the framing leaves room for the saved one.`);
+      }
+      for (const { past, box } of laid.landed) if (past.length) problems.push(`In the shot it runs past the ${past.join(" and the ")} of the video, from ${Math.round(box[1] * 100)}% to ${Math.round(box[3] * 100)}% down and ${Math.round(box[0] * 100)}% to ${Math.round(box[2] * 100)}% across.`);
+      const lost = Math.max(0, ...laid.pages.filter(p => p.mediaId === mediaId).map(p => p.hidden)), at = check.card.place ?? project.settings;
+      if (lost >= 0.01) problems.push(`In the shot ${Math.round(lost * 100)}% of it doesn't show: its place there is ${at.width}×${at.height}, another shape.`);
+      if (!deps.caps.images) return [];
+      const end = check.alone?.to ?? check.card.start + check.card.seconds, start = check.alone?.from ?? check.card.start;
+      const moments = [...new Set(times.map(t => round3(Math.min(start + t, end - 1 / project.settings.fps))))];
+      const { pictures } = await client.timelinePictures(deps.projectId, { version: check.version, times: moments, width: 960, ops: laid.ops });
+      return pictures.flatMap(p => [{ type: "text" as const, text: `“${check.card.found.shot.name}” at ${p.time.toFixed(2)} s:` }, { type: "image" as const, mimeType: "image/jpeg", data: p.jpeg }]);
+    } catch (err) {
+      deps.errors?.unavailableOnce?.("the picture of the whole shot", err);
+      return [];
+    }
+  };
+
+  const checkPictures = (checks: GraphicRenderResponse["checks"], ofShot?: string): ToolResult["content"] => {
     const content: ToolResult["content"] = [];
     if (!deps.caps.images) return content;
     for (const c of checks) {
@@ -287,7 +327,7 @@ export function registerGraphics(deps: GraphicsDeps) {
       if (c.backgroundJpeg) {
         content.push({ type: "text", text: `At +${c.time.toFixed(3)} s, same framing without and with the new graphic:` },
           { type: "image", mimeType: "image/jpeg", data: c.backgroundJpeg });
-      }
+      } else if (ofShot) content.push({ type: "text", text: `“${ofShot}” alone at +${c.time.toFixed(3)} s:` });
       content.push({ type: "image", mimeType: "image/jpeg", data: c.jpeg });
     }
     return content;
@@ -298,25 +338,26 @@ export function registerGraphics(deps: GraphicsDeps) {
     `Draw a motion graphic and add it to the project's media as a graphic with alpha, to place over the picture with timeline_propose (addClip of the returned mediaId on a video track above the footage; its clip can be shorter than the graphic). To use a saved HTML design from the active style, pass styleGuideId, graphicId, and fields (matching its listed slots, such as screenshot, image, headline, highlight, entryDuration or exitDuration — pass "" or [] to hide optional slots, pass {path} for a file in your task folder, or pass {mediaId, t, area?} to pull a full-native-resolution lossless PNG directly from a project screen recording or camera; when offered, match entryDuration and exitDuration to the camera glides in seconds, including both in the render length. Use 0 for a hard cut with no glide) or replacements (for custom templates without named slots) and omit html: Scarlet fills the saved template on the server so its exact brand geometry, masking, and motion stay intact without redrawing from scratch, and reuses an identical already-rendered graphic automatically. Saved designs keep the project's frame rate automatically (static holds render fast without lowering fps) and keep their layout and entrance motion intact. A saved template holds what its slots hold: pass "" or [] for a slot the content doesn't fill, pass custom html when no saved template fits, and control a saved template through its named fields such as exitDuration: 0 rather than replacing script code. A real picture reaches a slot or a page from a project recording (screen_text finds it, then {mediaId, t, area} or media_frame) or from the live page (web_capture). For a custom graphic with no saved template, send the page as html: a complete HTML document laid out at the project's size (or width/height, the page's own pixels; a revision or style template keeps its page's) and drawn at the video's resolution either way, so text and shapes stay sharp. Keep the outer canvas transparent where the footage should show through, or use an opaque background for full-screen graphics — using viewport units or the frame's pixels. Scarlet refuses a page that can't be seen as drawn: a custom page whose animation (window.scarletSeek or CSS/Web Animations) renders every frame the same, a highlight with too little contrast to see, or a picture enlarged past its pixels. What it notices about how the page sits over the footage (text with nothing behind it, crops apart from one another, a page cut into a thin strip, a box of text with no picture in it, a dark box with nothing setting it apart) comes back in problems for you to weigh against the editor's skills and style. Time: CSS @keyframes animations, Web Animations and SVG animations are paused and set to each frame's time. A page that drives its own clock (canvas, Lottie, procedural DOM/SVG) defines window.scarletSeek(seconds), called before each frame, which may return a promise. Scarlet draws parts of the graphic in parallel tabs, each starting partway through, so window.scarletSeek(seconds) must be deterministic and stateless: compute every visual property (opacity, transform, active beat, counts) directly from seconds instead of relying on CSS transition, incremental previous-frame state, or requestAnimationFrame/setInterval loops. Fonts load from @font-face rules or installed fonts. Link fonts and pictures by absolute path or file URL (an attachment's path works)${deps.caps.files ? " or, with path, by a path relative to the page" : ""}; Scarlet keeps them with the graphic. To revise a rendered graphic, pass basedOn with fields or text replacements, then point the clip at the new mediaId (updateClip). Only custom pages accept revised html with basedOn. For another layout use a new page or saved design. For a different length, render it again with the new duration (or trim sourceIn/sourceOut on a steady hold): timeline_propose refuses changing speed on rendered graphics because time-stretching skips or repeats their frames and makes motion stutter. Returns the mediaId, the page's path, the box the graphic covers at a few moments (fractions of the frame, left/top/right/bottom), errors the page raised and files it couldn't load${deps.caps.images ? ", and pictures of those moments over the edit at checkAt (pass optional `framing` to preview the graphic over a planned camera side-shift or zoom privately without saving to the live timeline, then pass the same `framing` to timeline_propose when placing the graphic)" : ""}. Long or queued renders keep running on the server and return status "queued" or "rendering" with a jobId instead of timing out — pass that jobId back to graphic_render to collect the finished graphic without re-rendering. A page whose text asks for a font that isn't installed or loaded is not added: missingFonts names each, and installedFonts lists common families this machine has. When the editor named the font, in their words or the style guide, ask them with task_question whether they will add its file or which installed font to use; never substitute it yourself. A font only you chose: pick an installed one and render again.`,
     {
       ...(offersGraphicOptions(deps.task) && {
-        previewOnly: z.boolean().optional().describe("Check a representative template before rendering a batch. Draw only checkTimes at final resolution over the planned footage, with layout, source size and legibility checks. No media added. For custom HTML set width and height to the CSS design size, even for 4K output. Omit previewOnly to render all frames."),
+        previewOnly: z.boolean().optional().describe("Check a representative template before rendering a batch. Draw only checkTimes at final resolution over the planned footage (with `shot`, its card alone), with layout, source size and legibility checks. No media added. For custom HTML set width and height to the CSS design size, even for 4K output. Omit previewOnly to render all frames."),
         background: z.boolean().optional().describe("Start an independent render and return its jobId immediately so other work can continue. Collect with jobId before placing the graphic or finishing the task."),
       }),
       jobId: z.string().trim().min(1).optional().describe("A queued or in-progress graphic render id returned by an earlier graphic_render call, to wait for its finished result"),
+      ...(deps.shots && { shot: ShotCheckInput.optional().describe("Draw the card or page of one of the editor's saved shots, for the stretch it will be laid over, in place of styleGuideId, graphicId, duration, checkAt and framing: the shot has its design, settings and length, so `fields` needs only what this moment shows. The pictures returned are the whole shot as it will play. Then lay it with timeline_propose `shots`. graphicId names which picture, when the shot has several; html, path or basedOn draws that picture another way, and a page to read in a shot that has the screen recording, in the shape of its place there. For one of several pictures in turn, give checkAt and duration") }),
       styleGuideId: z.string().trim().min(1).max(120).optional().describe("Library style guide id (or @name) owning graphicId — instantiates the saved HTML template server-side without sending html"),
       graphicId: z.string().trim().min(1).max(120).optional().describe("Saved HTML graphic id (or name) inside styleGuideId"),
-      fields: z.record(TemplateField).optional().describe("Slot values to fill into the saved style graphic (or basedOn graphic), e.g. headline, excerpt, highlight (string or string[]), ticker, duration-synced highlightStart/highlightEnd, entryDuration and exitDuration (seconds, when offered by the design, 0 for a cut); pass \"\" or [] to hide an optional slot. For a picture saved in the task folder pass {path: 'capture.png'} (including for web_capture or media_frame output), or pass {mediaId, t, area?} to pull a full-native-resolution lossless PNG directly from a project screen recording or camera without writing temp files. Plain strings remain literal. Supply original images or high-resolution web_capture files. A crop with too few pixels for its saved layout returns the visible and required sizes so you can recapture or reframe"),
+      fields: z.record(TemplateField).optional().describe("Slot values to fill into the saved style graphic (or basedOn graphic), e.g. headline, excerpt, highlight (string or string[]), ticker, duration-synced highlightStart/highlightEnd, entryDuration and exitDuration (seconds, when offered by the design, 0 for a cut); pass \"\" or [] to hide an optional slot. For a highlight that follows the voice, screen_reading with `picture` gives each line's box and seconds. For a picture saved in the task folder pass {path: 'capture.png'} (including for web_capture or media_frame output), or pass {mediaId, t, area?} to pull a full-native-resolution lossless PNG directly from a project screen recording or camera without writing temp files. Plain strings remain literal. Supply original images or high-resolution web_capture files. A crop with fewer pixels than its place fills comes back with both sizes, and one enlarged one and a half times or more isn't drawn"),
       replacements: z.array(GraphicReplacement).max(60).optional().describe("For saved designs and their revisions, replace only visible text. Markup, styles and motion stay intact. Custom pages without a saved design also allow code replacements"),
       html: z.string().min(1).max(500_000).optional().describe("Custom complete HTML document (omit when using styleGuideId + graphicId)"),
       ...(deps.caps.files ? {
         path: z.string().optional().describe("Or an HTML file in the task artifact directory"),
         assets: z.array(z.string().trim().min(1)).max(40).optional().describe("Optional relative paths of extra files in the task artifact directory to bundle beside `path` (HTML/CSS links and quoted image/font names in scripts are also bundled automatically)"),
       } : {}),
-      retime: z.literal("stretch").optional().describe("With basedOn and duration, scale the original animation across the new duration at project fps. Omit to keep its clock."),
+      retime: z.enum(["stretch", "keep"]).optional().describe("How the animation fits another duration. stretch, with basedOn: all of it is scaled to the new one, at project fps. keep: it plays by its own clock, as every graphic does except the picture of a saved shot, whose way in and out keep their pace while the part it sits still in stretches or shortens to fit (`timing` says when)"),
       basedOn: z.string().optional().describe("mediaId of the graphic this revises"),
       duration: z.number().positive().max(600).optional().describe("Seconds; defaults to the saved style graphic's or revised graphic's duration"),
       width: z.number().int().positive().max(8192).optional(),
       height: z.number().int().positive().max(8192).optional(),
-      fps: z.number().positive().max(120).optional().describe("Frame rate for custom graphics (defaults to the project frame rate; low frame rates below 24 fps are upgraded to the project frame rate so motion stays smooth). Saved designs keep the project frame rate."),
+      fps: z.number().positive().max(120).optional().describe("Frame rate for custom graphics (defaults to the project frame rate; below 24 its motion shows its steps, and `problems` says so). Saved designs keep the project frame rate."),
       name: z.string().trim().min(1).max(200).optional().describe("How the media list names it"),
       checkAt: z.number().nonnegative().optional().describe("Timeline start of the whole graphic including its entrance, in seconds. For an entrance with a camera move, use the start of that move. Defaults to the playhead"),
       framing: FramingSpecSchema.optional().describe("Optional planned camera framing ({ mediaId, trackId?, framings, to? }, same shape as timeline_framing) applied ONLY in memory for this preview — never saved to the live timeline — so you can check the graphic over a shifted or zoomed camera before saving both together with timeline_propose"),
@@ -324,13 +365,17 @@ export function registerGraphics(deps: GraphicsDeps) {
       checkTimes: z.array(z.number().nonnegative()).max(6).optional().describe("Seconds into the graphic to check. Defaults include holds and camera moves at the edges."),
     },
     async (args) => {
-      const { jobId, styleGuideId, graphicId, fields, replacements, html, basedOn, duration, width, height, fps, name, checkAt, framing, checkTimes, keepClear } = args;
+      const { jobId, replacements, html, basedOn, width, height, fps, name, framing, checkTimes, keepClear } = args;
+      let { styleGuideId, graphicId, fields, duration, checkAt } = args;
+      const shot = (args as { shot?: ShotUse }).shot;
       const path = (args as { path?: string }).path;
       const extraAssets = (args as { assets?: string[] }).assets;
       const waitSeconds = deps.waitLeft ? deps.waitLeft(20, 200) : 200;
       let outcome;
       const queued = jobId ? queuedChecks.get(jobId) : undefined;
       let camera = queued?.camera;
+      let shotCheck = jobId ? queuedShots.get(jobId) : undefined;
+      let placed = !!jobId && queuedPlaces.has(jobId);
       let previewCameraMotion = queued?.motion ?? [];
       if (jobId) {
         // It is drawn as it was asked for, so anything else sent along would be dropped.
@@ -340,16 +385,41 @@ export function registerGraphics(deps: GraphicsDeps) {
         outcome = await client.waitGraphicRender(deps.projectId, jobId, waitSeconds);
       } else {
         if (html !== undefined && path !== undefined) return errorText("Send html or path, not both.");
+        let shotOps: Array<Record<string, unknown>> | undefined;
+        if (shot && deps.shots) {
+          if (framing || keepClear) return errorText("A saved shot has its own framing: pass shot without framing or keepClear.");
+          const [{ project }, base] = await Promise.all([deps.session.getProject(), deps.session.headTimelineOrNull()]);
+          if (!base || base.version === "draft") return errorText("There is no saved timeline to lay a shot on yet.");
+          const card = await deps.shots.card(base, project, shot, graphicId, !!styleGuideId), from = checkAt ?? card.start;
+          // The style named beside a shot is the one it is saved in, unless a design named with it is another one to draw there.
+          const otherDesign = !!styleGuideId && !!graphicId && ![card.part, card.graphicId].some(own => own?.toLowerCase() === graphicId!.trim().toLowerCase());
+          if (!otherDesign) styleGuideId = graphicId = undefined;
+          if (!otherDesign && html === undefined && path === undefined && basedOn === undefined) {
+            if (!card.graphicId) return errorText(`“${card.part}” in “${card.found.shot.name}” is any image or clip, with no design to draw. Give its mediaId in timeline_propose \`shots[].pictures\`, or draw a page for it here with html.`);
+            styleGuideId = card.found.guide.id;
+            graphicId = card.graphicId;
+            fields = { ...card.fields, ...fields };
+          }
+          if (checkAt !== undefined || duration !== undefined) {
+            const last = round3(card.start + card.seconds);
+            if (from >= last || from < card.start - 0.05) return errorText(`checkAt must fall in that picture's place in the shot, ${card.start}–${last} s.`);
+            shotCheck = { use: shot, card, version: base.version, alone: { from, to: Math.min(last, from + (duration ?? last - from)) } };
+            duration ??= round3(last - from);
+          } else shotCheck = { use: shot, card, version: base.version };
+          duration ??= card.seconds;
+          checkAt = from;
+          shotOps = card.ops as Array<Record<string, unknown>>;
+        }
         if ((styleGuideId && !graphicId) || (!styleGuideId && graphicId)) {
           return errorText("Pass both styleGuideId and graphicId to instantiate a saved style graphic.");
         }
         if (styleGuideId && (html !== undefined || path !== undefined || basedOn !== undefined)) {
           return errorText("Pass styleGuideId + graphicId without html, path, or basedOn.");
         }
-        const page = path ? await pageFromArtifact(path, extraAssets) : undefined;
-        const pictures = fields && await picturesInFields(fields);
-        let checkOps: Array<Record<string, unknown>> | undefined;
-        let checkVersion: string | undefined;
+        const page = await withItsFiles({ html: path ? (await deps.readArtifact(path)).toString("utf8") : html, replacements, fields }, path, extraAssets);
+        const pictures = page.fields && await picturesInFields(page.fields);
+        let checkOps = shotOps;
+        let checkVersion = shotCheck?.version;
         if (framing) {
           const [{ project }, base] = await Promise.all([deps.session.getProject(), deps.session.headTimelineOrNull()]);
           if (!base || base.version === "draft") {
@@ -367,28 +437,39 @@ export function registerGraphics(deps: GraphicsDeps) {
             previewCameraMotion = newCameraMotions(base, applyOps(base, plan.ops), project.media, project.settings);
           } catch { /* ignore invalid preview ops */ }
         }
+        placed = checkAt !== undefined;
         const context = deps.task?.context;
         const playhead = context && !context.mediaId ? context.time : undefined;
+        // The shot puts its card in place once it is drawn. Over the video without that, a layout check showed it where it won't be (2026-12-15).
+        const alone = !!shotCheck && args.previewOnly === true;
         const fd = new FormData();
         fd.append("options", JSON.stringify({
-          styleGuideId, graphicId, fields: pictures?.fields, replacements,
+          styleGuideId, graphicId, fields: pictures?.fields, replacements: page.replacements,
           basedOn, retime: args.retime, duration, width, height, fps, name, checkTimes, keepClear,
-          checkAt: checkAt ?? playhead ?? 0,
-          ...(checkVersion && { checkVersion }),
-          ...(checkOps?.length && { checkOps }),
-          pictures: deps.caps.images,
+          ...(page.html !== undefined && shotCheck?.card.place && { place: shotCheck.card.place }),
+          ...(shotCheck && { shownAt: shotCheck.card.scale }),
+          ...(!alone && { checkAt: checkAt ?? playhead ?? 0, ...(checkVersion && { checkVersion }), ...(checkOps?.length && { checkOps }) }),
+          // A shot is shown whole, once its picture is drawn. A layout check draws nothing to lay, so it shows the picture alone.
+          pictures: deps.caps.images && (!shotCheck || alone),
           provenance: { name: deps.author.name, model: deps.author.model },
         }));
-        const source = page?.html ?? html;
         // As a file, so its line breaks arrive as written.
-        if (source !== undefined) fd.append("html", new Blob([source], { type: "text/html" }), "index.html");
-        for (const asset of [...(page?.assets ?? []), ...(pictures?.assets ?? [])]) fd.append("asset", new Blob([asset.data]), asset.name);
+        if (page.html !== undefined) fd.append("html", new Blob([page.html], { type: "text/html" }), "index.html");
+        for (const asset of [...page.assets, ...(pictures?.assets ?? [])]) fd.append("asset", new Blob([asset.data]), asset.name);
         outcome = await client.startGraphicRender(deps.projectId, fd, args.background === true ? 0 : waitSeconds, args.previewOnly === true);
       }
       if (isGraphicRenderPending(outcome)) {
         if ((camera || previewCameraMotion.length) && !jobId) {
           if (queuedChecks.size >= 32) queuedChecks.delete(queuedChecks.keys().next().value!);
           queuedChecks.set(outcome.jobId, { camera, motion: previewCameraMotion });
+        }
+        if (shotCheck && !jobId) {
+          if (queuedShots.size >= 32) queuedShots.delete(queuedShots.keys().next().value!);
+          queuedShots.set(outcome.jobId, shotCheck);
+        }
+        if (placed && !jobId) {
+          if (queuedPlaces.size >= 32) queuedPlaces.delete(queuedPlaces.values().next().value!);
+          queuedPlaces.add(outcome.jobId);
         }
         notePreparing();
         const detail = outcome.status === "queued"
@@ -399,9 +480,11 @@ export function registerGraphics(deps: GraphicsDeps) {
           next: `${detail} No work was lost and it continues on the server. Carry on with other work, then call graphic_render with { jobId: ${JSON.stringify(outcome.jobId)} } to collect the finished graphic.`,
         });
       }
-      if (jobId) queuedChecks.delete(jobId);
+      if (jobId) { queuedChecks.delete(jobId); queuedShots.delete(jobId); queuedPlaces.delete(jobId); }
       const result = outcome;
-      const checks = result.checks.map(({ jpeg: _jpeg, backgroundJpeg: _background, ...c }) => c);
+      // In a shot the picture has its own place and move, so its box on its own page says nothing of where it lands.
+      const checks = result.checks.map(({ jpeg: _jpeg, backgroundJpeg: _background, ...c }) => shotCheck
+        ? { time: c.time, ...(c.textTall && { textTall: Math.round(c.textTall * shotCheck.card.scale * 10) / 10 }) } as typeof c : c);
       const overlap = checks.flatMap(c => (c.coveredPercent ?? []).flatMap((percent, i) => percent > 0
         ? [`At +${c.time} s, solid graphic pixels cover ${percent}% of keepClear area ${i + 1}.`] : []));
       const problems = [...result.problems, ...overlap];
@@ -413,9 +496,16 @@ export function registerGraphics(deps: GraphicsDeps) {
           const words = await visualWords(tl, [{ from, to: from + result.duration }], deps.session.transcriptWords);
           return words.length ? { version, ...graphicChecks(words, from, result.duration, checks.map(c => c.time)) } : undefined;
         }).catch(() => undefined) : undefined;
+      // Laid over the playhead for want of a place, its highlights have no words to follow yet.
+      if (placed && version && from !== undefined && result.highlights?.length) {
+        const unread = (err: unknown) => deps.errors?.unavailableOnce?.("the words said under a graphic's highlights", err);
+        const notes = await deps.session.peekTimeline(version).then(tl => drawnOffTheVoice({ client, projectId: deps.projectId, read: deps.session.transcriptWords, unread }, tl, from, result.duration, result.highlights!))
+          .catch((err: unknown) => { unread(err); return []; });
+        if (notes.length) problems.push(...notes.slice(0, -1), `${notes.at(-1)} ${DRAWN_NEXT}`);
+      }
       const alternative = camera && result.media && !result.media.graphic?.fullFrame && overlap.length
         ? clearanceOption(camera, result) : undefined;
-      const extra: ToolResult["content"] = [];
+      const extra: ToolResult["content"] = shotCheck && result.media ? await shotPictures(shotCheck, result.media.id, checks.map(c => c.time), problems) : [];
       let option;
       if (alternative && version && from !== undefined && result.media) {
         // Render on the exact version used for the original check. Never change the live cut.
@@ -448,9 +538,11 @@ export function registerGraphics(deps: GraphicsDeps) {
         }),
         ...(result.reused && { reused: true }),
         duration: result.duration, width: result.width, height: result.height, fps: result.fps,
-        ...(fadesOut && {
+        ...(result.stillFitted && { timing: `Its design runs ${round3(result.stillFitted.made)} s. ${result.stillFitted.pace ? `Its way in and out are longer than ${round3(result.duration)} s together, so they play ${result.stillFitted.pace} times as fast.`
+          : `The part it sits still in was ${result.stillFitted.made > result.duration ? "shortened" : "lengthened"} to fit, and its way in and out keep their pace.`}` }),
+        ...(fadesOut && !shotCheck && {
           fadesOut: true,
-          fadesOutNote: "The rendered picture clears at the end. Check how it moves during a smooth camera transition back to full screen. To replace a built-in fade with a slide, use fields.exitDuration: 0 when available and animate the clip with position keyframes, or check slideExitOption on the saved insert. For a hard cut, disable or trim the fade so the graphic survives at full presence until the cut.",
+          fadesOutNext: "The rendered picture clears at the end. Check how it moves during a smooth camera transition back to full screen. To replace a built-in fade with a slide, use fields.exitDuration: 0 when available and animate the clip with position keyframes, or check slideExitOption on the saved insert. For a hard cut, disable or trim the fade so the graphic survives at full presence until the cut.",
         }),
         ...(result.missingFonts.length && { missingFonts: result.missingFonts, ...(result.installedFonts && { installedFonts: result.installedFonts }),
           next: "Not added. A font the editor named: ask them whether they will add its file or which installed font to use. A font you chose: use an installed one." }),
@@ -458,12 +550,22 @@ export function registerGraphics(deps: GraphicsDeps) {
         ...(option && { clearanceOption: option }),
         ...(previewCameraMotion.length && { cameraMotion: previewCameraMotion.slice(0, 20), cameraMotionNext: CAMERA_MOTION_NEXT }),
         ...(result.keepClear && { keepClear: result.keepClear }),
-        ...(!result.media?.graphic?.fullFrame && result.checks.some(c => c.backgroundJpeg || c.coveredPercent) && {
-          clearance: "For a graphic meant to sit beside the speaker, compare the pictures with and without it. Check the whole speaker, including shoulders, hands and mic. opaqueBox bounds solid pixels in frame fractions. coveredPercent measures actual overlap with each keepClear area in order. If anything is covered unintentionally, adjust framing or layout and check again through the move and hold.",
+        ...(shotCheck && result.media && { shot: { name: shotCheck.card.found.shot.name, ...(Object.values(shotCheck.card.fields ?? {}).some(Boolean) && { savedSettings: Object.fromEntries(Object.entries(shotCheck.card.fields!).filter(([, v]) => v)) }),
+          ...(Object.keys(shotCheck.card.cuts).length && { cuts: { ...shotCheck.card.cuts, note: `The camera cuts straight to the shot (in) or away from it (out) at these seconds.${shotCheck.card.cuts.out !== undefined && fadesOut ? " The picture fades out before that." : ""}` } }),
+          next: `Lay it with timeline_propose shots: [{ shot, from: ${shotCheck.use.from}, to: ${shotCheck.use.to}, pictures: [${JSON.stringify(result.media.id)}] }].` } }),
+        ...(shotCheck && result.previewOnly && { shot: { name: shotCheck.card.found.shot.name, note: "These show its card alone. Without previewOnly the pictures are the whole shot, the card in its place." } }),
+        ...(!shotCheck && !result.media?.graphic?.fullFrame && result.checks.some(c => c.backgroundJpeg || c.coveredPercent) && {
+          clearanceNext: "For a graphic meant to sit beside the speaker, compare the pictures with and without it. Check the whole speaker, including shoulders, hands and mic. opaqueBox bounds solid pixels in frame fractions. coveredPercent measures actual overlap with each keepClear area in order. If anything is covered unintentionally, adjust framing or layout and check again through the move and hold.",
         }),
+        // The graphic is drawn and kept: a project that can't be read now doesn't lose its answer.
+        ...(checks.some(c => c.textTall) && { textTallNext: textTallNext(await deps.session.getProject().then(p => p.project.settings, () => ({ width: 16, height: 9 })), !!shotCheck) }),
+        ...(result.textUnread?.length && { textUnread: [
+          result.textUnread.includes("height") && "How tall its text is couldn't be read this time, so nothing here says whether its words are too small.",
+          result.textUnread.includes("pictures") && "The text of its pictures couldn't all be read this time, so a crop that slices a line or a highlight off its words may go unsaid here.",
+        ].filter(Boolean).join(" ") }),
         checks, ...(result.checkAt !== undefined && { checkAt: result.checkAt }), renderSeconds: round3(result.renderMs / 1000),
       };
-      return { content: [{ type: "text", text: JSON.stringify(summary) }, ...checkPictures(result.checks), ...extra] };
+      return { content: [{ type: "text", text: JSON.stringify(deps.explained ? deps.explained(summary) : summary) }, ...checkPictures(result.checks, shotCheck?.card.part), ...extra] };
     },
   );
 
@@ -503,7 +605,7 @@ export function registerGraphics(deps: GraphicsDeps) {
     "Search Wikipedia and Wikimedia Commons for public photos, portraits, logos and diagrams (with thumbnails and licenses), or download a public image file. Pass `query` to search (returns each match's index, title, description, pageUrl, imageUrl, width, height, mimeType, license, artist, attributionRequired, and preview thumbnails when images are enabled) OR pass `url` to download a verified public image file into the task artifact directory (returns path, width, height, mimeType, size, url, and `source` for `asset_add` or `{ path }` for `graphic_render`). Only public http and https image addresses.",
     {
       query: z.string().trim().min(1).max(200).optional().describe("Search keywords for Wikipedia and Wikimedia Commons images (omit when downloading by url)"),
-      limit: z.number().int().min(1).max(8).optional().describe("Maximum search results to return (1 to 8; default 6)"),
+      limit: resultLimit,
       source: z.enum(["all", "wikipedia", "commons"]).optional().describe("Search both Wikipedia lead images and Wikimedia Commons ('all', default), or only one"),
       url: z.string().trim().min(1).max(4096).optional().describe("Direct public image URL to download into the task artifact directory (omit when searching by query)"),
       path: z.string().trim().min(1).optional().describe("Where to save the downloaded image in the task artifact directory; default image-<host>-<time><ext>"),
@@ -564,7 +666,7 @@ export function registerGraphics(deps: GraphicsDeps) {
       (deps.task?.context.evidenceOnly ? " When present, postLinks lists up to 24 linked or embedded X posts on the page. These URLs are leads only. Open the original and verify its author, date and meaning before use." : ""),
     {
       url: z.string().describe("The page's web address"),
-      locate: CapturePhrases.optional().describe("Up to 8 phrases to locate in the screenshot for cropping or highlighting. quotes lists up to 3 matches per phrase, each an array of line boxes (left, top, right, bottom as fractions of the whole picture). Matches page text ignoring case and whitespace differences, not words inside images. An empty list means no complete match in view."),
+      locate: CapturePhrases.optional().describe("Up to 8 phrases to locate in the screenshot for cropping or highlighting. quotes lists up to 3 matches per phrase, each an array of line boxes (left, top, right, bottom as fractions of the whole picture). Matches page text ignoring case and whitespace differences, not words inside images. An empty list means no complete match in view. edges are the rows between the lines round a quote: a crop whose top and bottom sit on them cuts no line. screen_reading says when each line of a picture is read aloud, and finds words in one you cropped or made, with the file as `picture`."),
       width: z.number().int().min(320).max(3840).optional().describe("Browser width in CSS pixels; default 1920. A narrower window wraps the page into a narrower column with larger text within the picture. Your skill says which width a layout takes"),
       height: z.number().int().min(240).max(4000).optional().describe("Browser height in CSS pixels; default 1080"),
       scale: z.number().min(1).max(4).optional().describe("Pixels drawn per CSS pixel, 1 to 4; default 4, which over 1920 × 1080 is 8K (7680 × 4320)"),
@@ -576,8 +678,8 @@ export function registerGraphics(deps: GraphicsDeps) {
       type Box = { left: number; top: number; right: number; bottom: number };
       type Typography = { headingFontPx?: number; bodyFontPx?: number; contentWidth?: number; scrollWidth?: number };
       const shot = await deps.client.post<{ png: string; title: string; url: string; text: string; width: number; height: number; cssWidth?: number; scale?: number;
-        typography?: Typography; postLinks?: string[]; stillLoading?: true;
-        headings: Array<{ text: string; box: Box }>; quotes?: Array<{ text: string; matches: Box[][] }> }>(
+        typography?: Typography; background?: "light" | "dark"; postLinks?: string[]; stillLoading?: true;
+        headings: Array<{ text: string; box: Box }>; quotes?: Array<{ text: string; matches: Box[][]; edges?: number[] }> }>(
         `/projects/${deps.projectId}/web-captures`, { url, width, height, fullPage, locate, ...(scale !== undefined && { scale }), ...(colorScheme && { colorScheme }) });
       let host = "page";
       try { host = new URL(shot.url).hostname.replace(/^www\./, "").replace(/[^a-z0-9.-]/gi, "") || host; } catch { /* the default name */ }
@@ -601,10 +703,7 @@ export function registerGraphics(deps: GraphicsDeps) {
             estHead !== undefined ? `~${estHead}px headline` : "",
             estBody !== undefined ? `~${estBody}px body` : "",
           ].filter(Boolean).join(" / ");
-          const fix = cssWidth > 560
-            ? "For an article card beside the speaker, recapture with width: 480–560 (leaving scale omitted for 4× sharpness) so the masthead, headline, and opening lines fill a fuller card with large, readable text — or show it full-screen (Read a page)."
-            : "This page's text still reads small inside a beside-the-speaker card (small type or fixed-width layout). Consider recapturing narrower (width: 380–460, scale omitted), cropping tighter onto the quoted passage, or showing it full-screen (Read a page).";
-          readabilityNote = `Captured at ${cssWidth}px CSS width (${measured} across a ~${col}px column), which shrinks to ${scaled} inside a ~780px card beside the speaker. ${fix}`;
+          readabilityNote = `Captured at ${cssWidth}px CSS width (${measured} across a ~${col}px column), which would show as ${scaled} in a card about 780px wide.`;
         }
       }
       return json({
@@ -613,6 +712,9 @@ export function registerGraphics(deps: GraphicsDeps) {
         ...(shot.scale && shot.scale !== 1 && { scale: shot.scale }),
         ...(typ && { typography: typ }),
         ...(readabilityNote && { readabilityNote }),
+        // Two pages asked for light came back dark on one edit (2026-12-15), and the highlights chosen for light couldn't be seen on them.
+        ...(shot.background && { background: shot.background }),
+        ...(colorScheme && shot.background && shot.background !== colorScheme && { backgroundNote: `The site drew itself ${shot.background} though ${colorScheme} was asked for. A highlight on it has to show on ${shot.background}.` }),
         title: shot.title, url: shot.url,
         ...(shot.stillLoading && { stillLoading: "Taken while something on the page was still loading. Look for a picture, a font, its styling or a section that hasn't come." }),
         ...(deps.task?.context.evidenceOnly && shot.postLinks?.length && { postLinks: shot.postLinks }),
@@ -628,7 +730,7 @@ export function registerGraphics(deps: GraphicsDeps) {
     "Search public videos by keyword (with thumbnails), inspect a video's details and captions, or save a clip from a public video URL. Pass `query` (with optional `limit` 1 to 8, default 6) to search public videos and return titles, channels, durations, view counts, watch URLs, and preview thumbnails when images are enabled. Pass `url` without `from` and `to` to inspect a video's title, channel, length in seconds, license, chapters, description, and captions as lines of `seconds words` (from `captionsFrom`, 20,000 characters a call; `captionsNext` is where to read on) without downloading it. Pass `url` with `from` and `to` (in seconds, up to 10 minutes a call) to save that part in the task artifact directory as an MP4 up to `height` pixels tall (default 1080) with a middle-frame picture beside it and `source` for `asset_add`. Only public finished videos: none needing sign-in, none live. The first call on a machine fetches the downloader, about 40 MB.",
     {
       query: z.string().trim().min(1).max(200).optional().describe("Search keywords for public videos (omit when passing url)"),
-      limit: z.number().int().min(1).max(8).optional().describe("Maximum search results to return when using query (1 to 8; default 6)"),
+      limit: resultLimit,
       url: z.string().optional().describe("The address of one public video's page (omit when searching with query)"),
       from: z.number().min(0).optional().describe("Where the part to save starts, in seconds of the video"),
       to: z.number().min(0).optional().describe("Where it ends"),
@@ -880,14 +982,15 @@ export function registerGraphics(deps: GraphicsDeps) {
 
   tool(
     "style_guide_get",
-    "Read styles and starter sounds. Pass styleGuideId or name for the rules, graphics, captions, transitions, sounds and colorLook. Saved reference pictures use styleGuideId and the assetId in colorLook.references for attachment_read or color_match. Add graphicId to inspect one template’s settings and editable slots. Render directly with graphic_render using styleGuideId, graphicId and fields. HTML is omitted unless requested.",
+      "Read styles and starter sounds. Pass styleGuideId or name for the rules, saved shots, graphics, captions, transitions, sounds and colorLook. Saved reference pictures use styleGuideId and the assetId in colorLook.references for attachment_read or color_match. Add graphicId to inspect one template’s settings and editable slots, or give shot to see a saved shot’s picture and exact framing. Render directly with graphic_render using styleGuideId, graphicId and fields. HTML is omitted unless requested.",
     {
       styleGuideId: z.string().optional().describe("Style guide id to read"),
       name: z.string().optional().describe("Style guide slug (with or without leading @) to read"),
       graphicId: z.string().optional().describe("Graphic id or name inside the style. Select a single template to copy its source."),
+      shot: z.string().optional().describe("Saved shot id or name, in the style named or any of them"),
       ...sourceOptions,
     },
-    async ({ styleGuideId, name, graphicId, includeHtml, saveHtml }) => {
+    async ({ styleGuideId, name, graphicId, shot, includeHtml, saveHtml }) => {
       if (saveHtml && !graphicId) return errorText("Pass graphicId to copy a single graphic’s HTML.");
       const formatGraphicSummary = (gr: StyleGuideRecord["graphics"][number], withHtml: boolean) => {
         const { html, ...rest } = gr;
@@ -914,6 +1017,7 @@ export function registerGraphics(deps: GraphicsDeps) {
           isDefault: g.isDefault,
           instructions: g.instructions,
           ...(g.captionStyle && Object.keys(g.captionStyle).length && { captionStyle: g.captionStyle }),
+          ...(g.shots?.length && { shots: g.shots.map(s => ({ id: s.id, name: s.name, when: s.when, layers: describeShot(s) })) }),
           transitions: g.transitions,
           graphics: g.graphics.map(gr => formatGraphicSummary(gr, Boolean(includeHtml))),
           sounds: g.sounds.map(s => ({ ...s, volume: dbToLinearGain(s.volumeDb) })),
@@ -926,7 +1030,7 @@ export function registerGraphics(deps: GraphicsDeps) {
               }),
             },
           }),
-          assets: g.assets,
+          assets: styleFiles(g, g.assets),
         };
       };
       const resolveGuide = async (): Promise<StyleGuideRecord | undefined> => {
@@ -941,6 +1045,21 @@ export function registerGraphics(deps: GraphicsDeps) {
         }
         return undefined;
       };
+      if (shot) {
+        const named = styleGuideId || name ? await resolveGuide() : undefined;
+        const guides = named ? [named] : styleGuideId || name ? [] : (await client.styleGuides()).styleGuides;
+        const guide = guides.find(g => styleGuideShot(g, shot)), saved = guide && styleGuideShot(guide, shot);
+        if (!saved) return errorText(`No saved shot “${shot}”. ${guides.some(g => g.shots?.length) ? `There are: ${guides.flatMap(g => (g.shots ?? []).map(s => `“${s.name}” in @${g.name}`)).join(", ")}.` : "None are saved there yet."}`);
+        const { designs: _designs, pictureAssetId, ...exact } = saved;
+        const picture = pictureAssetId && deps.caps.images ? await client.readStyleGuideAsset(guide.id, pictureAssetId).then(a => a.image, () => undefined) : undefined;
+        // Its designs are the shot's own copies, drawn by naming the shot: an id here would open nothing. A field left empty says nothing.
+        const layers = exact.layers.map(({ graphicId: _own, fields, ...layer }) => {
+          const filled = Object.entries(fields ?? {}).filter(([, value]) => value !== "");
+          return { ...layer, ...(filled.length && { fields: Object.fromEntries(filled) }) };
+        });
+        const { content } = json({ styleGuideId: guide.id, styleGuideName: guide.name, shot: { ...exact, layers } });
+        return { content: [...content, ...(picture ? [{ type: "image" as const, mimeType: picture.mime, data: picture.data }] : [])] };
+      }
       if (graphicId && !styleGuideId && !name) {
         return errorText("Pass styleGuideId or name alongside graphicId.");
       }
@@ -977,6 +1096,7 @@ export function registerGraphics(deps: GraphicsDeps) {
           hasCaptionStyle: Boolean(g.captionStyle && Object.keys(g.captionStyle).length),
           transitionsCount: g.transitions.length,
           graphicsCount: g.graphics.length,
+          ...(g.shots?.length && { shots: g.shots.map(s => s.name) }),
           soundsCount: g.sounds.length,
           hasColorLook: Boolean(g.colorLook),
         })),
@@ -1092,10 +1212,10 @@ export function registerGraphics(deps: GraphicsDeps) {
       "style_guide_update",
       "Save updates to this style guide: its one-line description, visual graphics rules (instructions), optional structured captionStyle, preferred transitions (built-in types or type \"sting\" linked to a graphicId, with optional paired soundId), reusable graphics (uploaded stings, overlays/corner bugs, intros, outros via assetId, or HTML motion graphics via html and editableText), sound effects (built-in starters or attached audio assets with volumeDb and usageRule), and/or saved camera colorLook (adjustments and/or attached .cube/.3dl lutAssetId). Omitted sections stay as they are; pass colorLook: null to clear the saved color look. " +
         "transitions, graphics and sounds each replace the whole list: include the items to keep beside your changes, each with a short stable id (such as tr_push, gfx_sting or sfx_whoosh). For existing graphics you are keeping unchanged, you may omit html and Scarlet preserves their saved HTML. A graphic is a file attached to this guide (assetId, with kind \"graphic\" | \"overlay\" | \"sting\" | \"intro\" | \"outro\", optional placement and volumeDb) or complete HTML/CSS (html, with editableText true when words change per video — mark editable text elements with data-slot=\"name\" and multi-line containers with data-slot-lines=\"name\" so Scarlet can fill them server-side without redrawing). A sound is a built-in starter (source \"builtin\", builtInId) or an audio file attached to this guide (source \"asset\", assetId); a transition pairs a sound by soundId (\"builtin:<slug>\" or a saved sound's id) or plays a sting by setting type \"sting\" and graphicId. A look file attached to this guide goes in colorLook as lutAssetId, with lutName and lutPurpose (look after camera conversion, conversion if the file itself converts Log). colorLook replaces the whole section. Keep its wanted fields, including grade and references (up to 8 attached JPEG or PNG assetIds with optional labels). captionStyle is what captions_generate applies for this guide, so a guide that sets the look of captions fills it in.",
-      TaskStyleGuideDraft.shape,
-      async ({ description, instructions, captionStyle, transitions, graphics, sounds, colorLook }) => {
-        if (description === undefined && instructions === undefined && captionStyle === undefined && transitions === undefined && graphics === undefined && sounds === undefined && colorLook === undefined) {
-          return errorText("Provide at least one field to update (description, instructions, captionStyle, transitions, graphics, sounds, or colorLook).");
+      { ...TaskStyleGuideDraft.shape, ...StyleGuideShotEdits.shape },
+      async ({ description, instructions, captionStyle, transitions, graphics, sounds, colorLook, shots, removeShotIds }) => {
+        if ([description, instructions, captionStyle, transitions, graphics, sounds, colorLook, shots, removeShotIds].every(field => field === undefined)) {
+          return errorText("Provide at least one field to update (description, instructions, captionStyle, transitions, graphics, sounds, colorLook, shots, or removeShotIds).");
         }
         const { styleGuide } = await client.saveTaskStyleGuideEdit(deps.projectId, taskId, {
           styleGuideId: editingGuide.styleGuideId,
@@ -1107,6 +1227,8 @@ export function registerGraphics(deps: GraphicsDeps) {
           ...(graphics !== undefined && { graphics }),
           ...(sounds !== undefined && { sounds }),
           ...(colorLook !== undefined && { colorLook }),
+          ...(shots && { shots }),
+          ...(removeShotIds && { removeShotIds }),
         });
         return json({
           styleGuideId: styleGuide.id,
@@ -1117,6 +1239,7 @@ export function registerGraphics(deps: GraphicsDeps) {
           graphicsCount: styleGuide.graphics.length,
           soundsCount: styleGuide.sounds.length,
           hasColorLook: Boolean(styleGuide.colorLook),
+          ...(styleGuide.shots?.length && { shots: styleGuide.shots.map(s => s.name) }),
         });
       },
     );

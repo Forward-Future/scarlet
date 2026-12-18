@@ -1099,6 +1099,80 @@ it("tries a request again by itself when Codex or Claude Code says its model is 
   expect(limited.connectionLost).toBeUndefined();
 });
 
+it("carries a request on in a new conversation when the one it had can hold no more sound and video", async () => {
+  const error = "agent executor error: generating and executing: resolving message[76] media: mediaresolve: request inline media budget exceeded: request media exceeds limit 25165824";
+  const task = await request("Cut the pauses", "gemini");
+  saveTask(app.ctx, { ...get(task.id), session: { agent: "gemini", id: "session-1" } });
+  const ended = (await end(task, { state: "failed", error })).body.task;
+  expect(ended).toMatchObject({ state: "failed", error });
+  // The conversation is what is full, not the connection that is lost: neither it nor the notice about one carries on.
+  expect(ended.connectionLost ?? ended.sessionCarriesOn).toBeUndefined();
+  const next = get(ended.retryTaskId!);
+  expect(next).toMatchObject({ state: "queued", resumeRootId: task.id });
+  expect(next.session).toBeUndefined();
+  saveTask(app.ctx, { ...next, retryAfter: new Date(Date.now() - 1000).toISOString() });
+  expect((await prompt((await claim(next.id))!.id)).instruction).toMatch(/Cut the pauses[^]*This one starts empty/);
+});
+
+it("starts a run refused partway once more in a new conversation, from what it had made", async () => {
+  const error = "INVALID_ARGUMENT (code 400): Request contains an invalid argument.";
+  const parent = await request("Edit the interview", "claude");
+  const handOff = createTask(app.ctx, { projectId: project.id, kind: "hand_off", agent: "gemini", instruction: "Add the graphics", context: { checksTaskId: parent.id }, createdBy: scarlet });
+  const worked = (await claim(handOff.id))!;
+  saveTask(app.ctx, { ...get(worked.id), session: { agent: "gemini", id: "session-1" } });
+  appendTaskEvent(app.ctx, get(worked.id), { type: "tool", text: "graphic_render", data: { tool: "graphic_render" } });
+  const refused = (await end(worked, { state: "failed", error })).body.task;
+  expect(refused).toMatchObject({ state: "failed", error });
+  expect(refused.connectionLost ?? refused.sessionCarriesOn).toBeUndefined();
+  const next = get(refused.retryTaskId!);
+  expect(next).toMatchObject({ state: "queued", kind: "hand_off", resumeRootId: worked.id });
+  expect(next.session).toBeUndefined();
+  saveTask(app.ctx, { ...next, retryAfter: new Date(Date.now() - 1000).toISOString() });
+  const again = (await claim(next.id))!;
+  expect((await prompt(again.id)).instruction).toMatch(/Add the graphics[^]*refused to go on[^]*may still be in your work folder/);
+  // Refused again in a conversation of its own, it isn't tried a third time.
+  appendTaskEvent(app.ctx, get(again.id), { type: "tool", text: "graphic_render", data: { tool: "graphic_render" } });
+  expect((await end(again, { state: "failed", error })).body.task.retryTaskId).toBeUndefined();
+});
+
+it("counts a refusal however far back in the run it was, with a dropped connection between", async () => {
+  const error = "INVALID_ARGUMENT (code 400): Request contains an invalid argument.";
+  const works = (task: Task) => appendTaskEvent(app.ctx, get(task.id), { type: "tool", text: "graphic_render", data: { tool: "graphic_render" } });
+  const nextOf = async (task: Task, error: string) => {
+    works(task);
+    const next = get((await end(task, { state: "failed", error })).body.task.retryTaskId!);
+    saveTask(app.ctx, { ...next, retryAfter: new Date(Date.now() - 1000).toISOString() });
+    return (await claim(next.id))!;
+  };
+  const second = await nextOf(await request("Cut the pauses", "gemini"), error);
+  const third = await nextOf(second, "There was a network issue connecting to the server, please try again.");
+  works(third);
+  expect((await end(third, { state: "failed", error })).body.task.retryTaskId).toBeUndefined();
+});
+
+it("still tries a first refusal again after a conversation that filled up, and one on a model picked since", async () => {
+  const REFUSED = "INVALID_ARGUMENT (code 400): Request contains an invalid argument.";
+  const FULL = "agent executor error: resolving message[76] media: request inline media budget exceeded: request media exceeds limit 25165824";
+  const works = (task: Task) => appendTaskEvent(app.ctx, get(task.id), { type: "tool", text: "graphic_render", data: { tool: "graphic_render" } });
+  const ends = async (task: Task, error: string) => {
+    works(task);
+    const ended = (await end(task, { state: "failed", error })).body.task;
+    if (!ended.retryTaskId) return { ended, next: undefined };
+    saveTask(app.ctx, { ...get(ended.retryTaskId), retryAfter: new Date(Date.now() - 1000).toISOString() });
+    return { ended, next: (await claim(ended.retryTaskId))! };
+  };
+  const filled = await ends(await request("Cut the pauses", "gemini"), FULL);
+  const refused = await ends(filled.next!, REFUSED);
+  expect(refused.next).toBeDefined();
+  const again = await ends(refused.next!, REFUSED);
+  expect(again.next).toBeUndefined();
+  // The editor goes on with another model, which has been refused nothing yet.
+  const other = (await api<{ task: Task }>("POST", `/tasks/${again.ended.id}/retry`, { agent: "claude" })).body.task;
+  const first = await ends((await claim(other.id))!, REFUSED);
+  expect(first.next).toMatchObject({ agent: "claude" });
+  expect((await ends(first.next!, REFUSED)).next).toBeUndefined();
+});
+
 it("tries a Gemini request again by itself when agy says its model couldn't be reached and the host reports the run failed", async () => {
   for (const error of ["Our servers are experiencing high traffic right now, please try again in a minute.", "Agent execution terminated due to error."]) {
     const ended = (await end(await request("Show the price dropping", "gemini"), { state: "failed", error })).body.task;

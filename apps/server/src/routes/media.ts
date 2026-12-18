@@ -504,6 +504,7 @@ export function mediaRoutes(ctx: Ctx) {
       mediaIds: z.array(z.string()).min(1).max(100).optional(),
       from: z.number().min(0).optional(),
       to: z.number().min(0).optional(),
+      addedAt: z.number().min(0).optional(),
     }));
     const project = requireProjectHeader(ctx, c.req.param("id"));
     requireProjectEditAttempt(ctx, requestAttempt(c.req.raw), project.id);

@@ -139,7 +139,7 @@ export function bySound(timeline: Timeline): Timeline {
 function heardForm(timeline: Timeline): unknown {
   const heard = bySound(timeline);
   const tracks = heard.tracks.filter(t => t.clips.length).map(({ name: _n, clips, ...track }) => ({ ...track,
-    clips: [...clips].sort((a, b) => a.timelineIn - b.timelineIn).map(({ id: _i, label: _l, ...clip }) => clip) }));
+    clips: [...clips].sort((a, b) => a.timelineIn - b.timelineIn).map(({ id: _i, label: _l, shot: _s, ...clip }) => clip) }));
   return JSON.parse(stableStringify([heard.background, heard.captionStyle, tracks]));
 }
 

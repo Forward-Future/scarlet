@@ -1,7 +1,7 @@
 import { join } from "node:path";
 import { openingPictures } from "./openingPictures.js";
 import { readReview } from "./reviewProjection.js";
-import { buildPromptParts, type EarlierRequest } from "@scarlet/mcp/prompt";
+import { buildPromptParts, type EarlierRequest, type LayoutCheckContext } from "@scarlet/mcp/prompt";
 import { HELPER_TOOLS, taskCapabilities, cutText, finishReview, harnessResumes, wellFormed, isAsideTask, isHandOff, isImageGenerate, isLearnFromVideo, isLayerCheck, isLearningCheck, isListenCheck, isProjectEditTask, isRejectRequest, isSkillEdit, isStyleGuideEdit, PROJECT_EDIT_TASK_KINDS, requestText, usesTaskWorkspace, workspaceCapabilities, type Skill, type Task, type TaskPrompt } from "@scarlet/shared";
 import type { Change, Project } from "@scarlet/timeline";
 import type { Ctx } from "../context.js";
@@ -12,7 +12,7 @@ import { changeDiff, cutRevisionReference, passToRevise } from "./changes.js";
 import { threadOf } from "./changes/common.js";
 import { editReplies, isEditReply, requestInstruction } from "./editConversation.js";
 import { mimeFor, styleGuidePath } from "./graphics.js";
-import { instructionCheckContext } from "./instructionCheck.js";
+import { instructionCheckContext, spokenToEditor } from "./instructionCheck.js";
 import { watchReviewCheckSteps } from "./watchReviewCheck.js";
 import { layerCheckContext } from "./layerCheck.js";
 import { learningCheckContext } from "./learnings.js";
@@ -23,7 +23,7 @@ import { wantsPromptSuggestion } from "./promptSuggestion.js";
 import { taskSkillContext } from "./skills.js";
 import { listTransitionPacks } from "./transitions.js";
 import { listLuts } from "./luts.js";
-import { resolvePromptStyleGuides, styleGuideAssetPaths, styleGuideEdits, styleGuidePreviewBackdropPath } from "./styleGuides.js";
+import { listStyleGuides, resolvePromptStyleGuides, styleGuideAssetPaths, styleGuideEdits, styleGuidePreviewBackdropPath } from "./styleGuides.js";
 import { pairQuestionsAndAnswers, requestAnswers, runAttempts, runRoot } from "./runAttempts.js";
 import { handOffTypes, requestOf, unavailableHandOffTypes } from "./taskModels.js";
 import { answerHandoffInstruction, answerInstruction, recoveryInstruction, savedChanges, sinceStoppedInstruction } from "./taskRecap.js";
@@ -54,7 +54,7 @@ const REFUSED_TOOL = "Scarlet refused {tool}: only Scarlet's own tools (the scar
 const REFUSED_OUTSIDE = "Scarlet refused {tool}: it reaches outside your task folder. Keep your files in the task folder, " +
   "and read the project's footage and the video through Scarlet's tools. Carry on.";
 
-type PromptOptions = { workDir?: string; fresh?: boolean; timeLimitMinutes?: number; shell?: false };
+type PromptOptions = { workDir?: string; fresh?: boolean; timeLimitMinutes?: number; shell?: false; layoutCheck?: LayoutCheckContext };
 export function taskPrompt(...args: [Ctx, Task, PromptOptions?]) {
   return finishReview(promptSteps(...args));
 }
@@ -233,12 +233,15 @@ function* promptSteps(ctx: Ctx, task: Task, opts: PromptOptions = {},
     learningCheck: isLearningCheck(task) ? learningCheckContext(ctx, task) : undefined,
     instructionCheck: task.kind === "instruction_check" ? instructionCheckContext(ctx, task) : undefined,
     watchReviewCheck: task.kind === "watch_review_check" ? yield* watchReviewCheckSteps(ctx, task) : undefined,
+    spokenToEditor: spokenToEditor(ctx, task),
     layerCheck: isLayerCheck(task) ? layerCheckContext(ctx, task) : undefined,
+    layoutCheck: opts.layoutCheck,
     areaCheck: task.kind === "area_check" ? task.context.areaCheck : undefined,
     listenCheck: isListenCheck(task) ? task.context.listenCheck : undefined,
     watchCheck: isListenCheck(task) ? task.context.watchCheck : undefined,
     imageGenerate: isImageGenerate(task) ? task.context.imageGenerate : undefined,
     checkIn: c.evidenceOnly ? undefined : ctx.settings().checkIn,
+    offersLooks: ctx.settings().learningChecks,
     // A run that edits no video writes nothing the editor reads as Scarlet talking to them.
     talkingToYou: aside || c.evidenceOnly ? undefined : ctx.settings().talkingToYou,
     promptSuggestions: !c.evidenceOnly && wantsPromptSuggestion(ctx, task),
@@ -261,6 +264,7 @@ function* promptSteps(ctx: Ctx, task: Task, opts: PromptOptions = {},
       request: owner.context.reviewRepair?.asked ?? owner.context.asked ?? requestText(owner), ...unknownGraphics(ctx, task, styleSkills) } }
       : { taskModels: offeredTaskModels, ...(unavailableTaskModels?.length && { unavailableTaskModels }) }),
     hasListener: !aside && Boolean(listenerFor(ctx, task)),
+    hasWatcher: !aside && Boolean(watcherFor(ctx, task)),
     hasImageGenerator: !aside && Boolean(imageGeneratorFor(ctx, task)),
   };
   const { systemPrompt: builtSystemPrompt, contextMessage, includesInstruction } = buildPromptParts(promptInput);
@@ -431,7 +435,7 @@ export function savePromptSnapshot(ctx: Ctx, taskId: string, systemPrompt: strin
 function unknownGraphics(ctx: Ctx, task: Task, activeSkills: readonly Skill[]): { unknownGraphics?: string[] } {
   const named = [...new Set(task.instruction.match(/\bgfx_[A-Za-z0-9_-]+/g) ?? [])];
   if (!named.length) return {};
-  const known = new Set(resolvePromptStyleGuides(ctx, task, activeSkills).flatMap(g => g.graphics.map(gr => gr.id)));
+  const known = new Set(resolvePromptStyleGuides(ctx, task, activeSkills).flatMap(g => [...g.graphics, ...(g.shots ?? []).flatMap(shot => shot.designs ?? [])].map(gr => gr.id)));
   const unknown = named.filter(id => !known.has(id));
   return unknown.length ? { unknownGraphics: unknown } : {};
 }
@@ -444,11 +448,11 @@ function graphicsContext(ctx: Ctx, project: Project, task: Task, activeSkills: r
   const attachments = (task.context.attachments ?? []).map(a => ({ ...a, mime: a.mime ?? mimeFor(a.name), path: join(ctx.paths.attachments(project.id), a.id, a.name) }));
   const guide = project.styleGuide;
   const guidePath = styleGuidePath(ctx, project.id, guide);
-  const libraryStyleGuides = resolvePromptStyleGuides(ctx, task, activeSkills);
+  const libraryStyleGuides = resolvePromptStyleGuides(ctx, task, activeSkills), fallback = listStyleGuides(ctx).find(g => g.isDefault);
   return {
     ...(attachments.length && { attachments }),
     ...(guide && { styleGuide: { name: guide.name, text: guide.text, ...(guidePath && { path: guidePath, mime: mimeFor(guidePath) }) } }),
-    ...(libraryStyleGuides.length && { libraryStyleGuides }),
+    ...(libraryStyleGuides.length && { libraryStyleGuides, ...(fallback && !libraryStyleGuides.some(g => g.id === fallback.id) && { defaultStyleGuide: { name: fallback.name } }) }),
   };
 }
 

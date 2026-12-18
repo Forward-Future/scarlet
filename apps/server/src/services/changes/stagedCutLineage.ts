@@ -185,6 +185,9 @@ export function assertStagedCallsStand(ctx: Ctx, project: Omit<Project, "media">
     }
     return heard(range);
   };
+  // Everything the save plays, on the tracks it added too: a recording laid again on a new track still says the same words.
+  let whole: ReturnType<typeof makeStagedCutMapper> | undefined;
+  const placeWhole = (range: TimeRange) => (whole ??= makeStagedCutMapper(base, next, project.settings.fps))(range);
   for (const change of waiting) {
     const review = prepareCutReview(ctx, change).review;
     if (!review) continue;
@@ -201,7 +204,8 @@ export function assertStagedCallsStand(ctx: Ctx, project: Omit<Project, "media">
       const earlier = before(index);
       if (earlier.kind === "gone" || earlier.kind === "conflict") continue;
       const saved = place(earlier.range);
-      let moved = saved.kind === "exact" ? saved : preferStagedCutMapping(saved, placeHeard(earlier.range));
+      const found = saved.kind === "exact" ? saved : preferStagedCutMapping(saved, placeHeard(earlier.range));
+      let moved = found.kind === "exact" ? found : preferStagedCutMapping(found, placeWhole(earlier.range));
       if (moved.kind === "conflict") {
         // A call an earlier save shortened stands as long as this one takes no more of it.
         const own = after(index);

@@ -192,7 +192,7 @@ it("reads what is on screen while a recording stands still, and at any moment of
       expect(await pictureActivity(file, window, { origin: 0, fps: 30 }), name).toMatchObject({ changedFrames: 1, lastChangeAt: expect.closeTo(6, 1) });
       const { mp4 } = await watchClip(file, window, { origin: 3, clock: "source", tempDir: dir }), clip = join(dir, "watch.mp4");
       await writeFile(clip, mp4);
-      expect(await colours(["-i", clip], undefined, "crop=40:40:200:120,"), name).toBe("r".repeat(15) + "b".repeat(5));
+      expect(await colours(["-i", clip], undefined, "crop=40:40:200:120,"), name).toBe("rrrrrrbb");
       const { stdout } = await runCapture(resolveFfmpeg(), ["-v", "error", "-i", clip, "-vn", "-ac", "1", "-ar", "48000", "-f", "s16le", "-"]);
       expect(Array.from({ length: stdout.length / 2 }, (_, i) => Math.abs(stdout.readInt16LE(i * 2))).findIndex(level => level > 6000) / 48000, name).toBeCloseTo(3, 1);
       if (name === "camera.ts") {

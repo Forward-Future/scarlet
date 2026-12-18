@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createProject, emptyTimeline, makeMediaClip, Transform } from "@scarlet/timeline";
-import { CreateTaskRequest, CLOSING_LEFTOVERS_MOST, finishReview, REVIEW_TASK_ID, type ClosingLeftover, type Task } from "@scarlet/shared";
+import { CreateTaskRequest, CLOSING_LEFTOVERS_MOST, finishReview, REVIEW_TASK_ID, StyleGuideRecord, type ClosingLeftover, type Task } from "@scarlet/shared";
 import type { Change } from "@scarlet/timeline";
 import { createApp, type ScarletApp } from "../app.js";
 import { accessToken, localUser } from "../auth.js";
@@ -17,8 +17,10 @@ import { claimTask } from "./taskQueue.js";
 import { resolveTimeline, storeVersion } from "./timeline.js";
 import { markedPictureScope, pictureOverview, visualReviewContext } from "./betweenVisuals.js";
 import { currentProjection } from "./reviewProjection.js";
+import { createSkill, taskSkillContext } from "./skills.js";
+import { createStyleGuide, resolvePromptStyleGuides } from "./styleGuides.js";
 import { workspaceStateSteps } from "./workspaceState.js";
-import { checkWatchReviews, fitCheck, prepareWatchCompletion, reviewAppliedPass, warmWatchReviewChecks, watchReviewCheckContext } from "./watchReviewCheck.js";
+import { checkWatchReviews, fitCheck, prepareWatchCompletion, reviewAppliedPass, skillRead, styleRead, warmWatchReviewChecks, watchReviewCheckContext } from "./watchReviewCheck.js";
 
 let app: ScarletApp;
 let directory: string;
@@ -613,6 +615,30 @@ it("on Less, still surfaces a reported repeat and an unrelated defect, but no sp
   expect(reviewNotes()).toEqual([]);
 });
 
+it("hears of a doubt about any part of an edit saved in parts, until the editor keeps the edit", () => {
+  const { ctx } = app;
+  const { task } = setupEditWithWatch("none");
+  const save = (id: string, at: number, label: string) => proposeChange(ctx, localUser(ctx), projectId, { taskId: task.id, intent: "requested", description: label, skipRender: true, reviewGroup: "cards",
+    ops: [{ op: "addClip", trackId: "v2", clip: { id, kind: "media", mediaId: "card", timelineIn: at, sourceIn: 0, sourceOut: 5 } }], timelineEdits: [{ label, range: { start: at, end: at + 5 } }] }).change;
+  const table = save("table", 25, "Table card"), total = save("total", 35, "Total card");
+  done(task, "Done");
+  const review = checks()[0]!;
+  const listed = () => watchReviewCheckContext(ctx, review).appliedEdits.filter(e => [table.id, total.id].includes(e.changeId)).map(e => [e.changeId, e.needsReview, e.checks]);
+  const flag = (changeId: string, check: string) => { flagEdit(ctx, projectId, task, { changeId, spot: 0, check }); return ctx.repos.changes.get(changeId)!.flags!.at(-1)!.at; };
+  expect(listed()).toEqual([[table.id, false, undefined]]);
+  flag(table.id, "Is the header cropped?");
+  const recheck = flag(total.id, "Is this the right total?");
+  expect(listed()).toEqual([[table.id, true, ["Is the header cropped?", "Is this the right total?"]]]);
+  keepEdits(ctx, projectId, { threadId: task.id, edits: [{ changeId: total.id, spot: 0, recheck }] });
+  expect(listed()).toEqual([[table.id, false, undefined]]);
+  flag(table.id, "Is the header too small?");
+  expect(listed()).toEqual([[table.id, true, ["Is the header too small?"]]]);
+  // On Less the reviewer hears what that Keep accepted, about either part.
+  ctx.repos.settings.update({ checkIn: "less" });
+  expect(watchReviewCheckContext(ctx, review).appliedEdits.find(e => e.changeId === table.id)).toMatchObject({ checks: ["Is the header too small?"],
+    keptChecks: ["Is the header cropped?", "Is this the right total?"] });
+});
+
 it("on Less, tells the reviewer which concerns the editor already kept without hiding new problems", () => {
   const { ctx } = app;
   ctx.repos.settings.update({ checkIn: "less" });
@@ -665,6 +691,20 @@ it.each(["balanced", "more"] as const)("sends every unresolved closing measureme
   done(task, "Done");
   done(checks()[0]!, "[]");
   expect(repairFindings()).toEqual(LEFT.map(l => ({ start: l.start, end: l.end, check: l.what, unverified: true })));
+  expect(reviewNotes()).toEqual([]);
+});
+
+it.each([false, true])("shows the review a word the pass kept unheard, and does nothing about it unless the review reports it (reported: %s)", reported => {
+  const { task } = setupEditWithWatch("none");
+  const slip: ClosingLeftover = { id: "slip-1", kind: "slip", start: 20, end: 20.4, what: "A word breaks off, kept without hearing it: “All— the”", kept: true };
+  leaveFindings(task, [slip, LEFT[1]!]);
+  done(task, "Done");
+  const [check] = checks();
+  expect(watchReviewCheckContext(app.ctx, check!).final!.closingCheckLeft).toEqual([slip, LEFT[1]]);
+  expect(taskPrompt(app.ctx, check!).systemPrompt).toContain("it stays unless you report it");
+  const report = { start: 20, end: 20.4, check: "“All” breaks off." };
+  done(check!, JSON.stringify(reported ? [{ left: slip.id, ...report }] : []));
+  expect(repairFindings()).toEqual([...reported ? [report] : [], { start: 30, end: 33, check: LEFT[1]!.what, unverified: true }]);
   expect(reviewNotes()).toEqual([]);
 });
 
@@ -744,6 +784,26 @@ it("hands the review each graphic it plays and where a hand-off asked for one th
   expect(final.askedOffStyle).toEqual([{ graphic: "gfx_mb_split", asked: ["Use gfx_mb_split with Matt in the left 62% for the NSA advisory."] }]);
   // A screen recording the edit doesn't play is still one whose outline the review reads.
   expect(final.recordings).toEqual(expect.arrayContaining([expect.objectContaining({ mediaId: "screen", plays: false }), expect.objectContaining({ mediaId: "cam", plays: true })]));
+});
+
+it("tells the review which stretches are the editor's own saved shots, and the repair which findings fall in one", () => {
+  const { ctx } = app, at = new Date().toISOString();
+  const { task } = setupEditWithWatch("none");
+  ctx.repos.styleGuides.put(StyleGuideRecord.parse({ id: "sg_house", name: "house", description: "", instructions: "", assets: [], createdAt: at, updatedAt: at, createdBy: { type: "human", name: "Editor" },
+    shots: [{ id: "shot_side", name: "Me beside a card", when: "a post beside me", duration: 10, canvas: { width: 1920, height: 1080 }, createdAt: at, updatedAt: at,
+      layers: [{ plays: "camera", transform: { x: -0.18, scale: 1.18 } }] }] }));
+  const frame = (clipId: string, id: string) => ({ op: "updateClip" as const, clipId, patch: { transform: Transform.parse({ x: -0.18, scale: 1.18 }), shot: { id, layer: 0, recording: true } } });
+  proposeChange(ctx, localUser(ctx), projectId, { taskId: task.id, intent: "requested", description: "Set the card shot", skipRender: true, ops: [
+    { op: "splitClip", clipId: "raw", at: 10, newClipId: "side" }, { op: "splitClip", clipId: "side", at: 16, newClipId: "side2" }, { op: "splitClip", clipId: "side2", at: 20, newClipId: "after" },
+    // One laid through a cut is one stretch. One since taken out of the styles is no choice of theirs.
+    frame("side", "shot_side"), frame("side2", "shot_side"), frame("after", "shot_gone")] });
+  done(task, "Done");
+  const check = checks()[0]!, told = watchReviewCheckContext(ctx, check).final!;
+  expect(told.savedShots).toEqual([{ start: 10, end: 20, name: "Me beside a card", when: "a post beside me" }]);
+  // One that ends where the shot starts is about the picture before it.
+  done(check, JSON.stringify([{ start: 6, end: 10, check: "The page before it is blank." }, { start: 12, end: 18, check: "The card is too tall and meets your mic." }, { start: 40, end: 41, check: "A word is cut off." }]));
+  expect(repairFindings()).toEqual([{ start: 6, end: 10, check: "The page before it is blank." }, { start: 12, end: 18, check: "The card is too tall and meets your mic.", savedShot: "Me beside a card" }, { start: 40, end: 41, check: "A word is cut off." }]);
+  expect(JSON.stringify(taskPrompt(ctx, reviewRepairs()[0]!))).toContain("a fix changes what it shows");
 });
 
 it.each(["none", "first-cut"] as const)("reads the original picture rows, words and moves after a later save (dialogue: %s)", async dialogueOperation => {
@@ -1350,6 +1410,22 @@ it("bounds both passage count and transcript size, retaining both ends of the ed
   expect(measure().passages.every(p => !p.transcript)).toBe(true);
 });
 
+it.each([
+  ["request inline media budget exceeded: request media exceeds limit 25165824", 2],
+  ["Not signed in to Gemini.", 1],
+])("tries a failed final review once more where that can help, and says so if it stands (%s)", (error, tries) => {
+  const { task } = setupEditWithWatch("none");
+  const said = () => app.ctx.repos.taskEvents.list(task.id, "conversation").filter(e => e.data?.warning).map(e => e.text);
+  done(task, "Done");
+  for (let n = 1; n <= tries; n++) {
+    expect(checks()).toHaveLength(n);
+    expect(said()).toEqual([]);
+    app.ctx.db.transaction(() => completeTask(app.ctx, checks()[n - 1]!, { state: "failed", error }), "immediate")();
+  }
+  expect(checks()).toHaveLength(tries);
+  expect(said()).toEqual(["The final review couldn’t finish. Your edit is saved, but it wasn’t checked."]);
+});
+
 it("leaves an unmatched measurement in the audit when the final review fails", () => {
   const { task } = setupEditWithWatch("none");
   leaveFindings(task, LEFT.slice(1, 2));
@@ -1402,6 +1478,25 @@ it("reviews replies, skill selections and confirmed watch-throughs added after a
   expect(review.answers).toEqual([{ question: "Which chart?", answer: "Only the second one." }]);
   expect(review.watches.map(w => w.id)).toEqual([watch.id]);
   expect(review.final!.skills.map(s => s.name)).toContain(skill.name);
+});
+
+it("tells the final review what each of several styles is for, and what a guide left to be read is about", () => {
+  const { ctx } = app, user = localUser(ctx);
+  createStyleGuide(ctx, user, { name: "normal", instructions: "Keep it plain.", isDefault: true });
+  const review = (skillIds: string[]) => {
+    const task = createTask(ctx, { projectId, kind: "edit", agent: "codex", instruction: "Polish it", createdBy: { type: "human", name: "Editor" }, context: { skillIds }, state: "running" });
+    const request = ctx.repos.tasks.get(task.id)!, { skills, styleSkills } = taskSkillContext(ctx, request);
+    return { skills: skills.map(skillRead), styles: resolvePromptStyleGuides(ctx, request, styleSkills).map(styleRead) };
+  };
+  const plain = createSkill(ctx, user, { name: "plain", content: "Cut it." });
+  expect(review([plain.id]).styles).toEqual([expect.not.objectContaining({ applies: expect.anything() })]);
+  createStyleGuide(ctx, user, { name: "bold-captions", instructions: "Use large yellow lettering." });
+  createSkill(ctx, user, { name: "my-captions", description: "How I like captions.", content: "Two lines at most. Use @bold-captions." });
+  const weekly = createSkill(ctx, user, { name: "weekly", content: "---\nname: weekly\non-request: my-captions\n---\nCut it. When asked, /my-captions." });
+  const { skills, styles } = review([weekly.id]);
+  expect(styles.map(s => [s.name, s.applies])).toEqual([["bold-captions", "the work of the guide /my-captions alone"], ["normal", "their default, where no other here applies"]]);
+  expect(skills.find(s => s.name === "my-captions")!.text).toMatch(/^How I like captions\.\n\n/);
+  expect(skills.find(s => s.name === "weekly")!.text).toBe("Cut it. When asked, /my-captions.");
 });
 
 it("uses the latest closing check even when a resumed run cleared every finding", () => {
@@ -1602,6 +1697,72 @@ it.each(["balanced", "less"] as const)("preserves a measured quick scene switch 
   done(check!, "[]");
   expect(repairFindings()).toEqual([{ start: 30, end: 30.25, check: "A shot shows for only 0.25 s before switching", unverified: true }]);
   expect(reviewNotes()).toEqual([]);
+});
+
+it("tells the review of a flash inside a longer note on the picture, and of one a frame long as a frame", () => {
+  const { ctx } = app;
+  const { task } = setupEditWithWatch("none");
+  const { settings: { fps } } = ctx.repos.projects.header(projectId)!;
+  for (const id of ["b1", "b2"]) ctx.repos.projects.putMedia(projectId, { id, name: `${id}.mp4`, path: `${id}.mp4`, kind: "video", width: 1920, height: 1080, duration: 10, hasAudio: false, hasAlpha: false }, "ready");
+  const place = (at: number) => proposeChange(ctx, localUser(ctx), projectId, { taskId: task.id, intent: "requested", description: "Add B-roll", skipRender: true, ops: [
+    { op: "addTrack", track: { id: "v_broll", kind: "video", name: "B-roll", clips: [] } },
+    { op: "addClip", trackId: "v_broll", clip: { id: "clip1", kind: "media", mediaId: "b1", sourceIn: 0, sourceOut: 5, timelineIn: 25, volume: 0 } },
+    { op: "addClip", trackId: "v_broll", clip: { id: "clip2", kind: "media", mediaId: "b2", sourceIn: 0, sourceOut: 5, timelineIn: at, volume: 0 } },
+  ] });
+  place(30 + 1 / fps);
+  const small: ClosingLeftover = { id: "small", kind: "picture", start: 25, end: 35, what: "Text is too small to read" };
+  leaveFindings(task, [small]);
+  done(task, "Done");
+  expect(watchReviewCheckContext(ctx, checks()[0]!).final!.closingCheckLeft).toEqual([small,
+    expect.objectContaining({ kind: "picture", start: 30, what: "A shot shows for only one frame before switching" })]);
+});
+
+it("keeps a closing note on a long stretch when footage is put back inside it", () => {
+  const { ctx } = app;
+  const { task } = setupEditWithWatch("none");
+  const lay = (description: string, taken: string[], pieces: Array<[id: string, timelineIn: number, sourceIn: number, sourceOut: number]>) => proposeChange(ctx, localUser(ctx), projectId, {
+    taskId: task.id, intent: "requested", description, skipRender: true, ops: [...taken.map(clipId => ({ op: "removeClip" as const, clipId })),
+      ...pieces.map(([id, timelineIn, sourceIn, sourceOut]) => ({ op: "addClip" as const, trackId: "v1", clip: { id, kind: "media" as const, mediaId: "cam", timelineIn, sourceIn, sourceOut } }))] });
+  lay("Cut two seconds", ["raw"], [["one", 0, 0, 25], ["two", 25, 27, 60]]);
+  const small: ClosingLeftover = { id: "small", kind: "picture", start: 22, end: 30, what: "Text is too small to read" };
+  leaveFindings(task, [small]);
+  lay("Put them back", ["two"], [["again", 25, 25, 60]]);
+  done(task, "Done");
+  expect(watchReviewCheckContext(ctx, checks()[0]!).final!.closingCheckLeft).toEqual([{ ...small, end: 32 }]);
+});
+
+it("says nothing of a gap that falls between two frames of the video", () => {
+  const { ctx } = app;
+  const { task } = setupEditWithWatch("none");
+  for (const id of ["b1", "b2"]) ctx.repos.projects.putMedia(projectId, { id, name: `${id}.mp4`, path: `${id}.mp4`, kind: "video", width: 1920, height: 1080, duration: 10, hasAudio: false, hasAlpha: false }, "ready");
+  const { settings: { fps } } = ctx.repos.projects.header(projectId)!, laid = (id: string, mediaId: string, timelineIn: number) =>
+    ({ op: "addClip" as const, trackId: "v_broll", clip: { id, kind: "media" as const, mediaId, sourceIn: 0, sourceOut: 5, timelineIn, volume: 0 } });
+  // Seven milliseconds between the first two, inside one frame, and as many between the next two, across the start of one.
+  const at = 25 + .2 / fps, next = at + 5.007;
+  proposeChange(ctx, localUser(ctx), projectId, { taskId: task.id, intent: "requested", description: "Add B-roll", skipRender: true, ops: [
+    { op: "addTrack", track: { id: "v_broll", kind: "video", name: "B-roll", clips: [] } },
+    laid("clip1", "b1", at), laid("clip2", "b2", next), laid("clip3", "b1", Math.ceil((next + 5) * fps) / fps + .003)] });
+  done(task, "Done");
+  const left = watchReviewCheckContext(ctx, checks()[0]!).final!.closingCheckLeft ?? [];
+  expect(left.map(l => Math.round(l.start))).toEqual([35]);
+});
+
+it("carries a closing note with the footage it is about, and drops it once its two ends play apart", () => {
+  const { ctx } = app, user = localUser(ctx);
+  const { task } = setupEditWithWatch("none");
+  const piece = (id: string, timelineIn: number, sourceIn: number, sourceOut: number) => ({ op: "addClip" as const, trackId: "v1", clip: { id, kind: "media" as const, mediaId: "cam", timelineIn, sourceIn, sourceOut } });
+  const cut = (description: string, taken: string, pieces: Array<ReturnType<typeof piece>>) => proposeChange(ctx, user, projectId, {
+    taskId: task.id, intent: "requested", description, skipRender: true, ops: [...taken.split(" ").map(clipId => ({ op: "removeClip" as const, clipId })), ...pieces] });
+  // A tenth of a second of the recording is left after the last words, which end a hair past 40 s.
+  cut("Cut to the last words", "raw", [piece("words", 0, 0, 40.0004), piece("sliver", 40.0004, 59.9, 60)]);
+  // Measured to the millisecond, the sliver's start falls just inside the words before it.
+  const sliver: ClosingLeftover = { id: "sliver", kind: "picture", start: 40, end: 40.1, what: "A picture shows for only a moment" };
+  const said: ClosingLeftover = { id: "said", kind: "repeat", start: 32, end: 35, what: "Plays twice: “we strongly support”" };
+  leaveFindings(task, [sliver, said, { id: "join-20-in", kind: "join", start: 19.5, end: 20.5, what: "A word sounds cut off at the cut: “ma”" }]);
+  // The last ten seconds of words then move up to 20 s. The sliver still plays last, and nothing meets at that join now.
+  cut("Move the segue up", "words", [piece("open", 0, 0, 20), piece("segue", 20, 30, 40.0004), piece("rest", 30.0004, 20, 30)]);
+  done(task, "Done");
+  expect(watchReviewCheckContext(ctx, checks()[0]!).final!.closingCheckLeft).toEqual([sliver, { ...said, start: 22, end: 25 }]);
 });
 
 function addGraphicPair(task: Task, gap: number) {

@@ -42,13 +42,15 @@ export function trace(events: EventLike[], durations: Map<string, number>, recor
     }
     if (!nonempty(input.path)) continue;
     const file = input.path;
-    if (name === "media_frame" && nonempty(input.mediaId) && typeof input.t === "number" &&
-        input.t >= 0 && input.t < (durations.get(input.mediaId) ?? 0)) {
+    // A saved frame's second comes as `t`, or as the only one of `times`.
+    const t = input.t ?? (Array.isArray(input.times) && input.times.length === 1 ? input.times[0] : undefined);
+    if (name === "media_frame" && nonempty(input.mediaId) && typeof t === "number" &&
+        t >= 0 && t < (durations.get(input.mediaId) ?? 0)) {
       const previous = origins.get(file);
       // An event is an attempt. A failed overwrite could otherwise give an old crop a new link.
-      assert(!previous || (previous.mediaId === input.mediaId && previous.t === input.t &&
+      assert(!previous || (previous.mediaId === input.mediaId && previous.t === t &&
         JSON.stringify(previous.area) === JSON.stringify(input.area)), "Ambiguous capture filename: " + file);
-      origins.set(file, { tool: name, mediaId: input.mediaId, t: input.t, area: input.area });
+      origins.set(file, { tool: name, mediaId: input.mediaId, t, area: input.area });
     }
   }
   return origins;

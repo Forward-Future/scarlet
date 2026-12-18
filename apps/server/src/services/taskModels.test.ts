@@ -324,6 +324,14 @@ it("cannot report success for an unfinished hand-off, even after recovery", asyn
   expect(ctx.repos.tasks.get(claude.id)).toMatchObject({ state: "failed", interrupted: true, error: expect.stringContaining("delegated edit") });
 });
 
+it("tells the editor once when the model they chose for a kind of work stopped partway and the request does the rest itself", async () => {
+  const { claude, run } = await handOffWithLook();
+  ctx.repos.tasks.put({ ...ctx.repos.tasks.get(run.id)!, state: "failed", error: "INVALID_ARGUMENT (code 400): Request contains an invalid argument." });
+  for (let i = 0; i < 2; i++) expect(await handOff(ctx, claude.id, { handoffId: run.id }, 0)).toMatchObject({ state: "failed", error: expect.stringContaining("code 400") });
+  const told = ctx.repos.taskEvents.list(claude.id, "conversation").filter(e => e.data?.warning === "model_unavailable");
+  expect(told.map(e => e.text)).toEqual([expect.stringMatching(/stopped partway through Motion graphics\. Scarlet is doing the rest/)]);
+});
+
 it("leaves no look at a frame waiting once the hand-off that asked for it finishes or is stopped", async () => {
   const done = await handOffWithLook();
   completeTask(ctx, ctx.repos.tasks.get(done.run.id)!, { state: "done", summary: "Added the title." });

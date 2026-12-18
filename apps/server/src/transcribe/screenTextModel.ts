@@ -22,8 +22,9 @@ export const SCREEN_TEXT_MODELS = {
     size: 1416, sha256: "e025a66d31f327ba0c232e03f407ae8d105e1e709e7ccb3f408aa778c24e70d6" },
 } satisfies Record<string, PinnedModel>;
 
-/** One line of text found on a frame: its words, how sure the reader was (0..1), and its box in the frame's pixels. */
-export interface ScreenLine { text: string; confidence: number; box: [number, number, number, number] }
+/** One line of text found on a frame: its words, how sure the reader was (0..1), and its box in the frame's pixels.
+ * `at`, when asked for, is where each letter of the text sits across the box, 0 to 1. */
+export interface ScreenLine { text: string; confidence: number; box: [number, number, number, number]; at?: number[] }
 
 /** A box around text, in the pixels of the map the finder returned. */
 export interface FoundBox { x0: number; y0: number; x1: number; y1: number }
@@ -78,19 +79,28 @@ export function findBoxes(map: Float32Array, width: number, height: number): Fou
   return boxes;
 }
 
-/** The letters of a line from the reader's scores: the best class at each step, repeats and blanks (class 0) dropped. */
+/** The letters of a line from the reader's scores: the best class at each step, repeats and blanks (class 0) dropped.
+ * `at` is the step each letter was read at, as a share of all the steps. */
 export function readLetters(scores: Float32Array, offset: number, steps: number, classes: number, letters: readonly string[]) {
   let text = "", last = 0, sure = 0, kept = 0;
+  const at: number[] = [];
   for (let t = 0; t < steps; t++) {
     let best = 0, top = -Infinity;
     for (let c = 0; c < classes; c++) {
       const v = scores[offset + t * classes + c]!;
       if (v > top) { top = v; best = c; }
     }
-    if (best !== 0 && best !== last) { text += letters[best] ?? ""; sure += top; kept++; }
+    if (best !== 0 && best !== last) {
+      const letter = letters[best] ?? "";
+      text += letter;
+      for (let i = 0; i < letter.length; i++) at.push((t + 0.5) / steps);
+      sure += top;
+      kept++;
+    }
     last = best;
   }
-  return { text: text.trim(), confidence: kept ? sure / kept : 0 };
+  const said = text.trim(), before = text.length - text.trimStart().length;
+  return { text: said, confidence: kept ? sure / kept : 0, at: at.slice(before, before + said.length) };
 }
 
 /** The reader's classes: blank, the dictionary's letters in order, then a space. */
@@ -155,8 +165,8 @@ function readerInput(rgb: Buffer, width: number, height: number, batch: ReturnTy
   return { data, dims: [batch.length, 3, LINE_HEIGHT, wide] };
 }
 
-/** A line's words and how sure the reader was: empty until its batch has been read. */
-type Reading = Pick<ScreenLine, "text" | "confidence">;
+/** A line's words, how sure the reader was and where its letters sit: empty until its batch has been read. */
+type Reading = Required<Omit<ScreenLine, "box">>;
 
 /**
  * The lines of the frame read last, at each size, each in the box it was read in, and the pixels they were read from. A
@@ -186,7 +196,8 @@ const LINE_MEMORY = 20_000;
 let crew: InferenceCrew | false | undefined;
 
 /**
- * Read every frame in `frames` (packed RGB, `width` by `height`, one after another): the lines of text on each.
+ * Read every frame in `frames` (packed RGB, `width` by `height`, one after another): the lines of text on each, with
+ * where their letters sit when `places` asks for it.
  *
  * With `readers` over 1, that many batches are read at once, and lines are found in the frames ahead meanwhile. The
  * reader makes poor use of more cores: on eight threads it took about a third as long as on one, and it is four fifths
@@ -194,7 +205,7 @@ let crew: InferenceCrew | false | undefined;
  * pixels, never on their words, so the batches and every word, confidence and box are the same as one at a time.
  */
 export async function runScreenTextWorker(frames: string, width: number, height: number, finder: string, reader: string, dictionary: string,
-  sessions?: Sessions, readers = 1): Promise<ScreenLine[][]> {
+  sessions?: Sessions, readers = 1, places = false): Promise<ScreenLine[][]> {
   const letters = letterClasses(await readFile(dictionary, "utf8"));
   const all = await readFile(frames);
   const size = width * height * 3, count = Math.floor(all.length / size), sized = `${width}x${height}`;
@@ -235,14 +246,18 @@ export async function runScreenTextWorker(frames: string, width: number, height:
         }
         for (const batch of lineBatches(unread)) {
           const readings = batch.map(({ box, key }) => {
-            const read: Reading = { text: "", confidence: 0 };
+            const read: Reading = { text: "", confidence: 0, at: [] };
             lineMemory.set(key, read);
             if (lineMemory.size > LINE_MEMORY) lineMemory.delete(lineMemory.keys().next().value!);
             lines.push({ box, read });
             return read;
           });
           const done = run(reader, readers, () => readerInput(rgb, width, height, batch)).then(({ data, dims: [, steps, classes] }) =>
-            readings.forEach((read, k) => Object.assign(read, readLetters(data, k * steps! * classes!, steps!, classes!, letters))));
+            readings.forEach((read, k) => {
+              const found = readLetters(data, k * steps! * classes!, steps!, classes!, letters);
+              // The steps run over the widest line of the batch, which the others are padded to.
+              Object.assign(read, found, { at: found.at.map(share => Math.min(1, share * batch.at(-1)!.width / batch[k]!.width)) });
+            }));
           if (ahead) reading.push(later(done));
           else await done;
         }
@@ -256,7 +271,7 @@ export async function runScreenTextWorker(frames: string, width: number, height:
       lastFrames.clear();
       throw error;
     }
-    return out.map(lines => lines.map(({ box, read: { text, confidence } }): ScreenLine => ({ text, confidence, box })));
+    return out.map(lines => lines.map(({ box, read: { text, confidence, at } }): ScreenLine => ({ text, confidence, box, ...(places ? { at } : {}) })));
   }
 
   // The threads keep their memory for the helper's life, so once they are there one of them reads a batch at a time as

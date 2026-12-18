@@ -26,8 +26,10 @@ import {
   renderGraphic,
   renderPdfDocument,
   renderTimelineFrame,
+  screenFrameSize,
   type DrawingRoom,
   type GraphicCoverage,
+  type GraphicHold,
   type GraphicImageSample,
   type GraphicLegibilitySample,
   type ScarletCaptureMeta,
@@ -38,6 +40,11 @@ import {
   extractGraphicSlots,
   graphicEdgeMoves,
   instantiateGraphicTemplate,
+  phoneText,
+  readOnAPhone,
+  readsItsLength,
+  restoreGraphicTemplate,
+  styleGuideDesign,
   type GraphicRenderPending,
   type GraphicRenderRequest,
   type GraphicRenderResponse,
@@ -55,7 +62,7 @@ import { openZip } from "../zip.js";
 import { badRequest, conflict, HttpError, notFound } from "../errors.js";
 import { actorFor, logActivity, quote } from "./activity.js";
 import { clip, humanDuration, logId } from "../logText.js";
-import { errorMessage } from "../util.js";
+import { errorMessage, round2 } from "../util.js";
 import { assertDiskSpace, isOutOfDiskError, outOfDiskError } from "./diskSpace.js";
 import { editorFirst } from "./editorFirst.js";
 import { ingestMedia } from "./ingest.js";
@@ -64,7 +71,10 @@ import { availableMemory, effectiveRenderLimits, recentCpuBusy } from "./machine
 import { pictureLane } from "./pictureWork.js";
 import { previewPictures } from "./previewPictures.js";
 import { drawsWithScarlet } from "./renderKeys.js";
-import { cachedScreenTextAt, type ScreenTextSpan } from "./screenText.js";
+import { cachedScreenTextAt, screenTextReady, type ScreenTextSpan } from "./screenText.js";
+import { cutLineNotes, heldParts, lineReader } from "./cutLines.js";
+import { offMarkNotes, restingMarks } from "./offMarks.js";
+import { framesText, smallWords, textTall } from "./stillText.js";
 import { relieveDiskSpaceIfLow } from "./storage.js";
 import { prepareGraphicMovie } from "./graphicStorage.js";
 import { localText, portableText } from "./styleFolder.js";
@@ -372,6 +382,34 @@ function overlayFadesAt(edge: GraphicCoverage | undefined, settled: GraphicCover
   return level > 0.002 && visible(edge) < level * 0.55;
 }
 
+type Still = { start: number; end: number };
+const stillAt = (t: number, holds: readonly Still[]) => holds.findIndex(h => t > h.start - 1e-3 && t < h.end - 1e-3);
+
+/** A still stretch shorter than this passes by, and past this many of a graphic's longest the rest are left unmeasured. */
+const LEAST_STILL = 0.3, MOST_STILLS = 8;
+
+/** The middle of each still stretch of a graphic that no moment in `seen` is in, so all it shows is measured. */
+export function stillMoments(holds: readonly Still[] | undefined, seen: readonly number[]): number[] {
+  const known = new Set(seen.map(t => stillAt(t, holds ?? [])));
+  return (holds ?? []).filter((h, i) => h.end - h.start >= LEAST_STILL && !known.has(i)).sort((a, b) => b.end - b.start - (a.end - a.start))
+    .slice(0, MOST_STILLS).map(h => (h.start + h.end) / 2);
+}
+
+/**
+ * Where a partial graphic sits once it is all there, its shadow and glow left out: all that it fills while it is still.
+ * A card that swaps its picture for a taller one is as tall as the taller: a shot placed one by its first picture, and
+ * the second ran off the top of the video (2026-12-15). One that never rests is where the most of it is solid.
+ */
+export function settledBox(samples: readonly GraphicCoverage[], holds: readonly Still[] = []): [number, number, number, number] | undefined {
+  const solid = (c: GraphicCoverage) => c.opaqueShare ?? 0;
+  const most = samples.reduce<GraphicCoverage | undefined>((best, c) => c.box && (!best || solid(c) > solid(best)) ? c : best, undefined);
+  if (!most) return undefined;
+  const still = samples.filter(c => c.box && stillAt(c.time, holds) >= 0 && (c.opaqueBox || !most.opaqueBox));
+  // What is larger than any still picture of it is a state it never holds, not its way in.
+  const boxes = [...still, ...(solid(most) > Math.max(0, ...still.map(solid)) * 1.02 || !still.length ? [most] : [])].map(c => (c.opaqueBox ?? c.box)!);
+  return [Math.min(...boxes.map(b => b.left)), Math.min(...boxes.map(b => b.top)), Math.max(...boxes.map(b => b.right)), Math.max(...boxes.map(b => b.bottom))];
+}
+
 /** A long hold can put all three regular samples after the entrance and before the return.
  * Check the moving picture too, and report edges that miss the move without retiming the edit. */
 function checkGraphicTiming(start: number, duration: number, fps: number, { entry, exit }: ReturnType<typeof graphicEdgeMoves>, notices: string[]) {
@@ -508,9 +546,7 @@ function resolveStyleGuideHtmlGraphic(
   const guide = ctx.repos.styleGuides.get(trimmedGuide)
     ?? ctx.repos.styleGuides.select("LOWER(name) = LOWER(?)", [slug])[0];
   if (!guide) throw notFound(`style guide ${quote(styleGuideRef)}`);
-  const trimmedGraphic = graphicRef.trim();
-  const graphic = guide.graphics.find(g => g.id === trimmedGraphic)
-    ?? guide.graphics.find(g => g.name.toLowerCase() === trimmedGraphic.toLowerCase());
+  const graphic = styleGuideDesign(guide, graphicRef);
   if (!graphic) {
     const known = guide.graphics.map(g => `${g.id} ("${g.name}")`).join(", ");
     throw notFound(`graphic ${quote(graphicRef)} in @${guide.name}${known ? ` (available: ${known})` : ""}`);
@@ -528,11 +564,12 @@ function resolveStyleGuideHtmlGraphic(
 async function computeGraphicRenderHash(
   folder: string,
   html: string,
-  params: { width: number; height: number; scale: number; fps: number; duration: number; outputScale: number; sourcePictures: string[] },
+  params: { width: number; height: number; scale: number; fps: number; duration: number; hold?: GraphicHold; outputScale: number; sourcePictures: string[]; shownAt?: number },
 ): Promise<string> {
   const hash = createHash("sha256");
   // Earlier renders can have lost brief moments of transparency between opacity samples, or the picture, lettering or
-  // clip of a later scene.
+  // clip of a later scene. They don't say which of their words are too small, cut short, sliced or missed by a
+  // highlight either: `shownAt` is in it for those notes.
   hash.update("scarlet-graphic-v9\0");
   hash.update(JSON.stringify(params));
   hash.update("\0");
@@ -582,6 +619,36 @@ function htmlCaptureSlots(html: string): string[] {
   return out;
 }
 
+/** A style sheet's innermost rules, in one pass over it. */
+function cssRules(css: string): Array<{ selectors: string; body: string }> {
+  const rules: Array<{ selectors: string; body: string }> = [];
+  let from = 0, open = -1;
+  for (const { 0: brace, index } of css.matchAll(/[{}]/g)) {
+    if (brace === "{") { if (open >= 0) from = open + 1; open = index; continue; }
+    if (open >= 0) rules.push({ selectors: css.slice(from, open), body: css.slice(open + 1, index) });
+    open = -1;
+    from = index + 1;
+  }
+  return rules;
+}
+
+/**
+ * The size a hand-written page sets out for itself: pixel width and height on its `html` or `body`, in the video's shape.
+ * A page written at 1920×1080 for a 4K video, sent without `width` and `height`, was laid out on 3840×2160 and drew in
+ * the top left quarter; the run saw it in the pictures and drew both of its pages again (2026-12-15). Only its style
+ * sheets are read: a page can hold its pictures inside it, as hundreds of thousands of letters without a brace.
+ */
+export function pageOwnSize(html: string, video: { width: number; height: number }): { width: number; height: number } | undefined {
+  const px = (css: string, side: "width" | "height") => Number(new RegExp(`(?<![-\\w])${side}\\s*:\\s*(\\d+(?:\\.\\d+)?)px`, "i").exec(css)?.[1]);
+  const rules = [...html.matchAll(/<style\b[^>]*>([\s\S]*?)<\/style/gi)].flatMap(sheet => cssRules(sheet[1]!.replace(/\/\*[\s\S]*?\*\//g, " ")))
+    .filter(rule => rule.selectors.split(",").some(s => /^(?:html|body|:root)$/i.test(s.slice(s.lastIndexOf(">") + 1).trim())));
+  const inline = [...html.matchAll(/<(?:html|body)\b[^>]*\bstyle\s*=\s*(?:"([^"]*)"|'([^']*)')/gi)];
+  for (const css of [...rules.map(r => r.body), ...inline.map(m => m[1] ?? m[2]!)]) {
+    const width = px(css, "width"), height = px(css, "height");
+    if (width >= 640 && height > 0 && Math.abs(width / height / (video.width / video.height) - 1) < 0.01) return { width: Math.round(width), height: Math.round(height) };
+  }
+}
+
 /**
  * A picture's path as one spelling, whether a page names it ("./Screenshot 1.png", a linked copy's
  * "Caf%C3%A9.png") or Chrome reports the address it loaded ("/…/Screenshot%201.png"): each part decoded, without "." parts.
@@ -591,16 +658,21 @@ function picturePath(path: string): string {
     .map(part => { try { return decodeURIComponent(part); } catch { return part; } }).join("/").normalize("NFC");
 }
 
-type SourcePictureCheck =
-  | { mode: "paths"; paths: string[] }
-  | { mode: "custom"; paths: string[]; pageWidth: number; pageHeight: number };
+interface SourcePictureCheck { mode: "paths" | "custom"; paths: string[]; pageWidth: number; pageHeight: number }
 
-/** Check the capture at its placed size. A high-DPI render can draw the design larger still, but a
- * crop must supply at least one pixel per layout pixel (or output pixel for a smaller project). */
-function checkSourcePictures(check: SourcePictureCheck, outputScale: number, samples: GraphicImageSample[]) {
-  const minimum = Math.min(1, outputScale);
+/** Times its own size a picture is drawn before it looks soft beside the rest of the frame, and before nobody would choose it. */
+const SOFT = 1.1, BLURRED = 1.5;
+
+/**
+ * Check each capture at its placed size: a crop supplies one pixel per pixel of a 1080p video (or of a smaller project),
+ * however large the page is laid out or drawn. One enlarged past `BLURRED` is refused; one a little short is drawn and
+ * reported, since the skill may want a page's words that large. Until 2026-12-15 a single missing pixel refused it, 14 of
+ * 35 times by under 7%, and the way out it named was smaller words.
+ */
+function checkSourcePictures(check: SourcePictureCheck, outputScale: number, samples: GraphicImageSample[], report: (key: string, message: string) => void) {
+  const minimum = Math.min(1, outputScale, 1080 / Math.min(check.pageWidth, check.pageHeight));
   const wanted = check.paths.map(picturePath);
-  const short = samples.map(s => ({ ...s, path: picturePath(s.path) })).filter(s => {
+  const short = samples.map(s => ({ ...s, path: picturePath(s.path), enlarged: Math.max(s.width / s.sourceWidth, s.height / s.sourceHeight) * minimum })).filter(s => {
     const matched = wanted.some(path => s.path.endsWith("/" + path));
     if (check.mode === "paths") {
       if (!matched) return false;
@@ -609,13 +681,14 @@ function checkSourcePictures(check: SourcePictureCheck, outputScale: number, sam
       if ((s.opacity ?? 1) < 0.2) return false;
       if (s.width < check.pageWidth * 0.1 && s.height < check.pageHeight * 0.1) return false;
     }
-    return Math.round(s.width * minimum) > Math.round(s.sourceWidth)
-      || Math.round(s.height * minimum) > Math.round(s.sourceHeight);
+    return s.enlarged > SOFT;
   });
-  if (!short.length) return;
-  const sizes = short.slice(0, 6).map(s =>
-    `${basename(s.path)} has ${Math.round(s.sourceWidth)}×${Math.round(s.sourceHeight)} source pixels in view for ${Math.round(s.width * outputScale)}×${Math.round(s.height * outputScale)} video pixels`);
-  throw badRequest("graphic_capture_too_small", `${sizes.join(". ")}. Use the original image, save a full-resolution frame with media_frame (with path) or { mediaId, t, area }, or recapture the page at high resolution with web_capture. Otherwise show a wider crop or use a smaller layout. Enlarging the file won't restore detail.`);
+  const sizes = (list: typeof short) => list.slice(0, 6).map(s =>
+    `${basename(s.path)} has ${Math.round(s.sourceWidth)}×${Math.round(s.sourceHeight)} source pixels in view for ${Math.round(s.width * outputScale)}×${Math.round(s.height * outputScale)} video pixels`).join(". ");
+  const sharper = "The original image, a full-resolution frame (media_frame with path, or { mediaId, t, area }) or the page captured at high resolution with web_capture has more. Enlarging the file won't restore detail.";
+  const blurred = short.filter(s => s.enlarged >= BLURRED);
+  if (blurred.length) throw badRequest("graphic_capture_too_small", `${sizes(blurred)}. ${sharper} A wider crop or a smaller place needs fewer.`);
+  for (const s of short) report(`soft-picture:${s.path}`, `${sizes([s])}, so it looks a little soft there. ${sharper}`);
 }
 
 /**
@@ -660,6 +733,24 @@ export function checkGraphicLegibility(sample: GraphicLegibilitySample, opts: { 
     const labels = sample.flatDarkCards.slice(0, 3).map(t => quote(t.text)).join(", ");
     report("flat-dark-card", `The dark card (${labels}) has no edge, shadow, blur or fade setting it apart from the footage, so it can merge into dark footage. ${decide}`);
   }
+}
+
+/**
+ * Words their own box ends early, in dots or at its edge, on every frame they are on. A card's source line went out as
+ * "words.filippo.io · Dec 2, 20…" (2026-12-15). Words that fit on any frame were only opening or closing.
+ */
+export function shortenedText() {
+  const seen = new Map<string, { room: number; shown?: string }>();
+  return {
+    observe(sample: GraphicLegibilitySample) {
+      for (const { text, ...box } of sample.boxedText ?? []) if (box.room > (seen.get(text)?.room ?? -1)) seen.set(text, box);
+    },
+    /** With `sampled`, only a few frames were seen, so only those are spoken of. */
+    notes(sampled = false): string[] {
+      return [...seen].filter(([, { room }]) => room < 1).slice(0, 3).map(([text, { room, shown }]) =>
+        `${quote(text)} ${sampled ? "doesn't show whole at the moments checked" : "never shows whole"}: ${shown !== undefined ? `its box ends it at “${shown}…”` : `its box has room for ${Math.round(room * 100)}% of it and cuts the rest`}. Fewer words or a wider box would show it all.`);
+    },
+  };
 }
 
 interface ScreenshotAssetMeta {
@@ -841,8 +932,6 @@ function evaluateMediaOcrSample(
   };
 }
 
-const SCREENSHOT_SUGGESTION = "If the words matter, crop to the key passage or show it full-screen (Read a page). For a live page, try web_capture at 480–560 CSS px wide with scale omitted for 4× sharpness.";
-
 /**
  * Track rendered screenshot text sizes across a graphic's settled frames so brief entrance animations
  * (e.g. scaling up from 0.7 to 1.0) never false-positive, and report non-blocking readability warnings
@@ -912,11 +1001,8 @@ function createScreenshotReadabilityTracker(
           const origin = sourceKind === "web_capture"
             ? (cssWidth ? ` (captured at ${cssWidth}px CSS width)` : "")
             : " from the screen recording";
-          const suggestion = sourceKind === "web_capture"
-            ? "If viewers are meant to read it, consider recapturing with web_capture at a narrower width (480–560 CSS px, or 400–480 if the site uses small type, leaving scale omitted for 4× sharpness), cropping tighter onto the quoted passage, or showing it full-screen (Read a page)."
-            : SCREENSHOT_SUGGESTION;
           out.push(
-            `${name}${origin} renders with small text (~${Math.round(renderedBodyPx)}px body${headPart} at 1080p) inside a ${drawnW}×${drawnH} px box. This is likely too small to read during playback. ${suggestion}`,
+            `${name}${origin} renders with small text (~${Math.round(renderedBodyPx)}px body${headPart} at 1080p) inside a ${drawnW}×${drawnH} px box. This is likely too small to read during playback.`,
           );
           continue;
         }
@@ -927,14 +1013,14 @@ function createScreenshotReadabilityTracker(
           // Font metadata measures type size, but the rendered lines also reveal tight spacing.
           if (cf.lineSpacingPx !== undefined) {
             out.push(
-              `${name} has closely spaced text (~${cf.medianLinePx}px tall, ~${cf.lineSpacingPx}px between line centers at 1080p) inside a ${drawnW}×${drawnH} px box. If viewers should read it, a tighter crop on the key passage or a larger card would help.`,
+              `${name} has closely spaced text (~${cf.medianLinePx}px tall, ~${cf.lineSpacingPx}px between line centers at 1080p) inside a ${drawnW}×${drawnH} px box.`,
             );
             continue;
           }
           if (entry.exact) continue;
           const headPart = cf.maxLinePx > cf.medianLinePx + 3 ? ` / ~${cf.maxLinePx}px tallest line` : "";
           out.push(
-            `${name} renders with small text (~${cf.medianLinePx}px body lines${headPart} at 1080p across ${cf.lineCount} lines) inside a ${drawnW}×${drawnH} px box. This is likely too small to read during playback. ${SCREENSHOT_SUGGESTION}`,
+            `${name} renders with small text (~${cf.medianLinePx}px body lines${headPart} at 1080p across ${cf.lineCount} lines) inside a ${drawnW}×${drawnH} px box. This is likely too small to read during playback.`,
           );
         }
       }
@@ -977,7 +1063,8 @@ function resolveCheckTimeline(ctx: Ctx, project: Project, o: GraphicRenderReques
 }
 
 /** The encoder rounds duration to a whole number of frames. A seek past the last one
- * can return the empty background even though the graphic is still visible. */
+ * can return the empty background even though the graphic is still visible: 6 of the 33
+ * cards one edit was told fade out were still up at full strength (2026-12-15). */
 function lastGraphicFrame(duration: number, fps: number) {
   return Math.max(0, Math.round(duration * fps) - 1) / fps;
 }
@@ -995,6 +1082,62 @@ function planGraphicChecks(ctx: Ctx, project: Project, o: GraphicRenderRequest, 
   const checkTimes = (o.checkTimes?.length ? o.checkTimes : defaultCheckTimes(dims.duration, dims.fps, extra))
     .map(t => Math.min(t, lastGraphicFrame(dims.duration, dims.fps)));
   return { timeline, checkAt, checkVersion, timingNotices, checkTimes };
+}
+
+/** The longest a drawn graphic waits for the size of its text. */
+const TEXT_WAIT_MS = 20_000;
+
+/**
+ * The text at each check with how tall it is, read off the drawn frames as the video shows them. A page looks fine to a
+ * model at any size, and all three test edits laid pages with text too small for a phone (2026-12-15). A graphic waits
+ * for no download, so it is read only where the reader already is.
+ */
+async function drawnText(ctx: Ctx, project: Project, artifact: string | readonly string[], times: readonly number[], signal: AbortSignal): Promise<Awaited<ReturnType<typeof framesText>> | undefined> {
+  const stop = AbortSignal.any([signal, AbortSignal.timeout(TEXT_WAIT_MS)]);
+  try {
+    if (!await screenTextReady(ctx)) return undefined;
+    const size = screenFrameSize(project.settings.width, project.settings.height);
+    const frames = await Promise.all(times.map((t, i) => graphicOver(typeof artifact === "string" ? artifact : artifact[i]!, t, null, size, { signal: stop })));
+    return await framesText(ctx, frames, size, stop);
+  } catch (error) {
+    if (!signal.aborted) ctx.log(`[graphics] text-height-failed project=${logId(project.id)} ${errorMessage(error).slice(0, 200)}`);
+    return undefined;
+  }
+}
+
+/**
+ * The text of a graphic a phone can't show readable, in words. A figure beside the limit was read past: told 2.1 where
+ * 2.1 could not be read, a pass kept two explainers whose words were 15 to 19 px (2026-12-15). `size` is the share of the
+ * video the graphic fills where it is going.
+ */
+export function smallTextNotes(text: Awaited<ReturnType<typeof framesText>>, own: Iterable<string>, canvas: { width: number; height: number }, size = 1): string[] {
+  const { couldNot } = phoneText(canvas), small = smallWords(text, own, couldNot, size);
+  if (small.length) {
+    return [`Too small to read on a phone, each with its height in percent of the video's: ${small.slice(0, 6).map(line => `${quote(line.text)} ${line.tall}`).join(", ")}${small.length > 6 ? `, and ${small.length - 6} more` : ""}. ${readOnAPhone(canvas)}`];
+  }
+  const most = Math.max(0, ...text.map(lines => Math.round((textTall(lines) ?? 0) * size * 10) / 10));
+  return most > 0 && most <= couldNot ? [`Most of its text is ${most} percent of the video's height. ${readOnAPhone(canvas)}`] : [];
+}
+
+/** The lines of text a graphic's crops go through and the words its marks miss, read where the reader already is, as the heights are. */
+async function slicedText(ctx: Ctx, project: Project, folder: string, parts: ReturnType<ReturnType<typeof heldParts>["held"]>, resting: ReturnType<typeof restingMarks>, duration: number, sampled: boolean, signal: AbortSignal): Promise<Awaited<ReturnType<typeof offMarkNotes>>> {
+  const told: Awaited<ReturnType<typeof offMarkNotes>> = { notes: [] }, marks = resting.list(duration, sampled);
+  if (!parts.length && !marks.length) return told;
+  try {
+    if (!await screenTextReady(ctx)) return { ...told, unread: "the reader isn't here" };
+    const stop = AbortSignal.any([signal, AbortSignal.timeout(TEXT_WAIT_MS)]), lines = lineReader(ctx, stop);
+    // A few frames say where a highlight is, not when it comes on.
+    for (const look of [() => cutLineNotes(folder, parts, sampled, stop, lines), () => offMarkNotes(folder, marks, stop, lines, sampled ? undefined : resting.timed)]) {
+      const { notes, highlights, unread }: typeof told = await look();
+      told.notes.push(...notes);
+      told.highlights ??= highlights;
+      told.unread ??= unread;
+    }
+  } catch (error) {
+    told.unread = errorMessage(error);
+  }
+  if (told.unread && !signal.aborted) ctx.log(`[graphics] crop-text-failed project=${logId(project.id)} ${told.unread.slice(0, 200)}`);
+  return told;
 }
 
 /** Measure the finished graphic or a still for each planned time, over the same edit in either case. */
@@ -1018,6 +1161,7 @@ async function collectGraphicChecks(
   const coverage = typeof artifact === "string"
     ? (await measure(artifact, graphicTimes)).map((row, i) => ({ ...row, time: checkTimes[i]! }))
     : await Promise.all(checkTimes.map(async (t, i) => (await measure(artifact[i]!, [t]))[0]!));
+  const reading = drawnText(ctx, project, artifact, graphicTimes, signal);
   let pictures: Array<{ jpeg?: string; backgroundJpeg?: string } | undefined> = [];
   if (o.pictures) {
     // Match renderTimelineFrame's longest side so the same camera area is visible in both pictures.
@@ -1075,10 +1219,11 @@ async function collectGraphicChecks(
       timingNotices.push(`This computer is low on memory, so the check pictures at ${times} weren't drawn.`);
     }
   }
+  const text = await reading, heights = text?.map(textTall) ?? [];
   const checks = coverage.map(({ time, box, opaqueBox, coveredPercent }, i) => ({
-    time, box, ...(opaqueBox && { opaqueBox }), ...(coveredPercent && { coveredPercent }), ...pictures[i],
+    time, box, ...(opaqueBox && { opaqueBox }), ...(coveredPercent && { coveredPercent }), ...(heights[i] && { textTall: heights[i] }), ...pictures[i],
   }));
-  return { checkTimes, coverage, checkAt, checkVersion, checks, timingNotices };
+  return { checkTimes, coverage, checkAt, checkVersion, checks, timingNotices, text };
 }
 
 interface PreparedProjectGraphic {
@@ -1094,6 +1239,10 @@ interface PreparedProjectGraphic {
   outputScale: number;
   scale: number;
   duration: number;
+  /** A design whose timing is fixed, at another length than it was made for: the part it sits still in stretches. */
+  hold?: GraphicHold;
+  /** What the response says of that. */
+  stillFitted?: GraphicRenderResponse["stillFitted"];
   animationSeconds?: number;
   resolvedHtml: string;
   captures: string[];
@@ -1133,27 +1282,34 @@ async function prepareProjectGraphic(ctx: Ctx, project: Project, input: GraphicI
   if (design && input.html !== undefined) {
     throw badRequest("saved_graphic_design", "This graphic uses a saved design. Revise its fields or text. Supply a new custom page separately without basedOn.");
   }
+  // The design a revision was drawn from, as long as the style still has it.
+  const guide = design && !fromStyle ? ctx.repos.styleGuides.get(design.styleGuideId) : undefined;
+  const saved = fromStyle?.graphic ?? (guide && styleGuideDesign(guide, design!.graphicId));
+  /** How long the design runs by its own clock, where one drawn at another length keeps its way in and out. */
+  const made = saved?.hold && saved.html && !readsItsLength(saved.html) ? saved.duration : undefined;
   // A still picture lasts no time itself, so how long it was drawn for is kept with the graphic.
   const drawnSeconds = based?.media.duration || previous?.duration;
-  const originalSeconds = previous?.animationSeconds ?? drawnSeconds;
-  if (o.retime && (!based || !originalSeconds || !o.duration || input.html !== undefined)) {
+  const originalSeconds = previous?.animationSeconds ?? made ?? drawnSeconds;
+  if (o.retime === "stretch" && (!based || !originalSeconds || !o.duration || input.html !== undefined)) {
     throw badRequest("graphic_retime", "Stretch needs basedOn and duration without a replacement page.");
   }
-  const minCustomFps = Math.min(24, project.settings.fps);
-  const lowCustomFps = !design && o.fps !== undefined && o.fps < minCustomFps - 1e-6;
-  const fps = o.retime || design || lowCustomFps ? project.settings.fps : o.fps ?? project.settings.fps;
+  const fps = o.retime === "stretch" || design ? project.settings.fps : o.fps ?? project.settings.fps;
   const notices = design && o.fps !== undefined && o.fps !== fps
     ? [`Kept the saved design's motion at the project's ${fps} fps instead of ${o.fps} fps.`]
-    : lowCustomFps
-      ? [`Kept the graphic's motion at the project's ${fps} fps instead of ${o.fps} fps so animations stay smooth.`]
+    // Raised to the project's rate until 2026-12-17, which overruled a look somebody could want.
+    : fps < Math.min(24, project.settings.fps) - 1e-6
+      ? [`Drawn at ${fps} fps, as asked: its motion moves in ${fps} steps a second, in a video of ${project.settings.fps} fps.`]
       : [];
   // A revision or style template is laid out at its own page size unless asked otherwise: the page was written for it.
   const basedPage = based && (based.media.graphic?.page ?? (based.media.width && based.media.height ? { width: based.media.width, height: based.media.height } : undefined));
   const templatePage = fromStyle?.graphic.width && fromStyle?.graphic.height
     ? { width: fromStyle.graphic.width, height: fromStyle.graphic.height }
     : undefined;
-  const width = o.width ?? templatePage?.width ?? basedPage?.width ?? project.settings.width;
-  const height = o.height ?? templatePage?.height ?? basedPage?.height ?? project.settings.height;
+  const frame = o.place ?? project.settings;
+  const own = input.html !== undefined && !o.width && !o.height ? pageOwnSize(input.html, frame) ?? (o.place && pageOwnSize(input.html, project.settings)) : undefined;
+  const width = o.width ?? own?.width ?? templatePage?.width ?? basedPage?.width ?? frame.width;
+  const height = o.height ?? own?.height ?? templatePage?.height ?? basedPage?.height ?? frame.height;
+  if (own && (own.width !== frame.width || own.height !== frame.height)) notices.push(`Drew the page at the ${own.width}×${own.height} it sets out for itself${o.place ? "" : ", filling the video"}.`);
   // The page is drawn at the video's resolution, however many pixels it is laid out in: a page laid out at 1920×1080
   // in a 4K project is drawn at 3840×2160, as a browser draws it on a sharper screen, rather than enlarged after.
   const outputScale = Math.min(project.settings.width / width, project.settings.height / height);
@@ -1161,9 +1317,9 @@ async function prepareProjectGraphic(ctx: Ctx, project: Project, input: GraphicI
   const duration = o.duration ?? fromStyle?.graphic.duration ?? drawnSeconds;
   if (!duration) throw badRequest("missing_duration", "Say how many seconds the graphic lasts.");
   // How much of the page's own time plays in `duration`. A stretched graphic keeps its pace when its words or length
-  // change; a new page has a clock of its own.
-  const animationSeconds = o.retime ? originalSeconds
-    : previous?.animationSeconds && drawnSeconds && input.html === undefined ? previous.animationSeconds * (duration / drawnSeconds)
+  // change, unless it is asked to play by its own clock; a new page has one of its own.
+  const animationSeconds = o.retime === "stretch" ? originalSeconds
+    : !o.retime && previous?.animationSeconds && drawnSeconds && input.html === undefined ? previous.animationSeconds * (duration / drawnSeconds)
     : undefined;
 
   let resolvedHtml: string;
@@ -1171,19 +1327,28 @@ async function prepareProjectGraphic(ctx: Ctx, project: Project, input: GraphicI
   if (input.html !== undefined) {
     resolvedHtml = input.html;
     captures = htmlCaptureSlots(resolvedHtml);
-  } else if (based && o.retime && !o.fields && !o.replacements) {
-    resolvedHtml = await readFile(based.page, "utf8").catch(() => { throw notFound("graphic page"); });
-    captures = htmlCaptureSlots(resolvedHtml);
-  } else if (fromStyle || (based && (o.fields || o.replacements))) {
-    const template = fromStyle ? fromStyle.graphic.html! : await readFile(based!.page, "utf8").catch(() => { throw notFound("graphic page"); });
+  } else if (fromStyle || based) {
+    // Asked for again with only a new length, size or name, it is the same page (five such calls refused, 2026-12-15).
+    if (!fromStyle && !o.fields && !o.replacements && [o.duration, o.width, o.height].every(asked => asked === undefined)) {
+      notices.push("Drew the same page again, with nothing on it changed. Send `fields`, `replacements` or a page to change what it shows.");
+    }
+    const page = fromStyle ? fromStyle.graphic.html! : await readFile(based!.page, "utf8").catch(() => { throw notFound("graphic page"); });
     const name = fromStyle ? fromStyle.graphic.name : based!.media.name;
-    const instantiated = instantiateGraphicTemplate(template, {
-      fields: o.fields,
+    const fill = (html: string, values: typeof o.fields) => instantiateGraphicTemplate(html, {
+      fields: values,
       replacements: o.replacements,
       textOnlyReplacements: !!design,
       duration: animationSeconds ?? duration,
       title: o.name,
     });
+    let fields = o.fields, instantiated = fill(page, fields);
+    // A picture drawn from a saved design has its `{{blanks}}` filled in. Each is put back with what it holds, so the
+    // fields named here change and the rest of the picture stays as it was drawn.
+    if (instantiated.unknownFields.length && !fromStyle && saved?.html?.includes("{{")) {
+      const { html, values } = restoreGraphicTemplate(saved.html, page);
+      fields = { ...values, ...o.fields };
+      instantiated = fill(html, fields);
+    }
     if (instantiated.unknownFields.length) {
       const valid = instantiated.slots.map(s => s.name).join(", ");
       throw badRequest(
@@ -1198,7 +1363,7 @@ async function prepareProjectGraphic(ctx: Ctx, project: Project, input: GraphicI
         (design ? " A saved design's layout and motion are protected. Remove those replacements and fill its fields or replace visible text only." : ""),
       );
     }
-    if (design && o.fields) captures = captureFields(o.fields, instantiated.appliedFields, notices);
+    if (design && fields) captures = captureFields(fields, instantiated.appliedFields, notices);
     // A page of the model's own can show braces on purpose, as code does.
     if (design && instantiated.unfilled.length) {
       notices.push(`The graphic still shows ${instantiated.unfilled.map(name => `{{${name}}}`).join(", ")}. Give each placeholder a value in fields, or an empty one to leave it out.`);
@@ -1207,7 +1372,11 @@ async function prepareProjectGraphic(ctx: Ctx, project: Project, input: GraphicI
   } else {
     throw badRequest("missing_page", "Send the graphic's page as html, or pass styleGuideId and graphicId to instantiate a saved style graphic.");
   }
-  return { input, based, fromStyle, previous, design, fps, notices, width, height, outputScale, scale, duration, animationSeconds, resolvedHtml, captures };
+  // A revision keeps the timing of the design it was drawn from, unless it is asked to play another way or was stretched before.
+  const hold = !o.retime && !animationSeconds && made && Math.abs(made - duration) > 1 / fps ? { ...saved!.hold!, made } : undefined;
+  const moves = hold && hold.start + hold.made - hold.end;
+  const stillFitted = hold && { made: hold.made, ...(moves! > duration && { pace: round2(moves! / duration) }) };
+  return { input, based, fromStyle, previous, design, fps, notices, width, height, outputScale, scale, duration, animationSeconds, ...(hold && { hold, stillFitted }), resolvedHtml, captures };
 }
 
 function executePreparedGraphic(
@@ -1219,7 +1388,7 @@ function executePreparedGraphic(
   signal: AbortSignal,
   hooks?: GraphicExecutionHooks,
 ): Promise<GraphicRenderResponse> {
-  const { input, based, fromStyle, previous, design, fps, notices, width, height, outputScale, scale, duration, resolvedHtml, captures } = prepared;
+  const { input, based, fromStyle, previous, design, fps, notices, width, height, outputScale, scale, duration, hold, stillFitted, resolvedHtml, captures } = prepared;
   const o = input.options;
   return graphicLane(ctx).run(signal, async () => {
     checkAttempt();
@@ -1250,7 +1419,7 @@ function executePreparedGraphic(
         } catch { /* not a path inside the folder */ }
       }
       const sourcePictures = [...sources].sort();
-      const renderHash = fromStyle ? await computeGraphicRenderHash(folder, html, { width, height, scale, fps, duration, outputScale, sourcePictures }) : undefined;
+      const renderHash = fromStyle ? await computeGraphicRenderHash(folder, html, { width, height, scale, fps, duration, ...(hold && { hold }), outputScale, sourcePictures, ...(o.shownAt && { shownAt: Math.round(o.shownAt * 100) / 100 }) }) : undefined;
 
       // Reuse an identical ready style graphic already rendered in this project without launching Chrome or ffmpeg again.
       if (renderHash) {
@@ -1272,7 +1441,7 @@ function executePreparedGraphic(
             stat(existingPage).catch(() => null),
           ]);
           if (existingArtifact && artStat && artStat.isFile() && pageStat?.isFile()) {
-            const { checkAt, checkVersion, checks, timingNotices } = await collectGraphicChecks(ctx, project, existingArtifact, o, { fps, duration }, input.taskId, signal);
+            const { checkAt, checkVersion, checks, timingNotices, text } = await collectGraphicChecks(ctx, project, existingArtifact, o, { fps, duration }, input.taskId, signal);
             ctx.log(`[graphics] graphic-reused task=${input.taskId ? logId(input.taskId) : "none"} project=${logId(project.id)} media=${logId(existing.id)}${fromStyle ? ` style=${logId(fromStyle.guide.id)}/${logId(fromStyle.graphic.id)}` : ""}`);
             return {
               missingFonts: [],
@@ -1281,9 +1450,9 @@ function executePreparedGraphic(
                 ...(existing.graphic.readabilityWarnings ?? []),
                 ...(existing.graphic.identicalFrames ? [NO_MOTION] : []),
               ],
-              checks, ...(o.keepClear && { keepClear: o.keepClear }),
+              checks, ...(!text && { textUnread: ["height" as const] }), ...(existing.graphic.highlights && { highlights: existing.graphic.highlights }), ...(o.keepClear && { keepClear: o.keepClear }),
               ...(checkAt !== undefined && { checkAt, checkVersion }),
-              width, height, fps, duration,
+              width, height, fps, duration, ...(stillFitted && { stillFitted }),
               renderMs: 0,
               reused: true,
               ...(input.previewOnly ? { previewOnly: true as const } : { media: existing, source: existingPage }),
@@ -1296,32 +1465,42 @@ function executePreparedGraphic(
       await writeFile(page, html);
 
       const pictureCheck: SourcePictureCheck | undefined = design
-        ? (sourcePictures.length ? { mode: "paths", paths: sourcePictures } : undefined)
+        ? (sourcePictures.length ? { mode: "paths", paths: sourcePictures, pageWidth: width, pageHeight: height } : undefined)
         : { mode: "custom", paths: sourcePictures, pageWidth: width, pageHeight: height };
       const assetMeta = await loadScreenshotAssetMeta(ctx, project, folder);
       const readability = createScreenshotReadabilityTracker(assetMeta, width, height);
+      const parts = heldParts({ width, height }), marks = restingMarks();
+      const shortened = shortenedText(), own = new Set<string>();
+      let pictured = false;
 
       const textIssues = new Map<string, string>();
       const noticed = new Map<string, string>();
+      const notice = (key: string, message: string) => { if (!noticed.has(key)) noticed.set(key, message); };
       let samplePlan: ReturnType<typeof planGraphicChecks> | undefined;
       let largest: GraphicImageSample | undefined;
       const drawn = await renderGraphic({
-        htmlFile: page, width, height, scale, fps, duration, clockScale: prepared.animationSeconds ? prepared.animationSeconds / duration : 1, output: join(work, "graphic.mov"), autoFormat: true, chromePath: chrome(ctx), signal, room: () => graphicRoom(ctx),
-        checkImages: (samples: GraphicImageSample[]) => {
-          if (pictureCheck) checkSourcePictures(pictureCheck, outputScale, samples);
+        htmlFile: page, width, height, scale, fps, duration, ...(hold && { hold }), ...(prepared.animationSeconds && { clockScale: prepared.animationSeconds / duration }), output: join(work, "graphic.mov"), autoFormat: true, chromePath: chrome(ctx), signal, room: () => graphicRoom(ctx),
+        checkImages: (samples: GraphicImageSample[], at: number) => {
+          if (pictureCheck) checkSourcePictures(pictureCheck, outputScale, samples, notice);
           if (input.previewOnly) {
             for (const image of samples) {
               if (!largest || image.width * image.height > largest.width * largest.height) largest = image;
             }
           }
           readability.observeImages(samples);
+          parts.observe(samples, at);
+          marks.shown(samples, at);
+          pictured ||= samples.length > 0;
         },
         reportText: (issue, time) => {
           if (textIssues.size < 12 && !textIssues.has(issue)) textIssues.set(issue, `${time.toFixed(2)} s · ${issue}`);
         },
-        checkLegibility: (sample: GraphicLegibilitySample) => {
-          checkGraphicLegibility(sample, { isCustom: !design, report: (key, message) => { if (!noticed.has(key)) noticed.set(key, message); } });
+        checkLegibility: (sample: GraphicLegibilitySample, at: number) => {
+          checkGraphicLegibility(sample, { isCustom: !design, report: notice });
+          marks.observe(sample.marks, at);
           readability.observeLegibility(sample);
+          shortened.observe(sample);
+          if (sample.ownText) own.add(sample.ownText);
         },
         onProgress: hooks?.onProgress,
       }, () => {
@@ -1335,20 +1514,24 @@ function executePreparedGraphic(
         );
       }
       notices.push(...noticed.values());
-      const readabilityWarnings = drawn.missingFonts.length ? [] : [...readability.warnings(), ...textIssues.values()];
-      if (readabilityWarnings.length) notices.push(...readabilityWarnings);
+      const fewFrames = input.previewOnly === true;
+      const slicing: ReturnType<typeof slicedText> = drawn.missingFonts.length ? Promise.resolve({ notes: [] }) : slicedText(ctx, project, folder, parts.held(duration, fewFrames), marks, duration, fewFrames, signal);
       const identicalFrames = Boolean(design && drawn.identicalFrames);
       if (identicalFrames) notices.push(NO_MOTION);
       const format = drawn.format ?? "mov";
-      const { checkTimes, coverage, checkAt, checkVersion, checks, timingNotices } =
+      const { checkTimes, coverage, checkAt, checkVersion, checks, timingNotices, text } =
         await collectGraphicChecks(ctx, project, drawn.output, o, { fps, duration }, input.taskId, signal, samplePlan);
-      const base = { missingFonts: drawn.missingFonts, ...(drawn.installedFonts.length && { installedFonts: drawn.installedFonts }), problems: [...notices, ...timingNotices, ...drawn.problems], checks, ...(o.keepClear && { keepClear: o.keepClear }), ...(checkAt !== undefined && { checkAt, checkVersion }),
-        width, height, fps, duration, renderMs: drawn.elapsedMs };
+      const sliced = await slicing;
+      const readabilityWarnings = drawn.missingFonts.length ? [] : [...(text ? smallTextNotes(text, own, project.settings, o.shownAt) : []), ...readability.warnings(), ...textIssues.values(), ...shortened.notes(fewFrames), ...sliced.notes];
+      notices.push(...readabilityWarnings);
+      const textUnread = drawn.missingFonts.length ? [] : [...(!text && (own.size > 0 || pictured) ? ["height" as const] : []), ...(sliced.unread ? ["pictures" as const] : [])];
+      const base = { missingFonts: drawn.missingFonts, ...(drawn.installedFonts.length && { installedFonts: drawn.installedFonts }), problems: [...notices, ...timingNotices, ...drawn.problems], checks, ...(textUnread.length && { textUnread }), ...(sliced.highlights && { highlights: sliced.highlights }), ...(o.keepClear && { keepClear: o.keepClear }), ...(checkAt !== undefined && { checkAt, checkVersion }),
+        width, height, fps, duration, ...(stillFitted && { stillFitted }), renderMs: drawn.elapsedMs };
       const drawnLine = `task=${input.taskId ? logId(input.taskId) : "none"} project=${logId(project.id)} ${duration}s ${width}x${height}${scale !== 1 ? ` drawn-at=${Math.round(width * scale)}x${Math.round(height * scale)}` : ""}@${fps} format=${format} drawn in ${humanDuration(drawn.elapsedMs)}${fromStyle ? ` style=${logId(fromStyle.guide.id)}/${logId(fromStyle.graphic.id)}` : ""}${drawn.problems.length ? ` problems=${drawn.problems.length}` : ""}`;
       if (input.previewOnly) {
         const layout = drawn.format === "checks" ? drawn.layout : undefined;
-        if (layout && (layout.rootWidth !== width || layout.rootHeight !== height)) {
-          base.problems.push(`The template root is ${layout.rootWidth}×${layout.rootHeight} CSS pixels in a ${width}×${height} viewport. Check the scale before reusing this layout. The width and height inputs set the viewport without reducing output resolution.`);
+        if (layout && (layout.rootWidth !== width || (layout.rootHeight ?? height) !== height)) {
+          base.problems.push(`The template root is ${layout.rootWidth}${layout.rootHeight === undefined ? " CSS pixels wide" : `×${layout.rootHeight} CSS pixels`} in a ${width}×${height} viewport. Check the scale before reusing this layout. The width and height inputs set the viewport without reducing output resolution.`);
         }
         return { ...base, previewOnly: true, layout: {
           ...layout,
@@ -1400,6 +1583,9 @@ function executePreparedGraphic(
         }
       }
 
+      const more = fullFrame || format === "png" ? [] : stillMoments(drawn.holds, sampled.map(c => c.time));
+      if (more.length) sampled.push(...await graphicCoverage(artifact, more, project.settings, { signal }).catch(() => []));
+      const box = fullFrame ? undefined : settledBox(sampled, drawn.holds);
       const opaqueShares = sampled.flatMap(c => c.opaqueShare === undefined ? [] : [c.opaqueShare]);
       const source = relative(ctx.paths.project(project.id), page).split(sep).join("/");
       const name = o.name ?? fromStyle?.graphic.name ?? based?.media.name ?? "Graphic";
@@ -1421,11 +1607,13 @@ function executePreparedGraphic(
         ...(sourcePictures.length && { sourcePictures }),
         ...(identicalFrames && { identicalFrames: true }),
         ...(readabilityWarnings.length && { readabilityWarnings }),
+        ...(sliced.highlights && { highlights: sliced.highlights }),
         ...(drawn.holds?.length && format !== "png" && { holds: drawn.holds }),
         ...(scale !== 1 && { page: { width, height } }),
         ...(format === "png" && { duration }),
         ...(fullFrame && { fullFrame: true }),
         ...(!fullFrame && opaqueShares.length > 0 && { opaqueShare: Math.max(...opaqueShares) }),
+        ...(box && { box }),
         ...(fadesIn && { fadesIn: true }),
         ...(fadesOut && { fadesOut: true }),
       };

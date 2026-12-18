@@ -3,7 +3,7 @@ import { checkAttachments } from "../services/graphics.js";
 import { findStyleGuideAsset } from "../services/styleGuides.js";
 import { z } from "zod/v3";
 import { Id } from "@scarlet/timeline";
-import { CompleteTaskRequest, CreateTaskRequest, ExpectedQuestion, matchesExpectedQuestion, QuestionChoices, questionChoicesOf, EDITING_TOOL_GROUPS, isHandOff, isStyleGuideEdit, PictureMarks, queueWaits, RecordTaskUsageRequest, RepeatAuditRequest, RewordTaskRequest, RunChoice, TaskAttachment, TaskEvent, TaskState, UsageGroupBy, type Task } from "@scarlet/shared";
+import { CompleteTaskRequest, CreateTaskRequest, ExpectedQuestion, matchesExpectedQuestion, QuestionChoices, questionChoicesOf, EDITING_TOOL_GROUPS, isHandOff, isLayoutCheck, isStyleGuideEdit, PictureMarks, queueWaits, RecordTaskUsageRequest, RepeatAuditRequest, RewordTaskRequest, RunChoice, TaskAttachment, TaskEvent, TaskState, UsageGroupBy, type Task } from "@scarlet/shared";
 import type { AppEnv } from "../auth.js";
 import type { Ctx } from "../context.js";
 import { linkedDevices } from "../devices/links.js";
@@ -18,6 +18,7 @@ import { isEditReply } from "../services/editConversation.js";
 import { followUpInstruction, hostTaskPrompt } from "../services/taskPrompts.js";
 import { currentProjection } from "../services/reviewProjection.js";
 import { prepareWatchCompletion, reviewPictures, warmWatchReviewChecks } from "../services/watchReviewCheck.js";
+import { layoutCheckContext } from "../services/layoutCheck.js";
 import { readPassRepeats } from "../services/passRepeats.js";
 import { callSentBack, prepareNextDecision } from "../services/changes.js";
 import { jsonBody, requireProjectHeader, requireScoped } from "./util.js";
@@ -25,6 +26,7 @@ import { actorFor, agentName, logActivity, quote } from "../services/activity.js
 import { continueWhenReady, finishRun, interruptTask, retryTask } from "../services/taskRecovery.js";
 import { listenerFor, watcherFor } from "../services/listening.js";
 import { imageGeneratorFor } from "../services/imageGeneration.js";
+import { unreadGuides } from "../services/skills.js";
 import { assertSelectedModelsAvailable } from "../services/modelValidation.js";
 import { continuationChoice, handOffTypes, skillLead } from "../services/taskModels.js";
 import { requestAttempt, requireActiveAttempt } from "../services/taskAttempt.js";
@@ -88,6 +90,7 @@ export function taskRoutes(ctx: Ctx) {
     if (body.kind === "instruction_check") throw badRequest("not_a_request", "Scarlet checks spoken instructions after editing.");
     if (body.kind === "watch_review_check") throw badRequest("not_a_request", "Scarlet checks watch-through findings after editing.");
     if (body.kind === "layer_check") throw badRequest("not_a_request", "Scarlet starts this check itself, when requests could run at once.");
+    if (body.kind === "layout_check") throw badRequest("not_a_request", "Scarlet starts this check itself, before a full edit's final review.");
     if (body.kind === "hand_off") throw badRequest("not_a_request", "Scarlet starts this itself, when a request hands work to the model chosen for it.");
     if (body.kind === "broll_make" || body.kind === "batch_summary") throw badRequest("not_a_request", "This kind of run is retired.");
     const { mediaId, version } = body.context ?? {};
@@ -184,7 +187,7 @@ export function taskRoutes(ctx: Ctx) {
     const state = c.req.query("state");
     // A skill edit and a learning check only borrow the project to run in. Neither is part of its conversation, and a
     // hand-off's edits are the request's that handed it the work.
-    const tasks = ctx.repos.tasks.select("project_id = ? AND kind NOT IN ('skill_edit', 'style_guide_edit', 'learn_from_video', 'learning_check', 'area_check', 'listen_check', 'image_generate', 'instruction_check', 'watch_review_check', 'layer_check', 'batch_summary', 'hand_off', 'broll_make')" + (state ? " AND state = ?" : ""),
+    const tasks = ctx.repos.tasks.select("project_id = ? AND kind NOT IN ('skill_edit', 'style_guide_edit', 'learn_from_video', 'learning_check', 'area_check', 'listen_check', 'image_generate', 'instruction_check', 'watch_review_check', 'layer_check', 'layout_check', 'batch_summary', 'hand_off', 'broll_make')" + (state ? " AND state = ?" : ""),
       state ? [project.id, TaskState.parse(state)] : [project.id], "created_at DESC");
     // Keep hand-offs with the project so active models show live steps and finished hand-offs stay in progress history.
     // Brief helper checks (listen/watch/image generation) are only needed while running.
@@ -239,8 +242,13 @@ export function taskRoutes(ctx: Ctx) {
         shell: c.req.query("shell") || undefined });
     const task = requireTask(c.req.param("taskId"), c.req.param("projectId"));
     if (task.kind === "watch_review_check") await warmWatchReviewChecks(ctx, task);
-    return c.json(await hostTaskPrompt(ctx, task, { workDir, fresh: !!fresh, timeLimitMinutes: timeLimit, ...(shell && { shell: false }) }));
+    const layoutCheck = isLayoutCheck(task) ? await layoutCheckContext(ctx, task) : undefined;
+    return c.json(await hostTaskPrompt(ctx, task, { workDir, fresh: !!fresh, timeLimitMinutes: timeLimit, ...(shell && { shell: false }), layoutCheck }));
   });
+
+  // Asked once by a run's tools as it starts working: which guides to point it to when it starts what they are for.
+  r.on("GET", ["/tasks/:taskId/unread-guides", "/projects/:projectId/tasks/:taskId/unread-guides"], (c) =>
+    c.json({ guides: unreadGuides(ctx, requireTask(c.req.param("taskId"), c.req.param("projectId"))) }));
 
   // `withdrawn`: the editor took the request back with ⌘Z, and nothing is learned from its words. Stop this edit sends
   // no such word: the request ends and what the editor said stands.

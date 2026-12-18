@@ -8,6 +8,7 @@ import { pathToFileURL } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { capturePage, graphicCoverage, graphicOver, hasChrome, isPublicIp, readCaptureMeta, renderGraphic, renderGraphicStill, runCapture, startPublicWebProxy } from "./index.js";
 import { resolveFfmpeg, spawnObserver, spawnStats } from "./exec.js";
+import { pictureStrips } from "./pictureStrips.js";
 
 let dir: string;
 
@@ -68,6 +69,14 @@ describe("reading a graphic back", () => {
     const movie = await alphaMovie("solid.mov", "red");
     const full = { left: 0, top: 0, right: 1, bottom: 1 };
     expect(await graphicCoverage(movie, [0.2], { width: 4, height: 4 })).toEqual([{ time: 0.2, box: full, opaqueBox: full, opaqueShare: 1, alphaShare: 1 }]);
+  });
+
+  it("reads a movie's last frame when its clock rounds that frame a hair early", async () => {
+    const file = path.join(dir, "last-frame.mov"), fps = 29.970037973263832;
+    await runCapture(resolveFfmpeg(), ["-v", "error", "-y", "-f", "lavfi", "-i", `color=c=red:s=64x64:r=${fps},format=yuva444p10le`, "-frames:v", "270",
+      "-c:v", "prores_ks", "-profile:v", "4444", "-pix_fmt", "yuva444p10le", "-video_track_timescale", "600", file]);
+    // The 270th frame is at 8.97563 s, written as 8.975.
+    expect((await graphicCoverage(file, [269 / fps], { width: 64, height: 64 }))[0]).toMatchObject({ opaqueShare: 1 });
   });
 
   it("measures opaque pixels in each area, excluding shadows and a hole, with one decode for a still", async () => {
@@ -235,6 +244,21 @@ describe.skipIf(!hasChrome())("taking a page's picture", () => {
         res.end();
         return;
       }
+      if (req.url === "/column") {
+        // Fourteen lines 30 px apart from 40 px down, a paragraph's gap after the sixth, beside a sidebar out of step with them.
+        const line = (i: number) => `Line number ${i} of the story<br>`;
+        res.end(`<!doctype html><title>Column</title><body style="margin:0;height:900px;font:20px/30px Arial">
+          <div style="position:absolute;left:20px;top:40px;width:260px">${Array.from({ length: 6 }, (_, i) => line(i)).join("")}</div>
+          <div style="position:absolute;left:20px;top:300px;width:260px">${Array.from({ length: 8 }, (_, i) => line(i + 6)).join("")}</div>
+          <div style="position:absolute;left:320px;top:31px;font-size:12px;line-height:19px">${"Side<br>".repeat(30)}</div>`);
+        return;
+      }
+      if (req.url === "/tight") {
+        // Two headlines of three lines, 54 px apart in letters of 64: tails meet tall letters between the first two lines alone.
+        const headline = (top: number, lines: string[]) => `<h1 style="position:absolute;left:20px;top:${top}px;margin:0;font:700 64px/54px Arial">${lines.join("<br>")}</h1>`;
+        res.end(`<!doctype html><title>Tight</title><body style="margin:0;height:900px">${headline(100, ["gypsy", "hobbled", "gypsy"])}${headline(600, ["BIG", "NEWS", "TODAY"])}`);
+        return;
+      }
       if (req.url === "/quote") {
         res.end(`<!doctype html><meta charset="utf-8"><body style="margin:0;font:20px/30px monospace">
           <div style="display:none">Only these words</div>
@@ -246,8 +270,12 @@ describe.skipIf(!hasChrome())("taking a page's picture", () => {
           <div style="margin-top:450px">Still below</div><p>Price<br>changed</p></body>`);
         return;
       }
+      if (req.url === "/one-look") {
+        res.end(`<!doctype html><html><body style="margin:0;background:#333;color:oklch(0.95 0 0)"><h1>Review group</h1><p>A page with one look, whatever the reader's browser asks for.</p></body></html>`);
+        return;
+      }
       if (req.url === "/scheme") {
-        res.end(`<!doctype html><html><head><style>body{margin:0;width:200px;height:120px;background:#fff}@media (prefers-color-scheme: dark){body{background:#111}}</style></head><body><script>document.title=matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light';</script></body></html>`);
+        res.end(`<!doctype html><html><head><style>body{margin:0;width:200px;height:120px;background:#fff}@media (prefers-color-scheme: dark){body{background:#111;color:#eee}}</style></head><body><p>Words enough for a reader to read here.</p><script>document.title=matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light';</script></body></html>`);
         return;
       }
       res.end(`<!doctype html><html><head><title>Field notes</title></head><body style="margin:0;font:16px sans-serif">
@@ -298,6 +326,10 @@ describe.skipIf(!hasChrome())("taking a page's picture", () => {
     expect(light.title).toBe("light");
     expect(dark.title).toBe("dark");
     expect(light.png.equals(dark.png)).toBe(false);
+    expect([light.background, dark.background]).toEqual(["light", "dark"]);
+    // A site can draw itself one way whatever is asked for.
+    const ignored = await capturePage({ url: `${base}/one-look`, width: 400, height: 200, colorScheme: "light" });
+    expect(ignored.background).toBe("dark");
   }, process.platform === "win32" ? 180_000 : 30_000);
 
   it("draws an 8K picture of a 1080p window at scale 4, its words laid out as at 1080p", async () => {
@@ -332,6 +364,28 @@ describe.skipIf(!hasChrome())("taking a page's picture", () => {
     expect(full.quotes![5]!.matches[0]).toHaveLength(2);
     expect(full.quotes![0]!.matches[0]![0]!.left).toBeCloseTo(first!.left, 3);
     expect(full.quotes![0]!.matches[0]![1]!.top * full.height).toBeCloseTo(second!.top * shot.height / 2, 1);
+  }, process.platform === "win32" ? 180_000 : 30_000);
+
+  it("gives the rows between the lines round a quote, where a crop cuts none of them", async () => {
+    const shot = await capturePage({ url: `${base}/column`, width: 400, height: 900, locate: ["number 5 of the", "nothing here"] });
+    const [quote, missing] = shot.quotes!;
+    const rows = quote!.edges!.map(y => Math.round(y * 900));
+    // Half way between two lines; half a line clear of each where the paragraphs part; and past both ends of the text.
+    expect(rows).toHaveLength(16);
+    for (const [i, y] of [40, 70, 100, 130, 160, 190].entries()) expect(Math.abs(rows[i]! - y)).toBeLessThanOrEqual(i ? 2 : 10);
+    expect(rows[6]).toBeGreaterThan(218);
+    expect(rows[6]).toBeLessThan(rows[7]!);
+    expect(rows[7]).toBeLessThan(302);
+    for (const [i, y] of [330, 360, 390, 420, 450, 480, 510].entries()) expect(Math.abs(rows[i + 8]! - y)).toBeLessThanOrEqual(2);
+    expect(missing).toEqual({ text: "nothing here", matches: [] });
+  }, process.platform === "win32" ? 180_000 : 30_000);
+
+  it("gives no row between lines set so tight that their letters meet", async () => {
+    const shot = await capturePage({ url: `${base}/tight`, width: 400, height: 900, locate: ["hobbled", "NEWS"] });
+    const [meet, clear] = shot.quotes!.map(q => q.edges!.map(y => Math.round(y * 900)));
+    // The first headline's lines part at 154 and 208, the second's at 654 and 708.
+    expect(meet!.filter(y => y > 120 && y < 240)).toEqual([expect.closeTo(210, -1)]);
+    expect(clear!.filter(y => y > 620 && y < 740)).toEqual([expect.closeTo(656, -1), expect.closeTo(710, -1)]);
   }, process.platform === "win32" ? 180_000 : 30_000);
 
   it("keeps a long page drawn sharp to what one picture holds, and refuses a window too large for one", async () => {
@@ -399,6 +453,99 @@ describe.skipIf(!hasChrome())("taking a page's picture", () => {
     const failure = capturePage({ url: `http://127.0.0.1:${port}/`, width: 200, height: 100 });
     await expect(failure).rejects.toThrow(/Chrome couldn't open the page: net::ERR_CONNECTION_REFUSED/);
     await expect(failure).rejects.not.toThrow(/graphic/);
+  });
+
+  it("says when an address is a file to download, a PDF by name", async () => {
+    // Two of the papers a test edit looked up came back as "net::ERR_ABORTED" alone (2026-12-15).
+    const files = http.createServer((req, res) => {
+      if (req.url === "/moved") { res.writeHead(302, { Location: "/paper.pdf" }); res.end(); return; }
+      if (req.url === "/nothing") { res.writeHead(204, { "Content-Type": "text/html" }); res.end(); return; }
+      res.writeHead(200, req.url === "/paper.pdf" ? { "Content-Type": "application/pdf" } : { "Content-Type": "application/zip" });
+      res.end(req.url === "/paper.pdf" ? "%PDF-1.4\n%%EOF" : "PK");
+    });
+    await new Promise<void>(resolve => files.listen(0, "127.0.0.1", resolve));
+    const address = `http://127.0.0.1:${(files.address() as AddressInfo).port}`;
+    try {
+      const refused = (link: string) => capturePage({ url: address + link, width: 200, height: 100 }).then(() => undefined, (e: Error) => e.message);
+      expect(await refused("/data")).toContain("Chrome couldn't open the page: that address is a file (application/zip) to download, not a web page.");
+      // An empty answer ends the loading the same way.
+      expect(await refused("/nothing")).not.toContain("to download");
+      // Scarlet's own browser downloads a PDF. A full Chrome, which the tests can run on, opens it in its viewer.
+      for (const link of ["/paper.pdf", "/moved"]) expect(await refused(link) ?? "that address is a PDF to download, not a web page", link).toContain("that address is a PDF to download, not a web page");
+    } finally { files.close(); }
+  });
+
+  it("draws a long page's picture the same from strips, and lets the page measure and read it", async () => {
+    const plain = path.join(dir, "long-plain.png"), clear = path.join(dir, "long-clear.png");
+    for (const [file, format] of [[plain, "rgb24"], [clear, "rgba"]] as const)
+      await runCapture(resolveFfmpeg(), ["-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=s=2000x6000:d=1", "-frames:v", "1", "-pix_fmt", format, file]);
+    // A picture with room for see-through parts is served as it is: the same picture both ways.
+    expect(await pictureStrips(clear)).toBeUndefined();
+    expect((await pictureStrips(plain))!.toString("latin1").match(/<image /g)).toHaveLength(6);
+    const draw = async (name: string) => {
+      const html = path.join(dir, `${name}.html`), out = path.join(dir, `${name}-drawn.png`);
+      await fs.writeFile(html, `<!doctype html><style>body{margin:0;background:#fff}div{position:absolute;overflow:hidden}img{position:absolute;width:660px;left:-20px;top:-611px}</style>
+        <div style="left:0;top:0;width:600px;height:340px"><img src="${name}.png"></div><div style="left:610px;top:0;width:20px;height:340px"><img src="${name}.png" style="width:20px;left:0;top:0"></div>
+        <div id="read" style="left:610px;top:80px;width:30px;height:30px"></div><script>
+        const im = document.querySelector("img"); im.decode().then(() => {
+          const c = document.createElement("canvas"), g = c.getContext("2d"); c.width = c.height = 1; g.drawImage(im, 1000, 5000, 1, 1, 0, 0, 1, 1);
+          document.getElementById("read").style.background = im.naturalWidth === 2000 && im.naturalHeight === 6000 ? "rgb(" + [...g.getImageData(0, 0, 1, 1).data].slice(0, 3) + ")" : "red";
+        });</script>`);
+      const previous = spawnObserver.spawned;
+      let cuts = 0;
+      spawnObserver.spawned = child => { if (child.spawnargs.some(arg => arg.includes("split="))) cuts++; };
+      const { png, problems } = await renderGraphicStill({ htmlFile: html, width: 640, height: 340, time: 0 }).finally(() => { spawnObserver.spawned = previous; });
+      expect(problems).toEqual([]);
+      // Cut once for the two places the page shows it.
+      expect(cuts).toBe(name === "long-plain" ? 1 : 0);
+      await fs.writeFile(out, png);
+      return (await runCapture(resolveFfmpeg(), ["-v", "error", "-i", out, "-f", "rawvideo", "-pix_fmt", "rgb24", "pipe:1"])).stdout;
+    };
+    const striped = await draw("long-plain"), whole = await draw("long-clear");
+    const off = (x: number, y: number) => Math.max(...[0, 1, 2].map(c => Math.abs(striped[(y * 640 + x) * 3 + c]! - whole[(y * 640 + x) * 3 + c]!)));
+    // The seams of the strips: none shows a line across the picture.
+    const rows = Array.from({ length: 340 }, (_, y) => Array.from({ length: 600 }, (_, x) => off(x, y)).reduce((a, b) => a + b) / 600);
+    expect(Math.max(...rows)).toBeLessThan(6);
+    expect(off(625, 95)).toBeLessThanOrEqual(2);
+    expect([...whole.subarray((95 * 640 + 625) * 3, (95 * 640 + 625) * 3 + 3)]).not.toEqual([255, 255, 255]);
+  });
+
+  it("fits a long page's strips to a box of another shape as it fits the picture itself", async () => {
+    const plain = path.join(dir, "fit-plain.png"), clear = path.join(dir, "fit-clear.png");
+    // A slope of colour in both directions, so a wrong crop or stretch shows everywhere.
+    await runCapture(resolveFfmpeg(), ["-v", "error", "-y", "-f", "lavfi", "-i", "color=black:s=3840x2700:d=1,format=gbrp,geq=r='255*X/W':g='255*Y/H':b=80", "-frames:v", "1", "-pix_fmt", "rgb24", plain]);
+    await runCapture(resolveFfmpeg(), ["-v", "error", "-y", "-i", plain, "-pix_fmt", "rgba", clear]);
+    expect(await pictureStrips(plain)).toBeDefined();
+    expect(await pictureStrips(clear)).toBeUndefined();
+    const at = (n: number) => `position:absolute;left:${(n % 4) * 160}px;top:${Math.floor(n / 4) * 170}px;width:150px;height:160px;`;
+    const ways: Array<(file: string, box: string) => string> = [
+      (file, box) => `<img src="${file}" style="${box}">`,
+      (file, box) => `<img src="${file}" style="${box}object-fit:cover">`,
+      (file, box) => `<img src="${file}" style="${box}object-fit:cover;object-position:left top">`,
+      (file, box) => `<img src="${file}" style="${box}object-fit:contain">`,
+      (file, box) => `<img src="${file}" style="${box}height:auto">`,
+      (file, box) => `<div style="${box}background:url(${file}) center/cover"></div>`,
+      (file, box) => `<div style="${box}background:url(${file}) center/contain no-repeat"></div>`,
+      (file, box) => `<div style="${box}background:url(${file}) 0 0/100% 100%"></div>`,
+    ];
+    const draw = async (name: string) => {
+      const html = path.join(dir, `${name}.html`), out = path.join(dir, `${name}-drawn.png`);
+      await fs.writeFile(html, `<!doctype html><body style="margin:0;background:#fff">${ways.map((way, n) => way(`${name}.png`, at(n))).join("")}`);
+      await fs.writeFile(out, (await renderGraphicStill({ htmlFile: html, width: 640, height: 340, time: 0 })).png);
+      return (await runCapture(resolveFfmpeg(), ["-v", "error", "-i", out, "-f", "rawvideo", "-pix_fmt", "rgb24", "pipe:1"])).stdout;
+    };
+    const striped = await draw("fit-plain"), whole = await draw("fit-clear");
+    const off = ways.map((_, n) => {
+      let most = 0;
+      for (let y = 3; y < 157; y++) for (let x = 3; x < 147; x++) {
+        const i = ((Math.floor(n / 4) * 170 + y) * 640 + (n % 4) * 160 + x) * 3;
+        // The edge of a picture fitted inside its box is blended with the page, a hair apart in the two.
+        const edge = [-3, 3, -640 * 3, 640 * 3].some(step => Math.abs(whole[i + step]! - whole[i]!) + Math.abs(whole[i + step + 2]! - whole[i + 2]!) > 40);
+        if (!edge) most = Math.max(most, ...[0, 1, 2].map(c => Math.abs(striped[i + c]! - whole[i + c]!)));
+      }
+      return most;
+    });
+    expect(off.every(most => most <= 8), String(off)).toBe(true);
   });
 
   it("draws one moment at the page's own size when no width is asked", async () => {

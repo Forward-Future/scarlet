@@ -63,14 +63,16 @@ function graphicSpeedSignature(clip: MediaClip): string | null {
   const speedOff = clip.speed !== undefined && Math.abs(clip.speed - 1) > 1e-3;
   const hasKeyframes = (clip.speedKeyframes?.length ?? 0) > 0;
   if (!speedOff && !hasKeyframes) return null;
-  return JSON.stringify([clip.mediaId, speedOff ? clip.speed : 1, hasKeyframes ? clip.speedKeyframes : null]);
+  return JSON.stringify([speedOff ? clip.speed : 1, hasKeyframes ? clip.speedKeyframes : null]);
 }
 
 /**
  * Rendered motion graphics whose playback speed was newly altered (`speed !== 1` or `speedKeyframes`) compared to
  * `before`. Time-stretching a rendered graphic skips or repeats its frames and makes its animation stutter; re-render
  * at the target duration or trim `sourceIn`/`sourceOut` instead. Reversing at 1× speed plays every frame cleanly and
- * is allowed, and splitting or trimming an already-stretched graphic from `before` does not trigger a refusal.
+ * is allowed, and splitting or trimming an already-stretched graphic from `before` does not trigger a refusal, nor does
+ * giving a clip that keeps its speed another graphic: a saved shot's card can be slowed by a frame to fill its place, and
+ * the card drawn again for it was refused (found in review, 2026-12-15).
  */
 export function introducedStretchedGraphics(
   before: Timeline | null,
@@ -79,13 +81,14 @@ export function introducedStretchedGraphics(
 ): StretchedGraphic[] {
   const graphics = new Map(media.filter(m => m.kind === "graphic").map(m => [m.id, m] as const));
   if (!graphics.size) return [];
-  const priorByMedia = new Map<string, Array<{ start: number; end: number; sig: string }>>();
+  const priorByMedia = new Map<string, Array<{ start: number; end: number; sig: string }>>(), priorByClip = new Map<string, string>();
   if (before) {
     for (const track of before.tracks) {
       for (const clip of track.clips) {
         if (clip.kind !== "media" || !graphics.has(clip.mediaId)) continue;
         const sig = graphicSpeedSignature(clip);
         if (!sig) continue;
+        priorByClip.set(clip.id, sig);
         let spans = priorByMedia.get(clip.mediaId);
         if (!spans) priorByMedia.set(clip.mediaId, spans = []);
         spans.push({ start: clip.sourceIn, end: clip.sourceOut, sig });
@@ -99,7 +102,7 @@ export function introducedStretchedGraphics(
       const asset = graphics.get(clip.mediaId);
       if (!asset) continue;
       const sig = graphicSpeedSignature(clip);
-      if (!sig) continue;
+      if (!sig || priorByClip.get(clip.id) === sig) continue;
       const priorSpans = priorByMedia.get(clip.mediaId);
       if (priorSpans?.some(p => p.sig === sig && clip.sourceIn >= p.start - 1e-3 && clip.sourceOut <= p.end + 1e-3)) continue;
       const speedOff = clip.speed !== undefined && Math.abs(clip.speed - 1) > 1e-3;
@@ -254,6 +257,9 @@ export function fastReleases(value: unknown, key?: string): Array<{ type: string
 /** What the model reads beside an edit that set one. */
 export const FAST_RELEASE = `fastRelease (attack and release are in milliseconds; a release under ${FAST_RELEASE_MS} ms follows the sound wave itself and distorts a voice, so one meant in seconds needs setting again)`;
 
+/** What a clip plays says which kind it is. Both full test edits had a save sent back for leaving the word out (2026-12-15). */
+const kindOf = (clip: Record<string, unknown>) => typeof clip.mediaId === "string" ? "media" : typeof clip.text === "string" ? "caption" : typeof clip.color === "string" ? "color" : undefined;
+
 /** The keys each mask shape is drawn from. */
 const MASK_KEYS: Record<MaskShape, readonly string[]> = {
   linear: ["shape", "feather", "invert", "progress", "angle"],
@@ -280,7 +286,7 @@ export function ignoredValues(value: unknown, key?: string, own?: Record<string,
   }
   if (!value || typeof value !== "object") return [];
   const given = value as Record<string, unknown>;
-  const masked = key === "updateClip" || given.kind === "media" || given.kind === "color";
+  const plays = given.kind ?? kindOf(given), masked = key === "updateClip" || plays === "media" || plays === "color";
   return Object.entries(given).flatMap(([k, v]) => {
     // A clip's patch doesn't say its kind, so it goes by its op.
     if (k !== "mask") return ignoredValues(v, k === "patch" ? String(given.op) : k, k === "keyframes" ? (given.mask ?? {}) as Record<string, unknown> : undefined);
@@ -295,9 +301,17 @@ export function ignoredValues(value: unknown, key?: string, own?: Record<string,
 /** What the model reads beside an edit that gave some. */
 export const IGNORED_VALUES = "ignored (these change nothing: Scarlet has no effect of that type, or doesn't read those keys. An effect's values go in params. A mask's `shape` is linear, circle or rect, set on the clip's own mask)";
 
+function withClipKinds(op: unknown): unknown {
+  const named = (clip: unknown) => clip && typeof clip === "object" && (clip as { kind?: unknown }).kind === undefined && kindOf(clip as Record<string, unknown>)
+    ? { ...clip, kind: kindOf(clip as Record<string, unknown>) } : clip;
+  const { op: does, clip, track } = (op ?? {}) as { op?: unknown; clip?: unknown; track?: { clips?: unknown } };
+  if (does === "addClip") return { ...op as object, clip: named(clip) };
+  return does === "addTrack" && Array.isArray(track?.clips) ? { ...op as object, track: { ...track, clips: track.clips.map(named) } } : op;
+}
+
 export function validateOps(ops: unknown, options?: { preserveEffects?: boolean }): { ok: true; ops: ProposedOp[] } | { ok: false; error: string } {
   if (!Array.isArray(ops)) return { ok: false, error: "ops must be an array of op objects" };
-  const parsed = z.array(ProposedOp).safeParse(ops);
+  const parsed = z.array(ProposedOp).safeParse(ops.map(withClipKinds));
   if (parsed.success) return { ok: true, ops: options?.preserveEffects ? parsed.data : withEffectDefaults(parsed.data) };
   const lines = parsed.error.issues.slice(0, 20).map((i) => {
     const idx = typeof i.path[0] === "number" ? i.path[0] : undefined;

@@ -8,6 +8,7 @@ import {
   isHandOff,
   isImageGenerate,
   isLayerCheck,
+  isLayoutCheck,
   isLearningCheck,
   isProjectEditTask,
   isSkillEdit,
@@ -36,6 +37,7 @@ import { requireWritableTask } from "./taskAttempt.js";
 import { checkSpokenInstructions } from "./instructionCheck.js";
 import type { ReviewProjection } from "./reviewProjection.js";
 import { checkWatchReviews } from "./watchReviewCheck.js";
+import { checkLayouts } from "./layoutCheck.js";
 import { now } from "../db.js";
 import { badRequest, conflict } from "../errors.js";
 import { clip, logId, since } from "../logText.js";
@@ -666,8 +668,8 @@ export function completeTask(ctx: Ctx, task: Task, body: CompleteTaskRequest, de
   // it did and its brief, so the request reads as finished once.
   const handOff = isHandOff(saved);
   const did = handOff ? `${saved.context.handOff?.name ?? "a hand-off"}: ${quote(saved.instruction)}` : quote(asked);
-  // A learning check, layer check or batch summary is Scarlet's own reading. None needs an entry in the activity log.
-  if (saved.kind !== "instruction_check" && saved.kind !== "watch_review_check" && !isLearningCheck(saved) && !isLayerCheck(saved) && !isBatchSummary(saved) && !isImageGenerate(saved)) logActivity(ctx, {
+  // A learning check, layer check, layout check or batch summary is Scarlet's own reading. None needs an entry in the activity log.
+  if (saved.kind !== "instruction_check" && saved.kind !== "watch_review_check" && !isLearningCheck(saved) && !isLayerCheck(saved) && !isLayoutCheck(saved) && !isBatchSummary(saved) && !isImageGenerate(saved)) logActivity(ctx, {
     projectId: isSkillEdit(saved) || isStyleGuideEdit(saved) ? null : saved.projectId,
     actor: { type: "agent", id: saved.agent, name: saved.agent, model: saved.model },
     type: `${handOff ? "hand_off" : "request"}.${body.state}`,
@@ -685,6 +687,7 @@ export function completeTask(ctx: Ctx, task: Task, body: CompleteTaskRequest, de
   if (!saved.context.evidenceOnly) {
     checkSpokenInstructions(ctx, saved, instructionChanges);
     checkWatchReviews(ctx, saved, prepared);
+    checkLayouts(ctx, saved);
   }
   // A follow-up queued behind this task in its thread can start now.
   ctx.bus.taskQueued({ taskId: saved.id, projectId: saved.projectId });

@@ -33,7 +33,7 @@ import {
   styleGuidePreviewSource,
   updateStyleGuide,
 } from "./styleGuides.js";
-import { createSkill } from "./skills.js";
+import { createSkill, updateSkill } from "./skills.js";
 import { createVersionBranch } from "./branches.js";
 import { proposeChange } from "./changes.js";
 import { recordHistoryEdit } from "./cutHistory.js";
@@ -439,6 +439,42 @@ describe("which style guides a request uses", () => {
     expect(resolvePromptStyleGuides(ctx(), orphan, []).map(g => [g.name, g.reason])).toEqual([["default-look", "default"]]);
   });
 
+  it("never takes a style from another model's brief", () => {
+    guide("matt", { isDefault: true });
+    guide("reviews");
+    const parent = baseTask({ instruction: "Add the graphics" });
+    const handOff = { ...parent, id: "tsk_hand", kind: "hand_off", instruction: "Make four cards in @matt, NOT @reviews.", context: { checksTaskId: parent.id } } as Task;
+    expect(resolvePromptStyleGuides(ctx(), handOff, []).map(g => [g.name, g.reason])).toEqual([["matt", "default"]]);
+    expect(resolvePromptStyleGuides(ctx(), { ...handOff, context: { checksTaskId: "tsk_missing" } } as Task, []).map(g => g.name)).toEqual(["matt"]);
+    // Picked up again after a stop, it carries that brief as its message.
+    expect(resolvePromptStyleGuides(ctx(), { ...handOff, context: { ...handOff.context, message: handOff.instruction } } as Task, []).map(g => [g.name, g.reason])).toEqual([["matt", "default"]]);
+  });
+
+  it("keeps the default beside a style a skill names, for the model to go by the skill's words", () => {
+    guide("matt", { isDefault: true });
+    guide("reviews");
+    const { id } = createSkill(ctx(), editor, { name: "hands-on", content: "Hands-on reviews use @reviews. Everything else is @matt." });
+    const task = baseTask({ context: { skillIds: [id] } });
+    const active = (t: Task) => resolveActiveStyleGuides(ctx(), { taskId: t.id }).map(g => [g.name, g.reason]);
+    // Both are named, so neither is hidden; one named by a skill isn't listed again as the default.
+    expect(active(task)).toEqual([["reviews", "skill"], ["matt", "skill"]]);
+    updateSkill(ctx(), editor, ctx().repos.skills.get(id)!, { content: "Hands-on reviews use @reviews." });
+    expect(active(task)).toEqual([["reviews", "skill"], ["matt", "default"]]);
+    const { systemPrompt } = taskPrompt(ctx(), task, { fresh: true });
+    expect(systemPrompt).toContain("A skill used for this edit names @reviews. Go by what that skill says about when to use it.");
+    expect(systemPrompt).toContain("The editor's default style (@matt), which applies wherever a skill's words don't give this video another style above.");
+  });
+
+  it("says what the default is when the editor's words name another style, which they may be turning down", () => {
+    guide("matt", { isDefault: true });
+    const reviews = guide("reviews");
+    const { systemPrompt } = taskPrompt(ctx(), baseTask({ instruction: "This isn't a review, stop using @reviews", context: { styleGuideIds: [reviews.id] } }), { fresh: true });
+    expect(systemPrompt).toContain("The editor names @reviews in this request. Their default is @matt: style_guide_get opens it if their words call for that one.");
+    const { systemPrompt: own } = taskPrompt(ctx(), baseTask({ instruction: "Titles in @matt" }), { fresh: true });
+    expect(own).toContain("The editor names @matt in this request.");
+    expect(own).not.toContain("Their default is");
+  });
+
   it("takes each guide a skill names once, and falls back to none without a default", () => {
     guide("skill-look");
     const task = baseTask();
@@ -467,11 +503,29 @@ describe("which style guides a request uses", () => {
       expect(taskPrompt(ctx(), followUp, { fresh: true }).systemPrompt).not.toContain("The editor made this video with this skill");
     }
     const selected = baseTask({ context: { skillIds: [other.id] } });
-    expect(active(selected)).toEqual([["promo", "skill"]]);
+    expect(active(selected)).toEqual([["promo", "skill"], ["normal", "default"]]);
     const chosen = taskPrompt(ctx(), selected, { fresh: true }).systemPrompt;
     expect(chosen).toContain("A skill used for this edit names @promo.");
-    expect(chosen).not.toContain("Explicitly chosen for this request");
+    expect(chosen).not.toContain("The editor names");
     expect(active(baseTask({ instruction: "Use @normal", context: { skillIds: [other.id] } }))).toEqual([["normal", "mentioned"]]);
+  });
+
+  it("takes the style a guide names when the chosen workflow leaves that guide to be read once it is asked for", () => {
+    guide("normal", { isDefault: true });
+    guide("bold-captions", { instructions: "Use large yellow lettering." });
+    createSkill(ctx(), editor, { name: "my-captions", content: "Two lines at most. Use @bold-captions." });
+    const workflow = createSkill(ctx(), editor, { name: "weekly", content: "---\nname: weekly\non-request: my-captions\n---\nCut it. When asked, /my-captions." });
+    const task = baseTask({ instruction: "/weekly with captions", context: { skillIds: [workflow.id] } });
+    // The prompt describes that guide without its words on the style, so it says what the style is for. The rest of the video keeps the default.
+    expect(resolveActiveStyleGuides(ctx(), { taskId: task.id }).map(g => [g.name, g.reason, g.forGuide])).toEqual([["bold-captions", "skill", "my-captions"], ["normal", "default", undefined]]);
+    const prompt = taskPrompt(ctx(), task, { fresh: true }).systemPrompt;
+    expect(prompt).toContain("Use large yellow lettering.");
+    expect(prompt).toContain("The guide /my-captions names @bold-captions. The style is for that guide's work alone, once the request calls for it.");
+    expect(prompt).toContain("## @normal");
+    expect(prompt).not.toContain("Two lines at most.");
+    // One a skill in the prompt names too goes by that skill's words.
+    updateSkill(ctx(), editor, workflow, { content: "---\nname: weekly\non-request: my-captions\n---\nTitles in @bold-captions. When asked, /my-captions." });
+    expect(resolveActiveStyleGuides(ctx(), { taskId: task.id }).map(g => [g.name, g.forGuide])).toEqual([["bold-captions", undefined], ["normal", undefined]]);
   });
 
   it("inherits styles only from saves still in the mix, including a shared ancestor", () => {
@@ -495,11 +549,11 @@ describe("which style guides a request uses", () => {
       return resolveActiveStyleGuides(ctx(), { taskId: task.id }).map(g => g.name);
     };
     expect(active("Other")).toEqual(["normal"]);
-    expect(active("main")).toEqual(["promo"]);
-    expect(active("Fork")).toEqual(["promo"]);
+    expect(active("main")).toEqual(["promo", "normal"]);
+    expect(active("Fork")).toEqual(["promo", "normal"]);
     recordHistoryEdit(ctx(), editor, project.id, timeline.version, "revert", timeline.version, "main");
     expect(active("main")).toEqual(["normal"]);
-    expect(active("Fork")).toEqual(["promo"]);
+    expect(active("Fork")).toEqual(["promo", "normal"]);
   });
 
   it("gives a guide's sounds as linear levels and its LUT's file and path", async () => {
@@ -531,7 +585,7 @@ describe("which style guides a request uses", () => {
     const task = baseTask({ instruction: "Plain request" });
     const skillRow = createSkill(ctx(), editor, { name: "brand-titles", content: "Draw titles in @skill-look." });
     const withSkill = saveTask(ctx(), { ...task, context: { ...task.context, skillIds: [skillRow.id] } });
-    expect(resolveActiveStyleGuides(ctx(), { projectId: project.id, taskId: withSkill.id }).map(g => g.name)).toEqual(["skill-look"]);
+    expect(resolveActiveStyleGuides(ctx(), { projectId: project.id, taskId: withSkill.id }).map(g => g.name)).toEqual(["skill-look", "default-look"]);
     expect(resolveActiveStyleGuides(ctx(), { projectId: "prj_other", taskId: withSkill.id }).map(g => [g.name, g.reason])).toEqual([["default-look", "default"]]);
     expect(resolveActiveStyleGuides(ctx(), { taskId: "tsk_missing" }).map(g => g.name)).toEqual(["default-look"]);
     const aside = saveTask(ctx(), { ...withSkill, kind: "skill_from_change" });

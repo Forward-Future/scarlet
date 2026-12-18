@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { applyOps, clipEnd, createProject, emptyTimeline, makeMediaClip, makeTrack, sourceAt, Transform, type MediaAsset, type MediaClip, type Timeline } from "@scarlet/timeline";
-import { boxInCorner, frameInRegionShown, frameShown, framingOps, maskRectAt, pictureBox, placeFrame, type Box, type Framing } from "./framing.js";
+import { boxInCorner, coverOnText, frameInRegionShown, frameShown, framingOps, maskRectAt, pictureBox, placeFrame, type Box, type Framing } from "./framing.js";
 import { framingReport, moveSize } from "./framing-report.js";
 
 const canvas = { width: 1920, height: 1080 };
@@ -61,6 +61,19 @@ describe("placeFrame", () => {
     expect(contains(frame, chart)).toBe(true);
   });
 
+  it("uses an area of the frame's own shape as the crop, and says how much of it a cover hides", () => {
+    const corner = pictureBox({ transform: inset }, 0, source, canvas);
+    const viewport: Box = [0.32, 0.24, 0.78, 0.7];
+    const given = placeFrame(viewport, [0.118, 0.106, 0.802, 0.945], [corner], 1);
+    expect(close(given.frame, viewport)).toBe(true);
+    expect(given.hidden).toBeCloseTo((corner[2] - corner[0]) * (corner[3] - corner[1]), 3);
+    expect(given.beyondWithin).toBeUndefined();
+    // The text column alone, for the same height, sits beside the inset instead.
+    const column = placeFrame([0.34, 0.24, 0.67, 0.7], undefined, [corner], 1);
+    expect(column.hidden).toBe(0);
+    expect((0.67 - column.frame[0]) / (column.frame[2] - column.frame[0])).toBeLessThanOrEqual(corner[0] + 1e-3);
+  });
+
   it("stays inside the area it may show, and says how far past it a frame had to reach", () => {
     const window: Box = [0.3, 0.05, 0.9, 0.95];
     const inside = placeFrame([0.32, 0.1, 0.6, 0.5], window, [], 1);
@@ -76,6 +89,49 @@ describe("placeFrame", () => {
     expect(contains([0.355, 0.096, 0.73, 0.9], tall.insideWithin!.frame)).toBe(true);
     expect(tall.insideWithin!.frame[2] - tall.insideWithin!.frame[0]).toBeCloseTo(0.375, 3);
     expect(tall.insideWithin!.hidden).toBeCloseTo(1 - 0.375 / 0.8, 2);
+  });
+
+  it("clears a cover without leaving the area it may show, and hides the least where it can't do both", () => {
+    // Beside this inset the column's frame would end at 83.3%, past a page that ends at 80.6%: above it, all of it fits.
+    const page: Box = [0.118, 0.105, 0.806, 0.945], wide: Box = [0.689, 0.62, 0.975, 0.965];
+    const above = placeFrame([0.275, 0.195, 0.66, 0.56], page, [wide], 1);
+    expect(above.beyondWithin).toBeUndefined();
+    expect(contains(page, above.frame)).toBe(true);
+    expect(above.hidden).toBe(0);
+    // A taller column fits the page only partly under the inset: it is held inside, and the share hidden is said.
+    const tall = placeFrame([0.3, 0.2, 0.67, 0.8], page, [wide], 1);
+    expect(tall.beyondWithin).toBeUndefined();
+    expect(contains(tall.frame, [0.3, 0.2, 0.67, 0.8])).toBe(true);
+    expect(tall.hidden).toBeGreaterThan(0);
+    // A pane too narrow for a column and the inset beside it: the frame fills the pane, and says what the inset hides.
+    const window: Box = [0.287, 0.13, 0.772, 0.892], pane = placeFrame([0.288, 0.132, 0.66, 0.55], window, [wide], 1);
+    expect(pane.beyondWithin).toBeUndefined();
+    expect(contains(window, pane.frame) && contains(pane.frame, [0.288, 0.132, 0.66, 0.55])).toBe(true);
+    expect(pane.hidden).toBeCloseTo(0.03, 2);
+    // The square inset leaves room for the column beside it.
+    const beside = placeFrame([0.32, 0.2, 0.68, 0.6], page, [[0.7625, 0.58, 0.9875, 0.98]], 1);
+    expect(beside).toMatchObject({ hidden: 0 });
+    expect(beside.beyondWithin).toBeUndefined();
+    expect((0.68 - beside.frame[0]) / (beside.frame[2] - beside.frame[0])).toBeLessThanOrEqual(0.7625 + 1e-3);
+  });
+
+  it("keeps the rest of a passage's column clear of a cover, and stays tightest where nothing runs on", () => {
+    // One paragraph of a report whose column goes on below it, under an inset in the bottom right.
+    const passage: Box = [0.435, 0.47, 0.675, 0.56], page: Box = [0.12, 0.105, 0.8, 0.945], inset: Box = [0.75, 0.575, 0.975, 0.975];
+    const line = (top: number, box: [number, number] = [0.435, 0.67]) => ({ text: "in different parts of the model training pipeline", box: [box[0], top, box[1], top + 0.012] });
+    const paragraph = [line(0.5), line(0.52)], below = [line(0.6), line(0.62), line(0.64)];
+    const across = (f: { frame: Box }, x: number) => (x - f.frame[0]) / (f.frame[2] - f.frame[0]);
+    const alone = placeFrame(passage, page, [inset], 1);
+    expect(across(alone, passage[2])).toBeGreaterThan(0.95);
+    const column = placeFrame(passage, page, [inset], 1, "center", [...paragraph, ...below]);
+    expect(column).toMatchObject({ hidden: 0 });
+    expect(contains(column.frame, passage)).toBe(true);
+    expect(across(column, passage[2])).toBeLessThanOrEqual(0.75 + 1e-3);
+    // How much more of the page that takes is said, since it was asked for the tightest.
+    expect(alone.wider).toBeUndefined();
+    expect(column.wider).toBeCloseTo((column.frame[2] - column.frame[0]) / (alone.frame[2] - alone.frame[0]) - 1, 2);
+    // Lines beside the passage, wider than it, or none at all leave the tighter frame.
+    for (const lines of [paragraph, [line(0.6, [0.2, 0.4])], [line(0.6, [0.3, 0.9])], []]) expect(placeFrame(passage, page, [inset], 1, "center", lines)).toEqual(alone);
   });
 
   it("says how much of an area it could not show", () => {
@@ -250,7 +306,7 @@ describe("framingOps", () => {
 
   it("moves the inset to another corner with the frame, and places the frame clear of it there", () => {
     const tl = demo([10], 30);
-    const page: Box = [0.3, 0.3, 0.9, 0.9];
+    const page: Box = [0.3, 0.3, 0.8, 0.9];
     const { ops, frames, insetClips } = framingOps(tl, media, canvas,
       [{ at: 0, show: [0.1, 0.1, 0.5, 0.5], over: 1 }, { at: 9.5, show: page, over: 1, inset: "top-left" }, { at: 20, show: page, over: 0, inset: "bottom-right" }], { mediaId: "screen" });
     const made = applyOps(tl, ops);
@@ -372,9 +428,9 @@ describe("framingOps", () => {
 
   it("places a frame without crashing when two overlays occupy opposite corners", () => {
     const covers: Box[] = [[0, 0, 0.25, 0.25], [0.75, 0.75, 1, 1]];
-    const placed = placeFrame([0.3, 0.3, 0.7, 0.7], undefined, covers, 1);
+    const placed = placeFrame([0.3, 0.3, 0.65, 0.7], undefined, covers, 1);
     expect(placed.hidden).toBe(0);
-    expect(contains(placed.frame, [0.3, 0.3, 0.7, 0.7])).toBe(true);
+    expect(contains(placed.frame, [0.3, 0.3, 0.65, 0.7])).toBe(true);
   });
 
   it("samples keyframes in timeline-local time rather than multiplying by clip speed", () => {
@@ -850,6 +906,39 @@ describe("framingOps", () => {
       .toThrow(/framings\[0\]\.region needs right greater than left/);
     expect(() => framingOps(tl, media, canvas, [{ at: 0, show: [0, 0, 1, 1], region: [0, 0, 1.2, 1], over: 0 }], { mediaId: "screen" }))
       .toThrow(/framings\[0\]\.region must stay within/);
+  });
+});
+
+describe("coverOnText", () => {
+  const inset: Box = [0.755, 0.675, 0.985, 0.965];
+  /** A line of 72 letters, as wide as a page's column, that ends `past` letters under the inset's left side. */
+  const line = (past: number, top = 0.7) => {
+    const letter = 0.7 / 72, right = inset[0] + past * letter;
+    return { text: "x".repeat(72), box: [right - 0.7, top, right, top + 0.035] };
+  };
+  const on = (l: { text?: string; box: number[] }) => coverOnText([0, 0, 1, 1], [inset], [l]);
+
+  it("counts a long line whose last letters run under the inset", () => {
+    expect(on(line(2))).toBe(true);
+    expect(on(line(1))).toBe(true);
+  });
+
+  it("leaves out a line that stops at the inset's side, passes above it or only grazes its top", () => {
+    expect(on(line(0))).toBe(false);
+    expect(on(line(0.5))).toBe(false);
+    expect(on(line(30, 0.6))).toBe(false);
+    expect(on(line(2, inset[1] - 0.03))).toBe(false);
+  });
+
+  it("goes by the share hidden for a line without its words", () => {
+    expect(on({ box: line(2).box })).toBe(false);
+    expect(on({ box: line(6).box })).toBe(true);
+  });
+
+  it("counts letters on the video, wherever the frame sits on the page", () => {
+    const column = { text: "x".repeat(72), box: [0.44, 0.5, 0.67, 0.51] };
+    expect(coverOnText([0.32, 0.24, 0.78, 0.7], [[0.75, 0.5, 0.98, 0.79]], [column])).toBe(true);
+    expect(coverOnText([0.34, 0.24, 0.8, 0.7], [[0.75, 0.5, 0.98, 0.79]], [column])).toBe(false);
   });
 });
 

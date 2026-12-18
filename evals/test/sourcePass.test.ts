@@ -33,6 +33,9 @@ it("audits local-only searches and ignores a capture outside the recording", () 
     expect(() => trace([{ type: "tool", text: name }], recordings)).toThrow();
   }
   expect(trace([{ type: "tool", text: "scarlet.media_frame", data: { input: { ...saved, t: 21 } } }], recordings).size).toBe(0);
+  // A frame's second given as the only one of `times` is the same frame.
+  const { t, ...frame } = saved;
+  expect(trace([{ type: "tool", text: "media_frame", data: { input: { ...frame, times: [t] } } }], recordings)).toEqual(trace([{ type: "tool", text: "media_frame", data: { input: saved } }], recordings));
 });
 
 it("preserves an explicit reply link in a single cue or a later cue and rejects ungrounded links", () => {

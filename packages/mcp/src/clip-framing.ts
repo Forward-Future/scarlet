@@ -1,5 +1,6 @@
 import { clipEnd, timelineToSource, Transform as TransformSchema, type MediaAsset, type MediaClip, type Timeline, type Transform, type TransformKeyframe } from "@scarlet/timeline";
 import { round2, round3 } from "./analysis.js";
+import { isOpaqueAsset } from "./brief-pictures.js";
 import { clipFramingKey, isClipFramed, pictureBox, type Box } from "./framing.js";
 
 /** A clip an edit added that plays its recording full frame, beside a clip of the same recording that is framed. */
@@ -11,6 +12,9 @@ export interface UnframedClip {
   /** The framed clip beside it on the same track, and its framing. */
   beside: { clipId: string; transform?: Transform; keyframes?: TransformKeyframe[] };
 }
+
+/** A transform written out at its defaults frames nothing: its clip plays full frame as one without it does. */
+const FULL_FRAME = clipFramingKey({} as MediaClip);
 
 /**
  * Footage an edit puts back or copies arrives as new clips, which play their recording full frame unless the edit
@@ -28,7 +32,8 @@ export function unframedBeside(before: Timeline | null, after: Timeline): Unfram
       .sort((a, b) => a.timelineIn - b.timelineIn);
     clips.forEach((clip, i) => {
       if (existing.has(clip.id) || isClipFramed(clip)) return;
-      const near = [clips[i - 1], clips[i + 1]].find(c => c && c.mediaId === clip.mediaId && isClipFramed(c));
+      // A saved shot's framing is that shot's own: the footage either side of it is meant to play as it did.
+      const near = [clips[i - 1], clips[i + 1]].find(c => c && !c.shot && c.mediaId === clip.mediaId && clipFramingKey(c) !== FULL_FRAME);
       if (!near) return;
       found.push({ clipId: clip.id, trackId: track.id, at: round3(clip.timelineIn),
         beside: { clipId: near.id, ...(near.transform && { transform: near.transform }), ...(near.keyframes?.length && { keyframes: near.keyframes }) } });
@@ -315,11 +320,13 @@ export function pictureBeneathShows(before: Timeline | null, after: Timeline, me
         let beneath: string | undefined;
         for (const [side, gap] of open) {
           const s0 = strip(side);
-          const shows = under.find(u => {
+          // The topmost picture reaching into the strip is the one that shows there.
+          const shows = under.findLast(u => {
             const [ul, ut, ur, ub] = pictureBox(u, at - u.timelineIn, size(u), canvas);
             return Math.min(ur, s0[2]) - Math.max(ul, s0[0]) >= halfPixel(side) && Math.min(ub, s0[3]) - Math.max(ut, s0[1]) >= halfPixel(side);
           });
-          if (!shows) continue;
+          // The same recording at the same moment, mirrored, is laid there to fill the edge the camera leaves as it moves aside.
+          if (!shows || shows.mediaId === clip.mediaId && !!shows.transform?.flipX !== !!clip.transform?.flipX) continue;
           shownGaps[side] = gap;
           beneath ??= shows.mediaId;
         }
@@ -355,7 +362,8 @@ export const EDGE_MOMENTS = 8;
  * poses of its move, a look at a time, in the order they play, the first moment of each look before any second. The
  * framing checks read boxes; a frame shows what they can't, as the render's own rounding (a crop of 0.15% read as
  * 1.6 px and played as 2 px of black along the bottom) or a dark edge in the recording that a crop keeps.
- * Pieces of a look the video had already, as a cut's, aren't drawn again.
+ * Pieces of a look the video had already, as a cut's, aren't drawn again, and a saved shot's own shade darkens an edge
+ * on purpose.
  */
 export function edgeMoments(before: Timeline | null, after: Timeline, media: readonly MediaAsset[]): EdgeMoment[] {
   const assets = new Map(media.map(m => [m.id, m]));
@@ -366,12 +374,43 @@ export function edgeMoments(before: Timeline | null, after: Timeline, media: rea
   const had = new Set(before ? pictures(before).map(look) : []);
   const looks = new Map<string, MediaClip>();
   for (const clip of pictures(after).sort((a, b) => a.timelineIn - b.timelineIn)) if (!had.has(look(clip)) && !looks.has(look(clip))) looks.set(look(clip), clip);
-  const lists = [...looks.values()].map(clip => poses(clip).map(at => ({ at: round3(at), clipId: clip.id, mediaId: clip.mediaId })));
+  const shades = after.tracks.filter(t => !t.hidden).flatMap(t => t.clips.filter(c => c.kind === "media" && c.enabled !== false && c.shot?.fixed));
+  const lists = [...looks.values()].map(clip => poses(clip).filter(at => !shades.some(s => s.timelineIn <= at && clipEnd(s) > at)).map(at => ({ at: round3(at), clipId: clip.id, mediaId: clip.mediaId })));
   const picked: EdgeMoment[] = [];
   for (let round = 0; picked.length < EDGE_MOMENTS && lists.some(l => l.length > round); round++) {
     for (const list of lists) if (list[round] && picked.length < EDGE_MOMENTS) picked.push(list[round]!);
   }
   return picked.sort((a, b) => a.at - b.at);
+}
+
+/** A picture that leaves no more than this share of the video bare on any side is meant to fill it. */
+const FILLS = 0.03;
+
+/**
+ * The edit with nothing laid over its picture at `at`: no caption, title or card, and no smaller picture where another
+ * fills the video behind it. Undefined when nothing is laid there. A card a little in from the side of the frame leaves a
+ * band of the picture behind it there, and five shots of a pass were told of a strip along the speaker's own picture,
+ * with advice to scale it up (2026-12-16).
+ */
+export function pictureAlone(timeline: Timeline, media: readonly MediaAsset[], at: number, canvas: { width: number; height: number }): Timeline | undefined {
+  const assets = new Map(media.map(m => [m.id, m]));
+  let filled = false, laid = false;
+  const tracks = timeline.tracks.map(track => {
+    if (track.kind === "audio" || track.hidden) return track;
+    const clips = track.clips.filter(clip => {
+      if (clip.enabled === false || clip.timelineIn > at || clipEnd(clip) <= at || clip.kind === "color") return true;
+      const asset = clip.kind === "media" ? assets.get(clip.mediaId) : undefined;
+      if (clip.kind === "media" && isOpaqueAsset(asset)) {
+        const [left, top, right, bottom] = pictureBox(clip, at - clip.timelineIn, { width: asset.width || canvas.width, height: asset.height || canvas.height }, canvas);
+        const fills = Math.max(left, top, 1 - right, 1 - bottom) <= FILLS && clip.opacity >= 1 && !clip.mask && !clip.transform?.rotation;
+        if (fills || !filled) { filled ||= fills; return true; }
+      }
+      laid = true;
+      return false;
+    });
+    return clips.length === track.clips.length ? track : { ...track, clips };
+  });
+  return laid ? { ...timeline, tracks } as Timeline : undefined;
 }
 
 /** A picture whose drawn frame has a flat strip along an edge, unlike the picture inside it. */

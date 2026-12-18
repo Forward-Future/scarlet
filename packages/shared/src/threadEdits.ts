@@ -13,6 +13,8 @@ import { leftOutNear, versionsCut, type CutOut } from "./cutFootage.js";
 export interface EditRef { changeId: string; spot: number }
 export interface EditCheck {
   check: string;
+  /** When a run raised it about the edit already saved. The one saved with the edit has none. */
+  at?: string;
   reviewRange?: TimeRange;
   reviewSays?: string;
 }
@@ -840,8 +842,12 @@ export function* savedEditSteps(thread: Pick<Thread, "changes"> & Partial<Pick<T
       const took = edit.beforeCut ? [edit.beforeCut] : !sides ? []
         : leftOutNear(after, near, unplayedRanges(sides.before, sides.after, fps).map(removed => ({ version: change.fromVersion, removed })), read!, fps);
       edit.versionsTook = [...earlier, ...took];
+      // An edge moved by a frame reads as no kind of edit: by that alone the row said it was no cut at all, and the footage
+      // that went with the first version of it couldn't be seen or put back (2026-12-17).
+      const gave = !took.length && !!sides && unplayedRanges(sides.after, sides.before, fps).some(range => range.start <= near.end && range.end >= near.start);
+      const rolled = !!change.ops?.length && change.ops.every(op => op.op === "adjustCut");
       // One that put some back on one side and took more on the other reads as a swap. A zoom or a level on the join is another kind of edit.
-      const isCut = !!edit.beforeCut || edit.kind === "restore" || ((edit.kind === "cut" || edit.kind === "other") && took.length > 0)
+      const isCut = !!edit.beforeCut || edit.kind === "restore" || ((edit.kind === "cut" || edit.kind === "other") && (took.length > 0 || gave || rolled))
         || (!took.length && (edit.kind === "audio" || edit.kind === "zoom" || edit.kind === "reframe"));
       const whole = isCut ? versionsCut(after, near, edit.versionsTook, read!, fps, !edit.beforeCut) : undefined;
       if (whole && (!edit.beforeCut || whole.cut.removed.end - whole.cut.removed.start > edit.beforeCut.removed.end - edit.beforeCut.removed.start + 0.5 / fps)) {
@@ -1283,7 +1289,7 @@ export function* filterSupersededEditSteps(
 /** A saved edit as it is listed, without what only placing it on the working cut needs. */
 const listed = ({ version: _version, named: _named, still: _still, resaved: _resaved, putBack: _putBack,
   versionsTook: _versionsTook, markerSays: _markerSays, markerIds: _markerIds, framing: _framing, placedClips: _placedClips, placedSpan: _placedSpan, savedChecks, quiet: _quiet, ...edit }: SavedEdit): Omit<ThreadEdit, "at"> =>
-  savedChecks && savedChecks.length > 1 ? { ...edit, checks: savedChecks.map(({ check }) => ({ check })) } : edit;
+  savedChecks && savedChecks.length > 1 ? { ...edit, checks: savedChecks.map(({ check, at }) => ({ check, ...(at && { at }) })) } : edit;
 
 /** The edits one applied change made, read after what it revised. */
 function savedBy(change: Change, read?: (version: string) => Timeline | undefined, fps?: number, changeById?: (id: string) => Change | null | undefined) {

@@ -24,7 +24,6 @@ import {
   type ImportStyleGuideMediaRequest,
   type ImportStyleGuideSoundRequest,
   type SetStyleGuidePreviewBackdropRequest,
-  type Skill,
   type StyleGuideAsset,
   type StyleGuideColorLook,
   type StyleGuideGraphic,
@@ -33,13 +32,14 @@ import {
   type StyleGuidePreviewRenderResponse,
   type StyleGuidePreviewSourceClip,
   type StyleGuidePreviewSourceProject,
+  type StyleGuideShot,
   type StyleGuideSound,
   type StyleGuideTransition,
   type Task,
   type UpdateStyleGuideRequest,
   type User,
 } from "@scarlet/shared";
-import { newId, type Author, type CaptionStyle, type MediaAsset, type MediaKind } from "@scarlet/timeline";
+import { clipEnd, mergeRanges, newId, type Author, type CaptionStyle, type MediaAsset, type MediaKind, type Timeline, type TimeRange } from "@scarlet/timeline";
 import type { Ctx } from "../context.js";
 import { now } from "../db.js";
 import { badRequest, conflict, HttpError, notFound } from "../errors.js";
@@ -48,7 +48,7 @@ import { errorMessage } from "../util.js";
 import { actorFor, authorName, logActivity, quote } from "./activity.js";
 import { ingestMedia } from "./ingest.js";
 import { MAX_LUT_BYTES } from "./luts.js";
-import { taskSkillContext } from "./skills.js";
+import { taskSkillContext, type StyleSkill } from "./skills.js";
 import { FINISHED_TASK } from "./tasks.js";
 import {
   adoptLinkedFiles,
@@ -69,6 +69,19 @@ const PREVIEW_HEIGHT = 1080;
 const PREVIEW_OUTPUT_WIDTH = 1280;
 
 const chrome = (ctx: Ctx) => findChrome(undefined, ctx.options.env ?? process.env);
+
+/** The stretches of a version laid from the editor's saved shots and still framed as they were saved: the shot's name, and the kind of moment they keep it for. */
+export function savedShotStretches(ctx: Ctx, timeline: Timeline): Array<{ start: number; end: number; name: string; when?: string }> {
+  const laid = timeline.tracks.flatMap(t => t.kind === "video" && !t.hidden ? t.clips.filter(c => c.enabled !== false && c.shot) : []);
+  if (!laid.length) return [];
+  // One the editor has since taken out of their styles isn't their choice any more.
+  return listStyleGuides(ctx).flatMap(g => g.shots ?? []).flatMap(shot => {
+    // Where the speaker still is as the shot has them. A shot without them is its page, which can be one drawn for the moment.
+    const own = (plays: "camera" | "screen") => shot.layers.findIndex(l => l.plays === plays && !l.copy), layer = own("camera") < 0 ? own("screen") : own("camera");
+    const ranges: TimeRange[] = laid.filter(c => c.shot!.id === shot.id && c.shot!.layer === layer).map(c => ({ start: c.timelineIn, end: clipEnd(c) }));
+    return mergeRanges(ranges, 0.05).map(({ start, end }) => ({ start, end, name: shot.name, ...(shot.when && { when: shot.when }) }));
+  }).sort((a, b) => a.start - b.start || a.end - b.end);
+}
 
 export function listStyleGuides(ctx: Ctx): StyleGuideRecord[] {
   return ctx.repos.styleGuides.select("1=1", [], "is_default DESC, name COLLATE NOCASE ASC");
@@ -142,6 +155,7 @@ export function createStyleGuide(
     transitions: body.transitions ?? [],
     graphics: backfillGraphicsFromAssets(body.graphics ?? [], assets),
     sounds: body.sounds ?? [],
+    shots: body.shots ?? [],
     ...(body.colorLook && { colorLook: body.colorLook }),
     source: extra.source,
     createdAt: ts,
@@ -191,7 +205,10 @@ export function updateStyleGuide(
     : body.previewBackdrop !== undefined
       ? body.previewBackdrop
       : existing.previewBackdrop;
-  const nextAssets = body.assets !== undefined ? body.assets : existing.assets;
+  // A shot's picture goes with it: one taken out, or read again with a new picture.
+  const pictured = new Set(body.shots?.map(s => s.pictureAssetId));
+  const dropped = new Set(body.shots ? (existing.shots ?? []).flatMap(s => s.pictureAssetId && !pictured.has(s.pictureAssetId) ? [s.pictureAssetId] : []) : []);
+  const nextAssets = (body.assets ?? existing.assets).filter(a => !dropped.has(a.id));
   validateColorReferences(nextColorLook, nextAssets);
   if (nextDefault && !existing.isDefault) clearOtherDefaults(ctx, existing.id);
   const nextGraphics = body.graphics !== undefined
@@ -211,11 +228,13 @@ export function updateStyleGuide(
     transitions: body.transitions !== undefined ? body.transitions : existing.transitions,
     graphics: nextGraphics,
     sounds: body.sounds !== undefined ? body.sounds : existing.sounds,
+    shots: body.shots !== undefined ? body.shots : existing.shots,
     colorLook: nextColorLook,
     // Always later than the copy it replaces, so a save made on that one is never taken for one made on this.
     updatedAt: existing.updatedAt && existing.updatedAt >= savedAt ? new Date(Date.parse(existing.updatedAt) + 1).toISOString() : savedAt,
   });
   const saved = ctx.repos.styleGuides.put(next);
+  if (dropped.size) ctx.db.afterCommit(() => { for (const id of dropped) void rm(join(ctx.paths.styleGuideAssets(existing.id), id), { recursive: true, force: true }).catch(() => undefined); });
   ctx.bus.publish({ type: "style_guide.updated", styleGuide: saved });
   if (user) {
     logActivity(ctx, {
@@ -382,6 +401,7 @@ export function deleteStyleGuideAsset(
     graphics: nextGraphics,
     sounds: nextSounds,
     transitions: nextTransitions,
+    ...(existing.shots?.some(s => s.pictureAssetId === assetId) && { shots: existing.shots.map(s => s.pictureAssetId === assetId ? { ...s, pictureAssetId: undefined } : s) }),
     colorLook: nextColorLook,
   });
   const folder = join(ctx.paths.styleGuideAssets(guideId), assetId);
@@ -1059,32 +1079,35 @@ export interface ResolvedPromptStyleGuide {
   instructions: string;
   captionStyle?: Partial<CaptionStyle>;
   reason: ActiveStyleGuide["reason"];
+  forGuide?: string;
   assets: Array<StyleGuideAsset & { path: string }>;
   transitions: StyleGuideTransition[];
   graphics: Array<StyleGuideGraphic & { volumeLinear?: number }>;
   sounds: Array<StyleGuideSound & { volumeLinear: number }>;
+  shots?: StyleGuideShot[];
   colorLook?: StyleGuideColorLook & { lutFile?: string; lutPath?: string };
 }
 
 /**
- * Which library style guide(s) apply to a project editing request or hand-off:
- * 1. Any style guide explicitly named via `@slug` in the editor's message (or `context.styleGuideIds`) overrides the default.
- * 2. Otherwise, any style guide referenced via `@slug` in an active skill.
- * 3. Otherwise, the library's Default style guide (if one is set).
+ * The styles a project editing request or hand-off works from:
+ * 1. Those the editor named: picked in the message box (`context.styleGuideIds`) or typed as `@slug` in their own words.
+ * 2. Otherwise the library's Default, after any an active skill names as `@slug`. A skill can name one for some videos
+ *    only ("reviews use @reviews"), which code can't tell, so the model gets both and goes by the skill's words.
+ *    Naming one once hid the Default, and a news video was given the look for reviews (2026-12-13).
+ * A hand-off gets what its request has. Its brief is another model's words and picks nothing: "NOT @reviews" in one
+ * gave the helper that very style (2026-12-13).
  */
-export function resolvePromptStyleGuides(ctx: Ctx, task: Task, activeSkills: readonly Skill[]): ResolvedPromptStyleGuide[] {
+export function resolvePromptStyleGuides(ctx: Ctx, task: Task, activeSkills: readonly StyleSkill[]): ResolvedPromptStyleGuide[] {
   const all = listStyleGuides(ctx);
   if (!all.length) return [];
 
   const byId = new Map(all.map(g => [g.id, g]));
   const byName = new Map(all.map(g => [g.name.toLowerCase(), g]));
 
-  // A hand-off inherits the parent request's text/mentions too in case the parent wasn't updated before dispatch.
   const parent = isHandOff(task) && task.context.checksTaskId ? ctx.repos.tasks.get(task.context.checksTaskId) : null;
-  const messageText = [
-    task.context.reviewRepair?.asked ?? task.context.message ?? task.instruction,
-    parent ? (parent.context.reviewRepair?.asked ?? parent.context.message ?? parent.instruction) : "",
-  ].filter(Boolean).join("\n");
+  // Picked up again, a hand-off carries its brief as its message too.
+  const said = (t: Task) => t.context.reviewRepair?.asked ?? (isHandOff(t) ? "" : t.context.message ?? t.instruction);
+  const messageText = `${said(task)}\n${parent ? said(parent) : ""}`;
 
   const explicitIds = [...(task.context.styleGuideIds ?? []), ...(parent?.context.styleGuideIds ?? [])];
   const fromMessage: StyleGuideRecord[] = [];
@@ -1112,6 +1135,7 @@ export function resolvePromptStyleGuides(ctx: Ctx, task: Task, activeSkills: rea
         transitions: g.transitions,
         graphics: g.graphics.map(gr => ({ ...gr, ...(gr.volumeDb !== undefined && { volumeLinear: dbToLinearGain(gr.volumeDb) }) })),
         sounds: g.sounds.map(s => ({ ...s, volumeLinear: dbToLinearGain(s.volumeDb) })),
+        ...(g.shots?.length && { shots: g.shots }),
         ...(g.colorLook && {
           colorLook: {
             ...g.colorLook,
@@ -1126,21 +1150,18 @@ export function resolvePromptStyleGuides(ctx: Ctx, task: Task, activeSkills: rea
 
   if (fromMessage.length) return format(fromMessage, "mentioned");
 
-  const fromSkills: StyleGuideRecord[] = [];
-  const seenSkills = new Set<string>();
+  /** The skills that name each style. */
+  const fromSkills = new Map<StyleGuideRecord, StyleSkill[]>();
   for (const skill of activeSkills) {
     for (const slug of styleGuideMentions(skill.content)) {
       const found = byName.get(slug);
-      if (found && !seenSkills.has(found.id)) {
-        seenSkills.add(found.id);
-        fromSkills.push(found);
-      }
+      if (found) fromSkills.set(found, [...fromSkills.get(found) ?? [], skill]);
     }
   }
-  if (fromSkills.length) return format(fromSkills, "skill");
-
-  const fallback = all.find(g => g.isDefault);
-  return fallback ? format([fallback], "default") : [];
+  const fallback = all.find(g => g.isDefault && !fromSkills.has(g));
+  // A guide the prompt only describes can't say there when its style applies.
+  const named = [...fromSkills].flatMap(([guide, by]) => format([guide], "skill").map(g => ({ ...g, ...(by.every(s => s.described) && { forGuide: by[0]!.name }) })));
+  return [...named, ...(fallback ? format([fallback], "default") : [])];
 }
 
 /**
@@ -1171,6 +1192,7 @@ export function resolveActiveStyleGuides(ctx: Ctx, opts: { projectId?: string; t
     transitions: fallback.transitions,
     graphics: fallback.graphics.map(gr => ({ ...gr, ...(gr.volumeDb !== undefined && { volumeLinear: dbToLinearGain(gr.volumeDb) }) })),
     sounds: fallback.sounds.map(s => ({ ...s, volumeLinear: dbToLinearGain(s.volumeDb) })),
+    ...(fallback.shots?.length && { shots: fallback.shots }),
     ...(fallback.colorLook && {
       colorLook: {
         ...fallback.colorLook,
@@ -1289,9 +1311,10 @@ export async function exportStyleGuideDefinition(ctx: Ctx, guideId: string): Pro
     for (const s of guide.sounds) {
       if (s.source === "asset" && s.assetId) referencedIds.add(s.assetId);
     }
+    const files = guide.assets.filter(a => !guide.shots?.some(s => s.pictureAssetId === a.id));
     const orderedAssets = [
-      ...guide.assets.filter(a => referencedIds.has(a.id)),
-      ...guide.assets.filter(a => !referencedIds.has(a.id)),
+      ...files.filter(a => referencedIds.has(a.id)),
+      ...files.filter(a => !referencedIds.has(a.id)),
     ];
     const bundledAssets: Array<{ id: string; name: string; mime?: string; dataBase64: string }> = [];
     const bundledIds = new Set<string>();
@@ -1573,6 +1596,8 @@ export async function importStyleGuideDefinition(
           ...(transitions !== undefined && { transitions }),
           ...(graphics !== undefined && { graphics }),
           ...(sounds !== undefined && { sounds }),
+          // A style file carries no picture of a shot. One already here keeps its own.
+          ...(parsed.shots && { shots: parsed.shots.map(s => ({ ...s, pictureAssetId: s.pictureAssetId ?? current.shots?.find(c => c.id === s.id)?.pictureAssetId })) }),
           ...(colorLook !== undefined && { colorLook }),
           ...(addedAssets.length > 0 && { assets: [...current.assets, ...addedAssets] }),
           ...(previewMeta && { preview: previewMeta }),
@@ -1609,6 +1634,7 @@ export async function importStyleGuideDefinition(
         ...(decodedAssets.length === 0 && transitions !== undefined ? { transitions } : {}),
         ...(decodedAssets.length === 0 && graphics !== undefined ? { graphics } : {}),
         ...(decodedAssets.length === 0 && sounds !== undefined ? { sounds } : {}),
+        ...(decodedAssets.length === 0 && parsed.shots ? { shots: parsed.shots } : {}),
         ...(decodedAssets.length === 0 && colorLook ? { colorLook } : {}),
       },
       { id: styleId, source: "import" },
@@ -1629,6 +1655,7 @@ export async function importStyleGuideDefinition(
             ...(decodedAssets.length > 0 && transitions !== undefined && { transitions }),
             ...(decodedAssets.length > 0 && graphics !== undefined && { graphics }),
             ...(decodedAssets.length > 0 && sounds !== undefined && { sounds }),
+            ...(decodedAssets.length > 0 && parsed.shots && { shots: parsed.shots }),
             ...(decodedAssets.length > 0 && colorLook !== undefined && { colorLook }),
             ...(previewMeta && { preview: previewMeta }),
           });

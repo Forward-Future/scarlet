@@ -132,10 +132,23 @@ export function wordsByMidpoint(words: readonly TranscriptWord[]): (sourceIn: nu
   };
 }
 
-/** Index one recording's words once, then map only the words inside each cut. */
-export function captionWordMapper(words: readonly TranscriptWord[]): (clip: MediaClip) => TranscriptWord[] {
-  const inClip = wordsByMidpoint(words);
-  return clip => mapWordsThroughClip(clip, inClip(clip.sourceIn, clip.sourceOut).map(i => words[i]!));
+/** Seconds a picture can stand off its own sound and still play beside it: lips are matched to within a few frames. */
+const BESIDE = 0.5;
+
+/**
+ * Index one recording's words once, then map only the words inside each cut. `heard` is where the recording's own sound
+ * plays: a muted placement beside it leaves out the words that sound says.
+ */
+export function captionWordMapper(words: readonly TranscriptWord[], heard: readonly MediaClip[] = []): (clip: MediaClip) => TranscriptWord[] {
+  const inClip = wordsByMidpoint(words), sounding = new Set(heard);
+  const saidBeside = (clip: MediaClip, w: TranscriptWord) => {
+    const mid = (w.start + w.end) / 2, at = placedSourceRange(clip, w.start, w.end).start;
+    return heard.some(h => mid >= h.sourceIn && mid < h.sourceOut && Math.abs(placedSourceRange(h, w.start, w.end).start - at) < BESIDE);
+  };
+  return clip => {
+    const kept = inClip(clip.sourceIn, clip.sourceOut).map(i => words[i]!);
+    return mapWordsThroughClip(clip, sounding.has(clip) ? kept : kept.filter(w => !saidBeside(clip, w)));
+  };
 }
 
 /** Each track's media clips whose audio is actually heard (enabled, unmuted track, volume > 0), track by track. */
@@ -149,12 +162,24 @@ export function audibleMediaClips(timeline: Timeline): MediaClip[] {
   return audibleClipsByTrack(timeline).flat().sort((a, b) => a.timelineIn - b.timelineIn);
 }
 
-/** Use the audible edit by default. A named source also includes its enabled, muted placements. */
+/**
+ * Use the audible edit by default. A named source also includes its enabled, muted placements, but not its picture beside
+ * its own sound: one moved a few frames to match the lips gave every word of the captions twice (2026-12-16). A placement
+ * with that sound under only part of it stays, and `captionWordMapper` leaves out what the sound says there.
+ */
 export function captionSourceClips(timeline: Timeline, available: (id: string) => boolean, mediaId?: string): MediaClip[] {
-  if (!mediaId) return audibleMediaClips(timeline).filter(c => available(c.mediaId));
-  return timeline.tracks.filter(t => t.kind !== "caption").flatMap(t => t.clips)
+  const heard = audibleMediaClips(timeline).filter(c => available(c.mediaId) && (!mediaId || c.mediaId === mediaId));
+  if (!mediaId) return heard;
+  const sounding = new Set(heard), spans = mergeRanges(heard.map(c => ({ start: c.timelineIn, end: clipEnd(c) })));
+  const besideItsSound = (c: MediaClip) => {
+    const end = clipEnd(c), length = end - c.timelineIn;
+    const together = spans.reduce((sum, s) => sum + Math.max(0, Math.min(end, s.end) - Math.max(c.timelineIn, s.start)), 0);
+    return together > Math.max(length - BESIDE, length / 2);
+  };
+  const muted = timeline.tracks.filter(t => t.kind !== "caption").flatMap(t => t.clips)
     .filter((c): c is MediaClip => c.kind === "media" && c.enabled && !c.freezeFrame && c.mediaId === mediaId && available(c.mediaId))
-    .sort((a, b) => a.timelineIn - b.timelineIn);
+    .filter(c => !sounding.has(c) && !besideItsSound(c));
+  return [...heard, ...muted].sort((a, b) => a.timelineIn - b.timelineIn);
 }
 
 /** Drop words that duplicate an earlier one at (almost) the same timeline time. */
@@ -397,7 +422,9 @@ export function summarizeProject(project: Project, timeline: Timeline | null, br
     `Project "${project.name}" (${project.id}) — ${s.width}x${s.height} ${s.aspect} @ ${s.fps} fps, head version ${project.head ?? "none"}`,
     `Media (${project.media.length}):`,
   ];
+  const drawn = drawnMedia(project.media, timeline);
   for (const m of project.media) {
+    if (drawn.has(m.id)) continue;
     const dur = m.duration !== undefined ? `${m.duration.toFixed(2)} s` : "duration unknown";
     const extra = [
       m.fps ? `${m.fps} fps` : "",
@@ -411,10 +438,23 @@ export function summarizeProject(project: Project, timeline: Timeline | null, br
       .join(", ");
     lines.push(`  ${m.id} ${m.kind} "${m.name}" ${dur}${extra ? ` (${extra})` : ""}${mediaWords(m, brief?.requestedAt, brief?.taskId)}`);
   }
+  if (drawn.size) {
+    const used = [...drawn.values()].filter(Boolean).length;
+    lines.push(`  ${drawn.size} graphics Scarlet drew: ${used} in the video (timeline_get names each where it plays) and ${drawn.size - used} that no clip plays, earlier takes and any not placed yet (project_get \`drafts\` lists them)`);
+  }
   if (timeline) lines.push(summarizeTimeline(timeline, s.fps, brief));
   // The empty timeline's tracks are stated: three passes in three began by adding a video track "v1" and were refused.
   else lines.push("No timeline yet. The first edit starts from an empty one that already has a video track v1 and an audio track a1.");
   return lines.join("\n");
+}
+
+/**
+ * The graphics Scarlet drew, and whether the video plays each. An edit draws a card several times over, and every take
+ * stayed in the list a request starts from: 89 files, 77,000 characters, on a video with two recordings (2026-12-14).
+ */
+export function drawnMedia(media: readonly MediaAsset[], timeline: Timeline | null): Map<string, boolean> {
+  const played = new Set(timeline?.tracks.flatMap(t => t.clips.flatMap(c => c.kind === "media" ? [c.mediaId] : [])));
+  return new Map(media.filter(m => m.kind === "graphic" && m.graphic && m.provenance?.by === "agent").map(m => [m.id, played.has(m.id)]));
 }
 
 /** A file brought in while Scarlet worked or while the request waited. Files this request imported belong to it. */

@@ -307,6 +307,9 @@ pub struct McpSpec {
     pub args: Vec<String>,
     /// BTreeMap so the generated configs are deterministic.
     pub env: BTreeMap<String, String>,
+    /// This server puts down the file `SCARLET_READY_FILE` names once its agent asks for its tools.
+    #[serde(skip)]
+    pub says_ready: bool,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]

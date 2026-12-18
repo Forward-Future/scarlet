@@ -1,7 +1,7 @@
 import { setImmediate as yieldToEditor } from "node:timers/promises";
 import { BRIEF_PICTURE_SECONDS, briefPictures, type BriefPicture, type RecordingCut } from "@scarlet/mcp/brief-pictures";
 import { stripFrontmatter, type WatchReviewCheckContext } from "@scarlet/mcp/prompt";
-import { CLEAR_HEARD_MOST, CLOSING_LEFTOVERS_MOST, editFlagGroup, FLAG_CHECK_MOST, FlagEditRequest, finishReview, inspectSelectedModels, isProjectEditTask, mapSpotAcrossTimelines, namedTimelineEdits, requestTargetKey, requestText, selectedRange, taskDialogueOperation, threadTimelineSteps, type AgentId, type ClosingLeftover, type Task } from "@scarlet/shared";
+import { CLEAR_HEARD_MOST, CLOSING_LEFTOVERS_MOST, editFlagGroup, FLAG_CHECK_MOST, FlagEditRequest, finishReview, inspectSelectedModels, isProjectEditTask, mapSpotAcrossTimelines, namedTimelineEdits, requestTargetKey, requestText, selectedRange, settledUntil, skillLeftToRead, taskDialogueOperation, threadTimelineSteps, type AgentId, type ClosingLeftover, type Task, type FailureReason } from "@scarlet/shared";
 import { changedSpots, clipEnd, historyLineage, makeTimeMap, mergeRanges, newId, sameJson, sourceAt, subtractRanges, timelineDuration, type ChangedSpot, type Marker, type MediaClip, type Project, type Timeline, type TimeRange } from "@scarlet/timeline";
 import { z } from "zod/v3";
 import type { Ctx } from "../context.js";
@@ -9,6 +9,7 @@ import { now } from "../db.js";
 import { HttpError } from "../errors.js";
 import { resolveBranchHeader, resolveBranchProject } from "./branches.js";
 import { projectReview, projectedRows, readReview, type ReviewProjection } from "./reviewProjection.js";
+import { instructionChecks } from "./instructionCheck.js";
 import { queueRepairs, REVIEW_HANDLE, settledByEditor, type Repairs } from "./reviewRepair.js";
 import { flagsForReview } from "./changes/editReviews.js";
 import { persistProposal } from "./changes/propose.js";
@@ -18,7 +19,7 @@ import { HEARD_AROUND, versionJoins } from "./joinsHeard.js";
 import { cachedPictureCuts, timelineCutCandidates, warmTimelinePictureCuts } from "./pictureCuts.js";
 import { taskSkillContext } from "./skills.js";
 import { reviewModel } from "./taskModels.js";
-import { resolvePromptStyleGuides } from "./styleGuides.js";
+import { resolvePromptStyleGuides, savedShotStretches } from "./styleGuides.js";
 import { requestAnswers, runAttemptIds, runAttempts, runRoot } from "./runAttempts.js";
 import { logActivity } from "./activity.js";
 import { createTask, saveTask } from "./tasks.js";
@@ -51,7 +52,7 @@ function runHandOffs(ctx: Ctx, task: Task): Task[] {
 }
 
 /** The ids of every attempt of the request's run and of the hand-offs it made. */
-function runTaskIds(ctx: Ctx, task: Task): string[] {
+export function runTaskIds(ctx: Ctx, task: Task): string[] {
   return [...ctx.repos.tasks.select(runAttempts(task.projectId, runRoot(task)).where, runAttempts(task.projectId, runRoot(task)).params).map(t => t.id),
     ...runHandOffs(ctx, task).map(h => h.id)];
 }
@@ -122,6 +123,12 @@ function runChanges(ctx: Ctx, task: Task) {
   return ctx.repos.changes.select(`project_id = ? AND json_extract(json, '$.taskId') IN (SELECT value FROM json_each(?))`, [task.projectId, JSON.stringify(ids)]);
 }
 
+/** The changes a review of the request reads as its work: the run's own, and what was put right in them since. */
+function reviewedChanges(ctx: Ctx, task: Task) {
+  const repairs = ctx.repos.tasks.select("project_id = ? AND json_extract(json, '$.context.reviewRepair.reviewedTaskId') = ?", [task.projectId, task.id]);
+  return [...runChanges(ctx, task), ...repairs.filter(r => r.state === "done").flatMap(r => runChanges(ctx, r))];
+}
+
 /** What the pass's closing check left, the latest reading of the run, where it plays on `head`; what a later edit took out is gone. */
 function closingLeftOn(ctx: Ctx, task: Task, head: Timeline, fps: number): ClosingLeftover[] {
   // A completed check with no findings supersedes earlier findings too. Break timestamp ties by attempt.
@@ -134,15 +141,24 @@ function closingLeftOn(ctx: Ctx, task: Task, head: Timeline, fps: number): Closi
   const map = read === head ? undefined : makeTimeMap(read, head, fps);
   return audit.left.flatMap(item => {
     if (!map) return [item];
-    const start = map(item.start, "right") ?? map(item.start, "left"), end = map(item.end, "left") ?? map(item.end, "right");
-    return start === null || end === null || end < start ? [] : [{ ...item, start: seconds(start), end: seconds(end) }];
+    // Its times are to the millisecond, which can put an end just inside the clip beside it, and that clip can be anywhere
+    // now: a frame left after the last word was carried to 5:21 with the segue before it, and the note over 5:21 to the
+    // end hid a flash at 5:55 from the final review (2026-12-16). So each end is read from a little inside.
+    const inside = Math.min(1e-3, Math.max(0, item.end - item.start) / 4);
+    const at = (t: number, by: number, side: "left" | "right") => {
+      const there = map(t + by, side) ?? map(t + by, side === "left" ? "right" : "left");
+      return there === null ? null : there - by;
+    };
+    const start = at(item.start, inside, "right"), end = at(item.end, -inside, "left");
+    // Once its two ends play apart, what met there no longer does. A note on a longer stretch, such as small text on a page, keeps with footage put back or laid inside it.
+    const long = item.end - item.start;
+    return start === null || end === null || end < start || end - start > long + Math.max(0.5, long) ? [] : [{ ...item, start: seconds(start), end: seconds(end) }];
   });
 }
 
-/** Picture or repeat ids the editing run explicitly kept with a reason during its closing checks. */
+/** Picture or repeat ids the editing run or a hand-off of it explicitly kept with a reason during its closing checks. */
 function keptClosingIds(ctx: Ctx, task: Task): Set<string> {
-  const attempts = runAttempts(task.projectId, runRoot(task));
-  const ids = ctx.repos.tasks.select(attempts.where, attempts.params).map(t => t.id);
+  const ids = runTaskIds(ctx, task);
   if (!ids.length) return new Set();
   const rows = ctx.db.prepare(`SELECT json_extract(json,'$.data') AS data FROM task_events
     WHERE task_id IN (SELECT value FROM json_each(?)) AND json_extract(json,'$.data.kind') = 'repeat_kept'`).all(JSON.stringify(ids)) as { data: string }[];
@@ -235,6 +251,10 @@ function briefPictureLeftovers(
   const previous = before && new Set(measure(before).map(flashIdentity(before, makeTimeMap(before, head, project.settings.fps))));
   const identity = previous && flashIdentity(head);
   const kept = keptClosingIds(ctx, task);
+  // Two edges a couple of milliseconds apart can still show a whole frame, and "0.00 s" reads as nothing there.
+  const { fps } = project.settings, shown = (s: number) => s <= 1.05 / fps ? "one frame" : `${s.toFixed(2)} s`;
+  // A gap that falls between two frames of the video is never drawn. Its times are to the millisecond here, so an edge on a frame can read as just past it.
+  const frame = (t: number) => Math.ceil((t - 6e-4) * fps), drawn = (b: BriefPicture) => b.throughFade || frame(b.to) > frame(b.from);
   const occurrences = new Map<string, number>();
   for (const b of found) {
     // Number repeated source frames in the same order as pictureFindings, before filtering by scope or duration.
@@ -247,18 +267,19 @@ function briefPictureLeftovers(
     const n = (occurrences.get(baseId) ?? 0) + 1;
     occurrences.set(baseId, n);
     const id = n === 1 ? baseId : `${baseId}:${n}`;
-    if (kept.has(id) || !needsReview(b)) continue;
+    if (kept.has(id) || !needsReview(b) || !drawn(b)) continue;
     if (!scope.some(r => b.from <= r.end && b.to >= r.start)) continue;
-    if (!graphicFades.has(b) && existingLeft.some(l => l.kind === "picture" && l.start <= b.to + 0.05 && l.end >= b.from - 0.05)) continue;
+    // Said already by a note on the same moment. One on a longer stretch around it, such as small text on a page, says nothing of a flash.
+    if (!graphicFades.has(b) && existingLeft.some(l => l.kind === "picture" && l.end - l.start < BRIEF_PICTURE_SECONDS && l.start <= b.to + 0.05 && l.end >= b.from - 0.05)) continue;
     // Two boundaries inside the recording can be ordinary screen activity. One can be the tail
     // of a scene exposed by a trim. Keep new edit boundaries and overlay gaps in the fallback.
     const sourceOnly = less && b.recordingCuts?.length === 2;
     const what = graphicFades.get(b) ?? (sourceOnly ? `The recording itself changes twice in ${b.seconds.toFixed(2)} s`
       : b.recordingCuts?.length
-        ? `A scene flashes for ${b.seconds.toFixed(2)} s at a cut inside the clip`
+        ? `A scene flashes for ${shown(b.seconds)} at a cut inside the clip`
         : b.throughFade
-          ? (b.seconds <= 0.001 ? "A fade dips briefly through the shot beneath" : `A fade briefly reveals the shot beneath for ${b.seconds.toFixed(2)} s`)
-          : `A shot shows for only ${b.seconds.toFixed(2)} s before switching`);
+          ? (b.seconds <= 0.001 ? "A fade dips briefly through the shot beneath" : `A fade briefly reveals the shot beneath for ${shown(b.seconds)}`)
+          : `A shot shows for only ${shown(b.seconds)} before switching`);
     const target = sourceOnly || (identity && previous.has(identity(b))) ? leads : direct;
     target.push({ id, kind: "picture", start: seconds(b.from), end: seconds(b.to), what });
   }
@@ -301,14 +322,15 @@ function withinScope<T extends { start: number; end?: number }>(items: T[], scop
 function closingEvidence(ctx: Ctx, task: Task, project: Project, head: Timeline, scope: readonly TimeRange[],
   purpose: "review" | "fallback"): ClosingLeftover[] {
   const less = ctx.settings().checkIn === "less";
-  const fromAudit = closingLeftOn(ctx, task, head, project.settings.fps);
+  // What the pass kept is its decision: the review reads it as evidence, and Scarlet sends nothing on for it by itself.
+  const fromAudit = closingLeftOn(ctx, task, head, project.settings.fps).filter(l => purpose === "review" || !l.kept);
   const byTime = (a: ClosingLeftover, b: ClosingLeftover) => a.start - b.start;
   if (less) {
     // A framing hint can overlap an actual flash. Measure flashes independently and keep the stable id so
     // a close watch can clear the same occurrence. Reserve room for these and for direct sound evidence.
     const audit = fromAudit.filter(l => scope.some(r => l.start <= r.end && l.end >= r.start));
     const flashes = briefPictureLeftovers(ctx, task, project, head, scope, []);
-    const direct = [...audit.filter(l => l.kind === "join" || l.kind === "readBack"), ...flashes.direct].sort(byTime);
+    const direct = [...audit.filter(l => l.kind === "join" || l.kind === "readBack" || l.kind === "slip"), ...flashes.direct].sort(byTime);
     if (purpose === "fallback") return direct.slice(0, CLOSING_LEFTOVERS_MOST);
     // The reviewer still sees the other observations. Only the problems it reports go to the editor.
     const prioritized = new Map(direct.map(l => [l.id, l]));
@@ -359,16 +381,20 @@ function isFullEdit(root: Task, made: () => { edits: number; scope: readonly Tim
 }
 
 /** Whether what a check of this request finds on `version` is repaired, or only reported to the editor. */
-export function repairsFindings(ctx: Ctx, task: Task, version: string, branch?: string): boolean {
+export function repairsFindings(ctx: Ctx, task: Task, version: string, branch?: string, prepared?: ReviewProjection): boolean {
   return isFullEdit(ctx.repos.tasks.get(runRoot(task)) ?? task, () => {
     const project = resolveBranchProject(ctx, task.projectId, branch ?? task.context.branch);
-    return reviewScopeOn(ctx, task, project, resolveTimeline(ctx, project, version));
+    return reviewScopeOn(ctx, task, project, resolveTimeline(ctx, project, version), prepared);
   });
 }
 
+/** Where the edits a review of this request reads are on `head`, found a step at a time so playback keeps its turns. */
+export const readEdits = (ctx: Ctx, task: Task, project: Project, head: Timeline) =>
+  readReview(projectReview(ctx, project, head, new Set(reviewedChanges(ctx, task).map(c => c.id))));
+
 /** Compute the timeline stretches on `head` that `task`'s final review covers. */
 function reviewScopeOn(ctx: Ctx, task: Task, project: Project, head: Timeline, prepared?: ReviewProjection) {
-  const changes = runChanges(ctx, task);
+  const changes = reviewedChanges(ctx, task);
   const made = new Set(changes.map(c => c.id));
   const projection = projectedRows(prepared, project, head.version) ? prepared! : finishReview(projectReview(ctx, project, head, made));
   const duration = timelineDuration(head);
@@ -397,7 +423,7 @@ export async function prepareWatchCompletion(ctx: Ctx, check: Task, summary?: st
     const findings = parseFindings(summary ?? check.summary)?.findings ?? [];
     // A range can match another request. For named edits, read only their conversations and this request's own.
     const wanted = findings.some(f => !f.changeId || f.spot === undefined) ? undefined :
-      new Set([...runChanges(ctx, task).map(c => c.id), ...findings.map(f => f.changeId!)]);
+      new Set([...reviewedChanges(ctx, task).map(c => c.id), ...findings.map(f => f.changeId!)]);
     return await readReview(projectReview(ctx, project, head, wanted));
   } catch { /* The authoritative completion will handle a moved project or missing request. */ }
 }
@@ -411,14 +437,14 @@ export async function warmWatchReviewChecks(ctx: Ctx, check: Task, waitMs = 4000
     const head = resolveTimeline(ctx, project, check.context.version);
     // A primary recording with graphics has no secondary video to scan. Playback still covers the whole edit.
     if (!timelineCutCandidates(project, head).length) return;
-    const prepared = await readReview(projectReview(ctx, project, head, new Set(runChanges(ctx, task).map(c => c.id))));
+    const prepared = await readEdits(ctx, task, project, head);
     if (ctx.shutdown.aborted) return;
     const { scope } = reviewScopeOn(ctx, task, project, head, prepared);
     await warmTimelinePictureCuts(ctx, project, head, { waitMs, scope });
   } catch { /* Non-fatal: final review still proceeds with any cached cuts. */ }
 }
 
-function finalReviews(ctx: Ctx, task: Task) {
+export function finalReviews(ctx: Ctx, task: Task) {
   return ctx.repos.tasks.select(
     `project_id = ? AND kind = 'watch_review_check' AND json_extract(json, '$.context.checksTaskId') = ? AND json_extract(json, '$.context.finalReview') = 1`,
     [task.projectId, task.id],
@@ -522,7 +548,8 @@ export function reviewAppliedPass(ctx: Ctx, change: { projectId: string; taskId?
   }
 }
 
-function request(ctx: Ctx, check: Task) {
+/** The finished request a check was started for. */
+export function request(ctx: Ctx, check: Task) {
   const task = ctx.repos.tasks.get(check.context.checksTaskId ?? "");
   if (!task || task.projectId !== check.projectId || !isProjectEditTask(task) || task.state !== "done") {
     throw new Error("Missing completed request");
@@ -537,8 +564,8 @@ export async function reviewPictures(ctx: Ctx, check: Task) {
   const task = request(ctx, check);
   const project = resolveBranchProject(ctx, task.projectId, check.context.branch ?? task.context.branch);
   const head = resolveTimeline(ctx, project, check.context.version);
-  const changes = runChanges(ctx, task);
-  const prepared = await readReview(projectReview(ctx, project, head, new Set(changes.map(c => c.id))));
+  const changes = reviewedChanges(ctx, task);
+  const prepared = await readEdits(ctx, task, project, head);
   const { scope } = reviewScopeOn(ctx, task, project, head, prepared);
   const root = ctx.repos.tasks.get(runRoot(task)) ?? task;
   return pictureOverview(ctx, project, head, root, changes, scope, reviewTimelines(ctx, task.projectId, head));
@@ -602,28 +629,37 @@ export function* watchReviewCheckSteps(ctx: Ctx, check: Task): Generator<void, W
     const edits = yield* threadTimelineSteps({ ...thread, flagged: undefined }, head, links, read, project.settings.fps, project.media, projectChanges);
     for (const edit of edits) {
       if (edit.elsewhere) continue;
-      const change = changeById.get(edit.changeId);
-      const named = change ? namedTimelineEdits(change)?.[edit.spot] ?? change.timelineEdits?.[edit.spot] : undefined;
-      const group = change ? editFlagGroup(change, edit.spot, () => true) : { flags: [], kept: false };
-      const kept = Boolean(change?.kept?.some(k => k.spot === edit.spot));
-      // A Keep can settle several flags on the card at once. Give the reviewer what the editor actually
-      // accepted, without treating an automatic keep or an older decision as approval of a new problem.
-      const keptChecks = new Set<string>();
-      if (less && kept) {
-        for (const k of change?.kept ?? []) {
-          if (k.spot !== edit.spot || k.automatic) continue;
+      // An edit saved in parts carries each doubt on the part it is about, and the editor's one Keep on one of them.
+      const parts = (edit.decision?.members ?? [edit]).flatMap(({ changeId, spot }) => {
+        const change = changeById.get(changeId);
+        return change ? [{ change, spot }] : [];
+      });
+      const until = parts.length > 1 ? settledUntil(parts) : "";
+      const accepted = less && until ? settledUntil(parts.map(({ change, spot }) => ({ spot, change: { ...change, kept: change.kept?.filter(k => !k.automatic) } }))) : "";
+      const keptChecks = new Set<string>(), checks: string[] = [];
+      for (const { change, spot } of parts) {
+        const named = namedTimelineEdits(change)?.[spot] ?? change.timelineEdits?.[spot];
+        const group = editFlagGroup(change, spot, () => true);
+        const keeps = change.kept?.filter(k => k.spot === spot) ?? [];
+        // A Keep can settle several flags on the card at once. Give the reviewer what the editor actually
+        // accepted, without treating an automatic keep or an older decision as approval of a new problem.
+        for (const k of less ? keeps : []) {
+          if (k.automatic) continue;
           if (k.check) keptChecks.add(k.check);
           if (named?.check) keptChecks.add(named.check);
           if (k.recheck) {
-            for (const f of change?.flags ?? []) {
-              if (f.spot === edit.spot && f.at <= k.recheck) keptChecks.add(f.check);
+            for (const f of change.flags ?? []) {
+              if (f.spot === spot && f.at <= k.recheck) keptChecks.add(f.check);
             }
           }
         }
+        if (accepted) {
+          if (named?.check && (change.createdAt ?? "") <= accepted) keptChecks.add(named.check);
+          for (const f of change.flags ?? []) if (f.spot === spot && f.at <= accepted) keptChecks.add(f.check);
+        }
+        if (named?.check && !keeps.length && !(until && (change.createdAt ?? "") <= until)) checks.push(named.check);
+        if (!group.kept) for (const f of group.flags) if (f.at > until) checks.push(f.check);
       }
-      const checks: string[] = [];
-      if (named?.check && !kept) checks.push(named.check);
-      if (!group.kept) for (const f of group.flags) checks.push(f.check);
       appliedEdits.push({
         changeId: edit.changeId,
         spot: edit.spot,
@@ -643,7 +679,7 @@ export function* watchReviewCheckSteps(ctx: Ctx, check: Task): Generator<void, W
   const final = check.context.finalReview === true;
   // What the request changed, where it plays now, with a few seconds either side to hear each join and see each graphic
   // land; the whole video once that is most of it.
-  const changes = final ? runChanges(ctx, task) : [];
+  const changes = final ? reviewedChanges(ctx, task) : [];
   const made = new Set(changes.map(c => c.id));
   const ranges = appliedEdits.filter(e => made.has(e.changeId)).map(e => e.range);
   const marked = ranges.length && markedPictureScope(project, head, root, changes, read, duration);
@@ -681,7 +717,9 @@ export function* watchReviewCheckSteps(ctx: Ctx, check: Task): Generator<void, W
     if (!reviewed.some(r => r.start < end && start < r.end)) return [];
     return [{ start: seconds(start), end: seconds(end), name: media.name.replace(/\.(mov|mp4|webm|mkv)$/i, "") }];
   })).sort((a, b) => a.start - b.start) : [];
-  const offStyle = final ? askedOffStyle(ctx, task, new Set(styles.flatMap(g => g.graphics.map(gr => gr.id)))) : [];
+  const savedShots = final ? savedShotStretches(ctx, head).filter(s => reviewed.some(r => r.start < s.end && s.start < r.end))
+    .map(s => ({ ...s, start: seconds(s.start), end: seconds(s.end) })) : [];
+  const offStyle = final ? askedOffStyle(ctx, task, new Set(styles.flatMap(g => [...g.graphics, ...(g.shots ?? []).flatMap(shot => shot.designs ?? [])].map(gr => gr.id)))) : [];
   return {
     asked: repair?.asked ?? root.context.asked ?? requestText(root),
     ...(final && { answers: [...(repair?.answers ?? []), ...requestAnswers(ctx, task)] }),
@@ -699,16 +737,12 @@ export function* watchReviewCheckSteps(ctx: Ctx, check: Task): Generator<void, W
         madeByRequest: [...new Set(appliedEdits.filter(e => made.has(e.changeId)).map(e => e.changeId))],
         ...(!repair && !isFullEdit(root, () => ({ edits: ranges.length, scope: reviewed, duration })) && { reportOnly: true }),
         closingCheckLeft: repair ? [] : combinedClosingLeft(ctx, task, project, head, reviewed, "review", marked || undefined),
-        skills: skills.map(skill => ({ name: skill.name, text: stripFrontmatter(skill.content).trim() })),
-        styles: styles.map(g => ({
-          name: g.name,
-          instructions: g.instructions,
-          graphics: g.graphics.map(gr => ({ id: gr.id, name: gr.name, kind: gr.kind, ...(gr.placement && { placement: gr.placement }), ...(gr.usageRule && { use: gr.usageRule }) })),
-          transitions: g.transitions.map(t => ({ name: t.name, type: t.type, ...(t.usageRule && { use: t.usageRule }) })),
-        })),
+        skills: skills.map(skillRead),
+        styles: styles.map(styleRead),
         editorNotes: ctx.repos.notes.select("project_id = ? AND state = 'open' AND json_extract(json, '$.mediaId') IS NOT NULL", [task.projectId])
           .map(n => ({ mediaId: n.mediaId!, time: seconds(n.time), text: n.text })),
         graphics,
+        ...(savedShots.length && { savedShots }),
         ...(broll.length && { broll }),
         ...pictureContext,
         ...(pictureContext && check.context.pictureReview && { pictureReview: true }),
@@ -721,6 +755,21 @@ export function* watchReviewCheckSteps(ctx: Ctx, check: Task): Generator<void, W
     }),
   };
 }
+
+/** A skill and a style as a check of the finished edit reads them: the words, and when each graphic and transition is used. */
+export const skillRead = (skill: ReturnType<typeof taskSkillContext>["skills"][number]) => ({ name: skill.name,
+  text: [...(skillLeftToRead(skill) ? [skill.description.trim()] : []), stripFrontmatter(skill.content).trim()].filter(Boolean).join("\n\n") });
+type PromptStyle = ReturnType<typeof resolvePromptStyleGuides>[number];
+/** With several styles, each says what it is for: a guide the request never called for can name one too. */
+const styleApplies = (g: PromptStyle) => g.forGuide ? `the work of the guide /${g.forGuide} alone`
+  : g.reason === "skill" ? "where the skills say" : g.reason === "default" ? "their default, where no other here applies" : "named by the editor for this request";
+export const styleRead = (g: PromptStyle, _index?: number, all?: readonly PromptStyle[]) => ({
+  name: g.name,
+  ...(all && all.length > 1 && { applies: styleApplies(g) }),
+  instructions: g.instructions,
+  graphics: g.graphics.map(gr => ({ id: gr.id, name: gr.name, kind: gr.kind, ...(gr.placement && { placement: gr.placement }), ...(gr.usageRule && { use: gr.usageRule }) })),
+  transitions: g.transitions.map(t => ({ name: t.name, type: t.type, ...(t.usageRule && { use: t.usageRule }) })),
+});
 
 /** Past this share of the video, the final review watches and hears all of it. */
 const WHOLE_WHEN = 0.5;
@@ -1068,9 +1117,24 @@ function firstFindings(ctx: Ctx, task: Task, project: Omit<Project, "media">, fi
   return carried.filter(f => !again.includes(f));
 }
 
+/** What waited for this repair, a final review or a check of the spoken directions, reads the edit as it is now. */
+function reviewRepaired(ctx: Ctx, repair: Task) {
+  const reviewed = ctx.repos.tasks.get(repair.context.reviewRepair?.reviewedTaskId ?? "");
+  for (const check of reviewed ? [...finalReviews(ctx, reviewed), ...instructionChecks(ctx, reviewed)] : []) {
+    const { head } = resolveBranchHeader(ctx, check.projectId, check.context.branch, check.context.branchId);
+    if (check.state === "queued" && head && head !== check.context.version) saveTask(ctx, { ...check, context: { ...check.context, version: head } });
+  }
+}
+
+/** Failures a second try can't get past until the editor or their computer changes something. */
+const WAITS_ON_EDITOR: ReadonlySet<FailureReason> = new Set(["agent_not_installed", "agent_not_signed_in", "agent_incompatible",
+  "rate_limited", "model_unavailable", "tools_unavailable", "out_of_disk"]);
+
 /**
  * Runs after a finished edit request: its final review, which also reads any edit watch-throughs. A failure never rolls
- * back the editor's work. The same check-in preference applies whether or not the review runs.
+ * back the editor's work, is tried once more, and is said in the conversation if it stands: a review that failed on a
+ * 12-minute edit left a request that looked checked (2026-12-15). The same check-in preference applies whether or not
+ * the review runs.
  */
 export function checkWatchReviews(ctx: Ctx, task: Task, prepared?: ReviewProjection) {
   try {
@@ -1082,7 +1146,7 @@ export function checkWatchReviews(ctx: Ctx, task: Task, prepared?: ReviewProject
     if (task.kind === "watch_review_check" && task.state === "failed") {
       const req = request(ctx, task);
       const reason = taskFailureReason(task);
-      if ((task.interrupted || reason === "network" || reason === "provider_error") && !task.context.recheckingWatchReview) {
+      if (!WAITS_ON_EDITOR.has(reason) && !task.context.recheckingWatchReview) {
         start(ctx, req, task.context.watchCheckIds ?? [], true);
         return;
       }
@@ -1091,6 +1155,7 @@ export function checkWatchReviews(ctx: Ctx, task: Task, prepared?: ReviewProject
         return;
       }
       if (task.context.finalReview) {
+        reviewWarning(ctx, req, "task", "The final review couldn’t finish. Your edit is saved, but it wasn’t checked.");
         const project = resolveBranchProject(ctx, req.projectId, task.context.branch ?? req.context.branch);
         if (project.head) {
           const checked = task.context.version;
@@ -1104,6 +1169,7 @@ export function checkWatchReviews(ctx: Ctx, task: Task, prepared?: ReviewProject
       }
       return;
     }
+    if (task.context.reviewRepair) reviewRepaired(ctx, task);
     if (task.state !== "done") return;
     if (isProjectEditTask(task)) {
       if (task.context.reviewRepair) { start(ctx, task, []); return; }

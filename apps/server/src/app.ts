@@ -33,6 +33,7 @@ import { narrationRoutes } from "./routes/narration.js";
 import { connectorRoutes } from "./routes/connectors.js";
 import { ConnectorImports } from "./services/connectorImports.js";
 import { youtubeRoutes } from "./routes/youtube.js";
+import { shotRoutes } from "./routes/shots.js";
 import { skillRoutes } from "./routes/skills.js";
 import { styleGuideRoutes } from "./routes/styleGuides.js";
 import { learnRoutes } from "./routes/learn.js";
@@ -68,6 +69,7 @@ import { wireHostExportCompletion } from "./devices/export.js";
 import { recoverInterruptedRenders } from "./libraryRecovery.js";
 import { RenderQueue } from "./services/renderQueue.js";
 import { migrateQuickActions } from "./services/migrateQuickActions.js";
+import { wireShotOffers } from "./services/shots.js";
 import { addCommandHeaders, mendSummaries, retireMergedSkills, migrateGlobalSkills, seedSkillList, seedSkills } from "./services/skills.js";
 import { migrateDialogueSettings } from "./services/migrateDialogueSettings.js";
 import { BUNDLED_SKILLS } from "./bundledSkills.js";
@@ -107,6 +109,7 @@ export function createApp(options: ServerOptions): ScarletApp {
   migrateGlobalSkills(ctx);
   ctx.renders = new RenderQueue(ctx);
   wireChangeRenderCompletion(ctx);
+  wireShotOffers(ctx);
   wireHostExportCompletion(ctx);
   wirePicturesAhead(ctx);
   // Before anything is recovered or claimed: an engine that was killed may have had the process id this one was given.
@@ -412,6 +415,7 @@ export function createApp(options: ServerOptions): ScarletApp {
   api.route("/", historyRoutes(ctx));
   api.route("/", hostRoutes(ctx));
   api.route("/", skillRoutes(ctx));
+  api.route("/", shotRoutes(ctx));
   api.route("/", styleGuideRoutes(ctx));
   api.route("/", learnRoutes(ctx));
   api.route("/", transitionRoutes(ctx));

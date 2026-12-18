@@ -44,8 +44,8 @@ function insetFraming(project: Project, asset: Pick<MediaAsset, "width" | "heigh
 export interface FaceReading {
   /** The source seconds read. A span can run on past them: only its seconds inside count. */
   from?: number; to?: number;
-  /** False while the stretch is still being read. */
-  done?: boolean;
+  /** False while the stretch is still being read, with why when reading stopped. */
+  done?: boolean; error?: string;
   spans: ReadonlyArray<{ track: number; start: number; end: number; box: readonly [number, number, number, number]; eyes: readonly [number, number]; confidence: number }>;
 }
 
@@ -171,7 +171,7 @@ export function syncPictureOps(project: Project, placed: Timeline, layout?: Sync
   const tf = Transform.parse(clip.transform ?? {});
   if (clip.keyframes?.length || tf.scale !== 1 || tf.x || tf.y || tf.rotation || tf.cropLeft || tf.cropRight || tf.cropTop || tf.cropBottom || tf.cornerRadius ||
       clip.effects.some(effect => effect.enabled) || clip.videoFadeIn || clip.videoFadeOut || clip.audioFadeIn || clip.audioFadeOut) {
-    throw new Error("The camera already has framing, effects or fades. Use 'asPlaced' to preserve them.");
+    throw new Error("The camera already has framing, effects or fades. Use 'asPlaced' to preserve them. To place it anew, take them off in this call's ops, which apply first: transform { x: 0, y: 0, scale: 1 } gives it its whole picture back.");
   }
 
   // Isolate only the overlap. The ordinary timeline splits retain source clocks,

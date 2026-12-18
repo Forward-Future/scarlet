@@ -201,10 +201,10 @@ describe("Learn reference frames", () => {
     await addLearnVideoFromStream(ctx(), study.id, name, await readFile(file));
     await waitForLearnPrep(ctx(), study.id);
     const { id } = session(study.id).videos[0]!;
-    // The picture is grey: a hue would also tell how each reader turns a JPEG into colours.
+    // The picture is grey: a hue would also tell how each reader turns a JPEG into colours. A clip has its clock in the top left corner.
     const level = async (picture: Buffer, of: string) => {
       await writeFile(join(directory, of), picture);
-      return [...(await runCapture(resolveFfmpeg(), ["-v", "error", "-i", join(directory, of), "-vf", "scale=1:1:flags=area,format=gray", "-frames:v", "1", "-f", "rawvideo", "pipe:1"])).stdout][0]!;
+      return [...(await runCapture(resolveFfmpeg(), ["-v", "error", "-i", join(directory, of), "-vf", "crop=iw:ih/2:0:ih/2,scale=1:1:flags=area,format=gray", "-frames:v", "1", "-f", "rawvideo", "pipe:1"])).stdout][0]!;
     };
     const still = await level(await extractLearnVideoFrame(ctx(), study.id, id, 0.5), "still.jpg");
     for (const slow of [1, 2]) {
@@ -232,7 +232,8 @@ describe("Learn reference frames", () => {
       const pictures = JSON.parse((await runCapture(resolveFfprobe(), ["-v", "error", "-show_entries", "frame=media_type,pts_time:stream=codec_type,duration", "-of", "json", clip])).stdout.toString()) as
         { frames: { media_type: string; pts_time: string }[]; streams: { codec_type: string; duration: string }[] };
       const times = pictures.frames.filter(frame => frame.media_type === "video").map(frame => Number(frame.pts_time));
-      const shown = seconds.map((_, i) => (stdout[6 * times.findLastIndex(time => time <= (i + 0.5) / 2 * slow)]! - 40) / 16);
+      // Read in the lower right corner: the clip's clock is in the upper left one.
+      const shown = seconds.map((_, i) => (stdout[6 * times.findLastIndex(time => time <= (i + 0.5) / 2 * slow) + 3]! - 40) / 16);
       expect(shown.map(second => Math.round(second)), `${slow}x`).toEqual(seconds);
       // The sound's last packet can run on for a moment.
       const lengths = pictures.streams.map(stream => [stream.codec_type, Math.round(Number(stream.duration) * 4) / 4]), length = seconds.length / 2;

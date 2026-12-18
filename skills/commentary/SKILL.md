@@ -2,6 +2,7 @@
 name: commentary
 description: "End-to-end edit for reaction videos and clip commentary breakdowns: trims dead watching stretches while keeping genuine reactions, balances creator mic and source clip audio cleanly, choreographs picture-in-picture and full-screen switches, and adds punch-ins and supporting receipts."
 category: Getting started
+on-request: add-captions, hook
 ---
 
 # Commentary and reaction video edit

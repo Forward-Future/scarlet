@@ -192,8 +192,8 @@ it("retires only sections where a clip could run out of pictures before its last
   // could be drawn in one pass with its end, and was then read from there.
   expect(changed(back)).toEqual([true, true, false]);
   expect(changed(back, 135)).toEqual(none);
-  // A photo alone over a gap is drawn for whole frames, as before.
-  expect(changed({ mediaId: "photo" }, 135.35, 140)).toEqual(none);
+  // A photo with nothing after it keeps the frame it ends in too.
+  expect(changed({ mediaId: "photo" }, 135.35, 140)).toEqual(cut);
   // The same goes for a moving graphic. One of Scarlet's own holds its last picture itself, until it is moved, faded or coloured.
   Object.assign(asset, { kind: "graphic", path: "title.mov", duration: 60 });
   expect(changed({})).toEqual(none);

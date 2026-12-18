@@ -234,6 +234,7 @@ pub(crate) mod testing {
             command: "C:\\Program Files\\nodejs\\node.exe".into(),
             args: vec!["C:\\scarlet\\packages\\mcp\\dist\\cli.js".into()],
             env,
+            says_ready: false,
         }
     }
 
@@ -280,6 +281,7 @@ pub(crate) mod testing {
             command: "scarlet-engine".into(),
             args: vec!["mcp".into()],
             env: BTreeMap::from([("SCARLET_SERVER".to_string(), "http://127.0.0.1:4000".to_string()), ("SCARLET_TOKEN".to_string(), "sct_test".to_string())]),
+            says_ready: false,
         };
         let mut env = crate::util::env_map();
         if agent == "gemini" {

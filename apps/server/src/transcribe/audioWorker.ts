@@ -21,8 +21,9 @@ export type AudioRequest =
   | { kind: "align"; wav: string; model: string; request: string }
   /** `origin`: source seconds of the start of `wav`. */
   | { kind: "fillers"; wav: string; model: string; origin: number }
-  /** `frames`: packed RGB frames of `width` by `height`, one after another (screenTextModel.ts). `readers`: how many batches of lines may be read at once. */
-  | { kind: "screenText"; frames: string; width: number; height: number; finder: string; reader: string; letters: string; readers?: number }
+  /** `frames`: packed RGB frames of `width` by `height`, one after another (screenTextModel.ts). `readers`: how many batches of lines may be read at once.
+   * `places`: with where each letter sits. */
+  | { kind: "screenText"; frames: string; width: number; height: number; finder: string; reader: string; letters: string; readers?: number; places?: boolean }
   /** `frames`: packed RGB frames of `width` by `height`, one after another, each side at most 640 (faceModel.ts). */
   | { kind: "faces"; frames: string; width: number; height: number; model: string; eyes?: { mesh: string; blendshapes: string } };
 
@@ -253,7 +254,7 @@ export function serveAudioWorker() {
         const result = message.kind === "align"
           ? await align.runAlignWorker(message.wav, message.model, message.request, progress => send({ id: message.id, progress }), sessions)
           : message.kind === "screenText"
-            ? await screen.runScreenTextWorker(message.frames, message.width, message.height, message.finder, message.reader, message.letters, sessions, message.readers)
+            ? await screen.runScreenTextWorker(message.frames, message.width, message.height, message.finder, message.reader, message.letters, sessions, message.readers, message.places)
             : message.kind === "faces"
               ? await faces.runFaceWorker(message.frames, message.width, message.height, message.model, sessions, message.eyes)
               : await uhm.runFillerWorker(message.wav, message.model, message.origin, sessions);

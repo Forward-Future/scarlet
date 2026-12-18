@@ -39,6 +39,37 @@ describe("screenReadings", () => {
     expect(reading!.source[0]).toBeCloseTo(13);
   });
 
+  // A visual pass ran 33 web searches for pages the speaker had open, address and all (2026-12-15).
+  it("gives the web address above a passage as it starts, and none where the screen shows none", () => {
+    const address = (text: string, y: number, start = 10, end = 25): ScreenLine => ({ start, end, text, box: [0.2, y, 0.6, y + 0.02] });
+    const page = (...more: ScreenLine[]) => screenReadings(timeline(), said("leave your lineage pure do not investigate origin", 3), new Map([["screen", [...lines, ...more]]]))[0]!.page;
+    expect(page()).toBeUndefined();
+    // The browser's own bar over a link in the page, and neither a file's name nor a line below what is read.
+    expect(page(address("see example.org/other for more", 0.4), address("< > C https://news.example.com/a/lineage?id=2 ☆", 0.06))).toBe("https://news.example.com/a/lineage?id=2");
+    expect(page(address("notes.final.md", 0.06), address("example.org/footer", 0.9))).toBeUndefined();
+    // The page open before this one is not the page read from, nor when its tab was left just before the first word.
+    expect(page(address("example.org/before", 0.06, 10, 11))).toBeUndefined();
+    expect(page(address("example.org/before", 0.06, 10, 12.6), address("example.org/now", 0.06, 13, 25))).toBe("example.org/now");
+  });
+
+  it("reads a site's first page by its name alone, and takes no file, sentence or link in the page for an address", () => {
+    const address = (text: string, y: number, left = 0.16): ScreenLine => ({ start: 10, end: 25, text, box: [left, y, left + 0.1, y + 0.02] });
+    const page = (...more: ScreenLine[]) => screenReadings(timeline(), said("leave your lineage pure do not investigate origin", 3), new Map([["screen", [...lines, ...more]]]))[0]!.page;
+    // As the screen of a recording read (2026-12-15): the bar holds the name alone, over a link to another of its pages.
+    expect(page(address("cirg.org", 0.09), address("cirg.org/statements/1/", 0.21, 0.32))).toBe("cirg.org");
+    for (const text of ["Node.js/React", "README.md/CHANGELOG.md", "alpha.ts", "name@example.com", "Cryptography Incident Review Group - cirg.org", "Sign in to example.org/login to go on"])
+      expect(page(address(text, 0.09)), text).toBeUndefined();
+    // A link further down is no bar.
+    expect(page(address("example.org/other", 0.4))).toBeUndefined();
+    // Two windows side by side: the passage, 30–60% across, is under the left one's bar, and none of a window that starts past it.
+    expect(page(address("example.org/left", 0.09, 0.05), address("example.org/right", 0.1, 0.7))).toBe("example.org/left");
+    expect(page(address("example.org/left", 0.09, 0.02), address("example.org/right", 0.1, 0.3))).toBe("example.org/right");
+    expect(page(address("example.org/right", 0.09, 0.7))).toBeUndefined();
+    // A tab named like a site stands over the bar, and a bar can open with a browser's warning.
+    expect(page(address("Cal.com", 0.02), address("news.example.com/a/lineage", 0.055))).toBe("news.example.com/a/lineage");
+    expect(page(address("Not secure news.example.com/a/lineage", 0.06))).toBe("news.example.com/a/lineage");
+  });
+
   it("matches only text on screen as it is said, and not a few common words", () => {
     // "price per million tokens" is on screen only from source 26, timeline 14.
     expect(screenReadings(timeline(), said("the price per million tokens", 2), new Map([["screen", lines]]))).toEqual([]);
@@ -185,6 +216,18 @@ describe("framingReport", () => {
     // A cut in a small part of the picture, such as a video playing in the post, doesn't end it.
     const small = { at: 31, share: 0.01, cells: Buffer.alloc(64 * 36 / 8).fill(0xff, 0, 8).toString("base64") };
     expect(framingReport(before, after, media, canvas, [], [], evidence([small]))[0]!.shownAfter).toMatchObject({ from: 15, to: 40 });
+  });
+
+  it("leaves out how a saved shot frames the presenter beside a card, and only that", () => {
+    const camera = (id: string, from: number, to: number) => ({ op: "addClip" as const, trackId: "cam", clip: { id, kind: "media" as const, mediaId: "camera", sourceIn: from, sourceOut: to, timelineIn: from, transform: { scale: 1, x: 0, y: 0 } } });
+    const before = applyOps(emptyTimeline("p"), [
+      { op: "addTrack", track: { id: "cam", kind: "video", name: "Camera", clips: [] } }, camera("a", 0, 10), camera("b", 10, 20), camera("c", 20, 30)]);
+    const aside = (shot: boolean) => applyOps(before, [{ op: "updateClip", clipId: "b", patch: { transform: { scale: 0.8, x: -0.3, y: 0 }, ...(shot && { shot: { id: "shot_1", layer: 0, recording: true } }) } }]);
+    expect(framingReport(before, aside(false), media, canvas)).toMatchObject([{ from: 0, to: 30 }]);
+    expect(framingReport(before, aside(true), media, canvas)).toEqual([]);
+    // Another clip the same save framed beside it is still read.
+    const both = applyOps(aside(true), [{ op: "updateClip", clipId: "c", patch: { transform: { scale: 1.5, x: 0, y: 0 } } }]);
+    expect(framingReport(before, both, media, canvas)).toMatchObject([{ from: 0, to: 30 }]);
   });
 
   it("doesn't take a silent main picture, beside a separate recorder's sound, for one shown in its place", () => {

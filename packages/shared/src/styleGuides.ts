@@ -1,6 +1,6 @@
 /** Reusable visual, caption, motion, sound, and color style guides. */
 import { z } from "zod/v3";
-import { CaptionStyle, Grade, Id, RenderColor, TransitionDirection, TransitionPackMode, TransitionType } from "@scarlet/timeline";
+import { CaptionStyle, Grade, Id, RenderColor, SavedShot, SHOT_LIMITS, TransitionDirection, TransitionPackMode, TransitionType } from "@scarlet/timeline";
 import { RunChoice } from "./agents.js";
 import { BUILT_IN_STYLE_SOUNDS, findBuiltInStyleSound } from "./builtInSfx.js";
 import { ownWords } from "./replyQuote.js";
@@ -102,6 +102,9 @@ export type SetStyleGuidePreviewBackdropRequest = z.infer<typeof SetStyleGuidePr
 export const StyleGuideGraphicKind = z.enum(["graphic", "overlay", "sting", "intro", "outro"]);
 export type StyleGuideGraphicKind = z.infer<typeof StyleGuideGraphicKind>;
 
+/** The seconds of a design's own `duration` it sits still in, for a page that doesn't read its length: drawn longer or shorter, only this part changes. */
+const StyleGuideGraphicHold = z.object({ start: z.number().nonnegative(), end: z.number().nonnegative() }).refine(h => h.end >= h.start, { message: "end must be >= start" });
+
 const StyleGuideGraphicObject = z.object({
   id: Id,
   name: z.string().trim().min(1).max(STYLE_GUIDE_LIMITS.itemName),
@@ -114,6 +117,7 @@ const StyleGuideGraphicObject = z.object({
   editableText: z.boolean().default(false),
   /** Probed or default duration in seconds (omitted for static overlays). */
   duration: z.number().positive().max(600).optional(),
+  hold: StyleGuideGraphicHold.optional(),
   width: z.number().int().positive().optional(),
   height: z.number().int().positive().optional(),
   hasAlpha: z.boolean().optional(),
@@ -136,6 +140,54 @@ export const StyleGuideGraphic = StyleGuideGraphicObject.refine(
   { message: "Provide an attached file (assetId) or HTML source (html)." },
 );
 export type StyleGuideGraphic = z.infer<typeof StyleGuideGraphic>;
+
+/**
+ * A saved shot in a style. It keeps its own copy of every design it is drawn from, so it stays as the editor saved it
+ * whatever is changed in or taken out of the style's `graphics`.
+ */
+export const StyleGuideShot = SavedShot.extend({
+  designs: z.array(StyleGuideGraphic).max(SHOT_LIMITS.layers).optional(),
+});
+export type StyleGuideShot = z.infer<typeof StyleGuideShot>;
+
+/** A design by id or name: one of the style's graphics, or one a saved shot keeps for itself. */
+export function styleGuideDesign(guide: { graphics?: readonly StyleGuideGraphic[]; shots?: readonly StyleGuideShot[] }, ref: string): StyleGuideGraphic | undefined {
+  const all = [...guide.graphics ?? [], ...(guide.shots ?? []).flatMap(s => s.designs ?? [])], name = ref.trim().toLowerCase();
+  return all.find(g => g.id === ref.trim()) ?? all.find(g => g.name.toLowerCase() === name);
+}
+
+/** A saved shot by id or name. */
+export function styleGuideShot(guide: { shots?: readonly StyleGuideShot[] }, ref: string): StyleGuideShot | undefined {
+  const name = ref.trim().toLowerCase();
+  return guide.shots?.find(s => s.id === ref.trim()) ?? guide.shots?.find(s => s.name.toLowerCase() === name);
+}
+
+/** Shots as they leave this computer in a style file or a kit. The still of each, and the video it was kept from, are the maker's own. */
+export const portableShots = (shots: readonly StyleGuideShot[] = []): StyleGuideShot[] =>
+  shots.map(({ pictureAssetId: _picture, from: _from, ...shot }) => shot);
+
+/** What the editor can ask for about shots they kept, each named by id or name. How one looks is kept from a video. */
+export const StyleGuideShotEdits = z.object({
+  shots: z.array(z.object({
+    id: z.string().min(1).describe("Its id or name"),
+    name: z.string().trim().min(1).max(SHOT_LIMITS.name).optional(),
+    when: z.string().trim().min(1).max(SHOT_LIMITS.when).optional(),
+  })).max(SHOT_LIMITS.perStyle).optional().describe("Saved shots to rename, or to say anew when each is for. How one looks is kept from a video: timeline_propose offerShot"),
+  removeShotIds: z.array(z.string().min(1)).max(SHOT_LIMITS.perStyle).optional().describe("Saved shots to take out, by id or name"),
+});
+export type StyleGuideShotEdits = z.infer<typeof StyleGuideShotEdits>;
+
+/** A style's saved shots with those edits made, or why they can't be. Undefined when none were asked for. */
+export function editShots(guide: { name: string; shots?: readonly StyleGuideShot[] }, { shots: words = [], removeShotIds: out = [] }: StyleGuideShotEdits): { shots: StyleGuideShot[]; error?: undefined } | { error: string; shots?: undefined } | undefined {
+  if (!words.length && !out.length) return undefined;
+  const said = (names: readonly string[]) => names.map(name => `“${name}”`).join(", ");
+  const lost = [...out, ...words.map(s => s.id)].filter(ref => !styleGuideShot(guide, ref));
+  if (lost.length) return { error: `@${guide.name} has no saved shot ${said(lost)}. ${guide.shots?.length ? `It has ${said(guide.shots.map(s => s.name))}.` : "It has none."}` };
+  const gone = new Set(out.map(ref => styleGuideShot(guide, ref)!.id)), changed = new Map(words.map(({ id, ...said }) => [styleGuideShot(guide, id)!.id, said]));
+  const shots = guide.shots!.filter(s => !gone.has(s.id)).map(s => ({ ...s, ...changed.get(s.id) }));
+  const twice = shots.filter((s, i) => shots.findIndex(o => o.name.toLowerCase() === s.name.toLowerCase()) !== i);
+  return twice.length ? { error: `@${guide.name} would have two saved shots called ${said(twice.map(s => s.name))}. Give each its own name.` } : { shots };
+}
 
 export const StyleGuideTransitionType = z.enum([...TransitionType.options, "sting"]);
 export type StyleGuideTransitionType = z.infer<typeof StyleGuideTransitionType>;
@@ -242,6 +294,8 @@ export const StyleGuideRecord = z.object({
   graphics: z.array(StyleGuideGraphic).default([]),
   /** Saved sound effects (built-in starters or custom audio assets) with mix levels and usage rules. */
   sounds: z.array(StyleGuideSound).default([]),
+  /** Saved shots: whole layouts the editor approved in a video, laid again with new content. A linked computer that hasn't updated sends none. */
+  shots: z.array(StyleGuideShot).optional(),
   /** Saved reusable camera color look (adjustments and/or `.cube`/`.3dl` LUT). */
   colorLook: StyleGuideColorLook.optional(),
   /** How this style was created (e.g. "graphic" when saved from an edit card). */
@@ -260,6 +314,7 @@ export const CreateStyleGuideRequest = z.object({
   transitions: z.array(StyleGuideTransition).max(32).optional(),
   graphics: z.array(StyleGuideGraphic).max(64).optional(),
   sounds: z.array(StyleGuideSound).max(64).optional(),
+  shots: z.array(StyleGuideShot).max(SHOT_LIMITS.perStyle).optional(),
   colorLook: StyleGuideColorLook.optional(),
 });
 export type CreateStyleGuideRequest = z.infer<typeof CreateStyleGuideRequest>;
@@ -273,6 +328,7 @@ export const UpdateStyleGuideRequest = z.object({
   transitions: z.array(StyleGuideTransition).max(32).optional(),
   graphics: z.array(StyleGuideGraphic).max(64).optional(),
   sounds: z.array(StyleGuideSound).max(64).optional(),
+  shots: z.array(StyleGuideShot).max(SHOT_LIMITS.perStyle).optional(),
   colorLook: StyleGuideColorLook.nullable().optional(),
   /** The `updatedAt` of the copy this was made on. The save is refused once the style has another, and isn't checked without this. */
   baseUpdatedAt: StyleGuideRecord.shape.updatedAt,
@@ -334,10 +390,13 @@ export const ActiveStyleGuide = z.object({
   instructions: z.string(),
   captionStyle: CaptionStyle.partial().optional(),
   reason: z.enum(["mentioned", "skill", "default"]),
+  /** The guide that names it, where the prompt only describes that guide: the style is for its work alone. */
+  forGuide: z.string().optional(),
   assets: z.array(StyleGuideAsset.extend({ path: z.string() })),
   transitions: z.array(StyleGuideTransition).optional(),
   graphics: z.array(StyleGuideGraphicObject.extend({ volumeLinear: z.number().optional() })).optional(),
   sounds: z.array(StyleGuideSound.extend({ volumeLinear: z.number() })).optional(),
+  shots: z.array(StyleGuideShot).optional(),
   colorLook: StyleGuideColorLook.extend({ lutFile: z.string().optional(), lutPath: z.string().optional() }).optional(),
 });
 export type ActiveStyleGuide = z.infer<typeof ActiveStyleGuide>;
@@ -410,6 +469,7 @@ const StyleGuideDefinitionGraphicInput = z.object({
   html: z.string().max(STYLE_GUIDE_LIMITS.graphicHtml).optional(),
   editableText: z.boolean().optional(),
   duration: z.number().positive().max(600).optional(),
+  hold: StyleGuideGraphicHold.optional(),
   width: z.number().int().positive().optional(),
   height: z.number().int().positive().optional(),
   hasAlpha: z.boolean().optional(),
@@ -483,6 +543,7 @@ const StyleGuideDefinitionSchema = z.object({
   transitions: z.array(StyleGuideDefinitionTransitionInput).max(32).optional(),
   graphics: z.array(StyleGuideDefinitionGraphicInput).max(64).optional(),
   sounds: z.array(StyleGuideDefinitionSoundInput).max(64).optional(),
+  shots: z.array(StyleGuideShot).max(SHOT_LIMITS.perStyle).optional(),
   colorLook: StyleGuideDefinitionColorLookInput.nullable().optional(),
   preview: StyleGuideDefinitionPreviewInput.optional(),
   assets: z.array(StyleGuideDefinitionAssetInput).max(MAX_FILES).optional(),
@@ -500,12 +561,13 @@ export interface ParsedStyleGuideDefinition {
   transitions?: StyleGuideTransition[];
   graphics?: StyleGuideGraphic[];
   sounds?: StyleGuideSound[];
+  shots?: StyleGuideShot[];
   colorLook?: StyleGuideColorLook | null;
   preview?: StyleGuideDefinitionPreview;
   assets?: StyleGuideDefinitionAsset[];
 }
 
-const DEFINITION_SIGNAL_KEYS = ["description", "instructions", "captionStyle", "transitions", "graphics", "sounds", "colorLook"] as const;
+const DEFINITION_SIGNAL_KEYS = ["description", "instructions", "captionStyle", "transitions", "graphics", "sounds", "shots", "colorLook"] as const;
 
 function stableId(prefix: string, seed: string, index: number, used: Set<string>): string {
   const slug = slugifyStyleGuideName(seed).replace(/-/g, "_").slice(0, 32) || String(index + 1);
@@ -634,6 +696,7 @@ export function parseStyleGuideDefinitionJson(
         ...(hasHtml && g.html ? { html: g.html } : {}),
         editableText: Boolean(g.editableText),
         ...(g.duration !== undefined ? { duration: g.duration } : {}),
+        ...(g.hold ? { hold: g.hold } : {}),
         ...(g.width !== undefined ? { width: g.width } : {}),
         ...(g.height !== undefined ? { height: g.height } : {}),
         ...(g.hasAlpha !== undefined ? { hasAlpha: g.hasAlpha } : {}),
@@ -646,6 +709,12 @@ export function parseStyleGuideDefinitionJson(
       graphicIdByName.set(entry.name.toLowerCase(), entry.id);
     }
     out.graphics = normalizedGraphics;
+  }
+
+  if (data.shots !== undefined) {
+    // A shot whose shade isn't in the file can't be laid as it was, so it is left out rather than laid without it.
+    const drawnBy = new Set(normalizedGraphics?.map(g => g.id));
+    out.shots = portableShots(data.shots.filter(shot => shot.layers.every(l => !l.fixed || drawnBy.has(l.graphicId ?? "") || shot.designs?.some(d => d.id === l.graphicId))));
   }
 
   if (data.transitions !== undefined) {
@@ -753,6 +822,7 @@ export function serializeStyleGuideDefinition(guide: StyleGuideRecord): Record<s
             ...(g.html ? { html: g.html } : {}),
             ...(g.editableText ? { editableText: true } : {}),
             ...(g.duration !== undefined ? { duration: g.duration } : {}),
+            ...(g.hold ? { hold: g.hold } : {}),
             ...(g.width !== undefined ? { width: g.width } : {}),
             ...(g.height !== undefined ? { height: g.height } : {}),
             ...(g.hasAlpha !== undefined ? { hasAlpha: g.hasAlpha } : {}),
@@ -763,6 +833,7 @@ export function serializeStyleGuideDefinition(guide: StyleGuideRecord): Record<s
           })),
         }
       : {}),
+    ...(guide.shots?.length ? { shots: portableShots(guide.shots) } : {}),
     sounds: guide.sounds.map(s => ({
       id: s.id,
       name: s.name,

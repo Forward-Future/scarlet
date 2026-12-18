@@ -1,8 +1,12 @@
 import { execFileSync } from "node:child_process";
+import { once } from "node:events";
 import { chmodSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import type { Server } from "node:http";
+import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
+import { serve } from "@hono/node-server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { findChrome, hasChrome, resolveFfmpeg, resolveMediaFileAsync } from "@scarlet/render";
 import { createProject, emptyTimeline, type Project } from "@scarlet/timeline";
@@ -283,6 +287,24 @@ describe("the style guide", () => {
   });
 });
 
+it("says what is wrong with a graphic's files or options after all of them have arrived, over a real connection", async () => {
+  // Answered while its pictures were still on their way, two of six refused pages heard only that the connection closed.
+  const server = serve({ hostname: "127.0.0.1", port: 0, fetch: workspace.app.fetch }) as Server;
+  if (!server.listening) await once(server, "listening");
+  const send = async (options: object, name: string) => {
+    const form = new FormData();
+    form.append("options", JSON.stringify(options));
+    form.append("html", new Blob(["<p>Post</p>"], { type: "text/html" }), "index.html");
+    for (const file of [name, "large.png"]) form.append("asset", new Blob([Buffer.alloc(24 * 1024 * 1024, 7)]), file);
+    const res = await fetch(`http://127.0.0.1:${(server.address() as AddressInfo).port}/api/projects/${project.id}/graphics`, { method: "POST", headers: auth(), body: form });
+    return [res.status, (await res.json() as { error: { code: string } }).error.code];
+  };
+  try {
+    expect(await send({ duration: 2 }, "../post.png")).toEqual([400, "bad_asset"]);
+    expect(await send({ duration: "long" }, "post.png")).toEqual([400, "bad_options"]);
+  } finally { server.close(); }
+});
+
 describe.skipIf(!hasChrome())("graphics", () => {
   async function render(options: Record<string, unknown>, html?: string) {
     const form = new FormData();
@@ -394,6 +416,19 @@ describe.skipIf(!hasChrome())("graphics", () => {
     expect(workspace.ctx.repos.projects.listMedia(project.id)).toHaveLength(0);
   });
 
+  it("says of a layout check only what its few moments show, and nothing of a size the page doesn't set", async () => {
+    const form = new FormData();
+    form.append("options", JSON.stringify({ duration: 5, checkTimes: [2] }));
+    // Every part is placed, and its line types on from 1 to 2.5 s.
+    form.append("html", new Blob([`<!doctype html><body style="margin:0"><div id="line" style="position:absolute;left:10px;top:20px;width:0;white-space:nowrap;overflow:hidden;background:#123;color:#fff;font:16px Helvetica,Arial">The bill fell by half</div>
+      <script>window.scarletSeek=t=>{line.style.width=170*Math.max(0,Math.min(1,(t-1)/1.5))+"px"}</script>`]), "index.html");
+    const { problems, textUnread } = await (await api("POST", `/projects/${project.id}/graphics/preview`, form)).json() as GraphicRenderResponse;
+    expect(problems.join(" ")).toContain("“The bill fell by half” doesn't show whole at the moments checked: its box has room for");
+    expect(problems.join(" ")).not.toMatch(/never shows whole|template root/);
+    // No reader in a test: its words weren't measured, and the answer doesn't pass for "they are fine".
+    expect(textUnread).toEqual(["height"]);
+  });
+
   it("draws a page into a graphic with alpha, keeps its page beside it and reads it back", async () => {
     const page = LOWER_THIRD.replace("{{Name}}", "Daniel").replace("{{Title}}", "Host");
     const { status, body } = await render({ duration: 1, name: "Lower third", pictures: true }, page);
@@ -423,6 +458,32 @@ describe.skipIf(!hasChrome())("graphics", () => {
     expect(revised.body.problems).toEqual([]);
     expect(revised.body.checks[0]!.box).toMatchObject({ right: 1, bottom: 1 });
     expect(revised.body.media!.id).not.toBe(first.body.media!.id);
+  });
+
+  // A model gave a card it had drawn from a saved design a new crop, twice, and was told the card had no fields (2026-12-15).
+  it("draws a card from a saved design again with new words in one of its blanks, the others as they were", async () => {
+    const { styleGuide } = await (await api("POST", "/style-guides", { name: "blanks" })).json() as { styleGuide: { id: string } };
+    expect((await api("PUT", `/style-guides/${styleGuide.id}`, { graphics: [{ id: "gfx_l", name: "Lower third", kind: "graphic", html: LOWER_THIRD, usageRule: "", duration: 0.5 }] })).status).toBe(200);
+    const first = await render({ styleGuideId: styleGuide.id, graphicId: "gfx_l", duration: 0.5, fields: { Name: "Daniel & co", Title: "Host" } });
+    expect(first.status).toBe(201);
+    // The same drawing at the same size is used again. At another its words are another size, and so is what is said of them.
+    const drawnAgain = async (shownAt: number) => (await render({ styleGuideId: styleGuide.id, graphicId: "gfx_l", duration: 0.5, fields: { Name: "Daniel & co", Title: "Host" }, shownAt })).body.media!.id;
+    const small = await drawnAgain(0.35);
+    expect(small).not.toBe(first.body.media!.id);
+    expect(await drawnAgain(0.35)).toBe(small);
+    const again = await render({ basedOn: first.body.media!.id, fields: { Title: "Editor" } });
+    expect(again.status).toBe(201);
+    expect(readFileSync(again.body.source!, "utf8")).toContain("Daniel &amp; co<br><small>Editor</small>");
+    // Asked for again with only a new length, it is the same page.
+    const longer = await render({ basedOn: first.body.media!.id, duration: 1 });
+    expect(longer.status).toBe(201);
+    expect(longer.body.media!.duration).toBeCloseTo(1, 1);
+    expect(readFileSync(longer.body.source!, "utf8")).toContain("Daniel &amp; co<br><small>Host</small>");
+    expect(longer.body.problems.join(" ")).not.toContain("Drew the same page again");
+    expect((await render({ basedOn: first.body.media!.id, name: "Copy" })).body.problems.join(" ")).toContain("Drew the same page again");
+    const wrong = await render({ basedOn: first.body.media!.id, fields: { Side: "left" } });
+    expect(wrong.status).toBe(400);
+    expect(JSON.stringify(wrong.body)).toContain("Available slots: Name, Title.");
   });
 
   it("shows missing-font checks over the saved edit at the requested moments without adding media", async () => {

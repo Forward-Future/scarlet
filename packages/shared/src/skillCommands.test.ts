@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { Skill } from "./skills.js";
 import type { Task } from "./tasks.js";
 import {
-  BUILT_IN_COMMANDS, builtInCommand, calledSkill, commandGuides, dialogueCommand, dialogueShortcut, skillCommands, skillExtends, skillOperation, skillRuns,
+  BUILT_IN_COMMANDS, builtInCommand, calledSkill, commandGuides, dialogueCommand, dialogueShortcut, skillCommands, skillExtends, skillOnRequest, skillOperation, skillReadBefore, skillRuns,
   taskDialogueOperation, taskRunKind,
 } from "./skillCommands.js";
 
@@ -105,6 +105,19 @@ describe("skillExtends", () => {
 
   it("doesn't read paths, words in code or slashes in the header as calls", () => {
     expect(skillExtends({ content: header("description: /not-a-call", "Open src/base or `x/y` and /path/to/file") })).toEqual([]);
+  });
+});
+
+describe("a guide's other header lines", () => {
+  it("reads the tools and steps a guide is to be read before, whatever their case", () => {
+    expect(skillReadBefore(skill("cards", header("name: cards\nread-before: graphic_render, splitJoin")))).toEqual(["graphic_render", "splitjoin"]);
+    expect(skillReadBefore(skill("cards", header("name: cards", "read-before: graphic_render")))).toEqual([]);
+  });
+
+  it("reads the guides a skill keeps for when the editor asks, and still builds on them", () => {
+    const workflow = skill("weekly", header("name: weekly\non-request: captions, /hook", "/pacing first. When asked, /captions or /hook."));
+    expect(skillOnRequest(workflow)).toEqual(["captions", "hook"]);
+    expect(skillExtends(workflow)).toEqual(["pacing", "captions", "hook"]);
   });
 });
 

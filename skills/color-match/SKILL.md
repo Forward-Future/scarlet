@@ -3,6 +3,7 @@ name: color-match
 description: Grade footage, improve the look, fix casts or exposure, match shots and references, or work with Log.
 category: Picture and graphics
 runs: look
+read-before: color_analyze, color_match, color_track, lut_create
 ---
 
 # Color and light

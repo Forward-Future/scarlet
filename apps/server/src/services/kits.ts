@@ -10,7 +10,7 @@ import { basename, dirname, isAbsolute, join } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { removeTemporary, renameWithRetry, resolveFontFile, resolveWebFontFile } from "@scarlet/render";
 import {
-  BUILT_IN_COMMANDS, calledSkill, commandGuides, earlierSummaries, type ImportKitRequest, KitManifest, KitPreference, kitReferences, renameReferences, ServerSettings, skillRuns, skillSummary, slugifyStyleGuideName,
+  BUILT_IN_COMMANDS, calledSkill, commandGuides, earlierSummaries, type ImportKitRequest, KitManifest, KitPreference, kitReferences, portableShots, renameReferences, ServerSettings, skillRuns, skillSummary, slugifyStyleGuideName,
   StyleGuideRecord,
   TALKING_TO_YOU_MAX, taskModelChoice, withNeeded,
   type ImportKitResult, type KitAction, type KitChoices, type KitFile, type KitKind, type KitPlan, type KitPlanItem, type KitSettings, type User,
@@ -48,13 +48,16 @@ const skillHash = (skill: SkillWords, summary = skillSummary(skill)) =>
 /** The same as an earlier version can have noted it when it brought the skill in. */
 const earlierSkillHashes = (skill: SkillWords) => earlierSummaries(skill).map(summary => skillHash(skill, summary));
 
+/** The still of a shot the maker kept, which stays with them as their preview footage does. */
+const isShotPicture = (style: StyleGuideRecord, assetId: string) => !!style.shots?.some(s => s.pictureAssetId === assetId);
+
 /** What a style sets and the files it uses, wherever it is kept. `files` and `packs` name those by their contents. */
 function styleHash(ctx: Ctx, style: StyleGuideRecord, files: ReadonlyMap<string, string>, packs: ReadonlyMap<string, string>) {
-  const { description, instructions, captionStyle, transitions, graphics, sounds, colorLook } = style;
+  const { description, instructions, captionStyle, transitions, graphics, sounds, colorLook } = style, shots = portableShots(style.shots);
   return sha(stableStringify(eachText({
-    description, instructions, captionStyle, graphics, sounds, colorLook,
+    description, instructions, captionStyle, graphics, sounds, colorLook, ...(shots.length && { shots }),
     transitions: transitions.map(t => t.packId ? { ...t, packId: packs.get(t.packId) ?? t.packId } : t),
-    assets: style.assets.map(a => [a.id, a.name, files.get(`assets/${a.id}/${a.name}`)]),
+    assets: style.assets.filter(a => !isShotPicture(style, a.id)).map(a => [a.id, a.name, files.get(`assets/${a.id}/${a.name}`)]),
   }, text => portable(ctx)(text).replaceAll(style.id, "{style}"))));
 }
 
@@ -73,9 +76,9 @@ async function localStyleHash(ctx: Ctx, style: StyleGuideRecord, packs: Readonly
   return styleHash(ctx, style, files, packs);
 }
 
-/** Fonts on this computer that a style's captions and graphics use and its own files don't hold. */
+/** Fonts on this computer that a style's captions, graphics and shots use and its own files don't hold. */
 function fontsNeeded(ctx: Ctx, style: StyleGuideRecord): string[] {
-  const named = [style.captionStyle?.fontFamily ?? "", ...style.graphics.flatMap(g =>
+  const named = [style.captionStyle?.fontFamily ?? "", ...[...style.graphics, ...(style.shots ?? []).flatMap(s => s.designs ?? [])].flatMap(g =>
     [...(g.html ?? "").matchAll(/font-family\s*:\s*["']?([^;,}"'<]+)/gi)].map(match => match[1]!.trim()))];
   const own = { fontDirs: [ctx.paths.styleGuideAssets(style.id)] };
   return [...new Set(named)].filter(font => font && !/[\\/]/.test(font) && !resolveWebFontFile(font, own) && resolveFontFile(font)?.exact);
@@ -161,6 +164,7 @@ export async function makeKit(ctx: Ctx, opts: { name: string; items: string[]; p
   for (const guide of listStyleGuides(ctx).filter(s => chosen.has(s.id))) {
     const folder = `styles/${guide.id}/`, own: KitFile[] = [], assets: StyleGuideRecord["assets"] = [];
     for (const { path, ...asset } of styleGuideAssetPaths(ctx, guide)) {
+      if (isShotPicture(guide, asset.id)) continue;
       // A file that is gone here is as gone there.
       const entry = await fileEntry("", path).catch(() => undefined);
       if (!entry) continue;
@@ -176,7 +180,7 @@ export async function makeKit(ctx: Ctx, opts: { name: string; items: string[]; p
     if (page) own.push(add(folder, "preview/index.html", textEntry("", portable(ctx)(page))));
     // The footage behind a preview is from the maker's own projects.
     const { previewBackdrop: _, ...record } = guide;
-    styles.push({ ...eachText(record, portable(ctx)), assets, isDefault: false, files: own, fonts: fontsNeeded(ctx, guide) });
+    styles.push({ ...eachText({ ...record, ...(guide.shots && { shots: portableShots(guide.shots) }) }, portable(ctx)), assets, isDefault: false, files: own, fonts: fontsNeeded(ctx, guide) });
   }
   const transitions = [], luts = [];
   for (const pack of listTransitionPacks(ctx).filter(p => chosen.has(p.id))) {
@@ -249,6 +253,7 @@ interface Planned { id: string; kind: KitKind; name: string; hash: string; statu
 /** A style in words, to read beside another version of it. */
 const styleText = (s: StyleGuideRecord) => [
   s.description, s.instructions,
+  s.shots?.length && `Shots: ${s.shots.map(shot => shot.when ? `${shot.name} (${shot.when})` : shot.name).join(", ")}`,
   ...([["Transitions", s.transitions], ["Graphics", s.graphics], ["Sounds", s.sounds]] as const).flatMap(([title, list]) =>
     list.length ? [`${title}: ${list.map(item => item.usageRule ? `${item.name} (${item.usageRule})` : item.name).join(", ")}`] : []),
   s.captionStyle && `Captions: ${Object.entries(s.captionStyle).map(([key, value]) => `${key} ${String(value).split(/[\\/]/).at(-1)}`).join(", ")}`,

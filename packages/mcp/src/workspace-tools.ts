@@ -41,11 +41,16 @@ import {
   type StyleGuideRecord,
   type Task,
   type TaskEvent,
+  editShots,
+  StyleGuideShotEdits,
+  type WorkspaceEditItem,
 } from "@scarlet/shared";
 import type { AudioTrackSelection, ProjectSettings } from "@scarlet/timeline";
+import { round3 } from "./analysis.js";
 import type { MediaSession } from "./media-session.js";
 import { errorText, json, text, type ToolRegistrar } from "./tool-result.js";
 import { readArtifact, sanitize, writeArtifact } from "./workspace-files.js";
+import { styleFiles } from "./shots.js";
 
 export interface WorkspaceToolsDeps {
   standalone?: boolean;
@@ -128,6 +133,37 @@ const refuseBackground = (background: string, here?: string, mix = here) => erro
     ? `set it there with timeline_propose ${JSON.stringify({ op: "setTimeline", patch: { background } })}`
     : `timeline_propose changes only "${here}" from here, and run_task can set it on "${mix}"`}.`);
 
+/** What most edits of a page have in common, said once for all of them. */
+const SHARED_BY_EDITS = ["section", "itemType", "branch", "threadId", "threadTitle"] as const;
+
+/**
+ * A page of edits without what it repeats: what most share is in `all`, and one that differs says so itself. A summary
+ * that only repeats its label is left out, and times are to the millisecond. One request's 112 edits came to 75,000
+ * characters, two in five of them this (2026-12-16).
+ */
+function briefEdits(items: WorkspaceEditItem[]) {
+  const all: Partial<Record<(typeof SHARED_BY_EDITS)[number], string>> = {};
+  if (items.length > 1) for (const key of SHARED_BY_EDITS) {
+    const counts = new Map<string, number>();
+    for (const item of items) counts.set(item[key], (counts.get(item[key]) ?? 0) + 1);
+    const [value, count] = [...counts].sort((a, b) => b[1] - a[1])[0]!;
+    if (count > 1) all[key] = value;
+  }
+  const range = (r: { start: number; end: number } | undefined) => r && { start: round3(r.start), end: round3(r.end) };
+  const second = (at: string) => `${at.slice(0, 19)}Z`;
+  return {
+    all,
+    items: items.map(item => {
+      const { summary, createdAt, updatedAt, ...rest } = item;
+      const brief = { ...rest, ...(item.range && { range: range(item.range) }), ...(item.removed && { removed: range(item.removed) }),
+        ...(item.at !== undefined && { at: round3(item.at) }), ...(summary !== undefined && summary !== item.label && { summary }),
+        ...(createdAt && { createdAt: second(createdAt) }),
+        ...(updatedAt && Date.parse(updatedAt) - Date.parse(createdAt ?? "") >= 60_000 && { updatedAt: second(updatedAt) }) };
+      return Object.fromEntries(Object.entries(brief).filter(([key, value]) => all[key as keyof typeof all] !== value));
+    }),
+  };
+}
+
 export function registerWorkspaceTools(deps: WorkspaceToolsDeps) {
   const { tool, client, projectId, taskId, task, caps, session, artifactDir, exported, postEvent, skillVersions } = deps;
   const maxChars = caps.resultChars ?? DEFAULT_RESULT_CHARS;
@@ -140,7 +176,7 @@ export function registerWorkspaceTools(deps: WorkspaceToolsDeps) {
 
   tool(
     "edits_list",
-    "List edits in Needs review, Working, and Done. Covers flagged edits, to-do markers, open dialogue-pass calls, pending suggestions/alternatives, questions waiting on the editor, active/queued edit work, and applied, kept or rejected edits in Done. Returns each item's section, itemType, branch, threadId, changeId, spot or cutIndex, callNumber, label, kind, timeline range/at, check/reason/summary, status, and counts. Pass branch to inspect another mix or \"all\" for every mix.",
+    "List edits in Needs review, Working, and Done. Covers flagged edits, to-do markers, open dialogue-pass calls, pending suggestions/alternatives, questions waiting on the editor, active/queued edit work, and applied, kept or rejected edits in Done. Returns each item's section, itemType, branch, threadId, changeId, spot or cutIndex, callNumber, label, kind, timeline range/at, check/reason/summary, status, and counts; `all` holds what the items share, and one that differs says so itself. Pass branch to inspect another mix or \"all\" for every mix.",
     {
       section: z.enum(["needs_review", "working", "done", "safe_edits"]).optional().describe("Filter to one section. Done includes applied and kept edits. The legacy safe_edits filter returns unkept, unflagged edits in Done."),
       branch: z.string().trim().min(1).max(80).optional().describe("Mix name to inspect, or \"all\" for every mix; defaults to the current mix"),
@@ -162,7 +198,7 @@ export function registerWorkspaceTools(deps: WorkspaceToolsDeps) {
         offset,
       });
       const edits = state.edits ?? { total: 0, offset, limit, counts: state.summary.counts, items: [] };
-      const items = [...edits.items];
+      const { all, items } = briefEdits(edits.items);
       const base = {
         branch: state.branch,
         head: state.head,
@@ -170,6 +206,7 @@ export function registerWorkspaceTools(deps: WorkspaceToolsDeps) {
         counts: edits.counts,
         total: edits.total,
         offset: edits.offset,
+        ...(Object.keys(all).length && { all }),
       };
       // Fit items within resultChars budget cleanly so JSON is always valid and complete.
       const fitted: typeof items = [];
@@ -323,8 +360,10 @@ export function registerWorkspaceTools(deps: WorkspaceToolsDeps) {
         || args.action === "unapprove_change"
         || (args.action === "decide_calls" && res.applied);
       if (mutatesTimeline && !res.needsManualEdit) {
-        const own = await ownMix();
-        session.moveBase(undefined, undefined, res.branch === own ? undefined : res.branch);
+        const own = await ownMix(), other = res.branch === own ? undefined : res.branch;
+        session.moveBase(undefined, undefined, other);
+        // The pictures a run has looked at are of its own mix.
+        if (!other) session.forgetMoved();
       }
       return json(res);
     },
@@ -401,6 +440,7 @@ export function registerWorkspaceTools(deps: WorkspaceToolsDeps) {
           const expectedHead = uiMix ? uiMix.head : (project.head ?? null);
           const { project: switched } = await client.switchBranch(projectId, args.name, expectedHead, uiBranch);
           session.moveBase(undefined);
+          session.forgetMoved();
           return json({ action: "switch", branch: switched.branch, head: switched.head, settings: switched.settings });
         }
         case "rename": {
@@ -509,7 +549,9 @@ export function registerWorkspaceTools(deps: WorkspaceToolsDeps) {
       if (!found) return errorText(`Mix "${targetBranch}" was not found.`);
       if (!found.head) return errorText(`Mix "${targetBranch}" has no head version yet.`);
       const res = await client.historyEdit(projectId, version, action, found.head, targetBranch, { allowBackgroundBranch: true });
-      session.moveBase(res.timeline ?? undefined, undefined, targetBranch === own ? undefined : targetBranch);
+      const other = targetBranch === own ? undefined : targetBranch;
+      session.moveBase(res.timeline ?? undefined, undefined, other);
+      if (!other) session.forgetMoved();
       return json({
         action,
         branch: targetBranch,
@@ -1106,7 +1148,8 @@ export function registerWorkspaceTools(deps: WorkspaceToolsDeps) {
       ...(t.graphicId && { graphicId: t.graphicId }), ...(t.packId && { packId: t.packId }), ...(t.soundId && { soundId: t.soundId }), ...(t.isDefault && { isDefault: true }) })),
     graphics: (g.graphics ?? []).map(gr => ({ id: gr.id, name: gr.name, kind: gr.kind, ...(gr.assetId && { assetId: gr.assetId }) })),
     sounds: g.sounds.map(s => ({ id: s.id, name: s.name, source: s.source, volumeDb: s.volumeDb })),
-    hasCaptionStyle: Boolean(g.captionStyle), hasColorLook: Boolean(g.colorLook), assets: g.assets.length,
+    ...(g.shots?.length && { shots: g.shots.map(s => ({ id: s.id, name: s.name, when: s.when })) }),
+    hasCaptionStyle: Boolean(g.captionStyle), hasColorLook: Boolean(g.colorLook), assets: styleFiles(g, g.assets).length,
   });
   /** Items of a list kept, replaced or added by id, in place, with the ones named to go taken out. */
   function merged<T extends { id: string }>(current: readonly T[], upserts: readonly T[] | undefined, removeIds: readonly string[] | undefined): { list: T[]; missing: string[] } {
@@ -1172,8 +1215,8 @@ export function registerWorkspaceTools(deps: WorkspaceToolsDeps) {
 
   tool(
     "style_guide_manage",
-    "Save to the editor's library style guides (the @name styles every project can use) when they ask: add or change a preferred transition, a reusable graphic/sting/overlay/intro/outro, a sound effect, the caption style, the colour look or the guide's written rules, attach a file to a guide, create a guide, or have Scarlet redesign one in its own chat. Read the guide with style_guide_get first. " +
-      "To save something made in this request (\"save this swipe in @brand\"), read it from the timeline with timeline_get and save its exact settings: a transition's type, duration, direction, colour, graphicId (for sting) and pack (packId, packName, packMode) with any sound it is paired with, a graphic's HTML or attached asset, a caption track's style, or a colour effect's values (and attach its .cube/.3dl LUT with attach_file lutFile first when it uses one). " +
+    "Save to the editor's library style guides (the @name styles every project can use) when they ask: add or change a preferred transition, a reusable graphic/sting/overlay/intro/outro, a sound effect, the caption style, the colour look or the guide's written rules, rename or take out a saved shot, attach a file to a guide, create a guide, or have Scarlet redesign one in its own chat. Read the guide with style_guide_get first. " +
+      "To save something made in this request (\"save this swipe in @brand\"), read it from the timeline with timeline_get and save its exact settings: a transition's type, duration, direction, colour, graphicId (for sting) and pack (packId, packName, packMode) with any sound it is paired with, a graphic's HTML or attached asset, a caption track's style, or a colour effect's values (and attach its .cube/.3dl LUT with attach_file lutFile first when it uses one). A whole layout (\"keep this shot\") is saved with timeline_propose offerShot. " +
       "update merges: transitions, graphics and sounds are added, or replaced when their id is already in the guide, and every other item stays; removeTransitionIds, removeGraphicIds and removeSoundIds take items out; isDefault on a transition makes it the one the guide uses unless told otherwise, and Scarlet clears it from the others. instructions replaces the written rules whole and addInstructions adds a paragraph after them. Pass captionStyle: null or colorLook: null to clear those sections. A sound the guide doesn't have yet is a built-in starter (source \"builtin\", builtInId) or a file attached first with attach_file (source \"asset\", assetId); a transition pairs one by soundId (\"builtin:<slug>\" or the sound's id). " +
       "For an approved color reference, attach_file copies one graded timelineFrame or an attached PNG/JPEG. Save its returned assetId and optional label in colorLook.references with update, keeping other wanted colorLook fields. Never save a project frame across projects unless the editor asked. Save only transferable grade settings, without masks or camera conversions. " +
       "attach_file adds a project video or sound (mediaId), a project/library LUT (lutFile), a file the editor attached to chat (attachmentId) or a file in the task artifact directory (path) to the guide and returns its assetId. edit_with_agent starts Scarlet on the guide in its own chat with a prompt, for work on its graphics and preview sheet. Changes are saved at once: say in your closing words what you saved and to which guide.",
@@ -1192,6 +1235,7 @@ export function registerWorkspaceTools(deps: WorkspaceToolsDeps) {
       removeGraphicIds: z.array(z.string().min(1)).max(64).optional(),
       sounds: z.array(StyleGuideSound).max(64).optional().describe("Sound effects to add, or to replace by id, each with a short stable id such as sfx_whoosh"),
       removeSoundIds: z.array(z.string().min(1)).max(64).optional(),
+      ...StyleGuideShotEdits.shape,
       isDefault: z.boolean().optional().describe("Whether this guide applies to every project unless another is named"),
       mediaId: z.string().min(1).optional().describe("For attach_file: a video, sound or image in this project's media"),
       timelineFrame: z.object({ version: z.string().min(1), t: z.number().finite().nonnegative() }).strict().optional()
@@ -1253,6 +1297,8 @@ export function registerWorkspaceTools(deps: WorkspaceToolsDeps) {
           const transitions = args.transitions || args.removeTransitionIds ? merged(guide.transitions, args.transitions, args.removeTransitionIds) : undefined;
           const graphics = args.graphics || args.removeGraphicIds ? merged(guide.graphics ?? [], args.graphics, args.removeGraphicIds) : undefined;
           const sounds = args.sounds || args.removeSoundIds ? merged(guide.sounds, args.sounds, args.removeSoundIds) : undefined;
+          const kept = editShots(guide, args), shots = kept?.shots;
+          if (kept?.error) return errorText(kept.error);
           const missing = [...transitions?.missing ?? [], ...graphics?.missing ?? [], ...sounds?.missing ?? []];
           if (missing.length) return errorText(`@${guide.name} has no item ${missing.map(id => `"${id}"`).join(", ")} to take out. style_guide_get shows its transitions, graphics and sounds by id.`);
           // One default transition: the one just made default takes it from the others.
@@ -1314,9 +1360,10 @@ export function registerWorkspaceTools(deps: WorkspaceToolsDeps) {
             ...(transitionList && { transitions: transitionList }),
             ...(graphics && { graphics: graphics.list }),
             ...(sounds && { sounds: sounds.list }),
+            ...(shots && { shots }),
             ...(args.isDefault !== undefined && { isDefault: args.isDefault }),
           };
-          if (!Object.keys(body).length) return errorText("Give at least one thing to save: description, instructions or addInstructions, captionStyle, colorLook, transitions, graphics, sounds, their removals, or isDefault.");
+          if (!Object.keys(body).length) return errorText("Give at least one thing to save: description, instructions or addInstructions, captionStyle, colorLook, transitions, graphics, sounds, shots, their removals, or isDefault.");
           const { styleGuide } = await client.updateStyleGuide(guide.id, { ...body, baseUpdatedAt: guide.updatedAt });
           return json({ action: "update", saved: Object.keys(body), styleGuide: styleSummary(styleGuide) });
         }

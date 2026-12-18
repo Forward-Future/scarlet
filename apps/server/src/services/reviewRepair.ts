@@ -4,6 +4,7 @@ import type { Ctx } from "../context.js";
 import { badRequest, conflict, HttpError } from "../errors.js";
 import { assertSelectedModelsAvailable } from "./modelValidation.js";
 import { requestAnswers, runRoot } from "./runAttempts.js";
+import { savedShotStretches } from "./styleGuides.js";
 import { createTask, saveTask } from "./tasks.js";
 import { now } from "../db.js";
 import { readLayers, type LayerReading, type LibraryMedia } from "./playedLayers.js";
@@ -46,6 +47,12 @@ export function queueRepairs(ctx: Ctx, task: Task, check: Task, findings: Repair
     return true;
   });
   if (!findings.length) return;
+  const reviewed = ctx.repos.versions.get(task.projectId, version)?.timeline, shots = reviewed ? savedShotStretches(ctx, reviewed) : [];
+  findings = findings.map(f => {
+    // One that only meets a shot, ending where it starts, is about the picture before it.
+    const end = f.end ?? f.start, shot = shots.find(s => end - f.start > 0.1 ? Math.min(s.end, end) - Math.max(s.start, f.start) > 0.05 : s.start - 0.001 <= f.start && f.start < s.end);
+    return shot ? { ...f, savedShot: shot.name } : f;
+  });
   // A spoken direction and a marked visual review can have different permission to remove footage.
   const waiting = existing.find(t => t.state === "queued" && !t.startedAt && !t.resumeRootId &&
     sameJson(t.context.reviewRepair?.pictureScope, pictureScope));
@@ -102,7 +109,7 @@ export function requestedByEditor(ctx: Ctx, task: Task): boolean {
   const check = ctx.repos.tasks.get(repair.reviewId);
   const parent = check?.context.checksTaskId && ctx.repos.tasks.get(check.context.checksTaskId);
   if (task.kind !== "edit" || task.createdBy.type !== "scarlet" ||
-      !check || (check.kind !== "instruction_check" && !(check.kind === "watch_review_check" && check.context.finalReview)) || check.state !== "done" ||
+      !check || (check.kind !== "instruction_check" && check.kind !== "layout_check" && !(check.kind === "watch_review_check" && check.context.finalReview)) || check.state !== "done" ||
       check.projectId !== task.projectId || check.context.version !== repair.version ||
       check.context.branchId !== task.context.branchId || check.context.branch !== task.context.branch ||
       !parent || parent.projectId !== task.projectId || parent.state !== "done" || parent.retryTaskId ||

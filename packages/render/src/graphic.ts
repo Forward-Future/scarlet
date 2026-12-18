@@ -29,6 +29,7 @@ import {
   inBrowser,
   openPage,
   PageError,
+  PageStuck,
   withGraphicBrowsers,
   within,
   type Browser,
@@ -273,8 +274,19 @@ const prepareScript = (clockScale: number) => String.raw`(async () => {
   const lateClips = new WeakSet();
   const clipsBusy = () => [...document.querySelectorAll("video")].filter(v => !v.error && !lateClips.has(v) &&
     (v.seeking || (v.readyState < 2 && v.preload !== "none" && (v.networkState === 1 || v.networkState === 2))));
-  window.__scarletFrame = async (ms, waitPaint = true, detectChange = false) => {
-    ms *= ${clockScale};
+  // A page made for one length, drawn at another: its way in and its way out keep their own pace and only the part it
+  // sits still in stretches or shortens. Too short for both, they play faster by the same share.
+  const pageTime = (ms) => {
+    const h = window.__scarletHold;
+    if (!h) return ms;
+    const after = h.made - h.end, room = h.length - h.start - after;
+    const pace = room < 0 ? h.length / (h.start + after) : 1;
+    if (ms <= h.start * pace) return ms / pace;
+    if (ms >= h.length - after * pace) return Math.min(h.made, h.made - (h.length - ms) / pace);
+    return h.start + (ms - h.start) * (h.end - h.start) / room;
+  };
+  window.__scarletFrame = async (at, waitPaint = true, detectChange = false) => {
+    const ms = pageTime(at) * ${clockScale};
     const hasSeek = freezeIfSeek();
     let track = Boolean(detectChange && hasSeek && !hasDynamicMedia());
     let prevSheets = null, prevScroll = null, prevDrawings = lastDrawings;
@@ -501,7 +513,7 @@ async function openGraphicPage(browser: Browser, url: string, size: { width: num
   const allowedOrigin = new URL(url).origin;
   const ms = opts.answerMs ?? PAGE_ANSWER_MS;
   const open = () => openPage(browser, url, size, opts.signal, {
-    limit: { ms, message: `The graphic's page didn't answer for ${Math.round(ms / 1000)} s, so it was given up on. Its script never ends, or waits for something that never comes: a file that isn't there, or a requestAnimationFrame or setInterval from before window.scarletSeek was called, which stop once the page has loaded.` },
+    limit: { ms, message: (when = "") => `The graphic's page stopped answering${when && ` ${when}`} and was given up on after ${Math.round(ms / 1000)} s. Its script never ends, or waits for something that never comes: a file that isn't there (a picture that doesn't load settles nothing unless the script handles its error too), or a requestAnimationFrame or setInterval from before window.scarletSeek was called, which stop once the page has loaded.` },
     followFiles: true,
     beforeNavigateScript: GRAPHIC_CLOCK_GUARD,
     // Hold Chrome's animation clock from navigation. Waiting until load can
@@ -527,8 +539,18 @@ async function openGraphicPage(browser: Browser, url: string, size: { width: num
   }
 }
 
-async function prepare(browser: Browser, page: CdpPage, clockScale = 1) {
-  const { unread, ...fonts } = await evaluate<{ missing: MissingFont[]; installed: string[]; unread: string[] }>(browser, page, prepareScript(clockScale));
+/** How a page's clock runs when it is drawn at another length: only its still part stretches, or all of it is scaled. */
+interface PageClock {
+  stretch?: { hold: GraphicHold; duration: number };
+  clockScale?: number;
+}
+
+async function prepare(browser: Browser, page: CdpPage, { stretch, clockScale = 1 }: PageClock = {}) {
+  if (stretch) {
+    const { hold, duration } = stretch, ms = (seconds: number) => fnum(seconds * 1000, 3);
+    await evaluate(browser, page, `(() => { window.__scarletHold = { start: ${ms(hold.start)}, end: ${ms(hold.end)}, made: ${ms(hold.made)}, length: ${ms(duration)} }; })()`);
+  }
+  const { unread, ...fonts } = await evaluate<{ missing: MissingFont[]; installed: string[]; unread: string[] }>(browser, page, prepareScript(clockScale), "while its fonts and pictures loaded");
   // Chrome says so itself when a picture doesn't arrive, and nothing when it arrives in a format it can't read.
   for (const url of unread) {
     let name = path.posix.basename(new URL(url).pathname);
@@ -542,7 +564,7 @@ async function prepare(browser: Browser, page: CdpPage, clockScale = 1) {
 const digest = (png: Buffer) => createHash("sha1").update(png).digest("hex");
 
 async function captureFrame(browser: Browser, page: CdpPage): Promise<Buffer> {
-  const { data } = await ask(browser, page, "Page.captureScreenshot", { format: "png", optimizeForSpeed: true, captureBeyondViewport: false, fromSurface: true }) as { data: string };
+  const { data } = await ask(browser, page, "Page.captureScreenshot", { format: "png", optimizeForSpeed: true, captureBeyondViewport: false, fromSurface: true }, "while a frame was drawn") as { data: string };
   return Buffer.from(data, "base64");
 }
 
@@ -576,6 +598,8 @@ async function missingSoFar(browser: Browser, page: CdpPage) {
 /** A visible piece of a raster image, in original pixels and page pixels, before output scaling. */
 export interface GraphicImageSample {
   path: string;
+  /** Which of the page's picture elements it is, in the page's order: one picture can be on a page twice. */
+  image?: number;
   sourceWidth: number;
   sourceHeight: number;
   width: number;
@@ -588,19 +612,67 @@ export interface GraphicImageSample {
   sourceRight?: number;
   sourceBottom?: number;
   opacity?: number;
+  /** Where the visible piece starts on the page, in page pixels. */
+  x?: number;
+  y?: number;
+  /** A mask fades it, so it has no hard edge. */
+  faded?: boolean;
+  /** It lies turned on the page, so its edges and the region shown are only roughly these. */
+  turned?: boolean;
 }
+
+/** How a page draws a picture in its box, in page pixels: its scale each way, where it starts, and the room inside the box's border. */
+const PICTURE_IN_BOX = String.raw`
+  const pictureIn = (img, style, box) => {
+    // A transform changes the box on screen, not the CSS pixels its picture is placed by.
+    const zoom = (shown, own) => own && Math.abs(shown - own) > 1 ? shown / own : 1;
+    const zx = zoom(box.width, img.offsetWidth), zy = zoom(box.height, img.offsetHeight);
+    const rim = side => (parseFloat(style["border" + side + "Width"]) || 0) + (parseFloat(style["padding" + side]) || 0);
+    const inside = { left: box.left + rim("Left") * zx, top: box.top + rim("Top") * zy, right: box.right - rim("Right") * zx, bottom: box.bottom - rim("Bottom") * zy };
+    const wide = (inside.right - inside.left) / zx, tall = (inside.bottom - inside.top) / zy;
+    let x = wide / img.naturalWidth, y = tall / img.naturalHeight;
+    if (style.objectFit === "contain") x = y = Math.min(x, y);
+    if (style.objectFit === "cover") x = y = Math.max(x, y);
+    if (style.objectFit === "none") x = y = 1;
+    if (style.objectFit === "scale-down") x = y = Math.min(1, x, y);
+    // object-position: a percentage is that share of the room left over, and pixels are used as they are.
+    const [across, down] = (style.objectPosition || "").match(/calc\([^()]*\)|[^\s()]+/g) || [];
+    const start = (text, room) => text ? [...text.matchAll(/([+-]?)\s*([\d.]+)(%|px)/g)].reduce((sum, [, sign, n, unit]) => sum + (sign === "-" ? -n : +n) * (unit === "%" ? room / 100 : 1), 0) : room / 2;
+    return { x: x * zx, y: y * zy, inside, left: inside.left + start(across, wide - img.naturalWidth * x) * zx, top: inside.top + start(down, tall - img.naturalHeight * y) * zy };
+  };
+`;
 
 // Read the image after the page has positioned it. In particular, an overflow-hidden tile can
 // show a tiny part of a much larger screenshot. The image's scale survives that clipping.
+
+/** Whether an element lies turned or in perspective on the page, by its own doing or that of what holds it: its box on screen is then not its shape. */
+const TURNED = String.raw`
+  const turned = el => {
+    const drawn = el.getCTM?.();
+    if (drawn && (Math.abs(drawn.b) > 1e-3 || Math.abs(drawn.c) > 1e-3)) return true;
+    for (let p = el; p; p = p.parentElement) {
+      const { transform, rotate } = getComputedStyle(p);
+      if (rotate && rotate !== "none" && parseFloat(rotate.split(" ").at(-1))) return true;
+      if (!transform || transform === "none") continue;
+      const m = new DOMMatrix(transform);
+      if ([m.m12, m.m13, m.m14, m.m21, m.m23, m.m24].some(n => Math.abs(n) > 1e-3)) return true;
+    }
+    return false;
+  };
+`;
 const IMAGE_SAMPLES = String.raw`(() => {
+  ${PICTURE_IN_BOX}
+  ${TURNED}
   const samples = [];
-  for (const img of document.images) {
+  for (const [image, img] of [...document.images].entries()) {
     const url = img.currentSrc || img.src;
     if (!url || url.startsWith("data:") || /\.svg(?:[?#]|$)/i.test(url)) continue;
     const style = getComputedStyle(img);
     if (style.visibility !== "visible" || style.imageRendering === "pixelated" || !img.naturalWidth || !img.naturalHeight) continue;
     let opacity = parseFloat(style.opacity);
     if (!(opacity > 0)) continue;
+    const masked = s => (s.maskImage || s.webkitMaskImage || "none") !== "none";
+    let faded = masked(style);
     const box = img.getBoundingClientRect();
     let left = Math.max(0, box.left), top = Math.max(0, box.top);
     let right = Math.min(innerWidth, box.right), bottom = Math.min(innerHeight, box.bottom);
@@ -609,30 +681,27 @@ const IMAGE_SAMPLES = String.raw`(() => {
       const pop = parseFloat(s.opacity);
       if (Number.isFinite(pop)) opacity *= pop;
       if (!(opacity > 0)) { right = left; break; }
+      if (masked(s)) faded = true;
       if (s.overflowX === "visible" && s.overflowY === "visible") continue;
       const clip = p.getBoundingClientRect();
       if (s.overflowX !== "visible") { left = Math.max(left, clip.left); right = Math.min(right, clip.right); }
       if (s.overflowY !== "visible") { top = Math.max(top, clip.top); bottom = Math.min(bottom, clip.bottom); }
     }
     if (right <= left || bottom <= top) continue;
-    let x = box.width / img.naturalWidth, y = box.height / img.naturalHeight;
-    if (style.objectFit === "contain") x = y = Math.min(x, y);
-    if (style.objectFit === "cover") x = y = Math.max(x, y);
-    if (style.objectFit === "none") x = y = 1;
-    if (style.objectFit === "scale-down") x = y = Math.min(1, x, y);
+    const { x, y, inside, left: drawL, top: drawT } = pictureIn(img, style, box);
     const drawW = img.naturalWidth * x, drawH = img.naturalHeight * y;
     if (!(drawW > 0) || !(drawH > 0)) continue;
-    const offX = (box.width - drawW) / 2, offY = (box.height - drawH) / 2;
-    const visL = Math.max(left, box.left + offX), visT = Math.max(top, box.top + offY);
-    const visR = Math.min(right, box.left + offX + drawW), visB = Math.min(bottom, box.top + offY + drawH);
+    const visL = Math.max(left, inside.left, drawL), visT = Math.max(top, inside.top, drawT);
+    const visR = Math.min(right, inside.right, drawL + drawW), visB = Math.min(bottom, inside.bottom, drawT + drawH);
     if (visR <= visL || visB <= visT) continue;
     const width = visR - visL, height = visB - visT;
-    const sourceLeft = Math.max(0, Math.min(1, (visL - (box.left + offX)) / drawW));
-    const sourceTop = Math.max(0, Math.min(1, (visT - (box.top + offY)) / drawH));
-    const sourceRight = Math.max(0, Math.min(1, (visR - (box.left + offX)) / drawW));
-    const sourceBottom = Math.max(0, Math.min(1, (visB - (box.top + offY)) / drawH));
+    const sourceLeft = Math.max(0, Math.min(1, (visL - drawL) / drawW));
+    const sourceTop = Math.max(0, Math.min(1, (visT - drawT) / drawH));
+    const sourceRight = Math.max(0, Math.min(1, (visR - drawL) / drawW));
+    const sourceBottom = Math.max(0, Math.min(1, (visB - drawT) / drawH));
     samples.push({
       path: new URL(url).pathname,
+      image,
       width,
       height,
       sourceWidth: width / x,
@@ -644,6 +713,10 @@ const IMAGE_SAMPLES = String.raw`(() => {
       sourceRight,
       sourceBottom,
       opacity,
+      x: visL,
+      y: visT,
+      ...(faded && { faded }),
+      ...(turned(img) && { turned: true }),
     });
   }
   return samples;
@@ -683,9 +756,17 @@ export interface GraphicLegibilitySample {
   flatDarkCards: Array<{ text: string; width: number; height: number }>;
   /** Floating overlay box containing only plain text (such as a typed-out quote, arrow box, or word list) with no real screenshot, photo, or drawn visual. */
   plainTextCards: Array<{ width: number; height: number; lines: number; words: number; text: string; reason: "quote-box" | "arrow-box" | "text-only-card" }>;
+  /** Text in a box that ends what doesn't fit in dots or at its edge, the share of it the box has room for (1 when it fits), and what shows before the dots. */
+  boxedText?: Array<{ text: string; room: number; shown?: string }>;
+  /** All the words in view that the page sets itself, not those in its pictures, in the page's order. */
+  ownText?: string;
+  /** See-through or blended fills laid over a picture, as a highlight is: which picture and which of its elements, its size, and the fill's left, top, right and bottom as fractions of the whole of it. */
+  marks?: Array<{ path: string; image?: number; width: number; height: number; box: [number, number, number, number] }>;
 }
 
 const LEGIBILITY_SAMPLES = String.raw`(() => {
+  ${PICTURE_IN_BOX}
+  ${TURNED}
   const unbackedText = [];
   const unbackedImageStrips = [];
   const skinnyImageCrops = [];
@@ -852,14 +933,9 @@ const LEGIBILITY_SAMPLES = String.raw`(() => {
       if (el.naturalWidth && el.naturalHeight) {
         const box = clippedBox(el);
         if (box && box.width >= 2 && box.height >= 2) {
-          const full = el.getBoundingClientRect();
-          let sx = full.width / el.naturalWidth, sy = full.height / el.naturalHeight;
-          if (s.objectFit === "contain") sx = sy = Math.min(sx, sy);
-          if (s.objectFit === "cover") sx = sy = Math.max(sx, sy);
-          if (s.objectFit === "none") sx = sy = 1;
-          if (s.objectFit === "scale-down") sx = sy = Math.min(1, sx, sy);
+          const full = el.getBoundingClientRect(), { x: sx, y: sy, left, top } = pictureIn(el, s, full);
           const drawW = el.naturalWidth * sx, drawH = el.naturalHeight * sy;
-          const offX = (full.width - drawW) / 2, offY = (full.height - drawH) / 2;
+          const offX = left - full.left, offY = top - full.top;
           const info = { el, order: idx, z: getZ(el), box, full, sx, sy, drawW, drawH, offX, offY, effOp, url: el.currentSrc || el.src || "" };
           visibleImages.push(info);
           backers.push({ el, order: idx, z: info.z, box, effOp, isImage: true, rgb: null });
@@ -1187,6 +1263,8 @@ const LEGIBILITY_SAMPLES = String.raw`(() => {
   }
 
   // 3. Invisible highlights: multiply/darken over dark surfaces, or near-invisible contrast on explicit highlight elements.
+  // The page's own colour is read along the edges of the box. Over all of it, heavy type covers more than half: a
+  // highlight on a bold black headline was refused as one over a dark page (2026-12-16).
   const sampleImageRgb = (im, box) => {
     try {
       const l = Math.max(box.left, im.box.left), t = Math.max(box.top, im.box.top);
@@ -1209,6 +1287,8 @@ const LEGIBILITY_SAMPLES = String.raw`(() => {
       const data = ctx.getImageData(0, 0, 24, 8).data;
       const px = [];
       for (let i = 0; i < data.length; i += 4) {
+        const x = (i / 4) % 24, y = Math.floor(i / 96);
+        if (x > 0 && x < 23 && y > 0 && y < 7) continue;
         if (data[i + 3] >= 200) px.push([data[i], data[i + 1], data[i + 2], lum(data[i], data[i + 1], data[i + 2])]);
       }
       if (!px.length) return null;
@@ -1293,6 +1373,45 @@ const LEGIBILITY_SAMPLES = String.raw`(() => {
         }
       }
     }
+  }
+
+  // Marks on a picture's own words: a see-through or blended fill with nothing in it. One that words the page sets itself
+  // stand in is theirs, whatever picture lies further down.
+  const marks = [];
+  let ownWords;
+  const onOwnWords = box => {
+    if (!ownWords) {
+      ownWords = [];
+      const texts = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT), range = document.createRange();
+      while (texts.nextNode()) {
+        const node = texts.currentNode, el = node.parentElement;
+        if (!node.data.trim() || !el || /^(?:script|style|title|desc)$/i.test(el.tagName) || getStyle(el).visibility !== "visible" || getEffOp(el) < 0.15) continue;
+        range.selectNodeContents(node);
+        ownWords.push(...range.getClientRects());
+      }
+    }
+    return ownWords.some(words => overlapRatio(words, box) >= 0.3 || overlapRatio(box, words) >= 0.5);
+  };
+  if (visibleImages.length) for (const el of all) {
+    if (marks.length >= 40) break;
+    if (!el || el.childElementCount || (el.textContent || "").trim()) continue;
+    const vector = el instanceof SVGElement;
+    if (vector ? !/^rect$/i.test(el.tagName) : /^(IMG|CANVAS|VIDEO|SCRIPT|STYLE)$/i.test(el.tagName)) continue;
+    const s = getStyle(el), op = getEffOp(el);
+    if (s.visibility !== "visible" || op < 0.5) continue;
+    let fill = parseColor(vector ? s.fill : s.backgroundColor);
+    if (!vector && fill.a < 0.01) fill = bgImageInfo(s).fill;
+    const a = fill ? fill.a * (vector && Number.isFinite(parseFloat(s.fillOpacity)) ? parseFloat(s.fillOpacity) : 1) : 0;
+    if (a < 0.08 || (a * op > 0.75 && !/^(?:multiply|darken|color-burn|screen|lighten|overlay|soft-light|hard-light)$/.test(s.mixBlendMode))) continue;
+    const seen = clippedBox(el);
+    if (!seen || seen.width < 8 || seen.height < 8) continue;
+    const im = visibleImages.findLast(im => !/^data:/i.test(im.url) && isBehind(im, el) && overlapRatio(seen, im.box) >= 0.9);
+    if (!im || turned(el) || turned(im.el) || onOwnWords(seen)) continue;
+    if (backers.some(bk => bk.el !== im.el && bk.el !== el && bk.effOp >= 0.5 && isBehind(bk, el) && isBehind(im, bk.el) && getStyle(bk.el).mixBlendMode === "normal" && overlapRatio(seen, bk.box) >= 0.5)) continue;
+    // Where it is laid, not where the card's own edge ends it: a crop through a line is told on its own.
+    const box = el.getBoundingClientRect();
+    const across = n => (n - im.full.left - im.offX) / im.drawW, down = n => (n - im.full.top - im.offY) / im.drawH;
+    marks.push({ path: new URL(im.url).pathname, image: [...document.images].indexOf(im.el), width: im.el.naturalWidth, height: im.el.naturalHeight, box: [across(box.left), down(box.top), across(box.right), down(box.bottom)] });
   }
 
   // 4. Bare text-and-arrow cards: raw Unicode trend arrows (↑/↓/▲/▼) in plain text with no real visual element.
@@ -1542,20 +1661,70 @@ const LEGIBILITY_SAMPLES = String.raw`(() => {
     }
   }
 
-  return { unbackedText, unbackedImageStrips, skinnyImageCrops, smallTextImages, invisibleHighlights, bareArrowTextCards, flatDarkCards, plainTextCards };
+  // 7. Text whose own box ends it early: dots, a line clamp, or one long line past the edge.
+  const boxedText = [];
+  const tidy = words => words.trim().replace(/\s+/g, " ").slice(0, 120);
+  const inView = el => !/^(?:script|style|title|desc)$/i.test(el.tagName) && getStyle(el).visibility === "visible" && getEffOp(el) >= 0.5;
+  // The page's words go along, so what is read off the drawn frame can be told from the words in its pictures. They are one
+  // text: a line on the frame is often several elements, such as a label and its value.
+  let ownText = "";
+  const words = document.createTreeWalker(document.documentElement, NodeFilter.SHOW_TEXT);
+  while (words.nextNode() && ownText.length < 20000) {
+    const { data, parentElement } = words.currentNode;
+    if (data.trim() && parentElement && inView(parentElement)) ownText += data.trim().replace(/\s+/g, " ") + " ";
+  }
+  ownText = ownText.trim();
+  for (const el of all) {
+    if (boxedText.length >= 24) break;
+    const own = [...el.childNodes].filter(n => n.nodeType === 3 && n.data.trim());
+    if (!own.length || !inView(el)) continue;
+    const s = getStyle(el);
+    if (!(el instanceof HTMLElement) || !(el.clientWidth > 8) || !(el.clientHeight > 4)) continue;
+    const oneLine = s.overflowX !== "visible" && /^(?:nowrap|pre)$/.test(s.whiteSpace);
+    const clamped = s.overflowY !== "visible" && /^\d+$/.test(s.webkitLineClamp || "");
+    if (!oneLine && !clamped) continue;
+    const over = (needs, has) => needs > has + 2 ? has / needs : 1;
+    let room = Math.min(oneLine ? over(el.scrollWidth, el.clientWidth) : 1, clamped ? over(el.scrollHeight, el.clientHeight) : 1), shown;
+    // Dots replace the end of a line that is over by any part of a pixel. Its words then have a second, shorter box: what shows.
+    for (const node of oneLine && s.textOverflow !== "clip" ? own : []) {
+      const range = document.createRange();
+      range.selectNodeContents(node);
+      const [whole, left] = range.getClientRects();
+      if (!left || !(left.width < whole.width) || Math.abs(left.top - whole.top) > 1 || Math.abs(left.left - whole.left) > 1) continue;
+      let end = node.data.length;
+      while (end && (range.setEnd(node, end), range.getClientRects()[0]?.width > left.width + 0.5)) end--;
+      range.setStart(el, 0);
+      room = Math.min(room, left.width / whole.width, 0.99);
+      shown = tidy(range.toString());
+      break;
+    }
+    boxedText.push({ text: tidy(el.textContent), room: Math.floor(room * 100) / 100, ...(shown !== undefined && { shown }) });
+  }
+
+  return { unbackedText, unbackedImageStrips, skinnyImageCrops, smallTextImages, invisibleHighlights, bareArrowTextCards, flatDarkCards, plainTextCards,
+    ...(boxedText.length && { boxedText }), ...(ownText && { ownText }), ...(marks.length && { marks }) };
 })()`;
 
-type CheckImages = (samples: GraphicImageSample[]) => void;
-type CheckLegibility = (sample: GraphicLegibilitySample) => void;
+/** What a frame shows, and when that frame is, in seconds. A frame that changes nothing isn't sampled again. */
+type CheckImages = (samples: GraphicImageSample[], at: number) => void;
+type CheckLegibility = (sample: GraphicLegibilitySample, at: number) => void;
 interface FrameChecks {
   images?: CheckImages;
   legibility?: CheckLegibility;
 }
 
+const atSecond = (ms: number) => `at ${fnum(ms / 1000, 2)} s`;
+
+/** A measurement that fails counts as a no, but a page that never answers has nothing left to draw. */
+const unlessStuck = (error: unknown): false => {
+  if (error instanceof PageStuck) throw error;
+  return false;
+};
+
 async function seekFrame(browser: Browser, page: CdpPage, ms: number, detectChange = false, checks?: FrameChecks): Promise<boolean> {
   const seek = `window.__scarletFrame(${fnum(ms, 3)}, true, ${detectChange})`;
   if (!checks?.images && !checks?.legibility) {
-    const changed = await evaluate<boolean>(browser, page, seek);
+    const changed = await evaluate<boolean>(browser, page, seek, atSecond(ms));
     return await lateFiles(browser, page) || changed;
   }
   // Inspect in the same trip as the seek when the frame changes, so even short swaps between preview times are covered.
@@ -1569,11 +1738,12 @@ async function seekFrame(browser: Browser, page: CdpPage, ms: number, detectChan
     browser,
     page,
     `${seek}.then(changed => (changed || !${detectChange}) ? { ${fields} } : { changed })`,
+    atSecond(ms),
   );
   // A picture that was still loading wasn't there to inspect.
-  if (await lateFiles(browser, page)) res = await evaluate<Inspected>(browser, page, `(changed => ({ ${fields} }))(true)`);
-  if (res.samples) checks.images?.(res.samples);
-  if (res.legibility) checks.legibility?.(res.legibility);
+  if (await lateFiles(browser, page)) res = await evaluate<Inspected>(browser, page, `(changed => ({ ${fields} }))(true)`, atSecond(ms));
+  if (res.samples) checks.images?.(res.samples, ms / 1000);
+  if (res.legibility) checks.legibility?.(res.legibility, ms / 1000);
   return res.changed;
 }
 
@@ -1587,10 +1757,15 @@ function replaceExt(file: string, ext: string): string {
   return (current ? file.slice(0, -current.length) : file) + ext;
 }
 
+/** The seconds a page sits still in, of the `made` it was made to last. */
+export interface GraphicHold { start: number; end: number; made: number }
+
 export interface GraphicRenderOptions extends GraphicPageOptions {
   /** Seconds. */
   duration: number;
   fps: number;
+  /** For a page whose timing is fixed, drawn at another length than it was made for: only the part it sits still in stretches. */
+  hold?: GraphicHold;
   /** Output path (`.mov` by default; with `autoFormat`, its extension may become `.png` or `.mp4`). */
   output: string;
   /**
@@ -1648,11 +1823,17 @@ export interface GraphicRenderResult {
 type GraphicChecks = Omit<GraphicRenderResult, "format" | "output"> & {
   format: "checks";
   output: string[];
-  layout?: { rootWidth: number; rootHeight: number };
+  layout?: { rootWidth: number; rootHeight?: number };
 };
 
 /** How long a failed drawing waits for its other pages to stop and shut their encoders before it says why it failed. */
 const WORKERS_STOP_MS = 5_000;
+/**
+ * How long a page with a missing font is gone through frame by frame, as its movie would be. It isn't added, so what takes
+ * longer is never seen: an opaque page behind a wide blur took nine minutes to say its font isn't installed, with three
+ * graphics waiting behind it (2026-12-15).
+ */
+const FONT_CHECK_MS = 20_000;
 
 /** One picture a browser drew and the frames that show it. */
 interface Shot {
@@ -1834,12 +2015,13 @@ async function renderGraphicAttempt(opts: GraphicRenderOptions, started: number,
     const slots: Array<{ browser: Browser; page: CdpPage }> = [
       { browser: firstBrowser, page: await openGraphicPage(firstBrowser, url, size, opts) },
     ];
-    let { missing: missingFonts, installed: installedFonts } = await prepare(firstBrowser, slots[0]!.page, opts.clockScale);
+    const clock: PageClock = { stretch: opts.hold && { hold: opts.hold, duration: opts.duration }, clockScale: opts.clockScale };
+    let { missing: missingFonts, installed: installedFonts } = await prepare(firstBrowser, slots[0]!.page, clock);
     const hasAnimationHook = await evaluate<boolean>(
       firstBrowser,
       slots[0]!.page,
       'typeof window.scarletSeek === "function" || document.getAnimations().length > 0',
-    ).catch(() => false);
+    ).catch(unlessStuck);
     if (opts.reportText && checkTimes && !missingFonts.length &&
         await evaluate<boolean>(firstBrowser, slots[0]!.page, "!!document.body?.innerText.trim() || typeof window.scarletSeek === 'function'")) {
       // Never draw output from the page where we temporarily hid text.
@@ -1853,7 +2035,8 @@ async function renderGraphicAttempt(opts: GraphicRenderOptions, started: number,
           const { issues, runs } = await evaluate<TextSample>(firstBrowser, page, measureText);
           if (runs.length) issues.push(...textContrast(await captureFrame(firstBrowser, page), scale, runs));
           for (const issue of issues.slice(0, 12)) opts.reportText(issue, time);
-        } catch {
+        } catch (error) {
+          unlessStuck(error);
           opts.reportText("Text measurements unavailable", time);
         } finally {
           await evaluate(firstBrowser, page, "window.__restoreText?.()");
@@ -1862,7 +2045,7 @@ async function renderGraphicAttempt(opts: GraphicRenderOptions, started: number,
       }
       await closePage(firstBrowser, page);
       slots[0]!.page = await openGraphicPage(firstBrowser, url, size, opts);
-      await prepare(firstBrowser, slots[0]!.page, opts.clockScale);
+      await prepare(firstBrowser, slots[0]!.page, clock);
     }
     const checksFor = (missing: readonly MissingFont[]): FrameChecks | undefined => {
       const checkLegibility = missing.length ? undefined : opts.checkLegibility;
@@ -1872,8 +2055,9 @@ async function renderGraphicAttempt(opts: GraphicRenderOptions, started: number,
     if (mode === "preview" && checkTimes) {
       // Sample in time order on one page, including any late cues. Return pictures in
       // request order. The full render still steps through and validates every frame.
-      const layout = await evaluate<{ rootWidth: number; rootHeight: number }>(firstBrowser, slots[0]!.page,
-        "({ rootWidth: document.documentElement.offsetWidth, rootHeight: document.documentElement.offsetHeight })");
+      // A height that neither html nor body sets is only how far the words in the flow reach: 0 for a page of placed parts.
+      const layout = await evaluate<{ rootWidth: number; rootHeight?: number }>(firstBrowser, slots[0]!.page,
+        `({ rootWidth: document.documentElement.offsetWidth, ...([document.documentElement, document.body].some(el => el && String(el.computedStyleMap().get("height")) !== "auto") && { rootHeight: document.documentElement.offsetHeight }) })`);
       const requested = graphicSampleFrames(checkTimes(), total, opts.fps);
       const unique = [...new Set(requested)].sort((a, b) => a - b);
       const files = new Map<number, string>();
@@ -1908,7 +2092,7 @@ async function renderGraphicAttempt(opts: GraphicRenderOptions, started: number,
     let drawn = 0;
     const prefetched = new Map<number, Buffer>();
     const maybeStill = (total > 2 || (opts.autoFormat && total >= 1)) &&
-      await evaluate<boolean>(firstBrowser, slots[0]!.page, STILL).catch(() => false);
+      await evaluate<boolean>(firstBrowser, slots[0]!.page, STILL).catch(unlessStuck);
     if (maybeStill) {
       const first = await frameAt(firstBrowser, slots[0]!.page, 0, frameChecks);
       drawn = 1;
@@ -1946,11 +2130,11 @@ async function renderGraphicAttempt(opts: GraphicRenderOptions, started: number,
       // Probe strictly forward (frame 0 -> 25% -> 50% -> 75% -> last frame) so frame 0 is captured before seeking
       // ahead to the end of the timeline, and discard the probe tab before starting the worker render loop.
       const lastIdx = total - 1;
-      const rootMode = (seek: string) =>
-        evaluate<"solid" | "backdrop" | false>(firstBrowser, slots[0]!.page, `(async () => { ${seek} return ${OPAQUE_ROOT}; })()`).catch(() => false as const);
+      const rootMode = (ms: number, seek = "") =>
+        evaluate<"solid" | "backdrop" | false>(firstBrowser, slots[0]!.page, `(async () => { ${seek} return ${OPAQUE_ROOT}; })()`, atSecond(ms)).catch(unlessStuck);
       const probeMode = async (ms: number, isEnd: boolean) => {
-        const mode = await rootMode(`await window.__scarletFrame(${fnum(ms, 3)}${isEnd ? ", true" : ""});`);
-        return await lateFiles(firstBrowser, slots[0]!.page) ? rootMode("") : mode;
+        const mode = await rootMode(ms, `await window.__scarletFrame(${fnum(ms, 3)}${isEnd ? ", true" : ""});`);
+        return await lateFiles(firstBrowser, slots[0]!.page) ? rootMode(ms) : mode;
       };
       const firstMode = await probeMode(0, false);
       let rootOpaque = Boolean(firstMode);
@@ -1963,8 +2147,8 @@ async function renderGraphicAttempt(opts: GraphicRenderOptions, started: number,
             ...(frameChecks.legibility ? [`legibility: ${LEGIBILITY_SAMPLES}`] : []),
           ].join(", ");
           const inspected = await evaluate<{ samples?: GraphicImageSample[]; legibility?: GraphicLegibilitySample }>(firstBrowser, slots[0]!.page, `({ ${fields} })`);
-          if (inspected.samples) frameChecks.images?.(inspected.samples);
-          if (inspected.legibility) frameChecks.legibility?.(inspected.legibility);
+          if (inspected.samples) frameChecks.images?.(inspected.samples, 0);
+          if (inspected.legibility) frameChecks.legibility?.(inspected.legibility, 0);
         }
         prefetched.set(0, await captureFrame(firstBrowser, slots[0]!.page));
         drawn++;
@@ -2008,7 +2192,8 @@ async function renderGraphicAttempt(opts: GraphicRenderOptions, started: number,
     // page the probes above have been. What fails here is reported as the frames are drawn, if it fails there too.
     if (!held && await evaluate<boolean>(firstBrowser, slots[0]!.page, 'typeof window.scarletSeek === "function"')) {
       for (const frac of format === "mp4" ? [] : [0, 0.25, 0.5, 0.75, 1]) {
-        await evaluate(firstBrowser, slots[0]!.page, `window.__scarletFrame(${fnum(((total - 1) * frac / opts.fps) * 1000, 3)}, false)`).catch(() => undefined);
+        const ms = ((total - 1) * frac / opts.fps) * 1000;
+        await evaluate(firstBrowser, slots[0]!.page, `window.__scarletFrame(${fnum(ms, 3)}, false)`, atSecond(ms)).catch(() => undefined);
       }
       page0Dirty = true;
       ({ missing: missingFonts, installed: installedFonts } = await missingSoFar(firstBrowser, slots[0]!.page));
@@ -2025,7 +2210,7 @@ async function renderGraphicAttempt(opts: GraphicRenderOptions, started: number,
     const settle = (browser: Browser, page: CdpPage) => captureFrame(browser, page);
     const openWorkerPage = async (browser: Browser) => {
       const page = await openGraphicPage(browser, url, size, opts);
-      await prepare(browser, page, opts.clockScale);
+      await prepare(browser, page, clock);
       await settle(browser, page);
       return page;
     };
@@ -2073,6 +2258,8 @@ async function renderGraphicAttempt(opts: GraphicRenderOptions, started: number,
       const samples = missingFonts.length && checkTimes
         ? graphicSampleFrames(checkTimes(), total, opts.fps)
         : undefined;
+      const sampling = performance.now();
+      const late = () => performance.now() - sampling > FONT_CHECK_MS;
       const wanted = new Set(samples);
       const files = new Map<number, string>();
       const stop = new AbortController();
@@ -2086,8 +2273,8 @@ async function renderGraphicAttempt(opts: GraphicRenderOptions, started: number,
       // doesn't depend on how many there were.
       const inspected: Array<{ frame: number; tell: () => void }> = [];
       const checksAt = (frame: number): FrameChecks | undefined => frameChecks && {
-        images: frameChecks.images && (samples => { inspected.push({ frame, tell: () => frameChecks.images!(samples) }); }),
-        legibility: frameChecks.legibility && (sample => { inspected.push({ frame, tell: () => frameChecks.legibility!(sample) }); }),
+        images: frameChecks.images && ((samples, at) => { inspected.push({ frame, tell: () => frameChecks.images!(samples, at) }); }),
+        legibility: frameChecks.legibility && ((sample, at) => { inspected.push({ frame, tell: () => frameChecks.legibility!(sample, at) }); }),
       };
       const report = () => {
         // Only of frames that stay: past a run that isn't joined yet, one tab may draw them again and differently.
@@ -2131,6 +2318,13 @@ async function renderGraphicAttempt(opts: GraphicRenderOptions, started: number,
           for (; run.at < run.end; run.at++, report()) {
             stop.signal.throwIfAborted();
             const i = run.at;
+            // Nothing drawn here is added: once going through the whole movie stops being quick, only the frames asked for are drawn.
+            if (!wanted.has(i) && late()) {
+              identicalFrames = false;
+              reference = undefined;
+              if (i === run.start) run.joined = true;
+              continue;
+            }
             const cached = prefetched.get(i);
             const changed = !cached && await seekFrame(slot.browser, slot.page, (i / opts.fps) * 1000, synced, checksAt(i));
             if (!cached) synced = true;
@@ -2159,8 +2353,14 @@ async function renderGraphicAttempt(opts: GraphicRenderOptions, started: number,
             }
           }
           if (run.end < total) {
-            run.next = await frameAt(slot.browser, slot.page, (run.end / opts.fps) * 1000);
-            await join(runs[runs.indexOf(run) + 1] as TakenRun);
+            const after = runs[runs.indexOf(run) + 1] as TakenRun;
+            if (late()) {
+              after.joined = true;
+              report();
+            } else {
+              run.next = await frameAt(slot.browser, slot.page, (run.end / opts.fps) * 1000);
+              await join(after);
+            }
           }
           return;
         }
@@ -2250,8 +2450,8 @@ async function renderGraphicAttempt(opts: GraphicRenderOptions, started: number,
             if (!run) break;
             if (again) await renewPage(slot);
             await drawRun(slot, run, k).catch((error: unknown) => {
-              // A page that leans on an earlier frame can break where it starts part-way. One tab draws it, or says what's wrong.
-              throw run.start > 0 && error instanceof PageError ? new NeedsOneTab() : error;
+              // A page that leans on an earlier frame can break, or wait for good, where it starts part-way. One tab draws it, or says what's wrong.
+              throw run.start > 0 && (error instanceof PageError || error instanceof PageStuck) ? new NeedsOneTab() : error;
             });
             run.fonts = await missingSoFar(slot.browser, slot.page);
           }
@@ -2409,14 +2609,16 @@ export interface PageCapture {
   scale: number;
   /** Measured CSS font sizes and text column width of the captured page. */
   typography?: PageCaptureTypography;
+  /** Whether its words are light on dark or dark on light. A site can ignore the `colorScheme` asked for. */
+  background?: "light" | "dark";
   /** Links to X posts found on the page. Leads only, not fetched or verified. */
   postLinks?: string[];
   /** Something the page asked for hadn't come, and nothing had for `PAGE_LOAD_GRACE_MS`. */
   stillLoading?: true;
   /** The page's headings and the part of the picture each sits in, as fractions of it. */
   headings: Array<{ text: string; box: { left: number; top: number; right: number; bottom: number } }>;
-  /** Each occurrence has one box per line, in fractions of the saved picture. */
-  quotes?: Array<{ text: string; matches: Array<Array<{ left: number; top: number; right: number; bottom: number }>> }>;
+  /** Each occurrence has one box per line, and `edges` the rows between the lines round it, all in fractions of the saved picture. */
+  quotes?: Array<{ text: string; matches: Array<Array<{ left: number; top: number; right: number; bottom: number }>>; edges?: number[] }>;
 }
 
 /** Work in layout coordinates. A quote can wrap or cross links and emphasis, so a paragraph's
@@ -2457,8 +2659,59 @@ const QUOTE_BOXES = String.raw`(phrases, width, height) => {
     return false;
   }
   const fraction = n => Math.round(n * 100000) / 100000;
+  // How much of a line's box is air over its tallest letter and under its deepest. A font leaves up to a third of it
+  // empty, and a tight headline's boxes overlap whether or not its letters do.
+  const pen = document.createElement("canvas").getContext("2d"), airs = new Map();
+  function airIn(node) {
+    let air = airs.get(node);
+    if (!air) {
+      const { fontStyle, fontWeight, fontSize, fontFamily } = getComputedStyle(node.parentElement);
+      pen.font = "10px sans-serif";
+      pen.font = [fontStyle, fontWeight, fontSize, fontFamily].join(" ");
+      const m = pen.measureText(node.data.slice(0, 2000)), tall = m.fontBoundingBoxAscent + m.fontBoundingBoxDescent;
+      airs.set(node, air = tall ? [m.fontBoundingBoxAscent - m.actualBoundingBoxAscent, m.fontBoundingBoxDescent - m.actualBoundingBoxDescent].map(n => Math.max(0, Math.min(0.5, n / tall))) : [0, 0]);
+    }
+    return air;
+  }
+  // Where a crop's top or bottom goes between two lines, from ten lines above a match to ten below. A model given only
+  // the quote's own lines put a margin round them, and it ran through another line on 25 of 72 crops (2026-12-15).
+  function edgesRound(lines, near) {
+    const left = Math.min(...lines.map(l => l.left)), right = Math.max(...lines.map(l => l.right));
+    const top = lines[0].top, bottom = lines.at(-1).bottom, reach = 20 * (lines[0].bottom - top);
+    const rects = [];
+    let higher = false, lower = false;
+    for (let i = Math.max(0, near - 300); i < Math.min(spans.length, near + 300); i++) {
+      range.selectNodeContents(spans[i].node);
+      for (const r of range.getClientRects()) {
+        const from = r.left + scrollX, t = r.top + scrollY, b = t + r.height;
+        // Its own column: a sidebar's lines sit at other heights.
+        if (!r.width || !r.height || Math.min(right, from + r.width) - Math.max(left, from) < 0.3 * Math.min(r.width, right - left) || clipped(spans[i].node, r)) continue;
+        if (b < top - reach) higher = true;
+        else if (t > bottom + reach) lower = true;
+        else {
+          const [over, under] = airIn(spans[i].node);
+          rects.push({ top: t + over * r.height, bottom: b - under * r.height });
+        }
+      }
+    }
+    const rows = [];
+    for (const r of rects.sort((a, b) => a.top - b.top)) {
+      const row = rows.at(-1);
+      if (row && Math.min(row.bottom, r.bottom) - r.top > 0.5 * Math.min(row.bottom - row.top, r.bottom - r.top)) row.bottom = Math.max(row.bottom, r.bottom);
+      else rows.push(r);
+    }
+    const first = rows.findIndex(r => r.bottom > top), last = rows.findLastIndex(r => r.top < bottom), edges = [];
+    for (let i = Math.max(higher ? 1 : 0, first - 10); i <= Math.min(rows.length - (lower ? 1 : 0), last + 11); i++) {
+      const above = rows[i - 1], below = rows[i], half = Math.min(...[above, below].filter(Boolean).map(r => r.bottom - r.top)) / 2;
+      // Lines whose letters meet have no row between them.
+      if (above && below && below.top <= above.bottom) continue;
+      if (above && below && below.top - above.bottom <= 4 * half) edges.push((above.bottom + below.top) / 2);
+      else edges.push(...(above ? [above.bottom + half] : []), ...(below ? [below.top - half] : []));
+    }
+    return edges.map(y => fraction(Math.min(1, Math.max(0, y / height))));
+  }
   return phrases.map(phrase => {
-    const matches = [];
+    const matches = [], edges = new Set();
     const literal = phrase.trim().split(/\s+/).map(word => word.replace(/[.*+?^$()|[\]{}\\]/g, "\\$&")).join("\\s+");
     if (!literal) return { text: phrase, matches };
     let cursor = 0;
@@ -2486,9 +2739,10 @@ const QUOTE_BOXES = String.raw`(phrases, width, height) => {
       if (!lines.length || lines.length > 24) continue;
       matches.push(lines.map(r => ({ left: fraction(r.left / width), top: fraction(r.top / height),
         right: fraction(r.right / width), bottom: fraction(r.bottom / height) })));
+      for (const y of edgesRound(lines, cursor)) edges.add(y);
       if (matches.length === 3) break;
     }
-    return { text: phrase, matches };
+    return { text: phrase, matches, ...(edges.size && { edges: [...edges].sort((a, b) => a - b) }) };
   });
 }`;
 
@@ -2496,6 +2750,15 @@ const QUOTE_BOXES = String.raw`(phrases, width, height) => {
 const PAGE_FACTS = String.raw`(() => {
   const height = Math.max(document.documentElement.scrollHeight, document.body ? document.body.scrollHeight : 0);
   const scrollWidth = Math.max(document.documentElement.scrollWidth, document.body ? document.body.scrollWidth : 0);
+  // How bright a colour is, 0 to 255, however the page writes it (rgb, oklch, color-mix).
+  const dot = document.createElement("canvas").getContext("2d", { willReadFrequently: true });
+  const brightness = color => {
+    dot.clearRect(0, 0, 1, 1);
+    dot.fillStyle = color;
+    dot.fillRect(0, 0, 1, 1);
+    const [r, g, b] = dot.getImageData(0, 0, 1, 1).data;
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  };
   const headingEls = [...document.querySelectorAll("h1, h2, h3")].slice(0, 40).map(h => {
     const r = h.getBoundingClientRect();
     const s = getComputedStyle(h);
@@ -2506,9 +2769,10 @@ const PAGE_FACTS = String.raw`(() => {
       left: r.left + scrollX, top: r.top + scrollY, right: r.right + scrollX, bottom: r.bottom + scrollY,
       fontSize: Number.isFinite(fs) && fs > 0 ? fs : 0,
       visible: s.display !== "none" && s.visibility === "visible",
+      ink: brightness(s.color),
     };
   }).filter(h => h.visible && h.text && h.right > h.left && h.bottom > h.top);
-  const headings = headingEls.map(({ fontSize: _fs, visible: _v, ...rest }) => rest);
+  const headings = headingEls.map(({ fontSize: _fs, visible: _v, ink: _i, ...rest }) => rest);
   // Articles often link a post behind a date or embed. Keep only public permalinks,
   // never query strings from the page. Reading these attributes makes no requests.
   const postLinks = new Map();
@@ -2563,6 +2827,7 @@ const PAGE_FACTS = String.raw`(() => {
       if (Number.isFinite(fs) && fs >= 8) {
         samples.push({
           fs,
+          ink: brightness(s.color),
           w: r.width,
           weight: Math.min(txt.length, 400),
           left: r.left + scrollX,
@@ -2589,6 +2854,8 @@ const PAGE_FACTS = String.raw`(() => {
   const bodyFontPx = bodyRaw ? Math.round(bodyRaw * 10) / 10 : undefined;
   const contentWidth = colRaw ? Math.round(Math.min(Math.max(innerWidth, scrollWidth), colRaw)) : undefined;
   const overflowWidth = scrollWidth > innerWidth + 8 ? Math.round(scrollWidth) : undefined;
+  // A page's words are light on dark or dark on light, so their colour says which, whatever draws the background.
+  const ink = wMedian([...samples, ...headingEls.map(h => ({ ink: h.ink, weight: Math.min(h.text.length, 400) }))], x => x.ink);
   const typography = (headingFontPx || bodyFontPx || contentWidth || overflowWidth)
     ? {
       ...(headingFontPx && { headingFontPx }),
@@ -2607,7 +2874,7 @@ const PAGE_FACTS = String.raw`(() => {
       fs: Math.round(s.fs * 10) / 10, chars: s.weight,
     })),
   ];
-  return { title: document.title, url: location.href, text: (document.body ? document.body.innerText : "").slice(0, 20000), height, headings, postLinks: [...postLinks.values()], ...(typography && { typography }), blocks };
+  return { title: document.title, url: location.href, text: (document.body ? document.body.innerText : "").slice(0, 20000), height, headings, postLinks: [...postLinks.values()], ...(ink !== undefined && { background: ink > 128 ? "dark" : "light" }), ...(typography && { typography }), blocks };
 })()`;
 
 /** The most pixels one page capture holds: an 8K window is 33 million, so this leaves room for a long page at 8K. */
@@ -2655,7 +2922,7 @@ export async function capturePage(opts: PageCaptureOptions): Promise<PageCapture
       const step = <T>(work: Promise<T>) => within(work, opts.stepMs ?? PAGE_STEP_MS, "The page stopped responding while its picture was taken.", opts.signal);
       await step(browser.send("Emulation.setDefaultBackgroundColorOverride", {}, page.sessionId));
       await within(new Promise(resolve => setTimeout(resolve, 1500)), 5000, "", opts.signal);
-      const facts = await step(evaluate<{ title: string; url: string; text: string; height: number; postLinks: string[];
+      const facts = await step(evaluate<{ title: string; url: string; text: string; height: number; postLinks: string[]; background?: PageCapture["background"];
         typography?: PageCaptureTypography;
         blocks?: Array<{ left: number; top: number; right: number; bottom: number; fs: number; chars: number; heading?: boolean }>;
         headings: Array<{ text: string; left: number; top: number; right: number; bottom: number }> }>(browser, page, PAGE_FACTS));
@@ -2718,6 +2985,7 @@ export async function capturePage(opts: PageCaptureOptions): Promise<PageCapture
       // The picture's own size, from its header: what Chrome drew, which a page can't talk it out of.
       const drawn = png.length >= 24 ? { width: png.readUInt32BE(16), height: png.readUInt32BE(20) } : undefined;
       return { png, title: facts.title, url: facts.url, text: facts.text, ...(quotes && { quotes }),
+        ...(facts.background && { background: facts.background }),
         ...(facts.postLinks.length && { postLinks: facts.postLinks }), ...(page.stillLoading && { stillLoading: page.stillLoading }),
         width: drawn?.width ?? Math.round(opts.width * used), height: drawn?.height ?? Math.round(height * used),
         cssWidth: opts.width, scale: used, ...(facts.typography && { typography: facts.typography }), headings };
@@ -2741,11 +3009,17 @@ export interface GraphicCoverage {
   alphaShare?: number;
 }
 
+/**
+ * A movie's clock rounds each frame's time, a QuickTime one of 600 ticks a second by up to 0.83 ms, so its last frame can
+ * sit a hair before the time asked for, and a seek past it reads nothing: 9 of 34 cards on one edit counted as faded out
+ * while they were still up at full strength, each reported as a card to draw again (2026-12-14).
+ */
+const SEEK_EARLY = 0.0009;
 /** A check needs only one picture from a rendered PNG, ProRes MOV or H.264 MP4. */
 function graphicCheckInput(file: string, time?: number) {
   if (time === undefined) return ["-i", file];
   const decode = path.extname(file).toLowerCase() === ".mov" ? PRORES_INPUT : ["-threads:v", "4"];
-  return ["-ss", fnum(time), ...decode, "-i", file];
+  return ["-ss", fnum(Math.max(0, time - SEEK_EARLY)), ...decode, "-i", file];
 }
 
 /** Measure alpha on a quarter-size video canvas. Like an untransformed timeline clip, the
@@ -2843,6 +3117,7 @@ export async function graphicOver(movie: string, time: number, background: Buffe
   const graphicInput = graphicCheckInput(movie, still ? undefined : time);
   // Video graphics are BT.709 limited-range; still PNG graphics are full-range RGB straight from Chrome.
   const color = still ? "" : ":in_color_matrix=bt709:in_range=tv";
+  // The seek lands a hair before the frame, so its clock starts there: laid at its own time it would miss the footage's one frame.
   const graphicScale = `[1:v]setpts=PTS-STARTPTS,scale=${w}:${h}:force_original_aspect_ratio=decrease:force_divisible_by=2${color},format=rgba[g]`;
   const { stdout } = await runCapture(resolveFfmpeg(opts.ffmpegPath), [
     ...FFMPEG_BASE_ARGS, ...base, ...graphicInput,

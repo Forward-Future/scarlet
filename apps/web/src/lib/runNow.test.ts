@@ -15,6 +15,8 @@ it("says the latest call on the project as the work it is, with where in the rec
   expect(said(tool("dialogue_scan", { mediaId: "cam", from: 1914 }))).toBe("Reading the dialogue at 31:54");
   expect(said(tool("transcript_search", { query: "board investigation" }))).toBe("Searching the transcript");
   expect(said(tool("media_frame", { mediaId: "screen", t: 152.9 }))).toBe("Looking at the picture at 2:32");
+  expect(said(tool("media_frame", { mediaId: "screen", times: [158, 152.9, 154] }))).toBe("Looking at the picture 2:32–2:38");
+  expect(said(tool("media_frame", { mediaId: "screen", times: [152.9] }))).toBe("Looking at the picture at 2:32");
   expect(said(tool("frame_contact_sheet_batch", { windows: [{}, {}, {}] }))).toBe("Looking at the picture in 3 passages");
   expect(said(tool("frame_contact_sheet_batch", { batchId: "b", cursor: 2 }))).toBe("Looking at the picture");
   expect(said(tool("timeline_framing", { mediaId: "screen", framings: [{}] }))).toBe("Framing the picture");

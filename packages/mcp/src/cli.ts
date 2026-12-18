@@ -14,7 +14,7 @@
  * SCARLET_AGENT, SCARLET_MODEL, SCARLET_WORKDIR. SCARLET_AGENT_CAPS='{"audio":true}' overrides what the
  * agent's harness is known to deliver (see agentCapabilities).
  */
-import { closeSync, constants, fstatSync, openSync, readFileSync, realpathSync } from "node:fs";
+import { closeSync, constants, fstatSync, openSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
@@ -103,6 +103,26 @@ export function parseArgs(argv: string[], env: NodeJS.ProcessEnv = process.env):
     agent: flags.agent ?? env.SCARLET_AGENT,
     model: flags.model ?? env.SCARLET_MODEL,
     workDir: flags.workdir ?? flags.workDir ?? env.SCARLET_WORKDIR,
+  };
+}
+
+/**
+ * A host can't always see whether its agent has Scarlet's tools: agy opens a session without them when they take more
+ * than 5 seconds to start, and says nothing. So the server puts down `file` when its agent asks for the tools, and takes
+ * it up when the agent hangs up.
+ */
+export function markReady(transport: Transport, file: string): void {
+  const receive = transport.onmessage, close = transport.onclose;
+  const mark = (change: () => void) => {
+    try { change(); } catch (err) { console.error(`[scarlet-mcp] ready file: ${err instanceof Error ? err.message : String(err)}`); }
+  };
+  transport.onmessage = (message, extra) => {
+    if ("method" in message && message.method === "tools/list") mark(() => writeFileSync(file, ""));
+    receive?.(message, extra);
+  };
+  transport.onclose = () => {
+    mark(() => rmSync(file, { force: true }));
+    close?.();
   };
 }
 
@@ -203,6 +223,7 @@ export async function main(argv = process.argv.slice(2), transport?: Transport):
 
   const activeTransport = transport ?? new StdioServerTransport();
   await server.connect(activeTransport);
+  if (process.env.SCARLET_READY_FILE) markReady(activeTransport, process.env.SCARLET_READY_FILE);
   if (!transport) {
     process.stdin.once("end", () => { void server.close().catch(err => console.error("[scarlet-mcp] close:", err)); });
   }

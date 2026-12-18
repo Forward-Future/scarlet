@@ -3,14 +3,15 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createProject, timelineFromKeepRanges, type Project } from "@scarlet/timeline";
+import { StyleGuideRecord } from "@scarlet/shared";
 import { createApp, type ScarletApp } from "../app.js";
 import { accessToken, localUser } from "../auth.js";
 import { storeVersion } from "./timeline.js";
 import { createStyleGuide } from "./styleGuides.js";
 import { cancelTask, createTask } from "./tasks.js";
 import {
-  adoptLinkedFiles, assetPath, checkAttachments, findAttachment, graphicMedia, graphicSource, MAX_ATTACHMENT_BYTES, readDocument, readFileDocument,
-  renderProjectGraphic, saveAttachment, saveStyleGuide, startGraphicRenderJob, styleGuidePath, swapInFolder, waitGraphicRenderJob,
+  adoptLinkedFiles, assetPath, checkAttachments, findAttachment, graphicMedia, graphicSource, MAX_ATTACHMENT_BYTES, pageOwnSize, readDocument, readFileDocument,
+  renderProjectGraphic, saveAttachment, saveStyleGuide, settledBox, startGraphicRenderJob, stillMoments, styleGuidePath, swapInFolder, waitGraphicRenderJob,
 } from "./graphics.js";
 import * as machine from "./machine.js";
 import { FRAME_MEMORY_WAIT_MS, pictureLane } from "./pictureWork.js";
@@ -54,6 +55,33 @@ function attach(id: string, files: Record<string, string | Buffer>) {
   return folder;
 }
 const graphicsFolder = () => existsSync(workspace.ctx.paths.graphics(project.id)) ? readdirSync(workspace.ctx.paths.graphics(project.id)) : [];
+
+describe("where a graphic sits at rest", () => {
+  const at = (time: number, [left, top, right, bottom]: number[], opaqueShare = (right! - left!) * (bottom! - top!)) => {
+    const b = { left: left!, top: top!, right: right!, bottom: bottom! };
+    return { time, box: b, opaqueBox: b, opaqueShare };
+  };
+
+  it("measures each still stretch no check fell in, the longest first and the passing ones not at all", () => {
+    const holds = [{ start: 0, end: 0.2 }, { start: 1, end: 4 }, { start: 4, end: 9 }, { start: 10, end: 11 }];
+    expect(stillMoments(holds, [2, 9.5])).toEqual([6.5, 10.5]);
+    expect(stillMoments(holds, [2, 6, 10.2])).toEqual([]);
+    expect(stillMoments(undefined, [2])).toEqual([]);
+    expect(stillMoments(Array.from({ length: 12 }, (_, i) => ({ start: i * 2, end: i * 2 + 1 })), [])).toHaveLength(8);
+  });
+
+  it("covers all it fills while still, and nothing it only passes over", () => {
+    const holds = [{ start: 1, end: 4 }, { start: 4, end: 9 }];
+    const samples = [at(0.5, [0.5, 0.7, 0.9, 1]), at(2, [0.5, 0.2, 0.9, 0.7]), at(6, [0.5, 0.1, 0.9, 0.8]), at(9, [0.5, 0, 0.9, 0.3])];
+    expect(settledBox(samples, holds)).toEqual([0.5, 0.1, 0.9, 0.8]);
+    // A shade or an empty start says nothing of where the solid part sits.
+    expect(settledBox([...samples, { time: 3, box: { left: 0, top: 0, right: 1, bottom: 1 }, opaqueShare: 0 }, { time: 3.5, box: null }], holds)).toEqual([0.5, 0.1, 0.9, 0.8]);
+    // A larger state it moves through all the while counts too: a slow push on a page is never still.
+    expect(settledBox([...samples, at(12, [0.4, 0.05, 0.95, 0.95])], holds)).toEqual([0.4, 0.05, 0.95, 0.95]);
+    expect(settledBox(samples)).toEqual([0.5, 0.1, 0.9, 0.8]);
+    expect(settledBox([{ time: 1, box: null }], holds)).toBeUndefined();
+  });
+});
 
 describe("attachments", () => {
   it("keeps a dropped file under its own name, counting its size and keeping a type that says something", async () => {
@@ -620,10 +648,71 @@ describe("drawing a graphic", () => {
       mkdirSync(join(ctx.paths.graphics(project.id), "gfx_old"), { recursive: true });
       await draw({ options: { basedOn: "old" } }, fourK);
       expect(drawing.renderGraphic.mock.calls[3]![0]).toMatchObject({ width: 1280, height: 720, scale: 3 });
+
+      // A page that sets out its own size is drawn at it when no size comes with it, and says so. A size asked for wins.
+      const html = "<style>\n  * { margin: 0 }\n  html, body { width: 1920px; height: 1080px; overflow: hidden }\n  .hl { width: 300px; height: 20px }\n</style><div class=hl></div>";
+      const own = await draw({ html, options: { duration: 3 } }, fourK);
+      expect(drawing.renderGraphic.mock.calls[4]![0]).toMatchObject({ width: 1920, height: 1080, scale: 2 });
+      expect(own.problems).toContain("Drew the page at the 1920×1080 it sets out for itself, filling the video.");
+      await draw({ html, options: { duration: 3, width: 3840, height: 2160 } }, fourK);
+      expect(drawing.renderGraphic.mock.calls[5]![0]).toMatchObject({ width: 3840, height: 2160, scale: 1 });
     } finally {
       ctx.render.hashFile = origHash;
       ctx.render.probeMedia = origProbe;
     }
+  });
+
+  it("reads the size a page sets out on its html or body, in the video's shape only", () => {
+    const video = { width: 3840, height: 2160 }, page = (css: string) => pageOwnSize(`<!DOCTYPE html><html><head><style>${css}</style></head><body></body></html>`, video);
+    expect(page("body { margin: 0; width: 1920px; height: 1080px }")).toEqual({ width: 1920, height: 1080 });
+    expect(page("/* the frame */ :root { height: 720px; width: 1280px; }")).toEqual({ width: 1280, height: 720 });
+    expect(pageOwnSize(`<body style="width:1920px; height:1080px"><p>Hi</p></body>`, video)).toEqual({ width: 1920, height: 1080 });
+    // The rule can sit among others, in a block of its own or beside another selector.
+    expect(page(".card { top: 0 } @media screen { .a, body { width: 1920px; height: 1080px } } p { margin: 0 }")).toEqual({ width: 1920, height: 1080 });
+    // A picture written into the page is one stretch of letters without a brace. Read letter by letter, half a megabyte held the engine for minutes.
+    const picture = "iVBORw0KGgo/AAAA+x9".repeat(26_000), started = performance.now();
+    expect(pageOwnSize(`<style>body { width: 1920px; height: 1080px; background: url(data:image/png;base64,${picture}) }</style><body><img src="data:image/png;base64,${picture}">`, video)).toEqual({ width: 1920, height: 1080 });
+    expect(pageOwnSize(`<style>/* ${picture} */ .card { width: 10px }</style><img src="data:image/png;base64,${picture}">`, video)).toBeUndefined();
+    expect(performance.now() - started).toBeLessThan(2000);
+    // Another shape, a card inside the page, a page in the frame's units and a widest-width rule set out nothing.
+    for (const css of ["body { width: 1080px; height: 1080px }", ".card { width: 1920px; height: 1080px }", "html, body { width: 100vw; height: 100vh }", "body { max-width: 1920px; max-height: 1080px }", ".body { width: 1920px; height: 1080px }"])
+      expect(page(css), css).toBeUndefined();
+  });
+
+  it("draws a page for a shot at the size of its place there, unless it sets out its own", async () => {
+    missingFont();
+    const place = { width: 1280, height: 1080 }, size = async (html: string, options: object = {}) => {
+      const { width, height, problems } = await draw({ html, options: { duration: 3, name: "Page", place, ...options } });
+      return [width, height, problems.filter(p => p.startsWith("Drew the page"))];
+    };
+    expect(await size("<p>The page</p>")).toEqual([1280, 1080, []]);
+    expect(await size("<style>body { width: 640px; height: 540px }</style>")).toEqual([640, 540, ["Drew the page at the 640×540 it sets out for itself."]]);
+    // Written in the video's shape, it is drawn whole.
+    expect(await size("<style>body { width: 1280px; height: 720px }</style>")).toEqual([1280, 720, ["Drew the page at the 1280×720 it sets out for itself."]]);
+    expect(await size("<p>The page</p>", { width: 800, height: 600 })).toEqual([800, 600, []]);
+  });
+
+  it("stretches a saved design only where it sits still, says so, and plays it another way when asked", async () => {
+    missingFont();
+    const { ctx } = workspace, at = new Date().toISOString();
+    ctx.repos.styleGuides.put(StyleGuideRecord.parse({ id: "sg_house", name: "house", description: "", instructions: "", assets: [], createdAt: at, updatedAt: at, createdBy: { type: "human", name: "Editor" },
+      graphics: [{ id: "gfx_card", name: "Card", kind: "graphic", html: "<h1>{{title}}</h1>", editableText: true, usageRule: "", duration: 8, hold: { start: 1, end: 7 } }] }));
+    const asked = () => drawing.renderGraphic.mock.calls.at(-1)![0] as { hold?: object; clockScale?: number };
+    const card = (options: object) => draw({ html: undefined, options: { styleGuideId: "sg_house", graphicId: "gfx_card", fields: { title: "Hi" }, ...options } } as never);
+    expect(await card({ duration: 16 })).toMatchObject({ duration: 16, stillFitted: { made: 8 } });
+    expect(asked()).toMatchObject({ hold: { start: 1, end: 7, made: 8 } });
+    // Its way in and out take two seconds between them, so in one they play twice as fast.
+    expect((await card({ duration: 1 })).stillFitted).toEqual({ made: 8, pace: 2 });
+    expect(await card({ duration: 8 })).not.toHaveProperty("stillFitted");
+    expect(await card({ duration: 16, retime: "keep" })).not.toHaveProperty("stillFitted");
+    expect(asked()).not.toHaveProperty("hold");
+    // One drawn longer that way still runs by its design's own eight seconds, which is what a stretch scales.
+    mkdirSync(join(ctx.paths.graphics(project.id), "gfx_long"), { recursive: true });
+    writeFileSync(join(ctx.paths.graphics(project.id), "gfx_long", "index.html"), "<h1>Hi</h1>");
+    ctx.repos.projects.putMedia(project.id, { id: "long", name: "Card.mov", path: "card.mov", kind: "graphic", duration: 16, graphic: { source: "graphics/gfx_long/index.html", styleGuideId: "sg_house", graphicId: "gfx_card" } } as never, "ready");
+    expect(await draw({ html: undefined, options: { basedOn: "long", duration: 4, retime: "stretch" } })).not.toHaveProperty("stillFitted");
+    expect(asked().clockScale).toBe(2);
+    expect((await draw({ html: undefined, options: { basedOn: "long", duration: 12 } })).stillFitted).toEqual({ made: 8 });
   });
 
   it("measures the opaque area and both animated edges of full-screen graphics and overlays", async () => {
@@ -657,7 +746,17 @@ describe("drawing a graphic", () => {
       expect((overlay.media as { graphic?: unknown })?.graphic).toEqual({
         source: expect.stringMatching(/^graphics\/gfx_.*\/index\.html$/),
         opaqueShare: 0.1,
+        // Where it sits once settled, for a shot saved with it to be described and laid out by.
+        box: [0.05, 0.75, 0.55, 0.92],
       });
+
+      // A length between two frames ends on a whole one, and past that there is nothing to read: 3.01 s at 30 fps is 90.
+      drawing.graphicCoverage.mockImplementation(async (_movie: string, times: number[]) =>
+        times.map(time => time > 89 / 30 + 0.005
+          ? { time, box: null }
+          : { time, box: { left: 0.05, top: 0.75, right: 0.55, bottom: 0.92 }, opaqueShare: 0.1, alphaShare: 0.12 }));
+      const between = await draw({ options: { duration: 3.01, fps: 30, name: "Lower third" } });
+      expect((between.media as { graphic?: unknown })?.graphic).not.toHaveProperty("fadesOut");
 
       // A partly visible entrance is still a fade, even when the requested checks skip both ends.
       drawing.graphicCoverage.mockImplementation(async (_movie: string, times: number[]) =>
@@ -667,6 +766,7 @@ describe("drawing a graphic", () => {
       expect((entering.media as { graphic?: unknown })?.graphic).toEqual({
         source: expect.stringMatching(/^graphics\/gfx_.*\/index\.html$/),
         opaqueShare: 0.47,
+        box: [0, 0, 0.5, 1],
         fadesIn: true,
       });
 
@@ -679,6 +779,7 @@ describe("drawing a graphic", () => {
       expect((fadingOverlay.media as { graphic?: unknown })?.graphic).toEqual({
         source: expect.stringMatching(/^graphics\/gfx_.*\/index\.html$/),
         opaqueShare: 0.1,
+        box: [0.05, 0.75, 0.55, 0.92],
         fadesOut: true,
       });
 
@@ -691,7 +792,21 @@ describe("drawing a graphic", () => {
       expect((multiBeat.media as { graphic?: unknown })?.graphic).toEqual({
         source: expect.stringMatching(/^graphics\/gfx_.*\/index\.html$/),
         opaqueShare: 0.35,
+        box: [0.1, 0.2, 0.9, 0.8],
       });
+
+      // A card that rests on one picture and then on a taller one, slides in from below and leaves at once: it is as tall
+      // as both, wherever the checks fall, and where it passes on the way isn't its place.
+      drawing.renderGraphic.mockImplementationOnce(async (opts: { output: string }) => {
+        writeFileSync(opts.output, "fake-mov");
+        return { output: opts.output, format: "mov", frames: 900, missingFonts: [], installedFonts: [], problems: [], elapsedMs: 5, holds: [{ start: 0.7, end: 20 }, { start: 20, end: 20.2 }, { start: 21, end: 30 }] };
+      });
+      drawing.graphicCoverage.mockImplementation(async (_movie: string, times: number[]) => times.map(time => {
+        const [top, bottom] = time < 0.7 ? [0.6, 1] : time < 21 ? [0.12, 0.87] : [0.04, 0.95];
+        return { time, box: { left: 0.52, top: top - 0.02, right: 0.98, bottom }, opaqueBox: { left: 0.53, top, right: 0.97, bottom }, opaqueShare: (bottom - top) * 0.44, alphaShare: 0.4 };
+      }));
+      const swapping = await draw({ options: { duration: 30, name: "Two pages", checkTimes: [0.4, 3, 12] } });
+      expect((swapping.media as { graphic?: { box?: number[] } })?.graphic?.box).toEqual([0.53, 0.04, 0.97, 0.95]);
 
       // Only the translucent backdrop fades in and out. The solid screenshot stays opaque.
       drawing.graphicCoverage.mockImplementation(async (_movie: string, times: number[]) =>
@@ -702,6 +817,7 @@ describe("drawing a graphic", () => {
       expect((backdropOnlyFade.media as { graphic?: unknown })?.graphic).toEqual({
         source: expect.stringMatching(/^graphics\/gfx_.*\/index\.html$/),
         opaqueShare: 0.15,
+        box: [0.5, 0, 1, 1],
       });
 
       // The entire overlay is translucent, with clear frames at both ends.
@@ -713,6 +829,7 @@ describe("drawing a graphic", () => {
       expect((translucent.media as { graphic?: unknown })?.graphic).toEqual({
         source: expect.stringMatching(/^graphics\/gfx_.*\/index\.html$/),
         opaqueShare: 0,
+        box: [0, 0, 0.5, 1],
         fadesIn: true,
         fadesOut: true,
       });

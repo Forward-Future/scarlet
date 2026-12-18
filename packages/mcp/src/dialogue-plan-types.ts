@@ -17,6 +17,8 @@ export type ResolvedCut = Omit<DialogueCutInput, "mediaId" | "fromWord" | "toWor
   wordEdgeBreath?: string;
   /** What Scarlet measured in the range that the agent's words for it do not say. */
   notes?: string[];
+  /** A pause trim that takes a whole sound no word explains with its quiet: what was measured and read there. */
+  soundHeld?: string;
   /** Where a word reference's words play. Its edges were placed by Scarlet in the silence beyond them. */
   spoken?: TimeRange;
   /** Other word ranges that leave the same words playing and found measured quiet at both edges. */

@@ -2,6 +2,7 @@
 name: highlight-reel
 description: "End-to-end edit for music-driven highlight reels, event recaps, sizzle reels, and montages: maps the music’s beats and energy curve, selects peak visual shots and optional soundbites, cuts on the beat, balances audio, matches color, and adds clean titles."
 category: Getting started
+on-request: add-captions, fit-length
 ---
 
 # Highlight reel and event recap edit

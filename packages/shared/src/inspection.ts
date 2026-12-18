@@ -119,6 +119,24 @@ export interface UnheardJoins { mediaId: string; reason: string; joins: number; 
  */
 export interface ReadBackJoin { id: string; at: number; mediaId: string; out: number; in: number; inMediaId?: string; heard: string; expected: string;
   missing: string[]; extra: string[] }
+/**
+ * A word a listener heard break off as the finished edit plays. The listener is a run of its own that hasn't read the
+ * transcript and only writes down what it hears: a transcript joins a false start to the line said after it, and a
+ * model that has read it hears it that way too (the start of “All— the major AI labs” passed the editing model, its
+ * closing check and the final review in three edits of one recording, 2026-12-15).
+ */
+export interface HeardSlip {
+  id: string;
+  /** Where it plays, in timeline seconds. */
+  at: number;
+  /** What was written down around it. The word it breaks off on ends in a dash. */
+  heard: string;
+  mediaId: string;
+  /** Where it is in its recording: the word, or the space between the words either side when the transcript lacks it. */
+  source: TimeRange;
+  /** The word's index in the recording's transcript, when the transcript has it. */
+  word?: number;
+}
 export interface RepeatAuditResult {
   version: string;
   /** The version the check named, when the edit had moved on from it and the check read the current one instead. */
@@ -132,6 +150,12 @@ export interface RepeatAuditResult {
   shortPieces?: ShortPiece[];
   /** Spoken phrases still playing that are much quieter than the speech beside them (muttered dialogue or aside), that the pass has neither cut nor kept. They count in `remaining`. */
   quietPhrases?: QuietDialogue[];
+  /** Words a listener heard break off as the edit plays, that the pass has neither cut nor kept. They count in `remaining`. */
+  slips?: HeardSlip[];
+  /** How many passages of the edit no listener has written down yet, and why. */
+  slipsUnheard?: { passages: number; reason: string };
+  /** Slips this call kept though the run, which can hear, never heard the edit play them. They stay kept, and the final review is shown them. */
+  keptUnheard?: Array<Pick<HeardSlip, "id" | "at" | "heard">>;
   /**
    * Joins that divide a sentence and that the pass has neither repaired nor kept, 25 from `offset`: a stray word, a
    * sentence cut off, or a join that reads whole. They count in `remaining`.
@@ -181,6 +205,24 @@ export interface RepeatAuditResult {
 export const SMALL_TEXT_PERCENT = 2.5;
 
 /**
+ * A height in percent of a 16:9 video's, as the percent of this video's that is as tall in the hand. A phone shows a video
+ * as wide as itself, so a line on a 9:16 one is about three times as tall there (found in review, 2026-12-15).
+ */
+export const textPercentFor = (percent: number, { width, height }: { width: number; height: number }) => percent * (width / height) / (16 / 9);
+
+/** The heights of lines, in percent of this video's, that a phone showed readable and that it did not: from 19 settled frames of three 16:9 edits (2026-12-15). */
+export function phoneText(canvas: { width: number; height: number }) {
+  const [could, couldNot] = [2.7, 2.1].map(percent => Math.round(textPercentFor(percent, canvas) * 10) / 10) as [number, number];
+  return { could, couldNot };
+}
+
+/** How tall text has to be on this video to be read on a phone. */
+export function readOnAPhone(canvas: { width: number; height: number }): string {
+  const { could, couldNot } = phoneText(canvas);
+  return `On a phone, lines of ${could} or more could be read and lines of ${couldNot} or less could not.`;
+}
+
+/**
  * Seconds at the start of the video or after a full-screen overlay or B-roll ends within which a framing or zoom
  * change is listed by the save report and closing check (`returnFraming`) when no other bar is given. Matches what
  * the shipped punch-in skill says.
@@ -215,6 +257,11 @@ export const RepeatAuditRequest = z.object({
    * when it can't hear. The check then lists the joins it hasn't heard the edit play (`notHeard`).
    */
   listenSeconds: z.number().finite().positive().max(600).optional(),
+  /**
+   * How long this call may wait, in seconds, for a listener to write down the finished edit (`slips`). Omitted, it lists
+   * what was already heard and starts nothing: the check Scarlet runs after a save.
+   */
+  hearSeconds: z.number().finite().nonnegative().max(240).optional(),
   /**
    * What the picture does on `version`, read beside the dialogue: the check counts what isn't kept. A long or very
    * fast-cut video has hundreds of them.
@@ -254,6 +301,11 @@ export const TimelinePicturesRequest = z.object({
   /** Only this part of the picture, drawn from the video at its own size: [left, top, right, bottom] as fractions of it. */
   area: z.array(z.number().min(0).max(1)).length(4).refine(([l, t, r, b]) => r! > l! && b! > t!, "Give an area that ends right of and below where it starts").optional(),
 });
+/** Moments of a saved version whose finished picture is read for its text, as a recording's screen is. */
+export const TimelineTextRequest = z.object({
+  version: z.string().min(1),
+  times: z.array(z.number().finite().nonnegative()).min(1).max(24),
+});
 /** A bounded, lossless sample for measurements. Crops are measured on these pixels without drawing another frame. */
 export const PictureInspectionRequest = TimelinePicturesRequest.extend({
   colorSamples: z.boolean().optional(),
@@ -271,6 +323,9 @@ export const TimelineEdgesRequest = z.object({
   times: z.array(z.number().finite().nonnegative()).min(1).max(12),
 });
 /** Each moment's strips: how many pixels of the video deep, for the sides that have one. */
+/** A line of text on a finished frame, its box as fractions of the frame (left, top, right, bottom). */
+export interface TimelineTextLine { text: string; box: [number, number, number, number] }
+export interface TimelineTextResult { pictures: Array<{ time: number; lines: TimelineTextLine[] }> }
 export interface TimelineEdgesResult {
   frames: Array<{ time: number; sides: Partial<Record<"top" | "bottom" | "left" | "right", number>> }>;
 }
@@ -357,6 +412,9 @@ export type EditAudioResult =
 export const WATCH_SECONDS = 1800;
 /** The most times slower a clip plays for a closer look: up to 30 pictures of each second (every frame of a 30 fps cut) for a model that reads one a second. */
 export const WATCH_SLOWEST = 30;
+/** About the most bytes a second of an ordinary clip weighs (a 12-minute edit full of pages: 11,300, 2026-12-15), and the least one can be watched at. */
+export const WATCH_BYTES_A_SECOND = 12_000;
+export const WATCH_LEAST_BYTES_A_SECOND = 5_000;
 /** About how many tokens a second of a watched clip costs the model that opens it (measured: 30 minutes, 201,000). */
 export const WATCH_TOKENS_A_SECOND = 110;
 /** A stretch of a recording (`mediaId`, source seconds) or of the edit (`version`, timeline seconds; default head) to watch. */
@@ -369,13 +427,17 @@ export const WatchOptions = {
 };
 /** How long a stretch plays for as a clip: its length, times how much slower it plays. */
 export const watchPlays = (v: { from: number; to: number; slow?: number }) => (v.to - v.from) * (v.slow ?? 1);
-export const WatchClipRequest = z.object(WatchOptions)
+export const WatchClipRequest = z.object({ ...WatchOptions,
+  /** The most the clip may weigh, for a harness that holds only so much sound and video (`mediaBytes`): fewer pictures and plainer sound. */
+  mostBytes: z.number().int().positive().optional() })
   .refine(v => !v.mediaId || !v.version, "Choose a recording (mediaId) or a version of the edit, not both")
   .refine(v => v.to > v.from && watchPlays(v) <= WATCH_SECONDS + WINDOW_SLACK, `Choose a stretch that plays for up to ${WATCH_SECONDS / 60} minutes`);
 /** A small MP4 to watch, or the clip (and the preview of the edit it is drawn from) still being made. */
 export type WatchClipResult =
   | { state: "ready"; mp4: string; clock: "source" | "edit"; id: string; from: number; to: number; sound: boolean; labelled: boolean; slow: number }
   | { state: "preparing"; renderIds: string[] };
+/** Seconds of sound one sound picture holds. */
+export const SOUND_PICTURE_SECONDS = 15;
 export const SoundPictureOptions = {
   mediaId: z.string().min(1),
   from: z.number().finite().nonnegative().describe("Start of the passage, source seconds"),
@@ -387,7 +449,7 @@ export const SoundPictureOptions = {
 export const SoundPictureRequest = z.object({ ...SoundPictureOptions,
   /** The transcript's words in the passage, drawn at their times. */
   words: z.array(z.object({ text: z.string(), start: z.number().finite(), end: z.number().finite() })).max(300).optional() })
-  .refine(v => v.to > v.from && v.to - v.from <= 15 + WINDOW_SLACK, "Choose a passage of up to fifteen source seconds");
+  .refine(v => v.to > v.from && v.to - v.from <= SOUND_PICTURE_SECONDS + WINDOW_SLACK, "Choose a passage of up to fifteen source seconds");
 /** Where each row's sound sits in a sound picture, in pixels, so a position can be turned into a time. */
 export interface SoundPictureLayout {
   width: number; height: number; pixelsPerSecond: number;

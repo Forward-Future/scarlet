@@ -6,6 +6,7 @@ import { prepareCutReview } from "./changes.js";
 import { requestInstruction } from "./editConversation.js";
 import { runAttempts } from "./runAttempts.js";
 import { hasTranscript } from "./tasks.js";
+import { CONVERSATION_FULL, taskFailureReason } from "../telemetry/failureReason.js";
 
 /** The change row can be durable even if its id hasn't yet been copied onto the task. */
 export function savedChanges(ctx: Ctx, tasks: Task[]) {
@@ -160,6 +161,13 @@ export function recoveryInstruction(ctx: Ctx, task: Task, rootId?: string, curre
   }
   if (!rootId) return lines.join("\n");
   lines.push("", "Resume this interrupted request. Continue only the unfinished work: the saved changes below and their states say what is done. Keep saved proposals and honor the editor’s decisions, including rejected or partially approved edits.");
+  const full = CONVERSATION_FULL.test(task.error ?? "");
+  if (full || taskFailureReason({ kind: task.kind, error: task.error }) === "request_rejected") {
+    lines.push(`${full ? "The conversation before this one ended because it held all the sound and video it can." : "The model's provider refused to go on with the conversation before this one."} ` +
+      "This one starts empty, so open again only what isn't settled yet. " +
+      // They aren't there when it carried on in an earlier request's folder, or ran on another linked computer.
+      "Files it made may still be in your work folder: look there before making one again. The graphics it drew are in the project's media.");
+  }
   lines.push(...transcriptsLacked(ctx, task), ...workRecapLines(ctx, attempts, task, events));
   return lines.join("\n");
 }

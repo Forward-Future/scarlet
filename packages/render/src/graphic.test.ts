@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { createProject, makeMediaClip, type Project, type Timeline } from "@scarlet/timeline";
-import { capturePage, ChromeNotFound, chromeCandidates, findChrome, graphicCoverage, graphicOver, hasChrome, pdfPageCount, pdfPages, pngIsFullyOpaque, renderPdfDocument, probeMedia, renderGraphic, renderGraphicStill, renderTimelineFrame, runCapture, type GraphicLegibilitySample } from "./index.js";
+import { capturePage, ChromeNotFound, chromeCandidates, findChrome, graphicCoverage, graphicOver, hasChrome, pdfPageCount, pdfPages, pngIsFullyOpaque, renderPdfDocument, probeMedia, renderGraphic, renderGraphicStill, renderTimelineFrame, runCapture, type GraphicImageSample, type GraphicLegibilitySample } from "./index.js";
 import { renderLog, resolveFfmpeg, resolveFfprobe } from "./exec.js";
 import { drawingBrowsers, frameRuns, GRAPHIC_CODEC_ARGS, leaveRun, takeRun } from "./graphic.js";
 import { FrameEncoder, PictureMovie } from "./graphicEncoder.js";
@@ -493,6 +493,36 @@ describe.skipIf(!hasChrome())("drawing a graphic", () => {
     expect(result.missingFonts).toHaveLength(1);
   });
 
+  it("reads the part of a picture its page really shows, wherever the page places it in its box", async () => {
+    await runCapture(resolveFfmpeg(), ["-v", "error", "-f", "lavfi", "-i", "color=c=white:s=100x400", "-frames:v", "1", path.join(dir, "placed-page.png")]);
+    const htmlFile = path.join(dir, "placed-page.html"), ways: Array<[css: string, top: number, bottom: number]> = [
+      // A box 50 wide and 50 tall over a picture 50 × 200 once it covers: 50 of its 200 show, with 150 left over.
+      ["object-fit:cover", 0.375, 0.625],
+      ["object-fit:cover;object-position:top", 0, 0.25],
+      ["object-fit:cover;object-position:50% 100%", 0.75, 1],
+      ["object-fit:cover;object-position:50% 20%", 0.15, 0.4],
+      ["object-fit:cover;object-position:0 -30px", 0.15, 0.4],
+      ["object-fit:cover;object-position:left 0 bottom 10px", 0.8, 1],
+      // Half as large on screen: its own pixels shrink with it.
+      ["object-fit:cover;object-position:0 -30px;transform:scale(.5)", 0.15, 0.4],
+      // At its own size, 400 tall, with 350 left over.
+      ["object-fit:none;object-position:0 -100px", 0.25, 0.375],
+      // A border takes 5 of the box at each side: 40 × 40 shows a picture 40 × 160.
+      ["object-fit:cover;object-position:top;box-sizing:border-box;border:5px solid red", 0, 0.25],
+      ["", 0, 1],
+    ];
+    await fs.writeFile(htmlFile, `<!doctype html><style>body{margin:0}img{position:absolute;width:50px;height:50px}</style>
+      ${ways.map(([css], n) => `<img src="placed-page.png" style="left:${(n % 5) * 60}px;top:${Math.floor(n / 5) * 60}px;${css}">`).join("")}`);
+    let parts: Array<[number, number]> = [];
+    await renderGraphic({ htmlFile, width: 320, height: 120, fps: 10, duration: 0.3, pages: 1, output: path.join(dir, "placed-page.mov"),
+      checkImages: images => { parts = images.map(({ sourceTop, sourceBottom }) => [sourceTop!, sourceBottom!]); } });
+    expect(parts).toHaveLength(ways.length);
+    for (const [n, [css, top, bottom]] of ways.entries()) {
+      expect(parts[n]![0], css).toBeCloseTo(top, 4);
+      expect(parts[n]![1], css).toBeCloseTo(bottom, 4);
+    }
+  });
+
   it("keeps image checks on every animation frame even when the page opens without an image", async () => {
     const htmlFile = path.join(dir, "no-initial-image.html");
     await fs.writeFile(htmlFile, PAGE);
@@ -507,6 +537,48 @@ describe.skipIf(!hasChrome())("drawing a graphic", () => {
     expect(progress.length).toBeGreaterThan(1);
     expect(progress).toEqual([...progress].sort((a, b) => a - b));
     expect(progress.at(-1)).toBe(1);
+  });
+
+  it("says where each picture sits, which part of it shows and when, and whether a mask fades it", async () => {
+    await runCapture(resolveFfmpeg(), ["-v", "error", "-f", "lavfi", "-i", "color=c=white:s=100x400", "-frames:v", "1", path.join(dir, "tall-page.png")]);
+    const htmlFile = path.join(dir, "cropped-page.html");
+    await fs.writeFile(htmlFile, `<!doctype html><style>body{margin:0}div{position:absolute;left:40px;top:10px;width:100px;height:40px;overflow:hidden}img{position:absolute;left:0;top:-100px}</style>
+      <div><img src="tall-page.png"></div><div style="top:60px;height:20px;-webkit-mask-image:linear-gradient(#000,transparent)"><img src="tall-page.png"></div>
+      <script>window.scarletSeek = t => { document.querySelector("img").style.top = t < 0.2 ? "-100px" : "-200px"; };</script>`);
+    const seen: Array<{ at: number; parts: Array<Record<string, unknown>> }> = [];
+    await renderGraphic({ htmlFile, width: 160, height: 80, fps: 10, duration: 0.5, pages: 1, output: path.join(dir, "cropped-page.mov"),
+      checkImages: (images, at) => seen.push({ at, parts: images.map(({ x, y, width, height, sourceTop, sourceBottom, faded }) => ({ x, y, width, height, sourceTop, sourceBottom, ...(faded && { faded }) })) }) });
+    const faded = { x: 40, y: 60, width: 100, height: 20, sourceTop: 0.25, sourceBottom: 0.3, faded: true };
+    // The frames between are the same, so they aren't looked at again.
+    expect(seen).toEqual([
+      { at: 0, parts: [{ x: 40, y: 10, width: 100, height: 40, sourceTop: 0.25, sourceBottom: 0.35 }, faded] },
+      { at: 0.2, parts: [{ x: 40, y: 10, width: 100, height: 40, sourceTop: 0.5, sourceBottom: 0.6 }, faded] }]);
+  });
+
+  it("goes straight to the pictures asked for once a slow page has taken its time over a missing font", async () => {
+    const htmlFile = path.join(dir, "font-slow.html");
+    // Opaque, so every changed frame would be drawn to be sure of it.
+    await fs.writeFile(htmlFile, `<!doctype html><style>html{background:blue;font:14px "Scarlet Test Missing Face",sans-serif}</style>
+      Hi<script>window.scarletSeek = t => { document.documentElement.style.background = t > 2 ? "red" : \`rgb(0,0,\${200 + Math.round(t * 20)})\`; };</script>`);
+    const now = performance.now.bind(performance);
+    let slow = 0, seeks = 0;
+    const clock = vi.spyOn(performance, "now").mockImplementation(() => now() + slow);
+    try {
+      const progress: number[] = [];
+      const result = await renderGraphic({
+        htmlFile, width: 160, height: 80, fps: 10, duration: 4, pages: 1, autoFormat: true, output: path.join(dir, "font-slow.mov"),
+        checkImages: () => { if (++seeks === 8) slow = 30_000; }, onProgress: n => progress.push(n),
+      }, () => [1, 3]);
+      if (result.format !== "checks") throw new Error("Expected check pictures only");
+      expect(result.missingFonts).toHaveLength(1);
+      expect(result.output).toHaveLength(2);
+      expect(new Set(await Promise.all(result.output.map(async file => (await fs.readFile(file)).toString("base64")))).size).toBe(2);
+      expect(result.drawn).toBeLessThan(15);
+      expect(seeks).toBeLessThan(15);
+      expect(progress.at(-1)).toBe(1);
+      // Frames nobody looked at aren't called the same.
+      expect(result.identicalFrames).toBe(false);
+    } finally { clock.mockRestore(); }
   });
 
   it("still checks an image that appears between missing-font samples", async () => {
@@ -934,9 +1006,9 @@ describe.skipIf(!hasChrome())("drawing a graphic", () => {
   });
 
   it.each<[string, { script: string; says: RegExp; answerMs?: number; crashes?: "waiting" | "drawing" }]>([
-    ["that waits for a picture that isn't there", { answerMs: 8000, says: /didn't answer for 8 s.*\n.*404.*nowhere\.png/,
+    ["that waits for a picture that isn't there", { answerMs: 8000, says: /stopped answering at 0 s and was given up on after 8 s.*\n.*404.*nowhere\.png/,
       script: `window.scarletSeek = () => new Promise(done => { const img = new Image(); img.onload = done; img.src = "nowhere.png"; });` }],
-    ["whose script never ends", { answerMs: 4000, says: /didn't answer for 4 s/, script: "window.scarletSeek = () => { for (;;); };" }],
+    ["whose script never ends", { answerMs: 4000, says: /stopped answering at 0 s and was given up on after 4 s/, script: "window.scarletSeek = () => { for (;;); };" }],
     ["that crashes", { crashes: "waiting", says: /page crashed/, script: "window.scarletSeek = () => new Promise(() => {});" }],
     ["that crashes while its picture is taken", { crashes: "drawing", says: /page crashed/, script: "" }],
   ])("gives up on a page %s, and leaves none of its Chrome behind", async (_, { script, says, answerMs, crashes }) => {
@@ -1226,6 +1298,71 @@ describe.skipIf(!hasChrome())("drawing a graphic", () => {
     // A long address is cut short in Chrome's own line.
     expect(problems.toSorted()).toEqual([expect.stringMatching(/404.*farfar/), expect.stringMatching(/404.*gone\.png/), "Old scan (1).png couldn't be read as a picture, so its place is empty."]);
   });
+  // One page built its picture's address in its script, the picture never loaded, and six graphics waited on it until the
+  // edit ended (2026-12-15).
+  it("gives up on a page that never answers, naming the moment and what it couldn't load", async () => {
+    const html = path.join(dir, "stuck.html");
+    const page = (seek: string) => `<!doctype html><html><body style="margin:0;background:transparent"><canvas id="c"></canvas><script>
+      const FOLDER = "file:///nowhere/readings/";
+      const picture = new Image();
+      const ready = new Promise(done => { picture.onload = done; });
+      picture.src = FOLDER + "banner.png";
+      window.scarletSeek = async t => { ${seek} };</script></body></html>`;
+    const drawing = { htmlFile: html, width: 200, height: 100, fps: 4, duration: 1, answerMs: 1500 };
+    for (const autoFormat of [false, true]) {
+      await fs.writeFile(html, page("await ready;"));
+      const output = path.join(dir, `stuck-${autoFormat}.mov`);
+      const started = Date.now();
+      await expect(renderGraphic({ ...drawing, output, autoFormat })).rejects.toMatchObject({ name: "GraphicPageError",
+        message: expect.stringMatching(/stopped answering at 0 s and was given up on after 2 s/), problems: expect.arrayContaining([expect.stringContaining("file:///nowhere/readings/banner.png")]) });
+      // The probe before the drawing is told apart from a "no": the page isn't asked all over again.
+      expect(Date.now() - started).toBeLessThan(12_000);
+      await expect(fs.access(output)).rejects.toThrow();
+    }
+    // Stuck partway, in one of two tabs, and in a loop that never hands the page back.
+    await fs.writeFile(html, page("if (t > 0.6) await ready;"));
+    await expect(renderGraphic({ ...drawing, output: path.join(dir, "stuck-late.mov"), pages: 2 })).rejects.toThrow(/stopped answering at 0\.75 s/);
+    await fs.writeFile(html, page("while (true);"));
+    await expect(renderGraphicStill({ ...drawing, time: 0.5 })).rejects.toThrow(/stopped answering at 0\.5 s/);
+  }, 60_000);
+
+  it("draws a page on one tab when it waits for good wherever another begins part-way", async () => {
+    const html = path.join(dir, "waits-part-way.html");
+    await fs.writeFile(html, `<!doctype html><html><body style="margin:0;background:#123"><div id="bar" style="height:50px;background:#fff"></div><script>
+      let begin; const begun = new Promise(done => { begin = done; });
+      window.scarletSeek = async t => { if (t === 0) begin(); await begun; bar.style.width = 20 + 100 * t + "px"; };</script></body></html>`);
+    const drawn = await renderGraphic({ htmlFile: html, width: 200, height: 100, fps: 10, duration: 3, pages: 2, answerMs: 1500, output: path.join(dir, "waits-part-way.mov") });
+    expect(drawn).toMatchObject({ format: "mov", frames: 30 });
+  }, 60_000);
+
+  it("tells its checks of every frame it drew when a page with a missing font takes too long to go through", async () => {
+    // The first half is slow, so the second half is drawn and waiting to be told of when the time is up.
+    const html = path.join(dir, "late-check.html");
+    await fs.writeFile(html, `<!doctype html><html><body style="margin:0;font:14px 'Scarlet Test Missing Face',sans-serif">Hi<script>
+      window.scarletSeek = async t => { if (t < 1) await new Promise(r => setTimeout(r, 120)); document.body.style.background = "rgb(0,0," + (100 + Math.round(t * 60)) + ")"; };</script></body></html>`);
+    const now = performance.now.bind(performance), told: number[] = [];
+    let passed = 0;
+    const clock = vi.spyOn(performance, "now").mockImplementation(() => now() + passed);
+    try {
+      const drawn = await renderGraphic({ htmlFile: html, width: 200, height: 100, fps: 10, duration: 2, pages: 2, output: path.join(dir, "late-check.mov"),
+        checkImages: (_samples, at) => { told.push(at); if (at >= 0.7) passed = 30_000; } }, () => [0.5, 1.5]);
+      expect(drawn.missingFonts).toHaveLength(1);
+      expect(told).toContain(1.5);
+    } finally { clock.mockRestore(); }
+  }, 60_000);
+
+  it("gives the size a layout check's page sets itself, and no height where nothing on it does", async () => {
+    const html = path.join(dir, "layout.html"), placed = `<div style="position:absolute;inset:0;background:#123"></div>`;
+    const layout = async (root: string, body: string) => {
+      await fs.writeFile(html, `<!doctype html><html style="${root}"><body style="margin:0;${body}">${placed}</body></html>`);
+      const drawn = await renderGraphic({ htmlFile: html, width: 320, height: 180, fps: 10, duration: 1, output: path.join(dir, "layout.mov") }, () => [0.5], "preview");
+      return drawn.format === "checks" ? drawn.layout : undefined;
+    };
+    // Every part placed: the root is as tall as the words in its flow, none, and a layout check called that a wrong scale.
+    expect(await layout("", "")).toEqual({ rootWidth: 320 });
+    expect(await layout("width:160px;height:90px", "")).toEqual({ rootWidth: 160, rootHeight: 90 });
+    expect(await layout("", "height:90px")).toEqual({ rootWidth: 320, rootHeight: 90 });
+  }, 60_000);
 
   it("draws a PDF's pages for a model that can't open the file, and leaves out pages past its end", async () => {
     // Two pages, the first with a red heading.
@@ -1644,6 +1781,105 @@ describe.skipIf(!hasChrome())("drawing a graphic", () => {
     };
   };
 
+  it("measures how much of a line its own box has room for, and what shows before the dots", async () => {
+    const file = path.join(dir, "boxed-text.html");
+    const line = "position:absolute;left:10px;color:#fff;background:#111;font:400 14px/20px monospace;overflow:hidden;";
+    await fs.writeFile(file, `<!doctype html><html><body style="margin:0;width:320px;height:180px;background:transparent">
+      <div style="${line}top:10px;width:150px;white-space:nowrap;text-overflow:ellipsis">words.example.com · Dec 2, 2026</div>
+      <div style="${line}top:40px;width:290px;white-space:nowrap;text-overflow:ellipsis">example.com · Dec 2, 2026</div>
+      <div id="nearly" style="${line}top:95px;left:170px;white-space:nowrap;text-overflow:ellipsis">Dec 2, 2026</div>
+      <div style="${line}top:70px;width:150px;height:40px;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2">Four lines of words in a box that holds only two of them</div>
+      <div style="${line}top:120px;width:150px">These words wrap as they please</div>
+      <div style="position:absolute;left:170px;top:120px;color:#fff"><span>Keys</span><b>12 GB</b> <i style="opacity:0">not yet</i><i>a month</i></div>
+      <div id="opening" style="${line}top:150px;width:40px;white-space:nowrap">Opening wide</div>
+      <script>const nearly = document.getElementById("nearly"); nearly.style.width = nearly.getBoundingClientRect().width - 0.3 + "px";
+        window.scarletSeek = t => { document.getElementById("opening").style.width = 40 + 600 * t + "px"; };</script>
+    </body></html>`);
+    const seen: GraphicLegibilitySample[] = [];
+    await renderGraphic({ htmlFile: file, width: 320, height: 180, fps: 5, duration: 0.6, output: path.join(dir, "boxed-text.mov"), autoFormat: true, pages: 1, checkLegibility: s => seen.push(s) });
+    // All of its words in one, however many elements a line of them is: a label beside its value was named by neither (2026-12-15).
+    expect(new Set(seen.map(s => s.ownText))).toEqual(new Set([
+      "words.example.com · Dec 2, 2026 example.com · Dec 2, 2026 Dec 2, 2026 Four lines of words in a box that holds only two of them These words wrap as they please Keys 12 GB a month Opening wide"]));
+    // A third of a pixel over, and its last characters are dots: a card's date went out as "Dec 2, 20…" by 2 px (2026-12-15).
+    const shown = new Map(seen.flatMap(s => s.boxedText ?? []).map(t => [t.text, t.shown]));
+    expect(shown.get("Dec 2, 2026")).toMatch(/^Dec 2, 20?2?$/);
+    expect(shown.get("words.example.com · Dec 2, 2026")).toMatch(/^words\.example/);
+    expect(shown.get("example.com · Dec 2, 2026")).toBeUndefined();
+    const most = new Map<string, number>();
+    for (const { text, room } of seen.flatMap(s => s.boxedText ?? [])) most.set(text, Math.max(room, most.get(text) ?? 0));
+    expect(most.get("words.example.com · Dec 2, 2026")).toBeGreaterThan(0.4);
+    expect(most.get("words.example.com · Dec 2, 2026")).toBeLessThan(0.7);
+    expect(most.get("example.com · Dec 2, 2026")).toBe(1);
+    expect(most.get("Dec 2, 2026")).toBeLessThan(1);
+    expect(most.get("Four lines of words in a box that holds only two of them")).toBeLessThan(0.8);
+    expect(most.has("These words wrap as they please")).toBe(false);
+    // Its box opens as it comes in: too narrow at first, and whole after.
+    expect(most.get("Opening wide")).toBe(1);
+    expect(seen.flatMap(s => s.boxedText ?? []).some(t => t.text === "Opening wide" && t.room < 1)).toBe(true);
+  }, 60_000);
+
+  it("says where each highlight lies on the picture under it, as fractions of the whole picture, frame by frame", async () => {
+    await runCapture(resolveFfmpeg(), ["-v", "error", "-y", "-f", "lavfi", "-i", "color=c=0xfaf8f7:s=800x1600:d=1", "-frames:v", "1", path.join(dir, "marked page.png")]);
+    const file = path.join(dir, "marks.html");
+    // The page at half its size, its left 50 px and top 200 px off the card: a tenth of it is 40 px across and 80 px down.
+    await fs.writeFile(file, `<!doctype html><html><body style="margin:0;width:320px;height:180px;background:transparent">
+      <div style="position:absolute;left:20px;top:10px;width:280px;height:160px;overflow:hidden;background:#fff">
+        <img src="marked page.png" style="position:absolute;left:-50px;top:-200px;width:400px;height:800px">
+        <div id="wipes" style="position:absolute;left:30px;top:40px;width:120px;height:16px;background:#dcc4ff;mix-blend-mode:multiply;transform-origin:left"></div>
+        <div style="position:absolute;left:30px;top:80px;width:80px;height:16px;background:rgba(255,240,120,0.4)"></div>
+        <svg style="position:absolute;left:0;top:0;width:280px;height:160px"><rect x="150" y="80" width="80" height="16" fill="#fff078" fill-opacity="0.4"/></svg>
+        <div style="position:absolute;left:230px;top:120px;width:90px;height:16px;background:rgba(255,240,120,0.4)"></div>
+        <div style="position:absolute;left:30px;top:120px;width:80px;height:16px;background:#fff"></div>
+        <div style="position:absolute;left:130px;top:120px;width:80px;height:16px;background:rgba(0,0,0,0.5);color:#fff;font:10px Helvetica">Said</div>
+        <div style="position:absolute;left:130px;top:140px;width:80px;height:16px;background:rgba(255,240,120,0.4);opacity:0.2"></div>
+      </div>
+      <script>window.scarletSeek = t => { document.getElementById("wipes").style.transform = "scaleX(" + Math.min(1, 0.5 + t) + ")"; };</script>
+    </body></html>`);
+    const seen = new Map<number, NonNullable<GraphicLegibilitySample["marks"]>>();
+    await renderGraphic({ htmlFile: file, width: 320, height: 180, fps: 4, duration: 1, output: path.join(dir, "marks.mov"), autoFormat: true, pages: 1, checkLegibility: (s, at) => { seen.set(at, s.marks ?? []); } });
+    expect([...seen.keys()].sort((a, b) => a - b).slice(0, 3)).toEqual([0, 0.25, 0.5]);
+    const boxes = (at: number) => seen.get(at)!.map(m => m.box.map(n => Number(n.toFixed(4))));
+    // What covers the page, holds words of its own or can hardly be seen is no highlight; one past the card's edge is told as it is laid.
+    expect(boxes(0.5)).toEqual([[0.2, 0.3, 0.5, 0.32], [0.2, 0.35, 0.4, 0.37], [0.5, 0.35, 0.7, 0.37], [0.7, 0.4, 0.925, 0.42]]);
+    expect(boxes(0)[0]).toEqual([0.2, 0.3, 0.35, 0.32]);
+    expect(seen.get(0)![0]).toMatchObject({ path: expect.stringMatching(/marked%20page\.png$/), width: 800, height: 1600 });
+  }, 60_000);
+
+  it("says which of a page's pictures a highlight is on, where the same one is there twice", async () => {
+    await runCapture(resolveFfmpeg(), ["-v", "error", "-y", "-f", "lavfi", "-i", "color=c=0xfaf8f7:s=800x1600:d=1", "-frames:v", "1", path.join(dir, "twice.png")]);
+    const file = path.join(dir, "twice.html"), pictures: Array<GraphicImageSample[]> = [], marks: Array<NonNullable<GraphicLegibilitySample["marks"]>> = [];
+    await fs.writeFile(file, `<!doctype html><html><body style="margin:0;width:320px;height:180px;background:transparent">
+      <img src="twice.png" style="position:absolute;left:0;top:0;width:320px;height:640px;filter:blur(8px)">
+      <div style="position:absolute;left:60px;top:20px;width:200px;height:140px;overflow:hidden"><img src="twice.png" style="width:200px;height:400px"><i style="position:absolute;left:20px;top:40px;width:80px;height:16px;background:rgba(255,240,120,0.4)"></i></div>
+    </body></html>`);
+    await renderGraphic({ htmlFile: file, width: 320, height: 180, fps: 2, duration: 0.5, output: path.join(dir, "twice.mov"), autoFormat: true, pages: 1, checkImages: s => { pictures.push(s); }, checkLegibility: s => { marks.push(s.marks ?? []); } });
+    expect(pictures[0]!.map(p => [p.image, p.width])).toEqual([[0, 320], [1, 200]]);
+    expect(marks[0]!.map(m => m.image)).toEqual([1]);
+  }, 60_000);
+
+  it("takes no mark on words the page sets, on a panel over the picture or on a card that lies turned for one on the picture's", async () => {
+    await runCapture(resolveFfmpeg(), ["-v", "error", "-y", "-f", "lavfi", "-i", "color=c=0xfaf8f7:s=800x1600:d=1", "-frames:v", "1", path.join(dir, "under.png")]);
+    const mark = (style: string) => `<i style="position:absolute;height:16px;background:rgba(255,240,120,0.4);${style}"></i>`;
+    const look = async (name: string, body: string) => {
+      const file = path.join(dir, `${name}.html`), marks: unknown[] = [], turned: Array<true | undefined> = [];
+      await fs.writeFile(file, `<!doctype html><html><body style="margin:0;width:320px;height:180px;background:transparent">${body}</body></html>`);
+      await renderGraphic({ htmlFile: file, width: 320, height: 180, fps: 2, duration: 0.5, output: path.join(dir, `${name}.mov`), autoFormat: true, pages: 1,
+        checkImages: s => { turned.push(...s.map(i => i.turned as true | undefined)); }, checkLegibility: s => { marks.push(...s.marks ?? []); } });
+      return { marks: marks.length, turned: turned.some(Boolean) };
+    };
+    const picture = `<img src="under.png" style="position:absolute;left:0;top:0;width:320px;height:640px">`;
+    const card = (transform: string, inside = "") => `<div style="position:absolute;left:20px;top:20px;width:280px;height:140px;overflow:hidden;transform:${transform}"><img src="under.png" style="width:280px;height:560px">${inside}${mark("left:40px;top:40px;width:90px")}</div>`;
+    expect(await look("mark-plain", `${picture}${mark("left:40px;top:40px;width:90px")}`)).toEqual({ marks: 1, turned: false });
+    expect(await look("mark-own-words", `${picture}<p style="position:absolute;left:30px;top:36px;margin:0;font:16px/24px Helvetica">The attack took <span style="position:relative">${mark("left:-2px;right:-2px;top:2px")}<b style="position:relative">eleven days</b></span></p>`)).toEqual({ marks: 0, turned: false });
+    expect(await look("mark-on-panel", `${picture}<div style="position:absolute;left:20px;top:20px;width:200px;height:80px;background:#fff"></div>${mark("left:40px;top:40px;width:90px")}`)).toEqual({ marks: 0, turned: false });
+    // One with a word of the page's beside it, and a wash over the picture, still is.
+    expect(await look("mark-beside", `${picture}<div style="position:absolute;inset:0;background:rgba(0,0,0,0.2)"></div><b style="position:absolute;left:140px;top:40px">NSA</b>${mark("left:40px;top:40px;width:90px")}`)).toEqual({ marks: 1, turned: false });
+    for (const flat of ["none", "scale(1.1) translate(4px,2px)", "perspective(900px) rotateY(0deg)"]) expect(await look("mark-flat", card(flat)), flat).toEqual({ marks: 1, turned: false });
+    for (const lean of ["rotate(-1.5deg)", "perspective(900px) rotateY(12deg)", "skewX(2deg)"]) expect(await look("mark-turned", card(lean)), lean).toEqual({ marks: 0, turned: true });
+    expect(await look("mark-rotate", card("none; rotate: 2deg"))).toEqual({ marks: 0, turned: true });
+    expect(await look("mark-svg", `${picture}<svg style="position:absolute;left:0;top:0;width:320px;height:180px"><g transform="rotate(3)"><rect x="60" y="60" width="90" height="16" fill="#fff078" fill-opacity="0.4"/></g></svg>`)).toEqual({ marks: 0, turned: false });
+  }, 60_000);
+
   it("reports bare transparent text, detached unbacked split crops, and invisible highlights while passing backed cards and visible highlights", async () => {
     const darkPng = path.join(dir, "dark-page.png");
     const lightPng = path.join(dir, "light-page.png");
@@ -1717,6 +1953,20 @@ describe.skipIf(!hasChrome())("drawing a graphic", () => {
       </div>
     </body></html>`);
     expect(lightHighlight).toEqual({ unbackedText: [], unbackedImageStrips: [], skinnyImageCrops: [], invisibleHighlights: [], plainTextCards: [] });
+
+    // Heavy type fills most of the highlight's box. On a light page the highlight shows around it; on a dark one nothing does.
+    const heavyType = async (name: string, page: string, type: string) => {
+      const strokes = Array.from({ length: 11 }, (_, i) => `drawbox=x=${94 + i * 12}:y=53:w=10:h=18:color=${type}:t=fill`).join(",");
+      await runCapture(resolveFfmpeg(), ["-v", "error", "-y", "-f", "lavfi", "-i", `color=c=${page}:s=320x180:d=1,format=rgb24,${strokes}`, "-frames:v", "1", path.join(dir, `${name}.png`)]);
+      return inspect(name, `<!doctype html><html><body style="margin:0;width:320px;height:180px;background:transparent">
+        <div style="position:absolute;left:0;top:0;width:320px;height:180px;overflow:hidden">
+          <img src="${name}.png" style="position:absolute;left:0;top:0;width:320px;height:180px">
+          <div style="position:absolute;left:90px;top:50px;width:136px;height:24px;background:#ffe24a;mix-blend-mode:multiply"></div>
+        </div>
+      </body></html>`);
+    };
+    expect((await heavyType("headline-on-light", "0xfaf8f7", "0x050505")).invisibleHighlights).toEqual([]);
+    expect((await heavyType("headline-on-dark", "0x181818", "0xf5f5f5")).invisibleHighlights).toContainEqual(expect.objectContaining({ reason: "multiply-on-dark" }));
 
     // 7. Barely-visible faint <mark> over a dark card -> caught as low-contrast!
     const faintMark = await inspect("faint-mark", `<!doctype html><html><body style="margin:0;width:320px;height:180px;background:#101010">

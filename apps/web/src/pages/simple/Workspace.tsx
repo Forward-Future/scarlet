@@ -4262,7 +4262,7 @@ export function Workspace() {
     }}
     selected={reviewingEdit ? editKey(reviewingEdit) : listening ? `call/${listening.index}` : activePendingSpot ? `spot/${activePendingSpot.task.id}` : undefined}
     spotlightRows={spotlight?.rows} quietWorking={quietWorking}
-    onStopWorking={stopWorking} onHover={lightMark} />;
+    onStopWorking={stopWorking} onHover={lightMark} onReviewRule={actions.reviewLearning} />;
   // The monitors show working cuts. A new review, source or transcript needs this project's full player.
   const inGrid = !!expandGrid;
   const wasInGrid = useRef(false);

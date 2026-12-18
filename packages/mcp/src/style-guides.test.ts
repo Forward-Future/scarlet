@@ -3,7 +3,7 @@ import jpeg from "jpeg-js";
 import { PNG } from "pngjs";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
-import { createProject } from "@scarlet/timeline";
+import { createProject, Transform } from "@scarlet/timeline";
 import { ScarletClient, StyleGuideRecord, type Task } from "@scarlet/shared";
 import { readStyleColorReference } from "./style-color-reference.js";
 import { buildSystemPrompt } from "./prompt.js";
@@ -196,6 +196,9 @@ describe("style guide MCP tools and prompts", () => {
     });
     const out = JSON.parse((res.content as Array<{ text: string }>)[0]!.text);
     expect(out).toMatchObject({ transitionsCount: 1, hasColorLook: true });
+    // Shots the editor kept are renamed or taken out by name; the rest of them stay.
+    await mcp.callTool({ name: "style_guide_update", arguments: { shots: [{ id: "Me beside a card", name: "Beside a card" }], removeShotIds: ["Corner"] } });
+    expect(savedBodies[1]).toEqual({ styleGuideId: "sg_studio", hostId: "host_1", shots: [{ id: "Me beside a card", name: "Beside a card" }], removeShotIds: ["Corner"] });
     expect(savedBodies[0]).toMatchObject({
       styleGuideId: "sg_studio",
       hostId: "host_1",
@@ -255,6 +258,19 @@ describe("style guide MCP tools and prompts", () => {
       skills: [],
       editStyleGuide: { guide, assets: [], hasPreview: false },
     });
+    // The still of a kept shot is Scarlet's, not a file to use; the shot itself is listed by name.
+    const file = (id: string, name: string) => ({ id, name, size: 10, createdAt: "2026-12-14T10:00:00.000Z", path: `/styles/${name}` });
+    const withShot = { ...guide, shots: [{ id: "shot_1", name: "Me beside a card", when: "when a post backs it up", duration: 8, canvas: { width: 1920, height: 1080 },
+      layers: [{ plays: "camera" as const, transform: Transform.parse({}) }], pictureAssetId: "sga_still" }] };
+    const files = [file("sga_logo", "logo.svg"), file("sga_still", "Me beside a card.jpg")];
+    for (const prompt of [
+      buildSystemPrompt({ project: { project, timeline: null }, task: { instruction: "Name it better", kind: "style_guide_edit", agent: "claude", context: { styleGuideId: "sg_1" } }, skills: [], editStyleGuide: { guide: withShot, assets: files, hasPreview: false } }),
+      buildSystemPrompt({ project: { project, timeline: null }, task: { instruction: "Edit it", kind: "edit", agent: "claude", context: {} }, skills: [], libraryStyleGuides: [{ ...withShot, reason: "default", assets: files, sounds: [], colorLook: undefined }] }),
+    ]) {
+      expect(prompt).toContain("logo.svg");
+      expect(prompt).toContain("Me beside a card");
+      expect(prompt).not.toContain("sga_still");
+    }
     expect(authorPrompt).toContain("soft-whoosh");
     expect(authorPrompt).toContain("Color look");
     expect(authorPrompt).toContain(`pack="Ink bleed" (packId="pk_ink", luma)`);

@@ -240,7 +240,8 @@ it.skipIf(process.platform === "win32")("sweeps ordinary temporary files and ski
   const working = ["recording_0123456789ab.wav", "chunk_0123456789ab.wav", "speech_0123456789ab.webm",
     "wcpp_0123456789ab.wav", "wcpp_0123456789ab.json", `${uuid}.wav`, `recording-${uuid}.wav`];
   const unrelated = ["my-recording.wav", "recording_backup.wav", "first-draft.json"];
-  working.push(`review-${uuid}.jpg`, `review-${uuid}.pcm`, `watch-${uuid}.mp4`, `screen-text-${uuid}.rgb`, `faces-${uuid}.rgb`);
+  working.push(`review-${uuid}.jpg`, `review-${uuid}.pcm`, `watch-${uuid}.mp4`, `screen-text-${uuid}.rgb`, `faces-${uuid}.rgb`,
+    `frames-text-${uuid}.rgb`, `still-text-${uuid}`, `still-text-${uuid}.rgb`);
   working.push("dict_0123456789ab.wav", "trim_0123456789ab.wav", "ending_0123456789ab.wav", `read-back-${uuid}.wav`, `narration-${uuid}.wav`);
   for (const name of [...working, ...unrelated]) writeFileSync(join(paths.tmp, name), "fixture");
   // Crashed graphic render work folder with an unfinished movie inside.
@@ -259,7 +260,7 @@ it.skipIf(process.platform === "win32")("sweeps ordinary temporary files and ski
   mkdirSync(join(paths.waveforms("prj_sample"), "..", "renders"), { recursive: true });
   mkdirSync(paths.notes("prj_sample"));
   const elsewhere = [join(paths.root, "models", `ggml-large.bin.${uuid}.part`), join(paths.renders("prj_sample"), `rnd_1.mp4.${uuid}.assembly.mp4`),
-    join(paths.waveforms("prj_sample"), `med_1.screen-text.json.${uuid}.tmp`), join(paths.waveforms("prj_sample"), `med_1.faces.json.${uuid}.tmp`)];
+    join(paths.waveforms("prj_sample"), `med_1.screen-text.json.${uuid}.tmp`), join(paths.waveforms("prj_sample"), `med_1.screen-moments.json.${uuid}.tmp`), join(paths.waveforms("prj_sample"), `med_1.faces.json.${uuid}.tmp`)];
   // A section's playback copy cut off while it was written. The finished copy beside the section stays, and so do voice
   // recordings no note names: the notes can be from a library backup older than they are.
   const section = join(paths.segments("prj_sample"), "a".repeat(64) + ".mp4.flac-192000.mp4");

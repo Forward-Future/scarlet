@@ -55,7 +55,8 @@ import { proposalGrades, videoSources } from "./grade-patch.js";
 import { DOUBLED_SOUND, doubledSoundText, FAST_RELEASE, fastReleases, IGNORED_VALUES, ignoredValues, introducedStretchedGraphics, layeredSoundFound, OPS_DOC, STRETCHED_GRAPHIC, stretchedGraphicText, timelineEffectDefaults, validateOps } from "./timeline-validation.js";
 import { errorText, formatZodError, json, text, type ToolRegistrar } from "./tool-result.js";
 import type { SnappedEdge } from "./framing.js";
-import { computeFramingPlan, emptySideShiftError, findEmptySideShifts, FramingSpecSchema } from "./framing-plan.js";
+import { computeFramingPlan, coversFirst, emptySideShiftError, findEmptySideShifts, FramingSpecSchema, framingsThatHold } from "./framing-plan.js";
+import { OfferShotInput, shotReport, ShotUseInput, type LaidShot, type Shots } from "./shots.js";
 import { splitJoinEvidence, splitJoinLabel } from "./split-join.js";
 import { transitionOps } from "./transition.js";
 import { registerMulticamTools } from "./multicam-tools.js";
@@ -75,12 +76,14 @@ export interface TimelineToolsDeps {
   session: MediaSession;
   errors: SessionErrorHelpers;
   proposePipeline: ProposePipeline;
+  shots: Shots;
   useStagedCut(): Promise<Error | undefined>;
   readApprovedExample(changeId: string): Promise<Change>;
+  writeArtifact?(path: string, data: Uint8Array): Promise<string>;
 }
 
 export function registerTimelineTools(deps: TimelineToolsDeps) {
-  const { tool, client, projectId, taskId, task, authoring, caps, session, errors, proposePipeline, readApprovedExample } = deps;
+  const { tool, client, projectId, taskId, task, authoring, caps, session, errors, proposePipeline, shots: saved, readApprovedExample } = deps;
   const {
     getProject, getHeader, getTimeline, peekTimeline, cutAnchor, baseTimeline,
     headTimelineOrNull, transcriptWords, measureTimelinesInOrder,
@@ -89,21 +92,31 @@ export function registerTimelineTools(deps: TimelineToolsDeps) {
   const { without, withoutUnlessPreparing, withoutOnce, unavailableOnce } = errors;
   const { ripplesOnFrames, recordingAreas, propose, presetInsetOver, presetInsetText } = proposePipeline;
   const intentInput = makeIntentInput(Boolean(taskId));
+  // Two passes over one recording wrote scripts of their own to work out exact times and ops, and could only fill them by
+  // reading the whole timeline again after each save: 1.8 million characters in one, 59% of all it was given (2026-12-16).
+  const saveTimeline = caps.files && !authoring ? deps.writeArtifact : undefined;
 
   tool(
     "timeline_get",
-    (authoring ? "Read the timeline version approved for the requested skill." : "Read a timeline version (default head).") + ` summary: per track, each clip with id, label, timeline in–out (timecodes and seconds), source range, speed, volume, fades, framing (scale, x, y, rotation, crops), mask, effects and transition in, plus markers. Pass optional from/to (TIMELINE seconds) to read one stretch; long summaries page automatically with a from cursor. full: the Timeline JSON with every clip property (transforms, masks, keyframes, effects, caption styles), taking from/to and paging the same way; ${FULL_TIMELINE_DEFAULTS} Read one stretch in full rather than the whole timeline. Clip ids are what ops reference. A media clip lasts (sourceOut - sourceIn) / speed on the timeline.`,
+    (authoring ? "Read the timeline version approved for the requested skill." : "Read a timeline version (default head).") + ` summary: per track, each clip with id, label, timeline in–out (timecodes and seconds), source range, speed, volume, fades, framing (scale, x, y, rotation, crops), mask, effects and transition in, plus markers. Pass optional from/to (TIMELINE seconds) to read one stretch; long summaries page automatically with a from cursor. full: the Timeline JSON with every clip property (transforms, masks, keyframes, effects, caption styles), taking from/to and paging the same way; ${FULL_TIMELINE_DEFAULTS} Read one stretch in full rather than the whole timeline.${saveTimeline ? " To work out many exact times or ops in a script, give path: full is saved to that file and only its version and clip counts come back." : ""} Clip ids are what ops reference. A media clip lasts (sourceOut - sourceIn) / speed on the timeline.`,
     { version: z.string().optional().describe(authoring ? "Defaults to the approved version" : "Version id; default head"),
       format: z.enum(["summary", "full", "sources"]).default("summary").describe("sources counts visible cuts and grades by recording and track."),
       from: z.number().finite().nonnegative().optional().describe("Optional start in TIMELINE seconds"),
-      to: z.number().finite().positive().optional().describe("Optional exclusive end in TIMELINE seconds") },
-    async ({ version, format, from, to }) => {
+      to: z.number().finite().positive().optional().describe("Optional exclusive end in TIMELINE seconds"),
+      ...(saveTimeline && { path: z.string().trim().min(1).optional().describe("File in the task artifact directory to save full to instead, e.g. timeline.json") }) },
+    async (args) => {
+      const { version, format, from, to } = args, path = (args as { path?: string }).path;
       if (authoring) {
         if (!authoring.changeId || (version && version !== authoring.version)) throw new Error("This skill reads only the approved timeline version.");
         await readApprovedExample(authoring.changeId);
       }
       if (from !== undefined && to !== undefined && to <= from) throw new Error("to must be greater than from.");
       const tl = await getTimeline(authoring?.version ?? version);
+      if (path && saveTimeline) {
+        const full = fullTimelinePage(tl, { from, to }), saved = JSON.parse(full) as { page?: string; tracks: Array<{ id: string; name?: string; clips: unknown[] }>; markers: unknown[] };
+        return json({ path: await saveTimeline(path, Buffer.from(full)), version: tl.version, duration: round3(timelineDuration(tl)), ...(saved.page && { page: saved.page }),
+          tracks: saved.tracks.map(({ id, name, clips }) => ({ id, ...(name && { name }), clips: clips.length })), markers: saved.markers.length });
+      }
       if (format === "sources") {
         if (from !== undefined || to !== undefined) throw new Error("sources covers the whole timeline. Omit from/to or use summary for a passage.");
         const sources = videoSources(tl);
@@ -179,7 +192,7 @@ export function registerTimelineTools(deps: TimelineToolsDeps) {
 
   tool(
     "timeline_propose",
-    `Propose an edit with \`ops\` on the base version, a full replacement \`timeline\`, or \`framing\` alone. Scarlet validates it and stores a new version, with short before/after previews when the editor opens the change. Directly requested edits apply at once, onto the current video when it moved since the base version; an edit that meets footage changed since then is not applied, and \`notApplied\` says where and the current version to make it on. Suggestions and alternatives wait for review. Every audible clip edge the edit makes, whichever op makes it, is measured on its recording: one inside a sounding word, or through a sound it would leave a piece of, refuses the edit with the quiet second beside it. Audible clips playing the same moment of one recording in sync add up in the mix: an edit that plays a moment louder that way than its base version did is refused with the clips, the stretch and both levels. Make the change it names over that stretch alone (turning down the copy the edit added or changed, and another when that alone can't), or pass \`layeredSound\` when the layering is meant. Returns the change id, state, affected timeline ranges, the new version id and a diff.
+    `Propose an edit with \`ops\` on the base version, a full replacement \`timeline\`, or \`framing\` or \`shots\` alone. Scarlet validates it and stores a new version, with short before/after previews when the editor opens the change. Directly requested edits apply at once, onto the current video when it moved since the base version; an edit that meets footage changed since then is not applied, and \`notApplied\` says where and the current version to make it on. Suggestions and alternatives wait for review. Every audible clip edge the edit makes, whichever op makes it, is measured on its recording: one inside a sounding word, or through a sound it would leave a piece of, refuses the edit with the quiet second beside it. Audible clips playing the same moment of one recording in sync add up in the mix: an edit that plays a moment louder that way than its base version did is refused with the clips, the stretch and both levels. Make the change it names over that stretch alone (turning down the copy the edit added or changed, and another when that alone can't), or pass \`layeredSound\` when the layering is meant. Returns the change id, state, affected timeline ranges, the new version id and a diff.
 
 ${OPS_DOC}`,
     {
@@ -189,7 +202,7 @@ ${OPS_DOC}`,
       description: z.string().min(1).describe("Short past-tense plain-English summary for the chat of what changed"),
       reason: editReasonInput.describe("Why you proposed the whole change. Give this for an unnamed edit or when several edits share one suggestion card."),
       noteIds: z.array(z.string()).optional().describe("Review note ids this change responds to"),
-      fromVersion: z.string().optional().describe("Version the ops apply to. Defaults to the version you last read with timeline_get or timeline_at; leave it out unless you mean another version."),
+      fromVersion: z.string().optional().describe("Version the ops apply to. Defaults to the version you last read with timeline_get or timeline_at, or, after a save of yours, to the newest: no read is needed just for its id. Leave it out unless you mean another version."),
       range: z.object({ start: z.number().finite().nonnegative(), end: z.number().finite().positive() }).optional().describe("Only when every op is a rippleDelete across all tracks (no trackIds or pictureLayout): the base version's timeline range of these synchronized removals, local pauses included. Omit it for any other op; timelineEdits marks where those apply."),
       pictureLayout: z.union([z.object({ screenClipId: z.string(), cameraClipId: z.string(),
         presenter: InsetPresenter.optional(),
@@ -198,7 +211,10 @@ ${OPS_DOC}`,
         .describe("A camera inset over the two clips' overlap, placed on the presenter where `faces` finds one face: `presenter` sets its corner, how much of them shows, its shape, size and rounded corners (bottom right, head and shoulders, a quarter of the video when omitted); `framing` sets the transform outright instead. Omit pictureLayout to use the submitted clip transforms."),
       framing: z.union([FramingSpecSchema, z.array(FramingSpecSchema).min(1).max(20)]).optional()
         .describe("Optional camera framing ({ mediaId, trackId?, framings, to? }, same shape as timeline_framing, or an array of them) applied together on the base timeline or after any supplied operations or replacement. Save B-roll, graphics or other overlays with the camera moves made for them. Give each visual and its supporting moves a single timelineEdits entry, including any check or revision, so one Reject undoes both. Save independent zooms separately even when they overlap."),
-      withoutVisual: z.boolean().optional().describe("Save `framing` side-shifts (`align: \"left\" | \"right\"`) with nothing beside the speaker. Your skill or the editor's words say when an off-center framing over empty space is wanted."),
+      shots: z.array(ShotUseInput).min(1).max(30).optional()
+        .describe("The editor's saved shots to lay, each over its stretch, after any `ops`: the camera and screen framed and moved as the shot has them, its copies and shades added, your pictures put in its place. Laying one where a shot was replaces it"),
+      offerShot: OfferShotInput.optional().describe("Offer to keep a finished look, so later videos start from it exactly. Give it with a save or on its own. Scarlet shows the editor its picture when this request is done and asks once"),
+      withoutVisual: z.boolean().optional().describe("Save `framing` side-shifts (`align: \"left\" | \"right\"`) with nothing beside the speaker, and `shots` with a picture's place left empty. Your skill or the editor's words say when an off-center framing over empty space is wanted."),
       intent: intentInput,
       reviewGroup: reviewGroupInput,
       timelineEdits: timelineEditsInput,
@@ -208,7 +224,7 @@ ${OPS_DOC}`,
       layeredSound: z.boolean().optional().describe("The same moment of a recording is meant to play on two clips at once, louder together: the save keeps them and lists each such stretch in `layeredSound`. Leave it out otherwise"),
       briefPictures: BriefPicturesInput,
     },
-    async ({ ops, grades, timeline, description, reason, noteIds, fromVersion, intent, reviewGroup, autoApprove, timelineEdits, skipRender, range, pictureLayout, framing, withoutVisual, withdraws, layeredSound, briefPictures }) => {
+    async ({ ops, grades, timeline, description, reason, noteIds, fromVersion, intent, reviewGroup, autoApprove, timelineEdits, skipRender, range, pictureLayout, framing, shots, offerShot, withoutVisual, withdraws, layeredSound, briefPictures }) => {
       // Every clip edge the edit makes is measured on its recording, however the edit makes it: a ripple, a clip added
       // or trimmed, a whole new timeline. One pass built its video from added clips, which nothing measured, and began
       // a clip inside the end of an “uh”; the revision the editor then asked for trimmed that join by one frame, into
@@ -241,8 +257,11 @@ ${OPS_DOC}`,
         if (inside.length) throw new Error(inside.slice(0, 12).map(e => edgeInSoundText(e)).join("; ") +
           `${inside.length > 12 ? `; and ${inside.length - 12} more` : ""}. ${EDGES_IN_SOUND}`);
       };
-      if (grades && (timeline || ops || pictureLayout || range)) throw new Error("Use grades without ops, timeline, pictureLayout or ripple range.");
-      if (!ops?.length && !timeline && !framing && !grades) throw new Error("Provide either nonempty `ops`, a replacement `timeline`, `grades`, or `framing`.");
+      if (grades && (timeline || ops || pictureLayout || range || shots)) throw new Error("Use grades without ops, timeline, shots, pictureLayout or ripple range.");
+      if (!ops?.length && !timeline && !framing && !grades && !shots) {
+        if (offerShot) return json(await proposePipeline.offers.put(offerShot));
+        throw new Error("Provide either nonempty `ops`, a replacement `timeline`, `grades`, `framing` or `shots`.");
+      }
       if (ops && timeline) throw new Error("Provide only one of `ops` or `timeline`.");
       const batch = grades && proposalGrades(session, grades, fromVersion === "head" ? (await peekTimeline("head")).version : fromVersion);
       const version = batch?.version ?? fromVersion;
@@ -262,10 +281,15 @@ ${OPS_DOC}`,
       let insetNote: string | undefined;
       let dips: DipReport[] = [];
       const framingSnappedEdges: SnappedEdge[] = [];
+      const framingsLeftOut: string[] = [];
       const applyBundledFraming = async (cur: Timeline): Promise<{ timeline: Timeline; ops: TimelineOp[] }> => {
         if (!framing) return { timeline: cur, ops: [] };
         const { project } = await getProject();
-        const specs = Array.isArray(framing) ? framing : [framing];
+        const specs = coversFirst(cur, (Array.isArray(framing) ? framing : [framing]).map(asked => {
+          const { spec, leftOut } = framingsThatHold(asked, project.settings.fps);
+          if (leftOut) framingsLeftOut.push(leftOut);
+          return spec;
+        }));
         const generated: TimelineOp[] = [];
         let next = cur;
         for (const spec of specs) {
@@ -283,6 +307,20 @@ ${OPS_DOC}`,
           generated.push(...plan.ops);
           framingSnappedEdges.push(...plan.snappedEdges);
           next = applyOps(next, plan.ops);
+        }
+        return { timeline: next, ops: generated };
+      };
+      const laidShots: LaidShot[] = [];
+      const layShots = async (cur: Timeline): Promise<{ timeline: Timeline; ops: TimelineOp[] }> => {
+        const { project } = await getProject();
+        const generated: TimelineOp[] = [], clipIds = (tl: Timeline | null) => tl?.tracks.flatMap(t => t.clips.map(c => c.id)) ?? [], had = new Set(clipIds(before));
+        const added = new Set(clipIds(cur).filter(id => !had.has(id)));
+        let next = cur;
+        for (const use of [...shots ?? []].sort((a, b) => a.from - b.from)) {
+          const laid = await saved.lay(next, project, use, { added, ...(withoutVisual && { emptyPlaces: true }) });
+          laidShots.push(laid);
+          generated.push(...laid.ops);
+          next = laid.timeline;
         }
         return { timeline: next, ops: generated };
       };
@@ -406,6 +444,17 @@ ${OPS_DOC}`,
           body.ops = [...body.ops, ...insetOps];
           cur = applyOps(cur, insetOps);
         }
+        const steps = body.ops, written: TimelineOp[] = [];
+        if (shots) {
+          const laid = await layShots(cur);
+          written.push(...laid.ops);
+          body.ops = [...steps, ...written];
+          cur = laid.timeline;
+          // One shot with one picture is one decision: rejecting it takes the camera move and the shade with the card.
+          const pictures = laidShots.length === 1 ? laidShots[0]!.layers.filter(l => l.plays === "picture").at(-1) : undefined;
+          if (pictures?.clipIds.length === 1 && !framing) body.framedVisualId = pictures.clipIds[0];
+          if (reason && !timelineEdits?.length && !ops.length && !framing) body.timelineEdits = laidShots.map(l => ({ label: l.name, range: { start: round3(l.from), end: round3(l.to) }, reason }));
+        }
         if (framing) {
           if (!before || before.version === "draft") throw new Error("There is no saved timeline to frame yet.");
           const framed = await applyBundledFraming(cur);
@@ -420,9 +469,10 @@ ${OPS_DOC}`,
                 (op.op === "updateClip" && op.clipId === visual.clip.id))) {
             body.framedVisualId = visual.clip.id;
           }
-          // A camera move can name a piece one of these steps made, which has that id only in the dry run: the step is given it.
-          body.ops = [...(pieces.named(body.ops, framed.ops) ?? body.ops) as TimelineOp[], ...framed.ops];
+          written.push(...framed.ops);
         }
+        // A shot or a camera move can name a piece one of these steps made, which has that id only in the dry run: the step is given it.
+        body.ops = [...(pieces.named(steps, written) ?? steps) as TimelineOp[], ...written];
       } else {
         const parsed = WritableTimeline.safeParse({ ...timeline, projectId, version: (timeline as { version?: string })?.version ?? "draft" });
         if (!parsed.success) {
@@ -433,6 +483,7 @@ ${OPS_DOC}`,
         await refuseClipIssues(parsed.data);
         await refuseEdgesInSound(before, parsed.data);
         if (inset) body.timeline = applyOps(parsed.data, syncPictureOps((await getProject()).project, parsed.data, await insetLayout(parsed.data)));
+        if (shots) body.timeline = (await layShots(body.timeline)).timeline;
         if (framing) body.timeline = (await applyBundledFraming(body.timeline)).timeline;
       }
       const result = await propose(body, before, frameChanges, { briefPictures });
@@ -441,8 +492,10 @@ ${OPS_DOC}`,
       const ignored = result.isError || batch ? [] : [...new Set(ignoredValues(ops ?? timeline).map(row => JSON.stringify(row)))];
       const notes = [insetNote, fast.length ? `${FAST_RELEASE}: ${JSON.stringify(fast)}` : undefined,
         ignored.length ? `${IGNORED_VALUES}: [${ignored.join(",")}]` : undefined,
+        laidShots.length && !result.isError ? `shots: ${JSON.stringify(laidShots.map(shotReport))}` : undefined,
         dips.length ? `musicDips: ${JSON.stringify(dips)}` : undefined,
         framingSnappedEdges.length ? `framingSnappedEdges: ${JSON.stringify(framingSnappedEdges)}` : undefined,
+        framingsLeftOut.length ? framingsLeftOut.join(" ") : undefined,
         cutEdits.length ? `cutEdits: ${JSON.stringify(cutEdits.map(e => ({ op: e.op, at: round3(e.at), shift: round3(e.shift), ...(e.restored && { restored: true }), range: { start: round3(e.range.start), end: round3(e.range.end) } })))}` : undefined,
         layered.length ? `layeredSound (copies of one moment playing together, louder than the edit started): ${JSON.stringify(layered)}` : undefined].filter((n): n is string => !!n);
       // Each split join as it will play: when each voice comes in and goes out, and the words it brings in or drops.
@@ -451,6 +504,11 @@ ${OPS_DOC}`,
         for (const mediaId of new Set(splitJoins.flatMap(j => [j.left.mediaId, j.right.mediaId])))
           said.set(mediaId, await transcriptWords(mediaId, false).catch(withoutOnce(`failed to read the words of ${mediaId} beside a split join`, null)));
         notes.push(`Split joins: ${JSON.stringify(splitJoinEvidence(applyOps(before!, body.ops!), splitJoins, id => said.get(id)))}`);
+      }
+      if (offerShot && !result.isError) {
+        const saved = JSON.parse((result.content[0] as { text: string }).text) as { state: string; toVersion: string; notApplied?: unknown };
+        notes.push(JSON.stringify(saved.state === "approved" && !saved.notApplied ? await proposePipeline.offers.put(offerShot, saved.toVersion)
+          : { shotNotOffered: "This save isn't in the video yet. Offer the shot once it is." }));
       }
       return notes.length ? { ...result, content: [...result.content, ...notes.map(text => ({ type: "text" as const, text }))] } : result;
     },

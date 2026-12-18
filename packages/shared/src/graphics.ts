@@ -31,7 +31,8 @@ export const GraphicRenderRequest = z.object({
     .refine(b => b[0]! < b[2]! && b[1]! < b[3]!, "Use [left, top, right, bottom] with positive width and height")).min(1).max(8).optional(),
   /** The graphic this one revises: its files come along. */
   basedOn: Id.optional(),
-  retime: z.literal("stretch").optional(),
+  /** How its animation fits another length: all of it scaled, or its own clock kept. Without it, the picture of a saved shot stretches only where it sits still. */
+  retime: z.enum(["stretch", "keep"]).optional(),
   /** Library style guide id (or @slug) owning `graphicId`, to instantiate a saved HTML graphic without resending its HTML. */
   styleGuideId: z.string().trim().min(1).max(120).optional(),
   /** Saved HTML graphic id (or name) inside `styleGuideId`. */
@@ -43,6 +44,10 @@ export const GraphicRenderRequest = z.object({
   duration: z.number().positive().max(600).optional(),
   width: z.number().int().positive().max(8192).optional(),
   height: z.number().int().positive().max(8192).optional(),
+  /** The size of the place a saved shot gives this page, when that isn't the whole video: a page that sets out no size of its own is drawn at it. */
+  place: z.object({ width: z.number().int().positive().max(8192), height: z.number().int().positive().max(8192) }).optional(),
+  /** The size the video shows it at, 1 for its page filling the frame: how large its text comes out. */
+  shownAt: z.number().positive().max(20).optional(),
   fps: z.number().positive().max(120).optional(),
   name: z.string().trim().min(1).max(200).optional(),
   /** Timeline seconds to lay the check pictures over, on the head (or `checkVersion`) timeline. */
@@ -134,11 +139,17 @@ const GraphicCheck = z.object({
   opaqueBox: GraphicBox.optional(),
   /** Percent obscured by solid pixels in each requested rectangle, in order. */
   coveredPercent: z.array(z.number()).optional(),
+  /** How tall most of the text on the graphic is then, in percent of the video's height, with the graphic at its own size. */
+  textTall: z.number().optional(),
   /** Same moment and camera framing without the new overlay, for comparison. */
   backgroundJpeg: z.string().optional(),
   /** The graphic over the picture at that moment, base64 JPEG, when pictures were asked for. */
   jpeg: z.string().optional(),
 });
+
+/** A highlight that comes on in its own time over a picture's words: which words, and the graphic's seconds it comes on and reaches their end. `until` is when those words are gone from it, faded by half or off the picture, where that is before its last frame. */
+export const GraphicHighlight = z.object({ picture: z.string(), text: z.string(), from: z.number(), to: z.number(), until: z.number().optional() });
+export type GraphicHighlight = z.infer<typeof GraphicHighlight>;
 
 export const GraphicRenderResponse = z.object({
   /** Sampled layout at project resolution, without adding media. */
@@ -157,12 +168,17 @@ export const GraphicRenderResponse = z.object({
   installedFonts: z.array(z.string()).optional(),
   problems: z.array(z.string()),
   checks: z.array(GraphicCheck),
+  /** What of its text couldn't be read this time: how tall it is, so small words may go unsaid, or the lines of its pictures, so a crop that slices one or a highlight off its words may. */
+  textUnread: z.array(z.enum(["height", "pictures"])).optional(),
+  highlights: z.array(GraphicHighlight).optional(),
   keepClear: GraphicRenderRequest.shape.keepClear,
   /** Timeline seconds the checks were laid over, when there was a picture there. */
   checkAt: z.number().optional(),
   /** The saved edit behind the check pictures, even if the edit moved on while drawing. */
   checkVersion: z.string().optional(),
   width: z.number(), height: z.number(), fps: z.number(), duration: z.number(),
+  /** Its design was made for `made` seconds, and the part it sits still in was drawn longer or shorter to fit. With `pace`, its way in and its way out play that many times as fast. */
+  stillFitted: z.object({ made: z.number(), pace: z.number().optional() }).optional(),
   renderMs: z.number(),
   /** True when an identical rendered graphic already existed in this project and was reused without re-rendering. */
   reused: z.boolean().optional(),

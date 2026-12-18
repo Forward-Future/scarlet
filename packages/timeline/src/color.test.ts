@@ -2,6 +2,16 @@ import { describe, expect, it } from "vitest";
 import { parseColor } from "./color.js";
 import { RenderColor } from "./schemaBase.js";
 
+describe("RenderColor", () => {
+  it("saves a color written as CSS as the hex a project keeps, and says how to write one it can't read", () => {
+    for (const [css, hex] of [["rgba(0,0,0,0.72)", "#000000B8"], ["rgba(255, 255, 255, 1)", "#FFFFFF"], ["rgb(18, 52, 86)", "#123456"], ["RGBA(18 52 86 / 50%)", "#12345680"], ["#0f08", "#0f08"], ["red@0.4", "red@0.4"]]) {
+      expect(RenderColor.parse(css), css).toBe(hex);
+      expect(parseColor(RenderColor.parse(css)), css).toBeDefined();
+    }
+    for (const bad of ["rgba(0,0,0,72)", "rgb(300,0,0)", "rgba(0,0,0)x", "hsl(0, 0%, 0%)"]) expect(RenderColor.safeParse(bad).error?.issues[0]?.message, bad).toContain("give #RRGGBB");
+  });
+});
+
 describe("parseColor", () => {
   it("reads a named color in any case, with space around it", () => {
     expect(parseColor("red")).toEqual({ color: "red", alpha: 1, explicitAlpha: false });

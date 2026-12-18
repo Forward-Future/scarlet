@@ -42,20 +42,29 @@ describe("closing-check leftovers", () => {
       repeats: [{ id: "r1", phrase: "we strongly", first: { start: 30, end: 31 }, second: { start: 31.5, end: 32.4 } }],
       silences: [], shortPieces: [], quietPhrases: [],
       fragments: [{ id: "f1", at: 5, before: "Not something that the", after: "NSA says" }],
-      readBack: [], pictures: [{ id: "p1", kind: "underCover", from: 50, to: 52 }],
+      readBack: [], slips: [{ id: "s1", at: 40, heard: "the big bomb dropped. All— the major labs", source: { start: 90, end: 90.2 } }], pictures: [{ id: "p1", kind: "underCover", from: 50, to: 52 }],
       joins: [{ at: 12, side: "in", issue: "clipped", heard: "antum", expected: "Quantum" }],
     });
     expect(left.map(l => [l.id, l.start, l.what])).toEqual([
       ["f1", 4, "A sentence is divided at the cut: “Not something that the ‖ NSA says”"],
       ["join-12-in", 11.5, "A word sounds cut off at the cut: “antum” where “Quantum” is said"],
       ["r1", 30, "Plays twice: “we strongly”"],
-      ["p1", 50, "Text is hidden under an inset"],
+      ["s1", 40, "A word breaks off: “the big bomb dropped. All— the major labs”"],
+      ["p1", 50, "Part of the picture is hidden under an inset"],
     ]);
+  });
+
+  it("says what an inset hides: words read aloud, then text, then anything else", () => {
+    const said = (evidence: Record<string, unknown>) => leftovers({ repeats: [], silences: [], shortPieces: [], quietPhrases: [], fragments: [], readBack: [], slips: [], joins: [],
+      pictures: [{ id: "p", kind: "underCover", from: 1, to: 2, ...evidence }] })[0]!.what;
+    expect(said({ reads: [{ from: 1, to: 2, said: "a joint statement", underCover: 40 }], lines: ["A joint statement from"] })).toBe("Words read aloud are hidden under an inset: “a joint statement”");
+    expect(said({ lines: ["$0.20 / MTok"] })).toBe("Text is hidden under an inset: “$0.20 / MTok”");
+    expect(said({ coverHides: [{ box: [93.8, 63.9, 100, 75], hidden: 44 }] })).toBe("Part of the picture is hidden under an inset");
   });
 
   it("clamps padded leftover start times at zero in the opening second", () => {
     const left = leftovers({
-      repeats: [], silences: [], shortPieces: [], quietPhrases: [], pictures: [],
+      repeats: [], silences: [], shortPieces: [], quietPhrases: [], slips: [], pictures: [],
       joins: [{ at: 0.2, side: "in", issue: "clipped", heard: "el", expected: "Hello" }],
       readBack: [{ id: "rb1", at: 0.4, heard: "um", expected: "well" }],
       fragments: [{ id: "f1", at: 0.8, before: "We", after: "started" }],
