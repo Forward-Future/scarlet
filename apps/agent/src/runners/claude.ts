@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { writePrivateFile } from "../private-files.js";
 import { briefInput, COMPACTED, COMPACTING, COMPACTION_ENDED, CONTROL_DIR, DEFAULT_STALL_MS, isAuthError, isQuestionTool, nextPlanEvent, prettyToolName, questionText, refreshPromptWithoutShell, toolCallTarget, workspaceEnv, type RunAgentOptions, type RunAgentResult, type RunnerEvent } from "./types.js";
 import { earlyResult, exitError, jsonLine, resolveCli, runnerLog, spawnLines, tailSummary } from "./spawn.js";
-import { addUsage, claudeUsage, createUsageReporter, usageWithModel } from "./usage.js";
+import { addUsage, claudeUsage, createUsageReporter, mostUsage, usageWithModel } from "./usage.js";
 import { reportSteps, stepsReport, stepTokensFromUsage, type StepsReport } from "./usageSteps.js";
 import type { AgentUsage, PlanStep } from "@scarlet/shared";
 
@@ -129,10 +129,12 @@ export interface ClaudeParseState {
   /** The CLI opened a session. A resume that finds none fails before this. */
   started?: boolean;
   model?: string;
-  /** Totals from the result line (whole session). */
+  /** Totals from the result line, which leave out what helpers used. */
   usage?: AgentUsage;
-  /** Per API message, by message id, for a run stopped before its result line. */
+  /** Per API message, by message id: the run's tokens as it works, and all there is of one stopped before its result. */
   messageUsage: Record<string, AgentUsage>;
+  /** The API message being written now, by the helper call it is for (empty for the run's own). */
+  streaming: Record<string, string>;
   /** Chronological order of API message ids observed, for per-step cache-miss analysis. */
   messageOrder: string[];
   /** The agent's own plan, when the CLI was launched with its to-do tools. */
@@ -145,7 +147,7 @@ export interface ClaudeParseState {
 }
 
 export function newClaudeState(): ClaudeParseState {
-  return { texts: [], questionPosted: false, shouldStop: false, messageUsage: {}, messageOrder: [], plan: { steps: [], calls: {} } };
+  return { texts: [], questionPosted: false, shouldStop: false, messageUsage: {}, streaming: {}, messageOrder: [], plan: { steps: [], calls: {} } };
 }
 
 type ContentBlock =
@@ -153,6 +155,26 @@ type ContentBlock =
   | { type: "tool_use"; id: string; name: string; input: unknown }
   | { type: "tool_result"; tool_use_id: string; content?: unknown; is_error?: boolean }
   | { type: string; [k: string]: unknown };
+
+/** Note an API message's tokens. It is reported several times, and only the report that ends it has its real output. */
+function noteMessage(st: ClaudeParseState, id: string, raw: unknown, model: unknown): void {
+  const usage = claudeUsage(raw, typeof model === "string" ? model : st.model);
+  if (!usage) return;
+  if (!(id in st.messageUsage)) st.messageOrder.push(id);
+  st.messageUsage[id] = mostUsage(usage, st.messageUsage[id])!;
+}
+
+/** A message's tokens from the events of its stream: what it read as it starts, what it wrote as it ends. */
+function noteStreamEvent(msg: Record<string, unknown>, st: ClaudeParseState): void {
+  const event = msg.event as { type?: unknown; message?: { id?: unknown; model?: unknown; usage?: unknown }; usage?: unknown } | undefined;
+  const writer = typeof msg.parent_tool_use_id === "string" ? msg.parent_tool_use_id : "";
+  if (event?.type === "message_start" && typeof event.message?.id === "string") {
+    st.streaming[writer] = event.message.id;
+    noteMessage(st, event.message.id, event.message.usage, event.message.model);
+  } else if (event?.type === "message_delta" && st.streaming[writer]) {
+    noteMessage(st, st.streaming[writer], event.usage, undefined);
+  }
+}
 
 /** Parse one stream-json line from `claude -p --output-format stream-json --verbose`. */
 export function parseClaudeLine(line: string, st: ClaudeParseState): RunnerEvent[] {
@@ -187,7 +209,8 @@ export function parseClaudeLine(line: string, st: ClaudeParseState): RunnerEvent
           st.compacting = true;
           events.push(COMPACTING);
         }
-      } else if (st.compacting) {
+      } else if (st.compacting && msg.status !== "requesting") {
+        // "requesting" only says a call to the model went out, which a compaction makes too.
         st.compacting = false;
         events.push(COMPACTION_ENDED);
       }
@@ -210,14 +233,7 @@ export function parseClaudeLine(line: string, st: ClaudeParseState): RunnerEvent
   if (type === "assistant" || type === "user") {
     const message = msg.message as { id?: unknown; model?: unknown; usage?: unknown; content?: ContentBlock[] | string } | undefined;
     const content = message?.content;
-    if (type === "assistant" && typeof message?.id === "string") {
-      // One API message can arrive as several lines; the last carries its final count.
-      const usage = claudeUsage(message.usage, typeof message.model === "string" ? message.model : st.model);
-      if (usage) {
-        if (!(message.id in st.messageUsage)) st.messageOrder.push(message.id);
-        st.messageUsage[message.id] = usage;
-      }
-    }
+    if (type === "assistant" && typeof message?.id === "string") noteMessage(st, message.id, message.usage, message.model);
     if (typeof content === "string") {
       if (type === "assistant" && content.trim()) {
         st.texts.push(content);
@@ -298,13 +314,14 @@ export function parseClaudeLine(line: string, st: ClaudeParseState): RunnerEvent
     return events;
   }
 
-  // stream_event / partial messages / hooks: ignore quietly.
+  if (type === "stream_event") noteStreamEvent(msg, st);
+  // Hooks and anything else: ignore quietly.
   return events;
 }
 
-/** The run's usage: the result totals, else the sum of the messages seen before the process stopped. */
+/** The run's usage: the sum of its messages, or the result's totals where those say more. */
 export function claudeRunUsage(st: ClaudeParseState, model?: string): AgentUsage | undefined {
-  const usage = st.usage ?? Object.values(st.messageUsage).reduce<AgentUsage | undefined>(addUsage, undefined);
+  const usage = mostUsage(st.usage, Object.values(st.messageUsage).reduce<AgentUsage | undefined>(addUsage, undefined));
   return usageWithModel(usage, model);
 }
 
@@ -374,6 +391,8 @@ export function buildClaudeCommand(
     "stream-json",
     ...(opts.promptJpeg ? ["--input-format", "stream-json"] : []),
     "--verbose",
+    // A message's own lines carry the count it opened with; its real output comes only in these events.
+    "--include-partial-messages",
     "--mcp-config",
     mcpConfigPath,
     "--strict-mcp-config",
@@ -426,6 +445,7 @@ function mcpToolTimeout(user: string | undefined): string {
 
 /** Optional flags Scarlet passes to newer Claude Code CLIs that older versions reject on startup. */
 const CLAUDE_COMPAT_FLAGS: ReadonlyArray<readonly [flag: string, takesValue: boolean]> = [
+  ["--include-partial-messages", false],
   ["--restricted", false],
   ["--bare", false],
   ["--disable-slash-commands", false],

@@ -48,6 +48,18 @@ impl AgentUsage {
         }
     }
 
+    /// Two reports of the same tokens as one: the larger of each kind, since a later report of a count only grows.
+    pub fn most(self, other: &AgentUsage) -> AgentUsage {
+        AgentUsage {
+            model: self.model.or_else(|| other.model.clone()),
+            input_tokens: self.input_tokens.max(other.input_tokens),
+            output_tokens: self.output_tokens.max(other.output_tokens),
+            cache_read_tokens: self.cache_read_tokens.max(other.cache_read_tokens),
+            cache_write_tokens: self.cache_write_tokens.max(other.cache_write_tokens),
+            reasoning_tokens: self.reasoning_tokens.max(other.reasoning_tokens),
+        }
+    }
+
     /// Fill in the requested model when the CLI did not name one.
     pub fn or_model(mut self, model: Option<&str>) -> AgentUsage {
         if self.model.is_none() {

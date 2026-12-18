@@ -6,7 +6,7 @@ use super::plan::{flatten_tool_result, plan_call, plan_change, plan_result};
 use super::ClaudeState;
 use crate::host::runner::parse_json_object;
 use crate::host::types::{brief, brief_input, compacting_event, compaction_ended_event, is_question_tool, pretty_tool_name, prune_nulls, question_words, tool_call_target, value_text, RunnerEvent};
-use crate::host::usage::claude_usage;
+use crate::host::usage::{claude_usage, AgentUsage};
 
 /// A compaction Claude Code reports once it has happened: what set it off and the context's size before and after.
 fn compaction_event(meta: Option<&Value>) -> RunnerEvent {
@@ -16,6 +16,41 @@ fn compaction_event(meta: Option<&Value>) -> RunnerEvent {
         data.insert(to.into(), meta.and_then(|m| m.get(from)).cloned().unwrap_or(Value::Null));
     }
     RunnerEvent::with("log", "Context compacted", prune_nulls(data))
+}
+
+/// Note an API message's tokens. It is reported several times, and only the report that ends it has its real output.
+fn note_message(st: &mut ClaudeState, id: &str, usage: AgentUsage) {
+    let usage = match st.message_usage.get(id) {
+        Some(before) => usage.most(before),
+        None => {
+            st.message_order.push(id.to_string());
+            usage
+        }
+    };
+    st.message_usage.insert(id.to_string(), usage);
+}
+
+/// A message's tokens from the events of its stream: what it read as it starts, what it wrote as it ends.
+fn note_stream_event(msg: &Value, st: &mut ClaudeState) {
+    let Some(event) = msg.get("event") else { return };
+    let writer = msg.get("parent_tool_use_id").and_then(Value::as_str).unwrap_or_default();
+    match event.get("type").and_then(Value::as_str) {
+        Some("message_start") => {
+            let Some(id) = event.pointer("/message/id").and_then(Value::as_str) else { return };
+            st.streaming.insert(writer.to_string(), id.to_string());
+            let model = event.pointer("/message/model").and_then(Value::as_str).or(st.model.as_deref());
+            if let Some(usage) = claude_usage(event.pointer("/message/usage"), model) {
+                note_message(st, id, usage);
+            }
+        }
+        Some("message_delta") => {
+            let Some(id) = st.streaming.get(writer).cloned() else { return };
+            if let Some(usage) = claude_usage(event.get("usage"), st.model.as_deref()) {
+                note_message(st, &id, usage);
+            }
+        }
+        _ => {}
+    }
 }
 
 /// Parse one stream-json line from `claude -p --output-format stream-json --verbose`.
@@ -71,7 +106,8 @@ pub fn parse_claude_line(line: &str, st: &mut ClaudeState) -> Vec<RunnerEvent> {
                     st.compacting = true;
                     events.push(compacting_event());
                 }
-            } else if st.compacting {
+            } else if st.compacting && msg.get("status").and_then(Value::as_str) != Some("requesting") {
+                // "requesting" only says a call to the model went out, which a compaction makes too.
                 st.compacting = false;
                 events.push(compaction_ended_event());
             }
@@ -96,13 +132,9 @@ pub fn parse_claude_line(line: &str, st: &mut ClaudeState) -> Vec<RunnerEvent> {
         let message = msg.get("message");
         let content = message.and_then(|m| m.get("content"));
         if let (true, Some(id)) = (is_assistant, message.and_then(|m| m.get("id")).and_then(Value::as_str)) {
-            // One API message can arrive as several lines; the last carries its final count.
             let model = message.and_then(|m| m.get("model")).and_then(Value::as_str).or(st.model.as_deref());
             if let Some(usage) = claude_usage(message.and_then(|m| m.get("usage")), model) {
-                if !st.message_usage.contains_key(id) {
-                    st.message_order.push(id.to_string());
-                }
-                st.message_usage.insert(id.to_string(), usage);
+                note_message(st, id, usage);
             }
         }
         match content {
@@ -226,6 +258,9 @@ pub fn parse_claude_line(line: &str, st: &mut ClaudeState) -> Vec<RunnerEvent> {
         return events;
     }
 
-    // stream_event / partial messages / hooks: ignore quietly.
+    if kind == Some("stream_event") {
+        note_stream_event(&msg, st);
+    }
+    // Hooks and anything else: ignore quietly.
     events
 }

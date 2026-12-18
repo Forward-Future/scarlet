@@ -28,6 +28,31 @@ describe("token usage", () => {
     expect(claudeRunUsage(st, "opus")).toEqual({ ...zero, model: "opus", inputTokens: 7, outputTokens: 13, cacheReadTokens: 100, cacheWriteTokens: 50 });
   });
 
+  it("counts what Claude wrote as each message ends, not the count it opened with", () => {
+    // The order of claude 2.1.351 with --include-partial-messages: a tool's result can come before its message ends, and
+    // a helper's message comes while the run's own next one is being written. The result leaves the helper out.
+    const st = newClaudeState();
+    const seen = [
+      '{"type":"stream_event","event":{"type":"message_start","message":{"id":"msg_1","model":"claude-opus-5-5","usage":{"input_tokens":3,"cache_read_input_tokens":20000,"cache_creation_input_tokens":900,"output_tokens":2}}},"parent_tool_use_id":null}',
+      '{"type":"assistant","message":{"id":"msg_1","model":"claude-opus-5-5","content":[{"type":"tool_use","id":"t1","name":"mcp__scarlet__timeline_get","input":{}}],"usage":{"input_tokens":3,"cache_read_input_tokens":20000,"cache_creation_input_tokens":900,"output_tokens":2}},"parent_tool_use_id":null}',
+      '{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":"ok"}]},"parent_tool_use_id":null}',
+      '{"type":"stream_event","event":{"type":"message_delta","delta":{"stop_reason":"tool_use"},"usage":{"output_tokens":5000}},"parent_tool_use_id":null}',
+      '{"type":"stream_event","event":{"type":"message_start","message":{"id":"msg_3","model":"claude-opus-5-5","usage":{"input_tokens":3,"cache_read_input_tokens":20900,"cache_creation_input_tokens":100,"output_tokens":2}}},"parent_tool_use_id":null}',
+      '{"type":"assistant","message":{"id":"msg_2","model":"claude-opus-5-5","content":[{"type":"text","text":"It looks fine."}],"usage":{"input_tokens":7,"cache_read_input_tokens":100,"cache_creation_input_tokens":50,"output_tokens":2}},"parent_tool_use_id":"t0"}',
+      '{"type":"stream_event","event":{"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":3000}},"parent_tool_use_id":null}',
+      '{"type":"result","subtype":"success","is_error":false,"result":"Done","usage":{"input_tokens":6,"cache_read_input_tokens":40900,"cache_creation_input_tokens":1000,"output_tokens":8000}}',
+    ].map(line => {
+      parseClaudeLine(line, st);
+      const u = claudeRunUsage(st)!;
+      return [u.inputTokens, u.cacheReadTokens, u.cacheWriteTokens, u.outputTokens];
+    });
+    expect(seen).toEqual([
+      [3, 20000, 900, 2], [3, 20000, 900, 2], [3, 20000, 900, 2], [3, 20000, 900, 5000],
+      [6, 40900, 1000, 5002], [13, 41000, 1050, 5004], [13, 41000, 1050, 8002], [13, 41000, 1050, 8002],
+    ]);
+    expect(st.messageOrder).toEqual(["msg_1", "msg_3", "msg_2"]);
+  });
+
   it("reports nothing when a CLI gave no counts", () => {
     expect(claudeRunUsage(newClaudeState())).toBeUndefined();
     expect(claudeUsage({ service_tier: "standard" })).toBeUndefined();
