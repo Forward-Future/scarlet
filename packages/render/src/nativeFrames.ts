@@ -186,8 +186,11 @@ class FrameWorker {
         feeding = this.feed(input, request.frames.length * request.width * request.height * 1.5, source.signal)
           .catch(error => { inputError = error; this.stop(); });
       }
+      // A helper that is stuck is stopped. On a computer busy with other work a new one can take that long for its first picture, and
+      // FFmpeg would then take minutes over the section. So a movie nobody waits for gives it longer.
+      const patient = isMovie(request) && !request.editorWaiting;
       for (let i = 0; i < request.frames.length; ++i) {
-        this.deadline = setTimeout(stop, 15_000).unref();
+        this.deadline = setTimeout(stop, patient && !i ? 60_000 : 15_000).unref();
         const length = (await this.read(4)).readUInt32LE();
         const pixels = request.width * request.height;
         const movie = request.avc ?? request.hevc;

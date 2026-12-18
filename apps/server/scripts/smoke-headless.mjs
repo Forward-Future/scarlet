@@ -130,7 +130,7 @@ try {
   assert.ok(Math.abs(Number(probe.format.duration) - 2) < 0.1, stdout);
   const original = readFileSync(movie);
   await assert.rejects(save("movie.mp4"), { stderr: /already exists/i });
-  assert.deepEqual(readFileSync(movie), original);
+  assert.ok(readFileSync(movie).equals(original), "the refused export changed the movie");
   console.log("Headless CLI passed import, fixture transcription, editing, export and folder checks.");
 } finally {
   if (server?.pid && server.exitCode === null && !server.signalCode) {

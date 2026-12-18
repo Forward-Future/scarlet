@@ -552,6 +552,19 @@ describe.skipIf(process.platform === "win32")("resident frame helper", () => {
       expect(await by(plan)).not.toBe(kept);
     });
 
+    it("gives a movie made in the background a minute for its first picture, and the player and a seek fifteen seconds", async () => {
+      await helper("setTimeout(() => { for (const _ of request.frames) process.stdout.write(Buffer.concat([Buffer.from([16, 0, 0, 0]), Buffer.alloc(16)])); }, 400);");
+      const drawn = (job: Parameters<typeof renderFramePlan>[1]) => by(job).then(() => true, () => false);
+      const all = Promise.all([drawn(movie), drawn({ ...movie, editorWaiting: true }), drawn(plan)]);
+      await moment();
+      vi.advanceTimersByTime(20_000);
+      expect(await all).toEqual([true, false, false]);
+      const stuck = drawn(movie);
+      await moment();
+      vi.advanceTimersByTime(60_000);
+      expect(await stuck).toBe(false);
+    });
+
     it("gives back the player's encoder, and stops a process that doesn't answer", async () => {
       await helpers();
       const player = await by({ ...movie, packing: "nv12", avc: encoder, editorWaiting: true });

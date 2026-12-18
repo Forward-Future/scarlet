@@ -474,6 +474,20 @@ describe("engine upgrade bundle — real FFmpeg pixel and audio verification", (
     expect(early.left).toBeGreaterThan(late.left * 2);
   });
 
+  // FFmpeg refuses an expression that is nested about a hundred deep.
+  it("draws a speed that changes for a long time and a clip with hundreds of keyframes", async () => {
+    const project = makeBaseProject();
+    const keyframes = Array.from({ length: 240 }, (_, i) => ({ time: i / 20, ease: "linear" as const, transform: { scale: 1.2 + (i % 2) / 10 } }));
+    const speedKeyframes = [{ time: 0, speed: 0.2, ease: "linear" as const }, { time: 12, speed: 0.3, ease: "linear" as const }];
+    // The three seconds of the recording are red, green and blue. Both clips take twelve for them.
+    for (const changes of [{ speedKeyframes }, { speed: 0.25, keyframes }]) {
+      const tl = makeTimeline(project.id, [{ ...makeTrack("video", "V1"), clips: [makeMediaClip("rgb", 0, 3, 0, changes)] }]);
+      const frames = await renderRgbFrames(project, tl, { start: 0, end: 12 });
+      const brightest = [1, 6, 11].map(second => { const color = [...pixelAt(frames, second * FPS, 160, 90)]; return color.indexOf(Math.max(...color)); });
+      expect(brightest).toEqual([0, 1, 2]);
+    }
+  }, 30000);
+
   it("keeps ramped sound present through the last slice and out of the following shot in preview and export", async () => {
     const project = makeBaseProject();
     const file = path.join(dir, "ramp-tone.wav");

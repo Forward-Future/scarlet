@@ -49,6 +49,8 @@ async function draw(frames) {
 }
 const layer = (i, extra) => ({ path: source, time: i / 30, x: 0, y: 0, w: width, h: height, sx: 0, sy: 0, sw: 1, sh: 1, opacity: 1, radius: 0, shadow: false, ...extra });
 const every = extra => Array.from({ length: count }, (_, i) => [layer(i, extra)]);
+// Asks only whether pictures are the same or missing. Given the pictures, a failed assert.equal lists every byte and can fill the memory.
+const same = (a, b, what) => assert(a && b && a.equals(b), what), refused = async (frames, what) => assert(!await draw(frames), what + " was drawn");
 
 function compare(name, got, wanted, most, mean) {
   assert(got, name + ": " + errors);
@@ -87,9 +89,8 @@ assert.equal(changed(left, top), 0);
 assert.equal(changed(left + part[2] - 6, top + part[3] - 6), 0);
 assert(changed(left + 60, top) > 5 && changed(left, top + 60) > 5);
 // Only a part of the recording's own picture can be blurred.
-assert.equal(await draw(every({ blur: [[...part.with(2, width), 5, 5, 2, 1, 1, 0, 0]] })), undefined);
-assert.equal(await draw(every({ blur: [[1, 0, 20, 20, 5, 5, 2, 1, 1, 0, 0]] })), undefined);
-const same = (a, b, what) => assert(a && b && a.equals(b), what); // Printing two pictures that differ takes too long.
+await refused(every({ blur: [[...part.with(2, width), 5, 5, 2, 1, 1, 0, 0]] }), "a blurred part that leaves the picture");
+await refused(every({ blur: [[1, 0, 20, 20, 5, 5, 2, 1, 1, 0, 0]] }), "a blurred part that starts between two color samples");
 same(await draw(every({})), ff("-i", source, "-pix_fmt", "nv12", "-f", "rawvideo", "-"), "an untouched recording changed");
 
 // ---- An image in the request.
@@ -103,7 +104,7 @@ same(inside, await draw(frames(file)), "an image in the request looks different"
 const wanted = [16 + 219 * (.2126 * .2 + .7152 * .4 + .0722) * .48, 128 + 224 * (1 - .40066) / 1.8556 * .48, 128 + 224 * (.2 - .40066) / 1.5748 * .48];
 const second = size, colorAt = second + width * height + 80 * width + 200;
 [inside[second + at(200, 160)], inside[colorAt], inside[colorAt + 1]].forEach((code, i) => assert(Math.abs(code - wanted[i]) < 1.5, `the color came out as ${code} instead of ${wanted[i]}`));
-assert.equal(await draw(frames("data:image/png;base64,AAAA")), undefined);
+await refused(frames("data:image/png;base64,AAAA"), "a broken image");
 
 // ---- An image and a graphic are blurred as they are, before anything is drawn.
 const still = join(folder, "still.png"), graphic = join(folder, "graphic.mov");
