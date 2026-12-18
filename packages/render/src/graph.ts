@@ -849,8 +849,10 @@ async function writeFilterGraph(
         if (mask) lumaMasks.set(m, mask);
       }
     }
-    const lbl = applyLayerMotions(rawLbl, moves, W, H, c => ffColor(c), label, lines, m => lumaMasks.get(m), !!hdrOutput,
-      resizes ? undefined : layerSize(tf, W, H, source, smooth, frameAspect));
+    // A recording that fills the frame can have another shape by now, but that fits inside the frame as well.
+    const size = layerSize(tf, W, H, source, smooth, frameAspect), full = layerSize(tf, W, H, frameAspect ?? { width: W, height: H }, smooth, frameAspect);
+    const certain = !resizes || size?.width === full?.width && size?.height === full?.height;
+    const lbl = applyLayerMotions(rawLbl, moves, W, H, c => ffColor(c), label, lines, m => lumaMasks.get(m), !!hdrOutput, certain ? size : undefined, resizes && !smooth);
     const pos = smooth ? { x: "0", y: "0" } : overlayPosition(tf, shift ? `(t${signed(-shift)})` : "t");
     overlay(lbl, pos, moves, p, clip.blendMode);
   };

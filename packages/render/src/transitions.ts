@@ -57,6 +57,15 @@ function dimmedBy(strength: string, steps: number): string[] {
 /** The size to blur a layer at: with this much blur nothing is lost in one so much smaller, and it takes a fraction of the time. */
 const smallerBy = (sigma: number) => { let by = 1; while (sigma / (by * 2) >= 9) by *= 2; return by; };
 
+/**
+ * Steps on a layer made smaller in one direction, which gets its size back after them. Only the layer knows what that is, and
+ * keeps it in the shape of its pixels meanwhile (`inBlocks` in effects.ts).
+ */
+const narrowed = (width: string, steps: string, shrink = "area", grow = "bilinear") =>
+  `setsar=1,scale=w='${width}':h=ih:flags=${shrink},${steps},scale=w='round(iw*sar)':h=ih:flags=${grow},setsar=1`;
+const lowered = (height: string, steps: string) =>
+  `setsar=1,scale=w=iw:h='${height}':flags=area,${steps},scale=w=iw:h='round(ih/sar)':flags=bilinear,setsar=1`;
+
 /** Progress 0..1 across a motion at time variable `tVar` (`t` for overlay/scale/rotate, `T` for blend/geq). */
 function progress(m: TransitionMotion, tVar: "t" | "T" = "t"): string {
   const d = Math.max(1e-6, m.end - m.start);
@@ -140,6 +149,8 @@ export function applyLayerMotions(
   tenBit = false,
   /** The layer's own size, where it is certain. */
   size?: { width: number; height: number },
+  /** The layer can turn out smaller than that: it gets clear margins then, as stretching it would change its shape. */
+  smaller = false,
 ): string {
   if (!motions.length) return inLabel;
   let cur = inLabel;
@@ -148,8 +159,10 @@ export function applyLayerMotions(
   const layerFormat = `format=${full}`, top = tenBit ? 1023 : 255;
   // A step that puts two pictures together needs them the same size, so the layer is brought to it: it has it already.
   const sized = size && size.width >= 64 && size.height >= 64 ? size : undefined;
-  const own = sized ? `scale=w=${sized.width}:h=${sized.height},format=${plain}` : layerFormat;
   const toOwnSize = sized ? `scale=w=${sized.width}:h=${sized.height}` : "";
+  const inOwnSize = (format: string) => !sized ? format
+    : smaller ? `${format},pad=w=${sized.width}:h=${sized.height}:x=(ow-iw)/2:y=(oh-ih)/2:color=black@0` : `${toOwnSize},${format}`;
+  const own = sized ? inOwnSize(`format=${plain}`) : layerFormat;
 
   const pipe = (filters: string[]) => {
     if (!filters.length) return;
@@ -166,15 +179,18 @@ export function applyLayerMotions(
     lines.push(`${cur}${own},split=3${sLbl}${bLbl}${wLbl}`);
     // How much of the blurred picture shows is the same all over it, but `blend` worked that out for every pixel, at a second a
     // picture in 4K. A third picture with that one value everywhere, made from a few pixels, tells `maskedmerge` instead.
+    const value = `'${top}*${weight}'`, even = `geq=lum=${value}:cb=${value}:cr=${value}:a=${value}:i=nearest`;
+    const byX = smallerBy(sigmaX), byY = smallerBy(sigmaY);
     if (sized) {
-      const width = Math.ceil(sized.width / smallerBy(sigmaX)), height = Math.ceil(sized.height / smallerBy(sigmaY));
-      const value = `'${top}*${weight}'`;
+      const width = Math.ceil(sized.width / byX), height = Math.ceil(sized.height / byY);
       lines.push(`${bLbl}scale=w=${width}:h=${height}:flags=area,${layerFormat},${blur(sigmaX * width / sized.width, sigmaY * height / sized.height)},${toOwnSize}:flags=bilinear,format=${plain}${bdLbl}`);
-      lines.push(`${wLbl}crop=w=16:h=16:x=0:y=0,geq=lum=${value}:cb=${value}:cr=${value}:a=${value}:i=nearest,${toOwnSize}:flags=neighbor${mLbl}`);
+      lines.push(`${wLbl}crop=w=16:h=16:x=0:y=0,${even},${toOwnSize}:flags=neighbor${mLbl}`);
     } else {
-      lines.push(`${bLbl}${blur(sigmaX, sigmaY)}${bdLbl}`);
-      // A layer without its alpha that is given one again is opaque all over (`lut` would take ten bits for sixteen).
-      lines.push(`${wLbl}format=${full.replace("a", "")},${layerFormat},${dimmedBy(weight, top).join(",")},mergeplanes=0x03030303:${full}${mLbl}`);
+      // Across and down one after the other, each with next to no blur in the other direction.
+      const across = byX > 1 && narrowed(`max(16,ceil(iw/${byX}))`, blur(sigmaX / byX, byY > 1 ? 0.1 : sigmaY));
+      const down = byY > 1 && lowered(`max(16,ceil(ih/${byY}))`, blur(byX > 1 ? 0.1 : sigmaX, sigmaY / byY));
+      lines.push(`${bLbl}${[across, down].filter(Boolean).join(",") || blur(sigmaX, sigmaY)}${bdLbl}`);
+      lines.push(`${wLbl}${narrowed("16", even, "neighbor", "neighbor")}${mLbl}`);
     }
     lines.push(`${sLbl}${bdLbl}${mLbl}maskedmerge=${layerWindow(m)}${out}`);
     cur = out;
@@ -311,8 +327,8 @@ export function applyLayerMotions(
         const e = cubic(progress(m, "T"));
         const front = `(${e}*1.28-0.14)`;
         // The edge is wide and even, so it is worked out for a few pixels and grown to the layer's size.
-        const by = sized ? Math.max(1, 2 ** Math.floor(Math.log2(sized.width / 480))) : 1;
-        const x = by > 1 && sized ? `((X+0.5)/W-${fnum(0.5 / sized.width)})` : "X/W", y = by > 1 && sized ? `((Y+0.5)/H-${fnum(0.5 / sized.height)})` : "Y/H";
+        const by = Math.max(1, 2 ** Math.floor(Math.log2((sized?.width ?? W) / 480)));
+        const x = by > 1 ? `((X+${fnum(0.5 - 0.5 / by)})/W)` : "X/W", y = by > 1 && sized ? `((Y+${fnum(0.5 - 0.5 / by)})/H)` : "Y/H";
         let coord: string;
         if (m.direction === "right") coord = `(${x}+0.14*(${y}-0.5))`;
         else if (m.direction === "up") coord = `((1-${y})+0.14*(${x}-0.5))`;
@@ -321,7 +337,9 @@ export function applyLayerMotions(
         // Multiplied by a picture that is white in every plane but its alpha, the layer keeps its colours.
         const layer = nextLabel("tl"), edge = nextLabel("te"), shape = nextLabel("tm"), out = nextLabel("tw");
         lines.push(`${cur}${own},split=2${layer}${edge}`);
-        lines.push(`${edge}${sized ? `crop=w=${Math.ceil(sized.width / by)}:h=${Math.ceil(sized.height / by)}:x=0:y=0,` : ""}geq=lum=${top}:cb=${top}:cr=${top}:a='${top}*clip((${front}-${coord})/0.07+0.5,0,1)':i=nearest:${layerWindow(m)}${sized ? `,${toOwnSize}:flags=bilinear` : ""}${shape}`);
+        const drawn = `geq=lum=${top}:cb=${top}:cr=${top}:a='${top}*clip((${front}-${coord})/0.07+0.5,0,1)':i=nearest:${layerWindow(m)}`;
+        lines.push(`${edge}${sized ? `crop=w=${Math.ceil(sized.width / by)}:h=${Math.ceil(sized.height / by)}:x=0:y=0,${drawn},${toOwnSize}:flags=bilinear`
+          : by > 1 ? narrowed(`max(16,ceil(iw/${by}))`, drawn, "neighbor") : drawn}${shape}`);
         lines.push(`${layer}${shape}blend=all_mode=multiply:${layerWindow(m)}${out}`);
         cur = out;
       }
@@ -357,7 +375,7 @@ export function applyLayerMotions(
           // or punched in takes the matte across its own picture. Two sizes would stop the render.
           // Where its size isn't certain FFmpeg reads it from the layer, which FFmpeg 7.0 could wait for for ever.
           const fit = toOwnSize ? `${lumaMask}${toOwnSize}:flags=bicubic${sized};${base}null${under}` : `${lumaMask}${base}scale2ref=w=iw:h=ih:flags=bicubic${sized}${under}`;
-          const layer = `${cur}${toOwnSize && `${toOwnSize},`}${layerFormat}`;
+          const layer = `${cur}${inOwnSize(layerFormat)}`;
           if (tenBit) {
             // alphaextract and alphamerge are eight-bit, so the planes go apart and together again (`repeatCoverageAlpha`).
             const u = nextLabel("tpc"), v = nextLabel("tpd"), deep = nextLabel("tpg");
