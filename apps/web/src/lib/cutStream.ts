@@ -409,8 +409,10 @@ export function openCutStream(video: HTMLVideoElement, segments: TimeRange[], st
       const neededThrough = Math.max(landingSection, preroll?.last ?? current);
       const path = pathFrom(time, current, steps, neededThrough);
       // Give the next section the last second of *watching* time at any speed.
-      // WebKit can also stop just short of a seam without crossing it.
-      const imminent = playing && ready.has(current) && (video.readyState < 3 || nearEnd);
+      // WebKit can also stop just short of a seam without crossing it. A section that has only just gone in
+      // isn't at its seam: Chrome says it can't play it yet for a moment, with seconds of it still to show.
+      const imminent = playing && ready.has(current) && (nearEnd || video.readyState < 3 &&
+        !timeRanges(buffer.buffered).some(([a, b]) => mediaTime >= a - 0.05 && b - mediaTime > 0.5));
       const wantedSections = new Set(path);
       const essential = (i: number) => (i >= current && i <= neededThrough)
         || (imminent && (i === path[1] || (!!loop && current === ranges.length - 1 && i === 0)))

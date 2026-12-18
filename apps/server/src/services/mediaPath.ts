@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { realpathSync, rmSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
-import { isLinkedMedia, resolveMediaFileAsync, type MediaPathRef } from "@scarlet/render";
+import { isImagePath, isLinkedMedia, resolveMediaFileAsync, type MediaPathRef } from "@scarlet/render";
 import type { ProjectSummary } from "@scarlet/shared";
 import type { Ctx } from "../context.js";
 import { atomicWriteFileSync } from "../util.js";
@@ -13,6 +13,13 @@ export function isProjectFile(ctx: Ctx, resolved: string): boolean {
 }
 
 /**
+ * Whether FFmpeg would take a picture's path for a pattern and look for other files. `my%20dog.jpg`, a name saved from
+ * the web, has `%20d` in it: a number in a sequence of pictures. FFmpeg 8 and older also take `%[` or `%{` for one of
+ * names. Such a picture can only be read under another name.
+ */
+export const readsAsPattern = (path: string) => isImagePath(path) && /%(\d*d|[*?[\]{}])/.test(path);
+
+/**
  * Older versions could link one project's file into another. Include trashed projects, which can be restored.
  * Only resolve the local library path here. Links already store canonical paths and may be on offline drives.
  */
@@ -21,16 +28,33 @@ export function hasDependentMediaLinks(ctx: Ctx, projectId: string, file?: strin
     WHERE json_extract(json, '$.storage') = 'linked' AND (? IS NOT NULL OR project_id <> ?)`)
     .all(file ?? null, projectId) as { project_id: string; path: string }[];
   if (!rows.length) return false;
-  const target = file ?? ctx.paths.project(projectId);
-  const keys = new Set([samePathKey(target)]);
-  try { keys.add(samePathKey(realpathSync.native(target))); }
-  catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
-  const roots = [...keys];
+  const keys = pathKeys(file ?? ctx.paths.project(projectId)), roots = [...keys];
   return rows.some(({ project_id, path }) => {
     if (ignoredProjects?.has(project_id) || !path || !isAbsolute(path)) return false;
     const linked = samePathKey(path);
     return file ? keys.has(linked) : roots.some(root => isInsideDir(root, linked));
   });
+}
+
+/** A library path as Scarlet writes it, and as the disk has it. */
+function pathKeys(target: string): Set<string> {
+  const keys = new Set([samePathKey(target)]);
+  try { keys.add(samePathKey(realpathSync.native(target))); }
+  catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
+  return keys;
+}
+
+/**
+ * `hasDependentMediaLinks` for many files. Finding the links takes a read of the whole media table, so it is done once,
+ * when the first file is asked about.
+ */
+export function dependentMediaFiles(ctx: Ctx): (file: string) => boolean {
+  let links: Set<string> | undefined;
+  return file => {
+    links ??= new Set((ctx.db.prepare("SELECT json_extract(json, '$.path') AS path FROM media WHERE json_extract(json, '$.storage') = 'linked'")
+      .all() as { path: string | null }[]).flatMap(({ path }) => path && isAbsolute(path) ? [samePathKey(path)] : []));
+    return links.size > 0 && [...pathKeys(file)].some(key => links!.has(key));
+  };
 }
 
 /**

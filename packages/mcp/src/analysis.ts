@@ -217,27 +217,31 @@ export function fullTimelinePage(timeline: Timeline, opts: { from?: number; to?:
   const { from, to, maxChars } = opts;
   const windowFrom = from ?? 0;
   const scoped = from !== undefined || to !== undefined;
-  const inWindow = (c: Clip) => !scoped || (clipEnd(c) > windowFrom && (to === undefined || c.timelineIn < to));
+  // Pages break on whole milliseconds, which is how `from` is printed. Compared more finely, the clip a page is to begin
+  // with starts a little after its `from`, so that page could stop before the same clip and send the model back to itself.
+  // (1.005 * 1000 is 1004.999…, hence the millionth.)
+  const ms = (t: number) => Math.floor(t * 1000 + 1e-6), first = ms(windowFrom);
+  const inWindow = (c: Clip) => !scoped || ((ms(c.timelineIn) >= first || ms(clipEnd(c)) > first) && (to === undefined || c.timelineIn < to));
   const total = timeline.tracks.reduce((n, t) => n + t.clips.length, 0);
   const render = (cutoff?: number) => {
     let shown = 0;
     const tracks = timeline.tracks.map(t => {
       const clips = [...t.clips].sort((a, b) => a.timelineIn - b.timelineIn)
-        .filter(c => inWindow(c) && (cutoff === undefined || c.timelineIn < cutoff)).map(compactClip);
+        .filter(c => inWindow(c) && (cutoff === undefined || ms(c.timelineIn) < cutoff)).map(compactClip);
       shown += clips.length;
       return { ...withoutDefaults(t as Record<string, unknown>, { muted: false, hidden: false }), clips };
     });
     const markers = timeline.markers
-      .filter(m => (!scoped || (m.time >= windowFrom && (to === undefined || m.time < to))) && (cutoff === undefined || m.time < cutoff))
+      .filter(m => (!scoped || (ms(m.time) >= first && (to === undefined || m.time < to))) && (cutoff === undefined || ms(m.time) < cutoff))
       .map(m => withoutDefaults(m as Record<string, unknown>, { resolved: false }));
     const page = cutoff !== undefined
-      ? { page: `Clips starting before ${round3(cutoff)} s: ${shown} of ${total}. Call timeline_get with format full and from=${Math.floor(cutoff * 1000) / 1000}${to !== undefined ? ` and to=${round3(to)}` : ""} to read on.` }
+      ? { page: `Clips starting before ${cutoff / 1000} s: ${shown} of ${total}. Call timeline_get with format full and from=${cutoff / 1000}${to !== undefined ? ` and to=${round3(to)}` : ""} to read on.` }
       : scoped ? { page: `Clips in ${round3(windowFrom)}–${to !== undefined ? round3(to) : "end"} s: ${shown} of ${total}.` } : {};
     return JSON.stringify({ ...timeline, tracks, markers, ...page });
   };
   const whole = render();
   if (!maxChars || whole.length <= maxChars) return whole;
-  const starts = [...new Set(timeline.tracks.flatMap(t => t.clips.filter(inWindow).map(c => c.timelineIn)).filter(t => t > windowFrom))].sort((a, b) => a - b);
+  const starts = [...new Set(timeline.tracks.flatMap(t => t.clips.filter(inWindow).map(c => ms(c.timelineIn))).filter(t => t > first))].sort((a, b) => a - b);
   if (!starts.length) return whole;
   let lo = 0, hi = starts.length - 1, best = 0;
   while (lo <= hi) {

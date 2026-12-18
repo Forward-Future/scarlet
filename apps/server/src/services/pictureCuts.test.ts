@@ -1,5 +1,13 @@
-import { describe, expect, it } from "vitest";
-import { cutsIn } from "./pictureCuts.js";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { probeMedia, resolveFfprobe, runCapture } from "@scarlet/render";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import type { Ctx } from "../context.js";
+import { ffmpeg } from "../render/ffmpeg.js";
+import { cutsIn, pictureCuts } from "./pictureCuts.js";
+import type { VideoMedia } from "./pictureReading.js";
+import { fullProxyVariants, previewIdentity } from "./previewPictures.js";
 
 const cols = 8, rows = 4, cells = cols * rows;
 /** Frames 1/30 s apart whose cells are `grey(frame, cell)`. */
@@ -80,5 +88,82 @@ describe("cutsIn", () => {
     // Fast continuous pan across all frames has uniform high frame-to-frame motion and zero cuts.
     const pan = frames(24, (f, c) => 30 + ((f * 15 + (c % cols) * 20) % 160));
     expect(await cutsIn(pan.greys, pan.times, cols, rows)).toEqual([]);
+  });
+});
+
+describe("when a recording's picture cuts", () => {
+  let root: string;
+  beforeEach(() => {
+    root = mkdtempSync(join(tmpdir(), "picture-cuts-"));
+    mkdirSync(join(root, "media"));
+    mkdirSync(join(root, "proxies"));
+  });
+  afterEach(() => rmSync(root, { recursive: true, force: true }));
+
+  const ctx = () => ({
+    paths: { root, tmp: join(root, "tmp"), waveforms: () => join(root, "waveforms"), media: () => join(root, "media") },
+    log: () => {}, track: <T>(p: Promise<T>) => p, settings: () => ({ render: { hwaccel: "none" } }),
+    projectSignal: () => new AbortController().signal, mediaSignal: () => new AbortController().signal,
+  }) as unknown as Ctx;
+  /** A recording that turns from black to white, or back, at each of `cuts`, by its source's frames. */
+  const record = (file: string, rate: string, seconds: number, cuts: number[], filters = "", ...encode: string[]) => ffmpeg(["-f", "lavfi", "-i",
+    `color=c=black:s=64x36:r=${rate}:d=${seconds},drawbox=c=white:t=fill:enable='mod(${cuts.map(n => `gte(n,${n})`).join("+")},2)'${filters}`,
+    "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-fps_mode", "passthrough", ...encode, "-y", file]);
+  async function imported(name: string): Promise<VideoMedia> {
+    const { fps, duration, width, height, hasAlpha } = await probeMedia(join(root, "media", name));
+    return { id: "med_1", projectId: "prj_1", kind: "video", path: name, hash: name, fps, duration, width, height, hasAlpha } as VideoMedia;
+  }
+  /** Each frame's own second, from the file's timestamps. */
+  async function frameSeconds(name: string) {
+    const { stdout } = await runCapture(resolveFfprobe(), ["-v", "error", "-select_streams", "v:0", "-show_entries", "packet=pts_time:format=start_time",
+      "-of", "json", join(root, "media", name)]);
+    const { packets, format } = JSON.parse(stdout.toString()) as { packets: { pts_time: string }[]; format: { start_time: string } };
+    return packets.map(p => Number(p.pts_time) - Number(format.start_time)).sort((a, b) => a - b);
+  }
+
+  it.each<[string, string, string, number, number[], number[], string?, ...string[]]>([
+    ["at 23.976 frames a second, after its first minute", "a.mp4", "24000/1001", 76, [240, 1736], [240, 1736]],
+    ["at 29.97 frames a second, after its first minute", "b.mp4", "30000/1001", 70, [302, 1953], [302, 1953]],
+    ["at 60 frames a second", "c.mp4", "60", 12, [301, 450], [301, 450]],
+    ["at 50 frames a second", "d.mp4", "50", 8, [101, 203, 304], [101, 203, 304]],
+    ["whose file keeps whole milliseconds", "e.mkv", "30", 8, [100, 161], [100, 161]],
+    ["whose rate wanders, as a phone's does", "f.mp4", "30", 12, [100, 211, 305], [100, 211, 305],
+      ",settb=1/90000,setpts='round((N/29.97+0.006*sin(N*1.7))*90000)'", "-enc_time_base", "1/90000", "-video_track_timescale", "90000"],
+    // A screen recorder's file: a frame now and then, and a burst of them where the screen changes. Its 9th frame is the first of the burst.
+    ["that keeps a frame only when the screen changes", "g.mp4", "60", 12, [301], [9], ",select='not(mod(n,37))+between(n,301,305)'"],
+    // Its second minute is read from a still part on: the first picture of that is the one on screen, not the one that ends it.
+    ["that stands still from one minute into the next", "j.mp4", "10", 80, [700], [501], ",select='not(between(n,501,699))'"],
+  ])("gives the new picture's first frame its own second in a recording %s", async (_, name, rate, seconds, cuts, frames, filters, ...encode) => {
+    await record(join(root, "media", name), rate, seconds, cuts, filters, ...encode);
+    const at = await frameSeconds(name);
+    const found = await pictureCuts(ctx(), await imported(name), {}, { waitMs: 60_000 });
+    expect(found).toMatchObject({ done: true });
+    expect(found.cuts.map(c => c.exactAt)).toEqual(frames.map(n => expect.closeTo(at[n]!, 5)));
+    expect(found.cuts.map(c => c.at)).toEqual(frames.map(n => expect.closeTo(at[n]!, 3)));
+  });
+
+  it("gives it the recording's second when its preview copy is read", async () => {
+    // The recording's sound starts 10 ms before its picture, which its copy leaves out. The copy turns white later, which says it was read.
+    const picture = join(root, "picture.mp4");
+    await record(picture, "60", 6, [97]);
+    await ffmpeg(["-itsoffset", "0.01", "-i", picture, "-f", "lavfi", "-i", "anullsrc=r=48000:cl=mono", "-t", "6", "-c:v", "copy", "-c:a", "aac", "-y", join(root, "media", "h.mp4")]);
+    const media = await imported("h.mp4"), at = await frameSeconds("h.mp4");
+    expect(at[0]).toBeCloseTo(0.01, 4);
+    const { local } = await previewIdentity(join(root, "media"), media);
+    await record(fullProxyVariants(join(root, "proxies"), [local], media.height, media.width)[0]!.file, "60", 6, [101]);
+    const { cuts } = await pictureCuts(ctx(), media, {}, { waitMs: 60_000 });
+    expect(cuts.map(c => c.exactAt)).toEqual([expect.closeTo(at[101]!, 5)]);
+  });
+
+  it("reads a damaged recording, whose errors land among its frames' seconds in FFmpeg's log", async () => {
+    const file = join(root, "media", "i.mp4");
+    await ffmpeg(["-f", "lavfi", "-i", "color=c=0x404040:s=320x180:r=60:d=4,noise=alls=8:allf=t,negate=enable='gte(n,60)'",
+      "-c:v", "libx264", "-preset", "ultrafast", "-g", "60", "-pix_fmt", "yuv420p", "-y", file]);
+    const bytes = readFileSync(file);
+    for (let i = 0; i < 200; i++) bytes.write("damaged", Math.floor(bytes.length * (0.4 + 0.55 * i / 200)));
+    writeFileSync(file, bytes);
+    const found = await pictureCuts(ctx(), await imported("i.mp4"), {}, { waitMs: 60_000 });
+    expect(found).toMatchObject({ done: true, readSeconds: 4 });
+    expect(found.cuts[0]?.exactAt).toBeCloseTo(1, 5);
   });
 });

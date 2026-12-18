@@ -130,6 +130,19 @@ it("imports only after permission, proposes every use and leaves both recordings
   expect(prepare).not.toHaveBeenCalledWith(projectId, expect.any(String), "transcript");
 });
 
+it("suggests a replacement once when its call was stopped after that and is made again", async () => {
+  await take("new", "Mix colors", 2, 1.5);
+  const stop = new AbortController(), save = ScarletClient.prototype.proposeChangeSummary;
+  vi.spyOn(ScarletClient.prototype, "proposeChangeSummary").mockImplementationOnce(async function (this: ScarletClient, ...args) {
+    const saved = await save.apply(this, args);
+    stop.abort("Stopped");
+    return saved;
+  });
+  await expect(client.callTool({ name: "media_replace", arguments: { mediaId: "original", align: "none", newMediaId: "new" } }, undefined, { signal: stop.signal })).rejects.toThrow("Stopped");
+  const again = result(await replace({ newMediaId: "new" }));
+  expect((await editor.changes(projectId)).changes.map(c => c.id)).toEqual([again.changeId]);
+});
+
 it("reports a take with no matching words without creating a change", async () => {
   await take("other", "different script", 0, 1);
   expect(result(await replace({ newMediaId: "other", align: "transcript" }))).toMatchObject({

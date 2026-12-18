@@ -1,4 +1,5 @@
 import fs, { mkdtemp, rename, rm, writeFile } from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it, vi } from "vitest";
@@ -73,6 +74,25 @@ it.each(["copy", "auto"] as const)("gives a recording its name once all of it is
     }, stop.signal)).rejects.toThrow();
     expect(await fs.readdir(media)).toEqual([copied.path]);
   } finally { await ctx.close(); vi.restoreAllMocks(); await rm(dir, { recursive: true, force: true }); }
+});
+
+it.each(["path", "upload"] as const)("keeps a finished file from a %s that a scanner on Windows holds for a moment", async type => {
+  const dir = await mkdtemp(join(tmpdir(), "scarlet-local-copy-"));
+  const { ctx } = createApp({ dataDir: join(dir, "library"), env: {}, log() {} });
+  try {
+    const project = ctx.repos.projects.insert(createProject("Import"));
+    const source = join(dir, "recording.png");
+    await writeFile(source, "fixture");
+    vi.spyOn(ctx.render, "probeMedia").mockResolvedValue({ kind: "image", duration: 0, hasAudio: false });
+    ctx.repos.settings.update({ mediaStorage: "copy" });
+    const publish = vi.spyOn(fs, "rename").mockRejectedValueOnce(Object.assign(new Error("EPERM: operation not permitted"), { code: "EPERM" }));
+    syncBuiltinESMExports();
+    const copied = await ingestMedia(ctx, project, { type, path: source, hash: "known" }, {
+      transcription: { provider: undefined, revision: 0, signal: new AbortController().signal },
+    });
+    expect(publish).toHaveBeenCalledTimes(2);
+    expect(await fs.readFile(join(ctx.paths.media(project.id), copied.path), "utf8")).toBe("fixture");
+  } finally { vi.restoreAllMocks(); syncBuiltinESMExports(); await ctx.close(); await rm(dir, { recursive: true, force: true }); }
 });
 
 it("keeps both microphone waveforms warm and reads replacements and legacy JSON", async () => {

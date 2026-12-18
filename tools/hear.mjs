@@ -249,7 +249,7 @@ async function listenOnce({ ffmpeg, agy, model, clip, from, to, question, pick }
     }
     const read = readReply(reply, words);
     if (!read.repeated) return { heard: false, again: true, text: `${model} did not repeat the check sentence, so the sound did not reach it. It answered:\n${reply}` };
-    if (clip && !read.heard) return { heard: false, again: true, text: `${model} repeated the check sentence but said nothing about the clip. It answered:\n${reply}` };
+    if (clip && (!read.heard || /^\W*DID NOT HEAR\b/.test(read.heard))) return { heard: false, again: true, text: `${model} repeated the check sentence but said nothing about the clip. It answered:\n${reply}` };
     return { heard: true, text: read.heard ?? "", tokens: message.usage?.total_tokens };
   } finally {
     rmSync(folder, { recursive: true, force: true });
@@ -334,8 +334,9 @@ export async function main(argv, { env = process.env, print = line => console.lo
     return got.heard ? 0 : 2;
   }
   const asks = [];
-  // Run as a package script, the folder the command was typed in is INIT_CWD, not the package's own.
-  const typedIn = env.INIT_CWD || process.cwd();
+  // Run as a package script, the folder the command was typed in is INIT_CWD, not the package's own. A shell that some
+  // other script started has INIT_CWD too, and there it names the folder that script was typed in.
+  const typedIn = (env.npm_lifecycle_event === "hear" && env.INIT_CWD) || process.cwd();
   for (const given of opts.files) {
     const clip = resolve(typedIn, given);
     const name = `${basename(clip)}${opts.to !== undefined ? ` ${opts.from ?? 0}-${opts.to} s` : opts.from ? ` from ${opts.from} s` : ""}`;
@@ -351,10 +352,12 @@ export async function main(argv, { env = process.env, print = line => console.lo
     }
     const about = await describe(ffmpeg, clip);
     const span = (opts.to ?? about.seconds ?? Infinity) - (opts.from ?? 0);
+    // Past the clip's end only the check sentence would play, and repeating that would count as having heard the clip.
+    const end = Math.min(opts.to ?? Infinity, about.seconds ?? Infinity);
     if (!about.sound) asks.push({ name, refused: about.error ? `ffmpeg could not read it (${about.error})` : "it has no sound" });
-    else if (!(span > 0)) asks.push({ name, refused: `--from and --to leave nothing of it${about.seconds ? ` (it is ${about.seconds.toFixed(1)} s long)` : ""}` });
+    else if (!(end - (opts.from ?? 0) > 0)) asks.push({ name, refused: `--from and --to leave nothing of it${about.seconds ? ` (it is ${about.seconds.toFixed(1)} s long)` : ""}` });
     else if (span > MOST_SECONDS) asks.push({ name, refused: `${Number.isFinite(span) ? `${Math.round(span)} s is` : "it is"} too long to judge by ear in one listen; use --from and --to for a passage of up to ${MOST_SECONDS} s` });
-    else asks.push({ name, clip });
+    else asks.push({ name: opts.to > end + 0.01 ? `${basename(clip)} ${opts.from ?? 0}-${+end.toFixed(2)} s` : name, clip });
   }
   // Four at a time: each listen is a model run of its own.
   const results = new Array(asks.length);

@@ -37,6 +37,10 @@ export interface ProbeResult {
   hasAlpha?: boolean;
   /** A moving picture's declared colour (`MediaAsset.color`). The fallback adapter doesn't read it. */
   color?: MediaAsset["color"];
+  /** How a still's file keeps its picture (`MediaAsset.still`). The fallback adapter doesn't read it. */
+  still?: MediaAsset["still"];
+  /** One tile's size, for a still kept in tiles: what an import from before `still` saved as the photo's. */
+  tileSize?: { width?: number; height?: number };
   kind: MediaKind;
   /** The container identified by the decoder, independent of the supplied filename. */
   formatName?: string;
@@ -119,6 +123,8 @@ export interface RenderAdapter {
     log?: LogConversion;
     /** A LUT file drawn on the frame after its colour is made ordinary. The fallback adapter leaves it out. */
     lut?: string;
+    /** The recording's size when the file is a preview copy of it, for the colour of one that names none. The fallback adapter leaves it as decoded. */
+    recording?: { width?: number; height?: number };
     /** True when the asset is known to be a still image regardless of filename extension. */
     still?: boolean;
     /** Only this area of the picture, as fractions of it, and labelled percent lines over it. */
@@ -126,7 +132,7 @@ export interface RenderAdapter {
   makeProxy(input: string, output: string, opts: {
     height?: number; audioTrack?: MediaAsset["audioTrack"]; checkpointDir?: string; checkpointConcurrency?: number;
     takePriorityTime?: () => number | undefined; range?: TimeRange; hwaccel?: RenderOptions["hwaccel"];
-    preserveAlpha?: boolean; signal?: AbortSignal; onProgress?: (p: number) => void; onFallback?: (stage: "decode" | "encode") => void;
+    preserveAlpha?: boolean; log?: LogConversion; signal?: AbortSignal; onProgress?: (p: number) => void; onFallback?: (stage: "decode" | "encode") => void;
   }): Promise<void>;
   /** True when footage proxies can be encoded on the GPU. The fallback adapter never can. */
   hardwareProxies?(hwaccel: RenderOptions["hwaccel"]): Promise<boolean>;

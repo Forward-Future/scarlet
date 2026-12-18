@@ -11,7 +11,7 @@ cbuffer Layer : register(b0) {
     float4 border;   // Color in the target's own codes, and opacity.
     float4 shadow;   // Offset as the turned layer sees it, sigma, opacity.
     float4 tint;     // The shadow's color in the target's own codes.
-    float4 source;   // One over the texture's size, most samples a side in a check, 1 to shift a check's colors.
+    float4 source;   // One over the texture's size, most samples a side in a check.
     float4 map;      // The source pixel at the corner of `dest`, and the step to the next canvas pixel. Negative when mirrored.
     float4 turn;     // Cosine and sine of the clockwise turn about the middle, 1 when there is one, 1 with a color table.
     float4 mask;     // The middle and half the size of a rounded rectangle that the finished layer is seen through.
@@ -397,15 +397,7 @@ float4 colorMain(float4 at : SV_Position) : SV_Target {
         [branch] if (turn.w > 0) color = graded(color);
         [branch] if (canvas.z > 0 || turn.w > 0) color = decoded(color);
     } else color = straight(q);
-    color = dress(color, at.xy, q);
-    [branch] if (source.w > 0) {
-        // FFmpeg's check pictures hold Rec. 709 samples in a JPEG, which is read as Rec. 601. A model
-        // compares them with these, so these come out the same.
-        const float y = dot(color.rgb, luminance);
-        const float2 rb = color.rb - y;
-        color.rgb = y + float3(.8903 * rb.x, -.4535 * rb.x - .1855 * rb.y, .9549 * rb.y);
-    }
-    return color;
+    return dress(color, at.xy, q);
 }
 float4 colorBlend(float4 at : SV_Position) : SV_Target {
     const float2 q = upright(at.xy);

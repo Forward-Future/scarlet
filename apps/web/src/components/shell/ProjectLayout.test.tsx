@@ -4,7 +4,7 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { createMemoryRouter, MemoryRouter, Route, RouterProvider, Routes, useLoaderData, useLocation } from "react-router-dom";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
-import { ScarletApiError } from "@scarlet/shared";
+import { ScarletApiError, type LinkedDevicesView } from "@scarlet/shared";
 import { api } from "../../lib/client";
 import { rememberDevice } from "../../lib/deviceScope";
 import { saveRemoteSnapshot } from "../../lib/remoteSnapshot";
@@ -20,6 +20,15 @@ vi.mock("../../lib/client", async (original) => {
   const { MockClient } = await import("../../lib/mock/MockClient");
   return { ...client, api: new MockClient(() => "test") };
 });
+
+/** What this computer's own engine says of its linked computers. Unset, this is a build that has none. */
+const link = vi.hoisted(() => ({ view: undefined as LinkedDevicesView | undefined }));
+vi.mock("../../lib/linkedDevices", async original => ({
+  ...await original<typeof import("../../lib/linkedDevices")>(),
+  get devicesAvailable() { return !!link.view; },
+  deviceCall: async () => link.view,
+  reconnectDevice: async () => link.view,
+}));
 
 const initial = useProjectStore.getState();
 afterEach(() => {
@@ -59,6 +68,31 @@ it("restores a trashed project from a deep link and opens the original destinati
     expect(container.querySelector("output")?.textContent).toBe(link);
     expect(restore).toHaveBeenLastCalledWith(project.id);
     expect((await api.trash()).projects.some(p => p.id === project.id)).toBe(false);
+  } finally {
+    await act(() => root.unmount());
+  }
+});
+
+it("lists a project restored from its own page at once, though the library was being read just then", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const { project } = await api.createProject({ name: "Portrait rough cut" });
+  await api.deleteProject(project.id);
+  const before = await api.projects();
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  try {
+    await act(async () => root.render(<MemoryRouter initialEntries={[`/p/${project.id}`]}><Routes>
+      <Route path="/p/:id" element={<ProjectLayout />} />
+    </Routes></MemoryRouter>));
+    await act(async () => vi.waitFor(() => expect(container.querySelector("button")?.textContent).toBe("Restore project")));
+    // Asked for before the project is taken back, and answered after.
+    let answer!: (library: typeof before) => void;
+    vi.spyOn(api, "projects").mockReturnValueOnce(new Promise(resolve => { answer = resolve; }));
+    void useProjectStore.getState().loadList();
+    await act(async () => container.querySelector("button")!.click());
+    await act(async () => vi.waitFor(() => expect(useProjectStore.getState().current?.id).toBe(project.id)));
+    await act(async () => answer(before));
+    await act(async () => vi.waitFor(() => expect(useProjectStore.getState().list.map(p => p.name)).toContain("Portrait rough cut")));
   } finally {
     await act(() => root.unmount());
   }
@@ -214,6 +248,67 @@ it("shows the remembered state greyed out with Reconnecting and Go to Projects w
     await act(() => root.unmount());
     localStorage.clear();
   }
+});
+
+it("says a linked computer that turns this one away is no longer linked, and why one that answers can't open the project", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  localStorage.clear();
+  const { project } = await api.createProject({ name: "Interview" });
+  const deviceId = "11111111-1111-4111-8111-111111111111";
+  link.view = {
+    state: "on", device: { id: "22222222-2222-4222-8222-222222222222", name: "MacBook Pro" },
+    peers: [{ id: deviceId, name: "Mac Studio", online: true, status: "online" }],
+  };
+  rememberDevice({ id: deviceId, name: "Mac Studio" });
+  vi.useFakeTimers();
+  onTestFinished(() => { vi.useRealTimers(); link.view = undefined; localStorage.clear(); });
+  const wait = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+  const address = `/p/${project.id}?device=${deviceId}`;
+  const container = document.createElement("div");
+  const show = async () => {
+    useProjectStore.setState(initial, true);
+    const root = createRoot(container);
+    await act(async () => root.render(<MemoryRouter initialEntries={[address]}><Routes>
+      <Route path="/p/:id" element={<ProjectLayout />}><Route index element={<Destination />} /></Route>
+    </Routes></MemoryRouter>));
+    return root;
+  };
+
+  // The Mac Studio removed this computer while it was asleep: it is there, and turns this one away.
+  let read = vi.spyOn(api, "workspace").mockRejectedValue(new ScarletApiError(403, "forbidden", "forbidden"));
+  let root = await show();
+  // It also does for a moment while its own link starts, so the first refusal isn't its last word.
+  await wait(1000);
+  expect(container.textContent).not.toContain("no longer linked");
+  await wait(5000);
+  expect(container.querySelector(".remote-reconnect-title")?.textContent).toBe("Mac Studio is no longer linked");
+  expect(container.querySelector(".remote-reconnect-card")?.textContent).toContain("Link Mac Studio again in Settings to open its projects.");
+  // Linked again, the project opens by itself.
+  read.mockRestore();
+  await wait(10_000);
+  expect(container.querySelector("output")?.textContent).toBe(address);
+  await act(async () => root.unmount());
+
+  // One that says outright that it removed this computer isn't listed any more by then.
+  read = vi.spyOn(api, "workspace").mockRejectedValue(new ScarletApiError(410, "unlinked", "MacBook Pro was removed on Mac Studio."));
+  const { view } = link;
+  link.view = { ...view!, peers: [] };
+  root = await show();
+  await wait(1000);
+  expect(container.querySelector(".remote-reconnect-title")?.textContent).toBe("Mac Studio is no longer linked");
+  link.view = view;
+  read.mockRestore();
+  await act(async () => root.unmount());
+
+  // A fault on a computer that is there reads as it does for a project on this one.
+  read = vi.spyOn(api, "workspace").mockRejectedValue(new ScarletApiError(500, "internal_error", "database disk image is malformed"));
+  root = await show();
+  await wait(30_000);
+  expect(container.querySelector(".remote-reconnect-card")).toBeNull();
+  expect(container.textContent).toContain("Couldn’t open the project");
+  expect(container.textContent).toContain("database disk image is malformed");
+  expect(read).toHaveBeenCalledTimes(1);
+  await act(async () => root.unmount());
 });
 
 it("keeps Projects visible until the snapshot is ready and opens once without waiting for history", async () => {

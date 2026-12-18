@@ -302,9 +302,80 @@ fn counts_what_claude_wrote_as_each_message_ends() {
     assert_eq!(st.message_order, ["msg_1", "msg_3", "msg_2"]);
 }
 
+/// Input, output, cache read and cache write tokens.
+type Counts = [u64; 4];
+
+/// A message as Claude Code prints it, with the count it began with: its output is hardly there. `helper` is the call
+/// that started the helper it is from.
+fn message(id: &str, [input, output, read, write]: Counts, helper: Option<&str>) -> String {
+    json!({"type":"assistant","parent_tool_use_id":helper,"message":{"id":id,"model":"sample-model","content":[{"type":"text","text":id}],
+        "usage":{"input_tokens":input,"output_tokens":output,"cache_read_input_tokens":read,"cache_creation_input_tokens":write}}}).to_string()
+}
+
+/// The result line of one turn. A newer Claude Code also says what each model used since the line before.
+fn turn_end([input, output, read, write]: Counts, since: Option<&[(&str, Counts)]>) -> String {
+    let mut line = json!({"type":"result","subtype":"success","is_error":false,"result":"Done.",
+        "usage":{"input_tokens":input,"output_tokens":output,"cache_read_input_tokens":read,"cache_creation_input_tokens":write}});
+    if let Some(since) = since {
+        line["model_usage_since_last_result"] = since.iter().map(|(model, [input, output, read, write])| (model.to_string(),
+            json!({"inputTokens":input,"outputTokens":output,"cacheReadInputTokens":read,"cacheCreationInputTokens":write}))).collect();
+    }
+    line.to_string()
+}
+
+fn counts(usage: Option<AgentUsage>) -> Counts {
+    let u = usage.unwrap();
+    [u.input_tokens, u.output_tokens, u.cache_read_tokens, u.cache_write_tokens]
+}
+
+/// The counts are those of runs of claude 2.1.345: a command or a helper that ends in the background starts another
+/// turn, and each turn ends in a result line of its own.
+#[test]
+fn adds_up_the_turns_and_the_helpers_of_a_run() {
+    let used = |lines: &[String]| {
+        let mut st = ClaudeState::default();
+        feed(&lines.iter().map(String::as_str).collect::<Vec<_>>(), &mut st);
+        counts(claude_run_usage(&st, None))
+    };
+    // A command left in the background. Its turn counts from its first message on.
+    let mut run = vec![message("m1", [2000, 3, 0, 10000], None), message("m2", [300, 3, 10000, 3000], None),
+        turn_end([2300, 7000, 10000, 13000], Some(&[("sample-model", [2300, 7000, 10000, 13000])]))];
+    assert_eq!(used(&run), [2300, 7000, 10000, 13000]);
+    run.push(message("m3", [300, 3, 13000, 500], None));
+    assert_eq!(used(&run), [2600, 7003, 23000, 13500]);
+    run.push(turn_end([300, 700, 13000, 500], Some(&[("sample-model", [300, 700, 13000, 500])])));
+    assert_eq!(used(&run), [2600, 7700, 23000, 13500]);
+
+    // A helper's tokens are in no turn's own count.
+    let mut run = vec![message("m1", [2000, 3, 0, 10000], None), message("m2", [300, 3, 10000, 1500], None),
+        message("h1", [1000, 3, 0, 4000], Some("t1")), message("h2", [200, 3, 4000, 2500], Some("t1")), message("m3", [300, 3, 11500, 900], None),
+        turn_end([2300, 2300, 10000, 11500], Some(&[("sample-model", [2600, 2900, 21500, 12400]), ("sample-model-small", [1200, 6000, 4000, 6500])]))];
+    assert_eq!(used(&run), [3800, 8900, 25500, 18900]);
+    // The next line has nothing new to add.
+    run.push(turn_end([300, 600, 11500, 900], Some(&[])));
+    assert_eq!(used(&run), [3800, 8900, 25500, 18900]);
+
+    // An older Claude Code gives each turn's own count and no more. The messages count wherever they say more.
+    let mut run = vec![message("m1", [2000, 3, 0, 10000], None), turn_end([2300, 7000, 10000, 13000], None), message("m3", [300, 3, 13000, 500], None)];
+    assert_eq!(used(&run), [2300, 7000, 13000, 13000]);
+    run.push(turn_end([300, 700, 13000, 500], None));
+    assert_eq!(used(&run), [2300, 700, 13000, 10500]);
+}
+
+/// The engine reads off the largest step whether a follow-up can carry on in the session, and a helper's isn't in it.
+#[test]
+fn keeps_a_helpers_messages_out_of_the_runs_steps() {
+    let mut st = ClaudeState::default();
+    feed(&[&message("m1", [100, 3, 0, 60000], None), &message("h1", [4, 3, 0, 130000], Some("t1")), &message("m2", [50, 3, 60100, 1500], None)], &mut st);
+    let report = claude_steps_report(&st).unwrap();
+    assert_eq!((report.steps, report.peak_context, report.misses), (2, 61650, vec![]));
+    assert_eq!(counts(claude_run_usage(&st, None)), [154, 9, 60100, 191500]);
+}
+
 #[cfg(unix)]
 mod runs {
     use super::super::*;
+    use super::{counts, message, turn_end};
     use serde_json::{json, Value};
     use crate::host::runner::testing::{fake_cli, options};
 
@@ -439,6 +510,58 @@ mod runs {
         assert_eq!((run.question.as_deref(), run.session_id.as_deref()), (Some("Keep the cold open?"), Some("s1")));
     }
 
+    /// A run of a Claude Code that prints `lines` and stays, until its question or the editor's Stop at "stop here".
+    /// `saved` is the session it leaves: files by their path in the run's project folder.
+    async fn stopped_run(lines: &[String], saved: &[(&str, String)]) -> RunResult {
+        use crate::host::workspace::{claude_project_dir, real_path};
+        let dir = tempfile::tempdir().unwrap();
+        let (cwd, config) = (dir.path().join("task"), dir.path().join("claude"));
+        std::fs::create_dir(&cwd).unwrap();
+        let project = claude_project_dir(&real_path(&cwd).unwrap(), &config).unwrap();
+        for (name, text) in saved {
+            let file = project.join(name);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, text).unwrap();
+        }
+        let lines: Vec<&str> = std::iter::once(INIT).chain(lines.iter().map(String::as_str)).collect();
+        let (mut opts, _) = options("claude", &cwd, Some(fake_cli(dir.path(), &lines, "sleep 30")));
+        opts.env.insert("CLAUDE_CONFIG_DIR".into(), config.to_string_lossy().into_owned());
+        let stop = opts.cancel.clone();
+        opts.on_event = Arc::new(move |ev| if ev.text == "stop here" { stop.cancel() });
+        run_claude(opts).await
+    }
+
+    /// The counts are those of runs of claude 2.1.345, which prints a message as it begins and saves it as it ended.
+    #[tokio::test]
+    async fn counts_a_stopped_run_from_the_session_claude_code_saved() {
+        let ask = [
+            message("m1", [2000, 3, 0, 10000], None), message("m2", [300, 3, 10000, 2000], None), message("m3", [300, 3, 12000, 6500], None),
+            json!({"type":"assistant","message":{"id":"m3","content":[{"type":"tool_use","id":"q1","name":"mcp__scarlet__task_question","input":{"text":"Which take?"}}],
+                "usage":{"input_tokens":300,"output_tokens":3,"cache_read_input_tokens":12000,"cache_creation_input_tokens":6500}}}).to_string(),
+            json!({"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"q1","content":"Question posted"}]}}).to_string(),
+        ];
+        // The session also holds the run before this one, and its last line was cut short.
+        let saved = [message("before", [9000, 9000, 9000, 9000], None), message("m1", [2000, 1200, 0, 10000], None), message("m2", [300, 6000, 10000, 2000], None),
+            message("m3", [300, 9000, 12000, 6500], None), message("m3", [300, 9000, 12000, 6500], None), r#"{"type":"assistant","message":{"id":"m3","us"#.into()].join("\n");
+        let run = stopped_run(&ask, &[("s1.jsonl", saved)]).await;
+        assert_eq!((run.question.as_deref(), counts(run.usage)), (Some("Which take?"), [2600, 16200, 22000, 18500]));
+        // Nothing saved: what was printed counts.
+        assert_eq!(counts(stopped_run(&ask, &[]).await.usage), [2600, 9, 22000, 18500]);
+
+        // Stopped by the editor in its second turn. The first one's result line has its messages, saved as they are too,
+        // and a helper's are saved in a file of its own.
+        let (m1, m2) = (message("m1", [2000, 3, 0, 10000], None), message("m2", [300, 3, 10000, 3000], None));
+        let turn = turn_end([2300, 7000, 10000, 13000], Some(&[("sample-model", [2300, 7000, 10000, 13000])]));
+        let stop = message("stop here", [300, 3, 13000, 500], None);
+        let run = stopped_run(&[m1, m2, turn, message("h1", [1000, 3, 0, 4000], Some("t1")), stop], &[
+            ("s1.jsonl", [message("m1", [2000, 3000, 0, 10000], None), message("m2", [300, 4000, 10000, 3000], None), message("stop here", [300, 700, 13000, 500], None)].join("\n")),
+            ("s1/subagents/agent-1.jsonl", message("h1", [1000, 2500, 0, 4000], None)),
+            ("s1/subagents/agent-1.meta.json", "{}".into()),
+        ]).await;
+        assert!(run.aborted, "{run:?}");
+        assert_eq!(counts(run.usage), [3600, 10200, 23000, 17500]);
+    }
+
     #[tokio::test]
     async fn finishes_a_run_whose_question_was_refused_without_asking_the_editor() {
         let dir = tempfile::tempdir().unwrap();
@@ -530,6 +653,40 @@ mod runs {
         let run = run_claude(opts).await;
         assert_eq!((run.ok, run.error.as_deref(), run.aborted, run.timed_out), (false, Some("cancelled"), true, false));
         assert_eq!(run.usage.as_ref().map(|u| u.output_tokens), Some(2), "a cancelled run's tokens still count");
+    }
+
+    /// Claude Code waits for a command it left running about as long as a run may stay silent. That wait gets to end
+    /// first, and when it doesn't, the answer it gave still stands.
+    #[tokio::test]
+    async fn keeps_the_answer_of_a_run_that_fell_silent_after_giving_it() {
+        let done = r#"{"type":"result","subtype":"success","is_error":false,"result":"Tightened the intro."}"#;
+        crate::util::test_log::capture();
+        let stall = std::time::Duration::from_secs(8);
+        let silent = |task: &'static str, lines: Vec<&'static str>| async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (mut opts, _) = options("claude", dir.path(), Some(fake_cli(dir.path(), &lines, "sleep 30")));
+            opts.stall = Some(stall);
+            opts.task = Some(task.into());
+            let spoke = Arc::new(Mutex::new(std::time::Instant::now()));
+            let last = spoke.clone();
+            opts.on_event = Arc::new(move |ev| if ev.kind == "result" { *last.lock().unwrap() = std::time::Instant::now() });
+            let run = run_claude(opts).await;
+            let waited = spoke.lock().unwrap().elapsed();
+            (run, waited)
+        };
+        let ((answered, waited), (working, _)) = tokio::join!(
+            silent("tsk_answered", vec![INIT, TEXT, done]), silent("tsk_working", vec![INIT, done, INIT, TEXT]),
+        );
+        assert_eq!((answered.ok, answered.error.as_deref(), answered.summary.as_str()), (true, None, "Tightened the intro."), "{answered:?}");
+        assert!(!answered.stalled && !answered.timed_out, "{answered:?}");
+        assert!(waited >= stall + stall / 5, "stopped after {waited:?}");
+        // A turn begun since then is work under way again.
+        assert_eq!((working.ok, working.error.as_deref(), working.stalled), (false, Some("stalled"), true), "{working:?}");
+        // The log gives the silence each was allowed.
+        for (task, allowed) in [("tsk_answered", "9s"), ("tsk_working", "8s")] {
+            let (_, line) = crate::util::test_log::find(&[&format!("task {task}: process (pid "), "wrote nothing"]).expect("no log line for the run");
+            assert!(line.contains(&format!("wrote nothing for {allowed} and was stopped after")), "{line}");
+        }
     }
 
     #[tokio::test]

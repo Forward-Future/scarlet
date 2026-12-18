@@ -85,6 +85,18 @@ describe("working row activity", () => {
       .toBe("The framing is ready.\n\n• Cropped the camera.\n• Kept the inset width.");
   });
 
+  it.each(["brief", "full"] as const)("keeps an answer whose web address is in backticks in a %s reply, and still leaves commands and ids out", mode => {
+    const answer = "I found the clip you meant at `https://example.com/watch?v=abc_d` and put it at 1:20.";
+    const noise = ["Created `chg_123`.", "Try `ffprobe https://example.com/movie`.", "Run `curl https://example.com/a`.", "Saved `https://example.com/a -> clip_a`."];
+    expect(editConfirmation([...noise, answer].join("\n"), undefined, mode)).toBe(answer.replaceAll("`", ""));
+  });
+
+  it("ends a line that introduces a list at its colon", () => {
+    const reply = "I made two changes:\n- Cut the pause at 0:20\n- Raised the music";
+    expect(editConfirmation(reply)).toBe("I made two changes: Cut the pause at 0:20. Raised the music.");
+    expect(editConfirmation(reply, undefined, "full")).toBe("I made two changes:\n• Cut the pause at 0:20.\n• Raised the music.");
+  });
+
   it.each(["brief", "full"] as const)("keeps video setup advice in a %s reply without printing commands or diagnostics", mode => {
     const reply = [
       "Your copy of FFmpeg is too old for previews.",

@@ -1,10 +1,13 @@
 import { useContext, useEffect, useRef, type RefObject } from "react";
 import { PageCovered } from "./pageVisibility";
+import { isComposing } from "./composing";
 import { keyboardFocused } from "./focusRing";
 import { player } from "./player";
 import { usePlayerStore } from "../stores/player";
-import { matchesBinding, matchesShortcut, SHORTCUT_ACTIONS, useShortcutsStore, type KeyEventLike } from "../stores/shortcuts";
+import { matchesShortcut, SHORTCUT_ACTIONS, useShortcutsStore, type KeyEventLike } from "../stores/shortcuts";
 import { markedRangeOf, useUiStore } from "../stores/ui";
+
+export { isComposing };
 
 export function isEditableTarget(t: EventTarget | null): boolean {
   if (!(t instanceof HTMLElement)) return false;
@@ -43,15 +46,6 @@ export function releaseTextField(target: EventTarget | null) {
 /** Release focus after a pointer click so Space returns to playback; keyboard activation keeps focus. */
 export function blurOnPointerClick(e: { detail: number; currentTarget: HTMLElement }) {
   if (e.detail) e.currentTarget.blur();
-}
-
-/**
- * True while an input method (Japanese, Chinese, Korean…) is composing. Safari
- * reports the Enter that commits a composition with isComposing false but
- * keyCode 229, so check both before treating Enter as "send".
- */
-export function isComposing(e: { nativeEvent?: KeyboardEvent; keyCode?: number; isComposing?: boolean }): boolean {
-  return !!(e.nativeEvent?.isComposing ?? e.isComposing) || e.keyCode === 229;
 }
 
 /** True while any video or audio on the page is playing. */
@@ -166,8 +160,8 @@ export function isModifiedWorkspaceShortcut(e: KeyboardEvent, owner?: Element | 
   } else if (document.querySelector('dialog[open], [role="dialog"], [role="menu"], [data-shortcut-overlay]')) {
     return false;
   }
-  const { bindings } = useShortcutsStore.getState();
-  return SHORTCUT_ACTIONS.some(a => a.scope === "workspace" && a.id !== "clearRange" && !!bindings[a.id] && (bindings[a.id]!.includes("Mod+") || bindings[a.id]!.includes("Alt+")) && matchesBinding(e, bindings[a.id]));
+  // A Mac keyboard can need Option to type a plain key like \, so what counts is the match and not a modifier in its name.
+  return SHORTCUT_ACTIONS.some(a => a.scope === "workspace" && a.id !== "clearRange" && matchesShortcut(e, a.id));
 }
 
 export function useHotkeys(onDown: KeyHandler, onUp?: KeyHandler, owner?: RefObject<HTMLElement | null>) {
@@ -213,7 +207,12 @@ export function useComparisonShortcut(enabled: boolean, toggle: () => void, owne
   }, undefined, owner);
 }
 
-/** True when `e` matches the user's configured Clear Marked Range shortcut (Option+X / Alt+X by default). */
-export function matchesClearRangeKey(e: { key: string; code?: string; altKey: boolean; metaKey: boolean; ctrlKey: boolean; shiftKey: boolean }): boolean {
+/**
+ * True when `e` matches the user's configured Clear Marked Range shortcut (Option+X / Alt+X by default). The empty message
+ * box has it too, but not one that only types: that letter is the first of the words.
+ */
+export function matchesClearRangeKey(e: KeyEventLike & { target?: EventTarget | null }): boolean {
+  const { clearRange } = useShortcutsStore.getState().bindings;
+  if (isTextEntry(e.target ?? null) && /^(Shift\+)?(.|Space)$/u.test(clearRange ?? "")) return false;
   return matchesShortcut(e, "clearRange");
 }

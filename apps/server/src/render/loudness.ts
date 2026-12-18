@@ -2,12 +2,12 @@ import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { readFile, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { audioMapArgs, heardAudioKey, LOCAL_MEDIA_INPUT, type HeardAudio } from "@scarlet/render";
+import { audioMapArgs, heardAudioKey, LOCAL_MEDIA_INPUT, resolveFfmpeg, type HeardAudio } from "@scarlet/render";
 import type { SoundLevels } from "@scarlet/shared";
 import type { Ctx } from "../context.js";
 import { logId } from "../logText.js";
 import { AnalysisCache } from "../services/analysisCache.js";
-import { FFMPEG, ffmpegPosition } from "./ffmpeg.js";
+import { ffmpegPosition } from "./ffmpeg.js";
 
 export type { SoundLevels };
 export interface Loudness { integratedLufs: number | null; loudnessRangeLu: number | null; truePeakDbtp: number | null }
@@ -35,7 +35,7 @@ function measureLoudness(file: string, from: number | undefined, to: number | un
   args.push(...LOCAL_MEDIA_INPUT, "-i", file, "-vn", ...audioMapArgs(audio, { filters: `ebur128=peak=true:framelog=${onMoment ? "info" : "verbose"}` }), "-f", "null", "-");
   return new Promise((resolve, reject) => {
     signal.throwIfAborted();
-    const child = spawn(FFMPEG, args, { windowsHide: true, stdio: ["ignore", "ignore", "pipe"] });
+    const child = spawn(resolveFfmpeg(), args, { windowsHide: true, stdio: ["ignore", "ignore", "pipe"] });
     let stderr = "";
     const onAbort = () => child.kill("SIGKILL");
     signal.addEventListener("abort", onAbort, { once: true });
@@ -153,7 +153,7 @@ function measureSoundLevels(file: string, from: number | undefined, to: number |
   args.push(...LOCAL_MEDIA_INPUT, "-i", file, "-vn", ...audioMapArgs(audio, { filters }), "-ar", String(SOUND_LEVEL_RATE), "-ac", "2", "-f", "f32le", "pipe:1");
   return new Promise((resolve, reject) => {
     signal.throwIfAborted();
-    const child = spawn(FFMPEG, args, { windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
+    const child = spawn(resolveFfmpeg(), args, { windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
     const blocks: Array<[number, number]> = [];
     let leftover = Buffer.alloc(0);
     let stderr = "";

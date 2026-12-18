@@ -75,7 +75,7 @@ function indexedLayers(timeline: Timeline) {
       if (key !== undefined) return key;
       if (c.kind === "media") {
         // A transition changes the picture only around its join; `transitionAt` samples it there.
-        const { id, pictureLayer, timelineIn, sourceIn, sourceOut, label, audioFadeIn, audioFadeOut, videoFadeIn, videoFadeOut, transitionIn, ...rest } = c;
+        const { id, pictureLayer, timelineIn, sourceIn, sourceOut, label, audioFadeIn, audioFadeOut, videoFadeIn, videoFadeOut, transitionIn, splitEdit, ...rest } = c;
         // Splitting a clip shifts its local keyframe times while retaining the
         // same animation at each source frame.
         const onSource = <K extends { time: number }>(keys: K[]) => keys.map(k => ({
@@ -197,13 +197,16 @@ export function changedSpots(before: Timeline, after: Timeline, opts: { gap?: nu
   const tracksAfter = indexedLayers(after);
   const durA = timelineDuration(after);
   const durB = timelineDuration(before);
+  // Both sides of a join: footage put back between them starts where the shot before it ends.
   const mapped = boundaries(before)
-    .map((b) => toAfter(b))
+    .flatMap((b) => [toAfter(b, "left"), toAfter(b, "right")])
     .filter((x): x is number => x !== null);
   // A fixed-clock scope check must not merge adjacent edges across a selection boundary.
   const tolerance = opts.fixedClock ? 1e-6 : 1e-4;
   const points = uniqueSorted([...boundaries(after), ...mapped], tolerance).filter((p) => p <= durA + 1e-4);
   const spots: ChangedSpot[] = [];
+  // Where the old version is as a segment starts, and the stretch of footage it doesn't play that the segment is part of.
+  let at = 0, unplayed: ChangedSpot | undefined;
 
   // Segments whose content differs.
   for (let i = 0; i < points.length - 1; i++) {
@@ -211,16 +214,38 @@ export function changedSpots(before: Timeline, after: Timeline, opts: { gap?: nu
     const q = points[i + 1]!;
     if (q - p < tolerance) continue;
     const mid = (p + q) / 2;
-    const mb = toBefore(mid);
+    // The middle of a single frame reads as the footage either side of it. One put back between them has neither edge there.
+    const lone = q - p < 1 / fps + REBASE_EPS && !sameFrame(p, q, fps) && toBefore(p, "right") === null && toBefore(q, "left") === null;
+    const mb = lone ? null : toBefore(mid);
     if (mb !== null && sameCanvas) {
       const a = signature(tracksAfter, mid);
       const b = signature(tracksBefore, mb);
-      if (sameLayers(a.video, b.video, fps) && sameLayers(a.captions, b.captions, fps) && sameLayers(a.audio, b.audio, fps)) continue;
+      if (sameLayers(a.video, b.video, fps) && sameLayers(a.captions, b.captions, fps) && sameLayers(a.audio, b.audio, fps)) {
+        at = mb + q - mid;
+        continue;
+      }
     }
     const bp = toBefore(p, "right") ?? mb;
     const bq = toBefore(q, "left") ?? mb;
-    const b0 = bp ?? bq ?? Math.min(mid, durB);
-    const b1 = bq ?? bp ?? b0;
+    let b0 = bp ?? bq;
+    let b1 = bq ?? bp;
+    if (b0 !== null && b1 !== null) at = b1;
+    else {
+      if (!unplayed || p >= unplayed.after.end) {
+        let j = i + 1;
+        while (j < points.length - 1 && toBefore(points[j]!, "right") === null) j++;
+        const end = points[j]!;
+        const next = toBefore(end, "right") ?? durB;
+        unplayed = { after: { start: p, end }, before: { start: at, end: sameFrame(at, next, fps) ? at : Math.max(at, next) } };
+      }
+      // Where the old version goes straight on, it came in. Otherwise it took the place of what that played up to there, and
+      // counts in the middle of it: a change to the shot beside a swapped one doesn't meet the swap.
+      const { after: run, before: place } = unplayed;
+      const middle = place.start + (mid - run.start) * Math.min(1, (place.end - place.start) / (run.end - run.start));
+      const half = place.end > place.start ? 0.5 / fps : 0;
+      b0 = middle - half;
+      b1 = middle + half;
+    }
     spots.push({ after: { start: p, end: q }, before: { start: Math.min(b0, b1), end: Math.max(b0, b1) } });
   }
 
@@ -258,7 +283,14 @@ function mergeSpots(spots: ChangedSpot[], gap: number): ChangedSpot[] {
   return out;
 }
 
+/** Footage that came in there: none of the old version was under it. */
+export const cameIn = (before: TimeRange): boolean => before.end - before.start <= REBASE_EPS;
+
+/**
+ * Where two sets of changes to one version meet. Footage that came in changed none of what was there, so it meets only
+ * footage the other put in at the same place. What it splits is for `planApply` to look at.
+ */
 export function rangesOverlapWithin(a: TimeRange[], b: TimeRange[], tolerance = 0.25): TimeRange | null {
-  for (const x of a) for (const y of b) if (x.start <= y.end + tolerance && y.start <= x.end + tolerance) return x;
+  for (const x of a) for (const y of b) if (cameIn(x) === cameIn(y) && x.start <= y.end + tolerance && y.start <= x.end + tolerance) return x;
   return null;
 }

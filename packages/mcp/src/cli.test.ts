@@ -1,4 +1,4 @@
-import { chmodSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -94,6 +94,27 @@ describe("desktop session discovery", () => {
       .toBe(join("/home/ed/.data", "com.forwardfuture.scarlet", "data"));
   });
 
+  /** The app's settings file in a made-up home, where each system keeps it. */
+  const settings = { darwin: ["Library", "Application Support"], win32: ["AppData", "Roaming"], linux: [".config"] };
+  const saveSettings = (folder: string, text: string) => {
+    mkdirSync(folder, { recursive: true });
+    writeFileSync(join(folder, "desktop.json"), text);
+  };
+
+  it.each(["darwin", "win32", "linux"] as const)("finds a library moved in Settings on %s", platform => {
+    const home = mktemp(), moved = join(home, "Big Drive", "Scarlet");
+    // The app takes a byte order mark and stray spaces.
+    saveSettings(join(home, ...settings[platform], "com.forwardfuture.scarlet"), "\uFEFF" + JSON.stringify({ models: {}, dataDir: ` ${moved} ` }));
+    expect(defaultScarletDataDir({}, platform, home)).toBe(moved);
+    expect(defaultScarletDataDir({ SCARLET_DATA: "/custom/data" }, platform, home)).toBe(resolve("/custom/data"));
+  });
+
+  it.each(["{}", '{"dataDir":" "}', '{"dataDir":"Scarlet"}', '{"dataDir":null}', "null", "not json"])("keeps to the usual folder when Settings names no other: %s", text => {
+    const home = mktemp(), folder = join(home, "Library", "Application Support", "com.forwardfuture.scarlet");
+    saveSettings(folder, text);
+    expect(defaultScarletDataDir({}, "darwin", home)).toBe(join(folder, "data"));
+  });
+
   it("validates desktop-session.json contents and private file permissions", () => {
     const dir = mktemp();
     const token = "sct_" + "a".repeat(64);
@@ -134,6 +155,23 @@ describe("desktop session discovery", () => {
     const desktop = createDesktopSessionClient(dir, send);
     await expect(desktop.client.post("/projects/clip/narration/generate", {})).rejects.toThrow("Check Media");
     expect(send).toHaveBeenCalledOnce();
+  });
+
+  it("says a call ran out of its own time when Scarlet is slow, and keeps the session", async () => {
+    const dir = mktemp();
+    // It takes every request and answers none.
+    const slow = createServer(() => {});
+    await new Promise<void>(resolve => slow.listen(0, "127.0.0.1", resolve));
+    const port = (slow.address() as AddressInfo).port;
+    writeFileSync(join(dir, "desktop-session.json"), JSON.stringify({ port, token: "sct_" + "a".repeat(64) }), { mode: 0o600 });
+    const desktop = createDesktopSessionClient(dir);
+    try {
+      await expect(desktop.client.request("GET", "/settings", undefined, { signal: AbortSignal.timeout(100) })).rejects.toMatchObject({ name: "TimeoutError" });
+      expect(desktop.current()?.port).toBe(port);
+    } finally {
+      slow.closeAllConnections();
+      await new Promise<void>(resolve => slow.close(() => resolve()));
+    }
   });
 
   it("reconnects automatically when Scarlet desktop restarts on a new port and token", async () => {
@@ -258,6 +296,66 @@ describe("main", () => {
       if (env.server !== undefined) process.env.SCARLET_SERVER = env.server;
       if (env.project !== undefined) process.env.SCARLET_PROJECT = env.project;
       if (env.task !== undefined) process.env.SCARLET_TASK = env.task;
+    }
+  });
+
+  it("follows a library moved in Settings while an outside app stays open, and doesn't name its folder to a model", async () => {
+    const app = mkdtempSync(join(tmpdir(), "scarlet-mcp-moved-")), usual = join(app, "data"), moved = join(app, "Big Drive");
+    for (const dir of [usual, moved]) mkdirSync(dir);
+    for (const name of ["SERVER", "PROJECT", "TASK", "TOKEN", "DATA"]) vi.stubEnv(`SCARLET_${name}`, undefined);
+    vi.stubEnv("SCARLET_APP_SUPPORT", app);
+    const stderr = vi.spyOn(console, "error").mockImplementation(() => {});
+    const session = (dir: string) => join(dir, "desktop-session.json");
+    /** Open Scarlet on a library, on a port of its own, and return what closes it. */
+    const open = async (dir: string) => {
+      const engine = createServer((req, res) => res.writeHead(200, { "content-type": "application/json" })
+        .end(JSON.stringify(req.url?.startsWith("/api/projects") ? { projects: [] } : { settings: {} })));
+      await new Promise<void>(resolve => engine.listen(0, "127.0.0.1", resolve));
+      writeFileSync(session(dir), JSON.stringify({ port: (engine.address() as AddressInfo).port, token: "sct_" + "d".repeat(64) }), { mode: 0o600 });
+      return async () => {
+        await new Promise<void>(resolve => engine.close(() => resolve()));
+        rmSync(session(dir));
+      };
+    };
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    const client = new Client({ name: "moved-test", version: "1.0.0" });
+    const list = async () => {
+      const { content, isError } = await client.callTool({ name: "project_list", arguments: {} });
+      return { isError: !!isError, said: (content as Array<{ text: string }>)[0]!.text };
+    };
+    const connects = async () => {
+      const { isError, said } = await list();
+      expect(isError, said).toBe(false);
+    };
+    try {
+      await main([], serverTransport);
+      await client.connect(clientTransport);
+      expect(await list()).toEqual({ isError: true,
+        said: `DesktopSessionMissingError: Scarlet desktop is not running (no session file at ${session(usual)}). Open Scarlet or pass --server URL.` });
+      let close = await open(usual);
+      await connects();
+
+      await close();
+      writeFileSync(join(app, "desktop.json"), JSON.stringify({ dataDir: moved }));
+      close = await open(moved);
+      await connects();
+
+      await close();
+      const closed = await list();
+      expect(closed).toMatchObject({ isError: true, said: expect.stringContaining("Scarlet desktop is not running") });
+      expect(closed.said).not.toContain("Big Drive");
+      if (process.platform !== "win32") {
+        // The system's own words for a file it won't open name the folder too.
+        symlinkSync(join(moved, "elsewhere"), session(moved));
+        const refused = await list();
+        expect(refused).toMatchObject({ isError: true, said: expect.stringContaining("ELOOP") });
+        expect(refused.said).not.toContain("Big Drive");
+      }
+    } finally {
+      await client.close().catch(() => {});
+      rmSync(app, { recursive: true, force: true });
+      stderr.mockRestore();
+      vi.unstubAllEnvs();
     }
   });
 

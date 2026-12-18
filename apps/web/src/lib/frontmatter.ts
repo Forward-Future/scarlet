@@ -1,3 +1,5 @@
+import { headerText } from "@scarlet/shared";
+
 /** Read flat display fields, retaining the complete header for edits. */
 interface Frontmatter {
   name?: string;
@@ -11,20 +13,6 @@ export interface SplitSkill {
   body: string;
 }
 
-/**
- * A header value without its quotes. A double-quoted one is read as the JSON it was written as, so a quote, a
- * backslash or a line break in a description comes back as typed, not as escape codes that Save would store.
- */
-function unquote(value: string): string {
-  if (/^".*"$/.test(value)) {
-    try {
-      const parsed: unknown = JSON.parse(value);
-      if (typeof parsed === "string") return parsed;
-    } catch { /* not JSON: read as before */ }
-  }
-  return value.replace(/^["'](.*)["']$/, "$1");
-}
-
 export function splitFrontmatter(content: string): SplitSkill {
   const opening = /^---\r?\n/.exec(content);
   if (!opening) return { frontmatter: {}, body: content };
@@ -33,10 +21,11 @@ export function splitFrontmatter(content: string): SplitSkill {
   if (!closing) return { frontmatter: {}, body: content };
   const headerEnd = opening[0].length + closing.index + closing[0].length;
   const fm: Frontmatter = {};
-  for (const line of rest.slice(0, closing.index).split(/\r?\n/)) {
+  const lines = rest.slice(0, closing.index).split(/\r?\n/);
+  for (const [i, line] of lines.entries()) {
     const kv = /^(["']?)([A-Za-z0-9_-]+)\1:[ \t]*(.*)$/.exec(line);
     if (!kv) continue;
-    fm[kv[2]!] = unquote(kv[3]!);
+    fm[kv[2]!] = headerText(kv[3]!, lines.slice(i + 1));
   }
   return { frontmatter: fm, header: content.slice(0, headerEnd), body: content.slice(headerEnd) };
 }

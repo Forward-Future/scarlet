@@ -2,7 +2,7 @@
  * Dialogue join checking & audio evidence, plus re-exports of the dialogue join
  * sub-modules (acoustics, kept-words, same-word, clip-edge, word-range).
  */
-import { clipDuration, clipEnd, intervalCandidates, sourceToTimeline, timelineDuration, timelineToSource, type MediaClip, type Project, type TimeRange, type Timeline } from "@scarlet/timeline";
+import { clipDuration, clipEnd, intervalCandidates, LIMIT_SLACK, sourceToTimeline, timelineDuration, timelineToSource, type MediaAsset, type MediaClip, type Project, type TimeRange, type Timeline } from "@scarlet/timeline";
 import { round3 } from "./analysis.js";
 import {
   AIR_AFTER_SPEECH,
@@ -18,6 +18,9 @@ import {
   TROUGH_DEPTH_DB,
   TROUGH_SEARCH,
   atRoomTone,
+  audioTrackOf,
+  clipAudioStream,
+  clipWordStream,
   dialogueAudioStream,
   edgeOnFrame,
   gaps,
@@ -28,6 +31,7 @@ import {
   levelBars,
   levelStrip,
   onWordOnset,
+  otherTrackNote,
   padEdge,
   pageAt,
   pageReaches,
@@ -52,7 +56,7 @@ import {
   type SourceEdge,
 } from "./dialogue-acoustics.js";
 import { clipEdgeSound } from "./dialogue-clip-edge.js";
-import { NoCachedSpeech, checkKeptWords, checkResumeQuote, dialogueClips, dialogueCutPreview, dialogueJoinWords, readResumeQuote, type ReadKeptWords } from "./dialogue-kept-words.js";
+import { NoCachedSpeech, checkKeptWords, checkResumeQuote, dialogueClips, dialogueCutPreview, dialogueJoinWords, readResumeQuote, unreadRanges, type ReadKeptWords } from "./dialogue-kept-words.js";
 import { SAME_WORD_UNHEARD, sameWordJoin, type SameWordJoin } from "./dialogue-same-word.js";
 import { RUN_ON_GAP, pauseCutRange, wordCutRange } from "./dialogue-word-range.js";
 
@@ -69,15 +73,19 @@ export {
   SAME_WORD_UNHEARD,
   TROUGH_DBFS,
   TROUGH_DEPTH_DB,
+  audioTrackOf,
   checkKeptWords,
   checkResumeQuote,
+  clipAudioStream,
   clipEdgeSound,
+  clipWordStream,
   dialogueAudioStream,
   dialogueClips,
   dialogueCutPreview,
   dialogueJoinWords,
   edgeOnFrame,
   joinEvidence,
+  otherTrackNote,
   padEdge,
   pageAt,
   pageReaches,
@@ -88,6 +96,7 @@ export {
   snapLimit,
   soundBesideEdge,
   splitLeave,
+  unreadRanges,
   wordCutRange,
   type AudioLevels,
   type Breath,
@@ -104,14 +113,26 @@ export interface JoinCheck extends TimeRange {
   reason?: string;
   /** The scan has no audio measurements at a failing edge, so the check found nothing either way. */
   unmeasured?: boolean;
+  /** A clip here plays an audio track nothing was read from (otherTrackNote), whatever was found on the rest. */
+  otherTrack?: boolean;
   /** Edges left in sound at speaking level, with no quiet or low point Scarlet could move them to within the words asked for. */
   inSound?: Array<"start" | "end">;
   /** Of those, the edges inside a transcript word that is sounding there. */
   inWord?: Array<"start" | "end">;
+  /** The words, quoted, a cut would clip if it kept the edges it was given, where this check puts them somewhere else. */
+  clipsAsGiven?: string[];
   /** Both edges are where sameWordJoin puts them: inside the word said on either side of the cut. */
   sameWord?: string;
   /** Where this removal could switch takes inside the word said on either side of it, when its start has no quiet. */
   sameWordJoin?: TimeRange & { word: string; reason: string; takesFirst?: string; endMoved?: number };
+}
+
+/** What a check says of a cut that keeps the edges it was given: a move is where an edge could go, not where it went. */
+export function edgesAsGiven(join: JoinCheck) {
+  return (join.clipsAsGiven ?? []).map(words => `A boundary falls inside ${words}. `).join("") +
+    (join.reason ?? "").replace(/^(Adjusted retake boundaries|Snapped to the recording's silence|Placed on the recording):/, "The edges stay as given:").replace(" Preview the join in context.", "")
+      .replace(/\b(start|end) moved ([\d.]+ s (?:later|earlier))/g, (_move, side: "start" | "end", by: string) => `the ${side} could move ${by}, to ${round3(join[side])} s,`)
+      .replace("so the cut ends where", `so the end could move to ${round3(join.end)} s, where`);
 }
 
 interface Edge {
@@ -121,11 +142,17 @@ interface Edge {
   note?: string;
   snapped?: boolean;
   unmeasured?: boolean;
+  /** Placed on the talk, with a recording sounding here too that can't place it. */
+  beside?: boolean;
+  /** What otherTrackNote says of each clip here that plays an audio track nothing was read from. */
+  unread?: string[];
   dip?: boolean;
   inSound?: boolean;
   inWord?: boolean;
   /** Placed further than a snap, by giving footage back up to a pause with no word between. */
   gaveBack?: boolean;
+  /** The word that sounds all around the edge as given, quoted, when it was put somewhere else. */
+  clips?: string;
 }
 
 /** A trough an edge was not moved to, because it lies inside the kept word beside the edge and the word sounds on past it. */
@@ -226,23 +253,49 @@ function findTrough(
  * `paced`: the edge belongs to a range given in seconds with the pause its join should play (`leave`), so an edge in
  * quiet goes where `pace` puts it in that quiet, as a word reference's edge does, instead of staying where it was typed.
  */
-function checkEdge(at: number, direction: 1 | -1, nearby: MediaClip[], pages: JoinPage[], fps: number, streams: Map<string, number>, namedEdge?: number, pace: JoinPace = DEFAULT_PACE, paced = false, unasked?: { other: number }): Edge {
-  const sources: SourceEdge[] = [];
+function checkEdge(at: number, direction: 1 | -1, nearby: MediaClip[], pages: JoinPage[], fps: number, assets: Map<string, MediaAsset>, namedEdge?: number, pace: JoinPace = DEFAULT_PACE, paced = false, unasked?: { other: number }): Edge {
+  const audible: SourceEdge[] = [], unread: string[] = [];
   for (const clip of nearby) {
     const lo = clip.timelineIn, hi = lo + clipDuration(clip);
     if (at <= lo + 1e-6 || at >= hi - 1e-6) continue; // An existing clip edge doesn't bisect this clip.
+    // Nor does a join's time as it is printed, a rounding inside the clip that goes: the save puts that edge on the join.
+    // Measured there, it was moved into the clip and left some of it playing between the two cuts.
+    if ((direction === 1 ? at - lo : hi - at) <= LIMIT_SLACK) continue;
     const t = timelineToSource(clip, at);
-    const stream = dialogueAudioStream(clip) ?? streams.get(clip.mediaId);
-    const edges = pageAt(pages, clip.mediaId, stream, t);
+    const asset = assets.get(clip.mediaId), whole = clipAudioStream(clip, asset) !== undefined;
+    if (!whole) unread.push(otherTrackNote(clip, asset));
+    // With every track playing, a word on the one that was read still sounds here, and no edge goes through it.
+    const edges = pageAt(pages, clip.mediaId, clipWordStream(clip, asset), t);
+    if (!edges && !whole) continue;
     if (!edges) return { at, problem: "A dialogue source at this boundary has no timed acoustic scan.", unmeasured: true };
     const clipped = edges.words.filter(w => inWord(w, t));
     // The edge belongs to any word it touches. Moving onto silence beside that word skips nothing.
     const touching = edges.words.filter(w => w.start - wordMargin <= t && t <= w.end + wordMargin);
-    sources.push({ clip, page: edges, at: t, clipped, touching });
+    audible.push({ clip, page: edges, at: t, clipped, touching });
   }
+  // Music, or a microphone with no transcript, can sound at an edge and can't say where speech parts. Where the talk sounds
+  // there too, the talk alone places the edge, as it does with nothing else playing. Nothing here tells music from someone
+  // talking: the speech detector takes most music for a voice.
+  const sounding = audible.filter(s => soundAt(s.page, s.at) !== "quiet");
+  const beside = sounding.every(cantPlace) ? [] : sounding.filter(cantPlace);
+  // With someone nobody read playing too, an edge in the others' quiet stays where it was put: what it would pass can be talk.
+  const edge = placeEdge(at, direction, audible.filter(s => !beside.includes(s)), beside, !!unread.length, nearby, fps, namedEdge, pace, paced && !unread.length, unasked);
+  return { ...edge, ...(beside.length && { beside: true }), ...(unread.length && { unread }) };
+}
+
+/** Voice activity and word timings place an edge that is on sound. A recording without either has nothing to place it on. */
+const cantPlace = (s: SourceEdge) => !s.page.voice.length || !s.page.words.length;
+
+/** Where an edge goes on the recordings in `sources`. Those in `beside` sound at it too and can't place it, and `unread` plays something nobody read. The rest is checkEdge's. */
+function placeEdge(at: number, direction: 1 | -1, sources: SourceEdge[], beside: SourceEdge[], unread: boolean, nearby: MediaClip[], fps: number, namedEdge: number | undefined, pace: JoinPace, paced: boolean, unasked?: { other: number }): Edge {
   // Crossing a clip transition could introduce an unexamined mic or a different source clock.
   const crossesClip = (a: number, b: number) => nearby.some(c => [c.timelineIn, c.timelineIn + clipDuration(c)].some(e =>
     e >= Math.min(a, b) - 1e-6 && e <= Math.max(a, b) + 1e-6));
+  // Going further into the talk's pause, an edge would take out what someone says there on a recording it isn't placed on.
+  const takesTalk = (from: number, to: number) => (from - to) * direction > 0 && (unread || beside.some(s => {
+    const a = timelineToSource(s.clip, from), b = timelineToSource(s.clip, to);
+    return [...s.page.voice, ...s.page.words].some(r => r.start <= Math.max(a, b) && r.end >= Math.min(a, b));
+  }));
   const sound = (timeline: number) => sources.reduce<Sound>((worst, s) => {
     const here = soundAt(s.page, timelineToSource(s.clip, timeline));
     return worst === "sound" || here === "sound" ? "sound" : worst === "valley" || here === "valley" ? "valley" : "quiet";
@@ -260,7 +313,7 @@ function checkEdge(at: number, direction: 1 | -1, nearby: MediaClip[], pages: Jo
     }
     return Number.isFinite(lo) && Number.isFinite(hi) && hi > lo ? { start: lo, end: hi } : undefined;
   };
-  /** Move a quiet frame to the padded position in its run, on the frame grid, without crossing a clip edge. */
+  /** Move a quiet frame to the padded position in its run, on the frame grid, without crossing a clip edge or taking out someone talking. */
   const padInRun = (t: number, side: "start" | "end") => {
     const run = runAt(t);
     if (!run) return t;
@@ -269,7 +322,7 @@ function checkEdge(at: number, direction: 1 | -1, nearby: MediaClip[], pages: Jo
     for (let f = Math.ceil((run.start + quietMargin) * fps - 1e-7); f / fps <= run.end - quietMargin + 1e-7; f++) {
       if (Math.abs(f / fps - target) < Math.abs(best - target)) best = f / fps;
     }
-    return !crossesClip(t, best) && sound(best) === "quiet" ? best : t;
+    return !crossesClip(t, best) && !takesTalk(t, best) && sound(best) === "quiet" ? best : t;
   };
   // A removal that ends on the first sound of the word it resumes with was asked to (voiceIn): the word plays whole.
   if (direction === -1 && sources.length && sources.every(s => onWordOnset(s.page, s.at))) return { at };
@@ -315,7 +368,7 @@ function checkEdge(at: number, direction: 1 | -1, nearby: MediaClip[], pages: Jo
   const fail = (problem: string): Edge => ({ at, problem: clippedLabel ? "A boundary falls inside "+clippedLabel+". "+problem : problem });
   // Voice activity and word timings place an edge that is on sound, so they are asked of the sources that sound here.
   // One that is quiet at the edge, such as a screen capture's silent audio track, only has to be quiet where the edge lands.
-  if (sources.some(s => soundAt(s.page, s.at) !== "quiet" && (!s.page.voice.length || !s.page.words.length)))
+  if (sources.some(s => soundAt(s.page, s.at) !== "quiet" && cantPlace(s)))
     return { ...fail("The scan lacks the voice activity or word timings to place this edge."), unmeasured: true };
 
   const lowest = Math.ceil((at - reach) * fps - 1e-7), highest = Math.floor((at + reach) * fps + 1e-7);
@@ -356,6 +409,7 @@ function checkEdge(at: number, direction: 1 | -1, nearby: MediaClip[], pages: Jo
       note: (direction === 1 ? "start" : "end") + (next === at ? " stays" : " moved " + Math.abs(next - at).toFixed(2) + " s " + (next > at ? "later" : "earlier")) +
         ` onto the lowest level between the words (${Math.round(db)} dBFS)` };
   }
+  const clips = clipsAsGiven(sources, direction, fps);
   for (const next of frames) {
     const narrowing = Math.sign(next - at) === direction, distance = Math.abs(next - at);
     // Removing kept sound is only a fragment trim. Anything longer may take a kept word.
@@ -396,22 +450,38 @@ function checkEdge(at: number, direction: 1 | -1, nearby: MediaClip[], pages: Jo
     // nothing it was asked to take: the sound between is the kept word's own start, timed late by the transcript, or a
     // breath before it. It is placed, not in doubt. Held for the editor instead, a 19 s cut of four false starts waited on
     // them as a call because its end had gone 0.20 s back into the pause before the take it kept (2026-11-19).
-    if (state === "quiet") return distance > snapLimit + 1e-7 && dip && acrossWord(dip) ? dip
+    if (state === "quiet") return distance > snapLimit + 1e-7 && dip && acrossWord(dip) ? { ...dip, ...clips }
       : { at: placed, label: words || undefined, note, snapped: distance <= snapLimit + 1e-7 || (narrowing && !words),
-        ...(distance > snapLimit + 1e-7 && narrowing && !words && { gaveBack: true }) };
-    fallback ??={ at: next, label: words || undefined, note, problem: "Voice activity continues through the low-level gap"+(words ? " near "+words : "")+". Audition that edge." };
+        ...(distance > snapLimit + 1e-7 && narrowing && !words && { gaveBack: true }), ...clips };
+    fallback ??={ at: next, label: words || undefined, note, problem: "Voice activity continues through the low-level gap"+(words ? " near "+words : "")+". Audition that edge.", ...clips };
   }
-  if (dip) return dip;
+  if (dip) return { ...dip, ...clips };
   if (fallback) return fallback;
   const insideKept: InsideKeptWord[] = [];
   const onTrough = findTrough(sources, at, direction, fps, namedEdge, crossesClip, insideKept);
-  if (onTrough) return onTrough;
+  if (onTrough) return { ...onTrough, ...clips };
   // Only for an edge given in seconds: where named words part is wordCutRange's to place, and a restart that begins
   // on the word the first take broke off on stays held for its join (sameWordJoin).
   const runOn = namedEdge === undefined && insideKept[0] ? runOnBoundary(insideKept[0], at, direction) : undefined;
   if (runOn) return runOn;
   return { ...fail(inSoundEvidence(sources, at, direction) ?? "The recording has speech at this edge and no quiet point within "+reach+" s."), inSound: true,
     ...(clippedLabel && { inWord: true }) };
+}
+
+/**
+ * The word an edge clips if it stays as given: one that sounds all around it. Edges are saved on whole frames, so one half
+ * a frame from quiet, a low point or the word's own end is there, as near as words are timed. A save also rounds an edge
+ * up to a frame into the words that go, and that much of one is no clipped word.
+ */
+function clipsAsGiven(sources: SourceEdge[], direction: 1 | -1, fps: number): Pick<Edge, "clips"> | undefined {
+  const words = sources.flatMap(s => {
+    const { levels } = s.page, frame = (s.clip.speed ?? 1) / fps, from = s.at - wordMargin - frame / 2, to = s.at + wordMargin + frame / 2;
+    if (gaps(s.page).some(q => q.start <= to && from <= q.end)) return [];
+    if (levels) for (let i = Math.max(0, Math.floor((from - levels.from) / levels.step)); i < levels.db.length && levels.from + i * levels.step <= to; i++)
+      if (isDip(levels, i, LOW_POINT_DBFS)) return [];
+    return s.clipped.filter(w => direction === 1 ? s.at - w.start > wordMargin + frame && w.end > to : w.end - s.at > wordMargin + frame && w.start < from).map(plain);
+  });
+  return words.length ? { clips: quote(words) } : undefined;
 }
 
 /**
@@ -460,19 +530,20 @@ export function checkDialogueJoin(tl: Timeline, project: Project, range: TimeRan
 
 /** Reuse the audible clip and stream indexes while checking a batch on one version. */
 export function dialogueJoinChecker(tl: Timeline, project: Project, pages: JoinPage[], pace: JoinPace = DEFAULT_PACE) {
-  const { clips, streams } = dialogueClips(tl, project);
+  const { clips, assets } = dialogueClips(tl, project);
   const near = intervalCandidates(clips, c => c.timelineIn, clipEnd);
   const fps = project.settings.fps, duration = timelineDuration(tl);
   const edge = (at: number, direction: 1 | -1, other: number, named?: number, air?: JoinAir) =>
-    checkEdge(at, direction, near(at - reach, at + reach), pages, fps, streams, named, air ?? pace, !!air, air?.unasked && { other });
+    checkEdge(at, direction, near(at - reach, at + reach), pages, fps, assets, named, air ?? pace, !!air, air?.unasked && { other });
   // `near` counts only a snap as placed: a same-word join asks whether both edges sit in quiet as given.
   const judge = (range: TimeRange, namedWords?: TimeRange, air?: JoinAir, near = false): JoinCheck => {
     const left: Edge = range.start > 1e-6 ? edge(range.start, 1, range.end, namedWords?.start, air) : { at: range.start };
     const right: Edge = range.end < duration - 1e-6 ? edge(range.end, -1, range.start, namedWords?.end, air) : { at: range.end };
     const problems = [...new Set([left.problem, right.problem].filter(Boolean))].join(" ");
+    const unread = [...new Set([left, right].flatMap(e => e.unread ?? []))].join(" "), otherTrack = !!unread && { otherTrack: true };
     const inSound = ([["start", left], ["end", right]] as const).filter(([, e]) => e.inSound).map(([side]) => side);
     const inWord = ([["start", left], ["end", right]] as const).filter(([, e]) => e.inWord).map(([side]) => side);
-    if (!left.note && !right.note && problems) return { ...range, status: "review", reason: problems,
+    if (!left.note && !right.note && (problems || unread)) return { ...range, status: "review", reason: [problems, unread].filter(Boolean).join(" "), ...otherTrack,
       ...([left, right].every(e => !e.problem || e.unmeasured) && { unmeasured: true }), ...(inSound.length && { inSound }), ...(inWord.length && { inWord }) };
     if (!left.note && !right.note) return { start: left.at, end: right.at, status: "unchanged", reason: "The recording is quiet at both boundaries." };
     // The range as given then reaches into the words either side, which is why keeping them leaves so little: its edges
@@ -482,15 +553,18 @@ export function dialogueJoinChecker(tl: Timeline, project: Project, pages: JoinP
       return { ...range, status: "review", reason: "Preserving the neighboring words leaves too little of this retake to trim.",
         ...(moved.length && { inSound: moved, inWord: moved }) };
     }
-    const notes = [left.note, right.note].filter(Boolean);
+    const notes = [left.note, right.note].filter(Boolean), clipped = [left.clips, right.clips].filter(words => words !== undefined);
     // One edge between words that run together leaves the other in silence, where the ear resets. With both there, a
     // short removal comes out of the middle of running speech, as with word references (wordCutRange).
-    if (left.dip && right.dip) return { start: left.at, end: right.at, status: "review",
-      reason: `No pause on either side: ${notes.join(", ")}. Audition the join.` };
-    const snapped = !problems && [left, right].every(e => !e.note || (e.snapped && !(near && e.gaveBack)));
-    return { start: left.at, end: right.at, status: problems ? "partial" : snapped ? "snapped" : "adjusted", ...(inSound.length && { inSound }), ...(inWord.length && { inWord }),
+    if (left.dip && right.dip) return { start: left.at, end: right.at, status: "review", ...otherTrack, ...(clipped.length && { clipsAsGiven: clipped }),
+      reason: [`No pause on either side: ${notes.join(", ")}. Audition the join.`, unread].filter(Boolean).join(" ") };
+    // With nothing to place either edge on, a range applies as given. Under music the talk can place one edge, and be quiet
+    // or not play at the other: that one stays as given, and the cut doesn't wait for it.
+    const stays = left.unmeasured && right.beside && !right.problem ? "start" : right.unmeasured && left.beside && !left.problem ? "end" : undefined;
+    const waits = problems && !stays, snapped = !waits && [left, right].every(e => !e.note || (e.snapped && !(near && e.gaveBack)));
+    return { start: left.at, end: right.at, status: waits ? "partial" : snapped ? "snapped" : "adjusted", ...otherTrack, ...(inSound.length && { inSound }), ...(inWord.length && { inWord }), ...(clipped.length && { clipsAsGiven: clipped }),
       reason: [(snapped ? (left.dip || right.dip ? "Placed on the recording: " : "Snapped to the recording's silence: ") : "Adjusted retake boundaries: ")+notes.join(", ")+".", problems,
-        snapped ? "" : "Preview the join in context."].filter(Boolean).join(" ") };
+        stays && `The ${stays} stays as given.`, unread, snapped ? "" : "Preview the join in context."].filter(Boolean).join(" ") };
   };
   return (range: TimeRange, namedWords?: TimeRange, air?: JoinAir): JoinCheck => {
     const same = sameWordJoin(tl, project, range, pages);
@@ -501,7 +575,9 @@ export function dialogueJoinChecker(tl: Timeline, project: Project, pages: JoinP
     // Saved where Scarlet put it, the join is what it is: neither edge moves, and no kept word is cut. Nothing measured
     // says how it plays. Such a join used to be the editor's alone, whatever the pass asked; since 2026-11-21 it is held
     // as any join Scarlet can't place cleanly is: the model decides, and the default is in the skill.
+    // The range's own end can still be short of there, and kept so it plays the end of the last word it removes.
     if (Math.abs(same.start - range.start) < 2e-3) return { start: same.start, end: same.end, status: "review", sameWord: same.word,
+      ...(same.leavesEndOf && { clipsAsGiven: [quote([same.leavesEndOf])] }),
       reason: `The cut starts as the first ${said} begins and the second ${said} follows it. The word before runs into the first with no pause, so its start was found by matching the two ` +
         `${said}s on their sound.${ends} No kept word is cut as measured. ${SAME_WORD_UNHEARD}` };
     const checked = judge(range, namedWords, air, true);
@@ -542,18 +618,19 @@ interface EdgeAudio {
 
 /** The measured audio around each boundary, so a model can place and judge the edge from the recording itself. */
 export function joinAudio(tl: Timeline, project: Project, range: TimeRange, pages: JoinPage[], { onTimeline = false } = {}): EdgeAudio[] {
-  const { clips, streams } = dialogueClips(tl, project);
+  const { clips, assets } = dialogueClips(tl, project);
   const out: EdgeAudio[] = [];
   for (const [edge, at] of [["start", range.start], ["end", range.end]] as const) {
     for (const clip of clips) {
       const lo = clip.timelineIn, hi = lo + clipDuration(clip);
       if (at <= lo + 1e-6 || at >= hi - 1e-6) continue;
-      const t = timelineToSource(clip, at);
-      const stream = dialogueAudioStream(clip) ?? streams.get(clip.mediaId);
-      const page = pageAt(pages, clip.mediaId, stream, t);
-      if (!page) continue;
+      const t = timelineToSource(clip, at), asset = assets.get(clip.mediaId);
+      const page = pageAt(pages, clip.mediaId, clipWordStream(clip, asset), t);
+      // With every track playing, the one that was read can say that a word sounds here, never that it is quiet.
+      const whole = clipAudioStream(clip, asset) !== undefined;
+      if (!page || (!whole && soundAt(page, t) !== "sound")) continue;
       const levels = page.levels && levelStrip(page.levels, t);
-      const confirmed = (q: TimeRange) => q.end - q.start >= 2 * quietMargin - 1e-6;
+      const confirmed = (q: TimeRange) => whole && q.end - q.start >= 2 * quietMargin - 1e-6;
       const before = gaps(page).filter(q => confirmed(q) && q.start + quietMargin <= t).at(-1);
       const after = gaps(page).find(q => confirmed(q) && q.end - quietMargin >= t);
       // Measured quiet or room tone under the edge means the word is not sounding there (e.g. a scan timing

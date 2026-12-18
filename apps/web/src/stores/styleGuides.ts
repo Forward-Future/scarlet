@@ -98,12 +98,17 @@ export const useStyleGuidesStore = create<StyleGuidesState>((set, get) => ({
       else if (captionStyle !== undefined) next.captionStyle = captionStyle;
       get().apply(next);
     }
+    const shown = get().styleGuides;
     try {
       const { styleGuide } = await trackSave(computerApi().updateStyleGuide(id, body));
       if (current()) get().apply(styleGuide);
       return styleGuide;
     } catch (err) {
-      if (current()) set({ styleGuides: prev });
+      // Put back only what this change touched: its style, and the default it took over. Whatever was saved, made or
+      // deleted while it was out stays, a newer copy of either one too.
+      if (current()) for (const touched of get().styleGuides.filter(g => shown.includes(g) && !prev.includes(g))) {
+        get().apply(prev.find(g => g.id === touched.id)!);
+      }
       throw err;
     }
   },

@@ -35,12 +35,12 @@ import {
   importStyleGuideDefinition,
   importStyleGuideMediaToProject,
   importStyleGuideSoundToProject,
-  latestStyleGuideEdit,
   listStyleGuidePreviewSources,
   listStyleGuides,
   MAX_PREVIEW_BACKDROP_UPLOAD_BYTES,
   readStyleGuideAssetDocument,
   renderStyleGuidePreview,
+  requireNoStyleGuideEdit,
   resolveActiveStyleGuides,
   saveStyleGuideAsset,
   setStyleGuidePreviewBackdrop,
@@ -52,8 +52,11 @@ import {
   updateStyleGuide,
 } from "../services/styleGuides.js";
 import { requestAttempt, requireActiveAttempt, requireProjectLocalPauseTarget } from "../services/taskAttempt.js";
-import { createTask, FINISHED_TASK, saveTask } from "../services/tasks.js";
+import { createTask, saveTask } from "../services/tasks.js";
 import { jsonBody, multipartError, requireMedia, requireProjectHeader, requireScoped } from "./util.js";
+
+/** Room for a whole style: up to 64 graphics of 256 KB each. Its page sends every one it keeps to remove one. */
+export const STYLE_GUIDE_JSON_BYTES = 32 * 1024 * 1024;
 
 export function styleGuideRoutes(ctx: Ctx) {
   const r = new Hono<AppEnv>();
@@ -76,7 +79,7 @@ export function styleGuideRoutes(ctx: Ctx) {
   });
 
   r.post("/style-guides", async (c) => {
-    const body = await jsonBody(c, CreateStyleGuideRequest);
+    const body = await jsonBody(c, CreateStyleGuideRequest, STYLE_GUIDE_JSON_BYTES);
     const styleGuide = ctx.db.transaction(() => createStyleGuide(ctx, c.var.user, body), "immediate")();
     return c.json({ styleGuide }, 201);
   });
@@ -184,11 +187,15 @@ export function styleGuideRoutes(ctx: Ctx) {
   r.put("/style-guides/:styleGuideId", async (c) => {
     const id = c.req.param("styleGuideId");
     requireStyleGuide(id);
-    const body = await jsonBody(c, UpdateStyleGuideRequest);
-    const styleGuide = ctx.db.transaction(
-      () => updateStyleGuide(ctx, c.var.user, requireStyleGuide(id), body),
-      "immediate",
-    )();
+    const body = await jsonBody(c, UpdateStyleGuideRequest, STYLE_GUIDE_JSON_BYTES);
+    const styleGuide = ctx.db.transaction(() => {
+      const current = requireStyleGuide(id);
+      // Lists are saved whole, so one made on an older copy would take out what was saved since.
+      if (body.baseUpdatedAt && body.baseUpdatedAt !== current.updatedAt) {
+        throw conflict("style_guide_changed", `@${current.name} was saved again after this copy of it. Read it again before saving.`);
+      }
+      return updateStyleGuide(ctx, c.var.user, current, body);
+    }, "immediate")();
     return c.json({ styleGuide });
   });
 
@@ -206,10 +213,7 @@ export function styleGuideRoutes(ctx: Ctx) {
     const user = c.var.user;
     const task = ctx.db.transaction(() => {
       const guide = requireStyleGuide(id);
-      const running = latestStyleGuideEdit(ctx, guide.id);
-      if (running && !FINISHED_TASK.has(running.state)) {
-        throw conflict("style_guide_edit_running", "Scarlet is already updating this style.");
-      }
+      requireNoStyleGuideEdit(ctx, guide.id);
       const home = ctx.db
         .prepare("SELECT id FROM projects WHERE deleted_at IS NULL ORDER BY updated_at DESC LIMIT 1")
         .get() as { id: string } | undefined;

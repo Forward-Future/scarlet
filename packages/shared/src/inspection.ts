@@ -215,8 +215,11 @@ export const RepeatAuditRequest = z.object({
    * when it can't hear. The check then lists the joins it hasn't heard the edit play (`notHeard`).
    */
   listenSeconds: z.number().finite().positive().max(600).optional(),
-  /** What the picture does on `version`, read beside the dialogue: the check counts what isn't kept. */
-  pictures: z.object({ version: z.string().min(1), findings: z.array(PictureCheckFinding).max(500) }).optional(),
+  /**
+   * What the picture does on `version`, read beside the dialogue: the check counts what isn't kept. A long or very
+   * fast-cut video has hundreds of them.
+   */
+  pictures: z.object({ version: z.string().min(1), findings: z.array(PictureCheckFinding).max(5000) }).optional(),
 });
 
 /**
@@ -263,6 +266,7 @@ export const PictureInspectionRequest = TimelinePicturesRequest.extend({
     "Color samples use whole frames up to 768 px and six times per call");
 /** Moments of a saved version whose frames are drawn at the video's size and read for flat strips along their edges. */
 export const TimelineEdgesRequest = z.object({
+  branch: TimelinePicturesRequest.shape.branch,
   version: z.string().min(1),
   times: z.array(z.number().finite().nonnegative()).min(1).max(12),
 });

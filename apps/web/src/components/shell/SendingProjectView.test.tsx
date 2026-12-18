@@ -4,7 +4,8 @@ import type { MediaAsset } from "@scarlet/timeline";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { MemoryRouter } from "react-router-dom";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
+import { desktop } from "../../lib/desktop";
 
 const changeFileSend = vi.hoisted(() => vi.fn(async () => {}));
 vi.mock("../../lib/linkedDevices", () => ({ changeFileSend, cachedComputer: () => ({ name: "Mac Studio" }) }));
@@ -63,6 +64,9 @@ it("fills the window with each file on its way, its overall progress, and Pause 
   expect(second!.querySelector(".sending-card-meta")!.textContent).toBe("25% · 1.00 GB of 4.00 GB");
   expect(third!.querySelector(".is-state")!.textContent).toBe("Queued");
   expect(third!.querySelector("img")).toBeNull();
+  // Closing the window quits Scarlet, and nothing is sent until it opens again.
+  expect(el.querySelector(".sending-project-note")!.textContent).toBe(
+    "The project opens here once everything has arrived. You can go back to Projects: sending carries on while Scarlet is open.");
 
   await press("Pause");
   expect(changeFileSend).toHaveBeenLastCalledWith("PUT", "s1", { paused: true });
@@ -114,6 +118,40 @@ it("retries and dismisses only the send that failed, leaving the others going or
   changeFileSend.mockClear();
   await press("Dismiss");
   expect(changeFileSend.mock.calls).toEqual([["DELETE", "s1", undefined]]);
+});
+
+it("offers to report sending that gets nowhere for a minute, and sending that failed", async () => {
+  vi.stubGlobal("__TAURI_INTERNALS__", {});
+  vi.useFakeTimers();
+  onTestFinished(() => { vi.useRealTimers(); vi.restoreAllMocks(); });
+  const minute = () => act(async () => { vi.advanceTimersByTime(60_000); });
+  const report = () => el.querySelector<HTMLButtonElement>('[data-log-control="report-problem"]');
+  const other: FileSend = { ...send, id: "s2", name: "d.mp4", file: 1, files: 1, sent: 0, total: 2 * GB, rate: undefined,
+    items: [{ name: "d.mp4", size: 2 * GB, sent: 0, state: "sending" }] };
+  await show([send, other]);
+  await minute();
+  expect(report()?.textContent).toBe("Report a problem");
+  await show([{ ...send, phase: "stalled" }, other]);
+  expect(report()).not.toBeNull();
+  // The bar covers both: one that moves is progress, and starts a new minute.
+  await show([{ ...send, phase: "stalled" }, { ...other, sent: 1 }]);
+  expect(report()).toBeNull();
+  await minute();
+  expect(report()).not.toBeNull();
+  for (const change of [{ state: "paused" }, { state: "waiting" }, { phase: "finishing", sent: send.total }] as const) {
+    await show([{ ...send, ...change }]);
+    await minute();
+    expect(report(), JSON.stringify(change)).toBeNull();
+  }
+
+  const sent = vi.spyOn(desktop, "sendProblemReport").mockResolvedValue({ id: "rep", reference: "AAAA-BBBB" });
+  await show([other, { ...send, state: "failed", phase: undefined, rate: undefined, error: "b.mp4: No space left",
+    items: [{ name: "b.mp4", size: 4 * GB, sent: GB, state: "failed", error: "No space left" }] }]);
+  await minute();
+  expect(el.textContent).not.toContain("Taking longer than expected?");
+  expect(report()?.textContent).toBe("Report this problem");
+  await act(async () => report()!.click());
+  expect(sent.mock.calls[0]![0].about).toBe("Sending files failed: No space left");
 });
 
 it("shows Already there for reused files and Checking… while verifying a match", async () => {

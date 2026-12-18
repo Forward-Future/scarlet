@@ -59,8 +59,9 @@ function sample(unit: Buffer) {
   return { parts, units };
 }
 
-/** What an MP4 repeats of a sequence header. Its pictures must have the size that was asked for. */
+/** What an MP4 repeats of a sequence header, and where that names its colours. Its pictures must have the size that was asked for. */
 function sequence(header: Buffer, width: number, height: number) {
+  // Without the bytes that keep start codes out of it.
   const bytes = header.filter((byte, i) => !(byte === 3 && i > 1 && !header[i - 1] && !header[i - 2]));
   let at = 32;
   const bit = () => {
@@ -97,9 +98,41 @@ function sequence(header: Buffer, width: number, height: number) {
   const [left, right, top, bottom] = bit() ? [number(), number(), number(), number()] : [0, 0, 0, 0];
   check(columns * 16 - 2 * (left! + right!) === width && rows * 16 - 2 * (top! + bottom!) === height);
   // Square pixels are only mentioned when the stream does.
-  const shape = bit() && bit() ? bits(8) : 0;
+  const more = bit(), shape = more && bit() ? bits(8) : 0;
   check(shape < 2);
-  return { depth, square: shape === 1 };
+  if (more && bit()) bit(); // Overscan.
+  const from = more ? at : at - 1, signal = more && bit(), kind = signal ? bits(3) : 5, full = signal && bit();
+  if (signal && bit()) bits(24);
+  return { bytes, depth, square: shape === 1, full, colors: { more, from, to: at, kind } };
+}
+
+/**
+ * A picture whose header, if it brings one, says in full that its colours are Rec. 709, as the sections FFmpeg makes do. The
+ * hardware names the matrix alone, and a camera whose pictures are copied may name nothing. Without all of it a Chromium
+ * player takes a picture of fewer than 720 lines for Rec. 601.
+ */
+function named(unit: Buffer, { width, height }: AvcFormat) {
+  for (let at = unit.indexOf(START); at >= 0; at = unit.indexOf(START, at + 3)) {
+    const kind = unit[at + 3]! & 31;
+    if (kind >= 1 && kind <= 5) return unit;
+    if (kind !== 7) continue;
+    const next = unit.indexOf(START, at + 3), end = next < 0 ? unit.length : next - Number(!unit[next - 1]);
+    let read: ReturnType<typeof sequence>;
+    // One with something in it that isn't known here is left as it came. The movie's own is checked again there.
+    try { read = sequence(unit.subarray(at + 3, end), width, height); } catch { return unit; }
+    const { bytes, full, colors } = read, binary = (byte: number, length = 8) => byte.toString(2).padStart(length, "0");
+    const old = Array.from(bytes, byte => binary(byte)).join("");
+    const bits = old.slice(0, colors.from) + (colors.more ? "" : "100") + "1" + binary(colors.kind, 3) + full + "1" + binary(1).repeat(3) +
+      (colors.more ? old.slice(colors.to, old.lastIndexOf("1")) : "000000") + "1";
+    const header: number[] = [];
+    for (let i = 0; i < bits.length; i += 8) {
+      const byte = parseInt(bits.slice(i, i + 8).padEnd(8, "0"), 2);
+      if (byte < 4 && header.length > 1 && !header.at(-1) && !header.at(-2)) header.push(3);
+      header.push(byte);
+    }
+    return Buffer.concat([unit.subarray(0, at + 3), Buffer.from(header), unit.subarray(end)]);
+  }
+  return unit;
 }
 
 const MATRIX = [0x10000, 0, 0, 0, 0x10000, 0, 0, 0, 0x40000000];
@@ -119,7 +152,7 @@ class AvcTrack {
   add(record: Buffer) {
     const { ticks, lead } = this.format, index = this.sizes.length;
     const number = lead === undefined ? index : record.readUInt32LE(0) - this.first;
-    const { parts, units } = sample(lead === undefined ? record : record.subarray(4));
+    const { parts, units } = sample(named(lead === undefined ? record : record.subarray(4), this.format));
     const kinds = units.map(unit => unit[0]! & 31), key = kinds.includes(5);
     if (!this.headers) {
       const [sequence, picture] = [7, 8].map(kind => units.filter((_, i) => kinds[i] === kind));
@@ -144,12 +177,13 @@ class AvcTrack {
 
   private description() {
     const { width, height, scale, ticks } = this.format, { sequence: s, picture: p } = this.headers!;
-    const { depth, square } = sequence(s, width, height);
+    const { depth, square, full } = sequence(s, width, height);
     const size = (header: Buffer) => Buffer.from([header.length >> 8, header.length & 255]);
     const rate = Math.floor(this.bytes * 8 * scale / (this.sizes.length * ticks));
     return box("stsd", numbers([0, 1]), box("avc1",
       numbers([0, 1, 0, 0, 0, 0, width * 65536 + height, 0x480000, 0x480000, 0, 0x10000, 0, 0, 0, 0, 0, 0, 0, 24]), Buffer.from([255, 255]),
       box("avcC", Buffer.from([1, s[1]!, s[2]!, s[3]!, 255, 225]), size(s), s, Buffer.from([1]), size(p), p, Buffer.from(depth ?? [])),
+      box("colr", Buffer.from("nclx"), Buffer.from([0, 1, 0, 1, 0, 1, full << 7])),
       ...square ? [box("pasp", numbers([1, 1]))] : [], box("btrt", numbers([0, rate, rate]))));
   }
 

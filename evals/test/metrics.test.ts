@@ -275,6 +275,11 @@ describe("trace", () => {
     expect(m.usage).toEqual({ inputTokens: 1000, outputTokens: 200, "cache.read": 50 });
   });
 
+  it("counts what a model that can't hear or watch had another listen to and watch, clips it watched itself and frames of the edit", () => {
+    const calls = ["listen", "watch", "watch_video", "timeline_frame"].map((tool): EventLike => ({ at: at(20), type: "tool", text: tool, data: { tool: `mcp__scarlet__${tool}`, input: {} } }));
+    expect(traceMetrics(task, calls).inspection).toMatchObject({ listened: 1, listenedByTool: { listen: 1 }, visual: 3, usedAudio: true, usedVisual: true });
+  });
+
   it("adds up each run's model steps and cache misses, and has none for runs that didn't report them", () => {
     expect(traceMetrics(task, events).steps).toBeNull();
     const step = (steps: number, peakContext: number, misses: Array<{ missed: number }>) =>

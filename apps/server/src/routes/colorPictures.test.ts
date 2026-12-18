@@ -2,9 +2,10 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it } from "vitest";
-import { renderTimelineFrameFFmpeg, resolveFfmpeg, runCapture, spawnStats } from "@scarlet/render";
+import { agreesColor, renderTimelineFrameFFmpeg, resolveFfmpeg, runCapture, spawnStats } from "@scarlet/render";
+import { analyzeColor, decodeColorFrame } from "@scarlet/mcp/color-analysis";
 import { ScarletClient } from "@scarlet/shared";
-import { createProject, emptyTimeline, makeMediaClip } from "@scarlet/timeline";
+import { createProject, emptyTimeline, gradePixel, makeMediaClip } from "@scarlet/timeline";
 import { createApp } from "../app.js";
 import { accessToken } from "../auth.js";
 import { storeVersion } from "../services/timeline.js";
@@ -79,4 +80,38 @@ it("shares only identical lossless color frames and refreshes replaced originals
     await ctx.close();
     await rm(directory, { recursive: true, force: true });
   }
-}, 25_000);
+});
+
+// An older FFmpeg draws the edit without naming its colour, and red at full then reads a little under it.
+it.skipIf(!await agreesColor())("measures as clipped what a grade takes to full, and what the recording had there already", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "scarlet-grade-clipping-"));
+  const { ctx, app } = createApp({ dataDir: directory, env: {}, log: () => {} });
+  try {
+    const { id } = ctx.repos.projects.insert(createProject("Color", { width: 320, height: 180, fps: 25 }));
+    ctx.paths.ensureProject(id);
+    // Skin in the left half, and a lamp recorded brighter than white in the right.
+    const skin = [200, 140, 110].map(v => v / 255) as [number, number, number];
+    await runCapture(resolveFfmpeg(), ["-v", "error", "-f", "lavfi", "-i", "color=c=0xC88C6E:s=320x180:r=25:d=1,format=gbrp",
+      "-vf", "scale=out_color_matrix=bt709:out_range=tv,format=yuv420p,geq=lum='if(lt(X,160),p(X,Y),250)':cb='if(lt(X,80),p(X,Y),128)':cr='if(lt(X,80),p(X,Y),128)',setparams=range=tv:colorspace=bt709",
+      "-c:v", "libx264", "-qp", "0", join(ctx.paths.media(id), "camera.mp4")]);
+    ctx.repos.projects.putMedia(id, { id: "m", kind: "video", name: "camera", path: "camera.mp4", hasAudio: false,
+      hasAlpha: false, width: 320, height: 180, duration: 1, fps: 25 }, "ready");
+    const timeline = emptyTimeline(id);
+    timeline.tracks[0]!.clips = [makeMediaClip("m", 0, 1, 0, { id: "a" })];
+    const version = storeVersion(ctx, id, timeline, { parent: null }).version;
+    ctx.repos.projects.initializeHead(id, null, version);
+    const client = new ScarletClient({ baseUrl: "https://inspection.local", token: accessToken(ctx), fetch: async (input, init) => app.request(input, init) });
+    for (const exposure of [0, 0.001, 0.5, 1]) {
+      const { pictures } = await client.timelineColorPictures(id, { version, times: [0.2], width: 320, ops: exposure ? [{ op: "updateClip", clipId: "a", patch: {
+        effects: [{ type: "grade", params: { exposure }, enabled: true }],
+      } }] : undefined });
+      const { clipPct } = analyzeColor(decodeColorFrame(Buffer.from(pictures[0]!.png, "base64")));
+      const full = gradePixel({ exposure }, skin).map(v => 50 + (v >= 1 ? 50 : 0));
+      for (const [i, seen] of clipPct.highRGB.entries()) expect(Math.abs(seen - full[i]!), `exposure ${exposure}: ${clipPct.highRGB} for ${full}`).toBeLessThan(2);
+      expect(Math.abs(clipPct.white - Math.min(...full)), `exposure ${exposure}: ${clipPct.white} white`).toBeLessThan(2);
+    }
+  } finally {
+    await ctx.close();
+    await rm(directory, { recursive: true, force: true });
+  }
+});

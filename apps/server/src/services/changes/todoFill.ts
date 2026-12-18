@@ -1,4 +1,4 @@
-import { editMarkerIds, isAddRequest, unlistedTodoMarkers, type ProposeChangeRequest, type Task } from "@scarlet/shared";
+import { editMarkerIds, isAddRequest, unlistedTodos, type ProposeChangeRequest, type Task } from "@scarlet/shared";
 import type { Change, Timeline } from "@scarlet/timeline";
 import type { Ctx } from "../../context.js";
 import { runAttemptIds, runRoot } from "../runAttempts.js";
@@ -10,7 +10,7 @@ const MARKER_OPS = new Set(["addMarker", "updateMarker", "removeMarker"]);
 const names = (edit: Named, ref: Ref) => edit.replaces?.changeId === ref.changeId && edit.replaces.spot === ref.spot;
 
 /** The to-do marker that the edit at `spot` of a change stands for, when the change left one there. */
-export function todoMarkerOf(change: Change, spot: number): string | undefined {
+function todoMarkerOf(ctx: Ctx, change: Change, spot: number): string | undefined {
   const ops = change.ops ?? [];
   const todos = ops.flatMap(op => {
     const marker = op.op === "addMarker" ? op.marker as { id?: unknown; kind?: unknown; time?: unknown; end?: unknown } | undefined : undefined;
@@ -19,7 +19,7 @@ export function todoMarkerOf(change: Change, spot: number): string | undefined {
   });
   // A save of to-dos alone lists one edit a to-do, in the order it left them (propose.ts).
   if (todos.length && todos.length === ops.length) return todos[spot]?.id;
-  const unlisted = unlistedTodoMarkers(change).find(t => t.spot === spot);
+  const unlisted = unlistedTodos(change, version => ctx.repos.versions.get(change.projectId, version)?.timeline).find(t => t.spot === spot);
   if (unlisted) return unlisted.id;
   const named = change.timelineEdits;
   const range = named?.[spot]?.range;
@@ -68,7 +68,7 @@ export function fillTodo(ctx: Ctx, task: Task | null, body: ProposeChangeRequest
     edits = named.map(edit => edit === nearest ? { ...edit, replaces: ref } : edit);
   }
   const target = ctx.repos.changes.get(ref.changeId);
-  const markerId = target && todoMarkerOf(target, ref.spot);
+  const markerId = target && todoMarkerOf(ctx, target, ref.spot);
   const marker = markerId ? base.markers.find(m => m.id === markerId) : undefined;
   // A save that ticks the to-do itself, or takes its marker off, settles it: ticking a marker that's gone would refuse the save.
   const ticked = body.ops.some(op => op.op === "updateMarker" && op.markerId === markerId && op.patch.resolved !== undefined

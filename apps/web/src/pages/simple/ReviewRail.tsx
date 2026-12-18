@@ -156,8 +156,9 @@ export function ReviewRail({ conversations, projectId, queueHint, store, sample,
   const view = store.view();
   const { optional, pastHour, pastTenMinutes, display } = view;
   const sections = display.sections;
+  // A question that stands on its edit's row isn't said again by its conversation. Scarlet's work beside it is listed.
   const conversationRows = (section: "you" | "working" | "done") => conversations.rows
-    .filter(r => r.section === section && (r.answer || !sections.you.some(edit => edit.threadId === r.thread.id && edit.asks)))
+    .filter(r => r.section === section && (section === "working" || r.answer || !sections.you.some(edit => edit.threadId === r.thread.id && edit.asks)))
     .map(r => {
       // A request with no edit row of its own says what Scarlet is on, as every other row in Working does.
       const active = section === "working" ? r.thread.active : undefined;
@@ -287,8 +288,7 @@ export function ReviewRail({ conversations, projectId, queueHint, store, sample,
           ? row.workingTaskIds?.map(queueHint).find(Boolean) : undefined;
         const ariaLabel = row.ariaLabel ?? (moment
           ? `${rowTime} ${row.label}, ${moment.more.replace("+ ", "and ")}`
-          : row.rejected ? `${rowTime} ${row.label}, rejected`
-          : row.skipped ? `${rowTime} ${row.label}, skipped`
+          : row.rejected || row.skipped ? `${rowTime} ${row.label}, rejected`
           : `${rowTime}: ${row.label}${statusWord ? `, ${statusWord.replace(/…$/, "").toLowerCase()}` : !applied && row.decided ? (row.isMarker ? ", done" : ", kept") : needTime ? ", needs you" : ""}`);
         const inlineWork = key === "working";
         const thread = conversations.threadForRow(row);
@@ -303,7 +303,7 @@ export function ReviewRail({ conversations, projectId, queueHint, store, sample,
           : undefined;
         const kind = key === "done" && !row.isMarker && !row.isCall && !row.conversationCut
           && row.value !== row.decision && row.value !== "Edit" && row.value !== "To do" && row.value !== "Check" ? row.value : undefined;
-        const detail = row.skipped ? "Skipped" : row.rejected ? "Rejected" : applied ? undefined
+        const detail = rejected ? "Rejected" : applied ? undefined
           : kept ? row.decision ?? (row.isMarker ? "Done" : "Kept") : statusWord ?? value;
         // Folded lists can contain hundreds of edits. The text-only reply target needs no frame.
         const matchedTask = inlineWork

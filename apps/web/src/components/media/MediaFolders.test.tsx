@@ -3,6 +3,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import * as client from "../../lib/client";
 import { api } from "../../lib/client";
 import { desktop } from "../../lib/desktop";
 import { buildDb, PRJ } from "../../lib/mock/fixtures";
@@ -10,6 +11,7 @@ import { useProjectStore, type ProjectData } from "../../stores/project";
 import { MediaDrawer } from "./MediaDrawer";
 import { MediaFileActions, MediaFolders, RemovedMedia } from "./MediaFolders";
 import { indexMediaFolders, rememberMediaFolders, sourceFolder } from "./mediaFolderIndex";
+import { WatchedFolders } from "./WatchedFolders";
 
 let el: HTMLDivElement, root: Root, current: ProjectData;
 const previous = useProjectStore.getState();
@@ -121,4 +123,32 @@ it("suggests only a dropped source that unambiguously matches this project and f
   expect(sourceFolder("other", "Rushes/Shoot")).toBeUndefined();
   rememberMediaFolders(PRJ, { "/two/Shoot/take.mov": "Rushes/Shoot" });
   expect(sourceFolder(PRJ, "Rushes/Shoot")).toBeUndefined();
+});
+
+it("offers to watch a dropped folder only until it is watched, whichever way its accent is written", async () => {
+  const dropped = "/one/Sesión".normalize("NFC"), header = document.createElement("div");
+  vi.spyOn(client, "localRequest").mockResolvedValue({ folders: [
+    { id: "w1", name: "Sesión", folder: dropped.normalize("NFD"), mediaFolder: "Sesión", results: [] },
+  ] });
+  const show = (source: string) => act(async () => root.render(<WatchedFolders projectId={PRJ} projectName="Interview" header={header}
+    compact={false} notice="" currentFolder="Sesión" sourceFolder={source} />));
+  await show("/two/Sesión");
+  expect(header.textContent).toBe("Watch this folder");
+  await show(dropped);
+  expect(header.textContent).toBe("");
+});
+
+it("keeps the folder name being typed when Esc only puts away an input method's suggestions", async () => {
+  await act(async () => root.render(
+    <MediaFolders projectId={PRJ} folder="Shoot" editable folders={indexMediaFolders(current.project, current.media)} onOpen={vi.fn()} />));
+  await click("New folder");
+  const field = () => el.querySelector<HTMLInputElement>('input[aria-label="Folder name"]');
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(field(), "取材");
+    field()!.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await act(async () => field()!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", keyCode: 229, bubbles: true })));
+  expect(field()?.value).toBe("取材");
+  await act(async () => field()!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
+  expect(field()).toBeNull();
 });

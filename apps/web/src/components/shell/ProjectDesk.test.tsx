@@ -14,11 +14,12 @@ import { noteOpened } from "../../lib/switchComputer";
 import { trashLibraryProjects } from "../../pages/projects/deviceProjects";
 import { usePlayerStore } from "../../stores/player";
 import { useProjectStore } from "../../stores/project";
-import { closeTrashedTab, loadTabs, saveTabs, projectTab } from "../../stores/projectTabs";
+import { closeTrashedTab, loadTabs, PROJECT_TRASHED, saveTabs, projectTab, tabKey } from "../../stores/projectTabs";
 import { useUiStore } from "../../stores/ui";
 import type { GridPreview } from "../player/GridPreview";
 import { ProjectDesk } from "./ProjectDesk";
 import { ProjectDeskContext } from "./ProjectDeskContext";
+import { useTrashUndo } from "./TrashUndo";
 
 const computer = vi.hoisted(() => ({ active: "" }));
 vi.mock("../../lib/client", async original => {
@@ -385,22 +386,110 @@ it("closes the tab after a successful move from Project settings", async () => {
   expectNoTabRow();
 });
 
+const STUDIO = "11111111-2222-3333-4444-555555555555";
+/** Opens the first project with project tabs off, on this computer or on the Studio, whose projects the window has kept. */
+async function openAlone(host: string) {
+  const { settings } = await api.settings();
+  vi.spyOn(api, "settings").mockResolvedValue({ settings: { ...settings, alphaFeatures: { ...settings.alphaFeatures, projectTabs: false } } });
+  useUiStore.getState().setAlphaFeatures({ projectTabs: false });
+  if (host === "linked") {
+    computer.active = STUDIO;
+    linkedDevices.clearDeviceCache();
+    const { projects } = await api.projects();
+    sessionStorage.setItem("scarlet.devices.cache.v1", JSON.stringify({ view: null, at: Date.now(),
+      peers: [{ id: STUDIO, name: "Studio", online: true, projects: projects.slice(0, 2) }] }));
+  }
+  return open();
+}
+/** The Studio's projects as Projects would draw them before its engine answers. */
+const kept = () => (JSON.parse(sessionStorage.getItem("scarlet.devices.cache.v1")!) as { peers: Array<{ projects: Array<{ id: string }> }> })
+  .peers.flatMap(p => p.projects.map(project => project.id));
+
+it("takes a linked project moved to Trash from its own settings out of the projects the window has kept", async () => {
+  const [first, second] = await openAlone("linked");
+  vi.spyOn(api, "deleteProject").mockResolvedValue({});
+  expect(kept()).toEqual([first!.id, second!.id]);
+  await act(async () => useUiStore.getState().setProjectSettingsOpen(true));
+  await click(byText("Move to Trash"));
+  await click(document.querySelector('dialog[open]:not(.studio-drawer) .btn-danger'));
+  expect(container.textContent).toBe("Library");
+  expect(kept()).toEqual([second!.id]);
+});
+
+it("tells which computer a project went to Trash on, though another computer's tab has taken over since", async () => {
+  useTrashUndo.setState({ last: null });
+  const [first, second] = await openAlone("linked");
+  let reply!: () => void;
+  vi.spyOn(api, "deleteProject").mockReturnValueOnce(new Promise(resolve => { reply = () => resolve({}); }));
+  const gone = vi.fn();
+  const heard = (event: Event) => gone((event as CustomEvent<string>).detail);
+  window.addEventListener(PROJECT_TRASHED, heard);
+  try {
+    await act(async () => useUiStore.getState().setProjectSettingsOpen(true));
+    await click(byText("Move to Trash"));
+    await click(document.querySelector('dialog[open]:not(.studio-drawer) .btn-danger'));
+    computer.active = "";
+    await act(async () => reply());
+    expect(gone.mock.calls).toEqual([[tabKey(first!.id, STUDIO)]]);
+    expect(kept()).toEqual([second!.id]);
+    // The window isn't loaded again on its way to this computer's Projects, so the note there needs it now.
+    expect(useTrashUndo.getState().last?.projects).toMatchObject([{ id: first!.id, device: { id: STUDIO } }]);
+  } finally { window.removeEventListener(PROJECT_TRASHED, heard); }
+});
+
+const deleted = (id: string, background: boolean) => act(async () => {
+  const projectId = background ? null : id;
+  dispatchWsEvent({ type: "activity.added", projectId, entry: {
+    id: "act_1", type: "project.deleted", actor: { type: "scarlet", name: "Scarlet" }, projectId,
+    data: background ? { projectId: id } : {}, summary: "Moved to Trash", createdAt: new Date().toISOString(),
+  } });
+});
+
 it("takes a deletion from another window off the grid and returns to Projects after the last tab", async () => {
   const [first, second] = await open(2);
   await click(byText("Grid"));
-  const deleted = (id: string, background: boolean) => act(async () => {
-    const projectId = background ? null : id;
-    dispatchWsEvent({ type: "activity.added", projectId, entry: {
-      id: "act_1", type: "project.deleted", actor: { type: "scarlet", name: "Scarlet" }, projectId,
-      data: background ? { projectId: id } : {}, summary: "Moved to Trash", createdAt: new Date().toISOString(),
-    } });
-  });
   await deleted(second!.id, true);
   expect(monitors()).toHaveLength(1);
   expect(useProjectStore.getState().current?.id).toBe(first!.id);
   await deleted(first!.id, false);
   expect(container.textContent).toBe("Library");
   expect(loadTabs()).toMatchObject({ tabs: [], grid: false, visible: [] });
+});
+
+it.each(["local", "linked"])("returns to Projects when the %s project on screen is deleted elsewhere with project tabs off", async host => {
+  const [first, second] = await openAlone(host);
+  const editor = container.querySelector("output")!;
+  await deleted(second!.id, true);
+  // Behind Settings or Projects the shell lets the editor go, and the page in front stays.
+  await renderDesk(first!.id, true);
+  await deleted(first!.id, true);
+  await renderDesk(first!.id);
+  expect(container.querySelector("output")).toBe(editor);
+  await deleted(first!.id, false);
+  expect(container.textContent).toBe("Library");
+  expect(container.querySelector("output")?.dataset.closed).toBe("true");
+});
+
+it.each(["local", "linked"])("still offers Undo when the news of a %s project's move to Trash comes before its reply", async host => {
+  useTrashUndo.setState({ last: null });
+  const [first, second] = await openAlone(host);
+  let reply!: () => void;
+  vi.spyOn(api, "deleteProject").mockReturnValueOnce(new Promise(resolve => { reply = () => resolve({}); }));
+  await act(async () => useUiStore.getState().setProjectSettingsOpen(true));
+  await click(byText("Move to Trash"));
+  await click(document.querySelector('dialog[open]:not(.studio-drawer) .btn-danger'));
+  try {
+    await deleted(first!.id, false);
+    expect(container.textContent).toBe("Library");
+    // Leaving a linked project reloads the window, and the reply may never reach this one.
+    if (host === "linked") {
+      expect(JSON.parse(sessionStorage.getItem("scarlet.trashUndo")!)).toMatchObject({ id: first!.id, device: STUDIO });
+      expect(kept()).toEqual([second!.id]);
+    } else expect(useTrashUndo.getState().last?.projects.map(p => p.id)).toEqual([first!.id]);
+  } finally {
+    await act(async () => reply());
+  }
+  expect(container.textContent).toBe("Library");
 });
 
 it("keeps linked tabs when offline or absent from a stale catalog until the host confirms deletion", async () => {
@@ -637,6 +726,36 @@ it.each(["local", "linked"])("keeps the %s editor mounted when Settings turns pr
     expect(usePlayerStore.getState().time).toBe(8.75);
     expect(read).not.toHaveBeenCalled();
   }
+});
+
+it("comes back to the frame in view when project tabs are turned on again after they were turned off from Grid", async () => {
+  const [first] = await open(2);
+  usePlayerStore.getState().setTime(1.5);
+  await click(byText("Grid"));
+  expect(monitors()).toHaveLength(2);
+  const chooseInSettings = async (projectTabs: boolean) => {
+    await renderDesk(first!.id, true);
+    await act(async () => useUiStore.getState().setAlphaFeatures({ projectTabs }));
+    await renderDesk(first!.id);
+  };
+  await chooseInSettings(false);
+  usePlayerStore.getState().setTime(8.75);
+  await chooseInSettings(true);
+  expect(monitors()).toHaveLength(0);
+  expect(tabs()).toHaveLength(2);
+  expect(usePlayerStore.getState().time).toBe(8.75);
+});
+
+it("comes back to the Grid Scarlet closed in once the settings are read, when it started without them", async () => {
+  const [first] = await open(2);
+  await click(byText("Grid"));
+  await act(async () => root.render(null));
+  // The first read failed, so the project opens as it does with project tabs off.
+  useUiStore.getState().setAlphaFeatures({});
+  await renderDesk(first!.id);
+  expect(monitors()).toHaveLength(0);
+  await act(async () => useUiStore.getState().setAlphaFeatures({ projectTabs: true }));
+  expect(monitors()).toHaveLength(2);
 });
 
 it("falls back to the normal editor if the linked project's local preference cannot be read", async () => {

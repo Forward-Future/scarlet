@@ -17,8 +17,8 @@ describe("what a saved part still plays", () => {
     // Asked for pauses from 0.75 s, the first two are listed.
     const { pauses } = partLeftovers(words, [{ start: 2.8, end: 4.8 }], [], transcripts, .75);
     expect(pauses).toEqual([
-      { mediaId: "mic", source: { start: .7, end: 2 }, seconds: 1.3, after: "two", before: "three", afterWord: 1 },
-      { mediaId: "mic", source: { start: 2.3, end: 5.3 }, seconds: 1, after: "three", before: "four" },
+      { mediaId: "mic", start: .7, source: { start: .7, end: 2 }, seconds: 1.3, after: "two", before: "three", afterWord: 1 },
+      { mediaId: "mic", start: 2.3, source: { start: 2.3, end: 5.3 }, seconds: 1, after: "three", before: "four" },
     ]);
     // Trimmed to the beat it is gone, and a pause the part chose to keep is not brought up again.
     expect(partLeftovers(words, [{ start: 2.45, end: 5.2 }], [{ start: .8, end: 1.9 }], transcripts, .75).pauses).toEqual([]);
@@ -33,7 +33,7 @@ describe("what a saved part still plays", () => {
     // There is a minute between takes in the recording, one second once the cut is out.
     expect(partLeftovers(words, [], [], transcripts).repeats).toEqual([]);
     expect(partLeftovers(words, [{ start: 3.5, end: 62.2 }], [], transcripts).repeats).toEqual([
-      { mediaId: "mic", source: 1, fromWord: 0, toWord: 5, text: [...phrase, ...phrase].join(" "), atJoin: true, pause: 1 },
+      { mediaId: "mic", start: 1, source: 1, fromWord: 0, toWord: 5, text: [...phrase, ...phrase].join(" "), atJoin: true, pause: 1 },
     ]);
   });
 
@@ -43,8 +43,8 @@ describe("what a saved part still plays", () => {
     // The cut takes “uh” out and leaves “is is”.
     const { repeats } = partLeftovers(words, [{ start: 3.15, end: 3.55 }], [], transcripts);
     expect(repeats).toEqual([
-      { mediaId: "mic", source: 0, text: "here's the plate here's the plate.", fromWord: 0, toWord: 2, atJoin: false, pause: .2 },
-      { mediaId: "mic", source: 2.8, text: "is is", fromWord: 7, toWord: 7, atJoin: true, pause: .1 },
+      { mediaId: "mic", start: 0, source: 0, text: "here's the plate here's the plate.", fromWord: 0, toWord: 2, atJoin: false, pause: .2 },
+      { mediaId: "mic", start: 2.8, source: 2.8, text: "is is", fromWord: 7, toWord: 7, atJoin: true, pause: .1 },
     ]);
     // “good. Good” ends one sentence and starts the next. With the first saying cut, nothing repeats.
     expect(partLeftovers(words, [{ start: -1, end: 1.1 }, { start: 2.75, end: 3.55 }], [], transcripts).repeats).toEqual([]);
@@ -55,7 +55,7 @@ describe("what a saved part still plays", () => {
     // A cut removes “wait” and joins “Yeah.” straight into “Yeah,”.
     const { repeats } = partLeftovers(words, [{ start: 1.35, end: 5.95 }], [], transcripts);
     expect(repeats).toEqual([
-      { mediaId: "mic", source: 1, text: "Yeah. Yeah,", fromWord: 0, toWord: 0, atJoin: true, pause: .1 },
+      { mediaId: "mic", start: 1, source: 1, text: "Yeah. Yeah,", fromWord: 0, toWord: 0, atJoin: true, pause: .1 },
     ]);
   });
 
@@ -124,7 +124,7 @@ describe("what a saved part still plays", () => {
     ]);
     const { repeats } = partLeftovers(words, [{ start: .75, end: 1.15 }, { start: 3.45, end: 3.95 }], [], transcripts);
     expect(repeats).toEqual([
-      { mediaId: "mic", source: .4, text: "cars, car", fromWord: 1, toWord: 1, atJoin: true, pause: .1 },
+      { mediaId: "mic", start: .4, source: .4, text: "cars, car", fromWord: 1, toWord: 1, atJoin: true, pause: .1 },
     ]);
   });
 });

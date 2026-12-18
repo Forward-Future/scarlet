@@ -131,6 +131,42 @@ it("restores only completed attachment references, never paths or previews, and 
   expect(localStorage.getItem("scarlet.draft.media.v1")).toBeNull();
 });
 
+it("moves a message's files, media and marked frame to another draft, also a file still being added", async () => {
+  const { useAttachmentsStore } = await import("./attachments");
+  const { usePictureMarksStore } = await import("./pictureMarks");
+  const { draftOwnerKey } = await import("./draftParts");
+  const { api } = await import("../lib/client");
+  const reply = draftOwnerKey("project", "reply");
+  const old = { id: "att_1", name: "Old.png", size: 45 }, logo = { id: "att_2", name: "Logo.png", size: 45 };
+  let finish!: () => void;
+  vi.spyOn(api, "uploadAttachment").mockImplementation(() => new Promise(resolve => { finish = () => resolve({ attachment: logo }); }));
+  useAttachmentsStore.setState({ byProject: { [reply]: [{ key: "old", name: "Old.png", state: "ready", attachment: old }] }, mediaByProject: { [reply]: ["clip"] } });
+  const box = useAttachmentsStore.getState(), marks = usePictureMarksStore.getState();
+  box.add("project", [new File(["picture"], "Logo.png")]);
+  box.addMedia("project", "clip");
+  box.addMedia("project", "music");
+  const point = (x: number) => ({ kind: "point" as const, box: { x, y: .5, w: 0, h: 0 } });
+  marks.start("project", { time: 3, mediaId: "clip" });
+  marks.add("project", point(.2));
+  marks.add("project", point(.4));
+  box.move("project", reply);
+  marks.move("project", reply);
+  const added = box.settled(reply);
+  finish();
+  await added;
+  const after = useAttachmentsStore.getState(), frames = usePictureMarksStore.getState();
+  expect(after.byProject[reply]!.map(file => [file.state, file.attachment])).toEqual([["ready", old], ["ready", logo]]);
+  expect(after.mediaByProject[reply]).toEqual(["clip", "music"]);
+  expect([after.byProject.project, after.mediaByProject.project, frames.byProject.project]).toEqual([[], [], undefined]);
+  marks.undo(reply);
+  expect(usePictureMarksStore.getState().byProject[reply]).toMatchObject({ time: 3, marks: [point(.2)] });
+  // A message carries one marked frame. One that comes to a draft with its own stays where it was.
+  marks.start("project", { time: 8, mediaId: "clip" });
+  marks.add("project", point(.6));
+  marks.move("project", reply);
+  expect(usePictureMarksStore.getState().byProject).toMatchObject({ project: { time: 8 }, [reply]: { time: 3 } });
+});
+
 it("rebuilds a marked frame from its version with the new engine, without saving pixels or credentials", async () => {
   const { usePictureMarksStore } = await import("./pictureMarks");
   const state = usePictureMarksStore.getState();

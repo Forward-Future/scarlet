@@ -1,6 +1,6 @@
 import { LOCAL_MEDIA_INPUT } from "@scarlet/render";
 import type { DialogueVoiceRoles, Transcript } from "@scarlet/timeline";
-import { ffmpeg, ffmpegPosition, FFPROBE, run } from "../render/ffmpeg.js";
+import { ffmpeg, ffmpegPosition, ffprobe } from "../render/ffmpeg.js";
 
 const rate = 8000;
 const block = 160; // 20 ms
@@ -58,7 +58,7 @@ export function savedVoiceLabels(transcript: Transcript, roles?: DialogueVoiceRo
 }
 
 export async function sourceLabels(file: string, signal: AbortSignal) {
-  const raw = await run(FFPROBE, ["-v", "error", ...LOCAL_MEDIA_INPUT, "-select_streams", "a", "-show_entries",
+  const raw = await ffprobe([...LOCAL_MEDIA_INPUT, "-select_streams", "a", "-show_entries",
     "stream=start_time:stream_tags=title", "-of", "json", file], { signal: signal });
   const tracks: { start_time?: string; tags?: { title?: string } }[] = JSON.parse(raw.toString()).streams ?? [];
   if (tracks.length !== 3 || tracks.some(t => Math.abs(Number(t.start_time ?? 0)) > .02)) return [];

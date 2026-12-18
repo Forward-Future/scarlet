@@ -11,6 +11,7 @@ mod watchdog;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -37,6 +38,9 @@ pub struct SpawnLinesOptions {
     pub timeout: Option<Duration>,
     /// Stop the process once it has written nothing to stdout for this long.
     pub stall: Option<Duration>,
+    /// Set while the process has given its answer and only waits for what it left running: it may then stay silent for
+    /// a fifth longer.
+    pub answered: Arc<AtomicBool>,
     /// The task the process runs for, to name it in its log lines.
     pub task: Option<String>,
 }
@@ -173,15 +177,19 @@ async fn spawn_stream(
     });
 
     let mut outcome = SpawnOutcome::default();
+    let mut silent = None;
     let status = tokio::select! {
         s = child.wait() => s,
         _ = opts.cancel.cancelled() => {
             outcome.aborted = true;
             stop_child(&mut child, pid, &mut outcome, stop_grace, interrupt).await
         }
-        verdict = watch(opts.timeout, opts.stall, &last_line, &who) => {
+        verdict = watch(opts.timeout, opts.stall, &opts.answered, &last_line, &who) => {
             outcome.timed_out = true;
-            outcome.stalled = verdict == Watch::Stalled;
+            if let Watch::Stalled(window) = verdict {
+                outcome.stalled = true;
+                silent = Some(window);
+            }
             stop_child(&mut child, pid, &mut outcome, stop_grace, interrupt).await
         }
         _ = async {
@@ -217,7 +225,7 @@ async fn spawn_stream(
         }
     }
     outcome.stderr = stderr_buf.lock().await.clone();
-    log_outcome(&who, started.elapsed(), &opts, &outcome);
+    log_outcome(&who, started.elapsed(), silent, &opts, &outcome);
     Ok(outcome)
 }
 
@@ -244,13 +252,13 @@ fn log_name(file: &str, pid: u32, task: Option<&str>) -> String {
     }
 }
 
-/// Keep the original error for the caller, only a known failure category in the log.
-fn log_outcome(who: &str, elapsed: Duration, opts: &SpawnLinesOptions, outcome: &SpawnOutcome) {
+/// Keep the original error for the caller, only a known failure category in the log. `silent` is the stall window that
+/// stopped the process.
+fn log_outcome(who: &str, elapsed: Duration, silent: Option<Duration>, opts: &SpawnLinesOptions, outcome: &SpawnOutcome) {
     let ran = human_duration(elapsed);
     let stderr = stderr_tail_line(&outcome.stderr).as_deref().and_then(crate::logs::safe_error_code)
         .map(|code| format!(" code={code}")).unwrap_or_default();
-    if outcome.stalled {
-        let quiet = opts.stall.map(human_duration).unwrap_or_default();
+    if let Some(quiet) = silent.map(human_duration) {
         log::warn!("{who} wrote nothing for {quiet} and was stopped after {ran}{stderr}");
     } else if outcome.timed_out {
         let limit = opts.timeout.map(human_duration).unwrap_or_default();
@@ -272,6 +280,13 @@ pub fn find_on_path(name: &str, env: &HashMap<String, String>) -> Option<String>
     // A relative PATH component is resolved here; each runner later starts in its own task folder.
     let found = which::which_in(name, path, &cwd).ok()?;
     Some(cwd.join(found).to_string_lossy().into_owned())
+}
+
+/// The Codex a link on PATH leads to. One from mise or Volta leads to that program itself, which runs the tool it is
+/// started under the name of: then there is no Codex to name.
+pub fn real_codex(bin: &Path) -> Option<PathBuf> {
+    std::fs::canonicalize(bin).ok()
+        .filter(|real| real.file_name().is_some_and(|name| name.to_string_lossy().to_ascii_lowercase().starts_with("codex")))
 }
 
 /// The copy of a CLI a run starts: the first on PATH that Scarlet can launch. A Windows batch shim Scarlet can't see

@@ -2,11 +2,14 @@ import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, statSync, statfsSync } from "node:fs";
 import { mkdir, rm, stat, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import type { ProjectMove } from "@scarlet/shared";
 import { z } from "zod/v3";
 import { engineIsAlive } from "../context.js";
 import { ensureColumn } from "../db.js";
 import { conflict, forbidden, HttpError, notFound } from "../errors.js";
+import { readMissingStills } from "../services/mediaStills.js";
+import { actorFor, logActivity } from "../services/activity.js";
 import { prepareSourceProxies } from "../services/sourcePreviews.js";
 import { cloneOrSteadyCopy } from "../services/steadyCopy.js";
 import { hasFolderMetaTable, mirrorMovedProjectVideos } from "../services/videoFolders.js";
@@ -15,10 +18,11 @@ import { FileMatchQuerySchema, findLocalMatches } from "./existingMedia.js";
 import { computeLocalSha256, inspectLocalFile, isValidSha256, sameTransferStamp, type LocalFileInspection } from "./fileFingerprints.js";
 import { digest, hashFileOnDisk, Id, inside, receiveFile, relativeFile, streamFile } from "./files.js";
 import { type DeviceLinks, jsonRequest } from "./links.js";
-import { checkFiles, importNames, installRows, Manifest, manifestForPeer, mappedTokens, projectRows, snapshot, type SnapshotFile } from "./projectSnapshot.js";
+import { checkFiles, fileChanged, importNames, installRows, Manifest, manifestForPeer, mappedTokens, projectRevision, projectRows, snapshot, type SnapshotFile, unreadable } from "./projectSnapshot.js";
 import { DeviceId, readBoundedJson, readBoundedText, readReply } from "./transport.js";
 
 type Incoming = {id:string; peer:string; project:string; target:string; state:string; names:string};
+type Outgoing = {id:string; peer:string; project:string; state:string};
 interface SavedOutgoingSnapshot {
   manifest: Manifest;
   files: SnapshotFile[];
@@ -32,11 +36,13 @@ interface MoveStatusReply {
 }
 const transferId = z.string().uuid();
 const filesLimit = 500000;
-const MAX_MANIFEST_BYTES = 64 * 1024 * 1024;
+/** Every saved version travels in one list. A backup holds the same one and takes as much (projectBackup.ts). */
+const MAX_MANIFEST_BYTES = 128 * 1024 * 1024;
 const MAX_REUSE_BYTES = 16 * 1024 * 1024;
 const MAX_SEAL_BYTES = 8 * 1024 * 1024;
 const MAX_CONCURRENT_INCOMING = 4;
 const REUSE_MIN_NON_MEDIA_BYTES = 256 * 1024;
+const STEP_CHECK_MS = 15_000;
 
 const ReuseFilesBody = z.object({
   files: z.array(FileMatchQuerySchema.extend({
@@ -52,16 +58,24 @@ type ReuseReply = {
   >;
 };
 
+const tooMuchHistory = () => conflict("move_too_large", "This project has more edit history than a move can currently carry.");
+/** The computer moving the project keeps trying after a 503. Any other refusal ends the move. */
+const interrupted = () => new HttpError(503, "move_interrupted", "The move was interrupted. Try again.");
+/** A request's list, given up on with `signal`. One whose sender has gone can otherwise stay open for hours. */
+const listIn = ({ body }: Request, signal: AbortSignal) =>
+  ({ body: body?.pipeThrough(new TransformStream<Uint8Array, Uint8Array>(), { signal }) ?? null });
+
 function isTransientMoveError(error: unknown): boolean {
-  if (error instanceof HttpError) return error.status >= 500 || error.status === 408 || error.status === 429;
+  // 507 is a full disk, which waiting for the other computer doesn't help. 410 says that it removed this one, and
+  // `endUnlinked` ends the move once that is confirmed.
+  if (error instanceof HttpError) return error.status >= 500 && error.status !== 507 || [408, 410, 429].includes(error.status);
   if (!(error instanceof Error)) return false;
   if (error.name === "AbortError") return false;
   const code = (error as NodeJS.ErrnoException & { cause?: { code?: string } }).code
     ?? (error as { cause?: { code?: string } }).cause?.code
     ?? "";
-  if (["ECONNRESET", "ECONNREFUSED", "ETIMEDOUT", "EPIPE", "ENETUNREACH", "EHOSTUNREACH", "ECONNABORTED", "UND_ERR_SOCKET"].includes(code)) {
-    return true;
-  }
+  // A code says what went wrong by itself. The words can hold the editor's own file and folder names ("Offline Media").
+  if (code) return ["ECONNRESET", "ECONNREFUSED", "ETIMEDOUT", "EPIPE", "ENETUNREACH", "EHOSTUNREACH", "ECONNABORTED", "UND_ERR_SOCKET"].includes(code);
   return /offline|unreachable|isn[’']t reachable|not reachable|couldn[’']t reach|timed out|socket|network|econnreset|closed|disconnected|hang up|fetch failed/i.test(error.message);
 }
 
@@ -69,7 +83,12 @@ export class ProjectMoves {
   private jobs = new Map<string, { state: ProjectMove; controller: AbortController }>();
   private copying = new Set<string>();
   private explicitCancel = new Set<string>();
-  private writing = new Set<string>();
+  /** Where each move couldn't read a file the last time it tried. */
+  private stuckAt = new Map<string, string>();
+  /** The one request at work on each incoming move. */
+  private receiving = new Map<string, { peer: string; stop: AbortController; done: Promise<void> }>();
+  /** The files each incoming move brings. The list they come in can be very long, and every file asks for its own. */
+  private bringing = new Map<string, Manifest["files"]>();
   private finishing = new Set<string>();
   private discarding = new Set<string>();
   constructor(private links: DeviceLinks) {
@@ -115,13 +134,72 @@ export class ProjectMoves {
     this.ctx.db.prepare("INSERT INTO linked_outgoing(id,project,peer,state,worker) VALUES(?,?,?,'copying',?)").run(id,projectId,destination,process.pid);
     for (const [key, old] of this.jobs) if (old.state.projectId === projectId) this.jobs.delete(key);
     this.jobs.set(id,{state,controller});
-    void this.copy(state,controller.signal);
+    this.links.inBackground(() => this.copy(state, controller.signal));
     return state;
   }
   cancelProject(projectId: string) {
     // A move already finishing owns the only sealed copy on the destination.
     const row = this.ctx.db.prepare("SELECT id FROM linked_outgoing WHERE project=? AND state='copying'").get(projectId) as { id: string } | undefined;
     if (row) this.cancel(row.id);
+  }
+  /**
+   * The original came back from the Trash before the other computer confirmed the move, so it stays here. That computer
+   * gives up what it holds, unless the project has already arrived there. Runs in the transaction of its caller.
+   */
+  callOff(projectId: string) {
+    const { db } = this.ctx;
+    const row = db.prepare("DELETE FROM linked_outgoing WHERE project=? AND state='finishing' RETURNING id,peer").get(projectId) as { id: string; peer: string } | undefined;
+    if (!row) return;
+    db.prepare("INSERT OR IGNORE INTO linked_move_discards VALUES (?,?)").run(row.id, row.peer);
+    db.afterCommit(() => {
+      const job = this.jobs.get(row.id);
+      if (job) job.state.state = "cancelled";
+      void this.discardRemote(row.id, row.peer);
+    });
+  }
+  /** The move can't be finished: the original comes back from the Trash, and the other computer is to give up what it holds. */
+  private bringBack(job: ProjectMove, error: string): boolean {
+    const { db, bus } = this.ctx;
+    // Keep the journal if a legacy purge already removed the rows, so its leftover folder stays protected.
+    const restored = db.transaction(() => {
+      if (!db.prepare("SELECT 1 FROM projects WHERE id=?").get(job.projectId)) return false;
+      if (!db.prepare("DELETE FROM linked_outgoing WHERE id=? AND state='finishing'").run(job.id).changes) return false;
+      db.prepare("UPDATE projects SET deleted_at=NULL WHERE id=?").run(job.projectId);
+      db.prepare("INSERT OR IGNORE INTO linked_move_discards VALUES (?,?)").run(job.id, job.destination);
+      return true;
+    }, "immediate")();
+    if (!restored) return false;
+    job.state = "failed";
+    job.error = error;
+    bus.publish({ type: "devices.updated" });
+    return true;
+  }
+  /**
+   * A computer that is no longer linked never answers, so moves to it end here with the original in the library. One it had
+   * taken in without being able to say so is on both computers then. What it holds of the others waits for a new link.
+   */
+  endUnlinked() {
+    const rows = this.ctx.db.prepare("SELECT id,project,peer,state FROM linked_outgoing WHERE state IN ('copying','finishing')").all() as Outgoing[];
+    for (const row of rows) {
+      if (this.links.stillLinked(row.peer)) continue;
+      const error = `The other computer is no longer linked, so the project stays on ${this.links.name}.`;
+      if (row.state === "finishing") { this.bringBack(this.finishingJob(row), error); continue; }
+      this.cancel(row.id);
+      const job = this.jobs.get(row.id)?.state;
+      if (job) { job.state = "failed"; job.error = error; }
+    }
+  }
+  /** A computer that signs out and in again gets another ID. Its moves are still its own. Runs in the transaction of its caller. */
+  renamed(before: string, id: string) {
+    const { db } = this.ctx;
+    for (const table of ["linked_outgoing", "linked_move_discards", "linked_incoming"]) db.prepare(`UPDATE ${table} SET peer=? WHERE peer=?`).run(id, before);
+    db.afterCommit(() => { for (const { state } of this.jobs.values()) if (state.destination === before) state.destination = id; });
+  }
+  /** This engine may have taken the move up from the one before. */
+  private finishingJob({ id, project, peer }: Outgoing): ProjectMove {
+    const job: ProjectMove = this.jobs.get(id)?.state ?? { id, projectId: project, destination: peer, state: "finishing", copied: 0, total: 0 };
+    if (!this.jobs.has(id)) this.jobs.set(id, { state: job, controller: new AbortController() });
+    return job;
   }
   cancel(id: string, onlyDestination?: string) {
     const job = this.jobs.get(id);
@@ -161,24 +239,24 @@ export class ProjectMoves {
       if (skipIndices?.has(index)) continue;
       if (file.size <= 0 || (!file.isMedia && file.size < REUSE_MIN_NON_MEDIA_BYTES)) continue;
       signal.throwIfAborted();
-      const fp = await inspectLocalFile(this.ctx, file.file, { knownSha256: file.knownHash, signal });
-      if (fp.size !== file.size || Math.abs(fp.mtimeMs - file.stamp) > 1) {
-        throw new Error("The footage changed during the move. Try again.");
-      }
+      const fp = await inspectLocalFile(this.ctx, file.file, { knownSha256: file.knownHash, signal })
+        .catch(error => { throw unreadable(file, error); });
+      if (fp.size !== file.size || Math.abs(fp.mtimeMs - file.stamp) > 1) throw fileChanged(file);
       candidates.push({ index, file, fp });
     }
     if (!candidates.length) return reused;
 
     job.phase = "checking";
     const byIndex = new Map(candidates.map(c => [c.index, c]));
+    // Google Drive allows longer names, and the other computer refuses the whole search for one.
+    const nameOf = ({ mediaName }: SnapshotFile) => mediaName && mediaName.length <= 255 && { name: mediaName };
     const askReuse = async (entries: Array<{ index: number; size: number; quickHash: string; sha256?: string; name?: string }>) => {
       try {
         return await call<ReuseReply>("reuse", jsonRequest({ files: entries }));
       } catch (error) {
-        // Older Scarlet peers don't implement `/move/:id/reuse` and reply 409 move_state (or 404/403).
-        if (error instanceof HttpError && (error.status === 404 || error.status === 403 || error.status === 409)) {
-          return undefined;
-        }
+        // The search only saves copying, so a computer that refuses it gets every file. Older Scarlet peers don't implement
+        // `/move/:id/reuse` and reply 409 move_state (or 404/403).
+        if (error instanceof HttpError && !isTransientMoveError(error)) return undefined;
         throw error;
       }
     };
@@ -206,7 +284,7 @@ export class ProjectMoves {
       size: c.fp.size,
       quickHash: c.fp.quickHash,
       ...(c.fp.sha256 && { sha256: c.fp.sha256 }),
-      ...(c.file.mediaName && { name: c.file.mediaName }),
+      ...nameOf(c.file),
     })));
     if (!first) return reused;
 
@@ -216,13 +294,14 @@ export class ProjectMoves {
       for (const index of needHash) {
         signal.throwIfAborted();
         const entry = byIndex.get(index)!;
-        const sha256 = await computeLocalSha256(this.ctx, entry.file.file, entry.fp, { signal });
+        const sha256 = await computeLocalSha256(this.ctx, entry.file.file, entry.fp, { signal })
+          .catch(error => { throw unreadable(entry.file, error); });
         secondPayload.push({
           index,
           size: entry.fp.size,
           quickHash: entry.fp.quickHash,
           sha256,
-          ...(entry.file.mediaName && { name: entry.file.mediaName }),
+          ...nameOf(entry.file),
         });
       }
       const second = await askReuse(secondPayload);
@@ -249,35 +328,63 @@ export class ProjectMoves {
     await mkdir(dir, { recursive: true, mode: 0o700 });
     await writeFile(this.outgoingMetaPath(id), JSON.stringify(snap), { mode: 0o600 });
   }
+  /**
+   * One step of a move, asked of the computer it goes to. If its Scarlet crashes and is running again at once, nothing
+   * closes the connection the answer was to come on, so this checks that it is still at work on the move.
+   */
+  private async ask(id: string, peer: string, action: string, init: RequestInit, signal: AbortSignal): Promise<Response> {
+    const lost = new AbortController();
+    let idle = 0;
+    const check = setInterval(() => void this.atWork(id, peer).then(working => {
+      idle = working ? 0 : idle + 1;
+      // The first time, its answer may be on the way. The second counts as a timeout, which drops its old connections too.
+      if (idle === 2) lost.abort(new DOMException("The other computer isn’t working on this step.", "TimeoutError"));
+    }), STEP_CHECK_MS);
+    try { return await this.links.request(peer, "/move/" + id + "/" + action, { ...init, signal: AbortSignal.any([signal, lost.signal]) }); }
+    finally { clearInterval(check); }
+  }
+  private async atWork(id: string, peer: string): Promise<boolean> {
+    try {
+      const res = await this.links.request(peer, "/move/" + id + "/working", { signal: AbortSignal.timeout(4000) }, { skipOfflineMark: true });
+      return (await readReply<{ working: boolean }>(res)).working;
+    } catch (error) {
+      // An older Scarlet doesn't know the question. It says that it is busy, or that there is no such transfer or step.
+      return !(error instanceof HttpError && [404, 409].includes(error.status)) || error.code === "move_busy";
+    }
+  }
   private async copy(job: ProjectMove, signal: AbortSignal) {
     if (this.copying.has(job.id)) return;
     this.copying.add(job.id);
-    const { id, destination, projectId } = job;
-    const call = async <T>(action:string, init:RequestInit = {method:"POST"}) =>
-      readReply<T>(await this.links.request(destination, "/move/" + id + "/" + action, {...init,signal}));
+    const { id, projectId } = job;
+    const call = async <T>(action:string, init:RequestInit = {method:"POST"}, until = signal) =>
+      readReply<T>(await this.ask(id, job.destination, action, init, until));
+    // An interrupted move skips the files that arrived and carries on from what came of the next one.
+    const askStatus = async (): Promise<MoveStatusReply | null> => {
+      const res = await this.ask(id, job.destination, "status", { method: "GET" }, signal);
+      if (res.ok) return await res.json() as MoveStatusReply;
+      await res.body?.cancel();
+      if (res.status !== 404) throw new HttpError(res.status, "move_status", `Destination returned ${res.status}`);
+      return null;
+    };
     try {
       job.phase = "preparing";
+      // While the other computer is away this runs every 15 s. Ask before reading a long edit history again.
+      const resuming = existsSync(this.outgoingMetaPath(id));
+      let status = resuming ? await askStatus() : null;
       let snap = this.loadOutgoingSnapshot(id);
       if (!snap) {
+        // A small computer may not have the memory to read a history that is far too long.
+        const { bytes } = this.ctx.db.prepare("SELECT SUM(OCTET_LENGTH(json)) bytes FROM timeline_versions WHERE project_id=?").get(projectId) as { bytes: number | null };
+        if (bytes && bytes > MAX_MANIFEST_BYTES) throw tooMuchHistory();
         snap = await snapshot(this.ctx, projectId);
         await this.saveOutgoingSnapshot(id, snap);
       }
       const { manifest, files, revision } = snap;
       job.total = files.reduce((sum, f) => sum + f.size, 0);
       const serialized = manifestForPeer(manifest);
+      if (Buffer.byteLength(serialized) > MAX_MANIFEST_BYTES) throw tooMuchHistory();
       const expectedHash = digest(serialized);
-
-      // Probe receiver status first so an interrupted move skips already-transferred files and resumes partial bytes.
-      let status: MoveStatusReply | null = null;
-      const statusRes = await this.links.request(destination, "/move/" + id + "/status", { method: "GET", signal });
-      if (statusRes.ok) {
-        status = await statusRes.json() as MoveStatusReply;
-      } else {
-        await statusRes.body?.cancel();
-        if (statusRes.status !== 404) {
-          throw new HttpError(statusRes.status, "move_status", `Destination returned ${statusRes.status}`);
-        }
-      }
+      if (!resuming) status = await askStatus();
 
       if (status?.state === "done") {
         this.ctx.db.prepare("DELETE FROM linked_outgoing WHERE id=?").run(id);
@@ -288,7 +395,12 @@ export class ProjectMoves {
       }
 
       if (!status) {
-        const accepted = await call<{ hash: string }>("begin", { method: "POST", body: serialized });
+        const accepted = await call<{ hash: string }>("begin", { method: "POST", body: serialized }).catch(error => {
+          // Older Scarlet peers stop at half as much.
+          if (error instanceof HttpError && error.status === 413)
+            throw conflict("move_too_large", "This project has more edit history than Scarlet on the other computer can take. Update Scarlet there and try again.");
+          throw error;
+        });
         if (accepted.hash !== expectedHash) throw new Error("The project records could not be verified.");
       } else if (status.hash && status.hash !== expectedHash) {
         // A transfer begun on an earlier build can finish against the original records already there.
@@ -318,7 +430,9 @@ export class ProjectMoves {
           const rawOffset = Math.max(0, partials[String(index)] ?? 0);
           const offset = rawOffset < f.size ? rawOffset : 0;
           const remaining = f.size - offset;
-          const { body, hash } = streamFile(f, n => { job.copied += n; }, offset);
+          // If the file can't be read here, end the request before it takes that for a lost connection.
+          const unread = new AbortController();
+          const { body, hash } = streamFile(f, n => { job.copied += n; }, offset, error => unread.abort(error));
           try {
             const stored = await call<{ hash: string }>("file/" + index, {
               method: "PUT",
@@ -327,10 +441,19 @@ export class ProjectMoves {
                 "content-length": String(remaining),
                 ...(offset > 0 ? { "x-scarlet-offset": String(offset) } : {}),
               },
-            });
-            const sum = hash ? hash.digest("hex") : await hashFileOnDisk(f.file, signal);
+            }, AbortSignal.any([signal, unread.signal]));
+            const sum = hash ? hash.digest("hex") : await hashFileOnDisk(f.file, signal).catch(error => { throw unreadable(f, error); });
             if (stored.hash !== sum) throw new Error("A transferred file did not match its original.");
             sums.push(sum);
+          } catch (error) {
+            if (!unread.signal.aborted) throw error;
+            const why: unknown = await checkFiles([f]).then(() => unreadable(f, unread.signal.reason), reason => reason);
+            // A drive can drop out for a moment, and most of a long move may have arrived. Unless the file has changed, only
+            // the same place failing again ends the move.
+            const place = `${index}:${offset}`;
+            if (!(why instanceof HttpError) || this.stuckAt.get(id) === place) throw why;
+            this.stuckAt.set(id, place);
+            throw interrupted();
           } finally { if (!body.locked) await body.cancel().catch(() => {}); }
         }
         await call("seal", jsonRequest(sums));
@@ -338,20 +461,31 @@ export class ProjectMoves {
         job.copied = job.total;
       }
 
-      await checkFiles(files);
+      // The project goes to the Trash here next, which stops a backup of it. One that began meanwhile finishes first.
+      const backingUp = () => this.ctx.projectWorkPending(projectId, ["backup"]);
+      do {
+        while (backingUp()) await delay(1000, undefined, { signal });
+        await checkFiles(files);
+      } while (backingUp());
       signal.throwIfAborted();
       this.ctx.db.transaction(() => {
-        if (digest(JSON.stringify(projectRows(this.ctx, projectId))) !== revision) throw new Error("The project changed during the move. Try again.");
+        // A move an earlier version began kept the digest of every record, with each transcript the recordings have had.
+        if (projectRevision(projectRows(this.ctx, projectId)) !== revision
+            && digest(JSON.stringify(projectRows(this.ctx, projectId, "move", true))) !== revision) throw new Error("The project changed during the move. Try again.");
         // A different engine can cancel a resumed copy before it enters this transaction.
         if (!this.ctx.db.prepare("UPDATE linked_outgoing SET state='finishing' WHERE id=? AND state='copying'").run(id).changes)
           throw new Error("The move was cancelled.");
         this.ctx.repos.projects.softDelete(projectId);
+        // The windows that have it open let it go, as they do when it goes to Trash.
+        for (const about of [projectId, null]) logActivity(this.ctx, { projectId: about, actor: actorFor(null), type: "project.deleted",
+          summary: "Scarlet moved the project to another computer", data: { projectId } });
       }, "immediate")();
       job.state = "finishing";
       job.phase = "finishing";
-      await rm(this.outgoingMetaPath(id), { force: true }).catch(() => {});
       this.ctx.stopMedia(projectId, true);
-      await this.finish(job);
+      await rm(this.outgoingMetaPath(id), { force: true }).catch(() => {});
+      // Unless the editor has restored it by now.
+      if (job.state === "finishing") await this.finish(job).catch(() => { /* Reconnect completes it. */ });
     } catch (error) {
       if (job.state === "finishing") return; // Durable handoff. Reconnect completes it.
       const cancelled = this.explicitCancel.has(id);
@@ -366,11 +500,13 @@ export class ProjectMoves {
         return;
       }
       this.explicitCancel.delete(id);
-      job.state = cancelled || signal.aborted ? "cancelled" : "failed";
+      // One that ended because its computer is no longer linked has said so.
+      if (job.state !== "failed") job.state = cancelled || signal.aborted ? "cancelled" : "failed";
       if (!cancelled && !signal.aborted) job.error = error instanceof Error ? error.message : "The project could not be moved.";
-      if (cancelled || this.queueDiscard(id)) await this.discardRemote(id, destination);
+      if (cancelled || this.queueDiscard(id)) await this.discardRemote(id, job.destination);
     } finally {
       this.copying.delete(job.id);
+      if (job.state !== "copying") this.stuckAt.delete(id);
     }
   }
   private async discardRemote(id:string, peer:string) {
@@ -390,21 +526,9 @@ export class ProjectMoves {
     try {
       const response = await this.links.request(job.destination, "/move/" + job.id + "/commit",{method:"POST",signal:AbortSignal.timeout(60000)});
       if (response.status === 404) {
-        // An older receiver may have expired the sealed transfer. Only a reply from the peer is definitive.
-        // Keep the journal if a legacy purge already removed the rows, so its leftover folder stays protected.
+        // An older receiver may have expired the sealed transfer. While it is linked, only its reply is definitive.
         await response.body?.cancel();
-        const db = this.ctx.db;
-        const restored = db.transaction(() => {
-          if (!db.prepare("SELECT 1 FROM projects WHERE id=?").get(job.projectId)) return false;
-          if (!db.prepare("DELETE FROM linked_outgoing WHERE id=? AND state='finishing'").run(job.id).changes) return false;
-          db.prepare("UPDATE projects SET deleted_at=NULL WHERE id=?").run(job.projectId);
-          db.prepare("INSERT OR IGNORE INTO linked_move_discards VALUES (?,?)").run(job.id, job.destination);
-          return true;
-        }, "immediate")();
-        if (restored) {
-          job.state = "failed";
-          job.error = "The other computer lost the transfer. The original is back on this computer. Try moving it again.";
-          this.ctx.bus.publish({ type: "devices.updated" });
+        if (this.bringBack(job, `The other computer lost the transfer, so the project stays on ${this.links.name}. Try moving it again.`)) {
           await this.discardRemote(job.id, job.destination);
         }
         return;
@@ -413,22 +537,31 @@ export class ProjectMoves {
       Id.parse(receipt.projectId);
       this.ctx.db.prepare("DELETE FROM linked_outgoing WHERE id=? AND state='finishing'").run(job.id);
       await rm(this.outgoingMetaPath(job.id), { force: true }).catch(() => {});
-      job.state = "done";
+      // Unless it was called off while this was asked.
+      if (job.state === "finishing") job.state = "done";
     } finally { this.finishing.delete(job.id); }
   }
   async recover() {
-    if (!this.links.enabled() || this.ctx.shutdown.aborted) return;
-    const rows = this.ctx.db.prepare("SELECT * FROM linked_outgoing").all() as {id:string;peer:string;state:string;project:string;worker:number|null}[];
-    for (const r of rows) {
+    if (this.ctx.shutdown.aborted) return;
+    this.endUnlinked();
+    if (!this.links.enabled()) return;
+    for (const { id } of this.ctx.db.prepare("SELECT id FROM linked_outgoing ORDER BY rowid").all() as { id: string }[]) {
+      // The one before can take a minute to answer. By now this one may be over, or its computer have another ID.
+      const r = this.ctx.db.prepare("SELECT * FROM linked_outgoing WHERE id=?").get(id) as (Outgoing & {worker:number|null}) | undefined;
+      if (!r) continue;
       if (r.state === "finishing") {
-        const job = this.jobs.get(r.id)?.state ?? { id:r.id, projectId:r.project, destination:r.peer, state:"finishing",copied:0,total:0 };
-        if (!this.jobs.has(r.id)) this.jobs.set(r.id,{state:job,controller:new AbortController()});
-        await this.finish(job).catch(() => {});
+        // An older Scarlet restored the original and left the move going.
+        if (this.ctx.repos.projects.header(r.project)) {
+          this.ctx.db.transaction(() => this.callOff(r.project), "immediate")();
+          continue;
+        }
+        await this.finish(this.finishingJob(r)).catch(() => {});
       } else if (r.state === "discard") {
         this.queueDiscard(r.id);
       } else if (r.state === "copying") {
         if (this.copying.has(r.id)) continue;
-        if (r.worker && engineIsAlive(this.ctx, r.worker)) continue;
+        // One this engine holds but isn't copying ended while a full disk refused to save that.
+        if (r.worker && r.worker !== process.pid && engineIsAlive(this.ctx, r.worker)) continue;
         if (!this.ctx.repos.projects.header(r.project)) {
           this.queueDiscard(r.id);
           continue;
@@ -440,9 +573,10 @@ export class ProjectMoves {
         const state: ProjectMove = existing?.state ?? { id: r.id, projectId: r.project, destination: r.peer, state: "copying", phase: "preparing", copied: 0, total: 0 };
         state.state = "copying";
         state.phase = "preparing";
+        state.error = undefined;
         const controller = new AbortController();
         this.jobs.set(r.id, { state, controller });
-        void this.copy(state, controller.signal);
+        this.links.inBackground(() => this.copy(state, controller.signal));
       }
     }
     for (const {id, peer} of this.ctx.db.prepare("SELECT * FROM linked_move_discards").all() as {id:string;peer:string}[]) {
@@ -450,15 +584,15 @@ export class ProjectMoves {
     }
     // Once sealed the sender can already have trashed its original. Only commit or discard can release the stage.
     const cutoff = Date.now() - 86400000;
-    const stale = this.ctx.db.prepare("SELECT id FROM linked_incoming WHERE state='copying' AND updated<?").all(cutoff) as {id:string}[];
-    for (const {id} of stale) {
+    const stale = this.ctx.db.prepare("SELECT id,peer FROM linked_incoming WHERE state='copying' AND updated<?").all(cutoff) as {id:string;peer:string}[];
+    for (const {id, peer} of stale) {
       // A later item may have resumed or sealed while we removed the previous one.
-      if (this.writing.has(id) || !this.ctx.db.prepare("SELECT 1 FROM linked_incoming WHERE id=? AND state='copying' AND updated<?").get(id, cutoff)) continue;
-      this.writing.add(id);
-      try { await this.drop(id); } finally { this.writing.delete(id); }
+      if (this.receiving.has(id) || !this.ctx.db.prepare("SELECT 1 FROM linked_incoming WHERE id=? AND state='copying' AND updated<?").get(id, cutoff)) continue;
+      await this.alone(id, peer, this.ctx.shutdown, () => this.drop(id));
     }
   }
   private async drop(id:string) {
+    this.bringing.delete(id);
     await rm(this.stage(id),{recursive:true,force:true});
     this.ctx.db.prepare("DELETE FROM linked_parts WHERE transfer=?").run(id);
     this.ctx.db.prepare("DELETE FROM linked_incoming WHERE id=?").run(id);
@@ -513,41 +647,72 @@ export class ProjectMoves {
     return cloneable;
   }
 
+  /**
+   * One request at a time works on an incoming move. The computer it comes from asks one thing at a time, so when it asks
+   * again it has given up on what it asked before, even if nothing closed that connection (its Scarlet stopped, or the
+   * network went). That request stops where it waits for bytes or reads footage, and what has arrived is kept. A step being
+   * recorded runs to its end, so asking again finds it done.
+   */
+  private async alone<T>(id: string, peer: string, asking: AbortSignal, work: (signal: AbortSignal) => Promise<T>): Promise<T> {
+    const { shutdown } = this.ctx;
+    const waiting = AbortSignal.any([shutdown, asking]);
+    for (let current = this.receiving.get(id); current; current = this.receiving.get(id)) {
+      if (current.peer !== peer) throw conflict("move_busy","The transfer is still writing.");
+      const { stop, done } = current;
+      stop.abort();
+      await new Promise<void>((resolve, reject) => {
+        const gone = () => reject(interrupted());
+        if (waiting.aborted) return gone();
+        waiting.addEventListener("abort", gone, { once: true });
+        void done.then(() => { waiting.removeEventListener("abort", gone); resolve(); });
+      });
+    }
+    const stop = new AbortController();
+    const signal = AbortSignal.any([shutdown, asking, stop.signal]);
+    let release!: () => void;
+    this.receiving.set(id, { peer, stop, done: new Promise<void>(resolve => { release = resolve; }) });
+    try { return await work(signal); }
+    catch (error) { throw signal.aborted ? interrupted() : error; }
+    finally { this.receiving.delete(id); release(); }
+  }
+
   async receive(peer:string,path:string,req:Request): Promise<Response> {
     const [, , raw, action, index] = path.split("/");
     const id = transferId.parse(raw);
-    const db = this.ctx.db;
-    const record = db.prepare("SELECT * FROM linked_incoming WHERE id=? AND peer=?").get(id,peer) as Incoming | undefined;
-    if (action === "status" && req.method === "GET") {
-      if (!record) throw notFound("Transfer");
-      const dir = this.stage(id);
-      let hash = "";
-      const partials: Record<string, number> = {};
-      if (record.state !== "done" && existsSync(join(dir, "manifest.json"))) {
-        const text = readFileSync(join(dir, "manifest.json"), "utf8");
-        hash = digest(text);
-        if (record.state === "copying") {
-          const m = JSON.parse(text) as Manifest;
-          const names = JSON.parse(record.names) as Record<string, string>;
-          const doneSet = new Set((db.prepare("SELECT part FROM linked_parts WHERE transfer=?").all(id) as { part: number }[]).map(p => p.part));
-          for (const [i, f] of m.files.entries()) {
-            if (doneSet.has(i)) continue;
-            try {
-              const partPath = `${inside(join(dir, "files"), mappedTokens(f.name, names))}.part`;
-              const st = statSync(partPath, { throwIfNoEntry: false });
-              if (st?.isFile() && st.size > 0 && st.size < f.size) partials[String(i)] = st.size;
-            } catch { /* ignore unreadable */ }
+    // Asked while a step runs. One that was asked for before this Scarlet started will never be answered.
+    if (action === "working" && req.method === "GET") return Response.json({ working: this.receiving.get(id)?.peer === peer });
+    return this.alone(id, peer, req.signal, async signal => {
+      const db = this.ctx.db;
+      // Called off by its ID alone, which only the two computers know: signed in again, the one it came from can be another
+      // computer to this one.
+      const record = db.prepare("SELECT * FROM linked_incoming WHERE id=? AND (peer=? OR ?)").get(id,peer,Number(action === "discard")) as Incoming | undefined;
+      if (action === "status" && req.method === "GET") {
+        if (!record) throw notFound("Transfer");
+        const dir = this.stage(id);
+        let hash = "";
+        const partials: Record<string, number> = {};
+        if (record.state !== "done" && existsSync(join(dir, "manifest.json"))) {
+          const text = readFileSync(join(dir, "manifest.json"), "utf8");
+          hash = digest(text);
+          if (record.state === "copying") {
+            const m = JSON.parse(text) as Manifest;
+            const names = JSON.parse(record.names) as Record<string, string>;
+            const doneSet = new Set((db.prepare("SELECT part FROM linked_parts WHERE transfer=?").all(id) as { part: number }[]).map(p => p.part));
+            for (const [i, f] of m.files.entries()) {
+              if (doneSet.has(i)) continue;
+              try {
+                const partPath = `${inside(join(dir, "files"), mappedTokens(f.name, names))}.part`;
+                const st = statSync(partPath, { throwIfNoEntry: false });
+                if (st?.isFile() && st.size > 0 && st.size < f.size) partials[String(i)] = st.size;
+              } catch { /* ignore unreadable */ }
+            }
           }
         }
+        const parts = db.prepare("SELECT part, hash FROM linked_parts WHERE transfer=? ORDER BY part").all(id) as { part: number; hash: string }[];
+        return Response.json({ state: record.state, hash, parts, partials } satisfies MoveStatusReply);
       }
-      const parts = db.prepare("SELECT part, hash FROM linked_parts WHERE transfer=? ORDER BY part").all(id) as { part: number; hash: string }[];
-      return Response.json({ state: record.state, hash, parts, partials } satisfies MoveStatusReply);
-    }
-    if (this.writing.has(id)) throw conflict("move_busy","The transfer is still writing.");
-    this.writing.add(id);
-    try {
       if (action === "begin" && req.method === "POST") {
-        const text = await readBoundedText(req, MAX_MANIFEST_BYTES);
+        const text = await readBoundedText(listIn(req, signal), MAX_MANIFEST_BYTES);
         if (record) {
           if (record.state === "copying") {
             const existingText = readFileSync(join(this.stage(id), "manifest.json"), "utf8");
@@ -558,10 +723,19 @@ export class ProjectMoves {
           }
           throw conflict("move_state", "This step of the move is already complete or unavailable.");
         }
+        const m = Manifest.parse(JSON.parse(text));
+        // The other computer moves a project once at a time and still has all of it. So it has given up on what an earlier
+        // move left here, even if it couldn't say so yet.
+        for (const { id: earlier } of db.prepare("SELECT id FROM linked_incoming WHERE project=? AND peer=? AND state<>'done'").all(m.project, peer) as { id: string }[]) {
+          await this.alone(earlier, peer, signal, async () => {
+            signal.throwIfAborted();
+            // Unless the project arrived with it while this waited.
+            if (db.prepare("SELECT 1 FROM linked_incoming WHERE id=? AND state<>'done'").get(earlier)) await this.drop(earlier);
+          });
+        }
         // Sealed files already count against available disk space and no longer need an active copy slot.
         const active = db.prepare("SELECT COUNT(*) n, COALESCE(SUM(bytes), 0) reserved FROM linked_incoming WHERE state='copying'").get() as { n: number; reserved: number };
         if (active.n >= MAX_CONCURRENT_INCOMING) throw conflict("move_busy", "Too many project transfers are already in progress.");
-        const m = Manifest.parse(JSON.parse(text));
         if (m.files.length > filesLimit || new Set(m.files.map(f => relativeFile(f.name))).size !== m.files.length) throw new Error("Invalid list of project files.");
         const rawNeededBytes = m.files.reduce((sum,f)=>sum+f.size,Buffer.byteLength(text)*3);
         const space = statfsSync(this.ctx.paths.root);
@@ -579,10 +753,12 @@ export class ProjectMoves {
         const dir = this.stage(id);
         await mkdir(join(dir,"files"),{recursive:true,mode:0o700});
         try {
-          await writeFile(join(dir,"manifest.json"),text,{flag:"wx",mode:0o600,flush:true});
+          // Nothing is recorded under this id, so a list already here is from a start this computer stopped in.
+          await writeFile(join(dir,"manifest.json"),text,{mode:0o600,flush:true});
           db.prepare("INSERT INTO linked_incoming(id,peer,project,target,state,names,updated,bytes) VALUES(?,?,?,?,'copying',?,?,?)")
             .run(id,peer,m.project,target,JSON.stringify(names),Date.now(),neededBytes);
         } catch(e) { await rm(dir,{recursive:true,force:true}); throw e; }
+        this.bringing.set(id, m.files);
         return Response.json({hash:digest(text)});
       }
       if (!record) throw notFound("Transfer");
@@ -593,10 +769,16 @@ export class ProjectMoves {
       }
       const dir = this.stage(id);
       if (action === "commit" && record.state === "sealed" && !existsSync(join(dir, "manifest.json"))) throw notFound("Transfer");
-      const m = JSON.parse(readFileSync(join(dir,"manifest.json"),"utf8")) as Manifest;
+      const list = () => JSON.parse(readFileSync(join(dir,"manifest.json"),"utf8")) as Manifest;
+      const bringing = () => {
+        const files = this.bringing.get(id) ?? list().files;
+        this.bringing.set(id, files);
+        return files;
+      };
       const names = JSON.parse(record.names) as Record<string,string>;
       if (action === "reuse" && req.method === "POST" && record.state === "copying") {
-        const body = ReuseFilesBody.parse(await readBoundedJson(req, MAX_REUSE_BYTES));
+        const files = bringing();
+        const body = ReuseFilesBody.parse(await readBoundedJson(listIn(req, signal), MAX_REUSE_BYTES));
         const results: ReuseReply["results"] = [];
         const pending: Array<{ item: z.infer<typeof ReuseFilesBody>["files"][number]; spec: Manifest["files"][number] }> = [];
         const seenIndices = new Set<number>();
@@ -604,7 +786,7 @@ export class ProjectMoves {
         for (const item of body.files) {
           if (seenIndices.has(item.index)) continue;
           seenIndices.add(item.index);
-          const spec = m.files[item.index];
+          const spec = files[item.index];
           if (!spec || spec.size !== item.size) {
             results.push({ index: item.index, status: "missing" });
             continue;
@@ -620,11 +802,11 @@ export class ProjectMoves {
           const matches = await findLocalMatches(
             this.ctx,
             pending.map(p => ({ size: p.item.size, quickHash: p.item.quickHash, sha256: p.item.sha256, name: p.item.name })),
-            req.signal,
+            signal,
           );
           const stageRoot = join(dir, "files");
           for (let i = 0; i < pending.length; i++) {
-            req.signal.throwIfAborted();
+            signal.throwIfAborted();
             const { item, spec } = pending[i]!;
             const match = matches[i]!;
             if (match.status !== "matched") {
@@ -634,7 +816,7 @@ export class ProjectMoves {
             const target = inside(stageRoot, mappedTokens(spec.name, names));
             try {
               await mkdir(dirname(target), { recursive: true, mode: 0o700 });
-              await cloneOrSteadyCopy(match.path, target, req.signal);
+              await cloneOrSteadyCopy(match.path, target, signal);
               const [stagedInfo, srcInfo] = await Promise.all([stat(target), stat(match.path)]);
               if (stagedInfo.size !== spec.size || !sameTransferStamp(srcInfo, match)) {
                 await rm(target, { force: true }).catch(() => {});
@@ -646,7 +828,7 @@ export class ProjectMoves {
               results.push({ index: item.index, status: "reused", hash: match.sha256 });
             } catch (error) {
               await rm(target, { force: true }).catch(() => {});
-              if (req.signal.aborted) throw error;
+              if (signal.aborted) throw error;
               results.push({ index: item.index, status: "missing" });
             }
           }
@@ -654,26 +836,30 @@ export class ProjectMoves {
         return Response.json({ results } satisfies ReuseReply);
       }
       if (action === "file" && req.method === "PUT" && record.state === "copying" && /^\d+$/.test(index ?? "")) {
-        const n = Number(index), f = m.files[n];
+        const n = Number(index), f = bringing()[n];
         if (!f) throw notFound("File");
         const rawOffset = Number(req.headers.get("x-scarlet-offset") ?? "0");
         const offset = Number.isSafeInteger(rawOffset) && rawOffset >= 0 ? rawOffset : 0;
         const space = statfsSync(this.ctx.paths.root);
         if (Math.max(0, f.size - offset) + 32*1024*1024 > space.bavail*space.bsize)
           throw conflict("disk_space","There is not enough space on the destination device.");
-        const hash = await receiveFile(join(dir,"files"),{...f,name:mappedTokens(f.name,names)},req.body,req.signal,offset);
+        const hash = await receiveFile(join(dir,"files"),{...f,name:mappedTokens(f.name,names)},req.body,signal,offset);
         db.prepare("INSERT OR REPLACE INTO linked_parts VALUES(?,?,?)").run(id,n,hash);
         db.prepare("UPDATE linked_incoming SET updated=? WHERE id=?").run(Date.now(),id);
         return Response.json({hash});
       }
-      if (action === "seal" && req.method === "POST" && record.state === "copying") {
-        const hashes = z.array(z.string().regex(/^[a-f\d]{64}$/)).max(filesLimit).parse(await readBoundedJson(req, MAX_SEAL_BYTES));
+      const m = list();
+      if (action === "seal" && req.method === "POST" && (record.state === "copying" || record.state === "sealed")) {
+        const hashes = z.array(z.string().regex(/^[a-f\d]{64}$/)).max(filesLimit).parse(await readBoundedJson(listIn(req, signal), MAX_SEAL_BYTES));
         const parts = db.prepare("SELECT hash FROM linked_parts WHERE transfer=? ORDER BY part").all(id) as {hash:string}[];
         if (hashes.length !== m.files.length || parts.length !== hashes.length || parts.some((p,i)=>p.hash !== hashes[i])) throw new Error("Some project files did not arrive.");
+        // Asked again, because the answer was lost.
+        if (record.state === "sealed") return Response.json({ok:true});
         // Exercise the real schema and constraints before the source can go to Trash.
         const validated = new Error("validated");
         try { db.transaction(() => { installRows(this.ctx,m,names); throw validated; }, "immediate")(); } catch(e) { if (e !== validated) throw e; }
         db.prepare("UPDATE linked_incoming SET state='sealed', bytes=0, updated=? WHERE id=?").run(Date.now(), id);
+        this.bringing.delete(id);
         return Response.json({ok:true});
       }
       if (action === "commit" && req.method === "POST" && record.state === "sealed") {
@@ -707,10 +893,11 @@ export class ProjectMoves {
         await rm(dir,{recursive:true,force:true}).catch(()=>{});
         prepareSourceProxies(this.ctx,this.ctx.repos.projects.listMedia(record.target).filter(m=>m.kind==="video").map(m=>m.id));
         void this.ctx.track(mirrorMovedProjectVideos(this.ctx, record.target, hashes).catch(() => {}), record.target);
+        void this.ctx.track(readMissingStills(this.ctx, record.target).catch(() => {}), record.target);
         return Response.json({projectId:record.target});
       }
       throw conflict("move_state","This step of the move is already complete or unavailable.");
-    } finally { this.writing.delete(id); }
+    });
   }
 }
 

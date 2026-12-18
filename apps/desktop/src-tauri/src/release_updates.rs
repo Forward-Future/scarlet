@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 
 use sha2::{Digest, Sha256};
 use tauri::{AppHandle, Manager};
-use tauri_plugin_updater::{Update, Updater, UpdaterExt};
+use tauri_plugin_updater::{OnBeforeRequest, Update, Updater, UpdaterExt};
 
 /// Long enough after launch that the check doesn't compete with opening the project.
 const FIRST_CHECK: Duration = Duration::from_secs(20);
@@ -53,10 +53,18 @@ const LINUX_INSTALLED_EXE: &str = "/usr/bin/scarlet-desktop";
 /// The window's words when the editor closed Ubuntu's password prompt instead of installing.
 const LINUX_CANCELED: &str = "Update canceled. Choose Restart to update to try again.";
 
+/// The updater sets no time limit of its own, so a server that takes the connection and then goes quiet would hold a
+/// check, and every one after it, until Scarlet quits. A release can take many minutes to download on a healthy
+/// connection, so only a stalled transfer times out: each successful read starts a fresh interval.
+fn stall_limits(idle: Duration) -> OnBeforeRequest {
+    Arc::new(move |client| client.connect_timeout(Duration::from_secs(30)).read_timeout(idle))
+}
+
 fn updater(app: &AppHandle) -> tauri_plugin_updater::Result<Updater> {
     let builder = app.updater_builder();
     let builder = if cfg!(target_os = "linux") { builder.target(LINUX_TARGET) } else { builder };
-    builder.build()
+    let limits = stall_limits(Duration::from_secs(60));
+    builder.configure_client(move |client| limits(client)).build()
 }
 
 /// Whether this build was made with a release manifest to update from.
@@ -616,6 +624,36 @@ mod tests {
         assert!(waits(&failed(9), "0.1.409", after(359)));
         assert!(!waits(&failed(9), "0.1.409", after(360)));
         assert!(!waits(&failed(9), "0.1.410", after(0)));
+    }
+
+    #[tokio::test]
+    async fn a_server_that_goes_quiet_ends_the_request_and_a_slow_download_carries_on() {
+        // The updater sets up TLS before its first request. A secure socket that leads nowhere does it here.
+        let _ = tokio_tungstenite::client_async_tls("wss://localhost", tokio::io::empty()).await;
+        let idle = Duration::from_secs(1);
+        let client = stall_limits(idle)(Default::default()).no_proxy().build().unwrap();
+
+        // The connection is taken, and nobody ever answers.
+        let quiet = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let request = client.get(format!("http://{}", quiet.local_addr().unwrap())).send();
+        let answer = tokio::time::timeout(Duration::from_secs(30), request).await.expect("still waiting for an answer");
+        assert!(answer.unwrap_err().is_timeout());
+
+        let slow = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", slow.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            let (mut socket, _) = slow.accept().unwrap();
+            assert!(socket.read(&mut [0; 1024]).unwrap() > 0);
+            write!(socket, "HTTP/1.1 200 OK\r\nContent-Length: 8\r\n\r\n").unwrap();
+            for byte in b"released" {
+                std::thread::sleep(Duration::from_millis(200));
+                socket.write_all(&[*byte]).unwrap();
+            }
+        });
+        let started = Instant::now();
+        assert_eq!(client.get(url).send().await.unwrap().text().await.unwrap(), "released");
+        assert!(started.elapsed() > idle);
+        server.join().unwrap();
     }
 
     #[test]

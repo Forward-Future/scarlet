@@ -11,10 +11,11 @@ import { segmentKey } from "./segmentKey.js";
 import { rec601Ink } from "./videoColors.js";
 
 const W = 160, H = 96, RED = [200, 40, 40];
-/** One colour, as different cameras and programs store it. */
+/** One colour, as different cameras and programs store it. A file that names no matrix is read by its size, as players do. */
 const sources: Record<string, string[]> = {
   "camera.mp4": ["scale=out_color_matrix=bt709:out_range=tv,format=yuv420p,setparams=range=tv:colorspace=bt709", "-c:v", "libx264", "-qp", "0"],
-  "untagged.mp4": ["scale=out_color_matrix=bt709:out_range=tv,format=yuv420p,setparams=range=unspecified:colorspace=unknown", "-c:v", "libx264", "-qp", "0"],
+  "untagged.mp4": ["scale=out_color_matrix=bt601:out_range=tv,format=yuv420p,setparams=range=unspecified:colorspace=unknown", "-c:v", "libx264", "-qp", "0"],
+  "untagged-hd.mp4": ["scale=1280:768:out_color_matrix=bt709:out_range=tv,format=yuv420p,setparams=range=unspecified:colorspace=unknown", "-c:v", "libx264", "-qp", "0"],
   "action.mp4": ["scale=out_color_matrix=bt709:out_range=pc,format=yuv420p,setparams=range=pc:colorspace=bt709", "-c:v", "libx264", "-qp", "0"],
   "webcam.mp4": ["scale=out_color_matrix=bt601:out_range=tv,format=yuv420p,setparams=range=tv:colorspace=smpte170m", "-c:v", "libx264", "-qp", "0"],
   "phone.mp4": ["scale=out_color_matrix=bt601:out_range=pc,format=yuv420p,setparams=range=pc:colorspace=smpte170m", "-c:v", "libx264", "-qp", "0"],
@@ -22,8 +23,8 @@ const sources: Record<string, string[]> = {
   "logo.png": ["format=rgb24", "-frames:v", "1"],
 };
 const stored: Record<string, MediaAsset["color"]> = {
-  "camera.mp4": { read: 4 }, "untagged.mp4": { matrix: "unknown", read: 4 }, "action.mp4": { range: "full", read: 4 },
-  "webcam.mp4": { matrix: "smpte170m", read: 4 }, "phone.mp4": { range: "full", matrix: "smpte170m", read: 4 },
+  "camera.mp4": { read: 5 }, "untagged.mp4": { matrix: "unknown", read: 5 }, "untagged-hd.mp4": { matrix: "unknown", read: 5 }, "action.mp4": { range: "full", read: 5 },
+  "webcam.mp4": { matrix: "smpte170m", read: 5 }, "phone.mp4": { range: "full", matrix: "smpte170m", read: 5 },
 };
 
 let dir: string;
@@ -60,11 +61,9 @@ describe("a section FFmpeg draws", () => {
     const { project, timeline } = edit(name, transform), output = join(dir, "section.mkv");
     const built = await buildFilterGraph(project, timeline, { start: 0, end: .5 }, { mediaRoot: dir, pictureOnly: true });
     try { await runCapture(resolveFfmpeg(), ["-v", "error", ...built.args, "-frames:v", "1", "-c:v", "ffv1", "-y", output]); } finally { await built.cleanup(); }
-    // Sections are joined under one label, so each has to carry the same one, and mean it. The GPU helper's name no primaries and no transfer,
-    // and neither do those from before.
+    // Sections are joined under one label, so each has to carry the same one, and mean it.
     const [stream] = ((await probeMedia(output)).raw as FfprobeOutput).streams!;
-    expect(stream).toMatchObject({ pix_fmt: "yuv420p", color_range: "tv", color_space: "bt709" });
-    expect([stream!.color_primaries ?? "unknown", stream!.color_transfer ?? "unknown"]).toEqual(["unknown", "unknown"]);
+    expect(stream).toMatchObject({ pix_fmt: "yuv420p", color_range: "tv", color_space: "bt709", color_primaries: "bt709", color_transfer: "bt709" });
     const { stdout } = await runCapture(resolveFfmpeg(), ["-v", "error", "-i", output, "-f", "rawvideo", "-pix_fmt", "yuv420p", "pipe:1"]);
     expect(off(stdout, [.2126, .0722])).toBeLessThan(6);
   });
@@ -72,7 +71,7 @@ describe("a section FFmpeg draws", () => {
   it("is a JPEG as every program reads one, when it is one paused picture", async () => {
     for (const name of ["camera.mp4", "photo.jpg"]) {
       const { project, timeline } = edit(name);
-      const picture = await renderTimelineFrameFFmpeg(project, timeline, { start: .2, end: .3 }, dir, undefined, W, { screen: true });
+      const picture = await renderTimelineFrameFFmpeg(project, timeline, { start: .2, end: .3 }, dir, undefined, W);
       const { stdout } = await runCapture(resolveFfmpeg(), ["-v", "error", "-i", "pipe:0", "-f", "rawvideo", "-pix_fmt", "yuvj420p", "pipe:1"], { stdin: picture });
       expect(off(stdout, [.299, .114], true), name).toBeLessThan(6);
     }
@@ -92,7 +91,7 @@ it("records how a recording is stored, and sets apart the sections that used to 
     project.media[0] = { ...project.media[0]!, hash: "a".repeat(64), color };
     return segmentKey(project, timeline, { start: 0, end: .5 }, { quality: "preview", pictureOnly: true, previousColors });
   };
-  const camera = key("camera.mp4", { read: 4 });
+  const camera = key("camera.mp4", { read: 5 });
   expect(key("camera.mp4", { read: 3 })).toBe(camera);
   for (const color of [{ range: "full" as const }, { matrix: "smpte170m" }, { matrix: "unknown" }]) {
     expect(key("camera.mp4", color)).not.toBe(camera);
@@ -100,7 +99,7 @@ it("records how a recording is stored, and sets apart the sections that used to 
   }
   expect(key("photo.jpg", undefined)).not.toBe(key("photo.jpg", undefined, true));
   // Only Linux may have an FFmpeg that drew more than these wrong.
-  expect(key("camera.mp4", { read: 4 }, true) === camera).toBe(process.platform !== "linux");
+  expect(key("camera.mp4", { read: 5 }, true) === camera).toBe(process.platform !== "linux");
 });
 
 it("asks an older FFmpeg for the ink that comes out as the colour meant", () => {

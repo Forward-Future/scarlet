@@ -2,7 +2,7 @@
 import { cutSliverLimit, snapRangeToCutJoins, timelineCutJoins, type Project, type TimeRange } from "@scarlet/timeline";
 import { round2 as r2 } from "./analysis.js";
 import type { DialoguePlanSources } from "./dialogue-cut-resolve.js";
-import { dialogueJoinChecker, quietFrameNote, SAME_WORD_UNHEARD, sameWordEnd } from "./dialogue-join.js";
+import { dialogueJoinChecker, edgesAsGiven, quietFrameNote, SAME_WORD_UNHEARD, sameWordEnd } from "./dialogue-join.js";
 import { audibleSourcePoints, joinText, keptText, timelineWordsNear } from "./dialogue-reading.js";
 import type { DialoguePlanRequest, GateLine, PlannedDecision, ResolvedCut } from "./dialogue-plan-types.js";
 
@@ -90,8 +90,9 @@ export async function adjustDecisionEdges(
     // every cut of a doubled word for the editor. What was measured at a dip goes back to the agent.
     if (c.spoken && !c.wordEdgeProblems?.length) return c.wordEdgeDips?.length ? adjust(decided, c.wordEdgeDips.join(" ")) : base;
     const join = same ?? judged();
-    // Without a measurement at the edge there is nothing to act on. The agent's own evidence stands.
-    if (join.unmeasured) return base;
+    // Without a measurement at the edge there is nothing to act on. The agent's own evidence stands, and the gate says
+    // when a range given in seconds went in unmeasured, or a pause beside a clip on an audio track nothing was read from.
+    if (join.unmeasured) return c.words === undefined || (join.otherTrack && base === decided) ? adjust(base, `${join.reason} Saved as you placed it.`) : base;
     // An edge left in sound: what Scarlet measured goes with the held cut, for the model's review. Named words say what
     // goes, so the quiet or low points that keep or take another word are no help there; a pass offered them resent
     // cuts that broke the sentence (2026-11-16).
@@ -101,7 +102,7 @@ export async function adjustDecisionEdges(
       const named = c.words !== undefined && c.kind !== "pause" && !join.inWord?.length;
       inSound.set(c.input, { inWord: !!join.inWord?.length, reason: named
         ? `The words named run on into the ones beside them at the ${join.inSound.join(" and ")}: no pause or low point where they part, a join in running speech.`
-        : join.reason ?? "" });
+        : (c.kind === "coaching" ? edgesAsGiven(join) : join.reason) ?? "" });
     }
     // Both edges in quiet: one whose frame would round onto sound goes on a quiet frame, which the engine's rounding
     // keeps. A move of under a frame that would meet a neighbor, the selection's edge or footage marked to keep stays.
@@ -141,7 +142,12 @@ export async function adjustDecisionEdges(
       return adjust({ ...base, review: true, held }, held);
     }
     // A production aside keeps its verified quote range. Without measured silence at its edges it waits for audition.
-    if (c.kind === "coaching") return adjust({ ...base, review: true, held: join.reason ?? "No measured silence at an edge of this production aside." }, join.reason ?? "");
+    // One of them inside a word is never applied as placed, and a clean replacement may take its place.
+    if (c.kind === "coaching") {
+      const held = edgesAsGiven(join) || "No measured silence at an edge of this production aside.";
+      if (join.clipsAsGiven) inSound.set(c.input, { inWord: true, reason: held });
+      return adjust({ ...base, review: true, held }, held);
+    }
     // The editor can restore the whole proposal. An edge may also move outward into a pause, so the range covers both.
     return adjust({ ...base, start: join.start, end: join.end, review: true,
       originalRange: join.status === "adjusted" || join.status === "partial"

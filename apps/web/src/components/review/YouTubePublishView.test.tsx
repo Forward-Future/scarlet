@@ -356,6 +356,46 @@ describe("ExportSheet — Publish to YouTube", () => {
     expect(buttonByText("Reconnect in Settings")).toBeDefined();
   });
 
+  it("keeps a failed upload to the mix it was for, where it stays after a later edit", async () => {
+    const main: ProjectData = { ...current, project: { ...current.project, branch: "main", branchId: "mix_main" } };
+    const short: ProjectData = { ...main, project: { ...main.project, branch: "Short", branchId: "mix_short", head: "ver_short" } };
+    const upload: YouTubeUploadJob = {
+      id: "ytup_main", projectId: current.id, version: main.project.head!, context: fullRenderContext(main.project),
+      phase: "queued", progress: 0, title: main.project.name, visibility: "private", createdAt: "2026-11-26T18:00:00.000Z",
+    };
+    const failure = "Your YouTube sign-in expired or was revoked. Reconnect your account in Settings.";
+    vi.spyOn(api, "youtubeStatus").mockResolvedValue({ status: connectedStatus });
+    vi.spyOn(api, "youtubeUploads").mockResolvedValue({ uploads: [] });
+    vi.spyOn(api, "youtubeChapters").mockImplementation(async (_id, version) => ({ ...sampleChapters, version: version! }));
+    vi.spyOn(api, "youtubePublish").mockResolvedValueOnce({ upload }).mockRejectedValue(new Error("YouTube is busy."));
+    const open = async (mix: ProjectData) => {
+      await act(async () => root.render(null));
+      await act(async () => useProjectStore.setState({ current: mix }));
+      await mount();
+      await act(async () => tabByText("YouTube")!.click());
+    };
+    const said = () => el.querySelector('[role="alert"]')?.textContent;
+    await open(main);
+    await act(async () => publishButton()!.click());
+    await act(async () => dispatchWsEvent({ type: "youtube.upload.updated", projectId: current.id,
+      upload: { ...upload, phase: "failed", errorCode: "youtube_reconnect_required", error: failure } }));
+    expect(said()).toBe(failure);
+    expect(buttonByText("Retry upload")).toBeDefined();
+
+    await open(short);
+    expect(said()).toBeUndefined();
+    expect(buttonByText("Retry upload")).toBeUndefined();
+    // Its own refusal says why, without the other upload's way out.
+    await act(async () => publishButton()!.click());
+    expect(said()).toBe("YouTube is busy.");
+    expect(buttonByText("Reconnect in Settings")).toBeUndefined();
+
+    await open({ ...main, project: { ...main.project, head: "ver_later" } });
+    expect(said()).toBe(failure);
+    expect(buttonByText("Retry upload")).toBeDefined();
+    expect(buttonByText("Reconnect in Settings")).toBeDefined();
+  });
+
   it("says the upload stopped, and frees Save to computer, when the engine no longer has the job", async () => {
     const uploadingJob: YouTubeUploadJob = {
       id: "ytup_lost",

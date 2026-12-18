@@ -1,11 +1,15 @@
+import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { once } from "node:events";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import fs from "node:fs/promises";
 import { createServer, type Server } from "node:http";
+import { syncBuiltinESMExports } from "node:module";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { type DownloaderBuild, DOWNLOADERS, VideoDownloader } from "./videoDownloader.js";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { type DownloaderBuild, DOWNLOADERS, stopDownloader, VideoDownloader } from "./videoDownloader.js";
 
 // Two stand-ins for yt-dlp: the build the engine shipped with, which a site has stopped answering, and the release after it.
 const OLD = "#!/bin/sh\necho 'ERROR: [youtube] agents: Sign in to confirm you are not a bot' >&2\nexit 1\n";
@@ -20,6 +24,8 @@ let latest: Record<string, unknown>;
 let files: Record<string, string>;
 let clock: number;
 let logged: string[];
+/** Set, the new build arrives half at first and the rest when the test lets it. */
+let slow: { half: PromiseWithResolvers<void>; rest: PromiseWithResolvers<void> } | undefined;
 
 const pinned = (): DownloaderBuild => ({ version: "2026.10.26", asset: "yt-dlp_test", name: "yt-dlp-2026.10.26", url: `${base}/files/old`, size: OLD.length, sha256: sha256(OLD) });
 const release = (version: string, about: Record<string, unknown> = {}) =>
@@ -32,25 +38,47 @@ const kept = () => readdirSync(folder).sort();
 
 beforeEach(async () => {
   folder = mkdtempSync(join(tmpdir(), "scarlet-downloader-test-"));
-  asked = [], logged = [], clock = 1_000_000;
+  asked = [], logged = [], clock = 1_000_000, slow = undefined;
   files = { old: OLD, new: NEW };
   server = createServer((req, res) => {
     asked.push(req.url!);
     if (req.url === "/latest") return void res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(latest));
     const body = files[req.url!.replace("/files/", "")];
     if (body === undefined) return void res.writeHead(404).end();
-    res.writeHead(200, { "content-length": Buffer.byteLength(body) }).end(body);
+    res.writeHead(200, { "content-length": Buffer.byteLength(body) });
+    if (!slow || req.url !== "/files/new") return void res.end(body);
+    res.write(body.slice(0, 5));
+    slow.half.resolve();
+    void slow.rest.promise.then(() => res.end(body.slice(5)));
   });
   await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
   base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   latest = release("2026.11.20");
 });
 afterEach(async () => {
+  slow?.rest.resolve();
   await new Promise(resolve => server.close(resolve));
   rmSync(folder, { recursive: true, force: true });
 });
 
 describe.skipIf(process.platform === "win32")("Scarlet's video downloader", () => {
+  it("removes what yt-dlp unpacked once a program that holds a file of it lets go", async () => {
+    const own = join(folder, "own"), remove = vi.spyOn(fs, "rm");
+    writeFileSync(own, NEW, { mode: 0o755 });
+    remove.mockRejectedValueOnce(Object.assign(new Error("EBUSY: held"), { code: "EBUSY" }));
+    syncBuiltinESMExports();
+    try {
+      expect((await tool({ own }).run(["page"])).toString()).toBe("read page\n");
+      const [[temp]] = remove.mock.calls as [[string]];
+      expect([temp.includes("scarlet-yt-dlp-"), existsSync(temp)]).toEqual([true, false]);
+      // Without Node's own tries: those start anew in every folder inside, over six minutes for a file two folders deep.
+      expect(remove.mock.calls).toEqual(Array(2).fill([temp, { recursive: true, force: true }]));
+    } finally {
+      vi.restoreAllMocks();
+      syncBuiltinESMExports();
+    }
+  });
+
   it("moves to the newest release when a call fails, runs the call again with it, and keeps it", async () => {
     const first = tool();
     expect((await first.run(["page"])).toString()).toBe("read page\n");
@@ -86,6 +114,31 @@ describe.skipIf(process.platform === "win32")("Scarlet's video downloader", () =
     expect([asked.filter(url => url === "/latest").length, asked.filter(url => url === "/files/new").length]).toEqual([1, 1]);
   });
 
+  it.each(["the next call", "a call that waits for it too"])("goes on fetching a newer build when the call that asked for it is stopped, for %s", async who => {
+    slow = { half: Promise.withResolvers(), rest: Promise.withResolvers() };
+    const using = tool(), stop = new AbortController();
+    const read = (signal?: AbortSignal) => using.run(["page"], { signal }).then(String, (error: Error) => error.message);
+    const stopped = read(stop.signal);
+    await slow.half.promise;
+    const beside = who === "the next call" ? undefined : read();
+    // Time for that call to fail with the old build as well.
+    if (beside) await new Promise(resolve => setTimeout(resolve, 200));
+    stop.abort();
+    await stopped;
+    slow.rest.resolve();
+    expect(await (beside ?? read())).toBe("read page\n");
+    expect([asked.filter(url => url === "/latest").length, asked.filter(url => url === "/files/new").length]).toEqual([1, 1]);
+  });
+
+  it("stops fetching a newer build when the engine closes", async () => {
+    slow = { half: Promise.withResolvers(), rest: Promise.withResolvers() };
+    const engine = new AbortController();
+    const call = failure(tool({ shutdown: engine.signal }).run(["page"]));
+    await slow.half.promise;
+    engine.abort();
+    expect(await Promise.race([call, new Promise(resolve => setTimeout(resolve, 10_000, "still fetching"))])).toContain("Sign in");
+  });
+
   it("never runs a release it can't check: no checksum, another site's file, or bytes that differ from the checksum", async () => {
     for (const about of [{ digest: undefined }, { digest: "sha256:abc" }, { browser_download_url: "https://example.com/yt-dlp_test" }, { size: 0 }]) {
       latest = release("2026.11.20", about);
@@ -116,6 +169,62 @@ describe.skipIf(process.platform === "win32")("Scarlet's video downloader", () =
 
   it("says so on a machine yt-dlp has no build for", async () => {
     expect(await failure(tool({ pinned: undefined }).run(["page"]))).toBe("Scarlet has no video downloader for this kind of machine. Set YT_DLP_PATH to a yt-dlp on it.");
+  });
+
+  /** Stops a call while a stand-in for yt-dlp runs, which has noted the process id of the ffmpeg it started. */
+  const stopped = async (standIn: string, check: (said: unknown, runs: () => boolean) => Promise<void>) => {
+    const own = join(folder, "own-yt-dlp"), noted = join(folder, "ffmpeg");
+    writeFileSync(own, standIn);
+    chmodSync(own, 0o755);
+    const stop = new AbortController();
+    const call = failure(tool({ own }).run([noted], { signal: stop.signal }));
+    await vi.waitFor(() => expect(readFileSync(noted, "utf8")).toMatch(/\n$/), { timeout: 20_000 });
+    const ffmpeg = Number(readFileSync(noted, "utf8"));
+    const runs = () => { try { return process.kill(ffmpeg, 0); } catch { return false; } };
+    try {
+      stop.abort();
+      await check(await Promise.race([call, new Promise(resolve => setTimeout(resolve, 10_000, "still waiting"))]), runs);
+    } finally {
+      if (runs()) process.kill(ffmpeg, "SIGKILL");
+      await call;
+    }
+  };
+
+  // yt-dlp asks its ffmpeg to finish on the first interrupt and ends it on the second. While its connection is stalled
+  // ffmpeg doesn't get to finishing.
+  it("ends the ffmpeg of a stopped download too, when it is stuck", () => stopped(`#!/usr/bin/env node
+const ffmpeg = require("node:child_process").spawn("sleep", ["60"], { stdio: "inherit" });
+let asked = false;
+process.on("SIGINT", () => { if (asked) { ffmpeg.kill("SIGKILL"); process.exit(1); } asked = true; });
+require("node:fs").writeFileSync(process.argv[2], ffmpeg.pid + "\\n");
+`, async (said, runs) => {
+    expect(said).toContain("cancelled");
+    await vi.waitFor(() => expect(runs()).toBe(false));
+  }));
+
+  it("ends a stopped call though something yt-dlp left running holds its output", () => stopped('#!/bin/sh\nsleep 60 &\necho $! > "$1"\nwait\n',
+    async said => expect(said).toContain("cancelled")));
+
+  it("ends everything it started at once on Windows, where no signal is passed on", async () => {
+    const system = join(folder, "System32"), told = join(folder, "told");
+    mkdirSync(system);
+    writeFileSync(join(system, "taskkill.exe"), `#!/bin/sh\necho "$@" > '${told}'\nkill -KILL "$2"\n`);
+    chmodSync(join(system, "taskkill.exe"), 0o755);
+    vi.stubEnv("SystemRoot", folder);
+    const stop = async () => {
+      const child = spawn("sleep", ["60"]);
+      stopDownloader(child, "win32");
+      return { pid: child.pid, ended: await once(child, "exit") };
+    };
+    try {
+      const { pid, ended } = await stop();
+      expect([ended, readFileSync(told, "utf8")]).toEqual([[null, "SIGKILL"], `/PID ${pid} /T /F\n`]);
+      // On a machine where taskkill can't run, the file that was started ends at least.
+      rmSync(system, { recursive: true });
+      expect((await stop()).ended).toEqual([null, "SIGTERM"]);
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 });
 

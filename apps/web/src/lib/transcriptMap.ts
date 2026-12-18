@@ -5,7 +5,7 @@
  * Words no clip keeps are returned with no placements so the UI can show them
  * struck-through.
  */
-import { carriesAudio, sourceToTimeline, type MediaAsset, type MediaClip, type Timeline, type Transcript, type TranscriptWord } from "@scarlet/timeline";
+import { carriesAudio, firstIndexBy, sourceToTimeline, type MediaAsset, type MediaClip, type Timeline, type Transcript, type TranscriptWord } from "@scarlet/timeline";
 
 interface Placement {
   clipId?: string;
@@ -124,6 +124,34 @@ export function indexWordTimes(words: MappedWord[]): (time: number) => number {
   };
 }
 
+interface Match { was: number; now: number; before?: Match }
+
+/**
+ * Where each word of one version of the video is in another, if it still plays there. A cut gives the footage after it
+ * a clip of its own, so a word is known by its place in its transcript. A cold open plays some words twice, so first
+ * comes the longest common subsequence: the most words that keep their order. A passage that was moved is out of that
+ * order, and its words are found where they play now, unless only those `inOrder` are asked for.
+ */
+export function followWords(was: MappedWord[], now: MappedWord[]): (index: number, inOrder?: boolean) => number | undefined {
+  const said = (w: MappedWord) => JSON.stringify([w.mediaId, w.segmentId, w.indexInSegment]);
+  const plays = new Map<string, number[]>();
+  for (const w of now) {
+    const key = said(w), found = plays.get(key);
+    // The last one first, so one word is never followed to two places.
+    if (found) found.unshift(w.index);
+    else plays.set(key, [w.index]);
+  }
+  // Of the matches in order so far, the last of each number of them, where that ends soonest.
+  const ends: Match[] = [];
+  for (const w of was) for (const index of plays.get(said(w)) ?? []) {
+    const before = firstIndexBy(ends, m => m.now >= index);
+    ends[before] = { was: w.index, now: index, before: ends[before - 1] };
+  }
+  const kept = new Map<number, number>(), taken = new Set<number>();
+  for (let m = ends.at(-1); m; m = m.before) { kept.set(m.was, m.now); taken.add(m.now); }
+  return (index, inOrder) => kept.get(index) ?? (inOrder ? undefined : plays.get(said(was[index]!))?.find(at => !taken.has(at)));
+}
+
 /** Timeline range spanned by a selection of words (inclusive indices), ignoring cut words. */
 export function selectionRange(words: MappedWord[], from: number, to: number): { start: number; end: number } | null {
   const [a, b] = from <= to ? [from, to] : [to, from];
@@ -147,7 +175,6 @@ export function cutWords(timeline: Timeline, transcripts: Transcript[]): MappedW
     mapWords(transcript, timeline, transcript.mediaId).flatMap(word =>
       word.placements.map(placement => ({
         ...word,
-        segmentId: JSON.stringify([transcript.mediaId, placement.clipId, word.segmentId]),
         placements: [placement],
       })),
     ),

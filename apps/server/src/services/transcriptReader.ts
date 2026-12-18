@@ -36,17 +36,27 @@ class TranscriptDocument {
   }
 }
 
+/**
+ * The transcript a recording's row names. A check that runs for minutes holds the row it began with, and correcting a
+ * word replaces that transcript: it goes on with the one the recording names by then.
+ */
+function namedTranscriptId(ctx: Ctx, mediaId: string, transcriptId?: string): string | undefined {
+  if (!transcriptId || ctx.db.prepare("SELECT 1 FROM transcripts WHERE id = ?").get(transcriptId)) return transcriptId;
+  return ctx.repos.projects.getMedia(mediaId)?.transcriptId;
+}
+
 /** Read the language without loading every timed word for a cut. */
 export function transcriptLanguage(ctx: Ctx, projectId: string, media: { id: string; transcriptId?: string }) {
+  const id = namedTranscriptId(ctx, media.id, media.transcriptId);
   const select = "SELECT json_extract(json,'$.language') AS language FROM transcripts WHERE project_id = ? AND media_id = ?";
-  const row = ctx.db.prepare(select + (media.transcriptId ? " AND id = ?" : " ORDER BY created_at DESC LIMIT 1"))
-    .get(projectId, media.id, ...(media.transcriptId ? [media.transcriptId] : [])) as { language?: string } | undefined;
+  const row = ctx.db.prepare(select + (id ? " AND id = ?" : " ORDER BY created_at DESC LIMIT 1"))
+    .get(projectId, media.id, ...(id ? [id] : [])) as { language?: string } | undefined;
   return row?.language;
 }
 
 /** The id of the transcript a recording reads: the linked one, else its latest. */
 export function linkedTranscriptId(ctx: Ctx, projectId: string, mediaId: string, transcriptId?: string): string | undefined {
-  return transcriptId ?? (ctx.db.prepare("SELECT id FROM transcripts WHERE media_id = ? AND project_id = ? ORDER BY created_at DESC LIMIT 1")
+  return namedTranscriptId(ctx, mediaId, transcriptId) ?? (ctx.db.prepare("SELECT id FROM transcripts WHERE media_id = ? AND project_id = ? ORDER BY created_at DESC LIMIT 1")
     .get(mediaId, projectId) as { id: string } | undefined)?.id;
 }
 
@@ -64,14 +74,14 @@ export function transcriptReader(ctx: Ctx) {
   const searches = new WeakMap<Transcript, { words: ReturnType<typeof flattenWords>; find: ReturnType<typeof indexTranscriptWords>; snapshotId?: string }>();
   return {
     read(media: MediaWithStatus & { projectId: string }, from: number | null, to: number | null, omitWords: boolean) {
-      const cached = documents.get(media.id);
+      const cached = documents.get(media.id), named = namedTranscriptId(ctx, media.id, media.transcriptId);
       // Test the cache and fetch any replacement in the same SQLite snapshot. On a hit, even a
       // multi-megabyte transcript transfers only its id and revision. Peer writes and rollbacks
       // remain visible, including deletion followed by a new transcript with the original id.
       const select = `SELECT t.id, r.revision, CASE WHEN t.id IS ? AND r.revision IS ? THEN NULL ELSE t.json END AS json
         FROM transcripts t LEFT JOIN transcript_revisions r ON r.transcript_id = t.id WHERE t.media_id = ? AND t.project_id = ?`;
-      const row = ctx.db.prepare(select + (media.transcriptId ? " AND t.id = ?" : " ORDER BY t.created_at DESC LIMIT 1"))
-        .get(cached?.id, cached?.revision, media.id, media.projectId, ...(media.transcriptId ? [media.transcriptId] : [])) as
+      const row = ctx.db.prepare(select + (named ? " AND t.id = ?" : " ORDER BY t.created_at DESC LIMIT 1"))
+        .get(cached?.id, cached?.revision, media.id, media.projectId, ...(named ? [named] : [])) as
         { id: string; revision: string | null; json: string | null } | undefined;
       if (cached) {
         documents.delete(media.id);

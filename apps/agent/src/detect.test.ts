@@ -2,7 +2,8 @@ import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
-import { setTimeout as delay } from "node:timers/promises";
+import { setImmediate as nextTurn, setTimeout as delay } from "node:timers/promises";
+import type { AgentAvailability } from "@scarlet/shared";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { apiKeyVars, cmdShellArgs, defaultExec, detect, detectClaude, detectCodex, detectGemini, findOnPath, formatAvailability, needsCmdShell, runnerEnv, stripVars, type ExecFn } from "./detect.js";
 import { acquireGeminiAuthGate } from "./geminiAuthGate.js";
@@ -117,6 +118,28 @@ describe("detect", () => {
     // A file with no extension is still found when it is all there is.
     expect(await findOnPath("claude", { PATH: [dir, other].join(delimiter) })).toBe(join(other, "claude"));
     expect(await findOnPath("gemini", { PATH: dir })).toBeNull();
+  });
+
+  it("on Windows, checks the copy a run would start, past a launcher Scarlet can't start", async () => {
+    onPlatform("win32");
+    const [wrapper, native] = [await tempDir(), await tempDir()];
+    await writeFile(join(wrapper, "claude.cmd"), '@"C:\\tools\\launch-claude.exe" %*\r\n');
+    await writeFile(join(native, "claude.exe"), "");
+    const asked: string[] = [], logged: string[] = [];
+    const exec: ExecFn = async (file, args) => {
+      asked.push(file);
+      return { code: 0, stdout: args[0] === "--version" ? "2.1.312\n" : JSON.stringify({ loggedIn: true, authMethod: "claude.ai" }), stderr: "" };
+    };
+    const look = async (PATH: string) => (await detect({
+      exec, env: { PATH }, home: "/nonexistent-home", log: (msg) => logged.push(msg), fetch: async () => { throw new Error("offline"); },
+      catalog: async (_agent, file) => { asked.push(file); return { models: ["sample-model"] }; },
+    }))[0];
+    expect(await look([wrapper, native].join(delimiter))).toMatchObject({ id: "claude", installed: true, version: "2.1.312", models: ["sample-model"] });
+    expect(new Set(asked)).toEqual(new Set([join(native, "claude.exe")]));
+    expect(logged).toEqual([]);
+    // Only the launcher: every run would fail on it, so it doesn't count as installed, and the log says why.
+    expect(await look(wrapper)).toMatchObject({ id: "claude", installed: false });
+    expect(logged).toEqual([expect.stringContaining("runs no copy of @anthropic-ai/claude-code Scarlet can find")]);
   });
 });
 
@@ -275,6 +298,35 @@ describe("sign-in detection without a status command to trust", () => {
       expect(res).toMatchObject({ loggedIn: true, auth: "subscription" });
     } finally {
       if (typeof release === "function") release();
+    }
+  });
+
+  // A Gemini run holds the gate until its session opens. One stuck there kept the others from being checked too.
+  it("checks the other assistants while a Gemini run is stuck on its start", async () => {
+    onTestFinished(await acquireGeminiAuthGate() as () => void);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    onTestFinished(() => void vi.useRealTimers());
+    for (const env of [{}, { GEMINI_API_KEY: "k" }]) {
+      let agents: AgentAvailability[] | undefined;
+      void detect({
+        ...await base(cli({ stdout: "Logged in using ChatGPT" }), env),
+        find: async (name) => (name === "codex" || name === "agy" ? `/bin/${name}` : null),
+        fetch: async () => { throw new TypeError("offline"); },
+        log: () => {},
+        catalog: async (id) => {
+          // The start can end before Gemini is asked for its models, and a key there would answer beside a Google account.
+          if (id === "gemini" && !("GEMINI_API_KEY" in env)) throw new ModelCatalogError("timed_out");
+          return { models: ["sample-model"], modelLabels: {} };
+        },
+      }).then((found) => { agents = found; });
+      for (let seconds = 0; seconds < 120 && !agents; seconds++) {
+        await vi.advanceTimersByTimeAsync(1_000);
+        await nextTurn();
+      }
+      expect(agents, "the check of Codex waits for as long as a Gemini run can't start").toBeDefined();
+      expect(agents![1]).toMatchObject({ id: "codex", loggedIn: true, models: ["sample-model"] });
+      // Nothing is known of Gemini's sign-in, which isn't the same as signed out.
+      expect(agents![2]).toEqual({ id: "gemini", installed: true, version: "3.4.5-beta.1" });
     }
   });
 

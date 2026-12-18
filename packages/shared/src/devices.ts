@@ -111,6 +111,8 @@ export interface LinkedDevicesView {
   error?: string;
   device: DeviceIdentity;
   peers: LinkedComputer[];
+  /** While this computer's own link is down: it also knows computers the editor approved, which can't be listed until it is back. */
+  unlistedPeers?: boolean;
   /** Shown only in local Connections. These IDs are stable node IDs, not Scarlet library IDs. */
   tailnetPeers?: TailnetPeer[];
   tailnetNodeId?: string;

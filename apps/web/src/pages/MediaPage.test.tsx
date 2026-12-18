@@ -13,6 +13,7 @@ import { desktop } from "../lib/desktop";
 import { PhysicalPosition } from "@tauri-apps/api/dpi";
 import { listenForFileDrops } from "../lib/dropTargets";
 import { dispatchWsEvent } from "../lib/realtime";
+import { LinkedVideosModal } from "../components/media/LinkedVideos";
 import { MediaDrawer } from "../components/media/MediaDrawer";
 import { Dropzone, useUploader } from "../components/media/UploadDropzone";
 import { buildDb, PRJ } from "../lib/mock/fixtures";
@@ -910,6 +911,57 @@ it("says why a file couldn't be located, not an earlier error still on the line"
   });
 });
 
+it("says at once which computer to locate a file on when the project is on another, without asking for one here", async () => {
+  const lost = { path: "/Volumes/External/Lost", storage: "linked" as const, missing: true };
+  const still = buildDb().media[PRJ]!.find(m => m.kind === "image")!;
+  vi.spyOn(client, "IS_DESKTOP", "get").mockReturnValue(true);
+  vi.spyOn(client, "activeDevice", "get").mockReturnValue("11111111-1111-4111-8111-111111111111");
+  vi.spyOn(linkedDevices, "cachedComputer").mockReturnValue({ name: "Mac Studio" });
+  const pick = vi.spyOn(desktop, "pickFile").mockResolvedValue("/Volumes/External/Moved/B-Roll.mov");
+  vi.spyOn(api, "relinkMedia").mockRejectedValue(new Error("Do this on Mac Studio."));
+  const shown = vi.spyOn(Element.prototype, "scrollIntoView").mockImplementation(() => {});
+  await showMedia({ media: [fixtureVideo({ id: "clip", ...lost }), { ...still, id: "still", ...lost }] }, async container => {
+    const locate = [...container.querySelectorAll("button")].filter(b => b.textContent?.trim() === "Locate file…");
+    expect(locate).toHaveLength(2);
+    for (const [i, button] of locate.entries()) {
+      await act(async () => button.click());
+      const line = container.querySelector('[role="alert"]')!;
+      expect(line.textContent).toBe("Do this on Mac Studio.");
+      // It is over the cards, so each press on a file further down brings it into view.
+      expect(shown).toHaveBeenCalledTimes(i + 1);
+      expect((shown.mock.contexts[i] as Element).contains(line)).toBe(true);
+    }
+    expect(pick).not.toHaveBeenCalled();
+  });
+});
+
+it.each([
+  // In the notice, and on each file with no transcript.
+  ["Set up transcription", "none", 2],
+  ["Use local transcription", "openai", 1],
+] as const)("%s says at once which computer to use when the project is on another, and never opens this one's Settings", async (label, provider, offered) => {
+  const { settings } = buildDb();
+  vi.spyOn(client, "activeDevice", "get").mockReturnValue("11111111-1111-4111-8111-111111111111");
+  vi.spyOn(linkedDevices, "cachedComputer").mockReturnValue({ name: "Mac Studio" });
+  vi.spyOn(api, "settings").mockResolvedValue({ settings: { ...settings, transcription: { ...settings.transcription, provider } },
+    transcriptionAvailable: false, transcriptionIssue: "Transcription isn’t set up." });
+  const update = vi.spyOn(api, "updateSettings").mockRejectedValue(new Error("Do this on Mac Studio."));
+  const shown = vi.spyOn(Element.prototype, "scrollIntoView").mockImplementation(() => {});
+  await showMedia({ media: [fixtureVideo({ id: "cam", name: "cam.mov" })] }, async container => {
+    const fixes = [...container.querySelectorAll<HTMLElement>("a, button")].filter(b => b.textContent === label);
+    expect(fixes).toHaveLength(offered);
+    for (const [i, fix] of fixes.entries()) {
+      await act(async () => fix.click());
+      const line = container.querySelector('[role="alert"]')!;
+      expect(line.textContent).toBe("Do this on Mac Studio.");
+      expect(shown).toHaveBeenCalledTimes(i + 1);
+      expect((shown.mock.contexts[i] as Element).contains(line)).toBe(true);
+    }
+    expect(update).not.toHaveBeenCalled();
+    expect(container.querySelector('a[href^="/settings"]')).toBeNull();
+  });
+});
+
 it("groups Raw files and Images, omits the Your edit strip, and lets the whole row open Notes mode without stealing inner buttons", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   const previous = useProjectStore.getState();
@@ -1219,6 +1271,59 @@ it("offers From <computer> in an empty remote Media drawer and matches format on
   }
 });
 
+it("counts videos coming from a third computer towards a new project's format", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const previous = useProjectStore.getState();
+  const project = createProject("Remote cut");
+  const [studio, mini] = [{ id: "studio", name: "Mac Studio", online: true }, { id: "mini", name: "Mac mini", online: true }];
+  const updateProject = vi.fn().mockResolvedValue(project);
+  useProjectStore.setState({
+    current: { id: project.id, project, timeline: null, media: [], changes: [], notes: [], renders: [], tasks: [], taskEvents: {}, versions: [] },
+    updateProject,
+  });
+  vi.spyOn(client, "activeDevice", "get").mockReturnValue(studio.id);
+  vi.spyOn(api, "libraryMedia").mockResolvedValue({
+    projects: [{ id: "prj_src", name: "Studio Raw", files: [{ id: "med_s", name: "Tall.mov", kind: "video", duration: 60, storage: "library" }] }],
+  });
+  vi.spyOn(api, "importMedia").mockResolvedValue({ media: fixtureVideo({ id: "med_tall", name: "Tall.mov", width: 1080, height: 1920 }) });
+  const miniClient = {
+    libraryMedia: vi.fn().mockResolvedValue({
+      canSendVideos: true, projects: [], folderVideos: [{ id: "fv_wide", name: "Wide.mp4", folderName: "Scarlet", size: 5000 }],
+    }),
+    frameUrl: vi.fn(() => "http://mini.test/f"),
+    folderVideoFrameUrl: vi.fn(() => "http://mini.test/fv"),
+  } as unknown as typeof api;
+  vi.spyOn(client, "clientForDevice").mockImplementation(id => id === mini.id ? miniClient : api);
+  const receive = vi.spyOn(linkedDevices, "deviceCall").mockResolvedValue({ ok: true });
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  const settle = () => act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
+  try {
+    await act(async () => root.render(<LinkedVideosModal devices={[studio, mini]} destination={studio} client={api}
+      project={project} projectId={project.id} existingMedia={[]} onClose={vi.fn()} />));
+    await settle();
+    await act(async () => container.querySelector<HTMLInputElement>('.remote-video-row input[type="checkbox"]')!.click());
+    await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Videos from"]')!.click());
+    await act(async () => [...container.querySelectorAll<HTMLElement>('[role="option"]')].find(o => o.textContent === mini.name)!.click());
+    await settle();
+    await act(async () => container.querySelector<HTMLInputElement>('.remote-video-row input[type="checkbox"]')!.click());
+    await act(async () => [...container.querySelectorAll("button")].find(b => b.textContent?.trim() === "Add 2 videos")!.click());
+    await settle();
+
+    // Mac Studio only waits to choose the best of them all once it knows the other one is on its way.
+    expect(receive).toHaveBeenCalledOnce();
+    expect(updateProject).toHaveBeenCalledOnce();
+    expect(updateProject.mock.invocationCallOrder[0]).toBeGreaterThan(receive.mock.invocationCallOrder[0]!);
+  } finally {
+    await act(() => root.unmount());
+    container.remove();
+    useProjectStore.setState(previous, true);
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  }
+});
+
 it("lets a remote Media drawer switch to another online linked computer and displays remote-to-remote transfers", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   const previous = useProjectStore.getState();
@@ -1367,6 +1472,26 @@ it("keeps file controls available while Drive is downloading the first clip", as
   });
 });
 
+it("checks Drive imports once however often the project updates, and stops when Media closes", async () => {
+  vi.useFakeTimers();
+  vi.spyOn(client, "IS_DESKTOP", "get").mockReturnValue(true);
+  vi.spyOn(client, "localRequest").mockResolvedValue({ folders: [] });
+  vi.spyOn(api, "removedMedia").mockResolvedValue({ files: [] });
+  const list = vi.fn().mockResolvedValue([]);
+  vi.spyOn(drive, "connectors").mockReturnValue({ ...drive.connectors(), list });
+  const video = fixtureVideo({ status: "ingesting" });
+  try {
+    await showMedia({ drawer: true, media: [video] }, async () => {
+      for (const fraction of [0.2, 0.4, 0.6]) {
+        await act(async () => dispatchWsEvent({ type: "media.updated", projectId: PRJ, media: { ...video, preparation: { stage: "preview", fraction } } }));
+      }
+      expect(list).toHaveBeenCalledTimes(1);
+    });
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(list).toHaveBeenCalledTimes(1);
+  } finally { vi.useRealTimers(); }
+});
+
 const watchedRoute = `/projects/${PRJ}/watched-folders`;
 const folderWatch = { id: "watch1", folder: "/Volumes/Rushes/Incoming", name: "Incoming", results: [] };
 const changedFolder = (projectId: string) => new CustomEvent("scarlet:watched-folders", { detail: { projectId } });
@@ -1492,6 +1617,22 @@ it("lets the editor watch several folders and opt into their subfolders with one
     await act(async () => container.querySelector<HTMLButtonElement>("dialog dialog .btn-primary")!.click());
     for (const item of [folderWatch, audio]) expect(local).toHaveBeenCalledWith("POST", watchedRoute,
       { folder: item.folder, recursive: true, mediaFolder: item.name });
+  });
+});
+
+it("watches a folder whose name Media can't show, and leaves only that name out", async () => {
+  vi.spyOn(client, "IS_DESKTOP", "get").mockReturnValue(true);
+  const local = vi.spyOn(client, "localRequest").mockResolvedValueOnce({ folders: [] });
+  // Finder shows this one as "12/14 Interview".
+  const dated = { ...folderWatch, id: "watch2", name: "12:14 Interview", folder: "/Volumes/Rushes/12:14 Interview" };
+  vi.spyOn(desktop, "pickFolders").mockResolvedValue([dated.folder, folderWatch.folder]);
+  await showMedia({ drawer: true, media: [] }, async container => {
+    await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Watch folder"]')!.click());
+    await act(async () => container.querySelector<HTMLInputElement>('dialog dialog input[type="checkbox"]')!.click());
+    local.mockResolvedValueOnce({ watch: dated }).mockResolvedValueOnce({ watch: folderWatch }).mockResolvedValueOnce({ folders: [dated, folderWatch] });
+    await act(async () => container.querySelector<HTMLButtonElement>("dialog dialog .btn-primary")!.click());
+    expect(local).toHaveBeenCalledWith("POST", watchedRoute, { folder: dated.folder, recursive: true });
+    expect(local).toHaveBeenCalledWith("POST", watchedRoute, { folder: folderWatch.folder, recursive: true, mediaFolder: folderWatch.name });
   });
 });
 

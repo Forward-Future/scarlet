@@ -1,6 +1,6 @@
 import { trackSave } from "../lib/pendingSaves";
 import { create } from "zustand";
-import { BUILT_IN_COMMANDS, commandGuides, dialogueShortcut, skillCommands, type Skill, type UpsertSkillRequest } from "@scarlet/shared";
+import { BUILT_IN_COMMANDS, commandGuides, dialogueShortcut, skillCommands, type Skill, type UpdateSkillRequest, type UpsertSkillRequest } from "@scarlet/shared";
 import { errorMessage, localApi } from "../lib/client";
 import { computerApi, sameComputer } from "../lib/computerApi";
 import { changedDuringLoad } from "./changedDuringLoad";
@@ -11,8 +11,9 @@ interface SkillsState {
   error: string | null;
   load(): Promise<void>;
   apply(skill: Skill): void;
+  removeLocal(id: string): void;
   create(body: UpsertSkillRequest): Promise<Skill>;
-  update(id: string, body: Partial<UpsertSkillRequest>): Promise<Skill>;
+  update(id: string, body: UpdateSkillRequest): Promise<Skill>;
   remove(id: string): Promise<void>;
 }
 
@@ -113,6 +114,10 @@ export const useSkillsStore = create<SkillsState>((set, get) => ({
     const rest = get().skills.filter((s) => s.id !== skill.id);
     set({ skills: [...rest, skill].sort((a, b) => a.name.localeCompare(b.name)) });
   },
+  removeLocal(id) {
+    changes.set(id, null);
+    set({ skills: get().skills.filter((s) => s.id !== id) });
+  },
   async create(body) {
     const current = sameComputer();
     const { skill } = await trackSave(localApi().createSkill(body));
@@ -120,23 +125,26 @@ export const useSkillsStore = create<SkillsState>((set, get) => ({
     return skill;
   },
   async update(id, body) {
+    const { baseVersion: _, ...fields } = body;
     const current = sameComputer();
     const prev = get().skills.find((s) => s.id === id);
-    if (prev) {
-      const optimistic: Skill = { ...prev, ...body, agents: body.agents ?? prev.agents, enabled: body.enabled ?? prev.enabled };
+    const optimistic: Skill | undefined = prev && { ...prev, ...fields, agents: body.agents ?? prev.agents, enabled: body.enabled ?? prev.enabled };
+    if (optimistic) {
       if (body.favorite === false) delete optimistic.favorite;
       get().apply(optimistic);
     }
     try {
       const local = localApi();
-      const write = (localId: string) => local.updateSkill(localId, body);
-      const { skill: saved } = await trackSave(prev && listsAnotherComputer() ? ownId(prev).then(write) : write(id));
+      // Another computer's list has its own version numbers, which say nothing about this one's copy.
+      const { skill: saved } = await trackSave(prev && listsAnotherComputer()
+        ? ownId(prev).then(localId => local.updateSkill(localId, fields)) : local.updateSkill(id, body));
       // Listed under the id the list knows it by.
       const skill = saved.id === id ? saved : { ...saved, id };
       if (current()) get().apply(skill);
       return skill;
     } catch (err) {
-      if (prev && current()) get().apply(prev);
+      // A newer copy that came in while this change was out stays, and a skill deleted meanwhile stays gone.
+      if (prev && current() && get().skills.some(s => s === optimistic)) get().apply(prev);
       throw err;
     }
   },
@@ -145,8 +153,6 @@ export const useSkillsStore = create<SkillsState>((set, get) => ({
     const local = localApi();
     const current = sameComputer();
     await trackSave(prev && listsAnotherComputer() ? ownId(prev).then(localId => local.deleteSkill(localId)) : local.deleteSkill(id));
-    if (!current()) return;
-    changes.set(id, null);
-    set({ skills: get().skills.filter((s) => s.id !== id) });
+    if (current()) get().removeLocal(id);
   },
 }));

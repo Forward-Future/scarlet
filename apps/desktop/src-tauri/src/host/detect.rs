@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use serde_json::Value;
 
-use super::runner_gemini::{agy_log_shows_authenticated, agy_log_shows_network_error, gemini_auth_gate, is_network_error, LogSnapshot};
+use super::runner_gemini::{agy_log_shows_authenticated, agy_log_shows_network_error, gemini_auth_turn, is_network_error, LogSnapshot};
 use super::spawn::{exec_capture, resolve_cli, ExecResult};
 use super::types::AgentAvailability;
 use crate::util::env_get;
@@ -263,14 +263,18 @@ pub async fn detect_gemini<I: DetectIo>(io: &I, o: &DetectOptions<'_>) -> AgentA
         .unwrap_or_else(|| o.home.clone())
         .join(".gemini");
     let models_probe = async {
-        let _gate = gemini_auth_gate().lock_owned().await;
+        let _turn = gemini_auth_turn().await?;
         let logs_before = LogSnapshot::capture(Some(&gemini_home));
         let st = io.exec(&path, &["models"]).await;
         let log_offline = agy_log_shows_network_error(Some(&gemini_home), &logs_before);
         let log_authed = agy_log_shows_authenticated(Some(&gemini_home), &logs_before);
-        (st, log_offline, log_authed)
+        Some((st, log_offline, log_authed))
     };
-    let (version, (st, log_offline, log_authed)) = tokio::join!(cli_version(io, &path), models_probe);
+    let (version, models) = tokio::join!(cli_version(io, &path), models_probe);
+    // Nobody could ask. A key in the environment says nothing then: it may sit beside a Google account.
+    let Some((st, log_offline, log_authed)) = models else {
+        return AgentAvailability { id: "gemini".into(), installed: true, version, ..Default::default() };
+    };
     let timed_out = st.timed_out || (st.code.is_none() && st.stderr.trim().eq_ignore_ascii_case("timed out"));
     let out = format!("{}\n{}", st.stdout, st.stderr).to_lowercase();
     let auth_prompt = ["not logged in", "authentication required", "unauthenticated", "not authenticated", "sign in", "please login", "run agy"]
@@ -732,7 +736,7 @@ mod tests {
 
         // 4. `agy models` waits for the shared Gemini auth gate before running.
         let started = Arc::new(AtomicBool::new(false));
-        let gate = gemini_auth_gate().lock_owned().await;
+        let gate = crate::host::runner_gemini::gemini_auth_gate().lock_owned().await;
         let home_clone = home.clone();
         let started_clone = started.clone();
         let log_dir_clone = log_dir.clone();

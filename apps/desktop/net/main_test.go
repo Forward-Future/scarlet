@@ -567,6 +567,17 @@ func TestPeerRoute(t *testing.T) {
 	}
 }
 
+// The engine links a removed computer again once somebody signs in to the account there, and only its key shows that.
+func TestStatusReportsKeys(t *testing.T) {
+	pub := key.NewNode().Public()
+	peer := &ipnstate.PeerStatus{ID: "PEER", HostName: "scarlet-other", UserID: 7, PublicKey: pub}
+	st := &ipnstate.Status{BackendState: "Running", Self: &ipnstate.PeerStatus{ID: "SELF", UserID: 7}, Peer: map[key.NodePublic]*ipnstate.PeerStatus{pub: peer}}
+	out, err := newTestNode(false, &fakeLocalClient{status: st}).Status(context.Background())
+	if err != nil || len(out.Peers) != 1 || out.Peers[0].Key != pub.String() {
+		t.Fatalf("status %+v, %v", out, err)
+	}
+}
+
 type fakeLocalClient struct {
 	status       *ipnstate.Status
 	statusErr    error

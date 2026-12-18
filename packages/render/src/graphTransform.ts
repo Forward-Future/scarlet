@@ -24,12 +24,14 @@ import type {
   SourceWindow,
   SpeedRampSlice,
   TimeRange,
+  Track,
   Transform,
   TransformKeyframe,
 } from "@scarlet/timeline";
 import { repeatCoverageAlpha, roundedCornersFilter } from "./alpha.js";
 import { hasPixelSizedEffect } from "./effects.js";
 import { even, ffmpegFilters, fnum } from "./exec.js";
+import { segments } from "./grade.js";
 import { isMovingAsset, parseRate } from "./probe.js";
 
 /** Where a clip sits inside the render range. */
@@ -52,9 +54,15 @@ export const FRAME_SLACK = 0.001;
 /**
  * Containers whose clock ticks once a frame, where most tick thousands of times a second: FFmpeg reads an AVI, an MXF
  * and an Ogg video on a clock of 1/30 s or 1001/30000 s at those rates. A file's clock is not on its record, so its
- * name says so. The graph and its cache key share this.
+ * name says so to the cache key.
  */
 export const FRAME_CLOCKED = /\.(avi|mxf|ogv)$/i;
+
+/**
+ * The part of a frame from which a tick of a file's clock is long enough to matter where a take is moved by whole ticks.
+ * The graph reads the clock in the file: a movie's own app can have it count frames too.
+ */
+export const COARSE_TICK = 0.25;
 
 /** The same intersection and minimum span must drive both the graph and its cache key. */
 export function clipPlacement(clip: Clip, range: TimeRange, minimum: number): Placement | undefined {
@@ -63,6 +71,14 @@ export function clipPlacement(clip: Clip, range: TimeRange, minimum: number): Pl
   const b = Math.min(end, range.end);
   if (b - a < minimum) return undefined;
   return { local0: a - clip.timelineIn, pos: a - range.start, vis: b - a, clipDur: end - clip.timelineIn };
+}
+
+/**
+ * How long before its clip a fade-out begins, once a cut has left the clip shorter than the fade. The fade goes on from
+ * partway down and still ends at nothing with the clip. Within a millisecond the two begin together.
+ */
+export function fadeOutLead(fadeOut: number, clipDur: number): number {
+  return fadeOut - clipDur > 0.001 ? fadeOut - clipDur : 0;
 }
 
 /** Plain clips can run entirely in segment time after the input seek. Keeping
@@ -123,9 +139,28 @@ export function previewCopyHeight(needed: number): number {
 /** Whether a placed clip has a frame of the range to draw. One there for half a frame or more always did. A shorter
  * one does when a frame's time falls inside it: a take that runs a fraction of a frame into a section is still the
  * picture on the section's first frame, which the take after it does not draw. A still's length is counted in whole
- * frames, so less than half of one is none of it. The graph and its cache key share this. */
+ * frames, so less than half of one is none of it, unless another picture starts there (`endsAtCut`). The graph and
+ * its cache key share this. */
 export function holdsFrame(p: Placement, fps: number, still = false): boolean {
   return p.vis >= 0.5 / fps || (!still && Math.ceil((p.pos - FRAME_SLACK) * fps) / fps < p.pos + p.vis - FRAME_SLACK);
+}
+
+/** Whether another picture, on any track, starts partway into the frame this clip ends in, and so shows from the next. */
+export function endsAtCut(clip: Clip, tracks: readonly Track[], fps: number): boolean {
+  const next = (seconds: number) => Math.ceil((seconds - FRAME_SLACK) * fps);
+  const end = next(clipEnd(clip));
+  return tracks.some(track => track.kind === "video" && !track.hidden && track.clips.some(other =>
+    other !== clip && other.enabled !== false && next(other.timelineIn) === end && other.timelineIn < end / fps));
+}
+
+/** Whether a photo, a held frame or a colour card runs out before a frame that is still its own. It starts on the
+ * nearest frame and lasts a whole number of them (a card's rounded up), so one that ends partway into a frame can have
+ * no picture there. The frame is its own when it holds half of it, or when another picture starts at its end (`atCut`):
+ * what is beneath would flash between the two. The graph, the Mac's renderer and the cache key share this. */
+export function stopsShort(p: Placement, fps: number, atCut: boolean, card = false): boolean {
+  const length = Number(fnum(p.vis)) * fps, end = (p.pos + p.vis) * fps;
+  const drawn = Math.round(Number(fnum(p.pos)) * fps) + (card ? Math.ceil(length) : Math.round(length));
+  return drawn < (atCut ? Math.ceil(end - FRAME_SLACK * fps) : Math.round(end));
 }
 
 /** Whether a placed clip ends a little way into a frame of its own: more than `FRAME_SLACK` past the frame's time and
@@ -174,17 +209,19 @@ export function fillsFrames(
 
 /** A fractional seek can discard the first source tick, and placing the
  * remaining pictures can lose another tick to rounding. Only the clip's
- * half-open window may use the repeated tail, never a real gap after it. */
+ * half-open window may use the repeated tail, never a real gap after it.
+ * Reframed layers were held first. `heldPictures` covers every other clip,
+ * and keeps this rule so that the sections cached with it still stand. */
 export function needsTrimTail(clip: MediaClip, asset: MediaAsset | undefined, p: Placement, win: SourceWindow, fps: number) {
-  // Protect reframed layers where a missing picture reveals the layer below.
-  // Plain footage keeps its existing render path and cached sections.
   if (!clip.transform && !clip.mask && !clip.keyframes?.length) return false;
   if (asset?.kind !== "video" || clip.freezeFrame || clip.reverse || clip.speedKeyframes?.length ||
       (asset.duration !== undefined && win.end > asset.duration + 1e-6)) return false;
-  const offGrid = (tick: number) => Math.abs(tick - Math.round(tick)) > 1e-6;
   const rate = asset.fps || fps;
   return offGrid(p.pos * fps) || offGrid((p.pos + p.vis) * fps) || offGrid(win.start * rate) || offGrid(win.end * rate);
 }
+
+/** Whether a moment, counted in frames or in pictures, falls between two of them. */
+export const offGrid = (tick: number) => Math.abs(tick - Math.round(tick)) > 1e-6;
 
 /** A camera and the project can both be 29.97 fps but differ in the last digits of
  * their measured rates. At a fractional cut, round the placement once. Adding it
@@ -215,12 +252,7 @@ export function speedRampPtsExpr(slices: readonly SpeedRampSlice[]): string {
     const dt = s.srcStart === 0 ? "T" : `(T-${fnum(s.srcStart)})`;
     return `(${base}${dt}*${fnum(slope)})`;
   };
-  let expr = segExpr(slices[slices.length - 1]!);
-  for (let i = slices.length - 2; i >= 0; i--) {
-    const s = slices[i]!;
-    expr = `if(lt(T,${fnum(s.srcEnd)}),${segExpr(s)},${expr})`;
-  }
-  return expr;
+  return segments(slices.length, i => slices[i]!.srcEnd, i => segExpr(slices[i]!), "T", 6);
 }
 
 /**
@@ -363,7 +395,7 @@ interface KeyPoint {
 }
 
 /**
- * Piecewise expression in the placeholder time variable: nested `if(lt(T, t_i+1), seg_i, ...)`
+ * Piecewise expression in the placeholder time variable: `if(lt(T, t_i+1), seg_i, ...)`
  * with the last value held after the final keyframe. A segment uses the ease
  * of the keyframe it starts from; "hold" keeps the start value.
  */
@@ -371,21 +403,14 @@ export function keyframeExpr(points: KeyPoint[], tVar: string): string {
   const n = points.length;
   if (n === 0) return "0";
   if (n === 1) return fnum(points[0]!.value);
-  let expr = fnum(points[n - 1]!.value);
-  for (let i = n - 2; i >= 0; i--) {
+  return segments(n, i => points[i + 1]!.time, i => {
     const p0 = points[i]!;
-    const p1 = points[i + 1]!;
-    const dt = p1.time - p0.time;
-    let seg: string;
-    if (dt <= 0 || p0.ease === "hold" || p0.value === p1.value) {
-      seg = fnum(p0.value);
-    } else {
-      const p = `clip((${tVar}${signed(-p0.time)})/${fnum(dt)},0,1)`;
-      seg = `(${fnum(p0.value)}${signed(p1.value - p0.value)}*${easeExpr(p0.ease, p)})`;
-    }
-    expr = `if(lt(${tVar},${fnum(p1.time)}),${seg},${expr})`;
-  }
-  return expr;
+    const p1 = points[i + 1];
+    const dt = p1 ? p1.time - p0.time : 0;
+    if (!p1 || dt <= 0 || p0.ease === "hold" || p0.value === p1.value) return fnum(p0.value);
+    const p = `clip((${tVar}${signed(-p0.time)})/${fnum(dt)},0,1)`;
+    return `(${fnum(p0.value)}${signed(p1.value - p0.value)}*${easeExpr(p0.ease, p)})`;
+  }, tVar, 6);
 }
 
 export interface AnimatedMask {
@@ -932,7 +957,7 @@ function cornerAndBorderFilters(
 /**
  * Soft Gaussian drop shadow behind a layer, preserving the layer's exact center so overlay coordinates stay identical.
  */
-function shadowFilter(shadow: boolean | LayerShadow | undefined, H: number, nextName: () => string): string | undefined {
+function shadowFilter(shadow: boolean | LayerShadow | undefined, H: number, nextName: () => string, tenBit = false, turned = false): string | undefined {
   if (!shadow) return undefined;
   const cfg: LayerShadow = shadow === true ? {} : shadow;
   const blur = Math.max(0.5, ((cfg.blur ?? 18) * H) / 1080);
@@ -947,6 +972,23 @@ function shadowFilter(shadow: boolean | LayerShadow | undefined, H: number, next
   // transparent padding. Only its alpha can change under the Gaussian blur.
   const planes = rgba.r === 0 && rgba.g === 0 && rgba.b === 0 ? ":planes=8" : "";
   const n = nextName();
+  if (tenBit) {
+    // The layer itself stays as it is, or as it was turned. Only the shadow is drawn in RGB, in sixteen bits.
+    const deep = (value: number) => value * 257;
+    return [
+      `format=yuva4${turned ? 44 : 20}p10le,split[${n}fg][${n}sh0]`,
+      `[${n}fg]pad=w=iw+${2 * pad}:h=ih+${2 * pad}:x=${pad}:y=${pad}:color=black@0,format=yuva420p10le,split[${n}fgp][${n}fgq]`,
+      `[${n}sh0]format=gbrap16le,pad=w=iw+${2 * pad}:h=ih+${2 * pad}:x=${pad + ox}:y=${pad + oy}:color=black@0,lutrgb=r=${deep(rgba.r)}:g=${deep(rgba.g)}:b=${deep(rgba.b)},colorchannelmixer=aa=${fnum(opacity, 4)},gblur=sigma=${fnum(blur)}:steps=2${planes},format=yuva420p10le,split[${n}sh],format=yuv420p10le[${n}shc]`,
+      // In ten bits FFmpeg gets the colours wrong on a see-through ground, and only the transparency right. So the colours
+      // are laid on the shadow's own, without its transparency, each pixel by the layer's share of what shows there.
+      `[${n}sh][${n}fgp]overlay=0:0:format=yuv420p10,extractplanes=a,split[${n}a][${n}aa]`,
+      `[${n}fgq]extractplanes=y+u+v+a[${n}y][${n}u][${n}v][${n}fa]`,
+      `[${n}fa][${n}aa]lut2=c0='if(y,1023*x/y,0)'[${n}s]`,
+      `[${n}y][${n}u][${n}v][${n}s]mergeplanes=0x00102030:yuva420p10le[${n}fgs]`,
+      `[${n}shc][${n}fgs]overlay=0:0:format=yuv420p10,extractplanes=y+u+v[${n}oy][${n}ou][${n}ov]`,
+      `[${n}oy][${n}ou][${n}ov][${n}a]mergeplanes=0x00102030:yuva420p10le`,
+    ].join(";");
+  }
   return [
     `format=rgba,split[${n}fg][${n}sh0]`,
     `[${n}fg]pad=w=iw+${2 * pad}:h=ih+${2 * pad}:x=${pad}:y=${pad}:color=black@0[${n}fgp]`,
@@ -1151,7 +1193,7 @@ export function smoothTransformStages(
       if (base.cornerRadius || base.borderWidth) {
         prepare.push(...cornerAndBorderFilters(base, H, { opaque: cornerOpaque, tenBit: ctx.tenBit, singleFrame: ctx.singleFrame, nextName }));
       }
-      const sh = shadowFilter(base.shadow, H, nextName);
+      const sh = shadowFilter(base.shadow, H, nextName, ctx.tenBit);
       if (sh) prepare.push(sh);
       if (base.borderWidth || base.shadow) {
         prepare.push(
@@ -1162,7 +1204,7 @@ export function smoothTransformStages(
         prepare.push(`pad=w=${W}:h=${H}:x='(ow-iw)/2':y='(oh-ih)/2':color=black@0`);
       }
       if (tf.mask) {
-        const maskTenBit = Boolean(ctx.tenBit) && !base.shadow && !(base.borderWidth && base.cornerRadius);
+        const maskTenBit = Boolean(ctx.tenBit) && !(base.borderWidth && base.cornerRadius && !sh);
         if (tf.mask.animated) animate.push(applyCanvasMask(tf.mask, W, H, { tenBit: maskTenBit, singleFrame: ctx.singleFrame, nextName }));
         else {
           prepare.push(applyCanvasMask(tf.mask, W, H, {
@@ -1253,7 +1295,7 @@ export function smoothTransformStages(
     if (base.cornerRadius || base.borderWidth) {
       prepare.push(layerFormat, ...cornerAndBorderFilters(base, Hp, { opaque: cornerOpaque, tenBit: ctx.tenBit, singleFrame: ctx.singleFrame, nextName }));
     }
-    const sh = shadowFilter(base.shadow, Hp, nextName);
+    const sh = shadowFilter(base.shadow, Hp, nextName, ctx.tenBit);
     if (sh) prepare.push(sh);
     // Pad with a 2px transparent border in planar RGB+A and premultiply so out-of-bounds pixels stay
     // transparent and subpixel cubic edges composite without dark halos.
@@ -1370,20 +1412,24 @@ export function transformChain(
       nextName,
     }));
   }
+  const turned = !!(tf.rotation || base.rotation);
+  // A turned picture can have an odd size. With a colour for every four pixels its last column or row would go as the shadow gets its room.
+  if (turned && base.shadow && round?.tenBit) chain.push("format=yuva444p10le");
   if (tf.rotation) {
+    // What the turned picture leaves free is see-through black. Left as it is, it has no colour values at all, which show as green dots along the edge.
     const a = `((${tf.rotation.replaceAll(T, "t")})*PI/180)`;
-    chain.push(`rotate=a='${a}':ow='hypot(iw,ih)':oh='hypot(iw,ih)':c=none`);
+    chain.push(`rotate=a='${a}':ow='hypot(iw,ih)':oh='hypot(iw,ih)':c=black@0`);
   } else if (base.rotation) {
     const a = `${fnum(base.rotation)}*PI/180`;
-    chain.push(`rotate=a=${a}:ow='rotw(${a})':oh='roth(${a})':c=none`);
+    chain.push(`rotate=a=${a}:ow='rotw(${a})':oh='roth(${a})':c=black@0`);
   }
-  const sh = shadowFilter(base.shadow, H, nextName);
+  const sh = shadowFilter(base.shadow, H, nextName, round?.tenBit, turned);
   if (sh) chain.push(sh);
   if (tf.mask) {
     if (tf.mask.animated || round?.singleFrame || tf.scale || tf.rotation) {
       chain.push(maskFilter(tf.mask));
     } else {
-      const maskTenBit = Boolean(round?.tenBit) && !base.shadow && !(base.borderWidth && base.cornerRadius);
+      const maskTenBit = Boolean(round?.tenBit) && !(base.borderWidth && base.cornerRadius && !sh);
       const cov = maskCoverageExpr(tf.mask);
       chain.push(round?.opaque && !animCrop
         ? repeatCoverageAlpha(cov, nextName(), maskTenBit)

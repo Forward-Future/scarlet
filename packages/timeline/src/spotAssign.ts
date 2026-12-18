@@ -3,13 +3,13 @@ import { ZodError } from "zod/v3";
 import { CaptionWord, duplicateClipId } from "./timelineSchema.js";
 import type { TimeRange } from "./schemaBase.js";
 import type { Clip, Timeline } from "./timelineSchema.js";
-import { OpError, applyOpInPlace, replayOnCopy, type TimelineOp } from "./ops.js";
+import { OpError, applyOpInPlace, replayOnCopy, shiftWords, type TimelineOp } from "./ops.js";
 import { clipEnd, findClip, descendingCuts, sourceAt, timelineDuration } from "./time.js";
 import { intervalCandidates } from "./intervals.js";
 import { newId, stableStringify } from "./ids.js";
-import { makeTimeMap, REBASE_EPS, roundedTime, sameContent, type TimeMap } from "./timeMap.js";
-import { changedSpots, rangesOverlapWithin, type ChangedSpot } from "./changedSpots.js";
-import { RebaseConflict, replayOps } from "./replayOps.js";
+import { makeTimeMap, REBASE_EPS, roundedTime, sameContent, sameFrame, type TimeMap } from "./timeMap.js";
+import { cameIn, changedSpots, rangesOverlapWithin, type ChangedSpot } from "./changedSpots.js";
+import { placedOver, RebaseConflict, replayOps } from "./replayOps.js";
 
 function sameRanges(actual: TimeRange[], expected: TimeRange[]): boolean {
   return actual.length === expected.length && actual.every((r, i) =>
@@ -18,12 +18,14 @@ function sameRanges(actual: TimeRange[], expected: TimeRange[]): boolean {
 
 /** Check the replay from both directions. It must change only selected footage
  * on the original cut and differ from the full proposal only at skipped spots. */
-function replaySelection(base: Timeline, to: Timeline, ops: TimelineOp[], owners: Array<number | null>, spots: ChangedSpot[], keep: Set<number>, fps: number): Timeline | null {
+function replaySelection(base: Timeline, to: Timeline, ops: TimelineOp[], owners: Array<number | null>, spots: ChangedSpot[], keep: Set<number>, fps: number,
+  placed: TimelineOp[] = []): Timeline | null {
   let timeline: Timeline;
   try {
     const selected = (i: number) => owners[i] === null || keep.has(owners[i]!);
-    timeline = (ops.every(isPropertyEdit) || descendingCuts(ops)) ? replayOnCopy(base, ops.filter((_, i) => selected(i))) :
-      replayOps(base, ops, base, selected, fps);
+    const apart = ops.every(isPropertyEdit) || descendingCuts(ops);
+    if (apart) placed.push(...ops.filter((_, i) => selected(i)));
+    timeline = apart ? replayOnCopy(base, placed) : replayOps(base, ops, base, selected, fps, placed);
   } catch (error) {
     if (error instanceof RebaseConflict || error instanceof OpError || error instanceof ZodError) return null;
     throw error;
@@ -233,7 +235,7 @@ function mergePropertyEdits(base: Timeline, head: Timeline, edits: ClipUpdate[],
     }
     const patch = { ...edit.patch };
     if (shift !== 0 && current.kind === "caption" && Array.isArray(patch.words)) {
-      patch.words = CaptionWord.array().parse(patch.words).map((w) => ({ ...w, start: w.start + shift, end: w.end + shift }));
+      patch.words = shiftWords(CaptionWord.array().parse(patch.words), shift);
     }
     try {
       applyOpInPlace(merged, { ...edit, patch });
@@ -242,6 +244,36 @@ function mergePropertyEdits(base: Timeline, head: Timeline, edits: ClipUpdate[],
     }
   }
   return merged;
+}
+
+/**
+ * Where something one side put in splits a clip the other changed. An edit names a clip by its id, which only the first
+ * piece keeps, so it would leave the rest as it was. And what an edit puts in leaves a hole in a clip that was added or
+ * moved there since, such as music.
+ */
+function splitPlace(from: Timeline, to: Timeline, head: Timeline, edits: TimelineOp[], mine: TimeRange[], since: ChangedSpot[], fps: number): TimeRange | undefined {
+  const inside = (place: TimeRange, ranges: TimeRange[]) =>
+    cameIn(place) && ranges.some((r) => r.start < place.start - REBASE_EPS && r.end > place.start + REBASE_EPS);
+  const changed = since.map((s) => s.before);
+  const theirs = since.filter((s) => inside(s.before, mine));
+  const ours = mine.filter((r) => inside(r, changed));
+  if (!theirs.length && !ours.length) return;
+  /** The clips that play on across a place. */
+  const across = (tl: Timeline, start: number, end = start) => tl.tracks.flatMap((track) =>
+    track.clips.filter((c) => c.timelineIn < start - REBASE_EPS && clipEnd(c) > end + REBASE_EPS));
+  const named = new Set(edits.flatMap((op) => "clipId" in op ? [op.clipId] : []));
+  const toEdit = makeTimeMap(from, to, fps);
+  const toHead = makeTimeMap(from, head, fps);
+  return theirs.find(({ before: { start }, after }) => {
+    const whole = new Set(across(head, after.start, after.end).map((c) => c.id));
+    return [...across(from, start), ...across(to, toEdit(start) ?? -1)].some((c) => named.has(c.id) && !whole.has(c.id));
+  })?.before ?? ours.find(({ start }) => {
+    const was = across(from, start);
+    const at = toHead(start) ?? -1;
+    // A cut since can have left what was there in a piece with another id.
+    return across(head, at).some((c) => !was.some((w) => w.id === c.id || (w.kind === "media" && c.kind === "media" &&
+      w.mediaId === c.mediaId && sameFrame(sourceAt(w, start), sourceAt(c, at), fps))));
+  });
 }
 
 /**
@@ -254,7 +286,7 @@ function mergePropertyEdits(base: Timeline, head: Timeline, edits: ClipUpdate[],
  * - Some spots approved: apply only the edits for those spots.
  */
 export function planApply(input: { from: Timeline; to: Timeline; head: Timeline; ops?: TimelineOp[]; spots?: number[]; changeRanges: TimeRange[]; fps?: number },
-  verifiedOwners?: Array<number | null> | null): ApplyPlan {
+  verifiedOwners?: Array<number | null> | null, translatedOps?: TimelineOp[]): ApplyPlan {
   const { from, to, head, ops, changeRanges, fps = 30 } = input;
   const all = !input.spots || changeRanges.every((_, i) => input.spots!.includes(i));
   const sameBase = head.name === from.name && sameContent(head, from);
@@ -273,11 +305,15 @@ export function planApply(input: { from: Timeline; to: Timeline; head: Timeline;
   const propertyEdits = ops.every(isPropertyEdit) ? ops : undefined;
   // A full property approval only needs to inspect the clips it depends on.
   const differences = all && propertyEdits ? [] : changedSpots(from, to, { fps });
-  const selection = owners && replaySelection(from, to, ops, owners, differences, keep, fps);
+  const chosen: TimelineOp[] = [];
+  const selection = owners && replaySelection(from, to, ops, owners, differences, keep, fps, chosen);
   if (!all && !selection) {
     return { kind: "conflict", spotsUnsupported: true, reason: "the edits for these spots cannot be applied independently" };
   }
-  if (head === from && selection) return { kind: "partial", timeline: selection };
+  if (head === from && selection) {
+    translatedOps?.push(...chosen);
+    return { kind: "partial", timeline: selection };
+  }
   const mine = differences.filter((_, i) => all || keep.has(i)).map((s) => s.before);
   const include = (i: number) => all || owners![i] === null || keep.has(owners![i]!);
   try {
@@ -285,10 +321,17 @@ export function planApply(input: { from: Timeline; to: Timeline; head: Timeline;
     if (propertyEdits) {
       timeline = mergePropertyEdits(from, head, propertyEdits.filter((_, i) => include(i)), fps);
     } else {
-      const since = changedSpots(from, head, { fps }).map((s) => s.before);
-      const hit = rangesOverlapWithin(mine, since);
+      // Each on its own: footage put back near another change doesn't make what is between them changed.
+      const since = changedSpots(from, head, { gap: 0, fps });
+      const hit = rangesOverlapWithin(mine, since.map((s) => s.before)) ??
+        splitPlace(from, to, head, ops.filter((_, i) => include(i)), mine, since, fps);
       if (hit) return { kind: "conflict", reason: `it overlaps with a change approved since (around ${hit.start.toFixed(1)} s)`, at: hit.start };
-      timeline = replayOps(from, ops, head, include, fps);
+      timeline = replayOps(from, ops, head, include, fps, translatedOps);
+      // The ranges don't show what was put in right beside another change, so two clips can still have gone to one place.
+      const placed = new Set(ops.filter((_, i) => include(i)).flatMap((op) => op.op === "addClip" ? [op.clip.id]
+        : op.op === "moveClip" || (op.op === "updateClip" && op.patch.timelineIn !== undefined) ? [op.clipId] : []));
+      const over = placedOver(placed, selection ?? to, timeline, fps);
+      if (over) return { kind: "conflict", reason: `it overlaps with a change approved since (around ${over.timelineIn.toFixed(1)} s)`, at: over.timelineIn };
     }
     if (!all) {
       const map = makeTimeMap(from, head, fps);

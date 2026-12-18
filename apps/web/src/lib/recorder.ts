@@ -533,17 +533,19 @@ export function useRecorder(onResult: (r: RecorderResult) => void, opts?: { pref
   }, [cleanup, state]);
 
   useEffect(() => {
-    const discardStream = () => {
+    const endStream = () => {
       // A click can still be waiting for microphone access when the editor leaves the window.
-      if (stream.current || (pending.current && pending.current === streamSession.current)) stop(true);
+      if (pending.current && pending.current === streamSession.current) stop(true);
+      // What was said by then is finished for review, as Stop does: only Esc throws a recording away.
+      else if (stream.current) stop();
     };
-    const onVisibility = () => { if (document.hidden) discardStream(); };
-    window.addEventListener("blur", discardStream);
-    window.addEventListener("pagehide", discardStream);
+    const onVisibility = () => { if (document.hidden) endStream(); };
+    window.addEventListener("blur", endStream);
+    window.addEventListener("pagehide", endStream);
     document.addEventListener("visibilitychange", onVisibility);
     return () => {
-      window.removeEventListener("blur", discardStream);
-      window.removeEventListener("pagehide", discardStream);
+      window.removeEventListener("blur", endStream);
+      window.removeEventListener("pagehide", endStream);
       document.removeEventListener("visibilitychange", onVisibility);
     };
   }, [stop]);

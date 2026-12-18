@@ -1,6 +1,9 @@
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import type { MediaEvidence } from "../src/metrics.ts";
-import { agreement, armsMarkdown, removedWords, scoreMoments, spoken, summarizeArm, type LeftEdit, type Moment } from "../src/moments.ts";
+import { agreement, armsMarkdown, removedWords, scoreMoments, spoken, summarizeArm, trialsUnder, type LeftEdit, type Moment } from "../src/moments.ts";
 
 const MIC = "med_mic";
 // "a time where would <pause> where you would occasionally": a broken first take and the take that replaced it.
@@ -88,4 +91,32 @@ describe("an arm's summary", () => {
     expect(text).toContain("| where-would | 1 / 1 (1) / 1 |");
     expect(text).toContain("main · where-would · 1×: “a time where would occasionally”");
   });
+});
+
+describe("a run's trials", () => {
+  /** A run of one recording with two passes, both finished and scored. */
+  const withRun = (use: (run: string, rows: Array<{ taskId: string; error?: string }>) => void) => {
+    const run = mkdtempSync(join(tmpdir(), "moments-run-"));
+    try {
+      use(run, [1, 2].map(trial => {
+        const taskId = `tsk_${trial}`, dir = join(run, "interview", "sample-model", `trial-${trial}`);
+        mkdirSync(dir, { recursive: true });
+        writeFileSync(join(dir, "task.json"), JSON.stringify({ task: { state: "done" } }));
+        writeFileSync(join(dir, "evaluation.json"), JSON.stringify({ taskId, score: { headline: { wordF1: 0.9 } } }));
+        return { caseId: "interview", config: "sample-model", trial, state: "done", taskId };
+      }));
+    } finally { rmSync(run, { recursive: true, force: true }); }
+  };
+  const states = (run: string) => trialsUnder(run, "interview").map(t => t.state);
+
+  it("tells a pass the run threw out from one that counts, which only its trials.json does", () => withRun((run, [first, second]) => {
+    writeFileSync(join(run, "trials.json"), JSON.stringify([first, { ...second, error: "missing or mismatched transcript read for med_mic" }]));
+    expect(states(run)).toEqual(["done", "thrown out"]);
+  }));
+
+  it("passes over a file beside the folders, and reads a folder of results that has no trials.json", () => withRun(run => {
+    writeFileSync(join(run, "interview", ".DS_Store"), "");
+    writeFileSync(join(run, "interview", "sample-model", "trial-notes.txt"), "");
+    expect(states(run)).toEqual(["done", "done"]);
+  }));
 });

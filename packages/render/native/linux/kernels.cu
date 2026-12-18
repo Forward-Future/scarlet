@@ -462,13 +462,6 @@ extern "C" __global__ void still(LayerValues l, Canvas canvas, Region region) {
         color.x = blended(l.blend, float(target[2]) / 255, color.x, color.w);
         color.y = blended(l.blend, float(target[1]) / 255, color.y, color.w);
         color.z = blended(l.blend, float(target[0]) / 255, color.z, color.w);
-    } else if (l.shift) {
-        // FFmpeg's check pictures hold Rec. 709 samples in a JPEG, which is read as Rec. 601. A model
-        // compares them with these, so these come out the same.
-        const float grey = luminance(color.x, color.y, color.z), r = color.x - grey, b = color.z - grey;
-        color.x = grey + .8903f * r;
-        color.y = grey - .4535f * r - .1855f * b;
-        color.z = grey + .9549f * b;
     }
     over(target[2], color.x, color.w);
     over(target[1], color.y, color.w);

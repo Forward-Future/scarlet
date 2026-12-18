@@ -1,6 +1,11 @@
+import { afterRemoval } from "@scarlet/shared";
 import { clipEnd, intervalCandidates, mergeRanges, sourceToTimeline, timelineToSource, type MediaClip, type Timeline, type TimelineOp, type TimeRange } from "@scarlet/timeline";
 
-const epsilon = 1e-9;
+/**
+ * How far outside a selection a removal still counts as inside it, in seconds. A selection drawn to the ends of an edit
+ * has times kept to the millisecond, up to half of one off the frames a removal of it goes on (frameAlignedRemoval).
+ */
+const epsilon = 0.00051;
 
 /** Parts of a range left uncovered by sorted, nonoverlapping intervals. */
 function uncovered(range: TimeRange, covered: readonly TimeRange[]): TimeRange[] {
@@ -37,8 +42,7 @@ export function* ripplesOutsideSelection(before: Timeline, ops: readonly Timelin
       if (!ranges) continue;
       if (op.op === "rippleDelete") {
         outside ||= !ranges.some(r => r.start <= op.start + epsilon && op.end <= r.end + epsilon);
-        const shift = (t: number) => t <= op.start ? t : t - (op.end - op.start);
-        clocks.set(id, ranges.map(r => ({ start: shift(r.start), end: shift(r.end) })));
+        clocks.set(id, ranges.map(r => afterRemoval(r, op)));
       } else {
         clocks.set(id, ranges.map(r => ({
           start: r.start >= op.at ? r.start + op.duration : r.start,
@@ -68,8 +72,9 @@ function bySource(placements: ReturnType<typeof mediaClips>) {
 }
 
 /** A generic edit may trim or replace clips directly. Account for the source of each protected piece
- * on the input timeline, including multiple uses of the same recording. A split carries a new clip id. */
-export function removalOutsideSelection(before: Timeline, after: Timeline, allowed: readonly TimeRange[]): TimeRange | undefined {
+ * on the input timeline, including multiple uses of the same recording. A split carries a new clip id.
+ * The clips in `whole` are pictures the selection is about, which may change outside it too. */
+export function removalOutsideSelection(before: Timeline, after: Timeline, allowed: readonly TimeRange[], whole: ReadonlySet<string>): TimeRange | undefined {
   const selected = mergeRanges([...allowed]);
   const old = mediaClips(before), next = mediaClips(after);
   const ids = new Set(old.map(({ clip }) => clip.id));
@@ -79,6 +84,7 @@ export function removalOutsideSelection(before: Timeline, after: Timeline, allow
   // Each fresh fragment can account for its source once, even if two original clips played identical words.
   const used = new Map<string, TimeRange[]>();
   for (const { track, clip } of old) {
+    if (whole.has(clip.id)) continue;
     const survivor = byId.get(clip.id);
     const sameSource = survivor?.mediaId === clip.mediaId;
     if (sameSource && survivor.sourceIn <= clip.sourceIn && survivor.sourceOut >= clip.sourceOut) continue;

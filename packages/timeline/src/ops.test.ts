@@ -285,6 +285,18 @@ describe("clip pieces", () => {
     expect(shiftClip(line, 1)).toMatchObject({ timelineIn: 3, timelineOut: 6, text: "one two three", words: [{ start: 3 }, { start: 4 }, { start: 5 }] });
     expect(shiftClip(line, -3.5)).toMatchObject({ timelineIn: 0, timelineOut: 1.5, text: "two three", words: [{ text: "two", start: 0, end: 0.5 }, { text: "three", start: 0.5, end: 1.5 }] });
   });
+
+  it("keep a caption whole when the opening is cut to between its first word and a start moved later than it", () => {
+    const base = cut();
+    // The line was made on its words and its start was then dragged half a second later.
+    const words = [{ text: "so", start: 5, end: 5.2 }, { text: "here", start: 5.2, end: 5.6 }, { text: "we", start: 5.7, end: 6 }, { text: "go", start: 6.2, end: 6.6 }];
+    base.tracks[2]!.clips = [{ ...caption("line", 5.5, 7, "so here we go"), words }];
+    const line = (end: number) => applyOps(base, [{ op: "rippleDelete", start: 0, end }]).tracks[2]!.clips[0] as CaptionClip;
+    const [so, here, we, go] = [[0, 0], [0, 0.3], [0.4, 0.7], [0.9, 1.3]].map(([start, end]) => ({ start: expect.closeTo(start!, 9), end: expect.closeTo(end!, 9) }));
+    expect(line(5.3)).toMatchObject({ timelineIn: expect.closeTo(0.2, 9), timelineOut: expect.closeTo(1.7, 9), text: "so here we go", words: [so, here, we, go] });
+    // Cut into the caption itself, it keeps the words still on it, as any other does.
+    expect(line(5.65)).toMatchObject({ timelineIn: 0, text: "we go" });
+  });
 });
 
 describe("transitions on clips", () => {

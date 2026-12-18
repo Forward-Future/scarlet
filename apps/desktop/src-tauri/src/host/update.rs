@@ -20,7 +20,7 @@ use tokio::sync::Mutex;
 
 use super::detect::cli_binary;
 use super::install::{install_env, install_failure_reason, install_spawn_options, npm_package, run_native_installer, INSTALL_LOCK};
-use super::spawn::{find_on_path, resolve_cli, spawn_lines, SpawnLinesOptions, SpawnOutcome};
+use super::spawn::{find_on_path, real_codex, resolve_cli, spawn_lines, SpawnLinesOptions, SpawnOutcome};
 use super::types::{AgentAvailability, CLI_AGENTS};
 use crate::util::child_env;
 
@@ -83,7 +83,7 @@ pub fn updater_for(agent: &str, binary: &Path) -> Option<Updater> {
             if let Some(prefix) = npm_prefix(binary, package) {
                 return Some(Updater::Npm { prefix });
             }
-            let real = std::fs::canonicalize(binary).ok()?;
+            let real = real_codex(binary)?;
             if from_homebrew(&real) {
                 return Some(Updater::Homebrew);
             }
@@ -308,12 +308,25 @@ pub fn note_unchanged(agent: &str, installed: Option<&str>) {
     }
 }
 
+/// Held for a CLI while npm or Homebrew replaces it. npm takes the old copy away before it downloads the new one.
+static REPLACING: [Mutex<()>; CLI_AGENTS.len()] = [const { Mutex::const_new(()) }; CLI_AGENTS.len()];
+
+/// Wait for an update of the program a run for `run_agent` starts. Call it with the run already in the running list: the
+/// update refuses when it finds one there, so neither waits for the other.
+pub(super) async fn settled(run_agent: &str) {
+    for (index, cli) in CLI_AGENTS.iter().enumerate() {
+        if super::manager::runs_on(run_agent, cli) {
+            drop(REPLACING[index].lock().await);
+        }
+    }
+}
+
 /// Update the installed CLI for `agent` in place. The caller detects the CLIs again afterwards to read the new version.
 pub async fn update(agent: &str, home: &Path, is_running: impl Future<Output = bool>) -> Result<(), String> {
     update_in(agent, home, child_env(home), is_running).await
 }
 
-async fn update_in(agent: &str, home: &Path, env: HashMap<String, String>, is_running: impl Future<Output = bool>) -> Result<(), String> {
+pub(super) async fn update_in(agent: &str, home: &Path, env: HashMap<String, String>, is_running: impl Future<Output = bool>) -> Result<(), String> {
     static UPDATING: [Mutex<()>; CLI_AGENTS.len()] = [const { Mutex::const_new(()) }; CLI_AGENTS.len()];
     let Some(index) = CLI_AGENTS.iter().position(|id| *id == agent) else {
         return Err("Scarlet can't update this assistant.".into());
@@ -328,6 +341,12 @@ async fn update_in(agent: &str, home: &Path, env: HashMap<String, String>, is_ru
     };
     let _manager = match package_manager_lock(agent, Path::new(&binary), &updater) {
         Some(lock) => Some(lock.lock().await),
+        None => None,
+    };
+    // A run that starts from here on waits (`settled`). The other updaters put a finished copy in place, so with those a
+    // run can go on with the old one.
+    let _replacing = match &_manager {
+        Some(_) => Some(REPLACING[index].lock().await),
         None => None,
     };
     // Ask after any wait for another installer, just before starting the update.
@@ -399,6 +418,10 @@ fn log_line(agent: &str) -> impl FnMut(&str) -> bool + Send + 'static {
     }
 }
 
+/// The locks above are the whole program's, so tests that hold an update take turns.
+#[cfg(test)]
+pub(super) static UPDATE_TEST: Mutex<()> = Mutex::const_new(());
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -453,6 +476,13 @@ mod tests {
             std::fs::create_dir_all(prefix.join("homebrew/bin")).unwrap();
             std::os::unix::fs::symlink(cask.join("codex-aarch64-apple-darwin"), prefix.join("homebrew/bin/codex")).unwrap();
             assert_eq!(updater_for("codex", &prefix.join("homebrew/bin/codex")), Some(Updater::Homebrew));
+            // A version manager from Homebrew, under the name of a tool it manages: Homebrew knows no Codex there.
+            let mise = prefix.join("Cellar/mise/2026.12.1/bin/mise");
+            std::fs::create_dir_all(mise.parent().unwrap()).unwrap();
+            std::fs::write(&mise, "").unwrap();
+            std::fs::create_dir_all(prefix.join("shims")).unwrap();
+            std::os::unix::fs::symlink(&mise, prefix.join("shims/codex")).unwrap();
+            assert_eq!(updater_for("codex", &prefix.join("shims/codex")), None);
             let app = prefix.join("ChatGPT.app/Contents/Resources/codex-cli/bin");
             std::fs::create_dir_all(&app).unwrap();
             std::fs::write(app.join("codex"), "").unwrap();
@@ -602,6 +632,7 @@ mod tests {
     #[tokio::test]
     async fn independent_updates_overlap_but_shared_npm_and_duplicate_updates_do_not() {
         use crate::host::runner::testing::shadowed_cli;
+        let _one = UPDATE_TEST.lock().await;
         let dir = tempfile::tempdir().unwrap();
         let (env, claude) = shadowed_cli(dir.path(), "claude");
         let (_, codex) = shadowed_cli(dir.path(), "codex");

@@ -597,6 +597,21 @@ describe("YouTube Publishing Kit & Direct Connect", () => {
     expect(res.json).not.toHaveProperty("thumbnails");
   });
 
+  it("names chapters after what is said in the finished video", async () => {
+    const { scarlet, api } = makeApp();
+    const { projectId, mediaId } = await seedEditedProject(scarlet, api);
+    const { repos } = scarlet.ctx;
+    const words = ["Welcome", "to", "the", "workshop."].map((text, i) => ({ text, start: 0.2 + i * 0.4, end: 0.5 + i * 0.4 }));
+    repos.transcripts.put({
+      id: "trs_talk", projectId, mediaId, language: "en", provider: "whispercpp", createdAt: "2026-12-01T00:00:00.000Z",
+      segments: [{ id: "s1", text: "Welcome to the workshop.", start: 0.2, end: 1.7, words }],
+    });
+    repos.projects.putMedia(projectId, { ...repos.projects.getMedia(mediaId)!, transcriptId: "trs_talk" }, "ready");
+
+    const res = await api<YouTubeChaptersResponse>("GET", `/projects/${projectId}/youtube/chapters`);
+    expect(res.json.chaptersText).toBe("0:00 Welcome to the workshop");
+  });
+
   // -------------------------------------------------------------------------
   // Part 3: Direct Upload (resumable chunks, render reuse, errors, cancel)
   // -------------------------------------------------------------------------

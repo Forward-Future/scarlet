@@ -33,6 +33,12 @@ function requireSourceRange(from: number | undefined, to: number | undefined) {
   }
 }
 
+/** What a request sent, up to the engine's size limit, or null where it isn't JSON: each route says what it takes. */
+const sentJson = (c: Context<AppEnv>): Promise<unknown> => jsonBody(c, z.unknown()).catch((error: unknown) => {
+  if (error instanceof HttpError && error.code === "bad_json") return null;
+  throw error;
+});
+
 /** Read-only measurements the agent tools need beyond waveforms and transcripts. */
 export function perceptionRoutes(ctx: Ctx) {
   const r = new Hono<AppEnv>();
@@ -148,7 +154,7 @@ export function perceptionRoutes(ctx: Ctx) {
     if (media.kind !== "video") throw badRequest("no_picture", "Only a video has a picture to read.");
     if (!media.duration) throw conflict("not_ready", "The recording is still being prepared. Ask again in a moment.");
     if (!await resolveMediaFileAsync(ctx.paths.media(media.projectId), media)) throw notFound("source file");
-    const body = await c.req.json().catch(() => null) as { stretches?: unknown } | null;
+    const body = await sentJson(c) as { stretches?: unknown } | null;
     if (!body || !Array.isArray(body.stretches) || !body.stretches.length || body.stretches.length > MOUTH_MAX_STRETCHES) {
       throw badRequest("bad_request", `Send stretches: 1 to ${MOUTH_MAX_STRETCHES} { from, to } source ranges.`);
     }
@@ -195,7 +201,7 @@ export function perceptionRoutes(ctx: Ctx) {
   r.get("/projects/:projectId/media/:mediaId/show-area", async c => c.json(await showArea(ctx, videoFor(c), { waitMs: areaWait(c) })));
   r.post("/projects/:projectId/media/:mediaId/show-area", async c => {
     const media = videoFor(c);
-    const body = await c.req.json().catch(() => null) as ShowAreaEdit | null;
+    const body = await sentJson(c) as ShowAreaEdit | null;
     const listOf = (value: unknown, fits: (item: any) => boolean) => value === undefined || (Array.isArray(value) && value.every(fits));
     if (!body || !listOf(body.set, item => typeof item?.at === "number" && Array.isArray(item.area)) || !listOf(body.remove, at => typeof at === "number")) {
       throw badRequest("bad_request", "Send set: [{ at, area }] and/or remove: [at].");
@@ -211,7 +217,7 @@ export function perceptionRoutes(ctx: Ctx) {
   // wait for the answers. Only a running request asks: its agent and model do the looking.
   r.post("/projects/:projectId/media/:mediaId/show-area/ask", async c => {
     const media = videoFor(c);
-    const body = await c.req.json().catch(() => null) as { seconds?: unknown; taskId?: unknown; again?: unknown } | null;
+    const body = await sentJson(c) as { seconds?: unknown; taskId?: unknown; again?: unknown } | null;
     if (!body || !Array.isArray(body.seconds) || body.seconds.some(n => typeof n !== "number") || typeof body.taskId !== "string") {
       throw badRequest("bad_request", "Send seconds: [source second] and taskId.");
     }
@@ -225,7 +231,7 @@ export function perceptionRoutes(ctx: Ctx) {
   // Have a model that hears listen to a passage for a request whose own model can't, and wait up to `wait` seconds
   // (default 60) for what it heard. Only a running request asks, for itself.
   r.post("/projects/:projectId/listen", async c => {
-    const body = await c.req.json().catch(() => null) as { taskId?: unknown; mediaId?: unknown; version?: unknown; from?: unknown; to?: unknown; voice?: unknown; question?: unknown; again?: unknown } | null;
+    const body = await sentJson(c) as { taskId?: unknown; mediaId?: unknown; version?: unknown; from?: unknown; to?: unknown; voice?: unknown; question?: unknown; again?: unknown } | null;
     const { taskId, mediaId, version, from, to, voice, question, again } = body ?? {};
     if (typeof taskId !== "string" || typeof from !== "number" || typeof to !== "number" || typeof question !== "string" || !question.trim()
       || (mediaId !== undefined && typeof mediaId !== "string") || (version !== undefined && typeof version !== "string") || (!mediaId && !version && version !== undefined)) {
@@ -246,7 +252,7 @@ export function perceptionRoutes(ctx: Ctx) {
   // Have a model that watches video watch a stretch of a recording or of the edit for a request whose own model can't,
   // and wait up to `wait` seconds (default 60) for what it saw. Only a running request asks, for itself.
   r.post("/projects/:projectId/watch", async c => {
-    const body = await c.req.json().catch(() => null) as { taskId?: unknown; mediaId?: unknown; version?: unknown; from?: unknown; to?: unknown; slow?: unknown; question?: unknown; again?: unknown } | null;
+    const body = await sentJson(c) as { taskId?: unknown; mediaId?: unknown; version?: unknown; from?: unknown; to?: unknown; slow?: unknown; question?: unknown; again?: unknown } | null;
     const { taskId, mediaId, version, from, to, slow, question, again } = body ?? {};
     if (typeof taskId !== "string" || typeof from !== "number" || typeof to !== "number" || typeof question !== "string" || !question.trim()
       || (mediaId !== undefined && typeof mediaId !== "string") || (version !== undefined && typeof version !== "string") || (slow !== undefined && typeof slow !== "number")) {
@@ -263,7 +269,7 @@ export function perceptionRoutes(ctx: Ctx) {
   // Hand one kind of work to the model the editor chose for it in Task models, and wait up to `wait` seconds (default
   // 120) for what it saved and said. Only a running request hands off, for itself.
   r.post("/projects/:projectId/hand-off", async c => {
-    const body = await c.req.json().catch(() => null) as { taskId?: unknown; type?: unknown; brief?: unknown; handoffId?: unknown } | null;
+    const body = await sentJson(c) as { taskId?: unknown; type?: unknown; brief?: unknown; handoffId?: unknown } | null;
     const { taskId, type, brief, handoffId } = body ?? {};
     if (typeof taskId !== "string" || (typeof handoffId !== "string" && (typeof type !== "string" || typeof brief !== "string"))) {
       throw badRequest("bad_request", "Send taskId with type and brief, or with handoffId.");

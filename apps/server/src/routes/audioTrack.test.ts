@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync, truncateSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -7,6 +7,7 @@ import { createProject, type MediaAsset, type Project } from "@scarlet/timeline"
 import { createApp, type ScarletApp } from "../app.js";
 import { accessToken } from "../auth.js";
 import { ffmpeg } from "../render/ffmpeg.js";
+import * as machine from "../services/machine.js";
 import { recordingWav } from "../services/recordingAudio.js";
 import { waveformBase } from "../services/waveforms.js";
 import { OpenAIProvider } from "../transcribe/openai.js";
@@ -74,6 +75,20 @@ it("ingests multi-track recordings, validates and switches audioTrack, and rebui
   expect(wf0.rms[0]).toBeGreaterThan(0.05);
   expect(wf0.rms[3]).toBeLessThan(0.01);
 
+  // A clip can play another track than the recording's own choice. One past the last plays the last, as the video does.
+  const wave = async (audioTrack: string) => (await (await api("GET", `/media/${media.id}/waveform?from=0&to=2&points=4&audioTrack=${audioTrack}`)).json() as { rms: number[] }).rms;
+  for (const track of ["1", "9"]) {
+    const guest = await wave(track);
+    expect(guest[0]).toBeLessThan(0.01);
+    expect(guest[3]).toBeGreaterThan(0.05);
+  }
+  const both = await wave("all");
+  expect(both[0]).toBeGreaterThan(0.05);
+  expect(both[3]).toBeGreaterThan(0.05);
+  expect(await wave("0")).toEqual(wf0.rms);
+  expect((await api("GET", `/media/${media.id}/waveform?audioTrack=second`)).status).toBe(400);
+  expect((await (await api("GET", `/media/${media.id}/waveform?from=0&to=2&points=4`)).json() as { rms: number[] }).rms).toEqual(wf0.rms);
+
   // Reject out-of-range track index
   const bad = await api("PUT", `/media/${media.id}/audio-track`, { audioTrack: 5 });
   expect(bad.status).toBe(400);
@@ -125,6 +140,8 @@ function rmsOf(wav: Buffer) {
 
 it("hears the chosen track in everything that listens, and makes its previews and transcript again from it", async () => {
   const { ctx } = workspace;
+  // Previews and transcriptions wait while the computer running the tests is short of memory.
+  vi.spyOn(machine, "effectiveRenderLimits").mockReturnValue({ concurrency: 2, burst: 0, lowMemory: false });
   const media = await firstTrackSilent();
   // Where the disk can't clone it, as on Windows, the recording is left where it was and kept by its own path.
   const file = mediaFilePath(ctx.paths.media(project.id), ctx.repos.projects.getMedia(media.id)!);
@@ -241,6 +258,80 @@ it("clears the old track's transcript when switching tracks with no transcriptio
   expect(updated.lastTranscription).toBeUndefined();
   expect(ctx.repos.projects.getMedia(media.id)?.transcriptId).toBeUndefined();
   expect((await api("GET", `/media/${media.id}/transcript`)).status).toBe(404);
+});
+
+/** A recording with two audio tracks, transcribed with a name misheard. Whichever track it hears, the name comes back misheard. */
+async function misheardName() {
+  const { ctx } = workspace;
+  // A transcription waits while the computer running the tests is short of memory.
+  vi.spyOn(machine, "effectiveRenderLimits").mockReturnValue({ concurrency: 2, burst: 0, lowMemory: false });
+  ctx.paths.ensureProject(project.id);
+  writeFileSync(join(ctx.paths.media(project.id), "talk.wav"), "x");
+  ctx.repos.projects.putMedia(project.id, { id: "talk", name: "talk.wav", path: "talk.wav", kind: "audio", duration: 3, hasAudio: true,
+    audioStreams: [{ index: 0 }, { index: 1 }] }, "ready");
+  vi.spyOn(ctx.speakers, "ensure").mockResolvedValue();
+  // In French, so its words aren't placed again by a local model.
+  vi.spyOn(OpenAIProvider.prototype, "transcribe").mockImplementation(async () => ({ language: "fr", segments: [{ id: "s", start: 0, end: 2,
+    text: "Bonjour Scarlett travaille", words: [{ text: "Bonjour", start: .1, end: .6 }, { text: "Scarlett", start: .7, end: 1.2 }, { text: "travaille", start: 1.3, end: 1.9 }] }] }));
+  const service = (on: boolean) => {
+    ctx.env.openaiKey = on ? "unused-fixture" : undefined;
+    ctx.repos.settings.update({ transcription: { provider: on ? "openai" : "none" } });
+  };
+  const transcribe = async () => { expect((await api("POST", "/media/talk/transcribe", {})).status).toBeLessThan(300); await settle(); };
+  const hear = async (audioTrack: number | "all") => { expect((await api("PUT", "/media/talk/audio-track", { audioTrack })).status).toBe(200); await settle(); };
+  const reads = () => {
+    const { transcriptId } = ctx.repos.projects.getMedia("talk")!;
+    const transcript = transcriptId && ctx.repos.transcripts.get(transcriptId);
+    return transcript ? [transcript.segments.map(s => s.text).join(" "), transcript.wordFixes] : undefined;
+  };
+  service(true);
+  await transcribe();
+  expect(reads()).toEqual(["Bonjour Scarlett travaille", undefined]);
+  return { service, transcribe, hear, reads };
+}
+
+const correction = { find: "Scarlett", replace: "Scarlet" };
+const corrected = ["Bonjour Scarlet travaille", [correction]];
+
+it("keeps the spellings the editor corrected when another track is chosen", async () => {
+  const { service, transcribe, hear, reads } = await misheardName();
+  expect((await api("POST", `/projects/${project.id}/transcripts/fix`, correction)).status).toBe(200);
+  expect(reads()).toEqual(corrected);
+  await hear(1);
+  expect(reads()).toEqual(corrected);
+  await hear(0);
+  expect(reads()).toEqual(corrected);
+  // With nothing set up to transcribe it, two choices go by with no transcript to hold the corrections.
+  service(false);
+  await hear(1);
+  await hear("all");
+  expect(reads()).toBeUndefined();
+  service(true);
+  await transcribe();
+  expect(reads()).toEqual(corrected);
+  // The transcript holds them from here, and the recording keeps no second copy.
+  expect(workspace.ctx.repos.projects.getMedia("talk")).not.toHaveProperty("wordFixes");
+});
+
+it("keeps the spellings the editor corrected when a large file with other tracks is located", async () => {
+  const { ctx } = workspace;
+  const { service, transcribe, hear, reads } = await misheardName();
+  await hear(1);
+  expect((await api("POST", `/projects/${project.id}/transcripts/fix`, correction)).status).toBe(200);
+  service(false);
+  // Too large to fingerprint at once: the recording is saved again when that is done.
+  const path = join(directory, "one-track.wav");
+  writeFileSync(path, "");
+  truncateSync(path, 65 * 1024 ** 2);
+  vi.spyOn(ctx.render, "probeMedia").mockResolvedValue({ kind: "audio", duration: 3, hasAudio: true, audioStreams: [{ index: 0 }] });
+  vi.spyOn(ctx.render, "hashFile").mockResolvedValue("a".repeat(64));
+  expect((await api("PUT", `/projects/${project.id}/media/talk/relink`, { path })).status).toBe(200);
+  await settle();
+  expect(ctx.repos.projects.getMedia("talk")).toMatchObject({ status: "ready", hash: "a".repeat(64) });
+  expect(reads()).toBeUndefined();
+  service(true);
+  await transcribe();
+  expect(reads()).toEqual(corrected);
 });
 
 it("plays the chosen track from /proxy for a sound-only recording with several audio tracks", async () => {

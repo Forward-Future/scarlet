@@ -1,4 +1,5 @@
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { existsSync, readFileSync } from "node:fs";
 import { rm } from "node:fs/promises";
 import { join } from "node:path";
 import { z } from "zod/v3";
@@ -9,7 +10,7 @@ import type { Ctx } from "../context.js";
 import { now } from "../db.js";
 import { HttpError } from "../errors.js";
 import { clip, logId } from "../logText.js";
-import { errorMessage } from "../util.js";
+import { atomicWriteFileSync, errorMessage } from "../util.js";
 import { proposeChange } from "./changes.js";
 import { cloneOrSteadyCopy } from "./steadyCopy.js";
 import { createTask, saveTask } from "./tasks.js";
@@ -42,25 +43,27 @@ function readSample(dir: string | undefined): SampleFile & { dir: string } {
   return { ...SampleFile.parse(JSON.parse(readFileSync(file, "utf8"))), dir: dir! };
 }
 
-/** The pre-seeded demo thread ID for the built-in sample project, if one was created in this library. */
-export function sampleProjectThreadId(ctx: Ctx): string | undefined {
-  const marker = ctx.paths.sampleProject;
-  if (!existsSync(marker)) return undefined;
+const Marker = z.object({ projectId: z.string().min(1), threadId: z.string().min(1) });
+
+/** Which project the sample became, and its request. One that is missing or damaged counts as no sample made yet. */
+function readMarker(ctx: Ctx) {
   try {
-    const parsed = JSON.parse(readFileSync(marker, "utf8")) as { threadId?: unknown };
-    return typeof parsed.threadId === "string" && parsed.threadId ? parsed.threadId : undefined;
+    return Marker.safeParse(JSON.parse(readFileSync(ctx.paths.sampleProject, "utf8"))).data;
   } catch {
     return undefined;
   }
 }
 
+/** The pre-seeded demo thread ID for the built-in sample project, if one was created in this library. */
+export const sampleProjectThreadId = (ctx: Ctx) => readMarker(ctx)?.threadId;
+
 /** The sample made before, while it is still in the library (archived or not), with its request. */
 function existingSample(ctx: Ctx): SampleProject | null {
-  const marker = ctx.paths.sampleProject;
-  if (!existsSync(marker)) return null;
-  const { projectId, threadId } = JSON.parse(readFileSync(marker, "utf8")) as { projectId?: string; threadId?: string };
-  if (!projectId || !threadId || !ctx.repos.projects.header(projectId)) return null;
-  const header = ctx.repos.projects.header(projectId)!;
+  const marker = readMarker(ctx);
+  if (!marker) return null;
+  const { projectId, threadId } = marker;
+  const header = ctx.repos.projects.header(projectId);
+  if (!header) return null;
   if (header.archived) ctx.repos.projects.update(projectId, { archived: false });
   return { project: ctx.repos.projects.get(projectId)!, threadId };
 }
@@ -135,7 +138,7 @@ async function makeSampleProject(ctx: Ctx, user: User, chatModel?: Project["chat
     const task = ctx.repos.tasks.get(result.id)!;
     saveTask(ctx, { ...task, state: "done", summary: sample.request.summary, startedAt: task.createdAt, finishedAt: now() });
     const threadId = task.context.threadId ?? task.id;
-    writeFileSync(ctx.paths.sampleProject, JSON.stringify({ projectId: project.id, threadId }));
+    atomicWriteFileSync(ctx.paths.sampleProject, JSON.stringify({ projectId: project.id, threadId }), `${ctx.paths.sampleProject}.${randomUUID()}.tmp`);
     // The waveform is made ahead when FFmpeg is there, so the timeline draws it at once.
     const media = ctx.repos.projects.listMedia(project.id)[0]!;
     void getWaveform(ctx, { ...media, projectId: project.id }, true)

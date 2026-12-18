@@ -98,7 +98,7 @@ let directory: string | undefined;
 function conversionFile(source: Transfer, target: Transfer, look?: SdrLook) {
   // One private directory per engine. Synchronous publication keeps two simultaneous requests from reading a partial LUT.
   if (!directory || !existsSync(directory)) {
-    const created = mkdtempSync(join(tmpdir(), "scarlet-hdr-"));
+    const created = mkdtempSync(join(tmpdir(), `scarlet-hdr-${process.pid}-`));
     directory = created;
     process.once("exit", () => {
       try { rmSync(created, { recursive: true, force: true }); } catch { /* The OS can clear a busy temporary file. */ }

@@ -1,8 +1,8 @@
 import { resolve } from "node:path";
 import { stat } from "node:fs/promises";
 import { createHash, randomUUID } from "node:crypto";
-import { TRANSITION_RENDER_REVISION, effectKind, extractFrame, extractFilmstrip, fileInDirectory, fileInDirectoryAsync, graphicFileStamp, lutFileStamps, mediaFilePath, nativePictureKey, parseRate, probeMedia, renderTimelineFrame, timelinePreviewDecoder, type CaptionFonts } from "@scarlet/render";
-import { clipEnd, intervalCandidates, isPlaybackWindow, previewPixelHeight, FILMSTRIP_SEEK_BATCH, MAX_CUT_PLAYBACK_SECONDS, planTransitions, snapToFrame, timelineDuration, type MediaAsset, type Project, type Timeline, type TimeRange } from "@scarlet/timeline";
+import { TRANSITION_RENDER_REVISION, effectKind, endsAtCut, extractFrame, extractFilmstrip, fileInDirectory, fileInDirectoryAsync, graphicFileStamp, isStillAsset, lutFileStamps, mediaFilePath, nativePictureKey, packFiles, parseRate, probeMedia, renderTimelineFrame, timelinePreviewDecoder, transitionPackStamps, webmAlpha, webmAlphaPacks, type CaptionFonts } from "@scarlet/render";
+import { clipEnd, intervalCandidates, isPlaybackWindow, previewPixelHeight, FILMSTRIP_SEEK_BATCH, MAX_CUT_PLAYBACK_SECONDS, planTransitions, snapToFrame, timelineDuration, type MediaAsset, type Project, type Timeline, type TimeRange, type TransitionMotion } from "@scarlet/timeline";
 import { Hono } from "hono";
 import { z } from "zod/v3";
 import { fullRenderContext, RenderKind, RenderRequest, type Render } from "@scarlet/shared";
@@ -11,6 +11,7 @@ import type { Ctx } from "../context.js";
 import { requestAttempt, requireProjectEditAttempt } from "../services/taskAttempt.js";
 import { badRequest, conflict, notFound } from "../errors.js";
 import { waitForRender, requestCutPlaybackFile, waitForPlayback } from "../services/playback.js";
+import { notePlayed } from "../services/playedFiles.js";
 import { serveFile } from "../files.js";
 import { ProgressivePlayback } from "../services/progressivePlayback.js";
 import { parseFmp4Start, serveFmp4Stream } from "../fmp4Stream.js";
@@ -24,7 +25,6 @@ import { jsonBody, numberParam, optionalNumberParam, requireProject, requireProj
 import { captionInputs, drawsWithScarlet, projectCaptionFonts, statSourceFiles } from "../services/renderKeys.js";
 import { measuredLoudness, measuredSoundLevels, type Loudness, type SoundLevels } from "../render/loudness.js";
 import { editorFirst } from "../services/editorFirst.js";
-import { transitionPackFileMap } from "../services/transitions.js";
 
 /** How long a still's caption font lookups are reused before the font folders are searched again. */
 const FRAME_FONT_RECHECK_MS = 2000;
@@ -63,6 +63,9 @@ function plainSourceFrame(visible: Timeline["tracks"], range: TimeRange, project
 function frameSources(ctx: Ctx, project: Project, timeline: Timeline, paths: Map<string, string>) {
   const { fps } = project.settings;
   const graphics = new Map(project.media.filter(asset => asset.kind === "graphic").map(asset => [paths.get(asset.id)!, asset]));
+  // The window can still hold a still with one of these drawn solid. An import can call one a video.
+  const seeThrough = new Set(project.media.filter(asset => webmAlpha(asset)).map(asset => paths.get(asset.id)!));
+  const stills = new Set(project.media.filter(asset => isStillAsset(asset)).map(asset => asset.id));
   const aligned = new Map<string, AlignedSource>(project.media.filter(asset => asset.kind === "video" && asset.hasAlpha === false && asset.fps === fps &&
     asset.previewClock?.videoStart === 0 && asset.previewClock.startPts === 0 && parseRate(asset.previewClock.frameRate) === fps).map(asset => [asset.id, { asset }]));
   const tracks = timeline.tracks.filter(track => !track.hidden && (track.kind === "video" || track.kind === "caption"))
@@ -91,7 +94,7 @@ function frameSources(ctx: Ctx, project: Project, timeline: Timeline, paths: Map
     const stamps = Array.from(stats, ([file, info]) => {
       const asset = graphics.get(file);
       const s = asset ? graphicFileStamp(file, asset, info) : info;
-      return s ? [file, s.dev, s.ino, s.size, s.mtimeMs, s.ctimeMs] : [file, null];
+      return s ? [file, s.dev, s.ino, s.size, s.mtimeMs, s.ctimeMs, ...(seeThrough.has(file) ? ["see-through"] : [])] : [file, null];
     });
     const layers = visible.map(({ kind, captionStyle, effects, clips }) => ({
       kind, captionStyle, effects: effects?.filter(e => effectKind(e.type) !== "audio"),
@@ -100,19 +103,24 @@ function frameSources(ctx: Ctx, project: Project, timeline: Timeline, paths: Map
         // A clip with effects uses the original for stills. Don't serve a resized copy
         // from a plain shot in its place, even if the effect only changes the sound.
         const { audioFadeIn, audioFadeOut, audioTrack, volume, volumeKeyframes, splitEdit, effects, ...picture } = clip;
-        return { ...picture, original: effects.length > 0, effects: effects.filter(e => effectKind(e.type) !== "audio") };
+        // The window can still hold a frame drawn without the still that ends partway into it, where another clip starts.
+        const toCut = (clip.freezeFrame || stills.has(clip.mediaId)) && endsAtCut(clip, visible, fps);
+        return { ...picture, original: effects.length > 0, effects: effects.filter(e => effectKind(e.type) !== "audio"), ...(toCut && { toCut }) };
       }),
     }));
     return { layers, source: plainSourceFrame(visible, range, project, aligned), dependencies: [...stamps, ...luts, ...(captions ? [captions] : [])] };
   };
 }
 
+/** Raised when every still comes out different, so the window asks again for the ones it holds. 2: in the colours a JPEG is read in. */
+const FRAME_REVISION = 2;
+
 /**
  * A still's cache key. A cut with transitions can keep its source files across a fix to how they are drawn, so its
  * key names that revision too, as a section's does. A cut without them keeps the key it had, and its cached stills.
  */
 export function frameKey(parts: unknown[], transitions: boolean) {
-  return createHash("sha256").update(JSON.stringify(transitions ? [...parts, TRANSITION_RENDER_REVISION] : parts)).digest("hex");
+  return createHash("sha256").update(JSON.stringify([...parts, FRAME_REVISION, ...(transitions ? [TRANSITION_RENDER_REVISION] : [])])).digest("hex");
 }
 
 export function renderRoutes(ctx: Ctx) {
@@ -139,7 +147,7 @@ export function renderRoutes(ctx: Ctx) {
   }
   // The strip requests several samples from the same immutable cut. Parse it once.
   let sampledTimeline: Timeline | undefined;
-  let sourcesAt: { projectInputs: string; read: ReturnType<typeof frameSources>; transitionsAt: (start: number, end: number) => TimeRange[] } | undefined;
+  let sourcesAt: { projectInputs: string; read: ReturnType<typeof frameSources>; transitionsAt: (start: number, end: number) => TransitionMotion[] } | undefined;
   let sampledDuration = 0;
   let sampledProject: { revision: string; project: Project; inputs: string; paths: Map<string, string> } | undefined;
   function frameProject(id: string) {
@@ -175,7 +183,8 @@ export function renderRoutes(ctx: Ctx) {
     const monitor = c.req.query("view") === "monitor";
     const size = monitor ? 960 : c.req.query("w") === "640" ? 640 : 160;
     const { read, transitionsAt } = sourcesAt;
-    const transitions = transitionsAt(range.start, range.end).some(m => m.start < range.end && m.end > range.start);
+    const moves = transitionsAt(range.start, range.end).filter(m => m.start < range.end && m.end > range.start);
+    const transitions = moves.length > 0;
     const { layers, dependencies, source } = await read(range);
     // The frame number fixes every animation's clock. Keep the ordered layers and
     // their full placement, style, transforms and effects, but ignore edits elsewhere
@@ -186,12 +195,12 @@ export function renderRoutes(ctx: Ctx) {
     const { hwaccel: accel, engine } = ctx.settings().render;
     const plain = transitions ? undefined : source;
     const frameMedia = plain?.inputs ?? inputs;
-    // The monitor's picture has the movie's colors. The name keeps a window from reusing one it saved before that.
-    const look = monitor ? size + "-screen" : size;
     const pictureInputs = nativePictureKey(frameMedia, { engine, hwaccel: accel });
+    const root = ctx.paths.media(project.id);
+    const packs = transitionPackStamps(moves, root);
     const key = plain
-      ? frameKey([project.id, [timeline.background, plain.mediaId], plain.frame, look, pictureInputs, dependencies], false)
-      : frameKey([project.id, composition, frame, look, pictureInputs, dependencies], transitions);
+      ? frameKey([project.id, [timeline.background, plain.mediaId], plain.frame, size, pictureInputs, dependencies], false)
+      : frameKey([project.id, composition, frame, size, pictureInputs, [...dependencies, ...webmAlphaPacks(moves, root), ...packs]], transitions);
     const sameFormat = c.req.query("format") === `${width}x${height}@${fps}`;
     return requestFrame(c.req.raw, project.id, key, monitor ? "monitor" : framePriority(c.req.query("priority")), sameFormat ? "private, no-cache" : "no-store", async signal => {
       const time = frame / fps;
@@ -203,17 +212,17 @@ export function renderRoutes(ctx: Ctx) {
           const local = time - (preview.range?.start ?? 0);
           // The middle of the frame: its start can round either side of `local` in the preview's clock.
           return await extractFrame(file, Math.max(0, local + 0.5 / fps), {
-            width: Math.round(width * Math.min(1, size / Math.max(width, height))), signal, fps, screen: monitor,
+            width: Math.round(width * Math.min(1, size / Math.max(width, height))), signal, fps,
           });
         } catch (error) {
           signal.throwIfAborted();
           retried(`cached-frame/${preview.id}`, `[render] frame_fallback render=${logId(preview.id)} project=${logId(project.id)} version=${version} reason=cached_preview frame=${frame}: ${clip((error as Error)?.message ?? String(error))}`);
         }
       }
-      const root = ctx.paths.media(project.id);
       const lutRoots = ctx.paths.lutRoots;
       const fontDirs = [ctx.paths.styleGuidesLibrary, ctx.paths.attachments(project.id)];
       const chromePath = ctx.options.env?.SCARLET_CHROME || undefined;
+      const transitionPacks = packFiles(packs);
       const pictures = previewPictures(root, { signal });
       let usedProxy = false;
       // The editor waits on this picture: the CPU decodes it while the machine has room (`timelinePreviewDecoder`).
@@ -222,11 +231,10 @@ export function renderRoutes(ctx: Ctx) {
         return await renderTimelineFrame(project, timeline, range, root, signal, size, {
           decoder,
           nativeFrames: drawsWithScarlet({ engine, hwaccel: accel }) && (monitor || "check"),
-          screen: monitor,
           lutRoots,
           fontDirs,
           chromePath,
-          transitionPacks: transitionPackFileMap(ctx),
+          transitionPacks,
           pictureSource: async (asset, ...args) => {
             const picture = await pictures(asset, ...args);
             if (picture) usedProxy = true;
@@ -237,7 +245,7 @@ export function renderRoutes(ctx: Ctx) {
       } catch (error) {
         if ((!usedProxy && !decoder) || signal.aborted) throw error;
         retried(`frame/${project.id}`, `[render] frame_fallback project=${logId(project.id)} version=${version} reason=decode_retry frame=${frame}`);
-        return renderTimelineFrame(project, timeline, range, root, signal, size, { screen: monitor, lutRoots, fontDirs, chromePath, transitionPacks: transitionPackFileMap(ctx) });
+        return renderTimelineFrame(project, timeline, range, root, signal, size, { lutRoots, fontDirs, chromePath, transitionPacks });
       }
     }, sameFormat ? `"${key}"` : undefined);
   });
@@ -247,6 +255,7 @@ export function renderRoutes(ctx: Ctx) {
     pending = waitForPlayback(ctx, render, AbortSignal.any([request.signal, ctx.shutdown]))) {
     const file = await pending;
     if (!file) return new Response(null, { status: ctx.shutdown.aborted ? 503 : 499 });
+    notePlayed(ctx, file);
     return serveFile(request, file, {
       cacheControl: request.method === "GET" ? "private, max-age=31536000, immutable" : "private, no-store", renderId: render.id,
     });
@@ -570,6 +579,7 @@ export function renderRoutes(ctx: Ctx) {
     if (render.state !== "done" || !render.path) throw notFound("render file (not finished)");
     const file = await fileInDirectoryAsync(ctx.paths.renders(render.projectId), render.path);
     if (!file) throw notFound("render file (not finished)");
+    notePlayed(ctx, file);
     if (indexed) return previews.serve(c.req.raw, file);
     if (c.req.query("fmp4") === "1") {
       return serveFmp4Stream(c.req.raw, file, {

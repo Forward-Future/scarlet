@@ -1,7 +1,13 @@
-import { describe, expect, it } from "vitest";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { fileURLToPath } from "node:url";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { Change, makeMediaClip, makeTrack, timelineFromKeepRanges, type Timeline } from "../../packages/timeline/src/index.ts";
 import { Task } from "../../packages/shared/src/tasks.ts";
-import { merge, report, requestStats, reviewOutcomes, summarize, type ProjectData } from "../src/inUse.ts";
+import { historyPath, merge, report, requestStats, reviewOutcomes, summarize, type History, type ProjectData } from "../src/inUse.ts";
+import { writeJson } from "../src/paths.ts";
 
 const timeline = (version: string): Timeline => ({ ...timelineFromKeepRanges("prj", "interview", [{ start: 0, end: 600 }]), version });
 const scarlet = { type: "agent", name: "Scarlet" } as const;
@@ -141,6 +147,14 @@ describe("speed and tokens", () => {
     expect(text).toContain("Scarlet in use · 1 project · 2 requests");
     expect(text).toMatch(/First cut\s+1\s+0:45\s+24:00:00\s+15:00\s+1\.6M\s+53K/);
   });
+
+  it("counts the checks a hand-off started with those the request started itself", () => {
+    const helper = (id: string, kind: string, checksTaskId: string) => task(id, { kind, context: { checksTaskId } });
+    const data = project([], [task("req"), helper("heard", "listen_check", "req"), helper("broll", "hand_off", "req"),
+      helper("heard2", "listen_check", "broll"), helper("drawn", "image_generate", "broll"), task("other"), helper("heard3", "listen_check", "other")],
+      { tokens: new Map([["req", 1_000_000], ["heard", 20_000], ["broll", 300_000], ["heard2", 50_000], ["drawn", 70_000], ["other", 9_000], ["heard3", 1_000]]) });
+    expect(requestStats(data).map(r => [r.task, r.tokens, r.checkTokens])).toEqual([["req", 1_000_000, 440_000], ["other", 9_000, 1_000]]);
+  });
 });
 
 describe("the saved history", () => {
@@ -152,5 +166,54 @@ describe("the saved history", () => {
     expect(merge(saved, now)).toEqual({ projects: [{ id: "old", name: "Deleted" }, { id: "live", name: "Interview" }],
       decisions: [decision("old", "old/a"), decision("live", "live/b")], revisions: [], requests: [] });
     expect(merge(undefined, now)).toEqual(now);
+  });
+
+  it("keeps what it saved about a project after a copy of the library was taken, and takes a copy that is later", () => {
+    const first = decision("garden", "garden/a"), later = { ...decision("garden", "garden/b"), at: at(20) };
+    const history = (...decisions: History["decisions"]): History =>
+      ({ projects: [...new Set(decisions.map(d => d.project))].map(id => ({ id, name: id })), decisions, revisions: [], requests: [] });
+    const saved = history(first, later), copy = history(first, decision("older", "older/a"));
+    const ids = (h: History) => h.decisions.map(d => d.id).sort();
+    // The project was worked on after the copy, then deleted: only the saved history has the rest of it.
+    expect(ids(merge(saved, copy, true))).toEqual(["garden/a", "garden/b", "older/a"]);
+    expect(ids(merge(copy, saved, true))).toEqual(["garden/a", "garden/b", "older/a"]);
+    // With nothing newer in either, the one where the editor has decided more is the later.
+    const waiting = history({ ...first, outcome: "waiting" });
+    expect(merge(history(first), waiting, true)).toEqual(history(first));
+    expect(merge(waiting, history(first), true)).toEqual(history(first));
+    // The editor's own library is always the later one: an edit since undone leaves the figures.
+    expect(ids(merge(saved, history(first)))).toEqual(["garden/a"]);
+  });
+
+  describe("as the command reads it", () => {
+    const made: string[] = [];
+    afterEach(() => { vi.unstubAllEnvs(); for (const dir of made.splice(0)) rmSync(dir, { recursive: true, force: true }); });
+
+    /** What the command prints for these arguments. */
+    async function command(...args: string[]): Promise<string> {
+      const argv = process.argv, printed: string[] = [];
+      const log = vi.spyOn(console, "log").mockImplementation(line => { printed.push(String(line)); });
+      try {
+        vi.resetModules();
+        process.argv = [argv[0]!, fileURLToPath(new URL("../src/inUse.ts", import.meta.url)), ...args];
+        await import("../src/inUse.ts");
+      } finally { process.argv = argv; log.mockRestore(); }
+      return printed.join("\n");
+    }
+
+    it("reports another library on its own, with nothing saved from the editor's", async () => {
+      const dir = mkdtempSync(join(tmpdir(), "in-use-"));
+      made.push(dir);
+      vi.stubEnv("SCARLET_EVAL_DATA", dir);
+      const saved: History = { projects: [{ id: "prj", name: "Interview" }], decisions: [decision("prj", "prj/a")], revisions: [],
+        requests: [{ project: "prj", task: "req", kind: "edit", at: at(17), state: "done", activeMs: 1, tokens: 1, checkTokens: 0 }] };
+      writeJson(historyPath(), saved);
+      const other = join(dir, "scarlet.db"), db = new DatabaseSync(other);
+      db.exec("create table projects (id text, name text, head text, settings text, created_at text, deleted_at text)");
+      db.exec("create table timeline_versions (project_id text, version text, json text)");
+      db.close();
+      expect(JSON.parse(await command("--db", other, "--json"))).toMatchObject({ decisions: [], requests: [] });
+      expect(await command("--db", other)).toContain("0 projects · 0 requests");
+    });
   });
 });

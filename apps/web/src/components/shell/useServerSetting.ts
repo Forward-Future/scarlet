@@ -24,6 +24,8 @@ export function useServerSetting<K extends keyof ServerSettings>(key: K) {
   const [value, setValue] = useState<ServerSettings[K] | null>(() => lastSettings()?.settings[key] ?? null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  // The next read that works clears this one. Why a save failed stays until another choice.
+  const [readError, setReadError] = useState("");
   // Prefer the most recent choice over earlier reads and writes still on their way.
   const latest = useRef(0);
   const confirmed = useRef<ServerSettings[K] | null>(value);
@@ -33,11 +35,12 @@ export function useServerSetting<K extends keyof ServerSettings>(key: K) {
     const whenAsked = latest.current;
     void readSettings().then(r => {
       if (!current || whenAsked !== latest.current) return;
+      setReadError("");
       confirmed.current = r.settings[key];
       setValue(r.settings[key]);
       suggestions?.(r.settings.promptSuggestions);
       applySetting(key, r.settings);
-    }).catch(e => { if (current) setError(errorMessage(e)); });
+    }).catch(e => { if (current && whenAsked === latest.current) setReadError(errorMessage(e)); });
     return () => { current = false; };
   }, [key, revision]);
   // A linked list may have changed since it was shown. Replay only the editor's operation on the latest list.
@@ -46,6 +49,7 @@ export function useServerSetting<K extends keyof ServerSettings>(key: K) {
     const current = sameComputer();
     setValue(next);
     setError("");
+    setReadError("");
     setBusy(true);
     try {
       const update: Partial<ServerSettings> = {};
@@ -75,7 +79,8 @@ export function useServerSetting<K extends keyof ServerSettings>(key: K) {
     confirmed.current = settings[key];
     setValue(settings[key]);
     setError("");
+    setReadError("");
     setBusy(false);
   };
-  return { value, busy, error, choose, accept };
+  return { value, busy, error: error || readError, choose, accept };
 }

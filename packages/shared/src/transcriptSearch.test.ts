@@ -64,6 +64,19 @@ describe("phrase search", () => {
     expect(searchTranscript([], "anything")).toEqual([]);
   });
 
+  it("finds a phrase across a dash the transcript holds as a word of its own", () => {
+    const dashed = words("I say — the scarlet editor is - well - new");
+    // The match is the whole stretch, with the dash that plays inside it.
+    expect(searchTranscript(dashed, "say the scarlet", 1)).toMatchObject([
+      { wordIndex: 1, start: 1, end: 4.5, text: "say — the scarlet", context: "I [ say — the scarlet ] editor" }]);
+    expect(searchTranscript(dashed, "say — the").map(m => [m.wordIndex, m.text])).toEqual([[1, "say — the"]]);
+    expect(searchTranscript(dashed, "is well new").map(m => m.text)).toEqual(["is - well - new"]);
+    // It starts and ends on a word.
+    expect(searchTranscript(dashed, "say").map(m => m.text)).toEqual(["say"]);
+    expect(searchTranscript(dashed, "the scarlet editor is").map(m => m.text)).toEqual(["the scarlet editor is"]);
+    expect(searchTranscript(words("— now —"), "now", 1)[0]).toMatchObject({ wordIndex: 1, context: "— [ now ] —" });
+  });
+
   it("searches an index built once as it would the words", () => {
     const search = indexTranscriptWords(spoken);
     expect(search("think so")).toEqual(searchTranscript(spoken, "think so"));

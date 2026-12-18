@@ -84,6 +84,9 @@ const area = boxArea;
 const clamp = (n: number, lo: number, hi: number) => Math.min(Math.max(n, lo), hi);
 export const boxMeet = (a: Box, b: Box): Box => [Math.max(a[0], b[0]), Math.max(a[1], b[1]), Math.min(a[2], b[2]), Math.min(a[3], b[3])];
 const meet = boxMeet;
+/** Where a box of a picture is once the clip is mirrored. Mirrored again, it is back where it was. */
+export const mirrored = (b: Box, { flipX, flipY }: Pick<Transform, "flipX" | "flipY">): Box =>
+  [flipX ? 1 - b[2] : b[0], flipY ? 1 - b[3] : b[1], flipX ? 1 - b[0] : b[2], flipY ? 1 - b[1] : b[3]];
 const r4 = round4;
 /** Whether a clip carries any explicit transform, mask, or keyframe framing. */
 export const isClipFramed = (clip: MediaClip) => !!clip.transform || !!clip.mask || !!clip.keyframes?.length;
@@ -136,6 +139,7 @@ const SIDE_LANE: Record<Exclude<Alignment, "center">, Box> = {
   left: [0.02, 0, 0.54, 1],
   right: [0.46, 0, 0.98, 1],
 };
+const ACROSS: Record<Alignment, Alignment> = { left: "right", center: "center", right: "left" };
 
 /**
  * The tightest frame of the canvas's shape that shows `show` clear of the covers. `shape` is the source's aspect over
@@ -263,6 +267,45 @@ export function maskRectAt(clip: Pick<MediaClip, "mask" | "keyframes">, local: n
   return w(rect) > 1e-4 && h(rect) > 1e-4 ? rect : null;
 }
 
+type Layer = Pick<MediaClip, "transform" | "mask" | "keyframes" | "opacity" | "blendMode">;
+
+/** The area of the canvas a clip's picture is seen in at `local` seconds, inside its rectangular mask. Null when it is turned, masked any other way, or off the canvas. */
+export function visibleCanvasBox(clip: Omit<Layer, "opacity" | "blendMode">, local: number, source: Size, canvas: Size, box = pictureBox(clip, local, source, canvas)): Box | null {
+  if (clip.transform?.rotation) return null;
+  const seen = meet(box, WHOLE);
+  if (seen[2] <= seen[0] || seen[3] <= seen[1]) return null;
+  if (!clip.mask && !(clip.keyframes ?? []).some(k => k.mask !== undefined)) return seen;
+  const rect = maskRectAt(clip, local);
+  if (!rect) return null;
+  const masked = meet(seen, rect);
+  return masked[2] > masked[0] && masked[3] > masked[1] ? masked : null;
+}
+
+/** The area of the canvas in which an opaque clip hides whatever is beneath it at `local` seconds, or null when it shows through. */
+export function hiddenCanvasBox(clip: Layer, local: number, source: Size, canvas: Size, box?: Box): Box | null {
+  if (clip.opacity < 1 || (clip.blendMode ?? "normal") !== "normal") return null;
+  return visibleCanvasBox(clip, local, source, canvas, box);
+}
+
+/** Whether these areas leave nothing of the canvas in view between them, but for a line too thin to see. */
+export function coverCanvas(boxes: readonly Box[]): boolean {
+  const slack = 0.004;
+  const covers = ([l, t, r, b]: Box, x: number, y: number) => l - slack <= x && x <= r + slack && t - slack <= y && y <= b + slack;
+  if (boxes.some(b => covers(b, 0, 0) && covers(b, 1, 1))) return true;
+  if (boxes.length < 2) return false;
+  // Between two edges next to each other, every point is under the same areas.
+  const middles = (edges: number[]) => [0, 1, ...edges.flatMap(v => [v - slack, v + slack])].filter(v => v >= 0 && v <= 1)
+    .sort((a, b) => a - b).flatMap((v, i, all) => all[i + 1]! - v > 1e-9 ? [(v + all[i + 1]!) / 2] : []);
+  const ys = middles(boxes.flatMap(b => [b[1], b[3]]));
+  return middles(boxes.flatMap(b => [b[0], b[2]])).every(x => ys.every(y => boxes.some(b => covers(b, x, y))));
+}
+
+/** Whether an opaque clip hides everything beneath it at `local` seconds. */
+export function fillsCanvas(clip: Layer, local: number, source: Size, canvas: Size): boolean {
+  const box = hiddenCanvasBox(clip, local, source, canvas);
+  return !!box && coverCanvas([box]);
+}
+
 /** The area of its source a clip fills its canvas region (the whole canvas when unmasked, or its rect mask) with at `local` seconds, or null. */
 export function frameInRegionShown(clip: Pick<MediaClip, "transform" | "mask" | "keyframes">, local: number, source: Size, canvas: Size): { frame: Box; region: Box } | null {
   const region = clip.mask ? maskRectAt(clip, local) : WHOLE;
@@ -272,10 +315,10 @@ export function frameInRegionShown(clip: Pick<MediaClip, "transform" | "mask" | 
   const [l, t, r, b] = pictureBox(clip, local, source, canvas);
   const slack = 0.004;
   if (l > region[0] + slack || t > region[1] + slack || r < region[2] - slack || b < region[3] - slack) return null;
-  const crop: Box = [base.cropLeft, base.cropTop, 1 - base.cropRight, 1 - base.cropBottom];
+  const crop = mirrored([base.cropLeft, base.cropTop, 1 - base.cropRight, 1 - base.cropBottom], base);
   const across = (at: number) => crop[0] + (at - l) / (r - l) * w(crop), down = (at: number) => crop[1] + (at - t) / (b - t) * h(crop);
   return {
-    frame: [clamp(across(region[0]), 0, 1), clamp(down(region[1]), 0, 1), clamp(across(region[2]), 0, 1), clamp(down(region[3]), 0, 1)],
+    frame: mirrored([clamp(across(region[0]), 0, 1), clamp(down(region[1]), 0, 1), clamp(across(region[2]), 0, 1), clamp(down(region[3]), 0, 1)], base),
     region,
   };
 }
@@ -326,6 +369,12 @@ interface PathPoint { time: number; frame: Box; region: Box; ease: TransformKeyf
 const sameFrame = (a: Box, b: Box) => a.every((n, i) => Math.abs(n - b[i]!) < 1e-4);
 /** Floor a hold-cut keyframe time to 4 decimals so rounding up by 0.00004 s never puts `lt(T, t)` past the target frame. */
 const floor4 = (n: number) => Math.floor(n * 1e4 + 1e-9) / 1e4;
+/**
+ * When point `i` of a path plays in a clip from `start`, as a key's time. A hold rounds down with the key it cuts to: a
+ * move can end at the very moment of the next cut, and rounded apart the two swap places, so the held frame plays last.
+ */
+const keyTime = (points: ReadonlyArray<{ time: number; ease: TransformKeyframe["ease"] }>, i: number, start: number) =>
+  (points[i]!.ease === "hold" || points[i - 1]?.ease === "hold" ? floor4 : r4)(points[i]!.time - start);
 
 /** The points of a path a clip from `start` to `end` plays: those inside it, with the one before and the one after, which carry a move across its edges. */
 function pointsOver<P extends { time: number; ease: TransformKeyframe["ease"] }>(
@@ -347,33 +396,38 @@ function pointsOver<P extends { time: number; ease: TransformKeyframe["ease"] }>
   return points;
 }
 
-/** The transform, mask and keyframes that play `path`, in timeline seconds, on a clip from `start` to `end`. */
-function clipMotion(path: readonly PathPoint[], start: number, end: number, source: Size, canvas: Size, keep: Pick<Transform, "cornerRadius">, subFrame = 0) {
+/**
+ * The transform, mask and keyframes that play `path`, in timeline seconds, on a clip from `start` to `end`. The clip keeps
+ * its mirror and rounded corners, not its border and shadow: those lie outside the picture, which fills its part of the
+ * video here, so a border would show only as a thin line at the edges.
+ */
+function clipMotion(path: readonly PathPoint[], start: number, end: number, source: Size, canvas: Size, own: Pick<Transform, "cornerRadius" | "flipX" | "flipY">, subFrame = 0) {
   const points = pointsOver(path, start, end, (a, b) => sameFrame(a.frame, b.frame) && sameFrame(a.region, b.region), subFrame);
   const frames = points.map(p => p.frame);
   const crop: Box = [Math.min(...frames.map(f => f[0])), Math.min(...frames.map(f => f[1])), Math.max(...frames.map(f => f[2])), Math.max(...frames.map(f => f[3]))];
   const cropped = { cropLeft: r4(crop[0]), cropTop: r4(crop[1]), cropRight: r4(Math.max(0, 1 - crop[2])), cropBottom: r4(Math.max(0, 1 - crop[3])) };
   // The crop as saved, so the motion is worked out on the picture the renderer will have.
   const saved: Box = [cropped.cropLeft, cropped.cropTop, 1 - cropped.cropRight, 1 - cropped.cropBottom];
-  const corner = keep.cornerRadius ? { cornerRadius: keep.cornerRadius } : {};
+  const look = { ...(own.cornerRadius && { cornerRadius: own.cornerRadius }), ...(own.flipX && { flipX: true }), ...(own.flipY && { flipY: true }) };
+  const motion = (p: PathPoint) => motionFor(mirrored(p.frame, look), mirrored(saved, look), source, canvas, p.region);
   const allWhole = points.every(p => sameFrame(p.region, WHOLE));
   const sameRegion = points.every(p => sameFrame(p.region, points[0]!.region));
   const staticMask = !allWhole ? rectMask(points[0]!.region, canvas) : undefined;
   if (frames.every(f => sameFrame(f, frames[0]!)) && sameRegion) {
     return {
-      transform: Transform.parse({ ...motionFor(frames[0]!, saved, source, canvas, points[0]!.region), rotation: 0, ...cropped, ...corner }),
+      transform: Transform.parse({ ...motion(points[0]!), rotation: 0, ...cropped, ...look }),
       keyframes: [] as TransformKeyframe[],
       mask: staticMask,
     };
   }
   const keyframes: TransformKeyframe[] = points.map((p, i) => ({
-    time: i > 0 && points[i - 1]!.ease === "hold" ? floor4(p.time - start) : r4(p.time - start),
-    transform: motionFor(p.frame, saved, source, canvas, p.region),
+    time: keyTime(points, i, start),
+    transform: motion(p),
     ...(!sameRegion && { mask: rectMaskPatch(p.region, canvas) }),
     ease: p.ease,
   }));
   return {
-    transform: Transform.parse({ ...keyframes[0]!.transform, rotation: 0, ...cropped, ...corner }),
+    transform: Transform.parse({ ...keyframes[0]!.transform, rotation: 0, ...cropped, ...look }),
     keyframes,
     mask: staticMask,
   };
@@ -411,6 +465,8 @@ export interface FramingResult {
     covers: Box[];
     /** Another picture covers the whole canvas when the frame settles: the recording isn't seen there. */
     notOnPicture?: true;
+    /** The shot plays mirrored: the left of the frame is on the right of the video. */
+    flipX?: true;
   }>;
   clips: number;
   /** Clips of the picture laid over the recording that the framings moved to another corner. */
@@ -525,11 +581,11 @@ export function framingOps(timeline: Timeline, media: readonly MediaAsset[], can
   const first = snapped[0]!;
   // A sideways slide can use matching source and canvas strips to retain the
   // shot's full height. Start an explicit glide on the incoming shot here too.
-  const strip = first.region;
+  const strip = first.region, shown = mirrored(first.show, baseTransform(startsIn.clip.transform));
   const slide = strip && (first.over ?? 0) > 0 && strip[1] === 0 && strip[3] === 1 &&
-    first.show[1] === 0 && first.show[3] === 1 && Math.abs(w(strip) - w(first.show)) < 1e-6 &&
-    ((strip[0] === 0 && strip[2] < 1 && first.show[2] === 1) ||
-     (strip[2] === 1 && strip[0] > 0 && first.show[0] === 0));
+    shown[1] === 0 && shown[3] === 1 && Math.abs(w(strip) - w(shown)) < 1e-6 &&
+    ((strip[0] === 0 && strip[2] < 1 && shown[2] === 1) ||
+     (strip[2] === 1 && strip[0] > 0 && shown[0] === 0));
   const sideShift = first.align === "left" || first.align === "right" || slide;
   const fromFirstFrame = from === 0 || (sideShift && !startsInside && !continuousPrev);
   const before = startsInside || fromFirstFrame
@@ -626,7 +682,9 @@ export function framingOps(timeline: Timeline, media: readonly MediaAsset[], can
       ? covers
       : covers.map(([l, t, r, b]): Box => [(l - region[0]) / w(region), (t - region[1]) / h(region), (r - region[0]) / w(region), (b - region[1]) / h(region)]);
     const regionShape = shape * h(region) / w(region);
-    const placed = placeFrame(f.show, f.within, regionCovers, regionShape, f.align);
+    // Covers and the side asked for are where the viewer sees them, and a mirrored shot plays the other way round.
+    const look = baseTransform(under.clip.transform);
+    const placed = placeFrame(f.show, f.within, regionCovers.map(c => mirrored(c, look)), regionShape, look.flipX && f.align ? ACROSS[f.align] : f.align);
     if (over > 0 && previous) {
       path.push(
         { time: f.at, frame: previous.frame, region: previous.region, ease: f.ease ?? "easeInOut" },
@@ -640,11 +698,15 @@ export function framingOps(timeline: Timeline, media: readonly MediaAsset[], can
       ...placed, at: r4(f.at), ...(!isWhole && { region: region.map(r4) as Box }), settles: r4(settles), holds: r4(Math.max(0, next - settles)), arrives: over > 0 && previous ? "move" : "cut",
       zoom: r4(w(region) / w(placed.frame)), sourcePixels: r4(w(placed.frame) * source.width / (w(region) * canvas.width)),
       clipId: under.clip.id, sourceTime: r4(sourceAt(under.clip, clamp(settles, under.clip.timelineIn, clipEnd(under.clip)))),
-      covers: covers.map(c => c.map(r4) as Box), ...(whole && { notOnPicture: true as const }),
+      covers: covers.map(c => c.map(r4) as Box), ...(whole && { notOnPicture: true as const }), ...(look.flipX && { flipX: true as const }),
     });
   });
 
   const updates: TimelineOp[] = inRange.map(({ clip }) => {
+    // A frame is an upright box of the recording, and no check of what a clip shows of it can read a turned one.
+    if (clip.transform?.rotation || clip.keyframes?.some(k => k.transform?.rotation)) {
+      throw new Error(`Clip ${clip.id} is turned. Reframing this passage would set it upright. Nothing was saved. updateClip in timeline_propose can zoom it and keep the turn.`);
+    }
     const motion = clipMotion(path, clip.timelineIn, clipEnd(clip), source, canvas, Transform.parse(clip.transform ?? {}), frameSec);
     const mask = clip.mask;
     const maskKeys = clip.keyframes?.flatMap(k => k.mask ? [k.mask] : []) ?? [];
@@ -688,7 +750,7 @@ export function framingOps(timeline: Timeline, media: readonly MediaAsset[], can
       return { x: r4((box[0] + box[2]) / 2 - 0.5), y: r4((box[1] + box[3]) / 2 - 0.5) };
     };
     const keyframes = points.length > 1
-      ? points.map((p, i) => ({ time: i > 0 && points[i - 1]!.ease === "hold" ? floor4(p.time - clip.timelineIn) : r4(p.time - clip.timelineIn), transform: at(p.corner), ease: p.ease }))
+      ? points.map((p, i) => ({ time: keyTime(points, i, clip.timelineIn), transform: at(p.corner), ease: p.ease }))
       : [];
     // Every position key supplies both coordinates. Keep the corner margins
     // in the base transform even when the glide starts between corners.
@@ -743,13 +805,14 @@ function holdCropsAcrossCuts(placed: ReadonlyArray<{ clip: MediaClip; track: num
     const crop: Box = [Math.min(...run.map(f => f.crop[0])), Math.min(...run.map(f => f.crop[1])), Math.max(...run.map(f => f.crop[2])), Math.max(...run.map(f => f.crop[3]))];
     for (const f of run) {
       if (sameFrame(f.crop, crop)) continue;
+      const had = mirrored(f.crop, f.base), has = mirrored(crop, f.base);
       // The pose that puts the same picture on the canvas from the larger crop.
       const onto = (pose: { x: number; y: number; scale: number }) => {
         const [l, t, r, b] = pictureBox({ transform: { ...f.base, ...pose } }, 0, source, canvas);
-        const across = (u: number) => l + (u - f.crop[0]) / w(f.crop) * (r - l), down = (v: number) => t + (v - f.crop[1]) / h(f.crop) * (b - t);
-        const wide = across(crop[2]) - across(crop[0]);
-        const fit = Math.min(canvas.width / (w(crop) * source.width), canvas.height / (h(crop) * source.height));
-        return { x: r4((across(crop[0]) + across(crop[2])) / 2 - 0.5), y: r4((down(crop[1]) + down(crop[3])) / 2 - 0.5), scale: r4(wide * canvas.width / (w(crop) * source.width * fit)) };
+        const across = (u: number) => l + (u - had[0]) / w(had) * (r - l), down = (v: number) => t + (v - had[1]) / h(had) * (b - t);
+        const wide = across(has[2]) - across(has[0]);
+        const fit = Math.min(canvas.width / (w(has) * source.width), canvas.height / (h(has) * source.height));
+        return { x: r4((across(has[0]) + across(has[2])) / 2 - 0.5), y: r4((down(has[1]) + down(has[3])) / 2 - 0.5), scale: r4(wide * canvas.width / (w(has) * source.width * fit)) };
       };
       const cropped = { cropLeft: r4(crop[0]), cropTop: r4(crop[1]), cropRight: r4(Math.max(0, 1 - crop[2])), cropBottom: r4(Math.max(0, 1 - crop[3])) };
       const keyframes = (f.clip.keyframes ?? []).map(k => ({ ...k, transform: { ...k.transform, ...onto({ x: k.transform.x ?? f.base.x, y: k.transform.y ?? f.base.y, scale: k.transform.scale ?? f.base.scale }) } }));

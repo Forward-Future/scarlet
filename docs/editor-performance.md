@@ -681,7 +681,7 @@ The first start after the update adds a table and two indexes to the library. Ea
 
 Tried and left out: reading on-screen text on the graphics chip took a quarter of the processor time but was no sooner on a screen with little text, held up to 2.7 GB, and macOS can drop part of its work without ONNX Runtime noticing. Several graphics at once gain little now that each is done sooner. A recording added to a second project could bring the words it was read with, but then the words of a removed recording have to be kept.
 
-Seen and left: the sound of a cut's file is mixed again although its sections have theirs, which is most of what opening one takes now (0.3–0.6 s). At most two check pictures of a 4K edit are drawn at once, a limit made for FFmpeg's memory. The JPEGs FFmpeg makes hold BT.709 samples and are read as BT.601, so an orange of 255/107/26 is shown as 241/98/32. The helper's check pictures match them on purpose, so that a model sees the colors it saw before.
+Seen and left: the sound of a cut's file is mixed again although its sections have theirs, which is most of what opening one takes now (0.3–0.6 s). At most two check pictures of a 4K edit are drawn at once, a limit made for FFmpeg's memory. The JPEGs FFmpeg made held BT.709 samples and were read as BT.601, so an orange of 255/107/26 was shown as 241/98/32, and the helper's check pictures matched them on purpose. Both show the footage's own colors since (`JPEG_COLOR` in `packages/render/src/frame.ts`).
 
 ```sh
 node packages/render/bench/graphic-memory.mjs <the earlier build's packages/render/dist> 2

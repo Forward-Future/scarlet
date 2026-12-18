@@ -121,6 +121,19 @@ it("leaves marking on Esc or when the video plays on, and keeps the marks for th
   expect(marks()).toHaveLength(0);
 });
 
+it("takes a mark off and picks a tool with the same keys on a keyboard that types another alphabet", async () => {
+  await show();
+  await act(async () => start());
+  await press("pointerdown", 100, 100);
+  await press("pointerup", 100, 100);
+  expect(marks()).toHaveLength(1);
+  const key = (init: KeyboardEventInit) => act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, ...init })); });
+  await key({ key: "я", code: "KeyZ", ctrlKey: true });
+  expect(marks()).toHaveLength(0);
+  await key({ key: "и", code: "KeyB" });
+  expect(usePictureMarksStore.getState().tool).toBe("box");
+});
+
 it("starts marking from a tool over the picture, and ends it when the lit tool is pressed again", async () => {
   await show();
   const tool = (name: string) => container.querySelector(`[aria-label="${name}"]`) as HTMLButtonElement;

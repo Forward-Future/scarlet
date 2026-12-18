@@ -100,6 +100,7 @@ impl RunOptions {
             cancel: self.cancel.clone(),
             timeout: self.timeout,
             stall: self.stall,
+            answered: Default::default(),
             task: self.task.clone(),
         }
     }

@@ -103,6 +103,23 @@ describe("pictureSyncOps", () => {
     expect(report.pictureOnly).toEqual(["c1"]);
   });
 
+  it("leaves a close-up from elsewhere in the recording on its own footage, not the talk it is laid over", () => {
+    const tl = emptyTimeline("p");
+    tl.tracks[0]!.clips.push(makeMediaClip("cam", 10, 20, 0, { id: "talk", volume: 0 }));
+    tl.tracks.push({ id: "v2", kind: "video", name: "V2", muted: false, hidden: false, clips: [makeMediaClip("cam", 40, 44, 1, { id: "close-up", volume: 0 })] },
+      dialogue("v1_dialogue", false, [makeMediaClip("cam", 10, 20, 0, { id: "voice" })]));
+    const { timeline, report } = sync(tl, 0.12);
+    expect(clip(timeline, "talk").sourceIn).toBeCloseTo(10.12, 6);
+    expect(clip(timeline, "close-up")).toMatchObject({ sourceIn: 40.12, sourceOut: 44.12, timelineIn: 1 });
+    expect(report.pictureOnly).toEqual(["close-up"]);
+    // Its own sound is found beside the talk's, and it is put in time with that.
+    tl.tracks.push(dialogue("a2", false, [makeMediaClip("cam", 40, 44, 1, { id: "its sound" })]));
+    const own = sync(tl, 0.12);
+    expect(clip(own.timeline, "close-up")).toMatchObject({ sourceIn: 40.12, sourceOut: 44.12 });
+    expect(own.report.pictureOnly).toEqual([]);
+    expect(clip(sync(own.timeline, 0).timeline, "close-up").sourceIn).toBeCloseTo(40, 6);
+  });
+
   it("shortens a clip where the recording's picture runs out", () => {
     const tl = edit();
     clip(tl, "c2").sourceOut = 99.8;

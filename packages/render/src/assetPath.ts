@@ -23,6 +23,25 @@ export function fileInDirectory(directory: string, name: string): string | undef
 }
 
 /**
+ * Whether nothing is at a name inside a directory: its file was deleted. False for anything there that
+ * `fileInDirectory` refuses, and for a name under a link that leaves the directory. Undefined for a name outside it.
+ */
+export function missingInDirectory(directory: string, name: string): boolean | undefined {
+  const root = path.resolve(directory);
+  const file = path.resolve(root, name);
+  if (!containsFile(root, file)) return undefined;
+  const there = (at: string) => !!fs.lstatSync(at, { throwIfNoEntry: false });
+  try {
+    if (there(file)) return false;
+    let folder = path.dirname(file);
+    while (containsFile(root, folder) && !there(folder)) folder = path.dirname(folder);
+    return !containsFile(root, folder) || containsFile(fs.realpathSync(root), fs.realpathSync(folder));
+  } catch {
+    return false;
+  }
+}
+
+/**
  * Resolve request-time paths asynchronously so a busy media drive does not hold up other engine requests.
  */
 export function fileInDirectoryAsync(directory: string, name: string): Promise<string | undefined> {

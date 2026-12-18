@@ -42,6 +42,7 @@ export { listForThread, THREADS_PER_EDIT_REQUEST } from "./threadEditLists.js";
 export {
   BUILT_IN_COMMANDS,
   builtInCommand,
+  calledSkill,
   commandGuides,
   dialogueCommand,
   dialogueShortcut,
@@ -95,6 +96,7 @@ export {
   changeEdits,
   changeRemovals,
   collapsedSweep,
+  cutTook,
   editFlagGroup,
   editRevisionCount,
   editVersion,
@@ -110,11 +112,13 @@ export {
   threadEditList,
   todoRowLabel,
   unlistedTodoMarkers,
+  unlistedTodos,
   type EditRef,
   type OpenTodoMarker,
   type ThreadEdit,
 } from "./threadEdits.js";
 export * from "./threadTimeline.js";
+export { playsSame } from "./playsSame.js";
 export { reviewGroupKey } from "./reviewGroups.js";
 export * from "./revisionState.js";
 export * from "./transcriptSearch.js";
@@ -128,6 +132,7 @@ export * from "./modelStatus.js";
 export * from "./editKind.js";
 export * from "./brollSections.js";
 export * from "./text.js";
+export * from "./replyQuote.js";
 export * from "./logText.js";
 export * from "./workspaceState.js";
 export * from "./mergeText.js";

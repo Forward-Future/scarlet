@@ -2,7 +2,7 @@
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { createMemoryRouter, RouterProvider } from "react-router-dom";
-import type { Skill } from "@scarlet/shared";
+import { ScarletApiError, type Skill, type SkillVersion } from "@scarlet/shared";
 import { expect, it, vi } from "vitest";
 import { api } from "../lib/client";
 import { buildDb } from "../lib/mock/fixtures";
@@ -446,6 +446,18 @@ it("replaces the active match or every match in the draft", async () => {
   } finally { await view.close(); }
 });
 
+it("opens Find with Ctrl+F on a keyboard that types another alphabet", async () => {
+  const skill = buildDb().skills[0]!;
+  vi.spyOn(api, "skill").mockResolvedValue({ skill, versions: [] });
+  const view = await open(`/settings/skills/${skill.id}`);
+  try {
+    await act(() => markdown(view.el).dispatchEvent(new KeyboardEvent("keydown", { key: "а", code: "KeyF", ctrlKey: true, bubbles: true, cancelable: true })));
+    const field = view.el.querySelector('input[aria-label="Find in skill"]');
+    expect(field).not.toBeNull();
+    expect(document.activeElement).toBe(field);
+  } finally { await view.close(); }
+});
+
 it("lists what each version changed, newest first, and shows a picked one with its changes until Done", async () => {
   const db = buildDb();
   const skill = db.skills.find(s => s.version === 2)!;
@@ -707,6 +719,190 @@ it("keeps edits from before the saved version until they are discarded, whatever
     view = await open(left.path);
     expect(view.el.querySelector(".skill-kept")).toBeNull();
     expect(markdown(view.el).value).toContain("A newer line.");
+  } finally {
+    await view.close();
+  }
+});
+
+/** A skill at v2, saved as the engine saves: a whole save made on an earlier version is refused. `put` is a save from elsewhere, as a request in a project makes. */
+function savedSkill() {
+  const text = (rules: string, more = "runs: dialogue-pass\n") => `---\nname: podcast\ndescription: How I cut\n${more}---\n\n${rules}\n`;
+  let skill: Skill = { ...buildDb().skills[0]!, id: "skl_podcast", name: "podcast", description: "How I cut", content: text("Cut long pauses.", ""), version: 1, favorite: undefined };
+  let versions: SkillVersion[] = [{ version: 1, content: skill.content }];
+  const put = (content: string) => {
+    skill = { ...skill, content, version: skill.version + 1 };
+    versions = [...versions, { version: skill.version, content }];
+  };
+  put(text("Cut long pauses.\nKeep every laugh."));
+  vi.spyOn(api, "skill").mockImplementation(async () => ({ skill, versions }));
+  const update = vi.spyOn(api, "updateSkill").mockImplementation(async (_id, { baseVersion, ...body }) => {
+    if (body.content !== undefined && body.content !== skill.content) {
+      if (baseVersion !== undefined && baseVersion !== skill.version) throw new ScarletApiError(409, "skill_changed", "This skill changed.");
+      put(body.content);
+    }
+    skill = { ...skill, ...body };
+    return { skill };
+  });
+  return { path: `/settings/skills/${skill.id}`, put: (rules: string, conflicts?: Skill["conflicts"]) => { put(text(rules)); skill = { ...skill, conflicts }; }, update, now: () => skill };
+}
+const keptLine = (el: Element) => el.querySelector(".skill-kept")?.textContent;
+
+it("saves nothing over a version the page hasn't shown, and sets what was typed aside to bring back", async () => {
+  const saved = savedSkill();
+  const view = await open(saved.path);
+  const { el } = view;
+  try {
+    // Scarlet saves a rule into the skill while its page is open. Pressing the star changes nothing about what the page shows.
+    saved.put("Cut long pauses.\nKeep every laugh.\nNever cut the sponsor read.");
+    await act(async () => el.querySelector<HTMLElement>('[aria-label="Favorite skill"]')!.click());
+    await write(markdown(el), `${markdown(el).value}My unsaved line.\n`);
+    // Another line is typed while the save is on its way.
+    let answer!: () => void;
+    const answered = new Promise<void>(resolve => { answer = resolve; });
+    const engine = saved.update.getMockImplementation()!;
+    saved.update.mockImplementationOnce(async (...asked) => { await answered; return engine(...asked); });
+    await act(async () => named(el, "Save")!.click());
+    await write(markdown(el), `${markdown(el).value}And one more.\n`);
+    await act(async () => answer());
+    expect(saved.now()).toMatchObject({ version: 3, content: expect.stringContaining("Never cut the sponsor read.") });
+    // The page shows the skill as it was saved, with nothing to save, and the line offers what was typed.
+    expect(markdown(el).value).toBe("\nCut long pauses.\nKeep every laugh.\nNever cut the sponsor read.\n");
+    expect(el.querySelector(".skill-editor-toolbar .chip")).toBeNull();
+    expect(keptLine(el)).toBe("You have unsaved changes from before v3.Bring them backDiscard");
+    // Brought back, it is the editor's own doing that they take v3's place.
+    await act(async () => named(el, "Bring them back")!.click());
+    expect(markdown(el).value).toBe("\nCut long pauses.\nKeep every laugh.\nMy unsaved line.\nAnd one more.\n");
+    await act(async () => named(el, "Save")!.click());
+    expect(saved.now()).toMatchObject({ version: 4, content: expect.stringContaining("My unsaved line.\nAnd one more.") });
+    expect(keptLine(el)).toBeUndefined();
+  } finally {
+    await view.close();
+  }
+});
+
+it("offers what was typed beside a question another computer's version brings with it", async () => {
+  const saved = savedSkill();
+  const view = await open(saved.path);
+  const { el } = view;
+  const lines = () => [...el.querySelectorAll(".skill-kept")].map(line => line.textContent);
+  try {
+    await write(markdown(el), `${markdown(el).value}My unsaved line.\n`);
+    // The laptop's edit of a line this computer changed too arrives, as putting the two together leaves it.
+    saved.put("Cut long pauses.\nKeep every laugh.\nEnd on the logo.", [{ computer: "MacBook Pro", createdAt: "2026-12-14T10:00:00.000Z",
+      content: "---\nname: podcast\ndescription: How I cut\nruns: dialogue-pass\n---\n\nCut every pause.\nKeep every laugh.\nEnd on the logo.\n" }]);
+    await act(async () => named(el, "Save")!.click());
+    expect(saved.now().version).toBe(3);
+    expect(markdown(el).value).not.toContain("My unsaved line.");
+    expect(lines()).toEqual(["Also changed on MacBook Pro, in the same place.Compare", "You have unsaved changes from before v3.Bring them backDiscard"]);
+    await act(async () => named(el, "Bring them back")!.click());
+    expect(markdown(el).value).toContain("My unsaved line.");
+    expect(lines()).toEqual(["Also changed on MacBook Pro, in the same place.Compare"]);
+  } finally {
+    await view.close();
+  }
+});
+
+it("reads a quoted summary an earlier Scarlet stored with backslashes as the header has it, and saves it so", async () => {
+  const summary = 'Cut to "the point" fast', content = `---\nname: podcast\ndescription: ${JSON.stringify(summary)} \n---\n\nStart.\n`;
+  let skill: Skill = { ...buildDb().skills[0]!, name: "podcast", description: 'Cut to \\"the point\\" fast', content, version: 2 };
+  vi.spyOn(api, "skill").mockImplementation(async () => ({ skill, versions: [{ version: 2, content }] }));
+  const update = vi.spyOn(api, "updateSkill").mockImplementation(async (_id, { baseVersion: _, ...body }) => ({ skill: skill = { ...skill, ...body } }));
+  const field = (el: Element) => el.querySelector<HTMLTextAreaElement>("#sk-desc")!.value;
+  const view = await open(`/settings/skills/${skill.id}`);
+  expect(field(view.el)).toBe(summary);
+  await write(markdown(view.el), "\nStart tight.\n");
+  await act(async () => named(view.el, "Save")!.click());
+  expect(update).toHaveBeenCalledWith(skill.id, expect.objectContaining({ description: summary, content: content.replace("Start.", "Start tight.") }));
+  await view.quit();
+  // One the editor customized apart from the header is theirs.
+  skill = { ...skill, description: "My summary" };
+  const again = await open(`/settings/skills/${skill.id}`);
+  try {
+    expect(field(again.el)).toBe("My summary");
+  } finally {
+    await again.close();
+  }
+});
+
+it.each([
+  ["in a block", "description: >-\n  Cut the pauses.\n  Keep every laugh.", ">-"],
+  ["over two lines", "description: Cut the pauses.\n  Keep every laugh.", "Cut the pauses."],
+])("brings back what an earlier Scarlet kept unsaved in a skill with its summary %s, and leaves the summary as it is", async (_, lines, read) => {
+  const summary = "Cut the pauses. Keep every laugh.", text = (body: string) => `---\nname: podcast\n${lines}\n---\n${body}`;
+  let skill: Skill = { ...buildDb().skills[0]!, name: "podcast", description: read, content: text("\nStart.\n"), version: 2 };
+  const versions = [{ version: 1, content: text("\nOnce.\n") }, { version: 2, content: skill.content }];
+  vi.spyOn(api, "skill").mockImplementation(async () => ({ skill, versions }));
+  const update = vi.spyOn(api, "updateSkill").mockImplementation(async (_id, { baseVersion: _, ...body }) => ({ skill: skill = { ...skill, ...body } }));
+  // It had read only the first line. One set of edits is for the page, and one waits beside it.
+  const key = `scarlet.skillDraft.v1/${skill.id}`, path = `/settings/skills/${skill.id}`, kept = { name: "podcast", description: read, enabled: true };
+  localStorage.setItem(key, JSON.stringify({ ...kept, body: "\nStart tight.\n", version: 2 }));
+  localStorage.setItem(`${key}/kept`, JSON.stringify([{ ...kept, body: "\nOnce more.\n", version: 1 }]));
+  const field = (el: Element) => el.querySelector<HTMLTextAreaElement>("#sk-desc")!;
+  let view = await open(path);
+  try {
+    expect([field(view.el).value, markdown(view.el).value]).toEqual([summary, "\nStart tight.\n"]);
+    await act(async () => named(view.el, "Save")!.click());
+    expect(update).toHaveBeenLastCalledWith(skill.id, expect.objectContaining({ description: summary, content: text("\nStart tight.\n") }));
+    await act(async () => named(view.el, "Bring them back")!.click());
+    expect([field(view.el).value, markdown(view.el).value]).toEqual([summary, "\nOnce more.\n"]);
+    await act(async () => named(view.el, "Save")!.click());
+    expect(update).toHaveBeenLastCalledWith(skill.id, expect.objectContaining({ description: summary, content: text("\nOnce more.\n") }));
+    // Cut down to its first line here, the summary is what the editor typed.
+    await write(field(view.el), "Cut the pauses.");
+    await view.quit();
+    view = await open(path);
+    expect(field(view.el).value).toBe("Cut the pauses.");
+  } finally {
+    await view.close();
+  }
+});
+
+it("stays on the page when Save and leave finds the skill was saved again", async () => {
+  const saved = savedSkill();
+  const view = await open(saved.path);
+  try {
+    await write(markdown(view.el), `${markdown(view.el).value}My unsaved line.\n`);
+    saved.put("Cut long pauses.\nNever cut the sponsor read.");
+    await act(async () => view.router.navigate("/settings/skills"));
+    await act(async () => named(document.body, "Save and leave")!.click());
+    expect(document.querySelector("dialog[open]")).toBeNull();
+    expect(saved.now().version).toBe(3);
+    expect(markdown(view.el).value).toContain("Never cut the sponsor read.");
+    expect(keptLine(view.el)).toBe("You have unsaved changes from before v3.Bring them backDiscard");
+  } finally {
+    await view.close();
+  }
+});
+
+it("sets unsaved edits aside when an earlier version is restored over them or a change is undone", async () => {
+  const saved = savedSkill();
+  const view = await open(saved.path);
+  const { el } = view;
+  const history = async (version: number, press: string) => {
+    await act(async () => el.querySelector<HTMLElement>('[aria-label="Version history"]')!.click());
+    await act(async () => [...document.querySelectorAll<HTMLElement>('[role="option"]')].find(o => o.textContent!.includes(`v${version}`))!.click());
+    await act(async () => named(el, press)!.click());
+  };
+  try {
+    const was = markdown(el).value;
+    for (const [version, press] of [[1, "Restore v1"], [2, "Undo this change"]] as const) {
+      await write(markdown(el), `${was}My unsaved line.\n`);
+      await history(version, press);
+      expect(markdown(el).value).toBe("\nCut long pauses.\n");
+      expect(keptLine(el)).toBe("You have unsaved changes set aside.Bring them backDiscard");
+      await act(async () => named(el, "Bring them back")!.click());
+      expect(markdown(el).value).toBe(`${was}My unsaved line.\n`);
+      await act(async () => named(el, "Discard")!.click());
+      expect(keptLine(el)).toBeUndefined();
+    }
+    // Saved, they have the header of the skill they were typed in, not the restored version's.
+    await act(async () => named(el, "Save")!.click());
+    expect(saved.now().content).toBe("---\nname: podcast\ndescription: How I cut\nruns: dialogue-pass\n---\n\nCut long pauses.\nKeep every laugh.\nMy unsaved line.\n");
+    // Going from one version to another with nothing typed in between leaves nothing to offer: each is in the history.
+    await history(1, "Restore v1");
+    await history(2, "Restore v2");
+    expect(markdown(el).value).toBe(was);
+    expect(keptLine(el)).toBeUndefined();
   } finally {
     await view.close();
   }

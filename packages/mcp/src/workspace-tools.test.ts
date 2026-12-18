@@ -15,7 +15,7 @@ import {
   type WorkspaceStateResponse,
   type WorkspaceStateSummary,
 } from "@scarlet/shared";
-import { emptyTimeline } from "@scarlet/timeline";
+import { applyOps, emptyTimeline, TimelineOp } from "@scarlet/timeline";
 import { makeState, startMockServer, type MockServer } from "./mock-server.js";
 import { buildSystemPrompt, formatWorkspaceStatus } from "./prompt.js";
 import { createScarletMcpServer, type ScarletMcpContext } from "./server.js";
@@ -399,6 +399,29 @@ describe("standalone media import and waiting", () => {
     } finally { await c.close(); }
   });
 
+  it("goes on waiting for a take while others in its folder wait for space, and says so only of those", async () => {
+    const c = await connect({ allowProjectSwitch: true });
+    const full = "There isn’t enough free disk space to copy this recording.", offline = "Scarlet can’t read this folder.";
+    let reads = 0;
+    mock.state.extra = (req, res) => {
+      if (req.path === "/projects/prj_test/watched-folders") {
+        const results = ++reads > 1 ? [{ name: wav.name, at: 41, mediaId: wav.id }] : [];
+        return reply(res, { folders: [{ id: "f1", name: "Voice", error: full, waitingForSpace: ["Long.wav"], results },
+          { id: "f2", name: "Away", error: offline, results: [] }] });
+      }
+      return req.path === "/projects/prj_test/media" && reply(res, { media: [wav] });
+    };
+    const wait = async (name: string, timeoutSeconds: number, folderId = "f1") =>
+      jsonOf(await ok(c, "media_wait", { watch: { folderId, name }, timeoutSeconds }));
+    try {
+      expect(await wait(wav.name, 4)).toMatchObject({ timedOut: false, media: [{ status: "ready", mediaId: wav.id }] });
+      expect(await wait("Long.wav", 0.12)).toMatchObject({ timedOut: true, media: [{ status: "unknown", reason: full }] });
+      expect(await wait("Later.wav", 0.12)).toMatchObject({ timedOut: true, media: [{ status: "unknown", reason: expect.stringContaining("Repeat media_wait") }] });
+      expect(await wait(wav.name, 4, "f2")).toMatchObject({ timedOut: false, media: [{ status: "failed", reason: offline }] });
+      expect(jsonOf(await ok(c, "media_wait", { watch: {} }))).toMatchObject({ folders: [{ error: full, waitingForSpace: ["Long.wav"] }, { error: offline }] });
+    } finally { await c.close(); }
+  });
+
   it("sends paths unchanged to the authenticated project gate in sequence and preserves per-file results", async () => {
     const c = await connect({ allowProjectSwitch: true });
     let active = 0, peak = 0;
@@ -553,7 +576,7 @@ describe("standalone media import and waiting", () => {
     } finally {
       await c.close();
     }
-  }, 3000);
+  });
 
   it("keeps completed results and bounds the whole batch even when a transcript request never returns", async () => {
     const c = await connect({ allowProjectSwitch: true });
@@ -583,7 +606,7 @@ describe("standalone media import and waiting", () => {
     } finally {
       await c.close();
     }
-  }, 3000);
+  });
 });
 
 describe("edits_list & edit_manage", () => {
@@ -921,9 +944,84 @@ describe("mix_list, mix_manage, version_history & version_restore", () => {
       await c.close();
     }
   });
+
+  // The window has main open, at v2. A restore makes v4 on the mix it names, and the edit after it gives no version.
+  const outside: Partial<ScarletMcpContext> = { allowProjectSwitch: true };
+  const requestOn = (branch: string): Partial<ScarletMcpContext> => ({ taskId: "tsk_self", task: makeTask({ context: { branch } }) });
+  it.each<[string, string, Partial<ScarletMcpContext>, string?]>([
+    ["an outside client's edit stays on the video it read when it restores another mix", "v2", outside, "Short 1"],
+    ["an outside client's edit goes on the version it restored when it names no mix", "v4", outside],
+    ["an outside client's edit goes on the version it restored when it names the open mix", "v4", outside, "main"],
+    ["a request's edit stays on the video it read when it restores another mix", "v2", requestOn("main"), "Short 1"],
+    ["a request's edit goes on the version it restored on its own mix", "v4", requestOn("main")],
+    ["a request's edit goes on the version it restored on its own mix while the window has another open", "v4", requestOn("Short 1"), "Short 1"],
+  ])("%s", async (_, expected, ctx, branch) => {
+    mock.state.extra = (req, res) => {
+      if (req.method === "GET" && req.path === "/projects/prj_test/branches") {
+        return reply(res, { branches: [{ name: "main", head: "v2" }, { name: "Short 1", head: "v3" }] });
+      }
+      if (req.method === "POST" && req.path === "/projects/prj_test/versions/v1/restore") {
+        return reply(res, { project: mock.state.project, change: { id: "chg_hist", description: "Restored v1" }, timeline: { ...emptyTimeline("prj_test"), version: "v4" } });
+      }
+      return false;
+    };
+    const c = await connect(ctx);
+    try {
+      await ok(c, "timeline_get");
+      mock.requests.length = 0;
+      await ok(c, "version_restore", { action: "restore", version: "v1", ...(branch && { branch }) });
+      // A request knows its own mix, so it never reads which one the window has open.
+      if (ctx.task) expect(mock.requests.map(r => r.path)).not.toContain("/projects/prj_test");
+      await call(c, "timeline_propose", { intent: "requested", description: "Mark the opening", reason: "The editor asked for a mark.",
+        ops: [{ op: "addMarker", marker: { id: "opening", time: 0, text: "Opening" } }] });
+      const save = mock.requests.find(r => r.method === "POST" && r.path === "/projects/prj_test/changes");
+      expect((save?.body as { fromVersion?: string } | undefined)?.fromVersion).toBe(expected);
+    } finally {
+      await c.close();
+    }
+  });
+
+  // The video is at v3 by the time an edit is approved, and the approval names no mix: the engine says which one it changed.
+  it.each<[string, string, string, Partial<ScarletMcpContext>]>([
+    ["an outside client's edit stays on the video it read when it approves one in another mix", "v2", "Short 1", outside],
+    ["an outside client's edit goes on the video as it is after an approval in the open mix", "v3", "main", outside],
+    ["a request's edit stays on the video it read when it approves one in another mix", "v2", "Short 1", requestOn("main")],
+  ])("%s", async (_, expected, branch, ctx) => {
+    mock.state.extra = (req, res) => req.method === "POST" && req.path === "/projects/prj_test/edits/action"
+      ? reply(res, { action: "approve_change", branch, head: "v3", changeId: "chg_1", outcome: "applied" }) : false;
+    const c = await connect(ctx);
+    try {
+      await ok(c, "timeline_get");
+      mock.state.timeline = { ...emptyTimeline("prj_test"), version: "v3" };
+      await ok(c, "edit_manage", { action: "approve_change", changeId: "chg_1" });
+      await call(c, "timeline_propose", { intent: "requested", description: "Mark the opening", reason: "The editor asked for a mark.",
+        ops: [{ op: "addMarker", marker: { id: "opening", time: 0, text: "Opening" } }] });
+      const save = mock.requests.find(r => r.method === "POST" && r.path === "/projects/prj_test/changes");
+      expect((save?.body as { fromVersion?: string } | undefined)?.fromVersion).toBe(expected);
+    } finally {
+      await c.close();
+    }
+  });
 });
 
 describe("tasks_list & task_manage", () => {
+  it("says how many hand-offs there are beside the newest it lists", async () => {
+    const handOffs = Array.from({ length: 45 }, (_, i) => ({ id: `tsk_${i}`, kind: "hand_off", branch: "main", state: i === 44 ? "failed" : "done", instruction: `Read passage ${i}`,
+      createdAt: "2026-12-01T00:00:00Z", updatedAt: "2026-12-01T00:00:00Z" }));
+    mock.state.extra = (req, res) => req.path === "/projects/prj_test/workspace-state"
+      ? reply(res, { projectId: "prj_test", branch: "all", head: "v2", summary: sampleSummary(), tasks: [], ...(req.query.get("include")?.includes("handOffs") && { handOffs }) })
+      : false;
+    const c = await connect({ taskId: "tsk_self", task: makeTask({ id: "tsk_self" }) });
+    try {
+      const listed = jsonOf<{ handOffs: unknown[]; totalHandOffs?: number }>(await ok(c, "tasks_list", { limit: 100 }));
+      expect(listed.handOffs).toHaveLength(30);
+      expect(listed.totalHandOffs).toBe(45);
+      expect(jsonOf(await ok(c, "tasks_list", { includeHandOffs: false }))).not.toHaveProperty("totalHandOffs");
+    } finally {
+      await c.close();
+    }
+  });
+
   it("lists tasks & hand-offs, inspects one task, and enforces task_manage guards", async () => {
     mock.state.skills = [{
       id: "sk_cap",
@@ -1034,9 +1132,148 @@ describe("tasks_list & task_manage", () => {
       await hoClient.close();
     }
   });
+
+  it.each([
+    ["task_manage", "reword", { taskId: "tsk_q" }, "text"],
+    ["task_manage", "create", {}, "text"],
+    ["mix_manage", "run_task", { name: "main" }, "instruction"],
+  ])("sends the skills a request's words name (%s %s)", async (name, action, args, words) => {
+    mock.state.skills = ["captions", "short"].map(skill => ({ id: `sk_${skill}`, name: skill, content: "", enabled: true }) as Skill);
+    mock.state.extra = (req, res) => {
+      if (req.path === "/skills") return reply(res, { skills: mock.state.skills });
+      if (req.path === "/projects/prj_test/branches") return reply(res, { branches: [{ name: "main", head: "v2" }] });
+      return req.method === "POST" && reply(res, { task: makeTask({ id: "tsk_q", state: "queued" }) });
+    };
+    const c = await connect({ taskId: "tsk_self", task: makeTask() });
+    const sent = async (request: string, skills?: string[]) => {
+      await ok(c, name, { action, ...args, [words]: request, skills });
+      const body = mock.requests.at(-1)!.body as { skillIds?: string[]; context?: { skillIds?: string[] } };
+      return (body.context ?? body).skillIds;
+    };
+    try {
+      expect(await sent("Add /captions, but larger")).toEqual(["sk_captions"]);
+      expect(await sent("Add /captions, but larger", ["short", "captions"])).toEqual(["sk_short", "sk_captions"]);
+      // Words that no longer name a skill don't run it.
+      expect(await sent("Make the words larger")).toBeUndefined();
+      // A slash word can be one of Scarlet's own commands, or no command at all. The request still goes.
+      expect(await sent("Run /dialogue-pass, then add /captions")).toEqual(["sk_captions"]);
+    } finally {
+      await c.close();
+    }
+  });
+});
+
+describe("the model and skills of a request task_manage starts", () => {
+  const posted = (path: string) => mock.requests.filter(r => r.method === "POST" && r.path === `/projects/prj_test${path}`).map(r => r.body);
+
+  it("retries on a model named alone with the request's own agent, and asks whose model it is to resume editing on one", async () => {
+    mock.state.extra = (req, res) => {
+      if (req.method === "GET" && req.path === "/projects/prj_test/tasks/tsk_q") {
+        return reply(res, { task: makeTask({ id: "tsk_q", agent: "codex", model: "model-a", state: "failed" }), events: [] });
+      }
+      if (req.path === "/projects/prj_test/tasks/tsk_q/retry") return reply(res, { task: makeTask({ id: "tsk_retry", state: "queued" }) });
+      if (req.path === "/projects/prj_test/resume-editing") return reply(res, { project: mock.state.project, tasks: [] });
+      return false;
+    };
+    const c = await connect({ taskId: "tsk_self", task: makeTask() });
+    try {
+      await ok(c, "task_manage", { action: "retry", taskId: "tsk_q", model: "model-b" });
+      // On the model it already has, it keeps the effort and speed the editor chose for it.
+      await ok(c, "task_manage", { action: "retry", taskId: "tsk_q", model: "model-a" });
+      expect(posted("/tasks/tsk_q/retry")).toEqual([{ agent: "codex", model: "model-b" }, {}]);
+      const resumed = await call(c, "task_manage", { action: "resume_editing", model: "model-b" });
+      expect(resumed.isError).toBe(true);
+      expect(textOf(resumed)).toContain("`agent`");
+      expect(posted("/resume-editing")).toEqual([]);
+    } finally { await c.close(); }
+  });
+
+  it("creates a request on this one's model with its effort and speed, and on another with neither", async () => {
+    mock.state.extra = (req, res) => req.method === "POST" && req.path === "/projects/prj_test/tasks"
+      && reply(res, { task: makeTask({ id: "tsk_created", state: "queued" }) }, 201);
+    const task = makeTask({ fast: true, serviceTier: "priority" });
+    const own = { agent: task.agent, model: task.model, effort: task.effort, fast: true, serviceTier: "priority" };
+    const c = await connect({ taskId: task.id, task });
+    try {
+      for (const choice of [{}, { model: task.model }, { model: "model-b" }, { agent: "codex" }]) {
+        await ok(c, "task_manage", { action: "create", text: "Tighten the ending", ...choice });
+      }
+      expect(posted("/tasks").map(body => {
+        const { agent, model, effort, fast, serviceTier } = body as Partial<Task>;
+        return { agent, model, effort, fast, serviceTier };
+      })).toEqual([own, own, { agent: task.agent, model: "model-b" }, { agent: "codex" }]);
+    } finally { await c.close(); }
+  });
+
+  it("names a skill that isn't there or is turned off, and starts or rewords nothing without it", async () => {
+    mock.state.skills = [{ id: "sk_cap", name: "captions", enabled: true }, { id: "sk_off", name: "clean-up", enabled: false }] as Skill[];
+    mock.state.extra = (req, res) => {
+      if (req.method === "GET" && req.path === "/skills") return reply(res, { skills: mock.state.skills });
+      if (req.method === "GET" && req.path === "/projects/prj_test/branches") return reply(res, { branches: [{ name: "Short 1", head: "v_short1" }] });
+      return req.method === "POST" && /\/(tasks|reword)$/.test(req.path) && reply(res, { task: makeTask({ id: "tsk_q", state: "queued" }) });
+    };
+    const c = await connect({ taskId: "tsk_self", task: makeTask() });
+    try {
+      for (const [name, args] of [
+        ["task_manage", { action: "create", text: "Caption it" }],
+        ["task_manage", { action: "reword", taskId: "tsk_q", text: "Caption it" }],
+        ["mix_manage", { action: "run_task", name: "Short 1", instruction: "Caption it" }],
+      ] as const) {
+        const refused = await call(c, name, { ...args, skills: ["captions", "captoins", "clean-up"] });
+        expect([refused.isError, textOf(refused)], args.action).toEqual([true, expect.stringContaining('"captoins" or "clean-up"')]);
+      }
+      expect([...posted("/tasks"), ...posted("/tasks/tsk_q/reword")]).toEqual([]);
+    } finally { await c.close(); }
+  });
 });
 
 describe("scarlet_status, project_update, media_manage, note_manage, learning_manage, skill_manage & export_manage", () => {
+  const onShort = { taskId: "tsk_self", task: makeTask({ context: { branch: "Short 1" } }) };
+
+  it.each<[string, Record<string, unknown>, Partial<ScarletMcpContext>?]>([
+    ["project_update", {}],
+    ["mix_manage", { action: "update_settings", name: "main" }],
+    ["mix_manage", { action: "update_settings", name: "Short 1" }, onShort],
+  ])("refuses a background color in %s %j, saves nothing and names the operation that sets it", async (name, args, on) => {
+    mock.state.extra = (req, res) => {
+      if (req.path === "/projects/prj_test/branches") return reply(res, { branches: [] });
+      return req.method === "PATCH" && reply(res, { project: mock.state.project });
+    };
+    const c = await connect(on);
+    try {
+      for (const also of [{}, { fps: 60 }]) {
+        const refused = await call(c, name, { ...args, ...also, background: "#FFFFFF" });
+        expect(refused.isError, textOf(refused)).toBe(true);
+        const op = TimelineOp.parse(JSON.parse(/\{.*\}/.exec(textOf(refused))![0]));
+        expect(applyOps(emptyTimeline("prj_test"), [op]).background).toBe("#FFFFFF");
+      }
+      expect(mock.requests.filter(r => r.method === "PATCH")).toEqual([]);
+    } finally {
+      await c.close();
+    }
+  });
+
+  // timeline_propose has no mix to name. The operation alone would color the mix this request is on.
+  it.each<[string, string, Partial<ScarletMcpContext>?]>([
+    ["Short 1", "main"],
+    ["main", "Short 1", onShort],
+  ])("refuses a background color for %s from %s, saves nothing and says a request there sets it", async (name, here, on) => {
+    mock.state.extra = (req, res) => {
+      if (req.path === "/projects/prj_test/branches") return reply(res, { branches: [] });
+      return req.method === "PATCH" && reply(res, { project: mock.state.project });
+    };
+    const c = await connect(on);
+    try {
+      const refused = await call(c, "mix_manage", { action: "update_settings", name, background: "#FFFFFF" });
+      expect(refused.isError, textOf(refused)).toBe(true);
+      expect(textOf(refused)).toContain(`timeline_propose changes only "${here}" from here, and run_task can set it on "${name}"`);
+      expect(textOf(refused)).not.toContain("setTimeline");
+      expect(mock.requests.filter(r => r.method === "PATCH")).toEqual([]);
+    } finally {
+      await c.close();
+    }
+  });
+
   it("scarlet_status fetches requested sections in parallel and isolates failures", async () => {
     mock.state.extra = (req, res) => {
       if (req.path === "/projects/prj_test/workspace-state") return reply(res, { projectId: "prj_test", branch: "main", head: "v2", summary: sampleSummary() });
@@ -1136,6 +1373,22 @@ describe("scarlet_status, project_update, media_manage, note_manage, learning_ma
       expect(exportOfferRange(event!)).toEqual({ start: 18.473, end: 20.977 });
       expect((await call(c, "export_manage", { action: "open_export", start: 18.473 })).isError).toBe(true);
       expect((await call(c, "export_manage", { action: "open_export", start: 20.977, end: 18.473 })).isError).toBe(true);
+    } finally {
+      await c.close();
+    }
+  });
+
+  it("adds no Open Export button for a version Export wouldn't open: an earlier one or another mix's", async () => {
+    const c = await connect({ taskId: "tsk_version", task: makeTask({ id: "tsk_version" }) });
+    const buttons = () => mock.state.events.filter(e => e.taskId === "tsk_version" && offersExport(e));
+    try {
+      for (const version of ["v1", "v_short1"]) {
+        const refused = await call(c, "export_manage", { action: "open_export", version });
+        expect([refused.isError, textOf(refused)]).toEqual([true, expect.stringContaining(version)]);
+      }
+      expect(buttons()).toEqual([]);
+      for (const version of ["v2", "head"]) await ok(c, "export_manage", { action: "open_export", version });
+      expect(buttons()).toHaveLength(2);
     } finally {
       await c.close();
     }
@@ -1254,6 +1507,14 @@ describe("scarlet_status, project_update, media_manage, note_manage, learning_ma
       await ok(c, "learning_manage", { action: "approve", learningId: "lrn_1" });
       await ok(c, "learning_manage", { action: "revise", learningId: "lrn_1", rule: "Keep intro under 15s" });
       await ok(c, "learning_manage", { action: "decline", learningId: "lrn_1" });
+      // The tool takes a rule as long as the engine does, on one line, and says so.
+      const { tools } = await c.listTools();
+      expect(tools.find(t => t.name === "learning_manage")!.inputSchema.properties!.rule).toMatchObject({ maxLength: 280 });
+      const revised = mock.requests.filter(r => r.method === "PATCH").length;
+      for (const rule of ["a".repeat(281), "Keep it short.\nNo music."]) {
+        expect((await call(c, "learning_manage", { action: "revise", learningId: "lrn_1", rule })).isError).toBe(true);
+      }
+      expect(mock.requests.filter(r => r.method === "PATCH")).toHaveLength(revised);
 
       // skill_manage
       expect((await call(c, "skill_manage", { action: "create", name: "Bad Name", content: "Do X" })).isError).toBe(true);
@@ -1379,6 +1640,29 @@ describe("project_get enrichment, skills_list includeDisabled, prompt formatting
     expect(prompt).toContain("2 in Needs review");
   });
 
+  it("doesn’t offer a final review’s repair, or name in its brief, what changes the editor’s decisions", async () => {
+    const task = makeTask({ context: { branch: "main", reviewRepair: { reviewId: "tsk_review", version: "v1", asked: "Edit this talk", answers: [], findings: [{ start: 2, check: "This is said twice." }] } } });
+    const c = await connect({ taskId: task.id, task });
+    try {
+      const listed = (await c.listTools()).tools.map(t => t.name);
+      expect(listed).toEqual(expect.arrayContaining(["edits_list", "version_history", "timeline_propose", "edit_flag"]));
+      for (const name of ["edit_manage", "version_restore"]) expect(listed).not.toContain(name);
+    } finally {
+      await c.close();
+    }
+    const brief = (of: Task) => buildSystemPrompt({ project: { project: mock.state.project, timeline: mock.state.timeline }, skills: [], workspace: sampleSummary(), task: of });
+    expect(brief(makeTask())).toContain("4 Done (`edits_list` lists them; `edit_manage` acts on them).");
+    expect(brief(task)).toContain("4 Done (`edits_list` lists them).");
+    expect(brief(task)).not.toContain("edit_manage");
+  });
+
+  it("gives a mix that is a moment short of a whole minute that minute", () => {
+    const [main, short] = sampleSummary().mixes;
+    const block = formatWorkspaceStatus(sampleSummary({ mixes: [main!, { ...short!, duration: 59.7 }, { ...short!, name: "Short 2", duration: 119.6 }] }));
+    expect(block).toContain('"Short 1" (9:16, 1:00)');
+    expect(block).toContain('"Short 2" (9:16, 2:00)');
+  });
+
   it("excludes workspace tools from side-check task kinds and restricts writes in localPauses/passWide", async () => {
     const sideChecks = ["learning_check", "area_check", "listen_check", "skill_edit", "style_guide_edit", "skill_from_change"] as const;
     for (const kind of sideChecks) {
@@ -1502,6 +1786,44 @@ describe("style_guide_manage & settings_update", () => {
       expect((await call(c, "style_guide_manage", { action: "update", styleGuideId: "ff-style", removeSoundIds: ["sfx_nope"] })).isError).toBe(true);
       expect(textOf(await call(c, "style_guide_manage", { action: "update", styleGuideId: "@nope", description: "x" }))).toContain("No style guide");
       expect((await call(c, "style_guide_manage", { action: "update", styleGuideId: "ff-style" })).isError).toBe(true);
+    } finally {
+      await c.close();
+    }
+  });
+
+  it("keeps what each of several saves sent at once adds, to a style and to Talking to you", async () => {
+    let guide: Record<string, unknown> = brand();
+    let settings = { talkingToYou: "Be brief." };
+    mock.state.extra = async (req, res) => {
+      if (req.path === "/style-guides") return reply(res, { styleGuides: [guide] });
+      if (req.path === "/style-guides/sg_ff") {
+        guide = { ...guide, ...(req.body as object) };
+        return reply(res, { styleGuide: guide });
+      }
+      if (req.path !== "/settings") return false;
+      if (req.method === "PATCH") {
+        await new Promise(resolve => setTimeout(resolve, 50));
+        settings = { ...settings, ...(req.body as object) };
+      }
+      return reply(res, { settings });
+    };
+    const c = await connect({ taskId: "tsk_self", task: makeTask() });
+    try {
+      const add = (id: string, styleGuideId: string, soundId?: string) => call(c, "style_guide_manage", {
+        action: "update", styleGuideId, addInstructions: `Use ${id} between sections.`,
+        transitions: [{ id, name: "Swipe", type: "wipe", duration: 0.35, direction: "right", usageRule: "", isDefault: false, soundId }],
+      });
+      const saved = await Promise.all([add("tr_one", "ff-style"), add("tr_bad", "sg_ff", "sfx_missing"), add("tr_two", "@ff-style"), add("tr_three", "sg_ff")]);
+      expect(saved.map(r => !!r.isError)).toEqual([false, true, false, false]);
+      expect((guide.transitions as { id: string }[]).map(t => t.id)).toEqual(["tr_dip", "tr_one", "tr_two", "tr_three"]);
+      expect(guide.instructions).toBe(["Keep titles small.", ...["tr_one", "tr_two", "tr_three"].map(id => `Use ${id} between sections.`)].join("\n\n"));
+
+      await Promise.all(["Give times as m:ss.", "Name the edit first."].map(line => ok(c, "settings_update", { addToTalkingToYou: line })));
+      expect(settings.talkingToYou).toBe("Be brief.\nGive times as m:ss.\nName the edit first.");
+
+      // A line sent along with new wording for all of it goes under that wording.
+      await Promise.all([{ talkingToYou: "Use short words." }, { addToTalkingToYou: "Give times as m:ss." }].map(args => ok(c, "settings_update", args)));
+      expect(settings.talkingToYou).toBe("Use short words.\nGive times as m:ss.");
     } finally {
       await c.close();
     }

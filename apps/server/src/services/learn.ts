@@ -3,18 +3,18 @@
  * pacing/loudness/pause measurements and multi-slice key frames, render live 16:9 Style previews,
  * store agent-authored Style + Skill drafts, and publish them atomically as a linked @style and /skill.
  */
-import { createWriteStream, mkdirSync, renameSync, rmSync } from "node:fs";
+import { createWriteStream, mkdirSync, rmSync } from "node:fs";
 import { copyFile, cp, mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { basename, dirname, extname, join } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { Readable } from "node:stream";
 import { createHash, randomUUID } from "node:crypto";
-import { ChromeNotFound, findChrome, LOCAL_MEDIA_INPUT, logConversionOf, type PictureColor, renderGraphicStill, resolveFfmpeg } from "@scarlet/render";
+import { ChromeNotFound, colorInputFilters, findChrome, LOCAL_MEDIA_INPUT, logConversionFilters, logConversionOf, type PictureColor, renameWithRetrySync, renderGraphicStill, resolveFfmpeg, sampledInput, toneMapFilters } from "@scarlet/render";
 import {
   LearnSession,
+  learnStudyName,
   mergeText,
   SkillSlug,
-  slugifyStyleGuideName,
   StyleGuideGraphic,
   type CreateLearnSessionRequest,
   type LearnLastSave,
@@ -42,8 +42,8 @@ import { errorMessage } from "../util.js";
 import { actorFor, logActivity, quote } from "./activity.js";
 import { assertDiskSpace } from "./diskSpace.js";
 import { editorFirst } from "./editorFirst.js";
-import { adoptLinkedFiles, attachmentName, swapInFolder } from "./graphics.js";
-import { mergeLearnStyle, mergeValue, type LearnStyleValues } from "./learnMerge.js";
+import { adoptLinkedFiles, attachmentName, convertUnreadablePictures, swapInFolder } from "./graphics.js";
+import { mergeLearnStyle, mergeValue, withoutLostPairings, type LearnStyleValues } from "./learnMerge.js";
 import { pictureLane } from "./pictureWork.js";
 import { createSkill, offerWording, parseFrontmatter, updateSkill } from "./skills.js";
 import { createStyleGuide, findDuplicateStyleGuide, updateStyleGuide } from "./styleGuides.js";
@@ -186,7 +186,7 @@ export function updateLearnSession(
   const updated = ctx.repos.learnSessions.put({
     ...session,
     ...(body.name !== undefined && { name: body.name }),
-    styleDraft: nextStyle,
+    styleDraft: withoutLostPairings(nextStyle, session.styleDraft),
     skillDraft: nextSkill,
     updatedAt: now(),
   });
@@ -789,11 +789,7 @@ export async function addLearnVideoFromUrl(
   rawUrl: string,
   signal: AbortSignal,
 ): Promise<{ video: LearnVideo; learnSession: LearnSession }> {
-  const existing = ctx.repos.learnSessions.get(learnId);
-  if (!existing) throw notFound(`learn session ${learnId}`);
-  if (existing.videos.length >= MAX_VIDEOS_PER_SESSION) {
-    throw badRequest("too_many_videos", `Add up to ${MAX_VIDEOS_PER_SESSION} reference videos per study.`);
-  }
+  if (!ctx.repos.learnSessions.get(learnId)) throw notFound(`learn session ${learnId}`);
   const about = await aboutWebVideo(ctx, rawUrl, signal);
   const videoId = newId("lv");
   const video: LearnVideo = {
@@ -809,20 +805,26 @@ export async function addLearnVideoFromUrl(
     createdAt: now(),
   };
 
-  const learnSession = ctx.db.transaction(() => {
+  const added = ctx.db.transaction(() => {
     const current = ctx.repos.learnSessions.get(learnId);
     if (!current) throw notFound(`learn session ${learnId}`);
+    // After one of its links fails, a message is sent again with all of them, and the study has the others already.
+    const same = current.videos.find(v => v.sourceUrl === about.url && v.status !== "failed");
+    if (same) return { video: same, learnSession: current };
+    if (current.videos.length >= MAX_VIDEOS_PER_SESSION) {
+      throw badRequest("too_many_videos", `Add up to ${MAX_VIDEOS_PER_SESSION} reference videos per study.`);
+    }
     const updated = ctx.repos.learnSessions.put({
       ...current,
       videos: [...current.videos, video],
       updatedAt: now(),
     });
     ctx.bus.publish({ type: "learn_session.updated", learnSession: updated });
-    return updated;
+    return { video, learnSession: updated };
   }, "immediate")();
 
-  trackPrep(ctx, learnId, videoId, downloadAndPrepareLearnUrl(ctx, learnId, videoId, about.url, about.duration));
-  return { video, learnSession };
+  if (added.video === video) trackPrep(ctx, learnId, videoId, downloadAndPrepareLearnUrl(ctx, learnId, videoId, about.url, about.duration));
+  return added;
 }
 
 export function deleteLearnVideo(ctx: Ctx, learnId: string, videoId: string): LearnSession {
@@ -867,8 +869,10 @@ export async function extractLearnVideoFrame(
   const file = await resolveLearnVideoSource(ctx, learnId, videoId);
   const clampedWidth = Math.max(160, Math.min(1920, Math.round(width)));
   return pictureLane(ctx).run(async signal => {
-    const { color } = await ctx.render.probeMedia(file, signal);
-    return ctx.render.extractFrame(file, Math.max(0, time), { width: clampedWidth, signal, ...frameColor(color) });
+    const { color, duration } = await ctx.render.probeMedia(file, signal);
+    // A time past the end shows the last picture, as a recording's own frames do.
+    const at = Math.max(0, duration > 0 ? Math.min(time, duration) : time);
+    return ctx.render.extractFrame(file, at, { width: clampedWidth, signal, ...frameColor(color) });
   }, { signal, thumbnail: true });
 }
 
@@ -890,15 +894,9 @@ export async function extractLearnVideoClip(
   await mkdir(dir, { recursive: true, mode: 0o700 });
   const out = join(dir, "clip.mp4");
   try {
-    const vf = slow > 1 ? `scale=-2:${height},setpts=${slow}*PTS` : `scale=-2:${height}`;
-    const args = [
-      "-ss",
-      ffmpegPosition(start),
-      "-t",
-      String(len),
-      ...LOCAL_MEDIA_INPUT,
-      "-i",
-      file,
+    const input = ["-ss", ffmpegPosition(start), "-t", String(len), ...LOCAL_MEDIA_INPUT, "-i", file];
+    const args = (inputs: string[], vf: string) => [
+      ...inputs,
       "-vf",
       vf,
       "-c:v",
@@ -915,7 +913,16 @@ export async function extractLearnVideoClip(
       "-y",
       out,
     ];
-    await pictureLane(ctx).run(signal => ffmpeg(args, { signal }), { signal });
+    await pictureLane(ctx).run(async signal => {
+      // HDR and camera Log become ordinary colour, as they do in this video's stills.
+      const { hdr, sdrLook, log } = frameColor((await ctx.render.probeMedia(file, signal)).color);
+      // A recording that stands still, and a file without an index, are read from before the clip, for the picture on
+      // screen as it starts. The sound is then read apart.
+      const picture = await sampledInput(file, { start, end: start + len }, 60, { signal });
+      await ffmpeg(args(picture.early ? ["-an", ...picture.input, ...(slow > 1 ? [] : ["-vn", ...input])] : input,
+        [...await colorInputFilters(file, { log, hdr, signal }), `scale=-2:${height}`, ...await toneMapFilters(hdr, undefined, sdrLook),
+          ...logConversionFilters(log), ...(picture.early ? [picture.sample] : []), ...(slow > 1 ? [`setpts=${slow}*PTS`] : [])].join(",")), { signal });
+    }, { signal });
     return await readFile(out);
   } finally {
     await rm(dir, { recursive: true, force: true }).catch(() => undefined);
@@ -974,6 +981,7 @@ export async function renderLearnPreview(
 
   try {
     const html = await adoptLinkedFiles(body.html, staging, [ctx.paths.learnLibrary, ctx.paths.styleGuidesLibrary]);
+    await convertUnreadablePictures(ctx, staging, signal);
     const page = join(staging, "index.html");
     await writeFile(page, html, "utf8");
 
@@ -1051,6 +1059,7 @@ export async function learnGraphicThumbnail(
   await mkdir(staging, { recursive: true, mode: 0o700 });
   try {
     const html = await adoptLinkedFiles(graphic.html, staging, [ctx.paths.learnLibrary, ctx.paths.styleGuidesLibrary]);
+    await convertUnreadablePictures(ctx, staging, signal);
     const page = join(staging, "index.html");
     await writeFile(page, html, "utf8");
     const drawn = await renderGraphicStill({
@@ -1129,13 +1138,16 @@ export function applyLearnTaskDraft(ctx: Ctx, learnId: string, draft: TaskLearnD
   return updated;
 }
 
-function skillMarkdown(name: string, description: string, instructions: string): string {
-  const cleanDesc = (description.trim() || `Editing workflow learned from reference videos using @${name}.`).replace(/[\r\n]+/g, " ");
+/** Where a text calls the style of this name. */
+const styleMention = (name: string) => new RegExp(`(^|[^a-zA-Z0-9_-])@${name}(?![a-zA-Z0-9_-])`, "gi");
+
+function skillMarkdown(name: string, style: string, description: string, instructions: string): string {
+  const cleanDesc = (description.trim() || `Editing workflow learned from reference videos using @${style}.`).replace(/[\r\n]+/g, " ");
   const cleanBody = instructions.trim();
-  const hasStyleMention = new RegExp(`(^|[^a-zA-Z0-9_-])@${name}(?![a-zA-Z0-9_-])`, "i").test(cleanBody);
+  const hasStyleMention = styleMention(style).test(cleanBody);
   const bodyWithStyle = hasStyleMention
     ? cleanBody
-    : `${cleanBody ? `${cleanBody}\n\n` : ""}Apply the linked @${name} style for graphics, captions, transitions, sounds, and color.`;
+    : `${cleanBody ? `${cleanBody}\n\n` : ""}Apply the linked @${style} style for graphics, captions, transitions, sounds, and color.`;
   return [
     "---",
     `name: ${name}`,
@@ -1233,7 +1245,7 @@ export async function saveLearnSessionToLibrary(
   const initial = ctx.repos.learnSessions.get(learnId);
   if (!initial) throw notFound(`learn session ${learnId}`);
 
-  const rawSlug = body.name ?? (initial.name || slugifyStyleGuideName(initial.videos[0]?.name.replace(/\.[^.]+$/, "") || "learned-style"));
+  const rawSlug = body.name ?? (initial.name || learnStudyName(initial.videos[0]?.name.replace(/\.[^.]+$/, "") || "learned-style"));
   const parsedSlug = SkillSlug.safeParse(rawSlug);
   if (!parsedSlug.success) {
     throw badRequest("invalid_name", "Give this style a short name using lowercase letters, numbers, and hyphens.");
@@ -1245,16 +1257,7 @@ export async function saveLearnSessionToLibrary(
     if (!current) throw notFound(`learn session ${learnId}`);
 
     const existingStyle = (current.styleGuideId && ctx.repos.styleGuides.get(current.styleGuideId)) || undefined;
-    const dupStyle = findDuplicateStyleGuide(ctx, slug, existingStyle?.id);
-    if (dupStyle) {
-      throw conflict("style_guide_exists", `A style named "@${slug}" already exists. Choose another name.`);
-    }
-
     const existingSkill = (current.skillId && ctx.repos.skills.get(current.skillId)) || undefined;
-    const dupSkill = ctx.repos.skills.select("LOWER(name) = LOWER(?)", [slug]).find(s => s.id !== existingSkill?.id);
-    if (dupSkill) {
-      throw conflict("skill_exists", `A skill named "/${slug}" already exists. Choose another name.`);
-    }
 
     const s = current.styleDraft;
     // What the study writes to its style and skill: Learn's draft, as it lands in the library.
@@ -1267,14 +1270,34 @@ export async function saveLearnSessionToLibrary(
       sounds: s.sounds,
       ...(s.colorLook ? { colorLook: s.colorLook } : {}),
     };
-    const k = current.skillDraft;
-    const skillDesc = k.description.trim() || `Match the editing pace, structure, and @${slug} look learned from reference videos.`;
-    const learnSkill = { description: skillDesc, content: skillMarkdown(slug, skillDesc, k.instructions) };
 
     // Saved before: what Learn changed since comes over, and what the editor changed there since stays.
     const before = lastSaveOf(ctx, current, existingStyle, existingSkill, learnStyle);
-    const style = existingStyle ? mergeLearnStyle(before.style, existingStyle, learnStyle) : learnStyle;
-    const assets = [...(existingStyle?.assets ?? [])];
+    // So does a name the editor gave the style or the skill, until they rename the study.
+    const lastName = parseFrontmatter(before.skill.content).name;
+    const styleName = (lastName === slug && existingStyle?.name) || slug;
+    const skillName = (lastName === slug && existingSkill?.name) || slug;
+    if (findDuplicateStyleGuide(ctx, styleName, existingStyle?.id)) {
+      throw conflict("style_guide_exists", `A style named "@${styleName}" already exists. Choose another name.`);
+    }
+    if (ctx.repos.skills.select("LOWER(name) = LOWER(?)", [skillName]).some(s => s.id !== existingSkill?.id)) {
+      throw conflict("skill_exists", `A skill named "/${skillName}" already exists. Choose another name.`);
+    }
+    // The skill calls the style by the name it has now. Where another style has an earlier one, that style may be meant
+    // by the draft and by what the editor wrote. What Learn adds of its own always means the study's.
+    const earlierNames = [slug, lastName, existingStyle?.name].filter((name): name is string =>
+      SkillSlug.safeParse(name).success && name !== styleName && !findDuplicateStyleGuide(ctx, name!, existingStyle?.id));
+    const callingStyle = (text: string) => earlierNames.reduce((t, name) => t.replace(styleMention(name), (_, lead: string) => `${lead}@${styleName}`), text);
+    const k = current.skillDraft;
+    const skillDesc = callingStyle(k.description.trim()) || `Match the editing pace, structure, and @${styleName} look learned from reference videos.`;
+    const learned = { description: skillDesc, content: skillMarkdown(slug, styleName, skillDesc, callingStyle(k.instructions)) };
+
+    const first = withoutLostPairings(learnStyle);
+    const { style, lastSave } = existingStyle ? mergeLearnStyle(before.style, existingStyle, learnStyle) : { style: first, lastSave: first };
+    // A style keeps only the stills its look names now: one an earlier save copied (they keep the frame's id) goes once nothing in the style uses it.
+    const used = JSON.stringify([style.colorLook, style.graphics, style.sounds, style.instructions]);
+    const dropped = (existingStyle?.assets ?? []).filter(a => a.id.startsWith("lf_") && !used.includes(a.id));
+    const assets = (existingStyle?.assets ?? []).filter(a => !dropped.includes(a));
     const additions: PreparedStill[] = [];
     for (const { assetId } of style.colorLook?.references ?? []) {
       if (assets.some(a => a.id === assetId)) continue;
@@ -1286,7 +1309,7 @@ export async function saveLearnSessionToLibrary(
     const savedStyle = existingStyle
       ? updateStyleGuide(ctx, user, existingStyle, {
           assets,
-          name: slug,
+          name: styleName,
           description: style.description,
           instructions: style.instructions,
           transitions: style.transitions,
@@ -1299,10 +1322,12 @@ export async function saveLearnSessionToLibrary(
 
     let savedSkill: Skill;
     if (existingSkill) {
-      const merged = mergeText(before.skill.content, existingSkill.content, learnSkill.content);
+      // The header has the skill's own name on every side, so a rename is never one of the lines to choose between.
+      const named = (text: string) => parseFrontmatter(text).name ? text.replace(/^name:.*$/m, `name: ${skillName}`) : text;
+      const merged = mergeText(named(callingStyle(before.skill.content)), named(callingStyle(existingSkill.content)), named(learned.content));
       savedSkill = updateSkill(ctx, user, existingSkill, {
-        name: slug,
-        description: mergeValue(before.skill.description, existingSkill.description, learnSkill.description),
+        name: skillName,
+        description: mergeValue(callingStyle(before.skill.description), callingStyle(existingSkill.description), learned.description),
         content: merged.text,
       });
       // Where the editor and Learn changed the same lines the editor's words stay, and Learn's wait beside them in Skills.
@@ -1311,7 +1336,7 @@ export async function saveLearnSessionToLibrary(
         savedSkill = offerWording(ctx, user, savedSkill, { computer: "Learn", learnSessionId: current.id, content: merged.other }, changedAt);
       }
     } else {
-      savedSkill = createSkill(ctx, user, { name: uniqueSkillName(ctx, slug), ...learnSkill, scope: "team" }, { source: `learn:${current.id}` });
+      savedSkill = createSkill(ctx, user, { name: uniqueSkillName(ctx, slug), ...learned, scope: "team" }, { source: `learn:${current.id}` });
     }
 
     // The preview goes over when Learn drew a new one and the style still has the one Learn gave it.
@@ -1325,14 +1350,19 @@ export async function saveLearnSessionToLibrary(
       skillId: savedSkill.id,
       savedAt,
       // Until it is copied, the preview Learn last gave the style is still the one before.
-      lastSave: { style: { ...learnStyle, preview: copyPreview ? before.style.preview : s.preview }, skill: learnSkill },
+      lastSave: { style: { ...lastSave, preview: copyPreview ? before.style.preview : s.preview }, skill: learned },
       updatedAt: savedAt,
+    });
+    ctx.db.afterCommit(() => {
+      for (const { id } of dropped) rmSync(join(ctx.paths.styleGuideAssets(savedStyle.id), id), { recursive: true, force: true });
     });
     for (const still of additions) {
       const directory = ctx.paths.styleGuideAssets(savedStyle.id);
       mkdirSync(directory, { recursive: true, mode: 0o700 });
       const target = join(directory, still.asset.id);
-      renameSync(still.folder, target);
+      // One dropped earlier leaves its folder here when it couldn't be deleted.
+      rmSync(target, { recursive: true, force: true });
+      renameWithRetrySync(still.folder, target);
       still.installed = target;
     }
     ctx.bus.publish({ type: "learn_session.updated", learnSession: updatedSession });

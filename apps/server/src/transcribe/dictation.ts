@@ -7,7 +7,7 @@
 import { existsSync } from "node:fs";
 import { open, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { speechActivityOf } from "@scarlet/render";
+import { removeTemporary, speechActivityOf } from "@scarlet/render";
 import { newId, type TranscriptSegment } from "@scarlet/timeline";
 import { clip } from "../logText.js";
 import { extractWav } from "../render/ffmpeg.js";
@@ -259,7 +259,7 @@ export async function filterDictationText(input: {
     }
     return text;
   } finally {
-    if (ownedWav && wav) await rm(wav, { force: true });
+    if (ownedWav && wav) await removeTemporary(wav);
   }
 }
 

@@ -1,10 +1,15 @@
 import type { Skill, SkillTextEditRequest } from "@scarlet/shared";
 import { badRequest, conflict } from "../errors.js";
 
-export function editSkillText(skill: Skill, request: SkillTextEditRequest): string {
-  if (request.baseVersion !== undefined && request.baseVersion !== skill.version) {
-    throw conflict("skill_changed", `This skill changed from version ${request.baseVersion} to version ${skill.version}. Read it again before editing.`);
+/** Refuses a save written from an earlier version, which would undo what was saved since. */
+export function requireVersion(skill: Skill, baseVersion: number | undefined) {
+  if (baseVersion !== undefined && baseVersion !== skill.version) {
+    throw conflict("skill_changed", `This skill changed from version ${baseVersion} to version ${skill.version}. Read it again before editing.`);
   }
+}
+
+export function editSkillText(skill: Skill, request: SkillTextEditRequest): string {
+  requireVersion(skill, request.baseVersion);
   const { content } = skill;
   const next = request.action === "append"
     ? append(content, request.text, request.afterHeading)
@@ -15,14 +20,20 @@ export function editSkillText(skill: Skill, request: SkillTextEditRequest): stri
 }
 
 function patch(content: string, edits: { oldText: string; newText: string }[]): string {
+  // A quote has plain newlines where a skill from Windows has CRLF, so it is looked for with plain ones on both sides.
+  const newline = content.includes("\r\n") ? "\r\n" : "\n";
+  const plain = content.replace(/\r\n/g, "\n");
+  // Where each character of the plain text is in the skill itself, so only the passages change and the rest keeps its endings.
+  const starts = Array.from({ length: content.length + 1 }, (_, i) => i).filter(i => content[i] !== "\n" || content[i - 1] !== "\r");
   // Resolve every range against the original so replacements can't become matches for later edits.
-  const ranges = edits.map(({ oldText, newText }, i) => {
-    const start = content.indexOf(oldText);
+  const ranges = edits.map((edit, i) => {
+    const oldText = edit.oldText.replace(/\r\n/g, "\n");
+    const start = plain.indexOf(oldText);
     if (start < 0) throw conflict("skill_text_missing", `Edit ${i + 1} couldn't be found. Quote the original passage exactly.`);
-    if (content.indexOf(oldText, start + 1) >= 0) {
+    if (plain.indexOf(oldText, start + 1) >= 0) {
       throw conflict("skill_text_ambiguous", `Edit ${i + 1} matches more than once. Include more surrounding text.`);
     }
-    return { start, end: start + oldText.length, newText };
+    return { start: starts[start]!, end: starts[start + oldText.length]!, newText: edit.newText.replace(/\r?\n/g, newline) };
   }).sort((a, b) => a.start - b.start);
   let next = "", offset = 0;
   for (const { start, end, newText } of ranges) {

@@ -1,7 +1,8 @@
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, rm, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
+import { acquireGeminiAuthGate } from "./geminiAuthGate.js";
 import { discoverModels, ModelCatalogError } from "./modelCatalog.js";
 import { privateDirectory } from "./private-files.js";
 import type * as PrivateFiles from "./private-files.js";
@@ -80,6 +81,20 @@ it("reads each entry's current input types on every refresh without inferring an
   const next = await discoverModels("codex", "codex", {});
   expect(next?.modelOptions?.first?.inputModalities).toEqual(inputs);
   expect(requests.filter(r => r.method === "model/list")).toHaveLength(2);
+});
+
+it("removes the folder a list left behind when Scarlet was stopped, with the sign-ins in it, and leaves one still in use", async () => {
+  const old = await mkdtemp(join(tmpdir(), "scarlet-models-"));
+  const inUse = await mkdtemp(join(tmpdir(), "scarlet-models-"));
+  onTestFinished(() => Promise.all([old, inUse].map(dir => rm(dir, { recursive: true, force: true }))));
+  await writeFile(join(old, "auth.json"), "{}");
+  const hourAgo = new Date(Date.now() - 3_600_000);
+  await utimes(old, hourAgo, hourAgo);
+  peer(({ id, method }) => method === "initialized" ? undefined : { id, result: method === "initialize" ? {} : { data: [] } });
+  await discoverModels("codex", "codex", {});
+  const left = await readdir(tmpdir());
+  expect(left).toContain(basename(inUse));
+  expect(left).not.toContain(basename(old));
 });
 
 it("keeps input types specific to the advertised alias or session choice", async () => {
@@ -264,6 +279,18 @@ it("reads Gemini ACP session choices, configOptions efforts, and API-key authent
   await expect(discoverModels("gemini", "agy", {})).rejects.toMatchObject({ reason: "initialize_failed" });
 });
 
+
+it("doesn't wait for as long as a Gemini run is stuck on its start", async () => {
+  peer(({ id }) => ({ id, result: {} }));
+  onTestFinished(await acquireGeminiAuthGate() as () => void);
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  onTestFinished(() => void vi.useRealTimers());
+  let failed: unknown;
+  void discoverModels("gemini", "agy", {}).catch((err) => { failed = err; });
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(failed).toMatchObject({ reason: "timed_out" });
+  expect(spawnLines).not.toHaveBeenCalled();
+});
 
 it("stops a CLI that stays up once its model list is read", async () => {
   // agy can keep running after its input closes: only a stop ends it.

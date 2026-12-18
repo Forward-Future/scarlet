@@ -48,14 +48,18 @@ function soundTracks(timeline: Timeline) {
   };
 }
 
-/** The recording's own sound that plays beside a picture clip: at the same speed, across the clip's middle. */
+/**
+ * The recording's own sound that plays beside a picture clip: at the same speed, across the clip's middle, and no
+ * further from it than a picture is ever moved. A close-up from elsewhere in the recording isn't out of time with the talk.
+ */
 function indexSounds(sounds: readonly Placed[]) {
   // Only silent pictures need the lookup. Overlaps keep the original track and clip order.
   let candidates: ReturnType<typeof intervalCandidates<Placed>> | undefined;
   return (clip: MediaClip) => {
     candidates ??= intervalCandidates(sounds, s => s.clip.timelineIn, s => clipEnd(s.clip));
     const middle = (clip.timelineIn + clipEnd(clip)) / 2;
-    return candidates(middle - EPS, middle + EPS).find(s => s.clip.mediaId === clip.mediaId && s.clip.speed === clip.speed)?.clip;
+    return candidates(middle - EPS, middle + EPS).find(s => s.clip.mediaId === clip.mediaId && s.clip.speed === clip.speed &&
+      Math.abs(leadOf(clip, s.clip)) <= MAX_PICTURE_OFFSET + EPS)?.clip;
   };
 }
 

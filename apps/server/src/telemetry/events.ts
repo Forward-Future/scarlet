@@ -69,15 +69,16 @@ const YOUTUBE_FAILURE_CODE = /^(?:youtube|render)_[a-z_]{1,48}$/;
 
 /**
  * A YouTube upload that ended. Its title, description, channel and video id stay on the installation; a success is
- * also an export. Call before the upload's own log entry.
+ * also an export. Call before the upload's own log entry. `renderId` is the render it sent, which isn't an earlier export.
  */
 export function recordYouTubeUploadFinished(ctx: Recorder, upload: {
   state: "done" | "failed" | "cancelled";
   visibility: string;
   reusedRender: boolean;
   failureCode?: string;
+  renderId?: string;
 }): void {
-  const exportedBefore = upload.state === "done" && ctx.telemetry.active && libraryHasExported(ctx);
+  const exportedBefore = upload.state === "done" && ctx.telemetry.active && libraryHasExported(ctx, upload.renderId);
   ctx.db.afterCommit(() => {
     ctx.telemetry.record("youtube.upload_finished", {
       state: upload.state,
@@ -93,12 +94,14 @@ export function recordYouTubeUploadFinished(ctx: Recorder, upload: {
 
 /**
  * The library finished an export before this install kept its marker, so the next one isn't its first: an export made
- * by an earlier release, or while reports were off. `renderId` is the export being reported.
+ * by an earlier release, or while reports were off. `renderId` is the export being reported. A video rendered for an
+ * upload counts only once YouTube has it, by the project's log.
  */
 function libraryHasExported(ctx: Pick<Ctx, "db">, renderId = ""): boolean {
   try {
     return !!ctx.db.prepare(`SELECT 1 FROM activity WHERE type IN ('export.completed', 'youtube.published')
-      UNION ALL SELECT 1 FROM renders WHERE (kind = 'export' OR (kind = 'full' AND json_extract(json, '$.quality') = 'delivery')) AND state = 'done' AND id != ? LIMIT 1`).get(renderId);
+      UNION ALL SELECT 1 FROM renders WHERE (kind = 'export' OR (kind = 'full' AND json_extract(json, '$.quality') = 'delivery')) AND state = 'done' AND id != ?
+        AND NOT EXISTS (SELECT 1 FROM youtube_uploads u WHERE json_extract(u.json, '$.job.renderId') = renders.id) LIMIT 1`).get(renderId);
   } catch {
     return false;
   }

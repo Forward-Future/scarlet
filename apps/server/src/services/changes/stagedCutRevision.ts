@@ -164,7 +164,8 @@ export function reviseStagedCut(ctx: Ctx, user: User, named: Change, namedIndex:
       if (task && scoped) {
         const last = task.cutConflict;
         const samePassage = last?.version === currentVersion && last.range?.start === conflictRange?.start && last.range?.end === conflictRange?.end;
-        saveTask(ctx, { ...task, cutConflict: { version: currentVersion, range: conflictRange, ...((target.carried || currentTaskCut) && { changeId: change.id, index }), approved: last?.approved,
+        saveTask(ctx, { ...task, cutConflict: { version: currentVersion, range: conflictRange, ...((target.carried || currentTaskCut) && { changeId: change.id, index }),
+          approved: last?.approved, unasked: last?.unasked, automatic: last?.automatic,
           ...(samePassage && { answered: last?.answered, retried: last?.retried }) } });
       }
       // Commit the location before returning the error. A restarted agent or an editor answering its question needs it.
@@ -206,7 +207,13 @@ export function reviseStagedCut(ctx: Ctx, user: User, named: Change, namedIndex:
     // A cut the editor sent back stays theirs to call once revised, even when the revision leaves its footage in: it
     // waits for them to approve the new version, and doesn't apply the pass by itself (2026-11-14).
     const keepsForEditor = !!placement.keep && scoped && !approved;
-    if ((placement.keep && !keepsForEditor) || approved) cutChoices.push({ index, start, end, choice: placement.keep ? "keep" : "cut" });
+    // Only a call somebody made is saved as one. Footage a recheck leaves in by itself, or finds gone whatever the editor
+    // answered, is Scarlet's verdict below: saved as a call, a cut they approved read as one they rejected.
+    const { answered, unasked, automatic } = task?.cutConflict ?? {};
+    const called = !approved ? placement.keep && !keepsForEditor && !autonomous
+      : !placement.keep ? answered || !unasked
+      : answered && body.keep && currentCutRanges(ctx, project, change, review, resolveTimeline(ctx, project))(index).kind !== "gone";
+    if (called) cutChoices.push({ index, start, end, choice: placement.keep ? "keep" : "cut", ...(automatic && !answered && { automatic }) });
     const cutEdits = (latest.cutEdits ?? []).filter(e => e.index !== index);
     const edit = placement.edit;
     if (edit) {

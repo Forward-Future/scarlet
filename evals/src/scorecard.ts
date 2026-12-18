@@ -7,6 +7,7 @@
  *
  * Each path is one side of a comparison: eligible completed trials from its trials.json (or a standalone evaluation.json).
  * A side's figure for a recording is the mean of its trials, and its figure overall is the mean over recordings, so a long video counts once.
+ * Beside another side, it is the mean over the recordings both have the figure for.
  */
 import { existsSync, statSync } from "node:fs";
 import { dirname, join, relative, resolve, sep } from "node:path";
@@ -73,7 +74,7 @@ export const FACTORS: readonly Factor[] = [
   { id: "cutCount", group: "editorial", label: "Cut count", means: "as many cuts as the editor made" },
   { id: "spaceAtCut", group: "editorial", label: "Space at a cut", means: "at cuts both made, the pause is within 0.1 s of the editor's" },
   { id: "nothingLeftIn", group: "editorial", label: "No restarts left in", means: "no more restarts or doubled words play than in the editor's cut" },
-  { id: "knownMoments", group: "editorial", label: "Known mistakes", means: "every spot that went wrong before comes out right, or is asked about" },
+  { id: "knownMoments", group: "editorial", label: "Known mistakes", means: "every spot that went wrong before plays the expected words" },
 ];
 
 export const WATCHABILITY_IDS: readonly FactorId[] = FACTORS.filter(f => f.group === "watchability").map(f => f.id);
@@ -321,6 +322,17 @@ export const acrossCases = (perCase: Array<Stat | null>): Stat | null => {
     max: Math.max(...have.map(s => s.max)), n: have.reduce((a, s) => a + s.n, 0) } : null;
 };
 
+/** A side's figures over its recordings. */
+function averages(byCase: Card["byCase"], countsByCase: Card["countsByCase"]): Pick<Card, "factors" | "mistakesPer10Min" | "stylePer10Min" | "mistakeCounts"> {
+  const count = (k: CountKey | "per10Min" | "stylePer10Min") => acrossCases(Object.values(countsByCase).map(m => m[k]));
+  return {
+    factors: Object.fromEntries(FACTORS.map(f => [f.id, acrossCases(Object.values(byCase).map(c => c[f.id]))])) as Record<FactorId, Stat | null>,
+    mistakesPer10Min: count("per10Min"),
+    stylePer10Min: count("stylePer10Min"),
+    mistakeCounts: Object.fromEntries(COUNT_KEYS.map(k => [k, count(k)])) as Record<CountKey, Stat | null>,
+  };
+}
+
 /** One side's card from its scored trials. A trial with no reference still counts toward the factors that need none. */
 export function card(label: string, trials: readonly Trial[], at: OperatingPoint = "recommended"): Card {
   const groups = new Map<string, Trial[]>();
@@ -342,7 +354,7 @@ export function card(label: string, trials: readonly Trial[], at: OperatingPoint
     countsByCase[id] = Object.fromEntries(([...COUNT_KEYS, "per10Min", "stylePer10Min"] as const)
       .map(k => [k, ms.length === ts.length ? stat(numbers(ms.map(m => m[k]))) : null])) as Card["countsByCase"][string];
   }
-  const all = Object.fromEntries(FACTORS.map(f => [f.id, acrossCases(Object.values(byCase).map(c => c[f.id]))])) as Record<FactorId, Stat | null>;
+  const averaged = averages(byCase, countsByCase), all = averaged.factors;
   // Each pass's own Overall, Watchability and Editorial figures, over the factors this side has, for the ± on those rows.
   const have = FACTORS.map(f => f.id).filter(id => all[id]);
   const summaryByCase: Card["summaryByCase"] = {};
@@ -357,7 +369,6 @@ export function card(label: string, trials: readonly Trial[], at: OperatingPoint
     const calls = t.score.headline.needsYourCall, flags = t.score.headline.flaggedForYou;
     return calls == null && flags == null ? null : (calls ?? 0) + (flags ?? 0);
   })));
-  const count = (k: CountKey | "per10Min" | "stylePer10Min") => acrossCases(Object.values(countsByCase).map(m => m[k]));
   const watchability = meanOf(all, WATCHABILITY_IDS);
   const editorial = meanOf(all, EDITORIAL_IDS);
   return {
@@ -365,14 +376,11 @@ export function card(label: string, trials: readonly Trial[], at: OperatingPoint
     trials: trials.length,
     cases: [...groups.keys()],
     ...(Object.keys(gradingByCase).length && { gradingByCase }),
-    factors: all,
+    ...averaged,
     watchability,
     editorial,
     overall: overallOf(all, FACTORS.map(f => f.id)),
     byCase, summaryByCase, countsByCase,
-    mistakesPer10Min: count("per10Min"),
-    stylePer10Min: count("stylePer10Min"),
-    mistakeCounts: Object.fromEntries(COUNT_KEYS.map(k => [k, count(k)])) as Record<CountKey, Stat | null>,
     facts: { asks: asks(), tokens: headline("tokens"), minutes: headline("activeMinutes"), finishMinutes: headline("finishMinutes"),
       // In cents, so the one-decimal mean keeps a cheap pass's cost.
       cents: stat(numbers(trials.map(t => t.score.headline.costUsd)).map(v => v * 100)),
@@ -447,13 +455,39 @@ export function compareFigure(a: Record<string, Stat | null>, b: Record<string, 
   return { text: `${moved} (${verdict})${where}`, real, band: width };
 }
 
+/** Each recording's figures on one side. */
+type Figures<K extends string> = Record<string, Record<K, Stat | null>>;
+
+/**
+ * Sides beside each other keep a figure only on the recordings every side has it for. A recording one side has none for
+ * would drop out of that side's average alone, and two sides that cut the rest the same would read as different. A side
+ * that has it nowhere leaves the others theirs: there is nothing to compare them with.
+ */
+export function onShared<K extends string>(sides: ReadonlyArray<Figures<K>>): Array<Figures<K>> {
+  const lacks = (side: Figures<K>, k: K) => !Object.values(side).some(figures => figures[k]);
+  return sides.map(side => Object.fromEntries(Object.entries(side).map(([id, figures]) => [id, Object.fromEntries((Object.keys(figures) as K[])
+    .map(k => [k, sides.every(s => s[id]?.[k] || lacks(s, k)) ? figures[k] : null])) as Record<K, Stat | null>])));
+}
+/** Said under sides beside each other: a side's own card averages all of its recordings. */
+export const ON_SHARED = "Side by side, each figure is averaged over the recordings every side has it for.";
+
+const recordingsOf = (c: Card) => [...c.cases].sort().join("\0");
+
+/** A run's cards: one table when every configuration finished on the same recordings, else a table for each. */
+export function cardsMarkdown(cards: readonly Card[]): string {
+  if (new Set(cards.map(recordingsOf)).size < 2) return scorecardMarkdown(cards);
+  return "The configurations finished on different recordings, so each has a table of its own.\n\n" + cards.map(c => scorecardMarkdown([c])).join("\n");
+}
+
 /** The cards as a table: each figure with its ±, and with two sides the change, whether it is more than luck, and on how many recordings it went that way. `details` spells out one trial's figures. */
-export function scorecardMarkdown(cards: readonly Card[], ledger?: { label: string; pct: number | null; pass: number; checked: number }, details?: Factors): string {
+export function scorecardMarkdown(sides: readonly Card[], ledger?: { label: string; pct: number | null; pass: number; checked: number }, details?: Factors): string {
+  const byCase = onShared(sides.map(c => c.byCase)), countsByCase = onShared(sides.map(c => c.countsByCase));
+  const cards = sides.map((c, i): Card => ({ ...c, byCase: byCase[i]!, countsByCase: countsByCase[i]!, ...averages(byCase[i]!, countsByCase[i]!) }));
   const [a, b] = cards, two = cards.length === 2;
   const common = FACTORS.map(f => f.id).filter(id => cards.every(c => c.factors[id]));
   const commonWatch = common.filter(id => WATCHABILITY_SET.has(id));
   const commonEdit = common.filter(id => !WATCHABILITY_SET.has(id));
-  if (cards.some(c => c.rubric !== a?.rubric || c.point !== a?.point || [...c.cases].sort().join("\0") !== [...a!.cases].sort().join("\0"))) {
+  if (cards.some(c => c.rubric !== a?.rubric || c.point !== a?.point || recordingsOf(c) !== recordingsOf(a!))) {
     throw new Error("Compare the same rubric, recordings, and operating point.");
   }
   for (const id of a?.cases ?? []) {
@@ -525,13 +559,14 @@ export function scorecardMarkdown(cards: readonly Card[], ledger?: { label: stri
     `${fact(c.facts.finishMinutes)} min to finish (${fact(c.facts.minutes)} active), ${fact(c.facts.tokens, 2, 1e6)}M tokens, ` +
     `${c.facts.cents ? `$${fact(c.facts.cents, 2, 100)}` : "no estimated cost"} a pass` +
     `${c.facts.steps ? `, ${fact(c.facts.steps, 0)} model steps and ${fact(c.facts.cacheMisses ?? null)} cache misses` : ""}`).join(" · ") + ".");
+  if (cards.length > 1) lines.push("", ON_SHARED);
   lines.push("", "± is how far a figure moves by luck alone: run the same code again and it lands within the ± about 95 times in 100. " +
     "It comes from how much this run's passes of the same recording disagree. A change counts only when it moves more than its ±; " +
     "“could be luck” marks one that doesn't, and the recordings it went up or down on say whether it was one video or all of them.");
   if (missingBand) lines.push("", "No ± where a side has one pass on each recording: run at least two passes on a recording to measure the luck.");
   if (cards.some(c => c.cases.length < 3)) lines.push("", `Recordings: ${[...new Set(cards.flatMap(c => c.cases))].join(", ")}. With fewer than three, the figures describe these videos more than the cutting.`);
   if (cards.some(c => c.cases.length > 1)) {
-    for (const c of cards) {
+    for (const c of sides) {
       lines.push("", `## ${c.label}, by recording`, "", `| Recording | ${FACTORS.map(f => f.label).join(" | ")} |`, `|---|${FACTORS.map(() => "---").join("|")}|`);
       for (const [id, fs] of Object.entries(c.byCase)) lines.push(`| ${id} | ${FACTORS.map(f => show(fs[f.id])).join(" | ")} |`);
     }

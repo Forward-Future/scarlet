@@ -239,8 +239,6 @@ export class SharedModels {
       headers[ATTEMPT_HEADER] = task.startedAt;
     }
     url.searchParams.delete("token");
-    return fetch("http://127.0.0.1:" + this.links.localPort + route + url.search, {
-      method: req.method, headers, body: req.body, duplex: "half", signal: req.signal, redirect: "error",
-    } as RequestInit);
+    return this.links.askHere(req, route + url.search, headers);
   }
 }

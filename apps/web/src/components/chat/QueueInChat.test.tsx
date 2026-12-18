@@ -149,8 +149,8 @@ it("offers Resume with an empty queue, and ignores presses while one is still re
   expect(onContinue).toHaveBeenCalledTimes(2);
 });
 
-function Holder({ id, hold, onLost }: { id?: string; hold: (id: string, on: boolean) => Promise<void>; onLost: () => void }) {
-  useRewordingHold(id, hold, onLost);
+function Holder({ id, hold, onLost, away }: { id?: string; hold: (id: string, on: boolean) => Promise<void>; onLost: () => void; away?: boolean }) {
+  useRewordingHold(id, hold, onLost, away);
   return null;
 }
 const holdWith = (props: Parameters<typeof Holder>[0]) => act(async () => root.render(<Holder {...props} />));
@@ -171,6 +171,29 @@ it("holds a request while its words change, renews the hold, and lets it go afte
   const calls = hold.mock.calls.length;
   await act(async () => vi.advanceTimersByTime(60_000));
   expect(hold).toHaveBeenCalledTimes(calls);
+  expect(onLost).not.toHaveBeenCalled();
+});
+
+it("holds a request for five minutes once its words are out of sight, and again when they are back", async () => {
+  vi.useFakeTimers();
+  const hold = vi.fn(async (_id: string, _on: boolean) => {});
+  const onLost = vi.fn();
+  await holdWith({ id: "q1", hold, onLost });
+  // Leaving them doesn't let go of it, not even for a moment.
+  await holdWith({ id: "q1", hold, onLost, away: true });
+  expect(hold.mock.calls).toEqual([["q1", true]]);
+  await act(async () => vi.advanceTimersByTime(299_000));
+  expect(hold.mock.calls.filter(([, on]) => !on)).toEqual([]);
+  await act(async () => vi.advanceTimersByTime(1_000));
+  expect(hold).toHaveBeenLastCalledWith("q1", false);
+  const calls = hold.mock.calls.length;
+  await act(async () => vi.advanceTimersByTime(300_000));
+  expect(hold).toHaveBeenCalledTimes(calls);
+  await holdWith({ id: "q1", hold, onLost });
+  expect(hold).toHaveBeenLastCalledWith("q1", true);
+  // Words out of sight for another request get five minutes of their own.
+  await holdWith({ id: "q2", hold, onLost, away: true });
+  expect(hold.mock.calls.slice(-2)).toEqual([["q1", false], ["q2", true]]);
   expect(onLost).not.toHaveBeenCalled();
 });
 

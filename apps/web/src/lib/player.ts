@@ -11,7 +11,8 @@ import { calledBy, logId, logPlayRefusal, playbackLog } from "./playbackLog";
 
 let video: HTMLVideoElement | null = null;
 interface StreamControls {
-  prepare(): void;
+  /** False when it can't open. Then it says why over the picture. */
+  prepare(): boolean | void;
   startBuffer?(): TimeRange | undefined;
   bufferThrough?(start: number, end: number, signal: AbortSignal): Promise<void> | undefined;
   seek(time: number, previewFrame?: boolean): boolean | void;
@@ -440,7 +441,8 @@ export const player = {
       ["emptied", () => { forgetFileFrame(); queuedScrub = undefined; clearReadiness(); }],
       ["play", onPlay],
       // A quick resume can overtake a queued pause. It must not cancel playback or the shuttle speed.
-      ["pause", () => { if (el.paused) onPause(); }],
+      // An element that plays out says `pause` before `ended`: a section with another after it hasn't stopped.
+      ["pause", () => { if (el.paused && !(el.ended && el === video && stream?.continues?.())) onPause(); }],
       ["ended", onEnded],
       ["loadedmetadata", onMeta],
       ["durationchange", onMeta],
@@ -619,7 +621,7 @@ export const player = {
     if (!st.scrubGesture) stream?.finishSeek?.();
     if (resume) this.play();
   },
-  prepare() { stream?.prepare(); },
+  prepare() { return stream?.prepare(); },
   stillReady(time: number) { stream?.stillReady?.(this.mediaTime(time)); },
   play() {
     flushScrub(true);
@@ -648,8 +650,10 @@ export const player = {
     // A play with nothing up yet is for the element on its way, which a handover still brings.
     if (video) handover = undefined;
     if (pendingPlay) return;
-    this.prepare();
+    const opened = this.prepare();
     playbackLog("transport play", { at: usePlayerStore.getState().time, el: video ? logId(video) : "none", ready: video?.readyState, by: calledBy() });
+    // A video with nothing to play would say that it plays, and wait for good.
+    if (opened === false) return this.pause();
     // A pause or a new source before playback began ends the attempt, which is ordinary. Anything else is a refusal.
     const el = video;
     if (!el) return;
@@ -843,6 +847,8 @@ export const player = {
     const next = cur <= 0 ? 1 : cur === 1 ? 2 : 4;
     if (savedPreShuttleRate === undefined) savedPreShuttleRate = st.rate || 1;
     st.setShuttleRate(next);
+    // The default too: a source put in while the shuttle runs starts at the element's default speed.
+    video.defaultPlaybackRate = next;
     video.playbackRate = next;
     if (video.paused || video.ended) this.play();
   },
@@ -978,7 +984,8 @@ export const player = {
   },
   /** Where a frame of the attached media lies on the timeline currently drawn. */
   viewTime(media: number) { return clock ? clock.toView(media) : media; },
-  elementTime(t: number) { return this.mediaTime(t) - streamOffset(); },
+  /** The attached element's own clock at transport time `t`, as `readClock` reads it back. */
+  elementTime(t: number) { return this.mediaTime(t) - streamOffset() - liveShift; },
   /** A bounded file can naturally end before another clock sample. Honor the listen's stop
    * before deciding whether a stretched passage needs the rest of the timeline. */
   endOfWindow(el: HTMLVideoElement, end: number) {

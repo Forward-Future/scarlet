@@ -1,11 +1,12 @@
 import { createHash } from "node:crypto";
 import { constants, createReadStream, createWriteStream, lstatSync, realpathSync } from "node:fs";
-import { mkdir, readdir, rename, rm, stat } from "node:fs/promises";
+import { mkdir, readdir, rm, stat } from "node:fs/promises";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { Readable, Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
+import { renameWithRetry } from "@scarlet/render";
 import { z } from "zod/v3";
-import { badRequest } from "../errors.js";
+import { badRequest, HttpError } from "../errors.js";
 
 export const Id = z.string().regex(/^[a-zA-Z0-9_-]{1,128}$/);
 export const FileEntry = z.object({ name: z.string().min(1).max(2048), size: z.number().int().nonnegative().safe() });
@@ -60,14 +61,26 @@ export async function hashFileOnDisk(file: string, signal?: AbortSignal): Promis
   return hash.digest("hex");
 }
 
-export function streamFile(file: LocalFile, progress?: (bytes:number)=>void, startOffset = 0) {
+/** `failed` hears of a file that can't be read, or isn't as long as promised, before the request sending it does. */
+export function streamFile(file: LocalFile, progress?: (bytes:number)=>void, startOffset = 0, failed?: (error: Error) => void) {
   const hash = startOffset === 0 ? createHash("sha256") : undefined;
   const source = createReadStream(file.file, {
     flags: (constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0)) as unknown as string,
     ...(startOffset > 0 ? { start: startOffset } : {}),
   });
-  const observer = new Transform({ transform(chunk, _, done) { hash?.update(chunk); progress?.(chunk.length); done(null, chunk); } });
-  source.on("error", e => observer.destroy(e));
+  let left = file.size - startOffset;
+  const fail = (error = new Error("File size changed during transfer.")) => { failed?.(error); return error; };
+  const observer = new Transform({
+    transform(chunk, _, done) {
+      left -= chunk.length;
+      // More than promised would spill past this file into what the other computer reads next.
+      if (left < 0) return done(fail());
+      hash?.update(chunk); progress?.(chunk.length); done(null, chunk);
+    },
+    // Fewer bytes than promised would leave the other computer waiting for the rest.
+    flush(done) { done(left ? fail() : null); },
+  });
+  source.on("error", e => observer.destroy(fail(e)));
   observer.once("close", () => source.destroy());
   return { body: Readable.toWeb(source.pipe(observer)) as ReadableStream<Uint8Array>, hash };
 }
@@ -79,7 +92,8 @@ export async function receiveFile(root: string, spec: FileEntry, body: ReadableS
   if (!body) throw new Error("Missing file contents.");
   if (offset > 0) {
     const info = await stat(partial).catch(() => null);
-    if (!info?.isFile() || info.size !== offset) throw new Error("Partial file offset mismatch.");
+    // The half copy isn't what the sender was told. After a 503 it asks again, and carries on from what is here.
+    if (!info?.isFile() || info.size !== offset) throw new HttpError(503, "offset_mismatch", "The half copy changed. Try again.");
   }
   const hash = offset === 0 ? createHash("sha256") : undefined;
   let bytes = offset;
@@ -102,7 +116,7 @@ export async function receiveFile(root: string, spec: FileEntry, body: ReadableS
   }
   if (bytes !== spec.size) throw new Error("File transfer was interrupted.");
   const finalHash = hash ? hash.digest("hex") : await hashFileOnDisk(partial, signal);
-  await rename(partial, target);
+  await renameWithRetry(partial, target, signal);
   return finalHash;
 }
 

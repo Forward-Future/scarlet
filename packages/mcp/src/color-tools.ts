@@ -102,7 +102,7 @@ function shortRows(m: ReturnType<typeof measure>, compare: boolean) {
 }
 
 const summaryColumns = "meanLuma,meanR,meanG,meanB,meanSaturation,nearBlackPct,nearWhitePct,maxHighPct,shadowContrast[,skinHueArc,chromaRange,minCoherence]";
-const summaryKey = "Over sampled times. Clipping and shadow contrast give [mean,highest,time], lowest for contrast. Near black/white at luma ≤2 or ≥253 of 255. maxHighPct uses the most clipped channel at 255 per frame. Contrast uses adjacent baseline shadow pairs, including noise. Hue arc in degrees wraps through zero if descending.";
+const summaryKey = "Over sampled times. Clipping and shadow contrast give [mean,highest,time], lowest for contrast. Near black/white at luma ≤2 or ≥253 of 255. maxHighPct uses the most clipped channel at ≥252 per frame. Contrast uses adjacent baseline shadow pairs, including noise. Hue arc in degrees wraps through zero if descending.";
 
 function summaryRow({ frames, shadows }: ReturnType<typeof measure>) {
   const mean = (values: number[]) => round4(values.reduce((sum, n) => sum + n, 0) / values.length);
@@ -269,7 +269,7 @@ export function registerColorTools({ tool, client, projectId, task, caps, sessio
       const info = { ...baseline.info, reference: comparison?.info, unsaved: !!ops?.length, sheet,
         ...(previews && { save: saveKey }), ...(compare ? {
           times: base.map(f => f.time),
-          key: summary ? summaryKey : "Frame and region rows follow times. RGB, luma and saturation 0–1. Near black/white at luma ≤2 or ≥253 of 255. maxHighPct is the largest channel percentage at 255. Contrast measures adjacent luma differences in baseline shadows, including noise.",
+          key: summary ? summaryKey : "Frame and region rows follow times. RGB, luma and saturation 0–1. Near black/white at luma ≤2 or ≥253 of 255. maxHighPct is the largest channel percentage at ≥252. Contrast measures adjacent luma differences in baseline shadows, including noise.",
         } : { shadowKey }) };
       const full = (m: typeof measured) => ({ ...m, scopes: s.times.length === 1 || detail === "full" ? undefined : m.scopes });
       let body = compact && (compare || s.times.length > 1 || detail === "compact") ? "" : JSON.stringify({ ...info, ...coverage, ...full(measured), unsavedVariants: previews?.map(full) });

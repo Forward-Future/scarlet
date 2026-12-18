@@ -1,10 +1,10 @@
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { lstat, mkdtemp, readdir, readFile, rm } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod/v3";
 import { AgentOptionId, type AgentAvailability, type ModelOptions } from "@scarlet/shared";
 import { hasApiKey } from "./detect.js";
-import { acquireGeminiAuthGate } from "./geminiAuthGate.js";
+import { geminiAuthTurn } from "./geminiAuthGate.js";
 import { inputModalities } from "./inputModalities.js";
 import { DEFAULT_GEMINI_EFFORT, findAcpEffortOption, findAcpModelOption, isAcpAuthError } from "./runners/acp.js";
 import { agyLogShowsNetworkError, captureLogSnapshot, isNetworkError } from "./runners/geminiOffline.js";
@@ -118,6 +118,19 @@ export class ModelCatalogError extends Error {
   }
 }
 
+const FOLDER = "scarlet-models-";
+
+/** Scarlet can be stopped while a list loads. The folder that leaves behind has the user's OpenCode sign-ins in it. */
+async function removeLeftFolders(): Promise<void> {
+  const names = await readdir(tmpdir()).catch(() => []);
+  for (const name of names.filter(name => name.startsWith(FOLDER))) {
+    const folder = join(tmpdir(), name);
+    // A list takes seconds, so one this old isn't in use.
+    const left = await lstat(folder).then(({ mtimeMs }) => Date.now() - mtimeMs > 10 * 60_000, () => false);
+    if (left) await rm(folder, { recursive: true, force: true }).catch(() => {});
+  }
+}
+
 /** Claude Code answering questions about itself over stdin, with none of the editor's hooks, plugins or MCP servers. */
 const CLAUDE_PROBE_ARGS = ["--print", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--safe-mode", "--strict-mcp-config", "--no-session-persistence"];
 
@@ -164,12 +177,15 @@ async function claudeDefaultEfforts(file: string, env: NodeJS.ProcessEnv, cwd: s
  * added that the catalog may not list: their options come back too, each with its own default effort.
  */
 export async function discoverModels(agent: CliAgent, file: string, env: NodeJS.ProcessEnv, custom: string[] = []): Promise<Catalog | undefined> {
-  const releaseGate = agent === "gemini" ? await acquireGeminiAuthGate() : undefined;
+  const releaseGate = agent === "gemini" ? await geminiAuthTurn() : undefined;
+  if (agent === "gemini" && !releaseGate) throw new ModelCatalogError("timed_out", "another Gemini run is still starting");
   let cwd: string | undefined;
   try {
-    cwd = await mkdtemp(join(tmpdir(), "scarlet-models-"));
+    await removeLeftFolders();
+    cwd = await mkdtemp(join(tmpdir(), FOLDER));
+    let shareRenewed: (() => Promise<void>) | undefined;
     if (agent === "opencode") {
-      try { env = await openCodeEnv(env, cwd); }
+      try { ({ env, shareRenewed } = await openCodeEnv(env, cwd, file)); }
       catch (err) {
         const stderr = (err as { stderr?: string })?.stderr;
         const first = stderr?.split(/\r?\n/).map(s => s.trim()).find(Boolean);
@@ -358,6 +374,7 @@ export async function discoverModels(agent: CliAgent, file: string, env: NodeJS.
       send({ id: requestId, method: "initialize", params });
     }
     const outcome = await proc.done;
+    await shareRenewed?.().catch(() => {});
     if (!complete) {
       let reason = failure ?? (outcome?.timedOut ? "timed_out" : outcome?.code !== 0 ? "process_failed" : "incomplete_response");
       if (sawAuthError && reason === "request_failed") {

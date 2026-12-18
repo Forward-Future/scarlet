@@ -5,12 +5,13 @@
  */
 import { createHash, randomUUID } from "node:crypto";
 import { createWriteStream } from "node:fs";
-import { mkdir, readdir, readFile, rename, rm, stat } from "node:fs/promises";
-import { basename, dirname, isAbsolute, join, sep } from "node:path";
+import { mkdir, readdir, readFile, rm, stat } from "node:fs/promises";
+import { basename, dirname, isAbsolute, join } from "node:path";
 import { pipeline } from "node:stream/promises";
-import { resolveFontFile, resolveWebFontFile } from "@scarlet/render";
+import { removeTemporary, renameWithRetry, resolveFontFile, resolveWebFontFile } from "@scarlet/render";
 import {
-  BUILT_IN_COMMANDS, commandGuides, type ImportKitRequest, KitManifest, KitPreference, kitReferences, renameReferences, ServerSettings, skillRuns, slugifyStyleGuideName, StyleGuideRecord,
+  BUILT_IN_COMMANDS, calledSkill, commandGuides, earlierSummaries, type ImportKitRequest, KitManifest, KitPreference, kitReferences, renameReferences, ServerSettings, skillRuns, skillSummary, slugifyStyleGuideName,
+  StyleGuideRecord,
   TALKING_TO_YOU_MAX, taskModelChoice, withNeeded,
   type ImportKitResult, type KitAction, type KitChoices, type KitFile, type KitKind, type KitPlan, type KitPlanItem, type KitSettings, type User,
 } from "@scarlet/shared";
@@ -24,40 +25,28 @@ import { fileEntry, openZip, textEntry, type OpenZip, type ZipEntry } from "../z
 import { actorFor, logActivity, quote } from "./activity.js";
 import { assertDiskSpace } from "./diskSpace.js";
 import { keepSkillMirror, startKitImport, withImportFiles } from "./kitHistory.js";
-import { deleteLut, importLut, listLuts, MAX_LUT_BYTES, writeLuts } from "./luts.js";
+import { deleteLut, importLut, listLuts, MAX_LUT_BYTES, readLuts, writeLuts } from "./luts.js";
 import { exampleSkill } from "./skillSeed.js";
 import { createSkill, outOfBoxSkill, updateSkill } from "./skills.js";
+import { eachText, localText, portableText } from "./styleFolder.js";
 import { findDuplicateStyleGuide, listStyleGuides, styleGuideAssetPaths, updateStyleGuide } from "./styleGuides.js";
-import { deleteTransitionPack, importTransitionPack, listTransitionPacks, MAX_TRANSITION_PACK_BYTES, writeTransitionPacks } from "./transitions.js";
+import { deleteTransitionPack, importTransitionPack, listTransitionPacks, MAX_TRANSITION_PACK_BYTES, readTransitionPacks, writeTransitionPacks } from "./transitions.js";
 
 const MAX_MANIFEST_BYTES = 64 * 1024 * 1024;
 const sha = (text: string) => createHash("sha256").update(text).digest("hex");
-
-// ---------------------------------------------------------------------------
-// Text that names files in the library
-// ---------------------------------------------------------------------------
-
-/** Where the styles' folder goes in text a kit carries: the maker's own path never leaves their computer. */
-const STYLES = "{scarlet-styles}";
-
-function eachText<T>(value: T, change: (text: string) => string): T {
-  if (typeof value === "string") return change(value) as T;
-  if (Array.isArray(value)) return value.map(item => eachText(item, change)) as T;
-  if (value && typeof value === "object") return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, eachText(item, change)])) as T;
-  return value;
-}
-const portable = (ctx: Ctx) => (text: string) => {
-  const moved = text.replaceAll(ctx.paths.styleGuidesLibrary, STYLES);
-  return sep === "\\" ? moved.replace(/\{scarlet-styles\}[^"'\n]*/g, path => path.replaceAll("\\", "/")) : moved;
-};
+const portable = (ctx: Ctx) => portableText(ctx.paths.styleGuidesLibrary);
 
 // ---------------------------------------------------------------------------
 // What makes two items the same
 // ---------------------------------------------------------------------------
 
-/** A skill's words, whatever it is called here. */
-const skillHash = (skill: { description: string; content: string }) =>
-  sha(`${skill.description}\n${skill.content.replace(/\r\n/g, "\n").replace(/^(---\n(?:(?!---\n).*\n)*?)name:.*\n/, "$1")}`);
+type SkillWords = { description: string; content: string };
+/** A skill's words, whatever it is called here. Its summary counts whole, however an earlier version stored it. */
+const skillHash = (skill: SkillWords, summary = skillSummary(skill)) =>
+  sha(`${summary}\n${skill.content.replace(/\r\n/g, "\n").replace(/^(---\n(?:(?!---\n).*\n)*?)name:.*\n/, "$1")}`);
+
+/** The same as an earlier version can have noted it when it brought the skill in. */
+const earlierSkillHashes = (skill: SkillWords) => earlierSummaries(skill).map(summary => skillHash(skill, summary));
 
 /** What a style sets and the files it uses, wherever it is kept. `files` and `packs` name those by their contents. */
 function styleHash(ctx: Ctx, style: StyleGuideRecord, files: ReadonlyMap<string, string>, packs: ReadonlyMap<string, string>) {
@@ -133,6 +122,8 @@ export function kitChoices(ctx: Ctx): KitChoices {
       if (!named.skills.includes(name) || skills.some(s => s.name === name && s.enabled)) continue;
       for (const guide of commandGuides(name, skills)) called.add(guide.name);
     }
+    // A stock skill the editor gave another name is what its first name still means.
+    for (const name of named.skills) called.add(calledSkill(name, skills)?.name ?? name);
     return [...skills.filter(s => called.has(s.name)), ...styles.filter(s => named.styles.includes(s.name.toLowerCase()))].map(item => item.id);
   };
   return {
@@ -269,8 +260,9 @@ async function planKit(ctx: Ctx, { manifest }: Kit, existingPacks?: Map<string, 
   const theirPacks = new Map(manifest.transitions.map(p => [p.id, `${p.file.sha256} ${p.mode}`]));
   const links = new Map((ctx.db.prepare("SELECT * FROM kit_items").all() as Array<{ source_id: string; local_id: string; source_hash: string; local_hash: string }>).map(l => [l.source_id, l]));
   const planned: Planned[] = [];
-  const plan = async <L extends { id: string; name: string }>(kind: KitKind, theirs: Array<{ id: string; name: string; hash: string }>, mine: L[], hash: (item: L) => string | Promise<string>, byContents = false) => {
-    for (const item of theirs) {
+  const plan = async <L extends { id: string; name: string }>(kind: KitKind, theirs: Array<{ id: string; name: string; hash: string; earlier?: string[] }>, mine: L[], hash: (item: L) => string | Promise<string>,
+    { byContents = false, earlier = (_: L): string[] => [] } = {}) => {
+    for (const { earlier: noted = [], ...item } of theirs) {
       const link = links.get(item.id);
       const linked = link && mine.find(m => m.id === link.local_id);
       // LUTs and transitions are the same file under any name.
@@ -279,18 +271,18 @@ async function planKit(ctx: Ctx, { manifest }: Kit, existingPacks?: Map<string, 
       found ??= mine.find(m => m.name.toLowerCase() === item.name.toLowerCase());
       const local = found && { id: found.id, name: found.name, hash: await hash(found) };
       const status = !local ? "new"
-        : local.hash === item.hash || (linked && link.source_hash === item.hash) ? "same"
-        : linked && link.local_hash === local.hash ? "update" : "conflict";
+        : local.hash === item.hash || (linked && [item.hash, ...noted].includes(link.source_hash)) ? "same"
+        : linked && [local.hash, ...earlier(linked)].includes(link.local_hash) ? "update" : "conflict";
       planned.push({ ...item, kind, status, local });
     }
   };
-  await plan("skill", manifest.skills.map(s => ({ id: s.id, name: s.name, hash: skillHash(s) })), ctx.repos.skills.select("1=1"), skillHash);
+  await plan("skill", manifest.skills.map(s => ({ id: s.id, name: s.name, hash: skillHash(s), earlier: earlierSkillHashes(s) })), ctx.repos.skills.select("1=1"), s => skillHash(s), { earlier: earlierSkillHashes });
   await plan("style", manifest.styles.map(s => ({ id: s.id, name: s.name, hash: styleHash(ctx, s, new Map(s.files.map(f => [f.name, f.sha256])), theirPacks) })),
     listStyleGuides(ctx), style => localStyleHash(ctx, style, packs));
-  await plan("transition", manifest.transitions.map(p => ({ id: p.id, name: p.name, hash: theirPacks.get(p.id)! })), listTransitionPacks(ctx), p => packs.get(p.id)!, true);
+  await plan("transition", manifest.transitions.map(p => ({ id: p.id, name: p.name, hash: theirPacks.get(p.id)! })), listTransitionPacks(ctx), p => packs.get(p.id)!, { byContents: true });
   const luts = new Map<string, string>();
   for (const lut of listLuts(ctx)) luts.set(lut.id, await contents(join(ctx.paths.luts, lut.path)));
-  await plan("lut", manifest.luts.map(l => ({ id: l.id, name: l.name, hash: l.file.sha256 })), listLuts(ctx), l => luts.get(l.id)!, true);
+  await plan("lut", manifest.luts.map(l => ({ id: l.id, name: l.name, hash: l.file.sha256 })), listLuts(ctx), l => luts.get(l.id)!, { byContents: true });
   // The same skill, on for one editor and off for the other. Once it came in, on or off is theirs.
   for (const item of planned) {
     if (item.kind !== "skill" || item.status !== "same" || links.has(item.id)) continue;
@@ -308,7 +300,7 @@ export function inspectKit(ctx: Ctx, path: string): Promise<KitPlan> {
       const item = { id, kind, name, status, ...(turns && { turns }) };
       if (kind === "skill") {
         const theirs = manifest.skills.find(s => s.id === id)!, mine = local && ctx.repos.skills.get(local.id)!;
-        return { ...item, description: theirs.description, ...(mine && outOfBoxSkill(mine) && { stock: true }),
+        return { ...item, description: skillSummary(theirs), ...(mine && outOfBoxSkill(mine) && { stock: true }),
           ...(mine && !turns && status !== "same" && { mine: mine.content, theirs: theirs.content }) };
       }
       if (kind !== "style") return item;
@@ -362,8 +354,10 @@ export function importKit(ctx: Ctx, user: User, body: z.output<typeof ImportKitR
     const free = (kind: KitKind, name: string, mark: string) => {
       const slug = kind === "skill" || kind === "style";
       const tag = slug ? `-${slugifyStyleGuideName(mark.replace(/['’]/g, "")) || "kit"}` : ` (${mark})`;
-      let next = taken[kind].has(name.toLowerCase()) ? name + tag : name;
-      for (let n = 2; taken[kind].has(next.toLowerCase()); n++) next = slug ? `${name}${tag}-${n}` : `${name}${tag} ${n}`;
+      // The lists of LUTs and transitions drop one whose name is over 120 characters, so a long name makes room for its ending.
+      const ending = (end: string) => (slug ? name : name.slice(0, 120 - end.length).trimEnd()) + end;
+      let next = taken[kind].has(name.toLowerCase()) ? ending(tag) : name;
+      for (let n = 2; taken[kind].has(next.toLowerCase()); n++) next = ending(slug ? `${tag}-${n}` : `${tag} ${n}`);
       taken[kind].add(next.toLowerCase());
       return next;
     };
@@ -372,16 +366,34 @@ export function importKit(ctx: Ctx, user: User, body: z.output<typeof ImportKitR
       // With nothing of the editor's to replace, it is added.
       return { ...item, action: action === "replace" && !item.local ? "add" as const : action, to: item.local?.name ?? item.name };
     });
+    // Two of the kit's can match one of the editor's, and only one can take its place: one that updates it, or else the first. The other is added beside it.
+    const replaced = new Set<string>();
+    for (const status of ["update", "conflict"]) for (const item of items) {
+      if (item.action !== "replace" || item.status !== status) continue;
+      if (replaced.has(item.local!.id)) item.action = "add";
+      else replaced.add(item.local!.id);
+    }
+    // Skills and styles are called by name, so one that was here already comes in again when another takes the place of its copy.
+    for (const item of items) {
+      if (item.status === "same" && (item.kind === "skill" || item.kind === "style") && replaced.has(item.local!.id)) Object.assign(item, { status: "new", action: "add", local: undefined });
+    }
     // A name nobody has is kept before one is made up.
     for (const item of [...items].sort((a, b) => Number(!!a.local) - Number(!!b.local))) if (item.action === "add") item.to = free(item.kind, item.name, manifest.name);
     const renamed = { skills: new Map<string, string>(), styles: new Map<string, string>() };
     for (const item of items) if (item.to !== item.name && (item.kind === "skill" || item.kind === "style")) renamed[`${item.kind}s`].set(item.name.toLowerCase(), item.to);
+    // The maker's own copy of a stock skill, under another name, is what their workflows mean by its first name (`calledSkill`).
+    // Here that name can be another skill's, so they call it by its own.
+    for (const { id, action, local, to } of items) {
+      const { bundledName, enabled } = manifest.skills.find(s => s.id === id) ?? {};
+      if (!bundledName || !enabled || (!local && action === "skip")) continue;
+      if (!manifest.skills.some(s => s.name === bundledName) && !BUILT_IN_COMMANDS.some(c => c.name === bundledName)) renamed.skills.set(bundledName, to);
+    }
     const of = (kind: KitKind) => items.filter(item => item.kind === kind);
     const becomes = new Map(items.flatMap(item => item.local ? [[item.id, item.local.id]] : []));
     /** Make way for the kit's: the editor's own stays, under another name, so nothing made with it changes. */
     const old = (item: { kind: KitKind; to: string }) => free(item.kind, item.to, "old");
 
-    const stage = join(ctx.paths.tmp, randomUUID());
+    const stage = join(ctx.paths.tmp, `kit-${randomUUID()}`);
     const cleanup: Array<() => Promise<void>> = [];
     try {
       for (const item of of("transition").filter(i => i.action !== "skip")) {
@@ -408,7 +420,8 @@ export function importKit(ctx: Ctx, user: User, body: z.output<typeof ImportKitR
         // Only an untouched one from an earlier version is written over.
         const inPlace = item.status === "update" && item.action === "replace";
         const id = inPlace ? item.local!.id : newId("sg");
-        const here = (text: string) => text.replaceAll(source.id, id).replaceAll(STYLES, ctx.paths.styleGuidesLibrary);
+        // A kit from an earlier version can still name its files by the maker's path.
+        const here = (text: string) => localText(ctx.paths.styleGuidesLibrary)(portable(ctx)(text).replaceAll(source.id, id));
         const folder = join(stage, id);
         for (const file of files) {
           const target = inside(folder, file.name);
@@ -421,9 +434,9 @@ export function importKit(ctx: Ctx, user: User, body: z.output<typeof ImportKitR
               for await (const chunk of chunks) page += chunk.toString("latin1");
               yield Buffer.from(here(Buffer.from(page, "latin1").toString("utf8")));
             }, createWriteStream(part, { flags: "wx", mode: 0o600 }), { signal });
-            await rename(part, target);
+            await renameWithRetry(part, target, signal);
           } finally {
-            await rm(part, { force: true });
+            await removeTemporary(part);
           }
         }
         const record = eachText(source, here);
@@ -442,12 +455,12 @@ export function importKit(ctx: Ctx, user: User, body: z.output<typeof ImportKitR
         for (const item of items.filter(i => i.action === "replace" && becomes.get(i.id) !== i.local!.id)) {
           const id = item.local!.id;
           if (item.kind === "transition") {
-            const previous = listTransitionPacks(ctx);
+            const previous = readTransitionPacks(ctx);
             writeTransitionPacks(ctx, entries => entries.map(p => p.id === id ? { ...p, name: old(item) } : p));
             files.revert(() => writeTransitionPacks(ctx, () => previous));
           }
           if (item.kind === "lut") {
-            const previous = listLuts(ctx);
+            const previous = readLuts(ctx);
             writeLuts(ctx, entries => entries.map(l => l.id === id ? { ...l, name: old(item) } : l));
             files.revert(() => writeLuts(ctx, () => previous));
           }
@@ -471,7 +484,7 @@ export function importKit(ctx: Ctx, user: User, body: z.output<typeof ImportKitR
             updateSkill(ctx, user, current, { enabled });
             continue;
           }
-          const text = { description: renameReferences(source.description, renamed), content: renamedSkill(renameReferences(source.content, renamed), name, item.to) };
+          const text = { description: renameReferences(skillSummary(source), renamed), content: renamedSkill(renameReferences(source.content, renamed), name, item.to) };
           const saved = current ? updateSkill(ctx, user, current, { ...text, enabled: item.status === "update" ? current.enabled : enabled })
             : createSkill(ctx, user, { name: item.to, ...text, enabled, favorite }, { source: "kit" });
           // A customized stock guide is still read when its work comes up, not into every request.

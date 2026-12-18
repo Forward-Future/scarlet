@@ -658,6 +658,31 @@ it("leaves no sub-frame piece of a clip that starts or ends off the frame grid b
   ]);
 });
 
+it("takes a whole piece out from join to join when its joins sit between two frames, given as they are or as they are printed", () => {
+  const { ctx } = workspace;
+  const user = localUser(ctx);
+  const task = createTask(ctx, { projectId: project.id, kind: "edit", agent: "codex", instruction: "Take this part out", createdBy: { type: "human", name: "Editor" } });
+  ctx.repos.projects.putMedia(project.id, { id: "cam", name: "cam.mp4", path: "cam.mp4", kind: "video", duration: 100, hasAudio: true }, "ready");
+  const base = proposeChange(ctx, user, project.id, {
+    intent: "requested", taskId: task.id, description: "First cut", skipRender: true,
+    ops: [[0, 10.01996, 0], [50, 60.00008, 10.01996], [80, 100, 20.02004]].map(([sourceIn, sourceOut, timelineIn], i) =>
+      ({ op: "addClip", trackId: "v1", clip: { id: `c${i}`, kind: "media", mediaId: "cam", timelineIn: timelineIn!, sourceIn: sourceIn!, sourceOut } })),
+  }).change.toVersion;
+  const whole = [{ op: "rippleDelete", start: expect.closeTo(10.01996, 9), end: expect.closeTo(20.02004, 9) }];
+  const printed = { start: 10.02, end: 20.02 };
+  // timeline_propose sends an edge it put on a join as that join, which used to be rounded off it again: 20 ms of the
+  // piece stayed, and showed for a frame.
+  for (const asked of [{ start: 10.01996, end: 20.02004 }, printed]) {
+    const { change } = proposeChange(ctx, user, project.id, { intent: "suggestion", taskId: task.id, fromVersion: base, description: "Take it out", skipRender: true,
+      ops: [{ op: "rippleDelete", ...asked }] });
+    expect(change.ops).toEqual(whole);
+  }
+  // Dialogue cuts bring the range they were read in, which is printed a hair inside those joins too.
+  const pass = submitDialogueCuts(ctx, user, project.id, { fromVersion: base, taskId: task.id, description: "Take it out", range: printed,
+    cuts: [{ ...printed, review: false, kind: "coaching", reason: "Asked for." }] });
+  expect(pass.changes.map(c => c.ops)).toEqual([whole]);
+});
+
 it("snaps B-roll sourceIn and sourceOut to the clip's own frame rate rather than the project frame grid", () => {
   // On a 29.97 fps timeline, 1.000 s is within 1 ms of project frame 30 (1.001 s).
   // Snapping a 24 fps B-roll clip's sourceOut to the project grid used to push 1.000 s up to 1.001 s,

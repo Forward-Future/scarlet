@@ -1,11 +1,12 @@
 import { stat } from "node:fs/promises";
-import { resolveMediaFile } from "@scarlet/render";
+import { resolveMediaFileAsync } from "@scarlet/render";
 import type { MediaAsset, TimeRange } from "@scarlet/timeline";
 import type { Ctx } from "../context.js";
 import { clip, humanDuration, logId } from "../logText.js";
 import { otherVoiceTurns } from "./otherVoiceTurns.js";
 import { wordSource, type measureSources } from "./transcriptSources.js";
 import { ENERGY_READS, sourceEnergyReader } from "./sourceEnergy.js";
+import { linkedTranscript } from "./transcriptReader.js";
 
 type Measured = ReturnType<typeof measureSources>;
 type Word = TimeRange & { text: string };
@@ -123,7 +124,7 @@ function makeReader(ctx: Ctx) {
   /** The recording's inputs and a reader of its levels, or undefined when its layout isn't one this can read. */
   async function open(projectId: string, media: MediaAsset) {
     if (media.voiceRoles || !media.transcriptId || !media.duration || (media.kind !== "audio" && !media.hasAudio)) return;
-    const file = resolveMediaFile(ctx.paths.media(projectId), media);
+    const file = await resolveMediaFileAsync(ctx.paths.media(projectId), media);
     if (!file) return;
     const signal = ctx.projectSignal(projectId);
     const info = await stat(file);
@@ -134,7 +135,7 @@ function makeReader(ctx: Ctx) {
       const began = performance.now();
       inputs = (async () => {
         if (!(await levels.labels(file, signal)).length) return;
-        const transcript = ctx.repos.transcripts.get(media.transcriptId!);
+        const transcript = linkedTranscript(ctx, projectId, media.id, media.transcriptId);
         return transcript ? recordingInputs(transcript.segments.flatMap(s => s.words), media.duration!, read) : undefined;
       })();
       if (inputsOf.size >= 32) inputsOf.delete(inputsOf.keys().next().value!);

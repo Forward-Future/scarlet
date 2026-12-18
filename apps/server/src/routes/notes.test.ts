@@ -1,4 +1,5 @@
-import { access, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import fs, { access, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -95,6 +96,37 @@ it("keeps a reply beside the note, under the name of the agent that gave it", as
   expect(own.note.replies?.map(r => [r.author.type, r.text])).toEqual([["agent", "Extended this cut by 0.6 s."], ["human", "Leave it there."]]);
 });
 
+it("refuses to dismiss or answer a note from a window left open on a project that is in Trash", async () => {
+  const { note } = await createNote(app.ctx, localUser(app.ctx), project.id, { time: 1, text: "Tighten this" });
+  // The project was moved to another computer, which keeps its notes from then on.
+  app.ctx.repos.projects.softDelete(project.id);
+  for (const [method, path, body] of [["PATCH", "", { state: "dismissed" }], ["POST", "/reply", { text: "Done" }]] as const) {
+    const response = await app.app.request(`/api/notes/${note.id}${path}`, { method, body: JSON.stringify(body),
+      headers: { Authorization: `Bearer ${accessToken(app.ctx)}`, "Content-Type": "application/json" } });
+    expect([response.status, (await response.json()).error]).toEqual([404, { code: "not_found", message: `project ${project.id} not found` }]);
+  }
+  expect(app.ctx.repos.notes.get(note.id)).toEqual(note);
+});
+
+it("keeps a note on a raw file open until it is taken off, and resolves a note on the timeline", async () => {
+  const { ctx } = app;
+  ctx.repos.projects.putMedia(project.id, { id: "camera", name: "Camera", path: "cam.mp4", kind: "video", duration: 30 }, "ready");
+  const { note: onFile } = await createNote(ctx, localUser(ctx), project.id, { mediaId: "camera", time: 4, text: "Never use the first take" });
+  const { note: onTimeline } = await createNote(ctx, localUser(ctx), project.id, { time: 0, text: "Mark the intro" });
+  const save = async (note: Note, body: object) => {
+    const res = await app.app.request(`/api/notes/${note.id}`, { method: "PATCH", body: JSON.stringify(body),
+      headers: { Authorization: `Bearer ${accessToken(ctx)}`, "Content-Type": "application/json" } });
+    return { status: res.status, ...await res.json() as { note?: Note; error?: { code: string; message: string } } };
+  };
+  // Either state would leave it out of every later request, which only read the open ones.
+  for (const state of ["resolved", "in_progress"])
+    expect(await save(onFile, { state })).toMatchObject({ status: 400, error: { code: "note_on_file_resolved", message: expect.stringContaining("dismissed") } });
+  expect(ctx.repos.notes.get(onFile.id)).toEqual(onFile);
+  expect(await save(onFile, { text: "Never use the second take" })).toMatchObject({ status: 200, note: { state: "open", text: "Never use the second take" } });
+  expect(await save(onFile, { state: "dismissed" })).toMatchObject({ status: 200, note: { state: "dismissed" } });
+  expect(await save(onTimeline, { state: "resolved" })).toMatchObject({ status: 200, note: { state: "resolved" } });
+});
+
 it("treats silent /speech dictation that Whisper hallucinates as \"Thank you.\" as no speech", async () => {
   app.ctx.env.openaiKey = "unused-fixture";
   app.ctx.repos.settings.update({ transcription: { provider: "openai" } });
@@ -126,6 +158,31 @@ it("treats silent /speech dictation that Whisper hallucinates as \"Thank you.\" 
   });
   expect(res.status).toBe(400);
   expect(await res.json()).toMatchObject({ error: { code: "no_speech" } });
+});
+
+it("gives what the editor said though another program on Windows holds the recording of it for a moment", async () => {
+  app.ctx.env.openaiKey = "unused-fixture";
+  app.ctx.repos.settings.update({ transcription: { provider: "openai" } });
+  vi.spyOn(OpenAIProvider.prototype, "transcribe").mockResolvedValue({
+    segments: [{ id: "s1", start: 0, end: 1, text: "Cut the pause.", words: [] }],
+  });
+  const form = new FormData();
+  form.append("audio", new Blob(["fixture audio"]), "voice.webm");
+  const { rm } = fs, held = new Set<unknown>();
+  const remove = vi.spyOn(fs, "rm").mockImplementation(async (path, options) => {
+    if (held.has(path)) return rm(path, options);
+    held.add(path);
+    throw Object.assign(new Error("EBUSY: resource busy or locked, unlink"), { code: "EBUSY" });
+  });
+  syncBuiltinESMExports();
+  try {
+    const res = await app.app.request("/api/speech", { method: "POST", headers: { Authorization: `Bearer ${accessToken(app.ctx)}` }, body: form });
+    expect(await res.json()).toEqual({ text: "Cut the pause." });
+    expect((await fs.readdir(app.ctx.paths.tmp)).filter(name => name.startsWith("speech_"))).toEqual([]);
+  } finally {
+    remove.mockRestore();
+    syncBuiltinESMExports();
+  }
 });
 
 it("returns actionable dictation sign-in to the local editor only", async () => {

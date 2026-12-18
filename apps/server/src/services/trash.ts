@@ -1,5 +1,6 @@
 import { rm } from "node:fs/promises";
 import { setTimeout as delay } from "node:timers/promises";
+import { removeWithRetry } from "@scarlet/render";
 import type { StorageSelection } from "@scarlet/shared";
 import type { Ctx } from "../context.js";
 import { syncLinkedMediaAllowlist } from "./mediaPath.js";
@@ -28,7 +29,7 @@ export function removeTrashed(ctx: Ctx, selected: StorageSelection[], expired = 
       if (!project.deletedAt) throw new Error("Expected a trashed project");
       validateSelection(ctx, project, false, { allowBusy: force, removing });
       // What nobody asked for doesn't keep a project from being removed, but can still be letting go of a file.
-      if (projectBusy(ctx, project.id) || ctx.projectWorkPending(project.id, true)) settling.push(project.id);
+      if (projectBusy(ctx, project.id) || ctx.projectWorkPending(project.id)) settling.push(project.id);
       if (force) {
         for (const task of ctx.repos.tasks.select("project_id = ? AND state IN ('claimed','running')", [project.id])) {
           cancelTask(ctx, task);
@@ -65,7 +66,7 @@ const deleting = new Map<string, Promise<void>>();
 /** Give aborted background jobs a brief moment to release open files before removing their project's folder. */
 async function waitForProjectWorkToSettle(ctx: Ctx, id: string): Promise<void> {
   const deadline = Date.now() + FORCE_WORK_SETTLE_MS;
-  while (ctx.projectWorkPending(id, true) && !ctx.shutdown.aborted && Date.now() < deadline) {
+  while (ctx.projectWorkPending(id) && !ctx.shutdown.aborted && Date.now() < deadline) {
     await delay(25, undefined, { signal: ctx.shutdown }).catch(() => undefined);
   }
 }
@@ -109,7 +110,7 @@ function finishPurges(ctx: Ctx, waitForWork?: Set<string>): Promise<void> {
     const job = (async () => {
       try {
         if (forced) await waitForProjectWorkToSettle(ctx, id);
-        await rm(folder, { recursive: true, force: true, ...(forced && { maxRetries: 5, retryDelay: 150 }) });
+        await (forced ? removeWithRetry(folder) : rm(folder, { recursive: true, force: true }));
         ctx.db.prepare("DELETE FROM storage_purges WHERE project_id=?").run(id);
         purged++;
       } catch (error) {

@@ -18,7 +18,7 @@ import {
 import { holdQuestion, settleQuestion, type QuestionCallState } from "./questionCalls.js";
 import { asRecord, asString, jsonLine } from "./spawn.js";
 import { addUsage, geminiUsage } from "./usage.js";
-import { SCARLET_TOOL_NAMES, type AgentUsage, type PlanStep } from "@scarlet/shared";
+import { EDITING_TOOL_GROUPS, type AgentUsage, type PlanStep } from "@scarlet/shared";
 
 export interface GeminiParseState extends QuestionCallState {
   texts: string[];
@@ -117,7 +117,7 @@ export function flushStreams(st: GeminiParseState, events: RunnerEvent[]) {
 }
 
 /** Every tool Scarlet's MCP server can offer, the session-specific ones included. */
-const SCARLET_TOOLS = new Set<string>([...SCARLET_TOOL_NAMES, "tool_help", "tool_call", "image_prepare_references", "image_submit", "skill_save_edit", "skill_save_from_change", "style_guide_update", "style_guide_preview_render", "style_guide_preview_get", "style_guide_preview_backdrop"]);
+const SCARLET_TOOLS = new Set<string>([...EDITING_TOOL_GROUPS.flatMap(group => [...group.tools]), "tool_help", "tool_call"]);
 /** How a harness names a Scarlet tool: agy offers them to the model as `mcp_scarlet_<tool>` (its `mcp_%s_%s`). */
 const SCARLET_PREFIX = /^(?:mcp__scarlet__|mcp_scarlet_|scarlet__|scarlet\.|scarlet\/|scarlet:)([a-z0-9_]+)(.?)/;
 
@@ -129,11 +129,18 @@ function namesScarletTool(candidate: unknown): boolean {
 }
 
 /**
- * A call through `tool_call`, which the MCP server offers a Gemini run for the tools it doesn't list on their own, as the
- * call it makes: the tool it names, with that tool's arguments, so the run's history says what Scarlet did. A question
- * stays as it is: the server refuses one asked through `tool_call`, so it was never asked.
+ * A call through agy's own dispatcher (`call_mcp_tool`), or through `tool_call`, which the MCP server offers a Gemini run
+ * for the tools it doesn't list on their own, as the call it makes: the tool it names, with that tool's arguments, so the
+ * run's history says what Scarlet did and a question is known for one. A question asked through `tool_call` stays as it
+ * is: the server refuses it, so it was never asked.
  */
 function throughToolCall(rawName: string, input: unknown): { rawName: string; input: unknown } {
+  const sent = asRecord(input);
+  const args = asRecord(sent?.Arguments);
+  if (sent?.ServerName === "scarlet" && typeof sent.ToolName === "string" && args) {
+    rawName = `scarlet.${sent.ToolName}`;
+    input = args;
+  }
   const target = toolCallTarget(rawName, input);
   return target ? { rawName: `scarlet.${target.name}`, input: target.input } : { rawName, input };
 }
@@ -429,12 +436,15 @@ export function parseGeminiAcpUpdate(rawUpdate: unknown, st: GeminiParseState): 
     }
     case "tool_call_update": {
       const id = toolCallId(update);
-      const rawName = (id ? st.toolNames.get(id) : undefined) ?? namedTool(update);
-      const name = rawName ? prettyToolName(rawName) : "tool";
+      const known = id ? st.toolNames.get(id) : undefined;
+      const { rawName, input } = throughToolCall(known ?? extractToolName(update), toolInput(update));
+      // A call sent without its input says which tool it is for only now.
+      if (id && known) st.toolNames.set(id, rawName);
+      const name = prettyToolName(rawName);
       const status = asString(update.status);
       const isQuestion = (id !== undefined && st.pendingQuestionId === id) || isQuestionTool(rawName);
       if (isQuestion) {
-        questionUpdate(st, update, id, name, toolInput(update), events);
+        questionUpdate(st, update, id, name, input, events);
       } else if (status === "failed" || status === "error") {
         events.push(toolFailed(name, update, id));
       }

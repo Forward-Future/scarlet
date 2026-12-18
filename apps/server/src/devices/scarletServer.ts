@@ -1,9 +1,10 @@
 import { execFile } from "node:child_process";
 import { tmpdir } from "node:os";
-import { mkdtemp, rm, statfs, readFile, writeFile } from "node:fs/promises";
+import { mkdtemp, statfs, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { z } from "zod/v3";
+import { removeTemporary } from "@scarlet/render";
 import { serverInstallCommand } from "@scarlet/shared";
 import type { Ctx } from "../context.js";
 import { conflict, notFound } from "../errors.js";
@@ -51,7 +52,7 @@ export async function installServer(host: string, keys: string[] = []) {
       ? "Couldn’t connect. Check that SSH works without a password in your terminal, or use the install command."
       : hint?.[1] ?? "Couldn’t finish setup. Run the install command on that computer to see what it needs.");
   } finally {
-    if (directory) await rm(directory, { recursive: true, force: true });
+    if (directory) await removeTemporary(directory);
   }
 }
 

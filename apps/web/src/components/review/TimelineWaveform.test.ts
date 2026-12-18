@@ -2,7 +2,7 @@
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { emptyTimeline, makeMediaClip, makeTrack, type MediaAsset, type Timeline } from "@scarlet/timeline";
+import { emptyTimeline, makeMediaClip, makeTrack, type AudioTrackSelection, type MediaAsset, type Timeline } from "@scarlet/timeline";
 import type { WaveformResponse } from "@scarlet/shared";
 import { api } from "../../lib/client";
 import { TimelineWaveform, CLIP_THRESHOLD, audioSpans, cachedPeaks, indexWaveformClips, readPeaks, sourcePeaks, waveformBars, waveformPaths, waveformScale } from "./TimelineWaveform";
@@ -56,7 +56,7 @@ describe("the source clock of the waveform", () => {
       for (const original of [false, true]) {
         const spans = audioSpans({ timeline, media: [asset], original }, 31, 33);
         const loaded = await readPeaks(spans, 31, 33, () => false);
-        expect(read).toHaveBeenCalledWith(id, from, to, 400);
+        expect(read.mock.calls[0]!.slice(0, 4)).toEqual([id, from, to, 400]);
         for (const waves of [loaded, cachedPeaks(spans, 31, 33)]) {
           expect([...waveformBars(spans, waves, 31, 2, 2).peaks]).toEqual(reverse ? [0, 1] : [1, 0]);
         }
@@ -246,7 +246,7 @@ it("shares adjacent excerpts but preserves detail on distant, reordered and reve
   ];
   try {
     const loaded = await readPeaks(spans, 0, 4, () => false);
-    expect(read.mock.calls).toEqual([["sparse-take", 0, 3, 300], ["sparse-take", 3600, 3602, 200]]);
+    expect(read.mock.calls.map(call => call.slice(0, 4))).toEqual([["sparse-take", 0, 3, 300], ["sparse-take", 3600, 3602, 200]]);
     for (const waves of [loaded, cachedPeaks(spans, 0, 4)]) {
       expect([...waveformBars(spans, waves, 0, 4, 4).peaks]).toEqual([.25, 1, .5, .5]);
     }
@@ -268,7 +268,33 @@ it("uses a finer cached excerpt even when a coarse overview covers both excerpts
   } finally { read.mockRestore(); }
 });
 
-it("drops an in-flight read when a recording switches audio tracks", async () => {
+it("draws each clip's own microphone when one recording plays two", async () => {
+  const id = "two-microphones";
+  const recording: MediaAsset = { id, kind: "video", name: id, path: id + ".mkv", hasAudio: true, duration: 20 };
+  const timeline = emptyTimeline("project");
+  timeline.tracks[0]!.clips.push(makeMediaClip(id, 0, 2, 0), makeMediaClip(id, 2, 4, 2, { audioTrack: 1 }), makeMediaClip(id, 4, 6, 4, { audioTrack: "all" }));
+  const spans = audioSpans({ timeline, media: [recording] }, 0, 6);
+  expect(spans.map(span => span.track)).toEqual([0, 1, "all"]);
+  // A clip's own choice comes before the recording's.
+  expect(audioSpans({ timeline, media: [{ ...recording, audioTrack: 1 }] }, 0, 6).map(span => span.track)).toEqual([1, 1, "all"]);
+  expect(audioSpans({ timeline, media: [{ ...recording, audioTrack: 1 }], original: true }, 0, 6).map(span => span.track)).toEqual([1, 1, "all"]);
+
+  const level = (track?: AudioTrackSelection) => track === "all" ? 1 : track ? .75 : .25;
+  const read = vi.spyOn(api, "waveform").mockImplementation(async (mediaId, from, to, points = 1000, _cachedOnly, _speech, asked) =>
+    ({ mediaId, from, to, peaks: new Array(points).fill(level(asked?.audioTrack)) }));
+  try {
+    const loaded = await readPeaks(spans, 0, 6, () => false);
+    expect(read).toHaveBeenCalledTimes(3);
+    for (const waves of [loaded, cachedPeaks(spans, 0, 6), cachedPeaks(spans, 0, 6, loaded)]) {
+      expect([...waveformBars(spans, waves, 0, 6, 3).peaks]).toEqual([.25, .75, 1]);
+    }
+    // Both microphones are kept, so drawing them again asks for nothing.
+    await readPeaks(spans, .5, 5.5, () => false);
+    expect(read).toHaveBeenCalledTimes(3);
+  } finally { read.mockRestore(); }
+});
+
+it("asks for the track by number, so a read under way when the recording switches tracks stays that track's own", async () => {
   let finishFirst!: (wave: WaveformResponse) => void;
   const first = new Promise<WaveformResponse>(resolve => { finishFirst = resolve; });
   const read = vi.spyOn(api, "waveform")
@@ -276,12 +302,13 @@ it("drops an in-flight read when a recording switches audio tracks", async () =>
     .mockImplementation(async (mediaId, from, to, points = 1000) => ({ mediaId, from, to, peaks: new Array(points).fill(.5) }));
   try {
     const pending = sourcePeaks("wave_track_inflight", 0, 20, 0);
-    await sourcePeaks("wave_track_inflight", 0, 20, 1);
+    const second = await sourcePeaks("wave_track_inflight", 0, 20, 1);
     finishFirst({ mediaId: "wave_track_inflight", from: 0, to: 20, peaks: [.1] });
     await pending;
-    const reread = await sourcePeaks("wave_track_inflight", 0, 20, 0);
-    expect(read).toHaveBeenCalledTimes(3);
-    expect(reread.peaks[0]).toBe(.5);
+    expect(read.mock.calls.map(call => call[6])).toEqual([{ audioTrack: 0 }, { audioTrack: 1 }]);
+    expect(second.peaks[0]).toBe(.5);
+    expect((await sourcePeaks("wave_track_inflight", 0, 20, 0)).peaks[0]).toBe(.1);
+    expect(read).toHaveBeenCalledTimes(2);
   } finally {
     read.mockRestore();
   }

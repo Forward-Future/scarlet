@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
 import type { LibraryMediaProject, LinkedDevicesView } from "@scarlet/shared";
+import { ScarletApiError } from "@scarlet/shared/clientTransport";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -8,6 +9,7 @@ const state = vi.hoisted(() => ({
   view: null as LinkedDevicesView | null,
   here: [] as LibraryMediaProject[],
   away: {} as Record<string, LibraryMediaProject[]>,
+  unread: null as Error | null,
   calls: [] as string[],
   deletes: [] as [string, unknown][],
   refusal: "",
@@ -25,6 +27,7 @@ vi.mock("../../lib/linkedDevices", () => ({
       state.away[studio.id] = [{ ...state.away[studio.id]![0]!, files: [] }];
       return {};
     }
+    if (state.unread) throw state.unread;
     const id = /^\/to\/([^/]+)\/api\/storage\/media$/.exec(path)?.[1];
     return { projects: id ? state.away[id] ?? [] : [] };
   }),
@@ -43,7 +46,7 @@ const show = () => act(async () => { root.render(<AllMediaSettings />); });
 
 beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
-  state.calls = []; state.revealed = []; state.deletes = []; state.refusal = "";
+  state.calls = []; state.revealed = []; state.deletes = []; state.refusal = ""; state.unread = null;
   state.here = [
     { id: "prj_a", name: "Interview", files: [
       { id: "med_a", name: "A-cam.mov", kind: "video", duration: 125, size: 2_000_000_000, storage: "library", file: "/lib/projects/prj_a/media/med_a.mov" },
@@ -164,5 +167,17 @@ describe("AllMediaSettings", () => {
     expect(groups[2]!.classList.contains("is-offline")).toBe(true);
     expect(groups[2]!.textContent).toContain("Old shoot");
     expect(groups[2]!.textContent).toContain("4 files");
+  });
+
+  it("says to update a connected computer whose Scarlet can't list its files yet, and what else went wrong as it is", async () => {
+    state.view = { state: "on", device, peers: [{ ...studio, online: true }] };
+    state.unread = new ScarletApiError(404, "not_found", "no route for GET /api/storage/media");
+    await show();
+    expect(text()).toContain("Update Scarlet on this computer to see its files here.");
+    expect(text()).not.toContain("no route");
+    state.unread = new ScarletApiError(503, "device_offline", "Mac Studio is offline.");
+    await act(async () => [...el.querySelectorAll("button")].find(b => b.textContent === "Refresh")!.click());
+    expect(text()).toContain("Mac Studio is offline.");
+    expect(text()).not.toContain("Update Scarlet");
   });
 });

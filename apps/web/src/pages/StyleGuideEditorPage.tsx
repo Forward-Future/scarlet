@@ -1,11 +1,10 @@
 import { styleNavigation } from "./settingsEditorNavigation";
 import { trackSave } from "../lib/pendingSaves";
-import { clearSentDraft, moveMessageDraft, useMessageDraft } from "../lib/localChoice";
+import { clearSentDraft, draftText, moveMessageDraft, useMessageDraft } from "../lib/localChoice";
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useLocation, useNavigate, useParams } from "react-router-dom";
 import {
   expectedQuestionOf,
-  serializeStyleGuideDefinition,
   slugifyStyleGuideName,
   type StyleGuideAsset,
   type StyleGuideRecord,
@@ -30,7 +29,7 @@ import { isComposing } from "../lib/hotkeys";
 import { useDeviceList } from "../lib/linkedDevices";
 import { taskActivityLabel } from "../lib/taskActivity";
 import { isActiveTask } from "../lib/taskRun";
-import { useBeforeUnloadGuard, useEscapeToLeave, useFileDropTarget } from "../lib/uiHooks";
+import { useBeforeUnloadGuard, useEscapeToLeave, useFileDropTarget, useStillOpen } from "../lib/uiHooks";
 import { useStyleGuidesStore } from "../stores/styleGuides";
 import { PreviewBackdropMedia } from "./style-guide/PreviewBackdropMedia";
 import { StyleRulesPreview } from "./style-guide/StyleRulesPreview";
@@ -81,6 +80,9 @@ export function StyleGuideEditorPage() {
   const [loadAttempt, setLoadAttempt] = useState(0);
   // The guide a send on the new page already created: a retry after a later step failed goes on with it.
   const createdHere = useRef<string | undefined>(undefined);
+  // The request that makes the new page's style. A style file dropped before it ends goes into that style.
+  const beingMade = useRef<Promise<StyleGuideRecord | null> | null>(null);
+  const stillOpen = useStillOpen();
 
   // Merge live store updates (e.g. preview updated via WebSocket) with loaded record.
   const guide = useMemo(() => {
@@ -108,9 +110,13 @@ export function StyleGuideEditorPage() {
 
   const messageKey = (id?: string) => `scarlet.styleMessage.v1/${id ?? "new"}`;
   const [ask, setAsk] = useMessageDraft(messageKey(styleGuideId));
+  // What this page's box last said, for once it has closed.
+  const lastAsk = useRef(ask);
+  lastAsk.current = ask;
   const [stagedFiles, setStagedFiles] = useState<StagedFile[]>([]);
   const [importNote, setImportNote] = useState<string | null>(null);
-  const [importingFile, setImportingFile] = useState(false);
+  const [imports, setImports] = useState(0);
+  const importingFile = imports > 0;
   const consumedInitialFiles = useRef(false);
   const consumedImportKey = useRef<string | null>(null);
   const [sending, setSending] = useState(false);
@@ -128,6 +134,8 @@ export function StyleGuideEditorPage() {
   const working = !!edit && isActiveTask(edit.state);
   const question = edit?.state === "waiting_for_user" ? edit.question : null;
   const boxOff = !question && working;
+  // Until the style is there, a name, Default or message given meanwhile would miss it.
+  const making = !guide && (sending || importingFile);
 
   useEffect(() => {
     if (useStyleGuidesStore.getState().status === "idle") void loadLibrary();
@@ -139,6 +147,7 @@ export function StyleGuideEditorPage() {
     const importedFrom = (location.state as EditorLocationState | null)?.importedFrom;
     if (isNew) {
       createdHere.current = undefined;
+      beingMade.current = null;
       setLoaded(null);
       setEdits([]);
       setActiveEvents([]);
@@ -149,6 +158,8 @@ export function StyleGuideEditorPage() {
       setImportNote(null);
       return;
     }
+    // The style made here is already on the page, with a name that may still be being typed.
+    if (createdHere.current === styleGuideId) return;
     const cached = useStyleGuidesStore.getState().styleGuides.find(g => g.id === styleGuideId);
     setLoaded(null);
     setEdits([]);
@@ -160,7 +171,7 @@ export function StyleGuideEditorPage() {
     if (importedFrom && consumedImportKey.current !== location.key) {
       consumedImportKey.current = location.key;
       setImportNote(`Imported settings from ${importedFrom}.`);
-    } else if (!importedFrom && createdHere.current !== styleGuideId) {
+    } else if (!importedFrom) {
       setImportNote(null);
     }
     return readEditor(styleGuideId, loadAttempt, res => {
@@ -249,6 +260,13 @@ export function StyleGuideEditorPage() {
     ]);
   };
 
+  /** Opens the style this page made, with the words waiting in its box, unless the editor has gone somewhere else. */
+  const openMade = (id: string) => {
+    // Words that changed since this page closed are another new style's.
+    if (draftText(messageKey()) === lastAsk.current) moveMessageDraft(messageKey(), messageKey(id));
+    if (stillOpen.current) navigate(`/settings/styles/${id}`, { replace: true });
+  };
+
   const handleIncomingFiles = async (items: Array<File | { path: string }>) => {
     if (!items.length) return;
     setAskErr(null);
@@ -259,24 +277,34 @@ export function StyleGuideEditorPage() {
     for (const item of items) {
       const fileName = item instanceof File ? item.name : item.path.split(/[\\/]/).pop() || "file";
       if (/\.json$/i.test(fileName)) {
-        setImportingFile(true);
+        setImports(n => n + 1);
         try {
-          const targetId = latestImported?.id ?? guide?.id;
-          const res = await computerApi().importStyleGuideFile(item, { ...(targetId && { styleGuideId: targetId }), name: fileName });
+          const targetId = latestImported?.id ?? guide?.id ?? (await beingMade.current)?.id;
+          const request = computerApi().importStyleGuideFile(item, { ...(targetId && { styleGuideId: targetId }), name: fileName });
+          if (!targetId) beingMade.current = request.then(made => (made.imported ? made.styleGuide : null), () => null);
+          const res = await request;
           if (res.imported) {
             latestImported = res.styleGuide;
             latestImportedName = fileName;
+            if (!targetId) createdHere.current = res.styleGuide.id;
             setLoaded(res.styleGuide);
-            setName(res.styleGuide.name);
-            setIsDefault(res.styleGuide.isDefault);
             useStyleGuidesStore.getState().apply(res.styleGuide);
+            if (targetId) {
+              setIsDefault(res.styleGuide.isDefault);
+              continue;
+            }
+            // The file made this style: a name and Default already chosen on the page come before its own.
+            if (name.trim()) await commitName(res.styleGuide);
+            else setName(res.styleGuide.name);
+            if (isDefault) await toggleDefault(true, res.styleGuide);
+            else setIsDefault(res.styleGuide.isDefault);
             continue;
           }
         } catch (e) {
           setAskErr(errorMessage(e));
           continue;
         } finally {
-          setImportingFile(false);
+          setImports(n => n - 1);
         }
       }
       toStage.push(item);
@@ -284,10 +312,7 @@ export function StyleGuideEditorPage() {
 
     if (latestImported) {
       setImportNote(`Imported settings from ${latestImportedName}.`);
-      if (isNew) {
-        createdHere.current = latestImported.id;
-        navigate(`/settings/styles/${latestImported.id}`, { replace: true });
-      }
+      if (isNew) openMade(latestImported.id);
     }
     if (toStage.length) {
       stageItems(toStage, { keepImportNote: Boolean(latestImported) });
@@ -306,22 +331,20 @@ export function StyleGuideEditorPage() {
 
   const { over: dropping, dropProps } = useFileDropTarget(
     paths => void handleIncomingFiles(paths.map(path => ({ path }))),
+    !boxOff,
   );
 
   const exportStyleGuide = async () => {
     if (!guide) return;
     setAskErr(null);
     let definition: Record<string, unknown>;
-    if (guide.preview || guide.assets.length > 0) {
-      try {
-        const res = await computerApi().exportStyleGuide(guide.id);
-        definition = res.definition;
-      } catch (e) {
-        setAskErr(errorMessage(e));
-        return;
-      }
-    } else {
-      definition = serializeStyleGuideDefinition(guide);
+    // The engine writes it, with the style's files in it and none of this computer's folders.
+    try {
+      const res = await computerApi().exportStyleGuide(guide.id);
+      definition = res.definition;
+    } catch (e) {
+      setAskErr(errorMessage(e));
+      return;
     }
     const payload = JSON.stringify(definition, null, 2);
     const fileName = `${guide.name}.style.json`;
@@ -352,14 +375,14 @@ export function StyleGuideEditorPage() {
     useStyleGuidesStore.getState().apply(updated);
   };
 
-  const commitName = async () => {
-    if (isNew || !guide) return;
+  const commitName = async (target = guide) => {
+    if (!target) return;
     const slug = slugifyStyleGuideName(name);
     if (!slug) {
       setNameErr("Use letters or numbers");
       return;
     }
-    if (slug === guide.name) {
+    if (slug === target.name) {
       setName(slug);
       setNameErr(null);
       return;
@@ -367,7 +390,7 @@ export function StyleGuideEditorPage() {
     setSavingMeta(true);
     setNameErr(null);
     try {
-      const saved = await update(guide.id, { name: slug });
+      const saved = await update(target.id, { name: slug });
       setLoaded(saved);
       setName(saved.name);
     } catch (e) {
@@ -377,18 +400,15 @@ export function StyleGuideEditorPage() {
     }
   };
 
-  const toggleDefault = async (checked: boolean) => {
-    if (isNew || !guide) {
-      setIsDefault(checked);
-      return;
-    }
+  const toggleDefault = async (checked: boolean, target = guide) => {
     setIsDefault(checked);
+    if (!target) return;
     setSavingMeta(true);
     try {
-      const saved = await update(guide.id, { isDefault: checked });
+      const saved = await update(target.id, { isDefault: checked });
       setLoaded(saved);
     } catch (e) {
-      setIsDefault(guide.isDefault);
+      setIsDefault(target.isDefault);
       setAskErr(errorMessage(e));
     } finally {
       setSavingMeta(false);
@@ -397,7 +417,7 @@ export function StyleGuideEditorPage() {
 
   const send = async (overrideText?: string) => {
     const text = (overrideText ?? ask).trim();
-    if ((!text && stagedFiles.length === 0) || sending || boxOff) return;
+    if ((!text && stagedFiles.length === 0) || sending || making || boxOff) return;
     setAskErr(null);
     if (!question && !effective) {
       setAskErr(unavailableReason);
@@ -412,7 +432,9 @@ export function StyleGuideEditorPage() {
           ? text.split(/\s+/).slice(0, 3).join("-")
           : (stagedFiles[0]?.name.replace(/\.[^.]+$/, "") ?? "").slice(0, 48);
         const derived = requestedSlug || uniqueSlug(fallbackSeed, library);
-        targetGuide = await create({ name: derived, isDefault });
+        const request = create({ name: derived, isDefault });
+        beingMade.current = request.catch(() => null);
+        targetGuide = await request;
         createdHere.current = targetGuide.id;
         setLoaded(targetGuide);
         setName(targetGuide.name);
@@ -454,12 +476,11 @@ export function StyleGuideEditorPage() {
         setEdit(started.task);
       }
 
-      if (!overrideText) clearSentDraft(messageKey(styleGuideId), ask);
-      setStagedFiles([]);
-      if (isNew) {
-        moveMessageDraft(messageKey(styleGuideId), messageKey(targetGuide.id));
-        navigate(`/settings/styles/${targetGuide.id}`, { replace: true });
-      }
+      // A style file dropped meanwhile may have opened this style already, and the words being sent went along.
+      if (!overrideText) for (const id of [styleGuideId, targetGuide.id]) clearSentDraft(messageKey(id), ask);
+      // A file added since waits for the next message, as words typed since do.
+      setStagedFiles(prev => prev.filter(f => !stagedFiles.some(sent => sent.key === f.key)));
+      if (isNew) openMade(targetGuide.id);
     } catch (e) {
       setAskErr(errorMessage(e));
     } finally {
@@ -525,7 +546,7 @@ export function StyleGuideEditorPage() {
             aria-label="Style name"
             aria-invalid={nameErr ? true : undefined}
             value={name}
-            disabled={working || savingMeta}
+            disabled={working || savingMeta || making}
             placeholder="my-style"
             spellCheck={false}
             style={{ width: `calc(${nameFieldWidth(name, 9)}ch + 16px)` }}
@@ -540,7 +561,7 @@ export function StyleGuideEditorPage() {
         {nameErr && <span role="alert" className="text-bad text-[12px]">{nameErr}</span>}
         <label className="skill-enabled ml-2 cursor-pointer">
           <span>Default</span>
-          <Toggle checked={isDefault} onChange={checked => void toggleDefault(checked)} label="Use as default style" disabled={working || savingMeta} />
+          <Toggle checked={isDefault} onChange={checked => void toggleDefault(checked)} label="Use as default style" disabled={working || savingMeta || making} />
         </label>
         <div className="flex-1" />
         {!isNew && guide && <SyncStatus query={{ devices, kinds: ["style"], itemId: guide.id }} />}
@@ -732,7 +753,7 @@ export function StyleGuideEditorPage() {
                       className="btn-primary composer-send shrink-0"
                       aria-label="Send"
                       title="Send"
-                      disabled={sending || boxOff}
+                      disabled={sending || making || boxOff}
                       onClick={() => void send()}
                     >
                       <Icon name="arrow" size={15} />

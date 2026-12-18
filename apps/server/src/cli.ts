@@ -196,7 +196,8 @@ async function runServe(argv: string[]) {
     logMachine(line => ctx.log(line), ctx.shutdown, undefined, { dataDir });
     try { ctx.log(`[lifecycle] settings ${settingsLine(ctx.settings())}`); } catch { /* Unreadable settings are said in the ready line. */ }
   };
-  const server = serve({ fetch: app.fetch, port, hostname }, (info: AddressInfo) => {
+  // A kit's address names each item in it. Those of a big library take more than the 16 KB Node reads by default.
+  const server = serve({ fetch: app.fetch, port, hostname, serverOptions: { maxHeaderSize: 64 * 1024 } }, (info: AddressInfo) => {
     if (!headless) new DeviceLinks(ctx, info.port);
     const user = localUser(ctx);
     const token = accessToken(ctx);

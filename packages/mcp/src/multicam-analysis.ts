@@ -199,14 +199,14 @@ export function discoverMulticamCameras(timeline: Timeline, media: readonly Medi
   });
 }
 
-/** Discover all audible audio sources playing on the timeline (unmuted tracks with enabled clips at volume > 0). */
+/** Discover all audible audio sources playing on the timeline (unmuted tracks with enabled clips at volume > 0, leaving out held frames, which are silent). */
 export function discoverAudibleSources(timeline: Timeline, media: readonly MediaAsset[]): AudibleSourceInfo[] {
   const assets = new Map(media.map(m => [m.id, m]));
   const byTrackMedia = new Map<string, AudibleSourceInfo>();
   for (const track of timeline.tracks) {
     if (track.kind === "caption" || track.muted) continue;
     for (const clip of track.clips) {
-      if (clip.kind !== "media" || clip.enabled === false || !(clip.volume > 0)) continue;
+      if (clip.kind !== "media" || clip.enabled === false || clip.freezeFrame || !(clip.volume > 0)) continue;
       const asset = assets.get(clip.mediaId);
       if (!asset || !carriesAudio(asset)) continue;
       const key = `${track.id}\0${clip.mediaId}`;

@@ -1,19 +1,21 @@
 import { createHash, randomUUID } from "node:crypto";
 import { createReadStream, createWriteStream, existsSync, renameSync, unlinkSync } from "node:fs";
-import { realpath, rename, rm, stat, statfs, writeFile } from "node:fs/promises";
+import { copyFile, link, mkdtemp, realpath, rm, stat, statfs, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { basename, dirname, extname, isAbsolute, join } from "node:path";
 import { pipeline } from "node:stream/promises";
-import { fileInDirectory, heardAudio, heardAudioKey, isLinkedMedia, mediaFilePath, resolveMediaFile } from "@scarlet/render";
+import { fileInDirectory, heardAudio, heardAudioKey, isLinkedMedia, mediaFilePath, MissingFilterError, renameWithRetry, resolveMediaFileAsync } from "@scarlet/render";
 import { decodeImportFilename, importLinkFilename, type LibraryMediaFile, type User } from "@scarlet/shared";
 import { clock, hasInitialTimeline, newId, previewPixelHeight, ProjectSettings, videoFormat, type MediaAsset, type MediaKind, type Project } from "@scarlet/timeline";
 import { engineIsAlive, type Ctx } from "../context.js";
 import { now } from "../db.js";
 import { readMissingColors } from "./mediaColor.js";
+import { readMissingStills } from "./mediaStills.js";
 import { badRequest, conflict, HttpError, notFound } from "../errors.js";
 import { clip, humanDuration, logId } from "../logText.js";
+import type { ProbeResult } from "../render/adapter.js";
 import type { MediaWithStatus } from "../repo/projects.js";
 import { importTranscriptionPolicy } from "../transcribe/index.js";
-import { renameWithRetry } from "../transcribe/localModel.js";
 import { errorMessage, sameStamp } from "../util.js";
 import { actorFor, logActivity, quote } from "./activity.js";
 import { audioLane } from "./audioWork.js";
@@ -25,7 +27,7 @@ import { fingerprintInTurn } from "./fingerprintQueue.js";
 import { downloadGoogleDrive, type ResolvedGoogleDriveFile } from "./googleDrive.js";
 import { downloadImport } from "./importUrl.js";
 import { checkLibraryVideo } from "./libraryMedia.js";
-import { hasDependentMediaLinks, isProjectFile, syncLinkedMediaAllowlist } from "./mediaPath.js";
+import { hasDependentMediaLinks, isProjectFile, readsAsPattern, syncLinkedMediaAllowlist } from "./mediaPath.js";
 import { stopReadingAhead } from "./pictureAhead.js";
 import { quietProgress } from "./progressSave.js";
 import { emissionStorePaths, removeDecodes } from "./recordingAudio.js";
@@ -89,7 +91,7 @@ function deleteUrlImport(ctx: Ctx, importId: string, worker: number | null = pro
 }
 
 type ImportPolicy = Awaited<ReturnType<typeof importTranscriptionPolicy>>;
-const urlReplays = new WeakMap<Promise<MediaWithStatus>, { url: string; waiting: Set<AbortSignal> }>();
+const urlReplays = new WeakMap<Promise<MediaWithStatus>, { url: string; waiting: Set<AbortSignal>; stop: AbortController }>();
 
 /** A replacement window can arrive before the old request notices its connection closed. */
 export function joinUrlImport(running: Promise<MediaWithStatus>, url: string, signal: AbortSignal) {
@@ -97,6 +99,13 @@ export function joinUrlImport(running: Promise<MediaWithStatus>, url: string, si
   if (active && active.url !== url) throw conflict("import_changed", "This download belongs to another file. Add the file again.");
   active?.waiting.add(signal);
   return running;
+}
+
+/** Cancel a download for good, one resumed at launch too. That one belongs to no window: the request that joined it
+ * closes when the window reloads as well, so its closing can't mean Cancel. */
+export function cancelUrlImport(ctx: Ctx, projectId: string, importId: string) {
+  const running = activeImportMap(ctx).get(JSON.stringify([projectId, importId]));
+  if (running) urlReplays.get(running)?.stop.abort();
 }
 
 /** The desktop replays pending imports on startup too, including projects the background sweep skipped.
@@ -125,10 +134,12 @@ function runUrlImport(ctx: Ctx, job: PersistedUrlImport, signal?: AbortSignal, i
   const map = activeImportMap(ctx);
   const key = JSON.stringify([job.projectId, job.importId]);
   const waiting = new Set<AbortSignal>();
+  const stop = new AbortController();
   const running = (async () => {
     const transcription = initialPolicy ?? await importTranscriptionPolicy(ctx, job.cloudConsent ?? null);
     return ingestMedia(ctx, { id: job.projectId }, {
-      type: "url", url: job.url, importId: job.importId, revision: job.revision, signal,
+      type: "url", url: job.url, importId: job.importId, revision: job.revision,
+      signal: signal ? AbortSignal.any([signal, stop.signal]) : stop.signal,
     }, { name: job.name, folder: job.folder, kind: job.kind, deferFormat: job.deferFormat, by: job.by, uploadedBy: job.uploadedBy, transcription });
   })().then(media => {
     deleteUrlImport(ctx, job.importId);
@@ -136,7 +147,7 @@ function runUrlImport(ctx: Ctx, job: PersistedUrlImport, signal?: AbortSignal, i
   }, error => {
     // Keep the exact latest revision for a connected retry. An ordinary Cancel must not restart at launch.
     const handoff = error instanceof HttpError && error.code === "download_cancelled" && [...waiting].some(s => !s.aborted);
-    if (ctx.shutdown.aborted || handoff) releaseUrlImport(ctx, job.importId);
+    if (!stop.signal.aborted && (ctx.shutdown.aborted || handoff)) releaseUrlImport(ctx, job.importId);
     else ctx.db.transaction(() => {
       // Once the revision is discarded, its prefix can never be resumed. Remove it before
       // another engine can reuse the same import id and start writing a new download.
@@ -146,25 +157,29 @@ function runUrlImport(ctx: Ctx, job: PersistedUrlImport, signal?: AbortSignal, i
         if ((e as NodeJS.ErrnoException).code !== "ENOENT") ctx.log(`[ingest] couldn't remove the partial download for ${logId(job.importId)}`);
       }
     }, "immediate")();
-    throw error;
+    // A window still waiting for this download would take a closed connection as its turn to start it again.
+    throw stop.signal.aborted ? new HttpError(408, "import_cancelled", "The import was cancelled.") : error;
   }).finally(() => {
     if (map.get(key) === running) map.delete(key);
   });
-  urlReplays.set(running, { url: job.url, waiting });
+  urlReplays.set(running, { url: job.url, waiting, stop });
   map.set(key, running);
   return running;
 }
 
-function isTransientUrlError(error: unknown): boolean {
+/** `begun` says that some of the file has arrived. Offline, macOS and Windows answer that a name doesn't exist, which
+ * is also what a mistyped address gets. */
+function isTransientUrlError(error: unknown, begun = false): boolean {
   if (error instanceof HttpError) return (error.status >= 500 && error.status !== 507) || error.status === 408 || error.status === 429;
   if (!(error instanceof Error)) return false;
   if (error.name === "AbortError") return false;
   const code = (error as NodeJS.ErrnoException & { cause?: { code?: string } }).code
     ?? (error as { cause?: { code?: string } }).cause?.code
     ?? "";
-  if (["ECONNRESET", "ETIMEDOUT", "EPIPE", "ENETUNREACH", "EHOSTUNREACH", "EAI_AGAIN", "ECONNABORTED", "UND_ERR_SOCKET"].includes(code)) {
+  if (["ECONNRESET", "ETIMEDOUT", "EPIPE", "ENETDOWN", "ENETUNREACH", "EHOSTUNREACH", "EAI_AGAIN", "ECONNABORTED", "UND_ERR_SOCKET", "UND_ERR_BODY_TIMEOUT"].includes(code)) {
     return true;
   }
+  if (begun && code === "ENOTFOUND") return true;
   return /socket hang up|timed out|premature close|aborted|network|econnreset/i.test(error.message);
 }
 
@@ -279,6 +294,64 @@ export async function recoverIngest(ctx: Ctx, projectId?: string) {
       WHERE project_id = ? AND type = 'media.relinked' AND json_extract(json, '$.data.mediaId') = ? LIMIT 1`).get(projectId, id);
     await ctx.track(backgroundIngest(ctx, projectId, asset, !relinked), projectId);
   }
+  if (await retryFailedReads(ctx, projectId)) await recoverIngest(ctx, projectId);
+}
+
+/** The recordings read again since this engine started, until their drive is next away. */
+const rereads = new WeakMap<Ctx, { tried: Set<string>; looking: boolean }>();
+
+/**
+ * Put a linked recording whose first read broke off back among the unfinished once it can be read again, such as when
+ * its drive is plugged back in. It gets one more try at each launch and each time its drive comes back: a damaged file
+ * would otherwise be read over and over. One the editor has added again since is left as it is.
+ */
+async function retryFailedReads(ctx: Ctx, projectId?: string): Promise<boolean> {
+  let state = rereads.get(ctx);
+  if (!state) rereads.set(ctx, state = { tried: new Set(), looking: false });
+  // A network share that has gone away can take a minute to say so. Another round doesn't wait for it as well.
+  if (state.looking) return false;
+  state.looking = true;
+  let found = false;
+  try {
+    const failed = ctx.db.prepare(`SELECT m.id, m.project_id AS project, json_extract(m.json, '$.path') AS path
+      FROM media m JOIN projects p ON p.id = m.project_id
+      WHERE m.status = 'failed' AND (? IS NULL OR p.id = ?) AND p.deleted_at IS NULL AND NOT p.media_paused AND NOT p.archived
+        AND json_extract(m.json, '$.storage') = 'linked' AND json_extract(m.json, '$.preparation.stage') = 'fingerprint'
+        AND NOT EXISTS (SELECT 1 FROM media o WHERE o.project_id = m.project_id AND o.status <> 'failed' AND o.removed_at IS NULL
+          AND json_extract(o.json, '$.path') = json_extract(m.json, '$.path'))
+      ORDER BY m.created_at DESC, m.rowid DESC`).all(projectId ?? null, projectId ?? null) as { id: string; project: string; path: string }[];
+    // One the editor added again can have failed again. Only one of its items is read: the one in the video, else the last added.
+    const another = ctx.db.prepare(`SELECT 1 FROM media
+      WHERE project_id = ? AND status <> 'failed' AND removed_at IS NULL AND json_extract(json, '$.path') = ?`);
+    const inVideo = ctx.db.prepare(`SELECT 1 FROM projects p JOIN timeline_versions v ON v.project_id = p.id AND v.version = p.head
+      WHERE p.id = ? AND instr(v.json, ?)`);
+    const used = failed.filter(m => failed.some(o => o !== m && o.project === m.project && o.path === m.path) &&
+      inVideo.get(m.project, JSON.stringify(m.id)));
+    for (const { id } of new Set([...used, ...failed])) {
+      if (ctx.shutdown.aborted) break;
+      const media = ctx.repos.projects.getMedia(id);
+      if (!media) continue;
+      const file = await resolveMediaFileAsync(ctx.paths.media(media.projectId), media);
+      if (!file) state.tried.delete(id);
+      if (!file || state.tried.has(id)) continue;
+      const signal = ctx.mediaSignal(media.projectId);
+      const probe = await ctx.render.probeMedia(file, signal).catch(() => undefined);
+      if (signal.aborted) continue;
+      state.tried.add(id);
+      // Another drive or card can have a different recording under the same name.
+      if (probe?.kind !== media.kind || differentFile(media, probe)) continue;
+      ctx.db.transaction(() => {
+        const current = ctx.repos.projects.getMedia(id);
+        if (current?.status !== "failed" || current.path !== media.path || another.get(current.projectId, current.path)) return;
+        const { projectId, status: _s, error: _e, ...asset } = current;
+        // An earlier version kept the hash of a read it had given up on.
+        const saved = ctx.repos.projects.putMedia(projectId, { ...asset, hash: undefined, preparation: { stage: "fingerprint", fraction: 0 } }, "ingesting");
+        ctx.bus.publish({ type: "media.updated", projectId, media: saved });
+        found = true;
+      }, "immediate")();
+    }
+  } finally { state.looking = false; }
+  return found;
 }
 
 /** Resume unfinished preparations without holding up the caller. */
@@ -305,10 +378,13 @@ export function resumeImportsInBackground(ctx: Ctx, projectId?: string): void {
   void ctx.track(readMissingColors(ctx, projectId).catch(error => {
     if (!ctx.shutdown.aborted) ctx.log(`[ingest] reading the colour of earlier imports stopped part-way: ${errorMessage(error)}`);
   }));
+  void ctx.track(readMissingStills(ctx, projectId).catch(error => {
+    if (!ctx.shutdown.aborted) ctx.log(`[ingest] reading the size of earlier pictures stopped part-way: ${errorMessage(error)}`);
+  }));
 }
 
 export type IngestSource =
-  | { type: "upload"; path: string; hash: string; importId?: string }
+  | { type: "upload"; path: string; hash: string; importId?: string; /** A second name of the same file. It goes before the file's times are noted, and is put back if saving fails. */ otherName?: string }
   | { type: "path"; path: string; importId?: string; hash?: string; signal?: AbortSignal; verify?: (linkedPath?: string) => Promise<void> }
   | { type: "url"; url: string; signal?: AbortSignal; importId?: string; revision?: DownloadRevision }
   | { type: "google-drive"; file: ResolvedGoogleDriveFile; importId: string; signal: AbortSignal; onProgress: (received: number) => void };
@@ -484,6 +560,13 @@ export async function ingestMedia(
 
     let revision = source.type === "url" && strongETag(source.revision?.etag) ? source.revision : undefined;
     let attempt = 0;
+    let furthest = 0;
+    // A long download can meet many short drops. Only tries that bring in nothing new count towards giving up.
+    const reached = (bytes: number) => {
+      if (bytes <= furthest) return;
+      furthest = bytes;
+      attempt = 0;
+    };
     let restarted = false;
     while (true) {
       let resumeOffset = 0;
@@ -494,6 +577,7 @@ export async function ingestMedia(
       if (revision?.total !== undefined && resumeOffset >= revision.total) resumeOffset = 0;
       // Without a Drive checksum, a partial from an earlier attempt could belong to a different revision.
       if (drive && (resumeOffset >= drive.file.size || !(drive.file.sha256Checksum || drive.file.md5Checksum))) resumeOffset = 0;
+      reached(resumeOffset);
       let res: DownloadResponse;
       try {
         res = drive ? await downloadGoogleDrive(ctx, drive.file, downloadSignal, resumeOffset)
@@ -501,7 +585,7 @@ export async function ingestMedia(
           : await downloadImport(new URL(url), downloadSignal);
       } catch (error) {
         const retryable = resumable && attempt < maxAttempts - 1
-          && !deadline.aborted && !clientSignal?.aborted && !signal.aborted && isTransientUrlError(error);
+          && !deadline.aborted && !clientSignal?.aborted && !signal.aborted && isTransientUrlError(error, furthest > 0);
         if (retryable) {
           ctx.log(`[ingest] url import ${ids} retry ${attempt + 1}/${maxAttempts - 1} after ${why(error)}`);
           await waitAbortable(URL_IMPORT_RETRY_MS[attempt++]!, downloadSignal).catch(() => undefined);
@@ -512,8 +596,9 @@ export async function ingestMedia(
         if (deadline.aborted) throw timeout();
         if (clientSignal?.aborted) throw cancelled();
         // A lookup, connection, certificate or timeout failure is about the address, not a fault in the engine.
-        if (error instanceof HttpError || signal.aborted) throw error;
-        throw badRequest("download_failed", `Couldn’t download that URL: ${errorMessage(error)}`);
+        // So is a server that stays busy.
+        if (signal.aborted || (error instanceof HttpError && error.code !== "download_failed")) throw error;
+        throw badRequest("download_failed", error instanceof HttpError ? error.message : `Couldn’t download that URL: ${errorMessage(error)}`);
       }
 
       const appending = resumeOffset > 0 && res.statusCode === 206;
@@ -599,11 +684,12 @@ export async function ingestMedia(
           if ((drive.file.sha256Checksum && hash !== drive.file.sha256Checksum) ||
               (md5 && md5.digest("hex") !== drive.file.md5Checksum)) throw changed();
         }
-        await rename(partial, join(mediaDir, mediaId + safeExt(name)));
+        await renameWithRetry(partial, join(mediaDir, mediaId + safeExt(name)), downloadSignal);
         ctx.log(`[ingest] url import ${ids} downloaded ${received} bytes${appending ? ` (resumed from ${startOffset})` : ""} in ${humanDuration(performance.now() - began)}`);
         res.destroy();
         break;
       } catch (error) {
+        reached(received);
         const retryable = resumable && attempt < maxAttempts - 1
           && !deadline.aborted && !clientSignal?.aborted && !signal.aborted && isTransientUrlError(error);
         keepPartial = resumable && received > 0 && (ctx.shutdown.aborted || Boolean(clientSignal?.aborted) ||
@@ -631,9 +717,9 @@ export async function ingestMedia(
     if (!opts.name) name = basename(source.path);
     const destination = join(mediaDir, mediaId + safeExt(name));
     // A copy owned by another Scarlet project is cloned or copied into this project rather than linked,
-    // so deleting or moving that project never breaks this one.
+    // so deleting or moving that project never breaks this one. So is a picture that can't be read under its own name.
     const resolved = await realpath(source.path);
-    const storageMode = opts.forceLibraryCopy || isProjectFile(ctx, resolved) ? "copy" : ctx.settings().mediaStorage;
+    const storageMode = opts.forceLibraryCopy || isProjectFile(ctx, resolved) || readsAsPattern(resolved) ? "copy" : ctx.settings().mediaStorage;
     const sizeLabel = `${(info.size / 1024 / 1024).toFixed(info.size < GiB ? 0 : 1)} MB`;
     const tag = `media=${logId(mediaId)} project=${logId(project.id)}`;
     if (storageMode === "link") {
@@ -673,7 +759,13 @@ export async function ingestMedia(
   const ext = safeExt(name);
   const relPath = `${mediaId}${ext}`;
   let dest = linked && linkedPath ? linkedPath : join(mediaDir, relPath);
-  if (source.type === "upload") await rename(source.path, dest);
+  if (source.type === "upload") await renameWithRetry(source.path, dest, signal);
+  const undo = async () => {
+    // A received file is tried again under its other name.
+    if (source.type === "upload" && source.otherName) await link(dest, source.otherName).catch(() => {});
+    // Never delete a linked original file on disk.
+    if (!linked) await rm(dest, { force: true });
+  };
 
   let asset: MediaAsset;
   try {
@@ -687,12 +779,12 @@ export async function ingestMedia(
     const deferHash = !hash && (kind === "video" || kind === "audio") && probe.duration > 0;
     if (!hash && !deferHash) hash = await ctx.render.hashFile(dest, onBytesRead, signal);
     signal.throwIfAborted();
-    let fingerprintStamp: MediaAsset["fingerprintStamp"];
+    const stampOf = async () => {
+      const { size, mtimeMs, ctimeMs } = await stat(dest);
+      return { size, mtimeMs, ctimeMs };
+    };
     // A verified transfer can later supply previews and imports when Movies is unavailable.
-    if ((source.type === "path" || (source.type === "upload" && opts.saveTransferredVideo)) && source.hash) {
-      const st = await stat(dest);
-      fingerprintStamp = { size: st.size, mtimeMs: st.mtimeMs, ctimeMs: st.ctimeMs };
-    }
+    let fingerprintStamp = source.type === "path" && source.hash ? await stampOf() : undefined;
     // Videos transferred from another computer are also saved in Scarlet's default video folder (Movies/Scarlet or Videos/Scarlet)
     // so they remain available when creating or adding to other projects from another computer.
     if ((source.type === "upload" || source.type === "path") && opts.saveTransferredVideo && kind === "video" && ctx.repos.projects.header(project.id)) {
@@ -701,6 +793,7 @@ export async function ingestMedia(
         hash,
         probe,
         allowMove: source.type === "upload",
+        ...(source.type === "upload" && { otherName: source.otherName }),
         signal,
       });
       if (saved?.moved) {
@@ -708,6 +801,11 @@ export async function ingestMedia(
         linkedPath = saved.path;
         dest = saved.path;
       }
+    }
+    // Moving an upload, or removing its other name, changes its attribute time. Note its times once both are done.
+    if (source.type === "upload" && opts.saveTransferredVideo) {
+      if (source.otherName && !linked) await rm(source.otherName, { force: true }).catch(() => {});
+      fingerprintStamp = await stampOf().catch(() => undefined);
     }
     asset = {
       id: mediaId,
@@ -732,6 +830,7 @@ export async function ingestMedia(
       ...(probe.audioStreams ? { audioStreams: probe.audioStreams } : {}),
       hasAlpha: probe.hasAlpha,
       color: probe.color,
+      still: probe.still,
       provenance: opts.by,
       source: opts.source,
       uploadedBy: opts.uploadedBy,
@@ -742,13 +841,13 @@ export async function ingestMedia(
       }),
     };
   } catch (e) {
-    // Never delete a linked original file on disk.
-    if (!linked) await rm(dest, { force: true });
+    await undo();
     ctx.shutdown.throwIfAborted();
     if (clientSignal?.aborted) throw cancelled();
     // An import stopped, by its project going to the trash, says so rather than blaming the file.
     signal.throwIfAborted();
     if (e instanceof HttpError) throw e;
+    if (e instanceof MissingFilterError) throw badRequest("picture_unreadable", e.message);
     // FFprobe names the file and itself by full path. The log keeps them; the editor reads the file's own name.
     const reason = errorMessage(e);
     ctx.log(`[ingest] probe_failed media=${logId(mediaId)} project=${logId(project.id)}: ${reason}`);
@@ -785,7 +884,7 @@ export async function ingestMedia(
       return media;
     }, "immediate")();
   } catch (error) {
-    if (!linked) await rm(dest, { force: true });
+    await undo();
     throw error;
   }
   if (stored.id !== asset.id) {
@@ -813,7 +912,7 @@ const RELINK_LENGTH_SLACK_SECONDS = 0.5;
  * knows of both agrees. The transcript, the waveform and every cut stay on the file, so a different take would put them
  * on footage they weren't made for. A picture has no length, so its size is what it has to compare.
  */
-function differentFile(existing: MediaAsset, probe: Pick<MediaAsset, "kind" | "duration" | "width" | "height">): string | undefined {
+function differentFile(existing: MediaAsset, probe: Pick<ProbeResult, "kind" | "duration" | "width" | "height" | "still" | "tileSize">): string | undefined {
   const was = existing.duration, is = probe.duration;
   if (was && is && Math.abs(is - was) > RELINK_LENGTH_SLACK_SECONDS) {
     // Two lengths in the same second read apart by their tenths.
@@ -821,7 +920,11 @@ function differentFile(existing: MediaAsset, probe: Pick<MediaAsset, "kind" | "d
     const length = (seconds: number) => tenths ? `${clock(seconds)}.${Math.floor(seconds * 10 + 1e-6) % 10}` : clock(seconds);
     return `That file is ${length(is)} long and the missing one was ${length(was)}. Choose the original file.`;
   }
-  if (existing.width && existing.height && probe.width && probe.height && (probe.width !== existing.width || probe.height !== existing.height)) {
+  // An import from before Scarlet read how a still's file keeps it saved one tile's size, or a turned photo's sides swapped.
+  const { tileSize } = probe;
+  const misread = !existing.still && ((tileSize && tileSize.width === existing.width && tileSize.height === existing.height) ||
+    (probe.still?.turned && probe.width === existing.height && probe.height === existing.width));
+  if (!misread && existing.width && existing.height && probe.width && probe.height && (probe.width !== existing.width || probe.height !== existing.height)) {
     const size = `${probe.width}×${probe.height}`, sizeWas = `${existing.width}×${existing.height}`;
     return probe.kind === "image"
       ? `That picture is ${size} and the missing one was ${sizeWas}. Choose the original file.`
@@ -831,7 +934,8 @@ function differentFile(existing: MediaAsset, probe: Pick<MediaAsset, "kind" | "d
 }
 
 /**
- * Point an existing media item at a local file. Give it an independent copy of any project-owned source.
+ * Point an existing media item at a local file. Give it an independent copy of any project-owned source, and of a
+ * picture that can't be read under its own name.
  * Verifies the file exists, is readable by ffprobe, matches the asset's kind and is the recording that went missing
  * (the same bytes, or the same length and picture size) before saving.
  */
@@ -859,19 +963,27 @@ export async function relinkMedia(
   const resolved = await realpath(newPath);
   if (verify) await verify(resolved);
   const pickedName = basename(newPath);
+  // A picture that can't be read under its own name is read from a copy with another one.
+  const aside = readsAsPattern(resolved) ? await mkdtemp(join(tmpdir(), "scarlet-picture-")) : undefined;
+  const read = aside ? join(aside, `picture${extname(resolved)}`) : resolved;
   let probe: Awaited<ReturnType<Ctx["render"]["probeMedia"]>>;
   try {
-    probe = await ctx.render.probeMedia(resolved, signal);
+    if (aside) await copyFile(resolved, read);
+    probe = await ctx.render.probeMedia(read, signal);
   } catch (e) {
     ctx.shutdown.throwIfAborted();
     signal.throwIfAborted();
+    if (e instanceof MissingFilterError) throw badRequest("picture_unreadable", e.message);
     const reason = errorMessage(e);
     ctx.log(`[ingest] relink probe_failed media=${logId(mediaId)} project=${logId(projectId)}: ${reason}`);
     const bin = (e as { bin?: unknown }).bin;
     let shown = reason.replaceAll(resolved, pickedName);
+    if (aside) shown = shown.replaceAll(read, pickedName);
     if (newPath !== resolved) shown = shown.replaceAll(newPath, pickedName);
     if (typeof bin === "string" && bin) shown = shown.replaceAll(bin, basename(bin));
     throw badRequest("probe_failed", `ffprobe could not read the file: ${shown}`);
+  } finally {
+    if (aside) await rm(aside, { recursive: true, force: true }).catch(() => {});
   }
   if (probe.kind !== existing.kind) {
     throw badRequest("kind_mismatch", `${pickedName} is ${kindLabel(probe.kind)}, not ${kindLabel(existing.kind)}.`);
@@ -894,7 +1006,7 @@ export async function relinkMedia(
   let updatedAsset!: MediaAsset;
   let alreadyLocated = false;
   let refresh: (() => Promise<void>) | undefined;
-  const copy = isProjectFile(ctx, resolved) ? newId("med") + safeExt(pickedName) : undefined;
+  const copy = aside || isProjectFile(ctx, resolved) ? newId("med") + safeExt(pickedName) : undefined;
   const save = ctx.db.transaction(() => {
     // The file probe and hash can outlast the project or another Locate.
     if (!ctx.repos.projects.header(projectId)) throw notFound(`project ${projectId}`);
@@ -942,6 +1054,7 @@ export async function relinkMedia(
       audioStreams: probe.audioStreams,
       hasAlpha: probe.hasAlpha,
       color: probe.color,
+      still: probe.still,
       audioTrack,
     };
     const saved = ctx.repos.projects.putMedia(projectId, updatedAsset, deferHash ? "ingesting" : "ready");
@@ -983,7 +1096,12 @@ export async function relinkMedia(
     void ctx.track(backgroundIngest(ctx, projectId, updatedAsset, false).catch(error => {
       if (!ctx.shutdown.aborted) ctx.log(`[ingest] ${updatedAsset.id} stopped part-way after relink: ${errorMessage(error)}`);
     }), projectId);
-  } else if (stored.kind === "video") void ctx.track(prepareSourceColor(ctx, projectId, stored), projectId);
+  } else {
+    if (stored.kind === "video") void ctx.track(prepareSourceColor(ctx, projectId, stored), projectId, "unasked");
+    // It is read already. What its import hadn't got to still follows, as it does for a larger file.
+    prepareSourceProxies(ctx, [mediaId]);
+    void ctx.track(startImportTranscription(ctx, projectId, updatedAsset).then(job => job?.done).catch(() => null), projectId);
+  }
   ctx.log(`[media] ${mediaId} relinked in ${projectId}`);
   return stored;
 }
@@ -1005,7 +1123,7 @@ async function ingestInBackground(ctx: Ctx, projectId: string, asset: MediaAsset
     if (!current || current.path !== asset.path || current.storage !== asset.storage || current.status !== "ingesting" ||
         !ctx.db.prepare("SELECT 1 FROM media WHERE id = ? AND ingest_pid = ?").get(asset.id, process.pid)) return;
     const media = ctx.repos.projects.putMedia(projectId, { ...asset, transcriptId: current.transcriptId,
-      lastTranscription: current.lastTranscription, voiceRoles: current.voiceRoles,
+      lastTranscription: current.lastTranscription, wordFixes: current.wordFixes, voiceRoles: current.voiceRoles,
       graphic: current.graphic ?? asset.graphic,
       audioTrack: current.audioTrack, audioStreams: current.audioStreams ?? asset.audioStreams, preparation }, status, error);
     ctx.bus.publish({ type: "media.updated", projectId, media });
@@ -1032,17 +1150,27 @@ async function ingestInBackground(ctx: Ctx, projectId: string, asset: MediaAsset
   }
   try {
     signal.throwIfAborted();
-    if (asset.kind === "video") void ctx.track(prepareSourceColor(ctx, projectId, asset), projectId);
+    if (asset.kind === "video") void ctx.track(prepareSourceColor(ctx, projectId, asset), projectId, "unasked");
     // File-picker imports can publish several large recordings in quick succession.
     if (preparation?.stage === "fingerprint" && !asset.hash) await fingerprintInTurn(ctx, signal, async told => {
-      const { size, mtimeMs, ctimeMs } = await stat(src);
-      const report = reportStage("fingerprint");
       const hashing = performance.now();
-      asset.hash = await ctx.render.hashFile(src, bytes => { told(bytes); report(size ? bytes / size : 1); }, signal);
-      const latest = await stat(src);
-      if (!sameStamp(latest, { size, mtimeMs, ctimeMs })) throw new Error("Source changed while fingerprinting. Reimport the recording.");
-      asset.fingerprintStamp = { size, mtimeMs, ctimeMs };
-      ctx.log(`[ingest] ${logId(asset.id)} fingerprinted ${size} bytes in ${humanDuration(performance.now() - hashing)}`);
+      let before = await stat(src), earlier: string | undefined;
+      for (;;) {
+        const { size } = before, report = reportStage("fingerprint");
+        const hash = await ctx.render.hashFile(src, bytes => { told(bytes); report(size ? bytes / size : 1); }, signal);
+        const latest = await stat(src);
+        // Opening a recording in another app changes its attributes alone. Read it once more: the same bytes twice are the same recording.
+        const written = latest.size !== size || latest.mtimeMs !== before.mtimeMs;
+        if (sameStamp(latest, before) || (hash === earlier && !written)) {
+          asset.hash = hash;
+          asset.fingerprintStamp = { size, mtimeMs: latest.mtimeMs, ctimeMs: latest.ctimeMs };
+          break;
+        }
+        if (earlier || written) throw new Error("Source changed while fingerprinting. Reimport the recording.");
+        earlier = hash;
+        before = latest;
+      }
+      ctx.log(`[ingest] ${logId(asset.id)} fingerprinted ${before.size} bytes in ${humanDuration(performance.now() - hashing)}`);
     });
     let previewTrack: MediaAsset | undefined;
     if (asset.kind === "video" && !asset.previewMode && !(preparation?.stage === "waveform" && existsSync(proxy))) {
@@ -1136,7 +1264,7 @@ export async function removeProjectMedia(ctx: Ctx, projectId: string, id: string
   }
   const libraryOriginal = isLinkedMedia(media) ? undefined : fileInDirectory(ctx.paths.media(projectId), media.path);
   // A linked original may also serve another import. Leave caches keyed by that path in place.
-  const sourceFile = intent === "unreadable" ? resolveMediaFile(ctx.paths.media(projectId), media) : libraryOriginal;
+  const sourceFile = intent === "unreadable" ? await resolveMediaFileAsync(ctx.paths.media(projectId), media) : libraryOriginal;
   // Its previews, aligner emissions and speaker turns are named for the file as it is on disk, so they are found
   // before the file goes. This includes stores kept under an older spelling of the source path, and those of every
   // audio track it was heard on.

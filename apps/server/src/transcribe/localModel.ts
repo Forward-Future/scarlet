@@ -1,8 +1,8 @@
-import { hashFile } from "@scarlet/render";
+import { hashFile, renameWithRetry } from "@scarlet/render";
 import type { LocalModelStatus } from "@scarlet/shared";
 import { createHash } from "node:crypto";
 import { constants, createWriteStream, existsSync, readdirSync, lstatSync, readFileSync, statSync, type WriteStream } from "node:fs";
-import { mkdir, rename, rm, stat } from "node:fs/promises";
+import { mkdir, rm, stat } from "node:fs/promises";
 import { basename, delimiter, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { isSea } from "node:sea";
@@ -187,10 +187,7 @@ const DEFAULT_RETRY_DELAY_MS = 1_500;
 const MAX_RETRY_DELAY_MS = 15_000;
 const MAX_RETRY_AFTER_MS = 30_000;
 const DEFAULT_STALL_TIMEOUT_MS = 60_000;
-const DEFAULT_RENAME_RETRIES = 6;
-const DEFAULT_RENAME_DELAY_MS = 250;
 const RETRYABLE_HTTP_STATUSES = new Set([408, 429]);
-const RETRYABLE_RENAME_CODES = new Set(["EPERM", "EBUSY", "EACCES"]);
 const NON_RETRYABLE_FS_CODES = new Set(["ENOSPC", "EROFS", "EACCES", "EPERM"]);
 
 class DownloadError extends Error {
@@ -244,29 +241,6 @@ function waitAbortable(ms: number, signal: AbortSignal): Promise<void> {
     };
     signal.addEventListener("abort", onAbort, { once: true });
   });
-}
-
-/** Rename a finished partial model file, retrying briefly on Windows AV/indexer locks so 574 MB isn't discarded. */
-export async function renameWithRetry(
-  from: string,
-  to: string,
-  signal: AbortSignal,
-  options: { retries?: number; delayMs?: number; renameFn?: typeof rename } = {},
-): Promise<void> {
-  const retries = Math.max(1, options.retries ?? DEFAULT_RENAME_RETRIES);
-  const delayMs = Math.max(0, options.delayMs ?? DEFAULT_RENAME_DELAY_MS);
-  const doRename = options.renameFn ?? rename;
-  for (let attempt = 1; ; attempt++) {
-    signal.throwIfAborted();
-    try {
-      await doRename(from, to);
-      return;
-    } catch (error) {
-      const code = (error as NodeJS.ErrnoException)?.code;
-      if (!code || !RETRYABLE_RENAME_CODES.has(code) || attempt >= retries) throw error;
-      await waitAbortable(delayMs * attempt, signal);
-    }
-  }
 }
 
 /** One verified model per library. Only a transcription request calls get(). */

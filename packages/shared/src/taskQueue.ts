@@ -1,4 +1,5 @@
 /** Project edit queue ordering, admission policy, and wait-reason computation. */
+import { ownWords } from "./replyQuote.js";
 import { isAsideTask, type Task } from "./tasks.js";
 import { makeTimeMap, type Change, type TimeRange, type Timeline } from "@scarlet/timeline";
 
@@ -163,19 +164,25 @@ export function locatedSpot(task: Pick<QueueTask, "context">): TimedSpot | undef
   return range && { ...range, version: (marked && !marked.mediaId ? marked.version : undefined) ?? task.context.version };
 }
 
-function taskTimelineRange(task: QueueTask, changeById: (id: string) => EditLineage | undefined): TimedSpot | undefined {
-  const spot = locatedSpot(task);
-  if (spot) return spot;
-  const { changeId, editIndex, mediaId, markedRange, time, end } = task.context;
-  if (mediaId) return undefined;
-  if (markedRange && !markedRange.mediaId) return { ...normalizeRange(markedRange.start, markedRange.end), version: markedRange.version ?? task.context.version };
-  if (changeId && editIndex !== undefined) {
-    const change = changeById(changeId);
-    const range = change?.timelineEdits?.[editIndex]?.range;
-    if (range) return { ...normalizeRange(range.start, range.end), version: change?.toVersion };
-  }
-  if (time !== undefined) return { ...normalizeRange(time, end ?? time), version: task.context.version };
-  return undefined;
+/** The places a request about one cut or edit can change: the edit's own time, and a stretch marked with it, wherever that is. */
+function targetPlaces(task: QueueTask, changeById: (id: string) => EditLineage | undefined): TimedSpot[] {
+  const { changeId, editIndex, mediaId, markedRange, time, end, version } = task.context;
+  if (mediaId) return [];
+  const places: TimedSpot[] = [];
+  if (markedRange && !markedRange.mediaId) places.push({ ...normalizeRange(markedRange.start, markedRange.end), version: markedRange.version ?? version });
+  const change = changeId && editIndex !== undefined ? changeById(changeId) : undefined;
+  const range = change?.timelineEdits?.[editIndex!]?.range;
+  if (range) places.push({ ...normalizeRange(range.start, range.end), version: change!.toVersion });
+  else if (time !== undefined) places.push({ ...normalizeRange(time, end ?? time), version });
+  return places;
+}
+
+/** A later part of a pass numbers its cuts again, so two notes sent about different saves of it are matched by the footage they name. */
+function sameCallRenumbered(a: QueueTask, b: QueueTask, mapSpot?: SpotRangeMapper): boolean {
+  if (a.context.cutIndex === undefined || b.context.cutIndex === undefined || a.context.changeId === b.context.changeId
+    || threadOfRequest(a) !== threadOfRequest(b)) return false;
+  const [x, y] = [a, b].map(({ context: { time, end, version } }) => time === undefined ? undefined : { ...normalizeRange(time, end ?? time), version });
+  return !!x && !!y && !!rangesConflict(x, y, 0, mapSpot);
 }
 
 export type SpotRangeMapper = (range: TimeRange, fromVersion: string, toVersion: string) => TimeRange | null | undefined;
@@ -277,7 +284,7 @@ function wholeScopeConflictsWithSpot(whole: QueueTask, spot: TimedSpot, mapSpot?
     return true;
   }
   const text = message ?? whole.instruction;
-  return !!text && BROAD_DIALOGUE_CUT_RE.test(text);
+  return !!text && BROAD_DIALOGUE_CUT_RE.test(ownWords(text));
 }
 
 /** True when a request is known to cut dialogue, whatever else it does. */
@@ -305,7 +312,8 @@ function differentLayers(a: QueueTask, b: QueueTask): boolean {
  * A call's revision saves into its pass, so it takes turns with any request in the pass's thread (the run still
  * making the pass, or a reply to it) and works beside a request about the whole video in another thread. Two requests
  * about the whole video that may change the same part of it (`differentLayers`), and two about the same cut or edit,
- * keep the order they were asked in. What counts as the same cut or edit comes from requestTargetKey. Says why they take turns (`TurnReason`), or undefined when they don't.
+ * keep the order they were asked in. What counts as the same cut or edit comes from requestTargetKey, and for a call
+ * a later part of the pass numbered again, from the footage (`sameCallRenumbered`). Says why they take turns (`TurnReason`), or undefined when they don't.
  */
 function takeTurns<T extends QueueTask, C extends QueueChange>(
   a: T, aKey: string | undefined, aSpot: TimedSpot | undefined,
@@ -316,7 +324,7 @@ function takeTurns<T extends QueueTask, C extends QueueChange>(
   mapSpot?: SpotRangeMapper,
 ): TurnReason | undefined {
   const sameThread = threadOfRequest(a) === threadOfRequest(b);
-  if (aKey !== undefined && bKey !== undefined) return aKey === bKey ? "same-edit" : undefined;
+  if (aKey !== undefined && bKey !== undefined) return aKey === bKey || sameCallRenumbered(a, b, mapSpot) ? "same-edit" : undefined;
   if (aSpot !== undefined && bSpot !== undefined) {
     return sameThread ? "same-thread" : rangesConflict(aSpot, bSpot, SPOT_CONFLICT_MARGIN_S, mapSpot) ? "nearby" : undefined;
   }
@@ -326,8 +334,7 @@ function takeTurns<T extends QueueTask, C extends QueueChange>(
   if ((aKey !== undefined && bSpot !== undefined) || (bKey !== undefined && aSpot !== undefined)) {
     if (sameThread) return "same-thread";
     const [edit, spot] = aKey !== undefined ? [a, bSpot!] : [b, aSpot!];
-    const range = taskTimelineRange(edit, changeById);
-    return range && rangesConflict(range, spot, SPOT_CONFLICT_MARGIN_S, mapSpot) ? "nearby" : undefined;
+    return targetPlaces(edit, changeById).some(place => rangesConflict(place, spot, SPOT_CONFLICT_MARGIN_S, mapSpot)) ? "nearby" : undefined;
   }
   if (aKey !== undefined || bKey !== undefined) {
     const key = aKey ?? bKey!;

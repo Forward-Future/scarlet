@@ -18,7 +18,7 @@ function setup(fps = 30, camera: Partial<HandoffSource> = {}) {
 }
 
 function items(xml: string) {
-  return [...xml.matchAll(/<clipitem id="([^"]+)">([\s\S]*?)<\/clipitem>/g)].map(([, id, body]) => {
+  return [...xml.matchAll(/<clipitem id="([^"]+)"[^>]*>([\s\S]*?)<\/clipitem>/g)].map(([, id, body]) => {
     const range = /<start>(\d+)<\/start><end>(\d+)<\/end><in>(\d+)<\/in><out>(\d+)<\/out>/.exec(body!)!;
     return {
       id, body, range: range.slice(1).map(Number),
@@ -26,6 +26,14 @@ function items(xml: string) {
       channel: Number(/<sourcetrack>.*?<trackindex>(\d+)<\/trackindex>/.exec(body!)?.[1] ?? 0),
     };
   });
+}
+
+/** Each sound track: what marks it, the output it plays to, and the channel type of each of its clips. */
+function audioTracks(xml: string) {
+  return [...xml.matchAll(/<track([^>]*)>([\s\S]*?)<\/track>/g)].filter(([, , body]) => body!.includes("<sourcetrack>")).map(([, attributes, body]) => ({
+    attributes: attributes!.trim(), output: Number(/<outputchannelindex>(\d)<\/outputchannelindex>$/.exec(body!)?.[1]) || undefined,
+    clips: [...body!.matchAll(/<clipitem id="[^"]+"(?: premiereChannelType="(\w+)")?>/g)].map(m => m[1]),
+  }));
 }
 
 describe("Premiere linked timelines", () => {
@@ -99,6 +107,16 @@ describe("Premiere linked timelines", () => {
     expect(a!.body).toContain("<when>300</when><value>0</value>");
   });
 
+  it("starts a hold near the end of a recording on its own frame, moving as far as it had by where it stops", () => {
+    const { render, picture } = setup(30, { duration: 20, audioChannels: 1 });
+    picture.push(makeMediaClip("cam", 19.5, 24.5, 3, { freezeFrame: true, keyframes: [
+      { time: 0, transform: { scale: 1 }, ease: "linear" }, { time: 5, transform: { scale: 2 }, ease: "linear" }] }));
+    const [held] = items(render());
+    expect(held!.range).toEqual([90, 105, 585, 600]);
+    const zoom = held!.body!.split("<parameterid>scale</parameterid>")[1]!.split("</parameter>")[0]!;
+    expect([...zoom.matchAll(/<when>(\d+)<\/when><value>([^<]+)<\/value>/g)].map(m => m.slice(1).map(Number))).toEqual([[585, 100], [600, 110]]);
+  });
+
   it("keeps the sound audible between overlapping fades on a trimmed take", () => {
     const { render, picture } = setup(30, { audioChannels: 1 });
     picture.push(makeMediaClip("cam", 5, 9, 0, { audioFadeIn: 4, audioFadeOut: 4 }));
@@ -117,6 +135,48 @@ describe("Premiere linked timelines", () => {
     expect(items(render()).map(r => r.channel)).toEqual([0, 0, 0, 0, 3]);
     sources.get("cam")!.audioStreams = 0;
     expect(items(render()).map(r => r.channel)).toEqual([0, 0, 0, 0]);
+  });
+
+  it("marks the two channels of a stereo recording as one stereo track, also where a mono one shares it", () => {
+    const { project, sources, render, picture } = setup();
+    project.media.push({ id: "phone", kind: "video", path: "phone.mov", name: "Phone", hasAudio: true });
+    sources.set("phone", { ...sources.get("cam")!, url: "file:///Media/phone.mov", fileName: "phone.mov", audioChannels: 1 });
+    picture.push(makeMediaClip("cam", 0, 2, 0), makeMediaClip("phone", 0, 2, 2), makeMediaClip("cam", 4, 6, 4));
+    const xml = render();
+    expect(xml).toContain('<sequence id="sequence-1" explodedTracks="true">');
+    expect(xml).toContain("<audio><numOutputChannels>2</numOutputChannels><format>");
+    expect(audioTracks(xml)).toEqual([
+      { attributes: 'currentExplodedTrackIndex="0" totalExplodedTrackCount="2" premiereTrackType="Stereo"', output: 1, clips: ["stereo", "mono", "stereo"] },
+      { attributes: 'currentExplodedTrackIndex="1" totalExplodedTrackCount="2" premiereTrackType="Stereo"', output: 2, clips: ["stereo", "stereo"] },
+    ]);
+  });
+
+  it("marks the finished mix as one stereo track, or as mono in a mono project", () => {
+    const { project, sources, timeline, picture } = setup();
+    picture.push(makeMediaClip("cam", 0, 2, 0), makeMediaClip("cam", 5, 7, 2));
+    const mixed = (audioChannels: 1 | 2) => toPremiereXml(project, timeline, sources, undefined, undefined, {
+      url: "file:///mix.wav", fileName: "Final mix.wav", hasVideo: false, hasAudio: true, audioChannels, audioRate: 48000, duration: 4 });
+    expect(mixed(2)).toContain('<sequence id="sequence-1" explodedTracks="true">');
+    expect(audioTracks(mixed(2))).toEqual([0, 1].map(half => ({
+      attributes: `currentExplodedTrackIndex="${half}" totalExplodedTrackCount="2" premiereTrackType="Stereo"`, output: half + 1, clips: ["stereo", "stereo"] })));
+    expect(audioTracks(mixed(1))).toEqual([{ attributes: "", output: undefined, clips: ["mono", "mono"] }]);
+  });
+
+  it("leaves two tracks as they were when they hold halves of different stereo pairs", () => {
+    const { project, sources, render, picture } = setup(30, { audioStreams: 2, audioStreamChannels: [1, 2] });
+    project.media[0]!.audioTrack = "all";
+    project.media.push({ id: "phone", kind: "video", path: "phone.mov", name: "Phone", hasAudio: true });
+    sources.set("phone", { ...sources.get("cam")!, url: "file:///Media/phone.mov", fileName: "phone.mov", audioStreams: 1, audioStreamChannels: [2] });
+    picture.push(makeMediaClip("cam", 0, 2, 0));
+    // On its own the pair sits on the second and third tracks, after the mono microphone.
+    expect(audioTracks(render()).map(t => [t.output, t.clips])).toEqual([[undefined, ["mono"]], [1, ["stereo"]], [2, ["stereo"]]]);
+    picture.push(makeMediaClip("phone", 0, 2, 2));
+    expect(render()).toContain('<sequence id="sequence-1">');
+    expect(audioTracks(render())).toEqual([
+      { attributes: "", output: undefined, clips: ["mono", undefined] },
+      { attributes: "", output: undefined, clips: [undefined, undefined] },
+      { attributes: "", output: undefined, clips: [undefined] },
+    ]);
   });
 
   it("bounds exceptionally wide channel layouts and tells the editor what the linked timeline includes", () => {

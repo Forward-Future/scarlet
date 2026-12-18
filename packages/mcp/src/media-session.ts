@@ -19,20 +19,25 @@ import {
   intervalCandidates,
   sourceToTimeline as clipSourceToTimeline,
   timelineToSource,
+  type AudioTrackSelection,
+  type MediaAsset,
   type TimeRange,
   type Timeline,
   type TimelineOp,
   type Transcript,
   type TranscriptWord,
 } from "@scarlet/timeline";
-import { isTag } from "./analysis.js";
+import { audibleMediaClips, isTag } from "./analysis.js";
 import type { DialogueEvidence } from "./dialogue-decisions.js";
 import {
+  audioTrackOf,
+  clipAudioStream,
   clipEdgeSound,
   dialogueAudioStream,
   dialogueClips,
   joinEvidence,
   NoCachedSpeech,
+  unreadRanges,
   type JoinPage,
 } from "./dialogue-join.js";
 import type { DialoguePlanSources } from "./dialogue-plan.js";
@@ -51,6 +56,7 @@ import {
 } from "./gap-sound.js";
 import { levelPoints, transcriptionNote, type SessionErrorHelpers } from "./media-state.js";
 import { Lanes } from "./review-prep.js";
+import { callStopped, currentCall } from "./stopped-calls.js";
 import { newClipEdges } from "./timeline-validation.js";
 import { describeError, MediaPreparing, raceTimeout } from "./tool-result.js";
 import { wordDigest } from "./transcript-digest.js";
@@ -91,11 +97,12 @@ export function createMediaSession(deps: MediaSessionDeps) {
   const target = new AsyncLocalStorage<Mix>();
   async function onMix<T>(name: string, run: () => Promise<T>) {
     const mix = (await client.branches(projectId)).branches.find(b => b.name === name);
-    if (!mix?.head || !mix.settings) throw new Error(`Mix "${name}" has no saved version. Check mix_manage list.`);
+    if (!mix?.head || !mix.settings) throw new Error(`Mix "${name}" has no saved version. Check mix_list.`);
     return target.run(mix, run);
   }
   const getProject = async () => {
     const result = await client.projectInfo(projectId);
+    dropOtherTracks(result.project.media);
     const mix = target.getStore();
     if (!mix) return result;
     return { project: { ...result.project, branch: mix.name, branchId: mix.branchId, head: mix.head, settings: mix.settings! } };
@@ -113,12 +120,17 @@ export function createMediaSession(deps: MediaSessionDeps) {
    * still merge these edits correctly instead of misplacing them.
    */
   let lastTimeline: Timeline | undefined;
+  /** The same for each mix a call named. The engine refuses an edit of one that has changed since. */
+  const mixBases = new Map<string, string>();
   /**
    * Only the agent's own looks move it: timeline_get, timeline_at and project_get, as `fromVersion` says. Reads sent
    * together can answer in any order, so the one asked for last holds, and a save that moves the video on clears it.
    */
   let baseAsked = 0, baseHeld = 0;
   const nextBaseAsk = () => ++baseAsked;
+  /** The version the agent last looked at, though a save has cleared the base since: it shows which edits it has seen.
+   * Kept for each mix a call named, and under "" for the open one. */
+  const looked = new Map<string, string>();
   // A pass can inspect many shots together, then frame them one by one. A save elsewhere moves
   // the editing base but says nothing about which version of each picture the pass saw.
   const pictures = new Map<number, { version: string; asked: number }>();
@@ -147,15 +159,47 @@ export function createMediaSession(deps: MediaSessionDeps) {
     if (byVersion.size) return Array.from(byVersion, ([version, times]) => ({ version, times }));
   }
 
-  function moveBase(timeline: Timeline | null | undefined, asked = ++baseAsked) {
-    if (target.getStore() || asked < baseHeld) return;
+  function holdBase(timeline: Timeline | null | undefined, asked: number) {
+    if (asked < baseHeld) return;
     baseHeld = asked;
     lastTimeline = timeline && timeline.version !== "draft" ? timeline : undefined;
   }
 
+  /** `mix` is the one that moved, where that isn't the open one. */
+  function moveBase(timeline: Timeline | null | undefined, asked = ++baseAsked, mix = target.getStore()?.name) {
+    // Nobody hears what a stopped call read or saved.
+    if (callStopped()) return;
+    if (mix) {
+      if (timeline) mixBases.set(mix, timeline.version);
+      else mixBases.delete(mix);
+      return;
+    }
+    if (timeline && asked >= baseHeld) looked.set("", timeline.version);
+    holdBase(timeline, asked);
+  }
+
+  /**
+   * For a save about to be sent, written on `written`. It returns how to say that the video moved on. The engine takes a
+   * save whole, and a call stopped after that says nothing of it: the next edit is then still written on the version the
+   * agent last looked at, not on one it never heard of.
+   */
+  function aboutToSave(written: Timeline | null, asked = ++baseAsked) {
+    if (target.getStore()) return () => moveBase(undefined);
+    const stop = currentCall.getStore()?.stop, seen = lastTimeline ?? written;
+    let moved = asked;
+    stop?.addEventListener("abort", () => holdBase(seen, moved), { once: true });
+    return () => moveBase(undefined, moved = ++baseAsked);
+  }
+
   /** The agent's own read of a version: edits it proposes next are based on it. */
   async function getTimeline(version?: string): Promise<Timeline> {
-    if (target.getStore()) return peekTimeline(version ?? "head");
+    const mix = target.getStore();
+    if (mix) {
+      const timeline = await peekTimeline(version ?? "head");
+      if (!callStopped()) looked.set(mix.name, timeline.version);
+      moveBase(timeline);
+      return timeline;
+    }
     if (lastTimeline && version === lastTimeline.version && version !== "head") return lastTimeline;
     const asked = ++baseAsked;
     const { timeline } = await client.timeline(projectId, version ?? "head");
@@ -191,7 +235,8 @@ export function createMediaSession(deps: MediaSessionDeps) {
 
   /** The version an edit goes on when none is given: the one the agent last read, or else head. */
   async function baseTimeline(): Promise<Timeline> {
-    return target.getStore() ? peekTimeline("head") : lastTimeline ?? await peekTimeline("head");
+    const mix = target.getStore();
+    return mix ? peekTimeline(mixBases.get(mix.name) ?? "head") : lastTimeline ?? await peekTimeline("head");
   }
 
   async function headTimelineOrNull(): Promise<Timeline | null> {
@@ -468,7 +513,21 @@ export function createMediaSession(deps: MediaSessionDeps) {
    * even without a scan. Only the first audio stream is measured; other streams keep needing a scan.
    */
   const measured: JoinPage[] = [];
+  /** The list each of those pages took its words from. */
+  const wordsMeasured = new WeakMap<JoinPage, TranscriptWord[] | null>();
   const measuring = new Map<string, Promise<JoinPage | undefined>>();
+  /**
+   * Drops what was read of a recording on another audio track than the one chosen for it now. The editor can choose one
+   * mid-task, and so can the model, to hear a guest: the first track's quiet then let a cut through the guest's words.
+   * The scan stays through a new transcript of the same track, as a spelling put right makes.
+   */
+  function dropOtherTracks(media: MediaAsset[]) {
+    const chosen = new Map(media.map(asset => [asset.id, audioTrackOf(asset)]));
+    for (const pages of [evidence.scans, measured]) for (let i = pages.length - 1; i >= 0; i--) {
+      const { mediaId, audioTrack } = pages[i]!;
+      if (audioTrack !== undefined && chosen.has(mediaId) && audioTrack !== chosen.get(mediaId)) pages.splice(i, 1);
+    }
+  }
   /** Prepared levels in five-minute stretches of a recording, read once each, with the levels speech and the room sit at in each. */
   const levelChunks = new Map<string, Promise<{ levels: GapLevels; speech: number; room: number }>>();
   /** Where each recording ends, from the project's media. Undefined when the project doesn't say. */
@@ -605,11 +664,11 @@ export function createMediaSession(deps: MediaSessionDeps) {
   let measuringMedia: Promise<Map<string, Inventory[number]>> | undefined;
   const indexMedia = (assets: Inventory) => new Map(assets.map(asset => [asset.id, asset]));
   const mediaIndex = () => measuringMedia ??= client.media(projectId)
-    .then(({ media }) => indexMedia(media)).finally(() => { measuringMedia = undefined; });
+    .then(({ media }) => { dropOtherTracks(media); return indexMedia(media); }).finally(() => { measuringMedia = undefined; });
   type EdgePoint = { mediaId: string; t: number };
   /** What of a page says where it reads: enough to tell whether it covers a point. */
   type Reach = Pick<JoinPage, "mediaId" | "audioStream" | "start" | "end"> & { edges?: unknown };
-  type EdgeWindow = { mediaId: string; from: number; to: number; key: string };
+  type EdgeWindow = { mediaId: string; from: number; to: number; audioTrack: AudioTrackSelection; key: string };
   /** The window a point's edge needs read, or undefined when its source has no sound to read or a page already covers it. */
   function windowFor({ mediaId, t }: EdgePoint, media: Map<string, Inventory[number]>, pages: readonly Reach[]): EdgeWindow | undefined {
     const asset = media.get(mediaId);
@@ -618,14 +677,14 @@ export function createMediaSession(deps: MediaSessionDeps) {
     // A second either side, as far as the recording goes: a window can't reach before its start or past its end.
     const covered = (p: Reach) => p.mediaId === mediaId && (p.audioStream ?? 0) === 0 && p.edges && p.start <= Math.max(0, t - 1) && p.end >= Math.min(asset.duration!, t + 1);
     if (pages.some(covered)) return;
-    const from = Math.max(0, Math.floor(t) - 2), to = Math.min(asset.duration, Math.floor(t) + 3);
-    return { mediaId, from, to, key: JSON.stringify([mediaId, from, to]) };
+    const from = Math.max(0, Math.floor(t) - 2), to = Math.min(asset.duration, Math.floor(t) + 3), audioTrack = audioTrackOf(asset);
+    return { mediaId, from, to, audioTrack, key: JSON.stringify([mediaId, from, to, audioTrack]) };
   }
   /**
    * Reads one window's levels and words, once while it is being read, and keeps the page it makes. `kept` hears of the
    * page just before it joins the others.
    */
-  function measureWindow({ mediaId, from, to, key }: EdgeWindow, kept?: (page: JoinPage) => void): Promise<JoinPage | undefined> {
+  function measureWindow({ mediaId, from, to, audioTrack, key }: EdgeWindow, kept?: (page: JoinPage) => void): Promise<JoinPage | undefined> {
     let job = measuring.get(key);
     if (!job) {
       job = (async () => {
@@ -637,7 +696,8 @@ export function createMediaSession(deps: MediaSessionDeps) {
         })]);
         const edges = joinEvidence((words ?? []).filter(w => w.end > from && w.start < to), wf);
         if (!edges) return undefined;
-        const page: JoinPage = { mediaId, start: from, end: to, audioStream: 0, edges };
+        const page: JoinPage = { mediaId, start: from, end: to, audioStream: 0, audioTrack, edges };
+        wordsMeasured.set(page, words);
         kept?.(page);
         measured.push(page);
         return page;
@@ -646,9 +706,28 @@ export function createMediaSession(deps: MediaSessionDeps) {
     }
     return job;
   }
+  /**
+   * Drops the pages these points could be judged on whose words have changed. The engine's last save of a transcript can
+   * add a word it had missed beside an edge already measured, and a transcript can arrive after an edge was measured
+   * without one: a cut through its word then went in. It costs one short read a recording in each tool call, which
+   * `checkedWords` shares.
+   */
+  async function dropChangedPages(points: EdgePoint[]) {
+    const wordless = new Set(measured.flatMap(p => wordsMeasured.get(p) ? [] : [p.mediaId]));
+    await Promise.all([...new Set(points.map(p => p.mediaId))].filter(id => wordLists.has(id) || wordless.has(id)).map(async mediaId => {
+      const words = await transcriptWords(mediaId, false).catch(withoutOnce(`failed to read the words of ${mediaId} beside an edge`, null));
+      const beside = (list: TranscriptWord[] | null | undefined, page: JoinPage) => wordDigest((list ?? []).filter(w => w.end > page.start && w.start < page.end));
+      for (let i = measured.length - 1; words && i >= 0; i--) {
+        const page = measured[i]!, read = wordsMeasured.get(page);
+        if (page.mediaId !== mediaId || read === words) continue;
+        if (beside(read, page) === beside(words, page)) wordsMeasured.set(page, words);
+        else measured.splice(i, 1);
+      }
+    }));
+  }
   async function measureAround(points: EdgePoint[], knownMedia?: Inventory) {
     if (!points.length) return;
-    const media = knownMedia ? indexMedia(knownMedia) : await mediaIndex();
+    const [media] = await Promise.all([knownMedia ? indexMedia(knownMedia) : mediaIndex(), dropChangedPages(points)]);
     const pages = joinPages();
     await Promise.all(points.map(point => {
       const window = windowFor(point, media, pages);
@@ -675,7 +754,7 @@ export function createMediaSession(deps: MediaSessionDeps) {
     const ahead = new Map<string, Promise<JoinPage | undefined>>();
     const visible = () => joinPages().filter(page => !early.has(page));
     const planned = (async () => {
-      const media = await mediaIndex();
+      const [media] = await Promise.all([mediaIndex(), dropChangedPages(points.flat())]);
       const assumed: Reach[] = [];
       for (const wanted of points) {
         const pages = [...joinPages(), ...assumed];
@@ -716,11 +795,10 @@ export function createMediaSession(deps: MediaSessionDeps) {
   }
   /** Read the whole interval after the preceding word, even when a long pause puts it outside an ordinary edge reading. */
   async function outgoingPausePages(tl: Timeline, project: ProjectDetail["project"], at: number) {
-    const { clips, streams } = dialogueClips(tl, project);
+    const { clips, assets } = dialogueClips(tl, project);
     const outgoing = clips.filter(clip => clip.timelineIn < at && clip.timelineIn + clipDuration(clip) >= at - 1e-6);
     async function wordsThrough(clip: (typeof clips)[number], edge: number) {
-      const stream = dialogueAudioStream(clip) ?? streams.get(clip.mediaId);
-      if (stream !== 0) throw new Error("Word and level measurements are unavailable for this audio stream.");
+      if (clipAudioStream(clip, assets.get(clip.mediaId)) !== 0) throw new Error("Word and level measurements are unavailable for this audio stream.");
       return await transcriptWords(clip.mediaId, false, edge, edgeWaitMs) ?? [];
     }
     const starts = await Promise.all(outgoing.map(async clip => {
@@ -749,6 +827,9 @@ export function createMediaSession(deps: MediaSessionDeps) {
     }));
     return pages.flat();
   }
+  /** Where a version plays sound nothing was read from. Only a clip with an audio track of its own can, so no other version asks for the project. */
+  const unreadSound = async (tl: Timeline) =>
+    audibleMediaClips(tl).some(c => c.audioTrack !== undefined) ? unreadRanges(tl, (await getProject()).project) : [];
   /**
    * The new clip edges of a save that cut through sound (clipEdgeSound), each measured on its own recording. A
    * recording that can't be measured refuses nothing: the edit goes ahead as asked.
@@ -760,8 +841,7 @@ export function createMediaSession(deps: MediaSessionDeps) {
     await measureAround(edges.map(e => ({ mediaId: e.mediaId, t: e.source })));
     const pages = joinPages();
     return edges.flatMap(e => {
-      const asset = project.media.find(m => m.id === e.mediaId);
-      const found = clipEdgeSound(pages, e.mediaId, e.stream ?? (asset && dialogueAudioStream(asset)) ?? 0, e.source, e.side);
+      const found = e.stream !== undefined && clipEdgeSound(pages, e.mediaId, e.stream, e.source, e.side);
       return found ? [{ ...e, ...found }] : [];
     });
   }
@@ -796,12 +876,14 @@ export function createMediaSession(deps: MediaSessionDeps) {
     getProject,
     getHeader,
     get lastTimeline() { return lastTimeline; },
+    get looked() { return looked.get(target.getStore()?.name ?? ""); },
     get localRange() { return localRange; },
     set localRange(value) { localRange = value; },
     nextBaseAsk,
     sawPictures,
     framingReads,
     moveBase,
+    aboutToSave,
     getTimeline,
     peekTimeline,
     cutAnchor,
@@ -829,10 +911,12 @@ export function createMediaSession(deps: MediaSessionDeps) {
     readQuietPhrases,
     trimQuietPhrase,
     measureAround,
+    dropOtherTracks,
     joinPages,
     measureTimeline,
     measureTimelinesInOrder,
     outgoingPausePages,
+    unreadSound,
     edgesInSound,
     edgeInSoundText,
     planSources,

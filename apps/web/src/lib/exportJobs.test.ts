@@ -1,8 +1,8 @@
 // @vitest-environment happy-dom
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { fullRenderContext, ScarletApiError, type Render } from "@scarlet/shared";
 import { flushAppLog, startAppLog, stopAppLog } from "./appLog";
-import { api, clientForDevice } from "./client";
+import { api, clientForDevice, connectDesktopEngine, localApi } from "./client";
 import { rememberDevice } from "./deviceScope";
 import { lastLinkedExport, rememberLinkedExport } from "./exportDownload";
 import { pendingExports, rememberExport, type PendingExport } from "./exportRecovery";
@@ -63,8 +63,8 @@ it("saves a finished render to the place the editor picked and tells the engine 
   expect(asked.keep).toHaveBeenCalledExactlyOnceWith(4);
   expect(asked.request).toHaveBeenCalledExactlyOnceWith(PRJ, expect.objectContaining({ kind: "export", quality: "delivery", version: project.project.head, export: { name: NAME, ...DESTINATION } }));
   expect(asked.save).toHaveBeenCalledExactlyOnceWith(4, api.renderFileUrl("rnd_export"));
-  // The result says which video it is the export of.
-  expect(job()).toEqual({ phase: "done", path: DESTINATION.path, context: fullRenderContext(project.project) });
+  // The result says which video it is the export of, and of which mix.
+  expect(job()).toEqual({ phase: "done", path: DESTINATION.path, context: fullRenderContext(project.project), mix: "main" });
   expect(asked.release).toHaveBeenCalledExactlyOnceWith("rnd_export", asked.request.mock.calls[0]![1].owner);
   // The ticket was used up by the save: there is nothing left to discard, and nothing went wrong to log.
   expect(asked.discard).not.toHaveBeenCalled();
@@ -365,7 +365,7 @@ it("takes the finished render from the socket without waiting to ask", async () 
     await vi.advanceTimersByTimeAsync(0);
     await running;
     expect(poll).not.toHaveBeenCalled();
-    expect(job()).toEqual({ phase: "done", path: DESTINATION.path, context: fullRenderContext(project.project) });
+    expect(job()).toEqual({ phase: "done", path: DESTINATION.path, context: fullRenderContext(project.project), mix: "main" });
   } finally {
     vi.useRealTimers();
   }
@@ -502,7 +502,7 @@ it("saves the file again when the engine went away under the save, and shows a f
   await exporting;
   expect(there).toHaveBeenCalledTimes(2);
   expect(asked.save).toHaveBeenCalledTimes(2);
-  expect(job()).toEqual({ phase: "done", path: DESTINATION.path, context: fullRenderContext(project.project) });
+  expect(job()).toEqual({ phase: "done", path: DESTINATION.path, context: fullRenderContext(project.project), mix: "main" });
   expect(logged()).toEqual([ended("done")]);
 
   // A folder that can't be written is the editor's to see, at once and with the engine there throughout.
@@ -767,6 +767,120 @@ it("follows an approved retry on its own computer even when Scarlet restarts in 
   expect(lastLinkedExport(device, PRJ)).toBeUndefined();
   expect(release).toHaveBeenCalledExactlyOnceWith(render.id, pending.request.owner);
   expect(pendingExports()).toEqual([]);
+});
+
+const STUDIO = "12345678-1234-4123-8123-123456789abc";
+/** Open a page of another computer, or of none. The window loads again for it and keeps nothing it had in memory. */
+function openPage(address: string) {
+  vi.useFakeTimers();
+  vi.clearAllTimers();
+  onTestFinished(() => {
+    vi.useRealTimers();
+    history.replaceState(null, "", "/");
+    connectDesktopEngine(window.location.origin, "");
+  });
+  useExports.setState({ jobs: {} });
+  useUiStore.setState({ exportNotice: null });
+  history.replaceState(null, "", address);
+  connectDesktopEngine("http://127.0.0.1:4111", "token");
+  vi.spyOn(localApi(), "recordCheckpoint").mockResolvedValue();
+}
+/** Start an export on the page that is open, and return it as its computer then lists it. */
+async function startExport(device: string): Promise<Render> {
+  const request = vi.spyOn(api, "requestRender").mockResolvedValue({ render });
+  void exportFile(project, video);
+  await vi.waitFor(() => expect(job(device)).toMatchObject({ phase: "rendering", progress: 0.3 }));
+  return { ...render, export: { owner: request.mock.calls[0]![1].owner!, name: NAME, ticket: DESTINATION.ticket } };
+}
+
+it.each([
+  ["a linked project's export from Projects", STUDIO, `/p/${PRJ}?device=${STUDIO}`, "/"],
+  // The copy on the other computer has the same id.
+  ["this computer's export from a linked project", "", `/p/${PRJ}`, `/p/${PRJ}?device=${STUDIO}`],
+])("finishes %s, where the editor chose and once", async (_, device, from, to) => {
+  openPage(from);
+  const owed = await startExport(device);
+  openPage(to);
+  const owner = clientForDevice(device);
+  vi.spyOn(api, "exports").mockResolvedValue({ renders: [] });
+  vi.spyOn(owner, "exports").mockResolvedValue({ renders: [owed] });
+  const release = vi.spyOn(owner, "releaseRender").mockResolvedValue();
+  vi.spyOn(owner, "render").mockResolvedValue({ render: { ...owed, state: "done", progress: 1 } });
+  await Promise.all([resumeExports(), resumeExports()]);
+  await vi.waitFor(() => expect(job(device)).toMatchObject({ phase: "done", path: DESTINATION.path }), { timeout: 3_000 });
+  expect(asked.save).toHaveBeenCalledExactlyOnceWith(DESTINATION.ticket, owner.renderFileUrl(render.id));
+  expect(release).toHaveBeenCalledExactlyOnceWith(render.id, owed.export!.owner);
+  expect(useUiStore.getState().exportNotice).toMatchObject({ projectId: PRJ, path: DESTINATION.path, format: "mp4" });
+  expect(desktop.chooseVideoExport).toHaveBeenCalledOnce();
+  expect(pendingExports()).toEqual([]);
+});
+
+it("keeps an export that stops while the editor is elsewhere until its project can say why", async () => {
+  openPage(`/p/${PRJ}?device=${STUDIO}`);
+  const owed = await startExport(STUDIO);
+  const stopped: Render = { ...owed, state: "failed", error: "The encoder crashed" };
+  openPage("/");
+  vi.spyOn(api, "exports").mockResolvedValue({ renders: [] });
+  const peer = clientForDevice(STUDIO);
+  const list = vi.spyOn(peer, "exports").mockResolvedValue({ renders: [owed] });
+  const poll = vi.spyOn(peer, "render").mockResolvedValue({ render: stopped });
+  const releasedAway = vi.spyOn(peer, "releaseRender").mockResolvedValue();
+  await resumeExports();
+  await vi.waitFor(() => expect(poll).toHaveBeenCalledOnce(), { timeout: 3_000 });
+  await vi.waitFor(() => expect(job(STUDIO)?.phase).not.toBe("rendering"));
+  // The link comes back: there is still nowhere to show it.
+  list.mockResolvedValue({ renders: [stopped] });
+  await resumeExports();
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(releasedAway).not.toHaveBeenCalled();
+  expect(asked.discard).not.toHaveBeenCalled();
+  expect(logged().filter(line => line.includes("The encoder crashed"))).toHaveLength(1);
+
+  openPage(`/p/${PRJ}?device=${STUDIO}`);
+  vi.spyOn(api, "exports").mockResolvedValue({ renders: [stopped] });
+  const release = vi.spyOn(api, "releaseRender").mockResolvedValue();
+  await resumeExports();
+  await vi.waitFor(() => expect(job(STUDIO)).toMatchObject({ phase: "failed", error: "The encoder crashed" }));
+  await vi.waitFor(() => expect(asked.discard).toHaveBeenCalledExactlyOnceWith(DESTINATION.ticket));
+  expect(release).toHaveBeenCalledExactlyOnceWith(render.id, owed.export!.owner);
+  expect(asked.save).not.toHaveBeenCalled();
+  expect(pendingExports()).toEqual([]);
+});
+
+it("asks a computer that is away for the export it accepted once it is back", async () => {
+  openPage(`/p/${PRJ}?device=${STUDIO}`);
+  const owed = await startExport(STUDIO);
+  openPage("/");
+  vi.spyOn(api, "exports").mockResolvedValue({ renders: [] });
+  const peer = clientForDevice(STUDIO);
+  const list = vi.spyOn(peer, "exports").mockRejectedValue(offline);
+  vi.spyOn(peer, "releaseRender").mockResolvedValue();
+  await resumeExports();
+  await resumeExports();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(list).toHaveBeenCalledOnce();
+  // It isn't known to be interrupted: nothing asks the editor to resume it.
+  expect(job(STUDIO)).toBeUndefined();
+  list.mockResolvedValue({ renders: [{ ...owed, state: "done", progress: 1 }] });
+  window.dispatchEvent(new Event("scarlet:device-change"));
+  await vi.waitFor(() => expect(job(STUDIO)?.phase).toBe("done"));
+  expect(list).toHaveBeenCalledTimes(2);
+  expect(asked.save).toHaveBeenCalledOnce();
+});
+
+it("forgets an accepted export its computer no longer owes", async () => {
+  openPage(`/p/${PRJ}?device=${STUDIO}`);
+  const owed = await startExport(STUDIO);
+  expect(pendingExports()).toMatchObject([{ device: STUDIO, renderId: render.id, request: { owner: owed.export!.owner } }]);
+  // The folder it goes to is only ever the desktop's to know.
+  expect(JSON.stringify(localStorage)).not.toContain("/Users/me");
+  openPage("/");
+  vi.spyOn(api, "exports").mockResolvedValue({ renders: [] });
+  vi.spyOn(clientForDevice(STUDIO), "exports").mockResolvedValue({ renders: [] });
+  await resumeExports();
+  await vi.waitFor(() => expect(pendingExports()).toEqual([]));
+  expect(job(STUDIO)).toBeUndefined();
+  expect(asked.save).not.toHaveBeenCalled();
 });
 
 it("keeps the previous host download when a recovered export fails before the project opens", async () => {

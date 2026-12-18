@@ -4,6 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { buildDb } from "../../lib/mock/fixtures";
 import { api } from "../../lib/client";
+import { player } from "../../lib/player";
 import { useProjectStore } from "../../stores/project";
 import { VersionSwitcher } from "./VersionSwitcher";
 
@@ -115,6 +116,9 @@ it("creates a 9:16 version with Enter, switches back, renames, and deletes clean
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(renameInput, "Reels");
     renameInput.dispatchEvent(new Event("input", { bubbles: true }));
   });
+  // Esc that only puts away an input method's suggestions leaves the name being typed.
+  await act(async () => { renameInput.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", keyCode: 229, bubbles: true })); });
+  expect(el.querySelector(".version-rename-input")).toBe(renameInput);
   await act(async () => {
     el.querySelector<HTMLFormElement>(".version-rename-form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
   });
@@ -381,6 +385,42 @@ it("updates the version list live on branches.updated without switching away fro
   const clip1 = rows.find(r => r.textContent?.includes("Clip 1 - Hot take"))!;
   expect(clip1.textContent).toContain("16:9");
   expect(clip1.querySelector(".version-row-editing")?.textContent).toBe("Editing");
+});
+
+it("leaves the open mix as it is when another one is deleted, and moves on when it goes itself", async () => {
+  const db = buildDb();
+  const project = { ...db.projects[0]!, branch: "main" };
+  const main = { name: "main", branchId: "mix_main", head: project.head, settings: project.settings };
+  let branches = [main, { ...main, name: "Short", branchId: "mix_short" }, { ...main, name: "Teaser", branchId: "mix_teaser" }];
+  let open = "main";
+  vi.spyOn(api, "branches").mockImplementation(async () => ({ branches }));
+  vi.spyOn(api, "deleteBranch").mockImplementation(async (_id, name) => {
+    branches = branches.filter(b => b.name !== name);
+    if (open === name) open = branches[0]!.name;
+    return { project: { ...project, branch: open } };
+  });
+  const pause = vi.spyOn(player, "pause");
+  const switched = vi.fn();
+  useProjectStore.setState({ current: {
+    id: project.id, project, timeline: null, media: project.media, changes: [], notes: [], renders: [], tasks: [], taskEvents: {}, branches,
+  } });
+  await act(async () => { root.render(<VersionSwitcher onSwitched={switched} />); });
+  const remove = async (name: string) => {
+    await click(el.querySelector(".version-pill")!);
+    await click(el.querySelector(`button[aria-label="Delete ${name}"]`)!);
+    await click([...document.querySelectorAll("button")].find(b => b.textContent?.trim() === "Delete mix")!);
+    expect(branches.map(b => b.name)).not.toContain(name);
+  };
+  // The video playing and the edit open belong to Main, which stays.
+  await remove("Short");
+  expect(pause).not.toHaveBeenCalled();
+  expect(switched).not.toHaveBeenCalled();
+
+  open = "Teaser";
+  await act(async () => useProjectStore.setState(s => ({ current: { ...s.current!, project: { ...project, branch: open } } })));
+  await remove("Teaser");
+  expect(pause).toHaveBeenCalled();
+  expect(switched).toHaveBeenCalledTimes(1);
 });
 
 it("keeps a replacement mix when the original name is reused during confirmation", async () => {

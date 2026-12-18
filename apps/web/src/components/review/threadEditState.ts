@@ -8,6 +8,7 @@ import { reviewKey, useKeepState } from "../../lib/keptEdits";
 import { momentIndex } from "../../lib/editMoments";
 import { isActiveTask, isWorkingTask } from "../../lib/taskRun";
 import { useProjectStore } from "../../stores/project";
+import { READ_AGAIN_AFTER_MS } from "../../stores/projectHelpers";
 import { useShownCutStore } from "../../stores/shownCut";
 
 export type ListedEdit = Omit<ThreadEdit, "at">;
@@ -48,10 +49,19 @@ export function useThreadEdits(projectId: string, thread: Thread | undefined, ne
   const own = useThreadEditKey(projectId, null, thread);
   const asked = useRef<{ key: string; own: string }>(undefined);
   const wanted = needed || asked.current?.own !== own ? key : asked.current.key;
+  // Nothing else asks for a list whose read failed, so it is read again here: a few times by itself, and anew each time
+  // the connection returns. `misses` counts the failed reads since the list was first asked for or the connection returned.
+  const [attempt, setAttempt] = useState(0);
+  const misses = useRef(0);
   useEffect(() => {
     if (!head || !applied || !thread) return;
+    if (asked.current?.key !== key) misses.current = 0;
     asked.current = { key, own };
-    let live = true;
+    let live = true, missed = false, waiting: ReturnType<typeof setTimeout> | undefined;
+    const again = () => setAttempt(n => n + 1);
+    // Heard while the read is out too: one asked for before the connection returned can fail after it.
+    const onReconnected = () => { misses.current = 0; if (missed) again(); };
+    window.addEventListener("scarlet:reconnected", onReconnected);
     requestThreadEdits(key, projectId, thread.id).then(result => {
       if (!live) return;
       setOpening(false);
@@ -70,9 +80,17 @@ export function useThreadEdits(projectId: string, thread: Thread | undefined, ne
       // is numbered as the timeline is, and a read that failed once, as while the engine restarts, must not swap it
       // for the saved list, which counts differently.
       if (live) setLoaded(had => had?.threadId === thread.id && had.edits ? had : { key, threadId: thread.id });
+      if (!live) return;
+      missed = true;
+      const wait = READ_AGAIN_AFTER_MS[misses.current++];
+      if (wait !== undefined) waiting = setTimeout(again, wait);
     });
-    return () => { live = false; };
-  }, [wanted]); // eslint-disable-line react-hooks/exhaustive-deps
+    return () => {
+      live = false;
+      clearTimeout(waiting);
+      window.removeEventListener("scarlet:reconnected", onReconnected);
+    };
+  }, [wanted, attempt]); // eslint-disable-line react-hooks/exhaustive-deps
   // While a new list loads, keep the engine's numbering and the flags the editor saw. A flagged edit shows while its
   // request still works: "N need you" counts it from the moment it lands. The working cut can move twice before a list
   // lands (a Reject taken straight back with ⌘Z), and the list that lands is then for the cut in between: it still

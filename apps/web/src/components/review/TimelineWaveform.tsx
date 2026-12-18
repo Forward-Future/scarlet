@@ -67,7 +67,7 @@ export function audioSpans({ source, timeline, media, original }: WaveformMedia,
       if (clip?.kind !== "media" || clip.freezeFrame) continue;
       const asset = assets.get(clip.mediaId);
       if (asset) {
-        spans.push({ id: asset.id, track: asset.audioTrack ?? 0, start: from, end: to, ...timing(clip), gain: 1, fadeIn: 0, fadeOut: 0, ingesting: asset.status === "ingesting" });
+        spans.push({ id: asset.id, track: clip.audioTrack ?? asset.audioTrack ?? 0, start: from, end: to, ...timing(clip), gain: 1, fadeIn: 0, fadeOut: 0, ingesting: asset.status === "ingesting" });
       }
     }
     return spans;
@@ -79,7 +79,7 @@ export function audioSpans({ source, timeline, media, original }: WaveformMedia,
       const asset = assets.get(clip.mediaId);
       const out = clipEnd(clip);
       if (!asset || clip.timelineIn >= end || out <= start) continue;
-      spans.push({ id: clip.mediaId, track: asset.audioTrack ?? 0, start: clip.timelineIn, end: out, ...timing(clip),
+      spans.push({ id: clip.mediaId, track: clip.audioTrack ?? asset.audioTrack ?? 0, start: clip.timelineIn, end: out, ...timing(clip),
         gain: clip.volume, fadeIn: clip.audioFadeIn, fadeOut: clip.audioFadeOut,
         ...(clip.volumeKeyframes?.length && { levels: clip.volumeKeyframes }), ingesting: asset.status === "ingesting" });
     }
@@ -89,8 +89,11 @@ export function audioSpans({ source, timeline, media, original }: WaveformMedia,
 
 type PeakWindow = { id: string; track: AudioTrackSelection; from: number; to: number };
 type PeakRead = PeakWindow & { points: number; read: Promise<WaveformResponse>; value?: WaveformResponse };
-type RecordingPeaks = { track: AudioTrackSelection; windows: WaveformResponse[] };
+type RecordingPeaks = { windows: WaveformResponse[] };
 export type PeakMap = Map<string, RecordingPeaks>;
+
+/** Clips can play different tracks of one recording, so its peaks are kept by both. */
+const peaksKey = ({ id, track }: { id: string; track?: AudioTrackSelection }) => track ? `${id}:t${track}` : id;
 
 // Budget the sample pairs (peak and RMS), not the source count. Eight MiB at two numbers per pair.
 // The current view also keeps its own references, so a long mix can still draw after cache eviction.
@@ -101,9 +104,9 @@ let cachedPairs = 0;
 function forget(entry: PeakRead) {
   if (!recent.delete(entry)) return;
   cachedPairs -= entry.points;
-  const entries = byRecording.get(entry.id)!;
+  const entries = byRecording.get(peaksKey(entry))!;
   entries.delete(entry);
-  if (!entries.size) byRecording.delete(entry.id);
+  if (!entries.size) byRecording.delete(peaksKey(entry));
 }
 
 /** How much coarser than asked a window read already may be and still answer: a few bars more per bucket than drawn. */
@@ -130,11 +133,10 @@ function peaksWithin(wave: WaveformResponse, from: number, to: number): Waveform
 export function sourcePeaks(id: string, from: number, to: number, track: AudioTrackSelection = 0) {
   const points = peakPoints(from, to);
   const density = COARSE_ENOUGH * points / (to - from);
+  const key = peaksKey({ id, track });
   let entry: PeakRead | undefined;
-  // The engine answers for the currently selected track. Drop other tracks, including in-flight reads.
-  for (const held of byRecording.get(id) ?? []) {
-    if (held.track !== track) forget(held);
-    else if (held.from <= from && held.to >= to && held.points / (held.to - held.from) >= density
+  for (const held of byRecording.get(key) ?? []) {
+    if (held.from <= from && held.to >= to && held.points / (held.to - held.from) >= density
       && (!entry || held.points / (held.to - held.from) > entry.points / (entry.to - entry.from))) entry = held;
   }
   if (entry) {
@@ -144,7 +146,7 @@ export function sourcePeaks(id: string, from: number, to: number, track: AudioTr
   }
   const record: PeakRead = {
     id, track, from, to, points,
-    read: api.waveform(id, from, to, points).then(wave => {
+    read: api.waveform(id, from, to, points, false, false, { audioTrack: track }).then(wave => {
       record.value = wave;
       return wave;
     }).catch(error => {
@@ -152,9 +154,9 @@ export function sourcePeaks(id: string, from: number, to: number, track: AudioTr
       throw error;
     }),
   };
-  const entries = byRecording.get(id) ?? new Set<PeakRead>();
+  const entries = byRecording.get(key) ?? new Set<PeakRead>();
   entries.add(record);
-  byRecording.set(id, entries);
+  byRecording.set(key, entries);
   recent.add(record);
   cachedPairs += points;
   while (cachedPairs > MAX_PEAK_PAIRS) forget(recent.values().next().value!);
@@ -173,9 +175,9 @@ function sourceWindows(spans: Span[], start: number, end: number) {
     const first = sourceTime(span, a), last = sourceTime(span, b);
     const from = Math.min(first, last), to = Math.max(first, last);
     if (to <= from) continue;
-    const list = sources.get(span.id) ?? [];
+    const list = sources.get(peaksKey(span)) ?? [];
     list.push({ id: span.id, track: span.track, from, to });
-    sources.set(span.id, list);
+    sources.set(peaksKey(span), list);
   }
   const windows: PeakWindow[] = [];
   for (const list of sources.values()) {
@@ -194,30 +196,29 @@ function sourceWindows(spans: Span[], start: number, end: number) {
   return windows;
 }
 
-function addWindow(results: PeakMap, { id, track }: PeakWindow, wave: WaveformResponse) {
-  const recording = results.get(id) ?? { track, windows: [] };
+function addWindow(results: PeakMap, range: PeakWindow, wave: WaveformResponse) {
+  const recording = results.get(peaksKey(range)) ?? { windows: [] };
   // A broad overview can cover both excerpts while only one has a finer read. Use the finest
   // available samples for that excerpt regardless of window order or which request finished first.
   if (recording.windows.includes(wave)) return;
   recording.windows.push(wave);
   if (recording.windows.length > 1) recording.windows.sort((a, b) => b.peaks.length / (b.to - b.from) - a.peaks.length / (a.to - a.from));
-  results.set(id, recording);
+  results.set(peaksKey(range), recording);
 }
 
-function coveringWave(current: PeakMap | undefined, { id, from, to, track }: PeakWindow) {
-  const held = current?.get(id);
-  if (held?.track === track) return held.windows.find(wave => wave.from <= from + 1e-6 && wave.to >= to - 1e-6);
+function coveringWave(current: PeakMap | undefined, range: PeakWindow) {
+  return current?.get(peaksKey(range))?.windows.find(wave => wave.from <= range.from + 1e-6 && wave.to >= range.to - 1e-6);
 }
 
 /** Reuse covering arrays directly while moving. The bar sampler already restricts reads to the visible times. */
 export function cachedPeaks(spans: Span[], start: number, end: number, current?: PeakMap) {
   const results: PeakMap = new Map();
   for (const range of sourceWindows(spans, start, end)) {
-    const { id, from, to, track } = range;
+    const { from, to } = range;
     let best = coveringWave(current, range);
     let density = best ? best.peaks.length / (best.to - best.from) : 0;
-    for (const entry of byRecording.get(id) ?? []) {
-      if (entry.track !== track || !entry.value || entry.from > from + 1e-6 || entry.to < to - 1e-6) continue;
+    for (const entry of byRecording.get(peaksKey(range)) ?? []) {
+      if (!entry.value || entry.from > from + 1e-6 || entry.to < to - 1e-6) continue;
       const rate = entry.points / (entry.to - entry.from);
       if (rate > density) { best = entry.value; density = rate; }
     }
@@ -256,7 +257,7 @@ function samplesForSpan(recording: RecordingPeaks | WaveformResponse | undefined
   return recording.windows.find(wave => wave.from <= middle && wave.to >= middle);
 }
 
-export function waveformBars(spans: Omit<Span, "track">[], waves: ReadonlyMap<string, RecordingPeaks | WaveformResponse>, start: number, duration: number, count: number) {
+export function waveformBars(spans: (Omit<Span, "track"> & Partial<Pick<Span, "track">>)[], waves: ReadonlyMap<string, RecordingPeaks | WaveformResponse>, start: number, duration: number, count: number) {
   const peaks = new Float32Array(count);
   const energy = new Float32Array(count);
   const bodyEnergy = new Float32Array(count);
@@ -264,7 +265,7 @@ export function waveformBars(spans: Omit<Span, "track">[], waves: ReadonlyMap<st
   const cutEdges = new Map<number, { time: number; delta: number }[]>();
   const step = duration / count;
   for (const span of spans) {
-    const wave = samplesForSpan(waves.get(span.id), span, start, start + duration);
+    const wave = samplesForSpan(waves.get(peaksKey(span)), span, start, start + duration);
     if (!wave?.peaks.length || wave.to <= wave.from || step <= 0) continue;
     const samplesPerSecond = wave.peaks.length / (wave.to - wave.from);
     const hasRms = !!wave.rms?.length;
@@ -461,7 +462,8 @@ export const TimelineWaveform = memo(function TimelineWaveform({ timeline, sourc
       const heard = [...here, ...other].filter(span => Math.min(until, span.end) - Math.max(visibleStart, span.start) > 1e-6);
       const known = cachedPeaks(heard, visibleStart, until, loaded?.waves);
       // A read that failed stays silent, as it was before the move.
-      if (heard.some(span => !known.has(span.id) && !(loaded?.spans.some(s => s.id === span.id) && !loaded.waves.has(span.id)))) return;
+      const failed = (key: string) => loaded?.spans.some(span => peaksKey(span) === key) && !loaded.waves.has(key);
+      if (heard.map(peaksKey).some(key => !known.has(key) && !failed(key))) return;
       waves = known;
     }
     if (!waves) return;

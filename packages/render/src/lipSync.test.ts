@@ -2,7 +2,7 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { bestShift, correlationAt, curvePeak, detrendSignal, hasUsableSpeech, lipSyncCurve, lipSyncStretch, resolveFfmpeg, runCapture } from "./index.js";
+import { bestShift, correlationAt, curvePeak, detrendSignal, hasUsableSpeech, lipSyncCurve, lipSyncStretch, mouthMotion, resolveFfmpeg, runCapture } from "./index.js";
 
 /** Syllables: on and off in runs of 3 to 12 frames, the same every time. */
 function talking(frames: number) {
@@ -95,6 +95,49 @@ it("measures a recording whose sound runs ahead of a moving mouth", async () => 
     expect(reading.soundLeads).toBeGreaterThan(lead - 1.5 / fps);
     expect(reading.soundLeads).toBeLessThan(lead + 1.5 / fps);
     expect(reading.match).toBeGreaterThan(reading.matchInSync + 0.3);
+    // A camcorder's stream has no index, and a seek gives its pictures from the next key picture on, here a second after the stretch starts.
+    const tape = join(dir, "talking.mts");
+    await runCapture(ffmpeg, ["-v", "error", "-i", file, "-an", "-c:v", "libx264", "-g", "60", "-keyint_min", "60", "-sc_threshold", "0", "-threads", "1", tape]);
+    const [moves, onTape] = await Promise.all([file, tape].map(async from => Array.from(await mouthMotion(from, { start: 1, end: 3 }, { box: [0.3, 0.4, 0.7, 0.95], width: W, height: H, fps }), v => v > 1 ? "m" : ".").join("")));
+    expect(moves!.slice(0, 30)).toContain("m.");
+    expect(onTape).toBe(moves);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+it.each([24, 30, 60])("reads a recording in time as in time at %i frames a second", async fps => {
+  const dir = await mkdtemp(join(tmpdir(), "scarlet-lip-sync-"));
+  try {
+    const seconds = 20, frames = fps * seconds, rate = 16000, W = 96, H = 54;
+    let seed = 101;
+    const next = () => (seed = (seed * 1103515245 + 12345) % 2 ** 31) / 2 ** 31;
+    // Syllables, each opening the mouth and closing it again, some after a pause. The voice is as loud as the mouth is open.
+    const syllables: Array<{ at: number; half: number; size: number }> = [];
+    for (let at = 0; at < seconds;) {
+      at += 0.12 + 0.16 * next() + (next() < 0.12 ? 0.3 + 0.5 * next() : 0);
+      syllables.push({ at, half: 0.05 + 0.05 * next(), size: 0.4 + 0.6 * next() });
+    }
+    const open = (t: number) => Math.max(0, ...syllables.map(({ at, half, size }) => Math.abs(t - at) < half ? size * (0.5 + 0.5 * Math.cos(Math.PI * (t - at) / half)) : 0));
+    // Lips around a dark mouth with teeth at its top, as tall as it is open in the moment each picture is taken.
+    const picture = Buffer.alloc(W * H * frames, 150);
+    for (let f = 0; f < frames; f++) {
+      const tall = 2 + 12 * open(f / fps);
+      for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+        const from = ((x - 48) / 20) ** 2 + ((y - 37) / tall) ** 2;
+        if (from < 1.5) picture[(f * H + y) * W + x] = from >= 1 ? 105 : y - 37 < -0.45 * tall ? 215 : 25;
+      }
+    }
+    const sound = Buffer.alloc(2 * rate * seconds);
+    for (let s = 0; s < rate * seconds; s++) sound.writeInt16LE(Math.round(12000 * open(s / rate) * Math.sin(2 * Math.PI * 220 * s / rate)), 2 * s);
+    const raw = join(dir, "mouth.gray"), file = join(dir, "talking.mp4");
+    await writeFile(raw, picture);
+    await runCapture(resolveFfmpeg(), ["-v", "error", "-f", "rawvideo", "-pix_fmt", "gray", "-s", `${W}x${H}`, "-r", String(fps), "-i", raw,
+      "-f", "s16le", "-ar", String(rate), "-ac", "1", "-i", "pipe:0", "-map", "0:v", "-map", "1:a",
+      "-c:v", "libx264", "-crf", "18", "-pix_fmt", "yuv420p", "-threads", "1", "-c:a", "aac", file], { stdin: sound });
+    const reading = await lipSyncStretch(file, { start: 1, end: seconds - 1 }, { box: [0.2, 0.35, 0.8, 1], width: W, height: H, fps, maxShift: 1.5 });
+    expect(Math.abs(reading.soundLeads)).toBeLessThan(1 / fps / 3);
+    expect(reading.match - reading.matchInSync).toBeLessThan(0.02);
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

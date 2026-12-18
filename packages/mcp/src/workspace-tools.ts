@@ -13,8 +13,14 @@ import {
   DEFAULT_RESULT_CHARS,
   EXPORT_OFFER,
   findBuiltInStyleSound,
+  followsHeader,
+  keepHeaderLines,
   MediaPreferenceRequest,
+  parseFrontmatter,
+  reviseSkillContent,
+  ScarletApiError,
   SkillAppendRequest,
+  skillCommands,
   SkillPatchRequest,
   SkillSlug,
   SkillTextEditRequest,
@@ -28,6 +34,7 @@ import {
   type AgentCapabilities,
   AgentId,
   type EditActionRequest,
+  type RunChoice,
   type ScarletClient,
   type ServerSettings,
   type Skill,
@@ -53,6 +60,8 @@ export interface WorkspaceToolsDeps {
   exported?(path: string): void;
   /** Posts one of Scarlet's words to the editor on the task, as `task_log` does (`open_export`'s button). */
   postEvent?(ev: Omit<TaskEvent, "taskId">): Promise<{ posted: boolean; error?: string }>;
+  /** The version of each skill this session read or saved, by id. A whole save written from it goes over no later one. */
+  skillVersions: Map<string, number>;
 }
 
 function clipJson(payload: unknown, maxChars: number): string {
@@ -74,11 +83,18 @@ async function resolveDefaultAgent(client: ScarletClient, task?: Task): Promise<
   return "claude";
 }
 
-async function resolveSkillIdsByName(client: ScarletClient, projectId: string, names?: string[]): Promise<string[] | undefined> {
-  if (!names?.length) return undefined;
+/**
+ * The skills asked for by name or id, and any the request's own words name with /name, as the chat finds them when it
+ * sends one. A skill asked for that isn't turned on is refused: the request would start without it, and nothing would
+ * say so. A slash word may name something else, such as Scarlet's own commands.
+ */
+async function resolveSkillIdsByName(client: ScarletClient, projectId: string, words: string, asked: string[] = []): Promise<string[] | undefined> {
+  const names = [...asked, ...skillCommands(words).map(c => c.name).filter(Boolean)];
+  if (!names.length) return undefined;
   const { skills } = await client.skills({ projectId });
   const enabled = skills.filter(s => s.enabled);
   const out: string[] = [];
+  const missing: string[] = [];
   const seen = new Set<string>();
   for (const raw of names) {
     const token = raw.trim();
@@ -88,8 +104,9 @@ async function resolveSkillIdsByName(client: ScarletClient, projectId: string, n
     if (match && !seen.has(match.id)) {
       seen.add(match.id);
       out.push(match.id);
-    }
+    } else if (!match && asked.includes(raw)) missing.push(`"${token}"`);
   }
+  if (missing.length) throw new Error(`No skill that is turned on is called ${missing.join(" or ")}. Nothing was queued or changed. skills_list gives the names.`);
   return out.length ? out : undefined;
 }
 
@@ -102,11 +119,22 @@ async function findSkill(client: ScarletClient, projectId: string, skillIdOrName
   return match;
 }
 
+/**
+ * A project's settings and a mix's have no background: the engine would drop one and answer as if it had saved it.
+ * timeline_propose saves on one mix only (`here`), so another mix needs a request of its own.
+ */
+const refuseBackground = (background: string, here?: string, mix = here) => errorText(
+  `The background color is part of each mix's timeline, so nothing was saved: ${mix === here
+    ? `set it there with timeline_propose ${JSON.stringify({ op: "setTimeline", patch: { background } })}`
+    : `timeline_propose changes only "${here}" from here, and run_task can set it on "${mix}"`}.`);
+
 export function registerWorkspaceTools(deps: WorkspaceToolsDeps) {
-  const { tool, client, projectId, taskId, task, caps, session, artifactDir, exported, postEvent } = deps;
+  const { tool, client, projectId, taskId, task, caps, session, artifactDir, exported, postEvent, skillVersions } = deps;
   const maxChars = caps.resultChars ?? DEFAULT_RESULT_CHARS;
   const currentTaskId = taskId ?? task?.id;
   const currentBranch = task?.context.branch;
+  /** An outside client has no mix of its own: its edits go on the one the project has open. */
+  const ownMix = async () => currentBranch ?? (await client.projectInfo(projectId)).project.branch ?? "main";
 
   // -- Edits (Needs review / Working / Done) -------------------
 
@@ -295,7 +323,8 @@ export function registerWorkspaceTools(deps: WorkspaceToolsDeps) {
         || args.action === "unapprove_change"
         || (args.action === "decide_calls" && res.applied);
       if (mutatesTimeline && !res.needsManualEdit) {
-        session.moveBase(undefined);
+        const own = await ownMix();
+        session.moveBase(undefined, undefined, res.branch === own ? undefined : res.branch);
       }
       return json(res);
     },
@@ -387,15 +416,17 @@ export function registerWorkspaceTools(deps: WorkspaceToolsDeps) {
           return json({ action: "delete", deleted: args.name, activeBranch: project.branch, head: project.head });
         }
         case "update_settings": {
+          if (args.background !== undefined) {
+            return refuseBackground(args.background, currentBranch ?? (await client.projectInfo(projectId)).project.branch ?? "main", args.name);
+          }
           const settings: Partial<ProjectSettings> = {
             ...(args.aspect !== undefined && { aspect: args.aspect }),
             ...(args.width !== undefined && { width: args.width }),
             ...(args.height !== undefined && { height: args.height }),
             ...(args.fps !== undefined && { fps: args.fps }),
-            ...(args.background !== undefined && { background: args.background }),
           };
           if (!Object.keys(settings).length) {
-            return errorText("Provide at least one setting (aspect, width, height, fps, or background) for update_settings.");
+            return errorText("Provide at least one setting (aspect, width, height, or fps) for update_settings.");
           }
           const { project } = await client.updateBranch(projectId, args.name, { settings });
           const { branches } = await client.branches(projectId);
@@ -411,7 +442,7 @@ export function registerWorkspaceTools(deps: WorkspaceToolsDeps) {
           const target = branches.find(b => b.name === args.name);
           if (!target) return errorText(`Mix "${args.name}" was not found. Call mix_list to see available mixes.`);
           const agent = await resolveDefaultAgent(client, task);
-          const skillIds = await resolveSkillIdsByName(client, projectId, args.skills);
+          const skillIds = await resolveSkillIdsByName(client, projectId, args.instruction, args.skills);
           const rootId = task ? (task.resumeRootId ?? task.id) : undefined;
           const { task: created } = await client.createTask(projectId, {
             kind: "edit",
@@ -472,18 +503,13 @@ export function registerWorkspaceTools(deps: WorkspaceToolsDeps) {
     },
     async ({ action, version, branch }) => {
       const { branches } = await client.branches(projectId);
-      let targetBranch = branch ?? currentBranch;
-      if (!targetBranch) {
-        const { project } = await client.projectInfo(projectId);
-        targetBranch = project.branch ?? "main";
-      }
+      const own = await ownMix();
+      const targetBranch = branch ?? own;
       const found = branches.find(b => b.name === targetBranch);
       if (!found) return errorText(`Mix "${targetBranch}" was not found.`);
       if (!found.head) return errorText(`Mix "${targetBranch}" has no head version yet.`);
       const res = await client.historyEdit(projectId, version, action, found.head, targetBranch, { allowBackgroundBranch: true });
-      if (!currentBranch || targetBranch === currentBranch) {
-        session.moveBase(res.timeline ?? undefined);
-      }
+      session.moveBase(res.timeline ?? undefined, undefined, targetBranch === own ? undefined : targetBranch);
       return json({
         action,
         branch: targetBranch,
@@ -524,6 +550,7 @@ export function registerWorkspaceTools(deps: WorkspaceToolsDeps) {
         editingPaused: ws.summary.editingPaused,
         counts: ws.summary.tasks,
         totalTasks: ws.tasks?.length ?? 0,
+        ...(handOffs && { totalHandOffs: ws.handOffs?.length ?? 0 }),
         tasks,
         ...(handOffs && { handOffs }),
       }, maxChars));
@@ -565,13 +592,18 @@ export function registerWorkspaceTools(deps: WorkspaceToolsDeps) {
         }
         case "retry": {
           if (!args.taskId) return errorText("Provide `taskId` for retry.");
-          const choice = args.agent ? { agent: args.agent, ...(args.model && { model: args.model }) } : {};
+          let choice: RunChoice = args.agent ? { agent: args.agent, ...(args.model && { model: args.model }) } : {};
+          if (args.model && !args.agent) {
+            // The engine takes a model only with its agent: the request's own. On the model it already has, it keeps its effort and speed.
+            const { task: asked } = await client.task(args.taskId, "none");
+            if (args.model !== asked.model) choice = { agent: asked.agent, model: args.model };
+          }
           const { task: retried } = await client.retryTask(args.taskId, choice);
           return json({ action: "retry", originalTaskId: args.taskId, taskId: retried.id, state: retried.state, agent: retried.agent, model: retried.model });
         }
         case "reword": {
           if (!args.taskId || !args.text) return errorText("Provide `taskId` and `text` for reword.");
-          const skillIds = await resolveSkillIdsByName(client, projectId, args.skills);
+          const skillIds = await resolveSkillIdsByName(client, projectId, args.text, args.skills);
           const { task: updated } = await client.rewordTask(args.taskId, args.text, skillIds);
           return json({ action: "reword", taskId: updated.id, state: updated.state, instruction: updated.instruction });
         }
@@ -590,6 +622,7 @@ export function registerWorkspaceTools(deps: WorkspaceToolsDeps) {
           return json({ action: "pause_editing", editingPaused: Boolean(res.project.editingPaused), affectedTasks: res.tasks.length });
         }
         case "resume_editing": {
+          if (args.model && !args.agent) return errorText("Provide `agent` with `model` for resume_editing: a model belongs to one agent, and the waiting requests may be on several. Nothing was resumed.");
           const choice = args.agent ? { agent: args.agent, ...(args.model && { model: args.model }) } : undefined;
           const res = await client.resumeEditing(projectId, choice);
           return json({ action: "resume_editing", editingPaused: Boolean(res.project.editingPaused), resumedTasks: res.tasks.length });
@@ -600,13 +633,18 @@ export function registerWorkspaceTools(deps: WorkspaceToolsDeps) {
           }
           if (!args.text) return errorText("Provide `text` (instruction) for create.");
           const agent = args.agent ?? await resolveDefaultAgent(client, task);
-          const skillIds = await resolveSkillIdsByName(client, projectId, args.skills);
+          // This request's effort and speed go with its model, as in run_task. Another model may not have them.
+          const own = agent === task?.agent && (!args.model || args.model === task.model) ? task : undefined;
+          const skillIds = await resolveSkillIdsByName(client, projectId, args.text, args.skills);
           const targetBranch = args.branch ?? currentBranch;
           const rootId = task ? (task.resumeRootId ?? task.id) : undefined;
           const { task: created } = await client.createTask(projectId, {
             kind: "edit",
             agent,
-            ...(args.model ? { model: args.model } : agent === task?.agent && task.model ? { model: task.model } : {}),
+            ...(args.model ? { model: args.model } : own?.model ? { model: own.model } : {}),
+            ...(own?.effort && { effort: own.effort }),
+            ...(own?.fast !== undefined && { fast: own.fast }),
+            ...(own?.serviceTier && { serviceTier: own.serviceTier }),
             instruction: args.text,
             context: {
               ...(targetBranch && { branch: targetBranch }),
@@ -728,12 +766,12 @@ export function registerWorkspaceTools(deps: WorkspaceToolsDeps) {
       archived: z.boolean().optional().describe("Archive or unarchive this project"),
     },
     async (args) => {
+      if (args.background !== undefined) return refuseBackground(args.background);
       const settings: Partial<ProjectSettings> = {
         ...(args.aspect !== undefined && { aspect: args.aspect }),
         ...(args.width !== undefined && { width: args.width }),
         ...(args.height !== undefined && { height: args.height }),
         ...(args.fps !== undefined && { fps: args.fps }),
-        ...(args.background !== undefined && { background: args.background }),
       };
       const body: Record<string, unknown> = {
         ...(args.name !== undefined && { name: args.name }),
@@ -742,7 +780,7 @@ export function registerWorkspaceTools(deps: WorkspaceToolsDeps) {
         ...(args.archived !== undefined && { archived: args.archived }),
       };
       if (!Object.keys(body).length) {
-        return errorText("Provide at least one field to update (name, aspect, width, height, fps, background, mediaPaused, or archived).");
+        return errorText("Provide at least one field to update (name, aspect, width, height, fps, mediaPaused, or archived).");
       }
       const { project } = await client.updateProject(projectId, body);
       return json({
@@ -879,7 +917,9 @@ export function registerWorkspaceTools(deps: WorkspaceToolsDeps) {
     {
       action: z.enum(["approve", "revise", "decline"]),
       learningId: z.string().min(1).describe("Learning id from scarlet_status"),
-      rule: z.string().trim().min(1).max(500).optional().describe("For action revise: updated rule wording"),
+      // As the engine takes it (ReviseLearningRequest). With that one's pattern, Gemini would read the field as raw JSON schema.
+      rule: z.string().trim().min(1).max(280).refine(rule => !/[\r\n]/.test(rule), "Write the rule on one line.").optional()
+        .describe("For action revise: updated rule wording, one line of up to 280 characters"),
       skillId: z.string().min(1).optional().describe("For action approve: optional target skill id override"),
     },
     async (args) => {
@@ -931,10 +971,16 @@ export function registerWorkspaceTools(deps: WorkspaceToolsDeps) {
         [args.baseVersion, args.edits, args.text, args.afterHeading].some(value => value !== undefined)) {
         return errorText("Use baseVersion, edits, text or afterHeading only with patch or append.");
       }
+      const hasHeader = (content: string) => /^---\r?\n[\s\S]*?\r?\n---/.test(content);
       const wrapContent = (name: string, description: string | undefined, content: string) =>
-        /^---\r?\n[\s\S]*?\r?\n---/.test(content)
+        hasHeader(content)
           ? content
           : `---\nname: ${name}\ndescription: ${JSON.stringify(description ?? "")}\n---\n\n${content.trim()}\n`;
+      /** Text written from another version of a skill isn't saved over this one. The model gets this one to make its change on. */
+      const madeOnAnother = (skill: Skill, why: string) => {
+        skillVersions.set(skill.id, skill.version);
+        return errorText(`Nothing was saved: ${why}. Make your change to the skill as it is now and update it again:\n\n${skill.content}`);
+      };
 
       switch (args.action) {
         case "patch":
@@ -944,6 +990,7 @@ export function registerWorkspaceTools(deps: WorkspaceToolsDeps) {
           const body = SkillTextEditRequest.parse(request);
           const existing = await findSkill(client, projectId, skillId);
           const { skill } = await client.editSkillText(existing.id, body);
+          if (skillVersions.get(skill.id) === skill.version - 1) skillVersions.set(skill.id, skill.version);
           return json({ action: args.action, skill: { id: skill.id, name: skill.name, version: skill.version } });
         }
         case "create": {
@@ -957,6 +1004,7 @@ export function registerWorkspaceTools(deps: WorkspaceToolsDeps) {
             ...(args.enabled !== undefined && { enabled: args.enabled }),
             ...(args.favorite !== undefined && { favorite: args.favorite }),
           });
+          skillVersions.set(skill.id, skill.version);
           return json({ action: "create", skill: { id: skill.id, name: skill.name, description: skill.description, enabled: skill.enabled, version: skill.version } });
         }
         case "update": {
@@ -968,15 +1016,37 @@ export function registerWorkspaceTools(deps: WorkspaceToolsDeps) {
             if (!slug.success) return errorText("Skill `name` must be lowercase letters, digits, and hyphens (e.g. \"my-skill\").");
             nextName = slug.data;
           }
-          const nextDesc = args.description ?? existing.description;
-          const { skill } = await client.updateSkill(existing.id, {
-            ...(args.name !== undefined && { name: nextName }),
-            ...(args.description !== undefined && { description: args.description }),
-            ...(args.content !== undefined && { content: wrapContent(nextName, nextDesc, args.content) }),
-            ...(args.enabled !== undefined && { enabled: args.enabled }),
-            ...(args.favorite !== undefined && { favorite: args.favorite }),
-          });
-          return json({ action: "update", skill: { id: skill.id, name: skill.name, description: skill.description, enabled: skill.enabled, version: skill.version } });
+          // The model can know a skill from its prompt or from before it stopped to ask, and the editor can have saved it
+          // since. A script's every call is a session of its own, so an outside tool's text goes in unread.
+          if (args.content !== undefined && !deps.standalone && !skillVersions.has(existing.id)) {
+            return madeOnAnother(existing, `this run hasn't read ${existing.name}, which may have changed since you last saw it`);
+          }
+          let content = args.content, kept: string[] = [];
+          if (content !== undefined && hasHeader(existing.content)) {
+            // The model writes the instructions. What the skill runs, builds on and is filed under stays in its header.
+            const saved = reviseSkillContent({ name: nextName, content: existing.content },
+              { description: args.description ?? parseFrontmatter(existing.content).description ?? existing.description, instructions: content });
+            if (hasHeader(content)) ({ content, kept } = keepHeaderLines(content, saved));
+            else content = saved;
+          } else if (content !== undefined) content = wrapContent(nextName, args.description ?? existing.description, content);
+          const description = args.description ?? (content !== undefined && followsHeader(existing) ? parseFrontmatter(content).description : undefined);
+          let skill: Skill;
+          try {
+            ({ skill } = await client.updateSkill(existing.id, {
+              ...(args.name !== undefined && { name: nextName }),
+              ...(description !== undefined && { description }),
+              ...(content !== undefined && { content, baseVersion: skillVersions.get(existing.id) }),
+              ...(args.enabled !== undefined && { enabled: args.enabled }),
+              ...(args.favorite !== undefined && { favorite: args.favorite }),
+            }));
+          } catch (err) {
+            if (!(err instanceof ScarletApiError) || err.code !== "skill_changed") throw err;
+            const latest = await findSkill(client, projectId, existing.id);
+            return madeOnAnother(latest, `${latest.name} was saved again after you read it`);
+          }
+          if (content !== undefined) skillVersions.set(skill.id, skill.version);
+          return json({ action: "update", skill: { id: skill.id, name: skill.name, description: skill.description, enabled: skill.enabled, version: skill.version },
+            ...(kept.length && { kept, note: "Your header left these lines of the skill's out, so they stay. To take one away, write its key with nothing after it." }) });
         }
         case "toggle": {
           if (!args.skillId) return errorText("Provide `skillId` (id or exact name) for skill_manage toggle.");
@@ -1009,6 +1079,26 @@ export function registerWorkspaceTools(deps: WorkspaceToolsDeps) {
   );
 
   // -- Library style guides (the editor's @name styles) ----------------------
+
+  // A style's lists and rules, and Talking to you, are saved whole from what was just read. A harness can send several
+  // such saves at once, and one that reads before another is saved would write over what that one changed.
+  let saving: Promise<unknown> = Promise.resolve();
+  const inTurn = <T>(whole: boolean, save: () => Promise<T>): Promise<T> => {
+    if (!whole) return save();
+    const run = async () => {
+      for (let attempt = 1; ; attempt++) {
+        try {
+          return await save();
+        } catch (err) {
+          // Another request saved the style in between: add to what it says now.
+          if (attempt === 10 || !(err instanceof ScarletApiError) || err.code !== "style_guide_changed") throw err;
+        }
+      }
+    };
+    const turn = saving.then(run, run);
+    saving = turn;
+    return turn;
+  };
 
   const styleSummary = (g: StyleGuideRecord) => ({
     id: g.id, name: g.name, description: g.description, isDefault: g.isDefault,
@@ -1111,7 +1201,7 @@ export function registerWorkspaceTools(deps: WorkspaceToolsDeps) {
       path: z.string().min(1).max(4096).optional().describe("For attach_file: a file in the task artifact directory"),
       prompt: z.string().trim().min(1).max(8000).optional().describe("For edit_with_agent: what to change, in plain words"),
     },
-    async (args) => {
+    args => inTurn(args.action === "update", async () => {
       const findGuide = async (idOrName: string) => {
         const { styleGuides } = await client.styleGuides();
         const token = idOrName.trim().replace(/^@+/, "");
@@ -1227,7 +1317,7 @@ export function registerWorkspaceTools(deps: WorkspaceToolsDeps) {
             ...(args.isDefault !== undefined && { isDefault: args.isDefault }),
           };
           if (!Object.keys(body).length) return errorText("Give at least one thing to save: description, instructions or addInstructions, captionStyle, colorLook, transitions, graphics, sounds, their removals, or isDefault.");
-          const { styleGuide } = await client.updateStyleGuide(guide.id, body);
+          const { styleGuide } = await client.updateStyleGuide(guide.id, { ...body, baseUpdatedAt: guide.updatedAt });
           return json({ action: "update", saved: Object.keys(body), styleGuide: styleSummary(styleGuide) });
         }
         case "attach_file": {
@@ -1259,7 +1349,7 @@ export function registerWorkspaceTools(deps: WorkspaceToolsDeps) {
           return json({ action: "edit_with_agent", styleGuide: guide.name, taskId: started.id, state: started.state });
         }
       }
-    },
+    }),
   );
 
   // -- App preferences the editor can safely change in a sentence -----------
@@ -1275,7 +1365,7 @@ export function registerWorkspaceTools(deps: WorkspaceToolsDeps) {
       learningChecks: z.boolean().optional(),
       ...(deps.standalone && MediaPreferenceRequest.shape),
     },
-    async (args, signal) => {
+    (args, signal) => inTurn(args.addToTalkingToYou !== undefined || args.talkingToYou !== undefined, async () => {
       if (deps.standalone && Object.keys(args).some(key => Object.hasOwn(MediaPreferenceRequest.shape, key))) {
         const media = MediaPreferenceRequest.safeParse(args);
         if (!media.success) return errorText("Send media preferences separately from writing, check-in and learning preferences.");
@@ -1296,7 +1386,7 @@ export function registerWorkspaceTools(deps: WorkspaceToolsDeps) {
       if (!Object.keys(patch).length) return errorText("Give at least one preference to change: talkingToYou or addToTalkingToYou, checkIn or learningChecks.");
       const { settings } = await client.updateSettings(patch);
       return json({ saved: Object.keys(patch), settings: { talkingToYou: settings.talkingToYou, checkIn: settings.checkIn, learningChecks: settings.learningChecks } });
-    },
+    }),
   );
 
   tool(
@@ -1322,6 +1412,10 @@ export function registerWorkspaceTools(deps: WorkspaceToolsDeps) {
 
       switch (args.action) {
         case "open_export": {
+          // Export opens on the mix as it is now: its button for any other version would save the wrong video.
+          if (args.version && args.version !== "head" && args.version !== (await session.getHeader()).project.head) {
+            return errorText(`No Open Export button was added: Export opens on this mix as it is now, not on version ${args.version}. Leave version out to export it as it is now. For another mix, switch to it with mix_manage and tell the editor to open Export from the ⋯ menu. For an earlier version, make a mix from it with version_create for them to export, or restore it with version_restore if they want it back.`);
+          }
           const youtube = args.destination === "youtube";
           let range: { start: number; end: number } | undefined;
           if (args.start !== undefined || args.end !== undefined) {

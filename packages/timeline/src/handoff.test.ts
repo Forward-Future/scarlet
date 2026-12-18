@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
-  createProject, emptyTimeline, exactRate, handoffFileNames, handoffLosses, handoffReadMe, makeMediaClip,
-  makeTrack, timecodeFrames, toFcpxml, toOtio, timelineFromKeepRanges, trackLayers, type HandoffSource, type Timeline,
+  applyOps, createProject, emptyTimeline, exactRate, handoffFileNames, handoffLosses, handoffReadMe, makeMediaClip,
+  makeTrack, timecodeFrames, timeReferenceStart, toFcpxml, toOtio, toPremiereXml, timelineFromKeepRanges, trackLayers, type HandoffSource,
+  type MediaClip, type Timeline,
 } from "./index.js";
 
 const source = (over: Partial<HandoffSource> = {}): HandoffSource => ({
@@ -14,6 +15,12 @@ function project30() {
   project.media.push({ id: "cam", kind: "video", name: "cam.mov", path: "cam.mov", duration: 600, fps: 30000 / 1001, hasAudio: true });
   return project;
 }
+
+/** An FCPXML time, "1001/30000s", in seconds. */
+const time = (text: string) => {
+  const [n, d = 1] = text.replace("s", "").split("/").map(Number);
+  return n! / d;
+};
 
 describe("rates and timecode", () => {
   it("takes a measured rate to the standard rate it is, and says when it isn't one", () => {
@@ -42,9 +49,30 @@ describe("rates and timecode", () => {
     expect(handoffFileNames(["take.mov. ", "notes. . ", "CON.mov", "nul", "Com1.tar.gz", "lpt9.wav", "console.mov", "aux.mov"]))
       .toEqual(["take.mov", "notes", "CON_.mov", "nul_", "Com1_.tar.gz", "lpt9_.wav", "console.mov", "aux_.mov"]);
   });
+
+  it("shortens names no drive can hold, between letters, and keeps them apart with their endings", () => {
+    const bytes = (name: string) => new TextEncoder().encode(name).length;
+    const long = "a".repeat(300), names = handoffFileNames([`${long}.mov`, `${long}.mov`, `${"é".repeat(200)}.mov`, `${"🎬".repeat(70)}.mp4`, `Mr. ${long}`, `${"a".repeat(251)}.mov`]);
+    expect(names.map(name => bytes(name) <= 255)).toEqual(names.map(() => true));
+    expect(new Set(names).size).toBe(names.length);
+    expect(names[0]).toMatch(/^a{251}\.mov$/);
+    expect(names[1]).toMatch(/^a+ 2\.mov$/);
+    expect(names[2]).toMatch(/^é+\.mov$/);
+    expect(names[3]).toMatch(/^(🎬)+\.mp4$/u);
+    expect(names[4]).toMatch(/^Mr\. a+$/);
+    // One that fits is left as it is, and one that would clash with a shortened name is numbered like any other.
+    expect(names[5]).toMatch(/^a+ 3\.mov$/);
+    expect(handoffFileNames([`${"a".repeat(251)}.mov`])).toEqual([`${"a".repeat(251)}.mov`]);
+  });
 });
 
 describe("FCPXML", () => {
+  /** Each clip's framing: its fixed position and scale, and the keys of what moves, as [seconds on the clip's clock, value]. */
+  const moves = (xml: string) => [...xml.matchAll(/<adjust-transform position="([^"]+)" scale="([^"]+)"[^>]*?(?:\/>|>([\s\S]*?)<\/adjust-transform>)/g)]
+    .map(([, position, scale, params = ""]) => ({ position, scale, keys: Object.fromEntries(
+      [...params.matchAll(/<param name="(\w+)">([\s\S]*?)<\/param>/g)].map(([, name, keys]) =>
+        [name, [...keys!.matchAll(/<keyframe time="([^"]+)" value="([^"]+)"/g)].map(([, at, value]) => [time(at!), value])])) }));
+
   it("lays the first video track on the storyline and the others in lanes, on whole frames", () => {
     const project = project30();
     const tl = timelineFromKeepRanges(project.id, "cam", [{ start: 1, end: 3 }, { start: 5, end: 8 }]);
@@ -163,6 +191,85 @@ describe("FCPXML", () => {
     for (const [, n, d] of xml.matchAll(/(?:start|offset|duration|time)="(\d+)\/(\d+)s"/g)) expect((Number(n) * 30 / Number(d)) % 1).toBe(0);
   });
 
+  it("keeps a separate recorder's small speed correction over an hour and in later takes, in numbers Final Cut can hold", () => {
+    for (const fps of [30, 30000 / 1001, 60000 / 1001]) for (const speed of [1.00005, 0.99995, 1.000037]) {
+      const project = createProject("Interview", { fps });
+      project.media.push({ id: "mic", kind: "audio", name: "mic.wav", path: "mic.wav", duration: 3601 });
+      const takes = [makeMediaClip("mic", 0, 3600 * speed, 0, { speed }),
+        ...[1200.02, 1800.02, 2400.02, 3000.02].map((from, i) => makeMediaClip("mic", from, from + 10 * speed, 3600 + i * 10, { speed }))];
+      const tl = emptyTimeline(project.id);
+      tl.tracks[1]!.clips = takes;
+      const xml = toFcpxml(project, tl, new Map([["mic", source({ hasVideo: false, rate: undefined, duration: 3601 })]]));
+      const written = [...xml.matchAll(/<asset-clip ([^>]*)>\s*<timeMap>\s*<timept time="0s" value="0s"[^>]*\/>\s*<timept time="([^"]+)" value="([^"]+)"/g)]
+        .map(([, clip, at, value]) => ({ start: time(/ start="([^"]+)"/.exec(clip!)?.[1] ?? "0s"), speed: time(value!) / time(at!) }));
+      expect(written).toHaveLength(takes.length);
+      expect(Math.abs(written[0]!.speed - speed) * 3600, `${speed} at ${fps} fps`).toBeLessThan(0.001);
+      // Each take starts on a whole frame: the one nearest where Scarlet starts reading.
+      const off = written.map((clip, i) => Math.abs(clip.start * clip.speed - takes[i]!.sourceIn) * fps);
+      expect(Math.max(...off), `${speed} at ${fps} fps: ${off.map(frames => frames.toFixed(2)).join(", ")} frames off`).toBeLessThan(0.5);
+      for (const [, , d] of xml.matchAll(/="(\d+)\/(\d+)s"/g)) expect(Number(d)).toBeLessThan(2 ** 31);
+    }
+  });
+
+  it("carries a cut zoom on from where it had got to on each side of the cut", () => {
+    const project = createProject("Interview", { fps: 30 });
+    project.media.push({ id: "cam", kind: "video", name: "cam.mov", path: "cam.mov", duration: 600, fps: 30, hasAudio: true });
+    const tl = emptyTimeline(project.id);
+    tl.tracks[0]!.clips = [makeMediaClip("cam", 0, 10, 0, { keyframes: [
+      { time: 0, transform: { scale: 1 }, ease: "linear" }, { time: 10, transform: { scale: 2 }, ease: "linear" }] })];
+    const cut = applyOps(tl, [{ op: "rippleDelete", start: 4, end: 6 }]);
+    expect(moves(toFcpxml(project, cut, new Map([["cam", source({ rate: { num: 30, den: 1 } })]])))).toEqual([
+      { position: "0 0", scale: "1 1", keys: { scale: [[0, "1 1"], [4, "1.4 1.4"]] } },
+      { position: "0 0", scale: "1.6 1.6", keys: { scale: [[6, "1.6 1.6"], [10, "2 2"]] } },
+    ]);
+  });
+
+  it("moves from the clip's own framing when a key leaves a property out, and holds what never changes", () => {
+    const project = createProject("Interview", { fps: 30 });
+    project.media.push({ id: "cam", kind: "video", name: "cam.mov", path: "cam.mov", duration: 600, fps: 30, hasAudio: true });
+    const tl = emptyTimeline(project.id);
+    const shot = (at: number, keyframes: MediaClip["keyframes"]) => makeMediaClip("cam", 0, 3, at, { keyframes });
+    tl.tracks[0]!.clips = [
+      shot(0, [{ time: 0, transform: { scale: 1.5 }, ease: "linear" }, { time: 2, transform: { scale: 1.5, x: 0.25 }, ease: "linear" }]),
+      shot(3, [{ time: 0, transform: { x: 0.25 }, ease: "linear" }, { time: 2, transform: { x: 0.25, scale: 1.8 }, ease: "linear" }]),
+      // Two keys on one frame are one: the later, as Scarlet plays it from that frame.
+      shot(6, [{ time: 0, transform: { rotation: 0 }, ease: "linear" }, { time: 1, transform: { rotation: 10 }, ease: "linear" },
+        { time: 1.001, transform: { rotation: 20 }, ease: "linear" }]),
+    ];
+    expect(moves(toFcpxml(project, tl, new Map([["cam", source({ rate: { num: 30, den: 1 } })]])))).toEqual([
+      { position: "0 0", scale: "1.5 1.5", keys: { position: [[0, "0 0"], [2, "44.4444 0"]] } },
+      { position: "44.4444 0", scale: "1 1", keys: { scale: [[0, "1 1"], [2, "1.8 1.8"]] } },
+      { position: "0 0", scale: "1 1", keys: { rotation: [[0, "0"], [1, "-20"]] } },
+    ]);
+  });
+
+  it("keeps a held frame silent, on a picture track and on a sound track", () => {
+    const project = project30();
+    project.media.push({ id: "mic", kind: "audio", name: "mic.wav", path: "mic.wav", duration: 600 });
+    const tl = emptyTimeline(project.id);
+    tl.tracks[0]!.clips = [
+      makeMediaClip("cam", 0, 5, 0, { label: "before", volume: 0.5 }),
+      makeMediaClip("cam", 5, 8, 5, { label: "hold", volume: 0.5, freezeFrame: true }),
+      makeMediaClip("cam", 5, 10, 8, { label: "after", volume: 0.5 }),
+    ];
+    tl.tracks[1]!.clips = [makeMediaClip("mic", 0, 5, 0, { label: "sound" }), makeMediaClip("mic", 5, 8, 5, { label: "held sound", freezeFrame: true })];
+    const sources = new Map([["cam", source()], ["mic", source({ hasVideo: false, rate: undefined })]]);
+    const xml = toFcpxml(project, tl, sources);
+    const clip = (name: string) => new RegExp(`<asset-clip [^>]*name="${name}"[\\s\\S]*?</asset-clip>|<asset-clip [^>]*name="${name}"[^>]*/>`).exec(xml)![0];
+    for (const name of ["before", "after"]) {
+      expect(clip(name)).not.toContain('srcEnable="video"');
+      expect(clip(name)).toContain("<adjust-volume");
+    }
+    expect(clip("hold")).toContain('srcEnable="video"');
+    expect(clip("hold")).not.toContain("<adjust-volume");
+    expect(clip("hold")).not.toMatch(/name="hold"[^>]*enabled="0"/);
+    expect(clip("sound")).not.toContain('enabled="0"');
+    expect(clip("held sound")).toContain('enabled="0"');
+    // OTIO leaves silent clips out of its sound tracks.
+    const otio = toOtio(project, tl, { sources }) as { tracks: { children: Array<{ kind: string; children: Array<{ name: string }> }> } };
+    expect(otio.tracks.children.filter(t => t.kind === "Audio").flatMap(t => t.children.map(c => c.name)).filter(Boolean)).toEqual(["sound", "before", "after"]);
+  });
+
   it("plays only the sound of a hidden picture track that is heard, and turns off one that isn't", () => {
     const project = project30();
     const tl: Timeline = emptyTimeline(project.id);
@@ -228,6 +335,29 @@ describe("OTIO for a hand-off", () => {
     expect(v1!.children[0]!.media_references.DEFAULT_MEDIA.target_url).toBe("file:///Users/me/Edit/Media/cam.mov");
     expect(v1!.children[0]!.source_range.start_time.value).toBe(107892 + 30);
   });
+
+  it("starts a recorder's shots on the same frame of its file as the other timeline files do, though the file starts between two", () => {
+    // The project settings offer 29.97, a hair under the exact rate that a file's start is counted at.
+    for (const fps of [25, 30000 / 1001, 29.97]) for (const samples of [1_728_000_768, 1_728_001_344, 3_000_000_123]) {
+      const project = createProject("Interview", { fps }), { rate } = exactRate(fps);
+      project.media.push({ id: "mic", kind: "audio", name: "mic.wav", path: "mic.wav", duration: 60 });
+      const tl = emptyTimeline(project.id);
+      tl.tracks[1]!.clips = [10.2, 200.45, 300.5, 400.55, 500.8].map((frame, i) => makeMediaClip("mic", frame / fps, frame / fps + 1, i));
+      const sources = new Map([["mic", source({ hasVideo: false, rate: undefined, duration: 60, audioChannels: 1, timecode: timeReferenceStart(samples, 48_000, rate) })]]);
+      const xml = toFcpxml(project, tl, sources);
+      const starts = (tag: string) => [...xml.matchAll(new RegExp(`<${tag} [^>]* start="([^"]+)"`, "g"))].map(m => time(m[1]!));
+      type Range = { start_time: { value: number } };
+      const otio = toOtio(project, tl, { sources }) as { tracks: { children: Array<{ kind: string; children: Array<{ source_range: Range; media_references: { DEFAULT_MEDIA: { available_range: Range } } }> }> } };
+      const frames = [10, 200, 301, 401, 501];
+      expect({
+        finalCut: starts("asset-clip").map(start => Math.round((start - starts("asset")[0]!) * rate.num / rate.den * 1000) / 1000),
+        premiere: [...toPremiereXml(project, tl, sources).matchAll(/<in>(\d+)<\/in>/g)].map(m => Number(m[1])),
+        otio: otio.tracks.children.find(track => track.kind === "Audio")!.children
+          .map(clip => clip.source_range.start_time.value - clip.media_references.DEFAULT_MEDIA.available_range.start_time.value),
+      }, `${samples} at ${fps} fps`).toEqual({ finalCut: frames, premiere: frames, otio: frames });
+    }
+  });
+
   it("turns off a hidden picture track and a muted sound track, and keeps a hidden picture's sound on", () => {
     const project = project30();
     const tl: Timeline = { ...emptyTimeline(project.id), version: "v1" };
@@ -257,6 +387,186 @@ describe("OTIO for a hand-off", () => {
     tl.markers = [{ id: "note", time: 1.8, kind: "note", text: "Editor note", resolved: false }];
     const otio = toOtio(project, tl, { sources: new Map([["cam", source()]]) }) as { tracks: { markers: Array<{ name: string }> } };
     expect(otio.tracks.markers.map(m => m.name)).toEqual(["Editor note", "Visible"]);
+  });
+});
+
+describe("shots that meet halfway between two frames", () => {
+  const rate = { num: 25, den: 1 };
+  const project = createProject("Interview", { fps: 25 });
+  project.media.push({ id: "cam", kind: "video", name: "cam.mov", path: "cam.mov", duration: 90, fps: 25, hasAudio: true });
+  const sources = new Map([["cam", source({ rate, duration: 90 })]]);
+
+  it("keeps every shot, end to end, in all three files", () => {
+    // Five cuts on whole frames, then a card of two and a half seconds in front. Every join is now on half a frame, and
+    // the ripples left some with the two sides a hair apart: one shot ends at 38.14, the next starts at 38.13999999999999.
+    const cuts = [[70.2, 71.4], [55.64, 56.88], [38.12, 39.04], [21.52, 22.76], [9.36, 10.6]] as const;
+    const cut = applyOps(timelineFromKeepRanges(project.id, "cam", [{ start: 0, end: 90 }]),
+      cuts.map(([start, end]) => ({ op: "rippleDelete" as const, start, end })));
+    const tl = applyOps(cut, [{ op: "rippleInsertGap", at: 0, duration: 2.5 }]);
+    const joins = [63, 297, 570, 954, 1369, 1702, 2167];
+    const shots = joins.slice(1).map((end, i) => [joins[i]!, end]);
+
+    const storyline = [...toFcpxml(project, tl, sources).matchAll(/<(gap|asset-clip) [^>]*offset="([^"]+)"[^>]*duration="([^"]+)"/g)]
+      .map(([, what, offset, duration]) => [what, Math.round(time(offset!) * 25), Math.round((time(offset!) + time(duration!)) * 25)]);
+    expect(storyline).toEqual([["gap", 0, 63], ...shots.map(shot => ["asset-clip", ...shot])]);
+
+    const premiere = [...toPremiereXml(project, tl, sources).matchAll(/<clipitem [\s\S]*?<start>(\d+)<\/start><end>(\d+)<\/end>[\s\S]*?<\/clipitem>/g)];
+    expect(premiere.filter(([item]) => !item.includes("<sourcetrack>")).map(([, start, end]) => [Number(start), Number(end)])).toEqual(shots);
+
+    const otio = toOtio(project, tl, { sources }) as { tracks: { children: Array<{ children: Array<{ source_range: { duration: { value: number } } }> }> } };
+    expect(otio.tracks.children[0]!.children.map(item => item.source_range.duration.value)).toEqual([63, ...shots.map(([start, end]) => end! - start!)]);
+  });
+
+  it("keeps a shot that starts a hair before the last one ends", () => {
+    const tl = emptyTimeline(project.id);
+    tl.tracks[0]!.clips = [makeMediaClip("cam", 0, 38.14, 0), makeMediaClip("cam", 40, 50, 38.1399995)];
+    const xml = toFcpxml(project, tl, sources);
+    expect(xml.match(/<asset-clip /g)).toHaveLength(2);
+    expect(xml).not.toContain("<gap ");
+  });
+
+  it("carries a transition on such a join, and doesn't list it as lost", () => {
+    const tl = emptyTimeline(project.id);
+    tl.tracks[0]!.clips = [makeMediaClip("cam", 0, 38.14, 0), makeMediaClip("cam", 40, 50, 38.13999999999999, { transitionIn: { type: "dip", duration: 1, direction: "left" } })];
+    expect(toFcpxml(project, tl, sources)).toContain("<transition ");
+    expect(handoffLosses(project, tl).filter(l => l.what.includes("straight cut"))).toEqual([]);
+  });
+});
+
+describe("a hold near the end of its recording", () => {
+  const project = createProject("Interview", { fps: 30 });
+  project.media.push({ id: "cam", kind: "video", name: "cam.mov", path: "cam.mov", duration: 20, fps: 30, hasAudio: true });
+  const sources = new Map([["cam", source({ rate: { num: 30, den: 1 }, duration: 20 })]]);
+
+  /** Each picture in each file: its first frame on the timeline, where in the recording it starts, and its length, in the timeline's frames. */
+  const placed = (tl: Timeline, made = project, from = sources) => {
+    const footageFps = made.media[0]!.fps!, count = (seconds: number) => Math.round(seconds * 30 * 100) / 100;
+    const otio = toOtio(made, tl, { sources: from }) as { tracks: { children: Array<{ children: Array<{ OTIO_SCHEMA: string; source_range: Record<"start_time" | "duration", { value: number }> }> }> } };
+    let at = 0;
+    return {
+      finalCut: [...toFcpxml(made, tl, from).matchAll(/<asset-clip [^>]*offset="([^"]+)" name="[^"]*"(?: start="([^"]+)")? duration="([^"]+)"/g)].map(m => m.slice(1).map(v => count(time(v ?? "0s")))),
+      premiere: [...toPremiereXml(made, tl, from).matchAll(/<start>(\d+)<\/start><end>\d+<\/end><in>(\d+)<\/in><out>(\d+)<\/out>/g)].slice(0, tl.tracks[0]!.clips.length)
+        .map(m => m.slice(1).map(Number)).map(([start, first, last]) => [start, count(first! / footageFps), count((last! - first!) / footageFps)]),
+      otio: otio.tracks.children[0]!.children.filter(item => item.OTIO_SCHEMA !== "Transition.1").flatMap(item => {
+        const range = [at, item.source_range.start_time.value, item.source_range.duration.value];
+        at += range[2]!;
+        return item.OTIO_SCHEMA === "Gap.1" ? [] : [range];
+      }),
+    };
+  };
+  const inEveryFile = (pictures: number[][]) => ({ finalCut: pictures, premiere: pictures, otio: pictures });
+
+  it("starts on the held frame and stops where the recording does, and the Read me says so", () => {
+    const tl = emptyTimeline(project.id);
+    tl.tracks[0]!.clips = [
+      makeMediaClip("cam", 5, 8, 0, { freezeFrame: true }),
+      makeMediaClip("cam", 19.5, 24.5, 3, { freezeFrame: true, transitionIn: { type: "dissolve", duration: 0.5, direction: "left" } }),
+      makeMediaClip("cam", 10, 12, 8, { label: "Next", transitionIn: { type: "dissolve", duration: 0.5, direction: "left" } }),
+    ];
+    expect(placed(tl)).toEqual(inEveryFile([[0, 150, 90], [90, 585, 15], [240, 300, 60]]));
+    expect(toFcpxml(project, tl, sources).match(/<transition /g)).toHaveLength(1);
+    expect(handoffLosses(project, tl, sources)).toEqual([
+      { at: 0, what: "Freeze frame on “cam.mov” (included as a still in Premiere XML)" },
+      { at: 3, what: "Freeze frame on “cam.mov” (included as a still in Premiere XML; in the others it stops where its footage ends, and leaves a gap)" },
+      { at: 8, what: "Dissolve into “Next” (a straight cut in Resolve and Final Cut, where a gap comes before it)" },
+    ]);
+  });
+
+  it("starts a hold that rounding makes a frame too long that much sooner, and leaves no gap", () => {
+    // The last 15.3 frames of the recording, held between frames 90.3 and 105.6: 16 whole frames.
+    const tl = emptyTimeline(project.id);
+    tl.tracks[0]!.clips = [
+      makeMediaClip("cam", 5, 8.01, 0),
+      makeMediaClip("cam", 584.7 / 30, 20, 3.01, { freezeFrame: true }),
+      makeMediaClip("cam", 10, 12, 3.52, { transitionIn: { type: "dissolve", duration: 0.5, direction: "left" } }),
+    ];
+    expect(placed(tl)).toEqual(inEveryFile([[0, 150, 90], [90, 584, 16], [106, 300, 60]]));
+    expect(toFcpxml(project, tl, sources)).toContain("<transition ");
+    expect(handoffLosses(project, tl, sources)).toEqual([{ at: 3.01, what: "Freeze frame on “cam.mov” (included as a still in Premiere XML)" }]);
+    // The recording's first frame has nothing before it to start sooner on, so that hold stops where the recording does.
+    tl.tracks[0]!.clips = [makeMediaClip("cam", 0, 601 / 30, 0, { freezeFrame: true })];
+    expect(placed(tl)).toEqual(inEveryFile([[0, 0, 600]]));
+  });
+
+  it("reads no further than the end of a recording at twice the timeline's rate, however short the hold", () => {
+    const fast = { ...project, media: [{ ...project.media[0]!, fps: 60 }] };
+    const from60 = new Map([["cam", source({ rate: { num: 60, den: 1 }, duration: 20 })]]);
+    const tl = emptyTimeline(project.id);
+    const last = 1199 / 60;
+    tl.tracks[0]!.clips = [
+      makeMediaClip("cam", last, last + 5, 0, { freezeFrame: true }),
+      makeMediaClip("cam", last, last + 1 / 30, 6, { freezeFrame: true }),
+    ];
+    // One frame of the timeline is two of the recording, so each starts on the last but one: 599 of the timeline's.
+    expect(placed(tl, fast, from60)).toEqual(inEveryFile([[0, 599, 1], [180, 599, 1]]));
+    expect(handoffLosses(fast, tl, from60).map(l => l.what)).toEqual([
+      "Freeze frame on “cam.mov” (included as a still in Premiere XML; in the others it stops where its footage ends, and leaves a gap)",
+      "Freeze frame on “cam.mov” (included as a still in Premiere XML)"]);
+  });
+
+  it("leaves a transition into it no longer than the hold has room for, and says when that is none", () => {
+    const into = (heldFrame: number) => {
+      const tl = emptyTimeline(project.id);
+      tl.tracks[0]!.clips = [
+        makeMediaClip("cam", 5, 8, 0),
+        makeMediaClip("cam", heldFrame / 30, heldFrame / 30 + 5, 3, { freezeFrame: true, transitionIn: { type: "dissolve", duration: 0.5, direction: "left" } }),
+      ];
+      const otio = toOtio(project, tl, { sources }) as { tracks: { children: Array<{ children: Array<{ OTIO_SCHEMA: string; in_offset: { value: number }; out_offset: { value: number } }> }> } };
+      return {
+        finalCut: [...toFcpxml(project, tl, sources).matchAll(/<transition [^>]*offset="([^"]+)" duration="([^"]+)"/g)].map(m => m.slice(1).map(v => Math.round(time(v) * 30))),
+        otio: otio.tracks.children[0]!.children.filter(item => item.OTIO_SCHEMA === "Transition.1").map(item => [item.in_offset.value, item.out_offset.value]),
+        lost: handoffLosses(project, tl, sources).map(l => l.what).filter(what => what.startsWith("Dissolve")),
+      };
+    };
+    // Five frames of the recording are left, then only the held one.
+    expect(into(595)).toEqual({ finalCut: [[86, 8]], otio: [[7, 5]], lost: [] });
+    expect(into(599)).toEqual({ finalCut: [], otio: [[7, 1]], lost: ["Dissolve into “cam.mov” (a straight cut in Resolve and Final Cut, where it lasts a single frame)"] });
+  });
+
+  it("starts a fade-out when Scarlet does, or not at all when the hold stops before that", () => {
+    /** The fade's keys, as [frames into the hold, percent]. The hold lasts 90 frames and fades out over its last 30. */
+    const fade = (heldFrame: number) => {
+      const tl = emptyTimeline(project.id);
+      tl.tracks[0]!.clips = [makeMediaClip("cam", heldFrame / 30, heldFrame / 30 + 3, 0, { freezeFrame: true, videoFadeOut: 1 })];
+      return {
+        finalCut: [...toFcpxml(project, tl, sources).matchAll(/<keyframe time="([^"]+)" value="([^"]+)"/g)].map(([, at, value]) => [Math.round(time(at!) * 30) - heldFrame, Number(value) * 100]),
+        premiere: [...toPremiereXml(project, tl, sources).matchAll(/<when>(\d+)<\/when><value>([^<]+)<\/value>/g)].map(([, at, value]) => [Number(at) - heldFrame, Number(value)]),
+      };
+    };
+    expect(fade(510)).toEqual({ finalCut: [[60, 100], [90, 0]], premiere: [[0, 100], [60, 100], [90, 0]] });
+    // Then with 75 frames of the recording left, and with six.
+    expect(fade(525)).toEqual({ finalCut: [[60, 100], [75, 0]], premiere: [[0, 100], [60, 100], [75, 0]] });
+    expect(fade(594)).toEqual({ finalCut: [], premiere: [] });
+  });
+
+  it("keeps a shot that plays to the recording's end inside it too, however its two ends round", () => {
+    const only = (clip: MediaClip) => ({ ...emptyTimeline(project.id), tracks: [{ ...makeTrack("video", "V1"), clips: [clip] }] });
+    // From frame 330.51 of 600, over 269.49 frames: rounded each on its own, 331 and 270.
+    const last = only(makeMediaClip("cam", 11.017, 20, 0.01));
+    expect(placed(last)).toEqual(inEveryFile([[0, 330, 270]]));
+    const timecode = { frames: 108_000, rate: { num: 30, den: 1 }, dropFrame: false };
+    expect(placed(last, project, new Map([["cam", source({ rate: { num: 30, den: 1 }, duration: 20, timecode })]])))
+      .toMatchObject({ finalCut: [[0, 108_330, 270]], otio: [[0, 108_330, 270]] });
+
+    // At another rate it starts on a whole frame of the recording in Final Cut: here frame 264 of 480, not 265.
+    const film = { ...project, media: [{ ...project.media[0]!, fps: 24 }] };
+    expect(placed(only(makeMediaClip("cam", 265 / 24, 20, 0.01)), film, new Map([["cam", source({ rate: { num: 24, den: 1 }, duration: 20 })]])))
+      .toMatchObject({ finalCut: [[0, 330, 269]], otio: [[0, 331, 269]] });
+
+    // Nothing comes before the first frame. A speed ramp lasts longer than the footage it plays, and a file of unknown length has no end.
+    const longer = { ...project, media: [{ ...project.media[0]!, duration: 20.01 }] };
+    expect(placed(only(makeMediaClip("cam", 0, 20.01, 0.01)), longer, new Map([["cam", source({ rate: { num: 30, den: 1 }, duration: 20.01 })]])))
+      .toMatchObject({ finalCut: [[0, 0, 601]], otio: [[0, 0, 601]] });
+    expect(placed(only(makeMediaClip("cam", 15, 20, 0, { speedKeyframes: [{ time: 0, speed: 0.5, ease: "linear" }] }))))
+      .toMatchObject({ finalCut: [[0, 450, 300]], otio: [[0, 450, 300]] });
+    const unknown = { ...project, media: [{ ...project.media[0]!, duration: undefined }] };
+    expect(placed(last, unknown, new Map([["cam", source({ rate: { num: 30, den: 1 }, duration: 0 })]])))
+      .toMatchObject({ finalCut: [[0, 331, 270]], otio: [[0, 331, 270]] });
+
+    // One that ends a frame past the recording starts that much sooner too, as a hold does. One that really outlasts it
+    // starts where Scarlet starts it: only its end has nothing to play.
+    expect(placed(only(makeMediaClip("cam", 15, 601 / 30, 0)))).toEqual(inEveryFile([[0, 449, 151]]));
+    expect(placed(only(makeMediaClip("cam", 15, 20.3, 0)))).toMatchObject({ finalCut: [[0, 450, 159]], otio: [[0, 450, 159]] });
   });
 });
 
@@ -338,6 +648,28 @@ describe("what doesn't carry over", () => {
     // What the list says is what the Final Cut file does: one transition, on the main track.
     const xml = toFcpxml(project, tl, new Map([["cam", source()]]));
     expect(xml.match(/<transition /g)).toHaveLength(1);
+  });
+
+  it("says when a shot is too short for the transition into it or out of it", () => {
+    const project = createProject("Interview", { fps: 30 });
+    project.media.push({ id: "cam", kind: "video", name: "cam.mov", path: "cam.mov", duration: 600, fps: 30, hasAudio: true });
+    const around = (length: number) => {
+      const tl = emptyTimeline(project.id), transitionIn = { type: "dissolve", duration: 0.5, direction: "left" } as const;
+      tl.tracks[0]!.clips = [
+        makeMediaClip("cam", 0, 5, 0),
+        makeMediaClip("cam", 10, 10 + length, 5, { label: "Flash", transitionIn }),
+        makeMediaClip("cam", 20, 25, 5 + length, { label: "Next", transitionIn }),
+      ];
+      const xml = toFcpxml(project, tl, new Map([["cam", source({ rate: { num: 30, den: 1 } })]]));
+      return { written: xml.match(/<transition /g)?.length ?? 0, lost: handoffLosses(project, tl).map(l => l.what) };
+    };
+    expect(around(2 / 30)).toEqual({ written: 2, lost: [] });
+    expect(around(1 / 30)).toEqual({ written: 0, lost: [
+      "Dissolve into “Flash” (a straight cut in Resolve and Final Cut, where it lasts a single frame)",
+      "Dissolve into “Next” (a straight cut in Resolve and Final Cut, where the shot before it lasts a single frame)",
+    ] });
+    // A shot with no whole frame isn't in the Final Cut file, so the next one dissolves from the one before it.
+    expect(around(0.01)).toEqual({ written: 1, lost: [] });
   });
 
   it("carries standard transitions natively and reports fallbacks for stylized ones", () => {

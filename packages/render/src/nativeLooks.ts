@@ -8,6 +8,7 @@ import { effectKind, isBlur, isTonal, logConversionFilters, resolveLutFile } fro
 import { toneMapFilters } from "./hdr.js";
 import { clipLogConversion } from "./logConversion.js";
 import { lookFile, lookFilters, type SampleColor } from "./look.js";
+import { drawableLut } from "./lutFile.js";
 
 /** Whether the helper here has tables, and blurs, mixes and fades layers: everywhere but on a Mac with an Intel chip, where nobody has tried it. */
 export const nativeLooks = () => process.platform !== "darwin" || process.arch === "arm64";
@@ -41,11 +42,14 @@ export function clipFilters(asset: MediaAsset, effects: readonly Effect[], place
   } catch { return undefined; }
 }
 
-/** A LUT's file and what it holds now. Undefined when there is none. */
+/**
+ * A LUT's file and what it holds now. Undefined when there is none, or it holds no LUT: a clip plays without either.
+ * One now drawn from a plain copy (`drawableLut`) was drawn in wrong colours before, so only the pictures with it are set apart.
+ */
 export function lutStamp(name: string, { mediaRoot, lutRoots }: LutPlaces) {
-  const file = resolveLutFile(name, mediaRoot, lutRoots);
-  const info = file && statSync(file, { throwIfNoEntry: false });
-  return info ? [file, info.size, info.mtimeMs, info.ctimeMs] : undefined;
+  const file = resolveLutFile(name, mediaRoot, lutRoots), drawn = file && drawableLut(file);
+  const info = drawn && statSync(file, { throwIfNoEntry: false });
+  return info ? [file, info.size, info.mtimeMs, info.ctimeMs, ...(drawn !== file ? ["plain"] : [])] : undefined;
 }
 
 /** The file with the table for a clip's filters, over the samples its recording holds. */

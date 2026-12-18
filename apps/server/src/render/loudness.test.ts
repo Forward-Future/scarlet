@@ -1,7 +1,8 @@
-import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterAll, expect, it } from "vitest";
+import { afterAll, expect, it, vi } from "vitest";
+import { resolveFfmpeg } from "@scarlet/render";
 import type { Ctx } from "../context.js";
 import { ffmpeg } from "./ffmpeg.js";
 import { computeSoundLevels, measuredLoudness, measuredSoundLevels } from "./loudness.js";
@@ -36,6 +37,22 @@ it("measures again when the kept figure on disk is empty or damaged", async () =
     writeFileSync(join(waveforms, kept!), damaged);
     expect(await measuredLoudness(fresh(), file, ["kept"], { projectId: "p" })).toEqual(first);
   }
+});
+
+it.skipIf(process.platform === "win32")("measures with an FFmpeg installed while Scarlet is open", async () => {
+  const file = join(directory, "installed.wav");
+  await ffmpeg(["-f", "lavfi", "-i", "aevalsrc=0.1*sin(2*PI*440*t):d=1:s=48000", "-c:a", "pcm_s16le", "-y", file]);
+  const installed = join(directory, "ffmpeg");
+  writeFileSync(installed, `#!/bin/sh\necho used >> "$0.log"\nexec "${resolveFfmpeg()}" "$@"\n`, { mode: 0o755 });
+  writeFileSync(`${installed}.log`, "");
+  vi.stubEnv("SCARLET_FFMPEG", installed);
+  try {
+    await measuredLoudness(ctx, file, ["installed"]);
+    await measuredSoundLevels(ctx, file, ["installed"]);
+  } finally {
+    vi.unstubAllEnvs();
+  }
+  expect(readFileSync(`${installed}.log`, "utf8")).toBe("used\nused\n");
 });
 
 it("measures post-processing room floor, >2 kHz hiss floor, speech level and SNR, and distinguishes noisy from clean sound", async () => {

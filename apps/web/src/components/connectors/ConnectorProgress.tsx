@@ -3,6 +3,8 @@ import type { ConnectorAction } from "@scarlet/shared";
 import { errorMessage } from "../../lib/client";
 import { connectors, watchConnectorImports, type ConnectorImport } from "../../lib/connectors";
 import { fmtBytes } from "../../lib/format";
+import { ReportLink } from "../shell/ReportLink";
+import { SlowProgressReport } from "../shell/SlowProgressReport";
 import { InlineError } from "../ui/primitives";
 
 export function ConnectorProgress({ projectId, device, onActiveChange }: {
@@ -60,6 +62,8 @@ export function ConnectorProgress({ projectId, device, onActiveChange }: {
         <div className="text-[12px] text-muted">Google Drive · {retry ? job.error : job.state === "queued" ? "Queued" :
           (resume ? "Paused · " : "") + percent + "% · " + fmtBytes(job.received) + " of " + fmtBytes(job.size)}</div>
         {!retry && <progress aria-label={job.name} className="activity-progress" value={job.received} max={Math.max(1, job.size)} />}
+        {job.state === "downloading" && job.received < job.size && <SlowProgressReport progress={job.received} />}
+        {retry && <ReportLink about={`Google Drive import failed${job.error ? `: ${job.error}` : ""}`} />}
       </div>;
     })}
     <InlineError>{error}</InlineError>

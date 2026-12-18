@@ -4,13 +4,16 @@ import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createProject, timelineFromKeepRanges, type Project } from "@scarlet/timeline";
 import { createApp, type ScarletApp } from "../app.js";
-import { accessToken } from "../auth.js";
+import { accessToken, localUser } from "../auth.js";
 import { storeVersion } from "./timeline.js";
+import { createStyleGuide } from "./styleGuides.js";
 import { cancelTask, createTask } from "./tasks.js";
 import {
   adoptLinkedFiles, assetPath, checkAttachments, findAttachment, graphicMedia, graphicSource, MAX_ATTACHMENT_BYTES, readDocument, readFileDocument,
   renderProjectGraphic, saveAttachment, saveStyleGuide, startGraphicRenderJob, styleGuidePath, swapInFolder, waitGraphicRenderJob,
 } from "./graphics.js";
+import * as machine from "./machine.js";
+import { FRAME_MEMORY_WAIT_MS, pictureLane } from "./pictureWork.js";
 
 // Chrome, FFmpeg and PDFium draw, measure and read pages: the test says what they give back.
 const drawing = vi.hoisted(() => ({
@@ -239,6 +242,11 @@ describe("a graphic's page and files", () => {
     const source = await graphicSource(ctx, project.id, "gfx");
     expect(source).toMatchObject({ mediaId: "gfx", name: "Title.mov", html: "<h1>Hi</h1>", source: join(folder, "index.html"), duration: 4, width: 1920, height: 1080, fps: 30 });
     expect(source.files.sort()).toEqual(["fonts/Brand.woff2", "logo.png"]);
+
+    // A still is a picture, which lasts no time: how long it was drawn for is kept with its page.
+    ctx.repos.projects.putMedia(project.id, { id: "still", name: "Title.png", path: "title.png", kind: "graphic", duration: 0,
+      graphic: { source: "graphics/gfx_1/index.html", duration: 5 } }, "ready");
+    expect((await graphicSource(ctx, project.id, "still")).duration).toBe(5);
   });
 });
 
@@ -292,6 +300,24 @@ describe("drawing a graphic", () => {
     expect(drawing.graphicOver).not.toHaveBeenCalled();
     expect(graphicsFolder()).toEqual([]);
     expect(workspace.ctx.repos.projects.get(project.id)!.media).toEqual([]);
+  });
+
+  it("names a saved design's placeholders nothing filled, which show with their braces, and no others", async () => {
+    missingFont();
+    const design = (name: string, html: string) => {
+      const guide = createStyleGuide(workspace.ctx, localUser(workspace.ctx), { name, graphics: [{ id: "card", name: "Card", kind: "graphic", html, duration: 2, usageRule: "" }] });
+      return async (fields: Record<string, string>) => (await draw({ html: undefined, options: { styleGuideId: guide.id, graphicId: "card", fields } })).problems;
+    };
+    const card = design("plain", "<h1>{{headline}}</h1><p>{{kicker}} · {{ date }}</p>");
+    expect(await card({ headline: "Prices fell" })).toEqual([
+      "The graphic still shows {{kicker}}, {{date}}. Give each placeholder a value in fields, or an empty one to leave it out."]);
+    // An empty one is left out, and the words given can hold braces of their own.
+    expect(await card({ headline: "Type {{name}} in a prompt", kicker: "", date: "May" })).toEqual([]);
+    // What a design keeps for its script isn't on screen, and a script that looks for the braces leaves such words out itself.
+    const quiet = design("hidden", '<h1>{{headline}}</h1><a hidden href="{{image2}}">{{link}}</a><i data-stats="{{stats}}"></i>');
+    expect(await quiet({ headline: "Prices fell" })).toEqual([]);
+    const scripted = design("scripted", '<h1>{{headline}}</h1><p id="k">{{kicker}}</p><script>if (k.textContent.includes("{{")) k.remove();</script>');
+    expect(await scripted({ headline: "Prices fell" })).toEqual([]);
   });
 
   it("previews both camera glides around a long hold and reports a late entrance or early end without moving either", async () => {
@@ -482,12 +508,52 @@ describe("drawing a graphic", () => {
     expect(logs.filter(l => l.includes("check-picture-failed"))).toEqual([]);
   });
 
-  it("brings the files of the graphic it revises, but not its page, previews or hidden files, and lasts as long by default", async () => {
+  it("adds a finished graphic without its check pictures while memory is low, then the one behind it", async () => {
+    const { ctx } = workspace;
+    ctx.repos.projects.putMedia(project.id, { id: "camera", name: "camera.mov", path: "camera.mov", kind: "video", duration: 60 }, "ready");
+    const v = storeVersion(ctx, project.id, timelineFromKeepRanges(project.id, "camera", [{ start: 0, end: 60 }]), { parent: null });
+    ctx.repos.projects.update(project.id, { head: v.version });
+    vi.spyOn(machine, "effectiveRenderLimits").mockReturnValue({ concurrency: 2, burst: 0, lowMemory: true });
+    let files = 0;
+    vi.spyOn(ctx.render, "hashFile").mockImplementation(async () => `hash_${++files}`);
+    vi.spyOn(ctx.render, "probeMedia").mockResolvedValue({ kind: "video", duration: 2, fps: 30, width: 1920, height: 1080, hasAudio: false, hasAlpha: true } as never);
+    drawing.renderGraphic.mockImplementation(async (opts: { output: string }) => {
+      writeFileSync(opts.output, "movie");
+      return { output: opts.output, frames: 60, missingFonts: [], installedFonts: [], problems: [], elapsedMs: 5 };
+    });
+    drawing.graphicCoverage.mockImplementation(async (_movie: string, times: number[]) => times.map(time => ({ time, box: null })));
+    const options = { duration: 2, checkTimes: [0, 1], checkAt: 0, pictures: true };
+    // A caller that leaves while its pictures wait still ends the graphic.
+    const gone = new AbortController();
+    const left = draw({ options }, {}, gone.signal);
+    await vi.waitFor(() => expect(pictureLane(ctx).queued).toBe(2));
+    gone.abort();
+    await expect(left).rejects.toMatchObject({ name: "AbortError" });
+    expect(ctx.repos.projects.listMedia(project.id).map(media => media.id)).toEqual(["camera"]);
+
+    // The wait for memory passes at once here.
+    const later = setTimeout;
+    vi.spyOn(globalThis, "setTimeout").mockImplementation(((run: () => void, ms?: number) =>
+      later(run, ms === FRAME_MEMORY_WAIT_MS ? 0 : ms)) as typeof setTimeout);
+    const names = ["First", "Second"];
+    const jobs = await Promise.all(names.map(name => startGraphicRenderJob(ctx, ctx.repos.projects.get(project.id)!,
+      { options: { ...options, name }, html: "<h1>Title</h1>", assets: new Map() }, null, () => {}, 0, signal())));
+    const outcomes = await Promise.all(jobs.map(job => waitGraphicRenderJob(ctx, project.id, job.done ? "" : job.pending.jobId, 5_000, signal())));
+    expect(outcomes).toEqual(names.map(name => ({ done: true, result: expect.objectContaining({
+      media: expect.objectContaining({ name: `${name}.mov`, kind: "graphic" }),
+      checks: [{ time: 0, box: null }, { time: 1, box: null }],
+      problems: ["This computer is low on memory, so the check pictures at +0.000 s, +1.000 s weren't drawn."],
+    }) })));
+    expect(drawing.graphicOver).not.toHaveBeenCalled();
+    expect(logs.filter(line => line.includes("check-picture-failed stage=memory"))).toHaveLength(4);
+  });
+
+  it("brings every file of the graphic it revises but its page and hidden ones, and lasts as long by default", async () => {
     missingFont();
     const { ctx } = workspace;
     const old = join(ctx.paths.graphics(project.id), "gfx_old");
     mkdirSync(join(old, "img"), { recursive: true });
-    for (const name of ["index.html", "template.html", ".hidden", "preview-1.png", "logo.png", "img/bg.png"]) writeFileSync(join(old, name), name);
+    for (const name of ["index.html", "template.html", ".hidden", "preview-dashboard.png", "logo.png", "img/bg.png"]) writeFileSync(join(old, name), name);
     ctx.repos.projects.putMedia(project.id, { id: "gfx", name: "Title.mov", path: "title.mov", kind: "graphic", duration: 5, graphic: { source: "graphics/gfx_old/index.html" } }, "ready");
     let copied: string[] = [];
     drawing.renderGraphic.mockImplementation(async (opts: { htmlFile: string }) => {
@@ -497,9 +563,31 @@ describe("drawing a graphic", () => {
     });
     const result = await draw({ options: { basedOn: "gfx" }, assets: new Map([["fonts/new.woff2", Buffer.from("font")]]) });
     expect(result.duration).toBe(5);
-    expect(copied).toEqual(["fonts", "fonts/new.woff2", "img", "img/bg.png", "index.html", "logo.png"]);
+    expect(copied).toEqual(["fonts", "fonts/new.woff2", "img", "img/bg.png", "index.html", "logo.png", "preview-dashboard.png", "template.html"]);
     // The revised graphic's own folder is untouched.
     expect(statSync(join(old, "index.html")).isFile()).toBe(true);
+  });
+
+  it("lasts as long as the still it revises, whose picture lasts no time", async () => {
+    missingFont();
+    workspace.ctx.repos.projects.putMedia(project.id, { id: "still", name: "Pricing.png", path: "pricing.png", kind: "graphic", duration: 0,
+      graphic: { source: "graphics/gfx_old/index.html", duration: 5 } }, "ready");
+    expect((await draw({ options: { basedOn: "still" } })).duration).toBe(5);
+  });
+
+  it("keeps the name of the graphic it revises unless given another", async () => {
+    const { ctx } = workspace;
+    vi.spyOn(ctx.render, "hashFile").mockImplementation(async () => `hash_${Math.random()}`);
+    vi.spyOn(ctx.render, "probeMedia").mockResolvedValue({ kind: "video", duration: 5, fps: 30, width: 1920, height: 1080, hasAudio: false, hasAlpha: true });
+    drawing.renderGraphic.mockImplementation(async (opts: { output: string }) => {
+      writeFileSync(opts.output, "fake-mov");
+      return { output: opts.output, frames: 150, missingFonts: [], installedFonts: [], problems: [], elapsedMs: 5 };
+    });
+    drawing.graphicCoverage.mockImplementation(async (_movie: string, times: number[]) => times.map(time => ({ time, box: { left: 0.1, top: 0.7, right: 0.6, bottom: 0.9 } })));
+    ctx.repos.projects.putMedia(project.id, { id: "gfx", name: "Pricing card.png", path: "pricing.png", kind: "graphic", graphic: { source: "graphics/gfx_old/index.html" } }, "ready");
+    // The still it revises was a picture. This version moves, so the name takes a movie's ending.
+    expect((await draw({ options: { basedOn: "gfx", duration: 5 } })).media).toMatchObject({ name: "Pricing card.mov" });
+    expect((await draw({ options: { basedOn: "gfx", duration: 5, name: "Plans" } })).media).toMatchObject({ name: "Plans.mov" });
   });
 
   it("draws a page laid out smaller than the video at the video's resolution, and keeps its layout size for revisions", async () => {

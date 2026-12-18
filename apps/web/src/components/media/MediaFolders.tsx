@@ -4,6 +4,7 @@ import { MediaFolderPath, type MediaAsset } from "@scarlet/timeline";
 import { api, errorMessage } from "../../lib/client";
 import { plural } from "../../lib/format";
 import { visibleName } from "../../lib/fileName";
+import { isComposing } from "../../lib/hotkeys";
 import { trackSave } from "../../lib/pendingSaves";
 import { useProjectStore } from "../../stores/project";
 import { ConfirmDialog, Icon, InlineError } from "../ui/primitives";
@@ -59,7 +60,7 @@ export function MediaFolders({ projectId, folder, folders, onOpen, header, compa
         <Icon name="folder" size={16}/>
         <input autoFocus type="text" maxLength={255} placeholder="Folder name" aria-label="Folder name" value={draft} disabled={busy}
           onChange={event => { setDraft(event.currentTarget.value); setError(""); }} onKeyDown={event => {
-            if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); setDraft(null); setError(""); }
+            if (event.key === "Escape" && !isComposing(event)) { event.preventDefault(); event.stopPropagation(); setDraft(null); setError(""); }
           }} />
         <button type="button" className="btn-quiet" disabled={busy} onClick={() => { setDraft(null); setError(""); }}>Cancel</button>
         <button type="submit" disabled={busy || !draft.trim()} className="btn-ghost">Create</button>

@@ -5,15 +5,12 @@
  */
 import { fnum } from "./exec.js";
 import { colorToRgba, ffColor } from "./graphTransform.js";
-import type { PictureColor } from "./hdr.js";
+import { unnamedMatrix, type ProbeResult } from "./probe.js";
 
 /** Says that a picture is in these colours. It changes no pixel. */
 export const VIDEO_COLORS = "setparams=range=tv:colorspace=bt709:color_primaries=bt709:color_trc=bt709";
 
-/**
- * A section without an HDR source names no primaries and no curve, like all that are cached and those the native engine makes: only sections
- * that say the same are joined as they are.
- */
+/** For a PNG: FFmpeg writes a named curve and primaries into it as notes, which some programs follow and others don't. */
 export const UNNAMED = "setparams=color_primaries=unknown:color_trc=unknown";
 // Names "auto" because the options of a whole graph (`sws_flags`) count for every scaler that names nothing itself.
 const CONVERT = "scale=in_color_matrix=auto:out_color_matrix=bt709:out_range=tv";
@@ -24,15 +21,22 @@ export const fromRgb = (format: string) => [CONVERT, `format=${format}`, VIDEO_C
 /** A photo or logo, in the video's colours. A JPEG is in Rec. 601 and full range, a PNG in RGB. Either is converted once and then repeated. */
 export const STILL_COLORS = fromRgb("yuv444p|yuva444p");
 
-/** Filters that bring a recording into the video's colours, by what is known of how it is stored. Empty when it is in them. */
-export function recordingColors({ range, matrix }: Pick<PictureColor, "range" | "matrix"> = {}, pixFmt = "yuv420p"): string[] {
-  if (!range && !matrix) return [];
-  // An unnamed matrix counts as the video's, at every size. A full range is left to the picture to say: FFmpeg before 7 makes the preview copy of such a recording in video range.
-  const named = matrix === "unknown" ? [`setparams=${range ? "" : "range=tv:"}colorspace=bt709`] : [];
+/**
+ * Filters that bring a recording into the video's colours, by what the file that is read says of itself. Empty when it is in them.
+ * A preview copy that names no matrix is read by its recording's size (`unnamedMatrix`).
+ */
+export function recordingColors(read: ProbeResult | undefined, recording?: { width?: number; height?: number }): string[] {
+  const { range, matrix } = read?.color ?? {};
+  if (!read || (!range && !matrix)) return [];
+  // FFmpeg takes a file that names no matrix for Rec. 601, whatever its size.
+  const other = matrix === "unknown" ? unnamedMatrix(read, recording) === "bt601" : !!matrix;
+  const named = matrix === "unknown" ? [`setparams=range=${range ? "pc" : "tv"}:colorspace=${other ? "smpte170m" : "bt709"}`] : [];
   // FFmpeg can put its own conversion before `setparams`. A scaler that changes nothing holds the place.
-  if (!range && matrix === "unknown") return [...named, "scale=iw:ih"];
+  if (!range && !other) return [...named, "scale=iw:ih"];
+  // From one matrix to another, FFmpeg's quicker way darkens greys by two levels. The exact one takes four times as long, which is nothing for a small picture.
+  const exact = other && read.width * read.height < 1280 * 720 ? ":flags=bicubic+accurate_rnd+full_chroma_int" : "";
   // In its own format: FFmpeg's way straight to one with alpha is several times slower and less exact.
-  return [...named, CONVERT, `format=${pixFmt.replace("yuvj", "yuv")}`, "setparams=range=tv:colorspace=bt709"];
+  return [...named, CONVERT + exact, `format=${(read.pixFmt ?? "yuv420p").replace("yuvj", "yuv")}`, "setparams=range=tv:colorspace=bt709"];
 }
 
 /** A colour as FFmpeg before 7 has to be told it, to draw text in it in Rec. 709. It turns every colour into Rec. 601's numbers. */

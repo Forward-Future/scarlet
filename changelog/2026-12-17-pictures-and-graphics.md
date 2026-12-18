@@ -1,0 +1,36 @@
+## December 17, 2026
+
+- Cuts no longer flash black for a frame between clips of phone, screen-recorded, sped-up or color-adjusted footage, photos, held frames and color cards, in the player or in exports.
+- A clip no longer ends on a frame of the scene after it, also when it opens a recording whose picture starts a moment after its sound.
+- A clip that fades in or out no longer turns black, or comes in without its fade, when it is cut between two pictures of its recording.
+- At normal speed, clips cut right on a picture start and end on it, also when they are zoomed, masked or held, and pausing on such a cut shows that picture instead of the one before it.
+- Camera recordings no longer skip or repeat a picture where two parts of an export meet, and footage recorded at a steady frame rate moves evenly at double speed.
+- After a small cut, Scarlet no longer prepares later parts of the video again when nothing in them changed. With a LUT on your shots it used to redo everything after the cut.
+- Where a screen recording stands still, cuts, previews and exports keep showing what was on screen instead of going black or jumping ahead.
+- After a cut, footage from .ts, .mts and .mpg files stays in step with its sound.
+- Clips whose picture starts a moment after their sound no longer open on a flash of black.
+- A clip played to the very end of its recording keeps its last picture instead of ending on a few black frames.
+- After a cut, shots from some recordings no longer play one picture ahead or end on an empty frame.
+- Photos from an iPhone show whole in Media, in the video and in exports instead of one corner filling the frame, and a photo stored on its side is framed right. Photos already in your projects correct themselves. iPhone photos need FFmpeg 8.1 or later, and Scarlet asks you to update an older one.
+- Scarlet says so when you add a picture it can’t read, instead of making every export fail or showing one flat color.
+- The pictures, fonts and video clips a graphic brings in now show and play in all its scenes, and Scarlet notices when one is missing.
+- A graphic that crashes or never finishes no longer holds up the ones behind it for good.
+- Changing a graphic keeps its name, its logos and its other pictures, and a stretched animation keeps its pace.
+- A graphic that builds up as it plays is no longer turned away because its words aren’t there yet at the start.
+- Captions in Arabic, Hebrew and other right-to-left languages read in the right order, and new captions in Chinese, Japanese and Thai have no gaps between words and highlight each word as it is said.
+- See-through WebM stickers and transitions show your footage through them instead of covering it.
+- Blurring or pixelating an area also works when it runs a little past the edge of the picture, and no longer leaves a thin sharp line there when it ends at the edge.
+- A clip turned at an angle no longer has green dots along its edge.
+- A slow zoom that cuts straight back to the wide shot always plays, and zooming in on a shot you flipped or turned keeps it that way.
+- Switching cameras keeps the color and zoom set on each camera’s own track, and the fades at the start and end of the video, and fixing lip sync no longer replaces a close-up from elsewhere in the recording.
+- A font you install while Scarlet is open is found without a restart, and captions that were missing it are drawn again in it.
+- Highlighted words and caption animations in a long passage change on the right frame in 30 and 60 fps videos.
+- The next shot no longer shows for a single frame just before a zoom, blur, wipe, push, dissolve or imported transition begins.
+- A light leak or film burn between two shots used whole plays from its start instead of popping in at the cut.
+- An imported transition no longer skips a picture at the cut or ends a frame early, and pausing in it shows the picture that plays there.
+- An imported transition used on two layers of the video at the same moment plays on both, instead of showing the wrong picture or stopping the video from playing or exporting.
+- After you delete an imported transition, parts of the video that were already made stop playing it, and one that reaches this computer late shows up in them.
+- The frosted glass behind a caption fades in and out with the caption.
+- A graphic that moves in one of a few unusual ways no longer stands still in the video.
+- Scarlet notices when a graphic would show an unfilled blank such as {{kicker}}, so it can fill it in or leave it out.
+- Switching cameras on words you chose in the transcript works the first time, and a switch you ask for without marking a stretch no longer leaves a frame or two of the other camera beside a cut.

@@ -1,5 +1,5 @@
 import os from "node:os";
-import { continuationChoice } from "./taskModels.js";
+import { continuationChoice, requestOf } from "./taskModels.js";
 import { beginRevision, harnessResumes, isLayerCheck, planText, questionChoicesOf, taskNeedsTranscripts, taskPlan, taskRecoveryAction, type CompleteTaskRequest, type FailureReason, type RunChoice, type Task } from "@scarlet/shared";
 import { processIsAlive, type Ctx } from "../context.js";
 import { now } from "../db.js";
@@ -180,15 +180,19 @@ function reconcileTask(ctx: Ctx, task: Task, unstarted: boolean, quit: boolean, 
   return saved;
 }
 
+/** The CLI session a run's closing report names, for an attempt whose report of its start never arrived. */
+function keepSession(ctx: Ctx, task: Task, sessionId?: string): Task {
+  return sessionId && !task.session && harnessResumes(task.agent)
+    ? saveTask(ctx, { ...task, session: { agent: task.agent, id: sessionId } }) : task;
+}
+
 /**
  * Called with the write lock held, with how a host says a run ended. A request whose connection to its model dropped
  * carries on by itself in its CLI session after a wait, so the editor isn't left to notice and ask again.
  */
 export function finishRun(ctx: Ctx, task: Task, body: CompleteTaskRequest, prepared?: ReviewProjection): Task {
   if (task.pendingHandOffs) return task;
-  if (body.sessionId && !task.session && harnessResumes(task.agent)) {
-    task = saveTask(ctx, { ...task, session: { agent: task.agent, id: body.sessionId } });
-  }
+  task = keepSession(ctx, task, body.sessionId);
   const notice = agyDropped(task, body);
   if (notice && body.state === "done") body = { ...body, state: "failed", error: notice, summary: undefined };
   const stalled = body.state === "failed" && !!body.interrupted && /^stalled\b/i.test(body.error ?? "");
@@ -261,9 +265,9 @@ export function holdProjectEditing(ctx: Ctx, projectId: string, opts: { exceptTa
     });
     // A hand-off still at work for a request that isn't (it asked the editor something meanwhile) would go on saving
     // edits: it stops, as one does whose request was retired above. What it saved stays the request's, and the
-    // request hears it was stopped when it next asks after it.
+    // request hears it was stopped when it next asks after it. The excepted request's own go on: they are part of its work.
     for (const run of ctx.repos.tasks.select("project_id = ? AND kind = 'hand_off' AND state IN ('claimed','running')", [projectId], "created_at, rowid")) {
-      if (opts.exceptTaskId && run.id === opts.exceptTaskId) continue;
+      if (exceptRoot && runRoot(requestOf(ctx, run)) === exceptRoot) continue;
       cancelTask(ctx, run);
     }
     return { project, tasks };
@@ -363,13 +367,14 @@ function settleTask(ctx: Ctx, task: Task, unstarted: boolean, quit: boolean, las
 }
 
 /** `quit`: Scarlet is quitting. Otherwise the run's engine went away while Scarlet stayed open, which counts as a lost worker. */
-export function interruptTask(ctx: Ctx, taskId: string, ifStartedAt?: string, quit = true): Task {
+export function interruptTask(ctx: Ctx, taskId: string, ifStartedAt?: string, quit = true, sessionId?: string): Task {
   return ctx.db.transaction(() => {
-    const task = ctx.repos.tasks.get(taskId);
+    let task = ctx.repos.tasks.get(taskId);
     if (!task) throw notFound("task");
     if (task.pendingHandOffs || (ifStartedAt && task.startedAt !== ifStartedAt)) return task;
     // A question, editor cancellation or completion may already have won the race with shutdown.
     if (task.state !== "claimed" && task.state !== "running") return task;
+    task = keepSession(ctx, task, sessionId);
     const worker = ctx.db.prepare("SELECT worker_pid FROM tasks WHERE id = ?").get(taskId) as { worker_pid: number | null };
     // The host reports this only when it shuts down with the run still going, or for the engine before this one.
     const saved = reconcileTask(ctx, task, task.state === "claimed" && worker.worker_pid !== null, quit);
@@ -613,6 +618,7 @@ function resumeTask(ctx: Ctx, task: Task, opts: { choice?: RunChoice; afterProje
     resumesAfterProjectStop: afterProjectStop || undefined, wordsRead: true,
     // Only the editor's own Retry or Resume starts the connection retry budget afresh.
     reconnects: byEditor ? undefined : task.reconnects,
+    resumedByScarlet: (!byEditor && !afterProjectStop) || undefined,
     context: { ...task.context, ...(choice.agent && { projectChoiceAtDispatch: undefined }), threadId: task.context.threadId ?? id, message: task.context.message ?? task.instruction },
   });
   // The pass's closing words, and what its repeat check last measured, go on with the run however it stopped: a quit

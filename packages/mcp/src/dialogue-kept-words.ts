@@ -2,27 +2,32 @@
  * Kept-word verification across dialogue joins: nearby word projection, doubled
  * words, pickup repeats, partial-word repeats, and resume-quote checking.
  */
-import { applyReviewRemovals, clipDuration, crossfadeJoins, sourceToTimeline, timelineToSource, type MediaAsset, type Project, type TimeRange, type Timeline } from "@scarlet/timeline";
+import { applyReviewRemovals, clipDuration, clipRange, crossfadeJoins, sourceToTimeline, timelineToSource, type MediaAsset, type Project, type TimeRange, type Timeline } from "@scarlet/timeline";
 import { JOIN_WORD_SECONDS, normalizeTranscriptToken } from "@scarlet/shared";
 import { audibleClipsByTrack, isTag, round3 } from "./analysis.js";
-import { atQuietOrDip, dialogueAudioStream, extremeLevel, levelBars, pageAt, plain, wordMargin, type JoinPage, type Word } from "./dialogue-acoustics.js";
+import { atQuietOrDip, clipAudioStream, clipWordStream, dialogueAudioStream, extremeLevel, levelBars, pageAt, plain, wordMargin, type JoinPage, type Word } from "./dialogue-acoustics.js";
 import { partialRepeatAtJoin, type FragmentSide } from "./dialogue-fragment-repeat.js";
 import { REPEAT_WITHIN } from "./dialogue-leftovers.js";
 import { MAX_CROSSFADE, timelineJoins, type JoinSide } from "./timeline-perception.js";
 
 export function dialogueClips(tl: Timeline, project: Pick<Project, "media">) {
-  const streams = new Map(project.media.filter(m => m.kind === "audio" || m.hasAudio).map(m =>
-    [m.id, dialogueAudioStream(m) ?? 0] as const));
-  return { clips: audibleClipsByTrack(tl).flat().filter(c => streams.has(c.mediaId)), streams };
+  const assets = new Map(project.media.filter(m => m.kind === "audio" || m.hasAudio).map(m => [m.id, m] as const));
+  return { clips: audibleClipsByTrack(tl).flat().filter(c => assets.has(c.mediaId)), assets };
+}
+
+/** Where a version plays sound nothing was read from (clipAudioStream): with no word there, it still can't be called a pause. */
+export function unreadRanges(tl: Timeline, project: Pick<Project, "media">): TimeRange[] {
+  const { clips, assets } = dialogueClips(tl, project);
+  return clips.filter(c => clipAudioStream(c, assets.get(c.mediaId)) === undefined).map(clipRange);
 }
 
 /** Exact timeline word edges from the same scan that judges the join. */
 export function dialogueJoinWords(tl: Timeline, project: Pick<Project, "media">, range: TimeRange, pages: JoinPage[]) {
-  const { clips, streams } = dialogueClips(tl, project);
+  const { clips, assets } = dialogueClips(tl, project);
   const wordsAt = (at: number) => clips.flatMap(clip => {
     if (at < clip.timelineIn || at > clip.timelineIn + clipDuration(clip)) return [];
     const t = timelineToSource(clip, at);
-    const stream = dialogueAudioStream(clip) ?? streams.get(clip.mediaId);
+    const stream = clipWordStream(clip, assets.get(clip.mediaId));
     const page = pageAt(pages, clip.mediaId, stream, t);
     const words = page?.words.filter(w => w.end > t - JOIN_WORD_SECONDS && w.start < t + JOIN_WORD_SECONDS && w.start >= clip.sourceIn && w.end <= clip.sourceOut);
     if (!words?.length) return [];
@@ -129,14 +134,14 @@ async function checkPartialWord(tl: Timeline, project: Pick<Project, "media">, c
       if (clip?.kind !== "media") return;
       const asset = project.media.find(m => m.id === clip.mediaId);
       if (!asset) return;
-      const stream = dialogueAudioStream(clip) ?? dialogueAudioStream(asset);
-      // Scan words describe the asset's selected stream. A different clip override needs its own transcript.
-      if (stream !== dialogueAudioStream(asset)) return;
+      // Scan words describe the track chosen for the recording. A clip on another one needs its own transcript.
+      if (clipWordStream(clip, asset) === undefined) return;
+      const stream = dialogueAudioStream(asset);
       const centerSource = timelineToSource(clip, playback.at);
       // Match by placement as well as recording. A ripple can split a clip, and a fade can move its sound to another track.
       const candidates = nearby[which].filter(r => r.mediaId === played.mediaId).flatMap(r => {
         const before = originals.get(r.clipId);
-        if (!before || before.speed !== clip.speed || (dialogueAudioStream(before) ?? dialogueAudioStream(asset)) !== stream ||
+        if (!before || before.speed !== clip.speed || clipWordStream(before, asset) === undefined ||
           Math.abs(timelineToSource(before, at) - centerSource) > 1e-5) return [];
         return [{ before, scan: r.words }];
       });
@@ -196,8 +201,8 @@ export async function checkKeptWords(tl: Timeline, project: Pick<Project, "media
       const from = out ? Math.max(edge - JOIN_WORD_SECONDS, timelineToSource(clip, Math.max(previousEnd, lo))) : edge;
       const to = out ? edge : Math.min(edge + JOIN_WORD_SECONDS, timelineToSource(clip, Math.min(nextStart, hi)));
       const asset = project.media.find(m => m.id === clip.mediaId)!;
-      const stream = dialogueAudioStream(clip) ?? dialogueAudioStream(asset);
-      const words = to > from + 1e-6 ? await readWindow(clip.mediaId, stream, from, to) : [];
+      const stream = dialogueAudioStream(asset);
+      const words = to > from + 1e-6 && clipWordStream(clip, asset) !== undefined ? await readWindow(clip.mediaId, stream, from, to) : [];
       return { mediaId: clip.mediaId, ...(stream && { audioStream: stream }),
         words: words.filter(w => w.start >= from - 1e-6 && w.end <= to + 1e-6 && w.end > w.start && normalizeTranscriptToken(w.text) && !isTag(w.text))
           .map(w => [sourceToTimeline(clip, w.start), sourceToTimeline(clip, w.end), w.text] as const) };
@@ -219,7 +224,7 @@ export async function checkKeptWords(tl: Timeline, project: Pick<Project, "media
  * from a rehearsal, and the words the scan reads there (`heard`) when they differ.
  */
 export function readResumeQuote(tl: Timeline, project: Project, end: number, pages: JoinPage[], quote: string): { result: "matches" | "different" | "unverified"; heard?: string } {
-  const { clips, streams } = dialogueClips(tl, project);
+  const { clips, assets } = dialogueClips(tl, project);
   const tokens = (s: string) => s.split(/\s+/u).map(normalizeTranscriptToken).filter(Boolean);
   const expected = tokens(quote);
   if (!expected.length) return { result: "unverified" };
@@ -227,7 +232,7 @@ export function readResumeQuote(tl: Timeline, project: Project, end: number, pag
   for (const clip of clips) {
     if (end < clip.timelineIn || end >= clip.timelineIn + clipDuration(clip)) continue;
     const t = timelineToSource(clip, end);
-    const page = pageAt(pages, clip.mediaId, dialogueAudioStream(clip) ?? streams.get(clip.mediaId), t);
+    const page = pageAt(pages, clip.mediaId, clipWordStream(clip, assets.get(clip.mediaId)), t);
     if (!page) return { result: "unverified" };
     const resumingAtDip = atQuietOrDip(page, t);
     const words = page.words.filter(w => {

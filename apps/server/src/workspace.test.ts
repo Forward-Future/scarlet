@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, truncateSync, utimesSync, writeFileSync } from "node:fs";
+import fs, { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, truncateSync, utimesSync, writeFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { syncBuiltinESMExports } from "node:module";
 import os, { tmpdir } from "node:os";
@@ -7,9 +7,9 @@ import { basename, dirname, join } from "node:path";
 import timers, { setImmediate } from "node:timers/promises";
 import { afterEach, beforeEach, expect, it as vitestIt, vi, onTestFinished } from "vitest";
 import { partedIt } from "../../../test/parts";
-import { pictureOffsets, pictureSyncOps } from "@scarlet/timeline";
+import { applyOps, pictureOffsets, pictureSyncOps } from "@scarlet/timeline";
 import { clipEnd, createProject, CUT_LEAD_SECONDS, CUT_TAIL_SECONDS, isPlayableMedia, cutPlaybackWindow, LEFT_OUT_READING, planPlaybackSegments, sha256, spanningSections, timelineDuration, timelineFromKeepRanges, Transform, type Change, type Clip, type MediaAsset, type Project } from "@scarlet/timeline";
-import { buildThreads, CHECK_IN_REASONS, CHECK_IN_REPEAT_REASONS, isThreadDone, queueOrder, queueWait, taskPlan, taskRecoveryAction, threadRevision, waitingCalls, type Render, type Task, type TaskPrompt } from "@scarlet/shared";
+import { buildThreads, CHECK_IN_REASONS, CHECK_IN_REPEAT_REASONS, isThreadDone, queueOrder, queueWait, taskPlan, taskRecoveryAction, threadRevision, waitingCalls, type Render, type Task, type TaskPrompt, type ThreadEdit } from "@scarlet/shared";
 import { createApp, type ScarletApp } from "./app.js";
 import { BUNDLED_SKILLS } from "./bundledSkills.js";
 import { seedSkillList } from "./services/skills.js";
@@ -36,7 +36,9 @@ import { VERBATIM_PROMPT } from "./transcribe/saidWords.js";
 import { speakerAnalysisVersion } from "./transcribe/speakerLabels.js";
 import { LocalWhisperModel } from "./transcribe/localModel.js";
 import { audioWorker } from "./transcribe/audioWorker.js";
+import { crisperWorker } from "./transcribe/crisperWorker.js";
 import { recoverIngest } from "./services/ingest.js";
+import { startDecisionCheck, suggestLearning } from "./services/learnings.js";
 import { audioLane } from "./services/audioWork.js";
 import { transcribeMedia } from "./services/transcription.js";
 import * as machine from "./services/machine.js";
@@ -688,8 +690,11 @@ it("saves a transcription's progress on its task while it runs and clears it whe
   } finally { reader.mockRestore(); decode.mockRestore(); }
 });
 
-/** A recording whose two words are far enough apart to take the aligner two turns, with a worker that moves each word 0.1 s. */
-function twoTurnTranscription(onTurn: (turn: number) => void | Promise<void> = () => {}, adapterModel?: string) {
+/**
+ * A recording whose two words are far enough apart to take the aligner two turns, with a worker that moves each word 0.1 s.
+ * `onTurn` can say how well a turn's words match the audio, from 0 to 1.
+ */
+function twoTurnTranscription(onTurn: (turn: number) => number | void | Promise<number | void> = () => {}, adapterModel?: string) {
   const { ctx } = workspace;
   ctx.paths.ensureProject(project.id);
   const media = ctx.repos.projects.putMedia(project.id, { id: "speech", name: "Interview", path: "interview.wav", kind: "audio", duration: 600 }, "ready");
@@ -706,9 +711,9 @@ function twoTurnTranscription(onTurn: (turn: number) => void | Promise<void> = (
   const speakers = vi.spyOn(ffmpeg, "run").mockResolvedValue(Buffer.from("[]"));
   const worker = vi.spyOn(audioWorker, "request").mockImplementation(async message => {
     if (message.kind !== "align") return [] as never;
-    await onTurn(++turns);
+    const score = await onTurn(++turns) ?? 1;
     const request = JSON.parse(readFileSync(message.request, "utf8")) as { groups: Array<{ words: Array<{ start: number; end: number }> }> };
-    return request.groups.map(g => g.words.map(w => ({ start: w.start + 0.1, end: w.end + 0.1, score: 1 }))) as never;
+    return request.groups.map(g => g.words.map(w => ({ start: w.start + 0.1, end: w.end + 0.1, score }))) as never;
   });
   const linked = () => {
     const id = ctx.repos.projects.getMedia(media.id)?.transcriptId;
@@ -849,11 +854,10 @@ it("finishes one background recording through alignment and post-align before st
     const a = transcribeMedia(ctx, project.id, first);
     const b = transcribeMedia(ctx, project.id, second);
     await Promise.all([a, b]);
-    const bStart = turns.indexOf("clip-b:transcript");
-    expect(bStart).toBeGreaterThan(0);
-    // Clip A ran Pass 1, alignment, and all three reread pages continuously before Clip B started Pass 1.
-    expect(turns.slice(0, bStart)).toEqual(["clip-a:transcript", "clip-a:alignment", "clip-a:transcript", "clip-a:transcript", "clip-a:transcript"]);
-    expect(turns.slice(bStart)).toEqual(["clip-b:transcript", "clip-b:alignment", "clip-b:transcript", "clip-b:transcript", "clip-b:transcript"]);
+    // Both files are looked up at once, so either clip can be the first in line.
+    const order = turns[0]?.startsWith("clip-b") ? ["clip-b", "clip-a"] : ["clip-a", "clip-b"];
+    // It ran Pass 1, alignment, and all three reread pages continuously before the other started Pass 1.
+    expect(turns).toEqual(order.flatMap(clip => ["transcript", "alignment", "transcript", "transcript", "transcript"].map(kind => `${clip}:${kind}`)));
   } finally {
     laneSpy.mockRestore(); worker.mockRestore(); speakers.mockRestore(); models.mockRestore(); reader.mockRestore(); decode.mockRestore();
   }
@@ -924,6 +928,51 @@ it("keeps a transcript readable and waits for memory between alignment turns", a
   } finally { t.restore(); }
 });
 
+it("says a transcription waits for memory each time CrisperWhisper does, and shows its progress again once it reads", async () => {
+  const base = join(workspace.ctx.paths.root, "models", "crisperwhisper");
+  const python = join(base, "venv", ...(process.platform === "win32" ? ["Scripts", "python.exe"] : ["bin", "python"]));
+  for (const file of [python, join(base, "crisper_cli.py"), join(base, "model", "model.safetensors")]) {
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(file, "fixture", { mode: 0o700 });
+  }
+  await api("PATCH", "/settings", { transcription: { provider: "whispercpp", localModel: "crisperwhisper" } });
+  const t = twoTurnTranscription();
+  t.reader.mockRestore();
+  // Speech at 5 to 6.5 s has no words in the first reading, so that stretch is read again once the words are placed.
+  const recording = silentWav(12);
+  for (const [from, to] of [[1, 3], [5, 6.5], [9, 11]] as const)
+    for (let i = from * SAMPLE_RATE; i < to * SAMPLE_RATE; i++) recording.writeInt16LE(Math.round(Math.sin(i * 0.2) * 6000), 44 + i * 2);
+  vi.mocked(ffmpeg.extractWav).mockImplementation(async (_file, wav) => { writeFileSync(wav, recording); });
+  const said = [[" it", 1, 1.5], [" uses", 1.6, 2.2], [" Blender", 2.3, 3], [" that", 9, 9.6], [" matters", 9.7, 11]].map(([text, from, to]) =>
+    ({ text, offsets: { from: Number(from) * 1000, to: Number(to) * 1000 }, p: 0.9 }));
+  const reading: Array<Task["progress"]> = [];
+  let claim!: () => void;
+  const adapter = vi.spyOn(crisperWorker, "transcribe").mockImplementation(async request => {
+    const turn = adapter.mock.calls.length;
+    // Later readings are pages for a pass to come.
+    if (turn <= 2) {
+      request.onStderrLine?.("crisperwhisper waiting for memory (slots=2/2, headroom=16.0 GiB, needed=20.0 GiB)");
+      await new Promise<void>(resolve => { claim = resolve; request.signal?.addEventListener("abort", () => resolve(), { once: true }); });
+      request.onStderrLine?.("crisperwhisper memory slot claimed after 4.2 s");
+      reading.push(t.task().progress);
+    }
+    const transcription = turn === 1 ? [{ offsets: { from: 1000, to: 11_000 }, text: said.map(w => w.text).join(""), tokens: said }] : [];
+    writeFileSync(request.out + ".json", JSON.stringify({ result: { language: "en" }, transcription }));
+  });
+  try {
+    const pending = transcribeMedia(t.ctx, project.id, t.media);
+    for (const stage of ["transcribing", "aligning"]) {
+      await vi.waitFor(() => expect(t.task()?.progress).toMatchObject({ stage, blockedBy: "memory" }), { timeout: 10_000 });
+      claim();
+      await vi.waitFor(() => expect(reading.at(-1)?.stage).toBe(stage), { timeout: 10_000 });
+      expect(reading.at(-1)?.blockedBy).toBeUndefined();
+    }
+    expect((await pending)?.segments).toHaveLength(1);
+    expect(t.task().state).toBe("done");
+    while (t.ctx.pending.size) await Promise.allSettled([...t.ctx.pending]);
+  } finally { adapter.mockRestore(); t.restore(); }
+});
+
 it("resumes the remaining alignment turn when the library reopens", async () => {
   await api("PATCH", "/settings", { transcription: { provider: "whispercpp", whisperModelPath: "fixture" } });
   let turns = 0;
@@ -946,6 +995,56 @@ it("resumes the remaining alignment turn when the library reopens", async () => 
     expect(workspace.ctx.repos.transcripts.get(id)).toMatchObject({ segments: [{ words: [{ start: 10.1 }] }, { words: [{ start: 400.1 }] }] });
     expect(workspace.ctx.repos.transcripts.get(id)?.aligning).toBeUndefined();
     expect(workspace.ctx.repos.tasks.select("kind = 'transcribe'", [], "created_at, rowid").at(-1)?.state).toBe("done");
+  } finally { t.restore(); }
+});
+
+it("places every word when the library reopens after a fix made two of them one while the rest were being placed", async () => {
+  await api("PATCH", "/settings", { transcription: { provider: "whispercpp", whisperModelPath: "fixture" } });
+  let turns = 0;
+  const t = twoTurnTranscription(async turn => {
+    turns = turn;
+    if (turn === 2) await new Promise<void>(resolve => t.ctx.shutdown.addEventListener("abort", () => resolve(), { once: true }));
+  });
+  t.reader.mockImplementation(async () => ({ language: "en", segments: [
+    { id: "seg0", start: 10, end: 10.4, text: "scar let", words: [{ text: "scar", start: 10, end: 10.2 }, { text: "let", start: 10.2, end: 10.4 }] },
+    { id: "seg1", start: 400, end: 400.4, text: "again", words: [{ text: "again", start: 400, end: 400.4 }] },
+  ] }));
+  try {
+    expect((await api("POST", "/media/speech/transcribe", {})).status).toBe(202);
+    await vi.waitFor(() => expect(turns).toBe(2), { timeout: 10_000 });
+    expect((await api("POST", `${projectsPath()}/transcripts/fix`, { find: "scar let", replace: "Scarlet" })).status).toBe(200);
+    await t.ctx.close();
+    workspace = openWorkspace();
+    while (workspace.ctx.pending.size) await Promise.allSettled([...workspace.ctx.pending]);
+    // How many words are placed is counted in Whisper's. Counted in the fixed ones, the next word was passed over and
+    // kept the rough time Whisper gave it.
+    const { transcriptId } = workspace.ctx.repos.projects.getMedia(t.media.id)!;
+    expect(workspace.ctx.repos.transcripts.get(transcriptId!)!.segments.flatMap(s => s.words.map(w => [w.text, w.start]))).toEqual([["Scarlet", 10.1], ["again", 400.1]]);
+    expect(t.recognitions()).toBe(1);
+    expect(turns).toBe(3);
+  } finally { t.restore(); }
+});
+
+it("keeps the last line when the library reopens while its words are placed, though the aligner hears none of it", async () => {
+  await api("PATCH", "/settings", { transcription: { provider: "whispercpp", whisperModelPath: "fixture" } });
+  let turns = 0;
+  const t = twoTurnTranscription(async turn => {
+    turns = turn;
+    if (turn === 2) await new Promise<void>(resolve => t.ctx.shutdown.addEventListener("abort", () => resolve(), { once: true }));
+    // A closing line the aligner can't follow: mumbled, or in another language.
+    if (turn === 3) return 0;
+  });
+  try {
+    expect((await api("POST", "/media/speech/transcribe", {})).status).toBe(202);
+    await vi.waitFor(() => expect(turns).toBe(2), { timeout: 10_000 });
+    const id = t.linked()!.id;
+    await t.ctx.close();
+    workspace = openWorkspace();
+    while (workspace.ctx.pending.size) await Promise.allSettled([...workspace.ctx.pending]);
+    expect(turns).toBe(3);
+    const finished = workspace.ctx.repos.transcripts.get(id)!;
+    expect(finished.aligning).toBeUndefined();
+    expect(finished.segments.map(s => s.text)).toEqual(["hello", "again"]);
   } finally { t.restore(); }
 });
 
@@ -1048,12 +1147,13 @@ it.each(["whispercpp", "openai"] as const)("resumes %s recognition after two app
   try {
     expect((await api("POST", "/media/speech/transcribe", {})).status).toBe(202);
     for (const word of words.slice(1)) {
-      await vi.waitFor(() => expect(interrupted.has(word)).toBe(true), { timeout: 8000 });
+      await vi.waitFor(() => expect(interrupted.has(word)).toBe(true), { timeout: 10_000 });
       expect(workspace.ctx.repos.projects.getMedia(media.id)?.transcriptId).toBeUndefined();
       await workspace.ctx.close();
       workspace = openWorkspace({}, env);
     }
-    while (workspace.ctx.pending.size) await Promise.allSettled([...workspace.ctx.pending]);
+    // Not for everything the engine has going: reading ahead of a dialogue pass tries for 20 s to download a model.
+    await vi.waitFor(() => expect(workspace.ctx.repos.tasks.select("kind = 'transcribe'", [], "created_at, rowid").at(-1)?.state).toBe("done"), { timeout: 10_000 });
     // Once the transcript is saved, its pages are read ahead of any dialogue pass: those calls come after it, unprogressed.
     expect(calls.slice(0, 5).map(c => c.word)).toEqual(["un", "deux", "deux", "trois", "trois"]);
     expect(calls.slice(5).every(c => c.progress === undefined)).toBe(true);
@@ -1065,9 +1165,8 @@ it.each(["whispercpp", "openai"] as const)("resumes %s recognition after two app
     expect(final).toMatchObject({ language: "fr", segments: words.map((text, i) => ({ text, words: [{ text, start: times[i], end: times[i]! + 0.25 }] })) });
     expect(final.aligning).toBeUndefined();
     expect(transcriptionRows(media.id)).toEqual({ work: 0, chunks: 0 });
-    expect(workspace.ctx.repos.tasks.select("kind = 'transcribe'", [], "created_at, rowid").at(-1)?.state).toBe("done");
   } finally { speakers.mockRestore(); cloud.mockRestore(); local.mockRestore(); }
-}, 30000);
+});
 
 it.each(["source changed", "adapter reinstalled", "adapter changed"] as const)(
   "recovers only compatible recognition checkpoints after restart (%s)", async change => {
@@ -1155,12 +1254,15 @@ it("corrects a word in the transcripts with its times, keeps the fix while the w
     while (t.ctx.pending.size) await Promise.allSettled([...t.ctx.pending]);
 
     // A fix with another number of words shares the old word's time, and a new revision is linked.
-    const before = t.linked()!.id;
+    const before = t.linked()!.id, copies = () => t.ctx.repos.transcripts.count("media_id = ?", [t.media.id]), kept = copies();
     const split = await (await fix({ find: "again", replace: "a gain" })).json();
     expect(split).toMatchObject({ recordings: [{ count: 1, wordsAdded: 1, places: [{ index: 1, before: "again", after: "a gain" }] }] });
     const now = t.linked()!;
     expect(now.id).not.toBe(before);
     expect(now.segments[1]!.words.map(w => [w.text, w.start, w.end])).toEqual([["a", 400.1, 400.18], ["gain", 400.18, 400.5]]);
+    // The words as they were are gone: a project corrected dozens of times held a copy for each, too many for a backup.
+    expect(t.ctx.repos.transcripts.get(before)).toBeNull();
+    expect(copies()).toBe(kept);
     // Nothing left to fix reads zero places, and a range needs one recording.
     expect(await (await fix({ find: "again", replace: "a gain" })).json()).toMatchObject({ recordings: [{ count: 0 }] });
     expect((await fix({ find: "hullo", replace: "hello", from: 0, to: 20 })).status).toBe(400);
@@ -2070,7 +2172,12 @@ it("reads the footage a change left out as it built the video, when it is applie
   // A step that leaves nothing out says so, and is not read again.
   const quiet = await api("POST", projectsPath() + "/changes", { description: "Lower the level", autoApprove: true, skipRender: true,
     ops: [{ op: "updateClip", clipId: "a", patch: { volume: 0.5 } }] });
-  expect((await quiet.json()).change.leftOut).toEqual({ joins: [], reading: LEFT_OUT_READING });
+  const { change: level } = await quiet.json();
+  expect(level.leftOut).toEqual({ joins: [], reading: LEFT_OUT_READING });
+  // Nor is one an earlier build found nothing in, once the list has seen that nothing in it can cut.
+  ctx.repos.changes.put({ ...level, leftOut: { joins: [], reading: LEFT_OUT_READING - 1 } });
+  await api("GET", projectsPath() + "/changes");
+  expect(ctx.repos.changes.get(level.id)!.leftOut).toEqual(level.leftOut);
   // A change an earlier build applied has nothing read. Starting Scarlet reads it, once.
   ctx.repos.changes.put({ ...change, leftOut: undefined });
   recordLeftOutFootage(ctx);
@@ -2457,6 +2564,8 @@ it("resumes a legacy interruption from its saved edits, answers and scanned rang
   appendTaskEvent(workspace.ctx, first, { type: "log", text: "Inspect the words first.", data: { kind: "tool_refused", tool: "scarlet.timeline_transcript" } });
   // A hand-off is work still to do, though harnesses are told its call is a read.
   appendTaskEvent(workspace.ctx, first, { type: "log", text: "The model for Color isn't signed in.", data: { kind: "tool_refused", tool: "scarlet.hand_off" } });
+  // Said twice, and cut in the middle of an emoji. The desktop app refuses a task whose title holds half a character.
+  for (let i = 0; i < 2; i++) appendTaskEvent(workspace.ctx, first, { type: "log", text: `Error: ${"n".repeat(399)}🎬 more`, data: { kind: "tool_refused", tool: "scarlet.timeline_framing" } });
   await api("POST", `/tasks/${first.id}/cancel`);
   const next = await resume(first.id);
   expect(next.resumeRootId).toBe(task.id);
@@ -2464,6 +2573,7 @@ it("resumes a legacy interruption from its saved edits, answers and scanned rang
   expect(next.instruction.split("Previous progress: Applying the cuts.")).toHaveLength(2);
   expect(next.instruction).toContain("Not saved when it stopped");
   expect(next.instruction).toContain("- timeline_propose: This edit takes away the footage of 3 staged cuts.");
+  expect(next.instruction.split(`- timeline_framing: ${"n".repeat(399)}\n`)).toHaveLength(2);
   expect(next.instruction).not.toContain("Inspect the words first.");
   expect(next.instruction).toContain("- hand_off: The model for Color isn't signed in.");
   expect(next.instruction.split(change.id)).toHaveLength(2);
@@ -2603,6 +2713,37 @@ it("fingerprints a second recording beside one that is coming in fast", async ()
   } finally { finish(); }
 });
 
+it.each(["small", "large"])("prepares and transcribes a %s recording whose import only finishes with Locate", async size => {
+  await workspace.ctx.close();
+  const makeProxy = vi.fn<RenderAdapter["makeProxy"]>(async (_input, out) => { writeFileSync(out, "proxy"); });
+  const hashFile = vi.fn(scarletRenderAdapter.hashFile).mockRejectedValueOnce(Object.assign(new Error("EIO: i/o error, read"), { code: "EIO" }));
+  const transcribe = vi.spyOn(OpenAIProvider.prototype, "transcribe").mockResolvedValue({ segments: [] });
+  onTestFinished(() => transcribe.mockRestore());
+  workspace = createApp({
+    dataDir: directory, skillsSeedDir: join(directory, "empty-seed"), env: { OPENAI_API_KEY: "fixture" }, log: () => {}, prepareSourceProxies: true,
+    render: {
+      ...scarletRenderAdapter, makeProxy, hashFile, hardwareProxies: async () => true,
+      probeMedia: async () => ({ kind: "video", duration: 10, hasAudio: true, hasAlpha: false, width: 320, height: 180, fps: 30, previewClock: { frameRate: "30/1", startPts: 0, videoStart: 0 }, originalPlaybackType: "video/mp4" }),
+    },
+  });
+  const { ctx } = workspace;
+  ctx.speakers.beside = false;
+  ctx.repos.settings.update({ mediaStorage: "link", transcription: { provider: "openai" } });
+  const settled = async () => { while (ctx.pending.size) await Promise.allSettled([...ctx.pending]); };
+  const source = join(directory, "take.mp4"), moved = join(directory, "moved.mp4");
+  writeFileSync(source, "original");
+  if (size === "large") truncateSync(source, 65 * 1024 ** 2);
+  const { media } = await (await api("POST", projectsPath() + "/media/import", { path: source })).json();
+  await settled();
+  expect(ctx.repos.projects.getMedia(media.id)).toMatchObject({ status: "failed", storage: "linked" });
+  renameSync(source, moved);
+  expect((await api("PUT", `${projectsPath()}/media/${media.id}/relink`, { path: moved })).status).toBe(200);
+  await settled();
+  expect(ctx.repos.projects.getMedia(media.id)).toMatchObject({ status: "ready", transcriptId: expect.any(String) });
+  expect(transcribe).toHaveBeenCalledOnce();
+  expect(makeProxy.mock.calls.filter(([, , opts]) => !opts.range)).toHaveLength(1);
+});
+
 it("prepares a complete proxy for imported footage only when the GPU can encode it", async () => {
   for (const gpu of [true, false]) {
     await workspace.ctx.close();
@@ -2708,6 +2849,146 @@ it("resumes a pending native fingerprint after an engine restart", async () => {
   expect(workspace.ctx.repos.projects.getMedia("pending")).toMatchObject({
     status: "ready", hash: await workspace.ctx.render.hashFile(file), transcriptId: "manual",
   });
+});
+
+/** Another app opening a file marks when it was last used and leaves its contents alone. Windows notes times in steps of 16 ms. */
+function openElsewhere(file: string) {
+  const { mtime, ctimeMs } = statSync(file);
+  while (statSync(file).ctimeMs === ctimeMs) utimesSync(file, new Date(), mtime);
+}
+
+it.each([1, 2])("finishes the first read of a recording another app opens during %i of its reads", async times => {
+  const { ctx } = workspace;
+  const { hashFile } = ctx.render;
+  const source = join(directory, "interview.wav"), modified = 1_700_000_000;
+  writeFileSync(source, "original");
+  utimesSync(source, modified, modified);
+  vi.spyOn(ctx.render, "probeMedia").mockResolvedValue({ kind: "audio", duration: 10, hasAudio: false });
+  const hash = vi.spyOn(ctx.render, "hashFile").mockImplementation(async (file, ...rest) => {
+    const read = await hashFile(file, ...rest);
+    if (hash.mock.calls.length <= times) openElsewhere(file);
+    return read;
+  });
+  const { media } = await (await api("POST", projectsPath() + "/media/import", { path: source })).json();
+  while (ctx.pending.size) await Promise.allSettled([...ctx.pending]);
+  const saved = ctx.repos.projects.getMedia(media.id)!;
+  const { size, mtimeMs, ctimeMs } = statSync(mediaFilePath(ctx.paths.media(project.id), saved));
+  expect(saved).toMatchObject({ status: "ready", hash: await hashFile(source), fingerprintStamp: { size, mtimeMs, ctimeMs } });
+});
+
+it.each([0, 1])("refuses a recording that is written to during its first read, after another app has opened it %i times", async opened => {
+  const { ctx } = workspace;
+  const { hashFile } = ctx.render;
+  const source = join(directory, "interview.wav"), modified = 1_700_000_000;
+  writeFileSync(source, "original");
+  utimesSync(source, modified, modified);
+  vi.spyOn(ctx.render, "probeMedia").mockResolvedValue({ kind: "audio", duration: 10, hasAudio: false });
+  const hash = vi.spyOn(ctx.render, "hashFile").mockImplementation(async (file, ...rest) => {
+    const read = await hashFile(file, ...rest);
+    if (hash.mock.calls.length <= opened) openElsewhere(file);
+    else writeFileSync(file, "original, and more");
+    return read;
+  });
+  const { media } = await (await api("POST", projectsPath() + "/media/import", { path: source })).json();
+  while (ctx.pending.size) await Promise.allSettled([...ctx.pending]);
+  expect(ctx.repos.projects.getMedia(media.id)).toMatchObject({ status: "failed", error: "Source changed while fingerprinting. Reimport the recording." });
+  expect(hash).toHaveBeenCalledTimes(opened + 1);
+});
+
+it("reads a linked recording again once its drive is back, but not a damaged one over and over or another one in its place", async () => {
+  const { ctx } = workspace;
+  const { hashFile } = ctx.render;
+  ctx.repos.settings.update({ mediaStorage: "link" });
+  const drive = join(directory, "Drive"), away = join(directory, "Away"), source = join(drive, "interview.wav");
+  mkdirSync(drive);
+  writeFileSync(source, "original");
+  let duration = 10;
+  vi.spyOn(ctx.render, "probeMedia").mockImplementation(async () => ({ kind: "audio", duration, hasAudio: false }));
+  const unreadable = Object.assign(new Error("EIO: i/o error, read"), { code: "EIO" });
+  const hash = vi.spyOn(ctx.render, "hashFile").mockImplementationOnce(async () => {
+    renameSync(drive, away);
+    throw unreadable;
+  });
+  const settled = async () => { while (ctx.pending.size) await Promise.allSettled([...ctx.pending]); };
+  const { media } = await (await api("POST", projectsPath() + "/media/import", { path: source })).json();
+  await settled();
+  // Each round is what the engine does every half minute.
+  const round = async () => {
+    await recoverIngest(ctx);
+    await settled();
+    const { status, error } = ctx.repos.projects.getMedia(media.id)!;
+    return { status, error, reads: hash.mock.calls.length };
+  };
+  const failed = { status: "failed", error: "EIO: i/o error, read" };
+  expect(await round()).toEqual({ ...failed, reads: 1 });
+
+  // Another card in the reader, with a recording of the same name.
+  renameSync(away, drive);
+  duration = 25;
+  expect(await round()).toEqual({ ...failed, reads: 1 });
+  renameSync(drive, away);
+  await round();
+
+  renameSync(away, drive);
+  duration = 10;
+  hash.mockRejectedValueOnce(unreadable);
+  expect(await round()).toEqual({ ...failed, reads: 2 });
+  expect(await round()).toEqual({ ...failed, reads: 2 });
+
+  // Unplugged and back, while the project is paused.
+  renameSync(drive, away);
+  await round();
+  await api("PATCH", projectsPath(), { mediaPaused: true });
+  renameSync(away, drive);
+  expect(await round()).toEqual({ ...failed, reads: 2 });
+  const shown: string[] = [];
+  ctx.bus.on("ws", event => { if (event.type === "media.updated") shown.push(event.media.status); });
+  await api("PATCH", projectsPath(), { mediaPaused: false });
+  await settled();
+  expect(ctx.repos.projects.getMedia(media.id)).toMatchObject({ status: "ready", hash: await hashFile(source) });
+  expect([shown[0], shown.at(-1)]).toEqual(["ingesting", "ready"]);
+});
+
+it("reads a linked recording again at launch that an earlier version gave up on, unless the editor has added it again", async () => {
+  const { ctx } = workspace;
+  const source = join(directory, "interview.wav"), added = join(directory, "added.wav");
+  writeFileSync(source, "original");
+  writeFileSync(added, "original");
+  const recording = { kind: "audio" as const, name: "Talk", storage: "linked" as const, duration: 10, hasAudio: false };
+  // It kept what it had hashed when another app opened the file meanwhile, without the file's stamp.
+  const givenUp = { ...recording, hash: "unverified", preparation: { stage: "fingerprint" as const, fraction: 1 } };
+  const reason = "Source changed while fingerprinting. Reimport the recording.";
+  ctx.repos.projects.putMedia(project.id, { ...givenUp, id: "talk", path: source }, "failed", reason);
+  ctx.repos.projects.putMedia(project.id, { ...givenUp, id: "first-try", path: added }, "failed", reason);
+  ctx.repos.projects.putMedia(project.id, { ...recording, id: "second-try", path: added }, "ready");
+  await ctx.close();
+  workspace = openWorkspace({ probeMedia: async () => ({ kind: "audio", duration: 10, hasAudio: false }) });
+  while (workspace.ctx.pending.size) await Promise.allSettled([...workspace.ctx.pending]);
+  const { size, mtimeMs, ctimeMs } = statSync(source);
+  expect(workspace.ctx.repos.projects.getMedia("talk")).toMatchObject({
+    status: "ready", hash: await workspace.ctx.render.hashFile(source), fingerprintStamp: { size, mtimeMs, ctimeMs },
+  });
+  expect(workspace.ctx.repos.projects.getMedia("first-try")).toMatchObject({ status: "failed", error: reason });
+});
+
+it.each(["the last one added", "the one in the video"])("reads a linked recording that failed twice only once more, for %s", async which => {
+  const { ctx } = workspace;
+  const source = join(directory, "interview.wav");
+  writeFileSync(source, "original");
+  const recording = { kind: "audio" as const, name: "Talk", storage: "linked" as const, path: source, duration: 10, hasAudio: false,
+    preparation: { stage: "fingerprint" as const, fraction: 0 } };
+  for (const id of ["first-try", "second-try"]) ctx.repos.projects.putMedia(project.id, { ...recording, id }, "failed", "EIO: i/o error, read");
+  if (which === "the one in the video") {
+    const { version } = storeVersion(ctx, project.id, timelineFromKeepRanges(project.id, "first-try", [{ start: 0, end: 5 }]), { parent: null });
+    ctx.repos.projects.update(project.id, { head: version });
+  }
+  await ctx.close();
+  const hashFile = vi.fn(scarletRenderAdapter.hashFile);
+  workspace = openWorkspace({ hashFile, probeMedia: async () => ({ kind: "audio", duration: 10, hasAudio: false }) });
+  while (workspace.ctx.pending.size) await Promise.allSettled([...workspace.ctx.pending]);
+  const ready = workspace.ctx.repos.projects.listMedia(project.id).filter(m => m.status === "ready").map(m => m.id);
+  expect(ready).toEqual([which === "the one in the video" ? "first-try" : "second-try"]);
+  expect(hashFile).toHaveBeenCalledTimes(1);
 });
 
 // Only macOS is asked when a process began: elsewhere an import stays with whatever process has its engine's id.
@@ -2970,11 +3251,11 @@ it.each(["none", "whispercpp"])("stops active cloud uploads for footage and voic
   try {
     const endpoint = `/media/${media.id}/transcribe`;
     const { task } = await (await api("POST", endpoint, {})).json();
-    await vi.waitFor(() => expect(uploads).toHaveLength(2)); // Second chunk of footage is uploading.
+    await vi.waitFor(() => expect(uploads).toHaveLength(2), { timeout: 10_000 }); // Second chunk of footage is uploading.
     const voice = new FormData();
     voice.append("audio", new Blob(["testing"], { type: "audio/wav" }), "voice.wav");
     const speech = api("POST", "/speech", voice);
-    await vi.waitFor(() => expect(uploads).toHaveLength(3));
+    await vi.waitFor(() => expect(uploads).toHaveLength(3), { timeout: 10_000 });
     await api("PATCH", "/settings", { render: { handleSeconds: 2 } });
     expect(uploads[1]!.aborted).toBe(false);
     await api("PATCH", "/settings", { transcription: { provider: nextProvider, whisperModelPath: "/test/local.bin" } });
@@ -3011,7 +3292,7 @@ it("offers retry after an interrupted transcription and protects a live or compl
     const transcribe = async () => (await (await api("POST", "/media/speech/transcribe", {})).json()).task;
     const [a, b] = await Promise.all([transcribe(), transcribe()]);
     expect(a.id).toBe(b.id);
-    expect(provider).toHaveBeenCalledTimes(1);
+    await vi.waitFor(() => expect(provider).toHaveBeenCalledTimes(1));
     workspace.ctx.db.prepare("UPDATE tasks SET worker_seen_at = '2000-01-01' WHERE id = ?").run(a.id);
     recoverTasks(workspace.ctx);
     expect(workspace.ctx.repos.tasks.get(a.id)?.state).toBe("running");
@@ -3221,6 +3502,42 @@ it.each(["quit", "lost worker"])("transcribes again after a %s when speaker labe
     expect(latest().state).toBe("done");
   } finally {
     label();
+    vi.useRealTimers();
+    turns.mockRestore();
+    provider.mockRestore();
+  }
+});
+
+it.each(["quit", "lost worker"])("transcribes again after a %s when a word of the earlier transcript was corrected meanwhile", async stopped => {
+  const { ctx } = workspace;
+  ctx.env.openaiKey = "unused-fixture";
+  await api("PATCH", "/settings", { transcription: { provider: "openai" } });
+  const provider = vi.spyOn(OpenAIProvider.prototype, "transcribe").mockResolvedValue({ language: "ja", segments: [{ id: "seg", start: 0, end: 1, text: "Scarlett", words: [{ text: "Scarlett", start: 0, end: 1 }] }] });
+  // No labelled copy of the transcript is saved.
+  const turns = vi.spyOn(ctx.speakers, "turns").mockRejectedValue(new Error("No speakers here."));
+  const media = ctx.repos.projects.putMedia(project.id, { id: "speech", name: "Interview", path: "interview.wav", kind: "audio" }, "ready");
+  const latest = () => ctx.repos.tasks.select("kind = 'transcribe'", [], "created_at, rowid").at(-1)!;
+  const words = () => ctx.repos.transcripts.get(ctx.repos.projects.getMedia(media.id)!.transcriptId!)!.segments[0]!.text;
+  vi.useFakeTimers({ toFake: ["Date"] });
+  try {
+    await transcribeMedia(ctx, project.id, media);
+    while (ctx.pending.size) await Promise.all([...ctx.pending]);
+    vi.setSystemTime(Date.now() + 1);
+    const asked = createTask(ctx, { projectId: project.id, kind: "transcribe", agent: "api", state: "running", instruction: "Transcribe Interview",
+      context: { mediaId: media.id, transcriptionProvider: "openai" }, createdBy: { type: "scarlet", name: "Scarlet" } });
+    vi.setSystemTime(Date.now() + 1);
+    expect((await api("POST", projectsPath() + "/transcripts/fix", { find: "Scarlett", replace: "Scarlet" })).status).toBe(200);
+    expect(words()).toBe("Scarlet");
+    // Scarlet stops before the second transcript is made. The corrected copy of the first doesn't pass for it.
+    if (stopped === "quit") saveTask(ctx, { ...asked, state: "failed", interrupted: true, error: "Transcription was interrupted.", finishedAt: new Date().toISOString() });
+    recoverTasks(ctx);
+    expect(ctx.repos.tasks.get(asked.id)).toMatchObject({ state: "failed", interrupted: true });
+    expect(latest().id).not.toBe(asked.id);
+    while (ctx.pending.size) await Promise.all([...ctx.pending]);
+    expect(provider).toHaveBeenCalledTimes(2);
+    expect(latest().state).toBe("done");
+    expect(words()).toBe("Scarlet");
+  } finally {
     vi.useRealTimers();
     turns.mockRestore();
     provider.mockRestore();
@@ -3970,16 +4287,41 @@ it("measures a recording's loudness once, answers the same request again from me
   // Fingerprinted, as after import, so the cache key carries a path and a hash like a real recording's.
   ctx.repos.projects.putMedia(project.id, { id: "tone", kind: "audio", name: "Tone", path: "tone.wav",
     hash: sha256("tone"), duration: 1, hasAudio: true }, "ready");
-  // The route hands each measurement to ctx.track, so its calls count the ffmpeg runs.
-  const measuring = vi.spyOn(ctx, "track");
+  // The route hands each measurement to ctx.track with its project, so those calls count the ffmpeg runs. The engine
+  // may look at the disk while one runs, which it tracks for no project.
+  const tracked = vi.spyOn(ctx, "track");
+  const measured = () => tracked.mock.calls.filter(([, projectId]) => projectId === project.id);
   const loudness = async () => (await api("GET", projectsPath() + "/media/tone/loudness")).json();
   const first = await loudness();
   expect(first).toMatchObject({ mediaId: "tone", integratedLufs: expect.any(Number) });
   expect(await loudness()).toEqual(first);
-  expect(measuring).toHaveBeenCalledTimes(1);
+  expect(measured()).toHaveLength(1);
   expect(await tone(0.25)).toEqual(original);
   expect((await loudness()).integratedLufs).toBeLessThan(first.integratedLufs - 6);
-  expect(measuring).toHaveBeenCalledTimes(2);
+  expect(measured()).toHaveLength(2);
+});
+
+it("measures the picture of a replaced recording again, though its size and date are the same", async () => {
+  const { ctx } = workspace;
+  ctx.paths.ensureProject(project.id);
+  const file = join(ctx.paths.media(project.id), "screen.mov");
+  const dated = new Date("2026-01-01T00:00:00Z");
+  // Uncompressed, so a still picture and a moving one make files of one size.
+  const recorded = async (picture: string) => {
+    await runCapture(resolveFfmpeg(), ["-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i", `${picture}:s=64x36:r=10:d=1`,
+      "-c:v", "rawvideo", "-pix_fmt", "uyvy422", file]);
+    utimesSync(file, dated, dated);
+    const { size, mtimeMs } = statSync(file);
+    return { size, mtimeMs };
+  };
+  const still = await recorded("color=gray");
+  ctx.repos.projects.putMedia(project.id, { id: "screen", kind: "video", name: "Screen", path: "screen.mov",
+    hash: sha256("screen"), duration: 1, fps: 10, width: 64, height: 36, hasAudio: false }, "ready");
+  const changed = async () => (await (await api("POST", projectsPath() + "/picture-activity",
+    { windows: [{ mediaId: "screen", from: 0, to: 1 }] })).json()).windows[0].changedFrames;
+  expect(await changed()).toBe(0);
+  expect(await recorded("testsrc2=alpha=255")).toEqual(still);
+  expect(await changed()).toBeGreaterThan(0);
 });
 
 it("encodes one preview across ten simultaneous versions and keeps their identities", async () => {
@@ -4130,6 +4472,28 @@ it.each(["a1", "alternate"])("checks the version that plays for repeats, includi
   expect((await api("POST", `/changes/${proposed.id}/approve`, { restoredCuts: [] })).status).toBe(200);
   expect(ctx.repos.projects.header(project.id)!.head).not.toBe(repaired);
   expect(ctx.repos.tasks.get(pass.id)).toMatchObject({ state: "done", repeatAudit: { version: repaired, remaining: 0, returns: 0 } });
+});
+
+it("checks the mix its request edits for repeats while the editor has another mix open", async () => {
+  const { ctx } = workspace;
+  ctx.repos.projects.putMedia(project.id, { id: "mic", name: "Mic", path: "mic.wav", kind: "audio", hasAudio: true, duration: 20 }, "ready");
+  await micSpeech({ 30: "go|", 110: "go|" });
+  const twice = proposeChange(ctx, localUser(ctx), project.id, { intent: "requested", autoApprove: true, description: "Assemble two takes", ops: [
+    { op: "addClip", trackId: "a1", clip: { id: "one", kind: "media", mediaId: "mic", sourceIn: 0, sourceOut: 1, timelineIn: 0 } },
+    { op: "addClip", trackId: "a1", clip: { id: "two", kind: "media", mediaId: "mic", sourceIn: 2, sourceOut: 8, timelineIn: 1 } },
+  ] }).change.toVersion;
+  const open = async (body: object) => expect((await api("POST", projectsPath() + "/branches", body)).status).toBe(200);
+  await open({ name: "Short", from: twice, expectedHead: twice, expectedBranch: "main" });
+  const { host } = await (await api("POST", "/hosts/register", { name: "Host", platform: "test", agents: [{ id: "codex", installed: true }] })).json();
+  const pass = createTask(ctx, { projectId: project.id, kind: "edit", agent: "codex", instruction: "/first-cut-dialogue", createdBy: { type: "human", name: "Editor" } });
+  await api("POST", `/hosts/${host.id}/claim`, { taskId: pass.id });
+  const once = proposeChange(ctx, localUser(ctx), project.id, { intent: "requested", taskId: pass.id, description: "Keep the second go",
+    ops: [{ op: "rippleDelete", start: .5, end: 1 }] }).change.toVersion;
+  await open({ name: "main", expectedHead: once, expectedBranch: "Short" });
+  expect(ctx.repos.projects.header(project.id)).toMatchObject({ branch: "main", head: twice });
+  // The word plays twice on main and once on the mix the pass edits, where nothing has moved.
+  const check = await api("POST", projectsPath() + `/tasks/${pass.id}/repeat-audit`, { version: once });
+  expect(await check.json()).toMatchObject({ version: once, heard: 0, remaining: 0 });
 });
 
 it("finishes a pass that says done before checking its audio, and records a run that fails afterwards as failed", async () => {
@@ -5095,6 +5459,51 @@ it("prepares the next waiting call after each decision, and lets go of one the e
   } finally { open(); sections.mockRestore(); }
 });
 
+it("prepares the calls on a linked recording without holding up the engine while its drive answers", async () => {
+  const { ctx } = workspace;
+  const { base, staged, submit, choose, assess } = dialoguePassInParts(60);
+  const drive = realpathSync(mkdtempSync(join(tmpdir(), "scarlet-linked-drive-")));
+  const link = (id: string, kind: "audio" | "video") => {
+    writeFileSync(join(drive, id), "footage");
+    ctx.repos.projects.putMedia(project.id, { id, name: id, path: join(drive, id), storage: "linked", kind, duration: 60, hasAudio: true }, "ready");
+  };
+  link("mic", "audio"); link("song", "audio"); link("cam", "video");
+  const sections = vi.spyOn(ctx.render, "renderFullCached").mockRejectedValue(new Error("No cached sections in this test."));
+  // A drive that is asleep or a share that has gone takes seconds to answer: a sync call there holds every request.
+  const touched: string[] = [], look = fs.statSync as (...args: unknown[]) => unknown;
+  const lookups = vi.spyOn(fs, "statSync").mockImplementation(((path: fs.PathLike, ...rest: unknown[]) => {
+    if (String(path).startsWith(drive)) touched.push(basename(String(path)));
+    return look(path, ...rest);
+  }) as never);
+  syncBuiltinESMExports();
+  try {
+    const queued = () => ctx.repos.renders.select("project_id = ? AND kind = 'segment'", [project.id]).length;
+    const ask = (start: number, index: number) => ({ index, start, end: start + 1, verdict: "ask", reason: `Check the pickup at ${start}.` });
+    // The first call plays the proposal.
+    const { review } = await submit(base, [staged(5, 6), staged(25, 26), staged(45, 46)]);
+    expect((await assess(review, [5, 25, 45].map(ask))).status).toBe(200);
+    expect(queued()).toBe(1);
+    // The next plays its own cut on the video as it is now, with what was laid over it meanwhile.
+    proposeChange(ctx, localUser(ctx), project.id, { intent: "requested", autoApprove: true, description: "Add a song", ops: [{ op: "addTrack",
+      track: { id: "music", kind: "audio", name: "Music", clips: [{ id: "song_clip", kind: "media", mediaId: "song", timelineIn: 28, sourceIn: 0, sourceOut: 4 }] } }] });
+    expect((await choose(review, [{ index: 0, choice: "cut" }])).status).toBe(200);
+    await vi.waitFor(() => expect(queued()).toBe(2));
+    // A first cut starts from an empty video, so only the proposal has its footage.
+    ctx.repos.projects.update(project.id, { head: storeVersion(ctx, project.id, timelineFromKeepRanges(project.id, "cam", []), { parent: null }).version });
+    const opening = proposeChange(ctx, localUser(ctx), project.id, { intent: "suggestion", firstCut: true, skipRender: true, description: "First cut",
+      timeline: timelineFromKeepRanges(project.id, "cam", [{ start: 0, end: 5 }, { start: 6, end: 60 }]) }).change;
+    expect((await assess(opening, [ask(5, 0)])).status).toBe(200);
+    expect(queued()).toBe(3);
+    while (ctx.pending.size) await Promise.allSettled([...ctx.pending]);
+    expect(touched).toEqual([]);
+  } finally {
+    lookups.mockRestore();
+    syncBuiltinESMExports();
+    sections.mockRestore();
+    rmSync(drive, { recursive: true, force: true });
+  }
+});
+
 function dialoguePassInParts(length = 20) {
   const { ctx } = workspace;
   vi.spyOn(ctx.render, "renderRange").mockImplementation(async (_project, _timeline, _range, file) => { writeFileSync(file, "preview"); });
@@ -5288,6 +5697,33 @@ it("puts the cuts Scarlet settled into the video with the pass's next save and a
   expect(after.state).toBe("ready");
   expect(await listed(after)).toEqual([[5, 6], [9, 10]]);
   expect(after.cutAssessments?.map(a => [a.verdict, a.askOrder])).toEqual([["ask", 1], ["keep", undefined]]);
+});
+
+it("counts the cuts that go in as a pass finishes, and the review they leave, among the request's changes and in its summary", async () => {
+  const { ctx } = workspace;
+  const { task, base, staged, submit, assess } = dialoguePassInParts();
+  const { review } = await submit(base, [staged(2, 3), staged(6, 7), { start: 17, end: 18, review: false, reason: "Dead air." }]);
+  expect((await assess(review, [{ index: 0, start: 2, end: 3, verdict: "cut", reason: "A clean retake, checked by ear." },
+    { index: 1, start: 6, end: 7, verdict: "ask", reason: "Both takes land." }])).status).toBe(200);
+  const response = await api("POST", `/tasks/${task.id}/complete`, { state: "done" });
+  expect(response.status).toBe(200);
+  const finished = (await response.json()).task as Task;
+  const made = ctx.repos.changes.select("project_id = ? AND json_extract(json, '$.taskId') = ?", [project.id, task.id], "created_at, rowid");
+  // The settled cut made the version that plays, and the call waits in a review of its own.
+  expect(made.slice(-2)).toMatchObject([{ state: "approved", appliedVersion: ctx.repos.projects.header(project.id)!.head }, { state: "ready", intent: "suggestion" }]);
+  expect(finished.changeIds).toEqual(made.map(c => c.id));
+  expect(finished.summary).toBe("Applied “Assemble”. Cut 2 s across 2 cuts. Dialogue cuts are pending review.");
+});
+
+it("keeps Scarlet's closing message for the chat when a pass that held every cut puts one in as it finishes", async () => {
+  const { task, base, staged, submit, assess } = dialoguePassInParts();
+  const { review } = await submit(base, [staged(2, 3), staged(6, 7)]);
+  expect((await assess(review, [{ index: 0, start: 2, end: 3, verdict: "cut", reason: "A clean retake, checked by ear." },
+    { index: 1, start: 6, end: 7, verdict: "ask", reason: "Both takes land." }])).status).toBe(200);
+  const said = "I took out a retake and left one take for you to pick.";
+  const response = await api("POST", `/tasks/${task.id}/complete`, { state: "done", summary: said });
+  expect(response.status).toBe(200);
+  expect((await response.json()).task).toMatchObject({ reply: said, summary: "Applied “Assemble”. Cut 1 s at 0:02. Dialogue cuts are pending review." });
 });
 
 it("leaves settled cuts in the review when its next part decides one of the cuts their note was about", async () => {
@@ -6577,6 +7013,48 @@ it("lists only the cuts that went in when a pass with a skipped call is applied 
     ["Retake at 8 s.", 8, { start: 8, end: 9 }], ["Retake at 12 s.", 11, { start: 12, end: 13 }]]);
 });
 
+it.each([["the video it was made for", 0], ["a video the editor has trimmed since", 1.5]] as const)("keeps the cut each call of a pass made, and its place after the pass, with a rule learned from them: applied to %s", async (_onto, trimmed) => {
+  const { ctx } = workspace;
+  const { task, base, staged, submit, choose } = dialoguePassInParts();
+  const { review: pass } = await submit(base, [staged(4, 8), staged(10, 11), staged(15, 16)]);
+  expect((await api("POST", `/tasks/${task.id}/complete`, { state: "done" })).status).toBe(200);
+  // The editor makes the first two cuts and rejects the third, whose footage stays in.
+  expect((await choose(pass, [{ index: 0, choice: "cut" }, { index: 1, choice: "cut" }, { index: 2, choice: "keep" }])).status).toBe(200);
+  if (trimmed) proposeChange(ctx, localUser(ctx), project.id, { intent: "requested", autoApprove: true, description: "Trim", ops: [{ op: "rippleDelete", start: 0, end: trimmed }] });
+  expect((await api("POST", `/changes/${pass.id}/approve`, { restoredCuts: [2] })).status).toBe(200);
+  await api("POST", "/skills", { name: "decided-style", description: "How I cut", content: "# Cuts" });
+  const check = createTask(ctx, { projectId: project.id, kind: "learning_check", agent: "codex", instruction: "Read the editor’s decisions for a standing rule.",
+    context: { checksTaskId: task.id, readsDecisions: true }, createdBy: { type: "human", name: "Editor" } });
+  const { learning } = suggestLearning(ctx, check, { rule: "Leave a second take in.", skill: "decided-style",
+    from: { what: "cuts you decided", decisions: [0, 1, 2].map(index => `call:${pass.id}:${index}`) } });
+  const { decisions } = learning.learnedFrom!;
+  expect(decisions.map(d => [d.decision, d.ref])).toEqual([["kept", { changeId: pass.id, spot: 0 }], ["kept", { changeId: pass.id, spot: 1 }], ["rejected", undefined]]);
+  // The cuts are at their joins, and the rejected call's footage plays 5 s sooner than it did before the pass.
+  for (const [i, time] of [4, 6, 10].entries()) expect(decisions[i]!.time).toBeCloseTo(time - trimmed);
+});
+
+it("reads the editor's decisions for a rule once they decide a pass they had sent a cut of back", async () => {
+  const { ctx } = workspace;
+  const { task, base, staged, submit, choose, assess } = dialoguePassInParts();
+  const { review: pass } = await submit(base, [staged(2, 3), staged(6, 8)]);
+  expect((await assess(pass, [{ index: 0, start: 2, end: 3, verdict: "ask", reason: "Both takes land." },
+    { index: 1, start: 6, end: 8, verdict: "ask", reason: "Check the start." }])).status).toBe(200);
+  expect((await api("POST", `/tasks/${task.id}/complete`, { state: "done" })).status).toBe(200);
+  const { task: revision } = await (await api("POST", `/changes/${pass.id}/revise`, { text: "Start it earlier.",
+    position: { version: pass.fromVersion, time: 6, end: 8, clipIds: [], cutIndex: 1 } })).json() as { task: Task };
+  await api("POST", "/skills", { name: "decided-style", description: "How I cut", content: "# Cuts" });
+  // Nothing is read while Scarlet revises the cut, nor while the revised pass waits for the editor.
+  expect(startDecisionCheck(ctx, project.id, task.id)).toBeUndefined();
+  const { change: revised } = await (await api("POST", `/changes/${pass.id}/staged-cuts/1`, { taskId: revision.id, start: 5.5, end: 8, reason: "Starts earlier." })).json() as { change: Change };
+  expect((await api("POST", `/tasks/${revision.id}/complete`, { state: "done" })).status).toBe(200);
+  expect(startDecisionCheck(ctx, project.id, task.id)).toBeUndefined();
+  expect((await choose(revised, [{ index: 0, choice: "cut" }, { index: 1, choice: "cut" }], true)).status).toBe(200);
+  expect(ctx.repos.changes.get(revised.id)!.state).toBe("approved");
+  // The version the revision replaced stays marked as revising. It holds nothing.
+  expect(ctx.repos.changes.get(pass.id)!.state).toBe("revising");
+  expect(ctx.repos.tasks.select("kind = 'learning_check'", [])).toMatchObject([{ state: "queued", context: { checksTaskId: task.id, readsDecisions: true } }]);
+});
+
 it.each(["applied from its line", "applied when Scarlet finished"] as const)("applies the surviving footage of a pass %s when a manual trim shortened its cuts", async how => {
   const { ctx } = workspace;
   const { task, base, staged, submit, choose, assess } = dialoguePassInParts();
@@ -6696,6 +7174,7 @@ it("removes day-old working files a killed engine left behind, and nothing newer
     tmp: join(ctx.paths.tmp, "recording_0123456789ab.wav"),
     freshTmp: join(ctx.paths.tmp, "recording_0123456789cd.wav"),
     part: join(ctx.paths.media(project.id), ".med_dl.part"),
+    copying: join(ctx.paths.media(project.id), ".med_copy.mov.part"),
     orphan: join(ctx.paths.media(project.id), "med_orphan.mov"),
     original: join(ctx.paths.media(project.id), media.path),
     proxyPart: join(ctx.paths.proxies(project.id), "med_kept.part.mp4"),
@@ -6710,10 +7189,10 @@ it("removes day-old working files a killed engine left behind, and nothing newer
   await ctx.close();
   workspace = openWorkspace();
   while (workspace.ctx.pending.size) await Promise.allSettled([...workspace.ctx.pending]);
-  // The orphan copy landed just now, though it carries old times as an imported copy does: its import may still be
-  // under way in another engine, so it stays until a day after it landed.
+  // The copy landed just now, though it carries old times as an imported one does: its import may still be under way in
+  // another engine, so it stays until a day after it landed. A whole original stays, whether or not a record names it.
   expect(Object.fromEntries(Object.entries(files).map(([name, file]) => [name, existsSync(file)]))).toEqual({
-    tmp: false, freshTmp: true, part: false, orphan: true, original: true, proxyPart: false, proxy: true, segmentPart: false,
+    tmp: false, freshTmp: true, part: false, copying: true, orphan: true, original: true, proxyPart: false, proxy: true, segmentPart: false,
     loudnessPart: false, loudness: true });
 });
 
@@ -7022,6 +7501,60 @@ it("moves a caption and a marker saved after an agent's removals by what their r
   expect(Math.abs(recordingAt(saved.timeline.markers[0]!.time) - 60)).toBeLessThan(0.5 / 30 + 1e-6);
 });
 
+it("places the clips a new track comes with, saved after an agent's removals, where the same clips added to it go", async () => {
+  const { ctx } = workspace;
+  const task = createTask(ctx, { projectId: project.id, kind: "edit", agent: "codex", instruction: "Cut and cover", createdBy: { type: "human", name: "Editor" } });
+  ctx.repos.projects.putMedia(project.id, { id: "mic", name: "mic", path: "mic.wav", kind: "audio", duration: 120, hasAudio: true }, "ready");
+  ctx.repos.projects.putMedia(project.id, { id: "broll", name: "broll", path: "broll.mp4", kind: "video", duration: 30, fps: 30, hasAudio: false }, "ready");
+  proposeChange(ctx, localUser(ctx), project.id, { intent: "requested", taskId: task.id, description: "Assemble", ops: [
+    { op: "addClip", trackId: "a1", clip: { id: "raw", kind: "media", mediaId: "mic", timelineIn: 0, sourceIn: 0, sourceOut: 120 } }] });
+  // Three removals in hundredths, then a picture over frame 300 of the recording, before them all, and one over frame 1810.
+  // The times are as a tool prints them, to four decimals.
+  const removals = [{ start: 20.01, end: 21.02 }, { start: 30.01 - 1.01, end: 31.02 - 1.01 }, { start: 40.01 - 2.02, end: 41.02 - 2.02 }]
+    .map(r => ({ op: "rippleDelete" as const, ...r }));
+  const covers = [[300 / 30, 100 / 30], [1810 / 30 - 3.03, 62 / 30]].map(([at, from], i) => ({ id: `cover${i}`, kind: "media" as const, mediaId: "broll",
+    timelineIn: Number(at!.toFixed(4)), sourceIn: Number(from!.toFixed(4)), sourceOut: Number((from! + 2).toFixed(4)) }));
+  const track = { id: "cover", kind: "video" as const, name: "B-roll", muted: false, hidden: false };
+  const saved = (steps: NonNullable<Parameters<typeof proposeChange>[3]["ops"]>) => proposeChange(ctx, localUser(ctx), project.id, {
+    intent: "alternative", taskId: task.id, description: "Cut and cover", ops: [...removals, ...steps] }).timeline;
+  const filled = saved([{ op: "addTrack", track: { ...track, clips: covers } }]);
+  const added = saved([{ op: "addTrack", track: { ...track, clips: [] } }, ...covers.map(clip => ({ op: "addClip" as const, trackId: "cover", clip }))]);
+  const placed = filled.tracks.find(t => t.id === "cover")!.clips;
+  expect(placed).toEqual(added.tracks.find(t => t.id === "cover")!.clips);
+  const piece = filled.tracks.find(t => t.id === "a1")!.clips.at(-1) as { timelineIn: number; sourceIn: number };
+  expect(placed[1]!.timelineIn - piece.timelineIn + piece.sourceIn).toBeCloseTo(1810 / 30, 6);
+});
+
+it.each([["first to last", false], ["last to first", true]])("keeps the Before and the Reject of every cut an agent names at its join when its removals go on whole frames, made %s", async (_order, lastFirst) => {
+  const { ctx } = workspace;
+  const task = createTask(ctx, { projectId: project.id, kind: "edit", agent: "codex", instruction: "Take out the dead air", createdBy: { type: "human", name: "Editor" } });
+  ctx.repos.projects.putMedia(project.id, { id: "camera", name: "camera", path: "camera.mp4", kind: "video", duration: 90, fps: 30, hasAudio: true }, "ready");
+  proposeChange(ctx, localUser(ctx), project.id, { intent: "requested", taskId: task.id, description: "Assemble", ops: [
+    { op: "addClip", trackId: "v1", clip: { id: "talk", kind: "media", mediaId: "camera", timelineIn: 0, sourceIn: 0, sourceOut: 90 } }] });
+  // Eight pauses in hundredths, as every tool prints times. Each is named where it joins on the finished video, by the lengths asked for.
+  const pauses = [[6.31, 8.02], [14.77, 16.18], [23.46, 25.09], [31.83, 33.34], [40.22, 41.67], [52.95, 54.41], [63.08, 65.21], [74.64, 76.07]] as const;
+  let gone = 0;
+  const cuts = pauses.map(([start, end], i) => {
+    const at = Number((start - gone).toFixed(2)), to = Number((end - gone).toFixed(2));
+    gone += end - start;
+    return { op: { op: "rippleDelete" as const, ...(lastFirst ? { start, end } : { start: at, end: to }) },
+      name: { kind: "cut" as const, label: `Pause ${i + 1}`, range: { start: at, end: at } } };
+  });
+  const { change, timeline } = proposeChange(ctx, localUser(ctx), project.id, { intent: "requested", taskId: task.id, description: "Dead air",
+    ops: (lastFirst ? cuts.toReversed() : cuts).map(c => c.op), timelineEdits: cuts.map(c => c.name) });
+  const { edits } = await (await api("GET", `${projectsPath()}/threads/${task.id}/edits`)).json() as { edits: Array<ThreadEdit & { at: number }> };
+  const rows = edits.filter(e => e.changeId === change.id), joins = timeline.tracks.find(t => t.id === "v1")!.clips.slice(1).map(c => c.timelineIn);
+  expect(rows.map(e => [e.label, !!e.beforeCut])).toEqual(pauses.map((_, i) => [`Pause ${i + 1}`, true]));
+  expect(rows.map(e => e.at)).toEqual(joins.map(at => expect.closeTo(at, 6)));
+  // The last one has drifted furthest. Its footage goes straight back.
+  const { changeId, spot, label, range, at, beforeCut } = rows.at(-1)!, { head, branch } = ctx.repos.projects.get(project.id)!;
+  const rejected = await api("POST", projectsPath() + "/rejected-edits", { expectedHead: head, branch: branch ?? "main", threadId: task.id,
+    edits: [{ changeId, spot, label, range, at, before: { version: beforeCut!.version, removed: beforeCut!.removed } }] });
+  expect(rejected.status, await rejected.clone().text()).toBe(200);
+  const now = ctx.repos.versions.get(project.id, ctx.repos.projects.get(project.id)!.head!)!.timeline;
+  expect(timelineDuration(now)).toBeCloseTo(timelineDuration(timeline) + beforeCut!.removed.end - beforeCut!.removed.start, 6);
+});
+
 it("reads an agent's time within a millisecond of a frame as that frame, so later clips stay on the frames", async () => {
   const { ctx } = workspace;
   const task = createTask(ctx, { projectId: project.id, kind: "edit", agent: "codex", instruction: "Put the line back", createdBy: { type: "human", name: "Editor" } });
@@ -7180,6 +7713,57 @@ it.each(["revise", "edit"] as const)("makes a staged cut's move again when its r
   expect((await move(5.5)).id).toBe(fifth.id);
   expect(waiting()).toEqual([[fifth.id, { start: 5.5, end: 8, reason: "Starts at 5.5 s." }]]);
   expect(new Set([first.id, second.id, third.id, fourth.id, fifth.id]).size).toBe(5);
+});
+
+it("puts dialogue cuts in again when their run sends them after they were undone, and answers a save sent twice with what it made", async () => {
+  const { ctx } = workspace;
+  const { task, base } = dialoguePassInParts();
+  const send = async () => {
+    const res = await api("POST", projectsPath() + "/dialogue-cuts", { taskId: task.id, fromVersion: base, description: "Cut the restart",
+      cuts: [{ start: 2, end: 4, review: false, reason: "restart" }, { start: 8, end: 9, review: true, reason: "Both takes land." }] });
+    expect(res.status, await res.clone().text()).toBe(201);
+    return ((await res.json()).changes as Change[]).map(c => c.id);
+  };
+  const head = () => ctx.repos.projects.header(project.id)!.head!;
+  const length = () => timelineDuration(ctx.repos.versions.get(project.id, head())!.timeline);
+  const first = await send();
+  expect(length()).toBeCloseTo(18);
+  // The answer was lost on the way: the same request again gets it, and the video stays as it is.
+  expect(await send()).toEqual(first);
+  expect(length()).toBeCloseTo(18);
+  expect((await api("POST", projectsPath() + `/versions/${head()}/revert`, { expectedHead: head(), branch: "main" })).status).toBe(200);
+  expect(length()).toBeCloseTo(20);
+  const second = await send();
+  expect(length()).toBeCloseTo(18);
+  expect(second).not.toEqual(first);
+  // One pass waits, with the staged cut where it plays now.
+  expect(ctx.repos.changes.select("project_id = ? AND state = 'ready'", [project.id]).map(c => [c.id, c.cutReasons!.map(r => [r.start, r.end])])).toEqual([[second[1], [[6, 7]]]]);
+  expect(await send()).toEqual(second);
+  expect(length()).toBeCloseTo(18);
+});
+
+it("stages a cut again when its run goes back to the range it gave before, and answers a part the next one took in with its own save", async () => {
+  const { ctx } = workspace;
+  const { base, staged, submit, choose } = dialoguePassInParts();
+  const send = async (...cuts: object[]) => (await submit(base, cuts)).review.id;
+  /** The passes that wait for the editor, each as its id and where its cuts are. */
+  const waiting = () => ctx.repos.changes.select("project_id = ? AND state = 'ready' AND json_extract(json, '$.intent') = 'suggestion'", [project.id])
+    .map(c => [c.id, c.cutReasons!.map(r => [r.start, r.end])]);
+  const first = await send(staged(8, 10));
+  await send(staged(8.2, 10.2));
+  const back = await send(staged(8, 10));
+  expect(waiting()).toEqual([[back, [[8, 10]]]]);
+  expect(back).not.toBe(first);
+  expect(await send(staged(8, 10))).toBe(back);
+  // The next part carries the cut as it was staged, so the part before it still gets its own answer.
+  const next = await send(staged(14, 15));
+  expect(await send(staged(8, 10))).toBe(back);
+  expect(waiting()).toEqual([[next, [[8, 10], [14, 15]]]]);
+  // It does too once the editor has called the cut.
+  expect((await choose(ctx.repos.changes.get(next)!, [{ index: 0, choice: "keep" }])).status).toBe(200);
+  const last = await send(staged(17, 18));
+  expect(await send(staged(8, 10))).toBe(back);
+  expect(waiting()).toEqual([[last, [[8, 10], [14, 15], [17, 18]]]]);
 });
 
 it.each(["revise", "edit"] as const)("saves a call made just as a revised cut lands on the version that waits now (%s request)", async kind => {
@@ -7572,6 +8156,142 @@ it("rechecks an approved call as soon as it is made when its footage changed, no
     cutConflict: { version: replaced.toVersion, approved: true } });
 });
 
+/** Two calls waiting with the editor, or for the pass to check them, in a pass whose run goes on to finish the video. */
+async function callsBeforeTheFinish({ asked = true, song = "[Slow piano music]" } = {}) {
+  const { ctx } = workspace;
+  const pass = dialoguePassInParts(60);
+  const { review } = await pass.submit(pass.base, [pass.staged(10, 12), pass.staged(20, 24)]);
+  if (asked) expect((await pass.assess(review, [[10, 12], [20, 24]].map(([start, end], index) => ({ index, start, end, verdict: "ask", reason: `Is ${start} s meant?` })))).status).toBe(200);
+  const sound = (id: string, media: object = {}) =>
+    ctx.repos.projects.putMedia(project.id, { id, name: id, path: `${id}.wav`, kind: "audio", duration: 60, hasAudio: true, ...media }, "ready");
+  /** A sound whose transcript has one line, from 5 s of its recording. */
+  const read = (id: string, text: string, end: number, words = text.split(" ")) => {
+    sound(id, { transcriptId: `tr_${id}` });
+    const word = (end - 5) / words.length;
+    ctx.repos.transcripts.put({ id: `tr_${id}`, projectId: project.id, mediaId: id, segments: [{ id: "s0", text, start: 5, end,
+      words: words.map((text, i) => ({ text, start: 5 + i * word, end: 5 + (i + 1) * word })) }] });
+  };
+  // Whisper names the music it hears, for as long as it plays.
+  read("song", song, 40);
+  read("narration", "Here is why it waits.", 8);
+  read("untimed", "Here is why it waits.", 8, []);
+  read("unwritten", "[speaking in foreign language]", 8);
+  sound("unread");
+  /** From 5 s, so a sound's line at 5 s of its recording plays over the call at 10. */
+  const placed = (id: string, mediaId: string) => ({ op: "addTrack", track: { id, kind: "audio", name: id, clips: [{ id: `${id}_clip`, kind: "media", mediaId, timelineIn: 5, sourceIn: 0, sourceOut: 40 }] } });
+  const save = (...ops: object[]) => api("POST", projectsPath() + "/changes", { intent: "requested", taskId: pass.task.id, description: "Finish the video", skipRender: true, ops });
+  const saved = async (...ops: object[]) => {
+    for (const op of ops) {
+      const response = await save(op);
+      expect(response.status, JSON.stringify(op) + await response.clone().text()).toBe(201);
+    }
+  };
+  return { ...pass, review, placed, save, saved,
+    /** A save that takes the second call's footage, or its sound. */
+    refused: async () => {
+      for (const op of [{ op: "rippleDelete", start: 19, end: 25 }, { op: "updateClip", clipId: "raw", patch: { volume: 0 } }]) {
+        const response = await save(op);
+        expect(response.status, JSON.stringify(op)).toBe(409);
+        expect((await response.json()).error.code).toBe("staged_cuts_changed");
+      }
+    },
+    done: () => saveTask(ctx, { ...ctx.repos.tasks.get(pass.task.id)!, state: "done", finishedAt: new Date().toISOString() }) };
+}
+
+it.each(["[Slow piano music]", "(upbeat music)"])("applies the editor's calls on a video captions and music were laid over while they waited, without a recheck (%s)", async song => {
+  // The stock skills cut the dialogue first, then lay music and captions over it. Each Keep then sent its call back for a
+  // recheck, and a later save that took a call's footage went in (2026-12-14).
+  const { ctx } = workspace;
+  const { review, placed, saved, refused, done, choose } = await callsBeforeTheFinish({ song });
+  const { media: swoosh } = await (await api("POST", projectsPath() + "/media/from-style-sound", { builtInId: "soft-whoosh" })).json();
+  await saved(placed("music", "song"),
+    { op: "addTrack", track: { id: "sounds", kind: "audio", name: "Sounds", clips: [{ id: "swoosh", kind: "media", mediaId: swoosh.id, timelineIn: 10.5, sourceIn: 0, sourceOut: 0.4 }] } },
+    { op: "addTrack", track: { id: "captions", kind: "caption", name: "Captions", clips: [{ id: "line", kind: "caption", timelineIn: 9, timelineOut: 23, text: "A line" }] } });
+  await refused();
+  const card = await api("POST", `/changes/${review.id}/cut-review`, { ontoVersion: ctx.repos.projects.header(project.id)!.head!, restoredCuts: [1] });
+  expect(card.status, await card.clone().text()).toBe(200);
+  expect((await card.json()).removed).toEqual([{ start: 10, end: 12 }]);
+  done();
+  expect((await (await choose(review, [{ index: 0, choice: "cut" }])).json()).change.state).toBe("ready");
+  expect((await (await choose(review, [{ index: 0, choice: "cut" }, { index: 1, choice: "cut" }], true)).json()).change.state).toBe("approved");
+  expect(ctx.repos.tasks.select("project_id = ? AND kind = 'revise'", [project.id])).toEqual([]);
+  const video = ctx.repos.versions.get(project.id, ctx.repos.projects.header(project.id)!.head!)!.timeline;
+  expect(straightCuts(video.tracks.find(t => t.id === "a1")!.clips)).toMatchObject([{ sourceIn: 0, sourceOut: 10 }, { sourceIn: 12, sourceOut: 20 }, { sourceIn: 24, sourceOut: 60 }]);
+});
+
+it("lets a pass set its levels, dip its music and restyle its captions while its calls wait, and still keeps their footage", async () => {
+  const { placed, saved, refused } = await callsBeforeTheFinish();
+  const level = (clipId: string, patch: object) => ({ op: "updateClip", clipId, patch });
+  await saved(level("raw", { volume: 1.6 }), level("raw", { volumeKeyframes: [{ time: 30, db: 0 }, { time: 30.2, db: 5 }, { time: 34, db: 5 }, { time: 34.2, db: 0 }] }),
+    placed("music", "song"), level("music_clip", { volumeKeyframes: [{ time: 0, db: -18 }] }), { op: "setTimeline", patch: { captionStyle: { fontSize: 0.06 } } });
+  await refused();
+});
+
+it("lets a pass move, swap or take off the music it laid over its waiting calls, and still keeps their footage", async () => {
+  const { placed, saved, refused } = await callsBeforeTheFinish();
+  const music = (patch: object) => ({ op: "updateClip", clipId: "music_clip", patch });
+  await saved(placed("music", "song"), music({ sourceIn: 3, sourceOut: 43 }), music({ mediaId: "unread" }));
+  await refused();
+  await saved({ op: "removeClip", clipId: "music_clip" });
+  await refused();
+});
+
+it.each(["the pass", "the editor"])("lets a pass move or take off the music over a call %s has shortened, and still keeps what is left of it", async who => {
+  // Only a whole call was read without the music laid over it, so moving that music was refused as taking the call (2026-12-15).
+  const { ctx } = workspace;
+  const { placed, save, saved, refused } = await callsBeforeTheFinish({ asked: who === "the editor" });
+  const cut = { op: "rippleDelete" as const, start: 22, end: 24.5 };
+  const music = (sourceIn: number) => ({ op: "updateClip", clipId: "music_clip", patch: { sourceIn, sourceOut: sourceIn + 40 } });
+  if (who === "the pass") await saved(cut);
+  else proposeChange(ctx, localUser(ctx), project.id, { intent: "requested", autoApprove: true, description: "Shorten it", ops: [cut] });
+  await saved(placed("music", "song"), music(3));
+  await refused();
+  // Taking more of the call in the same save is the pass's to do until the editor has been asked.
+  const more = await save(music(6), { op: "rippleDelete", start: 20, end: 21 });
+  if (who === "the pass") expect(more.status, await more.clone().text()).toBe(201);
+  else expect((await more.json()).error.code).toBe("cut_with_editor");
+  await saved({ op: "removeTrack", trackId: "music" });
+  await refused();
+});
+
+it("lets a pass put back what it cut out of the middle of a waiting call", async () => {
+  const { save, saved, refused } = await callsBeforeTheFinish({ asked: false });
+  await saved({ op: "rippleDelete", start: 21, end: 22 });
+  const back = await save({ op: "rippleInsertGap", at: 21, duration: 1 }, { op: "updateClip", clipId: "raw", patch: { sourceOut: 22 } });
+  expect(back.status, await back.clone().text()).toBe(201);
+  await refused();
+});
+
+it.each(["narration", "untimed", "unwritten"])("rechecks a call whose words a narration was laid over while it waited, and only that one (%s)", async mediaId => {
+  const { ctx } = workspace;
+  const { review, placed, saved, refused, done, choose } = await callsBeforeTheFinish();
+  await saved(placed("voice", mediaId));
+  await refused();
+  done();
+  expect((await (await choose(review, [{ index: 1, choice: "cut" }])).json()).change.state).toBe("ready");
+  const { change } = await (await choose(review, [{ index: 0, choice: "cut" }, { index: 1, choice: "cut" }])).json();
+  expect(change.state).toBe("revising");
+  expect(ctx.repos.tasks.get(change.revisionFrom.taskId)).toMatchObject({ context: { cutIndex: 0, message: "Recheck this cut" }, cutConflict: { range: { start: 10, end: 12 } } });
+});
+
+it("rechecks a call under a sound laid over it that hasn't been transcribed yet", async () => {
+  const { review, placed, saved, done, choose } = await callsBeforeTheFinish();
+  await saved(placed("voice", "unread"));
+  done();
+  expect((await (await choose(review, [{ index: 1, choice: "cut" }])).json()).change).toMatchObject({ state: "revising", cutChoices: [] });
+});
+
+it("takes a wider trim of a waiting call on the video as it is now, with music laid over it since", async () => {
+  const { ctx } = workspace;
+  const { task, review, placed, saved } = await callsBeforeTheFinish();
+  await saved(placed("music", "song"));
+  const revision = createTask(ctx, { projectId: project.id, kind: "edit", agent: "codex", instruction: "Take out the breath before it too.",
+    createdBy: { type: "human", name: "Editor" }, context: { threadId: task.id, changeId: review.id, cutIndex: 1 } });
+  const wider = await api("POST", `/changes/${review.id}/staged-cuts/1`, { taskId: revision.id, version: ctx.repos.projects.header(project.id)!.head!, start: 19, end: 24.5, reason: "Take out the breath too." });
+  expect(wider.status, await wider.clone().text()).toBe(201);
+  expect((await wider.json()).change.cutEdits).toMatchObject([{ index: 1, range: { start: 19, end: 24.5 } }]);
+});
+
 it.each(["trim", "keep"])("rechecks a replaced take on approval and uses the editor's answer to %s it", async decision => {
   const { ctx } = workspace;
   const { task, base, staged, submit } = dialoguePassInParts();
@@ -7633,6 +8353,105 @@ it.each(["trim", "keep"])("rechecks a replaced take on approval and uses the edi
   const final = ctx.repos.versions.get(project.id, applied.appliedVersion!)!.timeline;
   expect(timelineDuration(final)).toBeCloseTo(decision === "keep" ? 19 : 18);
   expect(final.tracks.flatMap(t => t.clips).some(c => c.kind === "media" && c.mediaId === "pickup")).toBe(decision === "keep");
+});
+
+/** Lays a one second pickup over 12.5–13.5 s of the recording, so a cut staged at 12–14 s no longer has its own footage. */
+function usePickup() {
+  const { ctx } = workspace;
+  ctx.repos.projects.putMedia(project.id, { id: "pickup", name: "Pickup", path: "pickup.wav", kind: "audio", duration: 1, hasAudio: true }, "ready");
+  return proposeChange(ctx, localUser(ctx), project.id, { intent: "requested", autoApprove: true, description: "Use the pickup.",
+    ops: [{ op: "splitClip", clipId: "raw", at: 12.5, newClipId: "middle" }, { op: "splitClip", clipId: "middle", at: 13.5, newClipId: "tail" },
+      { op: "updateClip", clipId: "middle", patch: { mediaId: "pickup", sourceIn: 0, sourceOut: 1 } }] }).change;
+}
+
+/** The recheck of a cut asks the editor about it, and starts again with their answer. */
+async function answerRecheck(taskId: string, text: string) {
+  const { ctx } = workspace;
+  appendTaskEvent(ctx, ctx.repos.tasks.get(taskId)!, { type: "question", text: "Should the pickup go too?" });
+  expect((await api("POST", `/tasks/${taskId}/answer`, { text })).status).toBe(200);
+  const { host } = await (await api("POST", "/hosts/register", { name: "Recheck", platform: "test", agents: [{ id: "codex", installed: true }] })).json();
+  expect((await (await api("POST", `/hosts/${host.id}/claim`, { taskId })).json()).task.id).toBe(taskId);
+}
+
+it.each<[string, { asks?: true; gone?: true; keep?: true }]>([
+  ["leaves it in", { keep: true }],
+  ["finds it already gone", { gone: true }],
+  ["asks the editor, who says to take it out, and finds it already gone", { asks: true, gone: true }],
+  ["asks the editor, who says to take it out, and keeps what is already gone", { asks: true, gone: true, keep: true }],
+])("never saves a cut the editor approved as one they rejected when its recheck %s", async (_found, { asks, gone, keep }) => {
+  const { ctx } = workspace;
+  const { task, base, staged, submit, choose } = dialoguePassInParts();
+  const { review } = await submit(base, [staged(2, 3), staged(12, 14)]);
+  await api("POST", `/tasks/${task.id}/complete`, { state: "done" });
+  const replaced = usePickup();
+  const { change: sentBack } = await (await choose(review, [{ index: 0, choice: "cut" }, { index: 1, choice: "cut" }], true)).json();
+  const taskId = sentBack.revisionFrom.taskId;
+  if (asks) await answerRecheck(taskId, "Take it out.");
+  if (gone) proposeChange(ctx, localUser(ctx), project.id, { intent: "requested", autoApprove: true, description: "Remove the retake.",
+    ops: [{ op: "rippleDelete", start: 12, end: 14 }] });
+  const saved = await api("POST", `/changes/${review.id}/staged-cuts/1`, { taskId, version: replaced.toVersion, start: 12, end: 14,
+    reason: "Looked at it again.", keep });
+  expect(saved.status, await saved.clone().text()).toBe(201);
+  await api("POST", `/tasks/${taskId}/complete`, { state: "done" });
+  const applied = ctx.repos.changes.get((await saved.json()).change.id)!;
+  expect(applied).toMatchObject({ state: "approved", restoredCuts: [1] });
+  expect(applied.cutAssessments).toMatchObject([{ index: 1, verdict: "keep", reason: "Looked at it again." }]);
+  // The editor said to cut both. Done and the rule checks read their calls from here.
+  expect(applied.cutChoices).toEqual([{ index: 0, start: 2, end: 3, choice: "cut" }]);
+});
+
+it.each(["takes it out", "leaves it in", "asks the editor, who leaves it in"])("saves no call for the editor when a pass Scarlet settled by itself has a cut rechecked, unless they answer about it (%s)", async found => {
+  const { ctx } = workspace;
+  const { task, base, staged, submit, assess } = dialoguePassInParts();
+  const { review } = await submit(base, [staged(2, 3), staged(6, 7), staged(12, 14)]);
+  const settled = [{ start: 2, end: 3, verdict: "cut" }, { start: 6, end: 7, verdict: "keep" }, { start: 12, end: 14, verdict: "cut" }];
+  expect((await assess(review, settled.map((cut, index) => ({ ...cut, index, reason: `Settled at ${cut.start} s.` })))).status).toBe(200);
+  // The take under the last cut is replaced before the run ends, so that one goes to a recheck as the pass goes in.
+  const replaced = usePickup();
+  await api("POST", `/tasks/${task.id}/complete`, { state: "done" });
+  const sentBack = ctx.repos.changes.get(review.id)!, taskId = sentBack.revisionFrom!.taskId;
+  expect(sentBack).toMatchObject({ state: "revising", cutChoices: [] });
+  const recheck = (extra: object) => api("POST", `/changes/${review.id}/staged-cuts/2`, { taskId, start: 12, end: 14, reason: "Looked at it again.", ...extra });
+  // A save that names no version is refused with where the passage is now. That is no answer of the editor's.
+  expect((await recheck({})).status).toBe(409);
+  const asks = found.startsWith("asks");
+  if (asks) await answerRecheck(taskId, "Keep it.");
+  const saved = await recheck({ version: replaced.toVersion, keep: found !== "takes it out" || undefined });
+  expect(saved.status, await saved.clone().text()).toBe(201);
+  await api("POST", `/tasks/${taskId}/complete`, { state: "done" });
+  const applied = ctx.repos.changes.get((await saved.json()).change.id)!;
+  expect(applied).toMatchObject({ state: "approved", restoredCuts: found === "takes it out" ? [1] : [1, 2] });
+  expect(applied.cutChoices ?? []).toEqual(asks ? [{ index: 2, start: 12, end: 14, choice: "keep" }] : []);
+});
+
+it("keeps the mark of a tool's call on a cut that is rechecked before it goes in", async () => {
+  const { ctx } = workspace;
+  const { task, base, staged, submit } = dialoguePassInParts();
+  const { review } = await submit(base, [staged(2, 3), staged(12, 14)]);
+  await api("POST", `/tasks/${task.id}/complete`, { state: "done" });
+  const replaced = usePickup();
+  const decided = await api("POST", projectsPath() + "/edits/action", { action: "decide_calls", changeId: review.id, apply: true,
+    choices: [{ index: 0, choice: "cut" }, { index: 1, choice: "cut" }] });
+  expect(decided.status, await decided.clone().text()).toBe(200);
+  const { taskId } = ctx.repos.changes.get(review.id)!.revisionFrom!;
+  const saved = await api("POST", `/changes/${review.id}/staged-cuts/1`, { taskId, version: replaced.toVersion, start: 12, end: 14, reason: "Looked at it again." });
+  expect(saved.status, await saved.clone().text()).toBe(201);
+  await api("POST", `/tasks/${taskId}/complete`, { state: "done" });
+  expect(ctx.repos.changes.get((await saved.json()).change.id)).toMatchObject({ state: "approved",
+    cutChoices: [{ index: 0, choice: "cut", automatic: true }, { index: 1, choice: "cut", automatic: true }] });
+});
+
+it("saves no call for the editor when a pass moves a cut of its own whose footage has gone since", async () => {
+  const { ctx } = workspace;
+  const { task, base, staged, submit } = dialoguePassInParts();
+  const { review } = await submit(base, [staged(2, 3), staged(12, 14)]);
+  proposeChange(ctx, localUser(ctx), project.id, { intent: "requested", autoApprove: true, description: "Remove the retake.",
+    ops: [{ op: "rippleDelete", start: 12, end: 14 }] });
+  const moved = await api("POST", `/changes/${review.id}/staged-cuts/1`, { taskId: task.id, start: 12, end: 14, reason: "Ends after the breath." });
+  expect(moved.status, await moved.clone().text()).toBe(201);
+  const { change } = await moved.json() as { change: Change };
+  expect(change.cutAssessments).toMatchObject([{ index: 1, verdict: "keep" }]);
+  expect(change.cutChoices ?? []).toEqual([]);
 });
 
 it.each([false, true])("follows the footage when a rechecked cut extends beyond its preview (adjacent take changed: %s)", async changedNeighbor => {
@@ -7800,6 +8619,71 @@ it("revises an edit saved with an empty list of named edits by its range, as one
   const revised = await revision(0);
   expect(await revised.json()).toMatchObject({ change: { state: "approved", timelineEdits: [{ label: "opening shot", replaces: { changeId: first.id, spot: 0 } }] } });
   expect(revised.status).toBe(201);
+});
+
+it.each(["a first cut left out", "a save of the whole video named nothing for"])("revises a cut %s by the number the list gives it", async source => {
+  // The list went on numbering past the edits a save named, and the save that revised one of those rows was refused, so
+  // the model saved without saying which and the old cut stayed listed beside its revision (2026-12-14).
+  const { ctx } = workspace;
+  ctx.repos.projects.putMedia(project.id, { id: "take", kind: "video", name: "Take", path: "take.mp4", duration: 60, hasAudio: true }, "ready");
+  const firstCut = source.startsWith("a first cut");
+  if (!firstCut) {
+    const whole = storeVersion(ctx, project.id, timelineFromKeepRanges(project.id, "take", [{ start: 0, end: 60 }]), { parent: null });
+    ctx.repos.projects.update(project.id, { head: whole.version });
+  }
+  const request = (instruction: string, context?: Task["context"]) => createTask(ctx, { projectId: project.id, kind: "edit", agent: "codex", instruction, context, createdBy: { type: "human", name: "Editor" } });
+  const save = (task: Task, body: object) => api("POST", projectsPath() + "/changes?summary=true", { taskId: task.id, intent: "requested", skipRender: true, ...body });
+  const pass = request("Cut it down");
+  const timeline = timelineFromKeepRanges(project.id, "take", [{ start: 0, end: 10 }, { start: 20, end: 30 }, { start: 35, end: 60 }]);
+  const saved = await save(pass, { description: "Cut it down", timeline, ...(firstCut ? { firstCut: true } : { timelineEdits: [{ label: "Cut the restart", range: { start: 10, end: 10 } }] }) });
+  expect(saved.status, await saved.clone().text()).toBe(201);
+  const { change } = await saved.json();
+  const rows = async () => (await (await api("GET", `${projectsPath()}/threads/${pass.id}/edits`)).json()).edits as Array<{ changeId: string; spot: number; at: number; label: string; previous: object[] }>;
+  const listed = await rows();
+  expect(listed.map(row => [row.changeId, row.spot, row.at])).toEqual([[change.id, 0, 10], [change.id, 1, 20]]);
+  const second = listed[1]!;
+  const last = timeline.tracks[0]!.clips.at(-1)!.id;
+  const revise = (spot: number) => save(request("Leave a little more room there", { threadId: pass.id, changeId: change.id, editIndex: second.spot }), {
+    description: "Leave more room", ops: [{ op: "rippleInsertGap", at: 20, duration: 0.5 }, { op: "updateClip", clipId: last, patch: { sourceIn: 34.5, timelineIn: 20 } }],
+    timelineEdits: [{ label: "Left half a second more", range: { start: 20, end: 20 }, replaces: { changeId: change.id, spot } }] });
+  // A number the list never gave is still no edit to revise.
+  const none = await revise(2);
+  expect(none.status).toBe(400);
+  expect((await none.json()).error.code).toBe("invalid_replacement");
+  const revised = await revise(second.spot);
+  expect(revised.status, await revised.clone().text()).toBe(201);
+  expect(await rows()).toMatchObject([{ changeId: change.id, spot: 0 }, { changeId: (await revised.json()).change.id, label: "Left half a second more", previous: [{ changeId: change.id, spot: 1 }] }]);
+});
+
+it("revises a cut taken out of an inserted segment by the number the list gives it", async () => {
+  // Taking footage out of a segment leaves it the segment it was, and lists the cut under a number of its own. Read without
+  // the save that put the segment in, the two were one edit, and the cut's number was refused (2026-12-15).
+  const { ctx } = workspace;
+  for (const id of ["take", "sponsor"]) ctx.repos.projects.putMedia(project.id, { id, kind: "video", name: id, path: `${id}.mp4`, duration: 60, hasAudio: true }, "ready");
+  const whole = storeVersion(ctx, project.id, timelineFromKeepRanges(project.id, "take", [{ start: 0, end: 60 }]), { parent: null });
+  ctx.repos.projects.update(project.id, { head: whole.version });
+  const task = createTask(ctx, { projectId: project.id, kind: "edit", agent: "codex", instruction: "Put the sponsor in", createdBy: { type: "human", name: "Editor" } });
+  const save = (body: object) => api("POST", projectsPath() + "/changes?summary=true", { taskId: task.id, intent: "requested", skipRender: true, description: "Work on the sponsor", ...body });
+  const made = async (body: object) => {
+    const response = await save(body);
+    expect(response.status, await response.clone().text()).toBe(201);
+    return (await response.json()).change as Change;
+  };
+  const head = () => resolveTimeline(ctx, ctx.repos.projects.get(project.id)!, ctx.repos.projects.get(project.id)!.head!);
+  const segment = (label: string, end: number, replaces?: object) => ({ label, range: { start: 10, end }, ...(replaces && { replaces }) });
+  const inserted = await made({ timelineEdits: [segment("Put the sponsor in", 20)], ops: [{ op: "rippleInsertGap", at: 10, duration: 10 },
+    { op: "addClip", trackId: "v1", clip: { id: "ad", kind: "media", mediaId: "sponsor", timelineIn: 10, sourceIn: 0, sourceOut: 10 } }] });
+  const tighten = (of: Change, start: number, end: number, to: number) => made({ timeline: applyOps(head(), [{ op: "rippleDelete", start, end }]),
+    timelineEdits: [segment("Tightened the sponsor", to, { changeId: of.id, spot: 0 })] });
+  const once = await tighten(inserted, 14, 16, 18), twice = await tighten(once, 16, 17, 17);
+  const rows = async () => (await (await api("GET", `${projectsPath()}/threads/${task.id}/edits`)).json()).edits as Array<{ changeId: string; spot: number; at?: number }>;
+  expect((await rows()).map(row => [row.changeId, row.spot, row.at])).toEqual([[twice.id, 0, undefined], [once.id, 1, 14], [twice.id, 1, 16]]);
+  const revise = (spot: number) => save({ ops: [{ op: "rippleDelete", start: 16, end: 16.5 }],
+    timelineEdits: [{ label: "Cut it closer", range: { start: 16, end: 16 }, replaces: { changeId: twice.id, spot } }] });
+  expect((await (await revise(2)).json()).error.code).toBe("invalid_replacement");
+  const revised = await revise(1);
+  expect(revised.status, await revised.clone().text()).toBe(201);
+  expect(await rows()).toMatchObject([{ changeId: twice.id }, { changeId: once.id }, { changeId: (await revised.json()).change.id, previous: [{ changeId: twice.id, spot: 1 }] }]);
 });
 
 it("files a completed thread separately from its applied edits and rejects stale disposition or invalid replacements", async () => {
@@ -8073,6 +8957,63 @@ it("records the editor's dialogue shortcut across rewords, answers, retries, not
   expect(ctx.repos.tasks.get(reworded.id)!.context.dialogueOperation).toBe("local-pauses");
 });
 
+it("starts a command and takes a style only from the editor's own words when their message quotes Scarlet", async () => {
+  const { ctx } = workspace;
+  for (const name of ["house", "promo"]) await api("POST", "/style-guides", { name, isDefault: name === "house" });
+  // As the message box writes it, and as the messages already saved have it.
+  const quoting = (words: string) => `${words}\n\nFrom Scarlet’s reply\n> Should I run /dialogue-pass first?\n> @promo would suit the titles.`;
+  const send = async (path: string, body: object) => (await (await api("POST", path, body)).json()).task as Task;
+  const asked = await send(projectsPath() + "/tasks", { agent: "codex", instruction: quoting("What would that do?") });
+  const took = async () => [ctx.repos.tasks.get(asked.id)!.context.dialogueOperation,
+    ...(await (await api("GET", `/style-guides/active?taskId=${asked.id}`)).json()).styleGuides.map((g: { name: string }) => g.name)];
+  expect.soft(await took()).toEqual(["none", "house"]);
+  appendTaskEvent(ctx, asked, { type: "question", text: "Should I run /dialogue-pass first?" });
+  await send(`/tasks/${asked.id}/answer`, { text: quoting("No, just the intro.") });
+  expect.soft(await took()).toEqual(["none", "house"]);
+  // The request and its answer read the same when they were saved before operations were recorded.
+  ctx.repos.tasks.put({ ...ctx.repos.tasks.get(asked.id)!, context: { ...asked.context, dialogueOperation: undefined } });
+  migrateDialogueOperations(ctx);
+  expect.soft(await took()).toEqual(["none", "house"]);
+  const reword = (text: string) => send(`/tasks/${asked.id}/reword`, { text });
+  await reword(quoting("What does it change?"));
+  expect.soft(await took()).toEqual(["none", "house"]);
+  // What the editor typed still counts, over the quote and under it.
+  await reword(quoting("Yes, /tighten-pauses-here in @promo"));
+  expect.soft(await took()).toEqual(["local-pauses", "promo"]);
+  await reword(quoting("Yes.") + "\n\nUse /tighten-pauses-here in @promo");
+  expect.soft(await took()).toEqual(["local-pauses", "promo"]);
+});
+
+/** Longer than any limit an answer, or a message to a style, a skill or a Learn study, has had of its own. */
+const PASTED_SCRIPT = "And that is how the kiln gets its heat back. ".repeat(250).trim();
+
+it("takes a script pasted whole as the answer to a question, as it takes one as a request", async () => {
+  const { ctx } = workspace;
+  const send = async (path: string, words: object) => {
+    const { task, error } = await (await api("POST", path, { agent: "codex", ...words })).json();
+    expect(error).toBeUndefined();
+    return task as Task;
+  };
+  expect((await send(projectsPath() + "/tasks", { instruction: PASTED_SCRIPT })).instruction).toBe(PASTED_SCRIPT);
+  const task = await send(projectsPath() + "/tasks", { instruction: "Cut the video to my script." });
+  appendTaskEvent(ctx, task, { type: "question", text: "What does the script say?" });
+  expect((await send(`/tasks/${task.id}/answer`, { text: PASTED_SCRIPT })).state).toBe("queued");
+  expect(ctx.repos.taskEvents.list(task.id, "questionsAndAnswers").at(-1)).toMatchObject({ type: "answer", text: PASTED_SCRIPT });
+  const prompt = await (await api("GET", `/tasks/${task.id}/prompt`)).json();
+  expect(prompt.systemPrompt + prompt.instruction).toContain(PASTED_SCRIPT);
+});
+
+it.each([
+  ["style", "/style-guides", { name: "brand" }, "styleGuide", "edit"],
+  ["skill", "/skills", { name: "captions", content: "# Captions" }, "skill", "edit"],
+  ["Learn study", "/learn", {}, "learnSession", "run"],
+])("takes a script pasted whole as a message to a %s", async (_, path, made, name, send) => {
+  const { [name]: { id } } = await (await api("POST", path, made)).json();
+  const { task, error } = await (await api("POST", `${path}/${id}/${send}`, { agent: "codex", prompt: PASTED_SCRIPT })).json();
+  expect(error).toBeUndefined();
+  expect(task.instruction).toBe(PASTED_SCRIPT);
+});
+
 it("checks the final pause ranges against speech and keeps a short word between trims", async () => {
   const { ctx } = workspace;
   const { base } = dialoguePassInParts();
@@ -8306,6 +9247,41 @@ it("keeps captions, music and a cut that requests made at once, and takes out ju
   expect(starts("music") ?? []).toEqual([]);
   expect(starts("captions")).toEqual([5, 38]);
   expect(starts("v1")).toEqual([0, 20]);
+});
+
+it("tells a request that footage was cut under its graphic, and puts on one that still has some", async () => {
+  const { ctx } = workspace;
+  vi.spyOn(ctx.render, "renderRange").mockImplementation(async (_project, _timeline, _range, file) => { writeFileSync(file, "preview"); });
+  const { host } = await (await api("POST", "/hosts/register", { name: "Editor", platform: "test", agents: [{ id: "codex", installed: true }] })).json();
+  ctx.repos.projects.putMedia(project.id, { id: "cam", name: "cam", path: "cam.mp4", kind: "video", duration: 60, hasAudio: true }, "ready");
+  ctx.repos.projects.putMedia(project.id, { id: "card", name: "card", path: "card.png", kind: "image", hasAudio: false }, "ready");
+  const made = proposeChange(ctx, localUser(ctx), project.id, { intent: "requested", description: "Assemble", autoApprove: true,
+    ops: [{ op: "addClip", trackId: "v1", clip: { id: "take", kind: "media", mediaId: "cam", timelineIn: 0, sourceIn: 0, sourceOut: 60 } }] }).change;
+  const base = ctx.repos.projects.get(project.id)!.head!;
+  const request = async (editIndex: number, instruction: string) => {
+    const task = (await (await api("POST", projectsPath() + "/tasks", { agent: "codex", instruction,
+      context: { threadId: `tsk_thread_${editIndex}`, changeId: made.id, editIndex } })).json()).task as Task;
+    expect((await (await api("POST", `/hosts/${host.id}/claim`, { taskId: task.id })).json()).task.id).toBe(task.id);
+    return task;
+  };
+  // All three read the video with the passage in it.
+  const cut = await request(0, "Cut this"), chart = await request(1, "Show the chart here"), title = await request(2, "Add a title here");
+  const save = async (task: Task, description: string, ops: unknown[]) =>
+    await (await api("POST", projectsPath() + "/changes?summary=true", { intent: "requested", taskId: task.id, fromVersion: base, description, ops })).json() as { change: Change; notApplied?: { reason: string; currentVersion: string } };
+  const over = (id: string, start: number, length: number) => [{ op: "addTrack", track: { id, kind: "video", name: id, clips: [
+    { id, kind: "media", mediaId: "card", timelineIn: start, sourceIn: 0, sourceOut: length }] } }];
+  expect((await save(cut, "Cut", [{ op: "rippleDelete", start: 28, end: 38 }])).change.state).toBe("approved");
+  const afterCut = ctx.repos.projects.get(project.id)!.head!;
+
+  const gone = await save(chart, "Chart", over("chart", 30, 6));
+  expect(gone.notApplied).toEqual({ reason: expect.stringContaining("overlaps"), currentVersion: afterCut, editorAsked: ["Cut this"] });
+  expect(gone.change.state).toBe("ready");
+  expect(ctx.repos.projects.get(project.id)!.head).toBe(afterCut);
+
+  const kept = await save(title, "Title", over("title", 25, 6));
+  expect(kept.notApplied).toBeUndefined();
+  const now = ctx.repos.versions.get(project.id, ctx.repos.projects.get(project.id)!.head!)!.timeline!;
+  expect(now.tracks.filter(t => t.name !== t.id.toUpperCase()).map(t => [t.id, ...t.clips.map(c => [c.timelineIn, clipEnd(c)])])).toEqual([["title", [25, 28]]]);
 });
 
 it("revises an edit a running request applied while that request goes on, and tells it the editor's revision stands", async () => {

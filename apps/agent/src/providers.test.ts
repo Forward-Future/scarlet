@@ -405,6 +405,17 @@ describe("running through a provider", () => {
     expect(JSON.stringify(built)).not.toContain("dummy");
   });
 
+  it.each([["ollama", "ollama"], ["lmstudio", "lmstudio"], ["custom", "sk-gw-saved"], ["openrouter", "sk-or-saved"]] as const)(
+    "gives a run on %s its own key and no other service's, which its shell could read", (agent, own) => {
+      const env = { ...base, OPENROUTER_API_KEY: "sk-or-env", OpenRouter_Api_Key: "sk-or-other", SCARLET_CUSTOM_API_KEY: "sk-gw-env" };
+      const saved = resolveProviders({ openrouter: { apiKey: "sk-or-saved" }, custom: { url: CUSTOM, apiKey: "sk-gw-saved" } }, env);
+      const built = providerRunEnv(agent, "m", env, saved);
+      if (!("env" in built)) throw new Error(built.error);
+      const { ANTHROPIC_AUTH_TOKEN: token, ...rest } = built.env;
+      expect(token).toBe(own);
+      expect(Object.entries(rest).filter(([, value]) => value?.startsWith("sk-"))).toEqual([]);
+    });
+
   it("says what is missing: a model, or OpenRouter's key", () => {
     expect(providerRunEnv("ollama", undefined, {}, providers)).toEqual({ error: "Choose a model for Ollama first." });
     expect(providerRunEnv("lmstudio", undefined, {}, providers)).toEqual({ error: "Choose a model for LM Studio first." });
@@ -453,13 +464,13 @@ echo '{"type":"result","subtype":"success","result":"Done."}'
     await chmod(bin, 0o755);
     const opts: RunAgentOptions = {
       agent: "ollama", model: "qwen3:8b", effort: "high", fast: true, serviceTier: "fast", systemPrompt: "SYS", instruction: "x", cwd: dir, bin,
-      mcp: { command: "node", args: [], env: {} }, onEvent: () => {}, env: { ...base, PATH: process.env.PATH, ANTHROPIC_CUSTOM_HEADERS: "X-Proxy-Key: dummy" }, providers: { ollama: { url: "http://box:11434" } },
+      mcp: { command: "node", args: [], env: {} }, onEvent: () => {}, env: { ...base, PATH: process.env.PATH, ANTHROPIC_CUSTOM_HEADERS: "X-Proxy-Key: dummy", OPENROUTER_API_KEY: "sk-or-env" }, providers: { ollama: { url: "http://box:11434" } },
     };
     const result = await runAgent(opts);
     expect(result).toMatchObject({ ok: true, summary: "Done." });
     const env = Object.fromEntries((await readFile(join(dir, "env"), "utf8")).trim().split("\n").map((line) => [line.slice(0, line.indexOf("=")), line.slice(line.indexOf("=") + 1)]));
     expect(env).toMatchObject({ ANTHROPIC_BASE_URL: "http://box:11434", ANTHROPIC_AUTH_TOKEN: "ollama", ANTHROPIC_API_KEY: "", ANTHROPIC_MODEL: "qwen3:8b", CLAUDE_CODE_SUBAGENT_MODEL: "qwen3:8b" });
-    for (const gone of ["CLAUDE_CODE_OAUTH_TOKEN", "Claude_Code_Use_Bedrock", "CLAUDE_CODE_USE_VERTEX", "anthropic_auth_token"]) expect(env).not.toHaveProperty(gone);
+    for (const gone of ["CLAUDE_CODE_OAUTH_TOKEN", "Claude_Code_Use_Bedrock", "CLAUDE_CODE_USE_VERTEX", "anthropic_auth_token", "OPENROUTER_API_KEY"]) expect(env).not.toHaveProperty(gone);
     const args = (await readFile(join(dir, "args"), "utf8")).split("\n");
     expect(args).not.toContain("--bare");
     expect(args).not.toContain("--effort");

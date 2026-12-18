@@ -17,7 +17,6 @@ struct LayerValues {
     int kind;                         // 0 is an image, 1 a recording, 2 a graphic in the encoder's codes with opacity.
     int blend;                        // As in Blend.
     int most;                         // The most samples a side in a check, or zero.
-    int shift;                        // Whether a check shifts the colors.
     unsigned long long main, chroma;  // Textures. Only a recording has the second.
     unsigned long long look;          // The texture of a color table, or zero.
     float from, shades, steps;        // Its first shade, how many there are, and how many fit between 0 and 1.

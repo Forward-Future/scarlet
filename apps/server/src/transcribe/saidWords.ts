@@ -10,8 +10,8 @@
  * and the reading's go in when they explain the sound better and the aligner places each of them. They never take the
  * place of a word the aligner placed: a quiet line the aligner hears poorly would otherwise go for nothing.
  */
-import { rm } from "node:fs/promises";
 import { join } from "node:path";
+import { removeTemporary } from "@scarlet/render";
 import { normalizeTranscriptToken } from "@scarlet/shared";
 import { newId, type TranscriptSegment, type TranscriptWord } from "@scarlet/timeline";
 import { alignGroup, ctcPath, groupLabels, CLASSES, CTC_LETTERS, FRAME_SECONDS, MIN_SCORE, SAMPLE_RATE, type Emissions } from "./ctcAlign.js";
@@ -92,7 +92,7 @@ export interface PutBack { words: TranscriptWord[]; replaced: TranscriptWord[] }
 export async function putBackWords(segments: readonly TranscriptSegment[], pages: readonly SaidPage[],
   frames: (start: number, end: number) => Promise<Emissions | undefined>, signal?: AbortSignal): Promise<{ segments: TranscriptSegment[]; found: PutBack[] }> {
   // Copies of the transcript's words, retimed in place; each remembers its segment by place, not id: a segment split
-  // where two windows' readings hand over keeps its id in both halves, and a word filed by id went into both (seen
+  // where two windows' readings hand over kept its id in both halves, and a word filed by id went into both (seen
   // on two recordings, 2026-11-20).
   const home = new Map<TranscriptWord, number>();
   const original = new Map<TranscriptWord, TranscriptWord>();
@@ -228,7 +228,7 @@ export async function putBackTidiedWords(input: { wav: string; segments: Transcr
       from = to;
       input.onProgress?.(Math.min(1, from / duration));
     }
-  } finally { await rm(page, { force: true }); }
+  } finally { await removeTemporary(page); }
   const { segments, found } = await putBackWords(input.segments, pages, input.frames, signal);
   const took = `${Math.round((Date.now() - started) / 1000)} s`;
   if (!found.length) {

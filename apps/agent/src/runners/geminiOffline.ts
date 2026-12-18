@@ -21,6 +21,11 @@ export const OFFLINE_SETTLE_DELAY_MS = 500;
 const CONNECTIVITY_PROBE_TIMEOUT_MS = 2_000;
 /** Maximum retries after the first startup failure (3 total startup attempts within the budget). */
 export const MAX_STARTUP_OFFLINE_RETRIES = 2;
+/**
+ * How long `agy` may take to open a session. The slowest start seen took a little over 15 s. One that hangs, on the
+ * keychain or the network, keeps every other Gemini run waiting for its turn.
+ */
+export const START_LIMIT_MS = 90_000;
 /** Google's OAuth token endpoint host that `agy` contacts when refreshing credentials. */
 const GEMINI_AUTH_HOST = "oauth2.googleapis.com";
 /** Maximum trailing bytes to inspect per `agy` log file. */
@@ -32,12 +37,17 @@ export const GEMINI_OFFLINE_ERROR =
   "Couldn’t reach Gemini: check your internet connection, then try again.";
 export const GEMINI_NOT_SIGNED_IN_ERROR =
   "Not signed in to Gemini. Sign in to Gemini in Settings, then try again.";
+/** The engine tries an edit again by itself when its model couldn’t be reached, and it tells by these words. */
+export const GEMINI_SLOW_START_ERROR =
+  "Couldn’t reach Gemini: it took too long to start. Try again.";
 
 export interface StartupRetryPolicy {
   budgetMs: number;
   pollIntervalMs: number;
   settleDelayMs: number;
   maxRetries: number;
+  /** How long agy may take to open a session. Default `START_LIMIT_MS`. */
+  startLimitMs?: number;
   probe: () => Promise<boolean>;
 }
 

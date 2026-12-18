@@ -237,6 +237,41 @@ it("cannot restore a disconnected account when a token refresh finishes late", a
   expect(googleDriveStatus(ctx).connected).toBe(false);
 });
 
+it.each([
+  ["another", { access_token: "late", expires_in: 3600 }, 200], ["none", { error: "invalid_grant" }, 400],
+] as const)("gives a download waiting on a new token the one more files were just chosen with, when Google sends %s for the old one", async (_token, answer, status) => {
+  const { ctx } = app;
+  await connect();
+  const pending = Promise.withResolvers<Response>();
+  post = form => form.has("code") ? Response.json({ access_token: "access-again", refresh_token: "refresh-again", expires_in: 3600, scope }) : pending.promise;
+  const waiting = googleDriveToken(ctx, true);
+  await connect();
+  pending.resolve(Response.json(answer, { status }));
+  expect(await waiting).toBe("access-again");
+  expect(await googleDriveToken(ctx)).toBe("access-again");
+  expect(googleDriveStatus(ctx)).toMatchObject({ connected: true, account: "editor@example.org", pickedIds: ["file_1", "file-2"] });
+  expect(googleDriveStatus(ctx).error).toBeUndefined();
+  // The next one is asked for with what that sign-in was given.
+  post = () => Response.json({ access_token: "access-next", expires_in: 3600 });
+  expect(await googleDriveToken(ctx, true)).toBe("access-next");
+  expect(requests.at(-1)!.form.get("refresh_token")).toBe("refresh-again");
+});
+
+it.each(["editor", "new"])("still refuses a new token asked for before a disconnect once %s has signed in", async account => {
+  const { ctx } = app;
+  await connect();
+  const pending = Promise.withResolvers<Response>();
+  const original = post;
+  post = form => form.has("code") ? original(form) : pending.promise;
+  const waiting = googleDriveToken(ctx, true);
+  disconnectGoogleDrive(ctx);
+  user = account;
+  await connect();
+  pending.resolve(Response.json({ access_token: "late" }));
+  await expect(waiting).rejects.toMatchObject({ status: 401 });
+  expect(await googleDriveToken(ctx)).toBe(`access-${account}`);
+});
+
 it("keeps a replacement sign-in open when the previous grant expires", async () => {
   const { ctx } = app;
   await connect();

@@ -62,10 +62,10 @@ function probeEncoder(name: string, format: VideoFormat, quality: RenderQuality,
       logRender(`[render] hardware encoder ${name} works for ${dimensions} ${quality}`);
       return encoding;
     }, (error: unknown) => {
-      // Process-start and session-limit failures can clear before the next job.
-      const transient = (error instanceof FfmpegError && !error.started) || busyEncoder(error);
+      // Process-start and session-limit failures can clear before the next job, and a stuck chip can answer again.
+      const transient = (error instanceof FfmpegError && (!error.started || error.stuck)) || busyEncoder(error);
       if (transient) encoderProbe.delete(key);
-      logRender(() => `[render] hardware encoder ${name} can't encode ${dimensions} ${quality}${transient ? " for now (busy or didn't start)" : ""}: ${logReason(error)}`, `probe:${key}`);
+      logRender(() => `[render] hardware encoder ${name} can't encode ${dimensions} ${quality}${transient ? " for now (busy, stuck or didn't start)" : ""}: ${logReason(error)}`, `probe:${key}`);
       warn?.(`${name} could not encode a ${dimensions} frame (${failureReason(error)}).`);
       return undefined;
     });
@@ -133,15 +133,32 @@ function driverCrash(error: FfmpegError) {
   return error.code !== null && [0xc0000005, 0xc0000374, 0xc0000409].includes(error.code >>> 0);
 }
 
+// How the same crash ends FFmpeg on a Mac or Linux. SIGKILL and SIGTERM mean something else: a system short of memory, or
+// somebody stopping it.
+const CRASH_SIGNALS = new Set<NodeJS.Signals | null>(["SIGSEGV", "SIGBUS", "SIGILL", "SIGABRT", "SIGTRAP"]);
+
+const encodedWith = (error: unknown, encoder: string): error is FfmpegError =>
+  error instanceof FfmpegError && error.started && encoder !== "libx264" &&
+  error.args.some((arg, i) => arg === "-c:v" && error.args[i + 1] === encoder);
+
 /** An encoder's own diagnostic, scoped to an invocation actually encoding video. */
 export function hardwareEncoderFailure(error: unknown, encoder: string): boolean {
-  if (!(error instanceof FfmpegError) || !error.started || encoder === "libx264") return false;
-  if (!error.args.some((arg, i) => arg === "-c:v" && error.args[i + 1] === encoder)) return false;
+  if (!encodedWith(error, encoder)) return false;
   if (driverCrash(error)) return true;
   return error.stderr.includes("[" + encoder + " @") ||
     error.stderr.split("\n").some(line => line.includes("/" + encoder + " @") &&
       /error while opening encoder|could not open encoder|error submitting (?:a|video) frame to the encoder|error encoding a frame/i.test(line)) ||
     /No capable devices found|OpenEncodeSessionEx failed/i.test(error.stderr);
+}
+
+const endedAbruptly = (error: FfmpegError) => driverCrash(error) || error.stuck || CRASH_SIGNALS.has(error.killedBy);
+
+/**
+ * Whether the next encoder may do what this one didn't: it failed, crashed or got stuck. `renderRange` doesn't ask this, since
+ * a hardware decoder can crash or stick the same run: it reads the footage on the CPU first, and only then does the encoder change.
+ */
+export function hardwareEncoderGaveUp(error: unknown, encoder: string): boolean {
+  return hardwareEncoderFailure(error, encoder) || encodedWith(error, encoder) && endedAbruptly(error);
 }
 
 interface RenderEncoderOptions {
@@ -188,7 +205,7 @@ export async function withRenderEncoder<O extends RenderEncoderOptions, R extend
       return result;
     } catch (error) {
       if (opts.signal?.aborted || opts.stopBeforeBatch?.aborted ||
-          !(error instanceof FfmpegError) || !hardwareEncoderFailure(error, encoding.name)) throw error;
+          !(error instanceof FfmpegError) || !hardwareEncoderGaveUp(error, encoding.name)) throw error;
       // A late failure can discard most of a delivery if we immediately switch encoder keys.
       // Both this and a busy session get the same single serial attempt. Crashed drivers still
       // go to the next encoder, leaving Windows recovery to renderFullCached.
@@ -196,7 +213,7 @@ export async function withRenderEncoder<O extends RenderEncoderOptions, R extend
       // Retrying the same encoder with the same decoder won't help in that case.
       const decodeFailed = /error while decoding stream|error submitting packet to decoder/i.test(error.stderr);
       const resume = reusable && quality === "delivery" && !encoding.hdr && !decodeFailed;
-      const crashed = driverCrash(error);
+      const crashed = endedAbruptly(error);
       // An encoder warning can precede the actual error opening a recording.
       if (resume && !crashed && /error opening input|invalid data found when processing input/i.test(error.stderr))
         throw error;

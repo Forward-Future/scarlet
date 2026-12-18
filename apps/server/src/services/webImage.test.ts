@@ -325,5 +325,5 @@ describe("web image search and download routes", () => {
     } finally {
       await live.ctx.close();
     }
-  }, 30_000);
+  });
 });

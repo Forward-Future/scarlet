@@ -82,6 +82,14 @@ describe("parsing a portable style definition file", () => {
     expect(parse({ sounds: [{ name: "Loud", builtInId: "soft-whoosh", volumeDb: 20 }] })).toBeNull();
   });
 
+  it("leaves a brand file that only describes itself to Scarlet, so its colors and fonts are read", () => {
+    const brand = { name: "Acme Brand", colors: { primary: "#FF6A00" }, fonts: ["Acme Display"] };
+    expect(parse({ ...brand, description: "The Acme house style" })).toBeNull();
+    // A style's own settings beside it still count, and so does a description by itself.
+    expect(parse({ ...brand, instructions: "Use #FF6A00." })).toEqual({ name: "acme-brand", instructions: "Use #FF6A00." });
+    expect(parse({ version: 1, name: "Acme", description: "Warm", isDefault: false })).toEqual({ name: "acme", description: "Warm", isDefault: false });
+  });
+
   it("names the guide from the file's name, the fallback, or not at all, and keeps top-level settings", () => {
     expect(parse({ description: "  Warm cream  " }, { fallbackName: "My Brand.style" })).toEqual({
       name: "my-brand-style",

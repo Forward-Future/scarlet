@@ -269,6 +269,66 @@ test("a Windows main updater recovers a partial stamp and stages the per-commit 
   assert.equal(readFileSync(join(cache, "ready-setup.exe"), "utf8"), "verified installer");
 });
 
+test("a Windows main updater undoes a checkout that stopped partway and keeps anyone else's changes", async t => {
+  const launcher = mkdtempSync(join(tmpdir(), "scarlet-main-updater-"));
+  t.after(() => rmSync(launcher, { recursive: true, force: true }));
+  const upstream = join(launcher, "upstream"), directory = join(launcher, "cache", "source");
+  mkdirSync(upstream);
+  git(upstream, "init", "-b", "main");
+  const commit = files => {
+    for (const [file, text] of Object.entries(files)) writeFileSync(join(upstream, file), text);
+    git(upstream, "add", "--all");
+    git(upstream, "commit", "-m", "Next main");
+    return git(upstream, "rev-parse", "HEAD");
+  };
+  const address = pathToFileURL(upstream).href;
+  const source = readFileSync(join(root, "apps/desktop/scripts/windows-main-launcher/update.mjs"), "utf8");
+  const copy = source.replace("https://github.com/Forward-Future/scarlet.git", address);
+  assert.notEqual(copy, source); // Or it would ask GitHub.
+  writeFileSync(join(launcher, "update.mjs"), copy);
+  const found = execFileSync(process.platform === "win32" ? "where.exe" : "which", ["git"], { encoding: "utf8" });
+  writeFileSync(join(launcher, "tools.json"), JSON.stringify({ git: found.split(/\r?\n/)[0], pnpm: process.execPath }));
+  const previous = process.env.LOCALAPPDATA;
+  process.env.LOCALAPPDATA = launcher;
+  t.after(() => { if (previous === undefined) delete process.env.LOCALAPPDATA; else process.env.LOCALAPPDATA = previous; });
+  const { checkoutMain } = await import(pathToFileURL(join(launcher, "update.mjs")).href);
+  const at = file => readFileSync(join(directory, file), "utf8");
+
+  let rev = commit({ ".gitattributes": "z.txt filter=stop", "a.txt": "one", "new.txt": "one", "z.txt": "one" });
+  git(launcher, "clone", "--no-checkout", "--single-branch", "--branch", "main", address, directory);
+  git(directory, "config", "filter.stop.clean", "cat");
+  git(directory, "config", "filter.stop.required", "true");
+  const stop = (text, added) => {
+    // git stops at the file whose filter fails, with the ones before it written.
+    git(directory, "config", "filter.stop.smudge", "false");
+    assert.throws(() => checkoutMain(rev), /git failed/);
+    git(directory, "config", "filter.stop.smudge", "cat");
+    assert.deepEqual([at("a.txt"), at(added)], [text, text]);
+    writeFileSync(join(directory, ".git/index.lock"), ""); // Signing out of Windows leaves this too.
+  };
+  stop("one", "new.txt"); // The first checkout of a new clone.
+  assert.equal(checkoutMain(rev), true);
+  rev = commit({ "a.txt": "two", "newer.txt": "two", "z.txt": "two" });
+  stop("two", "newer.txt");
+  rmSync(join(upstream, "newer.txt")); // Main moves on before the next check.
+  rev = commit({ "a.txt": "three" });
+  assert.equal(checkoutMain(rev), true);
+  assert.equal(git(directory, "rev-parse", "HEAD"), rev);
+  assert.equal(git(directory, "status", "--porcelain"), "");
+
+  // git won't write over someone's own work, and no later check may either.
+  writeFileSync(join(directory, "a.txt"), "my own work");
+  writeFileSync(join(directory, "personal-note.txt"), "preserve");
+  rev = commit({ "a.txt": "four" });
+  const refuses = () => {
+    for (let check = 0; check < 3; check++) assert.throws(() => checkoutMain(rev), /git failed/);
+    assert.equal(at("a.txt") + ", " + at("personal-note.txt"), "my own work, preserve");
+  };
+  refuses();
+  rmSync(join(directory, ".git/index")); // Without its index the checkout still isn't a new clone.
+  refuses();
+});
+
 test("Early Access accepts explicit Windows-compatible upgrade versions independently of stable numbering", () => {
   for (const version of ["0.1.4", "1.0.0", "255.255.65535"]) {
     const result = command(root, "early-access", version);

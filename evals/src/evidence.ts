@@ -90,16 +90,20 @@ export async function fetchWords(engine: Engine, mediaId: string): Promise<Word[
 }
 
 /**
- * Words and levels, cached per recording content outside the repository. Primary levels are full band
- * from the original file when it and ffmpeg are available. The engine's waveform is kept alongside.
+ * Words and levels. The levels are the recording's own, so they are measured once and cached per recording content
+ * outside the repository. The words change when it is transcribed late or again, or one is corrected, so they are
+ * always the engine's. Primary levels are full band from the original file when it and ffmpeg are available. The
+ * engine's waveform is kept alongside.
  */
 export async function mediaEvidence(engine: Engine, projectId: string, media: MediaInfo, refresh = false): Promise<StoredEvidence> {
   const name = fileComponent(`${fileComponent(media.id)}-${(media.hash ?? String(media.duration ?? "")).slice(0, 16)}-v3.json`);
   const path = checkedPath(dataDir(), join(cacheDir(), "evidence", name));
-  if (!refresh && existsSync(path)) return readJson<StoredEvidence>(path);
+  const words = await fetchWords(engine, media.id);
+  const saved = !refresh && existsSync(path) ? readJson<StoredEvidence>(path) : undefined;
+  if (saved?.levels) return { ...saved, words: words ?? [], wordsSource: words ? "transcript" : "none" };
   const file = mediaFile(projectId, media);
-  const [words, engineView, full] = await Promise.all([
-    fetchWords(engine, media.id), engineLevels(engine, media),
+  const [engineView, full] = await Promise.all([
+    engineLevels(engine, media),
     file ? fullBandLevels(file).catch(err => { console.warn(`Full-band levels unavailable (${(err as Error).message}); using the engine waveform.`); return undefined; }) : undefined,
   ]);
   const evidence: StoredEvidence = { mediaId: media.id, duration: media.duration, words: words ?? [], levels: full ?? engineView,

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { applyOps, clipEnd, createProject, emptyTimeline, makeMediaClip, makeTrack, sourceAt, Transform, type MediaAsset, type MediaClip, type Timeline } from "@scarlet/timeline";
-import { boxInCorner, frameInRegionShown, frameShown, framingOps, maskRectAt, pictureBox, placeFrame, type Box } from "./framing.js";
+import { boxInCorner, frameInRegionShown, frameShown, framingOps, maskRectAt, pictureBox, placeFrame, type Box, type Framing } from "./framing.js";
 import { framingReport, moveSize } from "./framing-report.js";
 
 const canvas = { width: 1920, height: 1080 };
@@ -208,6 +208,30 @@ describe("framingOps", () => {
     expect(close(shownAt(made, 11.99)!, shownAt(made, 1)!)).toBe(true);
     expect(close(shownAt(made, 12)!, shownAt(made, 20)!)).toBe(true);
     expect(close(shownAt(made, 11.99)!, shownAt(made, 12)!)).toBe(false);
+  });
+
+  it("plays a move that runs until the next framing cuts, and lets go of it there, wherever its clip starts", () => {
+    // The end of the push and the cut out of it are two keys at one moment. In a clip starting on frame 61 the first was
+    // rounded up and the second down, so the zoom came last: the push never played and the picture stayed on it.
+    const wide: Box = [0, 0, 1, 1], tight: Box = [0.25, 0.1, 0.75, 0.6];
+    for (const frame of [59, 60, 61, 62, 64]) {
+      const tl = demo([frame / 30], 20);
+      const { ops, frames } = framingOps(tl, media, canvas, [
+        { at: 0, show: wide, over: 0 }, { at: 4, show: tight, over: 4, inset: "top-left" }, { at: 8, show: wide, over: 0, inset: "bottom-right" },
+      ], { mediaId: "screen" });
+      const made = applyOps(tl, ops);
+      const inset = (time: number) => pictureBox(clip(made, "camera_1"), time - frame / 30, source, canvas);
+      for (const id of ["screen_1", "camera_1"]) {
+        const times = clip(made, id).keyframes!.map(k => k.time);
+        expect(times, `${id} from frame ${frame}`).toEqual([...times].sort((a, b) => a - b));
+      }
+      expect(close(shownAt(made, 7.999)!, frames[1]!.frame, 4e-3), `the push has arrived, from frame ${frame}`).toBe(true);
+      expect(close(shownAt(made, 8)!, frames[2]!.frame, 4e-3), `the cut back, from frame ${frame}`).toBe(true);
+      expect(close(shownAt(made, 15)!, frames[2]!.frame, 4e-3), `the wide frame holds, from frame ${frame}`).toBe(true);
+      const home = pictureBox(clip(tl, "camera_1"), 0, source, canvas);
+      expect(close(inset(7.999), boxInCorner(home, "top-left")), `the inset has arrived, from frame ${frame}`).toBe(true);
+      expect(close(inset(15), home), `the inset is back, from frame ${frame}`).toBe(true);
+    }
   });
 
   it("leaves footage outside the stretch as it was, moving on from the frame in place", () => {
@@ -681,6 +705,90 @@ describe("framingOps", () => {
     delete clip(tl, "screen_0").mask;
     clip(tl, "screen_0").keyframes = [{ time: 0, ease: "linear", mask: { progress: 0.3 } }];
     expect(() => framingOps(tl, media, canvas, [frame], { mediaId: "screen" })).toThrow("would replace its mask");
+  });
+
+  /** Where an area of the recording plays on the video, laid out as the renderer does it: cropped, mirrored, sized, then placed. */
+  const playsAt = (tl: Timeline, time: number, area: Box): Box => {
+    const c = tl.tracks[0]!.clips.find(c => c.timelineIn <= time && time < clipEnd(c)) as MediaClip, of = Transform.parse(c.transform);
+    const [l, t, r, b] = pictureBox(c, time - c.timelineIn, source, canvas);
+    const along = (n: number, before: number, after: number, flip: boolean | undefined) => { const at = (n - before) / (1 - before - after); return flip ? 1 - at : at; };
+    const xs = [area[0], area[2]].map(n => l + along(n, of.cropLeft, of.cropRight, of.flipX) * (r - l)).sort((a, b) => a - b);
+    const ys = [area[1], area[3]].map(n => t + along(n, of.cropTop, of.cropBottom, of.flipY) * (b - t)).sort((a, b) => a - b);
+    return [xs[0]!, ys[0]!, xs[1]!, ys[1]!];
+  };
+
+  it("keeps a mirrored shot mirrored, and shows the areas asked for in it", () => {
+    for (const mirror of [{ flipX: true }, { flipY: true }, { flipX: true, flipY: true }]) {
+      const look = { ...mirror, cornerRadius: 0.05 };
+      const tl = demo([10, 15], 20);
+      for (const c of tl.tracks[0]!.clips as MediaClip[]) c.transform = Transform.parse(look);
+      const framed = (on: Timeline, at: number, show: Box, over: number) => {
+        const { ops, frames } = framingOps(on, media, canvas, [{ at, show, over }], { mediaId: "screen" });
+        return { on: applyOps(on, ops), frame: frames[0]!.frame };
+      };
+      const first = framed(tl, 5, [0.05, 0.1, 0.35, 0.4], 1), made = framed(first.on, 9, [0.55, 0.3, 0.9, 0.65], 2);
+      for (const c of made.on.tracks[0]!.clips) expect(c.transform).toMatchObject(look);
+      // Each move starts from the picture in place, and its frame fills the video once it settles, over the cuts too.
+      for (const [time, frame] of [[5, [0, 0, 1, 1]], [7, first.frame], [9, first.frame], [12, made.frame], [18, made.frame]] as Array<[number, Box]>) {
+        const at = playsAt(made.on, time, frame);
+        expect(close(at, [0, 0, 1, 1], 4e-3), `${JSON.stringify(mirror)} at ${time} s: ${at}`).toBe(true);
+      }
+    }
+  });
+
+  it("leaves a clip's border and shadow out of the stretch, whose picture fills the video", () => {
+    const tl = demo([10], 20), bordered = Transform.parse({ scale: 0.7, borderWidth: 12, borderColor: "#FFCC00", shadow: true });
+    clip(tl, "screen_1").transform = bordered;
+    const { ops } = framingOps(tl, media, canvas, [{ at: 12, show: [0.05, 0.1, 0.35, 0.4], over: 0 }], { mediaId: "screen", to: 16 });
+    const [before, framed, after] = applyOps(tl, ops).tracks[0]!.clips.slice(1);
+    expect([before!.transform, after!.transform]).toEqual([bordered, bordered]);
+    // They lie outside the picture. A border carried along showed as a line at the video's edges.
+    for (const outside of ["borderWidth", "borderColor", "shadow"]) expect(framed!.transform).not.toHaveProperty(outside);
+  });
+
+  it("places a mirrored shot as it would the same picture filmed the other way round", () => {
+    const across = (b: Box): Box => [1 - b[2], b[1], 1 - b[0], b[3]];
+    // Where the inset sits, on one side of the video, kept to an area, and through one side of a split screen.
+    const asked: Framing[] = [
+      { at: 0, show: [0.55, 0.5, 0.8, 0.8] }, { at: 5, show: [0.3, 0.2, 0.6, 0.8], align: "left", over: 1 },
+      { at: 8, show: [0.2, 0.1, 0.5, 0.5], within: [0.18, 0.05, 0.9, 0.95], over: 3 }, { at: 16, show: [0.3, 0.1, 0.5, 0.9], region: [0, 0, 0.5, 1], over: 1 },
+    ];
+    const framed = (flipX: boolean) => {
+      const tl = demo([10, 14], 20);
+      for (const c of tl.tracks[0]!.clips as MediaClip[]) c.transform = Transform.parse({ flipX });
+      const { ops, frames } = framingOps(tl, media, canvas, flipX ? asked.map(f => ({ ...f, show: across(f.show), ...(f.within && { within: across(f.within) }) })) : asked, { mediaId: "screen" });
+      return { frames, clips: applyOps(tl, ops).tracks[0]!.clips as MediaClip[] };
+    };
+    const plain = framed(false), mirror = framed(true);
+    mirror.frames.forEach((f, i) => {
+      expect(close(across(f.frame), plain.frames[i]!.frame, 2e-4), `framing ${i}: ${f.frame} mirrors ${plain.frames[i]!.frame}`).toBe(true);
+      expect(f.hidden).toBeCloseTo(plain.frames[i]!.hidden, 3);
+    });
+    // The same size and place on the video, cropped on the other side.
+    mirror.clips.forEach((c, i) => {
+      const of = plain.clips[i]!, was = of.transform!, now = c.transform!;
+      expect(now.flipX, c.id).toBe(true);
+      expect(close([now.cropLeft, now.cropTop, now.cropRight, now.cropBottom], [was.cropRight, was.cropTop, was.cropLeft, was.cropBottom], 2e-4), c.id).toBe(true);
+      const poses = (of: MediaClip) => [of.transform!, ...of.keyframes!.map(k => k.transform)].flatMap(p => [p.x!, p.y!, p.scale!]);
+      expect(poses(c)).toHaveLength(poses(of).length);
+      poses(c).forEach((n, k) => expect(n, `${c.id} pose value ${k}`).toBeCloseTo(poses(of)[k]!, 2));
+      expect(c.mask).toEqual(of.mask);
+    });
+  });
+
+  it("refuses to reframe a turned clip instead of setting it upright", () => {
+    const frame = { at: 0, show: [0.2, 0.2, 0.6, 0.6] as Box };
+    const turned: Array<Partial<MediaClip>> = [
+      { transform: Transform.parse({ rotation: 3 }) },
+      { keyframes: [{ time: 0, transform: {}, ease: "linear" }, { time: 10, transform: { rotation: 3 }, ease: "linear" }] },
+    ];
+    for (const how of turned) {
+      const tl = demo([10], 20);
+      Object.assign(clip(tl, "screen_1"), how);
+      expect(() => framingOps(tl, media, canvas, [frame], { mediaId: "screen" })).toThrow("Clip screen_1 is turned");
+      // The stretch before it can be framed.
+      expect(framingOps(tl, media, canvas, [frame], { mediaId: "screen", to: 10 }).clips).toBe(1);
+    }
   });
 
   it("preserves a smooth move across a continuous split when re-framing, while still cutting on over: 0 or a source jump", () => {

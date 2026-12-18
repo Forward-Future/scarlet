@@ -189,7 +189,7 @@ static bool samePicture(NSDictionary *a, NSDictionary *b) {
     CMSampleBufferRef sample;
     NSDictionary *asked; // The layer that the sample was read for.
     struct stat stamp;
-    double lastPTS, anchor, firstPTS;
+    double lastPTS, anchor, firstPTS, opening; // When the first picture comes, in a movie that starts before it.
     NSInteger index;
     CMTimeMapping clock; // From the file's own picture times to the track's.
     BOOL anchored, indexed;
@@ -228,6 +228,7 @@ static bool samePicture(NSDictionary *a, NSDictionary *b) {
     stamp = other->stamp;
     rate = other->rate;
     clock = other->clock;
+    opening = other->opening;
     indexed = other->indexed;
     alpha = other->alpha;
     onSide = other->onSide;
@@ -260,6 +261,8 @@ static bool samePicture(NSDictionary *a, NSDictionary *b) {
     }
     const double pictures = track.nominalFrameRate;
     require(pictures > 0 && pictures < 500, @"Unsupported frame rate");
+    AVAssetTrackSegment *lead = track.segments.firstObject;
+    opening = lead.empty ? CMTimeGetSeconds(CMTimeRangeGetEnd(lead.timeMapping.target)) : 0.;
     rate = pictures;
 }
 - (BOOL)matches:(NSString *)path { return unchanged(stamp, path); }
@@ -327,7 +330,8 @@ static bool samePicture(NSDictionary *a, NSDictionary *b) {
                     sourceIn:(double)begin sourceOut:(double)end {
     const double half = 0.5 / rate;
     require(step >= 0 && step <= 4096, @"Invalid sample step");
-    const double threshold = seek ? CMTimeGetSeconds(CMTimeMakeWithSeconds(seconds, track.naturalTimeScale)) : seconds - half;
+    // A movie's first picture can come later than the movie does. The reader puts a black one of its own before it.
+    const double threshold = fmax(opening, seek ? nearestTick(seconds, track.naturalTimeScale) : seconds - half);
     bool continuing = seek && anchored && anchor == seconds && index <= step && lastPTS < end;
     // Read one extra sample before a random target. A time-range start can
     // truncate a sample's presentation time, so never use it as a seek match.
@@ -696,13 +700,6 @@ float4 drawn(Vertex in, constant Params &p, texture2d<float> primary, texture2d<
         m = float2(dot(m, p.window.zw), dot(m, float2(-p.window.w, p.window.z)));
         float seen = saturate(.5 - p.window.y * rounded(m, p.mask.zw, p.window.x));
         color *= p.check.w > 0 ? seen : 1 - seen;
-    }
-    if (p.check.y > 0) {
-        // FFmpeg's check pictures hold 709 samples in a JPEG, which is read as 601: orange 255/107/26 shows as 241/98/32.
-        // A model compares them with these, so these come out the same.
-        float y = dot(color.rgb,float3(.2126,.7152,.0722));
-        float2 rb = color.rb - y;
-        color.rgb = y + float3(.8903*rb.x, -.4535*rb.x - .1855*rb.y, .9549*rb.y);
     }
     return color;
 }
@@ -1390,13 +1387,10 @@ static bool goesOn(NSDictionary *last, NSDictionary *layer, double rate) {
         require(encoder, @"Cannot make render encoder");
         [encoder setRenderPipelineState:hdr ? hdrPipeline : pipeline];
         @try {
-            // A recording's samples are the ones that show shifted in a check, with everything laid over it. A picture
-            // under every recording and drawn graphic keeps its own colors.
-            bool shifted = false, blending = false;
+            bool blending = false;
             const Input *input = given.data();
             for (NSDictionary *layer in layers) {
                 NSString *file = layer[@"path"];
-                shifted |= check && !isImage(file);
                 const auto &[planes, yuv, tenBit] = *input++;
                 const int blend = blendMode(layer);
                 require(!hdr || (!blend && !layer[@"fade"]), @"Blend modes and fades are for 8-bit pictures");
@@ -1423,7 +1417,7 @@ static bool goesOn(NSDictionary *last, NSDictionary *layer, double rate) {
                     // It falls the same way however the layer is turned.
                     {across * turn.x + down * turn.y, down * turn.x - across * turn.y, [shadow[2] floatValue], [shadow[3] floatValue]},
                     {[shadow[4] floatValue], [shadow[5] floatValue], [shadow[6] floatValue], hdr ? hdrMode : float(coded)},
-                    {check, (float)(shifted && !blend), (float)blend, !layer[@"mask"] ? 0.f : [mask[7] boolValue] ? -1.f : 1.f},
+                    {check, 0, (float)blend, !layer[@"mask"] ? 0.f : [mask[7] boolValue] ? -1.f : 1.f},
                     turn,
                     {[mask[0] floatValue], [mask[1] floatValue], [mask[2] floatValue], [mask[3] floatValue]},
                     {[mask[4] floatValue], 1 / [mask[6] floatValue], window.x, window.y},

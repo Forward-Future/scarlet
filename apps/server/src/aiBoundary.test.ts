@@ -130,6 +130,37 @@ it("saves bounded ripple operations on the frames inside the selection, includin
   expect((await outside.json()).error.code).toBe("cut_scope");
 });
 
+it("cuts the whole of a marked stretch when it is given as the request or the tools say its times", async () => {
+  const { ctx } = workspace;
+  const { base } = dialogueTask();
+  const marker = { op: "addMarker", marker: { id: "note", time: 1, kind: "note", text: "Here" } };
+  for (const [mark, from, to] of [
+    // Drawn on the ruler, on frames 50 and 149: 1.67–4.97 s in the request, 1.6667–4.9667 s in the tools.
+    [{ time: 50 / 30, end: 149 / 30 }, 50, 149],
+    // Drawn to the ends of an open edit, whose times are kept to the millisecond, a little inside frames 50 and 148.
+    [{ time: 1.667, end: 4.933 }, 50, 148],
+  ] as const) {
+    const edit = createTask(ctx, { projectId: project.id, kind: "edit", agent: "codex", instruction: "Cut this passage.",
+      context: { ...mark, version: base }, createdBy: { type: "human", name: "Editor" } });
+    const task = ctx.repos.tasks.put({ ...edit, state: "running", startedAt: new Date().toISOString() });
+    const saved = async (route: string, body: object) => {
+      const response = await api("POST", `/projects/${project.id}/${route}`, { fromVersion: base, description: "Cut this passage.", ...body }, task);
+      expect(response.status, await response.clone().text()).toBe(201);
+      return await response.json() as { change: Change; changes: Change[] };
+    };
+    const told = (digits: number) => ({ start: +mark.time.toFixed(digits), end: +mark.end.toFixed(digits) });
+    const whole = { op: "rippleDelete", start: from / 30, end: to / 30 };
+    // Alone, or in a save that does something else too.
+    for (const digits of [2, 4]) for (const beside of [[], [marker]])
+      expect((await saved("changes", { intent: "suggestion", ops: [...beside, { op: "rippleDelete", ...told(digits) }] })).change.ops).toMatchObject([...beside, whole]);
+    // A second removal ends where the first one left the end of the stretch.
+    const [first, second] = [{ op: "rippleDelete", start: told(2).start, end: 2 }, { op: "rippleDelete", start: 3, end: told(2).end - (2 - told(2).start) }];
+    expect((await saved("changes", { intent: "suggestion", ops: [first, marker, second] })).change.ops!.at(-1)).toMatchObject({ end: expect.closeTo(to / 30 - (2 - from / 30), 9) });
+    const { changes } = await saved("dialogue-cuts", { cuts: [{ start: mark.time, end: mark.end, review: true, reason: "The passage." }] });
+    expect(ctx.repos.changes.get(changes[0]!.id)!.ops).toEqual([whole]);
+  }
+});
+
 it("crossfades each join it applies or stages, keeps the cut where a join can't take one, and preserves applied fades when a staged cut is skipped", async () => {
   const { ctx } = workspace;
   vi.spyOn(ctx.render, "renderRange").mockImplementation(async (_project, _timeline, _range, file) => { writeFileSync(file, "preview"); });
@@ -180,6 +211,26 @@ it("crossfades each join it applies or stages, keeps the cut where a join can't 
   expect(approval.change.appliedJoinFades!.fades.map(f => f.at)).toEqual([14]);
   const after = clips(approval.change.appliedVersion!);
   expect(after.find(c => c.kind === "media" && c.audioFadeOut && Math.abs(clipEnd(c) - (11 + half)) < 1e-6)).toBeTruthy();
+});
+
+it("puts each crossfade on its own cut's join when a waiting pass goes in after another cut, in a video that plays the same words twice", async () => {
+  const { ctx } = workspace;
+  const user = localUser(ctx), { task } = dialogueTask();
+  const save = (description: string, ops: Parameters<typeof proposeChange>[3]["ops"]) =>
+    proposeChange(ctx, user, project.id, { intent: "requested", taskId: task.id, description, ops }).change.toVersion;
+  // The talk, and part of it once more at the end.
+  const base = save("Play a part again", [{ op: "addClip", trackId: "a1", clip: { id: "again", kind: "media", mediaId: "mic", timelineIn: 20, sourceIn: 10, sourceOut: 16 } }]);
+  const submitted = await api("POST", `/projects/${project.id}/dialogue-cuts`, { taskId: task.id, fromVersion: base, description: "Tighten", crossfadeFrames: 2, cuts: [
+    { start: 12, end: 13, review: true, reason: "In the talk." }, { start: 20.5, end: 21, review: true, reason: "In the part that plays again." }] }, task);
+  expect(submitted.status, await submitted.clone().text()).toBe(201);
+  const staged = ctx.repos.changes.get((await submitted.json() as { changes: Change[] }).changes[0]!.id)!;
+  expect(staged.joinFades!.fades.map(f => f.at)).toEqual([12, 19.5]);
+  ctx.repos.tasks.put({ ...ctx.repos.tasks.get(task.id)!, state: "done" });
+  const editor = createTask(ctx, { projectId: project.id, kind: "edit", agent: "codex", instruction: "Cut that too", createdBy: { type: "human", name: "Editor" } });
+  proposeChange(ctx, user, project.id, { intent: "requested", taskId: editor.id, description: "Another cut since", ops: [{ op: "rippleDelete", start: 3, end: 4 }] });
+  const { change, outcome } = approveChange(ctx, user, ctx.repos.changes.get(staged.id)!, { byTool: true });
+  expect(outcome).toBe("rebased");
+  expect(change.appliedJoinFades).toEqual({ ...staged.joinFades, fades: [{ at: 11, trackId: "a1" }, { at: 18.5, trackId: "a1" }] });
 });
 
 it("leaves the joins straight when the plan omits a crossfade", async () => {
@@ -505,6 +556,37 @@ it("enforces the selected footage across mixed ripples, individual tracks, clip 
   const edit = task({ version: base, time: 0, end: 3, changeId: "prior", editIndex: 0 });
   expect((await submit(edit, { ops: [marker, { op: "rippleDelete", start: 5, end: 6 }] })).status).toBe(201);
   expect(ctx.repos.projects.get(project.id)?.head).toBe(reused);
+});
+
+it("changes the whole of a graphic, a still or silent B-roll the marked passage plays, and still keeps the footage outside the mark", async () => {
+  const { ctx } = workspace;
+  dialogueTask();
+  for (const [id, kind] of [["screen", "video"], ["camera", "video"], ["guest", "video"], ["shot", "video"], ["shot_2", "video"], ["card", "graphic"], ["card_2", "graphic"], ["photo", "image"]] as const)
+    ctx.repos.projects.putMedia(project.id, { id, name: id, path: `${id}.mp4`, kind, duration: 20, hasAudio: kind === "video" }, "ready");
+  const clip = (id: string, mediaId: string, start: number, length: number, volume = 0) =>
+    ({ id, kind: "media" as const, mediaId, timelineIn: start, sourceIn: 0, sourceOut: length, volume });
+  const base = proposeChange(ctx, localUser(ctx), project.id, { intent: "requested", autoApprove: true, description: "Lay the pictures over it", ops: [
+    { op: "addClip", trackId: "v1", clip: clip("main", "screen", 0, 20) },
+    { op: "addTrack", track: { id: "v2", kind: "video", name: "Camera", clips: [clip("face", "camera", 0, 20)] } },
+    { op: "addTrack", track: { id: "v3", kind: "video", name: "Over it", clips: [
+      clip("title", "card", 0, 2), clip("quote", "guest", 2, 4, 1), clip("prices", "card", 6, 6), clip("still", "photo", 12, 3), clip("street", "shot", 15, 4)] } },
+  ] }).change.toVersion;
+  const send = async (start: number, end: number, op: object) => {
+    const queued = createTask(ctx, { projectId: project.id, kind: "edit", agent: "codex", instruction: "The middle one is wrong.",
+      context: { version: base, time: start, end }, createdBy: { type: "human", name: "Editor" } });
+    const response = await api("POST", `/projects/${project.id}/changes`, { fromVersion: base, intent: "suggestion", description: "Correct it", ops: [op] },
+      ctx.repos.tasks.put({ ...queued, state: "running", startedAt: new Date().toISOString() }));
+    return response.status === 201 ? "saved" : (await response.json()).error.code;
+  };
+  const swap = (clipId: string, mediaId: string) => ({ op: "updateClip", clipId, patch: { mediaId } });
+  const end = (clipId: string, sourceOut: number) => ({ op: "updateClip", clipId, patch: { sourceOut } });
+  // Half a graphic left beside its replacement shows two of them (2026-12-14).
+  for (const op of [swap("prices", "card_2"), end("prices", 3), { op: "removeClip", clipId: "prices" }]) expect(await send(8, 9, op), JSON.stringify(op)).toBe("saved");
+  expect(await send(13, 14, { op: "removeClip", clipId: "still" })).toBe("saved");
+  expect(await send(16, 17, swap("street", "shot_2"))).toBe("saved");
+  // The recording and the camera beside it, a card the mark doesn't touch, and what someone says in a clip that is heard.
+  for (const op of [end("raw", 18), end("main", 18), { op: "removeClip", clipId: "face" }, swap("title", "card_2")]) expect(await send(8, 9, op), JSON.stringify(op)).toBe("cut_scope");
+  expect(await send(3, 4, end("quote", 2))).toBe("cut_scope");
 });
 
 it("says when it holds confident cuts for the editor and how far it moved them onto frames", async () => {

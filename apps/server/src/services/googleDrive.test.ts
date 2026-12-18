@@ -183,6 +183,22 @@ it("retries an interrupted response from its last saved byte and rechecks the ch
   expect(readFileSync(join(media(), result.path))).toEqual(bytes);
 });
 
+it("carries on from its last saved byte when Google stops sending part-way", async () => {
+  // What fetch throws once a response has been silent for five minutes.
+  const stalled = new TypeError("terminated", { cause: Object.assign(new Error("Body Timeout Error"), { code: "UND_ERR_BODY_TIMEOUT" }) });
+  const importId = randomUUID();
+  request.mockResolvedValueOnce(new Response(new ReadableStream({
+    start(controller) { controller.enqueue(bytes.subarray(0, 4)); },
+    async pull(controller) {
+      await vi.waitFor(() => expect(readFileSync(partial(importId))).toEqual(bytes.subarray(0, 4)));
+      controller.error(stalled);
+    },
+  }, { highWaterMark: 0 }))).mockResolvedValueOnce(new Response(bytes.subarray(4), { status: 206, headers: { "Content-Range": `bytes 4-${bytes.length - 1}/${bytes.length}` } }));
+  const result = await ingest({ importId });
+  expect(headers(1).get("Range")).toBe("bytes=4-");
+  expect(readFileSync(join(media(), result.path))).toEqual(bytes);
+});
+
 it("cancels during a live download without publishing incomplete media", async () => {
   const stop = new AbortController();
   request.mockImplementationOnce(async (_url, init) => new Response(new ReadableStream({

@@ -1,8 +1,9 @@
-import { mkdtemp, realpath, rename, rm } from "node:fs/promises";
+import fs, { mkdtemp, realpath, rename, rm, stat } from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { LOCAL_MEDIA_INPUT, probeMedia, resolveFfmpeg, runCapture } from "@scarlet/render";
+import { detectMediaKind, LOCAL_MEDIA_INPUT, probeMedia, probeToAssetFields, resolveFfmpeg, runCapture } from "@scarlet/render";
 import type { HandoffResponse } from "@scarlet/shared";
 import { createProject, emptyTimeline, makeMediaClip, makeTrack } from "@scarlet/timeline";
 import { expect, it, vi } from "vitest";
@@ -88,6 +89,26 @@ it("preserves a solid's transparency in the actual PNG copied to other editors",
     ]);
     expect([...stdout]).toEqual([255, 0, 0, 128]);
   } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+it("hands off a solid whose picture a scanner on Windows holds for a moment", async () => {
+  const root = await mkdtemp(join(tmpdir(), "scarlet-handoff-held-"));
+  const publish = vi.spyOn(fs, "rename").mockRejectedValueOnce(Object.assign(new Error("EPERM: operation not permitted"), { code: "EPERM" }));
+  syncBuiltinESMExports();
+  try {
+    const ctx = { paths: { media: () => root, tmp: root }, log() {} } as unknown as Ctx;
+    const project = createProject("Handoff", { width: 64, height: 64 });
+    const timeline = emptyTimeline(project.id);
+    timeline.tracks[0]!.clips = [{ id: "solid", kind: "color", color: "#ff0000", timelineIn: 0, timelineOut: 1, enabled: true, opacity: 1 }];
+    const { files } = await buildHandoff(ctx, project, timeline, join(root, "Transfer"));
+    const still = files.find(file => file.path.endsWith(".png"));
+    if (!still || !("source" in still)) throw new Error("Expected a generated colour still");
+    expect((await stat(still.source)).size).toBe(still.size);
+  } finally {
+    publish.mockRestore();
+    syncBuiltinESMExports();
+    await rm(root, { recursive: true, force: true });
+  }
 });
 
 it("reuses imported timecode and audio headers until a linked recording is replaced", async () => {
@@ -178,6 +199,113 @@ it("links a zoomed camera shot to the chosen stereo stream after a mono stream i
   } finally { await rm(root, { recursive: true, force: true }); }
 });
 
+it("hands Premiere the picture a hold shows, also between two pictures and on the recording's last", async () => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "scarlet-handoff-hold-")));
+  try {
+    // Thirty pictures, each seven shades lighter than the one before.
+    await runCapture(resolveFfmpeg(), ["-v", "error", "-f", "lavfi", "-i", "color=black:s=64x64:r=30:d=1,format=yuv420p,geq=lum='16+7*N':cb=128:cr=128",
+      "-c:v", "libx264", "-qp", "0", "-threads", "1", join(root, "camera.mov")]);
+    const ctx = { paths: { media: () => root, tmp: root }, log() {} } as unknown as Ctx;
+    const project = createProject("Handoff", { width: 64, height: 64, fps: 30 });
+    project.media = [{ id: "cam", kind: "video", name: "Camera.mov", path: "camera.mov", fps: 30, duration: 1, width: 64, height: 64, hasAudio: false }];
+    const timeline = emptyTimeline(project.id);
+    const moments = [0, 0.5, 0.51, 0.99];
+    timeline.tracks[0]!.clips = moments.map((at, i) => makeMediaClip("cam", at, at + 1, i, { freezeFrame: true }));
+    const { files } = await buildHandoff(ctx, project, timeline, join(root, "Transfer"));
+    const shown = await Promise.all(moments.map(async (_, i) => {
+      const still = files.find(file => file.path === `Media/Freeze ${i + 1}.png`) as { source: string };
+      const { stdout } = await runCapture(resolveFfmpeg(), ["-v", "error", "-i", still.source, "-vf", "crop=1:1", "-pix_fmt", "rgb24", "-f", "rawvideo", "pipe:1"]);
+      return Math.round(stdout[0]! * 219 / 255 / 7);
+    }));
+    expect(shown).toEqual([0, 15, 15, 29]);
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+it("keeps a transparent movie's own sound in every timeline file, and gives a silent one none", async () => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "scarlet-handoff-graphic-")));
+  try {
+    const ctx = { paths: { media: () => root, tmp: root }, log() {} } as unknown as Ctx;
+    const project = createProject("Handoff", { width: 64, height: 64, fps: 25 });
+    for (const [id, sound] of [["whoosh", ["-f", "lavfi", "-i", "sine=duration=0.4"]], ["card", []]] as const) {
+      const file = join(root, `${id}.mov`);
+      await runCapture(resolveFfmpeg(), ["-v", "error", "-f", "lavfi", "-i", "color=red@0.5:s=64x64:r=25:d=0.4,format=rgba", ...sound,
+        "-c:v", "prores_ks", "-profile:v", "4444", "-pix_fmt", "yuva444p10le", "-threads:v", "1", "-c:a", "pcm_s16le", file]);
+      const probe = await probeMedia(file);
+      project.media.push({ id, name: `${id}.mov`, path: `${id}.mov`, kind: detectMediaKind(probe), ...probeToAssetFields(probe) });
+    }
+    expect(project.media).toMatchObject([{ kind: "graphic", hasAudio: true }, { kind: "graphic", hasAudio: false }]);
+    // A graphic made before Scarlet noted sound says nothing about it, so the file itself is asked.
+    delete project.media[0]!.hasAudio;
+    const timeline = emptyTimeline(project.id);
+    timeline.tracks[0]!.clips = [makeMediaClip("card", 0, 0.4, 0, { id: "card-clip" }), makeMediaClip("whoosh", 0, 0.4, 0.4, { id: "whoosh-clip" })];
+    const result = await buildHandoff(ctx, project, timeline, join(root, "Transfer"));
+    const text = (path: string) => (result.files.find(file => file.path === path) as { text: string }).text;
+    const assets = [...text("Transfer.fcpxml").matchAll(/<asset [^>]*name="([^"]+)"[^>]*>/g)].map(([asset, name]) => [name, asset.includes('hasAudio="1"')]);
+    expect(assets).toEqual([["card.mov", false], ["whoosh.mov", true]]);
+    const otio = JSON.parse(text("Transfer.otio")) as { tracks: { children: Array<{ kind: string; children: Array<{ name: string }> }> } };
+    expect(otio.tracks.children.filter(track => track.kind === "Audio").flatMap(track => track.children.map(item => item.name)).filter(Boolean)).toEqual(["whoosh-clip"]);
+    expect(premiereItems(premiereXml(result)).filter(item => item.body.includes("<sourcetrack>")).map(item => /<name>([^<]+)/.exec(item.body)![1])).toEqual(["whoosh.mov"]);
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+it("starts a recorder's sound when its WAV's header says, or at its timecode when it has one", async () => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "scarlet-handoff-recorder-")));
+  try {
+    const ctx = { paths: { media: () => root, tmp: root }, log() {} } as unknown as Ctx;
+    const project = createProject("Handoff", { width: 64, height: 64, fps: 25 });
+    const timeline = emptyTimeline(project.id), sound = makeTrack("audio", "Recorder");
+    timeline.tracks = [sound];
+    // Samples since midnight: 10:00:00 and a quarter of a frame.
+    for (const [id, tags] of [["recorder", []], ["both", ["-metadata", "timecode=02:00:00:00"]]] as const) {
+      await runCapture(resolveFfmpeg(), ["-v", "error", "-f", "lavfi", "-i", "sine=duration=1:sample_rate=48000", "-c:a", "pcm_s16le",
+        "-write_bext", "1", "-metadata", "time_reference=1728000500", ...tags, join(root, `${id}.wav`)]);
+      project.media.push({ id, kind: "audio", name: `${id}.wav`, path: `${id}.wav`, duration: 1, hasAudio: true });
+      sound.clips.push(makeMediaClip(id, 0.4, 0.8, sound.clips.length * 0.4));
+    }
+    const result = await buildHandoff(ctx, project, timeline, join(root, "Transfer"));
+    const text = (path: string) => (result.files.find(file => file.path === path) as { text: string }).text;
+    // Final Cut counts in fractions of a second, so there the clip starts ten frames in to the sample.
+    const seconds = (time: string) => time.slice(0, -1).split("/").map(Number).reduce((n, d) => n / d);
+    const starts = (tag: string) => [...text("Transfer.fcpxml").matchAll(new RegExp(`<${tag} [^>]*name="([^"]+)"(?: start="([^"]+)")?`, "g"))]
+      .map(([, name, start]) => [name, seconds(start ?? "0s")]);
+    expect(starts("asset")).toEqual([["recorder.wav", 1_728_000_500 / 48_000], ["both.wav", 7200]]);
+    expect(starts("asset-clip")).toEqual([["recorder.wav", expect.closeTo(1_728_000_500 / 48_000 + 0.4, 9)], ["both.wav", expect.closeTo(7200.4, 9)]]);
+    // The others count in whole frames.
+    type Range = { start_time: { value: number } };
+    const otio = JSON.parse(text("Transfer.otio")) as { tracks: { children: Array<{ children: Array<{ source_range: Range; media_references: { DEFAULT_MEDIA: { available_range: Range } } }> }> } };
+    expect(otio.tracks.children[0]!.children.map(clip => [clip.media_references.DEFAULT_MEDIA.available_range.start_time.value, clip.source_range.start_time.value]))
+      .toEqual([[900_000, 900_010], [180_000, 180_010]]);
+    const premiere = premiereXml(result);
+    expect([...premiere.matchAll(/<frame>(\d+)<\/frame>/g)].map(m => Number(m[1]))).toEqual([900_000, 180_000]);
+    expect([...premiere.matchAll(/<in>(\d+)<\/in>/g)].map(m => Number(m[1]))).toEqual([10, 10]);
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+it("links the copies where the computer that asked keeps them, whichever system either one runs", async () => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "scarlet-handoff-folder-")));
+  try {
+    await runCapture(resolveFfmpeg(), ["-v", "error", "-f", "lavfi", "-i", "color=blue:s=64x64", "-frames:v", "1", join(root, "upload.png")]);
+    const ctx = { paths: { media: () => root, tmp: root }, log() {} } as unknown as Ctx;
+    const project = createProject("Handoff", { width: 64, height: 64 });
+    project.media = [{ id: "upload", kind: "image", name: "Café #1.png", path: "upload.png", width: 64, height: 64 }];
+    const timeline = emptyTimeline(project.id);
+    timeline.tracks[0]!.clips = [makeMediaClip("upload", 0, 2, 0)];
+    for (const [folder, media] of [
+      ["C:\\Users\\me\\Videos\\Part 1", "file:///C:/Users/me/Videos/Part%201/Media/"],
+      ["\\\\studio\\Cuts\\Part 1", "file://studio/Cuts/Part%201/Media/"],
+      ["/Users/me/Movies/Part 1", "file:///Users/me/Movies/Part%201/Media/"],
+    ] as const) {
+      const { files } = await buildHandoff(ctx, project, timeline, folder);
+      for (const path of ["Part 1.fcpxml", "Part 1 Premiere.xml", "Part 1.otio"]) {
+        expect(files.find(file => file.path === path), folder).toMatchObject({ text: expect.stringContaining(`${media}Caf%C3%A9%20%231.png`) });
+      }
+    }
+    for (const folder of ["", "Part 1", "C:Part 1", "Videos\\Part 1"]) {
+      await expect(buildHandoff(ctx, project, timeline, folder), folder).rejects.toMatchObject({ status: 400, code: "handoff_folder" });
+    }
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
 it("aborts handoff probing instead of logging the file as unreadable", async () => {
   const root = await realpath(await mkdtemp(join(tmpdir(), "scarlet-handoff-abort-")));
   const file = join(root, "camera.mov");
@@ -242,6 +370,9 @@ it("hands off sample-aligned, processed tracks and a mastered mix only on reques
     if (!processed || !("text" in processed)) throw new Error("Missing processed sequence");
     expect(processed.text).toContain("Final%20mix.wav");
     expect(premiereItems(processed.text)[0]!.links).toHaveLength(3);
+    const windows = await buildHandoff(ctx, project, timeline, "C:\\Cuts\\Part 1", undefined, true);
+    expect(windows.files.find(file => file.path === "Part 1 Premiere processed.xml")).toMatchObject({
+      text: expect.stringContaining("<pathurl>file:///C:/Cuts/Part%201/Processed%20audio/Final%20mix.wav</pathurl>") });
     expect(xml).toBe(premiereXml(basic));
     expect(xml).not.toContain(".wav");
     expect(premiereItems(xml)).toHaveLength(5); // one picture, two camera channels and two separate sound channels

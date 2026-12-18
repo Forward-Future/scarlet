@@ -6,7 +6,7 @@ import { arrowSeekTime, focusRingTakesEscape, handleCutArrow, ignorePageShortcut
 import { joinClock } from "./joinClock";
 import { player } from "./player";
 import { usePlayerStore } from "../stores/player";
-import { resetShortcutsStore, useShortcutsStore } from "../stores/shortcuts";
+import { matchesShortcut, resetShortcutsStore, SHORTCUT_ACTIONS, useShortcutsStore } from "../stores/shortcuts";
 
 afterEach(() => {
   usePlayerStore.getState().setPlaying(false);
@@ -259,6 +259,47 @@ it("runs a page's shortcut with its latest handler, skips typing, and stops when
     press("k");
     expect(seen).toHaveLength(8);
   } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+it("runs shortcuts on keyboards of other countries, and never from words being typed", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const computer = vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Macintosh");
+  const did: string[] = [];
+  function Page() {
+    useHotkeys(e => { for (const { id } of SHORTCUT_ACTIONS) if (id !== "compare" && matchesShortcut(e, id)) did.push(id); });
+    useComparisonShortcut(true, () => did.push("compare"));
+    return createElement("div", null, createElement("input"), createElement("textarea"), createElement("div", { contentEditable: true, suppressContentEditableWarning: true }));
+  }
+  const host = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(host);
+  const press = (init: KeyboardEventInit, on: EventTarget = document.body) => {
+    did.length = 0;
+    on.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, cancelable: true, ...init }));
+    return [...did];
+  };
+  const keys: [KeyboardEventInit, string[]][] = [
+    [{ key: "k", code: "KeyK" }, ["keep"]],
+    [{ key: "л", code: "KeyK" }, ["keep"]], // Russian
+    [{ key: "ㅏ", code: "KeyK" }, ["keep"]], // Korean
+    [{ key: "0", code: "Digit0", shiftKey: true }, ["zoomFit"]], // French
+    [{ key: "\\", code: "Digit7", altKey: true, shiftKey: true }, ["compare"]], // German, on a Mac
+  ];
+  try {
+    await act(async () => root.render(createElement(Page)));
+    for (const [init, runs] of keys) {
+      expect([init.key, press(init)]).toEqual([init.key, runs]);
+      for (const field of host.querySelectorAll("input, textarea, [contenteditable]")) {
+        for (const isComposing of [false, true]) expect([init.key, press({ ...init, isComposing }, field)]).toEqual([init.key, []]);
+      }
+    }
+    // Elsewhere Alt with a key is a shortcut of its own.
+    computer.mockReturnValue("Windows NT 10.0");
+    expect(press(keys.at(-1)![0])).toEqual([]);
+  } finally {
+    await act(async () => root.unmount());
+    computer.mockRestore();
     vi.unstubAllGlobals();
   }
 });

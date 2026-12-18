@@ -94,15 +94,25 @@ fn counts<'a>(raw: Option<&'a Value>, keys: &[&str]) -> Option<&'a Map<String, V
 
 /// Claude Code `usage` (result or per-message): input already excludes the cache.
 pub fn claude_usage(raw: Option<&Value>, model: Option<&str>) -> Option<AgentUsage> {
-    let u = counts(raw, &["input_tokens", "output_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"])?;
-    Some(AgentUsage {
-        model: model_name(model),
-        input_tokens: token_count(u.get("input_tokens")),
-        output_tokens: token_count(u.get("output_tokens")),
-        cache_read_tokens: token_count(u.get("cache_read_input_tokens")),
-        cache_write_tokens: token_count(u.get("cache_creation_input_tokens")),
-        reasoning_tokens: 0,
-    })
+    normalize_claude_usage(raw, model, ["input_tokens", "output_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"])
+}
+
+/// Claude Code `model_usage_since_last_result`: what each model used since the result line before, helpers included,
+/// added up. An older one doesn't say.
+pub fn claude_usage_since_last_result(raw: Option<&Value>, model: Option<&str>) -> Option<AgentUsage> {
+    let models = raw?.as_object()?;
+    if models.is_empty() {
+        return Some(AgentUsage { model: model_name(model), ..Default::default() });
+    }
+    models.values()
+        .map(|used| normalize_claude_usage(Some(used), model, ["inputTokens", "outputTokens", "cacheReadInputTokens", "cacheCreationInputTokens"]))
+        .fold(None, add_usage)
+}
+
+fn normalize_claude_usage(raw: Option<&Value>, model: Option<&str>, keys: [&str; 4]) -> Option<AgentUsage> {
+    let u = counts(raw, &keys)?;
+    let [input, output, read, written] = keys.map(|key| token_count(u.get(key)));
+    Some(AgentUsage { model: model_name(model), input_tokens: input, output_tokens: output, cache_read_tokens: read, cache_write_tokens: written, reasoning_tokens: 0 })
 }
 
 /// Codex `turn.completed.usage`: input includes cached input; output includes reasoning.

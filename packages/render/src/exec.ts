@@ -9,6 +9,7 @@ import { accessSync, constants, statSync } from "node:fs";
 import { availableParallelism, homedir, loadavg } from "node:os";
 import { basename, delimiter, dirname, isAbsolute, join } from "node:path";
 import { isSea } from "node:sea";
+import { encoderRests, usesGraphicsChip, watchGraphicsChip } from "./chipWatch.js";
 
 /** Quiet banner/stdin/error flags shared across ffmpeg invocations. */
 export const FFMPEG_BASE_ARGS = ["-hide_banner", "-nostdin", "-loglevel", "error"] as const;
@@ -90,6 +91,8 @@ export const spawnStats = { ffmpeg: 0, ffprobe: 0 };
 
 const EXE = process.platform === "win32" ? ".exe" : "";
 const binaryCache = new Map<string, string | null>();
+/** Copies found too old, by path, size and time. Every still looks for FFmpeg, and would start an old one again to ask. */
+const tooOldCopies = new Set<string>();
 
 /**
  * Look for a local/development build beside the engine or under SCARLET_BIN_DIR.
@@ -97,7 +100,9 @@ const binaryCache = new Map<string, string | null>();
  * Empty files are dev-build placeholders and don't count.
  */
 function findBinary(name: string, first?: string): string | null {
-  const cached = binaryCache.get(name);
+  // An old FFmpeg can give way to one installed since, and its FFprobe goes with it.
+  const looked = `${name}\n${first ?? ""}`;
+  const cached = binaryCache.get(looked);
   if (cached) return cached;
   const dirs = [first, process.env.SCARLET_BIN_DIR, dirname(process.execPath)].filter((d): d is string => !!d);
   // Scarlet's in-app installer (and the Mac setup helper) places verified ffmpeg/ffprobe in ~/.local/bin.
@@ -112,17 +117,19 @@ function findBinary(name: string, first?: string): string | null {
   let tooOld: string | undefined;
   for (const dir of dirs) {
     const candidate = join(dir, name + EXE);
+    let copy: string;
     try {
       const info = statSync(candidate);
       if (!info.isFile() || !info.size) continue;
       accessSync(candidate, constants.X_OK);
+      copy = `${candidate}\n${info.size}\n${info.mtimeMs}`;
     } catch {
       // A missing or unusable candidate leaves this tool to the next directory.
       continue;
     }
-    // An FFprobe too old for the options every file is opened with passes over to the next one.
-    if (name === "ffprobe" && !opensLocalMedia(candidate)) { tooOld ??= candidate; continue; }
-    binaryCache.set(name, candidate);
+    // One too old for the options Scarlet gives it passes over to the next one.
+    if (!accepts(candidate, name === "ffprobe" ? LOCAL_MEDIA_INPUT : PREVIEW_AND_EXPORT, copy)) { tooOld ??= candidate; continue; }
+    binaryCache.set(looked, candidate);
     return candidate;
   }
   // With nothing newer, the old one runs, and its failure says what to do (`outdatedMediaToolMessage`).
@@ -130,16 +137,23 @@ function findBinary(name: string, first?: string): string | null {
   return tooOld ?? null;
 }
 
+/** What an FFmpeg from before 5.1 (2022) doesn't know. It opens files and draws stills, and every preview and export fails. */
+const PREVIEW_AND_EXPORT = ["-movie_timescale", "48000", "-fps_mode:v", "passthrough"];
+
 /**
- * Whether a media tool accepts the options Scarlet opens every file with (`LOCAL_MEDIA_INPUT`). Copies from before
- * FFmpeg 3.0 (2016) don't, and fail every import with "Failed to set value 'file' for option 'protocol_whitelist':
+ * Whether a media tool accepts the options Scarlet needs. Every file is opened with `LOCAL_MEDIA_INPUT`. Copies from before
+ * FFmpeg 3.0 (2016) don't know those, and fail every import with "Failed to set value 'file' for option 'protocol_whitelist':
  * Option not found". On 2026-12-01 an editor's Windows PC had FFmpeg 8.1 and, earlier on its PATH, an old FFprobe
  * another program had left there: every video they imported failed.
  */
-function opensLocalMedia(bin: string): boolean {
+function accepts(bin: string, options: readonly string[], copy: string): boolean {
+  if (tooOldCopies.has(copy)) return false;
   try {
-    return spawnSync(bin, ["-hide_banner", "-loglevel", "error", ...LOCAL_MEDIA_INPUT, "-version"],
-      { stdio: "ignore", timeout: 15_000, windowsHide: true }).status === 0;
+    const { status } = spawnSync(bin, ["-hide_banner", "-loglevel", "error", ...options, "-version"],
+      { stdio: "ignore", timeout: 15_000, windowsHide: true });
+    // One that didn't start, or answer in time, is asked again.
+    if (status) tooOldCopies.add(copy);
+    return status === 0;
   } catch {
     return false;
   }
@@ -196,7 +210,7 @@ export function missingTextFilterMessage(need: string, platform: NodeJS.Platform
   return `This copy of FFmpeg can’t draw text, so Scarlet can’t ${need}. ${install} Then restart Scarlet and try again.`;
 }
 
-/** The FFmpeg in use lacks a filter a render needs. Its message is a sentence for the editor; see `missingTextFilterMessage`. */
+/** The FFmpeg in use lacks a filter a render needs, or can't read a picture. Its message is a sentence for the editor; see `missingTextFilterMessage`. */
 export class MissingFilterError extends Error {
   constructor(public readonly filter: string, message: string) {
     super(message);
@@ -217,6 +231,8 @@ export class FfmpegError extends Error {
     /** False when the program never ran, so the failure says nothing about what it was asked to do. */
     public readonly started = true,
     public readonly killedBy: NodeJS.Signals | null = null,
+    /** The graphics chip stopped answering, so Scarlet ended the run (`watchGraphicsChip`) or didn't start it (`encoderRests`). */
+    public readonly stuck = false,
   ) {
     super(message);
     this.name = "FfmpegError";
@@ -384,6 +400,8 @@ interface ManagedHooks<T> {
   onClose: (code: number | null, killedBy: NodeJS.Signals | null) => T | Promise<T>;
   /** True when the caller killed the process itself (output over its limit), so a signal says nothing new. */
   stoppedByCaller?: () => boolean;
+  /** Changes whenever the process has written more. Without it, a run on the graphics chip isn't watched for getting stuck. */
+  written?: () => unknown;
 }
 
 /** Shared subprocess lifecycle: abort check, spawn counting/observer, error wrapping, and cleanup. */
@@ -396,6 +414,9 @@ function spawnManaged<T>(
 ): Promise<T> {
   return new Promise((resolve, reject) => {
     if (signal?.aborted) return reject(new AbortError());
+    const gotStuck = () => new FfmpegError("the graphics chip stopped answering", bin, args, null, hooks.getStderr(), true, "SIGKILL", true);
+    // Its encoder got stuck a moment ago, so the caller goes on to the next one now and not after another minute of waiting.
+    if (hooks.written && encoderRests(args)) return reject(gotStuck());
     countSpawn(bin);
     const started = Date.now();
     const child = spawn(bin, args, { stdio, windowsHide: true });
@@ -406,6 +427,11 @@ function spawnManaged<T>(
       child.kill("SIGKILL");
     };
     signal?.addEventListener("abort", onAbort, { once: true });
+    let stuck: FfmpegError | undefined;
+    const unwatch = hooks.written && child.pid && usesGraphicsChip(args) ? watchGraphicsChip(child.pid, args, hooks.written, () => {
+      stuck = gotStuck();
+      child.kill("SIGKILL");
+    }) : undefined;
     hooks.onSpawn?.(child);
     child.on("error", (e: NodeJS.ErrnoException) => {
       signal?.removeEventListener("abort", onAbort);
@@ -414,10 +440,12 @@ function spawnManaged<T>(
     });
     child.on("close", (code, killedBy) => {
       signal?.removeEventListener("abort", onAbort);
+      unwatch?.(code === 0);
       const ms = Date.now() - started;
-      // Something outside Scarlet (the system running out of memory, a user's task manager) stopped it.
+      // Something outside Scarlet (the system running out of memory, a user's task manager) stopped it, or the watch did.
       if (killedBy && !aborted && !hooks.stoppedByCaller?.()) {
-        logRender(() => `[render] ${toolName(bin)} was stopped by ${killedBy} after ${logElapsed(ms)}`, `signal:${bin}:${killedBy}`);
+        logRender(() => `[render] ${toolName(bin)} was stopped by ${stuck ? "Scarlet" : killedBy} after ${logElapsed(ms)}` +
+          (stuck ? `, because ${stuck.message}: ${runFields(bin, args)}` : ""), `signal:${bin}:${killedBy}`);
       } else if (ms >= LONG_RUN_MS) {
         logRender(() => {
           const what = runFields(bin, args);
@@ -430,6 +458,7 @@ function spawnManaged<T>(
           // A stop can come once the process has ended, with some of what it wrote still to be read. The rest never is
           // then: without this a reading of pictures passed for complete with its last ones missing (2026-12-17).
           if (signal?.aborted) throw new AbortError();
+          if (stuck && code !== 0) throw stuck;
           return hooks.onClose(code, killedBy);
         })
         .then(resolve, reject);
@@ -456,6 +485,8 @@ export function runCapture(bin: string, args: string[], opts: CaptureOptions = {
 
   return spawnManaged(bin, args, [opts.stdin ? "pipe" : "ignore", "pipe", "pipe"], opts.signal, {
     getStderr: () => err,
+    // A reader that takes its time over a chunk holds the run up too.
+    written: opts.onStdoutChunk ? undefined : () => outBytes,
     onSettled: () => chunkWork,
     stoppedByCaller: () => !!failure,
     onSpawn(child) {
@@ -570,10 +601,14 @@ export function runFfmpeg(args: string[], opts: RunFfmpegOptions = {}): Promise<
 
   let err = "";
   let pending = "";
+  // Bytes of media, or the last time reported: FFmpeg repeats that one while it waits.
+  let written = 0;
   let writing: Promise<void> | undefined;
   let inputError: unknown;
   return spawnManaged(bin, full, [opts.frames ? "pipe" : "ignore", opts.onProgress || opts.onMedia ? "pipe" : "ignore", "pipe"], opts.signal, {
     getStderr: () => err,
+    // A run fed with pictures can also be waiting for the next one.
+    written: opts.frames ? undefined : () => written,
     onSettled: async () => {
       await writing;
       if (inputError) throw inputError;
@@ -587,6 +622,7 @@ export function runFfmpeg(args: string[], opts: RunFfmpegOptions = {}): Promise<
       }
       child.stdout?.on("data", (chunk: Buffer) => {
         if (opts.onMedia) {
+          written += chunk.length;
           try { opts.onMedia(chunk); }
           catch (error) { inputError = error; child.kill("SIGKILL"); }
           return;
@@ -596,7 +632,7 @@ export function runFfmpeg(args: string[], opts: RunFfmpegOptions = {}): Promise<
         pending = lines.pop() ?? "";
         for (const line of lines) {
           const t = parseProgressLine(line);
-          if (t !== undefined) opts.onProgress?.(t);
+          if (t !== undefined) opts.onProgress?.(written = t);
         }
       });
       child.stderr?.on("data", (chunk: Buffer) => {
@@ -691,9 +727,9 @@ export const supportsFileSlices = cachedPerBinary(async bin => {
   return input.includes("concat") && input.includes("subfile");
 });
 
-/** Names of encoders this ffmpeg build lists (`ffmpeg -encoders`). Cached per binary. */
-export const ffmpegEncoders = cachedPerBinary((bin) =>
-  runCapture(bin, ["-hide_banner", "-encoders"]).then((r) => {
+/** Names in this ffmpeg build's list of encoders or decoders. Cached per binary. */
+const codecNames = (list: "-encoders" | "-decoders") => cachedPerBinary((bin) =>
+  runCapture(bin, ["-hide_banner", list]).then((r) => {
     const names = new Set<string>();
     for (const line of r.stdout.toString("utf8").split(/\r?\n/)) {
       // " V....D libx264              libx264 H.264 ..."; the legend above the list reads " V..... = Video".
@@ -703,6 +739,9 @@ export const ffmpegEncoders = cachedPerBinary((bin) =>
     return names;
   }),
 );
+
+export const ffmpegEncoders = codecNames("-encoders");
+export const ffmpegDecoders = codecNames("-decoders");
 
 /** Names in `ffmpeg -filters` output. Each filter's line reads " TSC drawtext   V->V   Draw text ..." (older builds
  * have two flag columns); the legend above the list reads " T.. = Timeline support" and has no arrow. */
@@ -730,6 +769,21 @@ export async function hasDrawtext(ffmpegPath?: string): Promise<boolean> {
     const filters = await ffmpegFilters(ffmpegPath);
     return filters.size === 0 || filters.has("drawtext");
   } catch { return true; }
+}
+
+const readColorAgreement = cachedPerBinary(async bin => {
+  const { stdout } = await runCapture(bin, ["-hide_banner", "-h", "filter=format"], { signal: AbortSignal.timeout(5000) });
+  const help = stdout.toString();
+  return !/^\s*pix_fmts\s/m.test(help) || /^\s*color_spaces\s/m.test(help);
+});
+
+/**
+ * Whether this ffmpeg agrees one colour space for all the pictures of a graph, as it has since 7.0. An older one, such as
+ * Ubuntu 24.04's, keeps each picture's values as they are stored. A build that can't be asked counts as able, as above.
+ */
+export async function agreesColor(ffmpegPath?: string): Promise<boolean> {
+  try { return await readColorAgreement(ffmpegPath); }
+  catch { return true; }
 }
 
 /** Throw `MissingFilterError` before any work when this ffmpeg can't draw text that `need` requires. */

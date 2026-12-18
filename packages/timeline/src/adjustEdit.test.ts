@@ -180,6 +180,48 @@ describe("editAdjustBounds and adjustEdit", () => {
     expect((cleared!.timeline.tracks[1]!.clips[0] as MediaClip).volumeKeyframes).toEqual([]);
   });
 
+  it("moves the edges of a whole music bed listed as a dip, as one laid in already ducked under speech is", () => {
+    const music = mc("mus", "m_music", 5, 15, 4, { volume: 0.4 });
+    const { keys } = dipKeyframes(music, [{ start: 6, end: 10 }], { depth: -12, down: 0.5, up: 0.5 });
+    const tl = baseTimeline([
+      { id: "v1", kind: "video", name: "V1", muted: false, hidden: false, clips: [mc("v_full", "m_main", 0, 20, 0)] },
+      { id: "a1", kind: "audio", name: "A1", muted: false, hidden: false, clips: [{ ...music, volumeKeyframes: keys }] },
+    ]);
+    const whole = { start: 4, end: 14 };
+    expect(editAdjustBounds(tl, whole, FPS, assets, { kind: "dip" })).toEqual(editAdjustBounds(tl, whole, FPS, assets, { kind: "audio" }));
+    expect(editAdjustBounds(tl, whole, FPS, assets, { kind: "dip" })?.mode).toBe("overlay");
+    // The dip stays under the line it was made for as the bed's start moves.
+    const moved = adjustEdit(tl, whole, { start: 5, end: 14 }, FPS, assets, { kind: "dip" });
+    const bed = moved!.timeline.tracks[1]!.clips[0] as MediaClip;
+    expect([bed.timelineIn, bed.sourceIn, ...bed.volumeKeyframes!.map(k => bed.timelineIn + k.time)]).toEqual([5, 6, 5.5, 6, 10, 10.5]);
+    // The dip's own stretch still moves the dip, and a stretch that is neither has no edges to move.
+    expect(editAdjustBounds(tl, { start: 6, end: 10 }, FPS, assets, { kind: "dip" })?.mode).toBe("dip");
+    expect(editAdjustBounds(tl, { start: 7, end: 9 }, FPS, assets, { kind: "dip" })).toBeUndefined();
+  });
+
+  it("never moves the voice-over that music listed as a dip goes quiet under", () => {
+    const line = { start: 4, end: 8 };
+    const voice = mc("vo", "m_main", 2, 6, 4), song = mc("mus", "m_music", 0, 20, 0, { volume: 0.4 });
+    const down = (clip: MediaClip, start: number, end: number) => ({ ...clip, volumeKeyframes: dipKeyframes(clip, [{ start, end }], { depth: -12, down: 0.2, up: 0.2 }).keys });
+    const over = (spoken: MediaClip[], music: MediaClip) => baseTimeline([
+      { id: "v1", kind: "video", name: "V1", muted: false, hidden: false, clips: [mc("v_full", "m_main", 0, 20, 0)] },
+      { id: "a1", kind: "audio", name: "Voice-over", muted: false, hidden: false, clips: spoken },
+      { id: "a2", kind: "audio", name: "Music", muted: false, hidden: false, clips: [music] },
+    ]);
+    // The edit is named by the line it is for, and the music is down from a little after it starts to a little before it ends.
+    // The voice-over is one clip, one turned down for a cough, or a piece of a longer take.
+    for (const spoken of [[voice], [down(voice, 5, 5.5)], [mc("vo0", "m_main", 0, 2, 2), { ...voice, volume: 0.9 }, mc("vo1", "m_main", 6, 9, 8)]]) {
+      const tl = over(spoken, down(song, 4.2, 7.7));
+      for (const clipIds of [["mus"], ["vo", "mus"], undefined]) {
+        expect(editAdjustBounds(tl, line, FPS, assets, { kind: "dip", clipIds })).toBeUndefined();
+        expect(adjustEdit(tl, line, { start: 4, end: 6 }, FPS, assets, { kind: "dip", clipIds })).toBeUndefined();
+      }
+    }
+    // Music laid in for that line alone moves by itself.
+    const moved = adjustEdit(over([voice], down(mc("mus", "m_music", 0, 4, 4), 5, 7)), line, { start: 4, end: 6 }, FPS, assets, { kind: "dip", clipIds: ["vo", "mus"] });
+    expect(moved!.timeline.tracks.map(t => clipEnd(t.clips[0]!))).toEqual([20, 8, 6]);
+  });
+
   it("adjusts a J/L split edit's free audio edge while keeping the picture cut pinned", () => {
     const raw = baseTimeline([
       { id: "v1", kind: "video", name: "V1", muted: false, hidden: false, clips: [

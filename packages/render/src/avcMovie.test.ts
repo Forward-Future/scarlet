@@ -30,17 +30,21 @@ async function contents(file: string) {
 const pictures = async (file: string) => (await ffmpeg("-i", file, "-map", "0:v", "-f", "framemd5", "-")).stdout.toString().split("\n")
   .filter(line => line && !line.startsWith("#")).map(line => line.split(",").map(field => field.trim()));
 
+/** Says in full that a stream's colours are Rec. 709, in its headers and in the movie around it. */
+const NAMED = "h264_metadata=colour_primaries=1:transfer_characteristics=1:matrix_coefficients=1", NAMES = ["-color_primaries", "bt709", "-color_trc", "bt709", "-colorspace", "bt709"];
+
 /**
  * A stream as the helper sends it, one access unit at a time (and the picture each shows, when asked for), with the
- * movie FFmpeg makes of the same bytes and times.
+ * movie FFmpeg makes of the same bytes and times, naming its colours.
  */
-async function stream(name: string, { args = [], count = 24, scale = 30000, ticks = 1001, numbered = false, from = 0 }:
-  { args?: string[]; count?: number; scale?: number; ticks?: number; numbered?: boolean; from?: number }) {
+async function stream(name: string, { args = [], count = 24, scale = 30000, ticks = 1001, numbered = false, from = 0, plain = false }:
+  { args?: string[]; count?: number; scale?: number; ticks?: number; numbered?: boolean; from?: number; plain?: boolean }) {
   const file = (end: string) => join(folder, name + end);
   await ffmpeg("-f", "lavfi", "-i", `testsrc2=s=${width}x${height}:r=${scale}/${ticks},trim=start_frame=${from}:end_frame=${from + count},setpts=PTS-STARTPTS`,
     "-c:v", "libx264", "-preset", "veryfast", "-threads", "1", "-pix_fmt", "yuv420p", "-color_range", "tv", "-colorspace", "bt709",
     "-x264-params", "aud=1:scenecut=0", ...args, "-video_track_timescale", String(scale), file(".mp4"));
   await ffmpeg("-i", file(".mp4"), "-c", "copy", "-bsf:v", "h264_mp4toannexb", "-f", "h264", file(".h264"));
+  if (plain) await writeFile(file(".h264"), withoutDetails(await readFile(file(".h264"))));
   const bytes = await readFile(file(".h264")), delimiter = Buffer.from([0, 0, 1, 9]), starts = [0];
   // Every access unit has a delimiter. The first also holds a note of the encoder's in front of it.
   for (let at = bytes.indexOf(delimiter); (at = bytes.indexOf(delimiter, at + 1)) >= 0;) starts.push(at - Number(!bytes[at - 1]));
@@ -54,13 +58,31 @@ async function stream(name: string, { args = [], count = 24, scale = 30000, tick
     number.writeUInt32LE(packets[i].pts / ticks);
     return Buffer.concat([number, unit]);
   });
-  const times = numbered ? ["-i", file(".mp4"), "-c", "copy", "-bsf:v", "h264_mp4toannexb"]
+  const times = numbered ? ["-i", file(".mp4"), "-c", "copy", "-bsf:v", "h264_mp4toannexb," + NAMED]
     : ["-f", "h264", "-framerate", `${scale}/${ticks}`, "-i", file(".h264"), "-c", "copy",
-      "-bsf:v", `setts=ts=N*${ticks}:duration=${ticks}:time_base=1/${scale}${await settsClock()}`];
-  await ffmpeg(...times, "-video_track_timescale", String(scale), file(".ffmpeg.mp4"));
+      "-bsf:v", `setts=ts=N*${ticks}:duration=${ticks}:time_base=1/${scale}${await settsClock()},${NAMED}`];
+  await ffmpeg(...times, ...NAMES, "-video_track_timescale", String(scale), file(".ffmpeg.mp4"));
   return { records, wrapped: file(".ffmpeg.mp4"), encoded: file(".mp4"), format: { width, height, scale, ticks, lead } satisfies AvcFormat, output: file(".ours.mp4") };
 }
 async function* each(records: Buffer[]) { for (const record of records) yield Buffer.from(record); }
+
+/** The stream with sequence headers that end after the pictures' size, as some small encoders write them. */
+function withoutDetails(bytes: Buffer) {
+  const pieces: Buffer[] = [], start = Buffer.from([0, 0, 1]);
+  let from = 0;
+  for (let at = bytes.indexOf(start); at >= 0; at = bytes.indexOf(start, at + 3)) {
+    if ((bytes[at + 3]! & 31) !== 7) continue;
+    const next = bytes.indexOf(start, at + 3), end = next - Number(!bytes[next - 1]);
+    const bits = Array.from(bytes.subarray(at + 3, end), byte => byte.toString(2).padStart(8, "0")).join("");
+    // Its details begin with no shape and no overscan, a kind of 5 in video range, and the matrix.
+    const details = bits.indexOf("1" + "00" + "1" + "101" + "0" + "1");
+    expect(details).toBeGreaterThan(60);
+    const kept = (bits.slice(0, details) + "01").replace(/^.*$/, all => all.padEnd(Math.ceil(all.length / 8) * 8, "0"));
+    pieces.push(bytes.subarray(from, at + 3), Buffer.from(kept.match(/.{8}/g)!.map(byte => parseInt(byte, 2))));
+    from = end;
+  }
+  return Buffer.concat([...pieces, bytes.subarray(from)]);
+}
 
 const b = ["-bf", "3", "-x264-params", "aud=1:scenecut=0:b-adapt=0:b-pyramid=normal"];
 describe("an MP4 of the helper's pictures", () => {
@@ -71,6 +93,9 @@ describe("an MP4 of the helper's pictures", () => {
     ["one picture", { args: ["-bf", "0"], count: 1 }],
     ["a baseline stream", { args: ["-profile:v", "baseline"] }],
     ["square pixels said aloud", { args: ["-bf", "0", "-vf", "setsar=1"] }],
+    ["colours the stream says nothing of", { args: ["-bf", "0", "-bsf:v", "h264_metadata=colour_primaries=2:transfer_characteristics=2:matrix_coefficients=2"] }],
+    ["colours the stream has a name for already", { args: ["-bf", "0", "-color_primaries", "bt709", "-color_trc", "bt709"] }],
+    ["a stream with no details at all", { args: ["-bf", "0", "-g", "8"], plain: true }],
     ["a clock without whole ticks", { args: ["-bf", "0"], scale: 991001, ticks: 41333 }],
     ["pictures shown out of order", { args: b, numbered: true }],
     ["out of order across keyframes", { args: [...b, "-g", "10"], numbered: true, count: 47 }],

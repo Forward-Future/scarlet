@@ -14,6 +14,8 @@ import { LINK_PORT } from "./transport.js";
 /** A computer discovered by Tailscale, as scarlet-net reports it. */
 export const NetPeer = z.object({ id: z.string().min(1), name: z.string(), ips: z.array(z.string()), online: z.boolean(),
   approved: z.boolean().optional(), requiresApproval: z.boolean().optional(),
+  /** What it signs in to the account with. Tailscale changes it only when somebody signs in there again. */
+  key: z.string().optional(),
   lastSeen: z.string().optional(), os: z.string().optional(),
   route: z.enum(["local", "direct", "relay"]).optional().catch(undefined), relay: z.string().optional() });
 export type NetPeer = z.infer<typeof NetPeer>;
@@ -27,6 +29,8 @@ export type NetStatus = z.infer<typeof NetStatus>;
  * and tagged nodes need explicit local approval, even when discovery is enabled.
  */
 export interface LinkNet {
+  /** By performance.now(). A connection made to this computer before that led to an earlier run. */
+  readonly startedAt?: number;
   status(): Promise<NetStatus>;
   login(): Promise<NetStatus>;
   logout(): Promise<NetStatus>;
@@ -96,6 +100,7 @@ function netHelperEnv(options: NetOptions): NodeJS.ProcessEnv {
 
 /** scarlet-net as a child of the engine. It is started on first use and again if it stops. */
 export class TailnetNet implements LinkNet {
+  startedAt?: number;
   private child?: ChildProcess;
   private ready?: Promise<number>;
   private stopped = false;
@@ -105,6 +110,7 @@ export class TailnetNet implements LinkNet {
     if (this.stopped) return Promise.reject(new HttpError(503, "devices_off", "Linking is off."));
     if (this.ready) return this.ready;
     const { log } = this.options;
+    this.startedAt = performance.now();
     const child = spawn(this.binary, [], {
       env: netHelperEnv(this.options),
       stdio: ["pipe", "pipe", "pipe"], windowsHide: true,

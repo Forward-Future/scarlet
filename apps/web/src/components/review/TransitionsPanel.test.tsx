@@ -3,11 +3,13 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { SavedLut, TransitionPack } from "@scarlet/shared";
+import * as client from "../../lib/client";
 import { api } from "../../lib/client";
 import { dropTargets } from "../../lib/dropTargets";
 import { editDetail, editTransitionWord } from "../../lib/editDetail";
+import * as linkedDevices from "../../lib/linkedDevices";
 import { useLutsStore } from "../../stores/luts";
-import { useProjectStore } from "../../stores/project";
+import { useProjectStore, type ProjectData } from "../../stores/project";
 import { useUiStore } from "../../stores/ui";
 import { TransitionsPanel } from "./TransitionsPanel";
 
@@ -67,6 +69,18 @@ describe("TransitionsPanel and clear transition labels", () => {
     await act(async () => { resolveLuts({ luts: [] }); resolve({ packs: [pack] }); });
     expect(first()).toBe(initial);
     expect(host.textContent).toContain("Ink sweep");
+  });
+
+  it("says the packs couldn't be read, not that there are none, and lists them on Retry", async () => {
+    vi.spyOn(api, "transitions").mockRejectedValueOnce(new Error("Couldn’t reach Scarlet’s engine.")).mockResolvedValue({ packs: [pack] });
+    vi.spyOn(api, "transitionPackMediaUrl").mockImplementation(id => `/api/transitions/${id}/media`);
+    await act(async () => root.render(<TransitionsPanel onClose={() => {}} />));
+    await act(async () => buttonByText(/^Packs$/)!.click());
+    const body = () => host.querySelector(".tx-body")!.textContent;
+    expect(body()).toBe("Couldn’t load packs. Retry");
+    await act(async () => buttonByText(/^Retry$/)!.click());
+    expect(body()).toContain("Ink sweep");
+    expect(host.querySelector('[role="alert"]')).toBeNull();
   });
 
   it("lists all built-in transitions, filters categories, and inserts the chosen transition into chat", async () => {
@@ -175,6 +189,79 @@ describe("TransitionsPanel and clear transition labels", () => {
     expect(host.textContent).not.toContain("Ink sweep");
   });
 
+  it("imports and deletes a pack on this computer with a project on another one open", async () => {
+    // The link to the project's computer only reads its packs. The two share them by themselves.
+    const refused = () => Promise.reject(new Error("Do this on Mac Studio."));
+    vi.spyOn(api, "importTransitionPack").mockImplementation(refused);
+    vi.spyOn(api, "deleteTransitionPack").mockImplementation(refused);
+    vi.spyOn(api, "transitions").mockResolvedValue({ packs: [] });
+    vi.spyOn(api, "transitionPackMediaUrl").mockImplementation(id => `/api/transitions/${id}/media`);
+    const here = { importTransitionPack: vi.fn().mockResolvedValue({ pack }), deleteTransitionPack: vi.fn().mockResolvedValue({}) };
+    vi.spyOn(client, "localApi").mockReturnValue(here as unknown as ReturnType<typeof client.localApi>);
+    await act(async () => { root.render(<TransitionsPanel onClose={() => {}} />); await Promise.resolve(); });
+
+    await act(async () => { dropTargets.get(host.querySelector<HTMLElement>(".tx-panel")!)!.drop(["/Users/me/Movies/ink_sweep.mov"]); await Promise.resolve(); });
+    expect(host.querySelector('[role="alert"]')).toBeNull();
+    expect(here.importTransitionPack).toHaveBeenCalledWith({ path: "/Users/me/Movies/ink_sweep.mov" });
+    await act(async () => { host.querySelector<HTMLButtonElement>('button[aria-label="Remove Ink sweep"]')!.click(); await Promise.resolve(); });
+    const remove = [...document.querySelectorAll<HTMLButtonElement>("dialog[open] button")].find(b => b.textContent?.trim() === "Delete")!;
+    await act(async () => { remove.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true })); remove.click(); await Promise.resolve(); await Promise.resolve(); });
+    expect(here.deleteTransitionPack).toHaveBeenCalledWith("txp_1");
+    expect(host.textContent).not.toContain("Ink sweep");
+  });
+
+  /** The panel over a project on another computer, `show`n with the packs and LUTs the two still have to share. */
+  function onStudio() {
+    const studio = { id: "11111111-1111-4111-8111-111111111111", name: "Mac Studio" };
+    vi.spyOn(client, "activeDevice", "get").mockReturnValue(studio.id);
+    const refresh = vi.fn(), devices = vi.spyOn(linkedDevices, "useDeviceList");
+    const show = (transition: string[] = [], lut: string[] = []) => act(async () => {
+      const kinds = { style: "synced", skill: "synced", transition: transition.length ? "syncing" : "synced", lut: lut.length ? "syncing" : "synced" } as const;
+      const state = transition.length || lut.length ? "syncing" : "synced";
+      devices.mockReturnValue({ peers: [], refresh, error: "", view: { state: "on", device: { id: "here", name: "Laptop" }, peers: [{ ...studio, online: true }],
+        librarySync: { state, kinds, syncing: state === "syncing", peers: [{ ...studio, state, kinds, pending: { style: [], skill: [], transition, lut } }] } } });
+      root.render(<TransitionsPanel onClose={() => {}} />);
+      await Promise.resolve();
+    });
+    return { refresh, show };
+  }
+
+  it("lists the packs again once the project's computer has what was imported and deleted here", async () => {
+    const { show } = onStudio();
+    const there = vi.spyOn(api, "transitions").mockResolvedValue({ packs: [{ ...pack, id: "txp_0", name: "Glitch" }] });
+    await show(["txp_0", "txp_1"]);
+    expect(host.textContent).toContain("Glitch");
+    there.mockResolvedValue({ packs: [pack] });
+    await show();
+    expect(host.textContent).toContain("Ink sweep");
+    expect(host.textContent).not.toContain("Glitch");
+  });
+
+  it("asks for the picture of a pack and a LUT imported here again once the project's computer has them", async () => {
+    const { refresh, show } = onStudio();
+    const lut: SavedLut = { id: "lut_1", name: "Teal orange", fileName: "Teal_orange.cube", path: "lut_1.cube", createdAt: "2026-11-29T00:00:00Z" };
+    vi.spyOn(client, "localApi").mockReturnValue({ importTransitionPack: async () => ({ pack }), importLut: async () => ({ lut }) } as unknown as ReturnType<typeof client.localApi>);
+    useProjectStore.setState({ current: { media: [{ id: "med_1", kind: "video", duration: 10 }] } as unknown as ProjectData });
+    vi.spyOn(api, "transitions").mockResolvedValue({ packs: [] });
+    await show();
+    await act(async () => { dropTargets.get(host.querySelector<HTMLElement>(".tx-panel")!)!.drop(["/Users/me/ink_sweep.mov", "/Users/me/Teal_orange.cube"]); await new Promise(done => setTimeout(done)); });
+    const video = () => host.querySelector('[data-tx="pack"] video'), still = () => host.querySelector('[data-tx="lut"] img');
+    const early = [video(), still()];
+    expect(early).not.toContain(null);
+    await act(async () => { for (const picture of early) picture!.dispatchEvent(new Event("error")); });
+    await show(["txp_1"], ["lut_1"]);
+    // The LUT arrives first.
+    await show(["txp_1"]);
+    expect(still()).not.toBe(early[1]);
+    expect(still()).not.toBeNull();
+    vi.mocked(api.transitions).mockResolvedValue({ packs: [pack] });
+    await show();
+    expect(video()).not.toBe(early[0]);
+    expect(video()).not.toBeNull();
+    // The panel looked at the sync after each file, or it could have missed it.
+    expect(refresh).toHaveBeenCalledTimes(2);
+  });
+
   it("takes a file dropped on it in the desktop app as a pack, by where it is on disk", async () => {
     vi.spyOn(api, "transitions").mockResolvedValue({ packs: [] });
     vi.spyOn(api, "transitionPackMediaUrl").mockImplementation(id => `/api/transitions/${id}/media`);
@@ -228,6 +315,39 @@ describe("TransitionsPanel and clear transition labels", () => {
     expect(host.querySelector('[role="alert"]')).toBeNull();
     const names = [...host.querySelectorAll<HTMLButtonElement>('button[aria-label^="Remove "]')].map(b => b.getAttribute("aria-label"));
     expect(names).toEqual(["Remove Glitch", "Remove Ink sweep"]);
+  });
+
+  it("imports the rest of a drop after the files it can't use, and names those with what is wrong", async () => {
+    vi.spyOn(api, "transitions").mockResolvedValue({ packs: [] });
+    vi.spyOn(api, "transitionPackMediaUrl").mockImplementation(id => `/api/transitions/${id}/media`);
+    const refusal = "Choose a video file (.mov, .mp4, .webm, or .mkv) for a transition pack.", badLut = "This LUT has no size.";
+    const asked: string[] = [];
+    vi.spyOn(api, "importTransitionPack").mockImplementation(async file => {
+      const { path } = file as { path: string };
+      asked.push(path);
+      if (!path.endsWith(".mov")) throw new Error(refusal);
+      return { pack: { ...pack, id: path, name: path.slice(path.lastIndexOf("/") + 1, -".mov".length) } };
+    });
+    vi.spyOn(api, "importLut").mockRejectedValue(new Error(badLut));
+    await act(async () => {
+      root.render(<TransitionsPanel onClose={() => {}} />);
+      await Promise.resolve();
+    });
+    const panel = host.querySelector<HTMLElement>(".tx-panel")!;
+    const drop = (paths: string[]) => act(async () => { dropTargets.get(panel)!.drop(paths); await new Promise(done => setTimeout(done)); });
+    const problem = () => host.querySelector('[role="alert"]')?.textContent;
+
+    // A downloaded pack with its read-me, its license and a LUT that is empty among the videos.
+    await drop(["/packs/Wipe.mov", "/packs/Read me.txt", "/packs/Look.cube", "C:\\packs\\License.txt", "/packs/Burn.mov"]);
+    expect(asked).toEqual(["/packs/Wipe.mov", "/packs/Read me.txt", "C:\\packs\\License.txt", "/packs/Burn.mov"]);
+    const names = [...host.querySelectorAll<HTMLButtonElement>('button[aria-label^="Remove "]')].map(b => b.getAttribute("aria-label"));
+    expect(names).toEqual(["Remove Burn", "Remove Wipe"]);
+    expect(problem()).toBe(`Read me.txt, License.txt: ${refusal} Look.cube: ${badLut}`);
+    expect(buttonByText(/^Import$/)?.disabled).toBe(false);
+
+    // A file dropped by itself is the one it is about.
+    await drop(["/packs/Read me.txt"]);
+    expect(problem()).toBe(refusal);
   });
 
   it("resolves specific transition names for rows, cards, and timeline badges", () => {

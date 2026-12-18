@@ -4,9 +4,9 @@
 //! and their other computers lose its projects until someone wakes it. While the engine says this computer is linked,
 //! has another computer to be reached from and the editor wants it (`GET /devices/keep-awake`), Scarlet holds the
 //! system's own keep-awake, as Codex and T3 Code do: on macOS a user-initiated `NSProcessInfo` activity (which also
-//! keeps App Nap off Scarlet), on Windows `SetThreadExecutionState`, on Linux a `systemd-inhibit` idle lock. Only idle
-//! sleep is held off: the screen still locks and turns off, and the editor can still put the computer to sleep. It is
-//! let go as soon as the answer changes, and with Scarlet.
+//! keeps App Nap off Scarlet), on Windows `SetThreadExecutionState`, on Linux a `systemd-inhibit` idle lock, or on GNOME
+//! its own suspend lock (`gnome-session-inhibit`). Only idle sleep is held off: the screen still locks and turns off,
+//! and the editor can still put the computer to sleep. It is let go as soon as the answer changes, and with Scarlet.
 
 use std::sync::{mpsc, Arc};
 use std::time::Duration;
@@ -185,34 +185,52 @@ mod platform {
 }
 
 #[cfg(target_os = "linux")]
-mod platform {
+use linux as platform;
+
+/// Unix tests build it too, so its choices can be checked on a Mac.
+#[cfg(any(target_os = "linux", all(test, unix)))]
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+mod linux {
     use std::process::{Child, Command, Stdio};
 
     pub struct Held(Child);
 
-    /// systemd-inhibit holds an idle lock while `cat` runs; `cat` ends when Scarlet does, as its input closes.
     pub fn hold() -> Option<Held> {
-        let child = Command::new("systemd-inhibit")
-            .args(["--what=idle", "--who=Scarlet", &format!("--why={}", super::REASON), "--mode=block", "cat"])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn();
-        match child {
-            Ok(mut child) => {
-                // One that can't take the lock (no logind session) gives up at once.
-                std::thread::sleep(std::time::Duration::from_millis(300));
-                if let Ok(Some(status)) = child.try_wait() {
-                    log::warn!("[awake] couldn't keep the computer awake (systemd-inhibit {status})");
-                    return None;
+        first_held(locks(&std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default()))
+    }
+
+    /// The commands that hold off idle sleep on this desktop, the best one first. Each holds its lock while `cat` runs,
+    /// and `cat` ends when Scarlet does, as its input closes.
+    pub(super) fn locks(desktop: &str) -> Vec<Command> {
+        let mut systemd = Command::new("systemd-inhibit");
+        systemd.args(["--what=idle", "--who=Scarlet", &format!("--why={}", super::REASON), "--mode=block", "cat"]);
+        // GNOME suspends an idle computer itself, and asks only its own session manager whether it may. Only suspend is
+        // held off: with "idle" the screen would no longer lock.
+        let mut gnome = Command::new("gnome-session-inhibit");
+        gnome.args(["--inhibit", "suspend", "--app-id", "Scarlet", "--reason", super::REASON, "cat"]);
+        if desktop.split(':').any(|name| name == "GNOME") { vec![gnome, systemd] } else { vec![systemd] }
+    }
+
+    /// The first of these locks the system gives.
+    pub(super) fn first_held(commands: Vec<Command>) -> Option<Held> {
+        commands.into_iter().find_map(|mut command| {
+            let name = command.get_program().to_string_lossy().into_owned();
+            match command.stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn() {
+                Ok(mut child) => {
+                    // One that can't take the lock (no logind or GNOME session) gives up at once.
+                    std::thread::sleep(std::time::Duration::from_millis(300));
+                    if let Ok(Some(status)) = child.try_wait() {
+                        log::warn!("[awake] couldn't keep the computer awake ({name} {status})");
+                        return None;
+                    }
+                    Some(Held(child))
                 }
-                Some(Held(child))
+                Err(e) => {
+                    log::warn!("[awake] couldn't keep the computer awake ({name}: {e})");
+                    None
+                }
             }
-            Err(e) => {
-                log::warn!("[awake] couldn't keep the computer awake (systemd-inhibit: {e})");
-                None
-            }
-        }
+        })
     }
 
     pub fn release(mut held: Held) {
@@ -246,6 +264,36 @@ mod tests {
         drop(guard);
         #[cfg(target_os = "macos")]
         assert!(!holding_awake(), "the keep-awake outlived its guard");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn gnome_is_asked_not_to_suspend_and_other_desktops_keep_the_idle_lock() {
+        let commands = |desktop: &str| -> Vec<String> {
+            linux::locks(desktop).iter().map(|command| {
+                let words: Vec<_> = std::iter::once(command.get_program()).chain(command.get_args()).map(|word| word.to_string_lossy()).collect();
+                words.join(" ")
+            }).collect()
+        };
+        let idle = format!("systemd-inhibit --what=idle --who=Scarlet --why={REASON} --mode=block cat");
+        // Suspend alone: with "idle" the screen would no longer lock.
+        let suspend = format!("gnome-session-inhibit --inhibit suspend --app-id Scarlet --reason {REASON} cat");
+        for desktop in ["ubuntu:GNOME", "GNOME"] {
+            assert_eq!(commands(desktop), [suspend.clone(), idle.clone()], "{desktop}");
+        }
+        for desktop in ["KDE", "sway", ""] {
+            assert_eq!(commands(desktop), std::slice::from_ref(&idle), "{desktop}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_lock_that_is_missing_or_refused_leaves_it_to_the_next() {
+        use std::process::Command;
+        let failing = || vec![Command::new("scarlet-test-no-such-command"), Command::new("false")];
+        let held = linux::first_held(failing().into_iter().chain([Command::new("cat")]).collect());
+        linux::release(held.expect("the last lock was never tried"));
+        assert!(linux::first_held(failing()).is_none());
     }
 
     #[cfg(target_os = "macos")]

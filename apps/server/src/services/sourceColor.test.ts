@@ -1,18 +1,20 @@
 import { existsSync } from "node:fs";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { colorFrameJpeg, decodeColorFrame } from "@scarlet/mcp/color-analysis";
-import { packSheet, resolveFfmpeg, runCapture } from "@scarlet/render";
-import { createProject, type MediaAsset } from "@scarlet/timeline";
+import { packSheet, resolveFfmpeg, resolveMediaFileAsync, runCapture } from "@scarlet/render";
+import { createProject, sha256, type MediaAsset } from "@scarlet/timeline";
 import { createApp } from "../app.js";
+import { localUser } from "../auth.js";
 import type { Ctx } from "../context.js";
+import { snapshot } from "../devices/projectSnapshot.js";
 import * as machine from "./machine.js";
-import { ingestMedia } from "./ingest.js";
+import { ingestMedia, relinkMedia } from "./ingest.js";
 import { pictureLane } from "./pictureWork.js";
 import { packSourcePictures, prepareSourceColor, readSourceColor, sourceColorPath, type SourceColor } from "./sourceColor.js";
-import { claimProjectCache, clearClaimedCache, storageProjects } from "./storage.js";
+import { claimProjectCache, clearClaimedCache, projectBusy, storageProjects } from "./storage.js";
 
 let ctx: Ctx, root: string, id: string;
 const original: MediaAsset = { id: "studio", name: "Camera", path: "camera.mp4", kind: "video", duration: 1,
@@ -31,15 +33,20 @@ afterEach(async () => {
   await rm(root, { recursive: true, force: true });
 });
 
-it("prepares real converted source pictures in the background at import and includes them in Clear cache", async () => {
+/** A second of black, gray and white, brought in as the editor brings in a recording. */
+async function imported() {
   const video = join(root, "fixture.mp4");
   await runCapture(resolveFfmpeg(), ["-v", "error", "-f", "lavfi", "-i",
     "nullsrc=s=96x54:r=24:d=1,geq=lum='if(lt(N,8),16,if(lt(N,16),126,235))':cb=128:cr=128",
     "-c:v", "libx264", "-threads", "1", "-crf", "0", video]);
   if (ctx.render.hardwareProxies) vi.spyOn(ctx.render, "hardwareProxies").mockResolvedValue(false);
-  const asset = await ingestMedia(ctx, { id }, { type: "path", path: video }, {
+  return ingestMedia(ctx, { id }, { type: "path", path: video }, {
     transcription: { provider: undefined, revision: 0, signal: new AbortController().signal },
   });
+}
+
+it("prepares real converted source pictures in the background at import and includes them in Clear cache", async () => {
+  const asset = await imported();
   const path = sourceColorPath(ctx, id, asset.id);
   await vi.waitFor(() => expect(existsSync(path)).toBe(true), { timeout: 8000 });
   const media = ctx.repos.projects.getMedia(asset.id)!;
@@ -54,7 +61,7 @@ it("prepares real converted source pictures in the background at import and incl
   const files = ctx.db.transaction(() => claimProjectCache(ctx, id, ["proxies"]), "immediate")();
   await clearClaimedCache(ctx, id, files);
   expect(await readSourceColor(ctx, id, media)).toBeUndefined();
-}, 12_000);
+});
 
 async function recording(media: MediaAsset = original) {
   await writeFile(join(ctx.paths.media(id), media.path), "recording");
@@ -84,6 +91,19 @@ it("shares work, caps long recordings, reads without decoding again, and invalid
   expect(await readSourceColor(ctx, id, { ...media, color: { hdr: "hlg" } })).toBeUndefined();
   await writeFile(join(ctx.paths.media(id), media.path), "replacement");
   expect(await readSourceColor(ctx, id, media)).toBeUndefined();
+});
+
+it("measures a recording again that was read while HD footage naming no colour came out in the wrong one", async () => {
+  const media = await recording();
+  const decode = vi.spyOn(ctx.render, "extractFrame").mockResolvedValue(await red());
+  await prepareSourceColor(ctx, id, media);
+  const path = sourceColorPath(ctx, id, media.id), file = (await resolveMediaFileAsync(ctx.paths.media(id), media))!, info = await stat(file);
+  const earlier = sha256(JSON.stringify([1, file, info.size, info.mtimeMs, info.ctimeMs, media.duration, media.fps, media.width, media.height,
+    undefined, undefined, undefined, undefined, undefined]));
+  await writeFile(path, JSON.stringify({ ...JSON.parse(await readFile(path, "utf8")), key: earlier }));
+  expect(await readSourceColor(ctx, id, media)).toBeUndefined();
+  expect((await prepareSourceColor(ctx, id, media))?.frames).toHaveLength(3);
+  expect(decode).toHaveBeenCalledTimes(6);
 });
 
 it("ignores unsupported, offline and paused media, damaged caches and decoder failures", async () => {
@@ -145,6 +165,44 @@ it("holds background color sampling under memory pressure and resumes when memor
   }
   expect((await samples)?.frames).toHaveLength(3);
   expect(lane.queued).toBe(0);
+});
+
+it.each(["a new recording", "a recording located again"])("keeps no backup, move or cleanup waiting for the colors of %s while memory is low", async recording => {
+  const lane = pictureLane(ctx);
+  const capacity = { concurrency: 1, burst: 0, lowMemory: false };
+  const limits = vi.mocked(machine.effectiveRenderLimits);
+  let bring: () => Promise<{ id: string }> = imported;
+  if (recording === "a recording located again") {
+    ctx.repos.settings.update({ mediaStorage: "link" });
+    const { id: mediaId } = await imported();
+    await vi.waitFor(() => {
+      expect(ctx.repos.projects.getMedia(mediaId)?.status).toBe("ready");
+      expect(existsSync(sourceColorPath(ctx, id, mediaId))).toBe(true);
+    }, { timeout: 8000 });
+    const moved = join(root, "moved.mp4");
+    await rename(join(root, "fixture.mp4"), moved);
+    bring = () => relinkMedia(ctx, id, mediaId, moved, localUser(ctx));
+  }
+  limits.mockReturnValue({ ...capacity, lowMemory: true });
+  const asset = await bring();
+  try {
+    await vi.waitFor(() => {
+      expect(ctx.repos.projects.getMedia(asset.id)?.status).toBe("ready");
+      expect(lane.queued).toBe(1);
+    }, { timeout: 10_000 });
+    const { manifest } = await vi.waitFor(() => snapshot(ctx, id, "backup"), { timeout: 5000 });
+    expect(manifest.rows.media).toHaveLength(1);
+    expect(projectBusy(ctx, id)).toBe(false);
+    // The colors are still to be read. A project in the Trash keeps its folder until that has stopped.
+    expect(lane.queued).toBe(1);
+    ctx.repos.projects.softDelete(id);
+    expect(projectBusy(ctx, id)).toBe(true);
+    ctx.repos.projects.restore(id);
+  } finally {
+    limits.mockReturnValue(capacity);
+    lane.memoryChanged(capacity);
+  }
+  await vi.waitFor(async () => expect(await readSourceColor(ctx, id, ctx.repos.projects.getMedia(asset.id)!)).toBeDefined(), { timeout: 8000 });
 });
 
 it("stops with the project and permits a clean retry", async () => {

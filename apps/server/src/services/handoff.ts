@@ -4,13 +4,13 @@
  */
 import { createHash, randomUUID } from "node:crypto";
 import type { BigIntStats } from "node:fs";
-import { mkdir, rename, rm, stat, writeFile } from "node:fs/promises";
-import { basename, extname, isAbsolute, join } from "node:path";
+import { mkdir, stat, writeFile } from "node:fs/promises";
+import { basename, extname, join, posix, win32 } from "node:path";
 import { pathToFileURL } from "node:url";
-import { cachedMediaHeaders, isLinkedMedia, isStillAsset, LOCAL_MEDIA_INPUT, resolveMediaFileAsync, restoredTransitionFile, type FfprobeOutput } from "@scarlet/render";
+import { cachedMediaHeaders, extractFrame, isLinkedMedia, isStillAsset, LOCAL_MEDIA_INPUT, removeTemporary, renameWithRetry, resolveMediaFileAsync, restoredTransitionFile, type FfprobeOutput } from "@scarlet/render";
 import {
   captionTracks, exactRate, handoffFileNames, handoffLosses, handoffRateWarnings, handoffReadMe, isDropFrameRate,
-  timelineDuration, styledCaptionFile, parseColor, timecodeFrames, timelineToSrt, toFcpxml, toOtio, toPremiereXml, usedMedia, type HandoffSource, type Project, type Timeline,
+  styledCaptionFile, parseColor, timecodeFrames, timelineDuration, timelineToSrt, timeReferenceStart, toFcpxml, toOtio, toPremiereXml, usedMedia, type HandoffSource, type Project, type Timeline,
 } from "@scarlet/timeline";
 import type { HandoffFile, HandoffResponse } from "@scarlet/shared";
 import { z } from "zod/v3";
@@ -42,13 +42,15 @@ async function probeForHandoff(file: string, info: BigIntStats, signal?: AbortSi
     const video = streams.find(s => s.codec_type === "video" && s.disposition?.attached_pic !== 1);
     const timecode = streams.find(s => s.codec_type === "data" && s.tags?.timecode)?.tags?.timecode ?? video?.tags?.timecode ??
       json.format?.tags?.timecode;
-    return { timecode, audioStreams: audio.length, channels: audio[0]?.channels, sampleRate: Number(audio[0]?.sample_rate) || undefined,
+    // A recorder writes when its sound starts in the WAV's Broadcast header instead.
+    const timeReference = timecode || json.format?.format_name !== "wav" ? undefined : Number(json.format.tags?.time_reference);
+    return { timecode, timeReference, audioStreams: audio.length, channels: audio[0]?.channels, sampleRate: Number(audio[0]?.sample_rate) || undefined,
       audioStreamChannels: audio.map(stream => stream.channels || 2) };
   } catch (error) {
     signal?.throwIfAborted();
     // A file ffprobe can't read still goes in the folder; it starts at zero.
     unreadable?.((error as Error)?.message ?? String(error));
-    return { audioStreams: undefined, channels: undefined, sampleRate: undefined, timecode: undefined };
+    return { audioStreams: undefined, channels: undefined, sampleRate: undefined, timecode: undefined, timeReference: undefined };
   }
 }
 
@@ -65,7 +67,9 @@ async function solidPng(color: string, width: number, height: number, signal?: A
  */
 export async function buildHandoff(ctx: Ctx, project: Project, timeline: Timeline, folder: string,
   signal?: AbortSignal, includeProcessedAudio = false): Promise<HandoffResponse> {
-  if (!isAbsolute(folder)) throw badRequest("handoff_folder", "Choose where to save the folder.");
+  // The folder is on the computer that asked. A linked one can run another system, so its path goes by its own rules.
+  const paths = posix.isAbsolute(folder) ? posix : win32;
+  if (!paths.isAbsolute(folder)) throw badRequest("handoff_folder", "Choose where to save the folder.");
   const started = Date.now();
   let unreadable = 0, stillsMade = 0;
   const base = safeFileName(folder.split(/[\\/]/).filter(Boolean).pop() || project.name).trim() || "Scarlet";
@@ -87,7 +91,8 @@ export async function buildHandoff(ctx: Ctx, project: Project, timeline: Timelin
     ...packs.map(({ pack }) => extname(pack.fileName) ? pack.fileName : `${pack.name}${extname(pack.path)}`),
     ...holds.map((_, i) => `Freeze ${i + 1}.png`),
   ]);
-  const mediaUrl = (name: string) => pathToFileURL(join(folder, "Media", name)).href;
+  const fileUrl = (path: string) => pathToFileURL(paths.join(folder, path), { windows: paths === win32 }).href;
+  const mediaUrl = (name: string) => fileUrl(`Media/${name}`);
   const files: HandoffFile[] = [];
   const sources = new Map<string, HandoffSource>();
   let mediaBytes = 0;
@@ -111,9 +116,13 @@ export async function buildHandoff(ctx: Ctx, project: Project, timeline: Timelin
     const frames = probed.timecode ? timecodeFrames(probed.timecode, tcRate) : undefined;
     sources.set(asset.id, {
       url: mediaUrl(names[i]!), fileName: names[i]!,
-      timecode: frames ? { frames, rate: tcRate, dropFrame: /[;,]/.test(probed.timecode!) && isDropFrameRate(tcRate) } : undefined,
+      timecode: frames ? { frames, rate: tcRate, dropFrame: /[;,]/.test(probed.timecode!) && isDropFrameRate(tcRate) }
+        : probed.timeReference && probed.sampleRate ? timeReferenceStart(probed.timeReference, probed.sampleRate, tcRate) : undefined,
       rate, width: asset.width, height: asset.height,
-      hasVideo: asset.kind !== "audio", hasAudio: asset.kind === "audio" || (asset.kind === "video" && asset.hasAudio !== false),
+      hasVideo: asset.kind !== "audio",
+      // A transparent movie is kept as a graphic, and it can have sound of its own.
+      hasAudio: asset.kind === "audio" || (asset.kind === "video" && asset.hasAudio !== false) ||
+        (asset.kind === "graphic" && (asset.hasAudio ?? !!probed.audioStreams)),
       audioChannels: probed.channels, audioRate: probed.sampleRate, audioStreams: probed.audioStreams, audioStreamChannels: probed.audioStreamChannels,
       duration: asset.duration ?? 0, still: isStillAsset(asset) || (asset.kind === "graphic" && !asset.duration),
     });
@@ -135,9 +144,9 @@ export async function buildHandoff(ctx: Ctx, project: Project, timeline: Timelin
       const staged = `${still}.${randomUUID()}.part`;
       try {
         await writeFile(staged, png);
-        await rename(staged, still);
+        await renameWithRetry(staged, still, signal);
       } finally {
-        await rm(staged, { force: true });
+        await removeTemporary(staged);
       }
       return png.length;
     });
@@ -161,18 +170,20 @@ export async function buildHandoff(ctx: Ctx, project: Project, timeline: Timelin
     if (!("source" in file)) throw badRequest("missing_freeze", "Missing freeze frame source.");
     const name = names[assets.length + colors.length + packs.length + i]!;
     const info = await stat(file.source, { bigint: true });
-    const key = createHash("sha256").update(JSON.stringify([file.source, String(info.mtimeNs), file.size, hold.sourceIn])).digest("hex");
+    const asset = assets.find(a => a.id === hold.mediaId)!;
+    const key = createHash("sha256").update(JSON.stringify(["on-screen", file.source, String(info.mtimeNs), file.size, hold.sourceIn])).digest("hex");
     const still = join(ctx.paths.tmp, "handoff", key + ".png");
     await mkdir(join(ctx.paths.tmp, "handoff"), { recursive: true });
     const size = await stat(still).then(s => s.size, async () => {
       const staged = still + "." + randomUUID() + ".part";
       try {
-        await ffmpeg(["-ss", String(hold.sourceIn), ...LOCAL_MEDIA_INPUT, "-i", file.source, "-map", "0:v:0",
-          "-frames:v", "1", "-c:v", "png", "-f", "image2", "-update", "1", staged], { signal });
-        const bytes = (await stat(staged)).size;
-        await rename(staged, still);
-        return bytes;
-      } finally { await rm(staged, { force: true }); }
+        // A PNG can't say it is HDR, so an HDR recording's picture becomes an ordinary one. A Log one stays as its recording is.
+        const png = await extractFrame(file.source, hold.sourceIn, { native: true, format: "png", still: false, fps: asset.fps,
+          hdr: asset.color?.hdr, sdrLook: asset.color?.sdrLook, signal });
+        await writeFile(staged, png);
+        await renameWithRetry(staged, still, signal);
+        return png.length;
+      } finally { await removeTemporary(staged); }
     });
     freezes.set(hold.id, { url: mediaUrl(name), fileName: name, hasVideo: true, hasAudio: false,
       width: source.width, height: source.height, duration: 0, still: true });
@@ -208,7 +219,7 @@ export async function buildHandoff(ctx: Ctx, project: Project, timeline: Timelin
   const processedPremiere = mix && `${base} Premiere processed.xml`;
   if (mix && processedPremiere) {
     files.push({ path: processedPremiere, text: toPremiereXml(project, timeline, sources, colorStills, freezes, {
-      url: pathToFileURL(join(folder, mix.path)).href, fileName: basename(mix.path), hasVideo: false, hasAudio: true,
+      url: fileUrl(mix.path), fileName: basename(mix.path), hasVideo: false, hasAudio: true,
       audioRate: project.settings.sampleRate, audioChannels: project.settings.audioChannels, duration: timelineDuration(timeline),
     }) });
   }

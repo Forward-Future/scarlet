@@ -4,13 +4,14 @@
  */
 import { z } from "zod/v3";
 import { DEFAULT_RESULT_CHARS, ScarletApiError, type ProjectDetail, type ScarletClient, type SoundLevels, type WaveformResponse } from "@scarlet/shared";
-import { sourceAt, timelineDuration, type MediaClip, type Project, type Timeline, type TimeRange, type TranscriptWord } from "@scarlet/timeline";
-import { auditJoin, formatTimelineTranscript, heardOnlyVerbatim, joinTook, newJoins, timelineJoins, timelineWords, type HeardOnly, type JoinAudit, type TimelineJoin, type TimelineWord } from "./timeline-perception.js";
+import { clipEnd, sourceAt, timelineDuration, type MediaClip, type Project, type Timeline, type TimeRange, type TranscriptWord } from "@scarlet/timeline";
+import { auditJoin, formatTimelineTranscript, heardOnlyVerbatim, joinTook, newJoins, timelineJoins, timelineWords, type HeardOnly, type JoinAudit, type JoinSide, type TimelineJoin, type TimelineWord } from "./timeline-perception.js";
 import { pictureEntranceReader } from "./picture-entrance.js";
 import { measuredDenoise, noiseReductionOptions } from "./noise-reduction.js";
 import { levelProfile, pauseStats, retakeGroups } from "./media-profile.js";
 import { json, noteEvidenceMiss, text, type ToolRegistrar } from "./tool-result.js";
 import { requireMediaAsset } from "./media-state.js";
+import { clipAudioStream, clipWordStream, otherTrackNote } from "./dialogue-join.js";
 import { OTHER_INPUT, pct1 } from "./analysis.js";
 import { screenReadings, type ScreenLine } from "./screen-reading.js";
 import { motionSpans, type DetailFrame, type MotionSecond } from "./screen-motion.js";
@@ -91,7 +92,7 @@ export function registerPerception(deps: PerceptionDeps) {
     const pictures = new Map<string, Array<{ sourceIn: number; sourceOut: number }>>();
     for (const track of tl.tracks) if (track.kind === "video" && !track.hidden) for (const c of track.clips) {
       if (c.kind !== "media" || c.enabled === false || project.media.find(m => m.id === c.mediaId)?.kind !== "video") continue;
-      if (c.timelineIn > range.end || c.timelineIn + (c.sourceOut - c.sourceIn) / (c.speed ?? 1) < range.start) continue;
+      if (c.timelineIn > range.end || clipEnd(c) < range.start) continue;
       // Screen motion reads only the source seconds the range plays (keeping the start inside the recording, which a clip
       // can run past), so a short range of a long recording reads its own minute first; screen text joins a line across
       // neighbouring minutes, so it reads the clip's whole span.
@@ -210,26 +211,41 @@ export function registerPerception(deps: PerceptionDeps) {
       return readings.get(key)!;
     };
     const entrance = pictureEntranceReader(tl, project.media, project.settings.fps);
+    const clips = new Map(tl.tracks.flatMap(t => t.clips.flatMap(c => c.kind === "media" ? [[c.id, c] as const] : [])));
+    /** Whether what was read of a side's recording plays in its clip, and a note where the clip plays something nobody read. */
+    const reading = ({ clipId, mediaId }: JoinSide) => {
+      const clip = clips.get(clipId)!, asset = project.media.find(m => m.id === mediaId);
+      return { plays: clipWordStream(clip, asset) !== undefined, note: clipAudioStream(clip, asset) === undefined ? otherTrackNote(clip, asset) : undefined };
+    };
     const audits: JoinAudit[] = [];
     for (const join of joins) {
       const number = all.findIndex(j => Math.abs(j.at - join.at) < 1e-3) + 1;
       for (const side of join.tracks) {
+        const from = reading(side.out), into = reading(side.in), notes = [...new Set([from.note, into.note].filter(n => n))].join(" ");
         const [out, inn, outWords, inWords] = await Promise.all([
-          read(side.out.mediaId, side.out.source - OUT_WINDOW[0], side.out.source + OUT_WINDOW[1]),
-          read(side.in.mediaId, side.in.source - IN_WINDOW[0], side.in.source + IN_WINDOW[1]),
+          from.plays ? read(side.out.mediaId, side.out.source - OUT_WINDOW[0], side.out.source + OUT_WINDOW[1]) : undefined,
+          into.plays ? read(side.in.mediaId, side.in.source - IN_WINDOW[0], side.in.source + IN_WINDOW[1]) : undefined,
           // Words still waiting for alignment would misplace speech around the join; the levels speak alone until then.
-          deps.transcriptWords(side.out.mediaId, false, side.out.source + 2).catch(without(`failed to read the words of ${side.out.mediaId} for a join audit`, null)),
-          deps.transcriptWords(side.in.mediaId, false, side.in.source + 2).catch(without(`failed to read the words of ${side.in.mediaId} for a join audit`, null)),
+          from.plays ? deps.transcriptWords(side.out.mediaId, false, side.out.source + 2).catch(without(`failed to read the words of ${side.out.mediaId} for a join audit`, null)) : null,
+          into.plays ? deps.transcriptWords(side.in.mediaId, false, side.in.source + 2).catch(without(`failed to read the words of ${side.in.mediaId} for a join audit`, null)) : null,
         ]);
         const pictureEntrance = entrance(side, inWords, outWords, deps.settledThrough(side.in.mediaId));
-        if (!out || !inn) {
+        if ((from.plays && !out) || (into.plays && !inn)) {
           audits.push({ join: number, at: join.at, pictureEntrance, trackId: side.trackId,
             out: { mediaId: side.out.mediaId, source: side.out.source }, in: { mediaId: side.in.mediaId, source: side.in.source },
             levels: "", verdict: "check: no level reading for this join (waveform unavailable)" });
           continue;
         }
         const near = (list: TranscriptWord[] | null, t: number) => list?.filter(w => w.end > t - 2 && w.start < t + 2);
-        audits.push({ ...auditJoin(number, join.at, side, out, inn, { out: outWords ?? undefined, in: near(inWords, side.in.source) }), pictureEntrance });
+        const auditOf = (o: typeof out, i: typeof inn) => auditJoin(number, join.at, side, o, i,
+          { out: (o && outWords) ?? undefined, in: i && near(inWords, side.in.source) });
+        let audit = auditOf(out, inn);
+        if (notes && audit.verdict.startsWith("clean")) {
+          // Sound on the track that was read plays in a mix of them all. Its quiet doesn't say the others are quiet too.
+          audit = auditOf(from.note ? undefined : out, into.note ? undefined : inn);
+          audit.verdict = `check: ${notes}`;
+        } else if (notes) audit.verdict += `; ${notes}`;
+        audits.push({ ...audit, pictureEntrance });
       }
     }
     return audits;
@@ -337,24 +353,19 @@ export function registerPerception(deps: PerceptionDeps) {
       if (!joins.length) return text(`No ${changeId ? "new " : ""}joins on version ${tl.version}${at ? " at those times" : ""}.`);
       const page = joins.slice(0, MAX_AUDITS);
       const audits = await auditJoins(tl, project, page, all);
-      // `auditJoins` emits one entry per audible track in each join, so page by whole joins
-      // to keep `next` aligned with `page` and avoid splitting simultaneous multi-track cuts.
-      const joinEnds: number[] = [];
-      for (let i = 0, used = 0; i < page.length; i++) {
-        used += page[i]!.tracks.length;
-        joinEnds.push(used);
-      }
+      // A join cut on two microphones has two audits, so a page is counted in whole joins.
+      const byJoin = page.map(join => audits.splice(0, join.tracks.length));
       const budget = deps.resultChars ?? DEFAULT_RESULT_CHARS;
-      const buildAudit = (joinCount: number) => {
-        const slice = audits.slice(0, joinEnds[joinCount - 1]!);
-        const clean = slice.filter(a => a.verdict === "clean").length;
-        return { version: tl.version, ...(changeId && { changeId }), joins: joins.length, clean, audits: slice,
+      const buildAudit = (count: number) => {
+        const shown = byJoin.slice(0, count);
+        const clean = shown.filter(sides => sides.every(a => a.verdict === "clean")).length;
+        return { version: tl.version, ...(changeId && { changeId }), joins: joins.length, clean, audits: shown.flat(),
           // `from` takes a join up to a millisecond before it, so the next page starts two past the last one audited.
-          ...(joins.length > joinCount && { next: `Call again with from=${page[joinCount - 1]!.at + .002}` }) };
+          ...(joins.length > count && { next: `Call again with from=${page[count - 1]!.at + .002}` }) };
       };
-      let joinCount = page.length;
-      while (joinCount > 1 && JSON.stringify(buildAudit(joinCount)).length > budget) joinCount--;
-      return json(buildAudit(joinCount));
+      let count = page.length;
+      while (count > 1 && JSON.stringify(buildAudit(count)).length > budget) count--;
+      return json(buildAudit(count));
     });
 
   tool("timeline_diff",

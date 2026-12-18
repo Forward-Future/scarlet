@@ -130,11 +130,11 @@ export async function buildCase(engine: Engine, opts: BuildOptions): Promise<{ f
     }
     const decided = labels.length;
     // Applied cuts stand unless the editor undid them; keep them as labels so recall counts them.
-    if (artifacts.applied?.cutReasons) {
-      const from = artifacts.timelines.get(artifacts.applied.fromVersion)!;
-      artifacts.applied.cutReasons.forEach((r, i) => {
+    for (const [part, change] of (artifacts.parts ?? []).entries()) {
+      const from = artifacts.timelines.get(change.fromVersion)!;
+      change.cutReasons?.forEach((r, i) => {
         for (const [mediaId, ranges] of byMedia(timelineRangeToSource(from, media, r))) for (const x of ranges) {
-          labels.push({ mediaId, ...x, label: "cut", origin: `applied#${i}` });
+          labels.push({ mediaId, ...x, label: "cut", origin: `applied${part ? `.${part + 1}` : ""}#${i}` });
         }
       });
     }

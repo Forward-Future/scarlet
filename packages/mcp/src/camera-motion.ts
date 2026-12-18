@@ -2,7 +2,7 @@ import { CAMERA_MOTION_GAP_SECONDS } from "@scarlet/shared";
 import { clipEnd, sameJson, type MediaAsset, type MediaClip, type Timeline } from "@scarlet/timeline";
 import { round2, round3 } from "./analysis.js";
 import { BRIEF_PICTURE_SECONDS, isOpaqueAsset, sourceOnScreen } from "./brief-pictures.js";
-import { boxArea, boxMeet, frameInRegionShown, maskRectAt, pictureBox, type Box } from "./framing.js";
+import { boxArea, fillsCanvas, frameInRegionShown, visibleCanvasBox, type Box } from "./framing.js";
 
 export type CameraMotionKind = "doubleMove" | "snapMove" | "quickReversal";
 
@@ -79,7 +79,6 @@ interface CutEvent {
 
 type FramingEvent = MoveEvent | CutEvent;
 
-const WHOLE: Box = [0, 0, 1, 1];
 /** Relative zoom change (4%) or framing/region edge shift (3%) required to count as a noticeable framing change. */
 const ZOOM_CHANGE = 0.04;
 const BOX_CHANGE = 0.03;
@@ -93,23 +92,6 @@ const SNAP_MARGIN = 0.15;
 const REPEAT_SNAP_GAP = 1.5;
 /** Max pause between two smooth moves in the same direction (without a snap) or a fleeting zoom-in before zoom-out. */
 const STUTTER_GAP = BRIEF_PICTURE_SECONDS;
-
-function visibleCanvasBox(clip: MediaClip, local: number, source: { width: number; height: number }, canvas: { width: number; height: number }): Box | null {
-  if (clip.transform?.rotation) return null;
-  const box = boxMeet(pictureBox(clip, local, source, canvas), WHOLE);
-  if (box[2] <= box[0] || box[3] <= box[1]) return null;
-  if (!clip.mask && !(clip.keyframes ?? []).some(k => k.mask !== undefined)) return box;
-  const rect = maskRectAt(clip, local);
-  if (!rect) return null;
-  const masked = boxMeet(box, rect);
-  return masked[2] > masked[0] && masked[3] > masked[1] ? masked : null;
-}
-
-function fillsCanvas(clip: MediaClip, local: number, source: { width: number; height: number }, canvas: { width: number; height: number }): boolean {
-  if (clip.opacity < 1) return false;
-  const box = visibleCanvasBox(clip, local, source, canvas);
-  return !!box && box[0] <= 0.004 && box[1] <= 0.004 && box[2] >= 0.996 && box[3] >= 0.996;
-}
 
 function framingStateAt(clip: MediaClip, local: number, source: { width: number; height: number }, canvas: { width: number; height: number }): FramingState | null {
   const dur = Math.max(0, clipEnd(clip) - clip.timelineIn);

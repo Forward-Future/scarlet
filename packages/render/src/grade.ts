@@ -53,13 +53,14 @@ export function cubeFile(name: string, values: unknown, pixel: (rgb: number[]) =
   return file;
 }
 
-// Keep expression depth logarithmic for long tracks. The four edges and playback clock are evaluated
-// once per row, independent of the picture width. Values are validated numbers, never filter fragments.
-function segments(count: number, end: (i: number) => number, value: (i: number) => string, time: string) {
+// Keep expression depth logarithmic for long tracks: FFmpeg refuses one nested about a hundred levels deep. The four
+// edges and playback clock are evaluated once per row, independent of the picture width. Values are validated numbers,
+// never filter fragments.
+export function segments(count: number, end: (i: number) => number, value: (i: number) => string, time: string, digits = 9) {
   const tree = (lo: number, hi: number): string => {
     if (lo === hi) return value(lo);
     const mid = (lo + hi) >> 1;
-    return `if(lt(${time},${fnum(end(mid), 9)}),${tree(lo, mid)},${tree(mid + 1, hi)})`;
+    return `if(lt(${time},${fnum(end(mid), digits)}),${tree(lo, mid)},${tree(mid + 1, hi)})`;
   };
   return tree(0, count - 1);
 }
@@ -128,10 +129,12 @@ export function gradeFilter(params: Record<string, unknown>, ctx: EffectContext)
   if (!mask && !key) return `format=gbrap16le,${correction}`;
   const tag = ctx.nextLabel!("grade");
   // A round trip through RGB clips over-range YUV highlights even where the mask is black.
-  // Split before conversion, then let maskedmerge negotiate the source format on all three inputs.
+  // Split before conversion, then let maskedmerge negotiate the source format on all three inputs. A graphics chip
+  // hands over a layout it can't take, and all three would become RGB, the weights too: name the recording's own.
   const yuv = !!ctx.sourceYuv && !grade.matte;
+  const layout = typeof ctx.sourceYuv === "string" ? `format=${ctx.sourceYuv},` : "";
   return [
-    `${yuv ? "" : "scale=iw:ih,format=gbrap16le,"}split=3[${tag}a][${tag}b][${tag}c]`,
+    `${yuv ? layout : "scale=iw:ih,format=gbrap16le,"}split=3[${tag}a][${tag}b][${tag}c]`,
     `[${tag}b]${yuv ? `scale=iw:ih,format=gbrp16le,${correction},scale=iw:ih` : correction}[${tag}graded]`,
     `[${tag}c]${coverage(mask, key, ctx.gradeClock, yuv, mix)}[${tag}weight]`,
     ...(grade.matte ? [`[${tag}a]lutrgb=r=0:g=0:b=0[${tag}black]`] : []),

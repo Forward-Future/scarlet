@@ -1,9 +1,11 @@
 // @vitest-environment happy-dom
-import { beforeEach, expect, it, vi } from "vitest";
+import { act, createElement } from "react";
+import { createRoot } from "react-dom/client";
+import { beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { createProject, type MediaAsset, type Project } from "@scarlet/timeline";
 
 const importLocalFile = vi.hoisted(() => vi.fn(async (_projectId: string, path: string) => ({ id: `med_${path.length}`, name: path.split("/").pop()!, kind: "video", path } as unknown as MediaAsset)));
-const store = vi.hoisted(() => ({ upsertMedia: vi.fn(), updateProject: vi.fn(async () => {}), current: null as { id: string; project: Project } | null }));
+const store = vi.hoisted(() => ({ upsertMedia: vi.fn(), updateProject: vi.fn(async () => {}), current: null as { id: string; project: Project; media?: MediaAsset[] } | null }));
 vi.mock("../../lib/upload", () => ({ importLocalFile }));
 vi.mock("../../stores/project", () => ({ useProjectStore: { getState: () => store } }));
 
@@ -11,7 +13,7 @@ const SAVED = "scarlet.imports.v1";
 
 beforeEach(() => {
   localStorage.clear();
-  importLocalFile.mockClear();
+  importLocalFile.mockReset();
   store.upsertMedia.mockClear();
   store.updateProject.mockClear();
   store.current = null;
@@ -70,15 +72,44 @@ it("remembers imports until each file is in the project, and carries on with the
   // The quit came a little after that snapshot: b.mov's copy had begun as well.
   localStorage.setItem("scarlet.imports.v1", JSON.stringify(JSON.parse(saved).map((i: { source: string }) => i.source === "/clips/b.mov" ? { ...i, started: true } : i)));
   const relaunched = await import("./UploadDropzone");
-  const at = JSON.parse(saved)[0].at as string;
   // b.mov reached the project just before the quit, so it isn't added twice.
-  await relaunched.resumeImports("prj", [{ id: "med_b", name: "b.mov", kind: "video", path: "med_b.mov", provenance: { by: "human", createdAt: at } } as MediaAsset]);
+  await relaunched.resumeImports("prj", [{ id: "med_b", name: "b.mov", kind: "video", path: "med_b.mov", importId: JSON.parse(saved)[1].importId } as MediaAsset]);
   expect(importLocalFile.mock.calls.map(call => call[1])).toEqual(["/clips/a.mov", "https://example.com/c.mp4"]);
   expect((await import("../../lib/pendingImports")).pendingImports("prj")).toEqual([]);
   // Reopening the project again finds nothing left to do.
   importLocalFile.mockClear();
   await relaunched.resumeImports("prj", []);
   expect(importLocalFile).not.toHaveBeenCalled();
+});
+
+it.each([
+  ["and both windows see the list change", true, false],
+  ["and the second read the list only as it opened", false, false],
+  ["and an older Scarlet had saved the list", false, true],
+])("adds each file once when Scarlet is opened again while files are importing, %s", async (_case, live, older) => {
+  // As the engine does it: a file sent again under the same identity is the one already there.
+  const project = new Map<string, string>(), copying: (() => void)[] = [];
+  importLocalFile.mockImplementation(async (_project: string, path: string, ...[, importId]: unknown[]) => {
+    if (path === "/shoot/long.mov") await new Promise<void>(resolve => copying.push(resolve));
+    project.set(importId as string, path);
+    return { id: importId, name: path, kind: "video", path, importId } as MediaAsset;
+  });
+  const files = ["/shoot/long.mov", "/shoot/a.mov", "/shoot/b.mov"];
+  if (older) localStorage.setItem(SAVED, JSON.stringify(files.map(source => ({ projectId: "prj", source, at: "2026-12-14T10:00:00.000Z", started: false }))));
+  const first = await import("./UploadDropzone");
+  const adding = older ? first.resumeImports("prj", []) : first.enqueueImports("prj", files);
+  await vi.waitFor(() => expect(copying).toHaveLength(1));
+  const saved = localStorage.getItem(SAVED)!;
+  vi.resetModules();
+  const second = await import("./UploadDropzone");
+  const resumed = second.resumeImports("prj", []);
+  await vi.waitFor(() => expect(copying).toHaveLength(2));
+  copying[0]!();
+  await adding;
+  if (!live) localStorage.setItem(SAVED, saved);
+  copying[1]!();
+  await resumed;
+  expect([...project.values()]).toEqual(files);
 });
 
 it("downloads a link once however often its project reopens, and again after a quit unless its file had arrived", async () => {
@@ -257,7 +288,7 @@ it("lets only a new project's first files set its format, not one added behind t
   // The file added later can also have reached the project before the quit, with the first one still to come.
   const again = await relaunch(JSON.stringify(JSON.parse(saved).map((i: { source: string }) => i.source === "/clips/extra.mov" ? { ...i, started: true } : i)));
   importLocalFile.mockResolvedValueOnce(voice);
-  const arrived = { ...video("extra.mov", 720, 1280, 24), provenance: { by: "human", createdAt: JSON.parse(saved)[1].at as string } } as MediaAsset;
+  const arrived = { ...video("extra.mov", 720, 1280, 24), importId: JSON.parse(saved)[1].importId };
   await again.resumeImports(project.id, [arrived]);
   expect(importLocalFile.mock.calls.map(call => call[1])).toEqual(["/clips/voice.wav"]);
   expect(store.updateProject).not.toHaveBeenCalled();
@@ -406,6 +437,256 @@ it("carries on the imports of every project at launch, not only the one on scree
   expect(pendingImports("prj_trashed").map(i => i.source)).toEqual(["/clips/c.mov"]);
 });
 
+it("lets go of files left waiting for a project that is gone for good, and keeps those of one that can still come back", async () => {
+  const at = new Date().toISOString(), old = new Date(Date.now() - 31 * 86_400_000).toISOString();
+  const { resumeAllImports } = await relaunch(JSON.stringify([
+    { projectId: "prj_gone", source: "/clips/a.mov", at: old, setsFormat: true },
+    { projectId: "prj_gone", source: "/clips/sent.mov", at: old, destination: "studio" },
+    { projectId: "prj_trashed", source: "/clips/b.mov", at: old },
+    // The drive its library is on came unplugged during the import, and the default library was opened instead.
+    { projectId: "prj_away", source: "/clips/c.mov", at }]));
+  const client = await import("../../lib/client");
+  const { ScarletApiError } = await import("@scarlet/shared");
+  // The linked computer that one file goes to is offline.
+  vi.spyOn(await import("../../lib/linkedDevices"), "changeFileSend").mockRejectedValue(new TypeError("Failed to fetch"));
+  const read = vi.spyOn(client.api, "media").mockImplementation(async id => { throw new ScarletApiError(404, "not_found", `project ${id} not found`); });
+  const trash = vi.spyOn(client.api, "trash").mockRejectedValue(new TypeError("Failed to fetch"));
+  const saved = (key = SAVED): string[] => JSON.parse(localStorage.getItem(key)!).map((i: { source: string }) => i.source);
+  // While the Trash can't be read, any of the projects may be in it.
+  await resumeAllImports();
+  expect(saved()).toEqual(["/clips/a.mov", "/clips/b.mov", "/clips/c.mov"]);
+  trash.mockResolvedValue({ projects: [{ id: "prj_trashed" }] as Awaited<ReturnType<typeof client.api.trash>>["projects"] });
+  await resumeAllImports();
+  expect(saved()).toEqual(["/clips/b.mov", "/clips/c.mov"]);
+  // The one for another computer is kept with that computer's.
+  expect(saved(`${SAVED}.studio`)).toEqual(["/clips/sent.mov"]);
+  // The next start asks only for the projects that can come back.
+  read.mockClear();
+  await resumeAllImports();
+  expect(read.mock.calls).toEqual([["prj_trashed"], ["prj_away"]]);
+  expect(importLocalFile).not.toHaveBeenCalled();
+});
+
+const STUDIO = "22222222-2222-4222-8222-222222222222";
+const LINKED = `${SAVED}.${STUDIO}`;
+/** Open a page of another computer, or of none. The window loads again for it, with only what was saved. */
+async function openPage(address: string) {
+  vi.resetModules();
+  importLocalFile.mockClear();
+  onTestFinished(() => {
+    history.replaceState(null, "", "/");
+    vi.unstubAllGlobals();
+  });
+  history.replaceState(null, "", address);
+  const client = await import("../../lib/client");
+  client.connectDesktopEngine("http://127.0.0.1:4111", "token");
+  // What this computer's engine is asked to send to another one.
+  const handedOver = vi.fn(async (_url: string, init?: RequestInit) => {
+    void init;
+    return Response.json({ sends: [] }, { status: 202 });
+  });
+  vi.stubGlobal("fetch", handedOver);
+  return { client, ...await import("./UploadDropzone"), handedOver,
+    sent: () => handedOver.mock.calls.filter(([, init]) => init?.method === "POST").map(([url, init]) => [new URL(url).pathname, JSON.parse(String(init!.body))]) };
+}
+
+it("carries on this computer's imports while a project on another computer is open, and leaves that project alone", async () => {
+  const at = new Date().toISOString();
+  localStorage.setItem(SAVED, JSON.stringify([
+    { projectId: "prj", source: "/clips/a.mov", at, started: true, importId: crypto.randomUUID() },
+    { projectId: "prj", source: "/clips/b.mov", at, started: false }, { projectId: "prj_other", source: "/clips/c.mov", at, started: false },
+    // A new project's first files wait for it to be on screen, also when its copy on the other computer is.
+    { projectId: "prj", source: "/clips/first.mov", at, started: false, setsFormat: true }]));
+  // The project that is open has the same id: it was moved there and back.
+  const { client, resumeAllImports, resumeImports, sent } = await openPage(`/p/prj?device=${STUDIO}`);
+  store.current = { id: "prj", project: createProject("Interview") };
+  const here = vi.spyOn(client.localApi(), "media").mockResolvedValue({ media: [] });
+  const there = vi.spyOn(client.api, "media");
+  await resumeImports("prj", []);
+  expect(importLocalFile).not.toHaveBeenCalled();
+  // The page has just loaded, and the engine reconnects while it is open.
+  await Promise.all([resumeAllImports(), resumeAllImports()]);
+  await vi.waitFor(() => expect(JSON.parse(localStorage.getItem(SAVED)!)).toMatchObject([{ source: "/clips/first.mov", setsFormat: true }]));
+  expect(importLocalFile.mock.calls.map(call => [call[0], call[1]])).toEqual([["prj", "/clips/a.mov"], ["prj", "/clips/b.mov"], ["prj_other", "/clips/c.mov"]]);
+  expect(here).toHaveBeenCalled();
+  expect(there).not.toHaveBeenCalled();
+  expect(store.upsertMedia).not.toHaveBeenCalled();
+  expect(store.updateProject).not.toHaveBeenCalled();
+  expect(sent()).toEqual([]);
+});
+
+it("asks this computer's own Trash about its projects while another computer's is open", async () => {
+  const at = new Date(Date.now() - 31 * 86_400_000).toISOString();
+  localStorage.setItem(SAVED, JSON.stringify(["prj_gone", "prj_trashed"].map(projectId => ({ projectId, source: `/clips/${projectId}.mov`, at, started: false }))));
+  const { client, resumeAllImports } = await openPage(`/p/prj_theirs?device=${STUDIO}`);
+  const { ScarletApiError } = await import("@scarlet/shared");
+  vi.spyOn(client.localApi(), "media").mockImplementation(async id => { throw new ScarletApiError(404, "not_found", `project ${id} not found`); });
+  vi.spyOn(client.localApi(), "trash").mockResolvedValue({ projects: [{ id: "prj_trashed" }] as Awaited<ReturnType<typeof client.api.trash>>["projects"] });
+  const theirs = vi.spyOn(client.api, "trash").mockResolvedValue({ projects: [] });
+  await resumeAllImports();
+  expect(JSON.parse(localStorage.getItem(SAVED)!)).toMatchObject([{ projectId: "prj_trashed" }]);
+  expect(theirs).not.toHaveBeenCalled();
+});
+
+/** Go back to a page of `device`: in a window loaded again for it, or in the same one, as a project's tab does. */
+async function goBack(away: Awaited<ReturnType<typeof openPage>>, device: string, again: boolean) {
+  if (again) return openPage(device ? `/p/prj?device=${device}` : "/p/prj");
+  importLocalFile.mockClear();
+  away.client.setActiveDevice(device);
+  return away;
+}
+/** What the project's page says of files that couldn't be added. */
+async function problemsShown(page: Awaited<ReturnType<typeof openPage>>) {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  let items: ReturnType<typeof page.useUploader>["items"] = [];
+  const root = createRoot(document.createElement("div"));
+  await act(async () => root.render(createElement(() => { items = page.useUploader("prj").items; return null; })));
+  await act(async () => root.unmount());
+  return items;
+}
+
+it.each([true, false])("keeps a file that can't be added while the editor is on another computer's project, and says why once they are back, the window loaded again = %s", async again => {
+  const at = new Date().toISOString();
+  localStorage.setItem(SAVED, JSON.stringify(["/clips/locked.mov", "/clips/b.mov"].map(source => ({ projectId: "prj", source, at, started: false }))));
+  const away = await openPage(`/p/prj_theirs?device=${STUDIO}`);
+  vi.spyOn(away.client.localApi(), "media").mockResolvedValue({ media: [] });
+  const unreadable = new Error("“locked.mov” can’t be read.");
+  importLocalFile.mockRejectedValueOnce(unreadable);
+  await away.resumeAllImports();
+  await vi.waitFor(() => expect(JSON.parse(localStorage.getItem(SAVED)!)).toMatchObject([{ source: "/clips/locked.mov" }]));
+  // It isn't tried again and again there, where nothing can say why.
+  await away.resumeAllImports();
+  await new Promise(resolve => setTimeout(resolve, 0));
+  expect(importLocalFile.mock.calls.map(call => call[1])).toEqual(["/clips/locked.mov", "/clips/b.mov"]);
+
+  const back = await goBack(away, "", again);
+  vi.spyOn(back.client.localApi(), "media").mockResolvedValue({ media: [] });
+  importLocalFile.mockRejectedValueOnce(unreadable);
+  await back.resumeAllImports();
+  await back.resumeImports("prj", []);
+  expect(await problemsShown(back)).toMatchObject([{ name: "locked.mov", error: "“locked.mov” can’t be read." }]);
+  expect(importLocalFile).toHaveBeenCalledOnce();
+  expect(localStorage.getItem(SAVED)).toBeNull();
+});
+
+it("keeps a file that can't be added after a tab took the window to another computer, and shows the ones that arrive once it is back", async () => {
+  const page = await openPage("/p/prj");
+  vi.spyOn(page.client.localApi(), "media").mockResolvedValue({ media: [] });
+  const begun: Array<{ arrive(): void; fail(error: Error): void }> = [];
+  importLocalFile.mockImplementation((_id, path) => new Promise((resolve, reject) => {
+    begun.push({ arrive: () => resolve({ id: `med_${path}`, name: path } as unknown as MediaAsset), fail: reject });
+  }));
+  const job = page.enqueueImports("prj", ["/clips/locked.mov", "/clips/b.mov", "/clips/c.mov"]);
+  await vi.waitFor(() => expect(begun).toHaveLength(1));
+  page.client.setActiveDevice(STUDIO);
+  begun[0]!.fail(new Error("“locked.mov” can’t be read."));
+  await vi.waitFor(() => expect(begun).toHaveLength(2));
+  begun[1]!.arrive();
+  await vi.waitFor(() => expect(begun).toHaveLength(3));
+  // The project on screen there can be a copy of this one, with the same id.
+  expect(store.upsertMedia).not.toHaveBeenCalled();
+  page.client.setActiveDevice("");
+  begun[2]!.arrive();
+  await job;
+  expect(store.upsertMedia).toHaveBeenCalledExactlyOnceWith("prj", expect.objectContaining({ name: "/clips/c.mov" }));
+  expect(JSON.parse(localStorage.getItem(SAVED)!)).toMatchObject([{ source: "/clips/locked.mov" }]);
+
+  await page.resumeAllImports();
+  await vi.waitFor(() => expect(begun).toHaveLength(4));
+  begun[3]!.fail(new Error("“locked.mov” can’t be read."));
+  await vi.waitFor(async () => expect(await problemsShown(page)).toMatchObject([{ name: "locked.mov", error: "“locked.mov” can’t be read." }]));
+  expect(localStorage.getItem(SAVED)).toBeNull();
+});
+
+it.each(["page", "card"])("adds a dropped folder's files to the project it was dropped on, by its %s, though a tab took the window to another computer while the folder was read", async place => {
+  const project = createProject("Interview");
+  const page = await openPage(`/p/${project.id}`);
+  const upload = await import("../../lib/upload");
+  if (place === "page") store.current = { id: project.id, project, media: [] };
+  let read!: () => void;
+  vi.spyOn(page.client.localApi(), "expandMediaPaths").mockImplementation(() => new Promise(resolve => {
+    read = () => resolve({ files: ["/shoot/a.mov"], folders: 2, emptyFolders: [{ name: "Empty", path: "/shoot/Empty" }], fileFolders: { "/shoot/a.mov": "Shoot" } });
+  }));
+  const format = vi.spyOn(page.client.localApi(), "updateProject").mockResolvedValue({ project });
+  const theirs = vi.spyOn(page.client.clientForDevice(STUDIO), "updateProject");
+  vi.mocked(upload.importLocalFile).mockResolvedValue(video("a.mov", 1080, 1920, 24));
+  let uploads!: ReturnType<typeof page.useUploader>;
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const root = createRoot(document.createElement("div"));
+  const card = { id: project.id, name: project.name, settings: project.settings, head: null, mediaCount: 0, poster: null, pendingChanges: 0, openNotes: 0 };
+  const Probe = () => { uploads = page.useUploader(project.id, place === "card" ? card : undefined); return null; };
+  await act(async () => root.render(createElement(Probe)));
+  const dropped = uploads.startPaths(["/shoot"]);
+  await vi.waitFor(() => expect(read).toBeDefined());
+  page.client.setActiveDevice(STUDIO);
+  store.current = null;
+  await act(async () => { read(); await dropped; });
+  expect(importLocalFile.mock.calls.map(call => call.slice(0, 2))).toEqual([[project.id, "/shoot/a.mov"]]);
+  expect(page.sent()).toEqual([]);
+  expect(format).toHaveBeenCalledExactlyOnceWith(project.id, expect.objectContaining({ settings: { width: 1080, height: 1920, aspect: "9:16", fps: 24 } }));
+  expect(theirs).not.toHaveBeenCalled();
+  expect(store.updateProject).not.toHaveBeenCalled();
+  // What there is to say of it waits on that project's page.
+  await act(async () => { page.client.setActiveDevice(""); root.render(createElement(Probe)); });
+  await act(async () => root.render(createElement(() => { uploads = page.useUploader(project.id); return null; })));
+  expect(uploads.items).toMatchObject([{ name: "Empty" }]);
+  await act(async () => root.unmount());
+});
+
+it("hands files left waiting for another computer to this one's engine from Projects, each under one identity", async () => {
+  const at = new Date().toISOString(), importId = crypto.randomUUID();
+  const entry = (source: string) => ({ projectId: "prj", source, at, started: false, destination: STUDIO });
+  localStorage.setItem(LINKED, JSON.stringify([{ ...entry("/clips/a.mov"), started: true, importId }, entry("/clips/b.mov")]));
+  // An older Scarlet saved these with this computer's own, when Settings was open over the project.
+  localStorage.setItem(SAVED, JSON.stringify([entry("/clips/c.mov")]));
+  const { resumeAllImports, sent, handedOver } = await openPage("/");
+  // The engine is gone before it can answer.
+  handedOver.mockRejectedValue(new TypeError("Failed to fetch"));
+  await resumeAllImports();
+  await vi.waitFor(() => expect(sent()).toHaveLength(2));
+  const saved = JSON.parse(localStorage.getItem(LINKED)!) as Array<{ source: string; importId: string }>;
+  expect(saved.map(i => i.source)).toEqual(["/clips/a.mov", "/clips/b.mov", "/clips/c.mov"]);
+  expect(saved[0]!.importId).toBe(importId);
+  expect(localStorage.getItem(SAVED)).toBeNull();
+
+  handedOver.mockReset().mockImplementation(async () => Response.json({ sends: [] }, { status: 202 }));
+  await vi.waitFor(async () => {
+    await resumeAllImports();
+    expect(localStorage.getItem(LINKED)).toBeNull();
+  });
+  expect(sent()).toEqual([["/api/devices/sends", { destination: STUDIO, projectId: "prj", sources: saved.map(i => i.source), importIds: saved.map(i => i.importId) }]]);
+  expect(importLocalFile).not.toHaveBeenCalled();
+});
+
+it.each([true, false])("sends the files saved for another computer that can be read, and keeps one that can't until that computer's page can say so, the window loaded again = %s", async again => {
+  const at = new Date().toISOString();
+  const saved = ["a", "gone", "b"].map(name => ({ projectId: "prj", source: `/clips/${name}.mov`, at, started: true, importId: crypto.randomUUID(), destination: STUDIO }));
+  localStorage.setItem(LINKED, JSON.stringify(saved));
+  // The engine takes none of the files while one can't be read, and names it.
+  const engine = async (_url: string, init?: RequestInit) => {
+    const { sources } = JSON.parse(String(init?.body ?? "{}")) as { sources?: string[] };
+    const unreadable = sources?.filter(source => source === saved[1]!.source) ?? [];
+    return unreadable.length
+      ? Response.json({ error: { code: "file_path", message: "“gone.mov” can’t be read on this computer.", details: { unreadable } } }, { status: 400 })
+      : Response.json({ sends: [] }, { status: 202 });
+  };
+  const away = await openPage("/");
+  away.handedOver.mockImplementation(engine);
+  await away.resumeAllImports();
+  await vi.waitFor(() => expect(JSON.parse(localStorage.getItem(LINKED)!)).toEqual([saved[1]]));
+  // It isn't tried again and again from Projects, where nothing can say why.
+  await away.resumeAllImports();
+  expect(away.sent().map(([, body]) => [body.sources, body.importIds])).toEqual([saved, [saved[0]!, saved[2]!]]
+    .map(files => [files.map(i => i.source), files.map(i => i.importId)]));
+
+  const back = await goBack(away, STUDIO, again);
+  back.handedOver.mockImplementation(engine);
+  await back.resumeAllImports();
+  await back.resumeImports("prj", []);
+  await vi.waitFor(async () => expect(await problemsShown(back)).toMatchObject([{ name: "gone.mov", error: "“gone.mov” can’t be read on this computer." }]));
+  expect(localStorage.getItem(LINKED)).toBeNull();
+});
+
 it.each([true, false])("retries a resumed format save after another disconnect, with all files already imported = %s", async allArrived => {
   const project = createProject("Portrait");
   const file = { ...video("phone.mov", 1080, 1920, 24), importId: crypto.randomUUID() };
@@ -445,10 +726,12 @@ it("keeps the rest of a batch on this computer's list while a tab shows another 
   const studio = "11111111-1111-4111-8111-111111111111";
   const { enqueueImports } = await import("./UploadDropzone");
   const { pendingImports } = await import("../../lib/pendingImports");
+  const { setActiveDevice } = await import("../../lib/client");
   let release!: () => void;
   importLocalFile.mockImplementationOnce(() => new Promise(resolve => { release = () => resolve({ id: "med_a", name: "a.mov" } as unknown as MediaAsset); }));
   const job = enqueueImports("prj", ["/clips/a.mov", "/clips/b.mov"]);
   await vi.waitFor(() => expect(importLocalFile).toHaveBeenCalledTimes(1));
+  setActiveDevice(studio);
   window.history.replaceState(null, "", `/p/prj_there?device=${studio}`);
   try {
     expect(pendingImports("prj")).toEqual([]);
@@ -458,7 +741,7 @@ it("keeps the rest of a batch on this computer's list while a tab shows another 
     expect(importLocalFile.mock.calls.map(call => call.slice(0, 2))).toEqual([["prj", "/clips/a.mov"], ["prj", "/clips/b.mov"]]);
     expect(localStorage.getItem(SAVED)).toBeNull();
     expect(localStorage.getItem(`${SAVED}.${studio}`)).toBeNull();
-  } finally { window.history.replaceState(null, "", "/"); }
+  } finally { setActiveDevice(""); window.history.replaceState(null, "", "/"); }
 });
 
 it("hands a file on its way to another computer over once, though the window comes back to its project meanwhile", async () => {

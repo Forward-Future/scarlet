@@ -38,6 +38,7 @@ import type {
   Task,
   TaskEvent,
   SettleSkillConflictRequest,
+  UpdateSkillRequest,
   UpsertSkillRequest,
   User,
   VersionSummary,
@@ -1059,13 +1060,14 @@ export class MockClient implements ScarletApi {
     return this.latency(declineLearning(this.store, projectId, learningId), 120);
   }
 
-  async updateSkill(skillId: string, body: Partial<UpsertSkillRequest>): Promise<{ skill: Skill }> {
+  async updateSkill(skillId: string, body: UpdateSkillRequest): Promise<{ skill: Skill }> {
     this.requireAuth();
     return this.latency(updateSkill(this.store, skillId, body), 200);
   }
   async deleteSkill(skillId: string): Promise<Record<string, never>> {
     this.requireAuth();
     this.store.db.skills = this.store.db.skills.filter((s) => s.id !== skillId);
+    this.store.emit({ type: "skill.deleted", skillId });
     return this.latency({});
   }
   async styleGuides(): Promise<{ styleGuides: import("@scarlet/shared").StyleGuideRecord[] }> {

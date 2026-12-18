@@ -1,39 +1,52 @@
 // All offsets into the file are local seconds. origin maps local zero to the
 // source or version time displayed to the editor (e.g. a rendered segment).
 import { randomUUID } from "node:crypto";
-import { readFile, rm, stat } from "node:fs/promises";
+import { readFile, stat } from "node:fs/promises";
 import { join } from "node:path";
 import type { TimeRange } from "@scarlet/timeline";
 import { FFMPEG_QUIET_ARGS, LOCAL_MEDIA_INPUT, SOURCE_AUDIO_CLOCK, even, failureReason, ffSeconds, FfmpegError, hardwarePictureTimeout, hasDrawtext, resolveFfmpeg, runCapture } from "./exec.js";
 import { drawtextFontArg } from "./fonts.js";
+import { removeTemporary } from "./heldFile.js";
 import { CUDA_FRAMES_INPUT, VIDEOTOOLBOX_INPUT, rangeInput } from "./mediaInput.js";
-import { withDecoderFallback } from "./probe.js";
+import { heldFrames, pictureInput, sampledInput } from "./pictureSeek.js";
+import { probeMedia, withDecoderFallback, type FfprobeOutput } from "./probe.js";
 import { toneMapFilters, type HdrTransfer, type SdrLook } from "./hdr.js";
 import { logConversionFilters } from "./effects.js";
-import { logInputFilters, type LogConversion } from "./logConversion.js";
+import { colorInputFilters, logInputFilters, type LogConversion } from "./logConversion.js";
+import { JPEG_COLOR } from "./frame.js";
 import { waveformFromPcm } from "./waveform.js";
 import { audioMapArgs, audioMixStreamsFilter, resolveAudioTrack, type HeardAudio } from "./audioTrack.js";
 
-function input(file: string, range: TimeRange, decoder?: SheetOptions["decoder"]) {
+function decodeInput(source: string[], decoder?: SheetOptions["decoder"]) {
   // CUDA frames stay on the GPU until `shrinkFirst` scales them. VideoToolbox frames come back to memory.
   const hardware = decoder === "cuda" ? CUDA_FRAMES_INPUT : decoder ? VIDEOTOOLBOX_INPUT : [];
-  return [...FFMPEG_QUIET_ARGS, ...hardware, ...rangeInput(file, range)];
+  return [...FFMPEG_QUIET_ARGS, ...hardware, ...source];
 }
+const input = (file: string, range: TimeRange) => decodeInput(rangeInput(file, range));
 
 /**
  * On CUDA, scale on the GPU to the size `filter` reads, then bring only those small frames back to memory. Copying
  * whole 4K frames back and scaling them on the CPU was slower than not using the GPU at all: on a 10 s window of a
  * 4K recording, CPU decoding took 2.5 s and 17 s of CPU, and GPU decoding and scaling 1.4 s and 1.5 s of CPU.
  */
-async function inputScaler(file: string, opts: { log?: LogConversion; signal?: AbortSignal }) {
-  const tags = await logInputFilters(file, opts);
-  return (decoder: SheetOptions["decoder"], size: string, filter: string) => decoder === "cuda"
-    ? `scale_cuda=${size}:interp_algo=bicubic:format=yuv420p,hwdownload,format=yuv420p,${filter}`
-    : [...tags, filter].join(",");
+function inputScaler(tags: string[]) {
+  return (decoder: SheetOptions["decoder"], size: string, filter: string) => [
+    ...decoder === "cuda" ? [`scale_cuda=${size}:interp_algo=bicubic:format=yuv420p,hwdownload,format=yuv420p`] : [], ...tags, filter].join(",");
 }
 
-function frameTimes(log: string) {
-  return Array.from(log.matchAll(/\bn:\s*\d+\s+pts:\s*-?\d+\s+pts_time:([-+.\deE]+)/g), m => Number(m[1]));
+/**
+ * How far past a picture's start a time can be and still mean that picture. The tools write times to the millisecond,
+ * and Matroska stores its pictures' own times so.
+ */
+export const ROUNDED_TIME_SLACK = 0.0015;
+
+/**
+ * The time of each picture `showinfo` ("n:   0 pts:  0 pts_time:0") or `metadata` ("frame:0    pts:0  pts_time:0")
+ * wrote about. FFmpeg writes a line in pieces, so another thread's words can stand right before these.
+ */
+export function loggedPictureTimes(log: string, filter: "showinfo" | "metadata"): number[] {
+  return Array.from(log.matchAll(filter === "showinfo" ? /n:\s*\d+\s+pts:\s*-?\d+\s+pts_time:\s*([-+.\deE]+)/g
+    : /frame:\s*\d+\s+pts:\s*-?\d+\s+pts_time:\s*([-+.\deE]+)/g), m => Number(m[1]));
 }
 
 export function sampleTimes(duration: number, fps: number, count: number, scenes: number[], focus?: number) {
@@ -123,6 +136,8 @@ interface SheetOptions {
   sdrLook?: SdrLook;
   /** The file's camera Log conversion: the pictures are shown in ordinary colour, on the CPU, from the original or its preview copy alike. */
   log?: LogConversion;
+  /** The recording's size when the file is a preview copy of it (`FrameOptions.recording`). */
+  recording?: { width?: number; height?: number };
   /** Hears why the window was read the slower way: the GPU could not decode it, or its pictures could not be kept from one read. */
   onFallback?: (reason: string) => void;
 }
@@ -131,7 +146,26 @@ export async function contactSheet(file: string, range: TimeRange, opts: SheetOp
   // CUDA frames stay on the GPU, where a clip stored sideways is not turned, so that clip decodes on the CPU.
   // VideoToolbox frames come back to memory and are turned as usual.
   // An HDR picture is tone-mapped on the CPU, which the bundled builds have no GPU filter for.
-  return withDecoderFallback(file, onCpuForHdr(opts), "window", decoder => sheetFrom(file, range, { ...opts, decoder }));
+  return withDecoderFallback(file, onCpuForHdr(opts), "window", async decoder => {
+    let failed: unknown;
+    const sheet = await sheetFrom(file, range, { ...opts, decoder }).catch((error: unknown) => { failed = error; return undefined; });
+    opts.signal?.throwIfAborted();
+    // Where no picture starts in the window, the read goes on to the first one after it, or fails at the end.
+    if ((sheet && sheet.timestamps[0]! < opts.origin + range.end) || (failed instanceof FfmpegError && failed.killedBy)) return sheet ?? Promise.reject(failed);
+    return await stillSheet(file, range, { ...opts, decoder }).catch(() => undefined) ?? sheet ?? Promise.reject(failed);
+  });
+}
+
+/** What is on screen all through a window that no picture starts in: a screen recorder writes none while nothing moves. */
+async function stillSheet(file: string, range: TimeRange, opts: SheetOptions) {
+  const { input, opening } = await pictureInput(file, range, { signal: opts.signal, compared: true });
+  if (!opening) return;
+  const shrinkFirst = inputScaler(await colorInputFilters(file, opts));
+  const picture = [opening + "showinfo=checksum=0", sheetScale, ...await toneMapFilters(opts.hdr, undefined, opts.sdrLook), ...logConversionFilters(opts.log), JPEG_COLOR, ...heldFrames(0, 0.001, 1, 1)].join(",");
+  const { stdout, stderr } = await runCapture(resolveFfmpeg(), [...decodeInput(input, opts.decoder), "-map", "0:v:0", "-an", "-vf", shrinkFirst(opts.decoder, sheetSize, picture),
+    "-frames:v", "1", "-c:v", "mjpeg", "-q:v", "2", "-f", "image2pipe", "-"], { signal: opts.signal, hardwareTimeoutMs: hardwarePictureTimeout(), maxStdout: 2 * 1024 * 1024 });
+  if (!stdout.length || loggedPictureTimes(stderr, "showinfo").some(at => at >= 0)) return;
+  return { ...await packSheet([stdout], [opts.origin + range.start], false, opts.signal), changedFrames: opts.mode === "activity" ? 0 : undefined };
 }
 
 /** CUDA keeps frames on the GPU, where an HDR picture can't be tone-mapped. VideoToolbox frames come back to memory. */
@@ -159,8 +193,9 @@ async function sheetFrom(file: string, range: TimeRange, opts: SheetOptions) {
 }
 
 async function readSheet(file: string, range: TimeRange, opts: SheetOptions, retainPictures: boolean) {
-  const shrinkFirst = await inputScaler(file, opts);
-  const args = input(file, range, opts.decoder);
+  const shrinkFirst = inputScaler(await colorInputFilters(file, opts));
+  const source = await pictureInput(file, range, { signal: opts.signal }), { opening } = source;
+  const args = decodeInput(source.input, opts.decoder);
   // An HDR picture is tone-mapped once it is sheet-sized, so the model sees what a normal screen shows.
   const toneMap = await toneMapFilters(opts.hdr, undefined, opts.sdrLook);
   // A Log picture is converted once it is sheet-sized too, whether read from the original or its preview copy.
@@ -178,25 +213,26 @@ async function readSheet(file: string, range: TimeRange, opts: SheetOptions, ret
   if (opts.mode !== "uniform") {
     const activity = opts.mode === "activity";
     const filter = activity
-      ? shrinkFirst(opts.decoder, "192:108", activityFilterAt(opts.activityThreshold ?? ACTIVITY_THRESHOLD) + ",metadata=print:key=lavfi.bbox.w:file='pipe\\:2'")
-      : shrinkFirst(opts.decoder, "160:-2", "scale=160:-2,select='gt(scene,0.22)',showinfo=checksum=0");
+      ? shrinkFirst(opts.decoder, "192:108", opening + activityFilterAt(opts.activityThreshold ?? ACTIVITY_THRESHOLD) + ",metadata=print:key=lavfi.bbox.w:file='pipe\\:2'")
+      : shrinkFirst(opts.decoder, "160:-2", opening + "scale=160:-2,select='gt(scene,0.22)',showinfo=checksum=0");
     const tiles = retainPictures ? ["-map", "0:v:0", "-an", "-vf",
-      shrinkFirst(opts.decoder, sheetSize, toneMap.length || fromLog.length ? [sheetScale, ...toneMap, ...fromLog, "scale=out_range=pc", "format=yuv420p"].join(",")
-        : sheetScale + ":out_range=pc,format=yuv420p|yuv422p|yuv444p"), "-fps_mode", "passthrough",
+      shrinkFirst(opts.decoder, sheetSize, opening + [sheetScale, ...toneMap, ...fromLog, JPEG_COLOR,
+        toneMap.length || fromLog.length ? "format=yuv420p" : "format=yuv420p|yuv422p|yuv444p"].join(",")), "-fps_mode", "passthrough",
       "-enc_time_base", "demux", "-threads", "1", "-c:v", "rawvideo", "-f", "nut", "pipe:1"] : [];
     const scan = await runCapture(bin, [...args, ...(activity ? ["-map", "0:v:0"] : []), "-an", "-vf", filter,
       "-f", "null", "-", ...tiles], { ...optsIO, maxStdout: 48 * 1024 * 1024 });
-    if (activity) changes = Array.from(scan.stderr.matchAll(/^frame:.*?pts_time:([-+.\deE]+)/gm), m => Number(m[1]));
-    else scenes = frameTimes(scan.stderr);
+    if (activity) changes = loggedPictureTimes(scan.stderr, "metadata");
+    else scenes = loggedPictureTimes(scan.stderr, "showinfo");
     if (retainPictures) pictures = scan.stdout;
   }
   const times = sampleTimes(duration, opts.fps, opts.count, changes ?? scenes,
     opts.focus === undefined ? undefined : opts.focus - origin);
   const labels = await hasDrawtext(bin);
-  const graph = selectedSheet(duration, times, origin, labels, pictures ? [] : [...toneMap, ...fromLog]);
+  // Kept pictures have their colour already.
+  const graph = selectedSheet(duration, times, origin, labels, pictures ? [] : [...toneMap, ...fromLog, JPEG_COLOR]);
   const selectedInput = pictures
     ? [...FFMPEG_QUIET_ARGS, "-copyts", "-color_range", "pc", "-f", "nut", "-i", "pipe:0"] : args;
-  const { stdout, stderr } = await runCapture(bin, [...selectedInput, "-map", "0:v:0", "-an", "-vf", pictures ? graph : shrinkFirst(opts.decoder, sheetSize, graph),
+  const { stdout, stderr } = await runCapture(bin, [...selectedInput, "-map", "0:v:0", "-an", "-vf", pictures ? graph : shrinkFirst(opts.decoder, sheetSize, opening + graph),
     "-frames:v", "1", "-c:v", "mjpeg", "-q:v", "4", "-f", "image2pipe", "-"], { ...optsIO, stdin: pictures });
   return { ...sheetResult(stdout, stderr, times.length), changedFrames: changes?.length, ...!labels && { note: UNLABELLED_SHEET } };
 }
@@ -206,18 +242,20 @@ async function readSheet(file: string, range: TimeRange, opts: SheetOptions, ret
  * target, with its actual PTS, as `selectedSheet` picks them from a read-through.
  */
 async function seekSheet(file: string, range: TimeRange, opts: SheetOptions) {
-  const shrinkFirst = await inputScaler(file, opts);
+  const shrinkFirst = inputScaler(await colorInputFilters(file, opts));
   const duration = range.end - range.start, start = opts.origin + range.start;
-  const picture = [sheetScale, ...await toneMapFilters(opts.hdr, undefined, opts.sdrLook), ...logConversionFilters(opts.log), "showinfo=checksum=0"].join(",");
+  const picture = [sheetScale, ...await toneMapFilters(opts.hdr, undefined, opts.sdrLook), ...logConversionFilters(opts.log), JPEG_COLOR, "showinfo=checksum=0"].join(",");
   const times = sampleTimes(duration, opts.fps, opts.count, [], opts.focus === undefined ? undefined : opts.focus - start);
   const frames: Buffer[] = [], timestamps: number[] = [];
   for (const time of times) {
     // The file's own timestamps, from its start (`-copyts -start_at_zero`): a time measured from each seek would carry
     // that seek's rounding into the stream's time base, and label 145.6 s as 145.599974.
-    const { stdout, stderr } = await runCapture(resolveFfmpeg(), [...input(file, { start: range.start + time, end: range.end }, opts.decoder),
-      "-copyts", "-start_at_zero", "-map", "0:v:0", "-an", "-vf", shrinkFirst(opts.decoder, sheetSize, picture),
+    const from = range.start + Math.max(0, time - ROUNDED_TIME_SLACK);
+    const source = await pictureInput(file, { start: from, end: range.end }, { signal: opts.signal, clock: from });
+    const { stdout, stderr } = await runCapture(resolveFfmpeg(), [...decodeInput(source.input, opts.decoder),
+      "-copyts", "-start_at_zero", "-map", "0:v:0", "-an", "-vf", shrinkFirst(opts.decoder, sheetSize, source.opening + picture),
       "-frames:v", "1", "-c:v", "mjpeg", "-q:v", "2", "-f", "image2pipe", "-"], { signal: opts.signal, hardwareTimeoutMs: hardwarePictureTimeout(), maxStdout: 2 * 1024 * 1024 });
-    const [at] = frameTimes(stderr);
+    const [at] = loggedPictureTimes(stderr, "showinfo");
     if (!stdout.length || at === undefined) continue;
     // Two targets can land on one displayed frame across a still stretch of a screen recording: it is kept once, as
     // `selectedSheet` keeps it.
@@ -231,9 +269,9 @@ async function seekSheet(file: string, range: TimeRange, opts: SheetOptions) {
 }
 
 /** Select the first displayed frame crossing each target and report its actual PTS. */
-function selectedSheet(duration: number, times: number[], origin: number, labels: boolean, toneMap: string[] = []) {
+function selectedSheet(duration: number, times: number[], origin: number, labels: boolean, toneMap: string[]) {
   const select = ["isnan(prev_t)", ...times.slice(1).map(t => {
-    const threshold = Math.max(0, t - 0.00001).toFixed(6);
+    const threshold = Math.max(0, t - ROUNDED_TIME_SLACK).toFixed(6);
     return `lt(prev_t,${threshold})*gte(t,${threshold})`;
   })].join("+");
   return [`trim=duration=${duration}`, `select='${select}'`, "settb=AVTB",
@@ -241,7 +279,7 @@ function selectedSheet(duration: number, times: number[], origin: number, labels
 }
 
 function sheetResult(picture: Buffer, log: string, count: number) {
-  const timestamps = frameTimes(log);
+  const timestamps = loggedPictureTimes(log, "showinfo");
   if (!picture.length || !timestamps.length) throw new Error("No video frame decoded in this window.");
   return { timestamps, columns: Math.min(3, count), jpeg: picture.toString("base64") };
 }
@@ -276,10 +314,11 @@ export async function pictureActivity(file: string, range: TimeRange, opts: Acti
 }
 
 async function activityFrom(file: string, range: TimeRange, opts: ActivityOptions): Promise<PictureActivity> {
-  const shrinkFirst = await inputScaler(file, opts);
+  const shrinkFirst = inputScaler(await logInputFilters(file, opts));
+  const source = await pictureInput(file, range, { signal: opts.signal, compared: true });
   // Ignore metadata carried in by the recording. The marker emits one record per measured frame, even when
   // no box was found, so a static high-frame-rate window consumes the same frame budget as moving footage.
-  const filter = shrinkFirst(opts.decoder, "192:108", "metadata=mode=delete," + activityFilterAt(opts.threshold ?? ACTIVITY_THRESHOLD) +
+  const filter = shrinkFirst(opts.decoder, "192:108", source.opening + "metadata=mode=delete," + activityFilterAt(opts.threshold ?? ACTIVITY_THRESHOLD) +
     ",metadata=mode=add:key=scarlet.activity:value=1,metadata=print:file='pipe\\:2'");
   const origin = opts.origin + range.start;
   const bins = new Uint32Array(192 * 108 + 1);
@@ -288,13 +327,13 @@ async function activityFrom(file: string, range: TimeRange, opts: ActivityOption
   let at = NaN, width = 0, height = 0;
   const record = () => {
     const area = width * height;
-    if (!Number.isFinite(at) || !area || area >= bins.length) return;
+    if (!(at >= 0) || !area || area >= bins.length) return;
     bins[area] = bins[area]! + 1;
     changed++;
     last = origin + at;
     if (area > largest) { largest = area; largestAt = last; }
   };
-  await runCapture(resolveFfmpeg(), [...input(file, range, opts.decoder), "-loglevel", "error", "-map", "0:v:0", "-an", "-vf", filter, "-f", "null", "-"], {
+  await runCapture(resolveFfmpeg(), [...decodeInput(source.input, opts.decoder), "-loglevel", "error", "-map", "0:v:0", "-an", "-vf", filter, "-f", "null", "-"], {
     signal: opts.signal, hardwareTimeoutMs: hardwarePictureTimeout(range.end - range.start), maxStdout: 1024 * 1024, maxStderr: 4 * 1024 * 1024,
     onStderrLine(line) {
       if (line.startsWith("frame:")) {
@@ -350,7 +389,7 @@ export async function reviewWindow(file: string, range: TimeRange,
   const audio = opts.includeAudio ? scratch + ".pcm" : undefined;
   const labels = await hasDrawtext();
   try {
-    const sheet = ["-map", "0:v:0", "-an", "-vf", selectedSheet(duration, times, start, labels),
+    const sheet = ["-map", "0:v:0", "-an", "-vf", [...await colorInputFilters(file, opts), selectedSheet(duration, times, start, labels, [JPEG_COLOR])].join(","),
       "-frames:v", "1", "-c:v", "mjpeg", "-q:v", "4", "-f", "image2", "-update", "1", picture];
     const { stdout, stderr } = await readReview(file, range, opts.signal, sheet, opts.audio, audio);
     // ffmpeg writes no picture when the window decodes no frame: sheetResult then says so instead of naming a temp file.
@@ -358,7 +397,7 @@ export async function reviewWindow(file: string, range: TimeRange,
     const [jpeg, audition] = await Promise.all([sheetPicture, audio && readFile(audio)]);
     return { ...sheetResult(jpeg, stderr, times.length), events: reviewEvents(stderr, stdout, range, opts.origin),
       wav: audition ? wavFromPcm(audition) : undefined, ...!labels && { note: UNLABELLED_SHEET } };
-  } finally { await Promise.all([rm(picture, { force: true }), audio && rm(audio, { force: true })]); }
+  } finally { await Promise.all([removeTemporary(picture), audio && removeTemporary(audio)]); }
 }
 
 function reviewEvents(stderr: string, pcm: Buffer, range: TimeRange, origin: number) {
@@ -451,6 +490,8 @@ export interface WatchClipOptions {
    * a 4K recording decodes about six times faster from its preview copy. The sound still comes from the file.
    */
   picture?: { file: string; start: number };
+  /** The recording's size, for the colour of that copy (`FrameOptions.recording`). */
+  recording?: { width?: number; height?: number };
   /** The file's HDR transfer: the picture is tone-mapped to SDR, so the model sees what a normal screen shows. */
   hdr?: HdrTransfer;
   /** How the file's HLG picture becomes SDR (`MediaAsset.color.sdrLook`): as the phone that recorded it shows it. */
@@ -480,15 +521,16 @@ export async function watchClip(file: string, range: TimeRange, opts: WatchClipO
   const corner = await hasDrawtext()
     ? [`drawtext=${drawtextFontArg()}:text='${opts.clock} %{pts\\:hms\\:${opts.origin.toFixed(3)}}':fontsize=h/24:fontcolor=white:box=1:boxcolor=black@0.6:boxborderw=4:x=8:y=8`]
     : [];
+  const copy = opts.picture ?? { file, start: 0 };
   // At speed, five frames a second. Slowed, two of the clip's frames for each picture the model takes of it (capped at 60 fps).
-  const picture = [...await logInputFilters(opts.picture?.file ?? file, opts), "scale=-2:'min(360,ih)'", ...toneMap, ...logConversionFilters(opts.log), `fps=${slow > 1 ? Math.min(60, 2 * slow) : 5}`, "format=yuv420p", ...corner, ...(slow > 1 ? [`setpts=${slow}*PTS`] : [])].join(",");
+  const source = await sampledInput(copy.file, { start: range.start - copy.start, end: range.end - copy.start }, slow > 1 ? Math.min(60, 2 * slow) : 5, { signal: opts.signal });
+  const picture = [...await colorInputFilters(copy.file, opts), "scale=-2:'min(360,ih)'", ...toneMap, ...logConversionFilters(opts.log), source.sample, "format=yuv420p", ...corner, ...(slow > 1 ? [`setpts=${slow}*PTS`] : [])].join(",");
   const silent = opts.audio === false || slow > 1;
-  // The picture is the first input. With a copy for it, the file is the second, read for its sound alone.
-  const copy = opts.picture;
-  const inputs = copy
-    ? [...input(copy.file, { start: range.start - copy.start, end: range.end - copy.start }), ...(silent ? [] : rangeInput(file, range))]
-    : input(file, range);
-  const sound = silent ? ["-an"] : audioMapArgs(opts.audio || undefined, { input: copy ? 1 : 0, filters: `${SOURCE_AUDIO_CLOCK},apad=whole_dur=${seconds}` });
+  // The picture is the first input. With a copy for it, or a read that starts early, the file is the second, read for
+  // its sound alone.
+  const apart = !!opts.picture || source.early;
+  const inputs = [...decodeInput(source.input), ...(silent || !apart ? [] : rangeInput(file, range))];
+  const sound = silent ? ["-an"] : audioMapArgs(opts.audio || undefined, { input: apart ? 1 : 0, filters: `${SOURCE_AUDIO_CLOCK},apad=whole_dur=${seconds}` });
   const out = join(opts.tempDir, `watch-${randomUUID()}.mp4`);
   try {
     await runCapture(resolveFfmpeg(), [...inputs, "-map", "0:v:0", "-vf", picture, ...sound,
@@ -497,7 +539,7 @@ export async function watchClip(file: string, range: TimeRange, opts: WatchClipO
     if (opts.maxBytes !== undefined && (await stat(out)).size > opts.maxBytes) throw new WatchClipTooLargeError("This clip is too large to open.");
     return { mp4: await readFile(out, { signal: opts.signal }), labelled: corner.length > 0 };
   } finally {
-    await rm(out, { force: true });
+    await removeTemporary(out);
   }
 }
 
@@ -531,6 +573,12 @@ export interface ScreenFrameOptions {
   sdrLook?: SdrLook;
   signal?: AbortSignal;
   onFallback?: (reason: string) => void;
+  /**
+   * Read every frame instead of `fps` a second, and hear the source second each one starts at: `range.start + i / fps`
+   * can be up to a whole turn before it. A frame's second and its picture come in either order. A recording that
+   * stands still gives the ones from before the window too, up to the one on screen as it starts.
+   */
+  onSecond?: (index: number, at: number) => void;
 }
 
 /**
@@ -554,21 +602,41 @@ export async function screenFrames(file: string, range: TimeRange, opts: ScreenF
 const FRAME_SLICE_MS = 8;
 
 async function framesFrom(file: string, range: TimeRange, opts: ScreenFrameOptions, onFrame: (index: number, rgb: Buffer) => void | Promise<void>) {
-  const { width, height } = opts;
+  const { width, height, onSecond } = opts;
   const toneMap = (await toneMapFilters(opts.hdr, undefined, opts.sdrLook)).map(f => f + ",").join("");
-  const shrinkFirst = await inputScaler(file, opts);
-  const filter = shrinkFirst(opts.decoder, `${width}:${height}`, `fps=${opts.fps}:round=down,scale=${width}:${height}:flags=area,${toneMap}format=rgb24`);
-  return captureRgbFrames([...input(file, range, opts.decoder), "-loglevel", "error", "-map", "0:v:0", "-an", "-vf", filter], opts, onFrame);
+  const shrinkFirst = inputScaler(await logInputFilters(file, opts));
+  const args = (source: string[], pick: string) => [...decodeInput(source, opts.decoder), "-loglevel", "error", "-map", "0:v:0", "-an", "-vf",
+    shrinkFirst(opts.decoder, `${width}:${height}`, `${pick},scale=${width}:${height}:flags=area,${toneMap}format=rgb24`)];
+  if (!onSecond) {
+    const { input, sample } = await sampledInput(file, range, opts.fps, { round: "down", signal: opts.signal });
+    return captureRgbFrames(args(input, sample), opts, onFrame);
+  }
+  // `-copyts` keeps the file's own timestamps. Counted from the seek, they would round to the file's time base again.
+  const { raw } = await probeMedia(file, { signal: opts.signal });
+  const origin = Number((raw as FfprobeOutput).format?.start_time) || 0;
+  const { input, opening } = await pictureInput(file, range, { signal: opts.signal, clock: origin + range.start, compared: true });
+  let timed = 0;
+  // Every frame leaves a line in the log with its time in whole microseconds: older FFmpegs round the seconds beside it.
+  const frames = await captureRgbFrames([...args(input, opening + "settb=AVTB,metadata=mode=delete,metadata=mode=add:key=scarlet.frame:value=1,metadata=print:file='pipe\\:2':direct=1"),
+    "-copyts", "-fps_mode", "passthrough"], { ...opts, onStderrLine(line) {
+    // A damaged frame's error can begin on the same line: FFmpeg's decoder writes to the log from its own threads.
+    const frame = /\bframe:\s*(\d+)\s+pts:\s*(-?\d+)/.exec(line);
+    if (!frame) return;
+    timed++;
+    onSecond(Number(frame[1]), Number(frame[2]) / 1e6 - origin);
+  } }, onFrame);
+  if (timed < frames) throw new Error("This window's frames came without their times.");
+  return frames;
 }
 
 /** Stream complete RGB24 frames from a file or composed timeline, yielding between batches. */
-export async function captureRgbFrames(args: string[], opts: Pick<ScreenFrameOptions, "width" | "height" | "signal">,
+export async function captureRgbFrames(args: string[], opts: Pick<ScreenFrameOptions, "width" | "height" | "signal"> & { onStderrLine?: (line: string) => void },
   onFrame: (index: number, rgb: Buffer) => void | Promise<void>) {
   const size = opts.width * opts.height * 3;
   let pending: Buffer[] = [], held = 0, index = 0;
   let sliceStart = performance.now();
   await runCapture(resolveFfmpeg(), [...args, "-f", "rawvideo", "-pix_fmt", "rgb24", "-"], {
-    signal: opts.signal, maxStderr: 256 * 1024,
+    signal: opts.signal, maxStderr: opts.onStderrLine ? Infinity : 256 * 1024, onStderrLine: opts.onStderrLine,
     onStdoutChunk(chunk) {
       pending.push(chunk);
       held += chunk.length;

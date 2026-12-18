@@ -122,8 +122,9 @@ export async function deviceCall<T>(path:string, method="GET", body?:unknown):Pr
   const cx=localApi();
   const r=await loggedFetch(cx.url("/devices"+path), {method, headers:{
     authorization:"Bearer "+cx.token,...(body!==undefined&&{"content-type":"application/json"})},body:body===undefined?undefined:JSON.stringify(body)});
-  const reply=r.status === 204 ? undefined : await r.json();
-  if (!r.ok) throw new ScarletApiError(r.status, reply?.error?.code ?? "device_error", reply?.error?.message || "Couldn’t reach the device.");
+  // A refusal from the network helper is plain words, and an engine that is closing sends none.
+  const reply=r.status === 204 ? undefined : await (r.ok ? r.json() : r.json().catch(() => undefined));
+  if (!r.ok) throw new ScarletApiError(r.status, reply?.error?.code ?? "device_error", reply?.error?.message || "Couldn’t reach the device.", reply?.error?.details);
   return reply as T;
 }
 export const devicesAvailable = IS_DESKTOP && !IS_MOCK;

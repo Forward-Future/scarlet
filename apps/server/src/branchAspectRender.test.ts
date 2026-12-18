@@ -109,4 +109,4 @@ it("renders 16:9 on main and 9:16 on a vertical version within the same project 
   });
   expect(backMain.status).toBe(200);
   expect(backMain.json.project.settings).toMatchObject({ aspect: "16:9", width: 320, height: 180 });
-}, 60_000);
+});

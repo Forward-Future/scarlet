@@ -13,15 +13,18 @@
  * Chrome is driven over the DevTools protocol on a pipe (`--remote-debugging-pipe`): no port, no extra dependency.
  */
 import { createHash } from "node:crypto";
-import { rename, rm, writeFile } from "node:fs/promises";
+import { writeFile } from "node:fs/promises";
 import { availableParallelism } from "node:os";
 import path from "node:path";
 import {
+  ask,
   ChromeNotFound,
   chromeCandidates,
   closePage,
   evaluate,
+  filesArrive,
   findChrome,
+  GraphicPageError,
   hasChrome,
   inBrowser,
   openPage,
@@ -32,8 +35,9 @@ import {
   type CdpPage,
   type GraphicPageOptions,
 } from "./chromeCdp.js";
-import { AbortError, FFMPEG_BASE_ARGS, even, fnum, logElapsed, logRender, resolveFfmpeg, runCapture } from "./exec.js";
+import { FFMPEG_BASE_ARGS, even, fnum, logElapsed, logRender, resolveFfmpeg, runCapture } from "./exec.js";
 import { encodeStill, FrameEncoder, PictureMovie } from "./graphicEncoder.js";
+import { removeTemporary, renameWithRetry } from "./heldFile.js";
 import { PRORES_INPUT } from "./mediaInput.js";
 import { renderBatch } from "./segmentUtils.js";
 import { pdfPageCount, pdfPages, renderPdfDocument } from "./pdf.js";
@@ -44,7 +48,7 @@ import { stackPngs } from "./pngStack.js";
 import { isImagePath } from "./probe.js";
 import { isAllowedPublicRequestUrl, startPublicWebProxy } from "./publicWebProxy.js";
 
-export { ChromeNotFound, chromeCandidates, findChrome, hasChrome, pdfPageCount, pdfPages, renderPdfDocument, pngIsFullyOpaque, type GraphicPageOptions };
+export { ChromeNotFound, chromeCandidates, findChrome, GraphicPageError, hasChrome, pdfPageCount, pdfPages, renderPdfDocument, pngIsFullyOpaque, type GraphicPageOptions };
 
 /**
  * The codec a transparent animated graphic is written in: ProRes 4444 keeps the alpha, and every ffmpeg Scarlet runs
@@ -139,7 +143,15 @@ const GRAPHIC_CLOCK_GUARD = String.raw`(() => {
     for (const cancel of rafCancels.values()) cancel();
     rafCancels.clear();
   };
+  // Nothing outside a closed shadow root can see what changes in it.
+  let closedRoots = false;
+  const attachShadow = Element.prototype.attachShadow;
+  Element.prototype.attachShadow = function (init) {
+    if (init?.mode === "closed") closedRoots = true;
+    return attachShadow.call(this, init);
+  };
   window.__scarletClock = {
+    hasClosedRoots: () => closedRoots,
     freeze() {
       frozen = true;
       cancelRafs();
@@ -180,6 +192,8 @@ const GRAPHIC_CLOCK_GUARD = String.raw`(() => {
 
 /** Runs in the page once it has loaded: waits for its fonts and pictures, pauses its clock, and finds fonts it asked for and didn't get. */
 const prepareScript = (clockScale: number) => String.raw`(async () => {
+  // A lazy picture in a scene that isn't shown yet doesn't start to load, and decode() below would wait for it.
+  for (const img of document.querySelectorAll('img[loading="lazy"]')) img.loading = "eager";
   const disableTransitions = () => {
     if (document.getElementById("__scarlet_no_transitions")) return;
     const style = document.createElement("style");
@@ -203,10 +217,16 @@ const prepareScript = (clockScale: number) => String.raw`(async () => {
   };
   settleAnimations(freezeIfSeek());
   await document.fonts.ready;
-  await Promise.all([...document.images].map(img => img.decode().catch(() => undefined)));
+  const unread = new Set();
+  // A placeholder such as src="#" is the page's own address, which does arrive.
+  const address = (url) => url.split(/[?#]/, 1)[0];
+  const arrived = (url) => address(url) !== address(location.href) && performance.getEntriesByName(url).some(e => e.responseStatus === 200);
+  await Promise.all([...document.images].map(img => img.decode().catch(() => {
+    if (img.complete && !img.naturalWidth && arrived(img.currentSrc)) unread.add(img.currentSrc);
+  })));
   settleAnimations(freezeIfSeek());
   const hasDynamicMedia = () => {
-    if (document.getAnimations().length) return true;
+    if (document.getAnimations().length || window.__scarletClock?.hasClosedRoots() || CSS.highlights?.size) return true;
     if (document.querySelector("canvas, video, audio, iframe, object, embed, marquee, animate, animateTransform, animateMotion, set, input, textarea, select")) return true;
     for (const img of document.images) {
       if (/\.(gif|apng)\b|image\/(gif|apng)/i.test(img.currentSrc || img.src || "")) return true;
@@ -216,7 +236,8 @@ const prepareScript = (clockScale: number) => String.raw`(async () => {
   const sheetState = () => {
     let out = "";
     try {
-      for (const s of document.styleSheets) {
+      for (const s of [...document.styleSheets, ...document.adoptedStyleSheets]) {
+        out += s.disabled + s.media.mediaText + "\n";
         for (const r of s.cssRules) {
           const t = r.cssText;
           if (/\.(gif|apng)\b|image\/(gif|apng)/i.test(t)) return null;
@@ -234,6 +255,10 @@ const prepareScript = (clockScale: number) => String.raw`(async () => {
     }
     return out;
   };
+  // Shapes moved by their own properties (x.baseVal, points): their markup follows, and no observer hears of it.
+  const drawings = () => Array.from(document.querySelectorAll("svg"), svg => svg.outerHTML).join("");
+  // As the frame before left them, when it looked. Writing out a large map takes a while, so each frame does it once.
+  let lastDrawings = null;
   let mutObs = null;
   let pendingRecords = [];
   const ensureObserver = () => {
@@ -244,14 +269,20 @@ const prepareScript = (clockScale: number) => String.raw`(async () => {
     });
     return mutObs;
   };
+  // Clips still looking for the moment they were sought to, or for their first picture. One with preload="none", or no file to play, never finds any.
+  const lateClips = new WeakSet();
+  const clipsBusy = () => [...document.querySelectorAll("video")].filter(v => !v.error && !lateClips.has(v) &&
+    (v.seeking || (v.readyState < 2 && v.preload !== "none" && (v.networkState === 1 || v.networkState === 2))));
   window.__scarletFrame = async (ms, waitPaint = true, detectChange = false) => {
     ms *= ${clockScale};
     const hasSeek = freezeIfSeek();
     let track = Boolean(detectChange && hasSeek && !hasDynamicMedia());
-    let prevSheets = null, prevScroll = null;
+    let prevSheets = null, prevScroll = null, prevDrawings = lastDrawings;
+    lastDrawings = null;
     if (track) {
       prevSheets = sheetState();
       prevScroll = scrollState();
+      prevDrawings ??= drawings();
       if (prevSheets === null || prevScroll === null) track = false;
       else { ensureObserver().takeRecords(); pendingRecords = []; }
     }
@@ -296,12 +327,21 @@ const prepareScript = (clockScale: number) => String.raw`(async () => {
         if (!dirty) {
           const nextSheets = sheetState();
           const nextScroll = scrollState();
-          if (nextSheets !== prevSheets || nextScroll !== prevScroll) dirty = true;
+          if (nextSheets !== prevSheets || nextScroll !== prevScroll || (lastDrawings = drawings()) !== prevDrawings) dirty = true;
         }
       }
       if (!dirty) return false;
     }
     document.body && document.body.getBoundingClientRect();
+    if (hasSeek) noteFonts();
+    if (waitPaint && clipsBusy().length) {
+      const since = performance.now();
+      while (clipsBusy().length && performance.now() - since < 30_000) await new Promise(r => setTimeout(r, 2));
+      for (const v of clipsBusy()) {
+        lateClips.add(v);
+        console.error((v.currentSrc || v.src).split("/").pop() + " took too long to show the moment it was sought to, so it may show another");
+      }
+    }
     // Wait for Chrome to commit and rasterize the sought frame before Page.captureScreenshot reads the surface:
     // under multi-tab 4K rendering in chrome-headless-shell, capturing right after layout can grab frames before
     // newly transformed layers finish painting, making scrolling background text rows flicker out (2026-12-02).
@@ -309,29 +349,42 @@ const prepareScript = (clockScale: number) => String.raw`(async () => {
     return true;
   };
   const generic = new Set(["serif","sans-serif","monospace","cursive","fantasy","system-ui","ui-serif","ui-sans-serif","ui-monospace","ui-rounded","emoji","math","fangsong","-apple-system","blinkmacsystemfont","inherit","initial","unset"]);
-  const asked = new Map();
-  const walker = document.createTreeWalker(document.body || document.documentElement, NodeFilter.SHOW_TEXT);
-  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
-    const text = node.textContent.trim();
-    if (!text || !node.parentElement) continue;
-    const first = getComputedStyle(node.parentElement).fontFamily.split(",")[0].trim().replace(/^["']|["']$/g, "");
-    if (first && !generic.has(first.toLowerCase()) && !asked.has(first)) asked.set(first, text.slice(0, 40));
-  }
+  const asked = new Set(), untried = [];
+  const noteFonts = () => {
+    const walker = document.createTreeWalker(document.body || document.documentElement, NodeFilter.SHOW_TEXT);
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      const text = node.textContent.trim();
+      if (!text || !node.parentElement) continue;
+      const first = getComputedStyle(node.parentElement).fontFamily.split(",")[0].trim().replace(/^["']|["']$/g, "");
+      if (!first || generic.has(first.toLowerCase()) || asked.has(first)) continue;
+      asked.add(first);
+      untried.push({ family: first, sample: text.slice(0, 40) });
+    }
+  };
   const canvas = document.createElement("canvas").getContext("2d");
   const width = (font) => { canvas.font = font; return canvas.measureText("Hamburgefonstiv 0123 WMQ").width; };
+  const isInstalled = (family) => ["monospace", "serif"].some(g => width('72px "' + family + '", ' + g) !== width("72px " + g));
   const missing = [];
-  for (const [family, sample] of asked) {
-    const faces = [...document.fonts].filter(f => f.family.replace(/^["']|["']$/g, "") === family);
-    if (faces.length) {
-      await Promise.all(faces.map(f => f.load().catch(() => undefined)));
-      if (faces.some(f => f.status === "loaded")) continue;
-    } else if (["monospace", "serif"].some(g => width('72px "' + family + '", ' + g) !== width("72px " + g))) continue;
-    missing.push({ family, sample });
-  }
+  const findMissing = async () => {
+    for (const { family, sample } of untried.splice(0)) {
+      const faces = [...document.fonts].filter(f => f.family.replace(/^["']|["']$/g, "") === family);
+      if (faces.length) {
+        // One that never arrives counts as missing.
+        await Promise.race([Promise.all(faces.map(f => f.load().catch(() => undefined))), new Promise(r => setTimeout(r, 30_000))]);
+        if (faces.some(f => f.status === "loaded")) continue;
+      } else if (isInstalled(family)) continue;
+      missing.push({ family, sample });
+    }
+  };
+  noteFonts();
   // With a font missing, which common families this machine does have, so one can be chosen without guessing.
   const common = ["Helvetica Neue","Helvetica","Arial","Avenir Next","Avenir","Futura","Gill Sans","Optima","Verdana","Tahoma","Trebuchet MS","Segoe UI","Calibri","Roboto","Open Sans","Lato","Montserrat","Inter","SF Pro Display","SF Pro Text","Georgia","Times New Roman","Palatino","Baskerville","Didot","Garamond","Menlo","Courier New","DejaVu Sans","Liberation Sans","Noto Sans","Ubuntu"];
-  const installed = missing.length ? common.filter(family => ["monospace", "serif"].some(g => width('72px "' + family + '", ' + g) !== width("72px " + g))) : [];
-  return { missing, installed };
+  // Asked again once the page has been sought: a page can write its words, and name their font, only as it plays.
+  window.__scarletFonts = async () => {
+    await findMissing();
+    return { missing, installed: missing.length ? common.filter(isInstalled) : [] };
+  };
+  return { ...await window.__scarletFonts(), unread: [...unread] };
 })()`;
 
 export interface MissingFont {
@@ -343,7 +396,7 @@ export interface MissingFont {
 
 /**
  * Whether nothing on the page can change with time: no clock of its own, no animation, transition or SVG animation,
- * and nothing that plays by itself. Runs after PREPARE, so every animation the page declares already exists.
+ * and nothing that plays by itself. Runs after `prepareScript`, so every animation the page declares already exists.
  */
 const STILL = String.raw`(() => {
   if (typeof window.scarletSeek === "function" || document.getAnimations().length) return false;
@@ -433,9 +486,23 @@ const OPAQUE_ROOT = String.raw`(() => {
   return backdrop ? "backdrop" : false;
 })()`;
 
-function openGraphicPage(browser: Browser, url: string, size: { width: number; height: number; scale: number }, signal?: AbortSignal): Promise<CdpPage> {
+/** How long a page has to answer each thing it is asked: a page that never does would hold every graphic queued behind it. Captions have the same. */
+const PAGE_ANSWER_MS = 120_000;
+
+/** How Chrome's error ends when it couldn't connect to the page's server. */
+const NOT_CONNECTED = /net::ERR_(PROXY_CONNECTION_FAILED|CONNECTION_\w+|TIMED_OUT|NETWORK_CHANGED)$/;
+
+/**
+ * Open a graphic's page. Scarlet serves it from this computer, so a failed connection says nothing about the graphic,
+ * and on Windows Chrome's first one now and then fails. It is tried twice more. Chrome gives a connection 8 s, so all
+ * three are over in about 25 s. Each try has a tab of its own: Chrome shows an error page in the one that failed.
+ */
+async function openGraphicPage(browser: Browser, url: string, size: { width: number; height: number; scale: number }, opts: Pick<GraphicPageOptions, "signal" | "answerMs">): Promise<CdpPage> {
   const allowedOrigin = new URL(url).origin;
-  return openPage(browser, url, size, signal, {
+  const ms = opts.answerMs ?? PAGE_ANSWER_MS;
+  const open = () => openPage(browser, url, size, opts.signal, {
+    limit: { ms, message: `The graphic's page didn't answer for ${Math.round(ms / 1000)} s, so it was given up on. Its script never ends, or waits for something that never comes: a file that isn't there, or a requestAnimationFrame or setInterval from before window.scarletSeek was called, which stop once the page has loaded.` },
+    followFiles: true,
     beforeNavigateScript: GRAPHIC_CLOCK_GUARD,
     // Hold Chrome's animation clock from navigation. Waiting until load can
     // paint past frame zero or lose a short animation before we can seek it.
@@ -448,17 +515,62 @@ function openGraphicPage(browser: Browser, url: string, size: { width: number; h
       try { return new URL(reqUrl).origin === allowedOrigin; } catch { return false; }
     },
   });
+  for (let more = 2; ; more--) {
+    try {
+      return await open();
+    } catch (error) {
+      const { message } = error as Error;
+      if (!more || !NOT_CONNECTED.test(message)) throw error;
+      logRender(`[graphics] ${message}, so it is tried again`, "page-connection");
+    }
+    await within(new Promise(resolve => setTimeout(resolve, 300)), 5000, "", opts.signal);
+  }
 }
 
 async function prepare(browser: Browser, page: CdpPage, clockScale = 1) {
-  return evaluate<{ missing: MissingFont[]; installed: string[] }>(browser, page, prepareScript(clockScale));
+  const { unread, ...fonts } = await evaluate<{ missing: MissingFont[]; installed: string[]; unread: string[] }>(browser, page, prepareScript(clockScale));
+  // Chrome says so itself when a picture doesn't arrive, and nothing when it arrives in a format it can't read.
+  for (const url of unread) {
+    let name = path.posix.basename(new URL(url).pathname);
+    try { name = decodeURIComponent(name); } catch { /* A stray % is part of the file's name. */ }
+    const line = `${name} couldn't be read as a picture, so its place is empty.`;
+    if (page.problems.length < 10 && !page.problems.includes(line)) page.problems.push(line);
+  }
+  return fonts;
 }
 
 const digest = (png: Buffer) => createHash("sha1").update(png).digest("hex");
 
 async function captureFrame(browser: Browser, page: CdpPage): Promise<Buffer> {
-  const { data } = await browser.send("Page.captureScreenshot", { format: "png", optimizeForSpeed: true, captureBeyondViewport: false, fromSurface: true }, page.sessionId) as { data: string };
+  const { data } = await ask(browser, page, "Page.captureScreenshot", { format: "png", optimizeForSpeed: true, captureBeyondViewport: false, fromSurface: true }) as { data: string };
   return Buffer.from(data, "base64");
+}
+
+/** How long a frame waits for the files it has only now asked for: as long as a page has to load. */
+const LATE_FILES_MS = 30_000;
+
+/**
+ * Wait for what a frame has only now brought in, such as the picture or the font of a later scene, and for Chrome to
+ * draw it. False when there was nothing to wait for. Their arrival isn't a change to the page, so a frame drawn without
+ * them would be held for as long as the page stays as it is. The first that takes too long is reported, and ends the waiting.
+ */
+async function lateFiles(browser: Browser, page: CdpPage): Promise<boolean> {
+  if (!page.loading?.size) return false;
+  const until = performance.now() + LATE_FILES_MS;
+  while (page.loading?.size) {
+    if (!await filesArrive(browser, page, until - performance.now())) {
+      const [url = ""] = page.loading.values();
+      page.problems.push(`${url.split("/").pop()!.slice(0, 80)} was still loading after ${LATE_FILES_MS / 1000} s, so the frames were drawn without waiting for it or for anything after it.`);
+      page.loading = undefined;
+    }
+    await evaluate(browser, page, "window.__scarletClock?.waitPaint()");
+  }
+  return true;
+}
+
+/** The fonts asked for so far that this machine doesn't have, with the words the page has written since it loaded. */
+async function missingSoFar(browser: Browser, page: CdpPage) {
+  return evaluate<{ missing: MissingFont[]; installed: string[] }>(browser, page, "window.__scarletFonts()");
 }
 
 /** A visible piece of a raster image, in original pixels and page pixels, before output scaling. */
@@ -1442,18 +1554,24 @@ interface FrameChecks {
 
 async function seekFrame(browser: Browser, page: CdpPage, ms: number, detectChange = false, checks?: FrameChecks): Promise<boolean> {
   const seek = `window.__scarletFrame(${fnum(ms, 3)}, true, ${detectChange})`;
-  if (!checks?.images && !checks?.legibility) return evaluate<boolean>(browser, page, seek);
+  if (!checks?.images && !checks?.legibility) {
+    const changed = await evaluate<boolean>(browser, page, seek);
+    return await lateFiles(browser, page) || changed;
+  }
   // Inspect in the same trip as the seek when the frame changes, so even short swaps between preview times are covered.
   const fields = [
     "changed",
     ...(checks.images ? [`samples: ${IMAGE_SAMPLES}`] : []),
     ...(checks.legibility ? [`legibility: ${LEGIBILITY_SAMPLES}`] : []),
   ].join(", ");
-  const res = await evaluate<{ changed: boolean; samples?: GraphicImageSample[]; legibility?: GraphicLegibilitySample }>(
+  type Inspected = { changed: boolean; samples?: GraphicImageSample[]; legibility?: GraphicLegibilitySample };
+  let res = await evaluate<Inspected>(
     browser,
     page,
     `${seek}.then(changed => (changed || !${detectChange}) ? { ${fields} } : { changed })`,
   );
+  // A picture that was still loading wasn't there to inspect.
+  if (await lateFiles(browser, page)) res = await evaluate<Inspected>(browser, page, `(changed => ({ ${fields} }))(true)`);
   if (res.samples) checks.images?.(res.samples);
   if (res.legibility) checks.legibility?.(res.legibility);
   return res.changed;
@@ -1564,6 +1682,8 @@ export interface TakenRun extends FrameRun {
   joined?: boolean;
   /** Its frames as a movie, for a codec that can't hold a picture without encoding it again. */
   part?: { file: string; seconds: number };
+  /** The fonts its page had asked for by its end that this machine doesn't have, and which it has. */
+  fonts?: { missing: MissingFont[]; installed: string[] };
 }
 
 /** `total` frames as `count` unbroken runs, in order, of lengths that differ by at most one frame. */
@@ -1634,10 +1754,10 @@ async function joinParts(parts: Array<{ file: string; seconds: number }>, output
       ...FFMPEG_BASE_ARGS, "-y", "-f", "concat", "-safe", "0", "-i", list, "-map", "0:v", "-c", "copy", "-movflags", "+faststart", output,
     ], { signal: opts.signal });
   } catch (error) {
-    await rm(output, { force: true });
+    await removeTemporary(output);
     throw error;
   } finally {
-    await rm(list, { force: true });
+    await removeTemporary(list);
   }
 }
 
@@ -1712,9 +1832,9 @@ async function renderGraphicAttempt(opts: GraphicRenderOptions, started: number,
   return withGraphicBrowsers({ ...opts, extraArgs: GRAPHIC_RENDER_CHROME_ARGS, browsers: mode === "preview" ? 1 : mp4Workers }, async (firstBrowser, url, openBrowser) => {
     const size = { width: opts.width, height: opts.height, scale };
     const slots: Array<{ browser: Browser; page: CdpPage }> = [
-      { browser: firstBrowser, page: await openGraphicPage(firstBrowser, url, size, opts.signal) },
+      { browser: firstBrowser, page: await openGraphicPage(firstBrowser, url, size, opts) },
     ];
-    const { missing: missingFonts, installed: installedFonts } = await prepare(firstBrowser, slots[0]!.page, opts.clockScale);
+    let { missing: missingFonts, installed: installedFonts } = await prepare(firstBrowser, slots[0]!.page, opts.clockScale);
     const hasAnimationHook = await evaluate<boolean>(
       firstBrowser,
       slots[0]!.page,
@@ -1728,8 +1848,8 @@ async function renderGraphicAttempt(opts: GraphicRenderOptions, started: number,
       for (const frame of [...new Set(frames)].sort((a,b) => a-b)) {
         opts.signal?.throwIfAborted();
         const time = frame / opts.fps;
-        await seekFrame(firstBrowser, page, time * 1000);
         try {
+          await seekFrame(firstBrowser, page, time * 1000);
           const { issues, runs } = await evaluate<TextSample>(firstBrowser, page, measureText);
           if (runs.length) issues.push(...textContrast(await captureFrame(firstBrowser, page), scale, runs));
           for (const issue of issues.slice(0, 12)) opts.reportText(issue, time);
@@ -1741,13 +1861,14 @@ async function renderGraphicAttempt(opts: GraphicRenderOptions, started: number,
         if (!hasAnimationHook && await evaluate<boolean>(firstBrowser, page, STILL)) break;
       }
       await closePage(firstBrowser, page);
-      slots[0]!.page = await openGraphicPage(firstBrowser, url, size, opts.signal);
+      slots[0]!.page = await openGraphicPage(firstBrowser, url, size, opts);
       await prepare(firstBrowser, slots[0]!.page, opts.clockScale);
     }
-    const checkLegibility = missingFonts.length ? undefined : opts.checkLegibility;
-    const frameChecks: FrameChecks | undefined = opts.checkImages || checkLegibility
-      ? { images: opts.checkImages, legibility: checkLegibility }
-      : undefined;
+    const checksFor = (missing: readonly MissingFont[]): FrameChecks | undefined => {
+      const checkLegibility = missing.length ? undefined : opts.checkLegibility;
+      return opts.checkImages || checkLegibility ? { images: opts.checkImages, legibility: checkLegibility } : undefined;
+    };
+    let frameChecks = checksFor(missingFonts);
     if (mode === "preview" && checkTimes) {
       // Sample in time order on one page, including any late cues. Return pictures in
       // request order. The full render still steps through and validates every frame.
@@ -1766,13 +1887,15 @@ async function renderGraphicAttempt(opts: GraphicRenderOptions, started: number,
           opts.onProgress?.(files.size / unique.length);
         }
         opts.signal?.throwIfAborted();
+        // Words the page writes only by one of these moments can ask for a font nothing asked for at load.
+        ({ missing: missingFonts, installed: installedFonts } = await missingSoFar(firstBrowser, slots[0]!.page));
         return {
           format: "checks", layout, output: requested.map(frame => files.get(frame)!), frames: total, drawn: files.size,
           missingFonts, installedFonts, problems: [...new Set(slots[0]!.page.problems)].slice(0, 10),
           elapsedMs: Math.round(performance.now() - started),
         };
       } catch (error) {
-        await Promise.allSettled([...files.values()].map(file => rm(file, { force: true })));
+        await Promise.all([...files.values()].map(removeTemporary));
         throw error;
       }
     }
@@ -1823,8 +1946,12 @@ async function renderGraphicAttempt(opts: GraphicRenderOptions, started: number,
       // Probe strictly forward (frame 0 -> 25% -> 50% -> 75% -> last frame) so frame 0 is captured before seeking
       // ahead to the end of the timeline, and discard the probe tab before starting the worker render loop.
       const lastIdx = total - 1;
-      const probeMode = (ms: number, isEnd: boolean) =>
-        evaluate<"solid" | "backdrop" | false>(firstBrowser, slots[0]!.page, `(async () => { await window.__scarletFrame(${fnum(ms, 3)}${isEnd ? ", true" : ""}); return ${OPAQUE_ROOT}; })()`).catch(() => false as const);
+      const rootMode = (seek: string) =>
+        evaluate<"solid" | "backdrop" | false>(firstBrowser, slots[0]!.page, `(async () => { ${seek} return ${OPAQUE_ROOT}; })()`).catch(() => false as const);
+      const probeMode = async (ms: number, isEnd: boolean) => {
+        const mode = await rootMode(`await window.__scarletFrame(${fnum(ms, 3)}${isEnd ? ", true" : ""});`);
+        return await lateFiles(firstBrowser, slots[0]!.page) ? rootMode("") : mode;
+      };
       const firstMode = await probeMode(0, false);
       let rootOpaque = Boolean(firstMode);
       let needPixelSamples = firstMode === "backdrop";
@@ -1876,6 +2003,18 @@ async function renderGraphicAttempt(opts: GraphicRenderOptions, started: number,
       }
     }
 
+    // Words the page writes only as it plays can ask for a font nothing asked for at load. The first frame has been
+    // taken, and the tab isn't drawn from again, so it can be sought across the graphic to find them. For an opaque
+    // page the probes above have been. What fails here is reported as the frames are drawn, if it fails there too.
+    if (!held && await evaluate<boolean>(firstBrowser, slots[0]!.page, 'typeof window.scarletSeek === "function"')) {
+      for (const frac of format === "mp4" ? [] : [0, 0.25, 0.5, 0.75, 1]) {
+        await evaluate(firstBrowser, slots[0]!.page, `window.__scarletFrame(${fnum(((total - 1) * frac / opts.fps) * 1000, 3)}, false)`).catch(() => undefined);
+      }
+      page0Dirty = true;
+      ({ missing: missingFonts, installed: installedFonts } = await missingSoFar(firstBrowser, slots[0]!.page));
+      frameChecks = checksFor(missingFonts);
+    }
+
     // Only frame 0 is kept from the probe: drawn first in a fresh tab, it is the frame a run from 0 draws. Any other
     // probe frame came after a jump across the graphic, and Chrome draws a frame from where its tab was left.
     for (const i of [...prefetched.keys()]) if (i !== 0) prefetched.delete(i);
@@ -1885,7 +2024,7 @@ async function renderGraphicAttempt(opts: GraphicRenderOptions, started: number,
      */
     const settle = (browser: Browser, page: CdpPage) => captureFrame(browser, page);
     const openWorkerPage = async (browser: Browser) => {
-      const page = await openGraphicPage(browser, url, size, opts.signal);
+      const page = await openGraphicPage(browser, url, size, opts);
       await prepare(browser, page, opts.clockScale);
       await settle(browser, page);
       return page;
@@ -2114,6 +2253,7 @@ async function renderGraphicAttempt(opts: GraphicRenderOptions, started: number,
               // A page that leans on an earlier frame can break where it starts part-way. One tab draws it, or says what's wrong.
               throw run.start > 0 && error instanceof PageError ? new NeedsOneTab() : error;
             });
+            run.fonts = await missingSoFar(slot.browser, slot.page);
           }
         } finally {
           drawing.delete(k);
@@ -2141,6 +2281,11 @@ async function renderGraphicAttempt(opts: GraphicRenderOptions, started: number,
         clearTimeout(grace);
         if (failure) throw failure.error;
         const taken = runs as TakenRun[];
+        // Words that were only there between the moments looked at above.
+        for (const { fonts } of taken) {
+          const more = fonts!.missing.filter(({ family }) => !missingFonts.some(m => m.family === family));
+          if (more.length) [missingFonts, installedFonts] = [[...missingFonts, ...more], fonts!.installed];
+        }
         if (samples) {
           // Only a completed check transfers its pictures to the caller. Validation errors,
           // cancellation and alpha retries clean up everything this attempt started writing.
@@ -2166,19 +2311,17 @@ async function renderGraphicAttempt(opts: GraphicRenderOptions, started: number,
           const longHolds = shots.filter(s => s.end - s.start >= 4).map(s => ({ start: s.start / opts.fps, end: s.end / opts.fps }));
           if (longHolds.length) holds = longHolds;
           if (movie) await movie.finish(targetOutput, shots.map(s => ({ picture: s.picture!, frames: s.end - s.start })));
-          else if (taken.length === 1) await rename(taken[0]!.part!.file, targetOutput);
+          else if (taken.length === 1) await renameWithRetry(taken[0]!.part!.file, targetOutput, opts.signal);
           else await joinParts(taken.map(r => r.part!), targetOutput, { ffmpegPath: opts.ffmpegPath, signal: opts.signal });
         }
       } catch (error) {
         // A format retry occurs before assembly, so no final MP4 belongs to this attempt.
-        if (!samples && !(error instanceof NeedsAlpha)) await rm(targetOutput, { force: true });
+        if (!samples && !(error instanceof NeedsAlpha)) await removeTemporary(targetOutput);
         throw error;
       } finally {
         opts.signal?.removeEventListener("abort", stopAll);
         await movie?.discard();
-        // A part left behind is only a temporary file: it never takes the place of the drawing's own result or error.
-        await Promise.all(tempFiles.map(file => rm(file, { force: true, maxRetries: 5, retryDelay: 100 })
-          .catch((error: unknown) => logRender(() => `[graphics] couldn't remove ${path.basename(file)}: ${error instanceof Error ? error.message : String(error)}`))));
+        await Promise.all(tempFiles.map(removeTemporary));
       }
     }
     const problems = [...new Set([...probeProblems, ...slots.flatMap(s => s.page.problems)])].slice(0, 10);
@@ -2199,9 +2342,10 @@ async function renderGraphicAttempt(opts: GraphicRenderOptions, started: number,
 export async function renderGraphicStill(opts: GraphicPageOptions & { time: number; outputWidth?: number }): Promise<{ png: Buffer; missingFonts: MissingFont[]; installedFonts: string[]; problems: string[] }> {
   return withGraphicBrowsers({ ...opts, extraArgs: GRAPHIC_RENDER_CHROME_ARGS }, async (browser, url) => {
     const scale = opts.outputWidth ? opts.outputWidth / opts.width : 1;
-    const page = await openGraphicPage(browser, url, { width: opts.width, height: opts.height, scale }, opts.signal);
-    const { missing: missingFonts, installed: installedFonts } = await prepare(browser, page);
+    const page = await openGraphicPage(browser, url, { width: opts.width, height: opts.height, scale }, opts);
+    await prepare(browser, page);
     const png = await frameAt(browser, page, opts.time * 1000);
+    const { missing: missingFonts, installed: installedFonts } = await missingSoFar(browser, page);
     return { png, missingFonts, installedFonts, problems: page.problems };
   });
 }
@@ -2234,6 +2378,8 @@ export interface PageCaptureOptions {
   colorScheme?: "light" | "dark";
   chromePath?: string;
   signal?: AbortSignal;
+  /** How long each step of taking the picture may take (default `PAGE_STEP_MS`). */
+  stepMs?: number;
 }
 
 export interface PageCaptureTypography {
@@ -2505,9 +2651,8 @@ export async function capturePage(opts: PageCaptureOptions): Promise<PageCapture
       ...(proxy && { extraArgs: [`--proxy-server=${proxy.url}`, "--proxy-bypass-list=<-loopback>"] }),
     }, async browser => {
       const page = await openPage(browser, opts.url, { width: opts.width, height: opts.height, scale }, opts.signal,
-        { allowRequest, loadGraceMs: PAGE_LOAD_GRACE_MS, ...(opts.colorScheme && { colorScheme: opts.colorScheme }) })
-        .catch((error: Error) => { throw error instanceof AbortError ? error : new Error(error.message.replace(/the graphic's page/gi, "the page")); });
-      const step = <T>(work: Promise<T>) => within(work, PAGE_STEP_MS, "The page stopped responding while its picture was taken.", opts.signal);
+        { allowRequest, loadGraceMs: PAGE_LOAD_GRACE_MS, ...(opts.colorScheme && { colorScheme: opts.colorScheme }) });
+      const step = <T>(work: Promise<T>) => within(work, opts.stepMs ?? PAGE_STEP_MS, "The page stopped responding while its picture was taken.", opts.signal);
       await step(browser.send("Emulation.setDefaultBackgroundColorOverride", {}, page.sessionId));
       await within(new Promise(resolve => setTimeout(resolve, 1500)), 5000, "", opts.signal);
       const facts = await step(evaluate<{ title: string; url: string; text: string; height: number; postLinks: string[];
@@ -2573,10 +2718,10 @@ export async function capturePage(opts: PageCaptureOptions): Promise<PageCapture
       // The picture's own size, from its header: what Chrome drew, which a page can't talk it out of.
       const drawn = png.length >= 24 ? { width: png.readUInt32BE(16), height: png.readUInt32BE(20) } : undefined;
       return { png, title: facts.title, url: facts.url, text: facts.text, ...(quotes && { quotes }),
-        ...(facts.postLinks.length && { postLinks: facts.postLinks }), ...(page.stillLoading && { stillLoading: true }),
+        ...(facts.postLinks.length && { postLinks: facts.postLinks }), ...(page.stillLoading && { stillLoading: page.stillLoading }),
         width: drawn?.width ?? Math.round(opts.width * used), height: drawn?.height ?? Math.round(height * used),
         cssWidth: opts.width, scale: used, ...(facts.typography && { typography: facts.typography }), headings };
-    });
+    }).catch((error: Error) => { throw /the graphic's page/i.test(error.message) ? new Error(error.message.replace(/(the) graphic's page/gi, "$1 page")) : error; });
   } finally {
     await proxy?.close();
   }

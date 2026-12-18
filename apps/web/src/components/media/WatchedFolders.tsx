@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import type { WatchedFolder } from "@scarlet/shared";
+import { MediaFolderPath } from "@scarlet/timeline";
 import { errorMessage, localRequest } from "../../lib/client";
 import { desktop } from "../../lib/desktop";
 import { trackSave } from "../../lib/pendingSaves";
@@ -105,8 +106,10 @@ export function WatchedFolders({ projectId, projectName, header, compact, notice
   const start = async () => {
     if (!selection) return;
     for (const [index, folder] of selection.paths.entries()) {
-      const nested = selection.multiple || (!currentFolder && recursive);
-      const mediaFolder = [currentFolder, nested ? fileBaseName(folder) : ""].filter(Boolean).join("/");
+      // Media can't show every folder's name: a slash typed in Finder is a colon on disk.
+      const name = fileBaseName(folder);
+      const nested = (selection.multiple || (!currentFolder && recursive)) && MediaFolderPath.safeParse(name).success;
+      const mediaFolder = [currentFolder, nested ? name : ""].filter(Boolean).join("/");
       try {
         const { watch } = await trackSave(localRequest<{ watch: WatchedFolder }>("POST", route, {
           folder, ...(recursive && { recursive }), ...(mediaFolder && { mediaFolder }),
@@ -127,8 +130,10 @@ export function WatchedFolders({ projectId, projectName, header, compact, notice
 
   const visible = currentFolder ? folders.filter(watch => watch.mediaFolder === currentFolder) : folders;
   const label = sourceFolder ? "Watch this folder" : "Watch folder";
+  // A watched folder is kept in the disk's own spelling, where an accent can be written another way.
+  const watched = !!sourceFolder && visible.some(watch => watch.folder?.normalize() === sourceFolder.normalize());
   return <>
-    {(!sourceFolder || !visible.some(watch => watch.folder === sourceFolder)) && createPortal(
+    {!watched && createPortal(
       <TipButton className={compact ? "btn-icon" : "btn-quiet"} disabled={picking} onClick={() => void choose()}
         tip={sourceFolder ? "Watch this folder for new media" : "Watch a folder for new media"} aria-label={label}>
         <Icon name="watch-folder" size={compact ? 17 : 16} />{!compact && label}

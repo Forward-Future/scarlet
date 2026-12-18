@@ -2,12 +2,13 @@
  * The edits a thread's applied changes made, each in the clock of the version that saved it. `threadTimeline` places
  * them on the working cut.
  */
-import { commonEditKind, appliedReviewChange, bulkSweepFromOps, bulkSweepOnly, cutKindRow, type BulkSweep, intervalCandidates, isSettled, reading, removedJoins, replacedStretches, reviewCutSummaries, timelineDuration, reviewKindRows, reviewReasons, type Change, type Clip, type CutAssessment, type Timeline, type TimeRange } from "@scarlet/timeline";
+import { commonEditKind, appliedReviewChange, bulkSweepFromOps, bulkSweepOnly, cutKindRow, type BulkSweep, intervalCandidates, isSettled, reading, removedJoins, replacedStretches, reviewCutSummaries, timelineDuration, reviewKindRows, reviewReasons, unplayedRanges, type Change, type Clip, type CutAssessment, type Timeline, type TimeRange } from "@scarlet/timeline";
 import { visualKind, type VisualFile } from "./visualKind.js";
 import type { Thread } from "./threads.js";
-import { classifyEdits, clipMutations, editMarkerIds, editPlacedClips, sourceSplits, touchedMarkerIds, type ClipMutations, type EditKind, type FramingChange, type PlacedClip } from "./editKind.js";
+import { classifyEdits, clipMutations, editMarkerIds, editPlacedClips, landedElsewhere, sourceSplits, touchedMarkerIds, type ClipMutations, type EditKind, type FramingChange, type PlacedClip } from "./editKind.js";
 import { playsSame } from "./playsSame.js";
 import { groupReviewEdits } from "./reviewGroups.js";
+import { leftOutNear, versionsCut, type CutOut } from "./cutFootage.js";
 
 export interface EditRef { changeId: string; spot: number }
 export interface EditCheck {
@@ -190,10 +191,14 @@ export function unlistedTodoMarkers(
   if (!todos.length) return [];
   const dialogue = dialogueEdits(change);
   const named = namedEdits(change, () => dialogue);
-  const ranges = named ? named.map(e => e.range) : change.ranges;
+  const ranges = named ? named.map(e => e.range) : (readAsMade(change, false) ? change : appliedReviewChange(change)).ranges;
+  // The list gives a stretch the save left out a row of its own only where none of the save's rows shows it (`savedEditSteps`).
+  const left = dialogueEdits(change, true) ? [] : (change.leftOut?.joins ?? []).map((join): Cut => ({ label: LEFT_OUT, range: { start: join.at, end: join.at }, removed: join.removed }));
+  let shown = namedJoins(ranges, left).size;
   const covered = new Set<string>();
   if (named?.length) {
     const classified = classifyEdits(change, ranges, clocks);
+    shown += rangedJoins(ranges, leftOutKinds(ranges, classified, left), left).joins.size;
     if (classified.markers.some(Boolean)) {
       const markerIds = editMarkerIds(change, ranges, clocks);
       for (let spot = 0; spot < ranges.length; spot++) {
@@ -204,7 +209,7 @@ export function unlistedTodoMarkers(
     }
   }
   const afterTl = clocks.after;
-  let spot = baseSpot ?? (ranges.length + (change.leftOut?.joins.length ?? 0));
+  let spot = baseSpot ?? ranges.length + left.length - shown;
   const out: Array<OpenTodoMarker & { spot: number }> = [];
   for (const todo of todos) {
     if (covered.has(todo.id)) continue;
@@ -212,6 +217,14 @@ export function unlistedTodoMarkers(
     out.push({ ...todo, spot: spot++ });
   }
   return out;
+}
+
+/** `unlistedTodoMarkers`, read as the list reads the save: from its steps alone, B-roll isn't told from a to-do left beside it. */
+export function unlistedTodos(change: Change, read?: (version: string) => Timeline | undefined, fps?: number, media?: ProjectFiles) {
+  if (!read || !addedTodoMarkers(change.ops).length) return unlistedTodoMarkers(change, { media, fps });
+  const own = readAsMade(change, !!change.timelineEdits?.length);
+  return unlistedTodoMarkers(change, { before: read(own ? change.fromVersion : change.appliedOnto ?? change.fromVersion),
+    after: read(own ? change.toVersion : change.appliedVersion ?? change.toVersion), media, fps });
 }
 
 export function matchesEdit(edit: ThreadEdit, ref: EditRef) {
@@ -243,6 +256,8 @@ export interface SavedEdit extends ThreadEdit {
   resaved?: boolean;
   /** The footage this edit's save put back where the edit was named, in the clock of the version it saved. */
   putBack?: TimeRange;
+  /** What each version of a revised cut took out, the first one first, and each cut of an edit that made several under one name. */
+  versionsTook?: CutOut[];
   /** What a moved marker still says, when its `todo` comes from that and not from words this change wrote. */
   markerSays?: string;
   /** Marker ID(s) placed or updated by a marker-only edit, used to detect superseding marker changes. */
@@ -313,6 +328,22 @@ type Cut = NonNullable<ReturnType<typeof dialogueEdits>>[number];
 /** A named time is read to a tenth of a second. */
 export const NAMED_SLACK = 0.05;
 
+/**
+ * A save's cuts, with those in stretches that meet as one where at most one of the edits it named is at their join. Named
+ * once, a cut made in two such steps said half of what it took, and Reject couldn't tell what else to put back (2026-12-16).
+ */
+function meetingCuts(cuts: Cut[], named: NonNullable<Change["timelineEdits"]>): Cut[] {
+  const length = ({ removed }: Cut) => removed.end - removed.start, result: Cut[] = [];
+  for (const cut of cuts) {
+    const last = result.at(-1), at = cut.range.start;
+    const names = named.filter(({ range }) => range.start <= at + NAMED_SLACK && range.end >= at - NAMED_SLACK);
+    if (last && Math.abs(last.range.start - at) <= 1e-6 && names.length < 2) {
+      result[result.length - 1] = { ...length(cut) > length(last) ? cut : last, range: last.range, removed: { start: last.removed.start, end: cut.removed.end } };
+    } else result.push(cut);
+  }
+  return result;
+}
+
 /** Greedily match candidate `(spot, cut)` pairs nearest-first, one cut per spot. */
 function matchNearestJoins(pairs: Array<{ spot: number; cut: Cut; off: number }>) {
   pairs.sort((a, b) => a.off - b.off);
@@ -363,6 +394,19 @@ function namedJoins(ranges: TimeRange[], cuts: Cut[]) {
   const pairs = ranges.flatMap((range, spot) => range.start === range.end
     ? candidates(range.start - NAMED_SLACK, range.start + NAMED_SLACK).map(cut => ({ spot, cut, off: Math.abs(range.start - cut.range.start) })) : []);
   return matchNearestJoins(pairs).joins;
+}
+
+/**
+ * What each edit of a save that left footage out did. A join where footage was left out is a cut. A relocated passage can
+ * also have a trim at its edge. A cut is named by its moment, so what the save laid or set over a stretch beside one it
+ * named is an edit of its own: B-roll from a cut's join on had no row, and stayed when that cut was rejected (2026-12-17).
+ */
+function leftOutKinds(ranges: TimeRange[], { kinds, acted }: ReturnType<typeof classifyEdits>, left: Cut[]): EditKind[] {
+  const named = new Set(namedJoins(ranges, left).values());
+  return kinds.map((kind, spot) => {
+    const { start, end } = ranges[spot]!, own = end > start && acted?.has(spot);
+    return kind !== "move" && left.some(cut => cut.range.start >= start - NAMED_SLACK && cut.range.start <= end + NAMED_SLACK && !(own && named.has(cut))) ? "cut" : kind;
+  });
 }
 
 function namedEdits(change: Change, readCuts: () => ReturnType<typeof dialogueEdits>): Change["timelineEdits"] {
@@ -488,6 +532,17 @@ export function changeRemovals(change: Change): { removed: TimeRange[]; version:
     return { removed: change.leftOut.joins.map(j => j.removed), version: change.toVersion };
   }
 }
+
+/** Whether a change went in as it was proposed, every part of it, wherever the video was by then. */
+const appliedWhole = (change: Change) => !change.approvedSpots && !change.appliedReview && !change.restoredCuts?.length;
+
+/**
+ * Whether a change's edits are read where it was made, rather than where it went in. Edits it didn't name are numbered by the
+ * places it changed as it went in, and what was said about one is saved under its number. Where those are more or fewer than it
+ * was made at, its edits are read where it went in too.
+ */
+const readAsMade = (change: Change, named: boolean) => appliedWhole(change) &&
+  (named || !change.appliedWindows || change.appliedWindows.length === change.ranges.length);
 
 /** The project's files, so an edit that laid a graphic over the picture is told from b-roll. */
 export type ProjectFiles = readonly VisualFile[];
@@ -639,9 +694,8 @@ export function* savedEditSteps(thread: Pick<Thread, "changes"> & Partial<Pick<T
     let flags = markerSpots.get(prev.id);
     if (flags === undefined) {
       const named = prev.timelineEdits;
-      const appliedVersion = prev.appliedVersion ?? prev.toVersion;
       const clocks = read
-        ? { before: read(prev.appliedOnto ?? prev.fromVersion), after: read(appliedVersion), media, fps }
+        ? { before: read(prev.fromVersion), after: read(prev.toVersion), media, fps }
         : { media, fps };
       const unlisted = unlistedTodoMarkers(prev, clocks);
       if (!named?.length && !unlisted.length) {
@@ -681,14 +735,18 @@ export function* savedEditSteps(thread: Pick<Thread, "changes"> & Partial<Pick<T
     const appliedVersion = change.appliedVersion ?? change.toVersion;
     if (change.state !== "approved" || !visible(appliedVersion)) continue;
     yield;
-    const applied = appliedReviewChange(change);
     const dialogue = !change.approvedSpots && !change.appliedReview ? dialogueEdits(change) : undefined;
     const rawNamed = namedEdits(change, () => dialogue);
+    // A save applied whole is read on the clock it was made on, even where it went in on a video that had moved: the
+    // times it names, those in its steps and the joins it left out are all on that clock.
+    const own = readAsMade(change, !!rawNamed);
+    const applied = own ? change : appliedReviewChange(change);
     // A save of the whole video has no steps to read. What it took out and put back is read from the versions either side.
     // A change that built the video from the pieces to keep never had the rest on its timeline. The engine read what
     // it left out between them once it was applied, with a version that plays it.
     // A change that took its footage out as cuts, with or without the fades that smooth them, is read from those.
-    const rippled = dialogue ?? (!change.approvedSpots && !change.appliedReview ? dialogueEdits(change, true) : undefined);
+    const steps = dialogue ?? (!change.approvedSpots && !change.appliedReview ? dialogueEdits(change, true) : undefined);
+    const rippled = steps && meetingCuts(steps, rawNamed ?? []);
     // What a save took out doesn't depend on how Scarlet made it or on its naming its edits: one model names every
     // cut, another saves the video with one sentence about it, another trims and moves clips step by step. A save
     // nothing else reads is read from the versions either side of it (2026-11-23).
@@ -747,27 +805,51 @@ export function* savedEditSteps(thread: Pick<Thread, "changes"> & Partial<Pick<T
     // A pure pass already computed the joins on its finished clock. Skipped calls are absent from that list.
     const rippleJoins = dialogue && !change.restoredCuts?.length ? dialogue : undefined;
     const clocks = !rippleJoins && read
-      ? { before: read(change.appliedOnto ?? change.fromVersion), after: read(appliedVersion), media, fps, ...(excerpt && { excerpt: true }) }
+      ? { before: read(own ? change.fromVersion : change.appliedOnto ?? change.fromVersion), after: read(own ? change.toVersion : appliedVersion), media, fps, ...(excerpt && { excerpt: true }) }
       : { media, fps, ...(excerpt && { excerpt: true }) };
     const joinsForClassify = rippleJoins ?? (taken && returned && [...taken,
       ...returned.map(range => ({ range, facet: "restore" as const }))]);
     const { classified, markerIds: markerIdsBySpot, placedClips: placedClipsBySpot } =
       readSteps(change, entries, clocks, joinsForClassify, !!named, !rippleJoins && !!change.ops?.length, files);
     const fromSteps = classified.kinds;
-    // A join where footage was left out is a cut. A relocated passage can also have a trim at its edge.
     // An edit named over a swapped take is that swap: it took nothing out to join, and Before plays the take it replaced.
     const swapped = (range: TimeRange) => found && swaps.some(s => range.end > range.start
       ? Math.min(range.end, s.after.end) - Math.max(range.start, s.after.start) > NAMED_SLACK
       : range.start > s.after.start + NAMED_SLACK && range.start < s.after.end - NAMED_SLACK);
-    const kinds = (built && taken ? fromSteps.map((kind, spot) => kind !== "move" && taken.some(cut => cut.range.start >= ranges[spot]!.start - NAMED_SLACK &&
-      cut.range.start <= ranges[spot]!.end + NAMED_SLACK) ? "cut" : kind) : fromSteps).map((kind, spot) => swapped(ranges[spot]!) ? "other" : kind);
+    const kinds = (built && taken ? leftOutKinds(ranges, classified, taken) : fromSteps).map((kind, spot) => swapped(ranges[spot]!) ? "other" : kind);
     const ranged = named && cuts ? rangedJoins(ranges, kinds, cuts) : undefined;
     // A spot read as a cut took footage out there, whatever markers it also left.
     const marked = named ? classified.markers.map((marker, spot) => marker && kinds[spot] === "other") : [];
     // A cut named at a point is the join nearest it: an agent names times to the hundredth, and the join its removals
     // made can fall between ("271.28" for 271.2833), which read the cut as some other edit.
-    const atJoin = taken?.length ? namedJoins(ranges, taken) : named && rippled?.length ? namedJoins(ranges, rippled) : undefined;
+    const atJoin = taken?.length ? namedJoins(ranges, taken) : (named || own) && rippled?.length ? namedJoins(ranges, rippled) : undefined;
     const beforeVersion = change.appliedReview?.originalVersion ?? built?.version ?? change.fromVersion;
+    /**
+     * A new version of a cut is still that cut. It says all that its versions took out between them and is still out where
+     * it is. It said what the last of them took, or that footage was put back where that one gave some of it back, and
+     * Reject put back no more than that (2026-12-16).
+     */
+    const reviseCut = (edit: SavedEdit, replaced: SavedEdit) => {
+      const earlier = replaced.versionsTook ?? (replaced.beforeCut && [replaced.beforeCut]), after = earlier && read?.(edit.version);
+      if (!after) return;
+      if (edit.affected || (edit.versionsTook && !edit.beforeCut)) {
+        edit.versionsTook = [...earlier, ...edit.versionsTook ?? []];
+        return;
+      }
+      const near = { start: edit.range.start - 2 / fps, end: edit.range.end + 2 / fps };
+      const took = edit.beforeCut ? [edit.beforeCut] : !sides ? []
+        : leftOutNear(after, near, unplayedRanges(sides.before, sides.after, fps).map(removed => ({ version: change.fromVersion, removed })), read!, fps);
+      edit.versionsTook = [...earlier, ...took];
+      // One that put some back on one side and took more on the other reads as a swap. A zoom or a level on the join is another kind of edit.
+      const isCut = !!edit.beforeCut || edit.kind === "restore" || ((edit.kind === "cut" || edit.kind === "other") && took.length > 0)
+        || (!took.length && (edit.kind === "audio" || edit.kind === "zoom" || edit.kind === "reframe"));
+      const whole = isCut ? versionsCut(after, near, edit.versionsTook, read!, fps, !edit.beforeCut) : undefined;
+      if (whole && (!edit.beforeCut || whole.cut.removed.end - whole.cut.removed.start > edit.beforeCut.removed.end - edit.beforeCut.removed.start + 0.5 / fps)) {
+        Object.assign(edit, { kind: "cut", range: { start: whole.at, end: whole.at }, beforeCut: whole.cut });
+        delete edit.putBack;
+        delete edit.still;
+      }
+    };
     const shown = new Map<Cut, SavedEdit>();
     const coveredMarkerIds = new Set<string>();
     for (const [spot, item] of entries.entries()) {
@@ -779,7 +861,7 @@ export function* savedEditSteps(thread: Pick<Thread, "changes"> & Partial<Pick<T
       const joined = trimmed ? undefined : ranged?.joins.get(spot) ?? atJoin?.get(spot);
       const range = joined?.range ?? item.range;
       const edit: SavedEdit = { changeId: change.id, spot, label: item.label, range,
-        version: named ? change.toVersion : appliedVersion, previous: [], ...(named && change.timelineEdits?.length && { named: true }) };
+        version: named || own ? change.toVersion : appliedVersion, previous: [], ...(named && change.timelineEdits?.length && { named: true }) };
       const check = "check" in item ? item.check : undefined;
       if (check) edit.check = check;
       const sameSpot = cuts?.[spot];
@@ -800,8 +882,8 @@ export function* savedEditSteps(thread: Pick<Thread, "changes"> & Partial<Pick<T
         continue;
       }
       if (built && joined) shown.set(joined, edit);
-      // A save of the whole video: the join an edit is named on, as a point or a stretch, is that edit's.
-      else if (found && cut && (joined || edit.beforeCut || range.start === range.end)) shown.set(cut, edit);
+      // A save of the whole video, or of cuts alone: the join an edit is named on, as a point or a stretch, is that edit's.
+      else if ((found || rippled) && cut && (joined || edit.beforeCut || range.start === range.end)) shown.set(cut, edit);
       const removed = change.appliedReview?.joins[spot]?.removed ?? cut?.removed;
       if (removed && range.start === range.end) edit.beforeCut = { version: beforeVersion, removed };
       const kind = edit.beforeCut ? "cut" : trimmed ? trimmedOf.kind : kinds[spot];
@@ -809,8 +891,16 @@ export function* savedEditSteps(thread: Pick<Thread, "changes"> & Partial<Pick<T
       // A sweep or a single description of several cuts still has one card. Keep the exact places
       // so a timeline overview needn't paint the untouched footage between them.
       const multiple = !trimmed && !joined && ranged?.multiple.get(spot);
-      if (multiple) edit.affected = multiple.map(c => ({ ...c.range, kind: "cut", removedSeconds: c.removed.end - c.removed.start }));
+      if (multiple) {
+        edit.affected = multiple.map(c => ({ ...c.range, kind: "cut", removedSeconds: c.removed.end - c.removed.start }));
+        edit.versionsTook = multiple.map(({ removed }) => ({ version: beforeVersion, removed }));
+      }
       else if (rawNamed && named !== rawNamed) edit.affected = rawNamed.map(part => ({ ...part.range, kind: part.kind ?? kind }));
+      const inside = trimmed ? cuts?.filter(({ range: { start } }) => start >= range.start - NAMED_SLACK && start <= range.end + NAMED_SLACK) : undefined;
+      // It isn't a cut, but one made of it later is to have what this one took out of it too.
+      if (inside?.length) edit.versionsTook = inside.map(({ removed }) => ({ version: beforeVersion, removed }));
+      const within = rippled && (multiple || inside);
+      if (within) for (const cut of within) shown.set(cut, edit);
       if (kind === "zoom" || kind === "reframe") edit.framing = classified.framing?.get(spot);
       const around = "before" in clocks && clocks.before && clocks.after ? { before: clocks.before, after: clocks.after } : undefined;
       if (!named && change.ops?.length && !edit.beforeCut && kind !== "cut" && around && playsSame(around.before, around.after, range, fps)) edit.quiet = true;
@@ -858,6 +948,7 @@ export function* savedEditSteps(thread: Pick<Thread, "changes"> & Partial<Pick<T
         const replaced = edits[prior]!;
         const isRejected = rejects(change);
         inheritReplacedEdit(edit, replaced, isRejected, change);
+        if (!isRejected) reviseCut(edit, replaced);
         // A human edge adjustment keeps the original edit's note, check, and kind as they were rather than marking it "Revised".
         if (!isRejected && change.author.type === "human") {
           if (replaced.reason && !edit.reason) edit.reason = replaced.reason;
@@ -867,7 +958,11 @@ export function* savedEditSteps(thread: Pick<Thread, "changes"> & Partial<Pick<T
             edit.savedChecks = replaced.savedChecks;
             edit.recheck = replaced.recheck;
           }
-          if (replaced.kind && (!edit.kind || edit.kind === "other")) edit.kind = replaced.kind;
+          // Dragging its start moves its level or motion keys along, which reads as a level or a framing change of its own.
+          if (replaced.kind && !edit.beforeCut && !replaced.beforeCut && (replaced.kind !== "other" || !edit.kind)) {
+            edit.kind = replaced.kind;
+            if (edit.kind !== "zoom" && edit.kind !== "reframe") delete edit.framing;
+          }
         }
         // A rejected edit keeps its own words on its row, which then says it was rejected: nothing is left to check.
         if (isRejected) {
@@ -902,10 +997,15 @@ export function* savedEditSteps(thread: Pick<Thread, "changes"> & Partial<Pick<T
             for (let i = chain.length - 1; i >= 0; i--) {
               if (isMarkerRef(chain[i]!)) { edit.priorMarkers = i + 1; break; }
             }
+            if (!rejects(change)) {
+              const changes = [...new Set(chain.map(ref => ref.changeId))].flatMap(id => byId.get(id) ?? []);
+              const replaced = savedEdits({ changes }, visible, read, fps, media, projectChanges).find(e => matchesEdit(e, item.replaces!));
+              if (replaced) reviseCut(edit, replaced);
+            }
           }
           const prevChange = byId?.get(item.replaces.changeId);
           const prevItem = prevChange?.timelineEdits?.[item.replaces.spot];
-          const prevTodo = !prevItem && prevChange ? unlistedTodoMarkers(prevChange).find(t => t.spot === item.replaces!.spot) : undefined;
+          const prevTodo = !prevItem && prevChange ? unlistedTodos(prevChange, read, fps, media).find(t => t.spot === item.replaces!.spot) : undefined;
           const prevFlagged = !!prevItem?.check || !!prevTodo || (prevChange?.flags ?? []).some(f => f.spot === item.replaces!.spot);
           if (edit.marker) {
             const prevText = prevItem?.check ?? prevTodo?.text;
@@ -924,8 +1024,8 @@ export function* savedEditSteps(thread: Pick<Thread, "changes"> & Partial<Pick<T
     // named ten edits for some two hundred joins, and the rest could not be opened, revised or undone (2026-11-16).
     // One of those where an earlier cut already joins moved that cut's join, and is that cut (`resaved`).
     let nextSpot = entries.length;
-    if ((built || found) && taken) {
-      for (const cut of taken) {
+    const listUnnamed = (cuts: Cut[]) => {
+      for (const cut of cuts) {
         if (shown.has(cut)) continue;
         const edit: SavedEdit = { changeId: change.id, spot: nextSpot++, label: LEFT_OUT, range: cut.range, version: change.toVersion, previous: [],
           beforeCut: { version: beforeVersion, removed: cut.removed }, kind: "cut", ...(change.reason && { reason: change.reason }),
@@ -933,7 +1033,8 @@ export function* savedEditSteps(thread: Pick<Thread, "changes"> & Partial<Pick<T
         raise(edit, flagsOn(change, edit.spot));
         edits.push(edit);
       }
-    }
+    };
+    if ((built || found) && taken) listUnnamed(taken);
     // Any unresolved to-do marker added alongside other ops (for example placing a sponsor segue and marking where the
     // sponsor clip goes in the same save) still surfaces as its own To-do row in Needs review even if the save didn't
     // list a dedicated marker entry for it.
@@ -949,7 +1050,7 @@ export function* savedEditSteps(thread: Pick<Thread, "changes"> & Partial<Pick<T
             spot: nextSpot++,
             label: todo.label,
             range: todo.range,
-            version: named ? change.toVersion : appliedVersion,
+            version: named || appliedWhole(change) ? change.toVersion : appliedVersion,
             previous: [],
             kind: "other",
             marker: true,
@@ -962,6 +1063,9 @@ export function* savedEditSteps(thread: Pick<Thread, "changes"> & Partial<Pick<T
         }
       }
     }
+    // So are the ones a save made of cuts alone named nothing for (2026-12-16). They come after its to-dos, which older
+    // projects have saved by their number.
+    if (rippled) listUnnamed(rippled);
   }
   return edits;
 }
@@ -1040,7 +1144,16 @@ export function* filterSupersededEditSteps(
       }
     }
   }
-  const hasClipChecks = clipOrigins.length > 0 && (mutationsByChange.size > 0 || hasFullTimelineSaves);
+  // What moved the video before a save went in can have cut through the save's own clips: the pieces each went in as.
+  const landed = new Map<string, Map<string, string[]>>();
+  for (const origin of clipOrigins) {
+    if (!read || !landedElsewhere(origin) || !appliedWhole(origin)) continue;
+    yield;
+    const made = read(origin.toVersion), after = read(origin.appliedVersion ?? origin.toVersion), pieces = new Map<string, string[]>();
+    if (made && after) sourceSplits(made, after, pieces);
+    if (pieces.size) landed.set(origin.id, pieces);
+  }
+  const hasClipChecks = clipOrigins.length > 0 && (mutationsByChange.size > 0 || hasFullTimelineSaves || landed.size > 0);
   if (!replacedByOutside.size && !markerTouches.length && !hasClipChecks) return edits;
   const orderedActive = hasClipChecks
     ? [...activeChanges].sort((a, b) => isAfter(a, b) ? 1 : isAfter(b, a) ? -1 : 0)
@@ -1082,7 +1195,8 @@ export function* filterSupersededEditSteps(
     if (hasClipChecks && origin && edit.placedClips?.length) {
       const live: PlacedClip[] = [];
       for (const placed of edit.placedClips) {
-        placements.push({ origin, placed, states: new Map([[placed.id, "live"]]), live });
+        const ids = [placed.id, ...landed.get(origin.id)?.get(placed.id) ?? []];
+        placements.push({ origin, placed, states: new Map(ids.map(id => [id, "live"])), live });
       }
       followed.set(edit, live);
     }
@@ -1168,13 +1282,38 @@ export function* filterSupersededEditSteps(
 
 /** A saved edit as it is listed, without what only placing it on the working cut needs. */
 const listed = ({ version: _version, named: _named, still: _still, resaved: _resaved, putBack: _putBack,
-  markerSays: _markerSays, markerIds: _markerIds, framing: _framing, placedClips: _placedClips, placedSpan: _placedSpan, savedChecks, quiet: _quiet, ...edit }: SavedEdit): Omit<ThreadEdit, "at"> =>
+  versionsTook: _versionsTook, markerSays: _markerSays, markerIds: _markerIds, framing: _framing, placedClips: _placedClips, placedSpan: _placedSpan, savedChecks, quiet: _quiet, ...edit }: SavedEdit): Omit<ThreadEdit, "at"> =>
   savedChecks && savedChecks.length > 1 ? { ...edit, checks: savedChecks.map(({ check }) => ({ check })) } : edit;
 
-/** The edits one applied change made, in its own clock, as History lists them under its version. */
-export function changeEdits(change: Change): Omit<ThreadEdit, "at">[] {
-  return savedEdits({ changes: [change] }, () => true).map(listed)
+/** The edits one applied change made, read after what it revised. */
+function savedBy(change: Change, read?: (version: string) => Timeline | undefined, fps?: number, changeById?: (id: string) => Change | null | undefined) {
+  const changes: Change[] = [], seen = new Set<string>();
+  const add = (at: Change) => {
+    seen.add(at.id);
+    for (const { replaces } of at.timelineEdits ?? []) {
+      const revised = replaces && !seen.has(replaces.changeId) && changeById?.(replaces.changeId);
+      if (revised) add(revised);
+    }
+    changes.push(at);
+  };
+  add(change);
+  return savedEdits({ changes }, () => true, read, fps).filter(edit => edit.changeId === change.id);
+}
+
+/**
+ * The edits one applied change made, in its own clock, as History lists them under its version. With `read`, also the
+ * cuts only the versions either side of it show. A cut inside a longer edit it revised can be listed on its own, so
+ * `changeById` finds what the change revised, to be read first.
+ */
+export function changeEdits(...args: Parameters<typeof savedBy>): Omit<ThreadEdit, "at">[] {
+  return savedBy(...args).map(listed)
     .sort((a, b) => (a.beforeCut?.removed.start ?? a.range.start) - (b.beforeCut?.removed.start ?? b.range.start));
+}
+
+/** What each version of a cut took out, up to the one `change` made. A revised cut's row can say only part of it. */
+export function cutTook(spot: number, ...args: Parameters<typeof savedBy>): CutOut[] {
+  const cut = savedBy(...args).find(edit => edit.spot === spot);
+  return cut?.versionsTook ?? (cut?.beforeCut ? [cut.beforeCut] : []);
 }
 
 /**

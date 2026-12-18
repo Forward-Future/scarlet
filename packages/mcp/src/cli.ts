@@ -19,7 +19,7 @@ import { pathToFileURL } from "node:url";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
 import { agentCapabilities, ScarletClient, taskCapabilities } from "@scarlet/shared";
-import { createDesktopSessionClient, defaultScarletDataDir, DesktopSessionMissingError } from "./desktop-session.js";
+import { createDesktopSessionClient, DesktopSessionMissingError } from "./desktop-session.js";
 import { pickLatestProject } from "./project-selection.js";
 import { createScarletMcpServer } from "./server.js";
 
@@ -157,8 +157,7 @@ export async function main(argv = process.argv.slice(2), transport?: Transport):
       await client.settings();
       targetLabel = opts.server;
     } else {
-      const dataDir = opts.dataDir ?? defaultScarletDataDir(process.env);
-      const desktop = createDesktopSessionClient(dataDir);
+      const desktop = createDesktopSessionClient(opts.dataDir);
       client = desktop.client;
       fetchImpl = desktop.fetch;
       try {

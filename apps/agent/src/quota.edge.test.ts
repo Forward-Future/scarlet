@@ -1,5 +1,6 @@
 import { existsSync } from "node:fs";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { acquireGeminiAuthGate } from "./geminiAuthGate.js";
 import { formatPlanLabel, parseClaudeQuota, parseCodexQuota, parseGeminiQuota, probeSubscriptionQuota } from "./quota.js";
 import { spawnLines, type SpawnHandle, type SpawnLinesOptions, type SpawnOutcome } from "./runners/spawn.js";
 
@@ -72,6 +73,21 @@ describe("probeSubscriptionQuota for Gemini", () => {
     expect(await probeSubscriptionQuota("gemini", "agy", {})).toBeUndefined();
     printer(["Signed out", "Please log in"]);
     expect(await probeSubscriptionQuota("gemini", "agy", {})).toBeUndefined();
+  });
+
+  it("doesn't wait for as long as a Gemini run is stuck on its start", async () => {
+    const calls = printer([JSON.stringify(geminiUsage)]);
+    onTestFinished(await acquireGeminiAuthGate() as () => void);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    onTestFinished(() => void vi.useRealTimers());
+    const said: string[] = [];
+    let ended = false;
+    const quota = probeSubscriptionQuota("gemini", "agy", {}, (line) => said.push(line)).finally(() => { ended = true; });
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(ended).toBe(true);
+    expect(await quota).toBeUndefined();
+    expect(calls).toHaveLength(0);
+    expect(said).toHaveLength(1);
   });
 });
 

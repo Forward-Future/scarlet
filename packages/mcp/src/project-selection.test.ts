@@ -315,7 +315,7 @@ describe("multi-project MCP server", () => {
     } finally {
       await session.close();
     }
-  }, 3000);
+  });
 
   it("when following latest, looks for a newer project at most every few seconds between changes", async () => {
     vi.useFakeTimers({ toFake: ["Date"] });

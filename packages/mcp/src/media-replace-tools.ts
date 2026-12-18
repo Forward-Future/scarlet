@@ -4,6 +4,7 @@ import { applyOps, carriesAudio, introducedDoubledSound, type Author, type Media
 import { z } from "zod/v3";
 import type { registerMediaImportTools } from "./media-import-tools.js";
 import type { MediaSession } from "./media-session.js";
+import { sent } from "./stopped-calls.js";
 import { planTakeReplacement } from "./take-replacement.js";
 import { introducedStretchedGraphics } from "./timeline-validation.js";
 import { json, type ToolRegistrar } from "./tool-result.js";
@@ -116,11 +117,11 @@ export function registerMediaReplace(tool: ToolRegistrar, session: MediaSession,
       // The ordinary suggestion endpoint keeps this reviewable. In-task checks can start transcription
       // to inspect a new cut, which a source swap at fixed offsets must never do.
       signal.throwIfAborted();
-      const { change } = await client.proposeChangeSummary(project.id, {
+      const { change } = await sent(client.proposeChangeSummary(project.id, {
         author, fromVersion: before.version,
         intent: "suggestion", autoApprove: false, ops, description: `Replace ${source.name} with ${next.name}`,
         reason: reason + (unmatched.length ? ` Left ${unmatched.length} unmatched on the original take.` : ""),
-      });
+      }));
       report = replacementReport(plan, { ...summary, changeId: change.id, state: change.state,
         fromVersion: change.fromVersion, toVersion: change.toVersion }, budget);
       return report.page(0);

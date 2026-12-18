@@ -135,6 +135,25 @@ it("blocks a redirected folder or file even when the editor approved the display
   expect(app.ctx.repos.projects.listMedia(project)).toEqual([]);
 });
 
+it.skipIf(process.platform !== "darwin")("imports an approved file whose accents or capitals are typed another way than the Mac stores them", async () => {
+  app.ctx.repos.settings.update({ mediaStorage: "link" });
+  // Mac apps store an accent apart from its letter. People and models type the two as one.
+  const folder = join(root, "Sesión".normalize("NFD")), name = "Canción 1.wav".normalize("NFD"), stored = join(folder, name);
+  mkdirSync(folder);
+  copyFileSync(file, stored);
+  const accents = add(stored.normalize("NFC"));
+  await respond(await requestId(), "folder");
+  const reply = await accents;
+  expect(reply.status, await reply.clone().text()).toBe(201);
+  expect(await reply.json()).toMatchObject({ media: { name, path: stored, storage: "linked" } });
+  const capitals = add(join(root, "گفتگو", "TAKE 1.WAV"));
+  await respond(await requestId(), "once");
+  expect((await capitals).status).toBe(201);
+  symlinkSync(file, join(folder, "Canción 2.wav".normalize("NFD")));
+  expect((await add(join(folder, "Canción 2.wav").normalize("NFC"))).status).toBe(403);
+  expect(app.ctx.repos.projects.listMedia(project)).toHaveLength(2);
+});
+
 it("keeps the desktop session on the approval route even with legacy path requests", async () => {
   publishDesktopSession(app.ctx, 41001);
   const { token } = JSON.parse(readFileSync(join(root, "library", "desktop-session.json"), "utf8"));

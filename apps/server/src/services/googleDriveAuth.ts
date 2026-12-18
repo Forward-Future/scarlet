@@ -116,6 +116,8 @@ export function googleDriveStatus(ctx: Ctx): ConnectorStatus {
 }
 
 const disconnected = () => new HttpError(401, "drive_not_connected", RECONNECT);
+const sameAccount = (saved: Credentials, other: Pick<Credentials, "account" | "permissionId">) =>
+  saved.permissionId ? saved.permissionId === other.permissionId : saved.account === other.account;
 
 export function setGoogleDriveLinked(ctx: Ctx, allow: boolean) {
   const saved = read(ctx);
@@ -268,7 +270,7 @@ export async function startGoogleDriveAuth(ctx: Ctx, fileId?: string): Promise<{
       signal.throwIfAborted();
       // Choosing more files must not switch an active project to a different Google account.
       const previous = read(ctx);
-      if (previous && (previous.permissionId ? previous.permissionId !== identity.permissionId : previous.account !== identity.account)) {
+      if (previous && !sameAccount(previous, identity)) {
         throw badRequest("drive_account", "Choose files with the connected account, or disconnect it in Settings first.");
       }
       const same = previous && identity.permissionId && previous.permissionId === identity.permissionId ? previous : undefined;
@@ -276,7 +278,6 @@ export async function startGoogleDriveAuth(ctx: Ctx, fileId?: string): Promise<{
       if (!refreshToken) throw new Error(SIGN_IN_FAILED);
       save(ctx, { ...tokens, ...identity, scope: SCOPE, clientId: config.client_id, refreshToken, allowLinked: same?.allowLinked === true });
       state.pickedIds = ids;
-      state.refreshing = undefined;
     } catch (cause) {
       message = error === "access_denied" ? "Google sign-in was cancelled."
         : cause instanceof HttpError && ["drive_api_disabled", "drive_selection", "drive_account"].includes(cause.code) ? cause.message : SIGN_IN_FAILED;
@@ -298,21 +299,23 @@ export async function googleDriveToken(ctx: Ctx, forceRefresh = false): Promise<
   if (!forceRefresh && saved.expiresAt > Date.now() + 120_000) return saved.accessToken;
   const state = stateFor(ctx);
   if (state.refreshing) return state.refreshing;
+  // Choosing more files signs the same account in again, and its token then serves whoever waited for this one.
+  const replaced = (current: Credentials) => current.accessToken !== saved.accessToken || current.refreshToken !== saved.refreshToken;
   const run = exchange(ctx, { grant_type: "refresh_token", refresh_token: saved.refreshToken }, ctx.shutdown)
     .then(tokens => {
       const current = read(ctx);
       // Preserve any linked-computer preference changed while Google was answering. Never revive an old account.
-      if (state.refreshing !== run || !current || current.accessToken !== saved.accessToken ||
-          current.refreshToken !== saved.refreshToken) throw disconnected();
+      if (state.refreshing !== run || !current || !sameAccount(saved, current)) throw disconnected();
+      if (replaced(current)) return current.accessToken;
       save(ctx, { ...current, ...tokens, refreshToken: tokens.refreshToken || current.refreshToken });
       return tokens.accessToken;
     }, error => {
       if (error instanceof HttpError && error.status === 401 && state.refreshing === run) {
         const current = read(ctx);
-        if (current?.accessToken === saved.accessToken && current.refreshToken === saved.refreshToken) {
+        if (current && !replaced(current)) {
           forgetCredentials(ctx);
           if (!state.pending) state.error = RECONNECT;
-        }
+        } else if (current && sameAccount(saved, current)) return current.accessToken;
       }
       throw error;
     }).finally(() => {

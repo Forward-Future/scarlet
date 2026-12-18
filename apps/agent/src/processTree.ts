@@ -1,6 +1,7 @@
-import { execFile, spawn, type ChildProcess } from "node:child_process";
+import { execFile, execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { basename, join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
 import { privateDirectory } from "./private-files.js";
 
@@ -15,8 +16,8 @@ const stopping = new Map<number, number>();
 
 /**
  * Stop a CLI and its subprocesses. On POSIX it must have been started in its own group with detached: true: the group
- * is asked to stop (SIGTERM), then killed `killAfterMs` later, whatever is left of it. Windows has nothing to finish:
- * `taskkill /T /F` ends the whole tree at once.
+ * is asked to stop (SIGTERM), then killed `killAfterMs` later, whatever is left of it, with the commands the CLI hasn't
+ * ended by then. Windows has nothing to finish: `taskkill /T /F` ends the whole tree at once.
  */
 export function stopCliTree(child: ChildProcess, killAfterMs = KILL_AFTER_MS): void {
   if (!child.pid) return;
@@ -33,7 +34,7 @@ export function stopCliTree(child: ChildProcess, killAfterMs = KILL_AFTER_MS): v
   setTimeout(() => {
     if (stopping.get(pid) === undefined) return;
     stopping.delete(pid);
-    signalGroup(pid, "SIGKILL", child);
+    killGroup(pid, child);
   }, killAfterMs).unref();
 }
 
@@ -41,7 +42,33 @@ export function stopCliTree(child: ChildProcess, killAfterMs = KILL_AFTER_MS): v
 export function killCliTree(child: ChildProcess): void {
   if (!child.pid || process.platform === "win32") return;
   stopping.delete(child.pid);
-  signalGroup(child.pid, "SIGKILL", child);
+  killGroup(child.pid, child);
+}
+
+/** Kill a CLI's group, and the commands it is still running. */
+function killGroup(pid: number, child?: Pick<ChildProcess, "exitCode" | "signalCode">): void {
+  const ended = child && (child.exitCode !== null || child.signalCode !== null);
+  for (const group of ended ? [] : commandGroups(pid)) signalGroup(group, "SIGKILL");
+  signalGroup(pid, "SIGKILL", child);
+}
+
+/**
+ * The process groups of the commands a CLI is running. Claude Code and Codex give each command one of its own, so a kill
+ * of theirs leaves it running, and it then has no parent to be found by.
+ */
+function commandGroups(pid: number): number[] {
+  // Every process is under these.
+  if (pid <= 1) return [];
+  let listed: string;
+  try {
+    listed = execFileSync("ps", ["-A", "-o", "pid=", "-o", "ppid=", "-o", "pgid="], { encoding: "utf8", timeout: 5000, stdio: ["ignore", "pipe", "ignore"] });
+  } catch {
+    return [];
+  }
+  const rows = listed.trim().split("\n").map((row) => row.trim().split(/\s+/).map(Number) as [pid: number, parent: number, group: number]);
+  const under = [pid];
+  for (const parent of under) under.push(...rows.filter(([, of]) => of === parent).map(([child]) => child));
+  return rows.filter(([child, , group]) => child === group && child !== pid && under.includes(child)).map(([child]) => child);
 }
 
 function signalGroup(pid: number, signal: NodeJS.Signals, child?: Pick<ChildProcess, "exitCode" | "signalCode">): void {
@@ -67,7 +94,7 @@ export function killStoppedNow(now = Date.now()): void {
   const stopped = [...stopping];
   stopping.clear();
   if (process.platform === "win32") return;
-  for (const [pid, at] of stopped) if (now - at < KILL_AFTER_MS) signalGroup(pid, "SIGKILL");
+  for (const [pid, at] of stopped) if (now - at < KILL_AFTER_MS) killGroup(pid);
 }
 
 /**
@@ -135,6 +162,7 @@ export async function stopOrphans(dir: string, log: (msg: string) => void = () =
   if (process.platform === "win32") return;
   await privateDirectory(dir);
   pidDir = dir;
+  const asked: { pid: number; cli: string; path: string }[] = [];
   for (const name of await readdir(dir).catch(() => [] as string[])) {
     const path = join(dir, name);
     const { cli, host } = noteHalves(await readFile(path, "utf8").catch(() => ""));
@@ -142,8 +170,20 @@ export async function stopOrphans(dir: string, log: (msg: string) => void = () =
     const pid = Number(name);
     if (Number.isInteger(pid) && pid > 0 && await stillRuns(pid, cli)) {
       log(`stopping agent CLI ${pid} left running by an earlier launch (${cli.split("\n")[0]})`);
-      signalGroup(pid, "SIGKILL");
+      // Claude Code and Codex end the commands they are running when asked, which a kill alone would leave going.
+      signalGroup(pid, "SIGTERM");
+      stopping.set(pid, Date.now());
+      asked.push({ pid, cli, path });
+      continue;
     }
+    await rm(path, { force: true });
+  }
+  // Waited for here: the request each was working on is handed out again once this is done.
+  const deadline = Date.now() + KILL_AFTER_MS;
+  for (const { pid, cli, path } of asked) {
+    while (Date.now() < deadline && await stillRuns(pid, cli)) await delay(200);
+    stopping.delete(pid);
+    killGroup(pid);
     await rm(path, { force: true });
   }
 }

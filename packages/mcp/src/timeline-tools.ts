@@ -3,6 +3,7 @@ import {
   boundedRippleOps,
   cutScope,
   DEFAULT_RESULT_CHARS,
+  namesOnFrames,
   rippleDrift,
   selectedRange,
   type AgentCapabilities,
@@ -14,17 +15,20 @@ import {
   applyOps,
   audioCrossfadeOps,
   carriesAudio,
-  clipsAt,
+  clipsShownAt,
   clock,
   defaultTransitionDuration,
   emptyTimeline,
   expandCutEdits,
   introducedDoubledSound,
+  LIMIT_SLACK,
+  onFrame,
   pictureSyncOps,
   expandSplitJoins,
   type CutEditPlaced,
   type SplitJoinPlaced,
   type ProposedOp,
+  stepPieces,
   timelineDuration,
   timelineToSource,
   Transition,
@@ -48,7 +52,7 @@ import { InsetFraming, InsetPresenter, syncPictureOps } from "./sync-layout.js";
 import { sourceRangeToTimeline, sourceToTimeline, timelineWords } from "./timeline-perception.js";
 import { expandDips, type DipReport } from "./music-dips.js";
 import { proposalGrades, videoSources } from "./grade-patch.js";
-import { DOUBLED_SOUND, doubledSoundText, FAST_RELEASE, fastReleases, introducedStretchedGraphics, layeredSoundFound, OPS_DOC, STRETCHED_GRAPHIC, stretchedGraphicText, validateOps } from "./timeline-validation.js";
+import { DOUBLED_SOUND, doubledSoundText, FAST_RELEASE, fastReleases, IGNORED_VALUES, ignoredValues, introducedStretchedGraphics, layeredSoundFound, OPS_DOC, STRETCHED_GRAPHIC, stretchedGraphicText, timelineEffectDefaults, validateOps } from "./timeline-validation.js";
 import { errorText, formatZodError, json, text, type ToolRegistrar } from "./tool-result.js";
 import type { SnappedEdge } from "./framing.js";
 import { computeFramingPlan, emptySideShiftError, findEmptySideShifts, FramingSpecSchema } from "./framing-plan.js";
@@ -149,7 +153,7 @@ export function registerTimelineTools(deps: TimelineToolsDeps) {
         return json({ version: tl.version, mediaId, sourceRange, ...sourceRangeToTimeline(tl, mediaId!, sourceRange.start, sourceRange.end) });
       }
       const under = (t: number) => {
-        const clips = clipsAt(tl, t).map(({ track, clip }) => ({
+        const clips = clipsShownAt(tl, t).map(({ track, clip }) => ({
           trackId: track.id, trackKind: track.kind, clipId: clip.id, kind: clip.kind, ...(clip.label && { label: clip.label }), timelineIn: clip.timelineIn,
           ...(clip.kind === "media" ? { mediaId: clip.mediaId, sourceIn: clip.sourceIn, sourceOut: clip.sourceOut, sourceTime: round3(timelineToSource(clip, t)) } : {}),
           ...(clip.kind === "caption" ? { text: clip.text } : {}),
@@ -302,12 +306,14 @@ ${OPS_DOC}`,
         // must stay byte-for-byte intact, including controls that were never set.
         const checked = validateOps(ops, { preserveEffects: !!batch });
         if (!checked.ok) return errorText(checked.error);
-        const expanded = await expandDips(checked.ops, before ?? emptyTimeline(projectId), speechOn);
+        const expanded = await expandDips(checked.ops, before ?? emptyTimeline(projectId), speechOn, getProject);
         dips = expanded.dips;
         const v: { ops: ProposedOp[] } = { ops: expanded.ops };
         if (before && v.ops.length && (range || (selectedRange(task?.context) && v.ops.every(o => o.op === "rippleDelete" && !o.trackIds)))) {
-          body.range = cutScope(before, await cutAnchor(before), range);
-          const aligned = boundedRippleOps(v.ops as TimelineOp[], body.range, (await getHeader()).project.settings.fps, timelineDuration(before), before);
+          const { fps } = (await getHeader()).project.settings;
+          // The range goes on the frames it was read off, as its removals do. An older engine turns away one that starts even a little before it.
+          body.range = cutScope(before, await cutAnchor(before), range && { start: onFrame(range.start, fps, LIMIT_SLACK), end: onFrame(range.end, fps, LIMIT_SLACK) });
+          const aligned = boundedRippleOps(v.ops as TimelineOp[], body.range, fps, timelineDuration(before), before);
           const drift = rippleDrift();
           for (const [i, op] of aligned.entries()) {
             const asked = v.ops[i]!;
@@ -318,34 +324,37 @@ ${OPS_DOC}`,
               frameChanges.push({ asked: [asked.start, asked.end], removed: [op.start, op.end], ...(movedBy && { movedBy }) });
           }
           v.ops = aligned;
-        } else v.ops = await ripplesOnFrames(v.ops as TimelineOp[], before, frameChanges);
+        } else v.ops = await ripplesOnFrames(v.ops, before, frameChanges);
+        const onFrames = v.ops;
         // Expand restoreCut / adjustCut ops into synced multi-track TimelineOps before splitJoin expansion.
         if (v.ops.some(o => o.op === "restoreCut" || o.op === "adjustCut")) {
           if (!before) throw new Error("restoreCut and adjustCut need a timeline with the cut on it.");
           const { project } = await getProject();
           ({ ops: v.ops, edits: cutEdits } = expandCutEdits(before, project.media, project.settings.fps, v.ops));
-          if (!timelineEdits?.length && cutEdits.length === ops.length) {
+          // With no reason there is no list either: the refusal then asks for the change's own, not for one in a list the model never sent.
+          if (reason && !timelineEdits?.length && cutEdits.length === ops.length) {
             body.timelineEdits = cutEdits.map(e => ({
               label: e.restored ? `Restored cut at ${clock(e.at)}` : `Adjusted cut at ${clock(e.at)}`,
               range: { start: round3(e.range.start), end: round3(e.range.end) },
-              ...(reason && { reason }),
+              reason,
             }));
           }
         }
+        if (timelineEdits?.length) body.timelineEdits = namesOnFrames(timelineEdits, expanded.ops, onFrames, cutEdits);
         // A splitJoin step becomes the clip ops that move the sound, worked out where it falls among the others.
         if (v.ops.some(o => o.op === "splitJoin")) {
           if (!before) throw new Error("A splitJoin needs a timeline with the join on it.");
           const { project } = await getProject();
-          ({ ops: v.ops, joins: splitJoins } = expandSplitJoins(before, project.media, project.settings.fps, v.ops));
-          if (!timelineEdits?.length && splitJoins.length === ops.length) body.timelineEdits = splitJoins.map(j => ({
+          ({ ops: v.ops, joins: splitJoins } = expandSplitJoins(before, project.media, project.settings.fps, v.ops, ops.flatMap((o, i) => o.op === "splitJoin" ? [i] : [])));
+          if (reason && !timelineEdits?.length && splitJoins.length === ops.length) body.timelineEdits = splitJoins.map(j => ({
             label: splitJoinLabel(j),
             range: { start: Math.min(j.at, j.at + j.shift), end: Math.max(j.at, j.at + j.shift) },
-            ...(reason && { reason }),
+            reason,
           }));
         }
         body.ops = v.ops as TimelineOp[];
         // Dry-run against the pinned base before deriving the picture from the synchronized clips.
-        const placed = applyOps(before ?? emptyTimeline(projectId), body.ops);
+        const pieces = stepPieces(), placed = pieces.apply(before ?? emptyTimeline(projectId), body.ops);
         await refuseClipIssues(placed);
         // Dialogue removed here skips the edge placement and checks of dialogue_apply_cuts. Three removals on one pass
         // came this way, and an edge inside a sounding word is the clipped word the editor sends back. Each all-track
@@ -367,21 +376,23 @@ ${OPS_DOC}`,
           }));
           // Every refused edge is named at once: named one at a time, a pass made six calls to learn of six edges (2026-11-15).
           const split: string[] = [];
+          // Each removal goes by its place among the steps given. Those written out for the others come between them here.
+          const given = ops.flatMap((o, i) => o.op === "rippleDelete" ? [i] : []);
           for (const [i, op] of body.ops.entries()) {
-            const laidOn = laid.get(i);
+            const laidOn = laid.get(i), step = op.op === "rippleDelete" ? given.shift() : undefined;
             if (laidOn && op.op === "rippleDelete") {
               // Only a measured word split refuses the edit. A recording with nothing to measure goes ahead as asked; one
               // still being prepared is measured when the model calls again.
               const inside = await measured.next()
                 .then(pages => joinAudio(laidOn, project, op, pages, { onTimeline: true }).filter(e => e.sound === "sound" && e.transcriptSplitsWord))
-                .catch(withoutUnlessPreparing(`failed to measure the edges of ripple ${i}`, []));
+                .catch(withoutUnlessPreparing(`failed to measure the edges of ripple ${step}`, []));
               // Where the recording is quiet either side, in the timeline seconds the op is given in, and the levels: named
               // only the word, a pass measured the edge again with its own scripts before each new try (2026-11-23).
               const quiet = (e: (typeof inside)[number]) => {
                 const at = [e.quietBeforeOnTimeline, e.quietAfterOnTimeline].filter((q): q is number => q !== undefined).map(q => `${q.toFixed(2)} s`);
                 return (at.length ? ` (the recording is quiet at ${at.join(" and at ")})` : "") + (e.levels ? ` [dBFS in 20 ms steps: ${e.levels}]` : "");
               };
-              split.push(...inside.map(e => `ops[${i}] ${e.edge} at ${(e.edge === "start" ? op.start : op.end).toFixed(2)} s falls inside “${e.transcriptSplitsWord}”, which is sounding there${quiet(e)}`));
+              split.push(...inside.map(e => `ops[${step}] ${e.edge} at ${(e.edge === "start" ? op.start : op.end).toFixed(2)} s falls inside “${e.transcriptSplitsWord}”, which is sounding there${quiet(e)}`));
             }
             if (unlaid?.at === i) throw unlaid.error;
           }
@@ -409,13 +420,15 @@ ${OPS_DOC}`,
                 (op.op === "updateClip" && op.clipId === visual.clip.id))) {
             body.framedVisualId = visual.clip.id;
           }
-          body.ops = [...body.ops, ...framed.ops];
+          // A camera move can name a piece one of these steps made, which has that id only in the dry run: the step is given it.
+          body.ops = [...(pieces.named(body.ops, framed.ops) ?? body.ops) as TimelineOp[], ...framed.ops];
         }
       } else {
         const parsed = WritableTimeline.safeParse({ ...timeline, projectId, version: (timeline as { version?: string })?.version ?? "draft" });
         if (!parsed.success) {
           return errorText(`Invalid timeline:\n${formatZodError(parsed.error)}`);
         }
+        parsed.data = timelineEffectDefaults(parsed.data, before);
         body.timeline = parsed.data;
         await refuseClipIssues(parsed.data);
         await refuseEdgesInSound(before, parsed.data);
@@ -424,7 +437,10 @@ ${OPS_DOC}`,
       }
       const result = await propose(body, before, frameChanges, { briefPictures });
       const fast = result.isError ? [] : fastReleases(ops ?? timeline);
+      // A grade's ops are Scarlet's own, with the effects the clips had.
+      const ignored = result.isError || batch ? [] : [...new Set(ignoredValues(ops ?? timeline).map(row => JSON.stringify(row)))];
       const notes = [insetNote, fast.length ? `${FAST_RELEASE}: ${JSON.stringify(fast)}` : undefined,
+        ignored.length ? `${IGNORED_VALUES}: [${ignored.join(",")}]` : undefined,
         dips.length ? `musicDips: ${JSON.stringify(dips)}` : undefined,
         framingSnappedEdges.length ? `framingSnappedEdges: ${JSON.stringify(framingSnappedEdges)}` : undefined,
         cutEdits.length ? `cutEdits: ${JSON.stringify(cutEdits.map(e => ({ op: e.op, at: round3(e.at), shift: round3(e.shift), ...(e.restored && { restored: true }), range: { start: round3(e.range.start), end: round3(e.range.end) } })))}` : undefined,

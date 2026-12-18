@@ -101,6 +101,9 @@ export function dispatchWsEvent(ev: WsEvent) {
       useSkillsStore.setState(s => ({ skills: s.skills.filter(old => old.name !== ev.skill.name || old.id === ev.skill.id) }));
       useSkillsStore.getState().apply(ev.skill);
       return;
+    case "skill.deleted":
+      useSkillsStore.getState().removeLocal(ev.skillId);
+      return;
     case "style_guide.updated":
       useStyleGuidesStore.getState().apply(ev.styleGuide);
       return;
@@ -320,7 +323,7 @@ export function moveRealtime() {
 }
 
 /** What a computer reports of itself rather than of a project: the lists Settings shows. */
-const OWN_NEWS: ReadonlySet<WsEvent["type"]> = new Set<WsEvent["type"]>(["host.updated", "skill.updated", "style_guide.updated",
+const OWN_NEWS: ReadonlySet<WsEvent["type"]> = new Set<WsEvent["type"]>(["host.updated", "skill.updated", "skill.deleted", "style_guide.updated",
   "style_guide.deleted", "learn_session.updated", "learn_session.deleted", "youtube.connection.updated", "youtube.upload.updated", "devices.updated", "task_models.updated"]);
 
 /**

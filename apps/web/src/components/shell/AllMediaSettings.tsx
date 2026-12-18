@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import type { DeviceIdentity, LibraryMediaFile, LibraryMediaProject, ProjectSummary } from "@scarlet/shared";
+import { isMissingRouteError } from "@scarlet/shared/clientTransport";
 import { peerStatus } from "../../lib/deviceScope";
 import { errorMessage } from "../../lib/client";
 import { computerApi } from "../../lib/computerApi";
@@ -141,7 +142,7 @@ export function AllMediaSettings() {
     let live = true;
     for (const id of onlineKey.split(",")) {
       deviceCall<{ projects: LibraryMediaProject[] }>(`/to/${id}/api/storage/media`)
-        .then(r => ({ projects: r.projects }), e => ({ error: /not found/i.test(errorMessage(e))
+        .then(r => ({ projects: r.projects }), e => ({ error: isMissingRouteError(e, message => message.startsWith("no route for "))
           ? "Update Scarlet on this computer to see its files here." : errorMessage(e) }))
         .then(read => { if (live) setAway(a => ({ ...a, [id]: read })); });
     }

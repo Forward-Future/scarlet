@@ -1,9 +1,10 @@
-import { chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import {
   AbortError,
+  agreesColor,
   FfmpegError,
   INDEXED_MP4_INPUT,
   failureReason,
@@ -117,6 +118,58 @@ it.skipIf(process.platform !== "darwin")("uses the FFprobe beside FFmpeg, and pa
     // A first import can continue in this same engine once the installer supplies a working pair.
     await writeFile(join(helper, "ffprobe"), "#!/bin/sh\necho helper\n", { mode: 0o755 });
     expect(only.resolveFfprobe()).toBe(join(helper, "ffprobe"));
+  } finally {
+    vi.doUnmock("node:sea");
+    vi.unstubAllEnvs();
+    vi.resetModules();
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
+it.skipIf(process.platform !== "darwin")("passes over an FFmpeg too old for previews and exports, and takes the one installed meanwhile", async () => {
+  const home = await mkdtemp(join(tmpdir(), "scarlet-old-ffmpeg-"));
+  const helper = join(home, ".local", "bin");
+  const stale = join(home, "stale");
+  // What FFmpeg 4.4 says (issue #1575). It opens files and draws stills like any other.
+  const old = (option: string) => `#!/bin/sh\necho asked >> "$0.log"\ncase "$*" in *-${option}*) echo "Unrecognized option '${option}'." >&2; exit 1;; esac\n`;
+  try {
+    for (const dir of [helper, stale]) await mkdir(dir, { recursive: true });
+    vi.stubEnv("HOME", home);
+    vi.stubEnv("PATH", "/usr/bin:/bin");
+    for (const key of ["SCARLET_FFMPEG", "FFMPEG_PATH", "SCARLET_FFPROBE", "FFPROBE_PATH"]) vi.stubEnv(key, undefined);
+    vi.stubEnv("SCARLET_BIN_DIR", stale);
+    vi.doMock("node:sea", () => ({ isSea: () => true }));
+    for (const dir of [helper, stale]) await writeFile(join(dir, "ffprobe"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+    for (const option of ["movie_timescale", "fps_mode:v"]) {
+      // One earlier in the search gives way to a working one after it.
+      await writeFile(join(stale, "ffmpeg"), old(option), { mode: 0o755 });
+      await writeFile(join(helper, "ffmpeg"), "#!/bin/sh\necho helper\n", { mode: 0o755 });
+      vi.resetModules();
+      expect((await import("./exec.js")).resolveFfmpeg()).toBe(join(helper, "ffmpeg"));
+
+      // With only an old one, it runs. Every still looks for FFmpeg, and that must not start the old one again each time.
+      await rm(join(helper, "ffmpeg"));
+      await rm(join(stale, "ffmpeg.log"), { force: true });
+      vi.resetModules();
+      const only = await import("./exec.js");
+      for (let still = 0; still < 3; still++) expect(only.resolveFfmpeg()).toBe(join(stale, "ffmpeg"));
+      expect(await readFile(join(stale, "ffmpeg.log"), "utf8")).toBe("asked\n");
+      expect(only.resolveFfprobe()).toBe(join(stale, "ffprobe"));
+
+      // Previews and exports work in this same engine once the installer has supplied a working pair.
+      await writeFile(join(helper, "ffmpeg"), "#!/bin/sh\necho helper\n", { mode: 0o755 });
+      expect(only.resolveFfmpeg()).toBe(join(helper, "ffmpeg"));
+      expect(only.resolveFfprobe()).toBe(join(helper, "ffprobe"));
+    }
+
+    // So they do once the old one itself is updated.
+    await rm(join(helper, "ffmpeg"));
+    vi.resetModules();
+    const updated = await import("./exec.js");
+    expect(updated.resolveFfmpeg()).toBe(join(stale, "ffmpeg"));
+    await writeFile(join(stale, "ffmpeg"), "#!/bin/sh\necho updated\n");
+    await writeFile(join(helper, "ffmpeg"), "#!/bin/sh\necho helper\n", { mode: 0o755 });
+    expect(updated.resolveFfmpeg()).toBe(join(stale, "ffmpeg"));
   } finally {
     vi.doUnmock("node:sea");
     vi.unstubAllEnvs();
@@ -401,6 +454,22 @@ describe("what a build offers", () => {
       const unreadable = join(dir, "ffmpeg-new-format");
       await writeFile(unreadable, "#!/bin/sh\necho 'Filters: (a layout Scarlet does not know)'\n", { mode: 0o755 });
       expect(await hasDrawtext(unreadable)).toBe(true);
+    } finally { await rm(dir, { recursive: true, force: true }); }
+  });
+
+  // Shell scripts stand in for ffmpeg here, with the filter's options as version 6 and version 7 list them.
+  it.skipIf(process.platform === "win32")("tells an FFmpeg that agrees a picture's colours from one that can't, and takes one that can't be asked for able", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "scarlet-exec-"));
+    try {
+      const stands = async (name: string, ...lines: string[]) => {
+        await writeFile(join(dir, name), `#!/bin/sh\n[ "$*" = "-hide_banner -h filter=format" ] && printf '%s\\n' ${lines.map(line => `'${line}'`).join(" ")}\n`, { mode: 0o755 });
+        return join(dir, name);
+      };
+      const formats = "   pix_fmts          <string>     ..FV....... A list of pixel formats", spaces = "   color_spaces      <string>     ..FV....... A list of color spaces";
+      expect(await agreesColor(await stands("six", "format AVOptions:", formats))).toBe(false);
+      expect(await agreesColor(await stands("seven", "format AVOptions:", formats, spaces))).toBe(true);
+      expect(await agreesColor(await stands("unknown", "a layout Scarlet does not know"))).toBe(true);
+      expect(await agreesColor(join(dir, "missing"))).toBe(true);
     } finally { await rm(dir, { recursive: true, force: true }); }
   });
 

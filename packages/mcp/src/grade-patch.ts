@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { z } from "zod/v3";
-import { Grade, clipEnd, clipsAt, type MediaClip, type Timeline } from "@scarlet/timeline";
+import { Grade, clipEnd, clipsShownAt, type MediaClip, type Timeline } from "@scarlet/timeline";
 import type { MediaSession } from "./media-session.js";
 
 /** The subset of the two ordinary tools needed to go from the supplied pictures to a saved look.
@@ -128,7 +128,7 @@ export function proposalGrades(session: MediaSession, grades: Record<string, unk
 
 /** Identity and coverage beside the picture stop a long cut becoming pages of individual clip IDs. */
 export function colorCoverage(timeline: Timeline, times: number[]) {
-  const at = times.map(time => ({ time, layers: clipsAt(timeline, time).flatMap(({ track, clip }) =>
+  const at = times.map(time => ({ time, layers: clipsShownAt(timeline, time).flatMap(({ track, clip }) =>
     track.kind === "video" && !track.hidden && clip.kind === "media" && clip.enabled ?
       [{ trackId: track.id, clipId: clip.id, mediaId: clip.mediaId }] : []) }));
   const sampled = new Set(at.flatMap(row => row.layers.map(layer => layer.mediaId)));

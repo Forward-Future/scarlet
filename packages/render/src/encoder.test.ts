@@ -50,6 +50,32 @@ it("limits crash retries to FFmpeg runs that used the hardware encoder", () => {
   expect(hardwareEncoderFailure(crash("h264_nvenc", 1), "h264_nvenc")).toBe(false);
 });
 
+/** A delivery of several sections that `failure` ends while NVENC encodes it. Which encoders were tried, and what came of it. */
+async function endedWith(failure: ConstructorParameters<typeof FfmpegError>) {
+  const tried: string[] = [];
+  const outcome = await withRenderEncoder({ width: 640, height: 360, fps: 30 }, { hwaccel: "auto", ffmpegPath: ffmpeg, quality: "delivery", concurrency: 4 }, async (attempt, sectionReady) => {
+    tried.push(attempt.videoEncoder.name);
+    sectionReady();
+    if (attempt.videoEncoder.name === "h264_nvenc") throw new FfmpegError(...failure);
+    return { warnings: [] as string[] };
+  }).catch((error: unknown) => error);
+  return { tried, outcome };
+}
+
+it.skipIf(process.platform === "win32").each(["SIGSEGV", "SIGBUS", "SIGILL", "SIGABRT", "SIGTRAP"] as const)(
+  "goes on with x264 when a driver takes FFmpeg down on a Mac or Linux (%s)", async signal => {
+    const { tried, outcome } = await endedWith([`ffmpeg exited with ${signal}`, ffmpeg, ["-c:v", "h264_nvenc"], null, "", true, signal]);
+    expect(tried).toEqual(["h264_nvenc", "libx264"]);
+    expect(outcome).toEqual({ warnings: [expect.stringContaining(`h264_nvenc could not encode this export (ffmpeg exited with ${signal}); retried with libx264.`)] });
+  });
+
+it.skipIf(process.platform === "win32").each(["SIGKILL", "SIGTERM"] as const)(
+  "keeps the encoder when something else ended FFmpeg, as a system short of memory does (%s)", async signal => {
+    const { tried, outcome } = await endedWith([`ffmpeg exited with ${signal}`, ffmpeg, ["-c:v", "h264_nvenc"], null, "", true, signal]);
+    expect(tried).toEqual(["h264_nvenc"]);
+    expect(outcome).toMatchObject({ killedBy: signal });
+  });
+
 it.skipIf(process.platform === "win32")("retries busy hardware sessions at concurrency 1 and caps libx264 fallback concurrency to 2", async () => {
   const attempts: Array<{ encoder: string; concurrency?: number }> = [];
   const res = await withRenderEncoder({ width: 640, height: 360, fps: 30 }, { hwaccel: "auto", ffmpegPath: ffmpeg, quality: "preview", concurrency: 8 }, async attempt => {

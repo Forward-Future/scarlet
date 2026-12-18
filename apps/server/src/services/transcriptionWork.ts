@@ -112,10 +112,13 @@ export function openTranscriptionWork(ctx: Ctx, task: Task, identity: string, ch
   const saidPages: SaidPage[] = aligned && alignment?.complete && row.said_pages ? JSON.parse(row.said_pages) as SaidPage[] : [];
   const persistedSaid = [...saidPages];
   return { recognition, fraction, aligned, alignment, saidPages,
-    /** Called inside the same transaction that publishes the partial transcript. A rerun stays private. */
+    /**
+     * Called inside the same transaction that publishes the partial transcript. A rerun stays private. The words are
+     * kept here either way: the cursor counts them, and a fix can make two of the published ones one.
+     */
     saveAlignment(cursor: AlignmentCheckpoint, snapshot: TranscribeResult, publishedId?: string) {
       ctx.db.prepare("UPDATE transcription_work SET alignment = ?, result = ?, transcript_id = ? WHERE task_id = ?")
-        .run(JSON.stringify(cursor), publishedId ? null : JSON.stringify(snapshot), publishedId, task.id);
+        .run(JSON.stringify(cursor), JSON.stringify(snapshot), publishedId, task.id);
       ctx.db.prepare("DELETE FROM transcription_chunks WHERE media_id = ?").run(row.media_id);
     },
     saveSaidPage: ctx.db.transaction((page: SaidPage) => {

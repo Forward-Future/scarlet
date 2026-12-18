@@ -4,6 +4,8 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use crate::host::runner::{RunOptions, RunnerCommand};
+#[cfg(target_os = "macos")]
+use crate::host::spawn::real_codex;
 use crate::host::types::{McpSpec, Workspace};
 
 /// TOML basic string.
@@ -20,7 +22,7 @@ pub(super) struct CodexCommand {
 // grant only that file, since a Homebrew symlink is not covered by the grant.
 pub(super) fn codex_executable(bin: &str) -> Option<String> {
     #[cfg(target_os = "macos")]
-    return std::fs::canonicalize(bin).ok().map(|path| path.to_string_lossy().into_owned());
+    return real_codex(Path::new(bin)).map(|path| path.to_string_lossy().into_owned());
     #[cfg(not(target_os = "macos"))]
     {
         let _ = bin;

@@ -4,7 +4,7 @@
  * provides context (timestamps, clip ids, notes, the change being revised)
  * and includes the applicable skills verbatim.
  */
-import { BUILT_IN_COMMANDS, BUILT_IN_STYLE_SOUNDS, CLEAR_HEARD_MOST, FLAG_CHECK_MOST, CHECK_IN_REASONS, CHECK_IN_REPEAT_REASONS, SOURCE_AUDIO_IN_RESULT, SOURCE_AUDIO_MOST, builtInCommand, canHear, taskDialogueOperation, taskCapabilities, changeEdits, extractGraphicSlots, namedTimelineEdits, skillCommands, skillExtends, skillLeftToRead, skillRuns, type ActiveStyleGuide, type AgentCapabilities, type CheckIn, type LearnSession, type Listener, type PictureMark, type ReviewPose, type Skill, type StyleGuideAsset, type StyleGuideColorLook, type StyleGuideGraphic, type StyleGuideRecord, type StyleGuideSound, type StyleGuideTransition, type Task, type WorkspaceStateSummary } from "@scarlet/shared";
+import { BUILT_IN_COMMANDS, BUILT_IN_STYLE_SOUNDS, CLEAR_HEARD_MOST, FLAG_CHECK_MOST, CHECK_IN_REASONS, CHECK_IN_REPEAT_REASONS, SOURCE_AUDIO_IN_RESULT, SOURCE_AUDIO_MOST, builtInCommand, calledSkill, canHear, taskDialogueOperation, taskCapabilities, changeEdits, extractGraphicSlots, namedTimelineEdits, skillCommands, skillExtends, skillLeftToRead, skillRuns, type ActiveStyleGuide, type AgentCapabilities, type CheckIn, type LearnSession, type Listener, type PictureMark, type ReviewPose, type Skill, type StyleGuideAsset, type StyleGuideColorLook, type StyleGuideGraphic, type StyleGuideRecord, type StyleGuideSound, type StyleGuideTransition, type Task, type WorkspaceStateSummary } from "@scarlet/shared";
 import { canImportRequestedMedia, PROMPT_SUGGESTION_MAX, PROMPT_SUGGESTION_PREFIX, REVIEW_HANDLE } from "@scarlet/shared";
 import type { CaptionStyle, Change, Note, Project, Timeline, TimelineDiff } from "@scarlet/timeline";
 import { clipById, describeDiff, formatTimecode } from "@scarlet/timeline";
@@ -1212,15 +1212,18 @@ export function buildPromptParts(ctx: PromptContext): PromptParts {
       // is: a follow-up carries the editor's style in full and a stock guide under it only as a lookup line, or after it
       // by name, and until 2026-12-13 every guide was called "above", so a model could take one it never read as read.
       const bases = skillExtends(s).flatMap(name => {
-        const i = ctx.skills.findIndex(o => o.name === name);
-        return i < 0 ? [] : [{ name, at: i, unread: skillLeftToRead(ctx.skills[i]!) }];
+        const guide = calledSkill(name, ctx.skills);
+        if (!guide || guide === s) return [];
+        // A guide the editor renamed has its new name over its text, while this skill calls it by the first.
+        const called = guide.name === name ? name : `${guide.name} (called ${name} here)`;
+        return [{ name: guide.name, called, at: ctx.skills.indexOf(guide), unread: skillLeftToRead(guide) }];
       });
-      const above = bases.filter(b => !b.unread && b.at < at).map(b => b.name);
-      const below = bases.filter(b => !b.unread && b.at > at).map(b => b.name);
-      const unread = bases.filter(b => b.unread).map(b => b.name);
-      const places = [above.length ? `${list(above)}, above` : "", below.length ? `${list(below)}, below` : "", list(unread)].filter(Boolean);
+      const above = bases.filter(b => !b.unread && b.at < at).map(b => b.called);
+      const below = bases.filter(b => !b.unread && b.at > at).map(b => b.called);
+      const unread = bases.filter(b => b.unread);
+      const places = [above.length ? `${list(above)}, above` : "", below.length ? `${list(below)}, below` : "", list(unread.map(b => b.called))].filter(Boolean);
       const where = places.length > 1 ? `${places.slice(0, -1).join(", ")}, and ${places.at(-1)}` : places[0];
-      const toRead = !unread.length ? "" : ` Only the ${unread.length > 1 ? "descriptions" : "description"} of ${list(unread)} ${unread.length > 1 ? "are" : "is"} here: read ${unread.length > 1 ? "them" : "it"} with skills_list where this needs ${unread.length > 1 ? "them" : "it"}.`;
+      const toRead = !unread.length ? "" : ` Only the ${unread.length > 1 ? "descriptions" : "description"} of ${list(unread.map(b => b.name))} ${unread.length > 1 ? "are" : "is"} here: read ${unread.length > 1 ? "them" : "it"} with skills_list where this needs ${unread.length > 1 ? "them" : "it"}.`;
       const layered = !bases.length ? "" : `\n\nThis builds on ${where}${/(?:^|[\s(])\/[a-z0-9]/im.test(stripFrontmatter(s.content)) ? ", and calls each as /name where it applies, with what it changes beside the call" : ""}.${toRead} Where ${bases.length > 1 ? "it and one of them" : "the two"} differ, follow this one.`;
       return `## ${s.name}\n\n${s.description}${layered}\n\n${stripFrontmatter(s.content).trim()}`;
     });
@@ -1239,7 +1242,7 @@ export function buildPromptParts(ctx: PromptContext): PromptParts {
   const otherVersionsHint = ctx.otherVersions?.count
     ? `Mix "${ctx.otherVersions.current}" (${ctx.otherVersions.count} other ${ctx.otherVersions.count === 1 ? "mix" : "mixes"} in this project${ctx.otherVersions.editing ? `, ${ctx.otherVersions.editing} currently being edited` : ""}; \`project_get\` lists ${ctx.otherVersions.count === 1 ? "it" : "them"}).`
     : "";
-  const workspaceHint = ctx.workspace ? formatWorkspaceStatus(ctx.workspace) : "";
+  const workspaceHint = ctx.workspace ? formatWorkspaceStatus(ctx.workspace, !!ctx.task?.context?.reviewRepair) : "";
   const importHint = typeof ctx.project !== "string" && !ctx.project.project.media.length && ctx.task && canImportRequestedMedia(ctx.task)
     ? "This project is empty. If the editor asked for local files, media_find and media_import can bring them into this project so you can continue the edit."
     : "";
@@ -1471,19 +1474,19 @@ export function fileNotesSection(notes: Note[], media: Array<{ id: string; name:
 
 function formatMixDuration(seconds: number): string {
   if (!seconds || seconds <= 0) return "empty";
-  const mins = Math.floor(seconds / 60);
-  const secs = Math.round(seconds % 60);
-  return `${mins}:${String(secs).padStart(2, "0")}`;
+  // Rounded to the second first, so 59.7 s reads 1:00 and not 0:60.
+  const total = Math.round(seconds);
+  return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, "0")}`;
 }
 
-/** Compact snapshot of Scarlet's workspace state for `# Project`: edit review sections, mixes, tasks, and alerts. */
-export function formatWorkspaceStatus(ws: WorkspaceStateSummary): string {
+/** Compact snapshot of Scarlet's workspace state for `# Project`: edit review sections, mixes, tasks, and alerts. A final review's `repair` isn't offered `edit_manage`. */
+export function formatWorkspaceStatus(ws: WorkspaceStateSummary, repair = false): string {
   const lines: string[] = [];
   const { counts, tasks, mediaProcessing } = ws;
   const totalEdits = counts.needsReview + counts.working + counts.done;
   if (totalEdits > 0) {
     lines.push(
-      `Edits on "${ws.currentBranch}": ${counts.needsReview} in Needs review · ${counts.working} Working · ${counts.done} Done (\`edits_list\` lists them; \`edit_manage\` acts on them).`,
+      `Edits on "${ws.currentBranch}": ${counts.needsReview} in Needs review · ${counts.working} Working · ${counts.done} Done (\`edits_list\` lists them${repair ? "" : "; \`edit_manage\` acts on them"}).`,
     );
   }
   const otherMixes = ws.mixes.filter(m => m.name !== ws.currentBranch);

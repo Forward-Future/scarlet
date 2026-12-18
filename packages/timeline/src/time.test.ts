@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
-  clampRange, clipDuration, clock, clipEnd, clipRange, clipsAt, emptyTimeline, frameAlignedRemoval, filmstripBatches, FILMSTRIP_SEEK_BATCH, makeMediaClip, planSegments,
+  clampRange, clipDuration, clock, clipEnd, clipRange, clipsAt, clipsShownAt, emptyTimeline, frameAlignedRemoval, filmstripBatches, FILMSTRIP_SEEK_BATCH, makeMediaClip, planSegments,
   rangesOverlap, mergeRanges, snapToFrame, sourceClockAnchors, sourceToTimeline, carriesAudio, sparseFilmstrip, timelineDuration, timelineToSource, trackDuration, withHandles,
   MAX_TIMELINE_SECONDS, isPlaybackWindow, playbackWindowCut, planPlaybackSegments, spanningSections, WritableTimeline, type ColorClip, type Timeline,
 } from "./index.js";
@@ -74,6 +74,15 @@ describe("clip and timeline lengths", () => {
     expect(clipsAt(tl, 3.999).map(x => x.clip.id)).toEqual(["a", "music"]);
     expect(clipsAt(tl, 8)).toEqual([]);
   });
+
+  it("find the clips in a frame's picture, though the clip's saved start is a rounding error after that frame", () => {
+    // Frame 533 at 29.97 fps, and the start a few cuts leave for the shot that begins there.
+    const frame = 533 / (30_000 / 1001), start = 17.784433333333336;
+    const tl = timeline(makeMediaClip("m", 0, start, 0, { id: "a" }), makeMediaClip("m", 20, 24, start, { id: "b" }));
+    expect(clipsAt(tl, frame).map(x => x.clip.id)).toEqual(["a"]);
+    expect(clipsShownAt(tl, frame).map(x => x.clip.id)).toEqual(["b"]);
+    expect(clipsShownAt(tl, 532 / (30_000 / 1001)).map(x => x.clip.id)).toEqual(["a"]);
+  });
 });
 
 describe("ranges", () => {
@@ -82,6 +91,21 @@ describe("ranges", () => {
     expect(frameAlignedRemoval(tiny, 30)).toEqual({ start: 0, end: 1 / 30 });
     expect(frameAlignedRemoval(tiny, 30, tiny)).toEqual(tiny);
     expect(frameAlignedRemoval(tiny, 30, undefined, [{ start: 0, end: tiny.start }, { start: tiny.end, end: 1 }])).toEqual(tiny);
+  });
+
+  it("reads a removal's limit that is a rounding off a frame as on that frame, as it does an edge", () => {
+    // Frames 1,136 and 1,736 at 30 fps, as tools print them.
+    const piece = { start: 1136 / 30, end: 1736 / 30 }, printed = { start: 37.8667, end: 57.8667 };
+    expect(frameAlignedRemoval(printed, 30, printed)).toEqual(piece);
+    expect(frameAlignedRemoval(printed, 30, undefined, [{ start: 30, end: printed.start }, { start: printed.end, end: 60 }])).toEqual(piece);
+    // A sum of times comes out a hair off its frame.
+    expect(frameAlignedRemoval(piece, 30, { start: piece.start + 1e-14, end: piece.end - 1e-14 })).toEqual(piece);
+    // At 29.97 fps a frame's time kept to the millisecond can be half of one off, to either side: frame 15 is 0.5005 s, and frame 75 is 2.5025 s.
+    const ntsc = 30000 / 1001, kept = { start: 0.501, end: 2.502 };
+    expect(frameAlignedRemoval(kept, ntsc, kept)).toEqual({ start: 15 / ntsc, end: 75 / ntsc });
+    // A limit between two frames still holds the removal inside it.
+    expect(frameAlignedRemoval({ start: 10.01, end: 12.02 }, 30, { start: 10.01, end: 12.02 })).toEqual({ start: 301 / 30, end: 12 });
+    expect(frameAlignedRemoval({ start: 1.0005, end: 3.9995 }, 30, { start: 1.0005, end: 3.9995 })).toEqual({ start: 31 / 30, end: 119 / 30 });
   });
 
   it("clamp both ends into the limits, even a range wholly outside them", () => {

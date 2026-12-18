@@ -49,7 +49,7 @@ export interface PlacedDip { start: number; end: number; depth: number }
  * Stretches merged where the level couldn't come back up between them: where the gap is shorter than going up and down
  * again takes, the dip holds through it. Sorted, in timeline seconds.
  */
-function dipStretches(stretches: readonly TimeRange[], shape: Pick<DipShape, "down" | "up">): TimeRange[] {
+export function dipStretches(stretches: readonly TimeRange[], shape: Pick<DipShape, "down" | "up">): TimeRange[] {
   const sorted = stretches.filter(s => s.end > s.start).map(s => ({ ...s })).sort((a, b) => a.start - b.start);
   const out: TimeRange[] = [];
   for (const s of sorted) {

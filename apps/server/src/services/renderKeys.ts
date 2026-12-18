@@ -12,7 +12,9 @@ import {
   hasScopedLoudness,
   hasVisibleCaptions,
   isAudibleClip,
+  isLinkedMedia,
   isLoudnessEffect,
+  joinedSoundRevised,
   sectionMixSpan,
   lutFileStamps,
   masterSoundEffects,
@@ -25,7 +27,9 @@ import {
   RENDER_REVISION,
   segmentKey,
   snapRange,
+  transitionPackStamps,
   usesRevisedProxyClock,
+  webmAlphaPacks,
   type CaptionFace,
   type CaptionFonts,
   type PreviousMix,
@@ -34,8 +38,11 @@ import {
 import type { Render, RenderEngine, RenderKind } from "@scarlet/shared";
 import {
   clipEnd,
+  clipRange,
+  clock,
   firstIndexBy,
   intervalCandidates,
+  mediaSourceWindow,
   planPlaybackSegments,
   planSegments,
   previewPixelHeight,
@@ -128,13 +135,15 @@ export function workerPid(render: Pick<Render, "queuePid" | "demandPid" | "expor
   return render.export || render.youtubeUploadId ? render.queuePid : render.queuePid ?? render.demandPid;
 }
 
+export const NO_ROOM_TO_RENDER = "There isn’t enough free disk space to render this: free some space, then try again.";
+
 /**
  * Why a render failed, in words the editor can act on. ffmpeg's own output, and the filter graph the renderer adds to
  * it, names files by their place in Scarlet's library and means nothing to the editor: that stays in the log. The
  * queue's own reasons, such as a source that changed while the render waited, are sentences already.
  * `sources`: the files the render read, by the names the editor gave them.
  */
-export function renderFailure(error: unknown, sources: ReadonlyArray<{ name: string; file: string; linked?: boolean }>, what: string): string {
+export async function renderFailure(error: unknown, sources: ReadonlyArray<{ name: string; file: string; linked?: boolean }>, what: string): Promise<string> {
   if (error instanceof HttpError || error instanceof MissingFilterError) return error.message;
   const said = `${errorMessage(error)}\n${(error as { stderr?: unknown } | undefined)?.stderr ?? ""}`;
   // Existing projects and headless renders can bypass the desktop import check.
@@ -143,11 +152,10 @@ export function renderFailure(error: unknown, sources: ReadonlyArray<{ name: str
   // The renderer checks for drawtext before it draws captions. Anything else that asks for it says so here.
   if (NO_DRAWTEXT.test(said)) return missingTextFilterMessage("draw the video’s captions");
   if ((error as NodeJS.ErrnoException | undefined)?.code === "ENOSPC" || /no space left on device/i.test(said))
-    return "There isn’t enough free disk space to render this: free some space, then try again.";
+    return NO_ROOM_TO_RENDER;
   // Only the source ffmpeg names is the one it couldn't use.
   const named = sources.find(source => said.includes(source.file) || said.includes(basename(source.file)));
-  const present = (file: string) => { try { return !!statSync(file, { throwIfNoEntry: false })?.size; } catch { return false; } };
-  if (named && !present(named.file)) {
+  if (named && !(await stat(named.file).catch(() => undefined))?.size) {
     return named.linked
       ? `Scarlet can’t find “${named.name}” — it may have been moved, renamed, or its drive unplugged. Open Media to locate it.`
       : `Scarlet can’t find “${named.name}” in this project’s files.`;
@@ -159,6 +167,42 @@ export function renderFailure(error: unknown, sources: ReadonlyArray<{ name: str
 
 export function isVideoExport(input: Pick<Render, "kind" | "quality">): boolean {
   return input.kind === "export" || (input.kind === "full" && input.quality === "delivery");
+}
+
+/** How far apart two lengths can be and still be the same: a container rounds one. Locate allows as much. */
+const LENGTH_SLACK_SECONDS = 0.5;
+
+/**
+ * A linked recording can be saved over with a shorter one. The player draws what is left of it, but an export would go
+ * black from there and still say it finished, so it stops and names the file. Another take of the same length exports
+ * as it is. Pictures have no length, and some audio files only an estimated one: neither is compared.
+ * `files`: the source files as just looked up.
+ */
+export async function assertFootageLasts(ctx: Ctx, project: Project, timeline: Timeline, range: TimeRange | null | undefined,
+  files: SourceStats, signal: AbortSignal): Promise<void> {
+  const media = new Map(project.media.map(asset => [asset.id, asset]));
+  const used = new Map<string, number>();
+  for (const track of timeline.tracks) for (const clip of track.clips) {
+    if (clip.kind !== "media") continue;
+    const seen = track.kind === "video" && !track.hidden && clip.enabled !== false;
+    if (!seen && (track.muted || !isAudibleClip(clip, media))) continue;
+    const { start, end } = clipRange(clip);
+    const from = Math.max(start, range?.start ?? start), to = Math.min(end, range?.end ?? end);
+    if (to > from) used.set(clip.mediaId, Math.max(used.get(clip.mediaId) ?? 0, mediaSourceWindow(clip, from - start, to - from).end));
+  }
+  for (const [id, needed] of used) {
+    const asset = media.get(id);
+    if (asset?.kind !== "video" || !asset.duration || !asset.fingerprintStamp || !isLinkedMedia(asset)) continue;
+    const path = mediaFilePath(ctx.paths.media(project.id), asset), info = files.get(path);
+    // Copied back from a backup, a file has other dates but the same size.
+    if (!info || info.size === asset.fingerprintStamp.size) continue;
+    // One that can't be read is the renderer's to report.
+    const length = (await ctx.render.probeMedia(path, signal).catch(() => undefined))?.duration;
+    signal.throwIfAborted();
+    if (!length || Math.min(needed, asset.duration) <= length + LENGTH_SLACK_SECONDS) continue;
+    throw new HttpError(409, "media_shortened", `“${asset.name}” is now ${clock(length)} long, and the video uses it up to ${clock(Math.ceil(needed - 1e-6))}` +
+      " — it may have been saved over with a shorter version. Put the longer file back or use less of it, then try again.");
+  }
 }
 
 // Every render kind can carry mixed sound, even the older preview and proxy requests.
@@ -382,14 +426,14 @@ function captionFacesOf(timeline: Timeline, range: TimeRange, settings: Project[
 
 /**
  * Who draws the captions in `range` and the font files they're drawn in, found as the render finds them
- * (`captionFontStamps`): a style guide's or a project's font can arrive after a render was cached. Undefined without
- * visible captions, so the keys of every other video stay as they were.
+ * (`captionFontStamps`): a style guide's or a project's font can arrive after a render was cached, and so can one
+ * installed on this computer. Undefined without visible captions, so the keys of every other video stay as they were.
  */
-export function captionInputs(ctx: Ctx, project: Project, timeline: Timeline, range: TimeRange, fonts = projectCaptionFonts(ctx, project)) {
+export function captionInputs(ctx: Ctx, project: Project, timeline: Timeline, range: TimeRange, fonts = projectCaptionFonts(ctx, project), before = false) {
   const { fps, sampleRate } = project.settings;
   if (!hasVisibleCaptions(timeline, range, fps, sampleRate)) return undefined;
   const renderer = captionRendererKind({ chromePath: ctx.options.env?.SCARLET_CHROME || undefined });
-  return { renderer, fonts: captionFontStamps(captionFacesOf(timeline, range, project.settings), renderer, fonts) };
+  return { renderer, fonts: captionFontStamps(captionFacesOf(timeline, range, project.settings), renderer, fonts, before) };
 }
 
 /** Looks up caption fonts in style guides and the project's attachments, and remembers each font it finds. */
@@ -419,7 +463,10 @@ export type PreviousRenderRevision = PreviousMix | "before-frame-placement" | "b
   | "other-renderer" | "before-ramp-audio" | "before-ramp-audio-other-renderer"
   | "before-trim-tail" | "before-trim-tail-other-renderer"
   | "before-graphic-hold" | "before-graphic-hold-other-renderer"
-  | "before-video-colors" | "before-video-colors-other-renderer";
+  | "before-video-colors" | "before-video-colors-other-renderer"
+  | "before-clip-sound" | "before-clip-sound-other-renderer"
+  | "before-held-end" | "before-held-end-other-renderer"
+  | "before-section-color" | "before-section-color-other-renderer" | "before-on-screen" | "before-on-screen-other-renderer";
 
 export function computeRenderContentKey(
   ctx: Ctx,
@@ -452,8 +499,14 @@ export function computeRenderContentKey(
   // Either picture renderer may have been available when a job was queued.
   const otherRenderer = previousRevision === "other-renderer" || previousRevision === "before-ramp-audio-other-renderer" ||
     previousRevision === "before-trim-tail-other-renderer" || previousRevision === "before-graphic-hold-other-renderer" ||
-    previousRevision === "before-video-colors-other-renderer";
-  const beforeColors = (previousRevision !== undefined && previousRevision !== "other-renderer") || legacyTransitions;
+    previousRevision === "before-video-colors-other-renderer" ||
+    previousRevision === "before-clip-sound-other-renderer" || previousRevision === "before-held-end-other-renderer" ||
+    previousRevision === "before-section-color-other-renderer" || previousRevision === "before-on-screen-other-renderer";
+  const beforeOnScreen = (previousRevision !== undefined && previousRevision !== "other-renderer") || legacyTransitions;
+  const beforeSectionColor = beforeOnScreen && previousRevision !== "before-on-screen" && previousRevision !== "before-on-screen-other-renderer";
+  const beforeHeldEnd = beforeSectionColor && previousRevision !== "before-section-color" && previousRevision !== "before-section-color-other-renderer";
+  const beforeClipSound = beforeHeldEnd && previousRevision !== "before-held-end" && previousRevision !== "before-held-end-other-renderer";
+  const beforeColors = beforeClipSound && previousRevision !== "before-clip-sound" && previousRevision !== "before-clip-sound-other-renderer";
   const beforeGraphicHold = beforeColors && previousRevision !== "before-video-colors" && previousRevision !== "before-video-colors-other-renderer";
   const beforeTrimTail = beforeGraphicHold && previousRevision !== "before-graphic-hold" && previousRevision !== "before-graphic-hold-other-renderer";
   const beforeRampAudio = beforeTrimTail && previousRevision !== "before-trim-tail" && previousRevision !== "before-trim-tail-other-renderer";
@@ -467,7 +520,11 @@ export function computeRenderContentKey(
   // Only during recovery, verify the original, wider set of stamps before upgrading the queued job.
   const scope = previousMix === 4 && (masterSoundEffects(entry.timeline).length || hasScopedLoudness(entry.timeline)) ? entry : window;
   const { timeline, sourceIds } = scope;
-  const captions = captionInputs(ctx, project, window.timeline, range);
+  const captions = captionInputs(ctx, project, window.timeline, range, undefined, beforeSectionColor || input.audioOnly || input.exportOptions?.omitCaptions);
+  const root = ctx.paths.media(project.id);
+  const moves = entry.hasTransitions
+    ? window.timeline.tracks.flatMap(track => track.clips.flatMap(clip => clip.kind === "media" && clip.transitionIn || [])) : [];
+  const webmPacks = webmAlphaPacks(moves, root), packs = transitionPackStamps(moves, root);
   // The section content as that renderer draws it.
   const drawn = {
     ...format,
@@ -479,10 +536,15 @@ export function computeRenderContentKey(
     previousRampAudio: beforeRampAudio,
     previousTrimTail: beforeTrimTail,
     previousGraphicHold: beforeGraphicHold || input.audioOnly,
+    previousHeldEnd: beforeHeldEnd || input.audioOnly,
+    previousSectionColor: beforeSectionColor || input.audioOnly,
+    previousOnScreen: beforeOnScreen || input.audioOnly,
+    webmPacks,
+    previousClipSound: beforeClipSound,
     previousColors: beforeColors || input.audioOnly,
     ...(captions && { captionRenderer: captions.renderer }),
+    packs,
   };
-  const root = ctx.paths.media(project.id);
   const assets = project.media.filter(asset => sourceIds.has(asset.id)).sort((a, b) => a.id.localeCompare(b.id));
   const luts = entry.hasLut ? lutFileStamps(window.timeline, root, ctx.paths.lutRoots) : [];
   let local = mode !== undefined || !!luts.length || sourceIds.size !== assets.length;
@@ -504,7 +566,7 @@ export function computeRenderContentKey(
   if (full) {
     // The source files and their mutable catalog rows need checking on every use. The
     // immutable version's track serialization and digest can be reused after that check.
-    const signature = createHash("sha256").update(stableStringify([mode, project.settings, format, files, assets, luts, legacyTransitions, previousRevision, captions ?? null])).digest("hex");
+    const signature = createHash("sha256").update(stableStringify([mode, project.settings, format, files, assets, luts, webmPacks, packs, legacyTransitions, previousRevision, captions ?? null])).digest("hex");
     const previous = entry.fullKeys.get(signature);
     if (previous) return previous;
     const content = segmentKey(local ? originals : project, timeline, range, drawn, undefined, legacyTransitions);
@@ -518,6 +580,8 @@ export function computeRenderContentKey(
     // A track or clip loudness became one gain measured across the full track or clip instead of single-pass loudnorm
     // per section slice: full renders mixed before it aren't reused (`resolveLoudness`).
     if (hasScopedLoudness(timeline)) material.push({ scopedLoudness: 1 });
+    // The sound of a video of many clips clicked or fell silent where its sections meet, or was cut flat over full scale.
+    if (!beforeClipSound && joinedSoundRevised(timeline, new Map(project.media.map(asset => [asset.id, asset])))) material.push({ joinedSound: 1 });
     const prefix = local ? "local-v1-" : "full-v1-";
     const assembly = mode === "export" ? "" : ASSEMBLY_REVISION;
     const key = prefix + createHash("sha256").update(stableStringify(material)).digest("hex") + assembly + clockSuffix();

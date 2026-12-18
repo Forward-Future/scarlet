@@ -1,6 +1,6 @@
 /** Phase 3 of planning dialogue cuts: what each join the plan leaves plays, checked before anything is saved. */
 import { normalizeTranscriptToken, selectedRange } from "@scarlet/shared";
-import { clipDuration, frameAlignedRemoval, mergeRanges, timelineToSource, type Project, type TimeRange, type Timeline, type TranscriptWord } from "@scarlet/timeline";
+import { clipDuration, frameAlignedRemoval, mergeRanges, subtractRanges, timelineToSource, type Project, type TimeRange, type Timeline, type TranscriptWord } from "@scarlet/timeline";
 import { round2 as r2 } from "./analysis.js";
 import { readWithout, type DialoguePlanSources } from "./dialogue-cut-resolve.js";
 import { checkKeptWords, dialogueCutPreview, dialogueJoinWords } from "./dialogue-join.js";
@@ -47,6 +47,13 @@ export async function verifySurvivingJoins(
   const applied = mergeRanges(decisions.filter(d => !d.review), 1e-9);
   const align = (r: TimeRange) => frameAlignedRemoval(r, fps, scope, kept);
   const appliedFrames = applied.map(align);
+  // Words meant to repeat are kept as footage, and the engine refuses a removal that reaches into kept footage at all. A
+  // word's timing can run a few milliseconds into the cut beside it, so only what the cut leaves of it, as planned and on
+  // its frames, is kept.
+  const keepRepeated = (...words: TimeRange[]) => {
+    const removed = decisions.flatMap(d => [d.originalRange ?? d, align(d)]);
+    kept.push(...words.flatMap(w => subtractRanges([w], removed)));
+  };
   // What a gate line names of the cut it is about.
   const line = (input: number, evidence: string, found: Record<string, unknown>): GateLine => {
     const i = removals.findIndex(c => c.input === input), c = removals[i]!, d = decisions[i]!;
@@ -164,7 +171,7 @@ export async function verifySurvivingJoins(
       const acknowledged = contributing.flatMap(({ c }) => c.keepRepeat ?? []).map(phrase);
       const issues: Array<{ cut: number; found: Record<string, unknown>; evidence: string }> = [];
       const oneSaying = `Saved as you placed it${req.repeatHint ? `. ${req.repeatHint}` : ": if one saying should go, cut it."}`;
-      if (!forReview && repeatAtJoin && acknowledged.includes(phrase(repeatAtJoin.words))) kept.push(repeatAtJoin.before, repeatAtJoin.after);
+      if (!forReview && repeatAtJoin && acknowledged.includes(phrase(repeatAtJoin.words))) keepRepeated(repeatAtJoin.before, repeatAtJoin.after);
       if (forReview && repeatAtJoin && !acknowledged.includes(phrase(repeatAtJoin.words))) {
         const { before, after, words } = repeatAtJoin;
         const evidence = `As staged, the join plays “${words}” twice, at ${before.start}–${before.end} s before the cut and ${after.start}–${after.end} s after it.`;
@@ -180,7 +187,7 @@ export async function verifySurvivingJoins(
       }
       for (const pickup of forReview ? [] : pickupRepeats) {
         const { first, second, side, words } = pickup;
-        if (acknowledged.includes(phrase(words))) { kept.push(first, second); continue; }
+        if (acknowledged.includes(phrase(words))) { keepRepeated(first, second); continue; }
         if (retained.some(r => r.start < second.end && first.start < r.end)) continue;
         const cut = (side === "start" ? contributing[0] : contributing.at(-1))!.c.input;
         issues.push({ cut, found: { pickupRepeat: pickup },

@@ -12,10 +12,9 @@ import { continueReadyRuns, continueWhenReady, retryTask } from "../services/tas
 import { transcribeMedia } from "../services/transcription.js";
 import { OpenAIProvider } from "../transcribe/openai.js";
 import { findLocalMatches } from "./existingMedia.js";
-import { digest } from "./files.js";
 import { quickFingerprint } from "./fileFingerprints.js";
 import { askedFrom } from "./origin.js";
-import { installRows, manifestForPeer, projectRows, snapshot, type Manifest } from "./projectSnapshot.js";
+import { installRows, manifestForPeer, projectRevision, projectRows, snapshot, type Manifest } from "./projectSnapshot.js";
 
 let dir: string, source: ScarletApp, receiver: ScarletApp, task: Task;
 const engine = (name: string, env = {}) => createApp({ dataDir: join(dir, name), env, log: () => {} });
@@ -54,13 +53,34 @@ it("keeps separate media entries attached to their own copies when the same link
     ctx.repos.projects.putMedia(projectId, { id, name: "Interview.mov", kind: "video", storage: "linked", path }, "ready");
   }
   const { manifest, revision } = await snapshot(ctx, projectId);
-  expect(revision).toBe(digest(JSON.stringify(projectRows(ctx, projectId))));
+  expect(revision).toBe(projectRevision(projectRows(ctx, projectId)));
   const serialized = manifestForPeer(manifest);
   expect(serialized).not.toContain(path);
   install(JSON.parse(serialized), { med_second: "med_returning" });
   for (const id of ["med_first", "med_returning"]) {
     expect(receiver.ctx.repos.projects.getMedia(id)?.path).toBe(id + ".mov");
   }
+});
+
+it("takes the transcript each recording reads and leaves the ones it replaced", async () => {
+  const { ctx } = source;
+  const { projectId } = task;
+  await writeFile(join(ctx.paths.media(projectId), "clip.wav"), "fixture");
+  const say = (mediaId: string, id: string, day: number) =>
+    ctx.repos.transcripts.put({ id, mediaId, projectId, segments: [], createdAt: `2026-01-0${day}T00:00:00.000Z` });
+  // A name spelled three ways before it was right, and a recording read again since its labels were put on.
+  for (const [mediaId, transcriptId] of [["med_fixed", "trs_third"], ["med_labelled", "trs_labelled"], ["med_older", undefined]] as const) {
+    ctx.repos.projects.putMedia(projectId, { id: mediaId, name: mediaId, kind: "audio", path: "clip.wav", duration: 1, transcriptId }, "ready");
+  }
+  say("med_fixed", "trs_first", 1); say("med_fixed", "trs_second", 2); say("med_fixed", "trs_third", 3);
+  say("med_labelled", "trs_labelled", 1); say("med_labelled", "trs_unlinked", 2);
+  // Older libraries can hold a transcript its recording doesn't name. The newest is read then.
+  say("med_older", "trs_old", 1); say("med_older", "trs_newest", 2);
+  const { manifest } = await snapshot(ctx, projectId);
+  expect(manifest.rows.transcripts!.map(row => row.id).sort()).toEqual(["trs_labelled", "trs_newest", "trs_third"]);
+  install(manifest);
+  expect(receiver.ctx.repos.projects.getMedia("med_fixed")?.transcriptId).toBe("trs_third");
+  expect(receiver.ctx.repos.transcripts.get("trs_third")).not.toBeNull();
 });
 
 it("keeps active and interrupted downloads on the source and excludes abandoned partial files", async () => {
@@ -77,6 +97,16 @@ it("keeps active and interrupted downloads on the source and excludes abandoned 
   const { files, manifest } = await snapshot(ctx, projectId);
   expect(files.map(file => file.name)).not.toContain("media/" + partial);
   expect(manifest.files.map(file => file.name)).not.toContain("media/" + partial);
+});
+
+it("keeps a project where it is while another computer is still sending it files, and still backs it up", async () => {
+  const { ctx } = source;
+  const { projectId } = task;
+  ctx.db.prepare("INSERT INTO files_on_the_way(id,project_id,peer,since,sent,total,imports) VALUES('send',?,'laptop',?,0,10,'[]')").run(projectId, new Date().toISOString());
+  await expect(snapshot(ctx, projectId)).rejects.toMatchObject({ code: "project_busy", message: expect.stringContaining("on their way") });
+  expect((await snapshot(ctx, projectId, "backup")).manifest.project).toBe(projectId);
+  ctx.db.prepare("DELETE FROM files_on_the_way").run();
+  expect((await snapshot(ctx, projectId)).manifest.project).toBe(projectId);
 });
 
 it.skipIf(!seekableGraphicsSupported())("keeps graphics packed during reuse searches and sends original movies to older peers", async () => {

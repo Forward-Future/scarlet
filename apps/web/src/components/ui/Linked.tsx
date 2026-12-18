@@ -3,9 +3,10 @@ import { desktop } from "../../lib/desktop";
 
 /**
  * A web address in Scarlet's words, written out or as a Markdown link, which is how a model often writes one. A
- * Markdown link's address keeps a pair of brackets of its own, as in a Wikipedia title.
+ * Markdown link's address keeps a pair of brackets of its own, as in a Wikipedia title. One written out ends at a
+ * backtick or an em dash. An en dash or an apostrophe inside it can be its own, as in a title too.
  */
-const link = /\[([^\]\n]+)\]\((https?:\/\/(?:[^\s()]|\([^\s()]*\))+)\)|https?:\/\/[^\s<>"”’]+/g;
+const link = /\[([^\]\n]+)\]\((https?:\/\/(?:[^\s()]|\([^\s()]*\))+)\)|https?:\/\/[^\s<>"”’`—]+/g;
 
 /** The address as it reads in a sentence: no scheme, and short enough to leave the sentence its room. */
 function addressLabel(url: string) {
@@ -75,7 +76,7 @@ export function linkParts(text: string, compact = false): Array<string | { url: 
     let url = match[2] ?? match[0];
     let end = match.index + match[0].length;
     if (!match[2]) {
-      const closed = /[.,;:!?)\]]+$/.exec(url)?.[0] ?? "";
+      const closed = /[.,;:!?)\]*'…]+$/.exec(url)?.[0] ?? "";
       // A bracket that closes one inside the address is the address's own, as in a Wikipedia title.
       const kept = closed.startsWith(")") && url.slice(0, -closed.length).includes("(") ? 1 : 0;
       url = url.slice(0, url.length - closed.length + kept);

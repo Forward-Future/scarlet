@@ -9,6 +9,7 @@ import { now as nowIso } from "../db.js";
 import { notFound } from "../errors.js";
 import { errorMessage } from "../util.js";
 import { changeDiff, cutRevisionReference, passToRevise } from "./changes.js";
+import { threadOf } from "./changes/common.js";
 import { editReplies, isEditReply, requestInstruction } from "./editConversation.js";
 import { mimeFor, styleGuidePath } from "./graphics.js";
 import { instructionCheckContext } from "./instructionCheck.js";
@@ -25,7 +26,7 @@ import { listLuts } from "./luts.js";
 import { resolvePromptStyleGuides, styleGuideAssetPaths, styleGuideEdits, styleGuidePreviewBackdropPath } from "./styleGuides.js";
 import { pairQuestionsAndAnswers, requestAnswers, runAttempts, runRoot } from "./runAttempts.js";
 import { handOffTypes, requestOf, unavailableHandOffTypes } from "./taskModels.js";
-import { answerHandoffInstruction, recoveryInstruction, savedChanges, sinceStoppedInstruction } from "./taskRecap.js";
+import { answerHandoffInstruction, answerInstruction, recoveryInstruction, savedChanges, sinceStoppedInstruction } from "./taskRecap.js";
 import { activeBranchTaskStates, resolveBranchProject } from "./branches.js";
 import { rejectionContext } from "./rejection.js";
 import { resolveTimeline } from "./timeline.js";
@@ -179,10 +180,11 @@ function* promptSteps(ctx: Ctx, task: Task, opts: PromptOptions = {},
   const request = answered && !resumeSession
     ? answerHandoffInstruction(ctx, task, before)
     : before && !resumeSession ? recoveryInstruction(ctx, before, task.resumeRootId, task.id) : rawInstruction;
-  // A fresh session needs just this row's conversation. A resume already has its own request and answers.
-  const asked = !resumeSession && isProjectEditTask(task) && isEditReply(c) && c.threadId
-    ? followUpInstruction(ctx, task.projectId, c.threadId, request, rootId, task)
-    : request;
+  // A fresh session is told the conversation it is in as it stands now: a reply about one edit just that row's, any other
+  // request its thread's. A resume already has its own request and answers.
+  const asked = resumeSession || !isProjectEditTask(task) || !c.threadId ? request
+    : isEditReply(c) ? followUpInstruction(ctx, task.projectId, c.threadId, request, rootId, task)
+    : threadAsItStands(ctx, task, request);
   const timeline = !aside && project.head ? resolveTimeline(ctx, project, "head") : null;
   const rejection = isRejectRequest(task) && record?.projectId === project.id && c.editIndex !== undefined && timeline
     ? "\n\n" + rejectionContext(ctx, project, timeline, record, c.editIndex) : "";
@@ -298,18 +300,9 @@ function* promptSteps(ctx: Ctx, task: Task, opts: PromptOptions = {},
     const snapshotKey = inheritedWorkspaceId ?? rootId;
     const frozenSystemPrompt = loadPromptSnapshot(ctx, snapshotKey) ?? cleanSystemPrompt;
     const since = before ? sinceStoppedInstruction(ctx, before, task.resumeRootId!, task.id) : "";
-    const answerMediaIds = answered && Array.isArray(last?.data?.mediaIds)
-      ? last.data.mediaIds.filter((id): id is string => typeof id === "string")
-      : [];
-    const answerMediaNote = answerMediaIds.length
-      ? `\nProject media referenced with this answer: ${answerMediaIds.map(id => {
-        const m = project.media.find(asset => asset.id === id);
-        return m ? `"${m.name}" (${m.kind}, mediaId ${m.id})` : `mediaId ${id}`;
-      }).join(", ")}.`
-      : "";
     return {
       systemPrompt: wellFormed(frozenSystemPrompt),
-      instruction: wellFormed(answered ? `The editor answered: "${last!.text.trim()}"${answerMediaNote}\nContinue the task with that answer.`
+      instruction: wellFormed(answered ? `${answerInstruction(project, last!)}\nContinue the task with that answer.`
         : `${task.resumesAfterProjectStop ? PAUSED : before?.connectionLost ? RECONNECTED : INTERRUPTED}${since ? `\n\n${since}` : ""}`),
       resumeSession,
       ...(inheritedWorkspaceId && { sessionWorkspaceId: inheritedWorkspaceId }),
@@ -319,16 +312,16 @@ function* promptSteps(ctx: Ctx, task: Task, opts: PromptOptions = {},
   if (warm) {
     // Carry the warm workspace owner onto this task so any Q&A pause, interrupt, or next follow-up stays in that folder.
     setTaskSessionWorkspace(ctx, task.id, warm.workspaceId);
-    const sameThread = (task.context.threadId ?? rootId) === (warm.prevTask.context.threadId ?? runRoot(warm.prevTask));
-    const deltaAsked = sameThread
-      ? (c.asked ?? c.message ?? rawInstruction)
-      : rawInstruction;
+    // The session is in this request's conversation already, so all it needs is what this one asks.
+    const deltaAsked = threadOf(task) === threadOf(warm.prevTask)
+      ? withoutThread(task, rawInstruction) ?? wordsOf(task)
+      : threadAsItStands(ctx, task, rawInstruction, warm.sessionId);
     const deltaInstruction = deltaAsked + rejection + (FROZEN_CUT_REFERENCE.test(deltaAsked) || !record || record.projectId !== task.projectId
       ? "" : aboutStagedCut(record, now?.index ?? c.cutIndex, c));
     const deltaParts = buildPromptParts({
       ...promptInput,
       task: { ...promptInput.task, instruction: deltaInstruction },
-      earlier: undefined,
+      earlier: earlierRequests(ctx, task, warm.prevTask),
     });
     // The warm session already knows its task artifact directory from turn 1.
     const deltaBody = deltaParts.contextMessage.replace(/^Your task artifact directory is:[^\n]*(?:\n\n)?/, "").trim();
@@ -487,21 +480,72 @@ function toldEditor(ctx: Ctx, attempts: Task[]): string[] {
   return said.filter((text, i) => text && text !== said[i - 1]).slice(-CHAT.told);
 }
 
+/** How a follow-up's words begin when they carry its thread (`followUpInstruction`). */
+const FOLLOW_UP = "This continues an earlier request in the same thread.";
+
+/** What the editor asked, without the thread it was saved with. */
+const wordsOf = (task: Task) => task.context.asked ?? task.context.message ?? task.instruction;
+
+/**
+ * Whether a request is told its thread: a follow-up is, and the request the thread began with, which others may have
+ * followed by the time it is tried again. A revision sent from an edit's card is told its own words alone.
+ */
+function toldThread(ctx: Ctx, task: Task): boolean {
+  if (task.instruction.startsWith(FOLLOW_UP)) return true;
+  let first = ctx.repos.tasks.get(threadOf(task));
+  while (first && first.id !== task.id) first = first.retryTaskId ? ctx.repos.tasks.get(first.retryTaskId) : null;
+  return !!first;
+}
+
+/**
+ * A request's tries in parts, each up to one that closed with words the editor read: the last, and any before it that
+ * ended without its transcripts. The parts that closed in the session `kept` are left out. A session that carried the
+ * request on lacks the others' closing words alone: it was told the rest of what came before.
+ */
+function upToClosings(tries: Task[], kept?: string): Task[][] {
+  const parts: Task[][] = [[]];
+  for (const t of tries) {
+    parts.at(-1)!.push(t);
+    if (t.state === "done") parts.push([]);
+  }
+  return parts.filter(part => part.length && (!kept || part.at(-1)!.session?.id !== kept));
+}
+
+/**
+ * Whether the session `kept` worked in holds a request that another ran: `kept` was told of each sent before it that had
+ * ended when it began, its own thread's only if it is told its thread. The claim after an answer moves `startedAt` on,
+ * so when that session's first prompt was built counts too. A run that went on in an earlier request's session has no
+ * such prompt, and its first event stands in for it.
+ */
+function heldBy(ctx: Ctx, kept: Task): (first: Task, last: Task) => boolean {
+  const root = runRoot(kept), run = runAttempts(kept.projectId, root);
+  const attempts = ctx.repos.tasks.select(run.where, run.params, "created_at, rowid");
+  const sent = attempts[0]!;
+  const told = attempts.find(t => t.session?.id === kept.session?.id) ?? kept;
+  const { at } = ctx.db.prepare(`SELECT coalesce((SELECT created_at FROM task_prompt_snapshots WHERE task_id = ?),
+    (SELECT min(at) FROM task_events WHERE task_id = ?)) AS at`).get(root, told.id) as { at: string | null };
+  const began = [told.startedAt, at].filter(time => !!time).sort()[0] ?? "";
+  return (first, last) => first.createdAt! < sent.createdAt! && !!last.finishedAt && last.finishedAt <= began
+    && (threadOf(first) !== threadOf(kept) || toldThread(ctx, sent));
+}
+
 /**
  * The project's chat before `task`, oldest first: what the editor asked in its latest earlier requests and what
  * Scarlet told them. The requests of the task's own thread are left out: its words carry them (`followUpInstruction`).
- * A run that edits no video is told none of it.
+ * A run that edits no video is told none of it. `kept`: the request whose session goes on with this one, which is told
+ * only what that session doesn't hold. A follow-up to it is sent its new words alone, so its thread's are told here.
  */
-export function earlierRequests(ctx: Ctx, task: Task): EarlierRequest[] {
+export function earlierRequests(ctx: Ctx, task: Task, kept?: Task): EarlierRequest[] {
   if (!isProjectEditTask(task) || isEditReply(task.context)) return [];
   const root = runRoot(task);
-  const thread = task.context.threadId ?? root;
+  const thread = kept && threadOf(kept) === threadOf(task) && toldThread(ctx, task) ? undefined : threadOf(task);
+  const held = kept && heldBy(ctx, kept);
   // A resumed attempt is told the chat as it stood when its request was first sent.
   const since = (task.resumeRootId && ctx.repos.tasks.get(task.resumeRootId)?.createdAt) || task.createdAt;
   const branch = task.context.branch ?? "main";
   const before = ctx.repos.tasks.select("project_id = ? AND created_at < ? AND kind IN (SELECT value FROM json_each(?))",
     [task.projectId, since, JSON.stringify(PROJECT_EDIT_TASK_KINDS)], "created_at DESC, rowid DESC LIMIT 60");
-  const roots = [...new Set(before.filter(t => runRoot(t) !== root && (t.context.threadId ?? runRoot(t)) !== thread && (t.context.branch ?? "main") === branch).map(runRoot))];
+  const roots = [...new Set(before.filter(t => runRoot(t) !== root && threadOf(t) !== thread && (t.context.branch ?? "main") === branch).map(runRoot))];
   const out: EarlierRequest[] = [];
   let chars = 0;
   for (const id of roots) {
@@ -510,13 +554,20 @@ export function earlierRequests(ctx: Ctx, task: Task): EarlierRequest[] {
     const attempts = ctx.repos.tasks.select(run.where, run.params, "created_at, rowid");
     const first = attempts[0], last = attempts.at(-1);
     // A request the editor had Scarlet try again is said once, by the try that took its place.
-    if (!first || first.context.reviewRepair || !last || last.retryTaskId) continue;
-    const told = toldEditor(ctx, attempts);
-    const answers = attempts.flatMap(t => pairQuestionsAndAnswers(ctx.repos.taskEvents.list(t.id, "questionsAndAnswers"))).slice(-2)
+    if (!first || first.context.reviewRepair || !last || last.retryTaskId || held?.(first, last)) continue;
+    // All the session that ran its last try lacks is how an earlier one had closed.
+    const ran = !!kept && last.session?.id === kept.session?.id;
+    const replied = ran ? "" : clipped(last.summary?.trim() || last.reply?.trim() || "", CHAT.message);
+    const told = upToClosings(attempts, kept?.session?.id).flatMap(part => {
+      // A pass's own words are its reply.
+      const end = part.at(-1)!, closed = end === last ? "" : clipped(end.reply?.trim() || end.summary?.trim() || "", CHAT.message);
+      return [...(ran ? [] : toldEditor(ctx, part)), ...(closed && closed !== replied ? [closed] : [])];
+    });
+    if (ran && !told.length) continue;
+    const answers = (ran ? [] : attempts).flatMap(t => pairQuestionsAndAnswers(ctx.repos.taskEvents.list(t.id, "questionsAndAnswers"))).slice(-2)
       .map(p => ({ question: clipped(p.question, CHAT.message), answer: clipped(p.answer, CHAT.message) }));
-    const replied = clipped(last.summary?.trim() || last.reply?.trim() || "", CHAT.message);
     // A proposal a later part or a revision took over is closed by Scarlet: what replaced it is listed instead.
-    const saved = savedChanges(ctx, attempts).filter(c => !(c.state === "rejected" && c.replacedBy));
+    const saved = ran ? [] : savedChanges(ctx, attempts).filter(c => !(c.state === "rejected" && c.replacedBy));
     const edits = saved.slice(-CHAT.edits).map(c => `"${clipped(c.description, 200)}" (change ${c.id}, ${c.state})`);
     if (saved.length > edits.length) edits.unshift(`${saved.length - edits.length} earlier`);
     const request: EarlierRequest = {
@@ -552,24 +603,63 @@ export function otherVersionsSummary(ctx: Ctx, project: Project): { current: str
 }
 
 /**
+ * All that `request` asks, without the thread it was saved with. That can be more than the words the chat shows: a
+ * request tried again says what it was answered, and one Scarlet sent says why. Undefined if its words aren't found.
+ */
+function withoutThread(task: Task, request: string): string | undefined {
+  if (!request.startsWith(`${FOLLOW_UP}\n`)) return request;
+  const now = "\n\nNow: ", at = request.lastIndexOf(now + wordsOf(task).trimEnd());
+  return at < 0 ? undefined : request.slice(at + now.length);
+}
+
+/**
+ * `request` with its thread as it stands now. A follow-up is saved with the thread it was sent to: sent while an earlier
+ * request still works, that lacks what Scarlet went on to ask, hear, save and say before the follow-up's turn came. The
+ * request a thread began with is saved alone, and tried again later it comes after those sent since.
+ */
+function threadAsItStands(ctx: Ctx, task: Task, request: string, keptSession?: string): string {
+  const asks = withoutThread(task, request);
+  return asks === undefined || !toldThread(ctx, task) ? request
+    : followUpInstruction(ctx, task.projectId, threadOf(task), asks, runRoot(task), undefined, keptSession);
+}
+
+/** Requests with their tries, oldest first. A quit, a pause or a Retry starts a new try, and new words a new request. */
+function byRequest(tasks: Task[]): Task[][] {
+  const requests: Task[][] = [];
+  for (const t of tasks) {
+    const tries = requests.find(r => r.at(-1)!.retryTaskId === t.id && wordsOf(r.at(-1)!) === wordsOf(t));
+    if (tries) tries.push(t);
+    else requests.push([t]);
+  }
+  return requests;
+}
+
+/**
  * A follow-up in a thread that already has history: give the agent the gist of
  * what happened so far, keep what the person said in context.message. An earlier request the app worded for the
  * person reads as what it asked: its name in the chat, "Undo", doesn't say which edit was put back.
+ * `keptSession`: the session being told. A request it ran is only named, but for how an earlier try of it had closed.
  */
-export function followUpInstruction(ctx: Ctx, projectId: string, threadId: string, text: string, before?: string, target?: Task): string {
+export function followUpInstruction(ctx: Ctx, projectId: string, threadId: string, text: string, before?: string, target?: Task, keptSession?: string): string {
   // The editor's requests only: a hand-off shares its request's thread, and what it did is in that request's reply.
   const thread = ctx.repos.tasks.select("project_id = ? AND coalesce(json_extract(json, '$.context.threadId'), id) = ? AND kind IN (SELECT value FROM json_each(?))",
     [projectId, threadId, JSON.stringify(PROJECT_EDIT_TASK_KINDS)], "created_at ASC, rowid ASC");
-  // A request reworded in the queue is told what came before it, as it was when first asked.
+  // A request that waited in the queue, or was reworded there, is told what was asked before it. Its own earlier tries
+  // are told with its words.
   const at = before ? thread.findIndex(t => t.id === before) : -1;
   if (target && at < 0) return text;
-  const earlier = at < 0 ? thread : thread.slice(0, at);
-  const tasks = target ? editReplies(ctx, target, earlier) : earlier;
-  if (!tasks.length) return text;
+  const all = byRequest(thread);
+  const own = all.find(tries => tries.some(t => t.id === before));
+  const earlier = all.filter(tries => tries !== own && (at < 0 || thread.indexOf(tries[0]!) < at));
+  const requests = target ? byRequest(editReplies(ctx, target, earlier.flat())) : earlier;
+  if (!requests.length) return text;
   const recentChanges = target ? [] : ctx.repos.changes
-    .select("project_id = ? AND json_extract(json, '$.threadId') = ?", [projectId, threadId], "created_at DESC, rowid DESC LIMIT 5")
+    .select("project_id = ? AND json_extract(json, '$.threadId') = ? AND coalesce(json_extract(json, '$.taskId'), '') NOT IN (SELECT value FROM json_each(?))",
+      [projectId, threadId, JSON.stringify(own?.map(t => t.id) ?? [])], "created_at DESC, rowid DESC LIMIT 5")
     .reverse();
-  const lines = ["This continues an earlier request in the same thread."];
+  const lines = [FOLLOW_UP];
+  // Their tries as they were made: a request carried on after later ones is the latest Scarlet worked on.
+  const tasks = thread.filter(t => requests.some(tries => tries.includes(t)));
   // Carry recent Q&A decisions from earlier turns in the thread so a follow-up (including on another model) honors them.
   const qaByTask = new Map<string, Array<{ question: string; answer: string }>>();
   let qaTotal = 0;
@@ -584,26 +674,30 @@ export function followUpInstruction(ctx: Ctx, projectId: string, threadId: strin
   // What Scarlet showed the editor while it worked on the latest of them: its closing words can point back at it
   // ("I shared the links above"), and the editor's next words can too.
   const projectMedia = ctx.repos.projects.get(projectId)?.media ?? [];
-  const recent = new Set(tasks.slice(-CHAT.told).map(t => t.id));
-  for (const t of tasks) {
-    lines.push(t.context.reviewRepair ? "- Scarlet followed up during final review." : `- Asked: ${t.context.asked ?? t.context.message ?? t.instruction}`);
-    if (t.context.mediaIds?.length) {
+  const recent = new Set(tasks.filter(t => requests.some(tries => tries.at(-1) === t)).slice(-CHAT.told));
+  for (const tries of requests) {
+    const t = tries.at(-1)!, ran = !!keptSession && t.session?.id === keptSession;
+    lines.push(t.context.reviewRepair ? "- Scarlet followed up during final review." : `- Asked: ${wordsOf(t)}`);
+    if (!ran && t.context.mediaIds?.length) {
       const refs = t.context.mediaIds.map(id => {
         const m = projectMedia.find(asset => asset.id === id);
         return m ? `"${m.name}" (${m.kind}, mediaId ${m.id})` : `mediaId ${id}`;
       }).join(", ");
       lines.push(`  Referenced project media: ${refs}`);
     }
-    if (recent.has(t.id)) for (const told of toldEditor(ctx, [t])) lines.push(`  You told the editor: ${told.replace(/\n+/g, "\n  ")}`);
-    for (const { question, answer } of qaByTask.get(t.id) ?? []) {
-      lines.push(`  Asked editor: ${question}`);
-      lines.push(`  Editor answered: ${answer}`);
+    // A pass's own words are handed on to the try that carries it on. They are said once.
+    const said = new Set<string | undefined>();
+    for (const part of upToClosings(tries, keptSession)) {
+      if (!ran && recent.has(t)) for (const told of toldEditor(ctx, part)) lines.push(`  You told the editor: ${told.replace(/\n+/g, "\n  ")}`);
+      for (const { question, answer } of ran ? [] : part.flatMap(p => qaByTask.get(p.id) ?? [])) {
+        lines.push(`  Asked editor: ${question}`);
+        lines.push(`  Editor answered: ${answer}`);
+      }
+      const end = part.at(-1)!, summary = end.summary?.trim(), reply = end.reply?.trim();
+      if (summary && !said.has(summary)) lines.push(`  You replied: ${summary}`);
+      if (reply && reply !== summary && !said.has(reply)) lines.push(`  ${summary ? "Your reply to the editor" : "You replied"}: ${reply}`);
+      said.add(summary).add(reply);
     }
-    const summary = t.summary?.trim();
-    const reply = t.reply?.trim();
-    if (summary) lines.push(`  You replied: ${summary}`);
-    else if (reply) lines.push(`  You replied: ${reply}`);
-    if (summary && reply && reply !== summary) lines.push(`  Your reply to the editor: ${reply}`);
   }
   if (recentChanges.length) {
     // A proposal a revision replaced is stored as rejected, though the editor decided nothing about it.

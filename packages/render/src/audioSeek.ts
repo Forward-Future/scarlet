@@ -1,5 +1,6 @@
 import type { BigIntStats } from "node:fs";
 import { stat } from "node:fs/promises";
+import type { MediaAsset } from "@scarlet/timeline";
 import type { ResolvedAudioTrack } from "./audioTrack.js";
 import { LOCAL_MEDIA_INPUT, resolveFfprobe, runCapture } from "./exec.js";
 import { cachedMediaHeaders } from "./probe.js";
@@ -44,10 +45,30 @@ function roundedClock(probe: Probe): Clock | undefined {
 }
 
 // Keep every selected stream's rate, even when only its neighbor needs timestamp correction.
-interface StreamClock { rate: number; clock?: Clock; moviePcm: boolean; aac?: boolean }
+interface StreamClock { rate: number; clock?: Clock; moviePcm: boolean; overlaps: boolean }
 
 export function moviePcm(format?: string, codec?: string) {
   return !!format?.split(",").includes("mov") && /^pcm_s(?:16|24|32)(?:be|le)$/.test(codec ?? "");
+}
+/** Whether a codec builds each packet on the ones before it, as all but the lossless ones do. */
+const overlapsPackets = (codec?: string) => !!codec && !/^(?:pcm_|flac$|alac$)/.test(codec);
+/**
+ * Whether a cut into this file used to open on silence or on a wrong wave, by its name or what its import recorded: the
+ * packets of its sound overlap, and only AAC was given a lead-in. The sound of a file with a picture was read from the
+ * key picture before the cut, which is lead-in enough, but an MP4's MP3 or Opus had none for a cut on a key picture,
+ * where sections of playback often start. Cache keys say so, which sets its cuts apart from the ones made then.
+ */
+export function openedOnGap(asset: MediaAsset | undefined): boolean {
+  const type = asset?.originalPlaybackType ?? "";
+  return asset?.kind === "audio" ? /\.(mp[23]|og[ga]|opus|wma|web[ma]|e?ac3)$/i.test(asset.path) || /codecs="(?!mp4a|alac|flac|pcm_)/.test(type)
+    : /^video\/(mp4|quicktime); codecs="[^"]*,(mp3|opus)"/.test(type);
+}
+/**
+ * Whether the end of a speed ramp used to skip a moment of this file, by the same signs: its sound comes in longer frames
+ * than the bit that is repeated there.
+ */
+export function lostAtRampEnd(asset: MediaAsset | undefined): boolean {
+  return !!asset && (/\.(wav|w64|flac)$/i.test(asset.path) || /codecs="[^"]*(alac|flac)/.test(asset.originalPlaybackType ?? ""));
 }
 const clocks = new Map<string, StreamClock>();
 const pending = new Map<string, SharedAudio<StreamClock>>();
@@ -65,6 +86,7 @@ async function readClock(file: string, stream: number, bin: string, info: BigInt
     const probe = async (): Promise<StreamClock> => {
       if (header?.codec_name && header.codec_name !== "aac") return {
         rate: Number(header.sample_rate), moviePcm: moviePcm(headers?.format?.format_name, header.codec_name),
+        overlaps: overlapsPackets(header.codec_name),
       };
       const { stdout } = await runCapture(bin, ["-v", "error", "-select_streams", `a:${stream}`, "-read_intervals", "%+#8",
         "-show_entries", "frame=pts_time,nb_samples:stream=codec_name,sample_rate,start_time:format=start_time,format_name",
@@ -72,7 +94,7 @@ async function readClock(file: string, stream: number, bin: string, info: BigInt
       const parsed: Probe = JSON.parse(stdout.toString());
       const selected = parsed.streams?.[0];
       if (!selected) throw new Error(`Could not inspect audio stream ${stream + 1}.`);
-      return { rate: Number(selected.sample_rate), clock: roundedClock(parsed), aac: selected.codec_name === "aac",
+      return { rate: Number(selected.sample_rate), clock: roundedClock(parsed), overlaps: overlapsPackets(selected.codec_name),
         moviePcm: moviePcm(parsed.format?.format_name, selected.codec_name) };
     };
     // A failed inspection must not publish uncorrected samples under a corrected mix or loudness key.
@@ -126,9 +148,9 @@ export async function planAudioSeek(file: string, track: ResolvedAudioTrack, see
   // Even with exact packet timestamps, a seek between source samples resets the resampler at
   // the nearest source sample. Start on a tick shared with the output and trim after resampling.
   const outputRate = opts.sampleRate ?? 48000;
-  // AAC overlaps neighboring packets. A direct seek can lose the first packet even
+  // Compressed sound overlaps neighboring packets. A direct seek can lose the first ones even
   // on an exact clock. Decode a short lead-in, keeping a shared read from zero intact.
-  if (!inputs.some(input => input.clock || input.rate !== outputRate || (input.aac && normal.start > 0))) return direct;
+  if (!inputs.some(input => input.clock || input.rate !== outputRate || (input.overlaps && normal.start > 0))) return direct;
   // A tenth is half a sample off at 11,025 Hz. A fifth is exact there and at all standard AAC rates.
   const rates = [outputRate, ...inputs.map(input => input.rate)];
   const grid = rates.every(rate => rate % 10 === 0) ? 10 : 5;

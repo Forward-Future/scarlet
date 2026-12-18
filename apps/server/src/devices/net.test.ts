@@ -1,6 +1,9 @@
 import { once } from "node:events";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { expect, it, vi } from "vitest";
 import { TailnetNet } from "./net.js";
 
@@ -42,5 +45,27 @@ it("requires approval support on opt-in and pins helper calls to the verified st
     vi.restoreAllMocks();
     helper.closeAllConnections();
     helper.close();
+  }
+});
+
+// Windows can't start a script by its first line.
+it.skipIf(process.platform === "win32")("counts its running time from the last start of the helper, so connections to one that crashed can be told apart", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "scarlet-net-"));
+  const helper = join(dir, "helper");
+  await writeFile(helper, `#!/usr/bin/env node
+    const server = require("node:http").createServer((req, res) => res.end('{"state":"Running","peers":[]}', () => process.exit(1)));
+    server.listen(0, "127.0.0.1", () => console.log(JSON.stringify(server.address())));`, { mode: 0o700 });
+  const net = new TailnetNet(helper, { dir, token: "secret", hostname: "scarlet-test", forward: "", log: () => {} });
+  try {
+    await net.status();
+    const first = net.startedAt!;
+    expect(performance.now() - first).toBeGreaterThan(0);
+    await vi.waitFor(async () => {
+      await net.status();
+      expect(net.startedAt).toBeGreaterThan(first);
+    }, { timeout: 10_000 });
+  } finally {
+    net.stop();
+    await rm(dir, { recursive: true, force: true });
   }
 });

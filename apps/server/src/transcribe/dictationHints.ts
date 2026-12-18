@@ -49,19 +49,23 @@ const TENS: Record<string, number> = { twenty: 20, thirty: 30, forty: 40, fifty:
 const POINTERS = new Set(["at", "from", "until", "till", "til", "through", "thru", "around", "about", "before", "after", "between", "@", "near", "past"]);
 /** Words that join a second time to a first ("2:30 to 2:45", "between 2:30 and 2:45"). */
 const JOINERS = new Set(["to", "and"]);
-/** A number followed by one of these is a count or a measure, never a time. */
-const MEASURES = /^(?:fps|frames?|percent|%|px|pixels?|db|decibels?|hz|k|p|bpm|times|x|ms|milliseconds?|words?|clips?|seconds?|secs?|minutes?|mins?|hours?|hrs?)$/i;
+/** A number followed by one of these is a count, a measure or a price, never a time. "At 512 point to the logo" is one, so only "points". */
+const MEASURES = /^(?:fps|frames?|percent|%|px|pixels?|points|pt|degrees?|db|decibels?|[kmg]?hz|hertz|k|p|bpm|times|x|ms|milliseconds?|words?|clips?|s|seconds?|secs?|minutes?|mins?|hours?|hrs?|thousand|(?:m|b|tr)illion|[kmgt]b|(?:kilo|mega|giga|tera)bytes?|[km]bps|\p{Sc}|dollars?|euros?|pounds|cents?|bucks)$/iu;
+/** The ones that come whole: nobody counts 5.12 words, so "at 5.12 words come up" is a time. */
+const WHOLE = /^(?:frames?|words?|clips?)$/;
 
-interface Token { text: string; lower: string; start: number; end: number }
+/** `gap`: what stands between it and the token before. */
+interface Token { text: string; lower: string; start: number; end: number; gap: string }
 
 function tokenize(text: string): Token[] {
   const tokens: Token[] = [];
-  for (const m of text.matchAll(/[\p{L}\p{N}@%][\p{L}\p{N}.:'%]*/gu)) {
+  // A currency sign stays with its number, so "$120" is never read as a bare 120.
+  for (const m of text.matchAll(/[\p{L}\p{N}\p{Sc}@%][\p{L}\p{N}\p{Sc}.:'%]*/gu)) {
     // A sentence's full stop is not part of its last word ("at 5.12." keeps "5.12").
     let word = m[0];
     while (/[.:']$/.test(word)) word = word.slice(0, -1);
     if (!word) continue;
-    tokens.push({ text: word, lower: word.toLowerCase(), start: m.index!, end: m.index! + word.length });
+    tokens.push({ text: word, lower: word.toLowerCase(), start: m.index!, end: m.index! + word.length, gap: text.slice(tokens.at(-1)?.end ?? 0, m.index!) });
   }
   return tokens;
 }
@@ -113,14 +117,71 @@ const MOMENT_POINTERS = new Set(["at", "@", "from", "between", "until", "till", 
 
 const minuteForms = (how: Pointed, pointer?: string) => how === "then" || (how === "at" && MOMENT_POINTERS.has(pointer ?? ""));
 
+/** Words after which "100 to 120 percent" is a range. After "at", the first is a time: "zoom in at 512 to 120 percent". */
+const RANGES = new Set(["from", "between", "about", "around", "to"]);
+/** Words that make a length a moment: "10 frames before the end", "3 seconds later". */
+const OFFSETS = new Set(["before", "after", "later", "earlier", "prior", "from", "into", "past"]);
+/** The lengths such a moment is counted in. */
+const LENGTHS = /^(?:frames?|words?|clips?|ms|milliseconds?|s|seconds?|secs?)$/;
+/** Speeds and levels, which nobody gives in hundreds: "from 512 to 2x" starts at a time. */
+const FACTORS = /^(?:x|times|db|decibels?)$/;
+
+/** The unit token `i` gives the number right before it. In "at 512, words come up" there is none. */
+function unitOf(tokens: Token[], i: number): string | undefined {
+  const unit = tokens[i];
+  if (!unit || !/^(?:\s*|-)$/.test(unit.gap)) return undefined;
+  // "120 per cent", in two words.
+  const name = unit.lower === "per" && tokens[i + 1]?.lower === "cent" ? "percent" : unit.lower;
+  return !MEASURES.test(name) || (WHOLE.test(name) && tokens[i - 1]?.lower.includes(".")) ? undefined : name;
+}
+
+/**
+ * Whether the number before token `next` is an amount: its unit follows it ("0.25 seconds"), or comes once, after the
+ * second number of a range ("100 to 120 percent", "between 0.25 and 0.40 seconds"), or the two are a size ("640 by 360").
+ */
+function isAmount(tokens: Token[], next: number, how: Pointed, pointer?: string): boolean {
+  const after = tokens[next];
+  if (unitOf(tokens, next)) return true;
+  if (!after || how === "then") return false;
+  // "100-120%" is a range; a longer dash, or one with space round it, is a pause in the sentence.
+  const dashed = /^[-–]$/.test(after.gap), size = after.lower === "by";
+  const range = (how === "start" || RANGES.has(pointer ?? "")) && (after.lower === "to" || after.lower === "or" || (after.lower === "and" && pointer === "between"));
+  if (!dashed && !size && !range) return false;
+  const at = dashed ? next : next + 1;
+  const second = tokens[at]?.lower.match(/^(\p{Sc}?)(\d+(?:\.\d+)?)(\D*)$/u);
+  if (!second) return false;
+  const [, sign, number = "", suffix] = second;
+  const unit = sign || suffix || unitOf(tokens, at + 1) || "";
+  // "Zoom in at 512 by 1.5" and "the cut at 512 by 10 frames" say how much or how far, not how large.
+  if (size) return (!unit || /^p(?:x|ixels?)?$/.test(unit)) && (pointer === "to" || /^\d{3,}$/.test(number));
+  // The second may be a time itself: "from 512 to 6 minutes".
+  if (timeAt(tokens, at, "then")) return false;
+  const first = tokens[next - 1]!.lower, end = at + (suffix ? 1 : 2);
+  // Nobody counts 5.12 frames, so "from 5.12 to 10 frames" starts at a time.
+  if (WHOLE.test(unit) && first.includes(".")) return false;
+  // Where the first is as likely a time, only two numbers written alike and going up are a range: "around 0.25 to 0.40
+  // seconds", not "around 512 to 20 percent" or "from 512 to 10 frames before the end". Nobody says a time as 100, and
+  // "after each line" is no moment.
+  const around = (pointer === "around" || pointer === "about") && !/^\d+00$/.test(first);
+  const moment = LENGTHS.test(unit) && OFFSETS.has(tokens[end]?.lower ?? "") && !/^(?:each|every)$/.test(tokens[end + 1]?.lower ?? "");
+  const unsure = around || moment || (FACTORS.test(unit) && /^\d{3,}$/.test(first));
+  const rising = first.includes(".") === number.includes(".") && Number(first) < Number(number);
+  return (!unsure || rising) && MEASURES.test(unit);
+}
+
 /** A time starting at token `i`, as a clock, and the token after it. */
 function timeAt(tokens: Token[], i: number, how: Pointed, pointer?: string): { clock: string; next: number } | undefined {
   const t = tokens[i]!;
   // Digits Whisper wrote for a spoken time: "5.12", "512", "1205", "5 12".
   const dotted = t.lower.match(/^(\d{1,2})[.](\d{2})$/);
-  if (dotted) return Number(dotted[2]) < 60 ? { clock: clockOf(Number(dotted[1]), Number(dotted[2])), next: i + 1 } : undefined;
+  if (dotted) {
+    // "at 2.30 minutes" is 2:30, as "at 2 minutes" is 2:00.
+    const minutes = minuteForms(how, pointer) && MINUTES.test(tokens[i + 1]?.lower ?? "");
+    if (Number(dotted[2]) >= 60 || (!minutes && isAmount(tokens, i + 1, how, pointer))) return undefined;
+    return { clock: clockOf(Number(dotted[1]), Number(dotted[2])), next: i + 1 };
+  }
   if (/^\d{3,4}$/.test(t.lower)) {
-    if (MEASURES.test(tokens[i + 1]?.lower ?? "")) return undefined;
+    if (isAmount(tokens, i + 1, how, pointer)) return undefined;
     const value = Number(t.lower);
     // "footage from 2019" is a year; "at 2015" is still a time.
     if (value >= 1900 && value < 2100 && pointer !== "at" && pointer !== "@") return undefined;
@@ -143,7 +204,7 @@ function timeAt(tokens: Token[], i: number, how: Pointed, pointer?: string): { c
     // "5 12": minutes and seconds written apart.
     const second = tokens[i + 1];
     if (second && /^\d{2}$/.test(second.lower) && Number(second.lower) < 60 && second.start - t.end === 1
-      && !MEASURES.test(tokens[i + 2]?.lower ?? "")) {
+      && !unitOf(tokens, i + 2)) {
       return { clock: clockOf(number, Number(second.lower)), next: i + 2 };
     }
     return undefined;
@@ -159,7 +220,7 @@ function timeAt(tokens: Token[], i: number, how: Pointed, pointer?: string): { c
     return { clock: clockOf(minutes.value, 0), next: minutes.next + 1 };
   }
   const seconds = secondsAfter(tokens, minutes.next);
-  if (!seconds || MEASURES.test(tokens[seconds.next]?.lower ?? "")) return undefined;
+  if (!seconds || unitOf(tokens, seconds.next)) return undefined;
   return { clock: clockOf(minutes.value, seconds.value), next: seconds.next };
 }
 

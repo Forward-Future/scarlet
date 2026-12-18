@@ -5,12 +5,14 @@
 import { hash } from "node:crypto";
 import { clipEnd, mediaSourceWindow, snapToFrame, stableStringify, timelineDuration } from "@scarlet/timeline";
 import type { Clip, Effect, MediaAsset, MediaClip, Project, Timeline, TimeRange, Track } from "@scarlet/timeline";
+import { lostAtRampEnd, openedOnGap } from "./audioSeek.js";
 import { audioEffectDelay, audioEffectReach, effectKind, hasRevisedSound } from "./effects.js";
 import { fnum } from "./exec.js";
 import { renderSourceHash } from "./graphicKey.js";
-import { clipPlacement, type Placement } from "./graphTransform.js";
+import { clipPlacement, fadeOutLead, type Placement } from "./graphTransform.js";
 import type { PreviousMix } from "./segmentKey.js";
 import { isImagePath } from "./probe.js";
+import { isStretched, stretchedPart, usesRampAudio } from "./stretchedSound.js";
 
 /** History for adaptive filters without a finite settling time, and the shortest warmup, in seconds. */
 const ADAPTIVE_HISTORY = 10;
@@ -19,6 +21,9 @@ const MIN_HISTORY = 0.25;
 const POST_ROLL_MARGIN = 0.005;
 /** Raise when how a section's sound is made changes: sections played with the old sound aren't reused. */
 const SECTION_SOUND_REVISION = 1;
+/** The shortest sound a loudness meter reads, and its window for sound that changes (EBU R128), in seconds. */
+const METER_WINDOW = 0.4;
+const SHORT_TERM = 3;
 
 /** The enabled sound effects on the whole mix. */
 export function masterSoundEffects(timeline: Pick<Timeline, "audioEffects">): Effect[] {
@@ -85,6 +90,12 @@ export function clipSoundContext(p: Placement, effects: readonly Effect[], sampl
   const { from, to } = sectionMixSpan(start, end, effects, sampleRate);
   const before = start - from, after = Math.max(0, Math.min(to, Math.round(p.clipDur * sampleRate)) - end);
   return before || after ? { before, after } : undefined;
+}
+
+/** The part of its clip that is mixed for `p`: what is heard, and the neighboring samples its effects hear. */
+export function withSoundContext(p: Placement, context: ReturnType<typeof clipSoundContext>, sampleRate: number): Placement {
+  return context ? { ...p, local0: Math.max(0, p.local0 - context.before / sampleRate),
+    vis: p.vis + (context.before + context.after) / sampleRate } : p;
 }
 
 /** Only mixes with a delayed input could have been trimmed against an invalid clock.
@@ -193,17 +204,46 @@ export function sourceSampleOverride(clip: MediaClip, p: Placement, rate: number
   return !always && Math.round(Number(fnum(clip.sourceIn + p.local0)) * rate) === sample ? undefined : sample;
 }
 
-/** The old tempo graph concatenated short slices at whatever length the stretcher emitted. */
-export function usesRampAudio(clip: Pick<MediaClip, "speedKeyframes">) {
-  return !!clip.speedKeyframes?.some(k => k.speed !== 1);
+/**
+ * Whether what is `heard` of a clip at another speed goes on in the section before or after, and has to meet it there.
+ * `joined` is the section's own part of what is mixed. The sound around it is only there for the effects on the whole
+ * mix to hear: a clip that is whole with it still plays partly in the section before. A section on its own clock says
+ * itself where a clip starts and stops: one that ends with it can be a sample shorter there than its whole length.
+ */
+export function isStretchedPart(clip: MediaClip, heard: Placement, joined: TimeRange, sampleRate: number, clock?: SectionClock) {
+  if (!isStretched(clip)) return false;
+  const place = clock?.clips.get(clip);
+  if (clock && place) {
+    const own = place.limit > 0 && place.origin < clock.samples;
+    return place.origin < (own ? 0 : -clock.before) || place.limit > clock.samples + (own ? 0 : clock.after);
+  }
+  const p = samplePlacement(clip, joined, sampleRate) ?? heard;
+  return !(p.local0 <= 0 && p.vis >= p.clipDur);
 }
 
-type PreviousSound = PreviousMix | "before-ramp-audio";
+type PreviousSound = PreviousMix | "before-ramp-audio" | "before-clip-sound";
+
+/**
+ * What sets a clip's sound here apart from what was mixed before, when it was wrong: cuts into a file that opened on a
+ * gap (`openedOnGap`), parts of a clip at another speed that clicked where they met (`stretchedPart`) in a section that
+ * is `joined` to others, speed ramps that skipped at their end (`lostAtRampEnd`), and a fade-out longer than its clip,
+ * which didn't end at nothing. Nothing for every other clip, whose keys stay as they were.
+ */
+export function clipSoundRevision(clip: MediaClip, asset: MediaAsset | undefined, p: Placement, context: ReturnType<typeof clipSoundContext>, sampleRate: number, joined?: TimeRange, clock?: SectionClock) {
+  const part = withSoundContext(p, context, sampleRate);
+  const fadeLead = fadeOutLead(clip.audioFadeOut, p.clipDur);
+  return {
+    leadIn: (openedOnGap(asset) && mediaSourceWindow(clip, part.local0, part.vis).start > 0) || undefined,
+    stretched: joined && isStretchedPart(clip, p, joined, sampleRate, clock) ? stretchedPart(clip, part, sampleRate) : undefined,
+    rampEnd: (usesRampAudio(clip) && lostAtRampEnd(asset)) || undefined,
+    fadeLead: fadeLead ? fnum(fadeLead) : undefined,
+  };
+}
 
 /** A clip's fades as its mix hears them, each timed from its own end of the clip. */
 function mixedFades(clip: MediaClip, p: Placement, context: ReturnType<typeof clipSoundContext>, rate: number) {
-  const local0 = p.local0 - (context?.before ?? 0) / rate;
-  const heard = heardFades(clip, { ...p, local0, vis: p.vis + ((context?.before ?? 0) + (context?.after ?? 0)) / rate });
+  const { local0, vis } = withSoundContext(p, context, rate);
+  const heard = heardFades(clip, { ...p, local0, vis });
   if (!heard.in && !heard.out) return undefined;
   const whole = [clip.audioFadeIn, clip.audioFadeOut, p.local0, p.clipDur];
   if (p.local0 <= 0 && p.vis >= p.clipDur || p.clipDur < clip.audioFadeOut) return whole;
@@ -214,11 +254,13 @@ function mixedFades(clip: MediaClip, p: Placement, context: ReturnType<typeof cl
 /**
  * Everything the mix of `range` is made of, on the range's own clock: the same sound anywhere on the timeline is the same.
  * `mix` names a file of the sound itself. The keys that name renders and measurements keep every fade of a clip.
+ * `joined` is the part of it that is played on into the sections before and after (`isStretchedPart`).
  */
-export function soundInputs(project: Project, timeline: Timeline, range: TimeRange, media: Map<string, MediaAsset>, previousMix?: PreviousSound, mix?: { clock?: SectionClock }): unknown[] {
+export function soundInputs(project: Project, timeline: Timeline, range: TimeRange, media: Map<string, MediaAsset>, previousMix?: PreviousSound, mix?: { clock?: SectionClock }, joined?: TimeRange): unknown[] {
   const { sampleRate } = project.settings;
   const clock = mix?.clock;
-  const previousPlacement = previousMix && previousMix !== "before-ramp-audio";
+  const previousRampAudio = previousMix && previousMix !== "before-clip-sound";
+  const previousPlacement = previousRampAudio && previousMix !== "before-ramp-audio";
   return timeline.tracks.flatMap(track => track.clips.flatMap(clip => {
     if (clip.kind !== "media" || clip.freezeFrame) return [];
     const p = previousPlacement ? clipPlacement(clip, range, 0.5 / sampleRate) : samplePlacement(clip, range, sampleRate, clock);
@@ -235,8 +277,9 @@ export function soundInputs(project: Project, timeline: Timeline, range: TimeRan
       videoStart: asset?.previewClock?.videoStart, volume: clip.volume, speed: clip.speed,
       ...(clip.reverse ? { reverse: true } : {}),
       ...(clip.speedKeyframes?.length ? { speedKeyframes: clip.speedKeyframes,
+        // The old tempo graph concatenated short slices at whatever length the stretcher emitted.
         // On an older FFmpeg, as Linux may have, the end of a ramp was silent: mixes made then aren't reused.
-        rampAudio: !previousMix && usesRampAudio(clip) ? (mix && process.platform === "linux" ? 2 : true) : undefined,
+        rampAudio: !previousRampAudio && usesRampAudio(clip) ? (mix && process.platform === "linux" ? 2 : true) : undefined,
         localStart: previousMix !== 4 && p.local0 && clip.speedKeyframes.some((k, _, keys) => k.speed !== keys[0]!.speed) ? fnum(p.local0) : undefined,
         sourceDuration: fnum(win.duration) } : {}),
       ...(clock && sourceSample !== undefined ? { seek: fnum(sourceSample / sampleRate) } : { sourceSample, seek: fnum(win.start) }),
@@ -250,6 +293,7 @@ export function soundInputs(project: Project, timeline: Timeline, range: TimeRan
       lateTail: audioEffectDelay(mergedEffects) > 0 ? (clip.reverse || clip.speedKeyframes?.length ? 2 : true) : undefined,
       // Nor mixes made with a limiter or a pan as they were (`hasRevisedSound`).
       revisedSound: hasRevisedSound(mergedEffects) || undefined,
+      ...(previousMix ? {} : clipSoundRevision(clip, asset, p, context, sampleRate, joined, clock)),
     }];
   }));
 }
@@ -259,17 +303,31 @@ export function wholeVideo(project: Project, timeline: Timeline): TimeRange {
   return { start: 0, end: snapToFrame(timelineDuration(timeline), project.settings.fps) };
 }
 
-/** Single-clip pre-fader measurement scope, shifted to 0 so timeline ripples reuse its measurement. */
+/**
+ * Single-clip pre-fader measurement scope, shifted to 0 so timeline ripples reuse its measurement. A piece too short for
+ * the meter reads as silence, which used to leave it between levelled ones as it was recorded. It is measured with the
+ * recording around it: by itself, a sliver of a pause would be raised to the level of speech.
+ */
 export function clipLoudnessScope(
   timeline: Timeline,
   track: Track,
   clip: MediaClip,
+  media: Map<string, MediaAsset>,
   effects: Effect[] = clip.effects,
+  previousMix?: PreviousSound,
 ): { timeline: Timeline; range: TimeRange } | undefined {
-  const dur = clipEnd(clip) - clip.timelineIn;
+  let dur = clipEnd(clip) - clip.timelineIn;
   if (!(dur > 0)) return undefined;
+  let source: Partial<MediaClip> = {};
+  if (!previousMix && dur < METER_WINDOW - 1e-6) {
+    const recorded = media.get(clip.mediaId)?.duration ?? Infinity;
+    dur = Math.min(SHORT_TERM, recorded);
+    const sourceIn = Math.max(0, Math.min((clip.sourceIn + clip.sourceOut - dur) / 2, recorded - dur));
+    source = { sourceIn, sourceOut: sourceIn + dur, speed: 1, speedKeyframes: undefined, reverse: undefined };
+  }
   const normalized: MediaClip = {
     ...clip,
+    ...source,
     timelineIn: 0,
     volume: 1,
     volumeKeyframes: undefined,
@@ -332,7 +390,7 @@ function scopedLoudnessKeyInputs(
     } else {
       for (const clip of relevant) {
         if (!clip.effects.some(isLoudnessEffect)) continue;
-        const scope = clipLoudnessScope(audible, track, clip);
+        const scope = clipLoudnessScope(audible, track, clip, media, clip.effects, previousMix);
         if (scope) deps.push(["clip", soundInputs(project, scope.timeline, scope.range, media, previousMix)]);
       }
     }
@@ -356,8 +414,8 @@ export function sectionSoundKey(project: Project, timeline: Timeline, range: Tim
   const audible = audibleTimeline(timeline, media);
   const scoped = scopedLoudnessKeyInputs(project, audible, { start: from / sampleRate, end: to / sampleRate }, effects, media, previousMix);
   if (!masterMixes && !scoped) return undefined;
-  const clock = (!previousMix || previousMix === "before-ramp-audio" || previousMix === 5) && masterMixes && delayedMixClock(audible, { start: from / sampleRate, end: to / sampleRate }, media);
-  const around = (a: number, b: number) => a < b ? soundInputs(project, audible, { start: a / sampleRate, end: b / sampleRate }, media, previousMix) : [];
+  const clock = (!previousMix || previousMix === "before-clip-sound" || previousMix === "before-ramp-audio" || previousMix === 5) && masterMixes && delayedMixClock(audible, { start: from / sampleRate, end: to / sampleRate }, media);
+  const around = (a: number, b: number) => a < b ? soundInputs(project, audible, { start: a / sampleRate, end: b / sampleRate }, media, previousMix, undefined, range) : [];
   return hash("sha256", stableStringify([`section-sound-${SECTION_SOUND_REVISION}`, start - from, to - end, around(from, start), around(end, to),
     whole ? soundInputs(project, audible, whole, media, previousMix) : null,
     // The loudness measurement includes silence at the end, even if the last clip has no sound.

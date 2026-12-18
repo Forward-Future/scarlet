@@ -1,13 +1,15 @@
 import { deflateSync } from "node:zlib";
-import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import fs, { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createProject } from "@scarlet/timeline";
-import { AgentId, ATTEMPT_HEADER, harnessGeneratesImages, TASK_HEADER, type AgentAvailability, type AgentHost, type Task } from "@scarlet/shared";
+import { AgentId, ATTEMPT_HEADER, harnessGeneratesImages, TASK_HEADER, wellFormed, type AgentAvailability, type AgentHost, type Task } from "@scarlet/shared";
 import { createApp, type ScarletApp } from "../app.js";
 import { accessToken } from "../auth.js";
 import type { Ctx } from "../context.js";
+import { ffmpeg } from "../render/ffmpeg.js";
 import {
   generateImageFor,
   imageGeneratorFor,
@@ -177,6 +179,38 @@ describe("generateImageFor end-to-end lifecycle", () => {
     expect(await generateImageFor(ctx, parent.id, { jobId: first.jobId }, 0)).toMatchObject({ jobId: first.jobId, by: first.by });
   });
 
+  // The desktop app refuses a claimed task whose title holds half a character, and the picture was never made.
+  it("names a task after a long prompt without cutting an emoji in two", async () => {
+    const host = hostWith([{ id: "claude", installed: true, loggedIn: true }, { id: "gemini", installed: true, loggedIn: true }]);
+    const claude = editTask("claude");
+    claimTask(ctx, host, claude.id);
+    await generateImageFor(ctx, claude.id, { prompt: `${"a".repeat(119)}🎬 on black` }, 0);
+    const { instruction } = claimTask(ctx, host, undefined, [], undefined, ["gemini"])!;
+    expect(instruction).toBe(wellFormed(instruction));
+    expect(instruction).toBe(`Generate image: ${"a".repeat(119)}`);
+  });
+
+  it("keeps a picture though a scanner on Windows holds it, and then what is known of it, for a moment", async () => {
+    const host = hostWith([{ id: "claude", installed: true, loggedIn: true }, { id: "gemini", installed: true, loggedIn: true }]);
+    const claude = editTask("claude");
+    claimTask(ctx, host, claude.id);
+    const started = await generateImageFor(ctx, claude.id, { prompt: "Gold emblem" }, 0);
+    if (started.state !== "generating") throw new Error("expected generating");
+    const [jobTask] = ctx.repos.tasks.select("kind = 'image_generate'"), png = makeTestPng(16, 9, 255);
+    const rename = fs.rename.bind(fs), held = new Set<unknown>();
+    const publish = vi.spyOn(fs, "rename").mockImplementation(async (from, to) => {
+      if (held.has(from)) return rename(from, to);
+      held.add(from);
+      throw Object.assign(new Error("EPERM: operation not permitted"), { code: "EPERM" });
+    });
+    syncBuiltinESMExports();
+    try {
+      await submitGeneratedImage(ctx, claude.projectId, started.jobId, jobTask!.id, png);
+      expect(held.size).toBe(2);
+      expect((await readFile((await readGeneratedImage(ctx, claude.projectId, started.jobId)).path)).equals(png)).toBe(true);
+    } finally { publish.mockRestore(); syncBuiltinESMExports(); }
+  });
+
   it("spawns an image_generate helper task with references, accepts verified submission, deduplicates, and supports again", async () => {
     const host = hostWith([
       { id: "claude", installed: true, loggedIn: true },
@@ -322,6 +356,69 @@ describe("generateImageFor end-to-end lifecycle", () => {
     const [jobTask] = ctx.repos.tasks.select("kind = 'image_generate'");
     cancelTask(ctx, ctx.repos.tasks.get(claude.id)!);
     expect(ctx.repos.tasks.get(jobTask!.id)?.state).toBe("cancelled");
+  });
+
+  it("tries a helper that failed once more when the editor has signed in, or minutes after a limit", async () => {
+    const agents: AgentAvailability[] = [{ id: "claude", installed: true, loggedIn: true }, { id: "gemini", installed: true, loggedIn: true }];
+    const jobs = () => ctx.repos.tasks.select("kind = 'image_generate'");
+    const failNext = (error: string) => {
+      const job = claimTask(ctx, hostWith(agents), undefined, [], undefined, ["gemini"])!;
+      return completeTask(ctx, ctx.repos.tasks.get(job.id)!, { state: "failed", error });
+    };
+    const claude = editTask("claude");
+    expect(claimTask(ctx, hostWith(agents), claude.id)?.state).toBe("claimed");
+    const ask = { prompt: "Red star icon" };
+    const minutesAgo = (failed: Task) => ctx.repos.tasks.put({ ...failed, finishedAt: new Date(Date.now() - 10 * 60_000).toISOString() });
+    await generateImageFor(ctx, claude.id, ask, 0);
+    failNext("Not signed in to Gemini. Sign in to Gemini in Settings, then try again.");
+    expect(await generateImageFor(ctx, claude.id, ask, 0)).toMatchObject({ state: "unavailable" });
+    expect(jobs()).toHaveLength(1);
+
+    // The editor signs in, and the host says so.
+    hostWith(agents);
+    expect(await generateImageFor(ctx, claude.id, ask, 0)).toMatchObject({ state: "generating" });
+    const limited = failNext("Rate limit exceeded (429)");
+    expect(await generateImageFor(ctx, claude.id, ask, 0)).toEqual({ state: "unavailable", reason: "Rate limit exceeded (429)" });
+    expect(jobs()).toHaveLength(2);
+    minutesAgo(limited);
+    expect(await generateImageFor(ctx, claude.id, ask, 0)).toMatchObject({ state: "generating" });
+    const again = failNext("Rate limit exceeded (429)");
+    expect(await generateImageFor(ctx, claude.id, ask, 0)).toEqual({ state: "unavailable", reason: "Rate limit exceeded (429)" });
+    expect(jobs()).toHaveLength(3);
+
+    // Stopped by the editor while its next job waits, it isn't told of the old limit.
+    minutesAgo(again);
+    expect(await generateImageFor(ctx, claude.id, ask, 0)).toMatchObject({ state: "generating" });
+    const stopped = generateImageFor(ctx, claude.id, ask, 5_000);
+    cancelTask(ctx, ctx.repos.tasks.get(claude.id)!);
+    expect(await stopped).toMatchObject({ state: "failed", error: "Image generation was stopped." });
+  });
+
+  it("takes a clip's last frame for a reference time past its end", async () => {
+    const host = hostWith([
+      { id: "claude", installed: true, loggedIn: true },
+      { id: "gemini", installed: true, loggedIn: true },
+    ]);
+    const claude = editTask("claude");
+    const mediaDir = ctx.paths.media(claude.projectId);
+    await mkdir(mediaDir, { recursive: true });
+    await ffmpeg(["-f", "lavfi", "-i", "testsrc2=s=320x180:r=30:d=2", "-pix_fmt", "yuv420p", join(mediaDir, "clip.mp4")]);
+    ctx.repos.projects.putMedia(claude.projectId, {
+      id: "clip", name: "clip.mp4", path: "clip.mp4", kind: "video", duration: 2, width: 320, height: 180, fps: 30, hasAudio: false,
+    }, "ready");
+    const claimed = claimTask(ctx, host, claude.id)!;
+    const headers = { Authorization: `Bearer ${accessToken(ctx)}`, [TASK_HEADER]: claimed.id, [ATTEMPT_HEADER]: claimed.startedAt!, "content-type": "application/json" };
+
+    const pictures: Buffer[] = [];
+    for (const t of [2, 9]) {
+      const res = await workspace.app.request(`/api/projects/${claude.projectId}/generate-image?wait=0`, {
+        method: "POST", headers, body: JSON.stringify({ taskId: claude.id, prompt: `Paint the shot at ${t}`, references: [{ mediaId: "clip", t }] }),
+      });
+      const asked = await res.json() as { state: string; jobId: string };
+      expect({ status: res.status, ...asked }).toMatchObject({ status: 200, state: "generating" });
+      pictures.push(await readFile((await readGeneratedImageReference(ctx, claude.projectId, asked.jobId, "ref_1")).path));
+    }
+    expect(pictures[1]!.equals(pictures[0]!)).toBe(true);
   });
 
   it("blocks direct POST /tasks creation with kind image_generate and serves HTTP routes", async () => {

@@ -3,7 +3,8 @@
  *
  * The editor says "it's Scarlet, not Scarlett": captions, search, screen matching and every later pass read the
  * stored transcript, so the fix goes there once. Each fix is kept on the transcript (`wordFixes`): placing the words
- * again keeps them, and a transcription made again applies them again as it saves (`transcription.ts`).
+ * again keeps them, and a transcription made again applies them again as it saves (`transcription.ts`). Choosing
+ * another audio track clears the transcript, so the recording keeps them until its next one (`audioTrackChange.ts`).
  *
  * Nothing primes the recogniser with the editor's spellings: a vocabulary prompt made Whisper loop and drop words
  * (2026-11-18), so a correction is made on the words Whisper gave.
@@ -41,16 +42,20 @@ export function fixTranscriptWords(ctx: Ctx, projectId: string, fix: TranscriptW
         continue;
       }
       const wordFixes = [...(original.wordFixes ?? []), rule];
-      const savedAt = new Date().toISOString();
       if (original.aligning) {
         // The transcription still placing these words rewrites this transcript each turn and applies its fixes as it does.
         ctx.repos.transcripts.put({ ...transcript, wordFixes, projectId });
       } else {
         // A new revision, as placing words again or labelling speakers makes: a realignment under way sees it changed.
+        // It keeps the date these words were heard, or one saved while the recording is transcribed again would pass for
+        // that run's result, should Scarlet stop before it.
         const id = newId("trs");
-        ctx.repos.transcripts.put({ ...transcript, wordFixes, id, projectId, createdAt: savedAt });
+        ctx.repos.transcripts.put({ ...transcript, wordFixes, id, projectId });
         const current = ctx.repos.projects.getMedia(media.id)!;
         const saved = ctx.repos.projects.putMedia(projectId, { ...current, transcriptId: id }, current.status, current.error);
+        // Nothing goes back to the words as they were. Kept, every fix added a whole transcript to the project, until its
+        // backup was refused as too large.
+        ctx.repos.transcripts.remove(original.id);
         ctx.bus.publish({ type: "media.updated", projectId, media: saved });
       }
       // The words themselves are the editor's and the transcript's, so only where and how often is logged.

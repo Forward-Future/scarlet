@@ -5,7 +5,7 @@ import type { LinkedDevicesView, ServerSettings } from "@scarlet/shared";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { createMemoryRouter, createRoutesFromElements, Route, RouterProvider } from "react-router-dom";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { api } from "../lib/client";
 import { flushSaves } from "../lib/pendingSaves";
 import { desktop } from "../lib/desktop";
@@ -403,6 +403,37 @@ it("shows the settings once Retry gets through after a failed load", async () =>
   expect(el.querySelector("#tr-lang")).not.toBeNull();
 });
 
+const alerts = () => [...el.querySelectorAll('[role="alert"]')].map(alert => alert.textContent);
+const readAgain = () => act(async () => { window.dispatchEvent(new Event("scarlet:reconnected")); });
+const promptSuggestions = () => el.querySelector<HTMLButtonElement>('[role="switch"][aria-label="Prompt suggestions"]')!;
+
+it("clears a failed read from General's cards once a later one works, and keeps why a choice wasn't saved", async () => {
+  await open();
+  vi.mocked(api.settings).mockRejectedValue(new Error("Engine unreachable"));
+  await readAgain();
+  expect(new Set(alerts())).toEqual(new Set(["Engine unreachable"]));
+  // Why this choice wasn't saved outlasts the next failed read and the one that works.
+  vi.spyOn(api, "updateSettings").mockRejectedValueOnce(new Error("Couldn’t save"));
+  await act(async () => promptSuggestions().click());
+  await readAgain();
+  vi.mocked(api.settings).mockResolvedValue({ settings, transcriptionAvailable: true });
+  await readAgain();
+  expect(alerts()).toEqual(["Couldn’t save"]);
+});
+
+it("leaves out a failed read that a newer choice overtook", async () => {
+  vi.spyOn(api, "updateSettings").mockImplementation(async patch => ({ settings: { ...settings, ...patch } }));
+  await open();
+  let fail!: () => void;
+  const slow = new Promise<never>((_resolve, reject) => { fail = () => reject(new Error("Engine unreachable")); });
+  vi.mocked(api.settings).mockReturnValue(slow);
+  await readAgain();
+  await act(async () => promptSuggestions().click());
+  await act(async () => fail());
+  expect(promptSuggestions().getAttribute("aria-checked")).toBe("false");
+  expect(promptSuggestions().closest("section")?.querySelector('[role="alert"]')).toBeNull();
+});
+
 const press = (text: string) => act(async () => {
   [...document.querySelectorAll<HTMLElement>("a, button")].find(c => c.textContent?.trim() === text)!.click();
 });
@@ -747,6 +778,60 @@ it("defaults to labeling speakers and restores the saved name preference when la
   expect(save).toHaveBeenLastCalledWith({
     transcription: { ...transcription, elevenLabs: { labelSpeakers: true, inferSpeakerNames: true } },
   });
+});
+
+const hintsField = () => el.querySelector<HTMLInputElement>('input[placeholder^="Names and terms"]')!;
+/** ElevenLabs is signed in, with no hints yet, and the editor types two and leaves the field. */
+const leaveHints = async () => {
+  vi.mocked(api.settings).mockResolvedValue({
+    settings: { ...settings, transcription: { ...settings.transcription, provider: "elevenlabs", elevenLabs: {} } },
+    elevenLabsTranscription: { models: [], canSignIn: true, connection: "browser" },
+  });
+  await open("/settings#media");
+  await typeInto(hintsField(), "Scarlet, Kubernetes");
+  await act(async () => { hintsField().focus(); hintsField().blur(); });
+};
+
+it.each([
+  { hints: "saved", labels: "saved" }, { hints: "refused", labels: "saved" },
+  { hints: "saved", labels: "refused" }, { hints: "refused", labels: "refused" },
+])("takes a switch pressed while spelling hints are being saved (hints $hints, switch $labels)", async ({ hints, labels }) => {
+  const outcomes = [hints, labels];
+  let held = true, answer = () => {};
+  onTestFinished(() => { held = false; answer(); });
+  const save = vi.spyOn(api, "updateSettings").mockImplementation(async patch => {
+    const outcome = outcomes.shift();
+    if (held) await new Promise<void>(resolve => { answer = resolve; });
+    if (outcome === "refused") throw new Error("The engine is offline.");
+    return { settings: { ...settings, ...patch } };
+  });
+  const speakers = () => el.querySelector('form [role="switch"][aria-label="Label speakers"]')!.getAttribute("aria-checked");
+  await leaveHints();
+  await act(async () => el.querySelector<HTMLButtonElement>('form [role="switch"][aria-label="Label speakers"]')!.click());
+  // The answer about the hints comes after the press, and doesn't put the switch back.
+  await act(async () => answer());
+  expect(speakers()).toBe("false");
+  expect(save).toHaveBeenLastCalledWith({ transcription: expect.objectContaining({ elevenLabs: { keyterms: ["Scarlet", "Kubernetes"], labelSpeakers: false } }) });
+  await act(async () => answer());
+  expect(speakers()).toBe(labels === "saved" ? "false" : "true");
+  expect(el.querySelector('form [role="alert"]')?.textContent).toBe(labels === "saved" ? undefined : "The engine is offline.");
+  expect(hintsField().value).toBe("Scarlet, Kubernetes");
+  // Left once more, the field saves its words only if neither save kept them.
+  await act(async () => { hintsField().focus(); hintsField().blur(); });
+  expect(save).toHaveBeenCalledTimes(hints === "saved" || labels === "saved" ? 2 : 3);
+});
+
+it("keeps spelling hints in the field when they couldn't be saved, to be saved again", async () => {
+  const save = vi.spyOn(api, "updateSettings").mockRejectedValueOnce(new Error("The engine is offline."))
+    .mockImplementation(async patch => ({ settings: { ...settings, ...patch } }));
+  await leaveHints();
+  expect(el.querySelector('form [role="alert"]')?.textContent).toBe("The engine is offline.");
+  expect(hintsField().value).toBe("Scarlet, Kubernetes");
+  await act(async () => { hintsField().focus(); hintsField().blur(); });
+  expect(save).toHaveBeenCalledTimes(2);
+  expect(save).toHaveBeenLastCalledWith({ transcription: expect.objectContaining({ elevenLabs: { keyterms: ["Scarlet", "Kubernetes"] } }) });
+  expect(el.querySelector('form [role="alert"]')).toBeNull();
+  expect(hintsField().value).toBe("Scarlet, Kubernetes");
 });
 
 it("cancels the native folder picker without starting or saving an installation", async () => {
@@ -1151,6 +1236,7 @@ it("opens Advanced at Requests at once from the limit suggestion", async () => {
   await open("/settings#parallel");
   expect(el.querySelector('nav a[aria-current="page"]')?.textContent).toBe("Advanced");
   expect(el.querySelector("#requests-at-once")?.textContent).toContain("4");
+  expect(el.querySelector("label[for=requests-at-once]")?.textContent).toBe("Per provider");
   expect(el.querySelector("#parallel strong")?.textContent).toBe("More at once uses your plan’s limits faster.");
   expect(reveal.mock.instances).toContain(el.querySelector("#parallel"));
 });
@@ -1170,6 +1256,52 @@ it("keeps the old import link in view as General loads and stops following it on
   expect(reveal.mock.instances[0]).toBe(el.querySelector("#import-export"));
   window.dispatchEvent(new Event("wheel"));
   expect(disconnect).toHaveBeenCalled();
+});
+
+it("opens Usage at Storage when a change of library folder has the page drawn again, then leaves it where the editor has it", async () => {
+  vi.stubGlobal("__TAURI_INTERNALS__", {});
+  vi.spyOn(api, "storage").mockResolvedValue({ projects: [] });
+  vi.spyOn(desktop, "measureProjectStorage").mockResolvedValue({});
+  vi.spyOn(desktop, "info").mockResolvedValue({ version: "0.1.4", platform: "macos", arch: "aarch64", dataDir: "/lib", defaultDataDir: "/lib", customDataDir: false, logDir: "/logs" });
+  vi.spyOn(desktop, "pickFolder").mockResolvedValue("/Volumes/Drive");
+  vi.spyOn(desktop, "inspectLibraryTarget").mockResolvedValue({ kind: "empty", targetPath: "/Volumes/Drive/Scarlet Library", libraryBytes: 1, targetFreeBytes: 2, enoughSpace: true });
+  let fail!: (reason: string) => void;
+  vi.spyOn(desktop, "changeLibraryLocation").mockReturnValue(new Promise((_, reject) => { fail = reject; }));
+  const reveal = vi.spyOn(HTMLElement.prototype, "scrollIntoView");
+  const revealed = () => [...new Set(reveal.mock.instances.map(e => (e as unknown as HTMLElement).getAttribute("aria-label")))].filter(Boolean);
+  const storage = () => el.querySelector('section[aria-label="Storage"]')!.textContent;
+  const find = async (words: string) => { reveal.mockClear(); await typeInto(settingsSearch(), words); await searchKey("Enter"); };
+  const router = createMemoryRouter(createRoutesFromElements(<Route path="/settings" element={<SettingsPage />} />), { initialEntries: ["/settings#usage"] });
+  // The engine comes back on a new address, which takes the page down and draws it again where it was.
+  const engineBack = async () => {
+    await act(async () => root.unmount());
+    root = createRoot(el);
+    reveal.mockClear();
+    await act(async () => root.render(<RouterProvider router={router} />));
+  };
+  await engineBack();
+  expect(revealed()).toEqual([]);
+  await find("tokens");
+  expect(revealed()).toEqual(["Token usage"]);
+  await press("Change folder…");
+  await press("Move library");
+  // It can be back before the desktop says how the change went, and again after.
+  await engineBack();
+  expect(revealed()).toEqual(["Storage"]);
+  await act(async () => fail("No space left on device"));
+  await engineBack();
+  expect(revealed()).toEqual(["Storage"]);
+  expect(storage()).toContain("No space left on device");
+  await find("tokens");
+  expect(revealed()).toEqual(["Token usage"]);
+
+  const page = el.querySelector<HTMLElement>(".settings-scroll")!;
+  page.scrollTop = 360;
+  await press("Rescan");
+  expect(storage()).not.toContain("No space left on device");
+  expect(page.scrollTop).toBe(360);
+  await engineBack();
+  expect(revealed()).toEqual(["Token usage"]);
 });
 
 it("shows imported preferences immediately in General and refreshes them again after undo", async () => {
@@ -1358,6 +1490,12 @@ it("finds Image generation by the name of the built-in generator", async () => {
   expect(results().map(row => row.textContent)).toEqual(["Image generationModels"]);
 });
 
+it("goes to the search field with Ctrl+F on a keyboard that types another alphabet", async () => {
+  await open();
+  await searchKey("а", { code: "KeyF", ctrlKey: true });
+  expect(document.activeElement).toBe(settingsSearch());
+});
+
 it("clears unsuccessful searches with Escape or the clear button and restores the same page", async () => {
   await open("/settings#media");
   const original = transcribeWith();
@@ -1449,7 +1587,14 @@ it.each([
   ["/settings", ".talking-to-you-field", "Keep it brief.", { talkingToYou: "Keep it brief." }],
   ["/settings#models", ".task-model-name", "Captions", { taskModels: [expect.objectContaining({ name: "Captions" })] }],
   ["/settings#models", ".task-model-description", "New titles", { taskModels: [expect.objectContaining({ description: "New titles" })] }],
+  ["/settings#media", 'input[placeholder^="Names and terms"]', "Scarlet, Kubernetes",
+    { transcription: expect.objectContaining({ elevenLabs: { keyterms: ["Scarlet", "Kubernetes"] } }) }],
 ] as const)("commits a focused %s %s on quit and waits for the save", async (path, selector, words, patch) => {
+  // Spelling hints show once ElevenLabs is chosen and connected.
+  vi.mocked(api.settings).mockResolvedValue({
+    settings: { ...settings, transcription: { ...settings.transcription, provider: "elevenlabs" } },
+    elevenLabsTranscription: { models: [], canSignIn: true, connection: "browser" },
+  });
   let finish!: () => void;
   const save = vi.spyOn(api, "updateSettings").mockImplementation(change => new Promise(resolve => {
     finish = () => resolve({ settings: { ...settings, ...change } });
@@ -1462,8 +1607,12 @@ it.each([
   await act(async () => { expect(flushSaves(true)).toBe("saving"); });
   expect(save).toHaveBeenCalledExactlyOnceWith(patch);
   expect(flushSaves(false)).toBe("saving");
-  await act(async () => finish());
-  expect(flushSaves(false)).toBe("ready");
+  await act(async () => {
+    finish();
+    await new Promise(resolve => setTimeout(resolve));
+    // The window can ask again before the page shows what was saved.
+    expect(flushSaves(false)).toBe("ready");
+  });
   expect(save).toHaveBeenCalledTimes(1);
 });
 

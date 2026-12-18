@@ -3,7 +3,7 @@ import { act, type ComponentProps } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { createMemoryRouter, MemoryRouter, RouterProvider } from "react-router-dom";
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
-import { builtInCommand, commandGuides, ELEVENLABS_SIGN_IN_REQUIRED, ScarletApiError } from "@scarlet/shared";
+import { builtInCommand, commandGuides, ELEVENLABS_SIGN_IN_REQUIRED, ScarletApiError, withReplyQuote } from "@scarlet/shared";
 
 /** The skill that guides the dialogue pass, by what its header says. */
 const dialogueGuide = (skills: Parameters<typeof commandGuides>[1]) => commandGuides(builtInCommand("first-cut").name, skills)[0];
@@ -16,15 +16,19 @@ import { flushSaves } from "../../lib/pendingSaves";
 import { flushAppLog, startAppLog, stopAppLog } from "../../lib/appLog";
 import { buildDb, PRJ } from "../../lib/mock/fixtures";
 import { dropTargets, fileDropZone } from "../../lib/dropTargets";
+import { clock as clockLabel } from "../../lib/format";
 import { MAX_ATTACHMENTS, useAttachmentsStore } from "../../stores/attachments";
 import { useModelPreferences } from "../../stores/modelPicker";
 import { usePictureMarksStore } from "../../stores/pictureMarks";
 import * as markedFrame from "../../lib/markedFrame";
 import { buildThreads } from "../../lib/threads";
 import { useHostsStore } from "../../stores/hosts";
+import { useLutsStore } from "../../stores/luts";
 import { usePlayerStore } from "../../stores/player";
 import { useProjectStore, type ProjectData } from "../../stores/project";
+import { resetShortcutsStore, useShortcutsStore } from "../../stores/shortcuts";
 import { useSkillsStore } from "../../stores/skills";
+import { useStyleGuidesStore } from "../../stores/styleGuides";
 import { editTargetAt, insertInDraft, momentPicker, useUiStore, type AgentContext } from "../../stores/ui";
 import { currentRunChoice, NO_AGENT_REASON } from "./AgentChip";
 import * as mic from "./MicButton";
@@ -1494,6 +1498,51 @@ it("changes a queued request's words in the box, across its whole width, saving 
   expect(container.querySelector(".composer-dock")?.textContent).toContain("Scarlet has already started on this request.");
 });
 
+it.each(["pencil", "×", "× and then dictation"])("goes on after the editor's own words in a queued message with a quote that comes back by its %s", async way => {
+  let micProps!: ComponentProps<typeof mic.MicButton>;
+  vi.spyOn(mic, "MicButton").mockImplementation(props => { micProps = props; return <></>; });
+  vi.spyOn(api, "speechToText").mockResolvedValue({ text: "and move them up" });
+  useSkillsStore.setState({ status: "ready", skills: [{ ...db.skills[0]!, id: "skl_captions", name: "captions", enabled: true }] });
+  const input = () => container.querySelector<HTMLTextAreaElement>(".composer-input textarea")!;
+  const quoting = (words: string) => withReplyQuote(words, "They sit at the bottom.");
+  let words = "Make the captions bigger.";
+  const rewording = { id: "task_queued", text: quoting(words), onChange: vi.fn(), onSave: vi.fn().mockResolvedValue(undefined), onCancel: vi.fn() };
+  if (way === "pencil") await show({ rewording });
+  else {
+    await show();
+    await act(async () => { const ui = useUiStore.getState(); ui.restoreQueuedDraft(ui.draftOwner!, quoting(words)); });
+  }
+  if (way.includes("dictation")) {
+    await act(async () => { micProps.onStart?.(); micProps.onResult({ blob: new Blob(["voice"]), seconds: 1, mimeType: "audio/mp4" }); });
+    words += " and move them up";
+  }
+  expect([input().value, input().selectionStart, input().selectionEnd]).toEqual([quoting(words), words.length, words.length]);
+  // A command typed there is the editor's, so its skill goes along. After the quote it would read as Scarlet's.
+  const asked = quoting(`${words} /captions`);
+  await type(asked);
+  if (way === "pencil") await show({ rewording: { ...rewording, text: asked } });
+  await submit();
+  if (way === "pencil") expect(rewording.onSave).toHaveBeenCalledWith(asked, ["skl_captions"]);
+  else expect(useProjectStore.getState().createTask).toHaveBeenCalledWith(PRJ, expect.objectContaining({ instruction: asked, context: expect.objectContaining({ skillIds: ["skl_captions"] }) }));
+});
+
+it("keeps the files and marked frame of the message being written out of the way of a queued request's words", async () => {
+  vi.spyOn(api, "uploadAttachment").mockResolvedValue({ attachment: { id: "att_logo", name: "logo.png", size: 3 } });
+  useUiStore.setState({ agentDraft: "Put this logo here" });
+  await act(async () => useAttachmentsStore.getState().add(PRJ, [new File(["png"], "logo.png", { type: "image/png" })]));
+  usePictureMarksStore.setState({ marking: null, byProject: { [PRJ]: { time: 7, version: project.head!, picture: "frame://7", marks: [{ kind: "point", box: { x: 0.7, y: 0.3, w: 0, h: 0 } }] } } });
+  const box = () => [container.querySelector<HTMLTextAreaElement>(".composer-input textarea")!.value,
+    ...Array.from(container.querySelectorAll(".composer-files .composer-file-name"), n => n.textContent)];
+  const waiting = ["Put this logo here", "Marked frame 0:07", "logo.png"];
+  await show();
+  expect(box()).toEqual(waiting);
+  await show({ rewording: { id: "task_queued", text: "Keep the aside.", onChange: vi.fn(), onSave: vi.fn().mockResolvedValue(undefined), onCancel: vi.fn() } });
+  expect(box()).toEqual(["Keep the aside."]);
+  // The message comes back with them.
+  await show();
+  expect(box()).toEqual(waiting);
+});
+
 it("saves a queued request's new words with the skills their /commands name, as a send does", async () => {
   const skill = dialogueGuide(db.skills)!;
   useSkillsStore.setState({ skills: [skill], status: "ready" });
@@ -1617,6 +1666,131 @@ it("starts a dictation said with nothing in the box at the moment on screen, unl
   } finally {
     momentPicker.pick = undefined;
   }
+});
+
+/** The box on a page whose player picks the moment on screen for a dictation, as N does. */
+async function dictationAt(check: (step: { open(): Promise<void>; start(time: number): Promise<void>; stop(): Promise<void>; finish(): Promise<void>; cancel(): Promise<void>;
+  box(): { words: string; aim: AgentContext | "whole" | null } }) => Promise<void>) {
+  let micProps!: ComponentProps<typeof mic.MicButton>;
+  vi.spyOn(mic, "MicButton").mockImplementation(props => { micProps = props; return <></>; });
+  momentPicker.pick = () => {
+    const { time } = usePlayerStore.getState();
+    useUiStore.getState().setAgentContext({ ...editTargetAt(time, project.head ?? undefined), fromMessage: true });
+    insertInDraft(clockLabel(time));
+    return true;
+  };
+  const open = () => show({ messageClock: { duration: 600, version: project.head ?? undefined, seek: vi.fn() } });
+  try {
+    await open();
+    await check({
+      open,
+      start: async time => {
+        await act(async () => usePlayerStore.getState().setTime(time));
+        await act(async () => { micProps.onStart?.(); micProps.onRecording?.(true); });
+      },
+      stop: () => act(async () => micProps.onRecording?.(false)),
+      finish: () => act(async () => { micProps.onRecording?.(false); micProps.onResult({ blob: new Blob(["voice"]), seconds: 1, mimeType: "audio/mp4" }); }),
+      cancel: () => act(async () => micProps.onCancelTranscribe?.()),
+      box: () => ({ words: useUiStore.getState().agentDraft.trim(), aim: useUiStore.getState().agentContext }),
+    });
+  } finally {
+    momentPicker.pick = undefined;
+  }
+}
+
+it.each(["thrown away", "cancelled as it is written down", "with nothing said in it"])("leaves no time in the box from a dictation %s, so the next one is about its own moment", async end => {
+  const said = vi.spyOn(api, "speechToText");
+  await dictationAt(async ({ start, stop, finish, cancel, box }) => {
+    await start(300);
+    expect(box()).toMatchObject({ words: "5:00", aim: { time: 300 } });
+    if (end === "thrown away") await stop();
+    else if (end === "with nothing said in it") {
+      said.mockResolvedValueOnce({ text: "" });
+      await finish();
+    } else {
+      said.mockImplementationOnce((_blob, opts) => new Promise((_resolve, reject) => {
+        opts!.signal!.addEventListener("abort", () => reject(new DOMException("Cancelled", "AbortError")));
+      }));
+      await finish();
+      expect(box().words).toBe("5:00");
+      await cancel();
+    }
+    expect(box()).toEqual({ words: "", aim: null });
+
+    said.mockResolvedValueOnce({ text: "Cut this pause." });
+    await start(480);
+    await finish();
+    expect(box()).toMatchObject({ words: "At 8:00, cut this pause.", aim: { time: 480, fromMessage: true } });
+  });
+});
+
+it("keeps a dictation's time in the box while Retry can still use it, and words typed beside it for good", async () => {
+  const said = vi.spyOn(api, "speechToText").mockRejectedValue(new Error("Upstream busy"));
+  const retry = () => container.querySelector<HTMLButtonElement>("button.composer-retry");
+  await dictationAt(async ({ start, stop, finish, box }) => {
+    await start(300);
+    await finish();
+    expect(retry()).not.toBeNull();
+    expect(box()).toMatchObject({ words: "5:00", aim: { time: 300 } });
+    // A new dictation lets go of that clip, and of its moment.
+    await start(480);
+    expect(box()).toMatchObject({ words: "8:00", aim: { time: 480 } });
+    await finish();
+    said.mockResolvedValueOnce({ text: "Cut this pause." });
+    await act(async () => retry()!.click());
+    expect(box()).toMatchObject({ words: "At 8:00, cut this pause.", aim: { time: 480 } });
+
+    await type("");
+    await start(300);
+    await type("5:00 the cough here");
+    await stop();
+    expect(box()).toMatchObject({ words: "5:00 the cough here", aim: { time: 300 } });
+
+    // The clip goes with the box when the editor opens another conversation.
+    await type("");
+    await start(300);
+    await finish();
+    expect(box().words).toBe("5:00");
+    await act(async () => root.render(null));
+    expect(box()).toEqual({ words: "", aim: null });
+  });
+});
+
+it.each(["words", "nothing said", "an error", "an error on Retry", "an error just then"])("keeps the time of a dictation in a project closed at Transcribing… only for its words: %s", async answer => {
+  const said = vi.spyOn(api, "speechToText");
+  const { openDraft } = useUiStore.getState();
+  openDraft(PRJ);
+  await dictationAt(async ({ open, start, finish, box }) => {
+    await start(300);
+    if (answer === "an error on Retry") {
+      said.mockRejectedValueOnce(new Error("Upstream busy"));
+      await finish();
+    }
+    let arrive!: () => void;
+    said.mockImplementationOnce(() => new Promise((resolve, reject) => {
+      arrive = () => answer.startsWith("an error") ? reject(new Error("Upstream busy")) : resolve({ text: answer === "words" ? "Cut this pause." : "" });
+    }));
+    const retry = container.querySelector<HTMLButtonElement>("button.composer-retry");
+    await (retry ? act(async () => retry.click()) : finish());
+    await act(async () => {
+      // The answer comes just as the box goes, before the page has drawn anything of it.
+      if (answer === "an error just then") {
+        arrive();
+        await new Promise(done => setTimeout(done));
+      }
+      root.render(null);
+      openDraft(null);
+    });
+    await act(async () => arrive());
+    await act(async () => openDraft(PRJ));
+    await open();
+    if (answer === "words") return expect(box()).toMatchObject({ words: "At 5:00, cut this pause.", aim: { time: 300, fromMessage: true } });
+    expect(box()).toEqual({ words: "", aim: null });
+    said.mockResolvedValueOnce({ text: "Cut this pause." });
+    await start(480);
+    await finish();
+    expect(box()).toMatchObject({ words: "At 8:00, cut this pause.", aim: { time: 480, fromMessage: true } });
+  });
 });
 
 it("says it is still connecting, not to sign in, when Enter is pressed while Scarlet is still finding its models", async () => {
@@ -2197,6 +2371,61 @@ it("sends the files and the marked frame attached to an answer with it, and take
   expect(container.querySelector(".composer-files")).toBeNull();
 });
 
+it.each(["typed", "pressed"])("sends the style and the skill named in a %s answer with it, as a request's are", async how => {
+  const styles = useStyleGuidesStore.getState();
+  onTestFinished(() => useStyleGuidesStore.setState(styles, true));
+  useStyleGuidesStore.setState({ status: "ready", error: null, styleGuides: [
+    { id: "sg_neon", name: "neon-dark", description: "Neon titles", instructions: "Titles glow.", isDefault: false },
+  ] as unknown as typeof styles.styleGuides });
+  useSkillsStore.setState({ status: "ready", skills: [{ ...db.skills[0]!, id: "sk_look", name: "look", enabled: true }] });
+  const words = "Use @neon-dark with /look";
+  const asking = buildThreads(current).find(t => t.question)!;
+  await show({ thread: asking, askedTask: { ...asking.question!, questionChoices: [words, "Keep my style"] }, targetTag: "Answer" });
+  if (how === "typed") {
+    await type(words);
+    await submit();
+  } else await act(async () => [...container.querySelectorAll("button")].find(b => b.textContent === words)!.click());
+  expect(vi.mocked(useProjectStore.getState().answerTask).mock.calls[0]!.slice(1)).toEqual([words, ["sk_look"], expect.anything(),
+    { styleGuideIds: ["sg_neon"], expectedQuestion: { question: asking.question!.question, questionAt: asking.question!.questionAt } }]);
+});
+
+it("sends a pressed answer whose slash names no skill", async () => {
+  useSkillsStore.setState({ status: "ready", skills: [] });
+  const asking = buildThreads(current).find(t => t.question)!;
+  await show({ thread: asking, askedTask: { ...asking.question!, questionChoices: ["Save it in /exports", "Leave it"] }, targetTag: "Answer" });
+  await act(async () => [...container.querySelectorAll("button")].find(b => b.textContent === "Save it in /exports")!.click());
+  expect(vi.mocked(useProjectStore.getState().answerTask).mock.calls[0]?.[1]).toBe("Save it in /exports");
+});
+
+it.each([
+  { box: "only the times of a marked stretch", draft: "0:11 – 0:16 ", marked: true, stays: false },
+  { box: "nothing but the words chosen in the transcript", draft: "", marked: false, stays: false },
+  { box: "words of the editor’s own after the times", draft: "0:11 – 0:16 Also check the ending", marked: true, stays: true },
+])("sends the stretch with a pressed answer, and keeps it for the next message only when the box holds more ($box)", async ({ draft, marked, stays }) => {
+  const range = { start: 11, end: 16, version: project.head! };
+  const aim: AgentContext = { time: 11, end: 16, version: project.head!, clipIds: [], ...(marked && { markedRange: range }) };
+  const asking = buildThreads(current).find(t => t.question)!, onSent = vi.fn();
+  await show({ thread: asking, askedTask: { ...asking.question!, questionChoices: ["Cut it", "Keep it"] }, targetTag: "Answer", onSent });
+  await act(async () => useUiStore.setState({ agentDraft: draft, agentContext: aim }));
+  await act(async () => [...container.querySelectorAll("button")].find(b => b.textContent === "Keep it")!.click());
+  expect(vi.mocked(useProjectStore.getState().answerTask).mock.calls.map(call => call[1])).toEqual(["At 0:11 – 0:16 — Keep it"]);
+  const box = useUiStore.getState();
+  expect([box.agentDraft, box.agentContext]).toEqual(stays ? [draft, aim] : ["", null]);
+  expect(onSent).toHaveBeenCalledTimes(stays ? 0 : 1);
+});
+
+it.each([undefined, "a raw file"])("names a stretch marked on the ruler once in a typed answer, with the file it is on (%s)", async on => {
+  const file = on && project.media.find(m => m.kind === "video")!;
+  const range = { start: 11, end: 16, ...(file ? { mediaId: file.id } : { version: project.head! }) };
+  const asking = buildThreads(current).find(t => t.question)!;
+  await show({ thread: asking, targetTag: "Answer" });
+  await act(async () => useUiStore.setState({ agentDraft: "0:11 – 0:16 ", agentContext: { ...range, time: 11, clipIds: [], markedRange: range } as AgentContext }));
+  await type("0:11 – 0:16 Keep it");
+  await submit();
+  expect(vi.mocked(useProjectStore.getState().answerTask).mock.calls.map(call => call[1]))
+    .toEqual([file ? `At 0:11 – 0:16 in ${file.name} — 0:11 – 0:16 Keep it` : "0:11 – 0:16 Keep it"]);
+});
+
 it("takes the marked frame off the message with its ×", async () => {
   usePictureMarksStore.setState({ marking: null, byProject: { [PRJ]: { time: 7, version: project.head!, picture: "frame://7", marks: [{ kind: "box", box: { x: 0.1, y: 0.1, w: 0.2, h: 0.2 } }] } } });
   await show();
@@ -2479,6 +2708,40 @@ it("lets ⌘Z put back a chosen transcript range that Esc took off an empty box,
   } finally {
     window.removeEventListener("keydown", checkEscape);
   }
+});
+
+it("types a letter in an empty box when that letter is the shortcut that takes a range off elsewhere", async () => {
+  const range: AgentContext = { time: 12, end: 18, version: project.head!, clipIds: [] };
+  useUiStore.getState().setAgentContext(range);
+  await show();
+  const press = async (init: KeyboardEventInit) => {
+    const e = new KeyboardEvent("keydown", { bubbles: true, cancelable: true, ...init });
+    await act(async () => { container.querySelector("textarea")!.dispatchEvent(e); });
+    return [e.defaultPrevented, useUiStore.getState().agentContext];
+  };
+  try {
+    useShortcutsStore.getState().setBinding("clearRange", "C");
+    expect(await press({ key: "c", code: "KeyC" })).toEqual([false, range]);
+    // A Russian keyboard has its own с on that key.
+    expect(await press({ key: "с", code: "KeyC" })).toEqual([false, range]);
+    // A key that types nothing still takes it off.
+    useShortcutsStore.getState().setBinding("clearRange", "F6");
+    expect(await press({ key: "F6", code: "F6" })).toEqual([true, null]);
+  } finally {
+    resetShortcutsStore();
+  }
+});
+
+it("puts a range back with Ctrl+Z on a keyboard that types another alphabet", async () => {
+  useUiStore.getState().setAgentContext({ time: 12, end: 18, version: project.head!, clipIds: [] });
+  await show();
+  const press = (init: KeyboardEventInit) => act(async () => {
+    container.querySelector("textarea")!.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, cancelable: true, ...init }));
+  });
+  await press({ key: "Escape" });
+  expect(useUiStore.getState().agentContext).toBeNull();
+  await press({ key: "я", code: "KeyZ", ctrlKey: true });
+  expect(useUiStore.getState().agentContext).toMatchObject({ time: 12, end: 18 });
 });
 
 it("lets an enclosing chat rail own file drops when dropTarget is false, and tags attached images and sounds by kind", async () => {
@@ -2965,6 +3228,34 @@ it("keeps later attachments for the next message while Send waits for an upload"
   expect(useAttachmentsStore.getState().byProject[PRJ]).toMatchObject([
     { name: "second.png", state: "ready" }, { name: "third.png", state: "failed" },
   ]);
+});
+
+it.each(["at once", "on a second try"])("names a LUT in the message that waited for it, sent %s", async how => {
+  const luts = useLutsStore.getState();
+  onTestFinished(() => useLutsStore.setState(luts, true));
+  let finish!: () => void;
+  vi.spyOn(api, "importLut").mockReturnValue(new Promise(resolve => {
+    finish = () => resolve({ lut: { id: "lut_1", name: "Warm 709", fileName: "Warm 709.cube", path: "lut_1.cube", createdAt: "2026-11-29T00:00:00Z" } });
+  }));
+  await show();
+  const { createTask } = useProjectStore.getState();
+  await act(async () => { dropTargets.get(container.querySelector(".composer-dock")!)!.drop(["/looks/Warm 709.cube"]); });
+  await type("Grade the interview with this");
+  await submit();
+  expect(createTask).not.toHaveBeenCalled();
+  if (how === "on a second try") vi.mocked(createTask).mockRejectedValueOnce(new Error("Please retry"));
+  // What is typed once it is on its way is the next message's.
+  else await type("Grade the interview with this and trim the end");
+  await act(async () => finish());
+  const message = 'Grade the interview with this "Warm 709" LUT';
+  expect(vi.mocked(createTask).mock.calls[0]![1].instruction).toBe(message);
+  if (how === "on a second try") {
+    expect(useUiStore.getState().agentDraft).toBe("Grade the interview with this");
+    await submit();
+    expect(vi.mocked(createTask).mock.calls[1]![1].instruction).toBe(message);
+  }
+  expect(useUiStore.getState().agentDraft).toBe(how === "at once" ? "and trim the end" : "");
+  expect(container.querySelector(".composer-files")).toBeNull();
 });
 
 it("releases a pasted image when discarded before or after its upload finishes", async () => {

@@ -6,7 +6,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { ScarletClient, StyleGuideRecord, type AgentCapabilities, type Task } from "@scarlet/shared";
-import { applyOps, emptyTimeline, makeMediaClip, TimelineOp } from "@scarlet/timeline";
+import { applyOps, emptyTimeline, makeMediaClip, TimelineOp, Transform } from "@scarlet/timeline";
 import { relativeLinks } from "./graphics-tools.js";
 import { clearanceOption, type CameraCheck } from "./graphic-clearance.js";
 import { createScarletMcpServer, type ScarletMcpContext } from "./server.js";
@@ -102,6 +102,11 @@ describe("relativeLinks", () => {
       <img src="data:image/png;base64,AAA"><img src="/abs/path.png"><img src="\\\\share\\x.png"><img src="100%.png"><img src="">`;
     expect(relativeLinks(html)).toEqual(["logo.png", "./img/hero shot.jpg", "fonts/Brand.woff2", "bg.png", "100%.png"]);
     expect(relativeLinks("<p>No links</p>")).toEqual([]);
+  });
+
+  it("reads a name written with HTML escapes as the file it names", () => {
+    const html = `<img src="Q&amp;A card.png?v=2"><img src='Matt&#39;s headshot.png'><img src="R&D.png">`;
+    expect(relativeLinks(html)).toEqual(expect.arrayContaining(["Q&A card.png", "Matt's headshot.png", "R&D.png"]));
   });
 });
 
@@ -236,11 +241,12 @@ describe("graphic_render", () => {
     expect(sentTo("POST /projects/prj_1/graphics")).toHaveLength(1);
   });
 
-  it.each(["left", "right"])("previews a full-height slide %s on the incoming shot without saving it", async direction => {
-    const left = direction === "left";
+  it.each([["left", "incoming"], ["right", "incoming"], ["left", "mirrored incoming"], ["right", "mirrored incoming"]])("previews a full-height slide %s on the %s shot without saving it", async (direction, shot) => {
+    const left = direction === "left", flipX = shot !== "incoming";
     const tl = emptyTimeline("prj_1");
     tl.version = "original";
-    tl.tracks[0]!.clips.push(makeMediaClip("camera", 0, 5, 0), makeMediaClip("camera", 8, 14, 5));
+    const look = flipX ? { transform: Transform.parse({ flipX }) } : {};
+    tl.tracks[0]!.clips.push(makeMediaClip("camera", 0, 5, 0, look), makeMediaClip("camera", 8, 14, 5, look));
     routes["GET /projects/prj_1"] = () => ({ project: {
       id: "prj_1", head: tl.version, settings: { width: 1920, height: 1080, fps: 30 },
       media: [{ id: "camera", kind: "video", width: 1920, height: 1080, duration: 14 }],
@@ -254,7 +260,7 @@ describe("graphic_render", () => {
     routes["GET /projects/prj_1/graphics/jobs/grj_card"] = () => done;
     routes["POST /projects/prj_1/timeline-pictures"] = () => ({ pictures: [{ time: 6, jpeg: "c2xpZGU=" }] });
     const c = await connect();
-    const show = left ? [16.67, 0, 100, 83.33] : [0, 0, 83.33, 83.33];
+    const show = left !== flipX ? [16.67, 0, 100, 83.33] : [0, 0, 83.33, 83.33];
     const started = await call(c, "graphic_render", { html: "<p>Source</p>", duration: 6, checkAt: 5, keepClear,
       framing: { mediaId: "camera", to: 11, framings: [{ at: 5, show, over: 0 }] } });
     const reply = left ? started : await call(c, "graphic_render", { jobId: firstJson(started).jobId });
@@ -268,7 +274,7 @@ describe("graphic_render", () => {
     expect(trial.tracks.at(-1)!.clips[0]).toMatchObject({ mediaId: "med_gfx", timelineIn: 5 });
     expect(trial.tracks[0]!.clips[0]).toEqual(tl.tracks[0]!.clips[0]);
     const moved = trial.tracks[0]!.clips[1]!;
-    expect(moved).toMatchObject({ keyframes: [
+    expect(moved).toMatchObject({ ...(flipX && { transform: { flipX } }), keyframes: [
       { time: 0, transform: { x: 0 } },
       { time: 0.75, transform: { x: expect.closeTo(left ? -0.275 : 0.275, 2), scale: expect.closeTo(1, 2) } },
     ] });
@@ -411,6 +417,26 @@ describe("graphic_render", () => {
     expect(withJob.isError).toBe(true);
   });
 
+  it.each(["at once", "after a wait in line"])("reports a camera that turns straight back in the planned framing of a graphic drawn %s", async drawn => {
+    const tl = emptyTimeline("prj_1");
+    tl.version = "v_head";
+    tl.tracks[0]!.clips.push(makeMediaClip("speaker", 0, 30, 0));
+    routes["GET /projects/prj_1"] = () => ({ project: {
+      id: "prj_1", head: "v_head", settings: { width: 1920, height: 1080, fps: 30 },
+      media: [{ id: "speaker", kind: "video", duration: 30, width: 1920, height: 1080 }],
+    } });
+    routes["GET /projects/prj_1/timeline"] = () => ({ timeline: tl });
+    const done = renderResult({ checkAt: 6, checkVersion: "v_head" });
+    routes["POST /projects/prj_1/graphics"] = () => drawn === "at once" ? done : { status: "queued", jobId: "grj_card", queuePosition: 1, elapsedSeconds: 0 };
+    routes["GET /projects/prj_1/graphics/jobs/grj_card"] = () => done;
+    const c = await connect();
+    const zoomed = [35, 5, 65, 85];
+    let reply = await call(c, "graphic_render", { html: "<p>Card</p>", duration: 4, checkAt: 6, framing: { mediaId: "speaker", to: 20,
+      framings: [{ at: 0, show: zoomed, over: 0 }, { at: 7, show: [0, 0, 100, 100], over: 0.75 }, { at: 8.2, show: zoomed, over: 0.75 }] } });
+    if (drawn !== "at once") reply = await call(c, "graphic_render", { jobId: firstJson(reply).jobId });
+    expect(firstJson(reply)).toMatchObject({ mediaId: "med_gfx", cameraMotion: [{ issue: "quickReversal" }], cameraMotionNext: expect.stringContaining("quickReversal") });
+  });
+
   it("reads a page from the task folder with the linked files that exist beside it", async () => {
     writeFileSync(join(workDir, "page.html"), `<img src="logo.svg"><img src="missing.png"><img src="https://x.test/a.png">`);
     writeFileSync(join(workDir, "logo.svg"), "<svg/>");
@@ -492,10 +518,10 @@ describe("a saved card with a slot for a picture", () => {
       fields: { screenshot: { path: join(workDir, "source (1).png") }, second: { path: join(workDir, "source (1).png") }, headline: "logo.png", highlight: ["0 0.1 1 0.2"] },
     });
     expect(r.isError).toBeFalsy();
-    expect(JSON.parse(String(form!.get("options"))).fields).toEqual({ screenshot: "picture-1/source-1-.png", second: "picture-1/source-1-.png", headline: "logo.png", highlight: ["0 0.1 1 0.2"] });
     const files = form!.getAll("asset") as File[];
-    expect(files.map(f => f.name)).toEqual(["picture-1/source-1-.png"]);
+    expect(files.map(f => f.name)).toEqual([expect.stringMatching(/^picture-[0-9a-f]{8}\/source-1-\.png$/)]);
     expect(await files[0]!.text()).toBe("PNG");
+    expect(JSON.parse(String(form!.get("options"))).fields).toEqual({ screenshot: files[0]!.name, second: files[0]!.name, headline: "logo.png", highlight: ["0 0.1 1 0.2"] });
     form = undefined;
     const missing = await call(c, "graphic_render", {
       styleGuideId: "sg_ff", graphicId: "gfx_ff_rail_tweet", fields: { screenshot: { path: "absent.png" } },
@@ -522,9 +548,30 @@ describe("a saved card with a slot for a picture", () => {
     });
     expect(r.isError).toBeFalsy();
     expect(Object.fromEntries(frameQuery!)).toEqual({ t: "12.5", w: "source", format: "png", area: "10,20,80,90" });
-    expect(JSON.parse(String(form!.get("options"))).fields).toEqual({ image: "picture-1/med_scr.png" });
     const files = form!.getAll("asset") as File[];
-    expect(files.map(f => f.name)).toEqual(["picture-1/med_scr.png"]);
+    expect(files.map(f => f.name)).toEqual([expect.stringMatching(/^picture-[0-9a-f]{8}\/med_scr\.png$/)]);
+    expect(JSON.parse(String(form!.get("options"))).fields).toEqual({ image: files[0]!.name });
+  });
+
+  it("names a picture by what it shows, so one sent with a revision never takes the name of one the graphic has", async () => {
+    routes["GET /projects/prj_1/media/med_scr/frame"] = (_init, url) =>
+      new Response(new Uint8Array([0x89, 0x50, 0x4e, 0x47, Number(url.searchParams.get("t"))]), { status: 200, headers: { "Content-Type": "image/png" } });
+    const sentNames: string[][] = [];
+    routes["POST /projects/prj_1/graphics"] = init => {
+      sentNames.push(((init?.body as FormData).getAll("asset") as File[]).map(f => f.name));
+      return renderResult();
+    };
+    const c = await connect({ fetch: fetcher });
+    const design = { styleGuideId: "sg_mb", graphicId: "gfx_mb_pair", fields: { before: { mediaId: "med_scr", t: 1 }, after: { mediaId: "med_scr", t: 2 } } };
+    await call(c, "graphic_render", design);
+    await call(c, "graphic_render", { basedOn: "med_gfx", fields: { after: { mediaId: "med_scr", t: 3 } } });
+    await call(c, "graphic_render", design);
+    const [first, revision, again] = sentNames;
+    expect(first).toHaveLength(2);
+    expect(revision).toHaveLength(1);
+    expect(first).not.toContain(revision![0]);
+    // The engine reuses an identical graphic by its files, names too.
+    expect(again).toEqual(first);
   });
 
   it("bundles local images referenced inside inline script strings for path-based HTML graphics", async () => {
@@ -567,8 +614,11 @@ describe("a saved card with a slot for a picture", () => {
       next: expect.stringContaining("grj_slow"),
     });
 
-    const conflict = await call(c, "graphic_render", { jobId: "grj_slow", html: "<p>Nope</p>" });
-    expect(conflict.isError).toBe(true);
+    // It would be collected as it was asked for, without the change.
+    for (const change of [{ html: "<p>Nope</p>" }, { duration: 4 }, { fields: { headline: "Nope" } }, { name: "Nope" }, { checkTimes: [1] }]) {
+      expect(await call(c, "graphic_render", { jobId: "grj_slow", ...change }), JSON.stringify(change)).toMatchObject({ isError: true });
+    }
+    expect(sentTo("GET /projects/prj_1/graphics/jobs/grj_slow")).toEqual([]);
 
     const collected = await call(c, "graphic_render", { jobId: "grj_slow" });
     expect(collected.isError).toBeFalsy();

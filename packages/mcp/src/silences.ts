@@ -124,8 +124,10 @@ export function keptSilences(tl: Timeline, words: TimelineWord[], decided: TimeR
       const touched = decided.some(d => rangesOverlap(d, gap));
       for (const piece of remainingPauseRanges(gap, decided.filter(d => rangesOverlap(d, gap)))) {
         if (piece.end - piece.start < min) continue;
-        // One recording carries the stretch: the same clip plays at both ends.
-        const clip = clips.find(c => c.timelineIn <= piece.start + 1e-6 && c.timelineIn + clipDuration(c) >= piece.end - 1e-6);
+        // One recording carries the stretch: the same clip plays at both ends. With a song or a second microphone under
+        // it, that is the recording the word before it is on.
+        const across = clips.filter(c => c.timelineIn <= piece.start + 1e-6 && c.timelineIn + clipDuration(c) >= piece.end - 1e-6);
+        const clip = across.find(c => c.mediaId === left!.mediaId) ?? across[0];
         if (!clip) continue;
         out.push({ mediaId: clip.mediaId, source: { start: round3(timelineToSource(clip, piece.start)), end: round3(timelineToSource(clip, piece.end)) },
           start: round3(piece.start), end: round3(piece.end), seconds: round3(piece.end - piece.start), after: left!.text, before: right.text,

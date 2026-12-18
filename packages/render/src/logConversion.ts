@@ -8,12 +8,13 @@
  * highlights a Log camera keeps (several stops above white) smoothly into range, encoded for a BT.1886 screen. A LUT
  * on Log input is accurate at 33 points, since a Log signal already spreads the scene's stops evenly.
  */
-import { existsSync, mkdirSync, renameSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Effect } from "@scarlet/timeline";
+import { engineTempFolder } from "./engineTemp.js";
 import { logName, type PictureColor } from "./hdr.js";
-import { probeMedia, type ProbeResult } from "./probe.js";
+import { renameWithRetrySync } from "./heldFile.js";
+import { probeMedia, unnamedFileMatrix, type ProbeResult } from "./probe.js";
 
 /** Bumped when a conversion's maths changes, so pictures cached from Log footage are made again. */
 export const LOG_CONVERSION_REVISION = 2;
@@ -176,6 +177,14 @@ export async function logInputFilters(file: string, opts: { log?: LogConversion;
   return yuvInputFilters(probe, nativeSize);
 }
 
+/** What a single picture of a file needs before it is read: that repair, or BT.709 for HD footage that names no colour, as a clip of it gets. */
+export async function colorInputFilters(file: string,
+  opts: { log?: LogConversion; hdr?: string; recording?: { width?: number; height?: number }; signal?: AbortSignal }, nativeSize = false) {
+  const repair = await logInputFilters(file, opts, nativeSize);
+  if (repair.length || opts.hdr || await unnamedFileMatrix(file, opts.recording, opts.signal) !== "bt709") return repair;
+  return ["setparams=colorspace=bt709", ...(nativeSize ? ["scale=iw:ih"] : [])];
+}
+
 /** A `fromLog` effect's conversion: its own curve and gamut, or the file's where it leaves them out. */
 export function logConversionFromParams(params: Record<string, unknown>, file?: LogConversion): LogConversion | undefined {
   const named = typeof params.curve === "string" ? logCurveId(params.curve) : undefined;
@@ -291,13 +300,18 @@ export function setLogLutDirectory(directory: string | undefined) { lutDirectory
 
 /** The `.cube` file of a conversion, written once per revision and kept in a temporary folder. */
 export function logLutFile(conversion: LogConversion): string {
-  const directory = lutDirectory ?? join(tmpdir(), "scarlet-log-luts");
+  const directory = lutDirectory ?? engineTempFolder();
   const file = join(directory, `${conversion.curve}-${conversion.gamut}-r${LOG_CONVERSION_REVISION}.cube`);
   if (existsSync(file)) return file;
   mkdirSync(directory, { recursive: true });
   // Written whole under another name first, so a render running beside this one never reads half a LUT.
   const part = `${file}.${process.pid}.${Math.random().toString(36).slice(2)}.part`;
-  writeFileSync(part, logLutText(conversion));
-  renameSync(part, file);
+  try {
+    writeFileSync(part, logLutText(conversion));
+    renameWithRetrySync(part, file);
+  } catch (error) {
+    try { rmSync(part, { force: true }); } catch { /* Still held: it stays in the temporary folder. */ }
+    throw error;
+  }
   return file;
 }

@@ -7,7 +7,7 @@ import { plays } from "./audible.js";
 import type { AudioTrackSelection, MediaAsset } from "./mediaSchema.js";
 import type { CaptionClip, Clip, MediaClip, Timeline, Track, Transition } from "./timelineSchema.js";
 import type { Project } from "./projectSchema.js";
-import { frames, q, seconds, type Q } from "./rational.js";
+import { frames, q, seconds, wholeFrame, type Q } from "./rational.js";
 import { captionExportHasCues } from "./captions.js";
 import { trackLayers } from "./otio.js";
 import { clipEnd, clock } from "./time.js";
@@ -54,14 +54,27 @@ export function timecodeFrames(timecode: string, rate: ExactRate): number | unde
   return frames;
 }
 
+/**
+ * When a recorder's Broadcast WAV starts. Its header counts the samples since midnight, where a camera writes a
+ * timecode, so it can start between two frames.
+ */
+export function timeReferenceStart(samples: number, sampleRate: number, rate: ExactRate): HandoffSource["timecode"] {
+  if (!(samples > 0 && samples < 86_400 * sampleRate)) return;
+  const start = q(samples, sampleRate);
+  return { frames: wholeFrame(seconds(start) * rate.num / rate.den), rate, dropFrame: false, start };
+}
+
 /** What Scarlet read off a file the hand-off copies, for the timeline files to describe it as the editor's app will. */
 export interface HandoffSource {
   /** The copy's absolute `file://` URL. */
   url: string;
   /** The copy's name in the folder's Media folder. */
   fileName: string;
-  /** The footage's own first-frame timecode, counted in frames at `rate`. Absent: it starts at zero. */
-  timecode?: { frames: number; rate: ExactRate; dropFrame: boolean };
+  /**
+   * The footage's own first-frame timecode, counted in frames at `rate`. Absent: it starts at zero. `start` is the exact
+   * time where that is between two frames.
+   */
+  timecode?: { frames: number; rate: ExactRate; dropFrame: boolean; start?: Q };
   /** The video's frame rate, when it has video. */
   rate?: ExactRate;
   width?: number;
@@ -83,7 +96,7 @@ export interface HandoffSource {
 /** The footage's first frame, exactly: where another editor's app counts its source times from. */
 export function sourceStartQ(source: HandoffSource | undefined): Q {
   const tc = source?.timecode;
-  return tc ? frames(tc.frames, tc.rate) : q(0);
+  return tc ? tc.start ?? frames(tc.frames, tc.rate) : q(0);
 }
 
 /** The footage's first frame in seconds. */
@@ -97,7 +110,25 @@ const RESERVED = /^(con|prn|aux|nul|com[0-9¹²³]|lpt[0-9¹²³])$/i;
 /** As a file system compares names: without case, and on macOS without regard to how the letters are composed. */
 const fileNameKey = (name: string): string => name.normalize("NFC").toLowerCase();
 
-/** File names that are safe on macOS and Windows, unique within the folder. */
+/** The longest file name most drives take, in bytes: an accented letter takes two of them and a Japanese one three. */
+const NAME_BYTES = 255;
+const utf8 = new TextEncoder();
+const byteLength = (text: string): number => utf8.encode(text).length;
+
+/** `stem` and `rest` as one name, with the stem cut between letters where the two are longer than a name can be. */
+function fittedName(stem: string, rest: string): string {
+  let room = NAME_BYTES - byteLength(rest);
+  if (byteLength(stem) <= room) return stem + rest;
+  let kept = "";
+  for (const letter of stem) {
+    room -= byteLength(letter);
+    if (room < 0) break;
+    kept += letter;
+  }
+  return kept.replace(/[. ]+$/, "") + rest;
+}
+
+/** File names that are safe on macOS and Windows, short enough for a drive to hold, unique within the folder. */
 export function handoffFileNames(names: string[]): string[] {
   const used = new Set<string>();
   return names.map(raw => {
@@ -107,9 +138,10 @@ export function handoffFileNames(names: string[]): string[] {
     const base = first > 0 ? clean.slice(0, first) : clean;
     if (RESERVED.test(base.trim())) clean = `${base.trim()}_${first > 0 ? clean.slice(first) : ""}`;
     const dot = clean.lastIndexOf(".");
-    const [stem, ext] = dot > 0 ? [clean.slice(0, dot), clean.slice(dot)] : [clean, ""];
-    let name = clean;
-    for (let n = 2; used.has(fileNameKey(name)); n++) name = `${stem} ${n}${ext}`;
+    // A long last part ("Mr. Smith on …") belongs to the name, and is cut with it.
+    const [stem, ext] = dot > 0 && clean.length - dot <= 17 ? [clean.slice(0, dot), clean.slice(dot)] : [clean, ""];
+    let name = fittedName(stem, ext);
+    for (let n = 2; used.has(fileNameKey(name)); n++) name = fittedName(stem, ` ${n}${ext}`);
     used.add(fileNameKey(name));
     return name;
   });
@@ -127,6 +159,36 @@ export function usedMedia(project: Project, timeline: Timeline): MediaAsset[] {
     }
   }
   return [...seen.values()];
+}
+
+/**
+ * The timeline as its files can carry it. They play a hold as the footage from the held frame on, and near the end of a
+ * recording there is less of that than the hold lasts: it stops there, on a whole frame, and leaves a gap. One written
+ * as a picture of its own (`stills`, by clip) lasts as long as it does in Scarlet.
+ */
+export function holdsInFootage(project: Project, timeline: Timeline, sources?: ReadonlyMap<string, HandoffSource>,
+  stills?: ReadonlyMap<string, HandoffSource>): Timeline {
+  const rate = exactRate(project.settings.fps).rate, fps = rate.num / rate.den;
+  const media = new Map(project.media.map(m => [m.id, m]));
+  const fit = (clip: Clip): Clip => {
+    if (clip.kind !== "media" || !clip.freezeFrame || stills?.has(clip.id)) return clip;
+    const asset = media.get(clip.mediaId), source = sources?.get(clip.mediaId);
+    const duration = source?.still || asset?.kind === "image" ? 0 : source?.duration ?? asset?.duration ?? 0;
+    if (!duration) return clip;
+    // Counted in the recording's own frames, of which the clip plays `step` in one frame of the timeline.
+    const footage = source?.rate ?? exactRate(asset?.fps ?? project.settings.fps).rate;
+    const footageFps = footage.num / footage.den, speed = clip.speed ?? 1, step = footageFps / fps * speed;
+    const held = wholeFrame(clip.sourceIn * footageFps), end = wholeFrame(duration * footageFps), room = (end - held) / step;
+    const length = wholeFrame(clipEnd(clip) * fps) - wholeFrame(clip.timelineIn * fps);
+    // A hold no more than a frame too long starts that much sooner instead, if it can: a gap of a single frame would flash.
+    const kept = length <= Math.min(room + 1, end / step) + 1e-6 ? length : Math.max(1, Math.floor(room + 1e-6));
+    const sourceIn = Math.max(0, Math.min(held, end - Math.ceil(kept * step - 1e-6))) / footageFps;
+    if (kept === length) return { ...clip, sourceIn, sourceOut: sourceIn + (clip.sourceOut - clip.sourceIn) };
+    // Its fade-out starts when it does in Scarlet. A hold that stops before then has none.
+    const videoFadeOut = Math.max(0, wholeFrame(clip.videoFadeOut * fps) - (length - kept)) / fps;
+    return { ...clip, sourceIn, sourceOut: sourceIn + kept / fps * speed, videoFadeOut };
+  };
+  return { ...timeline, tracks: timeline.tracks.map(track => ({ ...track, clips: track.clips.map(fit) })) };
 }
 
 /** Tracks worth offering as WAVs. At export, the files' measured audio streams take precedence over missing metadata. */
@@ -155,13 +217,15 @@ export function captionTracks(timeline: Timeline): Array<{ track: Track; cues: C
 /** Something another editor's app won't show as Scarlet does, and where. */
 export interface HandoffLoss { at?: number; what: string }
 
-const EFFECT_NAMES: Record<string, string> = {
+/** Every effect Scarlet draws or plays, by type, as the editor reads it. */
+export const EFFECT_NAMES: Record<string, string> = {
   blur: "Blur", spotBlur: "Spot blur", pixelate: "Pixelate", flip: "Flip", vignette: "Vignette", grain: "Film grain",
   videoDenoise: "Video denoise", brightness: "Brightness", contrast: "Contrast", saturation: "Saturation",
   exposure: "Exposure", whiteBalance: "White balance", shadowsHighlights: "Shadows & highlights", colorBalance: "Color balance",
-  color: "Color adjustment", grade: "Color grade", sharpen: "Sharpen", lut: "LUT",
+  color: "Color adjustment", grade: "Color grade", sharpen: "Sharpen", lut: "LUT", fromLog: "Log conversion",
   denoise: "Noise reduction", deesser: "De-esser", declick: "Click removal", pan: "Stereo pan", reverb: "Reverb",
-  expander: "Expander", eq: "EQ", compressor: "Compressor", limiter: "Limiter", loudnorm: "Loudness", voiceCleanup: "Voice cleanup",
+  expander: "Expander", eq: "EQ", highpass: "High-pass filter", lowpass: "Low-pass filter",
+  compressor: "Compressor", limiter: "Limiter", loudnorm: "Loudness", voiceCleanup: "Voice cleanup",
 };
 
 function clipName(clip: MediaClip, media: Map<string, MediaAsset>) {
@@ -185,15 +249,19 @@ export function handoffLosses(project: Project, timeline: Timeline, sources?: Ma
   // The Final Cut file, which Resolve opens too, writes a transition only between two clips that touch on its main
   // storyline: the bottom layer of the first video track, as `toFcpxml` lays it out.
   const { rate } = exactRate(project.settings.fps);
-  const frameOf = (t: number) => Math.round(t * rate.num / rate.den);
-  const firstVideo = timeline.tracks.find(t => t.kind === "video");
+  const frameOf = (t: number) => wholeFrame(t * rate.num / rate.den);
+  const written = holdsInFootage(project, timeline, sources).tracks;
+  const firstVideo = written.find(t => t.kind === "video");
   const storyline = firstVideo && !firstVideo.hidden ? trackLayers(firstVideo.clips, true)[0] ?? [] : [];
-  const touches = (clips: readonly Clip[], clip: Clip) => clips.some(c => c !== clip && c.kind !== "caption" && c.enabled !== false &&
-    frameOf(c.timelineIn) < frameOf(clipEnd(c)) && frameOf(clipEnd(c)) === frameOf(clip.timelineIn));
+  const length = (clip: Clip) => frameOf(clipEnd(clip)) - frameOf(clip.timelineIn);
+  /** The picture that ends where this one starts. */
+  const before = (clips: readonly Clip[], clip: Clip) => clips.find(c => c !== clip && c.kind !== "caption" && c.enabled !== false &&
+    length(c) > 0 && frameOf(clipEnd(c)) === frameOf(clip.timelineIn));
   let directions = false, premiere = false;
   const heard = new Map<string, Set<AudioTrackSelection>>();
-  const clips: Array<{ track: Track; clip: Clip }> = timeline.tracks.flatMap(track => track.clips.map(clip => ({ track, clip })));
-  for (const { track, clip } of clips) {
+  const clips: Array<{ track: Track; clip: Clip; inFile: Clip }> = timeline.tracks.flatMap((track, t) =>
+    track.clips.map((clip, i) => ({ track, clip, inFile: written[t]!.clips[i]! })));
+  for (const { track, clip, inFile } of clips) {
     if (clip.kind !== "media" || clip.enabled === false) continue;
     if (plays(track, clip)) {
       const choices = heard.get(clip.mediaId) ?? new Set<AudioTrackSelection>();
@@ -206,11 +274,16 @@ export function handoffLosses(project: Project, timeline: Timeline, sources?: Ma
     // Scarlet plays a transition only where a picture ends at the join on the clip's own track (a dip also fades up
     // from its colour alone), so only those are something to lose.
     const t = clip.transitionIn;
-    if (t && track.kind === "video" && !track.hidden && (t.type === "dip" || touches(track.clips, clip))) {
+    if (t && track.kind === "video" && !track.hidden && (t.type === "dip" || before(track.clips, clip))) {
       const label = transitionKindLabel(t) ?? t.type;
       const extra = t.type === "pack" ? `; its video file is in the Media folder` : "";
-      if (!storyline.includes(clip) || !touches(storyline, clip)) {
-        losses.push({ at: clip.timelineIn, what: `${label} into “${name}” (a straight cut in Resolve and Final Cut, which take transitions on the main video track only${extra})` });
+      const onStoryline = storyline.includes(inFile), previous = before(storyline, inFile);
+      // One frame is too short for a transition. A hold on a recording's last frame is one frame long there.
+      const tooShort = length(inFile) === 1 ? "it" : previous && length(previous) === 1 ? "the shot before it" : undefined;
+      if (!onStoryline || !previous || tooShort) {
+        const why = !onStoryline || !before(track.clips, clip) ? "which take transitions on the main video track only"
+          : tooShort ? `where ${tooShort} lasts a single frame` : "where a gap comes before it";
+        losses.push({ at: clip.timelineIn, what: `${label} into “${name}” (a straight cut in Resolve and Final Cut, ${why}${extra})` });
       } else if (!NATIVE_HANDOFF_TRANSITIONS.has(t.type)) {
         const fallback = t.type === "whip" || t.type === "spin" ? "Slide" : "Cross Dissolve";
         losses.push({ at: clip.timelineIn, what: `${label} into “${name}” (exported as ${fallback}${extra})` });
@@ -236,7 +309,10 @@ export function handoffLosses(project: Project, timeline: Timeline, sources?: Ma
     if (clip.transform?.shadow) losses.push({ at: clip.timelineIn, what: `Drop shadow on “${name}”` });
     if (clip.blendMode && clip.blendMode !== "normal") losses.push({ at: clip.timelineIn, what: `${clip.blendMode} blend mode on “${name}”` });
     if (clip.reverse) losses.push({ at: clip.timelineIn, what: `Reverse playback on “${name}”` });
-    if (clip.freezeFrame) losses.push({ at: clip.timelineIn, what: `Freeze frame on “${name}” (included as a still in Premiere XML)` });
+    if (clip.freezeFrame) {
+      const stops = frameOf(clipEnd(inFile)) < frameOf(clipEnd(clip)) ? "; in the others it stops where its footage ends, and leaves a gap" : "";
+      losses.push({ at: clip.timelineIn, what: `Freeze frame on “${name}” (included as a still in Premiere XML${stops})` });
+    }
     if (clip.speedKeyframes?.length) losses.push({ at: clip.timelineIn, what: `Speed ramp on “${name}”` });
     if (clip.keyframes?.some(k => k.ease !== "linear")) {
       losses.push({ at: clip.timelineIn, what: `The easing of the move on “${name}” (it moves at an even pace)` });

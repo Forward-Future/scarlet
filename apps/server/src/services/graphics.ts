@@ -7,7 +7,7 @@
  */
 import { statfsSync } from "node:fs";
 import { createHash, randomUUID } from "node:crypto";
-import { cp, mkdir, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
+import { cp, mkdir, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { availableParallelism } from "node:os";
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -17,8 +17,11 @@ import {
   graphicCoverage,
   graphicSampleFrames,
   graphicOver,
+  isUnreadableTiff,
   readCaptureMeta,
   readMediaMeta,
+  removeTemporary,
+  renameWithRetry,
   resolveMediaFileAsync,
   renderGraphic,
   renderPdfDocument,
@@ -31,6 +34,7 @@ import {
   type ScarletMediaMeta,
 } from "@scarlet/render";
 import {
+  decodeHtmlEntities,
   extractGraphicSlots,
   graphicEdgeMoves,
   instantiateGraphicTemplate,
@@ -55,7 +59,7 @@ import { errorMessage } from "../util.js";
 import { assertDiskSpace, isOutOfDiskError, outOfDiskError } from "./diskSpace.js";
 import { editorFirst } from "./editorFirst.js";
 import { ingestMedia } from "./ingest.js";
-import { safeFileName } from "./fileName.js";
+import { nameEnding, safeFileName, shortFileName } from "./fileName.js";
 import { availableMemory, effectiveRenderLimits, recentCpuBusy } from "./machine.js";
 import { pictureLane } from "./pictureWork.js";
 import { previewPictures } from "./previewPictures.js";
@@ -63,6 +67,7 @@ import { drawsWithScarlet } from "./renderKeys.js";
 import { cachedScreenTextAt, type ScreenTextSpan } from "./screenText.js";
 import { relieveDiskSpaceIfLow } from "./storage.js";
 import { prepareGraphicMovie } from "./graphicStorage.js";
+import { localText, portableText } from "./styleFolder.js";
 import { resolveTimeline } from "./timeline.js";
 
 /** An attachment is a file dropped or pasted into chat: an image, sound, clip, font, or document. */
@@ -76,10 +81,13 @@ const SAFE_ID = /^[a-zA-Z0-9_-]+$/;
 // Attachments
 // ---------------------------------------------------------------------------
 
-/** A file name kept as the editor gave it, minus anything that could leave its folder or hide it. */
+/** A file name kept as the editor gave it, minus anything that could leave its folder or hide it, or that Windows can't
+ * hold: a device's name, or a dot or a space at the end. */
 export function attachmentName(name: string): string {
-  const base = safeFileName(basename(name.replace(/\\/g, "/")), "_").replace(/^\.+/, "").trim().slice(0, 200);
-  return base || "attachment";
+  const given = safeFileName(basename(name.replace(/\\/g, "/")), "_").replace(/^\.+/, "").trim().replace(/[. ]+$/, "");
+  // A long one is cut before its ending, and the cut can leave a dot or a space at the end too.
+  const base = shortFileName(given, 200 - nameEnding(given).length).replace(/[. ]+$/, "");
+  return base.replace(/^(?:con|prn|aux|nul|(?:com|lpt)[0-9¹²³])(?= *(?:\.|$))/i, "$&_") || "attachment";
 }
 
 /** Store a file the editor attached to a message under the project's folder. */
@@ -188,16 +196,16 @@ export async function removeStyleGuide(ctx: Ctx, projectId: string, user: User |
  */
 export async function swapInFolder(staging: string, folder: string, log?: (line: string) => void) {
   const aside = `${folder}.old-${randomUUID()}`;
-  const hadOld = await rename(folder, aside).then(() => true, (error: NodeJS.ErrnoException) => {
+  const hadOld = await renameWithRetry(folder, aside).then(() => true, (error: NodeJS.ErrnoException) => {
     if (error.code === "ENOENT") return false;
     throw error;
   });
   try {
-    await rename(staging, folder);
+    await renameWithRetry(staging, folder);
   } catch (error) {
     log?.(`the new ${basename(folder)} folder couldn’t go in${hadOld ? ", the old one is put back" : ""}: ${clip(errorMessage(error))}`);
     if (hadOld) {
-      await rename(aside, folder).catch((undo: unknown) => {
+      await renameWithRetry(aside, folder).catch((undo: unknown) => {
         // The database points at a folder that is now missing: the old one is kept aside, not removed.
         log?.(`the old ${basename(folder)} folder couldn’t be put back and is left at ${basename(aside)}: ${clip(errorMessage(undo))}`);
       });
@@ -255,16 +263,25 @@ export async function adoptLinkedFiles(html: string, folder: string, roots: stri
   for (const match of html.matchAll(LINKS)) {
     const link = (match[2] ?? match[3] ?? match[4] ?? "").trim();
     if (!link || copies.has(link)) continue;
+    // The page reads a link as HTML, so `&#39;` is an apostrophe. A name with a literal `&amp;` is the file as written.
+    const decoded = decodeHtmlEntities(link);
     let verified: string | undefined;
     // Only a path inside one of the folders is looked up: on Windows, asking about a file on a server signs in to it.
-    for (const file of linkedFiles(link)) for (const root of roots) {
+    for (const file of new Set([decoded, link].flatMap(linkedFiles))) for (const root of roots) {
       if (!verified && inside(root, file)) verified = await fileInDirectoryAsync(root, relative(root, file));
+    }
+    // A style from a linked computer, or made before the library moved, links its own files where they were then.
+    const styles = roots.find(root => basename(root) === "style-guides");
+    if (!verified && styles) for (const file of new Set([decoded, link].flatMap(path => linkedFiles(localText(styles)(portableText(styles)(path)))))) {
+      if (!verified && inside(styles, file)) verified = await fileInDirectoryAsync(styles, relative(styles, file));
     }
     if (!verified) continue;
     const name = `${createHash("sha256").update(verified).digest("hex").slice(0, 8)}-${basename(verified)}`;
     await mkdir(join(folder, "linked"), { recursive: true });
     await cp(verified, join(folder, "linked", name));
-    copies.set(link, `linked/${encodeURIComponent(name)}`);
+    // An apostrophe or a bracket would end the link early in single quotes or an unquoted `url()`.
+    const copy = `linked/${encodeURIComponent(name).replace(/['()]/g, c => `%${c.charCodeAt(0).toString(16)}`)}`;
+    copies.set(link, copy).set(decoded, copy);
   }
   if (!copies.size) return html;
   return html.replace(LINKS, (all, lead: string, double?: string, single?: string, bare?: string) => {
@@ -278,8 +295,30 @@ export async function adoptLinkedFiles(html: string, folder: string, roots: stri
 async function copyFiles(from: string, to: string) {
   const entries = await readdir(from, { withFileTypes: true }).catch(() => []);
   for (const entry of entries) {
-    if (entry.name === "index.html" || entry.name === "template.html" || entry.name.startsWith(".") || entry.name.startsWith("preview-")) continue;
+    if (entry.name === "index.html" || entry.name.startsWith(".")) continue;
     await cp(join(from, entry.name), join(to, entry.name), { recursive: true });
+  }
+}
+
+/**
+ * Convert the pictures in a page's folder that Chrome can't read, an iPhone's photos and TIFF scans, to PNG. Each keeps
+ * the name the page links, since Chrome goes by the bytes. One that can't be read here either stays as it is, and
+ * drawing the page reports it.
+ */
+export async function convertUnreadablePictures(ctx: Ctx, folder: string, signal?: AbortSignal) {
+  for (const name of await listFiles(folder)) {
+    if (!/\.(?:heic|heif|tiff?)$/i.test(name)) continue;
+    const file = join(folder, name);
+    const bytes = await readFile(file);
+    // A revision's pictures come from the graphic it revises, converted already.
+    if (bytes.subarray(1, 4).toString("latin1") === "PNG") continue;
+    if (await isUnreadableTiff(file)) continue;
+    const png = await ctx.render.extractFrame(file, 0, { native: true, format: "png", still: true, signal }).catch(() => undefined);
+    signal?.throwIfAborted();
+    if (!png) continue;
+    // A copy of a read-only photo can be replaced, but not written over.
+    await rm(file);
+    await writeFile(file, png);
   }
 }
 
@@ -492,8 +531,9 @@ async function computeGraphicRenderHash(
   params: { width: number; height: number; scale: number; fps: number; duration: number; outputScale: number; sourcePictures: string[] },
 ): Promise<string> {
   const hash = createHash("sha256");
-  // Earlier renders can have lost brief moments of transparency between opacity samples.
-  hash.update("scarlet-graphic-v8\0");
+  // Earlier renders can have lost brief moments of transparency between opacity samples, or the picture, lettering or
+  // clip of a later scene.
+  hash.update("scarlet-graphic-v9\0");
   hash.update(JSON.stringify(params));
   hash.update("\0");
   hash.update(html);
@@ -536,7 +576,7 @@ function htmlCaptureSlots(html: string): string[] {
     const slot = id?.[1] ?? id?.[2] ?? id?.[3];
     if (!slot || !CAPTURE_SLOT_RE.test(slot)) continue;
     const href = /\bhref\s*=\s*(?:"([^"]+)"|'([^']+)'|([^\s>]+))/i.exec(s);
-    const value = (href?.[1] ?? href?.[2] ?? href?.[3] ?? "").trim();
+    const value = decodeHtmlEntities(href?.[1] ?? href?.[2] ?? href?.[3] ?? "").trim();
     if (value && !value.includes("{{")) out.push(value);
   }
   return out;
@@ -984,7 +1024,7 @@ async function collectGraphicChecks(
     const scale = Math.min(1, 960 / Math.max(width, height));
     const size = { width: width * scale, height: height * scale };
     // The check goes on without the picture; the log says why it came back without one.
-    const checkPictureFailed = (stage: "background" | "overlay", at: number, error: unknown) =>
+    const checkPictureFailed = (stage: "background" | "overlay" | "memory", at: number, error: unknown) =>
       ctx.log(`[graphics] check-picture-failed stage=${stage} task=${taskId ? logId(taskId) : "none"} project=${logId(project.id)} at=${at.toFixed(2)} ${errorMessage(error).slice(0, 200)}`);
     const lane = pictureLane(ctx);
     const drawPicture = async (t: number, i: number, signal: AbortSignal) => {
@@ -1016,13 +1056,24 @@ async function collectGraphicChecks(
       const compare = sample?.box && sample.opaqueShare !== 1;
       return { jpeg: composite.toString("base64"), ...(compare && background && { backgroundJpeg: background.toString("base64") }) };
     };
-    // All background samples share the same budget as timeline inspections, across requests.
+    const missed: number[] = [];
+    // All background samples share the same budget as timeline inspections, across requests. The graphic itself is drawn:
+    // after a moment without memory it goes on without the picture, so it's added and the graphics in line get their turn.
     pictures = await Promise.all(checkTimes.map((t, i) => lane.run(async active => {
       const picture = await drawPicture(t, i, active);
       // A missing picture is optional. Retry a check that paused for memory while its caller is still waiting.
       if (!signal.aborted) active.throwIfAborted();
       return picture;
-    }, { signal, composite: timeline ? project.settings : undefined })));
+    }, { signal, composite: timeline ? project.settings : undefined, thumbnail: true }).catch((error: unknown) => {
+      if (!(error instanceof HttpError) || error.code !== "low_memory") throw error;
+      checkPictureFailed("memory", t, error);
+      missed.push(t);
+      return undefined;
+    })));
+    if (missed.length) {
+      const times = missed.sort((a, b) => a - b).map(t => `+${t.toFixed(3)} s`).join(", ");
+      timingNotices.push(`This computer is low on memory, so the check pictures at ${times} weren't drawn.`);
+    }
   }
   const checks = coverage.map(({ time, box, opaqueBox, coveredPercent }, i) => ({
     time, box, ...(opaqueBox && { opaqueBox }), ...(coveredPercent && { coveredPercent }), ...pictures[i],
@@ -1082,11 +1133,12 @@ async function prepareProjectGraphic(ctx: Ctx, project: Project, input: GraphicI
   if (design && input.html !== undefined) {
     throw badRequest("saved_graphic_design", "This graphic uses a saved design. Revise its fields or text. Supply a new custom page separately without basedOn.");
   }
-  const originalSeconds = previous?.animationSeconds ?? based?.media.duration ?? previous?.duration;
+  // A still picture lasts no time itself, so how long it was drawn for is kept with the graphic.
+  const drawnSeconds = based?.media.duration || previous?.duration;
+  const originalSeconds = previous?.animationSeconds ?? drawnSeconds;
   if (o.retime && (!based || !originalSeconds || !o.duration || input.html !== undefined)) {
     throw badRequest("graphic_retime", "Stretch needs basedOn and duration without a replacement page.");
   }
-  const animationSeconds = o.retime ? originalSeconds : undefined;
   const minCustomFps = Math.min(24, project.settings.fps);
   const lowCustomFps = !design && o.fps !== undefined && o.fps < minCustomFps - 1e-6;
   const fps = o.retime || design || lowCustomFps ? project.settings.fps : o.fps ?? project.settings.fps;
@@ -1106,8 +1158,13 @@ async function prepareProjectGraphic(ctx: Ctx, project: Project, input: GraphicI
   // in a 4K project is drawn at 3840×2160, as a browser draws it on a sharper screen, rather than enlarged after.
   const outputScale = Math.min(project.settings.width / width, project.settings.height / height);
   const scale = Math.max(1, outputScale);
-  const duration = o.duration ?? fromStyle?.graphic.duration ?? based?.media.duration ?? based?.media.graphic?.duration;
+  const duration = o.duration ?? fromStyle?.graphic.duration ?? drawnSeconds;
   if (!duration) throw badRequest("missing_duration", "Say how many seconds the graphic lasts.");
+  // How much of the page's own time plays in `duration`. A stretched graphic keeps its pace when its words or length
+  // change; a new page has a clock of its own.
+  const animationSeconds = o.retime ? originalSeconds
+    : previous?.animationSeconds && drawnSeconds && input.html === undefined ? previous.animationSeconds * (duration / drawnSeconds)
+    : undefined;
 
   let resolvedHtml: string;
   let captures: string[] = [];
@@ -1142,6 +1199,10 @@ async function prepareProjectGraphic(ctx: Ctx, project: Project, input: GraphicI
       );
     }
     if (design && o.fields) captures = captureFields(o.fields, instantiated.appliedFields, notices);
+    // A page of the model's own can show braces on purpose, as code does.
+    if (design && instantiated.unfilled.length) {
+      notices.push(`The graphic still shows ${instantiated.unfilled.map(name => `{{${name}}}`).join(", ")}. Give each placeholder a value in fields, or an empty one to leave it out.`);
+    }
     resolvedHtml = instantiated.html;
   } else {
     throw badRequest("missing_page", "Send the graphic's page as html, or pass styleGuideId and graphicId to instantiate a saved style graphic.");
@@ -1177,6 +1238,7 @@ function executePreparedGraphic(
       await writeAssets(folder, input.assets);
       const copies = new Map<string, string>();
       const html = await adoptLinkedFiles(resolvedHtml, folder, [ctx.paths.project(project.id), ctx.paths.styleGuidesLibrary], copies);
+      await convertUnreadablePictures(ctx, folder, signal);
       const sources = new Set(previous?.sourcePictures);
       for (const value of captures) {
         const copy = copies.get(value);
@@ -1192,11 +1254,18 @@ function executePreparedGraphic(
 
       // Reuse an identical ready style graphic already rendered in this project without launching Chrome or ffmpeg again.
       if (renderHash) {
-        const existing = ctx.repos.projects.listMedia(project.id).find(
+        const identical = ctx.repos.projects.listMedia(project.id).filter(
           m => m.kind === "graphic" && m.status !== "ingesting" && m.status !== "failed" && m.graphic?.renderHash === renderHash,
         );
-        if (existing?.graphic?.source) {
-          const existingArtifact = await resolveMediaFileAsync(ctx.paths.media(project.id), existing);
+        for (const existing of identical) {
+          if (!existing.graphic?.source) continue;
+          // A stored copy that can't be read back counts as gone: the next one serves, or a new draw.
+          const existingArtifact = await resolveMediaFileAsync(ctx.paths.media(project.id), existing).catch((error: unknown) => {
+            signal.throwIfAborted();
+            if (isOutOfDiskError(error)) throw error;
+            ctx.log(`[graphics] graphic-unreadable project=${logId(project.id)} media=${logId(existing.id)}: ${clip(errorMessage(error))}`);
+            return undefined;
+          });
           const existingPage = resolve(ctx.paths.project(project.id), existing.graphic.source);
           const [artStat, pageStat] = await Promise.all([
             existingArtifact && stat(existingArtifact).catch(() => null),
@@ -1333,7 +1402,7 @@ function executePreparedGraphic(
 
       const opaqueShares = sampled.flatMap(c => c.opaqueShare === undefined ? [] : [c.opaqueShare]);
       const source = relative(ctx.paths.project(project.id), page).split(sep).join("/");
-      const name = o.name ?? fromStyle?.graphic.name ?? "Graphic";
+      const name = o.name ?? fromStyle?.graphic.name ?? based?.media.name ?? "Graphic";
       const ext = `.${format}`;
       const mediaName = name.replace(/\.(?:mov|mp4|png)$/i, "") + ext;
       const movie = format === "mov" ? await prepareGraphicMovie(artifact, work, signal) : undefined;
@@ -1375,8 +1444,8 @@ function executePreparedGraphic(
       if (isOutOfDiskError(error)) throw outOfDiskError("render this graphic");
       throw error;
     } finally {
-      if (!kept && !input.previewOnly) await rm(folder, { recursive: true, force: true });
-      await rm(work, { recursive: true, force: true });
+      if (!kept && !input.previewOnly) await removeTemporary(folder);
+      await removeTemporary(work);
     }
   }, { token: hooks?.token, onStart: hooks?.onStart });
 }
@@ -1611,7 +1680,7 @@ export async function graphicSource(ctx: Ctx, projectId: string, mediaId: string
   const html = await readFile(page, "utf8").catch(() => { throw notFound("graphic page"); });
   const files = (await listFiles(dirname(page))).filter(f => f !== "index.html");
   return {
-    mediaId, name: media.name, html, source: page, files, duration: media.duration ?? media.graphic?.duration,
+    mediaId, name: media.name, html, source: page, files, duration: media.duration || media.graphic?.duration,
     width: media.graphic?.page?.width ?? media.width, height: media.graphic?.page?.height ?? media.height, fps: media.fps,
   };
 }
@@ -1717,6 +1786,7 @@ export async function readFileDocument(ctx: Ctx, path: string, name: string, pag
     return { ...base, image: { mime: "image/jpeg", data: jpeg.toString("base64") } };
   }
   if (mime && CONVERTIBLE_IMAGE_TYPES.test(mime)) {
+    if (await isUnreadableTiff(path)) return base;
     const jpeg = await ctx.render.extractFrame(path, 0, { width: 1600, signal }).catch(() => null);
     return jpeg ? { ...base, image: { mime: "image/jpeg", data: jpeg.toString("base64") } } : base;
   }

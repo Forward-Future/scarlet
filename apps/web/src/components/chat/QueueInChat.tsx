@@ -173,13 +173,24 @@ export function runTag(names: readonly string[]) {
 const RENEW_HOLD_MS = 30_000;
 /** How soon a hold that failed for another reason, such as the engine restarting, is asked for again. */
 const RETRY_HOLD_MS = 3_000;
+/** How long a request is held once its words are out of sight, so one left half changed can't keep the queue waiting. */
+const AWAY_HOLD_MS = 5 * 60_000;
 
 /**
- * Keep the queued request `id` from starting while its words are being changed, so it can't run with the words being
- * replaced, and let it go once `id` is unset. `onLost` runs when it can't be held: Scarlet began it first. Any other
- * failure keeps the words where they are and asks again shortly, since the hold outlasts a missed renewal.
+ * Keep a queued request from starting while its words are being changed, so it can't run with the words being replaced,
+ * and let it go once `request` is unset. `onLost` runs when it can't be held: Scarlet began it first. Any other failure
+ * keeps the words where they are and asks again shortly, since the hold outlasts a missed renewal. `away` says they are
+ * out of sight: the request is let go after a while, and held again once the editor is back at them.
  */
-export function useRewordingHold(id: string | undefined, hold: (id: string, on: boolean) => Promise<void>, onLost: () => void) {
+export function useRewordingHold(request: string | undefined, hold: (id: string, on: boolean) => Promise<void>, onLost: () => void, away = false) {
+  const [lapsed, setLapsed] = useState(false);
+  useEffect(() => {
+    setLapsed(false);
+    if (!request || !away) return;
+    const timer = setTimeout(() => setLapsed(true), AWAY_HOLD_MS);
+    return () => clearTimeout(timer);
+  }, [request, away]);
+  const id = lapsed ? undefined : request;
   const latest = useRef({ hold, onLost });
   latest.current = { hold, onLost };
   // The request being held now, and those the engine has confirmed it holds. A hold that lands after its words closed

@@ -536,7 +536,11 @@ export function RangeLoupe({
   const heldWidth = loupeWidth(0, picturePx, scales);
   const heldHeight = heldWidth / pictureAspect;
   const secondLabel = (f: number): string | undefined => {
-    if (!displayClock) return f % Math.round(fps) === 0 ? playbackClock(f / fps).replace(/\.\d+$/, "") : undefined;
+    if (!displayClock) {
+      // At 29.97 fps a second isn't a whole number of frames, so counting them drifts off it as the video goes on.
+      const second = (n: number) => playbackClock(n / fps).replace(/\.\d+$/, "");
+      return f === 0 || second(f) !== second(f - 1) ? second(f) : undefined;
+    }
     const s = displayClock.sample(f / fps);
     const prev = f > first ? displayClock.sample((f - 1) / fps) : undefined;
     if (s.cutOffset === undefined) {

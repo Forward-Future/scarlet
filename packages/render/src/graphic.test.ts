@@ -1,9 +1,10 @@
 import fs from "node:fs/promises";
+import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { createProject, makeMediaClip, type Project, type Timeline } from "@scarlet/timeline";
-import { ChromeNotFound, chromeCandidates, findChrome, graphicCoverage, graphicOver, hasChrome, pdfPageCount, pdfPages, pngIsFullyOpaque, renderPdfDocument, probeMedia, renderGraphic, renderGraphicStill, renderTimelineFrame, runCapture, type GraphicLegibilitySample } from "./index.js";
+import { capturePage, ChromeNotFound, chromeCandidates, findChrome, graphicCoverage, graphicOver, hasChrome, pdfPageCount, pdfPages, pngIsFullyOpaque, renderPdfDocument, probeMedia, renderGraphic, renderGraphicStill, renderTimelineFrame, runCapture, type GraphicLegibilitySample } from "./index.js";
 import { renderLog, resolveFfmpeg, resolveFfprobe } from "./exec.js";
 import { drawingBrowsers, frameRuns, GRAPHIC_CODEC_ARGS, leaveRun, takeRun } from "./graphic.js";
 import { FrameEncoder, PictureMovie } from "./graphicEncoder.js";
@@ -28,6 +29,18 @@ html,body{margin:0;width:100%;height:100%;background:transparent}
 async function pixel(file: string, x: number, y: number): Promise<[number, number, number]> {
   const { stdout } = await runCapture(resolveFfmpeg(), ["-v", "error", "-i", file, "-vf", `crop=2:2:${x}:${y}`, "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "rgb24", "pipe:1"]);
   return [stdout[0]!, stdout[1]!, stdout[2]!];
+}
+
+/** A font whose only letter, X, is a solid square as tall as its size. */
+const SQUARE_FONT = "AAEAAAAKAIAAAwAgT1MvMl/VXGcAAACsAAAAYGNtYXAADACLAAABDAAAACxnbHlmA1sIDAAAATgAAAAkaGVhZGL/Qz0AAAFcAAAANmhoZWEHCgMjAAABlAAAACRobXR4BdwAAAAAAbgAAAAIbG9jYQASAAAAAAHAAAAABm1heHAABAAFAAAByAAAACBuYW1lBXkVpQAAAegAAABocG9zdAADAAAAAAJQAAAAIAADA+gBkAAFAAACigK8AAAAjAKKArwAAAHgADIA+gAAAAAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAABOT05FAEAAWABYAyD/OAAAAyAAyAAAAAEAAAAAAfQCvAAAACAAAQAAAAEAAwABAAAADAAEACAAAAAEAAQAAQAAAFj//wAAAFj///+pAAEAAAAAAAEAAP84A+gDIAADAAABAQEBAAAD6AAA/Bj/OAAAA+gAAAAAAAEAAAABAAAAAAAAXw889QADA+gAAAAAAAAAAAAAAAAAAAAAAAD/OAPoAyAAAAAIAAIAAAAAAAAAAQAAAyD/OAAAA+gAAAAAA+gAAQAAAAAAAAAAAAAAAAAAAAIB9AAAA+gAAAAAAAAAEgAAAAEAAAACAAQAAQAAAAAAAQAAAAAAAAAAAAAAAAAAAAAAAAAEADYAAwABBAkAAQAMAAAAAwABBAkAAgAOAAwAAwABBAkABAAMABoAAwABBAkABgAMACYAUwBxAHUAYQByAGUAUgBlAGcAdQBsAGEAcgBTAHEAdQBhAHIAZQBTAHEAdQBhAHIAZQADAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+
+/** Whether each frame of a movie is red, green or blue in the middle, such as "RRGGB". "-" is none of them, as where a picture is missing. */
+async function colours(movie: string): Promise<string> {
+  const { stdout } = await runCapture(resolveFfmpeg(), ["-v", "error", "-i", movie, "-vf", "crop=20:20,scale=1:1:flags=area,format=rgb24", "-f", "rawvideo", "pipe:1"]);
+  return Array.from({ length: stdout.length / 3 }, (_, i) => {
+    const rgb = [...stdout.subarray(i * 3, i * 3 + 3)], strongest = Math.max(...rgb);
+    return strongest < 100 ? "-" : "RGB"[rgb.indexOf(strongest)];
+  }).join("");
 }
 
 describe("finding Chrome", () => {
@@ -201,7 +214,7 @@ describe("a ProRes movie of pictures that come in any order", () => {
       await fs.chmod(locked, 0o700);
     }
     expect(await frames(output)).toHaveLength(5);
-    expect(lines).toEqual(["[graphics] couldn't remove kept.pictures: EACCES"]);
+    expect(lines).toEqual(["[render] couldn't remove kept.pictures: EACCES"]);
   });
 });
 
@@ -311,6 +324,72 @@ describe.skipIf(!hasChrome())("drawing a graphic", () => {
     } finally { slow.mockRestore(); }
   });
 
+  /** Draw while Scarlet's own server for the page refuses Chrome's first `times` connections. `tries` is what Chrome answered each time it was asked for the page. */
+  const refusing = async <T>(times: number, draw: () => Promise<T>, onRefused?: () => void) => {
+    const listen = vi.spyOn(net.Server.prototype, "listen");
+    const send = cdp.Browser.prototype.send;
+    const tries: string[] = [];
+    const asked = vi.spyOn(cdp.Browser.prototype, "send").mockImplementation(async function (this: cdp.Browser, method, ...rest) {
+      if (method !== "Page.navigate") return send.call(this, method, ...rest);
+      const server = listen.mock.contexts[0] as net.Server, { port } = server.address() as net.AddressInfo;
+      const refused = tries.length < times;
+      if (refused) server.close();
+      const answer = await send.call(this, method, ...rest);
+      if (refused) await new Promise<void>(resolve => { server.listen(port, "127.0.0.1", resolve); });
+      tries.push(String(answer.errorText ?? "opened"));
+      if (refused) onRefused?.();
+      return answer;
+    });
+    try { return { drawn: await draw(), tries }; } finally { asked.mockRestore(); listen.mockRestore(); }
+  };
+  const REFUSED = "net::ERR_PROXY_CONNECTION_FAILED";
+
+  it("draws a graphic whose page Chrome can't connect to at first just as one it can, and reports nothing", async () => {
+    // Were its clock not held from the start on a later try too, this fade would be over before the first frame.
+    const htmlFile = path.join(dir, "refused.html");
+    await fs.writeFile(htmlFile, fade(".1s linear"));
+    const { drawn, tries } = await refusing(2, () => renderGraphic({ htmlFile, width: 64, height: 64, fps: 20, duration: 0.2, pages: 1, autoFormat: true, output: path.join(dir, "refused.mov") }));
+    expect(tries.slice(0, 3)).toEqual([REFUSED, REFUSED, "opened"]);
+    expect(await alpha(drawn.output)).toEqual([0, expect.closeTo(128, -1), 255, 255]);
+    expect(drawn.problems).toEqual([]);
+  });
+
+  it("gives up on a page it can't connect to after three tries, saying why, and at once when cancelled", async () => {
+    const htmlFile = path.join(dir, "unreachable.html");
+    await fs.writeFile(htmlFile, PAGE);
+    const still = (signal?: AbortSignal) => renderGraphicStill({ htmlFile, width: 64, height: 64, time: 0, signal }).then(() => "drawn", String);
+    expect(await refusing(9, () => still())).toEqual({ drawn: `Error: Chrome couldn't open the graphic's page: ${REFUSED}`, tries: [REFUSED, REFUSED, REFUSED] });
+    const controller = new AbortController();
+    try {
+      expect(await refusing(9, () => still(controller.signal), () => {
+        // The wait before the next try never ends by itself here, so only the cancel can end it.
+        vi.useFakeTimers({ toFake: ["setTimeout"] });
+        setImmediate(() => controller.abort());
+      })).toEqual({ drawn: "AbortError: aborted", tries: [REFUSED] });
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("tries only once a page that fails for a reason of its own, and one on the web it can't connect to", async () => {
+    const htmlFile = path.join(dir, "refusing.html");
+    await fs.writeFile(htmlFile, PAGE);
+    const closed = net.createServer();
+    await new Promise<void>(resolve => { closed.listen(0, "127.0.0.1", resolve); });
+    const web = `http://127.0.0.1:${(closed.address() as net.AddressInfo).port}/`;
+    await new Promise(resolve => { closed.close(resolve); });
+    const send = cdp.Browser.prototype.send;
+    const tries: unknown[] = [];
+    const asked = vi.spyOn(cdp.Browser.prototype, "send").mockImplementation(async function (this: cdp.Browser, method, params, session) {
+      if (method === "Page.navigate") tries.push(params?.url === web ? web : "graphic");
+      // As Chrome answers a page it takes for a download.
+      return tries.at(-1) === "graphic" && method === "Page.navigate" ? { errorText: "net::ERR_ABORTED" } : send.call(this, method, params, session);
+    });
+    try {
+      await expect(renderGraphicStill({ htmlFile, width: 64, height: 64, time: 0 })).rejects.toThrow("Chrome couldn't open the graphic's page: net::ERR_ABORTED");
+      await expect(capturePage({ url: web, width: 64, height: 64 })).rejects.toThrow("Chrome couldn't open the page: net::ERR_CONNECTION_REFUSED");
+      expect(tries).toEqual(["graphic", web]);
+    } finally { asked.mockRestore(); }
+  });
+
   it("saves only the selected checks for a missing font, keeps their order and never starts the movie encoder", async () => {
     const htmlFile = path.join(dir, "font-check.html");
     const output = path.join(dir, "font-check.mov");
@@ -320,6 +399,7 @@ describe.skipIf(!hasChrome())("drawing a graphic", () => {
       ffmpegPath: path.join(dir, "no-encoder"),
     }, () => [0.8, 0, 0.8, 0.25]);
     expect(result).toMatchObject({ format: "checks", frames: 300, missingFonts: [{ family: "Scarlet Test Missing Face", sample: "Hi" }] });
+    expect(result.installedFonts.length).toBeGreaterThan(0);
     if (result.format !== "checks") throw new Error("Expected check pictures only");
     expect(result.output).toHaveLength(4);
     expect(new Set(result.output).size).toBe(3);
@@ -538,6 +618,20 @@ describe.skipIf(!hasChrome())("drawing a graphic", () => {
     expect(await probeMedia(result.output[0]!)).toMatchObject({ width: 640, height: 360, hasAlpha: true });
   });
 
+  it("names the font of words the page writes only at a previewed moment", async () => {
+    const htmlFile = path.join(dir, "late-font-preview.html");
+    await fs.writeFile(htmlFile, `<!doctype html><style>body{margin:0;font:40px Arial}</style><div id="line"></div><script>
+      window.scarletSeek = t => { line.innerHTML = t < 1 ? "" : '<span style="font-family:Scarlet Test Later Face">Later</span>'; };
+    </script>`);
+    const preview = (name: string, times: number[]) => renderGraphic({
+      htmlFile, width: 160, height: 80, duration: 2, fps: 10, output: path.join(dir, `${name}.mov`), autoFormat: true,
+    }, () => times, "preview");
+    const { missingFonts, installedFonts } = await preview("late-font", [0, 1.5]);
+    expect(missingFonts.map(f => f.family)).toEqual(["Scarlet Test Later Face"]);
+    expect(installedFonts.length).toBeGreaterThan(0);
+    expect((await preview("no-late-font", [0, 0.5])).missingFonts).toEqual([]);
+  });
+
   it("leaves normal animation rendering alone when all fonts are present", async () => {
     const htmlFile = path.join(dir, "font-present.html");
     const output = path.join(dir, "font-present.mov");
@@ -668,6 +762,250 @@ describe.skipIf(!hasChrome())("drawing a graphic", () => {
     expect(late!.box!.left).toBeGreaterThan(0.3);
   });
 
+  describe("a graphic that moves without a change to its markup", () => {
+    const drawing = (shapes: string) => `<svg viewBox="0 0 100 20" width="100" height="20" style="display:block">${shapes}</svg>`;
+    const bar = `<rect width="10" height="20" fill="red"/>`;
+    const at = Array.from({ length: 10 }, (_, i) => i);
+    /** A page 100 wide with a red bar 10 wide. `script` sets \`go\`, which puts it at a place. */
+    const render = async (body: string, script: string, seconds: number, seek = "t => go(Math.round(t * 10) * 10)") => {
+      const htmlFile = path.join(dir, "unmarked.html");
+      await fs.writeFile(htmlFile, `<!doctype html><style>body { margin: 0 } i { position: absolute; width: 10px; height: 20px; background: red }</style>${body}<script>let go; ${script}; window.scarletSeek = ${seek};</script>`);
+      return renderGraphic({ htmlFile, width: 100, height: 20, fps: 10, duration: seconds, output: path.join(dir, "unmarked.mov"), pages: 1 });
+    };
+
+    it.each([
+      ["a style sheet of its own", `<i></i>`, `const own = new CSSStyleSheet(); document.adoptedStyleSheets = [own]; go = x => own.replaceSync("i { left: " + x + "px }")`],
+      ["style sheets it switches off", `${at.map(i => `<style class="at">i { left: ${i * 10}px }</style>`).join("")}<i></i>`, `const all = [...document.querySelectorAll(".at")]; go = x => all.forEach((style, i) => { style.sheet.disabled = i !== x / 10; })`],
+      ["style sheets it gives another medium", `${at.map(i => `<style class="at">i { left: ${i * 10}px }</style>`).join("")}<i></i>`, `const all = [...document.querySelectorAll(".at")]; go = x => all.forEach((style, i) => { style.sheet.media.mediaText = i === x / 10 ? "all" : "print"; })`],
+      ["a closed shadow root", `<div></div>`, `const root = document.querySelector("div").attachShadow({ mode: "closed" }); root.innerHTML = '<i style="position:absolute;width:10px;height:20px;background:red"></i>'; go = x => { root.firstChild.style.left = x + "px"; }`],
+      ["highlighted words", `<style>p { margin: 0; font: 10px/20px monospace; letter-spacing: calc(10px - 1ch); color: transparent } ::highlight(said) { background: red }</style><p>abcdefghij</p>`, `const words = document.querySelector("p").firstChild; go = x => { const said = new Range(); said.setStart(words, x / 10); said.setEnd(words, x / 10 + 1); CSS.highlights.set("said", new Highlight(said)); }`],
+      ["a shape's x", drawing(bar), `go = x => { document.querySelector("rect").x.baseVal.value = x; }`],
+      ["a shape's transform", drawing(bar.replace("<rect", `<rect transform="translate(0)"`)), `go = x => document.querySelector("rect").transform.baseVal.getItem(0).setTranslate(x, 0)`],
+      ["a shape's points", drawing(`<polygon points="0,0 10,0 10,20 0,20" fill="red"/>`), `go = x => [0, 10, 10, 0].forEach((side, i) => { document.querySelector("polygon").points.getItem(i).x = x + side; })`],
+      ["the part of a drawing it shows", drawing(bar), `go = x => { document.querySelector("svg").viewBox.baseVal.x = -x; }`],
+    ])("shows every frame when it moves by %s", async (_, body, script) => {
+      const { output, drawn } = await render(body, script, 1);
+      const { stdout } = await runCapture(resolveFfmpeg(), ["-v", "error", "-i", output, "-vf", "alphaextract,scale=10:1:flags=area,format=gray", "-f", "rawvideo", "pipe:1"]);
+      // Which tenth of the picture the bar is in, frame by frame.
+      expect(at.map(frame => stdout.subarray(frame * 10, frame * 10 + 10).findIndex(alpha => alpha > 128))).toEqual(at);
+      expect(drawn).toBe(10);
+    });
+
+    it("still holds one picture while it stands still", async () => {
+      const { frames, drawn } = await render(`<i></i>${drawing(bar)}`, `const own = new CSSStyleSheet(); document.adoptedStyleSheets = [own];
+        go = x => { own.replaceSync("i { left: " + x + "px }"); document.querySelector("rect").x.baseVal.value = x; }`, 3, "t => go(Math.min(3, Math.round(t * 10)) * 10)");
+      expect(frames).toBe(30);
+      expect(drawn).toBeLessThan(8);
+    });
+  });
+
+  it("shows a clip at the moment the page seeks it to, whether or not the page waits for it", async () => {
+    // One key frame, as in many screen recordings: a seek decodes everything before the moment asked for.
+    const second = (colour: string) => ["-f", "lavfi", "-i", `color=${colour}:s=1280x720:d=1:r=30`];
+    await runCapture(resolveFfmpeg(), ["-v", "error", "-y", ...second("red"), ...second("lime"), ...second("blue"),
+      "-filter_complex", "[0][1][2]concat=n=3,noise=alls=30:allf=t", "-c:v", "libvpx", "-deadline", "realtime", "-cpu-used", "8", "-b:v", "8M", "-g", "999", path.join(dir, "clip.webm")]);
+    const draw = async (name: string, seek: string) => {
+      const htmlFile = path.join(dir, `${name}.html`);
+      await fs.writeFile(htmlFile, `<!doctype html><html><body style="margin:0;background:transparent"><video src="clip.webm" muted preload="auto" style="width:320px;height:180px"></video>
+        <script>const clip = document.querySelector("video"); window.scarletSeek = ${seek};</script></body></html>`);
+      const { output, problems } = await renderGraphic({ htmlFile, width: 320, height: 180, fps: 5, duration: 3, autoFormat: true, output: path.join(dir, `${name}.mov`) });
+      expect(problems).toEqual([]);
+      return colours(output);
+    };
+    expect(await draw("clip-waits", `t => new Promise(done => { clip.onseeked = done; clip.currentTime = t + 0.001; })`)).toBe("RRRRRGGGGGBBBBB");
+    expect(await draw("clip-set", "t => { clip.currentTime = t; }")).toBe("RRRRRGGGGGBBBBB");
+  });
+
+  it("draws every scene with its own picture and lettering from its first frame, however late the page asks for them", async () => {
+    for (const colour of ["red", "lime", "blue"]) {
+      await runCapture(resolveFfmpeg(), ["-v", "error", "-y", "-f", "lavfi", "-i", `color=${colour}:s=64x64`, "-frames:v", "1", path.join(dir, `${colour}.png`)]);
+      await fs.writeFile(path.join(dir, `${colour}.svg`), `<svg xmlns="http://www.w3.org/2000/svg"><rect id="icon" width="100%" height="100%" fill="${colour}"/></svg>`);
+      // Large enough that Chrome puts off decoding it where the page allows that.
+      await runCapture(resolveFfmpeg(), ["-v", "error", "-y", "-f", "lavfi", "-i", `color=${colour}:s=7680x4320`, "-frames:v", "1", path.join(dir, `large-${colour}.png`)]);
+    }
+    await fs.writeFile(path.join(dir, "square.ttf"), Buffer.from(SQUARE_FONT, "base64"));
+    // Three scenes of five frames each. `show` runs as the page moves to another, and brings in what nothing asked for before.
+    const page = (body: string, show: string) => `<!doctype html><html><head><style>
+        @font-face{font-family:Square;src:url(square.ttf)}
+        body{margin:0;background:transparent}
+        img,div,p,svg,object{position:absolute;inset:0;margin:0;width:160px;height:90px}
+      </style></head><body>${body}<script>
+        const colours = ["red", "lime", "blue"], show = ${show};
+        let scene = 0;
+        window.scarletSeek = t => { const next = Math.floor(t); if (next !== scene) show(scene = next); };
+      </script></body></html>`;
+    const each = (tag: (colour: string, later: string) => string) => ["red", "lime", "blue"].map((colour, i) => tag(colour, i ? " hidden" : "")).join("");
+    const pages = {
+      swapped: page(`<img src="red.png">`, `n => { document.images[0].src = colours[n] + ".png"; }`),
+      "decoded late": page(`<img src="large-red.png" decoding="async">`, `n => { document.images[0].src = "large-" + colours[n] + ".png"; }`),
+      written: page(`<img src="red.png">`, `n => { document.body.innerHTML = '<img src="' + colours[n] + '.png">'; }`),
+      hidden: page(each((colour, later) => `<div style="background:url(${colour}.png)"${later}></div>`),
+        `n => document.querySelectorAll("div").forEach((div, i) => { div.hidden = i !== n; })`),
+      lettered: page(`<img src="red.png">`, `n => { document.body.innerHTML = '<p style="font:90px/1 Square;text-align:center;color:' + colours[n] + '">X</p>'; }`),
+      lazy: page(each((colour, later) => `<img src="${colour}.png" loading="lazy"${later}>`),
+        `n => [...document.images].forEach((img, i) => { img.hidden = i !== n; })`),
+      icon: page(`<img src="red.png">`, `n => { document.body.innerHTML = '<svg><use href="' + colours[n] + '.svg#icon"/></svg>'; }`),
+      object: page(`<img src="red.png">`, `n => { document.body.innerHTML = '<object data="' + colours[n] + '.svg"></object>'; }`),
+    };
+    // What the later scenes need arrives late, as large files do on a busy computer.
+    const open = cdp.openPage;
+    const slow = vi.spyOn(cdp, "openPage").mockImplementation((browser, url, size, signal, opts) => open(browser, url, size, signal, {
+      ...opts,
+      allowRequest: async file => {
+        if (/lime|blue|square/.test(file)) await new Promise(resolve => setTimeout(resolve, 300));
+        return opts!.allowRequest!(file);
+      },
+    }));
+    const drawn: Record<string, string> = {};
+    try {
+      for (const [name, html] of Object.entries(pages)) {
+        const htmlFile = path.join(dir, `scenes-${name}.html`);
+        await fs.writeFile(htmlFile, html);
+        drawn[name] = await renderGraphic({
+          htmlFile, width: 160, height: 90, fps: 5, duration: 3, autoFormat: true, output: path.join(dir, `scenes-${name}.mov`), signal: AbortSignal.timeout(45_000),
+        }).then(({ output }) => colours(output), String);
+      }
+    } finally { slow.mockRestore(); }
+    const right = "RRRRRGGGGGBBBBB";
+    expect(drawn).toEqual({ swapped: right, "decoded late": right, written: right, hidden: right, lettered: right, lazy: right, icon: right, object: right });
+  });
+
+  it("says what it stopped waiting for, and draws the graphic without it", async () => {
+    await runCapture(resolveFfmpeg(), ["-v", "error", "-y", "-f", "lavfi", "-i", "color=red:s=64x64:d=1:r=10", "-c:v", "libvpx", path.join(dir, "stalls.webm")]);
+    const htmlFile = path.join(dir, "stalls.html");
+    // The clip never finds its moment, on a clock that gets through the half minute at once. The picture never arrives.
+    await fs.writeFile(htmlFile, `<!doctype html><video src="stalls.webm" muted preload="auto"></video><p>Hi</p><script>
+      let now = 0;
+      performance.now = () => now += 20_000;
+      Object.defineProperty(document.querySelector("video"), "seeking", { value: true });
+      window.scarletSeek = () => { document.querySelector("p").style.background = "url(never.png)"; };
+    </script>`);
+    const { openPage: open, filesArrive: arrive } = cdp;
+    const held = vi.spyOn(cdp, "openPage").mockImplementation((browser, url, size, signal, opts) => open(browser, url, size, signal, {
+      ...opts, allowRequest: file => file.endsWith("/never.png") ? new Promise<boolean>(() => {}) : opts!.allowRequest!(file),
+    }));
+    const short = vi.spyOn(cdp, "filesArrive").mockImplementation((browser, page) => arrive(browser, page, 200));
+    try {
+      const { problems } = await renderGraphic({
+        htmlFile, width: 160, height: 90, fps: 5, duration: 1, autoFormat: true, output: path.join(dir, "stalls.mov"), signal: AbortSignal.timeout(45_000),
+      });
+      expect(problems).toEqual([
+        "console.error: stalls.webm took too long to show the moment it was sought to, so it may show another",
+        "never.png was still loading after 30 s, so the frames were drawn without waiting for it or for anything after it.",
+      ]);
+    } finally { held.mockRestore(); short.mockRestore(); }
+  });
+
+  it("names the missing font of words a page writes only as it plays", async () => {
+    // Nothing on the page asks for the font until it is sought.
+    const page = async (name: string, when: string) => {
+      const htmlFile = path.join(dir, `${name}.html`);
+      await fs.writeFile(htmlFile, `<!doctype html><p style="font:20px 'Scarlet Test Missing Face', sans-serif"></p>
+        <script>window.scarletSeek = t => { document.querySelector("p").textContent = ${when} ? "Later" : ""; };</script>`);
+      return { htmlFile, width: 160, height: 80 };
+    };
+    const movie = { fps: 10, duration: 2, autoFormat: true };
+    // Known before the movie is drawn, so only the check pictures are.
+    const checks = await renderGraphic({ ...await page("font-later", "true"), ...movie, output: path.join(dir, "font-later.mov") }, () => [0.5]);
+    // Up for so short a time that only drawing every frame finds them.
+    const brief = await renderGraphic({ ...await page("font-brief", "t > 0.05 && t < 0.35"), ...movie, output: path.join(dir, "font-brief.mov") });
+    const still = await renderGraphicStill({ ...await page("font-still", "t > 0.5"), time: 1 });
+    const missing = [{ family: "Scarlet Test Missing Face", sample: "Later" }];
+    expect([checks.format, checks.missingFonts, brief.missingFonts, still.missingFonts]).toEqual(["checks", missing, missing, missing]);
+  });
+
+  it("counts a font whose file never arrives as missing, rather than waiting for it", async () => {
+    const htmlFile = path.join(dir, "font-never.html");
+    // The page's clock gets through the half minute at once.
+    await fs.writeFile(htmlFile, `<!doctype html><style>@font-face { font-family: Never; src: url(never.ttf) }</style><p style="font:20px Never, sans-serif"></p><script>
+      const wait = setTimeout;
+      window.setTimeout = (run, ms) => wait(run, Math.min(ms, 200));
+      window.scarletSeek = () => { document.querySelector("p").textContent = "Later"; };
+    </script>`);
+    const { openPage: open, filesArrive: arrive } = cdp;
+    const held = vi.spyOn(cdp, "openPage").mockImplementation((browser, url, size, signal, opts) => open(browser, url, size, signal, {
+      ...opts, allowRequest: file => file.endsWith("/never.ttf") ? new Promise<boolean>(() => {}) : opts!.allowRequest!(file),
+    }));
+    const short = vi.spyOn(cdp, "filesArrive").mockImplementation((browser, page) => arrive(browser, page, 200));
+    try {
+      const { missingFonts } = await renderGraphicStill({ htmlFile, width: 160, height: 80, time: 0, answerMs: 30_000 });
+      expect(missingFonts).toEqual([{ family: "Never", sample: "Later" }]);
+    } finally { held.mockRestore(); short.mockRestore(); }
+  });
+
+  it.each<[string, { script: string; says: RegExp; answerMs?: number; crashes?: "waiting" | "drawing" }]>([
+    ["that waits for a picture that isn't there", { answerMs: 8000, says: /didn't answer for 8 s.*\n.*404.*nowhere\.png/,
+      script: `window.scarletSeek = () => new Promise(done => { const img = new Image(); img.onload = done; img.src = "nowhere.png"; });` }],
+    ["whose script never ends", { answerMs: 4000, says: /didn't answer for 4 s/, script: "window.scarletSeek = () => { for (;;); };" }],
+    ["that crashes", { crashes: "waiting", says: /page crashed/, script: "window.scarletSeek = () => new Promise(() => {});" }],
+    ["that crashes while its picture is taken", { crashes: "drawing", says: /page crashed/, script: "" }],
+  ])("gives up on a page %s, and leaves none of its Chrome behind", async (_, { script, says, answerMs, crashes }) => {
+    const htmlFile = path.join(dir, "stuck.html");
+    await fs.writeFile(htmlFile, `<!doctype html><p>Hi</p><script>${script}</script>`);
+    const pids: number[] = [];
+    const open = cdp.openPage;
+    const watched = vi.spyOn(cdp, "openPage").mockImplementation(async (browser, ...rest) => {
+      const page = await open(browser, ...rest);
+      const { processInfo } = await browser.send("SystemInfo.getProcessInfo") as { processInfo: { id: number }[] };
+      pids.push(...processInfo.map(process => process.id));
+      const send = cdp.Browser.prototype.send.bind(browser);
+      const crash = () => void send("Page.crash", {}, page.sessionId).catch(() => undefined);
+      if (crashes === "waiting") setTimeout(crash, 1000);
+      if (crashes === "drawing") vi.spyOn(browser, "send").mockImplementation((method, ...asked) => {
+        if (method === "Page.captureScreenshot") crash();
+        return send(method, ...asked);
+      });
+      return page;
+    });
+    try {
+      // Stopped after a while, should the page be waited for without end.
+      const failed = await renderGraphic({
+        htmlFile, width: 160, height: 80, fps: 10, duration: 1, autoFormat: true, output: path.join(dir, "stuck.mov"), answerMs, signal: AbortSignal.timeout(45_000),
+      }).then(() => undefined, (error: cdp.GraphicPageError) => error);
+      // The page's own mistake, like a script that throws: whoever wrote it is told what it reported before.
+      expect(failed).toMatchObject({ name: "GraphicPageError" });
+      expect([failed!.message, ...failed!.problems].join("\n")).toMatch(says);
+    } finally { watched.mockRestore(); }
+    expect(pids.length).toBeGreaterThan(1);
+    const running = (pid: number) => { try { process.kill(pid, 0); return true; } catch { return false; } };
+    await vi.waitFor(() => expect(pids.filter(running)).toEqual([]), { timeout: 10_000 });
+  });
+
+  it("gives up on a page while its second Chrome is still starting, and closes that one too", async () => {
+    const htmlFile = path.join(dir, "second-chrome.html");
+    await fs.writeFile(htmlFile, PAGE);
+    // Both start together, and the first tab only looks the page over.
+    const failing = vi.spyOn(cdp, "openPage").mockRejectedValue(new Error("no such page"));
+    const launch = vi.spyOn(cdp.Browser, "launch");
+    try {
+      await expect(renderGraphic({ htmlFile, width: 160, height: 80, fps: 10, duration: 2, pages: 2, autoFormat: true, output: path.join(dir, "second-chrome.mov") }))
+        .rejects.toThrow("no such page");
+      expect(launch).toHaveBeenCalledTimes(2);
+      // One that is stopped as it starts never becomes a browser to close.
+      const browsers = (await Promise.allSettled(launch.mock.results.map(result => result.value as Promise<cdp.Browser>)))
+        .flatMap(result => result.status === "fulfilled" ? [result.value] : []);
+      try {
+        await vi.waitFor(() => expect(browsers.filter(b => b.isAlive())).toEqual([]), { timeout: 5000 });
+      } finally { await Promise.all(browsers.map(b => b.close())); }
+    } finally { failing.mockRestore(); launch.mockRestore(); }
+  });
+
+  it("closes a message box a page opens, and draws the page", async () => {
+    const draw = async (name: string, script: string) => {
+      const htmlFile = path.join(dir, `${name}.html`);
+      await fs.writeFile(htmlFile, `<!doctype html><body style="margin:0;background:red"><script>${script}</script></body>`);
+      return renderGraphic({ htmlFile, width: 160, height: 80, fps: 5, duration: 1, autoFormat: true, output: path.join(dir, `${name}.mov`), signal: AbortSignal.timeout(45_000) })
+        .then(async ({ output, problems }) => [(await colours(output))[0], ...problems], String);
+    };
+    expect([
+      await draw("box-loading", `alert("Loaded")`),
+      await draw("box-playing", `window.scarletSeek = t => { if (t > 0.5) confirm("Go on?"); };`),
+    ]).toEqual([
+      ["R", "The page opened a message box, which was closed: Loaded"],
+      ["R", "The page opened a message box, which was closed: Go on?"],
+    ]);
+  });
+
   it("draws one moment as a transparent PNG at the size asked", async () => {
     const html = path.join(dir, "still.html");
     await fs.writeFile(html, PAGE);
@@ -762,8 +1100,13 @@ describe.skipIf(!hasChrome())("drawing a graphic", () => {
     const htmlFile = path.join(dir, "from-the-start.html"), output = path.join(dir, "from-the-start.mov");
     await fs.writeFile(htmlFile, page(`document.body.appendChild(Object.assign(document.createElement("p"), { textContent: "Hello" }))`));
     expect((await renderGraphic({ ...opts, htmlFile, output })).frames).toBe(30);
+    // The words are measured first, by jumps through the page.
+    const told: string[] = [], reportText = (issue: string) => told.push(issue), times = () => [0.25, 0.75];
+    expect((await renderGraphic({ ...opts, htmlFile, output, reportText }, times)).frames).toBe(30);
+    expect(new Set(told)).toEqual(new Set(["Text measurements unavailable"]));
     await fs.writeFile(htmlFile, page("undefined"));
     await expect(renderGraphic({ ...opts, htmlFile, output })).rejects.toThrow(/The graphic's page failed: TypeError/);
+    await expect(renderGraphic({ ...opts, htmlFile, output, reportText }, times)).rejects.toThrow(/The graphic's page failed: TypeError/);
   });
 
   it("says nothing about the frames of a drawing that is thrown away", async () => {
@@ -859,6 +1202,29 @@ describe.skipIf(!hasChrome())("drawing a graphic", () => {
     expect(result.problems.join(" ")).toMatch(/missing\.css|ERR_FILE_NOT_FOUND|Failed to load/);
     const boxes = await graphicCoverage(output, [0, 0.5, 0.75], { width: 200, height: 100 });
     expect(boxes.map(b => b.box?.left)).toEqual([0, expect.closeTo(0.4, 1), expect.closeTo(0.6, 1)]);
+  });
+
+  it("says which files a page was waiting for when the page itself fails", async () => {
+    await fs.writeFile(path.join(dir, "scan.png"), "not a picture");
+    const html = path.join(dir, "waits.html");
+    // One never arrives. The other does, but Chrome can't read it.
+    await fs.writeFile(html, `<!doctype html><html><body><img src="missing-photo.png"><img src="scan.png">
+      <script>window.scarletSeek = async () => { for (const img of document.images) await img.decode(); };</script></body></html>`);
+    const failed = await renderGraphic({ htmlFile: html, width: 200, height: 100, fps: 4, duration: 1, output: path.join(dir, "waits.mov") }).catch((error: unknown) => error);
+    expect(failed).toMatchObject({ name: "GraphicPageError", message: expect.stringMatching(/^The graphic's page failed: EncodingError/),
+      problems: [expect.stringMatching(/404.*missing-photo\.png/), "scan.png couldn't be read as a picture, so its place is empty."] });
+  });
+
+  it("names each picture Chrome can't read once, and not one that never arrived or a placeholder", async () => {
+    await fs.writeFile(path.join(dir, "Old scan (1).png"), "not a picture");
+    await fs.writeFile(path.join(dir, "card.svg"), '<svg xmlns="http://www.w3.org/2000/svg" width="40" height="20"><rect width="40" height="20" fill="#0f0"/></svg>');
+    const html = path.join(dir, "unread.html");
+    await fs.writeFile(html, `<!doctype html><html><body style="margin:0;background:transparent"><img src="card.svg">
+      <img src="Old scan (1).png"><img src="Old%20scan%20(1).png"><img src="gone.png"><img src="${"far".repeat(90)}.png">
+      <img src="data:image/svg+xml;utf8,%3Csvg/%3E"><img src=""><img src="#"><img src="?"><img></body></html>`);
+    const { problems } = await renderGraphicStill({ htmlFile: html, width: 200, height: 100, time: 0 });
+    // A long address is cut short in Chrome's own line.
+    expect(problems.toSorted()).toEqual([expect.stringMatching(/404.*farfar/), expect.stringMatching(/404.*gone\.png/), "Old scan (1).png couldn't be read as a picture, so its place is empty."]);
   });
 
   it("draws a PDF's pages for a model that can't open the file, and leaves out pages past its end", async () => {

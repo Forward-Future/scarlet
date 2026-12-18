@@ -1,10 +1,30 @@
+import type { AgentUsage } from "@scarlet/shared";
 import { describe, expect, it } from "vitest";
-import { claudeRunUsage, newClaudeState, parseClaudeLine } from "./claude.js";
+import { claudeRunUsage, claudeStepsReport, newClaudeState, parseClaudeLine } from "./claude.js";
 import { newCodexState, parseCodexLine } from "./codexParse.js";
 import { newGeminiState, parseGeminiLine } from "./geminiAcp.js";
 import { addUsage, claudeUsage, codexUsage, geminiTranscriptStepUsage, geminiUsage, tokenCount } from "./usage.js";
 
 const zero = { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, reasoningTokens: 0 };
+
+/** Input, output, cache read and cache write tokens. */
+type Counts = [number, number, number, number];
+const counts = (usage: AgentUsage | undefined) => [usage?.inputTokens, usage?.outputTokens, usage?.cacheReadTokens, usage?.cacheWriteTokens];
+/**
+ * A message as Claude Code prints it, with the count it began with: its output is hardly there. `helper` is the call
+ * that started the helper it is from.
+ */
+const message = (id: string, [input, output, read, write]: Counts, helper: string | null = null) => JSON.stringify({
+  type: "assistant", parent_tool_use_id: helper, message: { id, model: "sample-model", content: [{ type: "text", text: id }],
+    usage: { input_tokens: input, output_tokens: output, cache_read_input_tokens: read, cache_creation_input_tokens: write } },
+});
+/** The result line of one turn. A newer Claude Code also says what each model used since the line before. */
+const turnEnd = ([input, output, read, write]: Counts, since?: Record<string, Counts>) => JSON.stringify({
+  type: "result", subtype: "success", is_error: false, result: "Done.",
+  usage: { input_tokens: input, output_tokens: output, cache_read_input_tokens: read, cache_creation_input_tokens: write },
+  ...(since && { model_usage_since_last_result: Object.fromEntries(Object.entries(since).map(([model, [i, o, r, w]]) =>
+    [model, { inputTokens: i, outputTokens: o, cacheReadInputTokens: r, cacheCreationInputTokens: w }])) }),
+});
 
 describe("token usage", () => {
   it("takes Claude's result totals and session model", () => {
@@ -51,6 +71,47 @@ describe("token usage", () => {
       [6, 40900, 1000, 5002], [13, 41000, 1050, 5004], [13, 41000, 1050, 8002], [13, 41000, 1050, 8002],
     ]);
     expect(st.messageOrder).toEqual(["msg_1", "msg_3", "msg_2"]);
+  });
+
+  // The counts are those of runs of claude 2.1.345: a command or a helper that ends in the background starts another
+  // turn, and each turn ends in a result line of its own.
+  it("adds up the turns and the helpers of a Claude run", () => {
+    const used = (lines: string[]) => {
+      const st = newClaudeState();
+      for (const line of lines) parseClaudeLine(line, st);
+      return counts(claudeRunUsage(st));
+    };
+    // A command left in the background. Its turn counts from its first message on.
+    let run = [message("m1", [2000, 3, 0, 10000]), message("m2", [300, 3, 10000, 3000]),
+      turnEnd([2300, 7000, 10000, 13000], { "sample-model": [2300, 7000, 10000, 13000] })];
+    expect(used(run)).toEqual([2300, 7000, 10000, 13000]);
+    run.push(message("m3", [300, 3, 13000, 500]));
+    expect(used(run)).toEqual([2600, 7003, 23000, 13500]);
+    run.push(turnEnd([300, 700, 13000, 500], { "sample-model": [300, 700, 13000, 500] }));
+    expect(used(run)).toEqual([2600, 7700, 23000, 13500]);
+
+    // A helper's tokens are in no turn's own count.
+    run = [message("m1", [2000, 3, 0, 10000]), message("m2", [300, 3, 10000, 1500]),
+      message("h1", [1000, 3, 0, 4000], "t1"), message("h2", [200, 3, 4000, 2500], "t1"), message("m3", [300, 3, 11500, 900]),
+      turnEnd([2300, 2300, 10000, 11500], { "sample-model": [2600, 2900, 21500, 12400], "sample-model-small": [1200, 6000, 4000, 6500] })];
+    expect(used(run)).toEqual([3800, 8900, 25500, 18900]);
+    // The next line has nothing new to add.
+    run.push(turnEnd([300, 600, 11500, 900], {}));
+    expect(used(run)).toEqual([3800, 8900, 25500, 18900]);
+
+    // An older Claude Code gives each turn's own count and no more. The messages count wherever they say more.
+    run = [message("m1", [2000, 3, 0, 10000]), turnEnd([2300, 7000, 10000, 13000]), message("m3", [300, 3, 13000, 500])];
+    expect(used(run)).toEqual([2300, 7000, 13000, 13000]);
+    run.push(turnEnd([300, 700, 13000, 500]));
+    expect(used(run)).toEqual([2300, 700, 13000, 10500]);
+  });
+
+  // The engine reads off the largest step whether a follow-up can carry on in the session, and a helper's isn't in it.
+  it("keeps a helper's messages out of a Claude run's steps", () => {
+    const st = newClaudeState();
+    for (const line of [message("m1", [100, 3, 0, 60000]), message("h1", [4, 3, 0, 130000], "t1"), message("m2", [50, 3, 60100, 1500])]) parseClaudeLine(line, st);
+    expect(claudeStepsReport(st)).toMatchObject({ steps: 2, peakContext: 61650, misses: [] });
+    expect(counts(claudeRunUsage(st))).toEqual([154, 9, 60100, 191500]);
   });
 
   it("reports nothing when a CLI gave no counts", () => {

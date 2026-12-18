@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Timeline, Transcript } from "@scarlet/timeline";
-import { cutWords, sourceWords, speechAssets, mapWords, selectionRange, indexWordTimes } from "./transcriptMap";
+import { cutWords, followWords, sourceWords, speechAssets, mapWords, selectionRange, indexWordTimes, type MappedWord } from "./transcriptMap";
 
 const transcript: Transcript = {
   id: "tr",
@@ -165,5 +165,35 @@ describe("cut and source transcripts", () => {
     const timeline = tl([{ ...media("a", 1, 3, 0), volume: 0 }, { ...media("b", 1, 3, 0), mediaId: "m2" }]);
     const assets = ["m1", "m2"].map(id => ({ id, kind: "video" as const, name: id, path: id }));
     expect(speechAssets(timeline, assets).map(a => a.id)).toEqual(["m2"]);
+  });
+});
+
+describe("followWords", () => {
+  const cut = (...clips: ReturnType<typeof media>[]) => cutWords(tl(clips), [transcript]);
+  /** Where each word of `was` is in `now`. */
+  const places = (was: MappedWord[], now: MappedWord[]) => was.map(w => followWords(was, now)(w.index));
+  const whole = cut(media("a", 0, 6, 0));
+
+  it("finds the words again when a cut gives the footage after it a clip of its own", () => {
+    const shorter = cut(media("a", 0, 1, 0), media("a-right", 2, 6, 1));
+    expect(places(whole, shorter)).toEqual([0, undefined, 1, 2, 3, 4]);
+    expect(places(shorter, whole)).toEqual([0, 2, 3, 4, 5]);
+    // The first edit of a project, after its raw footage.
+    expect(places(sourceWords(transcript), shorter)).toEqual([0, undefined, 1, 2, 3, 4, undefined, undefined]);
+  });
+
+  it("finds a passage where it was moved to, and says which words kept their order", () => {
+    const moved = cut(media("b", 3, 4, 0), media("a", 0, 3, 1), media("c", 4, 6, 4));
+    expect(places(whole, moved)).toEqual([1, 2, 3, 0, 4, 5]);
+    expect(whole.map(w => followWords(whole, moved)(w.index, true))).toEqual([1, 2, 3, undefined, 4, 5]);
+  });
+
+  it("tells words from the same ones in a cold open", () => {
+    const opened = cut(media("open", 2, 4, 0), media("a", 0, 6, 2));
+    expect(places(whole, opened)).toEqual([2, 3, 4, 5, 6, 7]);
+    expect(places(opened, whole)).toEqual([undefined, undefined, 0, 1, 2, 3, 4, 5]);
+    // The later ones are cut, and the cold open still plays them.
+    const later = cut(media("open", 2, 4, 0), media("a", 0, 2, 2), media("a-right", 4, 6, 4));
+    expect(places(opened, later)).toEqual([0, 1, 2, 3, undefined, undefined, 4, 5]);
   });
 });

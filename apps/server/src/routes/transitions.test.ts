@@ -1,8 +1,9 @@
 import { execFileSync } from "node:child_process";
 import { existsSync, fstatSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { FfmpegError } from "@scarlet/render";
 import { createProject } from "@scarlet/timeline";
 import type { TransitionPack } from "@scarlet/shared";
 import { createApp, type ScarletApp } from "../app.js";
@@ -124,20 +125,24 @@ describe("the saved list of transition packs", () => {
   let directory: string;
   let scarlet: ScarletApp;
   let waiting: Array<() => void>;
+  let probe: (name: string) => Promise<void>;
+
+  const open = () => createApp({
+    dataDir: join(directory, "library"), env: {}, log: () => {},
+    render: {
+      ...scarletRenderAdapter,
+      async probeMedia(file) {
+        await probe(basename(file));
+        return { kind: "video", duration: 0.6, width: 160, height: 90, fps: 30, hasAudio: false, hasAlpha: false };
+      },
+    },
+  });
 
   beforeEach(() => {
     directory = mkdtempSync(join(tmpdir(), "scarlet-tx-list-"));
     waiting = [];
-    scarlet = createApp({
-      dataDir: join(directory, "library"), env: {}, log: () => {},
-      render: {
-        ...scarletRenderAdapter,
-        async probeMedia() {
-          await new Promise<void>(resolve => { waiting.push(resolve); });
-          return { kind: "video", duration: 0.6, width: 160, height: 90, fps: 30, hasAudio: false, hasAlpha: false };
-        },
-      },
-    });
+    probe = () => new Promise<void>(resolve => { waiting.push(resolve); });
+    scarlet = open();
   });
 
   afterEach(async () => {
@@ -163,6 +168,57 @@ describe("the saved list of transition packs", () => {
     expect(listTransitionPacks(scarlet.ctx).map(p => p.id).sort()).toEqual([...ids].sort());
     // Nothing half-written is left beside the list.
     expect(readdirSync(scarlet.ctx.paths.transitions).filter(name => name.startsWith("index.json.")).sort()).toEqual([]);
+  });
+
+  it("keeps a pack whose file has a longer name than the list holds", async () => {
+    const adding = start("b".repeat(160));
+    await probing(1);
+    letGo();
+    const { id } = await adding;
+    expect(listTransitionPacks(scarlet.ctx).map(p => [p.id, p.name])).toEqual([[id, `B${"b".repeat(119)}`]]);
+  });
+
+  it("puts a damaged list right as Scarlet starts, with what each file says of itself", async () => {
+    const adding = start("old-wipe");
+    await probing(1);
+    letGo();
+    const { id, path, size } = await adding;
+    await scarlet.ctx.close();
+    writeFileSync(join(scarlet.ctx.paths.transitions, "index.json"), "");
+    scarlet = open();
+    await probing(1);
+    letGo();
+    while (scarlet.ctx.pending.size) await Promise.allSettled([...scarlet.ctx.pending]);
+    expect(listTransitionPacks(scarlet.ctx)).toEqual([{
+      id, path, size, name: "Custom transition", fileName: path, mode: "screen", duration: 0.6, width: 160, height: 90, fps: 30, hasAlpha: false, createdAt: expect.any(String),
+    }]);
+  });
+
+  it("puts a damaged list right without a pack whose file crashes the probe, once the probe is known to work", async () => {
+    probe = async () => {};
+    const one = await start("one"), two = await start("two");
+    const list = join(scarlet.ctx.paths.transitions, "index.json");
+    /** Starts again with a damaged list and a probe that ends like this on these files. */
+    const restart = async ({ code = null, killedBy = null, stderr = "" }: Partial<Pick<FfmpegError, "code" | "killedBy" | "stderr">>, ...files: string[]) => {
+      await scarlet.ctx.close();
+      writeFileSync(list, "");
+      probe = async name => { if (files.includes(name)) throw new FfmpegError("ffprobe failed", "ffprobe", [], code, stderr, true, killedBy); };
+      scarlet = open();
+      while (scarlet.ctx.pending.size) await Promise.allSettled([...scarlet.ctx.pending]);
+    };
+    // It reads the other one, so the crash is this file's own.
+    await restart({ killedBy: "SIGSEGV" }, one.path);
+    expect(listTransitionPacks(scarlet.ctx).map(p => p.id)).toEqual([two.id]);
+    // Stopped from outside, too old to open any file, or crashing on every one, it says nothing about the files: the
+    // list waits. On Windows a program that crashes, or misses a part of itself, ends with a number.
+    const tooOld = { code: 1, stderr: "Failed to set value 'file' for option 'protocol_whitelist': Option not found" };
+    for (const [end, ...files] of [[{ killedBy: "SIGKILL" }, one.path], [tooOld, one.path, two.path], [{ code: 0xc0000135 }, one.path, two.path], [{ killedBy: "SIGSEGV" }, one.path, two.path]] as const) {
+      await restart(end, ...files);
+      expect(readFileSync(list, "utf8")).toBe("");
+    }
+    // It has just read the file that is being added.
+    const three = await start("three");
+    expect(listTransitionPacks(scarlet.ctx).map(p => p.id)).toEqual([three.id]);
   });
 
   it("keeps a pack that finishes importing while another is deleted", async () => {

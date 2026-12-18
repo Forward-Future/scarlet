@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { historyLineage } from "@scarlet/timeline";
-import { isThreadDone, ADD_MESSAGE, REJECT_MESSAGE, ScarletApiError, type Task, type Thread, type ThreadEdit, type VersionSummary } from "@scarlet/shared";
+import { editRevisionCount, isThreadDone, ADD_MESSAGE, REJECT_MESSAGE, ScarletApiError, type Task, type Thread, type ThreadEdit, type VersionSummary } from "@scarlet/shared";
 import { recordEditReview, requestPosition } from "../../lib/editReviews";
 import { api, errorMessage } from "../../lib/client";
 import { pressAdd } from "./threadEditState";
@@ -28,9 +28,10 @@ function toRejectedEdit(e: ThreadEdit): RejectedEdit {
     spot: e.spot,
     label: e.label,
     range: e.range,
-    ...(e.previous.length > 0 && { revised: true }),
+    ...(editRevisionCount(e) > 0 && { revised: true }),
     ...(e.marker && { marker: true }),
-    ...(e.beforeCut && e.at !== undefined && { at: e.at, before: { version: e.beforeCut.version, removed: e.beforeCut.removed } }),
+    // From the version it was made on: the copy its Before can play doesn't have everything the cut took out.
+    ...(e.beforeCut && e.at !== undefined && { at: e.at, before: { version: (e.savedCut ?? e.beforeCut).version, removed: (e.savedCut ?? e.beforeCut).removed } }),
   };
 }
 
@@ -54,8 +55,10 @@ function serializeProjectReject<T>(projectId: string, run: () => Promise<T>): Pr
  * named for, never the whole moment. The editor pressed Reject and wrote nothing, so that request reads "Reject edit" under its edit's
  * tag, in the chat and in the queue; what Scarlet is asked to do is the instruction, which is for the agent.
  */
-export function RejectEdit({ projectId, thread, target, edits, editsOn, onEngine, onSent }: { projectId: string; thread: Thread; target: AgentContext;
+export function RejectEdit({ projectId, thread, target, edits, editsOn, editsFrom, onEngine, onSent }: { projectId: string; thread: Thread; target: AgentContext;
   edits?: RejectedEdit[]; editsOn?: string;
+  /** The requests that list `edits`, where that isn't only this one: a B-roll section can hold shots of several. */
+  editsFrom?: readonly string[];
   /** The engine is asked to put the edit back (`true`), or didn't after all (`false`): the video may change under the card meanwhile. */
   onEngine?(asked: boolean): void;
   onSent(sent: { task?: Task; version?: string }): void }) {
@@ -91,12 +94,16 @@ export function RejectEdit({ projectId, thread, target, edits, editsOn, onEngine
               const needRefresh = attempt > 0 || (liveHead !== undefined && expected !== liveHead);
               if (needRefresh) {
                 try {
-                  const fresh = await api.threadEdits(projectId, thread.id);
-                  if (!fresh.version) { onEngine?.(false); return null; }
-                  const matched = edits.map(item => fresh.edits.find(e => e.changeId === item.changeId && e.spot === item.spot));
-                  if (matched.every(e => e?.rejected)) return { version: fresh.version, alreadyDone: true };
+                  const lists = await Promise.all([...new Set(editsFrom ?? [thread.id])].map(id => api.threadEdits(projectId, id)));
+                  const { version } = lists[0]!;
+                  if (!version) { onEngine?.(false); return null; }
+                  // An older engine reads them one by one, and the video can change in between.
+                  if (lists.some(list => list.version !== version)) continue;
+                  const fresh = lists.flatMap(list => list.edits);
+                  const matched = edits.map(item => fresh.find(e => e.changeId === item.changeId && e.spot === item.spot));
+                  if (matched.every(e => e?.rejected)) return { version, alreadyDone: true };
                   if (matched.some(e => !e || e.rejected)) { onEngine?.(false); return null; }
-                  expected = fresh.version;
+                  expected = version;
                   payload = matched.map(e => toRejectedEdit(e!));
                 } catch {
                   onEngine?.(false);

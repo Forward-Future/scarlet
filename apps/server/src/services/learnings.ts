@@ -1,5 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
-import { ADD_MESSAGE, isLearningCheck, isSkillEdit, namedTimelineEdits, REJECT_MESSAGE, sameRun, savedLearningIds, type ApproveLearningRequest, type ClarifyLearningRequest, type Learning, type LearningClarification, type LearningDecision, type ReviseLearningRequest, type RunChoice, type Skill, type SuggestLearningRequest, type TaskSkillDraft, type Task, type User } from "@scarlet/shared";
+import { ADD_MESSAGE, isLearningCheck, isSkillEdit, limitSparesModel, namedTimelineEdits, REJECT_MESSAGE, sameRun, savedLearningIds, type ApproveLearningRequest, type ClarifyLearningRequest, type Learning, type LearningClarification, type LearningDecision, type ReviseLearningRequest, type RunChoice, type Skill, type SuggestLearningRequest, type TaskSkillDraft, type Task, type User } from "@scarlet/shared";
 import type { Change } from "@scarlet/timeline";
 import { stripFrontmatter, type LearningCheckContext } from "@scarlet/mcp/prompt";
 import { clock, newId } from "@scarlet/timeline";
@@ -11,6 +11,7 @@ import { badRequest, conflict, notFound } from "../errors.js";
 import { actorFor, logActivity, quote } from "./activity.js";
 import { flaggedCheckOf } from "./changes/editReviews.js";
 import { latestSkillEdit } from "./skills.js";
+import { projectSpotMapper } from "./taskQueue.js";
 import { createTask, editsDialogue, FINISHED_TASK } from "./tasks.js";
 import { taskFailureReason } from "../telemetry/failureReason.js";
 
@@ -77,7 +78,7 @@ function assistantUnavailableForLearning(ctx: Ctx, agent: string, model?: string
   const reason = taskFailureReason(latest);
   if (!PERSISTENT_ASSISTANT_FAILURES.has(reason)) return false;
   if (reason === "model_unavailable" && model && latest.model && latest.model !== model) return false;
-  return true;
+  return !limitSparesModel(latest, model);
 }
 
 /**
@@ -113,8 +114,11 @@ const CITABLE_DECISIONS = 200;
 /** How many changes of each kind are read for decisions, newest first. */
 const DECISION_CHANGES = 40;
 
-/** A decision as a check reads it: what it was about, what Scarlet measured, which skills made it and when it was made. */
-interface Decided extends LearningDecision { at: string; details: string[]; changeId?: string }
+/**
+ * A decision as a check reads it: what it was about, what Scarlet measured, which skills made it and when it was made.
+ * `locate` finds its time when that takes reading the saved versions, so only a decision a rule cites is asked.
+ */
+interface Decided extends LearningDecision { at: string; details: string[]; changeId?: string; locate?: () => number | undefined }
 
 const seconds = (s: number) => `${s < 10 ? s.toFixed(2) : s.toFixed(1)} s`;
 const LIVE_PROJECT = "project_id IN (SELECT id FROM projects WHERE deleted_at IS NULL)";
@@ -161,13 +165,19 @@ function recentDecisions(ctx: Ctx, limit: number): Decided[] {
     }
   }
   for (const pass of recent("state = 'approved' AND json_extract(json, '$.cutChoices') IS NOT NULL")) {
+    const joins = pass.appliedReview?.joins ?? [];
+    // Its calls are in the times of the version it was staged on. Its cuts, and any edit made while it waited, moved them.
+    const stagedOn = pass.appliedOnto && pass.appliedOnto !== pass.fromVersion ? pass.fromVersion : pass.appliedReview?.originalVersion ?? pass.fromVersion;
+    const mapSpot = projectSpotMapper(ctx, pass.projectId);
     for (const choice of pass.cutChoices ?? []) {
       const assessed = pass.cutAssessments?.find(a => a.index === choice.index);
       const staged = pass.cutReasons?.find(r => r.start < choice.end && r.end > choice.start);
-      const joined = choice.choice === "cut" ? pass.appliedReview?.joins.findIndex(j => j.reviewIndex === choice.index) ?? -1 : -1;
+      // Only a pass applied to a newer version numbers its joins. Otherwise a cut is known by the footage it took out.
+      const joined = choice.choice === "cut" ? joins.findIndex(j => j.reviewIndex === undefined ? Math.abs(j.removed.start - choice.start) < 0.05 : j.reviewIndex === choice.index) : -1;
       out.push({ id: `call:${pass.id}:${choice.index}`, decision: choice.choice === "cut" ? "kept" : "rejected",
         label: assessed?.summary ?? staged?.summary ?? `Cut ${seconds(choice.end - choice.start)}`, projectId: pass.projectId, threadId: pass.threadId,
-        ...(joined >= 0 && { ref: { changeId: pass.id, spot: joined } }), time: joined >= 0 ? pass.appliedReview!.joins[joined]!.at : choice.start,
+        ...(joined >= 0 ? { ref: { changeId: pass.id, spot: joined }, time: joins[joined]!.at }
+          : { locate: () => mapSpot(choice, stagedOn, pass.appliedVersion ?? pass.toVersion)?.start }),
         at: pass.updatedAt ?? pass.createdAt ?? "", changeId: pass.id,
         details: [`a call on a ${staged?.kind ? `${staged.kind} ` : ""}cut of ${seconds(choice.end - choice.start)}`,
           ...editDetails({ reason: assessed?.reason ?? staged?.reason, check: staged?.check }),
@@ -268,21 +278,35 @@ function plain(text: string): string {
     .replace(/^[\s"'…]+|[\s"'…]+$/g, "").replace(/\.\.\.$/, "").replace(/\s+/g, " ").trim();
 }
 
-/** A skill's description and instructions as they read, to find a quoted passage in. */
-const skillText = (skill: Skill) => plain(skill.description + "\n" + stripFrontmatter(skill.content));
+/** Prose tokens, with no Markdown emphasis, list markers, spacing or line wrapping. */
+const tokens = (value: string): string[] => plain(value.replace(/^[ \t]*(?:#{1,6}|[-*+]|\d+[.)]|>)[ \t]+/gm, ""))
+  .match(/[\p{L}\p{M}\p{N}]+|[^\s]/gu) ?? [];
+const at = (source: string[], index: number, passage: string[]) =>
+  index + passage.length <= source.length && passage.every((word, j) => source[index + j] === word);
+
+/** Finds a quoted passage in a skill's description or instructions, as they read and as a save finds it to replace it. */
+function passagesOf(skill: Skill): (passage: string) => boolean {
+  const body = stripFrontmatter(skill.content);
+  const text = plain(skill.description + "\n" + body);
+  const parts = [tokens(skill.description), tokens(body)];
+  return passage => {
+    const words = tokens(passage);
+    return text.includes(plain(passage)) && parts.some(part => part.some((_, i) => at(part, i, words)));
+  };
+}
 
 /**
  * What the skill already says that a rule would change, as the check quoted it. Each passage must be in the skill, so
  * the editor reads the skill's words and not the model's account of them; one that isn't is sent back to be quoted.
  */
 function quotedFrom(skill: Skill, quotes: string[] | undefined): string[] | undefined {
-  const text = skillText(skill);
+  const says = passagesOf(skill);
   const kept: string[] = [];
   for (const quote of quotes ?? []) {
-    const at = plain(quote);
-    if (!at) continue;
-    if (!text.includes(at)) throw badRequest("not_in_skill", `“${clip(quote, 100)}” isn’t in ${skill.name} word for word. Quote each passage as the skill has it, one stretch of text each, or leave it out.`);
-    if (!kept.some(k => plain(k).includes(at))) kept.push(quote);
+    const passage = plain(quote);
+    if (!passage) continue;
+    if (!says(quote)) throw badRequest("not_in_skill", `“${clip(quote, 100)}” isn’t in ${skill.name} word for word. Quote each passage as the skill has it, one stretch of text each, or leave it out.`);
+    if (!kept.some(k => plain(k).includes(passage))) kept.push(quote);
   }
   return kept.length ? kept : undefined;
 }
@@ -293,9 +317,9 @@ const QUOTE_CONJ = new Set(["and", "or"]);
 /**
  * An approved quotation may be removed whole, kept verbatim, or trimmed to keep its surviving words in order
  * (for example trimming ", and tactile SFX" from a list and shifting the existing "and" before the last item).
- * No words outside the quotation may be introduced.
+ * No words outside the quotation may be introduced. `soFar` asks whether what comes after the slice could still make it one.
  */
-function isTrimmedQuote(quote: string[], slice: string[]): boolean {
+function isTrimmedQuote(quote: string[], slice: string[], soFar = false): boolean {
   if (slice.length === 0) return true;
   if (slice.length > quote.length) return false;
   if (slice.length === quote.length && quote.every((word, j) => slice[j] === word)) return true;
@@ -308,7 +332,7 @@ function isTrimmedQuote(quote: string[], slice: string[]): boolean {
       words.push(tok);
     }
   }
-  if (words.length === 0) return slice.length <= 1;
+  if (words.length === 0) return soFar || slice.length <= 1;
   const qAnd = quote.filter(t => t === "and" || t === "&").length;
   const qOr = quote.filter(t => t === "or").length;
   const sAnd = words.filter(t => t === "and").length;
@@ -316,7 +340,7 @@ function isTrimmedQuote(quote: string[], slice: string[]): boolean {
   if (sAnd > qAnd || sOr > qOr) return false;
   const qContent = quote.filter(t => !QUOTE_PUNCT.has(t) && !QUOTE_CONJ.has(t));
   const sContent = words.filter(t => !QUOTE_CONJ.has(t));
-  if (sContent.length === 0) return false;
+  if (sContent.length === 0) return soFar;
   let qi = 0;
   for (const word of sContent) {
     while (qi < qContent.length && qContent[qi] !== word) qi++;
@@ -333,55 +357,11 @@ function isTrimmedQuote(quote: string[], slice: string[]): boolean {
  * back the ones it carries; at least one must be among them.
  */
 export function requireApprovedLearningEdit(skill: Skill, draft: TaskSkillDraft, approved: Learning[]): Learning[] {
-  const tokens = (value: string): string[] => plain(value.replace(/^[ \t]*(?:#{1,6}|[-*+]|\d+[.)]|>)[ \t]+/gm, ""))
-    .match(/[\p{L}\p{M}\p{N}]+|[^\s]/gu) ?? [];
-  const at = (source: string[], index: number, passage: string[]) =>
-    index + passage.length <= source.length && passage.every((word, j) => source[index + j] === word);
   const revisedText = tokens(draft.instructions);
   const holds = (rule: string[]) => rule.length > 0 && revisedText.some((_, i) => at(revisedText, i, rule));
   const carried = approved.filter(learning => holds(tokens(learning.rule)));
   const quotes = carried.flatMap(learning => learning.replaces ?? []).map(tokens).filter(q => q.length).sort((a, b) => b.length - a.length);
   const rules = carried.map(learning => tokens(learning.rule));
-
-  function matchesWithoutRule(fixed: string[][], quotedSpans: string[][], revised: string[]): boolean {
-    const memo = new Map<string, boolean>();
-    const canMatch = (j: number, pos: number, skipFirst: boolean): boolean => {
-      const key = `${j}:${pos}:${skipFirst ? 1 : 0}`;
-      const cached = memo.get(key);
-      if (cached !== undefined) return cached;
-      const f = skipFirst ? fixed[j]!.slice(1) : fixed[j]!;
-      let ok = false;
-      if (j === quotedSpans.length) {
-        ok = pos + f.length === revised.length && at(revised, pos, f);
-      } else {
-        const q = quotedSpans[j]!;
-        // Normal branch: unquoted run matches verbatim, approved quotation is removed, kept, or trimmed.
-        if (at(revised, pos, f)) {
-          const afterF = pos + f.length;
-          const maxNext = Math.min(revised.length, afterF + q.length);
-          for (let nextPos = afterF; nextPos <= maxNext; nextPos++) {
-            if (isTrimmedQuote(q, revised.slice(afterF, nextPos)) && canMatch(j + 1, nextPos, false)) {
-              ok = true;
-              break;
-            }
-          }
-        }
-        // Seam cleanup when a quoted passage is removed whole: drop empty "()" or a dangling "," / ";" right before it.
-        if (!ok && f.length > 0) {
-          const last = f.at(-1);
-          const fTrim = f.slice(0, -1);
-          if (last === "(" && fixed[j + 1]![0] === ")" && at(revised, pos, fTrim) && canMatch(j + 1, pos + fTrim.length, true)) {
-            ok = true;
-          } else if ((last === "," || last === ";") && at(revised, pos, fTrim) && canMatch(j + 1, pos + fTrim.length, false)) {
-            ok = true;
-          }
-        }
-      }
-      memo.set(key, ok);
-      return ok;
-    };
-    return canMatch(0, 0, false);
-  }
 
   // Every unquoted token must survive verbatim; each approved quotation may be kept, removed, or trimmed in place.
   function matches(original: string[], revised: string[], insertRules: string[][]): boolean {
@@ -404,23 +384,45 @@ export function requireApprovedLearningEdit(skill: Skill, draft: TaskSkillDraft,
     }
     fixed.push(original.slice(cursor));
 
-    // Each rule is taken out where it was put in, or left where the skill said it already, before the rest is compared.
-    const withoutRules = (text: string[], k: number): boolean => {
-      if (k === insertRules.length) return matchesWithoutRule(fixed, quotedSpans, text);
-      const rule = insertRules[k]!;
-      for (let i = 0; i <= text.length - rule.length; i++) {
-        if (!at(text, i, rule)) continue;
-        const ends = [i + rule.length];
-        // A sentence can share an existing full stop, or supply one for a rule the editor typed without punctuation.
-        if (rule.at(-1) === ".") ends.push(i + rule.length - 1);
-        else if (text[i + rule.length] === ".") ends.push(i + rule.length + 1);
-        for (const end of ends) {
-          if (withoutRules(text.slice(0, i).concat(text.slice(end)), k + 1)) return true;
+    // The revision is read once, keeping at each word every reading of it that could still hold: how far into the skill's own
+    // text it is, what it has kept of the quotation it is in, and the rules it passed over. A save of ten rules has too many
+    // ways to take them out to try each in turn.
+    type Reading = { run: number; read: number; kept?: string[]; used: number[] };
+    const readings = Array.from({ length: revised.length + 1 }, () => new Map<string, Reading>());
+    const reach = (pos: number, r: Reading) => readings[pos]?.set(`${r.run}:${r.read}:${r.used}:${r.kept ? `“${r.kept.join(" ")}”` : ""}`, r);
+    const lastAt = insertRules.map(rule => revised.findLastIndex((_, i) => at(revised, i, rule)));
+    reach(0, { run: 0, read: 0, used: [] });
+    for (const [pos, here] of readings.entries()) {
+      // One that leads to another at the same word adds it here, and the Map gives that one in its turn.
+      for (const reading of here.values()) {
+        const { run, read, kept, used } = reading;
+        const text = fixed[run]!, quote = quotedSpans[run];
+        if (kept && !isTrimmedQuote(quote!, kept, true)) continue;
+        // Each rule is passed over where it was put in, once, or read where the skill said it already.
+        for (const [k, rule] of insertRules.entries()) {
+          if (used.includes(k) || !at(revised, pos, rule)) continue;
+          const end = pos + rule.length;
+          const past = { ...reading, used: lastAt[k]! >= end - 1 ? [...used, k] : used };
+          reach(end, past);
+          // A sentence can share an existing full stop, or supply one for a rule the editor typed without punctuation.
+          if (rule.at(-1) === ".") reach(end - 1, past);
+          else if (revised[end] === ".") reach(end + 1, past);
         }
+        if (kept) {
+          if (isTrimmedQuote(quote!, kept)) reach(pos, { run: run + 1, read: 0, used });
+          if (pos < revised.length) reach(pos + 1, { ...reading, kept: [...kept, revised[pos]!] });
+        } else if (read < text.length) {
+          if (revised[pos] === text[read]) reach(pos + 1, { ...reading, read: read + 1 });
+          // Seam cleanup when a quoted passage is removed whole: drop empty "()" or a dangling "," / ";" right before it.
+          const last = quote && read === text.length - 1 ? text[read] : undefined;
+          const empty = last === "(" && fixed[run + 1]![0] === ")";
+          if (empty || last === "," || last === ";") reach(pos, { run: run + 1, read: empty ? 1 : 0, used });
+        } else if (quote) reach(pos, { ...reading, kept: [] });
+        else if (pos === revised.length) return true;
       }
-      return withoutRules(text, k + 1);
-    };
-    return withoutRules(revised, 0);
+      here.clear();
+    }
+    return false;
   }
 
   if (rules.length && matches(tokens(skill.description), tokens(draft.description), [])
@@ -492,8 +494,8 @@ function citedDecisions(ctx: Ctx, from: NonNullable<SuggestLearningRequest["from
   for (const id of new Set(from.decisions)) {
     const found = known.get(id);
     if (!found) throw badRequest("unknown_decision", `“${clip(id, 100)}” isn’t one of the editor’s decisions. Cite each by its id as your prompt lists it, or leave from out.`);
-    const { at: _at, details: _details, changeId: _changeId, ...decision } = found;
-    decisions.push(decision);
+    const { at: _at, details: _details, changeId: _changeId, locate, ...decision } = found;
+    decisions.push(locate ? { ...decision, time: locate() } : decision);
   }
   return { what: from.what, decisions: decisions.sort((a, b) => (a.time ?? 0) - (b.time ?? 0)) };
 }
@@ -537,7 +539,8 @@ function threadWaitsOnEditor(ctx: Ctx, projectId: string, threadId: string): boo
   if (ctx.repos.tasks.count(`project_id = ? AND json_extract(json, '$.context.threadId') = ? AND kind IN ('edit', 'note', 'revise')
     AND state NOT IN (${[...FINISHED_TASK].map(s => `'${s}'`).join(",")})`, [projectId, threadId])) return true;
   const changes = ctx.repos.changes.select("project_id = ? AND json_extract(json, '$.threadId') = ?", [projectId, threadId]);
-  if (changes.some(c => c.state === "ready" || c.state === "revising")) return true;
+  // A version that a revision replaced stays marked as revising, and waits for nothing. A revision still at work is a run, counted above.
+  if (changes.some(c => c.state === "ready")) return true;
   const key = (changeId: string, spot: number) => `${changeId}:${spot}`;
   // Rejected or revised since: a later edit of the request replaces it.
   const replaced = new Set(changes
@@ -636,8 +639,8 @@ export function approveLearning(ctx: Ctx, learning: Learning, user: User, body: 
   const rule = resolution?.rule ?? learning.rule;
   const replaces = resolution ? resolution.replaces : sameSkill ? learning.replaces : undefined;
   if (resolution?.replaces?.length) {
-    const current = skillText(skill);
-    if (resolution.replaces.some(passage => !current.includes(plain(passage))))
+    const says = passagesOf(skill);
+    if (resolution.replaces.some(passage => !says(passage)))
       throw conflict("skill_changed", "The instructions changed. Reword the rule or choose another answer.");
   }
   const approved = save(ctx, { ...learning, rule, skillId: skill.id, replaces, state: "saving", approvedBy: actorFor(user), runWith,

@@ -177,23 +177,32 @@ def busy():
         return True
 
 
+def copying(job):
+    """A copy keeps its worker after a file failed or the editor paused it. Neither goes on by itself."""
+    return not job.get("paused") and any(not item.get("done") and not item.get("error") for item in job["items"])
+
+
 def active_work():
+    # Once the other computer is off, a copy or a move waits for it, and goes on from where it was after a restart too.
+    near = "IN (SELECT id FROM device_peers WHERE seen > strftime('%s','now','-10 minutes')*1000)"
     checks = {
-        "tasks": "state IN ('queued','claimed','running')",
+        # One in the queue starts within moments, or waits for something a restart doesn't take away.
+        "tasks": "state IN ('claimed','running')",
         "renders": "state IN ('queued','running')",
         "media": "ingest_pid IS NOT NULL",
         "source_cache_requests": "worker_pid IS NOT NULL",
         "connector_imports": "worker_pid IS NOT NULL",
         "youtube_uploads": "state IN ('queued','rendering','uploading')",
         "url_imports": "worker_pid IS NOT NULL",
-        "linked_outgoing": "state IN ('copying','finishing')",
-        "linked_incoming": "state IN ('copying','sealed')",
-        "linked_sends": "worker IS NOT NULL",
+        "linked_outgoing": "state IN ('copying','finishing') AND peer " + near,
+        "linked_incoming": "state IN ('copying','sealed') AND peer " + near,
         "linked_incoming_sends": "updated > strftime('%s','now','-10 minutes')*1000",
     }
     with contextlib.closing(sqlite3.connect(DATA / "scarlet.db")) as db:
-        return any(db.execute(f"SELECT 1 FROM {table} WHERE {condition} LIMIT 1").fetchone()
-                   for table, condition in checks.items())
+        return (any(db.execute(f"SELECT 1 FROM {table} WHERE {condition} LIMIT 1").fetchone()
+                    for table, condition in checks.items()) or
+                any(copying(json.loads(job)) for (job,) in db.execute(
+                    "SELECT job FROM linked_sends WHERE worker IS NOT NULL AND json_extract(job,'$.destination') " + near)))
 
 
 def backup():
@@ -285,9 +294,11 @@ def serve(pending):
             if (re.fullmatch(r"\d+\.\d+\.\d+", entry.name) and (entry / ".revision").is_file()
                     and entry not in (tree, (ROOT/"previous").resolve()) and number(entry.name)<number(version)):
                 shutil.rmtree(entry)
+            elif entry.name.startswith("building-"):  # Cut off when the server last stopped.
+                shutil.rmtree(entry, ignore_errors=True)
         next_check = 0
         check = None
-        restart = install = False
+        restart = install = missed = False
         staged = None
         while engine.poll() is None and host.poll() is None:
             if action.exists():
@@ -331,6 +342,9 @@ def serve(pending):
                         state["available"] = latest
                     if ask:
                         check = {"id": ask, "result": "available" if available else "current"}
+                    if missed:
+                        state["phase"] = "ready"
+                        missed = False
                     if not builder and available and (not staged or staged.name != latest):
                         blocked = (ROOT / ("failed-" + latest)).exists()
                         if blocked:
@@ -345,7 +359,9 @@ def serve(pending):
                         install = False
                 except Exception as exc:
                     print("Could not check for updates:", type(exc).__name__, flush=True)
-                    state["phase"] = "failed"
+                    if not builder and state["phase"] != "failed":
+                        state["phase"] = "failed"
+                        missed = True
                     if ask:
                         check = {"id": ask, "result": "failed"}
             if builder and builder.poll() is not None:
@@ -375,6 +391,8 @@ def serve(pending):
                         write(pending, {"version": staged.name, "linked": was_linked})
                         point("current", staged)
                     return
+            elif state["phase"] in ("waiting", "restarting"):
+                state["phase"] = "ready"
             write(status, state)
             time.sleep(3)
         raise RuntimeError("Scarlet process stopped")
@@ -461,8 +479,15 @@ def install(as_json):
 
 def main(args):
     os.umask(0o077)
-    os.environ["PATH"] = ":".join([str(Path.home()/".local/bin"), "/opt/homebrew/bin",
-                                  "/usr/local/bin", "/usr/bin", "/bin", os.environ["PATH"]])
+    path = [str(Path.home()/".local/bin"), "/opt/homebrew/bin",
+            "/usr/local/bin", "/usr/bin", "/bin", os.environ["PATH"]]
+    if sys.platform == "linux":
+        # Homebrew, mise, asdf and Nix: a service isn't given the shell's own PATH. Last, so a tool found elsewhere
+        # stays the one that runs.
+        path += ["/home/linuxbrew/.linuxbrew/bin", "/nix/var/nix/profiles/default/bin"]
+        path += [str(Path.home()/folder) for folder in
+                 (".linuxbrew/bin", ".local/share/mise/shims", ".asdf/shims", ".nix-profile/bin")]
+    os.environ["PATH"] = ":".join(path)
     DATA.mkdir(parents=True, exist_ok=True)
     os.chdir(ROOT)
     if len(args) == 3 and args[0] == "build":
@@ -471,7 +496,12 @@ def main(args):
     if args not in (["run"], ["install"], ["install", "--json"]):
         raise ValueError("Usage: scarlet-server.py install")
     with open(ROOT / (args[0] + ".lock"), "a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            if args == ["run"]:
+                raise
+            raise RuntimeError("Another installation is already running. Wait for it to finish.")
         if args == ["run"]:
             supervise()
         else:

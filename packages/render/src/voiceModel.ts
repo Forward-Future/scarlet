@@ -1,8 +1,9 @@
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, renameSync, writeFileSync } from "node:fs";
-import os from "node:os";
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { gunzipSync } from "node:zlib";
+import { engineTempFolder } from "./engineTemp.js";
+import { renameWithRetrySync } from "./heldFile.js";
 import { VOICE_MODEL_GZIP_BASE64, VOICE_MODEL_SHA256 } from "./voiceModelData.js";
 
 let written: string | undefined;
@@ -15,17 +16,17 @@ export function voiceModelText(): Buffer {
 }
 
 /**
- * The voice cleanup model as a file FFmpeg can read, written once per engine to `dir` (the system's temporary folder by
- * default) under a name that carries its hash, and again if something deleted it since.
+ * The voice cleanup model as a file FFmpeg can read, written once per engine to `dir` (this engine's own temporary folder
+ * by default) under a name that carries its hash, and again if something deleted it since.
  */
-export function voiceModelFile(dir = os.tmpdir()): string {
+export function voiceModelFile(dir = engineTempFolder()): string {
   const file = path.join(dir, `scarlet-voice-${VOICE_MODEL_SHA256.slice(0, 16)}.rnnn`);
   if (written === file && existsSync(file)) return file;
   if (!existsSync(file)) {
     mkdirSync(dir, { recursive: true });
     const staged = `${file}.${process.pid}.part`;
     writeFileSync(staged, voiceModelText());
-    renameSync(staged, file);
+    renameWithRetrySync(staged, file);
   }
   written = file;
   return file;

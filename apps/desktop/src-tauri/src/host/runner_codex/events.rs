@@ -24,11 +24,18 @@ pub(super) fn is_retry_notice(text: &str) -> bool {
     let reconnecting = text.strip_prefix("Reconnecting... ").and_then(|rest| rest.split_once('/')).is_some_and(|(done, rest)| {
         !done.is_empty() && done.chars().all(|c| c.is_ascii_digit()) && rest.starts_with(|c: char| c.is_ascii_digit())
     });
-    reconnecting || text.starts_with("Falling back from WebSockets")
+    reconnecting || text.starts_with("Reconnecting... waiting for network") || text.starts_with("Falling back from WebSockets")
 }
 
 fn s(v: Option<&Value>) -> Option<String> {
     v.filter(|x| !x.is_null()).map(value_text)
+}
+
+/// An App Server error in words. A retry's `message` only counts the attempts: why is in `additionalDetails`.
+fn server_error(error: Option<&Value>) -> Option<String> {
+    let text = |key: &str| error?.get(key)?.as_str().filter(|text| !text.is_empty());
+    let message = text("message")?;
+    Some(text("additionalDetails").map_or_else(|| message.to_string(), |detail| format!("{message} ({detail})")))
 }
 
 fn record_codex_plan(steps: Option<Vec<PlanStep>>, st: &mut CodexState, events: &mut Vec<RunnerEvent>) {
@@ -238,7 +245,7 @@ fn codex_events(kind: &str, msg: &Value, st: &mut CodexState) -> Vec<RunnerEvent
             events.push(RunnerEvent::new("error", err));
         }
         "error" => {
-            let err = msg.get("message").or_else(|| msg.pointer("/error/message")).and_then(Value::as_str).map(str::to_string).unwrap_or_else(|| brief_input(Some(msg), 400));
+            let err = msg.get("message").and_then(Value::as_str).map(str::to_string).or_else(|| server_error(msg.get("error"))).unwrap_or_else(|| brief_input(Some(msg), 400));
             // A 401 or sign-out error never succeeds on reconnect retries: fail immediately instead of spinning for 20 s.
             if crate::host::task_runner::is_auth_error(&err) {
                 st.failed = Some(err.clone());
@@ -328,7 +335,8 @@ pub(super) fn app_server_events(method: &str, params: &Value, st: &mut CodexStat
         "item/completed" => codex_events("item.completed", params, st),
         "turn/completed" => match params["turn"]["status"].as_str() {
             Some("completed") => codex_events("turn.completed", &Value::Null, st),
-            Some("interrupted") if st.question.is_some() => Vec::new(),
+            // Scarlet stopped it, for a question or for the failure already told.
+            Some("interrupted") if st.question.is_some() || st.failed.is_some() => Vec::new(),
             Some("interrupted") => codex_events("turn.failed", &json!({ "error": { "message": "Codex interrupted the turn" } }), st),
             _ => codex_events("turn.failed", &params["turn"], st),
         },

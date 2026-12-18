@@ -6,7 +6,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import * as client from "../../lib/client";
 import { desktop } from "../../lib/desktop";
 import { useProjectStore } from "../../stores/project";
-import { OpenBackup, ProjectBackup } from "./ProjectBackup";
+import { ProjectBackup, useOpenBackup } from "./ProjectBackup";
 
 const project = { name: "Weekly interview", id: "prj_interview" };
 const files = { mediaCount: 2, mediaBytes: 10 * 1024, projectBytes: 1024, exportBytes: 0 };
@@ -65,8 +65,12 @@ it("opens a new project only after a confirmed and successful restore", async ()
   const local = vi.spyOn(client, "localRequest").mockResolvedValueOnce({ jobId: "restore" })
     .mockResolvedValueOnce({ result: { projectId: "copy", name: "Interview" } });
   vi.spyOn(useProjectStore.getState(), "loadList").mockResolvedValue(undefined);
+  function Library() {
+    const backup = useOpenBackup();
+    return <>{backup.button(false)}{backup.dialog}</>;
+  }
   await act(async () => root.render(<MemoryRouter><Routes>
-    <Route path="/" element={<OpenBackup compact={false} />} /><Route path="/p/copy" element={<div>Restored copy</div>} />
+    <Route path="/" element={<Library />} /><Route path="/p/copy" element={<div>Restored copy</div>} />
   </Routes></MemoryRouter>));
   await click("Open backup");
   expect(local).not.toHaveBeenCalled();

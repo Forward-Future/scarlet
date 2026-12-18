@@ -2,10 +2,11 @@ import { learnNavigation } from "./settingsEditorNavigation";
 import { clearSentDraft, moveMessageDraft, useMessageDraft } from "../lib/localChoice";
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Link, Navigate, useLocation, useNavigate, useParams } from "react-router-dom";
+import { create } from "zustand";
 import {
   extractUrlsFromMessage,
   hasLearnDraftContent,
-  slugifyStyleGuideName,
+  learnStudyName,
   type LearnSession,
   type LearnVideo,
   type LearnVideoKeyFrame,
@@ -19,16 +20,17 @@ import { SkillCommandInput } from "../components/agent/SkillCommandInput";
 import { Said } from "../components/review/RunBundle";
 import { WindowActions } from "../components/shell/WorkspaceNavigation";
 import { ConfirmDialog, ErrorState, Icon, InlineError, Loading, Modal, Spinner } from "../components/ui/primitives";
+import type { ScarletApi } from "../lib/api";
 import { errorMessage } from "../lib/client";
 import { readSettings } from "../lib/settingsSaves";
 import { trackSave } from "../lib/pendingSaves";
 import { computerApi } from "../lib/computerApi";
 import { desktop } from "../lib/desktop";
-import { clock, nameFieldWidth } from "../lib/format";
+import { clock, fileBaseName, nameFieldWidth } from "../lib/format";
 import { isComposing } from "../lib/hotkeys";
 import { taskActivityLabel } from "../lib/taskActivity";
 import { isActiveTask } from "../lib/taskRun";
-import { useEscapeToLeave, useFileDropTarget } from "../lib/uiHooks";
+import { useEscapeToLeave, useFileDropTarget, useStillOpen } from "../lib/uiHooks";
 import { useLearnStore } from "../stores/learn";
 import { useSkillsStore } from "../stores/skills";
 import { useStyleGuidesStore } from "../stores/styleGuides";
@@ -80,6 +82,37 @@ export function LearnEditorPage() {
   return <LearnEditorView />;
 }
 
+/** What is under way for a study: videos being copied in, and a message that waits for them or is on its way. */
+interface Underway {
+  /** Each ends with what went wrong with any video that couldn't be added. */
+  copies?: Promise<string | undefined>[];
+  sending?: boolean;
+  /** What came of them, until the page shows it: the run the message started, and what went wrong. */
+  started?: Task;
+  error?: string;
+}
+
+// A copy from another drive can take minutes. The editor may leave the page and come back meanwhile, so every visit to the
+// study waits for what is under way and shows what came of it.
+const useUnderway = create<Record<string, Underway>>(() => ({}));
+const report = (id: string, news: Underway) => useUnderway.setState(all => ({ [id]: { ...all[id], ...news } }));
+const copiesOf = (id: string) => useUnderway.getState()[id]?.copies ?? [];
+
+async function copyIn(client: ScarletApi, id: string, items: Array<{ path: string }>) {
+  // One that can't be added holds none of the others back. Those that failed are named by what was wrong.
+  const failed = new Map<string, string[]>();
+  for (const item of items) {
+    try {
+      const { learnSession } = await trackSave(client.uploadLearnVideo(id, item));
+      useLearnStore.getState().apply(learnSession);
+    } catch (err) {
+      const why = errorMessage(err);
+      failed.set(why, [...failed.get(why) ?? [], fileBaseName(item.path)]);
+    }
+  }
+  if (failed.size) return [...failed].map(([why, names]) => items.length > 1 ? `${names.join(", ")}: ${why}` : why).join(" · ");
+}
+
 function LearnEditorView() {
   const { learnId } = useParams();
   const isNew = !learnId;
@@ -95,7 +128,10 @@ function LearnEditorView() {
   const [loadError, setLoadError] = useState<string | null>(null);
   const [loadAttempt, setLoadAttempt] = useState(0);
   const createdHere = useRef<string | undefined>(undefined);
+  const stillOpen = useStillOpen();
   const consumedInitialFiles = useRef(false);
+  /** The new study on its way from the engine. */
+  const [making, setMaking] = useState<Promise<LearnSession | null>>();
 
   const session = useMemo(() => {
     if (isNew) return loaded && loaded.id === createdHere.current ? loaded : null;
@@ -104,6 +140,9 @@ function LearnEditorView() {
     }
     return storeSession ?? loaded;
   }, [isNew, storeSession, loaded]);
+  // The editor can rename what the study saved. Until the lists are read, the study's own name stands for both.
+  const styleName = useStyleGuidesStore(s => s.styleGuides.find(style => style.id === session?.styleGuideId)?.name) ?? session?.name;
+  const skillName = useSkillsStore(s => s.skills.find(skill => skill.id === session?.skillId)?.name) ?? session?.name;
 
   const initialParams = useMemo(() => new URLSearchParams(location.search), [location.search]);
   const [name, setName] = useState(() => storeSession?.name ?? "");
@@ -133,7 +172,7 @@ function LearnEditorView() {
   const messageKey = (id?: string) => `scarlet.learnMessage.v1/${id ?? "new"}`;
   const [ask, setAsk] = useMessageDraft(messageKey(learnId));
   const [sending, setSending] = useState(false);
-  const [uploadingCount, setUploadingCount] = useState(0);
+  const [removing, setRemoving] = useState(false);
   const [savingToLibrary, setSavingToLibrary] = useState(false);
   const [saveNotice, setSaveNotice] = useState<string | null>(null);
   const [askErr, setAskErr] = useState<string | null>(null);
@@ -178,6 +217,10 @@ function LearnEditorView() {
       setAskErr(null);
       return;
     }
+    // The study made here is already on the page, with what was added or started since. The read that began with the
+    // route change can be older than that.
+    if (createdHere.current === learnId) return;
+    createdHere.current = undefined;
     const cached = useLearnStore.getState().sessions.find(s => s.id === learnId);
     setLoaded(null);
     setEdits([]);
@@ -250,6 +293,17 @@ function LearnEditorView() {
     return () => { gone = true; window.clearInterval(timer); };
   }, [working, editId, activeLearnId, skillDirty]);
 
+  const underway = useUnderway(s => (activeLearnId ? s[activeLearnId] : undefined));
+  const busy = sending || !!underway?.sending;
+  // Any visit shows what came of a message or a copy, once it has read the study.
+  useLayoutEffect(() => {
+    if (!activeLearnId || loaded?.id !== activeLearnId || !(underway?.started || underway?.error)) return;
+    const { started, error } = underway;
+    if (started) setEdits(all => (all.some(t => t.id === started.id) ? all : [...all, started]));
+    if (error) setAskErr(error);
+    report(activeLearnId, { started: undefined, error: undefined });
+  }, [underway, activeLearnId, loaded?.id]);
+
   useEffect(() => {
     if (!loadError || isNew) return;
     const onReconnected = () => setLoadAttempt(n => n + 1);
@@ -276,34 +330,44 @@ function LearnEditorView() {
     if (threadRef.current) threadRef.current.scrollTop = threadRef.current.scrollHeight;
   }, [edits.length, edit?.state, activeEvents.length]);
 
-  const ensureSession = async (): Promise<LearnSession> => {
-    if (session) return session;
-    const created = await useLearnStore.getState().create({ name: slugifyStyleGuideName(name) || "" });
-    createdHere.current = created.id;
-    moveMessageDraft(messageKey(learnId), messageKey(created.id));
-    setLoaded(created);
-    navigate(`/settings/learn/${created.id}`, { replace: true });
-    return created;
+  const makeSession = async (): Promise<LearnSession | null> => {
+    try {
+      const created = await useLearnStore.getState().create({ name: learnStudyName(name) });
+      createdHere.current = created.id;
+      moveMessageDraft(messageKey(learnId), messageKey(created.id));
+      setLoaded(created);
+      setName(created.name);
+      if (stillOpen.current) navigate(`/settings/learn/${created.id}`, { replace: true });
+      return created;
+    } catch (err) {
+      setAskErr(errorMessage(err));
+      return null;
+    } finally {
+      setMaking(undefined);
+    }
+  };
+
+  /** The study on the page. Videos and a message that come while a new one is being made all wait for that one. */
+  const ensureSession = () => {
+    if (session) return Promise.resolve(session);
+    const made = making ?? makeSession();
+    setMaking(made);
+    return made;
   };
 
   const handleIncomingFiles = async (items: Array<{ path: string }>) => {
     if (!items.length || working) return;
+    // Still this computer once the editor has left Settings for a project on another one.
+    const client = computerApi();
     setAskErr(null);
-    setUploadingCount(c => c + items.length);
-    try {
-      const target = await ensureSession();
-      let latest = target;
-      for (const item of items) {
-        const res = await trackSave(computerApi().uploadLearnVideo(target.id, item));
-        latest = res.learnSession;
-        setLoaded(latest);
-        useLearnStore.getState().apply(latest);
-      }
-    } catch (err) {
-      setAskErr(errorMessage(err));
-    } finally {
-      setUploadingCount(c => Math.max(0, c - items.length));
-    }
+    const target = await ensureSession();
+    if (!target) return;
+    const { id } = target;
+    const copy: Promise<string | undefined> = copyIn(client, id, items).then(error => {
+      report(id, { copies: copiesOf(id).filter(c => c !== copy), ...(error && { error }) });
+      return error;
+    });
+    report(id, { copies: [...copiesOf(id), copy] });
   };
 
   // Pick up videos dropped onto Settings -> Learn page before opening /settings/learn/new.
@@ -315,8 +379,10 @@ function LearnEditorView() {
     }
   }, [isNew, location.state]);
 
+  // A study takes no video while Scarlet works on it, so the page doesn't offer to.
   const { over: dropping, dropProps } = useFileDropTarget(
     paths => void handleIncomingFiles(paths.map(path => ({ path }))),
+    !working,
   );
 
   const pickVideos = async () => {
@@ -327,7 +393,7 @@ function LearnEditorView() {
   const commitName = async () => {
     if (!session) return;
     const raw = name.trim();
-    const clean = raw ? slugifyStyleGuideName(raw) : "";
+    const clean = raw ? learnStudyName(raw) : "";
     if (raw && !clean) {
       setNameErr("Use letters, numbers, and hyphens.");
       return;
@@ -386,18 +452,22 @@ function LearnEditorView() {
   };
 
   const removeStylePart = async (patch: UpdateLearnStyleDraftRequest) => {
-    if (!session || working) return;
+    // A removal saves the whole list it is in, so one made before the last is saved would bring that item back.
+    if (!session || working || removing) return;
+    setRemoving(true);
     setAskErr(null);
     try {
       const updated = await useLearnStore.getState().update(session.id, { styleDraft: patch });
       setLoaded(updated);
     } catch (err) {
       setAskErr(errorMessage(err));
+    } finally {
+      setRemoving(false);
     }
   };
 
   const send = async (override?: string) => {
-    if (sending || boxOff) return;
+    if (busy || boxOff) return;
     const raw = (override ?? ask).trim();
     if (question && edit) {
       if (!raw) return;
@@ -416,26 +486,37 @@ function LearnEditorView() {
     }
 
     const { urls, remainingText } = extractUrlsFromMessage(raw);
-    const hasVideos = Boolean((session?.videos.length ?? 0) > 0 || urls.length > 0);
+    const hasVideos = Boolean((session?.videos.length ?? 0) > 0 || urls.length > 0 || making || underway?.copies?.length);
     if (!remainingText && !hasVideos) return;
     if (!effective) {
       setAskErr(unavailableReason ?? "Connect a model in Settings → Accounts to study videos.");
       return;
     }
 
+    const client = computerApi();
     setSending(true);
     setAskErr(null);
     setSaveNotice(null);
+    const target = await ensureSession();
+    setSending(false);
+    if (!target) return;
+    // The editor may leave the page from here on, so what comes of the message is kept with the study.
+    const { id } = target;
+    report(id, { sending: true });
     try {
-      const target = await ensureSession();
       let latest = target;
+      // Videos still being copied in go with the message. One that can't be added stops it, and the words stay in the box.
+      while (copiesOf(id).length) {
+        const failed = (await Promise.all(copiesOf(id))).filter(Boolean);
+        if (failed.length) throw new Error(failed.join(" · "));
+        latest = (await client.learnSession(id)).learnSession;
+      }
       for (const url of urls) {
-        const res = await trackSave(computerApi().addLearnVideoUrl(target.id, { url }));
+        const res = await trackSave(client.addLearnVideoUrl(id, { url }));
         latest = res.learnSession;
-        setLoaded(latest);
         useLearnStore.getState().apply(latest);
       }
-      const { task } = await trackSave(computerApi().runLearn(target.id, {
+      const { task } = await trackSave(client.runLearn(id, {
         prompt: remainingText,
         videoIds: latest.videos.map(v => v.id),
         agent: effective.agent,
@@ -443,12 +524,12 @@ function LearnEditorView() {
         effort: effective.effort,
         serviceTier: effective.serviceTier,
       }));
-      setEdit(task);
-      if (!override) clearSentDraft(messageKey(target.id), ask);
+      report(id, { started: task });
+      if (!override) clearSentDraft(messageKey(id), ask);
     } catch (err) {
-      setAskErr(errorMessage(err));
+      report(id, { error: errorMessage(err) });
     } finally {
-      setSending(false);
+      report(id, { sending: false });
     }
   };
 
@@ -461,7 +542,7 @@ function LearnEditorView() {
     try {
       if (skillDirty && !await commitSkillDraft()) return;
       const raw = name.trim();
-      const slug = raw ? slugifyStyleGuideName(raw) : "";
+      const slug = raw ? learnStudyName(raw) : "";
       if (raw && !slug) {
         setNameErr("Use lowercase letters, numbers, and hyphens.");
         return;
@@ -566,9 +647,9 @@ function LearnEditorView() {
         {nameErr && <span role="alert" className="text-bad text-[12px]">{nameErr}</span>}
         {session?.styleGuideId && session.skillId && session.name && !saveNotice && (
           <span className="learn-saved-links">
-            <Link to={`/settings/styles/${session.styleGuideId}`} className="simple-link learn-saved-link" title={`@${session.name}`}>@{session.name}</Link>
+            <Link to={`/settings/styles/${session.styleGuideId}`} className="simple-link learn-saved-link" title={`@${styleName}`}>@{styleName}</Link>
             <span className="text-dim shrink-0">·</span>
-            <Link to={`/settings/skills/${session.skillId}`} className="simple-link learn-saved-link" title={`/${session.name}`}>/{session.name}</Link>
+            <Link to={`/settings/skills/${session.skillId}`} className="simple-link learn-saved-link" title={`/${skillName}`}>/{skillName}</Link>
           </span>
         )}
         {saveNotice && <span role="status" className="text-[12px] text-muted">{saveNotice}</span>}
@@ -722,7 +803,7 @@ function LearnEditorView() {
                     className="btn-icon shrink-0 text-muted hover:text-fg"
                     aria-label="Add reference video"
                     title="Add reference video"
-                    disabled={boxOff || sending}
+                    disabled={working || busy}
                     onClick={() => void pickVideos()}
                   >
                     <Icon name="paperclip" size={14} />
@@ -739,7 +820,7 @@ function LearnEditorView() {
                     onChange={text => { setAsk(text); setAskErr(null); }}
                     onSubmit={() => void send()}
                   />
-                  {(sending || uploadingCount > 0) && <Spinner className="size-3.5 shrink-0" />}
+                  {(busy || making || !!underway?.copies?.length) && <Spinner className="size-3.5 shrink-0" />}
                   {canSend && (
                     <button
                       ref={sendButton}
@@ -747,7 +828,7 @@ function LearnEditorView() {
                       className="btn-primary composer-send shrink-0"
                       aria-label="Send"
                       title="Send"
-                      disabled={sending || boxOff}
+                      disabled={busy || boxOff}
                       onClick={() => void send()}
                     >
                       <Icon name="arrow" size={15} />
@@ -764,11 +845,15 @@ function LearnEditorView() {
           {!hasDraft ? (
             <div className="learn-empty-canvas">
               <div className="learn-empty-inner">
-                <span className="learn-empty-icon"><Icon name="upload" size={20} /></span>
-                <h2>Drop videos anywhere</h2>
-                <p>
-                  Or paste a YouTube link in chat. Adding 2–3 videos helps Scarlet spot the consistent style.
-                </p>
+                {!working && (
+                  <>
+                    <span className="learn-empty-icon"><Icon name="upload" size={20} /></span>
+                    <h2>Drop videos anywhere</h2>
+                    <p>
+                      Or paste a YouTube link in chat. Adding 2–3 videos helps Scarlet spot the consistent style.
+                    </p>
+                  </>
+                )}
                 {preparingVideos.length > 0 && (
                   <p className="learn-empty-status" role="status">
                     <Spinner className="size-3" /> Preparing {preparingVideos.length} {preparingVideos.length === 1 ? "video" : "videos"}…
@@ -778,7 +863,7 @@ function LearnEditorView() {
                   <button
                     type="button"
                     className="btn-primary mt-2"
-                    disabled={sending}
+                    disabled={busy}
                     onClick={() => void send()}
                   >
                     Study {readyVideos.length === 1 ? "video" : `${readyVideos.length} videos`}
@@ -902,7 +987,7 @@ function LearnEditorView() {
                                 className="btn-icon learn-row-remove"
                                 aria-label={`Remove ${g.name}`}
                                 title="Remove"
-                                disabled={working}
+                                disabled={working || removing}
                                 onClick={() => void removeStylePart({ graphics: styleDraft.graphics.filter(item => item.id !== g.id) })}
                               >
                                 <Icon name="x" size={12} />
@@ -930,7 +1015,7 @@ function LearnEditorView() {
                               className="btn-icon learn-row-remove"
                               aria-label="Remove caption style"
                               title="Remove"
-                              disabled={working}
+                              disabled={working || removing}
                               onClick={() => void removeStylePart({ captionStyle: null })}
                             >
                               <Icon name="x" size={12} />
@@ -960,7 +1045,7 @@ function LearnEditorView() {
                                 className="btn-icon learn-row-remove"
                                 aria-label={`Remove ${t.name}`}
                                 title="Remove"
-                                disabled={working}
+                                disabled={working || removing}
                                 onClick={() => void removeStylePart({ transitions: styleDraft.transitions.filter(item => item.id !== t.id) })}
                               >
                                 <Icon name="x" size={12} />
@@ -991,7 +1076,7 @@ function LearnEditorView() {
                                 className="btn-icon learn-row-remove"
                                 aria-label={`Remove ${s.name}`}
                                 title="Remove"
-                                disabled={working}
+                                disabled={working || removing}
                                 onClick={() => void removeStylePart({ sounds: styleDraft.sounds.filter(item => item.id !== s.id) })}
                               >
                                 <Icon name="x" size={12} />
@@ -1019,7 +1104,7 @@ function LearnEditorView() {
                               className="btn-icon learn-row-remove"
                               aria-label="Remove color look"
                               title="Remove"
-                              disabled={working}
+                              disabled={working || removing}
                               onClick={() => void removeStylePart({ colorLook: null })}
                             >
                               <Icon name="x" size={12} />

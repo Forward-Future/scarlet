@@ -2,13 +2,15 @@
  * Final Cut Pro XML (FCPXML 1.10), which Final Cut Pro and DaVinci Resolve import. The lowest video track is the
  * primary storyline; every other track is a lane of connected clips (video above, sound below, captions on top).
  * Every time is a whole number of frames, as Final Cut requires, counted the way `toOtio` counts them so cuts don't
- * drift against the sound.
+ * drift against the sound. A recorder's sound can start between two frames, so times inside its file can fall there too:
+ * where it sits and how long it lasts are still whole frames.
  */
-import { exactRate, isDropFrameRate, sourceStartQ, type ExactRate, type HandoffSource } from "./handoff.js";
+import { exactRate, holdsInFootage, isDropFrameRate, sourceStartQ, type ExactRate, type HandoffSource } from "./handoff.js";
 import { firstIndexBy } from "./intervals.js";
 import { trackLayers } from "./otio.js";
-import { add, div, fraction, frames, mul, q, seconds, secondsQ, snapQ, sub, type Q } from "./rational.js";
-import type { CaptionClip, Clip, ColorClip, Marker, MediaClip, Timeline, TransformKeyframe, Transition } from "./timelineSchema.js";
+import { poseAt, poseKeys, poseOf, type PoseKey } from "./premiereMotion.js";
+import { add, div, fraction, frames, q, seconds, secondsQ, snapQ, sub, wholeFrame, type Q } from "./rational.js";
+import type { CaptionClip, Clip, ColorClip, Marker, MediaClip, Timeline, Transition } from "./timelineSchema.js";
 import type { Project } from "./projectSchema.js";
 import { clipEnd } from "./time.js";
 import { transitionKindLabel } from "./transitions.js";
@@ -91,7 +93,7 @@ type Layer = { clips: Clip[]; kind: "video" | "audio"; muted: boolean; hidden: b
 export function toFcpxml(project: Project, timeline: Timeline, sources: Map<string, HandoffSource>, opts: FcpxmlOptions = {}): string {
   const fps = project.settings.fps;
   const rate = exactRate(fps).rate;
-  const frameOf = (seconds: number) => Math.round(seconds * rate.num / rate.den);
+  const frameOf = (seconds: number) => wholeFrame(seconds * rate.num / rate.den);
   const sec = (seconds: number) => secondsQ(seconds, rate);
   const W = project.settings.width, H = project.settings.height;
 
@@ -159,7 +161,7 @@ export function toFcpxml(project: Project, timeline: Timeline, sources: Map<stri
 
   // Tracks, bottom first, each split where its clips overlap.
   const videoLayers: Layer[] = [], audioLayers: Layer[] = [], captionLayers: Layer[] = [];
-  for (const track of timeline.tracks) {
+  for (const track of holdsInFootage(project, timeline, sources).tracks) {
     const target = track.kind === "video" ? videoLayers : track.kind === "audio" ? audioLayers : captionLayers;
     for (const clips of trackLayers(track.clips, true, track.kind === "audio")) {
       target.push({ clips, kind: track.kind === "audio" ? "audio" : "video", muted: track.muted, hidden: track.hidden, name: track.name });
@@ -184,8 +186,8 @@ export function toFcpxml(project: Project, timeline: Timeline, sources: Map<stri
     prevPrimaryClip = undefined;
   };
   for (const clip of [...primary.clips].sort((a, b) => a.timelineIn - b.timelineIn)) {
-    const from = frameOf(clip.timelineIn), to = frameOf(clipEnd(clip));
-    if (to <= from || from < cursor) continue;
+    const from = Math.max(cursor, frameOf(clip.timelineIn)), to = frameOf(clipEnd(clip));
+    if (to <= from) continue;
     if (from > cursor) gap(cursor, from);
     const built = clipNode(clip, primary, 0, frames(from, rate), from, to);
     if (built) {
@@ -257,31 +259,40 @@ export function toFcpxml(project: Project, timeline: Timeline, sources: Map<stri
     const ref = assetFor(source, clip.kind === "color" ? name : source.fileName);
     const speed = clip.kind === "media" ? clip.speed ?? 1 : 1;
     const sourceRate = source.rate ?? rate;
+    // A cut ending on the last available frame can round one past the end of the file, so it starts that much sooner. One
+    // that really outlasts the file keeps its start: only its end has nothing to play.
+    const sourceFps = sourceRate.num / sourceRate.den;
+    const latest = clip.kind === "media" && source.duration && speed === 1 && !clip.speedKeyframes?.length &&
+      clip.sourceOut <= source.duration + rate.den / rate.num + 1e-6
+      ? Math.max(0, Math.floor(seconds(sub(secondsQ(source.duration, sourceRate), duration)) * sourceFps + 1e-6)) / sourceFps : Infinity;
     // Where the clip starts reading: the footage's own clock (its timecode) plus the clip's start, on the footage's frames.
-    let localStart = clip.kind === "media" && !source.still ? add(sourceStartQ(source), secondsQ(clip.sourceIn, sourceRate)) : q(0);
+    let localStart = clip.kind === "media" && !source.still ? add(sourceStartQ(source), secondsQ(Math.min(clip.sourceIn, latest), sourceRate)) : q(0);
     // Final Cut places a still image as a `video`, an asset with no length of its own.
     const node = el(source.still ? "video" : "asset-clip", { ref, lane: laneAttr, offset: fmt(offset), name, start: undefined, duration: fmt(duration) });
     if (speed !== 1 && clip.kind === "media" && !source.still) {
       // A retimed clip's own clock runs at its speed: the time map turns that clock back into the footage's. Its start
       // is on the sequence's frames like every other time, and the map uses the same speed the duration was counted at.
-      const rateQ = fraction(speed);
-      localStart = snapQ(div(localStart, rateQ), rate);
+      // A speed that corrects two clocks' drift is millionths from 1, and Final Cut's denominators hold 32 bits.
+      const rateQ = fraction(speed, 1_000_000);
+      // From the clip's exact start: rounding `localStart` a second time could put it a whole frame out.
+      localStart = snapQ(div(add(sourceStartQ(source), fraction(clip.sourceIn, 1_000_000)), rateQ), rate);
       const footageEnd = snapQ(div(add(sourceStartQ(source), q(Math.ceil(source.duration * 1000), 1000)), rateQ), rate);
       const clipStop = add(localStart, duration);
       const last = sub(footageEnd, clipStop).n >= 0 ? footageEnd : clipStop;
       node.add(el("timeMap", {}, [
         el("timept", { time: "0s", value: "0s", interp: "linear" }),
-        el("timept", { time: fmt(last), value: fmt(mul(last, rateQ)), interp: "linear" }),
+        el("timept", { time: fmt(last), value: fmt(fraction(seconds(last) * speed, 1_000_000)), interp: "linear" }),
       ]));
     }
     node.attrs.start = localStart.n ? fmt(localStart) : undefined;
 
-    // A hidden picture track that is heard keeps only its sound; one that isn't heard either is off.
-    const heard = clip.kind === "media" && source.hasAudio && !layer.muted && clip.volume > 0;
+    // A hidden picture track that is heard keeps only its sound; one that isn't heard either is off. A hold is silent.
+    const held = clip.kind === "media" && !!clip.freezeFrame;
+    const heard = clip.kind === "media" && source.hasAudio && !layer.muted && !held && clip.volume > 0;
     const shown = source.hasVideo && layer.kind === "video" && !layer.hidden;
     if (layer.kind === "audio" && source.hasVideo && source.hasAudio) node.attrs.srcEnable = "audio";
     else if (layer.kind === "video" && source.hasVideo && source.hasAudio && shown !== heard) node.attrs.srcEnable = heard ? "audio" : "video";
-    const enabled = clip.enabled !== false && (layer.kind === "audio" ? !layer.muted : shown || heard);
+    const enabled = clip.enabled !== false && (layer.kind === "audio" ? !layer.muted && !held : shown || heard);
     if (!enabled) node.attrs.enabled = 0;
 
     if (source.hasVideo && layer.kind === "video" && node.attrs.srcEnable !== "audio") {
@@ -307,33 +318,28 @@ export function toFcpxml(project: Project, timeline: Timeline, sources: Map<stri
     }
     // Position is in percent of the frame's height, up and to the right; rotation turns anticlockwise.
     const position = (x: number, y: number) => `${num(x * W / H * 100)} ${num(-y * 100)}`;
-    const keyframes = clip.kind === "media" ? clip.keyframes ?? [] : [];
-    if (tf || keyframes.length) {
-      const base = { x: tf?.x ?? 0, y: tf?.y ?? 0, scale: tf?.scale ?? 1, rotation: tf?.rotation ?? 0 };
+    const move = poseKeys(clip);
+    if (tf || move.length) {
+      // A cut leaves keys outside the clip, so the move starts and ends at the pose it had got to there.
+      const end = seconds(duration);
+      const inside = move.filter(k => k.time > 0 && k.time < end);
+      const before = move.filter(k => k.time <= 0).at(-1), after = move.find(k => k.time >= end);
+      if (before) inside.unshift({ ...before, ...poseAt(move, 0), time: 0 });
+      if (after) inside.push({ ...after, ...poseAt(move, end), time: end });
+      // Two keys that land on one frame are one: the later, as Scarlet plays it from that frame.
+      const keys = [...new Map(inside.map(k => [fmt(add(localStart, sec(k.time))), k]))];
+      const first = keys[0]?.[1] ?? poseOf(clip);
+      const scale = (k: { scale: number }) => `${num(k.scale)} ${num(k.scale)}`;
       const transform = el("adjust-transform", {
-        position: position(base.x, base.y), scale: `${num(base.scale)} ${num(base.scale)}`,
-        rotation: base.rotation ? num(-base.rotation) : undefined,
+        position: position(first.x, first.y), scale: scale(first), rotation: first.rotation ? num(-first.rotation) : undefined,
       });
-      const sorted = [...keyframes].sort((a, b) => a.time - b.time);
-      const at = (k: TransformKeyframe) => fmt(add(localStart, sec(Math.max(0, k.time))));
-      const moves = sorted.filter(k => k.transform.x !== undefined || k.transform.y !== undefined);
-      if (moves.length) {
-        transform.add(el("param", { name: "position" }, [el("keyframeAnimation", {}, moves.map(k => el("keyframe", {
-          time: at(k), value: position(k.transform.x ?? base.x, k.transform.y ?? base.y), ...ease(k),
-        })))]));
-      }
-      const zooms = sorted.filter(k => k.transform.scale !== undefined);
-      if (zooms.length) {
-        transform.add(el("param", { name: "scale" }, [el("keyframeAnimation", {}, zooms.map(k => el("keyframe", {
-          time: at(k), value: `${num(k.transform.scale!)} ${num(k.transform.scale!)}`, ...ease(k),
-        })))]));
-      }
-      const turns = sorted.filter(k => k.transform.rotation !== undefined);
-      if (turns.length) {
-        transform.add(el("param", { name: "rotation" }, [el("keyframeAnimation", {}, turns.map(k => el("keyframe", {
-          time: at(k), value: num(-k.transform.rotation!), ...ease(k),
-        })))]));
-      }
+      const animate = (name: string, value: (k: PoseKey) => string) => {
+        if (new Set(keys.map(([, k]) => value(k))).size < 2) return;
+        transform.add(el("param", { name }, [el("keyframeAnimation", {}, keys.map(([time, k]) => el("keyframe", { time, value: value(k), ...ease(k) })))]));
+      };
+      animate("position", k => position(k.x, k.y));
+      animate("scale", scale);
+      animate("rotation", k => num(-k.rotation));
       out.push(transform);
     }
     const opacity = clip.opacity ?? 1;
@@ -409,7 +415,7 @@ function markerNode(marker: Marker, start: Q, duration: Q): Node {
 }
 
 /** Scarlet's easing as Final Cut's keyframe interpolation. A hold has no equivalent and moves evenly. */
-function ease(k: TransformKeyframe): { interp?: string; curve?: string } {
+function ease(k: PoseKey): { interp?: string; curve?: string } {
   if (Array.isArray(k.ease)) return { interp: "ease", curve: "smooth" };
   switch (k.ease) {
     case "easeIn":

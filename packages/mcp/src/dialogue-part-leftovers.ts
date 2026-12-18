@@ -15,7 +15,7 @@ import {
   type TranscriptWord,
 } from "@scarlet/timeline";
 import { audibleMediaClips, round3 } from "./analysis.js";
-import { dialogueAudioStream } from "./dialogue-join.js";
+import { clipAudioStream } from "./dialogue-join.js";
 import { PAUSE_FLOOR_SECONDS, partLeftovers } from "./dialogue-leftovers.js";
 import type { QuietPhrase } from "./gap-sound.js";
 import type { MediaSession } from "./media-session.js";
@@ -35,6 +35,23 @@ export interface DialoguePartLeftoversDeps {
 /** From the first of these ranges to the end of the last: the stretch a part reaches without a range of its own. */
 export const spanOf = (ranges: ReadonlyArray<TimeRange>): TimeRange =>
   ({ start: Math.min(...ranges.map(d => d.start)), end: Math.max(...ranges.map(d => d.end)) });
+
+/** When a version plays an instant of a recording, in playback order. An opening copied from the talk plays its words first. */
+const copiesOf = (tl: Timeline, mediaId: string, source: number) =>
+  [...new Set(sourceToTimeline(tl, mediaId, source).filter(p => p.audible).map(p => p.time))];
+
+/**
+ * Where the version after a save plays what `planned` plays at `item.start`, `source` in its recording. A save only
+ * takes footage out, so while every copy still plays they are in the order they were in. Otherwise it is the copy
+ * nearest the part that lists it.
+ */
+export function heardInPart(after: Timeline, planned: Timeline, item: { mediaId: string; start: number }, source: number, part: TimeRange): number | undefined {
+  const now = copiesOf(after, item.mediaId, source), were = copiesOf(planned, item.mediaId, source);
+  const which = now.length === were.length ? were.findIndex(at => Math.abs(at - item.start) < .01) : -1;
+  if (which >= 0) return now[which];
+  const away = (at: number) => Math.max(part.start - at, at - part.end, 0);
+  return now.sort((a, b) => away(a) - away(b))[0];
+}
 
 export function createDialoguePartLeftovers(deps: DialoguePartLeftoversDeps) {
   const { client, projectId, session, errors, silencesAsked } = deps;
@@ -61,7 +78,7 @@ export function createDialoguePartLeftovers(deps: DialoguePartLeftoversDeps) {
     const scope = range ?? spanOf(decided);
     const transcripts = await playedWords(tl, id => `failed to read the words of ${id} for the silences a part keeps`, false);
     // From the silence length the pass last asked the closing check for, so both list the same stretches.
-    return keptSilences(tl, timelineWords(tl, transcripts, scope), decided, silencesAsked());
+    return keptSilences(tl, timelineWords(tl, transcripts, scope), [...decided, ...await session.unreadSound(tl)], silencesAsked());
   }
 
   /**
@@ -70,8 +87,8 @@ export function createDialoguePartLeftovers(deps: DialoguePartLeftoversDeps) {
    * went unread. Each save lists a thing once; a pause comes back only if it now plays a different length.
    */
   const listed = new Set<string>();
-  const listing = (kind: string, mediaId: string, source: number, seconds?: number) =>
-    `${kind}/${mediaId}/${source.toFixed(1)}${seconds === undefined ? "" : `/${seconds.toFixed(1)}`}`;
+  const listing = (kind: string, mediaId: string, source: number, seconds?: number, copy = 0) =>
+    `${kind}/${mediaId}/${source.toFixed(1)}${seconds === undefined ? "" : `/${seconds.toFixed(1)}`}${copy ? `/${copy}` : ""}`;
   const fresh = (...thing: Parameters<typeof listing>) => !listed.has(listing(...thing));
   /** Only what a save actually returns counts as listed: items trimmed to fit resultChars stay fresh for the next save. */
   const candidate = <T>(item: T, ...key: Parameters<typeof listing>) => ({ item, key: listing(...key) });
@@ -86,7 +103,7 @@ export function createDialoguePartLeftovers(deps: DialoguePartLeftoversDeps) {
     // short pieces are read on the same words.
     const transcripts = await playedWords(tl, id => `failed to read the words of ${id} for what a part still plays`, true);
     // A range staged for review still plays until the editor approves it.
-    return { ...partLeftovers(timelineWords(tl, transcripts, scope), decisions.filter(d => !d.review), kept, transcripts, pausesFrom ?? PAUSE_FLOOR_SECONDS), transcripts };
+    return { ...partLeftovers(timelineWords(tl, transcripts, scope), decisions.filter(d => !d.review), [...kept, ...await session.unreadSound(tl)], transcripts, pausesFrom ?? PAUSE_FLOOR_SECONDS), transcripts };
   }
 
   /** The version a part continues on, read once however many lists are placed on it. */
@@ -98,14 +115,21 @@ export function createDialoguePartLeftovers(deps: DialoguePartLeftoversDeps) {
     return read;
   };
 
-  /** Where those silences sit on the version the pass continues on, longest thirty at most, in playback order. */
-  async function placeSilences(found: Awaited<ReturnType<typeof passedSilences>>, version: string, planned: Timeline) {
-    if (!found.length) return [];
+  /** Where those silences the pass hasn't listed sit on the version it continues on, `partOn` its stretch there, longest thirty at most, in playback order. */
+  async function placeSilences(found: Awaited<ReturnType<typeof passedSilences>>, version: string, planned: Timeline, partOn: (after: Timeline) => TimeRange) {
+    const unlisted = found.flatMap(k => {
+      // Each copy of a wait is its own to decide, the opening's and the talk's. Counted from the last, the talk's keeps
+      // its number when the opening's comes out.
+      const copy = copiesOf(planned, k.mediaId, k.source.start).filter(at => at > k.start + .01).length;
+      const key = ["silence", k.mediaId, k.source.start, k.seconds, copy] as const;
+      return fresh(...key) ? [{ k, key }] : [];
+    });
+    if (!unlisted.length) return [];
     const after = await timelineAt(version, planned);
-    return found.flatMap(k => {
-      const at = sourceToTimeline(after, k.mediaId, k.source.start).find(p => p.audible)?.time;
-      return at === undefined ? [] : [{ at, seconds: k.seconds, after: k.after, before: k.before, ...(k.afterWord !== undefined && { afterWord: k.afterWord }) }];
-    }).sort((a, b) => b.seconds - a.seconds).slice(0, 30).sort((a, b) => a.at - b.at);
+    return unlisted.flatMap(({ k, key }) => {
+      const at = heardInPart(after, planned, k, k.source.start, partOn(after));
+      return at === undefined ? [] : [candidate({ at, seconds: k.seconds, after: k.after, before: k.before, ...(k.afterWord !== undefined && { afterWord: k.afterWord }) }, ...key)];
+    }).sort((a, b) => b.item.seconds - a.item.seconds).slice(0, 30).sort((a, b) => a.item.at - b.item.at);
   }
 
   /** Quiet words still playing in the submitted part. Compare levels on the recording the editor actually hears. */
@@ -113,7 +137,7 @@ export function createDialoguePartLeftovers(deps: DialoguePartLeftoversDeps) {
     const { media } = await client.media(projectId);
     const firstStream = (clip: MediaClip) => {
       const asset = media.find(m => m.id === clip.mediaId);
-      return asset && asset.kind !== "image" && asset.hasAudio !== false && (dialogueAudioStream(clip) ?? dialogueAudioStream(asset) ?? 0) === 0;
+      return asset && asset.kind !== "image" && asset.hasAudio !== false && clipAudioStream(clip, asset) === 0;
     };
     const clips = audibleMediaClips(tl).filter(c => firstStream(c) && rangesOverlap(span, { start: c.timelineIn, end: clipEnd(c) }));
     const candidates = (await Promise.all(clips.map(async clip => {

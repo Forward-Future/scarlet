@@ -1,9 +1,10 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { cutDetail, unmatchedInReference, type CutDetail } from "../src/cutDetail.ts";
 import type { PacingSummary } from "../src/metrics.ts";
+import { summarize } from "../src/run.ts";
 import { RUBRIC, type Score } from "../src/score.ts";
 import {
   card, compareFigure, configSlug, EDITORIAL_IDS, eligibleTrials, factors as scoreFactors, FACTORS, ledgerPct, loadSide,
@@ -260,6 +261,23 @@ describe("cutDetail", () => {
     expect(unmatchedInReference(take, editor, [["thanks", "to", "our", "sponsor"]])).toEqual([]);
     expect(unmatchedInReference(take, editor, [["show", "you", "the", "new", "model", "today"]])).toEqual([]);
   });
+
+  it("finds a join only where Scarlet took words out, not across words left unscored", () => {
+    const flagged = (line: string, scarlet: typeof all, editor: typeof all, unscored: { start: number; end: number }) => {
+      const { doubled, halfSentence } = cutDetail(said(line), all, scarlet, editor, { unscored: [unscored] }).joins!;
+      return { doubled: doubled.map(j => j.text), halfSentence: halfSentence.map(j => j.text) };
+    };
+    // Scarlet plays every word. The editor cut the ones before a stretch that isn't scored.
+    expect(flagged("We start. Now I like this very much. This is next.", all, [{ start: 0, end: 2 }, { start: 4, end: 60 }], { start: 4, end: 8 }))
+      .toEqual({ doubled: [], halfSentence: [] });
+    const line = "We like this because it is very good this is next.", editor = [{ start: 0, end: 2 }, { start: 3, end: 60 }];
+    expect(flagged(line, all, editor, { start: 3, end: 8 })).toEqual({ doubled: [], halfSentence: [] });
+    // Scarlet cut “good”: “very” plays before “this is next”, and what the published video plays there isn't known.
+    expect(flagged(line, [{ start: 0, end: 7 }, { start: 8, end: 60 }], editor, { start: 3, end: 7 })).toEqual({ doubled: [], halfSentence: [] });
+    // With those words out too, Scarlet does join “this” to “this”.
+    expect(flagged(line, [{ start: 0, end: 3 }, { start: 8, end: 60 }], editor, { start: 9, end: 11 }))
+      .toEqual({ doubled: ["We like this ‖ this is next."], halfSentence: [] });
+  });
 });
 
 describe("card", () => {
@@ -341,6 +359,26 @@ describe("scorecardMarkdown", () => {
     expect(md).toContain("| Short tightenings left in | 2 |");
     expect(md).toContain("No ± where a side has one pass on each recording");
     expect(md).toContain("With fewer than three");
+  });
+
+  it("says a known mistake counts as right by the words that play there, not by asking about it", () => {
+    const row = scorecardMarkdown([card("main", [{ caseId: "a", score: score({ moments: ["asked"] }) }])]).split("\n").find(l => l.startsWith("| Known mistakes |"));
+    expect(row).toContain("| 0% |");
+    expect(row).not.toContain("asked");
+  });
+
+  it("compares two sides over the recordings both have a figure for", () => {
+    const side = (label: string, onB: Score) => card(label, [{ caseId: "a", score: withDetail(score(), detail()) }, { caseId: "b", score: onB }]);
+    // The change is main on recording a. On b it made none of the editor's cuts, so it has no pause there to compare with main's loose ones.
+    const loose = scorecardMarkdown([side("main", withDetail(score({ spaces: [250, 250] }), detail())), side("change", withDetail(score({ spaces: [] }), detail()))]);
+    expect(loose).toContain("| Space at a cut | 75% | 75% | same (no ±) |");
+    expect(loose).toMatch(/\| \*\*Editorial match\*\* \| \*\*([\d.]+)%\*\* \| \*\*\1%\*\* \| same/);
+    // Each side's own table still says what was measured where.
+    expect(loose.split("## main, by recording")[1]).toContain("| b |");
+    // Nor do the counts: main left two retakes in on b, where the change's cut couldn't be read against the recording's words.
+    const counted = scorecardMarkdown([side("main", withDetail(score(), detail({ left: [8, 8] }))), side("change", score())]);
+    expect(counted).toContain("| **Craft mistakes per 10 finished min** | 0 | 0 | same (no ±) |");
+    expect(counted).toContain("| Retake left in | 0 | 0 | same (no ±) |");
   });
 });
 
@@ -443,4 +481,23 @@ describe("scorecard guards and eligibility", () => {
     expect(noRef.overall).toBeNull();
     expect(scorecardMarkdown([noRef])).toContain("| **Overall** | – |");
   });
+
+  it("writes a run's scorecard when one configuration finished no pass on a recording another did", () => withTmpRun(dir => {
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    try {
+      const rows = [["codex:m:medium", "ep1"], ["codex:m:medium", "ep2"], ["gemini:g:medium", "ep1"], ["gemini:g:medium", "ep2"]].map(([config, caseId], i) => {
+        const [agent, model, effort] = config!.split(":"), taskId = `tsk_${i}`, folder = join(dir, caseId!, configSlug(config!), "trial-1");
+        if (i === 3) return { caseId, config, trial: 1, state: "failed", taskId };
+        mkdirSync(folder, { recursive: true });
+        writeFileSync(join(folder, "evaluation.json"), JSON.stringify(mkEval({ taskId, caseId, config: { agent, model, effort } })));
+        return { caseId, config, trial: 1, state: "done", taskId, headline: {} };
+      });
+      writeFileSync(join(dir, "trials.json"), JSON.stringify(rows));
+      summarize(dir, "Run");
+      const text = readFileSync(join(dir, "scorecard.md"), "utf8");
+      expect(text).toContain("finished on different recordings");
+      expect(text).toContain("**codex:m:medium**: 2 passes on ep1, ep2");
+      expect(text).toContain("**gemini:g:medium**: 1 pass on ep1");
+    } finally { log.mockRestore(); }
+  }));
 });

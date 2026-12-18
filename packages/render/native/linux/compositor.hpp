@@ -182,16 +182,13 @@ public:
         if (first) --first;
         else clear(target, request);
         done.clear();
-        bool recorded = false; // A check shifts the colors of a recording and everything over it.
-        for (size_t i = 0; i < first; ++i) recorded |= request.check && inputs[i].kind;
         for (size_t i = first; i < count; ++i) {
             const auto& layer = layers[i];
             auto& from = inputs[i];
             if (!from.main) continue;
-            recorded |= request.check && from.kind;
             if (layer.softs) soften(from, request.softs.data() + layer.firstSoft, layer.softs);
             if (untouched(i)) copy(target, request, *from.surface, from);
-            else launch(target, request, layer, from, recorded);
+            else launch(target, request, layer, from);
         }
     }
 
@@ -271,7 +268,7 @@ private:
         checked(api.copyLater(&rows, nullptr), "copy a picture");
     }
 
-    void launch(const Target& target, const Request& request, const Layer& layer, const Input& from, bool recorded) {
+    void launch(const Target& target, const Request& request, const Layer& layer, const Input& from) {
         const bool mixes = layer.blend != Blend::Normal, coded = !target.rgb && !mixes;
         const auto shadow = layer.shadowOr(request.height);
         LayerValues v{};
@@ -324,7 +321,6 @@ private:
         v.kind = from.kind;
         v.blend = int(layer.blend);
         v.most = request.check ? 64 : 0;
-        v.shift = recorded;
         v.main = from.main;
         v.chroma = from.chroma;
         const bool deep = from.surface && from.surface->deep;

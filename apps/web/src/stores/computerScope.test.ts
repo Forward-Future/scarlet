@@ -155,3 +155,22 @@ it("saves the editor's own skill changes on this computer from a project on anot
   expect(asked.filter(a => !a.startsWith("GET"))).toEqual(["POST here skills"]);
   expect(w.skills.getState().skills.map(s => s.name)).toContain("punch-ins");
 });
+
+it("saves and deletes a LUT on this computer from a project on another one", async () => {
+  await remoteWindow();
+  const lut = { id: "lut_warm", name: "Warm", fileName: "Warm.cube", path: "lut_warm.cube", createdAt: "2026-12-01T00:00:00Z" };
+  const asked: string[] = [];
+  vi.stubGlobal("fetch", vi.fn(async (input: string, init?: RequestInit) => {
+    const there = input.includes(`/api/devices/to/${STUDIO}/`);
+    asked.push(`${init?.method ?? "GET"} ${there ? "studio" : "here"} ${input.replace(/^.*\/api\/|\?.*$/g, "")}`);
+    // The link to another computer only reads its LUTs. The two share them by themselves.
+    const body = there ? { error: { code: "forbidden", message: "Do this on Mac Studio." } } : { lut };
+    return new Response(JSON.stringify(body), { status: there ? 403 : 200, headers: { "content-type": "application/json" } });
+  }));
+  const { useLutsStore } = await import("./luts");
+  await useLutsStore.getState().add(new File(["LUT_3D_SIZE 2"], "Warm.cube"));
+  expect(useLutsStore.getState().luts).toEqual([lut]);
+  await useLutsStore.getState().remove(lut.id);
+  expect(useLutsStore.getState().luts).toEqual([]);
+  expect(asked).toEqual(["POST here luts/import", "DELETE here luts/lut_warm"]);
+});

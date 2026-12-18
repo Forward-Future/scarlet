@@ -144,9 +144,51 @@ describe("ops", () => {
       { timelineIn: 2.5, timelineOut: 5, words: [{ text: "one", start: 2.5, end: 3 }, { text: "two", start: 3, end: 4 }, { text: "three", start: 4, end: 5 }] },
     ]);
     caption.words = [{ text: "one", start: 0, end: 1 }];
-    expect(applyOps(base, [{ op: "rippleDelete", start: 0, end: 1 }]).tracks.at(-1)?.clips[0]).toMatchObject({ words: [], text: "" });
+    expect(applyOps(base, [{ op: "rippleDelete", start: 0, end: 1 }]).tracks.at(-1)?.clips).toEqual([]);
     delete caption.words;
     expect(applyOps(base, [{ op: "rippleDelete", start: 0, end: 1 }]).tracks.at(-1)?.clips[0]).toMatchObject({ text: caption.text });
+  });
+
+  it("keeps a caption's corrected text and lines through a cut, without the words that were cut", () => {
+    /** The captions left of one that shows `text` over words said a second each, after a cut. */
+    const after = (text: string, said: string[], start: number, end: number) => {
+      const base = emptyTimeline(projectId);
+      const caption: CaptionClip = { id: "fixed", kind: "caption", enabled: true, timelineIn: 0, timelineOut: said.length + 2, text,
+        words: said.map((word, i) => ({ text: word, start: i, end: i + 1 })) };
+      base.tracks.push({ id: "caps", name: "Captions", kind: "caption", muted: false, hidden: false, clips: [caption] });
+      return applyOps(base, [{ op: "rippleDelete", start, end }]).tracks.at(-1)!.clips.map(c => (c as CaptionClip).text);
+    };
+    const text = "the Nginx team\nshipped it", said = ["the", "engine", "x", "team", "um", "shipped", "it"];
+    // Only the pause after the last word.
+    expect(after(text, said, 7.5, 9)).toEqual([text]);
+    expect(after(text, said, 0, 1)).toEqual(["Nginx team\nshipped it"]);
+    expect(after(text, said, 6, 9)).toEqual(["the Nginx team\nshipped"]);
+    // A corrected name stands for every word it was heard as.
+    expect(after(text, said, 1, 3)).toEqual(["the", "team\nshipped it"]);
+    expect(after(text, said, 2, 9)).toEqual(["the Nginx"]);
+    // The "um" was already left out of the text.
+    expect(after(text, said, 4, 5)).toEqual(["the Nginx team", "shipped it"]);
+    // A word said twice and shown once is still said after one of them is cut.
+    expect(after("I think so", ["I", "I", "think", "so"], 0, 1)).toEqual(["I think so"]);
+    expect(after("I think so", ["I", "I", "think", "so"], 1, 2)).toEqual(["I", "think so"]);
+    // Lines written without spaces.
+    expect(after("我们今天发布了", ["我们", "今天", "发布", "了"], 1, 2)).toEqual(["我们", "发布了"]);
+  });
+
+  it("leaves no empty caption where a cut took the last of its words", () => {
+    const base = emptyTimeline(projectId);
+    // Each line stays up two seconds past its last word, to be read.
+    const line = (id: string, start: number, said: string[]): CaptionClip => ({ id, kind: "caption", enabled: true, timelineIn: start, timelineOut: start + said.length + 2,
+      text: said.join(" "), words: said.map((text, i) => ({ text, start: start + i, end: start + i + 1 })) });
+    base.tracks.push({ id: "caps", name: "Captions", kind: "caption", muted: false, hidden: false, clips: [line("first", 0, ["one", "two"]), line("second", 4, ["three"])] });
+    const left = (...cuts: Array<[number, number]>) => applyOps(base, cuts.map(([start, end]) => ({ op: "rippleDelete", start, end }))).tracks.at(-1)!.clips
+      .map(c => [c.id, c.timelineIn, clipEnd(c), (c as CaptionClip).text]);
+    // While it's only held to be read.
+    expect(left([2.5, 3])).toEqual([["first", 0, 2.5, "one two"], ["second", 3.5, 6.5, "three"]]);
+    // All it says.
+    expect(left([3.5, 5.5])).toEqual([["first", 0, 3.5, "one two"]]);
+    // Several cuts at once.
+    expect(left([5.5, 6], [2.5, 3])).toEqual([["first", 0, 2.5, "one two"], ["second", 3.5, 5, "three"]]);
   });
 
   it("rejects caption clips on video tracks", () => {
@@ -189,6 +231,16 @@ describe("diff", () => {
 });
 
 describe("otio", () => {
+  it("gives a graphic with sound of its own a sound track, and a silent one none", () => {
+    const project = createProject("Test", { fps: 25 });
+    project.media.push({ id: "whoosh", kind: "graphic", name: "whoosh.mov", path: "whoosh.mov", duration: 4, hasAudio: true },
+      { id: "card", kind: "graphic", name: "card.mov", path: "card.mov", duration: 4 });
+    const tl = emptyTimeline(project.id);
+    tl.tracks[0]!.clips = [makeMediaClip("card", 0, 2, 0, { id: "silent" }), makeMediaClip("whoosh", 0, 2, 2, { id: "heard" })];
+    const otio = toOtio(project, tl) as { tracks: { children: Array<{ name: string; children: Array<{ name: string }> }> } };
+    expect(otio.tracks.children.find(t => t.name === "V1 sound")?.children.map(c => c.name).filter(Boolean)).toEqual(["heard"]);
+  });
+
   it("exports a valid-looking document", () => {
     const project = createProject("Test");
     project.media.push({ id: "m1", kind: "video", name: "a.mp4", path: "a.mp4", duration: 60, fps: 30 });
@@ -412,6 +464,21 @@ describe("captions", () => {
     expect(cues[0]!.end).toBe(0.5);
     // 10 characters wants 1 s from 0.5 s: held to 1.5 s, past its last word.
     expect(cues[1]!.end).toBeCloseTo(1.5, 10);
+  });
+  it("writes words together in scripts without spaces, and knows the end of a sentence in any script", () => {
+    const cues = (said: string[], maxChars = 80) => captionsFromWords(said.map((text, i) => ({ text, start: i * 0.3, end: (i + 1) * 0.3 })),
+      { maxWords: 14, maxChars, sentences: true }).map(c => c.text);
+    expect(cues(["大家好，", "今天", "我们", "来", "剪", "一段", "视频。", "然后", "看看", "效果", "怎么样？", "好的。"]))
+      .toEqual(["大家好，今天我们来剪一段视频。", "然后看看效果怎么样？", "好的。"]);
+    expect(cues(["コーヒー", "を", "いれます！", "「はい。」", "では", "始めます。"])).toEqual(["コーヒーをいれます！", "「はい。」", "では始めます。"]);
+    expect(cues(["วันนี้", "เรา", "จะ", "ตัดต่อ", "วิดีโอ"])).toEqual(["วันนี้เราจะตัดต่อวิดีโอ"]);
+    // A word in another script keeps its spaces, and Korean is written with them.
+    expect(cues(["我们", "用", "Python", "写", "“代码”", "吧。"])).toEqual(["我们用 Python 写“代码”吧。"]);
+    expect(cues(["오늘은", "영상을", "편집합니다.", "네."])).toEqual(["오늘은 영상을 편집합니다.", "네."]);
+    expect(cues(["नमस्ते", "दोस्तों।", "शुरू", "करें।"])).toEqual(["नमस्ते दोस्तों।", "शुरू करें।"]);
+    expect(cues(["هل", "هذا", "جيد؟", "نعم"])).toEqual(["هل هذا جيد؟", "نعم"]);
+    // Only the characters written count toward a cue's length.
+    expect(cues(["大家", "今天", "我们", "来"], 6)).toEqual(["大家今天我们", "来"]);
   });
   it("ends a full cue before the next one even while an earlier word continues", () => {
     const words = [

@@ -185,6 +185,23 @@ function overlappingPairs(track: Track): Array<{ seconds: number; clips: [Clip, 
   return [...pairs.values()];
 }
 
+/**
+ * A clip an edit `placed` that plays over others of its track for longer on `cur` than on `made`, the version the edit
+ * made: something else went to the same place since.
+ */
+export function placedOver(placed: ReadonlySet<string>, made: Timeline, cur: Timeline, fps: number): Clip | undefined {
+  if (!placed.size) return;
+  const overlaps = (tl: Timeline) => {
+    const seconds = new Map<string, number>();
+    for (const pair of tl.tracks.flatMap(overlappingPairs)) {
+      for (const { id } of pair.clips) seconds.set(id, (seconds.get(id) ?? 0) + pair.seconds);
+    }
+    return seconds;
+  };
+  const now = overlaps(cur), was = overlaps(made);
+  return cur.tracks.flatMap(t => t.clips).find(({ id }) => placed.has(id) && (now.get(id) ?? 0) > (was.get(id) ?? 0) + 0.5 / fps);
+}
+
 /** Index the enabled clips by recording for repeated footage matches on one track. */
 function indexClipsPlaying(track: Track | undefined, fps: number) {
   const clips = track?.clips.filter(c => c.enabled !== false) ?? [];

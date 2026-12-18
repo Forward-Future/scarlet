@@ -6,6 +6,7 @@ import { Id } from "@scarlet/timeline";
 import { CompleteTaskRequest, CreateTaskRequest, ExpectedQuestion, matchesExpectedQuestion, QuestionChoices, questionChoicesOf, EDITING_TOOL_GROUPS, isHandOff, isStyleGuideEdit, PictureMarks, queueWaits, RecordTaskUsageRequest, RepeatAuditRequest, RewordTaskRequest, RunChoice, TaskAttachment, TaskEvent, TaskState, UsageGroupBy, type Task } from "@scarlet/shared";
 import type { AppEnv } from "../auth.js";
 import type { Ctx } from "../context.js";
+import { linkedDevices } from "../devices/links.js";
 import { fromLinkedComputer } from "../devices/origin.js";
 import { badRequest, conflict } from "../errors.js";
 import { waitFor } from "../events.js";
@@ -251,12 +252,13 @@ export function taskRoutes(ctx: Ctx) {
       if (queuedOnly && !FINISHED_TASK.has(task.state) && task.state !== "queued") {
         throw conflict("already_started", "Scarlet has already started on this request.");
       }
-      // A connection drop can put the run back in line while Stop is on its way.
-      // Follow only its automatic reconnect, never a retry the editor started later.
+      // A dropped connection, a quit or a lost worker can put the run back in line while Stop is on its way.
+      // Follow only the attempts Scarlet started by itself, never a retry the editor started later. One saved before
+      // resumedByScarlet has only its raised reconnect count to tell it by.
       while (!queuedOnly && task.state === "failed" && task.retryTaskId) {
         const next = ctx.repos.tasks.get(task.retryTaskId);
         if (next?.projectId !== task.projectId || next.resumeRootId !== (task.resumeRootId ?? task.id) ||
-            next.reconnects !== (task.reconnects ?? 0) + 1) break;
+            !(next.resumedByScarlet || next.reconnects === (task.reconnects ?? 0) + 1)) break;
         task = next;
       }
       return { task: cancelTask(ctx, task, { withdrawn: c.req.query("withdrawn") === "1" }) };
@@ -294,8 +296,9 @@ export function taskRoutes(ctx: Ctx) {
   r.post("/tasks/:taskId/answer", async (c) => {
     const body = await jsonBody(c, RunChoice.extend({
       expectedQuestion: ExpectedQuestion.optional(),
-      text: z.string().trim().max(8000).default(""),
+      text: z.string().trim().default(""),
       skillIds: z.array(z.string().min(1)).optional(),
+      styleGuideIds: z.array(Id).optional(),
       attachments: z.array(TaskAttachment).max(20).optional(),
       mediaIds: z.array(Id).max(20).optional(),
       pictureMarks: PictureMarks.optional(),
@@ -345,13 +348,16 @@ export function taskRoutes(ctx: Ctx) {
       // A saved session has a frozen skill library and only receives the reply text and media references.
       // Rebuild the full request (including prior saves and Q&A) when the editor supplies new instructions or files.
       // Revoke even before the host reports its session id, so a late question callback can't undo this.
-      if (switched || attached?.length || body.skillIds?.some(id => !task.context.skillIds?.includes(id))) {
+      if (switched || attached?.length || body.skillIds?.some(id => !task.context.skillIds?.includes(id))
+        || body.styleGuideIds?.some(id => !task.context.styleGuideIds?.includes(id))) {
         prepared.session = undefined;
         prepared.sessionWorkspaceId = undefined;
         prepared.sessionRevokedFor = task.startedAt;
       }
       if (fromLinkedComputer()) prepared.context = { ...prepared.context, fromLinkedComputer: true };
       if (body.skillIds?.length) prepared.context = { ...prepared.context, skillIds: [...new Set([...(prepared.context.skillIds ?? []), ...body.skillIds])] };
+      // Captions take the first style's look, so the one the editor just named goes ahead of the request's own.
+      if (body.styleGuideIds?.length) prepared.context = { ...prepared.context, styleGuideIds: [...new Set([...body.styleGuideIds, ...(prepared.context.styleGuideIds ?? [])])] };
       if (attached) {
         const kept = prepared.context.attachments ?? [];
         const files = [...kept, ...attached.filter(a => !kept.some(k => k.id === a.id))];
@@ -502,13 +508,15 @@ export function taskRoutes(ctx: Ctx) {
       queued: waiting,
       exports: count(`SELECT count(*) AS n FROM renders WHERE ${live} AND state IN ('queued','running','done') AND json_extract(json, '$.export.owner') IS NOT NULL`)
         + count(`SELECT count(*) AS n FROM youtube_uploads WHERE ${live} AND state IN ('queued','rendering','uploading')`),
+      // Files on their way to another computer. One that is paused, or waits for that computer, isn't moving.
+      sends: linkedDevices(ctx)?.sends.list().filter(send => send.state === "sending").length ?? 0,
     });
   });
 
   r.post("/tasks/:taskId/complete", async (c) => {
     const body = await jsonBody(c, CompleteTaskRequest);
     const id = c.req.param("taskId");
-    if (body.state === "cancelled" && body.interrupted) return c.json({ task: interruptTask(ctx, id, body.ifStartedAt, !body.engineLost) });
+    if (body.state === "cancelled" && body.interrupted) return c.json({ task: interruptTask(ctx, id, body.ifStartedAt, !body.engineLost, body.sessionId) });
     const candidate = body.state === "done" ? requireTask(id) : undefined;
     const prepared = candidate?.kind === "watch_review_check" && !FINISHED_TASK.has(candidate.state)
       && (!body.ifStartedAt || candidate.startedAt === body.ifStartedAt)

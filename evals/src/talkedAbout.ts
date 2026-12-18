@@ -16,9 +16,10 @@
  */
 import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
-import { createServer, type IncomingMessage } from "node:http";
+import { createServer, type IncomingMessage, type RequestListener } from "node:http";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { isDeepStrictEqual } from "node:util";
 import { cli, isMain, main } from "./args.ts";
 import type { Timeline } from "../../packages/timeline/src/index.ts";
 import { ffmpegPath } from "./evidence.ts";
@@ -270,6 +271,11 @@ async function readScreens(file: string, times: readonly number[], cache: string
   return { screens: screensOf(pictures), pictures };
 }
 
+/** Whether a request comes from the page this serves: any other page open in the browser can send one here too. */
+function fromPage({ headers: { host = "", origin } }: IncomingMessage): boolean {
+  return /^(?:127\.0\.0\.1|localhost)(?::\d+)?$/.test(host) && (!origin || origin === `http://${host}`);
+}
+
 async function body(req: IncomingMessage): Promise<unknown> {
   let text = "";
   for await (const chunk of req) { text += chunk; if (text.length > 1 << 20) throw new Error("too large"); }
@@ -289,6 +295,93 @@ export function checkLabel(v: unknown): Omit<TalkedLabel, "at"> {
   if ([boxes.length > 0, !!l.none, !!l.hide].filter(Boolean).length > 1) throw new Error("a sentence is boxes, nothing on screen or don't show the screen, one of them");
   if (boxes.length && boxes.every(b => b.wider)) throw new Error("a wider view needs the main thing marked too");
   return { from: l.from!, to: l.to!, text: l.text.slice(0, 2000), boxes, ...(l.none && { none: true as const }), ...(l.hide && { hide: true as const }) };
+}
+
+type Stretch = Pick<Sentence, "from" | "to">;
+/**
+ * Whether two stretches are the same sentence: a later cut or a new transcription moves where one starts and ends. One
+ * word of no length has only its start to go by.
+ */
+const sameSentence = (a: Stretch, b: Stretch) =>
+  a.from === b.from || Math.min(a.to, b.to) - Math.max(a.from, b.from) > Math.min(a.to - a.from, b.to - b.from) / 2;
+/**
+ * What a sentence is marked with, placed where it starts and ends now. Every mark of it counts in the score, so all of
+ * them show: one whose halves were marked apart while a cut split it has the boxes of both. If any of them says the
+ * screen mustn't be shown, that comes first.
+ */
+function markOf(labels: readonly TalkedLabel[], { from, to, text }: Sentence): Omit<TalkedLabel, "at"> | undefined {
+  const marks = labels.filter(l => sameSentence(l, { from, to }));
+  if (!marks.length) return undefined;
+  const hide = marks.some(l => l.hide), boxes = hide ? [] : marks.flatMap(l => l.boxes);
+  return { from, to, text, boxes: boxes.filter((b, n) => boxes.findIndex(o => isDeepStrictEqual(o, b)) === n),
+    ...(hide && { hide: true as const }), ...(!hide && !boxes.length && marks.some(l => l.none) && { none: true as const }) };
+}
+/** The marks with a sentence's new one in place of all it had. Of a sentence cut in two since, the other half keeps its mark. */
+function withMark(labels: readonly TalkedLabel[], label: TalkedLabel, offered: readonly Sentence[]): TalkedLabel[] {
+  const others = offered.filter(s => !sameSentence(s, label));
+  return [...labels.flatMap(l => !sameSentence(l, label) ? [l]
+    : others.filter(s => sameSentence(l, s)).map(({ from, to, text }) => ({ ...l, from, to, text }))), label];
+}
+
+/** What the page is opened on. `saved` changes as marks come in, and `save` writes it. */
+interface Marking {
+  found: { project: { name: string }; camera: { file: string; duration: number }; screen: { file: string; name: string; width: number; height: number; duration: number } };
+  offered: ReadonlyArray<Sentence & { screen: number }>;
+  order: ReadonlyArray<{ index: number; round: number }>;
+  saved: TalkedFile;
+  save(): void;
+}
+
+/** Answers the page: itself, what it shows, and the marks it sends back. */
+export function servePage({ found, offered, order, saved, save }: Marking): RequestListener {
+  return async (req, res) => {
+    if (!fromPage(req)) {
+      res.writeHead(403, { "Content-Type": "text/plain" }).end("Open the page at the address the script printed.");
+      return;
+    }
+    try {
+      const url = new URL(req.url ?? "/", "http://127.0.0.1");
+      if (req.method === "GET" && url.pathname === "/") {
+        res.writeHead(200, { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" });
+        res.end(PAGE);
+      } else if (req.method === "GET" && url.pathname === "/session") {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ project: found.project.name, screen: { name: found.screen.name, width: found.screen.width, height: found.screen.height, duration: found.screen.duration },
+          sentences: offered, order, offset: saved.offset, labels: offered.flatMap(s => markOf(saved.labels, s) ?? []) }));
+      } else if (req.method === "GET" && url.pathname === "/frame.jpg") {
+        const at = Number(url.searchParams.get("t"));
+        if (!finite(at, 0, found.screen.duration)) throw new Error("bad time");
+        const picture = await frame(found.screen.file, at);
+        res.writeHead(200, { "Content-Type": "image/jpeg", "Cache-Control": "max-age=3600" }).end(picture);
+      } else if (req.method === "GET" && url.pathname === "/voice.aac") {
+        const from = Number(url.searchParams.get("from")), to = Number(url.searchParams.get("to"));
+        if (!finite(from, 0, found.camera.duration) || !finite(to, from, found.camera.duration + 1)) throw new Error("bad stretch");
+        const voice = await sound(found.camera.file, from, to);
+        res.writeHead(200, { "Content-Type": "audio/aac", "Cache-Control": "max-age=3600" }).end(voice);
+      } else if (req.method === "POST" && url.pathname === "/label") {
+        const label = checkLabel(await body(req));
+        // Stepping past a sentence sends back the mark it shows. Only a changed one is a new mark: the rest stay as they
+        // were made, over words that another cut of the recording may still play.
+        if (!isDeepStrictEqual(label, markOf(saved.labels, label))) {
+          const before = saved.labels;
+          saved.labels = withMark(before, { ...label, at: new Date().toISOString() }, offered);
+          // One that didn't reach the file isn't kept here either: sent again, it would look unchanged and never be written.
+          try { save(); } catch (err) { saved.labels = before; throw err; }
+        }
+        res.writeHead(204).end();
+      } else if (req.method === "POST" && url.pathname === "/offset") {
+        const { offset } = await body(req) as { offset?: unknown };
+        if (!finite(offset, -3600, 3600)) throw new Error("bad offset");
+        saved.offset = Math.round((offset as number) * 1000) / 1000;
+        save();
+        res.writeHead(204).end();
+      } else {
+        res.writeHead(404).end();
+      }
+    } catch (err) {
+      res.writeHead(400, { "Content-Type": "text/plain" }).end((err as Error).message);
+    }
+  };
 }
 
 if (isMain(import.meta.url)) {
@@ -312,42 +405,7 @@ if (isMain(import.meta.url)) {
     // Asked in the order that keeps each example unlike the ones before it.
     const order = exampleOrder(offered, kept.map(s => s.picture), found.video ? offered.map(s => shownWhile(found.video!, found.camera.id, found.screen.id, s)) : []);
     const save = () => writeJson(path, { ...saved, labels: [...saved.labels].sort((a, b) => a.from - b.from) });
-    const server = createServer(async (req, res) => {
-      try {
-        const url = new URL(req.url ?? "/", "http://127.0.0.1");
-        if (req.method === "GET" && url.pathname === "/") {
-          res.writeHead(200, { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" });
-          res.end(PAGE);
-        } else if (req.method === "GET" && url.pathname === "/session") {
-          res.writeHead(200, { "Content-Type": "application/json" });
-          res.end(JSON.stringify({ project: found.project.name, screen: { name: found.screen.name, width: found.screen.width, height: found.screen.height, duration: found.screen.duration },
-            sentences: offered, order, offset: saved.offset, labels: saved.labels }));
-        } else if (req.method === "GET" && url.pathname === "/frame.jpg") {
-          const at = Number(url.searchParams.get("t"));
-          if (!finite(at, 0, found.screen.duration)) throw new Error("bad time");
-          res.writeHead(200, { "Content-Type": "image/jpeg", "Cache-Control": "max-age=3600" }).end(await frame(found.screen.file, at));
-        } else if (req.method === "GET" && url.pathname === "/voice.aac") {
-          const from = Number(url.searchParams.get("from")), to = Number(url.searchParams.get("to"));
-          if (!finite(from, 0, found.camera.duration) || !finite(to, from, found.camera.duration + 1)) throw new Error("bad stretch");
-          res.writeHead(200, { "Content-Type": "audio/aac", "Cache-Control": "max-age=3600" }).end(await sound(found.camera.file, from, to));
-        } else if (req.method === "POST" && url.pathname === "/label") {
-          const label = { ...checkLabel(await body(req)), at: new Date().toISOString() };
-          saved.labels = [...saved.labels.filter(l => Math.abs(l.from - label.from) > 1e-3), label];
-          save();
-          res.writeHead(204).end();
-        } else if (req.method === "POST" && url.pathname === "/offset") {
-          const { offset } = await body(req) as { offset?: unknown };
-          if (!finite(offset, -3600, 3600)) throw new Error("bad offset");
-          saved.offset = Math.round((offset as number) * 1000) / 1000;
-          save();
-          res.writeHead(204).end();
-        } else {
-          res.writeHead(404).end();
-        }
-      } catch (err) {
-        res.writeHead(400, { "Content-Type": "text/plain" }).end((err as Error).message);
-      }
-    });
+    const server = createServer(servePage({ found, offered, order, saved, save }));
     const port = Number(values.port ?? 4719);
     await new Promise<void>(resolve => server.listen(port, "127.0.0.1", resolve));
     console.log(`${found.project.name}: ${offered.length} sentences on ${renumber.size} screens, from ${found.from}` +

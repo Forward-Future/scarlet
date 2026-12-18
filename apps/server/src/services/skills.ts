@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { lstatSync, rmdirSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { BUILT_IN_COMMANDS, commandGuides, PROJECT_EDIT_TASK_KINDS, savedLearningIds, Skill, skillCommands, skillExtends, skillGuides, skillInherits, skillLookupLine, takeChanges, textChanges, withOtherWording, type SettleSkillConflictRequest, type SkillConflict, type Task, type UpsertSkillRequest, type User } from "@scarlet/shared";
+import { BUILT_IN_COMMANDS, calledSkill, commandGuides, followsHeader, parseFrontmatter, PROJECT_EDIT_TASK_KINDS, savedLearningIds, Skill, skillCommands, skillExtends, skillGuides, skillInherits, skillLookupLine, takeChanges, textChanges, withOtherWording, type SettleSkillConflictRequest, type SkillConflict, type Task, type UpsertSkillRequest, type User } from "@scarlet/shared";
 import type { Author } from "@scarlet/timeline";
 import { historyLineage, newId } from "@scarlet/timeline";
 import type { Ctx } from "../context.js";
@@ -11,7 +11,8 @@ import { atomicWriteFileSync } from "../util.js";
 import { actorFor, authorName, logActivity, quote } from "./activity.js";
 import { resolveBranchHeader } from "./branches.js";
 
-export { addCommandHeaders, migrateGlobalSkills, retireMergedSkills, seedSkillList, seedSkills } from "./skillSeed.js";
+export { addCommandHeaders, mendSummaries, migrateGlobalSkills, retireMergedSkills, seedSkillList, seedSkills } from "./skillSeed.js";
+export { parseFrontmatter, reviseSkillContent } from "@scarlet/shared";
 
 type MirrorLocation = Pick<Skill, "id" | "name"> & {
   scope: "project" | "personal" | "team";
@@ -55,40 +56,6 @@ export function unmirrorSkill(ctx: Ctx, skill: MirrorLocation) {
   } catch (err) {
     if (!["ENOENT", "ENOTEMPTY", "EEXIST"].includes((err as NodeJS.ErrnoException).code ?? "")) throw err;
   }
-}
-
-/** Parse `name:` / `description:` from YAML-ish frontmatter. */
-export function parseFrontmatter(content: string): { name?: string; description?: string } {
-  const m = /^---\r?\n([\s\S]*?)\r?\n---/.exec(content);
-  if (!m) return {};
-  const out: { name?: string; description?: string } = {};
-  for (const line of m[1]!.split(/\r?\n/)) {
-    const kv = /^(name|description):\s*(.*)$/.exec(line);
-    if (kv) out[kv[1] as "name" | "description"] = kv[2]!.trim().replace(/^["']|["']$/g, "");
-  }
-  return out;
-}
-
-/**
- * A skill's text with a new description and instructions. The model supplies those two; the name and anything else
- * in the header (its category, say) stay as the editor has them.
- */
-export function reviseSkillContent(skill: Pick<Skill, "name" | "content">, draft: { description: string; instructions: string }): string {
-  const header = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(skill.content);
-  // A description the revision left alone stays as it was written.
-  const replaced = parseFrontmatter(skill.content).description === draft.description ? /^(["']?)name\1:/ : /^(["']?)(name|description)\1:/;
-  const kept: string[] = [];
-  let dropping = false;
-  for (const line of header?.[1]!.split(/\r?\n/) ?? []) {
-    // A value can run on over indented lines. They go with their key.
-    if (replaced.test(line)) dropping = true;
-    else if (dropping && (/^[ \t]/.test(line) || !line.trim())) continue;
-    else dropping = false;
-    if (!dropping) kept.push(line);
-  }
-  const description = kept.some(line => /^(["']?)description\1:/.test(line)) ? []
-    : [`description: ${/^\w[\w .,-]*$/.test(draft.description) ? draft.description : JSON.stringify(draft.description)}`];
-  return ["---", `name: ${skill.name}`, ...description, ...kept, "---", "", draft.instructions.trim(), ""].join("\n");
 }
 
 /** The latest request to revise this skill with a prompt, whatever state it is in. */
@@ -153,6 +120,8 @@ export function versionChange(before: string, after: string): string {
 export function skillHistory(ctx: Ctx, skillId: string) {
   const versions = ctx.repos.skillVersions.list(skillId);
   const saves = skillEdits(ctx, skillId).filter(task => task.resultSkillId === skillId);
+  // Read by their words: a save keeps the line endings of what it left alone, so a text put back can have others than it had.
+  const texts = versions.map(v => v.content.replace(/\r\n/g, "\n"));
   return versions.map((v, i) => {
     const before = versions[i - 1];
     if (v.author?.type === "agent" && v.createdAt) {
@@ -165,8 +134,8 @@ export function skillHistory(ctx: Ctx, skillId: string) {
       if (task) return { ...v, note: task.instruction, from: "request" as const };
     }
     if (!before) return { ...v, note: v.author?.type === "scarlet" ? "Came with Scarlet" : "First version" };
-    const same = versions.slice(0, i - 1).findLast(earlier => earlier.content === v.content);
-    return { ...v, note: same ? `Restored v${same.version}` : versionChange(before.content, v.content) };
+    const same = versions[texts.slice(0, i - 1).lastIndexOf(texts[i]!)];
+    return { ...v, note: same ? `Restored v${same.version}` : versionChange(texts[i - 1]!, texts[i]!) };
   });
 }
 
@@ -214,10 +183,12 @@ export function updateSkill(ctx: Ctx, user: User | null, existing: Skill, body: 
     && (body.description === undefined || body.description === existing.description)
     && (body.content === undefined || body.content === existing.content)
     && (body.enabled === undefined || body.enabled === existing.enabled);
+  // A summary that came from the header follows its edits. Keep a separately customized summary.
+  const fromHeader = body.content !== undefined && followsHeader(existing) ? parseFrontmatter(body.content).description : undefined;
   const next = {
     ...existing,
     name: body.name ?? existing.name,
-    description: body.description ?? existing.description,
+    description: body.description ?? fromHeader ?? existing.description,
     content: body.content ?? existing.content,
     enabled: body.enabled ?? existing.enabled,
     favorite: body.favorite !== undefined ? (body.favorite || undefined) : existing.favorite,
@@ -247,12 +218,6 @@ export function updateSkill(ctx: Ctx, user: User | null, existing: Skill, body: 
   return saved;
 }
 
-/** A summary that came from the header follows its edits. Keep a separately customized summary. */
-export function saveSkillText(ctx: Ctx, user: User | null, skill: Skill, content: string): Skill {
-  const followsHeader = skill.description === parseFrontmatter(skill.content).description;
-  return updateSkill(ctx, user, skill, { content, ...(followsHeader && { description: parseFrontmatter(content).description }) });
-}
-
 /** The editor's choice between two wordings of the same lines, edited on two computers. */
 export function settleConflict(ctx: Ctx, user: User | null, skill: Skill, { createdAt, use, change }: SettleSkillConflictRequest): Skill {
   const asked = skill.conflicts?.find(c => c.createdAt === createdAt);
@@ -267,7 +232,7 @@ export function settleConflict(ctx: Ctx, user: User | null, skill: Skill, { crea
   // Nothing but empty lines left to choose between is nothing to ask.
   const asks = content.replace(/\s+/g, "") !== left.replace(/\s+/g, "");
   const conflicts = skill.conflicts!.filter(c => asks || c !== asked);
-  const saved = saveSkillText(ctx, user, { ...skill, conflicts: conflicts.length ? conflicts : undefined }, content);
+  const saved = updateSkill(ctx, user, { ...skill, conflicts: conflicts.length ? conflicts : undefined }, { content });
   if (!asks) return saved;
   const beside = ctx.repos.skillVersions.list(skill.id).at(-1)?.createdAt;
   const next = ctx.repos.skills.put({ ...saved, conflicts: conflicts.map(c => c === asked ? { ...asked, content: left, beside } : c) });
@@ -310,6 +275,7 @@ export function deleteSkill(ctx: Ctx, skill: Skill, user?: User | null) {
   unmirrorSkill(ctx, skill);
   ctx.repos.skillVersions.removeAll(skill.id);
   ctx.repos.skills.remove(skill.id);
+  ctx.bus.publish({ type: "skill.deleted", skillId: skill.id });
 }
 
 const MADE_WITH = "The editor made this video with this skill. What it says they like holds for every change to the video: follow it in what this request touches, and leave the rest of its steps alone.";
@@ -370,7 +336,7 @@ function onDemand(skill: Skill): Skill {
 
 /** A built-in command no enabled skill goes by brings the skills that guide it. */
 function guidesFor(name: string, skills: Skill[]): Skill[] {
-  const named = skills.find(s => s.name === name && s.enabled);
+  const named = calledSkill(name, skills);
   return named ? [named] : BUILT_IN_COMMANDS.some(c => c.name === name) ? commandGuides(name, skills) : [];
 }
 

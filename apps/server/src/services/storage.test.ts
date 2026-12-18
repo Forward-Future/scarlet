@@ -1,16 +1,19 @@
-import { existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, truncateSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, truncateSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { seekableGraphicsSupported } from "@scarlet/render";
+import type { Task } from "@scarlet/shared";
 import { createProject } from "@scarlet/timeline";
 import { createApp, type ScarletApp } from "../app.js";
+import { accessToken } from "../auth.js";
 import * as ffmpeg from "../render/ffmpeg.js";
 import { pcmWavHeader } from "../transcribe/wordAlign.js";
 import * as diskSpace from "./diskSpace.js";
 import { editorFirst } from "./editorFirst.js";
 import { projectRows } from "../devices/projectSnapshot.js";
 import { pictureReader, type VideoMedia } from "./pictureReading.js";
+import { fullProxyVariants, previewIdentity } from "./previewPictures.js";
 import { recordingWav } from "./recordingAudio.js";
 import { removeTrashed } from "./trash.js";
 import { claimProjectCache, clearClaimedCache, missingSource, projectBusy, pruneCaches, segmentFiles, storageProjects, trimForLowDisk } from "./storage.js";
@@ -207,6 +210,66 @@ it("auto-prunes stale previews, old exports, and old unused graphics while keepi
   expect(existsSync(join(ctx.paths.media(id), "med_old_gfx.mov"))).toBe(false);
   expect(existsSync(join(ctx.paths.graphics(id), "gfx_old1"))).toBe(false);
   expect(existsSync(join(ctx.paths.media(id), "med_new_gfx.mov"))).toBe(true);
+});
+
+it("keeps a graphic for as long as the request it was drawn for goes on, also as another run after a restart", async () => {
+  const { ctx } = workspace;
+  const at = new Date(Date.now() - 2 * 3600_000).toISOString();
+  const run = (task: Partial<Task>) => ctx.repos.tasks.put({ projectId: id, kind: "edit", agent: "codex", instruction: "Add a title", createdAt: at,
+    createdBy: { type: "human", name: "Editor" }, context: {}, hostId: null, changeIds: [], question: null, summary: null, ...task } as Task);
+  const drawn = (key: string, taskId: string) => {
+    writeFileSync(join(ctx.paths.media(id), key + ".mov"), "title");
+    ctx.db.prepare("INSERT INTO media (id,project_id,status,json,created_at) VALUES (?,?,?,?,?)").run(key, id, "ready", JSON.stringify({ id: key, kind: "graphic",
+      name: key, path: key + ".mov", provenance: { by: "agent", taskId }, graphic: { source: "graphics/gfx_1/index.html" } }), at);
+  };
+  // Scarlet was closed twice. The run that carries on names the first one, and asked the editor a question.
+  run({ id: "tsk_first", state: "failed", interrupted: true, retryTaskId: "tsk_second" });
+  run({ id: "tsk_second", state: "failed", interrupted: true, resumeRootId: "tsk_first", retryTaskId: "tsk_third" });
+  const asking = run({ id: "tsk_third", state: "waiting_for_user", resumeRootId: "tsk_first", question: "Which title?" });
+  run({ id: "tsk_other", state: "failed" });
+  drawn("med_first", "tsk_first");
+  drawn("med_second", "tsk_second");
+  drawn("med_other", "tsk_other");
+  // Another model drew one for it, and is done.
+  run({ id: "tsk_helper", kind: "hand_off", state: "done", context: { checksTaskId: "tsk_second" } });
+  drawn("med_helper", "tsk_helper");
+  await pruneCaches(ctx);
+  expect(readdirSync(ctx.paths.media(id)).sort()).toEqual(["med_first.mov", "med_helper.mov", "med_second.mov"]);
+  run({ ...asking, state: "done" });
+  await pruneCaches(ctx);
+  expect(readdirSync(ctx.paths.media(id))).toEqual([]);
+});
+
+it("leaves a project on its way to another computer the graphics it doesn't use, which the move has listed", async () => {
+  const { ctx } = workspace;
+  writeFileSync(join(ctx.paths.media(id), "med_draft.mov"), "title");
+  ctx.db.prepare("INSERT INTO media (id,project_id,status,json,created_at) VALUES (?,?,?,?,?)").run("med_draft", id, "ready", JSON.stringify({ id: "med_draft",
+    kind: "graphic", name: "Draft", path: "med_draft.mov", graphic: { source: "graphics/gfx_1/index.html" } }), new Date(Date.now() - 2 * 3600_000).toISOString());
+  ctx.db.exec("CREATE TABLE IF NOT EXISTS linked_outgoing (id TEXT PRIMARY KEY, project TEXT NOT NULL, peer TEXT NOT NULL, state TEXT NOT NULL)");
+  ctx.db.prepare("INSERT INTO linked_outgoing (id, project, peer, state) VALUES ('move', ?, 'laptop', 'copying')").run(id);
+  await pruneCaches(ctx);
+  await pruneCaches(ctx, { freeBytes: 1, minFreeBytes: 2 });
+  expect(readdirSync(ctx.paths.media(id))).toEqual(["med_draft.mov"]);
+  ctx.db.prepare("DELETE FROM linked_outgoing").run();
+  await pruneCaches(ctx);
+  expect(readdirSync(ctx.paths.media(id))).toEqual([]);
+});
+
+it("doesn't wait for the file of a clip the editor removed, only for those the project still has", async () => {
+  const { ctx } = workspace;
+  const preview = join(ctx.paths.renders(id), "rnd_previous.mp4");
+  writeFileSync(preview, "preview");
+  utimesSync(preview, new Date(0), new Date(0));
+  ctx.repos.projects.putMedia(id, { id: "med_take", name: "Wrong take", kind: "video", storage: "linked", path: join(root, "take.mov") }, "ready");
+  const clear = async () => (await workspace.app.request("/api/storage/cleanup", { method: "POST", headers: { Authorization: `Bearer ${accessToken(ctx)}` },
+    body: JSON.stringify({ kind: "cache", projects: [{ id, deletedAt: null }], scopes: ["segments"] }) })).status;
+  expect(await clear()).toBe(409);
+  await pruneCaches(ctx);
+  expect(existsSync(preview)).toBe(true);
+  ctx.db.prepare("UPDATE media SET removed_at = 'now' WHERE id = 'med_take'").run();
+  expect(await clear()).toBe(200);
+  await pruneCaches(ctx);
+  expect(existsSync(preview)).toBe(false);
 });
 
 it("keeps old previews while the originals are offline and can prune them once the drive is back", async () => {
@@ -408,6 +471,63 @@ it("lists and clears a recording's decoded sound with its playback copies, by th
   } finally { space.mockRestore(); decode.mockRestore(); }
 });
 
+it("keeps what the editor just watched, though the system doesn't note that a file was read, and leaves the file as it was", async () => {
+  const { ctx } = workspace;
+  // What the system says of a file's last read stands however often it is read again.
+  const madeAndRead = (dir: string, name: string, made: number, read: number) => {
+    const file = agedFile(dir, name, made);
+    utimesSync(file, new Date(Date.now() - read * HOUR), statSync(file).mtime);
+    return file;
+  };
+  const camera = { id: "med_camera", name: "Camera", kind: "video" as const, path: "camera.mov", duration: 90, fps: 30, width: 1920, height: 1080 };
+  writeFileSync(join(ctx.paths.media(id), camera.path), "original");
+  ctx.repos.projects.putMedia(id, camera, "ready");
+  const part = (name: string) => {
+    const row = { id: name, projectId: id, key: name, version: "v1", kind: "playback", quality: "preview", range: { start: 0, end: 10 }, state: "done",
+      progress: 1, path: name + ".mp4", createdAt: new Date().toISOString() };
+    ctx.db.prepare("INSERT INTO renders VALUES (?,?,?,?,?,?,?,?)").run(name, id, name, row.version, row.kind, row.state, JSON.stringify(row), row.createdAt);
+    return madeAndRead(ctx.paths.renders(id), row.path, 4, 2);
+  };
+  const { local } = await previewIdentity(ctx.paths.media(id), camera);
+  const [whole, smaller] = fullProxyVariants(ctx.paths.proxies(id), [local], camera.height, camera.width).reverse().map(v => v.file);
+  const copy = (file: string) => madeAndRead(ctx.paths.proxies(id), basename(file), 72, 30);
+  const watched = [part("rnd_watched"), copy(whole!)];
+  const unwatched = [part("rnd_unwatched"), copy(smaller!)];
+  // On a drive without clones a part is one file with the section it was made of.
+  linkSync(watched[0]!, join(ctx.paths.segments(id), "a".repeat(64) + ".mp4"));
+  const times = () => watched.map(file => { const { mtimeNs, ctimeNs } = statSync(file, { bigint: true }); return { mtimeNs, ctimeNs }; });
+  const before = times(), withoutWaiting = vi.spyOn(ctx.db, "unsynced");
+  for (const path of ["renders/rnd_watched/file?wait=1", `media/med_camera/playback-cache/file?fileKey=${basename(whole!)}`]) {
+    const response = await workspace.app.request("/api/" + path, { headers: { Authorization: "Bearer " + accessToken(ctx) } });
+    expect(response.status).toBe(200);
+    await response.arrayBuffer();
+  }
+  // Scarlet knows a file it has probed or measured by these. A change to them would have it do so again.
+  expect(times()).toEqual(before);
+
+  // Scarlet is opened again, and clears up two minutes later.
+  await ctx.close();
+  // A busy drive holds up nothing else while the video plays.
+  expect(withoutWaiting).toHaveBeenCalledTimes(2);
+  workspace = createApp({ dataDir: root, skillsSeedDir: join(root, "empty-seed"), env: {}, log() {} });
+  const opts = { playbackBudgetBytes: 1, freeBytes: 100 * 1024 ** 3 };
+  expect(await pruneCaches(workspace.ctx, opts)).toEqual({ removed: 2, reclaimedBytes: 20 });
+  expect(unwatched.filter(existsSync)).toEqual([]);
+  expect(watched.filter(existsSync)).toEqual(watched);
+  expect(readdirSync(ctx.paths.segments(id))).toHaveLength(1);
+  // Left alone for two days, they go like the rest.
+  expect(await pruneCaches(workspace.ctx, { ...opts, nowMs: Date.now() + 48 * HOUR })).toEqual({ removed: 3, reclaimedBytes: 20 });
+});
+
+it("still makes room on a full drive, where even clearing old notes of what was played can fail", async () => {
+  const { ctx } = workspace;
+  const segment = agedFile(ctx.paths.segments(id), "a".repeat(64) + ".mp4", 4);
+  ctx.db.prepare("INSERT INTO played_files (file, played_at) VALUES ('1-1', 0)").run();
+  ctx.db.exec("CREATE TRIGGER full_drive BEFORE DELETE ON played_files BEGIN SELECT RAISE(FAIL, 'database or disk is full'); END");
+  expect(await pruneCaches(ctx, { freeBytes: 0, minFreeBytes: 1024 })).toEqual({ removed: 1, reclaimedBytes: 10 });
+  expect(existsSync(segment)).toBe(false);
+});
+
 it("keeps the only playable preview of an older recording out of the playback budget", async () => {
   const { ctx } = workspace;
   const dir = ctx.paths.proxies(id);
@@ -502,7 +622,7 @@ it("takes a project whose footage is read before anyone asked for it as free to 
 it.each([true, false])("waits for a reading nobody asked for to let go of its file before a project's folder is deleted (forced: %s)", async force => {
   const { ctx } = workspace, folder = ctx.paths.project(id);
   let letGo!: () => void;
-  void ctx.track(new Promise<void>(resolve => { letGo = resolve; }), id, () => true);
+  void ctx.track(new Promise<void>(resolve => { letGo = resolve; }), id, "unasked");
   ctx.repos.projects.softDelete(id);
   const { deletedAt } = ctx.repos.projects.listDeleted()[0]!;
   const removed = removeTrashed(ctx, [{ id, deletedAt }], false, { force });
@@ -671,6 +791,48 @@ it("lists storage in one paged pass for all drafts and yields between pages", as
     for (const n of [0, 16, 39]) expect(drafts).not.toContain("med_g" + n);
     expect(pages).toBe(3);
     expect(readdirSync(ctx.paths.media(id))).toHaveLength(80);
+  } finally { queries.mockRestore(); }
+});
+
+it.each([
+  ["clearing the cache", async () => {
+    const { ctx } = workspace;
+    await clearClaimedCache(ctx, id, ctx.db.transaction(() => claimProjectCache(ctx, id), "immediate")());
+  }],
+  ["the automatic cleanup", () => pruneCaches(workspace.ctx, { freeBytes: 50 * 1024 ** 3 })],
+])("keeps an unused graphic from %s while another project links to its file", async (_what, clean) => {
+  const { ctx } = workspace;
+  const movie = join(ctx.paths.media(id), "med_lent.mov"), page = join(ctx.paths.graphics(id), "gfx_lent");
+  writeFileSync(movie, "drawn");
+  mkdirSync(page, { recursive: true });
+  writeFileSync(join(page, "index.html"), "<html></html>");
+  ctx.db.prepare("INSERT INTO media (id,project_id,status,json,created_at) VALUES (?,?,?,?,?)")
+    .run("med_lent", id, "ready", JSON.stringify({ id: "med_lent", kind: "graphic", name: "Lent.mov", path: "med_lent.mov", graphic: { source: "graphics/gfx_lent/index.html" } }), new Date(Date.now() - 2 * 3600_000).toISOString());
+  const other = ctx.repos.projects.insert(createProject("Other video")).id;
+  ctx.repos.projects.putMedia(other, { id: "med_borrowed", name: "Lent.mov", kind: "video", storage: "linked", path: realpathSync.native(movie) }, "ready");
+  const kept = () => [existsSync(movie), existsSync(page), !!ctx.repos.projects.getMedia("med_lent")];
+
+  await clean();
+  expect(kept()).toEqual([true, true, true]);
+  // Once the other project lets go of it, nothing uses it.
+  ctx.repos.projects.removeMedia("med_borrowed");
+  await clean();
+  expect(kept()).toEqual([false, false, false]);
+});
+
+it("reads the files that projects link to once for all drafts", async () => {
+  const { ctx } = workspace;
+  draftHistory(80);
+  const other = ctx.repos.projects.insert(createProject("Other video")).id;
+  const lent = realpathSync.native(join(ctx.paths.media(id), "med_g7.mov"));
+  ctx.repos.projects.putMedia(other, { id: "med_borrowed", name: "Lent.mov", kind: "video", storage: "linked", path: lent }, "ready");
+  const queries = vi.spyOn(ctx.db, "prepare");
+  try {
+    const listed = (await storageProjects(ctx)).find(project => project.id === id)!;
+    const drafts = listed.unusedGraphics.map(d => d.mediaId);
+    expect(drafts).toHaveLength(76);
+    expect(drafts).not.toContain("med_g7");
+    expect(queries.mock.calls.filter(([sql]) => sql.includes("'$.storage') = 'linked'"))).toHaveLength(1);
   } finally { queries.mockRestore(); }
 });
 

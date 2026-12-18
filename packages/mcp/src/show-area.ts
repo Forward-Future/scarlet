@@ -1,7 +1,7 @@
 import { AREA_SLACK, areaAt, type AreaBox, type AreaSide, type HeldArea } from "@scarlet/shared";
-import { clipEnd, Transform as TransformSchema, type MediaAsset, type MediaClip, type Timeline } from "@scarlet/timeline";
+import { clipEnd, sameJson, sourceAt, Transform as TransformSchema, type MediaAsset, type MediaClip, type Timeline } from "@scarlet/timeline";
 import { pct1, round3 } from "./analysis.js";
-import { clipFramingKey, isClipFramed, pictureBox, type Box } from "./framing.js";
+import { clipFramingKey, isClipFramed, maskRectAt, mirrored, pictureBox, type Box } from "./framing.js";
 
 /** What the engine knows of a recording's areas (`GET …/show-area`). */
 export interface RecordingAreas { done: boolean; areas: HeldArea[]; unset: Array<[number, number]> }
@@ -31,23 +31,26 @@ const r3 = round3;
 const framed = isClipFramed;
 const framing = clipFramingKey;
 
-/** The part of its source a clip puts on the video at `local` seconds from its start, as fractions of the source; null when none shows or it is turned. */
+/** The part of its source a clip puts on the video at `local` seconds from its start, as fractions of the source; null when none shows, it is turned, or its mask isn't a plain rectangle. */
 export function sourceShown(clip: MediaClip, local: number, source: { width: number; height: number }, canvas: { width: number; height: number }): Box | null {
-  if (clip.mask) return null;
+  // One side of a split screen shows its recording through a rectangle.
+  const window: Box | null = clip.mask ? maskRectAt(clip, local) : [0, 0, 1, 1];
+  if (!window) return null;
   const base = TransformSchema.parse(clip.transform ?? {});
   if (base.rotation || clip.keyframes?.some(k => k.transform?.rotation || k.transform?.cropLeft !== undefined || k.transform?.cropRight !== undefined || k.transform?.cropTop !== undefined || k.transform?.cropBottom !== undefined)) return null;
   const [l, t, r, b] = pictureBox(clip, local, source, canvas);
-  const x0 = Math.max(0, l), y0 = Math.max(0, t), x1 = Math.min(1, r), y1 = Math.min(1, b);
+  const x0 = Math.max(window[0], l), y0 = Math.max(window[1], t), x1 = Math.min(window[2], r), y1 = Math.min(window[3], b);
   if (x1 <= x0 || y1 <= y0) return null;
-  const cl = base.cropLeft, ct = base.cropTop, cw = Math.max(0.01, 1 - base.cropLeft - base.cropRight), ch = Math.max(0.01, 1 - base.cropTop - base.cropBottom);
+  const [cl, ct, cr, cb] = mirrored([base.cropLeft, base.cropTop, 1 - base.cropRight, 1 - base.cropBottom], base);
+  const cw = Math.max(0.01, cr - cl), ch = Math.max(0.01, cb - ct);
   const across = (at: number) => cl + (at - l) / (r - l) * cw, down = (at: number) => ct + (at - t) / (b - t) * ch;
-  return [across(x0), down(y0), across(x1), down(y1)];
+  return mirrored([across(x0), down(y0), across(x1), down(y1)], base);
 }
 
 /**
  * Where the clips an edit framed show past the area viewers may see, and where they show part of a picture no area has
  * been given for. Read from each video clip the edit added framed or whose framing it changed, at its start, middle,
- * end and keyframes, unless another picture fills the video over it there. A clip that shows its whole picture needs
+ * end and keyframes, unless another picture hides it there. A clip that shows its whole picture needs
  * no area; one that shows a part does, since choosing the part is choosing what viewers see.
  */
 export function showAreaFindings(before: Timeline | null, after: Timeline, media: readonly MediaAsset[], canvas: { width: number; height: number },
@@ -61,6 +64,14 @@ export function showAreaFindings(before: Timeline | null, after: Timeline, media
   const tracks = after.tracks.filter(track => track.kind === "video" && !track.hidden);
   const layers = tracks.map(track => track.clips.filter((c): c is MediaClip => c.kind === "media" && c.enabled !== false && c.opacity > 0 && assets.get(c.mediaId)?.kind === "video"));
   const size = (clip: MediaClip) => ({ width: assets.get(clip.mediaId)!.width || canvas.width, height: assets.get(clip.mediaId)!.height || canvas.height });
+  /** Whether a picture fills the video at `at`, with nothing of what is under it showing through. */
+  const hides = (c: MediaClip, at: number) => {
+    if (c.opacity < 1 || (c.blendMode ?? "normal") !== "normal" || assets.get(c.mediaId)!.hasAlpha || c.mask || c.transform?.rotation) return false;
+    if (at < c.timelineIn + (c.videoFadeIn ?? 0) || at >= clipEnd(c) - (c.videoFadeOut ?? 0)) return false;
+    if (c.keyframes?.some(k => k.mask || k.transform?.rotation || k.transform?.cropLeft !== undefined || k.transform?.cropRight !== undefined || k.transform?.cropTop !== undefined || k.transform?.cropBottom !== undefined)) return false;
+    const [l, t, r, b] = pictureBox(c, at - c.timelineIn, size(c), canvas);
+    return l <= 0.01 && t <= 0.01 && r >= 0.99 && b >= 0.99;
+  };
   const findings: ShowAreaFindings = { outside: [], noArea: [], notRead: [] };
   const noArea = new Map<string, NoAreaSet>();
   layers.forEach((clips, layer) => {
@@ -72,19 +83,19 @@ export function showAreaFindings(before: Timeline | null, after: Timeline, media
         const saved = applied!.get(clip.id);
         if (clip.mediaId !== revisit.mediaId || saved?.kind !== "media" || saved.mediaId !== clip.mediaId ||
             saved.sourceIn !== clip.sourceIn || saved.sourceOut !== clip.sourceOut || saved.speed !== clip.speed ||
-            framing(saved) !== framing(clip)) continue;
+            !!saved.reverse !== !!clip.reverse || !!saved.freezeFrame !== !!clip.freezeFrame ||
+            !sameJson(saved.speedKeyframes ?? [], clip.speedKeyframes ?? []) || framing(saved) !== framing(clip)) continue;
       }
       const known = areasFor(clip.mediaId);
-      const length = clipEnd(clip) - clip.timelineIn, speed = clip.speed ?? 1, edge = Math.min(0.05, length / 4);
+      const length = clipEnd(clip) - clip.timelineIn, edge = Math.min(0.05, length / 4);
       const locals = [...new Set([edge, length / 2, length - edge, ...(clip.keyframes ?? []).map(k => k.time).filter(k => k > 0 && k < length)])];
       let worst: ShownOutside | undefined;
       for (const local of locals) {
         const at = clip.timelineIn + local;
-        // A picture over this one that fills the video hides it there.
-        if (layers.slice(layer + 1).some(above => above.some(c => !c.mask && !c.transform?.rotation && !c.keyframes?.some(k => k.mask || k.transform?.rotation || k.transform?.cropLeft !== undefined || k.transform?.cropRight !== undefined || k.transform?.cropTop !== undefined || k.transform?.cropBottom !== undefined) && c.timelineIn <= at && at < clipEnd(c) && (() => { const [l, t, r, b] = pictureBox(c, at - c.timelineIn, size(c), canvas); return l <= 0.01 && t <= 0.01 && r >= 0.99 && b >= 0.99; })()))) continue;
+        if (layers.slice(layer + 1).some(above => above.some(c => hides(c, at)))) continue;
         const shows = sourceShown(clip, local, size(clip), canvas);
         if (!shows) continue;
-        const source = clip.sourceIn + local * speed;
+        const source = sourceAt(clip, at);
         const part = shows[0] > 0.01 || shows[1] > 0.01 || shows[2] < 0.99 || shows[3] < 0.99;
         if (!known?.done) { if (part && known && !findings.notRead.includes(clip.mediaId)) findings.notRead.push(clip.mediaId); continue; }
         const held = areaAt(known.areas, source);

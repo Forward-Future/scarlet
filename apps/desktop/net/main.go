@@ -112,6 +112,8 @@ type Peer struct {
 	Online           bool       `json:"online"`
 	LastSeen         *time.Time `json:"lastSeen,omitempty"`
 	OS               string     `json:"os,omitempty"`
+	// What it signs in with. Tailscale changes it only when somebody signs in to the account there again.
+	Key string `json:"key,omitempty"`
 	// Active connection path to this peer, when traffic has established one: "local", "direct", or "relay".
 	Route string `json:"route,omitempty"`
 	// DERP relay region code (e.g. "sfo") when Route is "relay" via Tailscale's relay servers.
@@ -381,6 +383,9 @@ func (n *Node) Status(ctx context.Context) (Status, error) {
 		peer.RequiresApproval = !sameOwner(st.Self, p.UserID, p.IsTagged())
 		peer.Approved = !peer.RequiresApproval || saved.allows(st, peer.ID)
 		seenIDs[peer.ID] = true
+		if !p.PublicKey.IsZero() {
+			peer.Key = p.PublicKey.String()
+		}
 		peer.Route, peer.Relay = peerRoute(p)
 		out.Peers = append(out.Peers, peer)
 	}
@@ -437,17 +442,6 @@ func (n *Node) Logout(ctx context.Context) (Status, error) {
 	return n.Status(ctx)
 }
 
-func enableKeepAlive(conn net.Conn) {
-	type keepAliver interface {
-		SetKeepAlive(bool) error
-		SetKeepAlivePeriod(time.Duration) error
-	}
-	if ka, ok := conn.(keepAliver); ok {
-		_ = ka.SetKeepAlive(true)
-		_ = ka.SetKeepAlivePeriod(20 * time.Second)
-	}
-}
-
 // Dial uses only a current, approved peer address when cross-owner discovery is enabled.
 func (n *Node) Dial(ctx context.Context, addr string) (net.Conn, error) {
 	return n.dialPeer(ctx, addr, "")
@@ -481,7 +475,6 @@ func (n *Node) dialPeer(ctx context.Context, addr, expectedID string) (net.Conn,
 	if err != nil {
 		return nil, err
 	}
-	enableKeepAlive(conn)
 	if !n.cfg.AllowTailnetPeers {
 		return conn, nil
 	}

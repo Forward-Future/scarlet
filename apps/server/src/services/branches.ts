@@ -209,17 +209,19 @@ export function updateBranchHead(
   return { project: resolveBranchProject(ctx, projectId, branchName), isActive: false };
 }
 
-/** Resolve requested skill names/ids (plus any `/skill` commands in `instruction`) to enabled skill IDs. */
+/**
+ * Resolve requested skill names/ids (plus any `/skill` commands in `instruction`) to enabled skill IDs. A requested name
+ * without one is refused: the run would start without that skill, and nothing would say so. A `/word` may be no skill.
+ */
 export function resolveSkillIds(ctx: Ctx, names?: string[], instruction?: string): string[] | undefined {
-  const tokens = [
-    ...(names ?? []).map(n => n.trim()).filter(Boolean),
-    ...skillCommands(instruction ?? "").map(c => c.name).filter(Boolean),
-  ];
+  const named = (names ?? []).map(n => n.trim()).filter(Boolean);
+  const tokens = [...named, ...skillCommands(instruction ?? "").map(c => c.name).filter(Boolean)];
   if (!tokens.length) return undefined;
   const enabled = ctx.repos.skills.select("1=1").filter(s => s.enabled);
   const ids: string[] = [];
+  const missing: string[] = [];
   const seen = new Set<string>();
-  for (const token of tokens) {
+  for (const [i, token] of tokens.entries()) {
     const lower = token.toLowerCase();
     const direct = enabled.find(s => s.id === token) ?? enabled.find(s => s.name.toLowerCase() === lower);
     const redirected = !direct ? (() => {
@@ -227,11 +229,13 @@ export function resolveSkillIds(ctx: Ctx, names?: string[], instruction?: string
       return target ? enabled.find(s => s.name.toLowerCase() === target.toLowerCase()) : undefined;
     })() : undefined;
     const match = direct ?? redirected;
+    if (!match && i < named.length) missing.push(`"${token}"`);
     if (match && !seen.has(match.id)) {
       seen.add(match.id);
       ids.push(match.id);
     }
   }
+  if (missing.length) throw badRequest("unknown_skill", `No skill that is turned on is called ${missing.join(" or ")}. No mix was made. skills_list gives the names.`);
   return ids.length ? ids : undefined;
 }
 
@@ -272,6 +276,7 @@ export function createVersionBranch(
   const sourceProject = ensureBranchHead(ctx, projectId, parentTask?.context.branch);
   const fromVersion = input.from && input.from !== "head" ? input.from : sourceProject.head;
   if (!ctx.repos.versions.exists(projectId, fromVersion)) throw notFound("version");
+  const skillIds = input.task && resolveSkillIds(ctx, input.task.skills, input.task.instruction);
   ctx.db.prepare("UPDATE cut_branches SET settings = coalesce(settings, ?) WHERE project_id = ? AND name = ?")
     .run(JSON.stringify(sourceProject.settings), projectId, sourceProject.branch);
   const exists = ctx.db.prepare("SELECT 1 FROM cut_branches WHERE project_id = ? AND lower(name) = lower(?)")
@@ -286,7 +291,6 @@ export function createVersionBranch(
   ctx.db.prepare("UPDATE projects SET updated_at = ? WHERE id = ?").run(now(), projectId);
   let task: Task | undefined;
   if (input.task) {
-    const skillIds = resolveSkillIds(ctx, input.task.skills, input.task.instruction);
     task = createTask(ctx, {
       projectId,
       kind: "edit",

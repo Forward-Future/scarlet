@@ -181,14 +181,14 @@ async function runOnHost(maxParallel: number, checks: number) {
   }
 }
 
-it("runs an edit's checks beside it on a real host, never past either pool's limit, and finishes", { timeout: 30_000 }, async () => {
+it("runs an edit's checks beside it on a real host, never past either pool's limit, and finishes", async () => {
   const { most } = await runOnHost(3, 14);
   expect(most.checks).toBe(sideCheckSlots(3));
   expect(most.requests).toBeLessThanOrEqual(3);
   expect(most.together).toBeLessThanOrEqual(3 + sideCheckSlots(3));
 });
 
-it("still finishes when the edit holds its runtime's only request slot", { timeout: 30_000 }, async () => {
+it("still finishes when the edit holds its runtime's only request slot", async () => {
   // Sharing slots, the edit would wait for checks that could never start.
   const { most } = await runOnHost(1, 5);
   expect(most.requests).toBe(1);

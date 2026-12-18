@@ -2,7 +2,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import os, { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { createProject, type Change, type Project } from "@scarlet/timeline";
+import { createProject, timelineFromKeepRanges, type Change, type Project } from "@scarlet/timeline";
 import { ATTEMPT_HEADER, TASK_HEADER, queueOrder, queueWait, REJECT_MESSAGE, taskPlan, type Task, type TaskEvent, type TaskPrompt, type WsEvent } from "@scarlet/shared";
 import { createApp, type ScarletApp } from "../app.js";
 import { accessToken, localUser } from "../auth.js";
@@ -17,6 +17,7 @@ import { runAttemptIds } from "./runAttempts.js";
 import { learningCheckContext } from "./learnings.js";
 import { seedSkillList } from "./skillSeed.js";
 import { requireProjectEditAttempt } from "./taskAttempt.js";
+import { storeVersion } from "./timeline.js";
 
 let dataDir: string;
 let app: ScarletApp;
@@ -283,6 +284,31 @@ it("rebuilds a saved session for an answer with a new skill, even if the host re
   expect(prompt.resumeSession).toBeUndefined();
   expect(prompt.systemPrompt).toContain("Position the cyan logo");
   expect(prompt.instruction).toContain("Use /new-logo");
+});
+
+it("rebuilds a saved session for an answer that names a style, which then comes before every other", async () => {
+  const style = async (name: string, instructions: string, isDefault = false) =>
+    (await api<{ styleGuide: { id: string } }>("POST", "/style-guides", { name, description: name, instructions, isDefault })).body.styleGuide.id;
+  await style("house", "Titles are plain white.", true);
+  const soft = await style("soft", "Titles fade in."), neon = await style("neon-dark", "Titles glow green.");
+  const answered = async (context?: Record<string, unknown>) => {
+    const task = await claimed("codex", "Add a chapter card.", context);
+    const path = `/tasks/${task.id}`;
+    const before = (await api<TaskPrompt>("GET", `${path}/prompt`)).body.systemPrompt;
+    await api("POST", `${path}/question`, { startedAt: task.startedAt, text: "Which look should it have?", sessionId: "old" });
+    const reply = await api<{ task: Task }>("POST", `${path}/answer`, { text: "Use @neon-dark", styleGuideIds: [neon] });
+    expect(reply.status).toBe(200);
+    return { before, styles: reply.body.task.context.styleGuideIds, prompt: (await api<TaskPrompt>("GET", `${path}/prompt`)).body };
+  };
+  const plain = await answered();
+  expect(plain.before).toContain("Titles are plain white.");
+  expect(plain.prompt.resumeSession).toBeUndefined();
+  expect(plain.prompt.systemPrompt).toContain("Titles glow green.");
+  expect(plain.prompt.systemPrompt).not.toContain("Titles are plain white.");
+  // The first style named is the one its captions take, so the answer's goes ahead of the request's own.
+  expect((await answered({ styleGuideIds: [soft] })).styles).toEqual([neon, soft]);
+  // One the request already named is in its prompt, and the session goes on.
+  expect((await answered({ styleGuideIds: [neon] })).prompt.resumeSession).toBe("old");
 });
 
 it("sends a picture and the editor's marks with a reply to a saved session", async () => {
@@ -812,8 +838,8 @@ it("runs the skills a waiting request's new words name, and not the old words' s
 });
 
 it("says what quitting would stop, in every project: the edits under way and waiting their turn, and exports", async () => {
-  const underWay = async () => (await api<{ edits: number; queued: number; exports: number }>("GET", "/under-way")).body;
-  expect(await underWay()).toEqual({ edits: 0, queued: 0, exports: 0 });
+  const underWay = async () => (await api<{ edits: number; queued: number; exports: number; sends: number }>("GET", "/under-way")).body;
+  expect(await underWay()).toEqual({ edits: 0, queued: 0, exports: 0, sends: 0 });
   const running = await claimed();
   // The next request in that project waits its turn, as does one in another project.
   await api("POST", `/projects/${running.projectId}/tasks`, { kind: "edit", agent: "claude", instruction: "Add captions" });
@@ -826,26 +852,26 @@ it("says what quitting would stop, in every project: the edits under way and wai
   const { body: { project: trashed } } = await api<{ project: { id: string } }>("POST", "/projects", { name: "Trashed fixture" });
   await api("POST", `/projects/${trashed.id}/tasks`, { kind: "edit", agent: "claude", instruction: "Add music" });
   await api("DELETE", `/projects/${trashed.id}`);
-  expect(await underWay()).toEqual({ edits: 1, queued: 2, exports: 1 });
+  expect(await underWay()).toEqual({ edits: 1, queued: 2, exports: 1, sends: 0 });
   // A request asking the editor something waits for them, and so does the request behind it. An export that has
   // rendered is still one until its file is saved, which is when its owner lets go of it.
   await api("POST", `/tasks/${running.id}/question`, { startedAt: running.startedAt, text: "Keep the cold open?" });
   app.ctx.repos.renders.put({ ...render, id: "export", state: "done", export: { name: "Cut.mp4", ticket: 1, owner: crypto.randomUUID() } });
-  expect(await underWay()).toEqual({ edits: 0, queued: 1, exports: 1 });
+  expect(await underWay()).toEqual({ edits: 0, queued: 1, exports: 1, sends: 0 });
   app.ctx.repos.renders.put({ ...render, id: "export", state: "done", export: undefined });
-  expect(await underWay()).toEqual({ edits: 0, queued: 1, exports: 0 });
+  expect(await underWay()).toEqual({ edits: 0, queued: 1, exports: 0, sends: 0 });
 });
 
 it("counts a skill Scarlet writes or revises as under way, and not the learning check beside a request", async () => {
-  const underWay = async () => (await api<{ edits: number; queued: number; exports: number }>("GET", "/under-way")).body;
+  const underWay = async () => (await api<{ edits: number; queued: number; exports: number; sends: number }>("GET", "/under-way")).body;
   const scarlet = { type: "scarlet", name: "Scarlet" } as const;
   // A learning check reads one message and starts again by itself. The request it reads is counted already.
   createTask(app.ctx, { projectId: project.id, kind: "learning_check", agent: "claude", instruction: "Tighten the intro", state: "running", createdBy: scarlet });
-  expect(await underWay()).toEqual({ edits: 0, queued: 0, exports: 0 });
+  expect(await underWay()).toEqual({ edits: 0, queued: 0, exports: 0, sends: 0 });
   // Quitting stops a skill's revision and a skill written from a change, and both carry on at the next launch.
   createTask(app.ctx, { projectId: project.id, kind: "skill_edit", agent: "claude", instruction: "Shorter pauses", state: "running", createdBy: scarlet });
   createTask(app.ctx, { projectId: project.id, kind: "skill_from_change", agent: "claude", instruction: "Write a SKILL.md", state: "running", createdBy: scarlet });
-  expect(await underWay()).toEqual({ edits: 2, queued: 0, exports: 0 });
+  expect(await underWay()).toEqual({ edits: 2, queued: 0, exports: 0, sends: 0 });
 });
 
 it("stops the rule check of a request taken back before it started, and keeps the check of one stopped while it ran", async () => {
@@ -1185,6 +1211,484 @@ it("tells a new request the chat before it: what the editor asked and what Scarl
   // A check that reads a request for a rule edits no video and is told none of the chat.
   const check = app.ctx.repos.tasks.select("kind = 'learning_check' AND json_extract(json, '$.context.checksTaskId') = ?", [last.id])[0]!;
   expect((await prompt(check)).instruction).not.toContain("# Earlier in this chat");
+});
+
+/** The requests of one project as the window sends them and its host runs them, each step a moment after the last. */
+async function conversation() {
+  const { body: { host } } = await api<{ host: { id: string } }>("POST", "/hosts/register", { name: "test", platform: "test",
+    agents: [{ id: "claude", installed: true }, { id: "codex", installed: true }] });
+  const moment = () => new Promise(resolve => setTimeout(resolve, 2));
+  const event = (task: Task, text: string, data?: Record<string, unknown>) =>
+    api("POST", `/tasks/${task.id}/events`, { startedAt: task.startedAt, type: "log", text, ...(data && { data }) });
+  return {
+    /** With a time, a request at a moment in the video. With a thread, a follow-up. */
+    async send(instruction: string, context?: Record<string, unknown>, agent = "claude") {
+      await moment();
+      return (await api<{ task: Task }>("POST", `/projects/${project.id}/tasks`, { kind: context?.time === undefined ? "edit" : "note", agent, instruction, context })).body.task;
+    },
+    /** A revision sent from an edit's card. */
+    async revise(changeId: string, text: string) {
+      await moment();
+      return (await api<{ task: Task }>("POST", `/changes/${changeId}/revise`, { text, assignTo: "claude" })).body.task;
+    },
+    /** Claimed, told its prompt and at work in its session. `meanwhile`: what happens before the host reports that. */
+    async start(id: string, sessionId: string, meanwhile?: () => Promise<void>) {
+      await moment();
+      const { task } = (await api<{ task: Task }>("POST", `/hosts/${host.id}/claim`, { taskId: id })).body;
+      const { body: told } = await api<TaskPrompt>("GET", `/tasks/${id}/prompt`);
+      await meanwhile?.();
+      await event(task, "Starting the editing agent.");
+      await event(task, "Session started", { kind: "init", sessionId });
+      return { task, told };
+    },
+    /** An update the editor reads while it works. */
+    async say(task: Task, text: string) {
+      await event(task, text, { kind: "editor_progress" });
+    },
+    async ask(task: Task, question: string, answer: string) {
+      await moment();
+      await api("POST", `/tasks/${task.id}/question`, { startedAt: task.startedAt, text: question });
+      await api("POST", `/tasks/${task.id}/answer`, { text: answer });
+    },
+    save(task: Task, description: string, state = "approved", id = `chg_${description.replace(/\W+/g, "_")}`) {
+      const at = new Date().toISOString();
+      app.ctx.repos.changes.put({ id, projectId: project.id, taskId: task.id, threadId: task.context.threadId, fromVersion: "v1", toVersion: "v2", description,
+        author: { type: "agent", name: "Claude" }, noteIds: [], timelineEdits: [{ label: description, range: { start: 5, end: 6 } }], ranges: [], state, renders: [], createdAt: at, updatedAt: at } as never);
+      return id;
+    },
+    /** A session whose context grew past 120,000 isn't kept for the next request. */
+    async finish(task: Task, summary: string, peakContext = 30_000) {
+      await moment();
+      await event(task, "", { kind: "usage_steps", steps: 3, peakContext });
+      await api("POST", `/tasks/${task.id}/complete`, { ifStartedAt: task.startedAt, state: "done", summary });
+    },
+    /** It ends without the camera's transcript, so the editor can have it carried on. */
+    async finishWithout(task: Task, summary: string) {
+      await event(task, "Waiting for the transcript", { kind: "media_wait", wait: "transcript", mediaId: "cam" });
+      await this.finish(task, summary);
+    },
+    /** It fails with nothing saved, so the editor's Retry starts it over. */
+    async fail(task: Task) {
+      await moment();
+      await api("POST", `/tasks/${task.id}/complete`, { ifStartedAt: task.startedAt, state: "failed", error: "The model stopped replying." });
+    },
+    async retry(task: Task) {
+      await moment();
+      return (await api<{ task: Task }>("POST", `/tasks/${task.id}/retry`, {})).body.task;
+    },
+    /** Scarlet quits while the request works. The attempt that carries on after it opens again. */
+    async quit(task: Task) {
+      await moment();
+      await api("POST", `/tasks/${task.id}/complete`, { ifStartedAt: task.startedAt, state: "cancelled", interrupted: true });
+      return app.ctx.repos.tasks.get(app.ctx.repos.tasks.get(task.id)!.retryTaskId!)!;
+    },
+  };
+}
+const LARGE = 150_000;
+/** What a prompt says it was asked, and the chat it says came before. */
+const instructionOf = ({ instruction }: TaskPrompt) => instruction.split("## Instruction\n")[1]!.split("\n\n## Context")[0]!;
+const chatOf = ({ instruction }: TaskPrompt) => instruction.split("# Earlier in this chat\n")[1] ?? "";
+
+it("tells a follow-up sent while its request still works what that request asked, was answered, said and changed", async () => {
+  const chat = await conversation();
+  const first = await chat.send("Tighten the interview");
+  let { task: run } = await chat.start(first.id, "sess_1");
+  const followUp = await chat.send("Now do the same for the second half", { threadId: first.id });
+  // It waits its turn, and all of this happens before it starts.
+  await chat.ask(run, "Cut the sponsor read at 1:10 too?", "No, never cut the sponsor read.");
+  ({ task: run } = await chat.start(first.id, "sess_1"));
+  chat.save(run, "Cut four pauses in the first half");
+  await chat.finish(run, "Cut the first half to 1:52 and left the sponsor read alone.", LARGE);
+
+  const { told } = await chat.start(followUp.id, "sess_2");
+  expect(told.resumeSession).toBeUndefined();
+  expect(instructionOf(told)).toBe(`This continues an earlier request in the same thread.
+- Asked: Tighten the interview
+  Asked editor: Cut the sponsor read at 1:10 too?
+  Editor answered: No, never cut the sponsor read.
+  You replied: Cut the first half to 1:52 and left the sponsor read alone.
+Latest change: "Cut four pauses in the first half" (approved).
+
+Now: Now do the same for the second half`);
+});
+
+it("tells a follow-up what came before it once, whichever of the requests a quit cut short", async () => {
+  const chat = await conversation();
+  const first = await chat.send("Tighten the interview");
+  const { task: cutShort } = await chat.start(first.id, "sess_1");
+  const followUp = await chat.send("Now do the same for the second half", { threadId: first.id });
+  const again = await chat.quit(cutShort);
+  let { task: run } = await chat.start(again.id, "sess_1");
+  await chat.ask(run, "Cut the sponsor read at 1:10 too?", "No, never cut the sponsor read.");
+  ({ task: run } = await chat.start(again.id, "sess_1"));
+  await chat.finish(run, "Cut the first half to 1:52 and left the sponsor read alone.", LARGE);
+  const { task: at, told } = await chat.start(followUp.id, "sess_2");
+  const before = `This continues an earlier request in the same thread.
+- Asked: Tighten the interview
+  Asked editor: Cut the sponsor read at 1:10 too?
+  Editor answered: No, never cut the sponsor read.
+  You replied: Cut the first half to 1:52 and left the sponsor read alone.
+
+Now: Now do the same for the second half`;
+  expect(instructionOf(told)).toBe(before);
+
+  // The follow-up starts over in a session of its own: what it saved is its own work, not an earlier request's.
+  const change = chat.save(at, "Cut two pauses in the second half");
+  const later = await chat.quit(at);
+  const fresh = (await api<TaskPrompt>("GET", `/tasks/${later.id}/prompt?fresh=1`)).body;
+  expect(instructionOf(fresh)).toBe(`${before}
+
+Resume this interrupted request. Continue only the unfinished work: the saved changes below and their states say what is done. Keep saved proposals and honor the editor’s decisions, including rejected or partially approved edits.
+Saved change ${change} [approved], version v2: Cut two pauses in the second half`);
+});
+
+it("tells a request tried again what its first try was answered once, and what ran in between", async () => {
+  const chat = await conversation();
+  const first = await chat.send("Tighten the interview");
+  await chat.finish((await chat.start(first.id, "sess_1")).task, "Cut the first half to 1:52.", LARGE);
+  const followUp = await chat.send("Now do the same for the second half", { threadId: first.id });
+  const { task: run } = await chat.start(followUp.id, "sess_2");
+  await chat.ask(run, "Cut the sponsor read at 1:10 too?", "No, never cut the sponsor read.");
+  const { task: failing } = await chat.start(followUp.id, "sess_2");
+  await chat.fail(failing);
+  const between = await chat.send("Lower the music", { threadId: first.id });
+  await chat.finish((await chat.start(between.id, "sess_3")).task, "Lowered the music.", LARGE);
+  const again = await chat.retry(failing);
+  const told = async () => instructionOf((await api<TaskPrompt>("GET", `/tasks/${again.id}/prompt`)).body);
+  expect(await told()).toBe(`This continues an earlier request in the same thread.
+- Asked: Tighten the interview
+  You replied: Cut the first half to 1:52.
+- Asked: Lower the music
+  You replied: Lowered the music.
+
+Now: Now do the same for the second half
+Agent asked: Cut the sponsor read at 1:10 too?
+Editor answered: No, never cut the sponsor read.`);
+  // Given new words before it starts, it asks something else, and its first try is an earlier request.
+  await api("POST", `/tasks/${again.id}/reword`, { text: "Do it for the whole video" });
+  expect(await told()).toBe(`This continues an earlier request in the same thread.
+- Asked: Tighten the interview
+  You replied: Cut the first half to 1:52.
+- Asked: Now do the same for the second half
+  Asked editor: Cut the sponsor read at 1:10 too?
+  Editor answered: No, never cut the sponsor read.
+- Asked: Lower the music
+  You replied: Lowered the music.
+
+Now: Do it for the whole video`);
+});
+
+it("tells the request a conversation began with, tried again, what was asked in it since", async () => {
+  const chat = await conversation();
+  const first = await chat.send("Tighten the interview");
+  const { task: failing } = await chat.start(first.id, "sess_1");
+  const followUp = await chat.send("Lower the music", { threadId: first.id });
+  await chat.fail(failing);
+  await chat.finish((await chat.start(followUp.id, "sess_2")).task, "Lowered the music.", LARGE);
+
+  const again = await chat.start((await chat.retry(failing)).id, "sess_3");
+  expect(instructionOf(again.told)).toBe(`This continues an earlier request in the same thread.
+- Asked: Lower the music
+  You replied: Lowered the music.
+
+Now: Tighten the interview`);
+  // Its session holds that from then on.
+  await chat.finish(again.task, "Cut it to 1:52.");
+  const { told } = await chat.start((await chat.send("Add a title", { threadId: first.id })).id, "sess_3");
+  expect(told.resumeSession).toBe("sess_3");
+  expect(instructionOf(told)).toBe("Add a title");
+  expect(chatOf(told)).toBe("");
+});
+
+it("tells a follow-up each time Scarlet closed a request that ended without its transcripts and was carried on", async () => {
+  const chat = await conversation();
+  const first = await chat.send("Tighten the interview");
+  let { task: run } = await chat.start(first.id, "sess_1");
+  await chat.finishWithout(run, "The opening is tight. The rest waits for the camera's transcript. Should the sponsor read stay?");
+  // The editor replies to that while another request works, and the first goes on before the reply's turn comes.
+  const { task: music } = await chat.start((await chat.send("Lower the music")).id, "sess_2");
+  const reply = await chat.send("Yes, keep it", { threadId: first.id });
+  const again = await chat.retry(run);
+  await chat.finish(music, "Lowered the music.");
+  ({ task: run } = await chat.start(again.id, "sess_3"));
+  await chat.ask(run, "Cut the second take of the intro?", "Yes, cut it.");
+  ({ task: run } = await chat.start(again.id, "sess_3"));
+  await chat.finish(run, "Tightened the rest.", LARGE);
+
+  const { task: next, told } = await chat.start(reply.id, "sess_4");
+  expect(told.resumeSession).toBeUndefined();
+  expect(instructionOf(told)).toBe(`This continues an earlier request in the same thread.
+- Asked: Tighten the interview
+  You replied: The opening is tight. The rest waits for the camera's transcript. Should the sponsor read stay?
+  Asked editor: Cut the second take of the intro?
+  Editor answered: Yes, cut it.
+  You replied: Tightened the rest.
+
+Now: Yes, keep it`);
+  // A new conversation is told both too.
+  await chat.finish(next, "It stays.", LARGE);
+  expect(chatOf((await chat.start((await chat.send("Add captions")).id, "sess_5")).told)).toContain(`. The editor asked: "Tighten the interview"
+   You told them: The opening is tight. The rest waits for the camera's transcript. Should the sponsor read stay?
+   You asked them: "Cut the second take of the intro?"
+   They answered: "Yes, cut it."
+   You closed with: Tightened the rest.`);
+});
+
+it("tells the session that carried a pass on how it had closed before, once", async () => {
+  const chat = await conversation();
+  const first = await chat.send("Tighten the interview");
+  const { task: run } = await chat.start(first.id, "sess_1");
+  // A pass closes with Scarlet's receipt. Its own words are kept beside that, and handed on to the try that carries it on.
+  const pass = chat.save(run, "Cut the repeats", "approved", `chg_${"a".repeat(64)}_applied`);
+  app.ctx.repos.tasks.put({ ...app.ctx.repos.tasks.get(run.id)!, changeIds: [pass] });
+  await chat.say(run, "Listening to the first half.");
+  await chat.finishWithout(run, "The rest waits for the camera's transcript. Should the sponsor read stay?");
+  const { task: music } = await chat.start((await chat.send("Lower the music")).id, "sess_2");
+  const reply = await chat.send("Yes, keep it", { threadId: first.id });
+  const elsewhere = await chat.send("Brighten the picture");
+  const later = await chat.send("Tighten the outro too", { threadId: first.id });
+  const again = await chat.retry(run);
+  await chat.finish(music, "Lowered the music.");
+  await chat.finish((await chat.start(again.id, "sess_3")).task, "Tightened the rest.");
+
+  const next = await chat.start(reply.id, "sess_3");
+  expect(next.told.resumeSession).toBe("sess_3");
+  expect(instructionOf(next.told)).toBe("Yes, keep it");
+  expect(chatOf(next.told)).toContain(`
+1. The editor asked: "Tighten the interview"
+   You told them: The rest waits for the camera's transcript. Should the sponsor read stay?
+2. The editor asked: "Lower the music"`);
+  await chat.finish(next.task, "It stays.");
+  // The session has heard it now.
+  const between = await chat.start(elsewhere.id, "sess_3");
+  expect(between.told.resumeSession).toBe("sess_3");
+  expect(chatOf(between.told)).toBe("");
+  await chat.finish(between.task, "Brightened it.");
+  // Back from another conversation, a follow-up is told its thread: what the session ran itself is only named.
+  const { told } = await chat.start(later.id, "sess_3");
+  expect(told.resumeSession).toBe("sess_3");
+  expect(instructionOf(told)).toBe(`This continues an earlier request in the same thread.
+- Asked: Tighten the interview
+  You replied: Applied the reviewed dialogue edit.
+  Your reply to the editor: The rest waits for the camera's transcript. Should the sponsor read stay?
+- Asked: Yes, keep it
+Latest change: "Cut the repeats" (approved).
+
+Now: Tighten the outro too`);
+});
+
+it("tells a follow-up what Scarlet said and was answered last, in a request carried on after three later ones", async () => {
+  const chat = await conversation();
+  const first = await chat.send("Find links for the claims");
+  const { task: stopped } = await chat.start(first.id, "sess_1");
+  await api("POST", `/tasks/${stopped.id}/cancel`);
+  for (const [i, words] of ["Lower the music", "Brighten the picture", "Warm the colors"].entries()) {
+    const { id } = await chat.send(words, { threadId: first.id });
+    let { task } = await chat.start(id, `sess_1${i}`);
+    for (const question of ["All of it?", "By how much?"]) {
+      await chat.ask(task, question, "You choose.");
+      ({ task } = await chat.start(id, `sess_1${i}`));
+    }
+    await chat.finish(task, "Done.", LARGE);
+  }
+  let { task: run } = await chat.start((await chat.retry(stopped)).id, "sess_2");
+  await chat.say(run, "The links are example.org/a and example.org/b.");
+  await chat.ask(run, "Are two enough?", "Two is plenty.");
+  ({ task: run } = await chat.start(run.id, "sess_2"));
+  await chat.finish(run, "I shared the links above.", LARGE);
+
+  const { told } = await chat.start((await chat.send("Open the second one", { threadId: first.id })).id, "sess_3");
+  expect(instructionOf(told)).toContain(`
+- Asked: Find links for the claims
+  You told the editor: The links are example.org/a and example.org/b.
+  Asked editor: Are two enough?
+  Editor answered: Two is plenty.
+  You replied: I shared the links above.
+- Asked: Lower the music
+`);
+});
+
+it("tells a follow-up its thread as it stands in a session kept from another conversation", async () => {
+  const chat = await conversation();
+  const first = await chat.send("Add captions throughout");
+  const { task: run } = await chat.start(first.id, "sess_1");
+  const followUp = await chat.send("Make them smaller", { threadId: first.id });
+  const beside = await chat.send("Add a chapter card here", { time: 20 });
+  const { task: spot } = await chat.start(beside.id, "sess_2");
+  await chat.finish(run, "Captioned the whole video in white.");
+  await chat.finish(spot, "Added the chapter card.");
+  const { told } = await chat.start(followUp.id, "sess_2");
+  expect(told.resumeSession).toBe("sess_2");
+  expect(instructionOf(told)).toBe(`This continues an earlier request in the same thread.
+- Asked: Add captions throughout
+  You replied: Captioned the whole video in white.
+
+Now: Make them smaller`);
+  expect(chatOf(told)).toBe("");
+});
+
+it("tells a request that continues a kept session what ran beside that session's last request", async () => {
+  const chat = await conversation();
+  const cards = await chat.send("Add chapter cards throughout");
+  const { task: run } = await chat.start(cards.id, "sess_1");
+  // A moment of its own, and an edit the cards' request has already made. Both run beside it, and its session never hears.
+  const beside = await chat.send("Add a lower third for Ana. Keep them all yellow.", { time: 125 });
+  const { task: spot } = await chat.start(beside.id, "sess_2");
+  const reply = await chat.send("Use the logo on it", { threadId: cards.id, changeId: chat.save(run, "Chapter card"), editIndex: 0 });
+  const { task: revision } = await chat.start(reply.id, "sess_3");
+  await chat.finish(spot, "Added Ana's lower third in yellow.");
+  await chat.finish(revision, "Put the logo on the card.");
+  await chat.finish(run, "Added the chapter cards.");
+
+  // Sent to the same conversation, so only its words go to the session, and the chat holds the reply too.
+  const next = await chat.start((await chat.send("Make the cards bigger", { threadId: cards.id })).id, "sess_1");
+  expect(next.told.resumeSession).toBe("sess_1");
+  expect(instructionOf(next.told)).toBe("Make the cards bigger");
+  expect(chatOf(next.told)).toContain(`
+1. The editor asked: "Add a lower third for Ana. Keep them all yellow."
+   You closed with: Added Ana's lower third in yellow.
+2. The editor asked: "Use the logo on it"
+   You closed with: Put the logo on the card.`);
+  expect(next.told.instruction).not.toContain("Add chapter cards throughout");
+  await chat.finish(next.task, "Made the cards bigger.");
+  const after = await chat.start((await chat.send("Add one for Ben here", { time: 190 })).id, "sess_1");
+  expect(after.told.resumeSession).toBe("sess_1");
+  expect(chatOf(after.told)).toBe("");
+});
+
+it("tells a kept session how a request beside it ended while it waited for the editor's answer", async () => {
+  const chat = await conversation();
+  const captions = await chat.send("Add captions throughout");
+  let { task: run } = await chat.start(captions.id, "sess_1");
+  const card = await chat.send("Add a chapter card here", { time: 20 });
+  let { task: spot, told } = await chat.start(card.id, "sess_2");
+  expect(chatOf(told)).toContain('1. The editor asked: "Add captions throughout"\n   It hasn’t finished yet.');
+  await chat.ask(run, "Does the logo stay under them?", "The logo stays on screen throughout, always.");
+  ({ task: run } = await chat.start(captions.id, "sess_1"));
+  await chat.ask(spot, "Which font?", "The one the captions have.");
+  await chat.finish(run, "Captioned the whole video.");
+  ({ task: spot } = await chat.start(card.id, "sess_2"));
+  await chat.finish(spot, "Added the chapter card.");
+
+  ({ told } = await chat.start((await chat.send("Lower the music")).id, "sess_2"));
+  expect(told.resumeSession).toBe("sess_2");
+  expect(chatOf(told)).toContain(`
+1. The editor asked: "Add captions throughout"
+   You asked them: "Does the logo stay under them?"
+   They answered: "The logo stays on screen throughout, always."
+   You closed with: Captioned the whole video.`);
+  expect(told.instruction).not.toContain("Add a chapter card here");
+});
+
+it("tells a kept session how a request beside it ended that finished while the session was opening", async () => {
+  const chat = await conversation();
+  const { task: title } = await chat.start((await chat.send("Add a title here", { time: 20 })).id, "sess_1");
+  const cough = await chat.send("Cut the cough here", { time: 200 });
+  const opened = await chat.start(cough.id, "sess_2", () => chat.finish(title, "The title says Hello."));
+  expect(chatOf(opened.told)).toContain('1. The editor asked: "Add a title here"\n   It hasn’t finished yet.');
+  await chat.ask(opened.task, "The breath too?", "Yes.");
+  await chat.finish((await chat.start(cough.id, "sess_2")).task, "Cut both.");
+
+  const { told } = await chat.start((await chat.send("Make the title bigger")).id, "sess_2");
+  expect(told.resumeSession).toBe("sess_2");
+  expect(chatOf(told)).toContain('1. The editor asked: "Add a title here"\n   You closed with: The title says Hello.');
+});
+
+it("tells a follow-up its thread in a session kept from revisions sent from an edit's card, which are told their own words", async () => {
+  // A revision suggests no next request. With suggestions off a follow-up has the same standing prompt, and its session.
+  await api("PATCH", "/settings", { promptSuggestions: false });
+  const chat = await conversation();
+  const first = await chat.send("Tighten the interview");
+  let { task: run } = await chat.start(first.id, "sess_1");
+  await chat.ask(run, "Cut the sponsor read at 1:10 too?", "No, never cut the sponsor read.");
+  ({ task: run } = await chat.start(first.id, "sess_1"));
+  const staged = [chat.save(run, "Cut four pauses", "ready"), chat.save(run, "Cut two ums", "ready")];
+  await chat.finish(run, "Cut the first half to 1:52.", LARGE);
+  for (const [i, id] of staged.entries()) {
+    const revision = await chat.start((await chat.revise(id, "Cut a fifth one")).id, "sess_2");
+    expect(revision.told.resumeSession).toBe(i ? "sess_2" : undefined);
+    expect(chatOf(revision.told)).toBe("");
+    await chat.finish(revision.task, "Cut a fifth.");
+  }
+
+  const { told } = await chat.start((await chat.send("Now do the second half", { threadId: first.id })).id, "sess_2");
+  expect(told.resumeSession).toBe("sess_2");
+  expect(instructionOf(told)).toBe("Now do the second half");
+  expect(chatOf(told)).toContain(`
+1. The editor asked: "Tighten the interview"
+   You asked them: "Cut the sponsor read at 1:10 too?"
+   They answered: "No, never cut the sponsor read."
+   You closed with: Cut the first half to 1:52.`);
+  expect(chatOf(told)).not.toContain("Cut a fifth one");
+});
+
+it("tells a request tried again in a session kept from another edit's revision what it was answered", async () => {
+  const chat = await conversation();
+  const { task: run } = await chat.start((await chat.send("Tighten the interview")).id, "sess_1");
+  const staged = [chat.save(run, "Cut four pauses", "ready"), chat.save(run, "Cut two ums", "ready")];
+  await chat.finish(run, "Cut the first half to 1:52.", LARGE);
+  const revision = await chat.revise(staged[0]!, "Keep the last one");
+  let { task: failing } = await chat.start(revision.id, "sess_2");
+  await chat.ask(failing, "Which one is last?", "The one before the punchline.");
+  ({ task: failing } = await chat.start(revision.id, "sess_2"));
+  await chat.fail(failing);
+  await chat.finish((await chat.start((await chat.revise(staged[1]!, "Keep the first um")).id, "sess_3")).task, "Kept it.");
+
+  const { told } = await chat.start((await chat.retry(failing)).id, "sess_3");
+  expect(told.resumeSession).toBe("sess_3");
+  expect(instructionOf(told)).toBe(`Keep the last one
+Agent asked: Which one is last?
+Editor answered: The one before the punchline.`);
+});
+
+it("tells an approved edit that has to be made again why, in the session kept from the request that made it", async () => {
+  await api("PATCH", "/settings", { promptSuggestions: false });
+  app.ctx.repos.projects.putMedia(project.id, { id: "cam", name: "Camera", kind: "video", path: "cam.mov", duration: 30 }, "ready");
+  const { version } = storeVersion(app.ctx, project.id, timelineFromKeepRanges(project.id, "cam", [{ start: 0, end: 30 }]), { parent: null });
+  app.ctx.repos.projects.update(project.id, { head: version });
+  const cut = (description: string, start: number, end: number, more: object) => proposeChange(app.ctx, localUser(app.ctx), project.id,
+    { description, fromVersion: version, skipRender: true, intent: "suggestion", ops: [{ op: "rippleDelete", start, end }], ...more }).change;
+  const chat = await conversation();
+  const { task: run } = await chat.start((await chat.send("Tighten the interview")).id, "sess_1");
+  const staged = cut("Cut the second take", 12, 18, { taskId: run.id, author: { type: "agent", id: "claude", name: "Claude" } });
+  await chat.finish(run, "One cut to check.");
+  // The editor's own cut over the same footage goes in first.
+  cut("Cut here", 14, 22, { intent: "requested", autoApprove: true });
+  const { body } = await api<{ outcome: string; task: Task }>("POST", `/changes/${staged.id}/approve`, {});
+  expect(body.outcome).toBe("sent_back");
+
+  const { told } = await chat.start(body.task.id, "sess_1");
+  expect(told.resumeSession).toBe("sess_1");
+  expect(instructionOf(told)).toMatch(/^Redo this change on the current edit: "Cut the second take"\. It was approved, but .* it overlaps with a change approved since/);
+});
+
+it("tells a kept session nothing it holds already, however the requests were sent", async () => {
+  const chat = await conversation();
+  // All sent at once. The first is another model's, and the rest take turns in one session.
+  const music = await chat.send("Lower the music", undefined, "codex");
+  const sent = [music];
+  for (const words of ["Simplify the graphics", "Brighten the picture", "Warm the colors"]) sent.push(await chat.send(words));
+  const later = await chat.send("Lower them once more", { threadId: sent[1]!.id });
+  await chat.finish((await chat.start(music.id, "sess_codex")).task, "Lowered the music.");
+  // The session is told of the other model's request as it opens, and of nothing again after that.
+  const opened = await chat.start(sent[1]!.id, "sess_1");
+  expect(opened.told.resumeSession).toBeUndefined();
+  expect(chatOf(opened.told)).toContain('1. The editor asked: "Lower the music"\n   You closed with: Lowered the music.');
+  await chat.finish(opened.task, "Simplified the graphics.");
+  for (const task of sent.slice(2)) {
+    const { task: run, told } = await chat.start(task.id, "sess_1");
+    expect(told.resumeSession).toBe("sess_1");
+    expect(chatOf(told)).toBe("");
+    await chat.finish(run, "Done.");
+  }
+  // Back in an earlier conversation, its words say which request they follow. The session did that one itself.
+  const { told } = await chat.start(later.id, "sess_1");
+  expect(told.resumeSession).toBe("sess_1");
+  expect(instructionOf(told)).toBe(`This continues an earlier request in the same thread.
+- Asked: Simplify the graphics
+
+Now: Lower them once more`);
+  expect(chatOf(told)).toBe("");
 });
 
 it("keeps the history of one edit through rewording and revisions, separate from its parent, siblings and project chat", async () => {

@@ -128,12 +128,13 @@ async function waitForArrival(client: ScarletClient, projectId: string, query: z
   const { folderId, name, after } = query;
   if (!(folderId && name) && Object.keys(query).length) throw new Error("Give both folderId and name, or an empty watch object to list folders.");
   const row: FileResult = { name, status: "unknown" };
+  let noRoom: string | undefined;
   try {
     for (;;) {
       signal.throwIfAborted();
       const { folders } = await client.watchedFolders(projectId, signal);
       if (!folderId) return json({ projectId, folders: folders.map(folder => ({
-        id: folder.id, name: folder.name, error: folder.error, latestAt: folder.results[0]?.at ?? 0,
+        id: folder.id, name: folder.name, error: folder.error, waitingForSpace: folder.waitingForSpace, latestAt: folder.results[0]?.at ?? 0,
         recent: folder.results.slice(0, 5).map(({ at, name, mediaId, error }) => ({ at, name, mediaId, error })),
       })) });
       const folder = folders.find(f => f.id === folderId);
@@ -142,14 +143,17 @@ async function waitForArrival(client: ScarletClient, projectId: string, query: z
         row.mediaId = found.mediaId;
         return json(await settle(client, projectId, [row], until, signal));
       }
-      const reason = !folder ? "This project no longer watches that folder. Check Media in Scarlet." : found?.error ?? folder.error;
+      // A full disk holds back only the files named with it, and each of those still comes in once there is room.
+      const full = folder?.waitingForSpace;
+      noRoom = full?.some(file => file === name) ? folder?.error : undefined;
+      const reason = !folder ? "This project no longer watches that folder. Check Media in Scarlet." : found?.error ?? (full ? undefined : folder.error);
       if (reason) { row.status = "failed"; row.reason = reason; break; }
       await delay(1000, undefined, { signal });
     }
   } catch (error) {
     if (signal.aborted && signal.reason?.name === "TimeoutError") {
       row.timedOut = true;
-      row.reason = "No finished import yet. Repeat media_wait with the same watch.";
+      row.reason = noRoom ?? "No finished import yet. Repeat media_wait with the same watch.";
     } else failure(row, error, signal);
   }
   return json({ projectId, timedOut: !!row.timedOut, media: [row] });

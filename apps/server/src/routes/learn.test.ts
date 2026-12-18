@@ -4,11 +4,11 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { findChrome, hasChrome, resolveFfmpeg } from "@scarlet/render";
 import { createProject, type Project } from "@scarlet/timeline";
-import { ATTEMPT_HEADER, TASK_HEADER, type LearnSession, type Skill, type StyleGuideRecord, type Task, type TaskPrompt } from "@scarlet/shared";
+import { ATTEMPT_HEADER, TASK_HEADER, TaskLearnDraft, type LearnSession, type Skill, type StyleGuideRecord, type Task, type TaskPrompt } from "@scarlet/shared";
 import { createApp, type ScarletApp } from "../app.js";
 import { accessToken } from "../auth.js";
 import { run } from "../render/ffmpeg.js";
-import { waitForLearnPrep } from "../services/learn.js";
+import { applyLearnTaskDraft, waitForLearnPrep } from "../services/learn.js";
 import { saveTask } from "../services/tasks.js";
 
 let directory: string;
@@ -63,6 +63,15 @@ async function makeSyntheticVideo(filePath: string) {
 }
 
 describe("Learn mode server routes", () => {
+  it("removes one graphic from a study whose graphics come to more than 2 MB", async () => {
+    const { learnSession: { id } } = await (await api("POST", "/learn", {})).json() as { learnSession: LearnSession };
+    const graphics = Array.from({ length: 12 }, (_, i) => ({ id: `gfx_${i}`, name: `Card ${i}`, kind: "graphic", html: "x".repeat(200_000), editableText: true, usageRule: "" }));
+    applyLearnTaskDraft(workspace.ctx, id, TaskLearnDraft.parse({ style: { graphics } }));
+    // Its page sends every one it keeps.
+    const res = await api("PUT", `/learn/${id}`, { styleDraft: { graphics: graphics.slice(1) } });
+    expect(await res.json()).toMatchObject({ learnSession: { styleDraft: { graphics: graphics.slice(1).map(g => ({ id: g.id })) } } });
+  });
+
   it("supports session CRUD, video upload with deterministic FFmpeg measurements, frame/clip/audio extraction, draft updates, and atomic Style + Skill publish", async () => {
     // 1. Create Learn session
     const createdRes = await api("POST", "/learn", {});

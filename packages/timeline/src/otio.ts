@@ -4,10 +4,11 @@
  * Resolve understands: Timeline → Stack → Track → Clip/Gap with
  * ExternalReference media.
  */
-import { sourceStart, type HandoffSource } from "./handoff.js";
+import { holdsInFootage, sourceStart, type HandoffSource } from "./handoff.js";
 import type { MediaAsset } from "./mediaSchema.js";
 import type { Clip, MediaClip, Timeline, Track } from "./timelineSchema.js";
 import type { Project } from "./projectSchema.js";
+import { wholeFrame } from "./rational.js";
 import { carriesAudio, clipDuration, clipEnd, pictureOrder } from "./time.js";
 import { transitionKindLabel } from "./transitions.js";
 
@@ -18,7 +19,7 @@ function rt(seconds: number, rate: number, preserveSubframes = false): OtioRatio
   return frameTime(seconds * rate, rate, preserveSubframes);
 }
 function frameTime(frames: number, rate: number, preserveSubframes = false): OtioRationalTime {
-  const whole = Math.round(frames);
+  const whole = wholeFrame(frames);
   return { OTIO_SCHEMA: "RationalTime.1", rate, value: preserveSubframes && Math.abs(frames - whole) > 1e-7 ? frames : whole };
 }
 function tr(start: number, duration: number, rate: number, preserveSubframes = false): OtioTimeRange {
@@ -33,7 +34,7 @@ function framesRange(start: number, frames: number, rate: number, preserveSubfra
  * nearest its end on the timeline. Rounding each length on its own would add up along the track.
  */
 function timelineFrames(start: number, end: number, rate: number): number {
-  return Math.max(0, Math.round(end * rate) - Math.round(start * rate));
+  return Math.max(0, wholeFrame(end * rate) - wholeFrame(start * rate));
 }
 
 export interface OtioExportOptions {
@@ -55,18 +56,25 @@ export function toOtio(project: Project, timeline: Timeline, opts: OtioExportOpt
 
   const tracks: unknown[] = [];
   // Resolve expects video tracks listed bottom-up (V1 first) then audio tracks.
-  const video = timeline.tracks.filter((t) => t.kind === "video");
-  const audio = timeline.tracks.filter((t) => t.kind === "audio");
+  const inFootage = holdsInFootage(project, timeline, opts.sources).tracks;
+  const video = inFootage.filter((t) => t.kind === "video");
+  const audio = inFootage.filter((t) => t.kind === "audio");
   for (const t of video) tracks.push(...otioTracks(t, "Video", rate, media, opts));
-  for (const t of audio) tracks.push(...otioTracks(t, "Audio", rate, media, opts));
+  // A hold is silent, so it leaves a gap in its sound track.
+  for (const t of audio) tracks.push(...otioTracks({ ...t, clips: t.clips.filter((c) => c.kind !== "media" || !c.freezeFrame) }, "Audio", rate, media, opts));
   // In Scarlet a picture clip plays its own sound. Other apps put sound on audio tracks, so each picture track that is
   // heard gets one, cut the same way. Scarlet's import drops these again as the clips' linked twins.
   const soundTracks: string[] = [];
+  const hasSound = (id: string) => {
+    if (opts.sources) return opts.sources.get(id)?.hasAudio === true;
+    const asset = media.get(id);
+    // A transparent movie is kept as a graphic, and it can have sound of its own.
+    return !!asset && (carriesAudio(asset) || (asset.kind === "graphic" && !!asset.hasAudio));
+  };
   for (const t of video) {
     if (t.muted) continue;
     const heard = t.clips.filter((c): c is MediaClip => c.kind === "media" && c.enabled !== false && !c.freezeFrame && c.volume > 0 &&
-      (opts.sources ? opts.sources.get(c.mediaId)?.hasAudio === true : !!media.get(c.mediaId) && carriesAudio(media.get(c.mediaId)!)) &&
-      media.get(c.mediaId)?.kind !== "audio");
+      hasSound(c.mediaId) && media.get(c.mediaId)?.kind !== "audio");
     if (!heard.length) continue;
     soundTracks.push(t.id);
     const sound: Track = { ...t, kind: "audio", name: `${t.name} sound`, clips: heard };
@@ -169,6 +177,7 @@ function otioTrack(
   let prevWasClip = false;
   clips.sort((a, b) => a.timelineIn - b.timelineIn);
   for (const clip of clips) {
+    const length = timelineFrames(clip.timelineIn, clipEnd(clip), rate);
     if (clip.timelineIn > cursor + 1e-6) {
       children.push({
         OTIO_SCHEMA: "Gap.1",
@@ -182,7 +191,8 @@ function otioTrack(
     } else if (kind === "Video" && prevWasClip && clip.kind === "media" && clip.transitionIn && clip.enabled !== false) {
       const txFrames = Math.max(2, Math.round(clip.transitionIn.duration * rate));
       const inFrames = Math.floor(txFrames / 2);
-      const outFrames = txFrames - inFrames;
+      // A hold that stops where its footage ends can be shorter than its half of the transition.
+      const outFrames = Math.min(txFrames - inFrames, length);
       children.push({
         OTIO_SCHEMA: "Transition.1",
         name: transitionKindLabel(clip.transitionIn) ?? "Dissolve",
@@ -192,7 +202,7 @@ function otioTrack(
         metadata: { scarlet: { transition: clip.transitionIn } },
       });
     }
-    children.push(otioClip(clip, timelineFrames(clip.timelineIn, clipEnd(clip), rate), rate, media, opts));
+    children.push(otioClip(clip, length, rate, media, opts));
     cursor = clipEnd(clip);
     prevWasClip = true;
   }
@@ -222,21 +232,30 @@ function otioClip(clip: Clip, frames: number, rate: number, media: Map<string, M
     const copy = opts.sources?.get(clip.mediaId);
     const url = copy ? copy.url : asset ? toFileUrl(asset.path, opts.mediaRoot) : "";
     const availableDuration = asset?.duration ?? clip.sourceOut;
-    // Another app counts a file's times from its timecode, such as 01:00:00:00.
-    const origin = sourceStart(copy);
+    const footageRate = asset?.fps ?? rate;
+    // Another app counts a file's times from its timecode, such as 01:00:00:00. A camera's file starts on one of its own
+    // frames, but a recorder's sound can start between two. The file and its shots then count from the same one, or
+    // rounding could put a shot a frame out.
+    const start = sourceStart(copy);
+    const origin = asset?.fps ? start : wholeFrame(start * rate) / rate;
     mediaReference = {
       OTIO_SCHEMA: "ExternalReference.1",
       name: copy?.fileName ?? asset?.name ?? clip.mediaId,
       target_url: url,
-      available_range: tr(origin, availableDuration, asset?.fps ?? rate),
+      available_range: tr(origin, availableDuration, footageRate),
       metadata: { scarlet: { mediaId: clip.mediaId, hash: asset?.hash ?? null } },
     };
     // OTIO plays children end to end. Counting each cut in camera frames lets rounding drift accumulate
     // against the audio. Keep genuine subframes when the footage clock or playback speed differs.
-    const preserveSubframes = (asset?.fps ?? rate) !== rate || (clip.speed ?? 1) !== 1;
+    const preserveSubframes = footageRate !== rate || (clip.speed ?? 1) !== 1;
+    // A cut ending on the last available frame can round one past the end of the file, so it starts that much sooner. One
+    // that really outlasts the file keeps its start: only its end has nothing to play.
+    const latest = asset?.duration && (clip.speed ?? 1) === 1 && !clip.speedKeyframes?.length &&
+      clip.sourceOut <= asset.duration + 1 / rate + 1e-6
+      ? Math.max(0, wholeFrame(asset.duration * footageRate) / footageRate - frames / rate) : Infinity;
     // An OTIO item's length on its track is its range's duration, before any time warp: the timeline length. A
     // LinearTimeWarp then plays that length times its scalar of footage from the range's start.
-    sourceRange = framesRange(origin + clip.sourceIn, frames, rate, preserveSubframes);
+    sourceRange = framesRange(origin + Math.min(clip.sourceIn, latest), frames, rate, preserveSubframes);
     if ((clip.speed ?? 1) !== 1) {
       effects.push({
         OTIO_SCHEMA: "LinearTimeWarp.1",

@@ -42,7 +42,7 @@ interface MediaRow {
 }
 
 // Advance when the rules for counting what needs review change.
-const REVIEW_COUNT_FORMAT = 1;
+const REVIEW_COUNT_FORMAT = 2;
 type ReviewCount = { revision: number; rowRevision?: number; count: number };
 
 export class ProjectsRepo {
@@ -202,10 +202,16 @@ export class ProjectsRepo {
       AND json_extract(json, '$.width') > 0 AND json_extract(json, '$.height') > 0 LIMIT 1`).get(id);
   }
 
+  /** Whether Scarlet matched the format to videos sent here or downloaded, and it is neither chosen nor edited in yet. */
+  formatMatched(id: string): boolean {
+    return !!this.db.prepare("SELECT 1 FROM projects WHERE id = ? AND format_set = 2").get(id);
+  }
+
   /**
-   * Update project metadata. Only a new head or a change to the video format moves "Last edited".
+   * Update project metadata. Only a new head or a change to the video format moves "Last edited". `matched` is for a
+   * format from videos sent here or downloaded: those still being copied in on this computer may give a better one.
    */
-  update(id: string, patch: { mediaFolders?: Project["mediaFolders"]; referenceFiles?: Project["referenceFiles"]; chatModel?: ChatModel; mediaPaused?: boolean; name?: string; archived?: boolean; settings?: Partial<ProjectSettings>; head?: string | null }): Project {
+  update(id: string, patch: { mediaFolders?: Project["mediaFolders"]; referenceFiles?: Project["referenceFiles"]; chatModel?: ChatModel; mediaPaused?: boolean; name?: string; archived?: boolean; settings?: Partial<ProjectSettings>; head?: string | null }, matched = false): Project {
     const row = this.db.prepare("SELECT * FROM projects WHERE id = ?").get(id) as ProjectRow | undefined;
     if (!row) throw new Error(`project ${id} not found`);
     const before = ProjectSettings.parse(JSON.parse(row.settings));
@@ -221,7 +227,7 @@ export class ProjectsRepo {
            head = CASE WHEN ? THEN ? ELSE head END, archived = coalesce(?, archived), media_paused = coalesce(?, media_paused),
            chat_model = coalesce(?, chat_model),
            media_folders = coalesce(?, media_folders), reference_files = coalesce(?, reference_files),
-           format_set = CASE WHEN ? THEN 1 ELSE format_set END, updated_at = CASE WHEN ? THEN ? ELSE updated_at END WHERE id = ?`,
+           format_set = CASE WHEN ? THEN ? ELSE format_set END, updated_at = CASE WHEN ? THEN ? ELSE updated_at END WHERE id = ?`,
       )
       .run(
         patch.name ?? null,
@@ -232,7 +238,7 @@ export class ProjectsRepo {
         patch.chatModel ? JSON.stringify(ChatModel.parse(patch.chatModel)) : null,
         patch.mediaFolders ? JSON.stringify(Project.shape.mediaFolders.parse(patch.mediaFolders)) : null,
         patch.referenceFiles ? JSON.stringify(Project.shape.referenceFiles.parse(patch.referenceFiles)) : null,
-        Number(patch.settings !== undefined || !!patch.head), Number(edited), now(),
+        Number(patch.settings !== undefined || !!patch.head), matched ? 2 : 1, Number(edited), now(),
         id,
       );
     return this.get(id)!;

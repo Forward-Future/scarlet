@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { mkdir, readdir, rename, rm, stat, utimes } from "node:fs/promises";
 import { basename, join } from "node:path";
-import { restoreGraphicFile } from "@scarlet/render";
+import { removeTemporary, renameWithRetry, restoreGraphicFile } from "@scarlet/render";
 import type { PlaybackCacheStatus, SourceCacheStatus } from "@scarlet/shared";
 import { isPlayableMedia, previewPixelHeight, SOURCE_PREVIEW_SECONDS } from "@scarlet/timeline";
 import { engineIsAlive, type Ctx } from "../context.js";
@@ -167,7 +167,7 @@ class SourcePreviews {
           result("interrupted");
           return;
         }
-        await rename(temp, file);
+        await renameWithRetry(temp, file, signal);
         ctx.bus.publish({ type: "media.previewReady", projectId: media.projectId, mediaId: media.id });
         result("done");
         // A scrub may still have a finished checkpoint open on Windows.
@@ -310,7 +310,7 @@ class SourcePreviews {
         try { await rename(temp, file); }
         catch (error) { if (!(await stat(file).catch(() => null))?.size) throw error; }
       } finally {
-        await rm(temp, { force: true });
+        await removeTemporary(temp);
       }
       // Include every preview height in the per-source budget. Open files can be retried next time.
       const names = (await readdir(dir)).filter(name => /^v1-\d+-\d+\.mp4$/.test(name));

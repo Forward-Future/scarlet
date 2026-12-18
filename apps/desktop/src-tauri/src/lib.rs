@@ -11,15 +11,18 @@ mod awake;
 mod crisper;
 mod ffmpeg;
 mod export;
-#[cfg(windows)]
+// Tests build it everywhere, for the part that needs no Windows.
+#[cfg(any(windows, test))]
 mod find_shortcut;
+mod links;
 mod updates;
 mod release_updates;
 mod remote_updates;
 mod storage;
 mod logs;
 mod quit;
-#[cfg(target_os = "linux")]
+// Tests build it everywhere, for the part that needs no Linux.
+#[cfg(any(target_os = "linux", test))]
 mod linux;
 
 use std::sync::{Arc, Mutex};
@@ -37,37 +40,30 @@ pub struct AppState {
     pub engine: Arc<EngineManager>,
     pub host: Arc<HostManager>,
     pub login: Arc<LoginManager>,
+    pub library: Arc<storage::LibraryHold>,
 }
 
-fn resolve_paths(app: &tauri::AppHandle) -> anyhow::Result<(Paths, AppConfig)> {
+fn resolve_paths(app: &tauri::AppHandle) -> anyhow::Result<(Paths, AppConfig, Arc<storage::LibraryHold>)> {
     let p = app.path();
     let data_root = p.app_data_dir()?;
     let config_root = p.app_config_dir()?;
     let log_dir = p.app_log_dir().unwrap_or_else(|_| data_root.join("logs"));
     let resource_dir = p.resource_dir().ok();
     let config_file = config_root.join("desktop.json");
-    let config = AppConfig::load(&config_file);
+    // Before the settings: a Scarlet that is moving the library changes them when it is done.
+    let library = storage::LibraryHold::take(&config_file);
     let default_data_dir = data_root.join("data");
-    let active_data_dir = config
-        .data_dir
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(std::path::PathBuf::from)
-        .filter(|p| p.is_absolute())
-        .unwrap_or_else(|| default_data_dir.clone());
-    Ok((
-        Paths::new(
-            config_file,
-            default_data_dir,
-            active_data_dir,
-            data_root.join("work"),
-            log_dir,
-            resource_dir,
-            util::home_dir(),
-        ),
-        config,
-    ))
+    let paths = Paths::new(
+        config_file,
+        default_data_dir.clone(),
+        default_data_dir,
+        data_root.join("work"),
+        log_dir,
+        resource_dir,
+        util::home_dir(),
+    );
+    let config = storage::read_settings(&paths);
+    Ok((paths, config, library))
 }
 
 /// The isolated native demo: a development build under the demo's own identifier.
@@ -164,6 +160,7 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_window_state::Builder::default().build())
+        .plugin(links::plugin())
         .manage(commands::ExportDestinations::default())
         // Closing the window quits Scarlet: ⌘W, the close button and Alt+F4 ask first when that would stop work.
         .on_window_event(|window, event| {
@@ -269,10 +266,7 @@ pub fn run() {
             if let Some(window) = handle.get_webview_window("main") {
                 linux::enable_voice_input(&window)?;
             }
-            let (paths, mut loaded_config) = resolve_paths(&handle)?;
-            let recovered = if is_demo(&handle) { None } else {
-                storage::resume_pending_library_move(&paths, &mut loaded_config)
-            };
+            let (paths, loaded_config, library) = resolve_paths(&handle)?;
             if let Ok(root) = handle.path().app_data_dir() {
                 handle.state::<commands::ExportDestinations>().load(root.join("export-destinations.json"));
             }
@@ -281,7 +275,7 @@ pub fn run() {
             // each run under their own identifier, data and log, and a report starts from knowing which one was used.
             let identifier = handle.config().identifier.clone();
             let kind = if is_demo(&handle) { "demo" } else if cfg!(debug_assertions) { "debug" } else { "release" };
-            let active_data_dir = paths.data_dir();
+            let active_data_dir = paths.library().unwrap_or_else(|_| "unknown".into());
             log::info!(
                 "Scarlet desktop {} starting; copy {identifier} ({kind} build, pid {}); data {}; config {}; log {}",
                 env!("CARGO_PKG_VERSION"),
@@ -305,7 +299,7 @@ pub fn run() {
             let engine = Arc::new(EngineManager::new(handle.clone(), paths.clone()));
             let host = Arc::new(HostManager::new(handle.clone(), paths.clone(), config.clone(), mcp));
             let login = Arc::new(LoginManager::new(handle.clone(), paths.home.clone(), host.clone()));
-            app.manage(AppState { paths: paths.clone(), config: config.clone(), engine: engine.clone(), host: host.clone(), login });
+            app.manage(AppState { paths: paths.clone(), config: config.clone(), engine: engine.clone(), host: host.clone(), login, library });
             // Stay awake for the editor's other computers while linked (Settings), as the engine says.
             app.manage(awake::StayAwake::start(engine.clone()));
             // Restart into an update when another of the editor's computers asks (the update button there).
@@ -315,8 +309,7 @@ pub fn run() {
             if is_demo(&handle) {
                 log::info!("demo: the engine is not started (the demo runs on in-memory fixtures)");
             } else {
-                engine.start_solo();
-                if let Some(cleanup) = recovered { cleanup.when_open(paths, engine); }
+                storage::open_library(&app.state());
             }
             Ok(())
         })

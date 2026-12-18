@@ -1,5 +1,5 @@
 import { useId, useState } from "react";
-import { blockingSelectedModelIssues, inspectSelectedModels, type ModelAccessFailure, type RunChoice, type Task } from "@scarlet/shared";
+import { blockingSelectedModelIssues, inspectSelectedModels, limitSparesModel, type ModelAccessFailure, type RunChoice, type Task } from "@scarlet/shared";
 import { useActiveComputer } from "../../lib/activeComputer";
 import { useHostsStore } from "../../stores/hosts";
 import { useProjectStore } from "../../stores/project";
@@ -64,8 +64,8 @@ export function ModelRecovery({ task, reason, label, onRetry, onChoose }: {
   const alternatives = choices.filter(({ agent, model }) => {
     if (!canRun({ agent, model })) return false;
     const quota = agents.find(a => a.id === agent)?.quota;
-    // Skip the failed account unless the provider reports a separate pool for the other model.
-    if (reason && agent === task.agent) {
+    // Skip the failed account unless only the failed model ran out, or the provider reports a separate pool for the other one.
+    if (reason && agent === task.agent && !limitSparesModel(task, model)) {
       if (credentials || !task.model || !model) return false;
       const failed = summaryBuckets(quota, { agentId: agent, model: task.model });
       const other = summaryBuckets(quota, { agentId: agent, model });

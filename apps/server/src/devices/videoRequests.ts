@@ -74,7 +74,8 @@ export class VideoRequests {
     const done = new AbortController();
     try {
       return await Promise.race([
-        this.links.request(peer, path, { ...init, signal }).then(reply => readReply<T>(reply)),
+        // It looks up every video on its drives before it answers. Slow isn't offline.
+        this.links.request(peer, path, { ...init, signal }, { skipOfflineMark: true }).then(reply => readReply<T>(reply)),
         once(signal, "abort", { signal: done.signal }).then(() => { throw signal.reason; }),
       ]);
     } catch (error) {
@@ -197,7 +198,7 @@ export class VideoRequests {
     const lists = await Promise.all([...new Set(rows.map(r => r.source))].map(async source => {
       const pending = rows.filter(row => row.source === source);
       let current: FileSend[] | undefined;
-      if (!peers.has(source)) current = [];
+      if (!this.links.stillLinked(source)) current = [];
       else if (peers.get(source)?.online) {
         try {
           const reply = await this.links.request(source, "/videos/sends", { signal: AbortSignal.timeout(3_000) }, { skipOfflineMark: true });

@@ -16,7 +16,7 @@ import { createTask } from "./tasks.js";
 const scan = vi.hoisted(() => ({ detect: vi.fn() }));
 vi.mock("./dialogueDetections.js", async original => {
   const actual = await original<typeof import("./dialogueDetections.js")>();
-  return { ...actual, dialogueDetector: (ctx: Parameters<typeof actual.dialogueDetector>[0]) => ({ ...actual.dialogueDetector(ctx), detect: scan.detect }) };
+  return { ...actual, sharedDialogueDetector: (ctx: Parameters<typeof actual.sharedDialogueDetector>[0]) => ({ ...actual.sharedDialogueDetector(ctx), detect: scan.detect }) };
 });
 
 let directory: string;
@@ -34,12 +34,12 @@ afterEach(async () => {
   rmSync(directory, { recursive: true, force: true });
 });
 
-/** A 20 s recording, with the language its saved transcript names. */
-function recording(id: string, language?: string) {
+/** A recording, of 20 s unless told otherwise, with the language its saved transcript names. */
+function recording(id: string, language?: string, duration = 20) {
   const { ctx } = workspace;
   ctx.paths.ensureProject(project.id);
   writeFileSync(join(ctx.paths.media(project.id), `${id}.wav`), "synthetic source");
-  ctx.repos.projects.putMedia(project.id, { id, name: id, path: `${id}.wav`, kind: "audio", hasAudio: true, duration: 20 }, "ready");
+  ctx.repos.projects.putMedia(project.id, { id, name: id, path: `${id}.wav`, kind: "audio", hasAudio: true, duration }, "ready");
   if (language) ctx.repos.transcripts.put({ id: `trs_${id}`, projectId: project.id, mediaId: id, language, segments: [] });
 }
 
@@ -65,11 +65,11 @@ function assemble(task: Task, parts: Part[]) {
     ops: parts.map(([id, mediaId, sourceIn, sourceOut, timelineIn]) => ({ op: "addClip" as const, trackId: "a1", clip: { id, kind: "media" as const, mediaId, sourceIn, sourceOut, timelineIn } })) }).change.toVersion;
 }
 
-async function check(task: Task, version: string) {
+async function check(task: Task, version: string, body: Record<string, unknown> = {}) {
   const { startedAt } = workspace.ctx.repos.tasks.get(task.id)!;
   const response = await workspace.app.request(`/api/projects/${project.id}/tasks/${task.id}/repeat-audit`, { method: "POST",
     headers: { Authorization: `Bearer ${accessToken(workspace.ctx)}`, "Content-Type": "application/json", "X-Scarlet-Task": task.id, "X-Scarlet-Task-Started-At": startedAt! },
-    body: JSON.stringify({ version }) });
+    body: JSON.stringify({ version, ...body }) });
   expect(response.status).toBe(200);
   return response.json();
 }
@@ -207,6 +207,23 @@ it("finishes a pass whose check couldn't read a recording in another language, w
   const done = await complete(task, "Done.");
   expect(done).toMatchObject({ state: "done", repeatAudit: { version, noFindings: false, unavailable: [expect.stringContaining("The scan couldn't run.")] } });
   expect(done.interrupted).toBeUndefined();
+});
+
+it.each([["later", 53.75, 0.3], ["earlier", 54, -0.3]] as const)("counts each word once where the scan's second page hears it %s than its first", async (_when, from, shift) => {
+  recording("voz", "german", 100);
+  // The first page reads to 60 s and the second from 58 s. The fifth word is said at 58 s, and each has a second to itself.
+  const said = ["wir", "haben", "das", "Haus", "gestern", "noch", "einmal", "ganz", "neu", "gestrichen"];
+  scan.detect.mockImplementation(async (_project, _media, start: number, end: number) => {
+    const words = said.map((text, i) => ({ text, start: from + i + (start && shift), end: from + i + 0.3 + (start && shift) }))
+      .filter(w => (w.start + w.end) / 2 >= start && (w.start + w.end) / 2 < end);
+    return { acoustic: [], segments: [{ id: `page-${start}`, start, end, text: words.map(w => w.text).join(" "), words }] };
+  });
+  const task = pass();
+  const found = await check(task, assemble(task, [["one", "voz", 53, 64, 0]]), { silencesFrom: 1.2 });
+  // Taken from both pages it played twice, and taken from neither it left a silence where it is said.
+  expect(found.repeats).toEqual([]);
+  expect(found.silences).toBeUndefined();
+  expect(found).toMatchObject({ heard: 0, remaining: 0 });
 });
 
 it("checks repeats for a running Cutting hand-off and saves the receipt on it", async () => {

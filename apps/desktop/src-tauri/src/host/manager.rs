@@ -131,13 +131,7 @@ impl HostManager {
     /// Save how many requests each assistant runs at once, and apply it to the running host without stopping its runs.
     pub async fn set_max_parallel(&self, n: usize) -> anyhow::Result<usize> {
         let n = requests_at_once(Some(n));
-        {
-            let mut cfg = self.config.lock().unwrap();
-            let mut next = cfg.clone();
-            next.max_parallel = Some(n);
-            next.save(&self.paths.config_file)?;
-            *cfg = next;
-        }
+        self.config.lock().unwrap().change(&self.paths.config_file, false, |next| next.max_parallel = Some(n))?;
         if let Some((_, rt)) = self.runtime.lock().await.as_ref() {
             rt.set_max_parallel(n);
         }

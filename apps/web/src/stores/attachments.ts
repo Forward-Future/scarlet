@@ -5,7 +5,7 @@ import { attachmentKind, rememberAttachmentPreview } from "../lib/attachmentKind
 import { api, errorMessage } from "../lib/client";
 import { fileBaseName } from "../lib/format";
 import { trackSave } from "../lib/pendingSaves";
-import { draftPartKey, draftsByComputer, readDraftParts, saveDraftParts } from "./draftParts";
+import { draftOwnerKey, draftPartKey, draftsByComputer, readDraftParts, saveDraftParts } from "./draftParts";
 import { lutMention, useLutsStore } from "./luts";
 import { usePictureMarksStore } from "./pictureMarks";
 import { insertInDraft, useUiStore } from "./ui";
@@ -18,6 +18,8 @@ export interface PendingAttachment {
   mime?: string;
   previewUrl?: string;
   attachment?: TaskAttachment;
+  /** A LUT's name, for the message that waited for it: a LUT goes by its name instead of as a file. */
+  mention?: string;
   /** Why it couldn't be added. */
   error?: string;
 }
@@ -39,13 +41,17 @@ interface AttachmentsState {
   addMedia(projectId: string, mediaId: string): boolean;
   /** Remove a referenced project media asset from the next message. */
   removeMedia(draftKey: string, mediaId: string): void;
-  /** The files ready to go, once any still being added have landed. */
-  settled(draftKey: string): Promise<PendingAttachment[]>;
+  /** Take a draft's files and project media to another draft, with the message they are on. */
+  move(from: string, to: string): void;
+  /** The files ready to go, once any still being added have landed. `forMessage` when a message on its way out waits for them. */
+  settled(draftKey: string, forMessage?: boolean): Promise<PendingAttachment[]>;
   /** Take the files and media references a message carried off the line, with any that failed. */
   sent(projectId: string, keys: readonly string[], mediaIds?: readonly string[], draftKey?: string): void;
 }
 
 const uploads = new Map<string, Promise<void>>();
+/** Those a sent message waits for. */
+const awaited = new Set<string>();
 let next = 0;
 
 // The server writes one safe basename in an attachment folder. Drop unknown metadata from older engines.
@@ -77,9 +83,15 @@ function savedAttachments() {
 }
 
 export const useAttachmentsStore = create<AttachmentsState>((set, get) => {
-  const patch = (draftKey: string, key: string, change: Partial<PendingAttachment>) => set(state => ({
-    byProject: { ...state.byProject, [draftKey]: (state.byProject[draftKey] ?? []).map(a => a.key === key ? { ...a, ...change } : a) },
-  }));
+  // The draft a file is on by now. Its message can move to another while the file is still being added.
+  const heldBy = (addedTo: string, key: string) =>
+    Object.keys(get().byProject).find(id => get().byProject[id]!.some(a => a.key === key)) ?? addedTo;
+  const patch = (addedTo: string, key: string, change: Partial<PendingAttachment>) => {
+    const draftKey = heldBy(addedTo, key);
+    set(state => ({
+      byProject: { ...state.byProject, [draftKey]: (state.byProject[draftKey] ?? []).map(a => a.key === key ? { ...a, ...change } : a) },
+    }));
+  };
   return {
     ...savedAttachments(),
     add: (projectId, files) => {
@@ -106,10 +118,15 @@ export const useAttachmentsStore = create<AttachmentsState>((set, get) => {
         // A LUT isn't a file for one message: it is saved for every project, and the message names it.
         if (isLutFileName(row.name)) {
           const saving = useLutsStore.getState().add(file).then(lut => {
-            if (!get().byProject[draftKey]?.some(item => item.key === row.key)) return;
-            get().remove(draftKey, row.key);
+            const held = heldBy(draftKey, row.key);
+            if (!get().byProject[held]?.some(item => item.key === row.key)) return;
+            // Its message is on its way, and what is in the box by now is the next one's.
+            if (awaited.has(row.key)) return patch(held, row.key, { state: "ready", mention: lutMention(lut) });
+            get().remove(held, row.key);
             const ui = useUiStore.getState();
-            if (ui.draftOwner !== owner) return;
+            // A new edit's files are kept under its project alone, any other draft's under the draft itself.
+            const movedTo = held === projectId ? draftOwnerKey(projectId) : held;
+            if (ui.draftOwner !== (held === draftKey ? owner : movedTo)) return;
             if (ui.agentDraft.trim()) insertInDraft(lutMention(lut));
             else ui.setAgentDraft(`Use the ${lutMention(lut)} `);
             ui.focusComposer();
@@ -160,10 +177,20 @@ export const useAttachmentsStore = create<AttachmentsState>((set, get) => {
     removeMedia: (draftKey, mediaId) => set(state => ({
       mediaByProject: { ...state.mediaByProject, [draftKey]: (state.mediaByProject?.[draftKey] ?? []).filter(id => id !== mediaId) },
     })),
-    settled: async draftKey => {
+    move: (from, to) => set(state => {
+      const files = state.byProject[from] ?? [], media = state.mediaByProject?.[from] ?? [];
+      if (from === to || (!files.length && !media.length)) return {};
+      return {
+        byProject: { ...state.byProject, [from]: [], [to]: [...state.byProject[to] ?? [], ...files] },
+        mediaByProject: { ...state.mediaByProject, [from]: [], [to]: [...new Set([...state.mediaByProject?.[to] ?? [], ...media])] },
+      };
+    }),
+    settled: async (draftKey, forMessage) => {
       const batch = get().byProject[draftKey] ?? [];
       const keys = new Set(batch.map(a => a.key));
+      if (forMessage) for (const key of keys) awaited.add(key);
       await Promise.all(batch.flatMap(a => uploads.get(a.key) ?? []));
+      for (const key of keys) awaited.delete(key);
       return (get().byProject[draftKey] ?? []).filter(a => keys.has(a.key) && a.state === "ready");
     },
     sent: (projectId, keys, mediaIds, draftKey = projectId) => set(state => {

@@ -58,6 +58,8 @@ function Overlay({ render, label, loading, error, retry }: {
 
 export interface ComparisonPanePlayback {
   position(): { elapsed: number; playing: boolean };
+  /** Play from where the clip is, as soon as its section is in. */
+  play(): void;
   pause(): void;
   /** Move to `offset` seconds from the clip's start, playing or paused as it was. */
   seek(offset: number): void;
@@ -262,6 +264,10 @@ export function ChangeClip({ change, active = true, loading, clock: pageClock, p
   }, [onElapsed, playing]);
   useImperativeHandle(playbackRef, () => ({
     position,
+    play() {
+      wantPlay.current = true;
+      if (video.current) play(video.current);
+    },
     pause() {
       wantPlay.current = false;
       if (video.current) {

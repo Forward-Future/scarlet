@@ -632,13 +632,13 @@ it("confirms Reject over the picture with an X while leaving for both rejected e
       expect(row.querySelector("button.simple-edit")?.classList.contains("is-decided")).toBe(false);
     }
     expect(rows[0]!.querySelector("button.simple-edit")?.getAttribute("aria-label")).toBe("0:10 Cut pause, rejected");
-    expect(rows[1]!.querySelector("button.simple-edit")?.getAttribute("aria-label")).toBe("0:20 Cut filler, skipped");
+    expect(rows[1]!.querySelector("button.simple-edit")?.getAttribute("aria-label")).toBe("0:20 Cut filler, rejected");
     await act(async () => { vi.advanceTimersByTime(4000); });
     expect(container.querySelector(".review-poster-rejected")).toBeNull();
     expect(container.querySelector(".review-rail-list")?.textContent).toBe("That’s everything for now");
     expect(container.querySelectorAll(".review-rail-foot .review-poster img")).toHaveLength(2);
     expect([...container.querySelectorAll(".review-rail-foot .review-poster-meta")].map(m => m.textContent))
-      .toEqual(["0:10 · Cut · Rejected", "0:20 · Skipped"]);
+      .toEqual(["0:10 · Cut · Rejected", "0:20 · Rejected"]);
   } finally {
     store.dispose();
   }

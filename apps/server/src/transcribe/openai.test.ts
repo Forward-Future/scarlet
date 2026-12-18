@@ -152,7 +152,7 @@ describe("OpenAI transcription", () => {
     [400, { error: { message: "Maximum content size limit (26214400) exceeded (26500000 bytes read)", type: "server_error" } },
       "This audio is too large for OpenAI to transcribe: choose local transcription in Settings."],
     [404, { error: { message: "The model `whisper-1` does not exist or you do not have access to it.", code: "model_not_found" } },
-      "OpenAI doesn’t offer the model “whisper-1” to this key: change the OpenAI model in Settings → Advanced."],
+      "OpenAI doesn’t offer the model “whisper-1” to this key: use a key that can use it, or choose local transcription in Settings."],
     [503, "upstream connect error", "OpenAI’s transcription service isn’t working right now: try again in a few minutes."],
     [400, { error: { message: "Invalid language 'xx'. Language parameter must be specified in ISO-639-1 format.", type: "invalid_request_error" } },
       "OpenAI couldn’t transcribe this audio and said “Invalid language 'xx'. Language parameter must be specified in ISO-639-1 format.”"],
@@ -208,6 +208,41 @@ describe("OpenAI transcription", () => {
     expect(resumed.segments[1]!.words).toEqual([{ text: "Next", start: 603, end: 604 }]);
     expect(await provider().transcribe({ ...input, checkpoint: { through: 1300, result: resumed, save } })).toEqual(resumed);
     expect(decode).toHaveBeenCalledTimes(4);
+  });
+
+  it("carries on after a quit from the last word it saved, also when the next upload hears that word a little later", async () => {
+    decodes(700);
+    const words = (...said: Array<[word: string, start: number]>) => ({ language: "english", words: said.map(([word, start]) => ({ word, start, end: start + 0.4 })) });
+    // The second upload starts at 584 s, 8 s before the saved words end, and hears "two" at 592.1 s.
+    api(words(["one", 590.4], ["two", 591.7], ["three", 593]), words(["one", 6.6], ["two", 8.1], ["three", 9]));
+    const input = { path: "talk.mov", duration: 700, tmpDir: dir };
+    const quit = new AbortController();
+    let saved!: { through: number; result: TranscribeResult };
+    await expect(provider().transcribe({ ...input, signal: quit.signal, checkpoint: { through: 0, result: { segments: [] },
+      save(through, result) { saved = { through, result }; quit.abort(new Error("quit")); } } })).rejects.toThrow("quit");
+    const resumed = await provider().transcribe({ ...input, checkpoint: { ...saved, save() {} } });
+    expect(resumed.segments.flatMap(s => s.words.map(w => w.text))).toEqual(["one", "two", "three"]);
+  });
+
+  it("takes the language from an upload somebody speaks early in, so an opening of music doesn't name it", async () => {
+    decodes(1300);
+    /** Each upload's language, when somebody says "Hallo" in it, and what OpenAI writes over the half minute before. */
+    const transcribe = async (...answers: Array<[language: string, start: number, opening?: string]>) => {
+      uploads = [];
+      api(...answers.map(([language, start, opening]) => ({ language,
+        segments: [...(opening ? [{ start: 0.5, end: 29.9, text: opening }] : []), { start, end: start + 0.4, text: "Hallo" }],
+        words: [...(opening?.split(" ") ?? []).map((word, i) => ({ word, start: 0.5 + i * 15, end: 15 + i * 15 })), { word: "Hallo", start, end: start + 0.4 }] })));
+      const saved: Array<string | undefined> = [];
+      const { language } = await provider().transcribe({ path: "talk.mov", duration: 1300, tmpDir: dir,
+        checkpoint: { through: 0, result: { segments: [] }, save: (_through, chunk) => saved.push(chunk.language) } });
+      return [language, saved.at(-1)];
+    };
+    // A minute and a half of music, which OpenAI calls English, before somebody speaks German.
+    expect(await transcribe(["english", 90], ["german", 12], ["german", 12])).toEqual(["german", "german"]);
+    // The same where it writes over the music a line it often writes where nobody speaks.
+    expect(await transcribe(["english", 90, "Thank you."], ["german", 12], ["german", 12])).toEqual(["german", "german"]);
+    // Nobody speaks early in any upload: what OpenAI named first stands, and is saved with the words.
+    expect(await transcribe(["english", 90], ["welsh", 40], ["welsh", 40])).toEqual(["english", "english"]);
   });
 
   describe("of a dialogue window", () => {

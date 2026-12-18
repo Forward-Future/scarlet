@@ -70,6 +70,8 @@ export interface BeforePlayback {
   scrub(): { playing: boolean; carryOn(): void } | undefined;
   /** Whether the clip is playing, or will be as soon as its section is in. */
   playing(): boolean;
+  /** Play from where the clip is. */
+  play(): void;
   pause(): void;
 }
 
@@ -95,6 +97,7 @@ export function EditBeforePreview({ change, original, passage, active, loading, 
     },
     scrub: () => clip.current?.scrub(),
     playing: () => !!clip.current?.position().playing,
+    play: () => clip.current?.play(),
     pause: () => clip.current?.pause(),
   }), [passage.start, passage.end, scale]);
   if (!original.timeline || !range) return <div className="absolute inset-0 grid place-content-center rounded-[inherit] bg-black/40 p-4 text-center text-sm text-fg" role="status">

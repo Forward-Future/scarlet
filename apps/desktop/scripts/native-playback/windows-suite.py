@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Build and compare the packaged Scarlet variants on a Windows machine with local 4K footage."""
 import argparse
+from contextlib import closing
 import hashlib
 import json
 import math
@@ -279,7 +280,8 @@ def main():
                     if proof['id'] not in selection['usedUhdAssets'] or not is_uhd(proof['width'],proof['height']):
                         raise RuntimeError('Physical UHD source verification did not match the selected cut.')
                     match['selectedCut'] = selection
-                    with sqlite3.connect((fixture/'data/scarlet.db').as_uri()+'?mode=ro',uri=True) as db:
+                    # Windows can't remove the trial's folder while its database is open, and `with` alone doesn't close one.
+                    with closing(sqlite3.connect((fixture/'data/scarlet.db').as_uri()+'?mode=ro',uri=True)) as db:
                         row = db.execute('SELECT json FROM timeline_versions WHERE project_id=? AND version=?',(project,selection['version'])).fetchone()
                     if not row or hashlib.sha256(row[0].encode('utf8')).hexdigest()!=selection['timelineSha256']:
                         raise RuntimeError('The qualifying UHD cut changed during setup.')

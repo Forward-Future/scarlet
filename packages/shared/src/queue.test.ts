@@ -1,5 +1,6 @@
 import { expect, it } from "vitest";
 import { emptyTimeline, makeMediaClip, type Change } from "@scarlet/timeline";
+import { withReplyQuote } from "./replyQuote.js";
 import { mapSpotAcrossTimelines, projectQueue, queueHolds, queueOrder, queueWait, queueWaits, requestTargetKey, taskSpotRange } from "./taskQueue.js";
 import type { Task } from "./tasks.js";
 
@@ -320,6 +321,9 @@ it("lets non-conflicting highlighted spot edits run in parallel while still wait
   expect(queueWait(cut, [firstCut, cut], [])).toEqual({ kind: "run", task: firstCut });
   const broadCut: Task = { ...task("broad", "running", 0), instruction: "Cut out all repeats and awkward silences" };
   expect(queueWait(cut, [broadCut, cut], [])).toEqual({ kind: "run", task: broadCut });
+  // The same words in a reply the editor quotes don't make their request a cut.
+  const quoting: Task = { ...graphics, instruction: withReplyQuote(graphics.instruction, broadCut.instruction) };
+  expect(queueWait(cut, [quoting, cut], [])).toBeUndefined();
   // A layer check can identify footage changes even when the words don't name a familiar cut command.
   const reorder = { ...task("reorder", "running", 0, { layers: ["footage"] }), instruction: "Reorder the scenes" };
   expect(queueWait(cut, [reorder, cut], [])).toEqual({ kind: "run", task: reorder });
@@ -390,6 +394,27 @@ it("keeps the separate passages under final review free of nearby work, includin
   expect(queueWait(gap, [root, resumed, gap], [saved])).toEqual({ kind: "run", task: resumed });
   const waiting = { ...repair, state: "waiting_for_user" as const };
   expect(queueWait(gap, [waiting, gap], [])).toEqual({ kind: "question", task: waiting });
+});
+
+it("keeps two notes on one cut in turn after a later part of the pass numbered it again", () => {
+  // Sent about the first part, where the cut at 12-14 s was number 0. The next part put one before it.
+  const first = task("first", "running", 1, { threadId: "pass", changeId: "part1", cutIndex: 0, time: 12, end: 14, version: "v1" });
+  const second = task("second", "queued", 2, { threadId: "pass", changeId: "part2", cutIndex: 1, time: 12, end: 14, version: "v1" });
+  expect(queueWait(second, [first, second], [])).toEqual({ kind: "run", task: first });
+  // Another cut of the same pass still works beside it.
+  const other = task("other", "queued", 3, { threadId: "pass", changeId: "part2", cutIndex: 2, time: 16, end: 17, version: "v1" });
+  expect(queueWait(other, [first, other], [])).toBeUndefined();
+});
+
+it("keeps a note on an edit clear of work at the edit and at a stretch marked elsewhere", () => {
+  const made = { id: "chg_card", projectId: "p", state: "approved", intent: "requested", toVersion: "v1", timelineEdits: [{ label: "Card", range: { start: 10, end: 12 } }] } as unknown as Change;
+  const note = task("note", "queued", 2, { threadId: "card", changeId: made.id, editIndex: 0, time: 10, end: 12, version: "v1", markedRange: { start: 100, end: 110, version: "v1" } });
+  for (const at of [11, 105]) {
+    const run = task("run", "running", 1, { time: at, end: at + 0.5, version: "v1" });
+    expect(queueWait(note, [run, note], [made])).toEqual({ kind: "run", task: run });
+  }
+  const far = task("far", "running", 1, { time: 60, end: 61, version: "v1" });
+  expect(queueWait(note, [far, note], [made])).toBeUndefined();
 });
 
 it("maps spots across saved versions so non-overlapping work stays parallel while shifted collisions serialize", () => {

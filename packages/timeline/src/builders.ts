@@ -7,6 +7,7 @@ import type { Project, ProjectSettings } from "./projectSchema.js";
 import { Timeline as TimelineSchema } from "./timelineSchema.js";
 import { Project as ProjectSchema } from "./projectSchema.js";
 import { contentHash, newId } from "./ids.js";
+import { wordSpace } from "./captions.js";
 
 export const ASPECT_PRESETS: Record<string, { width: number; height: number }> = {
   "16:9": { width: 1920, height: 1080 },
@@ -253,7 +254,7 @@ export function captionsFromWords(
   const flush = (nextStart = Infinity) => {
     if (!cur.length) return;
     const start = cur[0]!.start;
-    const text = cur.map((w) => w.text).join(" ");
+    const text = cur.map((w, i) => (i ? wordSpace(cur[i - 1]!.text, w.text) : "") + w.text).join("");
     const end = Math.max(latestEnd, start + (opts.minDuration ?? 0), opts.readingRate ? start + text.length / opts.readingRate : 0);
     clips.push({
       start,
@@ -270,15 +271,16 @@ export function captionsFromWords(
     let next = first + 1;
     let groupChars = word.text.length;
     while (next < words.length && words[next]!.start === word.start) {
-      groupChars += 1 + words[next]!.text.length;
+      groupChars += wordSpace(words[next - 1]!.text, words[next]!.text).length + words[next]!.text.length;
       next++;
     }
     const groupSize = next - first;
-    const sentenceEnded = opts.sentences && cur.length > 0 && /[.?!…]["'”’)\]]*$/u.test(cur.at(-1)!.text);
-    if (cur.length && (cur.length + groupSize > maxWords || chars + 1 + groupChars > maxChars || word.start - latestEnd > maxGap || sentenceEnded)) {
+    const sentenceEnded = opts.sentences && cur.length > 0 && /[\p{Sentence_Terminal}…]["'\p{Pe}\p{Pf}]*$/u.test(cur.at(-1)!.text);
+    const space = cur.length ? wordSpace(cur.at(-1)!.text, word.text).length : 0;
+    if (cur.length && (cur.length + groupSize > maxWords || chars + space + groupChars > maxChars || word.start - latestEnd > maxGap || sentenceEnded)) {
       flush(word.start);
     }
-    chars += (cur.length ? 1 : 0) + groupChars;
+    chars += (cur.length ? space : 0) + groupChars;
     while (first < next) {
       const member = words[first++]!;
       cur.push(member);

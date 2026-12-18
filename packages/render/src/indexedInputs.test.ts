@@ -13,7 +13,7 @@ it("recognizes a frame-aligned unaltered delivery picture and keeps all other pi
   try {
     const file = join(dir, "camera.mp4"), fps = 30000 / 1001;
     await runCapture(resolveFfmpeg(), ["-v", "error", "-f", "lavfi", "-i", "testsrc2=s=320x180:r=30000/1001:d=1",
-      "-c:v", "libx264", "-threads", "1", file]);
+      "-vf", "setparams=range=tv:colorspace=bt709", "-c:v", "libx264", "-threads", "1", file]);
     const probe = await probeMedia(file);
     const project = createProject("Original picture", { width: 320, height: 180, fps });
     project.media.push({ id: "cam", path: file, name: "Camera", kind: "video", ...probeToAssetFields(probe) });
@@ -50,6 +50,25 @@ it("recognizes a frame-aligned unaltered delivery picture and keeps all other pi
     expect(await direct()).toBeUndefined();
     cut.tracks.at(-1)!.hidden = true;
     expect(await direct()).toBeDefined();
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
+it.each([1, 2])("recognizes one of a movie whose clock has %s ticks a picture", async ticks => {
+  const dir = await mkdtemp(join(tmpdir(), "scarlet-direct-picture-"));
+  try {
+    const file = join(dir, "camera.mp4"), fps = 30;
+    await runCapture(resolveFfmpeg(), ["-v", "error", "-f", "lavfi", "-i", "testsrc2=s=320x180:r=30:d=1", "-vf", "setparams=range=tv:colorspace=bt709",
+      "-c:v", "libx264", "-threads", "1", "-video_track_timescale", String(fps * ticks), file]);
+    const project = createProject("Original picture", { width: 320, height: 180, fps });
+    project.media.push({ id: "cam", path: file, name: "Camera", kind: "video", ...probeToAssetFields(await probeMedia(file)) });
+    const cut = timelineFromKeepRanges(project.id, "cam", [{ start: 2 / fps, end: 29 / fps }]);
+    const direct = async (start: number, end: number) => {
+      const graph = await buildFilterGraph(project, cut, { start: start / fps, end: end / fps }, { mediaRoot: dir, pictureOnly: true, directPicture: true });
+      try { return graph.directPicture; } finally { await graph.cleanup(); }
+    };
+    expect(await direct(4, 19)).toMatchObject({ file, start: 6 / fps, frames: 15 });
+    // A section that runs on past the take is empty from there, which only the compositor draws.
+    expect(await direct(20, 32)).toBeUndefined();
   } finally { await rm(dir, { recursive: true, force: true }); }
 });
 

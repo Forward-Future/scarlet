@@ -17,7 +17,7 @@ it("recovers an empty window after an update, without copying credentials, impor
     "scarlet.lastProject": "prj_example", "scarlet.lastPlace": "/p/prj_example?t=47",
     "scarlet.drafts.v1.11111111-2222-3333-4444-555555555555": "unsent",
     "scarlet.draft.files.v1": "reference", "scarlet.modelPicker.v1": "choices",
-    "scarlet.timelineZoom.v1/clip": "view", "scarlet.skillDraft.v1/new": "unfinished",
+    "scarlet.timelineZoom.v1/clip": "view", "scarlet.skillDraft.v1/new": "unfinished", "scarlet.learningRule.v1/rule": "unfinished",
     "scarlet.youtubeDraft.v1/p/b/description": "", "scarlet.playerMuted": "true",
     "scarlet.showReviewBar": "0", "scarlet.reviewBarAssetColor": "#8ab8ed", "scarlet.interfaceZoom": "120",
   };

@@ -139,7 +139,7 @@ async function importInto(engine: Engine, name: string, files: StoredFile[]): Pr
  * Wait until every file is read and has its transcript, or its transcription ended without one. A large file is read
  * before its transcription is queued, so an empty queue alone doesn't mean it's done.
  */
-async function waitForTranscripts(engine: Engine, projects: Array<{ projectId: string; media: ImportedMedia[] }>, timeoutMs: number) {
+export async function waitForTranscripts(engine: Engine, projects: Array<{ projectId: string; media: ImportedMedia[] }>, timeoutMs: number) {
   const started = Date.now();
   for (;;) {
     let waiting = false;
@@ -147,8 +147,9 @@ async function waitForTranscripts(engine: Engine, projects: Array<{ projectId: s
       const [listed, tasks] = await Promise.all([engine.media(p.projectId), engine.tasks(p.projectId)]);
       const transcribing = tasks.filter(t => t.kind === "transcribe" && ["queued", "claimed", "running"].includes(t.state));
       for (const m of p.media) {
-        const status = listed.find(l => l.id === m.id)?.status;
-        if (status === "failed") continue;
+        const now = listed.find(l => l.id === m.id), status = now?.status;
+        // Nothing is ever queued for a recording without sound, such as a screen recorded beside a camera.
+        if (status === "failed" || (status === "ready" && now?.hasAudio === false)) continue;
         if (status === "ingesting" || transcribing.length || !(await engine.transcript(m.id)) && !tasks.some(t => t.kind === "transcribe" && ["done", "failed", "cancelled", "canceled"].includes(t.state) && (t.context as { mediaId?: string } | undefined)?.mediaId === m.id)) waiting = true;
       }
     }

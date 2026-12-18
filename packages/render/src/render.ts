@@ -7,6 +7,7 @@ import { availableParallelism } from "node:os";
 import path from "node:path";
 import { previewPixelHeight, snapToFrame } from "@scarlet/timeline";
 import type { MediaAsset, Project, ProjectSettings, Timeline, TimeRange } from "@scarlet/timeline";
+import { chipWatch } from "./chipWatch.js";
 import { FfmpegError, even, failureReason, fnum, machineBusy, runFfmpeg, sampleCount, threadedAvcPreview, withStreamInfoFallback } from "./exec.js";
 import type { FontOptions } from "./fonts.js";
 import { buildFilterGraph, type GraphOptions } from "./graph.js";
@@ -203,6 +204,10 @@ export async function renderRange(
     if (hdr) return renderRange(project, timeline, range, output, { ...opts, videoEncoder: hdr });
     return withRenderEncoder({ ...size, fps: settings.fps }, opts,
       attempt => renderRange(project, timeline, range, output, attempt));
+  }
+  // The chip got stuck a moment ago. Begin on the CPU, where this part would end up after a minute of waiting.
+  if (!opts.softwareDecode && performance.now() < chipWatch.restUntil) {
+    return renderRange(project, timeline, range, output, { ...opts, softwareDecode: true });
   }
   const notes: string[] = [];
   const { name: encoder, args: encodingArgs, pixelFormat } = opts.videoEncoder;

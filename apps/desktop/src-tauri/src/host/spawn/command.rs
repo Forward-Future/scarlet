@@ -88,16 +88,7 @@ pub(super) fn runner_spec(file: &str, args: &[String], env: &HashMap<String, Str
     }
     let shim = Path::new(file);
     let name = shim.file_stem().and_then(|s| s.to_str()).unwrap_or("").to_ascii_lowercase();
-    let package = match name.as_str() {
-        "claude" => "@anthropic-ai/claude-code",
-        "codex" => "@openai/codex",
-        "gemini" => "@google/gemini-cli",
-        "opencode" => "opencode-ai",
-        // Not an agent: installing one runs npm itself, with a command line Scarlet wrote.
-        "npm" => "npm",
-        _ => anyhow::bail!("use a native or npm agent CLI instead of a batch launcher"),
-    };
-    let target = npm_entry(shim, &name, package)?;
+    let target = npm_entry(shim, &name)?;
     let ext = target.extension().and_then(|s| s.to_str()).unwrap_or("").to_ascii_lowercase();
     let target = target.to_string_lossy().into_owned();
     let mut arguments = args.to_vec();
@@ -112,9 +103,23 @@ pub(super) fn runner_spec(file: &str, args: &[String], env: &HashMap<String, Str
     Ok(SpawnSpec { file: program, args: arguments, verbatim: false })
 }
 
-/// The script or program a Windows package-manager shim for `package` runs, from the package's own manifest.
-pub(super) fn npm_entry(shim: &Path, name: &str, package: &str) -> Result<PathBuf> {
-    let root = package_root(shim, package).with_context(|| format!("{} runs no copy of {package} Scarlet can find; use a native or npm agent CLI instead of a batch launcher", shim.display()))?;
+/// The npm packages of the CLI `name`. OpenCode's changed its name with version 2.
+fn npm_packages(name: &str) -> Result<&'static [&'static str]> {
+    Ok(match name {
+        "claude" => &["@anthropic-ai/claude-code"],
+        "codex" => &["@openai/codex"],
+        "gemini" => &["@google/gemini-cli"],
+        "opencode" => &["opencode-ai", "@opencode/cli"],
+        // Not an agent: installing one runs npm itself, with a command line Scarlet wrote.
+        "npm" => &["npm"],
+        _ => anyhow::bail!("use a native or npm agent CLI instead of a batch launcher"),
+    })
+}
+
+/// The script or program a Windows package-manager shim for the CLI `name` runs, from its package's own manifest.
+pub(super) fn npm_entry(shim: &Path, name: &str) -> Result<PathBuf> {
+    let packages = npm_packages(name)?;
+    let root = package_root(shim, packages).with_context(|| format!("{} runs no copy of {} Scarlet can find; use a native or npm agent CLI instead of a batch launcher", shim.display(), packages.join(" or ")))?;
     let manifest = root.join("package.json");
     let manifest: serde_json::Value = serde_json::from_slice(&std::fs::read(&manifest).with_context(|| format!("read {}", manifest.display()))?)?;
     let bin = &manifest["bin"];
@@ -122,17 +127,19 @@ pub(super) fn npm_entry(shim: &Path, name: &str, package: &str) -> Result<PathBu
     Ok(root.join(entry))
 }
 
-/// The folder `package` is installed in, for the shim that launches it. npm keeps it beside its shim, in
+/// The folder one of `packages` is installed in, for the shim that launches it. npm keeps it beside its shim, in
 /// `node_modules`. pnpm keeps global packages under its home (`global\5\node_modules`) and Yarn under `Data\global`,
 /// and their shims name the path, so the shim is read for it. Only a folder holding the package's manifest is taken.
-fn package_root(shim: &Path, package: &str) -> Option<PathBuf> {
+fn package_root(shim: &Path, packages: &[&str]) -> Option<PathBuf> {
     let dir = shim.parent()?;
-    let is_package = |root: &Path| root.join("package.json").is_file();
-    let beside = dir.join("node_modules").join(package);
-    if is_package(&beside) {
-        return Some(beside);
+    let installed = |modules: &Path| -> Vec<PathBuf> {
+        packages.iter().map(|package| modules.join(package)).filter(|root| root.join("package.json").is_file()).collect()
+    };
+    let mut beside = installed(&dir.join("node_modules"));
+    if beside.len() == 1 {
+        return beside.pop();
     }
-    let text = std::fs::read(shim).ok()?;
+    let text = std::fs::read(shim).unwrap_or_default();
     let text = String::from_utf8_lossy(&text);
     // Each quoted path in the shim, relative to the shim's folder (`%~dp0`, or npm's `%dp0%`) or in full. Some name
     // the script, Yarn's names another shim in the `.bin` beside the package; either way a `node_modules` folder
@@ -151,13 +158,16 @@ fn package_root(shim: &Path, package: &str) -> Option<PathBuf> {
         let path = lexical(&path);
         let found = path.ancestors()
             .filter(|folder| folder.file_name().is_some_and(|n| n.eq_ignore_ascii_case("node_modules")))
-            .map(|modules| modules.join(package))
-            .find(|root| is_package(root));
+            .find_map(|modules| {
+                let roots = installed(modules);
+                // With both of OpenCode's packages there, the one the shim names is the one it runs.
+                roots.iter().find(|root| path.starts_with(root)).or(roots.first()).cloned()
+            });
         if found.is_some() {
             return found;
         }
     }
-    None
+    beside.into_iter().next()
 }
 
 /// The path with each `..` taken off the folder before it, as Windows reads a path in a shim.

@@ -6,7 +6,7 @@ import { CaptionExportError, hasInitialTimeline, captionExportHttpStatus, captio
 import type { AppEnv } from "../auth.js";
 import { PEER_HEADER, peerFileName } from "../devices/origin.js";
 import type { Ctx } from "../context.js";
-import { requestAttempt, requireProjectEditAttempt, requireProjectLocalPauseTarget } from "../services/taskAttempt.js";
+import { requestAttempt, requireDecisionAttempt, requireProjectEditAttempt, requireProjectLocalPauseTarget } from "../services/taskAttempt.js";
 import { now } from "../db.js";
 import { badRequest, conflict, HttpError, notFound } from "../errors.js";
 import { refuseHeadlessPath } from "../headless.js";
@@ -261,15 +261,17 @@ export function timelineRoutes(ctx: Ctx) {
   for (const action of ["restore", "revert"] as const) {
     r.post(`/projects/:id/versions/:v/${action}`, async c => {
       const body = await jsonBody(c, z.object({ expectedHead: z.string(), branch: z.string(), branchId: z.string().optional(), allowBackgroundBranch: z.boolean().optional() }));
+      requireDecisionAttempt(ctx, requestAttempt(c.req.raw), c.req.param("id"));
       return c.json(recordHistoryEdit(ctx, c.var.user, c.req.param("id"), c.req.param("v"), action, body.expectedHead, body.branch, { allowBackgroundBranch: body.allowBackgroundBranch, branchId: body.branchId }));
     });
   }
 
   r.post("/projects/:id/rejected-edits", async c => {
     const range = z.object({ start: z.number().nonnegative(), end: z.number().nonnegative() }).refine(r => r.end >= r.start);
+    // One Reject names every shot of a B-roll section, and they come out in one step: the same room as Keep.
     const body = await jsonBody(c, z.object({ expectedHead: z.string(), branch: z.string(), branchId: z.string().optional(), threadId: z.string(),
       edits: z.array(z.object({ changeId: z.string(), spot: z.number().int().nonnegative(), label: z.string().trim().min(1), range, revised: z.boolean().optional(), marker: z.boolean().optional(),
-        at: z.number().nonnegative().optional(), before: z.object({ version: z.string(), removed: range.refine(r => r.end > r.start) }).optional() })).min(1).max(32) }));
+        at: z.number().nonnegative().optional(), before: z.object({ version: z.string(), removed: range.refine(r => r.end > r.start) }).optional() })).min(1).max(500) }));
     const rejected = rejectEdits(ctx, c.var.user, c.req.param("id"), body.threadId, body.edits, body.expectedHead, body.branch, { branchId: body.branchId });
     // The last Reject of what the request left the editor has its decisions read for a rule.
     startDecisionCheck(ctx, rejected.project.id, body.threadId);
@@ -411,7 +413,8 @@ export function timelineRoutes(ctx: Ctx) {
       summary: `${c.var.user.name} exported a handoff folder`,
       data: { format: "folder", version: timeline.version, duration: timelineDuration(timeline) },
     });
-    return c.json(result);
+    // Not c.json: a link needs where each file is, and tells the other computer a token instead (DeviceHandoffs.offer).
+    return c.body(JSON.stringify(result), 200, { "Content-Type": "application/json" });
   });
 
   return r;

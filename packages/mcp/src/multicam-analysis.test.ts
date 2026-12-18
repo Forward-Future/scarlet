@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildMulticamTimeline, type MediaAsset, type TranscriptWord } from "@scarlet/timeline";
+import { buildMulticamTimeline, makeMediaClip, makeTrack, type MediaAsset, type TranscriptWord } from "@scarlet/timeline";
 import {
   correlateSpeakersToCameras,
   discoverAudibleSources,
@@ -80,6 +80,13 @@ describe("multicam speaker & camera analysis", () => {
     expect(mixRes.crosstalk.length).toBeGreaterThanOrEqual(1);
     expect(mixRes.crosstalk[0]!.from).toBeCloseTo(4, 1);
     expect(mixRes.crosstalk[0]!.to).toBeCloseTo(5.9, 1);
+
+    // A frame held from another recording is silent. Read as a second microphone, it put both speakers under the mix's name.
+    const held = { ...mixBuilt.timeline, tracks: [...mixBuilt.timeline.tracks,
+      { ...makeTrack("video", "B-roll", "broll"), clips: [makeMediaClip("cam_guest", 5, 7, 20, { freezeFrame: true })] }] };
+    const heldAudible = discoverAudibleSources(held, media);
+    expect(heldAudible.map(a => a.mediaId)).toEqual(["mic_host"]);
+    expect(turnsFromTranscripts(held, new Map([["mic_host", mixWords]]), heldAudible).speakers.map(s => s.speaker).sort()).toEqual(["Speaker 1", "Speaker 2"]);
   });
 
   it("derives isolated mic turns and crosstalk from per-mic levels while rejecting mic bleed", () => {

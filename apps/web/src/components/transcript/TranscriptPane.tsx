@@ -5,8 +5,8 @@ import { clock, clockRange } from "../../lib/format";
 import { isComposing, mediaPlaying, releaseTextField } from "../../lib/hotkeys";
 import { player } from "../../lib/player";
 import { cutText } from "@scarlet/shared";
-import type { MediaAsset, Timeline } from "@scarlet/timeline";
-import { cutWords, mapWords, sourceWords, selectionRange, indexWordTimes, type MappedWord } from "../../lib/transcriptMap";
+import { firstIndexBy, type MediaAsset, type Timeline } from "@scarlet/timeline";
+import { cutWords, followWords, mapWords, sourceWords, selectionRange, indexWordTimes, type MappedWord } from "../../lib/transcriptMap";
 import { usePlayerStore } from "../../stores/player";
 import { useProjectStore } from "../../stores/project";
 import { useShownCutStore } from "../../stores/shownCut";
@@ -30,7 +30,23 @@ function formatPause(seconds: number): string {
   return `${m}m ${rem}s`;
 }
 
-const wordKey = (w: MappedWord) => JSON.stringify([w.mediaId, w.segmentId, w.indexInSegment]);
+// With its clip, since the video can play a word twice.
+const wordKey = (w: MappedWord) => JSON.stringify([w.mediaId, w.placements[0]?.clipId, w.segmentId, w.indexInSegment]);
+
+/** Whether the list is scrolled to where this word isn't in view. */
+const outOfView = (list: Element, node: Element) => {
+  const box = list.getBoundingClientRect(), word = node.getBoundingClientRect();
+  return word.top < box.top || word.bottom > box.bottom;
+};
+
+/** How far down the list this word is. */
+const depthOf = (list: Element, node: Element) => node.getBoundingClientRect().top - list.getBoundingClientRect().top;
+
+/** Moves the player itself, for a transcript on a page that doesn't take its seeks. */
+const seekPlayer = (time: number, play?: boolean) => {
+  player.seek(time);
+  if (play) player.play();
+};
 
 // Keep the seek in the version supplying the words. Only its printed time follows the monitor's clock.
 function transcriptTime(time: number, displayClock?: TimelineDisplayClock) {
@@ -76,9 +92,9 @@ const WordParagraph = memo(function WordParagraph({ words, displayClock }: {
   })}</p>;
 });
 
-const TranscriptTurns = memo(function TranscriptTurns({ groups, assets, hasVoices, severalRecordings, displayClock }: {
+const TranscriptTurns = memo(function TranscriptTurns({ groups, assets, hasVoices, severalRecordings, displayClock, onSeek }: {
   groups: ReturnType<typeof transcriptTurns>; assets: MediaAsset[]; hasVoices: boolean; severalRecordings: boolean;
-  displayClock?: TimelineDisplayClock;
+  displayClock?: TimelineDisplayClock; onSeek(time: number): void;
 }) {
   return groups.map((g, gi) => {
     const first = g.words[0];
@@ -106,7 +122,7 @@ const TranscriptTurns = memo(function TranscriptTurns({ groups, assets, hasVoice
         <div className="reading-turn" data-speaker-change={showSpeaker && gi > 0 && !recordingChanged && !longGap ? "" : undefined} data-gap={longGap ? "long" : undefined}>
           <div className="reading-turn-head">
             {first.placements[0] && (
-              <button tabIndex={-1} className="reading-time" onClick={() => player.seek(first.placements[0]!.start)} aria-label={`Seek to ${label}`}>
+              <button tabIndex={-1} className="reading-time" onClick={() => onSeek(first.placements[0]!.start)} aria-label={`Seek to ${label}`}>
                 {label}
               </button>
             )}
@@ -132,25 +148,39 @@ const TranscriptTurns = memo(function TranscriptTurns({ groups, assets, hasVoice
  * The simple view's Transcript column beside the player, which heads it: a search field, then the words alone, set as
  * the chat is, with no toolbar, figures, key box or notes (the chat already holds those).
  */
-export function TranscriptPane({ source, draft, displayClock, onAsk }: { draft?: Timeline; displayClock?: TimelineDisplayClock; source?: MediaAsset; onAsk(words: AgentContext): void }) {
+export function TranscriptPane({ source, draft, displayClock, onSeek = seekPlayer, onAsk }: {
+  draft?: Timeline; displayClock?: TimelineDisplayClock; source?: MediaAsset;
+  /** Place the playhead at this time, and with `play` play the side on screen from there. */
+  onSeek?(time: number, play?: boolean): void;
+  onAsk(words: AgentContext): void;
+}) {
   const project = useProjectStore(s => s.current?.project);
   const projectMedia = useProjectStore(s => s.current?.media ?? emptyMedia);
   // The working cut on screen, which holds while the video plays, so the words lit are the ones heard.
   const projectTimeline = useShownCutStore(s => s.timeline);
   const setAgentContext = useUiStore((s) => s.setAgentContext);
   const focusComposer = useUiStore((s) => s.focusComposer);
-  const [selected, setSelected] = useState<{ from: string; to: string } | null>(null);
+  /** The words chosen, by their place among the words they were chosen from. */
+  const [selected, setSelected] = useState<{ words: MappedWord[]; from: number; to: number } | null>(null);
   const [showCut, setShowCut] = useState(false);
   const [query, setQuery] = useState("");
   const [hit, setHit] = useState(0);
   const dragging = useRef(false);
-  const anchor = useRef<string | null>(null);
+  const anchor = useRef<{ words: MappedWord[]; index: number } | null>(null);
   const moved = useRef(false);
   const listRef = useRef<HTMLDivElement>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
   const wordNodes = useRef<NodeListOf<HTMLElement> | undefined>(undefined);
+  /** The words those are. */
+  const shownWords = useRef<MappedWord[]>([]);
   const keyboardStops = useRef<HTMLElement[] | undefined>(undefined);
   const userScrolledAt = useRef(0);
+  /** The editor scrolled away from the playhead's word, to read somewhere else. */
+  const away = useRef(false);
+  /** The word being read when a save last gave the list new words: its place in the last list that had it, how far down it was, and what was put there. */
+  const held = useRef<{ words: MappedWord[]; index: number; depth: number; node: HTMLElement }>(undefined);
+  /** The search match last brought into view. */
+  const broughtMatch = useRef<{ terms: string[]; hit: number }>(undefined);
 
   const timeline = draft ?? projectTimeline ?? null;
   // The whole transcript is read at once, so it can be searched and scrolled end to end.
@@ -169,33 +199,77 @@ export function TranscriptPane({ source, draft, displayClock, onAsk }: { draft?:
       const p = w.placements[0]!;
       return p.start < to && (p.end > from || p.start >= from);
     }).map((w, index) => ({ ...w, index }));
-  }, [transcripts, source, showCut, timeline, from, to]);
+  }, [transcripts, source?.id, showCut, timeline, from, to]);
   const groups = useMemo(() => transcriptTurns(words), [words]);
   // Voices are named only where there are at least two distinct identified voices to tell apart.
   const hasVoices = useMemo(() => new Set(groups.map(g => g.voice).filter(Boolean)).size > 1, [groups]);
   const hasHours = (displayClock?.duration ?? words.at(-1)?.placements[0]?.start ?? 0) >= 3600;
   // Recordings are named only where the words come from more than one.
   const severalRecordings = useMemo(() => !source && new Set(words.map(w => w.mediaId)).size > 1, [source, words]);
-  const indices = useMemo(() => new Map(words.map(w => [wordKey(w), w.index])), [words]);
-  const selFrom = selected && indices.get(selected.from), selTo = selected && indices.get(selected.to);
-  const sel = selFrom != null && selTo != null ? { from: selFrom, to: selTo } : null;
-  const setSel = (span: { from: number; to: number } | null) => setSelected(span
-    ? { from: wordKey(words[span.from]!), to: wordKey(words[span.to]!) } : null);
+  // A save gives the list new words. What the editor chose, pressed or was reading in an earlier one is found in this one.
+  const whereNow = useMemo(() => {
+    const lists = new Map<MappedWord[], ReturnType<typeof followWords>>([[words, index => index]]);
+    return (was: MappedWord[], index: number, inOrder?: boolean) => {
+      let follow = lists.get(was);
+      if (!follow) lists.set(was, follow = followWords(was, words));
+      return follow(index, inOrder);
+    };
+  }, [words]);
+  // Of the words chosen, those the video still plays stay chosen. When all were moved, those still together are chosen where they went.
+  const sel = useMemo(() => {
+    if (!selected) return null;
+    const { words: was, from, to } = selected, chosen = was.slice(Math.min(from, to), Math.max(from, to) + 1);
+    let left = chosen.flatMap(w => whereNow(was, w.index, true) ?? []);
+    if (!left.length) left = chosen.flatMap(w => whereNow(was, w.index) ?? []).filter((at, i, all) => at === all[0]! + i);
+    if (!left.length) return null;
+    return from <= to ? { from: left[0]!, to: left.at(-1)! } : { from: left.at(-1)!, to: left[0]! };
+  }, [selected, whereNow]);
+  const setSel = (span: { from: number; to: number } | null) => setSelected(span && { words, ...span });
+  /** This word in the list on screen, or in the last list that had it. */
+  const latest = ({ words: was, index }: { words: MappedWord[]; index: number }) => {
+    const at = whereNow(was, index);
+    return at === undefined ? { words: was, index } : { words, index: at };
+  };
+  // Followed from an older list, a word that is cut would be found in a cold open made since, as if it had been moved there.
+  useLayoutEffect(() => {
+    if (anchor.current) anchor.current = latest(anchor.current);
+    if (selected && sel && sel.to - sel.from === selected.to - selected.from) setSel(sel);
+  }, [words]);
+  /** Whether the list is still where a save left it. */
+  const isHeld = () => !!held.current && Math.abs(depthOf(listRef.current!, held.current.node) - held.current.depth) < 1;
+  // WebKit doesn't hold a list's place when the words above it change. The word at the top, and the one with the keys,
+  // are read off the list while it still has the words before. Until the editor scrolls, the word stays the same one for
+  // every save: each sets the lines anew, and the first word of the top line is a little earlier every time.
+  const before = useMemo(() => {
+    const list = listRef.current, nodes = wordNodes.current, was = shownWords.current;
+    if (!list || !nodes?.length) return;
+    const index = Math.min(firstIndexBy(was, w => depthOf(list, nodes[w.index]!) >= 0), was.length - 1);
+    const keys = document.activeElement;
+    return { words: was, place: isHeld() ? held.current! : { words: was, index, depth: depthOf(list, nodes[index]!) },
+      keys: keys instanceof HTMLElement && list.contains(keys) ? keys.dataset.w : undefined };
+  }, [words]);
   const selectedFrom = sel ? Math.min(sel.from, sel.to) : 0;
   const selectedTo = sel ? Math.max(sel.from, sel.to) : -1;
   const highlightSelection = useRef<ReturnType<typeof highlightRange> | undefined>(undefined);
   useLayoutEffect(() => {
     wordNodes.current = listRef.current?.querySelectorAll<HTMLElement>("[data-w]");
+    shownWords.current = words;
     keyboardStops.current = undefined;
     highlightSelection.current = wordNodes.current && highlightRange(wordNodes.current,
       (node, on) => node.classList.toggle("bg-hi-dim", on));
     return () => highlightSelection.current?.(0, -1);
-  }, [indices, page.loading]);
+  }, [words, page.loading]);
   useLayoutEffect(() => {
     highlightSelection.current?.(selectedFrom, selectedTo);
-  }, [indices, page.loading, selectedFrom, selectedTo]);
+  }, [words, page.loading, selectedFrom, selectedTo]);
+  // A cut that opens or closes takes the playhead with it: its version's words are placed as a newly opened transcript's.
+  useLayoutEffect(() => {
+    away.current = false;
+    userScrolledAt.current = 0;
+  }, [draft?.version]);
   useLayoutEffect(() => {
     const nodes = wordNodes.current;
+    held.current = undefined;
     if (!nodes?.length) return;
     const at = indexWordTimes(words);
     let previous: HTMLElement | undefined;
@@ -216,22 +290,40 @@ export function TranscriptPane({ source, draft, displayClock, onAsk }: { draft?:
       next?.setAttribute("data-current", "");
       previous = next;
       highlight(next ? index : -1);
-      if (!next || Date.now() - userScrolledAt.current < 2500) return;
+      // New words, as when Scarlet saves an edit, leave the list where the editor is reading.
+      if (!next || (opening ? away.current : Date.now() - userScrolledAt.current < 2500)) return;
+      away.current = false;
       const still = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
       if (playing) next.scrollIntoView({ block: "center", behavior: opening || still ? "auto" : "smooth" });
-      else if (listRef.current) {
-        // Moved by a pick on the timeline or a skip: brought into view if it went out of it.
-        const box = listRef.current.getBoundingClientRect(), word = next.getBoundingClientRect();
-        if (word.top < box.top || word.bottom > box.bottom) next.scrollIntoView({ block: "center" });
-      }
+      // Moved by a pick on the timeline or a skip: brought into view if it went out of it.
+      else if (listRef.current && outOfView(listRef.current, next)) next.scrollIntoView({ block: "center" });
     };
+    const list = listRef.current;
+    if (list && before) {
+      /** This word of an earlier list, or else the nearest one after it, or before it, that the video still plays. */
+      const nodeOf = (was: MappedWord[], index: number) => {
+        const plays = (w: MappedWord) => whereNow(was, w.index) !== undefined;
+        const word = was.slice(index).find(plays) ?? was.slice(0, index).findLast(plays);
+        return word && nodes[whereNow(was, word.index)!];
+      };
+      const { place, keys } = before, node = nodeOf(place.words, place.index);
+      // With none of the words before in it, this is a newly opened transcript.
+      if (!node) away.current = false;
+      // At its very top the list stays there, so footage put back at the start shows.
+      else if (list.scrollTop > 0) {
+        list.scrollTop += depthOf(list, node) - place.depth;
+        held.current = { ...latest(place), depth: place.depth, node };
+      }
+      // The keys stay with their word. Never pull them back from another field.
+      if (keys !== undefined && document.activeElement === document.body) nodeOf(before.words, Number(keys))?.focus({ preventScroll: true });
+    }
     // Place a newly opened transcript directly at the playhead, even late in a long recording.
     update(usePlayerStore.getState(), true);
     const unsubscribe = usePlayerStore.subscribe(state => update(state));
     return () => { unsubscribe(); previous?.removeAttribute("data-current"); highlight(-1); };
   }, [words]);
 
-  // One list of terms both finds the matches and says how many words each one underlines.
+  // One list of terms both finds the matches and says when the search is a new one.
   const terms = useMemo(() => searchTerms(query), [query]);
   const find = useMemo(() => indexSearchWords(words), [words]);
   const hits = useMemo(() => find(terms), [find, terms]);
@@ -241,25 +333,30 @@ export function TranscriptPane({ source, draft, displayClock, onAsk }: { draft?:
   useLayoutEffect(() => {
     const nodes = wordNodes.current;
     const next = new Set<HTMLElement>();
-    for (const start of hits) {
-      for (let k = 0; k < terms.length; k++) {
-        const node = nodes?.[start + k];
+    for (const { start, end } of hits) {
+      for (let i = start; i < end; i++) {
+        const node = nodes?.[i];
         if (node) next.add(node);
       }
     }
     for (const node of marked.current) if (!next.has(node)) node.removeAttribute("data-match");
     for (const node of next) if (!marked.current.has(node)) node.setAttribute("data-match", "");
     marked.current = next;
-  }, [hits, terms]);
+  }, [hits]);
   // Stepping between hits only repaints the old and new active words.
   useLayoutEffect(() => {
-    const start = hits[shownHit], nodes = wordNodes.current;
-    if (start === undefined || !nodes) return;
+    const match = hits[shownHit], nodes = wordNodes.current;
+    if (!match || !nodes) { broughtMatch.current = undefined; return; }
+    const { start } = match;
     // A word in two overlapping phrases takes the later match's highlight, as when marking the hits in order.
-    const end = Math.min(start + terms.length, hits[shownHit + 1] ?? nodes.length);
+    const end = Math.min(match.end, hits[shownHit + 1]?.start ?? nodes.length);
     for (let i = start; i < end; i++) nodes[i]?.setAttribute("data-match", "current");
-    userScrolledAt.current = Date.now();
-    nodes[start]?.scrollIntoView({ block: "center" });
+    // The editor's search or step brings its match into view. New words don't, once they have all been read.
+    if (broughtMatch.current?.terms !== terms || broughtMatch.current.hit !== hit) {
+      userScrolledAt.current = Date.now();
+      nodes[start]?.scrollIntoView({ block: "center" });
+    }
+    if (!page.loading) broughtMatch.current = { terms, hit };
     return () => {
       for (let i = start; i < end; i++) {
         const node = nodes[i];
@@ -274,8 +371,8 @@ export function TranscriptPane({ source, draft, displayClock, onAsk }: { draft?:
     const next = placed.current || advance ? (shownHit + step + hits.length) % hits.length : shownHit;
     placed.current = true;
     setHit(next);
-    const word = words[hits[next]!];
-    if (word?.placements[0]) player.seek(word.placements[0].start);
+    const word = words[hits[next]!.start];
+    if (word?.placements[0]) onSeek(word.placements[0].start);
   };
 
   if (!project) return null;
@@ -296,25 +393,26 @@ export function TranscriptPane({ source, draft, displayClock, onAsk }: { draft?:
 
   const playWord = (word: MappedWord) => {
     const placement = word.placements[0];
-    if (!placement) return;
-    player.seek(placement.start);
-    player.play();
+    if (placement) onSeek(placement.start, true);
   };
 
+  /** The word last pressed, which a drag and Shift + click choose from. */
+  const pressed = () => anchor.current ? whereNow(anchor.current.words, anchor.current.index) : undefined;
   const onWordDown = (i: number, shift: boolean) => {
     dragging.current = true;
-    const start = anchor.current && indices.get(anchor.current);
-    if (shift && typeof start === "number") {
+    const start = pressed();
+    if (shift && start !== undefined) {
       setSel({ from: start, to: i });
     } else {
-      anchor.current = wordKey(words[i]!);
+      anchor.current = { words, index: i };
       setSel(null);
     }
     moved.current = false;
   };
   const onWordEnter = (i: number) => {
-    const start = anchor.current && indices.get(anchor.current);
-    if (dragging.current && typeof start === "number" && i !== start) {
+    const start = pressed();
+    // A press alone chooses nothing. Once words are chosen, coming back to the first one leaves just that.
+    if (dragging.current && start !== undefined && (i !== start || moved.current || sel)) {
       moved.current = true;
       setSel({ from: start, to: i });
     }
@@ -403,7 +501,7 @@ export function TranscriptPane({ source, draft, displayClock, onAsk }: { draft?:
         onClick={e => {
           const w = wordAt(e.target);
           // A click places the playhead on the word; it doesn't play. Space plays from there.
-          if (w && !moved.current && !e.shiftKey) { setSel(null); if (w.placements[0]) player.seek(w.placements[0].start); }
+          if (w && !moved.current && !e.shiftKey) { setSel(null); if (w.placements[0]) onSeek(w.placements[0].start); }
         }}
         onFocus={(e) => {
           if (e.target === e.currentTarget) {
@@ -454,9 +552,16 @@ export function TranscriptPane({ source, draft, displayClock, onAsk }: { draft?:
         className="reading-scroll transcript-words"
         data-hours={hasHours ? "" : undefined}
         title="Click a word to place the playhead there · Double-click or drag to choose words · Shift + ← → to select"
-        onScroll={() => { userScrolledAt.current = Date.now(); }}>
+        onScroll={e => {
+          // A save that keeps the words in place scrolls the list too. The editor didn't.
+          if (isHeld()) return;
+          userScrolledAt.current = Date.now();
+          const word = e.currentTarget.querySelector("[data-current]");
+          // In a silence the playhead is on no word, so wherever the editor scrolled to is away from it.
+          away.current = word ? outOfView(e.currentTarget, word) : words.length > 0;
+        }}>
         <TranscriptTurns groups={groups} assets={assets} hasVoices={hasVoices} severalRecordings={severalRecordings}
-          displayClock={displayClock} />
+          displayClock={displayClock} onSeek={onSeek} />
         {status}
       </div>
     </div>

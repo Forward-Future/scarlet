@@ -45,7 +45,8 @@ async function source(ctx: Ctx, projectId: string, media: MediaAsset) {
   if (!info.size || (media.fingerprintStamp && !sameStamp(info, media.fingerprintStamp))) return;
   const { hdr, sdrLook } = media.color ?? {}, log = logConversionOf(media.color);
   // Preparation can overlap the first fingerprint. Bind to the exact original, even if it has no hash yet.
-  const key = sha256(JSON.stringify([1, file, info.size, info.mtimeMs, info.ctimeMs, media.duration, media.fps,
+  // Readings before 2 had HD footage that names no colour in the wrong one, and counted only 255 as white.
+  const key = sha256(JSON.stringify([2, file, info.size, info.mtimeMs, info.ctimeMs, media.duration, media.fps,
     media.width, media.height, hdr, hdr && toneMapRevision(hdr), sdrLook, log, log && LOG_CONVERSION_REVISION]));
   return { file, key, hdr, sdrLook, log, width: Math.max(2, Math.floor(media.width * Math.min(1, 480 / Math.max(media.width, media.height)))),
     duration: media.duration };
@@ -115,7 +116,7 @@ export async function prepareSourceColor(ctx: Ctx, projectId: string, media: Med
       // A removal can land between the ownership check and the rename.
       if (!ctx.repos.projects.getMedia(media.id)) { await rm(path, { force: true }); return; }
       return { frames };
-    }).catch(unavailable), projectId), { signal });
+    }).catch(unavailable), projectId, "unasked"), { signal });
   } catch {
     return unavailable();
   }

@@ -10,7 +10,8 @@ export interface PendingExport {
   device: string;
   settings: ProjectSettings;
   request: RenderRequest & { owner: string; version: string; export: NonNullable<RenderRequest["export"]> };
-  mode: "ask" | "automatic" | "cancelled";
+  /** `accepted`: its computer has the job. It is kept to know which computer to ask once the window is elsewhere. */
+  mode: "ask" | "automatic" | "accepted" | "cancelled";
   progress: number;
   renderId?: string;
 }
@@ -45,7 +46,7 @@ export function pendingExports(): PendingExport[] {
             typeof raw.projectId !== "string" || !/^[\w-]+$/.test(raw.projectId) ||
             typeof raw.device !== "string" || (raw.device && !/^[a-f0-9-]{36}$/.test(raw.device)) ||
             (raw.renderId !== undefined && (typeof raw.renderId !== "string" || !/^[\w-]+$/.test(raw.renderId))) ||
-            !["ask", "automatic", "cancelled"].includes(raw.mode) ||
+            !["ask", "automatic", "accepted", "cancelled"].includes(raw.mode) ||
             (request.export.onHost && !raw.device) || request.export.deviceId || raw.request.export.savedPath || request.export.path) continue;
         records.push({ projectId: raw.projectId, device: raw.device, request, settings, mode: raw.mode,
           renderId: raw.renderId, progress: Number.isFinite(raw.progress) ? raw.progress : 0 });
@@ -67,17 +68,17 @@ export function connectionLost(err: unknown, device: string) {
 }
 
 /** A reconnect wakes the export immediately. The timer also covers a link that comes back without a socket event. */
-export function waitForReconnect(signal: AbortSignal, delay = 1500) {
+export function waitForReconnect(signal: AbortSignal, delay = 1500, event = "scarlet:reconnected") {
   return new Promise<void>(resolve => {
     if (signal.aborted) return resolve();
     function wake() {
       clearTimeout(timer);
-      window.removeEventListener("scarlet:reconnected", wake);
+      window.removeEventListener(event, wake);
       signal.removeEventListener("abort", wake);
       resolve();
     }
     const timer = setTimeout(wake, delay);
-    window.addEventListener("scarlet:reconnected", wake);
+    window.addEventListener(event, wake);
     signal.addEventListener("abort", wake);
   });
 }

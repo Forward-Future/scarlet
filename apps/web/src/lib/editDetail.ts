@@ -1,5 +1,5 @@
-import { clipRange, shiftClip, splitClip, splitEditWords, transitionDetailLabel, transitionKindLabel, type Change, type Clip, type MediaAsset, type MediaClip, type Timeline, type TimelineOp, type TimeRange, type Transition } from "@scarlet/timeline";
-import type { EditKind } from "@scarlet/shared";
+import { applyOpInPlace, clipRange, findClip, shiftClip, splitClip, splitEditWords, transitionDetailLabel, transitionKindLabel, type Change, type Clip, type MediaAsset, type MediaClip, type Timeline, type TimelineOp, type TimeRange, type Transition } from "@scarlet/timeline";
+import { namedTimelineEdits, settled, type EditKind, type ThreadEdit } from "@scarlet/shared";
 import { distinctClock } from "./format";
 
 type Op = Record<string, unknown>;
@@ -75,9 +75,9 @@ const voiceWords = (effects: unknown) => {
 };
 const transitionWords = (t: Partial<Transition>) => transitionDetailLabel(t, ", ");
 
-/** The join timestamp for a transition edit: `edit.at` when located by the server, else the range midpoint. */
-const transitionJoinAt = (edit: { range: TimeRange; at?: number }) =>
-  edit.at ?? (edit.range.start + edit.range.end) / 2;
+/** How far a join is from where a transition edit is: from `edit.at` when located by the server, else from the stretch it names. */
+const offJoin = (edit: { range: TimeRange; at?: number }, join: number) =>
+  edit.at === undefined ? Math.max(0, edit.range.start - join, join - edit.range.end) : Math.abs(join - edit.at);
 
 /** Resolve the specific transition data for a transition edit from its change ops or the timeline. */
 export function findEditTransition(
@@ -86,39 +86,27 @@ export function findEditTransition(
   timeline?: Timeline | null,
 ): Partial<Transition> | undefined {
   if (edit.kind !== "transition") return undefined;
-  const joinAt = transitionJoinAt(edit);
+  const middle = edit.at ?? (edit.range.start + edit.range.end) / 2;
+  const nearest = (found: { tx: Partial<Transition>; join?: number }[]) => found
+    .flatMap(({ tx, join }) => join !== undefined && offJoin(edit, join) <= SLACK ? [{ tx, join }] : [])
+    .sort((a, b) => offJoin(edit, a.join) - offJoin(edit, b.join) || Math.abs(a.join - middle) - Math.abs(b.join - middle))[0]?.tx;
   const clips = new Map<string, Clip>();
   for (const track of timeline?.tracks ?? []) {
     for (const clip of track.clips) if (!clips.has(clip.id)) clips.set(clip.id, clip);
   }
   const ops = (change?.ops ?? []) as Op[];
-  const found: { tx: Partial<Transition>; dist?: number }[] = [];
+  const found: { tx: Partial<Transition>; join?: number }[] = [];
   for (const op of ops) {
     if (op.op !== "updateClip") continue;
     const patch = op.patch && typeof op.patch === "object" ? op.patch as Record<string, unknown> : undefined;
     const tx = patch?.transitionIn && typeof patch.transitionIn === "object" ? patch.transitionIn as Partial<Transition> : undefined;
     if (!tx?.type) continue;
     const clip = typeof op.clipId === "string" ? clips.get(op.clipId) : undefined;
-    const dist = clip?.kind === "media" ? Math.abs(clip.timelineIn - joinAt) : undefined;
-    found.push({ tx, dist });
+    found.push({ tx, join: clip?.kind === "media" ? clip.timelineIn : undefined });
   }
-  const matched = found
-    .filter((f): f is { tx: Partial<Transition>; dist: number } => f.dist !== undefined && f.dist <= SLACK)
-    .sort((a, b) => a.dist - b.dist);
-  if (matched.length) return matched[0]!.tx;
-  if (found.length === 1) return found[0]!.tx;
-  let bestClip: { tx: Partial<Transition>; dist: number } | undefined;
-  for (const track of timeline?.tracks ?? []) {
-    if (track.kind !== "video") continue;
-    for (const clip of track.clips) {
-      if (clip.kind === "media" && clip.transitionIn) {
-        const dist = Math.abs(clip.timelineIn - joinAt);
-        if (dist <= SLACK && (!bestClip || dist < bestClip.dist)) bestClip = { tx: clip.transitionIn, dist };
-      }
-    }
-  }
-  if (bestClip) return bestClip.tx;
-  return found[0]?.tx;
+  // Saved with others, one that matches none of them isn't called by another's name.
+  return nearest(found) ?? (found.length === 1 ? found[0]!.tx : undefined) ?? nearest((timeline?.tracks ?? []).flatMap(track => track.kind !== "video" ? []
+    : track.clips.flatMap(clip => clip.kind === "media" && clip.transitionIn ? [{ tx: clip.transitionIn, join: clip.timelineIn }] : [])));
 }
 
 /** Specific transition style label for a transition edit (e.g. "Whip pan", "Dissolve", "Film burn", "Ink sweep"). */
@@ -131,13 +119,77 @@ export function editTransitionWord(
 }
 
 interface EditDetailContext {
+  /** The working cut, or for a whole-timeline save the version it made. */
   timeline?: Timeline | null;
+  /** The version the edit's save was applied to, for the settings it changed. */
   before?: Timeline | null;
+  /** The version its steps were written on, for their times: `before`, unless another save landed first. */
+  writtenOn?: Timeline | null;
   media: readonly Pick<MediaAsset, "id" | "name">[];
   fps?: number;
 }
 
-function detailContext(target: TimeRange, media: EditDetailContext["media"]) {
+type DetailEdit = { kind?: EditKind; range: TimeRange; at?: number; label?: string }
+  & Partial<Pick<ThreadEdit, "changeId" | "spot" | "previous" | "decision" | "affected">>;
+
+/**
+ * The edit where its own save put it, in the clock that save's steps run in. A listed edit's range is on the working
+ * cut, which every later cut or insert moves, so a step read against it landed on another edit of the same save, or on
+ * none. The edit itself when that place isn't known, or isn't on the version a whole-timeline save is read from. `others`
+ * is where the save put its other edits.
+ */
+function asSaved(change: Partial<Change>, edit: DetailEdit, timeline?: Timeline | null): { saved: DetailEdit; others?: TimeRange[] } {
+  const { ranges = [], appliedWindows, approvedSpots } = change;
+  const ops = (change.ops ?? []) as Op[];
+  if (!ops.length && timeline?.version !== change.toVersion) return { saved: edit };
+  // Unnamed edits are numbered as they were applied: as they were saved, unless some were left out or split on the way.
+  const places = namedTimelineEdits(change as Change)?.map(e => e.range)
+    ?? (approvedSpots || (appliedWindows && appliedWindows.length !== ranges.length) ? [] : ranges);
+  const members = edit.decision?.members ?? [edit];
+  const ofSave = (parts: readonly { changeId?: string }[]) => parts.filter(part => (part.changeId ?? edit.changeId) === change.id).length;
+  // An older save of one small change to many clips is one edit, at its first one's spot, with a part for each clip: on a
+  // row of its own, or on one it shares with other saves. A row in parts whose save placed a clip is that clip, split since.
+  const sweep = edit.affected && ofSave(members) === 1 && (members.length === 1 || ofSave(edit.affected) > 1) && !ops.some(op =>
+    op.op === "addClip" || op.op === "addTrack" || (op.patch as { mediaId?: unknown } | undefined)?.mediaId !== undefined);
+  const own = sweep ? places : [...members, ...edit.previous ?? []]
+    .flatMap(ref => ref.changeId === change.id && places[ref.spot ?? -1] || []);
+  if (!own.length) return { saved: edit };
+  const start = Math.min(...own.map(r => r.start)), end = Math.max(...own.map(r => r.end));
+  // An edit at a point is listed with the footage around it.
+  const range = edit.at === undefined ? { start, end } : { start: start + edit.range.start - edit.at, end: end + edit.range.end - edit.at };
+  return { saved: { ...edit, ...(edit.at !== undefined && { at: start }), range }, others: places.filter(place => !own.includes(place)) };
+}
+
+/** Where a save's own cuts and gaps leave a clip that was placed once `step` of its steps had run. */
+function settler(ops: readonly Op[]) {
+  const ripples = ops.flatMap((op, i) => op.op === "rippleDelete" || op.op === "rippleInsertGap" ? [{ op, i }] : []);
+  return (range: TimeRange | undefined, step: number) => {
+    const later = ripples.flatMap(({ op, i }) => i >= step ? [op] : []);
+    // Read just inside the clip: a gap that opens at one of its ends stays outside it.
+    return range && { start: settled(range.start + 0.001, later), end: settled(range.end - 0.001, later) };
+  };
+}
+
+/**
+ * Where a save left each clip its steps name, found by running them again on the version they were written on: the save
+ * itself can move a clip along, split it or change its length. One it took out is where it last was.
+ */
+function placesLeft(ops: readonly TimelineOp[], from: Timeline | null | undefined) {
+  const places = new Map<string, TimeRange>();
+  if (!from || !ops.length) return places;
+  // Only those clips: where they go doesn't depend on the rest, and a long video has thousands.
+  const settle = settler(ops), named = new Set(ops.flatMap(op => "clipId" in op ? [op.clipId] : []));
+  const cut = structuredClone({ ...from, tracks: from.tracks.map(t => ({ ...t, clips: t.clips.filter(c => named.has(c.id)) })) });
+  for (const [step, op] of ops.entries()) try {
+    const removed = op.op === "removeClip" ? findClip(cut, op.clipId) : undefined;
+    if (removed) places.set(removed.id, settle(clipRange(removed), step + 1)!);
+    applyOpInPlace(cut, op);
+  } catch { /* A step that can't run again moves nothing. */ }
+  for (const track of cut.tracks) for (const clip of track.clips) places.set(clip.id, clipRange(clip));
+  return places;
+}
+
+function detailContext(target: TimeRange, media: EditDetailContext["media"], others: TimeRange[] = []) {
   const mediaName = (clip: Clip | undefined) => {
     if (clip?.kind !== "media") return;
     const labeled = helpfulName(clip.label);
@@ -150,9 +202,12 @@ function detailContext(target: TimeRange, media: EditDetailContext["media"]) {
     try { return clipRange(clip); } catch { return; }
   };
   // A clip that only touches an edit of some length belongs to the edit beside it: a punch-in starting where an inset ends.
+  // One that a shorter edit inside it covers whole belongs to that edit: a sound set down over music this one set.
+  const within = (a: TimeRange, b: TimeRange) => a.start >= b.start - TOUCH && a.end <= b.end + TOUCH;
+  const inside = others.filter(other => within(other, target) && !within(target, other));
   const near = (range: TimeRange | undefined) => !range || (range.start <= target.end + SLACK && range.end >= target.start - SLACK
     && (target.end - target.start <= TOUCH || range.end - range.start <= TOUCH
-      || Math.min(range.end, target.end) - Math.max(range.start, target.start) > TOUCH));
+      || Math.min(range.end, target.end) - Math.max(range.start, target.start) > TOUCH) && !inside.some(other => within(range, other)));
 
   return { mediaName, rangeOf, near };
 }
@@ -163,9 +218,11 @@ function detailContext(target: TimeRange, media: EditDetailContext["media"]) {
  * leads or trails its picture. None when the steps say nothing a line can name, or the edit is a cut, whose words are
  * read from its transcript. `fps` lets a split edit under a second read in frames.
  */
-export function editDetail(change: Pick<Change, "ops"> | undefined, edit: { kind?: EditKind; range: TimeRange; at?: number },
-  { timeline, before, media, fps }: EditDetailContext): string | undefined {
+export function editDetail(change: Partial<Change> | undefined, edit: DetailEdit,
+  { timeline, before, writtenOn, media, fps }: EditDetailContext): string | undefined {
   if (!change || !edit.kind || !DETAILED.has(edit.kind)) return;
+  const { saved, others } = asSaved(change, edit, timeline);
+  if (!change.ops?.length) edit = saved;
   if (edit.kind === "transition") {
     const tx = findEditTransition(change, edit, timeline);
     if (tx) return transitionWords(tx);
@@ -253,6 +310,8 @@ export function editDetail(change: Pick<Change, "ops"> | undefined, edit: { kind
   const ops = change.ops as Op[];
   const clips = new Map<string, Clip>();
   const clipTrackOf = new Map<string, string>();
+  /** The clip each piece the change split off was part of. */
+  const splitFrom = new Map<string, string>();
   const trackOf = new Map<string, { kind: string; name: string }>();
   const baseVideoId = timeline?.tracks.find(t => t.kind === "video")?.id;
   for (const track of timeline?.tracks ?? []) {
@@ -277,6 +336,7 @@ export function editDetail(change: Pick<Change, "ops"> | undefined, edit: { kind
     if (op.op === "splitClip" && typeof op.clipId === "string" && typeof op.newClipId === "string") {
       const parentTrack = clipTrackOf.get(op.clipId);
       if (parentTrack && !clipTrackOf.has(op.newClipId)) clipTrackOf.set(op.newClipId, parentTrack);
+      splitFrom.set(op.newClipId, splitFrom.get(op.clipId) ?? op.clipId);
     }
   }
   // A graphic or overlay save often bundles a camera side-shift on the base video track to make room beside the
@@ -293,8 +353,20 @@ export function editDetail(change: Pick<Change, "ops"> | undefined, edit: { kind
     return false;
   }));
 
-  const saidAddedClip = (clip: Clip | undefined, trackId: unknown): (string | undefined)[] => {
-    if (!clip || !near(rangeOf(clip))) return [];
+  const timed = saved === edit ? [] : ops, nearSaved = detailContext(saved.range, media, others).near, settle = settler(timed);
+  const added = (clip: Clip, step: number) => nearSaved(settle(rangeOf(clip), step + 1));
+  const leftAt = placesLeft(timed as TimelineOp[], [writtenOn, before].find(t => t?.version === change.fromVersion));
+  // A changed clip is this edit's where the save left it: a later cut can take the clip out, or leave this edit's part of
+  // a long one under another id. Without the version to tell that from, it is where it plays now.
+  const changed = (id: unknown) => {
+    const then = leftAt.get(id as string), now = clips.get(id as string);
+    if (then) return nearSaved(then);
+    // One only that save knew can't be placed. It is this edit's when the save made no other.
+    return now ? near(rangeOf(now)) : (change.timelineEdits ?? change.ranges ?? []).length < 2;
+  };
+
+  const saidAddedClip = (clip: Clip | undefined, trackId: unknown, step: number): (string | undefined)[] => {
+    if (!clip || !added(clip, step)) return [];
     if (clip.kind === "caption") return [quote(clip.text)];
     if (clip.kind === "color") return ["A color card"];
     const name = mediaName(clip);
@@ -309,15 +381,15 @@ export function editDetail(change: Pick<Change, "ops"> | undefined, edit: { kind
     return [name, ...sound];
   };
 
-  const said = (op: Op): (string | undefined)[] => {
-    if (op.op === "addClip") return saidAddedClip(op.clip as Clip | undefined, op.trackId);
+  const said = (op: Op, step: number): (string | undefined)[] => {
+    if (op.op === "addClip") return saidAddedClip(op.clip as Clip | undefined, op.trackId, step);
     if (op.op === "addTrack") {
       const track = op.track as { id?: string; clips?: Clip[] } | undefined;
-      return Array.isArray(track?.clips) ? track.clips.flatMap(clip => saidAddedClip(clip, track.id)) : [];
+      return Array.isArray(track?.clips) ? track.clips.flatMap(clip => saidAddedClip(clip, track.id, step)) : [];
     }
     if (op.op === "updateClip") {
       const clip = typeof op.clipId === "string" ? clips.get(op.clipId) : undefined;
-      if (!near(rangeOf(clip))) return [];
+      if (!changed(op.clipId)) return [];
       const patch = op.patch && typeof op.patch === "object" ? op.patch as Record<string, unknown> : {};
       const name = mediaName(clip);
       const lines: (string | undefined)[] = [];
@@ -358,9 +430,14 @@ export function editDetail(change: Pick<Change, "ops"> | undefined, edit: { kind
           const maskObj = (patch.mask && typeof patch.mask === "object" ? patch.mask : clipMask) as { shape?: unknown; angle?: unknown } | undefined;
           lines.push(maskWords(maskObj, maskKfs.length > 1));
         }
-        if (transform?.flipX && transform?.flipY) lines.push("Flipped horizontally & vertically");
-        else if (transform?.flipX) lines.push("Flipped horizontally");
-        else if (transform?.flipY) lines.push("Flipped vertically");
+        // A patch sets the whole transform, so a zoom on a mirrored shot repeats its mirror. Until the version the edit was
+        // made on is read, a zoom is taken to do only that.
+        const origin = splitFrom.get(op.clipId as string) ?? op.clipId;
+        const had = before?.tracks.flatMap(t => t.clips).find((c): c is MediaClip => c.kind === "media" && c.id === origin)?.transform;
+        const flips = (side: "flipX" | "flipY") => !!transform?.[side] && (before ? !had?.[side] : edit.kind !== "zoom");
+        if (flips("flipX") && flips("flipY")) lines.push("Flipped horizontally & vertically");
+        else if (flips("flipX")) lines.push("Flipped horizontally");
+        else if (flips("flipY")) lines.push("Flipped vertically");
         const hasBorder = typeof transform?.borderWidth === "number" && transform.borderWidth > 0;
         const hasShadow = Boolean(transform?.shadow);
         if (hasBorder && hasShadow) lines.push("Border & drop shadow");
@@ -411,7 +488,8 @@ export function editDetail(change: Pick<Change, "ops"> | undefined, edit: { kind
         lines.push(`${patch.blendMode[0]!.toUpperCase()}${patch.blendMode.slice(1)} blend`);
       }
       if (typeof patch.text === "string") lines.push(quote(patch.text));
-      if (patch.transitionIn && typeof patch.transitionIn === "object") lines.push(transitionWords(patch.transitionIn as Partial<Transition>));
+      // A transition edit's own was looked for above, by its join: this clip only has to touch the stretch.
+      if (edit.kind !== "transition" && patch.transitionIn && typeof patch.transitionIn === "object") lines.push(transitionWords(patch.transitionIn as Partial<Transition>));
       if (typeof patch.opacity === "number") lines.push(`${name ? `${name} at ` : ""}${percent(patch.opacity)} opacity`);
       if (typeof patch.videoFadeIn === "number" && patch.videoFadeIn > 0) lines.push(`Fades in over ${seconds(patch.videoFadeIn)}`);
       if (typeof patch.videoFadeOut === "number" && patch.videoFadeOut > 0) lines.push(`Fades out over ${seconds(patch.videoFadeOut)}`);
@@ -441,11 +519,11 @@ export function editDetail(change: Pick<Change, "ops"> | undefined, edit: { kind
     // A split edit says only how far each join's sound moved: the copy it handed to a dialogue track and the silenced
     // picture are how it did it, not what it did. A sound whose split was taken off says so only when nothing moved.
     let straight = false;
-    const lines = [...new Set(ops.flatMap(op => {
-      const clip = op.op === "addClip" ? op.clip as Clip | undefined : op.op === "updateClip" && typeof op.clipId === "string" ? clips.get(op.clipId) : undefined;
-      const record = op.op === "addClip" ? (clip as { splitEdit?: unknown } | undefined)?.splitEdit
+    const lines = [...new Set(ops.flatMap((op, step) => {
+      const clip = op.op === "addClip" ? op.clip as Clip | undefined : undefined;
+      const record = clip ? (clip as { splitEdit?: unknown }).splitEdit
         : op.op === "updateClip" && op.patch && typeof op.patch === "object" ? (op.patch as { splitEdit?: unknown }).splitEdit : undefined;
-      if (record === undefined || !near(rangeOf(clip))) return [];
+      if (record === undefined || !(clip ? added(clip, step) : changed(op.clipId))) return [];
       if (record === null) { straight = true; return []; }
       return typeof record === "object" ? splitEditWords(record as { leads?: number; trails?: number }, fps) : [];
     }))];
@@ -495,22 +573,32 @@ function levelLabel(clip: MediaClip, name: string) {
  * Match both sides to the same clip and setting. A saved patch supplies the new value even if another edit
  * has changed it again since. With no trustworthy pair the card uses its one-sided description instead.
  */
-export function editComparison(
-  change: Partial<Pick<Change, "ops" | "toVersion" | "appliedVersion">> | undefined,
-  edit: { kind?: EditKind; range: TimeRange; at?: number; label?: string },
-  { timeline, before, media, fps }: EditDetailContext,
-): Comparison | undefined {
+export function editComparison(change: Partial<Change> | undefined, edit: DetailEdit,
+  { timeline, before, writtenOn, media, fps }: EditDetailContext): Comparison | undefined {
   const kind = edit.kind;
   if (!change || !kind || kind === "cut" || kind === "other") return;
-  const { mediaName, rangeOf, near } = detailContext(edit.range, media);
-  const matches = (clip: Clip) => kind === "transition" ? Math.abs(clip.timelineIn - transitionJoinAt(edit)) <= SLACK : near(rangeOf(clip));
+  const ops = (change.ops ?? []) as TimelineOp[];
+  const { saved, others } = asSaved(change, edit, timeline);
+  const { mediaName, rangeOf, near } = detailContext(saved.range, media, others);
+  // An edit whose own place isn't known is matched as it is listed, with the clips where the save was applied.
+  const timed = saved === edit ? [] : ops;
+  const leftAt = placesLeft(timed, [writtenOn, before].find(t => t?.version === change.fromVersion));
+  const matches = (clip: Clip) => {
+    const range = leftAt.get(clip.id) ?? rangeOf(clip);
+    return kind === "transition" ? !!range && offJoin(saved, range.start) <= SLACK : near(range);
+  };
   const previous = new Map<string, Clip>();
   const tracks = new Map<string, string>();
   const clipTracks = new Map<string, string>();
   for (const track of timeline?.tracks ?? []) tracks.set(track.id, track.kind);
+  // A save that landed first can have moved the clips from where the steps have them.
+  const written = new Map(timed.length ? writtenOn?.tracks.flatMap(t => t.clips.map(clip => [clip.id, clip.timelineIn] as const)) : []);
   for (const track of before?.tracks ?? []) {
     tracks.set(track.id, track.kind);
-    for (const clip of track.clips) { previous.set(clip.id, clip); clipTracks.set(clip.id, track.id); }
+    for (const clip of track.clips) {
+      previous.set(clip.id, shiftClip(clip, (written.get(clip.id) ?? clip.timelineIn) - clip.timelineIn));
+      clipTracks.set(clip.id, track.id);
+    }
   }
   const changes = new Map<string, Clip | undefined>();
   const updates: Comparison[] = [];
@@ -521,7 +609,6 @@ export function editComparison(
     changes.set(clip.id, clip);
     clipTracks.set(clip.id, trackId);
   };
-  const ops = (change.ops ?? []) as TimelineOp[];
   if (!before && ops.some(op => op.op === "removeClip" || op.op === "removeTrack")) return;
   if (!ops.length) {
     // A whole-timeline save has no patch. Only compare its own saved version, never a later working copy.

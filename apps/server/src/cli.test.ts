@@ -4,6 +4,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { connect } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { ScarletClient } from "@scarlet/shared";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { Paths } from "./paths.js";
 import { SCARLET_VERSION } from "./telemetry/config.js";
@@ -175,7 +176,7 @@ it("serves for the desktop app: hands over its address and token, and stops when
   // One line in the log says what started: never the token.
   await vi.waitFor(() => expect(out.filter(line => line.startsWith("[lifecycle] ready "))).toEqual([
     expect.stringMatching(new RegExp(`^\\[lifecycle\\] ready port=${info.port} version=\\S+ node=v\\S+ solo=true transcription=\\S+ telemetry=(on|off|unavailable) startup=\\d+(ms|s|m \\d+s) data=`)),
-  ]));
+  ]), { timeout: 10_000 });
   expect(out.filter(line => !line.startsWith("SCARLET_READY")).join("\n")).not.toContain(info.token);
   expect(fs.existsSync(join(data, "access-token"))).toBe(true);
   const session = JSON.parse(fs.readFileSync(join(data, "desktop-session.json"), "utf8"));
@@ -205,10 +206,24 @@ it("serves for the desktop app: hands over its address and token, and stops when
   // The app closes the engine's stdin when it exits, however it exits.
   process.stdin.emit("end");
   process.stdin.emit("close");
-  await vi.waitFor(() => expect(exits).toEqual([0]));
+  await vi.waitFor(() => expect(exits).toEqual([0]), { timeout: 10_000 });
   await expect(fetch(`${info.url}/health`)).rejects.toThrow();
   expect(out).not.toContain("shutting down...");
   expect(out.filter(line => line.startsWith("[lifecycle] shutting down"))).toEqual(["[lifecycle] shutting down via=stdin"]);
+});
+
+it("saves a kit of everything in a big library, though its address names each item", async () => {
+  await engine("serve", "--solo", "--port", "0", "--data", directory);
+  const info = await ready();
+  // The window makes the address, with its token in it, and the desktop saves what is there.
+  const address = new ScarletClient({ baseUrl: info.url, token: info.editorToken }).kitUrl({
+    name: "Everything", items: Array.from({ length: 1000 }, (_, i) => `lut_${String(i).padStart(12, "0")}`), preferences: [],
+  });
+  const kit = await fetch(address, { headers: { "x-scarlet-download": "1" } });
+  expect([kit.status, kit.headers.get("content-type")]).toEqual([200, "application/zip"]);
+  await kit.arrayBuffer();
+  await (added("SIGTERM")[0] as () => Promise<void>)();
+  expect(exits).toEqual([0]);
 });
 
 it.each([

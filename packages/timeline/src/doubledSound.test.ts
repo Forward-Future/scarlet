@@ -70,6 +70,17 @@ describe("doubled sound", () => {
     for (const tl of [speed, muted, disabled, other]) expect(doubledSound(tl, media)).toEqual([]);
   });
 
+  it("leaves a held frame, which plays no sound whatever its volume", () => {
+    const over = (freezeFrame: boolean) => timeline(
+      [makeMediaClip("media-a", 0, 2, 0, { id: "held", freezeFrame })],
+      [makeMediaClip("media-a", 0, 10, 0, { id: "voice" })],
+    );
+    expect(doubledSound(over(true), media)).toEqual([]);
+    expect(introducedDoubledSound(timeline([], over(true).tracks[1]!.clips as MediaClip[]), over(true), media)).toEqual([]);
+    // Let go, it is a second copy of the voice, and the one to turn down.
+    expect(introducedDoubledSound(over(true), over(false), media)).toMatchObject([{ clipIds: ["held", "voice"], turnDown: [{ clipId: "held", volume: 0 }] }]);
+  });
+
   it("leaves media with no sound, and the picture of a hidden track still counts as heard", () => {
     const silent = timeline([makeMediaClip("silent", 0, 5, 0)], [makeMediaClip("silent", 0, 5, 0)]);
     const still = timeline([makeMediaClip("still", 0, 5, 0)], [makeMediaClip("still", 0, 5, 0)]);

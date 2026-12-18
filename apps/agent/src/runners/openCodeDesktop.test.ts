@@ -65,4 +65,4 @@ it.skipIf(process.platform === "win32")("reaps a stubborn ACP process before the
   expect(output).toContain('"aborted":true');
   expect(() => process.kill(pid!, 0)).toThrow();
   pid = undefined;
-}, 12_000);
+});

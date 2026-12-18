@@ -2,15 +2,17 @@
 import { publishedGradingInputs } from "./gradingEvidence.ts";
 import { readJson } from "./paths.ts";
 import { createHash } from "node:crypto";
-import type { Change, MediaAsset, Timeline } from "../../packages/timeline/src/index.ts";
+import { removedJoins, type Change, type MediaAsset, type Timeline } from "../../packages/timeline/src/index.ts";
+import { NAMED_SLACK, REVISED_CHECK, savedEdits } from "../../packages/shared/src/threadEdits.ts";
+import type { Thread } from "../../packages/shared/src/threads.ts";
 import type { LoadedCase } from "./case.ts";
 import { reviewDecisions, reviewExport } from "./decisions.ts";
 import type { Engine, ReviewChangeExport, TaskRecord } from "./engine.ts";
 import { mediaEvidence, type StoredEvidence } from "./evidence.ts";
 import { loadMoments } from "./moments.ts";
 import { DEFAULT_EDGE_OPTIONS, submittedPlans, toolName, type EdgeOptions, type EventLike, type MediaEvidence, type SubmittedPlan } from "./metrics.ts";
-import { scoreRun, type Score } from "./score.ts";
-import { subtract, total } from "./intervals.ts";
+import { scoreRun, type Doubt, type Score } from "./score.ts";
+import { subtract, total, type Range } from "./intervals.ts";
 import { audibleMediaIds, keptSource, type MediaInfo } from "./timeline.ts";
 
 export interface Artifacts {
@@ -23,6 +25,8 @@ export interface Artifacts {
   applied?: Change;
   /** Every applied part in order; the first is `applied`. */
   parts?: Change[];
+  /** Where somebody else's edit landed between two of its changes: the version the pass had left, and the one it went on from. */
+  between?: Array<[left: string, found: string]>;
   review?: Change;
   plan?: SubmittedPlan;
   /** Every part's plan, the first being `plan`. */
@@ -30,6 +34,8 @@ export interface Artifacts {
   reviewExport?: ReviewChangeExport;
   /** Reviews the task staged on other versions that still wait for the editor. */
   waiting?: ReviewChangeExport[];
+  /** The edits the task asked the editor to check. */
+  doubts?: Doubt[];
   reviewSource: "engine" | "local" | "none";
   versions: { source: string; applied: string; proposed: string; final?: string };
   timelines: Map<string, Timeline>;
@@ -37,6 +43,47 @@ export interface Artifacts {
 
 export const mediaInfo = (m: { id: string; kind: string; name?: string; duration?: number; hasAudio?: boolean; hash?: string; path?: string }): MediaInfo =>
   ({ id: m.id, kind: m.kind, name: m.name, duration: m.duration, hasAudio: m.hasAudio, hash: m.hash, path: m.path });
+
+/** The kinds of edit that change which footage plays. A doubt about a shot, a caption or the music isn't about what is said under it. */
+const FOOTAGE_KINDS = new Set(["cut", "restore", "insert", "move"]);
+
+/**
+ * The edits a pass asked the editor to check, read from what Scarlet saved on its changes: a call can leave out the
+ * version or name only the edit, a cut can carry its doubt from when it was made, and a doubt taken back is gone there.
+ * They are the edits the app lists, so one saved again counts once and a flag's `spot` means the same edit as there.
+ * An earlier request's edit isn't among the pass's changes, so a doubt about one is read from the call.
+ */
+function doubtsOf(changes: readonly Change[], task: TaskRecord, events: readonly EventLike[], read: (v: string) => Timeline | undefined, fps: number): Doubt[] {
+  const calls = events.flatMap(e => e.type === "tool" && toolName(String(e.data?.tool ?? "")) === "edit_flag" && e.data?.input
+    ? [e.data.input as { check?: string; changeId?: string; spot?: number; withdraw?: boolean; version?: string; range?: Range }] : []);
+  const saved = [...changes].sort((a, b) => (a.createdAt ?? "").localeCompare(b.createdAt ?? ""));
+  const own = savedEdits({ changes: saved, tasks: [task] as unknown as Thread["tasks"] }, () => true, read, fps).flatMap((edit): Doubt[] => {
+    const change = changes.find(c => c.id === edit.changeId)!;
+    const { kind = edit.kind, range } = (edit.named && change.timelineEdits?.[edit.spot]) || edit;
+    const footage = !!kind && FOOTAGE_KINDS.has(kind);
+    const checks: NonNullable<typeof edit.savedChecks> = edit.savedChecks ?? (edit.check && edit.check !== REVISED_CHECK ? [{ check: edit.check }] : []);
+    // Scarlet's own checks save flags under the pass too. One on a cut is about that cut. One on a shot, or on a clip the
+    // pass put in, can be about its picture alone, as the warning that a crop shows too much is.
+    const asked = checks.filter(c => !c.at || (footage && kind !== "insert") || calls.some(call => call.check?.trim() === c.check));
+    // A To do is work for the editor, not an edit to check.
+    if (!asked.length || edit.marker) return [];
+    const places = asked.flatMap(c => c.location ?? []);
+    if (kind !== "cut") return [[...(footage ? [{ version: edit.version, range }] : []), ...places]];
+    if (edit.beforeCut) return [[{ version: edit.beforeCut.version, range: edit.beforeCut.removed }, ...places]];
+    // One edit can have made several cuts.
+    const from = change.leftOut?.version ?? change.fromVersion, before = read(change.fromVersion), after = read(change.toVersion);
+    const joins = change.leftOut?.version ? change.leftOut.joins : before && after ? removedJoins(before, after, fps) : [];
+    return [[...joins.filter(j => j.at >= range.start - NAMED_SLACK && j.at <= range.end + NAMED_SLACK).map(j => ({ version: from, range: j.removed })), ...places]];
+  });
+  const others = new Map<string, Doubt>();
+  for (const { changeId, spot, withdraw, version, range } of calls) {
+    if (!changeId || changes.some(c => c.id === changeId)) continue;
+    const edit = `${changeId} ${spot}`;
+    if (withdraw) others.delete(edit);
+    else others.set(edit, [...others.get(edit) ?? [], ...(version && range ? [{ version, range }] : [])]);
+  }
+  return [...own, ...others.values()];
+}
 
 type Decide = (review: Change, timeline: (v: string) => Promise<Timeline>) => Promise<{ source: "engine" | "local"; changes: ReviewChangeExport[] }>;
 
@@ -47,6 +94,21 @@ async function assemble(task: TaskRecord, events: EventLike[], changes: Change[]
     .sort((a, b) => (a.createdAt ?? "").localeCompare(b.createdAt ?? ""));
   const reviews = owned.filter(c => c.intent === "suggestion" && c.ops?.length)
     .sort((a, b) => (a.createdAt ?? "").localeCompare(b.createdAt ?? ""));
+  // Every change of its own that landed, the staged cuts it applied with its picks among them.
+  const landed = owned.filter(c => c.state === "approved" && (c.appliedVersion ?? (c.intent === "requested" ? c.toVersion : undefined)));
+  const base = (c: Change) => c.appliedOnto ?? c.fromVersion, made = (c: Change) => c.appliedVersion ?? c.toVersion;
+  const timelines = new Map<string, Timeline>();
+  const timeline = async (v: string) => {
+    const tl = timelines.get(v) ?? await load(v);
+    timelines.set(v, tl);
+    return tl;
+  };
+  const readAll = async (versions: string[]) => { for (const v of new Set(versions)) if (!timelines.has(v)) await timeline(v).catch(() => undefined); };
+  // The versions those changes lead between. A case built before they were all read may not hold them.
+  await readAll(landed.flatMap(c => [base(c), c.fromVersion, c.toVersion, made(c)]));
+  // In the order they went in. A staged cut can wait a while, so the version it made says when.
+  const savedAt = (v: string) => timelines.get(v)?.createdAt ?? landed.find(c => made(c) === v)?.createdAt ?? "";
+  landed.sort((a, b) => savedAt(made(a)).localeCompare(savedAt(made(b))));
   const submitted = submittedPlans(events);
   // Some runs assemble the raw footage themselves. Grade the cut from that assembly.
   const first = requested.find(c => c.cutReasons?.length);
@@ -60,19 +122,44 @@ async function assemble(task: TaskRecord, events: EventLike[], changes: Change[]
   // when the saved change or submitted plan names an exact version.
   const requestedOn = task.context.version === "head" ? undefined : task.context.version;
   if (requestedOn && requestedOn !== source) {
-    const [from, at] = await Promise.all([load(requestedOn), load(source)]).catch(() => [undefined, undefined]);
+    // Another request or the editor may have changed the video between the asking and the pass's turn. Those edits aren't
+    // its own, so it began on the version its own changes lead back to.
+    const back = (version: string) => {
+      const versions = [version];
+      for (;;) {
+        const own = landed.find(c => made(c) === versions.at(-1) && !versions.includes(base(c)));
+        if (!own) return versions;
+        versions.push(base(own));
+      }
+    };
+    const began = back(source).includes(requestedOn) ? requestedOn
+      : back(landed[0] ? base(landed[0]) : reviews[0]?.fromVersion ?? requestedOn).at(-1)!;
+    const [from, at] = await Promise.all([load(began), load(source)]).catch(() => [undefined, undefined]);
     if (from && at) {
       const asked = keptSource(from, project.media);
-      if (![...keptSource(at, project.media)].some(([id, rs]) => total(subtract(rs, asked.get(id) ?? [])) > 0.05)) source = requestedOn;
+      if (![...keptSource(at, project.media)].some(([id, rs]) => total(subtract(rs, asked.get(id) ?? [])) > 0.05)) source = began;
     }
   }
   // A normal timeline edit can polish the pass after its last dialogue submission.
   let appliedVersion = source;
-  const parts: Change[] = [];
+  const parts: Change[] = [], between: Array<[left: string, found: string]> = [];
+  await readAll([source]);
+  const reached = new Set([source, ...landed.map(made)]);
+  // The change it made next after a version, when that starts on one none of its own made: somebody else edited in
+  // between, and the pass went on from there.
+  const resumedAfter = (left: string) => {
+    const at = landed.findLastIndex(c => made(c) === left);
+    const next = landed.find((c, i) => i > at && savedAt(made(c)) >= savedAt(left));
+    return next && !reached.has(base(next)) && [left, base(next), next.fromVersion, made(next)].every(v => timelines.has(v)) ? next : undefined;
+  };
   for (const change of requested) {
-    if ((change.appliedOnto ?? change.fromVersion) !== appliedVersion) continue;
+    if (base(change) !== appliedVersion) {
+      // The parts end where a staged cut of its own went in, whoever edited in between.
+      if (!parts.length || resumedAfter(appliedVersion) !== change) continue;
+      between.push([appliedVersion, base(change)]);
+    }
     parts.push(change);
-    appliedVersion = change.appliedVersion ?? change.toVersion;
+    appliedVersion = made(change);
   }
   const applied = parts[0];
   // A staged version from an earlier head would also undo the later changes in a proposed score.
@@ -82,28 +169,22 @@ async function assemble(task: TaskRecord, events: EventLike[], changes: Change[]
   // and the closing check's repairs among them. A pass applied eleven held cuts and made six repairs after the version
   // scored as applied, and its restarts and silences were counted as if it had done neither (2026-11-16).
   let finalVersion = appliedVersion;
-  const landed = owned.filter(c => c.state === "approved" && (c.appliedVersion ?? (c.intent === "requested" ? c.toVersion : undefined)));
-  for (const seen = new Set<string>();;) {
-    const next = landed.find(c => !seen.has(c.id) && (c.appliedOnto ?? c.fromVersion) === finalVersion);
+  for (const seen = new Set(parts.map(c => c.id));;) {
+    const next = landed.find(c => !seen.has(c.id) && base(c) === finalVersion) ?? resumedAfter(finalVersion);
     if (!next) break;
+    if (base(next) !== finalVersion) between.push([finalVersion, base(next)]);
     seen.add(next.id);
-    finalVersion = next.appliedVersion ?? next.toVersion;
+    finalVersion = made(next);
   }
   // The task's branch ends where the task left it. When the walk above stops short of that head and one of the task's
   // own changes made it, the head is what it left playing: a run scored a version from nine minutes before it ended.
-  if (project.head && project.head !== finalVersion && landed.some(c => (c.appliedVersion ?? c.toVersion) === project.head)) finalVersion = project.head;
+  if (project.head && project.head !== finalVersion && landed.some(c => made(c) === project.head)) finalVersion = project.head;
   // The last submission on each version of the chain is the plan that version's part applied.
-  const chain = [source, ...parts.map(p => p.appliedVersion ?? p.toVersion)];
+  const chain = [...new Set([source, ...parts.flatMap(p => [base(p), made(p)])])];
   const plans = chain.flatMap(v => submitted.filter(p => p.version === v).slice(-1));
   if (!plans.length && submitted.length) plans.push(submitted.at(-1)!);
   const plan = plans[0];
   const proposed = review?.toVersion ?? appliedVersion;
-  const timelines = new Map<string, Timeline>();
-  const timeline = async (v: string) => {
-    const tl = timelines.get(v) ?? await load(v);
-    timelines.set(v, tl);
-    return tl;
-  };
   for (const v of new Set([source, appliedVersion, proposed, finalVersion, review?.fromVersion, ...chain, ...parts.map(p => p.fromVersion), ...plans.map(p => p.version)].filter((v): v is string => !!v))) {
     if (partial) await timeline(v).catch(() => undefined);
     else await timeline(v);
@@ -111,10 +192,9 @@ async function assemble(task: TaskRecord, events: EventLike[], changes: Change[]
   // Versions the run checked joins on, to compare those checks with later parts. A case may not store them.
   const checked = events.flatMap(e => e.type === "tool" && toolName(String(e.data?.tool ?? "")) === "dialogue_check_join"
     && typeof (e.data?.input as { version?: unknown } | undefined)?.version === "string" ? [(e.data!.input as { version: string }).version] : []);
-  // And the versions it flagged edits on, to place each flag in the recordings.
-  checked.push(...events.flatMap(e => e.type === "tool" && toolName(String(e.data?.tool ?? "")) === "edit_flag"
-    && typeof (e.data?.input as { version?: unknown } | undefined)?.version === "string" ? [(e.data!.input as { version: string }).version] : []));
-  for (const v of new Set(checked)) if (!timelines.has(v)) await timeline(v).catch(() => undefined);
+  // And the versions that show the edits it had doubts about, to place each in the recordings.
+  const doubts = doubtsOf(owned, task, events, v => timelines.get(v), project.fps);
+  await readAll([...checked, ...doubts.flat().map(place => place.version)]);
   let reviewExport: ReviewChangeExport | undefined, reviewSource: Artifacts["reviewSource"] = "none";
   if (review && !(partial && (!timelines.has(review.fromVersion) || !timelines.has(review.toVersion)))) {
     const result = await decide(review, timeline);
@@ -128,7 +208,7 @@ async function assemble(task: TaskRecord, events: EventLike[], changes: Change[]
     const item = (await decide(change, timeline).catch(() => undefined))?.changes.find(c => c.id === change.id);
     if (item) waiting.push(item);
   }
-  return { task, events, projectId: project.id, fps: project.fps, media: project.media, changes, applied, parts, review, plan, plans, reviewExport, waiting, reviewSource,
+  return { task, events, projectId: project.id, fps: project.fps, media: project.media, changes, applied, parts, between, review, plan, plans, reviewExport, waiting, doubts, reviewSource,
     versions: { source, applied: appliedVersion, proposed, ...(finalVersion !== appliedVersion && { final: finalVersion }) }, timelines };
 }
 
@@ -230,6 +310,8 @@ function evaluateArtifacts(a: Artifacts, evidence: ReadonlyMap<string, MediaEvid
     appliedParts: a.parts?.map(change => ({ change, from: a.timelines.get(change.fromVersion)! })),
     plans: a.plans?.map(plan => ({ plan, timeline: a.timelines.get(plan.version)! })),
     timelineAt: v => a.timelines.get(v),
+    between: a.between?.map(([left, found]) => ({ left: a.timelines.get(left)!, found: a.timelines.get(found)! })),
+    doubts: a.doubts,
     evidence, reference, task: a.task, events: a.events, edgeOptions,
     moments,
   });

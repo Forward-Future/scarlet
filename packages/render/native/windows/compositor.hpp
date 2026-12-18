@@ -298,13 +298,10 @@ public:
         // Every recording moves on by one picture, whether or not its layer turns out to matter.
         inputs.clear();
         done.clear();
-        bool recorded = false; // A check shifts the colors of a recording and everything over it.
         for (size_t i = 0; i < count; ++i) {
             if (layers[i].opacity == 0) continue;
             Input next = input(library, offset + i);
             next.layer = &layers[i];
-            recorded |= request.check && next.kind != Input::Image;
-            next.shifted = recorded;
             if (!reach(next, width, height)) continue;
             if (layers[i].softs) soften(next, request.softs.data() + layers[i].firstSoft, layers[i].softs);
             inputs.push_back(next);
@@ -353,7 +350,7 @@ public:
                 own(layer.borderRGBA[0], layer.borderRGBA[1], layer.borderRGBA[2], layer.borderRGBA[3]),
                 {fall[0], fall[1], shadow[2], shadow[3]},
                 own(shadow[4], shadow[5], shadow[6], 0),
-                {1 / from.textureWidth, 1 / from.textureHeight, request.check ? 64.f : 0.f, from.shifted ? 1.f : 0.f},
+                {1 / from.textureWidth, 1 / from.textureHeight, request.check ? 64.f : 0.f, 0},
                 {layer.flipX ? crop[0] + crop[2] : crop[0], layer.flipY ? crop[1] + crop[3] : crop[1],
                  layer.flipX ? -across : across, layer.flipY ? -down : down},
                 {layer.turn.x, layer.turn.y, layer.turn.any() ? 1.f : 0.f, look ? 1.f : 0.f},
@@ -400,7 +397,6 @@ private:
         ProRes::Area visible{};
         bool deep = false; // Ten bits a number, at the top of sixteen.
         const Layer* layer = nullptr;
-        bool shifted = false;
         D3D11_RECT reach{}; // The part of the canvas that it can change.
     };
     struct Copy {

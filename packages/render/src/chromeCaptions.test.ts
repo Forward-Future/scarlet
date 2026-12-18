@@ -3,8 +3,8 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
-import { createProject, emptyTimeline } from "@scarlet/timeline";
-import type { CaptionClip, Timeline } from "@scarlet/timeline";
+import { createProject, emptyTimeline, makeMediaClip } from "@scarlet/timeline";
+import type { CaptionClip, CaptionStyle, Timeline } from "@scarlet/timeline";
 import {
   CAPTION_RENDER_REVISION,
   ChromeNotFound,
@@ -32,6 +32,8 @@ import {
 } from "./index.js";
 import { mergeCaptionStyle } from "./captionCues.js";
 import { Browser } from "./chromeCdp.js";
+import { convertTransfer } from "./hdrConversion.js";
+import { drawableLut } from "./lutFile.js";
 
 const dirs: string[] = [];
 afterEach(() => {
@@ -106,6 +108,32 @@ describe("Chrome caption helpers", () => {
     expect(activeWordAt(gapped, 1.35)).toBe(0);
     expect(activeWordAt(gapped, 1.95)).toBe(-1);
     expect(activeWordAt(gapped, 2.3)).toBe(2);
+  });
+
+  /** Each piece of a caption's text with the word it lights up for, for words said one after another. */
+  const lights = (text: string, ...said: string[]) => {
+    const tokens = alignCaptionWords(text, said.map((word, i) => ({ text: word, start: i, end: i + 1 })));
+    expect(tokens.map(t => t.text).join("")).toBe(text);
+    return tokens.filter(t => !t.isSpace).map(t => `${t.text} ${t.wordIndex}`);
+  };
+
+  it("lights each word in turn where the text is written without spaces", () => {
+    const said = ["今天", "我们", "来", "剪", "视频"];
+    expect(lights("今天我们来剪视频", ...said)).toEqual(["今天 0", "我们 1", "来 2", "剪 3", "视频 4"]);
+    expect(lights("今天，我们 来剪视频。", ...said)).toEqual(["今天， 0", "我们 1", "来 2", "剪 3", "视频。 4"]);
+    // With a filler left out, and with a word corrected.
+    expect(lights("今天我们来剪视频", "嗯", ...said)).toEqual(["今天 1", "我们 2", "来 3", "剪 4", "视频 5"]);
+    expect(lights("今天我们来编辑视频", ...said)).toEqual(["今天 0", "我们 1", "来 2", "编辑 3", "视频 4"]);
+  });
+
+  it("lights the word that was said, rather than for an earlier one whose letters it happens to hold", () => {
+    expect(lights("I think it works", "I", "I", "think", "it", "works")).toEqual(["I 0", "think 2", "it 3", "works 4"]);
+    expect(lights("think it is fine", "I", "think", "it", "is", "fine")).toEqual(["think 1", "it 2", "is 3", "fine 4"]);
+    // A word spelled another way still goes with the one that was said.
+    expect(lights("We're rolling", "we", "are", "rolling")).toEqual(["We're 0", "rolling 2"]);
+    // Also one written out, though the same short word is said again soon after.
+    expect(lights("it is unsure how it sounds", "it's", "unsure", "how", "it", "sounds")).toEqual(["it 0", "is -1", "unsure 1", "how 2", "it 3", "sounds 4"]);
+    expect(lights("l'homme arrive", "l", "homme", "arrive")).toEqual(["l' 0", "homme 1", "arrive 2"]);
   });
 
   it("plans minimal visual states for static, word-highlighted, animated, and single-frame cues", () => {
@@ -218,6 +246,27 @@ describe("Chrome caption helpers", () => {
   });
 });
 
+it("draws again after an update only the sections whose captions were drawn wrong before it", () => {
+  const project = createProject("Kept", { width: 640, height: 360, fps: 30, aspect: "16:9" });
+  const kept = (text: string, said: string[], captionStyle: Partial<CaptionStyle> = { highlightColor: "#FACC15" }) => {
+    const words = said.map((word, i) => ({ text: word, start: i * 0.2, end: (i + 1) * 0.2 }));
+    const timeline: Timeline = { ...emptyTimeline(project.id), captionStyle, tracks: [{ id: "cap", kind: "caption", name: "Captions", muted: false, hidden: false,
+      clips: [{ id: "c1", kind: "caption", timelineIn: 0, timelineOut: 2, text, words, enabled: true }] }] };
+    // Keyed as now but for the colour space every section took since, and as the last version from before the captions were put right did.
+    const [now, before] = [false, true].map(previousClipSound =>
+      segmentKey(project, timeline, { start: 0, end: 2 }, { quality: "preview", captionRenderer: "chrome", previousSectionColor: true, previousClipSound }));
+    return now === before;
+  };
+  const chinese = ["今天", "我们", "来", "剪", "视频"];
+  expect({
+    english: kept("We posted it today.", ["We", "posted", "it", "today."]),
+    spaced: kept(chinese.join(" "), chinese),
+    "edited, with no highlight": kept("We posted it", ["We", "posted", "it", "today."], {}),
+    hebrew: kept("פרסמנו היום.", ["פרסמנו", "היום."], {}),
+    unspaced: kept(chinese.join(""), chinese),
+  }).toEqual({ english: true, spaced: true, "edited, with no highlight": true, hebrew: false, unspaced: false });
+});
+
 /**
  * A stand-in for Chrome that speaks just enough of its protocol to open the caption page, and then, asked to draw
  * a caption, exits ("dies") or never answers ("stalls"). "broken" exits before it answers anything, and "slow"
@@ -306,7 +355,7 @@ describe.skipIf(process.platform === "win32")("captions when Chrome is there but
       await expect(buildFilterGraph(project, captioned, range, { mediaRoot: dir, pictureOnly: true, captionRenderer: "chrome", chromePath: chrome }))
         .rejects.toThrow(/Chrome exited/);
     }
-  }, 30_000);
+  });
 
   it("keeps a section whose captions FFmpeg's text drew apart from Chrome's, so Chrome draws them on the next render", async () => {
     const dir = makeTempDir("scarlet-chrome-cap-fallback-cache-");
@@ -338,7 +387,7 @@ describe.skipIf(process.platform === "win32")("captions when Chrome is there but
       expect(result?.warnings.some(warning => warning.startsWith("Chrome could not draw the captions")), `play ${k}`).toBe(true);
       expect((await fs.stat(path.join(dir, "playback.mp4"))).size).toBeGreaterThan(0);
     }
-  }, 60_000);
+  });
 
   it("stops waiting on a Chrome that has stalled when the render is stopped, and when it has not answered in time", async () => {
     const dir = makeTempDir("scarlet-chrome-cap-stalls-");
@@ -361,7 +410,31 @@ describe.skipIf(process.platform === "win32")("captions when Chrome is there but
     expect(await starts()).toBe(1);
     await expect(settled(draw({ callTimeoutMs: 300 }), 8_000)).rejects.toThrow(/Chrome didn't answer/);
     expect(await starts()).toBe(2);
-  }, 60_000);
+  });
+
+  it("names the folders it keeps in the system's temporary folder for its process, so a later start can tell whose a killed one left", async () => {
+    const dir = makeTempDir("scarlet-chrome-cap-named-");
+    const { chrome, draws } = await standInChrome(dir, "stalls");
+    const tmp = path.join(dir, "out"), temporary = path.join(dir, "temporary"), lut = path.join(dir, "ranged.cube");
+    for (const made of [tmp, temporary]) mkdirSync(made);
+    await fs.writeFile(lut, ["LUT_3D_SIZE 2", "LUT_3D_INPUT_RANGE 0 1", ...Array.from({ length: 8 }, () => "1 0 0")].join("\n"));
+    vi.stubEnv("TMPDIR", temporary);
+    const stop = new AbortController();
+    try {
+      const stopped = renderChromeCaptions({
+        timeline: captioned, range, settings: project.settings, width: 320, height: 180, fps: 30, sampleRate: 48000, tmp, fontOpts: {}, chromePath: chrome, warn: () => {}, signal: stop.signal,
+      });
+      stopped.catch(() => undefined);
+      await until(async () => await draws() > 0, 20_000);
+      expect((await fs.readdir(temporary)).sort()).toEqual(["cap-host", "chrome"].map(kind => expect.stringMatching(`^scarlet-${kind}-${process.pid}-\\w{6}$`)));
+      expect(convertTransfer("pq", "hlg").join()).toMatch(`/scarlet-hdr-${process.pid}-`);
+      expect(drawableLut(lut)).toMatch(`/scarlet-luts-${process.pid}-`);
+    } finally {
+      stop.abort();
+      vi.unstubAllEnvs();
+      await closeCaptionBrowsers();
+    }
+  });
 
   it("closes a Chrome that finished starting after the render waiting on it was stopped, once it has been idle", async () => {
     const dir = makeTempDir("scarlet-chrome-cap-slow-");
@@ -386,7 +459,7 @@ describe.skipIf(process.platform === "win32")("captions when Chrome is there but
     } finally {
       idle.mockRestore();
     }
-  }, 40_000);
+  });
 });
 
 /** A font on this computer, to copy as a family that isn't installed. */
@@ -419,7 +492,7 @@ describe.skipIf(!systemFont)("a caption font that arrives after its section was 
     expect([after.rendered, after.reused]).toEqual([1, 1]);
     expect(after.segments.map(segment => segment.cached)).toEqual([false, true]);
     expect((await render()).reused).toBe(2);
-  }, 60_000);
+  });
 });
 
 describe.skipIf(!hasChrome())("Chrome caption rendering integration", () => {
@@ -495,7 +568,47 @@ describe.skipIf(!hasChrome())("Chrome caption rendering integration", () => {
       captionRenderer: "chrome",
     });
     expect((await fs.stat(fullOut)).size).toBeGreaterThan(0);
-  }, 30_000);
+  });
+
+  it("runs each line of a caption the way its own letters do, with its full stop where the line ends", async () => {
+    const dir = makeTempDir("scarlet-chrome-cap-direction-");
+    const project = createProject("Direction", { width: 640, height: 360, fps: 30, aspect: "16:9" });
+    /** Which end of its line a word stands at, found by drawing the caption while it is lit. "both" when part of it is at the other. */
+    const end = async (text: string, word: number, line = 0, highlightStyle?: CaptionStyle["highlightStyle"]) => {
+      const lines = text.split("\n").length;
+      const words = text.split(/\s/).map((said, i) => ({ text: said, start: i, end: i + 1 }));
+      const { overlays: [drawn] } = await renderChromeCaptions({
+        timeline: { ...emptyTimeline(project.id), tracks: [{ id: "cap", kind: "caption", name: "Captions", muted: false, hidden: false,
+          captionStyle: { color: "#FF0000", highlightColor: "#00FF00", highlightStyle, shadow: false, outlineWidth: 0, y: 0.5 },
+          clips: [{ id: "c1", kind: "caption", timelineIn: 0, timelineOut: words.length, text, words, enabled: true }] }] },
+        range: { start: word + 0.5, end: word + 0.6 }, settings: project.settings, width: 640, height: 360, fps: 30, sampleRate: 48000,
+        tmp: dir, fontOpts: {}, chromePath: findChrome(), singleFrame: true, warn: () => {},
+      });
+      const { stdout } = await runCapture(resolveFfmpeg(), ["-v", "error", "-i", drawn!.file, "-f", "rawvideo", "-pix_fmt", "rgba", "-"]);
+      const inked: Array<{ x: number; y: number; lit: boolean }> = [];
+      for (let i = 0; i < stdout.length; i += 4) {
+        if (stdout[i + 3]! > 200) inked.push({ x: (i / 4) % drawn!.box.width, y: Math.floor(i / 4 / drawn!.box.width), lit: stdout[i + 1]! > 128 });
+      }
+      const span = (values: number[]) => [Math.min(...values), Math.max(...values)] as const;
+      const [top, bottom] = span(inked.map(p => p.y));
+      const row = inked.filter(p => Math.min(lines - 1, Math.floor((p.y - top) / (bottom - top) * lines)) === line);
+      const [left, right] = span(row.map(p => p.x));
+      const [from, to] = span(row.filter(p => p.lit).map(p => (p.x - left) / (right - left)));
+      return to < 0.5 ? "left" : from > 0.5 ? "right" : "both";
+    };
+    // Read from the right: the full stop stays with the last word, and what comes before an English name stays before it.
+    expect(await end("פרסמנו את הסרטון היום.", 3)).toBe("left");
+    expect(await end("נחתוך ב Scarlet היום", 0)).toBe("right");
+    // So does a line that begins with the name, as captions are cut every few words. One Hebrew word in an English line doesn't turn it.
+    expect(await end("Scarlet עורך את הסרטון.", 0)).toBe("right");
+    expect(await end("Scarlet עורך את הסרטון.", 3)).toBe("left");
+    expect(await end("We say שלום to everyone.", 0)).toBe("left");
+    // A name keeps its order while one of its words is lit larger.
+    expect(await end("שלום Google Cloud", 1, 0, "pop")).toBe("left");
+    // A translation underneath still reads from the left.
+    expect(await end("פרסמנו את הסרטון היום.\nWe posted the video today.", 3, 0)).toBe("left");
+    expect(await end("פרסמנו את הסרטון היום.\nWe posted the video today.", 8, 1)).toBe("right");
+  });
 
   it("composites frosted-glass backdropBlur and cubic-bezier fade/pop animations cleanly", async () => {
     const dir = makeTempDir("scarlet-chrome-cap-glass-");
@@ -557,7 +670,49 @@ describe.skipIf(!hasChrome())("Chrome caption rendering integration", () => {
     expect(jpeg.length).toBeGreaterThan(1000);
     expect(jpeg[0]).toBe(0xff);
     expect(jpeg[1]).toBe(0xd8);
-  }, 30_000);
+  });
+
+  it.each(["none", "fade", "pop"] as const)("shows a caption's frosted glass as strongly as the caption itself (%s)", async animation => {
+    const dir = makeTempDir("scarlet-chrome-cap-glass-fade-");
+    const [width, height] = [320, 180], size = width * height * 3;
+    const project = createProject("Glass fade", { width, height, fps: 30, aspect: "16:9" });
+    project.media = [{ id: "stripes", kind: "image", name: "stripes", path: "stripes.png", width, height, hasAudio: false, hasAlpha: false }];
+    await runCapture(resolveFfmpeg(), ["-hide_banner", "-nostdin", "-loglevel", "error", "-y", "-f", "lavfi",
+      "-i", `color=c=black:s=${width}x${height},geq=lum='if(lt(mod(X,4),2),235,16)':cb=128:cr=128`, "-frames:v", "1", path.join(dir, "stripes.png")]);
+    // Captions of 0.7 s, a second apart, with nothing in them to see but what is behind. Three that fade are drawn as one movie.
+    const timeline = (captions: number, style: Partial<CaptionStyle>): Timeline => ({ ...emptyTimeline(project.id), tracks: [
+      { id: "v1", kind: "video", name: "Stripes", muted: false, hidden: false, clips: [makeMediaClip("stripes", 0, 3.5, 0)] },
+      { id: "cap", kind: "caption", name: "Captions", muted: false, hidden: false,
+        captionStyle: { fontSize: 0.2, color: "#FFFFFF00", shadow: false, y: 0.5, animation, ...style },
+        clips: Array.from({ length: captions }, (_, i) => ({ id: `c${i}`, kind: "caption" as const, timelineIn: 0.5 + i, timelineOut: 1.2 + i, text: "Glass", enabled: true })) },
+    ] });
+    /** How much of the stripes shows in the middle of each frame, in per cent. */
+    const stripes = async (tl: Timeline, range: { start: number; end: number }, singleFrame = false) => {
+      const graph = await buildFilterGraph(project, tl, range, { mediaRoot: dir, pictureOnly: true, captionRenderer: "chrome", singleFrame });
+      try {
+        const { stdout } = await runCapture(resolveFfmpeg(), ["-v", "error", ...graph.args, "-pix_fmt", "rgb24", "-f", "rawvideo", "-"]);
+        return Array.from({ length: stdout.length / size }, (_, i) => {
+          const row = [...stdout.subarray(i * size + (height / 2 * width + 150) * 3, i * size + (height / 2 * width + 170) * 3)];
+          return Math.round((Math.max(...row) - Math.min(...row)) / 2.55);
+        });
+      } finally { await graph.cleanup(); }
+    };
+    const glass = { backdropBlur: 24, backgroundColor: "#00000000" }, black = { backgroundColor: "#000000" };
+    // The blur takes away as much of the stripes as a black box that comes and goes the same way. Each caption is as the first.
+    const behindBlack = await stripes(timeline(1, black), { start: 0, end: 1.5 });
+    for (const captions of [1, 3]) {
+      const behindGlass = await stripes(timeline(captions, glass), { start: 0, end: captions + 0.5 });
+      const apart = behindGlass.map((left, frame) => [frame, left, behindBlack[frame < 15 ? frame : (frame - 15) % 30 + 15]!] as const)
+        .filter(([, left, meant]) => Math.abs(left - meant) > 4).map(([frame, left, meant]) => `frame ${frame}: ${left}%, for ${meant}%`);
+      expect(apart, `${captions} captions`).toEqual([]);
+      expect([14, 25, 36].map(frame => behindGlass[frame]! > 50), behindGlass.join(" ")).toEqual([true, false, true]);
+    }
+    for (const frame of [15, 25, 35]) {
+      const still = async (style: Partial<CaptionStyle>) => (await stripes(timeline(1, style), { start: frame / 30, end: (frame + 1) / 30 }, true))[0]!;
+      const [behindGlass, behindBlack] = [await still(glass), await still(black)];
+      expect(Math.abs(behindGlass - behindBlack), `still ${frame}: ${behindGlass}%, for ${behindBlack}%`).toBeLessThanOrEqual(4);
+    }
+  });
 
   const spoken = createProject("Spoken", { width: 320, height: 180, fps: 30, aspect: "16:9" });
   /** One second of three words, each lit as it is said. */
@@ -668,5 +823,35 @@ describe.skipIf(!hasChrome())("Chrome caption rendering integration", () => {
     const out = path.join(dir, "many.mp4");
     await renderRange(project, tl, { start: 0, end: 2.8 }, out, { mediaRoot: dir, quality: "delivery", hwaccel: "none", captionRenderer: "chrome" });
     expect((await fs.stat(out)).size).toBeGreaterThan(0);
-  }, 30_000);
+  });
+
+  it.each([30, 60])("lights up each word of a long passage on its own frame at %i fps", async fps => {
+    const dir = makeTempDir("scarlet-chrome-cap-clock-");
+    const [width, height] = [320, 180];
+    const project = createProject("ManyWords", { width, height, fps, aspect: "16:9" });
+    // One frame, then two, then three, and round again.
+    const starts: number[] = [];
+    let frames = 0;
+    for (let i = 0; i < 30; i++) { starts.push(frames); frames += 1 + i % 3; }
+    const words = starts.map((start, i) => ({ text: `w${i}`, start: start / fps, end: (starts[i + 1] ?? frames) / fps }));
+    const tl: Timeline = {
+      ...emptyTimeline(project.id),
+      tracks: [{
+        id: "cap", kind: "caption", name: "Captions", muted: false, hidden: false,
+        captionStyle: { fontSize: 0.05, highlightColor: "#22C55E", y: 0.5 },
+        clips: [{ id: "c1", kind: "caption", timelineIn: 0, timelineOut: frames / fps, text: words.map(w => w.text).join(" "), words, enabled: true }],
+      }],
+    };
+    const graph = await buildFilterGraph(project, tl, { start: 0, end: frames / fps }, { mediaRoot: dir, pictureOnly: true, captionRenderer: "chrome" });
+    try {
+      expect(graph.inputs).toEqual([expect.stringMatching(/\.ffconcat$/)]);
+      const { stdout } = await runCapture(resolveFfmpeg(), ["-v", "error", ...graph.args, "-pix_fmt", "rgb24", "-f", "rawvideo", "-"]);
+      const size = width * height * 3, picture = (i: number) => stdout.subarray(i * size, (i + 1) * size);
+      expect(stdout.length / size).toBe(frames);
+      const changes = Array.from({ length: frames }, (_, i) => i).filter(i => i === 0 || !picture(i).equals(picture(i - 1)));
+      expect(changes).toEqual(starts);
+    } finally {
+      await graph.cleanup();
+    }
+  });
 });

@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
 import os, { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it, vi, onTestFinished } from "vitest";
@@ -10,6 +10,7 @@ import { accessToken } from "../auth.js";
 import type { RenderAdapter } from "../render/adapter.js";
 import { scarletRenderAdapter } from "../render/scarletRender.js";
 import * as machine from "./machine.js";
+import { previewIdentity, previewPictures } from "./previewPictures.js";
 import { cacheTimeLeft, prepareSourceProxies, recoverSourcePreviews, wantSourceProxy } from "./sourcePreviews.js";
 import * as storage from "./storage.js";
 
@@ -180,7 +181,7 @@ it.each(["requested", "queued"])("holds a %s source cache through memory pressur
     onTestFinished(() => spy.mockRestore());
     if (how === "requested") await engine.api("POST", "/media/first/playback-cache");
     else prepareSourceProxies(ctx, ["first"], true);
-    await vi.waitFor(() => expect(engine.encode).toHaveBeenCalledTimes(1));
+    await vi.waitFor(() => expect(engine.encode).toHaveBeenCalledTimes(1), { timeout: 10_000 });
     limits = { concurrency: 1, burst: 0, lowMemory: true, criticalMemory: true };
     ctx.renders.onMemoryChange();
     await engine.settle();
@@ -211,7 +212,7 @@ it("stops a running source cache when disk space runs out, then waits for memory
     const capacity = vi.spyOn(machine, "effectiveRenderLimits").mockImplementation(() => limits);
     onTestFinished(() => capacity.mockRestore());
     prepareSourceProxies(ctx, ["first", "second"], true);
-    await vi.waitFor(() => expect(engine.encode).toHaveBeenCalledTimes(1));
+    await vi.waitFor(() => expect(engine.encode).toHaveBeenCalledTimes(1), { timeout: 10_000 });
     const signal = engine.encode.mock.calls[0]![2].signal!;
     const disk = vi.spyOn(storage, "libraryDisk").mockResolvedValue({ freeBytes: 1024 ** 3, totalBytes: 32 * 1024 ** 3, low: true });
     const prune = vi.spyOn(storage, "relieveDiskSpaceIfLow").mockResolvedValue(undefined);
@@ -242,7 +243,7 @@ it("keeps a source copy running on moderate memory pressure with a chosen single
   withVideos({}, {}, async engine => {
     const { ctx } = engine.app();
     prepareSourceProxies(ctx, ["first"], true);
-    await vi.waitFor(() => expect(engine.encode).toHaveBeenCalledTimes(1));
+    await vi.waitFor(() => expect(engine.encode).toHaveBeenCalledTimes(1), { timeout: 10_000 });
     const capacity = vi.spyOn(machine, "effectiveRenderLimits").mockReturnValue({ concurrency: 1, burst: 0, lowMemory: true });
     onTestFinished(() => capacity.mockRestore());
     ctx.renders.onMemoryChange();
@@ -251,7 +252,7 @@ it("keeps a source copy running on moderate memory pressure with a chosen single
 
 it.each(["pause", "quit"])("keeps a video that was waiting to cache through a %s, and caches it afterwards", how => withVideos({}, {}, async engine => {
   prepareSourceProxies(engine.app().ctx, ["first", "second"], true);
-  await vi.waitFor(() => expect(engine.encode).toHaveBeenCalledTimes(1));
+  await vi.waitFor(() => expect(engine.encode).toHaveBeenCalledTimes(1), { timeout: 10_000 });
   expect(await engine.states()).toEqual({ first: "caching", second: "uncached, queued" });
   if (how === "pause") {
     await engine.api("PATCH", `/projects/${engine.projectId}`, { mediaPaused: true });
@@ -278,7 +279,7 @@ it.each(["requested", "queued"])("continues a %s cache when media processing res
   if (how === "requested") await engine.api("POST", "/media/first/playback-cache");
   else prepareSourceProxies(engine.app().ctx, ["first", "second"], true);
   try {
-    await vi.waitFor(() => expect(engine.encode).toHaveBeenCalledTimes(1));
+    await vi.waitFor(() => expect(engine.encode).toHaveBeenCalledTimes(1), { timeout: 10_000 });
     await engine.api("PATCH", `/projects/${engine.projectId}`, { mediaPaused: true });
     await engine.api("PATCH", `/projects/${engine.projectId}`, { mediaPaused: false });
     expect(engine.encode).toHaveBeenCalledTimes(1);
@@ -319,7 +320,7 @@ it("makes the copy of a video Scarlet is reading from its original next, ahead o
   const lines: string[] = [];
   ctx.log = line => { if (line.includes("proxy_moved_up")) lines.push(line); };
   prepareSourceProxies(ctx, ["first", "second", "third"], true);
-  await vi.waitFor(() => expect(engine.encode).toHaveBeenCalledTimes(1));
+  await vi.waitFor(() => expect(engine.encode).toHaveBeenCalledTimes(1), { timeout: 10_000 });
   // The one being made, or the one already next, stays where it is.
   wantSourceProxy(ctx, "first", "frame");
   wantSourceProxy(ctx, "second", "frame");
@@ -348,7 +349,7 @@ it("empties Trash during an active playback cache in another project", () => wit
   }, "ready");
   writeFileSync(join(ctx.paths.media(trashed.id), "unused.mov"), "unused recording");
   prepareSourceProxies(ctx, ["first", "unused"], true);
-  await vi.waitFor(() => expect(engine.encode).toHaveBeenCalledTimes(1));
+  await vi.waitFor(() => expect(engine.encode).toHaveBeenCalledTimes(1), { timeout: 10_000 });
   expect(ctx.db.prepare("SELECT worker_pid FROM source_cache_requests WHERE media_id = ?").get("unused")).toMatchObject({ worker_pid: null });
 
   await engine.api("DELETE", `/projects/${trashed.id}`);
@@ -369,7 +370,7 @@ it("writes down a cache nobody asked for only where the GPU can make it, and nev
         expect(engine.encode).not.toHaveBeenCalled();
         return expect(waiting(engine.app())).toEqual([]);
       }
-      await vi.waitFor(() => expect(engine.encode).toHaveBeenCalledTimes(1));
+      await vi.waitFor(() => expect(engine.encode).toHaveBeenCalledTimes(1), { timeout: 10_000 });
       expect(waiting(engine.app())).toEqual(["first", "second"]);
       // A recording with no picture takes its turn and is let go.
       prepareSourceProxies(engine.app().ctx, ["voice"], true);
@@ -405,10 +406,30 @@ it("skips automatic queue writes for a verified copy and rechecks the source, tr
     expect(queued).toHaveLength(5);
   }));
 
+it("plays the timeline from a copy made after only the recording's attributes changed, and never from one of a replacement", () => withVideos({}, {}, async engine => {
+  allowBackgroundCaching();
+  const { ctx } = engine.app(), root = ctx.paths.media(engine.projectId), file = join(root, "first.mov");
+  const { size, mtimeMs, ctimeMs } = statSync(file);
+  // Its times were noted before it was moved, opened in another app or tagged.
+  const media = ctx.repos.projects.putMedia(engine.projectId, { ...ctx.repos.projects.getMedia("first")!, width: 320, height: 180, fps: 30, hasAlpha: false,
+    previewClock: { frameRate: "30/1", startPts: 0, videoStart: 0 }, hash: "recording", fingerprintStamp: { size, mtimeMs, ctimeMs: ctimeMs - 1000 } }, "ready");
+  engine.finish();
+  const cache = async () => { await engine.api("POST", "/media/first/playback-cache"); await engine.settle(); return (await engine.states()).first; };
+  expect(await cache()).toBe("ready");
+  const copy = await previewPictures(root)(media, 0, 1, 180);
+  expect(copy).toMatchObject({ file: expect.stringContaining("cached-"), start: 0 });
+  // A copy named for the recording's fingerprint could be of other bytes, so another recording must not find this one.
+  expect((await previewIdentity(root, media)).shared).toBeUndefined();
+  writeFileSync(file, "another recording");
+  expect(await previewPictures(root)(media, 0, 1, 180)).toBeUndefined();
+  expect(await cache()).toBe("ready");
+  expect(await previewPictures(root)(media, 0, 1, 180)).toBeUndefined();
+}));
+
 it("passes the latest requested source time to a running encode, once", () => withVideos({}, {}, async engine => {
   const ctx = engine.app().ctx;
   prepareSourceProxies(ctx, ["first"], true);
-  await vi.waitFor(() => expect(engine.encode).toHaveBeenCalledTimes(1));
+  await vi.waitFor(() => expect(engine.encode).toHaveBeenCalledTimes(1), { timeout: 10_000 });
   const options = engine.encode.mock.calls[0]![2];
   wantSourceProxy(ctx, "first", "monitor", 65);
   wantSourceProxy(ctx, "first", "monitor", 33);

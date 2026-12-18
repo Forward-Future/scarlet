@@ -141,6 +141,12 @@ export function openSourcePlayback(video: HTMLVideoElement, options: {
     // Retry full quality past the rough section. An unsupported codec stays on chunks.
     switchTo(next, rejectedOriginal ? indexAt(next) : undefined);
   }
+  function failed() {
+    wantsPlay = false;
+    // WebKit leaves a video whose source failed unpaused, and the transport would go on saying that it plays.
+    video.pause();
+    onState("failed");
+  }
   function error() {
     // A read that failed (MEDIA_ERR_NETWORK, as WebView2 gives when a quick scrub's seek fails) says nothing about
     // the codec: the original is loaded again where it was. Taking it for one the webview can't play put the editor
@@ -158,13 +164,13 @@ export function openSourcePlayback(video: HTMLVideoElement, options: {
     if (chunk === undefined) {
       clearStall();
       rejectedOriginal = true;
-      if (failedChunk === indexAt(sourceTime())) { wantsPlay = false; onState("failed"); }
+      if (failedChunk === indexAt(sourceTime())) failed();
       else if (wantsPlay) requestChunk();
       else if (requestedFrame) previewChunk(sourceTime());
     } else {
       failedChunk = chunk;
       if (!rejectedOriginal) switchTo(sourceTime());
-      else { wantsPlay = false; onState("failed"); }
+      else failed();
     }
   }
   const onReconnected = () => {

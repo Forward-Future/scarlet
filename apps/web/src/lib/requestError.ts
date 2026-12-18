@@ -22,6 +22,14 @@ export function engineUnavailable(error: unknown): boolean {
     || error instanceof ScarletApiError && error.status === 503 && error.code === "http_error";
 }
 
+/** The files a refusal is about: those it says can't be read, so the others can go without them, or all of them when it names none. */
+export function refusedFiles(error: unknown, sources: string[]) {
+  const { unreadable } = (error instanceof ScarletApiError && error.details || {}) as { unreadable?: unknown };
+  const named = new Set(Array.isArray(unreadable) ? unreadable : []);
+  const refused = sources.filter(source => named.has(source));
+  return new Set(refused.length ? refused : sources);
+}
+
 /**
  * What the editor reads when a request failed and the engine gave no reason of its own: a status line ("Internal
  * Server Error"), a page that isn't the engine's, or nothing. The request, its status and its code are in the app log.

@@ -331,6 +331,8 @@ describe("buildThreads", () => {
     });
     const [multiAskThread] = buildThreads({ notes: [], tasks: [run, earlierTaskLaterAsk, laterTaskEarlierAsk], changes: [] });
     expect(multiAskThread?.question?.id).toBe("rev_2");
+    // Both wait on the editor, so both count.
+    expect(countReviewDecisions({ notes: [], tasks: [run, earlierTaskLaterAsk, laterTaskEarlierAsk], changes: [] })).toBe(2);
 
     // A later change that removes a to-do marker supersedes it so it no longer counts.
     const resolvedMarker = change("c_resolve", {

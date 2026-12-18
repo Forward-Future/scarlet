@@ -208,6 +208,13 @@ pub fn launcher(target: &str) -> String {
     format!("#!/bin/sh\nexec '{}' \"$@\"\n", target.replace('\'', r"'\''"))
 }
 
+/// The same for cmd.exe. It takes a % for the start of a variable, and reads the file in the console's code page: a path
+/// outside ASCII has it switched to UTF-8 first.
+fn windows_launcher(target: &str) -> String {
+    let utf8 = if target.is_ascii() { "" } else { "@\"%SystemRoot%\\System32\\chcp.com\" 65001 >nul 2>nul\r\n" };
+    format!("{utf8}@\"{}\" %*\r\n", target.replace('%', "%%"))
+}
+
 /// The folder a program needs to read to run: its whole app bundle on a Mac, else the folder it sits in.
 pub fn program_folder(path: &Path) -> PathBuf {
     let text = path.to_string_lossy();
@@ -245,7 +252,7 @@ pub fn workspace_tools(cwd: &Path, resources: Option<&Path>, env: &HashMap<Strin
         let target = target.to_string_lossy();
         if cfg!(windows) {
             let mut file = std::fs::File::create_new(bin_dir.path().join(format!("{name}.cmd")))?;
-            write!(file, "@\"{target}\" %*\r\n")?;
+            file.write_all(windows_launcher(&target).as_bytes())?;
         } else {
             let mut file = std::fs::File::create_new(bin_dir.path().join(name))?;
             file.write_all(launcher(&target).as_bytes())?;
@@ -312,6 +319,16 @@ mod tests {
         std::fs::create_dir_all(&old).unwrap();
         std::fs::copy(&trusted, old.join(exe("codex"))).unwrap();
         assert_eq!(lookup(), trusted.to_string_lossy());
+    }
+
+    #[test]
+    fn a_windows_launcher_reaches_a_folder_with_an_accent_or_a_percent_sign() {
+        assert_eq!(windows_launcher(r"C:\Scarlet\ffmpeg.exe"), "@\"C:\\Scarlet\\ffmpeg.exe\" %*\r\n");
+        // cmd.exe reads the file in the console's code page, and takes a % for the start of a variable.
+        assert_eq!(
+            windows_launcher(r"C:\Users\Jürgen\100%\ffmpeg.exe"),
+            "@\"%SystemRoot%\\System32\\chcp.com\" 65001 >nul 2>nul\r\n@\"C:\\Users\\Jürgen\\100%%\\ffmpeg.exe\" %*\r\n"
+        );
     }
 
     #[test]

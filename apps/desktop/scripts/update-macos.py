@@ -2,6 +2,7 @@
 
 import contextlib
 import ctypes
+import errno
 import fcntl
 import json
 import os
@@ -332,6 +333,13 @@ def build(transcript, head, attend):
 
 def clean_source(run):
     """Restore our own interrupted changes, including the plist left by older installed helpers."""
+    moving = CACHE / "source-moving"
+    if moving.exists():
+        # Nothing else was changed when this was left. A restart, a log-out or a full disk stopped git partway.
+        (SOURCE / ".git/index.lock").unlink(missing_ok=True)
+        run("git", "reset", "--hard")
+        run("git", "clean", "-fd")
+        moving.unlink()
     old_head = output("git", "rev-parse", "HEAD", cwd=SOURCE)
     journal = CACHE / "build-version.json"
     if journal.exists():
@@ -358,7 +366,10 @@ def mac_target():
 
 def assemble(run, progress, commit, candidate):
     clean_source(run)
+    moving = CACHE / "source-moving"
+    moving.touch()
     run("git", "reset", "--hard", commit)
+    moving.unlink()
     # Each build rechecks the media tools. build-net.mjs also checks its recipe and
     # the hashes of both the linking helper and its notices before reusing them.
     triple = mac_target()
@@ -797,8 +808,21 @@ def watch(release_commit=None):
 
 def stop_service():
     service = GUI + "/" + LABEL
-    if subprocess.run(["launchctl", "print", service], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0:
-        subprocess.run(["launchctl", "bootout", service], check=True)
+
+    def listed():
+        return subprocess.run(["launchctl", "print", service], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0
+
+    if not listed():
+        return
+    stopping = subprocess.run(["launchctl", "bootout", service])
+    # A build takes a moment to end, and launchd answers EINPROGRESS until it has. It kills what is left after 20 s.
+    until = time.monotonic() + 60
+    while listed():
+        if stopping.returncode not in (0, errno.EINPROGRESS):
+            stopping.check_returncode()
+        if time.monotonic() > until:
+            raise ValueError("The updater is still stopping. Try again in a minute.")
+        time.sleep(0.5)
 
 
 def configure(enable, release=None):

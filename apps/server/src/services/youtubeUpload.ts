@@ -5,12 +5,13 @@ import type { YouTubePublishRequest } from "@scarlet/shared";
 import type { Ctx } from "../context.js";
 import { HttpError } from "../errors.js";
 import { getYouTubeUploadToken, markYouTubeNeedsReconnect } from "./youtubeAuth.js";
+import { isTemporaryStatus, mapYouTubeApiError, parseGoogleError } from "./youtubeErrors.js";
 
 const DEFAULT_UPLOAD_BASE = "https://www.googleapis.com";
 // Google resumable uploads require chunk sizes to be a multiple of 256 KiB (except the final chunk).
 const DEFAULT_CHUNK_BYTES = 8 * 1024 * 1024;
 const MAX_CHUNK_RETRIES = 3;
-// How long a stopped upload waits for YouTube to say whether its last chunk made the video.
+// How long an upload waits for YouTube to say whether its last chunk made the video.
 const FINAL_CHECK_MS = 5000;
 
 interface UploadOptions {
@@ -24,6 +25,8 @@ interface UploadOptions {
   sessionUri?: string;
   finalSent?: boolean;
   signal: AbortSignal;
+  /** YouTube answered the channel check, which spends a little of the daily quota all uploads share. */
+  onChannelChecked: () => void;
   onSessionUri: (sessionUri: string | undefined) => void;
   onFinalSent: () => void;
   onProgress: (uploaded: number, total: number) => void;
@@ -35,84 +38,6 @@ interface UploadOptions {
 
 function fetchImpl(ctx: Ctx): typeof fetch {
   return ctx.options.youtube?.fetch ?? globalThis.fetch;
-}
-
-interface ParsedGoogleError {
-  reason?: string;
-  message?: string;
-}
-
-async function parseGoogleError(res: Response): Promise<ParsedGoogleError> {
-  try {
-    const json = (await res.json()) as {
-      error?: { message?: string; errors?: Array<{ reason?: string; message?: string }> };
-    };
-    const first = json?.error?.errors?.[0];
-    return {
-      reason: first?.reason,
-      message: first?.message ?? json?.error?.message,
-    };
-  } catch {
-    return {};
-  }
-}
-
-export function mapYouTubeApiError(status: number, parsed: ParsedGoogleError): { code: string; message: string } {
-  const reason = (parsed.reason ?? "").toLowerCase();
-  const msg = (parsed.message ?? "").toLowerCase();
-
-  if (status === 401 || reason === "autherror" || reason === "unauthorized" || reason === "invalidcredentials") {
-    return {
-      code: "youtube_reconnect_required",
-      message: "Your YouTube sign-in expired or was revoked. Reconnect your account in Settings.",
-    };
-  }
-  if (
-    reason === "quotaexceeded"
-    || reason === "dailylimitexceeded"
-    || reason === "uploadlimitexceeded"
-    || msg.includes("quota")
-    || msg.includes("upload limit")
-  ) {
-    return {
-      code: "youtube_quota_exceeded",
-      message: "YouTube’s daily upload limit was reached. Try again tomorrow or upload directly in YouTube Studio.",
-    };
-  }
-  if (reason === "youtubesignuprequired" || reason === "channelnotfound" || msg.includes("youtube account")) {
-    return {
-      code: "youtube_no_channel",
-      message: "This Google account doesn’t have a YouTube channel yet. Create a channel on YouTube, then try again.",
-    };
-  }
-  if (status === 403) {
-    return {
-      code: "youtube_forbidden",
-      message: "YouTube didn’t allow this upload. Check your channel permissions or reconnect in Settings.",
-    };
-  }
-  if (status === 400 && (msg.includes("title") || reason.includes("title"))) {
-    return {
-      code: "youtube_invalid_metadata",
-      message: "YouTube rejected the video title. Check for unsupported characters or length limits and try again.",
-    };
-  }
-  if (status === 413) {
-    return {
-      code: "youtube_file_too_large",
-      message: "This video exceeds YouTube’s upload size limit for this account.",
-    };
-  }
-  if (status >= 500) {
-    return {
-      code: "youtube_server_error",
-      message: "YouTube had a temporary error while receiving the video. Try again in a moment.",
-    };
-  }
-  return {
-    code: "youtube_upload_failed",
-    message: "YouTube couldn’t complete the upload. Try again.",
-  };
 }
 
 async function uploadError(ctx: Ctx, res: Response, accessToken: string): Promise<HttpError> {
@@ -184,6 +109,7 @@ type SessionProbe =
   | { kind: "offset"; bytes: number }
   | { kind: "done"; videoId: string }
   | { kind: "expired" }
+  | { kind: "refused"; res: Response }
   | { kind: "unreachable" }
   | { kind: "aborted" };
 
@@ -201,8 +127,9 @@ async function probeUploadSession(ctx: Ctx, sessionUri: string, totalSize: numbe
     if (res.status === 200 || res.status === 201) {
       const json = (await res.json().catch(() => ({}))) as { id?: string } | null;
       if (json?.id) return { kind: "done", videoId: json.id };
+    } else {
+      return res.status === 404 || res.status === 410 ? { kind: "expired" } : { kind: "refused", res };
     }
-    if (res.status === 404 || res.status === 410) return { kind: "expired" };
   } catch {
     if (signal.aborted) return { kind: "aborted" };
   }
@@ -211,13 +138,14 @@ async function probeUploadSession(ctx: Ctx, sessionUri: string, totalSize: numbe
 
 // At startup a probe must settle whether the saved session can be reused. During an upload
 // probes are best effort: a failed probe leaves the current retry or the original error intact.
-async function checkSavedSession(ctx: Ctx, sessionUri: string, opts: UploadOptions) {
+async function checkSavedSession(ctx: Ctx, sessionUri: string, opts: UploadOptions, accessToken: string) {
   for (let retry = 0; ; retry++) {
     opts.signal.throwIfAborted();
     const result = await probeUploadSession(ctx, sessionUri, opts.fileSize, opts.signal);
     if (result.kind === "aborted") throw new DOMException("Aborted", "AbortError");
-    if (result.kind !== "unreachable") return result;
+    if (result.kind !== "unreachable" && result.kind !== "refused") return result;
     if (retry === MAX_CHUNK_RETRIES) {
+      if (result.kind === "refused") throw await uploadError(ctx, result.res, accessToken);
       throw new HttpError(503, "youtube_offline", "Couldn’t reach YouTube to resume the upload. Check your internet connection and try again.");
     }
     opts.onRetry();
@@ -225,8 +153,10 @@ async function checkSavedSession(ctx: Ctx, sessionUri: string, opts: UploadOptio
   }
 }
 
+// It is saved with the upload and checked again after a restart. The drive's number isn't part of it: the system gives
+// that out anew when the computer starts or the drive is connected again.
 export function uploadFileStamp(info: BigIntStats): string {
-  return [info.dev, info.ino, info.size, info.mtimeNs, info.ctimeNs].join(":");
+  return [info.ino, info.size, info.mtimeNs, info.ctimeNs].join(":");
 }
 
 export async function uploadVideoResumable(ctx: Ctx, opts: UploadOptions): Promise<void> {
@@ -234,26 +164,36 @@ export async function uploadVideoResumable(ctx: Ctx, opts: UploadOptions): Promi
     opts.onProgress(opts.fileSize, opts.fileSize);
     opts.onVideo(videoId);
   };
+  const expired = () => new HttpError(
+    410,
+    "youtube_session_expired",
+    "Your previous YouTube upload session expired before Scarlet could confirm whether the video finished. Check YouTube Studio before uploading again.",
+  );
+
+  // The last chunk may have made the video. Ask before anything else: a used-up quota or a revoked sign-in ends the
+  // upload at the channel check, and the editor would upload the video a second time. Asking takes no sign-in, and a
+  // cancel doesn't cut it short, so a video that exists keeps its link.
+  if (opts.sessionUri && opts.finalSent) {
+    const found = await probeUploadSession(ctx, opts.sessionUri, opts.fileSize, AbortSignal.any([AbortSignal.timeout(FINAL_CHECK_MS), ctx.shutdown]));
+    if (found.kind === "done") return made(found.videoId);
+    if (found.kind === "expired") throw expired();
+    opts.signal.throwIfAborted();
+  }
 
   // Always verify the connected account and channel before sending or resuming bytes.
   let accessToken = await getYouTubeUploadToken(ctx, opts.channelId);
+  if (opts.channelId) opts.onChannelChecked();
   let sessionUri = opts.sessionUri;
   let offset = 0;
 
   if (sessionUri) {
-    const probed = await checkSavedSession(ctx, sessionUri, opts);
+    const probed = await checkSavedSession(ctx, sessionUri, opts, accessToken);
     if (probed.kind === "done") return made(probed.videoId);
     if (probed.kind === "offset") {
       offset = Math.min(probed.bytes, opts.fileSize);
       opts.onProgress(offset, opts.fileSize);
     } else {
-      if (opts.finalSent) {
-        throw new HttpError(
-          410,
-          "youtube_session_expired",
-          "Your previous YouTube upload session expired before Scarlet could confirm whether the video finished. Check YouTube Studio before uploading again.",
-        );
-      }
+      if (opts.finalSent) throw expired();
       sessionUri = undefined;
     }
   }
@@ -269,6 +209,8 @@ export async function uploadVideoResumable(ctx: Ctx, opts: UploadOptions): Promi
   const changed = () => new HttpError(409, "render_changed",
     "The exported video changed or is missing. Start a new YouTube upload.");
   if (!opts.filePath) throw changed();
+  // An upload saved by an earlier version has the drive's number first.
+  const savedStamp = opts.fileStamp.split(":").slice(-4).join(":");
   if (!sessionUri) {
     ({ sessionUri, accessToken } = await startSession(ctx, opts, accessToken));
     opts.onSessionUri(sessionUri);
@@ -305,7 +247,7 @@ export async function uploadVideoResumable(ctx: Ctx, opts: UploadOptions): Promi
       const { bytesRead } = await fh.read(buffer, 0, toRead, offset);
       // Check the opened file after each read, including the first and any retries at a new offset.
       const info = await fh.stat({ bigint: true });
-      if (uploadFileStamp(info) !== opts.fileStamp || Number(info.size) !== opts.fileSize) throw changed();
+      if (uploadFileStamp(info) !== savedStamp || Number(info.size) !== opts.fileSize) throw changed();
       if (bytesRead <= 0) throw new HttpError(500, "render_truncated", "The exported video file ended unexpectedly.");
       const chunk = buffer.subarray(0, bytesRead);
       const endByte = offset + bytesRead - 1;
@@ -314,8 +256,10 @@ export async function uploadVideoResumable(ctx: Ctx, opts: UploadOptions): Promi
       for (let retry = 0; retry <= MAX_CHUNK_RETRIES; retry++) {
         opts.signal.throwIfAborted();
         if (endByte === opts.fileSize - 1) {
-          finalSent = true;
           opts.onFinalSent();
+          // Saving that can find the upload cancelled in another copy of Scarlet, before the last chunk goes out.
+          opts.signal.throwIfAborted();
+          finalSent = true;
         }
         try {
           putRes = await fetchImpl(ctx)(sessionUri, {
@@ -335,7 +279,7 @@ export async function uploadVideoResumable(ctx: Ctx, opts: UploadOptions): Promi
             throw new HttpError(503, "youtube_offline", "Connection to YouTube dropped during upload. Check your internet connection and try again.");
           }
         }
-        if (putRes && (putRes.status < 500 || retry === MAX_CHUNK_RETRIES)) break;
+        if (putRes && (!isTemporaryStatus(putRes.status) || retry === MAX_CHUNK_RETRIES)) break;
 
         opts.onRetry();
         await sleepWithSignal(400 * (retry + 1), opts.signal);
@@ -381,6 +325,24 @@ export async function uploadVideoResumable(ctx: Ctx, opts: UploadOptions): Promi
     throw err;
   } finally {
     await fh.close();
+  }
+}
+
+/**
+ * Waits before an interrupted upload goes on in its saved session. If it is stopped meanwhile, YouTube is asked once
+ * whether the last chunk made the video, as when a running upload is stopped. Gives that video's id if it did.
+ */
+export async function waitToResume(
+  ctx: Ctx, upload: { sessionUri: string; fileSize: number; finalSent?: boolean }, ms: number, signal: AbortSignal,
+): Promise<string | undefined> {
+  try {
+    await sleepWithSignal(ms, signal);
+  } catch (stopped) {
+    if (upload.finalSent && !ctx.shutdown.aborted) {
+      const found = await probeUploadSession(ctx, upload.sessionUri, upload.fileSize, AbortSignal.timeout(FINAL_CHECK_MS));
+      if (found.kind === "done") return found.videoId;
+    }
+    throw stopped;
   }
 }
 

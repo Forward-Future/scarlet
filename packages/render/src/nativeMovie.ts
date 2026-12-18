@@ -9,6 +9,7 @@ import { nativeFrameBinary, readyWorker, renderFramePlan, UnsupportedPicture, ty
 import { nativePlan, type NativeRequest } from "./nativePlan.js";
 import type { RenderOptions, RenderResult } from "./render.js";
 import type { SegmentInfo } from "./segmentKey.js";
+import { VIDEO_COLORS } from "./videoColors.js";
 
 type Selection = Pick<RenderOptions, "engine" | "softwareDecode" | "hwaccel" | "hdrPreview" | "best" | "videoEncoder" | "smartCopy">;
 
@@ -207,7 +208,7 @@ export async function nativeMovie(project: Project, timeline: Timeline, range: T
     ] : [
       "-y", "-f", "rawvideo", "-pix_fmt", "nv12", "-video_size", size.width + "x" + size.height,
       "-framerate", fnum(fps), "-i", "pipe:0", "-an",
-      "-vf", "setparams=range=tv:colorspace=bt709", ...outputArgs,
+      "-vf", VIDEO_COLORS, ...outputArgs,
     ];
     const inputPicture = gradedPicture && { ffmpegPath: opts.ffmpegPath, args: [
       ...gradedPicture, "-an", "-r", fnum(fps), "-c:v", "rawvideo", "-threads", "1", "-pix_fmt", "yuv420p", "-f", "rawvideo", "pipe:1",

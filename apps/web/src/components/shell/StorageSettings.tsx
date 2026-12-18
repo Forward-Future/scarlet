@@ -1,14 +1,16 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { StorageCleanup } from "@scarlet/shared";
 import { errorMessage } from "../../lib/client";
 import { computerApi } from "../../lib/computerApi";
 import { desktop, isDesktop, type DesktopInfo, type DeveloperStorage, type LibraryTargetInfo } from "../../lib/desktop";
 import { fmtBytes, plural, trashedLine } from "../../lib/format";
 import { useDeviceList } from "../../lib/linkedDevices";
-import { freedSpace, invalidateStorageScan, lastStorageScan, scanStorage, type MeasuredProject } from "../../lib/storage";
-import { useProjectStore } from "../../stores/project";
+import { clearLibraryOutcome, freedSpace, invalidateStorageScan, lastStorageScan, scanStorage, useLibraryOutcome, type MeasuredProject } from "../../lib/storage";
+import { useAuthStore } from "../../stores/auth";
+import { forgetOpenProject, useProjectStore } from "../../stores/project";
 import { ConfirmDialog, Icon, InlineError } from "../ui/primitives";
 import { EmptyTrashDialog } from "./EmptyTrashDialog";
+import { trashChanged } from "./TrashView";
 
 const INITIAL_STORAGE_ROWS = 6;
 
@@ -111,8 +113,10 @@ export function StorageSettings() {
   );
   const [scan, setScan] = useState(lastStorageScan);
   const [loading, setLoading] = useState(true);
+  const [scanError, setScanError] = useState("");
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+  const outcome = useLibraryOutcome();
   const [showAllCache, setShowAllCache] = useState(false);
   const [selection, select] = useState<{ kind: StorageCleanup["kind"]; rows: MeasuredProject[] }>();
   const [desktopInfo, setDesktopInfo] = useState<DesktopInfo>();
@@ -122,10 +126,11 @@ export function StorageSettings() {
   async function refresh() {
     setLoading(true);
     setError("");
+    setScanError("");
     try {
       setScan(await scanStorage());
     } catch (e) {
-      setError(errorMessage(e));
+      setScanError(errorMessage(e));
     } finally {
       setLoading(false);
     }
@@ -145,9 +150,19 @@ export function StorageSettings() {
     void refreshDesktopInfo();
   }, []);
 
+  // What a library change came to stays until the next scan, or until the editor leaves. The engine coming back takes the
+  // page down too, and the one drawn after that still has to say it.
+  const page = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const here = page.current!;
+    // Strict mode also runs this as the page opens, with the page still there.
+    return () => { if (!here.isConnected && useAuthStore.getState().status === "ready") clearLibraryOutcome(); };
+  }, []);
+
   async function chooseLibraryFolder() {
     setError("");
     setNotice("");
+    clearLibraryOutcome();
     try {
       const picked = await desktop.pickFolder("Choose where Scarlet stores your library");
       if (!picked) return;
@@ -170,23 +185,29 @@ export function StorageSettings() {
     setMovingLibrary(true);
     setError("");
     setNotice("");
+    useLibraryOutcome.setState({ changing: true, error: "", notice: "" });
     try {
       const target = action.kind === "reset" ? action.defaultDir : action.info.targetPath;
       const mode = action.kind === "reset" ? "reset" : action.kind;
       const updatedPath = await desktop.changeLibraryLocation(target, mode);
+      if (action.kind !== "move") forgetOpenProject();
       await refreshDesktopInfo();
       invalidateStorageScan();
       void useProjectStore.getState().loadList();
       await refresh();
-      setNotice(
-        action.kind === "move"
+      useLibraryOutcome.setState({
+        notice: action.kind === "move"
           ? `Library moved to ${updatedPath}.`
           : action.kind === "reset"
             ? "Switched back to the default library folder."
             : `Switched library to ${updatedPath}.`,
-      );
+      });
+    } catch (e) {
+      useLibraryOutcome.setState({ error: errorMessage(e) });
+      throw e;
     } finally {
       setMovingLibrary(false);
+      useLibraryOutcome.setState({ changing: false });
     }
   }
 
@@ -229,7 +250,10 @@ export function StorageSettings() {
   const trashTotalBytes = sumBytes(trash);
 
   const visibleCache = showAllCache ? notableCache : notableCache.slice(0, INITIAL_STORAGE_ROWS);
-  const lock = loading || movingLibrary || !!error;
+  // Sizes that couldn't be read again can't be trusted. A folder that can't be used says nothing about them.
+  const lock = loading || movingLibrary || !!scanError;
+  // The question says itself why a change failed, for as long as it is open.
+  const folderError = error || (libraryAction ? "" : outcome.error);
 
   const cacheConfirmBody = selection && selection.kind === "cache"
     ? selection.rows.length === 1
@@ -258,12 +282,12 @@ export function StorageSettings() {
     : undefined;
 
   return (
-    <div className="usage-stack">
+    <div ref={page} className="usage-stack">
       <section className="card usage-card" aria-label="Storage">
         <div className="usage-band" aria-label="Storage overview">
           <div className="usage-head">
             <h3>Storage</h3>
-            <button type="button" className="btn-quiet usage-refresh" disabled={loading || movingLibrary} onClick={() => void refresh()}>
+            <button type="button" className="btn-quiet usage-refresh" disabled={loading || movingLibrary} onClick={() => { clearLibraryOutcome(); void refresh(); }}>
               <span className={loading ? "inline-flex animate-spin" : "inline-flex"}>
                 <Icon name="refresh" size={13} />
               </span>
@@ -360,11 +384,12 @@ export function StorageSettings() {
             )}
           </div>
 
-          {error && <div className="mt-3"><InlineError>{error}</InlineError></div>}
-          {notice && (
+          {scanError && <div className="mt-3"><InlineError>{scanError}</InlineError></div>}
+          {folderError && <div className="mt-3"><InlineError>{folderError}</InlineError></div>}
+          {(notice || outcome.notice) && (
             <p role="status" className="usage-notice">
               <span className="text-ok inline-flex shrink-0"><Icon name="check" size={13} /></span>
-              <span className="min-w-0 [overflow-wrap:anywhere]">{notice}</span>
+              <span className="min-w-0 [overflow-wrap:anywhere]">{notice || outcome.notice}</span>
             </p>
           )}
         </div>
@@ -578,6 +603,7 @@ export function StorageSettings() {
           onConfirm={async ({ force }) => {
             // What the last cleanup said doesn't stand beside this one's failure.
             setNotice("");
+            clearLibraryOutcome();
             try {
               await computerApi().cleanStorage({
                 kind: "trash",
@@ -587,6 +613,8 @@ export function StorageSettings() {
               setNotice("Trash emptied.");
             } finally {
               invalidateStorageScan();
+              // Projects stays open under Settings and lists the Trash too.
+              trashChanged();
               await refresh();
             }
           }}
@@ -603,6 +631,7 @@ export function StorageSettings() {
           onConfirm={async () => {
             // What the last cleanup said doesn't stand beside this one's failure.
             setNotice("");
+            clearLibraryOutcome();
             try {
               await computerApi().cleanStorage({
                 kind: "cache",
@@ -620,7 +649,11 @@ export function StorageSettings() {
       {libraryAction && libraryDialogCopy && (
         <ConfirmDialog
           open
-          onClose={() => setLibraryAction(undefined)}
+          onClose={() => {
+            setLibraryAction(undefined);
+            // The question has said why it failed. What a finished change says stays.
+            useLibraryOutcome.setState({ error: "" });
+          }}
           title={libraryDialogCopy.title}
           body={libraryDialogCopy.body}
           confirmLabel={libraryDialogCopy.confirmLabel}

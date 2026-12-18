@@ -2,7 +2,7 @@ import { setImmediate as yieldToEditor } from "node:timers/promises";
 import { BRIEF_PICTURE_SECONDS, briefPictures, type BriefPicture, type RecordingCut } from "@scarlet/mcp/brief-pictures";
 import { stripFrontmatter, type WatchReviewCheckContext } from "@scarlet/mcp/prompt";
 import { CLEAR_HEARD_MOST, CLOSING_LEFTOVERS_MOST, editFlagGroup, FLAG_CHECK_MOST, FlagEditRequest, finishReview, inspectSelectedModels, isProjectEditTask, mapSpotAcrossTimelines, namedTimelineEdits, requestTargetKey, requestText, selectedRange, taskDialogueOperation, threadTimelineSteps, type AgentId, type ClosingLeftover, type Task } from "@scarlet/shared";
-import { changedSpots, clipEnd, historyLineage, makeTimeMap, mergeRanges, newId, sameJson, sourceAt, subtractRanges, timelineDuration, type Marker, type MediaClip, type Project, type Timeline, type TimeRange } from "@scarlet/timeline";
+import { changedSpots, clipEnd, historyLineage, makeTimeMap, mergeRanges, newId, sameJson, sourceAt, subtractRanges, timelineDuration, type ChangedSpot, type Marker, type MediaClip, type Project, type Timeline, type TimeRange } from "@scarlet/timeline";
 import { z } from "zod/v3";
 import type { Ctx } from "../context.js";
 import { now } from "../db.js";
@@ -290,6 +290,14 @@ function inPictureScope<T extends { start: number; end?: number }>(items: T[], s
   }));
 }
 
+/** An imprecise report spanning the edge of a local review cannot expand the original scope. */
+function withinScope<T extends { start: number; end?: number }>(items: T[], scope: TimeRange[]): T[] {
+  return items.flatMap(item => scope.flatMap(range => {
+    const start = Math.max(item.start, range.start), end = Math.min(item.end ?? item.start, range.end);
+    return start <= end ? [{ ...item, start, ...(item.end !== undefined && { end }) }] : [];
+  }));
+}
+
 function closingEvidence(ctx: Ctx, task: Task, project: Project, head: Timeline, scope: readonly TimeRange[],
   purpose: "review" | "fallback"): ClosingLeftover[] {
   const less = ctx.settings().checkIn === "less";
@@ -447,11 +455,12 @@ function start(ctx: Ctx, task: Task, watchCheckIds: string[], again = false) {
   const project = resolveBranchHeader(ctx, task.projectId, task.context.branch, task.context.branchId);
   if (!project.head) return;
   const root = ctx.repos.tasks.get(runRoot(task)) ?? task;
-  // An effects-only change cannot place a supporting picture. Skip loading the full cut in the
-  // completion lock in this case. The independent review still watches the finished footage.
-  const effectsOnly = !repair && changes.every(c => c.state !== "approved" || (c.ops ?? []).every(op =>
-    op.op === "updateClip" && op.patch && typeof op.patch === "object" && Object.keys(op.patch).every(k => k === "effects")));
-  const pictures = !effectsOnly && hasPictureReview(ctx.repos.projects.withMedia(project), resolveTimeline(ctx, project), root, changes);
+  // Neither an effects-only change nor the first cut Scarlet assembles from the recordings can place a supporting
+  // picture. Skip loading the full cut in the completion lock then. The independent review still watches the finished footage.
+  const noPictures = !repair && changes.every(c => c.state !== "approved" || (c.ops?.length ? c.ops.every(op =>
+    op.op === "updateClip" && op.patch && typeof op.patch === "object" && Object.keys(op.patch).every(k => k === "effects")) : c.firstCut));
+  const timeline = noPictures ? undefined : resolveTimeline(ctx, project);
+  const pictures = timeline && hasPictureReview(ctx.repos.projects.withMedia(project), timeline, root, changes, reviewTimelines(ctx, task.projectId, timeline));
   // A removal can leave no graphic to sample. It still has an editorial cue to verify.
   if (repair && !pictures && !repair.findings.some(f => f.picture)) return;
   const selected = reviewModel(ctx);
@@ -716,32 +725,42 @@ export function* watchReviewCheckSteps(ctx: Ctx, check: Task): Generator<void, W
 /** Past this share of the video, the final review watches and hears all of it. */
 const WHOLE_WHEN = 0.5;
 
+/** The longest note a repair takes (`reviewRepair`). */
+const FINDING_MOST = 600;
+/**
+ * A problem needs only its time and its note: a field the reviewer filled with null, "" or something else is left out.
+ * `needsInput` asks the editor however its yes is written, as a repair could only guess the answer.
+ */
 const Finding = z.object({
   start: z.number().finite().min(0),
-  end: z.number().finite().min(0).optional(),
-  changeId: z.string().trim().min(1).optional(),
-  spot: z.number().int().nonnegative().optional(),
-  check: z.string().trim().min(1).max(600),
+  end: z.number().finite().min(0).optional().catch(undefined),
+  changeId: z.string().trim().min(1).optional().catch(undefined),
+  spot: z.number().int().nonnegative().optional().catch(undefined),
+  check: z.string().trim().min(1).transform(note => note.length > FINDING_MOST ? fitCheck(note, FINDING_MOST) : note),
   picture: z.string().trim().max(1800).optional().catch(undefined),
-  left: z.string().trim().min(1).optional(),
-  needsInput: z.boolean().optional(),
-});
+  left: z.string().trim().min(1).optional().catch(undefined),
+  needsInput: z.unknown().transform(asks => !!asks && !/^\s*(?:false|no|none|null|n\/a)?\s*$/i.test(String(asks)) || undefined),
+}).transform(found => found.end !== undefined && found.end < found.start ? { ...found, end: undefined } : found);
 /** A closing-check finding the review heard or saw play right. */
-const Cleared = z.object({ left: z.string().trim().min(1), fine: z.string().trim().min(1).max(600) });
+const Cleared = z.object({ left: z.string().trim().min(1), fine: z.string().trim().min(1) });
 
-function parseFindings(summary: string | null): { findings: z.infer<typeof Finding>[]; cleared: z.infer<typeof Cleared>[] } | null {
+/** What a review's answer lists, and how many problems in it couldn't be read (`unread`). */
+function parseFindings(summary: string | null): { findings: z.infer<typeof Finding>[]; cleared: z.infer<typeof Cleared>[]; unread: number } | null {
   try {
     const cleaned = (summary ?? "").trim().replace(/^`{3}(?:json)?\s*|\s*`{3}$/gi, "");
     const value: unknown = JSON.parse(cleaned);
     if (!Array.isArray(value)) return null;
     const findings: z.infer<typeof Finding>[] = [], cleared: z.infer<typeof Cleared>[] = [];
+    let unread = 0;
     for (const item of value) {
       const found = Finding.safeParse(item);
       if (found.success) { findings.push(found.data); continue; }
       const fine = Cleared.safeParse(item);
       if (fine.success) cleared.push(fine.data);
+      // A clear that can't be read loses no problem: the finding it names stays open and goes to the repair.
+      else if (!(item && typeof item === "object" && "fine" in item && !("check" in item))) unread++;
     }
-    return { findings, cleared };
+    return { findings, cleared, unread };
   } catch {
     return null;
   }
@@ -749,13 +768,13 @@ function parseFindings(summary: string | null): { findings: z.infer<typeof Findi
 
 type Flaggable = z.infer<typeof Finding>;
 
-/** A note that runs past what an edit's card holds, ended at a word so the rest of it still reaches the editor. */
-export function fitCheck(check: string) {
+/** A note that runs past what an edit's card holds, or past `most`, ended at a word so the rest of it still reaches the editor. */
+export function fitCheck(check: string, most = FLAG_CHECK_MOST) {
   const text = check.trim().replace(/\s+/g, " ");
-  if (text.length <= FLAG_CHECK_MOST) return text;
-  const cut = text.slice(0, FLAG_CHECK_MOST - 1);
+  if (text.length <= most) return text;
+  const cut = text.slice(0, most - 1);
   const word = cut.lastIndexOf(" ");
-  return `${(word > FLAG_CHECK_MOST / 2 ? cut.slice(0, word) : cut).replace(/[\s,;:–—-]+$/, "")}…`;
+  return `${(word > most / 2 ? cut.slice(0, word) : cut).replace(/[\s,;:–—-]+$/, "")}…`;
 }
 
 /** Compare full findings before any shortening for display. Reviewers can differ by a few frames. */
@@ -764,12 +783,13 @@ function hasReviewTodo(markers: readonly Marker[], text: string, time: number): 
   return markers.some(m => Math.abs(m.time - time) < 0.5 && m.text.trim().replace(/\s+/g, " ") === normalized);
 }
 
-/** A shortened card alone cannot distinguish two instructions with the same opening words. */
-export function reviewLeftTodo(ctx: Ctx, task: Task, version: string, added: readonly Marker[], text: string, time: number) {
+/** A shortened card alone cannot distinguish two instructions with the same opening words. What a review found is at
+ * `time` on the version it read, and the To do it left at `at` on the video as it is. */
+export function reviewLeftTodo(ctx: Ctx, task: Task, version: string, added: readonly Marker[], text: string, time: number, at: number) {
   if (!added.length) return false;
-  if (hasReviewTodo(added, text, time)) return true;
+  if (hasReviewTodo(added, text, at)) return true;
   const short = fitCheck(text);
-  if (!hasReviewTodo(added, short, time)) return false;
+  if (!hasReviewTodo(added, short, at)) return false;
   return finalReviews(ctx, task).some(review => review.state === "done" && review.context.version === version &&
     parseFindings(review.summary)?.findings.some(f => Math.abs(f.start - time) < 0.5 &&
       f.check.replace(/\s+/g, " ") === text.trim().replace(/\s+/g, " ")));
@@ -799,7 +819,8 @@ function bringToEditor(ctx: Ctx, task: Task, by: Pick<Task, "agent" | "model">, 
       const check = fitCheck(item.check);
       const startTime = Math.max(0, Math.min(duration, item.start));
       const endTime = Math.max(startTime, Math.min(duration, item.end ?? startTime));
-      const range = { start: seconds(startTime), end: seconds(endTime) };
+      // Rounding can put the end of the video a hair past its last frame, where a flag or a To do is refused.
+      const range = { start: Math.min(duration, seconds(startTime)), end: Math.min(duration, seconds(endTime)) };
       const tries = [
         ...(item.changeId !== undefined && item.spot !== undefined ? [{ changeId: item.changeId, spot: item.spot }] : []),
         {},
@@ -850,9 +871,10 @@ function flagLeftovers(ctx: Ctx, task: Task, branch: { branch?: string; branchId
 
 /** A later save can change one shot while the reviewer is looking at another. Map through the
  * footage in both directions so that a second use of the same recording cannot inherit the finding.
- * Compare the whole passage on both clocks: its endpoints alone can survive a new overlay or cut. */
-function unchangedReviewPassage(reviewed: Timeline, current: Timeline, fps: number) {
-  const changes = changedSpots(reviewed, current, { fps, gap: 0 });
+ * Compare the whole passage on both clocks: its endpoints alone can survive a new overlay or cut.
+ * `counts` leaves out the changes that say nothing about one passage. */
+export function unchangedReviewPassage(reviewed: Timeline, current: Timeline, fps: number, counts: (spot: ChangedSpot) => boolean = () => true) {
+  const changes = changedSpots(reviewed, current, { fps, gap: 0 }).filter(counts);
   const map = mapSpotAcrossTimelines(id => id === reviewed.version ? reviewed : current, fps);
   const duration = timelineDuration(reviewed);
   // A marker can answer a question or change the instructions here without changing playback.
@@ -889,6 +911,13 @@ function unchangedReviewPassage(reviewed: Timeline, current: Timeline, fps: numb
   };
 }
 
+/** `unchangedReviewPassage` from a reviewed cut to a later one built on it. Undefined once its work was undone. */
+function passagesOn(ctx: Ctx, project: Omit<Project, "media">, version: string, later: string) {
+  const { lineage, undone } = historyLineage(ctx.repos.versions.links(project.id), later);
+  if (!lineage.has(version) || undone.has(version)) return;
+  return unchangedReviewPassage(resolveTimeline(ctx, project, version), resolveTimeline(ctx, project, later), project.settings.fps);
+}
+
 function finish(ctx: Ctx, check: Task, prepared?: ReviewProjection) {
   const task = request(ctx, check);
   const branch = { branch: check.context.branch, branchId: check.context.branchId };
@@ -896,7 +925,7 @@ function finish(ctx: Ctx, check: Task, prepared?: ReviewProjection) {
   if (!project.head || task.retryTaskId) return;
   const final = check.context.finalReview === true;
   const retry = () => {
-    if (!check.context.recheckingWatchReview) start(ctx, task, check.context.watchCheckIds ?? [], true);
+    if (!check.context.recheckingWatchReview) return start(ctx, task, check.context.watchCheckIds ?? [], true);
   };
   let scopeReviewed: ReturnType<typeof reviewScope> = [];
   let markedPicture: typeof scopeReviewed | undefined;
@@ -917,18 +946,17 @@ function finish(ctx: Ctx, check: Task, prepared?: ReviewProjection) {
   };
   const version = check.context.version;
   const read = parseFindings(check.summary);
+  if (read?.unread) ctx.log(`[watch-review] ${task.id}: ${read.unread} listed problem${read.unread === 1 ? "" : "s"} couldn't be read`);
+  const first = read && version && unreadFirst(ctx, check);
+  const carried = first ? firstFindings(ctx, task, project, first, version, read.findings, prepared) : [];
+  read?.findings.push(...carried);
   let added = project.head === version ? [] : final && reviewTodosSince(ctx, task, version, project.head);
   let locate: ReturnType<typeof unchangedReviewPassage> | undefined;
   if (!added && version && final && read) {
-    const { lineage, undone } = historyLineage(ctx.repos.versions.links(task.projectId), project.head);
-    if (lineage.has(version) && !undone.has(version)) {
-      const reviewed = resolveTimeline(ctx, project, version);
-      const current = resolveTimeline(ctx, project, project.head);
-      locate = unchangedReviewPassage(reviewed, current, project.settings.fps);
-      // Retry a wholly superseded report once. On the last attempt still check any surviving
-      // closing measurements individually. Retrying a mixed report could duplicate repairs.
-      if (check.context.recheckingWatchReview || !read.findings.length || read.findings.some(locate)) added = [];
-    }
+    locate = passagesOn(ctx, project, version, project.head);
+    // Retry a wholly superseded report once. On the last attempt still check any surviving
+    // closing measurements individually. Retrying a mixed report could duplicate repairs.
+    if (locate && (check.context.recheckingWatchReview || !read.findings.length || read.findings.some(locate))) added = [];
   }
   if (!version || !added) {
     if (check.context.recheckingWatchReview) flagLeftovers(ctx, task, branch, leftOn(project.head));
@@ -945,6 +973,8 @@ function finish(ctx: Ctx, check: Task, prepared?: ReviewProjection) {
     }
     return retry();
   }
+  // Nothing of this answer is queued first: the second review would report the same problems again.
+  if (read.unread && retry()) return;
   // Apply the fallback only to findings the review neither reported nor verifiably cleared.
   // A finding is cleared only once the review heard it close up: a long passage of the edit reads as the transcript does.
   // What the picture does is cleared by a close watch instead: no listen shows a picture that flashes by.
@@ -965,6 +995,8 @@ function finish(ctx: Ctx, check: Task, prepared?: ReviewProjection) {
   const repairs: Repairs = [];
   const settled = settledByEditor(ctx, task.projectId, read.findings);
   const inScope = ({ start, end = start }: { start: number; end?: number }) => scopeReviewed.some(r => start <= r.end && r.start <= end);
+  // The first review's problems keep to the scope of their own (`firstFindings`).
+  const scoped = new Set<Repairs[number]>(carried);
   for (const item of markedPicture ? inPictureScope(read.findings, scopeReviewed) : read.findings) {
     const at = locate ? locate(item) : item;
     if (!at) continue;
@@ -972,11 +1004,12 @@ function finish(ctx: Ctx, check: Task, prepared?: ReviewProjection) {
     if (hasReviewTodo(added, item.check, at.start)) continue;
     if (task.context.reviewRepair) {
       // Match by the current passage, never by an untrusted id outside the verification scope.
-      questions.push({ start: at.start, end: at.end, check: item.check, needsInput: item.needsInput });
+      // No repair follows this check, so what no edit there holds is left as a To do.
+      questions.push({ start: at.start, end: at.end, check: item.check, needsInput: true });
     } else if (!final || item.needsInput) questions.push({ ...item, ...at });
     else if (fullEdit && !settled(item)) repairs.push(item);
     // What the editor just asked for in a small request, or decided by hand in any, changes only on their say.
-    else if (inScope(item)) questions.push({ ...item, ...at, needsInput: true });
+    else if (scoped.has(item) || inScope(item)) questions.push({ ...item, ...at, needsInput: true });
   }
   for (const l of left) {
     const at = locate ? locate(l) : l;
@@ -989,12 +1022,50 @@ function finish(ctx: Ctx, check: Task, prepared?: ReviewProjection) {
     added.length ? new Set(added.map(m => m.changeId)) : undefined, prepared);
   if (flagged || todos) ctx.log(`[watch-review] ${task.id}: flagged ${flagged} edits, added ${todos} To dos`);
   if (!repairs.length) return;
-  // An imprecise report spanning the edge of a local review cannot expand the original scope.
   if (markedPicture) return queueRepairs(ctx, task, check, repairs, markedPicture);
-  queueRepairs(ctx, task, check, repairs.flatMap(item => scopeReviewed.flatMap(range => {
-    const start = Math.max(item.start, range.start), end = Math.min(item.end ?? item.start, range.end);
-    return start <= end ? [{ ...item, start, ...(item.end !== undefined && { end }) }] : [];
-  })));
+  queueRepairs(ctx, task, check, repairs.flatMap(item => scoped.has(item) ? item : withinScope([item], scopeReviewed)));
+}
+
+/** The first review of a request, when `check` is the second, made for a problem in its answer that couldn't be read. */
+function unreadFirst(ctx: Ctx, check: Task): Task | undefined {
+  if (check.kind !== "watch_review_check" || !check.context.recheckingWatchReview) return;
+  return finalReviews(ctx, request(ctx, check)).find(r => r.id !== check.id && r.state === "done" && parseFindings(r.summary)?.unread);
+}
+
+/**
+ * What could be read of that first review, to count beside what the second one `found`, at the times it plays on the
+ * second one's cut. A passage changed in between is left to the second one, which saw it as it is now.
+ */
+function firstFindings(ctx: Ctx, task: Task, project: Omit<Project, "media">, first: Task, version: string, found: readonly Flaggable[],
+  prepared?: ReviewProjection): Flaggable[] {
+  const { findings } = parseFindings(first.summary)!;
+  const reviewed = first.context.version;
+  if (!reviewed || !findings.length) return [];
+  const added = reviewTodosSince(ctx, task, reviewed, version);
+  const locate = added ? (f: Flaggable) => f : passagesOn(ctx, project, reviewed, version);
+  // Of a video that grew in between, the second one can cover less.
+  const { playbackScope, full } = reviewScopeOn(ctx, task, resolveBranchProject(ctx, task.projectId, project.branch), resolveTimeline(ctx, project, reviewed), prepared);
+  const scope = playbackScope();
+  let changed = 0;
+  const carried = findings.flatMap(f => {
+    const at = locate?.(f);
+    if (!at) changed++;
+    if (!at || (added && hasReviewTodo(added, f.check, f.start))) return [];
+    const moved = at.start - f.start;
+    const on = (time: number) => moved ? seconds(time + moved) : time;
+    return (f.needsInput ? [f] : withinScope([f], scope)).map(p => ({ ...p, start: on(p.start), ...(p.end !== undefined && { end: on(p.end) }) }));
+  });
+  // The repair handles two reports of one problem together, but the editor would be asked twice. They are told of each
+  // problem of a small request, and of one on an edit they decided by hand in any (`finish`): two are the same one only where
+  // they start and end together, as others can play at the same time.
+  const settled = settledByEditor(ctx, task.projectId, [...carried, ...found]);
+  const told = (f: Flaggable) => !f.needsInput && (!full || settled(f));
+  const again = carried.filter(f => found.some(r => f.needsInput
+    ? r.needsInput && r.start <= (f.end ?? f.start) + 1 && (r.end ?? r.start) >= f.start - 1
+    : told(f) && told(r) && Math.abs(r.start - f.start) <= 1 && Math.abs((r.end ?? r.start) - (f.end ?? f.start)) <= 1));
+  if (changed) ctx.log(`[watch-review] ${task.id}: ${changed} problem${changed === 1 ? "" : "s"} of the first review left to the second, as the video changed there`);
+  if (again.length) ctx.log(`[watch-review] ${task.id}: ${again.length} question${again.length === 1 ? "" : "s"} or problem${again.length === 1 ? "" : "s"} of the first review left out, as the second names the same moment`);
+  return carried.filter(f => !again.includes(f));
 }
 
 /**
@@ -1003,6 +1074,11 @@ function finish(ctx: Ctx, check: Task, prepared?: ReviewProjection) {
  */
 export function checkWatchReviews(ctx: Ctx, task: Task, prepared?: ReviewProjection) {
   try {
+    const first = unreadFirst(ctx, task);
+    if (first && (task.state === "failed" || (task.state === "done" && !parseFindings(task.summary)))) {
+      ctx.log(`[watch-review] ${first.context.checksTaskId}: the second review gave no answer to read, so the first one counts`);
+      return finish(ctx, { ...first, context: { ...first.context, recheckingWatchReview: true } });
+    }
     if (task.kind === "watch_review_check" && task.state === "failed") {
       const req = request(ctx, task);
       const reason = taskFailureReason(task);

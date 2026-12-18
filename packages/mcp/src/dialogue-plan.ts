@@ -4,8 +4,8 @@
  * and record each change Scarlet makes for the agent's gate report. The MCP tool supplies live reads;
  * offline replay (evals/src/replay.ts) supplies stored ones, so both run the same code.
  */
-import { builtInCommand, cutScope, type DialogueDetections } from "@scarlet/shared";
-import { clipDuration, clipsAt, indexClipsAt, timelineDuration, timelineToSource, type Project, type TimeRange, type Timeline } from "@scarlet/timeline";
+import { builtInCommand, cutScope, onLimits, type DialogueDetections } from "@scarlet/shared";
+import { clampRange, clipDuration, clipRange, clipsAt, cutSliverLimit, indexClipsAt, rangesOverlap, subtractRanges, timelineDuration, timelineToSource, type Project, type TimeRange, type Timeline } from "@scarlet/timeline";
 import { round2 } from "./analysis.js";
 import {
   CutNotPlaced,
@@ -19,13 +19,15 @@ import {
   type DialoguePlanSources,
 } from "./dialogue-cut-resolve.js";
 import {
-  dialogueAudioStream,
+  clipWordStream,
   joinEvidence,
+  pageAt,
   readResumeQuote,
   soundBesideEdge,
 } from "./dialogue-join.js";
 import {
   NOTE_QUOTE_REACH,
+  audibleClipsInTrackOrder,
   cutReading,
   joinPlays,
   keptText,
@@ -193,17 +195,28 @@ async function resolveAndValidatePlanCuts(req: DialoguePlanRequest, sources: Dia
       c.wordEdgeProblems = [...(c.wordEdgeProblems ?? []), "The selected range bounds the silence beside the named words. Check the edge at the selection."];
     }
   }
+  // Seconds read off the ends of the range are those ends.
+  for (const c of cuts) if (c.words === undefined) Object.assign(c, onLimits(c, scope));
   const outside = cuts.filter(c => c.start < scope.start || c.end > scope.end);
   if (outside.length) throw new Error(`cuts ${outside.map(c => c.input).join(", ")} fall outside the range ${scope.start}–${scope.end} s.`);
   // A range given as words has its edges placed by Scarlet in the silence beside the words. When the agent decides
   // that silence in the range next to it, as a pause cut before a retake, the placed edge lands inside that range
   // and the plan used to be refused: once or twice on most passes, a turn each. The placed edge gives way to the
   // range beside it, and the gate says so. The words themselves reaching into another range is still the agent's overlap to fix.
-  for (const placed of cuts) {
+  // Words to keep give way first, whichever is listed first: the silence between them and words to cut goes with the cut.
+  // The cut's edge is measured in that silence, and the transcript often times the kept word a little into it, so words
+  // one clip plays are compared with each other. At a crossfade two clips play the recording at once, and the cut's edge
+  // can be inside the kept word.
+  const keeps = (c: ResolvedCut) => c.decision === "keep" || c.picture === "protect";
+  const recording = ({ input }: ResolvedCut) => requested[input]!.occurrence?.mediaId ?? requested[input]!.mediaId;
+  const inOneClip = (a: ResolvedCut, b: ResolvedCut) => recording(a) === recording(b) && audibleClipsInTrackOrder(tl).filter(c =>
+    c.mediaId === recording(a) && c.timelineIn < Math.min(a.end, b.end) && c.timelineIn + clipDuration(c) > Math.max(a.start, b.start)).length === 1;
+  const side = (r: TimeRange, words: TimeRange) => r.end <= words.start + 1e-6 ? "start" : r.start >= words.end - 1e-6 ? "end" : undefined;
+  for (const placed of [...cuts.filter(keeps), ...cuts.filter(c => !keeps(c))]) {
     if (!placed.spoken) continue;
     for (const other of cuts) {
       if (other === placed || other.end <= placed.start || other.start >= placed.end) continue;
-      const edge = other.end <= placed.spoken.start + 1e-6 ? "start" : other.start >= placed.spoken.end - 1e-6 ? "end" : undefined;
+      const edge = side(other, placed.spoken) ?? (keeps(placed) && other.spoken && inOneClip(other, placed) ? side(other.spoken, placed.spoken) : undefined);
       if (!edge) continue;
       const was = placed[edge];
       placed[edge] = edge === "start" ? Math.max(placed.start, other.end) : Math.min(placed.end, other.start);
@@ -252,9 +265,25 @@ async function resolveAndValidatePlanCuts(req: DialoguePlanRequest, sources: Dia
   return { project, duration, scope, sorted, removals, kept };
 }
 
+/** Names what a range given by words of `mediaId` plays besides them for longer than a flash: a clip set between two of those words. */
+function playsBetween(tl: Timeline, mediaId: string | undefined, range: TimeRange, fps: number) {
+  const playing = audibleClipsInTrackOrder(tl).filter(c => rangesOverlap(clipRange(c), range)).map(clip => {
+    const at = clampRange(clipRange(clip), range.start, range.end);
+    return { ...at, mediaId: clip.mediaId, from: timelineToSource(clip, at.start), to: timelineToSource(clip, at.end) };
+  });
+  // In their recording the words run from where the range starts to where it ends. What plays from elsewhere in it was moved there.
+  const named = playing.filter(p => p.mediaId === mediaId);
+  const from = Math.min(...named.filter(p => p.start <= range.start + 1e-6).map(p => p.from));
+  const to = Math.max(...named.filter(p => p.end >= range.end - 1e-6).map(p => p.to));
+  const own = named.filter(p => from >= to || (p.from > from - 1e-3 && p.to < to + 1e-3)), others = playing.filter(p => !own.includes(p));
+  return [...new Set(others.map(p => p.mediaId))].flatMap(id => subtractRanges(others.filter(p => p.mediaId === id), own)
+    .filter(r => r.end - r.start > cutSliverLimit(fps))
+    .map(r => `${(r.end - r.start).toFixed(2)} s of ${id} (${r.start.toFixed(2)}–${r.end.toFixed(2)} s)`));
+}
+
 /** Phase 4: attach speech-beside-edge evidence, notes, seconds-placed retake readings, and merge the gate map. */
 async function appendGateEvidence(
-  tl: Timeline,
+  { tl, cuts: requested }: DialoguePlanRequest,
   project: Project,
   sources: DialoguePlanSources,
   removals: ResolvedCut[],
@@ -276,10 +305,15 @@ async function appendGateEvidence(
     for (const [at, side] of [[d.start, "out"], [d.end, "in"]] as const) {
       // The clip that plays the removed side: from the start onward, and up to the end. At a clip's edge the end's is
       // the clip that ends there, not the kept one that starts there.
-      for (const { clip, track } of clipsAt(tl, side === "out" ? at : Math.max(d.start, at - 1e-6))) {
-        if (clip.kind !== "media" || track.muted || !clip.enabled || !clip.volume || track.kind === "caption") continue;
+      const playing = clipsAt(tl, side === "out" ? at : Math.max(d.start, at - 1e-6)).flatMap(({ clip, track }) => {
+        if (clip.kind !== "media" || track.muted || !clip.enabled || !clip.volume || track.kind === "caption") return [];
         const asset = media.find(m => m.id === clip.mediaId);
-        const stream = dialogueAudioStream(clip) ?? (asset && dialogueAudioStream(asset)) ?? 0;
+        const stream = clipWordStream(clip, asset);
+        return [{ clip, stream, worded: !!pageAt(edgePages, clip.mediaId, stream, timelineToSource(clip, at))?.words.length }];
+      });
+      for (const { clip, stream, worded } of playing) {
+        // Music under the talk sounds on through the cut. It says nothing of where the words taken out start or end.
+        if (!worded && playing.some(p => p.worded)) continue;
         // Only what this clip plays of the removal: the recording before or after it isn't in the video.
         const speed = clip.speed ?? 1, inClip = side === "out" ? clip.timelineIn + clipDuration(clip) - at : at - clip.timelineIn;
         const gap = soundBesideEdge(edgePages, clip.mediaId, stream, timelineToSource(clip, at), side, Math.min(near, d.end - d.start, inClip) * speed);
@@ -304,12 +338,18 @@ async function appendGateEvidence(
   // takes out the later try of a line never finished leaves the first playing as a fragment: a pass cut “they, they do
   // believe.” by its words and played “They do believe ‖ And so what happens” with nothing in its result saying so
   // (2026-11-22). Pauses and fillers take out no words a sentence needs, so they aren't read.
+  // Word indices count one recording in its own order, so two in a row can sit either side of another clip, and cutting them
+  // takes that out too: a guest's whole answer went with two of the host's words, and nothing said so. Any kind of cut says it.
   await Promise.all(removals.map(async (c, i) => {
-    const d = decisions[i]!;
-    if (d.review || (c.kind !== "retake" && c.kind !== "coaching") || c.decision !== "cut") return;
+    const d = decisions[i]!, told = c.kind === "retake" || c.kind === "coaching";
+    if (d.review || c.decision !== "cut") return;
+    const asked = requested[c.input]!;
+    const between = c.spoken ? playsBetween(tl, (asked.occurrence ?? asked).mediaId, d, project.settings.fps) : [];
+    if (!told && !between.length) return;
     const heard = await cutReading(tl, project, d, mediaId => sources.words(mediaId, undefined, false));
-    if (heard.plays) report.push({ cut: c.input, kind: c.kind, ...(c.words && { words: c.words }), asked: c.decision, outcome: "cut", range: [r2(d.start), r2(d.end)],
-      ...(c.words === undefined && { removes: heard.removes ?? "" }), plays: heard.plays });
+    if (heard.plays || between.length) report.push({ cut: c.input, kind: c.kind, ...(c.words && { words: c.words }), asked: c.decision, outcome: "cut", range: [r2(d.start), r2(d.end)],
+      ...((c.words === undefined || between.length) && { removes: heard.removes ?? "" }), ...(told && heard.plays && { plays: heard.plays }),
+      ...(between.length && { evidence: `Between these words the video plays ${between.join(" and ")}, and the cut takes that out too.` }) });
   }));
   // One line per submitted range: a later adjustment replaces an earlier one, keeping both reasons.
   const gate = new Map<number, GateLine>();
@@ -338,7 +378,7 @@ export async function planDialogueCuts(req: DialoguePlanRequest, sources: Dialog
   const report: GateLine[] = [];
   const decisions = await adjustDecisionEdges(req, sources, project, scope, sorted, removals, kept, report);
   const verified = await verifySurvivingJoins(req, sources, project, duration, scope, sorted, removals, decisions, kept, report);
-  const gate = await appendGateEvidence(req.tl, project, sources, removals, decisions, report);
+  const gate = await appendGateEvidence(req, project, sources, removals, decisions, report);
   return { outcome: "ready", removals, decisions, gate, kept,
     ...(verified.unreadJoinAudio.length && { unreadJoinAudio: verified.unreadJoinAudio.sort((a, b) => a.cut - b.cut) }) };
 }
