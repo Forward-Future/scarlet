@@ -29,7 +29,7 @@ const OTHER_LABELS: Record<OtherCategoryKey, { label: string; description: strin
   layer_check: { label: "Overlap checks", description: "Checking which parts of the video a request touches" },
   image_generate: { label: "Image generation", description: "Generating or editing images" },
   skill_edit: { label: "Skill edits", description: "Writing or updating skills" },
-  style_guide_edit: { label: "Style guide edits", description: "Designing or updating style guides" },
+  style_guide_edit: { label: "Style edits", description: "Designing or updating styles" },
   learn_from_video: { label: "Learn from video", description: "Studying reference videos for a style or skill" },
   other: { label: "Unclassified", description: "Earlier or removed background tasks" },
 };
