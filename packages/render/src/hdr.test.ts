@@ -407,7 +407,10 @@ describe("Original quality HDR with a layer that isn't solid", () => {
   it("puts a blended layer on the very row it is moved to", async () => {
     const seen = await picture("black", layer("bright", { transform: Transform.parse({ scale: 0.5, y: 1 / H }), blendMode: "screen" }));
     const rows = Array.from({ length: H }, (_, y) => y).filter(y => seen[y * W + W / 2]! > 100);
-    expect([rows[0], rows.at(-1)]).toEqual([H / 4 + 1, H * 3 / 4]);
+    // Before 6.1 FFmpeg has a colour for every four pixels of these pictures at best, and so puts them on even rows only.
+    const [, major, minor] = /version\s+n?(\d+)\.(\d+)/i.exec(await exec.ffmpegVersion()) ?? [];
+    const down = Number(major) < 6 || Number(major) === 6 && Number(minor) < 1 ? 0 : 1;
+    expect([rows[0], rows.at(-1)]).toEqual([H / 4 + down, H * 3 / 4 - 1 + down]);
   });
 
   it("asks for nothing that an FFmpeg from before 6.1 doesn't know when it blends a layer", async () => {
