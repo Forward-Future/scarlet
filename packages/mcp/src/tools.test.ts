@@ -4613,7 +4613,8 @@ describe("what goes to stderr when a read fails and the tool answers without it"
       expect(only.silences.at(-1)).toMatchObject({ start: 1.4, end: 60, picture: "measuring" });
       expect(only.earlierSilences).toEqual([[0, 1], [1.4, 60]].map(([start, end]) => ({ start, end, picture: [expect.objectContaining({ changedFrames: 2, frames: 1700 })] })));
     } finally { await c.close(); }
-  });
+    // It waits some six seconds for the first page's picture.
+  }, 20_000);
 
   it("notes an edit that could not be read for the pictures, and not a project that has no edit yet", async () => {
     mock.state.waveform = (mediaId, from, to, points) => ({ mediaId, from, to, peaks: Array(points).fill(.001), rms: Array(points).fill(.001) });
