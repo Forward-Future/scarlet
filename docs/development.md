@@ -139,7 +139,7 @@ An English dialogue pass using bundled Whisper can download about 1.1 GB across 
 
 ## Package a desktop build
 
-Build on the target operating system and architecture. The desktop workflow uses Node.js 24. After `pnpm install --frozen-lockfile` and `pnpm build`, build the engine sidecar at the path Tauri expects, then build the installer. On Apple Silicon, run the following from the repository root.
+Build on the target operating system and architecture. The desktop workflow uses Node.js 24, held at 24.23.0 on an Intel Mac: an engine built there with 24.24.0 doesn’t start. After `pnpm install --frozen-lockfile` and `pnpm build`, build the engine sidecar at the path Tauri expects, then build the installer. On Apple Silicon, run the following from the repository root.
 
 ```sh
 pnpm --filter @scarlet/server build:sea -- --out ../desktop/src-tauri/binaries/scarlet-engine-aarch64-apple-darwin
