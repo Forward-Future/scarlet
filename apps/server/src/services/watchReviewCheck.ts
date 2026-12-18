@@ -1,7 +1,7 @@
 import { setImmediate as yieldToEditor } from "node:timers/promises";
 import { BRIEF_PICTURE_SECONDS, briefPictures, type BriefPicture, type RecordingCut } from "@scarlet/mcp/brief-pictures";
 import { stripFrontmatter, type WatchReviewCheckContext } from "@scarlet/mcp/prompt";
-import { CLEAR_HEARD_MOST, CLOSING_LEFTOVERS_MOST, editFlagGroup, FLAG_CHECK_MOST, FlagEditRequest, finishReview, inspectSelectedModels, isProjectEditTask, mapSpotAcrossTimelines, namedTimelineEdits, requestTargetKey, requestText, selectedRange, settledUntil, taskDialogueOperation, threadTimelineSteps, type AgentId, type ClosingLeftover, type Task, type FailureReason } from "@scarlet/shared";
+import { CLEAR_HEARD_MOST, CLOSING_LEFTOVERS_MOST, editFlagGroup, FLAG_CHECK_MOST, FlagEditRequest, finishReview, inspectSelectedModels, isProjectEditTask, mapSpotAcrossTimelines, namedTimelineEdits, requestTargetKey, requestText, selectedRange, settledUntil, skillLeftToRead, taskDialogueOperation, threadTimelineSteps, type AgentId, type ClosingLeftover, type Task, type FailureReason } from "@scarlet/shared";
 import { changedSpots, clipEnd, historyLineage, makeTimeMap, mergeRanges, newId, sameJson, sourceAt, subtractRanges, timelineDuration, type Marker, type MediaClip, type Project, type Timeline, type TimeRange } from "@scarlet/timeline";
 import { z } from "zod/v3";
 import type { Ctx } from "../context.js";
@@ -748,9 +748,15 @@ export function* watchReviewCheckSteps(ctx: Ctx, check: Task): Generator<void, W
 }
 
 /** A skill and a style as a check of the finished edit reads them: the words, and when each graphic and transition is used. */
-export const skillRead = (skill: ReturnType<typeof taskSkillContext>["skills"][number]) => ({ name: skill.name, text: stripFrontmatter(skill.content).trim() });
-export const styleRead = (g: ReturnType<typeof resolvePromptStyleGuides>[number]) => ({
+export const skillRead = (skill: ReturnType<typeof taskSkillContext>["skills"][number]) => ({ name: skill.name,
+  text: [...(skillLeftToRead(skill) ? [skill.description.trim()] : []), stripFrontmatter(skill.content).trim()].filter(Boolean).join("\n\n") });
+type PromptStyle = ReturnType<typeof resolvePromptStyleGuides>[number];
+/** With several styles, each says what it is for: a guide the request never called for can name one too. */
+const styleApplies = (g: PromptStyle) => g.forGuide ? `the work of the guide /${g.forGuide} alone`
+  : g.reason === "skill" ? "where the skills say" : g.reason === "default" ? "their default, where no other here applies" : "named by the editor for this request";
+export const styleRead = (g: PromptStyle, _index?: number, all?: readonly PromptStyle[]) => ({
   name: g.name,
+  ...(all && all.length > 1 && { applies: styleApplies(g) }),
   instructions: g.instructions,
   graphics: g.graphics.map(gr => ({ id: gr.id, name: gr.name, kind: gr.kind, ...(gr.placement && { placement: gr.placement }), ...(gr.usageRule && { use: gr.usageRule }) })),
   transitions: g.transitions.map(t => ({ name: t.name, type: t.type, ...(t.usageRule && { use: t.usageRule }) })),

@@ -752,6 +752,38 @@ describe("timeline_framing", () => {
         { framingReads: [{ version: "survey", times: [2] }, { version: "closer", times: [5] }] },
         { framingReads: [{ version: "edit2", times: [2, 5] }] },
       ]);
+      // The refusal names times to the millisecond, and a look at one rounded further is of the same picture.
+      await ok(c, "timeline_frame", { version: "latest", times: [10.02, 14] });
+      await frame("s1");
+      expect(proposed().at(-1)).toMatchObject({ framingReads: [{ version: "latest", times: [10.02, 14] }] });
+    } finally { await c.close(); }
+  });
+
+  it("leaves behind the pictures whose moment its own cut moved, and keeps the ones before it", async () => {
+    const c = await connect();
+    const prior = mock.state.extra!;
+    let save = 0;
+    mock.state.extra = (req, res) => {
+      if (req.method === "POST" && req.path.endsWith("/changes")) {
+        const toVersion = `edit${++save}`;
+        return reply(res, { change: { id: toVersion, state: "approved", fromVersion: "cut", toVersion, ranges: [] } });
+      }
+      return prior(req, res);
+    };
+    const propose = (ops: object[]) => ok(c, "timeline_propose", { description: "Tighten the chart", reason: "Keep the labels clear.", ops });
+    const frame = (clipId: string) => propose([{ op: "updateClip", clipId, patch: { transform: { scale: 1.1 } } }]);
+    try {
+      await ok(c, "timeline_frame", { version: "survey", times: [2, 5, 12, 14] });
+      // A picture move leaves every time where it was.
+      await propose([{ op: "updateClip", clipId: "s1", patch: { volume: 0.5 } }]);
+      await frame("s1");
+      expect(proposed().at(-1)).toMatchObject({ framingReads: [{ version: "survey", times: [12, 14] }] });
+      await ok(c, "timeline_frame", { version: "survey", times: [2, 5, 12, 14] });
+      await propose([{ op: "rippleDelete", start: 4, end: 6 }]);
+      await frame("s0");
+      expect(proposed().at(-1)).toMatchObject({ framingReads: [{ version: "survey", times: [2] }] });
+      await frame("s1");
+      expect(proposed().at(-1)!.framingReads).toBeUndefined();
     } finally { await c.close(); }
   });
 
@@ -1858,7 +1890,9 @@ describe("media_frame", () => {
       const long = await ok(c, "media_frame", { mediaId: "m1", times: [1, 2, 3, 4, 5, 6, 7, 8] });
       expect(textOf(long)).toContain("6.000 s (640px wide), in that order. Not shown, to ask for next: 7, 8 s.");
       expect(long.content).toHaveLength(7);
-      for (const args of [{}, { t: 1, times: [2] }]) expect(textOf(await call(c, "media_frame", { mediaId: "m1", ...args }))).toContain("Give t for one frame, or times for several.");
+      expect(textOf(await call(c, "media_frame", { mediaId: "m1" }))).toContain("Give t for one frame, or times for several.");
+      // One moment given both ways is no reason to look at none of them.
+      expect(textOf(await ok(c, "media_frame", { mediaId: "m1", t: 1, times: [2, 1] }))).toContain("on screen at 1.000 s, 2.000 s (640px wide)");
     } finally { await c.close(); }
   });
 

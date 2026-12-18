@@ -448,6 +448,7 @@ export function createProposePipeline(deps: ProposePipelineDeps) {
     // A follow-up can refine our own move. Leave observations of other shots alone.
     if (change.state === "approved" && !notApplied) {
       for (const read of req.framingReads ?? []) session.sawPictures(change.toVersion, read.times, asked);
+      if (made) session.forgetMoved(before, made);
     }
     if (placed?.length) onWholeFrames.push(...placed);
     // The video moved on, with this edit or under it: the next read is of the video as it is now.

@@ -136,6 +136,7 @@ export async function readPassRepeats(ctx: Ctx, task: Task, request: z.output<ty
     const rows = ctx.db.prepare(`SELECT task_id, json_extract(json,'$.data') AS data FROM task_events
       WHERE task_id IN (SELECT value FROM json_each(?)) AND json_extract(json,'$.data.kind') IN ('dialogue_preserved','repeat_kept','edit_heard')`).all(together) as { task_id: string; data: string }[];
     const kept = new Set<string>();
+    const keptSlips: Array<Pick<HeardSlip, "id" | "mediaId" | "source"> & { token: string }> = [];
     /** What this run heard the edit play, and what any run of the request did. */
     const heardStretches: HeardStretch[] = [], heardByAny: HeardStretch[] = [];
     const protectedRanges: TimeRange[] = [];
@@ -158,7 +159,10 @@ export async function readPassRepeats(ctx: Ctx, task: Task, request: z.output<ty
     };
     for (const row of rows) {
       const data = JSON.parse(row.data);
-      if (data.kind === "repeat_kept" && Array.isArray(data.ids)) for (const id of data.ids) kept.add(id);
+      if (data.kind === "repeat_kept" && Array.isArray(data.ids)) {
+        for (const id of data.ids) kept.add(id);
+        if (Array.isArray(data.slips)) keptSlips.push(...data.slips);
+      }
       if (data.kind === "edit_heard" && data.confirmed === true && typeof data.version === "string" && Number.isFinite(data.from) && Number.isFinite(data.to)) {
         const stretch = { version: data.version, from: data.from, to: data.to };
         heardByAny.push(stretch);
@@ -202,6 +206,14 @@ export async function readPassRepeats(ctx: Ctx, task: Task, request: z.output<ty
         if (review) mapRanges(review.original.version, change.restoredCuts.flatMap(i => review.cuts[i]?.removed ?? []), protectedRanges);
       }
     }
+    // A slip goes by where its word is. Written into the transcript since, the word is a little off where it was heard to
+    // break, and the slip the pass had kept with its reason was asked about again.
+    for (const was of keptSlips) {
+      if (written.slips.some(s => s.id === was.id)) continue;
+      const now = written.slips.find(s => !kept.has(s.id) && s.mediaId === was.mediaId && s.token === was.token &&
+        s.source.start < was.source.end + 0.05 && s.source.end > was.source.start - 0.05);
+      if (now) kept.add(now.id);
+    }
     // One kept on an earlier version of this pass stays kept. A run that sent all its reasons again after a save was
     // refused over one the save had settled, and not told which (2026-12-16).
     const found = new Set([check.repeats, check.silences, check.fragments, check.shortPieces, check.quietPhrases, check.readBack, written.slips, pictureFindings].flatMap(list => list.map(f => f.id)));
@@ -210,8 +222,9 @@ export async function readPassRepeats(ctx: Ctx, task: Task, request: z.output<ty
       throw badRequest("unknown_repeat", `A kept id must match a repeat, a silence, a short piece, a quiet phrase, a divided sentence, a join read back, a slip or a picture found on this version. Leave out ${unknown.map(k => k.id).join(", ")}.`);
     if (request.keep.length) {
       const fresh = request.keep.filter(k => !kept.has(k.id));
+      const slips = written.slips.filter(s => fresh.some(k => k.id === s.id)).map(({ id, mediaId, source, token }) => ({ id, mediaId, source, token }));
       if (fresh.length) appendTaskEvent(ctx, owner, { type: "log", text: "", data: { kind: "repeat_kept", version: tl.version,
-        ids: fresh.map(k => k.id), decisions: fresh } });
+        ids: fresh.map(k => k.id), decisions: fresh, ...(slips.length && { slips }) } });
       for (const k of fresh) kept.add(k.id);
     }
     const overlaps = (word: TimeRange, ranges: TimeRange[]) => ranges.some(p => p.start < word.end && p.end > word.start);
@@ -294,7 +307,7 @@ export async function readPassRepeats(ctx: Ctx, task: Task, request: z.output<ty
       ...(fragments.length && { fragments: fragments.slice(request.offset, request.offset + 25) }),
       ...(readBack.length && request.offset < readBack.length && { readBack: readBack.slice(request.offset, request.offset + 25) }),
       ...(readBackUnread && { readBackUnread }),
-      ...(slips.length && { slips: slips.slice(0, 25).map(({ end: _, ...slip }) => slip) }), ...(written.unheard && { slipsUnheard: written.unheard }),
+      ...(slips.length && { slips: slips.slice(0, 25).map(({ end: _, token: _token, ...slip }) => slip) }), ...(written.unheard && { slipsUnheard: written.unheard }),
       ...(keptUnheardNow.length && { keptUnheard: keptUnheardNow.map(({ id, at, heard }) => ({ id, at, heard })) }),
       ...(pictures.length && request.offset < pictures.length && { pictures: pictures.slice(request.offset, request.offset + 25) }),
       ...(check.unavailable.length && { unavailable: check.unavailable }),

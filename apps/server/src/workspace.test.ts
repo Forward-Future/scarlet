@@ -4372,7 +4372,7 @@ it("lists a word a listener heard break off in the finished edit until it is cut
   const handOff = createTask(ctx, { projectId: project.id, kind: "hand_off", agent: "codex", instruction: "Settle the joins", context: { checksTaskId: pass.id }, createdBy: { type: "agent", name: "codex", taskId: pass.id } });
   appendTaskEvent(ctx, handOff, { type: "log", text: "", data: { kind: "repeat_kept", version, ids: ["slip-other"], decisions: [] } });
   expect((await check({})).slips).toMatchObject([{ id: found.slips[0].id }]);
-  const settled = appendTaskEvent(ctx, handOff, { type: "log", text: "", data: { kind: "repeat_kept", version, ids: [found.slips[0].id], decisions: [] } });
+  const { event: settled } = appendTaskEvent(ctx, handOff, { type: "log", text: "", data: { kind: "repeat_kept", version, ids: [found.slips[0].id], decisions: [] } });
   expect((await check({})).slips).toBeUndefined();
   ctx.db.prepare("DELETE FROM task_events WHERE id = ?").run(settled.id);
   // Kept by a pass that can hear and never listened there: it stays kept, and the pass and the final review are shown it.
@@ -4387,6 +4387,15 @@ it("lists a word a listener heard break off in the finished edit until it is cut
   const again = await check({ listenSeconds: 60, keep: [{ id: found.slips[0].id, reason: "He says it for effect." }] });
   expect(again.keptUnheard).toBeUndefined();
   expect(slipsLeft()).toEqual([]);
+  // Its missing word written in since, the one after it starts a little elsewhere, and the slip goes by where that is. It is the one kept.
+  const written = words.map((w, i) => i === 6 ? { ...w, start: 3.93 } : w);
+  ctx.repos.transcripts.put({ ...transcript, segments: [{ ...transcript.segments[0]!, words: written }] });
+  const later = await check({});
+  expect(later.slips).toBeUndefined();
+  expect(later.remaining).toBe(kept.remaining);
+  // Another word breaking off elsewhere is asked about all the same.
+  ctx.repos.transcripts.put({ ...transcript, segments: [{ ...transcript.segments[0]!, words: written.map((w, i) => i === 6 ? { ...w, start: 4.46, end: 4.49 } : w) }] });
+  expect((await check({})).slips).toMatchObject([{ word: 6 }]);
 });
 
 it("lists each join that divides a sentence until it is repaired or kept with its reason, and finishes a pass that says done over one", async () => {
@@ -7868,6 +7877,10 @@ it("reads an edit's range that runs past the timeline's end as reaching the end,
   expect(JSON.stringify(await past.json())).toContain("120.000 s long");
   const over = (await (await propose({ start: 110, end: 120.5 })).json()).change;
   expect(over.timelineEdits).toEqual([{ label: "outro", range: { start: 110, end: 120 } }]);
+  // A cut that takes the end is named where the video now ends, to the millisecond: rounded up, that is past it.
+  const end = { start: 120.001, end: 120.001 };
+  expect((await (await propose(end)).json()).change.timelineEdits).toEqual([{ label: "outro", range: { start: 120, end: 120 } }]);
+  expect((await propose({ start: 120.2, end: 120.2 })).status).toBe(400);
 });
 
 it("lets a request withdraw its own options still waiting for the editor, and nothing else", async () => {

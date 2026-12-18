@@ -146,6 +146,24 @@ it("puts a doubt on a part of an edit saved in steps, and names the edit that re
   expect(() => flag("chg_of_nobody", "Is this right?")).toThrow(/working cut not found$/);
 });
 
+it("puts a doubt about one of the cuts that meet at a join on the cut they are now", () => {
+  const { ctx } = workspace, user = localUser(ctx);
+  ctx.repos.projects.putMedia(project.id, { id: "cam", name: "cam.mp4", path: "cam.mp4", kind: "video", duration: 80, hasAudio: true }, "ready");
+  const task = createTask(ctx, { projectId: project.id, kind: "edit", agent: "codex", instruction: "Cut the dead air", createdBy: { type: "human", name: "Editor" } });
+  const base = proposeChange(ctx, user, project.id, { intent: "requested", taskId: task.id, description: "Assemble", skipRender: true,
+    ops: [{ op: "addClip", trackId: "v1", clip: { id: "raw", kind: "media", mediaId: "cam", timelineIn: 0, sourceIn: 0, sourceOut: 80 } }] }).change.toVersion;
+  const made = submitDialogueCuts(ctx, user, project.id, { fromVersion: base, taskId: task.id, description: "Cut the dead air", cuts: [
+    { start: 40, end: 46, review: false, kind: "pause", summary: "Cut the wait", reason: "Nothing is said." },
+    { start: 46, end: 50, review: false, kind: "retake", summary: "Cut the line about the plan", reason: "Said again later." },
+    { start: 50, end: 60, review: false, kind: "pause", summary: "Cut the typing", reason: "Nothing is said." }] }).changes[0]!;
+  const ask = (spot: number, check: string) => flagEdit(ctx, project.id, task, FlagEditRequest.parse({ changeId: made.id, spot, check }));
+  const first = ask(1, "Is it fine to lose the line about the plan?");
+  expect(first).toMatchObject({ flagged: { changeId: made.id, at: 40 } });
+  const { spot } = (first as { flagged: { spot: number } }).flagged;
+  expect(ask(2, "Is the typing worth seeing?")).toMatchObject({ flagged: { changeId: made.id, spot, at: 40 } });
+  expect(openFlagsOf(ctx, project.id, task).map(f => [f.spot, f.check])).toEqual([[spot, "Is it fine to lose the line about the plan?"], [spot, "Is the typing worth seeing?"]]);
+});
+
 it("records a flag's playback range in the version it refers to", () => {
   const { ctx } = workspace;
   ctx.repos.projects.putMedia(project.id, { id: "mic", name: "mic", path: "mic.wav", kind: "audio", duration: 20, hasAudio: true }, "ready");

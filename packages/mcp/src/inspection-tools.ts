@@ -911,11 +911,12 @@ export function registerInspectionTools(deps: InspectionToolsDeps) {
       ...(canSaveFrames ? { path: z.string().trim().min(1).optional().describe("Save the full-resolution frame to this path in the task artifact directory (lossless PNG by default)") } : {}),
     },
     async (args) => {
-      const { mediaId, times, width, area, grid } = args;
+      const { mediaId, width, area, grid } = args;
       const savePath = canSaveFrames ? (args as { path?: string }).path : undefined;
-      if ((args.t === undefined) === (times === undefined)) throw new Error("Give t for one frame, or times for several.");
-      if (savePath && times && times.length > 1) throw new Error("path saves one frame: give its t, and look at the others in a call without path.");
-      const moments = times?.slice(0, FRAMES_AT_ONCE) ?? [args.t!], rest = times?.slice(FRAMES_AT_ONCE) ?? [], t = moments[0]!;
+      const times = [...new Set([...(args.t === undefined ? [] : [args.t]), ...args.times ?? []])];
+      if (!times.length) throw new Error("Give t for one frame, or times for several.");
+      if (savePath && times.length > 1) throw new Error("path saves one frame: give its t, and look at the others in a call without path.");
+      const moments = times.slice(0, FRAMES_AT_ONCE), rest = times.slice(FRAMES_AT_ONCE), t = moments[0]!;
       if (area && !(area[2]! - area[0]! >= 1 && area[3]! - area[1]! >= 1)) throw new Error("area is [left, top, right, bottom] in percent, at least 1 percent each way.");
       if (savePath) {
         const format = /\.jpe?g$/i.test(savePath) ? "jpeg" as const : "png" as const;

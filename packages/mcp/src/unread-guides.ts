@@ -7,6 +7,15 @@ const starts = (guide: UnreadGuide, tool: string, named: string) =>
   guide.before.some(what => what === tool || named.includes(`"${what}"`));
 
 /**
+ * Whether a call uses such a tool for something else: to check a picture or the finished edit for its words, where the
+ * guide is to framing a recording, or to draw one of the editor's saved shots, which is made their way already.
+ */
+const settledWork = (tool: string, args: unknown) => {
+  const { shot, picture, finished } = (args ?? {}) as { shot?: unknown; picture?: unknown; finished?: unknown };
+  return !!shot || (tool === "screen_reading" && (!!picture || !!finished));
+};
+
+/**
  * The guides to the work a call just started that this run hasn't read, as a note on the call's result. The prompt gives
  * the guides a request didn't choose by description, to be read when they apply, and a run often never opens one: it cut
  * dialogue, drew a graphic or placed captions without the editor's own rules for them. The note reports and stops
@@ -16,7 +25,7 @@ const starts = (guide: UnreadGuide, tool: string, named: string) =>
  */
 export function unreadGuideNote(tool: string, args: unknown, guides: readonly UnreadGuide[], settled: Set<string>, reads: boolean): string | undefined {
   const open = guides.filter(guide => !settled.has(guide.id));
-  if (!open.length) return undefined;
+  if (!open.length || settledWork(tool, args)) return undefined;
   const named = JSON.stringify(args ?? {}).toLowerCase();
   const fits = open.filter(guide => starts(guide, tool, named));
   if (!fits.length) return undefined;
@@ -24,5 +33,5 @@ export function unreadGuideNote(tool: string, args: unknown, guides: readonly Un
   const one = fits.length === 1;
   return `The editor has ${one ? "a guide" : "guides"} to this kind of work: ${list(fits.map(guide => `/${guide.name} (skillId "${guide.id}")`))}. ` +
     `Unless ${one ? "its" : "their"} full text is already in this conversation, read ${one ? "it" : "what fits"} with skills_list before you go on${reads ? "" : ", and bring what this call did in line with it"}. ` +
-    `${one ? "It says" : "They say"} how the editor likes this work done, within what they asked for: their request and the skills in your prompt win where they differ.`;
+    `${one ? "It says" : "They say"} how the editor likes this work done, within what they asked for: their request, their styles and saved shots, and the skills in your prompt win where they differ.`;
 }

@@ -331,13 +331,16 @@ function skillsUsedInEdit(ctx: Ctx, task: Task): Set<string> {
   return new Set(prior.flatMap(t => t.context.skillIds ?? []));
 }
 
+/** A skill a style is taken from, in full. `described`: the prompt has only its description, not what it says of the style. */
+export type StyleSkill = Skill & { described?: true };
+
 /**
  * The skills a request's prompt carries. A fix that chooses no skill gets the ones the editor ran on this video, in full:
  * none of the 51 follow-ups on one edit had looked theirs up, so rules they had just approved were broken by the next
  * fix and asked for again (2026-12-03). A hand-off also carries in full every enabled skill whose header names its kind of
  * work under `runs:`, so renaming the skill or the kind keeps the link (it once went by a skill named as the kind's id).
  */
-export function taskSkillContext(ctx: Ctx, task: Task) {
+export function taskSkillContext(ctx: Ctx, task: Task): { skills: Skill[]; styleSkills: StyleSkill[]; lookGuides: Skill[] } {
   const all = ctx.repos.skills.select("1=1", [], "name ASC");
   const handOffType = task.kind === "hand_off" ? task.context.handOff?.typeId?.trim().toLowerCase() : undefined;
   const handOffSkills = handOffType ? all.filter(s => s.enabled && skillGuides(s).includes(handOffType)).map(s => s.id) : [];
@@ -356,10 +359,12 @@ export function taskSkillContext(ctx: Ctx, task: Task) {
   const lookIds = new Set(all.filter(s => task.kind === "edit" && s.enabled && skillGuides(s).includes("look")).map(s => s.id));
   const lookGuides = skills.filter(s => lookIds.has(s.id));
   // Resolve the style from the original text, even when a specialist needs only a workflow's description.
-  if (selected?.length && handOffSkills.length && task.context.handOff) {
-    return { skills: specialistSkills(skills, all, selected, handOffSkills, task.context.handOff.brief), styleSkills, lookGuides };
-  }
-  return { skills, styleSkills, lookGuides };
+  const given = selected?.length && handOffSkills.length && task.context.handOff
+    ? specialistSkills(skills, all, selected, handOffSkills, task.context.handOff.brief) : skills;
+  // A specialist may get a workflow the editor chose by its description: that one still says when its style applies.
+  const leftToRead = new Set(skills.filter(skillLeftToRead).map(s => s.id));
+  const described = new Set(given.filter(s => leftToRead.has(s.id) && skillLeftToRead(s)).map(s => s.id));
+  return { skills: given, styleSkills: styleSkills.map((s): StyleSkill => described.has(s.id) ? { ...s, described: true } : s), lookGuides };
 }
 
 export function taskSkills(ctx: Ctx, task: Task): Skill[] {

@@ -17,8 +17,10 @@ import { claimTask } from "./taskQueue.js";
 import { resolveTimeline, storeVersion } from "./timeline.js";
 import { markedPictureScope, pictureOverview, visualReviewContext } from "./betweenVisuals.js";
 import { currentProjection } from "./reviewProjection.js";
+import { createSkill, taskSkillContext } from "./skills.js";
+import { createStyleGuide, resolvePromptStyleGuides } from "./styleGuides.js";
 import { workspaceStateSteps } from "./workspaceState.js";
-import { checkWatchReviews, fitCheck, prepareWatchCompletion, reviewAppliedPass, warmWatchReviewChecks, watchReviewCheckContext } from "./watchReviewCheck.js";
+import { checkWatchReviews, fitCheck, prepareWatchCompletion, reviewAppliedPass, skillRead, styleRead, warmWatchReviewChecks, watchReviewCheckContext } from "./watchReviewCheck.js";
 
 let app: ScarletApp;
 let directory: string;
@@ -1361,6 +1363,25 @@ it("reviews replies, skill selections and confirmed watch-throughs added after a
   expect(review.answers).toEqual([{ question: "Which chart?", answer: "Only the second one." }]);
   expect(review.watches.map(w => w.id)).toEqual([watch.id]);
   expect(review.final!.skills.map(s => s.name)).toContain(skill.name);
+});
+
+it("tells the final review what each of several styles is for, and what a guide left to be read is about", () => {
+  const { ctx } = app, user = localUser(ctx);
+  createStyleGuide(ctx, user, { name: "normal", instructions: "Keep it plain.", isDefault: true });
+  const review = (skillIds: string[]) => {
+    const task = createTask(ctx, { projectId, kind: "edit", agent: "codex", instruction: "Polish it", createdBy: { type: "human", name: "Editor" }, context: { skillIds }, state: "running" });
+    const request = ctx.repos.tasks.get(task.id)!, { skills, styleSkills } = taskSkillContext(ctx, request);
+    return { skills: skills.map(skillRead), styles: resolvePromptStyleGuides(ctx, request, styleSkills).map(styleRead) };
+  };
+  const plain = createSkill(ctx, user, { name: "plain", content: "Cut it." });
+  expect(review([plain.id]).styles).toEqual([expect.not.objectContaining({ applies: expect.anything() })]);
+  createStyleGuide(ctx, user, { name: "bold-captions", instructions: "Use large yellow lettering." });
+  createSkill(ctx, user, { name: "my-captions", description: "How I like captions.", content: "Two lines at most. Use @bold-captions." });
+  const weekly = createSkill(ctx, user, { name: "weekly", content: "---\nname: weekly\non-request: my-captions\n---\nCut it. When asked, /my-captions." });
+  const { skills, styles } = review([weekly.id]);
+  expect(styles.map(s => [s.name, s.applies])).toEqual([["bold-captions", "the work of the guide /my-captions alone"], ["normal", "their default, where no other here applies"]]);
+  expect(skills.find(s => s.name === "my-captions")!.text).toMatch(/^How I like captions\.\n\n/);
+  expect(skills.find(s => s.name === "weekly")!.text).toBe("Cut it. When asked, /my-captions.");
 });
 
 it("uses the latest closing check even when a resumed run cleared every finding", () => {

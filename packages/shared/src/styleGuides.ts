@@ -386,6 +386,8 @@ export const ActiveStyleGuide = z.object({
   instructions: z.string(),
   captionStyle: CaptionStyle.partial().optional(),
   reason: z.enum(["mentioned", "skill", "default"]),
+  /** The guide that names it, where the prompt only describes that guide: the style is for its work alone. */
+  forGuide: z.string().optional(),
   assets: z.array(StyleGuideAsset.extend({ path: z.string() })),
   transitions: z.array(StyleGuideTransition).optional(),
   graphics: z.array(StyleGuideGraphicObject.extend({ volumeLinear: z.number().optional() })).optional(),

@@ -483,10 +483,16 @@ describe("which style guides a request uses", () => {
     createSkill(ctx(), editor, { name: "my-captions", content: "Two lines at most. Use @bold-captions." });
     const workflow = createSkill(ctx(), editor, { name: "weekly", content: "---\nname: weekly\non-request: my-captions\n---\nCut it. When asked, /my-captions." });
     const task = baseTask({ instruction: "/weekly with captions", context: { skillIds: [workflow.id] } });
-    expect(resolveActiveStyleGuides(ctx(), { taskId: task.id }).map(g => [g.name, g.reason])).toEqual([["bold-captions", "skill"]]);
+    // The prompt describes that guide without its words on the style, so it says what the style is for. The rest of the video keeps the default.
+    expect(resolveActiveStyleGuides(ctx(), { taskId: task.id }).map(g => [g.name, g.reason, g.forGuide])).toEqual([["bold-captions", "skill", "my-captions"], ["normal", "default", undefined]]);
     const prompt = taskPrompt(ctx(), task, { fresh: true }).systemPrompt;
     expect(prompt).toContain("Use large yellow lettering.");
+    expect(prompt).toContain("The guide /my-captions names @bold-captions. The style is for that guide's work alone, once the request calls for it.");
+    expect(prompt).toContain("## @normal");
     expect(prompt).not.toContain("Two lines at most.");
+    // One a skill in the prompt names too goes by that skill's words.
+    updateSkill(ctx(), editor, workflow, { content: "---\nname: weekly\non-request: my-captions\n---\nTitles in @bold-captions. When asked, /my-captions." });
+    expect(resolveActiveStyleGuides(ctx(), { taskId: task.id }).map(g => [g.name, g.forGuide])).toEqual([["bold-captions", undefined], ["normal", undefined]]);
   });
 
   it("inherits styles only from saves still in the mix, including a shared ancestor", () => {

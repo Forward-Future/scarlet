@@ -212,8 +212,8 @@ function hearsWhole(ctx: Ctx, task: Task, lead: Task, tl: Timeline, ids: readonl
   return (taskDialogueOperation(root) === "first-cut" || cut(ids)) && repairsFindings(ctx, lead, tl.version, lead.context.branch);
 }
 
-/** A slip and where `tl` plays it, to its end. */
-type PlayedSlip = HeardSlip & { end: number };
+/** A slip and where `tl` plays it, to its end, with the word it broke off as a transcript would read it. */
+type PlayedSlip = HeardSlip & { end: number; token: string };
 
 /**
  * The slips a listener wrote down in what `tl` plays. With `waitSeconds`, whatever of it no listener has heard yet in
@@ -320,7 +320,7 @@ export async function heardSlips(ctx: Ctx, task: Task, project: Project, tl: Tim
     times.set(key, n + 1);
     return { id: `slip-${createHash("sha256").update(JSON.stringify([slip.mediaId, slip.source.start.toFixed(1), slip.token, ...(n ? [n] : [])])).digest("hex").slice(0, 12)}`,
       at: slip.at.start, end: slip.at.end, heard: slip.heard, mediaId: slip.mediaId, source: { start: round3(slip.source.start), end: round3(slip.source.end) },
-      ...(slip.word !== undefined && { word: slip.word }) };
+      ...(slip.word !== undefined && { word: slip.word }), token: slip.token };
   });
   return { slips, ...(unheard && { unheard }) };
 }

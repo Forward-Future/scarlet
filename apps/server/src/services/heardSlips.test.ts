@@ -172,8 +172,8 @@ describe("the finished edit, written down by ear", () => {
     expect(listens()).toHaveLength(1);
     const all = words[at("All")]!, now = words[at("told")]!, we = words[at("We")]!;
     expect(slips).toEqual([
-      { id: expect.stringMatching(/^slip-/), at: all.start, end: all.end, heard: "bomb dropped today for everyone here. All— the major labs then put out", mediaId: "cam", source: { start: all.start, end: all.end }, word: at("All") },
-      { id: expect.stringMatching(/^slip-/), at: now.end, end: we.start, heard: "rest of us would be told. Us— We also have systems to maintain", mediaId: "cam", source: { start: now.end, end: we.start } },
+      { id: expect.stringMatching(/^slip-/), at: all.start, end: all.end, heard: "bomb dropped today for everyone here. All— the major labs then put out", mediaId: "cam", source: { start: all.start, end: all.end }, word: at("All"), token: "all" },
+      { id: expect.stringMatching(/^slip-/), at: now.end, end: we.start, heard: "rest of us would be told. Us— We also have systems to maintain", mediaId: "cam", source: { start: now.end, end: we.start }, token: "us" },
     ]);
     // Heard already: a later check starts nothing.
     expect((await hear(task, 5)).slips).toEqual(slips);

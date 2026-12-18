@@ -92,8 +92,8 @@ export interface WatchReviewCheckContext {
     closingCheckLeft: Array<{ id: string; kind: string; start: number; end: number; what: string; kept?: true }>;
     /** The skills the request was made with, as the editor wrote them. */
     skills: Array<{ name: string; text: string }>;
-    /** The editor's style for the video: its rules and the graphics and transitions it has. */
-    styles: Array<{ name: string; instructions: string; graphics: Array<{ id: string; name: string; kind: string; placement?: string; use?: string }>;
+    /** The editor's style for the video: its rules and the graphics and transitions it has. With several, what each `applies` to. */
+    styles: Array<{ name: string; applies?: string; instructions: string; graphics: Array<{ id: string; name: string; kind: string; placement?: string; use?: string }>;
       transitions: Array<{ name: string; type: string; use?: string }> }>;
     /** The editor's notes on raw files, each at its time in that file. */
     editorNotes: Array<{ mediaId: string; time: number; text: string }>;
@@ -220,7 +220,7 @@ export interface LayoutCheckContext extends LayoutEvidence {
   version: string;
   duration: number;
   skills: Array<{ name: string; text: string }>;
-  styles: Array<{ name: string; instructions: string }>;
+  styles: Array<{ name: string; applies?: string; instructions: string }>;
   /** Notes the editor left on raw files, each at a second of its recording. */
   editorNotes?: Array<{ recording: string; time: number; text: string }>;
   savedShots?: Array<{ start: number; end: number; name: string; when?: string }>;
@@ -367,6 +367,7 @@ export interface PromptContext {
     instructions: string;
     captionStyle?: Partial<CaptionStyle>;
     reason: ActiveStyleGuide["reason"];
+    forGuide?: string;
     assets: Array<StyleGuideAsset & { path: string }>;
     transitions?: StyleGuideTransition[];
     graphics?: Array<StyleGuideGraphic & { volumeLinear?: number }>;
@@ -437,6 +438,7 @@ function libraryStyleGuidesSection(guides: NonNullable<PromptContext["librarySty
   const blocks = guides.map(g => {
     const why = g.reason === "mentioned"
       ? `The editor names @${g.name} in this request.${fallback ? ` Their default is @${fallback.name}: style_guide_get opens it if their words call for that one.` : ""}`
+      : g.forGuide ? `The guide /${g.forGuide} names @${g.name}. The style is for that guide's work alone, once the request calls for it.`
       : g.reason === "skill" ? `A skill used for this edit names @${g.name}. Go by what that skill says about when to use it.`
       : `The editor's default style (@${g.name}), which applies ${bySkill ? "wherever a skill's words don't give this video another style above" : "automatically unless another @style is named"}.`;
     const lines = [`## @${g.name}`, `${why} Its styleGuideId is "${g.id}".`];

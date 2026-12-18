@@ -16,6 +16,8 @@ export interface WordFixFound {
   start: number;
   end: number;
   text: string;
+  /** The word after them, where the transcript lays it over the second the missing ones were given. */
+  over?: { text: string; start: number; end: number };
 }
 
 export interface WordFixResult {
@@ -95,6 +97,8 @@ const round3 = (x: number) => Math.round(x * 1000) / 1000;
 const ADDED_WORD = 0.5;
 /** The least seconds a word takes to say. */
 const LEAST_WORD = 0.1;
+/** The least room, in seconds, a word can be written into. Less isn't a gap: the word after it is laid over the missing ones. */
+const LEAST_ROOM = 0.04;
 
 /** How many words a fix adds after the ones it finds, where it starts with them: the words `addedAt` gives a time. */
 export function wordsAddedAfter(fix: Pick<TranscriptWordFix, "find" | "replace">): number {
@@ -163,7 +167,12 @@ export function applyWordFix(transcript: Transcript, fix: TranscriptWordFix): Wo
       const said = saysMissing(i + find.length), start = entries[i]!.w.start;
       const since = fix.again !== undefined && said > fix.again && start < addedAt && addedAt < (entries[i + find.length + said * added]?.w.start ?? Infinity);
       if (since || (said && Math.abs(next - addedAt) < LEAST_WORD * (added + 1))) want = full;
-      else if (!(start < addedAt && addedAt < next)) { apart.push(found(i, find.length)); continue; }
+      else if (!(start < addedAt && next - addedAt >= LEAST_ROOM * added)) {
+        const after = entries[i + find.length]?.w;
+        apart.push({ ...found(i, find.length), ...(after?.text.trim() && start < addedAt && addedAt < after.end &&
+          { over: { text: after.text.trim(), start: after.start, end: after.end } }) });
+        continue;
+      }
       else again = said;
     } else {
       // A place that already says the whole fix around the words found ("Claude Code" for Claude → Claude Code) is

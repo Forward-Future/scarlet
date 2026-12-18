@@ -144,6 +144,19 @@ describe("applyWordFix writing in words that were said and never transcribed", (
     expect(none.apart.map(p => [p.index, p.start, p.end])).toEqual([[0, 2, 3], [3, 10, 10.9]]);
   });
 
+  it("says which word is laid over the missing ones where they have no room of their own", () => {
+    // "back [so we] again": the transcript has "again" from the moment the missing ones start, or a hair after it.
+    for (const start of [.8, .9, .93]) {
+      const laid = transcript([["go", 0, .4], ["back", .4, .8], ["again", start, 1.9], ["there", 1.9, 2.3]]);
+      const { transcript: out, places, apart } = applyWordFix(laid, { find: "back", replace: "back so we", addedAt: .9 });
+      expect([out, places]).toEqual([laid, []]);
+      expect(apart).toEqual([{ index: 1, start: .4, end: .8, text: "back", over: { text: "again", start, end: 1.9 } }]);
+    }
+    // Past that word they were said elsewhere.
+    const elsewhere = applyWordFix(transcript([["go", 0, .4], ["back", .4, .8], ["again", .8, 1.9], ["there", 1.9, 2.3]]), { find: "back", replace: "back so we", addedAt: 2 });
+    expect(elsewhere.apart).toEqual([{ index: 1, start: .4, end: .8, text: "back" }]);
+  });
+
   it("writes them in once, made again or on a transcription that heard them", () => {
     for (const saved of [{ ...fix, addedAt: 11.3 }, { ...fix, from: 11.3, to: 11.4, addedAt: 11.3 }]) {
       const once = applyWordFix(placed, saved);

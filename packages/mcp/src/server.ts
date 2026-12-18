@@ -621,7 +621,9 @@ export function createScarletMcpServer(workspace: ScarletClient, ctx: ScarletMcp
 
     registerTimelineTools({
       tool, client, projectId, taskId: ctx.taskId, task: ctx.task, authoring,
-      caps, session, errors, proposePipeline, shots, useStagedCut: revision.useStagedCut, readApprovedExample, writeArtifact: writeFile,
+      caps, session, errors, proposePipeline, shots, useStagedCut: revision.useStagedCut, readApprovedExample,
+      // Words, not sound or pictures: it takes none of the room a run has for those.
+      writeArtifact: async (path, data) => writeArtifact(await artifactDir(), path, data),
     });
 
     registerChangeAndAssetTools({

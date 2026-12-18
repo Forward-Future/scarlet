@@ -24,7 +24,6 @@ import {
   type ImportStyleGuideMediaRequest,
   type ImportStyleGuideSoundRequest,
   type SetStyleGuidePreviewBackdropRequest,
-  type Skill,
   type StyleGuideAsset,
   type StyleGuideColorLook,
   type StyleGuideGraphic,
@@ -48,7 +47,7 @@ import { clip, humanDuration, throttledPerCtx } from "../logText.js";
 import { errorMessage } from "../util.js";
 import { actorFor, authorName, logActivity, quote } from "./activity.js";
 import { ingestMedia } from "./ingest.js";
-import { taskSkillContext } from "./skills.js";
+import { taskSkillContext, type StyleSkill } from "./skills.js";
 import {
   adoptLinkedFiles,
   attachmentName,
@@ -1055,6 +1054,7 @@ export interface ResolvedPromptStyleGuide {
   instructions: string;
   captionStyle?: Partial<CaptionStyle>;
   reason: ActiveStyleGuide["reason"];
+  forGuide?: string;
   assets: Array<StyleGuideAsset & { path: string }>;
   transitions: StyleGuideTransition[];
   graphics: Array<StyleGuideGraphic & { volumeLinear?: number }>;
@@ -1072,7 +1072,7 @@ export interface ResolvedPromptStyleGuide {
  * A hand-off gets what its request has. Its brief is another model's words and picks nothing: "NOT @reviews" in one
  * gave the helper that very style (2026-12-13).
  */
-export function resolvePromptStyleGuides(ctx: Ctx, task: Task, activeSkills: readonly Skill[]): ResolvedPromptStyleGuide[] {
+export function resolvePromptStyleGuides(ctx: Ctx, task: Task, activeSkills: readonly StyleSkill[]): ResolvedPromptStyleGuide[] {
   const all = listStyleGuides(ctx);
   if (!all.length) return [];
 
@@ -1125,19 +1125,18 @@ export function resolvePromptStyleGuides(ctx: Ctx, task: Task, activeSkills: rea
 
   if (fromMessage.length) return format(fromMessage, "mentioned");
 
-  const fromSkills: StyleGuideRecord[] = [];
-  const seenSkills = new Set<string>();
+  /** The skills that name each style. */
+  const fromSkills = new Map<StyleGuideRecord, StyleSkill[]>();
   for (const skill of activeSkills) {
     for (const slug of styleGuideMentions(skill.content)) {
       const found = byName.get(slug);
-      if (found && !seenSkills.has(found.id)) {
-        seenSkills.add(found.id);
-        fromSkills.push(found);
-      }
+      if (found) fromSkills.set(found, [...fromSkills.get(found) ?? [], skill]);
     }
   }
-  const fallback = all.find(g => g.isDefault && !seenSkills.has(g.id));
-  return [...format(fromSkills, "skill"), ...(fallback ? format([fallback], "default") : [])];
+  const fallback = all.find(g => g.isDefault && !fromSkills.has(g));
+  // A guide the prompt only describes can't say there when its style applies.
+  const named = [...fromSkills].flatMap(([guide, by]) => format([guide], "skill").map(g => ({ ...g, ...(by.every(s => s.described) && { forGuide: by[0]!.name }) })));
+  return [...named, ...(fallback ? format([fallback], "default") : [])];
 }
 
 /**

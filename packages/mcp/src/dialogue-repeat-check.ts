@@ -175,7 +175,7 @@ export function createDialogueRepeatCheck(deps: DialogueRepeatCheckDeps) {
       await checks.ended(afterSave(now));
       return checkRepeats(...asked);
     }, waitLeft(5) * 1000)
-      ?? { version: now, status: "reading", next: "Scarlet is still reading the finished edit and goes on. Call again with the same arguments for what it finds." };
+      ?? { version: now, status: "reading", next: "Scarlet is still reading the finished edit and goes on. Call again with the same arguments, keep included, for what it finds." };
   }
 
   /** The check Scarlet runs after a save. The save's receipt doesn't wait past its own call for it. */

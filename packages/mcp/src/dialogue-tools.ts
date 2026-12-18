@@ -431,6 +431,7 @@ Also what this part still plays, each once per pass, at \`at\` on continueFrom: 
         await postEvent({ type: "log", text: "", data: { kind: "pass_progress", mediaId, through: here !== undefined && here >= read - 60 ? Math.max(read, to) : to } });
       }
       moveBase(undefined);
+      if (result.changes.some(c => c.state === "approved")) session.forgetMoved();
       for (const c of result.changes) await postEvent({ type: "change", text: c.description,
         data: { changeId: c.id, toVersion: c.toVersion, state: c.state } });
       // Applied cuts move the edit forward. A part that only stages cuts leaves it where it was.

@@ -530,6 +530,7 @@ export function registerDialogueReviewTools(deps: DialogueReviewToolsDeps) {
       }
       if (!revised) return json({ changeId, moved: results });
       moveBase(undefined);
+      if (revised.state === "approved") session.forgetMoved();
       await postEvent({ type: "change", text: revised.description, data: { changeId: revised.id, toVersion: revised.toVersion, state: revised.state } });
       // The engine puts each cut on whole frames. Report the ranges it saved, which are the ones a recommendation names.
       const edits = new Map(revised.cutEdits?.map(edit => [edit.index, edit]));

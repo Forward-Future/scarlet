@@ -109,6 +109,7 @@ export {
   LEFT_OUT,
   matchesEdit,
   namedTimelineEdits,
+  NAMED_SLACK,
   REJECT_MESSAGE,
   ADD_MESSAGE,
   isAddRequest,

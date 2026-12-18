@@ -176,6 +176,8 @@ function applyFlag(ctx: Ctx, projectId: string, task: Task, body: FlagEditReques
     // the whole shows it. Told only that the part wasn't found, one run listed all 112 edits five times to place a doubt (2026-12-16).
     const holder = found ?? edits.find(e => matchesEdit(e.edit, ref));
     if (!found && holder?.edit.decision?.members.some(is)) found = { ...holder, edit: { ...holder.edit, ...ref } };
+    // Cuts that meet at one join are one cut now, listed by one of them: a doubt about any of them is about that cut.
+    if (!found && holder?.edit.joined?.some(is)) found = holder;
     if (!found) {
       // A cold-open request flagged each of its three options here, which still waited for the editor, and was told
       // only that nothing was found (2026-11-15). An option carries its doubt from when it is saved.

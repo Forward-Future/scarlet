@@ -1846,6 +1846,9 @@ describe("transcript tools", () => {
       expect(apart).toMatchObject({ places: 1, recordings: [{ count: 1, wordsAdded: 1, places: [{ index: 2, start: 1.1, end: 2.5, after: "Welcome Bach so." }] }] });
       const nowhere = firstJson(await agent.callTool({ name: "transcript_fix", arguments: { find: "welcome Bach", replace: "welcome Bach so", mediaIds: ["m1"], addedAt: .1 } }) as CallToolResult);
       expect(nowhere).toMatchObject({ places: 0, recordings: [], note: 'Nothing changed: 0.1 s is in none of the places "welcome Bach" is said, nor in the gap after one: #2 at 1.10–1.80 s, #6 at 3.60–4.30 s.' });
+      // Where the next word is laid over them, it is named with its times, to be found in their place.
+      const under = firstJson(await agent.callTool({ name: "transcript_fix", arguments: { find: "Hello", replace: "Hello and", mediaIds: ["m1"], addedAt: .7 } }) as CallToolResult);
+      expect(under).toMatchObject({ places: 0, note: expect.stringMatching(/#0 at 0\.20–0\.50 s\. The transcript lays the next word, "everyone", over it, at 0\.60–1\.00 s\. Find that word there instead/) });
     } finally { await agent.close(); await fixture.close(); }
   });
   it("transcript_search finds phrases with context", async () => {

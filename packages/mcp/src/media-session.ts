@@ -17,6 +17,7 @@ import {
   clipDuration,
   clipEnd,
   intervalCandidates,
+  makeTimeMap,
   sourceToTimeline as clipSourceToTimeline,
   timelineToSource,
   type TimeRange,
@@ -63,6 +64,8 @@ const EDGE_WAIT_MS = 40_000;
 const CHUNK = 300;
 /** The most source seconds the engine reads voice activity for in one waveform request (`bad_speech_range`). */
 const SPEECH_READ_SECONDS = 60;
+/** Two looks at the edit this close in seconds, about a frame, are of one picture: a sheet gives its exact time, a look back at it a rounded one. */
+const SAME_PICTURE = 0.05;
 /** The most words and gaps the engine reads in one other-input request (`/media/:id/other-input`). */
 const OTHER_INPUT_WORDS = 5000, OTHER_INPUT_GAPS = 2000;
 
@@ -125,7 +128,24 @@ export function createMediaSession(deps: MediaSessionDeps) {
   function sawPictures(version: string, times: number[], asked: number) {
     if (target.getStore()) return;
     for (const time of times) {
-      if ((pictures.get(time)?.asked ?? -1) <= asked) pictures.set(time, { version, asked });
+      const near = [...pictures].filter(([t]) => Math.abs(t - time) <= SAME_PICTURE);
+      if (near.some(([, seen]) => seen.asked > asked)) continue;
+      for (const [t, seen] of near) if (seen.version !== version) pictures.delete(t);
+      pictures.set(time, { version, asked });
+    }
+  }
+
+  /**
+   * Leave behind the pictures whose moment the run's own save moved or cut: their times play something else now. A sheet
+   * of the whole recording, looked at before it was cut, had three framings of the cut video refused as planned on an
+   * old layout, until a look at exactly 21.82178249861051 s (2026-12-17). Without the two timelines, all of them.
+   */
+  function forgetMoved(before?: Timeline | null, after?: Timeline) {
+    if (target.getStore()) return;
+    const map = before && after ? makeTimeMap(before, after) : undefined;
+    for (const time of [...pictures.keys()]) {
+      const now = map?.(time) ?? undefined;
+      if (now === undefined || Math.abs(now - time) > SAME_PICTURE) pictures.delete(time);
     }
   }
 
@@ -834,6 +854,7 @@ export function createMediaSession(deps: MediaSessionDeps) {
     set localRange(value) { localRange = value; },
     nextBaseAsk,
     sawPictures,
+    forgetMoved,
     framingReads,
     moveBase,
     getTimeline,

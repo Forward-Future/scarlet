@@ -288,6 +288,7 @@ export function registerMediaReadTools(deps: MediaReadToolsDeps) {
         ` ${c.text.split(/\s+/).map(normalizeTranscriptToken).filter(Boolean).join(" ")} `.includes(` ${wanted} `)).length;
       const total = changed.reduce((n, r) => n + ("count" in r ? r.count : 0), 0);
       const made = recordings.flatMap(r => "count" in r ? r.already ?? [] : []), apart = recordings.flatMap(r => "count" in r ? r.apart ?? [] : []);
+      const laid = apart.find(p => p.over)?.over;
       const first5 = (found: typeof made, at: (p: typeof made[number]) => string) => `${found.slice(0, 5).map(at).join(", ")}${found.length > 5 ? ` and ${found.length - 5} more` : ""}`;
       return json({
         find, replace, places: total,
@@ -298,7 +299,8 @@ export function registerMediaReadTools(deps: MediaReadToolsDeps) {
           : r),
         ...(!total && { note: made.length
           ? `Nothing changed: ${first5(made, p => `#${p.index} at ${p.start.toFixed(2)} s`)} already read${made.length === 1 ? "s" : ""} "${made[0]!.text}".${addedAt === undefined ? " If words said there are missing before them, such as a false start, give `addedAt`, the second the missing ones start." : ""}`
-          : apart.length ? `Nothing changed: ${addedAt} s is in none of the places "${find}" is said, nor in the gap after one: ${first5(apart, p => `#${p.index} at ${p.start.toFixed(2)}–${p.end.toFixed(2)} s`)}.`
+          : apart.length ? `Nothing changed: ${addedAt} s is in none of the places "${find}" is said, nor in the gap after one: ${first5(apart, p => `#${p.index} at ${p.start.toFixed(2)}–${p.end.toFixed(2)} s`)}.${laid
+            ? ` The transcript lays the next word, "${laid.text}", over it, at ${laid.start.toFixed(2)}–${laid.end.toFixed(2)} s. Find that word there instead, with from and to, and write the missing ones before it in replace: they share its time. Or cut the stretch by its source seconds.` : ""}`
           : `No transcript reads "${find}"${mediaIds ? " in those recordings" : ""}${from !== undefined || to !== undefined ? " in that stretch" : ""}. transcript_search with match "fuzzy" finds how it was transcribed.` }),
         ...(captions && { captionsStillReading: captions }),
       });

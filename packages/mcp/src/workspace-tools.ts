@@ -333,6 +333,7 @@ export function registerWorkspaceTools(deps: WorkspaceToolsDeps) {
         || (args.action === "decide_calls" && res.applied);
       if (mutatesTimeline && !res.needsManualEdit) {
         session.moveBase(undefined);
+        session.forgetMoved();
       }
       return json(res);
     },
@@ -409,6 +410,7 @@ export function registerWorkspaceTools(deps: WorkspaceToolsDeps) {
           const expectedHead = uiMix ? uiMix.head : (project.head ?? null);
           const { project: switched } = await client.switchBranch(projectId, args.name, expectedHead, uiBranch);
           session.moveBase(undefined);
+          session.forgetMoved();
           return json({ action: "switch", branch: switched.branch, head: switched.head, settings: switched.settings });
         }
         case "rename": {
@@ -520,6 +522,7 @@ export function registerWorkspaceTools(deps: WorkspaceToolsDeps) {
       const res = await client.historyEdit(projectId, version, action, found.head, targetBranch, { allowBackgroundBranch: true });
       if (!currentBranch || targetBranch === currentBranch) {
         session.moveBase(res.timeline ?? undefined);
+        session.forgetMoved();
       }
       return json({
         action,
