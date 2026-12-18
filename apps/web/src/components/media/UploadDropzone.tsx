@@ -3,7 +3,7 @@ import { useFileDragActive, useFileDropTarget } from "../../lib/uiHooks";
 import { Icon } from "../ui/primitives";
 import type { ImportError } from "./importQueue";
 
-export { enqueueImports, filename, resumeAllImports, resumeImports, useImportCount, useUploader, type LocalImport } from "./importQueue";
+export { enqueueImports, filename, importProblem, resumeAllImports, resumeImports, useImportCount, useUploader, type LocalImport } from "./importQueue";
 
 export function UploadList({ items, onDismiss }: { items: ImportError[]; onDismiss: (id: number) => void }) {
   if (!items.length) return null;

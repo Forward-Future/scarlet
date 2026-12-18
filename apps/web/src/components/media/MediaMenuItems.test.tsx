@@ -39,13 +39,13 @@ afterEach(async () => {
   vi.unstubAllGlobals();
 });
 
-async function show(media: MediaAsset[], tasks: Task[] = [], onOpen = vi.fn(), mediaPaused = false, importing = 0, importFailed = false, close = vi.fn()) {
+async function show(media: MediaAsset[], tasks: Task[] = [], onOpen = vi.fn(), mediaPaused = false, importing = 0, importProblem?: string, close = vi.fn()) {
   // Inside act, so a test can show the controls again with other files or tasks.
   await act(async () => useProjectStore.setState({ current: {
     id: PRJ, project: { ...project, mediaPaused }, timeline: null, media, changes: [], notes: [], renders: [], tasks, taskEvents: {}, versions: [],
   } }));
   await act(async () => root.render(<>
-    <MediaButton importing={importing} importFailed={importFailed} onOpen={onOpen} />
+    <MediaButton importing={importing} importProblem={importProblem} onOpen={onOpen} />
     <CachingFigure />
     <CachingMenuItem close={close} />
   </>));
@@ -133,20 +133,20 @@ it("counts the files instead of naming one when several have a problem", async (
   expect(btn.getAttribute("aria-description")).toBe("2 files need attention");
 });
 
-it("marks the Media button when a file failed to import, and names a file the project couldn't read ahead of that", async () => {
-  // A failed import never became one of the project's files: Media's list of imports is all that says why.
-  const btn = await show([video("cam")], [], vi.fn(), false, 0, true);
+it("marks the Media button with the file that failed to import, and names a file the project couldn't read ahead of that", async () => {
+  // A failed import never became one of the project's files, so nothing else in the project names it.
+  const btn = await show([video("cam")], [], vi.fn(), false, 0, "Couldn’t add IMG_0412.JPG");
   expect(marked(btn)).toBe(true);
-  expect(btn.title).toBe("Media · Some files need attention");
-  expect(btn.getAttribute("aria-description")).toBe("Some files need attention");
-  const broken = await show([video("cam"), video("broken", { status: "failed" })], [], vi.fn(), false, 0, true);
+  expect(btn.title).toBe("Media · Couldn’t add IMG_0412.JPG");
+  expect(btn.getAttribute("aria-description")).toBe("Couldn’t add IMG_0412.JPG");
+  const broken = await show([video("cam"), video("broken", { status: "failed" })], [], vi.fn(), false, 0, "Couldn’t add IMG_0412.JPG");
   expect(broken.getAttribute("aria-description")).toBe("Couldn’t read broken.mov");
 });
 
 it("opens Media directly on click and keeps the problem description when videos are cached", async () => {
   vi.mocked(api.sourceCaches).mockResolvedValue({ caches: [{ mediaId: "cam", state: "ready" }] });
   const onOpen = vi.fn();
-  const btn = await show([video("cam"), video("broken", { status: "failed" })], [], onOpen, false, 0, false);
+  const btn = await show([video("cam"), video("broken", { status: "failed" })], [], onOpen);
   expect(marked(btn)).toBe(true);
   expect(btn.getAttribute("aria-description")).toBe("Couldn’t read broken.mov");
   expect(btn.title).toBe("Media · Couldn’t read broken.mov");
