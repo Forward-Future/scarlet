@@ -186,10 +186,12 @@ export function renderRoutes(ctx: Ctx) {
     const { hwaccel: accel, engine } = ctx.settings().render;
     const plain = transitions ? undefined : source;
     const frameMedia = plain?.inputs ?? inputs;
+    // The monitor's picture has the movie's colors. The name keeps a window from reusing one it saved before that.
+    const look = monitor ? size + "-screen" : size;
     const pictureInputs = nativePictureKey(frameMedia, { engine, hwaccel: accel });
     const key = plain
-      ? frameKey([project.id, [timeline.background, plain.mediaId], plain.frame, size, pictureInputs, dependencies], false)
-      : frameKey([project.id, composition, frame, size, pictureInputs, dependencies], transitions);
+      ? frameKey([project.id, [timeline.background, plain.mediaId], plain.frame, look, pictureInputs, dependencies], false)
+      : frameKey([project.id, composition, frame, look, pictureInputs, dependencies], transitions);
     const sameFormat = c.req.query("format") === `${width}x${height}@${fps}`;
     return requestFrame(c.req.raw, project.id, key, monitor ? "monitor" : framePriority(c.req.query("priority")), sameFormat ? "private, no-cache" : "no-store", async signal => {
       const time = frame / fps;
@@ -201,7 +203,7 @@ export function renderRoutes(ctx: Ctx) {
           const local = time - (preview.range?.start ?? 0);
           // The middle of the frame: its start can round either side of `local` in the preview's clock.
           return await extractFrame(file, Math.max(0, local + 0.5 / fps), {
-            width: Math.round(width * Math.min(1, size / Math.max(width, height))), signal, fps,
+            width: Math.round(width * Math.min(1, size / Math.max(width, height))), signal, fps, screen: monitor,
           });
         } catch (error) {
           signal.throwIfAborted();
@@ -220,6 +222,7 @@ export function renderRoutes(ctx: Ctx) {
         return await renderTimelineFrame(project, timeline, range, root, signal, size, {
           decoder,
           nativeFrames: drawsWithScarlet({ engine, hwaccel: accel }) && (monitor || "check"),
+          screen: monitor,
           lutRoots,
           fontDirs,
           chromePath,
@@ -234,7 +237,7 @@ export function renderRoutes(ctx: Ctx) {
       } catch (error) {
         if ((!usedProxy && !decoder) || signal.aborted) throw error;
         retried(`frame/${project.id}`, `[render] frame_fallback project=${logId(project.id)} version=${version} reason=decode_retry frame=${frame}`);
-        return renderTimelineFrame(project, timeline, range, root, signal, size, { lutRoots, fontDirs, chromePath, transitionPacks: transitionPackFileMap(ctx) });
+        return renderTimelineFrame(project, timeline, range, root, signal, size, { screen: monitor, lutRoots, fontDirs, chromePath, transitionPacks: transitionPackFileMap(ctx) });
       }
     }, sameFormat ? `"${key}"` : undefined);
   });

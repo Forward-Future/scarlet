@@ -50,11 +50,20 @@ export interface FrameOptions {
   area?: [number, number, number, number];
   /** Lines over the picture at round percents of the whole source, each labelled, so an area of it can be named. Needs the source's size. */
   grid?: { width: number; height: number };
+  /** The picture is shown in place of the movie it came from, so its colors have to match (`SCREEN_JPEG`). */
+  screen?: boolean;
   /** True when the asset is known to be a still image regardless of filename extension. */
   still?: boolean;
   ffmpegPath?: string;
   signal?: AbortSignal;
 }
+
+/**
+ * A JPEG is always read as BT.601, and FFmpeg writes a BT.709 picture's codes into one unchanged, so its reds, greens
+ * and yellows shift against the movie beside it. This converts them. Pictures made to be measured or compared with
+ * one another keep FFmpeg's own codes.
+ */
+const SCREEN_JPEG = "scale=in_color_matrix=bt709:in_range=tv:out_color_matrix=bt601:out_range=pc,format=yuvj420p";
 
 /**
  * Filters that draw lines at round percents of a source picture over the part of it in `area`, drawn `width` by
@@ -130,6 +139,7 @@ async function frameFrom(file: string, tSeconds: number, opts: FrameOptions): Pr
     pictureFilters.push(...toneFilters);
     if (opts.grid) pictureFilters.push(...percentGrid(area, width, height));
   }
+  if (opts.screen && format === "jpeg") pictureFilters.push(SCREEN_JPEG);
   const picture = pictureFilters.join(",");
   const apple = opts.decoder === "videotoolbox" && !still;
   const input = [
@@ -225,7 +235,7 @@ export async function extractFilmstrip(file: string, frames: number[], fps: numb
 
 /** Sample the edited picture, using the same composition as playback. */
 export async function renderTimelineFrame(project: Project, timeline: Timeline, range: TimeRange, mediaRoot: string, signal?: AbortSignal, maxDimension = 160,
-  inputs?: Pick<GraphOptions, "pictureSource" | "decoder" | "fontDirs" | "lutRoots" | "transitionPacks" | "chromePath" | "captionRenderer"> & Pick<FrameOptions, "onFallback"> & {
+  inputs?: Pick<GraphOptions, "pictureSource" | "decoder" | "fontDirs" | "lutRoots" | "transitionPacks" | "chromePath" | "captionRenderer"> & Pick<FrameOptions, "onFallback" | "screen"> & {
     /** Draw on the GPU helper where it can: for the editor's seek, or for a `check`, which leaves the seek's workers alone. */
     nativeFrames?: boolean | "check";
   }) {
@@ -262,7 +272,7 @@ export async function cropPicture(jpeg: Buffer, area: readonly [number, number, 
 }
 
 type TimelineFrameInputs = Pick<GraphOptions, "pictureSource" | "decoder" | "fontDirs" | "lutRoots" | "transitionPacks" | "chromePath" | "captionRenderer">
-  & Pick<FrameOptions, "onFallback" | "format">;
+  & Pick<FrameOptions, "onFallback" | "format" | "screen">;
 const pngOptions = ["-c:v", "png", "-pix_fmt", "rgb24", "-compression_level", "2"];
 
 function frameOptions(project: Project, mediaRoot: string, signal: AbortSignal | undefined, maxDimension: number, inputs?: TimelineFrameInputs): GraphOptions {
@@ -271,6 +281,7 @@ function frameOptions(project: Project, mediaRoot: string, signal: AbortSignal |
   return {
     pictureSource: inputs?.pictureSource, decoder: inputs?.decoder, fontDirs: inputs?.fontDirs, lutRoots: inputs?.lutRoots,
     transitionPacks: inputs?.transitionPacks, chromePath: inputs?.chromePath, captionRenderer: inputs?.captionRenderer,
+    pictureFilter: inputs?.screen && inputs.format !== "png" ? SCREEN_JPEG : undefined,
     mediaRoot, signal, width: width * scale, height: height * scale, singleFrame: true, indexedInputs: true, rowThreads: true,
   };
 }

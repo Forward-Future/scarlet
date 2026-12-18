@@ -2,10 +2,11 @@ import { execFileSync } from "node:child_process";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { applyOps, emptyTimeline, type MediaAsset, type Project } from "@scarlet/timeline";
 import { expect, it, vi } from "vitest";
 import * as exec from "./exec.js";
 import { resolveFfmpeg, runCapture } from "./exec.js";
-import { cropPicture, extractFrame, percentGrid } from "./frame.js";
+import { cropPicture, extractFrame, percentGrid, renderTimelineFrame } from "./frame.js";
 
 /** A JPEG's pixels as RGB, with its size read from how many there are at the width asked for. */
 async function pixels(jpeg: Buffer, width: number) {
@@ -169,6 +170,36 @@ it("gives a still picture's one frame at any time a clip of it is on the timelin
       const [r, , b] = (await pixels(await extractFrame(jpg, t, { width: 32 }), 32)).at(16, 16);
       expect([t, b! - r! > 100]).toEqual([t, true]);
     }
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
+it("shows a paused picture in the movie's own colors, from the edit and from its finished preview", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "scarlet-frame-"));
+  try {
+    const file = join(dir, "bars.mp4");
+    // Red, green, yellow and blue, a quarter each, coded and labelled BT.709 as a camera's are.
+    await runCapture(resolveFfmpeg(), ["-v", "error", "-f", "lavfi", "-i", "color=c=0xc00000:s=640x360:r=30:d=1,format=rgb24,"
+      + "drawbox=x=160:w=160:h=360:color=0x00c000:t=fill,drawbox=x=320:w=160:h=360:color=0xc0c000:t=fill,drawbox=x=480:w=160:h=360:color=0x0000c0:t=fill,"
+      + "scale=out_color_matrix=bt709:out_range=tv,format=yuv420p,setparams=range=tv:colorspace=bt709:color_primaries=bt709:color_trc=bt709",
+      "-c:v", "libx264", "-crf", "8", "-threads", "1", file]);
+    const media = { id: "m", kind: "video", name: "bars.mp4", path: "bars.mp4", storage: "copied", duration: 1, width: 640, height: 360, fps: 30,
+      hasAudio: false, hasAlpha: false } as MediaAsset;
+    const project = { id: "p", name: "p", settings: { width: 640, height: 360, fps: 30, sampleRate: 48000 }, media: [media] } as unknown as Project;
+    const timeline = applyOps(emptyTimeline("p"), [
+      { op: "addTrack", track: { id: "v", kind: "video", name: "V", clips: [] } },
+      { op: "addClip", trackId: "v", clip: { id: "c", kind: "media", mediaId: "m", sourceIn: 0, sourceOut: 1, timelineIn: 0 } },
+    ]);
+    const colors = [[192, 0, 0], [0, 192, 0], [192, 192, 0], [0, 0, 192]];
+    /** How far the worst channel is from the color it was drawn in. */
+    const drift = async (jpeg: Buffer) => {
+      const picture = await pixels(jpeg, 640);
+      return Math.max(...colors.flatMap((color, i) => picture.at(80 + i * 160, 180).map((value, channel) => Math.abs(value - color[channel]!))));
+    };
+    const range = { start: 0.5, end: 0.5 + 1 / 30 };
+    expect(await drift(await renderTimelineFrame(project, timeline, range, dir, undefined, 640, { screen: true }))).toBeLessThanOrEqual(6);
+    expect(await drift(await extractFrame(file, 0.5, { width: 640, fps: 30, screen: true }))).toBeLessThanOrEqual(6);
+    // Without it the codes go in unchanged, which is what the editor saw shift.
+    expect(await drift(await extractFrame(file, 0.5, { width: 640, fps: 30 }))).toBeGreaterThan(15);
   } finally { await rm(dir, { recursive: true, force: true }); }
 });
 
