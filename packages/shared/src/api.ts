@@ -378,7 +378,6 @@ export interface SoundLevels {
   snrDb: number | null;
 }
 
-/** Stream and container measurements read from a completed output on demand. */
 /** Stretches of a finished file, in its own seconds: how many, how long together, and the longest of them in order. */
 export interface FileStretches {
   count: number;
@@ -422,6 +421,7 @@ export interface ExportReport {
   problem?: string;
 }
 
+/** Stream and container measurements read from a completed output on demand. */
 export interface RenderFileInfo {
   duration: number;
   width: number;

@@ -76,6 +76,16 @@ The result names the project, the version selected when export began, the render
 
 Unattended export is off unless the operator supplies `--export-dir DIR` or `SCARLET_EXPORT_DIR` at headless startup. Use a private, writable folder on a filesystem that supports hard links. Linux requires access to `/proc/self/fd`. The command accepts a single MP4 filename. Paths, subfolders and existing entries, including dangling symlinks, are refused. If another process claims the name during encoding, that file stays untouched and the command fails. Choose a fresh name for the next run. Desktop exports and MCP requests for a whole video still require editor approval.
 
+To save several mixes in one go, name them with `--mix`, repeated, or take every mix with `--all-mixes`. `tool mix_list` lists their names. `--name` is a filename template that takes `{project}` and `{mix}`:
+
+```sh
+scarlet_cli export --project "$project" --mix main --mix Shorts --name "{project} - {mix}"
+```
+
+Each mix is exported with its own settings, as it was when the command started, one after another. Characters that Windows, macOS or Linux refuse in a filename become spaces, and two mixes that come out with the same name are told apart with `(2)`. The same folder rules apply to every file. A mix that is empty, unknown or whose file already exists reports its reason under `error`, and the rest still export. The command then exits with a nonzero status.
+
+Each saved file comes with a `check`: the picture's duration and frame count, its black and frozen stretches, its integrated LUFS and true peak, beside what the mix's settings ask for. External MCP clients get the same figures for any finished export, including one made in the desktop app, from `export_report`. They are measurements. Nothing is held back because of them.
+
 After building, run `node apps/server/scripts/smoke-headless.mjs` on Linux or macOS to exercise the complete workflow in a temporary library. The test uses a fixed local transcription response, renders an actual edit, and checks the MP4’s duration and audio and video streams.
 
 ## Media dependencies

@@ -11,6 +11,8 @@ const usage = `scarlet-engine cli [--server URL] [--data DIR | --token-file FILE
   import PATH|URL --project ID         Import an approved absolute path or a public media URL
   status [--project ID]                Check the engine or a project's work and renders
   export --project ID --out NAME.mp4  Save the current edit in the engine's approved export folder
+  export --project ID (--mix NAME ... | --all-mixes) --name "{project} - {mix}"
+                                      Save several mixes there, each named from the template, and measure each file
   tools                               List standalone MCP tool names
   tool NAME --help                    Show one tool's description and JSON schema
   tool NAME [--json OBJECT] [--project ID]
@@ -24,12 +26,13 @@ export function parseEngineCliArgs(argv: string[], env: NodeJS.ProcessEnv = proc
     options: {
       server: { type: "string" }, data: { type: "string" }, "token-file": { type: "string" },
       out: { type: "string" }, project: { type: "string" }, json: { type: "string" }, help: { type: "boolean", short: "h" },
+      mix: { type: "string", multiple: true }, "all-mixes": { type: "boolean" }, name: { type: "string" },
     },
   });
   const seen = new Set<string>();
   for (const token of tokens) {
     if (token.kind !== "option") continue;
-    if (seen.has(token.name)) throw new Error(`Give --${token.name} only once.`);
+    if (seen.has(token.name) && token.name !== "mix") throw new Error(`Give --${token.name} only once.`);
     if (token.value?.trim() === "") throw new Error(`--${token.name} needs a value.`);
     seen.add(token.name);
   }
@@ -48,8 +51,13 @@ export function parseEngineCliArgs(argv: string[], env: NodeJS.ProcessEnv = proc
   }
   const help = !!values.help || command === "help";
   if (values.out !== undefined && command !== "export") throw new Error("Use --out only with export.");
-  if (command === "export" && !help && (!values.project || !values.out)) {
-    throw new Error("Use export --project ID --out NAME.mp4.");
+  const several = !!values.mix || !!values["all-mixes"] || values.name !== undefined;
+  if (several && command !== "export") throw new Error("Use --mix, --all-mixes and --name only with export.");
+  if (command === "export" && !help) {
+    if (!values.project || (!several && !values.out)) throw new Error("Use export --project ID --out NAME.mp4.");
+    if (several && (values.out || !values.name || !values.mix === !values["all-mixes"])) {
+      throw new Error("Use export --project ID with --mix NAME, repeated, or --all-mixes, and --name \"{project} - {mix}\".");
+    }
   }
   const expected = ["create", "import", "tool"].includes(command) ? 1 : 0;
   if (args.length > expected || (!help && args.length < expected) || args.some(arg => !arg.trim())) {
@@ -63,7 +71,8 @@ export function parseEngineCliArgs(argv: string[], env: NodeJS.ProcessEnv = proc
   if (url.hostname === "localhost") url.hostname = "127.0.0.1";
   const tokenFile = values["token-file"] ?? (values.data ? undefined : env.SCARLET_TOKEN_FILE)
     ?? resolve(values.data ?? env.SCARLET_DATA ?? "./data", "access-token");
-  return { command, args, help, server: url.origin, tokenFile, project: values.project, out: values.out, json: values.json };
+  return { command, args, help, server: url.origin, tokenFile, project: values.project, out: values.out, json: values.json,
+    several: several ? { mixes: values.mix ?? "all" as const, name: values.name! } : undefined };
 }
 
 type Options = ReturnType<typeof parseEngineCliArgs>;
@@ -81,6 +90,22 @@ function toolArguments(json: string | undefined): Record<string, unknown> {
   throw new Error("Give --json a valid JSON object.");
 }
 
+/** Several mixes in one request. The files that were saved are reported even when others failed. */
+async function exportMixes(client: ScarletClient, project: string, several: NonNullable<Options["several"]>) {
+  const result = await client.post<{ projectId: string; files: Array<{ mix: string; out: string; renderId?: string; error?: { message: string } }>; error?: { message: string } }>(
+    `/projects/${apiPathId(project)}/headless-export`, several);
+  if (result?.error) throw new Error(result.error.message);
+  if (result?.projectId !== project || !Array.isArray(result.files) || !result.files.length || result.files.some(file => !file.renderId === !file.error)) {
+    throw new Error("Export was not confirmed. Check the output folder before retrying.");
+  }
+  const failed = result.files.filter(file => file.error);
+  if (failed.length) {
+    console.error(`[scarlet-engine cli] ${failed.length} of ${result.files.length} mixes were not exported.`);
+    process.exitCode = 1;
+  }
+  return result;
+}
+
 async function execute(options: Options): Promise<unknown> {
   const { command, args: [arg], project, help, json } = options;
   const discovery = command === "tools" || help;
@@ -92,6 +117,7 @@ async function execute(options: Options): Promise<unknown> {
   const client = discovery ? new ScarletClient({ baseUrl: options.server }) : engineCliClient(options);
   if (command === "create") return client.createProject({ name: arg! });
   if (command === "status" && !project) return { ok: true, projectCount: (await client.projects()).projects.length };
+  if (options.several) return exportMixes(client, project!, options.several);
   if (command === "export") {
     const result = await client.post<{ projectId: string; version: string; renderId: string; out: string; error?: { message: string } }>(
       `/projects/${apiPathId(project!)}/headless-export`, { out: options.out });
