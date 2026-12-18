@@ -709,8 +709,8 @@ describe("native picture composition", () => {
   });
 
   it("keeps a section with a shape the helper draws in a file of its own, and every other where it was", () => {
-    const moved = (changes: { transform?: Partial<Transform>; mask?: Partial<ClipMask>; keyframes?: MediaClip["keyframes"] }, transitionIn?: MediaClip["transitionIn"], asset: Partial<MediaAsset> = {}) => {
-      const { project, timeline } = fixture(makeMediaClip("camera", 0, 1, 0), makeMediaClip("camera", 2, 4, 1, { transitionIn, keyframes: changes.keyframes,
+    const moved = (changes: { transform?: Partial<Transform>; mask?: Partial<ClipMask>; keyframes?: MediaClip["keyframes"]; speedKeyframes?: MediaClip["speedKeyframes"]; freezeFrame?: true }, transitionIn?: MediaClip["transitionIn"], asset: Partial<MediaAsset> = {}) => {
+      const { project, timeline } = fixture(makeMediaClip("camera", 0, 1, 0), makeMediaClip("camera", 2, 4, 1, { transitionIn, keyframes: changes.keyframes, speedKeyframes: changes.speedKeyframes, freezeFrame: changes.freezeFrame,
         transform: Transform.parse(changes.transform ?? {}), mask: changes.mask && ClipMask.parse(changes.mask) }));
       Object.assign(project.media[0]!, asset);
       const media = new Map(project.media.map(asset => [asset.id, asset])), range = { start: 1, end: 2 }, planned = planTransitions(timeline, media, fps);
@@ -724,7 +724,21 @@ describe("native picture composition", () => {
     expect([moved({ transform: { borderWidth: 4 } }), moved({ transform: { cornerRadius: .1 } }), moved({}, undefined, { hasAlpha: true })]).toEqual([true, true, true]);
     // Nor a shadow, which showed through a card that was half faded.
     expect(moved({ transform: { x: .1, shadow: true } })).toBe(true);
+    // Nor a clip whose speed changes, unless it is frozen on one picture.
+    const speedKeyframes = [{ time: 0, speed: 2, ease: "linear" as const }];
+    expect([moved({ speedKeyframes }), moved({ speedKeyframes, freezeFrame: true })]).toEqual([true, false]);
     expect([moved({}), moved({ keyframes: zoom }), moved({}, push), moved({}, undefined, { hasAlpha: true, kind: "image", path: "picture.png" })]).toEqual(Array(4).fill(false));
+  });
+
+  it("draws the sections of a slowed clip that moves again, which FFmpeg started with nothing", () => {
+    on("darwin");
+    const again = (changes: Partial<MediaClip>) => {
+      const { project, timeline } = fixture(makeMediaClip("camera", 0, 1, 0), makeMediaClip("camera", 2, 3, 1, changes));
+      const key = (previousColors: boolean) => segmentKey(project, timeline, { start: 0, end: 2 }, { quality: "preview", pictureOnly: true, previousColors });
+      return key(true) !== key(false);
+    };
+    const speedKeyframes = [{ time: 0, speed: .4, ease: "linear" as const }], keyframes = [0, 1].map(time => ({ time, ease: "linear" as const, transform: { scale: 1 + time * .2 } }));
+    expect([again({ speedKeyframes, keyframes }), again({ speedKeyframes }), again({ keyframes })]).toEqual([true, false, false]);
   });
 
   it("rejects a non-709 picture matrix and a recording that lost its declared alpha", async () => {
@@ -800,13 +814,16 @@ describe("native picture composition", () => {
       await ff("-f", "lavfi", "-i", "sine=d=4", "-itsoffset", "0.21", "-i", join(mediaRoot, "phone.mov"), "-map", "1:v", "-map", "0:a", "-c:v", "copy", join(mediaRoot, "late.mp4"));
       await ff("-i", join(mediaRoot, "phone.mov"), "-vf", "scale=96:54", "-fps_mode", "passthrough", "-enc_time_base", "1/600", "-c:v", "libx264", "-qp", "0", join(mediaRoot, "copy.mp4"));
       await ff("-i", join(mediaRoot, "phone.mov"), "-c", "copy", "-movflags", "frag_keyframe+empty_moov", join(mediaRoot, "fragments.mp4"));
-      for (const name of ["phone.mov", "reordered.mp4", "screen.mp4", "white.mov", "late.mp4", "copy.mp4"]) {
+      for (const name of ["camera.mp4", "phone.mov", "reordered.mp4", "screen.mp4", "white.mov", "late.mp4", "copy.mp4"]) {
         const probe = await probeMedia(join(mediaRoot, name)), [, scale] = probe.videoTimeBase!.split("/").map(Number);
         const { stdout } = await runCapture(resolveFfprobe(), ["-v", "error", "-select_streams", "v:0", "-show_entries", "packet=pts", "-of", "csv=p=0", join(mediaRoot, name)]);
         pictures[name] = { ticks: stdout.toString().split("\n").filter(Boolean).map(line => parseInt(line) / scale!).sort((a, b) => a - b),
           asset: { path: name, fps: probe.fps, duration: probe.videoStart! + probe.videoDuration!, previewClock: probe.previewClock } };
       }
     });
+    /** Slow, then fast, with a step in it, then slow again. */
+    const ramp = [{ time: 0, speed: .4, ease: "easeInOut" as const }, { time: .8, speed: 2.6, ease: "hold" as const }, { time: 1.7, speed: 1.3, ease: "linear" as const }, { time: 2.6, speed: .5, ease: "easeOut" as const }];
+    const zoom = [0, 2].map(time => ({ time, ease: "linear" as const, transform: { scale: 1.1 + time * .1 } }));
     /** The pictures the plan asks for and the ones FFmpeg draws, over a section. */
     const both = async (name: string, clip: Parameters<typeof makeMediaClip>[4] & { in: number; out: number; at?: number }, section: { start?: number; count: number; rate?: number }, inputs?: Pick<NativePlanOptions, "pictureSource">) => {
       const { in: from, out, at = 0, ...changes } = clip, { project, plan, reference } = fixture(makeMediaClip("camera", from, out, at, changes));
@@ -830,6 +847,11 @@ describe("native picture composition", () => {
       ["from the middle of a long gap", "screen.mp4", { in: .55, out: 3.3 }, { count: 90 }],
       ["moving, over long gaps", "screen.mp4", { in: .3, out: 3, at: .21, keyframes: [{ time: 0, ease: "linear", transform: { scale: 1.1 } }, { time: 2, ease: "linear", transform: { scale: 1.3 } }] }, { count: 90 }],
       ["when its sound starts first", "late.mp4", { in: .3, out: 2.4 }, { count: 63 }],
+      ["while its speed changes", "phone.mov", { in: .31, out: 3.3, at: .21, speedKeyframes: ramp }, { start: 9, count: 60 }],
+      ["while its speed changes and it moves", "reordered.mp4", { in: .5137, out: 3.1, speedKeyframes: ramp, keyframes: zoom }, { start: 17, count: 45, rate: 30_000 / 1001 }],
+      ["while its speed changes, over long gaps", "screen.mp4", { in: .1, out: 4, speedKeyframes: ramp }, { count: 70, rate: 24 }],
+      ["while the speed of a recording with an even clock changes", "camera.mp4", { in: .4, out: 3.217, at: .1, speedKeyframes: ramp }, { start: 5, count: 80, rate: 60 }],
+      ["at one speed that is written as a change", "camera.mp4", { in: 1, out: 3.2, speedKeyframes: [{ time: 0, speed: 1.7, ease: "linear" }] }, { count: 38 }],
     ] as const)("puts the picture on each frame that FFmpeg does: %s", async (_, name, clip, section) => {
       const { ours, theirs } = await both(name, clip as Parameters<typeof both>[1], section);
       expect(new Set(ours).size).toBeGreaterThan(8);
@@ -847,12 +869,31 @@ describe("native picture composition", () => {
         const { ours, theirs } = await both("phone.mov", { in: .5137, out: 2.4 }, { start, count: 1 });
         expect(ours).toEqual(theirs);
       }
-      const { ours, theirs } = await both("reordered.mp4", { in: 1.31, out: 1.9, freezeFrame: true }, { count: 12 });
-      expect(new Set(ours).size).toBe(1);
-      expect(ours).toEqual(theirs);
+      for (const changes of [{}, { reverse: true }, { speedKeyframes: ramp }]) {
+        const { ours, theirs } = await both("reordered.mp4", { in: 1.31, out: 1.9, freezeFrame: true, ...changes }, { count: 12 });
+        expect(new Set(ours).size).toBe(1);
+        expect(ours).toEqual(theirs);
+      }
     });
 
-    it.each([["still", {}], ["moving", { keyframes: [0, 1].map(time => ({ time, ease: "linear" as const, transform: { scale: 1 + time * .2 } })) }], ["frozen", { freezeFrame: true }]])(
+    it("stops at the picture a clip shows there while its speed changes", async () => {
+      for (const name of ["camera.mp4", "phone.mov"]) for (const keyframes of [undefined, zoom]) for (const start of [2, 31, 64]) {
+        const { ours, theirs } = await both(name, { in: .31, out: 3.3, speedKeyframes: ramp, keyframes }, { start, count: 1 });
+        expect(ours, `${name} at ${start}`).toEqual(theirs);
+      }
+    });
+
+    it("starts every section of a slowed clip that moves with a picture", async () => {
+      const slow = [{ time: 0, speed: .2, ease: "linear" as const }, { time: .6, speed: .35, ease: "linear" as const }];
+      for (const name of ["camera.mp4", "phone.mov"]) for (const start of [0, 13, 28, 44]) {
+        const { ours, theirs } = await both(name, { in: .52, out: 1.3, speedKeyframes: slow, keyframes: zoom }, { start, count: 8 });
+        expect(Math.min(...theirs), `${name} at ${start}: ${theirs}`).toBeGreaterThan(0);
+        expect(ours).toEqual(theirs);
+      }
+    });
+
+    it.each([["still", {}], ["moving", { keyframes: [0, 1].map(time => ({ time, ease: "linear" as const, transform: { scale: 1 + time * .2 } })) }], ["frozen", { freezeFrame: true }],
+      ["ramped", { speedKeyframes: ramp }], ["ramped and moving", { speedKeyframes: ramp, keyframes: zoom }]])(
       "fades a %s layer on the clock FFmpeg fades it on", async (_, changes) => {
         for (const section of [{ count: 40 }, { start: 5, count: 1 }]) {
           const { layers, theirs } = await both("white.mov", { in: .62, out: 1.9, at: .03, videoFadeIn: .31, videoFadeOut: .47, ...changes }, section);

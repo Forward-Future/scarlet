@@ -115,16 +115,16 @@ export async function pictureTimes(path: string, source: ProbeResult) {
 }
 
 /** What FFmpeg reads from a time in its arguments: whole microseconds. */
-const micros = (seconds: number) => BigInt(Math.round(Number(fnum(seconds)) * 1e6));
+export const micros = (seconds: number) => BigInt(Math.round(Number(fnum(seconds)) * 1e6));
 
 /** A time moved to another clock the way FFmpeg moves it (`av_rescale_q`): to the nearest tick, a half away from zero, or up. */
-function moved(ticks: number | bigint, by: bigint, per: bigint, up = false) {
+export function moved(ticks: number | bigint, by: bigint, per: bigint, up = false) {
   const value = BigInt(ticks) * by, spare = up ? (value > 0n ? per - 1n : 0n) : (value < 0n ? -per : per) / 2n;
   return Number((value + spare) / per);
 }
 
 /** The first picture that FFmpeg reads after seeking to a time in the file. */
-function pictureAfter({ scale, ticks }: PictureTimes, seconds: number) {
+export function pictureAfter({ scale, ticks }: PictureTimes, seconds: number) {
   const seek = moved(micros(seconds), BigInt(scale), 1_000_000n), pictures = ticks.length - 1;
   let low = 0, high = pictures;
   while (low < high) {
@@ -135,7 +135,7 @@ function pictureAfter({ scale, ticks }: PictureTimes, seconds: number) {
 }
 
 /** How much of a layer its clip's fades let through, by the ticks of the clock they run on (`fade`). FFmpeg takes one of no ticks for 25 pictures. */
-function clipFade({ videoFadeIn, videoFadeOut }: MediaClip, p: Placement, by: bigint, per: bigint) {
+export function clipFade({ videoFadeIn, videoFadeOut }: MediaClip, p: Placement, by: bigint, per: bigint) {
   const ticks = (seconds: number) => moved(micros(seconds), by, per * 1_000_000n);
   const comes = ticks(videoFadeIn), goes = ticks(videoFadeOut), leaves = ticks(Math.max(0, p.clipDur - videoFadeOut));
   if ((videoFadeIn && !comes) || (videoFadeOut && !goes)) return;

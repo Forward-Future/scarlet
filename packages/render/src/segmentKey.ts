@@ -20,6 +20,7 @@ import { sectionPictureClock } from "./graphOptimize.js";
 import { lutStamp, usesLook } from "./nativeLooks.js";
 import { blackBackground, nativeBlend, nativeMoves, nativeShape } from "./nativePlan.js";
 import { isMovingAsset, isStillAsset } from "./probe.js";
+import { ramps } from "./rampPictures.js";
 import { outputSize, type RenderQuality } from "./render.js";
 import { motionsIn, planTransitions, type TransitionMotion } from "./transitions.js";
 
@@ -32,7 +33,7 @@ export const TRANSITION_RENDER_REVISION = 3;
 export const SMOOTH_TRANSFORM_REVISION = 1;
 export const CAPTION_RENDER_REVISION = 1;
 export const MOTION_TRANSFORM_REVISION = 2;
-/** Captions, blend modes, color tables, shapes, transitions, plain colors and blurs drawn by the native worker. */
+/** Captions, blend modes, color tables, shapes, transitions, plain colors, blurs and speed ramps drawn by the native worker. */
 const NATIVE_LAYERS_REVISION = "native-layers-1";
 
 export interface SegmentKeyOptions {
@@ -207,6 +208,8 @@ function segmentClip(clip: Clip, range: TimeRange, media: Map<string, MediaAsset
   const smoothTransform = track.kind === "video" && !track.hidden
     ? (usesExtendedMotion(rest) ? MOTION_TRANSFORM_REVISION : hasAnimatedTransform(rest) ? SMOOTH_TRANSFORM_REVISION : undefined)
     : undefined;
+  // A slowed take that moves had nothing on its first frames in a section, up to the first picture after the cut.
+  const heldStart = (!format.previousColors && smoothTransform !== undefined && !still && !rest.reverse && ramps(rest)) || undefined;
   // A take on a clock that counts frames, moved onto the section's clock, landed a frame early at about every third
   // place it could start, with nothing on its last frame: a take from a file with such a clock (`FRAME_CLOCKED`), and
   // an animated or speed-ramped take of any file, which is put on the project's frames before it is moved. Such takes
@@ -250,7 +253,7 @@ function segmentClip(clip: Clip, range: TimeRange, media: Map<string, MediaAsset
   const fromLog = conversion && { ...conversion, revision: format.previousColors ? 1 : LOG_CONVERSION_REVISION };
   if (!renderSourceHash(asset) || mergedEffects.some(effect => effect.enabled && effect.type === "lut")) {
     // Pending/legacy sources and external LUTs retain the old placement-sensitive identity.
-    return { ...rest, timelineIn, range, media: mediaFingerprint(asset, format), pictureClock, frameFill, lastFrame, endSlack, trimTail, graphicHold, lateTail, rampAudio, revisedSound, soundContext, sampleWindow, fullPicture, colorBalance, frameClock, motion, smoothTransform, fromLog };
+    return { ...rest, timelineIn, range, media: mediaFingerprint(asset, format), pictureClock, frameFill, lastFrame, endSlack, trimTail, graphicHold, lateTail, rampAudio, revisedSound, soundContext, sampleWindow, fullPicture, colorBalance, frameClock, motion, smoothTransform, heldStart, fromLog };
   }
   const { sourceIn, sourceOut: _out, ...input } = rest;
   const audioStart = rest.audioFadeIn || rest.audioFadeOut || rest.volumeKeyframes?.length ? p.local0 : 0;
@@ -264,7 +267,7 @@ function segmentClip(clip: Clip, range: TimeRange, media: Map<string, MediaAsset
   return { ...input, placement, media: mediaFingerprint(asset, format),
     seek: fnum(freeze ? sourceIn : win!.start), sourceDuration: fnum(freeze ? p.vis : win!.duration),
     videoStart: fnum(videoStart), audioStart: fnum(audioStart), rampStart, shift: fnum(p.pos - videoStart), delaySamples: format.pictureOnly ? undefined : Math.round(p.pos * settings.sampleRate),
-    pictureClock, videoFadeStart: fadeStart(rest.videoFadeOut), audioFadeStart: fadeStart(rest.audioFadeOut), frameFill, lastFrame, endSlack, trimTail, graphicHold, lateTail, rampAudio, revisedSound, soundContext, sampleWindow, fullPicture, colorBalance, frameClock, motion, smoothTransform, fromLog };
+    pictureClock, videoFadeStart: fadeStart(rest.videoFadeOut), audioFadeStart: fadeStart(rest.audioFadeOut), frameFill, lastFrame, endSlack, trimTail, graphicHold, lateTail, rampAudio, revisedSound, soundContext, sampleWindow, fullPicture, colorBalance, frameClock, motion, smoothTransform, heldStart, fromLog };
 }
 
 /** Fingerprint the rendered window independently of its absolute timeline position. */
@@ -425,7 +428,7 @@ export function captionFontStamps(faces: readonly CaptionFace[], renderer: "chro
 const helperLayers = ({ tracks, background }: Timeline, range: TimeRange, media: Map<string, MediaAsset>, { motions }: TransitionPlan) =>
   !blackBackground(background) || tracks.some(track => track.kind === "video" && !track.hidden && track.clips.some(clip => clip.enabled !== false &&
     (clip.kind === "color" || nativeMoves(motionsIn(motions.get(clip.id), range.start, range.end)) || (clip.kind === "media" &&
-      (nativeBlend(clip) || nativeShape(clip, media.get(clip.mediaId), motions.get(clip.id)) || usesLook([...clip.effects, ...track.effects ?? []], media.get(clip.mediaId)))))));
+      (ramps(clip) || nativeBlend(clip) || nativeShape(clip, media.get(clip.mediaId), motions.get(clip.id)) || usesLook([...clip.effects, ...track.effects ?? []], media.get(clip.mediaId)))))));
 
 export function segmentInfo(project: Project, timeline: Timeline, range: TimeRange, cacheDir: string, format: SegmentKeyOptions,
   mediaRoot: string, media: Map<string, MediaAsset>, transitions: TransitionPlan, lutRoots?: readonly string[], fonts = captionFonts()): SegmentInfo {

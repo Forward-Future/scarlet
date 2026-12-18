@@ -1,5 +1,5 @@
 /** One picture plan shared by the Metal and Direct3D renderers. No audio, file encoding or cache policy here. */
-import { parseColor, pictureOrder, planTransitions, type BlendMode, type ClipMask, type ColorClip, type Effect, type MediaAsset, type MediaClip, type Project,
+import { mediaSourceWindow, parseColor, pictureOrder, planTransitions, snapToFrame, type BlendMode, type ClipMask, type ColorClip, type Effect, type MediaAsset, type MediaClip, type Project,
   type Timeline, type TransformKeyframe, type TransitionMotion } from "@scarlet/timeline";
 import { resolveMediaFileAsync } from "./assetPath.js";
 import { hasVisibleCaptions } from "./captionCues.js";
@@ -15,6 +15,7 @@ import { clipPlacement, colorToRgba, fillsFrames, fittedLayerSize, hasAnimatedCr
   needsPerspectiveStage, resolveTransform, roundedCanvasAspect, smoothWorkingSize, usesCanvasStage, videoClockStart, wholeFrameShift, type Placement,
   type AnimatedMask, type AnimatedTransform, type FrameAspect } from "./graphTransform.js";
 import { pictureTimes, shownPictures, type PictureTimes } from "./pictureTimes.js";
+import { rampedPictures, ramps } from "./rampPictures.js";
 import { motionsIn } from "./transitions.js";
 import { hexDump, isStillAsset, parseRate, probeMedia, quarterTurns, sampleAspectRatio, singleLayerHevc, stillNeeds,
   type FfprobeOutput, type ProbeResult } from "./probe.js";
@@ -434,7 +435,9 @@ export async function nativePlan(project: Project, timeline: Timeline, opts: Nat
   const width = even(opts.width), height = even(opts.height);
   if (width * height > 36_000_000) return fallback("canvas size");
   const aspect = roundedCanvasAspect(width, height, project.settings);
-  const range = { start, end: start + count / fps };
+  // The very number the graph gets for a section that ends on a frame: the pieces a speed ramp is cut into depend on its last digit.
+  const until = start + count / fps, frame = snapToFrame(until, fps);
+  const range = { start, end: Math.abs(frame - until) < 1e-9 ? frame : until };
   const background = colorToRgba(timeline.background, [-1, -1, -1]), black = blackBackground(timeline.background);
   if (!black && (background.r < 0 || background.alpha !== 1 || opts.outputHdr)) return fallback("background");
   const captioned = hasVisibleCaptions(timeline, range, fps, sampleRate);
@@ -514,7 +517,8 @@ export async function nativePlan(project: Project, timeline: Timeline, opts: Nat
       if (asset.kind === "audio" || clip.opacity === 0) continue;
       const still = isStillAsset(asset), held = still || !!clip.freezeFrame;
       if (!holdsFrame(p, fps, held)) continue;
-      if (clip.reverse || clip.speedKeyframes?.length) return fallback("reverse or speed ramp");
+      const ramped = ramps(clip);
+      if ((clip.reverse && !clip.freezeFrame) || (still && ramped)) return fallback("reverse or speed ramp");
       const blend = nativeBlend(clip);
       if (clip.blendMode && clip.blendMode !== "normal" && (!blend || opts.outputHdr)) return fallback("blend mode");
       const all = [...clip.effects, ...track.effects ?? []], blurs = all.filter(effect => isBlur(effect.type) && changesPicture(effect));
@@ -530,8 +534,9 @@ export async function nativePlan(project: Project, timeline: Timeline, opts: Nat
       const tf = resolveTransform(clip);
       const { base } = tf;
       const rate = asset.fps ?? fps;
-      const t = still ? 0 : clip.sourceIn + (held ? 0 : p.local0 * clip.speed);
-      const hold = !single && !held && asset.kind === "graphic" && p.vis >= 4 / fps - 1e-8 &&
+      const span = ramped ? mediaSourceWindow(clip, p.local0, p.vis) : undefined;
+      const t = still ? 0 : span?.start ?? clip.sourceIn + (held ? 0 : p.local0 * clip.speed);
+      const hold = !single && !held && !ramped && asset.kind === "graphic" && p.vis >= 4 / fps - 1e-8 &&
         asset.graphic?.holds?.some(h => h.end - h.start >= 4 / rate &&
           t >= (h.start <= 1e-6 ? 0 : h.start + 1 / rate + 1e-6) &&
           t + p.vis * clip.speed <= (asset.duration && h.end >= asset.duration - .5 / rate ? h.end + 1e-6 : h.end - 1 / rate - 1e-6));
@@ -539,7 +544,7 @@ export async function nativePlan(project: Project, timeline: Timeline, opts: Nat
       const sourceAt = (origin: number) => single ? origin + Math.floor(Math.max(0, t - origin) * rate + 1e-7) / rate
         : clock ? clock.start / rate : t;
       let from = sourceAt(asset.previewClock?.videoStart ?? 0);
-      const duration = held || hold ? Math.max(.5, 4 / rate) : clock ? (clock.end + 1 - clock.start) / rate : p.vis * clip.speed;
+      const duration = held || hold ? Math.max(.5, 4 / rate) : clock ? (clock.end + 1 - clock.start) / rate : span?.duration ?? p.vis * clip.speed;
       let input = await picture(asset, clip, track.effects, opts, from, duration, single);
       // A preview copy can end early. Its missing pictures say nothing about the original.
       const through = single || held || hold ? from : Math.min(clip.sourceOut, t + p.vis * clip.speed);
@@ -547,8 +552,10 @@ export async function nativePlan(project: Project, timeline: Timeline, opts: Nat
         input = await picture(asset, clip, track.effects, { ...opts, pictureSource: undefined }, from, duration, single);
       }
       if (typeof input !== "object") return fallback(input ?? (hdr ? "HDR or log" : "source unavailable or unsupported"));
-      const { source, stored, offset, samples, times } = input;
-      if (times && (asset.kind !== "video" || clock || hold || (!single && !held && !fillsFrames(clip, asset, fps)))) return fallback("uneven frame rate");
+      const { source, stored, offset, samples } = input;
+      if (input.times && (asset.kind !== "video" || clock || hold || (!single && !held && !fillsFrames(clip, asset, fps)))) return fallback("uneven frame rate");
+      const times = input.times ?? (ramped && !single ? await pictureTimes(source.path, source) : undefined);
+      if (ramped && !single && !times) return fallback("speed ramp");
       if ((filters.length || samples) && source.hasAlpha) return fallback("picture effect");
       const colored = filters.length || samples ? { layers: [] as NativeLayer[], make: () => clipLook(filters, samples ?? {}, { ...opts, asset, effects }) } : undefined;
       if (colored) tables.push(colored);
@@ -595,11 +602,12 @@ export async function nativePlan(project: Project, timeline: Timeline, opts: Nat
       // A recorded hold represents the same pictures as normal decoding through
       // the last visible tick. Only stills and explicit freezes round their duration.
       const end = held ? Math.min(last, shift + Math.round(precision(p.vis) * fps)) : last;
-      const canvasStage = usesCanvasStage(tf), shown = times && shownPictures(times, clip, asset, p, {
-        fps, last, from, fileFrom: Math.max(0, from - offset), opening, single, localStart: videoClockStart(clip, p.local0, effects),
+      const canvasStage = usesCanvasStage(tf), fileFrom = Math.max(0, from - offset), localStart = videoClockStart(clip, p.local0, effects);
+      const shown = times && (ramped && !single ? rampedPictures(times, clip, p, { fps, last, from: fileFrom, localStart, moves: canvasStage }) : shownPictures(times, clip, asset, p, {
+        fps, last, from, fileFrom, opening, single, localStart,
         canvasStart: canvasStage ? shift : undefined, frozenAt: held ? shift : undefined, merged: !canvasStage && !!(base.cornerRadius || base.shadow),
-      });
-      if (times && !shown) return fallback("uneven frame rate");
+      }));
+      if (times && !shown) return fallback(ramped ? "speed ramp" : "uneven frame rate");
       for (let i = first; i < end; i++) {
         if (covered[i]) continue;
         const elapsed = Math.max(0, Math.min(i, (shown?.end ?? Infinity) - 1) - shift) / fps;

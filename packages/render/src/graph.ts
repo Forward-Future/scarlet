@@ -624,7 +624,8 @@ async function writeFilterGraph(
         if (ramped && rampSlices) chain.push(`setpts='(${speedRampPtsExpr(rampSlices)})/TB'`);
         else chain.push(`setpts=(PTS-STARTPTS)${div}`);
         if (!opts.singleFrame) {
-          chain.push(onFrames);
+          // A ramp keeps its pictures' own times. The first can come more than half a frame after the cut: fill up to it.
+          chain.push(ramped ? `${onFrames}:start_time=0` : onFrames);
           if (ramped) chain.push(`trim=duration=${fnum(p.vis)}`);
           framed = true;
         }
