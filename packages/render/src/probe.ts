@@ -128,7 +128,7 @@ export interface FfprobeOutput {
 
 const ALPHA_PIX_FMTS = /^(yuva|rgba|bgra|argb|abgr|gbrap|ya\d|ayuv|vuya|pal8)/;
 const IMAGE_EXTS = new Set([".png", ".jpg", ".jpeg", ".webp", ".bmp", ".tif", ".tiff", ".gif", ".heic", ".avif"]);
-const IMAGE_FORMATS = /(^|,)(image2|png_pipe|jpeg_pipe|webp_pipe|bmp_pipe|tiff_pipe|gif|heif|avif)($|,)/;
+const IMAGE_FORMATS = /(^|,)(image2|png_pipe|jpeg_pipe|jpeg_mpf|webp_pipe|bmp_pipe|tiff_pipe|gif|heif|avif)($|,)/;
 
 /** MP4 carries the sample index and AVC decoder configuration in its headers. */
 export function hasIndexedAvc(asset: Pick<MediaAsset, "kind" | "hasAlpha" | "originalPlaybackType">) {
