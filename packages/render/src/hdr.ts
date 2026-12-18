@@ -146,9 +146,9 @@ export function toneMapChain(hdr: HdrTransfer | undefined, zscale: boolean, look
   if (!zscale) return convertTransfer(hdr, "sdr", false, look);
   const hlg = hdr === "hlg" && hlgToSdr(look);
   return [
-    `zscale=tin=${hlg ? "arib-std-b67" : "smpte2084"}:pin=bt2020:min=bt2020nc:t=linear:npl=${hlg ? hlg.white : 100}`,
+    // Light and primaries in one step. In a step of their own the primaries give the same picture, and a 4K one takes half as long again.
+    `zscale=tin=${hlg ? "arib-std-b67" : "smpte2084"}:pin=bt2020:min=bt2020nc:t=linear:p=bt709:npl=${hlg ? hlg.white : 100}`,
     "format=gbrpf32le",
-    "zscale=p=bt709",
     !hlg ? "tonemap=tonemap=mobius:desat=0"
       : `tonemap=tonemap=${hlg.knee === undefined ? "hable" : `mobius:param=${hlg.knee}`}:desat=0:peak=${hlg.peak.toFixed(4)}`,
     "zscale=t=bt709:m=bt709:r=tv",

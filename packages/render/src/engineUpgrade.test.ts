@@ -185,6 +185,28 @@ describe("engine upgrade bundle — real FFmpeg pixel and audio verification", (
     expect(regionContrast(fullPix, 20, 20, 300, 160)).toBeLessThan(regionContrast(orig, 20, 20, 300, 160) * 0.6);
   });
 
+  it("cuts a picture into as many blocks as fit in it, of one colour each, and shows every picture of clips that follow each other so", async () => {
+    await runCapture(resolveFfmpeg(), ["-v", "error", "-y", "-f", "lavfi", "-i", `color=black:s=${W}x${H}:r=${FPS}:d=1,format=gray,geq=lum='X*128/W+Y*127/H'`,
+      "-c:v", "libx264", "-qp", "0", "-pix_fmt", "yuv444p", path.join(dir, "slope.mp4")]);
+    const project = makeBaseProject(), effects = [{ type: "pixelate", enabled: true, params: { blockSize: 33 } }];
+    project.media.push({ id: "slope", kind: "video", name: "Slope", path: "slope.mp4", duration: 1, width: W, height: H, fps: FPS, hasAudio: false, hasAlpha: false });
+    const timeline = makeTimeline(project.id, [{ ...makeTrack("video", "V1", "v1"), clips: [makeMediaClip("slope", 0, 0.5, 0, { effects }), makeMediaClip("slope", 0.2, 0.7, 0.5, {
+      effects: [{ type: "pixelate", enabled: true, params: { blockSize: 33, left: 0.25, top: 0, right: 1, bottom: 1 } }], transitionIn: { type: "whip", duration: 0.2, direction: "up" },
+    })] }]);
+    // What was left of a picture after its size was read from it went to a sink, which FFmpeg 7.0 could wait for for ever.
+    const graph = await buildFilterGraph(project, timeline, { start: 0, end: 1 }, { mediaRoot: dir, pictureOnly: true });
+    await graph.cleanup();
+    expect(graph.graph).not.toContain("nullsink");
+    const drawn = await renderRgbFrames(project, timeline, { start: 0, end: 1 });
+    expect(drawn.length / (W * H * 3)).toBe(FPS);
+    /** The lengths of the stretches of one colour along a line of the picture. */
+    const stretches = (levels: number[]) => { const lengths = [0]; levels.forEach((level, i) => { if (i && Math.abs(level - levels[i - 1]!) > 4) lengths.push(0); lengths[lengths.length - 1]!++; }); return lengths; };
+    const across = stretches(Array.from({ length: W }, (_, x) => pixelAt(drawn, 3, x, 100)[0])), down = stretches(Array.from({ length: H }, (_, y) => pixelAt(drawn, 3, 100, y)[0]));
+    expect(across).toHaveLength(Math.floor(W / 33));
+    expect(down).toHaveLength(Math.floor(H / 33));
+    for (const [side, lengths] of [[W, across], [H, down]] as const) for (const length of lengths) expect(Math.abs(length - side / lengths.length)).toBeLessThan(1);
+  });
+
   it.each(["png", "jpg"])("leaves the coloured edges of a %s outside a blurred or pixelated region as they are", async type => {
     // Red and white stripes three pixels wide, so that every other edge falls inside one colour sample of the video.
     await runCapture(resolveFfmpeg(), [

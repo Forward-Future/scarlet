@@ -29,6 +29,34 @@ export function motionsIn(motions: readonly TransitionMotion[] | undefined, from
  */
 const SIZE_CLOCK = 1_000_000;
 
+/**
+ * How many seconds of its clock a slow fade takes for each step of its strength (`dimmedBy`), and where in them a picture's
+ * own time starts. A clock may run for half of it, seventeen hours.
+ */
+const FADE_STEP = 131_072, FADE_START = FADE_STEP / 64;
+
+/**
+ * Multiply a layer's alpha by `strength`, 0 to 1 worked out from each picture's time `T`, in so many steps.
+ * `geq` works a formula out for every pixel of every plane: 0.7 s for each picture of a 4K dissolve. `fade` multiplies whole
+ * pictures in a few milliseconds, but only in a straight line over time. So each picture is moved to the time at which a
+ * very slow fade has the strength wanted, with its own time in what is left over, and is given that back after it. On
+ * an opaque layer every value is the one that the formula gave.
+ */
+function dimmedBy(strength: string, steps: number): string[] {
+  const step = `round(${FADE_STEP}/TB)`, start = `round(${FADE_START}/TB)`;
+  return [
+    // On a clock that ticks more often than a million times a second the numbers would grow past what `fade` can hold.
+    "settb='if(lt(intb,9e-7),AVTB,intb)'",
+    `setpts='PTS+floor(${steps}*${strength})*${step}+${start}'`,
+    // It never gets to its end: a fade that has ended stays at full strength, also where the strength goes down again.
+    `fade=t=in:alpha=1:st=0:d=${(steps + 0.5) * FADE_STEP}`,
+    `setpts='mod(PTS,${step})-${start}'`,
+  ];
+}
+
+/** The size to blur a layer at: with this much blur nothing is lost in one so much smaller, and it takes a fraction of the time. */
+const smallerBy = (sigma: number) => { let by = 1; while (sigma / (by * 2) >= 9) by *= 2; return by; };
+
 /** Progress 0..1 across a motion at time variable `tVar` (`t` for overlay/scale/rotate, `T` for blend/geq). */
 function progress(m: TransitionMotion, tVar: "t" | "T" = "t"): string {
   const d = Math.max(1e-6, m.end - m.start);
@@ -68,7 +96,7 @@ function midRamp(m: TransitionMotion, a: number, b: number, tVar: "t" | "T" = "T
  * The transition's span on the output clock, for a timeline guard so heavy filters only run inside it: the same frames as
  * its layers show on (`overlayWindow`). A matte still up on the frame after let the background through where it never opened.
  */
-const spanOf = (m: TransitionMotion, lead = FRAME_SLACK) => `gte(t,${fnum(m.start - lead)})*lt(t,${fnum(m.end - FRAME_SLACK)})`;
+const spanOf = (m: TransitionMotion, lead = FRAME_SLACK, tVar: "t" | "T" = "t") => `gte(${tVar},${fnum(m.start - lead)})*lt(${tVar},${fnum(m.end - FRAME_SLACK)})`;
 const activeWindow = (m: TransitionMotion) => `enable='${spanOf(m)}'`;
 
 /**
@@ -76,7 +104,7 @@ const activeWindow = (m: TransitionMotion) => `enable='${spanOf(m)}'`;
  * a tick of its recording's clock (a 600th of a second on a phone), so it can come before the start as written, and for
  * that one frame the next picture showed whole. The arriving picture has none before its transition: its guard opens early.
  */
-const layerSpan = (m: TransitionMotion) => spanOf(m, m.role === "in" ? 1 : FRAME_SLACK);
+const layerSpan = (m: TransitionMotion, tVar: "t" | "T" = "t") => spanOf(m, m.role === "in" ? 1 : FRAME_SLACK, tVar);
 const layerWindow = (m: TransitionMotion) => `enable='${layerSpan(m)}'`;
 
 /**
@@ -110,11 +138,18 @@ export function applyLayerMotions(
   lines: string[],
   lumaMaskFor?: (m: TransitionMotion) => string | undefined,
   tenBit = false,
+  /** The layer's own size, where it is certain. */
+  size?: { width: number; height: number },
 ): string {
   if (!motions.length) return inLabel;
   let cur = inLabel;
   // An HDR picture keeps its ten bits: in eight, a sky shows bands from the join to the end of its section.
-  const layerFormat = tenBit ? "format=yuva444p10le" : "format=yuva444p";
+  const plain = tenBit ? "yuva420p10le" : "yuva420p", full = tenBit ? "yuva444p10le" : "yuva444p";
+  const layerFormat = `format=${full}`, top = tenBit ? 1023 : 255;
+  // A step that puts two pictures together needs them the same size, so the layer is brought to it: it has it already.
+  const sized = size && size.width >= 64 && size.height >= 64 ? size : undefined;
+  const own = sized ? `scale=w=${sized.width}:h=${sized.height},format=${plain}` : layerFormat;
+  const toOwnSize = sized ? `scale=w=${sized.width}:h=${sized.height}` : "";
 
   const pipe = (filters: string[]) => {
     if (!filters.length) return;
@@ -125,26 +160,32 @@ export function applyLayerMotions(
 
   /** Blend a Gaussian-blurred copy over the sharp stream using a smooth bell curve (zero pop-in, zero box artifacts). */
   const blendGaussian = (m: TransitionMotion, sigmaX: number, sigmaY: number, squared = true) => {
-    const sLbl = nextLabel("ts");
-    const bLbl = nextLabel("tb");
-    const bdLbl = nextLabel("tbd");
-    const out = nextLabel("tmb");
-    const w = bell(m, "T", squared);
-    lines.push(`${cur}${layerFormat},split=2${sLbl}${bLbl}`);
-    lines.push(`${bLbl}gblur=sigma=${fnum(sigmaX)}:sigmaV=${fnum(sigmaY)}:steps=2:${layerWindow(m)}${bdLbl}`);
-    lines.push(`${sLbl}${bdLbl}blend=all_expr='A*(1-${w})+B*${w}':${layerWindow(m)}${out}`);
+    const sLbl = nextLabel("ts"), bLbl = nextLabel("tb"), wLbl = nextLabel("tw"), bdLbl = nextLabel("tbd"), mLbl = nextLabel("tm"), out = nextLabel("tmb");
+    const weight = bell(m, "T", squared);
+    const blur = (x: number, y: number) => `gblur=sigma=${fnum(x)}:sigmaV=${fnum(y)}:steps=2:${layerWindow(m)}`;
+    lines.push(`${cur}${own},split=3${sLbl}${bLbl}${wLbl}`);
+    // How much of the blurred picture shows is the same all over it, but `blend` worked that out for every pixel, at a second a
+    // picture in 4K. A third picture with that one value everywhere, made from a few pixels, tells `maskedmerge` instead.
+    if (sized) {
+      const width = Math.ceil(sized.width / smallerBy(sigmaX)), height = Math.ceil(sized.height / smallerBy(sigmaY));
+      const value = `'${top}*${weight}'`;
+      lines.push(`${bLbl}scale=w=${width}:h=${height}:flags=area,${layerFormat},${blur(sigmaX * width / sized.width, sigmaY * height / sized.height)},${toOwnSize}:flags=bilinear,format=${plain}${bdLbl}`);
+      lines.push(`${wLbl}crop=w=16:h=16:x=0:y=0,geq=lum=${value}:cb=${value}:cr=${value}:a=${value}:i=nearest,${toOwnSize}:flags=neighbor${mLbl}`);
+    } else {
+      lines.push(`${bLbl}${blur(sigmaX, sigmaY)}${bdLbl}`);
+      // A layer without its alpha that is given one again is opaque all over (`lut` would take ten bits for sixteen).
+      lines.push(`${wLbl}format=${full.replace("a", "")},${layerFormat},${dimmedBy(weight, top).join(",")},mergeplanes=0x03030303:${full}${mLbl}`);
+    }
+    lines.push(`${sLbl}${bdLbl}${mLbl}maskedmerge=${layerWindow(m)}${out}`);
     cur = out;
   };
 
   /**
-   * Smoothly animate alpha of an incoming layer in 4:4:4 precision inside the transition window. The layer's own
-   * alpha is scaled, not replaced: a see-through picture, rounded corners or a mask stay as they are while it arrives.
+   * Smoothly animate alpha of an incoming layer inside the transition window. The layer's own alpha is scaled,
+   * not replaced: a see-through picture, rounded corners or a mask stay as they are while it arrives.
    */
   const animateAlpha = (m: TransitionMotion, alphaExpr01: string) => {
-    pipe([
-      layerFormat,
-      `geq=lum='p(X,Y)':cb='p(X,Y)':cr='p(X,Y)':a='alpha(X,Y)*clip(${alphaExpr01},0,1)':${layerWindow(m)}`,
-    ]);
+    pipe([`format=${plain}|${full}`, ...dimmedBy(`if(${layerSpan(m, "T")},clip(${alphaExpr01},0,1),1)`, top)]);
   };
 
   /**
@@ -186,11 +227,9 @@ export function applyLayerMotions(
     if (m.type === "slide") {
       if (m.role === "out") {
         // Subtle 18% depth dim as the incoming clip glides over the held outgoing clip.
-        const e = cubic(progress(m, "T"));
-        pipe([
-          layerFormat,
-          `geq=lum='p(X,Y)*(1-0.18*${e})':cb='p(X,Y)':cr='p(X,Y)':a='alpha(X,Y)':${layerWindow(m)}`,
-        ]);
+        // The fade dims only the alpha of a picture, so its brightness takes that place meanwhile.
+        const e = cubic(progress(m, "T")), turned = `mergeplanes=0x03010200:${plain}`;
+        pipe([`format=${plain}`, turned, ...dimmedBy(`if(${layerSpan(m, "T")},1-0.18*${e},1)`, 1023), turned]);
       }
       continue;
     }
@@ -215,7 +254,15 @@ export function applyLayerMotions(
       const zoomOut = m.direction === "out";
       const sigma = Math.max(3, Math.round(Math.min(W, H) / 36));
       if (m.role === "out") {
-        if (zoomOut) {
+        if (zoomOut && sized) {
+          // The same as the formula below on a layer whose size is certain, in a tenth of the time: with its own mirror image
+          // around it, it is drawn smaller and cut back to its size.
+          const room = (side: number) => { const least = Math.ceil(side * 0.15 / 0.7) + 2; return least + (2 * least + side) % 4 / 2; };
+          const x = room(sized.width), y = room(sized.height);
+          pipe([own, `pad=w=${sized.width + 2 * x}:h=${sized.height + 2 * y}:x=${x}:y=${y}`, `fillborders=left=${x}:right=${x}:top=${y}:bottom=${y}:mode=reflect`]);
+          grownInMotion(m, p => `(1-0.30*pow(${p},2.0))`, (_late, grownBy) =>
+            `crop=w=${sized.width}:h=${sized.height}:x='(iw+${grownBy("iw")}-ow)/2':y='(ih+${grownBy("ih")}-oh)/2'`);
+        } else if (zoomOut) {
           // True zoom-out (1.0 -> 0.70) with mirrored edge reflection so borders never show black bars.
           // Its alpha is mirrored with the picture, so what was see-through stays so.
           const pT = progress(m, "T");
@@ -262,12 +309,20 @@ export function applyLayerMotions(
         // Soft-feathered diagonal wipe reveal sweeping along direction (left sweeps right-to-left like push/slide).
         const e = cubic(progress(m, "T"));
         const front = `(${e}*1.28-0.14)`;
+        // The edge is wide and even, so it is worked out for a few pixels and grown to the layer's size.
+        const by = sized ? Math.max(1, 2 ** Math.floor(Math.log2(sized.width / 480))) : 1;
+        const x = by > 1 && sized ? `((X+0.5)/W-${fnum(0.5 / sized.width)})` : "X/W", y = by > 1 && sized ? `((Y+0.5)/H-${fnum(0.5 / sized.height)})` : "Y/H";
         let coord: string;
-        if (m.direction === "right") coord = `((X/W)+0.14*(Y/H-0.5))`;
-        else if (m.direction === "up") coord = `((1-Y/H)+0.14*(X/W-0.5))`;
-        else if (m.direction === "down") coord = `((Y/H)+0.14*(X/W-0.5))`;
-        else coord = `((1-X/W)+0.14*(Y/H-0.5))`;
-        animateAlpha(m, `(${front}-${coord})/0.07+0.5`);
+        if (m.direction === "right") coord = `(${x}+0.14*(${y}-0.5))`;
+        else if (m.direction === "up") coord = `((1-${y})+0.14*(${x}-0.5))`;
+        else if (m.direction === "down") coord = `(${y}+0.14*(${x}-0.5))`;
+        else coord = `((1-${x})+0.14*(${y}-0.5))`;
+        // Multiplied by a picture that is white in every plane but its alpha, the layer keeps its colours.
+        const layer = nextLabel("tl"), edge = nextLabel("te"), shape = nextLabel("tm"), out = nextLabel("tw");
+        lines.push(`${cur}${own},split=2${layer}${edge}`);
+        lines.push(`${edge}${sized ? `crop=w=${Math.ceil(sized.width / by)}:h=${Math.ceil(sized.height / by)}:x=0:y=0,` : ""}geq=lum=${top}:cb=${top}:cr=${top}:a='${top}*clip((${front}-${coord})/0.07+0.5,0,1)':i=nearest:${layerWindow(m)}${sized ? `,${toOwnSize}:flags=bilinear` : ""}${shape}`);
+        lines.push(`${layer}${shape}blend=all_mode=multiply:${layerWindow(m)}${out}`);
+        cur = out;
       }
       continue;
     }
@@ -299,15 +354,17 @@ export function applyLayerMotions(
           const out = nextLabel("tpa");
           // The matte is made at the frame's size and the layer is the size its clip shows it: a clip shown smaller
           // or punched in takes the matte across its own picture. Two sizes would stop the render.
-          const fit = `${lumaMask}${base}scale2ref=w=iw:h=ih:flags=bicubic${sized}${under}`;
+          // Where its size isn't certain FFmpeg reads it from the layer, which FFmpeg 7.0 could wait for for ever.
+          const fit = toOwnSize ? `${lumaMask}${toOwnSize}:flags=bicubic${sized};${base}null${under}` : `${lumaMask}${base}scale2ref=w=iw:h=ih:flags=bicubic${sized}${under}`;
+          const layer = `${cur}${toOwnSize && `${toOwnSize},`}${layerFormat}`;
           if (tenBit) {
             // alphaextract and alphamerge are eight-bit, so the planes go apart and together again (`repeatCoverageAlpha`).
             const u = nextLabel("tpc"), v = nextLabel("tpd"), deep = nextLabel("tpg");
-            lines.push(`${cur}${layerFormat},extractplanes=y+u+v+a${base}${u}${v}${ownAlpha}`, fit, `${sized}format=gray10le${deep}`);
+            lines.push(`${layer},extractplanes=y+u+v+a${base}${u}${v}${ownAlpha}`, fit, `${sized}format=gray10le${deep}`);
             lines.push(`${ownAlpha}${deep}blend=all_mode=multiply:${layerWindow(m)}${matte}`);
             lines.push(`${under}${u}${v}${matte}mergeplanes=0x00102030:yuva444p10le${out}`);
           } else {
-            lines.push(`${cur}${layerFormat},split=2${base}${own}`, fit);
+            lines.push(`${layer},split=2${base}${own}`, fit);
             lines.push(`${own}alphaextract${ownAlpha}`);
             lines.push(`${ownAlpha}${sized}blend=all_mode=multiply:${layerWindow(m)}${matte}`);
             lines.push(`${under}${matte}alphamerge=${layerWindow(m)}${out}`);
@@ -348,6 +405,10 @@ export function applyJoinOverlays(
   const yuv = tenBit ? "scale=out_color_matrix=bt2020:out_range=tv,format=yuv420p10le" : "scale=out_color_matrix=bt709:out_range=tv,format=yuv420p";
   /** A brightness from 0 to 255, as geq takes it at this depth. */
   const level = (value: number) => fnum(tenBit ? value * 1023 / 255 : value);
+  // Light has no edges, so it is worked out for a few pixels and grown to the canvas: for every pixel of a 4K picture it took seconds.
+  const by = 2 ** Math.max(0, Math.floor(Math.log2(Math.min(W, H) / 135)));
+  const few = `crop=w=${Math.ceil(W / by)}:h=${Math.ceil(H / by)}:x=0:y=0,`, grown = `,scale=w=${W}:h=${H}:flags=bilinear`;
+  const x = `((X+0.5)/W-${fnum(0.5 / W)})`, y = `((Y+0.5)/H-${fnum(0.5 / H)})`;
   for (const m of joins) {
     if (m.type === "light") {
       // Sweeping warm golden-amber organic light leak composited in true planar RGB (gbrp) with screen blend.
@@ -359,10 +420,10 @@ export function applyJoinOverlays(
       const e = cubic(p);
       const b = bell(m, "T", false);
       const cx = `(0.18+0.64*${e})`;
-      const dist = `(pow(X/W-${cx},2)+pow(Y/H-0.44,2))`;
+      const dist = `(pow(${x}-${cx},2)+pow(${y}-0.44,2))`;
       lines.push(`${stack}${rgb},split=2${base}${src}`);
       lines.push(
-        `${src}geq=r='clip(${level(255)}*${b}*exp(-3.6*${dist}),0,${level(255)})':g='clip(${level(204)}*${b}*exp(-4.6*${dist}),0,${level(255)})':b='clip(${level(118)}*${b}*exp(-6.8*${dist}),0,${level(255)})':${activeWindow(m)}${glow}`,
+        `${src}${few}geq=r='clip(${level(255)}*${b}*exp(-3.6*${dist}),0,${level(255)})':g='clip(${level(204)}*${b}*exp(-4.6*${dist}),0,${level(255)})':b='clip(${level(118)}*${b}*exp(-6.8*${dist}),0,${level(255)})':${activeWindow(m)}${grown}${glow}`,
       );
       lines.push(`${base}${glow}blend=all_mode=screen:${activeWindow(m)},${yuv}${out}`);
       stack = out;
@@ -379,12 +440,12 @@ export function applyJoinOverlays(
       const e = cubic(p);
       const b = bell(m, "T", false);
       const sweep = `(-0.15+1.30*${e})`;
-      const u = `(X/W+0.22*(Y/H-0.5)-${sweep})`;
+      const u = `(${x}+0.22*(${y}-0.5)-${sweep})`;
       const core = `exp(-26*pow(${u},2))`;
       const halo = `exp(-7*pow(${u},2))`;
       lines.push(`${stack}${rgb},split=2${base}${src}`);
       lines.push(
-        `${src}geq=r='clip(${level(255)}*${b}*(0.92*${halo}+0.35*${core}),0,${level(255)})':g='clip(${level(255)}*${b}*(0.42*${halo}+0.58*${core}),0,${level(255)})':b='clip(${level(255)}*${b}*(0.10*${halo}+0.42*${core}),0,${level(255)})':${activeWindow(m)}${flare}`,
+        `${src}${few}geq=r='clip(${level(255)}*${b}*(0.92*${halo}+0.35*${core}),0,${level(255)})':g='clip(${level(255)}*${b}*(0.42*${halo}+0.58*${core}),0,${level(255)})':b='clip(${level(255)}*${b}*(0.10*${halo}+0.42*${core}),0,${level(255)})':${activeWindow(m)}${grown}${flare}`,
       );
       lines.push(`${base}${flare}blend=all_mode=screen:${activeWindow(m)},${yuv}${out}`);
       stack = out;

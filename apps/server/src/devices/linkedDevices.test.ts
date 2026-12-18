@@ -4051,6 +4051,8 @@ it("sends a file again on Retry without its failed try's removal going after it,
   const { id, importId } = await send();
   await failed();
   await waiting([cancelled, importId]);
+  // The failed try's removal has been refused, and isn't still on its way.
+  await vi.waitFor(() => expect(asked).toContainEqual({ id: importId, action: "remove" }), { timeout: 20_000 });
   // It answers again, and the round comes while the new try is on its way.
   const removed: string[] = [];
   step.removal = remove => { removed.push(asked.at(-1)!.id); return remove(); };

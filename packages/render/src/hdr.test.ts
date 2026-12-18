@@ -85,6 +85,20 @@ describe("toneMapChain", () => {
     expect(toneMapChain("hlg", false)).toContainEqual(expect.stringMatching(/^lut3d=/));
   });
 
+  it("converts light and primaries in one step, to the same picture as in two", async () => {
+    if (!await canZscale()) return;
+    for (const [hdr, look, transfer] of [["hlg", undefined, "arib-std-b67"], ["hlg", "samsung", "arib-std-b67"], ["pq", undefined, "smpte2084"]] as const) {
+      const once = toneMapChain(hdr, true, look), [light, float, ...rest] = once;
+      expect(once.filter(step => step.startsWith("zscale="))).toHaveLength(2);
+      const twice = [light!.replace(":p=bt709", ""), float!, "zscale=p=bt709", ...rest];
+      const [one, two] = await Promise.all([once, twice].map(async steps => (await runCapture(resolveFfmpeg(), ["-v", "error", "-f", "lavfi", "-i",
+        `testsrc2=s=320x180:r=5:d=1,noise=alls=60:allf=t,format=yuv420p10le,setparams=range=tv:colorspace=bt2020nc:color_primaries=bt2020:color_trc=${transfer}`,
+        "-vf", steps.join(","), "-f", "rawvideo", "-pix_fmt", "yuv420p", "-"])).stdout));
+      expect(one!.length).toBe(5 * 320 * 180 * 1.5);
+      expect(one!.equals(two!)).toBe(true);
+    }
+  });
+
   it("shows HLG as BT.2408 pairs it with SDR, and a Samsung phone's recording as the phone shows it", () => {
     expect(toneMapChain("hlg", true).join(",")).toMatch(/npl=203,.*tonemap=mobius:param=0\.5:desat=0:peak=4\.9261/);
     expect(toneMapChain("hlg", true, "samsung").join(",")).toMatch(/npl=400,.*tonemap=hable:desat=0:peak=2\.5000/);

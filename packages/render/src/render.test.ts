@@ -2093,6 +2093,8 @@ describe("render", () => {
         }
         return run(args, opts);
       });
+      // FFmpeg starts only for sections that can't be joined here.
+      const join = vi.spyOn(joiner, "joinMovies").mockRejectedValue(new Error("can't join these"));
       try {
         const opts = { quality: "delivery" as const, hwaccel: "none" as const, mediaRoot: dir, omitCaptions: true,
           exportRange: { start: 0, end: 2 }, segmentSeconds: 1 };
@@ -2104,8 +2106,10 @@ describe("render", () => {
         expect(await probeOut(output)).toMatchObject({ width: 320, height: 180, hasAudio: true, duration: 2 });
         expect(lines.some(line => line.includes("stage=assembly") && line.includes("exitCode=3221225477"))).toBe(true);
         expect(lines.join(" ")).not.toMatch(/private diagnostic|private stderr|assembly-recovered/);
+        expect(join).toHaveBeenCalledTimes(1);
       } finally {
         ffmpeg.renderLog.log = original;
+        join.mockRestore();
         encode.mockRestore();
       }
     });
@@ -2130,7 +2134,7 @@ describe("render", () => {
         if (scenario === "cancelled") controller.abort();
         throw new ffmpeg.FfmpegError("failure " + assemblies.length, "ffmpeg", args, code, "");
       });
-      // A preview starts FFmpeg only for sections it can't join here.
+      // FFmpeg starts only for sections that can't be joined here. After a crash it does it all by itself.
       const join = vi.spyOn(joiner, "joinMovies").mockRejectedValue(new Error("can't join these"));
       try {
         await expect(renderFullCached(project, timeline, cache, output, {
@@ -2138,7 +2142,7 @@ describe("render", () => {
           omitCaptions: true, exportRange: { start: 0, end: 1 }, signal: controller.signal,
         })).rejects.toThrow("failure " + expected);
         expect(assemblies).toHaveLength(expected);
-        expect(join).toHaveBeenCalledTimes(scenario === "preview" ? 1 : 0);
+        expect(join).toHaveBeenCalledTimes(1);
         expect(assemblies.every(file => !syncFs.existsSync(file))).toBe(true);
         expect(await fs.readFile(output, "utf8")).toBe("previous export");
       } finally {

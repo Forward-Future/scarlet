@@ -134,6 +134,11 @@ export function isTonal(type: string): boolean {
   return SDR_GRADES.has(type);
 }
 
+/** Whether a clip's picture effects only ever change a pixel by its own colour, wherever it is and whatever is around it. */
+export function onlyColors(effects: readonly Effect[]): boolean {
+  return effects.every(({ type, params, enabled }) => enabled === false || effectKind(type) === "audio" || (isTonal(type) && !params.mask && !params.qualifier));
+}
+
 /** Whether any enabled effect is a grade or a look made for SDR pictures (`SDR_GRADES`). */
 export function hasSdrGrade(effects: readonly Effect[] | undefined): boolean {
   return (effects ?? []).some(e => e.enabled !== false && SDR_GRADES.has(e.type));
@@ -295,6 +300,16 @@ export function hasRevisedRegion(effects: readonly Effect[] | undefined): boolea
     JSON.stringify(parseRegionBox(e.params ?? {})) !== JSON.stringify(parseRegionBox(e.params ?? {}, 1)));
 }
 
+/**
+ * Cut a picture into blocks: made small enough for a pixel to stand for each of them and then as large as it was, across and after that
+ * down. How large that was is in the shape of its pixels (`sar`), which one step across or down changes by as much as the picture.
+ * `scale2ref` reads it from a copy of the picture, and what then becomes of the copy (`nullsink`) is to FFmpeg 7 an output of its own.
+ * It could wait for that one for ever, crash, or end after a few pictures as if all went well.
+ */
+const inBlocks = (size: number) => "setsar=1," +
+  `scale=w='max(2,trunc(iw/${size}))':h=ih:flags=area,scale=w='round(iw*sar)':h=ih:flags=neighbor,setsar=1,` +
+  `scale=w=iw:h='max(2,trunc(ih/${size}))':flags=area,scale=w=iw:h='round(ih/sar)':flags=neighbor,setsar=1`;
+
 function buildRegionCensor(
   box: NormalizedBox,
   mode: "blur" | "pixelate",
@@ -322,11 +337,7 @@ function buildRegionCensor(
     const block = Math.round(clamp(pick(p, ["blockSize", "size", "amount", "strength"], 16), 2, 128));
     return [
       `split[${tag}a][${tag}b]`,
-      `[${tag}b]crop=w='${bwCrop}':h='${bhCrop}':x='${bxCrop}':y='${byCrop}':exact=1${start},split[${tag}p][${tag}r]`,
-      `[${tag}p]scale=w='max(2,trunc(iw/${block}))':h='max(2,trunc(ih/${block}))':flags=area[${tag}s]`,
-      `[${tag}s][${tag}r]scale2ref=w=iw:h=ih:flags=neighbor[${tag}px][${tag}d]`,
-      `[${tag}d]nullsink`,
-      `[${tag}px]setsar=1${round}[${tag}c]`,
+      `[${tag}b]crop=w='${bwCrop}':h='${bhCrop}':x='${bxCrop}':y='${byCrop}':exact=1${start},${inBlocks(block)}${round}[${tag}c]`,
       `[${tag}a][${tag}c]overlay=x='${ox}':y='${oy}'${layout}`,
     ].join(";");
   }
@@ -397,15 +408,7 @@ registerStaticVideo("spotBlur", (p, ctx) => {
 registerStaticVideo("pixelate", (p, ctx) => {
   const box = parseRegionBox(p);
   if (box) return buildRegionCensor(box, "pixelate", p, ctx);
-  const tag = ctx.nextLabel!("px");
-  const block = Math.round(clamp(pick(p, ["blockSize", "size", "amount", "strength"], 16), 2, 128));
-  return [
-    `split[${tag}p][${tag}r]`,
-    `[${tag}p]scale=w='max(2,trunc(iw/${block}))':h='max(2,trunc(ih/${block}))':flags=area[${tag}s]`,
-    `[${tag}s][${tag}r]scale2ref=w=iw:h=ih:flags=neighbor[${tag}o][${tag}d]`,
-    `[${tag}d]nullsink`,
-    `[${tag}o]setsar=1`,
-  ].join(";");
+  return inBlocks(Math.round(clamp(pick(p, ["blockSize", "size", "amount", "strength"], 16), 2, 128)));
 });
 
 /** flip { horizontal?: boolean, vertical?: boolean } — mirrors horizontally by default when neither axis is named. */

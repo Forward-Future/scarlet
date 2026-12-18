@@ -38,8 +38,9 @@ export function unpairedLayout(pixFmt = "yuv420p", chip = false): string | undef
 /**
  * Filters that bring a recording into the video's colours, by what the file that is read says of itself. Empty when it is in them.
  * A preview copy that names no matrix is read by its recording's size (`unnamedMatrix`). `unpaired`: see `unpairedLayout`.
+ * `shown`: the picture's size by the time this is done to it, if it isn't its own any more.
  */
-export function recordingColors(read: ProbeResult | undefined, recording?: { width?: number; height?: number }, unpaired?: string): string[] {
+export function recordingColors(read: ProbeResult | undefined, recording?: { width?: number; height?: number }, unpaired?: string, shown?: { width: number; height: number }): string[] {
   const { range, matrix } = read?.color ?? {};
   if (!read || (!range && !matrix)) return [];
   // FFmpeg takes a file that names no matrix for Rec. 601, whatever its size.
@@ -48,7 +49,8 @@ export function recordingColors(read: ProbeResult | undefined, recording?: { wid
   // FFmpeg can put its own conversion before `setparams`. A scaler that changes nothing holds the place.
   if (!range && !other) return [...named, "scale=iw:ih", ...(unpaired ? [`format=${unpaired}`] : [])];
   // From one matrix to another, FFmpeg's quicker way darkens greys by two levels. The exact one takes four times as long, which is nothing for a small picture.
-  const exact = other && read.width * read.height < 1280 * 720 ? ":flags=bicubic+accurate_rnd+full_chroma_int" : "";
+  const { width, height } = shown ?? read;
+  const exact = other && width * height < 1280 * 720 ? ":flags=bicubic+accurate_rnd+full_chroma_int" : "";
   // In its own format: FFmpeg's way straight to one with alpha is several times slower and less exact. A WebM doesn't name its alpha there.
   const layout = unpaired ?? (read.pixFmt ?? "yuv420p").replace("yuvj", "yuv").replace(/^yuv(?=4)/, read.hasAlpha ? "yuva" : "yuv");
   return [...named, CONVERT + exact, `format=${layout}`, "setparams=range=tv:colorspace=bt709"];

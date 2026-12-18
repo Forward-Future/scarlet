@@ -1,6 +1,6 @@
 /** One picture plan shared by the Metal and Direct3D renderers. No audio, file encoding or cache policy here. */
 import { mediaSourceWindow, parseColor, pictureOrder, planTransitions, snapToFrame, type BlendMode, type ClipMask, type ColorClip, type Effect, type MediaAsset, type MediaClip, type Project,
-  type TimeRange, type Timeline, type Track, type TransformKeyframe, type TransitionMotion } from "@scarlet/timeline";
+  type TimeRange, type Timeline, type TransformKeyframe, type TransitionMotion } from "@scarlet/timeline";
 import { resolveMediaFileAsync } from "./assetPath.js";
 import { hasVisibleCaptions } from "./captionCues.js";
 import type { SampleColor } from "./look.js";

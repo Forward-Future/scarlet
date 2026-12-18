@@ -1090,6 +1090,48 @@ export function fittedLayerSize(
   };
 }
 
+/** The size of the layer made of a picture (`transformChain`, or with `smooth` `smoothTransformStages`), where that is certain. */
+export function layerSize(
+  tf: AnimatedTransform,
+  W: number,
+  H: number,
+  source: { width?: number; height?: number; sar?: number } | undefined,
+  smooth: boolean,
+  frameAspect?: FrameAspect,
+): { width: number; height: number } | undefined {
+  if (smooth) return { width: W, height: H };
+  const { base } = tf;
+  // What a crop leaves depends on how the recording stores its colours. A border, a shadow or a turn makes the layer larger.
+  if (!source?.width || !source.height || tf.scale || tf.rotation || base.rotation || base.borderWidth || base.shadow ||
+    hasAnimatedCrop(tf) || base.cropLeft || base.cropRight || base.cropTop || base.cropBottom) return;
+  const { w, h } = fittedLayerSize(source.width * (source.sar ?? 1), source.height, W, H, base.scale, frameAspect);
+  return { width: w, height: h };
+}
+
+/**
+ * The size of the layer made of a picture (`transformChain`, or with `smooth` `smoothTransformStages`), if it keeps at
+ * most half of the picture's pixels. Its colours are worked out on the small picture then, as they are for a preview copy:
+ * in full size they took most of the time that a large HDR, Log or graded recording took.
+ */
+export function shrinksPicture(
+  tf: AnimatedTransform,
+  W: number,
+  H: number,
+  source: { width?: number; height?: number; sar?: number } | undefined,
+  smooth: boolean,
+  frameAspect?: FrameAspect,
+): { width: number; height: number } | undefined {
+  // A size that changes on every picture is one that zscale would have to start over for.
+  if (!source?.width || !source.height || (tf.scale && !smooth)) return;
+  const { base } = tf, whole = hasAnimatedCrop(tf);
+  const width = source.width * (whole ? 1 : Math.max(0.01, 1 - base.cropLeft - base.cropRight));
+  const height = source.height * (whole ? 1 : Math.max(0.01, 1 - base.cropTop - base.cropBottom));
+  const shown = { width: width * (source.sar ?? 1), height };
+  const work = smooth ? smoothWorkingSize(W, H, tf.maxScale, shown) : { width: W, height: H, sRel: base.scale };
+  const { w, h } = fittedLayerSize(shown.width, shown.height, work.width, work.height, work.sRel, frameAspect);
+  return 2 * w * h <= width * height ? { width: w, height: h } : undefined;
+}
+
 function cropFraction(before: number, after: number): string {
   return fnum(Math.max(0.01, 1 - before - after));
 }
@@ -1130,6 +1172,8 @@ export interface SmoothTransformContext {
   frameAspect?: FrameAspect;
   /** Allocator for unique internal filter labels (for rounded border / shadow). */
   nextName?: () => string;
+  /** Steps that change each pixel by its own colour alone, done once the picture has its size (`shrinksPicture`). */
+  colors?: readonly string[];
 }
 
 export interface SmoothTransformStages {
@@ -1175,6 +1219,7 @@ export function smoothTransformStages(
     if (base.flipY) prepare.push("vflip");
     prepare.push(
       containScaleFilter(W, H, "", "", ctx.frameAspect),
+      ...ctx.colors ?? [],
       layerFormat,
     );
     const animate: string[] = [];
@@ -1273,7 +1318,7 @@ export function smoothTransformStages(
 
   // Contain-fit uses the displayed width (iw*sar) so non-square pixels keep their true shape.
   const sRelStr = sRel === 1 ? "" : `*${fnum(sRel)}`;
-  prepare.push(containScaleFilter(Wp, Hp, sRelStr, "", ctx.frameAspect));
+  prepare.push(containScaleFilter(Wp, Hp, sRelStr, "", ctx.frameAspect), ...ctx.colors ?? []);
 
   const rgbFormat = ctx.tenBit ? "format=gbrap16le" : "format=gbrap";
   const B = opaqueFullCanvas ? 0 : 2;
@@ -1382,7 +1427,7 @@ export function transformChain(
   tf: AnimatedTransform,
   W: number,
   H: number,
-  round?: { opaque: boolean; tenBit?: boolean; singleFrame?: boolean; copyOpaque?: boolean; name: () => string },
+  round?: { opaque: boolean; tenBit?: boolean; singleFrame?: boolean; copyOpaque?: boolean; name: () => string; colors?: readonly string[] },
   frameAspect?: FrameAspect,
 ): string[] {
   const { base } = tf;
@@ -1401,7 +1446,7 @@ export function transformChain(
   // In scale expressions `t` is the input frame's timestamp (clip-local after setpts).
   const s = tf.scale ? `(${tf.scale.replaceAll(T, "t")})` : fnum(base.scale);
   const eval_ = tf.scale ? ":eval=frame" : "";
-  chain.push(containScaleFilter(W, H, `*${s}`, eval_, frameAspect));
+  chain.push(containScaleFilter(W, H, `*${s}`, eval_, frameAspect), ...round?.colors ?? []);
   chain.push(round?.copyOpaque ? "format=yuv420p" : round?.tenBit ? "format=yuva420p10le" : "format=yuva420p");
   const nextName = round?.name ?? (() => `tf${fallbackTransformLabel++}`);
   if (animCrop) {

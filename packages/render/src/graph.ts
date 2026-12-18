@@ -46,7 +46,7 @@ import { seekInput } from "./matroskaSeek.js";
 import { NO_INDEX, OWN_CLOCK, PICTURE_EDGE, ROUNDED, beatOf, breaksRate, counted, declaredRate, earlyEnd, exactRate, fromMoment, hair, hasSteadyRate, heldFrames, isUneven, nearsEnd, onScreenSeek, opensWithin, pictureAt, pictureEnd, pictureFrom, pictureOn, promisesRate, showsUntil, standsStill } from "./pictureSeek.js";
 import { packedGraphicPath, restoreGraphicFile } from "./graphicRestore.js";
 import { checkedGraphicFile } from "./graphicKey.js";
-import { audioEffectDelay, effectFilters, effectKind, hasAlphaVaryingEffect, hasSdrGrade, logConversionFilters, playedEffects, staticOnStill } from "./effects.js";
+import { audioEffectDelay, effectFilters, effectKind, hasAlphaVaryingEffect, hasSdrGrade, logConversionFilters, onlyColors, playedEffects, staticOnStill } from "./effects.js";
 import { convertTransfer, transferTag } from "./hdrConversion.js";
 import { canZscale, toneMapChain, type HdrTransfer, type SdrLook } from "./hdr.js";
 import { clipSoundContext, heardFades, isStretchedPart, masterSoundEffects, samplePlacement, sectionMixSpan, sourceSampleOverride, withSoundContext, type SectionClock } from "./masterSound.js";
@@ -75,12 +75,14 @@ import {
   isAnimatedTransform,
   keyframeExpr,
   needsPerspectiveStage,
+  layerSize,
   opaqueCanvasWindow,
   overlayPosition,
   previewCopyHeight,
   proxyHeightForClip,
   resolveTransform,
   roundedCanvasAspect,
+  shrinksPicture,
   signed,
   smoothTransformStages,
   speedRampPtsExpr,
@@ -254,6 +256,8 @@ interface MediaPicture {
   /** Into the finished video's colours (`recordingColors`), before anything else is done to the picture. */
   colors: string[];
   toneMap: string[];
+  /** Drawn at half its pixels or fewer, from the recording itself: its colours are worked out on the small picture (`shrinksPicture`). */
+  shrinks: boolean;
   sourceHdr?: HdrTransfer;
   /** Fully opaque until its corners are rounded (a picture without alpha and no effect that could give it some), over several frames. */
   opaque: boolean;
@@ -586,7 +590,7 @@ async function writeFilterGraph(
     return Math.max(clip.sourceIn, end - (rate ? 1 / rate : 0));
   };
 
-  const videoForMedia = async (clip: MediaClip, idx: number, p: Placement, { copyOpaque, still, tiles, cudaScale, resizes, unpaired, sharedStart, opening, clock, held, heldStatic, short, filled, trimByEnd, lag = 0, repeats, sourceYuv, colors, toneMap, sourceHdr, tf, smooth, source, opaque, effects: clipEffects, sourceWindow, rampSlices }: MediaPicture) => {
+  const videoForMedia = async (clip: MediaClip, idx: number, p: Placement, { copyOpaque, still, tiles, cudaScale, resizes, unpaired, sharedStart, opening, clock, held, heldStatic, short, filled, trimByEnd, lag = 0, repeats, sourceYuv, colors, toneMap, shrinks, sourceHdr, tf, smooth, source, opaque, effects: clipEffects, sourceWindow, rampSlices }: MediaPicture) => {
     const speed = clip.speed ?? 1;
     const tenBit = !!hdrOutput && !!sourceHdr;
     const freeze = Boolean(clip.freezeFrame) || Boolean(heldStatic);
@@ -606,6 +610,10 @@ async function writeFilterGraph(
         speed: freeze || still || opts.singleFrame ? 0 : reversed ? -speed : speed, ramp: rampSlices,
       },
     });
+    const dress = [...toneMap, ...pictureFilters];
+    // On a recording that is drawn small, they wait for the small picture. See `unpairedLayout` for the layout before it.
+    const small = shrinks ? [...colors, ...dress] : [];
+    const large = shrinks ? unpaired && small.length ? [`format=${unpaired}`] : [] : [...colors, ...dress];
     // A still's clock ticks once a frame and setpts drops the fraction, so 0.033333 s would land a frame early.
     // A take's clock ticks once a frame too where it has been put on the project's frames (`fps`) before it is moved,
     // as an animated or speed-ramped take is. A time written to six places is a hair under a whole number of such
@@ -674,6 +682,7 @@ async function writeFilterGraph(
         constantAlpha: opaque,
         singleFrame: opts.singleFrame,
         nextName: () => `tf${labelN++}`,
+        colors: small,
       });
       if (cudaScale) chain.push(`scale_cuda=w=${W}:h=${H}:force_original_aspect_ratio=decrease:force_divisible_by=2:format=yuv420p:interp_algo=bicubic`, "hwdownload", "format=yuv420p");
       if (opts.singleFrame && (reversed || ramped)) {
@@ -692,8 +701,7 @@ async function writeFilterGraph(
         }
       }
       if (localStart > 0) chain.push(`setpts=PTS${offset(localStart)}`);
-      chain.push(...colors, ...toneMap);
-      chain.push(...pictureFilters);
+      chain.push(...large);
       chain.push(...stages.prepare);
       chain.push(...stages.animate);
     } else if (freeze) {
@@ -763,11 +771,10 @@ async function writeFilterGraph(
       if (!fittedOnce) chain.push(...clipTime);
       // Standard outputs work in SDR. Original quality keeps the source's HDR signal through the transform, unless the
       // clip has a grade (`sdrGraded` below).
-      chain.push(...(held && !fittedOnce ? [] : colors), ...toneMap);
-      chain.push(...pictureFilters);
+      chain.push(...(held && !fittedOnce ? dress : large));
       // A still's pixel-aspect tag is ignored as image viewers do, so the fit and the cover check agree.
       if (still) chain.push("setsar=1");
-      chain.push(...transformChain(tf, W, H, { tenBit, opaque, copyOpaque: !!copyOpaque, singleFrame: opts.singleFrame || fittedOnce, name: () => `round${labelN++}` }, frameAspect));
+      chain.push(...transformChain(tf, W, H, { tenBit, opaque, copyOpaque: !!copyOpaque, singleFrame: opts.singleFrame || fittedOnce, name: () => `round${labelN++}`, colors: small }, frameAspect));
       if (copyOpaque?.crop) chain.push(copyOpaque.crop);
       if (fittedOnce) chain.push(...repeat, ...clipTime);
     }
@@ -842,7 +849,8 @@ async function writeFilterGraph(
         if (mask) lumaMasks.set(m, mask);
       }
     }
-    const lbl = applyLayerMotions(rawLbl, moves, W, H, c => ffColor(c), label, lines, m => lumaMasks.get(m), !!hdrOutput);
+    const lbl = applyLayerMotions(rawLbl, moves, W, H, c => ffColor(c), label, lines, m => lumaMasks.get(m), !!hdrOutput,
+      resizes ? undefined : layerSize(tf, W, H, source, smooth, frameAspect));
     const pos = smooth ? { x: "0", y: "0" } : overlayPosition(tf, shift ? `(t${signed(-shift)})` : "t");
     overlay(lbl, pos, moves, p, clip.blendMode);
   };
@@ -901,7 +909,7 @@ async function writeFilterGraph(
     const moves = motionsOf(clip.id);
     const rawLbl = label("c");
     lines.push(`${chain.join(",")}${rawLbl}`);
-    const lbl = applyLayerMotions(rawLbl, moves, W, H, c => ffColor(c), label, lines, undefined, !!hdrOutput);
+    const lbl = applyLayerMotions(rawLbl, moves, W, H, c => ffColor(c), label, lines, undefined, !!hdrOutput, identity || canvasAligned ? { width: W, height: H } : undefined);
     overlay(lbl, canvasAligned ? { x: "0", y: "0" } : overlayPosition(tf, "t"), moves, p, clip.blendMode);
   };
 
@@ -1367,10 +1375,13 @@ async function writeFilterGraph(
         const unpaired = old && asset.kind === "video" && !still && !proxy && !cudaScale ? unpairedLayout((await verifiedProbe(asset))?.pixFmt, !!accelerate) : undefined;
         // What is read says how its pictures are stored: a preview copy isn't always in its recording's colours. One of an HDR
         // recording is in the video's. A Log picture gets there with its curve, and needs only the name of its matrix.
+        // A preview copy is small already, and so is what `cudaScale` leaves. A palette has to be read before anything else is done.
+        const shrinks = asset.kind === "video" && !still && !freeze && !heldStatic && !proxy && !cudaScale && read?.pixFmt !== "pal8" && onlyColors(pictureEffects)
+          ? shrinksPicture(tf, W, H, asset, smooth, frameAspect) : undefined;
         const colors = hdr ? [] : [
           // FFmpeg 8 takes a palette to BT.601 whatever it is asked for. From RGB it does as it is asked.
           ...((still ? await hasPalette(file, opts) : read?.pixFmt === "pal8") ? ["format=rgba"] : []),
-          ...(still ? STILL_COLORS : !logConversion ? recordingColors(read, asset, unpaired) : unnamed === "bt709" ? ["setparams=colorspace=bt709"] : []),
+          ...(still ? STILL_COLORS : !logConversion ? recordingColors(read, asset, unpaired, cudaScale ? { width: W, height: H } : shrinks) : unnamed === "bt709" ? ["setparams=colorspace=bt709"] : []),
         ];
         // Then each goes to its place on the beat, and the clock back to a fine one. A read's length counts from its first
         // picture, so one more could come through at its end, which a clip played backwards began with.
@@ -1432,9 +1443,10 @@ async function writeFilterGraph(
               ? await verifiedProbe(asset) : undefined, true),
             ...(proxy || (hdrOutput && !sdrGraded) ? [] : await toneMapFor(hdr, color?.sdrLook)), ...(logConversion && (old || colors.length) ? ["scale=iw:ih:in_color_matrix=auto"] : []), ...logConversionFilters(logConversion),
           ],
+          shrinks: Boolean(shrinks),
           tf,
           smooth,
-          source: { width: photo?.width ?? asset.width, height: photo?.height ?? asset.height, hasAlpha: asset.hasAlpha, sar: smooth && !still ? sampleAspectRatio(await verifiedProbe(asset)) : 1 },
+          source: { width: photo?.width ?? asset.width, height: photo?.height ?? asset.height, hasAlpha: asset.hasAlpha, sar: (smooth || motionsOf(clip.id).length) && !still ? sampleAspectRatio(await verifiedProbe(asset)) : 1 },
           // A single frame has no frames to share a mask with. Audio, disabled, and opaque-preserving video effects keep alpha fixed.
           opaque: !opts.singleFrame && asset.hasAlpha === false && !hasAlphaVaryingEffect(pictureEffects, false),
           effects: pictureEffects,
