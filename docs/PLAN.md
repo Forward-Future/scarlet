@@ -39,6 +39,8 @@ The model makes editorial decisions. The harness (Claude Code, Codex) runs the a
 
 Scarlet doesn't decide what belongs in the video and doesn't rebuild the agent loop. When Scarlet code starts doing either, it is in the wrong layer. [How Scarlet works with AI agents](AI-AGENTS.md)
 
+Scarlet should provide tools to the model and harness and then mostly get out of their way, allowing them to be good on their own. Scarlet plus the model and harness should be better than using the model and harness alone for two reasons: (1) Scarlet gives them additional tools for editing, and (2) it is much faster for editors to review the edits.
+
 ### 5. Give the model everything it needs to edit well
 
 A model edits only as well as what it can see and measure. Every task carries the brief, where the editor is looking (playhead, selection, version), their notes, the thread's earlier requests and replies, their preferences, and what the harness can deliver. The footage is available through tools that measure it: word-timed transcripts, levels, pauses, retakes, frames, audio, and checks of how an edit plays once assembled.
