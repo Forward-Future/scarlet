@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { absTime, clock, clockRange, distinctClock, fmtBytes, fmtRate, initials, inlineDay, pct, lengthLabel, nameFieldWidth, playbackClock, plural, preciseRange, relTime, remainingTimeLabel, sameCalendarDay, tokenBreakdown, tokenLabel, trashedLine } from "./format";
+import { absTime, cacheHitDescription, clock, clockRange, distinctClock, fmtBytes, fmtRate, formatCacheHitRate, initials, inlineDay, pct, lengthLabel, nameFieldWidth, playbackClock, plural, preciseRange, relTime, remainingTimeLabel, sameCalendarDay, tokenBreakdown, tokenLabel, trashedLine } from "./format";
 
 afterEach(() => vi.useRealTimers());
 
@@ -108,6 +108,17 @@ it("counts tokens at a glance and in full", () => {
   expect(tokenBreakdown(usage)).toBe(`${(1200).toLocaleString()} input · 340 output`);
   expect(tokenBreakdown({ ...usage, cacheReadTokens: 50, cacheWriteTokens: 7, runs: 3 })).toBe(`${(1200).toLocaleString()} input · 340 output · 50 cache read · 7 cache write · 3 runs`);
   expect(tokenBreakdown({ ...usage, runs: 1 })).not.toContain("runs");
+  expect(formatCacheHitRate({ inputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 })).toBe("—");
+  expect(formatCacheHitRate({ inputTokens: 100, cacheReadTokens: 0, cacheWriteTokens: 20 })).toBe("0%");
+  expect(formatCacheHitRate({ inputTokens: 1000, cacheReadTokens: 5, cacheWriteTokens: 0 })).toBe("<1%");
+  expect(formatCacheHitRate({ inputTokens: 54, cacheReadTokens: 5_807_985, cacheWriteTokens: 675_600 })).toBe("90%");
+  expect(formatCacheHitRate({ inputTokens: 1, cacheReadTokens: 999, cacheWriteTokens: 0 })).toBe(">99%");
+  expect(formatCacheHitRate({ inputTokens: 0, cacheReadTokens: 500, cacheWriteTokens: 0 })).toBe("100%");
+  expect(cacheHitDescription({ inputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 })).toBe("No input tokens reported.");
+  expect(cacheHitDescription({ inputTokens: 200, cacheReadTokens: 800, cacheWriteTokens: 0 }))
+    .toBe(`800 of ${(1000).toLocaleString()} input tokens read from cache`);
+  expect(cacheHitDescription({ inputTokens: 100, cacheReadTokens: 800, cacheWriteTokens: 100 }))
+    .toBe(`800 of ${(1000).toLocaleString()} input tokens read from cache · 100 cache write`);
 });
 
 it("computes initials from names", () => {

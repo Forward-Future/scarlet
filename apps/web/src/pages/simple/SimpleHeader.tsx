@@ -40,6 +40,7 @@ interface SimpleHeaderProps {
   openLearnings: () => void;
   /** The video has edits and nothing waits on the editor or on Scarlet: Export is the next step. */
   exportReady: boolean;
+  onOpenUsageRequest?: (requestId: string, branch: string) => boolean | void;
 }
 
 /**
@@ -55,7 +56,7 @@ export function SimpleHeader(props: SimpleHeaderProps) {
     <div className="simple-tools">
       <ConnectionTool />
       <ComputerProblems />
-      <ProjectUsageButton />
+      <ProjectUsageButton onOpenRequest={props.onOpenUsageRequest} />
       <AgentChip modelScope="project" variant="header" direction="down" threadInput={props.threadInput} />
       <MediaButton importing={props.importing} importFailed={props.importFailed} onOpen={() => props.setPanel(p => p === "media" ? null : "media")} />
       <MoreMenu {...props} />

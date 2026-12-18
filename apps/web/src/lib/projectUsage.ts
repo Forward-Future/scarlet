@@ -1,18 +1,61 @@
-import { isHandOff, isProjectEditTask, requestText, type UsageTotals } from "@scarlet/shared";
+import { isHandOff, isProjectEditTask, requestText, type Task, type UsageCategory, type UsageTotals } from "@scarlet/shared";
 import type { ProjectData } from "../stores/project";
 import { parseTimestamp } from "./format";
 import { requestRoots } from "./requestRuns";
 import { workTime } from "./taskRun";
 
-type Usage = { totalTokens: number; estimatedApiCostUsd: number | null };
-type RequestUsage = Usage & { id: string; label: string };
+type OtherCategoryKey = UsageCategory | "other";
 
-const empty = (): Usage => ({ totalTokens: 0, estimatedApiCostUsd: 0 });
+export type UsageSummary = {
+  totalTokens: number;
+  inputTokens: number;
+  outputTokens: number;
+  cacheReadTokens: number;
+  cacheWriteTokens: number;
+  estimatedApiCostUsd: number | null;
+};
 
-function add(sum: Usage, report: UsageTotals) {
+export type RequestUsage = UsageSummary & { id: string; label: string; branch: string };
+export type OtherUsageItem = UsageSummary & { key: OtherCategoryKey; label: string; description: string; runs: number };
+export type OtherUsage = UsageSummary & { items: OtherUsageItem[] };
+
+const OTHER_LABELS: Record<OtherCategoryKey, { label: string; description: string }> = {
+  hearing: { label: "Hearing", description: "Audio helper listening to clips" },
+  vision: { label: "Vision", description: "Video helper watching clips" },
+  final_review: { label: "Final review", description: "Automatic review after an edit" },
+  instruction_check: { label: "Direction checks", description: "Checking spoken directions against the edit" },
+  learning_check: { label: "Learnings", description: "Checking requests for standing rules" },
+  area_check: { label: "Framing checks", description: "Checking which part of a frame is visible" },
+  layer_check: { label: "Overlap checks", description: "Checking which parts of the video a request touches" },
+  image_generate: { label: "Image generation", description: "Generating or editing images" },
+  skill_edit: { label: "Skill edits", description: "Writing or updating skills" },
+  style_guide_edit: { label: "Style guide edits", description: "Designing or updating style guides" },
+  learn_from_video: { label: "Learn from video", description: "Studying reference videos for a style or skill" },
+  other: { label: "Unclassified", description: "Earlier or removed background tasks" },
+};
+
+const empty = (): UsageSummary => ({
+  totalTokens: 0, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, estimatedApiCostUsd: 0,
+});
+
+function add(sum: UsageSummary, report: UsageTotals) {
   sum.totalTokens += report.totalTokens;
+  sum.inputTokens += report.inputTokens;
+  sum.outputTokens += report.outputTokens;
+  sum.cacheReadTokens += report.cacheReadTokens;
+  sum.cacheWriteTokens += report.cacheWriteTokens;
   sum.estimatedApiCostUsd = sum.estimatedApiCostUsd == null || report.estimatedApiCostUsd == null
     ? null : sum.estimatedApiCostUsd + report.estimatedApiCostUsd;
+}
+
+function categoryOf(id: string, report: UsageTotals, known: ReadonlyMap<string, Task>): OtherCategoryKey {
+  if (report.category && report.category in OTHER_LABELS) return report.category;
+  const task = known.get(id);
+  if (!task) return "other";
+  if (task.kind === "listen_check") return task.context.watchCheck ? "vision" : "hearing";
+  if (task.kind === "watch_review_check") return "final_review";
+  if (task.kind === "skill_from_change") return "skill_edit";
+  return task.kind in OTHER_LABELS ? (task.kind as OtherCategoryKey) : "other";
 }
 
 /** A live hand-off reports separately and then updates the parent's inclusive total. Saved reports only contain the latter. */
@@ -36,8 +79,10 @@ export function projectUsage({ tasks, handOffs, taskUsage, taskEvents }: Pick<Pr
   const edits = tasks.filter(isProjectEditTask);
   const rootOf = requestRoots(edits);
   const byId = new Map(edits.map(task => [task.id, task]));
+  const known = new Map<string, Task>([...tasks, ...(handOffs ?? [])].map(task => [task.id, task]));
   const requests = new Map<string, RequestUsage>();
   const other = empty();
+  const otherItems = new Map<OtherCategoryKey, OtherUsageItem>();
   let activeMs: number | undefined;
   for (const task of edits) {
     const elapsed = workTime(task, taskEvents[task.id] ?? [], now);
@@ -45,19 +90,33 @@ export function projectUsage({ tasks, handOffs, taskUsage, taskEvents }: Pick<Pr
   }
   const total = projectUsageTotals(taskUsage, handOffs, (id, report) => {
     const task = byId.get(id);
-    if (!task) return add(other, report);
+    if (!task) {
+      add(other, report);
+      const key = categoryOf(id, report, known);
+      let item = otherItems.get(key);
+      if (!item) {
+        item = { key, ...OTHER_LABELS[key], runs: 0, ...empty() };
+        otherItems.set(key, item);
+      }
+      add(item, report);
+      item.runs += report.runs;
+      return;
+    }
     const root = rootOf(task);
     let row = requests.get(root);
     if (!row) {
-      row = { id: root, label: requestText(byId.get(root) ?? task), ...empty() };
+      const rootTask = byId.get(root) ?? task;
+      row = { id: root, label: requestText(rootTask), branch: rootTask.context.branch ?? "main", ...empty() };
       requests.set(root, row);
     }
     add(row, report);
   });
   const created = (row: RequestUsage) => parseTimestamp(byId.get(row.id)?.createdAt);
+  const items = [...otherItems.values()].sort((a, b) => b.totalTokens - a.totalTokens || a.label.localeCompare(b.label));
+  const hasCategories = items.some(item => item.key !== "other");
   return {
     ...total, activeMs,
     requests: [...requests.values()].sort((a, b) => created(b) - created(a)),
-    ...(other.totalTokens ? { other } : {}),
+    ...(other.totalTokens ? { other: { ...other, items: hasCategories ? items : [] } satisfies OtherUsage } : {}),
   };
 }

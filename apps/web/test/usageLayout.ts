@@ -11,13 +11,21 @@ export function checkUsageLayout(markup: string) {
     <div data-workspace><div style="position:relative;width:320px;height:54px">${markup}</div></div>`;
   const measure = `(() => {
     const list = document.querySelector('[aria-label="Request history"]');
+    const panel = document.querySelector('[role="dialog"][aria-label="Project usage"]');
+    const link = document.querySelector('.project-usage-link');
     const body = list.querySelector('tbody');
     while (body.rows.length < 100) body.append(body.rows[0].cloneNode(true));
     const pinned = () => Array.from(document.querySelectorAll('dd, thead th'), el => el.getBoundingClientRect().top);
     const before = pinned();
     list.scrollTop = list.scrollHeight;
     const last = body.rows[99].getBoundingClientRect();
-    return { before, after: pinned(), scroll: list.scrollTop, lastVisible: last.bottom <= list.getBoundingClientRect().bottom };
+    const box = panel.getBoundingClientRect();
+    return {
+      before, after: pinned(), scroll: list.scrollTop,
+      lastVisible: last.bottom <= list.getBoundingClientRect().bottom,
+      inViewport: box.left >= 0 && box.right <= window.innerWidth,
+      linkUnderline: link ? getComputedStyle(link).textDecorationLine : null,
+    };
   })()`;
   const output = execFileSync("xcrun", ["swift", join(import.meta.dirname, "measureLayout.swift")], {
     input: JSON.stringify({ html, measure }), encoding: "utf8", timeout: 60_000,
@@ -25,6 +33,8 @@ export function checkUsageLayout(markup: string) {
   const result = JSON.parse(output);
   expect(result.scroll).toBeGreaterThan(0);
   expect(result.lastVisible).toBe(true);
-  expect(result.before).toHaveLength(6);
+  expect(result.inViewport).toBe(true);
+  expect(result.linkUnderline).toBe("none");
+  expect(result.before).toHaveLength(8);
   expect(result.after).toEqual(result.before);
 }

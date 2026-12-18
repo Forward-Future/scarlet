@@ -734,6 +734,8 @@ export function Workspace() {
     setRewording(undefined);
     conversations.select(id, row);
   }
+  const [pendingUsageRun, setPendingUsageRun] = useState<{ projectId: string; runId: string; branch: string; seq: number }>();
+  useEffect(() => { setPendingUsageRun(undefined); }, [current.id]);
   const replyGone = !!replyTo && !replyThread;
   // Words chosen in the transcript that just took the box off a call to start a new edit: they are the message's, even
   // before anything is typed, so the move they made doesn't take them off again.
@@ -2420,6 +2422,29 @@ export function Workspace() {
     useUiStore.getState().focusComposer();
   }, [conversation?.id]);
 
+  useLayoutEffect(() => {
+    if (!pendingUsageRun || pendingUsageRun.projectId !== current.id || pendingUsageRun.branch !== activeBranch || notesMode) return;
+    const thread = threadsByRun.get(pendingUsageRun.runId)
+      ?? threads.find(t => t.tasks.some(task => task.id === pendingUsageRun.runId));
+    if (!thread) {
+      if (current.reviewStatus !== "loading") setPendingUsageRun(undefined);
+      return;
+    }
+    if (conversation?.id !== thread.id || conversations.focus) {
+      setRewording(undefined);
+      conversations.select(thread.id);
+      return;
+    }
+    const pane = chat.current;
+    const unit = pane && [...pane.querySelectorAll<HTMLElement>(".unit[data-run]")]
+      .find(el => el.dataset.run === pendingUsageRun.runId && !el.closest("[hidden]"));
+    if (unit) {
+      follow.current = false;
+      unit.scrollIntoView?.({ block: "nearest" });
+    }
+    setPendingUsageRun(undefined);
+  }, [pendingUsageRun, current.id, current.reviewStatus, activeBranch, notesMode, threadsByRun, threads, conversation?.id, conversations.focus, conversations.select]);
+
   useAnswerVisibility(chat, conversation && conversations.unread, conversations.markRead);
 
   // The open edit's card sits right on top of the timeline, above the passage it cut, so watching the join and deciding
@@ -4066,7 +4091,20 @@ export function Workspace() {
             threadInput={conversation ? conversationQuestion ? "answer" : "reply" : replyThread ? activeAskedTask ? "answer" : "reply" : undefined} menuSays={menuSays} toLearn={toLearn}
             transcript={transcript} escClosesTranscript={escClosesTranscript && !hasMarkedRange} setTranscript={setTranscript}
             setPanel={setPanel} openLearnings={() => { setLearnFocus(undefined); setPanel("learnings"); }}
-            exportReady={exportReady} />
+            exportReady={exportReady}
+            onOpenUsageRequest={(runId, branch) => {
+              if (useUiStore.getState().speaking) return false;
+              setPanel(null);
+              setPendingUsageRun(prev => ({ projectId: current.id, runId, branch, seq: (prev?.seq ?? 0) + 1 }));
+              if (branch !== activeBranch) {
+                void Promise.resolve(actions.openMix?.(branch)).catch(() => {
+                  setPendingUsageRun(prev => prev?.projectId === current.id && prev.runId === runId && prev.branch === branch ? undefined : prev);
+                });
+              } else if (notesMode) {
+                backToVideo();
+              }
+              return true;
+            }} />
           {sampleTask && !notesMode && <SampleProjectStart key={current.id} notice={notice} local={local}
             firstProject={projectListReady && projectListCount === 1} />}
           {panel === "learnings" && <LearningsPanel focus={learnFocus} onOpenDecision={openDecision} onClose={() => { setPanel(null); setLearnFocus(undefined); }} />}

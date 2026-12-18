@@ -5331,7 +5331,7 @@ it("keeps project usage one icon wide after editing and updates the open breakdo
   expect(dialog()).toBeNull();
   await click(button);
   expect(document.activeElement).toBe(dialog());
-  expect([...dialog()!.querySelectorAll("dd")].map(el => el.textContent)).toEqual([(12000).toLocaleString(), "42s", price]);
+  expect([...dialog()!.querySelectorAll("dd")].map(el => el.textContent)).toEqual([(12000).toLocaleString(), "42s", "0%", price]);
   expect(dialog()!.querySelector("tbody th")?.textContent).toBe("Tighten the intro");
   if (process.platform === "darwin") {
     const { checkUsageLayout } = await import("../../test/usageLayout");
@@ -5350,6 +5350,99 @@ it("keeps project usage one icon wide after editing and updates the open breakdo
   await act(async () => { dialog()!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); });
   expect(dialog()).toBeNull();
   expect(document.activeElement).toBe(button);
+});
+
+it("shows cache hit rates, expands other usage categories, and opens a request's thread on click", async () => {
+  const first = Task.parse({
+    id: "task_u_first", projectId: PRJ, kind: "edit", agent: "claude", instruction: "Tighten the intro",
+    state: "done", createdBy: { type: "human", name: "Editor" }, createdAt: "2026-12-17T10:00:00.000Z",
+    startedAt: "2026-12-17T10:00:01.000Z", finishedAt: "2026-12-17T10:01:00.000Z", summary: "Tightened.",
+  });
+  const second = Task.parse({
+    id: "task_u_second", projectId: PRJ, kind: "edit", agent: "claude", instruction: "Fix problems found in final review",
+    context: { threadId: first.id }, state: "done", createdBy: { type: "scarlet", name: "Scarlet" },
+    createdAt: "2026-12-17T10:05:00.000Z", startedAt: "2026-12-17T10:05:01.000Z", finishedAt: "2026-12-17T10:06:00.000Z", summary: "Fixed.",
+  });
+  const otherMix = Task.parse({
+    id: "task_u_short", projectId: PRJ, kind: "edit", agent: "claude", instruction: "Cut vertical clip",
+    context: { branch: "Short" }, state: "done", createdBy: { type: "human", name: "Editor" },
+    createdAt: "2026-12-17T10:02:00.000Z", startedAt: "2026-12-17T10:02:01.000Z", finishedAt: "2026-12-17T10:03:00.000Z", summary: "Cut.",
+  });
+  const rec = (inputTokens: number, cacheReadTokens: number, cacheWriteTokens: number, outputTokens: number, extra: Record<string, unknown> = {}) => ({
+    runs: 1, inputTokens, cacheReadTokens, cacheWriteTokens, outputTokens, reasoningTokens: 0,
+    totalTokens: inputTokens + cacheReadTokens + cacheWriteTokens + outputTokens,
+    estimatedApiCostUsd: 0.1, firstAt: null, lastAt: null, ...extra,
+  });
+  const origSwitch = useProjectStore.getState().switchBranch;
+  const switchBranch = vi.fn().mockImplementation(async (branch: string) => {
+    useProjectStore.setState(s => ({ current: { ...s.current!, project: { ...s.current!.project, branch } } }));
+  });
+  try {
+  useProjectStore.setState({
+    switchBranch,
+    current: {
+      ...data,
+      branches: [{ name: "main", head: data.project.head }, { name: "Short", head: data.project.head }],
+      tasks: [first, second, otherMix], changes: [], notes: [],
+      taskUsage: {
+        [first.id]: rec(100, 800, 100, 50), // 80%
+        [second.id]: rec(0, 0, 0, 20), // —
+        [otherMix.id]: rec(200, 800, 0, 10), // 80%
+        hear_1: rec(200, 1800, 0, 10, { category: "hearing", runs: 4 }), // 90%
+        rev_1: rec(500, 500, 0, 10, { category: "final_review", runs: 1 }), // 50%
+      },
+    },
+  });
+  await show();
+  const button = container.querySelector<HTMLButtonElement>('.simple-tools button[aria-label="Project usage"]')!;
+  const dialog = () => container.querySelector<HTMLElement>('[role="dialog"][aria-label="Project usage"]');
+  await click(button);
+  // Overall cache hit: (800 + 0 + 800 + 1800 + 500) / (1000 + 0 + 1000 + 2000 + 1000) = 3900 / 5000 = 78%
+  expect([...dialog()!.querySelectorAll("dd")][2]?.textContent).toBe("78%");
+  const rows = [...dialog()!.querySelectorAll("tbody tr")];
+  expect(rows.map(r => r.querySelectorAll("td")[1]?.textContent)).toEqual(["—", "80%", "80%", "77%", "90%", "50%"]);
+  const toggle = dialog()!.querySelector<HTMLButtonElement>(".project-usage-toggle")!;
+  expect(toggle.getAttribute("aria-expanded")).toBe("true");
+  expect(dialog()!.querySelectorAll(".project-usage-sub")).toHaveLength(2);
+  expect(dialog()!.querySelector(".project-usage-sub .project-usage-count")?.textContent).toBe("4");
+  await click(toggle);
+  expect(toggle.getAttribute("aria-expanded")).toBe("false");
+  expect(dialog()!.querySelectorAll(".project-usage-sub")).toHaveLength(0);
+
+  // Clicking a request closes Project usage, opens its thread, and clicking it again keeps the thread open.
+  const repairLink = [...dialog()!.querySelectorAll<HTMLButtonElement>(".project-usage-link")]
+    .find(el => el.textContent === "Fix problems found in final review")!;
+  await click(repairLink);
+  expect(dialog()).toBeNull();
+  const panel = () => container.querySelector<HTMLElement>("#conversation-panel");
+  expect(panel()?.hidden).toBe(false);
+  expect(panel()?.querySelector("h2")?.textContent).toBe("Tighten the intro");
+  await click(button);
+  const repairLinkAgain = [...dialog()!.querySelectorAll<HTMLButtonElement>(".project-usage-link")]
+    .find(el => el.textContent === "Fix problems found in final review")!;
+  await click(repairLinkAgain);
+  expect(panel()?.hidden).toBe(false);
+
+  // Clicking a request on another mix switches to that mix and opens its thread.
+  await click(button);
+  const shortLink = [...dialog()!.querySelectorAll<HTMLButtonElement>(".project-usage-link")]
+    .find(el => el.textContent === "Cut vertical clip")!;
+  expect(shortLink.title).toContain("Short");
+  await click(shortLink);
+  expect(switchBranch).toHaveBeenCalledWith("Short");
+  await vi.waitFor(() => expect(panel()?.hidden).toBe(false));
+  expect(panel()?.querySelector("h2")?.textContent).toBe("Cut vertical clip");
+
+  // Without category metadata (e.g. an older linked computer), Other usage stays a plain row with no toggle.
+  await act(async () => useProjectStore.setState(s => ({
+    current: { ...s.current!, taskUsage: { [first.id]: rec(100, 100, 0, 10), legacy_bg: rec(50, 50, 0, 5) } },
+  })));
+  await click(button);
+  expect(dialog()!.querySelector(".project-usage-toggle")).toBeNull();
+  expect(dialog()!.textContent).toContain("Other usage");
+  } finally {
+    useProjectStore.setState({ switchBranch: origSwitch });
+  }
 });
 
 const updateShortcut = () => container.querySelector<HTMLButtonElement>(".simple-tools button.update-trigger");

@@ -131,6 +131,43 @@ it("counts the tokens of work handed to another model on the request that handed
   expect(told).toEqual([[task.id, 100], [handOff.id, 40], [task.id, 140]]);
 });
 
+it("tags per-task usage for background and helper tasks while leaving edit requests and unknown tasks plain", async () => {
+  const project = (await api.createProject({ name: "Categories" })).project.id;
+  const { task: edit } = await api.createTask(project, { instruction: "Trim intro", kind: "edit", agent: "claude", model: "sample-model" });
+  const base = workspace.ctx.repos.tasks.get(edit.id)!;
+  const hearing = workspace.ctx.repos.tasks.put({ ...base, id: "task_cat_hear", kind: "listen_check", context: { checksTaskId: edit.id } });
+  const vision = workspace.ctx.repos.tasks.put({ ...base, id: "task_cat_watch", kind: "listen_check", context: { checksTaskId: edit.id, watchCheck: { from: 0, to: 4, question: "Check shot" } } });
+  const review = workspace.ctx.repos.tasks.put({ ...base, id: "task_cat_review", kind: "watch_review_check", context: { checksTaskId: edit.id } });
+  const learning = workspace.ctx.repos.tasks.put({ ...base, id: "task_cat_learn", kind: "learning_check", context: { checksTaskId: edit.id } });
+  const seen: WsEvent[] = [];
+  const listen = (event: WsEvent) => void seen.push(event);
+  workspace.ctx.bus.on("ws", listen);
+  try {
+    for (const [t, n] of [[edit, 10], [hearing, 20], [vision, 30], [review, 40], [learning, 50]] as const) {
+      await api.recordTaskUsage(t.id, { inputTokens: n, startedAt: claimAt(t.id) });
+    }
+  } finally {
+    workspace.ctx.bus.off("ws", listen);
+  }
+  const byKey = Object.fromEntries((await api.projectUsage(project, "task")).groups.map(g => [g.key, g]));
+  expect(byKey[edit.id]).not.toHaveProperty("category");
+  expect(byKey[hearing.id]?.category).toBe("hearing");
+  expect(byKey[vision.id]?.category).toBe("vision");
+  expect(byKey[review.id]?.category).toBe("final_review");
+  expect(byKey[learning.id]?.category).toBe("learning_check");
+  const live = Object.fromEntries(seen.filter(e => e.type === "task.usage").map(e => [e.taskId, e.usage.category]));
+  expect(live).toEqual({
+    [edit.id]: undefined,
+    [hearing.id]: "hearing",
+    [vision.id]: "vision",
+    [review.id]: "final_review",
+    [learning.id]: "learning_check",
+  });
+  workspace.ctx.db.prepare("DELETE FROM tasks WHERE id = ?").run(learning.id);
+  const afterDelete = Object.fromEntries((await api.projectUsage(project, "task")).groups.map(g => [g.key, g]));
+  expect(afterDelete[learning.id]).not.toHaveProperty("category");
+});
+
 it("prices a run at the speed its edit was asked at, and names a speed it has no price for", async () => {
   const project = (await api.createProject({ name: "Speeds" })).project.id;
   const fast = (await api.createTask(project, { instruction: "x", kind: "edit", agent: "codex", model: "gpt-6.2-sol", serviceTier: "priority" })).task;

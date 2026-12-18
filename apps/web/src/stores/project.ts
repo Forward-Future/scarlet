@@ -642,7 +642,9 @@ export const useProjectStore = create<ProjectState>((set, get, store) => {
             for (const [key, held] of Object.entries(d.taskUsage ?? {})) {
               const saved = taskUsage[key];
               if (!saved || held.totalTokens > saved.totalTokens || (held.totalTokens === saved.totalTokens &&
-                (held.estimatedApiCostUsd != null || saved.estimatedApiCostUsd == null))) taskUsage[key] = held;
+                (held.estimatedApiCostUsd != null || saved.estimatedApiCostUsd == null))) {
+                taskUsage[key] = saved?.category && !held.category ? { ...held, category: saved.category } : held;
+              }
             }
             return { taskUsage, taskUsageStatus: undefined };
           });
