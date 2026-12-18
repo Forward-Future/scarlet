@@ -26,8 +26,17 @@ const READ_TOOLS = new Set<string>([
 /** A page or a video from the web: it changes nothing in the project, and what it reads is the open web. */
 const fromWeb: ToolAnnotations = { readOnlyHint: true, destructiveHint: false, idempotentHint: false, openWorldHint: true };
 
+/**
+ * Work given to another model. The call saves nothing itself: it starts that model's run, or finds the one the same
+ * brief started, and waits for it. Claude Code runs the calls of one message side by side only when they say they are
+ * reads. As a write, each of five briefs sent together started once the one before had been waited for, the last
+ * 15 minutes late, though `hand_off` asks for independent pieces to be launched together.
+ */
+const handsOff: ToolAnnotations = { readOnlyHint: true, destructiveHint: false, idempotentHint: false, openWorldHint: false };
+
 /** Add new read-only tools to READ_TOOLS; anything else is treated as a write. */
 export function toolAnnotations(name: ScarletToolName | string): ToolAnnotations {
+  if (name === "hand_off") return handsOff;
   if (name === "web_image" || name === "web_capture" || name === "web_video") return fromWeb;
   if (name === "narration_options") return fromWeb;
   if (name === "narration_generate") return { ...write, openWorldHint: true };

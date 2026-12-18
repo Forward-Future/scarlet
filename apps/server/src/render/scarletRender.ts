@@ -215,6 +215,7 @@ export const scarletRenderAdapter: RenderAdapter = {
       signal: opts.signal,
       concurrency: opts.concurrency,
       automaticConcurrency: opts.automaticConcurrency,
+      soundTogether: opts.soundTogether,
     });
     if (captionFallback) opts.onCaptionFallback?.();
     for (const warning of warnings) opts.onWarning?.(warning);

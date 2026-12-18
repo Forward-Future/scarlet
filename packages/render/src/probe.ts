@@ -1,8 +1,7 @@
 /**
- * Media inspection: ffprobe wrapper, content hashing and media-kind detection.
+ * Media inspection: ffprobe wrapper and media-kind detection, with content hashing from hashFile.ts.
  */
-import { createHash } from "node:crypto";
-import { createReadStream, type BigIntStats } from "node:fs";
+import type { BigIntStats } from "node:fs";
 import { stat } from "node:fs/promises";
 import path from "node:path";
 import type { AudioStreamInfo, MediaAsset, MediaKind } from "@scarlet/timeline";
@@ -12,6 +11,7 @@ import { restoreGraphicFile } from "./graphicRestore.js";
 import { cameraColor } from "./cameraMeta.js";
 import { cudaDecodes, cudaFailedOn, formatFields } from "./cudaDecode.js";
 export { cudaDecodes, forgetCudaFormats } from "./cudaDecode.js";
+export { hashFile } from "./hashFile.js";
 
 /**
  * A file's format as log fields, for the line its import leaves: the picture as a decoder sees it, then its rate,
@@ -620,21 +620,6 @@ function ppsRowParallel(nal: Uint8Array): boolean {
     const tiles = u(1), wavefront = u(1);
     return !!(tiles || wavefront);
   } catch { return false; }
-}
-
-/** Streaming sha256 of a file's contents (hex). */
-export function hashFile(file: string, onBytesRead?: (bytes: number) => void, signal?: AbortSignal): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const hash = createHash("sha256");
-    const input = createReadStream(file, { highWaterMark: 1024 * 1024, signal });
-    input
-      .on("data", (chunk) => {
-        hash.update(chunk);
-        onBytesRead?.(input.bytesRead);
-      })
-      .on("error", reject)
-      .on("end", () => resolve(hash.digest("hex")));
-  });
 }
 
 /**

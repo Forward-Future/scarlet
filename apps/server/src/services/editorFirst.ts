@@ -13,8 +13,8 @@ import { spawnObserver } from "@scarlet/render";
  * that had taken 0.1-0.5 s took 20-50 s each, so playback stalled every few seconds.
  *
  * Work marks itself with `backgroundWork.run(stillBackground, job)`. Every process it spawns, through the engine's
- * `run` or the render package, is adopted for as long as it runs. `stillBackground` is asked again every few
- * seconds: work turns urgent when a dialogue pass starts reading its recording, or something a pass waits on queues
+ * `run` or the render package, is adopted for as long as it runs. `stillBackground` is asked again twice a
+ * second: work turns urgent when a dialogue pass starts reading its recording, or something a pass waits on queues
  * behind it, and then it runs at normal priority whatever the editor does.
  *
  * A dictation is the editor waiting too, and for seconds (`wait`). On 2026-11-29 an editor's log showed four dictations
@@ -32,8 +32,10 @@ export type StillBackground = () => boolean;
 
 /** How long after the editor's last request their playback still counts as under way. */
 const ACTIVE_MS = 10_000;
+/** How long after they asked for something, or it was made, they still count as asking: the next of a scrub's pictures follows. */
+const ASKING_MS = 500;
 /** How often adopted processes are checked while any run. */
-const CHECK_MS = 2_000;
+const CHECK_MS = 500;
 /** The longest background work holds off starting a process for something the editor waits on, in case that never ends. */
 const WAIT_MS = 30_000;
 
@@ -50,7 +52,7 @@ const platformApplier: PriorityApplier | undefined = process.platform === "darwi
     : undefined;
 
 export class EditorFirst {
-  private readonly context = new AsyncLocalStorage<StillBackground>();
+  private readonly context = new AsyncLocalStorage<StillBackground | undefined>();
   private readonly adopted = new Map<number, Adopted>();
   private lastActive = -Infinity;
   /** Playback the editor is waiting for, such as a section being rendered. */
@@ -66,8 +68,11 @@ export class EditorFirst {
 
   constructor(private readonly apply = platformApplier, private readonly now = () => performance.now()) {}
 
-  /** Run `job` as background work: the processes it starts yield to the editor while `stillBackground()` holds. */
-  run<T>(stillBackground: StillBackground, job: () => T): T {
+  /**
+   * Run `job` as background work: the processes it starts yield to the editor while `stillBackground()` holds. Without
+   * one, someone asked for the job, and it isn't part of whatever background work it is started from.
+   */
+  run<T>(stillBackground: StillBackground | undefined, job: () => T): T {
     return this.context.run(stillBackground, job);
   }
 
@@ -76,9 +81,9 @@ export class EditorFirst {
     return this.context.getStore();
   }
 
-  /** The editor asked for something they're looking at: a picture, a playback section. */
+  /** The editor asked for something they're looking at: a picture, a playback section. `hold` where it has to be made. */
   touch() {
-    const was = this.editorActive();
+    const was = this.asking();
     this.lastActive = this.now();
     if (!was) this.check();
   }
@@ -95,6 +100,17 @@ export class EditorFirst {
       this.holds--;
       this.lastActive = this.now();
     };
+  }
+
+  /**
+   * Makes something the editor asked for. They count as waiting from when its turn has come until it is made, and not
+   * in line: what is ahead of it there can be work nobody asked for, which would take ten times as long at background
+   * priority. Low on memory, a strip's stills waited out a whole transcription that way and slowed it by half and more
+   * (2026-12-17). `touch` when they ask: that alone counts for one who joins what is already being made for another.
+   */
+  async making<T>(job: () => Promise<T>): Promise<T> {
+    const made = this.hold();
+    try { return await job(); } finally { made(); }
   }
 
   /**
@@ -142,8 +158,21 @@ export class EditorFirst {
     });
   }
 
+  /**
+   * Whether something the editor asked for is being made, or was a moment ago. Background work that is soon done and
+   * that they open next, such as the next card's preview, yields only then and not for as long as they play.
+   */
+  asking(): boolean {
+    return this.holds > 0 || this.waits.size > 0 || this.now() - this.lastActive < ASKING_MS;
+  }
+
   editorActive(): boolean {
     return this.holds > 0 || this.waits.size > 0 || this.now() - this.lastActive < ACTIVE_MS;
+  }
+
+  /** Whether processes can be put behind the editor's here. Where they can't, background work that can wait for the editor should. */
+  get lowers(): boolean {
+    return !!this.apply;
   }
 
   /** Adopt a process started inside background work, until it exits. */

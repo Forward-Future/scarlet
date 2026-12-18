@@ -192,7 +192,7 @@ it("keeps standard speed in the description and shows a changed speed beside the
 
 it("keeps the speed visible when there is no effort setting", async () => {
   await render(TuneSummaryButton({
-    efforts: [], effortSummary: "Default", effortTitle: "Thinking effort: Provider default",
+    efforts: [], effortSummary: "Not set", effortTitle: "Thinking effort: Not set",
     speedOptions: [{ id: "", label: "Standard" }, { id: "fast", label: "Fast" }],
     speedSummary: "Standard", isNonStandardSpeed: false, onOpen: vi.fn(),
   }));
@@ -238,7 +238,7 @@ it("heads the drawer Speed for a model with speeds but no efforts", async () => 
 
 it("leaves speed out of the drawer for a model with none", async () => {
   await render(TuneDrawer({
-    efforts: drawerEfforts, effortSummary: "Default", speedOptions: [], activeSpeedId: "",
+    efforts: drawerEfforts, effortSummary: "Not set", speedOptions: [], activeSpeedId: "",
     onEffortChange: () => {}, onSpeedChange: () => {}, onDone: () => {},
   }));
   expect(container.querySelector('[aria-label="Speed"]')).toBeNull();

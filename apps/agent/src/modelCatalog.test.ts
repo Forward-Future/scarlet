@@ -114,6 +114,41 @@ it("reads Claude picker aliases and lets the CLI finish saving its login", async
   expect(killed).not.toHaveBeenCalled();
 });
 
+it("reads the effort Claude Code runs each model at, for the editor's own models too, and does without on an older CLI", async () => {
+  const runsAt: Record<string, string | null> = { start: "medium", opus: "medium", older: "high", added: "xhigh", plain: null };
+  const levels = ["low", "medium", "high", "xhigh"];
+  let model = "start";
+  let knows = true;
+  const requests = peer(({ request_id, request }) => {
+    const reply = (response: object) => ({ type: "control_response", response: { subtype: "success", request_id, response } });
+    if (request.subtype === "initialize") return reply({ models: [
+      { value: "default", displayName: "Default", supportedEffortLevels: levels, inputModalities: ["text"] },
+      { value: "opus", displayName: "Opus", supportedEffortLevels: levels },
+      { value: "older", displayName: "Older", supportedEffortLevels: levels },
+      { value: "plain", displayName: "Plain" },
+    ] });
+    if (!knows) return { type: "control_response", response: { subtype: "error", request_id, error: "Unsupported control request subtype" } };
+    if (request.subtype === "apply_flag_settings") model = request.settings.model;
+    return reply(request.subtype === "get_settings" ? { applied: { model, effort: runsAt[model] } } : {});
+  });
+  const catalog = await discoverModels("claude", "claude", {}, ["added", "opus", "--unsafe"]);
+  const efforts = () => Object.fromEntries(Object.entries(catalog!.modelOptions!).map(([id, options]) => [id, options.defaultEffort]));
+  expect(efforts()).toEqual({ "": "medium", opus: "medium", older: "high", plain: undefined, added: "xhigh" });
+  // The editor's own model is listed by the host that knows its name; only its options come from here.
+  expect(catalog?.models).toEqual(["opus", "older", "plain"]);
+  expect(catalog?.modelOptions?.added?.inputModalities).toBeUndefined();
+  // A run starts restricted, which leaves the editor's own Claude Code settings out, so the question is asked the same way.
+  expect(vi.mocked(spawnLines).mock.calls[1]![1]).toContain("--restricted");
+  // `set_model` would check each model with the provider.
+  expect(new Set(requests.map(r => r.request.subtype))).toEqual(new Set(["initialize", "get_settings", "apply_flag_settings"]));
+
+  knows = false;
+  const older = await discoverModels("claude", "claude", {});
+  expect(older?.models).toEqual(catalog?.models);
+  expect(older?.modelOptions?.opus?.efforts).toEqual(levels.map(id => ({ id })));
+  expect(older?.modelOptions?.opus?.defaultEffort).toBeUndefined();
+});
+
 it("uses Claude's account catalog with telemetry off and only marks models the current login offers", async () => {
   const dir = await mkdtemp(join(tmpdir(), "scarlet-catalog-"));
   const env = { CLAUDE_CONFIG_DIR: dir };

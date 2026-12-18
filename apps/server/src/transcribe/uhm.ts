@@ -18,14 +18,22 @@ const rate = 16000, frame = 320, maxSamples = 30 * rate;
 /** Largest gap between a GPU's and the CPU's probabilities that still counts as the same answer. Measured: 0.00002. */
 const GPU_TOLERANCE = 0.005;
 
-export function loadRuntime(): typeof Ort {
-  const req = createRequire(import.meta.url);
-  if (!isSea()) return req("onnxruntime-node");
+/** ONNX Runtime beside the installed engine. */
+function installedRuntime(): string {
   const bin = dirname(process.execPath);
   const locations = [join(bin, "uhm-runtime"), join(bin, "../Resources/uhm-runtime")];
   const runtime = locations.map(p => join(p, "dist/runtime.cjs")).find(p => existsSync(p));
   if (!runtime) throw new Error("The installed Scarlet engine is missing its Uhm runtime.");
-  return req(runtime);
+  return runtime;
+}
+
+export function loadRuntime(): typeof Ort {
+  return createRequire(import.meta.url)(isSea() ? installedRuntime() : "onnxruntime-node");
+}
+
+/** The file it is loaded from, for a thread that loads it too. */
+export function runtimePath(): string {
+  return isSea() ? installedRuntime() : createRequire(import.meta.url).resolve("onnxruntime-node");
 }
 
 type Session = Ort.InferenceSession;
@@ -77,6 +85,15 @@ function sessionOptions(provider: Provider, cpuNodes?: readonly string[]): Ort.I
   if (provider === "webgpu") return { executionProviders: [{ name: "webgpu", ...(cpuNodes?.length && { forceCpuNodeNames: cpuNodes.join("\n") }) } as Ort.InferenceSession.ExecutionProviderConfig],
     ...threads, logSeverityLevel: 3 };
   return { executionProviders: [provider], ...threads, logSeverityLevel: 3 };
+}
+
+/**
+ * A CPU session beside others of its kind (inferenceCrew.ts). Its threads sleep while they wait, since the others want
+ * the cores, and it keeps no plan of its memory for each shape of input. Its answers are the same to the last bit; with
+ * another number of threads they aren't.
+ */
+export function sharedSessionOptions(): Ort.InferenceSession.SessionOptions {
+  return { ...sessionOptions("cpu"), enableMemPattern: false, extra: { session: { intra_op: { allow_spinning: "0" } } } };
 }
 
 /** Whether ONNX Runtime's WebGPU path is worth trying: Apple silicon, where it is the only GPU path these models have. */

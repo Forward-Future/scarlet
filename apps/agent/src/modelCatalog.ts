@@ -50,6 +50,11 @@ const claudeCatalog = z.object({ models: z.array(z.object({
   supportsEffort: z.boolean().optional(), supportedEffortLevels: z.array(z.string()).optional(),
   supportsFastMode: z.boolean().optional(),
 })) });
+const claudeReply = z.object({
+  type: z.literal("control_response"),
+  response: z.object({ request_id: z.string(), subtype: z.string().optional(), response: z.unknown() }),
+});
+const claudeSettings = z.object({ applied: z.object({ effort: z.string().nullish() }) });
 const codexPage = z.object({
   data: z.array(z.object({
     ...accessFields, model: z.string(), displayName: z.string(), isDefault: z.boolean().optional(), inputModalities: inputs,
@@ -113,8 +118,52 @@ export class ModelCatalogError extends Error {
   }
 }
 
-/** Ask the installed CLI for its picker catalog without sending a user turn. */
-export async function discoverModels(agent: CliAgent, file: string, env: NodeJS.ProcessEnv): Promise<Catalog | undefined> {
+/** Claude Code answering questions about itself over stdin, with none of the editor's hooks, plugins or MCP servers. */
+const CLAUDE_PROBE_ARGS = ["--print", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--safe-mode", "--strict-mcp-config", "--no-session-persistence"];
+
+/**
+ * The effort Claude Code runs each model at when Scarlet passes none, by the ID given here ("" is its own default model).
+ * Its picker catalog leaves this out. It answers from memory: no request goes to a model, and nothing is saved.
+ * `--restricted` is how a run starts, so the editor's own Claude Code settings count here only when they count there.
+ * An older CLI that can't answer leaves the efforts out.
+ */
+async function claudeDefaultEfforts(file: string, env: NodeJS.ProcessEnv, cwd: string, models: string[]): Promise<Map<string, string>> {
+  const efforts = new Map<string, string>();
+  const left = models.filter(Boolean);
+  let model = ""; // Read before any model is set, so it is the one a run without `--model` gets.
+  let reading = true;
+  let id = 0;
+  const ask = (request: object) => proc.child.stdin?.write(JSON.stringify({ type: "control_request", request_id: String(++id), request }) + "\n");
+  const proc = spawnLines(file, [...CLAUDE_PROBE_ARGS, "--restricted"], { cwd, env, timeoutMs: 3000, killAfterMs: 500, drainAfterMs: 500, interactive: true, onLine(line) {
+    let msg: unknown;
+    try { msg = JSON.parse(line); } catch { return; }
+    const reply = claudeReply.safeParse(msg);
+    if (!reply.success || reply.data.response.request_id !== String(id)) return;
+    if (reply.data.response.subtype === "error") { proc.child.stdin?.end(); return; }
+    if (!reading) {
+      reading = true;
+      ask({ subtype: "get_settings" });
+      return;
+    }
+    const effort = claudeSettings.safeParse(reply.data.response.response).data?.applied.effort;
+    if (effort) efforts.set(model, effort);
+    const next = left.shift();
+    if (next === undefined) { proc.child.stdin?.end(); return; }
+    model = next;
+    reading = false;
+    // `set_model` would check the model with the provider first, which takes a second or more each.
+    ask({ subtype: "apply_flag_settings", settings: { model } });
+  } });
+  ask({ subtype: "get_settings" });
+  await proc.done;
+  return efforts;
+}
+
+/**
+ * Ask the installed CLI for its picker catalog without sending a user turn. `custom` names Claude models the editor
+ * added that the catalog may not list: their options come back too, each with its own default effort.
+ */
+export async function discoverModels(agent: CliAgent, file: string, env: NodeJS.ProcessEnv, custom: string[] = []): Promise<Catalog | undefined> {
   const releaseGate = agent === "gemini" ? await acquireGeminiAuthGate() : undefined;
   let cwd: string | undefined;
   try {
@@ -149,7 +198,7 @@ export async function discoverModels(agent: CliAgent, file: string, env: NodeJS.
       });
     };
     const args = {
-      claude: ["--print", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--safe-mode", "--strict-mcp-config", "--no-session-persistence"],
+      claude: CLAUDE_PROBE_ARGS,
       codex: ["app-server", "-c", "analytics.enabled=false"],
       opencode: ["acp"],
       gemini: ["acp", "--disable-telemetry"],
@@ -324,6 +373,13 @@ export async function discoverModels(agent: CliAgent, file: string, env: NodeJS.
       for (const [id, options] of modelOptions) {
         if (id && (masked.has(id) || masked.has(resolvedIds.get(id) ?? id))) options.earlyAccess = true;
       }
+      const shared = modelOptions.get("");
+      for (const id of custom) {
+        if (shared && MODEL_ID.test(id) && !modelOptions.has(id)) modelOptions.set(id, { ...shared, inputModalities: undefined, defaultEffort: undefined });
+      }
+      const tunable = [...modelOptions].filter(([, options]) => options.efforts.length > 0);
+      const defaults = tunable.length ? await claudeDefaultEfforts(file, env, cwd, tunable.map(([id]) => id)) : undefined;
+      for (const [id, options] of tunable) options.defaultEffort = options.efforts.find(o => o.id === defaults?.get(id))?.id;
     }
     return {
       models: [...names.keys()].filter(Boolean), modelLabels: Object.fromEntries(names), modelOptions: Object.fromEntries(modelOptions),

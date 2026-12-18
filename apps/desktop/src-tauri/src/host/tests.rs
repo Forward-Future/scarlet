@@ -59,7 +59,7 @@ async fn refreshes_model_catalogs_and_keeps_only_the_catalogs_that_failed() {
     let dir = tempfile::tempdir().unwrap();
     let (mut rt, _) = runtime("http://127.0.0.1:1", dir.path());
     Arc::get_mut(&mut rt).unwrap().mcp = McpLauncher {
-        program: "/bin/sh".into(), prefix_args: vec!["-c".into(), r#"/bin/cat "$2.catalog""#.into()],
+        program: "/bin/sh".into(), prefix_args: vec!["-c".into(), r#"echo "$3" > "$2.custom"; /bin/cat "$2.catalog""#.into()],
     };
     let env = HashMap::from([("PATH".to_string(), dir.path().to_string_lossy().into_owned())]);
     let put = |name: &str, text: &str| std::fs::write(dir.path().join(name), text).unwrap();
@@ -77,6 +77,9 @@ async fn refreshes_model_catalogs_and_keeps_only_the_catalogs_that_failed() {
     assert_eq!(first[0].model_options["example"]["inputModalities"], json!(["image"]));
     assert_eq!(first[0].model_options["first-custom"], json!({"efforts": [], "speeds": []}));
     assert_eq!(first[1].model.as_deref(), Some("example"));
+    // Claude Code is asked about the editor's own models too. Codex names each model's effort itself.
+    let asked = |id: &str| std::fs::read_to_string(dir.path().join(format!("{id}.custom"))).unwrap().trim().to_string();
+    assert_eq!((asked("claude").as_str(), asked("codex").as_str()), ("first-custom", ""));
 
     put("custom-claude-models.json", r#"["next-custom"]"#);
     put("claude.catalog", r#"{"models":["example"],"model":"example","modelLabels":{"example":"Example"},"modelOptions":{"example":{"efforts":[],"speeds":[],"inputModalities":["audio"]}}}"#);

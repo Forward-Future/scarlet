@@ -212,7 +212,8 @@ export function AgentChip({ direction = "up", threadInput, variant = "chip", mod
   const label = selected?.name ?? linkedState ?? (missing ? "Choose model" : emptyCatalog ? "Refresh models" : "Sign in to start");
   const provider = effective && providerShortName(effective.agent);
   const modelName = provider && !label.toLowerCase().startsWith(provider.toLowerCase()) ? `${provider} · ${label}` : label;
-  const details = effective ? `${modelName}. ${effortTitle}${speed ? `, speed: ${speedSummary}` : ""}` : label;
+  const effortTip = efforts.length > 0 ? effortTitle : undefined;
+  const details = effective ? `${modelName}${effortTip ? `. ${effortTip}` : ""}${speed ? `, speed: ${speedSummary}` : ""}` : label;
   const modelTip = [modelName, dialEffort && `${effortSummary} effort`, isNonStandardSpeed && speedSummary]
     .filter(Boolean).join(" · ");
 
@@ -224,7 +225,7 @@ export function AgentChip({ direction = "up", threadInput, variant = "chip", mod
   const headerAttention = warning || helperWarning;
   const triggerTip = !selected ? (iconOnly ? "Choose model" : undefined)
     : iconOnly || inHeader ? (helperWarning ? `${modelTip}\n${helperWarning}` : modelTip)
-    : effortTitle;
+    : effortTip;
 
   return (
     <div className="relative min-w-0 max-w-full" data-log-private>

@@ -164,6 +164,7 @@ async function runServe(argv: string[]) {
     desktopPid: solo ? process.ppid : undefined,
     headless: headless ? { importDir, exportDir } : undefined,
     prepareSourceProxies: true,
+    readPicturesAhead: true,
     backgroundCheckpoints: true,
     // A server operator must opt in. Do not change the desktop library’s saved reporting preference.
     telemetry: { posthogKey: isSea() && (!headless || process.env.SCARLET_TELEMETRY_ENABLED === "1") ? DEFAULT_POSTHOG_KEY : undefined },
@@ -303,10 +304,10 @@ if (command === "review-spots") {
   import("@scarlet/agent").then(({ runOpenCodeDesktop }) => runOpenCodeDesktop())
     .catch(() => { process.exitCode = 1; });
 } else if (command === "model-catalog") {
-  const [agent, file] = rest;
+  const [agent, file, ...custom] = rest;
   if ((agent !== "claude" && agent !== "codex" && agent !== "gemini" && agent !== "opencode") || !file) process.exit(2);
   import("@scarlet/agent/dist/modelCatalog.js")
-    .then(({ discoverModels }) => discoverModels(agent, file, process.env))
+    .then(({ discoverModels }) => discoverModels(agent, file, process.env, custom))
     .then((catalog) => console.log(JSON.stringify(catalog ?? null)))
     .catch(err => {
       console.error(`[models] ${agent}: ${err instanceof Error ? err.message : err}`);

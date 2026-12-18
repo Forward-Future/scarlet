@@ -7,8 +7,9 @@
  */
 import { readFile } from "node:fs/promises";
 import { iou } from "./faceModel.js";
-import { loadRuntime, withInference, type Sessions } from "./uhm.js";
+import { InferenceCrew, type Values } from "./inferenceCrew.js";
 import type { PinnedModel } from "./localModel.js";
+import { loadRuntime, runtimePath, sharedSessionOptions, withInference, type Sessions } from "./uhm.js";
 
 const REVISION = "https://huggingface.co/monkt/paddleocr-onnx/resolve/7b02d0a30a07ba2b92ad1ff5a8941ae2c633de65";
 /** The models that read screen text, pinned by revision, size and checksum. */
@@ -133,93 +134,151 @@ function boxDifference(a: Buffer, b: Buffer, width: number, box: readonly number
   return n ? sum / n : Infinity;
 }
 
+/** What the finder is given: a frame's colours evened out, at sides that are multiples of 32. */
+function finderInput(rgb: Buffer, width: number, height: number, fw: number, fh: number): Values {
+  const data = new Float32Array(3 * fw * fh);
+  for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) {
+    const p = (y * width + x) * 3, q = y * fw + x;
+    for (let c = 0; c < 3; c++) data[c * fw * fh + q] = (rgb[p + c]! / 255 - MEAN[c]!) / STD[c]!;
+  }
+  return { data, dims: [1, 3, fh, fw] };
+}
+
+/** What the reader is given: a batch's lines at its height, each at its own width in a picture as wide as the widest. */
+function readerInput(rgb: Buffer, width: number, height: number, batch: ReturnType<typeof lineBatches>[number]): Values {
+  const wide = batch.at(-1)!.width;
+  const data = new Float32Array(batch.length * 3 * LINE_HEIGHT * wide);
+  batch.forEach(({ box: [x0, y0, x1, y1], width: lw }, k) => {
+    const sx = (x1 - x0) / lw, sy = (y1 - y0) / LINE_HEIGHT;
+    for (let y = 0; y < LINE_HEIGHT; y++) {
+      const fy = Math.max(0, y0 + (y + 0.5) * sy - 0.5), ya = Math.min(height - 1, Math.floor(fy)), yb = Math.min(height - 1, ya + 1), ay = fy - Math.floor(fy);
+      for (let x = 0; x < lw; x++) {
+        const fx = Math.max(0, x0 + (x + 0.5) * sx - 0.5), xa = Math.min(width - 1, Math.floor(fx)), xb = Math.min(width - 1, xa + 1), ax = fx - Math.floor(fx);
+        for (let c = 0; c < 3; c++) {
+          const v = (1 - ay) * ((1 - ax) * rgb[(ya * width + xa) * 3 + c]! + ax * rgb[(ya * width + xb) * 3 + c]!)
+            + ay * ((1 - ax) * rgb[(yb * width + xa) * 3 + c]! + ax * rgb[(yb * width + xb) * 3 + c]!);
+          data[((k * 3 + c) * LINE_HEIGHT + y) * wide + x] = v / 127.5 - 1;
+        }
+      }
+    }
+  });
+  return { data, dims: [batch.length, 3, LINE_HEIGHT, wide] };
+}
+
+/** A line's words, how sure the reader was and where its letters sit: empty until its batch has been read. */
+type Reading = Required<Omit<ScreenLine, "box">>;
+
 /**
  * The frame read last, at each size, with its lines. A line in about the same box whose pixels have hardly changed
  * since is the same line, and its reading stands: compressed video never repeats a line's pixels exactly, so this is
  * what spares a still screen around a moving chart. A frame of another recording at the same size just doesn't match.
  */
-const lastFrames = new Map<string, { rgb: Buffer; lines: ScreenLine[] }>();
+const lastFrames = new Map<string, { rgb: Buffer; lines: Array<{ box: ScreenLine["box"]; read: Reading }> }>();
 /** Mean grey difference under which a line's pixels count as unchanged: well under what one changed letter makes. */
 const SAME_PIXELS = 2.5;
 
 /** Lines already read, by fingerprint. Kept for the helper's life, newest last. */
-const lineMemory = new Map<string, Omit<ScreenLine, "box">>();
+const lineMemory = new Map<string, Reading>();
 const LINE_MEMORY = 20_000;
 
-/** Read every frame in `frames` (packed RGB, `width` by `height`, one after another): the lines of text on each, with
- * where their letters sit when `places` asks for it. */
+/** Threads that read batches side by side, and false once they have failed: then one batch is read at a time. */
+let crew: InferenceCrew | false | undefined;
+
+/**
+ * Read every frame in `frames` (packed RGB, `width` by `height`, one after another): the lines of text on each, with
+ * where their letters sit when `places` asks for it.
+ *
+ * With `readers` over 1, that many batches are read at once, and lines are found in the frames ahead meanwhile. The
+ * reader makes poor use of more cores: on eight threads it took about a third as long as on one, and it is four fifths
+ * of the work (28-core M3 Ultra, 2026-12-16). What goes in which batch depends on where the lines are and on their
+ * pixels, never on their words, so the batches and every word, confidence and box are the same as one at a time.
+ */
 export async function runScreenTextWorker(frames: string, width: number, height: number, finder: string, reader: string, dictionary: string,
-  sessions?: Sessions, places = false): Promise<ScreenLine[][]> {
-  const ort = loadRuntime();
+  sessions?: Sessions, readers = 1, places = false): Promise<ScreenLine[][]> {
   const letters = letterClasses(await readFile(dictionary, "utf8"));
   const all = await readFile(frames);
-  const size = width * height * 3, count = Math.floor(all.length / size);
+  const size = width * height * 3, count = Math.floor(all.length / size), sized = `${width}x${height}`;
+  const frame = (f: number) => all.subarray(f * size, (f + 1) * size);
   // The finder reads sides that are multiples of 32.
   const fw = Math.max(32, Math.ceil(width / 32) * 32), fh = Math.max(32, Math.ceil(height / 32) * 32);
-  const out: ScreenLine[][] = [];
-  for (let f = 0; f < count; f++) {
-    const rgb = all.subarray(f * size, (f + 1) * size);
-    const input = new Float32Array(3 * fw * fh);
-    for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) {
-      const p = (y * width + x) * 3, q = y * fw + x;
-      for (let c = 0; c < 3; c++) input[c * fw * fh + q] = (rgb[p + c]! / 255 - MEAN[c]!) / STD[c]!;
-    }
-    const map = await withInference(ort, finder, async session => {
-      const result = await session.run({ [session.inputNames[0]!]: new ort.Tensor("float32", input, [1, 3, fh, fw]) });
-      return result[session.outputNames[0]!]!.data as Float32Array;
-    }, { sessions });
-    const boxes = findBoxes(map, fw, fh).map(b => [Math.floor(b.x0), Math.floor(b.y0), Math.min(width, Math.ceil(b.x1)), Math.min(height, Math.ceil(b.y1))] as [number, number, number, number])
+
+  async function read(run: (model: string, most: number, input: () => Values) => Promise<Values>, ahead: boolean) {
+    const find = async (f: number) => findBoxes((await run(finder, 1, () => finderInput(frame(f), width, height, fw, fh))).data, fw, fh)
+      .map(b => [Math.floor(b.x0), Math.floor(b.y0), Math.min(width, Math.ceil(b.x1)), Math.min(height, Math.ceil(b.y1))] as ScreenLine["box"])
       .filter(([x0, y0, x1, y1]) => x1 - x0 > 2 && y1 - y0 > 2);
-    const lines: ScreenLine[] = [];
-    const unread: UnreadLine[] = [];
-    const before = lastFrames.get(`${width}x${height}`);
-    for (const box of boxes) {
-      const same = before?.lines.find(l => iou(l.box, box) >= 0.7);
-      if (same && boxDifference(before!.rgb, rgb, width, box) < SAME_PIXELS) {
-        lines.push({ ...same, box });
-        continue;
-      }
-      const key = fingerprint(rgb, width, box);
-      const known = lineMemory.get(key);
-      if (known) {
-        lineMemory.delete(key);
-        lineMemory.set(key, known);
-        lines.push({ ...known, box });
-      } else unread.push({ box, key });
-    }
-    for (const batch of lineBatches(unread)) {
-      const wide = batch.at(-1)!.width;
-      const pixels = new Float32Array(batch.length * 3 * LINE_HEIGHT * wide);
-      batch.forEach(({ box: [x0, y0, x1, y1], width: lw }, k) => {
-        const sx = (x1 - x0) / lw, sy = (y1 - y0) / LINE_HEIGHT;
-        for (let y = 0; y < LINE_HEIGHT; y++) {
-          const fy = Math.max(0, y0 + (y + 0.5) * sy - 0.5), ya = Math.min(height - 1, Math.floor(fy)), yb = Math.min(height - 1, ya + 1), ay = fy - Math.floor(fy);
-          for (let x = 0; x < lw; x++) {
-            const fx = Math.max(0, x0 + (x + 0.5) * sx - 0.5), xa = Math.min(width - 1, Math.floor(fx)), xb = Math.min(width - 1, xa + 1), ax = fx - Math.floor(fx);
-            for (let c = 0; c < 3; c++) {
-              const v = (1 - ay) * ((1 - ax) * rgb[(ya * width + xa) * 3 + c]! + ax * rgb[(ya * width + xb) * 3 + c]!)
-                + ay * ((1 - ax) * rgb[(yb * width + xa) * 3 + c]! + ax * rgb[(yb * width + xb) * 3 + c]!);
-              pixels[((k * 3 + c) * LINE_HEIGHT + y) * wide + x] = v / 127.5 - 1;
-            }
+    // One that fails before its turn to be awaited is heard then.
+    const later = <T>(job: Promise<T>) => { job.catch(() => {}); return job; };
+    const found = ahead ? Array.from({ length: count }, (_, f) => later(find(f))) : undefined, reading: Promise<void>[] = [];
+    const out: Array<Array<{ box: ScreenLine["box"]; read: Reading }>> = [];
+    try {
+      for (let f = 0; f < count; f++) {
+        const rgb = frame(f), boxes = await (found ? found[f]! : find(f));
+        const lines: (typeof out)[number] = [];
+        const unread: UnreadLine[] = [];
+        const before = lastFrames.get(sized);
+        for (const box of boxes) {
+          const same = before?.lines.find(l => iou(l.box, box) >= 0.7);
+          if (same && boxDifference(before!.rgb, rgb, width, box) < SAME_PIXELS) {
+            lines.push({ box, read: same.read });
+            continue;
           }
+          const key = fingerprint(rgb, width, box);
+          const known = lineMemory.get(key);
+          if (known) {
+            lineMemory.delete(key);
+            lineMemory.set(key, known);
+            lines.push({ box, read: known });
+          } else unread.push({ box, key });
         }
-      });
-      const { scores, steps, classes } = await withInference(ort, reader, async session => {
-        const result = await session.run({ [session.inputNames[0]!]: new ort.Tensor("float32", pixels, [batch.length, 3, LINE_HEIGHT, wide]) });
-        const tensor = result[session.outputNames[0]!]!;
-        return { scores: tensor.data as Float32Array, steps: tensor.dims[1]!, classes: tensor.dims[2]! };
-      }, { sessions });
-      batch.forEach(({ box, key, width }, k) => {
-        const found = readLetters(scores, k * steps * classes, steps, classes, letters);
-        // The steps run over the widest line of the batch, which the others are padded to.
-        const read = { ...found, at: found.at.map(share => Math.min(1, share * wide / width)) };
-        lineMemory.set(key, read);
-        if (lineMemory.size > LINE_MEMORY) lineMemory.delete(lineMemory.keys().next().value!);
-        lines.push({ ...read, box });
-      });
+        for (const batch of lineBatches(unread)) {
+          const readings = batch.map(({ box, key }) => {
+            const read: Reading = { text: "", confidence: 0, at: [] };
+            lineMemory.set(key, read);
+            if (lineMemory.size > LINE_MEMORY) lineMemory.delete(lineMemory.keys().next().value!);
+            lines.push({ box, read });
+            return read;
+          });
+          const done = run(reader, readers, () => readerInput(rgb, width, height, batch)).then(({ data, dims: [, steps, classes] }) =>
+            readings.forEach((read, k) => {
+              const found = readLetters(data, k * steps! * classes!, steps!, classes!, letters);
+              // The steps run over the widest line of the batch, which the others are padded to.
+              Object.assign(read, found, { at: found.at.map(share => Math.min(1, share * batch.at(-1)!.width / batch[k]!.width)) });
+            }));
+          if (ahead) reading.push(later(done));
+          else await done;
+        }
+        out.push(lines);
+        lastFrames.set(sized, { rgb: Buffer.from(rgb), lines });
+      }
+      await Promise.all(reading);
+    } catch (error) {
+      // What was still to be read never will be, and must not pass for known.
+      lineMemory.clear();
+      lastFrames.clear();
+      throw error;
     }
-    out.push(lines);
-    lastFrames.set(`${width}x${height}`, { rgb: Buffer.from(rgb), lines });
+    return out.map(lines => lines.map(({ box, read: { text, confidence, at } }): ScreenLine => ({ text, confidence, box, ...(places ? { at } : {}) })));
   }
-  return places ? out : out.map(lines => lines.map(({ at: _, ...line }) => line));
+
+  // The threads keep their memory for the helper's life, so once they are there one of them reads a batch at a time as
+  // well: this thread's own models came to 0.9 GB more, just when memory was short.
+  if (crew || crew === undefined && readers > 1) {
+    for (const model of [finder, reader]) await sessions?.drop(`cpu:${model}`);
+    const threads: InferenceCrew = crew ||= new InferenceCrew(runtimePath(), sharedSessionOptions());
+    try {
+      const lines = await read((model, most, input) => threads.run(model, most, input), readers > 1);
+      if (readers > 1) sessions?.tell(`screen text is read ${readers} batches at once on the CPU`);
+      return lines;
+    } catch (error) {
+      crew = false;
+      threads.drop();
+      sessions?.tell(`screen text is read one batch at a time: ${error instanceof Error ? error.message : error}`);
+    }
+  }
+  const ort = loadRuntime();
+  return read((model, _, input) => withInference(ort, model, async session => {
+    const { data, dims } = input();
+    const answer = (await session.run({ [session.inputNames[0]!]: new ort.Tensor("float32", data, dims) }))[session.outputNames[0]!]!;
+    return { data: answer.data as Values["data"], dims: answer.dims };
+  }, { sessions }), false);
 }

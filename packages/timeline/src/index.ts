@@ -10,6 +10,7 @@ export * from "./time.js";
 export * from "./speedRamp.js";
 export { firstIndex, firstIndexBy, indexBySource, intervalCandidates } from "./intervals.js";
 export * from "./ids.js";
+export { readBeside } from "./readBeside.js";
 export { isSettled, reading, readingBetween, settle, shareUnchanged } from "./settled.js";
 export * from "./ops.js";
 export * from "./transitions.js";

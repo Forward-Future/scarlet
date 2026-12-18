@@ -38,7 +38,7 @@ function refusedSinceLastSave(ctx: Ctx, attempt: Task): string[] {
   const said = new Set<string>();
   for (const ev of events.slice(lastSave + 1)) {
     const tool = typeof ev.data?.tool === "string" ? ev.data.tool.replace(/^scarlet\./, "") : "";
-    if (ev.type !== "log" || ev.data?.kind !== "tool_refused" || !tool || toolAnnotations(tool).readOnlyHint) continue;
+    if (ev.type !== "log" || ev.data?.kind !== "tool_refused" || !tool || (tool !== "hand_off" && toolAnnotations(tool).readOnlyHint)) continue;
     const reason = ev.text.replace(/^Error:\s*/, "").replace(/\s+/g, " ").trim();
     said.delete(`${tool}: ${reason.slice(0, 400)}`);
     said.add(`${tool}: ${reason.slice(0, 400)}`);

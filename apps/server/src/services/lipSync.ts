@@ -12,9 +12,10 @@ import type { MediaAsset, TranscriptWord } from "@scarlet/timeline";
 import type { Ctx } from "../context.js";
 import { atomicWriteFile, rememberLast } from "../util.js";
 import { clip, humanDuration, logId } from "../logText.js";
+import { editorFirst } from "./editorFirst.js";
 import { faceSamples, type FaceSample } from "./faces.js";
 import { r3, readingIdentity, type VideoMedia } from "./pictureReading.js";
-import { pictureDecoder, pictureLane } from "./pictureWork.js";
+import { pictureLane, readingDecoder } from "./pictureWork.js";
 
 /** Bump when the measurement changes. Kept stretches are measured again. */
 const LIP_SYNC_VERSION = 4;
@@ -169,7 +170,8 @@ export function mouthOf(samples: readonly FaceSample[], from: number, to: number
 interface Kept { identity: string; stretches: Record<string, LipSyncStretch> }
 
 const keptFiles = new Map<string, Promise<Kept>>();
-const measuring = new Map<string, Promise<LipSyncStretch>>();
+/** The stretches being measured. `asked`: a request waits for it. `stop`: what ends it, which for one begun ahead of any request can be a pause. */
+const measuring = new Map<string, { job: Promise<LipSyncStretch>; asked: boolean; stop: AbortSignal }>();
 /** The save of each file under way, the next waiting for it. */
 const saving = new Map<string, Promise<void>>();
 const MAX_KEPT = 32;
@@ -182,9 +184,13 @@ function identity(media: MediaAsset) {
   return readingIdentity(LIP_SYNC_VERSION, media, MAX_SHIFT, ...heard === null ? [] : [heard]);
 }
 
-/** Measure each stretch of a recording not measured yet, waiting up to `waitMs` for the answers; the rest carry on and are kept. */
+/**
+ * Measure each stretch of a recording not measured yet, waiting up to `waitMs` for the answers; the rest carry on and
+ * are kept. `ahead` measures them before anything has asked (pictureAhead.ts): one at a time, behind every request, for
+ * as long as that takes or until its `signal`, which then ends the measuring too and not only the wait.
+ */
 export async function lipSync(ctx: Ctx, media: VideoMedia, range: { from?: number; to?: number; count?: number; seconds?: number },
-  opts: { waitMs?: number; signal?: AbortSignal } = {}): Promise<LipSyncResult> {
+  opts: { waitMs?: number; signal?: AbortSignal; ahead?: boolean } = {}): Promise<LipSyncResult> {
   if (media.kind !== "video") throw new Error("Only a video has a picture to keep time with.");
   if (media.hasAudio === false) throw new Error("This video has no sound of its own to measure against its picture.");
   const duration = media.duration;
@@ -228,18 +234,34 @@ export async function lipSync(ctx: Ctx, media: VideoMedia, range: { from?: numbe
     return next;
   };
 
-  const measure = (stretch: { from: number; to: number }) => {
-    const key = `${stretch.from}-${stretch.to}`;
+  const measure = (stretch: { from: number; to: number }): Promise<LipSyncStretch> => {
+    const key = `${stretch.from}-${stretch.to}`, id = `${fileKey}\0${key}`;
     if (kept.stretches[key]) return Promise.resolve(kept.stretches[key]!);
-    const running = measuring.get(`${fileKey}\0${key}`);
-    if (running) return running;
-    const job = ctx.track((async (): Promise<LipSyncStretch> => {
-      const signal = ctx.projectSignal(media.projectId);
+    const running = measuring.get(id);
+    if (running) {
+      // Left to whoever asked for it.
+      if (opts.ahead) return Promise.resolve({ ...stretch, unmeasured: STILL_MEASURING });
+      if (!running.asked) {
+        running.asked = true;
+        pictureLane(ctx).recheck();
+        void faceSamples(ctx, media, stretch, { waitMs: 0 }).catch(() => {});
+      }
+      // A pause stops what was begun ahead of any request, not what a request waits for.
+      return running.job.catch(error => {
+        if (!running.stop.aborted || ctx.projectSignal(media.projectId).aborted) throw error;
+        return measure(stretch);
+      });
+    }
+    const signal = opts.ahead && opts.signal || ctx.projectSignal(media.projectId);
+    const own = { asked: !opts.ahead, stop: signal }, unasked = opts.ahead ? () => !own.asked : undefined;
+    const job = ctx.track(editorFirst.run(unasked, async (): Promise<LipSyncStretch> => {
       const began = performance.now();
       const what = `id=${logId(media.id)} project=${logId(media.projectId)} stretch=${stretch.from}-${stretch.to}`;
       try {
+        signal.throwIfAborted();
         // The faces in the stretch say where the mouth is: found once for the video and kept, as `faces` answers.
-        const found = await faceSamples(ctx, media, stretch, { waitMs: 120_000, signal });
+        const found = await faceSamples(ctx, media, stretch, opts.ahead ? { ahead: true, signal } : { waitMs: 120_000, signal });
+        signal.throwIfAborted();
         // Not kept: asked again, the faces may be found by then.
         if (!found.done) return { ...stretch, unmeasured: found.error ? `Faces couldn't be found: ${found.error}` : STILL_FINDING };
         const face = mouthOf(found.samples, stretch.from, stretch.to);
@@ -248,9 +270,10 @@ export async function lipSync(ctx: Ctx, media: VideoMedia, range: { from?: numbe
         if (!face || face.seconds < length / 2) {
           result = { ...stretch, ...(face && { face }), unmeasured: face ? `A face is in frame for only ${face.seconds.toFixed(1)} of ${length.toFixed(0)} s.` : "No face is in frame." };
         } else {
-          const decoder = await pictureDecoder(ctx.settings().render.hwaccel);
+          const decoder = await readingDecoder(ctx.settings().render.hwaccel);
           const reading = await pictureLane(ctx).run(signal => lipSyncStretch(file, { start: stretch.from, end: stretch.to },
-            { box: face.mouth satisfies CropBox, width, height, fps, maxShift: MAX_SHIFT, decoder, signal, audio: heardAudio(media) }), { signal });
+            { box: face.mouth satisfies CropBox, width, height, fps, maxShift: MAX_SHIFT, decoder, signal, audio: heardAudio(media) }),
+            { signal, priority: () => unasked?.() ? "background" : false });
           const { curve, usableSpeech, ...measured } = reading;
           result = !usableSpeech
             ? { ...stretch, face, unmeasured: "Little or no speech in this stretch." }
@@ -264,16 +287,22 @@ export async function lipSync(ctx: Ctx, media: VideoMedia, range: { from?: numbe
         if (!signal.aborted) ctx.log(`[media] lip-sync ${what} failed after ${humanDuration(performance.now() - began)}: ${clip(error instanceof Error ? error.message : String(error))}`);
         throw error;
       }
-    })(), media.projectId).finally(() => measuring.delete(`${fileKey}\0${key}`));
-    measuring.set(`${fileKey}\0${key}`, job);
+    }), media.projectId, unasked).finally(() => measuring.delete(id));
+    measuring.set(id, Object.assign(own, { job }));
     return job;
   };
 
-  const jobs = stretches.map(s => measure(s).catch((error: unknown): LipSyncStretch =>
-    ({ ...s, unmeasured: `Couldn't measure: ${error instanceof Error ? error.message : String(error)}` })));
+  let before: Promise<unknown> | undefined;
+  const jobs = stretches.map(s => {
+    const job = (before ? before.then(() => measure(s)) : measure(s)).catch((error: unknown): LipSyncStretch =>
+      ({ ...s, unmeasured: `Couldn't measure: ${error instanceof Error ? error.message : String(error)}` }));
+    if (opts.ahead) before = job;
+    return job;
+  });
   const answers: Array<LipSyncStretch | undefined> = stretches.map(() => undefined);
   jobs.forEach((job, i) => void job.then(a => { answers[i] = a; }));
-  await new Promise<void>(resolve => {
+  if (opts.ahead) await Promise.all(jobs);
+  else await new Promise<void>(resolve => {
     const timer = setTimeout(done, opts.waitMs ?? 60_000);
     function done() { clearTimeout(timer); opts.signal?.removeEventListener("abort", done); resolve(); }
     opts.signal?.addEventListener("abort", done, { once: true });

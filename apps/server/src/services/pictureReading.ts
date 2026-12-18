@@ -13,7 +13,8 @@ import type { MediaAsset } from "@scarlet/timeline";
 import type { Ctx } from "../context.js";
 import { atomicWriteFile, errorMessage, rememberLast, round3 } from "../util.js";
 import { clip, throttledPerCtx } from "../logText.js";
-import { machineBusy, pictureDecoder, pictureLane } from "./pictureWork.js";
+import { editorFirst } from "./editorFirst.js";
+import { pictureLane, readingDecoder } from "./pictureWork.js";
 import { previewCopyByTime } from "./previewPictures.js";
 import { wantSourceProxy } from "./sourcePreviews.js";
 
@@ -37,11 +38,17 @@ export interface PictureReading<W> {
   };
   /**
    * Read one window (or group), `start`–`end` source seconds. `unasked` when no request asked for it: it is read behind
-   * those that were. `select` says which of a group's frames are wanted, none of them from `until` on. `turn` is its
-   * place among the windows being read at once, for `withFrames`.
+   * those that were, until one does (`Unasked`). `select` says which of a group's frames are wanted, none of them from
+   * `until` on. `turn` is its place among the windows being read at once, for `withFrames`.
    */
-  read(ctx: Ctx, media: VideoMedia, file: string, window: { index: number; start: number; end: number; unasked?: boolean; select?: (at: number) => boolean; until?: number; turn?: ReadingTurn }, signal: AbortSignal): Promise<W>;
+  read(ctx: Ctx, media: VideoMedia, file: string, window: ReadingWindow & { index: number }, signal: AbortSignal): Promise<W>;
 }
+
+/** Whether nothing has asked yet for what is being read unasked. */
+export type Unasked = () => boolean;
+
+/** What a reading is given to read, and how it goes among the others. */
+export interface ReadingWindow { start: number; end: number; unasked?: Unasked; select?: (at: number) => boolean; until?: number; turn?: ReadingTurn }
 
 /** A window's place among those of its recording being read at once. */
 export interface ReadingTurn {
@@ -90,6 +97,8 @@ interface Recording<W> {
   saving?: Promise<void>;
   /** Tells the reading under way that windows were queued. */
   queued?: () => void;
+  /** Ends what is read that no request has asked for, and settles once the file has been let go. */
+  letGo?: () => Promise<unknown>;
   /** Windows a request asked for. The rest are read unasked, and a pause of the project's media work holds them. */
   asked: Set<number>;
   reading?: Promise<void>;
@@ -189,16 +198,28 @@ export function pictureReader<W>(spec: PictureReading<W>) {
    */
   function readQueued(ctx: Ctx, media: VideoMedia, file: string, state: Recording<W>) {
     if (state.reading) return;
+    const running = new Set<{ asked(): boolean; stop: AbortController; decoding: boolean; done: Promise<void> }>();
+    /** Nobody asked for what is left, which can take the better part of an hour. It doesn't keep the project busy. */
+    const nobodyAsked = () => ![...running].some(r => r.asked()) && !state.queue.some(i => state.asked.has(i));
     state.reading = ctx.track((async () => {
       const kept = await state.kept!;
       const lane = pictureLane(ctx);
-      const running = new Set<{ asked: boolean; decoding: boolean; done: Promise<void> }>();
-      const start = (group: number[], indices: number[], asked: boolean, signal: AbortSignal) => {
-        const ahead = [...running], own = { asked, decoding: true, done: Promise.resolve() };
+      state.letGo = () => {
+        const unasked = [...running].filter(r => !r.asked());
+        state.queue = state.queue.filter(i => state.asked.has(i));
+        for (const r of unasked) r.stop.abort();
+        return Promise.all(unasked.map(r => r.done));
+      };
+      const start = (group: number[], indices: number[], asked: boolean, going: AbortSignal) => {
+        // One nobody asked for yields to the editor's playback, and to every request, until one asks for it.
+        const unasked = asked ? undefined : () => !indices.some(i => state.asked.has(i));
+        const before = [...running].filter(r => r.asked()), stop = new AbortController(), signal = AbortSignal.any([going, stop.signal]);
+        const own = { asked: () => !unasked?.(), stop, decoding: true, done: Promise.resolve() };
         const turn: ReadingTurn = {
-          behind: () => ahead.some(r => r.asked && r.decoding),
+          behind: () => before.some(r => r.decoding),
           decoded() { own.decoding = false; lane.recheck(); },
-          earlier: Promise.all(ahead.map(r => r.done)),
+          // Not for one still unasked: it goes last, and a request would wait behind everything else that was asked for.
+          earlier: Promise.all(before.map(r => r.done)),
         };
         for (const i of indices) state.busy.add(i);
         running.add(own);
@@ -209,14 +230,17 @@ export function pictureReader<W>(spec: PictureReading<W>) {
             // now. Any gaps left for the background share a single pass through this group.
             const select = indices.length === group.length ? undefined
               : { select: (at: number) => indices.includes(Math.floor(at / spec.window)), until: bounds(media, indices.at(-1)!).end };
-            const value = await spec.read(ctx, media, file, {
-              ...bounds(media, group[0]!), end: bounds(media, group.at(-1)!).end, unasked: !asked, turn, ...select,
-            }, signal);
+            const value = await editorFirst.run(unasked, () => spec.read(ctx, media, file, {
+              ...bounds(media, group[0]!), end: bounds(media, group.at(-1)!).end, unasked, turn, ...select,
+            }, signal));
             store(kept, media, indices, value);
             await save(ctx, media, state, kept);
           } catch (error) {
             // A pause stopped a window read unasked. It goes behind the rest, unless a request has asked for it since.
-            if (signal.aborted) { state.queue = [...new Set([...indices.filter(i => state.asked.has(i)), ...state.queue, ...indices])]; return; }
+            if (signal.aborted) {
+              state.queue = [...new Set([...indices.filter(i => state.asked.has(i)), ...state.queue, ...stop.signal.aborted ? [] : indices])];
+              return;
+            }
             state.error = error instanceof Error ? error.message : String(error);
             ctx.log(`[${spec.name}] ${media.id} at ${indices[0]! * spec.window} s: ${state.error}`);
             state.queue = [];
@@ -230,7 +254,7 @@ export function pictureReader<W>(spec: PictureReading<W>) {
       };
       while (state.queue.length || running.size) {
         const index = state.queue[0], asked = index !== undefined && state.asked.has(index);
-        if (index === undefined || running.size >= (asked ? lane.slots : 1)) {
+        if (index === undefined || (asked ? [...running].filter(r => r.asked()).length >= lane.slots : running.size)) {
           await Promise.race([...[...running].map(r => r.done), new Promise<void>(resolve => { state.queued = resolve; })]);
           continue;
         }
@@ -246,18 +270,23 @@ export function pictureReader<W>(spec: PictureReading<W>) {
         start(group, group.filter(i => !kept.chunks[i] && !state.busy.has(i) && state.asked.has(i) === asked), asked, signal);
       }
       await Promise.all([...running].map(r => r.done));
-    })(), media.projectId).finally(() => {
+    })(), media.projectId, nobodyAsked).finally(() => {
       state.reading = undefined;
+      // What a failure or a removal left unread is asked for again by whoever still wants it.
+      state.queue = [];
+      state.asked.clear();
       for (const wake of state.waiters) wake();
     });
   }
 
   /**
    * A range of a video, reading what hasn't been read yet. Waits up to `waitMs` for it, then returns what is ready;
-   * reading carries on in the background.
+   * reading carries on in the background. `ahead` reads it before anything has asked for it (pictureAhead.ts): the range
+   * alone, behind what was asked for, for as long as that takes or until the project's media work is paused. Its `signal`
+   * then ends the reading too, not only the wait.
    */
   async function read(ctx: Ctx, media: VideoMedia, range: { from?: number; to?: number },
-    opts: { waitMs?: number; signal?: AbortSignal; wholeGroups?: boolean } = {}): Promise<PictureReadResult<W>> {
+    opts: { waitMs?: number; signal?: AbortSignal; wholeGroups?: boolean; ahead?: boolean } = {}): Promise<PictureReadResult<W>> {
     if (media.kind !== "video") throw new Error("Only a video has a picture to read.");
     const duration = media.duration;
     if (!duration) throw new Error("The recording is still being prepared. Ask again in a moment.");
@@ -277,18 +306,22 @@ export function pictureReader<W>(spec: PictureReading<W>) {
     const windows = Math.ceil(duration / spec.window);
     // Windows already queued keep their place behind the asked ones.
     const every = Array.from({ length: windows }, (_, i) => i).filter(i => !kept.chunks[i]);
-    if (every.length && (missing().length || !state.reading)) {
-      const first = missing();
-      for (const i of first) state.asked.add(i);
-      state.queue = [...new Set([...first, ...state.queue, ...every])].filter(i => !state.busy.has(i));
+    const first = missing();
+    // It can be told to stop while the recording is looked up: then it begins nothing.
+    const stopped = () => !!opts.ahead && !!opts.signal?.aborted;
+    if (!stopped() && (opts.ahead ? first.length : every.length && (first.length || !state.reading))) {
+      if (!opts.ahead) for (const i of first) state.asked.add(i);
+      state.queue = [...new Set(opts.ahead ? [...state.queue, ...first] : [...first, ...state.queue, ...every])].filter(i => !state.busy.has(i));
       state.error = undefined;
       state.queued?.();
       readQueued(ctx, media, file, state);
+      // One being read unasked may still wait for its turn.
+      if (!opts.ahead) pictureLane(ctx).recheck();
     }
-    if (missing().length) {
+    if (missing().length && !stopped()) {
       const waitMs = opts.waitMs ?? 30_000;
       await new Promise<void>(resolve => {
-        const timer = setTimeout(done, waitMs);
+        const timer = opts.ahead ? undefined : setTimeout(done, waitMs);
         const check = () => { if (!missing().length || !state.reading) done(); };
         function done() { clearTimeout(timer); state.waiters.delete(check); opts.signal?.removeEventListener("abort", done); resolve(); }
         state.waiters.add(check);
@@ -296,6 +329,7 @@ export function pictureReader<W>(spec: PictureReading<W>) {
         check();
       });
     }
+    if (stopped()) await state.letGo?.();
     const window = (i: number) => ({ ...bounds(media, i), value: kept.chunks[i]! });
     const ready = wanted.filter(complete);
     const readSeconds = ready.reduce((n, i) => n + Math.max(0, Math.min(to, (i + 1) * spec.window) - Math.max(from, i * spec.window)), 0);
@@ -336,17 +370,17 @@ export function pictureReader<W>(spec: PictureReading<W>) {
  * With `fromCopy`, the frames come from the recording's verified preview copy when it is at least as tall as they are:
  * a reading of small frames sees in it what it would in the original, and decodes it far sooner. On a machine with
  * five times as much work as cores, a minute of a 4K recording read for its edges took 93 s from the original and 5 s
- * from its 720p copy, and the whole 28-minute recording took 22 minutes inside a pass (2026-11-22). `background` reads
- * behind everything that was asked for. No frame from `until` on is wanted, and `turn` is the window's place among those
- * being read at once: its files wait for those of the windows before it, so what `use` sees comes in the same order as
- * one window at a time.
+ * from its 720p copy, and the whole 28-minute recording took 22 minutes inside a pass (2026-11-22). `unasked` reads
+ * behind everything that was asked for, for as long as it holds. No frame from `until` on is wanted, and `turn` is the
+ * window's place among those being read at once: its files wait for those of the windows before it, so what `use` sees
+ * comes in the same order as one window at a time.
  */
 export async function withFrames<T>(ctx: Ctx, media: VideoMedia, file: string, name: string,
-  frames: { start: number; end: number; fps: number; width: number; height: number; signal: AbortSignal; batch?: number; fromCopy?: boolean; background?: boolean; until?: number; turn?: ReadingTurn },
+  frames: { start: number; end: number; fps: number; width: number; height: number; signal: AbortSignal; batch?: number; fromCopy?: boolean; unasked?: Unasked; until?: number; turn?: ReadingTurn },
   keep: (at: number, rgb: Buffer) => boolean, use: (path: string, times: number[]) => Promise<T>): Promise<T[]> {
   const { start, end, fps, width, height, signal, batch = Infinity, until = Infinity, turn } = frames;
   const lane = pictureLane(ctx);
-  const place = { priority: frames.background ? "background" as const : false, spare: turn?.behind };
+  const place = { priority: () => frames.unasked?.() ? "background" as const : false, spare: turn?.behind };
   const copy = frames.fromCopy ? await lane.run(active => previewCopyByTime(ctx.paths.media(media.projectId), media, height, active),
     { signal, ...place }).catch((error: unknown) => {
     // Asked for with each reading of the recording, so a copy that can't be looked up is logged once a minute.
@@ -355,11 +389,7 @@ export async function withFrames<T>(ctx: Ctx, media: VideoMedia, file: string, n
   }) : undefined;
   // Read from the original this time: the recording's copy is made next, so its later windows read that.
   if (frames.fromCopy && !copy && !signal.aborted) wantSourceProxy(ctx, media.id, name);
-  // CUDA shrinks each frame on the GPU before it comes back to memory. VideoToolbox hands back every 4K frame whole:
-  // ten seconds of a 4K recording took 2.6 s that way and 0.5 s on the CPU (M-series, 2026-11-13), so it decodes an
-  // original only while the machine is too busy to give the CPU's decoder its cores.
-  const gpu = await pictureDecoder(ctx.settings().render.hwaccel);
-  const decoder = gpu === "cuda" || (gpu === "videotoolbox" && machineBusy()) ? gpu : undefined;
+  const decoder = await readingDecoder(ctx.settings().render.hwaccel);
   await mkdir(ctx.paths.tmp, { recursive: true });
   const handed: Array<Promise<T>> = [];
   // Each file is closed once before handing it to `use`.

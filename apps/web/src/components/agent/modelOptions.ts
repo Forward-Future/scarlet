@@ -58,9 +58,9 @@ export function describeModelOptions(
   ] : [];
   const effort = efforts.find(o => o.id === tuning?.effort);
   const dialEffort = effort ?? efforts.find(o => o.id === choice?.defaultEffort);
-  const effortLabel = dialEffort ? optionLabel(dialEffort) + (effort ? "" : " (provider default)") : "Provider default";
-  const effortSummary = dialEffort ? optionLabel(dialEffort) : "Default";
-  const effortTitle = `Thinking effort: ${effortLabel}`;
+  // The level the model runs at, whether or not the editor picked it. Only a provider that doesn't say leaves it unknown.
+  const effortSummary = dialEffort ? optionLabel(dialEffort) : "Not set";
+  const effortTitle = `Thinking effort: ${effortSummary}`;
   const hasOptions = efforts.length > 0 || speedOptions.length > 0;
   const activeSpeedId = tuning?.serviceTier ?? standardSpeed?.id ?? "";
   const speed = speeds.find(o => o.id === tuning?.serviceTier);
@@ -75,7 +75,6 @@ export function describeModelOptions(
     effort,
     dialEffort,
     dialLevel: effortLevel(efforts, dialEffort?.id),
-    effortLabel,
     effortSummary,
     effortTitle,
     hasOptions,

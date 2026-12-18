@@ -9,7 +9,10 @@ import * as ffmpeg from "../render/ffmpeg.js";
 import { pcmWavHeader } from "../transcribe/wordAlign.js";
 import * as diskSpace from "./diskSpace.js";
 import { editorFirst } from "./editorFirst.js";
+import { projectRows } from "../devices/projectSnapshot.js";
+import { pictureReader, type VideoMedia } from "./pictureReading.js";
 import { recordingWav } from "./recordingAudio.js";
+import { removeTrashed } from "./trash.js";
 import { claimProjectCache, clearClaimedCache, missingSource, projectBusy, pruneCaches, segmentFiles, storageProjects } from "./storage.js";
 
 let workspace: ScarletApp;
@@ -425,6 +428,47 @@ it("stops between batches when a project starts work and resumes only for the re
   } finally { pending.mockRestore(); }
   await pruneCaches(ctx, opts);
   expect(readdirSync(ctx.paths.segments(id))).toHaveLength(8);
+});
+
+it("takes a project whose footage is read before anyone asked for it as free to move and clear, until a request waits for that reading", async () => {
+  const { ctx } = workspace;
+  writeFileSync(join(ctx.paths.media(id), "cam.mp4"), "footage");
+  ctx.repos.projects.putMedia(id, { id: "cam", name: "Camera", kind: "video", path: "cam.mp4", duration: 180 }, "ready");
+  const cam = { ...ctx.repos.projects.getMedia("cam")!, projectId: id } as VideoMedia, reading = new Map<number, () => void>();
+  const reader = pictureReader<string>({ name: "test", window: 60, identity: () => "v1",
+    read: (_ctx, _media, _file, { index }, signal) => new Promise((resolve, reject) => {
+      reading.set(index, () => resolve(`window ${index}`));
+      signal.addEventListener("abort", () => reject(signal.reason));
+    }) });
+  const free = () => { expect(projectBusy(ctx, id)).toBe(false); expect(projectRows(ctx, id).media).toHaveLength(1); };
+  const ahead = reader.read(ctx, cam, { to: 60 }, { ahead: true });
+  await vi.waitFor(() => expect(reading.has(0)).toBe(true));
+  free();
+  const asked = reader.read(ctx, cam, { to: 60 });
+  await vi.waitFor(() => expect(projectBusy(ctx, id)).toBe(true));
+  expect(() => projectRows(ctx, id)).toThrow("Wait for the current edit");
+  reading.get(0)!();
+  await Promise.all([ahead, asked]);
+  // The rest of the recording, which that request didn't ask for.
+  await vi.waitFor(() => expect(reading.has(1)).toBe(true));
+  free();
+  reading.get(1)!();
+  await vi.waitFor(() => expect(reading.has(2)).toBe(true));
+  reading.get(2)!();
+});
+
+it.each([true, false])("waits for a reading nobody asked for to let go of its file before a project's folder is deleted (forced: %s)", async force => {
+  const { ctx } = workspace, folder = ctx.paths.project(id);
+  let letGo!: () => void;
+  void ctx.track(new Promise<void>(resolve => { letGo = resolve; }), id, () => true);
+  ctx.repos.projects.softDelete(id);
+  const { deletedAt } = ctx.repos.projects.listDeleted()[0]!;
+  const removed = removeTrashed(ctx, [{ id, deletedAt }], false, { force });
+  await new Promise(resolve => setTimeout(resolve, 100));
+  expect(existsSync(folder)).toBe(true);
+  letGo();
+  await removed;
+  expect(existsSync(folder)).toBe(false);
 });
 
 it("counts a hard-linked playback copy once when measuring and trimming the budget", async () => {

@@ -21,7 +21,9 @@ import { clip as clipText } from "../logText.js";
 import { getReadBackProvider, type TranscriptionProvider } from "../transcribe/index.js";
 import { pcmWavHeader } from "../transcribe/wordAlign.js";
 import { round3 } from "../util.js";
-import { pageWhisperLane } from "./audioWork.js";
+import { pageWhisperLane, whisperLane, type AudioLane } from "./audioWork.js";
+import { editorFirst } from "./editorFirst.js";
+import { availableMemory } from "./machine.js";
 import { recordingWav, type RecordingAudio } from "./recordingAudio.js";
 import { transcriptLanguage } from "./transcriptReader.js";
 
@@ -34,6 +36,8 @@ const SPACER = 1;
 const BATCH_SECONDS = 28;
 /** Cap wall-clock time spent reading back in one check so slower CPUs or CrisperWhisper-only setups never hit tool timeouts. */
 const MAX_READ_BACK_MS = 60_000;
+/** Memory to have free before the second Whisper hears a batch too: a model of its own takes 1.1 GB. */
+const SECOND_WHISPER_ROOM = 4 * 1024 ** 3;
 /** A word this near the join, either side, is the join's: what plays there decides whether the join reads. */
 const NEAR_JOIN = 1.2;
 /** The words either side of the join the transcript says play, compared with what is heard. */
@@ -238,15 +242,18 @@ export async function readBackJoins(ctx: Ctx, project: Project, joins: ReadonlyA
   let timedOut = 0;
   const found: ReadBackJoin[] = [];
   let readCount = 0;
-  const lane = pageWhisperLane(ctx, provider.separateWhisperLane);
-  const readBatch = async (batch: readonly Window[], language: string | undefined) => {
+  const lane = pageWhisperLane(ctx, provider.separateWhisperLane), spare = whisperLane(ctx, provider.separateWhisperLane);
+  /** Whether a lane may hear a batch now. The spare one's Whisper is a second beside the first: only while nothing else wants it and the computer has room. */
+  const open = (reader: AudioLane) => reader === lane || reader.idle && !editorFirst.editorActive() && (availableMemory() ?? 0) >= SECOND_WHISPER_ROOM;
+  const readBatch = async (batch: readonly Window[], language: string | undefined, reader = lane, until = signal) => {
     const { data, starts } = await layOut(batch, audio);
     const wav = join(ctx.paths.tmp, `read-back-${randomUUID()}.wav`);
     try {
       await writeFile(wav, Buffer.concat([pcmWavHeader(data.length), data]));
       // Leave prompt empty so whisper-cli passes `-mc 0` and doesn't carry text context into a repetition loop across joins.
-      const result = await lane.run({ mediaId: batch[0]!.out.mediaId, kind: "page", asked: true }, signal,
-        () => provider.transcribe({ path: wav, tmpDir: ctx.paths.tmp, language, dialogueWindow: {}, signal }));
+      // Asked again here: while the sound was laid out a transcript can have taken the lane, and it keeps it for minutes.
+      const result = await (open(reader) ? reader : lane).run({ mediaId: batch[0]!.out.mediaId, kind: "page", asked: true }, until,
+        () => provider.transcribe({ path: wav, tmpDir: ctx.paths.tmp, language, dialogueWindow: {}, signal: until }));
       const words = result.segments.flatMap(s => s.words).filter(w => w.text.trim());
       const heard = batch.map(() => [] as HeardWord[]);
       for (const w of words) {
@@ -284,13 +291,21 @@ export async function readBackJoins(ctx: Ctx, project: Project, joins: ReadonlyA
         else batches.push({ language, windows: [w] });
       }
     }
-    for (let b = 0; b < batches.length; b++) {
-      signal.throwIfAborted();
-      if (b > 0 && performance.now() - began >= budgetMs) break;
-      const { language, windows: batch } = batches[b]!;
-      await readBatch(batch, language);
-      newlyRead += batch.length;
-    }
+    // A batch is heard the same whichever Whisper reads it, so the one beside the pages' takes some while nothing else
+    // wants it: 45 joins took a median 7.3 s so and 9.2 s one batch at a time (M3 Ultra, 2026-12-16).
+    const stop = new AbortController(), until = AbortSignal.any([signal, stop.signal]);
+    let next = 0;
+    const readFrom = async (reader: AudioLane) => {
+      while (next < batches.length && (next === 0 || performance.now() - began < budgetMs) && open(reader)) {
+        until.throwIfAborted();
+        const { language, windows: batch } = batches[next++]!;
+        await readBatch(batch, language, reader, until);
+        newlyRead += batch.length;
+      }
+    };
+    // One that fails stops the other, and neither is left reading recordings that are let go of below.
+    await Promise.all([...new Set([lane, spare])].map(reader => readFrom(reader).catch(error => stop.abort(error))));
+    until.throwIfAborted();
 
     for (const w of windows) {
       let cached = heardWindows.get(w.key);

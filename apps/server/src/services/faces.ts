@@ -11,7 +11,7 @@ import { audioWorker } from "../transcribe/audioWorker.js";
 import { EYE_MODELS, FACE_MODEL, FACE_SIDE, iou, type Face } from "../transcribe/faceModel.js";
 import { LocalWhisperModel, type PinnedModel } from "../transcribe/localModel.js";
 import { rememberLast } from "../util.js";
-import { pictureReader, r3, readingFrameSize, readingIdentity, withFrames, type ReadingTurn, type VideoMedia } from "./pictureReading.js";
+import { pictureReader, r3, readingFrameSize, readingIdentity, withFrames, type ReadingWindow, type VideoMedia } from "./pictureReading.js";
 
 /** Bump when the reading changes: the model, the sampling or what a frame keeps. Kept readings are read again. 2: the eyes. 3: where they look, up and down. */
 const FACES_VERSION = 3;
@@ -194,11 +194,11 @@ function identity(media: MediaAsset, previous = false) {
  * camera's 720p preview copy the boxes were the same to a hundredth, but how far the eyes look down moved by up to 0.5
  * and crossed the middle on 14 of 279 frames (2026-11-22).
  */
-async function readWindow(ctx: Ctx, media: VideoMedia, file: string, { start, end, unasked, select, until, turn }: { start: number; end: number; unasked?: boolean; select?: (at: number) => boolean; until?: number; turn?: ReadingTurn }, signal: AbortSignal): Promise<FaceSample[]> {
+async function readWindow(ctx: Ctx, media: VideoMedia, file: string, { start, end, unasked, select, until, turn }: ReadingWindow, signal: AbortSignal): Promise<FaceSample[]> {
   const { width, height } = await readingFrameSize(media, file, FACE_SIDE);
   const [model, mesh, blendshapes] = await Promise.all([modelFor(ctx).get(signal), modelFor(ctx, EYE_MODELS.mesh).get(signal), modelFor(ctx, EYE_MODELS.blendshapes).get(signal)]);
-  const batches = await withFrames(ctx, media, file, "faces", { start, end, fps: FACES_FPS, width, height, signal, batch: BATCH_FRAMES, background: unasked, until, turn }, select ?? (() => true), async (frames, times) => {
-    const found = await audioWorker.request<Array<Face[] | null>>({ kind: "faces", frames, width, height, model, eyes: { mesh, blendshapes } }, { signal });
+  const batches = await withFrames(ctx, media, file, "faces", { start, end, fps: FACES_FPS, width, height, signal, batch: BATCH_FRAMES, unasked, until, turn }, select ?? (() => true), async (frames, times) => {
+    const found = await audioWorker.request<Array<Face[] | null>>({ kind: "faces", frames, width, height, model, eyes: { mesh, blendshapes } }, { signal, unasked });
     return times.flatMap((at, i) => found[i] ? [faceSample(at, found[i]!)] : []);
   });
   return batches.flat();
@@ -222,7 +222,7 @@ const MAX_FOLLOWED = 32;
  * `faces` gives one box that holds a face through a span. Waits up to `waitMs`, as `faces` does.
  */
 export async function faceSamples(ctx: Ctx, media: MediaAsset & { projectId: string }, range: { from: number; to: number },
-  opts: { waitMs?: number; signal?: AbortSignal } = {}): Promise<{ samples: FaceSample[]; done: boolean; error?: string }> {
+  opts: { waitMs?: number; signal?: AbortSignal; ahead?: boolean } = {}): Promise<{ samples: FaceSample[]; done: boolean; error?: string }> {
   const read = await reading.read(ctx, media, range, opts);
   return { samples: read.ready.flatMap(w => w.value).filter(s => s.at >= range.from && s.at < range.to), done: read.done, ...(read.error && { error: read.error }) };
 }
@@ -246,7 +246,7 @@ export interface FacesResult {
  * number is the same in any range, and can change only while earlier parts of the video are still being read.
  */
 export async function faces(ctx: Ctx, media: MediaAsset & { projectId: string }, range: { from?: number; to?: number },
-  opts: { waitMs?: number; signal?: AbortSignal } = {}): Promise<FacesResult> {
+  opts: { waitMs?: number; signal?: AbortSignal; ahead?: boolean } = {}): Promise<FacesResult> {
   const read = await reading.read(ctx, media, range, { ...opts, wholeGroups: true });
   // Following the faces through an hour took 50 ms: done again only when more of the video has been read.
   const key = `${ctx.paths.root}\0${media.id}\0${identity(media)}`, windows = read.all.map(w => w.index).join(",");

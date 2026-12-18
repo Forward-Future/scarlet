@@ -9,7 +9,7 @@ import type { Ctx } from "../context.js";
 import { clip, logId, throttledPerCtx } from "../logText.js";
 import { faces, type FaceTrack } from "./faces.js";
 import { r3, type VideoMedia } from "./pictureReading.js";
-import { pictureDecoder, pictureLane } from "./pictureWork.js";
+import { pictureLane, readingDecoder } from "./pictureWork.js";
 
 /** A GPU decoder that fails does so for every stretch and face: its fallback is logged once a minute for each recording. */
 const fellBack = throttledPerCtx();
@@ -116,7 +116,7 @@ export async function mouthActivity(
     return { mediaId: media.id, sampleRate: MOUTH_ACTIVITY_RATE, faces: [], done: found.done, ...(found.error && { error: found.error }) };
   }
 
-  const decoder = await pictureDecoder(ctx.settings().render.hwaccel);
+  const decoder = await readingDecoder(ctx.settings().render.hwaccel);
   const fps = Math.min(media.fps, 30);
   const width = media.width;
   const height = media.height;

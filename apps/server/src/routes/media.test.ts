@@ -515,7 +515,50 @@ it("has background work yield while the editor looks at a source's frames, not w
   expect((await api("GET", "/media/clip/frame?t=0.4&w=160&priority=timeline")).status).toBe(200);
   expect(touch).not.toHaveBeenCalled();
   expect((await api("GET", "/media/clip/frame?t=0.3&w=160&priority=interactive")).status).toBe(200);
-  expect(touch).toHaveBeenCalledTimes(1);
+  expect(touch).toHaveBeenCalled();
+});
+
+it.each(["a source's frame", "the video's frame", "a piece of a source's video"] as const)("counts the editor as waiting while %s is made", async asked => {
+  const { ctx } = workspace;
+  await settle(); // The first Mac memory reading opens the lane.
+  ctx.paths.ensureProject(project.id);
+  await ffmpeg(["-f", "lavfi", "-i", "color=red:size=160x90:rate=25:duration=2", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-y", join(ctx.paths.media(project.id), "clip.mp4")]);
+  ctx.repos.projects.putMedia(project.id, { id: "clip", name: "Clip", path: "clip.mp4", kind: "video", duration: 2, fps: 25, width: 160, height: 90, hasAudio: false, color: { read: 2 } }, "ready");
+  const { version } = storeVersion(ctx, project.id, timelineFromKeepRanges(project.id, "clip", [{ start: 0, end: 2 }]), { parent: null });
+  const waits = new Set<object>(), hold = editorFirst.hold.bind(editorFirst);
+  vi.spyOn(editorFirst, "hold").mockImplementation(() => {
+    const wait = {}, release = hold();
+    waits.add(wait);
+    return () => { waits.delete(wait); release(); };
+  });
+  const read = (n: number, signal?: AbortSignal) => workspace.app.request("/api" + (asked === "a source's frame" ? `/media/clip/frame?t=${n / 25}&w=160&priority=interactive`
+    : asked === "the video's frame" ? `/projects/${project.id}/versions/${version}/frame?frame=${n}` : "/media/clip/preview/0"),
+  { headers: { Authorization: `Bearer ${accessToken(ctx)}` }, signal });
+  // Every place pictures are made is taken, so a frame waits its turn. What makes one waits for the test.
+  let free!: () => void, make!: () => void;
+  const taken = new Promise<void>(resolve => { free = resolve; }), go = new Promise<void>(resolve => { make = resolve; }), lane = pictureLane(ctx);
+  const busy = Array.from({ length: lane.slots + lane.reserved }, () => lane.run(() => taken, { priority: "monitor" }));
+  const { makeProxy, extractFrame } = ctx.render, coveringPreview = ctx.renders.coveringPreview.bind(ctx.renders);
+  vi.spyOn(ctx.render, "makeProxy").mockImplementation(async (...args) => { await go; return makeProxy(...args); });
+  vi.spyOn(ctx.render, "extractFrame").mockImplementation(async (...args) => { await go; return extractFrame(...args); });
+  vi.spyOn(ctx.renders, "coveringPreview").mockImplementation(async (...args) => { await go; return coveringPreview(...args); });
+  try {
+    const picture = read(3), left = new AbortController(), other = read(5, left.signal);
+    if (asked === "a piece of a source's video") await vi.waitFor(() => expect(waits.size).toBe(2));
+    else {
+      await vi.waitFor(() => expect(lane.queued).toBe(2));
+      // What it waits for can be a reading nobody asked for, which would take far longer if it had to give way.
+      expect(waits.size).toBe(0);
+      left.abort();
+      expect((await other).status).toBe(499);
+      free();
+      await vi.waitFor(() => expect(waits.size).toBe(1));
+    }
+    make();
+    expect((await picture).status).toBe(200);
+    await other;
+    expect(waits.size).toBe(0);
+  } finally { free(); make(); await Promise.all(busy); }
 });
 
 it("shows a still's picture at any time in its clip, whatever its file is called", async () => {

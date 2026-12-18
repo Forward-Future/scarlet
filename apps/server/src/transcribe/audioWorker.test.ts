@@ -44,6 +44,7 @@ vi.mock("node:child_process", () => ({
 const fillers = (wav: string): AudioRequest => ({ kind: "fillers", wav, model: "fillers.onnx", origin: 0 });
 const screen = (frames: string): AudioRequest => ({ kind: "screenText", frames, width: 32, height: 32,
   finder: "finder.onnx", reader: "reader.onnx", letters: "letters.txt" });
+const faces = (frames: string): AudioRequest => ({ kind: "faces", frames, width: 32, height: 32, model: "faces.onnx" });
 const wavs = (helper: Helper) => helper.sent.map(message => message.wav);
 /** Each test gets its own queues. */
 const load = async () => (await import("./audioWorker.js")).audioWorker;
@@ -138,6 +139,31 @@ describe("the audio helper's queue", () => {
       helper.reply({ id, result: id });
     }
     expect(await Promise.all(jobs)).toEqual([0, 1, 2, 3]);
+  });
+
+  it("puts what nobody asked for behind what somebody did, until somebody does", async () => {
+    const worker = await load();
+    let asked = false;
+    const jobs = [worker.request(fillers("first")), worker.request(fillers("ahead"), { unasked: () => true }),
+      worker.request(fillers("joined"), { unasked: () => !asked }), worker.request(fillers("asked")), worker.request(screen("asked"))];
+    asked = true;
+    const helper = spawned.helpers[0]!;
+    for (const id of [0, 2, 3, 4, 1]) {
+      expect(helper.sent.at(-1)!.id).toBe(id);
+      helper.reply({ id, result: id });
+    }
+    expect(await Promise.all(jobs)).toEqual([0, 1, 2, 3, 4]);
+  });
+
+  it("sends a request as it stands when its turn comes, not as it was when it joined the line", async () => {
+    const worker = await load();
+    let readers = 4;
+    const jobs = [worker.request(fillers("first")), worker.request({ ...screen("waits"), get readers() { return readers; } })];
+    readers = 1;
+    spawned.helpers[0]!.reply({ id: 0, result: 0 });
+    expect(spawned.helpers[0]!.sent.at(-1)).toEqual({ id: 1, ...screen("waits"), readers: 1 });
+    spawned.helpers[0]!.reply({ id: 1, result: 1 });
+    await Promise.all(jobs);
   });
 
   it("starts one helper on the first request and gives it one request at a time, in order", async () => {
@@ -301,6 +327,78 @@ describe("the audio helper's queue", () => {
     expect(helper!.killed).toEqual([undefined]);
   });
 
+  it("keeps the idle speech helper while more is sure to come for it, and still frees it when memory is short", async () => {
+    machine.cores = 16;
+    machine.gib = 32;
+    const worker = await load();
+    const ask = async (message: AudioRequest, id: number, helper: number) => {
+      const request = worker.request(message);
+      spawned.helpers[helper]!.reply({ id, result: "" });
+      await request;
+    };
+    const [release, other] = [worker.keep(() => true), worker.keep(() => true)];
+    await ask(fillers("a.wav"), 0, 0);
+    await ask(screen("b"), 1, 1);
+    vi.advanceTimersByTime(10 * 60_000);
+    // The screen reader's helper is nobody's to keep.
+    expect(spawned.helpers.map(helper => helper.killed.length)).toEqual([0, 1]);
+    release();
+    release();
+    vi.advanceTimersByTime(60_000);
+    expect(spawned.helpers[0]!.killed).toEqual([]);
+    other();
+    vi.advanceTimersByTime(30_000);
+    expect(spawned.helpers[0]!.killed).toEqual([undefined]);
+
+    const again = worker.keep(() => true);
+    await ask(fillers("c.wav"), 2, 2);
+    expect(worker.releaseIdle()).toBe(true);
+    expect(spawned.helpers[2]!.killed).toHaveLength(1);
+    again();
+  });
+
+  it("frees the speech models half a minute after their last use though footage read ahead keeps the helper going, unless an agent is at work", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+    const worker = await load();
+    let id = 0;
+    const answer = async (job: Promise<unknown>) => { spawned.helpers.at(-1)!.reply({ id: id++, result: 1 }); await job; };
+    const readAhead = async (seconds: number, unasked = () => true) => {
+      for (let i = 0; i < seconds; i++) { vi.advanceTimersByTime(1_000); await answer(worker.request(faces("frames"), { unasked })); }
+    };
+    await answer(worker.request(fillers("import.wav")));
+    await readAhead(29);
+    expect(spawned.helpers).toHaveLength(1);
+    await readAhead(1);
+    expect(spawned.helpers[0]!.killed).toHaveLength(1);
+    // The one that took its place has only the model it uses.
+    await readAhead(60);
+    expect(spawned.helpers).toHaveLength(2);
+    // Whoever asks for something doesn't wait for another to start.
+    await answer(worker.request(fillers("another.wav")));
+    await readAhead(60, () => false);
+    expect(spawned.helpers).toHaveLength(2);
+    worker.wanted = () => true;
+    await answer(worker.request(fillers("pass.wav")));
+    await readAhead(60);
+    expect(spawned.helpers).toHaveLength(2);
+    expect(spawned.helpers[1]!.killed).toHaveLength(0);
+  });
+
+  it("lets a kept helper go half a minute after its memory is wanted elsewhere", async () => {
+    const worker = await load();
+    let spare = true;
+    const release = worker.keep(() => spare);
+    const request = worker.request(fillers("a.wav"));
+    spawned.helpers[0]!.reply({ id: 0, result: "" });
+    await request;
+    vi.advanceTimersByTime(10 * 60_000);
+    expect(spawned.helpers[0]!.killed).toEqual([]);
+    spare = false;
+    vi.advanceTimersByTime(30_000);
+    expect(spawned.helpers[0]!.killed).toEqual([undefined]);
+    release();
+  });
+
   it("does not fail a request made just after the idle helper was stopped when that helper exits", async () => {
     const worker = await load();
     const first = worker.request(fillers("a.wav"));
@@ -403,10 +501,28 @@ describe("the helper's side", () => {
       // Both models share the helper's open sessions.
       expect(aligner.mock.calls[0]![4]).toBe(fillers.mock.calls[0]![3]);
       expect(aligner.mock.calls[0]!.slice(0, 3)).toEqual(["b.wav", "aligner.onnx", "b.json"]);
-      // The helper goes when the engine does.
-      const exit = vi.spyOn(process, "exit").mockImplementation((() => {}) as never);
+    } finally { restore(); vi.restoreAllMocks(); }
+  });
+
+  it("hands on how many batches of screen text may be read at once", async () => {
+    const text = await import("./screenTextModel.js");
+    const read = vi.spyOn(text, "runScreenTextWorker").mockResolvedValue([[]]);
+    const { handlers, sent, restore } = await serve();
+    try {
+      handlers.message!({ id: 1, ...screen("a.rgb"), readers: 4 });
+      handlers.message!({ id: 2, ...screen("b.rgb") });
+      await vi.waitFor(() => expect(sent).toEqual([{ id: 1, result: [[]] }, { id: 2, result: [[]] }]));
+      expect(read.mock.calls.map(args => [args[0], args[7]])).toEqual([["a.rgb", 4], ["b.rgb", undefined]]);
+    } finally { restore(); vi.restoreAllMocks(); }
+  });
+
+  it("goes when the engine does, without winding down threads that run a model", async () => {
+    const { handlers, restore } = await serve();
+    try {
+      const kill = vi.spyOn(process, "kill").mockReturnValue(true), exit = vi.spyOn(process, "exit").mockImplementation((() => {}) as never);
       handlers.disconnect!();
-      expect(exit).toHaveBeenCalledWith(0);
+      expect(kill).toHaveBeenCalledWith(process.pid, "SIGKILL");
+      expect(exit).not.toHaveBeenCalled();
     } finally { restore(); vi.restoreAllMocks(); }
   });
 });

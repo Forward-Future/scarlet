@@ -4,6 +4,7 @@ import { formatDisplayTime, type TimelineDisplayClock } from "../../lib/timeline
 import { errorName, logPath } from "../../lib/appLog";
 import { player } from "../../lib/player";
 import { logId, playbackLog } from "../../lib/playbackLog";
+import { activeVideos, decoded } from "./useMonitorPicture";
 
 const WIDTH = 320;
 // Give a nearby seek a chance to finish while the pointer is moving. Once it
@@ -15,9 +16,27 @@ const METADATA_MS = 3_000;
 // After a decoder error the file is opened again, a little later each time.
 const REOPEN_MS = 2_000;
 const MAX_REOPEN_MS = 60_000;
+// How long a timeline nobody hovers waits for the player's picture before it opens the file anyway.
+const MONITOR_MS = 2_500;
 
 /** A playable file on the displayed timeline's clock, including its edits. */
 export interface HoverVideo { url: string; lastFrame: number }
+
+/** Calls `then` once the page's player shows a picture, or at once if it does or there is none. Returns how to stop. */
+function afterMonitorPicture(then: () => void) {
+  const monitor = document.querySelector<HTMLElement>(".watch-monitor");
+  if (!monitor || activeVideos(monitor).some(decoded)) { then(); return () => {}; }
+  const events = ["loadeddata", "canplay", "seeked"];
+  const look = () => { if (activeVideos(monitor).some(decoded)) finish(); };
+  const timer = window.setTimeout(finish, MONITOR_MS);
+  for (const event of events) monitor.addEventListener(event, look, true);
+  function stop() {
+    window.clearTimeout(timer);
+    for (const event of events) monitor!.removeEventListener(event, look, true);
+  }
+  function finish() { stop(); then(); }
+  return stop;
+}
 
 function unload(video: HTMLVideoElement) {
   if (!video.hasAttribute("src")) return;
@@ -138,13 +157,26 @@ export function ScrubPreview({ start = 0, duration, frameVersion, pictureAspect 
   // Match the picture's long side to the usual preview width. Leave room above the timeline in short windows.
   const pictureWidth = `min(${Math.min(WIDTH, WIDTH * pictureAspect)}px, ${40 * pictureAspect}dvh)`;
 
-  // Read the file's seek index as soon as the timeline has a playable file.
-  // Pointer movement, playhead updates and zoom all share that one decoder.
+  // Read the file's seek index before the first hover. Pointer movement, playhead updates and zoom all share that one
+  // decoder. Opened beside the player, as it was until 2026-12-16, this copy and the review bar's read the same file at
+  // the same moment and held up the player's first picture. A hover doesn't wait.
+  const openFile = useRef<() => void>(undefined);
   useLayoutEffect(() => {
     const el = video.current;
     if (!el || !file) return;
-    el.src = file;
-    return () => unload(el);
+    let stop = () => {};
+    const open = () => {
+      openFile.current = undefined;
+      stop();
+      el.src = file;
+    };
+    openFile.current = open;
+    stop = afterMonitorPicture(open);
+    return () => {
+      openFile.current = undefined;
+      stop();
+      unload(el);
+    };
   }, [file]);
 
   // The page builds `frameAt` again whenever the project or its media change, which they do while videos cache or
@@ -323,6 +355,7 @@ export function ScrubPreview({ start = 0, duration, frameVersion, pictureAspect 
       const width = tip.offsetWidth;
       const left = Math.max(0, Math.min(rect.width - width, offset - width / 2));
       tip.style.transform = `translateX(${left}px)`;
+      if (dragging.current === undefined) openFile.current?.();
       if (dragging.current === undefined ? movie?.show(time) : followMonitor()) return;
       sample();
     }

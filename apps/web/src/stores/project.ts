@@ -34,6 +34,7 @@ import { failure, requestLog } from "../lib/requestLog";
 import { createHeldProjectController, mergeSinceLoad, READ_AGAIN_AFTER_MS, reuseRows, sameVersion, upsert, upsertAnswered, upsertEditingTasks } from "./projectHelpers";
 import { mergeFullRenders, playbackOnLoad, playbackOnMediaUpdate, selectHeadRender, selectRender } from "./projectPlayback";
 import { moveUndoHistory } from "../lib/undo";
+import { askForPreviews, forgetPreviews, noticePreviews } from "./openingPreview";
 import { beginBranchCreate, beginBranchDelete, beginBranchRename, clearVersionPlaces, deleteVersionPlace, renameVersionPlace } from "./versionPlaces";
 import { useUiStore } from "./ui";
 import { onlineAgents, useHostsStore, type OnlineAgent } from "./hosts";
@@ -554,6 +555,7 @@ export const useProjectStore = create<ProjectState>((set, get, store) => {
       dropReadAgain();
       dropHeadAgain();
       dropMediaChecks();
+      forgetPreviews();
       // A read of the working cut that is out was asked before this one: its answer is dropped, so none waits on it.
       headRead = undefined;
       const request = ++projectLoad;
@@ -588,6 +590,8 @@ export const useProjectStore = create<ProjectState>((set, get, store) => {
         const history = () => Promise.all([client.changes(id), client.notes(id), client.tasks(id, undefined, "conversation")]);
         // Fetch the new tab's rail alongside its cut. Both reads follow the subscription so no edits are missed.
         const workspace = client.workspace(id);
+        // A returning tab opens the file it had.
+        if (!same && !restored) askForPreviews(client, id);
         // The engine checks both the file and its inputs. Verify an open movie alongside the
         // workspace so a reconnect never swaps it for a stream just to put the same file back.
         const before = same ? get().current : null;
@@ -752,6 +756,7 @@ export const useProjectStore = create<ProjectState>((set, get, store) => {
       return request;
     },
     applyEvent(ev) {
+      noticePreviews(ev);
       if (opening && "projectId" in ev && opening.id === ev.projectId) {
         opening.events.push(ev);
         return;

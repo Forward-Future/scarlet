@@ -1,20 +1,25 @@
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
+import { z } from "zod/v3";
 import {
   applyOps,
   bulkSweepOnly,
+  Clip,
   isSettled,
   makeMediaClip,
   makeTrack,
   makeTimeMap,
+  readBeside,
   reading,
   readingBetween,
   removedJoins,
   replacedStretches,
+  Seconds,
   settle,
   shareUnchanged,
   timelineDuration,
   Timeline,
   timelineFromKeepRanges,
+  Track,
   unplayedRanges,
   type MediaClip,
   type TimelineOp,
@@ -160,5 +165,138 @@ describe("sharing what two versions have in common", () => {
     const { timeline } = shareUnchanged(before, after);
     expect(timeline).toEqual(after);
     expect(new Set(timeline.tracks[2]!.clips).size).toBe(6);
+  });
+});
+
+describe("a version read beside another", () => {
+  const checked = (saved: unknown) => { const read = Timeline.safeParse(saved); return read.success ? JSON.stringify(read.data) : JSON.stringify(read.error.issues); };
+  const beside = (saved: unknown, prior?: Timeline) => {
+    try {
+      const { timeline, unchanged } = readBeside(saved, prior);
+      const text = JSON.stringify(timeline);
+      // The library keeps the stored text of a version the check changed nothing in.
+      expect(unchanged).toBe(text === JSON.stringify(saved));
+      for (const { clips } of timeline.tracks) expect(new Set(clips).size).toBe(clips.length);
+      return text;
+    } catch (error) { return JSON.stringify((error as z.ZodError).issues); }
+  };
+  /** How many clips were checked by the schema, since this was asked for. */
+  const countChecks = () => {
+    const spy = vi.spyOn(Timeline, "safeParse");
+    onTestFinished(() => spy.mockRestore());
+    return () => {
+      const n = spy.mock.calls.reduce((sum, [saved]) => sum + (saved as Timeline).tracks.reduce((n, track) => n + track.clips.length, 0), 0);
+      spy.mockClear();
+      return n;
+    };
+  };
+  const copy = <T,>(value: T): T => JSON.parse(JSON.stringify(value)) as T;
+
+  it.each([1, 2, 3, 4, 5])("is the same as one checked whole, whichever version it is beside (history %i)", seed => {
+    const versions = history(seed, 12), alone = versions.map(checked);
+    for (const order of [versions, versions.toReversed()]) {
+      let prior: Timeline | undefined;
+      for (const version of order) {
+        expect(beside(copy(version), prior)).toBe(alone[versions.indexOf(version)]);
+        prior = settle(readBeside(copy(version), prior).timeline);
+      }
+    }
+    const shared = versions.map(version => readBeside(copy(version), undefined).timeline);
+    for (const prior of shared) versions.forEach((version, i) => expect(beside(copy(version), prior)).toBe(alone[i]));
+    // None of it changed what it was beside.
+    expect(shared.map(version => JSON.stringify(version))).toEqual(alone);
+  });
+
+  it("checks what a save changed, and a clip a cut only moved for its place alone", () => {
+    const first = readBeside(interview(), undefined).timeline, checks = countChecks();
+    const cut = copy(applyOps(first, [{ op: "rippleDelete", start: 30, end: 31 }]));
+    const clips = cut.tracks.flatMap(track => track.clips), was = new Map(first.tracks.flatMap(track => track.clips.map(clip => [clip.id, JSON.stringify(clip)])));
+    const other = clips.filter(clip => was.get(clip.id) !== JSON.stringify(clip));
+    const moved = other.filter(clip => was.has(clip.id) && was.get(clip.id) === JSON.stringify({ ...clip, timelineIn: (JSON.parse(was.get(clip.id)!) as Clip).timelineIn }));
+    expect([clips.length > other.length, moved.length > 0]).toEqual([true, true]);
+    const second = readBeside(cut, first).timeline;
+    expect(checks()).toBe(other.length - moved.length);
+    // The next version finds the moved ones where this one put them.
+    expect(readBeside(copy(cut), second).timeline).toEqual(cut);
+    expect(checks()).toBe(0);
+  });
+
+  it("reads old and damaged versions as the whole check does, beside any other", () => {
+    const roll = dice(7), whole = (n: number) => Math.floor(roll(n));
+    type Loose = Record<string, unknown>;
+    const damage: ((clip: Loose, clips: unknown[]) => void)[] = [
+      clip => { for (const key of ["enabled", "speed", "opacity", "effects"]) delete clip[key]; },
+      clip => { clip.volume = undefined; },
+      clip => { clip.oldField = { any: "thing" }; },
+      clip => { const { id, ...rest } = clip; for (const key of Object.keys(clip)) delete clip[key]; Object.assign(clip, rest, { id }); },
+      (clip, clips) => { clips.push({ ...clip, volume: 0.25 }); },
+      (clip, clips) => { clips.unshift(copy(clip)); },
+      clip => { clip.timelineIn = Number(clip.timelineIn) + 1; },
+      clip => { clip.timelineIn = Number(clip.timelineIn) + 1; clip.volume = 0.5; },
+      clip => { clip.transform = { x: 0.2 }; },
+      clip => { clip.keyframes = [{ time: 0 }, { time: 1, transform: { x: 3 } }, { time: 2, transform: {} }]; },
+    ];
+    const broken: ((clip: Loose, clips: unknown[]) => void)[] = [
+      clip => { clip.timelineIn = -1; }, clip => { clip.timelineIn = "1"; }, clip => { clip.timelineIn = null; }, clip => { delete clip.timelineIn; },
+      clip => { clip.kind = "other"; }, clip => { delete clip.id; }, clip => { clip.volume = -1; },
+      (_clip, clips) => { clips.push(null); }, (_clip, clips) => { clips.push(5); },
+    ];
+    const saved: unknown[] = [];
+    for (const [round, version] of [...history(8, 10), ...history(9, 10)].entries()) {
+      const old = copy(version) as unknown as { tracks: { clips: Loose[]; [key: string]: unknown }[]; [key: string]: unknown };
+      for (let n = 0; n < 1 + whole(4); n++) {
+        const { clips } = old.tracks[whole(old.tracks.length)]!;
+        if (clips.length) damage[whole(damage.length)]!(clips[whole(clips.length)]!, clips);
+      }
+      if (round % 5 === 1) old.extra = "old";
+      if (round % 5 === 2) old.tracks.push(copy(old.tracks[0]!));
+      if (round % 5 === 3) { delete old.tracks[1]!.muted; old.tracks.push({ id: "bare", kind: "video", name: "No clips" } as never); }
+      saved.push(copy(old));
+      const { clips } = old.tracks[0]!, spoil = broken[round % broken.length]!;
+      if (clips.length) { spoil(clips[whole(clips.length)]!, clips); saved.push(copy(old)); }
+    }
+    const { tracks: _tracks, ...noTracks } = interview();
+    saved.push(noTracks, null, "text", [], { ...noTracks, tracks: {} }, { ...noTracks, tracks: [null, 3, { clips: "none" }] });
+    const alone = saved.map(checked);
+    const good = saved.filter(value => Timeline.safeParse(value).success);
+    expect([good.length > 15, saved.length - good.length > 15]).toEqual([true, true]);
+    for (const prior of [undefined, ...good]) {
+      const next = prior && readBeside(copy(prior), undefined).timeline;
+      saved.forEach((value, i) => expect(beside(copy(value), next), `version ${i}`).toBe(alone[i]));
+    }
+  });
+
+  it("checks a clip again when its last check changed it, once", () => {
+    const old = copy(interview()), clip = old.tracks[0]!.clips[0] as Partial<MediaClip>;
+    delete clip.speed;
+    const first = readBeside(old, undefined).timeline, checks = countChecks();
+    // The library keeps the first one's clip for both, so what the second check found holds for that one.
+    const next = shareUnchanged(first, readBeside(copy(first), first).timeline).timeline;
+    expect(checks()).toBe(1);
+    expect(next.tracks[0]!.clips[0]).toBe(first.tracks[0]!.clips[0]);
+    readBeside(copy(first), next);
+    expect(checks()).toBe(0);
+  });
+
+  it("relies on each clip being checked by itself, and its place apart from the rest of it", () => {
+    // `readBeside` would pass over a rule that compares clips, or a clip's place with the rest of it. Check every clip
+    // there again before adding one here. What is written can have such rules (WritableTimeline). It also keeps the
+    // place a clip was saved with, so the check of a place may refuse one but not change it.
+    const list = (field: z.ZodDefault<z.ZodArray<z.ZodTypeAny>>) => {
+      const { element, _def: { minLength, maxLength, exactLength } } = field.removeDefault();
+      expect([minLength, maxLength, exactLength]).toEqual([null, null, null]);
+      return element;
+    };
+    expect(Timeline).toBeInstanceOf(z.ZodObject);
+    expect(list(Timeline.shape.tracks)).toBe(Track);
+    expect(Track).toBeInstanceOf(z.ZodObject);
+    expect(list(Track.shape.clips)).toBe(Clip);
+    expect(Clip).toBeInstanceOf(z.ZodDiscriminatedUnion);
+    expect(Seconds).toBeInstanceOf(z.ZodNumber);
+    expect(Seconds._def.coerce).toBe(false);
+    for (const kind of Clip.options) {
+      expect(kind).toBeInstanceOf(z.ZodObject);
+      expect(kind.shape.timelineIn).toBe(Seconds);
+    }
   });
 });

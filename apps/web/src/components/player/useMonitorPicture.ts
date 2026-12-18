@@ -4,7 +4,7 @@ import type { ProjectTabState } from "../../stores/projectTabCache";
 
 type Monitor = RefObject<HTMLDivElement | null>;
 const isParked = (video: HTMLVideoElement) => !!video.closest("[hidden], [data-parked]");
-const decoded = (video: HTMLVideoElement) => video.readyState >= 2 && video.videoWidth > 0 && !video.seeking;
+export const decoded = (video: HTMLVideoElement) => video.readyState >= 2 && video.videoWidth > 0 && !video.seeking;
 export function activeVideos(root: HTMLElement | null) {
   return root ? [...root.querySelectorAll("video")].filter(v => !isParked(v)) : [];
 }

@@ -132,6 +132,7 @@ export interface RenderAdapter {
   renderFullCached(project: Project, timeline: Timeline, cacheDir: string, outputPath: string,
     opts: RenderOptions & {
       shortPreviewRuns?: boolean;
+      soundTogether?: boolean;
       beforePictureBatch?(signal: AbortSignal): void | (() => void) | Promise<void | (() => void)>;
       stopBeforeBatch?: AbortSignal;
       onAssembling?(): void;

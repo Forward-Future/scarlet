@@ -25,6 +25,7 @@ import {
   runCapture,
   runFfmpeg,
   runFields,
+  spawnObserver,
   stderrTail,
   withStreamInfoFallback,
 } from "./exec.js";
@@ -235,6 +236,22 @@ describe("failures", () => {
     expect(failureReason(refused)).toMatch(/^\[libx264\] width not divisible by 2 \(15x15\)/);
     // Each run tags its lines with different addresses. The reason reads the same, so repeats can be told.
     expect(failureReason(await encode())).toBe(failureReason(refused));
+  });
+
+  it("rejects when it is cancelled after the command has ended, with some of what it wrote still to be read", async () => {
+    const cancelled = new AbortController(), read: string[] = [], observed = spawnObserver.spawned;
+    const ended = new Promise<void>(resolve => { spawnObserver.spawned = child => child.once("close", () => resolve()); });
+    try {
+      await expect(runCapture(process.execPath, ["-e", "process.stdout.write('one'); setTimeout(() => process.stdout.write('two'), 100)"], {
+        signal: cancelled.signal,
+        async onStdoutChunk(chunk) {
+          read.push(chunk.toString());
+          await ended;
+          cancelled.abort();
+        },
+      })).rejects.toBeInstanceOf(AbortError);
+      expect(read).toHaveLength(1);
+    } finally { spawnObserver.spawned = observed; }
   });
 
   it("rejects with the exit code and error output of a command that fails, and with an abort when cancelled", async () => {

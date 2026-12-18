@@ -86,6 +86,17 @@ async function readMovie(file: string) {
   };
 }
 
+/**
+ * Whether the soundtrack in `file` starts at zero and plays exactly `samples` at `rate`, which is what ffprobe is asked
+ * of one. Starting ffprobe took 40 to 51 ms of a cut's 0.4 s (M3 Ultra, 2026-12-16). Throws for a file FFmpeg writes otherwise.
+ */
+export async function soundLasts(file: string, rate: number, samples: number): Promise<boolean> {
+  const { trak, mdia, scale, movieScale, skip, ticks } = await readMovie(file);
+  const played = inside(trak("edts"))("elst", 28).readUInt32BE(16);
+  return mdia("hdlr", 20).toString("latin1", 16, 20) === "soun" && scale === rate && movieScale === rate
+    && skip >= 0 && played === samples && ticks.reduce((sum, n) => sum + n, 0) >= skip + samples;
+}
+
 /** A sample description without its bit rate, which differs between sections of one format. */
 function format(stsd: Buffer) {
   check(stsd.length >= 102 && stsd.readUInt32BE(12) === 1);

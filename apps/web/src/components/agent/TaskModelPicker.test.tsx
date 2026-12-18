@@ -125,7 +125,7 @@ it("lets the editor select thinking effort and speed with the same tuning dock a
   await show({ value: "codex:gpt-6.2-sol", choices: tunedChoices, onChange });
   expect(trigger().textContent).toContain("gpt-6.2-sol");
   expect(trigger().textContent).toContain("Medium");
-  expect(trigger().title).toBe("Codex · gpt-6.2-sol. Thinking effort: Medium (provider default)");
+  expect(trigger().title).toBe("Codex · gpt-6.2-sol. Thinking effort: Medium");
 
   await open();
   // Standard speed stays inside the drawer.

@@ -446,7 +446,9 @@ export function taskRoutes(ctx: Ctx) {
     if (startedAt !== task.startedAt && !ctx.repos.usage.reported(task.id, startedAt)) {
       throw conflict("unknown_claim", "These tokens name no claim of this task.");
     }
-    ctx.repos.usage.record(task, usage, startedAt);
+    // A working run reports every few seconds. The save that ends it waits for the drive, and covers the reports before it.
+    const record = () => ctx.repos.usage.record(task, usage, startedAt);
+    if (task.state === "claimed" || task.state === "running") ctx.db.unsynced(record); else record();
     // A run reports its totals as it goes. Each report is logged, so the log shows how its context grew between the
     // tool results around it: a pass that read 53.7 million cached tokens left one total and no way to say on what (2026-11-16).
     ctx.log(`[task] usage task=${task.id} input=${usage.inputTokens} cacheRead=${usage.cacheReadTokens} ` +

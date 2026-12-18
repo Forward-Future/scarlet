@@ -22,6 +22,7 @@ import { otherVoiceTurns } from "./otherVoiceTurns.js";
 import { appendTaskEvent, editsDialogue, hasTranscript } from "./tasks.js";
 import { AnalysisCache } from "./analysisCache.js";
 import { askFor, audioLane, pageWhisperLane, whisperLane, type AudioWork } from "./audioWork.js";
+import { editorFirst } from "./editorFirst.js";
 import { emissionStore, emissionStorePaths, recordingWav } from "./recordingAudio.js";
 import { VERBATIM_PROMPT as verbatim } from "../transcribe/saidWords.js";
 import { handOver, SEAM_CONTEXT, segmentsWithin } from "../transcribe/seams.js";
@@ -125,6 +126,8 @@ export function dialogueDetector(ctx: Ctx) {
   const voiceRoleFailures = throttledLog(line => ctx.log(line));
   // SQLite owns completed pages. Share in-flight work and run one cold window at a time.
   const acousticWindows = new AnalysisCache<DialogueDetections>(() => 0, 0, 1);
+  /** The pages CrisperWhisper's second worker reads (`scanAhead`), one at a time too. No other page waits for them here. */
+  const besideWindows = new AnalysisCache<DialogueDetections>(() => 0, 0, 1);
   const keptWindows = new AnalysisCache<DialogueDetections>(r => r.segments.reduce((n, s) => n + 100 * s.words.length, 0), 2 * 1024 * 1024);
   /** `work`: the page's place in the audio lanes, while it is analysed. */
   type Page = { analyzed: Promise<DialogueDetections>; ready: Promise<DialogueDetections>; work?: AudioWork };
@@ -206,8 +209,9 @@ export function dialogueDetector(ctx: Ctx) {
     return { ...policy, workspaceRevision: policy.settings.provider === "elevenlabs" ? elevenLabsWorkspaceRevision(ctx) : undefined };
   }
 
+  /** `beside`: the page is read by a second worker, while the first reads one before it. */
   async function openPage(projectId: string, media: MediaAsset, from: number, to: number, edit?: ScanEdit,
-    policy = scanPolicy(), keptSide?: { audioStream?: number; cachedOnly?: true }): Promise<Page> {
+    policy = scanPolicy(), keptSide?: { audioStream?: number; cachedOnly?: true }, beside = false): Promise<Page> {
     const signal = AbortSignal.any([stops(projectId, edit), policy.signal]);
     signal.throwIfAborted();
     if (edit && !activeEdit(edit)) throw conflict("edit_inactive", "This edit is no longer running.");
@@ -274,7 +278,7 @@ export function dialogueDetector(ctx: Ctx) {
       if (edit && !activeEdit(edit)) throw conflict("edit_inactive", "This edit is no longer running.");
     }
     const transcribeWindow = async (wav: string, prompt?: string) => {
-      const input = { path: wav, tmpDir: ctx.paths.tmp, dialogueWindow: { prompt }, signal };
+      const input = { path: wav, tmpDir: ctx.paths.tmp, dialogueWindow: { prompt }, signal, ...(beside && { ahead: true }) };
       if (!cloud) return provider.transcribe(input);
       const revoked = new AbortController();
       const timer = setInterval(() => {
@@ -296,10 +300,16 @@ export function dialogueDetector(ctx: Ctx) {
     // Once the recording has its words, a page a pass asked for reads its minute beside the transcript's reread
     // (pageWhisperLane). Before then it waits for the transcript's Whisper, as a page read ahead of any pass always
     // does: read beside it, the first page came no sooner, and the words 2 to 3 s later.
-    const whisper = local ? (edit && hasTranscript(ctx, media.id) ? pageWhisperLane : whisperLane)(ctx, provider.separateWhisperLane) : undefined;
+    const whisper = local ? (beside || edit && hasTranscript(ctx, media.id) ? pageWhisperLane : whisperLane)(ctx, provider.separateWhisperLane) : undefined;
     const inLane = <T>(job: () => Promise<T>) => lane.run(work, signal, job);
-    const inWhisperLane = <T>(job: () => Promise<T>) => whisper ? whisper.run(work, signal, job) : job();
-    const analyzed = ctx.track((keptSide ? keptWindows : acousticWindows).get(key, async () => {
+    const inWhisperLane = <T>(job: () => Promise<T>) => {
+      if (!whisper) return job();
+      // CrisperWhisper's second worker may be reading a page ahead in the page lane, and may first have to load its
+      // model. A pass's page doesn't wait for that one while the first worker is free.
+      const first = provider.separateWhisperLane === "crisperwhisper" && !beside ? whisperLane(ctx, provider.separateWhisperLane) : whisper;
+      return (first.idle ? first : whisper).run(work, signal, job);
+    };
+    const analyzed = ctx.track((keptSide ? keptWindows : beside ? besideWindows : acousticWindows).get(key, async () => {
       signal.throwIfAborted();
       const stream = keptSide?.audioStream;
       if (keptSide) {
@@ -613,6 +623,9 @@ export function dialogueDetector(ctx: Ctx) {
    * the editor's playback, and stop with the project's media work. Once a pass reads the recording, its own scan takes
    * over. Only a local reading is made unasked: one sent to a cloud service is paid for by the minute. `wanted` is asked
    * before each page: an edit laid meanwhile can leave the recording silent, and then no pass reads it.
+   *
+   * Where CrisperWhisper may have a second worker (crisperWorker.ts), that one reads a page further on meanwhile. It
+   * isn't given one while the editor is active, while a transcript needs CrisperWhisper or while a pass reads anything.
    */
   async function scanAhead(projectId: string, media: MediaAsset, wanted: () => boolean = () => true) {
     const policy = scanPolicy();
@@ -621,22 +634,47 @@ export function dialogueDetector(ctx: Ctx) {
     if (readingAhead.has(key)) return;
     readingAhead.add(key);
     const end = media.duration;
+    const lane = audioLane(ctx);
     let read = 0;
     try {
       const saved = new Map((await checkpoints(projectId, media, 0, end, policy.settings)).map(p => [p.start, p.end]));
+      /** The pages still to read, in the order a pass reads them. */
+      const left: TimeRange[] = [];
       for (let start = 0; start < end;) {
         const to = Math.min(end, start + 60);
-        if (saved.get(start) !== to) {
-          const lane = audioLane(ctx);
-          if (lane.focusedOn(media.id) || ctx.mediaSignal(projectId).aborted || policy.signal.aborted || !wanted()) break;
-          const result = await (await openPage(projectId, media, start, to, undefined, policy)).ready;
-          // A page that couldn't be saved would be read again, page after page, for nothing.
-          if (result.speakerIssue || result.voiceRoleIssue) break;
-          read++;
-        }
+        if (saved.get(start) !== to) left.push({ start, end: to });
         if (to === end) break;
         start = to - 2;
       }
+      let stopped = false;
+      const failures: unknown[] = [];
+      const failed = (error: unknown) => { stopped = true; failures.push(error); };
+      const goesOn = () => !stopped && !lane.focusedOn(media.id) && !ctx.mediaSignal(projectId).aborted && !policy.signal.aborted && wanted();
+      const readPage = async (page: TimeRange, beside = false) => {
+        try {
+          const result = await (await openPage(projectId, media, page.start, page.end, undefined, policy, undefined, beside)).ready;
+          // A page that couldn't be saved would be read again, page after page, for nothing.
+          if (result.speakerIssue || result.voiceRoleIssue) stopped = true;
+          else read++;
+        } catch (error) { failed(error); }
+      };
+      const { separateWhisperLane } = resolveLocalRuntime(ctx, policy.settings);
+      const two = separateWhisperLane === "crisperwhisper", whisper = whisperLane(ctx, separateWhisperLane);
+      // It takes the third page from here: a second worker that has yet to load its model has that one read by the time
+      // the first gets there, and the last pages would only wait for it.
+      const readBeside = async () => {
+        while (two && left.length > 2 && goesOn() && !editorFirst.editorActive() && !lane.reading() && !whisper.has("transcript")) {
+          await readPage(left.splice(2, 1)[0]!, true);
+        }
+      };
+      let beside: Promise<void> | undefined;
+      while (left.length && goesOn()) {
+        const page = readPage(left.shift()!);
+        beside ??= readBeside().catch(failed).finally(() => { beside = undefined; });
+        await page;
+      }
+      await beside;
+      if (failures.length) throw failures[0];
     } finally {
       readingAhead.delete(key);
       if (read) ctx.log(`[dialogue-scan] ${media.id}: read ${read} page${read === 1 ? "" : "s"} ahead of any pass`);

@@ -234,7 +234,7 @@ it("reads a shared version once when counting consecutive requests in the librar
   expect(reread).not.toHaveBeenCalled();
   db.exec("DELETE FROM timeline_versions WHERE version = 'v3'");
   fresh.projects.summaries(id);
-  expect(reread).toHaveBeenCalledWith(id, "v3");
+  expect(reread.mock.calls.map(([project, version]) => [project, version])).toContainEqual([id, "v3"]);
 });
 
 it("counts unkept flagged edits and to-do markers on approved changes, updates when kept/unkept, and scopes by active branch", () => {

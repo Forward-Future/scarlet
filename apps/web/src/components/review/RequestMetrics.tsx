@@ -9,6 +9,7 @@ import { keyboardFocused } from "../../lib/focusRing";
 import { useFloatingPosition } from "../../lib/uiHooks";
 import { useHostsStore } from "../../stores/hosts";
 import { useProjectStore } from "../../stores/project";
+import { optionLabel } from "../agent/modelOptions";
 
 /**
  * Hovering or focusing the count shows the token breakdown and estimated API cost.
@@ -113,8 +114,8 @@ export function Tokens({ usage, className, time, details = [], quiet = false }: 
     </span>, document.body)}</>;
 }
 
-/** What the note says for a run whose model wasn't reported. */
-const NO_MODEL = "Not recorded";
+/** What the note says for a run whose model or effort wasn't reported. */
+const NOT_RECORDED = "Not recorded";
 
 /**
  * A run's model by the name the editor knows it by, through the shared display-name function: the name a signed-in
@@ -169,8 +170,9 @@ export function RequestMetrics({ attempts, events, quiet }: { attempts: readonly
     if (!report) continue;
     const ran = report.models?.length ? report.models : task.model ? [task.model] : [];
     for (const model of ran) models.add(runModelName(hosts, task.agent, model));
-    if (!ran.length) models.add(NO_MODEL);
-    efforts.add(task.effort ? task.effort.charAt(0).toUpperCase() + task.effort.slice(1) : "Default");
+    if (!ran.length) models.add(NOT_RECORDED);
+    const effort = task.effort ?? task.hostDefaultEffort;
+    efforts.add(effort ? optionLabel({ id: effort }) : NOT_RECORDED);
   }
   return <Tokens usage={usage} time={time} quiet={quiet} className="unit-tokens" details={[
     [models.size > 1 ? "Models" : "Model", [...models].join(", ")],

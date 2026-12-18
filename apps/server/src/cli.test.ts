@@ -117,6 +117,15 @@ it("stops with a safe, distinct exit code when Windows refuses the library priva
   expect(out.some(line => line.startsWith("SCARLET_READY"))).toBe(false);
 });
 
+it("prepares new footage in the background and reads its pictures ahead", async ({ onTestFinished }) => {
+  const createApp = vi.fn(() => { throw new Error("no further"); });
+  vi.doMock("./app.js", () => ({ createApp }));
+  onTestFinished(() => vi.doUnmock("./app.js"));
+  await engine("serve", "--solo", "--data", directory);
+  await vi.waitFor(() => expect(createApp).toHaveBeenCalledWith(expect.objectContaining({ prepareSourceProxies: true, readPicturesAhead: true })), { timeout: 10_000 });
+  await vi.waitFor(() => expect(exits).toHaveLength(1), { timeout: 10_000 });
+});
+
 it("signals permanent library damage separately so the desktop can stop restarting", async () => {
   // Damage an existing private library. Windows refuses to take ownership of a shared
   // folder containing an unrecognizable database before SQLite can check it.
@@ -352,14 +361,15 @@ it("prints an agent's models as JSON, null when it has none to list, and why whe
     .mockRejectedValueOnce(new Error("spawn /usr/local/bin/claude EACCES"));
   await engine("model-catalog", "claude", "/usr/local/bin/claude");
   await vi.waitFor(() => expect(out).toEqual(['{"models":["opus"],"model":"opus"}']));
-  expect(workers.discoverModels).toHaveBeenCalledWith("claude", "/usr/local/bin/claude", process.env);
+  expect(workers.discoverModels).toHaveBeenCalledWith("claude", "/usr/local/bin/claude", process.env, []);
   vi.resetModules();
   await engine("model-catalog", "gemini", "/usr/local/bin/gemini");
   await vi.waitFor(() => expect(out.at(-1)).toBe("null"));
   expect(process.exitCode).toBeUndefined();
   vi.resetModules();
-  await engine("model-catalog", "claude", "/usr/local/bin/claude");
+  await engine("model-catalog", "claude", "/usr/local/bin/claude", "added-model");
   await vi.waitFor(() => expect(process.exitCode).toBe(1));
+  expect(workers.discoverModels).toHaveBeenLastCalledWith("claude", "/usr/local/bin/claude", process.env, ["added-model"]);
   expect(err).toEqual(["[models] claude: spawn /usr/local/bin/claude EACCES"]);
 });
 

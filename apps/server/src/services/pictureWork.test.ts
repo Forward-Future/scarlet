@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { renderLog } from "@scarlet/render";
-import { frameDecoder, framePriority, machineBusy, pictureDecoder, PictureLane, pictureLane } from "./pictureWork.js";
+import { frameDecoder, framePriority, machineBusy, pictureDecoder, PictureLane, pictureLane, readingDecoder } from "./pictureWork.js";
 
 function gate() {
   let open!: () => void;
@@ -96,6 +96,26 @@ describe("picture lane", () => {
     expect(started).toEqual(["rest 1", "still", "agent 1", "agent 2", "rest 2"]);
   });
 
+  it("moves a waiting reading up once a request asks for it", async () => {
+    const lane = new PictureLane(1);
+    const started: string[] = [];
+    let asked = false;
+    const add = (name: string, priority: NonNullable<Parameters<PictureLane["run"]>[1]>["priority"] = false) => {
+      const g = gate();
+      const done = lane.run(async () => { started.push(name); await g.opened; }, { priority });
+      return { release: g.open, done };
+    };
+    const jobs = [add("agent 1"), add("ahead", () => "background"), add("joined", () => asked ? false : "background"), add("agent 2")];
+    await tick();
+    asked = true;
+    lane.recheck();
+    jobs.push(add("agent 3"));
+    const [agent1, ahead, joined, agent2, agent3] = jobs;
+    // Asked for after the second frame and before the third, it is read between them.
+    for (const job of [agent1!, agent2!, joined!, agent3!, ahead!]) { job.release(); await job.done; await tick(); }
+    expect(started).toEqual(["agent 1", "agent 2", "joined", "agent 3", "ahead"]);
+  });
+
   it("starts one more window of a reading only while a slot stays free after it, and not while the editor looks", async () => {
     let now = 0, behind = true;
     const lane = new PictureLane(3, 1, () => now);
@@ -176,6 +196,13 @@ describe("picture lane", () => {
     expect(await pictureDecoder("nvenc")).toBe("cuda");
     expect(await pictureDecoder("videotoolbox")).toBe("videotoolbox");
     if (process.platform === "darwin") expect(await pictureDecoder("auto")).toBe("videotoolbox");
+  });
+
+  it("measures footage on a Mac's CPU while that has room, and on an NVIDIA GPU always", async () => {
+    expect(await readingDecoder("none", true)).toBeUndefined();
+    expect(await readingDecoder("nvenc", false)).toBe("cuda");
+    expect(await readingDecoder("videotoolbox", false)).toBeUndefined();
+    expect(await readingDecoder("videotoolbox", true)).toBe("videotoolbox");
   });
 
   it("sends the agent's frames to a Mac's media engine only while the editor looks at pictures", async () => {

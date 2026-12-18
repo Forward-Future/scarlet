@@ -2879,7 +2879,7 @@ describe("tool annotations", () => {
   // Every tool that saves an edit, a recommendation, a file or a message to the editor. A harness may retry or
   // run the others in parallel without asking, so a new tool is placed here or among the reads on purpose.
   const writes = ["timeline_propose", "timeline_first_cut", "timeline_sync_multicam", "timeline_switch_cameras", "timeline_crossfade_audio", "timeline_transition", "timeline_framing", "timeline_picture_sync", "version_create", "captions_generate", "captions_import_srt", "dialogue_apply_cuts", "dialogue_check_repeats", "dialogue_review_save",
-    "dialogue_revise_cut", "edit_flag", "note_reply", "note_resolve", "render_request", "screen_area", "task_log", "task_question", "hand_off", "learning_suggest", "skill_save_from_change", "skill_save_edit", "asset_add", "lut_create", "export_otio",
+    "dialogue_revise_cut", "edit_flag", "note_reply", "note_resolve", "render_request", "screen_area", "task_log", "task_question", "learning_suggest", "skill_save_from_change", "skill_save_edit", "asset_add", "lut_create", "export_otio",
     "graphic_render", "image_generate", "image_prepare_references", "image_submit", "style_guide_save", "style_guide_update", "style_guide_preview_render", "style_guide_preview_backdrop", "style_guide_sound_import", "style_guide_media_import", "transcript_fix",
     "learn_save_draft", "learn_preview_render", "media_find", "media_import", "narration_generate",
     "edit_manage", "mix_manage", "version_restore", "task_manage", "project_update", "media_manage", "note_manage", "learning_manage", "skill_manage", "style_guide_manage", "settings_update", "export_manage"];
@@ -2977,7 +2977,7 @@ describe("tool annotations", () => {
 
   it("marks exactly the tools that change something as writes, and nothing as destructive", () => {
     expect(every.filter(name => !toolAnnotations(name).readOnlyHint).sort()).toEqual([...writes].sort());
-    for (const name of every.filter(n => n !== "web_image" && n !== "web_capture" && n !== "web_video" && !n.startsWith("narration_"))) {
+    for (const name of every.filter(n => n !== "web_image" && n !== "web_capture" && n !== "web_video" && n !== "hand_off" && !n.startsWith("narration_"))) {
       const a = toolAnnotations(name);
       // A read may be repeated; a write may not, and every edit stays reversible.
       expect(a).toMatchObject({ idempotentHint: a.readOnlyHint, destructiveHint: false, openWorldHint: false });
@@ -2988,6 +2988,9 @@ describe("tool annotations", () => {
     expect(toolAnnotations("web_video")).toEqual({ readOnlyHint: true, destructiveHint: false, idempotentHint: false, openWorldHint: true });
     expect(toolAnnotations("narration_options")).toEqual(toolAnnotations("web_image"));
     expect(toolAnnotations("narration_generate")).toEqual({ readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true });
+    // A hand-off saves nothing itself: another model's run does. Claude Code starts the calls of one message together
+    // only when they are reads, and the tool asks for independent hand-offs to be launched together.
+    expect(toolAnnotations("hand_off")).toEqual({ readOnlyHint: true, destructiveHint: false, idempotentHint: false, openWorldHint: false });
     // A name Scarlet doesn't know is never taken for a read.
     expect(toolAnnotations("timeline_delete_everything").readOnlyHint).toBe(false);
   });

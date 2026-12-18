@@ -1,16 +1,18 @@
+import { existsSync } from "node:fs";
 import { copyFile, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import * as ffmpeg from "../render/ffmpeg.js";
 import { FfmpegError } from "../render/ffmpeg.js";
 import { crisperWorker, type CrisperRequest } from "./crisperWorker.js";
+import * as recordingAudio from "../services/recordingAudio.js";
 import { decodedRecording } from "../services/recordingAudio.js";
 import { newId } from "@scarlet/timeline";
 import { bundledWhisperOnGpu, helperCanRead, parseWhisperJson, WhisperCppProvider, whisperThreads } from "./whispercpp.js";
 import { whisperWorker, type WhisperRequest } from "./whisperWorker.js";
 import { seamWindows } from "./seams.js";
-import type { TranscribeResult } from "./index.js";
+import type { TranscribeInput, TranscribeResult } from "./index.js";
 
 afterEach(() => { vi.restoreAllMocks(); });
 
@@ -546,6 +548,262 @@ it("gives the CrisperWhisper adapter, which reads a whole recording in one run, 
     // whisper-cli's windows write two minutes each, and read 8 s on past both ends.
     expect(await windows(new WhisperCppProvider({ binary: "whisper-cli" }))).toEqual([128, 136, 136, 136, 136, 108]);
   } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
+describe("reading two CrisperWhisper windows of a recording at once", () => {
+  const seconds = 1500;
+  let dir: string, recording: string;
+  beforeAll(async () => {
+    dir = await mkdtemp(join(tmpdir(), "scarlet-crisper-pairs-"));
+    recording = join(dir, "recording.wav");
+    // Pauses near ten and twenty minutes, so the windows don't end on the ten-minute mark.
+    await writeFile(recording, clockWav(seconds, [[602, 603], [1199, 1200]]));
+  });
+  afterAll(async () => { await rm(dir, { recursive: true, force: true }); });
+
+  type Window = { from: number; ahead?: boolean; language?: string; signal?: AbortSignal; onProgress?: (fraction: number) => void;
+    end(): void; fail(error: Error): void };
+  /** A provider whose windows end when the test says so, and each a moment after the one before when they are stopped.
+   * `peak` is the most it read at once. */
+  function reader(options: { readAhead?: boolean; language?: string } = {}) {
+    const windows: Window[] = [], state = { peak: 0, reading: 0 };
+    const provider = new WhisperCppProvider({ binary: "python", model: "model.safetensors", crisperScript: "crisper_cli.py", language: "en", ...options });
+    vi.spyOn(provider, "transcribeWav").mockImplementation(async (path, _tmp, signal, language, _prompt, onProgress, _dictation, ahead) => {
+      const window = await readFile(path), { segments } = await windowReading(path, seconds);
+      state.peak = Math.max(state.peak, ++state.reading);
+      try {
+        await new Promise<void>((resolve, reject) => {
+          signal?.throwIfAborted();
+          const late = 40 * windows.length;
+          signal?.addEventListener("abort", () => setTimeout(() => reject(signal.reason), late), { once: true });
+          windows.push({ from: (window.readInt16LE(44) - 1000) / 10, ahead, language, signal, onProgress, end: resolve, fail: reject });
+        });
+      } finally { state.reading--; }
+      return { language: "en", modelLabel: "example/model", segments };
+    });
+    return { provider, windows, state };
+  }
+  type Saved = Array<{ through: number; fraction?: number; words: string[] }>;
+  const said = (segments: TranscribeResult["segments"]) => segments.map(({ id: _id, ...segment }) => segment);
+  const words = (segments: TranscribeResult["segments"]) => segments.flatMap(s => s.words.map(w => `${w.text}@${w.start.toFixed(3)}-${w.end.toFixed(3)}`));
+  function reading({ provider }: ReturnType<typeof reader>, extra: Partial<TranscribeInput> & { through?: number; result?: TranscribeResult } = {}) {
+    vi.spyOn(ffmpeg, "extractWav").mockImplementation(async (_file, path) => copyFile(recording, path));
+    const saved: Saved = [], progress: number[] = [], chunks: TranscribeResult[] = [];
+    const { through = 0, result = { segments: [] }, ...input } = extra;
+    const done = provider.transcribe({ path: "interview.mov", tmpDir: dir, duration: seconds, onProgress: f => progress.push(f), ...input,
+      checkpoint: { through, result, save(at, chunk, fraction) { chunks.push(chunk); saved.push({ through: at, fraction, words: words(chunk.segments) }); } } });
+    done.catch(() => {});
+    return { done, saved, progress, chunks };
+  }
+  const waits = (windows: Window[], count: number) => vi.waitFor(() => expect(windows).toHaveLength(count), { timeout: 10_000 });
+  /** What one window after another gives: the reading every other computer makes. */
+  async function oneByOne(options: { language?: string } = {}) {
+    const one = reader(options), run = reading(one);
+    for (let i = 1; i <= 3; i++) { await waits(one.windows, i); one.windows[i - 1]!.end(); }
+    return { ...run, result: await run.done, windows: one.windows, peak: one.state.peak };
+  }
+  const leftovers = async () => (await readdir(dir)).filter(name => name !== "recording.wav");
+
+  it("joins and saves them in order, whichever ends first, as one after another would", async () => {
+    const plain = await oneByOne();
+    expect(plain.peak).toBe(1);
+    expect(plain.windows.map(w => w.ahead)).toEqual([undefined, undefined, undefined]);
+
+    const two = reader({ readAhead: true }), run = reading(two);
+    await waits(two.windows, 2);
+    two.windows[1]!.end();
+    await new Promise(resolve => setTimeout(resolve, 100));
+    // The second window's words wait for the first's, and the third for a free place.
+    expect(run.saved).toEqual([]);
+    expect(two.windows).toHaveLength(2);
+    two.windows[0]!.end();
+    await waits(two.windows, 3);
+    two.windows[2]!.end();
+    const result = await run.done;
+    expect(said(result.segments)).toEqual(said(plain.result.segments));
+    expect(result).toMatchObject({ language: plain.result.language, modelLabel: plain.result.modelLabel });
+    expect(run.saved).toEqual(plain.saved);
+    expect(run.chunks.map(({ language, modelLabel }) => ({ language, modelLabel }))).toEqual(plain.chunks.map(({ language, modelLabel }) => ({ language, modelLabel })));
+    expect(two.windows.map(w => w.from)).toEqual(plain.windows.map(w => w.from));
+    expect(two.windows.map(w => w.language)).toEqual(["en", "en", "en"]);
+    // What is read before its turn says so.
+    expect(two.windows.map(w => w.ahead)).toEqual([undefined, true, true]);
+    expect(two.state.peak).toBe(2);
+    expect(await leftovers()).toEqual([]);
+  });
+
+  it("goes on with the next window while the one before it is still read", async () => {
+    const two = reader({ readAhead: true }), run = reading(two);
+    await waits(two.windows, 2);
+    two.windows[0]!.end();
+    await waits(two.windows, 3);
+    expect(two.windows[2]!.ahead).toBe(true);
+    expect(run.saved.at(-1)!.through).toBeLessThan(603);
+    two.windows[2]!.end();
+    two.windows[1]!.end();
+    expect((await run.done).segments.flatMap(s => s.words)).toHaveLength(seconds - 1);
+  });
+
+  it("reads the first window alone until it says which language is spoken, and tells the rest", async () => {
+    const plain = await oneByOne({ language: "auto" });
+    const two = reader({ readAhead: true, language: "auto" }), run = reading(two);
+    await waits(two.windows, 1);
+    await new Promise(resolve => setTimeout(resolve, 100));
+    expect(two.windows).toHaveLength(1);
+    two.windows[0]!.end();
+    await waits(two.windows, 3);
+    two.windows[2]!.end();
+    two.windows[1]!.end();
+    expect(said((await run.done).segments)).toEqual(said(plain.result.segments));
+    expect(two.windows.map(w => w.language)).toEqual([undefined, "en", "en"]);
+    expect(run.saved).toEqual(plain.saved);
+
+    // A resumed recording has its language from what was saved.
+    const saved = run.saved[0]!, resumed = reader({ readAhead: true, language: "auto" });
+    const rest = reading(resumed, { through: saved.through, result: run.chunks[0] });
+    await waits(resumed.windows, 2);
+    expect(resumed.windows.map(w => w.language)).toEqual(["en", "en"]);
+    for (const window of resumed.windows) window.end();
+    await rest.done;
+  });
+
+  it("says once which language a recording is in, as soon as it is decoded and that is known", async () => {
+    const wav = join(dir, "kept.wav");
+    const told = (options: Parameters<typeof reader>[0], extra: Parameters<typeof reading>[1] = {}) => {
+      const said: Array<{ language: string; decoded: boolean; ended: number }> = [], two = reader({ readAhead: true, ...options });
+      const run = reading(two, { keepWavAt: wav, ...extra, onLanguage: language => {
+        said.push({ language, decoded: existsSync(wav), ended: run.saved.length });
+      } });
+      const finish = async () => {
+        for (let i = 0; i < 3 - (extra.through ? 1 : 0); i++) {
+          await vi.waitFor(() => expect(two.windows.length).toBeGreaterThan(i), { timeout: 10_000 });
+          two.windows[i]!.end();
+        }
+        await run.done;
+        await rm(wav);
+        return said;
+      };
+      return { ...run, windows: two.windows, said, finish };
+    };
+    const named = told({ language: "en" });
+    await waits(named.windows, 2);
+    expect(named.said).toEqual([{ language: "en", decoded: true, ended: 0 }]);
+    expect(await named.finish()).toHaveLength(1);
+
+    const heard = told({ language: "auto" });
+    await waits(heard.windows, 1);
+    expect(heard.said).toEqual([]);
+    expect(await heard.finish()).toEqual([{ language: "en", decoded: true, ended: 1 }]);
+
+    const resumed = told({ language: "auto" }, { through: heard.saved[0]!.through, result: heard.chunks[0] });
+    expect(await resumed.finish()).toEqual([{ language: "en", decoded: true, ended: 0 }]);
+  });
+
+  it("keeps what came before a window that fails, whichever ends first, and stops the other", async () => {
+    const plain = await oneByOne();
+    const later = reader({ readAhead: true }), run = reading(later);
+    await waits(later.windows, 2);
+    later.windows[1]!.fail(new Error("the second window failed"));
+    await new Promise(resolve => setTimeout(resolve, 50));
+    // The first goes on to its end and is saved, as when the second came after it.
+    later.windows[0]!.end();
+    await expect(run.done).rejects.toThrow("the second window failed");
+    expect(run.saved).toEqual(plain.saved.slice(0, 1));
+    expect(later.state.reading).toBe(0);
+
+    const earlier = reader({ readAhead: true }), other = reading(earlier);
+    await waits(earlier.windows, 2);
+    earlier.windows[0]!.fail(new Error("the first window failed"));
+    await expect(other.done).rejects.toThrow("the first window failed");
+    expect(other.saved).toEqual([]);
+    expect(earlier.windows[1]!.signal!.aborted).toBe(true);
+    expect(earlier.state.reading).toBe(0);
+    expect(earlier.windows).toHaveLength(2);
+    expect(await leftovers()).toEqual([]);
+  });
+
+  it("begins a window in its turn when it couldn't be begun early, and keeps what came before one that can't be begun at all", async () => {
+    const plain = await oneByOne();
+    // The disk is full while the first window is read, and has room again once it is done.
+    const real = recordingAudio.decodedRecording;
+    const failures = (count: number) => {
+      vi.spyOn(recordingAudio, "decodedRecording").mockImplementation(async wav => {
+        const audio = await real(wav);
+        return { ...audio, async writeWindow(target, from, to) {
+          if (from > 500 && count-- > 0) { await writeFile(target, "partial"); throw new Error("no space left on device"); }
+          return audio.writeWindow(target, from, to);
+        } };
+      });
+    };
+    failures(1);
+    const two = reader({ readAhead: true }), run = reading(two);
+    await waits(two.windows, 1);
+    await new Promise(resolve => setTimeout(resolve, 100));
+    expect(two.windows).toHaveLength(1);
+    two.windows[0]!.end();
+    await waits(two.windows, 3);
+    two.windows[1]!.end();
+    two.windows[2]!.end();
+    expect(said((await run.done).segments)).toEqual(said(plain.result.segments));
+
+    failures(Infinity);
+    const full = reader({ readAhead: true }), stopped = reading(full);
+    await waits(full.windows, 1);
+    full.windows[0]!.end();
+    await expect(stopped.done).rejects.toThrow("no space left on device");
+    expect(stopped.saved).toEqual(plain.saved.slice(0, 1));
+    expect(await leftovers()).toEqual([]);
+  });
+
+  it("stops both when it is cancelled, and resumes to the words it would have resumed to one at a time", async () => {
+    const stop = new AbortController(), two = reader({ readAhead: true }), run = reading(two, { signal: stop.signal });
+    await waits(two.windows, 2);
+    two.windows[0]!.end();
+    await waits(two.windows, 3);
+    stop.abort(new Error("cancelled"));
+    await expect(run.done).rejects.toThrow("cancelled");
+    expect(two.state.reading).toBe(0);
+    expect(run.saved).toHaveLength(1);
+    expect(await leftovers()).toEqual([]);
+
+    const resume = async (readAhead: boolean) => {
+      const again = reader({ readAhead }), rest = reading(again, { through: run.saved[0]!.through, result: run.chunks[0] });
+      for (let i = 0; i < 2; i++) {
+        await vi.waitFor(() => expect(again.windows.length).toBeGreaterThan(i), { timeout: 10_000 });
+        again.windows[i]!.end();
+      }
+      return { segments: said((await rest.done).segments), saved: rest.saved };
+    };
+    const resumed = await resume(true);
+    expect(resumed).toEqual(await resume(false));
+    // Whisper can leave out a window's first word, and a resumed one begins at another word (seams.ts). Nothing else differs.
+    const whole = words((await oneByOne()).result.segments), again = words(resumed.segments);
+    expect(again.filter(word => !whole.includes(word))).toEqual([]);
+    expect(whole.filter(word => !again.includes(word)).length).toBeLessThanOrEqual(1);
+  });
+
+  it("reports how far both have come, without going back when a window is begun again", async () => {
+    const two = reader({ readAhead: true }), run = reading(two);
+    await waits(two.windows, 2);
+    const [first, second] = two.windows;
+    first!.onProgress!(0.5);
+    const alone = run.progress.at(-1)!;
+    second!.onProgress!(0.5);
+    expect(run.progress.at(-1)! - alone).toBeCloseTo(300 / seconds, 1);
+    second!.onProgress!(0);
+    second!.onProgress!(0.75);
+    first!.onProgress!(1);
+    first!.end();
+    await waits(two.windows, 3);
+    second!.onProgress!(1);
+    two.windows[2]!.onProgress!(0.2);
+    second!.end();
+    two.windows[2]!.onProgress!(1);
+    two.windows[2]!.end();
+    await run.done;
+    expect(run.progress).toEqual([...run.progress].sort((a, b) => a - b));
+    expect(run.progress.at(-1)).toBe(1);
+  });
 });
 
 it("returns empty segments without spawning whisper-cli for a zero-sample WAV", async () => {

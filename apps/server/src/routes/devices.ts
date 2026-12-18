@@ -45,7 +45,11 @@ export function deviceRoutes(ctx: Ctx, access: MediaAccess) {
     return c.json(linked);
   };
   // Bound the live Tailscale status wait so slow helper startup (such as Windows cold boot) still reports remembered peers immediately.
-  r.get("/", async c => view(c, await devices(ctx).view({ maxWaitMs: 300 })));
+  // `wait` (seconds) holds the answer while this computer's own link is starting, and for nothing else.
+  r.get("/", async c => {
+    const wait = Math.max(0, Math.min(5, optionalNumberParam(c.req.query("wait"), "wait") ?? 0));
+    return view(c, await devices(ctx).view({ maxWaitMs: 300, startWaitMs: wait * 1000, signal: c.req.raw.signal }));
+  });
   async function discover(c: Context<AppEnv>) {
     if (!c.var.editor || fromLinkedComputer()) throw forbidden();
     const view = await devices(ctx).view();

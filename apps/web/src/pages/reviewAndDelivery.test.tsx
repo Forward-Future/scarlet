@@ -847,6 +847,13 @@ it("shows a reframe's clock in whole seconds in the simple view, as the player's
   expect(container.querySelector(".monitor-clock")?.textContent).toBe("0:05.250 / 0:16.000");
 });
 
+/** The timelines open their own copy of the file after this (ScrubPreview). */
+async function showMonitorPicture() {
+  const video = container.querySelector<HTMLVideoElement>(".watch-monitor video")!;
+  Object.defineProperties(video, { readyState: { configurable: true, value: 4 }, videoWidth: { configurable: true, value: 1920 } });
+  await act(async () => { video.dispatchEvent(new Event("loadeddata")); });
+}
+
 it("samples the displayed timeline when the monitor is playing a version with a cut removed", async () => {
   const noop = () => {};
   const timeline = data.timeline!;
@@ -855,6 +862,8 @@ it("samples the displayed timeline when the monitor is playing a version with a 
     joined={{ version: "after", timeline, clock, file: "/after.mp4" }} active hasCut spot={0} autoPlaySource={false}
     onRetryDraft={noop} onMedia={noop} /></MemoryRouter>);
   expect(container.querySelector(".watch-monitor video")?.getAttribute("src")).toBe("/after.mp4");
+  expect(container.querySelector(".timeline-track video")?.getAttribute("src")).toBeNull();
+  await showMonitorPicture();
   expect(container.querySelector(".timeline-track video")?.getAttribute("src")).toBe("/before.mp4");
 });
 
@@ -1239,8 +1248,9 @@ it("uses a newly finished source proxy as soon as the engine publishes it", asyn
       onRetryDraft={noop} onMedia={noop} /></MemoryRouter>);
     await act(() => dispatchWsEvent({ type: "media.previewReady", projectId: data.id, mediaId: source.id }));
     expect(cache).toHaveBeenCalledTimes(2);
-    expect(container.querySelector<HTMLVideoElement>(".timeline-track video")?.src).toBe(api.sourceCacheUrl(source.id, "finished"));
     expect(container.querySelector<HTMLVideoElement>("video")?.src).toBe(api.sourceCacheUrl(source.id, "finished"));
+    await showMonitorPicture();
+    expect(container.querySelector<HTMLVideoElement>(".timeline-track video")?.src).toBe(api.sourceCacheUrl(source.id, "finished"));
   } finally { vi.useRealTimers(); }
 });
 

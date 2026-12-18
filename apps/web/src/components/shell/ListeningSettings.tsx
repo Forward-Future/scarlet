@@ -1,6 +1,6 @@
 import { chooseImageGenerator, chooseListener, chooseWatcher, hearingModels, imageGenerationModels, imageGeneratorForAgent, listenerKey, mediaModelKey, mediaModelProfiles, watchingModels, type AgentId, type Listener } from "@scarlet/shared";
 import { AGENT_LABEL, onlineAgents, useHostsStore } from "../../stores/hosts";
-import { modelChoices, type ModelChoice } from "../../stores/modelPicker";
+import { defaultEffortOf, modelChoices, type ModelChoice } from "../../stores/modelPicker";
 import { ModelSelectorPicker, type ModelPickerSpecialOption } from "../agent/ModelSelectorPicker";
 import { Icon, InlineError, type IconName } from "../ui/primitives";
 import { ManageSignIn } from "./ModelSettings";
@@ -93,7 +93,6 @@ function HelperModelRow({ spec, state }: { spec: HelperSpec; state: HelperState 
     // Image choices name the generator, but its session supplies the available effort and speed options.
     const runner = generating && chosen?.agent === l.agent ? chosen : l;
     const profiles = mediaModelProfiles(rawAgents, runner, spec.chooseModel);
-    const defaultEffort = profiles[0]?.defaultEffort;
     const label = nameOf(l);
     return {
       key: generating ? listenerKey(l) : `${l.agent}:${l.model ?? ""}`,
@@ -104,7 +103,7 @@ function HelperModelRow({ spec, state }: { spec: HelperSpec; state: HelperState 
       label,
       ...existing,
       profiles,
-      defaultEffort: profiles.every(p => p.defaultEffort === defaultEffort) ? defaultEffort : undefined,
+      defaultEffort: defaultEffortOf(profiles),
     };
   });
   const helperAgents = online.filter(a => choices.some(c => c.agent === a.id));
