@@ -206,25 +206,35 @@ export function applyLayerMotions(
 
   /**
    * Grow the layer about its own middle by `factor` (of the motion's progress) inside the motion, and leave it at
-   * its own size outside it: a clip shown smaller or larger than the frame stays the size it is shown. `fit` is
-   * given the motion on the clock these stages run on and the layer's size as it is then, and brings it back to
-   * the layer's own size.
+   * its own size outside it: a clip shown smaller or larger than the frame stays the size it is shown. It is cut back
+   * to the layer's own size, or to `inside`, the middle of a larger one. `first` is what is done to it before it grows,
+   * given the motion on the clock these stages run on.
+   *
+   * FFmpeg 8.1 tells the steps after it the size of every picture: a cut reads the grown size as `iw`, and most others
+   * refuse the picture. The other versions know the first picture's size alone. So nothing but a cut follows, and its size
+   * is a number, or is read from the shape of the pixels, which keeps it in one direction at a time (`narrowed`).
    */
-  const grownInMotion = (m: TransitionMotion, factor: (p: string) => string, fit: (late: TransitionMotion, grownBy: (side: string) => string) => string, whole = "trunc") => {
+  const grownInMotion = (m: TransitionMotion, factor: (p: string) => string,
+    { first, inside, whole = "trunc" }: { first?: (late: TransitionMotion) => string; inside?: { width: number; height: number; x: number; y: number }; whole?: string } = {}) => {
     const late = { ...m, start: m.start + SIZE_CLOCK, end: m.end + SIZE_CLOCK };
     const f = `if(${layerSpan(late)},${factor(progress(late, "t"))},1)`;
     // By a multiple of four, so half of it is a whole chroma sample and the middle stays where it was.
-    const grownBy = (side: string) => `${whole}(${side}*(${f}-1)/4)*4`;
+    const grownBy = (side: string | number) => `${whole}(${side}*(${f}-1)/4)*4`;
+    const at = inside ?? (sized && !smaller ? { ...sized, x: 0, y: 0 } : undefined);
+    const larger = at && { width: at.width + 2 * at.x, height: at.height + 2 * at.y };
     pipe([
       `setpts=PTS+round(${SIZE_CLOCK}/TB)`,
-      `scale=w='iw+${grownBy("iw")}':h='ih+${grownBy("ih")}':eval=frame:flags=bicubic`,
-      fit(late, grownBy),
+      ...(first ? [first(late)] : []),
+      ...(at && larger ? [
+        `scale=w='iw+${grownBy("iw")}':h='ih+${grownBy("ih")}':eval=frame:flags=bicubic`,
+        `crop=w=${at.width}:h=${at.height}:x='(${2 * at.x}+${grownBy(larger.width)})/2':y='(${2 * at.y}+${grownBy(larger.height)})/2'`,
+      ] : [
+        "setsar=1", `scale=w='iw+${grownBy("iw")}':h=ih:eval=frame:flags=bicubic`, `crop=w='round(iw*sar)':h=ih:x='(${grownBy("ow")})/2':y=0`,
+        "setsar=1", `scale=w=iw:h='ih+${grownBy("ih")}':eval=frame:flags=bicubic`, `crop=w=iw:h='round(ih/sar)':x=0:y='(${grownBy("oh")})/2'`, "setsar=1",
+      ]),
       `setpts=PTS-round(${SIZE_CLOCK}/TB)`,
     ]);
   };
-  /** Cut the grown layer back to its own size, about its middle. */
-  const cropToOwnSize = (_late: TransitionMotion, grownBy: (side: string) => string) =>
-    `crop=w=iw:h=ih:x='(${grownBy("ow")})/2':y='(${grownBy("oh")})/2'`;
 
   for (const m of motions) {
     if (m.type === "dissolve") {
@@ -277,8 +287,7 @@ export function applyLayerMotions(
           const room = (side: number) => 2 * Math.ceil(side * 0.15 / 0.7 / 2 + 1);
           const x = room(sized.width), y = room(sized.height);
           pipe([own, `pad=w=${sized.width + 2 * x}:h=${sized.height + 2 * y}:x=${x}:y=${y}`, `fillborders=left=${x}:right=${x}:top=${y}:bottom=${y}:mode=reflect`]);
-          grownInMotion(m, p => `(1-0.30*pow(${p},2.0))`, (_late, grownBy) =>
-            `crop=w=${sized.width}:h=${sized.height}:x='(iw+${grownBy("iw")}-ow)/2':y='(ih+${grownBy("ih")}-oh)/2'`, "round");
+          grownInMotion(m, p => `(1-0.30*pow(${p},2.0))`, { inside: { ...sized, x, y }, whole: "round" });
         } else if (zoomOut) {
           // True zoom-out (1.0 -> 0.70) with mirrored edge reflection so borders never show black bars.
           // Its alpha is mirrored with the picture, so what was see-through stays so.
@@ -294,12 +303,12 @@ export function applyLayerMotions(
           ]);
         } else {
           // Zoom-in (1.0 -> 1.48) via bicubic scale + center crop: zero black edges.
-          grownInMotion(m, p => `(1+0.48*pow(${p},2.2))`, cropToOwnSize);
+          grownInMotion(m, p => `(1+0.48*pow(${p},2.2))`);
         }
         blendGaussian(m, sigma, sigma, true);
       } else {
         // Incoming lands cleanly from 1.42 -> 1.0 with matching optical blur and tight midpoint blend.
-        grownInMotion(m, p => `(1+0.42*pow(1-${p},2.2))`, cropToOwnSize);
+        grownInMotion(m, p => `(1+0.42*pow(1-${p},2.2))`);
         blendGaussian(m, sigma, sigma, true);
         animateAlpha(m, midRamp(m, 0.34, 0.66, "T"));
       }
@@ -310,12 +319,12 @@ export function applyLayerMotions(
       // Dynamic overscan (1.0 -> 1.38) keeps rotated corners filled cleanly (zero black triangles).
       const dirSign = m.direction === "right" ? 1 : -1;
       const sigma = Math.max(3, Math.round(Math.min(W, H) / 34));
-      // The turn takes the layer's own size out of the middle of the overscanned one.
-      grownInMotion(m, p => `(1+0.38*sin(PI*${p}))`, late => {
+      // It turns at its own size and grows then, which takes the corners it lost out of the picture again.
+      grownInMotion(m, p => `(1+0.38*sin(PI*${p}))`, { first: late => {
         const eq = quintic(progress(late, "t"));
         const angle = m.role === "out" ? `(${dirSign * 0.38}*${eq})` : `(${-dirSign * 0.38}*(1-${eq}))`;
         return `rotate=a='${angle}':ow=iw:oh=ih:bilinear=1:${layerWindow(late)}`;
-      });
+      } });
       blendGaussian(m, sigma, sigma, true);
       if (m.role === "in") animateAlpha(m, midRamp(m, 0.36, 0.64, "T"));
       continue;

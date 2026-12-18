@@ -1550,7 +1550,10 @@ describe("render", () => {
       const preview = { ...beforeSectionColor, quality: "preview" as const, height: 64, encoder: "libx264", captionRenderer: "drawtext" as const };
       const keys = (format: Parameters<typeof segmentKey>[3]) => sections.map(range => segmentKey(stills, timeline, range, format));
       // The steps into the video's colours came later and have tests of their own. An FFmpeg before 7 needs more of them.
-      const plain = (graph: string) => [`${STILL_COLORS.join(",")},`, `,${VIDEO_COLORS}`, ":color_spaces=bt709:color_ranges=tv"].reduce((text, step) => text.replaceAll(step, ""), graph);
+      // So did those for a recording that changes its size, the canvas's layout, and a colour drawn once and held.
+      const plain = (graph: string) => [`${STILL_COLORS.join(",")},`, `,${VIDEO_COLORS}`, ":color_spaces=bt709:color_ranges=tv", ":eval=frame"].reduce((text, step) => text.replaceAll(step, ""), graph)
+        .replaceAll(",format=yuv420p[base]", "[base]").replaceAll("format=rgba,trim=end_frame=1,scale=in_color_matrix=auto:out_color_matrix=bt709:out_range=tv,", "")
+        .replace(/,tpad=stop_mode=clone:stop=\d+,select='[^']*'/g, "");
       const drawn = (await ffmpeg.ffmpegMajor() ?? 7) >= 7;
       /** What a graph reads and how it composites it, without the folders this machine keeps things in. */
       const built = async (range: { start: number; end: number }, pictureOnly: boolean) => {

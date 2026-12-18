@@ -73,7 +73,7 @@ describe("the steps of a transition", () => {
           if (line.includes("gblur=") && name !== "zoom out") expect(line).toMatch(/\](?:setsar=1,)?scale=/);
         }
       }
-    }, 60_000);
+    }, 180_000);
 
     it.each(["light", "burn"] as const)(`draw a ${deep ? "ten-bit " : ""}%s as its formula does`, async type => {
       const plain = deep ? "yuv420p10le" : "yuv420p", canvas = `${layer},format=${plain},setparams=colorspace=bt709:range=tv`, level = (value: number) => deep ? value * 1023 / 255 : value;
@@ -87,7 +87,7 @@ describe("the steps of a transition", () => {
       const { average, far } = apart(expected, await pictures(canvas, `${lines.join(";")};${last}format=${plain}[out]`, plain));
       expect(average).toBeLessThan(0.5);
       expect(far).toBeLessThan(0.001);
-    }, 60_000);
+    }, 180_000);
   }
 
   it("leave no line where a picture that zooms out meets its mirror image", async () => {

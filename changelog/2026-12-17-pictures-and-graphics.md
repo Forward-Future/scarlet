@@ -27,6 +27,7 @@
 - Highlighted words and caption animations in a long passage change on the right frame in 30 and 60 fps videos.
 - The next shot no longer shows for a single frame just before a zoom, blur, wipe, push, dissolve or imported transition begins.
 - A light leak or film burn between two shots used whole plays from its start instead of popping in at the cut.
+- Zoom and spin transitions also play and export with FFmpeg 8.1, where they stopped the video.
 - An imported transition no longer skips a picture at the cut or ends a frame early, and pausing in it shows the picture that plays there.
 - An imported transition used on two layers of the video at the same moment plays on both, instead of showing the wrong picture or stopping the video from playing or exporting.
 - After you delete an imported transition, parts of the video that were already made stop playing it, and one that reaches this computer late shows up in them.
