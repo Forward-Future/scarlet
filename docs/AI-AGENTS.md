@@ -6,6 +6,7 @@ Read this before changing anything an editing agent sees or uses: the prompt, sk
 
 Every rule below serves one of these goals:
 
+- **Provide tools, then get out of the way.** Scarlet should give the model and harness the tools they need to edit, then mostly stay out of their way so they can be good on their own. Scarlet plus the model and harness should be better than using the model and harness alone for two reasons: (1) Scarlet gives them additional tools for editing, and (2) it is much faster for editors to review the edits (the maintainer's principle, 2026-12-17).
 - **Speed.** Scarlet is measured by the time from an editor's request to a moment they can judge. The agent's run is part of that time, so its tools must be fast and its context complete enough that it doesn't spend turns searching.
 - **The editor decides only what needs taste, or what the model isn't confident about.** Mechanical work (finding words, placing edges, sync, padding, rendering) is done by the agent and Scarlet. What reaches the editor is a creative choice, or a cut or edit the model judges a likely mistake. The model decides which; Scarlet's code doesn't flag by a fixed rule. A skill can, since the editor owns their skills.
 - **Models keep getting better.** A better model or harness should make Scarlet better with no change to Scarlet. Nothing here should cap what a stronger model can do. Code that decides for the model is such a cap, so Scarlet's code notices and reports, and overrides the model only for safety (rule 5).
