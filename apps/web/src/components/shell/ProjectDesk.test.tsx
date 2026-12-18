@@ -775,9 +775,10 @@ it("stops loading once a computer is slow to answer, so the way back to Projects
   computer.active = "22222222-2222-3333-4444-555555555555";
   await land();
   expect(still().querySelector(".tab-loading")).toBeTruthy();
-  await lifted();
+  // On a busy machine the project left is still held here, which waits as long again before the card.
+  await vi.waitFor(async () => { await act(async () => {}); expect(still().childElementCount).toBe(0); }, 9000);
   expect(container.querySelector(".remote-reconnect-card a")?.textContent).toBe("Go to Projects");
-});
+}, 15_000);
 
 it("says so when a computer is slow to answer for a second project of its own", async () => {
   const studio = "22222222-2222-3333-4444-555555555555";

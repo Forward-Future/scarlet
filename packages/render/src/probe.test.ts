@@ -4,7 +4,8 @@ import { join } from "node:path";
 import { expect, it, vi } from "vitest";
 import * as exec from "./exec.js";
 import { resolveFfmpeg, runCapture, spawnStats } from "./exec.js";
-import { hevcRowParallel, hexDump, probeMedia, probeToAssetFields, singleLayerHevc } from "./probe.js";
+import { extractFrame } from "./frame.js";
+import { detectMediaKind, hevcRowParallel, hexDump, probeMedia, probeToAssetFields, singleLayerHevc } from "./probe.js";
 
 it("reads the length of a recording whose container leaves it out, once for as long as the file is the same", async () => {
   const dir = await mkdtemp(join(tmpdir(), "scarlet-probe-"));
@@ -109,6 +110,80 @@ it("reads a replaced file even while the previous probe is still running", async
     expect(run).toHaveBeenCalledTimes(2);
   } finally {
     finish?.();
+    run.mockRestore();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+/** Two JPEGs in one file, the first naming both in its MPF segment, as an iPhone writes a photo and its gain map. */
+function multiPicture(photo: Buffer, second: Buffer): Buffer {
+  const at = 4 + photo.readUInt16BE(4); // after the JFIF segment
+  const segment = Buffer.alloc(4 + 4 + 8 + 2 + 3 * 12 + 4 + 2 * 16);
+  const size = photo.length + segment.length;
+  segment.writeUInt16BE(0xffe2, 0);
+  segment.writeUInt16BE(segment.length - 2, 2);
+  segment.write("MPF\0MM\0*", 4, "latin1");
+  const header = segment.subarray(8); // every offset counts from here
+  header.writeUInt32BE(8, 4);
+  header.writeUInt16BE(3, 8);
+  const entry = (i: number, tag: number, type: number, count: number) => {
+    header.writeUInt16BE(tag, 10 + i * 12);
+    header.writeUInt16BE(type, 12 + i * 12);
+    header.writeUInt32BE(count, 14 + i * 12);
+  };
+  entry(0, 0xb000, 7, 4);
+  header.write("0100", 18, "latin1");
+  entry(1, 0xb001, 4, 1);
+  header.writeUInt32BE(2, 30);
+  entry(2, 0xb002, 7, 32);
+  header.writeUInt32BE(50, 42);
+  header.writeUInt32BE(0x20030000, 50);
+  header.writeUInt32BE(size, 54);
+  header.writeUInt32BE(second.length, 70);
+  header.writeUInt32BE(size - (at + 8), 74);
+  return Buffer.concat([photo.subarray(0, at), segment, photo.subarray(at), second]);
+}
+
+it("reads an iPhone photo, which holds a second image, as one still with the photo's own picture", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "scarlet-probe-iphone-"));
+  try {
+    const jpeg = async (color: string, size: string) => (await runCapture(resolveFfmpeg(), ["-v", "error", "-f", "lavfi", "-i", `color=${color}:s=${size}`,
+      "-frames:v", "1", "-c:v", "mjpeg", "-f", "image2pipe", "pipe:1"])).stdout;
+    const file = join(dir, "IMG_0001.JPG");
+    await writeFile(file, multiPicture(await jpeg("red", "320x180"), await jpeg("blue", "160x90")));
+    const probe = await probeMedia(file);
+    // Its size is read off the picture below: FFprobe 8.0 gives the second image's in the headers.
+    expect(probe).toMatchObject({ isStillImage: true, duration: 0, fps: 0 });
+    expect(detectMediaKind(probe)).toBe("image");
+    const frame = await extractFrame(file, 0, { format: "png", native: true });
+    const { stdout } = await runCapture(resolveFfmpeg(), ["-v", "error", "-f", "image2pipe", "-c:v", "png", "-i", "pipe:0",
+      "-pix_fmt", "rgb24", "-f", "rawvideo", "pipe:1"], { stdin: frame });
+    expect(stdout.length).toBe(320 * 180 * 3);
+    expect(stdout[0]).toBeGreaterThan(200);
+    expect(stdout[2]).toBeLessThan(50);
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
+it("lets FFmpeg 9.1 open an iPhone photo with its multi-picture reader", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "scarlet-probe-mpf-"));
+  const file = join(dir, "IMG_0001.JPG");
+  // What FFprobe 9.1 answers: a frame rate and no length, for a photo and its gain map.
+  const stream = (index: number, width: number, height: number) => ({ index, codec_type: "video", codec_name: "mjpeg", width, height,
+    pix_fmt: "yuvj420p", r_frame_rate: "25/1", avg_frame_rate: "25/1", disposition: { default: index ? 0 : 1, attached_pic: 0 } });
+  const answer = { streams: [stream(0, 3672, 2066), stream(1, 1836, 1034)], format: { format_name: "jpeg_mpf" } };
+  const run = vi.spyOn(exec, "runCapture").mockImplementation(async (_bin, args) => {
+    if (!args[args.indexOf("-format_whitelist") + 1]!.split(",").includes("jpeg_mpf")) throw new Error("Format not on whitelist");
+    return { code: 0, stdout: Buffer.from(JSON.stringify(answer)), stderr: "" };
+  });
+  const measured = spawnStats.ffmpeg;
+  try {
+    await writeFile(file, "photo");
+    const probe = await probeMedia(file);
+    expect(probe).toMatchObject({ isStillImage: true, width: 3672, height: 2066, duration: 0, fps: 0 });
+    expect(detectMediaKind(probe)).toBe("image");
+    expect(run).toHaveBeenCalledOnce();
+    expect(spawnStats.ffmpeg).toBe(measured);
+  } finally {
     run.mockRestore();
     await rm(dir, { recursive: true, force: true });
   }
