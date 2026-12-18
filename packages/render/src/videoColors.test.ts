@@ -82,7 +82,7 @@ describe("a section FFmpeg draws", () => {
     project.media[0] = { ...project.media[0]!, originalPlaybackType: 'video/mp4; codecs="hvc1.1.6.L93.B0"' };
     const built = await buildFilterGraph(project, timeline, { start: 0, end: .5 }, { mediaRoot: dir, pictureOnly: true, decoder: "vaapi-hevc" });
     try {
-      const at = built.args.indexOf("-hwaccel"), script = built.args[built.args.findIndex(arg => arg.startsWith("-filter_complex")) + 1]!;
+      const at = built.args.indexOf("-hwaccel"), script = built.args[built.args.findIndex(arg => arg.includes("filter_complex")) + 1]!;
       expect(built.args.slice(at, at + 3)).toEqual(["-hwaccel", "vaapi", "-hwaccel_device"]);
       // Its pictures come back with the two colours in pairs, whatever the file holds.
       const paired = built.graph.replace("[0:v]", "[0:v]format=nv12,"), args = [...built.args.slice(0, at), ...built.args.slice(at + 4)];

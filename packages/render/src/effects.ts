@@ -409,11 +409,18 @@ registerStaticVideo("pixelate", (p, ctx) => {
 });
 
 /** flip { horizontal?: boolean, vertical?: boolean } — mirrors horizontally by default when neither axis is named. */
-registerStaticVideo("flip", (p) => {
+function flipAxes(p: Record<string, unknown>): [horizontal: boolean, vertical: boolean] {
   const hasH = p.horizontal !== undefined || p.x !== undefined;
   const hasV = p.vertical !== undefined || p.y !== undefined;
-  const h = hasH ? Boolean(p.horizontal ?? p.x) : !hasV;
-  const v = hasV ? Boolean(p.vertical ?? p.y) : false;
+  return [hasH ? Boolean(p.horizontal ?? p.x) : !hasV, hasV ? Boolean(p.vertical ?? p.y) : false];
+}
+
+/** Whether a clip's flips, all taken together, leave its picture mirrored sideways and upside down. */
+export const flippedBy = (effects: readonly Effect[]) => effects.filter(({ type, enabled }) => type === "flip" && enabled !== false)
+  .map(({ params }) => flipAxes(params ?? {})).reduce(([x, y], [h, v]) => [x !== h, y !== v] as const, [false, false] as const);
+
+registerStaticVideo("flip", (p) => {
+  const [h, v] = flipAxes(p);
   const out: string[] = [];
   if (h) out.push("hflip");
   if (v) out.push("vflip");

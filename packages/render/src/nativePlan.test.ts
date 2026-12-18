@@ -7,6 +7,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest
 import { resolveFfmpeg, resolveFfprobe, runCapture } from "./exec.js";
 import { buildFilterGraph } from "./graph.js";
 import { easeExpr, pictureEase } from "./graphTransform.js";
+import { usesLook } from "./nativeLooks.js";
 import { nativePlan, type NativeLayer, type NativePlanOptions } from "./nativePlan.js";
 import { probeMedia, probeToAssetFields } from "./probe.js";
 import { segmentInfo, segmentKey } from "./segmentKey.js";
@@ -672,6 +673,14 @@ describe("native picture composition", () => {
     const [[x, y, w, h]] = (await parts())! as [number[]];
     // The top of the upright picture is the left of the stored one, seen from its right.
     expect([x, y, w, h]).toEqual([32, 90 - 8 - 36, 112, 36]);
+    // Mirrored after that, the same part of the file is blurred. Mirrored before, it would be the part on the other side.
+    const flip = { type: "flip", params: {}, enabled: true };
+    clip.effects = [clip.effects[0]!, flip];
+    expect(await parts()).toEqual([[x, y, w, h, 0, 0, 1, 0, 1, 0, 8]]);
+    clip.effects.reverse();
+    expect(await plan()).toBeUndefined();
+    clip.effects = [flip, { type: "blur", params: {}, enabled: true }];
+    expect(await parts()).toHaveLength(1);
     clip.effects = [{ type: "sharpen", params: { amount: 1 }, enabled: true }];
     expect(await parts()).toBeUndefined();
     clip.effects = [{ type: "blur", params: {}, enabled: true }];
@@ -760,6 +769,8 @@ describe("native picture composition", () => {
       ["a quarter turn and a border", { transform: { rotation: -90, borderWidth: 24, x: .1 } }],
       ["moving and turning", { keyframes: [...zoom] }],
       ["moving, with a border and a crop", { transform: { borderWidth: 36, cropBottom: .2, flipX: true }, keyframes: small }],
+      ["mirrored by an effect, then cropped", { effects: [{ type: "flip", params: {}, enabled: true }], transform: { cropLeft: .3, cropTop: .1, scale: .7, x: .1, y: -.05 } }],
+      ["mirrored both ways and once more while it moves", { effects: [{ type: "flip", params: { horizontal: true, vertical: true }, enabled: true }], transform: { cropBottom: .2, flipX: true }, keyframes: [...zoom] }],
       ["cropped more and more while it turns", { keyframes: zoom.map((key, i) => ({ ...key, transform: { ...key.transform, cropLeft: i * .8, cropTop: i * .6 } })) }],
       ["behind a slanted wipe", { transform: { rotation: 15 }, mask: { shape: "linear", angle: 60, progress: .6 } }],
       ["outside a circle", { mask: { shape: "circle", centerX: .4, radius: .35, invert: true } }],
@@ -769,6 +780,7 @@ describe("native picture composition", () => {
       const { project, timeline, plan } = fixture(clip);
       if (changes.transform) clip.transform = Transform.parse(changes.transform);
       if (changes.mask) clip.mask = ClipMask.parse(changes.mask);
+      if (changes.effects) clip.effects = changes.effects;
       if (changes.keyframes) clip.keyframes = changes.keyframes.map(key => TransformKeyframe.parse(key));
       for (const turns of [0, 1, 2, 3]) {
         Object.assign(project.media[0]!, { path: `map-${turns}.mp4`, duration: 1 });
@@ -886,6 +898,9 @@ describe("native picture composition", () => {
     expect([moved({ transform: { borderWidth: 4 } }), moved({ transform: { cornerRadius: .1 } }), moved({}, undefined, { hasAlpha: true })]).toEqual([true, true, true]);
     // Nor a shadow, which showed through a card that was half faded.
     expect(moved({ transform: { x: .1, shadow: true } })).toBe(true);
+    // Nor a clip that an effect mirrors.
+    expect(usesLook([{ type: "flip", params: {}, enabled: true }], undefined)).toBe(true);
+    expect(usesLook([{ type: "flip", params: {}, enabled: true }, { type: "sharpen", params: {}, enabled: true }], undefined)).toBe(false);
     // Nor a clip whose speed changes, unless it is frozen on one picture.
     const speedKeyframes = [{ time: 0, speed: 2, ease: "linear" as const }];
     expect([moved({ speedKeyframes }), moved({ speedKeyframes, freezeFrame: true })]).toEqual([true, false]);

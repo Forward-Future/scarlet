@@ -7,7 +7,7 @@ import type { SampleColor } from "./look.js";
 import type { CaptionPictures } from "./nativeCaptions.js";
 import { changesPicture, clipFilters, clipLook, nativeLooks } from "./nativeLooks.js";
 import { carried, glow, inTransition, plainPicture, turn, type LayerFrame, type StoredPicture } from "./nativeMotion.js";
-import { blurredParts, hasSdrGrade, isBlur, type BlurredPart } from "./effects.js";
+import { blurredParts, flippedBy, hasSdrGrade, isBlur, type BlurredPart } from "./effects.js";
 import { even, fnum } from "./exec.js";
 import { buildFilterGraph, type GraphOptions } from "./graph.js";
 import { overlayWindow, sectionPictureClock } from "./graphOptimize.js";
@@ -183,8 +183,8 @@ function intersect(layer: NativeLayer, left: number, top: number, right: number,
 
 /** Where a clip's picture goes, for any time in the clip. `stored` is how many quarter turns clockwise bring the file's picture upright. */
 function layout(tf: AnimatedTransform, clip: Partial<Pick<MediaClip, "keyframes">> & Pick<MediaClip | ColorClip, "mask" | "blendMode">, source: Pick<ProbeResult, "path" | "width" | "height" | "pixFmt">,
-  stored: number, W: number, H: number, aspect?: FrameAspect) {
-  const base = tf.base;
+  stored: number, W: number, H: number, aspect?: FrameAspect, [flippedX, flippedY] = flippedBy([])) {
+  const base = tf.base, flipX = !!base.flipX !== flippedX, flipY = !!base.flipY !== flippedY;
   const keys = [...clip.keyframes ?? []].sort((a, b) => a.time - b.time);
   const poseAt = sampler(keys.filter(k => !k.mask || Object.keys(k.transform).length));
   const maskAt = sampler(keys.filter(k => k.mask));
@@ -197,8 +197,10 @@ function layout(tf: AnimatedTransform, clip: Partial<Pick<MediaClip, "keyframes"
   const iw = animatedCrop ? width : crop(width, Math.max(.01, 1 - base.cropLeft - base.cropRight), dx);
   const ih = animatedCrop ? height : crop(height, Math.max(.01, 1 - base.cropTop - base.cropBottom), dy);
   if (!iw || !ih) return;
-  const sx = animatedCrop ? 0 : Math.min(width - iw, crop(width, base.cropLeft, dx)) / width;
-  const sy = animatedCrop ? 0 : Math.min(height - ih, crop(height, base.cropTop, dy)) / height;
+  // An effect mirrors the whole picture first, and what is cropped from it then is on the file's other side.
+  const cut = (from: number, size: number, side: number, flipped: boolean) => (flipped ? side - size - from : from) / side;
+  const sx = animatedCrop ? 0 : cut(Math.min(width - iw, crop(width, base.cropLeft, dx)), iw, width, flippedX);
+  const sy = animatedCrop ? 0 : cut(Math.min(height - ih, crop(height, base.cropTop, dy)), ih, height, flippedY);
   const working = smooth ? smoothWorkingSize(W, H, tf.maxScale, { width: iw, height: ih }) : { width: W, height: H, sRel: 1 };
   // FFmpeg draws the border and the shadow of a moving clip on its working canvas, before it moves. A moving crop has neither.
   const border = base.borderWidth && !animatedCrop ? Math.max(1, Math.round(base.borderWidth * working.height / 1080)) : 0;
@@ -250,7 +252,7 @@ function layout(tf: AnimatedTransform, clip: Partial<Pick<MediaClip, "keyframes"
     }
     const x = middleX - w / 2, y = middleY - h / 2;
     const layer: NativeLayer = { path: source.path, time: 0, x, y, w, h, sx, sy, sw: iw / width, sh: ih / height,
-      ...(base.flipX && { flipX: true }), ...(base.flipY && { flipY: true }), ...(degrees % 360 && { rotation: degrees }),
+      ...(flipX && { flipX: true }), ...(flipY && { flipY: true }), ...(degrees % 360 && { rotation: degrees }),
       opacity, radius: 0, shadow: !!shadow };
     if (blend) layer.blend = blend;
     if (border) {
@@ -540,7 +542,10 @@ export async function nativePlan(project: Project, timeline: Timeline, opts: Nat
       if (clip.blendMode && clip.blendMode !== "normal" && (!blend || opts.outputHdr)) return fallback("blend mode");
       const all = [...clip.effects, ...track.effects ?? []], blurs = all.filter(effect => isBlur(effect.type) && changesPicture(effect));
       if (blurs.length && (opts.outputHdr || !nativeLooks())) return fallback("blur effect");
-      const effects = all.filter(effect => !isBlur(effect.type)), effect = effects.find(changesPicture);
+      const effects = all.filter(effect => !isBlur(effect.type) && effect.type !== "flip"), effect = effects.find(changesPicture);
+      // An area that is blurred once the picture is mirrored is measured from its other side.
+      const flip = all.findIndex(effect => effect.type === "flip" && changesPicture(effect));
+      if (flip >= 0 && blurs.some(blur => blur.type !== "blur" && all.indexOf(blur) > flip)) return fallback("blur effect");
       const table = takesTable(asset, opts);
       const filters = effect || asset.color?.log ? table ? clipFilters(asset, effects, opts) : undefined : [];
       if (!filters) return fallback(!effect ? "HDR or log" : "picture effect");
@@ -622,7 +627,7 @@ export async function nativePlan(project: Project, timeline: Timeline, opts: Nat
         if (late) from = sourceAt(origin);
       }
       // FFmpeg brings a photo into the video's colors before it crops it, with a color for every pixel.
-      const draw = layout(tf, clip, still ? { ...source, pixFmt: "yuv444p" } : source, stored, width, height, aspect);
+      const draw = layout(tf, clip, still ? { ...source, pixFmt: "yuv444p" } : source, stored, width, height, aspect, flippedBy(all));
       if (!draw) return fallback("empty crop");
       const [across, along] = stored % 2 ? [source.height, source.width] : [source.width, source.height];
       const pixels: StoredPicture = { width: across!, height: along!, paired: !still && source.videoCodec !== "prores", seeThrough: !!source.hasAlpha };

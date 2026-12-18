@@ -17,10 +17,10 @@ export const changesPicture = (effect: Effect) => effect.enabled !== false && ef
 
 interface LutPlaces { mediaRoot: string; lutRoots?: readonly string[] }
 
-/** Whether the helper may colour a clip from a table or blur it. The sections it does that in have cache keys of their own. */
+/** Whether the helper may colour a clip from a table, blur it or mirror it for an effect. The sections it does that in have cache keys of their own. */
 export function usesLook(effects: readonly Effect[], asset: MediaAsset | undefined) {
   if (!nativeLooks()) return false;
-  const shown = effects.filter(changesPicture), others = shown.filter(({ type }) => !isBlur(type));
+  const shown = effects.filter(changesPicture), others = shown.filter(({ type }) => !isBlur(type) && type !== "flip");
   if (shown.length && !others.length && !asset?.color) return true;
   return asset?.kind === "video" &&
     others.every(({ type, params }) => (isTonal(type) && !params.mask && !params.qualifier) || type === "fromLog") &&

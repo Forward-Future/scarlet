@@ -78,8 +78,8 @@ export interface AssembleOptions {
   pictureDurations?: number[];
   /** Completed gapless AAC program. Keep its MP4 priming edit intact during remux. */
   completedAudio?: { file: string; pictureDurations: number[]; sampleRate: number };
-  /** Copy a short preview's packets here and start FFmpeg only for movies this can't join (`joinMovies`). */
-  joinHere?: boolean;
+  /** Copy a short preview's packets here, or a whole export's, and start FFmpeg only for movies this can't join (`joinMovies`). */
+  joinHere?: boolean | "export";
   ffmpegPath?: string;
   signal?: AbortSignal;
   tempDir?: string;
@@ -92,7 +92,8 @@ export async function assembleSegments(files: string[], output: string, opts: As
   const durations = audio?.pictureDurations ?? opts.pictureDurations;
   if (durations && durations.length !== files.length) throw new Error("Picture duration count differs.");
   if (audio && opts.joinHere) {
-    const joined = await joinMovies(files, audio, output).then(() => true, () => false);
+    await fs.mkdir(path.dirname(path.resolve(output)), { recursive: true });
+    const joined = await joinMovies(files, audio, output, { large: opts.joinHere === "export", signal: opts.signal }).then(() => true, () => false);
     opts.signal?.throwIfAborted();
     if (joined) return;
   }
@@ -795,7 +796,7 @@ async function renderSections(project: Project, timeline: Timeline, cacheDir: st
       ffmpegPath: opts.ffmpegPath, signal: opts.signal, tempDir: opts.tempDir,
       // Use the standard two-pass index layout on recovery instead of reserving space up front.
       deliveryFps: recovering ? undefined : project.settings.fps,
-      joinHere: !exporting,
+      joinHere: exporting ? !recovering && "export" : true,
       completedAudio: { file: sound, pictureDurations, sampleRate: project.settings.sampleRate },
     });
     await publishRenderFile(assembled, output, "output", opts.signal);

@@ -115,6 +115,10 @@ await compare("blocks on a recording that lies on its side", alone("aside", effe
 // FFmpeg turns a picture with rougher edges.
 await compare("a blurred photo that is turned", alone("photo", { ...effects(["blur", { sigma: 9 }]), transform: pose({ rotation: 25, scale: .8 }) }), .5, 3, .01);
 
+// ---- Clips an effect mirrors, before they are cropped.
+await compare("a mirrored shot, cropped", alone("weave", { ...effects(["flip", {}]), transform: pose({ scale: .7, cropLeft: .3, cropTop: .1, cropRight: .05, cropBottom: .2 }) }), .5, 3);
+await compare("a shot on its side, mirrored both ways while it zooms", alone("aside", { ...effects(["flip", { horizontal: true, vertical: true }], ["blur", { sigma: 3 }]), keyframes: zoom(.8) }), .5, 3);
+
 // ---- Plain colors.
 const color = (values, from = 0, to = 2) => ({ id: "color", kind: "color", color: "#cc4411", opacity: 1, timelineIn: from, timelineOut: to, ...values });
 await compare("a background around a small shot", edit([makeMediaClip("shapes", 0, 2, 0, { transform: pose({ scale: .5, x: .13, y: -.1 }) })], { background: "#4477cc" }), .5, 2);
