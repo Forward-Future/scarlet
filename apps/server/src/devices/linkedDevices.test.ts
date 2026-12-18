@@ -1602,7 +1602,7 @@ it("starts a section from another computer as it renders", async () => {
     });
     // The player waits for the whole section, and asks for no shorter ones, unless the reply says it needn't.
     expect(response.headers.get("X-Scarlet-Progressive")).toBe("1");
-    expect(response.headers.get("X-Scarlet-Playback-Windows")).toBe(process.platform === "darwin" ? "1" : null);
+    expect(response.headers.get("X-Scarlet-Playback-Windows")).toBe("1");
     const reader = response.body!.getReader();
     expect(Buffer.from((await reader.read()).value!).toString()).toBe("first");
     finish();
