@@ -246,17 +246,18 @@ it.skipIf(process.platform === "win32")("sweeps ordinary temporary files and ski
   mkdirSync(crashedPreview);
   writeFileSync(join(crashedPreview, "indexed.mp4"), "unfinished");
   // What a killed engine leaves outside the temporary folder: a model's download, the joined parts of an export, a
-  // full source cache's part, a screen-text or face save and a voice note's recording that never became a note.
+  // full source cache's part, and a screen-text or face save.
   mkdirSync(join(paths.root, "models"), { recursive: true });
   mkdirSync(join(paths.waveforms("prj_sample"), "..", "renders"), { recursive: true });
   mkdirSync(paths.notes("prj_sample"));
   const elsewhere = [join(paths.root, "models", `ggml-large.bin.${uuid}.part`), join(paths.renders("prj_sample"), `rnd_1.mp4.${uuid}.assembly.mp4`),
-    join(paths.waveforms("prj_sample"), `med_1.screen-text.json.${uuid}.tmp`), join(paths.waveforms("prj_sample"), `med_1.faces.json.${uuid}.tmp`),
-    join(paths.notes("prj_sample"), "note_abc123.webm")];
-  // A section's playback copy cut off while it was written. The finished copy beside the section stays.
+    join(paths.waveforms("prj_sample"), `med_1.screen-text.json.${uuid}.tmp`), join(paths.waveforms("prj_sample"), `med_1.faces.json.${uuid}.tmp`)];
+  // A section's playback copy cut off while it was written. The finished copy beside the section stays, and so do voice
+  // recordings no note names: the notes can be from a library backup older than they are.
   const section = join(paths.segments("prj_sample"), "a".repeat(64) + ".mp4.flac-192000.mp4");
   elsewhere.push(`${section}.${uuid}.part.mp4`);
-  const stays = [join(paths.root, "models", "ggml-large.bin"), join(paths.renders("prj_sample"), "rnd_1.mp4"), join(paths.notes("prj_sample"), "voice.webm"), section];
+  const stays = [join(paths.root, "models", "ggml-large.bin"), join(paths.renders("prj_sample"), "rnd_1.mp4"), join(paths.notes("prj_sample"), "voice.webm"),
+    join(paths.notes("prj_sample"), "note_abc123.webm"), section];
   for (const file of [...elsewhere, ...stays]) writeFileSync(file, "fixture");
   rmSync(paths.proxies("prj_sample"), { recursive: true });
   symlinkSync(outside, paths.proxies("prj_sample"), "dir");
@@ -286,15 +287,19 @@ it("keeps an original just copied in with its source's old times while its impor
   const paths = new Paths(join(sandbox, "library"));
   paths.ensureRoot();
   paths.ensureProject("prj_sample");
-  const copy = join(paths.media("prj_sample"), "med_abc123.mov");
-  writeFileSync(copy, "fixture");
+  const copy = join(paths.media("prj_sample"), ".med_abc123.mov.part"), whole = join(paths.media("prj_sample"), "med_abc124.mov");
   // The copy keeps the recording's times, a month old, and its row isn't written yet.
   const monthAgo = (Date.now() - 30 * 86_400_000) / 1000;
-  utimesSync(copy, monthAgo, monthAgo);
+  for (const file of [copy, whole]) {
+    writeFileSync(file, "fixture");
+    utimesSync(file, monthAgo, monthAgo);
+  }
   const ctx = { paths, db: { prepare: () => ({ get: () => undefined }) }, log: () => {}, shutdown: new AbortController().signal } as unknown as Ctx;
   expect(await sweepLeftovers(ctx)).toBe(0);
   expect(existsSync(copy)).toBe(true);
+  // One that got its name is whole, and nothing says its import never finished.
   expect(await sweepLeftovers(ctx, Date.now() + 2 * 86_400_000)).toBe(1);
+  expect(existsSync(whole)).toBe(true);
   expect(existsSync(copy)).toBe(false);
 });
 

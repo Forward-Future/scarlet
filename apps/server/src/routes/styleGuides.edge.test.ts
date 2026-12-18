@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -325,6 +325,29 @@ describe("style guide files over HTTP", () => {
 
     const declared = await api("POST", `/style-guides/${guide.id}/assets`, fileForm("x", "a.txt", "text/plain"), { "Content-Length": String(MAX_ATTACHMENT_BYTES + 128 * 1024) });
     expect(declared.status).toBe(413);
+  });
+
+  // Windows ignores a file mode of 0, and root reads through it, so neither can keep a file from being opened this way.
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)("refuses a file it can see but not open, and keeps the engine running", async () => {
+    const guide = await createGuide({ name: "file-locked" });
+    const logo = join(directory, "logo.svg");
+    writeFileSync(logo, "<svg/>");
+    chmodSync(logo, 0);
+    // What would have stopped the engine: cli.ts exits on it.
+    const crashes: unknown[] = [];
+    const crashed = (error: unknown) => { crashes.push(error); };
+    process.on("uncaughtException", crashed);
+    try {
+      const refused = await importFromDisk(`/style-guides/${guide.id}/assets`, { path: logo });
+      await new Promise(resolve => setTimeout(resolve, 20));
+      expect(crashes).toEqual([]);
+      expect([refused.status, (await refused.json() as { error: { message: string } }).error.message]).toEqual([400, "Scarlet can’t read this file. Check its permissions, and that it isn’t open in another app."]);
+    } finally {
+      process.off("uncaughtException", crashed);
+      chmodSync(logo, 0o600);
+    }
+    expect(readdirSync(workspace.ctx.paths.styleGuideAssets(guide.id))).toEqual([]);
+    expect((await importFromDisk(`/style-guides/${guide.id}/assets`, { path: logo })).status).toBe(201);
   });
 
   it("needs a file field, skips other fields, and refuses a broken upload", async () => {
