@@ -311,6 +311,24 @@ it("says what stopped it, in the log's form, when an error nothing caught ends t
   await (added("SIGTERM")[0] as () => Promise<void>)();
 });
 
+it("keeps serving when a full disk refuses a save nobody waits for, and says so once a minute", async () => {
+  await engine("serve", "--solo", "--port", "0", "--data", directory);
+  await ready();
+  const [uncaught] = added("uncaughtException") as Array<(e: unknown) => void>;
+  const [unhandled] = added("unhandledRejection") as Array<(e: unknown) => void>;
+  // The engine that would take its place meets the same full disk.
+  unhandled!(Object.assign(new Error("database or disk is full"), { code: "ERR_SQLITE_ERROR", errcode: 13 }));
+  uncaught!(Object.assign(new Error("ENOSPC: no space left on device, write"), { code: "ENOSPC" }));
+  expect(exits).toEqual([]);
+  // With the rest of its log: only what stops an engine goes to stderr.
+  expect(out.filter(line => line.startsWith("[error]"))).toEqual([expect.stringMatching(/^\[error\] out of disk space for an unhandled rejection: Error: database or disk is full\n\s+at /)]);
+  expect(err).toEqual([]);
+  // Anything else still stops it.
+  unhandled!("database is locked");
+  expect(exits).toEqual([1]);
+  await (added("SIGTERM")[0] as () => Promise<void>)();
+});
+
 it("checks a worker's arguments before starting it", async () => {
   await engine("review-spots", "library.db", "chg_1");
   expect(exits).toEqual([2]);

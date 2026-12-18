@@ -43,6 +43,38 @@ it("keeps a GiB free for a local copy, leaves the original alone and accepts a r
   } finally { await ctx.close(); vi.restoreAllMocks(); await rm(dir, { recursive: true, force: true }); }
 });
 
+it.each(["copy", "auto"] as const)("gives a recording its name once all of it is in the project, so what a crash or a stopped import leaves never passes for footage (%s)", async mediaStorage => {
+  const dir = await mkdtemp(join(tmpdir(), "scarlet-local-copy-"));
+  const { ctx } = createApp({ dataDir: join(dir, "library"), env: {}, log() {} });
+  try {
+    const project = ctx.repos.projects.insert(createProject("Import")), media = ctx.paths.media(project.id);
+    const source = join(dir, "recording.png");
+    await writeFile(source, "fixture");
+    vi.spyOn(ctx.render, "probeMedia").mockResolvedValue({ kind: "image", duration: 0, hasAudio: false });
+    ctx.repos.settings.update({ mediaStorage });
+    const add = (tryClone: NonNullable<Parameters<typeof ingestMedia>[3]["tryClone"]>, signal?: AbortSignal) =>
+      ingestMedia(ctx, project, { type: "path", path: source, hash: "known", signal }, {
+        transcription: { provider: undefined, revision: 0, signal: new AbortController().signal }, tryClone,
+      });
+    let during: string[] = [];
+    const copied = await add(async (from, to) => {
+      await fs.copyFile(from, to);
+      during = await fs.readdir(media);
+      return true;
+    });
+    expect(during).toEqual([`.${copied.path}.part`]);
+    expect(await fs.readdir(media)).toEqual([copied.path]);
+    // On a drive that can't clone, macOS makes an ordinary copy instead, which Cancel or a quit stops part-way.
+    const stop = new AbortController();
+    await expect(add(async (_from, to) => {
+      await writeFile(to, "fix");
+      stop.abort();
+      throw stop.signal.reason;
+    }, stop.signal)).rejects.toThrow();
+    expect(await fs.readdir(media)).toEqual([copied.path]);
+  } finally { await ctx.close(); vi.restoreAllMocks(); await rm(dir, { recursive: true, force: true }); }
+});
+
 it("keeps both microphone waveforms warm and reads replacements and legacy JSON", async () => {
   const dir = await mkdtemp(join(tmpdir(), "scarlet-mic-waveforms-"));
   const { ctx } = createApp({ dataDir: dir, env: {}, log() {} });

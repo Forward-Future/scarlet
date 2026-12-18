@@ -73,13 +73,19 @@ async function client(query = `?token=${accessToken(workspace.ctx)}`, headers?: 
   return { socket, received, say, settled, events: () => received.filter(m => m.type !== "pong") };
 }
 
-/** What the engine answers to a raw upgrade request, or "closed" when it only hangs up. */
-function upgrade(requestLine: string, headers: string[] = []): Promise<string> {
+/**
+ * What the engine answers to a raw upgrade request, or "closed" when it only hangs up. `reset` cuts the connection off
+ * as the answer comes, as the system does for a program that is ended.
+ */
+function upgrade(requestLine: string, headers: string[] = [], reset = false): Promise<string> {
   return new Promise((resolve, reject) => {
     const socket = connect(port, "127.0.0.1");
     open.push(socket);
     let answer = "";
-    socket.on("data", chunk => { answer += chunk.toString(); });
+    socket.on("data", chunk => {
+      answer += chunk.toString();
+      if (reset) socket.resetAndDestroy();
+    });
     socket.on("close", () => resolve(answer.split("\r\n")[0] || "closed"));
     socket.on("error", reject);
     socket.write([requestLine, "Host: localhost", "Connection: Upgrade", "Upgrade: websocket", "Sec-WebSocket-Version: 13",
@@ -111,6 +117,25 @@ it("allows live dictation only from the editor and only when enabled", async () 
   const request = `GET /ws/dictation?token=${editorToken(workspace.ctx)} HTTP/1.1`;
   expect(await upgrade(request, [`${PEER_HEADER}: 1`])).toBe("HTTP/1.1 401 Unauthorized");
   expect(await upgrade(request)).toBe("HTTP/1.1 409 Conflict");
+});
+
+it("keeps serving when a dictation connection it refused is cut off", async () => {
+  // What would have stopped the engine: cli.ts exits on it.
+  const crashes: unknown[] = [];
+  const crashed = (error: unknown) => { crashes.push(error); };
+  process.on("uncaughtException", crashed);
+  try {
+    for (let i = 0; i < 5; i++) {
+      expect(await upgrade("GET /ws/dictation HTTP/1.1", [], true)).toBe("HTTP/1.1 401 Unauthorized");
+      expect(await upgrade(`GET /ws/dictation?token=${editorToken(workspace.ctx)} HTTP/1.1`, [], true)).toBe("HTTP/1.1 409 Conflict");
+    }
+    // The engine hears of the last one a moment after this end is gone.
+    await new Promise(resolve => setTimeout(resolve, 50));
+    expect(crashes).toEqual([]);
+  } finally {
+    process.off("uncaughtException", crashed);
+  }
+  await (await client()).settled();
 });
 
 it("accepts the access token in the address or in an Authorization header", async () => {
