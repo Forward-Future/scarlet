@@ -1,4 +1,4 @@
-import type { AgentUsage, Task, UsageEntry, UsageGroup, UsageGroupBy, UsageResponse, UsageTotals } from "@scarlet/shared";
+import type { AgentUsage, Task, UsageCategory, UsageEntry, UsageGroup, UsageGroupBy, UsageResponse, UsageTotals } from "@scarlet/shared";
 import { newId } from "@scarlet/timeline";
 import { now, type Db } from "../db.js";
 import { estimateApiTokenCost, priceLabel, speedTier } from "./apiTokenCost.js";
@@ -8,6 +8,7 @@ interface TotalsRow {
   key?: string | null;
   models?: string;
   claims?: string;
+  category?: UsageCategory | null;
   runs: number;
   input_tokens: number | null;
   output_tokens: number | null;
@@ -20,6 +21,21 @@ interface TotalsRow {
 
 /** The request a row's task worked for, when that task is a hand-off. */
 const HAND_OFF_ASKER = `(SELECT json_extract(t.json, '$.context.checksTaskId') FROM tasks t WHERE t.id = task_usage.task_id AND t.kind = 'hand_off')`;
+
+/** Plain category for background and helper tasks outside the edit conversation; NULL for edit requests and unknown tasks. */
+const taskCategorySql = (idExpr: string) => `(SELECT CASE t.kind
+  WHEN 'listen_check' THEN CASE WHEN json_extract(t.json, '$.context.watchCheck') IS NOT NULL THEN 'vision' ELSE 'hearing' END
+  WHEN 'watch_review_check' THEN 'final_review'
+  WHEN 'instruction_check' THEN 'instruction_check'
+  WHEN 'learning_check' THEN 'learning_check'
+  WHEN 'area_check' THEN 'area_check'
+  WHEN 'layer_check' THEN 'layer_check'
+  WHEN 'image_generate' THEN 'image_generate'
+  WHEN 'skill_edit' THEN 'skill_edit'
+  WHEN 'skill_from_change' THEN 'skill_edit'
+  WHEN 'style_guide_edit' THEN 'style_guide_edit'
+  WHEN 'learn_from_video' THEN 'learn_from_video'
+  ELSE NULL END FROM tasks t WHERE t.id = ${idExpr})`;
 
 /** Fixed SQL per grouping, so a query value never reaches the statement text. */
 const GROUP_KEY: Record<UsageGroupBy, string> = {
@@ -69,6 +85,7 @@ function toTotals(r: TotalsRow | undefined, prices?: PriceLookup): UsageTotals {
   return {
     runs: r?.runs ?? 0,
     ...(r?.models !== undefined && { models: JSON.parse(r.models) as string[] }),
+    ...(r?.runs && r.category ? { category: r.category } : {}),
     ...(estimate && { estimatedApiCostUsd: estimate.cost }),
     ...(estimate?.unpriced.length && { unpricedModels: estimate.unpriced }),
     inputTokens: input,
@@ -114,8 +131,8 @@ export class UsageRepo {
 
   /** One task's totals across its runs, with those of the work it handed to other models. */
   taskTotals(taskId: string): UsageTotals {
-    return toTotals(this.db.prepare(`SELECT ${TASK_SUMS} FROM task_usage WHERE task_id = ?
-      OR task_id IN (SELECT id FROM tasks WHERE kind = 'hand_off' AND json_extract(json, '$.context.checksTaskId') = ?)`).get(taskId, taskId) as TotalsRow | undefined, this.prices);
+    return toTotals(this.db.prepare(`SELECT ${TASK_SUMS}, ${taskCategorySql("?")} AS category FROM task_usage WHERE task_id = ?
+      OR task_id IN (SELECT id FROM tasks WHERE kind = 'hand_off' AND json_extract(json, '$.context.checksTaskId') = ?)`).get(taskId, taskId, taskId) as TotalsRow | undefined, this.prices);
   }
 
   /** The minimum needed to count a run once across libraries, even if the source project is still in Trash. */
@@ -150,8 +167,10 @@ export class UsageRepo {
     const where = projectId === undefined ? "" : " WHERE project_id = ?";
     const params = projectId === undefined ? [] : [projectId];
     const key = GROUP_KEY[by];
-    const rows = this.db.prepare(`SELECT ${key} AS key, ${by === "task" ? TASK_SUMS : SUMS} FROM task_usage${where} GROUP BY ${key} ORDER BY last_at DESC, key ASC`)
-      .all(...params) as TotalsRow[];
+    const sql = by === "task"
+      ? `SELECT g.*, ${taskCategorySql("g.key")} AS category FROM (SELECT ${key} AS key, ${TASK_SUMS} FROM task_usage${where} GROUP BY ${key}) g ORDER BY g.last_at DESC, g.key ASC`
+      : `SELECT ${key} AS key, ${SUMS} FROM task_usage${where} GROUP BY ${key} ORDER BY last_at DESC, key ASC`;
+    const rows = this.db.prepare(sql).all(...params) as TotalsRow[];
     return rows.map(r => ({ key: r.key ?? null, ...toTotals(r, this.prices) }));
   }
 

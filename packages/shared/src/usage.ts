@@ -28,10 +28,27 @@ export type RecordTaskUsageRequest = z.input<typeof RecordTaskUsageRequest>;
 export const UsageGroupBy = z.enum(["project", "thread", "task", "agent", "model", "day"]);
 export type UsageGroupBy = z.infer<typeof UsageGroupBy>;
 
+export const UsageCategory = z.enum([
+  "hearing",
+  "vision",
+  "final_review",
+  "instruction_check",
+  "learning_check",
+  "area_check",
+  "layer_check",
+  "image_generate",
+  "skill_edit",
+  "style_guide_edit",
+  "learn_from_video",
+]);
+export type UsageCategory = z.infer<typeof UsageCategory>;
+
 export const UsageTotals = z.object({
   runs: z.number().int().nonnegative(),
   /** Model IDs recorded for the runs of this task. Only included in per-task totals. */
   models: z.array(z.string()).optional(),
+  /** Kind of background or helper work for non-edit tasks. Only included in per-task totals. */
+  category: UsageCategory.optional(),
   inputTokens: z.number().int().nonnegative(),
   outputTokens: z.number().int().nonnegative(),
   cacheReadTokens: z.number().int().nonnegative(),

@@ -15,7 +15,7 @@ import { optionLabel } from "../agent/modelOptions";
  * Hovering or focusing the count shows the token breakdown and estimated API cost.
  * The note is placed against the window, so the pinned request's scrolling box doesn't clip it.
  */
-type RunUsage = Omit<UsageTotals, "firstAt" | "lastAt" | "models" | "reasoningTokens" | "runs">;
+type RunUsage = Omit<UsageTotals, "category" | "firstAt" | "lastAt" | "models" | "reasoningTokens" | "runs">;
 
 function listOf(items: string[]) {
   return items.length < 3 ? items.join(" or ") : `${items.slice(0, -1).join(", ")} or ${items.at(-1)}`;

@@ -127,6 +127,26 @@ export function tokenBreakdown(u: { inputTokens: number; outputTokens: number; c
   return parts.filter(Boolean).join(" · ");
 }
 
+/** Share of total input (uncached input, cache read, and cache write) served from cache. */
+export function formatCacheHitRate(u: { inputTokens: number; cacheReadTokens: number; cacheWriteTokens: number }): string {
+  const input = u.inputTokens + u.cacheReadTokens + u.cacheWriteTokens;
+  if (input <= 0) return "—";
+  if (u.cacheReadTokens <= 0) return "0%";
+  if (u.cacheReadTokens >= input) return "100%";
+  const share = (u.cacheReadTokens / input) * 100;
+  if (share < 1) return "<1%";
+  if (share >= 99.5) return ">99%";
+  return `${Math.round(share)}%`;
+}
+
+/** Plain explanation of a cache hit rate for hover tooltips. */
+export function cacheHitDescription(u: { inputTokens: number; cacheReadTokens: number; cacheWriteTokens: number }): string {
+  const input = u.inputTokens + u.cacheReadTokens + u.cacheWriteTokens;
+  if (input <= 0) return "No input tokens reported.";
+  const base = `${u.cacheReadTokens.toLocaleString()} of ${input.toLocaleString()} input tokens read from cache`;
+  return u.cacheWriteTokens > 0 ? `${base} · ${u.cacheWriteTokens.toLocaleString()} cache write` : base;
+}
+
 export function pct(p: number): string {
   return `${Math.round(Math.max(0, Math.min(1, p)) * 100)}%`;
 }
