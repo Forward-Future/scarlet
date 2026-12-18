@@ -1,4 +1,3 @@
-import { realpathSync } from "node:fs";
 import { lstat, readdir, rm } from "node:fs/promises";
 import { join } from "node:path";
 import type { Ctx } from "../context.js";
@@ -23,10 +22,12 @@ function temporaryMedia(name: string) {
 
 /**
  * Working files are removed by the job that made them. An engine that is killed never gets to, so the next start
- * removes what it left: temporary audio, half-written downloads and encodes, and an imported copy whose import never
- * finished. Only files untouched for a day go, so nothing a job is still writing, here or in another engine on the
- * same library, is taken from under it. An editing day leaves thousands of previews and sections in a folder, so each is
- * read once, off the engine's thread.
+ * removes what it left: temporary audio, and downloads, copies and encodes it hadn't finished. Only files untouched for
+ * a day go, so nothing a job is still writing, here or in another engine on the same library, is taken from under it. An
+ * editing day leaves thousands of previews and sections in a folder, so each is read once, off the engine's thread.
+ *
+ * A whole original or voice recording stays, also when the library has no record of it. The editor can have put an
+ * older backup of the library back, and the file can be the only copy there is.
  */
 export async function sweepLeftovers(ctx: Ctx, now = Date.now()): Promise<number> {
   let removed = 0;
@@ -39,8 +40,8 @@ export async function sweepLeftovers(ctx: Ctx, now = Date.now()): Promise<number
     }
   };
   /**
-   * `folder`: a private directory left behind. `copied`: an imported original, which keeps its source's modified time
-   * and so can look old the moment it lands. Returns what the folder held, for a caller that looks further.
+   * `folder`: a private directory left behind. `copied`: an original being copied in, which keeps its source's modified
+   * time and so can look old the moment it lands. Returns what the folder held, for a caller that looks further.
    */
   const sweep = async (dir: string, leftover: (name: string) => boolean,
     { folder, copied }: { folder?: (name: string) => boolean; copied?: (name: string) => boolean } = {}) => {
@@ -98,10 +99,6 @@ export async function sweepLeftovers(ctx: Ctx, now = Date.now()): Promise<number
   const projects = await list(join(ctx.paths.root, "projects"));
   if (!projects.length) return removed;
   const pendingPurge = ctx.db.prepare("SELECT 1 FROM storage_purges WHERE project_id = ?");
-  const known = ctx.db.prepare("SELECT 1 FROM media WHERE id = ?");
-  const namedMedia = ctx.db.prepare("SELECT 1 FROM media WHERE project_id = ? AND json_extract(json, '$.path') = ?");
-  const linked = ctx.db.prepare("SELECT 1 FROM media WHERE json_extract(json, '$.storage') = 'linked' AND json_extract(json, '$.path') = ?");
-  const namedRecording = ctx.db.prepare("SELECT 1 FROM notes WHERE project_id = ? AND json_extract(json, '$.audioPath') = ?");
   for (const project of projects) {
     if (ctx.shutdown.aborted) break;
     if (!project.isDirectory()) continue;
@@ -114,17 +111,9 @@ export async function sweepLeftovers(ctx: Ctx, now = Date.now()): Promise<number
       if (drive && ctx.db.prepare("SELECT 1 FROM connector_imports WHERE project_id = ? AND id = ?").get(id, drive[1])) return false;
       const url = /^\.url-([a-f0-9-]{36})\.part$/i.exec(name);
       if (url && ctx.db.prepare("SELECT 1 FROM url_imports WHERE project_id = ? AND id = ?").get(id, url[1])) return false;
-      if (/^\..+\.part$/.test(name)) return true;
-      // An original is copied into the project before its row is written. A copy with no row was never imported.
-      const media = /^(med_[A-Za-z0-9]+)\.[A-Za-z0-9]+$/.exec(name)?.[1];
-      // Locate gives a managed copy a fresh filename while preserving the original media ID. Older versions
-      // could also link another project directly to this file. Neither is an abandoned import.
-      if (!media || known.get(media) || namedMedia.get(id, name)) return false;
-      try { return !linked.get(realpathSync.native(join(ctx.paths.media(id), name))); }
-      catch { return false; }
-    }, { copied: name => /^med_/.test(name) });
-    // Older versions saved recordings before writing their notes. Keep every recording a saved note still names.
-    await sweep(ctx.paths.notes(id), name => /^note_[A-Za-z0-9]+\.[A-Za-z0-9]+$/.test(name) && !namedRecording.get(id, name));
+      return /^\..+\.part$/.test(name);
+      // A copied original keeps its own ending before the last. A download, `.med_<id>.part`, is as old as its last bytes.
+    }, { copied: name => /^\.med_[A-Za-z0-9]+\.[a-z0-9.]+\.part$/.test(name) });
     const clearing = { folder: (name: string) => name.startsWith(".clearing-") };
     // A full source cache keeps its parts in a folder of its own.
     for (const cache of await sweep(ctx.paths.proxies(id), name => name.endsWith(".part.mp4") || name.endsWith(".part.mov")

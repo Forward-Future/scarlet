@@ -3,7 +3,7 @@ import type { FileHandle } from "node:fs/promises";
 import type { SeekableGraphic } from "@scarlet/render";
 import { extname } from "node:path";
 import { Readable } from "node:stream";
-import { HttpError } from "./errors.js";
+import { badRequest, HttpError } from "./errors.js";
 import { requestLogId } from "./logText.js";
 
 const fileLogs = new WeakMap<Request, { log: (line: string) => void; route: () => string }>();
@@ -116,6 +116,18 @@ function attachment(name?: string): string {
   const plain = name.replace(/[^\x20-\x7e]/g, "_").replace(/["\\/]/g, "_");
   const exact = encodeURIComponent(name).replace(/['()*]/g, (ch) => `%${ch.charCodeAt(0).toString(16).toUpperCase()}`);
   return `attachment; filename="${plain}"; filename*=UTF-8''${exact}`;
+}
+
+/**
+ * A file's bytes, opened only when the first of them is read. A stream opens its file at once, and one that can't
+ * before anything listens to it stops the engine.
+ */
+export async function* fileBytes(path: string): AsyncGenerator<Buffer> {
+  try {
+    yield* createReadStream(path) as AsyncIterable<Buffer>;
+  } catch {
+    throw badRequest("file_unreadable", "Scarlet can’t read this file. Check its permissions, and that it isn’t open in another app.");
+  }
 }
 
 interface ServeOptions {

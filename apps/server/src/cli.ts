@@ -100,12 +100,12 @@ async function runServe(argv: string[]) {
   const [
     { DeviceLinks, devices }, { logMachine, settingsLine }, { serve }, { createApp },
     { accessToken, editorToken, localUser, publishDesktopSession }, { attachWebSocket }, { DEFAULT_POSTHOG_KEY, SCARLET_VERSION }, { humanDuration }, { libraryDamaged }, { windowsStartupAccess },
-    { importFolder }, { watchLoad },
+    { importFolder }, { watchLoad }, { isOutOfDiskError },
   ] = await Promise.all([
     import("./devices/links.js"), import("./services/machine.js"),
     import("@hono/node-server"), import("./app.js"), import("./auth.js"), import("./ws.js"),
     import("./telemetry/config.js"), import("./logText.js"), import("./libraryRecovery.js"), import("./privateStorage.js"),
-    import("./headless.js"), import("./services/computerLoad.js"),
+    import("./headless.js"), import("./services/computerLoad.js"), import("./services/diskSpace.js"),
   ]);
   const solo = args.solo === true;
   const headless = args.headless === true || process.env.SCARLET_HEADLESS === "1";
@@ -144,13 +144,21 @@ async function runServe(argv: string[]) {
   const sampleDir = process.env.SCARLET_SAMPLE_DIR ?? (checkoutSample && existsSync(resolve(checkoutSample, "sample.json")) ? checkoutSample : undefined);
 
   // Nothing else catches these, and either one stops the engine. Say so in the log's own form as it goes.
-  let ready = false;
+  let ready = false, toldFull = -Infinity;
   const fatal = (what: string) => (err: unknown) => {
     // Database reads in the listening callback happen after runServe has already returned.
     const blocked = !ready && windowsStartupAccess(err);
     if (blocked) return stopForPrivacy(blocked);
     if (!ready && libraryDamaged(err)) return stopForDamage();
-    console.error(`[error] engine stopped on ${what}: ${err instanceof Error ? err.stack ?? err.message : String(err)}`);
+    const said = `${what}: ${err instanceof Error ? err.stack ?? err.message : String(err)}`;
+    // A full disk refuses every save until there is room again. A request says so in its answer, and a save nobody
+    // waits for is tried again by its own timer. An engine started in this one's place would only stop on the next.
+    if (ready && isOutOfDiskError(err)) {
+      if (performance.now() - toldFull < 60_000) return;
+      toldFull = performance.now();
+      return ctx.log(`[error] out of disk space for ${said}`);
+    }
+    console.error(`[error] engine stopped on ${said}`);
     process.exit(1);
   };
   process.on("uncaughtException", fatal("an uncaught error"));

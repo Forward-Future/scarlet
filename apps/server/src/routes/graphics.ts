@@ -1,5 +1,4 @@
 import { parseMultipartRequest } from "@remix-run/multipart-parser/future";
-import { createReadStream } from "node:fs";
 import { stat } from "node:fs/promises";
 import { basename, isAbsolute } from "node:path";
 import { capturePage, findChrome, MAX_PAGE_CAPTURE_HEIGHT, MAX_PAGE_CAPTURE_PIXELS } from "@scarlet/render";
@@ -11,7 +10,7 @@ import { CapturePhrases, GraphicRenderRequest, SaveStyleGuideRequest } from "@sc
 import type { AppEnv } from "../auth.js";
 import type { Ctx } from "../context.js";
 import { badRequest, forbidden, HttpError, notFound } from "../errors.js";
-import { serveOriginal } from "../files.js";
+import { fileBytes, serveOriginal } from "../files.js";
 import { requestAttempt, requireProjectEditAttempt, requireProjectLocalPauseTarget } from "../services/taskAttempt.js";
 import { assetPath, findAttachment, mimeFor, graphicSource, MAX_ATTACHMENT_BYTES, MAX_DOCUMENT_PAGES, parseGraphicWaitMs, readDocument, removeStyleGuide, renderProjectGraphic,
   saveAttachment, saveStyleGuide, startGraphicRenderJob, waitGraphicRenderJob } from "../services/graphics.js";
@@ -83,7 +82,7 @@ export function graphicRoutes(ctx: Ctx) {
       if (info?.isDirectory()) throw badRequest("directory_attachment", "Drop individual files rather than a folder.");
       if (!info?.isFile()) throw notFound("file");
       if (info.size > MAX_ATTACHMENT_BYTES) throw tooLarge();
-      const attachment = await saveAttachment(ctx, project.id, basename(path), createReadStream(path), mimeFor(path), c.req.raw.signal);
+      const attachment = await saveAttachment(ctx, project.id, basename(path), fileBytes(path), mimeFor(path), c.req.raw.signal);
       if (isReference) {
         // Read the latest list after the copy. A second import may have finished in the meantime.
         const saved = ctx.db.transaction(() => {
