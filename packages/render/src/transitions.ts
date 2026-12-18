@@ -194,11 +194,11 @@ export function applyLayerMotions(
    * given the motion on the clock these stages run on and the layer's size as it is then, and brings it back to
    * the layer's own size.
    */
-  const grownInMotion = (m: TransitionMotion, factor: (p: string) => string, fit: (late: TransitionMotion, grownBy: (side: string) => string) => string) => {
+  const grownInMotion = (m: TransitionMotion, factor: (p: string) => string, fit: (late: TransitionMotion, grownBy: (side: string) => string) => string, whole = "trunc") => {
     const late = { ...m, start: m.start + SIZE_CLOCK, end: m.end + SIZE_CLOCK };
     const f = `if(${layerSpan(late)},${factor(progress(late, "t"))},1)`;
     // By a multiple of four, so half of it is a whole chroma sample and the middle stays where it was.
-    const grownBy = (side: string) => `trunc(${side}*(${f}-1)/4)*4`;
+    const grownBy = (side: string) => `${whole}(${side}*(${f}-1)/4)*4`;
     pipe([
       `setpts=PTS+round(${SIZE_CLOCK}/TB)`,
       `scale=w='iw+${grownBy("iw")}':h='ih+${grownBy("ih")}':eval=frame:flags=bicubic`,
@@ -256,12 +256,13 @@ export function applyLayerMotions(
       if (m.role === "out") {
         if (zoomOut && sized) {
           // The same as the formula below on a layer whose size is certain, in a tenth of the time: with its own mirror image
-          // around it, it is drawn smaller and cut back to its size.
-          const room = (side: number) => { const least = Math.ceil(side * 0.15 / 0.7) + 2; return least + (2 * least + side) % 4 / 2; };
+          // around it, it is drawn smaller and cut back to its size. An even number of pixels on every side: with colours at half
+          // size a picture can't be placed anywhere else, and a black line would show where it meets its mirror image.
+          const room = (side: number) => 2 * Math.ceil(side * 0.15 / 0.7 / 2 + 1);
           const x = room(sized.width), y = room(sized.height);
           pipe([own, `pad=w=${sized.width + 2 * x}:h=${sized.height + 2 * y}:x=${x}:y=${y}`, `fillborders=left=${x}:right=${x}:top=${y}:bottom=${y}:mode=reflect`]);
           grownInMotion(m, p => `(1-0.30*pow(${p},2.0))`, (_late, grownBy) =>
-            `crop=w=${sized.width}:h=${sized.height}:x='(iw+${grownBy("iw")}-ow)/2':y='(ih+${grownBy("ih")}-oh)/2'`);
+            `crop=w=${sized.width}:h=${sized.height}:x='(iw+${grownBy("iw")}-ow)/2':y='(ih+${grownBy("ih")}-oh)/2'`, "round");
         } else if (zoomOut) {
           // True zoom-out (1.0 -> 0.70) with mirrored edge reflection so borders never show black bars.
           // Its alpha is mirrored with the picture, so what was see-through stays so.

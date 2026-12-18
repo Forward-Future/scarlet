@@ -87,6 +87,15 @@ describe("the steps of a transition", () => {
     }, 60_000);
   }
 
+  it("leave no line where a picture that zooms out meets its mirror image", async () => {
+    // Colours at half size can only be placed at every other pixel, and half of all sizes can't be divided by four.
+    for (const [width, height] of [[426, 240], [854, 480], [270, 480], [216, 270], [640, 360]] as const) for (const deep of [false, true]) {
+      const lines: string[] = [], last = applyLayerMotions("[in]", [motion({ type: "zoom", role: "out", direction: "out" })], width, height, c => c, names, lines, undefined, deep, { width, height });
+      const solid = await pictures(`color=white:s=${width}x${height}:r=${fps}:d=0.9,format=${deep ? "yuva420p10le" : "yuva420p"}`, `${lines.join(";")};${last}extractplanes=y[out]`, deep ? "gray10le" : "gray");
+      expect(Array.from(solid).reduce((least, value) => Math.min(least, value)), `${width}x${height}`).toBeGreaterThan(233);
+    }
+  }, 60_000);
+
   it("give an opaque picture the very values of the formula, on any clock", async () => {
     // A phone's clock, whole milliseconds, one that counts frames, a millionth, and ten million ticks a second.
     for (const clock of ["1/600", "1/1000", "1001/30000", "1/1000000", "1/10000000"]) {
