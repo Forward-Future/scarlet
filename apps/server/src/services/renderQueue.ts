@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { isLinkedMedia, mediaFilePath } from "@scarlet/render";
 import type { Render, ResourcePressure, StorageDisk } from "@scarlet/shared";
-import { newId, spanningSections, stableStringify, timelineDuration, type Project, type TimeRange } from "@scarlet/timeline";
+import { newId, spanningSections, stableStringify, timelineDuration, type MediaAsset, type Project, type TimeRange } from "@scarlet/timeline";
 import type { Ctx } from "../context.js";
 import { now } from "../db.js";
 import { conflict } from "../errors.js";
@@ -16,6 +16,7 @@ import { autoSaveHostRender } from "../devices/export.js";
 import { computerCrowded } from "./computerLoad.js";
 import { editorFirst } from "./editorFirst.js";
 import { availableMemory, effectiveRenderLimits, engineMemoryLine, renderConcurrency, type RenderLimits } from "./machine.js";
+import { readColorsOf, unreadColors } from "./mediaColor.js";
 import { PlaybackLevels } from "./playbackLevels.js";
 import { pictureLane } from "./pictureWork.js";
 import { quietProgress } from "./progressSave.js";
@@ -96,6 +97,8 @@ interface RenderJob {
   /** A background preview interrupted by playback rests briefly before trying again. */
   restartDelay?: number;
   rest?: { timer?: AbortController };
+  /** The recordings that hadn't been read for their colors yet when this job got its key. */
+  unread?: readonly MediaAsset[];
 }
 
 // A cut the editor just opened is a requested, owned preview segment. Unowned
@@ -125,11 +128,18 @@ interface Worker {
   closed?: Promise<void>;
 }
 
-function jobFor(render: Render): RenderJob {
+function jobFor(render: Render, media: readonly MediaAsset[] = []): RenderJob {
   return { id: render.id, projectId: render.projectId, key: render.previewContentKey ?? render.key,
     playback: render.kind === "playback",
     previewSegment: render.quality === "preview" && render.kind === "segment",
-    fullPreview: isFullPreview(render) };
+    fullPreview: isFullPreview(render),
+    unread: unreadColors(media) };
+}
+
+/** The project as it was before these recordings were read for their colors: the same files, which have said more since. */
+function beforeRead(project: Project, unread: readonly MediaAsset[]): Project {
+  const colors = new Map(unread.map(asset => [asset.id, asset.color]));
+  return { ...project, media: project.media.map(asset => colors.has(asset.id) ? { ...asset, color: colors.get(asset.id) } : asset) };
 }
 
 function isFullPreview(render: Pick<Render, "kind" | "quality">): boolean {
@@ -193,7 +203,7 @@ export class RenderQueue {
     });
   }
 
-  private assertQueuedSourceUnchanged(render: Render, project: Project, currentKey = this.contentKeyOf(render, project)): void {
+  private assertQueuedSourceUnchanged(render: Render, project: Project, currentKey = this.contentKeyOf(render, project), unread?: RenderJob["unread"]): void {
     const previousKey = render.previewContentKey;
     // A corrected placement or overlay window retires the old pictures, but an interrupted export can
     // still finish if the same inputs reproduce its original fingerprint.
@@ -223,6 +233,7 @@ export class RenderQueue {
       // A different app build can gain or lose its native helper mid-export. Check the same
       // sources and picture clock, then rekey the queued work before looking up completed files.
       if (sameQueuedSource(previousKey, currentKey) ||
+          (unread?.length && sameQueuedSource(previousKey, this.contentKeyOf(render, beforeRead(project, unread)))) ||
           sameQueuedSource(previousKey, priorRevision("other-renderer")) ||
           sameQueuedSource(previousKey, priorRevision("before-video-colors")) ||
           sameQueuedSource(previousKey, priorRevision("before-video-colors-other-renderer")) ||
@@ -322,7 +333,7 @@ export class RenderQueue {
         this.ctx.db.afterCommit(() => {
           this.ctx.log(`[render] recovered render=${logId(queued.id)} project=${logId(queued.projectId)} outcome=queued reason=worker_gone`);
           if (owners.size) this.owners.set(queued.id, owners);
-          this.queue.push({ ...jobFor(queued), waitForMemory });
+          this.queue.push({ ...jobFor(queued, this.ctx.repos.projects.get(queued.projectId)?.media), waitForMemory });
         });
       }
     }, "immediate")();
@@ -396,9 +407,17 @@ export class RenderQueue {
    * they're all in the project's own folder, which the engine reads on the spot as it does its database.
    */
   private linkedSourceFiles(projectId: string, version: string, window?: SourceWindow): string[] | undefined {
+    const assets = this.sourceAssets(projectId, version, window);
+    if (!assets.some(isLinkedMedia)) return undefined;
+    const root = this.ctx.paths.media(projectId);
+    return assets.map(asset => mediaFilePath(root, asset));
+  }
+
+  /** What a version's renders read, or those of one window of it. */
+  private sourceAssets(projectId: string, version: string, window?: SourceWindow): MediaAsset[] {
     try {
       const header = this.ctx.repos.projects.header(projectId);
-      if (!header) return undefined;
+      if (!header) return [];
       const entry = this.version(header, version);
       const settings = window?.settings ?? header.settings;
       let ids = entry.sourceIds;
@@ -411,13 +430,10 @@ export class RenderQueue {
           for (const id of scope.sourceIds) ids.add(id);
         }
       }
-      const assets = this.ctx.repos.projects.assets(projectId, ids);
-      if (!assets.some(isLinkedMedia)) return undefined;
-      const root = this.ctx.paths.media(projectId);
-      return assets.map(asset => mediaFilePath(root, asset));
+      return this.ctx.repos.projects.assets(projectId, ids);
     } catch {
       // An unknown version fails where it's asked for.
-      return undefined;
+      return [];
     }
   }
 
@@ -648,7 +664,7 @@ export class RenderQueue {
     }
     this.ctx.db.afterCommit(() => {
       if (owner) this.owners.set(render.id, new Map([[owner, priority]]));
-      this.queue.push(jobFor(render));
+      this.queue.push(jobFor(render, project.media));
       this.pump();
     });
     return render;
@@ -1380,8 +1396,15 @@ export class RenderQueue {
     let project: Project | undefined;
     let encoding: RenderEncoding | void = undefined;
     try {
-      // The keys below name this render by its source files: linked ones are looked up first without holding the engine.
       const upgrading = !render.key.endsWith(ASSEMBLY_REVISION);
+      // What leaves Scarlet is drawn from what its recordings say about their colors, also right after an update that
+      // reads more of it (`readMissingColors`). A preview doesn't wait: it's drawn again once they're read.
+      const unread = isVideoExport(render) ? unreadColors(this.sourceAssets(render.projectId, render.version)) : [];
+      if (unread.length) {
+        await readColorsOf(this.ctx, unread);
+        if (signal.aborted) return;
+      }
+      // The keys below name this render by its source files: linked ones are looked up first without holding the engine.
       const linked = this.linkedSourceFiles(render.projectId, render.version, upgrading ? undefined : sourceWindow(render));
       const sources = linked && await statSourceFiles(linked);
       if (signal.aborted) return;
@@ -1394,7 +1417,7 @@ export class RenderQueue {
         project = { ...current, settings: render.projectSettings ?? current.settings };
         const previousKey = render.previewContentKey;
         const currentKey = this.contentKeyOf(render, project);
-        this.assertQueuedSourceUnchanged(render, project, currentKey);
+        this.assertQueuedSourceUnchanged(render, project, currentKey, job.unread);
         if (upgrading || currentKey !== previousKey) {
           const rekeyed = this.update(id, r => ({ key: upgrading ? withoutOldMix(r.key) + ASSEMBLY_REVISION : r.key, previewContentKey: currentKey }));
           if (!rekeyed) return;
@@ -1532,12 +1555,13 @@ export class RenderQueue {
       if (signal.aborted || this.running.get(id)?.draining) return;
       if (queuedKey) {
         const done = render;
+        const started = project.media;
         const linkedNow = this.linkedSourceFiles(done.projectId, done.version, sourceWindow(done));
         const sourcesNow = linkedNow && await statSourceFiles(linkedNow);
         if (signal.aborted) return;
         const current = this.withStats(sourcesNow, () => {
           const latest = this.projectFor(done);
-          return !!latest && this.isCurrent(done, latest);
+          return !!latest && (this.isCurrent(done, latest) || this.isCurrent(done, beforeRead(latest, unreadColors(started))));
         });
         if (!current) throw conflict("render_source_changed", "A source changed during the render. Request a new render.");
       }

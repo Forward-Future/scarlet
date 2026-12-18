@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, unl
 import os, { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi, onTestFinished } from "vitest";
-import { DELIVERY_AUDIO_REVISION, FfmpegError, MissingFilterError, missingTextFilterMessage, packSeekableGraphic, rememberGraphicStamp, restoreGraphicFile, runCapture, seekableGraphicsSupported, segmentKey } from "@scarlet/render";
+import { COLOR_READ, DELIVERY_AUDIO_REVISION, FfmpegError, MissingFilterError, missingTextFilterMessage, packSeekableGraphic, rememberGraphicStamp, restoreGraphicFile, runCapture, seekableGraphicsSupported, segmentKey } from "@scarlet/render";
 import { createProject, makeMediaClip, makeTrack, planTransitions, sha256, stableStringify, timelineFromKeepRanges, Transform, type Effect, type Project } from "@scarlet/timeline";
 import { createApp, type ScarletApp } from "../app.js";
 import { accessToken } from "../auth.js";
@@ -17,6 +17,7 @@ import * as machine from "./machine.js";
 import * as memory from "./scarletMemory.js";
 import { requestCutPlaybackFile } from "./playback.js";
 import { previewIdentity, previewPictures } from "./previewPictures.js";
+import { readMissingColors } from "./mediaColor.js";
 import { computeRenderContentKey } from "./renderKeys.js";
 import * as renderKeys from "./renderKeys.js";
 import { isLibraryDiskCritical, libraryDisk, relieveDiskSpaceIfLow, trimForLowDisk } from "./storage.js";
@@ -72,7 +73,7 @@ beforeEach(() => {
   });
   const { ctx } = workspace;
   project = ctx.repos.projects.insert(createProject("Renders"));
-  ctx.repos.projects.putMedia(project.id, { id: "camera", kind: "video", name: "Camera", path: "camera.mp4", duration: 30, hasAudio: true }, "ready");
+  ctx.repos.projects.putMedia(project.id, { id: "camera", kind: "video", name: "Camera", path: "camera.mp4", duration: 30, hasAudio: true, color: { read: COLOR_READ } }, "ready");
   version = storeVersion(ctx, project.id, timelineFromKeepRanges(project.id, "camera", [{ start: 0, end: 30 }]), { parent: null }).version;
 });
 afterEach(async () => {
@@ -1534,7 +1535,7 @@ it.each(["queued", "done", "done with changed sources"] as const)("keeps the sav
   const saved = storeVersion(ctx, project.id, timeline, { parent: version });
   const stored = ctx.repos.projects.get(project.id)!;
   const originals = { ...stored, media: stored.media.map(asset => ({ ...asset, hash: asset.id })) };
-  const format = { quality: "delivery", height: stored.settings.height, encoder: "none" } as const;
+  const format = { quality: "delivery", height: stored.settings.height, encoder: "none", previousColors: true } as const;
   const savedTimeline = ctx.repos.versions.get(project.id, saved.version)!.timeline;
   const content = segmentKey(originals, savedTimeline, { start: 0, end: 30 }, format, undefined, true);
   const asset = stored.media[0]!;
@@ -1574,6 +1575,65 @@ it.each(["queued", "done", "done with changed sources"] as const)("keeps the sav
   await settle();
   expect(ctx.repos.renders.get(render.id)).toMatchObject({ state: "done", previewContentKey: render.previewContentKey, export: { owner, ...save } });
   expect(encode).toHaveBeenCalledTimes(2);
+});
+
+it("finishes the exports asked for before an update's first look at how older recordings store their colors", async () => {
+  const { ctx } = workspace;
+  vi.spyOn(ctx.render, "probeMedia").mockResolvedValue({ kind: "video", duration: 30, hasAudio: true, color: { matrix: "smpte170m" } });
+  const open = Promise.withResolvers<void>(), drawn: unknown[] = [];
+  vi.spyOn(ctx.render, "renderFullCached").mockImplementation(async (shown, _timeline, _cache, file) => {
+    drawn.push(shown.media[0]!.color);
+    await open.promise;
+    writeFileSync(file, "movie");
+  });
+  // More than are drawn at once, so some are being drawn and some are still waiting when the colors come in.
+  const renders = Array.from({ length: 12 }, (_, i) => {
+    const { id } = ctx.repos.projects.insert(createProject(`Webcam ${i}`));
+    ctx.repos.projects.putMedia(id, { id: `webcam${i}`, kind: "video", name: "Webcam", path: "webcam.mp4", duration: 30, hasAudio: true, color: { read: 3 } }, "ready");
+    const saved = storeVersion(ctx, id, timelineFromKeepRanges(id, `webcam${i}`, [{ start: 0, end: 30 }]), { parent: null });
+    return ctx.renders.request({ projectId: id, version: saved.version, kind: "full", quality: "delivery", range: null }, crypto.randomUUID(), { ticket: i, name: `${i}.mp4` });
+  });
+  const states = () => renders.map(render => ctx.repos.renders.get(render.id)!.state);
+  await vi.waitFor(() => expect(drawn.length).toBeGreaterThan(0));
+  expect(states()).toContain("queued");
+  await readMissingColors(ctx);
+  open.resolve();
+  await settle();
+  expect(states()).toEqual(renders.map(() => "done"));
+  // Each is drawn from what its recording says, the first ones too.
+  expect(drawn).toEqual(renders.map(() => ({ matrix: "smpte170m", read: COLOR_READ })));
+});
+
+it("neither holds up nor loses a preview when the first look at how its recordings store their colors comes in", async () => {
+  const { ctx } = workspace;
+  vi.spyOn(ctx.render, "probeMedia").mockResolvedValue({ kind: "video", duration: 30, hasAudio: true, color: { range: "full" } });
+  const drawn: unknown[] = [], open = Promise.withResolvers<void>();
+  vi.spyOn(ctx.render, "renderFullCached").mockImplementation(async (shown, _timeline, _cache, file) => {
+    drawn.push(shown.media.map(asset => asset.color));
+    await open.promise;
+    writeFileSync(file, "movie");
+  });
+  // One of the two was read earlier, and a photo shares the edit.
+  ctx.repos.projects.putMedia(project.id, { id: "seen", kind: "video", name: "Seen", path: "seen.mp4", duration: 30, hasAudio: true, color: { range: "full", read: COLOR_READ } }, "ready");
+  ctx.repos.projects.putMedia(project.id, { id: "webcam", kind: "video", name: "Webcam", path: "webcam.mp4", duration: 30, hasAudio: true, color: { read: 3 } }, "ready");
+  ctx.repos.projects.putMedia(project.id, { id: "photo", kind: "image", name: "Photo", path: "photo.png", duration: 5, hasAudio: false }, "ready");
+  const timeline = timelineFromKeepRanges(project.id, "webcam", [{ start: 0, end: 10 }]);
+  timeline.tracks[0]!.clips.push(makeMediaClip("seen", 0, 10, 10), makeMediaClip("photo", 0, 5, 20));
+  const v = storeVersion(ctx, project.id, timeline, { parent: version }).version;
+  const input = { projectId: project.id, version: v, kind: "full", quality: "preview", range: null } as const;
+  const first = ctx.renders.request(input);
+  expect(drawn).toHaveLength(1);
+  // Another of the same edit waits: it was asked for, not started.
+  const other = ctx.renders.request({ ...input, projectSettings: { ...project.settings, audioChannels: 1 } });
+  expect(other.state).toBe("queued");
+  await readMissingColors(ctx);
+  open.resolve();
+  await settle();
+  expect([first, other].map(({ id }) => ctx.repos.renders.get(id))).toMatchObject([{ state: "done" }, { state: "done" }]);
+  // What was drawn from less isn't shown for what is known now.
+  expect(ctx.renders.request(input)).toMatchObject({ state: "queued" });
+  await settle();
+  expect(drawn.at(-1)).toContainEqual({ range: "full", read: COLOR_READ });
 });
 
 it.each([

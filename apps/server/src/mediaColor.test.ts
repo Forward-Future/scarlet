@@ -5,7 +5,7 @@ import { afterEach, beforeEach, expect, it } from "vitest";
 import { createProject, type Project } from "@scarlet/timeline";
 import { createApp, type ScarletApp } from "./app.js";
 import { scarletRenderAdapter } from "./render/scarletRender.js";
-import { readMissingColors } from "./services/mediaColor.js";
+import { readColorsOf, readMissingColors } from "./services/mediaColor.js";
 
 let directory: string;
 let workspace: ScarletApp;
@@ -72,4 +72,23 @@ it("reads the colour of videos imported before Scarlet read it, once each, and t
 
   await readMissingColors(ctx);
   expect(probed).toHaveLength(5);
+});
+
+it("reads for a render only what it draws from, and tries a recording it couldn't read once", async () => {
+  const { ctx } = workspace;
+  const add = (id: string, color?: object) => ctx.repos.projects.putMedia(project.id, { id, kind: "video", name: id, path: `${id}.mp4`, duration: 1, ...(color && { color }) }, "ready");
+  const media = [add("webcam", { read: 3 }), add("known", { read: 4 }), add("gone"), add("hdr10", { hdr: "pq", read: 2 })];
+  add("elsewhere");
+  const { probeMedia } = ctx.render;
+  ctx.render.probeMedia = async (path, signal) => {
+    const probe = await probeMedia(path, signal);
+    if (path.endsWith("gone.mp4")) throw new Error("no such file");
+    return probe;
+  };
+  // Two sections start together, and a later one after them.
+  await Promise.all([readColorsOf(ctx, media), readColorsOf(ctx, media)]);
+  await readColorsOf(ctx, media.map(({ id }) => ctx.repos.projects.getMedia(id)!));
+  expect(probed.map(path => path.split(/[\\/]/).pop())).toEqual(["webcam.mp4", "gone.mp4"]);
+  expect(ctx.repos.projects.getMedia("webcam")?.color).toEqual({ range: "full", matrix: "smpte170m", read: 4 });
+  expect(ctx.repos.projects.getMedia("elsewhere")?.color).toBeUndefined();
 });
