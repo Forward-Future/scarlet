@@ -39,6 +39,28 @@ export const FAILURE_REASONS = [
 ] as const;
 export type FailureReason = (typeof FAILURE_REASONS)[number];
 
+/** Classify a failed desktop export save into a fixed telemetry category without sending message text. */
+export function exportSaveFailureReason(error?: string): FailureReason {
+  const detail = error?.trim() ?? "";
+  if (!detail) return "other";
+  if (/ENOSPC|no space left|disk (?:is )?full|not enough (?:free )?(?:disk )?space|insufficient (?:disk |storage )?space|\bos error 28\b|\bos error 112\b/i.test(detail)) {
+    return "out_of_disk";
+  }
+  if (/\b(?:access is denied|permission denied|read-?only|sharing violation|lock violation|could not replace the destination file|could not write to the chosen folder|could not create)\b|\bos error (?:5|13|30|32|33)\b|\b(?:EACCES|EPERM|EBUSY|EROFS)\b/i.test(detail)) {
+    return "file_access";
+  }
+  if (/\b(?:not connected|stopped arriving|timed out|timeout|not reachable|not responding|connection|network|fetch failed|load failed|error sending request|decoding response body|could not deliver the file)\b/i.test(detail)) {
+    return "network";
+  }
+  if (/\b(?:no such file|not found|ENOENT)\b|\bos error 2\b/i.test(detail)) {
+    return "media_unreadable";
+  }
+  if (/\b(?:cancelled|canceled|aborted|expired|already being saved)\b/i.test(detail)) {
+    return "interrupted";
+  }
+  return "other";
+}
+
 /** How long a recording added to a project runs. */
 export const MEDIA_DURATION_BUCKETS = ["lt_1m", "1_10m", "10_30m", "30_60m", "gt_60m"] as const;
 export type MediaDurationBucket = (typeof MEDIA_DURATION_BUCKETS)[number];
@@ -67,7 +89,8 @@ export const UsageCheckpoint = z.union([
   }).strict(),
   z.object({ event: z.enum(["edit.previewed", "export.opened"]) }).strict(),
   z.object({ event: z.enum(["export.dismissed", "export.started"]), route: z.enum(EXPORT_ROUTES) }).strict(),
-  z.object({ event: z.enum(["export.destination_cancelled", "export.saved", "export.save_failed"]), route: fileRoute }).strict(),
+  z.object({ event: z.enum(["export.destination_cancelled", "export.saved"]), route: fileRoute }).strict(),
+  z.object({ event: z.literal("export.save_failed"), route: fileRoute, failureReason: z.enum(FAILURE_REASONS).optional() }).strict(),
 ]);
 export type UsageCheckpoint = z.infer<typeof UsageCheckpoint>;
 

@@ -266,7 +266,7 @@ it("keeps a left-over export's place out of the log when its save fails", async 
   await resumeExports();
   await vi.waitFor(() => expect(asked.release).toHaveBeenCalledTimes(1));
   expect(logged()).toEqual(['[error] export phase=saving format=mp4 resumed=true error="Could not write …: disk full"']);
-  expect(asked.checkpoint).toHaveBeenCalledExactlyOnceWith({ event: "export.save_failed", route: "render" });
+  expect(asked.checkpoint).toHaveBeenCalledExactlyOnceWith({ event: "export.save_failed", route: "render", failureReason: "out_of_disk" });
 });
 
 it("leaves the picked place for the next launch when the engine can't be told the export is settled", async () => {

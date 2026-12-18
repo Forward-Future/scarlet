@@ -1,5 +1,5 @@
 import type { FailureReason, Task } from "@scarlet/shared";
-import { FAILURE_REASONS } from "@scarlet/shared";
+import { exportSaveFailureReason, FAILURE_REASONS } from "@scarlet/shared";
 import { describe, expect, it } from "vitest";
 import { renderFailureReason, taskFailureReason } from "./failureReason.js";
 
@@ -147,5 +147,26 @@ describe("a failed export's reason", () => {
     [{}, "other"],
   ])("%j → %s", (render, reason) => {
     expect(renderFailureReason(render)).toBe(reason);
+  });
+
+  it("classifies credit-requirement messages and classified OpenCode errors", () => {
+    expect(agentTask("Couldn’t finish: sample-model requires usage credits.")).toBe("rate_limited");
+    expect(agentTask("sample-model requires extra credits to continue.")).toBe("rate_limited");
+    expect(agentTask("OpenCode hit a usage limit or rate limit. Switch models or check your provider account, then try again.")).toBe("rate_limited");
+    expect(agentTask("OpenCode’s provider rejected the request. Check the request or choose another model, then try again.")).toBe("request_rejected");
+    expect(agentTask("OpenCode couldn’t reach its model provider because of a network error.")).toBe("network");
+    expect(agentTask("OpenCode’s provider is temporarily overloaded or returning an internal server error.")).toBe("provider_error");
+  });
+
+  it.each<[string | undefined, FailureReason]>([
+    ["No space left on device (os error 28)", "out_of_disk"],
+    ["Could not replace the destination file (Access is denied. (os error 5))", "file_access"],
+    ["The export stopped arriving from the engine.", "network"],
+    ["No such file or directory (os error 2)", "media_unreadable"],
+    ["Export destination expired", "interrupted"],
+    ["Operation not supported (os error 45)", "other"],
+    [undefined, "other"],
+  ])("exportSaveFailureReason(%j) → %s", (message, expected) => {
+    expect(exportSaveFailureReason(message)).toBe(expected);
   });
 });

@@ -1,4 +1,5 @@
 import { join } from "node:path";
+import { modelAccessFailure } from "@scarlet/shared";
 import { privateDirectory } from "../private-files.js";
 import { acpConfigHasValue, findAcpModelOption, type AcpConfigOption } from "./acp.js";
 import { acpMcpServer, flushStreams, newGeminiState, parseGeminiAcpUpdate, permissionOutcome } from "./geminiAcp.js";
@@ -12,6 +13,53 @@ import { geminiUsage } from "./usage.js";
 // runner stays out entirely (one attempt per process, so this count could not see a newer attempt in
 // another process): the desktop host is the sole remover there, guarded by its newer-attempt check.
 const activeHomes = new Map<string, number>();
+
+/** Map an ACP JSON-RPC error into a fixed, safe message so raw provider headers, bodies or secrets never leave the runner. */
+function classifyOpenCodeError(
+  failure: Record<string, unknown> | undefined,
+  step: "initialize" | "open" | "model" | "prompt" | "done",
+): string {
+  if (failure?.code === -32000) return "Not signed in to OpenCode. Run opencode auth login, then refresh models.";
+  const data = asRecord(failure?.data);
+  const nested = asRecord(data?.error);
+  const status = [data?.status, data?.statusCode, nested?.status, nested?.statusCode]
+    .find((v): v is number | string => typeof v === "number" || typeof v === "string");
+  const details = [
+    asString(failure?.message),
+    typeof failure?.data === "string" ? failure.data : undefined,
+    asString(data?.message),
+    asString(data?.code),
+    asString(data?.type),
+    typeof data?.error === "string" ? data.error : undefined,
+    asString(nested?.message),
+    asString(nested?.code),
+    asString(nested?.type),
+    status !== undefined ? `status code ${status}` : undefined,
+  ].filter(Boolean).join("\n");
+  if (details) {
+    const access = modelAccessFailure(details);
+    if (access === "agent_not_signed_in") return "Not signed in to OpenCode. Run opencode auth login, then refresh models.";
+    if (access === "rate_limited") return "OpenCode hit a usage limit or rate limit. Switch models or check your provider account, then try again.";
+    if (/model.{0,100}?(?:not (?:found|supported|available)|does ?n[o’']t exist|may not exist|isn['’]t (?:supported|available)|unavailable|not have access)|(?:unknown|invalid|unsupported) model|no such model|model_not_found/i.test(details)) {
+      return "That model is unavailable in OpenCode. Refresh models and choose another.";
+    }
+    if (/\b(?:prompt is too long|context (?:length|window)|(?:request|payload|entity) (?:is )?too large|request_too_large)\b/i.test(details)) {
+      return "OpenCode’s provider rejected the request because the prompt is too long for the model’s context window.";
+    }
+    if (/\bstatus code 4(?!08|29)\d\d\b|\b(?:invalid_request_error|invalid_argument|bad request|unprocessable)\b/i.test(details)) {
+      return "OpenCode’s provider rejected the request. Check the request or choose another model, then try again.";
+    }
+    if (/ECONNREFUSED|ECONNRESET|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|ENETUNREACH|EHOSTUNREACH|socket hang up|fetch failed|connection (?:refused|reset|closed|error|lost|timed out)|could(?:n['’]t| not) (?:connect|reach)|failed to connect|stream disconnected|\bdns\b|tls handshake|certificate|\boffline\b/i.test(details)) {
+      return "OpenCode couldn’t reach its model provider because of a network error. Check your internet connection and try again.";
+    }
+    if (/\bstatus code (?:408|500|502|503|504|529)\b|overloaded|high traffic|internal server error|service unavailable|bad gateway|(?:gateway|request) time-?out/i.test(details)) {
+      return "OpenCode’s provider is temporarily overloaded or returning an internal server error. Try again shortly.";
+    }
+  }
+  return step === "model" ? "OpenCode couldn’t select that model. Refresh models and choose another." :
+    step === "prompt" ? "OpenCode couldn’t finish the request. Check the provider in OpenCode and try again." :
+    "OpenCode couldn’t open the session. Update OpenCode and try again.";
+}
 
 /** OpenCode sends a pending name first, then the arguments. Keep those together for question and tool reporting. */
 function openCodeUpdate(update: Record<string, unknown>, pending: Map<string, string>) {
@@ -108,12 +156,11 @@ async function openCodeAttempt(opts: RunAgentOptions, canRestart: boolean): Prom
         const result = asRecord(msg.result);
         const failure = asRecord(msg.error);
         if (!result || failure) {
-          if (failure?.code === -32000) return finish("Not signed in to OpenCode. Run opencode auth login, then refresh models.");
-          if (step === "open" && opts.resumeSession) resumeFailed = true;
-          // Provider errors can include headers or request bodies. Never pass raw responses to the task log.
-          return finish(step === "model" ? "OpenCode couldn’t select that model. Refresh models and choose another." :
-            step === "prompt" ? "OpenCode couldn’t finish the request. Check the provider in OpenCode and try again." :
-            "OpenCode couldn’t open the session. Update OpenCode and try again.");
+          const reason = classifyOpenCodeError(failure, step);
+          if (step === "open" && opts.resumeSession && reason === "OpenCode couldn’t open the session. Update OpenCode and try again.") {
+            resumeFailed = true;
+          }
+          return finish(reason);
         }
         if (step === "initialize") {
           if (result.protocolVersion !== 1) return finish("Update OpenCode to use ACP version 1.");

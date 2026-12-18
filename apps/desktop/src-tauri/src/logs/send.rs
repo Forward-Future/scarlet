@@ -89,6 +89,24 @@ struct Report<'a> {
     log: (String, bool),
 }
 
+/// Match the Node engine's `process.platform` and `process.arch` names so bug reports join cleanly with usage events.
+fn telemetry_platform(os: &str) -> &str {
+    match os {
+        "macos" => "darwin",
+        "windows" => "win32",
+        other => other,
+    }
+}
+
+fn telemetry_arch(arch: &str) -> &str {
+    match arch {
+        "x86_64" => "x64",
+        "aarch64" => "arm64",
+        "x86" => "ia32",
+        other => other,
+    }
+}
+
 fn payload(to: &Destination, report: &Report, token: Option<&str>) -> serde_json::Value {
     let clean = |text: String| redact(&text, token);
     let id = report.id.to_string();
@@ -96,8 +114,8 @@ fn payload(to: &Destination, report: &Report, token: Option<&str>) -> serde_json
         "reference": reference(&report.id),
         "description": report.words.description().map(clean),
         "about": report.words.about().map(clean),
-        "platform": std::env::consts::OS,
-        "arch": std::env::consts::ARCH,
+        "platform": telemetry_platform(std::env::consts::OS),
+        "arch": telemetry_arch(std::env::consts::ARCH),
         "scarletVersion": env!("CARGO_PKG_VERSION"),
         "channel": to.channel,
         "$process_person_profile": false,
@@ -213,8 +231,8 @@ fn details_payload(to: &Destination, report: &uuid::Uuid, description: &str, tok
                 "reportId": id,
                 "reference": reference(report),
                 "description": redact(&clip(description.trim(), super::DESCRIPTION_CHARS), token),
-                "platform": std::env::consts::OS,
-                "arch": std::env::consts::ARCH,
+                "platform": telemetry_platform(std::env::consts::OS),
+                "arch": telemetry_arch(std::env::consts::ARCH),
                 "scarletVersion": env!("CARGO_PKG_VERSION"),
                 "channel": to.channel,
                 "$process_person_profile": false,
@@ -360,7 +378,8 @@ mod tests {
         assert_eq!(p["reference"], "3F2A-91BC");
         assert_eq!(p["description"], "Export stopped with [redacted]");
         assert_eq!(p["about"], "Failed to read ~/video.mp4");
-        assert_eq!(p["platform"], std::env::consts::OS);
+        assert_eq!(p["platform"], telemetry_platform(std::env::consts::OS));
+        assert_eq!(p["arch"], telemetry_arch(std::env::consts::ARCH));
         assert_eq!(p["scarletVersion"], env!("CARGO_PKG_VERSION"));
         for key in ["installId", "page", "onScreen", "system", "recentProblems", "log", "logTruncated"] {
             assert!(p.get(key).is_none(), "unexpected {key}");
@@ -381,6 +400,10 @@ mod tests {
             let body = details_payload(&destination(|_| None, true), &id, &details.description, None);
             let event = &body["batch"][0];
             assert_eq!(event["distinct_id"], format!("report-{id}"));
+            assert_eq!(event["properties"]["platform"], telemetry_platform(std::env::consts::OS));
+            assert_eq!(event["properties"]["arch"], telemetry_arch(std::env::consts::ARCH));
+            assert_eq!((telemetry_platform("macos"), telemetry_platform("windows"), telemetry_platform("linux")), ("darwin", "win32", "linux"));
+            assert_eq!((telemetry_arch("x86_64"), telemetry_arch("aarch64"), telemetry_arch("x86")), ("x64", "arm64", "ia32"));
             assert_eq!(event["properties"]["reportId"], id.to_string());
             assert!(event["properties"].get("installId").is_none());
         }

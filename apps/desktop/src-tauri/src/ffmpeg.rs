@@ -227,12 +227,35 @@ fn find_file_recursive(dir: &Path, target_name: &str) -> Option<PathBuf> {
     None
 }
 
+/// Prefer Windows' built-in bsdtar over any GNU `tar.exe` (such as Git Bash or MSYS2) earlier on PATH, which cannot unpack `.zip` archives.
+fn windows_tar_in(system_root: Option<&str>, windir: Option<&str>) -> PathBuf {
+    for base in [system_root, windir, Some(r"C:\Windows")].into_iter().flatten() {
+        if base.is_empty() { continue; }
+        let candidate = Path::new(base).join("System32").join("tar.exe");
+        if candidate.is_file() { return candidate; }
+    }
+    PathBuf::from("tar.exe")
+}
+
+async fn rename_with_retries(staging: &Path, target: &Path, delays: &[Duration], retryable: impl Fn(&std::io::Error) -> bool) -> std::io::Result<()> {
+    for &delay in delays {
+        match tokio::fs::rename(staging, target).await {
+            Ok(()) => return Ok(()),
+            Err(err) if retryable(&err) => tokio::time::sleep(delay).await,
+            Err(err) => return Err(err),
+        }
+    }
+    tokio::fs::rename(staging, target).await
+}
+
 async fn extract_zip(archive: &Path, dest: &Path) -> Result<(), String> {
     tokio::fs::create_dir_all(dest)
         .await
         .map_err(|e| format!("Could not prepare temporary FFmpeg folder: {e}"))?;
     let mut cmd = if cfg!(windows) {
-        let mut c = tokio::process::Command::new("tar.exe");
+        let root = std::env::var("SystemRoot").ok();
+        let windir = std::env::var("WINDIR").ok();
+        let mut c = tokio::process::Command::new(windows_tar_in(root.as_deref(), windir.as_deref()));
         c.args(["-xf"]).arg(archive).arg("-C").arg(dest);
         c
     } else {
@@ -244,9 +267,17 @@ async fn extract_zip(archive: &Path, dest: &Path) -> Result<(), String> {
     let output = cmd
         .output()
         .await
-        .map_err(|e| format!("Could not unpack FFmpeg archive: {e}"))?;
+        .map_err(|e| {
+            let code = crate::logs::safe_error_code(&e.to_string()).unwrap_or_else(|| "spawn_failed".into());
+            log::warn!("[desktop] ffmpeg-install stage=extract code={code}");
+            format!("Could not unpack FFmpeg archive: {e}")
+        })?;
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
+        let code = crate::logs::safe_error_code(&stderr)
+            .or_else(|| output.status.code().map(|c| format!("exit_{c}")))
+            .unwrap_or_else(|| "extract_failed".into());
+        log::warn!("[desktop] ffmpeg-install stage=extract code={code}");
         log::warn!("ffmpeg archive extraction failed: {}", stderr.trim());
         return Err("Could not unpack the downloaded FFmpeg archive.".into());
     }
@@ -275,9 +306,17 @@ async fn verify_executable(path: &Path) -> Result<(), String> {
     let output = cmd
         .output()
         .await
-        .map_err(|e| format!("Downloaded tool did not start: {e}"))?;
+        .map_err(|e| {
+            let code = crate::logs::safe_error_code(&e.to_string()).unwrap_or_else(|| "spawn_failed".into());
+            log::warn!("[desktop] ffmpeg-install stage=verify code={code}");
+            format!("Downloaded tool did not start: {e}")
+        })?;
     if !output.status.success() {
         let said = crate::util::stderr_tail_line(&String::from_utf8_lossy(&output.stderr)).unwrap_or_default();
+        let code = crate::logs::safe_error_code(&said)
+            .or_else(|| output.status.code().map(|c| format!("exit_{c}")))
+            .unwrap_or_else(|| "verify_failed".into());
+        log::warn!("[desktop] ffmpeg-install stage=verify code={code}");
         log::warn!("downloaded {} failed its startup check ({}): {said}", path.file_name().map(|n| n.to_string_lossy()).unwrap_or_default(), output.status);
         return Err("Downloaded FFmpeg failed its startup check.".into());
     }
@@ -288,6 +327,8 @@ async fn verify_executable(path: &Path) -> Result<(), String> {
 async fn copy_to_staging(extracted: &Path, staging: &Path, name: &str) -> Result<(), String> {
     tokio::fs::copy(extracted, staging).await.map(|_| ()).map_err(|e| {
         let _ = std::fs::remove_file(staging);
+        let code = crate::logs::safe_error_code(&e.to_string()).unwrap_or_else(|| "copy_failed".into());
+        log::warn!("[desktop] ffmpeg-install stage=copy code={code}");
         log::warn!("failed copying {name} to {}: {e}", staging.display());
         "Could not write FFmpeg to disk. Check your free space and permissions.".to_string()
     })
@@ -500,8 +541,10 @@ pub async fn install(home: &Path, resources: Option<&Path>) -> Result<FfmpegStat
                 log::warn!("could not mark {name} executable: {e}");
             }
         }
-        tokio::fs::rename(&staging, &target).await.map_err(|e| {
+        rename_with_retries(&staging, &target, crate::util::WINDOWS_REPLACE_RETRY_DELAYS, crate::util::is_transient_windows_lock).await.map_err(|e| {
             let _ = std::fs::remove_file(&staging);
+            let code = crate::logs::safe_error_code(&e.to_string()).unwrap_or_else(|| "rename_failed".into());
+            log::warn!("[desktop] ffmpeg-install stage=rename code={code}");
             log::warn!("failed moving {name} into {}: {e}", target.display());
             "Could not finish installing FFmpeg. Check your folder permissions and try again.".to_string()
         })?;
@@ -810,5 +853,29 @@ mod tests {
         let missing = home.path().join("gone").join(&name);
         assert!(copy_to_staging(&missing, &staging, &name).await.is_err());
         assert!(!staging.exists(), "the half-written staging file should be removed");
+    }
+
+    #[tokio::test]
+    async fn prefers_system32_tar_and_retries_transient_rename_errors() {
+        let dir = tempfile::tempdir().unwrap();
+        let sys32 = dir.path().join("System32");
+        std::fs::create_dir_all(&sys32).unwrap();
+        let tar = sys32.join("tar.exe");
+        std::fs::write(&tar, b"bsdtar").unwrap();
+        assert_eq!(windows_tar_in(Some(dir.path().to_str().unwrap()), None), tar);
+        assert_eq!(windows_tar_in(None, None), PathBuf::from(if Path::new(r"C:\Windows\System32\tar.exe").is_file() { r"C:\Windows\System32\tar.exe" } else { "tar.exe" }));
+
+        let staging = dir.path().join(".ffmpeg.tmp");
+        let target_dir = dir.path().join("bin");
+        let target = target_dir.join("ffmpeg");
+        std::fs::write(&staging, b"bin").unwrap();
+        let attempts = std::sync::atomic::AtomicUsize::new(0);
+        rename_with_retries(&staging, &target, &[Duration::from_millis(1); 3], |_| {
+            if attempts.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 1 {
+                std::fs::create_dir(&target_dir).unwrap();
+            }
+            true
+        }).await.unwrap();
+        assert_eq!(std::fs::read(&target).unwrap(), b"bin");
     }
 }

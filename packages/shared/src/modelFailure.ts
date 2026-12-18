@@ -1,7 +1,7 @@
 /** The engine and chat use the same provider messages to decide when a request needs the editor. */
 export const MODEL_RATE_LIMIT = new RegExp([
   /rate[ _-]?limit|usage limit|limit reached|hit your (?:usage )?limit|(?:5|five)-hour limit|weekly limit/,
-  /quota|resource[ _-]?exhausted|\b429\b|too many requests|out of (?:credits|usage)|credit balance|exceeded your/,
+  /quota|resource[ _-]?exhausted|\b429\b|too many requests|out of (?:credits|usage)|requires? (?:usage |extra )?credits|credit balance|exceeded your/,
 ].map(re => re.source).join("|"), "i");
 
 const SIGN_IN_REQUIRED = new RegExp([

@@ -98,6 +98,29 @@ pub fn env_filter_allowlist(env: HashMap<String, String>, allowed: &[&str]) -> H
     env.into_iter().filter(|(k, _)| allowed.iter().any(|name| k.eq_ignore_ascii_case(name))).collect()
 }
 
+/// Short backoff delays for retrying a Windows file replace/rename blocked briefly by antivirus, Explorer, or a media player.
+pub(crate) const WINDOWS_REPLACE_RETRY_DELAYS: &[std::time::Duration] = &[
+    std::time::Duration::from_millis(50),
+    std::time::Duration::from_millis(150),
+    std::time::Duration::from_millis(350),
+    std::time::Duration::from_millis(700),
+    std::time::Duration::from_millis(1200),
+];
+
+/// Whether an I/O error reflects a transient Windows file lock (access denied, sharing violation, or lock violation).
+pub(crate) fn is_transient_windows_lock(error: &std::io::Error) -> bool {
+    #[cfg(windows)]
+    {
+        error.kind() == std::io::ErrorKind::PermissionDenied
+            || matches!(error.raw_os_error(), Some(5 | 32 | 33))
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = error;
+        false
+    }
+}
+
 /// Write `bytes` to a sibling temp file in `path`'s parent directory, optionally fsync, then atomically replace `path`.
 pub fn write_file_atomic(path: &Path, bytes: &[u8], sync: bool) -> std::io::Result<()> {
     use std::io::Write;

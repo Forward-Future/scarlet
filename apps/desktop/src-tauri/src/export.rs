@@ -7,6 +7,7 @@ use std::collections::HashMap;
 use std::fs::{self, File, OpenOptions};
 use std::io;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use tauri::{AppHandle, Manager};
 use tauri_plugin_dialog::{DialogExt, FilePath};
@@ -393,6 +394,101 @@ pub struct ExportCopyProgress {
     total: Option<u64>,
 }
 
+const EXPORT_LOCKED_MESSAGE: &str = "Could not replace the destination file because it may be open in another app or protected by the folder. Close it and try again.";
+
+/// On macOS, `sync_all` uses `F_FULLFSYNC`, which returns `ENOTSUP` (os error 45) on many external, network, and cloud drives.
+fn is_unsupported_sync(error: &io::Error) -> bool {
+    #[cfg(target_os = "macos")]
+    if error.raw_os_error() == Some(45) {
+        return true;
+    }
+    #[cfg(unix)]
+    if error.kind() == io::ErrorKind::InvalidInput {
+        return true;
+    }
+    error.kind() == io::ErrorKind::Unsupported
+}
+
+async fn sync_with_fallback<FA, FD, FutA, FutD>(sync_all: FA, sync_data: FD) -> io::Result<()>
+where
+    FA: FnOnce() -> FutA,
+    FD: FnOnce() -> FutD,
+    FutA: std::future::Future<Output = io::Result<()>>,
+    FutD: std::future::Future<Output = io::Result<()>>,
+{
+    match sync_all().await {
+        Ok(()) => Ok(()),
+        Err(err) if is_unsupported_sync(&err) => match sync_data().await {
+            Ok(()) => Ok(()),
+            Err(data_err) if is_unsupported_sync(&data_err) => {
+                let code = crate::logs::safe_error_code(&data_err.to_string()).unwrap_or_else(|| "unsupported".into());
+                log::warn!("[export] save-sync-skipped code={code}");
+                Ok(())
+            }
+            Err(data_err) => Err(data_err),
+        },
+        Err(err) => Err(err),
+    }
+}
+
+async fn sync_export_file(file: &tokio::fs::File) -> io::Result<()> {
+    sync_with_fallback(|| file.sync_all(), || file.sync_data()).await
+}
+
+fn sync_export_file_blocking(file: &File) -> io::Result<()> {
+    match file.sync_all() {
+        Ok(()) => Ok(()),
+        Err(err) if is_unsupported_sync(&err) => match file.sync_data() {
+            Ok(()) => Ok(()),
+            Err(data_err) if is_unsupported_sync(&data_err) => {
+                let code = crate::logs::safe_error_code(&data_err.to_string()).unwrap_or_else(|| "unsupported".into());
+                log::warn!("[export] save-sync-skipped code={code}");
+                Ok(())
+            }
+            Err(data_err) => Err(data_err),
+        },
+        Err(err) => Err(err),
+    }
+}
+
+async fn persist_with_retries(
+    mut temp: tempfile::TempPath,
+    dest: &Path,
+    delays: &[Duration],
+    retryable: impl Fn(&io::Error) -> bool,
+) -> Result<(), (io::Error, tempfile::TempPath)> {
+    for &delay in delays {
+        match temp.persist(dest) {
+            Ok(()) => return Ok(()),
+            Err(err) if retryable(&err.error) => {
+                temp = err.path;
+                tokio::time::sleep(delay).await;
+            }
+            Err(err) => return Err((err.error, err.path)),
+        }
+    }
+    temp.persist(dest).map_err(|err| (err.error, err.path))
+}
+
+fn persist_blocking_with_retries(
+    mut temp: tempfile::TempPath,
+    dest: &Path,
+    delays: &[Duration],
+    retryable: impl Fn(&io::Error) -> bool,
+) -> Result<(), io::Error> {
+    for &delay in delays {
+        match temp.persist(dest) {
+            Ok(()) => return Ok(()),
+            Err(err) if retryable(&err.error) => {
+                temp = err.path;
+                std::thread::sleep(delay);
+            }
+            Err(err) => return Err(err.error),
+        }
+    }
+    temp.persist(dest).map_err(|err| err.error)
+}
+
 async fn save_engine_file(
     app: &AppHandle,
     state: &AppState,
@@ -453,15 +549,23 @@ async fn save_engine_file(
         return (Err(e.to_string()), false);
     }
     // On the disk before it takes the chosen name: after a power cut the file there is whole or isn't there, and an
-    // export that isn't there is still owed and saved again at the next launch.
-    if let Err(e) = file.get_ref().sync_all().await {
+    // export that isn't there is still owed and saved again at the next launch. Fall back when a volume refuses F_FULLFSYNC.
+    if let Err(e) = sync_export_file(file.get_ref()).await {
         return (Err(e.to_string()), false);
     }
     drop(file);
     transfer.stage = "publish";
-    match tempfile::TempPath::try_from_path(partial_path).and_then(|tp| tp.persist(path).map_err(|e| e.error)) {
+    let temp = match tempfile::TempPath::try_from_path(partial_path) {
+        Ok(temp) => temp,
+        Err(e) => return (Err(e.to_string()), false),
+    };
+    match persist_with_retries(temp, path, crate::util::WINDOWS_REPLACE_RETRY_DELAYS, crate::util::is_transient_windows_lock).await {
         Ok(()) => (Ok(path.to_string_lossy().into_owned()), false),
-        Err(e) => (Err(e.to_string()), false),
+        Err((e, temp)) if crate::util::is_transient_windows_lock(&e) => {
+            if kept { let _ = temp.keep(); }
+            (Err(format!("{EXPORT_LOCKED_MESSAGE} ({e})")), kept)
+        }
+        Err((e, _temp)) => (Err(e.to_string()), false),
     }
 }
 
@@ -494,7 +598,7 @@ pub(crate) async fn get_video_export(
         let mut transfer = ExportTransfer { request: uuid::Uuid::new_v4(), stage: "connect", status: 0, bytes: 0, render: None };
         transfer.copy_file(source, ENGINE_DOWNLOAD_IDLE_TIMEOUT, &mut file, progress).await?;
         file.flush().await.map_err(|e| e.to_string())?;
-        file.get_ref().sync_all().await.map_err(|e| e.to_string())?;
+        sync_export_file(file.get_ref()).await.map_err(|e| e.to_string())?;
         drop(file);
         Ok::<_, String>(temp)
     };
@@ -506,7 +610,9 @@ pub(crate) async fn get_video_export(
     if destinations.copies.lock().map_err(|_| "Export unavailable")?.remove(&ticket).is_none() {
         return Err("Copy cancelled".into());
     }
-    copied?.persist(&path).map_err(|e| e.error.to_string())?;
+    persist_with_retries(copied?, &path, crate::util::WINDOWS_REPLACE_RETRY_DELAYS, crate::util::is_transient_windows_lock)
+        .await
+        .map_err(|(e, _)| if crate::util::is_transient_windows_lock(&e) { format!("{EXPORT_LOCKED_MESSAGE} ({e})") } else { e.to_string() })?;
     Ok(path.to_string_lossy().into_owned())
 }
 
@@ -577,7 +683,11 @@ pub(crate) async fn finish_video_export(app: &AppHandle, state: &AppState, desti
                 let named = error.replace(&*path.to_string_lossy(), "…");
                 match path.parent() { Some(folder) if !folder.as_os_str().is_empty() => named.replace(&*folder.to_string_lossy(), "…"), _ => named }
             } None => error.clone() };
-        log::warn!("[export] save-failed request={} reason={:?}", transfer.request, reason);
+        if let Some(code) = crate::logs::safe_error_code(&reason) {
+            log::warn!("[export] save-failed request={} code={code} reason={:?}", transfer.request, reason);
+        } else {
+            log::warn!("[export] save-failed request={} reason={:?}", transfer.request, reason);
+        }
     }
     saved
 }
@@ -685,8 +795,9 @@ pub(crate) fn write_text_export(dest: &Path, text: &str) -> Result<(), String> {
     use std::io::Write;
     let parent = dest.parent().ok_or("Unsupported save destination")?;
     let mut temp = export_temp_in(parent).map_err(|e| format!("Could not write to the chosen folder ({})", e.kind()))?;
-    temp.write_all(text.as_bytes()).and_then(|()| temp.as_file().sync_all()).map_err(|e| format!("Could not write the file ({})", e.kind()))?;
-    temp.persist(dest).map_err(|e| format!("Could not save the file ({})", e.error.kind()))?;
+    temp.write_all(text.as_bytes()).and_then(|()| sync_export_file_blocking(temp.as_file())).map_err(|e| format!("Could not write the file ({})", e.kind()))?;
+    persist_blocking_with_retries(temp.into_temp_path(), dest, crate::util::WINDOWS_REPLACE_RETRY_DELAYS, crate::util::is_transient_windows_lock)
+        .map_err(|e| format!("Could not save the file ({})", e.kind()))?;
     Ok(())
 }
 
@@ -709,8 +820,6 @@ pub(crate) async fn finish_text_export(destinations: &ExportDestinations, ticket
 mod tests {
     use super::*;
     use download::EXPORT_STOPPED_ARRIVING;
-    use std::time::Duration;
-
     #[cfg(unix)]
     #[test]
     fn an_exported_file_gets_the_permissions_of_a_plain_create() {
@@ -1388,5 +1497,66 @@ mod tests {
         assert!(result.is_err());
         assert!(body.is_empty());
         assert_eq!((transfer.status, transfer.bytes), (206, 0));
+    }
+
+    #[tokio::test]
+    async fn sync_with_fallback_handles_unsupported_filesystems_and_keeps_real_errors() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        // Falls back to sync_data when sync_all returns Unsupported.
+        let data_calls = AtomicUsize::new(0);
+        sync_with_fallback(
+            || async { Err(io::Error::new(io::ErrorKind::Unsupported, "enotsup")) },
+            || async { data_calls.fetch_add(1, Ordering::SeqCst); Ok(()) },
+        ).await.unwrap();
+        assert_eq!(data_calls.load(Ordering::SeqCst), 1);
+        #[cfg(target_os = "macos")]
+        sync_with_fallback(
+            || async { Err(io::Error::from_raw_os_error(45)) },
+            || async { data_calls.fetch_add(1, Ordering::SeqCst); Ok(()) },
+        ).await.unwrap();
+        #[cfg(target_os = "macos")]
+        assert_eq!(data_calls.load(Ordering::SeqCst), 2);
+
+        // Succeeds when both sync_all and sync_data report Unsupported (e.g. SMB/FUSE mounts).
+        sync_with_fallback(
+            || async { Err(io::Error::new(io::ErrorKind::Unsupported, "not supported")) },
+            || async { Err(io::Error::new(io::ErrorKind::Unsupported, "not supported")) },
+        ).await.unwrap();
+
+        // Real I/O errors are never swallowed.
+        let err = sync_with_fallback(
+            || async { Err(io::Error::new(io::ErrorKind::PermissionDenied, "denied")) },
+            || async { Ok(()) },
+        ).await.unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
+    }
+
+    #[tokio::test]
+    async fn persist_with_retries_succeeds_after_transient_error_and_can_preserve_temp_file() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let dir = tempfile::tempdir().unwrap();
+        let nested = dir.path().join("later");
+        let dest = nested.join("out.mp4");
+        let partial = dir.path().join(".tmp-retry");
+        fs::write(&partial, b"video").unwrap();
+        let temp = tempfile::TempPath::try_from_path(&partial).unwrap();
+        let attempts = AtomicUsize::new(0);
+        persist_with_retries(temp, &dest, &[Duration::from_millis(1); 3], |_| {
+            if attempts.fetch_add(1, Ordering::SeqCst) == 1 {
+                fs::create_dir(&nested).unwrap();
+            }
+            true
+        }).await.unwrap();
+        assert_eq!(fs::read(&dest).unwrap(), b"video");
+        assert!(!partial.exists());
+
+        // When retries are exhausted, keeping the returned TempPath leaves the finished file for retry.
+        let kept_partial = dir.path().join(".tmp-kept");
+        fs::write(&kept_partial, b"still-here").unwrap();
+        let missing_dest = dir.path().join("missing-parent").join("out.mp4");
+        let temp = tempfile::TempPath::try_from_path(&kept_partial).unwrap();
+        let (_err, returned) = persist_with_retries(temp, &missing_dest, &[Duration::from_millis(1)], |_| true).await.unwrap_err();
+        let _ = returned.keep();
+        assert_eq!(fs::read(&kept_partial).unwrap(), b"still-here");
     }
 }

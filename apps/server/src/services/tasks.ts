@@ -457,9 +457,13 @@ function fastEditFailure(task: Task): boolean {
 // A hung or crashed worker may have run for minutes before failing. Protect the rest of
 // the queue only after consecutive failures of the same kind without saved edits.
 function workerFailure(task: Task) {
-  if (task.state !== "failed" || task.interrupted || !task.startedAt || task.changeIds.length) return;
+  if (task.state !== "failed" || !task.startedAt || task.changeIds.length) return;
   const reason = taskFailureReason(task);
-  if (reason === "timeout" || reason === "crashed" || reason === "agent_not_signed_in") return reason;
+  // The host marks stalled/timed-out runs as interrupted so the editor can still resume them; count them here anyway
+  // so repeated hangs still pause the waiting queue instead of stalling every queued edit in turn.
+  if (reason === "timeout") return reason;
+  if (task.interrupted) return;
+  if (reason === "crashed" || reason === "agent_not_signed_in") return reason;
 }
 
 function holdFailingQueue(ctx: Ctx, task: Task) {

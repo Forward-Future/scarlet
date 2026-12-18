@@ -1,4 +1,4 @@
-import { fullRenderContext, ScarletApiError, type Render, type RenderRequest } from "@scarlet/shared";
+import { exportSaveFailureReason, fullRenderContext, ScarletApiError, type Render, type RenderRequest } from "@scarlet/shared";
 import { create } from "zustand";
 import { cachedComputer, deviceCall } from "./linkedDevices";
 import { exportDownload, lastLinkedExport, rememberLinkedExport, type ExportDownload, type LinkedVideo } from "./exportDownload";
@@ -513,7 +513,7 @@ async function run(projectId: string, file: ExportFile, context: string, version
       recordCheckpoint({ event: "export.saved", route });
       said("done");
     } else if (result?.phase === "failed" && job.phase === "saving") {
-      recordCheckpoint({ event: "export.save_failed", route });
+      recordCheckpoint({ event: "export.save_failed", route, failureReason: exportSaveFailureReason(result.error) });
     }
     finish(result);
     if (result?.phase === "done") {

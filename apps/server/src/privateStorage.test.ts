@@ -86,3 +86,50 @@ it("only retries Windows owner repair for checked, single-link library entries",
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+it("only retries Windows ACL-inheritance repair for checked, single-link library entries and chains before owner repair", () => {
+  const dir = mkdtempSync(join(tmpdir(), "scarlet-acl-repair-"));
+  try {
+    const root = join(dir, "library");
+    const file = join(root, "clip.txt");
+    const other = join(dir, "outside.txt");
+    const linked = join(dir, "linked.txt");
+    mkdirSync(root, { recursive: true });
+    writeFileSync(file, "fixture");
+    writeFileSync(other, "outside");
+    const run = vi.mocked(execFileSync);
+    const failWith = (status: number, entry: string) => {
+      const encoded = Buffer.from(entry, "utf16le").toString("base64");
+      run.mockImplementationOnce(() => {
+        throw Object.assign(new Error("private"), { status, stdout: Buffer.from(encoded + "\r\n") });
+      });
+      return encoded;
+    };
+
+    run.mockClear();
+    const encodedAcl = failWith(87, file);
+    const encodedOwner = failWith(86, file);
+    restrictWindowsAccess(root, "Directory");
+    expect(run).toHaveBeenCalledTimes(3);
+    expect(run.mock.calls[1]?.[2]).toMatchObject({ input: encodedAcl + "\n", env: { SCARLET_REPAIR_ACLS: "1", SCARLET_REPAIR_OWNERS: "" } });
+    expect(run.mock.calls[2]?.[2]).toMatchObject({ input: encodedOwner + "\n", env: { SCARLET_REPAIR_ACLS: "", SCARLET_REPAIR_OWNERS: "1" } });
+
+    run.mockClear();
+    failWith(87, other);
+    expect(() => restrictWindowsAccess(root, "Directory")).toThrow(/grants access to another account/);
+    expect(run).toHaveBeenCalledTimes(1);
+
+    run.mockClear();
+    failWith(87, file);
+    expect(() => restrictWindowsAccess(root, "Directory", "not a library")).toThrow(/could not verify/);
+    expect(run).toHaveBeenCalledTimes(1);
+
+    linkSync(file, linked);
+    run.mockClear();
+    failWith(87, file);
+    expect(() => restrictWindowsAccess(root, "Directory")).toThrow(/linked item/);
+    expect(run).toHaveBeenCalledTimes(1);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

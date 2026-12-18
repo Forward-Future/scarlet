@@ -16,7 +16,7 @@ vi.mock("./spawn.js", async importOriginal => ({
 }));
 
 /** The ACP messages observed through opencode acp, including separate pending and in-progress tool notifications. */
-async function fixture(mode: "reply" | "ask" | "auth" | "no-session" | "cancel" | "wrong-model" | "legacy" | "overlap" | "startup-stall" | "prompt-stall" = "reply") {
+async function fixture(mode: "reply" | "ask" | "auth" | "no-session" | "cancel" | "wrong-model" | "legacy" | "overlap" | "startup-stall" | "prompt-stall" | "rate-limit" | "provider-400" | "context-long" | "network" | "provider-503" | "auth-401" = "reply") {
   const home = await mkdtemp(join(tmpdir(), "scarlet-opencode-"));
   onTestFinished(() => rm(home, { recursive: true, force: true }));
   const cwd = join(home, "task");
@@ -79,6 +79,12 @@ async function fixture(mode: "reply" | "ask" | "auth" | "no-session" | "cancel" 
             send({ id, result: { stopReason: "end_turn" } });
           });
           if (mode === "auth") return send({ id, error: { code: -32000, message: "test-secret" } });
+          if (mode === "auth-401") return send({ id, error: { code: -32603, message: "Authorization: Bearer raw-secret-header 401 unauthorized" } });
+          if (mode === "rate-limit") return send({ id, error: { code: -32603, message: "raw-secret-header", data: { status: 429, message: "Too many requests" } } });
+          if (mode === "context-long") return send({ id, error: { code: -32603, message: "prompt is too long (raw-secret-header)" } });
+          if (mode === "provider-400") return send({ id, error: { code: -32603, data: { statusCode: 400, error: "bad request raw-secret-header" } } });
+          if (mode === "network") return send({ id, error: { code: -32603, message: "fetch failed ECONNREFUSED raw-secret-header" } });
+          if (mode === "provider-503") return send({ id, error: { code: -32603, data: { status: 503, message: "service unavailable raw-secret-header" } } });
           if (mode === "cancel") return queueMicrotask(() => controller.abort());
           send({ id: 900, method: "session/request_permission", params: {
             toolCall: { kind: "execute", title: "scarlet_project_get" },
@@ -244,4 +250,19 @@ it("respects a custom OpenCode stall limit on the first launch", async () => {
   expect(await runAgent({ ...options, stallMs: 12000 })).toMatchObject({ ok: false, stalled: true });
   expect(launch().stallMs).toBe(12000);
   expect(requests.map(r => r.method)).toEqual(["initialize"]);
+});
+
+it.each([
+  ["auth-401", /opencode auth login/i],
+  ["rate-limit", /usage limit or rate limit/i],
+  ["context-long", /prompt is too long/i],
+  ["provider-400", /provider rejected the request/i],
+  ["network", /network error/i],
+  ["provider-503", /overloaded or returning an internal server error/i],
+] as const)("classifies OpenCode %s errors into fixed safe messages without leaking provider payloads", async (mode, expected) => {
+  const { options } = await fixture(mode);
+  const result = await runAgent(options);
+  expect(result.ok).toBe(false);
+  expect(result.error).toMatch(expected);
+  expect(JSON.stringify(result)).not.toContain("raw-secret-header");
 });

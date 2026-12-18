@@ -290,6 +290,7 @@ it("accepts only fixed usage checkpoints, respects opt-out and never relays extr
     { event: "export.started", route: "youtube" },
     { event: "export.saved", route: "render" },
     { event: "export.save_failed", route: "srt" },
+    { event: "export.save_failed", route: "render", failureReason: "file_access" },
   ];
   expect((await engine.api("POST", path, checkpoints[0], "wrong-token")).status).toBe(401);
   for (const body of checkpoints) expect((await engine.api("POST", path, body)).status).toBe(204);
@@ -299,6 +300,7 @@ it("accepts only fixed usage checkpoints, respects opt-out and never relays extr
     { event: "onboarding.progress", step: "signed_in", account: "private words" },
     { event: "onboarding.progress", step: "private words" }, { event: "onboarding.progress", route: "render" },
     { event: "export.opened", step: "shown" }, { event: "export.saved", route: "render", path: "private words" },
+    { event: "export.save_failed", route: "render", failureReason: "private words" },
   ]) expect((await engine.api("POST", path, body)).status).toBe(400);
   await engine.app.ctx.telemetry.flush();
   const [bootEvent, ...events] = engine.events();
