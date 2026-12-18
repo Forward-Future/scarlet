@@ -960,7 +960,7 @@ function cornerAndBorderFilters(
 /**
  * Soft Gaussian drop shadow behind a layer, preserving the layer's exact center so overlay coordinates stay identical.
  */
-function shadowFilter(shadow: boolean | LayerShadow | undefined, H: number, nextName: () => string, tenBit = false, turned = false): string | undefined {
+function shadowFilter(shadow: boolean | LayerShadow | undefined, H: number, nextName: () => string, tenBit = false, turned = false, old = false): string | undefined {
   if (!shadow) return undefined;
   const cfg: LayerShadow = shadow === true ? {} : shadow;
   const blur = Math.max(0.5, ((cfg.blur ?? 18) * H) / 1080);
@@ -978,10 +978,12 @@ function shadowFilter(shadow: boolean | LayerShadow | undefined, H: number, next
   if (tenBit) {
     // The layer itself stays as it is, or as it was turned. Only the shadow is drawn in RGB, in sixteen bits.
     const deep = (value: number) => value * 257;
+    // Before 6.1 FFmpeg counts the colours of an odd width wrong as it joins the planes, and stops. A turned picture can have one.
+    const wide = `w=${turned && old ? "2*ceil(iw/2)" : "iw"}+${2 * pad}`;
     return [
       `format=yuva4${turned ? 44 : 20}p10le,split[${n}fg][${n}sh0]`,
-      `[${n}fg]pad=w=iw+${2 * pad}:h=ih+${2 * pad}:x=${pad}:y=${pad}:color=black@0,format=yuva420p10le,split[${n}fgp][${n}fgq]`,
-      `[${n}sh0]format=gbrap16le,pad=w=iw+${2 * pad}:h=ih+${2 * pad}:x=${pad + ox}:y=${pad + oy}:color=black@0,lutrgb=r=${deep(rgba.r)}:g=${deep(rgba.g)}:b=${deep(rgba.b)},colorchannelmixer=aa=${fnum(opacity, 4)},gblur=sigma=${fnum(blur)}:steps=2${planes},format=yuva420p10le,split[${n}sh],format=yuv420p10le[${n}shc]`,
+      `[${n}fg]pad=${wide}:h=ih+${2 * pad}:x=${pad}:y=${pad}:color=black@0,format=yuva420p10le,split[${n}fgp][${n}fgq]`,
+      `[${n}sh0]format=gbrap16le,pad=${wide}:h=ih+${2 * pad}:x=${pad + ox}:y=${pad + oy}:color=black@0,lutrgb=r=${deep(rgba.r)}:g=${deep(rgba.g)}:b=${deep(rgba.b)},colorchannelmixer=aa=${fnum(opacity, 4)},gblur=sigma=${fnum(blur)}:steps=2${planes},format=yuva420p10le,split[${n}sh],format=yuv420p10le[${n}shc]`,
       // In ten bits FFmpeg gets the colours wrong on a see-through ground, and only the transparency right. So the colours
       // are laid on the shadow's own, without its transparency, each pixel by the layer's share of what shows there.
       `[${n}sh][${n}fgp]overlay=0:0:format=yuv420p10,extractplanes=a,split[${n}a][${n}aa]`,
@@ -1427,7 +1429,7 @@ export function transformChain(
   tf: AnimatedTransform,
   W: number,
   H: number,
-  round?: { opaque: boolean; tenBit?: boolean; singleFrame?: boolean; copyOpaque?: boolean; name: () => string; colors?: readonly string[] },
+  round?: { opaque: boolean; tenBit?: boolean; singleFrame?: boolean; copyOpaque?: boolean; name: () => string; colors?: readonly string[]; old?: boolean },
   frameAspect?: FrameAspect,
 ): string[] {
   const { base } = tf;
@@ -1471,7 +1473,7 @@ export function transformChain(
     const a = `${fnum(base.rotation)}*PI/180`;
     chain.push(`rotate=a=${a}:ow='rotw(${a})':oh='roth(${a})':c=black@0`);
   }
-  const sh = shadowFilter(base.shadow, H, nextName, round?.tenBit, turned);
+  const sh = shadowFilter(base.shadow, H, nextName, round?.tenBit, turned, round?.old);
   if (sh) chain.push(sh);
   if (tf.mask) {
     if (tf.mask.animated || round?.singleFrame || tf.scale || tf.rotation) {
