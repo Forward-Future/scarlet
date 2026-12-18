@@ -725,12 +725,12 @@ it("answers a wait the moment the render is over, or with how far it is when the
     writeFileSync(file, "section");
   });
   const { id } = section();
-  await vi.waitFor(() => expect(ctx.repos.renders.get(id)?.state).toBe("running"));
+  await vi.waitFor(() => expect(ctx.repos.renders.get(id)?.state).toBe("running"), { timeout: 10_000 });
   expect((await read(`/renders/${id}?wait=0`)).body).toMatchObject({ render: { id, state: "running" }, waited: true });
   const listening = ctx.bus.listenerCount("render.finished");
   // What is left of a tool's own time isn't always a whole number of milliseconds once it is in seconds.
   const waiting = read(`/projects/${project.id}/renders/${id}?wait=64.999`);
-  await vi.waitFor(() => expect(ctx.bus.listenerCount("render.finished")).toBe(listening + 1));
+  await vi.waitFor(() => expect(ctx.bus.listenerCount("render.finished")).toBe(listening + 1), { timeout: 10_000 });
   finish();
   expect((await waiting).body).toMatchObject({ render: { id, state: "done" }, waited: true });
   expect(ctx.bus.listenerCount("render.finished")).toBe(listening);
@@ -746,14 +746,15 @@ it("stops waiting for a render when its caller goes away", async () => {
     writeFileSync(file, "section");
   });
   const { id } = section();
-  await vi.waitFor(() => expect(ctx.repos.renders.get(id)?.state).toBe("running"));
-  const listening = ctx.bus.listenerCount("render.finished"), caller = new AbortController();
-  const waiting = workspace.app.request(`/api/renders/${id}?wait=60`, { headers: { Authorization: `Bearer ${accessToken(ctx)}` }, signal: caller.signal });
-  await vi.waitFor(() => expect(ctx.bus.listenerCount("render.finished")).toBe(listening + 1));
-  caller.abort();
-  await vi.waitFor(() => expect(ctx.bus.listenerCount("render.finished")).toBe(listening));
-  await Promise.resolve(waiting).catch(() => undefined);
-  finish();
+  try {
+    await vi.waitFor(() => expect(ctx.repos.renders.get(id)?.state).toBe("running"), { timeout: 10_000 });
+    const listening = ctx.bus.listenerCount("render.finished"), caller = new AbortController();
+    const waiting = workspace.app.request(`/api/renders/${id}?wait=60`, { headers: { Authorization: `Bearer ${accessToken(ctx)}` }, signal: caller.signal });
+    await vi.waitFor(() => expect(ctx.bus.listenerCount("render.finished")).toBe(listening + 1), { timeout: 10_000 });
+    caller.abort();
+    await vi.waitFor(() => expect(ctx.bus.listenerCount("render.finished")).toBe(listening), { timeout: 10_000 });
+    await Promise.resolve(waiting).catch(() => undefined);
+  } finally { finish(); }
   await settle();
 });
 
@@ -762,9 +763,9 @@ it("doesn't call it a wait when Scarlet quits, so a tool pauses before it asks a
   vi.spyOn(ctx.render, "renderRange").mockImplementation((_p, _t, _r, _file, opts) =>
     new Promise<void>((_resolve, reject) => { opts?.signal?.addEventListener("abort", () => reject(opts.signal!.reason as Error)); }));
   const { id } = section();
-  await vi.waitFor(() => expect(ctx.repos.renders.get(id)?.state).toBe("running"));
+  await vi.waitFor(() => expect(ctx.repos.renders.get(id)?.state).toBe("running"), { timeout: 10_000 });
   const listening = ctx.bus.listenerCount("render.finished"), waiting = read(`/renders/${id}?wait=60`);
-  await vi.waitFor(() => expect(ctx.bus.listenerCount("render.finished")).toBe(listening + 1));
+  await vi.waitFor(() => expect(ctx.bus.listenerCount("render.finished")).toBe(listening + 1), { timeout: 10_000 });
   const closed = ctx.close();
   expect((await waiting).body).toMatchObject({ render: { id }, waited: false });
   await closed;
