@@ -18,14 +18,14 @@ import { useMediaProcessing } from "./useMediaProcessing";
  * What's wrong with the project's media, in a few words, or nothing. A file Scarlet couldn't read or a transcription
  * that stopped is explained only in Media, so the Media button is marked until it's dealt with.
  * A transcription the pause stopped isn't one: it starts again on resume. A file that failed to import never became
- * the project's, so only Media's list of imports says why: `importFailed` marks it the same way.
+ * the project's, so only Media's list of imports says why: `importProblem` names it and marks Media the same way.
  */
-export function useMediaWarning(importFailed = false): string | undefined {
+export function useMediaWarning(importProblem?: string): string | undefined {
   const media = useProjectStore(s => s.current?.media);
   const tasks = useProjectStore(s => s.current?.tasks);
   const paused = useProjectStore(s => !!s.current?.project.mediaPaused);
-  return useMemo(() => mediaWarningLabel(mediaProblems(tasks ?? [], media ?? [], paused)) ?? (importFailed ? "Some files need attention" : undefined),
-    [tasks, media, paused, importFailed]);
+  return useMemo(() => mediaWarningLabel(mediaProblems(tasks ?? [], media ?? [], paused)) ?? importProblem,
+    [tasks, media, paused, importProblem]);
 }
 
 /** Media shows the current batch of playback copies, weighted by duration. */
@@ -111,12 +111,12 @@ function transferActivity(send: FileSend) {
 }
 
 /** Shared summary for the header's Media button: active work, progress, and anything needing the editor. */
-export function useMediaSummary(importing: number, importFailed = false) {
+export function useMediaSummary(importing: number, importProblem?: string) {
   const { sends } = useProjectTransfers();
   const send = sends.find(s => s.state === "sending") ?? sends.find(s => s.state !== "failed");
   const transfer = send && transferActivity(send);
   const job = useExportStatus();
-  const warning = useMediaWarning(importFailed) ?? (sends.some(s => s.state === "failed") ? "Transfer failed" : undefined);
+  const warning = useMediaWarning(importProblem) ?? (sends.some(s => s.state === "failed") ? "Transfer failed" : undefined);
   const caching = useVideoCaching();
   const transcribing = useTranscriptionStatus();
   const adding = importing > 0 ? `Adding ${plural(importing, "file")}` : undefined;
@@ -157,12 +157,12 @@ export function useMediaSummary(importing: number, importFailed = false) {
 /**
  * Media stays one button as work starts and finishes. Progress ticks stay local to the header.
  */
-export function MediaButton({ importing, importFailed, onOpen }: {
+export function MediaButton({ importing, importProblem, onOpen }: {
   importing: number;
-  importFailed?: boolean;
+  importProblem?: string;
   onOpen(): void;
 }) {
-  const { warning, description, title, activities } = useMediaSummary(importing, importFailed);
+  const { warning, description, title, activities } = useMediaSummary(importing, importProblem);
   return <button type="button" data-media-toggle="" className={`btn-icon simple-media${activities.length ? " is-busy" : ""}${warning ? " needs-you" : ""}`}
     aria-label="Media" aria-haspopup="dialog" aria-description={description} title={title} onClick={e => { blurOnPointerClick(e); onOpen(); }}>
     <Icon name="film" size={14} />

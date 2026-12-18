@@ -28,7 +28,8 @@ import type { Panel } from "./types";
 interface SimpleHeaderProps {
   projectName: string;
   importing: number;
-  importFailed: boolean;
+  /** The files that didn't import, in a few words. */
+  importProblem?: string;
   threadInput: "answer" | "reply" | undefined;
   /** What the menu is marked for from Learnings, said on its button. */
   menuSays: string;
@@ -58,7 +59,7 @@ export function SimpleHeader(props: SimpleHeaderProps) {
       <ComputerProblems />
       <ProjectUsageButton onOpenRequest={props.onOpenUsageRequest} />
       <AgentChip modelScope="project" variant="header" direction="down" threadInput={props.threadInput} />
-      <MediaButton importing={props.importing} importFailed={props.importFailed} onOpen={() => props.setPanel(p => p === "media" ? null : "media")} />
+      <MediaButton importing={props.importing} importProblem={props.importProblem} onOpen={() => props.setPanel(p => p === "media" ? null : "media")} />
       <MoreMenu {...props} />
     </div>
   </header>;

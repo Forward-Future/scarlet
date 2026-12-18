@@ -22,7 +22,7 @@ import type { AskedSubject, PausedAt } from "../../components/agent/Composer";
 import { STARTER_REQUEST_LIMIT } from "../../components/agent/skillSuggestions";
 import { sameQuestionRange, type QuestionTimeline } from "../../components/agent/QuestionText";
 import { useImportTranscription } from "../../components/media/TranscriptionAction";
-import { Dropzone, useImportCount, useUploader } from "../../components/media/UploadDropzone";
+import { Dropzone, importProblem, useImportCount, useUploader } from "../../components/media/UploadDropzone";
 import { MediaDrawer } from "../../components/media/MediaDrawer";
 import { useVideoCachingActive } from "../../components/media/MediaMenuItems";
 import { LearningsPanel, learningsToReview } from "../../components/review/LearningsPanel";
@@ -166,7 +166,7 @@ export function Workspace() {
   // Media, as on the player: only the chat itself attaches them to the next message.
   const { over: workspaceDropping, dropProps: workspaceDropProps } = useFileDropTarget(addPathsToMedia);
   const importing = useImportCount(current.id);
-  const importFailed = uploads.items.length > 0;
+  const notImported = importProblem(uploads.items);
   // What the menu is marked for from Learnings; Media and Export bubble their own marks onto ⋯ inside SimpleHeader.
   const toLearn = useProjectStore(s => learningsToReview(s.current?.learnings));
   const { notice, local } = useImportTranscription();
@@ -4087,7 +4087,7 @@ export function Workspace() {
           storageKey="scarlet.conversationsWidth"
           initialWidth={width => width * .3125} minWidth={SIMPLE_RAIL_MIN}
           reserve={transcript ? TRANSCRIPT_RAIL_MIN : 0}>
-          <SimpleHeader projectName={current.project.name} importing={importing} importFailed={importFailed}
+          <SimpleHeader projectName={current.project.name} importing={importing} importProblem={notImported}
             threadInput={conversation ? conversationQuestion ? "answer" : "reply" : replyThread ? activeAskedTask ? "answer" : "reply" : undefined} menuSays={menuSays} toLearn={toLearn}
             transcript={transcript} escClosesTranscript={escClosesTranscript && !hasMarkedRange} setTranscript={setTranscript}
             setPanel={setPanel} openLearnings={() => { setLearnFocus(undefined); setPanel("learnings"); }}
@@ -4110,9 +4110,9 @@ export function Workspace() {
           {panel === "learnings" && <LearningsPanel focus={learnFocus} onOpenDecision={openDecision} onClose={() => { setPanel(null); setLearnFocus(undefined); }} />}
           {panel === "transitions" && <TransitionsPanel onClose={() => setPanel(null)} />}
           {/* A pause of caching isn't said here: the editor chose it, and the menu's Resume caching row says it. */}
-          {(importFailed || menuError) && <div className="simple-banner" role="status">
-            <span>{menuError || "Some files need attention."}</span>
-            {importFailed && !menuError && <button type="button" className="simple-link" onClick={() => setPanel("media")}>View media</button>}
+          {(notImported || menuError) && <div className="simple-banner" role="status">
+            <span>{menuError || `${notImported}.`}</span>
+            {notImported && !menuError && <button type="button" className="simple-link" onClick={() => setPanel("media")}>View media</button>}
           </div>}
           <div {...chatDropProps} data-media-drop={rewordingItem ? "disabled" : "chat"} className="simple-thread" data-notes-mode={notesMode ? "" : undefined}>
             {/* Notes mode is a mode of its own: the column holds the open file's notes, not the conversation, which is

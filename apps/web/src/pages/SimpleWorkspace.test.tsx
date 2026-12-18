@@ -5872,14 +5872,22 @@ it("marks Media when a file failed to import, until Media's list of imports lets
   await show();
   await act(async () => { await enqueueImports(PRJ, ["/Users/me/Movies/drone.mov"]); });
   expect(mediaButton().classList.contains("needs-you")).toBe(true);
-  expect(mediaButton().getAttribute("aria-description")).toBe("Some files need attention");
-  expect(mediaButton().title).toBe("Media · Some files need attention");
+  expect(mediaButton().getAttribute("aria-description")).toBe("Couldn’t add drone.mov");
+  expect(mediaButton().title).toBe("Media · Couldn’t add drone.mov");
+  // Media is closed, so the line under the header is what an editor sees without pointing at anything.
+  const banner = () => container.querySelector<HTMLElement>(".simple-banner > span");
+  expect(banner()!.textContent).toBe("Couldn’t add drone.mov.");
+  await act(async () => { await enqueueImports(PRJ, ["/Users/me/Pictures/IMG_0412.JPG", "/Users/me/Pictures/IMG_0413.JPG"]); });
+  expect(banner()!.textContent).toBe("Couldn’t add drone.mov and 2 more.");
   expect(moreButton().querySelector(".needs-you")).toBeNull();
   // Media lists the file with why it failed. Dismissed there, nothing is marked.
   await openMedia();
   await act(async () => { await vi.dynamicImportSettled(); });
   await vi.waitFor(() => expect(document.querySelector('dialog[open] [aria-label="Dismiss"]')).not.toBeNull());
   expect(document.querySelector("dialog[open]")?.textContent).toContain("Scarlet couldn’t read this file.");
+  await click(document.querySelector('dialog[open] [aria-label="Dismiss"]')!);
+  expect(banner()!.textContent).toBe("Couldn’t add IMG_0412.JPG and 1 more.");
+  await click(document.querySelector('dialog[open] [aria-label="Dismiss"]')!);
   await click(document.querySelector('dialog[open] [aria-label="Dismiss"]')!);
   expect(mediaButton().classList.contains("needs-you")).toBe(false);
   expect(container.querySelector(".simple-banner")).toBeNull();
