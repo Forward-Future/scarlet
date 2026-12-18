@@ -7,7 +7,7 @@ import { effectFilters, hasSdrGrade } from "./effects.js";
 import { resolveFfmpeg, runCapture } from "./exec.js";
 import { buildFilterGraph } from "./graph.js";
 
-const ff = async (...args: string[]) => (await runCapture(resolveFfmpeg(), ["-v", "error", ...args])).stdout;
+const ff = async (...args: string[]) => (await runCapture(resolveFfmpeg(), ["-v", "error", "-y", ...args])).stdout;
 let dir: string;
 beforeAll(async () => {
   dir = await mkdtemp(join(tmpdir(), "scarlet-grade-test-"));

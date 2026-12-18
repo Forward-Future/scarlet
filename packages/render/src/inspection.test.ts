@@ -18,13 +18,16 @@ it("selects the same original VFR frames and preserves their labels when reusing
     const file = join(dir, "anamorphic.mkv");
     await runCapture(resolveFfmpeg(), ["-v", "error", "-f", "lavfi", "-i", "testsrc2=s=1280x720:r=30:d=2",
       "-vf", "select='not(mod(n,3))+gte(t,1)',setsar=4/3", "-fps_mode", "vfr", "-c:v", "libx264", "-threads", "1", file]);
+    // Before 6.1 FFmpeg can't keep the pictures with their own times, so after one attempt the recording is read twice.
+    const [, major, minor] = /version\s+n?(\d+)\.(\d+)/i.exec(await exec.ffmpegVersion()) ?? [];
+    const reads = Number(major) < 6 || Number(major) === 6 && Number(minor) < 1 ? 3 : 2;
     for (const mode of ["activity", "scene"] as const) {
       const opts = { origin: 3.25, fps: 30, count: 6, mode };
       const range = { start: .32, end: 1.83 };
       const original = await contactSheet(file, range, opts);
       const decodes = spawnStats.ffmpeg;
       const retained = await contactSheet(file, range, { ...opts, sourceWidth: 1280 });
-      expect(spawnStats.ffmpeg - decodes).toBe(2);
+      expect(spawnStats.ffmpeg - decodes).toBe(reads);
       expect(retained.timestamps.length).toBeGreaterThan(2);
       expect(retained).toEqual(original);
     }
