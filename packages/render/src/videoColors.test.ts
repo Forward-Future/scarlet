@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -58,6 +58,28 @@ const off = (raw: Buffer, [kr, kb]: [number, number], full = false) => {
   return Math.max(...[r, (y - kr * r - kb * b) / (1 - kr - kb), b].map((value, i) => Math.abs(value - RED[i]!)));
 };
 
+/**
+ * The file's own pictures as a graphics chip hands them over: the two colours in pairs, and named as the file names them.
+ * Made here and not by `format=nv12` in the graph: FFmpeg 7.0 forgets a picture's names there, which no chip does.
+ */
+const byChip = async (name: string) => {
+  const { path } = assets.get(name)!, out = join(dir, `${name}.pairs.mkv`), raw = join(dir, `${name}.pairs`);
+  if (existsSync(out)) return out;
+  const { stdout } = await runCapture(resolveFfmpeg(), ["-v", "error", "-i", path, "-f", "rawvideo", "pipe:1"]);
+  const [stream] = ((await probeMedia(path)).raw as FfprobeOutput).streams!, w = stream!.width!, h = stream!.height!, quarter = w * h / 4;
+  for (let at = 0; at < stdout.length; at += w * h + 2 * quarter) {
+    const blue = Buffer.from(stdout.subarray(at + w * h, at + w * h + quarter)), red = Buffer.from(stdout.subarray(at + w * h + quarter, at + w * h + 2 * quarter));
+    for (let i = 0; i < quarter; i++) { stdout[at + w * h + 2 * i] = blue[i]!; stdout[at + w * h + 2 * i + 1] = red[i]!; }
+  }
+  writeFileSync(raw, stdout);
+  const named = [["-color_range", stream!.color_range], ["-colorspace", stream!.color_space]].flatMap(([option, value]) => value ? [option!, value] : []);
+  await runCapture(resolveFfmpeg(), ["-v", "error", "-f", "rawvideo", "-pixel_format", "nv12", "-video_size", `${w}x${h}`, "-framerate", "10", ...named, "-i", raw,
+    "-c:v", "rawvideo", "-allow_raw_vfw", "1", "-y", out]);
+  const [made] = ((await probeMedia(out)).raw as FfprobeOutput).streams!;
+  expect([made!.pix_fmt, made!.color_range, made!.color_space], name).toEqual(["nv12", stream!.color_range, stream!.color_space]);
+  return out;
+};
+
 describe("a section FFmpeg draws", () => {
   it.each(Object.keys(sources).flatMap(name => ([["as it is", undefined], ["with round corners", { scale: .8, cornerRadius: .1 }]] as const).map(([how, transform]) => ({ name, how, transform }))),
   )("leaves in the video's colours: $name, $how", async ({ name, transform }) => {
@@ -73,7 +95,7 @@ describe("a section FFmpeg draws", () => {
 
   it.each(["camera.mp4", "untagged.mp4", "untagged-hd.mp4", "action.mp4", "webcam.mp4"].flatMap(name =>
     Object.entries<Partial<MediaClip>>({
-      "as it is": {}, "with round corners": { transform: Transform.parse({ cornerRadius: .1 }) },
+      "as it is": {}, cropped: { transform: Transform.parse({ cropLeft: .1 }) },
       zooming: { keyframes: [{ time: 0, transform: { scale: 1 }, ease: "linear" }, { time: 1, transform: { scale: 1.4 }, ease: "linear" }] },
     }).map(([how, change]) => ({ name, how, change }))),
   )("keeps its colours when a graphics chip decoded it: $name, $how", async ({ name, change }) => {
@@ -82,13 +104,11 @@ describe("a section FFmpeg draws", () => {
     project.media[0] = { ...project.media[0]!, originalPlaybackType: 'video/mp4; codecs="hvc1.1.6.L93.B0"' };
     const built = await buildFilterGraph(project, timeline, { start: 0, end: .5 }, { mediaRoot: dir, pictureOnly: true, decoder: "vaapi-hevc" });
     try {
-      const at = built.args.indexOf("-hwaccel"), script = built.args[built.args.findIndex(arg => arg.includes("filter_complex")) + 1]!;
+      const at = built.args.indexOf("-hwaccel"), args = [...built.args.slice(0, at), ...built.args.slice(at + 4)], file = args.indexOf("-i") + 1;
       expect(built.args.slice(at, at + 3)).toEqual(["-hwaccel", "vaapi", "-hwaccel_device"]);
-      // Its pictures come back with the two colours in pairs, whatever the file holds.
-      const paired = built.graph.replace("[0:v]", "[0:v]format=nv12,"), args = [...built.args.slice(0, at), ...built.args.slice(at + 4)];
-      expect(paired).not.toBe(built.graph);
-      const { stdout } = await runCapture(resolveFfmpeg(), ["-v", "error", ...args.slice(0, args.indexOf(script) - 1), "-filter_complex", paired, ...args.slice(args.indexOf(script) + 1),
-        "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "yuv420p", "pipe:1"]);
+      expect(args[file]).toBe(assets.get(name)!.path);
+      args[file] = await byChip(name);
+      const { stdout } = await runCapture(resolveFfmpeg(), ["-v", "error", ...args, "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "yuv420p", "pipe:1"]);
       expect(off(stdout, [.2126, .0722])).toBeLessThan(6);
     } finally { await built.cleanup(); }
   });
