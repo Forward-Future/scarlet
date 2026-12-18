@@ -247,7 +247,7 @@ describe.skipIf(!hasChrome())("taking a page's picture", () => {
       }
       if (req.url === "/tight") {
         // Two headlines of three lines, 54 px apart in letters of 64: tails meet tall letters between the first two lines alone.
-        const headline = (top: number, lines: string[]) => `<h1 style="position:absolute;left:20px;top:${top}px;margin:0;font:800 64px/54px Arial">${lines.join("<br>")}</h1>`;
+        const headline = (top: number, lines: string[]) => `<h1 style="position:absolute;left:20px;top:${top}px;margin:0;font:700 64px/54px Arial">${lines.join("<br>")}</h1>`;
         res.end(`<!doctype html><title>Tight</title><body style="margin:0;height:900px">${headline(100, ["gypsy", "hobbled", "gypsy"])}${headline(600, ["BIG", "NEWS", "TODAY"])}`);
         return;
       }

@@ -1417,7 +1417,7 @@ describe.skipIf(!hasChrome())("drawing a graphic", () => {
 
   it("measures how much of a line its own box has room for, and what shows before the dots", async () => {
     const file = path.join(dir, "boxed-text.html");
-    const line = "position:absolute;left:10px;color:#fff;background:#111;font:400 14px/20px Menlo,monospace;overflow:hidden;";
+    const line = "position:absolute;left:10px;color:#fff;background:#111;font:400 14px/20px monospace;overflow:hidden;";
     await fs.writeFile(file, `<!doctype html><html><body style="margin:0;width:320px;height:180px;background:transparent">
       <div style="${line}top:10px;width:150px;white-space:nowrap;text-overflow:ellipsis">words.example.com · Dec 2, 2026</div>
       <div style="${line}top:40px;width:290px;white-space:nowrap;text-overflow:ellipsis">example.com · Dec 2, 2026</div>
