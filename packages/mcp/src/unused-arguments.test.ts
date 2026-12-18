@@ -1,0 +1,92 @@
+/** What a call gave that nothing reads, said back beside its result: the call still runs as it would have. */
+import "./cutSummaries.testkit.js";
+import { afterAll, beforeAll, beforeEach, expect, it } from "vitest";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
+import { ScarletClient, Task, type AgentId } from "@scarlet/shared";
+import { emptyTimeline, makeMediaClip, type Timeline, type Transcript } from "@scarlet/timeline";
+import { createScarletMcpServer } from "./server.js";
+import { makeState, startMockServer, type MockServer } from "./mock-server.js";
+
+const words = ["One", "two", "three", "four."].map((text, i) => ({ text, start: i, end: i + 0.5 }));
+const transcript: Transcript = { id: "t1", mediaId: "m1", segments: [{ id: "s1", start: 0, end: 4, text: "One two three four.", words }] };
+
+let mock: MockServer;
+beforeAll(async () => { mock = await startMockServer(makeState({ transcripts: { m1: transcript } })); });
+afterAll(() => mock.close());
+beforeEach(() => {
+  const tl = emptyTimeline("prj_test");
+  tl.tracks.find(t => t.kind === "video")!.clips = [makeMediaClip("m1", 0, 4, 0, { id: "talk" })];
+  mock.state.timeline = { ...tl, version: "v1" } as Timeline;
+  mock.requests.length = 0;
+});
+
+async function connect(agent: AgentId = "claude") {
+  const task = Task.parse({ id: "tsk_1", state: "running", projectId: "prj_test", kind: "edit", agent, instruction: "Edit", context: {},
+    hostId: "host_a", createdBy: { type: "human", name: "Editor" } });
+  const server = createScarletMcpServer(new ScarletClient({ baseUrl: mock.url, token: "tok" }), {
+    projectId: "prj_test", agent, taskId: task.id, task, author: { type: "agent", id: agent, name: agent } });
+  const [a, b] = InMemoryTransport.createLinkedPair();
+  await server.connect(a);
+  const client = new Client({ name: "test", version: "0" });
+  await client.connect(b);
+  return client;
+}
+const call = async (c: Client, name: string, args: Record<string, unknown>) => await c.callTool({ name, arguments: args }) as CallToolResult;
+const texts = (r: CallToolResult) => r.content.flatMap(c => c.type === "text" ? [c.text] : []);
+
+it("runs a call that gives a parameter its tool doesn't have, and names it beside the tool's own", async () => {
+  const c = await connect();
+  try {
+    const plain = await call(c, "timeline_transcript", {});
+    const asked = await call(c, "timeline_transcript", { start: 2, end: 4 });
+    expect(asked.isError).toBeFalsy();
+    // The result is the tool's own, whole and first; what went unread follows it.
+    expect(texts(asked).slice(0, -1)).toEqual(texts(plain));
+    expect(texts(asked).at(-1)).toBe("Not used, since timeline_transcript has no such parameter: start, end. It takes version, from, to, detail.");
+  } finally { await c.close(); }
+});
+
+it("says nothing when every argument was read", async () => {
+  const c = await connect();
+  try {
+    expect(texts(await call(c, "timeline_transcript", { from: 0, to: 4 })).join("\n")).not.toContain("Not used");
+  } finally { await c.close(); }
+});
+
+it("names a field inside an argument by where it was given, once however many items gave it", async () => {
+  const c = await connect();
+  try {
+    const said = texts(await call(c, "frame_contact_sheet_batch", { windows: [{ mediaId: "m1", from: 0, to: 1, label: "a" }, { mediaId: "m1", from: 1, to: 2, label: "b" }] }));
+    expect(said.at(-1)).toBe("Not used, since frame_contact_sheet_batch has no such parameter: windows[].label.");
+  } finally { await c.close(); }
+});
+
+it("says it of a tool called through tool_call too, about that tool's parameters", async () => {
+  const c = await connect("gemini");
+  try {
+    const said = texts(await call(c, "tool_call", { name: "timeline_transcript", arguments: { granularity: "words" } }));
+    expect(said.filter(t => t.startsWith("Not used"))).toEqual(["Not used, since timeline_transcript has no such parameter: granularity. It takes version, from, to, detail."]);
+  } finally { await c.close(); }
+});
+
+it("names what was given wrong beside the error it led to", async () => {
+  const c = await connect();
+  try {
+    const failed = await call(c, "timeline_at", { t: 2 });
+    expect(failed.isError).toBe(true);
+    expect(texts(failed).at(-1)).toMatch(/^Not used, since timeline_at has no such parameter: t\. It takes /);
+  } finally { await c.close(); }
+});
+
+it("saves an edit whose op gives a field Scarlet doesn't have, and names the field", async () => {
+  const c = await connect();
+  try {
+    const clip = { id: "b1", kind: "media", mediaId: "m1", sourceIn: 0, sourceOut: 1, timelineIn: 5, muted: true, volume: 0 };
+    const saved = await call(c, "timeline_propose", { intent: "requested", description: "Added a clip", reason: "Shows the page.", ops: [{ op: "addClip", trackId: "v1", clip }] });
+    expect(saved.isError, texts(saved).join("\n")).toBeFalsy();
+    expect(mock.requests.some(r => r.method === "POST" && r.path.endsWith("/changes"))).toBe(true);
+    expect(texts(saved)).toContain("Not used, since the op has no such field: addClip clip.muted.");
+  } finally { await c.close(); }
+});

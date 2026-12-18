@@ -48,7 +48,8 @@ import { InsetFraming, InsetPresenter, syncPictureOps } from "./sync-layout.js";
 import { sourceRangeToTimeline, sourceToTimeline, timelineWords } from "./timeline-perception.js";
 import { expandDips, type DipReport } from "./music-dips.js";
 import { proposalGrades, videoSources } from "./grade-patch.js";
-import { DOUBLED_SOUND, doubledSoundText, FAST_RELEASE, fastReleases, introducedStretchedGraphics, layeredSoundFound, OPS_DOC, STRETCHED_GRAPHIC, stretchedGraphicText, validateOps } from "./timeline-validation.js";
+import { DOUBLED_SOUND, doubledSoundText, FAST_RELEASE, fastReleases, introducedStretchedGraphics, layeredSoundFound, OPS_DOC, STRETCHED_GRAPHIC, stretchedGraphicText, unreadOpFields, validateOps } from "./timeline-validation.js";
+import { placeOnWords, rangesOnWords, type WordPlacement } from "./word-placement.js";
 import { errorText, formatZodError, json, text, type ToolRegistrar } from "./tool-result.js";
 import type { SnappedEdge } from "./framing.js";
 import { computeFramingPlan, emptySideShiftError, findEmptySideShifts, FramingSpecSchema } from "./framing-plan.js";
@@ -257,6 +258,8 @@ ${OPS_DOC}`,
       const inset = typeof pictureLayout === "object" ? pictureLayout : undefined;
       let insetNote: string | undefined;
       let dips: DipReport[] = [];
+      let unread: string[] = [];
+      let atWords: WordPlacement[] = [];
       const framingSnappedEdges: SnappedEdge[] = [];
       const applyBundledFraming = async (cur: Timeline): Promise<{ timeline: Timeline; ops: TimelineOp[] }> => {
         if (!framing) return { timeline: cur, ops: [] };
@@ -302,6 +305,15 @@ ${OPS_DOC}`,
         // must stay byte-for-byte intact, including controls that were never set.
         const checked = validateOps(ops, { preserveEffects: !!batch });
         if (!checked.ok) return errorText(checked.error);
+        unread = unreadOpFields(ops, checked.ops);
+        if (checked.ops.some(op => "atWord" in op && op.atWord)) {
+          const { project } = await getProject();
+          const { fps } = project.settings;
+          const onWords = await placeOnWords(checked.ops, before ?? emptyTimeline(projectId), { fps, media: project.media, wordsOf: id => transcriptWords(id, false) });
+          ({ placed: atWords } = onWords);
+          checked.ops = onWords.ops;
+          if (body.timelineEdits) body.timelineEdits = rangesOnWords(body.timelineEdits, atWords, fps);
+        }
         const expanded = await expandDips(checked.ops, before ?? emptyTimeline(projectId), speechOn);
         dips = expanded.dips;
         const v: { ops: ProposedOp[] } = { ops: expanded.ops };
@@ -424,7 +436,8 @@ ${OPS_DOC}`,
       }
       const result = await propose(body, before, frameChanges, { briefPictures });
       const fast = result.isError ? [] : fastReleases(ops ?? timeline);
-      const notes = [insetNote, fast.length ? `${FAST_RELEASE}: ${JSON.stringify(fast)}` : undefined,
+      const notes = [insetNote, unread.length ? `Not used, since the op has no such field: ${unread.join(", ")}.` : undefined, fast.length ? `${FAST_RELEASE}: ${JSON.stringify(fast)}` : undefined,
+        atWords.length ? `atWords: ${JSON.stringify(atWords)}` : undefined,
         dips.length ? `musicDips: ${JSON.stringify(dips)}` : undefined,
         framingSnappedEdges.length ? `framingSnappedEdges: ${JSON.stringify(framingSnappedEdges)}` : undefined,
         cutEdits.length ? `cutEdits: ${JSON.stringify(cutEdits.map(e => ({ op: e.op, at: round3(e.at), shift: round3(e.shift), ...(e.restored && { restored: true }), range: { start: round3(e.range.start), end: round3(e.range.end) } })))}` : undefined,

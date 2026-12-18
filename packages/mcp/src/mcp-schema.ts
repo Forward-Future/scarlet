@@ -47,18 +47,54 @@ type CallTool = (request: { method: "tools/call"; params: { name: string; argume
  * call that comes back an error goes to `failed`, which says whether its arguments were what was refused.
  */
 export function watchRefusedArguments(server: McpServer, failed: (name: string, args: unknown, began: number, result: ToolResult) => Promise<void>) {
-  const handlers = (server.server as unknown as { _requestHandlers?: Map<string, CallTool> })._requestHandlers;
-  const called = handlers?.get("tools/call");
-  // Missing the record of refused arguments is no reason to stop a run from editing: it says so and the tools work on.
-  if (!handlers || !called) {
-    console.error("[scarlet-mcp] calls refused for their arguments go unrecorded: the MCP SDK no longer keeps its tools/call handler where Scarlet reads it.");
-    return;
-  }
-  handlers.set("tools/call", async (request, extra) => {
+  aroundCalls(server, "calls refused for their arguments go unrecorded", async (called, request, extra) => {
     const began = performance.now();
     const result = await called(request, extra);
     if (result.isError) await failed(request.params.name, request.params.arguments, began, result);
     return result;
+  });
+}
+
+/** Runs `around` in place of every tool call. Without it a run still edits, so a missing handler is said (`lost`) and the tools work on. */
+function aroundCalls(server: McpServer, lost: string, around: (called: CallTool, ...call: Parameters<CallTool>) => Promise<ToolResult>) {
+  const handlers = (server.server as unknown as { _requestHandlers?: Map<string, CallTool> })._requestHandlers;
+  const called = handlers?.get("tools/call");
+  if (!handlers || !called) {
+    console.error(`[scarlet-mcp] ${lost}: the MCP SDK no longer keeps its tools/call handler where Scarlet reads it.`);
+    return;
+  }
+  handlers.set("tools/call", (request, extra) => around(called, request, extra));
+}
+
+/** The fields of `given` its schema left out of `read`, by their path (`cuts[].endWord`), each once. */
+export function unreadFields(given: unknown, read: unknown, path = ""): string[] {
+  if (!given || !read || typeof given !== "object" || typeof read !== "object") return [];
+  const fields = Array.isArray(given)
+    ? given.flatMap((item, i) => unreadFields(item, (read as unknown[])[i], `${path}[]`))
+    : Object.entries(given).flatMap(([key, value]) => {
+      const at = path ? `${path}.${key}` : key;
+      return key in read ? unreadFields(value, (read as Record<string, unknown>)[key], at) : [at];
+    });
+  return [...new Set(fields)];
+}
+
+/**
+ * The SDK drops an argument its tool has no parameter for without a word, and the call runs as if it had not been given.
+ * Eight of sixteen edits of one recording asked dialogue_check_repeats for pauses with another tool's `pausesFrom`; it
+ * listed only the silences its default does, and an edit that kept 129 pauses read as clean (2026-12-17). The call still
+ * runs, and its result says what went unread and, for the tool's own parameters, what it takes.
+ */
+export function sayUnreadArguments(server: McpServer, parametersOf: (name: string) => z.AnyZodObject | undefined) {
+  aroundCalls(server, "arguments a tool has no parameter for go unmentioned", async (called, request, extra) => {
+    const result = await called(request, extra);
+    const { name, arguments: args } = request.params;
+    const parameters = parametersOf(name);
+    const read = await parameters?.safeParseAsync(args ?? {});
+    if (!parameters || !read?.success) return result;
+    const unread = unreadFields(args, read.data);
+    if (!unread.length) return result;
+    const takes = unread.some(field => !/[.[]/.test(field)) ? ` It takes ${Object.keys(parameters.shape).join(", ") || "none"}.` : "";
+    return { ...result, content: [...result.content, { type: "text", text: `Not used, since ${name} has no such parameter: ${unread.join(", ")}.${takes}` }] };
   });
 }
 

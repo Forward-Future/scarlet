@@ -9,6 +9,7 @@ import {
 } from "@scarlet/timeline";
 import { audibleClipsByTrack, audibleMediaClips } from "./analysis.js";
 import { dialogueAudioStream } from "./dialogue-join.js";
+import { unreadFields } from "./mcp-schema.js";
 import { DIP_DEFAULTS } from "./music-dips.js";
 
 /**
@@ -163,6 +164,7 @@ export const OPS_DOC = `Op types (times in seconds; timeline times are positions
 - removeClip: {"op":"removeClip","clipId":"clip_x"} — remove a clip, leaving a gap (rippleDelete closes gaps).
 - updateClip: {"op":"updateClip","clipId":"clip_x","patch":{"audioFadeIn":0.066,"audioFadeOut":0.066}} — patch any clip fields (sourceIn/sourceOut, volume, speed, opacity, transform, mask, keyframes, label, enabled, effects, text/style; null clears transitionIn/splitEdit/mask/keyframes).
 - moveClip: {"op":"moveClip","clipId":"clip_x","timelineIn":42.0,"trackId":"v2"} — move to a timeline position (and optionally another track).
+- atWord, on addClip (beside "clip") or moveClip: {"mediaId":"m1","word":412,"offset":0} — start the clip when that word (#index in timeline_transcript) plays, on the edit the earlier ops leave, offset seconds later or, negative, earlier (0 if omitted; your skill says which). timelineIn then picks which play of a repeated word; a timelineEdits range starting there moves along. atWords returns the times.
 - splitClip: {"op":"splitClip","clipId":"clip_x","at":30.0,"newClipId":"clip_y"} — split at a timeline time into two clips.
 - rippleDelete: {"op":"rippleDelete","start":30.0,"end":31.2} — remove a timeline range from every track (or "trackIds") and close the gap, trimming or splitting clips across it in sync. Several run in order, each in the times earlier ones leave, snapped inward onto frames (onWholeFrames reports moved ranges). For dialogue, dialogue_apply_cuts places edges in measured quiet.
 - restoreCut: {"op":"restoreCut","at":30.0} — restore the cut at \`at\` (fromVersion) across synced tracks.
@@ -234,6 +236,14 @@ export function fastReleases(value: unknown, key?: string): Array<{ type: string
   }
   if (!value || typeof value !== "object") return [];
   return Object.entries(value).flatMap(([k, v]) => fastReleases(v, k));
+}
+
+/**
+ * Fields the ops give that no op has, each once with its op, such as `addClip clip.muted`: three edits asked for 191
+ * added clips to be muted that way, and nothing said the clips would play their sound (2026-12-15 to 12-17).
+ */
+export function unreadOpFields(given: readonly Record<string, unknown>[], read: readonly ProposedOp[]): string[] {
+  return [...new Set(read.flatMap((op, i) => unreadFields(given[i], op).map(field => `${op.op} ${field}`)))];
 }
 
 /** What the model reads beside an edit that set one. */
