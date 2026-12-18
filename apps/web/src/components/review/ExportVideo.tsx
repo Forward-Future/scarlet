@@ -69,8 +69,8 @@ function qualityOptions(width: number, height: number, fps: number, seconds: num
     const videoKbps = scale <= 1 ? video720Kbps * scale : video720Kbps + (video4kKbps - video720Kbps) * (scale - 1) / 2;
     const kbps = acceleratedHdr && value === "best" ? macHdrMbps(width, height, fps) * 1000 : videoKbps * fpsScale;
     const bytesPerSecond = (kbps + audioKbps) * 1000 / 8;
-    const detail = seconds ? `≈ ${fmtBytes(Math.round(bytesPerSecond * seconds))}` : "—";
-    return { value, label, detail };
+    const bytes = seconds ? Math.round(bytesPerSecond * seconds) : undefined;
+    return { value, label, detail: bytes ? `≈ ${fmtBytes(bytes)}` : "—", bytes };
   });
 }
 
@@ -334,6 +334,11 @@ function ExportForm({ current, hasCut, initialRange, onClose: closeSheet }: { cu
   const invalidName = onHost && (!fileStem || /[\\/:*?"<>|\x00-\x1f]/.test(fileStem) || /^\.+$/.test(fileStem));
   const invalid = invalidName || noVideo || invalidRange || sampleOnly || timelineBehind || noCaptionTrack || noCaptionsInRange;
 
+  const outDuration = range ? (invalidRange ? undefined : range.end - range.start) : duration;
+  const qualities = qualityOptions(outWidth, outHeight, fps, outDuration, acceleratedHdr);
+  const retrying = failed && job.file.format === format;
+  const withoutRoom = retrying && !!job.noRoom;
+
   const submit = () => {
     if (busy || invalid || isYouTube || youtubeCtrl.submitBusy) return;
     visit.current = "submitted";
@@ -346,10 +351,10 @@ function ExportForm({ current, hasCut, initialRange, onClose: closeSheet }: { cu
     void exportFile(current, { format, name, video,
       ...(withAudio && { includeProcessedAudio: true }),
       ...(onHost && { onHost: true }),
+      ...(format === "mp4" && !withoutRoom && { expectedBytes: qualities.find(option => option.value === quality)?.bytes }),
       ...(captions && exportTrackId ? { trackId: exportTrackId } : {}) });
   };
 
-  const outDuration = range ? (invalidRange ? undefined : range.end - range.start) : duration;
   const footerMeta = (() => {
     if (noVideo || isYouTube) return undefined;
     if (tab === "video") {
@@ -364,7 +369,7 @@ function ExportForm({ current, hasCut, initialRange, onClose: closeSheet }: { cu
     return ["FCPXML", "Premiere XML", "OTIO", withAudio ? "WAV" : handoff.bytes !== undefined ? fmtBytes(handoff.bytes) : undefined].filter(Boolean).join(" · ");
   })();
 
-  const retryLabel = failed && job.file.format === format ? "Retry" : "Export";
+  const retryLabel = withoutRoom ? "Export anyway" : retrying ? "Retry" : "Export";
   const publishing = youtubeCtrl.uploading || youtubeCtrl.submitBusy;
   const tabDisabled = (id: ExportTab) => !!busy || (publishing && id !== "youtube");
 
@@ -528,7 +533,7 @@ function ExportForm({ current, hasCut, initialRange, onClose: closeSheet }: { cu
                     <div>
                       <div className="export-row-label mb-2">Quality</div>
                       <Segmented id="export-quality" label="Quality" disabled={!!busy} value={quality} onChange={setQuality}
-                        options={qualityOptions(outWidth, outHeight, fps, outDuration, acceleratedHdr)} />
+                        options={qualities} />
                       <p className="mt-1.5 text-description text-muted">{level.hint}</p>
                     </div>
                     <div className="export-divider export-section">
@@ -595,7 +600,7 @@ function ExportForm({ current, hasCut, initialRange, onClose: closeSheet }: { cu
           {busy?.phase === "choosing" && <p className="mt-3 text-xs text-muted" role="status">Choose a location…</p>}
           {inlineError && <div className="mt-2.5"><InlineError>{inlineError}</InlineError></div>}
           {failed && <div className="mt-2.5"><InlineError><span data-log-private>{job.error}</span></InlineError></div>}
-          {failed && <ReportLink className="btn-quiet mt-1 -ml-3" label="Report this problem" about={`Export failed${job.reported ? `: ${job.reported}` : ""}`} />}
+          {failed && !job.noRoom && <ReportLink className="btn-quiet mt-1 -ml-3" label="Report this problem" about={`Export failed${job.reported ? `: ${job.reported}` : ""}`} />}
         </div>
       )}
     </Modal>

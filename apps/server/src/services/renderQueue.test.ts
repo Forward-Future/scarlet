@@ -11,6 +11,7 @@ import { accessToken } from "../auth.js";
 import { downloadHostExport } from "../devices/export.js";
 import { scarletRenderAdapter } from "../render/scarletRender.js";
 import { OpenAIProvider } from "../transcribe/openai.js";
+import { computerCrowded } from "./computerLoad.js";
 import { editorFirst } from "./editorFirst.js";
 import * as machine from "./machine.js";
 import * as memory from "./scarletMemory.js";
@@ -18,13 +19,17 @@ import { requestCutPlaybackFile } from "./playback.js";
 import { previewIdentity, previewPictures } from "./previewPictures.js";
 import { computeRenderContentKey } from "./renderKeys.js";
 import * as renderKeys from "./renderKeys.js";
-import { isLibraryDiskCritical, libraryDisk, relieveDiskSpaceIfLow } from "./storage.js";
+import { isLibraryDiskCritical, libraryDisk, relieveDiskSpaceIfLow, trimForLowDisk } from "./storage.js";
 import { storeVersion } from "./timeline.js";
 
 vi.mock("@scarlet/timeline", async importOriginal => {
   const timeline = await importOriginal<typeof import("@scarlet/timeline")>();
   return { ...timeline, planTransitions: vi.fn(timeline.planTransitions) };
 });
+
+vi.mock("./computerLoad.js", async importOriginal => ({
+  ...await importOriginal<typeof import("./computerLoad.js")>(), computerCrowded: vi.fn(() => false),
+}));
 
 vi.mock("./storage.js", async importOriginal => {
   const storage = await importOriginal<typeof import("./storage.js")>();
@@ -33,6 +38,7 @@ vi.mock("./storage.js", async importOriginal => {
     isLibraryDiskCritical: vi.fn(storage.isLibraryDiskCritical),
     libraryDisk: vi.fn(storage.libraryDisk),
     relieveDiskSpaceIfLow: vi.fn(storage.relieveDiskSpaceIfLow),
+    trimForLowDisk: vi.fn(),
   };
 });
 
@@ -52,6 +58,8 @@ beforeEach(() => {
   vi.mocked(isLibraryDiskCritical).mockReset().mockReturnValue(false);
   vi.mocked(libraryDisk).mockReset().mockResolvedValue({ freeBytes: 12 * 1024 ** 3, totalBytes: 32 * 1024 ** 3, low: false });
   vi.mocked(relieveDiskSpaceIfLow).mockReset();
+  vi.mocked(trimForLowDisk).mockReset();
+  vi.mocked(computerCrowded).mockReset().mockReturnValue(false);
   directory = mkdtempSync(join(tmpdir(), "scarlet-render-queue-test-"));
   const said: string[] = lines = [];
   workspace = createApp({
@@ -382,6 +390,48 @@ it("shares four background encoders between a cache and at most two guesses on a
     expect(lines.some(line => line.includes("preempted"))).toBe(false);
   } finally { for (const gate of gates) gate.resolve(); await finishAll(); }
   for (const job of [...guesses, full]) expect(ctx.repos.renders.get(job.id)?.state).toBe("done");
+});
+
+it("starts no guess and one cache at a time while the computer has no room, and still renders what the editor waits for", async () => {
+  const { ctx } = workspace;
+  vi.spyOn(machine, "effectiveRenderLimits").mockReturnValue({ concurrency: 8, burst: 2, lowMemory: false });
+  vi.spyOn(machine, "renderConcurrency").mockReturnValue(8);
+  vi.mocked(computerCrowded).mockReturnValue(true);
+  const { encoding, finishAll } = wholeVideoRenders(ctx);
+  const drawn: number[] = [];
+  vi.spyOn(ctx.render, "renderPlaybackSegment").mockImplementation(async (_p, _t, range, _c, file) => {
+    drawn.push(range.start);
+    writeFileSync(file, "fragment");
+  });
+  const input = (start: number) => ({ projectId: project.id, version, kind: "playback" as const, quality: "preview" as const, range: { start, end: start + 1 } });
+  const guesses = [0, 2].map(start => ctx.renders.request({ ...input(start), speculative: true }, "guess"));
+  const full = ctx.renders.request({ ...input(0), kind: "full", range: null }, "cache");
+  await turns();
+  try {
+    // The held guesses don't hold the cache behind them.
+    expect(encoding.size).toBe(1);
+    expect(drawn).toEqual([]);
+    ctx.renders.request(input(10), "viewer");
+    await turns();
+    expect(drawn).toEqual([10]);
+    vi.mocked(computerCrowded).mockReturnValue(false);
+  } finally { await finishAll(); }
+  await turns();
+  for (const job of [...guesses, full]) expect(ctx.repos.renders.get(job.id)?.state).toBe("done");
+});
+
+it("tells an export from the previews it makes ahead", async () => {
+  const { ctx } = workspace;
+  const { finishAll } = wholeVideoRenders(ctx);
+  const whole = { projectId: project.id, version, range: null };
+  ctx.renders.request({ ...whole, kind: "full", quality: "preview" }, "cache");
+  await turns();
+  expect(ctx.renders.exporting()).toBe(false);
+  ctx.renders.request({ ...whole, kind: "export", quality: "delivery" }, "editor");
+  await turns();
+  try { expect(ctx.renders.exporting()).toBe(true); } finally { await finishAll(); }
+  await turns();
+  expect(ctx.renders.exporting()).toBe(false);
 });
 
 it("gives a waiting cache the next free encoder while another guess is running", async () => {
@@ -2305,6 +2355,34 @@ it("reports measured memory and disk pressure independently without pruning an i
   await tick();
   expect(report).toHaveBeenLastCalledWith({});
   ctx.bus.off("resources.changed", report);
+});
+
+it("reports a full processor and graphics chip beside memory and disk, each clearing on its own", async () => {
+  const { ctx } = workspace;
+  await settle();
+  const gb = 1024 ** 3;
+  const report = vi.fn();
+  vi.spyOn(machine, "availableMemory").mockReturnValue(gb / 2);
+  vi.spyOn(memory, "scarletMemory").mockResolvedValue(undefined);
+  const limits = vi.mocked(machine.effectiveRenderLimits).mockReturnValue({ concurrency: 2, burst: 0, lowMemory: true });
+  const read = vi.mocked(libraryDisk).mockResolvedValue({ freeBytes: 8 * gb, totalBytes: 32 * gb, low: true });
+  const tick = async () => { ctx.renders.onMemoryChange(); await settle(); };
+  ctx.bus.on("resources.changed", report);
+  ctx.renders.reportLoad({ processor: { scarletPercent: 60 }, graphics: true });
+  await tick();
+  const disk = { level: "low", freeBytes: 8 * gb, criticalBytes: 4 * gb };
+  expect(report).toHaveBeenLastCalledWith({ memory: "low", disk, processor: { scarletPercent: 60 }, graphics: true });
+  ctx.renders.reportLoad({ graphics: true });
+  expect(report).toHaveBeenLastCalledWith({ memory: "low", disk, graphics: true });
+  limits.mockReturnValue({ concurrency: 2, burst: 0, lowMemory: false });
+  read.mockResolvedValue({ freeBytes: 12 * gb, totalBytes: 32 * gb, low: false });
+  await tick();
+  expect(report).toHaveBeenLastCalledWith({ graphics: true });
+  ctx.renders.reportLoad({});
+  expect(ctx.renders.resourceSnapshot()).toEqual({});
+  ctx.bus.off("resources.changed", report);
+  // Nothing of Scarlet's was running, so a low drive is no reason to touch its caches.
+  expect(trimForLowDisk).not.toHaveBeenCalled();
 });
 
 it("keeps imports, inspection and playback controllable while an export waits for both memory and disk", async () => {

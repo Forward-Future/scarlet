@@ -770,7 +770,8 @@ export const useProjectStore = create<ProjectState>((set, get, store) => {
       if (!("projectId" in ev) || !cur || ev.projectId !== cur.id) return;
       switch (ev.type) {
         case "project.resources": {
-          const resources = ev.resources.disk || ev.resources.memory ? ev.resources : undefined;
+          const { disk, memory, processor, graphics } = ev.resources;
+          const resources = disk || memory || processor || graphics ? ev.resources : undefined;
           resourceDevice = activeDevice;
           if (resources || cur.resources) patch(cur.id, () => ({ resources }));
           break;

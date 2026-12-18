@@ -22,6 +22,9 @@ import { spawnObserver } from "@scarlet/render";
  * analysed for speakers and cached, and nothing told that work the editor was waiting. While they wait, every process
  * background work started yields, the ones a pass is waiting on too, and it starts no new one.
  *
+ * It yields as well while the processor or the graphics chip has no room and something beside it wants a turn
+ * (`giveWay`, from computerLoad.ts): another app, or a request the editor is waiting on.
+ *
  * On a Mac the background priority is Darwin's (`taskpolicy -b`): efficiency cores, throttled disk and GPU, and it
  * can be lifted again (`taskpolicy -B`). On Windows it is below normal. Elsewhere a raised nice value can't be
  * lowered again without root, so nothing changes.
@@ -60,6 +63,8 @@ export class EditorFirst {
   /** What the editor is waiting for that takes seconds, such as a dictation, each by name. */
   private readonly waits = new Set<{ what: string }>();
   private readonly cleared = new Set<() => void>();
+  /** Whether the computer has no room and something else wants it. */
+  private crowdedOut = false;
   /** Since when adopted processes have been at background priority, and what for: the log says when that starts and ends. */
   private yielding: { since: number; why: string } | undefined;
   private timer: ReturnType<typeof setInterval> | undefined;
@@ -129,6 +134,13 @@ export class EditorFirst {
       for (const start of [...this.cleared]) start();
       this.check();
     };
+  }
+
+  /** The computer has no room for background work beside everything else: it yields until this is taken back. */
+  giveWay(on: boolean) {
+    if (on === this.crowdedOut) return;
+    this.crowdedOut = on;
+    this.check();
   }
 
   /** Whether the editor is waiting for something `wait` named. */
@@ -211,13 +223,13 @@ export class EditorFirst {
 
   /**
    * One line when background work starts to yield and one when it has the computer back, with what it yielded to
-   * (a word: `dictation`, `playback`), as fields the log export lets through.
+   * (a word: `dictation`, `playback`, `load`), as fields the log export lets through.
    */
   private note() {
     let lowered = 0;
     for (const entry of this.adopted.values()) if (entry.lowered) lowered++;
     if (lowered && !this.yielding) {
-      const why = this.waits.size ? [...this.waits][0]!.what : "playback";
+      const why = this.waits.size ? [...this.waits][0]!.what : this.editorActive() ? "playback" : "load";
       this.yielding = { since: this.now(), why };
       this.log?.(`[media] background_yields why=${why} count=${lowered} of=${this.adopted.size}`);
     } else if (!lowered && this.yielding) {
@@ -234,7 +246,7 @@ export class EditorFirst {
 
   private settle(pid: number, entry: Adopted) {
     let background: boolean;
-    try { background = this.waits.size > 0 || (this.editorActive() && entry.stillBackground()); }
+    try { background = this.waits.size > 0 || ((this.crowdedOut || this.editorActive()) && entry.stillBackground()); }
     catch { background = false; }
     if (background === entry.lowered) return;
     entry.lowered = background;

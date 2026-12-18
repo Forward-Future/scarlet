@@ -22,7 +22,8 @@ function ComputerPressure() {
   const resources = useProjectStore(s => s.current?.resources);
   const waiting = useProjectStore(s => !!s.current?.resources && !s.current.project.mediaPaused && s.current.tasks.some(task =>
     isRunningTranscriptionTask(task) && !!task.progress?.blockedBy));
-  const { disk, memory, memoryUsage, releasedIdleHelpers } = resources ?? {};
+  // The engine reports a full processor or graphics chip only once it has lasted, so those two show as they come.
+  const { disk, memory, memoryUsage, releasedIdleHelpers, processor, graphics } = resources ?? {};
   // Smooth only the indicator. Admission, progress and thumbnail retries use every reading.
   const [low, setLow] = useState(false);
   useEffect(() => {
@@ -35,9 +36,12 @@ function ComputerPressure() {
     return () => clearTimeout(timer);
   }, [memory, low]);
   const showMemory = low || memory === "critical";
-  if (!showMemory && !disk) return null;
-  const label = disk ? showMemory && memory ? "Low disk space and memory" : "Low disk space"
-    : memory ? "Low memory" : "Memory";
+  if (!showMemory && !disk && !processor && !graphics) return null;
+  const overloaded = processor ? graphics ? "Processor and graphics chip overloaded" : "Processor overloaded"
+    : graphics ? "Graphics chip overloaded" : undefined;
+  const short = disk ? showMemory && memory ? "Low disk space and memory" : "Low disk space"
+    : showMemory && memory ? "Low memory" : undefined;
+  const label = [short, overloaded].filter(Boolean).join(" · ") || "Memory";
   const computer = activeDevice ? cachedComputer(activeDevice).name : "this computer";
   const heading = `${label} on ${computer}${disk ? ` · ${fmtBytes(disk.freeBytes)} free` : ""}`;
   const critical = disk?.level === "critical" || memory === "critical";
@@ -55,9 +59,14 @@ function ComputerPressure() {
       const percent = Math.round(100 * scarletBytes / totalBytes);
       steps.push(`Scarlet uses about ${memorySize(scarletBytes)} of ${memorySize(totalBytes)} (${percent || "<1"}%).`);
     }
-    steps.push(releasedIdleHelpers ? "Scarlet closed idle helpers to free memory." : "Scarlet is limiting background work.");
-    steps.push("Close unused apps if memory stays low.");
+    if (releasedIdleHelpers) steps.push("Scarlet closed idle helpers to free memory.");
   }
+  if (processor?.scarletPercent !== undefined) steps.push(`Scarlet uses about ${processor.scarletPercent || "<5"}% of the processor.`);
+  if (overloaded || (showMemory && memory && !releasedIdleHelpers)) steps.push("Scarlet is limiting background work.");
+  // Closing other apps is no help while Scarlet is the one filling the processor.
+  const ownWork = (processor?.scarletPercent ?? 0) >= 50;
+  if (showMemory && memory) steps.push("Close unused apps if memory stays low.");
+  else if (overloaded) steps.push(ownWork ? "This clears as Scarlet finishes its current work." : "Close unused apps if things feel slow.");
   if (critical) steps.push(waiting ? "Transcription will resume automatically." : "Waiting jobs resume automatically.");
   return <HeaderNotice className={`computer-problems${critical ? " is-critical" : ""}`} label="Computer problems"
     heading={heading} advice={steps.join("\n")} critical={critical} icon={<Icon name="warning" size={16} />} />;

@@ -238,8 +238,8 @@ export const desktop = {
     const { getCurrentWindow, UserAttentionType } = await import("@tauri-apps/api/window");
     await getCurrentWindow().requestUserAttention(UserAttentionType.Informational);
   },
-  /** Native Save dialog. The ticket lets the app write only the file the user picked. Null when cancelled. */
-  chooseVideoExport: (fileName: string) => invoke<{ ticket: number; path: string } | null>("choose_video_export", { fileName }),
+  /** Native Save dialog. The ticket lets the app write only the file the user picked. `freeBytes`: the room on its drive, when it can say. Null when cancelled. */
+  chooseVideoExport: (fileName: string) => invoke<{ ticket: number; path: string; freeBytes?: number } | null>("choose_video_export", { fileName }),
   /** Remember a chosen destination across a restart, until the export is saved or discarded. */
   keepVideoExport: (ticket: number) => invoke<void>("keep_video_export", { ticket }),
   discardVideoExport: (ticket: number) => invoke<void>("discard_video_export", { ticket }),

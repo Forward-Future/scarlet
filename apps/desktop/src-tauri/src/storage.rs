@@ -320,7 +320,7 @@ fn nearest_existing_dir(path: &Path) -> Option<PathBuf> {
 }
 
 #[cfg(unix)]
-fn free_disk_bytes(path: &Path) -> io::Result<u64> {
+pub(crate) fn free_disk_bytes(path: &Path) -> io::Result<u64> {
     use std::{ffi::CString, os::unix::ffi::OsStrExt};
     let anchor = nearest_existing_dir(path).ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "Destination drive not found"))?;
     let cpath = CString::new(anchor.as_os_str().as_bytes())
@@ -334,7 +334,7 @@ fn free_disk_bytes(path: &Path) -> io::Result<u64> {
 }
 
 #[cfg(windows)]
-fn free_disk_bytes(path: &Path) -> io::Result<u64> {
+pub(crate) fn free_disk_bytes(path: &Path) -> io::Result<u64> {
     use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
     let anchor = nearest_existing_dir(path).ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "Destination drive not found"))?;

@@ -11,6 +11,7 @@
 #include <fcntl.h>
 #include <iostream>
 #include <libproc.h>
+#include <mach/mach_time.h>
 #include <sys/resource.h>
 #include <string>
 #include <sys/clonefile.h>
@@ -985,7 +986,28 @@ static int memoryFootprint(int count, char **pids) {
     return 0;
 }
 
+// A count of processor time that only grows: each process's own, and that of the helpers it started which have ended.
+// Most FFmpeg runs are shorter than the time between two readings, so a list of what is running misses their work.
+static int processorSeconds(int count, char **pids) {
+    mach_timebase_info_data_t tick = {};
+    if (mach_timebase_info(&tick) != KERN_SUCCESS || !tick.denom) return 1;
+    uint64_t ticks = 0;
+    for (int i = 0; i < count; ++i) {
+        char *end = nullptr;
+        const long pid = strtol(pids[i], &end, 10);
+        if (*end || pid <= 0 || pid > INT_MAX) return 1;
+        rusage_info_v1 usage = {};
+        if (proc_pid_rusage((int)pid, RUSAGE_INFO_V1, (rusage_info_t *)&usage) == 0)
+            ticks += usage.ri_user_time + usage.ri_system_time + usage.ri_child_user_time + usage.ri_child_system_time;
+        else if (i == 0) return 1; // The engine must be readable. A helper may already have exited.
+    }
+    std::cout << std::fixed << (double)ticks * tick.numer / tick.denom / 1e9 << std::endl;
+    return 0;
+}
+
 int main(int argc, char **argv) {
+    if (argc > 2 && std::strcmp(argv[1], "--processor-seconds") == 0)
+        return processorSeconds(argc - 2, argv + 2);
     if (argc > 2 && std::strcmp(argv[1], "--memory-footprint") == 0)
         return memoryFootprint(argc - 2, argv + 2);
     if (argc > 1 && std::strcmp(argv[1], "--clone-video") == 0)

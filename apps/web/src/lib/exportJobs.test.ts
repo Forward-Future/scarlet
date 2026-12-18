@@ -97,6 +97,24 @@ it("does nothing for a project with no edit yet, or when the editor closes the s
   expect(asked.checkpoint).toHaveBeenCalledExactlyOnceWith({ event: "export.destination_cancelled", route: "render" });
 });
 
+it("says before rendering that the chosen drive has no room for the video, and exports anyway when told to", async () => {
+  const gb = 1024 ** 3;
+  render = { ...render, state: "done", progress: 1 };
+  const choose = vi.mocked(desktop.chooseVideoExport).mockResolvedValue({ ...DESTINATION, freeBytes: 2 * gb });
+  await exportFile(project, { ...video, expectedBytes: 6 * gb });
+  expect(job()).toMatchObject({ phase: "failed", noRoom: true, error: "This video needs about 6.00 GB and that drive has 2.00 GB free. Make room, or export to another drive." });
+  expect(asked.request).not.toHaveBeenCalled();
+  expect(asked.discard).toHaveBeenCalledExactlyOnceWith(4);
+  await exportFile(project, video);
+  expect(job()).toMatchObject({ phase: "done", path: DESTINATION.path });
+  // Room enough, and a drive that can't say how much it has.
+  for (const freeBytes of [6 * gb, undefined]) {
+    choose.mockResolvedValue({ ...DESTINATION, freeBytes });
+    await exportFile(project, { ...video, expectedBytes: 6 * gb });
+    expect(job()).toMatchObject({ phase: "done" });
+  }
+});
+
 it("saves a timeline file straight from the engine, with no render", async () => {
   vi.mocked(desktop.chooseVideoExport).mockResolvedValue({ ticket: 12, path: "/Users/me/cut.otio" });
   await exportFile(project, { name: "cut.otio", format: "otio", video: { kind: "export", quality: "delivery" } });

@@ -3,6 +3,7 @@ import { create } from "zustand";
 import { cachedComputer, deviceCall } from "./linkedDevices";
 import { exportDownload, lastLinkedExport, rememberLinkedExport, type ExportDownload, type LinkedVideo } from "./exportDownload";
 import { fileBaseName } from "./fileName";
+import { fmtBytes } from "./format";
 import { api, activeDevice, clientForDevice, errorMessage } from "./client";
 import { connectionLost, forgetExport, matchingExport, pendingExports, rememberExport, recoverRender, waitForReconnect, type PendingExport } from "./exportRecovery";
 import { appLog, withoutAddresses } from "./appLog";
@@ -63,8 +64,10 @@ export type ExportResult = { otherFiles?: Partial<Record<SidecarTab, SavedFile>>
   /**
    * `seen`: the editor has had the reason in front of them, in the Export sheet. Until then the menu is marked for it.
    * `reported`: the reason as a problem report carries it, without the file's name, its folder or the engine's address.
+   * `noRoom`: nothing was rendered, since the chosen drive looked too full. The size is an estimate and a drive can clear
+   * space of its own, so the editor can go ahead.
    */
-  | { phase: "failed"; error: string; reported?: string; recoveryFailed?: true; file: ExportFile; context: string; seen?: boolean; video?: SavedFile }
+  | { phase: "failed"; error: string; reported?: string; recoveryFailed?: true; noRoom?: true; file: ExportFile; context: string; seen?: boolean; video?: SavedFile }
 );
 export type ExportState = ExportJob | ExportResult;
 
@@ -126,6 +129,8 @@ export interface ExportFile {
   /** Add aligned WAV files to a timeline folder only. */
   includeProcessedAudio?: boolean;
   onHost?: boolean;
+  /** About how large the file will be. Left out when nothing says, or the editor chose to export without the room. */
+  expectedBytes?: number;
 }
 
 export function exportRoute(format: ExportFile["format"]) {
@@ -303,6 +308,7 @@ async function run(projectId: string, file: ExportFile, context: string, version
     return recoverRender(saved, engine, wait.signal);
   }
   let path = resumed?.export?.path;
+  let noRoom: true | undefined;
   try {
     if (!resumed && !restored) {
       // The native Save dialog asks for the file's name and its folder. The ticket is the app's permission to write it.
@@ -320,6 +326,12 @@ async function run(projectId: string, file: ExportFile, context: string, version
       const active = useProjectStore.getState().current;
       if (device !== activeDevice || !project || !active || fullRenderContext(active.project) !== fullRenderContext(project.project)) {
         throw new Error("The video changed. Export again to use the latest version.");
+      }
+      // Say so now, not when the finished video doesn't fit an hour later.
+      const free = "freeBytes" in choice ? choice.freeBytes : undefined;
+      if (file.expectedBytes && free !== undefined && free < file.expectedBytes) {
+        noRoom = true;
+        throw new Error(`This video needs about ${fmtBytes(file.expectedBytes)} and that drive has ${fmtBytes(free)} free. Make room, or export to another drive.`);
       }
     }
     if (ticket === null) throw new Error("Export destination expired");
@@ -502,7 +514,7 @@ async function run(projectId: string, file: ExportFile, context: string, version
       error = withoutAddresses(error);
       // The sheet shows the editor the reason as it came. A report of it goes to someone else, so it carries this one.
       result = { phase: "failed", error: message, reported: error, file, context: job.context,
-        ...(pending?.mode === "automatic" && { recoveryFailed: true }), ...(exported && { video: exported }) };
+        ...(pending?.mode === "automatic" && { recoveryFailed: true }), ...(noRoom && { noRoom }), ...(exported && { video: exported }) };
       if (error.length > 300) error = `${error.slice(0, 299)}…`;
       appLog("error", "export", { phase: job.phase, format: file.format, resumed: resumed ? true : undefined, error }, { level: "warn" });
     }
