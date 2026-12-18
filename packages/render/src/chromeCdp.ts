@@ -190,6 +190,9 @@ export class Browser {
       "--password-store=basic", "--use-mock-keychain",
       // Chrome puts off decoding a large picture marked decoding="async", and shows the page without it meanwhile.
       "--disable-checker-imaging",
+      // Nothing of a page goes to disk: its caches and storage were 60 small files each time, for a folder that is deleted
+      // right after. Windows let go of Chrome only when its virus scanner had read them, 5 s and more on a busy computer.
+      ...(/headless[-_]shell/i.test(chromeName(chrome)) ? ["--incognito"] : []),
       ...extraArgs,
       "about:blank",
     ];
