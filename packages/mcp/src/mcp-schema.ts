@@ -90,8 +90,9 @@ export function sayUnreadArguments(server: McpServer, parametersOf: (name: strin
     const { name, arguments: args } = request.params;
     const parameters = parametersOf(name);
     const read = await parameters?.safeParseAsync(args ?? {});
-    if (!parameters || !read?.success) return result;
-    const unread = unreadFields(args, read.data);
+    if (!parameters || !read) return result;
+    // A call refused for its arguments was read no further than its parameters' names.
+    const unread = read.success ? unreadFields(args, read.data) : Object.keys(args ?? {}).filter(key => !(key in parameters.shape));
     if (!unread.length) return result;
     const takes = unread.some(field => !/[.[]/.test(field)) ? ` It takes ${Object.keys(parameters.shape).join(", ") || "none"}.` : "";
     return { ...result, content: [...result.content, { type: "text", text: `Not used, since ${name} has no such parameter: ${unread.join(", ")}.${takes}` }] };
@@ -118,7 +119,7 @@ export const reviewGroupInput = Change.shape.reviewGroup.describe(
   "One short key for one decision. Give the whole save and every save made solely for it the same key within this request, so Keep and Reject act on them together. Use a fresh key for each decision. Leave shared or independent work in separate saves even when it overlaps.",
 );
 
-export const timelineEditsInput = z.array(z.object({
+const timelineEdit = z.object({
   kind: TimelineEditKind.describe("Choose the primary edit by what you did. Use graphic for documents, screenshots, charts, posts and designed visuals, broll for illustrative footage or photos, overlay for other or mixed layers, move for relocating existing footage, insert for new main footage, audio for sound-only trims, split for J/L cuts, other for markers or work with no single primary tag."),
   label: z.string().min(1).max(180).describe("Short, plain editor-facing title, at most 50 characters"),
   range: z.object({ start: z.number().nonnegative(), end: z.number().nonnegative() }).describe("Seconds in the resulting timeline. For a cut, give the point where it joins with start equal to end. For any other edit, give all the footage as it plays, from its first second to its last."),
@@ -126,7 +127,14 @@ export const timelineEditsInput = z.array(z.object({
   reason: editReasonInput.describe("One short, plain sentence (aim for under 80 characters) for the card saying why you made this edit — no process notes, source URLs, generic filler, or repeating check. Supply one for every item; for a To do marker, keep it brief and don't repeat the marker's text."),
   check: z.string().trim().min(1).max(120).optional().describe("A direct phrase or short sentence naming what the editor must verify by listening or looking — shown on its own line on the card and holds the edit until they keep it (don't repeat it in reason). The card highlights and plays the whole range: only flag a brief moment inside a much longer section (such as a minute-long clip) with edit_flag once saved instead."),
   replaces: z.object({ changeId: z.string(), spot: z.number().int().nonnegative() }).optional(),
-})).optional().describe("List each edit this save makes with its own kind, specific title and exact range in the resulting timeline: never one range spanning separate edits across untouched footage (only edits acting on the same time range share one). Edits that change the same moment (overlapping ranges, such as a punch-in, a caption and a level change on one sentence) are one edit spanning all of them, titled for each part (e.g. \"Punch-in + Caption\"), so the editor reviews that moment once; a flagged edit (check) or a revision (replaces) stays its own unless explicitly linked with reviewGroup. A continuous B-roll section made of back-to-back clips with no gap back to the main picture is one edit spanning the whole section. A single whole-video sweep that uniformly removes or adjusts 3+ clips across the timeline (such as removing all sound effects, restyling all captions, or leveling/effecting clips across the cut) is one edit spanning from the first affected spot to the last with a concise title (e.g. \"Removed 30 sound effects\"). A passage left as it was is not an edit, even one you checked. For a revision, set replaces to the original change id and zero-based edit index, with the full updated range and reason. Unrelated edits go in separate saves.");
+});
+const TIMELINE_EDITS = "List each edit this save makes with its own kind, specific title and exact range in the resulting timeline: never one range spanning separate edits across untouched footage (only edits acting on the same time range share one). Edits that change the same moment (overlapping ranges, such as a punch-in, a caption and a level change on one sentence) are one edit spanning all of them, titled for each part (e.g. \"Punch-in + Caption\"), so the editor reviews that moment once; a flagged edit (check) or a revision (replaces) stays its own unless explicitly linked with reviewGroup. A continuous B-roll section made of back-to-back clips with no gap back to the main picture is one edit spanning the whole section. A single whole-video sweep that uniformly removes or adjusts 3+ clips across the timeline (such as removing all sound effects, restyling all captions, or leveling/effecting clips across the cut) is one edit spanning from the first affected spot to the last with a concise title (e.g. \"Removed 30 sound effects\"). A passage left as it was is not an edit, even one you checked. For a revision, set replaces to the original change id and zero-based edit index, with the full updated range and reason. Unrelated edits go in separate saves.";
+export const timelineEditsInput = z.array(timelineEdit).optional().describe(TIMELINE_EDITS);
+/** The same, for a save that gives its clips by id: an edit can name them and leave its range to where they play. */
+export const clipEditsInput = z.array(timelineEdit.extend({
+  range: timelineEdit.shape.range.optional(),
+  clipIds: z.array(z.string()).min(1).optional().describe("In place of range: the clips this edit adds or changes. It covers them as they play once saved, from the first one's start to the last one's end."),
+})).optional().describe(TIMELINE_EDITS);
 
 export function makeIntentInput(hasTaskId: boolean) {
   const intent = z.enum(["requested", "suggestion", "alternative"]);

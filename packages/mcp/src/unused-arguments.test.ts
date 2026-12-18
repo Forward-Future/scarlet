@@ -87,6 +87,28 @@ it("saves an edit whose op gives a field Scarlet doesn't have, and names the fie
     const saved = await call(c, "timeline_propose", { intent: "requested", description: "Added a clip", reason: "Shows the page.", ops: [{ op: "addClip", trackId: "v1", clip }] });
     expect(saved.isError, texts(saved).join("\n")).toBeFalsy();
     expect(mock.requests.some(r => r.method === "POST" && r.path.endsWith("/changes"))).toBe(true);
-    expect(texts(saved)).toContain("Not used, since the op has no such field: addClip clip.muted.");
+    expect(texts(saved)).toContain("Not used, since Scarlet has no such field: addClip clip.muted.");
+  } finally { await c.close(); }
+});
+
+it("names a field a clip's patch or a whole timeline gives that no clip has", async () => {
+  const c = await connect();
+  try {
+    const save = { intent: "requested", description: "Muted a clip", reason: "Music only." };
+    const patched = await call(c, "timeline_propose", { ...save, ops: [{ op: "updateClip", clipId: "talk", patch: { muted: true, label: "Talk", transitionIn: null } }] });
+    expect(texts(patched)).toContain("Not used, since Scarlet has no such field: updateClip patch.muted.");
+    const { version: _version, ...tl } = structuredClone(mock.state.timeline) as Timeline;
+    Object.assign(tl.tracks.find(t => t.kind === "video")!.clips[0]!, { muted: true });
+    const whole = await call(c, "timeline_propose", { ...save, timeline: tl as unknown as Record<string, unknown> });
+    expect(texts(whole)).toContain("Not used, since Scarlet has no such field: timeline.tracks[].clips[].muted.");
+  } finally { await c.close(); }
+});
+
+it("names a misspelled parameter beside the refusal its absence led to", async () => {
+  const c = await connect();
+  try {
+    const refused = await call(c, "timeline_propose", { summary: "Muted a clip", intent: "requested", ops: [] });
+    expect(refused.isError).toBe(true);
+    expect(texts(refused).at(-1)).toMatch(/^Not used, since timeline_propose has no such parameter: summary\. It takes ops, /);
   } finally { await c.close(); }
 });

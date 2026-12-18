@@ -1,5 +1,6 @@
 import { z } from "zod/v3";
 import {
+  Clip,
   clipDuration,
   clipEnd,
   ProposedOp,
@@ -164,7 +165,7 @@ export const OPS_DOC = `Op types (times in seconds; timeline times are positions
 - removeClip: {"op":"removeClip","clipId":"clip_x"} — remove a clip, leaving a gap (rippleDelete closes gaps).
 - updateClip: {"op":"updateClip","clipId":"clip_x","patch":{"audioFadeIn":0.066,"audioFadeOut":0.066}} — patch any clip fields (sourceIn/sourceOut, volume, speed, opacity, transform, mask, keyframes, label, enabled, effects, text/style; null clears transitionIn/splitEdit/mask/keyframes).
 - moveClip: {"op":"moveClip","clipId":"clip_x","timelineIn":42.0,"trackId":"v2"} — move to a timeline position (and optionally another track).
-- atWord, on addClip (beside "clip") or moveClip: {"mediaId":"m1","word":412,"offset":0} — start the clip when that word (#index in timeline_transcript) plays, on the edit the earlier ops leave, offset seconds later or, negative, earlier (0 if omitted; your skill says which). timelineIn then picks which play of a repeated word; a timelineEdits range starting there moves along. atWords returns the times.
+- atWord is a field of addClip and moveClip, not an op: {"op":"addClip","trackId":"v2","clip":{…},"atWord":{"mediaId":"m1","word":412,"offset":0}} — start the clip when that word of the recording that says it (#index in timeline_transcript) is heard, on the edit the ops before it leave, offset seconds later or, negative, earlier (0 if omitted; your skill says which). Still give timelineIn, where you expect it: a word heard more than once is taken nearest there. atWords returns each clip's time once saved. Only the clip moves: name it in timelineEdits with clipIds, and time any framing from atWords.
 - splitClip: {"op":"splitClip","clipId":"clip_x","at":30.0,"newClipId":"clip_y"} — split at a timeline time into two clips.
 - rippleDelete: {"op":"rippleDelete","start":30.0,"end":31.2} — remove a timeline range from every track (or "trackIds") and close the gap, trimming or splitting clips across it in sync. Several run in order, each in the times earlier ones leave, snapped inward onto frames (onWholeFrames reports moved ranges). For dialogue, dialogue_apply_cuts places edges in measured quiet.
 - restoreCut: {"op":"restoreCut","at":30.0} — restore the cut at \`at\` (fromVersion) across synced tracks.
@@ -243,8 +244,12 @@ export function fastReleases(value: unknown, key?: string): Array<{ type: string
  * added clips to be muted that way, and nothing said the clips would play their sound (2026-12-15 to 12-17).
  */
 export function unreadOpFields(given: readonly Record<string, unknown>[], read: readonly ProposedOp[]): string[] {
-  return [...new Set(read.flatMap((op, i) => unreadFields(given[i], op).map(field => `${op.op} ${field}`)))];
+  return [...new Set(read.flatMap((op, i) => [...unreadFields(given[i], op),
+    // A patch is kept as given until it meets its clip, which drops what no clip has.
+    ...(op.op === "updateClip" ? Object.keys(op.patch).filter(key => !CLIP_FIELDS.has(key)).map(key => `patch.${key}`) : []),
+  ].map(field => `${op.op} ${field}`)))];
 }
+const CLIP_FIELDS = new Set(Clip.options.flatMap(kind => Object.keys(kind.shape)));
 
 /** What the model reads beside an edit that set one. */
 export const FAST_RELEASE = `fastRelease (attack and release are in milliseconds; a release under ${FAST_RELEASE_MS} ms follows the sound wave itself and distorts a voice, so one meant in seconds needs setting again)`;
