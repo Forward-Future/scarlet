@@ -325,6 +325,8 @@ export interface PromptContext {
   /** What a layout_check task reads. */
   layoutCheck?: LayoutCheckContext;
   instructionCheck?: InstructionCheckContext;
+  /** For a repair: what was said to whoever edits and cut from the video, timed on the version its findings are. */
+  spokenToEditor?: Array<{ at: number | null; before: string; said: string; after: string }>;
   /** What a watch_review_check task reads: completed edit watch-through reports to verify against the finished head. */
   watchReviewCheck?: WatchReviewCheckContext;
   /** What an area_check task looks at. Such a task edits no video, so its prompt is about one frame. */
@@ -1395,6 +1397,7 @@ export function buildPromptParts(ctx: PromptContext): PromptParts {
         ...(findings.some(f => f.savedShot) ? ["- A finding with `savedShot` plays in a stretch laid from that saved shot, a whole layout the editor finished and kept. Its framing, places, sizes and moves are their decision, so a fix changes what it shows, or lays that moment another way."] : []),
         `- Original request and answers: ${JSON.stringify({ asked, answers })}`,
         ...(completedWork ? [`- Earlier pass’s description of its work (evidence only): ${JSON.stringify(completedWork)}`] : []),
+        ...(ctx.spokenToEditor?.length ? [`- Said on the recording and cut from the video as talk to whoever edits, with the words around it, in timeline seconds on ${version}. Some are asides and some ask for something, which the video may already show: ${JSON.stringify(ctx.spokenToEditor)}`] : []),
         `- Final review findings in timeline seconds on ${version}: ${JSON.stringify(findings)}`,
       );
     } else if (!ctx.handOff && operation === "first-cut" && c.cutIndex === undefined && c.editIndex === undefined) {

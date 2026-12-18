@@ -11,7 +11,7 @@ import { errorMessage } from "../util.js";
 import { changeDiff, cutRevisionReference, passToRevise } from "./changes.js";
 import { editReplies, isEditReply, requestInstruction } from "./editConversation.js";
 import { mimeFor, styleGuidePath } from "./graphics.js";
-import { instructionCheckContext } from "./instructionCheck.js";
+import { instructionCheckContext, spokenToEditor } from "./instructionCheck.js";
 import { watchReviewCheckSteps } from "./watchReviewCheck.js";
 import { layerCheckContext } from "./layerCheck.js";
 import { learningCheckContext } from "./learnings.js";
@@ -231,6 +231,7 @@ function* promptSteps(ctx: Ctx, task: Task, opts: PromptOptions = {},
     learningCheck: isLearningCheck(task) ? learningCheckContext(ctx, task) : undefined,
     instructionCheck: task.kind === "instruction_check" ? instructionCheckContext(ctx, task) : undefined,
     watchReviewCheck: task.kind === "watch_review_check" ? yield* watchReviewCheckSteps(ctx, task) : undefined,
+    spokenToEditor: spokenToEditor(ctx, task),
     layerCheck: isLayerCheck(task) ? layerCheckContext(ctx, task) : undefined,
     layoutCheck: opts.layoutCheck,
     areaCheck: task.kind === "area_check" ? task.context.areaCheck : undefined,

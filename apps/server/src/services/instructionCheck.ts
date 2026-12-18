@@ -28,6 +28,11 @@ function start(ctx: Ctx, task: Task, instructionChanges: string[], again = false
       ...(again && { recheckingInstructions: true }) }, createdBy: { type: "scarlet", name: "Scarlet" } });
 }
 
+/** A request's checks of its spoken directions, the first one first. */
+export function instructionChecks(ctx: Ctx, { id, projectId }: Pick<Task, "id" | "projectId">) {
+  return ctx.repos.tasks.select("project_id = ? AND kind = 'instruction_check' AND json_extract(json, '$.context.checksTaskId') = ?", [projectId, id], "created_at, rowid");
+}
+
 function request(ctx: Ctx, check: Task) {
   const task = ctx.repos.tasks.get(check.context.checksTaskId ?? "");
   if (!task || task.projectId !== check.projectId || !isProjectEditTask(task) || task.state !== "done") throw new Error("Missing completed request");
@@ -75,6 +80,17 @@ export function instructionCheckContext(ctx: Ctx, check: Task): InstructionCheck
   const root = ctx.repos.tasks.get(runRoot(task)) ?? task;
   return { asked: root.context.asked ?? requestText(root), version: timeline.version, duration: timelineDuration(timeline), cues,
     todos: timeline.markers.filter(m => m.kind === "todo").map(({ id, time, text, resolved }) => ({ id, time, text, resolved })) };
+}
+
+/**
+ * What was said to whoever edits and cut from the video, timed on the version a repair's findings are. Without it a
+ * repair of the layout took off the "Opus 4.5" the speaker had asked for on screen, as clutter (2026-12-17).
+ */
+export function spokenToEditor(ctx: Ctx, { projectId, context: { reviewRepair } }: Task) {
+  const check = reviewRepair?.reviewedTaskId ? instructionChecks(ctx, { id: reviewRepair.reviewedTaskId, projectId })[0] : undefined;
+  if (!reviewRepair || !check) return undefined;
+  return instructionCheckContext(ctx, { ...check, context: { ...check.context, version: reviewRepair.version } }).cues
+    .map(({ at, before, removed, after }) => ({ at, before, said: removed, after }));
 }
 
 const Decision = z.object({

@@ -6,7 +6,8 @@ import { createProject, type TimelineOp } from "@scarlet/timeline";
 import type { AgentHost, Task } from "@scarlet/shared";
 import { createApp, type ScarletApp } from "../app.js";
 import { accessToken, localUser } from "../auth.js";
-import { proposeChange } from "./changes.js";
+import { proposeChange, submitDialogueCuts } from "./changes.js";
+import { instructionCheckContext } from "./instructionCheck.js";
 import { layoutCheckContext } from "./layoutCheck.js";
 import * as screenText from "./screenText.js";
 import { hostTaskPrompt } from "./taskPrompts.js";
@@ -83,6 +84,31 @@ it("reads a full edit's layouts before its final review, which then reads the ed
   expect(watchReviewCheckContext(app.ctx, review).final!.madeByRequest).toContain(change.id);
   // Its layouts are read once, and no picture check follows a repair the review is still to read.
   expect([checks(), reviews()].map(list => list.length)).toEqual([1, 1]);
+});
+
+it("tells a repair of the layouts what was said to whoever edits, and checks those directions on the edit it leaves", async () => {
+  app.ctx.repos.projects.putMedia(projectId, { ...app.ctx.repos.projects.getMedia("cam")!, transcriptId: "trs" }, "ready");
+  const request = createTask(app.ctx, { projectId, kind: "edit", agent: "gemini", model: "neon", effort: "high", instruction: "Edit my video", context: { dialogueOperation: "first-cut" }, createdBy: { type: "human", name: "Editor" }, state: "running" });
+  save(request, "Assembled", clip("c", "v1", "cam", 0, 40), { op: "addTrack", track: { id: "v2", kind: "video", name: "Screen", muted: false, hidden: false, clips: [] } }, clip("s", "v2", "scr", 0, 20));
+  submitDialogueCuts(app.ctx, localUser(app.ctx), projectId, { taskId: request.id, fromVersion: head(), description: "Cut asides", cuts: [{ start: 27.5, end: 31, review: false, kind: "coaching", reason: "A note to the editor." }] });
+  completeTask(app.ctx, app.ctx.repos.tasks.get(request.id)!, { state: "done", summary: "Edited" });
+  const directions = () => tasks("kind = 'instruction_check'"), first = head();
+  expect(directions()).toHaveLength(1);
+  // Whichever is asked for first, the layouts are read before either.
+  expect(claim(directions()[0]!)).toBeNull();
+  await vi.waitFor(() => expect(checks()).toHaveLength(1));
+  answer(JSON.stringify([{ ...back, end: 27 }]));
+  expect(claim(directions()[0]!)).toBeNull();
+  const repair = claim(repairs()[0]!)!, { instruction } = await hostTaskPrompt(app.ctx, repair);
+  expect(instruction).toContain(`"before":"I think","said":"that","after":"matters."`);
+  expect(instruction).toContain(`in timeline seconds on ${first}`);
+  save(repair, "Kept the report up", clip("s2", "v2", "scr", 20, 7));
+  completeTask(app.ctx, app.ctx.repos.tasks.get(repair.id)!, { state: "done", summary: "Kept it up" });
+  const check = claim(directions()[0]!)!;
+  expect(check.context.version).toBe(head());
+  expect(check.context.version).not.toBe(first);
+  expect(instructionCheckContext(app.ctx, check).cues).toMatchObject([{ removed: "that" }]);
+  expect(claim(reviews()[0]!)).toMatchObject({ state: "claimed", context: { version: head() } });
 });
 
 it("starts the final review at once when every layout is the one asked for", async () => {

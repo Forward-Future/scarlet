@@ -16,7 +16,7 @@ import { resolvePromptStyleGuides, savedShotStretches } from "./styleGuides.js";
 import { createTask } from "./tasks.js";
 import { resolveTimeline } from "./timeline.js";
 import { linkedTranscript } from "./transcriptReader.js";
-import { readEdits, repairsFindings, request as requestOf, skillRead, styleRead } from "./watchReviewCheck.js";
+import { finalReviews, readEdits, repairsFindings, request as requestOf, skillRead, styleRead } from "./watchReviewCheck.js";
 
 type Project = ReturnType<typeof resolveBranchProject>;
 
@@ -57,18 +57,20 @@ const checksOf = (ctx: Ctx, requestId: string, projectId: string) =>
   ctx.repos.tasks.count("project_id = ? AND kind = 'layout_check' AND json_extract(json, '$.context.checksTaskId') = ?", [projectId, requestId]);
 
 /**
- * Whether a final review can start. On a full edit with a screen recorded beside the speaker, a fresh run first reads
- * one thing: whether what fills the picture is what the editor's words, skills and style ask for, all the way through.
- * A repair settles what it would lay out another way, and the review then reads the edit with that in.
+ * Whether a final review can start, or the check of the spoken directions beside it. On a full edit with a screen
+ * recorded beside the speaker, a fresh run first reads one thing: whether what fills the picture is what the editor's
+ * words, skills and style ask for, all the way through. A repair settles what it would lay out another way, and both
+ * then read the edit with that in: a direction found carried out before a repair could be undone by it (2026-12-17).
  *
  * A visual pass planned to keep a report up while the speaker went through it and took it down twice. Its own closing
  * look named both stretches, it went on to its highlights, and the final review passed them (2026-12-17). Asked nothing
  * but this, the same model put the layouts of three such edits right and left two good ones alone.
  */
-export function layoutsSettled(ctx: Ctx, review: Task): boolean {
-  const { projectId, context: { finalReview, checksTaskId } } = review;
-  const request = finalReview && checksTaskId ? ctx.repos.tasks.get(checksTaskId) : undefined;
-  if (!request || request.context.reviewRepair || ctx.repos.projects.listMedia(projectId).filter(m => m.kind === "video").length < 2) return true;
+export function layoutsSettled(ctx: Ctx, check: Task): boolean {
+  const { projectId, context: { checksTaskId } } = check;
+  const request = checksTaskId ? ctx.repos.tasks.get(checksTaskId) : undefined;
+  const review = check.kind !== "instruction_check" ? check : request && finalReviews(ctx, request).find(r => r.state === "queued");
+  if (!request || !review?.context.finalReview || request.context.reviewRepair || ctx.repos.projects.listMedia(projectId).filter(m => m.kind === "video").length < 2) return true;
   if (ctx.repos.tasks.count(`project_id = ? AND state NOT IN ('done', 'failed', 'cancelled') AND (json_extract(json, '$.context.reviewRepair.reviewedTaskId') = ?
     OR (kind = 'layout_check' AND json_extract(json, '$.context.checksTaskId') = ?))`, [projectId, request.id, request.id])) return false;
   if (checksOf(ctx, request.id, projectId)) return true;

@@ -9,6 +9,7 @@ import { now } from "../db.js";
 import { HttpError } from "../errors.js";
 import { resolveBranchHeader, resolveBranchProject } from "./branches.js";
 import { projectReview, projectedRows, readReview, type ReviewProjection } from "./reviewProjection.js";
+import { instructionChecks } from "./instructionCheck.js";
 import { queueRepairs, REVIEW_HANDLE, settledByEditor, type Repairs } from "./reviewRepair.js";
 import { flagsForReview } from "./changes/editReviews.js";
 import { persistProposal } from "./changes/propose.js";
@@ -435,7 +436,7 @@ export async function warmWatchReviewChecks(ctx: Ctx, check: Task, waitMs = 4000
   } catch { /* Non-fatal: final review still proceeds with any cached cuts. */ }
 }
 
-function finalReviews(ctx: Ctx, task: Task) {
+export function finalReviews(ctx: Ctx, task: Task) {
   return ctx.repos.tasks.select(
     `project_id = ? AND kind = 'watch_review_check' AND json_extract(json, '$.context.checksTaskId') = ? AND json_extract(json, '$.context.finalReview') = 1`,
     [task.projectId, task.id],
@@ -1030,12 +1031,12 @@ function finish(ctx: Ctx, check: Task, prepared?: ReviewProjection) {
   })));
 }
 
-/** A final review that waited for this repair reads the edit as it is now. */
+/** What waited for this repair, a final review or a check of the spoken directions, reads the edit as it is now. */
 function reviewRepaired(ctx: Ctx, repair: Task) {
   const reviewed = ctx.repos.tasks.get(repair.context.reviewRepair?.reviewedTaskId ?? "");
-  for (const review of reviewed ? finalReviews(ctx, reviewed) : []) {
-    const { head } = resolveBranchHeader(ctx, review.projectId, review.context.branch, review.context.branchId);
-    if (review.state === "queued" && head && head !== review.context.version) saveTask(ctx, { ...review, context: { ...review.context, version: head } });
+  for (const check of reviewed ? [...finalReviews(ctx, reviewed), ...instructionChecks(ctx, reviewed)] : []) {
+    const { head } = resolveBranchHeader(ctx, check.projectId, check.context.branch, check.context.branchId);
+    if (check.state === "queued" && head && head !== check.context.version) saveTask(ctx, { ...check, context: { ...check.context, version: head } });
   }
 }
 

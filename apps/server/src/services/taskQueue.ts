@@ -207,8 +207,8 @@ function claimNext(ctx: Ctx, host: AgentHost, taskId?: string, freeAgents?: stri
       logBlocked(row, "low_memory");
       continue;
     }
-    // A final review reads the edit with what is being put right in it.
-    if (task.kind === "watch_review_check" && !layoutsSettled(ctx, task)) {
+    // A final review reads the edit with what is being put right in it, and so does the check of its spoken directions.
+    if ((task.kind === "watch_review_check" || task.kind === "instruction_check") && !layoutsSettled(ctx, task)) {
       logBlocked(row, "layouts");
       continue;
     }
