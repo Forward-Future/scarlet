@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -7,7 +7,7 @@ import { findChrome, hasChrome } from "@scarlet/render";
 import { createProject, emptyTimeline, type Project } from "@scarlet/timeline";
 import type { GraphicRenderResponse, Task, TaskAttachment, TaskPrompt } from "@scarlet/shared";
 import { createApp, type ScarletApp } from "../app.js";
-import { accessToken } from "../auth.js";
+import { accessToken, editorToken } from "../auth.js";
 import { appendTaskEvent, createTask, saveTask } from "../services/tasks.js";
 import { purgeTrash } from "../services/trash.js";
 import { storeVersion } from "../services/timeline.js";
@@ -95,6 +95,34 @@ describe("attachments", () => {
     const folderRes = await api("POST", `/projects/${project.id}/attachments`, { path: dir });
     expect(folderRes.status).toBe(400);
     expect(await folderRes.text()).toContain("Drop individual files rather than a folder.");
+  });
+
+  // Windows ignores a file mode of 0, and root reads through it, so neither can keep a file from being opened this way.
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)("refuses a file it can see but not open, and keeps the engine running", async () => {
+    const source = join(directory, "brief.md");
+    writeFileSync(source, "Teal is the one accent.");
+    chmodSync(source, 0);
+    // What would have stopped the engine: cli.ts exits on it.
+    const crashes: unknown[] = [];
+    const crashed = (error: unknown) => { crashes.push(error); };
+    process.on("uncaughtException", crashed);
+    try {
+      const answers: unknown[] = [];
+      for (const kind of ["attachments", "references"]) {
+        const res = await workspace.app.request(`/api/projects/${project.id}/${kind}`, { method: "POST", body: JSON.stringify({ path: source }),
+          headers: { Authorization: `Bearer ${editorToken(workspace.ctx)}`, "Content-Type": "application/json" } });
+        answers.push([kind, res.status, (await res.json() as { error: { message: string } }).error.message]);
+      }
+      await new Promise(resolve => setTimeout(resolve, 20));
+      expect(crashes).toEqual([]);
+      expect(answers).toEqual(["attachments", "references"].map(kind => [kind, 400, "Scarlet can’t read this file. Check its permissions, and that it isn’t open in another app."]));
+    } finally {
+      process.off("uncaughtException", crashed);
+      chmodSync(source, 0o600);
+    }
+    // No empty attachment is left behind, and the file goes in once it can be read.
+    expect(readdirSync(workspace.ctx.paths.attachments(project.id))).toEqual([]);
+    expect((await api("POST", `/projects/${project.id}/attachments`, { path: source })).status).toBe(201);
   });
 
   it("recognizes audio and video attachments, probes them on read, and imports an attachment into project media", async () => {

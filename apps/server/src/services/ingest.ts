@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { createReadStream, createWriteStream, existsSync, renameSync, unlinkSync } from "node:fs";
 import { realpath, rename, rm, stat, statfs, writeFile } from "node:fs/promises";
-import { basename, extname, isAbsolute, join } from "node:path";
+import { basename, dirname, extname, isAbsolute, join } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { fileInDirectory, heardAudio, heardAudioKey, isLinkedMedia, mediaFilePath, resolveMediaFile } from "@scarlet/render";
 import { decodeImportFilename, importLinkFilename, type LibraryMediaFile, type User } from "@scarlet/shared";
@@ -13,6 +13,7 @@ import { badRequest, conflict, HttpError, notFound } from "../errors.js";
 import { clip, humanDuration, logId } from "../logText.js";
 import type { MediaWithStatus } from "../repo/projects.js";
 import { importTranscriptionPolicy } from "../transcribe/index.js";
+import { renameWithRetry } from "../transcribe/localModel.js";
 import { errorMessage, sameStamp } from "../util.js";
 import { actorFor, logActivity, quote } from "./activity.js";
 import { audioLane } from "./audioWork.js";
@@ -426,6 +427,21 @@ function nextTakeName(ctx: Ctx, projectId: string, name: string) {
   return title + " v" + version + ext;
 }
 
+/** Copy an original into the project. It gets its name once it is whole, so the part a crash leaves never passes for
+ * footage. Says `false` when `copy` does, which then left nothing. */
+async function copyOriginal(destination: string, signal: AbortSignal, copy: (partial: string) => Promise<boolean | void>): Promise<boolean> {
+  const partial = join(dirname(destination), `.${basename(destination)}.part`);
+  try {
+    if (await copy(partial) === false) return false;
+    // On Windows a scanner can hold the finished file for a moment.
+    await renameWithRetry(partial, destination, signal);
+    return true;
+  } catch (error) {
+    await rm(partial, { force: true });
+    throw error;
+  }
+}
+
 export async function ingestMedia(
   ctx: Ctx,
   project: Pick<Project, "id">,
@@ -626,7 +642,7 @@ export async function ingestMedia(
       ctx.log(`[ingest] file import ${tag}: ${sizeLabel} linked in place`);
     } else if (storageMode === "auto") {
       const started = Date.now();
-      if (await (opts.tryClone ?? tryCloneFile)(source.path, destination, signal)) {
+      if (await copyOriginal(destination, signal, partial => (opts.tryClone ?? tryCloneFile)(source.path, partial, signal))) {
         ctx.log(`[ingest] file import ${tag}: ${sizeLabel} cloned in ${humanDuration(Date.now() - started)}`);
       } else {
         linked = true;
@@ -635,11 +651,11 @@ export async function ingestMedia(
       }
     } else {
       // Explicit copy mode: a clone where the disk allows it, a throttled copy otherwise.
-      await cloneOrSteadyCopy(resolved, destination, signal, {
+      await copyOriginal(destination, signal, partial => cloneOrSteadyCopy(resolved, partial, signal, {
         clone: opts.tryClone,
         checkSpace: remaining => assertDiskSpace(mediaDir, remaining + IMPORT_RESERVE_BYTES, "copy this recording", ctx.options.env),
         log: line => ctx.log(`[ingest] file import ${tag}: ${line}`),
-      });
+      }));
     }
     const { importId } = source;
     if (importId && info.size > 0) {
@@ -941,9 +957,9 @@ export async function relinkMedia(
     ctx.paths.ensureProject(projectId);
     const dir = ctx.paths.media(projectId);
     const destination = join(dir, copy);
-    await cloneOrSteadyCopy(resolved, destination, signal, {
+    await copyOriginal(destination, signal, partial => cloneOrSteadyCopy(resolved, partial, signal, {
       checkSpace: remaining => assertDiskSpace(dir, remaining + IMPORT_RESERVE_BYTES, "copy this recording", ctx.options.env),
-    });
+    }));
     try {
       const copied = await stat(destination);
       if (copied.size !== info.size || !sameStamp(await stat(resolved), info)) {

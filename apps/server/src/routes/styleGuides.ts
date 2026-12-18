@@ -1,5 +1,4 @@
 import { parseMultipartRequest } from "@remix-run/multipart-parser/future";
-import { createReadStream } from "node:fs";
 import { readFile, stat } from "node:fs/promises";
 import { basename, isAbsolute } from "node:path";
 import { Hono } from "hono";
@@ -22,7 +21,7 @@ import type { AppEnv } from "../auth.js";
 import type { Ctx } from "../context.js";
 import { badRequest, conflict, forbidden, HttpError, notFound } from "../errors.js";
 import { requireLibraryPathAccess } from "./libraryAccess.js";
-import { contentTypeFor, serveOriginal } from "../files.js";
+import { contentTypeFor, fileBytes, serveOriginal } from "../files.js";
 import { actorFor, agentName, logActivity, quote } from "../services/activity.js";
 import { findAttachment, MAX_ATTACHMENT_BYTES, MAX_DOCUMENT_PAGES, mimeFor } from "../services/graphics.js";
 import {
@@ -412,7 +411,7 @@ export function styleGuideRoutes(ctx: Ctx) {
       if (!info?.isFile()) throw notFound("file");
       if (info.size > MAX_ATTACHMENT_BYTES) throw tooLarge();
       const assetFileName = media?.name ?? (lut ? basename(lut).replace(/-[0-9a-f]{10}(\.(?:cube|3dl))$/i, "$1") : basename(path));
-      const saved = await saveStyleGuideAsset(ctx, id, assetFileName, createReadStream(path), mimeFor(path) ?? (media ? mimeFor(media.name) : undefined), c.req.raw.signal);
+      const saved = await saveStyleGuideAsset(ctx, id, assetFileName, fileBytes(path), mimeFor(path) ?? (media ? mimeFor(media.name) : undefined), c.req.raw.signal);
       return c.json(saved, 201);
     }
     if (Number(c.req.header("content-length")) > MAX_ATTACHMENT_BYTES + 64 * 1024) throw tooLarge();

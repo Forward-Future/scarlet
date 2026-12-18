@@ -50,7 +50,7 @@ it("reads only the recording and still bounds extra fields after the audio", asy
   await expect(readVoiceRecording(request())).rejects.toMatchObject({ status: 400, code: "missing_audio" });
 });
 
-it("skips the recording folder on new projects and preserves recordings referenced by older notes", async () => {
+it("skips the recording folder on new projects and preserves older recordings", async () => {
   const { ctx } = app;
   ctx.paths.ensureProject(project.id);
   const { note } = await createNote(ctx, localUser(ctx), project.id, { time: 1, text: "Keep this" });
@@ -59,13 +59,13 @@ it("skips the recording folder on new projects and preserves recordings referenc
   await mkdir(dir);
   const audioPath = "note_previous.webm";
   await writeFile(join(dir, audioPath), "saved");
-  const orphan = join(dir, "note_orphan.webm");
-  await writeFile(orphan, "unfinished");
+  // No note names this one. It can be from a note newer than a library backup the editor put back.
+  await writeFile(join(dir, "note_unnamed.webm"), "newer");
   ctx.repos.notes.put({ ...note, audioPath });
   await sweepLeftovers(ctx, Date.now() + 2 * 86_400_000);
   expect(ctx.repos.notes.get(note.id)?.audioPath).toBe(audioPath);
   expect(await readFile(join(dir, audioPath), "utf8")).toBe("saved");
-  await expect(access(orphan)).rejects.toMatchObject({ code: "ENOENT" });
+  expect(await readFile(join(dir, "note_unnamed.webm"), "utf8")).toBe("newer");
 });
 
 it("sends a spoken request to the model in the editor's own words, filler and all", async () => {

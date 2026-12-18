@@ -119,6 +119,9 @@ export function attachWebSocket(server: Server, ctx: Ctx, otherUpgrade?: (req: I
   }
 
   server.on("upgrade", (req: IncomingMessage, socket: Duplex, head: Buffer) => {
+    // Node takes its own listeners off a connection that upgrades. One cut off after it is refused, or while a linked
+    // computer is being reached for it, would stop the engine.
+    socket.on("error", () => socket.destroy());
     // Nothing catches a throw from this listener, so one would stop the engine. `GET //` is an address URL can't read.
     try {
       upgrade(req, socket, head);
