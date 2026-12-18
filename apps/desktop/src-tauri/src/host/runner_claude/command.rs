@@ -61,7 +61,8 @@ pub fn can_run_bare(env: &std::collections::HashMap<String, String>) -> bool {
 
 /// Optional flags Scarlet passes to newer Claude Code CLIs that older versions reject on startup.
 /// Each entry pairs the flag name with whether it takes a separate value argument.
-pub(super) const COMPAT_FLAGS: [(&str, bool); 6] = [
+pub(super) const COMPAT_FLAGS: [(&str, bool); 7] = [
+    ("--include-partial-messages", false),
     ("--restricted", false),
     ("--bare", false),
     ("--disable-slash-commands", false),
@@ -169,6 +170,8 @@ pub fn build_claude_command(model: Option<&str>, effort: Option<&str>, service_t
             "--output-format",
             "stream-json",
             "--verbose",
+            // A message's own lines carry the count it opened with; its real output comes only in these events.
+            "--include-partial-messages",
             "--mcp-config",
             &mcp_config_path.to_string_lossy(),
             "--strict-mcp-config",

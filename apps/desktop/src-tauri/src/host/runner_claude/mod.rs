@@ -54,10 +54,12 @@ pub struct ClaudeState {
     /// The CLI opened a session. A resume that finds none fails before this.
     pub started: bool,
     pub model: Option<String>,
-    /// Totals from the result line (whole session).
+    /// Totals from the result line, which leave out what helpers used.
     pub usage: Option<AgentUsage>,
-    /// Per API message, by message id, for a run stopped before its result line.
+    /// Per API message, by message id: the run's tokens as it works, and all there is of one stopped before its result.
     pub message_usage: BTreeMap<String, AgentUsage>,
+    /// The API message being written now, by the helper call it is for (empty for the run's own).
+    pub streaming: BTreeMap<String, String>,
     /// Chronological order of API message ids observed, for per-step cache-miss analysis.
     pub message_order: Vec<String>,
     /// The agent's own plan, when the CLI was launched with its to-do tools.
@@ -74,11 +76,14 @@ const MCP_FAILED: &str = "Scarlet's MCP server failed to start, so Claude Code h
 /// Why a run that started a helper Scarlet doesn't give has failed.
 pub(crate) const STRAY_HELPER: &str = "Claude Code started a helper Scarlet doesn't give, which could change the edit, so Scarlet stopped the run.";
 
-/// The run's usage: the result totals, else the sum of the messages seen before the process stopped.
+/// The run's usage: the sum of its messages, or the result's totals where those say more.
 pub fn claude_run_usage(st: &ClaudeState, model: Option<&str>) -> Option<AgentUsage> {
-    st.usage.clone()
-        .or_else(|| st.message_usage.values().cloned().fold(None, |sum, u| add_usage(sum, Some(u))))
-        .map(|u| u.or_model(model))
+    let messages = st.message_usage.values().cloned().fold(None, |sum, u| add_usage(sum, Some(u)));
+    match (st.usage.clone(), messages) {
+        (Some(result), Some(messages)) => Some(result.most(&messages)),
+        (result, messages) => result.or(messages),
+    }
+    .map(|u| u.or_model(model))
 }
 
 /// Per-step context and cache-miss summary from Claude's chronological API messages.

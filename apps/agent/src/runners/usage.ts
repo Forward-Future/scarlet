@@ -33,6 +33,20 @@ export function addUsage(a: AgentUsage | undefined, b: AgentUsage | undefined): 
   };
 }
 
+/** Two reports of the same tokens as one: the larger of each kind, since a later report of a count only grows. */
+export function mostUsage(a: AgentUsage | undefined, b: AgentUsage | undefined): AgentUsage | undefined {
+  if (!a) return b;
+  if (!b) return a;
+  return {
+    model: a.model ?? b.model,
+    inputTokens: Math.max(a.inputTokens, b.inputTokens),
+    outputTokens: Math.max(a.outputTokens, b.outputTokens),
+    cacheReadTokens: Math.max(a.cacheReadTokens, b.cacheReadTokens),
+    cacheWriteTokens: Math.max(a.cacheWriteTokens, b.cacheWriteTokens),
+    reasoningTokens: Math.max(a.reasoningTokens, b.reasoningTokens),
+  };
+}
+
 /** A run's usage, named for the model the run asked for when the CLI didn't say which model it used. */
 export function usageWithModel(usage: AgentUsage | undefined, model: string | undefined): AgentUsage | undefined {
   return usage && !usage.model && model ? { ...usage, model } : usage;
