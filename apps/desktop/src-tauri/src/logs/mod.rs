@@ -333,7 +333,7 @@ fn os_version() -> Option<String> {
     #[cfg(windows)]
     let out = {
         use std::os::windows::process::CommandExt;
-        std::process::Command::new("cmd").args(["/C", "ver"]).creation_flags(crate::util::CREATE_NO_WINDOW).output().ok()?
+        std::process::Command::new("cmd").args(["/C", "chcp 65001>nul & ver"]).creation_flags(crate::util::CREATE_NO_WINDOW).output().ok()?
     };
     #[cfg(not(any(target_os = "macos", windows)))]
     let out = std::process::Command::new("uname").arg("-sr").output().ok()?;

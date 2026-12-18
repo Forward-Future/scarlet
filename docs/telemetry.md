@@ -32,7 +32,7 @@ Some requests aren't usage reports and don't depend on the setting: checking Git
 | `export.destination_cancelled` | The editor cancels the system Save dialog | `route` |
 | `export.started` | A file destination is confirmed and the edit is still current, or a valid upload is submitted | `route` |
 | `export.saved` | The desktop app confirms the export file or folder was saved | `route` |
-| `export.save_failed` | The file or folder save phase ends in an error after retries | `route` |
+| `export.save_failed` | The file or folder save phase ends in an error after retries | `route`, `failureReason` (fixed category, when known) |
 | `render.finished` | A video export (default or custom) is done, failed or cancelled | `kind`, `state`, `quality`, `failureReason` (failed only) |
 | `export.finished` | An export succeeds: a rendered video, a handoff folder, a timeline, captions or a YouTube upload | `route` (render, handoff, otio, srt, vtt, youtube), `firstExport` |
 | `youtube.upload_finished` | A YouTube upload is done, failed or cancelled | `state`, `visibility` (public, unlisted, private), `reusedRender`, `failureCode` (failed only: the engine's own code, such as `youtube_quota_exceeded`) |

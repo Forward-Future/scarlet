@@ -38,6 +38,8 @@ function Check-Children([bool]$beforeTightening) {
   $pending=[System.Collections.Generic.Stack[System.IO.DirectoryInfo]]::new()
   $pending.Push([System.IO.DirectoryInfo]::new($env:SCARLET_PRIVATE_PATH))
   $repairs=[System.Collections.Generic.List[object]]::new()
+  $aclRepairs=[System.Collections.Generic.List[object]]::new()
+  $builtinSids=@('S-1-5-18','S-1-5-32-544')
   while ($pending.Count) {
     foreach ($entry in $pending.Pop().EnumerateFileSystemInfos()) {
       if ($entry.Attributes -band [System.IO.FileAttributes]::ReparsePoint) { exit 81 }
@@ -47,8 +49,21 @@ function Check-Children([bool]$beforeTightening) {
         if ($owner -ne $id) { exit 82 }
       } else {
         $rules=$security.GetAccessRules($true,$true,[System.Security.Principal.SecurityIdentifier])
+        $hasExtraBuiltin=$false
+        $hasDeny=$false
         foreach ($rule in $rules) {
-          if ($rule.AccessControlType -eq 'Allow' -and $rule.IdentityReference -ne $id) { exit 83 }
+          if ($rule.AccessControlType -eq 'Deny') { $hasDeny=$true; continue }
+          if ($rule.AccessControlType -eq 'Allow' -and $rule.IdentityReference -ne $id) {
+            if ($same -and !$env:SCARLET_REFUSE_DACL_CHANGE -and $owner -eq $id -and $builtinSids -contains $rule.IdentityReference.Value) {
+              $hasExtraBuiltin=$true
+            } else {
+              exit 83
+            }
+          }
+        }
+        if ($hasExtraBuiltin) {
+          if ($hasDeny) { exit 83 }
+          $aclRepairs.Add($entry)
         }
         if ($owner -ne $id) {
           if (!$same -or $env:SCARLET_REFUSE_DACL_CHANGE -or $owner.Value -ne 'S-1-5-32-544' -or
@@ -59,6 +74,36 @@ function Check-Children([bool]$beforeTightening) {
         }
       }
       if ($entry -is [System.IO.DirectoryInfo]) { $pending.Push($entry) }
+    }
+  }
+  if ($aclRepairs.Count) {
+    if (!$env:SCARLET_REPAIR_ACLS) {
+      foreach ($entry in $aclRepairs) {
+        [Console]::WriteLine([Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($entry.FullName)))
+      }
+      exit 87
+    }
+    foreach ($entry in $aclRepairs) {
+      if ([Console]::ReadLine() -cne [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($entry.FullName))) { exit 83 }
+    }
+    foreach ($entry in $aclRepairs) {
+      $entry.Refresh()
+      if ($entry.Attributes -band [System.IO.FileAttributes]::ReparsePoint) { exit 81 }
+      $security=$entry.GetAccessControl([System.Security.AccessControl.AccessControlSections]'Access,Owner')
+      if ($security.GetOwner([System.Security.Principal.SecurityIdentifier]) -ne $id) { exit 83 }
+      foreach ($rule in $security.GetAccessRules($true,$true,[System.Security.Principal.SecurityIdentifier])) {
+        if ($rule.AccessControlType -eq 'Deny' -or ($rule.AccessControlType -eq 'Allow' -and $rule.IdentityReference -ne $id -and $builtinSids -notcontains $rule.IdentityReference.Value)) { exit 83 }
+      }
+      $entryAcl=$entry.GetAccessControl([System.Security.AccessControl.AccessControlSections]'Access')
+      $entryAcl.SetAccessRuleProtection($false,$false)
+      foreach ($explicit in @($entryAcl.GetAccessRules($true,$false,[System.Security.Principal.SecurityIdentifier]))) {
+        $null=$entryAcl.RemoveAccessRuleSpecific($explicit)
+      }
+      $entry.SetAccessControl($entryAcl)
+      $after=$entry.GetAccessControl([System.Security.AccessControl.AccessControlSections]'Access')
+      foreach ($rule in $after.GetAccessRules($true,$true,[System.Security.Principal.SecurityIdentifier])) {
+        if ($rule.AccessControlType -eq 'Allow' -and $rule.IdentityReference -ne $id) { exit 83 }
+      }
     }
   }
   if (!$repairs.Count) { return }
@@ -83,16 +128,16 @@ function Check-Children([bool]$beforeTightening) {
 
 // Windows PowerShell's FileInfo has no reliable link count. Only retry with the exact list
 // checked here. The second pass checks the private root, every child and every grant again.
-function checkedRepairs(root: string, output: Buffer) {
+function checkedRepairs(root: string, output: Buffer, outsideCode: 82 | 83 = 82) {
   const names = output.toString("ascii").trim().split(/\r?\n/);
   // PowerShell can expand a short Windows profile name. Compare the real locations,
   // then check the original directory entry itself for links before sending it back.
   const library = realpathSync.native(root);
   for (const name of names) {
     const file = Buffer.from(name, "base64").toString("utf16le");
-    if (!isAbsolute(file)) throw new WindowsPrivacyError(82);
+    if (!isAbsolute(file)) throw new WindowsPrivacyError(outsideCode);
     const child = relative(library, realpathSync.native(file));
-    if (!child || isAbsolute(child) || child.split(sep)[0] === "..") throw new WindowsPrivacyError(82);
+    if (!child || isAbsolute(child) || child.split(sep)[0] === "..") throw new WindowsPrivacyError(outsideCode);
     const info = lstatSync(file);
     if (!info.isDirectory() && (!info.isFile() || info.nlink !== 1)) throw new WindowsPrivacyError(81);
   }
@@ -120,20 +165,38 @@ export function restrictWindowsAccess(path: string, kind: "File" | "Directory", 
     kind === "Directory" ? "Check-Children $false" : "",
   ].join(";");
   const shell = windowsAclShell();
+  let repairMode: "owners" | "acls" | undefined;
+  let repairedOwners = false;
+  let repairedAcls = false;
   let input: string | undefined;
   for (;;) {
     try {
       execFileSync(shell.executable, ["-NoProfile", "-NonInteractive", "-Command", command], {
-        env: { ...shell.env, SCARLET_PRIVATE_PATH: path, SCARLET_REFUSE_DACL_CHANGE: refuseChange ?? "", SCARLET_REPAIR_OWNERS: input ? "1" : "" },
+        env: {
+          ...shell.env,
+          SCARLET_PRIVATE_PATH: path,
+          SCARLET_REFUSE_DACL_CHANGE: refuseChange ?? "",
+          SCARLET_REPAIR_OWNERS: repairMode === "owners" ? "1" : "",
+          SCARLET_REPAIR_ACLS: repairMode === "acls" ? "1" : "",
+        },
         windowsHide: true, stdio: "pipe", input,
       });
       return;
     } catch (error) {
       const { status, stdout } = error as { status?: number; stdout?: Buffer };
       if (kind === "File") throw new WindowsPrivacyError(80);
-      if (status === 86 && !refuseChange && !input && stdout?.length) {
-        try { input = checkedRepairs(path, stdout); }
+      if (status === 86 && !refuseChange && !repairedOwners && stdout?.length) {
+        try { input = checkedRepairs(path, stdout, 82); }
         catch (problem) { throw problem instanceof WindowsPrivacyError ? problem : new WindowsPrivacyError(79); }
+        repairMode = "owners";
+        repairedOwners = true;
+        continue;
+      }
+      if (status === 87 && !refuseChange && !repairedAcls && stdout?.length) {
+        try { input = checkedRepairs(path, stdout, 83); }
+        catch (problem) { throw problem instanceof WindowsPrivacyError ? problem : new WindowsPrivacyError(79); }
+        repairMode = "acls";
+        repairedAcls = true;
         continue;
       }
       throw new WindowsPrivacyError(status === 81 || status === 82 || status === 83 || status === 84 ? status : 79);

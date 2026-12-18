@@ -246,7 +246,7 @@ fn support_field(key: &str, value: &str) -> Option<String> {
             "unsupported" | "send" | "discard" | "cap" | "too-short" | "before-start" | "unmount" | "failed"),
         // A key by its name and modifiers ("Escape", "mod+z", "alt+x"), never a typed character run.
         "key" => value.len() <= 24 && value.split('+').all(|part| WORD.is_match(part)),
-        "provider" => matches!(value, "claude" | "codex" | "gemini" | "ollama" | "lmstudio" | "openrouter" | "custom" | "api" | "whispercpp" | "openai"),
+        "provider" => matches!(value, "claude" | "codex" | "gemini" | "opencode" | "ollama" | "lmstudio" | "openrouter" | "custom" | "api" | "whispercpp" | "openai"),
         "control" => matches!(value,
             "transcript-word" | "send-request" | "save-queued-request" | "approve-call" | "skip-call" | "revise-call" |
             "toggle-transcript" | "toggle-before" | "undo-edit" | "revise-edit" | "keep-edit" | "mark-done" | "apply-edit" |
@@ -343,6 +343,10 @@ pub(crate) fn safe_error_code(detail: &str) -> Option<String> {
         ("FAILED TO PREPARE MXC SANDBOX", "mxc-unavailable"),
         ("FAILED TO PREPARE FS SANDBOX", "fs-sandbox-failed"),
         ("ACCESS IS DENIED", "access-denied"),
+        ("SHARING VIOLATION", "sharing-violation"),
+        ("OPERATION NOT SUPPORTED", "unsupported"),
+        ("ENOTSUP", "unsupported"),
+        ("FAILED TO READ AUDIO", "media-unreadable"),
         ("MOOV ATOM NOT FOUND", "media-unreadable"),
         ("INVALID DATA FOUND", "media-unreadable"),
         ("ERROR OPENING INPUT", "media-unreadable"),
@@ -427,7 +431,7 @@ fn known_sentence(detail: &str) -> Option<String> {
 /// shape is dropped so free text or private values can never cross the support boundary.
 fn sanitize_assistants_summary(summary: &str) -> Option<String> {
     static ENTRY: LazyLock<Regex> = LazyLock::new(|| Regex::new(concat!(
-        r"^(?:claude|codex|gemini|ollama|lmstudio|openrouter|custom)",
+        r"^(?:claude|codex|gemini|opencode|ollama|lmstudio|openrouter|custom)",
         r"(?: not installed",
         r"|(?: [0-9][A-Za-z0-9._+-]{0,47})? \((?:signed in|signed out|status unknown)(?:, (?:subscription|api_key))?, (?:\d{1,5} models|no model list)\)",
         r")$",
@@ -519,7 +523,7 @@ pub(super) fn support_log(text: &str) -> String {
                 out.push_str(&known);
             } else if let Some(entity) = entity_pattern.find(detail) {
                 let _ = write!(out, " {}", entity.as_str());
-                if component == "render" && entity.as_str().contains(" failed") {
+                if matches!(component, "render" | "transcribe") && entity.as_str().contains(" failed") {
                     if let Some(code) = safe_error_code(detail) {
                         let _ = write!(out, " code={code}");
                     }
@@ -535,9 +539,26 @@ pub(super) fn support_log(text: &str) -> String {
                 else if detail.starts_with("a client connected (") { out.push_str(" connected"); }
                 else if detail.starts_with("a client’s connection failed:") { out.push_str(" connection-failed"); }
                 else if detail.starts_with("dropped a connection:") { out.push_str(" dropped"); }
+            } else if component == "transcribe" {
+                if let Some((provider, rest)) = detail.split_once(" failed:") {
+                    if let Some(provider) = support_field("provider", provider.trim()) {
+                        let _ = write!(out, " failed provider={provider}");
+                    } else {
+                        out.push_str(" failed");
+                    }
+                    if let Some(code) = safe_error_code(rest) {
+                        let _ = write!(out, " code={code}");
+                    }
+                } else if detail.contains(" failed") {
+                    out.push_str(" failed");
+                    if let Some(code) = safe_error_code(detail) {
+                        let _ = write!(out, " code={code}");
+                    }
+                }
             } else if component == "whisper" {
                 if detail.starts_with("A run failed on the GPU build") { out.push_str(" cpu-fallback"); }
                 else if detail.starts_with("That run finished on the CPU build") { out.push_str(" cpu-fallback-finished"); }
+                else if detail.starts_with("The Windows CPU worker stopped.") { out.push_str(" cpu-single-thread-retry"); }
             } else if component == "error" {
                 if detail.starts_with("engine stopped on an uncaught error:") {
                     out.push_str(" uncaught");
@@ -562,7 +583,13 @@ pub(super) fn support_log(text: &str) -> String {
             let _ = write!(out, "[{}]", &native[1]);
             if let Some(event) = event_pattern.captures(&native[2]) {
                 let _ = write!(out, " {}", &event[1]);
+                let before = out.len();
                 write_fields(&mut out, &event[2]);
+                if &native[1] == "export" && &event[1] == "save-failed" && !out[before..].contains(" code=") {
+                    if let Some(code) = safe_error_code(&event[2]) {
+                        let _ = write!(out, " code={code}");
+                    }
+                }
             }
         } else if let Some(task) = message.strip_prefix("task ") {
             out.push_str("[host]");
@@ -1011,6 +1038,35 @@ mod tests {
             "[desktop]",
         ]);
         for private in ["ana", "bogus", "sk-secret", "binary=", "/Users"] {
+            assert!(!safe.contains(private), "leaked {private:?} in:\n{safe}");
+        }
+    }
+
+    #[test]
+    fn preserves_safe_codes_for_export_save_transcription_ffmpeg_and_opencode() {
+        let raw = [
+            r#"[export] save-failed request=11111111-1111-4111-8111-111111111111 reason="Operation not supported (os error 45) on /Users/ana/secret.mp4""#,
+            r#"[export] save-failed request=22222222-2222-4222-8222-222222222222 code=os_error_5 reason="Access is denied. (os error 5)""#,
+            "[engine] [transcribe] whispercpp failed: /Users/ana/whisper-cli exited with code 3: error: failed to read audio data as wav",
+            "[engine] [transcribe] med_123456789abc failed after 1s: /Users/ana/clip.mov exited with code 3",
+            "[engine] [whisper] The Windows CPU worker stopped. Trying this audio with one thread.",
+            "[desktop] ffmpeg-install stage=extract code=exit_1",
+            "assistants: opencode 2.5.1 (signed in, 4 models); claude 2.1.330 (signed in, subscription, 4 models)",
+        ].map(|line| format!("{RECORD} {line}\n")).concat();
+        let safe = support_log(&raw);
+        for expected in [
+            "[export] save-failed request=11111111-1111-4111-8111-111111111111 code=unsupported",
+            "[export] save-failed request=22222222-2222-4222-8222-222222222222 code=os_error_5",
+            "[transcribe] failed provider=whispercpp code=media-unreadable",
+            "[transcribe] med_123456789abc failed after 1s code=exit_3",
+            "[whisper] cpu-single-thread-retry",
+            "[desktop] ffmpeg-install stage=extract code=exit_1",
+            "[host] assistants opencode 2.5.1 (signed in, 4 models); claude 2.1.330 (signed in, subscription, 4 models)",
+        ] {
+            assert!(safe.contains(expected), "missing {expected:?} in:\n{safe}");
+        }
+        assert!(!safe.contains("code=os_error_5 code="));
+        for private in ["ana", "secret.mp4", "clip.mov", "whisper-cli"] {
             assert!(!safe.contains(private), "leaked {private:?} in:\n{safe}");
         }
     }

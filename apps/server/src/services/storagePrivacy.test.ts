@@ -125,6 +125,20 @@ it.runIf(process.platform === "win32")("applies owner-only library access to exi
   paths.ensureRoot();
   expect(statSync(existing, { bigint: true }).ctimeNs).toBe(stamp);
 
+  // An editor-owned child carrying stray built-in SYSTEM/Administrators grants (e.g. moved from TEMP) is restored to inherit owner-only access.
+  windowsFixture(paths.root, [
+    "$ErrorActionPreference='Stop'",
+    "$file=Join-Path $env:SCARLET_TEST_LIBRARY 'existing.txt'",
+    "$acl=[System.IO.File]::GetAccessControl($file)",
+    "$acl.SetAccessRuleProtection($true,$true)",
+    "foreach ($sid in @('S-1-5-18','S-1-5-32-544')) {",
+    "  $acl.AddAccessRule([System.Security.AccessControl.FileSystemAccessRule]::new([System.Security.Principal.SecurityIdentifier]::new($sid),'FullControl','Allow'))",
+    "}",
+    "[System.IO.File]::SetAccessControl($file,$acl)",
+  ].join(";"));
+  paths.ensureRoot();
+  windowsFixture(paths.root, check);
+
   // A protected child keeps its explicit grant when its parent permissions change.
   windowsFixture(paths.root, [
     "$ErrorActionPreference='Stop'",

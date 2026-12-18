@@ -156,7 +156,15 @@ fn select_engine(home: &Path, development: bool, sidecar: Option<&Path>, overrid
         return Ok(EngineLaunch { program: node, prefix_args: vec![cli], kind: "dev".into() });
     }
     if development { return Err(anyhow!("Build the development engine with pnpm build, or set SCARLET_ENGINE_CMD")); }
-    Err(anyhow!("scarlet-engine sidecar not found (set SCARLET_ENGINE_CMD or build apps/server for the dev fallback)"))
+    Err(anyhow!("{}", missing_sidecar_error(!cfg!(debug_assertions))))
+}
+
+fn missing_sidecar_error(packaged: bool) -> &'static str {
+    if packaged {
+        "Scarlet’s local engine is missing. Reinstall Scarlet or run the latest updater, then try again."
+    } else {
+        "scarlet-engine sidecar not found (set SCARLET_ENGINE_CMD or build apps/server for the dev fallback)"
+    }
 }
 
 /// The headless shell motion graphics render in: the packaged resource, or in development the copy
@@ -465,6 +473,9 @@ mod tests {
         std::fs::write(&sidecar, "").unwrap();
         let packaged = |cmd| select_engine(&home, false, Some(&sidecar), cmd, &cli);
         let error = packaged(None).unwrap_err().to_string();
+        let release_msg = missing_sidecar_error(true);
+        assert!(!release_msg.contains("SCARLET_ENGINE_CMD") && !release_msg.contains("apps/server"));
+        assert!(missing_sidecar_error(false).contains("SCARLET_ENGINE_CMD"));
         assert!(error.starts_with("scarlet-engine sidecar not found"), "{error}");
         // SCARLET_ENGINE_CMD stands in for it, split the way a shell would.
         let env = packaged(Some(r#"node "/repo with space/cli.js" --inspect"#)).unwrap();

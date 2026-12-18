@@ -65,7 +65,7 @@ const LAST: readonly Rule[] = [
   ["request_rejected", new RegExp([
     /\b(?:api error|unexpected status|status code):?\s*4(?!08|29)\d\d\b|\[4(?!08|29)\d\d\]/,
     /invalid_request_error|request_too_large|invalid_argument|(?:request|payload|entity) (?:is )?too large|prompt is too long/,
-    /exceeds? (?:the )?(?:\d+ ?mb )?maximum|context (?:length|window)/,
+    /provider rejected the request|exceeds? (?:the )?(?:\d+ ?mb )?maximum|context (?:length|window)/,
   ].map(re => re.source).join("|"), "i")],
   ["network", new RegExp([
     /ECONNREFUSED|ECONNRESET|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|ENETUNREACH|EHOSTUNREACH|socket hang up|fetch failed/,
