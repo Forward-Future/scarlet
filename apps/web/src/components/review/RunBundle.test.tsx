@@ -794,14 +794,14 @@ it("ticks active time, updates reported tokens, and carries both metrics across 
   act(() => vi.advanceTimersByTime(3000));
   expect(time()).toBe("9s");
   const previous = { ...claimed, state: "cancelled" as const, workedMs: 9000, finishedAt: new Date().toISOString() };
-  const resumed = { ...working, id: "tsk_2", effort: undefined, startedAt: new Date().toISOString() };
+  const resumed = { ...working, id: "tsk_2", effort: undefined, hostDefaultEffort: "medium", startedAt: new Date().toISOString() };
   const resumedUsage = totals({ totalTokens: 112_000, cacheReadTokens: 107_800, models: ["claude-fable-5-2"], estimatedApiCostUsd: 0.15 });
   report(resumed.id, resumedUsage);
   view.rerender(<RequestMetrics attempts={[previous, resumed]} events={{}} />);
   act(() => vi.advanceTimersByTime(3000));
   expect(tokens()?.textContent).toBe("12s · 1.4M tokens");
   const usd = new Intl.NumberFormat(undefined, { style: "currency", currency: "USD" });
-  expect(tokens()?.getAttribute("aria-label")).toContain(`Models: Claude Opus 5.5, Claude Fable 5.2, Thinking effort: High, Default, Estimated API cost: ${usd.format(0.48)}`);
+  expect(tokens()?.getAttribute("aria-label")).toContain(`Models: Claude Opus 5.5, Claude Fable 5.2, Thinking effort: High, Medium, Estimated API cost: ${usd.format(0.48)}`);
   report(resumed.id, { ...resumedUsage, models: ["unpriced-model"], estimatedApiCostUsd: null });
   expect(tokens()?.getAttribute("aria-label")).toContain("Estimated API cost: Unavailable");
   expect(tokens()?.getAttribute("aria-description")).toBe("API pricing is unavailable for some or all of the reported usage.");
@@ -816,11 +816,11 @@ it("ticks active time, updates reported tokens, and carries both metrics across 
   const signedIn: AgentHost = { id: "host_1", userId: "usr_1", name: "Mac", platform: "darwin", online: true,
     agents: [{ id: "codex", installed: true, modelLabels: { "gpt-9-sol": "GPT-9 Sol" } }] };
   act(() => useHostsStore.setState({ hosts: [signedIn] }));
-  expect(tokens()?.getAttribute("aria-label")).toContain("Models: Claude Opus 5.5, GPT-9 Sol, Thinking effort: High, Default");
-  const unnamed = { ...working, id: "tsk_3", model: undefined, state: "done" as const, workedMs: 3000, finishedAt: new Date().toISOString() };
+  expect(tokens()?.getAttribute("aria-label")).toContain("Models: Claude Opus 5.5, GPT-9 Sol, Thinking effort: High, Medium");
+  const unnamed = { ...working, id: "tsk_3", model: undefined, effort: undefined, state: "done" as const, workedMs: 3000, finishedAt: new Date().toISOString() };
   report(unnamed.id, totals());
   view.rerender(<RequestMetrics attempts={[unnamed]} events={{}} />);
-  expect(tokens()?.getAttribute("aria-label")).toContain("Model: Not recorded, Thinking effort: High");
+  expect(tokens()?.getAttribute("aria-label")).toContain("Model: Not recorded, Thinking effort: Not recorded");
   act(() => useHostsStore.setState({ hosts: oldHosts }));
   view.rerender(<RequestMetrics attempts={both} events={{}} />);
   expect(tokens()?.textContent).toBe("12s · 1.4M tokens");
