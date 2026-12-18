@@ -309,6 +309,8 @@ export const Task = z.object({
   inputModalities: ModelOptions.shape.inputModalities,
   /** Preserve the host's default for this attempt without changing what the editor selected. */
   hostDefaultModel: z.string().optional(),
+  /** The effort the model ran this attempt at when the request named none. The request itself still names none. */
+  hostDefaultEffort: AgentEffort.optional(),
   /** The skill a skill_from_change task produced, or a skill_edit task revised. */
   resultSkillId: Id.optional(),
   /** The approved rules a skill_edit task's save carried, when it saved several: one it left out goes back to the editor. */

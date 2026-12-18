@@ -352,14 +352,15 @@ it("prints an agent's models as JSON, null when it has none to list, and why whe
     .mockRejectedValueOnce(new Error("spawn /usr/local/bin/claude EACCES"));
   await engine("model-catalog", "claude", "/usr/local/bin/claude");
   await vi.waitFor(() => expect(out).toEqual(['{"models":["opus"],"model":"opus"}']));
-  expect(workers.discoverModels).toHaveBeenCalledWith("claude", "/usr/local/bin/claude", process.env);
+  expect(workers.discoverModels).toHaveBeenCalledWith("claude", "/usr/local/bin/claude", process.env, []);
   vi.resetModules();
   await engine("model-catalog", "gemini", "/usr/local/bin/gemini");
   await vi.waitFor(() => expect(out.at(-1)).toBe("null"));
   expect(process.exitCode).toBeUndefined();
   vi.resetModules();
-  await engine("model-catalog", "claude", "/usr/local/bin/claude");
+  await engine("model-catalog", "claude", "/usr/local/bin/claude", "added-model");
   await vi.waitFor(() => expect(process.exitCode).toBe(1));
+  expect(workers.discoverModels).toHaveBeenLastCalledWith("claude", "/usr/local/bin/claude", process.env, ["added-model"]);
   expect(err).toEqual(["[models] claude: spawn /usr/local/bin/claude EACCES"]);
 });
 

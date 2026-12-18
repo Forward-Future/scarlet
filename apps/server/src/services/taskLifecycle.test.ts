@@ -736,14 +736,16 @@ it("resumes a limited request once on the chosen provider and carries its saved 
 });
 
 /** The test host's Claude, with one model that offers these efforts and speeds. */
-const offer = (efforts: string[], speeds: string[]) => api("POST", `/hosts/${hostId}/heartbeat`, { agents: [{ id: "claude", installed: true, models: ["sample"],
-  modelOptions: { sample: { efforts: efforts.map(id => ({ id })), speeds: speeds.map(id => ({ id })) } } }] });
+const offer = (efforts: string[], speeds: string[], defaultEffort?: string) => api("POST", `/hosts/${hostId}/heartbeat`, { agents: [{ id: "claude", installed: true, models: ["sample"],
+  modelOptions: { sample: { efforts: efforts.map(id => ({ id })), speeds: speeds.map(id => ({ id })), defaultEffort } } }] });
 
 it("carries an interrupted edit on after an update takes the speed or effort it was sent with off its model", async () => {
-  for (const [efforts, speeds, kept, said] of [
-    [["high"], [], { effort: "high", serviceTier: undefined }, "speed"],
-    [["low"], ["fast"], { effort: undefined, serviceTier: "fast" }, "effort"],
-    [[], [], { effort: undefined, serviceTier: undefined }, "speed and effort"],
+  for (const [efforts, speeds, runsAt, kept, said, instead] of [
+    [["high"], [], "high", { effort: "high", serviceTier: undefined }, "speed", "using the default"],
+    [["low"], ["fast"], "low", { effort: undefined, hostDefaultEffort: "low", serviceTier: "fast" }, "effort", "using low effort"],
+    [["low"], ["fast"], undefined, { effort: undefined, serviceTier: "fast" }, "effort", "leaving it to the model"],
+    [["low"], [], "low", { effort: undefined, hostDefaultEffort: "low", serviceTier: undefined }, "speed and effort", "using the default speed and low effort"],
+    [[], [], undefined, { effort: undefined, serviceTier: undefined }, "speed and effort", "leaving both to the model"],
   ] as const) {
     await offer(["high"], ["standard", "fast"]);
     const sent = createTask(app.ctx, { projectId: project.id, kind: "edit", agent: "claude", model: "sample", effort: "high", serviceTier: "fast",
@@ -754,12 +756,12 @@ it("carries an interrupted edit on after an update takes the speed or effort it 
     await quit(first);
     const next = get(get(first.id).retryTaskId!);
     expect(next).toMatchObject({ state: "queued", serviceTier: "fast" });
-    await offer([...efforts], [...speeds]);
+    await offer([...efforts], [...speeds], runsAt);
     const resumed = (await api<{ task: Task | null }>("POST", `/hosts/${hostId}/claim`, {})).body.task;
     expect(resumed).toMatchObject({ id: next.id, state: "claimed", model: "sample", session: { id: "session-1" } });
-    expect({ effort: resumed!.effort, serviceTier: resumed!.serviceTier }).toEqual(kept);
+    expect({ effort: resumed!.effort, hostDefaultEffort: resumed!.hostDefaultEffort, serviceTier: resumed!.serviceTier }).toEqual(kept);
     expect(app.ctx.repos.taskEvents.list(next.id, "conversation").map(e => e.text)).toEqual(
-      [`The ${said} you chose isn’t available for this model now, so Scarlet is using the default.`]);
+      [`The ${said} you chose isn’t available for this model now, so Scarlet is ${instead}.`]);
     await api("POST", `/tasks/${next.id}/complete`, { state: "done", ifStartedAt: resumed!.startedAt });
   }
 });

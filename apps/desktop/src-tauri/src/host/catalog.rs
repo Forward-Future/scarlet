@@ -83,6 +83,8 @@ impl McpLauncher {
             };
             let mut args = self.prefix_args.clone();
             args.extend(["model-catalog".into(), a.id.clone(), file]);
+            // Each of the editor's own Claude models has its own default effort, which only Claude Code can say.
+            if a.id == "claude" { args.extend(extra_claude.iter().filter(|m| !m.is_empty()).cloned()); }
             let probe_env = detect::runner_env(&a.id, std::slice::from_ref(a), env);
             let _gate = if a.id == "gemini" {
                 Some(super::runner_gemini::gemini_auth_gate().lock_owned().await)

@@ -41,11 +41,12 @@ function claimTuning(ctx: Ctx, host: AgentHost, task: Task): Tuning | undefined 
   return { ...tuning, ...(serviceTier && !tuning.serviceTier && { fast: undefined }) };
 }
 
-export function claimInputs(ctx: Ctx, host: AgentHost, task: Task): Pick<Task, "hostDefaultModel" | "inputModalities"> & Tuning | undefined {
-  const agent = usableAgent(host, task)?.agent;
+export function claimInputs(ctx: Ctx, host: AgentHost, task: Task): Pick<Task, "hostDefaultModel" | "hostDefaultEffort" | "inputModalities"> & Tuning | undefined {
+  const { agent, options } = usableAgent(host, task) ?? {};
   const tuning = agent && claimTuning(ctx, host, task);
   if (!agent || !tuning) return undefined;
-  const inputs = { hostDefaultModel: task.model ? undefined : agent.model, inputModalities: modelInputModalities([agent], task.agent, task.model) };
+  const effort = "effort" in tuning ? tuning.effort : task.effort;
+  const inputs = { hostDefaultModel: task.model ? undefined : agent.model, hostDefaultEffort: effort ? undefined : options?.defaultEffort, inputModalities: modelInputModalities([agent], task.agent, task.model) };
   if (task.kind === "listen_check") {
     const caps = taskCapabilities({ agent: task.agent, model: task.model, ...inputs });
     if (task.context.watchCheck ? !caps.videoFiles && !caps.sampledVision : !canHear(caps)) return undefined;
@@ -54,13 +55,19 @@ export function claimInputs(ctx: Ctx, host: AgentHost, task: Task): Pick<Task, "
 }
 
 /** Say in the request's conversation that it runs without the effort or speed it was sent with. */
-function reportTuning(ctx: Ctx, asked: Task, tuning: Tuning): void {
-  const lost = [asked.serviceTier && "serviceTier" in tuning && !tuning.serviceTier && "speed", asked.effort && "effort" in tuning && !tuning.effort && "effort"].filter(Boolean).join(" and ");
+function reportTuning(ctx: Ctx, asked: Task, tuning: Tuning & Pick<Task, "hostDefaultEffort">): void {
+  const speedLost = asked.serviceTier && "serviceTier" in tuning && !tuning.serviceTier;
+  const effortLost = asked.effort && "effort" in tuning && !tuning.effort;
+  const lost = [speedLost && "speed", effortLost && "effort"].filter(Boolean).join(" and ");
   if (!lost) return;
   ctx.log(`[task] ${asked.id} runs at the model's default ${lost}: no online host offers effort=${asked.effort ?? "default"} speed=${asked.serviceTier ?? "default"} for it now`);
   if (!editsDialogue(asked.kind)) return;
+  // Effort is named by the level the model runs at, never as a default.
+  const instead = !effortLost ? "using the default"
+    : tuning.hostDefaultEffort ? `using ${speedLost ? "the default speed and " : ""}${tuning.hostDefaultEffort} effort`
+    : speedLost ? "leaving both to the model" : "leaving it to the model";
   appendTaskEvent(ctx, asked, {
-    type: "log", text: `The ${lost} you chose isn’t available for this model now, so Scarlet is using the default.`,
+    type: "log", text: `The ${lost} you chose isn’t available for this model now, so Scarlet is ${instead}.`,
     data: { kind: "editor_progress", warning: "model_unavailable", role: "main" },
   });
 }

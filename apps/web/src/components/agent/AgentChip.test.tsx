@@ -77,7 +77,7 @@ it("keeps the model tooltip compact while the accessible name explains the defau
   await act(() => root.render(<MemoryRouter><AgentChip variant="header" /></MemoryRouter>));
   const button = container.querySelector<HTMLButtonElement>(".simple-model")!;
   expect(button.title).toBe("Gemini Example · Medium effort");
-  expect(button.getAttribute("aria-label")).toContain("Thinking effort: Medium (provider default)");
+  expect(button.getAttribute("aria-label")).toContain("Thinking effort: Medium");
   await act(() => useUiStore.setState({ agent: { ...pick, effort: "high", serviceTier: "fast" } }));
   expect(button.title).toBe("Gemini Example · High effort · Fast");
   await act(() => useUiStore.setState({ agent: { ...pick, serviceTier: "standard" } }));
@@ -231,7 +231,7 @@ it("shows the model name and effort dial and returns focus after keyboard naviga
     const trigger = container.querySelector<HTMLButtonElement>('[aria-haspopup="dialog"]')!;
     expect(trigger.textContent).toBe("Sample Model");
     expect(trigger.querySelectorAll("svg")).toHaveLength(1);
-    expect(trigger.title).toBe("Thinking effort: Medium (provider default)");
+    expect(trigger.title).toBe("Thinking effort: Medium");
     expect(trigger.getAttribute("aria-label")).toContain(trigger.title);
     // What is picked is the model, by that name.
     expect(trigger.getAttribute("aria-label")).toMatch(/^Model: Codex · Sample Model\. .* Change model, effort or speed$/);
@@ -263,7 +263,8 @@ it("shows the model name and effort dial and returns focus after keyboard naviga
     await act(() => container.querySelector<HTMLButtonElement>('[aria-label="Codex · gpt-6-astra"]')!.click());
     await press("Escape");
     expect(trigger.textContent).toBe("gpt-6-astra");
-    expect(trigger.title).toBe("Thinking effort: Provider default");
+    // The second computer doesn't say what this model runs at, so the first one's level stands.
+    expect(trigger.title).toBe("Thinking effort: Low");
   } finally {
     await act(() => root.unmount());
     container.remove();

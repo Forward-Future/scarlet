@@ -32,6 +32,15 @@ function modelKey(agent: AgentId, model?: string): string {
   return `${agent}:${model ?? ""}`;
 }
 
+/**
+ * The effort a model runs at when the editor picked none. A computer that doesn't say (its Scarlet or its CLI is older)
+ * doesn't hide what the others report. Computers that report different levels leave it unset.
+ */
+export function defaultEffortOf(profiles: readonly (ModelOptions | undefined)[]): AgentEffort | undefined {
+  const reported = new Set(profiles.flatMap(p => p?.defaultEffort ?? []));
+  return reported.size === 1 ? [...reported][0] : undefined;
+}
+
 export function modelChoices(agents: OnlineAgent[]): ModelChoice[] {
   return agents.flatMap((agent) => {
     // Choose the provider default only when no host offers a named model, before applying visibility preferences.
@@ -41,7 +50,6 @@ export function modelChoices(agents: OnlineAgent[]): ModelChoice[] {
       const info = model === undefined && agent.hostNames.length > 1 ? undefined : agent.modelLabels[model ?? ""];
       const name = info?.name ?? model ?? "Provider default";
       const profiles = agent.modelOptions[model ?? ""] ?? [];
-      const defaultEffort = profiles[0]?.defaultEffort;
       return {
         key: modelKey(agent.id, model),
         agent: agent.id,
@@ -50,7 +58,7 @@ export function modelChoices(agents: OnlineAgent[]): ModelChoice[] {
         label: info?.custom ? `${name} · Custom` : name,
         custom: info?.custom || undefined,
         earlyAccess: profiles.some(p => p?.earlyAccess) || undefined,
-        defaultEffort: profiles.every(p => p?.defaultEffort === defaultEffort) ? defaultEffort : undefined,
+        defaultEffort: defaultEffortOf(profiles),
         profiles: profiles.filter(p => p !== undefined),
       };
     });
