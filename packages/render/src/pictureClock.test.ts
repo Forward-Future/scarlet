@@ -813,8 +813,9 @@ it("keeps every picture of a recording whose still parts brought down the rate t
 
 it("reads footage that is never still as it always has", async () => {
   const plain = ["-c:v", "libx264", "-preset", "ultrafast", "-bf", "2", "-g", "30"], source = (rate: number) => ["-f", "lavfi", "-i", `color=gray:s=${width}x${height}:r=${rate}:d=8`];
-  /** All of a graph that says when a picture shows. Before FFmpeg 7 a layer waits beside the picture until its time, rather than being switched on. */
-  const timing = (graph: string) => graph.replace(/x='if\((gte\(t,[^()]*\)\*lt\(t,[^()]*\)),(.*?),W\)':(y='[^']*':eof_action=pass)/g, "x='$2':$3:enable='$1'")
+  /** All of a graph that says when a picture shows. Before FFmpeg 7 a layer waits beside the picture until its time, rather than being
+   * switched on. FFmpeg 7 itself is told once more when a held picture comes (`timedHolds`). */
+  const timing = (graph: string) => graph.replace(/,setpts='if\(N,PREV_OUTPTS[^']*'/g, "").replace(/x='if\((gte\(t,[^()]*\)\*lt\(t,[^()]*\)),(.*?),W\)':(y='[^']*':eof_action=pass)/g, "x='$2':$3:enable='$1'")
     .match(/\b(settb|setpts|trim|tpad|fps|loop|reverse|overlay)\b(=('[^']*'|[^',;[\]])*)?/g);
   /** What it reads. That a recording may change its size on the way says nothing of the time. */
   const reads = (args: string[]) => args.slice(0, args.findIndex(arg => arg.includes("filter_complex")))

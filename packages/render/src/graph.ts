@@ -40,10 +40,10 @@ import {
 import { fileInDirectoryAsync } from "./assetPath.js";
 import { moviePcm, planAudioSeek } from "./audioSeek.js";
 import { audioMixStreamsFilter, resolveAudioTrack, type ResolvedAudioTrack } from "./audioTrack.js";
-import { AbortError, INDEXED_MP4_INPUT, LOCAL_MEDIA_INPUT, SOURCE_AUDIO_CLOCK, agreesColor, even, failureReason, ffmpegMajor, fnum, forgetsEnds, logReason, logRender, requireDrawtext, threadedAvcPreview } from "./exec.js";
+import { AbortError, INDEXED_MP4_INPUT, LOCAL_MEDIA_INPUT, SOURCE_AUDIO_CLOCK, agreesColor, even, failureReason, ffmpegMajor, fnum, forgetsEnds, forgetsRate, logReason, logRender, requireDrawtext, threadedAvcPreview } from "./exec.js";
 import { removeTemporary } from "./heldFile.js";
 import { seekInput } from "./matroskaSeek.js";
-import { NO_INDEX, OWN_CLOCK, PICTURE_EDGE, ROUNDED, beatOf, breaksRate, counted, declaredRate, earlyEnd, exactRate, fromMoment, hair, hasSteadyRate, heldFrames, isUneven, nearsEnd, onScreenSeek, opensWithin, pictureAt, pictureEnd, pictureFrom, pictureOn, promisesRate, showsUntil, standsStill } from "./pictureSeek.js";
+import { NO_INDEX, OWN_CLOCK, PICTURE_EDGE, ROUNDED, beatOf, breaksRate, counted, declaredRate, earlyEnd, exactRate, fromMoment, hair, hasSteadyRate, heldFrames, isUneven, nearsEnd, onScreenSeek, opensWithin, pictureAt, pictureEnd, pictureFrom, pictureOn, promisesRate, showsUntil, standsStill, timedHolds } from "./pictureSeek.js";
 import { packedGraphicPath, restoreGraphicFile } from "./graphicRestore.js";
 import { checkedGraphicFile } from "./graphicKey.js";
 import { audioEffectDelay, effectFilters, effectKind, hasAlphaVaryingEffect, hasSdrGrade, logConversionFilters, onlyColors, playedEffects, staticOnStill } from "./effects.js";
@@ -333,6 +333,7 @@ async function writeFilterGraph(
   // FFmpeg before 7 doesn't pass on which colours a picture is in, and draws in Rec. 601 itself.
   const old = !opts.audioOnly && !await agreesColor(opts.ffmpegPath);
   const forgets = !opts.audioOnly && await forgetsEnds(opts.ffmpegPath);
+  const untimed = !opts.audioOnly && await forgetsRate(opts.ffmpegPath);
   // From 7 on, asking for the format in these colours makes every step before it agree on them.
   const inVideoColors = (format: string) => `format=${format}${old ? "" : ":color_spaces=bt709:color_ranges=tv"},${VIDEO_COLORS}`;
   /** Black, white and grey are the same in every standard. */
@@ -823,14 +824,10 @@ async function writeFilterGraph(
     const joined = forgets && !opts.singleFrame ? chain.findIndex((step, i) => step.includes(";") && !chain.some((later, j) => j > i && later.startsWith("loop="))) : -1;
     if (joined >= 0 && chain.some((step, i) => i > joined && /^(?:fps|tpad)=/.test(step))) chain.splice(joined, 0, "tpad=stop_mode=clone:stop=1");
     pictures.set(clip.id, { file: inputs[idx]!, args: inputArgs[idx]!, steps: chain, forgets });
+    const timed = untimed ? timedHolds(chain, media.get(clip.mediaId)?.fps || fps) : chain;
     const srcPad = tiles === undefined ? `[${idx}:v]` : `[${idx}:g:${tiles}]`;
-    const steps = (resizes ? knownSize(chain, !copyOpaque && !check && !moves.length, unpaired) : chain).join(",");
-    if (check) {
-      const edges = label("edges");
-      lines.push(`${srcPad}${steps},split=2${rawLbl}${edges}`, `${edges}${check.filter}`);
-    } else {
-      lines.push(`${srcPad}${steps}${rawLbl}`);
-    }
+    const steps = (resizes ? knownSize(timed, !copyOpaque && !check && !moves.length, unpaired) : timed).join(",");
+    lines.push(`${srcPad}${steps}${check ? `,${check.filter}` : ""}${rawLbl}`);
     if (copyOpaque) {
       // With zero weight on the canvas, blend copies the second picture without making or
       // compositing a full alpha plane. As in overlay, the first input still supplies every
@@ -1089,7 +1086,7 @@ async function writeFilterGraph(
       const top = c.check.clip;
       if (!coverChecks.has(top)) {
         const file = path.join(tmp, `cover-${coverChecks.size}.txt`);
-        coverChecks.set(top, checkCoverEdges(c.check.placement, W, H, file));
+        coverChecks.set(top, checkCoverEdges(c.check.placement, W, H, file, fps));
       }
       return true;
     });

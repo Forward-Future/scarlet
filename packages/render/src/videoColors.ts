@@ -47,7 +47,8 @@ export function recordingColors(read: ProbeResult | undefined, recording?: { wid
   const other = matrix === "unknown" ? unnamedMatrix(read, recording) === "bt601" : !!matrix;
   const named = matrix === "unknown" ? [`setparams=range=${range ? "pc" : "tv"}:colorspace=${other ? "smpte170m" : "bt709"}`] : [];
   // FFmpeg can put its own conversion before `setparams`. A scaler that changes nothing holds the place.
-  if (!range && !other) return [...named, "scale=iw:ih", ...(unpaired ? [`format=${unpaired}`] : [])];
+  // Colours stored packed together are taken apart there, so it does that exactly.
+  if (!range && !other) return [...named, "scale=iw:ih:flags=bicubic+accurate_rnd+full_chroma_int", ...(unpaired ? [`format=${unpaired}`] : [])];
   // From one matrix to another, FFmpeg's quicker way darkens greys by two levels. The exact one takes four times as long, which is nothing for a small picture.
   const { width, height } = shown ?? read;
   const exact = other && width * height < 1280 * 720 ? ":flags=bicubic+accurate_rnd+full_chroma_int" : "";

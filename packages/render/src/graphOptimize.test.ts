@@ -188,6 +188,8 @@ it("skips the matching hidden picture, checks just the two edges and preserves e
   try {
     expect(full.inputs).toEqual([file("under"), file("over")]);
     expect(fast.inputs).toEqual([file("over")]);
+    // To FFmpeg 7.1 a sink is one more output: every other time or so, the section then lost its last picture.
+    expect(fast.graph).not.toContain("nullsink");
     expect(await fast.coversComplete!()).toBe(false);
     const expected = await ffmpeg(...full.args, ...raw);
     expect(expected.length).toBe(30 * 64 * 36 * 1.5);

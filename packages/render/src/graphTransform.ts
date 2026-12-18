@@ -1035,6 +1035,8 @@ export function roundedCanvasAspect(
  * When `frameAspect` differs from `(W, H)` (an even-rounded preview/export canvas),
  * contain-fit is evaluated in `frameAspect` and mapped onto `(W, H)` so footage with
  * the project's aspect fills the whole canvas with no edge sliver.
+ * `exact`: the picture's colours are worked out after this, which makes more of the level or two that FFmpeg's quicker
+ * way takes off on Intel and AMD processors.
  */
 function containScaleFilter(
   W: number,
@@ -1042,17 +1044,19 @@ function containScaleFilter(
   scaleMul: string,
   evalOpt: string,
   frameAspect?: FrameAspect,
+  exact = false,
 ): string {
+  const flags = exact ? "bicubic+accurate_rnd+full_chroma_int" : "bicubic";
   if (frameAspect && W * frameAspect.height !== H * frameAspect.width) {
     const g = Number.isInteger(frameAspect.width) && Number.isInteger(frameAspect.height)
       ? gcd(frameAspect.width, frameAspect.height)
       : 1;
     const aw = frameAspect.width / g;
     const ah = frameAspect.height / g;
-    return `scale=w='max(2,trunc(${W}*min(1,iw*sar*${ah}/(ih*${aw}))${scaleMul}/2+1e-9)*2)':h='max(2,trunc(${H}*min(1,ih*${aw}/(iw*sar*${ah}))${scaleMul}/2+1e-9)*2)'${evalOpt}:flags=bicubic`;
+    return `scale=w='max(2,trunc(${W}*min(1,iw*sar*${ah}/(ih*${aw}))${scaleMul}/2+1e-9)*2)':h='max(2,trunc(${H}*min(1,ih*${aw}/(iw*sar*${ah}))${scaleMul}/2+1e-9)*2)'${evalOpt}:flags=${flags}`;
   }
   const fit = `min(${W}/(iw*sar),${H}/ih)`;
-  return `scale=w='max(2,trunc(iw*sar*${fit}${scaleMul}/2+1e-9)*2)':h='max(2,trunc(ih*${fit}${scaleMul}/2+1e-9)*2)'${evalOpt}:flags=bicubic`;
+  return `scale=w='max(2,trunc(iw*sar*${fit}${scaleMul}/2+1e-9)*2)':h='max(2,trunc(ih*${fit}${scaleMul}/2+1e-9)*2)'${evalOpt}:flags=${flags}`;
 }
 
 /**
@@ -1220,7 +1224,7 @@ export function smoothTransformStages(
     if (base.flipX) prepare.push("hflip");
     if (base.flipY) prepare.push("vflip");
     prepare.push(
-      containScaleFilter(W, H, "", "", ctx.frameAspect),
+      containScaleFilter(W, H, "", "", ctx.frameAspect, !!ctx.colors?.length),
       ...ctx.colors ?? [],
       layerFormat,
     );
@@ -1320,7 +1324,7 @@ export function smoothTransformStages(
 
   // Contain-fit uses the displayed width (iw*sar) so non-square pixels keep their true shape.
   const sRelStr = sRel === 1 ? "" : `*${fnum(sRel)}`;
-  prepare.push(containScaleFilter(Wp, Hp, sRelStr, "", ctx.frameAspect), ...ctx.colors ?? []);
+  prepare.push(containScaleFilter(Wp, Hp, sRelStr, "", ctx.frameAspect, !!ctx.colors?.length), ...ctx.colors ?? []);
 
   const rgbFormat = ctx.tenBit ? "format=gbrap16le" : "format=gbrap";
   const B = opaqueFullCanvas ? 0 : 2;
@@ -1448,7 +1452,7 @@ export function transformChain(
   // In scale expressions `t` is the input frame's timestamp (clip-local after setpts).
   const s = tf.scale ? `(${tf.scale.replaceAll(T, "t")})` : fnum(base.scale);
   const eval_ = tf.scale ? ":eval=frame" : "";
-  chain.push(containScaleFilter(W, H, `*${s}`, eval_, frameAspect), ...round?.colors ?? []);
+  chain.push(containScaleFilter(W, H, `*${s}`, eval_, frameAspect, !!round?.colors?.length), ...round?.colors ?? []);
   chain.push(round?.copyOpaque ? "format=yuv420p" : round?.tenBit ? "format=yuva420p10le" : "format=yuva420p");
   const nextName = round?.name ?? (() => `tf${fallbackTransformLabel++}`);
   if (animCrop) {

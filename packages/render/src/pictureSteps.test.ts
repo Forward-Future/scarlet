@@ -15,6 +15,14 @@ it("gives each picture until the next has come, from where the file is read", ()
     .toEqual([0, 1, 1, 2, 3, 3, 4, 4, ...Array(24).fill(undefined)]);
 });
 
+it("puts a picture on the frame nearest to it, and keeps the last one for that frame", () => {
+  // A clip further on in its section can come a hair before its frame, as its place is written in millionths of a second.
+  for (const [shift, first] of [[-0.00001, 6], [0, 6], [0.00001, 6], [0.014, 6], [0.018, 7]] as const) {
+    expect(follow(["settb=1/90000", "trim=end=0.2", `setpts=PTS+${0.2 + shift}/TB`], { count: 14 }), `${shift} s later`)
+      .toEqual([...Array(first), 0, 0, 0, 1, ...Array(10 - first)]);
+  }
+});
+
 it("loses the last picture behind a step that forgets when it ends, unless there is another of it", () => {
   const rounded = ["format=yuva420p,split[a][b];[a][b]alphamerge", "fps=30:eof_action=pass"];
   expect(follow(rounded)).toEqual(held(0, 9));

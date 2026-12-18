@@ -56,8 +56,9 @@ export async function processorSeconds(pid: number): Promise<number | undefined>
       seconds = (Number(fields[11]) + Number(fields[12])) / 100;
     } else if (process.platform === "win32") {
       // A package manager's FFmpeg can be a launcher that waits for the real one, so what it started counts too.
+      // The PowerShell that asks doesn't.
       seconds = Number(await ask("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command",
-        `[long](Get-CimInstance Win32_Process -Filter 'ProcessId=${pid} or ParentProcessId=${pid}' | ForEach-Object { $_.KernelModeTime + $_.UserModeTime } | Measure-Object -Sum).Sum`])) / 1e7;
+        `[long](Get-CimInstance Win32_Process -Filter 'ProcessId=${pid} or ParentProcessId=${pid}' | Where-Object { $_.ProcessId -ne $PID } | ForEach-Object { $_.KernelModeTime + $_.UserModeTime } | Measure-Object -Sum).Sum`])) / 1e7;
     } else {
       // "12:03.45", minutes and seconds.
       seconds = (await ask("/bin/ps", ["-o", "time=", "-p", String(pid)])).split(":").reduce((total, part) => total * 60 + Number(part), 0);

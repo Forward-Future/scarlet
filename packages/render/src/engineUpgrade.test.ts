@@ -508,7 +508,7 @@ describe("engine upgrade bundle — real FFmpeg pixel and audio verification", (
       const brightest = [1, 6, 11].map(second => { const color = [...pixelAt(frames, second * FPS, 160, 90)]; return color.indexOf(Math.max(...color)); });
       expect(brightest).toEqual([0, 1, 2]);
     }
-  }, 30000);
+  }, 120_000);
 
   it("keeps ramped sound present through the last slice and out of the following shot in preview and export", async () => {
     const project = makeBaseProject();

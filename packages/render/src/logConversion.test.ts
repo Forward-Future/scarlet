@@ -298,7 +298,7 @@ describe("Log footage in the edit", () => {
       const built = await buildFilterGraph(project, camera, range, { mediaRoot: dir });
       await built.cleanup();
       const key = (p: typeof project) => segmentKey(p, camera, range, { quality: "delivery", luts: lutFileStamps(camera, dir) });
-      return { luts: built.graph.match(/lut3d=file=[^:,]*/g), warnings: built.warnings, keyedByCurve: key(project) !== key(sdr) };
+      return { luts: built.graph.match(/lut3d=file=(?:\\+.|[^\\:,])*/g), warnings: built.warnings, keyedByCurve: key(project) !== key(sdr) };
     };
     await writeFile(join(dir, "sony.cube"), logLutText({ curve: "slog3", gamut: "sgamut3cine" }));
     expect(await drawn()).toEqual({ luts: [expect.stringContaining("sony.cube")], warnings: [], keyedByCurve: false });

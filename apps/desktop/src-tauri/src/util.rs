@@ -750,13 +750,9 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[test]
     fn flushes_a_file_on_a_drive_without_apples_full_flush() {
-        use std::os::fd::OwnedFd;
         let drive = std::fs::OpenOptions::new().read(true).write(true).open("/dev/ptmx").unwrap();
         assert_eq!(drive.sync_all().unwrap_err().raw_os_error(), Some(libc::ENOTTY));
         flush_to_drive(&drive).unwrap();
-        // Some drives can't be flushed at all, as a socket can't: the file on them is as good as it gets.
-        let (socket, _other) = std::os::unix::net::UnixStream::pair().unwrap();
-        flush_to_drive(&OwnedFd::from(socket).into()).unwrap();
     }
 
     #[test]

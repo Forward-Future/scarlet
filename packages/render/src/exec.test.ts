@@ -16,6 +16,7 @@ import {
   ffmpegVersion,
   fnum,
   forgetsEnds,
+  forgetsRate,
   hasDrawtext,
   missingTextFilterMessage,
   parseFilterList,
@@ -474,6 +475,16 @@ describe("what a build offers", () => {
     } finally { await rm(dir, { recursive: true, force: true }); }
   });
 
+  // A shell script stands in for ffmpeg here, on a computer whose processors are all busy.
+  it.skipIf(process.platform === "win32")("waits for an FFmpeg that takes its time to say what it can do", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "scarlet-exec-"));
+    try {
+      const bin = join(dir, "ffmpeg");
+      await writeFile(bin, "#!/bin/sh\nsleep 6\necho '   pix_fmts          <string>     ..FV....... A list of pixel formats'\n", { mode: 0o755 });
+      expect(await agreesColor(bin)).toBe(false);
+    } finally { await rm(dir, { recursive: true, force: true }); }
+  }, 30_000);
+
   // Shell scripts stand in for ffmpeg here, each with the first line of a build.
   it.skipIf(process.platform === "win32")("tells an FFmpeg that forgets when a layer's last picture ends by its version", async () => {
     const dir = await mkdtemp(join(tmpdir(), "scarlet-exec-"));
@@ -486,6 +497,9 @@ describe("what a build offers", () => {
       for (const version of ["5.1.6-0+deb12u1", "6.1.1-3ubuntu5", "n7.0", "7.0.2-static"]) expect(await forgets(version), version).toBe(true);
       for (const version of ["7.1.1-1+b1", "n8.0", "9.0.2-full_build", "10.1", "N-118193-g5f38c82536"]) expect(await forgets(version), version).toBe(false);
       expect(await forgetsEnds(join(dir, "missing"))).toBe(false);
+      // The rate of its pictures is another matter: every 7 forgets that.
+      const known = await Promise.all(["6.1.1-3ubuntu5", "n7.0", "7.1.1-1+b1", "n8.0", "missing"].map(version => forgetsRate(join(dir, version))));
+      expect(known).toEqual([false, true, true, false, false]);
     } finally { await rm(dir, { recursive: true, force: true }); }
   });
 

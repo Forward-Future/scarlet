@@ -310,18 +310,18 @@ export function readPastEnd(clip: MediaClip, asset: MediaAsset | undefined, p: P
 /**
  * A recording (often Matroska) may have no picture duration. Even a long recording can end a frame early
  * after a fractional seek. Check the actual pictures before accepting a render without the layer below.
- * The final fps filter emits consecutive ticks of the canvas clock. On a separate branch, select just
- * the enabled ticks whose previous or next tick falls outside the same inclusive window as the overlay.
- * Using FFmpeg's own time base (TB) handles fractional cuts and rates exactly as it draws them. Seeing
- * both ends proves the whole window. The branch writes at most two records and discards its frames.
+ * The final fps filter emits consecutive ticks of the canvas clock. As the pictures pass, mark just
+ * the enabled ones whose previous or next tick falls outside the same inclusive window as the overlay.
+ * Seeing both ends proves the whole window. It writes two records, and any other number fails the check.
+ * A branch of its own for it (`split`, `nullsink`) made FFmpeg 7.1 lose the last picture of a section, or stop.
  */
-export function checkCoverEdges(p: Placement, width: number, height: number, file: string) {
+export function checkCoverEdges(p: Placement, width: number, height: number, file: string, fps: number) {
   const { start, end, enable } = overlayWindow(p);
-  const edges = `${enable}*(lt((pts-1)*TB,${start})+gte((pts+1)*TB,${end}))`;
+  const edges = `${enable}*(lt(t-1/${fnum(fps)},${start})+gte(t+1/${fnum(fps)},${end}))`;
   const key = "scarlet.cover";
   return {
-    filter: `select='${edges}',metadata=add:key=${key}:value=1,` +
-      `metadata=print:key=${key}:file=${escapeFilterPath(file)}:enable='gte(w,${width})*gte(h,${height})',nullsink`,
+    filter: `metadata=add:key=${key}:value=1:enable='${edges}',` +
+      `metadata=print:key=${key}:file=${escapeFilterPath(file)}:enable='gte(w,${width})*gte(h,${height})'`,
     async complete() {
       const log = await fs.readFile(file, "utf8").catch(() => "");
       const ticks = [...log.matchAll(/^frame:\s*\d+\s+pts:\s*(-?\d+)\s+pts_time:/gm)];

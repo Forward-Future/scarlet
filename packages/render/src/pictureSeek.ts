@@ -369,6 +369,24 @@ export function heldFrames(lead: number, seconds: number, rate: number, ticks: n
   ];
 }
 
+/**
+ * The steps of a layer for an FFmpeg that forgets its rate at a `setpts` (`forgetsRate`). A picture held after one (`tpad`)
+ * then takes no time at all: a clip ended on black, or began some pictures too far in. Each such picture gets its time
+ * here, at the last rate the steps name, or at `rate`, the recording's. Before an `fps`, pictures can share a moment on
+ * purpose (`heldFrames`), and it needs no more than one of them.
+ */
+export function timedHolds(steps: string[], rate: number): string[] {
+  let known = true, each = fnum(rate);
+  return steps.flatMap((step, i) => {
+    if (step.startsWith("tpad=") && !known && !steps[i + 1]?.startsWith("fps=")) return [step, `setpts='if(N,PREV_OUTPTS+if(gt(PTS,PREV_INPTS),PTS-PREV_INPTS,max(1,round(1/(${each})/TB))),PTS)'`];
+    for (const [, named] of step.matchAll(/\b(?:fps=(?:fps=)?([\d./]+)|setpts=)/g)) {
+      known = named !== undefined;
+      each = named ?? each;
+    }
+    return [step];
+  });
+}
+
 /** A read that begins at a key picture: where `-ss` goes, and how long after the read's first moment the one asked for is. */
 export interface PictureRead { from: number; lead: number }
 /** What a file says of itself: when it begins, how long after that its picture does, and whether it keeps no index. */
