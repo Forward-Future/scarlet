@@ -69,6 +69,10 @@ jobs:
             sign: ${{ inputs.release }}
             triple: x86_64-apple-darwin
             arch: x86_64
+            # The engine is a copy of the runner's Node with Scarlet added by postject. On Intel, 24.24.0 comes out of
+            # that unable to start (dyld: "unsupported thread-local, larger than 4GB"). 24.24.0 is a security release,
+            # so go back to 24 once a later one passes the package smoke test below.
+            node: 24.23.0
     env:
       EARLY_ACCESS: ${{ inputs.early_access }}
       RELEASE_VERSION: ${{ inputs.version }}
@@ -93,7 +97,7 @@ jobs:
       # Installs after the version stamp below.
       - uses: ./.github/actions/setup
         with:
-          node-version: 24
+          node-version: ${{ matrix.node || 24 }}
           install: false
           rust: true
           rust-targets: ${{ matrix.triple }}
