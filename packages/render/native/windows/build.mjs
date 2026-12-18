@@ -32,7 +32,7 @@ mkdirSync(dirname(output), { recursive: true });
 const env = compilerEnvironment();
 const scratch = mkdtempSync(join(tmpdir(), "scarlet-d3d-build-"));
 const run = (tool, args) => execFileSync(tool, args, { env, cwd: scratch, stdio: ["ignore", "ignore", "inherit"] });
-const compile = (source, exe, libraries = []) => execFileSync("cl.exe", ["/nologo", "/std:c++17", "/O2", "/EHsc", "/MT", "/W4", "/utf-8",
+const compile = (source, exe, libraries = []) => execFileSync("cl.exe", ["/nologo", "/std:c++17", "/O2", "/EHsc", "/MT", "/W4", "/wd4324", "/utf-8",
   "/I" + scratch, source, "/Fo" + join(scratch, "object.obj"), "/Fe" + exe, "/link", "/INCREMENTAL:NO", ...libraries],
   { env, cwd: scratch, stdio: "inherit" });
 try {

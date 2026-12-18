@@ -43,6 +43,8 @@ public:
         std::lock_guard<std::mutex> lock(mutex);
         block.taken = false;
     }
+    // While no graphic is open.
+    void clear() { blocks.clear(); }
 
 private:
     std::mutex mutex;

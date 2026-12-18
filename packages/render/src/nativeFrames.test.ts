@@ -435,8 +435,7 @@ describe.skipIf(process.platform === "win32")("resident frame helper", () => {
       const [kept, ...rest] = [...seeks, ...others].filter(alive);
       expect(rest).toEqual([]);
       expect(seeks).toContain(kept);
-      // Where opening its movies again costs nothing, it gives their memory back.
-      expect(await emptied()).toEqual(platform === "darwin" ? [kept] : []);
+      expect(await emptied()).toEqual([kept]);
       vi.advanceTimersByTime(150_000);
       expect(await by(plan)).toBe(kept);
       vi.advanceTimersByTime(20_000);

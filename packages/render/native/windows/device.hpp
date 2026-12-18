@@ -65,6 +65,14 @@ struct Device {
         lock->SetMultithreadProtected(TRUE);
     }
 
+    // Nothing will be drawn for a while. Drivers keep memory for the next picture until they are told.
+    void rest() {
+        context->ClearState();
+        context->Flush();
+        ComPtr<IDXGIDevice3> kept;
+        if (SUCCEEDED(gpu.As(&kept))) kept->Trim();
+    }
+
     ComPtr<ID3D11Texture2D> texture(UINT width, UINT height, DXGI_FORMAT format, UINT bind) {
         D3D11_TEXTURE2D_DESC desc{};
         desc.Width = width;

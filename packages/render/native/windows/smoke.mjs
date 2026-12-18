@@ -86,6 +86,15 @@ function graphics() {
   log("Passed image composition, cropped alpha, mirroring, rounded border, shadow, JPEG, NV12 row padding and error recovery");
 }
 
+// Asked for nothing, a worker closes all it has open but the GPU. Nobody may notice in the next picture.
+function resting(path) {
+  const pictures = request([[layer(path, 5 / fps)], [layer(path, 40 / fps), layer(path, 6 / fps, { w: 80, h: 45 })]]);
+  const { frames, diagnostics } = run([{}, pictures, {}, {}, pictures]);
+  assert.deepEqual(frames.map(frame => frame.length), [0, bytes, bytes, 0, 0, bytes, bytes], diagnostics);
+  assert(frames[1].equals(frames[5]) && frames[2].equals(frames[6]), "A picture changed after a rest");
+  log("Passed the same pictures again after a rest");
+}
+
 function video(codec) {
   const path = join(root, codec + ".mp4");
   const count = 72, area = width * height, frame = area * 3 / 2;
@@ -150,6 +159,7 @@ function video(codec) {
   const middle = 90 * width + 160;
   assert(Math.abs(frames[11][middle] - (16 + nv12[middle]) / 2) <= 3, "Opacity must still composite over black");
   log("Passed " + codec + " seeks, B-frame ordering, reverse jumps, same-source inset and compositing");
+  resting(path);
 }
 
 // A window that is resized while it is recorded changes the pictures' size on the way, and the file's header knows only the first.

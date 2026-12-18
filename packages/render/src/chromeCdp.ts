@@ -6,7 +6,7 @@ import { randomBytes } from "node:crypto";
 import { createReadStream, existsSync, rmSync, statSync } from "node:fs";
 import { mkdtemp, rm, stat } from "node:fs/promises";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
-import type { AddressInfo } from "node:net";
+import { Socket, type AddressInfo } from "node:net";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, extname, join, parse, posix } from "node:path";
 import type { Duplex, Readable, Writable } from "node:stream";
@@ -240,6 +240,13 @@ export class Browser {
 
   isAlive(): boolean {
     return !this.exited && !this.closing && this.child.exitCode === null && this.child.signalCode === null;
+  }
+
+  /** Whether this process stays running for it. One that waits for work must not keep a finished process from ending. */
+  hold(on: boolean): void {
+    for (const handle of [this.child, ...this.child.stdio]) {
+      if (handle === this.child || handle instanceof Socket) (handle as ChildProcess | Socket)[on ? "ref" : "unref"]();
+    }
   }
 
   /** Synchronous best-effort cleanup for process exit hooks. */

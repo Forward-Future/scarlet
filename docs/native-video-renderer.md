@@ -1,23 +1,34 @@
 # Native video rendering
 
-Scarlet can compose an edited picture on the GPU. The editor turns this on with Settings → Advanced → Rendering engine → Scarlet (`render.engine` is `"scarlet"`). FFmpeg is the default and draws everything until then. A queued render keeps the engine it was asked for. On Apple Silicon, AVFoundation supplies frames to Metal and VideoToolbox can encode the finished surfaces directly. Windows desktop builds keep the existing renderer. The experimental Direct3D 11 worker is available only in standalone benchmarks and is excluded from the installers. The existing audio mix, file assembly, exact-copy shortcut and cache remain in use.
+Scarlet can compose an edited picture on the GPU. The editor turns this on with Settings → Advanced → Rendering engine → Scarlet (`render.engine` is `"scarlet"`). FFmpeg is the default and draws everything until then. A queued render keeps the engine it was asked for. Scarlet plans every layer of every picture. A worker process reads the recordings, draws the pictures and encodes them, and they stay on the GPU all the way. The existing audio mix, file assembly, exact-copy shortcut and cache remain in use.
+
+There is a worker for each system:
+
+- **Mac**, on Apple Silicon. AVFoundation reads the recordings, Metal draws and VideoToolbox encodes. The Mac app includes it.
+- **Windows**. The H.264 and HEVC decoders that come with Windows read the recordings, Direct3D 11 draws and NVIDIA's encoder encodes.
+- **Linux**, with an NVIDIA GPU. NVIDIA's decoder reads the recordings, CUDA draws and NVIDIA's encoder encodes.
+
+The workers for Windows and Linux are experimental and excluded from the installers. A packaged Scarlet draws with FFmpeg there, whichever engine is chosen. With any other encoder than Apple's or NVIDIA's, the worker hands its finished pictures to FFmpeg, which encodes them.
 
 ## Which pictures use it
 
-- An uncached monitor seek requests one JPEG. Playback sections, background previews and standard exports can use a continuous sequence. An idle worker keeps decoders and shaders available for the next request. Interactive seeks can proceed during an export.
+- An uncached monitor seek requests one JPEG. Playback sections, background previews and standard exports can use a continuous sequence. An idle worker keeps decoders and shaders available for the next request. After 20 seconds without one it stops, except for the editor's last worker. That one closes its recordings, decoders and encoder and keeps its process for three minutes in all, so the next seek needn't wait for a new one. Interactive seeks can proceed during an export.
 - The pictures a model checks its edit with use it too: a frame of the edit, the frames of a contact sheet or a watched page, the picture behind a graphic's check, and the reading of a frame's edges. They have up to four workers of their own and never take one a seek keeps ready. They average every source pixel, so a line one pixel thin still shows in a small picture. A recording and whatever lies over it have the colors FFmpeg's check pictures give them, and a photo with no recording under it keeps its own, so a picture drawn here can be compared with one FFmpeg drew. They hold as much detail as FFmpeg's at 1.4 times the size. On a 4K edit each took a twentieth of FFmpeg's processor time. The pictures scored at least 0.97 SSIM against FFmpeg's (0.984 at the median), and the edge readings were the same (December 15, 2026).
-- The shared planner checks each visible layer, including the source clock, crop, motion, fades, corners, borders, shadows and supported transitions. Apple Silicon also accepts ProRes 4444 overlays.
-- An unsupported section uses the original FFmpeg renderer in full, whichever engine is chosen. Examples include captions, spot blur, HDR, camera Log, unsupported transitions and alternate blend modes. Hardware disabled, original-quality software exports and unsupported platforms retain the existing renderer.
+- The shared planner checks each visible layer, including the source clock, crop, motion, turn, mask, fades, corners, borders, shadows, blend mode, blurred areas and supported transitions. The workers also read ProRes 4444 graphics.
+- Captions are drawn by headless Chrome, as they are for FFmpeg, and laid over the picture.
+- Color adjustments, camera Log and HLG become one color table for each look. FFmpeg makes the table once, with the filters it would use itself, and the worker looks every color up in it.
+- An unsupported section uses the original FFmpeg renderer in full, whichever engine is chosen. Examples include PQ recordings, grain, noise reduction, sharpening, vignettes, grades with a mask or key, clips that play backwards or change speed, frosted caption backgrounds and imported transition packs. So does a blur, whip, zoom or spin transition of a clip whose own edge shows. Hardware disabled, original-quality software exports and unsupported platforms retain the existing renderer.
 - The helper may stop, reject a format or report an unexpected frame time. A failed picture is retried from the beginning before the cache publishes anything. Cancellation stops the job. A partial or undrained hardware encode is rejected.
 - A whole UHD delivery on Apple Silicon can use up to four native workers when Scarlet picks the job count. An explicit job count still controls the queue. Changing the renderer keeps the picture caches separate.
-- For standard 4K H.264 delivery on Apple Silicon, the direct encoder uses a quality value of 0.76. Tests on real footage compared 0.72–0.80 against the same lossless edit and FFmpeg’s default. Preview, custom quality and other platforms keep their own settings. The compositor preserves video luma and chroma through the layer blend, including values that would clip on a round trip through RGB. It converts artwork, borders and shadows to the same 709 codes and samples chroma at the center of each 2 × 2 block.
-- Adjacent missing UHD sections can share an encoder while each keeps its own frame plan, source clock and independently decodable cache file. Each new part starts with parameter sets and a verified IDR. A failed group retries individual sections from the original plan. A revision can reuse untouched sections.
-- While an editor is waiting for a seek, an uncached Apple hardware preview can deliver complete movie fragments before the section finishes. Its video and FLAC follow the same continuous mix and the same section boundaries as the cache. The server checks the prefix against the completed file. The player evicts interrupted prefixes before retrying. Background work keeps using whole sections.
+- NVIDIA's driver opens only so many encoder sessions at once. A section that gets none waits for a worker of Scarlet's that has one. FFmpeg draws the section when other programs hold them all.
+- For standard 4K H.264 delivery on Apple Silicon, the direct encoder uses a quality value of 0.76. Tests on real footage compared 0.72–0.80 against the same lossless edit and FFmpeg’s default. Preview, custom quality and other platforms keep their own settings. NVIDIA's encoder gets the settings FFmpeg would give it, so its sections join with those FFmpeg made. The compositor preserves video luma and chroma through the layer blend, including values that would clip on a round trip through RGB. It converts artwork, borders and shadows to the same 709 codes and samples chroma at the center of each 2 × 2 block.
+- On the Mac, adjacent missing UHD sections can share an encoder while each keeps its own frame plan, source clock and independently decodable cache file. Each new part starts with parameter sets and a verified IDR. A failed group retries individual sections from the original plan. A revision can reuse untouched sections.
+- While an editor is waiting for a seek, an uncached preview from Apple's or NVIDIA's encoder can deliver complete movie fragments before the section finishes. Its video and FLAC follow the same continuous mix and the same section boundaries as the cache. The server checks the prefix against the completed file. The player evicts interrupted prefixes before retrying. Background work keeps using whole sections.
 - A single FFmpeg process can split a continuous AVC session into staging files when the clock will round-trip through microseconds. The renderer validates the start and end of every staged file against the plan before publication. Other clocks keep separate writers.
 
 ## Playback after a jump
 
-A Mac engine that supports native previews advertises the feature when opening the workspace and returning playback files. The player can subdivide a cold section on a committed seek. A near-end seek requests the tail with a little extra video before the target. In the final second it also requests the first second of the following section. The remaining pieces stay in playback order, including the lead-in in case the editor steps back. Existing reads and buffered media retain their original timestamps. Loops, active review, parked decoders and fast playback keep the ordinary plan.
+An engine that draws previews with a worker advertises the feature when opening the workspace and returning playback files. The player can subdivide a cold section on a committed seek. A near-end seek requests the tail with a little extra video before the target. In the final second it also requests the first second of the following section. The remaining pieces stay in playback order, including the lead-in in case the editor steps back. Existing reads and buffered media retain their original timestamps. Loops, active review, parked decoders and fast playback keep the ordinary plan.
 
 The server accepts only frame-aligned splits of a known section. The child has its own cache entry and duration. Its inputs, transitions, placement and loudness come from the parent. Scarlet slices the parent’s frame plan, or trims the output of the same full FFmpeg graph on fallback. Audio starts at the difference of the two rounded sample positions in the parent mix. This keeps both sides sample-exact when the frame rate is fractional.
 
@@ -27,7 +38,7 @@ When a background request and the player share a loudness measurement or an audi
 
 For an interactive Mac preview with two distinct video sources, Scarlet reads the initial camera and screen pictures concurrently. It updates the reader cache on one thread, then joins both reads before compositing in the original layer order. Still images, repeated sources, delivery renders and background jobs keep the sequential path.
 
-For a large source step, the Mac reader can use the movie’s sample index to find the original seek anchor and advance by the exact number of pictures. It checks the time of the decoded picture before continuing on the original clock. Ineligible indexes and missed targets use the ordinary decode.
+For a large source step, the Mac reader can use the movie’s sample index to find the original seek anchor and advance by the exact number of pictures. It checks the time of the decoded picture before continuing on the original clock. Ineligible indexes and missed targets use the ordinary decode. The workers for Windows and Linux read every recording through its sample index, so they always know a picture by its number.
 
 ## Reusing unchanged camera pictures
 
@@ -59,7 +70,29 @@ node packages/render/bench/native-windows.mjs --quick
 node packages/render/bench/native-windows.mjs --whole
 ```
 
-The Windows runner accepts `--sidecars DIR` to select FFmpeg and FFprobe. It checks generated graphics and H.264 before reading the library. A saved edit with visible HEVC recordings also gets the HEVC check. The default run pins the same saved 4K edit for both benchmarks and includes two alternating pairs per movie sample. Both delivery outputs are also scored against a lossless 36-frame edit outside of timing. Use `--whole` to compare complete 4K exports with a frame-by-frame score. It runs two pairs in opposite orders, using the desktop job count automatically. Use `--pairs 1` for a single exploratory pair. Read `comparison.txt` for times, encoder names, fallback counts, fifth-percentile quality, warning counts and possible timing issues. Supply `--concurrency N` to choose the limit. Compiling the worker and validating a plan on another OS cannot establish Windows hardware performance.
+The Windows runner accepts `--sidecars DIR` to select FFmpeg and FFprobe. It checks generated graphics and H.264 before reading the library. A saved edit with visible HEVC recordings also gets the HEVC check. The default run pins the same saved 4K edit for both benchmarks and includes two alternating pairs per movie sample. Both delivery outputs are also scored against a lossless 36-frame edit outside of timing. Use `--whole` to compare complete 4K exports with a frame-by-frame score. It runs two pairs in opposite orders, using the desktop job count automatically. Use `--pairs 1` for a single exploratory pair. Read `comparison.txt` for times, encoder names, fallback counts, fifth-percentile quality, warning counts and possible timing issues. Supply `--concurrency N` to choose the limit. Compiling the worker and validating a plan on another OS cannot establish Windows hardware performance. `build.mjs --arch arm64` builds for Windows on ARM, which hasn't been tried yet.
+
+On Linux with g++ and an NVIDIA driver, run
+
+```sh
+node packages/render/native/linux/build.mjs
+export SCARLET_NATIVE_FRAMES="$PWD/packages/render/native/linux/dist/scarlet-frames"
+node packages/render/native/windows/smoke.mjs --worker "$SCARLET_NATIVE_FRAMES" --ffmpeg ffmpeg
+```
+
+The drawing code for the GPU is already compiled in `kernels.bin`. After a change to `kernels.cu` or `layer.hpp`, make it again with `build.mjs --kernels` where NVIDIA's CUDA toolkit is installed.
+
+What the workers for Windows and Linux have in common is in `native/shared`: the requests, the index of a recording, the pictures kept, ProRes 4444 and NVIDIA's encoder. A worker reads one request a line, in JSON, and answers with the pictures or packets. An empty request asks it to rest. These tests take any worker, also the Mac's. They compare its pictures with FFmpeg's or with the same arithmetic done in the test:
+
+```sh
+node packages/render/native/shared/test-shapes.mjs "$SCARLET_NATIVE_FRAMES" ffmpeg
+node packages/render/native/shared/test-look.mjs "$SCARLET_NATIVE_FRAMES" ffmpeg
+node packages/render/native/shared/test-blur.mjs "$SCARLET_NATIVE_FRAMES" ffmpeg
+node packages/render/native/shared/test-plan.mjs "$SCARLET_NATIVE_FRAMES" ffmpeg
+node packages/render/bench/native-worker.mjs --worker "$SCARLET_NATIVE_FRAMES" --ffmpeg ffmpeg
+```
+
+The last one times a worker by itself, on footage it makes. Give it `--baseline` with an older build to compare the two in turns.
 
 For a portable Windows check, run `node packages/render/bench/native-windows-kit.mjs --out DIR` after the Windows executable and render package have been built. Copy the resulting folder to the PC. Its readme covers the local Node runtime, Scarlet media tools and launcher. The builder tests scheduling on a generated database with no media.
 
@@ -73,6 +106,7 @@ The commands below read the newest active project by default. Pass `--data DIR -
 node packages/render/native/mac/test-smart-copy.mjs
 node packages/render/native/mac/test-indexed-seek.mjs
 node packages/render/native/mac/test-encoder.mjs
+node packages/render/native/mac/test-drawing.mjs
 node packages/render/bench/native-joins.mjs
 node packages/render/bench/native-coverage.mjs
 node packages/render/bench/native-frames.mjs

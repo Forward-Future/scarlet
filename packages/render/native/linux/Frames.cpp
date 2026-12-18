@@ -7,6 +7,7 @@
 #include <cerrno>
 #include <cstdio>
 #include <iostream>
+#include <malloc.h>
 #include <unistd.h>
 
 static void write(const void* data, size_t size) {
@@ -264,15 +265,24 @@ private:
 
 struct Renderer {
     Media media;
-    Library<Media> library{media};
+    std::optional<Library<Media>> library{std::in_place, media};
     std::unique_ptr<Compositor> compositor;
     std::unique_ptr<MovieWriter> movie;
+
+    // Keep only the GPU open.
+    void rest() {
+        media.device().enter();
+        movie.reset();
+        compositor.reset();
+        library.emplace(media);
+        malloc_trim(0);
+    }
 
     void render(const Request& request) {
         const bool encodes = request.output == Request::Output::Avc;
         require(!encodes || !request.encode.driver, "unsupported encoder");
-        library.plan(request);
-        library.advance(0); // Recordings open on their own threads while the rest starts here.
+        library->plan(request);
+        library->advance(0); // Recordings open on their own threads while the rest starts here.
         Device& device = media.device();
         device.enter();
         if (encodes && (!movie || !movie->fits(request))) {
@@ -281,8 +291,8 @@ struct Renderer {
         }
         if (!compositor) compositor = std::make_unique<Compositor>(device);
         compositor->prepare(request);
-        if (encodes) return movie->render(*compositor, library, request);
-        Readback(device, request).render(*compositor, library);
+        if (encodes) return movie->render(*compositor, *library, request);
+        Readback(device, request).render(*compositor, *library);
         movie.reset(); // This worker draws stills now, and drivers limit how many encoders can be open.
     }
 };
@@ -291,17 +301,23 @@ int main() {
     std::ios::sync_with_stdio(false);
     std::cin.tie(nullptr);
     auto renderer = std::make_unique<Renderer>();
+    constexpr uint32_t nothing = 0;
     std::string line;
     while (std::getline(std::cin, line)) {
         try {
+            if (line == "{}") { // Asked for nothing, it rests. The answer is that of a refusal.
+                if (renderer) renderer->rest();
+                std::fputs("Scarlet frames: resting\n", stderr);
+                write(&nothing, 4);
+                continue;
+            }
             const Request request(line);
             if (!renderer) renderer = std::make_unique<Renderer>();
             renderer->render(request);
         } catch (const std::exception& error) {
             std::fprintf(stderr, "Scarlet frames: %s\n", error.what());
             renderer.reset(); // Also recovers from a GPU that was reset or removed.
-            constexpr uint32_t failed = 0;
-            write(&failed, 4);
+            write(&nothing, 4);
         }
     }
     renderer.reset();

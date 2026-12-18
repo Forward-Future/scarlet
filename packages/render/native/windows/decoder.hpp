@@ -177,8 +177,22 @@ private:
             checked(type->GetGUID(MF_MT_SUBTYPE, &format), "decoded format");
             if (format != (movie.depth > 8 ? MFVideoFormat_P010 : MFVideoFormat_NV12)) continue;
             checked(decoder->SetOutputType(0, type.Get(), 0), "decoded format");
+            require(keepsSize(type.Get()), "the recording changes its size");
             return;
         }
+    }
+
+    // Everything is measured by the picture in the file's header. A recording that starts over in another size no longer has it.
+    bool keepsSize(IMFMediaType* type) const {
+        UINT32 across = 0, down = 0;
+        checked(MFGetAttributeSize(type, MF_MT_FRAME_SIZE, &across, &down), "decoded format");
+        const UINT32 right = movie.cropX + movie.width, bottom = movie.cropY + movie.height;
+        MFVideoArea shown{};
+        // Without this, all of the picture is shown but for what fills up its last blocks.
+        if (FAILED(type->GetBlob(MF_MT_MINIMUM_DISPLAY_APERTURE, reinterpret_cast<UINT8*>(&shown), sizeof shown, nullptr)))
+            return across >= right && down >= bottom && across - right < 64 && down - bottom < 64;
+        return UINT32(shown.OffsetX.value) == movie.cropX && UINT32(shown.OffsetY.value) == movie.cropY &&
+               UINT32(shown.Area.cx) == movie.width && UINT32(shown.Area.cy) == movie.height;
     }
 
     Surface surface(ComPtr<IMFSample> sample) {

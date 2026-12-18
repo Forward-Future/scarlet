@@ -72,13 +72,14 @@ float2 share(float at, float pair, float from, float to) {
 // Every source pixel counts by its area, or a small picture would shimmer.
 float4 averagedAt(Texture2DArray<float4> from, float2 at, float2 span, float2 texel, float4 area) {
     const float2 inset = min(area.zw * .5, .5), middle = clamp(at, area.xy + inset, area.xy + area.zw - inset);
-    const float2 low = max(middle - span * .5, area.xy), high = min(middle + span * .5, area.xy + area.zw);
+    const float2 low = max(middle - span * .5, area.xy), high = min(middle + span * .5, area.xy + area.zw), start = floor(low);
     const float2 pair = max(ceil((high - low) / 64), 2); // A dot of a picture need not read all of it.
+    const uint2 count = uint2(ceil((high - start) / pair));
     float4 total = 0;
-    [loop] for (float y = floor(low.y); y < high.y; y += pair.y) {
-        const float2 down = share(y, pair.y, low.y, high.y);
-        [loop] for (float x = floor(low.x); x < high.x; x += pair.x) {
-            const float2 across = share(x, pair.x, low.x, high.x);
+    [loop] for (uint y = 0; y < count.y; ++y) {
+        const float2 down = share(start.y + y * pair.y, pair.y, low.y, high.y);
+        [loop] for (uint x = 0; x < count.x; ++x) {
+            const float2 across = share(start.x + x * pair.x, pair.x, low.x, high.x);
             total += linearAt(from, float2(across.y, down.y), texel, area) * (across.x * down.x);
         }
     }

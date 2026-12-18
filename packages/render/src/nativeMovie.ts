@@ -5,7 +5,7 @@ import { writeAvcMovie } from "./avcMovie.js";
 import type { VideoEncoder } from "./encoder.js";
 import { fnum, logReason, logRender, runFfmpeg, settsClock } from "./exec.js";
 import { CaptionPictures } from "./nativeCaptions.js";
-import { nativeFrameBinary, renderFramePlan, UnsupportedPicture, type OutputPlan } from "./nativeFrames.js";
+import { nativeFrameBinary, readyWorker, renderFramePlan, UnsupportedPicture, type OutputPlan } from "./nativeFrames.js";
 import { nativePlan, type NativeRequest } from "./nativePlan.js";
 import type { RenderOptions, RenderResult } from "./render.js";
 import type { SegmentInfo } from "./segmentKey.js";
@@ -158,6 +158,7 @@ export async function nativeMovie(project: Project, timeline: Timeline, range: T
     // A delivery section may start inside a shot. Preserve the individual
     // source seeks, layer windows and local clocks that its cache key describes.
     const frames: NativeRequest["frames"] = [];
+    readyWorker(binary, opts.editorWaiting ? "playback" : "movie", !!nvidiaEncoder(opts.videoEncoder));
     let hasAvcSource = false;
     if (gradedPicture) {
       if (!opts.videoEncoder.nativeHdr || pieces.length !== 1) return;

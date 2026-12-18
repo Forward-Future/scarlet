@@ -3,7 +3,7 @@ import { totalmem } from "node:os";
 import { dirname, join } from "node:path";
 import { isSea } from "node:sea";
 import { promisify } from "node:util";
-import { nativeFrameBinary, releaseIdleFrames } from "@scarlet/render";
+import { nativeFrameBinary, releaseIdleCaptionBrowsers, releaseIdleFrames } from "@scarlet/render";
 import { audioWorker } from "../transcribe/audioWorker.js";
 import { crisperWorker } from "../transcribe/crisperWorker.js";
 import { whisperWorker } from "../transcribe/whisperWorker.js";
@@ -12,7 +12,7 @@ const run = promisify(execFile);
 
 /** Each pool checks its own busy state synchronously. Never stop a process based on a sampled PID. */
 export function releaseIdleHelpers() {
-  return [audioWorker.releaseIdle(), whisperWorker.releaseIdle(), crisperWorker.releaseIdle(), releaseIdleFrames()].some(Boolean);
+  return [audioWorker.releaseIdle(), whisperWorker.releaseIdle(), crisperWorker.releaseIdle(), releaseIdleFrames(), releaseIdleCaptionBrowsers()].some(Boolean);
 }
 
 /**

@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -14,8 +14,10 @@ import {
   closeCaptionBrowsers,
   cssColor,
   cubicBezier,
+  findChrome,
   hasChrome,
   planCaptionCueStates,
+  releaseIdleCaptionBrowsers,
   renderChromeCaptions,
   renderFullCached,
   renderPlaybackSegment,
@@ -29,6 +31,7 @@ import {
   segmentKey,
 } from "./index.js";
 import { mergeCaptionStyle } from "./captionCues.js";
+import { Browser } from "./chromeCdp.js";
 
 const dirs: string[] = [];
 afterEach(() => {
@@ -554,6 +557,76 @@ describe.skipIf(!hasChrome())("Chrome caption rendering integration", () => {
     expect(jpeg.length).toBeGreaterThan(1000);
     expect(jpeg[0]).toBe(0xff);
     expect(jpeg[1]).toBe(0xd8);
+  }, 30_000);
+
+  const spoken = createProject("Spoken", { width: 320, height: 180, fps: 30, aspect: "16:9" });
+  /** One second of three words, each lit as it is said. */
+  const saying = (text: string, captionStyle: object = {}): Timeline => ({
+    ...emptyTimeline(spoken.id),
+    tracks: [{ id: "cap", kind: "caption", name: "Captions", muted: false, hidden: false,
+      captionStyle: { fontSize: 0.1, highlightColor: "#FFCC00", ...captionStyle },
+      clips: [{ id: "c1", kind: "caption", timelineIn: 0, timelineOut: 1, text, enabled: true,
+        words: text.split(" ").map((word, i) => ({ text: word, start: i * 0.3, end: (i + 1) * 0.3 })) }] }],
+  });
+  const drawn = async (timeline: Timeline, fontDirs: string[] = []) => {
+    const { overlays, blurs } = await renderChromeCaptions({
+      timeline, range: { start: 0, end: 1 }, settings: spoken.settings, width: 320, height: 180, fps: 30, sampleRate: 48000,
+      tmp: makeTempDir("scarlet-chrome-cap-drawn-"), fontOpts: { fontDirs }, chromePath: findChrome(), warn: () => {},
+    });
+    return [...overlays.map(({ file, ...at }) => ({ ...at, png: readFileSync(file) })), ...blurs.map(({ maskFile, ...at }) => ({ ...at, png: readFileSync(maskFile) }))];
+  };
+
+  it("needs no Chrome to draw the same words again", async () => {
+    await closeCaptionBrowsers();
+    const launch = vi.spyOn(Browser, "launch");
+    try {
+      const first = await drawn(saying("Only drawn once", { backdropBlur: 8 }));
+      expect(first).toHaveLength(4);
+      expect(new Set(first.map(({ png }) => png.toString("base64"))).size).toBe(4);
+      expect(releaseIdleCaptionBrowsers()).toBe(true);
+      expect(await drawn(saying("Only drawn once", { backdropBlur: 8 }))).toEqual(first);
+      expect(launch).toHaveBeenCalledTimes(1);
+      expect(await drawn(saying("Only drawn twice", { backdropBlur: 8 }))).not.toEqual(first);
+      expect(launch).toHaveBeenCalledTimes(2);
+    } finally {
+      launch.mockRestore();
+    }
+  }, 30_000);
+
+  it.skipIf(!systemFont)("sends Chrome a font once, however many captions are drawn in it", async () => {
+    const fonts = makeTempDir("scarlet-chrome-cap-font-once-");
+    await fs.copyFile(systemFont!.file, path.join(fonts, "BrandSans-Regular" + path.extname(systemFont!.file)));
+    await closeCaptionBrowsers();
+    const send = vi.spyOn(Browser.prototype, "send");
+    try {
+      const inBrand = await drawn(saying("In the brand", { fontFamily: "BrandSans" }), [fonts]);
+      await drawn(saying("And once more", { fontFamily: "BrandSans" }), [fonts]);
+      expect(send.mock.calls.filter(([, params]) => String(params?.expression).includes("data:font/"))).toHaveLength(1);
+      // The page draws in it from the first caption on.
+      await closeCaptionBrowsers();
+      expect(await drawn(saying("In the brand", { fontFamily: "BrandSans" }), [fonts])).toEqual(inBrand);
+      expect(await drawn(saying("In the brand", { fontFamily: "Courier New" }))).not.toEqual(inBrand);
+    } finally {
+      send.mockRestore();
+    }
+  }, 30_000);
+
+  it("keeps one tab ready for the next jump, and nothing after a longer pause", async () => {
+    await closeCaptionBrowsers();
+    const wait = globalThis.setTimeout, closed = vi.spyOn(Browser.prototype, "close"), send = vi.spyOn(Browser.prototype, "send");
+    // The 20 s before most tabs go and the 5 minutes before the last one does, made short.
+    const idle = vi.spyOn(globalThis, "setTimeout").mockImplementation(((run: () => void, ms?: number, ...args: unknown[]) =>
+      wait(run, ms === 20_000 ? 300 : ms === 280_000 ? 600 : ms, ...args)) as typeof setTimeout);
+    const tabsClosed = () => send.mock.calls.filter(([method]) => method === "Target.closeTarget").length;
+    try {
+      await Promise.all(["Three at once", "In three tabs", "One is kept"].map(text => drawn(saying(text))));
+      await until(() => tabsClosed() === 2);
+      expect(closed).not.toHaveBeenCalled();
+      await until(() => closed.mock.calls.length === 1);
+      expect(tabsClosed()).toBe(2);
+    } finally {
+      for (const spy of [idle, closed, send]) spy.mockRestore();
+    }
   }, 30_000);
 
   it("batches long unsegmented ranges with >24 word states into a single ffconcat track cleanly", async () => {

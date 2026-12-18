@@ -132,16 +132,22 @@ class FrameWorker {
     });
     if (bytes) throw new UnsupportedPicture();
   }
+  /** Free for the next request. */
+  wait() {
+    this.busy = false;
+    clearTimeout(this.idle);
+    this.idle = setTimeout(() => this.rest(), 20_000).unref();
+    this.keepAlive(false);
+    serve();
+  }
   /** After 20 seconds without work. The editor's last process stays three minutes, or the next seek would wait for a new one to start. */
   private rest() {
     const editors = [...workers].filter(({ lane }) => lane === "still" || lane === "playback");
     if (editors.length > 1 || editors[0] !== this) return this.stop();
     this.idle = setTimeout(() => this.stop(), 160_000).unref();
-    // A Mac opens its movies again in no time, and hundreds of megabytes are free until then. A graphics card would take as long as a
-    // new process takes, so there only an encoder is given up.
-    if (mac || encoding.has(this)) void this.letGo();
+    void this.letGo();
   }
-  /** Asked for nothing, a helper closes all it has open and refuses. */
+  /** Asked for nothing, a helper closes its movies and its encoder, hundreds of megabytes, and refuses. It keeps the GPU, which takes longest to open. */
   private async letGo() {
     this.busy = true;
     this.deadline = setTimeout(() => this.stop(), 2_000).unref();
@@ -221,15 +227,14 @@ class FrameWorker {
       clearTimeout(this.deadline);
       source?.abort();
       if (feeding) await feeding;
-      this.busy = false;
-      if (!complete || !workers.has(this)) this.stop();
-      else {
+      if (complete && workers.has(this)) {
         this.diagnostic = "";
         // Whatever else it draws, it closes its encoder after that.
         if (!request.avc?.encoder) encoding.delete(this);
-        this.idle = setTimeout(() => this.rest(), 20_000).unref();
-        this.keepAlive(false);
-        serve();
+        this.wait();
+      } else {
+        this.busy = false;
+        this.stop();
       }
     }
   }
@@ -310,10 +315,16 @@ async function nextWorker(binary: string, lane: Lane, encodes: boolean, refused:
   });
 }
 
+/** Have a worker open the GPU while its request is still being planned. Both take about as long. */
+export function readyWorker(binary: string, lane: Lane, encodes = false) {
+  freeWorker(binary, lane, encodes)?.wait();
+}
+
 export async function* renderNativeFrames(project: Project, timeline: Timeline, opts: NativePlanOptions) {
   const binary = nativeFrameBinary();
   if (!binary) throw new UnsupportedPicture();
   opts.signal?.throwIfAborted();
+  readyWorker(binary, opts.check ? "check" : "still");
   const plan = await nativePlan(project, timeline, opts);
   if (!plan) throw new UnsupportedPicture();
   yield* renderFramePlan(binary, { ...plan, ...(opts.check && { check: true }) }, opts.signal);

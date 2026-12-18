@@ -10,7 +10,8 @@
  *
  * Keeps a warm headless Chrome instance pooled across consecutive segments and single frames
  * with an unref'd idle timer and synchronous exit cleanup so previews and exports stay fast
- * without leaving background browsers behind.
+ * without leaving background browsers behind. Pictures drawn lately are kept too, since an edit
+ * seldom changes the words over it.
  */
 import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
@@ -31,10 +32,16 @@ export type CaptionRendererMode = "auto" | "chrome" | "drawtext";
 
 /** Direct cropped PNG overlays up to this count; larger unsegmented ranges batch into `ffconcat` to avoid `EMFILE`. */
 const MAX_DIRECT_OVERLAYS = 24;
-/** Idle milliseconds before a warm caption browser closes itself. */
-const BROWSER_IDLE_MS = 20_000;
+/** Idle milliseconds before a warm caption browser closes all its tabs but one, and before it closes itself. */
+const TABS_IDLE_MS = 20_000;
+const BROWSER_IDLE_MS = 5 * 60_000;
 /** Max warm tabs retained per pooled browser. */
 const MAX_POOLED_TABS = 4;
+/** No caption reaches the network. Chrome draws one as soon as it is asked: a screen's 60 pictures a second made each wait for two or three. */
+const CAPTION_CHROME_ARGS = ["--proxy-server=http://127.0.0.1:1", "--proxy-bypass-list=<-loopback>", "--disable-frame-rate-limit"];
+/** How much of the pictures drawn lately is kept, and for how long: a font can be installed meanwhile. */
+const KEPT_BYTES = 32 * 1024 * 1024;
+const KEPT_MS = 10 * 60_000;
 /** Hold previous highlighted word across micro-pauses up to this duration (seconds) to avoid flicker. */
 const WORD_GAP_HOLD_S = 0.15;
 /** How long Chrome has to answer one request while it draws captions. A Chrome that has stalled never answers. */
@@ -434,21 +441,18 @@ const CAPTION_HOST_HTML = `<!doctype html>
   const wrap = document.getElementById("wrap");
   const pill = document.getElementById("pill");
 
-  async function ensureFont(fontUrl, formatHint) {
-    if (!fontUrl) return null;
-    if (loadedFonts.has(fontUrl)) return loadedFonts.get(fontUrl);
+  window.__scarletCaptionFont = async ({ key, url, format }) => {
     const family = "__ScarletCapFont" + (nextFontId++);
-    const fmt = formatHint ? ' format("' + formatHint + '")' : "";
+    const fmt = format ? ' format("' + format + '")' : "";
     fontStyle.appendChild(document.createTextNode(
-      '@font-face { font-family: "' + family + '"; src: url("' + fontUrl + '")' + fmt + '; font-display: block; }\\n'
+      '@font-face { font-family: "' + family + '"; src: url("' + url + '")' + fmt + '; font-display: block; }\\n'
     ));
-    loadedFonts.set(fontUrl, family);
+    loadedFonts.set(key, family);
     try {
       await document.fonts.load('400 24px "' + family + '"');
     } catch {}
     await document.fonts.ready;
-    return family;
-  }
+  };
 
   function clampBox(rect, pad, W, H, evenAlign) {
     let left = Math.max(0, Math.floor(rect.left - pad));
@@ -468,7 +472,7 @@ const CAPTION_HOST_HTML = `<!doctype html>
   }
 
   window.__scarletRenderCaption = async (spec) => {
-    const customFamily = await ensureFont(spec.fontUrl, spec.fontFormat);
+    const customFamily = loadedFonts.get(spec.fontKey);
     const fallbacks = '-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans CJK SC", "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", sans-serif';
     const families = [];
     if (customFamily) families.push('"' + customFamily + '"');
@@ -584,6 +588,8 @@ interface PooledTab {
   page: CdpPage;
   width: number;
   height: number;
+  /** The font files it has been sent. */
+  fonts: Set<string>;
 }
 
 interface PooledBrowser {
@@ -628,20 +634,32 @@ async function destroyEntry(entry: PooledBrowser): Promise<void> {
 export async function closeCaptionBrowsers(): Promise<void> {
   const entries = [...browserPool.values()];
   browserPool.clear();
+  kept.clear();
+  keptBytes = 0;
   await Promise.all(entries.map(destroyEntry));
+}
+
+/** Close the caption browsers no render is using, to give their memory back. */
+export function releaseIdleCaptionBrowsers(): boolean {
+  const idle = [...browserPool.values()].filter(entry => entry.activeJobs === 0);
+  for (const entry of idle) void destroyEntry(entry);
+  return idle.length > 0;
+}
+
+function takeBrowser(entry: PooledBrowser): PooledBrowser {
+  if (entry.idleTimer) {
+    clearTimeout(entry.idleTimer);
+    entry.idleTimer = undefined;
+  }
+  entry.activeJobs++;
+  entry.browser.hold(true);
+  return entry;
 }
 
 async function acquireBrowser(chromePath: string, signal?: AbortSignal): Promise<PooledBrowser> {
   signal?.throwIfAborted();
   const existing = browserPool.get(chromePath);
-  if (existing && existing.browser.isAlive()) {
-    if (existing.idleTimer) {
-      clearTimeout(existing.idleTimer);
-      existing.idleTimer = undefined;
-    }
-    existing.activeJobs++;
-    return existing;
-  }
+  if (existing && existing.browser.isAlive()) return takeBrowser(existing);
   if (existing) await destroyEntry(existing);
 
   let launching = browserLaunching.get(chromePath);
@@ -651,7 +669,7 @@ async function acquireBrowser(chromePath: string, signal?: AbortSignal): Promise
       const hostFile = path.join(hostDir, "caption-host.html");
       try {
         await fs.writeFile(hostFile, CAPTION_HOST_HTML, "utf8");
-        const browser = await Browser.launch(chromePath, undefined, undefined, ["--proxy-server=http://127.0.0.1:1", "--proxy-bypass-list=<-loopback>"]);
+        const browser = await Browser.launch(chromePath, undefined, undefined, CAPTION_CHROME_ARGS);
         installExitHook();
         const entry: PooledBrowser = {
           chromePath,
@@ -682,12 +700,7 @@ async function acquireBrowser(chromePath: string, signal?: AbortSignal): Promise
     await destroyEntry(entry);
     return acquireBrowser(chromePath, signal);
   }
-  if (entry.idleTimer) {
-    clearTimeout(entry.idleTimer);
-    entry.idleTimer = undefined;
-  }
-  entry.activeJobs++;
-  return entry;
+  return takeBrowser(entry);
 }
 
 function releaseBrowser(entry: PooledBrowser): void {
@@ -699,28 +712,41 @@ function releaseBrowser(entry: PooledBrowser): void {
   idleUntilClosed(entry);
 }
 
-/** Close a warm browser no render is using once it has been idle for a while. */
+function closeTab({ browser }: PooledBrowser, { page }: PooledTab): void {
+  page.dispose?.();
+  if (browser.isAlive()) void browser.send("Target.closeTarget", { targetId: page.targetId }).catch(() => undefined);
+}
+
+/** Close a warm browser no render is using once it has been idle for a while. Most of its tabs go sooner: a jump needs one. */
 function idleUntilClosed(entry: PooledBrowser): void {
   if (entry.activeJobs !== 0 || browserPool.get(entry.chromePath) !== entry) return;
+  entry.browser.hold(false);
   if (entry.idleTimer) clearTimeout(entry.idleTimer);
-  entry.idleTimer = setTimeout(() => {
-    if (entry.activeJobs === 0) void destroyEntry(entry);
-  }, BROWSER_IDLE_MS);
-  entry.idleTimer.unref();
+  const later = (ms: number, work: () => void) => {
+    entry.idleTimer = setTimeout(() => { if (entry.activeJobs === 0) work(); }, ms);
+    entry.idleTimer.unref();
+  };
+  later(TABS_IDLE_MS, () => {
+    // One that never got a tab was started for a render that has been stopped.
+    if (!entry.idleTabs.length) return void destroyEntry(entry);
+    for (const tab of entry.idleTabs.splice(1)) closeTab(entry, tab);
+    later(BROWSER_IDLE_MS - TABS_IDLE_MS, () => void destroyEntry(entry));
+  });
 }
 
 /** A request to Chrome, waited for until it answers, the render is stopped, or its time is up. */
 type Answered = <R>(request: Promise<R>) => Promise<R>;
 
+/** `work` opens its tab with the first picture that has to be drawn. Until then Chrome isn't even started. */
 async function withCaptionTab<T>(
   chromePath: string,
   width: number,
   height: number,
   signal: AbortSignal | undefined,
   callMs: number,
-  work: (browser: Browser, tab: PooledTab, answered: Answered) => Promise<T>,
+  work: (open: () => Promise<{ browser: Browser; tab: PooledTab }>, answered: Answered) => Promise<T>,
 ): Promise<T> {
-  const entry = await acquireBrowser(chromePath, signal);
+  let entry: PooledBrowser | undefined;
   let tab: PooledTab | undefined;
   let broken = false;
   // Chrome answers nothing once it has stalled, and a wait on it alone would never end, whatever stopped the render.
@@ -729,43 +755,42 @@ async function withCaptionTab<T>(
     if (error instanceof Error && error.message === didNotAnswer(callMs)) stalled = true;
     throw error;
   });
-  try {
-    tab = entry.idleTabs.pop();
+  const open = async () => {
+    if (entry && tab) return { browser: entry.browser, tab };
+    const { browser, hostUrl, idleTabs } = entry = await acquireBrowser(chromePath, signal);
+    tab = idleTabs.pop();
     if (!tab) {
-      const page = await answered(openPage(entry.browser, entry.hostUrl, { width, height, scale: 1 }, signal, {
+      const page = await answered(openPage(browser, hostUrl, { width, height, scale: 1 }, signal, {
         // Chrome draws only the front tab of a window for certain, and several sections draw their captions at once.
         newWindow: true,
-        allowRequest: reqUrl => reqUrl === entry.hostUrl || reqUrl.startsWith("data:") || reqUrl === "about:blank",
+        allowRequest: reqUrl => reqUrl === hostUrl || reqUrl.startsWith("data:") || reqUrl === "about:blank",
       }));
-      tab = { page, width, height };
+      tab = { page, width, height, fonts: new Set() };
     } else if (tab.width !== width || tab.height !== height) {
-      await answered(entry.browser.send("Emulation.setDeviceMetricsOverride", {
+      await answered(browser.send("Emulation.setDeviceMetricsOverride", {
         width, height, deviceScaleFactor: 1, mobile: false,
       }, tab.page.sessionId));
       tab.width = width;
       tab.height = height;
     }
-    const result = await work(entry.browser, tab, answered);
+    return { browser, tab };
+  };
+  try {
+    const result = await work(open, answered);
     signal?.throwIfAborted();
     return result;
   } catch (error) {
     broken = true;
     if (signal?.aborted) throw new AbortError();
     // A Chrome that stopped answering is closed, so the next render starts another instead of waiting on this one.
-    if (stalled) await destroyEntry(entry);
+    if (stalled && entry) await destroyEntry(entry);
     throw error;
   } finally {
-    if (tab) {
-      if (!broken && entry.browser.isAlive() && entry.idleTabs.length < MAX_POOLED_TABS) {
-        entry.idleTabs.push(tab);
-      } else {
-        tab.page.dispose?.();
-        if (entry.browser.isAlive()) {
-          void entry.browser.send("Target.closeTarget", { targetId: tab.page.targetId }).catch(() => undefined);
-        }
-      }
+    if (entry) {
+      if (tab && !broken && entry.browser.isAlive() && entry.idleTabs.length < MAX_POOLED_TABS) entry.idleTabs.push(tab);
+      else if (tab) closeTab(entry, tab);
+      releaseBrowser(entry);
     }
-    releaseBrowser(entry);
   }
 }
 
@@ -839,8 +864,7 @@ interface VisibleCaption {
   style: CaptionStyle;
   states: CaptionVisualState[];
   tokens: AlignedCaptionToken[];
-  fontUrl?: string;
-  fontFormat?: string;
+  font?: EmbeddedFont;
   color: CssColorInfo;
   bg?: CssColorInfo;
   outline?: CssColorInfo;
@@ -875,20 +899,24 @@ function fontMimeType(file: string): string {
   }
 }
 
-const fontDataCache = new Map<string, { stamp: string; url: string }>();
+/** A font file for the page. The key stands for all of its bytes. */
+interface EmbeddedFont { key: string; url: string; format?: string }
+
+const fontDataCache = new Map<string, { stamp: string; font: EmbeddedFont }>();
 
 /** Embed a verified local caption font as a cached data URI so Chrome needs no `--allow-file-access-from-files`. */
-function fontDataUrl(file: string): string | undefined {
+function embeddedFont(file: string): EmbeddedFont | undefined {
   try {
     const info = statSync(file);
     if (!info.isFile() || info.size > 32 * 1024 * 1024) return undefined;
     const stamp = `${info.mtimeMs}:${info.size}`;
     const cached = fontDataCache.get(file);
-    if (cached?.stamp === stamp) return cached.url;
-    const url = `data:${fontMimeType(file)};base64,${readFileSync(file).toString("base64")}`;
+    if (cached?.stamp === stamp) return cached.font;
+    const bytes = readFileSync(file), format = fontFormatHint(file);
+    const font = { key: `${createHash("sha256").update(bytes).digest("hex")}.${format}`, url: `data:${fontMimeType(file)};base64,${bytes.toString("base64")}`, format };
     if (fontDataCache.size >= 32) fontDataCache.delete(fontDataCache.keys().next().value!);
-    fontDataCache.set(file, { stamp, url });
-    return url;
+    fontDataCache.set(file, { stamp, font });
+    return font;
   } catch {
     return undefined;
   }
@@ -913,8 +941,7 @@ export function collectVisibleCaptions(opts: Pick<ChromeCaptionOptions, "timelin
       style,
       states,
       tokens,
-      fontUrl: customFont ? fontDataUrl(customFont) : undefined,
-      fontFormat: customFont ? fontFormatHint(customFont) : undefined,
+      font: customFont ? embeddedFont(customFont) : undefined,
       color,
       bg,
       outline,
@@ -940,8 +967,7 @@ function buildRenderSpec(item: VisibleCaption, state: CaptionVisualState, W: num
     width: W,
     height: H,
     fontFamily: style.fontFamily,
-    fontUrl: item.fontUrl ?? null,
-    fontFormat: item.fontFormat ?? null,
+    fontKey: item.font?.key ?? null,
     fontWeight: style.fontWeight ? WEIGHT_MAP[style.fontWeight] : 400,
     fontSizePx,
     colorCss: item.color.css,
@@ -973,18 +999,7 @@ function buildRenderSpec(item: VisibleCaption, state: CaptionVisualState, W: num
   };
 }
 
-/** Generate a minimal transparent PNG of size `width x height` via Chrome for concat gaps. */
-async function captureBlankPng(browser: Browser, tab: PooledTab, box: PixelBox, answered: Answered): Promise<Buffer> {
-  await answered(evaluate(browser, tab.page, `(() => { const p = document.getElementById("pill"); if (p) { p.textContent = ""; p.style.background = "transparent"; p.style.border = "none"; p.style.boxShadow = "none"; p.style.padding = "0"; } })()`));
-  const { data } = await answered(browser.send("Page.captureScreenshot", {
-    format: "png",
-    optimizeForSpeed: true,
-    captureBeyondViewport: false,
-    fromSurface: true,
-    clip: { x: box.x, y: box.y, width: box.width, height: box.height, scale: 1 },
-  }, tab.page.sessionId)) as { data: string };
-  return Buffer.from(data, "base64");
-}
+const CLEAR_PAGE = `(() => { const p = document.getElementById("pill"); if (p) { p.textContent = ""; p.style.background = "transparent"; p.style.border = "none"; p.style.boxShadow = "none"; p.style.padding = "0"; } })()`;
 
 function unionBox(boxes: readonly PixelBox[]): PixelBox {
   let left = Infinity;
@@ -1004,6 +1019,36 @@ function escapeConcatPath(file: string): string {
   return file.replace(/\\/g, "/").replace(/'/g, "'\\''");
 }
 
+const digest = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
+
+interface KeptPicture { png: Buffer; box: PixelBox; at: number }
+/** Pictures drawn lately, whichever hasn't been used for longest first. */
+const kept = new Map<string, KeptPicture>();
+let keptBytes = 0;
+const size = ({ png }: KeptPicture) => png.length + 512;
+
+function forget(key: string): KeptPicture | undefined {
+  const picture = kept.get(key);
+  if (picture && kept.delete(key)) keptBytes -= size(picture);
+  return picture;
+}
+
+function keep(key: string, picture: KeptPicture): KeptPicture {
+  forget(key);
+  kept.set(key, picture);
+  keptBytes += size(picture);
+  for (const old of kept.keys()) {
+    if (keptBytes <= KEPT_BYTES) break;
+    forget(old);
+  }
+  return picture;
+}
+
+function recall(key: string): KeptPicture | undefined {
+  const picture = forget(key);
+  return picture && Date.now() - picture.at < KEPT_MS ? keep(key, picture) : undefined;
+}
+
 /**
  * Render all visible caption clips in `range` using headless Chrome into transparent PNGs in `tmp`.
  * Automatically batches large unsegmented state counts into per-track `ffconcat` streams so FFmpeg
@@ -1020,37 +1065,64 @@ export async function renderChromeCaptions(opts: ChromeCaptionOptions): Promise<
   const overlays: CaptionOverlayEntry[] = [];
   const concatTracks: CaptionConcatTrack[] = [];
 
-  await withCaptionTab(chromePath, W, H, signal, opts.callTimeoutMs ?? CAPTION_CALL_MS, async (browser, tab, answered) => {
-    let fileIndex = 0;
-    const pngByHash = new Map<string, { file: string; box: PixelBox }>();
-    const maskByHash = new Map<string, { file: string; box: PixelBox }>();
-
-    const captureGlassMask = async (item: VisibleCaption, refState: CaptionVisualState) => {
-      const glassBlur = item.style.backdropBlur ?? 0;
-      if (!(glassBlur > 0)) return;
-      const maskSpec = buildRenderSpec(item, { ...refState, opacity: 1, translateYEm: 0, scale: 1 }, W, H, settings, true);
-      const maskKey = createHash("sha256").update(JSON.stringify(maskSpec)).digest("hex");
-      const sigma = Math.max(0.5, Number(((glassBlur * H) / 1080).toFixed(2)));
-      const cachedMask = maskByHash.get(maskKey);
-      if (cachedMask) {
-        blurs.push({ maskFile: cachedMask.file, box: cachedMask.box, sigma, start: item.placement.pos, end: item.placement.pos + item.placement.vis });
-        return;
+  await withCaptionTab(chromePath, W, H, signal, opts.callTimeoutMs ?? CAPTION_CALL_MS, async (open, answered) => {
+    type Spec = ReturnType<typeof buildRenderSpec>;
+    /** Put a caption on the page. */
+    const layOut = async ({ font }: VisibleCaption, spec: Spec) => {
+      const { browser, tab } = await open();
+      if (font && !tab.fonts.has(font.key)) {
+        await answered(evaluate(browser, tab.page, `window.__scarletCaptionFont(${JSON.stringify(font)})`));
+        tab.fonts.add(font.key);
       }
-      const maskLayout = await answered(evaluate<{ drawBox: PixelBox | null; pillBox: PixelBox | null }>(
-        browser, tab.page, `window.__scarletRenderCaption(${JSON.stringify(maskSpec)})`,
+      return answered(evaluate<{ drawBox: PixelBox | null; pillBox: PixelBox | null }>(
+        browser, tab.page, `window.__scarletRenderCaption(${JSON.stringify(spec)})`,
       ));
-      if (!maskLayout?.pillBox) return;
-      const { data: maskData } = await answered(browser.send("Page.captureScreenshot", {
+    };
+    const capture = async (box: PixelBox) => {
+      const { browser, tab } = await open();
+      const { data } = await answered(browser.send("Page.captureScreenshot", {
         format: "png",
         optimizeForSpeed: true,
         captureBeyondViewport: false,
         fromSurface: true,
-        clip: { ...maskLayout.pillBox, scale: 1 },
+        clip: { ...box, scale: 1 },
       }, tab.page.sessionId)) as { data: string };
-      const maskFile = path.join(tmp, `caption-mask-${fileIndex++}.png`);
-      await fs.writeFile(maskFile, Buffer.from(maskData, "base64"));
-      maskByHash.set(maskKey, { file: maskFile, box: maskLayout.pillBox });
-      blurs.push({ maskFile, box: maskLayout.pillBox, sigma, start: item.placement.pos, end: item.placement.pos + item.placement.vis });
+      return Buffer.from(data, "base64");
+    };
+    /** Where a caption is, in whole pixels. */
+    const measure = async (item: VisibleCaption, spec: Spec) => {
+      const key = digest([chromePath, "measure", spec]);
+      const known = recall(key);
+      if (known) return known.box;
+      const box = (await layOut(item, spec))?.drawBox;
+      return box && keep(key, { box, png: Buffer.alloc(0), at: Date.now() }).box;
+    };
+    const files = new Map<string, { file: string; box: PixelBox }>();
+    /** A file with the caption on it, cut to what `area` says. One drawn before is used again. Nothing when none of it shows. */
+    const picture = async (item: VisibleCaption, spec: Spec, area: "drawBox" | "pillBox" | PixelBox, name = "caption") => {
+      const key = digest([chromePath, area, spec]);
+      const made = files.get(key);
+      if (made) return made;
+      let drawn = recall(key);
+      if (!drawn) {
+        const layout = await layOut(item, spec);
+        const box = typeof area === "string" ? layout?.[area] : area;
+        if (!box) return;
+        drawn = keep(key, { box, png: await capture(box), at: Date.now() });
+      }
+      const result = { file: path.join(tmp, `${name}-${files.size}.png`), box: drawn.box };
+      await fs.writeFile(result.file, drawn.png);
+      files.set(key, result);
+      return result;
+    };
+
+    const captureGlassMask = async (item: VisibleCaption, refState: CaptionVisualState) => {
+      const glassBlur = item.style.backdropBlur ?? 0;
+      if (!(glassBlur > 0)) return;
+      const mask = await picture(item, buildRenderSpec(item, { ...refState, opacity: 1, translateYEm: 0, scale: 1 }, W, H, settings, true), "pillBox", "caption-mask");
+      if (!mask) return;
+      const sigma = Math.max(0.5, Number(((glassBlur * H) / 1080).toFixed(2)));
+      blurs.push({ maskFile: mask.file, box: mask.box, sigma, start: item.placement.pos, end: item.placement.pos + item.placement.vis });
     };
 
     if (!useConcat) {
@@ -1059,28 +1131,10 @@ export async function renderChromeCaptions(opts: ChromeCaptionOptions): Promise<
         for (const state of item.states) {
           signal?.throwIfAborted();
           if (state.opacity <= 0.01) continue;
-          const spec = buildRenderSpec(item, state, W, H, settings, false);
-          const key = createHash("sha256").update(JSON.stringify(spec)).digest("hex");
-          const cached = pngByHash.get(key);
-          if (cached) {
-            overlays.push({ file: cached.file, x: cached.box.x, y: cached.box.y, start: state.start, end: state.end, trackIndex: item.trackIndex, box: cached.box });
-          } else {
-            const layout = await answered(evaluate<{ drawBox: PixelBox | null; pillBox: PixelBox | null }>(
-              browser, tab.page, `window.__scarletRenderCaption(${JSON.stringify(spec)})`,
-            ));
-            if (!layout?.drawBox) continue;
-            const { data } = await answered(browser.send("Page.captureScreenshot", {
-              format: "png",
-              optimizeForSpeed: true,
-              captureBeyondViewport: false,
-              fromSurface: true,
-              clip: { ...layout.drawBox, scale: 1 },
-            }, tab.page.sessionId)) as { data: string };
-            const file = path.join(tmp, `caption-${fileIndex++}.png`);
-            await fs.writeFile(file, Buffer.from(data, "base64"));
-            pngByHash.set(key, { file, box: layout.drawBox });
-            overlays.push({ file, x: layout.drawBox.x, y: layout.drawBox.y, start: state.start, end: state.end, trackIndex: item.trackIndex, box: layout.drawBox });
-          }
+          const drawn = await picture(item, buildRenderSpec(item, state, W, H, settings, false), "drawBox");
+          if (!drawn) continue;
+          const { file, box } = drawn;
+          overlays.push({ file, x: box.x, y: box.y, start: state.start, end: state.end, trackIndex: item.trackIndex, box });
           if (!glassCaptured) {
             glassCaptured = true;
             await captureGlassMask(item, state);
@@ -1108,17 +1162,20 @@ export async function renderChromeCaptions(opts: ChromeCaptionOptions): Promise<
         signal?.throwIfAborted();
         const probeState = item.states.find(s => s.opacity > 0.01) ?? item.states[0];
         if (!probeState) continue;
-        const spec = buildRenderSpec(item, { ...probeState, opacity: 1, translateYEm: 0, scale: 1 }, W, H, settings, false);
-        const layout = await answered(evaluate<{ drawBox: PixelBox | null; pillBox: PixelBox | null }>(
-          browser, tab.page, `window.__scarletRenderCaption(${JSON.stringify(spec)})`,
-        ));
-        if (layout?.drawBox) cueBoxes.push(layout.drawBox);
+        const cueBox = await measure(item, buildRenderSpec(item, { ...probeState, opacity: 1, translateYEm: 0, scale: 1 }, W, H, settings, false));
+        if (cueBox) cueBoxes.push(cueBox);
         await captureGlassMask(item, probeState);
       }
       if (!cueBoxes.length) continue;
       const box = unionBox(cueBoxes);
-      const blankFile = path.join(tmp, `caption-blank-${trackIdx}.png`);
-      await fs.writeFile(blankFile, await captureBlankPng(browser, tab, box, answered));
+      const blankFile = path.join(tmp, `caption-blank-${trackIdx}.png`), blankKey = digest([chromePath, "blank", box.width, box.height]);
+      let blank = recall(blankKey);
+      if (!blank) {
+        const { browser, tab } = await open();
+        await answered(evaluate(browser, tab.page, CLEAR_PAGE));
+        blank = keep(blankKey, { box, png: await capture(box), at: Date.now() });
+      }
+      await fs.writeFile(blankFile, blank.png);
 
       // Map each output frame 0..totalFrames-1 to a PNG file (last cue wins if overlapping on same track).
       const frameFiles = new Array<string>(totalFrames).fill(blankFile);
@@ -1129,23 +1186,8 @@ export async function renderChromeCaptions(opts: ChromeCaptionOptions): Promise<
           const fStart = Math.max(0, Math.ceil((state.start - FRAME_SLACK) * fps));
           const fEnd = Math.min(totalFrames, Math.ceil((state.end - FRAME_SLACK) * fps));
           if (fEnd <= fStart) continue;
-          const spec = buildRenderSpec(item, state, W, H, settings, false);
-          const key = createHash("sha256").update(JSON.stringify([box, spec])).digest("hex");
-          let file = pngByHash.get(key)?.file;
-          if (!file) {
-            await answered(evaluate(browser, tab.page, `window.__scarletRenderCaption(${JSON.stringify(spec)})`));
-            const { data } = await answered(browser.send("Page.captureScreenshot", {
-              format: "png",
-              optimizeForSpeed: true,
-              captureBeyondViewport: false,
-              fromSurface: true,
-              clip: { ...box, scale: 1 },
-            }, tab.page.sessionId)) as { data: string };
-            file = path.join(tmp, `caption-${fileIndex++}.png`);
-            await fs.writeFile(file, Buffer.from(data, "base64"));
-            pngByHash.set(key, { file, box });
-          }
-          for (let f = fStart; f < fEnd; f++) frameFiles[f] = file;
+          const drawn = await picture(item, buildRenderSpec(item, state, W, H, settings, false), box);
+          if (drawn) frameFiles.fill(drawn.file, fStart, fEnd);
         }
       }
 

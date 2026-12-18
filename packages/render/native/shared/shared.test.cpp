@@ -1,6 +1,7 @@
 // Checks for the code both workers share. They need no codec and no GPU, so they run on any machine.
 #include "library.hpp"
 #include "prores.hpp"
+#include <atomic>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>

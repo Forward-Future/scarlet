@@ -468,7 +468,7 @@ export function renderRoutes(ctx: Ctx) {
       if (!reader) return c.json({ render }, 201);
       reader.id = render.id;
       const respond = (response: Response) => {
-        if (response.ok && !playbackSection && process.platform === "darwin" && nativePictureKey("", { engine: render.engine, hwaccel: render.hwaccel })) {
+        if (response.ok && !playbackSection && nativePictureKey("", { engine: render.engine, hwaccel: render.hwaccel })) {
           response.headers.set("X-Scarlet-Playback-Windows", "1");
         }
         return response;

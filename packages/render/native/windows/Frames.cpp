@@ -268,16 +268,24 @@ private:
 
 struct Renderer {
     Media media;
-    Library<Media> library{media};
+    std::optional<Library<Media>> library{std::in_place, media};
     std::unique_ptr<Compositor> compositor;
     std::unique_ptr<MovieWriter> movie;
 
     explicit Renderer(UINT maker = 0) : media(maker) {}
 
+    // Keep only the GPU open.
+    void rest() {
+        movie.reset();
+        compositor.reset();
+        library.emplace(media);
+        media.rest();
+    }
+
     // False if the request needs another of this computer's GPUs.
     bool render(const Request& request) {
-        library.plan(request);
-        library.advance(0); // Recordings open on their own threads while the rest starts here.
+        library->plan(request);
+        library->advance(0); // Recordings open on their own threads while the rest starts here.
         Device& device = media.device();
         const bool encodes = request.output == Request::Output::Avc;
         if (encodes && request.encode.maker && request.encode.maker != device.maker) return false;
@@ -287,9 +295,9 @@ struct Renderer {
         }
         if (!compositor) compositor = std::make_unique<Compositor>(device);
         compositor->prepare(request);
-        if (encodes) movie->render(*compositor, library, request);
+        if (encodes) movie->render(*compositor, *library, request);
         else {
-            Readback(device, media.images(), request).render(*compositor, library);
+            Readback(device, media.images(), request).render(*compositor, *library);
             movie.reset(); // This worker draws stills now, and drivers limit how many encoders can be open.
         }
         return true;
@@ -305,9 +313,16 @@ int main() {
         return 1;
     }
     auto renderer = std::make_unique<Renderer>();
+    constexpr uint32_t nothing = 0;
     std::string line;
     while (std::getline(std::cin, line)) {
         try {
+            if (line == "{}") { // Asked for nothing, it rests. The answer is that of a refusal.
+                if (renderer) renderer->rest();
+                std::fputs("Scarlet frames: resting\n", stderr);
+                write(&nothing, 4);
+                continue;
+            }
             const Request request(line);
             if (!renderer) renderer = std::make_unique<Renderer>();
             if (!renderer->render(request)) {
@@ -317,8 +332,7 @@ int main() {
         } catch (const std::exception& error) {
             std::fprintf(stderr, "Scarlet frames: %s\n", error.what());
             renderer.reset(); // Also recovers from a GPU that was reset or removed.
-            constexpr uint32_t failed = 0;
-            write(&failed, 4);
+            write(&nothing, 4);
         }
     }
     renderer.reset();

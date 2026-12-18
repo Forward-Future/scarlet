@@ -25,6 +25,12 @@ struct Media {
 
     uint64_t memory() { return std::clamp<uint64_t>(device().memory / 8, 512ull << 20, 3ull << 30); }
 
+    // Once nothing is open any more: give back the rest too, except for the GPU.
+    void rest() {
+        uploads.clear();
+        device().rest();
+    }
+
     IWICImagingFactory* images() {
         std::call_once(firstImage, [this] {
             checked(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&factory)), "image support");

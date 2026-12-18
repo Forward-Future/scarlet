@@ -213,7 +213,6 @@ it("progressive playback sends the prefix before publication and keeps later rea
   const ticket = "ad02aef5-6c3d-4407-bc3a-a99365538ff4";
   ctx.repos.settings.update({ render: { engine: "scarlet", hwaccel: "auto" } });
   vi.stubEnv("SCARLET_NATIVE_FRAMES", process.execPath);
-  const windows = process.platform === "darwin" ? "1" : null;
   const request = vi.spyOn(ctx.renders, "request");
   const render = vi.spyOn(ctx.render, "renderPlaybackSegment").mockImplementation(async (_p, _t, _r, _c, file, opts) => {
     const source = Buffer.from("first");
@@ -229,7 +228,7 @@ it("progressive playback sends the prefix before publication and keeps later rea
     const response = await progressiveRequest("&ticket=" + ticket, stop);
     expect(response.headers.get("X-Scarlet-Progressive")).toBe("1");
     expect(response.headers.get("Content-Type")).toBe("video/mp4");
-    expect(response.headers.get("X-Scarlet-Playback-Windows")).toBe(windows);
+    expect(response.headers.get("X-Scarlet-Playback-Windows")).toBe("1");
     expect(response.headers.get("Access-Control-Expose-Headers")).toContain("X-Scarlet-Playback-Windows");
     expect(response.headers.has("Content-Length")).toBe(false);
     const reader = response.body!.getReader();
@@ -252,7 +251,7 @@ it("progressive playback sends the prefix before publication and keeps later rea
     await settle();
     const warm = await progressiveRequest("&ticket=" + ticket);
     expect(warm.headers.has("X-Scarlet-Progressive")).toBe(false);
-    expect(warm.headers.get("X-Scarlet-Playback-Windows")).toBe(windows);
+    expect(warm.headers.get("X-Scarlet-Playback-Windows")).toBe("1");
     expect(await warm.text()).toBe("firstsecondtail");
     expect(render).toHaveBeenCalledOnce();
     ctx.repos.settings.update({ render: { hwaccel: "none" } });
