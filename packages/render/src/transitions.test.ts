@@ -501,7 +501,7 @@ describe("transitions", () => {
     // Fifteen pictures, each a bar four columns wider than the one before. In half a second they start half way between
     // two frames of the video, and here come a tick early, as a program that rounds down writes them. In a whole one each
     // stays for two frames, and here the file's clock ticks once for each.
-    for (const [duration, clock] of [[0.5, ["-enc_time_base", "1:15360", "-bsf:v", "setts=ts=TS-gt(N\\,0)"]], [1, ["-video_track_timescale", "15"]]] as const) {
+    for (const [duration, clock] of [[0.5, ["-fps_mode", "passthrough", "-enc_time_base", "1:15360", "-bsf:v", "setts=ts=TS-gt(N\\,0)"]], [1, ["-video_track_timescale", "15"]]] as const) {
       const pack = path.join(dir, `steps-${packMode}-${duration}.mov`), bar = "'if(lt(X,4*(N+1)),255,0)'", stays = duration * 2;
       await runCapture(resolveFfmpeg(), ["-hide_banner", "-nostdin", "-loglevel", "error", "-y", "-f", "lavfi", "-i", `color=c=black:s=64x64:r=${15 / duration}:d=${duration},` +
         (packMode === "alpha" ? `format=rgba,geq=r=0:g=255:b=0:a=${bar}` : `format=rgb24,geq=r=${bar}:g=${bar}:b=${bar}`), "-c:v", "png", ...clock, pack]);
@@ -710,7 +710,8 @@ describe("transitions", () => {
       transitionIn: { type: "pack", duration: 1, direction: "left", packId: "txp_swipe", packName: "Swipe", packMode: "alpha" } })]);
     const swipe = path.join(packs, "txp_swipe.mov");
     const list = (...ids: string[]) => fs.writeFile(path.join(packs, "index.json"), JSON.stringify(ids.map(id => ({ id, path: `${id}.mov` }))));
-    const arrives = async () => { await fs.copyFile(green, swipe); await list("txp_swipe"); };
+    // Written anew: on Windows a copy keeps the time of its original, and a pack from the same time is the same pack.
+    const arrives = async () => { await fs.writeFile(swipe, await fs.readFile(green)); await list("txp_swipe"); };
     const goes = async () => { await fs.rm(swipe, { force: true }); await list(); };
     /** `meanwhile`: once the sections have their names, before any is drawn. */
     const draw = async (meanwhile?: () => Promise<void>) => {
@@ -830,7 +831,7 @@ describe("takes on a clock that counts frames", () => {
     const record = async (name: string, filter = "", sound = 0, fps = 60) => {
       const file = `${name}-${rate}.${ending}`;
       await runCapture(resolveFfmpeg(), ["-hide_banner", "-nostdin", "-loglevel", "error", "-y", "-f", "lavfi", "-i", `color=c=black:s=64x64:r=${rate}:d=1,geq=lum='16+7*N':cb=128:cr=128${filter}`,
-        ...sound ? ["-f", "lavfi", "-i", `anullsrc=r=48000:cl=mono:d=${sound}`, "-c:a", "pcm_s16le"] : [], ...filter ? ["-fps_mode", "passthrough"] : [],
+        ...sound ? ["-f", "lavfi", "-i", `anullsrc=r=48000:cl=mono:d=${sound}`, "-c:a", "alac"] : [], ...filter ? ["-fps_mode", "passthrough"] : [],
         ...ending === "avi" ? ["-c:v", "mpeg4", "-q:v", "2"] : ["-c:v", "libx264", "-qp", "0", "-pix_fmt", "yuv420p", "-video_track_timescale", String(rate)], path.join(dir, file)]);
       const timed: Project = createProject("Timed", { width: 64, height: 64, fps, aspect: "custom" }), probe = await probeMedia(path.join(dir, file));
       timed.media = [{ id: name, kind: "video", name, path: file, ...probeToAssetFields(probe), previewClock: probe.previewClock }];

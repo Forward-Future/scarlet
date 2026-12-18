@@ -709,7 +709,7 @@ async function writeFilterGraph(
       chain.push(...pictureFilters);
       // As for a photo, fit the held frame once. Fades and transitions still run on the clip's clock below.
       const fittedOnce = (opaque || Boolean(heldStatic)) && !tf.base.shadow && !tf.base.borderWidth && !tf.mask && !isAnimatedTransform(tf);
-      const fit = transformChain(tf, W, H, { tenBit, opaque, singleFrame: opts.singleFrame || fittedOnce, name: () => `round${labelN++}` }, frameAspect);
+      const fit = transformChain(tf, W, H, { tenBit, opaque, singleFrame: opts.singleFrame || fittedOnce, name: () => `round${labelN++}`, old }, frameAspect);
       if (fittedOnce) chain.push(...fit);
       if (!opts.singleFrame) {
         chain.push("loop=loop=-1:size=1:start=0", "settb=AVTB", `setpts=N/${fnum(fps)}/TB`, `fps=${fnum(fps)}`, loopTrim);
@@ -772,7 +772,7 @@ async function writeFilterGraph(
       chain.push(...(held && !fittedOnce ? dress : large));
       // A still's pixel-aspect tag is ignored as image viewers do, so the fit and the cover check agree.
       if (still) chain.push("setsar=1");
-      chain.push(...transformChain(tf, W, H, { tenBit, opaque, copyOpaque: !!copyOpaque, singleFrame: opts.singleFrame || fittedOnce, name: () => `round${labelN++}`, colors: small }, frameAspect));
+      chain.push(...transformChain(tf, W, H, { tenBit, opaque, copyOpaque: !!copyOpaque, singleFrame: opts.singleFrame || fittedOnce, name: () => `round${labelN++}`, colors: small, old }, frameAspect));
       if (copyOpaque?.crop) chain.push(copyOpaque.crop);
       if (fittedOnce) chain.push(...repeat, ...clipTime);
     }
