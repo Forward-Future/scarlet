@@ -6,7 +6,7 @@
  */
 import { open, stat } from "node:fs/promises";
 import type { MediaAsset, SourceWindow, TimeRange } from "@scarlet/timeline";
-import { LOCAL_MEDIA_INPUT, ffSeconds, fnum, logReason, logRender, resolveFfprobe, runCapture } from "./exec.js";
+import { LOCAL_MEDIA_INPUT, ffSeconds, fnum, forgetsRate, logReason, logRender, resolveFfprobe, runCapture } from "./exec.js";
 import { seekInput } from "./matroskaSeek.js";
 import { rangeInput } from "./mediaInput.js";
 import { isPictureRate, parseRate, probeMedia, type FfprobeOutput, type ProbeResult } from "./probe.js";
@@ -472,8 +472,10 @@ export async function sampledInput(file: string, range: TimeRange, rate: number,
   // the file shows it.
   const seconds = Math.max(0, (held ? Math.min(range.end, showsUntil(probe!, probe)) : range.end) - range.start), ticks = Math.ceil(seconds * rate - 1e-6);
   const half = opts.round ? "" : `+round(${halfTick(rate)}/TB)`;
-  return { early: true, input: fromKey(file, from), sample: [`trim=end=${fnum(lead + seconds)}`, ...(held
-    ? ["settb=AVTB", `setpts='max(0,${shift})${half}'`, "tpad=stop_mode=clone:stop=1", `fps=${rate}:round=down:start_time=0:eof_action=pass`, `tpad=stop_mode=clone:stop=${ticks}`]
+  // An FFmpeg that forgets the rate gives one picture more no time, so there the last goes on for the whole stretch before that.
+  const early = held && await forgetsRate(opts.ffmpegPath);
+  return { early: true, input: fromKey(file, from), sample: [...(early ? ["tpad=stop_mode=clone:stop=-1"] : []), `trim=end=${fnum(lead + seconds)}`, ...(held
+    ? ["settb=AVTB", `setpts='max(0,${shift})${half}'`, ...(early ? [] : ["tpad=stop_mode=clone:stop=1"]), `fps=${rate}:round=down:start_time=0:eof_action=pass`, `tpad=stop_mode=clone:stop=${ticks}`]
     : [`setpts=${shift}`, `${sample}:start_time=0`]), `trim=end_frame=${ticks}`].join(",") };
 }
 
