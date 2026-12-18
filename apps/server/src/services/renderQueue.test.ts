@@ -2463,13 +2463,77 @@ function animatedCameraVersion() {
   return storeVersion(ctx, project.id, timeline, { parent: version }).version;
 }
 
+it("draws with the engine the editor chose, FFmpeg by default, and keeps their files apart", async () => {
+  const { ctx } = workspace;
+  onTestFinished(() => { vi.unstubAllEnvs(); });
+  vi.stubEnv("SCARLET_NATIVE_FRAMES", process.execPath);
+  const encode = vi.spyOn(ctx.render, "renderFullCached").mockImplementation(async (_p, _t, _cache, file) => { writeFileSync(file, "movie"); });
+  const exporting = { ...section(), version: animatedCameraVersion(), kind: "export" as const, quality: "delivery" as const, range: null };
+  const make = async (input: Parameters<typeof ctx.renders.request>[0] = exporting) => {
+    const { id } = ctx.renders.request(input);
+    await settle();
+    return ctx.repos.renders.get(id)!;
+  };
+  const ffmpeg = await make();
+  expect(ffmpeg.engine).toBeUndefined();
+  expect(encode.mock.lastCall?.[4].engine).toBeUndefined();
+
+  ctx.repos.settings.update({ render: { engine: "scarlet" } });
+  const scarlet = await make();
+  expect(scarlet).toMatchObject({ state: "done", engine: "scarlet" });
+  expect(scarlet.id).not.toBe(ffmpeg.id);
+  expect(scarlet.previewContentKey).not.toBe(ffmpeg.previewContentKey);
+  expect(encode.mock.lastCall?.[4].engine).toBe("scarlet");
+  expect(encode).toHaveBeenCalledTimes(2);
+
+  // Scarlet's engine needs the graphics chip. Without it FFmpeg draws, and the choice is kept for later.
+  ctx.repos.settings.update({ render: { hwaccel: "none" } });
+  expect((await make()).engine).toBeUndefined();
+  expect(ctx.settings().render.engine).toBe("scarlet");
+
+  // Going back finds the file FFmpeg already made.
+  ctx.repos.settings.update({ render: { engine: "ffmpeg", hwaccel: "auto" } });
+  const count = encode.mock.calls.length;
+  expect((await make()).id).toBe(ffmpeg.id);
+  expect(encode).toHaveBeenCalledTimes(count);
+
+  // HDR sections are chosen by their encoder, so the whole preview has to name the engine too.
+  const hdr = { ...exporting, kind: "full" as const, quality: "preview" as const, hdrPreview: true as const };
+  const keys = (["ffmpeg", "scarlet"] as const).map(engine => {
+    ctx.repos.settings.update({ render: { engine } });
+    return computeRenderContentKey(ctx, new Map(), ctx.repos.projects.get(project.id)!, hdr);
+  });
+  expect(keys[0]).toBeTruthy();
+  expect(keys[1]).not.toBe(keys[0]);
+});
+
+it("finishes an export an earlier Scarlet queued with its own engine", async () => {
+  const { ctx } = workspace;
+  onTestFinished(() => { vi.unstubAllEnvs(); });
+  vi.stubEnv("SCARLET_NATIVE_FRAMES", process.execPath);
+  const encode = vi.spyOn(ctx.render, "renderFullCached").mockImplementation(async (_p, _t, _cache, file) => { writeFileSync(file, "movie"); });
+  const input = { ...section(), version: animatedCameraVersion(), kind: "export" as const, quality: "delivery" as const, range: null };
+  const { id } = ctx.renders.request(input);
+  await settle();
+  const current = ctx.repos.renders.get(id)!;
+  // That build picked Scarlet's engine by itself, and saved nothing about it with the job.
+  const earlier = computeRenderContentKey(ctx, new Map(), ctx.repos.projects.get(project.id)!, input, { ...current, engine: "scarlet" });
+  expect(earlier).not.toBe(current.previewContentKey);
+  ctx.repos.renders.put({ ...current, previewContentKey: earlier, state: "queued", queuePid: undefined });
+  ctx.renders.recover();
+  await settle();
+  expect(ctx.repos.renders.get(id)).toMatchObject({ state: "done", previewContentKey: current.previewContentKey });
+  expect(encode).toHaveBeenCalledTimes(2);
+  expect(encode.mock.lastCall?.[4].engine).toBeUndefined();
+});
+
 it.each([
   { from: "native", changed: false }, { from: "FFmpeg", changed: false },
   { from: "native", changed: true }, { from: "FFmpeg", changed: true },
 ])("rechecks an interrupted export after switching from $from (source changed: $changed)", async ({ from, changed }) => {
   const { ctx } = workspace;
   onTestFinished(() => { vi.unstubAllEnvs(); });
-  ctx.repos.settings.update({ render: { hwaccel: "auto" } });
+  ctx.repos.settings.update({ render: { engine: "scarlet", hwaccel: "auto" } });
   vi.stubEnv("SCARLET_NATIVE_FRAMES", from === "native" ? process.execPath : "off");
   const input = { ...section(), version: animatedCameraVersion(), kind: "export" as const, range: null };
   const media = ctx.paths.media(project.id);
@@ -2594,7 +2658,7 @@ it.each([
 ])("rebuilds a queued export that used the old speed ramp timing ($before to $now)", async ({ before, now }) => {
   const { ctx } = workspace;
   onTestFinished(() => { vi.unstubAllEnvs(); });
-  ctx.repos.settings.update({ render: { hwaccel: "auto" } });
+  ctx.repos.settings.update({ render: { engine: "scarlet", hwaccel: "auto" } });
   const renderer = (name: string) => vi.stubEnv("SCARLET_NATIVE_FRAMES", name === "native" ? process.execPath : "off");
   renderer(now);
   ctx.repos.projects.putMedia(project.id, { id: "camera", kind: "video", name: "Camera", path: "camera.mp4",

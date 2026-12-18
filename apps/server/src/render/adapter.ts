@@ -19,6 +19,7 @@
  * or colour clips (gaps render black/silent).
  */
 import { audioMapArgs, LOCAL_MEDIA_INPUT, extractWaveformFull as decodeWaveform, hashFile, logReason, logRender, mediaFilePath, renderPlaybackSegment, type LogConversion, type SdrLook, type WaveformCache as BinaryWaveformCache } from "@scarlet/render";
+import type { RenderEngine } from "@scarlet/shared";
 import type { MediaAsset, MediaClip, MediaKind, Project, Timeline, TimeRange } from "@scarlet/timeline";
 import { clipEnd, pictureOrder, timelineDuration, timelineToSource } from "@scarlet/timeline";
 import { ffmpeg, ffmpegPosition, ffprobe } from "./ffmpeg.js";
@@ -79,6 +80,8 @@ export interface RenderOptions {
   /** Caption renderer mode: "auto" (Chrome with drawtext fallback), "chrome", or "drawtext". */
   captionRenderer?: "auto" | "chrome" | "drawtext";
   hwaccel?: "none" | "auto" | "nvenc" | "qsv" | "videotoolbox";
+  /** What draws the picture. FFmpeg when left out. */
+  engine?: RenderEngine;
   onProgress?: (p: number) => void;
   /** Called once for each thing the renderer couldn't do as asked and worked around: a missing source, an unsupported effect. */
   onWarning?: (message: string) => void;

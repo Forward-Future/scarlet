@@ -1284,6 +1284,8 @@ export class ScarletClient extends ClientTransport {
       transcriptionIssue?: string;
       elevenLabsTranscription?: ElevenLabsTranscriptionSetup;
       telemetryUnavailable?: TelemetryUnavailable;
+      /** True when this computer can run Scarlet's own rendering engine. Old engines omit it. */
+      scarletEngineAvailable?: boolean;
       /** Count of real human editing requests across the library (capped at 3), excluding the pre-seeded sample task. */
       editorRequests?: number;
       /** Pre-seeded sample thread ID, when the built-in sample project exists in this library. */

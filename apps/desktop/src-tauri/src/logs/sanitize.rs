@@ -265,8 +265,8 @@ fn support_field(key: &str, value: &str) -> Option<String> {
         "cpu_model" | "chip" => HARDWARE.is_match(value),
         // A file's format as FFmpeg names it (`[media] format codec=h264 profile="High 4:2:2" pix_fmt=yuv422p10le`), what a
         // long FFmpeg run made and how (`makes=image2 decode=cuda encode=mjpeg`), whose slow picture it was, and the
-        // settings that change decoding and transcription (`[lifecycle] settings hwaccel=auto local_model=whispercpp`).
-        "codec" | "pix_fmt" | "audio_codec" | "decoder" | "makes" | "decode" | "encode" | "who" | "hwaccel" | "transcription" |
+        // settings that change drawing, decoding and transcription (`[lifecycle] settings render_engine=ffmpeg hwaccel=auto`).
+        "codec" | "pix_fmt" | "audio_codec" | "decoder" | "makes" | "decode" | "encode" | "who" | "render_engine" | "hwaccel" | "transcription" |
         "local_model" | "media_storage" | "check_in" => WORD.is_match(value),
         "profile" => WORD.is_match(value) || PROFILE.is_match(value),
         // FFmpeg's lists: a container's names ("mov,mp4,m4a,3gp,3g2,mj2"), its build's hardware decoders and encoders.
@@ -743,7 +743,7 @@ mod tests {
             format!("[engine] [http] slow_graphics request={request} gpu=0 busy=98 used_gb=7.6 total_gb=8.0"),
             r#"[engine] [lifecycle] machine os=win32 cores=32 memory_gb=63.9 disk_free_gb=112.4 disk_total_gb=931.5"#.to_string(),
             "[engine] [lifecycle] media_tools ffmpeg_version=9.0.2 hwaccels=cuda,dxva2,qsv,d3d11va,d3d12va hw_encoders=h264_nvenc,hevc_nvenc".to_string(),
-            "[engine] [lifecycle] settings hwaccel=auto preview_height=540 render_concurrency=2 transcription=whispercpp local_model=whispercpp media_storage=auto check_in=balanced".to_string(),
+            "[engine] [lifecycle] settings render_engine=ffmpeg hwaccel=auto preview_height=540 render_concurrency=2 transcription=whispercpp local_model=whispercpp media_storage=auto check_in=balanced".to_string(),
             r#"[engine] [media] format media=med_oqrho8fwno8m project=prj_xse83hm0pl2a codec=h264 profile="High 4:2:2" pix_fmt=yuv422p10le width=3840 height=2160 fps=23.976 mbps=100.1 seconds=1063.2 audio_codec=pcm_s24le container=mov,mp4,m4a,3gp,3g2,mj2"#.to_string(),
             r#"[engine] [media] gpu_decode_off decoder=cuda why=failed codec=h264 profile="High 4:2:2" pix_fmt=yuv422p10le width=3840 height=2160 error="Impossible to convert C:\Users\ana\clip.mp4""#.to_string(),
             "[engine] [media] picture_slow who=editor waited_ms=98000 ran_ms=12500 waiting=8 running=4 (1m 38s in line, 12s decoding) (and 3 more like it)".to_string(),
@@ -765,7 +765,7 @@ mod tests {
             "[lifecycle] machine os=win32 cores=8\n",
             "[lifecycle] machine os=win32 cores=32 memory_gb=63.9 disk_free_gb=112.4 disk_total_gb=931.5",
             "[lifecycle] media_tools ffmpeg_version=9.0.2 hwaccels=cuda,dxva2,qsv,d3d11va,d3d12va hw_encoders=h264_nvenc,hevc_nvenc",
-            "[lifecycle] settings hwaccel=auto preview_height=540 render_concurrency=2 transcription=whispercpp local_model=whispercpp media_storage=auto check_in=balanced",
+            "[lifecycle] settings render_engine=ffmpeg hwaccel=auto preview_height=540 render_concurrency=2 transcription=whispercpp local_model=whispercpp media_storage=auto check_in=balanced",
             r#"[media] format media=med_oqrho8fwno8m project=prj_xse83hm0pl2a codec=h264 profile="High 4:2:2" pix_fmt=yuv422p10le width=3840 height=2160 fps=23.976 mbps=100.1 seconds=1063.2 audio_codec=pcm_s24le container=mov,mp4,m4a,3gp,3g2,mj2"#,
             r#"[media] gpu_decode_off decoder=cuda why=failed codec=h264 profile="High 4:2:2" pix_fmt=yuv422p10le width=3840 height=2160"#,
             "[media] picture_slow who=editor waited_ms=98000 ran_ms=12500 waiting=8 running=4\n",

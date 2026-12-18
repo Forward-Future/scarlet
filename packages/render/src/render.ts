@@ -69,6 +69,8 @@ export interface RenderOptions extends FontOptions {
   /** Original quality preserves HDR in 10 bits and uses 320 kb/s sound. */
   best?: boolean;
   hwaccel?: HwAccel;
+  /** What draws the picture. FFmpeg unless "scarlet", which draws what it can and leaves the rest to FFmpeg. */
+  engine?: "ffmpeg" | "scarlet";
   /** The encoder already probed for this pass. Keep every part in its matching cache. */
   videoEncoder?: VideoEncoder;
   /** Read originals with the software decoder and scaler. Encoding may still use hardware. */

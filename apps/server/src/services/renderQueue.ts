@@ -596,7 +596,7 @@ export class RenderQueue {
     let cached = previewContentKey ? this.cachedPreview(previewContentKey) : undefined;
     if (!cached && !format.accelerateHdrExports && format.hwaccel === "auto" && isVideoExport(input)) {
       // A complete software export already on disk can be delivered without encoding again.
-      const legacy = { ...format, hwaccel: "none" as const };
+      const legacy = { height: format.height, hwaccel: "none" as const };
       cached = this.ctx.repos.renders.select("key = ? AND state = 'done'", [this.keyFor(project, input, legacy)], "created_at DESC")
         .find(row => row.hwaccel === "none" && row.previewContentKey && this.available(row) && this.isCurrent(row, project));
     }
@@ -1435,7 +1435,7 @@ export class RenderQueue {
       const chromePath = this.ctx.options.env?.SCARLET_CHROME || undefined;
       let captionFallback = false;
       const onCaptionFallback = () => { captionFallback = true; };
-      const opts = { onCaptionFallback, mediaRoot: this.ctx.paths.media(project.id), lutRoots, fontDirs, chromePath, quality: render.quality ?? "preview", height: render.height, hwaccel: render.hwaccel, onProgress, onWarning, signal,
+      const opts = { onCaptionFallback, mediaRoot: this.ctx.paths.media(project.id), lutRoots, fontDirs, chromePath, quality: render.quality ?? "preview", height: render.height, hwaccel: render.hwaccel, engine: render.engine, onProgress, onWarning, signal,
         ...(render.audioOnly && { audioOnly: true }),
         ...(render.hdrPreview && { hdrPreview: true }),
         ...(render.temporaryLevels && { temporaryLevels: true }) } as const;

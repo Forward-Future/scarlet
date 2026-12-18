@@ -8,7 +8,7 @@ import type { RenderOptions, RenderResult } from "./render.js";
 import type { SegmentInfo } from "./segmentKey.js";
 import { withTempDir } from "./segmentUtils.js";
 
-type Selection = Pick<RenderOptions, "softwareDecode" | "hwaccel" | "hdrPreview" | "best" | "videoEncoder" | "smartCopy">;
+type Selection = Pick<RenderOptions, "engine" | "softwareDecode" | "hwaccel" | "hdrPreview" | "best" | "videoEncoder" | "smartCopy">;
 
 // The queue and the individual picture cache must both honor the opt-out.
 export function nativePictureKey(encoderKey: string, opts: Selection, recovery?: "other-renderer") {
@@ -21,7 +21,7 @@ export function nativePictureKey(encoderKey: string, opts: Selection, recovery?:
 }
 
 function enabled(opts: Selection) {
-  if (opts.softwareDecode || opts.hwaccel === "none") return;
+  if (opts.engine !== "scarlet" || opts.softwareDecode || opts.hwaccel === "none") return;
   if (opts.videoEncoder?.nativeHdr) return nativeFrameBinary();
   return !opts.hdrPreview && !opts.best && !opts.videoEncoder?.hdr && nativeFrameBinary();
 }

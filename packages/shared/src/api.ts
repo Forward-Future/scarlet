@@ -128,7 +128,7 @@
  *  Quick actions
  *
  *  Settings
- *   GET    /settings                                     → { settings: ServerSettings, transcriptionAvailable: boolean, transcriptionIssue?: string }
+ *   GET    /settings                                     → { settings: ServerSettings, transcriptionAvailable: boolean, transcriptionIssue?: string, scarletEngineAvailable?: boolean }
  *   GET    /settings/local-model                         → LocalModelStatus (selection, active local engine and readiness)
  *   PATCH  /settings                Partial<ServerSettings> → { settings }
  *
@@ -402,6 +402,9 @@ export type RenderKind = z.infer<typeof RenderKind>;
 
 export const RenderState = z.enum(["queued", "running", "done", "failed", "cancelled"]);
 const HardwareEncoder = z.enum(["none", "auto", "nvenc", "qsv", "videotoolbox"]);
+/** What draws the edited picture. Scarlet's own engine runs on Apple silicon and leaves what it can't draw to FFmpeg. */
+export const RenderEngine = z.enum(["ffmpeg", "scarlet"]);
+export type RenderEngine = z.infer<typeof RenderEngine>;
 
 const ExportOptions = z.object({
   height: z.number().int().min(2).max(16384).multipleOf(2).optional(),
@@ -447,6 +450,8 @@ export const Render = z.object({
   /** Settings captured when queued. Older render rows lack these fields. */
   projectSettings: ProjectSettings.optional(),
   hwaccel: HardwareEncoder.optional(),
+  /** Left out when FFmpeg draws the picture. */
+  engine: z.literal("scarlet").optional(),
   accelerateHdrExports: z.literal(true).optional(),
   range: TimeRange.nullable().default(null),
   /** A shorter playback file uses its complete section's picture and sound clocks. */
@@ -678,6 +683,7 @@ export const ServerSettings = z.object({
     concurrency: z.number().int().min(1).default(2),
     /** Set when `concurrency` is saved; until then the engine sizes it to the computer (`renderConcurrency`). */
     concurrencyChosen: z.boolean().optional(),
+    engine: RenderEngine.default("ffmpeg"),
     hwaccel: HardwareEncoder.default("auto"),
     accelerateHdrExports: z.boolean().optional(),
   }),

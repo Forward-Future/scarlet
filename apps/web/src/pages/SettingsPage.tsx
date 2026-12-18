@@ -30,7 +30,7 @@ import { UsageSettings } from "../components/shell/UsageSettings";
 import { WindowActions } from "../components/shell/WorkspaceNavigation";
 import { UpdateShortcut, useUpdateMenu } from "../components/shell/UpdateButton";
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
-import { canonicalTranscriptionLanguage, selectedLocalModel, type ElevenLabsTranscriptionSetup, type LocalTranscriptionModel, type ServerSettings } from "@scarlet/shared";
+import { canonicalTranscriptionLanguage, selectedLocalModel, type ElevenLabsTranscriptionSetup, type LocalTranscriptionModel, type RenderEngine, type ServerSettings } from "@scarlet/shared";
 import { errorMessage } from "../lib/client";
 import { devicesAvailable, useDeviceList } from "../lib/linkedDevices";
 import { computerApi, sameComputer } from "../lib/computerApi";
@@ -236,10 +236,16 @@ const transcriptionOptions = {
   language: transcriptionLanguages.map(option => option.label).join(" "),
 };
 
+const renderEngines: { value: RenderEngine; label: string; tag?: string }[] = [
+  { value: "ffmpeg", label: "FFmpeg", tag: "Default" },
+  { value: "scarlet", label: "Scarlet" },
+];
+
 function ServerSettingsForm({ section }: { section: "general" | "advanced" }) {
   const [saveError, setSaveError] = useState("");
   const [settings, setSettings] = useState<ServerSettings | null>(() => lastSettings()?.settings ?? null);
   const [elevenLabsSetup, setElevenLabsSetup] = useState<ElevenLabsTranscriptionSetup | undefined>(() => lastSettings()?.elevenLabsTranscription);
+  const [scarletEngine, setScarletEngine] = useState(() => !!lastSettings()?.scarletEngineAvailable);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [savingImmediate, setSavingImmediate] = useState(false);
@@ -253,9 +259,10 @@ function ServerSettingsForm({ section }: { section: "general" | "advanced" }) {
     // A retry starts clean, so the failure leaves the page once the settings arrive.
     setError(null);
     return readSettings()
-      .then(({ settings, elevenLabsTranscription }) => {
+      .then(({ settings, elevenLabsTranscription, scarletEngineAvailable }) => {
         if (!current()) return;
         setSettings(settings);
+        setScarletEngine(!!scarletEngineAvailable);
         setElevenLabsSetup(elevenLabsTranscription);
         if (settings.alphaFeatures) useUiStore.getState().setAlphaFeatures(settings.alphaFeatures);
       })
@@ -309,6 +316,7 @@ function ServerSettingsForm({ section }: { section: "general" | "advanced" }) {
     : transcriptionModels;
   const rd = settings.render;
   const canAccelerateHdr = rd.hwaccel === "auto" || rd.hwaccel === "videotoolbox";
+  const accelerated = rd.hwaccel !== "none";
   const languageValue = !tr.language || tr.language === "auto" ? "" : canonicalTranscriptionLanguage(tr.language);
   const languageOptions = languageValue && !transcriptionLanguages.some(o => o.value === languageValue)
     ? [...transcriptionLanguages, { value: languageValue, label: languageValue }]
@@ -428,13 +436,33 @@ function ServerSettingsForm({ section }: { section: "general" | "advanced" }) {
             </div>
           </div>
 
+          {scarletEngine && (
+            <div id="rendering-engine" className="flex flex-col gap-3 py-3.5 sm:flex-row sm:items-center sm:justify-between sm:gap-6">
+              <div className="min-w-0">
+                <label className="block text-[13px] font-medium text-fg" htmlFor="rd-engine">Rendering engine</label>
+                <p className="mt-0.5 text-[12px] text-muted">{accelerated
+                  ? "Scarlet’s own engine uses this Mac’s graphics chip, with FFmpeg as a backup."
+                  : "Turn on Hardware acceleration to use Scarlet’s own engine."}</p>
+              </div>
+              <div className="sm:w-48 shrink-0">
+                <PreferenceSelect
+                  id="rd-engine"
+                  value={accelerated ? rd.engine : "ffmpeg"}
+                  disabled={busy || !accelerated}
+                  options={renderEngines}
+                  onChange={engine => void choose({ render: { ...rd, engine } })}
+                />
+              </div>
+            </div>
+          )}
+
           <div id="hardware-acceleration" className="flex items-center justify-between gap-4 pt-3.5 not-last:pb-3.5">
             <div className="min-w-0">
               <div className="text-[13px] font-medium text-fg">Hardware acceleration</div>
               <p className="mt-0.5 text-[12px] text-muted">Speed up previews and exports. Turn off if you see glitches.</p>
             </div>
             <Toggle
-              checked={rd.hwaccel !== "none"}
+              checked={accelerated}
               disabled={busy}
               onChange={enabled => void choose({ render: { ...rd, hwaccel: enabled ? "auto" : "none" } })}
               label="Hardware acceleration"

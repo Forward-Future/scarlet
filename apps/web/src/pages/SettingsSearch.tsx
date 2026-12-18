@@ -6,6 +6,7 @@ import { Icon } from "../components/ui/primitives";
 import { IS_MOCK } from "../lib/client";
 import { isDesktop } from "../lib/desktop";
 import { isComposing } from "../lib/hotkeys";
+import { lastSettings } from "../lib/settingsSaves";
 import { AGENT_LABEL } from "../stores/hosts";
 import { GESTURE_KEYWORDS, isMacPlatform, SHORTCUT_ACTIONS, shortcutLabel, useShortcutsStore } from "../stores/shortcuts";
 import type { SettingsTab } from "./SettingsPage";
@@ -81,6 +82,7 @@ function entries(options: TranscriptionOptions, hasImportFolders: boolean, stepB
       { label: "Alpha features", target: "#alpha", keywords: ALPHA_FEATURES.map(f => f.name).join(" "), available: !!ALPHA_FEATURES.length },
       { label: "Share logs", target: named("Share logs"), keywords: "export support zip", available: local },
       { label: "Transcription language", target: "#transcription-language", keywords: `transcribe ${options.language}` },
+      { label: "Rendering engine", target: "#rendering-engine", keywords: "ffmpeg scarlet renderer previews exports", available: !!lastSettings()?.scarletEngineAvailable },
       { label: "Hardware acceleration", target: "#hardware-acceleration", keywords: "gpu graphics render previews exports" },
       { label: "Faster HDR exports", target: "#faster-hdr-exports", keywords: "mac original quality hardware hevc videotoolbox", available: isMacPlatform() },
       { label: "Requests at once", target: "#parallel", keywords: "parallel simultaneous concurrency", available: local },

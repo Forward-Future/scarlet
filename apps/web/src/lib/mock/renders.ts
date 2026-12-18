@@ -10,7 +10,7 @@ export function renderHeight(project: Project, quality: Quality, settings: Serve
 
 /** The cache key of a whole-video render, made of everything that changes its picture. */
 export function fullRenderKey(project: Project, version: string, quality: Quality, settings: ServerSettings["render"]): string {
-  return JSON.stringify(["full", quality, project.id, version, project.settings, renderHeight(project, quality, settings), settings.hwaccel]);
+  return JSON.stringify(["full", quality, project.id, version, project.settings, renderHeight(project, quality, settings), settings.engine, settings.hwaccel]);
 }
 
 export function markRenderDone(render: Render) {

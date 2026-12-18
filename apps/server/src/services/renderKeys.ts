@@ -31,7 +31,7 @@ import {
   type PreviousMix,
   type SegmentKeyOptions,
 } from "@scarlet/render";
-import type { Render, RenderKind } from "@scarlet/shared";
+import type { Render, RenderEngine, RenderKind } from "@scarlet/shared";
 import {
   clipEnd,
   firstIndexBy,
@@ -103,7 +103,12 @@ export interface RenderVersion {
   sections?: { fps: number; ranges: TimeRange[]; legacy?: TimeRange[]; limit?: TimelinePlanningError };
 }
 
-export type RenderFormat = { height: number; hwaccel: NonNullable<Render["hwaccel"]>; accelerateHdrExports?: true };
+export type RenderFormat = { height: number; hwaccel: NonNullable<Render["hwaccel"]>; engine?: "scarlet"; accelerateHdrExports?: true };
+
+/** Scarlet's own engine draws only when the editor chose it, with hardware acceleration on. Everything else is FFmpeg's. */
+export function drawsWithScarlet(render: { engine?: RenderEngine; hwaccel?: Render["hwaccel"] }): boolean {
+  return render.engine === "scarlet" && render.hwaccel !== "none";
+}
 
 /**
  * What a playback section reads: the section as asked and the frame-snapped range its cache key names. Older queued
@@ -187,10 +192,11 @@ export function renderOutputFormat(
   height = renderOutputHeight(ctx, project.settings, input),
 ): RenderFormat {
   // The editor's choice holds for exports too: "none" encodes in software, a named device uses that one.
-  const { hwaccel, accelerateHdrExports } = ctx.settings().render;
+  const { render } = ctx.settings();
+  const { hwaccel, accelerateHdrExports } = render;
   const original = input.kind === "export" && input.quality === "delivery" && input.exportOptions?.bestQuality;
   const mac = process.platform === "darwin" && (hwaccel === "auto" || hwaccel === "videotoolbox");
-  return { height, hwaccel, ...(original && mac && accelerateHdrExports && { accelerateHdrExports: true }) };
+  return { height, hwaccel, ...(drawsWithScarlet(render) && { engine: "scarlet" }), ...(original && mac && accelerateHdrExports && { accelerateHdrExports: true }) };
 }
 
 export function renderKeyFor(
@@ -438,7 +444,10 @@ export function computeRenderContentKey(
   if (range.end <= range.start) return undefined;
   const settings = ctx.settings().render;
   const hwaccel = output?.hwaccel ?? settings.hwaccel;
-  const encoder = hwaccel + (input.hdrPreview ? "-hdr" : output?.accelerateHdrExports ? "-hdr-vt" : "");
+  const engine = output.engine;
+  const hdr = input.hdrPreview ? "-hdr" : output.accelerateHdrExports ? "-hdr-vt" : "";
+  // `nativePictureKey` leaves HDR to the encoder it is given, which isn't chosen yet here.
+  const encoder = hwaccel + hdr + (hdr && engine ? "-" + engine : "");
   // Either picture renderer may have been available when a job was queued.
   const otherRenderer = previousRevision === "other-renderer" || previousRevision === "before-ramp-audio-other-renderer" ||
     previousRevision === "before-trim-tail-other-renderer" || previousRevision === "before-graphic-hold-other-renderer";
@@ -450,7 +459,7 @@ export function computeRenderContentKey(
   if (otherRenderer && (input.audioOnly || hwaccel === "none" || input.hdrPreview || best)) return undefined;
   const format = { quality: input.quality, height: output?.height ?? renderOutputHeight(ctx, project.settings, input),
     encoder: input.audioOnly || beforeNative ? encoder
-      : nativePictureKey(encoder, { hwaccel, hdrPreview: input.hdrPreview, best }, otherRenderer ? "other-renderer" : undefined) };
+      : nativePictureKey(encoder, { engine, hwaccel, hdrPreview: input.hdrPreview, best }, otherRenderer ? "other-renderer" : undefined) };
   const window = full ? entry : windowRenderVersion(entry, range, project.settings, legacyTransitions ? undefined : project, previousMix === 4);
   // Only during recovery, verify the original, wider set of stamps before upgrading the queued job.
   const scope = previousMix === 4 && (masterSoundEffects(entry.timeline).length || hasScopedLoudness(entry.timeline)) ? entry : window;

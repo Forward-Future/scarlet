@@ -142,7 +142,7 @@ export function projectRoutes(ctx: Ctx) {
       const shown = JSON.stringify(project, c.req.header(PEER_HEADER) === "1" ? peerMediaValue : undefined);
       // The first drag can land before any playback response arrives. An older or
       // software-only engine keeps the original section protocol.
-      const windows = process.platform === "darwin" && nativePictureKey("", { hwaccel: ctx.settings().render.hwaccel });
+      const windows = process.platform === "darwin" && nativePictureKey("", ctx.settings().render);
       return c.body(`{"project":${shown},"timeline":${snapshot.timeline}${windows ? ',"playbackWindows":true' : ""}}`, 200, { "Content-Type": "application/json" });
     }
     const project = resolveBranchProject(ctx, id, branch);

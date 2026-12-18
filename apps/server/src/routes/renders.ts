@@ -21,7 +21,7 @@ import { FrameCache, framePriority, machineBusy, pictureDecoder, type PicturePri
 import { wantSourceProxy } from "../services/sourcePreviews.js";
 import { previewPictures } from "../services/previewPictures.js";
 import { jsonBody, numberParam, optionalNumberParam, requireProject, requireProjectHeader, requireScoped } from "./util.js";
-import { captionInputs, projectCaptionFonts, statSourceFiles } from "../services/renderKeys.js";
+import { captionInputs, drawsWithScarlet, projectCaptionFonts, statSourceFiles } from "../services/renderKeys.js";
 import { measuredLoudness, measuredSoundLevels, type Loudness, type SoundLevels } from "../render/loudness.js";
 import { editorFirst } from "../services/editorFirst.js";
 import { transitionPackFileMap } from "../services/transitions.js";
@@ -183,10 +183,10 @@ export function renderRoutes(ctx: Ctx) {
     // this interval, so retain the complete version identity during the transition.
     const captionStyle = layers.some(layer => layer.kind === "caption") ? timeline.captionStyle : undefined;
     const composition = transitions ? version : [timeline.background, captionStyle, layers];
-    const accel = ctx.settings().render.hwaccel;
+    const { hwaccel: accel, engine } = ctx.settings().render;
     const plain = transitions ? undefined : source;
     const frameMedia = plain?.inputs ?? inputs;
-    const pictureInputs = nativePictureKey(frameMedia, { hwaccel: accel });
+    const pictureInputs = nativePictureKey(frameMedia, { engine, hwaccel: accel });
     const key = plain
       ? frameKey([project.id, [timeline.background, plain.mediaId], plain.frame, size, pictureInputs, dependencies], false)
       : frameKey([project.id, composition, frame, size, pictureInputs, dependencies], transitions);
@@ -219,7 +219,7 @@ export function renderRoutes(ctx: Ctx) {
       try {
         return await renderTimelineFrame(project, timeline, range, root, signal, size, {
           decoder,
-          nativeFrames: accel !== "none" && (monitor || "check"),
+          nativeFrames: drawsWithScarlet({ engine, hwaccel: accel }) && (monitor || "check"),
           lutRoots,
           fontDirs,
           chromePath,
@@ -465,7 +465,7 @@ export function renderRoutes(ctx: Ctx) {
       if (!reader) return c.json({ render }, 201);
       reader.id = render.id;
       const respond = (response: Response) => {
-        if (response.ok && !playbackSection && process.platform === "darwin" && nativePictureKey("", { hwaccel: render.hwaccel })) {
+        if (response.ok && !playbackSection && process.platform === "darwin" && nativePictureKey("", { engine: render.engine, hwaccel: render.hwaccel })) {
           response.headers.set("X-Scarlet-Playback-Windows", "1");
         }
         return response;

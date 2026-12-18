@@ -69,7 +69,7 @@ async function check(arm) {
   process.env.SCARLET_NATIVE_FRAMES = arm === "mixed" ? helper : "off";
   const file = join(root, arm + ".mp4"), native = [];
   const result = await renderFullCached(project, timeline, join(root, arm + "-cache"), file, {
-    mediaRoot: root, tempDir: root, signal, quality: "delivery", hwaccel: "videotoolbox", concurrency: 1,
+    mediaRoot: root, tempDir: root, signal, quality: "delivery", engine: "scarlet", hwaccel: "videotoolbox", concurrency: 1,
     segmentSeconds: 30 / fps, onNativeFrames: n => native.push(n),
   });
   assert.equal(result.encoder, "h264_videotoolbox");
@@ -109,7 +109,7 @@ async function checkLivePlayback() {
   const range = { start: 0, end: expected.length / fps };
   const cache = join(root, "live-cache"), file = join(root, "streamed.mp4"), old = join(root, "regular.mp4");
   const chunks = [], native = [];
-  const opts = { mediaRoot: root, tempDir: root, signal, quality: "preview", hwaccel: "videotoolbox",
+  const opts = { mediaRoot: root, tempDir: root, signal, quality: "preview", engine: "scarlet", hwaccel: "videotoolbox",
     height, onNativeFrames: n => native.push(n) };
   await renderPlaybackSegment(project, edit, range, cache, file, { ...opts, onPlaybackChunk: bytes => chunks.push(bytes) });
   assert.deepEqual(native, [expected.length]);
@@ -147,7 +147,7 @@ async function checkCachedDelivery() {
   for (const [name, edit, reused] of [["batched", clean, 0], ["revised", timeline, 2], ["restored", clean, 3]]) {
     const file = join(root, name + ".mp4"), native = [], progress = [];
     const result = await renderFullCached(uhd, edit, cache, file, {
-      mediaRoot: root, tempDir: root, signal, quality: "delivery", hwaccel: "videotoolbox", concurrency: 1,
+      mediaRoot: root, tempDir: root, signal, quality: "delivery", engine: "scarlet", hwaccel: "videotoolbox", concurrency: 1,
       segmentSeconds: 30 / fps, onNativeFrames: n => native.push(n), onProgress: n => progress.push(n),
     });
     assert.equal(result.reused, reused, name + " unexpected cache reuse");

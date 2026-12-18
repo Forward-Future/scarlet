@@ -31,6 +31,7 @@ import { readsEnglishSpeech } from "../transcribe/wordAlign.js";
 import { prepareSourceProxies, wantSourceProxy } from "../services/sourcePreviews.js";
 import { colorFrameBatch } from "../services/colorFrameBatch.js";
 import { branchForAttempt, resolveBranchHeader, resolveBranchProject } from "../services/branches.js";
+import { drawsWithScarlet } from "../services/renderKeys.js";
 import { requestAttempt } from "../services/taskAttempt.js";
 import { jsonBody, optionalNumberParam, requireMedia, requireProjectHeader } from "./util.js";
 
@@ -269,7 +270,7 @@ export function inspectionRoutes(ctx: Ctx) {
     const fontDirs = [ctx.paths.styleGuidesLibrary, ctx.paths.attachments(project.id)];
     const chromePath = ctx.options.env?.SCARLET_CHROME || undefined;
     const signal = AbortSignal.any([c.req.raw.signal, ctx.projectSignal(project.id)]);
-    const lane = pictureLane(ctx), nativeFrames = ctx.settings().render.hwaccel !== "none" && "check";
+    const lane = pictureLane(ctx), nativeFrames = drawsWithScarlet(ctx.settings().render) && "check";
     // An area is drawn from the edit at the video's own size, then cut down to it, so it is as sharp as the video.
     const area = body.area as [number, number, number, number] | undefined;
     const drawn = area ? Math.max(project.settings.width, project.settings.height) : body.width;
@@ -313,7 +314,7 @@ export function inspectionRoutes(ctx: Ctx) {
     const fontDirs = [ctx.paths.styleGuidesLibrary, ctx.paths.attachments(project.id)];
     const chromePath = ctx.options.env?.SCARLET_CHROME || undefined;
     const signal = AbortSignal.any([c.req.raw.signal, ctx.projectSignal(project.id)]);
-    const lane = pictureLane(ctx), nativeFrames = ctx.settings().render.hwaccel !== "none";
+    const lane = pictureLane(ctx), nativeFrames = drawsWithScarlet(ctx.settings().render);
     const frames = await Promise.all(body.times.map(async asked => {
       const frame = Math.min(Math.max(0, Math.ceil(duration * fps - 1e-6) - 1), Math.floor(asked * fps + 1e-6));
       const range = { start: frame / fps, end: (frame + 1) / fps };
@@ -608,7 +609,7 @@ export function inspectionRoutes(ctx: Ctx) {
         ({ ...track, clips: track.clips.filter(c => c.timelineIn < piece.end + 1 && clipEnd(c) > piece.start - 1) })) };
       return ctx.track(ctx.render.renderRange(inputs, windowed, piece, out, {
         mediaRoot: ctx.paths.media(project.id), lutRoots: ctx.paths.lutRoots, fontDirs: [ctx.paths.styleGuidesLibrary, ctx.paths.attachments(project.id)],
-        chromePath: ctx.options.env?.SCARLET_CHROME || undefined, quality: "preview", height: WATCH_EDIT_HEIGHT, hwaccel: ctx.settings().render.hwaccel, signal,
+        chromePath: ctx.options.env?.SCARLET_CHROME || undefined, quality: "preview", height: WATCH_EDIT_HEIGHT, hwaccel: ctx.settings().render.hwaccel, engine: ctx.settings().render.engine, signal,
         pictureSource: asset => copyOf(asset),
       }), project.id);
     }).catch(interrupted);

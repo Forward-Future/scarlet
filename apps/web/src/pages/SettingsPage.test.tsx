@@ -184,6 +184,36 @@ it("saves faster HDR exports on Mac and honors the main hardware switch", async 
   expect(hdr.getAttribute("aria-checked")).toBe("true");
 });
 
+it("offers Scarlet’s rendering engine where the computer has it, with FFmpeg chosen", async () => {
+  vi.mocked(api.settings).mockResolvedValue({ settings, scarletEngineAvailable: true });
+  const save = vi.spyOn(api, "updateSettings").mockImplementation(async patch => ({ settings: { ...settings, ...patch } }));
+  await open("/settings#advanced");
+  await typeInto(settingsSearch(), "ffmpeg");
+  expect(results()[0]?.textContent).toBe("Rendering engineAdvanced");
+  await searchKey("Enter");
+  const engine = () => el.querySelector<HTMLButtonElement>("#rd-engine")!;
+  expect(engine().textContent).toBe("FFmpeg");
+  await selectOption(engine(), "Scarlet");
+  expect(save).toHaveBeenLastCalledWith({ render: { ...settings.render, engine: "scarlet" } });
+  expect(engine().textContent).toBe("Scarlet");
+
+  // It draws on the graphics chip, so the main switch pauses it and brings the same choice back.
+  await act(async () => hardwareAccel().click());
+  expect(engine().disabled).toBe(true);
+  expect(engine().textContent).toBe("FFmpeg");
+  await act(async () => hardwareAccel().click());
+  expect(engine().disabled).toBe(false);
+  expect(engine().textContent).toBe("Scarlet");
+});
+
+it("leaves the rendering engine out where FFmpeg is the only one", async () => {
+  await open("/settings#advanced");
+  expect(hardwareAccel()).toBeTruthy();
+  expect(el.querySelector("#rendering-engine")).toBeNull();
+  await typeInto(settingsSearch(), "ffmpeg");
+  expect(results()).toHaveLength(0);
+});
+
 it("hides the Mac HDR setting and search result on other computers", async () => {
   vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Windows NT");
   await open("/settings#advanced");

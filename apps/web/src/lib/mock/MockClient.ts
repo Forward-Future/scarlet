@@ -46,6 +46,7 @@ import type { AudioTrackSelection, Change, MediaAsset, Note, Project, Timeline, 
 import { adjustCut, adjustEdit, applyOps, aspectSize, diffTimelines, frameAligned, newId, putBackCut, timelineDuration, createProject } from "@scarlet/timeline";
 import type { ApproveResponse, FilesOnTheWay, HandoffResponse, StagedCutRevision, TrashedProject } from "@scarlet/shared";
 import type { ScarletApi } from "../api";
+import { isMacPlatform } from "../shortcutLabels";
 import { bootBackgroundActivity } from "./background";
 import { reviewCuts } from "./cutReview";
 import type { Emitter } from "./emitter";
@@ -1369,13 +1370,13 @@ export class MockClient implements ScarletApi {
     throw new Error("ElevenLabs account settings are available in the connected Scarlet app.");
   }
 
-  async settings(): Promise<{ settings: ServerSettings; transcriptionAvailable: boolean; transcriptionIssue?: string; editorRequests?: number; sampleThreadId?: string }> {
+  async settings(): Promise<{ settings: ServerSettings; transcriptionAvailable: boolean; transcriptionIssue?: string; editorRequests?: number; sampleThreadId?: string; scarletEngineAvailable?: boolean }> {
     this.requireAuth();
     const editorRequests = Math.min(
       3,
       this.store.db.tasks.filter(t => isProjectEditTask(t) && t.createdBy.type === "human" && !t.context.sample).length,
     );
-    return this.latency({ settings: this.store.db.settings, transcriptionAvailable: this.store.db.settings.transcription.provider !== "none", editorRequests });
+    return this.latency({ settings: this.store.db.settings, transcriptionAvailable: this.store.db.settings.transcription.provider !== "none", editorRequests, scarletEngineAvailable: isMacPlatform() });
   }
   async updateSettings(body: Partial<ServerSettings>): Promise<{ settings: ServerSettings }> {
     this.requireAuth();
@@ -1387,7 +1388,7 @@ export class MockClient implements ScarletApi {
       render: { ...this.store.db.settings.render, ...body.render },
       alphaFeatures: { ...this.store.db.settings.alphaFeatures, ...body.alphaFeatures },
     };
-    if (previous.hwaccel !== this.store.db.settings.render.hwaccel || previous.previewHeight !== this.store.db.settings.render.previewHeight) this.store.emit({ type: "render.settings.updated" });
+    if (previous.engine !== this.store.db.settings.render.engine || previous.hwaccel !== this.store.db.settings.render.hwaccel || previous.previewHeight !== this.store.db.settings.render.previewHeight) this.store.emit({ type: "render.settings.updated" });
     return this.latency({ settings: this.store.db.settings }, 250);
   }
 
