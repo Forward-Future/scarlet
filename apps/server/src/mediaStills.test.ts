@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { afterEach, beforeEach, expect, it } from "vitest";
-import { MissingFilterError } from "@scarlet/render";
+import { COLOR_READ, MissingFilterError } from "@scarlet/render";
 import { createProject, type MediaAsset, type Project } from "@scarlet/timeline";
 import { createApp, type ScarletApp } from "./app.js";
 import { accessToken } from "./auth.js";
@@ -69,7 +69,7 @@ it("reads once more the pictures saved at one tile's size or with their sides sw
   add("known", "known.jpg", { still: {} });
   add("title", "title.png", { kind: "graphic", graphic: { source: "graphics/gfx_1/index.html" } });
   add("logo", "logo.mov", { kind: "graphic", duration: 2, fps: 30 });
-  add("camera", "camera.mp4", { kind: "video", duration: 2, fps: 30, color: { read: 3 } });
+  add("camera", "camera.mp4", { kind: "video", duration: 2, fps: 30, color: { read: COLOR_READ } });
   const updated: string[] = [];
   const listen = (event: Parameters<typeof ctx.bus.publish>[0]) => { if (event.type === "media.updated") updated.push(event.media.id); };
   ctx.bus.on("ws", listen);

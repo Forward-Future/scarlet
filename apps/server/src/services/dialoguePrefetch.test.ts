@@ -339,7 +339,7 @@ it("backs up a project while a recording is read ahead, with the pages read by t
   });
 });
 
-it("holds a project for a page somebody asks for, and one in the Trash until reading ahead has let go of its files", async () => {
+it("holds a project for a page somebody asks for, and for none that is read ahead", async () => {
   await readingAhead(async ({ app, id, pages, saved }) => {
     const { ctx } = app;
     const clear = async () => (await readsFor(app, "/storage/cleanup", { kind: "cache", projects: [{ id, deletedAt: null }] })).status;
@@ -354,8 +354,9 @@ it("holds a project for a page somebody asks for, and one in the Trash until rea
     expect((await asked).status).toBe(200);
     expect(saved()).toHaveLength(1);
     expect(projectBusy(ctx, id)).toBe(false);
+    // The next page is being read ahead. Whoever empties the Trash gives that a moment to let go of its files (`removeTrashed`).
     ctx.repos.projects.softDelete(id);
-    expect(projectBusy(ctx, id)).toBe(true);
+    expect([projectBusy(ctx, id), ctx.projectWorkPending(id)]).toEqual([false, true]);
   });
 });
 

@@ -181,7 +181,7 @@ it("lets the reader know which frames nobody asked about, so that they wait behi
       settings: () => ({ render: { hwaccel: "none" } }), projectSignal: () => new AbortController().signal, mediaSignal: () => new AbortController().signal } as unknown as Ctx;
     expect(await screenText(ctx, media, { from: 62, to: 66 })).toMatchObject({ done: true });
     await vi.waitFor(() => expect(reader).toHaveBeenCalledTimes(2), { timeout: 20_000 });
-    expect(reader.mock.calls.map(([, options]) => options?.unasked)).toEqual([false, true]);
+    expect(reader.mock.calls.map(([, options]) => options?.unasked?.())).toEqual([undefined, true]);
   } finally {
     model.mockRestore();
     reader.mockRestore();

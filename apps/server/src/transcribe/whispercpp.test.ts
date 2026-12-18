@@ -720,7 +720,7 @@ describe("reading two CrisperWhisper windows of a recording at once", () => {
   function reader(options: { readAhead?: boolean; language?: string } = {}) {
     const windows: Window[] = [], state = { peak: 0, reading: 0 };
     const provider = new WhisperCppProvider({ binary: "python", model: "model.safetensors", crisperScript: "crisper_cli.py", language: "en", ...options });
-    vi.spyOn(provider, "transcribeWav").mockImplementation(async (path, _tmp, signal, language, _prompt, onProgress, _dictation, ahead) => {
+    vi.spyOn(provider, "transcribeWav").mockImplementation(async (path, _tmp, signal, language, _prompt, onProgress, _dictation, _onHold, ahead) => {
       const window = await readFile(path), { segments } = await windowReading(path, seconds);
       state.peak = Math.max(state.peak, ++state.reading);
       try {

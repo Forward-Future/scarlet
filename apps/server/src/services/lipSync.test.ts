@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
-import type { Ctx } from "../context.js";
+import type { Ctx, ProjectWork } from "../context.js";
 import { editorFirst } from "./editorFirst.js";
 import { faceSamples } from "./faces.js";
 import { lipSync, lipSyncStretches, mouthOf, talkingStretches, type LipSyncStretch } from "./lipSync.js";
@@ -146,17 +146,18 @@ describe("measuring ahead of any request", () => {
   });
 
   it("keeps its project busy only once a request waits for what it is measuring", async () => {
-    const { ctx, media, paused, done } = setup("med_quiet"), tracked: Array<(() => boolean) | undefined> = [];
+    const { ctx, media, paused, done } = setup("med_quiet"), tracked: Array<ProjectWork | (() => ProjectWork) | undefined> = [];
+    const kinds = () => tracked.map(kind => typeof kind === "function" ? kind() : kind);
     try {
       let answer!: () => void;
       const finding = new Promise<void>(resolve => { answer = resolve; });
       vi.mocked(faceSamples).mockImplementation(async () => { await finding; return { done: true, samples: [] }; });
-      ctx.track = (work, _project, unasked) => { tracked.push(unasked); return work; };
+      ctx.track = (work, _project, kind) => { tracked.push(kind); return work; };
       const ahead = lipSync(ctx, media, { count: 1 }, { ahead: true, signal: paused.signal });
       await vi.waitFor(() => expect(faceSamples).toHaveBeenCalledTimes(1));
-      expect(tracked.map(unasked => unasked?.())).toEqual([true]);
+      expect(kinds()).toEqual(["unasked"]);
       const request = lipSync(ctx, media, { count: 1 });
-      await vi.waitFor(() => expect(tracked.map(unasked => unasked?.())).toEqual([false]));
+      await vi.waitFor(() => expect(kinds()).toEqual(["work"]));
       answer();
       await Promise.all([ahead, request]);
     } finally { done(); }

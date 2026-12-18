@@ -193,11 +193,8 @@ it.each(["a new recording", "a recording located again"])("keeps no backup, move
     const { manifest } = await vi.waitFor(() => snapshot(ctx, id, "backup"), { timeout: 5000 });
     expect(manifest.rows.media).toHaveLength(1);
     expect(projectBusy(ctx, id)).toBe(false);
-    // The colors are still to be read. A project in the Trash keeps its folder until that has stopped.
-    expect(lane.queued).toBe(1);
-    ctx.repos.projects.softDelete(id);
-    expect(projectBusy(ctx, id)).toBe(true);
-    ctx.repos.projects.restore(id);
+    // The colors are still to be read, which whoever empties the Trash gives a moment to stop (`removeTrashed`).
+    expect([lane.queued, ctx.projectWorkPending(id)]).toEqual([1, true]);
   } finally {
     limits.mockReturnValue(capacity);
     lane.memoryChanged(capacity);

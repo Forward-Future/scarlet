@@ -166,7 +166,7 @@ describe("reading a video's picture a window at a time", () => {
     const reads: Array<[number, boolean | undefined]> = [], work: Array<Promise<unknown>> = [];
     const engine = () => pictureReader<string>({ name: "test-older", window: 60, identity: m => `2:${m.hash}`, olderIdentity: m => `1:${m.hash}`,
       async read(_ctx, _media, _file, { index, unasked }) {
-        reads.push([index, unasked]);
+        reads.push([index, unasked?.()]);
         if (index === 1) media.abort();
         return "new";
       } });
