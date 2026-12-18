@@ -2,7 +2,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
-import { fileInDirectory, resolveFfprobe } from "@scarlet/render";
+import { fileInDirectoryAsync, resolveFfprobe } from "@scarlet/render";
 import { createProject, type MediaAsset, type Transcript } from "@scarlet/timeline";
 import { createApp, type ScarletApp } from "../app.js";
 import { ffmpeg } from "../render/ffmpeg.js";
@@ -114,7 +114,7 @@ it("marks each word of a transcript page with the microphone it came from, and l
 });
 
 it("reads a window's levels once for every reader that asks for it, as a decode of that window reads them", async () => {
-  const file = fileInDirectory(workspace.ctx.paths.media(projectId), "podcast.mka")!;
+  const file = (await fileInDirectoryAsync(workspace.ctx.paths.media(projectId), "podcast.mka"))!;
   const decode = vi.spyOn(sources, "readSourceEnergy");
   const probe = vi.spyOn(sources, "sourceLabels");
   try {

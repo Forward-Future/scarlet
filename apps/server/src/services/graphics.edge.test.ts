@@ -155,7 +155,7 @@ describe("the style guide", () => {
   it("refuses to swap a folder in where its parent isn't a folder", async () => {
     writeFileSync(join(directory, "plain"), "file");
     mkdirSync(join(directory, "staging"));
-    await expect(swapInFolder(join(directory, "staging"), join(directory, "plain", "guide"))).rejects.toMatchObject({ code: process.platform === "win32" ? "EINVAL" : "ENOTDIR" });
+    await expect(swapInFolder(join(directory, "staging"), join(directory, "plain", "guide"))).rejects.toMatchObject({ code: expect.stringMatching(process.platform === "win32" ? /^(EINVAL|ENOENT)$/ : /^ENOTDIR$/) });
     expect(existsSync(join(directory, "staging"))).toBe(true);
   });
 

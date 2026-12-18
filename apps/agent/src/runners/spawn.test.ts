@@ -448,9 +448,10 @@ describe("Windows launchers", () => {
 describe("spawn helpers", () => {
   it("resolveCli takes an explicit path as given, else the first match on PATH, else says the CLI is missing", async () => {
     const dir = await tempDir();
-    await writeFile(join(dir, "codex"), "", { mode: 0o755 });
+    const installed = join(dir, process.platform === "win32" ? "codex.exe" : "codex");
+    await writeFile(installed, "", { mode: 0o755 });
     expect(await resolveCli("codex", "/opt/custom/codex", { PATH: dir })).toBe("/opt/custom/codex");
-    expect(await resolveCli("codex", undefined, { PATH: [await tempDir(), dir].join(delimiter) })).toBe(join(dir, "codex"));
+    expect(await resolveCli("codex", undefined, { PATH: [await tempDir(), dir].join(delimiter) })).toBe(installed);
     await expect(resolveCli("gemini", undefined, { PATH: dir })).rejects.toThrow("gemini CLI not found on PATH");
     await expect(resolveCli("gemini", "", {})).rejects.toThrow("gemini CLI not found on PATH");
   });

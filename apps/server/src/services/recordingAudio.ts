@@ -1,7 +1,8 @@
 import { createHash, randomUUID } from "node:crypto";
-import type { Stats } from "node:fs";
+import { realpath as walkedPath, type Stats } from "node:fs";
 import { link, open, readdir, realpath, rename, rm, stat, utimes, writeFile } from "node:fs/promises";
 import { basename, dirname, extname, join } from "node:path";
+import { promisify } from "node:util";
 import { heardAudioKey, SOURCE_AUDIO_CLOCK, speechActivity, speechActivityOf, speechActivityStart, type HeardAudio } from "@scarlet/render";
 import { sha256 } from "@scarlet/timeline";
 import { clip, humanDuration, logId, throttledLog } from "../logText.js";
@@ -50,10 +51,12 @@ export async function emissionStore(ctx: Paths, projectId: string, file: string,
 /**
  * Every store a recording's emissions can be under: older engines wrote under the import path during transcription
  * and the resolved path during a scan, and a recording aligned in another language keeps that language's beside it.
+ * On Windows their resolved path kept a folder's short name (`STUDIO~1`), which `realpath` spells out.
  */
 export async function emissionStorePaths(ctx: Paths, projectId: string, file: string, imported: string, audio?: HeardAudio) {
   const [source, ...identity] = await stamp(file, audio);
-  return [...new Set([source, file, imported])].map(path => emissionPath(ctx, projectId, [path, ...identity]))
+  const walked = await promisify(walkedPath)(imported).catch(() => imported);
+  return [...new Set([source, file, imported, walked])].map(path => emissionPath(ctx, projectId, [path, ...identity]))
     .flatMap(store => EMISSION_STORE_SUFFIXES.map(suffix => store + suffix));
 }
 
