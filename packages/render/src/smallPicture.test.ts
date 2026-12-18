@@ -23,7 +23,8 @@ beforeAll(async () => {
   await recording("log", ["format=yuv422p10le"]);
   const stored = (matrix: string, range: string, format: string, name = matrix) =>
     [`scale=in_color_matrix=bt709:out_color_matrix=${matrix}:out_range=${range}:flags=bicubic+accurate_rnd+full_chroma_int`, `format=${format}`, `setparams=range=${range}:colorspace=${name}`];
-  await recording("full", stored("bt709", "pc", "yuv420p"));
+  // From FFmpeg 7 on an encoder is told so too, or the file gets the video's range.
+  await recording("full", stored("bt709", "pc", "yuv420p"), "-color_range", "pc");
   await recording("older", stored("bt601", "tv", "yuv420p", "smpte170m"));
   await recording("wide", stored("bt2020", "tv", "yuv420p10le", "bt2020nc"));
   if (await canZscale()) {

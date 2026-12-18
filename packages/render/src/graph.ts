@@ -52,7 +52,7 @@ import { canZscale, toneMapChain, type HdrTransfer, type SdrLook } from "./hdr.j
 import { clipSoundContext, heardFades, isStretchedPart, masterSoundEffects, samplePlacement, sectionMixSpan, sourceSampleOverride, withSoundContext, type SectionClock } from "./masterSound.js";
 import { soundClock } from "./streamStart.js";
 import { STRETCH_JOIN, STRETCH_LOOKAHEAD, stretchedReads, usesRampAudio } from "./stretchedSound.js";
-import { clipLogConversion, logConversionOf, yuvInputFilters } from "./logConversion.js";
+import { clipLogConversion, LOG_C3_TRANSPORT, logConversionOf, yuvInputFilters } from "./logConversion.js";
 import { fromRgb, rec601Ink, recordingColors, STILL_COLORS, unpairedLayout, VIDEO_COLORS } from "./videoColors.js";
 import type { FontOptions } from "./fonts.js";
 import { hasVisibleCaptions } from "./captionCues.js";
@@ -612,8 +612,9 @@ async function writeFilterGraph(
     });
     const dress = [...toneMap, ...pictureFilters];
     // On a recording that is drawn small, they wait for the small picture. See `unpairedLayout` for the layout before it.
+    // One whose colours have the wrong name (`yuvInputFilters`) gets the right one first: FFmpeg 9 doesn't scale it without.
     const small = shrinks ? [...colors, ...dress] : [];
-    const large = shrinks ? unpaired && small.length ? [`format=${unpaired}`] : [] : [...colors, ...dress];
+    const large = shrinks ? [...(toneMap.includes(LOG_C3_TRANSPORT) ? [LOG_C3_TRANSPORT] : []), ...(unpaired && small.length ? [`format=${unpaired}`] : [])] : [...colors, ...dress];
     // A still's clock ticks once a frame and setpts drops the fraction, so 0.033333 s would land a frame early.
     // A take's clock ticks once a frame too where it has been put on the project's frames (`fps`) before it is moved,
     // as an animated or speed-ramped take is. A time written to six places is a hair under a whole number of such

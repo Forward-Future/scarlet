@@ -101,9 +101,12 @@ export function pictureColorOf(stream: ColorStream | undefined, formatTags?: Rec
   return Object.keys(color).length ? color : undefined;
 }
 
+/** Every YUV layout FFmpeg has, packed ones included, and no RGB, grey or palette one. */
+export const YUV_PIX_FMTS = /^(a?[yuv]{3}|nv\d|p[024]1|y21|xv\d|v30x)/;
+
 /** What a recording's samples stand for where it isn't what the video's do: full range, and another matrix ("unknown" when the file names none). */
 export function storedColors(stream: ColorStream | undefined): { range?: "full"; matrix?: string } {
-  if (!stream?.pix_fmt || !/^(yuv|nv|p[0-9]|[uy]yv|uyvy|vuy|v30|y2|xv|ayuv)/.test(stream.pix_fmt) || stream.color_space === "gbr") return {};
+  if (!stream?.pix_fmt || !YUV_PIX_FMTS.test(stream.pix_fmt) || stream.color_space === "gbr") return {};
   const matrix = !stream.color_space || /^(unspecified|reserved)$/.test(stream.color_space) ? "unknown" : stream.color_space;
   return {
     ...((stream.color_range === "pc" || stream.pix_fmt.startsWith("yuvj")) && { range: "full" as const }),

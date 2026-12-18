@@ -6,7 +6,7 @@ import { open, stat } from "node:fs/promises";
 import path from "node:path";
 import type { AudioStreamInfo, MediaAsset, MediaKind } from "@scarlet/timeline";
 import { FFMPEG_BASE_ARGS, LOCAL_MEDIA_INPUT, MissingFilterError, failureReason, ffmpegMajor, logElapsed, logReason, logRender, resolveFfmpeg, resolveFfprobe, runCapture, runFfmpeg } from "./exec.js";
-import { pictureColorOf, storedColors, type PictureColor } from "./hdr.js";
+import { pictureColorOf, storedColors, YUV_PIX_FMTS, type PictureColor } from "./hdr.js";
 import { restoreGraphicFile } from "./graphicRestore.js";
 import { TILES_INPUT } from "./mediaInput.js";
 import { cameraColor } from "./cameraMeta.js";
@@ -210,9 +210,6 @@ export function sampleAspectRatio(probe: ProbeResult | undefined): number {
   const sar = Number.isFinite(parsed) && parsed > 0 ? parsed : 1;
   return Math.abs(probe.rotation) % 180 === 90 ? 1 / sar : sar;
 }
-
-/** Every YUV layout FFmpeg has, packed ones included, and no RGB, grey or palette one. */
-const YUV_PIX_FMTS = /^(a?[yuv]{3}|nv\d|p[024]1|y21|xv\d|v30x)/;
 
 /**
  * The colour matrix of a file's picture when the file names none: BT.709 for HD and BT.601 below it, on every platform.
