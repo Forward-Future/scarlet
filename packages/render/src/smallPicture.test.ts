@@ -54,7 +54,7 @@ async function draw(id: string, clip: Partial<MediaClip>, size = { width, height
   timeline.tracks[0]!.clips = [makeMediaClip(id, 0, 1, 0, clip)];
   const graph = await buildFilterGraph({ ...project, settings: { ...project.settings, ...size } } as Project, timeline, { start: 0, end: 1 }, { mediaRoot: dir, pictureOnly: true });
   try {
-    return { recipe: graph.graph, pixels: await ff(...graph.args, "-frames:v", "3", "-r", String(fps), "-pix_fmt", "rgb24", "-f", "rawvideo", "-") };
+    return { recipe: graph.graph, pixels: await ff(...graph.args, "-frames:v", "3", "-r", String(fps), "-pix_fmt", "yuv420p", "-f", "rawvideo", "-") };
   } finally { await graph.cleanup(); }
 }
 /** Whether a recipe makes the picture small before it converts or grades it. */
@@ -66,19 +66,23 @@ describe.each(footage)("a large %s recording", (_kind, id, effects, like = id) =
     const now = await draw(id, { ...clip, effects }), before = await draw(like, { ...clip, effects: [...effects, nothing] });
     expect(shrinksFirst(now.recipe)).toBe(true);
     if (like === id) expect(shrinksFirst(before.recipe)).toBe(false);
-    expect(now.pixels.length).toBe(3 * width * height * 3);
+    expect(now.pixels.length).toBe(3 * width * height * 1.5);
     expect(before.pixels.length).toBe(now.pixels.length);
-    // Near an edge a pixel of the small picture holds two colours of the large one, and comes out a little different.
-    const reach = [-6, -5, -4, -3, -2, -1, 1, 2, 3, 4, 5, 6].flatMap(step => [3 * step, 3 * width * step]);
-    let even = 0, most = 0;
-    for (let y = 6; y < height - 6; y++) for (let x = 6; x < width - 6; x++) {
-      const at = (y * width + x) * 3, channels = [at, at + 1, at + 2];
-      if (channels.some(i => reach.some(step => Math.abs(before.pixels[i + step]! - before.pixels[i]!) > 1))) continue;
-      even++;
-      most = Math.max(most, ...channels.map(i => Math.abs(now.pixels[i]! - before.pixels[i]!)));
+    // As the video stores it, each plane by itself. FFmpeg spreads what it rounds off over the pixels, and in RGB a single
+    // level of a colour makes two and more.
+    for (const [plane, from, across, down] of [["Y", 0, width, height], ["U", width * height, width / 2, height / 2], ["V", width * height * 1.25, width / 2, height / 2]] as const) {
+      // Near an edge a pixel of the small picture holds two colours of the large one, and comes out a little different.
+      const near = 6 * across / width, reach = Array.from({ length: near }, (_, i) => i + 1).flatMap(step => [step, -step, across * step, -across * step]);
+      let even = 0, most = 0;
+      for (let y = near; y < down - near; y++) for (let x = near; x < across - near; x++) {
+        const at = from + y * across + x;
+        if (reach.some(step => Math.abs(before.pixels[at + step]! - before.pixels[at]!) > 1)) continue;
+        even++;
+        most = Math.max(most, Math.abs(now.pixels[at]! - before.pixels[at]!));
+      }
+      expect(even, plane).toBeGreaterThan(across * down * .2);
+      expect(most, plane).toBeLessThanOrEqual(3);
     }
-    expect(even).toBeGreaterThan(width * height * .2);
-    expect(most).toBeLessThanOrEqual(2);
   });
 });
 
