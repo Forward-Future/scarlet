@@ -640,8 +640,11 @@ export function runFfmpeg(args: string[], opts: RunFfmpegOptions = {}): Promise<
       });
     },
     onClose(code, killedBy) {
-      if (code !== 0) {
-        throw new FfmpegError(outdatedMediaToolMessage(bin, err) ?? `ffmpeg exited with ${killedBy ?? "code " + code}:\n${stderrTail(err)}`, bin, full, code, err, true, killedBy);
+      // Before 6.1 an FFmpeg that can't finish its file, as on a full disk, says so and still ends as if all were well.
+      const unfinished = code === 0 && /\bError writing trailer\b/.test(err);
+      if (code !== 0 || unfinished) {
+        const what = unfinished ? "couldn't finish the file" : `exited with ${killedBy ?? "code " + code}`;
+        throw new FfmpegError(outdatedMediaToolMessage(bin, err) ?? `ffmpeg ${what}:\n${stderrTail(err)}`, bin, full, code, err, true, killedBy);
       }
       return { stderr: err };
     },

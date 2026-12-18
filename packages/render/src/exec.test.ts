@@ -334,6 +334,14 @@ describe("failures", () => {
     await expect(endless).rejects.toBeInstanceOf(AbortError);
   });
 
+  it.skipIf(process.platform === "win32")("takes a file that FFmpeg couldn't finish for a failure, also from one that ends as if all were well", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "scarlet-unfinished-")), ffmpegPath = join(dir, "ffmpeg");
+    try {
+      await writeFile(ffmpegPath, "#!/bin/sh\necho '[out#0/mp4 @ 0x600] Error writing trailer: No space left on device' >&2\n", { mode: 0o755 });
+      await expect(runFfmpeg(["-i", "in.mp4", "out.mp4"], { ffmpegPath })).rejects.toThrow(/^ffmpeg couldn't finish the file:\n.*No space left on device/);
+    } finally { await rm(dir, { recursive: true, force: true }); }
+  });
+
   it.skipIf(process.platform === "win32")("preserves the signal when a helper exits without a status", async () => {
     const stopped = runCapture(process.execPath, ["-e", "process.kill(process.pid, 'SIGTERM')"]);
     await expect(stopped).rejects.toMatchObject({ name: "FfmpegError", code: null, killedBy: "SIGTERM", message: expect.stringContaining("SIGTERM") });
