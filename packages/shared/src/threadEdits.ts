@@ -245,6 +245,8 @@ export interface SavedEdit extends ThreadEdit {
   resaved?: boolean;
   /** The footage this edit's save put back where the edit was named, in the clock of the version it saved. */
   putBack?: TimeRange;
+  /** The cuts this edit revises, the first of them first, each with what it took out in the clock of the version it cut. */
+  revisedCuts?: Array<EditRef & NonNullable<ThreadEdit["beforeCut"]>>;
   /** What a moved marker still says, when its `todo` comes from that and not from words this change wrote. */
   markerSays?: string;
   /** Marker ID(s) placed or updated by a marker-only edit, used to detect superseding marker changes. */
@@ -510,6 +512,8 @@ function updatedMarkerText(change: Change, markerIds?: readonly string[]): strin
 /** Carry over prior identity, review check, and marker to-do state when `edit` replaces `replaced`. */
 function inheritReplacedEdit(edit: SavedEdit, replaced: SavedEdit, rejected = false, change?: Change) {
   edit.previous = [...replaced.previous, { changeId: replaced.changeId, spot: replaced.spot }];
+  const cuts = [...replaced.revisedCuts ?? [], ...(replaced.beforeCut ? [{ changeId: replaced.changeId, spot: replaced.spot, ...replaced.beforeCut }] : [])];
+  if (cuts.length) edit.revisedCuts = cuts;
   if (edit.marker) {
     delete edit.priorMarkers;
   } else {
@@ -1169,7 +1173,7 @@ export function* filterSupersededEditSteps(
 }
 
 /** A saved edit as it is listed, without what only placing it on the working cut needs. */
-const listed = ({ version: _version, named: _named, still: _still, resaved: _resaved, putBack: _putBack,
+const listed = ({ version: _version, named: _named, still: _still, resaved: _resaved, putBack: _putBack, revisedCuts: _revisedCuts,
   markerSays: _markerSays, markerIds: _markerIds, framing: _framing, placedClips: _placedClips, placedSpan: _placedSpan, savedChecks, quiet: _quiet, ...edit }: SavedEdit): Omit<ThreadEdit, "at"> =>
   savedChecks && savedChecks.length > 1 ? { ...edit, checks: savedChecks.map(({ check, at }) => ({ check, ...(at && { at }) })) } : edit;
 

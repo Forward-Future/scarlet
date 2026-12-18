@@ -1454,6 +1454,158 @@ describe("a doubt a later request raises about an edit already in the video", ()
     expect(cutAdjustBounds(v3, cuts[0]!.at!, ownLen, rate)).toBeDefined();
   });
 
+  describe("a cut a later save of its request moves", () => {
+    const laid = (version: string, keeps: Array<[number, number]>, shift = 0) => {
+      const tl = emptyTimeline("project");
+      let at = 0;
+      for (const [from, to] of keeps) {
+        tl.tracks[0]!.clips.push(makeMediaClip("cam", from + shift, to + shift, at, { id: `v_${from}`, volume: 0 }));
+        tl.tracks[1]!.clips.push(makeMediaClip("cam", from, to, at, { id: `a_${from}` }));
+        at += to - from;
+      }
+      return { ...tl, version };
+    };
+    const question = "The corrected line comes later. Is it fine to lose this one?";
+    const cuts = (...took: Array<[number, number, string, string?]>) => ({ ops: took.map(([start, end]) => ({ op: "rippleDelete", start, end })).reverse(),
+      cutReasons: took.map(([start, end, summary, check]) => ({ start, end, summary, reason: "Nothing is lost.", ...(check && { check }) })) });
+    /** The rows of saves made one after another, each with the video it left: all of one request, or `mine` of them. */
+    const rowsOf = (first: ReturnType<typeof laid>, saves: Array<[id: string, after: ReturnType<typeof laid>, rest: object]>, mine = saves.map(([id]) => id)) => {
+      const versions = new Map([first, ...saves.map(([, after]) => after)].map(tl => [tl.version, tl]));
+      const tree = [...versions.keys()].map((version, i, all) => ({ version, parent: all[i - 1] ?? null }));
+      const made = saves.map(([id, after, rest], i) => Change.parse({ ...change, id, fromVersion: tree[i]!.version, toVersion: after.version,
+        appliedOnto: tree[i]!.version, appliedVersion: after.version, createdAt: `2026-01-0${i + 2}T00:00:00Z`, ...rest }));
+      return threadTimeline(thread(made.filter(({ id }) => mine.includes(id))), saves.at(-1)![1], tree, v => versions.get(v), 30, undefined, made);
+    };
+    const ending = cuts([40, 46, "Cut the wait"], [46, 50, "Cut the line about the plan", question], [50, 60, "Cut the end"]);
+    const revises = (at: number, spot: number, changeId = "cut") => ({ ranges: [{ start: at, end: at }],
+      timelineEdits: [{ label: "Moved the cut", kind: "cut", range: { start: at, end: at }, replaces: { changeId, spot } }] });
+
+    it.each([0, 0.2])("keeps the question about cuts at the end of the video, with the picture %s s off its sound", shift => {
+      const start = laid("v0", [[0, 60]], shift), cut = laid("v1", [[0, 40]], shift), paused = laid("v2", [[0, 10], [12, 40]], shift);
+      const saves: Parameters<typeof rowsOf>[1] = [["cut", cut, ending], ["pause", paused, cuts([10, 12, "Cut a pause"])]];
+      expect(rowsOf(start, saves.slice(0, 1))).toMatchObject([{ changeId: "cut", at: 40, check: question, beforeCut: { version: "v0", removed: { start: 40, end: 60 } } }]);
+      expect(rowsOf(start, saves)).toMatchObject([{ changeId: "pause" }, { changeId: "cut", at: 38, check: question, beforeCut: { version: "v0", removed: { start: 40, end: 60 } } }]);
+      for (const frames of [-2, -1, 1, 2]) {
+        const moved = laid("v3", [[0, 10], [12, 40 + frames / 30]], shift);
+        const row = rowsOf(start, [...saves, ["moved", moved, { ops: [{ op: "adjustCut", at: 38, deltaStart: frames / 30 }] }]]).find(e => e.beforeCut && e.at! > 30);
+        expect(row, `${frames} frames`).toMatchObject({ changeId: "cut", check: question });
+        expect(row!.beforeCut!.removed.start).toBeCloseTo(40 + frames / 30, 5);
+        expect(row!.beforeCut!.removed.end).toBeCloseTo(60, 5);
+      }
+    });
+
+    it.each([["inside the video", [[60, 80]]], ["at its end", []]] as Array<[string, Array<[number, number]>]>)("is still the whole cut when its revision moves an edge %s", (_where, after) => {
+      const start = laid("v0", [[0, after.length ? 80 : 60]]), first = laid("v1", [[0, 40], ...after]);
+      for (const frames of [-6, -1, 1, 6]) {
+        const at = 40 + frames / 30, moved = laid("v2", [[0, at], ...after]), again = laid("v3", [[0, at - 1 / 30], ...after]);
+        const saves: Parameters<typeof rowsOf>[1] = [["cut", first, cuts([40, 60, "Cut the retake"])], ["moved", moved, { ops: [{ op: "adjustCut", at: 40, deltaStart: frames / 30 }], ...revises(at, 0) }]];
+        const rows = rowsOf(start, saves), twice = rowsOf(start, [...saves, ["again", again, { ops: [{ op: "adjustCut", at, deltaStart: -1 / 30 }], ...revises(at - 1 / 30, 0, "moved") }]]);
+        expect(rows, `${frames} frames`).toMatchObject([{ changeId: "moved", kind: "cut", previous: [{ changeId: "cut", spot: 0 }], beforeCut: { version: "v0" } }]);
+        expect(rows[0]!.beforeCut!.removed.start).toBeCloseTo(at, 5);
+        expect(rows[0]!.beforeCut!.removed.end).toBeCloseTo(60, 5);
+        expect(twice, `${frames} frames, then one`).toMatchObject([{ changeId: "again", kind: "cut", beforeCut: { version: "v0" } }]);
+        expect(twice[0]!.beforeCut!.removed.start).toBeCloseTo(at - 1 / 30, 5);
+      }
+      // Each of three cuts at one place can be the one revised. They stay one cut, and its question stays with it.
+      for (const spot of [0, 1, 2]) for (const frames of [-1, 1, 2]) {
+        const at = 40 + frames / 30;
+        const rows = rowsOf(start, [["cut", first, ending], ["moved", laid("v2", [[0, at], ...after]), { ops: [{ op: "adjustCut", at: 40, deltaStart: frames / 30 }], ...revises(at, spot) }]]);
+        expect(rows, `cut ${spot}, ${frames} frames`).toHaveLength(1);
+        expect(rows[0]!.check).toBe(spot === 1 ? "Revised" : question);
+        expect(rows[0]!.beforeCut!.removed.start).toBeCloseTo(at, 5);
+        expect(rows[0]!.beforeCut!.removed.end).toBeCloseTo(60, 5);
+      }
+    });
+
+    it.each(["its operations", "the footage it left out"])("takes only its own footage where it now meets the cut beside it, saved with %s", (how) => {
+      const start = laid("v0", [[0, 60]]), first = laid("v1", [[0, 10], [12, 13], [20, 60]]), met = laid("v2", [[0, 10], [20, 60]]);
+      const saved = (check?: string) => how === "its operations" ? cuts([10, 12, "Cut the pause", check], [13, 20, "Cut the tangent"])
+        : { timelineEdits: [{ label: "Cut the pause", range: { start: 10, end: 10 }, ...(check && { check }) }, { label: "Cut the tangent", range: { start: 11, end: 11 } }],
+          leftOut: { version: "v0", joins: [{ at: 10, removed: { start: 10, end: 12 } }, { at: 11, removed: { start: 13, end: 20 } }] } };
+      // Its save says nothing of the first version, or, as a drag of its edge does, all that the cut takes out of it.
+      for (const says of [{}, { leftOut: { version: "v0", joins: [{ at: 10, removed: { start: 12, end: 20 } }] } }]) for (const check of [undefined, question]) {
+        const rows = rowsOf(start, [["cut", first, saved(check)], ["moved", met, { ops: [{ op: "adjustCut", at: 11, deltaStart: -1 }], ...revises(10, 1), ...says }]]);
+        expect(rows, JSON.stringify([says, check])).toMatchObject([{ changeId: "cut", spot: 0, at: 10, beforeCut: { version: "v0" } }]);
+        expect(rows[0]!.beforeCut!.removed).toEqual({ start: 10, end: 20 });
+        expect(rows[0]!.check).toBe(check);
+        for (const ref of [{ changeId: "moved", spot: 0 }, { changeId: "cut", spot: 1 }]) expect(matchesEdit(rows[0]!, ref)).toBe(true);
+      }
+    });
+
+    it.each([["took more out", 20.5], ["gave some back", 19]])("leaves out what another request cut right beside it once a revision %s", (_what, end) => {
+      const start = laid("v0", [[0, 60]]), first = laid("v1", [[0, 10], [20, 60]]), retake = cuts([10, 20, "Cut the retake"]);
+      // Its save says how far the edge moved or, as a drag of it does, all that the cut takes out of the first version.
+      for (const says of [{}, { leftOut: { version: "v0", joins: [{ at: 10, removed: { start: 10, end } }] } }]) {
+        const moved = { ops: [{ op: "adjustCut", at: 10, deltaEnd: end - 20 }], ...revises(10, 0), ...says };
+        const saves: Parameters<typeof rowsOf>[1] = [["cut", first, retake], ["moved", laid("v2", [[0, 10], [end, 60]]), moved],
+          ["other", laid("v3", [[0, 10], [end + 4, 60]]), cuts([10, 14, "Cut the aside"])]];
+        const [row, ...more] = rowsOf(start, saves, ["cut", "moved"]);
+        expect(more).toEqual([]);
+        expect(row).toMatchObject({ changeId: "moved", kind: "cut", at: 10, beforeCut: { version: "v0" } });
+        expect(row!.beforeCut!.removed.start).toBeCloseTo(10, 5);
+        expect(row!.beforeCut!.removed.end).toBeCloseTo(end, 5);
+        expect(rowsOf(start, saves, ["other"])).toMatchObject([{ changeId: "other", at: 10, beforeCut: { version: "v2", removed: { start: 10, end: 14 } } }]);
+      }
+      // The other request's cut was there first.
+      const beside = rowsOf(start, [["cut", first, retake], ["other", laid("v2", [[0, 10], [24, 60]]), cuts([10, 14, "Cut the aside"])],
+        ["moved", laid("v3", [[0, end - 10.5], [24, 60]]), { ops: [{ op: "adjustCut", at: 10, deltaStart: end - 20.5 }], ...revises(end - 10.5, 0) }]], ["cut", "moved"]);
+      expect(beside).toMatchObject([{ changeId: "moved", kind: "cut", beforeCut: { version: "v0" } }]);
+      expect(beside[0]!.beforeCut!.removed.start).toBeCloseTo(end - 10.5, 5);
+      expect(beside[0]!.beforeCut!.removed.end).toBeCloseTo(20, 5);
+    });
+
+    it("stays listed with every question when a later cut takes the footage around it", () => {
+      const start = laid("v0", [[0, 80]]), first = laid("v1", [[0, 30], [40, 80]]), other = "Is the aside worth keeping?";
+      for (const given of [0.5, 0, -0.5]) {
+        // The revision gives half a second back, or takes half a second more, and then 20 to 54.5 of the recording goes.
+        const moved = laid("v2", [[0, 30], [40 - given, 80]]), wider = laid("v3", [[0, 20], [54.5, 80]]);
+        const saves: Parameters<typeof rowsOf>[1] = [["cut", first, cuts([30, 40, "Cut the retake"])],
+          ...(given ? [["moved", moved, { ops: [{ op: "adjustCut", at: 30, deltaEnd: -given }], ...revises(30, 0) }]] as Parameters<typeof rowsOf>[1] : []),
+          ["wider", { ...wider, version: given ? "v3" : "v2" }, cuts([20, 24, "Cut the aside", other], [24, 44.5 + given, "Cut the rest of it", question])]];
+        const rows = rowsOf(start, saves);
+        expect(rows, `${given} s back`).toMatchObject([{ kind: "cut", at: 20, beforeCut: { version: "v0" } }]);
+        expect(rows[0]!.beforeCut!.removed.start).toBeCloseTo(20, 5);
+        expect(rows[0]!.beforeCut!.removed.end).toBeCloseTo(54.5, 5);
+        for (const asked of [other, question]) expect(rows[0]!.check, `${given} s back`).toContain(asked);
+        for (const ref of [{ changeId: "cut", spot: 0 }, { changeId: "wider", spot: 0 }, { changeId: "wider", spot: 1 }]) expect(matchesEdit(rows[0]!, ref)).toBe(true);
+      }
+    });
+
+    it("stays listed at the first and the last frame of the video", () => {
+      const start = laid("v0", [[0, 60]]), frame = 1 / 30;
+      const opening = rowsOf(start, [["cut", laid("v1", [[17, 60]]), cuts([0, 6, "Cut the wait"], [6, 13, "Cut the first try", question], [13, 17, "Cut the breath"])],
+        ["moved", laid("v2", [[17 - frame, 60]]), { ops: [{ op: "adjustCut", at: 0, deltaEnd: -frame }], ...revises(0, 2) }]]);
+      expect(opening).toMatchObject([{ kind: "cut", check: question, beforeCut: { version: "v0", removed: { start: 0 } } }]);
+      expect(opening[0]!.beforeCut!.removed.end).toBeCloseTo(17 - frame, 5);
+      // A time added up from its pieces can come out a rounding past the end.
+      const closing = rowsOf(start, [["cut", laid("v1", [[0, 40]]), cuts([40, 60, "Cut the end"])],
+        ["moved", laid("v2", [[0, 41]]), { ops: [{ op: "adjustCut", at: 40, deltaStart: 1 }], ...revises(41 + 1e-9, 0) }]]);
+      expect(closing).toMatchObject([{ changeId: "moved", kind: "cut", at: 41, beforeCut: { version: "v0", removed: { start: 41, end: 60 } } }]);
+    });
+
+    it("keeps the question about the end of the video when a save loses a frame there to a rounding", () => {
+      const start = laid("v0", [[0, 60]]), frame = 1 / 30;
+      const rows = {
+        "the recording's last frame": rowsOf(start, [["cut", laid("v1", [[0, 40], [46, 60 - frame]]), cuts([40, 46, "Cut the wait"])],
+          ["end", laid("v2", [[0, 40]]), cuts([40, 54 - frame, "Cut the end", question])]]),
+        "the frame before the cut": rowsOf(start, [["cut", laid("v1", [[0, 40]]), cuts([40, 60, "Cut the end", question])],
+          ["pause", laid("v2", [[0, 10], [12, 40 - frame]]), cuts([10, 12, "Cut a pause"])]]),
+        "the frame before the cut, as it was made": rowsOf(start, [["cut", laid("v1", [[0, 40 - frame]]), cuts([40, 60, "Cut the end", question])]]),
+      };
+      for (const [lost, list] of Object.entries(rows)) {
+        const row = list.at(-1)!, { start: from, end: to } = row.beforeCut!.removed;
+        expect(row, lost).toMatchObject({ changeId: "cut", kind: "cut", check: question, beforeCut: { version: "v0" } });
+        expect(Math.abs(from - 40) + Math.abs(to - 60), lost).toBeLessThanOrEqual(frame + 1e-6);
+      }
+    });
+
+    it("says what a revision cut when it cut something else instead", () => {
+      const rows = rowsOf(laid("v0", [[0, 80]]), [["cut", laid("v1", [[0, 40], [60, 80]]), cuts([40, 60, "Cut the retake"])],
+        ["another", laid("v2", [[0, 10], [20, 80]]), { ops: [], ...revises(10, 0) }]]);
+      expect(rows).toMatchObject([{ changeId: "another", kind: "cut", at: 10, beforeCut: { version: "v1", removed: { start: 10, end: 20 } } }]);
+    });
+  });
+
   it("keeps a vertical short built from a long main edit on the short's own timeline with its portrait framings, never as multi-minute cuts on the parent", () => {
     // Reproduces building a 60 s vertical short from an 18:22 main cut via save_timeline with 5 portrait framings:
     // previously, removedJoins(main, short) turned the 12:26 before and 4:43 after into Cut bands on the 18:22 main cut.

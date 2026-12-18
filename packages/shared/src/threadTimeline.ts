@@ -1,4 +1,4 @@
-import { clipEnd, clipRange, findClip, firstIndex, firstIndexBy, historyLineage, makeStagedCutMapper, makeTimeMap, mergeRanges, sourceAt, sourceToTimeline, straightenJoinFades, timelineDuration, unplayedRanges, withHandles, type Change, type Clip, type MediaClip, type Timeline, type TimeRange } from "@scarlet/timeline";
+import { clipEnd, clipRange, findClip, firstIndex, firstIndexBy, historyLineage, makeStagedCutMapper, makeTimeMap, mergeRanges, sourceAt, sourceToTimeline, straightenJoinFades, subtractRanges, timelineDuration, unplayedRanges, withHandles, type Change, type Clip, type MediaClip, type Timeline, type TimeRange } from "@scarlet/timeline";
 import { framedPassage, type clipMutations } from "./editKind.js";
 import { groupReviewEdits } from "./reviewGroups.js";
 import type { Thread } from "./threads.js";
@@ -374,6 +374,11 @@ export function* threadTimelineSteps(thread: Thread, head: Timeline, links: Revi
     if (later.summary) first.summary = sameSave && first.summary && first.summary !== later.summary ? `${first.summary} ${later.summary}` : later.summary;
     if (later.reason) first.reason = sameSave && first.reason && first.reason !== later.reason ? `${first.reason} ${later.reason}` : later.reason;
   };
+  /** `from` is one cut with `into` now: whatever names it, or its earlier versions, finds `into`. */
+  const link = (into: ThreadEdit, from: ThreadEdit) => {
+    const refs = [{ changeId: from.changeId, spot: from.spot }, ...from.previous, ...from.joined ?? []];
+    into.joined = [...into.joined ?? [], ...refs.filter(ref => !matchesEdit(into, ref))];
+  };
   const cutThere = (edit: ThreadEdit) => result.find(other => other.beforeCut && other.changeId !== edit.changeId &&
     Math.abs(other.at! - edit.at!) <= NAMED_SLACK);
   // A pass that listens back to its cut saves the video again with a join moved a few frames: on Matt's DeepSeek
@@ -415,10 +420,13 @@ export function* threadTimelineSteps(thread: Thread, head: Timeline, links: Revi
     const source = sourceFor(version);
     return source.unplayed ??= source.timeline ? unplayedRanges(source.timeline, head, fps) : [];
   };
-  const removedAt = (cut: ThreadEdit, join: number): TimeRange | undefined => {
+  /** What the join skips where `cut` took footage out, in the clock of the version it was cut from. Nothing plays before
+   * the video's first frame or after its last: with `ends`, a cut there took out all there was on that side. */
+  const removedAt = (cut: ThreadEdit, join: number, ends = false): TimeRange | undefined => {
     const { version, removed } = cut.beforeCut!;
-    const back = backTo(version);
-    const start = back?.(join, "left"), end = back?.(join, "right");
+    const back = backTo(version), before = ends ? read(version) : undefined;
+    const start = ends && join <= 0.5 / fps ? 0 : back?.(join, "left");
+    const end = before && join >= duration - 0.5 / fps ? timelineDuration(before) : back?.(join, "right");
     if (typeof start !== "number" || typeof end !== "number" || end - start <= 0.5 / fps) return;
     if (!(start < removed.end && end > removed.start)) return;
     // A join beside a moved clip jumps across footage that still plays in `head`. Keep only the unplayed
@@ -446,7 +454,7 @@ export function* threadTimelineSteps(thread: Thread, head: Timeline, links: Revi
     const cuts = span ? cutsIn(edit, span) : result.filter(cut => cut.beforeCut && cut.at !== undefined && cut.changeId !== edit.changeId).reverse();
     // Each track has its own joins, and a save can roll one track's edge a frame and leave another's: on Matt's pass the
     // camera's join after “modeling,” moved and the screen's didn't, so the nearest join read as no cut at all (2026-11-20).
-    for (const cut of cuts) for (const t of at) for (const join of [...joinsNear(t), t]) {
+    for (const cut of cuts) if (!revisedAt.has(cut)) for (const t of at) for (const join of [...joinsNear(t), t]) {
       const removed = removedAt(cut, join);
       if (!removed) continue;
       cut.at = join;
@@ -481,12 +489,30 @@ export function* threadTimelineSteps(thread: Thread, head: Timeline, links: Revi
     const location = savedChecks.at(-1)?.location;
     if (location) flaggedAt.set(flagKey(placed), location);
   };
-  const adrift: Omit<ThreadEdit, "at">[] = [];
+  const adrift: Array<Omit<ThreadEdit, "at"> & Pick<SavedEdit, "version" | "revisedCuts">> = [];
   /** Cuts named on a join their save re-made (`resaved`): that save moved a cut already there, and may have taken nothing out. */
   const reshaped = new Set<ThreadEdit>();
   /** Places of a save Scarlet named no edit for where the video plays as it did (`quiet`): they finished other edits. */
   const quietly = new Set<ThreadEdit>();
-  for (const { version, named, still, resaved, putBack, markerSays: _markerSays, markerIds: _markerIds, framing, placedClips: descendants, placedSpan, savedChecks, quiet, ...edit } of edits) {
+  /** Revised cuts, each with the cut it was at first: whose it is, and what it took out then. */
+  const firstCut = new Map<ThreadEdit, NonNullable<SavedEdit["revisedCuts"]>[number]>();
+  // A cut Scarlet revised is still that cut. Its save moved an edge a few frames, or gave some footage back, and by
+  // that alone the row said the cut took out 0.2 s, or was no cut at all, and the footage that went with the first
+  // version of it couldn't be seen or put back (2026-12-17).
+  const asFirstCut = (placed: ThreadEdit, revisedCuts: SavedEdit["revisedCuts"]) => {
+    for (const cut of revisedCuts ?? []) for (const at of [...joinsNear(placed.at!), placed.at!]) {
+      const removed = removedAt({ ...placed, beforeCut: cut }, at, true);
+      if (!removed) continue;
+      Object.assign(placed, { at, kind: "cut", beforeCut: { version: cut.version, removed }, range: withHandles({ start: at, end: at }, 1.5, duration) });
+      firstCut.set(placed, cut);
+      return true;
+    }
+  };
+  /** What a revised cut and its revisions each took out, and the version the last of them left. */
+  const took = new Map<ThreadEdit, { cuts: Array<ThreadEdit["beforeCut"]>; after: string }>();
+  /** Revised cuts not at a join one of their versions plays both sides of, to find later by the footage missing there. */
+  const revisedAt = new Map<ThreadEdit, NonNullable<SavedEdit["revisedCuts"]>>();
+  for (const { version, named, still, resaved, putBack, revisedCuts, markerSays: _markerSays, markerIds: _markerIds, framing, placedClips: descendants, placedSpan, savedChecks, quiet, ...edit } of edits) {
     yield;
     let placedClips = descendants;
     const map = mapFrom(version);
@@ -543,13 +569,14 @@ export function* threadTimelineSteps(thread: Thread, head: Timeline, links: Revi
     const end = opening ? 0 : mapped;
     if (opening) start = 0;
     // A cut with no frame left either side of it: later cuts took those out too. Its footage is still out (see `adrift`).
-    if (point && edit.beforeCut && !edit.rejected && start === null) {
+    if (point && (edit.beforeCut || revisedCuts) && !edit.rejected && start === null) {
       placeChecks(edit, savedChecks, placedClips);
-      adrift.push(edit);
+      adrift.push({ ...edit, version, revisedCuts });
     }
-    if (start === null || end === null || start > end + 1e-6 || start > duration) continue;
+    // The save that cut up to the end can leave the video a frame shorter than the time it names for the cut.
+    if (start === null || end === null || start > end + 1e-6 || start > duration + (point && (edit.beforeCut || revisedCuts) ? 2 / fps : 1e-6)) continue;
     if (edit.range.end > edit.range.start && end <= start) continue;
-    const mappedRange = { start: Math.max(0, start), end: Math.min(duration, Math.max(start, end)) };
+    const mappedRange = { start: Math.min(duration, Math.max(0, start)), end: Math.min(duration, Math.max(start, end)) };
     const spans = !edit.rejected && !edit.beforeCut && !edit.marker && placedSpan ? currentClipSpans(placedClips) : undefined;
     const range = spans?.length ? { start: spans[0]!.start, end: spans.at(-1)!.end } : mappedRange;
     // A removal has a join but no surviving frames of its own. Audition the join with context.
@@ -575,10 +602,19 @@ export function* threadTimelineSteps(thread: Thread, head: Timeline, links: Revi
       result.push(placed);
       continue;
     }
+    if (placed.at !== undefined && !placed.marker && revisedCuts) {
+      took.set(placed, { cuts: [...revisedCuts, placed.beforeCut], after: version });
+      if (!asFirstCut(placed, revisedCuts)) revisedAt.set(placed, revisedCuts);
+    }
     const first = (resaved && placed.at !== undefined ? revised(placed, [placed.at], { start: placed.at, end: placed.at }) ?? revised(placed, [placed.at]) : undefined) ??
       (still && placed.at !== undefined ? cutThere(placed) : undefined) ?? sameAs(placed, named);
     if (first) {
       note(first, placed);
+      if (resaved) {
+        link(first, placed);
+        const own = took.get(first), depth = (of: string) => lineageDepth.get(of) ?? -1;
+        if (own) took.set(first, { cuts: [...own.cuts, placed.beforeCut], after: depth(version) > depth(own.after) ? version : own.after });
+      }
       continue;
     }
     // A point has no footage of its own to call added. One named where the save re-made a join is an edit at that join.
@@ -643,7 +679,9 @@ export function* threadTimelineSteps(thread: Thread, head: Timeline, links: Revi
   for (const edit of result) {
     if (!edit.beforeCut || edit.at === undefined) continue;
     yield;
-    if (playsAgain(edit)) gone.add(edit);
+    // Not found at its join yet, a revised cut is in the video while footage any version of it took out is missing.
+    const versions = revisedAt.has(edit) ? took.get(edit)!.cuts.flatMap(beforeCut => beforeCut ? [{ ...edit, beforeCut }] : []) : [edit];
+    if (versions.every(playsAgain)) gone.add(edit);
   }
   for (const cut of gone) {
     yield;
@@ -673,12 +711,16 @@ export function* threadTimelineSteps(thread: Thread, head: Timeline, links: Revi
   // their footage is missing at. The request's total was 6 s out against a recording 13:10 shorter (2026-11-23).
   const listed = result.filter(edit => !gone.has(edit));
   const savedAt = new Map(thread.changes.map((item, i) => [item.id, i]));
-  const order = (cut: ThreadEdit) => (savedAt.get(cut.changeId) ?? thread.changes.length) * 1e6 + cut.spot;
+  // A revised cut keeps its first cut's place, unless another request made that one.
+  const order = (cut: ThreadEdit) => {
+    const { changeId, spot } = [firstCut.get(cut), cut].find(ref => ref && savedAt.has(ref.changeId)) ?? cut;
+    return (savedAt.get(changeId) ?? thread.changes.length) * 1e6 + spot;
+  };
   const length = (range: TimeRange) => range.end - range.start;
   /** A stretch of a recording: what a join skips, or what a cut took out. */
   type Footage = { mediaId: string; start: number; end: number };
-  type RemovedPiece = Footage & { clip: MediaClip };
-  type MediaPiece = MediaClip & { end: number };
+  type RemovedPiece = Footage & { clip: MediaPiece };
+  type MediaPiece = MediaClip & { end: number; track: string };
   const piecesCache = new WeakMap<Timeline, MediaPiece[][]>();
   const piecesOf = (timeline: Timeline) => {
     let cached = piecesCache.get(timeline);
@@ -686,7 +728,7 @@ export function* threadTimelineSteps(thread: Thread, head: Timeline, links: Revi
       const tracks = timeline === head ? headTracks() : straightenJoinFades(timeline, fps);
       cached = tracks.map(track => track.clips.flatMap((clip): MediaPiece[] => {
         if (clip.kind !== "media" || clip.enabled === false) return [];
-        return [{ ...clip, end: clipEnd(clip) }];
+        return [{ ...clip, end: clipEnd(clip), track: track.id }];
       }).sort((x, y) => x.timelineIn - y.timelineIn)).filter(track => track.length);
       piecesCache.set(timeline, cached);
     }
@@ -699,7 +741,7 @@ export function* threadTimelineSteps(thread: Thread, head: Timeline, links: Revi
   // Footage that still plays elsewhere on the same track (e.g. a later clip moved earlier) is never skipped.
   type SkipSide = "both" | "left" | "right";
   const skips: Array<{ at: number; side: SkipSide; gap: Footage & { track: number } }> = [];
-  const needsGaps = adrift.length > 0 || listed.some(edit => edit.beforeCut && edit.at !== undefined && !edit.rejected);
+  const needsGaps = adrift.length > 0 || revisedAt.size > 0 || listed.some(edit => edit.beforeCut && edit.at !== undefined && !edit.rejected);
   if (needsGaps) piecesOf(head).forEach((track, trackIndex) => {
     const halfFrame = 0.5 / fps;
     const usedByMedia = new Map<string, TimeRange[]>();
@@ -784,14 +826,28 @@ export function* threadTimelineSteps(thread: Thread, head: Timeline, links: Revi
     }
     return taken.get(cut)!;
   };
+  /** The tracks that play a recording on the track a working cut's gap is on, or every track when none does. */
+  const onItsTrack = <T extends { mediaId: string }>(tracks: T[][], gap: Footage & { track: number }, trackOf: (piece: T) => string) => {
+    const id = piecesOf(head)[gap.track]![0]!.track;
+    const own = tracks.filter(track => track.some(piece => piece.mediaId === gap.mediaId && trackOf(piece) === id));
+    return own.length ? own : tracks;
+  };
+  /**
+   * What a cut took out, to read against what one track of the working cut skips: from that same track where the cut's
+   * version plays the recording on it. A picture moved to sit with its sound plays its recording a few frames off it,
+   * so what the sound lost begins that much too soon by the picture's gap: read across the two, the cuts at the end of
+   * a video looked moved, and left the list with the question Scarlet asked about one of them (2026-12-17).
+   */
+  const takenFor = (cut: ThreadEdit | Omit<ThreadEdit, "at">, gap: Footage & { track: number }) => onItsTrack(takenBy(cut), gap, piece => piece.clip.track);
   /**
    * How much of what a cut took out the working cut still skips at a place, with where that is in the cut's version.
-   * Each track is read against each track of the working cut: a picture moved a few frames to sit with its sound
-   * skips the same seconds a little later in its recording.
+   * A track the cut's version didn't have is read against each it had: a picture moved a few frames to sit with its
+   * sound skips the same seconds a little later in its recording.
    */
   const outAt = (cut: ThreadEdit | Omit<ThreadEdit, "at">, spot: Spot, availableSource = Infinity) => {
     let best: { seconds: number; sourceSeconds: number; range: TimeRange } | undefined;
     for (const track of takenBy(cut)) for (const gap of spot.gaps) {
+      if (!takenFor(cut, gap).includes(track)) continue;
       let seconds = 0, sourceSeconds = 0, start = Infinity, end = -Infinity;
       for (const piece of track) {
         const from = Math.max(piece.start, gap.start), to = Math.min(piece.end, gap.end);
@@ -844,10 +900,15 @@ export function* threadTimelineSteps(thread: Thread, head: Timeline, links: Revi
     return projectChanges.some(other => !threadChangeIds.has(other.id) && other.state === "approved"
       && visible(other.appliedVersion ?? other.toVersion) && isAfter(other, origin));
   };
-  for (const cut of adrift) {
+  for (const { version, revisedCuts, ...edit } of adrift) {
     yield;
-    const spot = nearest(cut, spots);
-    if (!spot) continue;
+    const found = [...revisedCuts ?? [], edit.beforeCut].flatMap(was => {
+      if (!was) return [];
+      const cut = { ...edit, kind: "cut" as const, beforeCut: { version: was.version, removed: was.removed } }, spot = nearest(cut, spots);
+      return spot ? [{ cut, spot }] : [];
+    })[0];
+    if (!found) continue;
+    const { cut, spot } = found;
     const ownCutAtSpot = listed.some(other => other.beforeCut && other.at !== undefined && !other.rejected && spotAt(other.at, other) === spot);
     if (!ownCutAtSpot) {
       const beforeTl = cut.beforeCut ? read(cut.beforeCut.version) : undefined;
@@ -858,7 +919,19 @@ export function* threadTimelineSteps(thread: Thread, head: Timeline, links: Revi
     }
     const placed: ThreadEdit = { ...cut, at: spot.start };
     moveTo(placed, spot);
+    if (asFirstCut(placed, revisedCuts)) took.set(placed, { cuts: [...revisedCuts!, edit.beforeCut], after: version });
     listed.push(placed);
+  }
+  for (const [edit, revisedCuts] of revisedAt) {
+    yield;
+    const found = revisedCuts.flatMap(cut => {
+      const spot = nearest({ ...edit, beforeCut: cut }, spots, edit.at);
+      return spot ? [{ cut, spot }] : [];
+    })[0];
+    if (!found) continue;
+    Object.assign(edit, { kind: "cut", beforeCut: { version: found.cut.version, removed: found.cut.removed } });
+    moveTo(edit, found.spot);
+    firstCut.set(edit, found.cut);
   }
   for (const cut of listed) {
     yield;
@@ -889,11 +962,11 @@ export function* threadTimelineSteps(thread: Thread, head: Timeline, links: Revi
     }).sort((a, b) => b.seconds - a.seconds);
     const own = into.beforeCut!.removed;
     for (const { gaps } of trackGaps) {
-      const out = takenPieces.flatMap(piece => gaps.flatMap(gap => {
+      const out = gaps.flatMap(gap => cuts.flatMap(cut => takenFor(cut, gap).flat()).flatMap(piece => {
         const start = Math.max(piece.start, gap.start), end = Math.min(piece.end, gap.end);
         return gap.mediaId === piece.mediaId && end - start > 1e-6 ? [{ mediaId: gap.mediaId, start, end }] : [];
       }));
-      for (const track of piecesOf(source)) {
+      for (const track of onItsTrack(piecesOf(source), gaps[0]!, piece => piece.track)) {
         const placed = track.flatMap(piece => out.flatMap(footage => {
           if (footage.mediaId !== piece.mediaId) return [];
           const from = Math.max(piece.sourceIn, footage.start), to = Math.min(piece.sourceOut, footage.end);
@@ -932,6 +1005,47 @@ export function* threadTimelineSteps(thread: Thread, head: Timeline, links: Revi
     if (reason) into.reason = reason;
     if (from.check && (from.check !== into.check || from.checks)) takeDoubt(into, from);
   };
+  // Other cuts can meet a revised one at its join, and another request's aren't in this list. Of all the join skips, a
+  // revised cut has what its versions took out, less what one of them gave back: a later cut took that if it is out again.
+  for (const [cut, { cuts, after }] of took) {
+    yield;
+    const first = firstCut.get(cut), spot = first && spotAt(cut.at!, cut), source = first && read(first.version);
+    if (!spot || !source) continue;
+    const { version } = first, left = read(after);
+    const plays = left ? piecesOf(left).flatMap(track => track.map(p => ({ mediaId: p.mediaId, start: p.sourceIn, end: p.sourceOut, track: p.track }))) : [];
+    /** What `from` took out that the last revision doesn't play, track by track of the first version. */
+    const stillOut = (from: Array<ThreadEdit["beforeCut"]>) => {
+      const out = from.flatMap(beforeCut => beforeCut ? takenBy({ ...cut, beforeCut }).flat() : []).map(p => ({ ...p, track: p.clip.track }));
+      return piecesOf(source).map(track => track.flatMap((piece): RemovedPiece[] => {
+        const onPiece = (pieces: Array<Footage & { track: string }>) => {
+          const same = pieces.filter(p => p.mediaId === piece.mediaId), own = same.filter(p => p.track === piece.track);
+          return own.length ? own : same;
+        };
+        const here = onPiece(out).filter(p => p.end > piece.sourceIn && p.start < piece.sourceOut);
+        return here.length ? subtractRanges(mergeRanges(here), onPiece(plays)).flatMap(range => {
+          const start = Math.max(range.start, piece.sourceIn), end = Math.min(range.end, piece.sourceOut);
+          return end - start > 1e-6 ? [{ mediaId: piece.mediaId, start, end, clip: piece }] : [];
+        }) : [];
+      }));
+    };
+    taken.set(cut, stillOut([first]));
+    const ofFirst = outAt(cut, spot);
+    taken.set(cut, stillOut(cuts));
+    const out = ofFirst ?? outAt(cut, spot), last = cuts.at(-1);
+    if (out) {
+      const own = { ...cut, beforeCut: { version, removed: out.range } };
+      cut.beforeCut = { version, removed: wholeOut(own, [cut], spot) ?? out.range };
+      continue;
+    }
+    // All of it plays again: what is missing there is what other cuts took.
+    if (last) cut.beforeCut = last;
+    else {
+      delete cut.beforeCut;
+      cut.kind = "other";
+    }
+    taken.delete(cut);
+    firstCut.delete(cut);
+  }
   // The cuts at one join share the footage missing there. Each has what the join still skips of its own, the earliest
   // save first and a save that only reshaped a cut already there last. One left with nothing took nothing of its own
   // out: the cut before it takes its sentence and its reason to look.
@@ -942,16 +1056,16 @@ export function* threadTimelineSteps(thread: Thread, head: Timeline, links: Revi
     if (spot) atJoin.set(spot, [...atJoin.get(spot) ?? [], cut]);
   }
   const folded = new Set<ThreadEdit>();
-  /** `from` is one cut with `into` now: whatever names it, or its earlier versions, finds `into`. */
   const fold = (into: ThreadEdit, from: ThreadEdit) => {
-    const refs = [{ changeId: from.changeId, spot: from.spot }, ...from.previous, ...from.joined ?? []];
-    into.joined = [...into.joined ?? [], ...refs.filter(ref => !matchesEdit(into, ref))];
+    link(into, from);
     folded.add(from);
   };
   for (const [spot, cuts] of atJoin) {
     yield;
     const skipped = Math.max(...spot.gaps.map(gap => gap.end - gap.start));
     let left = skipped, last: ThreadEdit | undefined;
+    // Dragging the row of several cuts gives the one it is named for all they took out. They are still cuts of their own.
+    const shown: Array<[ThreadEdit, ThreadEdit]> = [];
     // Of the saves that reshaped it, one that asks for a look is read last, so its words and its reason stay together.
     for (const cut of cuts.sort((x, y) => Number(reshaped.has(x)) - Number(reshaped.has(y)) || (reshaped.has(x) ? Number(!!x.check) - Number(!!y.check) : 0) || order(x) - order(y))) {
       const { removed } = cut.beforeCut!, out = outAt(cut, spot);
@@ -963,8 +1077,11 @@ export function* threadTimelineSteps(thread: Thread, head: Timeline, links: Revi
       const take = Math.min(available?.seconds ?? 0, length(removed));
       left -= available?.sourceSeconds ?? 0;
       if (take <= 0.5 / fps && last) {
-        note(last, cut);
-        fold(last, cut);
+        if (firstCut.has(last)) shown.push([last, cut]);
+        else {
+          note(last, cut);
+          fold(last, cut);
+        }
         continue;
       }
       if (take < length(removed) - 0.5 / fps) {
@@ -980,18 +1097,26 @@ export function* threadTimelineSteps(thread: Thread, head: Timeline, links: Revi
     // that went (2026-11-23). The earliest keeps its identity and shows it all, from its own version, when that version
     // plays it as one stretch.
     const each = cuts.filter(cut => !folded.has(cut) && !cut.elsewhere).sort((x, y) => order(x) - order(y));
-    const removed = each.length > 1 ? wholeOut(each[0]!, each, spot) : undefined;
+    // One left with nothing of its own can still be what joins the others up.
+    const removed = each.length > 1 ? wholeOut(each[0]!, each, spot) ?? wholeOut(each[0]!, cuts, spot) : undefined;
     if (removed) {
       const [into, ...rest] = each;
       // Its row says what the cut that took the most out said, which names the larger part of what went.
       const most = each.reduce((best, cut) => length(cut.beforeCut!.removed) > length(best.beforeCut!.removed) ? cut : best);
       into!.beforeCut = { ...into!.beforeCut!, removed };
+      // It took all of it out now: read by its own first piece, a cut with a question left the list (`staleJoin`).
+      taken.delete(into!);
       for (const cut of rest) {
         joinWords(into!, cut);
         fold(into!, cut);
       }
       if (most.summary) into!.summary = most.summary;
       else delete into!.summary;
+    }
+    const whole = removed && each[0];
+    for (const [into, cut] of shown) if (cut !== whole && !folded.has(cut)) {
+      joinWords(whole ?? into, cut);
+      fold(whole ?? into, cut);
     }
   }
   // A single surviving edge can place an old cut on the wrong side of a newly inserted take. Check the
@@ -1003,15 +1128,22 @@ export function* threadTimelineSteps(thread: Thread, head: Timeline, links: Revi
     const before = read(version), map = mapFrom(version);
     if (!before || !map) return false;
     const halfFrame = 0.5 / fps;
-    const opening = removed.start <= halfFrame, closing = removed.end >= timelineDuration(before) - halfFrame;
-    // At the end of a recording only one edge is real. Never treat a displaced interior cut as a trim.
-    if (opening !== (cut.at <= halfFrame) || closing !== (cut.at >= duration - halfFrame)) return true;
-    const left = opening ? 0 : map(removed.start, "left"), right = closing ? duration : map(removed.end, "right");
-    if (left !== null && right !== null && Math.abs(left - right) <= halfFrame && Math.abs(left - cut.at) <= 1 / fps) return false;
+    // A frame given back at the end of the video leaves the cut's own time a frame short of the join it is at.
+    const spot = spotAt(cut.at, cut), at = spot ?? { start: cut.at, end: cut.at };
+    // At the end of a recording only one edge is real. Never treat a displaced interior cut as a trim. A save can lose
+    // the recording's last frame to a rounding: what later cuts took up to there then ends a frame short of the first
+    // version's end, and the cut at the end of a video left the list with the question Scarlet asked about it (2026-12-18).
+    const opening = at.start <= halfFrame, closing = at.end >= duration - halfFrame;
+    if (opening !== removed.start <= (opening ? 2 / fps : halfFrame) ||
+      closing !== removed.end >= timelineDuration(before) - (closing ? 2 / fps : halfFrame)) return true;
+    // At either end of the video, the frame or two beside the cut can have gone the same way.
+    const edge = (t: number, side: "left" | "right") => (opening || closing ? [0, 1, 2] : [0])
+      .map(frames => map(side === "left" ? t - frames / fps : t + frames / fps, side)).find(at => at !== null) ?? null;
+    const left = opening ? 0 : edge(removed.start, "left"), right = closing ? duration : edge(removed.end, "right");
+    if (left !== null && right !== null && Math.abs(left - right) <= halfFrame && Math.abs(left - at.start) <= 1 / fps + 1e-6) return false;
     if (opening || closing) return true;
     // An adjacent cut can meet this one. They still share a real gap on the same recording,
     // unlike two one-sided gaps on opposite sides of an insertion.
-    const spot = spotAt(cut.at, cut);
     return spot?.side !== "both" || (outAt(cut, spot)?.seconds ?? 0) < length(removed) - halfFrame;
   };
   for (const edit of listed) {
