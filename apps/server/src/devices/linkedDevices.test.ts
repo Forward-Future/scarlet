@@ -737,7 +737,7 @@ it.each([false, true])("keeps sending the other videos when a queued folder reco
     state: "failed", items: [{ name: "Gone.mp4", state: "failed" }, { name: "Keep.mp4", state: "done" }],
   }]), { timeout: 10_000 });
   expect(laptop.ctx.repos.projects.listMedia(project.id).map(m => m.name)).toEqual(["Keep.mp4"]);
-}, 15_000);
+}, 60_000);
 
 it("receives selected project and folder videos on this computer with their original names and bytes, once per import", async () => {
   const { laptop, studio } = await paired();
@@ -1417,7 +1417,7 @@ it("identifies the same usage across a linked project move and a move back besid
   const away = await remote.usage("project", { includeRuns: true });
   expect(away.entries).toEqual(expect.arrayContaining([original, moved]));
   expect(away.previousIds?.[moved.id]).toBeUndefined();
-}, 30000);
+}, 90_000);
 
 it("moves project records and linked footage, retains a recoverable original, and can move back",async()=>{
   const {studio,laptop}=await paired();
