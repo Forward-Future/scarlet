@@ -486,7 +486,7 @@ describe("the workspace and its column of edits", () => {
     await act(async () => button("Review 2 edits")!.click());
     expect(list.querySelectorAll('li[data-spotlight="match"]')).toHaveLength(2);
     expect(list.querySelector("button.is-on")).toBeTruthy();
-    if (!panel.hidden) await act(async () => panel.querySelector<HTMLButtonElement>(".conversation-back")!.click());
+    if (!panel.hidden) await act(async () => container.querySelector<HTMLButtonElement>(".simple-header .conversation-back")!.click());
     expect(dots()).toHaveLength(0);
   });
 
@@ -671,7 +671,7 @@ describe("the workspace and its column of edits", () => {
     await act(async () => container.querySelector<HTMLButtonElement>(".conversation-row")!.click());
     expect(resume().closest("#conversation-panel")).toBeTruthy();
     const click = (selector: string) => act(async () => container.querySelector<HTMLButtonElement>(selector)!.click());
-    await click('#conversation-panel [aria-label="Back to Edits"]');
+    await click('.simple-header [aria-label="Back to Edits"]');
     expect(resume().closest("#conversation-panel")).toBeNull();
     await click(".review-rail-list .conversation-row");
     expect(resume().closest("#conversation-panel")).toBeTruthy();
@@ -1068,7 +1068,7 @@ describe("the workspace and its column of edits", () => {
       await start([answer, queued]);
       expect(container.querySelector<HTMLElement>(panel)!.hidden).toBe(false);
       expect(container.querySelector<HTMLTextAreaElement>(panel + " textarea")!.value).toBe("Add just two");
-      await click(panel + " .conversation-back");
+      await click(".simple-header .conversation-back");
     });
 
     it("leaves queued wording in its own conversation and gives Escape to the pencil first", async () => {
@@ -1085,7 +1085,7 @@ describe("the workspace and its column of edits", () => {
       expect(container.querySelector<HTMLElement>(panel)!.hidden).toBe(false);
       expect(hold).toHaveBeenLastCalledWith(queued.id, false);
       await click(".queue-reword");
-      await click(panel + " .conversation-back");
+      await click(".simple-header .conversation-back");
       await click(row);
       expect(container.querySelector<HTMLTextAreaElement>(panel + " textarea")!.value).toBe("");
       await type("Use jazz");
@@ -1454,7 +1454,7 @@ describe("the workspace and its column of edits", () => {
       expect(panel.querySelectorAll(".reply-jump-pill")).toHaveLength(1);
       expect(container.querySelector(".edit-card")).toBeNull();
       await act(async () => useUiStore.getState().setAgentDraft("Make the captions larger"));
-      await act(async () => panel.querySelector<HTMLButtonElement>(".conversation-back")!.click());
+      await act(async () => container.querySelector<HTMLButtonElement>(".simple-header .conversation-back")!.click());
       expect(document.activeElement).toBe(buttons[1]);
       await act(async () => buttons[0]!.click());
       expect(panel.textContent).toContain("Check level.");
@@ -1462,7 +1462,7 @@ describe("the workspace and its column of edits", () => {
       expect(panel.textContent).not.toContain(first.instruction);
       expect(original().getAttribute("aria-expanded")).toBe("false");
       expect(useUiStore.getState().agentDraft).toBe("");
-      await act(async () => panel.querySelector<HTMLButtonElement>(".conversation-back")!.click());
+      await act(async () => container.querySelector<HTMLButtonElement>(".simple-header .conversation-back")!.click());
       await act(async () => buttons[1]!.click());
       expect(useUiStore.getState().agentDraft).toBe("Make the captions larger");
       const place = captureProjectPlace({ pathname: "/p/" + PRJ, search: "", hash: "" })!;
@@ -1549,7 +1549,7 @@ describe("the workspace and its column of edits", () => {
       const buttons = container.querySelectorAll<HTMLButtonElement>(".review-rail-list .edit-conversation button");
       expect(buttons).toHaveLength(2);
       const panel = container.querySelector<HTMLElement>("#conversation-panel")!;
-      const back = () => act(async () => panel.querySelector<HTMLButtonElement>(".conversation-back")!.click());
+      const back = () => act(async () => container.querySelector<HTMLButtonElement>(".simple-header .conversation-back")!.click());
       await act(async () => buttons[0]!.click());
       expect(panel.querySelector("h2")?.textContent).toBe("0:00 · Music");
       expect(panel.textContent).toContain(music.summary);
@@ -1673,7 +1673,7 @@ describe("the workspace and its column of edits", () => {
       expect(panel.textContent).not.toContain(tasks[1 - i]!.instruction);
       expect(panel.querySelector(".reply-jump-pill")?.textContent).toBe(i ? "0:04" : "0:00");
       await act(async () => useUiStore.getState().setAgentDraft(""));
-      await act(async () => panel.querySelector<HTMLButtonElement>(".conversation-back")!.click());
+      await act(async () => container.querySelector<HTMLButtonElement>(".simple-header .conversation-back")!.click());
       expect(container.querySelectorAll(".edit-conversation")).toHaveLength(2);
     }
   });
@@ -1747,8 +1747,9 @@ describe("the workspace and its column of edits", () => {
     expect(document.activeElement).toBe(items[1]);
     expect(useUiStore.getState().agentDraft).toBe("Unsent edit");
     await act(async () => items[0]!.click());
-    expect(panel.querySelector("h2")?.textContent).toBe(stopped.instruction);
-    await act(async () => panel.querySelector<HTMLButtonElement>('[aria-label="Back to Edits"]')!.click());
+    expect(panel.querySelector("h2")).toBeNull();
+    expect(panel.querySelector(".conversation-turn:not([hidden]) .unit-bubble")?.textContent).toContain(stopped.instruction);
+    await act(async () => container.querySelector<HTMLButtonElement>('.simple-header [aria-label="Back to Edits"]')!.click());
     await act(async () => items[1]!.click());
     expect(useUiStore.getState().agentDraft).toBe("Unsent follow-up");
   });
@@ -1869,7 +1870,7 @@ describe("the workspace and its column of edits", () => {
     await act(async () => askRow.click());
     expect(container.querySelector("#conversation-panel .composer-ask-text")?.textContent).toBe("How tight should I cut the intro?");
     expect([...container.querySelectorAll("#conversation-panel .composer-ask-choice")].map(b => b.textContent)).toEqual(["Keep the setup", "Jump straight in"]);
-    await act(async () => container.querySelector<HTMLButtonElement>("#conversation-panel .conversation-back")!.click());
+    await act(async () => container.querySelector<HTMLButtonElement>(".simple-header .conversation-back")!.click());
 
     // Working and Done banners stay visible at the foot (Working above Done), separated by a divider line, and every edit row leads with its time.
     const footSections = [...container.querySelectorAll<HTMLButtonElement>(".review-rail-foot .review-sec")];
@@ -2044,7 +2045,7 @@ describe("the workspace and its column of edits", () => {
     await act(async () => container.querySelector<HTMLButtonElement>(".review-rail-list .edit-conversation[data-attention] button")!.click());
     expect(container.querySelector("#conversation-panel .composer-ask-label")?.textContent).toContain("Scarlet asks about");
     expect(container.querySelector("#conversation-panel .composer-ask-subject")?.textContent).toContain("A clean retake.");
-    await act(async () => container.querySelector<HTMLButtonElement>("#conversation-panel .conversation-back")!.click());
+    await act(async () => container.querySelector<HTMLButtonElement>(".simple-header .conversation-back")!.click());
 
     // #11: While paused, the paused bar drops "Up next" and offers Resume.
     expect(container.querySelector(".queue-next")).toBeNull();
@@ -4731,7 +4732,7 @@ describe("the workspace and its column of edits", () => {
         await act(async () => trigger.click());
         const row = container.querySelector<HTMLElement>("#conversation-panel .queue-chat .queue-row")!;
         const info = [row.querySelector(".queue-next")?.textContent, row.querySelector(".queue-next")?.getAttribute("title")];
-        await act(async () => container.querySelector<HTMLButtonElement>("#conversation-panel .conversation-back")!.click());
+        await act(async () => container.querySelector<HTMLButtonElement>(".simple-header .conversation-back")!.click());
         return info;
       };
       expect(await openQueued("Make that bigger")).toEqual(["After 0:07", "Starts after 0:07, which is working close by"]);
@@ -4793,7 +4794,7 @@ describe("the workspace and its column of edits", () => {
         await act(async () => row(text)!.querySelector<HTMLButtonElement>("button.simple-edit")!.click());
         const q = container.querySelector<HTMLElement>("#conversation-panel .queue-chat .queue-row")!;
         const info = [q.querySelector(".queue-next")?.textContent, q.querySelector(".queue-next")?.getAttribute("title"), container.querySelector("#conversation-panel .queue-chat")?.innerHTML ?? ""];
-        await act(async () => container.querySelector<HTMLButtonElement>("#conversation-panel .conversation-back")!.click());
+        await act(async () => container.querySelector<HTMLButtonElement>(".simple-header .conversation-back")!.click());
         return info;
       };
       const [capLabel, capTitle, capHtml] = await openQueued("Add captions");
@@ -5217,7 +5218,7 @@ describe("the workspace and its column of edits", () => {
         row.click();
       });
       expect(panel.hidden).toBe(false);
-      const back = panel.querySelector<HTMLButtonElement>(".conversation-back")!;
+      const back = container.querySelector<HTMLButtonElement>(".simple-header .conversation-back")!;
       await act(async () => {
         back.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
         back.click();
@@ -5400,5 +5401,49 @@ describe("the workspace and its column of edits", () => {
       [graphicTask.id, undefined],
     ]);
     expect(container.querySelector(".review-rail > h2.review-sec .review-sec-num")?.textContent).toBe("0");
+  });
+
+  it("replaces the top-left arrow with Edits and hides the duplicate opening heading row in a conversation", async () => {
+    const { data } = setupReview();
+    const asking = Task.parse({
+      id: "task_ask", projectId: PRJ, kind: "edit", agent: "claude",
+      instruction: "/brian-edit-style", state: "waiting_for_user",
+      question: "Keep the cold open?", createdBy: { type: "human", name: "Editor" },
+      createdAt: "2026-12-18T06:50:00.000Z", startedAt: "2026-12-18T06:50:01.000Z",
+    });
+    const replied = Task.parse({
+      id: "task_reply", projectId: PRJ, kind: "edit", agent: "claude",
+      instruction: "Should I trim the intro?", state: "done",
+      summary: "Yes, cutting the first four seconds tightens the hook.",
+      createdBy: { type: "human", name: "Editor" },
+      createdAt: "2026-12-18T06:40:00.000Z", startedAt: "2026-12-18T06:40:01.000Z", finishedAt: "2026-12-18T06:41:00.000Z",
+    });
+    useProjectStore.setState({ current: { ...data, tasks: [asking, replied], changes: [], notes: [] } });
+    await act(async () => root.render(<MemoryRouter><SimpleWorkspace /></MemoryRouter>));
+
+    const header = () => container.querySelector<HTMLElement>(".simple-rail .simple-header")!;
+    expect(header().querySelector('[aria-label="Projects"]')).not.toBeNull();
+    expect(header().querySelector('[aria-label="Back to Edits"]')).toBeNull();
+
+    // Waiting question without a Done action: single top bar with "← Edits", no repeated second heading row.
+    const rows = () => [...container.querySelectorAll<HTMLButtonElement>(".review-rail-list .conversation-row")];
+    await act(async () => rows().find(r => r.textContent?.includes("/brian-edit-style"))!.click());
+    expect(header().querySelector('[aria-label="Projects"]')).toBeNull();
+    const back = header().querySelector<HTMLButtonElement>('[aria-label="Back to Edits"]')!;
+    expect(back.textContent?.trim()).toBe("Edits");
+    expect(back.title).toBe("Back to Edits (Esc)");
+    expect(container.querySelector("#conversation-panel .conversation-heading")).toBeNull();
+    expect(container.querySelector("#conversation-panel .conversation-turn:not([hidden]) .unit-bubble")?.textContent).toContain("/brian-edit-style");
+
+    await act(async () => back.click());
+    expect(header().querySelector('[aria-label="Projects"]')).not.toBeNull();
+    expect(header().querySelector('[aria-label="Back to Edits"]')).toBeNull();
+
+    // Replied conversation with Done: keeps the compact Done row without repeating the opening message as an h2.
+    await act(async () => rows().find(r => r.textContent?.includes("Should I trim the intro?"))!.click());
+    const heading = container.querySelector<HTMLElement>("#conversation-panel .conversation-heading")!;
+    expect(heading).not.toBeNull();
+    expect(heading.querySelector("h2")).toBeNull();
+    expect(heading.querySelector<HTMLButtonElement>('[title="Move this conversation to Done"]')).not.toBeNull();
   });
 });

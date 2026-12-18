@@ -42,6 +42,7 @@ interface SimpleHeaderProps {
   /** The video has edits and nothing waits on the editor or on Scarlet: Export is the next step. */
   exportReady: boolean;
   onOpenUsageRequest?: (requestId: string, branch: string) => boolean | void;
+  backToEdits?: () => void;
 }
 
 /**
@@ -51,8 +52,13 @@ export function SimpleHeader(props: SimpleHeaderProps) {
   const desk = useContext(ProjectDeskContext);
   // The window moves by its headings: on macOS there is no title bar of its own (lib/titleBar.ts).
   return <header className="simple-header" data-tauri-drag-region="deep">
-    <Link to="/" className="btn-icon simple-back" onClick={() => { desk?.leavingForLibrary(); player.pause(); }} title="Projects" aria-label="Projects">
-      <span className="rotate-180 inline-flex"><Icon name="arrow" size={16} /></span></Link>
+    {props.backToEdits
+      ? <button type="button" className="btn-icon simple-back simple-back-labeled conversation-back" onClick={props.backToEdits} title="Back to Edits (Esc)" aria-label="Back to Edits">
+          <span className="rotate-180 inline-flex"><Icon name="arrow" size={16} /></span>
+          <span className="simple-back-label">Edits</span>
+        </button>
+      : <Link to="/" className="btn-icon simple-back" onClick={() => { desk?.leavingForLibrary(); player.pause(); }} title="Projects" aria-label="Projects">
+          <span className="rotate-180 inline-flex"><Icon name="arrow" size={16} /></span></Link>}
     {/* Model and Media mark their own buttons; Export and Learnings bubble onto ⋯ while the menu is closed. */}
     <div className="simple-tools">
       <ConnectionTool />
