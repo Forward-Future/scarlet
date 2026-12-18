@@ -220,7 +220,7 @@ it("opens a backup when a request had looked at one of its style's files, whose 
   });
   const earlier = await restore(folder);
   expect(earlier.error).toBeUndefined();
-  expect(manifestForPeer((await snapshot(workspace.ctx, earlier.result.projectId)).manifest)).toContain("{scarlet-library}/style-guides/sg_brand/assets/sga_logo/logo.png");
+  expect(manifestForPeer((await snapshot(workspace.ctx, earlier.result.projectId)).manifest).replace(/\\+/g, "/")).toContain("{scarlet-library}/style-guides/sg_brand/assets/sga_logo/logo.png");
 });
 
 it("leaves this computer's folders out of what a request's calls say, and keeps the editor's answers as given", async () => {

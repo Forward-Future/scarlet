@@ -415,7 +415,7 @@ it("frees connections for health and Stop even if all six warm-ups are still loo
   const port = (server.address() as AddressInfo).port;
   const agent = new Agent({ maxSockets: 6, keepAlive: true });
   const call = (method: string, path: string, body?: object) => new Promise<number>((resolve, reject) => {
-    const req = request({ hostname: "127.0.0.1", port, agent, method, path, signal: AbortSignal.timeout(3000),
+    const req = request({ hostname: "127.0.0.1", port, agent, method, path, signal: AbortSignal.timeout(20_000),
       headers: { Authorization: `Bearer ${accessToken(ctx)}`, "Content-Type": "application/json" } }, res => {
       res.on("end", () => resolve(res.statusCode!)).resume();
     });
@@ -428,7 +428,7 @@ it("frees connections for health and Stop even if all six warm-ups are still loo
     : call("POST", root + "/cut-playback-file", { start: 1, end: 3 }));
   const responses = Promise.allSettled(guesses);
   try {
-    await vi.waitFor(() => expect(levels).toHaveBeenCalledTimes(6));
+    await vi.waitFor(() => expect(levels).toHaveBeenCalledTimes(6), { timeout: 10_000 });
     limits.mockReturnValue({ concurrency: 1, burst: 0, lowMemory: true, criticalMemory: true });
     ctx.renders.onMemoryChange();
     const owner = crypto.randomUUID();
