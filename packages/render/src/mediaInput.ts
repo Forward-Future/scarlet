@@ -49,13 +49,15 @@ const ANY_SIZE = /^(trim|setpts|settb|setsar|setparams|fps|tpad|select|reverse|f
 const SCALE = /^scale=(?:[^,;']|'[^']*')*$/;
 
 /** A picture's steps, for a recording that may change its size: each picture is first brought to the size the section starts
- * with. A plain one (`fit`) is fitted by its own shape instead, as it is in a section that starts with it. */
-export function knownSize(chain: string[], fit: boolean): string[] {
+ * with. A plain one (`fit`) is fitted by its own shape instead, as it is in a section that starts with it. `unpaired`: see
+ * `unpairedLayout`. */
+export function knownSize(chain: string[], fit: boolean, unpaired?: string): string[] {
   if (fit && chain.every(step => ANY_SIZE.test(step) || SCALE.test(step))) {
     // Directly after another one, a scaler wouldn't notice a new size: the first has already noted it on the link they share.
     return chain.flatMap((step, i) => !SCALE.test(step) ? step
       : [step.includes("eval=") ? step : step + ":eval=frame", ...(SCALE.test(chain[i + 1] ?? "") ? ["null"] : [])]);
   }
   const first = chain.findIndex(step => !ANY_SIZE.test(step)), at = first < 0 ? chain.length : first;
-  return chain[at]?.startsWith("scale=") && !chain[at].includes("eval=frame") ? chain : [...chain.slice(0, at), "scale=iw:ih", ...chain.slice(at)];
+  return chain[at]?.startsWith("scale=") && !chain[at].includes("eval=frame") ? chain
+    : [...chain.slice(0, at), "scale=iw:ih", ...(unpaired ? [`format=${unpaired}`] : []), ...chain.slice(at)];
 }

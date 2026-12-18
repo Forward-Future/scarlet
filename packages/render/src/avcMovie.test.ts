@@ -74,8 +74,8 @@ function withoutDetails(bytes: Buffer) {
     if ((bytes[at + 3]! & 31) !== 7) continue;
     const next = bytes.indexOf(start, at + 3), end = next - Number(!bytes[next - 1]);
     const bits = Array.from(bytes.subarray(at + 3, end), byte => byte.toString(2).padStart(8, "0")).join("");
-    // Its details begin with no shape and no overscan, a kind of 5 in video range, and the matrix.
-    const details = bits.indexOf("1" + "00" + "1" + "101" + "0" + "1");
+    // Its details begin with square pixels or nothing about them, no overscan, a kind of 5 in video range, and the matrix.
+    const details = bits.search(/1(?:0|100000001)0110101/);
     expect(details).toBeGreaterThan(60);
     const kept = (bits.slice(0, details) + "01").replace(/^.*$/, all => all.padEnd(Math.ceil(all.length / 8) * 8, "0"));
     pieces.push(bytes.subarray(from, at + 3), Buffer.from(kept.match(/.{8}/g)!.map(byte => parseInt(byte, 2))));

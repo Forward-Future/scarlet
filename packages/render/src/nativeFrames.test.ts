@@ -674,11 +674,12 @@ describe.skipIf(process.platform === "win32")("resident frame helper", () => {
 
   it("names the whole colour space of what the Mac's encoder drew, which names the matrix alone", async () => {
     vi.stubGlobal("process", Object.create(process, { platform: { value: "darwin" }, arch: { value: "arm64" } }));
-    const pictures = join(folder, "pictures.h264");
-    await runFfmpeg(["-y", "-f", "lavfi", "-i", "testsrc2=s=160x90:r=30:d=0.2", "-pix_fmt", "yuv420p", "-c:v", "libx264", "-bf", "0", "-g", "3",
-      "-x264-params", "aud=1:slices=1:colormatrix=bt709", "-f", "h264", pictures]);
+    for (const size of ["160x90", "3840x2160"]) {
+      await runFfmpeg(["-y", "-f", "lavfi", "-i", `testsrc2=s=${size}:r=30:d=0.2`, "-pix_fmt", "yuv420p", "-c:v", "libx264", "-preset", "ultrafast", "-bf", "0", "-g", "3",
+        "-x264-params", "aud=1:slices=1:colormatrix=bt709", "-f", "h264", join(folder, size + ".h264")]);
+    }
     await helper(`
-      const bytes = require("fs").readFileSync(${JSON.stringify(pictures)}), starts = [];
+      const bytes = require("fs").readFileSync(${JSON.stringify(folder + "/")} + request.width + "x" + request.height + ".h264"), starts = [];
       for (let at = -1; (at = bytes.indexOf(Buffer.from([0, 0, 0, 1, 9]), at + 1)) >= 0;) starts.push(at);
       request.frames.forEach((_, i) => {
         const picture = bytes.subarray(starts[i], starts[i + 1]), size = Buffer.alloc(4);
@@ -694,7 +695,7 @@ describe.skipIf(process.platform === "win32")("resident frame helper", () => {
       const { stdout } = await runCapture(resolveFfprobe(), ["-v", "error", "-show_entries", "stream=color_range,color_space,color_transfer,color_primaries", "-of", "csv=p=0", file]);
       return stdout.toString().trim();
     };
-    const common = { hwaccel: "auto" as const, pictureOnly: true, mediaRoot: folder };
+    const common = { engine: "scarlet" as const, hwaccel: "auto" as const, pictureOnly: true, mediaRoot: folder };
     const played: Buffer[] = [], alone = join(folder, "alone.mp4"), copy = join(folder, "played.mp4");
     const playbackMux = { receive: (bytes: Buffer) => { played.push(bytes); }, cancel: vi.fn() } as unknown as NonNullable<RenderOptions["playbackMux"]>;
     expect(await nativeMovie(project, timeline, range, alone, { width: 160, height: 90 },

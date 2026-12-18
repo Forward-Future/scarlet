@@ -2,13 +2,13 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { createProject, makeMediaClip, timelineFromKeepRanges, Transform, type MediaAsset } from "@scarlet/timeline";
+import { createProject, makeMediaClip, timelineFromKeepRanges, Transform, type MediaAsset, type MediaClip } from "@scarlet/timeline";
 import { resolveFfmpeg, runCapture } from "./exec.js";
 import { renderTimelineFrameFFmpeg } from "./frame.js";
 import { buildFilterGraph } from "./graph.js";
 import { detectMediaKind, probeMedia, probeToAssetFields, type FfprobeOutput } from "./probe.js";
 import { segmentKey } from "./segmentKey.js";
-import { rec601Ink } from "./videoColors.js";
+import { rec601Ink, unpairedLayout } from "./videoColors.js";
 
 const W = 160, H = 96, RED = [200, 40, 40];
 /** One colour, as different cameras and programs store it. A file that names no matrix is read by its size, as players do. */
@@ -19,6 +19,9 @@ const sources: Record<string, string[]> = {
   "action.mp4": ["scale=out_color_matrix=bt709:out_range=pc,format=yuv420p,setparams=range=pc:colorspace=bt709", "-c:v", "libx264", "-qp", "0"],
   "webcam.mp4": ["scale=out_color_matrix=bt601:out_range=tv,format=yuv420p,setparams=range=tv:colorspace=smpte170m", "-c:v", "libx264", "-qp", "0"],
   "phone.mp4": ["scale=out_color_matrix=bt601:out_range=pc,format=yuv420p,setparams=range=pc:colorspace=smpte170m", "-c:v", "libx264", "-qp", "0"],
+  // As capture cards store them: the two colours in pairs, and nothing named.
+  "capture.avi": ["scale=out_color_matrix=bt601:out_range=tv,format=nv12,setparams=range=unspecified:colorspace=unknown", "-c:v", "rawvideo"],
+  "capture-hd.avi": ["scale=1280:768:out_color_matrix=bt709:out_range=tv,format=nv12,setparams=range=unspecified:colorspace=unknown", "-c:v", "rawvideo"],
   "photo.jpg": ["scale=out_color_matrix=bt601:out_range=pc,format=yuvj420p", "-q:v", "1", "-frames:v", "1"],
   "logo.png": ["format=rgb24", "-frames:v", "1"],
 };
@@ -66,6 +69,35 @@ describe("a section FFmpeg draws", () => {
     expect(stream).toMatchObject({ pix_fmt: "yuv420p", color_range: "tv", color_space: "bt709", color_primaries: "bt709", color_transfer: "bt709" });
     const { stdout } = await runCapture(resolveFfmpeg(), ["-v", "error", "-i", output, "-f", "rawvideo", "-pix_fmt", "yuv420p", "pipe:1"]);
     expect(off(stdout, [.2126, .0722])).toBeLessThan(6);
+  });
+
+  it.each(["camera.mp4", "untagged.mp4", "untagged-hd.mp4", "action.mp4", "webcam.mp4"].flatMap(name =>
+    Object.entries<Partial<MediaClip>>({
+      "as it is": {}, "with round corners": { transform: Transform.parse({ cornerRadius: .1 }) },
+      zooming: { keyframes: [{ time: 0, transform: { scale: 1 }, ease: "linear" }, { time: 1, transform: { scale: 1.4 }, ease: "linear" }] },
+    }).map(([how, change]) => ({ name, how, change }))),
+  )("keeps its colours when a graphics chip decoded it: $name, $how", async ({ name, change }) => {
+    const { project, timeline } = edit(name);
+    Object.assign(timeline.tracks[0]!.clips[0]!, change);
+    project.media[0] = { ...project.media[0]!, originalPlaybackType: 'video/mp4; codecs="hvc1.1.6.L93.B0"' };
+    const built = await buildFilterGraph(project, timeline, { start: 0, end: .5 }, { mediaRoot: dir, pictureOnly: true, decoder: "vaapi-hevc" });
+    try {
+      const at = built.args.indexOf("-hwaccel"), script = built.args[built.args.findIndex(arg => arg.startsWith("-filter_complex")) + 1]!;
+      expect(built.args.slice(at, at + 3)).toEqual(["-hwaccel", "vaapi", "-hwaccel_device"]);
+      // Its pictures come back with the two colours in pairs, whatever the file holds.
+      const paired = built.graph.replace("[0:v]", "[0:v]format=nv12,"), args = [...built.args.slice(0, at), ...built.args.slice(at + 4)];
+      expect(paired).not.toBe(built.graph);
+      const { stdout } = await runCapture(resolveFfmpeg(), ["-v", "error", ...args.slice(0, args.indexOf(script) - 1), "-filter_complex", paired, ...args.slice(args.indexOf(script) + 1),
+        "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "yuv420p", "pipe:1"]);
+      expect(off(stdout, [.2126, .0722])).toBeLessThan(6);
+    } finally { await built.cleanup(); }
+  });
+
+  it("knows the layout a chip's pictures are unpacked to", () => {
+    expect(["yuv420p", "yuvj420p", "yuv420p10le"].map(layout => unpairedLayout(layout))).toEqual([undefined, undefined, undefined]);
+    expect(["yuv420p", "yuvj420p", "yuv420p10le"].map(layout => unpairedLayout(layout, true))).toEqual(["yuv420p", "yuv420p", "yuv420p10le"]);
+    expect(["nv12", "nv16", "nv24", "p010le", "p210le", "p416le"].map(layout => unpairedLayout(layout)))
+      .toEqual(["yuv420p", "yuv422p", "yuv444p", "yuv420p10le", "yuv422p10le", "yuv444p16le"]);
   });
 
   it("is a JPEG as every program reads one, when it is one paused picture", async () => {

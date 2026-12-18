@@ -50,9 +50,10 @@ import { audioEffectDelay, effectFilters, effectKind, hasAlphaVaryingEffect, has
 import { convertTransfer, transferTag } from "./hdrConversion.js";
 import { canZscale, toneMapChain, type HdrTransfer, type SdrLook } from "./hdr.js";
 import { clipSoundContext, heardFades, isStretchedPart, masterSoundEffects, samplePlacement, sectionMixSpan, sourceSampleOverride, withSoundContext, type SectionClock } from "./masterSound.js";
+import { soundClock } from "./streamStart.js";
 import { STRETCH_JOIN, STRETCH_LOOKAHEAD, stretchedReads, usesRampAudio } from "./stretchedSound.js";
 import { clipLogConversion, logConversionOf, yuvInputFilters } from "./logConversion.js";
-import { fromRgb, rec601Ink, recordingColors, STILL_COLORS, VIDEO_COLORS } from "./videoColors.js";
+import { fromRgb, rec601Ink, recordingColors, STILL_COLORS, unpairedLayout, VIDEO_COLORS } from "./videoColors.js";
 import type { FontOptions } from "./fonts.js";
 import { hasVisibleCaptions } from "./captionCues.js";
 import { renderChromeCaptions, resolveCaptionRenderer, type CaptionRendererMode } from "./chromeCaptions.js";
@@ -224,6 +225,8 @@ interface MediaPicture {
   cudaScale: boolean;
   /** An original recording, whose pictures may change their size on the way. */
   resizes?: boolean;
+  /** The layout its pictures are brought to first, where FFmpeg would lose their colours in the one they come in (`unpairedLayout`). */
+  unpaired?: string;
   /** Where the clip's first frame is in an input it shares with the clips beside it. */
   sharedStart?: number;
   /** What its pictures go through first, where they aren't as a seek to the clip should give them (`pictureSeek.ts`). */
@@ -524,7 +527,10 @@ async function writeFilterGraph(
       const botC = label("bc");
       const blended = label("bm");
       const blendedA = label("bma");
-      const rgb = hdrOutput ? "format=gbrp16le" : "format=gbrp";
+      // FFmpeg 6 multiplies two bright values of 16 bits past what it can hold, and leaves black. It also has to be told the matrix
+      // both ways, or it comes back from RGB by another.
+      const [rgb, back] = !hdrOutput ? ["format=gbrp", ""] : !old ? ["format=gbrp16le", ""]
+        : ["scale=in_color_matrix=bt2020:in_range=tv,format=gbrp14le", "scale=out_color_matrix=bt2020:out_range=tv,"];
       const ground = `color=c=black@0:s=${W}x${H}:r=${fnum(fps)}:d=${fnum(D)},`;
       const place = `overlay=${window}:format=auto`;
       if (hdrOutput) {
@@ -546,7 +552,7 @@ async function writeFilterGraph(
       if (hdrOutput) {
         // alphamerge would take the picture down to eight bits, so its planes are joined instead (`repeatCoverageAlpha`).
         const yuv = [label("bmy"), label("bmu"), label("bmv")].join("");
-        lines.push(`${mix},format=yuv420p10le,extractplanes=y+u+v${yuv}`, `${yuv}${alphaM}mergeplanes=0x00102030:yuva420p10le${blendedA}`);
+        lines.push(`${mix},${back}format=yuv420p10le,extractplanes=y+u+v${yuv}`, `${yuv}${alphaM}mergeplanes=0x00102030:yuva420p10le${blendedA}`);
       } else {
         lines.push(`${mix},format=yuva420p${blended}`);
         lines.push(`${blended}${alphaM}alphamerge${blendedA}`);
@@ -574,7 +580,7 @@ async function writeFilterGraph(
     return Math.max(clip.sourceIn, end - (rate ? 1 / rate : 0));
   };
 
-  const videoForMedia = async (clip: MediaClip, idx: number, p: Placement, { copyOpaque, still, tiles, cudaScale, resizes, sharedStart, opening, clock, held, heldStatic, short, filled, trimByEnd, lag = 0, repeats, sourceYuv, colors, toneMap, sourceHdr, tf, smooth, source, opaque, effects: clipEffects, sourceWindow, rampSlices }: MediaPicture) => {
+  const videoForMedia = async (clip: MediaClip, idx: number, p: Placement, { copyOpaque, still, tiles, cudaScale, resizes, unpaired, sharedStart, opening, clock, held, heldStatic, short, filled, trimByEnd, lag = 0, repeats, sourceYuv, colors, toneMap, sourceHdr, tf, smooth, source, opaque, effects: clipEffects, sourceWindow, rampSlices }: MediaPicture) => {
     const speed = clip.speed ?? 1;
     const tenBit = !!hdrOutput && !!sourceHdr;
     const freeze = Boolean(clip.freezeFrame) || Boolean(heldStatic);
@@ -799,7 +805,7 @@ async function writeFilterGraph(
     const rawLbl = label("v");
     if (copyOpaque && old) chain.push(`settb=1/${fnum(fps)}`);
     const srcPad = tiles === undefined ? `[${idx}:v]` : `[${idx}:g:${tiles}]`;
-    const steps = (resizes ? knownSize(chain, !copyOpaque && !check && !moves.length) : chain).join(",");
+    const steps = (resizes ? knownSize(chain, !copyOpaque && !check && !moves.length, unpaired) : chain).join(",");
     if (check) {
       const edges = label("edges");
       lines.push(`${srcPad}${steps},split=2${rawLbl}${edges}`, `${edges}${check.filter}`);
@@ -1170,10 +1176,10 @@ async function writeFilterGraph(
       // Use the same decoder arguments for the picture and sound so matching reads share one input.
       let originalDecode: readonly string[] = [];
       // A read that starts `early`, at a key picture, keeps it. The graph ends that read.
-      const open = async (input: string, start: number, duration = p.vis * speed, early = false) => addInput([
+      const open = async (input: string, start: number, duration = p.vis * speed, early = false, clock: readonly string[] = []) => addInput([
         ...(indexedSound || (indexedPicture && (input !== file || shared || indexedOriginal)) ? INDEXED_MP4_INPUT : []),
         ...originalDecode, ...(early ? [...OWN_CLOCK, "-noaccurate_seek"] : []),
-        ...(start > 0 ? ["-ss", fnum(start)] : []), ...(early ? [] : ["-t", fnum(duration)]),
+        ...clock, ...(start > 0 ? ["-ss", fnum(start)] : []), ...(early ? [] : ["-t", fnum(duration)]),
       ], input, await seekInput(input, start, opts));
       const missingStart = firstPicture > PICTURE_EDGE ? firstPicture : 0;
       const pictureDelay = (still || freeze || reversed || ramped) ? 0 : Math.max(0, missingStart - srcStart) / speed;
@@ -1347,12 +1353,13 @@ async function writeFilterGraph(
           : shared ? await open(file, sharedFrom, (shared.end - shared.start) / fps)
           : await open(input, early?.from ?? inputSeek + lag, readDur + (coarse ? tick : 0), !!early);
         const unnamed = unnamedMatrix(read, asset);
+        const unpaired = old && asset.kind === "video" && !still && !proxy && !cudaScale ? unpairedLayout((await verifiedProbe(asset))?.pixFmt, !!accelerate) : undefined;
         // What is read says how its pictures are stored: a preview copy isn't always in its recording's colours. One of an HDR
         // recording is in the video's. A Log picture gets there with its curve, and needs only the name of its matrix.
         const colors = hdr ? [] : [
           // FFmpeg 8 takes a palette to BT.601 whatever it is asked for. From RGB it does as it is asked.
           ...((still ? await hasPalette(file, opts) : read?.pixFmt === "pal8") ? ["format=rgba"] : []),
-          ...(still ? STILL_COLORS : !logConversion ? recordingColors(read, asset) : unnamed === "bt709" ? ["setparams=colorspace=bt709"] : []),
+          ...(still ? STILL_COLORS : !logConversion ? recordingColors(read, asset, unpaired) : unnamed === "bt709" ? ["setparams=colorspace=bt709"] : []),
         ];
         // Then each goes to its place on the beat, and the clock back to a fine one. A read's length counts from its first
         // picture, so one more could come through at its end, which a clip played backwards began with.
@@ -1389,6 +1396,7 @@ async function writeFilterGraph(
           tiles,
           cudaScale,
           resizes,
+          unpaired,
           clock,
           sharedStart: shared ? pictureSeek - sharedFrom : undefined,
           opening: coarse ? [`settb=${timeBase}/512`, ...opening] : opening,
@@ -1456,7 +1464,7 @@ async function writeFilterGraph(
           const input = await planAudioSeek(file, audioTrack, start, firstPicture,
             { sampleRate: SR, ffprobePath: opts.ffprobePath, signal: opts.signal });
           // The graph trims the exact source span after restoring the clock and resampling.
-          const index = await open(file, input.start, duration + (start - input.start) + (input.readAhead ?? 0));
+          const index = await open(file, input.start, duration + (start - input.start) + (input.readAhead ?? 0), false, await soundClock(file, input.start, audioTrack, opts));
           // Add stream-specific flags to the shared input so a matching picture still reads it just once.
           for (const stream of input.pcmStreams ?? []) {
             const flag = `-flags2:a:${stream}`;

@@ -813,8 +813,12 @@ it("keeps every picture of a recording whose still parts brought down the rate t
 
 it("reads footage that is never still as it always has", async () => {
   const plain = ["-c:v", "libx264", "-preset", "ultrafast", "-bf", "2", "-g", "30"], source = (rate: number) => ["-f", "lavfi", "-i", `color=gray:s=${width}x${height}:r=${rate}:d=8`];
-  /** All of a graph that says when a picture shows. */
-  const timing = (graph: string) => graph.match(/\b(settb|setpts|trim|tpad|fps|loop|reverse|overlay)\b(=('[^']*'|[^',;[\]])*)?/g);
+  /** All of a graph that says when a picture shows. Before FFmpeg 7 a layer waits beside the picture until its time, rather than being switched on. */
+  const timing = (graph: string) => graph.replace(/x='if\((gte\(t,[^()]*\)\*lt\(t,[^()]*\)),(.*?),W\)':(y='[^']*':eof_action=pass)/g, "x='$2':$3:enable='$1'")
+    .match(/\b(settb|setpts|trim|tpad|fps|loop|reverse|overlay)\b(=('[^']*'|[^',;[\]])*)?/g);
+  /** What it reads. That a recording may change its size on the way says nothing of the time. */
+  const reads = (args: string[]) => args.slice(0, args.findIndex(arg => arg.includes("filter_complex")))
+    .filter((arg, i, all) => arg !== "-reinit_filter:v" && all[i - 1] !== "-reinit_filter:v").map(arg => path.basename(arg));
   // The hash of what each edit of a file reads and when its pictures show, and that of the names its sections had, which
   // the version before gave. It read these the same, but for a hair that puts a picture half way between two frames on the
   // later one, and a quarter of a picture later in a Matroska file, which rounds their times. Paused in a clip played
@@ -838,7 +842,7 @@ it("reads footage that is never still as it always has", async () => {
         await graph.cleanup();
         const key = (previous: { previousOnScreen?: boolean; previousClipSound?: boolean; previousColors?: boolean }) => segmentKey(project, timeline, { start, end }, { quality: "delivery", pictureOnly: true, ...previous });
         expect(key({}) === key({ previousOnScreen: true })).toBe(name !== "phone.mp4");
-        text.push(graph.args.slice(0, graph.args.findIndex(arg => arg.includes("filter_complex"))).map(arg => path.basename(arg)), timing(graph.graph));
+        text.push(reads(graph.args), timing(graph.graph));
         names.push(key({ previousClipSound: true, previousColors: true }));
       }
     }

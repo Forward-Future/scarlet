@@ -246,7 +246,8 @@ describe("engine upgrade bundle — real FFmpeg pixel and audio verification", (
   it.each([["spotBlur", "png"], ["pixelate", "png"], ["spotBlur", "webm"], ["pixelate", "webm"]])("leaves none under a %s region on a .%s file with an odd width and height", async (type, ending) => {
     // Squares eight pixels wide on a picture of 321 by 181, drawn at twice its size: its last column and row are two wide here.
     const file = `odd-squares.${ending}`;
-    await runCapture(resolveFfmpeg(), ["-v", "error", "-y", "-f", "lavfi", "-i", "color=c=black:s=321x181:r=30:d=0.2,geq=lum='16+219*mod(floor(X/8)+floor(Y/8),2)':cb=128:cr=128",
+    // An older FFmpeg makes a colour of an odd size one smaller.
+    await runCapture(resolveFfmpeg(), ["-v", "error", "-y", "-f", "lavfi", "-i", "color=c=black:s=322x182:r=30:d=0.2,format=yuv444p,geq=lum='16+219*mod(floor(X/8)+floor(Y/8),2)':cb=128:cr=128,crop=321:181:0:0:exact=1",
       ...ending === "png" ? ["-frames:v", "1"] : ["-c:v", "libvpx-vp9", "-crf", "10", "-b:v", "0", "-pix_fmt", "yuv420p"], path.join(dir, file)]);
     const project = createProject("Odd", { width: 642, height: 362, fps: 30, aspect: "custom" }), probe = await probeMedia(path.join(dir, file));
     project.media.push({ id: "odd", kind: ending === "png" ? "image" : "video", name: "Squares", path: file, ...probeToAssetFields(probe) });

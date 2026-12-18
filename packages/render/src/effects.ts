@@ -353,11 +353,10 @@ export function blurredParts(effects: readonly Effect[], width: number, height: 
     const p = params ?? {}, box = type === "blur" ? undefined : parseRegionBox(p);
     if (type === "spotBlur" && !box) return;
     // As `buildRegionCensor` crops it. Without a region it is the whole picture.
-    const [x, y] = box ? [box.left, box.top].map((at, i) => Math.trunc((i ? height : width) * fraction(at) / 2) * 2) : [0, 0];
-    const [w, h] = box ? [box.right - box.left, box.bottom - box.top].map((size, i) => {
-      const side = i ? height : width;
-      return Math.max(2, Math.min(side - (i ? y! : x!), Math.trunc(side * fraction(size) / 2) * 2));
-    }) : [width, height];
+    const across = (at: number, side: number) => Math.trunc(side * fraction(at) / 2) * 2;
+    const reach = (from: number, to: number, side: number) => Math.min(side - from, to === 1 ? side : Math.max(2, across(to, side) - from));
+    const [x, y] = box ? [across(box.left, width), across(box.top, height)] : [0, 0];
+    const [w, h] = box ? [reach(x, box.right, width), reach(y, box.bottom, height)] : [width, height];
     const corner = box ? clamp(pick(p, ["cornerRadius", "radius"], 0), 0, .5) * Math.min(w!, h!) : 0;
     if (type === "pixelate" || p.mode === "pixelate" || p.mode === "mosaic") {
       parts.push([x!, y!, w!, h!, 0, 0, 1, 0, 1, corner, Math.round(clamp(pick(p, ["blockSize", "size", "amount", "strength"], 16), 2, 128))]);

@@ -6,7 +6,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { createScarletMcpServer } from "@scarlet/mcp";
-import { agreesColor, contactSheet, extractFrame, makeProxy, probeMedia, PREVIEW_COPY_ACTIVITY_THRESHOLD, renderTimelineFrame, resolveFfmpeg, runCapture, spawnStats, UNLABELLED_SHEET } from "@scarlet/render";
+import { contactSheet, extractFrame, makeProxy, probeMedia, PREVIEW_COPY_ACTIVITY_THRESHOLD, renderTimelineFrame, resolveFfmpeg, runCapture, spawnStats, UNLABELLED_SHEET } from "@scarlet/render";
 import { ScarletClient, type InspectionResult } from "@scarlet/shared";
 import { createProject, emptyTimeline, makeMediaClip, timelineFromKeepRanges } from "@scarlet/timeline";
 import { createApp, type ScarletApp } from "./app.js";
@@ -387,8 +387,7 @@ it("shares full-rate composite activity pictures while preserving a two-frame sc
   expect((await inspect(1.8, 2.6, "activity")).changedFrames).toBe(0);
 });
 
-// An older FFmpeg draws the edit without naming its colour, so nothing can tell how to read it there.
-it.skipIf(!await agreesColor())("draws the edit in its own colours on every kind of sheet", async () => {
+it("draws the edit in its own colours on every kind of sheet", async () => {
   const { ctx } = workspace;
   const p = ctx.repos.projects.insert(createProject("Colours", { width: 1280, height: 720, fps: 25 }));
   ctx.paths.ensureProject(p.id);

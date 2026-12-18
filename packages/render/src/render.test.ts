@@ -1910,11 +1910,11 @@ describe("render", () => {
   });
 
   describe("what a render fell back from", () => {
-    // The stand-ins have no version to ask for. The graph has to suit the FFmpeg that draws it.
+    // The stand-ins can't be asked for their version, or what they know of colour. The graph has to suit the FFmpeg that draws it.
     beforeAll(async () => {
-      const major = await ffmpeg.ffmpegMajor();
-      const version = vi.spyOn(ffmpeg, "ffmpegMajor").mockImplementation(async () => major);
-      return () => version.mockRestore();
+      const major = await ffmpeg.ffmpegMajor(), agreed = await ffmpeg.agreesColor();
+      const asked = [vi.spyOn(ffmpeg, "ffmpegMajor").mockImplementation(async () => major), vi.spyOn(ffmpeg, "agreesColor").mockImplementation(async () => agreed)];
+      return () => asked.forEach(question => question.mockRestore());
     });
 
     it("says when a preview copy could not be read and the range came from the originals", async () => {

@@ -14,8 +14,9 @@ const ff = async (...args: string[]) => (await runCapture(resolveFfmpeg(), ["-v"
 
 beforeAll(async () => {
   dir = await fs.mkdtemp(path.join(os.tmpdir(), "scarlet-section-color-"));
+  // Before FFmpeg 7 a conversion doesn't name what it made.
   const movie = (name: string, size: string, range: "tv" | "pc", matrix: string, named = true, raw?: string) => ff("-f", "lavfi", "-i", `${flat}:s=${size},format=gbrp`,
-    "-vf", `scale=out_range=${range}:out_color_matrix=${matrix},format=${raw ?? "yuv420p"},setparams=` + (named ? `color_primaries=bt709:color_trc=bt709` :
+    "-vf", `scale=out_range=${range}:out_color_matrix=${matrix},format=${raw ?? "yuv420p"},setparams=` + (named ? `range=${range}:colorspace=${matrix === "bt601" ? "smpte170m" : matrix}:color_primaries=bt709:color_trc=bt709` :
       "range=unknown:colorspace=unknown:color_primaries=unknown:color_trc=unknown"), ...(raw ? ["-c:v", "rawvideo"] : ["-c:v", "libx264", "-qp", "4"]), path.join(dir, name));
   await movie("camera.mp4", "320x180", "tv", "bt709");
   await movie("full.mp4", "320x180", "pc", "bt709");
@@ -151,7 +152,7 @@ it("draws a pack in its own colours and leaves the clips around it in theirs, wh
   const transitionPacks: Record<string, string> = { unnamed: await dark("dark.mp4", "1280x720", "unknown"), older: await dark("dark-older.mp4", "320x180", "smpte170m"), shown: path.join(dir, "unnamed.mp4") };
   const { project, timeline } = await fixture("camera.mp4");
   // Blue moves the most between the two matrices.
-  await ff("-f", "lavfi", "-i", "color=c=0x2D50BD:s=320x180:r=10:d=1,format=gbrp", "-vf", "scale=out_range=tv:out_color_matrix=bt709,format=yuv420p,setparams=color_primaries=bt709:color_trc=bt709", "-c:v", "libx264", "-qp", "4", path.join(dir, "blue.mp4"));
+  await ff("-f", "lavfi", "-i", "color=c=0x2D50BD:s=320x180:r=10:d=1,format=gbrp", "-vf", "scale=out_range=tv:out_color_matrix=bt709,format=yuv420p,setparams=range=tv:colorspace=bt709:color_primaries=bt709:color_trc=bt709", "-c:v", "libx264", "-qp", "4", path.join(dir, "blue.mp4"));
   project.media.push({ ...project.media[0]!, id: "blue", path: "blue.mp4", hash: "h-blue" });
   // A frame before the join, one in it and one well after it, as the encoder is handed them.
   const drawn = async (mediaId: string, packId?: string, packMode?: "alpha" | "luma" | "screen") => {
@@ -190,7 +191,8 @@ it.skipIf(process.platform === "win32")("asks an older FFmpeg for the same colou
   };
   const older = await asks("ffmpeg-6", "pix_fmts"), newer = await asks("ffmpeg-7", "pix_fmts", "color_spaces", "color_ranges");
   expect(older.copies).toHaveLength(3);
-  for (const filters of older.copies) expect(filters).toMatch(/setparams=range=tv:colorspace=bt709:color_primaries=bt709:color_trc=bt709$/);
+  // Footage that names nothing keeps its range, which players take to be video's.
+  for (const filters of older.copies) expect(filters).toMatch(/setparams=(range=tv:)?colorspace=bt709:color_primaries=bt709:color_trc=bt709$/);
   expect(older.colours!.length).toBeGreaterThan(5);
   expect(older).toEqual(newer);
 });

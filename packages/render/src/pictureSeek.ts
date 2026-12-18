@@ -11,10 +11,9 @@ import { seekInput } from "./matroskaSeek.js";
 import { rangeInput } from "./mediaInput.js";
 import { isPictureRate, parseRate, probeMedia, type FfprobeOutput, type ProbeResult } from "./probe.js";
 import { shareAudio, type SharedAudio } from "./sharedAudio.js";
+import { NO_INDEX, countsFrom, type StreamStart } from "./streamStart.js";
 
-/** MPEG's streams keep no index of their pictures. A file's format is not on its record, so its name says so. The graph
- * and its cache key share this. */
-export const NO_INDEX = /\.(m?ts|m2ts?|mpe?g|vob)$/i;
+export { NO_INDEX };
 
 const MATROSKA = /\.(mkv|webm)$/i;
 
@@ -373,9 +372,9 @@ export function heldFrames(lead: number, seconds: number, rate: number, ticks: n
 /** A read that begins at a key picture: where `-ss` goes, and how long after the read's first moment the one asked for is. */
 export interface PictureRead { from: number; lead: number }
 /** What a file says of itself: when it begins, how long after that its picture does, and whether it keeps no index. */
-interface FileStart { origin: number; first: number; stream: boolean }
+interface FileStart extends StreamStart { stream: boolean }
 
-interface ReadOptions { ffprobePath?: string; signal?: AbortSignal }
+interface ReadOptions { ffmpegPath?: string; ffprobePath?: string; signal?: AbortSignal }
 
 const indexes = new Map<string, { times?: PictureTimes }>();
 const pauses = new Map<string, [number, number][]>();
@@ -407,12 +406,13 @@ export async function onScreenSeek(file: string, at: number, opts: ReadOptions =
   opts.signal?.throwIfAborted();
   const plain = { from: Math.max(0, at), lead: 0 };
   if (!bytes || at <= 0) return plain;
-  const bin = resolveFfprobe(opts.ffprobePath), key = JSON.stringify([bin, bytes, fnum(at)]);
+  const bin = resolveFfprobe(opts.ffprobePath), key = JSON.stringify([bin, opts.ffmpegPath, bytes, fnum(at)]);
   const known = reads.get(key);
   if (known) return known;
   try {
     return await shareAudio(pending, key, opts.signal, async stop => {
-      const read = await keyPicture(file, bytes, at, bin, stop).catch(() => { stop.throwIfAborted(); return keyPicture(file, bytes, at, bin, stop); });
+      const look = () => keyPicture(file, bytes, at, bin, { ...opts, signal: stop });
+      const read = await look().catch(() => { stop.throwIfAborted(); return look(); });
       remember(reads, key, read);
       return read;
     });
@@ -462,7 +462,8 @@ export async function sampledInput(file: string, range: TimeRange, rate: number,
 /** A read from a key picture on. FFmpeg can't seek to the start of some files, such as an .avi with pictures out of order. */
 const fromKey = (file: string, from: number) => [...OWN_CLOCK, ...(from > 0 ? ["-noaccurate_seek", "-ss", ffSeconds(from)] : []), ...LOCAL_MEDIA_INPUT, "-i", file];
 
-async function keyPicture(file: string, bytes: string, at: number, bin: string, signal: AbortSignal): Promise<PictureRead> {
+async function keyPicture(file: string, bytes: string, at: number, bin: string, opts: ReadOptions): Promise<PictureRead> {
+  const { signal } = opts;
   let start = files.get(bytes);
   const packets = async (from: number, until: string) => {
     const { stdout } = await runCapture(bin, ["-v", "error", "-select_streams", "v:0", "-read_intervals", `+${fnum(from)}%${until}`,
@@ -498,6 +499,5 @@ async function keyPicture(file: string, bytes: string, at: number, bin: string, 
     if (last) from = Math.max(0, Math.floor((Math.min(last.shown, last.stored) - 0.5) * 100) / 100);
     if (last || !begin) break;
   }
-  // FFmpeg counts a stream's read from its first picture when that comes after the seek.
-  return { from, lead: at - (start!.stream ? Math.max(from, start!.first) : from) };
+  return { from, lead: at - (start!.stream ? await countsFrom(file, from, start!, "v:0", opts) : from) };
 }

@@ -21,22 +21,37 @@ export const fromRgb = (format: string) => [CONVERT, `format=${format}`, VIDEO_C
 /** A photo or logo, in the video's colours. A JPEG is in Rec. 601 and full range, a PNG in RGB. Either is converted once and then repeated. */
 export const STILL_COLORS = fromRgb("yuv444p|yuva444p");
 
+const PAIRED = /^(?:nv(\d)\d|p([024])(1[026]))/;
+
+/**
+ * A picture's layout with each colour in a plane of its own, if the two come in pairs: a capture card's file, or any
+ * recording that a graphics chip decoded (`chip`). Before FFmpeg 7, a scaler that is asked for a matrix and changes
+ * neither size nor layout loses them, and the picture turns green.
+ */
+export function unpairedLayout(pixFmt = "yuv420p", chip = false): string | undefined {
+  const [, eight, wide, bits] = PAIRED.exec(pixFmt) ?? [];
+  if (wide) return `yuv4${{ 0: "20", 2: "22", 4: "44" }[wide]}p${bits}le`;
+  if (eight) return pixFmt === "nv12" || pixFmt === "nv21" ? "yuv420p" : pixFmt === "nv16" ? "yuv422p" : pixFmt.startsWith("nv20") ? "yuv422p10le" : "yuv444p";
+  return chip ? pixFmt.replace("yuvj", "yuv") : undefined;
+}
+
 /**
  * Filters that bring a recording into the video's colours, by what the file that is read says of itself. Empty when it is in them.
- * A preview copy that names no matrix is read by its recording's size (`unnamedMatrix`).
+ * A preview copy that names no matrix is read by its recording's size (`unnamedMatrix`). `unpaired`: see `unpairedLayout`.
  */
-export function recordingColors(read: ProbeResult | undefined, recording?: { width?: number; height?: number }): string[] {
+export function recordingColors(read: ProbeResult | undefined, recording?: { width?: number; height?: number }, unpaired?: string): string[] {
   const { range, matrix } = read?.color ?? {};
   if (!read || (!range && !matrix)) return [];
   // FFmpeg takes a file that names no matrix for Rec. 601, whatever its size.
   const other = matrix === "unknown" ? unnamedMatrix(read, recording) === "bt601" : !!matrix;
   const named = matrix === "unknown" ? [`setparams=range=${range ? "pc" : "tv"}:colorspace=${other ? "smpte170m" : "bt709"}`] : [];
   // FFmpeg can put its own conversion before `setparams`. A scaler that changes nothing holds the place.
-  if (!range && !other) return [...named, "scale=iw:ih"];
+  if (!range && !other) return [...named, "scale=iw:ih", ...(unpaired ? [`format=${unpaired}`] : [])];
   // From one matrix to another, FFmpeg's quicker way darkens greys by two levels. The exact one takes four times as long, which is nothing for a small picture.
   const exact = other && read.width * read.height < 1280 * 720 ? ":flags=bicubic+accurate_rnd+full_chroma_int" : "";
-  // In its own format: FFmpeg's way straight to one with alpha is several times slower and less exact.
-  return [...named, CONVERT + exact, `format=${(read.pixFmt ?? "yuv420p").replace("yuvj", "yuv")}`, "setparams=range=tv:colorspace=bt709"];
+  // In its own format: FFmpeg's way straight to one with alpha is several times slower and less exact. A WebM doesn't name its alpha there.
+  const layout = unpaired ?? (read.pixFmt ?? "yuv420p").replace("yuvj", "yuv").replace(/^yuv(?=4)/, read.hasAlpha ? "yuva" : "yuv");
+  return [...named, CONVERT + exact, `format=${layout}`, "setparams=range=tv:colorspace=bt709"];
 }
 
 /** A colour as FFmpeg before 7 has to be told it, to draw text in it in Rec. 709. It turns every colour into Rec. 601's numbers. */

@@ -4,7 +4,7 @@ import { randomUUID } from "node:crypto";
 import { readFile, stat } from "node:fs/promises";
 import { join } from "node:path";
 import type { TimeRange } from "@scarlet/timeline";
-import { FFMPEG_QUIET_ARGS, LOCAL_MEDIA_INPUT, SOURCE_AUDIO_CLOCK, even, failureReason, ffSeconds, FfmpegError, hardwarePictureTimeout, hasDrawtext, resolveFfmpeg, runCapture } from "./exec.js";
+import { FFMPEG_QUIET_ARGS, LOCAL_MEDIA_INPUT, SOURCE_AUDIO_CLOCK, agreesColor, even, failureReason, ffSeconds, FfmpegError, hardwarePictureTimeout, hasDrawtext, resolveFfmpeg, runCapture } from "./exec.js";
 import { drawtextFontArg } from "./fonts.js";
 import { removeTemporary } from "./heldFile.js";
 import { CUDA_FRAMES_INPUT, VIDEOTOOLBOX_INPUT, rangeInput } from "./mediaInput.js";
@@ -168,6 +168,9 @@ async function stillSheet(file: string, range: TimeRange, opts: SheetOptions) {
   return { ...await packSheet([stdout], [opts.origin + range.start], false, opts.signal), changedFrames: opts.mode === "activity" ? 0 : undefined };
 }
 
+/** A sheet's colours, before its pictures are laid out. Around them FFmpeg before 7 draws a dark grey for black, except in these layouts. */
+const sheetColor = async (bin?: string) => [JPEG_COLOR, ...await agreesColor(bin) ? [] : ["format=yuvj420p|yuvj422p|yuvj444p"]];
+
 /** CUDA keeps frames on the GPU, where an HDR picture can't be tone-mapped. VideoToolbox frames come back to memory. */
 const onCpuForHdr = <O extends { hdr?: HdrTransfer; log?: LogConversion; decoder?: SheetOptions["decoder"] }>(opts: O): O =>
   (opts.hdr || opts.log) && opts.decoder === "cuda" ? { ...opts, decoder: undefined } : opts;
@@ -229,7 +232,7 @@ async function readSheet(file: string, range: TimeRange, opts: SheetOptions, ret
     opts.focus === undefined ? undefined : opts.focus - origin);
   const labels = await hasDrawtext(bin);
   // Kept pictures have their colour already.
-  const graph = selectedSheet(duration, times, origin, labels, pictures ? [] : [...toneMap, ...fromLog, JPEG_COLOR]);
+  const graph = selectedSheet(duration, times, origin, labels, pictures ? [] : [...toneMap, ...fromLog, ...await sheetColor(bin)]);
   const selectedInput = pictures
     ? [...FFMPEG_QUIET_ARGS, "-copyts", "-color_range", "pc", "-f", "nut", "-i", "pipe:0"] : args;
   const { stdout, stderr } = await runCapture(bin, [...selectedInput, "-map", "0:v:0", "-an", "-vf", pictures ? graph : shrinkFirst(opts.decoder, sheetSize, opening + graph),
@@ -389,7 +392,7 @@ export async function reviewWindow(file: string, range: TimeRange,
   const audio = opts.includeAudio ? scratch + ".pcm" : undefined;
   const labels = await hasDrawtext();
   try {
-    const sheet = ["-map", "0:v:0", "-an", "-vf", [...await colorInputFilters(file, opts), selectedSheet(duration, times, start, labels, [JPEG_COLOR])].join(","),
+    const sheet = ["-map", "0:v:0", "-an", "-vf", [...await colorInputFilters(file, opts), selectedSheet(duration, times, start, labels, await sheetColor())].join(","),
       "-frames:v", "1", "-c:v", "mjpeg", "-q:v", "4", "-f", "image2", "-update", "1", picture];
     const { stdout, stderr } = await readReview(file, range, opts.signal, sheet, opts.audio, audio);
     // ffmpeg writes no picture when the window decodes no frame: sheetResult then says so instead of naming a temp file.

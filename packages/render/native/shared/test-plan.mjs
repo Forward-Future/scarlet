@@ -110,7 +110,7 @@ const effects = (...list) => ({ effects: list.map(([type, params]) => ({ type, p
 const alone = (id, changes) => edit([makeMediaClip(id, 0, 2, 0, changes)], { background: "#203040" });
 await compare("a blurred recording", alone("shapes", effects(["blur", { sigma: 6 }])), .5, 3);
 await compare("a blurred face, and blocks", alone("weave", effects(["spotBlur", { left: .1, top: .2, right: .55, bottom: .7, sigma: 14, cornerRadius: .4 }],
-  ["pixelate", { left: .6, top: .5, right: .95, bottom: .9, blockSize: 18 }])), .5, 3);
+  ["pixelate", { left: .6, top: .5, right: 1, bottom: .9, blockSize: 18 }])), .5, 3);
 await compare("blocks on a recording that lies on its side", alone("aside", effects(["pixelate", { left: .1, top: .1, right: .6, bottom: .4, blockSize: 12 }])), .5, 3);
 // FFmpeg turns a picture with rougher edges.
 await compare("a blurred photo that is turned", alone("photo", { ...effects(["blur", { sigma: 9 }]), transform: pose({ rotation: 25, scale: .8 }) }), .5, 3, .01);

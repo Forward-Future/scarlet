@@ -331,7 +331,7 @@ async function picture(asset: MediaAsset, clip: MediaClip, trackEffects: readonl
   }
   const file = proxy?.file ?? await resolveMediaFileAsync(opts.mediaRoot, asset, opts.signal);
   if (!file || !(still ? /\.(png|jpe?g|bmp)$/i : /\.(mov|mp4|m4v)$/i).test(file)) return;
-  let source = await probeMedia(file, { signal: opts.signal, imported: proxy ? undefined : asset })
+  const source = await probeMedia(file, { signal: opts.signal, imported: proxy ? undefined : asset })
     .catch(() => { opts.signal?.throwIfAborted(); return undefined; });
   if (!source || !source.width || !source.height || source.videoStreamCount !== 1 || still !== source.isStillImage) return;
   const { hdr, log } = source.color ?? {};
@@ -343,8 +343,6 @@ async function picture(asset: MediaAsset, clip: MediaClip, trackEffects: readonl
     const needs = await stillNeeds(file, opts.signal).catch(() => { opts.signal?.throwIfAborted(); return undefined; });
     if (!needs) return;
     stored = needs.turns;
-    // The stream headers know nothing of the turn. Those of a recording do.
-    if (stored && stored % 2) source = { ...source, width: source.height, height: source.width };
   } else {
     // A 10-bit layer stays in the destination transfer. Never ask AVFoundation
     // to infer a tone map or to convert an unknown matrix.

@@ -26,7 +26,7 @@ beforeAll(async () => {
   mediaRoot = await realpath(await mkdtemp(join(tmpdir(), "scarlet-native-looks-")));
   const picture = ["-f", "lavfi", "-i", `testsrc2=s=${width}x${height}:r=${fps}:d=2`];
   const tenBit = ["-c:v", "libx265", "-x265-params", "log-level=error", "-pix_fmt", "yuv420p10le", "-tag:v", "hvc1"];
-  await ff(...picture, "-pix_fmt", "yuv420p", "-c:v", "libx264", at("camera.mp4"));
+  await ff(...picture, "-vf", "format=yuv420p,setparams=range=tv:colorspace=bt709", "-c:v", "libx264", at("camera.mp4"));
   await ff("-i", at("camera.mp4"), "-frames:v", "1", "-update", "1", at("picture.png"));
   await ff(...picture, "-vf", `format=yuv420p10le,setparams=${wide}arib-std-b67`, ...tenBit, at("hlg.mov"));
   await ff(...picture, "-vf", `format=yuv420p10le,setparams=${wide}smpte2084`, ...tenBit, at("pq.mov"));

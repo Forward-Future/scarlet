@@ -6,6 +6,7 @@ import { hash } from "node:crypto";
 import { clipEnd, mediaSourceWindow, snapToFrame, stableStringify, timelineDuration } from "@scarlet/timeline";
 import type { Clip, Effect, MediaAsset, MediaClip, Project, Timeline, TimeRange, Track } from "@scarlet/timeline";
 import { lostAtRampEnd, openedOnGap } from "./audioSeek.js";
+import { NO_INDEX } from "./streamStart.js";
 import { audioEffectDelay, audioEffectReach, effectKind, hasRevisedSound } from "./effects.js";
 import { fnum } from "./exec.js";
 import { renderSourceHash } from "./graphicKey.js";
@@ -226,8 +227,9 @@ type PreviousSound = PreviousMix | "before-ramp-audio" | "before-clip-sound";
 /**
  * What sets a clip's sound here apart from what was mixed before, when it was wrong: cuts into a file that opened on a
  * gap (`openedOnGap`), parts of a clip at another speed that clicked where they met (`stretchedPart`) in a section that
- * is `joined` to others, speed ramps that skipped at their end (`lostAtRampEnd`), and a fade-out longer than its clip,
- * which didn't end at nothing. Nothing for every other clip, whose keys stay as they were.
+ * is `joined` to others, speed ramps that skipped at their end (`lostAtRampEnd`), a fade-out longer than its clip, which
+ * didn't end at nothing, and a camera's stream, whose sound could come from another moment (`soundClock`). Nothing for
+ * every other clip, whose keys stay as they were.
  */
 export function clipSoundRevision(clip: MediaClip, asset: MediaAsset | undefined, p: Placement, context: ReturnType<typeof clipSoundContext>, sampleRate: number, joined?: TimeRange, clock?: SectionClock) {
   const part = withSoundContext(p, context, sampleRate);
@@ -237,6 +239,7 @@ export function clipSoundRevision(clip: MediaClip, asset: MediaAsset | undefined
     stretched: joined && isStretchedPart(clip, p, joined, sampleRate, clock) ? stretchedPart(clip, part, sampleRate) : undefined,
     rampEnd: (usesRampAudio(clip) && lostAtRampEnd(asset)) || undefined,
     fadeLead: fadeLead ? fnum(fadeLead) : undefined,
+    streamClock: (!!asset && NO_INDEX.test(asset.path)) || undefined,
   };
 }
 

@@ -2,7 +2,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it } from "vitest";
-import { agreesColor, renderTimelineFrameFFmpeg, resolveFfmpeg, runCapture, spawnStats } from "@scarlet/render";
+import { renderTimelineFrameFFmpeg, resolveFfmpeg, runCapture, spawnStats } from "@scarlet/render";
 import { analyzeColor, decodeColorFrame } from "@scarlet/mcp/color-analysis";
 import { ScarletClient } from "@scarlet/shared";
 import { createProject, emptyTimeline, gradePixel, makeMediaClip } from "@scarlet/timeline";
@@ -82,8 +82,7 @@ it("shares only identical lossless color frames and refreshes replaced originals
   }
 });
 
-// An older FFmpeg draws the edit without naming its colour, and red at full then reads a little under it.
-it.skipIf(!await agreesColor())("measures as clipped what a grade takes to full, and what the recording had there already", async () => {
+it("measures as clipped what a grade takes to full, and what the recording had there already", async () => {
   const directory = await mkdtemp(join(tmpdir(), "scarlet-grade-clipping-"));
   const { ctx, app } = createApp({ dataDir: directory, env: {}, log: () => {} });
   try {

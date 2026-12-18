@@ -664,7 +664,7 @@ describe("native picture composition", () => {
     const parts = async () => (await plan())?.frames[0]?.[0]?.blur;
     clip.effects = [{ type: "blur", params: { sigma: 3 }, enabled: true }, { type: "pixelate", params: { left: .1, top: .2, right: .5, bottom: .9, blockSize: 7.6 }, enabled: true },
       { type: "spotBlur", params: { box: [.5, .5, 1, 1], strength: 9, cornerRadius: .2 }, enabled: true }, { type: "blur", params: {}, enabled: false }];
-    expect(await parts()).toEqual([[0, 0, 160, 90, 3, 3, 2, 1, 1, 0, 0], [16, 18, 64, 62, 0, 0, 1, 0, 1, 0, 8], [80, 44, 80, 44, 9, 9, 2, 2, 1, expect.closeTo(8.8), 0]]);
+    expect(await parts()).toEqual([[0, 0, 160, 90, 3, 3, 2, 1, 1, 0, 0], [16, 18, 64, 62, 0, 0, 1, 0, 1, 0, 8], [80, 44, 80, 46, 9, 9, 2, 2, 1, expect.closeTo(9.2), 0]]);
     expect((await plan())!.hasAvcSource).toBe(false); // Not a picture to copy.
     await ff("-display_rotation", "-90", "-i", join(mediaRoot, "camera.mp4"), "-c", "copy", join(mediaRoot, "aside.mp4"));
     Object.assign(project.media[0]!, { path: "aside.mp4", width: height, height: width });
@@ -894,13 +894,15 @@ describe("native picture composition", () => {
 
   it("draws the sections of a slowed clip that moves again, which FFmpeg started with nothing", () => {
     on("darwin");
-    const again = (changes: Partial<MediaClip>) => {
-      const { project, timeline } = fixture(makeMediaClip("camera", 0, 1, 0), makeMediaClip("camera", 2, 3, 1, changes));
+    const again = (changes: Partial<MediaClip>, from = 2.01) => {
+      const { project, timeline } = fixture(makeMediaClip("camera", 0, 1, 0), makeMediaClip("camera", from, 3, 1, changes));
       const key = (previousColors: boolean) => segmentKey(project, timeline, { start: 0, end: 2 }, { quality: "preview", pictureOnly: true, previousColors });
       return key(true) !== key(false);
     };
     const speedKeyframes = [{ time: 0, speed: .4, ease: "linear" as const }], keyframes = [0, 1].map(time => ({ time, ease: "linear" as const, transform: { scale: 1 + time * .2 } }));
     expect([again({ speedKeyframes, keyframes }), again({ speedKeyframes }), again({ keyframes })]).toEqual([true, false, false]);
+    // One that starts at the very time of a picture had it there.
+    expect(again({ speedKeyframes, keyframes }, 2)).toBe(false);
   });
 
   it("rejects a non-709 picture matrix and a recording that lost its declared alpha", async () => {
