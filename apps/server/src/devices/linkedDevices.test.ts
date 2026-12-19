@@ -2131,11 +2131,12 @@ it("puts a customized skill in the place of the standard one by the same name, w
 it("makes one skill of two that each computer customized under the same name",async()=>{
   const {studio,laptop}=await paired();
   await syncByHand(studio,laptop);
-  const text=stockBroll(studio).content;
+  // The skills in a Windows checkout end their lines the Windows way.
+  const text=stockBroll(studio).content, added=text.includes("\r\n") ? "\r\nFramed.\r\n" : "\nFramed.\n";
   await studio.client.updateSkill(stockBroll(studio).id,{content:text.replace(/^# .*$/m,"# Always")});
-  await laptop.client.updateSkill(stockBroll(laptop).id,{content:text+"\nFramed.\n"});
+  await laptop.client.updateSkill(stockBroll(laptop).id,{content:text+added});
   for (let i=0;i<4;i++) await Promise.all([laptop.links.library.sync(),studio.links.library.sync()]);
-  expect(skillsOn(studio)).toMatchObject([[expect.any(String),"b-roll",expect.any(Number),text.replace(/^# .*$/m,"# Always")+"\nFramed.\n"]]);
+  expect(skillsOn(studio)).toMatchObject([[expect.any(String),"b-roll",expect.any(Number),text.replace(/^# .*$/m,"# Always")+added]]);
   expect(stockBroll(studio).conflicts).toBeUndefined();
   expect(skillsOn(laptop)).toEqual(skillsOn(studio));
 });
