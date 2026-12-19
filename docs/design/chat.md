@@ -4,7 +4,7 @@ Part of Scarlet's interface design record, which [AGENTS.md](../../AGENTS.md) li
 
 A live edit waiting on transcription says when it needs disk space or memory. Once the hold clears, the usual progress returns. The stage history and live step name checks such as lip sync even when a model sends them through a shared tool (2026-12-12).
 
-Selecting words in one of Scarlet’s replies shows **Quote** beside the selection (2026-12-13). Clicking it or pressing ⌘L on Mac or Ctrl+L on Windows and Linux puts those words under “Scarlet” above the typing line and focuses the message box. A new quote replaces the previous one. The × takes off just the quote. The draft and its quote stay with that conversation until sent. While typing, the playback shortcut still plays forward.
+Selecting words in one of Scarlet’s replies shows **Quote** beside the selection (2026-12-13), once the mouse button is let go (2026-12-19). Clicking it or pressing ⌘L on Mac or Ctrl+L on Windows and Linux puts those words under “Scarlet” above the typing line and focuses the message box. A new quote replaces the previous one. The × takes off just the quote. The draft and its quote stay with that conversation until sent. While typing, the playback shortcut still plays forward.
 
 By default, Enter sends a message and Shift+Enter starts a new line. With Ctrl+Enter (⌘Enter on Mac) selected in Settings → Shortcuts, Enter starts a new line. Enter and Tab still complete skill and style names, and a complete command follows the chosen send shortcut.
 
