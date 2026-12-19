@@ -651,6 +651,15 @@ export async function screenFrames(file: string, range: TimeRange, opts: ScreenF
 /** Maximum continuous main-thread work while draining decoded RGB frames before yielding to pending I/O. */
 const FRAME_SLICE_MS = 8;
 
+/**
+ * The frame a line of `metadata` is about, and its time. A damaged frame's error can stand right before them, as FFmpeg's
+ * decoder writes to the log from its own threads: "error while decoding MB 14 5frame:170  pts:2866667" on Windows.
+ */
+export function loggedFrame(line: string): { index: number; microseconds: number } | undefined {
+  const frame = /frame:\s*(\d+)\s+pts:\s*(-?\d+)/.exec(line);
+  return frame ? { index: Number(frame[1]), microseconds: Number(frame[2]) } : undefined;
+}
+
 async function framesFrom(file: string, range: TimeRange, opts: ScreenFrameOptions, onFrame: (index: number, rgb: Buffer) => void | Promise<void>) {
   const { width, height, onSecond } = opts;
   const toneMap = (await toneMapFilters(opts.hdr, undefined, opts.sdrLook)).map(f => f + ",").join("");
@@ -669,11 +678,10 @@ async function framesFrom(file: string, range: TimeRange, opts: ScreenFrameOptio
   // Every frame leaves a line in the log with its time in whole microseconds: older FFmpegs round the seconds beside it.
   const frames = await captureRgbFrames([...args(input, opening + "settb=AVTB,metadata=mode=delete,metadata=mode=add:key=scarlet.frame:value=1,metadata=print:file='pipe\\:2':direct=1"),
     "-copyts", "-fps_mode", "passthrough"], { ...opts, onStderrLine(line) {
-    // A damaged frame's error can begin on the same line: FFmpeg's decoder writes to the log from its own threads.
-    const frame = /\bframe:\s*(\d+)\s+pts:\s*(-?\d+)/.exec(line);
+    const frame = loggedFrame(line);
     if (!frame) return;
     timed++;
-    onSecond(Number(frame[1]), Number(frame[2]) / 1e6 - origin);
+    onSecond(frame.index, frame.microseconds / 1e6 - origin);
   } }, onFrame);
   if (timed < frames) throw new Error("This window's frames came without their times.");
   return frames;

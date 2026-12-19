@@ -4,13 +4,21 @@ import { join } from "node:path";
 import { beforeEach, expect, it, vi } from "vitest";
 import * as exec from "./exec.js";
 import { resolveFfmpeg, runCapture, spawnStats } from "./exec.js";
-import { UNLABELLED_SHEET, audition, contactSheet, movieFaults, packSheet, pictureActivity, qualityEvents, reviewWindow, sampleTimes, screenFrames, watchClip } from "./inspection.js";
+import { UNLABELLED_SHEET, audition, contactSheet, loggedFrame, movieFaults, packSheet, pictureActivity, qualityEvents, reviewWindow, sampleTimes, screenFrames, watchClip } from "./inspection.js";
 import { soundPicture } from "./soundPicture.js";
 import { extractFrame } from "./frame.js";
 import { forgetCudaFormats, isStoredAsShown, storedAsShown } from "./probe.js";
 
 // A machine without CUDA teaches each test's formats to skip it: every test starts as a fresh engine would.
 beforeEach(() => forgetCudaFormats());
+
+it.each([
+  ["on a line of its own", "frame:170  pts:2866667 pts_time:2.866667"],
+  ["after the start of an error", "[h264 @ 0x13e65b460] frame:170  pts:2866667 pts_time:2.866667"],
+  ["after an error whose line hasn't ended", "[h264 @ 000001a60840e180] error while decoding MB 14 5frame:170  pts:2866667 pts_time:2.866667"],
+])("reads a frame's time %s", (_, line) => {
+  expect(loggedFrame(line)).toEqual({ index: 170, microseconds: 2_866_667 });
+});
 
 it("selects the same original VFR frames and preserves their labels when reusing decoded inspection pictures", async () => {
   const dir = await mkdtemp(join(tmpdir(), "scarlet-sheet-"));
