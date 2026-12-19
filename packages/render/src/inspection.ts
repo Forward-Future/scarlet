@@ -324,11 +324,18 @@ export interface InspectionEvent extends TimeRange {
   deltaDb?: number;
 }
 
+/** Any black picture, and a picture that holds still for 0.4 s or more. */
+const PICTURE_FAULTS = "blackdetect=d=0,freezedetect=n=-55dB:d=0.4,metadata=print:key=lavfi.black_start,metadata=print:key=lavfi.black_end";
+const FAULT_EDGE = {
+  black: /lavfi\.black_(start|end)=([\d.e+-]+)/gi,
+  freeze: /lavfi\.freezedetect\.freeze_(start|end):\s*([\d.e+-]+)/gi,
+} as const;
+
 /** `audition`: also write the window's audio, padded to its length, to this file. */
 function readReview(file: string, range: TimeRange, signal?: AbortSignal, sheet: string[] = [], audio?: HeardAudio, audition?: string) {
   const duration = range.end - range.start;
   return runCapture(resolveFfmpeg(), [...input(file, range), "-map", "0:v:0", "-an",
-    "-vf", `trim=duration=${duration},scale=320:-2,blackdetect=d=0,freezedetect=n=-55dB:d=0.4,metadata=print:key=lavfi.black_start,metadata=print:key=lavfi.black_end`,
+    "-vf", `trim=duration=${duration},scale=320:-2,${PICTURE_FAULTS}`,
     "-f", "null", "-", ...sheet, ...pcmOutputs(audio, [...audition ? [{ filter: auditionFilter(range), output: audition }] : [],
       { filter: SOURCE_AUDIO_CLOCK, output: "-" }])], { signal, maxStdout: sheet.length ? 1024 * 1024 : undefined });
 }
@@ -361,15 +368,55 @@ export async function reviewWindow(file: string, range: TimeRange,
   } finally { await Promise.all([rm(picture, { force: true }), audio && rm(audio, { force: true })]); }
 }
 
+export interface MovieFaults {
+  /** Pictures the file plays, counted as they decode. */
+  frames: number;
+  /** In the file's own seconds. One that reaches the end stops at `end`. */
+  black: TimeRange[];
+  frozen: TimeRange[];
+}
+
+/** Read a whole movie once: how many pictures it plays, and where they are black or hold still. `end` is when its picture ends. */
+export async function movieFaults(file: string, end: number, opts: Pick<SheetOptions, "decoder" | "onFallback" | "signal"> = {}): Promise<MovieFaults> {
+  const shrinkFirst = await inputScaler(file, opts);
+  return withDecoderFallback(file, opts, "window", async decoder => {
+    const found = { black: [] as TimeRange[], freeze: [] as TimeRange[] };
+    const onset: { black?: number; freeze?: number } = {};
+    const hardware = decoder === "cuda" ? CUDA_FRAMES_INPUT : decoder ? VIDEOTOOLBOX_INPUT : [];
+    const { stdout } = await runCapture(resolveFfmpeg(), [...FFMPEG_QUIET_ARGS, ...hardware, ...LOCAL_MEDIA_INPUT, "-i", file, "-map", "0:v:0", "-an",
+      "-vf", shrinkFirst(decoder, "320:-2", `scale=320:-2,${PICTURE_FAULTS}`), "-fps_mode", "passthrough",
+      "-stats_period", "5", "-progress", "pipe:1", "-f", "null", "-"], {
+      signal: opts.signal, hardwareTimeoutMs: hardwarePictureTimeout(end), maxStdout: 16 * 1024 * 1024, maxStderr: 256 * 1024 * 1024,
+      onStderrLine(line) {
+        for (const kind of ["black", "freeze"] as const) {
+          for (const [, edge, at] of line.matchAll(FAULT_EDGE[kind])) {
+            const start = onset[kind];
+            if (edge === "start") onset[kind] = Number(at);
+            else if (start !== undefined) {
+              found[kind].push({ start, end: Number(at) });
+              onset[kind] = undefined;
+            }
+          }
+        }
+      },
+    });
+    for (const kind of ["black", "freeze"] as const) {
+      const start = onset[kind];
+      if (start !== undefined && start < end) found[kind].push({ start, end });
+    }
+    const frames = Number(stdout.toString("utf8").match(/^frame=\s*(\d+)\s*$/gm)?.at(-1)?.replace(/\D/g, ""));
+    if (!(frames > 0)) throw new Error("No picture could be read from this file.");
+    return { frames, black: found.black, frozen: found.freeze };
+  });
+}
+
 function reviewEvents(stderr: string, pcm: Buffer, range: TimeRange, origin: number) {
   const duration = range.end - range.start, start = origin + range.start;
   const events: InspectionEvent[] = [];
   // An interval reaching EOF has no closing metadata frame.
   for (const kind of ["black", "freeze"] as const) {
-    const pattern = kind === "black" ? /lavfi\.black_(start|end)=([\d.e+-]+)/gi
-      : /lavfi\.freezedetect\.freeze_(start|end):\s*([\d.e+-]+)/gi;
     let onset: number | undefined;
-    for (const m of stderr.matchAll(pattern)) {
+    for (const m of stderr.matchAll(FAULT_EDGE[kind])) {
       if (m[1] === "start") onset = Number(m[2]);
       else if (onset !== undefined) {
         events.push({ kind, start: start + onset, end: start + Number(m[2]) });

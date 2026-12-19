@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -102,6 +102,22 @@ describe.runIf(["linux", "darwin"].includes(process.platform))("with an approved
     expect(ctx.repos.projects.header(id)?.head).not.toBe(version);
     expect(release).toHaveBeenCalledOnce();
     expect((await save()).status).toBe(409);
+  });
+
+  it("saves several mixes through the same folder checks", async () => {
+    const ctx = start("export");
+    const version = addTimeline();
+    ctx.db.prepare("INSERT INTO cut_branches (project_id, name, head) VALUES (?, 'Shorts', ?), (?, 'link', ?)").run(id, version, id, version);
+    const outside = join(root, "outside.mp4");
+    symlinkSync(outside, join(output, "Movie - link.mp4"));
+    const { files } = await (await save({}, { mixes: "all", name: "{project} - {mix}" })).json();
+    expect(files).toMatchObject([
+      { mix: "Shorts", out: "Movie - Shorts.mp4", version, renderId: expect.any(String) },
+      { mix: "link", out: "Movie - link.mp4", error: { message: expect.stringMatching(/already exists/i) } },
+      { mix: "main", out: "Movie - main.mp4", version, renderId: expect.any(String) },
+    ]);
+    expect(existsSync(outside)).toBe(false);
+    expect(readdirSync(output).sort()).toEqual(["Movie - Shorts.mp4", "Movie - link.mp4", "Movie - main.mp4"]);
   });
 
   it("reports a late collision and preserves the file that won the race", async () => {

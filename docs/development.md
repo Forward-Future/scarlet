@@ -50,6 +50,8 @@ Standalone clients can list watched folders and recent results with `media_wait`
 
 Use `media_replace` to propose swapping every clip of a take. Give `mediaId` and either an existing `newMediaId` or an absolute local `path` with the same access rules as `media_import`. Use `align: "none"` for identical timing, or `align: "transcript"` to match words and adjust playback speed to fit the existing cuts. Both takes need final word timings for transcript matching. It can follow a one-word correction between unique phrases. Repeated or missing lines and unsupported trims stay on the original. Check `matched` for new ranges and speeds and `unmatched` for clip IDs and reasons. For long reports, pass back `nextCursor` as `reportCursor` with the same `mediaId` and `align` to read the next page without saving again. Only a match creates a proposal. Rejecting it leaves the timeline untouched and keeps any imported file in Media.
 
+Use `export_report` to check finished video exports from the desktop app or the headless engine. It reads each file whole and lists every mix with the latest export of it as it stands now: duration, frames, size, black and frozen stretches, integrated LUFS and true peak, beside the mix's settings. A mix whose edit or settings changed since reads `not_exported`. Pass `renderId` for one export, including an older one. It never starts an export.
+
 The desktop engine gives the native editor a separate, temporary credential at startup. YouTube sign-in, channel details and upload controls require that credential. Agent tools can compute chapters, report the number of active uploads and direct the editor to **Export → YouTube**.
 
 ### ElevenLabs narration
