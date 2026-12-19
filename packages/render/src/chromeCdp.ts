@@ -19,6 +19,14 @@ function chromeName(chrome: string): string {
   return parse(chrome.replace(/\\/g, "/")).name || "Chrome";
 }
 
+/**
+ * Starts Chrome on Linux so that one of its pages that crashes is gone at once. The system may have a program that keeps
+ * the memory of whatever crashes, and until that is done nobody hears of the crash. systemd's took over a minute for a page
+ * in Chrome's sandbox (Ubuntu 26.04), and the graphic waited until its time was up. A limit of one byte skips it, and
+ * Chrome's processes inherit that. Where the limit can't be set, Chrome starts as it would have.
+ */
+const WITHOUT_CORE = ["-c", 'prlimit --pid $$ --core=1 2>/dev/null; exec "$0" "$@"'];
+
 /** How long Chrome has to start, and a page to load. */
 const CHROME_START_MS = 30_000;
 const PAGE_LOAD_MS = 30_000;
@@ -197,7 +205,8 @@ export class Browser {
     ];
     let browser: Browser | undefined;
     try {
-      const child = spawn(chrome, args, { stdio: ["ignore", "ignore", "pipe", "pipe", "pipe"], windowsHide: true });
+      const [program, ...given] = process.platform === "linux" ? ["/bin/sh", ...WITHOUT_CORE, chrome, ...args] : [chrome, ...args];
+      const child = spawn(program!, given, { stdio: ["ignore", "ignore", "pipe", "pipe", "pipe"], windowsHide: true });
       const stderr: string[] = [];
       child.stderr?.on("data", (chunk: Buffer) => { stderr.push(chunk.toString("utf8")); if (stderr.length > 40) stderr.shift(); });
       browser = new Browser(child, profile, stderr);
