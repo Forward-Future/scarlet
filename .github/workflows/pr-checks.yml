@@ -44,114 +44,6 @@ jobs:
           pnpm --filter @scarlet/timeline exec vitest run src/timeline.test.ts
           pnpm --filter @scarlet/server exec vitest run src/projectScope.test.ts
 
-  platforms:
-    if: github.event.action != 'closed'
-    uses: ./.github/workflows/ci.yml
-
-  # Temporary, taken out again before this lands: what these computers do that others don't.
-  look-linux:
-    name: Look at a page crash (Linux)
-    if: github.event.action != 'closed'
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-        with:
-          persist-credentials: false
-      - uses: ./.github/actions/setup
-        with:
-          node-version: 22
-      - name: Restore pinned headless browser
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            apps/desktop/src-tauri/binaries/chrome-headless-shell
-            apps/desktop/src-tauri/binaries/.pinned-chrome.json
-          key: pinned-chrome-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('apps/desktop/scripts/fetch-chrome.mjs') }}
-      - name: Use the packaged headless browser for graphics tests
-        shell: bash
-        run: |
-          node apps/desktop/scripts/fetch-chrome.mjs
-          folder="$GITHUB_WORKSPACE/apps/desktop/src-tauri/binaries/chrome-headless-shell"
-          executable=chrome-headless-shell
-          if [ "$RUNNER_OS" = Linux ]; then
-            # Ubuntu grants the browser its sandbox at the path the Debian package installs.
-            sudo install -d /usr/lib/Scarlet
-            sudo cp -R "$folder" /usr/lib/Scarlet/
-            sudo apparmor_parser -r apps/desktop/src-tauri/linux/scarlet-chrome-headless-shell.apparmor
-            folder=/usr/lib/Scarlet/chrome-headless-shell
-          elif [ "$RUNNER_OS" = Windows ]; then
-            executable=chrome-headless-shell.exe
-          fi
-          echo "SCARLET_CHROME=$folder/$executable" >> "$GITHUB_ENV"
-      - name: Look
-        run: |
-          node .github/look/chrome-crash.mjs
-
-  # Temporary, taken out again before this lands: what these computers do that others don't.
-  look-mac:
-    name: Look at the decoder (macOS)
-    if: github.event.action != 'closed'
-    runs-on: macos-26
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-        with:
-          persist-credentials: false
-      - uses: ./.github/actions/setup
-        with:
-          node-version: 22
-      - name: Restore pinned FFmpeg
-        if: runner.os != 'Linux'
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            apps/desktop/src-tauri/binaries/ffmpeg-*
-            apps/desktop/src-tauri/binaries/ffprobe-*
-            apps/desktop/src-tauri/binaries/.pinned-media-*.json
-          key: pinned-ffmpeg-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('apps/desktop/scripts/fetch-ffmpeg.mjs') }}
-      - name: ffmpeg
-        shell: bash
-        run: |
-          set -euo pipefail
-          if [ "$RUNNER_OS" = "Linux" ]; then
-            .github/scripts/apt-install.sh ffmpeg fonts-dejavu-core
-            exit 0
-          fi
-          node apps/desktop/scripts/fetch-ffmpeg.mjs
-          EXT=""; [ "$RUNNER_OS" = "Windows" ] && EXT=".exe"
-          mkdir -p "$RUNNER_TEMP/ffmpeg"
-          for t in ffmpeg ffprobe; do cp apps/desktop/src-tauri/binaries/$t-*$EXT "$RUNNER_TEMP/ffmpeg/$t$EXT"; done
-          echo "$RUNNER_TEMP/ffmpeg" >> "$GITHUB_PATH"
-      - name: Restore pinned headless browser
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            apps/desktop/src-tauri/binaries/chrome-headless-shell
-            apps/desktop/src-tauri/binaries/.pinned-chrome.json
-          key: pinned-chrome-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('apps/desktop/scripts/fetch-chrome.mjs') }}
-      - name: Use the packaged headless browser for graphics tests
-        shell: bash
-        run: |
-          node apps/desktop/scripts/fetch-chrome.mjs
-          folder="$GITHUB_WORKSPACE/apps/desktop/src-tauri/binaries/chrome-headless-shell"
-          executable=chrome-headless-shell
-          if [ "$RUNNER_OS" = Linux ]; then
-            # Ubuntu grants the browser its sandbox at the path the Debian package installs.
-            sudo install -d /usr/lib/Scarlet
-            sudo cp -R "$folder" /usr/lib/Scarlet/
-            sudo apparmor_parser -r apps/desktop/src-tauri/linux/scarlet-chrome-headless-shell.apparmor
-            folder=/usr/lib/Scarlet/chrome-headless-shell
-          elif [ "$RUNNER_OS" = Windows ]; then
-            executable=chrome-headless-shell.exe
-          fi
-          echo "SCARLET_CHROME=$folder/$executable" >> "$GITHUB_ENV"
-      - name: Look
-        run: |
-          pnpm -r build
-          pnpm --filter @scarlet/render exec vitest run src/zz-look.test.ts
-
-  # Temporary, taken out again before this lands: what these computers do that others don't.
   full-mac:
     name: Every test (macOS)
     if: github.event.action != 'closed'
@@ -212,5 +104,10 @@ jobs:
       - name: Look
         run: |
           pnpm -r build
-          rm packages/render/src/zz-look.test.ts
-          pnpm -r --no-bail test
+          failed=0
+          for p in render server agent; do pnpm --filter @scarlet/$p test || failed=1; done
+          exit $failed
+
+  platforms:
+    if: github.event.action != 'closed'
+    uses: ./.github/workflows/ci.yml
