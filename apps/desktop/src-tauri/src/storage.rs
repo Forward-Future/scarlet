@@ -445,7 +445,8 @@ const SYSTEM_FILES: [&str; 2] = [FINDER_VIEW, ".localized"];
 /// Whether this is a file with exactly one of these names, or the file macOS keeps the attributes of one in.
 fn made_by_system(path: &Path, names: &[&str]) -> bool {
     let named = |file: &Path| names.iter().any(|name| file.file_name() == Some(std::ffi::OsStr::new(name)));
-    if named(path) { return fs::symlink_metadata(path).is_ok_and(|meta| meta.is_file()); }
+    // Finder deletes the old one before it writes the new one, so a listed one can be gone for a moment.
+    if named(path) { return fs::symlink_metadata(path).map_or(true, |meta| meta.is_file()); }
     attributes_of(path).is_some_and(|file| named(&file))
 }
 
@@ -2192,6 +2193,18 @@ mod tests {
         copy.remove_source().unwrap();
         assert!(!src.exists(), "folders with only Finder's files were left behind");
         assert_eq!(fs::read(dst.join("projects/p/media/clip.mp4")).unwrap(), b"footage");
+    }
+
+    #[test]
+    fn a_file_finder_is_just_replacing_is_still_finders() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join(".DS_Store");
+        fs::write(&file, b"the old folder's view").unwrap();
+        let listed = fs::symlink_metadata(&file).unwrap();
+        fs::remove_file(&file).unwrap();
+        assert!(passed_over(&file, &listed));
+        fs::create_dir(&file).unwrap();
+        assert!(!passed_over(&file, &fs::symlink_metadata(&file).unwrap()));
     }
 
     #[test]
