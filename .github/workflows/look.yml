@@ -1,0 +1,68 @@
+name: Look
+on:
+  push:
+    branches: ["look/**"]
+permissions:
+  contents: read
+jobs:
+  windows-engine-shard:
+    name: Look at what a graphic leaves running (${{ matrix.n }})
+    runs-on: windows-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        n: [1, 4, 8]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - uses: ./.github/actions/setup
+        with:
+          node-version: 22
+          rust: false
+
+      - name: Restore pinned FFmpeg
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            apps/desktop/src-tauri/binaries/ffmpeg-*
+            apps/desktop/src-tauri/binaries/ffprobe-*
+            apps/desktop/src-tauri/binaries/.pinned-media-*.json
+          key: pinned-ffmpeg-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('apps/desktop/scripts/fetch-ffmpeg.mjs') }}
+
+      - name: ffmpeg
+        shell: bash
+        run: |
+          set -euo pipefail
+          node apps/desktop/scripts/fetch-ffmpeg.mjs
+          mkdir -p "$RUNNER_TEMP/ffmpeg"
+          for t in ffmpeg ffprobe; do cp apps/desktop/src-tauri/binaries/$t-*.exe "$RUNNER_TEMP/ffmpeg/$t.exe"; done
+          echo "$RUNNER_TEMP/ffmpeg" >> "$GITHUB_PATH"
+
+      - name: Restore pinned headless browser
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            apps/desktop/src-tauri/binaries/chrome-headless-shell
+            apps/desktop/src-tauri/binaries/.pinned-chrome.json
+          key: pinned-chrome-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('apps/desktop/scripts/fetch-chrome.mjs') }}
+
+      - name: Use the packaged headless browser for graphics tests
+        shell: bash
+        run: |
+          node apps/desktop/scripts/fetch-chrome.mjs
+          echo "SCARLET_CHROME=$GITHUB_WORKSPACE/apps/desktop/src-tauri/binaries/chrome-headless-shell/chrome-headless-shell.exe" >> "$GITHUB_ENV"
+
+      - name: Build (the desktop package's build script is a no-op here)
+        run: pnpm -r build
+
+      - name: Test with user-owned Windows fixtures
+        shell: powershell
+        run: |
+          ./.github/scripts/use-windows-test-owner.ps1
+          # Opening a temporary library runs real PowerShell permissions checks, in both
+          # setup hooks and tests. Allow for slow hosted runners within the 30-minute job.
+          $env:LOOK_AT_ONCE = "${{ matrix.n }}"
+          & "C:\Program Files\Git\bin\bash.exe" -c "tr -d '\r' < .github/look.sh > look.tmp.sh && bash look.tmp.sh"
