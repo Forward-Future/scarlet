@@ -450,6 +450,12 @@ fn made_by_system(path: &Path, names: &[&str]) -> bool {
     attributes_of(path).is_some_and(|file| named(&file))
 }
 
+/// Whether a folder lists this as one of the system's files. Finder may be replacing it just now, so the file itself isn't
+/// asked: Windows refuses to answer about one on its way out.
+fn listed_system_file(entry: &fs::DirEntry) -> bool {
+    SYSTEM_FILES.iter().any(|name| entry.file_name() == *name) && entry.file_type().is_ok_and(|kind| kind.is_file())
+}
+
 /// A folder Finder has shown still looks empty there. One with a translated name is the system's own, such as Movies,
 /// and a library would lie loose in it.
 fn is_empty_dir(dir: &Path) -> io::Result<bool> {
@@ -602,6 +608,7 @@ fn visit_library(root: &Path, relative: &Path, visit: &mut impl FnMut(&Path, &fs
         entries => entries?,
     };
     for entry in entries {
+        if entry.as_ref().is_ok_and(listed_system_file) { continue; }
         let found = entry.and_then(|entry| fs::symlink_metadata(entry.path()).map(|meta| (entry, meta)));
         let (entry, meta) = match found {
             Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
@@ -682,8 +689,9 @@ fn check_unchanged(path: &Path, before: &fs::Metadata) -> io::Result<()> {
 fn nothing_new_in(dir: &Path, listed: &HashSet<&PathBuf>) -> io::Result<bool> {
     if !plain_dir(dir)? { return Ok(false); }
     for entry in fs::read_dir(dir)? {
-        let path = entry?.path();
-        if listed.contains(&path) { continue; }
+        let entry = entry?;
+        let path = entry.path();
+        if listed.contains(&path) || listed_system_file(&entry) { continue; }
         match fs::symlink_metadata(&path) {
             Ok(meta) if passed_over(&path, &meta) => {}
             Err(e) if e.kind() == io::ErrorKind::NotFound => {}
