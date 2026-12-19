@@ -170,7 +170,7 @@ function resized(codec) {
     ...(codec === "libx265" ? ["-x265-params", "log-level=error:pools=2"] : []), "-f", raw, "pipe:1"]);
   for (const size of ["160x90", "640x360"]) {
     const path = join(root, `resized-${codec}-${size}.mp4`);
-    output(["-r", String(fps), "-f", raw, "-i", "pipe:0", "-c", "copy", ...(codec === "libx265" ? ["-tag:v", "hvc1"] : []), path], Buffer.concat([part(width + "x" + height), part(size)]));
+    output(["-r", String(fps), "-f", raw, "-i", "pipe:0", "-c", "copy", ...(codec === "libx265" ? ["-tag:v", "hev1"] : []), path], Buffer.concat([part(width + "x" + height), part(size)]));
     const before = request([[layer(path, 5 / fps)]]), after = request([[layer(path, 45 / fps)]]);
     // Also when the first picture a worker ever reads comes after the change.
     for (const [requests, expected] of [[[before, after, before], [bytes, 0, bytes]], [[after, before], [0, bytes]]]) {
