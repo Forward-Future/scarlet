@@ -814,7 +814,7 @@ describe.skipIf(!hasChrome())("drawing a graphic", () => {
     };
     expect(await draw("clip-waits", `t => new Promise(done => { clip.onseeked = done; clip.currentTime = t + 0.001; })`)).toBe("RRRRRGGGGGBBBBB");
     expect(await draw("clip-set", "t => { clip.currentTime = t; }")).toBe("RRRRRGGGGGBBBBB");
-  }, 180_000);
+  });
 
   it("draws every scene with its own picture and lettering from its first frame, however late the page asks for them", async () => {
     for (const colour of ["red", "lime", "blue"]) {
