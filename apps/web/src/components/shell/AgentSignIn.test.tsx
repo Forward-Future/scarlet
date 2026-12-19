@@ -206,6 +206,67 @@ it("takes a pasted code when the browser showed one, and says when the app refus
   expect(container.querySelector("input")).toBeNull();
 });
 
+it("says when the sign-in page can't be opened, and hands over its link", async () => {
+  vi.spyOn(desktop, "agentLoginStart").mockResolvedValue({ agent: "claude", state: "waiting", acceptsCode: true });
+  const open = vi.spyOn(desktop, "openUrl").mockRejectedValueOnce(new Error("no browser")).mockResolvedValue(undefined);
+  const copy = vi.fn().mockRejectedValueOnce(new Error("not allowed")).mockResolvedValue(undefined);
+  vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText: copy } });
+  await show();
+  await click("Sign in with Claude");
+  await act(async () => report({ agent: "claude", state: "waiting", acceptsCode: true, url: "https://example.test/sign-in" }));
+  expect(button("Copy link")).toBeUndefined();
+  await click("Open page again");
+  expect(waiting()).toBe(true);
+  expect(alert()).toBe("Couldn’t open your browser. Copy the link and paste it there.");
+  await click("Copy link");
+  expect(container.textContent).toContain("Couldn’t copy the link.");
+  await click("Copy link");
+  expect(copy).toHaveBeenLastCalledWith("https://example.test/sign-in");
+  expect(button("Copied")).toBeDefined();
+  expect(container.textContent).not.toContain("Couldn’t copy the link.");
+  // The next try opens it, and the error goes.
+  await click("Open page again");
+  expect(open).toHaveBeenCalledTimes(2);
+  expect(alert()).toBeUndefined();
+  expect(button("Copied")).toBeUndefined();
+});
+
+it("shows the code box once Claude's page is opened again, since that page ends with a code", async () => {
+  vi.spyOn(desktop, "openUrl").mockResolvedValue(undefined);
+  vi.spyOn(desktop, "agentLoginStart").mockResolvedValue({ agent: "claude", state: "waiting", acceptsCode: true });
+  await show();
+  await click("Sign in with Claude");
+  await act(async () => report({ agent: "claude", state: "waiting", acceptsCode: true, url: "https://example.test/sign-in" }));
+  expect(container.querySelector("input")).toBeNull();
+  await click("Open page again");
+  expect(container.querySelector("input")).not.toBeNull();
+  expect(container.textContent).toContain("If Claude shows a code, paste it here.");
+});
+
+it("keeps the code box away for ChatGPT, whose page never shows a code", async () => {
+  vi.spyOn(desktop, "openUrl").mockResolvedValue(undefined);
+  vi.spyOn(desktop, "agentLoginStart").mockResolvedValue({ agent: "codex", state: "waiting", acceptsCode: false });
+  await show({ id: "codex", installed: true, loggedIn: false });
+  await click("Sign in with ChatGPT");
+  await act(async () => report({ agent: "codex", state: "waiting", acceptsCode: false, url: "https://example.test/chatgpt" }));
+  await click("Open page again");
+  expect(container.querySelector("input")).toBeNull();
+});
+
+it("shows what Claude says about a code it can't use, and keeps waiting for the whole one", async () => {
+  vi.spyOn(desktop, "agentLoginStart").mockResolvedValue({ agent: "claude", state: "waiting", acceptsCode: true });
+  await show();
+  await click("Sign in with Claude");
+  await click("Browser showed a code instead?");
+  await act(async () => report({ agent: "claude", state: "waiting", acceptsCode: true, message: "That doesn't look like the full code." }));
+  expect(waiting()).toBe(true);
+  expect(alert()).toBe("That doesn't look like the full code.");
+  expect(container.querySelector("input")).not.toBeNull();
+  // Another code is on its way.
+  await act(async () => report({ agent: "claude", state: "waiting", acceptsCode: true }));
+  expect(alert()).toBeUndefined();
+});
+
 it("offers what fits how the agent is signed in, and only the button in a menu", async () => {
   vi.spyOn(desktop, "agentLoginStart").mockResolvedValue({ agent: "claude", state: "waiting", acceptsCode: true });
   await show({ id: "claude", installed: true, auth: "subscription", plan: "max" });
