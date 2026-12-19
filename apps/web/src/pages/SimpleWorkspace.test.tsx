@@ -4931,7 +4931,7 @@ it("leaves the box as it is while a queued request's words are in it, and follow
   // Once the words are done with and the conversation closes, the box talks to the edit that's open, as an empty box does.
   await act(async () => composer.props!.rewording!.onCancel());
   expect(composer.props?.rewording).toBeUndefined();
-  await click(container.querySelector("#conversation-panel .conversation-back")!);
+  await click(container.querySelector(".simple-header .conversation-back")!);
   await act(async () => {});
   expect(boxOn()).toEqual(JSON.stringify([PRJ, threadWith("chg_approved_2").id]));
   expect(boxTag()).toBe("Edit at 0:11");
@@ -5773,7 +5773,8 @@ it("shows cache hit rates, expands other usage categories, and opens a request's
   expect(dialog()).toBeNull();
   const panel = () => container.querySelector<HTMLElement>("#conversation-panel");
   expect(panel()?.hidden).toBe(false);
-  expect(panel()?.querySelector("h2")?.textContent).toBe("Tighten the intro");
+  expect(panel()?.querySelector("h2")).toBeNull();
+  expect(panel()?.querySelector(".conversation-turn:not([hidden]) .unit-bubble")?.textContent).toContain("Tighten the intro");
   await click(button);
   const repairLinkAgain = [...dialog()!.querySelectorAll<HTMLButtonElement>(".project-usage-link")]
     .find(el => el.textContent === "Fix problems found in final review")!;
@@ -5788,7 +5789,8 @@ it("shows cache hit rates, expands other usage categories, and opens a request's
   await click(shortLink);
   expect(switchBranch).toHaveBeenCalledWith("Short");
   await vi.waitFor(() => expect(panel()?.hidden).toBe(false));
-  expect(panel()?.querySelector("h2")?.textContent).toBe("Cut vertical clip");
+  expect(panel()?.querySelector("h2")).toBeNull();
+  expect(panel()?.querySelector(".conversation-turn:not([hidden]) .unit-bubble")?.textContent).toContain("Cut vertical clip");
 
   // Without category metadata (e.g. an older linked computer), Other usage stays a plain row with no toggle.
   await act(async () => useProjectStore.setState(s => ({

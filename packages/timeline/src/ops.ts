@@ -120,22 +120,10 @@ export const SetTimelineOp = z.object({
   }),
 });
 
-export const TimelineOp = z.discriminatedUnion("op", [
-  AddClipOp,
-  RemoveClipOp,
-  UpdateClipOp,
-  MoveClipOp,
-  SplitClipOp,
-  RippleDeleteOp,
-  RippleInsertGapOp,
-  AddTrackOp,
-  RemoveTrackOp,
-  UpdateTrackOp,
-  AddMarkerOp,
-  RemoveMarkerOp,
-  UpdateMarkerOp,
-  SetTimelineOp,
-]);
+/** The ops that put no clip at a time of its own, so a proposal takes them as they are stored. */
+const otherOps = [RemoveClipOp, UpdateClipOp, SplitClipOp, RippleDeleteOp, RippleInsertGapOp, AddTrackOp, RemoveTrackOp,
+  UpdateTrackOp, AddMarkerOp, RemoveMarkerOp, UpdateMarkerOp, SetTimelineOp] as const;
+export const TimelineOp = z.discriminatedUnion("op", [AddClipOp, MoveClipOp, ...otherOps]);
 export type TimelineOp = z.infer<typeof TimelineOp>;
 
 /**
@@ -197,8 +185,22 @@ export const AdjustCutOp = z.object({
 });
 export type AdjustCutOp = z.infer<typeof AdjustCutOp>;
 
+/**
+ * The transcript word a clip starts on, by its index in the recording's transcript, `offset` seconds later or, negative,
+ * earlier. It reads the transcript, so it is part of a proposal only: Scarlet turns it into the clip's `timelineIn`
+ * (`placeOnWords`) before the edit is checked and saved.
+ */
+export const AtWord = z.object({
+  mediaId: Id,
+  word: z.number().int().nonnegative(),
+  offset: z.number().finite().optional(),
+});
+export type AtWord = z.infer<typeof AtWord>;
+const onWord = { atWord: AtWord.optional() };
+
 /** What an edit may be proposed as: the stored ops, and the steps Scarlet expands into them. */
-export const ProposedOp = z.discriminatedUnion("op", [...TimelineOp.options, SplitJoinOp, DuckUnderSpeechOp, RestoreCutOp, AdjustCutOp]);
+export const ProposedOp = z.discriminatedUnion("op", [AddClipOp.extend(onWord), MoveClipOp.extend(onWord), ...otherOps,
+  SplitJoinOp, DuckUnderSpeechOp, RestoreCutOp, AdjustCutOp]);
 export type ProposedOp = z.infer<typeof ProposedOp>;
 export const ProposeOp = ProposedOp;
 export type ProposeOp = ProposedOp;

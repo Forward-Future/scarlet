@@ -4291,6 +4291,7 @@ export function Workspace() {
             transcript={transcript} escClosesTranscript={escClosesTranscript && !hasMarkedRange} setTranscript={setTranscript}
             setPanel={setPanel} openLearnings={() => { setLearnFocus(undefined); setPanel("learnings"); }}
             exportReady={exportReady}
+            backToEdits={conversation ? closeConversation : undefined}
             onOpenUsageRequest={(runId, branch) => {
               if (useUiStore.getState().speaking) return false;
               setPanel(null);

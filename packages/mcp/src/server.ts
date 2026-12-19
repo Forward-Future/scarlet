@@ -41,7 +41,7 @@ import { keptEditsNote } from "./editor-kept.js";
 import { registerGraphics } from "./graphics-tools.js";
 import { registerColorTools } from "./color-tools.js";
 import { listening, registerInspectionTools, watching } from "./inspection-tools.js";
-import { unsharedShape, watchRefusedArguments } from "./mcp-schema.js";
+import { sayUnreadArguments, unsharedShape, watchRefusedArguments } from "./mcp-schema.js";
 import { registerMediaReplace } from "./media-replace-tools.js";
 import { registerMediaImportTools } from "./media-import-tools.js";
 import { registerMediaReadTools } from "./media-read-tools.js";
@@ -313,7 +313,7 @@ export function createScarletMcpServer(workspace: ScarletClient, ctx: ScarletMcp
   }
 
   /** Each tool's parameters, as the SDK checks a call's arguments against them. */
-  const toolParameters = new Map<string, z.ZodTypeAny>();
+  const toolParameters = new Map<string, z.AnyZodObject>();
   /** Whether this session offers a tool: what its harness can use, and the few tools a side check or a skill's revision has. */
   function offers(name: McpToolName): boolean {
     if (ctx.task?.context.evidenceOnly && !EVIDENCE_TOOLS.has(name)) return false;
@@ -888,6 +888,7 @@ export function createScarletMcpServer(workspace: ScarletClient, ctx: ScarletMcp
       await activeSession?.reportResult(name, "failed", began, 0, result);
     }
   });
+  sayUnreadArguments(server, name => toolParameters.get(name));
   if (caps.briefTools) listToolsBriefly(server, caps.resultChars, caps.toolDescriptionChars);
   return server;
 }

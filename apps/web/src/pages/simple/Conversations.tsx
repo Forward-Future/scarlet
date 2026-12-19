@@ -521,14 +521,17 @@ export function ConversationPanel({ thread, close, finish, cancelReword, yieldEs
     window.addEventListener("keydown", escape, true);
     return () => window.removeEventListener("keydown", escape, true);
   }, [ownsEscape, close, cancelReword]);
+  // Skip the heading when it only repeats the thread's opening bubble; keep it for edit-specific
+  // titles (such as "0:04 · Cut"), follow-up topics, "First edit", legacy change threads, or Done.
+  const firstMessage = thread?.tasks.find(t => !t.resumeRootId && typedRequest(t) && requestText(t).trim());
+  const title = thread?.title.trim() ?? "";
+  const showTitle = !!title && (!firstMessage || requestText(firstMessage).trim() !== title);
+  const showHeading = !!thread && (showTitle || !!finish);
   return <section id="conversation-panel" aria-label="Conversation" hidden={!thread}
     data-escape-owner={ownsEscape ? "" : undefined}>
-    {thread && <header className="conversation-heading" data-tauri-drag-region="deep">
-      <button type="button" className="conversation-back" title="Back to Edits (Esc)" aria-label="Back to Edits" onClick={close}>
-        <Icon name="chevron" size={13} />Edits
-      </button>
-      <h2 title={thread.title}>{thread.title}</h2>
-      {finish && <button type="button" title="Move this conversation to Done" onClick={() => { finish(); close(); }}>
+    {showHeading && <header className="conversation-heading" data-tauri-drag-region="deep">
+      {showTitle && <h2 title={thread.title}>{thread.title}</h2>}
+      {finish && <button type="button" className="conversation-done" title="Move this conversation to Done" onClick={() => { finish(); close(); }}>
         <Icon name="check" size={14} />Done
       </button>}
     </header>}
