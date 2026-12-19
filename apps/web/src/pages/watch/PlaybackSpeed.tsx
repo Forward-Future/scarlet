@@ -6,7 +6,7 @@ import { ariaKeyShortcut, formatBinding, useShortcutsStore } from "../../stores/
 import { PreferenceSelect } from "../../components/ui/PreferenceSelect";
 import { Icon, Kbd } from "../../components/ui/primitives";
 
-export const MIN_RATE = 0.5;
+export const MIN_RATE = 0.25;
 export const MAX_RATE = 3;
 export const RATE_STEP = 0.25;
 /** Fast speed applied by clicking the 1-click speed toggle from 1×. */

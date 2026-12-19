@@ -39,9 +39,14 @@ it("toggles between 1× and 2× in one click, returns any other speed or shuttle
   expect([usePlayerStore.getState().rate, toggle.textContent, toggle.title, toggle.getAttribute("aria-pressed"), toggle.hasAttribute("data-active")])
     .toEqual([1, "1×", "Play at 2×", "false", false]);
 
-  // Any other custom rate (like 1.5× or 0.75×) also drops back to 1× in one click.
+  // Any other custom rate (like 1.5× or 0.25×) also drops back to 1× in one click.
   await act(async () => player.setRate(1.5));
   expect([toggle.textContent, toggle.title, toggle.hasAttribute("data-active")]).toEqual(["1.5×", "Back to 1×", true]);
+  await act(async () => toggle.click());
+  expect([usePlayerStore.getState().rate, toggle.textContent]).toEqual([1, "1×"]);
+
+  await act(async () => player.setRate(0.25));
+  expect([toggle.textContent, toggle.title, toggle.hasAttribute("data-active")]).toEqual(["0.25×", "Back to 1×", true]);
   await act(async () => toggle.click());
   expect([usePlayerStore.getState().rate, toggle.textContent]).toEqual([1, "1×"]);
 
