@@ -4,6 +4,7 @@
 - An export says so when the drive runs too low on space, or when a file it uses has been replaced by a shorter one, instead of starting over or going black.
 - A long change of speed, or a song that dips under a long talk with many pauses, no longer makes an export fail.
 - On a Mac, a video, captions or a style exported straight to a network drive is saved, where many drives used to lose the finished file at the last moment.
+- On Windows, a folder you export for another editor no longer takes the place of a file saved under the same name while it was being written.
 - A short part of the video no longer counts as its export, and each mix keeps its own last export.
 - In the timeline you export for Final Cut Pro or DaVinci Resolve, a shot is no longer left out with a black gap in its place, titles keep their own sound, held frames stay silent, a zoom with a cut in it carries on where it was, and a separate sound recording stays in time with the picture.
 - A frozen picture handed to Premiere is the one Scarlet shows, and one near the end of its recording no longer stops the export.
