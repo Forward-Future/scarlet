@@ -28,3 +28,37 @@ export interface ConnectorImport {
 }
 
 export type ConnectorAction = "pause" | "resume" | "cancel";
+
+/** Only the local editor sees the connection. Album snapshots never contain server paths or credentials. */
+export interface ImmichConnection {
+  sessionId: string;
+  origin: string;
+  albums: { id: string; name: string; thumbnailId?: string }[];
+}
+
+export interface ImmichItem {
+  id: string;
+  name: string;
+  capturedAt: string;
+  duration: string;
+  durationMs?: number;
+  favorite?: boolean;
+  width?: number;
+  height?: number;
+  fps?: number;
+  playable?: boolean;
+  /** Opaque original identity, valid only within this connection. */
+  revision?: string;
+  /** Reported by Immich until matched, then the actual byte count on the mount. */
+  size?: number;
+  status: "ready" | "existing" | "unavailable";
+  reason?: string;
+}
+
+export interface ImmichReview {
+  snapshotId: string;
+  videos: ImmichItem[];
+  approved: boolean;
+  expired?: string[];
+  mounts: { id: string; label: string; count: number }[];
+}
