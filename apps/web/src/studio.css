@@ -4264,6 +4264,7 @@
 }
 
 .export-segment {
+  position: relative;
   display: grid;
   grid-auto-flow: column;
   grid-auto-columns: 1fr;
@@ -4281,7 +4282,7 @@
   font-weight: 500;
   color: var(--color-muted);
   white-space: nowrap;
-  transition: color .12s ease, background .12s ease;
+  transition: color .12s ease;
 }
 .export-segment button:hover:not(:disabled) { color: var(--color-fg); }
 .export-segment button[aria-pressed="true"] {
@@ -4290,6 +4291,21 @@
   box-shadow: 0 1px 3px #0004;
 }
 .export-segment button:disabled { color: var(--color-dim); cursor: not-allowed; }
+/* The highlight on its way from one choice to another, under the words. It shows only while it moves. */
+.export-segment-thumb {
+  display: none;
+  position: absolute;
+  top: 3px;
+  bottom: 3px;
+  left: 0;
+  border-radius: 6px;
+  background: var(--color-raised);
+  box-shadow: 0 1px 3px #0004;
+  pointer-events: none;
+}
+.export-segment[data-sliding] .export-segment-thumb { display: block; }
+.export-segment[data-sliding] button { position: relative; }
+.export-segment[data-sliding] button[aria-pressed="true"] { background: transparent; box-shadow: none; }
 
 .export-section { display: grid; gap: 14px; }
 .export-row { display: grid; grid-template-columns: minmax(0, 1fr) 252px; align-items: center; gap: 8px 16px; }
