@@ -1,5 +1,3 @@
-import { appendFileSync } from "node:fs";
-import { execFile } from "node:child_process";
 import fs from "node:fs/promises";
 import net from "node:net";
 import os from "node:os";
@@ -941,7 +939,7 @@ describe.skipIf(!hasChrome())("drawing a graphic", () => {
     ["whose script never ends", { answerMs: 4000, says: /didn't answer for 4 s/, script: "window.scarletSeek = () => { for (;;); };" }],
     ["that crashes", { crashes: "waiting", says: /page crashed/, script: "window.scarletSeek = () => new Promise(() => {});" }],
     ["that crashes while its picture is taken", { crashes: "drawing", says: /page crashed/, script: "" }],
-  ].flatMap(one => Array.from({ length: 6 }, () => one)) as never)("gives up on a page %s, and leaves none of its Chrome behind", async (_, { script, says, answerMs, crashes }) => {
+  ])("gives up on a page %s, and leaves none of its Chrome behind", async (_, { script, says, answerMs, crashes }) => {
     const htmlFile = path.join(dir, "stuck.html");
     await fs.writeFile(htmlFile, `<!doctype html><p>Hi</p><script>${script}</script>`);
     const started: { id: number; type: string }[] = [];
@@ -970,23 +968,6 @@ describe.skipIf(!hasChrome())("drawing a graphic", () => {
     } finally { watched.mockRestore(); }
     expect(started.length).toBeGreaterThan(1);
     const running = (pid: number) => { try { process.kill(pid, 0); return true; } catch { return false; } };
-    const note = (...words: unknown[]) => { if (process.env.LEFT_FILE) appendFileSync(process.env.LEFT_FILE, words.join(" ") + "\n"); };
-    const closed = Date.now(), clock = (ms: number) => new Date(ms).toISOString().slice(11, 23), ids = [...new Set(started.map(p => p.id))];
-    for (let told = 0; ids.some(running);) {
-      const ms = Date.now() - closed;
-      if (ms > 170_000) { note("LEFT NEVER", ms); break; }
-      if (ms > [1500, 10_000, 32_000, 90_000, Infinity][told]!) {
-        told++;
-        const left = started.filter((p, i) => running(p.id) && started.findIndex(q => q.id === p.id) === i);
-        const script = `$ErrorActionPreference='SilentlyContinue'; foreach ($i in ${left.map(p => p.id).join(",")}) { $c = Get-CimInstance Win32_Process -Filter "ProcessId=$i"; $p = Get-Process -Id $i; ` +
-          `if (!$c -and !$p) { "$i gone"; continue }; $w = ($p.Threads | Group-Object { "$($_.ThreadState)/$($_.WaitReason)" } | ForEach-Object { "$($_.Name)x$($_.Count)" }) -join ' '; ` +
-          `$k = [regex]::Match($c.CommandLine, '--utility-sub-type=\\S+|--type=\\S+').Value; $d = [regex]::Match($c.CommandLine, 'scarlet-chrome-[^\\s"]+').Value; "$i $($c.Name) $k $d parent=$($c.ParentProcessId) made=$($c.CreationDate.ToUniversalTime().ToString('HH:mm:ss.fff')) cpu=$($p.CPU) handles=$($p.HandleCount) threads=$w" }`;
-        const out = await new Promise<string>(done => execFile("powershell.exe", ["-NoProfile", "-Command", script], { windowsHide: true, timeout: 60_000 }, (e, text) => done(e ? "no answer " + e.message.slice(0, 80) : text.trim().replace(/\r?\n/g, " || "))));
-        note("LEFT", ms, "closed at", clock(closed), left.map(p => `${p.type} ${p.id}`).join(", "), "::", out);
-      }
-      await new Promise(done => setTimeout(done, 100));
-    }
-    note("LEFT gone after", Date.now() - closed);
     // Chrome's helpers end by themselves once it is gone, on a busy computer after a while.
     await vi.waitFor(() => expect(started.filter(({ id }) => running(id)).map(({ id, type }) => `${type} ${id}`)).toEqual([]), { timeout: 30_000, interval: 200 });
   });

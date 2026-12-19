@@ -1,0 +1,16 @@
+color=c=0x000000:s=640x360:r=25:d=1.6,format=yuv420p:color_spaces=bt709:color_ranges=tv,setparams=range=tv:colorspace=bt709:color_primaries=bt709:color_trc=bt709[base];
+[0:v]trim=duration=0.8,setpts=(PTS-STARTPTS),setparams=range=tv:colorspace=smpte170m,scale=in_color_matrix=auto:out_color_matrix=bt709:out_range=tv:flags=bicubic+accurate_rnd+full_chroma_int,format=yuv420p,setparams=range=tv:colorspace=bt709,scale=w='max(2,trunc(iw*sar*min(640/(iw*sar),360/ih)*1/2+1e-9)*2)':h='max(2,trunc(ih*min(640/(iw*sar),360/ih)*1/2+1e-9)*2)':flags=bicubic,format=yuva420p[v0];
+[base][v0]overlay=x='(W-w)/2':y='(H-h)/2':eof_action=pass:enable='gte(t,-0.001)*lt(t,0.799)'[s1];
+[1:v]trim=duration=0.2,setpts=(PTS-STARTPTS),setparams=range=tv:colorspace=smpte170m,scale=in_color_matrix=auto:out_color_matrix=bt709:out_range=tv:flags=bicubic+accurate_rnd+full_chroma_int,format=yuv420p,setparams=range=tv:colorspace=bt709,scale=w='max(2,trunc(iw*sar*min(640/(iw*sar),360/ih)*1/2+1e-9)*2)':h='max(2,trunc(ih*min(640/(iw*sar),360/ih)*1/2+1e-9)*2)':flags=bicubic,format=yuva420p,setpts=PTS+0.8/TB[v2];
+[s1][v2]overlay=x='(W-w)/2':y='(H-h)/2':eof_action=pass:enable='gte(t,0.799)*lt(t,0.999)'[s3];
+[2:v]trim=duration=0.2,setpts=(PTS-STARTPTS),setparams=range=tv:colorspace=smpte170m,scale=in_color_matrix=auto:out_color_matrix=bt709:out_range=tv:flags=bicubic+accurate_rnd+full_chroma_int,format=yuv420p,setparams=range=tv:colorspace=bt709,scale=w='max(2,trunc(iw*sar*min(640/(iw*sar),360/ih)*1/2+1e-9)*2)':h='max(2,trunc(ih*min(640/(iw*sar),360/ih)*1/2+1e-9)*2)':flags=bicubic,format=yuva420p,setpts=PTS+0.6/TB[v4];
+[v4]format=yuva420p,pad=w=640:h=360:x=(ow-iw)/2:y=(oh-ih)/2:color=black@0,split=2[tl5][te6];
+[te6]crop=w=640:h=360:x=0:y=0,geq=lum=255:cb=255:cr=255:a='255*clip((((clip((T-0.6)/0.4,0,1)*clip((T-0.6)/0.4,0,1)*(3-2*clip((T-0.6)/0.4,0,1)))*1.28-0.14)-((1-X/W)+0.14*(Y/H-0.5)))/0.07+0.5,0,1)':i=nearest:enable='gte(t,-0.4)*lt(t,0.999)',scale=w=640:h=360:flags=bilinear[tm7];
+[tl5][tm7]blend=all_mode=multiply:enable='gte(t,-0.4)*lt(t,0.999)'[tw8];
+[s3][tw8]overlay=x='(W-w)/2':y='(H-h)/2':eof_action=pass:enable='gte(t,0.599)*lt(t,0.799)'[s9];
+[3:v]trim=duration=0.8,setpts=(PTS-STARTPTS),setparams=range=tv:colorspace=smpte170m,scale=in_color_matrix=auto:out_color_matrix=bt709:out_range=tv:flags=bicubic+accurate_rnd+full_chroma_int,format=yuv420p,setparams=range=tv:colorspace=bt709,scale=w='max(2,trunc(iw*sar*min(640/(iw*sar),360/ih)*1/2+1e-9)*2)':h='max(2,trunc(ih*min(640/(iw*sar),360/ih)*1/2+1e-9)*2)':flags=bicubic,format=yuva420p,setpts=PTS+0.8/TB[v10];
+[v10]format=yuva420p,pad=w=640:h=360:x=(ow-iw)/2:y=(oh-ih)/2:color=black@0,split=2[tl11][te12];
+[te12]crop=w=640:h=360:x=0:y=0,geq=lum=255:cb=255:cr=255:a='255*clip((((clip((T-0.6)/0.4,0,1)*clip((T-0.6)/0.4,0,1)*(3-2*clip((T-0.6)/0.4,0,1)))*1.28-0.14)-((1-X/W)+0.14*(Y/H-0.5)))/0.07+0.5,0,1)':i=nearest:enable='gte(t,-0.4)*lt(t,0.999)',scale=w=640:h=360:flags=bilinear[tm13];
+[tl11][tm13]blend=all_mode=multiply:enable='gte(t,-0.4)*lt(t,0.999)'[tw14];
+[s9][tw14]overlay=x='(W-w)/2':y='(H-h)/2':eof_action=pass:enable='gte(t,0.799)*lt(t,1.599)'[s15];
+[s15]trim=duration=1.6,setpts=PTS-STARTPTS,format=yuv420p:color_spaces=bt709:color_ranges=tv,setparams=range=tv:colorspace=bt709:color_primaries=bt709:color_trc=bt709[vout]
