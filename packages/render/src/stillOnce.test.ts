@@ -120,9 +120,10 @@ it("decodes a moving transparent graphic once inside a recorded static hold, mat
   const mov = path.join(dir, "held-overlay.mov");
   // First 0.3s moves (frames 0..8), 0.3s..1.8s is a static transparent card (frames 9..53).
   await ff([
-    "-f", "lavfi", "-i", "color=c=black@0.0:s=320x180:r=30:d=1.8,format=rgba,drawbox=x='if(lt(t,0.3),round(t*100),40)':y=30:w=120:h=80:color=yellow@0.8:t=fill",
-    "-c:v", "prores_ks", "-profile:v", "4444", "-pix_fmt", "yuva444p10le", "-alpha_bits", "16",
-    "-color_range", "tv", "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", mov,
+    "-f", "lavfi", "-i", "color=c=black@0.0:s=320x180:r=30:d=1.8,format=rgba,drawbox=x='if(lt(t,0.3),round(t*100),40)':y=30:w=120:h=80:color=yellow@0.8:t=fill," +
+      // Its colours are named in the picture itself, as a graphic's are. FFmpeg 7.1 to 8.0 reads no name from one that has it only in the file.
+      "scale=out_color_matrix=bt709:out_range=tv,format=yuva444p10le,setparams=range=tv:colorspace=bt709:color_primaries=bt709:color_trc=bt709",
+    "-c:v", "prores_ks", "-profile:v", "4444", "-alpha_bits", "16", mov,
   ]);
   const make = (holds?: Array<{ start: number; end: number }>) => {
     const project = createProject("Held graphic", { width: 320, height: 180, fps: 30, aspect: "custom" });
