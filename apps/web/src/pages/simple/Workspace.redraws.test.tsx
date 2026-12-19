@@ -66,6 +66,7 @@ describe("a redraw of the workspace that has nothing to do with the requests", (
     useProjectStore.setState(oldProject, true);
     useHostsStore.setState(oldHosts, true);
     useModelPreferences.setState(oldPrefs, true);
+    vi.useRealTimers();
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
   });
@@ -142,6 +143,7 @@ describe("a redraw of the workspace that has nothing to do with the requests", (
   const column = () => container.querySelector(".review-rail")?.innerHTML ?? "";
 
   it("shows the latest working step without rebuilding the list, or drawing its rows again, on each progress event", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const { views, reads } = await open();
     const task = Task.parse({ id: "busy", projectId: PRJ, kind: "edit", agent: "claude",
       instruction: "Tighten the interview", state: "running", createdBy: { type: "human", name: "Editor" },
@@ -155,6 +157,10 @@ describe("a redraw of the workspace that has nothing to do with the requests", (
     await progress("I will tighten the interview.");
     await progress("Kept the first take.", "Checking opening");
     expect(step()).toContain("Checking opening");
+    // Within a second the workspace asks for a preview and Working's count ends its bump, and the column is drawn again for
+    // each. A slow machine used to reach them in the middle of the count.
+    await act(async () => { vi.advanceTimersByTime(1_000); });
+    for (let i = 0; i < 4; i++) await act(async () => {});
     const before = views.size, readsBefore = reads();
     await progress("Removed the pause.", "Checking ending");
     expect(step()).toContain("Checking ending");

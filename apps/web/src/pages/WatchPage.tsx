@@ -27,6 +27,7 @@ import { ReviewTransportContext } from "../components/review/ReviewTransport";
 import { ProjectInfoPill } from "../components/shell/ProjectInfoPill";
 import { ProjectDeskContext } from "../components/shell/ProjectDeskContext";
 import { editTargetAt, markedRangeOf, momentPicker, useUiStore, type AgentContext, type MarkedRange } from "../stores/ui";
+import { FullscreenIcon } from "../components/ui/MovingIcon";
 import { Icon } from "../components/ui/primitives";
 import { CachedVideo } from "../components/player/CachedVideo";
 import { MonitorPlayback, PlayerTime } from "../components/player/MonitorPlayback";
@@ -1179,7 +1180,7 @@ export function CutPreview({ threadView, workingCache, draftVersion, draft, draf
               <Icon name="library" size={15} />
             </button>}
             <button className="btn-icon" onClick={e => { blurOnPointerClick(e); void toggleFullscreen(); }} aria-label={expanded ? "Exit full screen" : "Full screen"} title={expanded ? "Exit full screen" : "Full screen"}>
-              <Icon name="fullscreen" size={15} />
+              <FullscreenIcon expanded={expanded} />
             </button>
           </div>}
         </div>
