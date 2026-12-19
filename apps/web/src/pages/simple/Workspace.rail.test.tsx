@@ -1046,6 +1046,28 @@ describe("the workspace and its column of edits", () => {
       expect(quote()).toBeUndefined();
     });
 
+    it.each(["pointerup", "pointercancel", "pointermove"])("offers Quote only once the mouse has picked all the words, as %s tells", async end => {
+      await start([answer]);
+      await click(row);
+      const reply = [...container.querySelectorAll(panel + " .said")].find(el => el.textContent?.includes("three more"))!;
+      const mouse = (type: string, buttons: number, target = reply) => act(async () => {
+        target.dispatchEvent(new PointerEvent(type, { bubbles: true, button: 0, buttons }));
+      });
+      await mouse("pointerdown", 1);
+      await selectWords("three");
+      expect(quoteAction()).toBeNull();
+      await mouse("pointermove", 1);
+      await selectWords("three more");
+      expect(quoteAction()).toBeNull();
+      await mouse(end, 0);
+      expect(quoteAction()).not.toBeNull();
+      // Pressing the action itself keeps it there for the click.
+      await mouse("pointerdown", 1, quoteAction()!);
+      await act(async () => { document.dispatchEvent(new Event("selectionchange")); });
+      await act(async () => quoteAction()!.click());
+      expect(quote()).toBe("three more");
+    });
+
     it("quotes a reply picked right up to the start of the next message, as a triple-click picks it", async () => {
       await start([answer, follow]);
       await click(row);
