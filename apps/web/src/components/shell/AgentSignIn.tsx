@@ -107,7 +107,8 @@ function useAgentLogin(agent: SignInAgent, progress?: (step: OnboardingStep) => 
 
   return {
     status,
-    error: error ?? (status?.state === "failed" ? status.message ?? "Sign-in failed" : null),
+    // While it waits, a message is the CLI's answer to a pasted code it couldn't use.
+    error: error ?? (status?.state === "failed" ? status.message ?? "Sign-in failed" : status?.state === "waiting" ? status.message ?? null : null),
     waiting: status?.state === "waiting",
     async start() {
       setError(null);
@@ -291,6 +292,29 @@ export function AgentUpdate({ agent, compact = false }: { agent: AgentAvailabili
 function LoginWaiting({ id, login, compact }: { id: SignInAgent; login: ReturnType<typeof useAgentLogin>; compact: boolean }) {
   const [code, setCode] = useState("");
   const [showCode, setShowCode] = useState(id === "gemini");
+  const [openFailed, setOpenFailed] = useState(false);
+  const [copied, setCopied] = useState(false);
+  const [copyError, setCopyError] = useState("");
+  const url = login.status?.url;
+
+  const openPage = () => {
+    // Claude's page at this address ends with a code to paste, unlike the one it opened itself.
+    if (id === "claude") setShowCode(true);
+    setOpenFailed(false);
+    setCopied(false);
+    setCopyError("");
+    void desktop.openUrl(url!).catch(() => setOpenFailed(true));
+  };
+  const copyLink = async () => {
+    setCopyError("");
+    try {
+      await navigator.clipboard.writeText(url!);
+      setCopied(true);
+    } catch {
+      setCopyError("Couldn’t copy the link. Cancel and try signing in again.");
+    }
+  };
+
   return (
     <div className={`space-y-1.5 min-w-0 max-w-full${compact ? " col-span-full" : ""}`}>
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[12px]">
@@ -298,23 +322,28 @@ function LoginWaiting({ id, login, compact }: { id: SignInAgent; login: ReturnTy
           <Spinner className="size-3" />
           <span className="text-muted">Finish signing in in your browser…</span>
         </span>
-        {login.status?.url && !compact && (
-          <button className="btn-quiet py-0.5" onClick={() => void desktop.openUrl(login.status!.url!).catch(() => undefined)}>
-            Open page again
-          </button>
-        )}
+        {url && !compact && <button className="btn-quiet py-0.5" onClick={openPage}>Open page again</button>}
         <button className="btn-quiet py-0.5" onClick={() => void login.cancel()}>
           Cancel
         </button>
       </div>
-      {id === "gemini" && login.status?.acceptsCode && <p className="text-[12px] text-muted">If Google shows a code, paste it here.</p>}
+      {openFailed && <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
+        <InlineError>Couldn’t open your browser. Copy the link and paste it there.</InlineError>
+        <button type="button" className="btn-quiet py-0.5 text-[12px]" onClick={() => void copyLink()}>{copied ? "Copied" : "Copy link"}</button>
+      </div>}
+      <InlineError>{copyError}</InlineError>
+      {showCode && login.status?.acceptsCode && <p className="text-[12px] text-muted">If {signInProvider(id)} shows a code, paste it here.</p>}
       {(!compact || id === "gemini") && login.status?.acceptsCode && (
         showCode ? (
           <form
             className="flex items-center gap-2"
             onSubmit={(e) => {
               e.preventDefault();
-              if (code.trim()) void login.submitCode(code.trim());
+              if (!code.trim()) return;
+              // A code came from the page, so it did open.
+              setOpenFailed(false);
+              setCopyError("");
+              void login.submitCode(code.trim());
             }}
           >
             <input className="field font-mono flex-1 min-w-0 py-1" aria-label="Authorization code" autoComplete="off" spellCheck={false}

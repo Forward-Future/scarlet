@@ -42,6 +42,7 @@ pub struct LoginStatus {
     pub url: Option<String>,
     /// The CLI accepts a pasted authorization code (Claude's manual fallback and Gemini's OAuth code).
     pub accepts_code: bool,
+    /// Why it failed, or, while it waits, what the CLI answered to a pasted code it can't use.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
 }
@@ -94,9 +95,23 @@ struct Session {
     stdin: Option<Arc<Mutex<ChildStdin>>>,
     cancel: CancellationToken,
     status: LoginStatus,
+    /// A code was pasted, so what the CLI says next answers it.
+    code_sent: bool,
+    /// What Claude printed on its error output, since the last code if one was pasted.
+    errors: Arc<StdMutex<Vec<String>>>,
 }
 
 impl Session {
+    /// Claude keeps waiting after a code it can't use (one copied without its second half, say) and says so only on
+    /// its error output. Dropped, the row spins on as if nothing was pasted.
+    fn answer_code(&mut self, attempt: &CancellationToken) -> bool {
+        if &self.cancel != attempt || attempt.is_cancelled() || self.status.state != "waiting" || !self.code_sent {
+            return false;
+        }
+        self.status.message = Some(self.errors.lock().unwrap().join("\n"));
+        true
+    }
+
     fn report(&mut self, attempt: &CancellationToken, mut status: LoginStatus) -> bool {
         if &self.cancel != attempt || self.status.state != "waiting" {
             return false;
@@ -136,6 +151,15 @@ impl LoginManager {
         }
     }
 
+    fn answer_code(&self, attempt: &CancellationToken, agent: &str) {
+        if let Some(session) = self.sessions.lock().unwrap().get_mut(agent) {
+            if session.answer_code(attempt) {
+                log::warn!("{agent} sign-in: the pasted code was not accepted");
+                crate::util::note_emit("agent-login://status", self.app.emit("agent-login://status", &session.status));
+            }
+        }
+    }
+
     pub fn status(&self, agent: &str) -> Option<LoginStatus> {
         self.sessions.lock().unwrap().get(agent).map(|s| s.status.clone())
     }
@@ -157,11 +181,14 @@ impl LoginManager {
         let stdin = child.stdin.take().map(|pipe| Arc::new(Mutex::new(pipe)));
         let cancel = CancellationToken::new();
 
+        // Claude prints the sign-in address on one stream and what went wrong on the other.
+        let errors: Arc<StdMutex<Vec<String>>> = Arc::new(StdMutex::new(Vec::new()));
+
         let accepts_code = matches!(agent, "claude" | "gemini");
         let waiting = LoginStatus { agent: agent.to_string(), state: "waiting".into(), url: None, accepts_code, message: None };
         {
             let mut sessions = self.sessions.lock().unwrap();
-            let session = Session { stdin, cancel: cancel.clone(), status: waiting.clone() };
+            let session = Session { stdin, cancel: cancel.clone(), status: waiting.clone(), code_sent: false, errors: errors.clone() };
             if let Some(previous) = sessions.insert(agent.to_string(), session) {
                 previous.cancel.cancel();
             }
@@ -171,13 +198,13 @@ impl LoginManager {
 
         let tail: Arc<StdMutex<Vec<String>>> = Arc::new(StdMutex::new(Vec::new()));
         let url_seen = Arc::new(std::sync::OnceLock::new());
-        let readers: Vec<_> = [child.stdout.take().map(|s| Box::new(s) as Box<dyn AsyncRead + Unpin + Send>), child.stderr.take().map(|s| Box::new(s) as _)]
+        let readers: Vec<_> = [child.stdout.take().map(|s| (false, Box::new(s) as Box<dyn AsyncRead + Unpin + Send>)), child.stderr.take().map(|s| (true, Box::new(s) as _))]
             .into_iter()
             .flatten()
-            .map(|r| {
+            .map(|(is_error, r)| {
                 let me = self.clone();
                 let attempt = cancel.clone();
-                let tail = tail.clone();
+                let tail = if is_error && agent == "claude" { errors.clone() } else { tail.clone() };
                 let url_seen = url_seen.clone();
                 let agent = agent.to_string();
                 tokio::spawn(async move {
@@ -193,6 +220,9 @@ impl LoginManager {
                             if t.len() > 8 {
                                 t.remove(0);
                             }
+                        }
+                        if is_error && agent == "claude" {
+                            me.answer_code(&attempt, &agent);
                         }
                         if let Some(url) = extract_url(&line).filter(|u| is_sign_in_url(u)) {
                             if url_seen.set(url.clone()).is_ok() {
@@ -230,7 +260,10 @@ impl LoginManager {
                 None => LoginStatus { agent: agent_s.clone(), state: "failed".into(), url, accepts_code, message: Some("Sign-in timed out. Try again.".into()) },
                 Some(Some(0)) => LoginStatus { agent: agent_s.clone(), state: "done".into(), url: None, accepts_code, message: None },
                 Some(code) => {
-                    let detail = tail.lock().unwrap().join("\n");
+                    let mut detail = errors.lock().unwrap().join("\n");
+                    if detail.is_empty() {
+                        detail = tail.lock().unwrap().join("\n");
+                    }
                     let message = if detail.is_empty() { format!("sign-in exited with code {code:?}") } else { detail };
                     LoginStatus { agent: agent_s.clone(), state: "failed".into(), url, accepts_code, message: Some(message) }
                 }
@@ -254,7 +287,17 @@ impl LoginManager {
 
     /// Paste the authorization code shown by the browser for Google or Claude.
     pub async fn submit_code(&self, agent: &str, code: &str) -> Result<()> {
-        let stdin = self.sessions.lock().unwrap().get(agent).and_then(|s| s.stdin.clone()).ok_or_else(|| anyhow!("no {agent} sign-in in progress"))?;
+        let stdin = {
+            let mut sessions = self.sessions.lock().unwrap();
+            let session = sessions.get_mut(agent).filter(|s| s.stdin.is_some()).ok_or_else(|| anyhow!("no {agent} sign-in in progress"))?;
+            session.code_sent = true;
+            session.errors.lock().unwrap().clear();
+            // This code has no answer yet: the last one's goes, so the same answer again reads as a new one.
+            if session.status.message.take().is_some() {
+                crate::util::note_emit("agent-login://status", self.app.emit("agent-login://status", &session.status));
+            }
+            session.stdin.clone().expect("checked above")
+        };
         let mut pipe = stdin.lock().await;
         pipe.write_all(format!("{}\n", code.trim()).as_bytes()).await?;
         pipe.flush().await?;
@@ -336,7 +379,7 @@ mod tests {
             agent: "codex".into(), state: state.into(), url: url.map(String::from), accepts_code: false, message: None,
         };
         let waiting = status("waiting", None);
-        let mut session = Session { cancel: current.clone(), stdin: None, status: waiting.clone() };
+        let mut session = Session { cancel: current.clone(), stdin: None, status: waiting.clone(), code_sent: false, errors: Default::default() };
         for stale in [status("waiting", Some("https://example.com/old")), status("cancelled", None), status("done", None)] {
             assert!(!session.report(&old, stale));
             assert_eq!(session.status, waiting);
@@ -348,11 +391,34 @@ mod tests {
         assert_eq!(session.status, done);
 
         // The user can cancel after the CLI exits, while the agent list is still refreshing.
-        let mut session = Session { cancel: current.clone(), stdin: None, status: waiting };
+        let mut session = Session { cancel: current.clone(), stdin: None, status: waiting, code_sent: false, errors: Default::default() };
         current.cancel();
         assert!(!session.report(&current, status("waiting", Some("https://example.com/late"))));
         assert!(session.report(&current, done));
         assert_eq!(session.status, status("cancelled", None));
+    }
+
+    #[test]
+    fn what_claude_says_about_a_pasted_code_shows_while_the_sign_in_waits() {
+        let current = CancellationToken::new();
+        let waiting = LoginStatus { agent: "claude".into(), state: "waiting".into(), url: Some("https://claude.com/x".into()), accepts_code: true, message: None };
+        let mut session = Session { cancel: current.clone(), stdin: None, status: waiting.clone(), code_sent: false, errors: Default::default() };
+        let says = |session: &mut Session, attempt: &CancellationToken, line: &str| {
+            session.errors.lock().unwrap().push(line.into());
+            session.answer_code(attempt)
+        };
+        // Before a code is pasted, a line there is only a notice.
+        assert!(!says(&mut session, &current, "A new version is available."));
+        assert_eq!(session.status, waiting);
+        session.code_sent = true;
+        session.errors.lock().unwrap().clear();
+        assert!(!session.answer_code(&CancellationToken::new()));
+        assert!(says(&mut session, &current, "That doesn't look like the full code."));
+        // It still waits, at the same address, for the whole code.
+        assert_eq!(session.status, LoginStatus { message: Some("That doesn't look like the full code.".into()), ..waiting.clone() });
+        assert!(session.report(&current, LoginStatus { state: "done".into(), url: None, ..waiting }));
+        assert!(!says(&mut session, &current, "Too late."));
+        assert_eq!(session.status.message, None);
     }
 
     #[test]
