@@ -101,7 +101,7 @@ jobs:
 
       - name: Test
         if: runner.os == 'Linux'
-        run: pnpm -r test
+        run: pnpm -r --no-bail test
 
       # On pull requests, Linux runs the full cross-platform JS/TS test suite with zero queue.
       # Keep Mac PR checks fast (freeing the 5-runner macOS cap) by running macOS-specific tests plus full Rust tests.
