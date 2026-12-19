@@ -1,26 +1,32 @@
 import { constants, existsSync, type BigIntStats } from "node:fs";
-import { copyFile, link, lstat, mkdir, open, unlink, type FileHandle } from "node:fs/promises";
+import { copyFile, lstat, open, unlink, type FileHandle } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { fileInDirectoryAsync } from "@scarlet/render";
 import type { Render } from "@scarlet/shared";
+import { handoffFileNames } from "@scarlet/timeline";
 import { z } from "zod/v3";
 import type { Ctx } from "../context.js";
 import { HttpError, notFound } from "../errors.js";
 import { serveOpenVideo } from "../files.js";
 import { isOutOfDiskError } from "../services/diskSpace.js";
+import { shortFileName } from "../services/fileName.js";
+import { foldersInReach, makeFolder, takeName } from "../services/videoFolderAccess.js";
+import { userFoldersFor } from "../services/videoFolders.js";
 import { Id } from "./files.js";
 
 type Saved = { path: string; downloadId?: string };
 const savingHostExports = new WeakMap<Ctx, Map<string, Promise<Saved>>>();
 const readFlags = constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0);
 
-function defaultMoviesDir(ctx: Ctx): string {
+/** The folders exports go in: the system's own Movies or Videos folder, then the one in the home folder used before it was known. */
+async function exportFolders(ctx: Ctx): Promise<string[]> {
   const env = ctx.options.env ?? process.env;
-  if (env.SCARLET_EXPORTS_DIR) return env.SCARLET_EXPORTS_DIR;
-  const home = env.HOME || env.USERPROFILE || homedir();
-  return join(home, process.platform === "darwin" ? "Movies" : "Videos");
+  // A finished video is worth waiting for while a drive that was asleep wakes up.
+  const movies = env.SCARLET_EXPORTS_DIR ? [env.SCARLET_EXPORTS_DIR]
+    : await foldersInReach(userFoldersFor(process.platform === "darwin" ? "Movies" : "Videos", env.HOME || env.USERPROFILE || homedir(), env), 10_000);
+  return movies.map(folder => join(folder, "Scarlet Exports"));
 }
 
 function hostExportMap(ctx: Ctx): Map<string, Promise<Saved>> {
@@ -32,8 +38,27 @@ function hostExportMap(ctx: Ctx): Map<string, Promise<Saved>> {
   return map;
 }
 
-function stamp(info: BigIntStats) {
-  return [info.dev, info.ino, info.size, info.mtimeNs, info.ctimeNs].join(":");
+/** What a saved video is known by, in the five parts earlier versions of Scarlet compare. Linux gives the files on a FAT or
+ * exFAT drive new numbers each time it is connected, so a file on one has 0 for its number (`numbered` false). */
+function stamp(info: BigIntStats, numbered: boolean) {
+  return [info.dev, numbered ? info.ino : 0, info.size, info.mtimeNs, info.ctimeNs].join(":");
+}
+
+/** Whether this is still the file that was saved. Its changed time moves when it is opened or tagged, and its drive can
+ * have another number each time it is connected, so only the file's own number, size and modified time have to match. */
+function isSaved(info: BigIntStats, saved: string) {
+  const [, ino, size, mtime] = saved.split(":");
+  return info.isFile() && (ino === "0" || ino === String(info.ino)) && size === String(info.size) && mtime === String(info.mtimeNs);
+}
+
+/** Where a saved video is now, unless another file has taken its place or it is gone. */
+async function findSaved(ctx: Ctx, saved: { name: string; stamp: string }): Promise<string | undefined> {
+  for (const folder of await exportFolders(ctx)) {
+    const path = join(folder, saved.name);
+    const info = await lstat(path, { bigint: true }).catch(() => undefined);
+    if (info && isSaved(info, saved.stamp)) return path;
+  }
+  return undefined;
 }
 
 function savedExport(ctx: Ctx, peer: string, owner: string) {
@@ -46,13 +71,13 @@ function savedExport(ctx: Ctx, peer: string, owner: string) {
 export async function downloadHostExport(ctx: Ctx, peer: string, owner: string, req: Request): Promise<Response> {
   const saved = savedExport(ctx, peer, owner);
   if (!saved || !/^[^/\\:]+\.mp4$/i.test(saved.name)) throw notFound("Exported video");
-  const path = join(defaultMoviesDir(ctx), "Scarlet Exports", saved.name);
+  const path = await findSaved(ctx, saved);
+  if (!path) throw notFound("Exported video");
   let file: FileHandle | undefined;
   try {
-    if (!(await lstat(path)).isFile()) throw notFound("Exported video");
     file = await open(path, readFlags);
     const info = await file.stat({ bigint: true });
-    if (!info.isFile() || stamp(info) !== saved.stamp) throw notFound("Exported video");
+    if (!isSaved(info, saved.stamp)) throw notFound("Exported video");
     return serveOpenVideo(req, file, Number(info.size));
   } catch {
     await file?.close().catch(() => {});
@@ -60,19 +85,17 @@ export async function downloadHostExport(ctx: Ctx, peer: string, owner: string, 
   }
 }
 
-export async function saveOnDevice(ctx: Ctx, peer: string, input: unknown, movies = defaultMoviesDir(ctx)): Promise<Saved> {
+export async function saveOnDevice(ctx: Ctx, peer: string, input: unknown): Promise<Saved> {
   const body = z.object({ renderId: Id, owner: z.string().uuid() }).parse(input);
   // Different computers (or two exports) may share one cached render. Each gets its own saved copy.
   const key = JSON.stringify([peer, body.owner, body.renderId]);
   const inflight = hostExportMap(ctx).get(key);
   if (inflight) return inflight;
-  const folder = join(movies, "Scarlet Exports");
   const saved = savedExport(ctx, peer, body.owner);
   if (saved) {
     if (saved.render_id !== body.renderId) throw notFound("Finished device export");
-    const path = join(folder, saved.name);
-    const info = await lstat(path, { bigint: true }).catch(() => undefined);
-    if (!info?.isFile() || stamp(info) !== saved.stamp) throw notFound("Exported video");
+    const path = await findSaved(ctx, saved);
+    if (!path) throw notFound("Exported video");
     return { path, downloadId: body.owner };
   }
   const render = ctx.repos.renders.get(body.renderId);
@@ -85,8 +108,11 @@ export async function saveOnDevice(ctx: Ctx, peer: string, input: unknown, movie
   const job = (async () => {
     const source = await fileInDirectoryAsync(ctx.paths.renders(render.projectId), render.path!);
     if (!source) throw notFound("Rendered video");
-    await mkdir(folder, { recursive: true });
-    const name = basename(render.export!.name).replace(/[<>:"/\\|?*\x00-\x1f]/g, "_").slice(0, 160).replace(/\.mp4$/i, "") || "Scarlet";
+    const folder = await makeFolder(await exportFolders(ctx));
+    const asked = basename(render.export!.name).replace(/[<>:"/\\|?*\x00-\x1f]/g, "_").replace(/\.mp4$/i, "");
+    const short = shortFileName(asked + ".mp4").slice(0, -4) || "Scarlet";
+    // Windows opens no file named after one of its devices, such as CON or AUX, whatever its ending.
+    const name = process.platform === "win32" ? handoffFileNames([short])[0]! : short;
     const partial = join(folder, "." + randomUUID() + ".partial");
     let staged = false;
     try {
@@ -96,21 +122,17 @@ export async function saveOnDevice(ctx: Ctx, peer: string, input: unknown, movie
       if (!original.isFile() || original.nlink !== 1n) throw notFound("Exported video");
       for (let n = 1; ; n++) {
         const path = join(folder, name + (n === 1 ? "" : " (" + n + ")") + ".mp4");
-        try {
-          await link(partial, path);
-        } catch (e) {
-          if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e;
-          continue;
-        }
-        // Removing the staging link changes ctime. Check the original file survived publication first.
-        await unlink(partial);
+        const published = await publish(partial, path);
+        if (!published) continue;
         staged = false;
+        // Removing the staging link changes ctime. Check the original file survived publication first.
         const info = await lstat(path, { bigint: true });
-        if (!info.isFile() || info.nlink !== 1n || info.dev !== original.dev || info.ino !== original.ino ||
+        const linked = published === "linked";
+        if (!info.isFile() || info.nlink !== 1n || info.dev !== original.dev || (linked && info.ino !== original.ino) ||
             info.size !== original.size || info.mtimeNs !== original.mtimeNs) throw notFound("Exported video");
         ctx.db.transaction(() => {
           ctx.db.prepare(`INSERT INTO linked_saved_exports(peer, owner, project_id, render_id, name, stamp)
-            VALUES (?, ?, ?, ?, ?, ?)`).run(peer, body.owner, render.projectId, render.id, basename(path), stamp(info));
+            VALUES (?, ?, ?, ?, ?, ?)`).run(peer, body.owner, render.projectId, render.id, basename(path), stamp(info, linked));
           const current = ctx.repos.renders.get(render.id);
           if (current?.export?.owner === body.owner && current.export.deviceId === peer) {
             ctx.repos.renders.put({ ...current, export: { ...current.export, savedPath: path } });
@@ -133,6 +155,13 @@ export async function saveOnDevice(ctx: Ctx, peer: string, input: unknown, movie
   });
   hostExportMap(ctx).set(key, job);
   return job;
+}
+
+/** Give the finished copy its name, or answer false when the name is taken. */
+async function publish(partial: string, path: string): Promise<"linked" | "moved" | false> {
+  const named = await takeName(partial, path);
+  if (named === "linked") await unlink(partial);
+  return named;
 }
 
 export function autoSaveHostRender(ctx: Ctx, render: Render | null | undefined): void {

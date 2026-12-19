@@ -124,7 +124,8 @@ export function useCallListen({ current, pass, passThread, revisionInput, listen
   const cutOverride = listening && pass?.id === listening.changeId ? overrideForCall(listening.index) : undefined;
   const rechecking = listening && pass?.id === listening.changeId ? cutRuns.get(listening.index) : undefined;
   const conflict = rechecking?.cutConflict;
-  const answeringCut = !!conflict && rechecking.state === "waiting_for_user";
+  // Scarlet can stop to ask anything about a cut sent back to it, not only about footage that changed.
+  const answeringCut = rechecking?.state === "waiting_for_user" && !!rechecking.question;
   const versionBefore = !conflict ? cutOverride?.version : undefined;
   const callPlaybackKey = (index: number, version: string) => {
     const prior = revisionInput?.index === index ? revisionInput : undefined;

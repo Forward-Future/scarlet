@@ -16,6 +16,8 @@ import { logId, playbackLog } from "./playbackLog";
 
 /** Seconds of media to buffer ahead of the playhead while streaming MSE. */
 const LOOKAHEAD_SECONDS = 12;
+/** Seconds left ahead of the playhead at which a stream that was let go is read on. */
+const REFILL_SECONDS = 6;
 /** Seconds of media to retain behind the playhead for quick rewinds. */
 const BEHIND_SECONDS = 6;
 /** Extra margin before evicting behind the playhead so removals happen in chunks. */
@@ -356,11 +358,56 @@ function concatBytes(parts: Uint8Array[]): Uint8Array {
   return out;
 }
 
-type QueueItem = { kind: "append"; bytes: Uint8Array } | { kind: "remove"; start: number; end: number };
+/** Goes into the first box of each kind in turn. */
+function innerBox(bytes: Uint8Array, ...path: string[]) {
+  let box: { dataStart: number; end: number } | undefined = { dataStart: 0, end: bytes.length };
+  for (const type of path) box = box && iterBoxes(bytes, box.dataStart, box.end).find(x => x.type === type);
+  return box;
+}
+
+/** Units a second in the times of a stream's first track, its video. */
+function videoTimescale(init: Uint8Array): number {
+  const mdhd = innerBox(init, "moov", "trak", "mdia", "mdhd");
+  return mdhd ? readU32(init, mdhd.dataStart + (init[mdhd.dataStart] ? 20 : 12)) : NaN;
+}
+
+/** What a fragment says of its pictures: when the first one is decoded and when it shows, how long they all last, in those
+ * units, and the bytes the first one takes. */
+function fragmentPictures(fragment: Uint8Array) {
+  const [shared, decoded, run] = ["tfhd", "tfdt", "trun"].map(type => innerBox(fragment, "moof", "traf", type)?.dataStart);
+  if (shared === undefined || decoded === undefined || run === undefined) return { decodes: NaN, shows: NaN, lasts: NaN, size: NaN };
+  const number = (box: number, i: number) => readU32(fragment, box + i * 4);
+  // Flags say which numbers a box has. What the pictures don't each say for themselves is the same for all.
+  const has = (box: number, ...flags: number[]) => flags.filter(flag => number(box, 0) & flag).length;
+  const forAll = 2 + has(shared, 1, 1, 2), first = 2 + has(run, 1, 4), each = has(run, 0x100, 0x200, 0x400, 0x800);
+  let lasts = 0;
+  for (let i = 0; i < number(run, 1); i++) lasts += has(run, 0x100) ? number(run, first + i * each) : number(shared, forAll);
+  const decodes = fragment[decoded] ? number(decoded, 1) * 4294967296 + number(decoded, 2) : number(decoded, 1);
+  return {
+    decodes,
+    shows: decodes + (has(run, 0x800) ? number(run, first + each - 1) | 0 : 0),
+    lasts,
+    size: has(run, 0x200) ? number(run, first + has(run, 0x100)) : number(shared, forAll + has(shared, 8)),
+  };
+}
+
+/** The pictures from one keyframe to the next, which a fragment brings. */
+interface Group {
+  /** When its first picture shows, and when its last one is over. */
+  start: number;
+  end: number;
+  /** The bytes its first picture takes. They tell it from the others when another read brings it. */
+  size: number;
+  /** The moment in the file from which a read brings it, or one before it. */
+  ask: number;
+}
+
+type AppendItem = { kind: "append"; bytes: Uint8Array; group: Group; retried?: boolean };
+type QueueItem = AppendItem | { kind: "remove"; start: number; end: number };
 
 interface FetchedStreamStart {
   initBytes: Uint8Array;
-  firstFrag: Uint8Array;
+  fragments: Uint8Array[];
   reader: ReadableStreamDefaultReader<Uint8Array>;
   framer: BoxFramer;
   pendingMoof: Uint8Array | null;
@@ -409,6 +456,19 @@ class FastFileStreamController {
   private reading = false;
   private eof = false;
   private queue: QueueItem[] = [];
+  /** Half of what fits ahead, once the buffer has refused more. */
+  private refillAtMost = Infinity;
+  private timescale = NaN;
+  /** What went in and hasn't been replaced since, in order of time. */
+  private groups: Group[] = [];
+  /** When the latest of them that this read brought starts. */
+  private lastIn = NaN;
+  /** What this read brings from before here is held, and stays out. */
+  private heldUntil = NaN;
+  /** How much later than in the file this read may show its pictures, once its first ones are in. */
+  private lateBy: number | undefined;
+  /** Where what is held ended when its last group was put in again, until that has brought more. */
+  private mendedAt = NaN;
   private lastKnownTime = 0;
   private pendingSeek: number | undefined;
   private openingSeek: number | undefined;
@@ -546,6 +606,7 @@ class FastFileStreamController {
       return;
     }
     if (this.state !== "mse") return;
+    this.mendedAt = NaN;
     // The swap already started reading here. Its queued seeking event can arrive
     // after controls are live, with only a fraction of a second buffered.
     const openingSeek = this.openingSeek;
@@ -558,8 +619,9 @@ class FastFileStreamController {
     const rng = this.bufferedRangeAt(t);
     const coveredToEnd = !!rng && this.eof && this.duration > 0 && rng[1] >= this.duration - 0.5;
     if (rng && (rng[1] - t > 0.35 || coveredToEnd)) {
-      // Returning to buffered footage supersedes an outstanding request at the old position.
-      if (this.reading && !this.reader) this.abortFetch();
+      // Returning to buffered footage supersedes what was being read at the old position. Read on there, and the
+      // playhead stops where this footage ends.
+      this.abortFetch();
       this.maybePull();
       return;
     }
@@ -708,6 +770,10 @@ class FastFileStreamController {
     this.abortFetch();
     this.openingSeek = undefined;
     this.queue = [];
+    this.refillAtMost = Infinity;
+    this.groups = [];
+    this.lastIn = this.heldUntil = this.mendedAt = NaN;
+    this.lateBy = undefined;
     this.eof = false;
     if (this.sb) {
       this.sb.removeEventListener("updateend", this.onUpdateEnd);
@@ -738,12 +804,12 @@ class FastFileStreamController {
     const reader = resp.body.getReader();
     const framer = new BoxFramer();
     const initParts: Uint8Array[] = [];
-    const firstFrags: Uint8Array[] = [];
+    const fragments: Uint8Array[] = [];
     let initDone = false;
     let pendingMoof: Uint8Array | null = null;
     let eof = false;
 
-    while (!firstFrags.length) {
+    while (!fragments.length) {
       const { value, done } = await reader.read();
       if (signal.aborted) {
         try { void reader.cancel().catch(() => {}); } catch { /* ignore */ }
@@ -757,14 +823,14 @@ class FastFileStreamController {
         } else if (box.type === "moof") {
           pendingMoof = box.bytes;
         } else if (box.type === "mdat" && pendingMoof) {
-          firstFrags.push(pendingMoof, box.bytes);
+          fragments.push(concatBytes([pendingMoof, box.bytes]));
           pendingMoof = null;
         }
       }
     }
     return {
       initBytes: concatBytes(initParts),
-      firstFrag: firstFrags.length ? concatBytes(firstFrags) : new Uint8Array(0),
+      fragments,
       reader,
       framer,
       pendingMoof,
@@ -776,21 +842,21 @@ class FastFileStreamController {
     reader: ReadableStreamDefaultReader<Uint8Array>,
     framer: BoxFramer,
     initialMoof: Uint8Array | null,
-  ): Promise<{ bytes: Uint8Array; pendingMoof: Uint8Array | null; eof: boolean }> {
+  ): Promise<{ fragments: Uint8Array[]; pendingMoof: Uint8Array | null; eof: boolean }> {
     let pendingMoof = initialMoof;
-    const frags: Uint8Array[] = [];
-    while (!frags.length) {
+    const fragments: Uint8Array[] = [];
+    while (!fragments.length) {
       const { value, done } = await reader.read();
-      if (done) return { bytes: new Uint8Array(0), pendingMoof, eof: true };
+      if (done) return { fragments, pendingMoof, eof: true };
       for (const box of framer.push(value)) {
         if (box.type === "moof") pendingMoof = box.bytes;
         else if (box.type === "mdat" && pendingMoof) {
-          frags.push(pendingMoof, box.bytes);
+          fragments.push(concatBytes([pendingMoof, box.bytes]));
           pendingMoof = null;
         }
       }
     }
-    return { bytes: concatBytes(frags), pendingMoof, eof: false };
+    return { fragments, pendingMoof, eof: false };
   }
 
   private bufferedRangeAt(t: number): [number, number] | null {
@@ -820,7 +886,7 @@ class FastFileStreamController {
       if (!signal.aborted) this.abortFetch();
       return;
     }
-    if (!prepared && (!fetched || !fetched.initBytes.length || !fetched.firstFrag.length)) {
+    if (!prepared && (!fetched || !fetched.initBytes.length || !fetched.fragments.length)) {
       this.abortFetch();
       this.state = "direct";
       return;
@@ -888,27 +954,39 @@ class FastFileStreamController {
       if (prepared) {
         await append(prepared.bytes);
       } else if (fetched) {
+        const fragments = fetched.fragments;
+        const behind = () => this.pendingSeek === undefined && sb.buffered.length > 0 && resumeAt > sb.buffered.end(sb.buffered.length - 1);
+        const appendNext = async () => {
+          const bytes = fragments.shift()!;
+          await append(bytes);
+          if (this.ms === ms) this.wentIn(this.groupOf(bytes));
+        };
+        this.timescale = videoTimescale(fetched.initBytes);
         await append(fetched.initBytes);
-        await append(fetched.firstFrag);
+        await appendNext();
+        while (fragments.length && behind()) await appendNext();
 
         // If live playback moved slightly past the first fragment during fetch, pull one more chunk before starting.
         let reader: ReadableStreamDefaultReader<Uint8Array> | null = fetched.reader;
         let pendingMoof = fetched.pendingMoof;
         let eof = fetched.eof;
-        if (!eof && this.pendingSeek === undefined && sb.buffered.length && resumeAt > sb.buffered.end(sb.buffered.length - 1)) {
+        if (!eof && behind()) {
           const extra = await this.readNextFragments(reader, fetched.framer, pendingMoof);
           pendingMoof = extra.pendingMoof;
           eof = extra.eof;
-          if (extra.bytes.length) await append(extra.bytes);
+          fragments.push(...extra.fragments);
+          while (fragments.length && behind()) await appendNext();
         }
 
         if (this.ms !== ms) return;
+        // One read can bring more than the buffer takes. The rest goes in through the queue, which can wait for room.
+        this.enqueue(fragments);
         this.reader = eof ? null : reader;
         this.framer = eof ? null : fetched.framer;
         this.pendingMoof = pendingMoof;
         this.eof = eof;
         sb.addEventListener("updateend", this.onUpdateEnd);
-        if (eof && ms.readyState === "open") {
+        if (eof && !fragments.length && ms.readyState === "open") {
           try { ms.endOfStream(); } catch { /* ignore */ }
         }
       }
@@ -960,6 +1038,7 @@ class FastFileStreamController {
     if (this.pausedExternally || !this.resumeAfterSwap) {
       v.pause();
       this.abortFetch();
+      this.drain();
       return;
     }
     // The new source can seek now. Waiting for play() would trap subsequent seeks in
@@ -968,7 +1047,7 @@ class FastFileStreamController {
     if (soughtDuringSwap !== undefined && !this.bufferedRangeAt(v.currentTime)) {
       void this.restartAt(v.currentTime);
     } else {
-      this.maybePull();
+      this.drain();
     }
   }
 
@@ -981,10 +1060,11 @@ class FastFileStreamController {
           this.sb.remove(next.start, next.end);
         } else {
           this.sb.appendBuffer(next.bytes as Uint8Array<ArrayBuffer>);
+          this.wentIn(next.group);
         }
       } catch (error) {
         if (error instanceof DOMException && error.name === "QuotaExceededError" && next.kind === "append") {
-          this.evictForQuota(next.bytes);
+          this.makeRoom(next);
           return;
         }
         this.handleMseFailure(String(error));
@@ -993,44 +1073,128 @@ class FastFileStreamController {
     }
     if (this.eof && this.ms?.readyState === "open") {
       try { this.ms.endOfStream(); } catch { /* ignore */ }
-      return;
     }
+    // The playhead may stand at a hole by now. A clock that stands says nothing more.
     this.maybePull();
   }
 
-  private evictForQuota(retryBytes: Uint8Array) {
+  /** What to know later of a fragment that is about to go in. A read from the very start shows everything later than the
+   * others do: by the pictures that wait for those they build on, or by all that stayed in the file from before the start
+   * when a clip was cut without encoding it again. It doesn't say by how much, but by less than its second group starts at.
+   * So that much earlier is where to read on from. */
+  private groupOf(bytes: Uint8Array): Group {
+    const { decodes, shows, lasts, size } = fragmentPictures(bytes);
+    const at = shows / this.timescale, start = at + this.sb!.timestampOffset;
+    if (this.lateBy === undefined) this.lateBy = decodes / this.timescale < 0.25 ? Infinity : 0;
+    else if (this.lateBy === Infinity) this.lateBy = at;
+    return { start, end: start + lasts / this.timescale, size, ask: Math.max(0, at - this.lateBy) };
+  }
+
+  /** Keeps what went in, to know later what is held and where it can be cut. What it took the place of is gone: the groups of
+   * a read follow on from each other, so also any other between the one before and this one. A fragment that doesn't say when
+   * it starts does so where what is held ends. */
+  private wentIn(group: Group) {
+    if (!(group.start >= 0)) group.start = group.ask = this.bufferedRangeAt(this.video.currentTime)?.[1] ?? NaN;
+    const before = this.lastIn < group.start ? this.lastIn : group.start - 0.001;
+    this.lastIn = group.start;
+    const at = this.groups.findLastIndex(g => g.start <= before) + 1;
+    let after = at;
+    while (this.groups[after] && this.groups[after]!.start < group.end - 0.001) after++;
+    this.groups.splice(at, after - at, group);
+  }
+
+  /** How far footage can be removed so that all from `t` on stays. WebKit goes on from there to the next keyframe, as
+   * pictures build on the ones before. So this is a moment before the last keyframe up to `t`: WebKit rounds, and pictures
+   * stored behind a keyframe can show before it. */
+  private removableTo(t: number) {
+    return (this.groups.findLast(g => g.start <= t)?.start ?? 0) - 0.25;
+  }
+
+  /** The buffer refused a fragment. Drop what has been watched and what lies elsewhere, never footage about to play:
+   * the playhead would stop at the hole. */
+  private makeRoom(refused: AppendItem) {
     if (!this.sb || this.sb.updating) return;
     const cur = this.video.currentTime;
+    const held = this.bufferedRangeAt(cur);
     const removals: QueueItem[] = [];
     try {
       const b = this.sb.buffered;
       for (let i = 0; i < b.length; i++) {
-        const s = b.start(i);
-        const e = b.end(i);
-        if (s < cur - 1) removals.push({ kind: "remove", start: s, end: Math.min(e, cur - 1) });
-        if (e > cur + 4) removals.push({ kind: "remove", start: Math.max(s, cur + 4), end: e });
+        const start = b.start(i);
+        const end = start === held?.[0] ? this.removableTo(cur - 1) : b.end(i);
+        if (start < end) removals.push({ kind: "remove", start, end });
       }
     } catch { /* ignore */ }
-    if (!removals.length) {
+    if (removals.length && !refused.retried) {
+      this.queue.unshift(...removals, { ...refused, retried: true });
+      this.drain();
+      return;
+    }
+    // Only playing makes room now. Let go of the download, and read on from here once half of what is held has played.
+    const ahead = held ? held[1] - cur : 0;
+    if (ahead < 1) {
       this.handleMseFailure("quota-exceeded");
       return;
     }
-    this.queue.unshift(...removals, { kind: "append", bytes: retryBytes });
-    this.drain();
+    this.refillAtMost = ahead / 2;
+    this.abortFetch();
+    this.eof = false;
+    this.queue = [];
+  }
+
+  /** A read starts at the keyframe before the moment asked for. What is held from there stays out: put in again just
+   * before it plays, it stops WebKit for a sixth of a second. */
+  private enqueue(fragments: Uint8Array[]) {
+    for (const bytes of fragments) {
+      const group = this.groupOf(bytes);
+      if (!(group.start < this.heldUntil)) this.queue.push({ kind: "append", bytes, group });
+    }
+  }
+
+  /** Lines a read that begins with this fragment up with what is held, as the engine may have timed that one later. Footage
+   * that goes in over the end of what is held takes the pictures before it along, and WebKit can stop at that hole for good. */
+  private lineUp(fragment: Uint8Array) {
+    const { shows, size } = fragmentPictures(fragment), at = shows / this.timescale;
+    const held = this.groups.find(g => g.size === size && g.start > at - 0.001);
+    this.sb!.timestampOffset = held ? held.start - at : 0;
   }
 
   private maybePull() {
     if (this.disposed || this.state !== "mse" || !this.sb || this.reading) return;
-    if (this.video.paused || this.video.ended || this.queue.length >= 2) return;
+    // What was read has to go in first. Only then does the buffer say where the next has to come from.
+    if (this.video.paused || this.video.ended || this.queue.length || this.sb.updating) return;
     const t = this.video.currentTime;
     const rng = this.bufferedRangeAt(t);
-    const ahead = rng ? rng[1] - t : 0;
-    if (ahead >= LOOKAHEAD_SECONDS) return;
+    const end = rng ? rng[1] : t, ahead = end - t;
+    if (end > this.mendedAt + 0.01) this.mendedAt = NaN;
+    // What went in last lies beyond a hole, or the playhead was put back to footage from before it. After a seek it may
+    // still have to take a small step to the first picture.
+    const latest = this.bufferedRangeAt(this.lastIn);
+    const hole = !!latest && latest[0] > (rng ? end : t + 0.25);
+    const toEnd = !hole && this.duration > 0 && end >= this.duration - 0.5;
+    // Reading on brings the last group once more before the next one. When they are long, that takes a while.
+    const last = rng && this.groups.findLast(g => g.start < end - 0.001);
+    const refill = Math.min(this.refillAtMost, Math.max(REFILL_SECONDS, last && (last.end - last.start) * 2 || 0));
+    if (ahead >= Math.max(LOOKAHEAD_SECONDS, refill + REFILL_SECONDS)) {
+      // WebKit goes on loading a response nobody reads, gigabytes of it for a long clip, and hands it all to the next read.
+      if (this.reader && !toEnd) this.abortFetch();
+      return;
+    }
+    // More of the same read doesn't get to the playhead.
+    if (hole) this.abortFetch();
 
     if (!this.reader) {
-      if (this.eof && (!this.duration || (rng && rng[1] >= this.duration - 0.5))) return;
-      const resumeFrom = rng ? Math.max(0, rng[1] - 0.1) : t;
-      void this.continueFrom(resumeFrom);
+      if (ahead > refill) return;
+      if (this.eof && !hole && (!rng || !this.duration || toEnd)) return;
+      // Before a hole the last group may have lost pictures, and a read that came to its end may have stopped between two
+      // keyframes. That group has to go in again. If that has brought nothing, only the file can play on.
+      const again = hole || this.eof;
+      if (again && this.mendedAt >= 0) {
+        if (hole) this.handleMseFailure("hole");
+        return;
+      }
+      void this.continueFrom(last ? last.ask + 0.001 : rng ? Math.max(0, end - 0.1) : t,
+        last ? last.start + (again ? -0.001 : 0.001) : NaN, again ? end : NaN);
       return;
     }
 
@@ -1048,14 +1212,14 @@ class FastFileStreamController {
           this.reader = null;
           this.framer = null;
         }
-        if (res.bytes.length) {
-          const cur = this.video.currentTime;
+        if (res.fragments.length) {
+          const watched = this.removableTo(this.video.currentTime - BEHIND_SECONDS);
           try {
-            if (this.sb && this.sb.buffered.length && this.sb.buffered.start(0) < cur - BEHIND_SECONDS - EVICT_HYSTERESIS_SECONDS) {
-              this.queue.push({ kind: "remove", start: 0, end: cur - BEHIND_SECONDS });
+            if (this.sb && this.sb.buffered.length && this.sb.buffered.start(0) < watched - EVICT_HYSTERESIS_SECONDS) {
+              this.queue.push({ kind: "remove", start: 0, end: watched });
             }
           } catch { /* ignore */ }
-          this.queue.push({ kind: "append", bytes: res.bytes });
+          this.enqueue(res.fragments);
         }
       } catch {
         // A rejected reader stays rejected. Retire it before drain can read it again.
@@ -1070,7 +1234,7 @@ class FastFileStreamController {
     })();
   }
 
-  private async continueFrom(from: number) {
+  private async continueFrom(from: number, heldUntil: number, mendedAt: number) {
     if (!this.directUrl || this.reading || this.state !== "mse") return;
     const url = this.directUrl;
     const gen = ++this.generation;
@@ -1080,13 +1244,17 @@ class FastFileStreamController {
     try {
       const fetched = await this.fetchStart(url, from, signal);
       if (signal.aborted || this.generation !== gen || this.state !== "mse" || !this.sb || !this.ms) return;
-      if (!fetched?.firstFrag.length) return this.handleMseFailure("stream-continuation");
+      if (!fetched?.fragments.length) return this.handleMseFailure("stream-continuation");
       if (this.sb.updating) {
         await new Promise<void>(resolve => this.sb!.addEventListener("updateend", () => resolve(), { once: true }));
       }
       if (signal.aborted || this.generation !== gen || this.state !== "mse" || !this.sb || !this.ms) return;
       if (this.ms.readyState === "open") this.sb.abort();
-      this.queue.push({ kind: "append", bytes: fetched.firstFrag });
+      this.lineUp(fetched.fragments[0]!);
+      this.heldUntil = this.lastIn = heldUntil;
+      this.mendedAt = mendedAt;
+      this.lateBy = undefined;
+      this.enqueue(fetched.fragments);
       this.reader = fetched.eof ? null : fetched.reader;
       this.framer = fetched.eof ? null : fetched.framer;
       this.pendingMoof = fetched.pendingMoof;
@@ -1112,7 +1280,7 @@ class FastFileStreamController {
     try {
       const fetched = await this.fetchStart(url, target, signal);
       if (signal.aborted || this.generation !== gen || this.state !== "mse" || !this.sb || !this.ms) return;
-      if (!fetched?.firstFrag.length) return this.handleMseFailure("stream-seek");
+      if (!fetched?.fragments.length) return this.handleMseFailure("stream-seek");
       if (this.sb.updating) {
         await new Promise<void>(resolve => this.sb!.addEventListener("updateend", () => resolve(), { once: true }));
       }
@@ -1131,7 +1299,10 @@ class FastFileStreamController {
           }
         }
       } catch { /* ignore */ }
-      this.queue.push({ kind: "append", bytes: fetched.firstFrag });
+      this.sb.timestampOffset = 0;
+      this.heldUntil = this.lastIn = NaN;
+      this.lateBy = undefined;
+      this.enqueue(fetched.fragments);
       this.reader = fetched.eof ? null : fetched.reader;
       this.framer = fetched.eof ? null : fetched.framer;
       this.pendingMoof = fetched.pendingMoof;
@@ -1148,12 +1319,16 @@ class FastFileStreamController {
             const start = b.start(i);
             if (cur < start && start - cur < 0.25) {
               this.video.currentTime = start;
-              break;
+              this.openingSeek = this.video.currentTime;
+              return;
             }
           }
+          // Room had to be made before it could go in.
+          if (!this.bufferedRangeAt(cur)) onceUpdated();
         } catch { /* ignore */ }
       };
-      if (this.sb.updating) this.sb.addEventListener("updateend", onSeekLanded, { once: true });
+      const onceUpdated = () => this.sb?.addEventListener("updateend", () => onSeekLanded(), { once: true });
+      if (this.sb.updating) onceUpdated();
       else onSeekLanded();
     } catch {
       if (!signal.aborted && this.generation === gen) this.handleMseFailure("stream-seek");

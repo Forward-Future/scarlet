@@ -106,6 +106,53 @@ it("records a new shortcut, resolves conflicts with Swap or Replace, and resets 
   expect(resetAll.disabled).toBe(true);
 });
 
+it("takes a key held down once: not as the choice when it opened the recording, nor to open it again when chosen", async () => {
+  await mount();
+  const row = () => el.querySelector<HTMLElement>('[data-shortcut-id="revise"]')!;
+  const keyBtn = () => row().querySelector<HTMLButtonElement>(".shortcuts-key-btn")!;
+  const hold = async (key: string) => {
+    const event = new KeyboardEvent("keydown", { key, repeat: true, bubbles: true, cancelable: true });
+    await act(async () => { keyBtn().dispatchEvent(event); });
+    return event;
+  };
+  await click(keyBtn());
+  await hold("Enter");
+  expect(row().querySelector(".shortcuts-notice")).toBeNull();
+  expect(keyBtn().textContent).toContain("Press keys");
+  await pressKey("y");
+  expect(keyBtn().textContent).toBe("Y");
+  // A button is pressed again when a held Space or Enter reaches it. Tab and the arrows still move down the page.
+  expect((await hold(" ")).defaultPrevented).toBe(true);
+  for (const key of ["Tab", "ArrowDown", "PageDown"]) expect((await hold(key)).defaultPrevented).toBe(false);
+});
+
+it("names and changes both actions that share a key, and offers a swap only when it has a key to give back", async () => {
+  useShortcutsStore.getState().setPreset("jkl");
+  await mount();
+  const row = (id: string) => el.querySelector<HTMLElement>(`[data-shortcut-id="${id}"]`)!;
+  const keyBtn = (id: string) => row(id).querySelector<HTMLButtonElement>(".shortcuts-key-btn")!;
+  const buttons = (id: string) => [...row(id).querySelectorAll<HTMLButtonElement>(".shortcuts-notice button")];
+  const keys = (...ids: string[]) => ids.map(id => keyBtn(id).textContent);
+
+  // Keep and Apply are both on A.
+  await click(keyBtn("markFrame"));
+  await pressKey("a");
+  expect(row("markFrame").querySelector('[role="alert"] span')?.textContent)
+    .toBe("A is currently used by “Keep the edit or call on screen” and “Apply the suggestion on screen”.");
+  expect(buttons("markFrame").map(b => b.textContent)).toEqual(["Swap keys", "Use A here", "Cancel"]);
+  await click(buttons("markFrame")[0]!);
+  expect(keys("markFrame", "keep", "applySuggestion")).toEqual(["A", "M", "M"]);
+  await click(row("keep").querySelector<HTMLButtonElement>(".shortcuts-row-reset")!);
+  expect(keys("markFrame", "keep", "applySuggestion")).toEqual(["M", "A", "A"]);
+
+  // Apply stays on the A that Keep leaves, so Revise has nothing to swap its R for.
+  await click(keyBtn("keep"));
+  await pressKey("r");
+  expect(buttons("keep").map(b => b.textContent)).toEqual(["Use R here", "Cancel"]);
+  await click(buttons("keep")[0]!);
+  expect(keys("keep", "revise", "applySuggestion")).toEqual(["R", "Unassigned", "A"]);
+});
+
 it("blocks reserved system keys and plain letters for chat-box shortcuts", async () => {
   await mount();
   const row = (id: string) => el.querySelector<HTMLElement>(`[data-shortcut-id="${id}"]`)!;

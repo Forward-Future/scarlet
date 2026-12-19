@@ -26,6 +26,34 @@ it("finds the addresses in Scarlet's words, written out or as Markdown, and leav
   expect(linkParts("Nothing to open here.")).toEqual(["Nothing to open here."]);
 });
 
+it("ends an address at a dash, a quote or the marks around it, and keeps the ones it is spelled with", () => {
+  const url = "https://example.com/report";
+  const said: Array<[string, string]> = [
+    [`From ${url}—the page you linked.`, "—the page you linked."],
+    [`Read \`${url}\`.`, "`."],
+    [`Read \`${url}\`, then the notes.`, "`, then the notes."],
+    [`Read **${url}** first.`, "** first."],
+    [`Read **${url}.**`, ".**"],
+    [`Read *${url}*.`, "*."],
+    [`Read '${url}'.`, "'."],
+    [`Read ${url}…`, "…"],
+    [`Read ${url} — the page you linked.`, " — the page you linked."],
+  ];
+  for (const [text, after] of said) expect(linkParts(text).slice(1), text).toEqual([{ url, label: "example.com/report" }, after]);
+  const whole = [
+    "https://en.wikipedia.org/wiki/McDonald's",
+    "https://en.wikipedia.org/wiki/Hardy–Littlewood_circle_method",
+    "https://en.wikipedia.org/wiki/Riemann_(surface)",
+    "https://example.com/a*b",
+    "https://example.com/draft_",
+  ];
+  for (const address of whole) expect(linkParts(`See ${address} for more.`)[1], address).toMatchObject({ url: address });
+  expect(linkParts("('https://en.wikipedia.org/wiki/Riemann_(surface)')")[1]).toMatchObject({ url: "https://en.wikipedia.org/wiki/Riemann_(surface)" });
+  // The words after the dash are the sentence's, not the link's.
+  expect(stripStandaloneUrls(`Shows the figures from ${url}—the page you linked.`))
+    .toBe(`Shows the figures from [example.com](${url})—the page you linked.`);
+});
+
 it("opens an address in the browser without the press reaching the words it is in", () => {
   const folded = vi.fn();
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);

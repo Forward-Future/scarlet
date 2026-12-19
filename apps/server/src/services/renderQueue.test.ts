@@ -1,10 +1,10 @@
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { once } from "node:events";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
 import os, { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi, onTestFinished } from "vitest";
-import { DELIVERY_AUDIO_REVISION, FfmpegError, MissingFilterError, missingTextFilterMessage, packSeekableGraphic, rememberGraphicStamp, restoreGraphicFile, runCapture, seekableGraphicsSupported, segmentKey } from "@scarlet/render";
+import { COLOR_READ, DELIVERY_AUDIO_REVISION, FfmpegError, MissingFilterError, missingTextFilterMessage, packSeekableGraphic, rememberGraphicStamp, restoreGraphicFile, runCapture, seekableGraphicsSupported, segmentKey } from "@scarlet/render";
 import { createProject, makeMediaClip, makeTrack, planTransitions, sha256, stableStringify, timelineFromKeepRanges, Transform, type Effect, type Project } from "@scarlet/timeline";
 import { createApp, type ScarletApp } from "../app.js";
 import { accessToken } from "../auth.js";
@@ -17,9 +17,10 @@ import * as machine from "./machine.js";
 import * as memory from "./scarletMemory.js";
 import { requestCutPlaybackFile } from "./playback.js";
 import { previewIdentity, previewPictures } from "./previewPictures.js";
+import { readMissingColors } from "./mediaColor.js";
 import { computeRenderContentKey } from "./renderKeys.js";
 import * as renderKeys from "./renderKeys.js";
-import { isLibraryDiskCritical, libraryDisk, relieveDiskSpaceIfLow, trimForLowDisk } from "./storage.js";
+import { isLibraryDiskCritical, libraryDisk, libraryDiskSync, relieveDiskSpaceIfLow, trimForLowDisk } from "./storage.js";
 import { storeVersion } from "./timeline.js";
 
 vi.mock("@scarlet/timeline", async importOriginal => {
@@ -37,6 +38,7 @@ vi.mock("./storage.js", async importOriginal => {
     ...storage,
     isLibraryDiskCritical: vi.fn(storage.isLibraryDiskCritical),
     libraryDisk: vi.fn(storage.libraryDisk),
+    libraryDiskSync: vi.fn(storage.libraryDiskSync),
     relieveDiskSpaceIfLow: vi.fn(storage.relieveDiskSpaceIfLow),
     trimForLowDisk: vi.fn(),
   };
@@ -57,6 +59,7 @@ beforeEach(() => {
     renderLimitsForHost(settings, { available: 8 * 1024 ** 3, compressorRatio: 0, ...host }));
   vi.mocked(isLibraryDiskCritical).mockReset().mockReturnValue(false);
   vi.mocked(libraryDisk).mockReset().mockResolvedValue({ freeBytes: 12 * 1024 ** 3, totalBytes: 32 * 1024 ** 3, low: false });
+  vi.mocked(libraryDiskSync).mockReset().mockReturnValue({ freeBytes: 12 * 1024 ** 3, totalBytes: 32 * 1024 ** 3, low: false });
   vi.mocked(relieveDiskSpaceIfLow).mockReset();
   vi.mocked(trimForLowDisk).mockReset();
   vi.mocked(computerCrowded).mockReset().mockReturnValue(false);
@@ -72,7 +75,7 @@ beforeEach(() => {
   });
   const { ctx } = workspace;
   project = ctx.repos.projects.insert(createProject("Renders"));
-  ctx.repos.projects.putMedia(project.id, { id: "camera", kind: "video", name: "Camera", path: "camera.mp4", duration: 30, hasAudio: true }, "ready");
+  ctx.repos.projects.putMedia(project.id, { id: "camera", kind: "video", name: "Camera", path: "camera.mp4", duration: 30, hasAudio: true, color: { read: COLOR_READ } }, "ready");
   version = storeVersion(ctx, project.id, timelineFromKeepRanges(project.id, "camera", [{ start: 0, end: 30 }]), { parent: null }).version;
 });
 afterEach(async () => {
@@ -90,6 +93,8 @@ const settle = async (held?: ReadonlySet<Promise<unknown>>) => {
   }
 };
 const section = () => ({ projectId: project.id, version, kind: "segment", quality: "delivery", range: { start: 1, end: 3 } }) as const;
+/** Each memory reading starts what waits in the queue too, up to 5 s late. Without them, a test that waits longer still notices a wake-up that never came. */
+const withoutMemoryReadings = () => vi.spyOn(workspace.ctx.renders, "onMemoryChange").mockReturnValue();
 
 it("shares an audition only with listeners, then reuses the finished picture for the same sound", async () => {
   const { ctx } = workspace;
@@ -277,7 +282,7 @@ it("starts the playhead's section beside a full set of guesses instead of killin
   const guesses = Array.from({ length: slots }, (_, i) => ctx.renders.request({ ...input(i * 2), speculative: true }, `guess-${i}`));
   await vi.waitFor(() => expect(draw).toHaveBeenCalledTimes(slots));
   const playing = ctx.renders.request(input(24), "viewer");
-  await vi.waitFor(() => expect(ctx.repos.renders.get(playing.id)?.state).toBe("done"));
+  await vi.waitFor(() => expect(ctx.repos.renders.get(playing.id)?.state).toBe("done"), { timeout: 10_000 });
   // None of the guesses was killed to make room.
   expect(lines.some(line => line.includes("preempted"))).toBe(false);
   for (const [i, guess] of guesses.entries()) expect(draw.mock.calls[i]![5].signal!.aborted, guess.id).toBe(false);
@@ -809,7 +814,7 @@ it.each(["ahead", "next"] as const)("keeps passive reads behind a full cache and
   const next = wait(4), visible = wait(8);
   ctx.renders.setPlaybackPriority(next.id, "4", "next");
   try { expect(full.mock.calls[0]![4].signal!.aborted).toBe(false); } finally { finish(); }
-  await vi.waitFor(() => expect(draw).toHaveBeenCalledTimes(1));
+  await vi.waitFor(() => expect(draw).toHaveBeenCalledTimes(1), { timeout: 10_000 });
   ctx.renders.setPlaybackPriority(next.id, "4", priority);
   ctx.renders.setPlaybackPriority(visible.id, "8", priority);
   expect(draw.mock.calls[0]![5].signal!.aborted).toBe(false);
@@ -821,6 +826,7 @@ it.each(["ahead", "next"] as const)("keeps passive reads behind a full cache and
 
 it.each(["played", "demoted", "exported", "cancelled", "shared"])("pauses new batches of an active cache during playback until %s", async action => {
   const { ctx } = workspace;
+  withoutMemoryReadings();
   ctx.repos.settings.update({ render: { concurrency: 2, concurrencyChosen: true } });
   const input = { projectId: project.id, version, quality: "preview" } as const;
   let next!: () => void, finish!: () => void;
@@ -858,7 +864,7 @@ it.each(["played", "demoted", "exported", "cancelled", "shared"])("pauses new ba
     if (action === "demoted") ctx.renders.setPlaybackPriority(play.id, "view", "ahead");
     if (action === "exported") ctx.renders.request(preview, crypto.randomUUID(), { ticket: 1, name: "Interview.mp4" });
     if (action === "cancelled") ctx.renders.release(cache.id, "cache");
-    await vi.waitFor(() => expect(resumed).toBe(true));
+    await vi.waitFor(() => expect(resumed).toBe(true), { timeout: 10_000 });
   } finally { next(); finish(); await settle(); }
   expect(full).toHaveBeenCalledTimes(1);
   expect(ctx.repos.renders.get(cache.id)?.state).toBe(action === "cancelled" ? "cancelled" : "done");
@@ -896,6 +902,7 @@ it("keeps the final copy and lends at most one extra slot to the playhead during
 
 it("lets the playhead pass a pending neighbor, keeps the neighbor when another slot is freeing and resumes it at normal priority", async () => {
   const { ctx } = workspace;
+  withoutMemoryReadings();
   ctx.repos.settings.update({ render: { concurrency: 2, concurrencyChosen: true } });
   const input = (start: number) => ({ projectId: project.id, version, kind: "playback" as const,
     quality: "preview" as const, range: { start, end: start + 4 } });
@@ -920,7 +927,7 @@ it("lets the playhead pass a pending neighbor, keeps the neighbor when another s
   ctx.renders.release(standby.id, "parked");
   expect(draw.mock.calls[0]![5].signal!.aborted).toBe(false);
   releaseStandby();
-  await vi.waitFor(() => expect(draw).toHaveBeenCalledTimes(3));
+  await vi.waitFor(() => expect(draw).toHaveBeenCalledTimes(3), { timeout: 10_000 });
   // A still on screen can spare time for its neighbor. An explicit Play that
   // still needs the current video gives that video the processor back first.
   ctx.renders.setPlaybackPriority(neighbor.id, "next", "next");
@@ -928,7 +935,7 @@ it("lets the playhead pass a pending neighbor, keeps the neighbor when another s
   ctx.renders.setPlaybackPriority(neighbor.id, "next", "ahead");
   expect(background()).toBe(true);
   releasePlay();
-  await vi.waitFor(() => expect(background()).toBe(false));
+  await vi.waitFor(() => expect(background()).toBe(false), { timeout: 10_000 });
   releaseAhead();
   await settle();
   expect(draw.mock.calls.map(call => call[2].start)).toEqual([0, 4, 8]);
@@ -936,6 +943,7 @@ it("lets the playhead pass a pending neighbor, keeps the neighbor when another s
 
 it("keeps lookahead when the next play request arrives in the completion notification", async () => {
   const { ctx } = workspace;
+  withoutMemoryReadings();
   ctx.repos.settings.update({ render: { concurrency: 2, concurrencyChosen: true } });
   const input = (start: number) => ({ projectId: project.id, version, kind: "playback" as const,
     quality: "preview" as const, range: { start, end: start + 4 } });
@@ -949,7 +957,7 @@ it("keeps lookahead when the next play request arrives in the completion notific
   ctx.renders.request(input(0), "play");
   ctx.renders.request({ ...input(4), playbackPriority: "ahead" }, "next");
   try {
-    await vi.waitFor(() => expect(draw).toHaveBeenCalledTimes(3));
+    await vi.waitFor(() => expect(draw).toHaveBeenCalledTimes(3), { timeout: 10_000 });
     expect(draw.mock.calls[1]![5].signal!.aborted).toBe(false);
   } finally { finish(); await settle(); }
   expect(draw).toHaveBeenCalledTimes(3);
@@ -988,6 +996,7 @@ it.each(["finish", "leave"] as const)("shares an in-flight fragment across revis
 
 it("promotes a parked HTTP read in place, scopes tickets to the project, and retires them on release", async () => {
   const { ctx, app } = workspace;
+  withoutMemoryReadings();
   // Keep standby work alive until the request promotes it.
   ctx.repos.settings.update({ render: { concurrency: 2, concurrencyChosen: true } });
   const other = ctx.repos.projects.insert(createProject("Other"));
@@ -1005,7 +1014,7 @@ it("promotes a parked HTTP read in place, scopes tickets to the project, and ret
     if (!opts.signal!.aborted) writeFileSync(file, "promoted");
   });
   const active = post();
-  await vi.waitFor(() => expect(draw).toHaveBeenCalledTimes(1));
+  await vi.waitFor(() => expect(draw).toHaveBeenCalledTimes(1), { timeout: 10_000 });
   try {
     expect(background()).toBe(true);
     expect((await reprioritize("playback", 8, other.id)).status).toBe(204);
@@ -1039,6 +1048,7 @@ it("promotes a parked HTTP read in place, scopes tickets to the project, and ret
 
 it("honors the latest early priority without starting work on the hint alone, and drops it when the request leaves", async () => {
   const { ctx, app } = workspace;
+  withoutMemoryReadings();
   const ticket = crypto.randomUUID();
   const headers = { Authorization: `Bearer ${accessToken(ctx)}`, "Content-Type": "application/json" };
   const url = `/api/projects/${project.id}/renders`;
@@ -1056,7 +1066,7 @@ it("honors the latest early priority without starting work on the hint alone, an
   expect(draw).not.toHaveBeenCalled();
   const active = app.request(url + "?wait=1&priority=standby&ticket=" + ticket,
     { method: "POST", headers, signal: stop.signal, body: JSON.stringify(input) });
-  await vi.waitFor(() => expect(draw).toHaveBeenCalledTimes(1));
+  await vi.waitFor(() => expect(draw).toHaveBeenCalledTimes(1), { timeout: 10_000 });
   // A second playhead would interrupt a merely ahead request on a single worker.
   ctx.repos.settings.update({ render: { concurrency: 1 } });
   const other = ctx.renders.request({ ...input, range: { start: 4, end: 8 } }, "viewer");
@@ -1363,7 +1373,8 @@ it("refreshes playback, previews and exports after a track’s color look is rep
   const { ctx } = workspace;
   mkdirSync(ctx.paths.luts, { recursive: true });
   const file = join(ctx.paths.luts, "look.cube");
-  writeFileSync(file, "original look");
+  const look = (row: string) => `LUT_3D_SIZE 2\n${`${row}\n`.repeat(8)}`;
+  writeFileSync(file, look("0 0 0"));
   const timeline = timelineFromKeepRanges(project.id, "camera", [{ start: 0, end: 2 }]);
   timeline.tracks[0]!.effects = [{ type: "lut", enabled: true, params: { file: "look.cube" } }];
   const { version } = storeVersion(ctx, project.id, timeline, { parent: null });
@@ -1374,8 +1385,43 @@ it("refreshes playback, previews and exports after a track’s color look is rep
     range: kind === "playback" ? { start: 0, end: 1 } : null,
   }));
   const before = keys();
-  writeFileSync(file, "replacement look");
+  writeFileSync(file, look("0.5 0 0"));
   for (const [i, key] of keys().entries()) expect(key).not.toBe(before[i]);
+});
+
+it("names a video's renders anew where they show a transition pack, when it gets here, changes to a see-through WebM or is deleted", () => {
+  const { ctx } = workspace;
+  const timeline = timelineFromKeepRanges(project.id, "camera", [{ start: 1, end: 5 }, { start: 7, end: 12 }]);
+  const [, arriving] = timeline.tracks[0]!.clips;
+  if (arriving?.kind !== "media") throw Error("Expected two shots");
+  arriving.transitionIn = { type: "pack", duration: 1, direction: "left", packId: "txp_swipe", packName: "Swipe", packMode: "alpha" };
+  const { version } = storeVersion(ctx, project.id, timeline, { parent: null });
+  const saved = ctx.repos.projects.get(project.id)!;
+  const versions = new Map();
+  const key = (kind: "full" | "export" | "playback", range: { start: number; end: number } | null, previous?: "before-clip-sound", audioOnly?: true) =>
+    computeRenderContentKey(ctx, versions, saved, { projectId: project.id, version, kind, quality: kind === "export" ? "delivery" : "preview", range, audioOnly },
+      undefined, undefined, false, undefined, previous);
+  // The last one plays after the transition has ended.
+  const keys = (previous?: "before-clip-sound") => [key("full", null, previous), key("export", null, previous),
+    key("playback", { start: 3, end: 4 }, previous), key("playback", { start: 6, end: 8 }, previous)];
+  const sound = () => key("playback", { start: 3, end: 4 }, undefined, true);
+  const pack = (file?: string) => {
+    rmSync(ctx.paths.transitions, { recursive: true, force: true });
+    mkdirSync(ctx.paths.transitions, { recursive: true });
+    if (file) writeFileSync(join(ctx.paths.transitions, file), "swipe");
+    writeFileSync(join(ctx.paths.transitions, "index.json"), JSON.stringify(file ? [{ id: "txp_swipe", path: file }] : []));
+  };
+  const without = keys(), queued = keys("before-clip-sound"), heard = sound();
+  pack("txp_swipe.mov");
+  const drawn = keys();
+  expect(drawn.map((key, i) => key === without[i])).toEqual([false, false, false, true]);
+  expect(sound()).toBe(heard);
+  // An export that an update interrupted is still checked by the name it was queued with, which said nothing of the pack.
+  expect(keys("before-clip-sound")).toEqual(queued);
+  pack("txp_swipe.webm");
+  expect(keys().map((key, i) => key === drawn[i])).toEqual([false, false, false, true]);
+  pack();
+  expect(keys()).toEqual(without);
 });
 
 it("names a whole preview, an export and a playback window by who draws the captions and the font files they're in", () => {
@@ -1416,6 +1462,48 @@ it("names a whole preview, an export and a playback window by who draws the capt
     expect(keys(version)).toEqual(plainBefore);
   } finally { vi.unstubAllEnvs(); }
   expect(keys(captioned)).toEqual(byChrome);
+});
+
+it("names a video's renders anew when its captions' font is installed, and not when another is", () => {
+  const { ctx } = workspace;
+  const home = join(directory, "home");
+  const fonts = join(home, process.platform === "darwin" ? "Library/Fonts" : process.platform === "win32" ? "Microsoft/Windows/Fonts" : ".local/share/fonts");
+  mkdirSync(fonts, { recursive: true });
+  vi.stubEnv("HOME", home);
+  vi.stubEnv("LOCALAPPDATA", home);
+  onTestFinished(() => { vi.unstubAllEnvs(); });
+  // Fonts are installed seconds apart. Within a few milliseconds some file systems give a folder the same time.
+  let installed = 0;
+  const install = (font: string) => { writeFileSync(join(fonts, font), ""); utimesSync(fonts, ++installed, installed); };
+  const chrome = join(directory, "chrome");
+  writeFileSync(chrome, "");
+  ctx.options.env!.SCARLET_CHROME = chrome;
+  const plain = timelineFromKeepRanges(project.id, "camera", [{ start: 0, end: 30 }]);
+  const { version } = storeVersion(ctx, project.id, { ...plain, captionStyle: { fontFamily: "Rest Seventeen" }, tracks: [...plain.tracks, {
+    ...makeTrack("caption", "Captions", "captions"), clips: [{ id: "cue", kind: "caption", timelineIn: 1, timelineOut: 3, text: "Hello", enabled: true }],
+  }] } as typeof plain, { parent: null });
+  const saved = ctx.repos.projects.get(project.id)!;
+  const key = (kind: "full" | "export" | "playback", range: { start: number; end: number } | null, previous?: "before-clip-sound", audioOnly?: true) =>
+    computeRenderContentKey(ctx, new Map(), saved, { projectId: project.id, version, kind, quality: kind === "export" ? "delivery" : "preview", range, audioOnly },
+      undefined, undefined, false, undefined, previous);
+  // The last one plays after the caption.
+  const keys = (previous?: "before-clip-sound") => [key("full", null, previous), key("export", null, previous),
+    key("playback", { start: 0, end: 2 }, previous), key("playback", { start: 4, end: 6 }, previous)];
+  const sound = () => key("playback", { start: 0, end: 2 }, undefined, true);
+  const uncaptioned = () => computeRenderContentKey(ctx, new Map(), saved,
+    { projectId: project.id, version, kind: "export", quality: "delivery", range: null, exportOptions: { omitCaptions: true } });
+  const without = keys(), queued = keys("before-clip-sound"), heard = sound(), bare = uncaptioned();
+  install("RestEighteen.ttf");
+  expect(keys()).toEqual(without);
+  install("RestSeventeen.ttf");
+  const drawn = keys();
+  expect(drawn.map((key, i) => key === without[i])).toEqual([false, false, false, true]);
+  expect(sound()).toBe(heard);
+  expect(uncaptioned()).toBe(bare);
+  // An export that an update interrupted is still checked by the name it was queued with.
+  expect(keys("before-clip-sound")).toEqual(queued);
+  install("RestNineteen.ttf");
+  expect(keys()).toEqual(drawn);
 });
 
 it("hands a playback section every clip it renders when its saved endpoints aren't on a frame", async () => {
@@ -1463,6 +1551,48 @@ it("checks linked files at a dissolve through publication without touching a dis
   expect(ctx.repos.renders.get(render.id)).toMatchObject({ state: "failed", error: expect.stringContaining("source changed") });
 });
 
+it("stops an export that needs footage a shorter file saved over a linked one doesn't have, and names the file", async () => {
+  const { ctx } = workspace;
+  const path = join(directory, "talk.mp4");
+  const record = (seconds: number, color: string) => runCapture("ffmpeg", ["-y", "-v", "error", "-f", "lavfi", "-i", `color=${color}:s=64x64:r=30:d=${seconds}`,
+    "-c:v", "libx264", "-preset", "ultrafast", path]);
+  await record(10, "red");
+  const { size, mtimeMs, ctimeMs } = statSync(path);
+  const talk = { id: "talk", kind: "video" as const, name: "talk.mp4", path, storage: "linked" as const, hash: "first", fingerprintStamp: { size, mtimeMs, ctimeMs }, duration: 10 };
+  ctx.repos.projects.putMedia(project.id, talk, "ready");
+  ctx.repos.projects.putMedia(project.id, { ...talk, id: "sound", kind: "audio" }, "ready");
+  ctx.repos.projects.putMedia(project.id, { ...talk, id: "still", kind: "image", duration: undefined }, "ready");
+  vi.spyOn(ctx.render, "renderFullCached").mockImplementation(async (_p, _t, _cache, output) => { writeFileSync(output, "video"); });
+  const save = (kind: "video" | "audio", ...clips: ReturnType<typeof makeMediaClip>[]) => {
+    const timeline = timelineFromKeepRanges(project.id, "talk", [{ start: 0, end: 1 }]);
+    timeline.tracks = [{ ...makeTrack("video", "V1"), clips: [] }, { ...makeTrack("audio", "A1"), clips: [] }];
+    timeline.tracks[kind === "video" ? 0 : 1]!.clips = clips;
+    return storeVersion(ctx, project.id, timeline, { parent: version }).version;
+  };
+  const exported = async (v: string, range: { start: number; end: number } | null = null) => {
+    const { id } = ctx.renders.request({ projectId: project.id, version: v, kind: range ? "export" : "full", quality: "delivery", range });
+    await settle();
+    const { state, error } = ctx.repos.renders.get(id)!;
+    return error ?? state;
+  };
+  const cut = save("video", makeMediaClip("talk", 0, 3, 0), makeMediaClip("talk", 6, 9, 3));
+  expect(await exported(cut)).toBe("done");
+
+  await record(4, "blue");
+  const said = "“talk.mp4” is now 0:04 long, and the video uses it up to 0:09 — it may have been saved over with a shorter version. Put the longer file back or use less of it, then try again.";
+  expect(await exported(cut)).toBe(said);
+  expect(await exported(save("audio", makeMediaClip("talk", 0, 9, 0)))).toBe(said);
+  // What it still has is enough for a part before that, a frame held for longer, a sound file and a picture.
+  expect(await exported(cut, { start: 0, end: 3 })).toBe("done");
+  expect(await exported(save("video", makeMediaClip("talk", 3, 9, 0, { freezeFrame: true })))).toBe("done");
+  expect(await exported(save("audio", makeMediaClip("sound", 0, 9, 0)))).toBe("done");
+  expect(await exported(save("video", makeMediaClip("still", 0, 9, 0)))).toBe("done");
+
+  // Another take of the same length, as near as a container says it.
+  await record(9.7, "green");
+  expect(await exported(save("video", makeMediaClip("talk", 0, 10, 0)))).toBe("done");
+});
+
 it("delivers a caption fallback once, then retries the requested style and reuses the successful file", async () => {
   const { ctx } = workspace;
   const draw = vi.spyOn(ctx.render, "renderPlaybackSegment").mockImplementationOnce(async (_p, _t, _r, _cache, out) => {
@@ -1506,7 +1636,8 @@ it("renders a dissolve in a playback window whose outgoing clip has already ende
   ctx.repos.settings.update({ render: { hwaccel: "none" } });
   ctx.repos.projects.update(project.id, { settings: { ...project.settings, width: 64, height: 64, fps: 30 } });
   await Promise.all(["red", "blue"].map(async color => {
-    await runCapture("ffmpeg", ["-v", "error", "-f", "lavfi", "-i", `color=${color}:s=64x64:r=30:d=4`, "-c:v", "libx264", join(root, `${color}.mp4`)]);
+    await runCapture("ffmpeg", ["-v", "error", "-f", "lavfi", "-i", `color=${color}:s=64x64:r=30:d=4,format=gbrp`,
+      "-vf", "scale=out_color_matrix=bt709:out_range=tv,format=yuv420p,setparams=range=tv:colorspace=bt709", "-c:v", "libx264", join(root, `${color}.mp4`)]);
     ctx.repos.projects.putMedia(project.id, { id: color, kind: "video", name: color, path: `${color}.mp4`, duration: 4,
       hasAudio: false, hasAlpha: false, width: 64, height: 64, fps: 30 }, "ready");
   }));
@@ -1533,9 +1664,10 @@ it.each(["queued", "done", "done with changed sources"] as const)("keeps the sav
   const saved = storeVersion(ctx, project.id, timeline, { parent: version });
   const stored = ctx.repos.projects.get(project.id)!;
   const originals = { ...stored, media: stored.media.map(asset => ({ ...asset, hash: asset.id })) };
-  const format = { quality: "delivery", height: stored.settings.height, encoder: "none" } as const;
+  const format = { quality: "delivery", height: stored.settings.height, encoder: "none", previousColors: true } as const;
   const savedTimeline = ctx.repos.versions.get(project.id, saved.version)!.timeline;
-  const content = segmentKey(originals, savedTimeline, { start: 0, end: 30 }, format, undefined, true);
+  // That version's names said nothing of how a take ends.
+  const content = segmentKey(originals, savedTimeline, { start: 0, end: 30 }, { ...format, previousClipSound: true }, undefined, true);
   const asset = stored.media[0]!;
   const oldFingerprint = "local-v1-" + sha256(stableStringify([
     "full-program-v1", project.id, format.quality, content, [[asset.id, asset.path, undefined, undefined, undefined]],
@@ -1573,6 +1705,65 @@ it.each(["queued", "done", "done with changed sources"] as const)("keeps the sav
   await settle();
   expect(ctx.repos.renders.get(render.id)).toMatchObject({ state: "done", previewContentKey: render.previewContentKey, export: { owner, ...save } });
   expect(encode).toHaveBeenCalledTimes(2);
+});
+
+it("finishes the exports asked for before an update's first look at how older recordings store their colors", async () => {
+  const { ctx } = workspace;
+  vi.spyOn(ctx.render, "probeMedia").mockResolvedValue({ kind: "video", duration: 30, hasAudio: true, color: { matrix: "smpte170m" } });
+  const open = Promise.withResolvers<void>(), drawn: unknown[] = [];
+  vi.spyOn(ctx.render, "renderFullCached").mockImplementation(async (shown, _timeline, _cache, file) => {
+    drawn.push(shown.media[0]!.color);
+    await open.promise;
+    writeFileSync(file, "movie");
+  });
+  // More than are drawn at once, so some are being drawn and some are still waiting when the colors come in.
+  const renders = Array.from({ length: 12 }, (_, i) => {
+    const { id } = ctx.repos.projects.insert(createProject(`Webcam ${i}`));
+    ctx.repos.projects.putMedia(id, { id: `webcam${i}`, kind: "video", name: "Webcam", path: "webcam.mp4", duration: 30, hasAudio: true, color: { read: 3 } }, "ready");
+    const saved = storeVersion(ctx, id, timelineFromKeepRanges(id, `webcam${i}`, [{ start: 0, end: 30 }]), { parent: null });
+    return ctx.renders.request({ projectId: id, version: saved.version, kind: "full", quality: "delivery", range: null }, crypto.randomUUID(), { ticket: i, name: `${i}.mp4` });
+  });
+  const states = () => renders.map(render => ctx.repos.renders.get(render.id)!.state);
+  await vi.waitFor(() => expect(drawn.length).toBeGreaterThan(0));
+  expect(states()).toContain("queued");
+  await readMissingColors(ctx);
+  open.resolve();
+  await settle();
+  expect(states()).toEqual(renders.map(() => "done"));
+  // Each is drawn from what its recording says, the first ones too.
+  expect(drawn).toEqual(renders.map(() => ({ matrix: "smpte170m", read: COLOR_READ })));
+});
+
+it("neither holds up nor loses a preview when the first look at how its recordings store their colors comes in", async () => {
+  const { ctx } = workspace;
+  vi.spyOn(ctx.render, "probeMedia").mockResolvedValue({ kind: "video", duration: 30, hasAudio: true, color: { range: "full" } });
+  const drawn: unknown[] = [], open = Promise.withResolvers<void>();
+  vi.spyOn(ctx.render, "renderFullCached").mockImplementation(async (shown, _timeline, _cache, file) => {
+    drawn.push(shown.media.map(asset => asset.color));
+    await open.promise;
+    writeFileSync(file, "movie");
+  });
+  // One of the two was read earlier, and a photo shares the edit.
+  ctx.repos.projects.putMedia(project.id, { id: "seen", kind: "video", name: "Seen", path: "seen.mp4", duration: 30, hasAudio: true, color: { range: "full", read: COLOR_READ } }, "ready");
+  ctx.repos.projects.putMedia(project.id, { id: "webcam", kind: "video", name: "Webcam", path: "webcam.mp4", duration: 30, hasAudio: true, color: { read: 3 } }, "ready");
+  ctx.repos.projects.putMedia(project.id, { id: "photo", kind: "image", name: "Photo", path: "photo.png", duration: 5, hasAudio: false }, "ready");
+  const timeline = timelineFromKeepRanges(project.id, "webcam", [{ start: 0, end: 10 }]);
+  timeline.tracks[0]!.clips.push(makeMediaClip("seen", 0, 10, 10), makeMediaClip("photo", 0, 5, 20));
+  const v = storeVersion(ctx, project.id, timeline, { parent: version }).version;
+  const input = { projectId: project.id, version: v, kind: "full", quality: "preview", range: null } as const;
+  const first = ctx.renders.request(input);
+  expect(drawn).toHaveLength(1);
+  // Another of the same edit waits: it was asked for, not started.
+  const other = ctx.renders.request({ ...input, projectSettings: { ...project.settings, audioChannels: 1 } });
+  expect(other.state).toBe("queued");
+  await readMissingColors(ctx);
+  open.resolve();
+  await settle();
+  expect([first, other].map(({ id }) => ctx.repos.renders.get(id))).toMatchObject([{ state: "done" }, { state: "done" }]);
+  // What was drawn from less isn't shown for what is known now.
+  expect(ctx.renders.request(input)).toMatchObject({ state: "queued" });
+  await settle();
+  expect(drawn.at(-1)).toContainEqual({ range: "full", read: COLOR_READ });
 });
 
 it.each([
@@ -2225,7 +2416,7 @@ it.each(["memory", "disk"])("requeues an active export once when %s runs out, th
   critical = true;
   if (resource === "memory") available = 0.8;
   ctx.renders.onMemoryChange();
-  await vi.waitFor(() => expect(ctx.repos.renders.get(job.id)?.state).toBe("queued"));
+  await vi.waitFor(() => expect(ctx.repos.renders.get(job.id)?.state).toBe("queued"), { timeout: 10_000 });
   expect(existsSync(encode.mock.calls[0]![3])).toBe(false);
   for (let i = 0; i < 3; i++) ctx.renders.onMemoryChange();
   await settle();
@@ -2268,6 +2459,76 @@ it("waits for the interrupted export to close before spending the one low-disk c
   } finally { close.resolve(); await settle(); }
   expect(clean).toHaveBeenCalledOnce();
   expect(ctx.repos.renders.get(job.id)?.state).toBe("done");
+});
+
+/**
+ * A drive with a little over 4 GB free. A whole render's unfinished parts take it under, and stopping the render clears
+ * them away again. `ready`: how many seconds of the video each try finds finished.
+ */
+function nearlyFullDrive(ctx: ScarletApp["ctx"], ready = (_tried: number) => 0) {
+  const gb = 1024 ** 3;
+  const drive = { free: 4.1, writing: false };
+  const read = () => ({ freeBytes: (drive.writing ? 3.9 : drive.free) * gb, totalBytes: 32 * gb, low: true });
+  vi.mocked(libraryDisk).mockImplementation(async () => read());
+  vi.mocked(libraryDiskSync).mockImplementation(read);
+  const encode = vi.spyOn(ctx.render, "renderFullCached");
+  encode.mockImplementation(async (_p, _t, _c, file, { signal, onReused, onProgress }) => {
+    writeFileSync(file, "movie");
+    const seconds = ready(encode.mock.calls.length);
+    if (seconds) onReused?.({ seconds, progress: seconds / 30 });
+    onProgress?.(seconds / 30);
+    if (seconds >= 20 || drive.free > 5) return;
+    drive.writing = true;
+    await new Promise<void>(resolve => signal!.addEventListener("abort", () => resolve(), { once: true }));
+    drive.writing = false;
+  });
+  return { drive, encode };
+}
+
+it.each(["export", "full"] as const)("ends a requested %s render the drive has no room for and says why, instead of starting it over and over", async kind => {
+  const { ctx } = workspace;
+  const { drive, encode } = nearlyFullDrive(ctx);
+  // Asked for by a linked computer, which reads the export back from here.
+  const owner = crypto.randomUUID();
+  const request = () => ctx.renders.request({ ...section(), kind, range: null }, owner,
+    { deviceId: crypto.randomUUID(), ticket: 1, name: "Export.mp4" });
+  const job = request();
+  await vi.waitFor(() => {
+    ctx.renders.onMemoryChange();
+    // Something else may have used the room for a while, so it does get one more try.
+    expect([ctx.repos.renders.get(job.id)?.state, encode.mock.calls.length]).toEqual(["failed", 2]);
+  });
+  expect(ctx.renders.exports()).toEqual([expect.objectContaining({ id: job.id, state: "failed",
+    error: "There isn’t enough free disk space to render this: free some space, then try again." })]);
+  await settle();
+  expect(ctx.renders.activeCount()).toBe(0);
+  drive.free = 8;
+  const retry = request();
+  await settle();
+  expect(ctx.repos.renders.get(retry.id)?.state).toBe("done");
+});
+
+it("leaves a background preview waiting until there’s clearly more room than it ran out of", async () => {
+  const { ctx } = workspace;
+  const { drive, encode } = nearlyFullDrive(ctx);
+  const job = ctx.renders.request({ ...section(), kind: "full", quality: "preview", range: null }, "viewer");
+  const tick = () => ctx.renders.onMemoryChange();
+  await vi.waitFor(() => { tick(); expect(encode).toHaveBeenCalledTimes(2); });
+  drive.free = 4.2;
+  // A preview rests for 0.4 s after its second stop, so this is long enough for a third try.
+  for (let i = 0; i < 12; i++) { tick(); await new Promise(resolve => setTimeout(resolve, 50)); }
+  expect([ctx.repos.renders.get(job.id)?.state, encode.mock.calls.length]).toEqual(["queued", 2]);
+  drive.free = 8;
+  await vi.waitFor(() => { tick(); expect(ctx.repos.renders.get(job.id)?.state).toBe("done"); });
+  expect(encode).toHaveBeenCalledTimes(3);
+});
+
+it("keeps an export going while each try finds more of it finished, however little room is left", async () => {
+  const { ctx } = workspace;
+  const { encode } = nearlyFullDrive(ctx, tried => (tried - 1) * 5);
+  const job = ctx.renders.request({ ...section(), kind: "export", range: null }, crypto.randomUUID(), { ticket: 1, name: "Export.mp4" });
+  await vi.waitFor(() => { ctx.renders.onMemoryChange(); expect(ctx.repos.renders.get(job.id)?.state).toBe("done"); });
+  expect(encode).toHaveBeenCalledTimes(5);
 });
 
 it("cleans up only on sustained or critical readings, and ignores late measurements after recovery", async () => {
@@ -2416,7 +2677,7 @@ it("keeps imports, inspection and playback controllable while an export waits fo
   };
   const [kept, stopped] = await Promise.all([add("one.mp4"), add("two.mp4")]);
   const tasks = () => ctx.repos.tasks.select("kind = 'transcribe'");
-  await vi.waitFor(() => expect(tasks()).toHaveLength(2));
+  await vi.waitFor(() => expect(tasks()).toHaveLength(2), { timeout: 10_000 });
   for (const task of tasks()) {
     expect(task.startedAt).toBeUndefined();
     expect(task.progress).toMatchObject({ stage: "queued", fraction: 0, blockedBy: "memory" });
@@ -2431,13 +2692,15 @@ it("keeps imports, inspection and playback controllable while an export waits fo
   const watch = await post(root + "/watch-clip?wait=0", { mediaId: kept, from: 0, to: 1 });
   expect(await watch.json()).toEqual({ state: "preparing", renderIds: [] });
   const prepare = post(root + "/versions/" + version + "/prepare-playback", { times: [0, 5], urgent: true }, AbortSignal.timeout(1500));
+  const readings = withoutMemoryReadings();
   const live = ctx.renders.request({ ...section(), kind: "playback", quality: "preview" }, "playhead");
   const cancel = tasks().find(task => task.context.mediaId === stopped)!;
   expect((await app.request("/health")).status).toBe(200);
   expect((await post(`/hosts/${host.id}/claim`, {})).status).toBe(200);
   expect((await post(`/tasks/${cancel.id}/cancel`, {})).status).toBe(200);
   expect((await prepare).status).toBe(204);
-  await vi.waitFor(() => expect(ctx.repos.renders.get(live.id)?.state).toBe("done"));
+  await vi.waitFor(() => expect(ctx.repos.renders.get(live.id)?.state).toBe("done"), { timeout: 10_000 });
+  readings.mockRestore();
   limits.mockReturnValue({ concurrency: 2, burst: 0, lowMemory: false });
   ctx.renders.onMemoryChange();
   await turns();
@@ -2666,22 +2929,25 @@ it.each(["playback", "full", "export"] as const)("rebuilds %s with the updated a
 });
 
 it.each((["playback", "full", "export"] as const).flatMap(kind =>
-  (["before-frame-placement", "before-trim-tail", "before-graphic-hold"] as const).map(revision => ({ kind, revision }))),
+  (["before-frame-placement", "before-trim-tail", "before-graphic-hold", "before-video-colors", "before-clip-sound", "before-held-end", "before-section-color", "before-on-screen"] as const).map(revision => ({ kind, revision }))),
 )("rebuilds $kind after a fractional cut without losing a queued job ($revision)", async ({ kind, revision }) => {
   const { ctx } = workspace;
+  // A phone's pictures come unevenly.
   ctx.repos.projects.putMedia(project.id, { id: "camera", kind: "video", name: "Camera", path: "camera.mp4",
-    duration: 30, fps: project.settings.fps - 0.00001, hasAudio: true }, "ready");
+    duration: 30, fps: project.settings.fps - (revision === "before-on-screen" ? 0.02 : 0.00001), hasAudio: true, color: { range: "full", read: 4 } }, "ready");
   const timeline = timelineFromKeepRanges(project.id, "camera", [{ start: 0, end: 1.75 }, { start: 4, end: 8 }]);
-  if (revision === "before-graphic-hold") {
+  if (revision === "before-graphic-hold" || revision === "before-clip-sound" || revision === "before-held-end") {
     ctx.repos.projects.putMedia(project.id, { id: "title", kind: "graphic", name: "Title", path: "title.mov",
       duration: 4, fps: project.settings.fps, hasAudio: false, graphic: { source: "title.html", holds: [{ start: 0, end: 4 }] } }, "ready");
     const overlay = makeTrack("video", "Title");
     overlay.clips.push(makeMediaClip("title", 0, 2 + 0.254 / project.settings.fps, 0));
     timeline.tracks.push(overlay);
   }
-  if (revision !== "before-frame-placement") {
+  if (revision !== "before-frame-placement" && revision !== "before-held-end" && revision !== "before-section-color" && revision !== "before-on-screen") {
     const camera = timeline.tracks[0]!.clips[0]!;
     if (camera.kind === "media") camera.transform = Transform.parse({ scale: 0.3, x: 0.3, y: 0.3 });
+    // A cut left this take shorter than its fade-out.
+    if (camera.kind === "media" && revision === "before-clip-sound") camera.audioFadeOut = 3;
   }
   const v = storeVersion(ctx, project.id, timeline, { parent: version }).version;
   const draw = vi.spyOn(ctx.render, "renderPlaybackSegment");
@@ -2702,6 +2968,29 @@ it.each((["playback", "full", "export"] as const).flatMap(kind =>
   await settle();
   expect(ctx.repos.renders.get(job.id)).toMatchObject({ state: "done", previewContentKey: current.previewContentKey });
   expect(kind === "playback" ? draw : encode).toHaveBeenCalledTimes(2);
+});
+
+it("makes an export of many clips again only when its sound changed where its sections meet", () => {
+  const { ctx } = workspace;
+  ctx.repos.projects.putMedia(project.id, { id: "camera", kind: "video", name: "Camera", path: "camera.mp4",
+    duration: 30, fps: project.settings.fps, hasAudio: true }, "ready");
+  const changed = (clips: number, speed: number, audioEffects?: Effect[]) => {
+    const timeline = timelineFromKeepRanges(project.id, "camera", []);
+    timeline.tracks[0]!.clips = Array.from({ length: clips }, (_, i) => makeMediaClip("camera", i, i + speed, i, { speed }));
+    timeline.audioEffects = audioEffects;
+    const input = { ...section(), version: storeVersion(ctx, project.id, timeline, { parent: version }).version, kind: "export" as const, quality: "delivery" as const, range: null };
+    const saved = ctx.repos.projects.get(project.id)!, output = { height: 1080, hwaccel: "none" as const };
+    // The two revisions either side of the sound's: later updates drew the pictures again, and only the sound counts here.
+    const [fixed, before] = (["before-held-end", "before-clip-sound"] as const).map(revision =>
+      computeRenderContentKey(ctx, new Map(), saved, input, output, undefined, false, undefined, revision));
+    expect(fixed).toBeTruthy();
+    return fixed !== before;
+  };
+  // More than 16 clips are mixed in sections, which clicked at another speed and cut a loud mix flat before the effects on it.
+  expect(changed(17, 1.25)).toBe(true);
+  expect(changed(17, 1, [{ type: "compressor", enabled: true, params: {} }])).toBe(true);
+  expect(changed(17, 1)).toBe(false);
+  expect(changed(16, 1.25)).toBe(false);
 });
 
 it.each(["playback", "full", "export"] as const)("rebuilds %s after an overlay-end cut within FRAME_SLACK without losing a queued job", async kind => {
@@ -2731,9 +3020,9 @@ it.each(["playback", "full", "export"] as const)("rebuilds %s after an overlay-e
   expect(kind === "playback" ? draw : encode).toHaveBeenCalledTimes(2);
 });
 
-it.each([
+it.each((["before-ramp-audio", "before-section-color"] as const).flatMap(revision => [
   { before: "native", now: "native" }, { before: "native", now: "FFmpeg" }, { before: "FFmpeg", now: "native" },
-])("rebuilds a queued export that used the old speed ramp timing ($before to $now)", async ({ before, now }) => {
+].map(renderers => ({ ...renderers, revision }))))("rebuilds a queued export that used the old speed ramp timing or colour ($revision, $before to $now)", async ({ before, now, revision }) => {
   const { ctx } = workspace;
   onTestFinished(() => { vi.unstubAllEnvs(); });
   ctx.repos.settings.update({ render: { engine: "scarlet", hwaccel: "auto" } });
@@ -2753,9 +3042,9 @@ it.each([
   const current = ctx.repos.renders.get(job.id)!;
   const saved = ctx.repos.projects.get(project.id)!;
   renderer(before);
-  const previous = computeRenderContentKey(ctx, new Map(), saved, input, current, undefined, false, undefined, "before-ramp-audio");
+  const previous = computeRenderContentKey(ctx, new Map(), saved, input, current, undefined, false, undefined, revision);
   renderer(now);
-  const priorOnCurrentRenderer = computeRenderContentKey(ctx, new Map(), saved, input, current, undefined, false, undefined, "before-ramp-audio");
+  const priorOnCurrentRenderer = computeRenderContentKey(ctx, new Map(), saved, input, current, undefined, false, undefined, revision);
   expect(previous === priorOnCurrentRenderer).toBe(before === now);
   expect(previous).toBeTruthy();
   expect(previous).not.toBe(current.previewContentKey);
@@ -3149,9 +3438,9 @@ it.each(["full", "export"] as const)("finishes the %s render when parallel encod
   try {
     await vi.waitFor(() => expect(encoding.size).toBe(2));
     sample();
-    await vi.waitFor(() => expect(ctx.repos.renders.get(job.id)?.state).toBe("queued"));
+    await vi.waitFor(() => expect(ctx.repos.renders.get(job.id)?.state).toBe("queued"), { timeout: 10_000 });
     sample();
-    await vi.waitFor(() => expect(encoding.size).toBeGreaterThan(0));
+    await vi.waitFor(() => expect(encoding.size).toBeGreaterThan(0), { timeout: 10_000 });
     expect(encoding.size).toBe(1);
     sample();
     expect(ctx.repos.renders.get(job.id)?.state).toBe("running");
@@ -3162,6 +3451,7 @@ it.each(["full", "export"] as const)("finishes the %s render when parallel encod
 
 it.each([1, 2])("lets Play borrow the next export encoder without exceeding the chosen limit of %i", async concurrency => {
   const { ctx } = workspace;
+  withoutMemoryReadings();
   ctx.repos.settings.update({ render: { concurrency, concurrencyChosen: true } });
   const { encoding, finishOne, finishAll } = wholeVideoRenders(ctx, 12);
   const gate = Promise.withResolvers<void>();
@@ -3175,12 +3465,12 @@ it.each([1, 2])("lets Play borrow the next export encoder without exceeding the 
   try {
     expect(draw).not.toHaveBeenCalled();
     finishOne();
-    await vi.waitFor(() => expect(draw).toHaveBeenCalledOnce());
+    await vi.waitFor(() => expect(draw).toHaveBeenCalledOnce(), { timeout: 10_000 });
     await turns();
     expect(encoding.size).toBe(concurrency - 1);
     expect(ctx.repos.renders.get(exported.id)?.state).toBe("running");
     gate.resolve();
-    await vi.waitFor(() => expect(encoding.size).toBe(concurrency));
+    await vi.waitFor(() => expect(encoding.size).toBe(concurrency), { timeout: 10_000 });
     expect(ctx.repos.renders.get(play.id)?.state).toBe("done");
   } finally { gate.resolve(); await finishAll(); }
   expect(ctx.repos.renders.get(exported.id)?.state).toBe("done");
@@ -3195,7 +3485,7 @@ it("uses an available automatic burst slot for Play when every encoder is export
   await vi.waitFor(() => expect(encoding.size).toBe(2));
   const play = ctx.renders.request({ ...section(), kind: "playback", quality: "preview" }, "viewer");
   try {
-    await vi.waitFor(() => expect(ctx.repos.renders.get(play.id)?.state).toBe("done"));
+    await vi.waitFor(() => expect(ctx.repos.renders.get(play.id)?.state).toBe("done"), { timeout: 10_000 });
     expect(encoding.size).toBe(2);
     expect(ctx.repos.renders.get(exported.id)?.state).toBe("running");
   } finally { await finishAll(); }

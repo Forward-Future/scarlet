@@ -3,7 +3,7 @@ import { cors } from "hono/cors";
 import { matchedRoutes } from "hono/route";
 import type { ContentfulStatusCode } from "hono/utils/http-status";
 import { ZodError } from "zod/v3";
-import { MissingFilterError } from "@scarlet/render";
+import { GraphicPageError, MissingFilterError } from "@scarlet/render";
 import { OpError, TimelinePlanningError } from "@scarlet/timeline";
 import { authMiddleware, type AppEnv } from "./auth.js";
 import { createContext, noteEngineStart, type Ctx, type ServerOptions } from "./context.js";
@@ -52,11 +52,13 @@ import { taskRoutes } from "./routes/tasks.js";
 import { continueReadyRuns, recoverTasks, wireContinueWhenReady } from "./services/taskRecovery.js";
 import { sweepLeftovers } from "./services/leftovers.js";
 import { syncLinkedMediaAllowlist } from "./services/mediaPath.js";
+import { mendLuts } from "./services/luts.js";
+import { mendTransitionPacks } from "./services/transitions.js";
 import { recoverSourcePreviews } from "./services/sourcePreviews.js";
 import { recoverIngestInBackground, recoverUrlImports, resumeImportsInBackground } from "./services/ingest.js";
 import { holdTranscriptions } from "./services/transcription.js";
 import { recoverLearnVideos } from "./services/learn.js";
-import { recoverYouTubeUploads } from "./services/youtubePublish.js";
+import { followCancelledUploads, recoverYouTubeUploads } from "./services/youtubePublish.js";
 import { timelineRoutes } from "./routes/timeline.js";
 import { perceptionRoutes } from "./routes/perception.js";
 import { foldStrandedPasses, reconcileRenderingChanges, recordLeftOutFootage, retireLeftoverPasses, wireChangeRenderCompletion } from "./services/changes.js";
@@ -66,7 +68,7 @@ import { wireHostExportCompletion } from "./devices/export.js";
 import { recoverInterruptedRenders } from "./libraryRecovery.js";
 import { RenderQueue } from "./services/renderQueue.js";
 import { migrateQuickActions } from "./services/migrateQuickActions.js";
-import { addCommandHeaders, retireMergedSkills, migrateGlobalSkills, seedSkillList, seedSkills } from "./services/skills.js";
+import { addCommandHeaders, mendSummaries, retireMergedSkills, migrateGlobalSkills, seedSkillList, seedSkills } from "./services/skills.js";
 import { migrateDialogueSettings } from "./services/migrateDialogueSettings.js";
 import { BUNDLED_SKILLS } from "./bundledSkills.js";
 import { featureForRequest } from "@scarlet/shared";
@@ -171,6 +173,10 @@ export function createApp(options: ServerOptions): ScarletApp {
   } catch (err) {
     ctx.log(`[storage] couldn’t refresh linked media allow-list: ${(err as Error).message}`);
   }
+  // A power cut can have left either list damaged. Reading the files it named takes a moment, so nothing here waits for it.
+  for (const mend of [mendLuts, mendTransitionPacks]) void ctx.track(mend(ctx).catch(err => {
+    if (!ctx.shutdown.aborted) ctx.log(`[storage] couldn’t put a damaged list right: ${(err as Error).message}`);
+  }));
   wireContinueWhenReady(ctx);
   continueReadyRuns(ctx);
   // Another desktop engine can trash or pause a project in the shared library.
@@ -185,6 +191,7 @@ export function createApp(options: ServerOptions): ScarletApp {
     for (const [id, worker] of ctx.transcriptions) {
       if (ctx.repos.tasks.get(id)?.state !== "running") worker.controller.abort();
     }
+    followCancelledUploads(ctx);
     const stopped = ctx.db.prepare("SELECT id, deleted_at FROM projects WHERE deleted_at IS NOT NULL OR media_paused = 1").all() as
       Array<{ id: string; deleted_at: string | null }>;
     for (const row of stopped) {
@@ -254,6 +261,7 @@ export function createApp(options: ServerOptions): ScarletApp {
   addCommandHeaders(ctx);
   migrateDialogueSettings(ctx);
   retireMergedSkills(ctx);
+  mendSummaries(ctx);
   migrateDialogueOperations(ctx);
   // After the runs a quit cut short are back in line, and after the dialogue operations they're read by are known. A
   // repair of an earlier build's leftovers, so it never keeps Scarlet from starting.
@@ -278,6 +286,10 @@ export function createApp(options: ServerOptions): ScarletApp {
     // The FFmpeg in use can't do what was asked. The message says what to install; no path, no FFmpeg output.
     if (err instanceof MissingFilterError) {
       return c.json({ error: { code: "ffmpeg_missing_filter", message: err.message, details: { filter: err.filter } } }, 422);
+    }
+    // A graphic's own page failed. Its writer can fix it when told why, and which files the page couldn't load.
+    if (err instanceof GraphicPageError) {
+      return c.json({ error: { code: "graphic_page_failed", message: [err.message, ...err.problems].join("\n") } }, 422);
     }
     if (err instanceof TimelinePlanningError) {
       return c.json({ error: { code: "timeline_limit", message: err.message } }, 422);

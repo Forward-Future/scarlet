@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { heldForFiles, locatedSpot, projectQueue, requestText, type FilesOnTheWay, type QueueHold, type QueueWait, type SpotRangeMapper, type Task } from "@scarlet/shared";
 import type { Change, TimeRange } from "@scarlet/timeline";
 import { clock, pct } from "../../lib/format";
-import { waitingToStart } from "../../lib/requestRuns";
+import { reconnectingUntil, STARTING_MS, waitingToStart } from "../../lib/requestRuns";
 import type { OpenPass } from "./types";
 import { useFilesOnTheWay } from "./workspaceHooks";
 
@@ -13,8 +13,7 @@ export function pendingSpotLabel(task: Task): string {
   if (!stripped) return raw || "New edit";
   return `${stripped.charAt(0).toUpperCase()}${stripped.slice(1)}`;
 }
-/** How long a request nothing holds back reads "Starting…" before it says it waits for an agent to be free. */
-export const STARTING_MS = 15_000;
+export { STARTING_MS };
 /** Why a request waits for the one it starts after, said after its name ("Starts after 2:44, which …"). */
 function holdReason(hold: QueueHold, wholeAhead: boolean): string {
   switch (hold.why) {
@@ -87,7 +86,7 @@ function afterRequest(hold: QueueHold, next: boolean, at: number | undefined, cu
 function requestStatus(task: Task, now: number, wait: Wait | undefined, files: FilesOnTheWay[]): Status | undefined {
   if (task.rewordingUntil && Date.parse(task.rewordingUntil) > now) return undefined;
   if (wait) return wait.question && wait.words ? { word: wait.words, short: wait.words, line: wait.hint } : undefined;
-  if (task.retryAfter) return { word: "Reconnecting…", short: "Reconnecting…", line: "Connection lost. Trying again…" };
+  if (now < reconnectingUntil(task)) return { word: "Reconnecting…", short: "Reconnecting…", line: "Connection lost. Trying again…" };
   if (files.length) {
     const total = files.reduce((sum, f) => sum + f.total, 0), sent = files.reduce((sum, f) => sum + f.sent, 0);
     return { word: "Waiting for files", short: total ? `Waiting for files · ${pct(Math.min(sent / total, 0.99))}` : "Waiting for files",
@@ -115,11 +114,10 @@ export function useWorkspaceQueue({ projectId, tasks, changes, rootOf, mapSpot, 
   });
   const files = useFilesOnTheWay(projectId, drafting || unblocked.some(task => heldForFiles(task, [{ since: "" }]).length));
 
-  // Change “Starting…” to “Waiting for an agent” even when nothing else redraws the workspace.
+  // Change “Starting…” and “Reconnecting…” to “Waiting for an agent” even when nothing else redraws the workspace.
   const [now, setNow] = useState(() => Date.now());
   let nextEnd: number | undefined;
-  for (const task of unblocked) {
-    const end = startingUntil(task);
+  for (const end of [...unblocked.map(startingUntil), ...[...blockers.values()].map(({ task }) => reconnectingUntil(task))]) {
     if (end > now && (nextEnd === undefined || end < nextEnd)) nextEnd = end;
   }
   useEffect(() => {

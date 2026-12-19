@@ -13,7 +13,7 @@ const dispatch = {
   html_url: "https://github.com/Forward-Future/scarlet/actions/runs/73",
 };
 
-function makeFixture({ runs = [], jobs = [], issues = [], latestRelease = null } = {}) {
+function makeFixture({ runs = [], jobs = [], issues = [], latestRelease = null, refuseRerun } = {}) {
   const calls = [];
   const state = { issues: structuredClone(issues), reruns: [] };
   const fetchImpl = async (url, { method = "GET", body } = {}) => {
@@ -31,6 +31,7 @@ function makeFixture({ runs = [], jobs = [], issues = [], latestRelease = null }
     }
     if (method === "GET" && route === "/issues") return Response.json(state.issues.filter(i => i.state === "open"));
     if (method === "POST" && route.endsWith("/rerun-failed-jobs")) {
+      if (refuseRerun) return Response.json({ message: refuseRerun }, { status: 403 });
       state.reruns.push(route);
       return new Response(null, { status: 201 });
     }
@@ -88,6 +89,15 @@ test("auto-reruns failed jobs once on first Desktop failure or timeout", async (
     assert.deepEqual(fx.state.reruns, ["/actions/runs/73/rerun-failed-jobs"]);
     assert.equal(fx.state.issues.length, 0);
   }
+});
+
+test("a run another watchdog has just restarted needs nothing more, but any other refusal is an error", async () => {
+  // On 2026-12-14 two watchdogs ran three seconds apart, and GitHub's list of runs still showed the second one the failed attempt.
+  const restarted = makeFixture({ runs: [dispatch], refuseRerun: "This workflow is already running" });
+  assert.deepEqual(await restarted.run(dispatch), { action: "noop", reason: "already-running" });
+  assert.equal(restarted.state.issues.length, 0);
+  const refused = makeFixture({ runs: [dispatch], refuseRerun: "Resource not accessible by integration" });
+  await assert.rejects(refused.run(dispatch), /returned 403: .*Resource not accessible by integration/);
 });
 
 test("cancelling an authorized dispatch does not restart it", async () => {

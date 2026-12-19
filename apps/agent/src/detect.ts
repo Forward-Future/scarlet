@@ -5,13 +5,13 @@
  * endpoint) are asked over the network (`providers.ts`).
  */
 import type { ProvidersConfig } from "./config.js";
-import { acquireGeminiAuthGate } from "./geminiAuthGate.js";
+import { geminiAuthTurn } from "./geminiAuthGate.js";
 import { discoverModels, MODEL_ID, ModelCatalogError, type CliAgent } from "./modelCatalog.js";
 import { detectProviders, resolveProviders, type FetchFn } from "./providers.js";
 import { stopCliTree } from "./processTree.js";
 import { agyLogShowsAuthenticated, agyLogShowsNetworkError, captureLogSnapshot, isNetworkError } from "./runners/geminiOffline.js";
+import { CLI_TELEMETRY_OFF, errMsg, resolveCli } from "./runners/spawn.js";
 import { isAuthError } from "./runners/types.js";
-import { CLI_TELEMETRY_OFF, errMsg } from "./runners/spawn.js";
 import { spawn } from "node:child_process";
 import { constants } from "node:fs";
 import { access, readFile, stat } from "node:fs/promises";
@@ -33,8 +33,8 @@ export type ExecFn = (file: string, args: string[], opts?: { timeoutMs?: number;
 
 const WIN_EXTS = [".exe", ".cmd", ".bat", ".com"];
 
-/** Find an executable on PATH. On Windows also tries PATHEXT-style suffixes (.exe, .cmd, .bat). */
-export async function findOnPath(name: string, env: NodeJS.ProcessEnv = process.env): Promise<string | null> {
+/** Every copy of an executable on PATH, in order. On Windows also tries PATHEXT-style suffixes (.exe, .cmd, .bat). */
+export async function* copiesOnPath(name: string, env: NodeJS.ProcessEnv = process.env): AsyncGenerator<string> {
   const isWin = process.platform === "win32";
   const dirs = (env.PATH ?? env.Path ?? "").split(delimiter).filter(Boolean);
   if (name === "opencode" && (env.HOME || env.USERPROFILE)) dirs.push(join((env.HOME || env.USERPROFILE)!, ".opencode", "bin"));
@@ -48,12 +48,17 @@ export async function findOnPath(name: string, env: NodeJS.ProcessEnv = process.
       try {
         if (!(await stat(p)).isFile()) continue;
         if (!isWin) await access(p, constants.X_OK);
-        return p;
       } catch {
-        /* keep looking */
+        continue;
       }
+      yield p;
     }
   }
+}
+
+/** Find an executable on PATH: the first copy there, whatever it is. A run starts the one `resolveCli` picks. */
+export async function findOnPath(name: string, env: NodeJS.ProcessEnv = process.env): Promise<string | null> {
+  for await (const file of copiesOnPath(name, env)) return file;
   return null;
 }
 
@@ -123,7 +128,7 @@ export interface DetectOptions {
   home?: string;
   exec?: ExecFn;
   catalog?: typeof discoverModels;
-  /** Resolve a CLI path; defaults to PATH lookup. */
+  /** Resolve a CLI path; defaults to the copy on PATH a run would start. */
   find?: (name: string) => Promise<string | null>;
   /** Model override per agent (from config). */
   models?: Partial<Record<string, string>>;
@@ -281,7 +286,8 @@ export async function detectGemini(o: DetectCtx): Promise<AgentAvailability> {
   // fresh `~/.gemini/antigravity-cli/log/` output so an offline network error isn't mistaken for a sign-out.
   const geminiHome = join(o.env.HOME || o.env.USERPROFILE || o.home, ".gemini");
   const modelsProbe = async () => {
-    const release = await acquireGeminiAuthGate();
+    const release = await geminiAuthTurn();
+    if (!release) return undefined;
     try {
       const logsBefore = await captureLogSnapshot(geminiHome);
       const st = await o.exec(path, ["models"]).catch(() => null);
@@ -289,15 +295,18 @@ export async function detectGemini(o: DetectCtx): Promise<AgentAvailability> {
       const logAuthed = st ? await agyLogShowsAuthenticated(geminiHome, logsBefore) : false;
       return { st, logOffline, logAuthed };
     } finally {
-      if (typeof release === "function") release();
+      release();
     }
   };
-  const [v, { st, logOffline, logAuthed }] = await Promise.all([
+  const [v, models] = await Promise.all([
     o.exec(path, ["--version"]),
     modelsProbe(),
   ]);
   const version = parseVersion(v.stdout + v.stderr);
   const agent = { id: "gemini", installed: true, version } as const;
+  // Nobody could ask. A key in the environment says nothing then: it may sit beside a Google account.
+  if (!models) return agent;
+  const { st, logOffline, logAuthed } = models;
   const timedOut = Boolean(st?.timedOut) || (st !== null && st.code === null && st.stderr.trim().toLowerCase() === "timed out");
   const out = st ? `${st.stdout}\n${st.stderr}`.toLowerCase() : "";
   const authPrompt = /not logged in|authentication required|unauthenticated|not authenticated|sign in|please login|run agy/.test(out);
@@ -328,19 +337,27 @@ export async function detect(opts: DetectOptions = {}): Promise<AgentAvailabilit
   const env = opts.env ?? process.env;
   // Probe the CLIs without API-key vars so their status reflects the subscription sign-in.
   const probeEnv = stripVars(env, [...apiKeyVars("claude"), ...apiKeyVars("codex"), ...apiKeyVars("gemini")]);
+  const log = opts.log ?? ((msg: string) => console.error(`[scarlet-agent] ${msg}`));
+  // The copy a run would start, so a CLI shown as ready is one Scarlet can launch.
+  const find = (name: string) => resolveCli(name, undefined, env).catch(async (err) => {
+    if (await findOnPath(name, env)) log(errMsg(err));
+    return null;
+  });
   const o = {
     env,
     home: opts.home ?? homedir(),
     exec: opts.exec ?? ((file: string, args: string[], x?: { timeoutMs?: number }) => defaultExec(file, args, { ...x, env: probeEnv })),
-    find: opts.find ?? ((name: string) => findOnPath(name, env)),
+    find: opts.find ?? find,
   };
-  const log = opts.log ?? ((msg: string) => console.error(`[scarlet-agent] ${msg}`));
   const claude = detectClaude(o);
   // The providers are asked over the network beside the CLI checks; they run through Claude Code, so need it installed.
   const extras = detectProviders(resolveProviders(opts.providers, env), opts.fetch ?? globalThis.fetch, claude.then((c) => c.installed, () => false));
   const results = await Promise.all([claude, detectCodex(o), detectGemini(o), detectOpenCode(o)]);
   const clis = await Promise.all(results.map(async (r) => {
-    const path = r.installed && r.loggedIn !== false ? await o.find(cliBinary(r.id)) : null;
+    // Gemini lists its models for a key too: with one there, they can't say which sign-in a check that got no turn would
+    // have found.
+    const unconfirmed = r.id === "gemini" && r.loggedIn === undefined && hasApiKey("gemini", env);
+    const path = r.installed && r.loggedIn !== false && !unconfirmed ? await o.find(cliBinary(r.id)) : null;
     let resolved: Partial<AgentAvailability> = {};
     const catalog = path ? await (opts.catalog ?? discoverModels)(r.id as CliAgent, path, runnerEnv(r.id, results, env)).catch((err) => {
       if (err instanceof ModelCatalogError) {

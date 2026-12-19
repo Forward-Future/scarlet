@@ -192,12 +192,19 @@ it("does not return an older take if the shared recording was replaced with the 
 
 
 it("recovers a recording indexed by an earlier release without either change stamp", async () => {
-  const { ctx, privateFile, list, blockMovies } = await previousTransfer();
-  ctx.db.exec("UPDATE folder_video_meta SET ctime_ms = NULL");
+  const { ctx, privateFile, sharedFile, bytes, list, blockMovies } = await previousTransfer();
+  const date = new Date("2026-12-01T12:00:00Z");
+  utimesSync(sharedFile, date, date);
+  ctx.db.prepare("UPDATE folder_video_meta SET ctime_ms = NULL, mtime_ms = ?").run(date.getTime());
   blockMovies();
   const [take] = await list();
-  const selected = await withFolderVideo(ctx, take!.id, undefined, async (_, path) => path);
-  expect(selected).toBe(privateFile);
+  const selected = () => withFolderVideo(ctx, take!.id, undefined, async (_, path) => path);
+  expect(await selected()).toBe(privateFile);
+
+  // Only the change time since it was chosen tells that this is another recording.
+  writeFileSync(sharedFile, Buffer.alloc(bytes.length));
+  utimesSync(sharedFile, date, date);
+  await expect(selected()).rejects.toMatchObject({ status: 404 });
 });
 
 it("previews and imports a legacy transfer after the last project copy was purged", async () => {
@@ -286,6 +293,42 @@ it("shares a folder permission error across concurrent listings without hiding o
   copyFileSync(clip, join(extra, "Other.mp4"));
   ctx.repos.settings.update({ remoteVideoFolders: [extra] });
   expect((await list()).map(video => video.name)).toEqual(["Other.mp4"]);
+});
+
+it.each([["doesn’t answer", "didn’t respond in time"], ["refuses access", "permission"]])("says that a shared folder is missing from the list when it %s", async (problem, said) => {
+  const { root, ctx, rawList, clip } = await previousTransfer();
+  const extra = join(root, "Other footage");
+  mkdirSync(extra);
+  copyFileSync(clip, join(extra, "Other.mp4"));
+  ctx.repos.settings.update({ remoteVideoFolders: [extra] });
+  const listing = async () => await (await rawList()).json() as LibraryMediaResponse;
+  expect(await listing()).not.toHaveProperty("folderWarning");
+  if (problem === "refuses access") Object.assign(failure, { operation: "readdir", path: extra, code: "EACCES" });
+  else Object.assign(stalled, { folder: extra, gate: Promise.withResolvers<void>() });
+  const { folderVideos, folderWarning } = await listing();
+  expect(folderVideos!.map(video => video.name)).toEqual(["Take.mp4"]);
+  expect(folderWarning).toContain(said);
+});
+
+it("doesn't warn of a closed folder inside a shared one, unless there is nothing else or a video in it was chosen", async () => {
+  const { root, app, ctx, peer, rawList, clip } = await previousTransfer();
+  const drive = join(root, "Drive"), day = join(drive, "Day 2"), other = join(root, "Other drive");
+  for (const dir of [day, join(other, "Private"), join(other, "lost+found")]) mkdirSync(dir, { recursive: true });
+  for (const file of [join(drive, "Take 1.mp4"), join(day, "Take 2.mp4")]) copyFileSync(clip, file);
+  const listing = async (shared: string, closed = "") => {
+    ctx.repos.settings.update({ remoteVideoFolders: [shared] });
+    Object.assign(failure, { operation: "readdir", path: closed, code: "EACCES" });
+    const { folderVideos, folderWarning } = await (await rawList()).json() as LibraryMediaResponse;
+    return { videos: folderVideos!, names: folderVideos!.map(video => video.name).sort(), folderWarning };
+  };
+  const chosen = (await listing(drive)).videos.find(video => video.name === "Take 2.mp4")!;
+  // Another user's folder never opens. The rest of the list is complete.
+  expect(await listing(drive, day)).toMatchObject({ names: ["Take 1.mp4", "Take.mp4"], folderWarning: undefined });
+  const check = await app.request(`/api/storage/folder-videos/${chosen.id}/check`, { headers: peer });
+  expect(await check.json()).toMatchObject({ error: { code: "video_folder_permission" } });
+  expect(await listing(other, join(other, "Private"))).toMatchObject({ names: ["Take.mp4"], folderWarning: expect.stringContaining("permission") });
+  // Linux makes this one on every drive, for root alone.
+  expect(await listing(other, join(other, "lost+found"))).toMatchObject({ names: ["Take.mp4"], folderWarning: undefined });
 });
 
 it("distinguishes a blocked parent folder from a changed selection", async () => {

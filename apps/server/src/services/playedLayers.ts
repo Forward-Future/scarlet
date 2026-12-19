@@ -98,7 +98,8 @@ function sound(clip: MediaClip, track: Track): PlayedLayer {
 }
 
 function caption(clip: Extract<Clip, { kind: "caption" }>, track: Track): PlayedLayer {
-  const local = (t: number) => +(t - clip.timelineIn).toFixed(3);
+  // A cut before the caption leaves a rounding error in its times. The hair makes half a millisecond round the same way with it.
+  const local = (t: number) => Math.round((t - clip.timelineIn) * 1000 + 1e-6) / 1000;
   return {
     as: "caption", clip,
     what: stableStringify({ text: clip.text, style: { ...track.captionStyle, ...clip.style }, words: clip.words?.map(w => [w.text, local(w.start), local(w.end)]) }),

@@ -141,16 +141,27 @@ func prune(dir *os.Root, keep []string) error {
 	}
 	for _, entry := range entries {
 		name := entry.Name()
+		info, err := dir.Lstat(name)
+		if errors.Is(err, os.ErrNotExist) {
+			continue // An export being written keeps a file here for a moment.
+		}
+		if err != nil {
+			return err
+		}
 		preserve := false
 		var nested []string
 		for _, path := range keep {
-			if path == name {
+			first, rest, inside := strings.Cut(path, string(filepath.Separator))
+			// Most Mac and Windows disks open an entry under other spellings
+			// of its name, so ask the disk which one the export is in.
+			if named, err := dir.Lstat(first); err != nil || !os.SameFile(info, named) {
+				continue
+			}
+			if !inside {
 				preserve = true
 				break
 			}
-			if rest, ok := strings.CutPrefix(path, name+string(filepath.Separator)); ok {
-				nested = append(nested, rest)
-			}
+			nested = append(nested, rest)
 		}
 		if preserve {
 			continue

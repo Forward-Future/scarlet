@@ -9,8 +9,9 @@ import { openCheckedFile } from "../headless.js";
 import { fileIdentity, fileImportId } from "./requestedMedia.js";
 
 /** All approved local imports check the same file and permission again before the library write. */
-export function checkedFile(path: string, identity: Awaited<ReturnType<typeof fileIdentity>>, check: () => void) {
+export function checkedFile(identity: Awaited<ReturnType<typeof fileIdentity>>, check: () => void) {
   check();
+  const { path } = identity;
   const verify = async (linkedPath?: string) => {
     check();
     if ((linkedPath && relative(path, linkedPath) !== "") || (await fileIdentity(path)).importId !== identity.importId) {
@@ -18,7 +19,7 @@ export function checkedFile(path: string, identity: Awaited<ReturnType<typeof fi
     }
     check();
   };
-  return { ...identity, path, verify, check };
+  return { ...identity, verify, check };
 }
 
 export async function importApprovedMedia(ctx: Ctx, project: Pick<Project, "id">, file: ReturnType<typeof checkedFile>, uploadedBy: string, by: Provenance, signal?: AbortSignal, folder?: string) {

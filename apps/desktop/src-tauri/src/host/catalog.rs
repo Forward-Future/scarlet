@@ -74,8 +74,10 @@ impl McpLauncher {
             AuthRequired(String),
         }
 
-        // Claude lists model aliases even when signed out. They cannot confirm an interrupted status check.
-        let probes = agents.iter().filter(|a| a.installed && a.logged_in != Some(false) && (a.id != "claude" || a.logged_in.is_some())).map(|a| async move {
+        // Claude lists model aliases even when signed out. They cannot confirm an interrupted status check. Gemini lists
+        // its models for a key too: with one there, they cannot say which sign-in a check that got no turn would have found.
+        let unconfirmed = |id: &str| id == "claude" || (id == "gemini" && detect::has_api_key(id, env));
+        let probes = agents.iter().filter(|a| a.installed && a.logged_in != Some(false) && (a.logged_in.is_some() || !unconfirmed(&a.id))).map(|a| async move {
             // The copy a run starts, so the models listed are the ones it has.
             let Ok(file) = spawn::resolve_cli(detect::cli_binary(&a.id), env) else {
                 log::warn!("[host] model-catalog provider={} reason=cli_unavailable", a.id);
@@ -87,7 +89,12 @@ impl McpLauncher {
             if a.id == "claude" { args.extend(extra_claude.iter().filter(|m| !m.is_empty()).cloned()); }
             let probe_env = detect::runner_env(&a.id, std::slice::from_ref(a), env);
             let _gate = if a.id == "gemini" {
-                Some(super::runner_gemini::gemini_auth_gate().lock_owned().await)
+                let turn = super::runner_gemini::gemini_auth_turn().await;
+                if turn.is_none() {
+                    log::warn!("[host] model-catalog provider=gemini reason=timed_out (another Gemini run is still starting)");
+                    return None;
+                }
+                turn
             } else {
                 None
             };
@@ -175,7 +182,12 @@ impl McpLauncher {
         args.extend(["subscription-quota".into(), agent.id.clone(), file]);
         let probe_env = detect::runner_env(&agent.id, std::slice::from_ref(agent), env);
         let _gate = if agent.id == "gemini" {
-            Some(super::runner_gemini::gemini_auth_gate().lock_owned().await)
+            let turn = super::runner_gemini::gemini_auth_turn().await;
+            if turn.is_none() {
+                log::debug!("[host] subscription-quota provider=gemini (another Gemini run is still starting)");
+                return QuotaProbeOutcome::Failed;
+            }
+            turn
         } else {
             None
         };

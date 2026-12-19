@@ -1,19 +1,26 @@
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import type { MediaAsset, MediaClip } from "@scarlet/timeline";
+import { speedRampSlices, type KeyframeEase, type MediaAsset, type MediaClip } from "@scarlet/timeline";
+import { ffmpegMajor, resolveFfmpeg, runCapture } from "./exec.js";
 import {
   animatedCropFilter,
   easeExpr,
   fittedLayerSize,
   hasAnimatedCrop,
   hasAnimatedTransform,
+  keyframeExpr,
   maskFilter,
   needsPerspectiveStage,
+  pictureEase,
   previewCopyHeight,
   proxyHeightForClip,
   resolveTransform,
   roundedCanvasAspect,
   smoothTransformStages,
   smoothWorkingSize,
+  speedRampPtsExpr,
   transformChain,
   usesExtendedMotion,
 } from "./graphTransform.js";
@@ -61,6 +68,48 @@ it("asks for the original picture, not a smaller copy, under a track effect that
     expect(proxyHeightForClip(clip, asset, 960, 540, effects)).toBe(540);
     expect(proxyHeightForClip({ ...clip, effects }, asset, 960, 540)).toBe(540);
   }
+});
+
+describe("long tracks of keyframes", () => {
+  /** What FFmpeg makes of an expression at every hundredth of a second. */
+  const evaluated = async (expr: string, seconds: number) => {
+    // Read from a file, as a render's is: Windows takes no command this long.
+    const dir = await mkdtemp(join(tmpdir(), "scarlet-expression-")), file = join(dir, "graph.txt");
+    try {
+      await writeFile(file, `aevalsrc='${expr}':s=100:d=${seconds}[a]`);
+      const flag = (await ffmpegMajor() ?? 7) >= 7 ? "-/filter_complex" : "-filter_complex_script";
+      const { stdout } = await runCapture(resolveFfmpeg(), ["-v", "error", flag, file, "-map", "[a]", "-f", "f64le", "-"]);
+      return Array.from({ length: stdout.length / 8 }, (_, i) => stdout.readDoubleLE(i * 8));
+    } finally { await rm(dir, { recursive: true, force: true }); }
+  };
+  const furthest = (values: number[], wanted: (at: number) => number) => Math.max(...values.map((value, i) => Math.abs(value - wanted(i / 100))));
+
+  it("reach FFmpeg as an expression it can read, with each moment's own value", async () => {
+    // FFmpeg reads an expression about a hundred levels deep and refuses the rest.
+    const eases: KeyframeEase[] = ["linear", "easeInOut", "hold", "expoOut", [0.2, 0.8, 0.3, 1]];
+    const keys = Array.from({ length: 260 }, (_, i) => ({ time: 0.5 + i * 0.37, value: (i * 7) % 11 - 5, ease: eases[i % eases.length]! }));
+    const values = await evaluated(keyframeExpr(keys, "t"), 100);
+    expect(values).toHaveLength(10_000);
+    expect(furthest(values, at => {
+      const next = keys.findIndex(key => key.time > at);
+      if (next <= 0) return keys.at(next)!.value;
+      const from = keys[next - 1]!, to = keys[next]!;
+      return from.value + (to.value - from.value) * pictureEase(from.ease)((at - from.time) / (to.time - from.time));
+    })).toBeLessThan(1e-4);
+  });
+
+  it("reach FFmpeg for a shot that speeds up over twenty seconds, with each picture's own time", async () => {
+    const ramp = { speed: 1, speedKeyframes: [{ time: 0, speed: 1, ease: "easeInOut" as const }, { time: 20, speed: 3, ease: "linear" as const }] };
+    const slices = speedRampSlices(ramp, 0, 20);
+    expect(slices).toHaveLength(250);
+    const length = slices.at(-1)!.srcEnd;
+    const times = await evaluated(speedRampPtsExpr(slices).replaceAll("T", "t"), length);
+    expect(times).toHaveLength(Math.round(length * 100));
+    expect(furthest(times, at => {
+      const slice = slices.find(s => at < s.srcEnd) ?? slices.at(-1)!;
+      return slice.outStart + (at - slice.srcStart) / slice.speed;
+    })).toBeLessThan(1e-4);
+  });
 });
 
 describe("smooth animated transforms", () => {
@@ -337,14 +386,14 @@ describe("smooth animated transforms", () => {
     expect(cropStages.animate.at(-1)).toContain("trim=end_frame=1,alphaextract,geq=lum='255*");
     expect(cropStages.animate.at(-1)).toContain("blend=all_mode=multiply");
 
-    // When shadow converts an identity 10-bit layer to 8-bit before the mask, the multiply scale matches 8-bit (255).
-    const shadowed10 = resolveTransform({
-      id: "sh",
-      transform: { x: 0, y: 0, scale: 1, rotation: 0, cropLeft: 0, cropRight: 0, cropTop: 0, cropBottom: 0, shadow: true },
-      mask: circle,
-    });
-    const shStages = smoothTransformStages(shadowed10, 1920, 1080, { fps: 30, startTime: 0, tenBit: true });
-    expect(shStages.prepare.at(-1)).toContain("lum='255*");
+    // The multiply scale matches the layer's depth: a shadow keeps ten bits, and a rounded border leaves eight unless a shadow follows it.
+    const still = { x: 0, y: 0, scale: 1, rotation: 0, cropLeft: 0, cropRight: 0, cropTop: 0, cropBottom: 0 }, border = { borderWidth: 8, cornerRadius: 0.1 };
+    for (const [extra, scale] of [[{ shadow: true }, 1023], [border, 255], [{ ...border, shadow: { opacity: 0 } }, 255], [{ ...border, shadow: true }, 1023]] as const) {
+      const layer = resolveTransform({ id: "sh", transform: { ...still, ...extra }, mask: circle });
+      const stages = smoothTransformStages(layer, 1920, 1080, { fps: 30, startTime: 0, tenBit: true });
+      expect(stages.prepare.at(-1), JSON.stringify(extra)).toContain(`lum='${scale}*`);
+      expect(transformChain(layer, 1920, 1080, { opaque: false, tenBit: true, name: () => "m" }).at(-1), JSON.stringify(extra)).toContain(`lum='${scale}*`);
+    }
   });
 
   it("compiles expo, cubic, and custom cubic-bezier easing expressions without registers", () => {

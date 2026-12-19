@@ -15,7 +15,7 @@ import type { MediaWithStatus } from "../repo/projects.js";
 import { errorMessage } from "../util.js";
 import { prepareSourceProxies, sourcePreviews } from "./sourcePreviews.js";
 import { cancelTask } from "./tasks.js";
-import { replaceTrackTranscription } from "./transcription.js";
+import { editorWordFixes, replaceTrackTranscription } from "./transcription.js";
 
 type Media = MediaWithStatus & { projectId: string };
 
@@ -80,10 +80,13 @@ export function publishMediaSelection(ctx: Ctx, before: Media, saved: MediaWithS
   ctx.log(`[media] ${after.id} hears audio track ${heardKey(after)} instead of ${heardKey(before)}`);
   const running = ctx.repos.tasks.runningTranscriptions(projectId, after.id);
   for (const task of running) cancelTask(ctx, task);
+  // The old track's words go, but not the spellings the editor corrected: the recording holds them for its next transcript.
+  const wordFixes = editorWordFixes(ctx, projectId, after.id);
   const words = ctx.db.prepare("DELETE FROM transcripts WHERE media_id = ?").run(after.id);
   ctx.db.prepare("DELETE FROM transcription_work WHERE media_id = ?").run(after.id);
   ctx.db.prepare("DELETE FROM transcription_chunks WHERE media_id = ?").run(after.id);
-  const { status, error, transcriptId, lastTranscription, ...rest } = saved;
+  const { status, error, transcriptId, lastTranscription, ...asset } = saved;
+  const rest = { ...asset, wordFixes };
   if (transcriptId || lastTranscription) saved = ctx.repos.projects.putMedia(projectId, rest, status, error);
   ctx.bus.publish({ type: "media.updated", projectId, media: saved });
   if ((running.length || words.changes || transcriptId) && !replaceTrackTranscription(ctx, projectId, rest)) {

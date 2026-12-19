@@ -2,8 +2,12 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { emptyTimeline } from "@scarlet/timeline";
 import { api } from "../../lib/client";
 import type { Thread, ThreadEdit } from "@scarlet/shared";
+import { usePlayerStore } from "../../stores/player";
+import { useProjectStore, type ProjectData } from "../../stores/project";
+import { useShownCut } from "../../stores/shownCut";
 import { markedRangeOf, useUiStore, type MarkedRange } from "../../stores/ui";
 import { useThreadTimeline } from "./useThreadTimeline";
 
@@ -32,6 +36,8 @@ afterEach(async () => {
   await act(async () => root.unmount());
   container.remove();
   useUiStore.setState({ agentContext: null, agentDraft: "" });
+  usePlayerStore.setState({ playing: false });
+  useProjectStore.setState({ current: null });
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
@@ -80,4 +86,44 @@ it("opens only the latest selected cut comparison and ignores an earlier respons
   expect(view.selected?.beforeCut?.version).toBe("rebuilt-1");
   await act(async () => pending.get(0)!());
   expect(view.selected?.beforeCut?.version).toBe("rebuilt-1");
+});
+
+/** The page on one version of the video, which holds the one on screen while it plays, and a request with these changes. */
+const onVersion = (head: string) => act(async () => useProjectStore.setState({ current: { id: "prj", project: { id: "prj", head, settings: { fps: 30 } },
+  timeline: { ...emptyTimeline("prj"), version: head }, media: [] } as unknown as ProjectData }));
+const saved = (id: string, fields: Partial<Thread["changes"][number]> = {}) => ({ id, state: "approved", ...fields }) as Thread["changes"][number];
+const request = (...changes: Thread["changes"]): Thread => ({ id: "thread", title: "Zoom", tasks: [], changes, status: "done", createdAt: "", updatedAt: "" });
+function Page({ thread }: { thread: Thread }) {
+  view = useThreadTimeline("prj", useShownCut().head, thread, undefined, false);
+  return null;
+}
+const show = (thread: Thread) => act(async () => root.render(<Page thread={thread} />));
+
+it("keeps an open edit through a list for a version the window hasn't heard of, and lists that version once it has", async () => {
+  let version = "v1";
+  const read = vi.spyOn(api, "threadEdits").mockImplementation(async () => ({ version, edits: [{ ...edit, label: `Zoom on ${version}` }] }));
+  await onVersion("v1");
+  await show(request(saved("chg_1")));
+  await act(async () => view.choose(view.edits[0]!));
+  // Another request saves v2. A flag has this one's list read again before the news of v2 is in.
+  version = "v2";
+  await show(request(saved("chg_1", { flags: [{ spot: 0, check: "Look at the join.", taskId: "tsk_1", at: "2026-12-01T00:00:00Z" }] })));
+  expect(read).toHaveBeenCalledTimes(2);
+  expect({ open: view.selected?.label, error: view.error }).toEqual({ open: "Zoom on v1", error: undefined });
+  await onVersion("v2");
+  expect(view.selected?.label).toBe("Zoom on v2");
+});
+
+it("brings up the open edit's own revision while the video plays, also when its list came before the news of its version", async () => {
+  let answer = { version: "v1", edits: [edit] };
+  vi.spyOn(api, "threadEdits").mockImplementation(async () => answer);
+  await onVersion("v1");
+  await show(request(saved("chg_1")));
+  await act(async () => view.choose(view.edits[0]!));
+  usePlayerStore.setState({ playing: true });
+  answer = { version: "v2", edits: [{ ...edit, changeId: "chg_2", label: "Slower zoom", previous: [{ changeId: "chg_1", spot: 0 }] }] };
+  await show(request(saved("chg_1"), saved("chg_2")));
+  expect(view.selected?.label).toBe("Zoom");
+  await onVersion("v2");
+  expect(view.selected?.label).toBe("Slower zoom");
 });

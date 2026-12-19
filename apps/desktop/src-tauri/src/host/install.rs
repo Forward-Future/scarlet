@@ -267,14 +267,19 @@ async fn install_via_script(
     Ok(InstallResult::Installed)
 }
 
+/// How long an install or an update may run. Claude Code is a download of over 300 MB that starts from nothing again
+/// when it is cut short, and takes over twenty minutes on a slow connection. One still going after this has hung.
+const INSTALL_LIMIT: Duration = Duration::from_secs(45 * 60);
+
 pub(super) fn install_spawn_options(cwd: std::path::PathBuf, env: HashMap<String, String>, stdin: Option<String>) -> SpawnLinesOptions {
     SpawnLinesOptions {
         cwd,
         env,
         stdin,
         cancel: CancellationToken::new(),
-        timeout: Some(Duration::from_secs(300)),
+        timeout: Some(INSTALL_LIMIT),
         stall: None,
+        answered: Default::default(),
         task: None,
     }
 }
@@ -318,6 +323,14 @@ fn native_failure_reason(outcome: &super::spawn::SpawnOutcome) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Claude Code, the largest of them, was a 318 MB download in December 2026, and starting over gets no further.
+    #[test]
+    fn an_install_has_time_to_download_over_a_slow_connection() {
+        let limit = install_spawn_options(std::env::temp_dir(), HashMap::new(), None).timeout.unwrap();
+        let at_two_megabits_a_second = Duration::from_secs(318_000_000 * 8 / 2_000_000);
+        assert!(limit > at_two_megabits_a_second, "{limit:?} is under {at_two_megabits_a_second:?}");
+    }
 
     #[test]
     fn only_installs_supported_providers() {

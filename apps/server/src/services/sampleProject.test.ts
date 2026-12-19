@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -6,7 +6,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createApp, type ScarletApp } from "../app.js";
 import { accessToken } from "../auth.js";
 import { resolveTimeline } from "./timeline.js";
-import { openSampleProject } from "./sampleProject.js";
+import { openSampleProject, sampleProjectThreadId } from "./sampleProject.js";
 
 const sampleDir = resolve(dirname(fileURLToPath(import.meta.url)), "../../../../samples/first-project");
 let directory: string;
@@ -58,6 +58,25 @@ it("makes the sample once: its clip transcribed, on the timeline, and one finish
   expect(again).toMatchObject({ project: { id: project.id, archived: false }, threadId });
   ctx.repos.projects.softDelete(project.id);
   expect((await openSampleProject(ctx)).project.id).not.toBe(project.id);
+});
+
+it("makes the sample again when the note of which project it became is damaged", async () => {
+  const { app, ctx } = workspace;
+  const press = async () => {
+    const res = await app.request("/api/projects/sample", { method: "POST", headers: { Authorization: `Bearer ${accessToken(ctx)}` } });
+    return { status: res.status, ...await res.json() as { project?: { id: string }; error?: { message: string } } };
+  };
+  const first = await press();
+  // What a crash, a full disk or a power cut leaves: nothing, half of it, or zero bytes.
+  for (const damaged of ["", "{\"projectId\":\"prj_", "\0".repeat(64)]) {
+    writeFileSync(ctx.paths.sampleProject, damaged);
+    expect(sampleProjectThreadId(ctx)).toBeUndefined();
+    const made = await press();
+    expect(made).toMatchObject({ status: 201, project: { name: "Sample: Scott Kelly on bullying" } });
+    expect(made.project!.id).not.toBe(first.project!.id);
+    // It is remembered again, so the next press opens the same one.
+    expect((await press()).project!.id).toBe(made.project!.id);
+  }
 });
 
 it("takes the starting chat model only when the sample is first created", async () => {

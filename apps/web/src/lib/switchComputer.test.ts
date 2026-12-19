@@ -26,6 +26,7 @@ async function windowOnStudio() {
       : route === "hosts" ? { hosts: [{ id: there ? "host_studio" : "host_here", agents: [] }] }
       : route.startsWith("projects") ? { projects: [{ id: there ? "prj_studio" : "prj_here", name: "Project" }] }
       : route === "settings" ? { settings: { alphaFeatures: { projectTabs: true } } }
+      : route === "exports" ? { renders: [] }
       : {};
     return new Response(JSON.stringify(body), { headers: { "content-type": "application/json" } });
   }));

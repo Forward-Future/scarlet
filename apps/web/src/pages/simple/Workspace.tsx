@@ -1,7 +1,7 @@
 import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { createStore } from "zustand";
 import { useShallow } from "zustand/react/shallow";
-import { useSearchParams } from "react-router-dom";
+import { useParams, useSearchParams } from "react-router-dom";
 import { ConversationPanel, indexThreadsByRun, useAnswerVisibility, useConversations } from "./Conversations";
 import { cutFrameUrl, timelineFrameUrl } from "../../components/review/thumbs";
 import { ProjectDeskContext } from "../../components/shell/ProjectDeskContext";
@@ -66,12 +66,13 @@ import { useFileDragActive, useFileDropTarget, useSameItems } from "../../lib/ui
 import { setPlaybackScope, takeUpLatest, useShownCut, type PlaybackScope } from "../../stores/shownCut";
 import { consumeBranchRename, consumePendingBranchSeek, registerCutTimeReader, savedVersionTime } from "../../stores/versionPlaces";
 import { useAttachmentsStore } from "../../stores/attachments";
+import { draftOwnerKey, draftPartKey } from "../../stores/draftParts";
 import { useProjectStore } from "../../stores/project";
 import { messageTimestamps, type MessageClock } from "../../lib/messageTimestamps";
-import { editTargetAt, insertInDraft, markedRangeOf, pointOf, useUiStore, withMarkedRange, type AgentContext, type MarkedRange } from "../../stores/ui";
+import { editTargetAt, insertInDraft, markedRangeOf, outgoing, pointOf, useUiStore, withMarkedRange, type AgentContext, type MarkedRange } from "../../stores/ui";
 import { AimHostContext } from "../../components/review/AimRow";
 import { CutPreview } from "../WatchPage";
-import type { MarkedFrame } from "../../stores/pictureMarks";
+import { usePictureMarksStore, type MarkedFrame } from "../../stores/pictureMarks";
 import { reopenMarkedFrame } from "../../components/player/PictureMarks";
 import { EditHoverContext, type TimelineDot, type TimelineGap } from "../../components/review/TimelineScrubber";
 import { afterPlayerMount, aimedAtChange, approves, belongsTo, changeForEdit, firstKey, isWorking, letGo, noEdits, noop, shortTitle, stepsOver, tagOf,
@@ -79,10 +80,10 @@ import { afterPlayerMount, aimedAtChange, approves, belongsTo, changeForEdit, fi
 import { usePromptSuggestion, WorkspaceComposer } from "./WorkspaceComposer";
 import { SimpleHeader } from "./SimpleHeader";
 import { SampleProjectStart } from "./SampleProjectStart";
-import { AspectGlyph, versionDisplayName } from "../../components/shell/VersionSwitcher";
+import { AspectGlyph, mixWaitsForVoice, versionDisplayName } from "../../components/shell/VersionSwitcher";
 import { TRANSCRIPT_RAIL_MIN, TranscriptRail } from "./TranscriptRail";
 import { NoteSavedNotice, NotesList, NotesModeHeader, notesByFile, type NoteNoticeState } from "./NotesMode";
-import { savedRewording, saveRewording } from "./rewordingStorage";
+import { savedRewording, saveRewording, type Rewording } from "./rewordingStorage";
 import { savedOpenLists, saveOpenLists } from "./openListsStorage";
 import { AppliedEditCard, CallCard, RejectedEditCard, SuggestionCard, UndoError } from "./ReviewCards";
 import { useRevisionMotion } from "./useRevisionMotion";
@@ -95,7 +96,7 @@ import { showRequestInChat } from "../../lib/showRequestInChat";
 import { Turn, useTurnHistory } from "./Turn";
 import { fallbackRevisionTitle, revisionActionLabel, type RevisionTargetInfo } from "./RevisionTargetHeader";
 import { useCallListen } from "./useCallListen";
-import { nextQuestionQueue, sameWaitingQuestion, type QuestionQueueState } from "./questionQueue";
+import { isWaitingQuestion, nextQuestionQueue, sameWaitingQuestion, type QuestionQueueState } from "./questionQueue";
 import { pendingSpotLabel, useWorkspaceQueue } from "./useWorkspaceQueue";
 import { useStableChatActions } from "./stableChatActions";
 import { useAppliedCut, type AppliedCutSide, type StagedCall, type ThreadEditOf } from "./useAppliedCut";
@@ -123,6 +124,13 @@ export { STARTING_MS } from "./useWorkspaceQueue";
 const SIMPLE_RAIL_MIN = 320;
 /** How long an edit just sent to Working stays highlighted there before clearing its selection. */
 export const WORKING_HIGHLIGHT_MS = 3000;
+
+/** A message that moves to another draft takes its files, project media and marked frame along. */
+function moveDraftParts(projectId: string, fromOwner: string | null, toOwner: string | null) {
+  const from = draftPartKey(projectId, fromOwner), to = draftPartKey(projectId, toOwner);
+  useAttachmentsStore.getState().move(from, to);
+  usePictureMarksStore.getState().move(from, to);
+}
 
 /**
  * The workspace: speak or type an edit, review edits in the middle column, and watch each change with Before and After
@@ -183,17 +191,23 @@ export function Workspace() {
   }, [panel]);
   // The cut, edit or call that was open when Scarlet last closed arrives the same way, as ?open=, and is read once too.
   const [reopen, setReopen] = useState(() => search.get("open") ?? undefined);
+  // Grid has no player to consume a bookmark, and its time would pull back the first edit opened from there. While
+  // another project opens out of Grid, the address already holds that one's.
+  const { id: routeProject = current.id } = useParams();
+  const bookmarkInGrid = !!expandGrid && routeProject === current.id && search.has("t");
   useEffect(() => {
     // The player consumes the whole bookmark in one navigation when it seeks.
-    if (search.has("t") || !["panel", "open", "transcript", "resumeSource"].some(key => search.has(key))) return;
+    if (!bookmarkInGrid && (search.has("t") || !["panel", "open", "transcript", "resumeSource"].some(key => search.has(key)))) return;
     const rest = new URLSearchParams(search);
+    rest.delete("t");
+    rest.delete("speed");
     rest.delete("panel");
     rest.delete("open");
     rest.delete("transcript");
     rest.delete("resumeSource");
     rest.delete("sourceTime");
     setSearch(rest, { replace: true });
-  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [bookmarkInGrid]); // eslint-disable-line react-hooks/exhaustive-deps
   // What Scarlet opens again by itself at launch doesn't start playing: its card comes back with the video paused on
   // it, as if the editor had paused there. Anything the editor then does opens and plays as ever.
   const quietOpen = useRef(false);
@@ -217,7 +231,7 @@ export function Workspace() {
       buildThreads({ changes, tasks: requestTasks.filter(t => !takenFromQueue(t) || again.has(t.id)), notes: notesStillAsked(notes, requestTasks) }));
   }, [changes, requestTasks, notes]);
   const ordered = useMemo(() => [...threads].sort((a, b) => parseTimestamp(a.createdAt) - parseTimestamp(b.createdAt)), [threads]);
-  const { justLanded, landedAt, hasLanding } = useLandingTracker(changes, current.reviewStatus);
+  const { justLanded, landedAt, hasLanding } = useLandingTracker(changes, current.reviewStatus, `${current.id}/${current.project.branchId ?? activeBranch}`);
 
   // Waiting questions stay in strict arrival (FIFO) order: newly arriving questions join the end
   // of the queue instead of displacing the question the editor is currently answering.
@@ -328,8 +342,11 @@ export function Workspace() {
   const railView = rail.view();
   const rootOf = useMemo(() => requestRoots(tasks), [tasks]);
   const threadsByRun = useMemo(() => indexThreadsByRun(threads, rootOf), [threads, rootOf]);
+  // The proposal being applied, by id: the pass or the suggestion on its card. One applies at a time, and only its
+  // own card says Applying… and waits for it to land.
+  const [deciding, setDeciding] = useState<string>();
   const conversations = useConversations([current.id, activeBranch, current.project.branchId],
-    conversationThreads, railView.display.sections, threadsByRun, questions);
+    conversationThreads, railView.display.sections, threadsByRun, questions, deciding);
   const railWorkingCount = railView.display.working + conversations.workingCount;
   const railHasCardActionWorking = railView.display.hasCardActionWorking;
   // Remember if the editor manually folded Working during the current batch, so auto-opening doesn't fight them.
@@ -644,12 +661,14 @@ export function Workspace() {
   // it, and going back returns the cut to where it was left.
   const cutPlace = useRef<number>(chosenSource && Number.isFinite(Number(search.get("t"))) ? Math.max(0, Number(search.get("t"))) : undefined);
   function previewSource(id: string, play: boolean) {
+    // A message being spoken in a conversation would go with its box: the file waits, as Back does.
+    if (conversation && useUiStore.getState().speaking) return;
     clearSpotlight();
     setQuestionSpot(undefined);
     player.pause();
-    // With an applied cut open the player is on the version before it, and its time isn't one on the working cut.
-    // The place to come back to is that cut's join, where closing it goes.
-    if (!chosenSource) cutPlace.current = cutKey ? shownAt : usePlayerStore.getState().time;
+    // With an applied cut or a call open the player can be on an earlier version, and its time isn't one on the working
+    // cut. The place to come back to is where closing it goes.
+    if (!chosenSource) cutPlace.current = placeOnCut() ?? usePlayerStore.getState().time;
     usePlayerStore.getState().setTime(0);
     setReviewId(undefined);
     setListening(undefined);
@@ -700,7 +719,7 @@ export function Workspace() {
   const pendingQuestion = conversation?.question;
   const followUpDraft = conversation && (conversations.focus?.draft ?? "conversation/" + conversation.id);
   // Do not let a new question claim a follow-up the editor has started writing, quoting or dictating.
-  const writingFollowUp = useUiStore(s => !!followUpDraft && s.draftOwner === JSON.stringify([current.id, followUpDraft])
+  const writingFollowUp = useUiStore(s => !!followUpDraft && s.draftOwner === draftOwnerKey(current.id, followUpDraft)
     && (!!s.agentDraft.trim() || !!s.replyQuote || s.speaking));
   const conversationQuestion = writingFollowUp ? undefined : pendingQuestion;
   useLayoutEffect(() => {
@@ -719,11 +738,18 @@ export function Workspace() {
     if (pendingQuestion && answerDraft) lastAnswer.current = { task: pendingQuestion, key: answerDraft };
     else if (conversation) lastAnswer.current = undefined;
   }, [pendingQuestion, answerDraft, conversation]);
+  // An answer being spoken keeps its box until it is out, even if its question goes meanwhile: the box of another
+  // draft would drop the recording.
+  const speaking = useUiStore(s => s.speaking);
+  const boxOpen = useRef<{ conversation?: string; draft?: string }>({});
+  const spokenDraft = speaking && conversation && boxOpen.current.conversation === conversation.id ? boxOpen.current.draft : undefined;
   // An unfinished note stays with its raw file. It must never reopen as a request or an answer.
-  const draftThread = noteDraft ?? (conversationQuestion ? answerDraft : followUpDraft ?? replyTo);
+  const draftThread = noteDraft ?? spokenDraft ?? (conversationQuestion ? answerDraft : followUpDraft ?? replyTo);
+  // Another draft's box is built anew, which drops the caret.
+  const typingInBox = boxOpen.current.draft !== draftThread && !!document.activeElement?.closest(".composer-input");
+  useLayoutEffect(() => { boxOpen.current = { conversation: conversation?.id, draft: draftThread }; });
   function closeConversation() {
     if (!conversation || useUiStore.getState().speaking) return;
-    setRewording(undefined);
     useUiStore.setState({ composerFocus: 0 });
     openDraft(current.id, replyTo);
     conversations.select(undefined);
@@ -731,16 +757,21 @@ export function Workspace() {
   function openConversation(id: string, row?: UnifiedRailRow) {
     if (useUiStore.getState().speaking) return;
     if (conversation?.id === id) return closeConversation();
-    setRewording(undefined);
     conversations.select(id, row);
   }
   const [pendingUsageRun, setPendingUsageRun] = useState<{ projectId: string; runId: string; branch: string; seq: number }>();
   useEffect(() => { setPendingUsageRun(undefined); }, [current.id]);
+  // A time in Scarlet's question, a suggestion's line or a move of the video just let go of the open card. The editor
+  // opened no other cut or edit, so a conversation over it stays open, with the message being written in it.
+  const cardLetGo = useRef(false);
+  // The card that went by itself, as when the edits can't be read for a moment. It can come back the same way.
+  const cardAway = useRef<string | undefined>(undefined);
   const replyGone = !!replyTo && !replyThread;
   // Words chosen in the transcript that just took the box off a call to start a new edit: they are the message's, even
   // before anything is typed, so the move they made doesn't take them off again.
   const askedWords = useRef<AgentContext | undefined>(undefined);
-  // Words chosen in the passage of the call that's open, which the box is aimed at as that call's revision.
+  // Words chosen in the passage of the call that's open, or whose conversation is, which the box is aimed at as that
+  // call's revision.
   const wordsInCall = useRef<AgentContext | undefined>(undefined);
   // The box may already have moved on to another request by the time this runs: only an aim still on the missing one goes.
   useEffect(() => {
@@ -761,7 +792,9 @@ export function Workspace() {
   }, [current.id, draftThread, openDraft]);
   // What the next message revises: one cut, one edit, or the whole request. Shown above the box.
   const [targetLabel, setTargetLabel] = useState<string>();
-  const agentContext = useUiStore(s => replyTo ? s.agentContext : undefined);
+  // Followed only while the box is a request's or a conversation's: a new edit's point moves without drawing the page again.
+  const boxAim = useUiStore(s => replyTo || conversation ? s.agentContext : undefined);
+  const agentContext = replyTo ? boxAim : undefined;
   useEffect(() => { if (!replyTo) setTargetLabel(undefined); }, [replyTo]);
   // Each time the editor aims the box. A message that lands clears the aim it was sent under, never one made since.
   // Every aim renders the page, also one that changes nothing else, so the box always holds the count it is sent under.
@@ -780,9 +813,17 @@ export function Workspace() {
    * editor picks another revision, clicks this one again, or presses Revise / Answer / ⌘Z.
    */
   const dismissedAim = useRef<string | undefined>(undefined);
+  // The editor aimed the box from an open conversation, which closes for it. That aim stands: the conversation closing
+  // isn't something else opening for the box to follow.
+  const aimedFromConversation = useRef(false);
+  useEffect(() => { if (!conversation) aimedFromConversation.current = false; }, [conversation]);
+  function leaveConversation() {
+    aimedFromConversation.current = !!conversation && !useUiStore.getState().speaking;
+    closeConversation();
+  }
   /** Aim the message box at one cut, one edit or a whole proposal of a request, as the editor asked. */
   function aimAt(thread: Thread, target: AgentContext, label: string) {
-    closeConversation();
+    leaveConversation();
     dismissedAim.current = undefined;
     aimForItem.current = itemIsOpen.current;
     countAim();
@@ -823,6 +864,16 @@ export function Workspace() {
     const range = stagedCuts(change)[cut.index];
     if (range) return cutTarget(change, cut.index, range).target;
   }, [conversations.focus, conversationQuestion, head]);
+  /** Words chosen in the passage of the conversation's edit are about that edit, as they are with its card open. */
+  const wordsInConversation = (words: AgentContext): AgentContext => {
+    const about = conversationTarget;
+    if (!about || words.mediaId || words.end === undefined) return words;
+    // A waiting cut is timed on its pass's version. On a working cut that has moved on, it is where its footage is now.
+    const waits = about.cutIndex !== undefined && about.changeId === pass?.id && about.version === pass?.fromVersion;
+    const range = { start: about.time, end: about.end ?? about.time }, placed = waits ? placeCut(range) : range;
+    return placed && words.version === (waits ? head : about.version) && words.time < placed.end && words.end > placed.start
+      ? { ...about, version: words.version, time: words.time, end: words.end, clipIds: words.clipIds, label: words.label } : words;
+  };
   /** Revise is about what's in the player: the suggestion on its card, else the call that's open. */
   function reviseReview() {
     if (suggestion) {
@@ -861,9 +912,6 @@ export function Workspace() {
     setListening(undefined);
   }, [pass?.id, revisionInput?.index]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // The proposal being applied, by id: the pass or the suggestion on its card. One applies at a time, and only its
-  // own card says Applying… and waits for it to land.
-  const [deciding, setDeciding] = useState<string>();
   useEffect(() => { setDecideError(""); }, [pass?.id]);
   useEffect(() => { setStripError(""); }, [suggestion?.id]);
   /**
@@ -929,8 +977,6 @@ export function Workspace() {
       if (cutReview.error) cutReview.retry();
       return;
     }
-    // Once applied by hand or by the last call, the pass isn't applied again by itself, nor is the part it became.
-    autoApplied.current.add(`${change.id}:apply`);
     setDeciding(change.id);
     say("");
     try {
@@ -965,17 +1011,19 @@ export function Workspace() {
           if (keep) restored.push(i);
         }
       }
-      autoApplied.current.add(`${applied}:apply`);
+      // Once applied by hand or by the last call, the pass isn't applied again by itself, nor is the part it became.
+      // One that stopped short of this, as when Scarlet began on one of its cuts meanwhile, still goes in when it can.
+      for (const id of [change.id, applied]) autoApplied.current.add(`${id}:apply`);
       const result = await approve(applied, undefined, restored);
       if (calls && result?.outcome === "sent_back") return;
       // A suggestion the video had moved on from is sent back: it is with Scarlet again, and its request says so in
       // the chat, so nothing is said here.
       if (result?.outcome === "conflict") throw new Error("The video changed while this was waiting. Scarlet is redoing it on the video as it is now.");
       // By the time it lands the editor may be on something else. A call, an edit, another suggestion or a clip from
-      // Media they opened meanwhile isn't the change that was applied: the landing neither closes nor pauses it. A pass
-      // applied with none of its calls open has nothing on screen that names it, and closes as the change applied.
+      // Media they opened meanwhile isn't the change that was applied: the landing neither closes nor pauses it. With
+      // nothing open there is nothing to close, and the video they went on watching plays on.
       const { other, change: shown } = onScreen.current;
-      if (!movedOn && !other && (shown ?? applied) === applied) closeReview();
+      if (!movedOn && !other && shown === applied) closeReview();
       // Left as it is, what's on screen still isn't the applied suggestion's card: that one doesn't come back by itself.
       else setReviewId(id => id === applied ? undefined : id);
     } catch (e) {
@@ -1107,10 +1155,15 @@ export function Workspace() {
   /**
    * A time on the video as it runs now, pressed while an applied cut or a call on an earlier version is open. The
    * player is still on that version until it closes, and closing it goes back to its join: the seek waits for it to
-   * close, as a message's time does, and lands at that time on the video as it runs now.
+   * close, as a message's time does, and lands at that time on the video as it runs now. A clip from Media is put
+   * away, and the video comes back at that time instead of where it was left.
    */
   const pendingWorkingSeek = useRef<number | undefined>(undefined);
   function seekOnWorkingCut(time: number) {
+    if (chosenSource) {
+      cutPlace.current = time;
+      return backToVideo();
+    }
     if (!source && (cutKey || callView || pinnedCallVersion)) {
       pendingWorkingSeek.current = time;
       leftCut.current = undefined;
@@ -1138,6 +1191,7 @@ export function Workspace() {
     setFocus(undefined);
   }
   function reviewSuggestion(change: Change) {
+    cardLetGo.current = true;
     clearSpotlight();
     setQuestionSpot(undefined);
     player.pause();
@@ -1153,6 +1207,7 @@ export function Workspace() {
     if (!cutDuration) return;
     const start = Math.max(0, Math.min(cutDuration, range.start));
     const end = Math.max(start, Math.min(cutDuration, range.end));
+    cardLetGo.current = true;
     clearSpotlight();
     setOpenedFrom(undefined);
     setSourceChoice({ id: "", play: false });
@@ -1289,7 +1344,7 @@ export function Workspace() {
     reviewLearning(id) { setLearnFocus(id); setPanel("learnings"); },
     openExport(range) { setExportRange(range); setPanel("export"); },
     async openMix(branch) {
-      if (branch === activeBranch) return;
+      if (branch === activeBranch || mixWaitsForVoice(current.id)) return;
       player.pause();
       await useProjectStore.getState().switchBranch(branch);
       setFocus(undefined);
@@ -1372,13 +1427,16 @@ export function Workspace() {
   const compareChange = shownEdit?.kind && shownEdit.kind !== "other" && !shownEdit.beforeCut && !shownEdit.marker
     && !shownEdit.onlyCheck && !shownEdit.rejected && !threadTimeline.selectedMoment ? shownChange : undefined;
   const shownChangeBefore = useReviewTimeline(current.id, compareChange?.appliedOnto ?? compareChange?.fromVersion, timeline).timeline;
+  // Its steps are timed on the version they were written on. Another save can land before they are applied.
+  const writtenOn = useReviewTimeline(current.id, compareChange?.fromVersion, timeline).timeline;
   // A whole-timeline save has no steps to read. A newer project version may have changed the same passage again.
   const resultVersion = compareChange && !compareChange.ops?.length ? compareChange.appliedVersion ?? compareChange.toVersion : undefined;
   const savedResult = useReviewTimeline(current.id, resultVersion, timeline).timeline;
   // Keep (K) records that the edit was reviewed and moves on to the next flagged edit that hasn't been; Revise (R) changes this one.
   const reviewingEdit = shownEdit && shownChange && focusThread ? shownEdit : undefined;
+  // It stays with its edit once a revision or a moved edge saves that as a new one, as the card does.
   const barSelection = barTarget && barTarget.threadId === focusThread?.id && reviewingEdit
-    && editKey(barTarget.edit) === editKey(reviewingEdit) ? barTarget : undefined;
+    && matchesEdit(reviewingEdit, barTarget.edit) ? barTarget : undefined;
   // A saved part must still belong to this edit. An explicit review timestamp takes over playback,
   // while the bar selection still identifies the decision for Keep.
   const selectedPart = threadTimeline.checkIndex === undefined && barSelection?.part
@@ -1415,21 +1473,24 @@ export function Workspace() {
   }
   // When the open edit belongs to a continuous B-roll section (multiple contiguous B-roll clips treated as one line item),
   // expose its full section range, members, and earliest originating change for timeline highlight, playback, Before, Revise, and Reject.
+  // A red mark on the review bar opens its own shot alone.
   const openContinuousBroll = useMemo(() => {
-    if (!reviewingEdit || !focusThread || reviewingEdit.rejected || reviewingEdit.beforeCut || reviewingEdit.marker) return undefined;
+    if (barSelection || !reviewingEdit || !focusThread || reviewingEdit.rejected || reviewingEdit.beforeCut || reviewingEdit.marker) return undefined;
     const earliestBeforeChange = (members: readonly { edit: Omit<ThreadEdit, "at"> }[]) => {
       const originIds = new Set(members.map(m => (m.edit.previous[0] ?? m.edit).changeId));
       return changes.find(c => originIds.has(c.id));
     };
     if (!openRailRow?.continuousBroll || !openRailRow.stretch) return undefined;
+    // The row holds a shot once for each request that lists it, which Keep needs. To the card it is one edit.
+    const members = openRailRow.members.filter((m, i, all) => all.findIndex(other => editKey(other.edit) === editKey(m.edit)) === i);
     return {
       key: openRailRow.key,
       range: openRailRow.stretch,
       label: openRailRow.label,
-      members: openRailRow.members,
-      beforeChange: earliestBeforeChange(openRailRow.members),
+      members,
+      beforeChange: earliestBeforeChange(members),
     };
-  }, [openRailRow, reviewingEdit, focusThread, changes]);
+  }, [openRailRow, reviewingEdit, focusThread, changes, barSelection]);
   openContinuousBrollRef.current = openContinuousBroll;
   // While another edit is open, the calls still waiting on the editor play as Scarlet staged them, their footage
   // stepped over on After, and the timeline shows each as a gap at its time: the video round the edit is the one
@@ -1512,13 +1573,13 @@ export function Workspace() {
   const hearInBefore = (gap: TimelineGap, time: number) => {
     if (gap.call) return gap.open?.();
     if (callGaps) {
-      if (listening?.side === "after") notifyMonitor("Switched to Before", "playing removed footage");
+      if (listening?.side === "after") notifyMonitor("Switched to Before", "playing the cut footage");
       return hearGapInCall(gap, time);
     }
     const other = otherEdits.find(o => o.removed.start === gap.start && o.removed.end === gap.end);
     if (!cutKey || !other) return;
     player.pause();
-    if (appliedSide === "after") notifyMonitor("Switched to Before", "playing removed footage");
+    if (appliedSide === "after") notifyMonitor("Switched to Before", "playing the cut footage");
     setCutSide(prev => ({ key: cutKey, side: "before", take: (prev?.key === cutKey ? prev.take : 0) + 1, at: time, picked: true,
       visit: { at: other.at, start: gap.start, end: gap.end } }));
   };
@@ -1526,7 +1587,7 @@ export function Workspace() {
   const hearCutFrom = (time: number) => {
     if (!cutKey) return;
     player.pause();
-    if (appliedSide === "after") notifyMonitor("Switched to Before", "playing removed footage");
+    if (appliedSide === "after") notifyMonitor("Switched to Before", "playing the cut footage");
     setCutSide(prev => ({ key: cutKey, side: "before", take: (prev?.key === cutKey ? prev.take : 0) + 1, at: time, picked: true }));
   };
   const expandedCut = useMemo(() => fallbackAt !== undefined && appliedCut && beforeTimeline && afterTimeline
@@ -1536,7 +1597,7 @@ export function Workspace() {
   const onBand = expandedCut ? (time: number) => hearCutFrom(expandedCut.toBefore(time))
     : cutKey ? (appliedSide === "after" ? hearCutFrom : undefined)
     : openCall && !conflict && listening?.side === "after" ? (time: number) => {
-      notifyMonitor("Switched to Before", "playing removed footage");
+      notifyMonitor("Switched to Before", "playing the cut footage");
       listenFrom(callView ? callView.toWorking.toMedia(time) : time);
     } : undefined;
   // Closing a call shown on an earlier version goes back to the working cut at the same footage, or at the join of the
@@ -1563,17 +1624,21 @@ export function Workspace() {
   }, [cutKey, !!reviewingEdit, activeBranch]); // eslint-disable-line react-hooks/exhaustive-deps
   // Settings and a restart to update come back to this page, and first ask it where the editor is. The answer is a
   // time on the working cut, which the player's own time isn't while something else plays: an open cut is on the
-  // version before it, so its place is its join, as when it closes; behind a clip from Media it is where the cut was
-  // left. A suggestion's After is a version that isn't the working cut yet, so it has no time to give. The speed
-  // they were watching at goes with the place.
-  const placeOnCut = () => draftVersion ? undefined : chosenSource ? cutPlace.current : cutKey ? shownAt : usePlayerStore.getState().time;
+  // version before it, so its place is its join, as when it closes; a call shown on an earlier version is at the same
+  // footage; behind a clip from Media it is where the cut was left. A suggestion's After is a version that isn't the
+  // working cut yet, so it has no time to give. The speed they were watching at goes with the place.
+  const placeOnCut = () => {
+    const { time } = usePlayerStore.getState();
+    return draftVersion ? undefined : chosenSource ? cutPlace.current : cutKey ? shownAt : callView ? callView.toWorking.toMedia(time) : time;
+  };
   // The review bar opens just one decision, even when its row represents several edits.
   const editView = barSelection ? selectedPart ? `:bar:${selectedPart.start}:${selectedPart.end}` : ":bar"
     : threadTimeline.single ? ":single" : "";
   const currentBookmark = openCall && pass ? `call:${pass.id}:${openCall.index}`
     : reviewingEdit && focusThread ? `edit:${focusThread.id}:${reviewingEdit.changeId}:${reviewingEdit.spot}${editView}` : undefined;
-  // Until it has been opened again, what is to be opened is still what was open.
-  const openBookmark = () => currentBookmark ?? reopen ?? (conversation &&
+  // Until it has been opened again, what is to be opened is still what was open. A call shown on an earlier version
+  // takes its own time there along, which the place, a time on the working cut, isn't.
+  const openBookmark = () => (currentBookmark && callView ? `${currentBookmark}:${usePlayerStore.getState().time}` : currentBookmark) ?? reopen ?? (conversation &&
     `chat:${conversation.id}:${writingFollowUp ? "follow" : "open"}:${conversations.focus?.row.key ?? ""}`);
   // Open again what was open at the last quit, once its request and its calls are here. One that is gone since, a call
   // decided or a pass applied meanwhile, opens nothing.
@@ -1610,14 +1675,23 @@ export function Workspace() {
       const call = allCalls.find(a => a.index === Number(second));
       // Its calls are still being read: wait for them.
       if (!call && !reviewRead) return;
-      if (call) { quietOpen.current = true; actions.listen(pass, call); }
+      if (call) {
+        // Left on an earlier version, it goes on at its own time there, once the player has taken the place itself.
+        const own = Number(rest[0]);
+        if (Number.isFinite(own)) {
+          if (search.has("t")) return;
+          player.seek(own, true);
+        }
+        quietOpen.current = true;
+        actions.listen(pass, call);
+      }
     }
     setReopen(undefined);
-  }, [reopen, current.reviewStatus, pass?.id, allCalls.length, reviewRead, rowRead, railVersion]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [reopen, current.reviewStatus, pass?.id, allCalls.length, reviewRead, rowRead, railVersion, search]); // eslint-disable-line react-hooks/exhaustive-deps
   useProjectBookmark(placeOnCut, openBookmark, panel, transcript, notesMode ? chosenSource.id : undefined);
   // Leaving a version saves its place on the working cut so returning restores it, while an unvisited version starts at 0:00.
   const versionCutPlaceRef = useRef<() => number | undefined>(placeOnCut);
-  versionCutPlaceRef.current = () => callView ? callView.toWorking.toMedia(usePlayerStore.getState().time) : placeOnCut();
+  versionCutPlaceRef.current = placeOnCut;
   useLayoutEffect(() => registerCutTimeReader(() => versionCutPlaceRef.current(), {
     projectId: current.id, branch: activeBranch, branchId: current.project.branchId,
   }), [current.id, activeBranch, current.project.branchId]);
@@ -1655,7 +1729,10 @@ export function Workspace() {
         const busy = isWorking(activePendingSpot.task.state);
         const { start, end } = activePendingSpot.range;
         const duration = end > start ? lengthLabel(end - start) : undefined;
-        const bandLabel = busy ? duration : duration ? `Queued · ${duration}` : "Up next";
+        // Waiting, it says what its row in Working does.
+        const stands = current.project.editingPaused ? "Paused"
+          : railView.findByKey(`__pending_spots__:spot/${activePendingSpot.task.id}`)?.workingStatus ?? "Queued";
+        const bandLabel = busy ? duration : duration ? `${stands} · ${duration}` : stands;
         const key = `spot:${activePendingSpot.task.id}:${activePendingSpot.openCount}`;
         const base = focusAround(activePendingSpot.range, cutDuration ?? 0, bandLabel, { tone: "kept", undecided: true, key })
           ?? { key, view: { start: 0, end: cutDuration ?? 0 }, band: activePendingSpot.range, bandLabel, tone: "kept" as const, undecided: true };
@@ -1722,7 +1799,8 @@ export function Workspace() {
     }>();
     for (const sec of ["you", "low", "working", "done"] as const) {
       for (const row of railView.sections[sec]) {
-        if (!row.continuousBroll || !row.stretch) continue;
+        // The shot a red mark opened has its own tick, at the start of its band.
+        if (!row.continuousBroll || !row.stretch || (barSelection && row.on)) continue;
         const info = {
           key: row.key,
           range: row.stretch,
@@ -1735,7 +1813,7 @@ export function Workspace() {
       }
     }
     return byMember;
-  }, [railView]);
+  }, [railView, barSelection]);
   const drawnBrollDots = new Set<string>();
   const continuousBrollDot = (thread: Thread, e: ThreadEdit, baseDot: TimelineDot): TimelineDot | null | undefined => {
     const info = continuousBrollDots.get(`${thread.id}:${editKey(e)}`);
@@ -1859,8 +1937,8 @@ export function Workspace() {
   // in Needs review, and ↑ ↓ and Keep go from edit to edit. A pass lists each of its edits on a line of its own.
   // A pass's list goes by moments: edits that play as one change are one row, kept together, and ↑ ↓ step from moment
   // to moment. An edit of a moment opened on its own from under the moment's row is a row of its own, beside the
-  // moment's other edits, and Keep keeps just that one.
-  const openMoment = threadTimeline.single && reviewingEdit ? threadTimeline.moments?.find(m => m.edits.includes(reviewingEdit)) : undefined;
+  // moment's other edits, and Keep keeps just that one. An edit with a moment to itself is its row, however it was opened.
+  const openMoment = threadTimeline.single && reviewingEdit ? threadTimeline.moments?.find(m => m.edits.length > 1 && m.edits.includes(reviewingEdit)) : undefined;
   const editsByRow = useMemo(() => threadTimeline.moments
     ? threadTimeline.moments.flatMap(m => m === openMoment ? m.members.map(e => [e]) : [m.edits]) : threadTimeline.rows,
   [threadTimeline.moments, threadTimeline.rows, openMoment]);
@@ -2189,14 +2267,15 @@ export function Workspace() {
     } });
   }, [showReviewBar, timeline, head, media, ordered, backgroundReview]);
   // The red mark picks one decision, even when its row groups several edits or is already in Done.
-  const reviewingMark = !!barSelection && !!reviewMarks?.some(m => m.edit && editKey(m.edit) === editKey(barSelection.edit));
+  const reviewingMark = !!barSelection && !!reviewingEdit && !!reviewMarks?.some(m => m.edit && editKey(m.edit) === editKey(reviewingEdit));
   /** Keep: a combined row of the column keeps every edit under it. */
   function keepShown() {
     if (!reviewingEdit || !focusThread) return;
     // A card opened from Done itself still has no Keep.
     const railRow = !openMoment ? rail.view().findForEdit(focusThread.id, reviewingEdit) : undefined;
-    if (!reviewingMark && (railRow?.section === "done" || railRow?.section === "low" || !!openMoment)) { closeEdit(); return; }
-    const kept = reviewingMark ? undefined : railRow;
+    if (!reviewingMark && (railRow?.section === "done" || railRow?.section === "low" || (!!openMoment && !barSelection))) { closeEdit(); return; }
+    // A card opened from a red mark keeps that one decision, also once moving its edge has taken the mark away.
+    const kept = barSelection ? undefined : railRow;
     // K reaches the log as a bare key, and the button as "Keep": this says which edit was kept.
     appLog("action", "keep-edit", { edit: shownIndex + 1, of: threadEdits.length, change: reviewingEdit.changeId, flagged: !!reviewingEdit.check || undefined });
     // A combined row across requests keeps all of its underlying edits together.
@@ -2209,7 +2288,7 @@ export function Workspace() {
         } else byThread.set(member.threadId, [member.edit]);
       }
     } else {
-      byThread.set(focusThread.id, reviewingMark ? [reviewingEdit] : editsByRow[shownRow] ?? [reviewingEdit]);
+      byThread.set(focusThread.id, barSelection ? [reviewingEdit] : editsByRow[shownRow] ?? [reviewingEdit]);
     }
     const primaryEdits = byThread.get(focusThread.id) ?? [];
     const primaryFresh = notYetKept(current.id, focusThread, primaryEdits);
@@ -2236,7 +2315,7 @@ export function Workspace() {
     // A stopped revision can be the only reason an already-kept edit still waits.
     // Leave its recovery in the conversation, but let this Keep settle the row.
     const stopped = railRow?.nests.flatMap(n => n.needs && n.interruption &&
-      (!reviewingMark || (n.interruption.threadId === focusThread.id && n.key === editKey(reviewingEdit)))
+      (!barSelection || (n.interruption.threadId === focusThread.id && n.key === editKey(reviewingEdit)))
       ? [n.interruption.taskId] : []) ?? [];
     for (const id of stopped) recordRevisionReceipt(current.id, id, { keptAfterStop: true });
     if (keptAny || stopped.length) {
@@ -2248,12 +2327,12 @@ export function Workspace() {
         threadId: focusThread.id,
         refs: primaryFresh,
         ...(stopped.length && { stoppedRevisions: stopped }),
-        ...(reviewingMark && { reviewBar: { part: selectedPart } }),
+        ...(barSelection && { reviewBar: { part: selectedPart } }),
         ...(extraParts.length > 0 && { extraParts }),
         ...undone,
       });
     }
-    if (reviewingMark) closeEdit();
+    if (barSelection) closeEdit();
     else moveOnFromShown();
   }
   /** Next row in the edits column after keeping the open edit. */
@@ -2370,7 +2449,7 @@ export function Workspace() {
     const opened = step?.kind === "keep" ? step : step?.kind === "revision" && step.edit && step.threadId ? { threadId: step.threadId, edit: step.edit } : undefined;
     const thread = opened && threadsNow.current.find(t => t.id === opened.threadId);
     if (opened && thread) {
-      const restored = step?.kind === "keep" ? step.reviewBar : undefined;
+      const restored = step?.kind === "keep" || step?.kind === "revision" ? step.reviewBar : undefined;
       latestActions.current.openEdit(thread, opened.edit, undefined, !!restored || opened.edit.single);
       if (restored) setBarTarget({ threadId: thread.id, edit: opened.edit, part: restored.part });
     }
@@ -2458,7 +2537,7 @@ export function Workspace() {
   const hasTodo = shownMarker || !!reviewingEdit?.decision?.todo;
   const editDid = useMemo(() => {
     if (!compareChange || !reviewingEdit) return;
-    const context = { timeline: resultVersion ? savedResult : timeline, before: shownChangeBefore, media, fps };
+    const context = { timeline: resultVersion ? savedResult : timeline, before: writtenOn && shownChangeBefore, writtenOn, media, fps };
     const pair = editComparison(compareChange, reviewingEdit, context);
     if (pair) return pair;
     // A graphic's title describes it better than incidental camera changes saved with it.
@@ -2467,7 +2546,7 @@ export function Workspace() {
         ?? (compareChange.author.type === "human" && threadTimeline.originalChange !== compareChange
           ? editDetail(threadTimeline.originalChange, reviewingEdit, context) : undefined);
     return detail ? { after: detail } : undefined;
-  }, [compareChange, reviewingEdit, timeline, resultVersion, savedResult, shownChangeBefore, media, fps, threadTimeline.originalChange]);
+  }, [compareChange, reviewingEdit, timeline, resultVersion, savedResult, shownChangeBefore, writtenOn, media, fps, threadTimeline.originalChange]);
   const skippedInCard = useMemo(() => stagedAround.length ? [...otherCuts, ...stagedAround.map(c => c.removed)] : otherCuts,
     [otherCuts, stagedAround]);
   // The transcript stays folded away. Its icon on the card opens it for this edit only.
@@ -2513,9 +2592,9 @@ export function Workspace() {
       ? openContinuousBroll.members.map(m => m.edit as ThreadEdit)
       : [reviewingEdit];
     return targets.map(e => ({ changeId: e.changeId, spot: e.spot, label: e.label, range: e.range,
-      ...(e.previous.length > 0 && { revised: true }),
+      ...(editRevisionCount(e) > 0 && { revised: true }),
       ...(e.marker && { marker: true }),
-      ...(e.beforeCut && e.at !== undefined && { at: e.at, before: { version: e.beforeCut.version, removed: e.beforeCut.removed } }) }));
+      ...(e.beforeCut && e.at !== undefined && { at: e.at, before: { version: (e.savedCut ?? e.beforeCut).version, removed: (e.savedCut ?? e.beforeCut).removed } }) }));
   }, [appliedTarget?.version, reviewingEdit, openContinuousBroll]);
   const editOpen = !!reviewingEdit;
   const openEditKey = reviewingEdit && editKey(reviewingEdit);
@@ -2614,6 +2693,7 @@ export function Workspace() {
         // An Add that couldn't be sent brings its to-do's card back, with the reason, so it isn't lost behind the next one.
         onFailedAdd={() => latestActions.current.openEdit(focusThread, reviewingEdit)}
         appliedTarget={appliedTarget} rejectTarget={rejectTarget} openEditKey={openEditKey} rejectedEdits={rejectedEdits}
+        rejectedFrom={openContinuousBroll?.members.map(m => m.threadId)}
         // From the press, hold the card steady while the engine puts the edit back.
         onEngineReject={asked => asked ? beginEngineReject() : cancelEngineReject()}
         onSentReject={sent => {
@@ -2623,6 +2703,7 @@ export function Workspace() {
           const named = cutName(rejectTarget!) ?? targetName(rejectTarget!);
           recordUndo({ kind: "revision", word: "Reject", projectId: current.id, branch: activeBranch, branchId: current.project.branchId, taskId: sent.task?.id, version: sent.version, threadId: focusThread.id,
             edit: { changeId: reviewingEdit.changeId, spot: reviewingEdit.spot, ...(threadTimeline.single && { single: true }) },
+            ...(barSelection && { reviewBar: { part: selectedPart } }),
             ...(named && { name: tagOf(named) }) });
           finishAfterReject(sent.version);
         }} /> : undefined;
@@ -2644,6 +2725,12 @@ export function Workspace() {
   const callScriptOpen = !!callKey && scriptFor === callKey && (!conflict || !!heard);
   // Where the call's cut is in the video: the time its row in the list leads with, so its card names it the same way.
   const callAt = openCall ? listedAt.get(openCall.index) ?? (heard ?? placeCut(openCall))?.start : undefined;
+  // Needs your answer does here what it does on an edit's card. A passage that changed plays again too, where it is now,
+  // unless a message is being spoken: that keeps the box, and the video would sound into it.
+  const answerCall = !answeringCut || !pass || !openCall ? undefined : () => {
+    if (conflict?.range && !useUiStore.getState().speaking) listenCall(pass, openCall);
+    settleAim.current("take");
+  };
   const callCard = !editOpen && pass && openCall && listening
     ? <CallCard projectId={current.id} pass={pass} openCall={openCall} listening={listening}
         callAt={callAt !== undefined ? distinctClock(callAt, [...listedAt.values()]) : undefined} callHistory={callHistory} callWords={callWords} callLength={callLength!} callKey={callKey}
@@ -2651,7 +2738,7 @@ export function Workspace() {
         placing={placing} stagedOnError={stagedOn.error} onRetryStagedOn={stagedOn.retry} workspaceActive={workspaceActive}
         onToggleSide={() => listenSide(listening.side === "after" ? "before" : "after")}
         onToggleScript={() => setScriptFor(callScriptOpen ? undefined : callKey)} openCallBack={openCallBack}
-        callRun={cutRuns.get(openCall.index)} onAnswerCut={answeringCut && passThread ? () => actions.reply(passThread, rechecking) : undefined}
+        callRun={cutRuns.get(openCall.index)} onAnswerCut={answerCall}
         choice={passChoices[openCall.index]} deciding={!!deciding} onDecide={choice => void decideCut(choice)} onRevise={reviseReview} /> : undefined;
 
   // A suggestion that isn't a dialogue pass opens the same card on top of the timeline, as the same single row:
@@ -2688,7 +2775,13 @@ export function Workspace() {
     : pinnedOtherQuestion ? `ask:${pinnedOtherQuestion.id}`
     : asking ? `ask:${asking.id}`
     : undefined;
-  const aimedNow = agentContext && agentContext !== "whole" ? agentContext : undefined;
+  // What the page's own message is aimed at. An open conversation has the box meanwhile, with an aim of its own.
+  const pageAim = useUiStore(s => {
+    if (!replyTo) return undefined;
+    const own = draftOwnerKey(current.id, noteDraft ?? replyTo);
+    return (s.draftOwner === own ? s : s.savedDrafts[own])?.agentContext;
+  });
+  const aimedNow = pageAim && pageAim !== "whole" ? pageAim : undefined;
   const liveAnsweredQuestion = !aimedNow?.changeId && replyThread && replyQuestion
     ? questions.find(q => sameWaitingQuestion(replyQuestion, q) && replyThread.tasks.some(x => x.id === q.id))
     : undefined;
@@ -2736,22 +2829,27 @@ export function Workspace() {
   const heldForWords = useRef(false);
   settleAim.current = why => {
     if (conversation && (why === "moved" || why === "sent")) return;
-    if (conversation) closeConversation();
+    if (why === "moved" && aimedFromConversation.current) return;
+    // With "take", what is written in the conversation comes along, so it closes once that is in hand.
+    if (conversation && why !== "take") leaveConversation();
     const ui = useUiStore.getState();
     // Clearing an edit in the combined list starts an independent conversation.
     // Leave any unfinished revision with its edit, including when returning from a thread.
     // An answer whose question disappeared must travel with the box, never into the next question.
-    const parkRevision = why === "new" && !!replyTo && !replyQuestionGone;
-    const carry = why === "take" || (why === "new" && !parkRevision);
+    // A message on its way out stays where it was sent from, with the files it waits for, and one with a quote in its
+    // conversation, which is where the quote shows and goes out.
+    const stays = why === "take" && (outgoing.has(ui.draftOwner ?? "") || (!!conversation && !!ui.replyQuote));
+    const parkRevision = stays || (why === "new" && !!replyTo && !replyQuestionGone);
+    const carry = (why === "take" || why === "new") && !parkRevision;
     // A message being spoken can't be brought along: its recording is in this box, and aiming the box elsewhere builds
     // it again, which would drop it. The tag's × waits until it is out.
-    if (carry && ui.speaking) return;
+    if ((carry || stays) && ui.speaking) return;
     // Only spaces or line breaks are no message to keep aimed: opening an edit takes the aim off such a box, as off an
     // empty one, so it follows what's open the same way.
     if (!carry && !parkRevision && ui.agentDraft.trim()) return;
     // A queued request's words being changed keep the box as well: aiming it elsewhere builds it again, which pulls the
     // caret back into it, and the next Esc would throw the new words away. The box follows what opened once they are done.
-    if (!carry && heldForWords.current) return;
+    if (!carry && !parkRevision && heldForWords.current) return;
     // A message being spoken is held the same way, from the moment the microphone is asked for until it is sent:
     // aiming the box elsewhere builds it again, which would drop the recording, or send the rest of what is said as an
     // answer to a question that arrived meanwhile. Words typed and sent while it is recorded don't free the box either.
@@ -2763,7 +2861,7 @@ export function Workspace() {
     heldForVoice.current = undefined;
     // The box is built again when its request changes, which drops the caret. When the editor moved the message by
     // hand, or was typing in the box, what they type next still goes into it, not to A, S, R or K on the open card.
-    const typing = carry || !!document.activeElement?.closest(".composer-input");
+    const typing = carry || stays || !!document.activeElement?.closest(".composer-input");
     if (why === "take") dismissedAim.current = undefined;
     const closedForSpot = why === "sent" && closedForPendingSpot.current;
     if (closedForSpot) closedForPendingSpot.current = false;
@@ -2782,12 +2880,17 @@ export function Workspace() {
     if (why === "moved" && !aim.target && replyTo === aim.thread?.id && sameWaitingQuestion(replyQuestion, aim.question) && !aimForItem.current) return;
     const text = carry ? ui.agentDraft : "";
     // A stretch marked on the ruler stays with the box as it is aimed elsewhere, until it is sent or taken off.
-    const marked = why === "sent" ? undefined : markedRangeOf(ui.agentContext);
+    const marked = why === "sent" || stays ? undefined : markedRangeOf(ui.agentContext);
     // The message moves with the aim: nothing of it is left behind for the request it was on.
     if (carry) { ui.setAgentContext(null); ui.setAgentDraft(""); }
+    if (why === "take") leaveConversation();
     countAim();
     openDraft(current.id, noteDraft ?? aim.thread?.id);
     const box = useUiStore.getState();
+    if (carry) {
+      moveDraftParts(current.id, ui.draftOwner, box.draftOwner);
+      if (aim.thread) movePausedAt(draftThread, aim.thread.id);
+    }
     aimForItem.current = !!aim.target;
     setReplyTo(aim.thread?.id);
     setReplyQuestion(aim.question);
@@ -2807,6 +2910,13 @@ export function Workspace() {
     const prev = prevAimNav.current;
     const navigated = prev.card !== openCardKey || prev.notesMode !== notesMode || prev.aimAgain !== aimAgain;
     prevAimNav.current = { card: openCardKey, notesMode, aimAgain };
+    // A press that opens or closes a card changes what is picked. A card that goes or comes back while that stands did so
+    // by itself: its edit left the list, another window applied its pass, or the edits couldn't be read.
+    const stillPicked = !!listenedTo || threadTimeline.picked;
+    const cameBack = openCardKey === cardAway.current && prev.aimAgain === aimAgain;
+    const conversationStays = openCardKey ? cameBack : cardLetGo.current || stillPicked;
+    cardAway.current = !openCardKey && stillPicked ? prev.card ?? cardAway.current : undefined;
+    cardLetGo.current = false;
     if (aimAgain !== prevAimAgain.current) {
       prevAimAgain.current = aimAgain;
       dismissedAim.current = undefined;
@@ -2815,7 +2925,7 @@ export function Workspace() {
     }
     // While the editor is already answering a live waiting question and didn't navigate to another
     // cut/edit or mode, newly arriving questions join the back of the queue instead of switching away.
-    if (conversation && navigated && !heldForWords.current) closeConversation();
+    if (conversation && navigated && !conversationStays && !heldForWords.current) closeConversation();
     if (!navigated && liveAnsweredQuestionRef.current) return;
     settleAim.current("moved");
   }, [selected, openAimKey, openCardKey, aimAgain, notesMode, replyQuestionGone, conversation?.id]);
@@ -2836,7 +2946,28 @@ export function Workspace() {
     // the words it actually submitted; any words still here have lost their recipient.
     if (!conversation && replyTo === was.threadId && !aimForItem.current && useUiStore.getState().agentDraft.trim()) settleAim.current("new");
   }, [asked?.taskId, sendingAnswer]); // eslint-disable-line react-hooks/exhaustive-deps
-  const speaking = useUiStore(s => s.speaking);
+  // In a conversation, an answer left without its question is the next message there: it goes after any words already
+  // in that box, now about what the conversation is about. An answer on its way out is off the draft first.
+  const openAnswers = useRef(new Map<string, Task>());
+  useLayoutEffect(() => {
+    if (conversationQuestion && answerDraft) openAnswers.current.set(answerDraft, conversationQuestion);
+    if (!conversation || draftThread !== followUpDraft) return;
+    for (const [draft, was] of openAnswers.current) {
+      const now = conversation.tasks.find(t => t.id === was.id);
+      if (!now || sendingAnswer === was.id || (isWaitingQuestion(now) && sameWaitingQuestion(was, now))) continue;
+      openAnswers.current.delete(draft);
+      const ui = useUiStore.getState(), owner = draftOwnerKey(current.id, draft);
+      moveDraftParts(current.id, owner, ui.draftOwner);
+      const { [owner]: left, ...savedDrafts } = ui.savedDrafts;
+      if (!left) continue;
+      const aim = left.agentContext && left.agentContext !== "whole" ? left.agentContext : undefined;
+      const picked = aim?.markedRange ? withMarkedRange(conversationTarget, aim.markedRange) : aim?.end !== undefined ? wordsInConversation(aim) : undefined;
+      useUiStore.setState({ savedDrafts, agentContext: picked ?? ui.agentContext,
+        agentDraft: [ui.agentDraft, left.agentDraft].filter(words => words.trim()).join(" "),
+        replyQuote: [ui.replyQuote, left.replyQuote].filter(Boolean).join("\n") || undefined });
+      if (typingInBox && left.agentDraft.trim()) ui.focusComposer();
+    }
+  }, [conversation, draftThread, conversationQuestion, sendingAnswer]); // eslint-disable-line react-hooks/exhaustive-deps
   useLayoutEffect(() => {
     const held = heldForVoice.current;
     if (speaking || !held) return;
@@ -2849,11 +2980,32 @@ export function Workspace() {
    * Words chosen in the transcript ("Ask about this"), with a call or an edit open. Words in the open cut or edit's
    * passage (including the words flanking a cut in its audition, outside other cuts) are about it: the message revises
    * that one cut or edit, and says where the editor was looking. Words anywhere else start a new edit about them, as
-   * they do with nothing open. Either way the message being written comes along. Left on the open request, the words
-   * would name no cut or edit, and the message would go to the whole request.
+   * they do with nothing open. The message being written comes along to its cut or edit, and stays where it is when the
+   * words start a new edit. Left on the open request, the words would name no cut or edit, and the message would go to
+   * the whole request. A conversation about another edit than the open one keeps the words chosen in its own passage.
    */
   const askAbout = (words: AgentContext) => {
+    const ui = useUiStore.getState(), sent = outgoing.has(ui.draftOwner ?? "");
+    const ownCard = !!openRailRow && conversations.focus?.row.key === openRailRow.key;
+    const inConversation = conversation && !ownCard ? wordsInConversation(words) : words;
+    if (inConversation !== words) {
+      if (inConversation.cutIndex !== undefined) wordsInCall.current = inConversation;
+      return ui.setAgentContext(inConversation);
+    }
     const overlaps = (r: TimeRange) => words.end !== undefined && words.time < r.end && words.end > r.start;
+    // The transcript put the words on the message in the box. One left behind is still about what it was before.
+    const leave = (why: "take" | "new") => {
+      if (conversation || replyTo || sent) ui.setAgentContext(sent ? outgoing.get(ui.draftOwner!)! : boxAim ?? null);
+      settleAim.current(why);
+    };
+    const startNewEdit = () => {
+      // Only a box that leaves a request or a conversation gets taken off words by that move; one already on a new edit
+      // keeps no note.
+      if (conversation || replyTo) askedWords.current = words;
+      leave("new");
+    };
+    // A message that can't come along, written in the open edit's own conversation, has the words there.
+    const reviseOpen = () => { if (!ownCard || !(sent || ui.replyQuote)) leave("take"); };
     if (callCard && pass && listening) {
       const cut = callView?.cut ?? heard;
       const listen = playedAudition ?? audition;
@@ -2870,9 +3022,8 @@ export function Workspace() {
       ];
       const inCall = !!cut && !words.mediaId && words.version === (callView?.version ?? pinnedCallVersion ?? head)
         && (overlaps(cut) || (!!listen && overlaps(listen) && !otherCallCuts.some(overlaps)));
-      settleAim.current(inCall ? "take" : "new");
-      // Only a box that leaves a request gets taken off words by that move; one already on a new edit keeps no note.
-      if (!inCall && replyTo) askedWords.current = words;
+      if (inCall) reviseOpen();
+      else startNewEdit();
       const aim = inCall ? { ...cutTarget(pass, listening.index, listening.cut).target,
         version: words.version, time: words.time, end: words.end, clipIds: words.clipIds, label: words.label } : words;
       if (inCall) wordsInCall.current = aim;
@@ -2884,8 +3035,8 @@ export function Workspace() {
       const inEdit = !words.mediaId && words.version === version && (appliedCut && !afterFallback
         ? overlaps(appliedCut) || (!!appliedListen && overlaps(appliedListen) && !otherCuts.some(overlaps))
         : overlaps(openContinuousBroll?.range ?? reviewingEdit.range));
-      settleAim.current(inEdit ? "take" : "new");
-      if (!inEdit && replyTo) askedWords.current = words;
+      if (inEdit) reviseOpen();
+      else startNewEdit();
       const aim = inEdit ? { ...editAim(reviewingEdit, shownChange).target,
         version: words.version, time: words.time, end: words.end, clipIds: words.clipIds, label: words.label } : words;
       useUiStore.getState().setAgentContext(aim);
@@ -3079,12 +3230,17 @@ export function Workspace() {
     ? (reviewingEdit ? (openContinuousBroll?.range ?? (reviewingEdit.at !== undefined ? { start: reviewingEdit.at, end: reviewingEdit.at } : reviewingEdit.range))
       : openCall ? { start: listedAt.get(openCall.index) ?? openCall.start, end: (listedAt.get(openCall.index) ?? openCall.start) + Math.max(0, openCall.end - openCall.start) } : undefined)
     : undefined;
+  // An open cut can play on the version before it, where everything cut ahead of it is still there. Read in that
+  // version's own times, the seek that starts it was far from where the edit sits now, and closed it as it opened.
+  const displayClockNow = useRef<ReturnType<typeof buildDisplayClock>>(undefined);
   useEffect(() => {
     if (!openItemInWorking || !openWorkingRange) return;
     const margin = 5;
     return usePlayerStore.subscribe((now, was) => {
       if (now.seeks === was.seeks) return;
-      if (now.time < openWorkingRange.start - margin || now.time > openWorkingRange.end + margin) {
+      const at = displayClockNow.current?.toDisplay(now.time) ?? now.time;
+      if (at < openWorkingRange.start - margin || at > openWorkingRange.end + margin) {
+        cardLetGo.current = true;
         leftCut.current = undefined;
         leftCallView.current = undefined;
         threadTimeline.clear();
@@ -3343,12 +3499,31 @@ export function Workspace() {
   // The queued request whose words are in the message box to change, and the words as they stand there. Scarlet
   // doesn't start it meanwhile. A message being written waits, and is in the box again once these words are done.
   // They are kept as they are typed, as an unsent message is: after a quit the request is in the box again with the
-  // words as they stood, and held again, instead of starting a minute later with the words it was first given.
-  const [rewording, setRewording] = useState<{ id: string; text: string } | undefined>(() => savedRewording(current.id));
-  const restoringReword = useRef(rewording?.id);
-  useEffect(() => saveRewording(current.id, rewording), [current.id, rewording]);
+  // words as they stood, and held again, instead of starting a minute later with the words it was first given. New
+  // words left in a conversation the editor closed wait there until it is open again.
+  const [rewording, setRewording] = useState<Rewording | undefined>(() => savedRewording(current.id));
+  const restoringReword = useRef(rewording?.left ? undefined : rewording?.id);
   const rewordingHere = conversation?.tasks.some(t => t.id === rewording?.id);
+  useEffect(() => saveRewording(current.id, rewording && { ...rewording, left: !rewordingHere && restoringReword.current !== rewording.id }),
+    [current.id, rewording, rewordingHere]);
+  const rewordingTask = rewording && current.tasks.find(t => t.id === rewording.id);
+  const rewordingWaits = !!rewordingTask && waitingToStart(rewordingTask);
+  const newText = rewording?.text.trim();
+  const newWords = !!newText && !!rewordingTask && !takenFromQueue(rewordingTask) && newText !== requestText(rewordingTask).trim();
   const rewordingItem = rewording && rewordingHere ? queuedItems.find(item => item.id === rewording.id) : undefined;
+  // Its conversation, also when it is in another mix.
+  const rewordingThread = rewordingTask && (threads.find(t => t.tasks.some(task => task.id === rewordingTask.id))?.id
+    ?? rewordingTask.context.threadId ?? rewordingTask.id);
+  /**
+   * The new words become a message of their own in that conversation's box, not sent yet. One being written there goes
+   * first. `now`: another request's words take their place, so they can't wait for that and go after it.
+   */
+  const leaveWords = (now = false) => {
+    if (!rewording) return;
+    const ui = useUiStore.getState(), owner = draftOwnerKey(current.id, rewordingHere ? followUpDraft : "conversation/" + rewordingThread);
+    if (ui.restoreQueuedDraft(owner, rewording.text)) setRewording(undefined);
+    else if (now) ui.dictate(owner, rewording.text, null);
+  };
   // While those words are in the box it stays aimed as it was. Once they are done with, it follows what opened meanwhile.
   const rewordingOn = !!rewordingItem;
   heldForWords.current = rewordingOn;
@@ -3380,6 +3555,7 @@ export function Workspace() {
     () => buildDisplayClock(displayViewTimeline, displayWorkingTimeline, fps),
     [displayViewTimeline, displayWorkingTimeline, fps],
   );
+  displayClockNow.current = displayClock;
   const playerVersion = previewVersion ?? timeline?.version ?? head ?? undefined;
   const markSide = appliedCut ? appliedSide : openCall ? listening?.side : undefined;
   const markReview = currentBookmark && markSide ? { bookmark: currentBookmark, side: markSide } : undefined;
@@ -3409,6 +3585,8 @@ export function Workspace() {
     });
   }, [returnMark, reopen, currentBookmark, markSide, monitorVersion, joinPending, openingJoin, cutLoadError]); // eslint-disable-line react-hooks/exhaustive-deps
   const seekFromMessage = useRef<((time: number) => void) | null>(null);
+  const seekFromTranscript = useRef<((time: number, play?: boolean) => void) | null>(null);
+  const seekWord = useCallback((time: number, play?: boolean) => seekFromTranscript.current?.(time, play), []);
   // Clicking a timestamp in a new message while an applied cut or earlier-version call is open closes that pre-cut
   // clock first so the jump lands at the exact timestamp on the real working cut.
   const pendingMessageSeek = useRef<number | undefined>(undefined);
@@ -3446,10 +3624,18 @@ export function Workspace() {
   const messageClock: MessageClock | undefined = messageDuration > 0 && !replyTo && !rewordingItem
     ? { duration: messageDuration, timeline: messageTimeline, version: messageVersion, mediaId: source?.id, seek: seekMessageTime }
     : undefined;
+  // With a cut or an edit open, a pause puts its time in the box's tag instead, and the message stays the cut's or the
+  // edit's. It goes when the video plays on or another cut or edit opens with nothing written, and once the message is
+  // out. Each draft has its own, so a message that waits while another is written still says where the editor stopped.
+  const [paused, setPaused] = useState<Record<string, PausedAt | undefined>>({});
+  const pausedAt = paused[draftThread ?? ""];
+  const setPausedAt = (draft = "", at?: PausedAt) => setPaused(was => was[draft] === at ? was : { ...was, [draft]: at });
+  // It goes along with a message taken to another draft, unless that one has its own.
+  const movePausedAt = (from = "", to = "") => setPaused(was => from === to || !was[from] ? was : { ...was, [to]: was[to] ?? was[from], [from]: undefined });
   const typedTimes = useUiStore(useShallow(s => {
     const point = messageClock && pointOf(s.agentContext);
     // The times in a message to the cut or edit that's open are marked too, on the video as it shows.
-    if (!((replyTo && !rewordingItem && messageDuration > 0) || (point?.fromMessage && point.version === messageVersion && point.mediaId === source?.id))) return [];
+    if (!(((replyTo || pausedAt) && !rewordingItem && messageDuration > 0) || (point?.fromMessage && point.version === messageVersion && point.mediaId === source?.id))) return [];
     const parsed = [...new Set(messageTimestamps(s.agentDraft, messageDuration).map(stamp => stamp.time))];
     return displayClock ? parsed.flatMap(t => { const v = displayClock.toView(t); return v !== undefined ? [v] : []; }) : parsed;
   }));
@@ -3482,7 +3668,7 @@ export function Workspace() {
       } };
     }
     const next = !marked && was?.markedRange?.fromComposer && !was.changeId && box.agentDraft.trim()
-      ? "whole" : withMarkedRange(box.agentContext, marked);
+      ? "whole" : withMarkedRange(box.agentContext ?? conversationTarget, marked);
     if (was && was === wordsInCall.current && next && next !== "whole") wordsInCall.current = next;
     box.setAgentContext(next, next && was?.changeId ? was : undefined);
     const old = was?.markedRange;
@@ -3503,19 +3689,19 @@ export function Workspace() {
   // which of its presses do. A drag, a scroll or a press held and moved isn't a click.
   const hasMarkedRange = useUiStore(s => !!markedRangeOf(s.agentContext));
   useOutsideClearMarkedRange(hasMarkedRange && !covered, () => markRange(undefined));
-  // With a cut or an edit open, a pause puts its time in the box's tag instead, and the message stays the cut's or the
-  // edit's. It goes when the video plays on with nothing written, and when another cut or edit opens.
-  const [pausedAt, setPausedAt] = useState<PausedAt>();
   const pausedAtRef = useRef(pausedAt);
   pausedAtRef.current = pausedAt;
   useEffect(() => usePlayerStore.subscribe((now, was) => {
     if (!now.playing || was.playing) return;
     const box = useUiStore.getState();
-    if (pausedAtRef.current && !box.agentDraft.trim()) setPausedAt(undefined);
+    if (pausedAtRef.current && !box.agentDraft.trim()) setPausedAt(boxOpen.current.draft);
   }), []);
   // Words erased while the video plays leave nothing written either, and the video has moved on: the time goes then too.
-  useLayoutEffect(() => { if (!written && usePlayerStore.getState().playing) setPausedAt(undefined); }, [written]);
-  useLayoutEffect(() => () => setPausedAt(undefined), [replyTo]);
+  useLayoutEffect(() => { if (!written && usePlayerStore.getState().playing) setPausedAt(draftThread); }, [written]);
+  useLayoutEffect(() => () => {
+    // The box has left this draft. A message waiting in it keeps its frame.
+    if (!useUiStore.getState().savedDrafts[draftOwnerKey(current.id, replyTo)]?.agentDraft.trim()) setPausedAt(replyTo);
+  }, [replyTo]); // eslint-disable-line react-hooks/exhaustive-deps
   // Switching between video versions (e.g. Main ↔ Short) starts clean on the new version's timeline: drop open cuts,
   // calls, suggestions, composer targets, and lingering rail rows from the old version. Playhead transitions run
   // synchronously before render (`versionPlaces`): 0:00 on a version's first visit, or its saved place when returning.
@@ -3564,7 +3750,7 @@ export function Workspace() {
     setReplyTo(undefined);
     setReplyQuestion(undefined);
     setTargetLabel(undefined);
-    setPausedAt(undefined);
+    setPaused({});
     setBackgroundReview(new Map());
     const ui = useUiStore.getState();
     if (ui.agentContext && ui.agentContext !== "whole" && !ui.agentContext.mediaId) ui.setAgentContext(null);
@@ -3619,9 +3805,9 @@ export function Workspace() {
     const { target: workingPoint, displayTime } = messageFrame(picked);
     const box = useUiStore.getState();
     if (rewordingItem || box.speaking) return;
-    const target = box.agentContext;
-    if (replyTo) {
-      if (aimedAtChange(target) && !pausedAtRef.current) setPausedAt({
+    const target = box.agentContext ?? conversationTarget ?? null;
+    if (replyTo || (conversation && aimedAtChange(target))) {
+      if (aimedAtChange(target) && !pausedAtRef.current) setPausedAt(draftThread, {
         time: picked.time, ...(displayClock && !picked.mediaId && { displayTime }),
         version: picked.version, ...picked.mediaId && { mediaId: picked.mediaId },
       });
@@ -3634,16 +3820,18 @@ export function Workspace() {
     if (current.reviewStatus || !rewording) return;
     const restoring = restoringReword.current === rewording.id;
     restoringReword.current = undefined;
-    if (!queued.some(t => t.id === rewording.id)) return setRewording(undefined);
-    if (rewordingHere) return;
+    if (!rewordingWaits && !newWords) return setRewording(undefined);
     // Reopen a saved pencil draft only in the conversation that owns its request.
-    const owner = restoring && !conversation && !notesMode && threads.find(t => t.tasks.some(task => task.id === rewording.id));
-    if (owner) conversations.select(owner.id);
-    else setRewording(undefined);
-  }, [queued, rewording, current.reviewStatus, rewordingHere, conversation, notesMode, threads, conversations.select]);
-  useRewordingHold(rewording?.id, (id, on) => on ? queueAction(holdForRewording(id, true))
-    // Letting go of a hold says nothing when it fails: the hold lapses by itself.
-    : holdForRewording(id, false), () => setRewording(undefined));
+    if (restoring && !conversation && !notesMode && rewordingThread) conversations.select(rewordingThread);
+    // It began with the words it had.
+    else if (!rewordingWaits) leaveWords();
+    else if (!rewordingHere && !newWords) setRewording(undefined);
+  }, [rewording, current.id, current.reviewStatus, rewordingHere, rewordingWaits, newWords, conversation, notesMode, rewordingThread, conversations.select, followUpDraft, writingFollowUp]);
+  // Behind Settings or the Projects list the words are out of sight too. A hold refused while they are says nothing, as
+  // they wait in their box. Letting go of one says nothing when it fails: the hold lapses by itself.
+  useRewordingHold(rewordingTask && !rewordingWaits ? undefined : rewording?.id,
+    (id, on) => on && rewordingHere ? queueAction(holdForRewording(id, true)) : holdForRewording(id, on),
+    () => { if (rewordingTask && !newWords) setRewording(undefined); }, covered || !rewordingHere);
   // What a message does when it lands, sent while the box was aimed as it is in this render. The Transcript stays open
   // beside the player: the chat, where the message went, is in view with it.
   const sentUnder = (aim: number) => () => {
@@ -3700,7 +3888,13 @@ export function Workspace() {
     const { draftOwner, agentDraft, speaking, restoreQueuedDraft } = useUiStore.getState();
     const keep = words?.trim() && !agentDraft.trim() && !speaking ? words : undefined;
     try { await queueAction(cancelTask(id, true)); } catch { return; }
-    if (keep && draftOwner) restoreQueuedDraft(draftOwner, keep);
+    const taken = useProjectStore.getState().current?.tasks.find(t => t.id === id);
+    // One Scarlet had begun meanwhile keeps its words, in its place in the conversation.
+    if (!keep || !draftOwner || taken?.startedAt) return;
+    // A conversation that holds nothing but this request goes with it: its words go to the box left on the page.
+    const thread = conversation && threads.find(t => t.id === conversation.id);
+    const alone = !!thread && !thread.changes.length && thread.tasks.every(t => t.id === id) && (!taken || takenFromQueue(taken));
+    restoreQueuedDraft(alone ? draftOwnerKey(current.id, replyTo) : draftOwner, keep);
   };
   const continueEditing = async () => {
     const model = currentRunChoice();
@@ -3739,7 +3933,8 @@ export function Workspace() {
     return { ...item, ...(status && { status: status.short, why: status.line }) };
   });
   const stopWorking = (taskIds: readonly string[], queuedOnly = false) => {
-    for (const id of taskIds) void queueAction(cancelTask(id, queuedOnly)).catch(() => {});
+    // Remove on a row that waits does what the × on its request does.
+    for (const id of taskIds) void (queuedOnly ? removeQueued(id) : queueAction(cancelTask(id, false)).catch(() => {}));
   };
   // Card-triggered Add / Reject actions live in Working instead of appearing as queued "Add it" / "Reject edit" bubbles in chat.
   const chatQueued = useMemo(() => queued.filter(t => !isAddRequest(t) && !isRejectRequest(t) && conversation?.tasks.some(q => q.id === t.id)), [queued, conversation]);
@@ -3766,6 +3961,8 @@ export function Workspace() {
         // A message being spoken is the box's until it is out: it would be saved over this request's words.
         if (useUiStore.getState().speaking) return;
         const item = queuedItems.find(i => i.id === id);
+        // Only one request at a time is held for its words. New ones left in another conversation wait there unsent.
+        if (item && newWords && !rewordingHere) leaveWords(true);
         setRewording(item && rewording?.id !== id ? { id, text: item.text } : undefined);
       }} /> : undefined;
   const editorRequests = useUiStore(s => s.editorRequests);
@@ -3855,6 +4052,7 @@ export function Workspace() {
       setWorkingOpen(true);
     }, onSent: () => {
       if (notesMode && !noteSession.open) return;
+      setPausedAt(draftThread);
       setQuestionSpot(undefined);
       if (notesMode) useUiStore.setState({ noteAsEdit: undefined });
       sentOnAim();
@@ -3993,6 +4191,7 @@ export function Workspace() {
     onEngineLeave: asked => asked ? beginEngineReject() : cancelEngineReject(),
     onAppliedRejected: version => finishAfterReject(version),
     ...(adjustName && { cutName: tagOf(adjustName) }),
+    ...(barSelection && { reviewBar: { part: selectedPart } }),
     pass, openCall, listening, setListening, conflict: !!conflict, openCallBack, deciding: !!deciding,
     heard, callTimeline, callView, passRemovals: callSiblings,
     onDecideCall: choice => { if (openCall) void decideCut(choice); },
@@ -4135,7 +4334,7 @@ export function Workspace() {
                 </button>}
               {conversation && <WorkspaceComposer key={draftThread} newEdit={false} conversation thread={conversation} selectedEdit={conversationTarget}
                 promptSuggestion={promptSuggestion} transfer={transfer}
-                onOpenMarked={returnToMarked} onSendingAnswer={setSendingAnswer}
+                onOpenMarked={returnToMarked} onSendingAnswer={setSendingAnswer} pausedAt={pausedAt} onSent={() => setPausedAt(draftThread)}
                 targetTag={conversationQuestion ? "Answer" : undefined} onClearTarget={clearTarget}
                 askedTask={conversationQuestion ?? null} rewording={composerProps.rewording}
                 askedSubject={conversationAids.askedSubject} askedTimeline={conversationAids.askedTimeline}
@@ -4161,7 +4360,7 @@ export function Workspace() {
           {notesMode && <NotesModeHeader name={chosenSource!.name} notes={fileNotes.get(chosenSource!.id)?.length ?? 0} onBack={backToVideo} />}
           {/* An applied cut plays on the version before it, where the working cut's times don't hold, and a suggestion's
               dots are all its own: neither has dots beside its band. */}
-          <CutPreview simple={{ markReview, seekFromMessage, typedTimes, displayClock, expandedCut, hasTopHeader: notesMode,
+          <CutPreview simple={{ markReview, seekFromMessage, seekFromTranscript, typedTimes, displayClock, expandedCut, hasTopHeader: notesMode,
             reviewMarks: onWorkingClock || displayClock || expandedCut || previewVersion === head ? reviewMarks : undefined,
             notice: notesMode ? <NoteSavedNotice saved={noteSaved} boxBusy={written || speaking || !!rewordingItem} onEditInstead={saved => void editInsteadOfNote(saved)} onBackToEdit={backToVideo} onDone={() => setNoteSaved(undefined)} />
               : afterFallback && !source ? <div className="cut-fallback-notice" role="status">
@@ -4206,8 +4405,8 @@ export function Workspace() {
             change={side === "after" && draftVersion && !appliedCut ? viewed : undefined} spot={shownPlace} approval={side === "after" && !!draftVersion && !appliedCut} playChange={reviewPlays}
             active={workspaceActive} onMedia={() => setPanel("media")} joined={joinedPlayer} />
         </Dropzone>}
-        {!inGrid && transcript && <TranscriptRail compact={false} paneKey={source?.id ?? previewVersion ?? head}
-          draft={previewTimeline} displayClock={displayClock} source={source} onAsk={askAbout} onClose={() => setTranscript(false)} />}
+        {!inGrid && transcript && <TranscriptRail compact={false} paneKey={chosenSource?.id ?? doneVersion}
+          draft={previewTimeline} displayClock={displayClock} source={source} onSeek={seekWord} onAsk={askAbout} onClose={() => setTranscript(false)} />}
       </div>
     </main>
     {panel === "media" && <MediaDrawer uploads={uploads} notice={local ? undefined : notice} openId={notesMode ? chosenSource!.id : undefined}

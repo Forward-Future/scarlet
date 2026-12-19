@@ -76,6 +76,10 @@ pub(super) fn parse_codex_rate_limits_notification(params: &Value, fetched_at: &
                 })
         })
         .or_else(|| (root.contains_key("primary") || root.contains_key("secondary")).then_some(root))?;
+    // Another model's own limit isn't the one shown.
+    if snapshot.get("limitId").and_then(Value::as_str).is_some_and(|id| id != "codex") {
+        return None;
+    }
 
     let mut buckets = Vec::new();
     for (key, fallback_id) in [("primary", "primary"), ("secondary", "secondary")] {

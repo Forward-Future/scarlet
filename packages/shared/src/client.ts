@@ -29,7 +29,7 @@ import type { ApproveLearningRequest, ClarifyLearningRequest, ReviseLearningRequ
 import type { RecordTaskUsageRequest, UsageGroupBy, UsageResponse } from "./usage.js";
 import type { GraphicRenderPending, GraphicRenderResponse, SaveStyleGuideRequest } from "./graphics.js";
 import type { ImportKitRequest, ImportKitResult, KitChoices, KitImport, KitPlan, KitPreference, UndoKitImportRequest } from "./kits.js";
-import type { Skill, SkillVersion, SkillTextEditRequest, EditSkillRequest, SettleSkillConflictRequest, UpsertSkillRequest } from "./skills.js";
+import type { Skill, SkillVersion, SkillTextEditRequest, EditSkillRequest, SettleSkillConflictRequest, UpdateSkillRequest, UpsertSkillRequest } from "./skills.js";
 import type {
   ActiveStyleGuide,
   CreateStyleGuideRequest,
@@ -178,9 +178,9 @@ export class ScarletClient extends ClientTransport {
   pictureReview(taskId: string) {
     return this.withResource("tasks", taskId, path => this.get<PictureReview>(path + "/picture-review"));
   }
-  /** Frames of an edit at the given timeline seconds, with unsaved `ops` applied to the version first. */
+  /** Frames of an edit at the given timeline seconds, with unsaved `ops` applied to the version first. One past the end is the last frame, with the second the edit `ends` at. */
   timelinePictures(projectId: string, request: z.input<typeof TimelinePicturesRequest>, signal?: AbortSignal) {
-    return this.request<{ pictures: Array<{ time: number; jpeg: string }> }>("POST", `/projects/${encodeURIComponent(projectId)}/timeline-pictures`, request, { signal });
+    return this.request<{ pictures: Array<{ time: number; ends?: number; jpeg: string }> }>("POST", `/projects/${encodeURIComponent(projectId)}/timeline-pictures`, request, { signal });
   }
   /** Small, lossless samples of the final composite, before JPEG compression and without a playback proxy. */
   timelineColorPictures(projectId: string, request: Omit<z.input<typeof PictureInspectionRequest>, "area" | "colorSamples">, signal?: AbortSignal) {
@@ -343,9 +343,11 @@ export class ScarletClient extends ClientTransport {
   setMediaVoiceRoles(mediaId: string, body: { roles: DialogueVoiceRoles; from: number; to: number }) {
     return this.put<{ media: MediaAsset }>(`/media/${apiPathId(mediaId)}/voice-roles`, body);
   }
-  waveform(mediaId: string, from: number, to: number, points = 1000, cachedOnly = false, speechActivity = false, pauses?: { thresholdDb: number; minSilence: number }) {
+  /** `options.audioTrack` is the track to read, such as the one a clip plays. Without it, the one picked for the recording in Media. */
+  waveform(mediaId: string, from: number, to: number, points = 1000, cachedOnly = false, speechActivity = false,
+    options?: { thresholdDb?: number; minSilence?: number; audioTrack?: AudioTrackSelection }) {
     return this.withResource("media", mediaId, path => this.get<WaveformResponse>(withQuery(`${path}/waveform`, {
-      from, to, points, cachedOnly: cachedOnly ? "1" : undefined, speechActivity: speechActivity ? "1" : undefined, ...pauses,
+      from, to, points, cachedOnly: cachedOnly ? "1" : undefined, speechActivity: speechActivity ? "1" : undefined, ...options,
     })));
   }
   /** Prepared peaks for full-recording matching. An older engine returns its usual JSON waveform. */
@@ -890,7 +892,7 @@ export class ScarletClient extends ClientTransport {
   skill(skillId: string) {
     return this.get<{ skill: Skill; versions: SkillVersion[]; edits?: Task[] }>(`/skills/${apiPathId(skillId)}`);
   }
-  updateSkill(skillId: string, body: Partial<UpsertSkillRequest>) {
+  updateSkill(skillId: string, body: UpdateSkillRequest) {
     return this.put<{ skill: Skill }>(`/skills/${apiPathId(skillId)}`, body);
   }
   editSkillText(skillId: string, body: SkillTextEditRequest) {

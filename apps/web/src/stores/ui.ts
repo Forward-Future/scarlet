@@ -1,7 +1,7 @@
 import { nativePreferenceWriter } from "../lib/pendingSaves";
 import { create } from "zustand";
-import { clipsAt, type Timeline } from "@scarlet/timeline";
-import { AgentId, DEFAULT_ALPHA_FEATURES, type AlphaFeatures, type EditRef } from "@scarlet/shared";
+import { clipsShownAt, type Timeline } from "@scarlet/timeline";
+import { AgentId, DEFAULT_ALPHA_FEATURES, ownWordsEnd, type AlphaFeatures, type EditRef } from "@scarlet/shared";
 import { desktop, isDesktop, type AgentPick } from "../lib/desktop";
 import { appLog, errorName } from "../lib/appLog";
 import { draftOwnerKey, draftsByComputer, draftStorageKey, readDraftValue, saveDraftValue } from "./draftParts";
@@ -60,7 +60,7 @@ export function withMarkedRange(context: AgentContext | "whole" | null | undefin
 }
 
 export function editTargetAt(time: number, version?: string, timeline?: Timeline | null, mediaId?: string): AgentContext {
-  return { time, version, mediaId, clipIds: !mediaId && timeline ? clipsAt(timeline, time).map(c => c.clip.id) : [] };
+  return { time, version, mediaId, clipIds: !mediaId && timeline ? clipsShownAt(timeline, time).map(c => c.clip.id) : [] };
 }
 
 /**
@@ -92,6 +92,8 @@ export const draftInserter: { insert?: (text: string, replaces?: string, stay?: 
  * Says whether it picked one.
  */
 export const momentPicker: { pick?: () => boolean } = {};
+/** The messages on their way out, by the draft each was sent from, with what it was aimed at. */
+export const outgoing = new Map<string, ComposerDraft["agentContext"]>();
 export function insertInDraft(text: string, replaces?: string, stay?: boolean) {
   if (draftInserter.insert) return draftInserter.insert(text, replaces, stay);
   const box = useUiStore.getState();
@@ -278,8 +280,8 @@ interface UiState {
   replyQuote?: string;
   noteAsEdit?: ComposerDraft["noteAsEdit"];
   openDraft(projectId: string | null, threadId?: string): void;
-  /** Return a canceled request to its original box only if still empty. Focus only a visible draft. */
-  restoreQueuedDraft(owner: string, words: string): void;
+  /** Return a queued request's words to its original box only if still empty, and say whether they are there. Focus only a visible draft. */
+  restoreQueuedDraft(owner: string, words: string): boolean;
   clearSentDraft(owner: string | null, sent: ComposerDraft): void;
   /**
    * Puts words said into the mic at the end of the message being written in the box they were said into, aimed where
@@ -452,14 +454,15 @@ export const useUiStore = create<UiState>((set, get) => ({
   restoreQueuedDraft: (owner, words) => {
     const state = get();
     if (state.draftOwner === owner) {
-      if (state.agentDraft.trim() || state.replyQuote || state.speaking) return;
+      if (state.agentDraft.trim() || state.replyQuote || state.speaking) return false;
       set({ agentDraft: words });
       state.focusComposer();
-      return;
+      return true;
     }
     const saved = state.savedDrafts[owner];
-    if (saved?.agentDraft.trim() || saved?.replyQuote) return;
+    if (saved?.agentDraft.trim() || saved?.replyQuote) return false;
     set({ savedDrafts: { ...state.savedDrafts, [owner]: { agentDraft: words, agentContext: saved?.agentContext ?? null } } });
+    return true;
   },
   clearSentDraft: (owner, sent) => {
     const state = get();
@@ -491,8 +494,9 @@ export const useUiStore = create<UiState>((set, get) => ({
     const current = state.draftOwner === owner;
     const existing = current ? state : owner ? state.savedDrafts[owner] : undefined;
     const words = replaceClock ? "" : existing?.agentDraft ?? "";
-    // Words typed while the mic was open stay first, and what was said follows them.
-    const agentDraft = words.trim() ? `${words.replace(/\s+$/, "")} ${text}` : text;
+    // Words typed while the mic was open stay first, and what was said follows them, before any quote.
+    const end = ownWordsEnd(words);
+    const agentDraft = words.trim() ? `${words.slice(0, end).replace(/\s+$/, "")} ${text}${words.slice(end)}` : text;
     // The box stays aimed where it is when words were typed meanwhile or it is the recording's target re-aimed (a newer
     // version of the same cut); otherwise it goes back to where the recording was aimed.
     const kept = replaceClock ? null : existing?.agentContext ?? null;

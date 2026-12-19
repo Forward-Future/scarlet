@@ -4,6 +4,7 @@ import { resumeProjectTranscriptions } from "../services/taskRecovery.js";
 import { Hono } from "hono";
 import type { AppEnv } from "../auth.js";
 import type { Ctx } from "../context.js";
+import { linkedDevices } from "../devices/links.js";
 import { notFound } from "../errors.js";
 import { actorFor, logActivity } from "../services/activity.js";
 import { measureTrashedProjectSize, projectBusy } from "../services/storage.js";
@@ -63,7 +64,11 @@ export function historyRoutes(ctx: Ctx) {
     const id = c.req.param("id");
     if (!ctx.db.prepare("SELECT 1 FROM projects WHERE id = ? AND deleted_at IS NOT NULL").get(id)) throw notFound(`project ${id} in the trash`);
     const user = c.var.user;
-    ctx.repos.projects.restore(id);
+    ctx.db.transaction(() => {
+      ctx.repos.projects.restore(id);
+      // A move put it in the Trash and still waits for the other computer, which would take it in later as it was.
+      linkedDevices(ctx)?.moves.callOff(id);
+    }, "immediate")();
     resumeImportsInBackground(ctx, id);
     recoverSourcePreviews(ctx, id);
     resumeProjectTranscriptions(ctx, id);

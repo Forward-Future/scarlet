@@ -1,7 +1,7 @@
 import type { GraphicRenderResponse } from "@scarlet/shared";
 import { round3 } from "./analysis.js";
 import type { FramingSpecInput } from "./framing-plan.js";
-import type { FramingResult } from "./framing.js";
+import { mirrored, type FramingResult } from "./framing.js";
 
 /** One settled, full-canvas view. Moving crops need separate subject measurements. */
 export interface CameraCheck {
@@ -31,7 +31,7 @@ export function clearanceOption(check: CameraCheck, result: GraphicRenderRespons
   if (left < 0.5 && right > 0.5) return;
   const onRight = left >= 0.5;
   const room = onRight ? left : 1 - right;
-  const [l, , r] = shot.frame;
+  const [l, , r] = mirrored(shot.frame, shot);
   const sourceX = (x: number) => l + (r - l) * x / 100;
   const start = sourceX(Math.min(...keepClear.map(b => b[0]!)));
   const end = sourceX(Math.max(...keepClear.map(b => b[2]!)));
@@ -41,9 +41,11 @@ export function clearanceOption(check: CameraCheck, result: GraphicRenderRespons
   const width = round3(100 - shift);
   if (shift <= 0 || width <= 0 || width / 100 <= room) return;
   const stripLeft = [0, 0, width, 100], stripRight = [shift, 0, 100, 100];
+  // A mirrored shot plays the other side of its source there.
+  const fromRight = onRight !== !!shot.flipX;
   const framing: FramingSpecInput = {
     mediaId: spec.mediaId, trackId: spec.trackId, to: Math.min(spec.to ?? Infinity, checkAt + span),
-    framings: [{ at: checkAt, over, ease: "cubicOut", show: onRight ? stripRight : stripLeft, region: onRight ? stripLeft : stripRight }],
+    framings: [{ at: checkAt, over, ease: "cubicOut", show: fromRight ? stripRight : stripLeft, region: onRight ? stripLeft : stripRight }],
   };
   return { framing, time: checkAt + hold.time, direction: onRight ? "left" : "right", estimatedGapPercent: round3(gap * 100) };
 }

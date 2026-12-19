@@ -1,8 +1,29 @@
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { Task } from "@scarlet/shared";
-import { applyOps, crossfadeJoins, emptyTimeline, makeMediaClip, type Change, type MediaAsset, type MediaClip, type Timeline, type TimelineOp, type TimeRange } from "@scarlet/timeline";
-import { expect, it } from "vitest";
+import { applyOps, createProject, crossfadeJoins, emptyTimeline, makeMediaClip, timelineDuration, timelineFromKeepRanges, type Change, type MediaAsset, type MediaClip, type Timeline, type TimelineOp, type TimeRange } from "@scarlet/timeline";
+import { expect, it, vi } from "vitest";
+import { createApp } from "../app.js";
+import { localUser } from "../auth.js";
 import type { Ctx } from "../context.js";
+import { proposeChange, submitDialogueCuts } from "./changes.js";
+import { adjustAppliedCut, recordHistoryEdit, rejectEdits } from "./cutHistory.js";
 import { guardReviewRepair, type Repairs } from "./reviewRepair.js";
+import { completeTask, createTask, saveTask } from "./tasks.js";
+import { resolveTimeline, storeVersion } from "./timeline.js";
+
+/** A project of its own on a real engine, both gone again after. */
+async function onEngine(run: (ctx: Ctx, projectId: string) => void) {
+  const dataDir = await mkdtemp(join(tmpdir(), "scarlet-review-repair-"));
+  const { ctx } = createApp({ dataDir, env: {}, log: () => {} });
+  try {
+    run(ctx, ctx.repos.projects.insert(createProject("Interview")).id);
+  } finally {
+    await ctx.close();
+    await rm(dataDir, { recursive: true, force: true });
+  }
+}
 
 function footage() {
   const reviewed = emptyTimeline("demo");
@@ -13,10 +34,11 @@ function footage() {
 type Save = { version: string; parent: string; changeId: string; taskId?: string };
 
 /** Just what the guard reads: the versions with who saved each, the library, and what the editor kept. */
-function library({ timelines, saves = [], media = [], changes = [] }: { timelines: Timeline[]; saves?: Save[]; media?: Partial<MediaAsset>[]; changes?: Partial<Change>[] }) {
+function library({ timelines, saves = [], media = [], changes = [], fps = 30 }: { timelines: Timeline[]; saves?: Save[]; media?: Partial<MediaAsset>[]; changes?: Partial<Change>[]; fps?: number }) {
   return { repos: {
-    versions: { get: (_: string, version: string) => ({ timeline: timelines.find(t => t.version === version) }), links: () => saves },
-    projects: { header: () => ({ settings: { fps: 30 } }), listMedia: () => media },
+    versions: { get: (_: string, version: string) => ({ timeline: timelines.find(t => t.version === version) }), links: () => saves,
+      duration: (_: string, version: string) => timelineDuration(timelines.find(t => t.version === version)!) },
+    projects: { header: () => ({ settings: { fps } }), listMedia: () => media },
     changes: { get: (id: string) => ({ taskId: saves.find(s => s.changeId === id)?.taskId }), select: () => changes },
     tasks: { get: (id: string) => id.startsWith("again") ? { id, resumeRootId: "task" } : { id } },
   } } as unknown as Ctx;
@@ -55,7 +77,9 @@ it("matches a rounded finding to its exact placement without reaching another us
   const start = 21 + 1 / 30;
   const cut = repair(tl, tl, 21.033, [{ start, end: 22 }, { start: 23, end: 25 }]);
   expect(() => cut(start, 21.5)).not.toThrow();
-  expect(() => cut(21.033, 21.5)).toThrow(/reported passages/);
+  // To the millisecond, as the run reads it, that is the same edge. A frame earlier isn't.
+  expect(() => cut(21.033, 21.5)).not.toThrow();
+  expect(() => cut(start - 1 / 30, 21.5)).toThrow(/reported passages/);
   expect(() => cut(23, 23.5)).toThrow(/reported passages/);
 });
 
@@ -168,6 +192,40 @@ it("keeps questions attached to the reviewed passage and lets existing markers f
   expect(() => check([question(55)])).toThrow(/reported passages/);
   expect(() => check([{ op: "updateMarker", markerId: "chapter", patch: { time: 52 } }], true)).toThrow(/reported passages/);
   expect(() => check([{ op: "rippleDelete", start: 52, end: 53 }], true)).not.toThrow();
+});
+
+it("cuts a mistake beside the start or end of a to-do, which goes on beyond the passage", () => {
+  // A finding at 30–30.6 s opens 27–33.6 s.
+  const over = (time: number, end?: number) => {
+    const tl = footage();
+    tl.markers.push({ id: "todo", time, end, text: "Show the app here", kind: "todo", resolved: false });
+    const task = repairOf(tl, [{ start: 30, end: 30.6, check: "This word plays twice." }]);
+    return (...ops: TimelineOp[]) => () => guardReviewRepair(library({ timelines: [tl] }), task, tl, applyOps(tl, ops), ops);
+  };
+  const again: TimelineOp = { op: "rippleDelete", start: 30, end: 30.6 };
+  const change = (patch: Extract<TimelineOp, { op: "updateMarker" }>["patch"]): TimelineOp => ({ op: "updateMarker", markerId: "todo", patch });
+  for (const [time, end] of [[31.5, 41], [20, 32], [27, 41], [20, 33.6], [20, 50]] as const) expect(over(time, end)(again), `${time}–${end} s`).not.toThrow();
+  // Up to the edge of the passage, which takes the footage its start or all of it was on.
+  for (const [time, end] of [[33, 41], [32, 33.6], [32]] as const) expect(over(time, end)({ op: "rippleDelete", start: 31, end: 33.6 }), `${time}–${end} s`).not.toThrow();
+  expect(over(31.5, 41)(again, change({ time: 32 }))).not.toThrow();
+  const theirs = /changes the marker “Show the app here”/;
+  for (const ops of [[{ op: "removeMarker", markerId: "todo" }], [change({ text: "Something else" })], [change({ end: 45 })], [change({ time: 20 })], [change({ time: 40.4, end: 40.4 })]] as TimelineOp[][])
+    expect(over(31.5, 41)(again, ...ops)).toThrow(theirs);
+  expect(over(32)(again, change({ time: 36 }))).toThrow(theirs);
+});
+
+it.each([[24000 / 1001, 719], [30, 300], [60000 / 1001, 1798]])("lets a chapter and a caption later in the video follow a cut of any length at %s fps", (fps, first) => {
+  const at = first / fps, tl = footage();
+  tl.markers.push({ id: "chapter", time: 41.12, text: "Pricing", kind: "chapter", resolved: false });
+  tl.tracks.push({ id: "words", kind: "caption", name: "Captions", muted: false, hidden: false, clips: [{ id: "line", kind: "caption", enabled: true, text: "one two", timelineIn: 40.1, timelineOut: 42.1,
+    words: [{ text: "one", start: 40.1, end: 40.6 }, { text: "two", start: 40.6, end: 41.4995 }] }] });
+  const task = repairOf(tl, [{ start: at, end: at + 0.5, check: "This word plays twice." }]);
+  for (let frames = 1; frames <= 24; frames++) {
+    const ops: TimelineOp[] = [{ op: "rippleDelete", start: at, end: (first + frames) / fps }];
+    const save = (...more: TimelineOp[]) => () => guardReviewRepair(library({ timelines: [tl], fps }), task, tl, applyOps(tl, [...ops, ...more]), [...ops, ...more]);
+    expect(save(), `${frames} frames`).not.toThrow();
+    expect(save({ op: "updateMarker", markerId: "chapter", patch: { time: 41.12 - (frames - 1) / fps } })).toThrow(/changes the marker “Pricing”/);
+  }
 });
 
 it.each([false, true])("separates an overlay change from a ripple through it (full timeline %s)", full => {
@@ -561,6 +619,83 @@ it("leaves what the editor rejected, adjusted or undid themself", () => {
   const named = after(film(), [change("chart", { sourceOut: 6 })], 16, 20, { start: 12, end: 13, changeId: "chg_hand", spot: 0 });
   expect(named.refused([take("chart")])).toMatch(/Nothing reported is left for it to change/);
 });
+
+it.each([
+  ["rejected it", "20.00–26.00"], ["dragged its start back", "20.00–20.80"], ["undid it", "20.00–26.00"],
+] as const)("never cuts again what came back when the editor %s", (how, back) => onEngine((ctx, id) => {
+  const user = localUser(ctx);
+  ctx.repos.projects.putMedia(id, { id: "camera", name: "camera.mov", kind: "video", path: "camera.mov" }, "ready");
+  const first = storeVersion(ctx, id, timelineFromKeepRanges(id, "camera", [{ start: 0, end: 60 }]), { parent: null });
+  const made = storeVersion(ctx, id, applyOps(first, [cut(20, 26)]), { parent: first.version, changeId: "chg_aside" });
+  ctx.repos.changes.put({ id: "chg_aside", projectId: id, description: "Cut the aside", author: { type: "agent", id: "sample", name: "Sample" }, state: "approved", threadId: "thread",
+    fromVersion: first.version, toVersion: made.version, appliedOnto: first.version, appliedVersion: made.version, ops: [cut(20, 26)], timelineEdits: [{ label: "Cut the aside", range: { start: 20, end: 20 } }],
+    noteIds: [], renders: [], ranges: [{ start: 20, end: 20 }], createdAt: "2026-12-14T00:00:00Z", updatedAt: "2026-12-14T00:00:00Z" });
+  const { branch = "main" } = ctx.repos.projects.update(id, { head: made.version });
+  const aside = { changeId: "chg_aside", spot: 0, label: "Cut the aside", range: { start: 20, end: 20 }, at: 20, before: { version: first.version, removed: { start: 20, end: 26 } } };
+  const { change } = how === "rejected it" ? rejectEdits(ctx, user, id, "thread", [aside], made.version, branch)
+    : how === "undid it" ? recordHistoryEdit(ctx, user, id, made.version, "revert", made.version, branch)
+      : adjustAppliedCut(ctx, user, id, "thread", aside, { start: 20.8, end: 26 }, made.version, branch);
+  const video = ctx.repos.versions.get(id, change.toVersion)!.timeline;
+  const repairs = (...ops: TimelineOp[]) => () => guardReviewRepair(ctx, repairOf(video, [{ start: 19, end: 21, check: "This is said twice." }]), video, applyOps(video, ops), ops);
+  const theirs = new RegExp(`changes the editor’s own change at ${back} s\\.`);
+  expect(repairs(cut(20.2, 20.6))).toThrow(theirs);
+  expect(repairs(cut(19, 19.5))).not.toThrow();
+  // Saved before what came back was recorded.
+  ctx.repos.changes.put({ ...change, ranges: [] });
+  expect(repairs(cut(20.2, 20.6))).toThrow(theirs);
+  expect(repairs(cut(19, 19.5))).not.toThrow();
+}));
+
+it("reads what the editor decided far from its passages once, however often a repair saves", () => {
+  const named = (version: string, from: Timeline, ...ops: TimelineOp[]) => ({ ...applyOps(from, ops), version });
+  const whole = named("whole", footage()), near = named("near", whole, cut(10, 11)), made = named("made", near, cut(40, 42)), back = named("back", near);
+  const noted = named("noted", back, { op: "addMarker", marker: { id: "note", time: 50, text: "Ask for the logo", kind: "note", resolved: false } });
+  const reviewed = named("reviewed", noted, cut(30, 31)), fixed = named("fixed", reviewed, cut(6, 6.5)), line = [whole, near, made, back, noted, reviewed, fixed];
+  const byHand = (from: Timeline, to: Timeline, change: Partial<Change>): Partial<Change> => ({ id: to.version, projectId: "demo", state: "approved", author: { type: "human", id: "editor", name: "Editor" },
+    fromVersion: from.version, toVersion: to.version, appliedOnto: from.version, appliedVersion: to.version, ...change });
+  const ctx = library({ timelines: line, saves: line.slice(1).map((t, i) => ({ version: t.version, parent: line[i]!.version, changeId: t.version, taskId: t === fixed ? "task" : undefined })), changes: [
+    byHand(whole, near, { ranges: [{ start: 10, end: 10 }] }),
+    // A cut they rejected, saved before what came back was recorded: it says where that plays.
+    byHand(made, back, { ranges: [], rejects: true, timelineEdits: [{ label: "Cut the aside", range: { start: 40, end: 42 } }] }),
+    byHand(back, noted, { ranges: [] }),
+  ] });
+  const task = repairOf(reviewed, [{ start: 8, check: "This is said twice." }]), get = vi.spyOn(ctx.repos.versions, "get");
+  const reads = (before: Timeline, op: TimelineOp) => {
+    get.mockClear();
+    guardReviewRepair(ctx, task, before, applyOps(before, [op]), [op]);
+    return get.mock.calls.map(([, version]) => version).sort();
+  };
+  expect(reads(reviewed, cut(6, 6.5))).toEqual(["back", "near", "whole"]);
+  expect(reads(fixed, cut(7, 7.5))).toEqual(["near", "reviewed", "whole"]);
+  expect(() => reads(fixed, cut(9, 10))).toThrow(/the editor’s own change at 9\.50 s/);
+});
+
+it.each(["the final review", "the spoken directions"])("looks again at a picture it repaired when %s finished first", order => onEngine((ctx, projectId) => {
+  const user = localUser(ctx), named = (kind: Task["kind"]) => ctx.repos.tasks.select("kind = ?", [kind], "rowid");
+  const done = (task: Task, summary: string) => completeTask(ctx, ctx.repos.tasks.get(task.id)!, { state: "done", summary });
+  const save = (task: Task, ops: TimelineOp[], start: number, end: number) => proposeChange(ctx, user, projectId, { taskId: task.id, intent: "requested", skipRender: true,
+    description: "Made a change", ops, timelineEdits: [{ label: "Made a change", range: { start, end } }] });
+  ctx.repos.projects.putMedia(projectId, { id: "camera", name: "camera.mov", kind: "video", path: "camera.mov", duration: 30, hasAudio: true, transcriptId: "words" }, "ready");
+  ctx.repos.projects.putMedia(projectId, { id: "chart", name: "chart.mov", kind: "graphic", path: "chart.mov", duration: 5 }, "ready");
+  ctx.repos.transcripts.put({ projectId, id: "words", mediaId: "camera", segments: [{ id: "direction", start: 10, end: 14, text: "Put the demos here", words: [] }] });
+  const task = createTask(ctx, { projectId, kind: "edit", agent: "codex", instruction: "Edit this talk", createdBy: { type: "human", name: "Editor" }, state: "running" });
+  save(task, [{ op: "addClip", trackId: "v1", clip: makeMediaClip("camera", 0, 30, 0) }], 0, 30);
+  submitDialogueCuts(ctx, user, projectId, { taskId: task.id, fromVersion: resolveTimeline(ctx, ctx.repos.projects.header(projectId)!).version, description: "Cut the asides",
+    cuts: [{ start: 10, end: 14, review: false, kind: "coaching", reason: "A note to the editor." }] });
+  save(task, [{ op: "addTrack", track: { id: "over", kind: "video", name: "Graphics", muted: false, hidden: false, clips: [makeMediaClip("chart", 0, 5, 18, { id: "prices", volume: 0 })] } }], 18, 23);
+  done(task, "Done");
+  const [review] = named("watch_review_check"), [directions] = named("instruction_check");
+  const answers = [() => done(review!, JSON.stringify([{ start: 18, end: 23, check: "The chart shows last year’s prices.", picture: "It shows last year’s prices as the speaker gives this year’s." }])),
+    () => done(directions!, JSON.stringify([{ id: 1, status: "repair", todo: "Show the demos." }]))];
+  for (const answer of order === "the final review" ? answers : answers.reverse()) answer();
+  const [repair, ...more] = named("edit").filter(t => t.context.reviewRepair);
+  expect(more).toEqual([]);
+  expect(repair!.context.reviewRepair!.findings).toHaveLength(2);
+  const run = saveTask(ctx, { ...repair!, state: "running" });
+  save(run, [{ op: "updateClip", clipId: "prices", patch: { transform: { scale: 0.8 } } }], 18, 23);
+  done(run, "Fixed the chart.");
+  expect(named("watch_review_check").filter(t => t.context.checksTaskId === run.id)).toHaveLength(1);
+}));
 
 it("lets go of a Keep once a later request changed what was kept, or when it spans most of the video", () => {
   const { reviewed: first, with: kept } = keptOn([over("better", 10, 20, { id: "theirs" }), take("chart")], 10, 20);

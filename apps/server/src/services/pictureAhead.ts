@@ -180,7 +180,7 @@ async function readNext(ctx: Ctx, state: Ahead, next: Reading): Promise<void> {
   const done = reading.catch(() => {});
   state.current = { mediaId: media.id, stop, done };
   // It has a file of the project open. Nobody asked, so it doesn't keep the project busy.
-  void ctx.track(done, media.projectId, () => true);
+  void ctx.track(done, media.projectId, "unasked");
   let read: unknown, failed: string | undefined;
   try {
     read = await reading;

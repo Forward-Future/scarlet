@@ -2,8 +2,9 @@ import { lookup } from "node:dns/promises";
 import { get as httpGet, type IncomingMessage } from "node:http";
 import { get as httpsGet } from "node:https";
 import { isIP } from "node:net";
+import { pinnedTo } from "@scarlet/render";
 import ipaddr from "ipaddr.js";
-import { badRequest } from "../errors.js";
+import { badRequest, HttpError } from "../errors.js";
 
 function publicAddress(address: string): boolean {
   const ip = ipaddr.parse(address);
@@ -35,14 +36,11 @@ export async function downloadImport(url: URL, signal?: AbortSignal, rangeFrom?:
     if (!addresses.length || addresses.some(({ address }) => !publicAddress(address))) {
       throw badRequest("invalid_url", "the media URL must resolve to a public address");
     }
-    const peer = addresses[0]!;
     const headers = offset > 0 ? { Range: `bytes=${offset}-`, ...(ifRange && { "If-Range": ifRange }) } : undefined;
     const res = await new Promise<IncomingMessage>((resolve, reject) => {
       const get = url.protocol === "https:" ? httpsGet : httpGet;
-      // Supplying the lookup result to this socket also prevents DNS rebinding.
-      const req = get(url, { signal, agent: false, family: peer.family, headers,
-        lookup: (_hostname, _options, cb) => cb(null, peer.address, peer.family),
-      }, resolve);
+      // Supplying the lookup result to this socket also prevents DNS rebinding. The limit below starts once connected.
+      const req = get(url, { signal, agent: false, headers, ...pinnedTo(addresses), timeout: 30_000 }, resolve);
       req.on("error", reject);
       req.setTimeout(30_000, () => req.destroy(new Error("media download timed out")));
     });
@@ -56,9 +54,12 @@ export async function downloadImport(url: URL, signal?: AbortSignal, rangeFrom?:
       offset = 0;
       continue;
     }
-    if (!res.statusCode || res.statusCode < 200 || res.statusCode >= 300 || res.headers["content-type"]?.startsWith("text/html")) {
+    const status = res.statusCode ?? 0;
+    if (status < 200 || status >= 300 || res.headers["content-type"]?.startsWith("text/html")) {
       res.destroy();
-      throw badRequest("download_failed", "URL did not return a media file");
+      // A busy server can have the file in a moment. Its own status lets the importer try again.
+      const busy = status === 408 || status === 429 || status >= 500;
+      throw new HttpError(busy ? status : 400, "download_failed", "URL did not return a media file");
     }
     return res;
   }

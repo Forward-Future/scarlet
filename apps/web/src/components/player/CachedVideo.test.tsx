@@ -273,6 +273,22 @@ it("opens where the editor was, at their speed, and carries on playing only if t
   expect(play).toHaveBeenCalledTimes(1);
 });
 
+it("opens, and loads again, at the shuttle's speed while it runs, and goes back to the chosen one after", async () => {
+  usePlayerStore.setState({ rate: 1.5 });
+  await show();
+  const el = video();
+  await act(async () => { player.shuttleForward(); player.shuttleForward(); });
+  await opens(60);
+  expect([usePlayerStore.getState().shuttleRate, el.playbackRate]).toEqual([2, 2]);
+  // Loading a file puts its speed back to the element's default.
+  vi.spyOn(el, "load").mockImplementation(() => { el.playbackRate = el.defaultPlaybackRate; });
+  await fails();
+  await opens(60);
+  expect([usePlayerStore.getState().shuttleRate, el.playbackRate]).toEqual([2, 2]);
+  await act(async () => player.shuttleStop());
+  expect(el.playbackRate).toBe(1.5);
+});
+
 it("stays paused when the editor paused before the file opened, or while it is out of sight", async () => {
   const play = vi.spyOn(player, "play").mockImplementation(() => {});
   await show({ autoPlay: true });

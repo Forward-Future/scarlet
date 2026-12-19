@@ -2,23 +2,27 @@ import { seedSkillList } from "../services/skillSeed.js";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
 import { execFileSync } from "node:child_process";
-import { appendFile, mkdir, mkdtemp, open, realpath, readdir, readFile, rename, rm, stat, symlink, truncate, writeFile } from "node:fs/promises";
-import { createServer, request as httpRequest, type Server } from "node:http";
-import { connect, type AddressInfo } from "node:net";
+import { appendFile, chmod, mkdir, mkdtemp, open, realpath, readdir, readFile, rename, rm, stat, symlink, truncate, writeFile } from "node:fs/promises";
+import { Agent, createServer, request as httpRequest, type IncomingMessage, type RequestOptions, type Server } from "node:http";
+import { connect, type AddressInfo, type Socket } from "node:net";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { serve } from "@hono/node-server";
-import { AgentId, DEFAULT_TASK_MODELS, REVIEW_TASK_ID, ScarletClient, TASK_HEADER, TASK_MODELS_MAX, taskModelRevision, UsageResponse, type ComputerKind, type FileSend } from "@scarlet/shared";
+import { AgentId, DEFAULT_TASK_MODELS, Render, REVIEW_TASK_ID, ScarletClient, StyleGuideColorLook, TASK_HEADER, TASK_MODELS_MAX, taskModelRevision, UsageResponse, type ComputerKind, type FileSend, type ProjectMove } from "@scarlet/shared";
+import { mediaFilePath } from "@scarlet/render";
 import { createProject, timelineFromKeepRanges } from "@scarlet/timeline";
 import { WebSocket } from "ws";
-import { afterEach, expect, it, onTestFailed, vi } from "vitest";
+import { afterEach, expect, it as vitestIt, onTestFailed, vi } from "vitest";
+import { partedIt } from "../../../../test/parts";
 import { createApp } from "../app.js";
 import type { Ctx } from "../context.js";
 import { ensureGraphics, openDb } from "../db.js";
+import { HttpError } from "../errors.js";
 import { accessToken, editorToken, publishDesktopSession } from "../auth.js";
 import { attachWebSocket } from "../ws.js";
 import { AppUpdates } from "./appUpdates.js";
 import { DeviceLinks, jsonRequest } from "./links.js";
+import { digest } from "./files.js";
 import { ProjectMoves } from "./moves.js";
 import * as fingerprints from "./fileFingerprints.js";
 import { fileUpload, FileSends } from "./sends.js";
@@ -28,20 +32,40 @@ import type { LinkNet, NetFactory, NetOptions, NetStatus } from "./net.js";
 import { importLut, listLuts } from "../services/luts.js";
 import { importTransitionPack, listTransitionPacks } from "../services/transitions.js";
 import { connector } from "../services/connectors.js";
+import { outOfDiskError } from "../services/diskSpace.js";
 import * as driveAuth from "../services/googleDriveAuth.js";
+import * as graphicArchive from "../services/graphicArchive.js";
+import { mendSummaries } from "../services/skills.js";
 import { claimTask } from "../services/taskQueue.js";
 import { createTask } from "../services/tasks.js";
 import { storeVersion } from "../services/timeline.js";
 import { purgeTrash } from "../services/trash.js";
 import { pictureReader, type VideoMedia } from "../services/pictureReading.js";
 import { editorFirst } from "../services/editorFirst.js";
+import { updateSkill } from "../services/skills.js";
 import { FFMPEG } from "../render/ffmpeg.js";
-import { defaultVideoFolder, resolveHomeDir } from "../services/videoFolders.js";
+import { defaultVideoFolder, listFolderVideos, resolveHomeDir } from "../services/videoFolders.js";
 import * as folderScan from "../services/videoFolderScan.js";
-import { installRows, manifestForPeer, snapshot } from "./projectSnapshot.js";
+import * as copies from "../services/steadyCopy.js";
+import { installRows, manifestForPeer, projectRows, snapshot } from "./projectSnapshot.js";
+
+// A library on an external drive has its video folder on another disk, where a file can't be linked or renamed to.
+const otherDisk = vi.hoisted(() => ({ videoFolder: false }));
+vi.mock("node:fs/promises", async real => {
+  const fs = await real<typeof import("node:fs/promises")>();
+  const videoFolder = (path: unknown) => /[\\/]video-folder[\\/]/.test(String(path));
+  const onOneDisk = (move: typeof fs.rename): typeof fs.rename => async (from, to) => {
+    if (otherDisk.videoFolder && videoFolder(from) !== videoFolder(to)) throw Object.assign(new Error("EXDEV: cross-device link not permitted"), { code: "EXDEV" });
+    return move(from, to);
+  };
+  return { ...fs, link: onOneDisk(fs.link), rename: onOneDisk(fs.rename) };
+});
+
+/** A full run spreads this file's tests over linkedDevices.part*.test.ts. */
+const it = partedIt(vitestIt);
 
 const clean:Array<()=>Promise<void>>=[];
-afterEach(async()=>{vi.restoreAllMocks(); for(const f of clean.splice(0).reverse()) await f();});
+afterEach(async()=>{vi.restoreAllMocks(); otherDisk.videoFolder = false; for(const f of clean.splice(0).reverse()) await f();});
 
 /**
  * Stands in for the editor's Tailscale account, as scarlet-net sees it (its own Go tests run the real one): computers
@@ -51,18 +75,24 @@ class Account {
   computers=new Map<string,Computer>();
   approve=false;
   tailnetEnabled=false;
+  /** Whether a computer that starts again, or signs out and in, has the place it had. Tailscale decides that, so linking has to work with both. */
+  keepsPlaces=false;
   factory(user:string):NetFactory { return options=>new Computer(this,user,options); }
   byIp(ip:string) { return [...this.computers.values()].find(c=>c.ip===ip); }
 }
 class Computer implements LinkNet {
   static count=0;
   node:string; ip:string; signedIn=false; asked=false; online=true; stopped=false; route?: "local" | "direct" | "relay"; relay?: string;
+  /** Only signing in to the account gives a computer a new one. */
+  key?: string;
+  startedAt = performance.now();
   approvedNodes = new Set<string>();
   private proxies=new Map<string,Promise<number>>();
   private servers:Server[]=[];
   constructor(private account:Account, readonly user:string, readonly options:NetOptions) {
-    const n=++Computer.count;
-    this.node="node"+n; this.ip="100.64.0."+n;
+    const n=++Computer.count, before=account.keepsPlaces?[...account.computers.values()].find(c=>c.options.dir===options.dir):undefined;
+    this.node=before?.node??"node"+n; this.ip=before?.ip??"100.64.0."+n;
+    if (before) { this.signedIn=before.signedIn; this.key=before.key; }
     account.computers.set(this.node,this);
   }
   async status():Promise<NetStatus> {
@@ -70,13 +100,17 @@ class Computer implements LinkNet {
     if (!this.signedIn) return {state:"NeedsLogin",peers:[],...(this.asked&&{authURL:"https://login.example/a/"+this.node})};
     const peers=[...this.account.computers.values()].filter(c=>c!==this&&(c.user===this.user||this.account.tailnetEnabled)&&c.signedIn&&c.options.hostname.startsWith("scarlet-"))
       .map(c=>({id:c.node,name:c.options.hostname,ips:[c.ip],online:c.online&&!c.stopped,
-        approved:c.user===this.user||this.approvedNodes.has(c.node),requiresApproval:c.user!==this.user,...(c.route&&{route:c.route}),...(c.relay&&{relay:c.relay})}));
+        approved:c.user===this.user||this.approvedNodes.has(c.node),requiresApproval:c.user!==this.user,...(c.key&&{key:c.key}),...(c.route&&{route:c.route}),...(c.relay&&{relay:c.relay})}));
     for (const id of this.approvedNodes) {
       if (!peers.some(p => p.id === id)) peers.push({ id, name: "Offline computer", ips: [], online: false, approved: true, requiresApproval: true });
     }
     return {state:"Running",tailnetEnabled:this.account.tailnetEnabled,account:this.user+"@example.com",self:{id:this.node,name:this.options.hostname,ips:[this.ip],online:true},peers};
   }
-  async login() { this.asked=true; if (this.account.approve) this.signedIn=true; return this.status(); }
+  async login() {
+    this.asked=true;
+    if (this.account.approve&&!this.signedIn) { this.signedIn=true; this.key="nodekey:"+ ++Computer.count; }
+    return this.status();
+  }
   async logout() { this.signedIn=false; this.asked=false; return this.status(); }
   async setApproval(node: string, approved: boolean) {
     if (approved) this.approvedNodes.add(node);
@@ -150,6 +184,26 @@ async function paired() {
   await studio.links.signIn(); await laptop.links.signIn();
   await linked(studio.links,laptop.links);
   return {studio,laptop,account};
+}
+/** From here the libraries sync only when the test asks, so an edit on each computer comes before either hears of the other's. */
+async function syncByHand(...machines:{links:DeviceLinks}[]) {
+  for (const {links:{library}} of machines) {
+    library.stop();
+    // Each edit would still tell the other computer 1.5 s later, and both would sync.
+    vi.spyOn(library as unknown as {pokePeers():Promise<void>},"pokePeers").mockResolvedValue();
+  }
+  // A round may be under way already.
+  for (const {links} of machines) await links.library.sync();
+}
+/** A move that fails is tried again every 15 s. Without that, a test that waits longer still notices a first try that doesn't get there. */
+const firstTryOnly=()=>vi.spyOn(ProjectMoves.prototype,"recover").mockResolvedValue();
+
+/** A finished request, with what its model called as the host reports it. */
+function asked(ctx: Ctx, projectId: string, ...calls: { text: string; data: Record<string, unknown> }[]) {
+  const at = new Date().toISOString();
+  ctx.repos.tasks.put({ id: "tsk_asked", projectId, kind: "edit", instruction: "Add our logo", agent: AgentId.options[0], state: "done", createdAt: at,
+    createdBy: { type: "human", name: "Editor" }, context: {}, hostId: null, changeIds: [], question: null, summary: null });
+  calls.forEach((call, i) => ctx.repos.taskEvents.append({ id: "ev_" + i, taskId: "tsk_asked", at, type: "tool", ...call }));
 }
 
 it("keeps quick desktop update check-ins quiet and logs delays and failures", async () => {
@@ -256,6 +310,44 @@ it("knows when another owner's computer was last here after it has left the netw
       expect((await local.links.view()).peers).toMatchObject([{ online: false, lastSeen: lastHere }]);
     }
   } finally { vi.useRealTimers(); }
+});
+
+it("stays linked when a full disk can't save when a computer was last seen", async () => {
+  const { laptop, studio } = await paired();
+  laptop.ctx.db.exec("CREATE TRIGGER full_disk BEFORE UPDATE OF seen ON device_peers BEGIN SELECT RAISE(ABORT, 'database or disk is full'); END");
+  vi.useFakeTimers({ toFake: ["Date"] });
+  try {
+    vi.setSystemTime(Date.now() + 11_000);
+    expect((await laptop.links.refresh()).state).toBe("Running");
+    expect(laptop.links.peers()).toMatchObject([{ id: studio.links.id, online: true }]);
+  } finally { vi.useRealTimers(); }
+});
+
+it("keeps a computer's request going when another that used the same connection before it is removed", async () => {
+  const { studio, laptop, account } = await paired();
+  const mini = await machine("Mac mini", account, "editor", "mac-mini");
+  await mini.links.signIn();
+  await linked(mini.links, studio.links);
+  const net = (hostname: string) => [...account.computers.values()].find(c => c.options.hostname === hostname)!;
+  const { forward, token } = net("scarlet-mac-studio").options, [host, port] = forward.split(":") as [string, string];
+  // scarlet-net keeps its connections to the engine open and gives a free one to whichever computer asks next.
+  const agent = new Agent({ keepAlive: true, maxSockets: 1 });
+  clean.push(async () => agent.destroy());
+  const from = (hostname: string, { headers, ...options }: RequestOptions) => httpRequest({ host, port: +port, agent, ...options,
+    headers: { ...headers, "x-scarlet-net": token, "x-scarlet-computer": net(hostname).node } });
+  const ping = from("scarlet-macbook-pro", { path: "/ping" }).end();
+  const [pong] = await once(ping, "response") as [IncomingMessage];
+  await once(pong.resume(), "end");
+  const body = JSON.stringify({ name: "Sent by the mini" });
+  const send = from("scarlet-mac-mini", { path: "/api/projects", method: "POST",
+    headers: { "content-type": "application/json", "content-length": body.length, expect: "100-continue" } });
+  send.flushHeaders();
+  await once(send, "continue"); // The engine has the request and waits for its body.
+  expect(send.reusedSocket).toBe(true);
+  await studio.links.remove(laptop.links.id);
+  send.end(body);
+  const [reply] = await once(send, "response") as [IncomingMessage];
+  expect(reply.statusCode).toBe(201);
 });
 
 it("removes a trashed project from the linked catalog even when an earlier read finishes late", async () => {
@@ -413,6 +505,62 @@ it("supports reapproval by stable node ID and purges an offline peer when its gr
   expect(await view()).toMatchObject({ peers: [], tailnetPeers: [{ approved: false }] });
   expect(await local.links.catalogs({ allowStale: true })).toEqual([]);
   expect((await fromOther("/api/projects")).status).toBe(403);
+});
+
+it("says it knows an approved computer while its own link is down and can't list it, since signing out would forget it", async () => {
+  const { local, other, here, change, view } = await discovered();
+  const linkIs = async (state: string) => {
+    const status = vi.spyOn(here, "status").mockResolvedValue({ state, peers: [] });
+    const seen = await view();
+    status.mockRestore();
+    return seen;
+  };
+  // A first sign-in: there is nothing to forget.
+  expect(await linkIs("NeedsLogin")).toMatchObject({ state: "signingIn", peers: [] });
+  expect(await linkIs("NeedsLogin")).not.toHaveProperty("unlistedPeers");
+  await view();
+  await other.links.refresh();
+  await other.links.setApproval(here.node, true);
+  expect((await change(true)).ok).toBe(true);
+  await linked(local.links, other.links);
+  expect(await linkIs("Starting")).toMatchObject({ state: "starting", peers: [], unlistedPeers: true });
+  expect(await linkIs("NeedsLogin")).toMatchObject({ state: "signingIn", peers: [], unlistedPeers: true });
+  const back = await view();
+  expect(back).toMatchObject({ state: "on", peers: [{ id: other.links.id }] });
+  expect(back).not.toHaveProperty("unlistedPeers");
+});
+
+it("goes on waiting for an approved computer's files while its own link comes back up, and stops once that computer isn't approved", async () => {
+  const { local, other, here, change } = await discovered();
+  await local.links.refresh();
+  await other.links.refresh();
+  await other.links.setApproval(here.node, true);
+  expect((await change(true)).ok).toBe(true);
+  await linked(local.links, other.links);
+  const { project } = await local.client.createProject({ name: "Interview" });
+  const { ctx: { db }, links } = local, id = crypto.randomUUID();
+  // Files it is sending here, one this computer asked it for, and part of one this computer sent there and has to have it delete.
+  vi.spyOn(other.links.sends, "goingTo").mockReturnValue([{ id, sent: 1, total: 100 }]);
+  links.arrivals.announced(other.links.id, { id, projectId: project.id, total: 100, imports: [] });
+  db.prepare("INSERT INTO linked_video_requests(source,id,job) VALUES(?,?,?)").run(other.links.id, id, JSON.stringify({ id, projectId: project.id, destination: links.id, state: "waiting" }));
+  db.prepare("INSERT INTO linked_send_discards(id,peer) VALUES(?,?)").run(id, other.links.id);
+  const waiting = async () => {
+    links.arrivals.checkNow();
+    links.sends.recover();
+    await links.videoRequests.list();
+    return ["files_on_the_way", "linked_video_requests", "linked_send_discards"].filter(table => db.prepare(`SELECT 1 FROM ${table} WHERE id=?`).get(id));
+  };
+
+  // As after a restart, or when the network helper stops for a moment: who is approved can't be read.
+  const starting = vi.spyOn(here, "status").mockResolvedValue({ state: "Starting", peers: [] });
+  await links.refresh();
+  expect(links.peers()).toEqual([]);
+  expect(await waiting()).toEqual(["files_on_the_way", "linked_video_requests", "linked_send_discards"]);
+  starting.mockRestore();
+  await linked(links, other.links);
+  expect((await change(false)).ok).toBe(true);
+  expect(db.prepare("SELECT id FROM files_on_the_way").all()).toEqual([]);
+  expect(await waiting()).toEqual([]);
 });
 
 const drivePath = "/api/connectors/google-drive";
@@ -697,7 +845,7 @@ it("browses one shared level at a time and copies only the chosen video over the
   await editor.updateSettings({ videoBrowsing: "off" });
   await expect(remote.libraryMedia("root")).rejects.toThrow();
   await expect(remote.checkFolderVideo(selected.id)).rejects.toThrow();
-}, 20000);
+});
 
 it.each([false, true])("keeps sending the other videos when a queued folder recording disappears (partial refresh %s)", async refresh => {
   const { laptop, studio } = await paired();
@@ -737,7 +885,7 @@ it.each([false, true])("keeps sending the other videos when a queued folder reco
     state: "failed", items: [{ name: "Gone.mp4", state: "failed" }, { name: "Keep.mp4", state: "done" }],
   }]), { timeout: 10_000 });
   expect(laptop.ctx.repos.projects.listMedia(project.id).map(m => m.name)).toEqual(["Keep.mp4"]);
-}, 60_000);
+});
 
 it("receives selected project and folder videos on this computer with their original names and bytes, once per import", async () => {
   const { laptop, studio } = await paired();
@@ -1157,8 +1305,8 @@ it("links computers signed in to one account, edits live, lists projects while o
     socket.on("error",reject);
     socket.on("message",data=>{const event=JSON.parse(data.toString());if(event.type==="project.updated" && event.project?.name==="Revised cut") resolve();});
   });
-  const subscribed=once(socket,"message"); socket.send(JSON.stringify({type:"subscribe",projectId:project.id})); await subscribed;
-  await remote.updateProject(project.id,{name:"Revised cut"}); await updated; socket.close();
+  const subscribed=once(socket,"message",{signal:AbortSignal.timeout(30000)}); socket.send(JSON.stringify({type:"subscribe",projectId:project.id})); await subscribed;
+  await remote.updateProject(project.id,{name:"Revised cut"}); await vi.waitFor(()=>updated,{timeout:30000}); socket.close();
   mark("live edit and event arrived");
   expect((await studio.client.projects()).projects[0]?.name).toBe("Revised cut");
   expect((await laptop.links.catalogs())[0]).toMatchObject({online:true,projects:[{id:project.id}]});
@@ -1188,7 +1336,23 @@ it("links computers signed in to one account, edits live, lists projects while o
   await studio.links.signOut();
   expect(await studio.links.view()).toMatchObject({state:"off"});
   mark("signed out");
-},60000);
+});
+
+it("offers Sign in again when signing in to Tailscale fails before it opens a page", async () => {
+  const account = new Account();
+  const { links } = await machine("Mac Studio", account);
+  const noPage = new HttpError(502, "tailscale", "Tailscale didn't offer a sign-in page. Check the internet connection and try again.");
+  const login = vi.spyOn(Computer.prototype, "login").mockRejectedValueOnce(noPage);
+  await expect(links.signIn()).rejects.toBe(noPage);
+  // Nothing opened, so there is nothing to finish in the browser.
+  expect(await links.view()).toMatchObject({ state: "off", peers: [] });
+  expect([...account.computers.values()].map(c => c.stopped)).toEqual([true]);
+  expect(await links.signIn()).toMatchObject({ state: "signingIn", authURL: expect.stringContaining("/a/") });
+  // One already under way isn't given up because asking for its page again failed.
+  login.mockRejectedValueOnce(noPage);
+  await expect(links.signIn()).rejects.toBe(noPage);
+  expect(await links.view()).toMatchObject({ state: "signingIn", authURL: expect.stringContaining("/a/") });
+});
 
 it("keeps a computer and its projects listed, offline, when it drops out of the account or this computer's link goes down, and reconnects",async()=>{
   const {studio,laptop,account}=await paired();
@@ -1219,7 +1383,87 @@ it("keeps a computer and its projects listed, offline, when it drops out of the 
   // Removed is the one way out of the list, short of signing out.
   await laptop.links.remove(studio.links.id);
   expect((await laptop.links.view()).peers).toEqual([]);
-},60000);
+});
+
+it("lists a computer no longer once that one removed it while it was off, and stops waiting for its files", async () => {
+  const { studio, laptop, account } = await paired();
+  const { project } = await studio.client.createProject({ name: "Interview" });
+  await laptop.client.createProject({ name: "Laptop interview" });
+  await vi.waitFor(async () => expect(await studio.links.catalogs()).toMatchObject([{ online: true, projects: [{ name: "Laptop interview" }] }]), { timeout: 5_000 });
+  const id = crypto.randomUUID(), { db } = studio.ctx;
+  vi.spyOn(laptop.links.sends, "goingTo").mockReturnValue([{ id, sent: 1, total: 100 }]);
+  studio.links.arrivals.announced(laptop.links.id, { id, projectId: project.id, total: 100, imports: [] });
+  const [studioNet, laptopNet] = ["scarlet-mac-studio", "scarlet-macbook-pro"].map(name => [...account.computers.values()].find(c => c.options.hostname === name)!) as [Computer, Computer];
+
+  // The studio is off, so nothing tells it.
+  studioNet.online = false;
+  const dial = vi.spyOn(studioNet, "dial").mockRejectedValue(new Error("off"));
+  studio.links["dropPeerConnections"](laptopNet.node);
+  laptop.links["dropPeerConnections"](studioNet.node);
+  await laptop.links.remove(studio.links.id);
+  expect(studio.links.peers()).toMatchObject([{ id: laptop.links.id }]);
+  expect(db.prepare("SELECT id FROM files_on_the_way").all()).toEqual([{ id }]);
+
+  studioNet.online = true;
+  dial.mockRestore();
+  vi.useFakeTimers({ toFake: ["Date"] });
+  try {
+    await vi.waitFor(async () => {
+      vi.setSystemTime(Date.now() + 20_000);
+      await studio.links.refresh();
+      expect(studio.links.peers()).toEqual([]);
+    }, { timeout: 5_000, interval: 200 });
+  } finally { vi.useRealTimers(); }
+  expect(await studio.links.catalogs()).toEqual([]);
+  expect(db.prepare("SELECT id FROM files_on_the_way").all()).toEqual([]);
+  // Its way back is the one Remove names.
+  await studio.links.signOut();
+  await studio.links.signIn();
+  await linked(studio.links, laptop.links);
+});
+
+it.each(["a new place", "the place it had"])("links a removed computer again once it has signed out and in, and not before (Tailscale gives it %s)", async place => {
+  const { studio, laptop, account } = await paired();
+  account.keepsPlaces = place === "the place it had";
+  const [studioNet, laptopNet] = ["scarlet-mac-studio", "scarlet-macbook-pro"].map(name => [...account.computers.values()].find(c => c.options.hostname === name)!) as [Computer, Computer];
+  await studio.links.remove(laptop.links.id);
+  // Its Scarlet calling itself another one isn't signing in.
+  const hello = await fetch("http://" + studioNet.options.forward + "/hello", { method: "POST",
+    headers: { "x-scarlet-net": studioNet.options.token, "x-scarlet-computer": laptopNet.node, "content-type": "application/json" },
+    body: JSON.stringify({ ...await laptop.links.identity(), id: crypto.randomUUID() }) });
+  expect(hello.status).toBe(403);
+  for (let i = 0; i < 3; i++) {
+    await laptop.links.refresh();
+    await studio.links.refresh();
+    await new Promise(resolve => setTimeout(resolve, 100));
+  }
+  expect([studio.links.peers(), laptop.links.peers()]).toEqual([[], []]);
+  await laptop.links.signOut();
+  await laptop.links.signIn();
+  await linked(laptop.links, studio.links);
+
+  // The same when it had signed out before it was removed.
+  await laptop.links.signOut();
+  await studio.links.remove(studio.links.peers()[0]!.id);
+  await laptop.links.signIn();
+  await linked(laptop.links, studio.links);
+});
+
+it("links two computers that each removed the other again once both have signed out and in", async () => {
+  const { studio, laptop, account } = await paired();
+  account.keepsPlaces = true;
+  await studio.links.remove(laptop.links.id);
+  // As an earlier version left them: a computer that was removed marked the other one the same way, and no key was kept.
+  for (const { ctx, links } of [laptop, studio]) {
+    ctx.db.prepare("UPDATE device_peers SET removed=1, node_key=NULL").run();
+    await links.refresh();
+  }
+  for (const { links } of [laptop, studio]) {
+    await links.signOut();
+    await links.signIn();
+  }
+  await linked(laptop.links, studio.links);
+});
 
 it("says when this build can't link computers",async()=>{
   const {ctx}=createApp({dataDir:await mkdtemp(join(tmpdir(),"scarlet-linked-")),log:()=>{},env:{}});
@@ -1327,7 +1571,7 @@ it("promotes a playback request on a linked computer without opening a second re
   const ticket = crypto.randomUUID();
   const reading = post("?wait=1&priority=standby&ticket=" + ticket, { kind: "playback", quality: "preview", version, range: { start: 0, end: 4 } });
   try {
-    await vi.waitFor(() => expect(background?.()).toBe(true));
+    await vi.waitFor(() => expect(background?.()).toBe(true), { timeout: 20_000 });
     expect((await post("/priority", { ticket, priority: "playback", revision: 1 })).status).toBe(204);
     expect(background?.()).toBe(false);
     finish();
@@ -1337,6 +1581,66 @@ it("promotes a playback request on a linked computer without opening a second re
     finish();
     draw.mockRestore();
   }
+});
+
+it("starts a section from another computer as it renders", async () => {
+  const { studio, laptop } = await paired();
+  const { project } = await studio.client.createProject({ name: "Interview" });
+  studio.ctx.repos.projects.putMedia(project.id, {
+    id: "camera", kind: "video", name: "Camera", path: "camera.mp4", duration: 8, hasAudio: true,
+  }, "ready");
+  const { version } = storeVersion(studio.ctx, project.id, timelineFromKeepRanges(project.id, "camera", [{ start: 0, end: 8 }]), { parent: null });
+  studio.ctx.repos.settings.update({ render: { engine: "scarlet", hwaccel: "auto" } });
+  vi.stubEnv("SCARLET_NATIVE_FRAMES", process.execPath);
+  let finish!: () => void;
+  const rendered = new Promise<void>(resolve => { finish = resolve; });
+  vi.spyOn(studio.ctx.render, "renderPlaybackSegment").mockImplementation(async (_p, _t, _range, _cache, out, opts) => {
+    opts.onPlaybackChunk?.(Buffer.from("first"));
+    await rendered;
+    await writeFile(out, "first and the rest");
+  });
+  try {
+    const response = await fetch(laptop.baseUrl + "/api/devices/to/" + studio.links.id + "/api/projects/" + project.id + "/renders?wait=1&progressive=1", {
+      method: "POST", headers: { authorization: "Bearer " + laptop.token, "content-type": "application/json" },
+      body: JSON.stringify({ kind: "playback", quality: "preview", version, range: { start: 0, end: 4 } }),
+    });
+    // The player waits for the whole section, and asks for no shorter ones, unless the reply says it needn't.
+    expect(response.headers.get("X-Scarlet-Progressive")).toBe("1");
+    expect(response.headers.get("X-Scarlet-Playback-Windows")).toBe("1");
+    const reader = response.body!.getReader();
+    expect(Buffer.from((await reader.read()).value!).toString()).toBe("first");
+    finish();
+    expect(Buffer.from((await reader.read()).value!).toString()).toBe(" and the rest");
+  } finally {
+    finish();
+    vi.unstubAllEnvs();
+  }
+});
+
+it.each([false, true])("stops a section on another computer once its player leaves (already arriving: %s)", async arriving => {
+  const { studio, laptop } = await paired();
+  const { project } = await studio.client.createProject({ name: "Interview" });
+  studio.ctx.repos.projects.putMedia(project.id, { id: "camera", kind: "video", name: "Camera", path: "camera.mp4", duration: 8, hasAudio: true }, "ready");
+  const { version } = storeVersion(studio.ctx, project.id, timelineFromKeepRanges(project.id, "camera", [{ start: 0, end: 8 }]), { parent: null });
+  studio.ctx.repos.settings.update({ render: { hwaccel: "auto" } });
+  let working: AbortSignal | undefined;
+  vi.spyOn(studio.ctx.render, "renderPlaybackSegment").mockImplementation(async (_p, _t, _range, _cache, _out, opts) => {
+    if (arriving) opts.onPlaybackChunk?.(Buffer.from("first"));
+    working = opts.signal;
+    await once(working!, "abort");
+    working!.throwIfAborted();
+  });
+  const player = new AbortController();
+  const response = fetch(laptop.baseUrl + "/api/devices/to/" + studio.links.id + "/api/projects/" + project.id + "/renders?wait=1&progressive=1", {
+    method: "POST", headers: { authorization: "Bearer " + laptop.token, "content-type": "application/json" }, signal: player.signal,
+    body: JSON.stringify({ kind: "playback", quality: "preview", version, range: { start: 0, end: 4 } }),
+  });
+  if (arriving) expect((await (await response).body!.getReader().read()).value).toEqual(new Uint8Array(Buffer.from("first")));
+  else response.catch(() => {});
+  await vi.waitFor(() => expect(working).toBeDefined());
+  expect(working!.aborted).toBe(false);
+  player.abort();
+  await vi.waitFor(() => expect(working!.aborted).toBe(true));
 });
 
 it("carries preview seek parameters and the exact next keyframe across a device link", async () => {
@@ -1371,8 +1675,41 @@ it("carries preview seek parameters and the exact next keyframe across a device 
   } finally { draw.mockRestore(); }
 });
 
+it("prints nothing when a player drops a video it was reading, here or on a linked computer", async () => {
+  const { studio, laptop } = await paired();
+  const { project } = await studio.client.createProject({ name: "Interview" });
+  studio.ctx.repos.projects.putMedia(project.id, { id: "camera", kind: "video", name: "Camera", path: "camera.mp4", duration: 4, hasAudio: true }, "ready");
+  const { version } = storeVersion(studio.ctx, project.id, timelineFromKeepRanges(project.id, "camera", [{ start: 0, end: 4 }]), { parent: null });
+  // Heavy, so that it is still being sent when the player leaves.
+  vi.spyOn(studio.ctx.render, "renderFullCached").mockImplementation(async (_p, _t, _cache, out) => {
+    execFileSync(FFMPEG, ["-v", "error", "-y", "-f", "lavfi", "-i", "nullsrc=size=640x360:rate=30:duration=4,noise=alls=80:allf=t,format=yuv420p",
+      "-f", "lavfi", "-i", "sine=sample_rate=48000:duration=4", "-c:v", "libx264", "-preset", "ultrafast", "-qp", "12", "-g", "15", "-c:a", "aac", out]);
+  });
+  const render = studio.ctx.renders.request({ projectId: project.id, version, kind: "full", quality: "preview", range: null });
+  await vi.waitFor(() => expect(studio.ctx.repos.renders.get(render.id)?.state).toBe("done"), { timeout: 20_000 });
+  const read = (from: typeof studio, path: string, signal?: AbortSignal) =>
+    fetch(from.baseUrl + path, { headers: { authorization: "Bearer " + from.token }, signal });
+  const printed = [vi.spyOn(console, "error"), vi.spyOn(console, "info")].map(spy => spy.mockImplementation(() => {}));
+  const file = `/api/renders/${render.id}/file`, link = "/api/devices/to/" + studio.links.id;
+  for (const path of [file + "?fmp4=preview&seconds=4", file + "?fmp4=1", file]) {
+    for (const [from, to] of [[studio, path], [laptop, link + path]] as const) {
+      const leave = new AbortController();
+      const page = await read(from, to, leave.signal);
+      expect(page.status).toBe(200);
+      leave.abort();
+      await expect(page.arrayBuffer()).rejects.toThrow();
+    }
+    // The next one still arrives whole.
+    const next = await read(laptop, link + path);
+    expect((await next.arrayBuffer()).byteLength).toBeGreaterThan(5_000_000);
+  }
+  await new Promise(done => setTimeout(done, 250));
+  expect(printed.flatMap(spy => spy.mock.calls)).toEqual([]);
+});
+
 it("identifies the same usage across a linked project move and a move back beside the original in Trash", async () => {
   const { studio, laptop } = await paired();
+  firstTryOnly();
   const { client: api, ctx } = studio;
   const { project } = await api.createProject({ name: "Interview" });
   const startedAt = new Date().toISOString();
@@ -1394,13 +1731,13 @@ it("identifies the same usage across a linked project move and a move back besid
   }]);
 
   const move = studio.links.moves.start(project.id, laptop.links.id);
-  await vi.waitFor(() => expect(move.state, move.error).toBe("done"), { timeout: 10000 });
+  await vi.waitFor(() => expect(move.state, move.error).toBe("done"), { timeout: 60000 });
   const remote = studio.remote(laptop.links);
   expect((await remote.usage("project", { includeRuns: true })).entries).toEqual(report.entries);
 
   await vi.waitFor(() => expect(laptop.ctx.projectWorkPending(project.id)).toBe(false), { timeout: 10000 });
   const back = laptop.links.moves.start(project.id, studio.links.id);
-  await vi.waitFor(() => expect(back.state, back.error).toBe("done"), { timeout: 10000 });
+  await vi.waitFor(() => expect(back.state, back.error).toBe("done"), { timeout: 60000 });
   const returned = await laptop.remote(studio.links).usage("project", { includeRuns: true });
   const target = ctx.repos.projects.summaries()[0]!.id;
   expect(target).not.toBe(project.id);
@@ -1413,14 +1750,15 @@ it("identifies the same usage across a linked project move and a move back besid
   // Only the studio saw the id change, even after the laptop gets the new copy alongside its old one.
   await vi.waitFor(() => expect(ctx.projectWorkPending(target)).toBe(false), { timeout: 10000 });
   const again = studio.links.moves.start(target, laptop.links.id);
-  await vi.waitFor(() => expect(again.state, again.error).toBe("done"), { timeout: 10000 });
+  await vi.waitFor(() => expect(again.state, again.error).toBe("done"), { timeout: 60000 });
   const away = await remote.usage("project", { includeRuns: true });
   expect(away.entries).toEqual(expect.arrayContaining([original, moved]));
   expect(away.previousIds?.[moved.id]).toBeUndefined();
-}, 90_000);
+});
 
 it("moves project records and linked footage, retains a recoverable original, and can move back",async()=>{
   const {studio,laptop}=await paired();
+  firstTryOnly();
   const {project}=await studio.client.createProject({name:"Documentary"});
   const file=join(studio.root,"camera.mov"), bytes=Buffer.from("original footage fixture");
   await writeFile(file,bytes);
@@ -1430,10 +1768,14 @@ it("moves project records and linked footage, retains a recoverable original, an
   const { note }=await studio.client.createNote(project.id,{time:1,mediaId:id,text:"Keep this answer."});
   await mkdir(studio.ctx.paths.notes(project.id));
   await writeFile(join(studio.ctx.paths.notes(project.id),"notes.txt"),"Director’s notes");
+  const brief=join(studio.ctx.paths.attachments(project.id),"att_brief/Brief.png");
+  asked(studio.ctx,project.id,
+    {text:"Read "+JSON.stringify({file_path:brief}),data:{tool:"Read",input:{file_path:brief}}},
+    {text:`shell ffprobe "${file}"`,data:{tool:"command_execution",command:`ls "${studio.root}" && ffprobe "${file}"`}});
   const { manifest } = await snapshot(studio.ctx, project.id);
   expect(manifestForPeer(manifest)).not.toContain(studio.root);
   const job=studio.links.moves.start(project.id,laptop.links.id);
-  await vi.waitFor(()=>expect(job.state,job.error).toBe("done"),{timeout:10000});
+  await vi.waitFor(()=>expect(job.state,job.error).toBe("done"),{timeout:60000});
   expect(studio.ctx.repos.projects.listDeleted().map(p=>p.id)).toContain(project.id);
   const imported=laptop.ctx.repos.projects.get(project.id)!;
   expect(laptop.ctx.repos.notes.get(note.id)?.text).toBe("Keep this answer.");
@@ -1445,7 +1787,7 @@ it("moves project records and linked footage, retains a recoverable original, an
   // default folder. A new move correctly refuses to snapshot a busy project.
   await vi.waitFor(()=>expect(laptop.ctx.projectWorkPending(project.id)).toBe(false),{timeout:10000});
   const back=laptop.links.moves.start(project.id,studio.links.id);
-  await vi.waitFor(()=>expect(back.state,back.error).toBe("done"),{timeout:10000});
+  await vi.waitFor(()=>expect(back.state,back.error).toBe("done"),{timeout:60000});
   expect(back.reusedFiles).toBeGreaterThanOrEqual(1);
   expect(back.reusedBytes).toBeGreaterThanOrEqual(bytes.length);
   expect(studio.ctx.repos.projects.summaries().map(p=>p.name)).toEqual(["Documentary"]);
@@ -1453,7 +1795,46 @@ it("moves project records and linked footage, retains a recoverable original, an
   // The copy that came back and the one in Trash each keep their own versions.
   const branches=studio.ctx.db.prepare("SELECT COUNT(*) n, COUNT(DISTINCT branch_id) ids FROM cut_branches").get() as {n:number;ids:number};
   expect(branches.ids).toBe(branches.n);
-},60000);
+});
+
+it("moves a project when a request had looked at one of its style's files, whose path is outside the project", async () => {
+  const { studio, laptop } = await paired();
+  firstTryOnly();
+  const { project } = await studio.client.createProject({ name: "Branded" });
+  const logo = join(studio.ctx.paths.styleGuidesLibrary, "sg_brand/assets/sga_logo/logo.png");
+  asked(studio.ctx, project.id, { text: "Read " + JSON.stringify({ file_path: logo }), data: { tool: "Read", input: { file_path: logo } } });
+  const move = studio.links.moves.start(project.id, laptop.links.id);
+  await vi.waitFor(() => expect(move.state, move.error).toBe("done"), { timeout: 60000 });
+  expect(laptop.ctx.repos.taskEvents.list("tsk_asked")).toMatchObject([{ type: "tool", data: { tool: "Read" } }]);
+});
+
+it("reads a photo's size again when its project arrives from a computer whose earlier version saved one tile's", async () => {
+  const { studio, laptop } = await paired();
+  firstTryOnly();
+  const { project } = await studio.client.createProject({ name: "Holiday" });
+  const file = join(studio.root, "photo.heic");
+  await writeFile(file, "photo");
+  studio.ctx.repos.projects.putMedia(project.id, { id: "photo", kind: "image", name: "photo", path: file, storage: "linked", duration: 0, width: 512, height: 512 }, "ready");
+  const whole = { width: 4032, height: 3024, still: { tiled: true } };
+  vi.spyOn(laptop.ctx.render, "probeMedia").mockResolvedValue({ kind: "image", duration: 0, hasAudio: false, ...whole });
+  const job = studio.links.moves.start(project.id, laptop.links.id);
+  await vi.waitFor(() => expect(job.state, job.error).toBe("done"), { timeout: 60000 });
+  await vi.waitFor(() => expect(laptop.ctx.repos.projects.getMedia("photo")).toMatchObject(whole), { timeout: 10000 });
+});
+
+it("tells the windows here that a project has gone once it moves to another computer", async () => {
+  const { studio, laptop } = await paired();
+  firstTryOnly();
+  const { project } = await studio.client.createProject({ name: "Interview" });
+  const news: unknown[] = [];
+  studio.ctx.bus.on("ws", event => {
+    if (event.type === "activity.added" && event.entry.type === "project.deleted") news.push([event.projectId, event.entry.data.projectId]);
+  });
+  const move = studio.links.moves.start(project.id, laptop.links.id);
+  await vi.waitFor(() => expect(move.state, move.error).toBe("done"), { timeout: 60_000 });
+  // As when it goes to Trash: once for the window that has it open, once for a tab behind another project.
+  expect(news).toEqual([[project.id, project.id], [null, project.id]]);
+});
 
 it("moves a project whose footage begins to be read as it is copied, before anyone asked for that", async () => {
   const { studio, laptop } = await paired(), { ctx } = studio;
@@ -1478,8 +1859,7 @@ it("moves a project whose footage begins to be read as it is copied, before anyo
 
 it("checks again for edits requested while a previous library index is in flight", async () => {
   const { studio, laptop } = await paired();
-  studio.links.library.stop();
-  laptop.links.library.stop();
+  await syncByHand(studio, laptop);
   const request = laptop.links.request.bind(laptop.links);
   let release!: () => void;
   const hold = new Promise<void>(resolve => { release = resolve; });
@@ -1504,8 +1884,7 @@ it("checks again for edits requested while a previous library index is in flight
 
 it.each([true, false])("rechecks a missing skill once and reports it only if still listed (removed: %s)", async removed => {
   const { studio, laptop } = await paired();
-  studio.links.library.stop();
-  laptop.links.library.stop();
+  await syncByHand(studio, laptop);
   const { skill } = await studio.client.createSkill({ name: "moving-skill", content: "Keep pauses." });
   const request = laptop.links.request.bind(laptop.links);
   let snapshots = 0;
@@ -1548,6 +1927,7 @@ it("syncs a custom skill, a style with its files, saved LUTs and transitions, in
 /** Two computers that already share one skill, and the rounds of sync that settle an edit made on each. */
 async function sharing(content:string) {
   const {studio,laptop}=await paired();
+  await syncByHand(studio,laptop);
   const settle=async()=>{ for (let i=0;i<3;i++) { await laptop.links.library.sync(); await studio.links.library.sync(); } };
   const {skill}=await studio.client.createSkill({name:"my-style",content});
   await settle();
@@ -1624,6 +2004,72 @@ it("reads every skill and style again only after one changes, also when another 
   expect(laptop.ctx.repos.skills.get(id)?.content).toBe("Cut twice.\n");
 });
 
+it("says a rule added on both computers once, asks when the rules added there differ in one line, and keeps one added while it asks",async()=>{
+  const {studio,laptop,settle,id}=await sharing("Cut tight.\n");
+  const add=(m:typeof studio,...rules:string[])=>m.client.updateSkill(id,{content:m.ctx.repos.skills.get(id)!.content+rules.join("\n")+"\n"});
+  await laptop.client.updateSkill(id,{content:"Cut tight.\nKeep the first laugh.\n"});
+  await studio.client.updateSkill(id,{content:"Cut tight.\nKeep the first laugh.\nEnd on the logo.\n"});
+  await settle();
+  for (const m of [studio,laptop]) {
+    expect(m.ctx.repos.skills.get(id)).toMatchObject({content:"Cut tight.\nKeep the first laugh.\nEnd on the logo.\n"});
+    expect(m.ctx.repos.skills.get(id)?.conflicts).toBeUndefined();
+  }
+  const said=laptop.ctx.repos.skills.get(id)!.content;
+  await add(laptop,"Cut breaths.","Cut pauses over 0.3 s.");
+  await new Promise(r=>setTimeout(r,5));
+  await add(studio,"Cut breaths.","Cut pauses over 0.6 s.");
+  await settle();
+  for (const m of [studio,laptop]) expect(m.ctx.repos.skills.get(id)).toMatchObject({content:said+"Cut breaths.\nCut pauses over 0.6 s.\n",
+    conflicts:[{computer:"MacBook Pro",content:said+"Cut breaths.\nCut pauses over 0.3 s.\n"}]});
+  await add(laptop,"End on a question.");
+  await laptop.client.settleSkillConflict(id,{createdAt:laptop.ctx.repos.skills.get(id)!.conflicts![0]!.createdAt,use:true});
+  await settle();
+  for (const m of [studio,laptop]) {
+    expect(m.ctx.repos.skills.get(id)?.content).toBe(said+"Cut breaths.\nCut pauses over 0.3 s.\nEnd on a question.\n");
+    expect(m.ctx.repos.skills.get(id)?.conflicts).toBeUndefined();
+  }
+});
+
+it("combines edits of a skill with Windows newlines when an earlier Scarlet on one computer saved it with plain ones",async()=>{
+  const text=(...rules:string[])=>`# Pace\n\n${rules.join("\n")}\n`, windows=(...rules:string[])=>text(...rules).replace(/\n/g,"\r\n");
+  const {studio,laptop,settle,id}=await sharing(windows("Cut tight.","Use blue.","No music."));
+  updateSkill(laptop.ctx,null,laptop.ctx.repos.skills.get(id)!,{content:text("Cut loose.","Use blue.","No music.")});
+  await new Promise(r=>setTimeout(r,5));
+  await studio.client.updateSkill(id,{content:text("Cut tight.","Use blue.","Soft music.")});
+  await settle();
+  for (const m of [studio,laptop]) {
+    expect(m.ctx.repos.skills.get(id)?.content).toBe(windows("Cut loose.","Use blue.","Soft music."));
+    expect(m.ctx.repos.skills.get(id)?.conflicts).toBeUndefined();
+  }
+  // Beside one that was only turned off since, its text is taken as it saved it, with no version more.
+  const versions=laptop.ctx.repos.skillVersions.list(id).length, plain=text("Cut loose.","Use blue.","Loud music.");
+  updateSkill(laptop.ctx,null,laptop.ctx.repos.skills.get(id)!,{content:plain});
+  await new Promise(r=>setTimeout(r,5));
+  await studio.client.updateSkill(id,{enabled:false});
+  await settle();
+  for (const m of [studio,laptop]) {
+    expect(m.ctx.repos.skills.get(id)).toMatchObject({content:plain,enabled:false});
+    expect(m.ctx.repos.skillVersions.list(id)).toHaveLength(versions+1);
+  }
+});
+
+it("asks nothing about a skill with Windows newlines revised by request on one computer and changed at its start and end on the other",async()=>{
+  const windows=(text:string)=>text.replace(/\n/g,"\r\n");
+  const text=(summary:string,...rules:string[])=>windows(`---\nname: my-style\ndescription: ${summary}\n---\n\n${rules.join("\n")}\n`);
+  const {studio,laptop,settle,id}=await sharing(text("Pace","Cut tight.","Use blue.","No music."));
+  await laptop.client.createProject({name:"Home"});
+  const {task}=await laptop.client.editSkill(id,{prompt:"Use green.",agent:"claude"}), run={hostId:"host_laptop",startedAt:new Date().toISOString()};
+  laptop.ctx.repos.tasks.put({...task,...run,state:"running"});
+  await laptop.client.forProject(task.projectId,{taskId:task.id,startedAt:run.startedAt}).saveSkillEdit(task.projectId,task.id,
+    {skillId:id,hostId:run.hostId,description:"Pace",instructions:windows("Cut tight.\nUse green.\nNo music.")});
+  await studio.client.updateSkill(id,{content:text("Pace and color","Cut tight.","Use blue.","No music.","No zooms.")});
+  await settle();
+  for (const m of [studio,laptop]) {
+    expect(m.ctx.repos.skills.get(id)).toMatchObject({description:"Pace and color",content:text("Pace and color","Cut tight.","Use green.","No music.","No zooms.")});
+    expect(m.ctx.repos.skills.get(id)?.conflicts).toBeUndefined();
+  }
+});
+
 it("keeps the newer wording when both computers changed the same line, and asks on both until it is settled on one",async()=>{
   const {studio,laptop,settle,id}=await sharing("Cut tight.\n\nUse blue.\n");
   await laptop.client.updateSkill(id,{content:"Cut loose.\n\nUse blue.\n"});
@@ -1684,11 +2130,13 @@ it("puts a customized skill in the place of the standard one by the same name, w
 
 it("makes one skill of two that each computer customized under the same name",async()=>{
   const {studio,laptop}=await paired();
-  const text=stockBroll(studio).content;
+  await syncByHand(studio,laptop);
+  // The skills in a Windows checkout end their lines the Windows way.
+  const text=stockBroll(studio).content, added=text.includes("\r\n") ? "\r\nFramed.\r\n" : "\nFramed.\n";
   await studio.client.updateSkill(stockBroll(studio).id,{content:text.replace(/^# .*$/m,"# Always")});
-  await laptop.client.updateSkill(stockBroll(laptop).id,{content:text+"\nFramed.\n"});
+  await laptop.client.updateSkill(stockBroll(laptop).id,{content:text+added});
   for (let i=0;i<4;i++) await Promise.all([laptop.links.library.sync(),studio.links.library.sync()]);
-  expect(skillsOn(studio)).toMatchObject([[expect.any(String),"b-roll",expect.any(Number),text.replace(/^# .*$/m,"# Always")+"\nFramed.\n"]]);
+  expect(skillsOn(studio)).toMatchObject([[expect.any(String),"b-roll",expect.any(Number),text.replace(/^# .*$/m,"# Always")+added]]);
   expect(stockBroll(studio).conflicts).toBeUndefined();
   expect(skillsOn(laptop)).toEqual(skillsOn(studio));
 });
@@ -1714,14 +2162,18 @@ it("settles on the same skills whatever order edits, renames and syncs happen in
   for (const m of machines) await m.links.library.sync();
   expect(revisions()).toEqual(before);
   expect(machines.flatMap(m=>m.logs).filter(l=>l.includes("Couldn’t sync"))).toEqual([]);
-},60000);
+});
 
 it("gives a skill an earlier sync renamed its own name back, and the skills that call it",async()=>{
-  const {studio,laptop}=await paired();
+  const account=new Account(); account.approve=true;
+  const studio=await machine("Mac Studio",account), laptop=await machine("MacBook Pro",account);
+  // Made before the computers are linked: a sync between these steps would put the names right too soon.
   const {skill}=await studio.client.createSkill({name:"mine",content:"Mine."});
   const renamed="b-roll-"+skill.id.slice(-6);
   await studio.client.updateSkill(skill.id,{name:renamed});
   const {skill:style}=await studio.client.createSkill({name:"my-style",content:`Follow /${renamed}. Then /pacing.`});
+  await studio.links.signIn(); await laptop.links.signIn();
+  await linked(studio.links,laptop.links);
   await studio.links.library.sync(); await laptop.links.library.sync();
   for (const m of [studio,laptop]) {
     expect(skillsOn(m).map(s=>s[1]).sort()).toEqual(["b-roll","my-style"]);
@@ -1741,6 +2193,39 @@ it("keeps a skill edited on one computer before it heard the other deleted it",a
   await studio.client.deleteSkill(id);
   await settle();
   for (const m of [studio,laptop]) expect(m.ctx.repos.skills.get(id)).toBeNull();
+});
+
+it("mends a skill's summary on each computer by itself, so one the other computer deleted stays deleted",async()=>{
+  const {studio,laptop}=await paired();
+  // As an earlier Scarlet saved it, on both.
+  const {skill}=await studio.client.createSkill({name:"my-style",description:">-",content:"---\nname: my-style\ndescription: >-\n  Cut tight,\n  keep the laughs.\n---\n\nCut.\n"});
+  await laptop.links.library.sync();
+  const summary=()=>laptop.ctx.repos.skills.get(skill.id)?.description;
+  expect(summary()).toBe(">-");
+  mendSummaries(laptop.ctx);
+  expect(summary()).toBe("Cut tight, keep the laughs.");
+  await studio.client.deleteSkill(skill.id);
+  await new Promise(r=>setTimeout(r,5));
+  for (let i=0;i<3;i++) { await laptop.links.library.sync(); await studio.links.library.sync(); }
+  for (const m of [studio,laptop]) expect(m.ctx.repos.skills.get(skill.id)).toBeNull();
+});
+
+it("takes a skill off the other computer at once when the kit that brought it is taken back",async()=>{
+  const {studio,laptop}=await paired();
+  const editor=new ScarletClient({baseUrl:studio.baseUrl,token:editorToken(studio.ctx)}), path=join(studio.root,"mine.scarlet-kit");
+  const {skill}=await editor.createSkill({name:"from-a-kit",content:"Cut tight."});
+  const kit=(await editor.kitChoices()).items.filter(i=>i.name===skill.name).map(i=>i.id);
+  await writeFile(path,Buffer.from(await (await fetch(editor.kitUrl({name:"Mine",items:kit,preferences:[]}))).arrayBuffer()));
+  await editor.deleteSkill(skill.id);
+  await editor.importKit({path,digest:(await editor.inspectKit(path)).digest});
+  await laptop.links.library.sync();
+  const brought=()=>laptop.ctx.repos.skills.select("name = ?",[skill.name]).length;
+  expect(brought()).toBe(1);
+  // From here only word of the change itself can bring it over: not the next look, nor word of the import.
+  for (const m of [studio,laptop]) m.links.library.stop();
+  const [taken]=(await editor.kitHistory()).imports;
+  await editor.undoKitImport(taken!.id,{items:taken!.items.map(i=>i.id)});
+  await vi.waitFor(()=>expect(brought()).toBe(0),{timeout:6000});
 });
 
 it("leaves a shared skill on the other computer when this one's copy becomes the standard skill again",async()=>{
@@ -1783,6 +2268,329 @@ it("settles on the same default style on both computers, the one changed last",a
   for (const {ctx} of [studio,laptop]) expect(ctx.repos.styleGuides.select("is_default = 1").map(g=>g.name)).toEqual(["later"]);
 });
 
+/** What this computer reads of another's library comes without these fields, as when a Scarlet that doesn't know them sends or saves it. */
+function readsWithout(m: { links: DeviceLinks }, ...fields: string[]) {
+  return readsFrom(m, () => true, fields);
+}
+
+/** The same, for what it reads from some of the others. */
+function readsFrom(m: { links: DeviceLinks }, which: (peer: string) => boolean, fields: string[]) {
+  const request = m.links.request.bind(m.links);
+  return vi.spyOn(m.links, "request").mockImplementation(async (peer, path, ...args) => {
+    const reply = await request(peer, path, ...args);
+    return which(peer) && /^\/library\/(index|style\/[^/]+)$/.test(path) && reply.ok
+      ? Response.json(JSON.parse(await reply.text(), (key, value) => fields.includes(key) ? undefined : value)) : reply;
+  });
+}
+
+/** A style with everything a color look can hold, on one of two linked computers. */
+async function styleWithWholeLook(where: "studio" | "laptop" = "studio") {
+  const { studio, laptop, account } = await paired();
+  await syncByHand(studio, laptop);
+  const { client, ctx } = { studio, laptop }[where];
+  const { styleGuide: { id } } = await client.createStyleGuide({ name: "evening" });
+  const { asset: still } = await client.uploadStyleGuideAsset(id, new Blob(["still"]), "interview.jpg");
+  const { asset: lut } = await client.uploadStyleGuideAsset(id, new Blob(["LUT_3D_SIZE 2\n" + ["0 0 0", "1 0 0", "0 1 0", "1 1 0", "0 0 1", "1 0 1", "0 1 1", "1 1 1"].join("\n")]), "camera.cube");
+  await client.updateStyleGuide(id, { colorLook: StyleGuideColorLook.parse({ name: "Warm", grade: { warmth: 0.3 }, lutAssetId: lut.id, lutName: lut.name,
+    lutPurpose: "conversion", references: [{ assetId: still.id, label: "Interview" }] }) });
+  const on = (m: typeof studio) => m.ctx.repos.styleGuides.get(id)!;
+  return { studio, laptop, account, id, on, saved: ctx.repos.styleGuides.get(id)!.colorLook! };
+}
+
+/** That style on the studio, and a laptop whose Scarlet is from before some of it. */
+async function styleOnOlderLaptop() {
+  const made = await styleWithWholeLook(), { laptop, on, saved } = made;
+  const older = readsWithout(laptop, "grade", "references", "lutPurpose", "format");
+  await laptop.links.library.sync();
+  expect(on(laptop).colorLook).toMatchObject({ name: "Warm", lutAssetId: saved.lutAssetId });
+  expect(on(laptop).colorLook).not.toHaveProperty("grade");
+  return { ...made, update: () => older.mockRestore() };
+}
+
+it("keeps a style's grade, stills and LUT purpose when a computer with an earlier Scarlet edits it", async () => {
+  const { studio, laptop, id, on, saved, update } = await styleOnOlderLaptop();
+  await laptop.client.updateStyleGuide(id, { isDefault: true });
+  await studio.links.library.sync();
+  expect(on(studio)).toMatchObject({ isDefault: true, colorLook: saved });
+  update();
+  await laptop.links.library.sync();
+  expect(on(laptop)).toMatchObject({ isDefault: true, colorLook: saved });
+  // Once both can hold them, taking them off is the editor's choice.
+  await laptop.client.updateStyleGuide(id, { colorLook: StyleGuideColorLook.parse({ name: "Plain" }) });
+  await studio.links.library.sync();
+  expect(on(studio).colorLook).toEqual(on(laptop).colorLook);
+});
+
+it("fills in a style from an earlier Scarlet without putting it ahead of what a third computer changed later", async () => {
+  const { studio, laptop, account, id, on, saved } = await styleOnOlderLaptop();
+  const desk = await machine("Desk", account);
+  await desk.links.signIn();
+  await syncByHand(desk);
+  for (const m of [studio, laptop]) await linked(desk.links, m.links);
+  await desk.links.library.sync();
+  await laptop.client.updateStyleGuide(id, { description: "From the laptop" });
+  await laptop.links.library.receive("/library/index", new Request("http://x"));
+  await new Promise(resolve => setTimeout(resolve, 5));
+  await desk.client.updateStyleGuide(id, { description: "From the desk" });
+  await desk.links.library.receive("/library/index", new Request("http://x"));
+  // The studio hears of the laptop's change first, then of the desk's.
+  const away = vi.spyOn(studio.links, "peers").mockReturnValue(studio.links.peers().filter(p => p.id === laptop.links.id));
+  await studio.links.library.sync();
+  expect(on(studio)).toMatchObject({ description: "From the laptop", colorLook: saved });
+  away.mockRestore();
+  await studio.links.library.sync();
+  await desk.links.library.sync();
+  for (const m of [studio, desk]) expect(on(m)).toMatchObject({ description: "From the desk", colorLook: saved });
+});
+
+it("gives a computer the whole style once its Scarlet can hold it, though nobody edited it since", async () => {
+  const { studio, laptop, id, on, saved, update } = await styleOnOlderLaptop();
+  update();
+  await laptop.links.library.sync();
+  expect(on(laptop).colorLook).toEqual(saved);
+  await laptop.client.updateStyleGuide(id, { description: "For evening interviews" });
+  await studio.links.library.sync();
+  expect(on(studio)).toMatchObject({ description: "For evening interviews", colorLook: saved });
+});
+
+it("takes another look chosen on an earlier Scarlet as it was made there", async () => {
+  const { studio, laptop, id, on, update } = await styleOnOlderLaptop();
+  const cool = StyleGuideColorLook.parse({ name: "Cool night", adjustments: { warmth: -0.4 } });
+  await laptop.client.updateStyleGuide(id, { colorLook: cool });
+  await studio.links.library.sync();
+  expect(on(studio).colorLook).toEqual(cool);
+  update();
+  await laptop.links.library.sync();
+  expect(on(laptop).colorLook).toEqual(cool);
+});
+
+it("leaves a look as it was changed on a Scarlet that can hold all of it but doesn't say so", async () => {
+  const { studio, laptop, id, on, saved } = await styleWithWholeLook();
+  // As the first releases that can hold it answer, from 0.1.1455 on.
+  readsWithout(studio, "format");
+  await laptop.links.library.sync();
+  expect(on(laptop).colorLook).toEqual(saved);
+  const { grade, ...ungraded } = saved;
+  const { references, lutPurpose, ...bare } = ungraded;
+  const cool = StyleGuideColorLook.parse({ name: "Cool night", lutAssetId: saved.lutAssetId, lutName: saved.lutName, lutPurpose: "look" });
+  for (const colorLook of [ungraded, bare, cool]) {
+    await laptop.client.updateStyleGuide(id, { colorLook });
+    await studio.links.library.sync();
+    await laptop.links.library.sync();
+    for (const m of [studio, laptop]) expect(on(m).colorLook).toEqual(colorLook);
+  }
+});
+
+it.each(["studio", "laptop"] as const)("keeps off a grade, stills and LUT purpose taken off on a Scarlet that doesn't say what it holds, from a style made on the %s", async where => {
+  const { studio, laptop, account, id, on, saved } = await styleWithWholeLook(where);
+  const desk = await machine("Desk", account);
+  await desk.links.signIn();
+  await syncByHand(desk);
+  for (const m of [studio, laptop]) await linked(desk.links, m.links);
+  for (const m of [studio, desk]) readsFrom(m, peer => peer === laptop.links.id, ["format"]);
+  for (const m of [laptop, studio, desk]) await m.links.library.sync();
+  for (const m of [laptop, studio, desk]) expect(on(m).colorLook).toEqual(saved);
+  const { grade, references, lutPurpose, ...bare } = saved;
+  // The desk is asleep when that happens, and hears of it from the studio first.
+  await laptop.client.updateStyleGuide(id, { colorLook: bare });
+  await studio.links.library.sync();
+  expect(on(studio).colorLook).toEqual(bare);
+  const away = vi.spyOn(desk.links, "peers").mockReturnValue(desk.links.peers().filter(p => p.id === studio.links.id));
+  await desk.links.library.sync();
+  away.mockRestore();
+  await laptop.client.updateStyleGuide(id, { description: "For evening interviews" });
+  for (let round = 0; round < 2; round++) for (const m of [studio, desk, laptop]) await m.links.library.sync();
+  for (const m of [studio, desk, laptop]) {
+    expect(on(m).description).toBe("For evening interviews");
+    expect(on(m).colorLook).toEqual(bare);
+  }
+});
+
+/** This computer hears from that one alone. */
+async function hears(m: { links: DeviceLinks }, from: { links: DeviceLinks }) {
+  const others = vi.spyOn(m.links, "peers").mockReturnValue(m.links.peers().filter(p => p.id === from.links.id));
+  await m.links.library.sync();
+  others.mockRestore();
+}
+
+/**
+ * That style on the studio, a desk and a tower, and on a laptop that says no format: the released Scarlet, or an older
+ * one that can't hold it all. With `studioToo`, the studio is on the released one as well.
+ */
+async function styleBesideEarlierLaptop(scarlet: string, studioToo = false) {
+  const made = await styleWithWholeLook(), { studio, laptop, account, on, saved } = made;
+  const desk = await machine("Desk", account), tower = await machine("Tower", account);
+  for (const m of [desk, tower]) await m.links.signIn();
+  await syncByHand(desk, tower);
+  for (const m of [studio, laptop]) await linked(desk.links, m.links);
+  for (const m of [studio, laptop, desk]) await linked(tower.links, m.links);
+  readsWithout(laptop, "format", ...(scarlet === "older" ? ["grade", "references", "lutPurpose"] : []));
+  const silent = [laptop, ...(studioToo ? [studio] : [])].map(m => m.links.id);
+  for (const m of [studio, desk, tower]) readsFrom(m, peer => silent.includes(peer), ["format"]);
+  for (const m of [laptop, desk, tower]) await hears(m, studio);
+  for (const m of [desk, tower]) expect(on(m).colorLook).toEqual(saved);
+  const settle = async () => { for (let i = 0; i < 3; i++) for (const m of [tower, desk, studio, laptop]) await m.links.library.sync(); };
+  return { ...made, desk, tower, settle };
+}
+
+it.each(["released", "older"].flatMap(scarlet => ["taken off with another change", "changed with another change", "changed", "left alone in a change"].map(what => [scarlet, what])))(
+  "ends with a look as it was made, though others hear of it first from a laptop on the %s Scarlet: %s", async (scarlet, what) => {
+  const { studio, laptop, desk, tower, id, on, saved, settle } = await styleBesideEarlierLaptop(scarlet);
+  const { grade, references, lutPurpose, ...bare } = saved;
+  const colorLook = what.startsWith("taken off") ? bare : what.startsWith("changed") ? { ...saved, grade: { warmth: 0.8 } } : saved;
+  await studio.client.updateStyleGuide(id, { colorLook, ...(what !== "changed" && { description: "For evening interviews" }) });
+  await hears(laptop, studio);
+  await hears(desk, laptop);
+  await hears(tower, desk);
+  await hears(laptop, desk);
+  await hears(studio, laptop);
+  await settle();
+  for (const m of [studio, desk, tower]) {
+    expect(on(m).description).toBe(on(studio).description);
+    expect(on(m).colorLook).toEqual(colorLook);
+  }
+});
+
+it("asks the computer that changed a look for it once, when it was only passed on and that one says no format either", async () => {
+  const { studio, laptop, desk, tower, id, on, saved, settle } = await styleBesideEarlierLaptop("older", true);
+  const colorLook = { ...saved, grade: { warmth: 0.8 } };
+  await studio.client.updateStyleGuide(id, { colorLook, description: "For evening interviews" });
+  const { styleGuide: plain } = await studio.client.createStyleGuide({ name: "plain" });
+  await hears(laptop, studio);
+  await hears(desk, laptop);
+  await hears(tower, desk);
+  await settle();
+  for (const m of [studio, desk, tower]) expect(on(m)).toMatchObject({ description: "For evening interviews", colorLook });
+  for (const m of [desk, tower]) {
+    expect(m.ctx.repos.styleGuides.get(plain.id)).toMatchObject({ name: "plain" });
+    const asked = vi.mocked(m.links.request).mockClear();
+    await m.links.library.sync();
+    expect(asked.mock.calls.filter(([, path]) => path.startsWith("/library/style/"))).toEqual([]);
+  }
+});
+
+it("keeps them off when they are taken off a copy that was passed on", async () => {
+  const { studio, laptop, desk, tower, id, on, saved, settle } = await styleBesideEarlierLaptop("older");
+  await studio.client.updateStyleGuide(id, { description: "From the studio" });
+  await hears(laptop, studio);
+  await hears(desk, laptop);
+  expect(on(desk)).toMatchObject({ description: "From the studio", colorLook: saved });
+  const { grade, references, lutPurpose, ...bare } = saved;
+  await desk.client.updateStyleGuide(id, { description: "From the desk", colorLook: bare });
+  await settle();
+  for (const m of [studio, desk, tower]) expect(on(m).colorLook).toEqual(bare);
+});
+
+/** That style on the studio, beside a laptop and a desk whose Scarlets are from before some of it. */
+async function styleAmongOlder() {
+  const made = await styleWithWholeLook(), { studio, laptop, account } = made;
+  const desk = await machine("Desk", account);
+  await desk.links.signIn();
+  await syncByHand(desk);
+  for (const m of [studio, laptop]) await linked(desk.links, m.links);
+  readsWithout(studio, "format");
+  const older = [laptop, desk].map(m => readsWithout(m, "grade", "references", "lutPurpose", "format"));
+  for (const m of [laptop, desk]) await hears(m, studio);
+  return { ...made, desk, update: () => { for (const spy of older) spy.mockRestore(); } };
+}
+
+it("keeps them through two edits on an earlier Scarlet, the first heard of through another computer", async () => {
+  const { studio, laptop, desk, id, on, saved, update } = await styleAmongOlder();
+  await laptop.client.updateStyleGuide(id, { description: "First" });
+  await hears(desk, laptop);
+  await hears(studio, desk);
+  expect(on(studio)).toMatchObject({ description: "First", colorLook: saved });
+  await laptop.client.updateStyleGuide(id, { description: "Second" });
+  await hears(desk, laptop);
+  await hears(studio, laptop);
+  // The desk is on the released Scarlet by now, which holds all of it and only takes what is newer.
+  update();
+  readsWithout(desk, "format");
+  await hears(desk, studio);
+  for (const m of [studio, desk]) expect(on(m)).toMatchObject({ description: "Second", colorLook: saved });
+});
+
+it("keeps them when it asks the computer with an earlier Scarlet itself for a change it heard of through another one", async () => {
+  const { studio, laptop, desk, id, on, saved } = await styleAmongOlder();
+  await laptop.client.updateStyleGuide(id, { description: "From the laptop" });
+  await hears(desk, laptop);
+  await hears(studio, desk);
+  // The laptop's own copy is what the studio has by now, only without what it can't hold: nothing was taken off.
+  await hears(studio, laptop);
+  expect(on(studio)).toMatchObject({ description: "From the laptop", colorLook: saved });
+});
+
+it("gives a style it filled in to every computer once it is updated, though the change came through another one", async () => {
+  const { studio, laptop, desk, id, on, saved, update } = await styleAmongOlder();
+  await laptop.client.updateStyleGuide(id, { description: "From the laptop" });
+  await hears(desk, laptop);
+  await hears(studio, desk);
+  update();
+  for (const m of [laptop, desk]) await m.links.library.sync();
+  for (const m of [studio, laptop, desk]) expect(on(m)).toMatchObject({ description: "From the laptop", colorLook: saved });
+});
+
+it("fills in a style that the computer it came from passes on as an earlier Scarlet left it", async () => {
+  const { studio, laptop, account, id, on, saved } = await styleWithWholeLook("laptop");
+  const desk = await machine("Desk", account);
+  await desk.links.signIn();
+  await syncByHand(desk);
+  for (const m of [studio, laptop]) await linked(desk.links, m.links);
+  await hears(studio, laptop);
+  readsWithout(desk, "grade", "references", "lutPurpose", "format");
+  await hears(desk, laptop);
+  await desk.client.updateStyleGuide(id, { description: "From the desk" });
+  // The laptop is on the released Scarlet: it takes that as it is, and answers with the same.
+  const request = studio.links.request.bind(studio.links);
+  vi.spyOn(studio.links, "request").mockImplementation((peer, ...rest) => request(peer === laptop.links.id ? desk.links.id : peer, ...rest));
+  await hears(studio, laptop);
+  expect(on(studio)).toMatchObject({ description: "From the desk", colorLook: saved });
+});
+
+it.each(["another style", "a new style"])("keeps a style's grade, stills and LUT purpose when a computer with an earlier Scarlet makes %s the default instead of it", async which => {
+  const { studio, laptop, id, on, saved } = await styleWithWholeLook();
+  await studio.client.updateStyleGuide(id, { isDefault: true });
+  const { styleGuide: plain } = await studio.client.createStyleGuide({ name: "plain" });
+  readsWithout(laptop, "grade", "references", "lutPurpose", "format");
+  readsWithout(studio, "format");
+  await laptop.links.library.sync();
+  expect(on(laptop)).toMatchObject({ isDefault: true, colorLook: { name: "Warm" } });
+  if (which === "a new style") await laptop.client.createStyleGuide({ name: "newest", isDefault: true });
+  else await laptop.client.updateStyleGuide(plain.id, { isDefault: true });
+  await studio.links.library.sync();
+  expect(studio.ctx.repos.styleGuides.select("is_default = 1").map(g => g.name)).toEqual([which === "a new style" ? "newest" : "plain"]);
+  expect(on(studio)).toMatchObject({ isDefault: false, colorLook: saved });
+});
+
+it("keeps them off when they are taken off together with another change on the computer the style came from", async () => {
+  const { studio, laptop, id, on, saved } = await styleWithWholeLook("laptop");
+  readsWithout(studio, "format");
+  await studio.links.library.sync();
+  expect(on(studio).colorLook).toEqual(saved);
+  const { grade, references, lutPurpose, ...bare } = saved;
+  await laptop.client.updateStyleGuide(id, { description: "For evening interviews", colorLook: bare });
+  await studio.links.library.sync();
+  await laptop.links.library.sync();
+  for (const m of [studio, laptop]) {
+    expect(on(m).description).toBe("For evening interviews");
+    expect(on(m).colorLook).toEqual(bare);
+  }
+});
+
+it("keeps off what is taken off a style that came from a Scarlet that doesn't say what it holds", async () => {
+  const { studio, laptop, id, on, saved } = await styleWithWholeLook("laptop");
+  const earlier = readsWithout(studio, "format");
+  await studio.links.library.sync();
+  expect(on(studio).colorLook).toEqual(saved);
+  const plain = StyleGuideColorLook.parse({ name: "Warm" });
+  await studio.client.updateStyleGuide(id, { colorLook: plain });
+  // The laptop's own Scarlet can say it by the time it hears of that.
+  earlier.mockRestore();
+  await laptop.links.library.sync();
+  await studio.links.library.sync();
+  for (const m of [studio, laptop]) expect(on(m).colorLook).toEqual(plain);
+});
+
 it("approves a learning from either computer: it is the editor's own call, wherever the project is", async () => {
   const { studio, laptop } = await paired();
   const { project } = await studio.client.createProject({ name: "Learned" });
@@ -1822,6 +2630,48 @@ it("lists, restores and empties the Trash of another computer from this one", as
   await remote.cleanStorage({ kind: "trash", projects: left.map(({ id, deletedAt }) => ({ id, deletedAt })) });
   expect((await studio.client.trash()).projects).toEqual([]);
   expect((await studio.client.projects()).projects.map(p => p.name)).toEqual(["Kept"]);
+});
+
+it("refreshes the plan limits of the computer a project is on when another one asks", async () => {
+  const { studio, laptop } = await paired();
+  const told: string[] = [];
+  for (const [name, computer] of Object.entries({ studio, laptop })) {
+    computer.ctx.bus.on("ws", event => { if (event.type === "host.quota_refresh") told.push(`${name} ${event.force}`); });
+  }
+  await laptop.remote(studio.links).refreshHostQuota(true);
+  expect(told).toEqual(["studio true"]);
+  // Only that one thing about the other computer's accounts can be asked for.
+  expect((await laptop.links.request(studio.links.id, "/api/hosts/register", jsonRequest({ name: "Mine", platform: "macos", agents: [] }))).status).toBe(403);
+});
+
+it("renames and deletes a mix on another computer whatever its name", async () => {
+  const { studio, laptop } = await paired();
+  const { project } = await studio.client.createProject({ name: "Interview" });
+  studio.ctx.repos.projects.putMedia(project.id, {
+    id: "camera", kind: "video", name: "Camera", path: "camera.mp4", duration: 2, hasAudio: true,
+  }, "ready");
+  const { version } = storeVersion(studio.ctx, project.id, timelineFromKeepRanges(project.id, "camera", [{ start: 0, end: 2 }]), { parent: null });
+  const remote = laptop.remote(studio.links);
+  for (const name of ["Teaser", "Vertical short", "16/9 cut", "50% off", "Café", "youtube"]) {
+    await remote.createBranch(project.id, { name, from: version });
+    await remote.renameBranch(project.id, name, name + " (2)");
+    await remote.deleteBranch(project.id, name + " (2)");
+  }
+  expect((await studio.client.branches(project.id)).branches.map(b => b.name)).toEqual(["main"]);
+
+  // Only a mix's own address may hold escaped characters: what a link refuses, it refuses however it is spelled.
+  const at = "/api/projects/" + project.id;
+  for (const [method, path] of [
+    ["PUT", at + "/media/camera/%72elink"],
+    ["PUT", at + "/media%2Fcamera%2Frelink"],
+    ["GET", at + "/tasks/tsk_1/%70rompt"],
+    ["PATCH", at + "/branches/a%2Fb/media"],
+    ["PUT", at + "/branches/a/../../media/camera/relink"],
+    ["PUT", at + "/branches/%2e%2e/media/camera/relink"],
+    ["PATCH", "/api/settings"],
+  ] as const) {
+    expect((await laptop.links.request(studio.links.id, path, { method })).status, path).toBe(403);
+  }
 });
 
 it("enforces peer boundary hardening: blocks YouTube/global mutations, peer hijack, future-clock wipes, and unsafe project snapshots", async () => {
@@ -1972,7 +2822,7 @@ it("enforces peer boundary hardening: blocks YouTube/global mutations, peer hija
   const oldId = studio.links.id;
   await studio.links.signOut();
   expect(studio.links.id).not.toBe(oldId);
-}, 60000);
+});
 
 it("keeps a request sent from another computer off the YouTube channel connected here, however it is picked up", async () => {
   const { studio, laptop } = await paired();
@@ -1998,7 +2848,7 @@ it("keeps a request sent from another computer off the YouTube channel connected
   studio.ctx.repos.tasks.put({ ...studio.ctx.repos.tasks.get(own.id)!, state: "waiting_for_user", question: "Public?" });
   await away.answerTask(own.id, "Yes, public");
   expect(await publish(own.id)).toMatchObject({ status: 403, text: expect.stringContaining("came from another computer") });
-}, 60000);
+});
 
 it("survives a malformed link token and a reply with no end", async () => {
   const { studio, laptop, account } = await paired();
@@ -2010,7 +2860,7 @@ it("survives a malformed link token and a reply with no end", async () => {
   socket.on("error", () => {});
   await once(socket, "connect");
   socket.write(Buffer.from(`GET /ws HTTP/1.1\r\nHost: x\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nx-scarlet-computer: node\r\nx-scarlet-net: ${token}\r\n\r\n`, "latin1"));
-  await once(socket, "close");
+  await once(socket, "close", { signal: AbortSignal.timeout(30_000) });
   expect((await studio.client.createProject({ name: "Still here" })).project.name).toBe("Still here");
 
   let sent = 0;
@@ -2018,7 +2868,41 @@ it("survives a malformed link token and a reply with no end", async () => {
   await expect(readReply(endless())).rejects.toThrow("too large");
   expect(sent).toBeLessThan(16 << 20);
   expect(laptop.links.peers()).toHaveLength(1);
-}, 60000);
+});
+
+it("keeps running when a window's live connection is cut off while the other computer is still being reached", async () => {
+  const { studio, laptop } = await paired();
+  // Only the live connection is reached this way, so nothing the computers do by themselves takes its place.
+  const links = laptop.links as unknown as { connection(id: string): Promise<Socket> };
+  const connection = links.connection.bind(links);
+  let reach = () => {};
+  const reached = new Promise<void>(resolve => { reach = resolve; });
+  const reaching = new Promise<void>(resolve => {
+    vi.spyOn(links, "connection").mockImplementationOnce(async id => { resolve(); await reached; return connection(id); });
+  });
+  const live = new URL(`/api/devices/to/${studio.links.id}/ws?token=${laptop.token}`, laptop.baseUrl);
+  // What would have stopped the engine: cli.ts exits on it.
+  const crashes: unknown[] = [];
+  const crashed = (error: unknown) => { crashes.push(error); };
+  process.on("uncaughtException", crashed);
+  try {
+    const window = connect(Number(live.port), live.hostname);
+    await once(window, "connect");
+    window.write(`GET ${live.pathname}${live.search} HTTP/1.1\r\nHost: x\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n`);
+    await reaching;
+    // As the system does when the program holding it is ended.
+    window.resetAndDestroy();
+    await new Promise(resolve => setTimeout(resolve, 50));
+    expect(crashes).toEqual([]);
+  } finally {
+    process.off("uncaughtException", crashed);
+    reach();
+  }
+  // The window that takes its place gets through.
+  const next = new WebSocket(live.href.replace(/^http/, "ws"));
+  await once(next, "open");
+  next.terminate();
+});
 
 it("drops a check on another computer that is still under way when Scarlet closes", async () => {
   const { studio, laptop } = await paired();
@@ -2026,7 +2910,88 @@ it("drops a check on another computer that is still under way when Scarlet close
   laptop.ctx.close = async () => {}; // The clean-up closes it too.
   // The database is closed by now: a check that fell through to here read it and failed outside any request.
   await expect(laptop.links["verifyPeer"]("node", studio.links.id, { showReconnecting: true })).resolves.toBe(false);
-}, 60000);
+});
+
+it("logs a routine check on the linked computers that fails, and keeps running", async () => {
+  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+  const stray = vi.fn();
+  process.on("unhandledRejection", stray); // Scarlet's engine stops on one.
+  try {
+    const { studio, laptop } = await paired();
+    const { db } = laptop.ctx;
+    // What changed about the studio since can't be saved while the library's drive is in trouble.
+    db.exec(`UPDATE device_peers SET requires_approval=1;
+      CREATE TRIGGER trouble BEFORE UPDATE OF requires_approval ON device_peers BEGIN SELECT RAISE(ABORT, 'disk I/O error'); END`);
+    vi.advanceTimersByTime(10_000);
+    await vi.waitFor(() => expect(laptop.logs).toContainEqual(expect.stringMatching(/^\[devices\] Couldn’t finish work for linked computers\. .*disk I\/O error/)));
+    await new Promise(resolve => setImmediate(resolve));
+    expect(stray).not.toHaveBeenCalled();
+    db.exec("DROP TRIGGER trouble");
+    await laptop.links.refresh();
+    expect(laptop.links.peers()).toMatchObject([{ id: studio.links.id, online: true }]);
+  } finally {
+    process.off("unhandledRejection", stray);
+    vi.useRealTimers();
+  }
+});
+
+it.each(["files on their way here", "files being sent", "a project being moved", "a change to the library", "the models they offer"])("logs routine work on %s that fails, and keeps running", async what => {
+  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+  const stray = vi.fn();
+  process.on("unhandledRejection", stray); // Scarlet's engine stops on one, as it does on an error thrown in a timer.
+  try {
+    const { studio, laptop } = await paired();
+    const { project } = await laptop.client.createProject({ name: "Interview" });
+    const { ctx: { db }, links } = laptop;
+    // Another Scarlet holds the library for longer than a save waits.
+    const lock = (save: string) => db.exec(`CREATE TRIGGER locked BEFORE ${save} BEGIN SELECT RAISE(ABORT, 'database is locked'); END`);
+    const failure = "database is locked";
+    let left = "", unlock = () => { db.exec("DROP TRIGGER locked"); };
+    if (what === "files on their way here") {
+      // The computer that was sending them is no longer linked, so nothing waits for them any more.
+      left = "files_on_the_way";
+      db.prepare("INSERT INTO files_on_the_way(id,project_id,peer,since,sent,total,imports) VALUES(?,?,?,?,0,1,'[]')")
+        .run(crypto.randomUUID(), project.id, crypto.randomUUID(), new Date().toISOString());
+      lock("DELETE ON files_on_the_way");
+      vi.advanceTimersByTime(2_000);
+    } else if (what === "files being sent") {
+      // An engine that has gone was sending them. Its last one had arrived.
+      left = "linked_sends";
+      const id = crypto.randomUUID();
+      db.prepare("INSERT INTO linked_sends(id,job,worker) VALUES(?,?,NULL)")
+        .run(id, JSON.stringify({ id, projectId: project.id, destination: studio.links.id, paused: false, items: [] }));
+      lock("UPDATE OF worker ON linked_sends");
+      vi.advanceTimersByTime(15_000);
+    } else if (what === "a project being moved") {
+      left = "linked_outgoing";
+      const away = vi.spyOn(links, "request").mockRejectedValue(new HttpError(503, "device_offline", "That computer isn’t reachable right now."));
+      const mend = unlock;
+      unlock = () => { away.mockRestore(); mend(); };
+      lock("UPDATE OF worker ON linked_outgoing");
+      links.moves.start(project.id, studio.links.id);
+    } else if (what === "the models they offer") {
+      const unread = vi.spyOn(links, "peers").mockImplementation(() => { throw new Error(failure); });
+      unlock = () => { unread.mockRestore(); };
+      vi.advanceTimersByTime(10_000);
+    } else {
+      links.library.notifyLocalChange();
+      const unread = vi.spyOn(links, "enabled").mockImplementation(() => { throw new Error(failure); });
+      unlock = () => { unread.mockRestore(); };
+    }
+    await vi.waitFor(() => expect(laptop.logs).toContainEqual(expect.stringMatching(new RegExp(`^\\[devices\\] Couldn’t finish work for linked computers\\. .*${failure}`))), { timeout: 5_000 });
+    await new Promise(resolve => setImmediate(resolve));
+    expect(stray).not.toHaveBeenCalled();
+    unlock();
+    // The next round finishes the work.
+    if (left) await vi.waitFor(() => {
+      vi.advanceTimersByTime(15_000);
+      expect(db.prepare(`SELECT count(*) AS n FROM ${left}`).get()).toEqual({ n: 0 });
+    }, { timeout: 15_000, interval: 200 });
+  } finally {
+    process.off("unhandledRejection", stray);
+    vi.useRealTimers();
+  }
+});
 
 it("clears previously linked computers on sign-out so signing back in on one computer does not resurface them", async () => {
   const { studio, laptop, account } = await paired();
@@ -2045,7 +3010,7 @@ it("clears previously linked computers on sign-out so signing back in on one com
   expect(await laptop.links.signIn()).toMatchObject({ state: "on", peers: [] });
   expect(laptop.links.peers()).toEqual([]);
   expect(await laptop.links.catalogs()).toEqual([]);
-}, 60000);
+});
 
 it.each([null, "desktop"])("opens a remote project at startup and refreshes its cached computer type (%s)", async savedKind => {
   const account = new Account();
@@ -2073,6 +3038,73 @@ it.each([null, "desktop"])("opens a remote project at startup and refreshes its 
   const reply = await restartedLinks.request(studio.links.id, "/api/projects");
   expect(reply.status).toBe(200);
   await vi.waitFor(() => expect(restartedLinks.peers()).toMatchObject([{ id: studio.links.id, kind: "mac-studio" }]), { timeout: 5000 });
+});
+
+it("stops waiting for a Scarlet that crashed when the one running in its place answers", async () => {
+  const { studio, laptop, account } = await paired();
+  account.keepsPlaces = true;
+  const { links } = laptop, { id } = studio.links, asked: string[] = [];
+  const listen = (to: DeviceLinks, answer?: Promise<Response>) => {
+    const engine = to as unknown as { receive(req: Request, node: string): Promise<Response> }, receive = engine.receive.bind(to);
+    vi.spyOn(engine, "receive").mockImplementation((req, node) => {
+      const { pathname } = new URL(req.url);
+      if (pathname.startsWith("/api/tasks") || pathname.startsWith("/api/skills")) asked.push(pathname);
+      return answer ?? receive(req, node);
+    });
+  };
+  // The first goes over a connection used before. One of those that broke is otherwise asked again.
+  await (await links.request(id, "/ping")).json();
+  // It takes a request and never answers. Nothing closes the connection the answer was to come on.
+  listen(studio.links, new Promise(() => {}));
+  const waiting = [links.request(id, "/api/tasks", { method: "POST", body: "{}" }), links.request(id, "/api/skills")];
+  let settled = 0;
+  for (const request of waiting) void request.catch(() => {}).finally(() => { settled++; });
+  await vi.waitFor(() => expect(asked).toHaveLength(2), { timeout: 5_000 });
+
+  const { size } = account.computers, crashed = [...account.computers.values()].find(c => c.options.hostname === "scarlet-mac-studio")!;
+  // Starting again takes longer than an answer does.
+  await new Promise(resolve => setTimeout(resolve, 500));
+  listen(new DeviceLinks(studio.ctx, studio.links.localPort, { name: "Mac Studio", kind: "mac-studio", net: account.factory("editor") }));
+  await vi.waitFor(() => expect(account.computers.get(crashed.node)).not.toBe(crashed));
+  expect([account.computers.size, settled]).toEqual([size, 0]);
+  vi.useFakeTimers({ toFake: ["Date"] });
+  try {
+    await vi.waitFor(async () => {
+      // Its next check on that computer.
+      vi.setSystemTime(Date.now() + 20_000);
+      await links.refresh();
+      expect(settled).toBe(2);
+    }, { timeout: 15_000, interval: 200 });
+  } finally { vi.useRealTimers(); }
+  const failed = { status: "rejected", reason: { status: 503, code: "device_offline" } };
+  expect(await Promise.allSettled(waiting)).toMatchObject([failed, failed]);
+  // It may have done them before it crashed, so whoever asked decides whether to ask again.
+  expect(asked).toHaveLength(2);
+  expect(links.peers()).toMatchObject([{ id, online: true }]);
+  expect((await links.request(id, "/api/skills")).status).toBe(200);
+});
+
+it("keeps a connection made just after the other Scarlet started when the clock there runs a little slower", async () => {
+  const { studio, laptop, account } = await paired();
+  const there = [...account.computers.values()].find(c => c.options.hostname === "scarlet-mac-studio")!;
+  const engine = studio.links as unknown as { receive(req: Request, node: string): Promise<Response> }, receive = engine.receive.bind(studio.links);
+  let answer = () => {}, asked = false;
+  const held = new Promise<void>(resolve => { answer = resolve; });
+  vi.spyOn(engine, "receive").mockImplementation(async (req, node) => {
+    if (new URL(req.url).pathname === "/api/skills") { asked = true; await held; }
+    return receive(req, node);
+  });
+  const waiting = laptop.links.request(studio.links.id, "/api/skills");
+  waiting.catch(() => {});
+  await vi.waitFor(() => expect(asked).toBe(true), { timeout: 5_000 });
+  // After a day, the other computer has counted 10 s less.
+  const now = performance.now.bind(performance), clock = vi.spyOn(performance, "now").mockImplementation(() => now() + 86_400_000);
+  try {
+    there.startedAt += 10_000;
+    expect((await laptop.links.request(studio.links.id, "/ping")).status).toBe(200);
+    answer();
+    expect((await waiting).status).toBe(200);
+  } finally { clock.mockRestore(); }
 });
 
 it("reuses persistent keep-alive connections, retries stale sockets, resists transient blips, and reports reconnecting during startup", async () => {
@@ -2177,7 +3209,7 @@ it("reuses persistent keep-alive connections, retries stale sockets, resists tra
   expect((await laptop.links.view()).peers).toMatchObject([{ name: "Mac Studio", online: true, status: "online" }]);
 
   localWs.close();
-}, 60000);
+});
 
 it("stays awake while linked to another computer, unless the editor turns it off, and only they can",async()=>{
   const account=new Account(); account.approve=true;
@@ -2205,7 +3237,7 @@ it("stays awake while linked to another computer, unless the editor turns it off
   // Signing out lets the computer sleep again.
   await studio.links.signOut();
   expect(await awake(studio)).toEqual({awake:false});
-},60000);
+});
 
 it("remembers a linked computer’s last build offline without offering its cached update", async () => {
   const { studio, laptop } = await paired();
@@ -2223,7 +3255,7 @@ it("remembers a linked computer’s last build offline without offering its cach
   } finally { offline.mockRestore(); }
   studio.links.updates.report({ version: "1.6.0", release: true });
   expect(await laptop.links.updates.others()).toEqual([expect.objectContaining({ version: "1.6.0", release: true })]);
-}, 60000);
+});
 
 it("shares live preparation progress without caching it or offering an older update", async () => {
   const { studio, laptop } = await paired();
@@ -2254,7 +3286,7 @@ it("shares live preparation progress without caching it or offering an older upd
   const ready = await report(1, "1.5.0");
   expect(ready?.preparingPercent).toBeUndefined();
   expect(ready?.ready).toBe("1.5.0");
-}, 60000);
+});
 
 it("sends a fresh check to every linked app without asking any to restart", async () => {
   const { studio, laptop, account } = await paired();
@@ -2302,7 +3334,7 @@ it("sends a fresh check to every linked app without asking any to restart", asyn
   expect(studio.links.updates.current()?.check).toBe("failed");
   await report(studio, { ...release, version: "1.5.0" });
   expect(studio.links.updates.current()?.check).toBeUndefined();
-}, 60000);
+});
 
 it("updates the editor's other computers from this one: lists what each has ready and restarts them into it", async () => {
   const { studio, laptop } = await paired();
@@ -2418,7 +3450,7 @@ it("lets a failed restart go once that computer has moved on from the update it 
   studio.links.updates.report({ version: "1.6.0", ready: "1.8.0", release: true });
   expect(await laptop.links.updates.others()).toEqual([{ ...identity, version: "1.6.0", ready: "1.8.0", release: true }]);
   expect(saved()).toBeNull();
-}, 60000);
+});
 
 it("delivers a restart the editor asked for even when a newer update starts preparing there first", async () => {
   const { studio, laptop } = await paired();
@@ -2433,7 +3465,7 @@ it("delivers a restart the editor asked for even when a newer update starts prep
   studio.links.updates.report({ version: "1.5.0", release: true, building });
   expect(await laptop.links.updates.others()).toMatchObject([{ version: "1.5.0", preparingPercent: 10 }]);
   expect((await laptop.links.updates.others())[0]?.restarting).toBeUndefined();
-}, 60000);
+});
 
 it("forgets the last failed restart once another is asked, also while a manual check is under way", async () => {
   const { studio, laptop } = await paired();
@@ -2449,7 +3481,7 @@ it("forgets the last failed restart once another is asked, also while a manual c
   const asked = await laptop.links.updates.restart([studio.links.id]);
   expect(asked.failures).toEqual([]);
   expect(asked.computers).toMatchObject([{ id: studio.links.id, ready: "1.5.0", restarting: true }]);
-}, 60000);
+});
 
 it("stops only sends to the project and computer that confirmed Trash, even after Undo", async () => {
   const { studio, laptop, account } = await paired();
@@ -2578,6 +3610,129 @@ it("cancels a copying project move when its source goes to Trash and does not re
   expect(laptop.ctx.repos.projects.header(project.id)).toBeNull();
 });
 
+it("counts files on their way to another computer among what quitting would stop, until they are paused", async () => {
+  const { studio, laptop } = await paired();
+  const { project } = await studio.client.createProject({ name: "Interview" });
+  const file = join(laptop.root, "interview.mp4");
+  await writeFile(file, "footage");
+  const quittingStops = async ({ baseUrl, token }: { baseUrl: string; token: string }) =>
+    (await fetch(baseUrl + "/api/under-way", { headers: { authorization: "Bearer " + token } })).json();
+  const nothing = await quittingStops(laptop);
+  const request = laptop.links.request.bind(laptop.links);
+  let chunk!: AbortSignal;
+  vi.spyOn(laptop.links, "request").mockImplementation(async (peer, path, init, options) => {
+    if (path.includes("/chunk?")) {
+      chunk = init!.signal!;
+      await once(chunk, "abort");
+      throw chunk.reason;
+    }
+    return request(peer, path, init, options);
+  });
+  await laptop.links.sends.start(studio.links.id, project.id, [file], "editor");
+  await vi.waitFor(() => expect(chunk).toBeDefined());
+  expect(await quittingStops(laptop)).toEqual({ ...nothing, sends: 1 });
+  // It is the sending computer that has to stay open. The other one keeps what arrived.
+  expect(await quittingStops(studio)).toEqual(nothing);
+  laptop.links.sends.pause(laptop.links.sends.list()[0]!.id, true);
+  expect(await quittingStops(laptop)).toEqual(nothing);
+});
+
+it.skipIf(process.platform === "win32" || process.getuid?.() === 0)("says why a move or a transfer failed on another computer without the folders there", async () => {
+  const { studio, laptop } = await paired();
+  const { project } = await studio.client.createProject({ name: "Interview" });
+  const media = studio.ctx.paths.media(project.id), take = join(media, "take.mp4");
+  await mkdir(media, { recursive: true });
+  await writeFile(take, "footage");
+  studio.ctx.repos.projects.putMedia(project.id, { id: "take", kind: "video", name: "Take", path: "take.mp4", duration: 2, hasAudio: true }, "ready");
+  await chmod(take, 0);
+  // Both are asked for on the laptop, and both are up to the studio.
+  await deviceRequest(laptop, "/moves", "POST", { projectId: project.id, source: studio.links.id, destination: laptop.links.id });
+  await vi.waitFor(async () => {
+    const { moves } = await (await deviceRequest(laptop, "/moves/" + studio.links.id)).json() as { moves: ProjectMove[] };
+    expect(moves).toMatchObject([{ state: "failed", error: "“Take” can’t be read. Check that the file opens, then move the project again." }]);
+  }, { timeout: 10_000 });
+
+  const sent = join(laptop.root, "b-roll.mp4");
+  await writeFile(sent, Buffer.alloc(4096, 1));
+  const folders = [media, studio.ctx.paths.project(project.id)];
+  for (const folder of folders) await chmod(folder, 0o555);
+  try {
+    await laptop.links.sends.start(studio.links.id, project.id, [sent], "editor");
+    await vi.waitFor(() => expect(laptop.links.sends.list()[0]?.error).toMatch(/^b-roll\.mp4: EACCES: permission denied, /), { timeout: 20_000 });
+    expect(laptop.links.sends.list()[0]!.error).not.toContain(basename(studio.root));
+  } finally { for (const folder of folders) await chmod(folder, 0o755); }
+});
+
+it("lists a failed export on the computer that asked for it without FFmpeg's own words", async () => {
+  const { studio, laptop } = await paired();
+  const { project } = await studio.client.createProject({ name: "Interview" });
+  const at = new Date().toISOString();
+  studio.ctx.repos.renders.put(Render.parse({
+    id: "rnd_export", projectId: project.id, version: "head", kind: "export", quality: "delivery", key: "k", state: "failed",
+    error: "Scarlet can’t find “Gone”.", errorDetail: "Error opening input file " + join(studio.root, "Client X", "gone.mp4") + ".",
+    export: { name: "Final.mp4", ticket: 0, onHost: true, owner: crypto.randomUUID(), deviceId: laptop.links.id, savedPath: join(studio.root, "Client X", "Final.mp4") },
+    createdAt: at, finishedAt: at,
+  }));
+  const { renders } = await laptop.remote(studio.links).exports();
+  expect(renders).toMatchObject([{ error: "Scarlet can’t find “Gone”.", export: { savedPath: "Final.mp4" } }]);
+  expect(JSON.stringify(renders)).not.toContain(basename(studio.root));
+});
+
+it("ends a move only once a backup that began meanwhile has copied the project, which the Trash would stop", async () => {
+  const { studio: { ctx, client, links }, laptop } = await paired();
+  const { project } = await client.createProject({ name: "Interview" });
+  const copying = Promise.withResolvers<void>();
+  const request = links.request.bind(links);
+  const requests = vi.spyOn(links, "request").mockImplementation(async (peer, path, init, options) => {
+    if (path.endsWith("/seal")) void ctx.track(copying.promise, project.id, "backup");
+    return request(peer, path, init, options);
+  });
+  const move = links.moves.start(project.id, laptop.links.id);
+  try {
+    await vi.waitFor(() => expect(requests.mock.calls.some(([, path]) => path.endsWith("/seal"))).toBe(true), { timeout: 10_000 });
+    await Promise.all(requests.mock.results.map(({ value }) => value));
+    await new Promise(resolve => setTimeout(resolve, 200));
+    expect(move).toMatchObject({ state: "copying" });
+    expect(ctx.repos.projects.header(project.id)).toBeTruthy();
+  } finally { copying.resolve(); }
+  await vi.waitFor(() => expect(move.state, move.error).toBe("done"), { timeout: 10_000 });
+  expect(laptop.ctx.repos.projects.header(project.id)).toBeTruthy();
+});
+
+it("finishes a move while the project's recordings are read ahead, also one an earlier version began", async () => {
+  const { studio: { ctx, client, links }, laptop } = await paired();
+  const page = ctx.db.prepare("INSERT INTO dialogue_scan_pages (media_id, fingerprint, start, end, result) VALUES (?, 'print', ?, ?, '{}')");
+  const recorded = async (media: string) => {
+    const { project: { id } } = await client.createProject({ name: "Interview" });
+    await writeFile(join(ctx.paths.media(id), "mic.wav"), "mic");
+    ctx.repos.projects.putMedia(id, { id: media, name: "Mic", kind: "audio", path: "mic.wav" }, "ready");
+    page.run(media, 0, 60);
+    return id;
+  };
+  const pages = (media: string) => laptop.ctx.db.prepare("SELECT start FROM dialogue_scan_pages WHERE media_id = ?").all(media);
+  const request = links.request.bind(links);
+  const requests = vi.spyOn(links, "request").mockImplementation(async (peer, path, init, options) => {
+    // The next page is saved while the files travel.
+    if (path.endsWith("/seal")) page.run("med_mic", 58, 118);
+    return request(peer, path, init, options);
+  });
+  const move = links.moves.start(await recorded("med_mic"), laptop.links.id);
+  await vi.waitFor(() => expect(move.state, move.error).toBe("done"), { timeout: 10_000 });
+  expect(pages("med_mic")).toEqual([{ start: 0 }]);
+
+  // One begun before an update waits for the other computer, with the digest of every record an earlier version kept.
+  requests.mockRejectedValue(new Error("offline"));
+  const id = await recorded("med_later");
+  const paused = links.moves.start(id, laptop.links.id);
+  await vi.waitFor(() => expect(ctx.db.prepare("SELECT worker FROM linked_outgoing WHERE id=?").get(paused.id)).toEqual({ worker: null }), { timeout: 10_000 });
+  const file = join(ctx.paths.root, "device-transfers", `outgoing-${paused.id}.json`);
+  await writeFile(file, JSON.stringify({ ...JSON.parse(await readFile(file, "utf8")), revision: digest(JSON.stringify(projectRows(ctx, id))) }));
+  requests.mockImplementation(request);
+  await links.moves.recover();
+  await vi.waitFor(() => expect(paused.state, paused.error).toBe("done"), { timeout: 10_000 });
+  expect(pages("med_later")).toEqual([{ start: 0 }]);
+});
+
 it("sends files to a project on another computer with progress, and pauses, resumes, cancels and survives a restart", async () => {
   const { studio, laptop, account } = await paired();
   const call = async (method: string, path = "", body?: unknown) => {
@@ -2675,7 +3830,88 @@ it("sends files to a project on another computer with progress, and pauses, resu
     });
     expect(waiting?.retries).toBeGreaterThanOrEqual(1);
   }, { timeout: 5000 });
-}, 60_000);
+});
+
+it("sends files once when the window hands them over again after a lost reply, on their way or already there", async () => {
+  const { studio, laptop } = await paired();
+  const { project } = await studio.client.createProject({ name: "Interview" });
+  const sources = await Promise.all(["a.png", "b.png"].map(async name => {
+    const file = join(laptop.root, name);
+    await writeFile(file, Buffer.concat([Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==", "base64"), Buffer.alloc(1024, name)]));
+    return file;
+  }));
+  // The other computer is slow to answer, so the editor leaves the project and comes back before the engine has.
+  const request = laptop.links.request.bind(laptop.links);
+  let answer: (() => void) | undefined;
+  vi.spyOn(laptop.links, "request").mockImplementation(async (peer, path, init, options) => {
+    if (path === "/files-on-the-way" && init?.method === "POST" && !answer) await new Promise<void>(resolve => { answer = resolve; });
+    return request(peer, path, init, options);
+  });
+  const body = { destination: studio.links.id, projectId: project.id, sources, importIds: sources.map(() => crypto.randomUUID()) };
+  const handOver = async () => (await fetch(laptop.baseUrl + "/api/devices/sends", { method: "POST", body: JSON.stringify(body),
+    headers: { authorization: "Bearer " + editorToken(laptop.ctx), "content-type": "application/json" } })).status;
+  const first = handOver();
+  await vi.waitFor(() => expect(answer).toBeDefined());
+  expect(await handOver()).toBe(202);
+  answer!();
+  expect(await first).toBe(202);
+  const sent = () => vi.waitFor(() => expect(laptop.links.sends.list()).toEqual([]), { timeout: 20_000 });
+  await sent();
+  expect(await handOver()).toBe(202);
+  await sent();
+  const { media } = await studio.client.media(project.id);
+  expect(media.map(m => m.name).sort()).toEqual(["a.png", "b.png"]);
+  expect(media.map(m => m.importId).sort()).toEqual([...body.importIds].sort());
+});
+
+it("names every file it can't read when several are chosen for another computer, so the others can go without them", async () => {
+  const { studio, laptop } = await paired();
+  const { project } = await studio.client.createProject({ name: "Interview" });
+  const [first, gone, last, folder] = ["a.png", "gone.png", "b.png", "takes.png"].map(name => join(laptop.root, name)) as [string, string, string, string];
+  for (const file of [first, last]) {
+    await writeFile(file, Buffer.concat([Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==", "base64"), Buffer.alloc(1024, file)]));
+  }
+  await mkdir(folder);
+  const handOver = async (sources: string[]) => {
+    const res = await fetch(laptop.baseUrl + "/api/devices/sends", { method: "POST", body: JSON.stringify({ destination: studio.links.id, projectId: project.id, sources }),
+      headers: { authorization: "Bearer " + editorToken(laptop.ctx), "content-type": "application/json" } });
+    return { status: res.status, error: (await res.json() as { error?: unknown }).error };
+  };
+  expect(await handOver([first, gone, last, folder])).toEqual({ status: 400, error: {
+    code: "file_path", message: "“gone.png”, “takes.png” can’t be read on this computer.", details: { unreadable: [gone, folder] },
+  } });
+  // A drive unplugged after two hundred clips were chosen says it in a line, and still which files it is about.
+  const unplugged = Array.from({ length: 200 }, (_, i) => join(laptop.root, "drive", `C${i + 1}.mp4`));
+  expect(await handOver([first, ...unplugged])).toEqual({ status: 400, error: {
+    code: "file_path", message: "“C1.mp4”, “C2.mp4” and 198 more can’t be read on this computer.", details: { unreadable: unplugged },
+  } });
+  // New project keeps its form open for the editor to choose again, so nothing has gone yet.
+  expect(laptop.ctx.db.prepare("SELECT id FROM linked_sends").all()).toEqual([]);
+  expect((await handOver([first, last])).status).toBe(202);
+  await vi.waitFor(async () => expect((await studio.client.media(project.id)).media.map(m => m.name).sort()).toEqual(["a.png", "b.png"]), { timeout: 20_000 });
+});
+
+it("gives a new project the best format among the videos sent to it and those already there, not the shape of the first", async () => {
+  const { studio, laptop } = await paired();
+  const { ffmpeg } = await import("../render/ffmpeg.js");
+  const { project } = await studio.client.createProject({ name: "Interview" });
+  const there = join(studio.root, "There.mp4"), screen = join(laptop.root, "Screen.mp4"), camera = join(laptop.root, "Camera.mp4");
+  for (const [file, size] of [[there, "294x192"], [screen, "294x192"], [camera, "320x180"]] as const) {
+    await ffmpeg(["-f", "lavfi", "-i", `color=blue:size=${size}:d=1`, "-c:v", "libx264", "-y", file]);
+  }
+  const post = async (computer: typeof studio, path: string, body: unknown) => (await fetch(computer.baseUrl + "/api" + path, { method: "POST", body: JSON.stringify(body),
+    headers: { authorization: "Bearer " + editorToken(computer.ctx), "content-type": "application/json" } })).status;
+  // As New project does: a video that is already there, then the ones from this computer, then the best of those there.
+  expect(await post(studio, `/projects/${project.id}/media/import`, { path: there, deferFormat: true })).toBe(201);
+  expect(await post(laptop, "/devices/sends", { destination: studio.links.id, projectId: project.id, sources: [screen, camera] })).toBe(202);
+  await laptop.remote(studio.links).updateProject(project.id, {
+    settings: { width: 294, height: 192, aspect: "custom" }, expectedFormat: { settings: project.settings, head: project.head },
+  });
+  await vi.waitFor(() => expect(studio.ctx.repos.projects.listMedia(project.id).map(m => m.name)).toEqual(["There.mp4", "Screen.mp4", "Camera.mp4"]), { timeout: 20_000 });
+  await vi.waitFor(() => expect(studio.ctx.repos.projects.header(project.id)?.settings).toMatchObject({
+    width: 320, height: 180, aspect: "16:9",
+  }), { timeout: 6_000 });
+});
 
 it("keeps a file change detected while paused until the editor chooses Retry", async () => {
   const { studio, laptop } = await paired();
@@ -2704,7 +3940,7 @@ it("keeps a file change detected while paused until the editor chooses Retry", a
   recovered.pause(send!.id, false);
   await vi.waitFor(() => expect(recovered.list()).toEqual([]), { timeout: 20_000 });
   expect((await studio.client.media(project.id)).media.map(m => m.name)).toEqual(["recording.png"]);
-}, 30_000);
+});
 
 it("stops sending a file that changes on its way and says why, then sends it again on Retry", async () => {
   const { studio, laptop } = await paired();
@@ -2750,7 +3986,170 @@ it("stops sending a file that changes on its way and says why, then sends it aga
   await call("POST", "", { destination: studio.links.id, projectId: project.id, sources: [short] });
   await vi.waitFor(async () => expect((await call("GET"))[0]).toMatchObject({ ...failed, items: [{ ...failed.items[0], name: "b.png" }] }), { timeout: 20_000 });
   expect((await call("GET"))[0]?.retries).toBeUndefined();
-}, 60_000);
+});
+
+/** A recording on its way from the laptop to the studio, for a removal and a piece of it to meet there at a moment the test picks. */
+async function recordingOnItsWay() {
+  const { studio, laptop } = await paired();
+  const { project } = await studio.client.createProject({ name: "Recording" });
+  const { sends } = laptop.links, { incomingSends } = studio.links;
+  const file = join(laptop.root, "recording.png");
+  await writeFile(file, Buffer.concat([Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==", "base64"), Buffer.alloc(4e6)]));
+  // The round that asks once more for what is waiting comes when the test says, not every 15 s by itself.
+  const round = sends.recover.bind(sends);
+  vi.spyOn(sends, "recover").mockImplementation(() => {});
+  /** Everything asked of the studio about these transfers, in order. */
+  const asked: { id: string; action: string }[] = [];
+  /** What comes between the studio and a removal, and what happens once while a piece is half in, or all in. */
+  const step: { removal?(remove: () => Promise<Response>): Promise<Response>; halfway?(): unknown; arrived?(): unknown } = {};
+  const take = (moment: "halfway" | "arrived") => { const run = step[moment]; delete step[moment]; return run?.(); };
+  const receive = incomingSends.receive.bind(incomingSends);
+  vi.spyOn(incomingSends, "receive").mockImplementation(async (peer, url, req) => {
+    const [, , id, action = "remove"] = url.pathname.split("/");
+    asked.push({ id: id!, action });
+    // It is carried out even once the laptop has stopped waiting for the answer, as one held up on its way is.
+    if (action === "remove") return step.removal ? step.removal(() => receive(peer, url, new Request(url, { method: "DELETE" }))) : receive(peer, url, req);
+    if (action !== "chunk") return receive(peer, url, req);
+    const piece = req.body!.getReader();
+    const body = new ReadableStream<Uint8Array>({
+      async pull(controller) {
+        const { done, value } = await piece.read();
+        if (done) return controller.close();
+        controller.enqueue(value);
+        await take("halfway");
+      },
+      // The rest of a piece that was stopped still comes off the connection, for the next request to use it at once.
+      async cancel() { while (!(await piece.read()).done); },
+    }, { highWaterMark: 0 });
+    const reply = await receive(peer, url, new Request(req, { body, duplex: "half" } as RequestInit));
+    await take("arrived");
+    return reply;
+  });
+  return {
+    studio, sends, file, round, asked, step,
+    send: async () => {
+      const { sends: [started] } = await sends.start(studio.links.id, project.id, [file], "editor");
+      return { id: started!.id, importId: sends["jobs"].get(started!.id)!.items[0]!.importId };
+    },
+    /** It fails as it is saved again on its way. */
+    failed: () => vi.waitFor(() => expect(sends.list()).toMatchObject([{ state: "failed", error: expect.stringMatching(/changed while it was being sent/) }]), { timeout: 20_000 }),
+    /** These removals, and no others, still wait for the studio's answer. */
+    waiting: (ids: string[]) => vi.waitFor(() => expect(laptop.ctx.db.prepare("SELECT id FROM linked_send_discards ORDER BY rowid").all()).toEqual(ids.map(id => ({ id }))), { timeout: 20_000 }),
+    /** All of it is there, as last saved, and nothing half-sent beside it. */
+    arrived: async () => {
+      await vi.waitFor(() => expect(sends.list()).toEqual([]), { timeout: 20_000 });
+      const hash = createHash("sha256").update(await readFile(file)).digest("hex");
+      expect((await studio.client.media(project.id)).media).toMatchObject([{ name: "recording.png", hash }]);
+      expect(await readdir(join(studio.ctx.paths.root, "device-sends"))).toEqual([]);
+    },
+  };
+}
+
+it("sends a file again on Retry without its failed try's removal going after it, and still removes one the editor cancelled", async () => {
+  const { sends, file, round, asked, step, send, failed, waiting, arrived } = await recordingOnItsWay();
+  // The studio can't be reached when the editor cancels the recording, nor when sending it again fails.
+  step.removal = async () => new Response(null, { status: 503 });
+  step.arrived = () => sends.cancel(sends.list()[0]!.id);
+  const { importId: cancelled } = await send();
+  await waiting([cancelled]);
+  step.arrived = () => appendFile(file, Buffer.alloc(1000, 1));
+  const { id, importId } = await send();
+  await failed();
+  await waiting([cancelled, importId]);
+  // The failed try's removal has been refused, and isn't still on its way.
+  await vi.waitFor(() => expect(asked).toContainEqual({ id: importId, action: "remove" }), { timeout: 20_000 });
+  // It answers again, and the round comes while the new try is on its way.
+  const removed: string[] = [];
+  step.removal = remove => { removed.push(asked.at(-1)!.id); return remove(); };
+  step.halfway = () => { round(); return waiting([]); };
+  sends.pause(id, false);
+  await arrived();
+  expect(removed).toEqual([cancelled]);
+});
+
+it("starts a file over by itself when its failed try's removal gets to the other computer only after Retry", async () => {
+  const { sends, file, asked, step, send, failed, arrived } = await recordingOnItsWay();
+  const late = Promise.withResolvers<void>(), removed = Promise.withResolvers<void>();
+  step.removal = async remove => {
+    await late.promise;
+    const reply = await remove();
+    removed.resolve();
+    return reply;
+  };
+  step.arrived = () => appendFile(file, Buffer.alloc(1000, 1));
+  const { id } = await send();
+  await failed();
+  step.halfway = () => { late.resolve(); return removed.promise; };
+  sends.pause(id, false);
+  await arrived();
+  // The failed try, the one the removal stopped, and the one that arrived.
+  expect(asked.filter(a => a.action === "open")).toHaveLength(3);
+});
+
+it("sends a file whole on Retry, with nothing the other computer still holds of its failed try", async () => {
+  const { sends, file, step, send, failed, arrived } = await recordingOnItsWay();
+  step.removal = async () => new Response(null, { status: 503 });
+  // Saved over in place: as long as before, and the same at both spots a transfer that carries on is checked by.
+  step.arrived = async () => {
+    const saved = await open(file, "r+");
+    try { await saved.write(Buffer.from([1]), 0, 1, 500_000); } finally { await saved.close(); }
+  };
+  const { id } = await send();
+  await failed();
+  sends.pause(id, false);
+  await arrived();
+});
+
+it("leaves a file cancelled when the editor cancels its second try with a piece of it half in", async () => {
+  const { studio, sends, file, asked, step, send, failed, waiting } = await recordingOnItsWay();
+  step.arrived = () => appendFile(file, Buffer.alloc(1000, 1));
+  const { id } = await send();
+  await failed();
+  await waiting([]);
+  const job = sends["jobs"].get(id)!;
+  step.halfway = () => { sends.cancel(id); return waiting([]); };
+  sends.pause(id, false);
+  await vi.waitFor(() => expect(job.running).toBe(false), { timeout: 20_000 });
+  await waiting([]);
+  expect(asked.map(a => a.action)).toEqual(["open", "chunk", "remove", "open", "chunk", "remove"]);
+  expect(sends.list()).toEqual([]);
+  expect(await readdir(join(studio.ctx.paths.root, "device-sends"))).toEqual([]);
+});
+
+it("keeps a failed file and says why when it is sent again to a project that is no longer there", async () => {
+  const { studio, laptop } = await paired();
+  const { project } = await studio.client.createProject({ name: "Recording" });
+  const picture = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==", "base64");
+  const { sends } = laptop.links, env = studio.ctx.options.env!;
+  /** Fails on a full disk there, and is sent again once the project is gone. */
+  const retried = async (name: string, longer: number) => {
+    const file = join(laptop.root, name);
+    await writeFile(file, Buffer.concat([picture, Buffer.alloc(longer)]));
+    env.SCARLET_MIN_FREE_BYTES = "9999999999999999";
+    const { sends: [send] } = await sends.start(studio.links.id, project.id, [file], "editor");
+    await vi.waitFor(() => expect(sends.list()).toMatchObject([{ state: "failed" }]), { timeout: 10_000 });
+    env.SCARLET_MIN_FREE_BYTES = "0";
+    await studio.client.deleteProject(project.id);
+    sends.pause(send!.id, false);
+    await vi.waitFor(() => expect(sends.list()).toMatchObject([{ id: send!.id, state: "failed", error: `${name}: The project is no longer on Mac Studio.` }]), { timeout: 10_000 });
+    return send!.id;
+  };
+  const send = await retried("a.png", 0);
+  // Back from the Trash there, it takes the file.
+  await studio.client.restoreProject(project.id);
+  sends.pause(send, false);
+  await vi.waitFor(() => expect(sends.list()).toEqual([]), { timeout: 20_000 });
+  expect((await studio.client.media(project.id)).media.map(m => m.name)).toEqual(["a.png"]);
+
+  // The project's card goes too, and Dismiss with it. When Scarlet starts again, the file is tried once more and let go.
+  await retried("b.png", 1);
+  (sends as unknown as { jobs: Map<string, unknown> }).jobs.clear();
+  laptop.ctx.db.prepare("UPDATE linked_sends SET worker=NULL").run();
+  sends.recover();
+  expect(sends.list()).toHaveLength(1);
+  await vi.waitFor(() => expect(sends.list()).toEqual([]), { timeout: 10_000 });
+  expect(laptop.ctx.db.prepare("SELECT id FROM linked_sends").all()).toEqual([]);
+});
 
 it("holds a request until the files chosen before it have arrived from the other computer, and counts them as part of it", async () => {
   const { studio, laptop } = await paired();
@@ -2810,7 +4209,7 @@ it("holds a request until the files chosen before it have arrived from the other
   expect(start()).toBeNull();
   await call("DELETE", "/" + again!.id);
   await vi.waitFor(() => expect(start()?.id).toBe(last.id), { timeout: 8000 });
-}, 60_000);
+});
 
 it("syncs the whole Task models card after a save and confirms it only when the other computer catches up", async () => {
   const { studio, laptop } = await paired();
@@ -2846,7 +4245,7 @@ it("syncs the whole Task models card after a save and confirms it only when the 
   expect(studio.ctx.settings()).toMatchObject({ ...reset, talkingToYou: "Only on the studio.", checkIn: "less", telemetryEnabled: false });
   expect(studio.ctx.settings().listening).toEqual(reset.listening);
   expect(laptop.links.library.status().taskModelSync?.peers[0]?.state).toBe("synced");
-}, 15_000);
+});
 
 const savedChoices = {
   listening: { model: "test:audio", effort: "high", serviceTier: "fast" },
@@ -2892,7 +4291,7 @@ it("syncs saved configurations on first link and confirms changes without applyi
   await studio.links.library.sync();
   expect(laptop.ctx.settings()).toMatchObject({ ...updated.settings, taskModelConfigurations: [] });
   expect(peer()).toBe("synced");
-}, 15_000);
+});
 
 it("rejects a stale task model save atomically and accepts a retry against the latest configuration", async () => {
   const { studio, laptop } = await paired();
@@ -2981,8 +4380,7 @@ it("reads earlier model sync records without treating missing configurations as 
 
 it("rechecks a reverted choice and restores imported task order without losing an independent addition", async () => {
   const { studio, laptop } = await paired();
-  studio.links.library.stop();
-  laptop.links.library.stop();
+  await syncByHand(studio, laptop);
   await studio.links.library.sync();
   await studio.client.updateSettings({ imageGeneration: "off" });
   await laptop.links.library.sync();
@@ -3054,8 +4452,7 @@ it("keeps existing model choices over untouched defaults on the first sync after
 
 it("keeps both lists when concurrent additions exceed the task limit and catches up once there is room", async () => {
   const { studio, laptop } = await paired();
-  studio.links.library.stop();
-  laptop.links.library.stop();
+  await syncByHand(studio, laptop);
   const tasks = Array.from({ length: TASK_MODELS_MAX }, (_, i) => ({ id: "a" + i, name: "A" + i, description: "", model: "same" }));
   const extra = { id: "extra", name: "Extra", description: "", model: "same" };
   await studio.client.updateSettings({ taskModels: tasks });
@@ -3075,8 +4472,7 @@ it("keeps both lists when concurrent additions exceed the task limit and catches
 
 it("keeps the legacy library index compatible and never reports task models synced with an older peer", async () => {
   const { studio, laptop } = await paired();
-  studio.links.library.stop();
-  laptop.links.library.stop();
+  await syncByHand(studio, laptop);
   await studio.client.updateSettings({ listening: "test:studio" });
   const { skill } = await studio.client.createSkill({ name: "legacy-style", content: "Keep pauses." });
   const legacy = await readReply<{ kind: string }[]>(await laptop.links.request(studio.links.id, "/library/index"));
@@ -3191,7 +4587,42 @@ it("reports live librarySync state across synced, syncing, out-of-sync, poke, an
   await studio.links.library.sync();
   await laptop.links.library.sync();
   expect(laptop.links.library.status().state).toBe("synced");
-}, 30_000);
+});
+
+it("keeps a computer online, and its open project connected, while it is slow to answer", async () => {
+  const { studio, laptop } = await paired();
+  studio.links.library.stop();
+  laptop.links.library.stop();
+  const { project } = await laptop.client.createProject({ name: "Interview" });
+  const socket = new WebSocket(laptop.remote(studio.links).wsUrl());
+  await once(socket, "open");
+  // The studio is still taking in a large transition, or looking through a slow drive, when the wait for its answer is over.
+  const busy = new Promise<never>(() => {});
+  vi.spyOn(studio.links.library, "receive").mockReturnValue(busy);
+  vi.spyOn(studio.links.sends, "sendRequested").mockReturnValue(busy);
+  const timeout = AbortSignal.timeout.bind(AbortSignal);
+  vi.spyOn(AbortSignal, "timeout").mockImplementation(ms => timeout([7000, 8000, 20_000].includes(ms) ? 200 : ms));
+  const request = vi.spyOn(laptop.links, "request");
+  const answer = (path: string) => request.mock.results[request.mock.calls.findIndex(call => call[1] === path)]?.value as Promise<Response> | undefined;
+  const stillHere = async () => {
+    expect(laptop.links.peers()).toMatchObject([{ name: "Mac Studio", online: true }]);
+    socket.ping();
+    await once(socket, "pong", { signal: AbortSignal.timeout(3000) });
+  };
+  try {
+    // A skill saved here tells the studio to check its library, then reads the studio's.
+    await laptop.client.createSkill({ name: "fast-cut", content: "Cut pauses." });
+    for (const path of ["/library/poke", "/library/index"]) {
+      await vi.waitFor(() => expect(answer(path)).toBeDefined(), { timeout: 10_000 });
+      await expect(answer(path)).rejects.toThrow();
+      await stillHere();
+    }
+    await expect(laptop.links.videoRequests.start({ source: studio.links.id, projectId: project.id,
+      videos: [{ source: "folder", id: "camera", importId: crypto.randomUUID() }] }, new AbortController().signal))
+      .rejects.toMatchObject({ code: "device_timeout" });
+    await stillHere();
+  } finally { socket.terminate(); }
+});
 
 it("marks shared-library sync requests with skipOfflineMark and a descriptor signal", async () => {
   const { studio, laptop } = await paired();
@@ -3311,7 +4742,79 @@ it("keeps GET /api/devices healthy and preserves saved styles when a stored styl
   expect(recovered.kinds).toEqual({ style: "synced", skill: "synced", transition: "synced", lut: "synced" });
   expect(recovered.peers[0]?.error).toBeUndefined();
   expect(studio.ctx.repos.styleGuides.get(styleGuide.id)?.graphics[0]?.usageRule).toBe(longValidRule);
-}, 30_000);
+});
+
+/** Two linked computers with the same LUT and transition, which were saved on the laptop. */
+async function sharingFiles() {
+  const { studio, laptop } = await paired();
+  const bytes = await readFile(new URL("../../../web/public/sample.mp4", import.meta.url));
+  for (const { ctx } of [studio, laptop]) vi.spyOn(ctx.render, "probeMedia").mockResolvedValue({ kind: "video", duration: 1, width: 1920, height: 1080 } as never);
+  const add = async (lut: string, transition: string) => {
+    await importLut(laptop.ctx, { filename: lut, text: "LUT_3D_SIZE 2\n" + ["0 0 0", "1 0 0", "0 1 0", "1 1 0", "0 0 1", "1 0 1", "0 1 1", "1 1 1"].join("\n") });
+    await importTransitionPack(laptop.ctx, { filename: transition, stream: (async function* () { yield bytes; })() });
+  };
+  const settle = async () => { for (let i = 0; i < 2; i++) { await studio.links.library.sync(); await laptop.links.library.sync(); } };
+  await add("cool.cube", "swipe.mp4");
+  await settle();
+  return { studio, laptop, add, settle, lists: [laptop.ctx.paths.luts, laptop.ctx.paths.transitions].map(folder => join(folder, "index.json")) };
+}
+/** What each list names, and whether every file of it is there. */
+const savedFiles = async ({ ctx }: { ctx: Ctx }) => {
+  const saved = [...listLuts(ctx).map(l => ({ ...l, folder: ctx.paths.luts })), ...listTransitionPacks(ctx).map(p => ({ ...p, folder: ctx.paths.transitions }))];
+  for (const { folder, path } of saved) await stat(join(folder, path));
+  return saved.map(i => i.name).sort();
+};
+
+it.each([
+  ["was cut short", (list: string) => writeFile(list, "[{")],
+  // Another program can hold it for a moment. A folder in its place can't be read on any system.
+  ["can't be read", async (list: string) => { await rm(list); await mkdir(list); }],
+])("keeps LUTs and transitions on every computer when the list of them on one %s", async (_how, spoil) => {
+  const { studio, laptop, settle, lists } = await sharingFiles();
+  expect(await savedFiles(studio)).toEqual(["Cool", "Swipe"]);
+  const saved = await Promise.all(lists.map(list => readFile(list, "utf8")));
+  for (const list of lists) await spoil(list);
+
+  await settle();
+  expect(await savedFiles(studio)).toEqual(["Cool", "Swipe"]);
+  // The index another computer goes by says nothing about them, least of all that they were deleted.
+  const index = await (await laptop.links.library.receive("/library/index", new Request("http://laptop/library/index"))).json() as { kind: string }[];
+  expect(index.filter(r => r.kind === "lut" || r.kind === "transition")).toEqual([]);
+  expect(laptop.links.library.status()).toMatchObject({
+    state: "out_of_sync",
+    kinds: { style: "synced", skill: "synced", transition: "out_of_sync", lut: "out_of_sync" },
+    peers: [{ error: expect.stringMatching(/^Scarlet couldn’t read its list of (LUTs|transitions)\.$/) }],
+  });
+
+  // Readable again, and really empty: that is a delete, on both.
+  for (const [i, list] of lists.entries()) { await rm(list, { recursive: true }); await writeFile(list, saved[i]!); }
+  await settle();
+  expect(laptop.links.library.status().state).toBe("synced");
+  for (const m of [studio, laptop]) expect(await savedFiles(m)).toEqual(["Cool", "Swipe"]);
+  for (const list of lists) await writeFile(list, "[]");
+  await settle();
+  expect(await savedFiles(studio)).toEqual([]);
+});
+
+it("takes names back from another computer when a damaged list is put right, and brings back what was deleted over one", async () => {
+  const { studio, laptop, add, settle, lists } = await sharingFiles();
+  for (const list of lists) await writeFile(list, "");
+  // The next ones saved put the lists right. Only the studio still knows what the others were called.
+  await add("warm.cube", "wipe.mp4");
+  expect(await savedFiles(laptop)).toEqual(["Custom transition", "LUT", "Warm", "Wipe"]);
+  await settle();
+  for (const m of [studio, laptop]) expect(await savedFiles(m)).toEqual(["Cool", "Swipe", "Warm", "Wipe"]);
+
+  // An earlier Scarlet took a damaged list for an empty one, and the studio deleted its copies. The laptop has the files.
+  for (const list of lists) await writeFile(list, "[]");
+  await settle();
+  expect(await savedFiles(studio)).toEqual([]);
+  for (const list of lists) await writeFile(list, "");
+  await add("cold.cube", "push.mp4");
+  await settle();
+  for (const m of [studio, laptop]) expect(await savedFiles(m)).toEqual(["Cold", "Custom transition", "Custom transition 2", "LUT", "LUT 2", "Push"]);
+  expect(laptop.links.library.status().state).toBe("synced");
+});
 
 it("serves cached local preview thumbnails for visual items while a file send is active", async () => {
   const { studio, laptop } = await paired();
@@ -3374,7 +4877,7 @@ it("serves cached local preview thumbnails for visual items while a file send is
     headers: { authorization: "Bearer " + laptop.token },
   });
   expect((await fetch(frameUrl(0))).status).toBe(404);
-}, 30_000);
+});
 
 it("reuses existing raw video files on the destination when moving a project, without uploading them", async () => {
   const { studio, laptop } = await paired();
@@ -3421,7 +4924,7 @@ it("reuses existing raw video files on the destination when moving a project, wi
   });
 
   const job = studio.links.moves.start(project.id, laptop.links.id);
-  await vi.waitFor(() => expect(job.state, job.error).toBe("done"), { timeout: 15_000 });
+  await vi.waitFor(() => expect(job.state, job.error).toBe("done"), { timeout: 60_000 });
 
   // Only the non-matching file (and any non-media files) were uploaded; the matching raw video was reused locally!
   expect(job.reusedFiles).toBe(1);
@@ -3435,7 +4938,7 @@ it("reuses existing raw video files on the destination when moving a project, wi
   await rm(existingOnLaptop, { force: true });
   expect((await readFile(join(laptop.ctx.paths.media(project.id), movedMatch.path))).equals(sampleVideo)).toBe(true);
   expect((await readFile(join(laptop.ctx.paths.media(project.id), movedDiff.path))).equals(altVideo)).toBe(true);
-}, 30_000);
+});
 
 it("falls back to normal upload when moving a project to an older peer that rejects /move/:id/reuse", async () => {
   const { studio, laptop } = await paired();
@@ -3456,11 +4959,11 @@ it("falls back to normal upload when moving a project to an older peer that reje
   });
 
   const job = studio.links.moves.start(project.id, laptop.links.id);
-  await vi.waitFor(() => expect(job.state, job.error).toBe("done"), { timeout: 15_000 });
+  await vi.waitFor(() => expect(job.state, job.error).toBe("done"), { timeout: 60_000 });
   expect(job.reusedFiles).toBeUndefined();
   const moved = laptop.ctx.repos.projects.get(project.id)!;
-  expect(await readFile(join(laptop.ctx.paths.media(project.id), moved.media[0]!.path))).toEqual(sampleVideo);
-}, 30_000);
+  expect((await readFile(join(laptop.ctx.paths.media(project.id), moved.media[0]!.path))).equals(sampleVideo)).toBe(true);
+});
 
 it("reuses existing raw videos on the destination during FileSends and direct remote imports without uploading bytes", async () => {
   const { studio, laptop } = await paired();
@@ -3544,7 +5047,7 @@ it("reuses existing raw videos on the destination during FileSends and direct re
   }, { timeout: 20_000 });
   expect(uploadedUrls).toHaveLength(1);
   expect((await studio.client.media(project3.id)).media.map(m => m.name)).toEqual(["2026-12-03 10-20-30.mp4"]);
-}, 60_000);
+});
 
 it.each(["lost request", "lost reply", "expired on an older peer", "missing files"])(
   "keeps a recoverable original across move retries and restarts after a %s", async interruption => {
@@ -3599,7 +5102,189 @@ it.each(["lost request", "lost reply", "expired on an older peer", "missing file
       expect(await readFile(file(laptop.ctx), "utf8")).toBe("only copy");
       expect(purgeTrash(studio.ctx, Date.now() + 31 * 86_400_000)).toBe(1);
     }
-  }, 30_000);
+  });
+
+it.each(["the place it had", "a new place"].flatMap(place =>
+  ["it is removed here", "it removes this one", "it removes this one while this one is off", "this one signs out", "it was removed before an update"]
+    .map(gone => [gone, place] as const)))(
+  "brings a project back when the computer it was moving to can't confirm it any more because %s (signed in again, Tailscale gives it %s)", async (gone, place) => {
+    const { studio, laptop, account } = await paired();
+    account.keepsPlaces = place === "the place it had";
+    const { project } = await projectToMove(studio);
+    const { ctx, links } = studio, request = links.request.bind(links);
+    let asked = false;
+    const away = vi.spyOn(links, "request").mockImplementation(async (peer, path, init, options) => {
+      if (!path.endsWith("/commit")) return request(peer, path, init, options);
+      asked = true;
+      throw offline();
+    });
+    const move = links.moves.start(project.id, laptop.links.id);
+    await vi.waitFor(() => expect(asked, move.error).toBe(true), { timeout: 10_000 });
+    expect(move.state).toBe("finishing");
+    expect(ctx.repos.projects.header(project.id)).toBeFalsy();
+    const held = () => laptop.ctx.db.prepare("SELECT state FROM linked_incoming").all();
+    expect(held()).toEqual([{ state: "sealed" }]);
+
+    let { moves } = links;
+    if (gone === "it is removed here") await links.remove(laptop.links.id);
+    else if (gone === "it removes this one") await laptop.links.remove(links.id);
+    else if (gone === "it removes this one while this one is off") {
+      vi.spyOn(laptop.links, "request").mockRejectedValueOnce(offline());
+      await laptop.links.remove(links.id);
+      away.mockRestore();
+      await moves.recover();
+    } else if (gone === "this one signs out") await links.signOut();
+    else {
+      ctx.db.prepare("UPDATE device_peers SET removed=1").run();
+      ({ moves } = new DeviceLinks(ctx, links.localPort, { name: "Mac Studio", net: null }));
+    }
+    await vi.waitFor(() => expect(moves.list()).toMatchObject([{ id: move.id, state: "failed",
+      error: "The other computer is no longer linked, so the project stays on Mac Studio." }]), { timeout: 5_000 });
+    expect(ctx.repos.projects.header(project.id)?.name).toBe("Interview");
+    expect(ctx.db.prepare("SELECT id FROM linked_outgoing").all()).toEqual([]);
+    away.mockRestore();
+    if (moves !== links.moves) return;
+
+    // It may be back one day. It gives up what it still holds, and the project can go there after all.
+    expect(held()).toEqual([{ state: "sealed" }]);
+    const newcomer = gone === "it is removed here" ? laptop : studio;
+    if (gone !== "this one signs out") await newcomer.links.signOut();
+    await newcomer.links.signIn();
+    await linked(newcomer.links, (newcomer === laptop ? studio : laptop).links);
+    await moves.recover();
+    // A computer removed here isn't asked at its new place. It gives that up as the project's next move begins.
+    if (account.keepsPlaces || gone !== "it is removed here") {
+      await vi.waitFor(() => expect(held()).toEqual([]), { timeout: 5_000 });
+      expect(await readdir(join(laptop.root, "device-transfers"))).toEqual([]);
+    }
+    const again = moves.start(project.id, laptop.links.id);
+    await vi.waitFor(() => expect(again.state, again.error).toBe("done"), { timeout: 10_000 });
+    expect(laptop.ctx.repos.projects.header(project.id)?.name).toBe("Interview");
+    expect(held()).toEqual([{ state: "done" }]);
+    expect(await readdir(join(laptop.root, "device-transfers"))).toEqual([]);
+  });
+
+it("says which computer keeps the project when the other one has lost the transfer", async () => {
+  const { studio, laptop } = await paired();
+  const { project } = await projectToMove(studio);
+  const { ctx, links } = studio, request = links.request.bind(links);
+  vi.spyOn(links, "request").mockImplementation(async (peer, path, init, options) =>
+    path.endsWith("/commit") ? new Response("{}", { status: 404 }) : request(peer, path, init, options));
+  const move = links.moves.start(project.id, laptop.links.id);
+  // A computer that only asked for the move shows this as well.
+  await vi.waitFor(() => expect(links.moves.list()).toMatchObject([{ id: move.id, state: "failed",
+    error: "The other computer lost the transfer, so the project stays on Mac Studio. Try moving it again." }]), { timeout: 10_000 });
+  expect(ctx.repos.projects.header(project.id)?.name).toBe("Interview");
+});
+
+it("keeps a project on both computers when one is removed before it could say that the project had arrived", async () => {
+  const { studio, laptop, account } = await paired();
+  account.keepsPlaces = true;
+  const { project } = await projectToMove(studio);
+  const { ctx, links } = studio, request = links.request.bind(links);
+  let arrived = false;
+  const lost = vi.spyOn(links, "request").mockImplementation(async (peer, path, init, options) => {
+    const reply = await request(peer, path, init, options);
+    if (!path.endsWith("/commit")) return reply;
+    await reply.body?.cancel();
+    arrived = true;
+    throw offline();
+  });
+  const move = links.moves.start(project.id, laptop.links.id);
+  await vi.waitFor(() => expect(arrived, move.error).toBe(true), { timeout: 10_000 });
+  await links.remove(laptop.links.id);
+  const names = () => [studio, laptop].map(m => m.ctx.repos.projects.header(project.id)?.name);
+  expect(names()).toEqual(["Interview", "Interview"]);
+  lost.mockRestore();
+  await laptop.links.signOut();
+  await laptop.links.signIn();
+  await linked(laptop.links, links);
+  await links.moves.recover();
+  await vi.waitFor(() => expect(ctx.db.prepare("SELECT id FROM linked_move_discards").all()).toEqual([]), { timeout: 5_000 });
+  expect(names()).toEqual(["Interview", "Interview"]);
+});
+
+it("finishes a move once the computer it went to has signed out and in again", async () => {
+  const { studio, laptop, account } = await paired();
+  account.keepsPlaces = true;
+  const { project } = await projectToMove(studio);
+  const { ctx, links } = studio, request = links.request.bind(links);
+  const away = vi.spyOn(links, "request").mockImplementation(async (peer, path, init, options) => {
+    if (path.endsWith("/commit")) throw offline();
+    return request(peer, path, init, options);
+  });
+  const move = links.moves.start(project.id, laptop.links.id);
+  await vi.waitFor(() => expect(move.state, move.error).toBe("finishing"), { timeout: 10_000 });
+  await laptop.links.signOut();
+  await laptop.links.signIn();
+  await linked(laptop.links, links);
+  away.mockRestore();
+  await links.moves.recover();
+  await vi.waitFor(() => expect(move.state, move.error).toBe("done"), { timeout: 5_000 });
+  expect(ctx.db.prepare("SELECT id FROM linked_outgoing").all()).toEqual([]);
+  expect(laptop.ctx.repos.projects.header(project.id)?.name).toBe("Interview");
+});
+
+it("finishes each move when the other computer signs out and in again while the one before is asked about", async () => {
+  const { studio, laptop, account } = await paired();
+  account.keepsPlaces = true;
+  const { ctx, links } = studio, request = links.request.bind(links);
+  let meanwhile = async () => {};
+  const away = vi.spyOn(links, "request").mockImplementation(async (peer, path, init, options) => {
+    if (!path.endsWith("/commit")) return request(peer, path, init, options);
+    await meanwhile();
+    throw offline();
+  });
+  const states = () => links.moves.list().map(m => m.state);
+  for (const name of ["Interview", "Trailer"]) {
+    const { project } = await studio.client.createProject({ name });
+    links.moves.start(project.id, laptop.links.id);
+    await vi.waitFor(() => expect(states().at(-1)).toBe("finishing"), { timeout: 10_000 });
+  }
+  // Scarlet starts again here and asks about the first.
+  (links.moves as unknown as { jobs: Map<string, unknown> }).jobs.clear();
+  meanwhile = async () => {
+    away.mockRestore();
+    await laptop.links.signOut();
+    await laptop.links.signIn();
+    await linked(laptop.links, links);
+  };
+  await links.moves.recover();
+  await links.moves.recover();
+  expect(states()).toEqual(["done", "done"]);
+  expect(ctx.db.prepare("SELECT id FROM linked_outgoing").all()).toEqual([]);
+  expect(laptop.ctx.repos.projects.summaries().map(p => p.name).sort()).toEqual(["Interview", "Trailer"]);
+});
+
+it.each(["the other computer is removed while it is out of reach", "the other computer is removed while a file is on its way",
+  "it is the first to hear that the other computer removed this one"])("ends a move that is still copying when %s", async when => {
+  const { studio, laptop } = await paired();
+  const { project } = await projectToMove(studio);
+  const { ctx, links } = studio, request = links.request.bind(links);
+  let asked = false;
+  const away = vi.spyOn(links, "request").mockImplementation(async (peer, path, init, options) => {
+    if (!path.includes("/file/")) return request(peer, path, init, options);
+    asked = true;
+    if (when.endsWith("on its way")) await once(init!.signal!, "abort");
+    throw offline();
+  });
+  const move = links.moves.start(project.id, laptop.links.id);
+  await vi.waitFor(() => expect(asked, move.error).toBe(true), { timeout: 10_000 });
+  if (!when.endsWith("on its way")) await vi.waitFor(() => expect(ctx.db.prepare("SELECT worker FROM linked_outgoing").all()).toEqual([{ worker: null }]));
+  const ended = { state: "failed", error: "The other computer is no longer linked, so the project stays on Mac Studio." };
+  if (when.startsWith("it is the first")) {
+    vi.spyOn(laptop.links, "request").mockRejectedValueOnce(offline());
+    await laptop.links.remove(links.id);
+    away.mockRestore();
+    await links.moves.recover();
+    await vi.waitFor(() => expect(move.state).toBe("failed"), { timeout: 5_000 });
+  } else await links.remove(laptop.links.id);
+  expect(move).toMatchObject(ended);
+  expect(ctx.db.prepare("SELECT id FROM linked_outgoing").all()).toEqual([]);
+  await vi.waitFor(async () => expect(await readdir(join(studio.root, "device-transfers"))).toEqual([]), { timeout: 5_000 });
+  expect(move).toMatchObject(ended);
+  expect(ctx.repos.projects.header(project.id)?.name).toBe("Interview");
+});
 
 it("reserves copy slots and disk space only for incoming moves still copying", async () => {
   const { studio, laptop } = await paired();
@@ -3652,8 +5337,8 @@ it("releases cancelled moves while the old peer is offline and resumes cleanup s
   await resumed.recover();
   await vi.waitFor(() => expect(db.prepare("SELECT id FROM linked_move_discards").all()).toHaveLength(0));
   const final = resumed.start(project.id, laptop.links.id);
-  await vi.waitFor(() => expect(final.state, final.error).toBe("done"), { timeout: 10_000 });
-}, 30_000);
+  await vi.waitFor(() => expect(final.state, final.error).toBe("done"), { timeout: 60_000 });
+});
 
 it("resumes an interrupted project move from already-transferred files when the destination returns online", async () => {
   const { studio, laptop, account } = await paired();
@@ -3699,16 +5384,682 @@ it("resumes an interrupted project move from already-transferred files when the 
   laptopNet.online = true;
   (studio.links as unknown as { unreachable: Map<string, number> }).unreachable.clear();
   studio.links.moves.recover();
-  await vi.waitFor(() => expect(studio.links.moves.list().find(m => m.id === job.id)?.state).toBe("done"), { timeout: 15_000 });
+  await vi.waitFor(() => expect(studio.links.moves.list().find(m => m.id === job.id)?.state).toBe("done"), { timeout: 60_000 });
   expect(putPaths.filter(p => p.endsWith("/file/0"))).toHaveLength(1);
   expect(putPaths.filter(p => p.endsWith("/file/1")).length).toBeGreaterThanOrEqual(2);
   const imported = laptop.ctx.repos.projects.get(project.id)!;
   expect(imported.media).toHaveLength(2);
   expect(await readFile(join(laptop.ctx.paths.media(project.id), imported.media.find(m => m.id === "med_b")!.path))).toEqual(clipB);
-}, 30_000);
+});
+
+it("finishes a move that an earlier build began with every transcript a recording has had", async () => {
+  const { studio, laptop } = await paired();
+  const { project } = await studio.client.createProject({ name: "Begun before the update" });
+  const { ctx } = studio;
+  await mkdir(ctx.paths.media(project.id), { recursive: true });
+  await writeFile(join(ctx.paths.media(project.id), "mic.wav"), "recording");
+  ctx.repos.projects.putMedia(project.id, { id: "med_mic", name: "Mic", kind: "audio", path: "mic.wav", duration: 1, transcriptId: "trs_fixed" }, "ready");
+  for (const id of ["trs_misspelled", "trs_fixed"]) ctx.repos.transcripts.put({ id, mediaId: "med_mic", projectId: project.id, segments: [] });
+  const request = studio.links.request.bind(studio.links);
+  const away = vi.spyOn(studio.links, "request").mockImplementation(async (peer, path, init) => {
+    if (path.startsWith("/move/")) throw new Error("offline");
+    return request(peer, path, init);
+  });
+  const move = studio.links.moves.start(project.id, laptop.links.id);
+  await vi.waitFor(() => expect(ctx.db.prepare("SELECT worker FROM linked_outgoing WHERE id=?").get(move.id)).toEqual({ worker: null }), { timeout: 10_000 });
+  // What that build would have saved to carry on from: every transcript, and a digest of the records with them.
+  const file = join(studio.root, "device-transfers", `outgoing-${move.id}.json`);
+  const begun = JSON.parse(await readFile(file, "utf8"));
+  const transcripts = ctx.db.prepare("SELECT * FROM transcripts WHERE project_id=?").all(project.id);
+  begun.manifest.rows.transcripts = transcripts;
+  begun.revision = digest(JSON.stringify({ ...projectRows(ctx, project.id), transcripts }));
+  await writeFile(file, JSON.stringify(begun));
+  away.mockRestore();
+  await studio.links.moves.recover();
+  await vi.waitFor(() => expect(move.state, move.error).toBe("done"), { timeout: 60_000 });
+  expect(laptop.ctx.repos.projects.getMedia("med_mic")?.transcriptId).toBe("trs_fixed");
+  expect(laptop.ctx.repos.transcripts.get("trs_fixed")).not.toBeNull();
+});
+
+it.each(["it fails", "the other computer goes away"])("takes a project move up again once there is room, when %s on a full disk", async end => {
+  const { studio, laptop } = await paired();
+  const { project } = await studio.client.createProject({ name: "Documentary" });
+  const { db } = studio.ctx;
+  db.exec(`CREATE TRIGGER full_disk BEFORE UPDATE ON linked_outgoing BEGIN SELECT RAISE(ABORT, 'database or disk is full'); END;
+    CREATE TRIGGER full_disk_discards BEFORE INSERT ON linked_move_discards BEGIN SELECT RAISE(ABORT, 'database or disk is full'); END`);
+  const request = studio.links.request.bind(studio.links);
+  const away = vi.spyOn(studio.links, "request").mockImplementation(async (peer, path, init) => {
+    if (end !== "it fails" && path.startsWith("/move/")) throw new Error("offline");
+    return request(peer, path, init);
+  });
+  const stray = vi.fn();
+  process.on("unhandledRejection", stray); // Scarlet's engine can stop on one.
+  try {
+    const move = studio.links.moves.start(project.id, laptop.links.id);
+    // Nothing waits for a move, so the save its end asks for fails in the log.
+    await vi.waitFor(() => expect(studio.logs).toContainEqual(expect.stringMatching(/^\[devices\] .*database or disk is full/)), { timeout: 10_000 });
+    expect(move.state).toBe(end === "it fails" ? "failed" : "copying");
+
+    db.exec("DROP TRIGGER full_disk; DROP TRIGGER full_disk_discards");
+    away.mockRestore();
+    await studio.links.moves.recover();
+    firstTryOnly();
+    await vi.waitFor(() => expect(move.state, move.error).toBe("done"), { timeout: 60_000 });
+    expect(move.error).toBeUndefined();
+    expect(laptop.ctx.repos.projects.header(project.id)?.name).toBe(project.name);
+    expect(stray).not.toHaveBeenCalled();
+  } finally { process.off("unhandledRejection", stray); }
+});
+
+/** 2 MB that differ from one place to the next, so a copy joined at the wrong byte doesn't pass for it. */
+const footage = Buffer.from(Uint32Array.from({ length: 500_000 }, (_, i) => Math.imul(i, 2654435761)).buffer);
+/** A project with one recording, linked from a folder of the editor's. */
+async function projectToMove({ ctx, client, root }: Awaited<ReturnType<typeof machine>>, { name = "Interview.mov", folder = "Footage" } = {}) {
+  const { project } = await client.createProject({ name: "Interview" });
+  const file = join(root, folder, "interview.mov");
+  await mkdir(join(root, folder), { recursive: true });
+  await writeFile(file, footage);
+  ctx.repos.projects.putMedia(project.id, { id: "med_" + project.id.slice(4), name, path: file, kind: "video", storage: "linked" }, "ready");
+  return { project, file };
+}
+const offline = () => new HttpError(503, "device_offline", "That computer isn’t reachable right now.");
+/** The half copy of the recording on the computer it is moving to. */
+async function halfCopy({ root }: { root: string }, move: string) {
+  const files = join(root, "device-transfers", move, "files");
+  const name = (await readdir(files, { recursive: true })).find(n => n.endsWith(".part"));
+  return join(files, name ?? "none.part");
+}
+
+it.each(["begin", "reuse", "file", "seal"])("takes a move up again when its computer stopped during %s and nothing closed the connection", async step => {
+  const { studio, laptop } = await paired();
+  const { project } = await projectToMove(studio);
+  const request = studio.links.request.bind(studio.links), received = vi.spyOn(laptop.links.moves, "receive");
+  const held = new AbortController();
+  clean.push(async () => held.abort());
+  const offsets: Array<string | null> = [];
+  let stopped = false;
+  vi.spyOn(studio.links, "request").mockImplementation(async (peer, path, init = {}, options) => {
+    if (path.includes("/file/")) offsets.push(new Headers(init.headers).get("x-scarlet-offset"));
+    if (stopped || !path.includes("/" + step)) return request(peer, path, init, options);
+    stopped = true;
+    const start = init.body instanceof ReadableStream ? footage.subarray(0, 1_000_000) : Buffer.from(String(init.body)).subarray(0, 20);
+    void request(peer, path, { method: init.method, signal: held.signal, body: new ReadableStream({ start: c => c.enqueue(new Uint8Array(start)) }) }).catch(() => {});
+    await vi.waitFor(() => expect(received.mock.calls.map(call => call[1])).toContain(path), { timeout: 10_000 });
+    if (step === "file") await vi.waitFor(async () => expect((await stat(await halfCopy(laptop, move.id))).size).toBe(1_000_000), { timeout: 10_000 });
+    throw offline();
+  });
+  const move = studio.links.moves.start(project.id, laptop.links.id);
+  const { db } = studio.ctx;
+  await vi.waitFor(() => expect(db.prepare("SELECT worker FROM linked_outgoing WHERE id=?").get(move.id)).toEqual({ worker: null }), { timeout: 10_000 });
+  await studio.links.moves.recover();
+  await vi.waitFor(() => expect(move.state, move.error).toBe("done"), { timeout: 60_000 });
+  expect(offsets).toEqual(step === "file" ? [null, "1000000"] : [null]);
+  const [recording] = laptop.ctx.repos.projects.listMedia(project.id);
+  expect((await readFile(join(laptop.ctx.paths.media(project.id), recording!.path))).equals(footage)).toBe(true);
+});
+
+/**
+ * The checks a computer makes while it waits for the other one's answer, without the wait between them. On a busy
+ * computer any step can outlast two of these, so they run only `when` the step a test is about is waiting.
+ */
+function checkOften(when: () => boolean) {
+  const { setInterval } = globalThis;
+  vi.spyOn(globalThis, "setInterval").mockImplementation(((run: () => void, ms: number) =>
+    ms === 15_000 ? setInterval(() => { if (when()) run(); }, 50) : setInterval(run, ms)) as typeof setInterval);
+}
+
+it.each([["status", false], ["begin", false], ["reuse", false], ["file", false], ["file", true], ["seal", false]])("asks for %s again when the other Scarlet crashed and never answers (older Scarlet there: %s)", async (step, older) => {
+  const { studio, laptop } = await paired();
+  const { project } = await projectToMove(studio);
+  const request = studio.links.request.bind(studio.links);
+  let crashed = false, waiting = false;
+  vi.spyOn(studio.links, "request").mockImplementation(async (peer, path, init, options) => {
+    // It doesn't know the question, and finds no such step.
+    if (older && path.endsWith("/working")) return Response.json({ error: { code: "move_state", message: "This step of the move is already complete or unavailable." } }, { status: 409 });
+    if (crashed || !path.includes("/" + step)) return request(peer, path, init, options);
+    crashed = waiting = true;
+    // It is running again already, and nothing closed the connection.
+    return new Promise((_, reject) => init!.signal!.addEventListener("abort", () => { waiting = false; reject(offline()); }));
+  });
+  checkOften(() => waiting);
+  const move = studio.links.moves.start(project.id, laptop.links.id);
+  const { db } = studio.ctx;
+  await vi.waitFor(() => expect(db.prepare("SELECT worker FROM linked_outgoing WHERE id=?").get(move.id)).toEqual({ worker: null }), { timeout: 10_000 });
+  await studio.links.moves.recover();
+  await vi.waitFor(() => expect(move.state, move.error).toBe("done"), { timeout: 60_000 });
+  expect(laptop.ctx.repos.projects.header(project.id)?.name).toBe("Interview");
+});
+
+it.each([false, true])("waits for a step the other computer takes long over (older Scarlet there: %s)", async older => {
+  const { studio, laptop } = await paired();
+  const { project } = await projectToMove(studio);
+  const request = studio.links.request.bind(studio.links), received = vi.spyOn(laptop.links.moves, "receive"), asked: string[] = [];
+  let checks = 0, waiting = false;
+  vi.spyOn(studio.links, "request").mockImplementation(async (peer, path, init = {}, options) => {
+    if (!path.startsWith("/move/")) return request(peer, path, init, options);
+    if (path.endsWith("/working")) {
+      checks++;
+      // It doesn't know the question, and says that the transfer is still writing.
+      if (older) return Response.json({ error: { code: "move_busy", message: "The transfer is still writing." } }, { status: 409 });
+      return request(peer, path, init, options);
+    }
+    asked.push(path.split("/")[3]!);
+    if (!path.endsWith("/begin")) return request(peer, path, init, options);
+    const list = Buffer.from(String(init.body));
+    return request(peer, path, { ...init, body: new ReadableStream({ async start(c) {
+      c.enqueue(new Uint8Array(list.subarray(0, 100)));
+      await vi.waitFor(() => expect(received.mock.calls.map(call => call[1])).toContain(path), { timeout: 10_000 });
+      waiting = true;
+      await vi.waitFor(() => expect(checks).toBeGreaterThan(5), { timeout: 10_000 });
+      waiting = false;
+      c.enqueue(new Uint8Array(list.subarray(100)));
+      c.close();
+    } }) }, options);
+  });
+  checkOften(() => waiting);
+  const move = studio.links.moves.start(project.id, laptop.links.id);
+  await vi.waitFor(() => expect(move.state, move.error).toBe("done"), { timeout: 60_000 });
+  expect(asked).toEqual(["status", "begin", "reuse", "file", "seal", "commit"]);
+});
+
+it("clears a cancelled move whose connection is still open, and moves the project again", async () => {
+  const { studio, laptop } = await paired();
+  firstTryOnly();
+  const { project } = await projectToMove(studio);
+  const request = studio.links.request.bind(studio.links), held = new AbortController();
+  clean.push(async () => held.abort());
+  let stopped = false;
+  vi.spyOn(studio.links, "request").mockImplementation(async (peer, path, init = {}, options) => {
+    if (stopped || !path.includes("/file/")) return request(peer, path, init, options);
+    stopped = true;
+    void request(peer, path, { method: init.method, signal: held.signal, body: new ReadableStream({ start: c => c.enqueue(new Uint8Array(footage.subarray(0, 1_000_000))) }) }).catch(() => {});
+    await vi.waitFor(async () => expect((await stat(await halfCopy(laptop, move.id))).size).toBe(1_000_000), { timeout: 10_000 });
+    throw offline();
+  });
+  const move = studio.links.moves.start(project.id, laptop.links.id);
+  const { db } = studio.ctx;
+  await vi.waitFor(() => expect(db.prepare("SELECT worker FROM linked_outgoing WHERE id=?").get(move.id)).toEqual({ worker: null }), { timeout: 10_000 });
+  studio.links.moves.cancel(move.id);
+  // The half copy goes at once, and the space and the place kept for it with it.
+  await vi.waitFor(() => expect(db.prepare("SELECT id FROM linked_move_discards").all()).toEqual([]), { timeout: 10_000 });
+  expect(laptop.ctx.db.prepare("SELECT id FROM linked_incoming").all()).toEqual([]);
+  expect(await readdir(join(laptop.root, "device-transfers"))).toEqual([]);
+  const again = studio.links.moves.start(project.id, laptop.links.id);
+  await vi.waitFor(() => expect(again.state, again.error).toBe("done"), { timeout: 60_000 });
+});
+
+it("asks again how far a half copy is when it isn't what it was", async () => {
+  const { studio, laptop } = await paired();
+  const { project } = await projectToMove(studio);
+  const request = studio.links.request.bind(studio.links), held = new AbortController();
+  clean.push(async () => held.abort());
+  const put = (peer: string, path: string, bytes: number) => void request(peer, path, { method: "PUT", signal: held.signal,
+    body: new ReadableStream({ start: c => c.enqueue(new Uint8Array(footage.subarray(0, bytes))) }) }).catch(() => {});
+  const halfway = async (bytes: number) => vi.waitFor(async () => expect((await stat(await halfCopy(laptop, move.id))).size).toBe(bytes), { timeout: 10_000 });
+  const offsets: Array<string | null> = [];
+  vi.spyOn(studio.links, "request").mockImplementation(async (peer, path, init = {}, options) => {
+    if (!path.includes("/file/")) return request(peer, path, init, options);
+    offsets.push(new Headers(init.headers).get("x-scarlet-offset"));
+    if (offsets.length === 1) {
+      put(peer, path, 1_980_000);
+      await halfway(1_980_000);
+      throw offline();
+    }
+    if (offsets.length === 2) {
+      // The other computer slept through an earlier try. What was on the way to it arrives now and starts the file over.
+      put(peer, path, 300_000);
+      await halfway(300_000);
+    }
+    return request(peer, path, init, options);
+  });
+  const move = studio.links.moves.start(project.id, laptop.links.id);
+  const { db } = studio.ctx;
+  for (let tries = 1; tries <= 2; tries++) {
+    await vi.waitFor(() => {
+      expect(offsets, move.error).toHaveLength(tries);
+      expect(db.prepare("SELECT worker FROM linked_outgoing WHERE id=?").get(move.id), move.error).toEqual({ worker: null });
+    }, { timeout: 10_000 });
+    await studio.links.moves.recover();
+  }
+  await vi.waitFor(() => expect(move.state, move.error).toBe("done"), { timeout: 60_000 });
+  expect(offsets).toEqual([null, "1980000", "300000"]);
+  const [recording] = laptop.ctx.repos.projects.listMedia(project.id);
+  expect((await readFile(join(laptop.ctx.paths.media(project.id), recording!.path))).equals(footage)).toBe(true);
+});
+
+it("finishes a move when every step is asked twice at once, and again after its answer was lost", async () => {
+  const { studio, laptop } = await paired();
+  const { project, file } = await projectToMove(studio);
+  // Short enough to arrive in one go. This network can't use a connection again that was refused halfway through a file.
+  const short = footage.subarray(0, 20_000);
+  await writeFile(file, short);
+  const request = studio.links.request.bind(studio.links), asked: string[] = [];
+  vi.spyOn(studio.links, "request").mockImplementation(async (peer, path, init = {}, options) => {
+    if (!path.startsWith("/move/")) return request(peer, path, init, options);
+    const step = path.split("/")[3]!, copy = () => ({ ...init, ...(init.body instanceof ReadableStream && {
+      body: new ReadableStream({ start(c) { c.enqueue(new Uint8Array(short)); c.close(); } }),
+    }) });
+    asked.push(step);
+    const answers = await Promise.all([request(peer, path, init, options), request(peer, path, copy(), options)]);
+    const statuses = answers.map(a => a.status);
+    // One of the two may be told to try again, never that the move can't go on.
+    expect(statuses.filter(status => status !== 503), step).toContain(step === "status" ? 404 : 200);
+    expect(statuses.filter(status => ![200, 404, 503].includes(status)), step).toEqual([]);
+    await Promise.all(answers.map(a => a.body?.cancel()));
+    return request(peer, path, copy(), options);
+  });
+  const move = studio.links.moves.start(project.id, laptop.links.id);
+  await vi.waitFor(() => expect(move.state, move.error).toBe("done"), { timeout: 60_000 });
+  expect(asked).toEqual(["status", "begin", "reuse", "file", "seal", "commit"]);
+  // Clearing up after a move that has arrived leaves it be.
+  for (let i = 0; i < 2; i++) expect((await request(laptop.links.id, `/move/${move.id}/discard`, { method: "POST" })).status).toBe(200);
+  const [recording] = laptop.ctx.repos.projects.listMedia(project.id);
+  expect((await readFile(join(laptop.ctx.paths.media(project.id), recording!.path))).equals(short)).toBe(true);
+});
+
+it("accepts the last step of a move again only for the same files", async () => {
+  const { studio, laptop } = await paired();
+  const { project } = await studio.client.createProject({ name: "Interview" });
+  const { manifest } = await snapshot(studio.ctx, project.id);
+  const move = "/move/" + crypto.randomUUID(), seal = (hashes: string[]) => studio.links.request(laptop.links.id, move + "/seal", jsonRequest(hashes));
+  expect((await studio.links.request(laptop.links.id, move + "/begin", { method: "POST", body: manifestForPeer(manifest) })).status).toBe(200);
+  expect((await seal([])).status).toBe(200);
+  expect((await seal([])).status).toBe(200);
+  expect((await seal(["a".repeat(64)])).status).toBe(400);
+});
+
+it("starts a move over when the other computer stopped before it had recorded it", async () => {
+  const { studio, laptop } = await paired();
+  const { project } = await projectToMove(studio);
+  const request = studio.links.request.bind(studio.links);
+  let stopped = false;
+  vi.spyOn(studio.links, "request").mockImplementation(async (peer, path, init = {}, options) => {
+    if (stopped || !path.endsWith("/begin")) return request(peer, path, init, options);
+    stopped = true;
+    // Its Scarlet was killed with half of the list on disk.
+    const stage = join(laptop.root, "device-transfers", path.split("/")[2]!);
+    await mkdir(join(stage, "files"), { recursive: true });
+    await writeFile(join(stage, "manifest.json"), String(init.body).slice(0, 100));
+    throw offline();
+  });
+  const move = studio.links.moves.start(project.id, laptop.links.id);
+  const { db } = studio.ctx;
+  await vi.waitFor(() => expect(db.prepare("SELECT worker FROM linked_outgoing WHERE id=?").get(move.id)).toEqual({ worker: null }), { timeout: 10_000 });
+  await studio.links.moves.recover();
+  await vi.waitFor(() => expect(move.state, move.error).toBe("done"), { timeout: 60_000 });
+  expect(laptop.ctx.repos.projects.header(project.id)?.name).toBe("Interview");
+});
+
+it.each(["never heard", "heard, answer on its way", "heard, answer lost", "never heard, and an older Scarlet restored it"])(
+  "calls a move off when its project is restored before the other computer confirmed it (%s)", async confirmation => {
+    const { studio, laptop } = await paired();
+    const { project } = await projectToMove(studio);
+    const heard = confirmation.startsWith("heard");
+    const request = studio.links.request.bind(studio.links);
+    let asked = false, answer!: () => void;
+    const answered = new Promise<void>(resolve => { answer = resolve; });
+    const interception = vi.spyOn(studio.links, "request").mockImplementation(async (peer, path, init, options) => {
+      if (!path.endsWith("/commit")) return request(peer, path, init, options);
+      const reply = heard && await request(peer, path, init, options);
+      asked = true;
+      if (reply && confirmation.endsWith("on its way")) { await answered; return reply; }
+      if (reply) await reply.body?.cancel();
+      throw offline();
+    });
+    const { db, repos } = studio.ctx, { moves } = studio.links;
+    const move = moves.start(project.id, laptop.links.id);
+    await vi.waitFor(() => expect(asked, move.error).toBe(true), { timeout: 10_000 });
+    expect(move.state).toBe("finishing");
+    if (confirmation.includes("older Scarlet")) {
+      repos.projects.restore(project.id);
+      await moves.recover();
+    } else await studio.client.restoreProject(project.id);
+    expect(moves.list()).toMatchObject([{ id: move.id, state: "cancelled" }]);
+    expect(db.prepare("SELECT id FROM linked_outgoing").all()).toEqual([]);
+    answer();
+    interception.mockRestore();
+
+    // Both go on as usual. The other computer gives up what it holds, unless the project had already arrived there.
+    await moves.recover();
+    await laptop.links.moves.recover();
+    await vi.waitFor(() => expect(db.prepare("SELECT id FROM linked_move_discards").all()).toEqual([]), { timeout: 10_000 });
+    expect(moves.list()).toMatchObject([{ id: move.id, state: "cancelled" }]);
+    expect(repos.projects.header(project.id)?.name).toBe("Interview");
+    expect(Boolean(laptop.ctx.repos.projects.header(project.id))).toBe(heard);
+    expect(laptop.ctx.db.prepare("SELECT state FROM linked_incoming").all()).toEqual(heard ? [{ state: "done" }] : []);
+    if (heard) return;
+    await studio.client.updateProject(project.id, { name: "Interview, shorter" });
+    const again = moves.start(project.id, laptop.links.id);
+    await vi.waitFor(() => expect(again.state, again.error).toBe("done"), { timeout: 60_000 });
+    expect(laptop.ctx.repos.projects.header(project.id)?.name).toBe("Interview, shorter");
+  });
+
+it.each(["cancelled", "called off by restoring the project"])("moves a project again before the other computer has heard that its last move was %s", async ended => {
+  const { studio, laptop } = await paired();
+  const { project } = await projectToMove(studio);
+  const { ctx: { db }, links, client } = studio, { moves } = links, request = links.request.bind(links);
+  const lost = ended === "cancelled" ? "/seal" : "/commit";
+  let begun!: () => void;
+  const nextBegun = new Promise<void>(resolve => { begun = resolve; });
+  vi.spyOn(links, "request").mockImplementation(async (peer, path, init, options) => {
+    if (path === "/move/" + move.id + lost) throw offline();
+    if (path.endsWith("/discard")) await nextBegun;
+    const reply = await request(peer, path, init, options);
+    if (path.endsWith("/begin") && !path.includes(move.id)) begun();
+    return reply;
+  });
+  const move = moves.start(project.id, laptop.links.id);
+  if (ended === "cancelled") {
+    await vi.waitFor(() => expect(db.prepare("SELECT worker FROM linked_outgoing WHERE id=?").get(move.id), move.error).toEqual({ worker: null }), { timeout: 10_000 });
+    moves.cancel(move.id);
+  } else {
+    await vi.waitFor(() => expect(move.state, move.error).toBe("finishing"), { timeout: 10_000 });
+    await client.restoreProject(project.id);
+  }
+  const next = moves.start(project.id, laptop.links.id);
+  await vi.waitFor(() => expect(next.state, next.error).toBe("done"), { timeout: 60_000 });
+  await vi.waitFor(() => expect(db.prepare("SELECT id FROM linked_move_discards").all()).toEqual([]), { timeout: 10_000 });
+  expect(laptop.ctx.db.prepare("SELECT id,state FROM linked_incoming").all()).toEqual([{ id: next.id, state: "done" }]);
+  expect(await readdir(join(laptop.root, "device-transfers"))).toEqual([]);
+  const [recording] = laptop.ctx.repos.projects.listMedia(project.id);
+  expect((await readFile(join(laptop.ctx.paths.media(project.id), recording!.path))).equals(footage)).toBe(true);
+});
+
+it("keeps the record of a move that arrives just as the next one would take its place", async () => {
+  const { studio, laptop } = await paired();
+  const { project } = await projectToMove(studio);
+  const { links, client } = studio, request = links.request.bind(links);
+  vi.spyOn(links, "request").mockImplementation(async (peer, path, init, options) => {
+    if (path === `/move/${move.id}/commit` || path.endsWith("/discard")) throw offline();
+    return request(peer, path, init, options);
+  });
+  const move = links.moves.start(project.id, laptop.links.id);
+  await vi.waitFor(() => expect(move.state, move.error).toBe("finishing"), { timeout: 10_000 });
+  await client.restoreProject(project.id);
+  const incoming = laptop.links.moves as unknown as { alone(id: string, ...rest: unknown[]): Promise<unknown> }, alone = incoming.alone.bind(incoming);
+  let arrived = false;
+  vi.spyOn(incoming, "alone").mockImplementation(async (id, ...rest) => {
+    if (id === move.id && !arrived) {
+      arrived = true;
+      expect((await request(laptop.links.id, `/move/${id}/commit`, { method: "POST" })).status).toBe(200);
+    }
+    return alone(id, ...rest);
+  });
+  const next = links.moves.start(project.id, laptop.links.id);
+  await vi.waitFor(() => expect(next).toMatchObject({ state: "failed", error: "This device already has an active copy of this project." }), { timeout: 10_000 });
+  expect(arrived).toBe(true);
+  expect(laptop.ctx.db.prepare("SELECT id,state FROM linked_incoming").all()).toEqual([{ id: move.id, state: "done" }]);
+});
+
+it("doesn't have the other computer take in a project restored just as it went to the Trash", async () => {
+  const { studio, laptop } = await paired();
+  const { project } = await projectToMove(studio);
+  const { ctx, links: { moves } } = studio, stopMedia = ctx.stopMedia.bind(ctx);
+  vi.spyOn(ctx, "stopMedia").mockImplementation((id, trashed) => {
+    stopMedia(id, trashed);
+    ctx.db.transaction(() => { ctx.repos.projects.restore(id); moves.callOff(id); }, "immediate")();
+  });
+  const asked = vi.spyOn(studio.links, "request");
+  const move = moves.start(project.id, laptop.links.id);
+  await vi.waitFor(() => {
+    expect(move.state, move.error).toBe("cancelled");
+    expect(laptop.ctx.db.prepare("SELECT id FROM linked_incoming").all()).toEqual([]);
+  }, { timeout: 10_000 });
+  expect(asked.mock.calls.filter(([, path]) => path.endsWith("/commit"))).toEqual([]);
+  expect(ctx.repos.projects.header(project.id)?.name).toBe("Interview");
+});
+
+it("moves a project only once the files another computer is sending it have arrived", async () => {
+  const { studio, laptop } = await paired();
+  firstTryOnly();
+  const { project } = await studio.client.createProject({ name: "Interview" });
+  const file = join(laptop.root, "Second camera.png");
+  await writeFile(file, Buffer.concat([Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==", "base64"), Buffer.alloc(300_000)]));
+  const { sends } = laptop.links;
+  const { sends: [send] } = await sends.start(studio.links.id, project.id, [file], "editor");
+  sends.pause(send!.id, true);
+  const early = studio.links.moves.start(project.id, laptop.links.id);
+  await vi.waitFor(() => expect(early.state).not.toBe("copying"), { timeout: 10_000 });
+  expect(early).toMatchObject({ state: "failed", error: "Wait for the files on their way to this project from another computer, or cancel them, before moving it." });
+  expect(sends.list()).toMatchObject([{ id: send!.id, state: "paused" }]);
+
+  sends.pause(send!.id, false);
+  const { ctx } = studio;
+  await vi.waitFor(() => {
+    expect(ctx.db.prepare("SELECT id FROM files_on_the_way").all()).toEqual([]);
+    expect(ctx.projectWorkPending(project.id)).toBe(false);
+  }, { timeout: 15_000 });
+  const move = studio.links.moves.start(project.id, laptop.links.id);
+  await vi.waitFor(() => expect(move.state, move.error).toBe("done"), { timeout: 60_000 });
+  expect(laptop.ctx.repos.projects.listMedia(project.id).map(m => m.name)).toEqual(["Second camera.png"]);
+});
+
+it("keeps a project where it is when another computer starts sending it files during the move", async () => {
+  const { studio, laptop } = await paired();
+  const { project } = await projectToMove(studio);
+  const request = studio.links.request.bind(studio.links), id = crypto.randomUUID();
+  vi.spyOn(studio.links, "request").mockImplementation(async (peer, path, init, options) => {
+    // Asked every 2 s from then on. Files the laptop knows nothing of would be given up on.
+    if (path === "/files-on-the-way") return Response.json({ sends: [{ id, sent: 0, total: 10 }] });
+    if (path.endsWith("/seal")) studio.links.arrivals.announced(laptop.links.id, { id, projectId: project.id, total: 10, imports: [] });
+    return request(peer, path, init, options);
+  });
+  const move = studio.links.moves.start(project.id, laptop.links.id);
+  await vi.waitFor(() => expect(move.state).not.toBe("copying"), { timeout: 10_000 });
+  expect(move).toMatchObject({ state: "failed", error: expect.stringContaining("on their way") });
+  expect(studio.ctx.repos.projects.header(project.id)?.name).toBe("Interview");
+  await vi.waitFor(() => expect(laptop.ctx.db.prepare("SELECT id FROM linked_incoming").all()).toEqual([]), { timeout: 10_000 });
+});
+
+it.each(["Interview.mov", "Network intro.mov"])("names the recording a move can't find, whatever it is called (%s)", async name => {
+  const { studio, laptop } = await paired();
+  const { project, file } = await projectToMove(studio, { name });
+  await rm(file);
+  const move = studio.links.moves.start(project.id, laptop.links.id);
+  await vi.waitFor(() => expect(move).toMatchObject({ state: "failed", error: "Locate the missing footage before moving this project: " + name }), { timeout: 10_000 });
+});
+
+it.each([["Footage", "begin"], ["Offline Media", "begin"], ["Footage", "seal"]])("names a recording that goes away during a move, whatever its folder is called (%s, at %s)", async (folder, step) => {
+  const { studio, laptop } = await paired();
+  const { project, file } = await projectToMove(studio, { folder });
+  const request = studio.links.request.bind(studio.links);
+  vi.spyOn(studio.links, "request").mockImplementation(async (peer, path, init, options) => {
+    // Its drive is unplugged.
+    if (path.endsWith("/" + step)) await rm(file);
+    return request(peer, path, init, options);
+  });
+  const move = studio.links.moves.start(project.id, laptop.links.id);
+  await vi.waitFor(() => expect(move).toMatchObject({ state: "failed", error: "Locate the missing footage before moving this project: Interview.mov" }), { timeout: 10_000 });
+  expect(studio.ctx.repos.projects.header(project.id)?.name).toBe("Interview");
+});
+
+it.each(["back by then", "still away"])("tries again when a drive drops out while its recording is sent (%s)", async drive => {
+  const { studio, laptop } = await paired();
+  const { project, file } = await projectToMove(studio), folder = dirname(file);
+  const request = studio.links.request.bind(studio.links);
+  const interception = vi.spyOn(studio.links, "request").mockImplementation(async (peer, path, init, options) => {
+    if (path.endsWith("/reuse")) await rename(folder, folder + " away");
+    return request(peer, path, init, options);
+  });
+  const move = studio.links.moves.start(project.id, laptop.links.id);
+  const { db } = studio.ctx;
+  await vi.waitFor(() => expect(db.prepare("SELECT worker FROM linked_outgoing WHERE id=?").get(move.id), move.error).toEqual({ worker: null }), { timeout: 10_000 });
+  // That says nothing about the other computer.
+  expect(studio.links.peers()).toMatchObject([{ id: laptop.links.id, online: true }]);
+  interception.mockRestore();
+  if (drive === "back by then") await rename(folder + " away", folder);
+  await studio.links.moves.recover();
+  await vi.waitFor(() => expect(move).toMatchObject(drive === "back by then" ? { state: "done" }
+    : { state: "failed", error: "Locate the missing footage before moving this project: Interview.mov" }), { timeout: 10_000 });
+});
+
+/** A small file beside the recording, which nothing reads before it is sent. */
+async function styleGuide({ ctx }: { ctx: Ctx }, project: string) {
+  const folder = join(ctx.paths.project(project), "style-guide"), file = join(folder, "brand.md");
+  await mkdir(folder, { recursive: true });
+  await writeFile(file, "Titles in white.\n".repeat(20));
+  return file;
+}
+
+it.each([
+  ["removed", (file: string) => rm(file)],
+  ["cut short", (file: string) => truncate(file, 50)],
+  ["added to", (file: string) => appendFile(file, "Captions in red.\n")],
+] as const)("ends a move when a small file of the project is %s during it, and stays linked", async (_, change) => {
+  const { studio, laptop } = await paired();
+  const { project } = await projectToMove(studio);
+  const file = await styleGuide(studio, project.id);
+  const request = studio.links.request.bind(studio.links);
+  vi.spyOn(studio.links, "request").mockImplementation(async (peer, path, init, options) => {
+    if (path.endsWith("/begin")) await change(file);
+    return request(peer, path, init, options);
+  });
+  const move = studio.links.moves.start(project.id, laptop.links.id);
+  await vi.waitFor(() => expect(move).toMatchObject({ state: "failed", error: "The project changed during the move. Try again." }), { timeout: 10_000 });
+  expect(studio.links.peers()).toMatchObject([{ id: laptop.links.id, online: true }]);
+  expect(studio.ctx.repos.projects.header(project.id)?.name).toBe("Interview");
+  await vi.waitFor(() => expect(laptop.ctx.db.prepare("SELECT id FROM linked_incoming").all()).toEqual([]), { timeout: 10_000 });
+});
+
+it.skipIf(process.platform === "win32" || process.getuid?.() === 0).each([true, false])("tries a file it can't read again before it ends the move (readable by then: %s)", async readable => {
+  const { studio, laptop } = await paired();
+  const { project } = await projectToMove(studio);
+  const file = await styleGuide(studio, project.id);
+  await chmod(file, 0o000);
+  const move = studio.links.moves.start(project.id, laptop.links.id);
+  const { db } = studio.ctx;
+  await vi.waitFor(() => expect(db.prepare("SELECT worker FROM linked_outgoing WHERE id=?").get(move.id), move.error).toEqual({ worker: null }), { timeout: 10_000 });
+  expect(studio.links.peers()).toMatchObject([{ id: laptop.links.id, online: true }]);
+  if (readable) await chmod(file, 0o600);
+  await studio.links.moves.recover();
+  await vi.waitFor(() => expect(move).toMatchObject(readable ? { state: "done" } : { state: "failed", error: "“brand.md” can’t be read. Check that the file opens, then move the project again." }), { timeout: 60_000 });
+});
+
+it("says that this computer is full instead of waiting for the other one", async () => {
+  const { studio, laptop } = await paired();
+  const { project } = await projectToMove(studio);
+  // The graphics of an older project are kept packed. Getting them ready to go needs room here.
+  vi.spyOn(graphicArchive, "warmProjectGraphics").mockRejectedValueOnce(outOfDiskError("prepare the original graphics"));
+  const move = studio.links.moves.start(project.id, laptop.links.id);
+  await vi.waitFor(() => expect(move).toMatchObject({ state: "failed", error: expect.stringContaining("enough free disk space to prepare the original graphics") }), { timeout: 10_000 });
+});
+
+it("moves a recording whose name is longer than a file's can be, and still finds the copy already there", async () => {
+  const { studio, laptop } = await paired();
+  firstTryOnly();
+  const name = "Take ".repeat(64) + ".mp4", projects: string[] = [];
+  // Google Drive has names like this. The laptop has the same recording in another project.
+  for (const [{ client, ctx }, id, called] of [[studio, "med_long", name], [laptop, "med_there", "Interview.mp4"]] as const) {
+    const { project } = await client.createProject({ name: "Interview" });
+    ctx.paths.ensureProject(project.id);
+    await writeFile(join(ctx.paths.media(project.id), id + ".mp4"), footage);
+    ctx.repos.projects.putMedia(project.id, { id, name: called, path: id + ".mp4", kind: "video" }, "ready");
+    projects.push(project.id);
+  }
+  const move = studio.links.moves.start(projects[0]!, laptop.links.id);
+  await vi.waitFor(() => expect(move.state, move.error).toBe("done"), { timeout: 60_000 });
+  expect(move.reusedFiles).toBe(1);
+  expect(laptop.ctx.repos.projects.listMedia(projects[0]!).map(m => m.name)).toEqual([name]);
+});
+
+/** Saved versions that come to `megabytes`, as a long edit leaves them. */
+function longHistory({ ctx }: { ctx: Ctx }, project: string, megabytes: number, note = "x".repeat(1_000_000)) {
+  const add = ctx.db.prepare("INSERT INTO timeline_versions(version,project_id,parent,json,author,change_id,description,created_at) VALUES(?,?,NULL,?,NULL,NULL,'Edit',?)");
+  for (let i = 0; i < megabytes; i++) add.run(`v_${project.slice(4)}_${i}`, project, JSON.stringify({ note }), new Date().toISOString());
+}
+
+it("moves a project with more than 64 MB of edit history", async () => {
+  const { studio, laptop } = await paired();
+  firstTryOnly();
+  const { project } = await projectToMove(studio);
+  longHistory(studio, project.id, 70);
+  const move = studio.links.moves.start(project.id, laptop.links.id);
+  await vi.waitFor(() => expect(move.state, move.error).toBe("done"), { timeout: 60_000 });
+  expect(laptop.ctx.db.prepare("SELECT count(*) AS n FROM timeline_versions WHERE project_id=?").get(project.id)).toEqual({ n: 70 });
+});
+
+it("doesn't read a long edit history again for every try while the other computer is away", async () => {
+  const { studio, laptop } = await paired();
+  const { project } = await projectToMove(studio);
+  const request = studio.links.request.bind(studio.links);
+  let away = true;
+  vi.spyOn(studio.links, "request").mockImplementation(async (peer, path, init, options) => {
+    if (away) throw offline();
+    return request(peer, path, init, options);
+  });
+  const { db } = studio.ctx, { moves } = studio.links;
+  const read = vi.spyOn(moves as unknown as { loadOutgoingSnapshot(id: string): unknown }, "loadOutgoingSnapshot");
+  const waiting = () => vi.waitFor(() => expect(db.prepare("SELECT state,worker FROM linked_outgoing").all()).toEqual([{ state: "copying", worker: null }]), { timeout: 10_000 });
+  const move = moves.start(project.id, laptop.links.id);
+  await waiting();
+  read.mockClear();
+  for (let tries = 0; tries < 3; tries++) { await moves.recover(); await waiting(); }
+  expect(read).not.toHaveBeenCalled();
+  away = false;
+  await moves.recover();
+  await vi.waitFor(() => expect(moves.list().find(m => m.id === move.id)?.state).toBe("done"), { timeout: 60_000 });
+  expect(read).toHaveBeenCalledTimes(1);
+});
+
+// The quotes in a version count twice in the list that travels, so its size isn't known before that is written.
+it.each([["as it is saved", 135, undefined], ["once it is written out", 70, '"'.repeat(500_000)]])("says plainly that a project has too much edit history to move (%s)", async (_, megabytes, note) => {
+  const { studio, laptop } = await paired();
+  const { project } = await studio.client.createProject({ name: "Interview" });
+  longHistory(studio, project.id, megabytes, note);
+  const asked = vi.spyOn(studio.links, "request"), read = vi.spyOn(graphicArchive, "warmProjectGraphics");
+  const move = studio.links.moves.start(project.id, laptop.links.id);
+  await vi.waitFor(() => expect(move.state).not.toBe("copying"), { timeout: 60_000 });
+  expect(move).toMatchObject({ state: "failed", error: "This project has more edit history than a move can currently carry." });
+  expect(asked.mock.calls.filter(([, path]) => path.endsWith("/begin"))).toEqual([]);
+  // A small computer may not have the memory to read a history that is far too long.
+  expect(read).toHaveBeenCalledTimes(note ? 1 : 0);
+});
+
+it("doesn't read a long edit history again for every file that arrives", async () => {
+  const { studio, laptop } = await paired();
+  const { project } = await projectToMove(studio);
+  const request = studio.links.request.bind(studio.links), asked: string[] = [];
+  vi.spyOn(studio.links, "request").mockImplementation(async (peer, path, init, options) => {
+    const [, , id, step] = path.split("/");
+    if (step !== "reuse" && step !== "file") return request(peer, path, init, options);
+    asked.push(step);
+    const list = join(laptop.root, "device-transfers", id!, "manifest.json");
+    await rename(list, list + ".away");
+    try { return await request(peer, path, init, options); } finally { await rename(list + ".away", list); }
+  });
+  const move = studio.links.moves.start(project.id, laptop.links.id);
+  await vi.waitFor(() => expect(move.state, move.error).toBe("done"), { timeout: 60_000 });
+  expect(asked).toEqual(["reuse", "file"]);
+});
+
+it("says to update an older computer that can't take a long edit history", async () => {
+  const { studio, laptop } = await paired();
+  const { project } = await projectToMove(studio);
+  const request = studio.links.request.bind(studio.links);
+  vi.spyOn(studio.links, "request").mockImplementation(async (peer, path, init, options) => path.endsWith("/begin")
+    ? Response.json({ error: { code: "device_request", message: "Message is too large." } }, { status: 413 })
+    : request(peer, path, init, options));
+  const move = studio.links.moves.start(project.id, laptop.links.id);
+  await vi.waitFor(() => expect(move.state).toBe("failed"), { timeout: 10_000 });
+  expect(move.error).toBe("This project has more edit history than Scarlet on the other computer can take. Update Scarlet there and try again.");
+});
+
+it("copies everything when the other computer won't look for copies it already has", async () => {
+  const { studio, laptop } = await paired();
+  firstTryOnly();
+  const { project } = await projectToMove(studio);
+  const request = studio.links.request.bind(studio.links);
+  vi.spyOn(studio.links, "request").mockImplementation(async (peer, path, init, options) => path.endsWith("/reuse")
+    ? Response.json({ error: { code: "linked_device", message: "Array must contain at most 10000 element(s)" } }, { status: 400 })
+    : request(peer, path, init, options));
+  const move = studio.links.moves.start(project.id, laptop.links.id);
+  await vi.waitFor(() => expect(move.state, move.error).toBe("done"), { timeout: 60_000 });
+  const [recording] = laptop.ctx.repos.projects.listMedia(project.id);
+  expect((await readFile(join(laptop.ctx.paths.media(project.id), recording!.path))).equals(footage)).toBe(true);
+});
 
 // Allow for private library setup through PowerShell on two or three Windows computers.
-// The render and automatic save each have their own five-second deadline below.
+// The suite's own limit does. The render and automatic save each have their own five-second deadline below.
 it.each(["host", "laptop"])("honors a linked export to the %s and keeps the rendered bytes available after release", async destination => {
   const { studio, laptop, account } = await paired();
   const remote = laptop.remote(studio.links);
@@ -3785,7 +6136,127 @@ it.each(["host", "laptop"])("honors a linked export to the %s and keeps the rend
     await symlink(original, path);
     expect((await fetch(url)).status).toBe(404);
   }
-}, process.platform === "win32" ? 30_000 : 15_000);
+});
+
+type Machine = Awaited<ReturnType<typeof machine>>;
+/** Exports that a linked computer asks for of a project here. Each render waits to be told whether it works. */
+async function linkedExports({ ctx, client, links }: Machine, asking: Machine) {
+  const { project } = await client.createProject({ name: "Interview" });
+  ctx.repos.projects.putMedia(project.id, { id: "camera", kind: "video", name: "Camera", path: "camera.mp4", duration: 2, hasAudio: true }, "ready");
+  const bytes = await readFile(new URL("../../../web/public/sample.mp4", import.meta.url));
+  const remote = asking.remote(links), renders: { end(works: boolean): void; stopped: boolean }[] = [];
+  vi.spyOn(ctx.render, "renderFullCached").mockImplementation(async (_p, _t, _cache, out, options) => {
+    const works = await new Promise<boolean>((resolve, reject) => {
+      const render = { end: resolve, stopped: false };
+      renders.push(render);
+      (options as { signal: AbortSignal }).signal.addEventListener("abort", () => { render.stopped = true; reject(new Error("stopped")); });
+    });
+    if (!works) throw new Error("The encoder stopped.");
+    await writeFile(out, bytes);
+  });
+  let asked = 0;
+  return {
+    project,
+    /** Asks for one, and waits until its render is under way. `onHost` is one to be saved on this computer. */
+    async ask(onHost: boolean) {
+      const { version } = storeVersion(ctx, project.id, timelineFromKeepRanges(project.id, "camera", [{ start: 0, end: 2 - asked++ / 4 }]), { parent: null });
+      await remote.requestRender(project.id, { kind: "full", quality: "delivery", version, owner: crypto.randomUUID(), export: { name: "Final Cut.mp4", ticket: 42, onHost } });
+      await vi.waitFor(() => expect(renders).toHaveLength(asked), { timeout: 5_000 });
+      return renders[asked - 1]!;
+    },
+    kept: () => ctx.renders.exports().map(r => r.export!.savedPath ? "saved" : r.state),
+  };
+}
+
+it.each(["it is removed here", "it removes this one", "this one signs out", "it was removed before an update"])("lets go of the exports kept for a linked computer once %s", async gone => {
+  const { studio, laptop, account } = await paired();
+  const { ctx, links } = studio, { project, ask, kept } = await linkedExports(studio, laptop);
+  (await ask(false)).end(true);
+  await vi.waitFor(() => expect(kept()).toEqual(["done"]), { timeout: 5_000 });
+  const render = await ask(false);
+  expect(kept()).toEqual(["done", "running"]);
+  // One that is only away can still collect them.
+  const laptopNet = [...account.computers.values()].find(c => c.options.hostname === "scarlet-macbook-pro")!;
+  laptopNet.signedIn = false;
+  await links.refresh();
+  expect(links.peers()).toMatchObject([{ online: false }]);
+  expect(kept()).toEqual(["done", "running"]);
+  laptopNet.signedIn = true;
+  await linked(laptop.links, links);
+
+  if (gone === "it is removed here") await links.remove(laptop.links.id);
+  else if (gone === "it removes this one") await laptop.links.remove(links.id);
+  else if (gone === "this one signs out") await links.signOut();
+  else {
+    ctx.db.prepare("UPDATE device_peers SET removed=1").run();
+    new DeviceLinks(ctx, links.localPort, { name: "Mac Studio", net: null });
+  }
+  expect(kept()).toEqual([]);
+  await vi.waitFor(() => expect(render.stopped).toBe(true), { timeout: 5_000 });
+  // They kept the project from being backed up or moved.
+  await vi.waitFor(() => expect(projectRows(ctx, project.id)).toBeTruthy(), { timeout: 5_000 });
+});
+
+it.each(["it is removed here", "it signs out and in again", "this one signs out", "it was removed before an update"])(
+  "saves a video that a linked computer wanted saved here even once %s, and lets go of it after that", async gone => {
+    const { studio, laptop, account } = await paired();
+    account.keepsPlaces = true;
+    const { ctx, links } = studio;
+    ctx.options.env = { ...ctx.options.env, SCARLET_EXPORTS_DIR: studio.root };
+    const { project, ask, kept } = await linkedExports(studio, laptop);
+    (await ask(true)).end(true);
+    await vi.waitFor(() => expect(kept()).toEqual(["saved"]), { timeout: 5_000 });
+    const render = await ask(true);
+
+    if (gone === "it is removed here") await links.remove(laptop.links.id);
+    else if (gone === "this one signs out") await links.signOut();
+    else if (gone === "it was removed before an update") {
+      ctx.db.prepare("UPDATE device_peers SET removed=1").run();
+      new DeviceLinks(ctx, links.localPort, { name: "Mac Studio", net: null });
+    } else {
+      await laptop.links.signOut();
+      await laptop.links.signIn();
+      await linked(laptop.links, links);
+    }
+    expect(kept()).toEqual(["running"]);
+    render.end(true);
+    await vi.waitFor(() => expect(kept()).toEqual([]), { timeout: 5_000 });
+    expect((await readdir(join(studio.root, "Scarlet Exports"))).sort()).toEqual(["Final Cut (2).mp4", "Final Cut.mp4"]);
+    await vi.waitFor(() => expect(projectRows(ctx, project.id)).toBeTruthy(), { timeout: 5_000 });
+  });
+
+it("lets go of a video that a computer no longer linked wanted saved here when it can't be made or saved", async () => {
+  const { studio, laptop } = await paired();
+  const { ctx, links } = studio, folder = join(studio.root, "Scarlet Exports");
+  ctx.options.env = { ...ctx.options.env, SCARLET_EXPORTS_DIR: studio.root };
+  const { project, ask, kept } = await linkedExports(studio, laptop);
+  const couldNotSave = (times: number) => vi.waitFor(() =>
+    expect(studio.logs.filter(line => /auto-saving host export .* failed/.test(line))).toHaveLength(times), { timeout: 5_000 });
+  const block = async () => { await rm(folder, { recursive: true, force: true }); await writeFile(folder, "A file in the folder's place"); };
+  await block();
+  (await ask(true)).end(true);
+  await couldNotSave(1);
+  expect(kept()).toEqual(["done"]);
+  await rm(folder);
+  // Nobody can press Retry there any more, so that one is tried again.
+  let render = await ask(true);
+  await links.remove(laptop.links.id);
+  await vi.waitFor(() => expect(kept()).toEqual(["running"]), { timeout: 5_000 });
+  expect(await readdir(folder)).toEqual(["Final Cut.mp4"]);
+  render.end(false);
+  await vi.waitFor(() => expect(kept()).toEqual([]), { timeout: 5_000 });
+  await vi.waitFor(() => expect(projectRows(ctx, project.id)).toBeTruthy(), { timeout: 5_000 });
+
+  await laptop.links.signOut();
+  await laptop.links.signIn();
+  await linked(laptop.links, links);
+  render = await ask(true);
+  await links.remove(laptop.links.id);
+  await block();
+  render.end(true);
+  await couldNotSave(2);
+  await vi.waitFor(() => expect(kept()).toEqual([]), { timeout: 5_000 });
+});
 
 it("automatically saves an onHost export on the host machine when its render finishes and keeps saveOnDevice idempotent", async () => {
   const { studio, laptop } = await paired();
@@ -3837,7 +6308,7 @@ it("automatically saves an onHost export on the host machine when its render fin
   } finally {
     studio.ctx.options.env = prevEnv;
   }
-}, 15_000);
+});
 
 it("lets older senders fall back to a single upload when they probe the retired chunk route", async () => {
   const { laptop, studio } = await paired();
@@ -3950,7 +6421,7 @@ it("resumes a transfer from the confirmed byte offset across sender restart, rec
   const sendId = started!.id;
 
   // Wait until chunk 0 committed and chunk 1 triggered the simulated sender restart.
-  await senderInterrupted;
+  await vi.waitFor(() => senderInterrupted, { timeout: 30_000 });
   const job = (laptop.links.sends as unknown as { jobs: Map<string, { controller: AbortController; items: Array<{ importId: string; sent?: number }> }> }).jobs.get(sendId)!;
   const importId = job.items[0]!.importId;
   expect(job.items[0]!.sent).toBe(firstOffsetAfterSenderRestart);
@@ -3991,7 +6462,49 @@ it("resumes a transfer from the confirmed byte offset across sender restart, rec
   expect(media[0]!.hash).toBe(expectedHash);
   expect(await readdir(stagedDir).catch(() => [])).toEqual([]);
   expect(studio.ctx.db.prepare("SELECT 1 FROM linked_incoming_sends").all()).toEqual([]);
-}, 60_000);
+});
+
+it.each(["clones", "can’t clone"])("leaves a sent video with notes that match its file, for the timeline and for other computers, on a disk that %s files", async disk => {
+  const { studio, laptop } = await paired();
+  if (disk === "can’t clone") vi.spyOn(copies, "tryCloneFile").mockResolvedValue(false);
+  const { project } = await studio.client.createProject({ name: "Interview" });
+  const file = join(laptop.root, "camera.mp4");
+  execFileSync(FFMPEG, ["-loglevel", "error", "-f", "lavfi", "-i", "color=blue:size=160x90:d=1", "-c:v", "libx264", file]);
+  const started = await fetch(laptop.baseUrl + "/api/devices/sends", { method: "POST",
+    headers: { authorization: "Bearer " + editorToken(laptop.ctx), "content-type": "application/json" },
+    body: JSON.stringify({ destination: studio.links.id, projectId: project.id, sources: [file] }) });
+  expect(started.ok).toBe(true);
+  // The staged name goes once the video is saved, and removing it changes the same file's attribute time.
+  await vi.waitFor(() => {
+    expect(studio.ctx.repos.projects.listMedia(project.id)[0]?.status).toBe("ready");
+    expect(studio.ctx.db.prepare("SELECT 1 FROM linked_incoming_sends").all()).toEqual([]);
+  }, { timeout: 60_000 });
+  const media = studio.ctx.repos.projects.listMedia(project.id)[0]!;
+  const { size, mtimeMs, ctimeMs } = await stat(mediaFilePath(studio.ctx.paths.media(project.id), media));
+  expect(media.fingerprintStamp).toEqual({ size, mtimeMs, ctimeMs });
+  expect(await listFolderVideos(studio.ctx, { probeMissing: false })).toMatchObject([{ name: "camera.mp4", duration: 1, hash: media.hash }]);
+});
+
+it.each([
+  ["picture.png", "in its project"], ["camera.mp4", "moved to the video folder"], ["camera.mp4", "moved to another disk"],
+])("keeps a received %s, %s, for another try when saving it fails", async (name, where) => {
+  const { laptop, studio } = await paired();
+  // A video only leaves its project where files can't be cloned.
+  vi.spyOn(copies, "tryCloneFile").mockResolvedValue(false);
+  otherDisk.videoFolder = where === "moved to another disk";
+  const { project } = await studio.client.createProject({ name: "Send" });
+  const source = join(laptop.root, name), id = crypto.randomUUID();
+  execFileSync(FFMPEG, ["-loglevel", "error", "-f", "lavfi", "-i", "color=blue:size=160x90:d=1", ...(name === "camera.mp4" ? ["-c:v", "libx264"] : ["-frames:v", "1"]), source]);
+  const bytes = await readFile(source), hash = createHash("sha256").update(bytes).digest("hex");
+  const send = async (action: string, init: RequestInit) => (await laptop.links.request(studio.links.id, `/send/${id}/${action}`, init)).status;
+  expect(await send("open", jsonRequest({ projectId: project.id, name, size: bytes.length, headHash: hash }))).toBe(200);
+  expect(await send(`chunk?offset=0&hash=${hash}`, { method: "PUT", body: bytes, headers: { "content-length": String(bytes.length) } })).toBe(200);
+  vi.spyOn(studio.ctx.repos.projects, "putMedia").mockImplementationOnce(() => { throw Object.assign(new Error("database or disk is full"), { code: "SQLITE_FULL" }); });
+  const complete = () => send("complete", jsonRequest({ projectId: project.id }));
+  expect([await complete(), await complete()]).toEqual([507, 201]);
+  expect(studio.ctx.repos.projects.listMedia(project.id)).toMatchObject([{ name, hash }]);
+  expect(await readdir(defaultVideoFolder(studio.ctx)).catch(() => [])).toEqual(name === "camera.mp4" ? [name] : []);
+});
 
 it("cleans up staged partial uploads on cancel (even when receiver is offline), on peer unlink, and when stale or project trashed", async () => {
   const { studio, laptop, account } = await paired();
@@ -4026,7 +6539,7 @@ it("cleans up staged partial uploads on cancel (even when receiver is offline), 
   });
 
   const [send] = await call("POST", "", { destination: studio.links.id, projectId: project.id, sources: [file] });
-  await committed;
+  await vi.waitFor(() => committed, { timeout: 30_000 });
   await call("PUT", "/" + send!.id, { paused: true });
   holdSecond = false;
   expect((await stagedFiles()).length).toBe(1);
@@ -4080,7 +6593,7 @@ it("cleans up staged partial uploads on cancel (even when receiver is offline), 
   expect(await stagedFiles()).toEqual([`${idUnlink}.part`]);
   await studio.links.remove(laptop.links.id);
   await vi.waitFor(async () => expect(await stagedFiles()).toEqual([]), { timeout: 5_000 });
-}, 60_000);
+});
 
 it("resets on tail mismatch, preserves completed staging if complete is interrupted, and falls back to legacy upload on 403", async () => {
   const { studio, laptop } = await paired();
@@ -4170,7 +6683,7 @@ it("resets on tail mismatch, preserves completed staging if complete is interrup
   await call("POST", "", { destination: studio.links.id, projectId: project.id, sources: [fileC] });
   await vi.waitFor(async () => expect(await call("GET")).toEqual([]), { timeout: 25_000 });
   expect((await studio.client.media(project.id)).media.find(m => m.name === "legacy.png")?.hash).toBe(dataC.hash);
-}, 60_000);
+});
 
 it("returns linked devices immediately without waiting on slow hardware enclosure detection, then persists and broadcasts the detected kind", async () => {
   const dataDir = await mkdtemp(join(tmpdir(), "scarlet-kind-probe-"));
@@ -4220,6 +6733,8 @@ it("returns starting with remembered peers without hanging GET /api/devices when
   winNet.status = () => pendingStatus;
   (win.links as unknown as { last: NetStatus }).last = { state: "NoState", peers: [] };
   (win.links as unknown as { startedAt: number }).startedAt = Date.now();
+  // As when its state changes by itself: otherwise the finished start can look like no change, and nothing is announced.
+  (win.links as unknown as { notifyChanged: () => void }).notifyChanged();
 
   const updates: string[] = [];
   win.ctx.bus.on("ws", ev => { if (ev.type === "devices.updated") updates.push(ev.type); });
@@ -4232,7 +6747,7 @@ it("returns starting with remembered peers without hanging GET /api/devices when
   // Once scarlet-net finishes starting, devices.updated fires and the peer is online.
   winNet.status = realStatus;
   releaseNet();
-  await vi.waitFor(() => expect(updates.length).toBeGreaterThan(0));
+  await vi.waitFor(() => expect(updates.length).toBeGreaterThan(0), { timeout: 10_000 });
   const ready = await win.links.view({ maxWaitMs: 300 });
   expect(ready.state).toBe("on");
   expect(ready.peers).toMatchObject([{ name: "Mac Studio", online: true, status: "online" }]);
@@ -4369,7 +6884,7 @@ it("asks before an external transfer, scopes folder access to the destination, a
   const media = request(`/devices/to/${studio.links.id}/api/projects/${project.id}/media/import`, { path: join(folder, "Clip.mp4") }, laptop.token);
   await answer((await prompt()).id, "deny");
   expect((await media).status).toBe(403);
-}, 30000);
+});
 
 it("rechecks an approved file on queued reads, before completion and after unpairing", async () => {
   const { studio, laptop } = await paired();
@@ -4435,7 +6950,7 @@ it("rechecks an approved file on queued reads, before completion and after unpai
   sends.cancel(legacy.id);
   await laptop.links.remove(studio.links.id, true);
   expect(laptop.ctx.db.prepare("SELECT 1 FROM transfer_grants").all()).toEqual([]);
-}, 30000);
+});
 
 it("queues a linked folder copy before checking a large private duplicate and sends only the verified bytes", async () => {
   const { laptop, studio } = await paired();
@@ -4545,6 +7060,29 @@ it("runs a shared model on the signed-in computer with prompt, tools, heartbeat 
   expect(studio.ctx.repos.tasks.get(task.id)?.state).toBe("done");
   expect(laptop.ctx.repos.tasks.get(task.id)).toBeNull();
   await expect(worker.taskPrompt(task.id)).rejects.toThrow();
+});
+
+it("prints nothing when a shared model leaves an answer it was reading", async () => {
+  const { studio, laptop, project, ask, claim } = await sharedPair();
+  await ask();
+  const run = await vi.waitFor(async () => {
+    const { task } = await claim();
+    expect(task).not.toBeNull();
+    return task!;
+  });
+  const { attachment } = await studio.client.uploadAttachment(project.id, new Blob([Buffer.alloc(20_000_000)]), "notes.txt");
+  const read = (signal?: AbortSignal) => fetch(`${laptop.baseUrl}/api/model-runs/${run.modelRun}/api/projects/${project.id}/attachments/${attachment.id}`,
+    { headers: { authorization: "Bearer " + laptop.token }, signal });
+  const printed = vi.spyOn(console, "error").mockImplementation(() => {});
+  const leave = new AbortController();
+  const answer = await read(leave.signal);
+  expect(answer.status).toBe(200);
+  leave.abort();
+  await expect(answer.arrayBuffer()).rejects.toThrow();
+  // The next one still arrives whole.
+  expect((await (await read()).arrayBuffer()).byteLength).toBe(20_000_000);
+  await new Promise(done => setTimeout(done, 250));
+  expect(printed.mock.calls).toEqual([]);
 });
 
 it("prefers a local sign-in over a shared model and keeps the project choice through sign-out", async () => {

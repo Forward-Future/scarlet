@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { expectDownloadMenu } from "../../test/updateMenu";
-import { act, StrictMode } from "react";
+import { act, StrictMode, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { createMemoryRouter, MemoryRouter, Route, RouterProvider, Routes, useLocation } from "react-router-dom";
 import { afterEach, beforeEach, expect, it as vitestIt, vi } from "vitest";
@@ -13,6 +13,7 @@ import * as updateStatus from "../lib/updateStatus";
 import { startAppLog, stopAppLog } from "../lib/appLog";
 import { useExports, type ExportJob } from "../lib/exportJobs";
 import { keepEdits } from "../lib/keptEdits";
+import { flushSaves } from "../lib/pendingSaves";
 import { useUndoStore } from "../lib/undo";
 import { buildDb, buildTranscript, PRJ } from "../lib/mock/fixtures";
 import { buildThreads } from "../lib/threads";
@@ -903,6 +904,55 @@ it("goes to After at the point picked while Before is still opening, since there
   expect([openTitle(), sideShown(), playhead()]).toEqual(["captions", "After", 3]);
 });
 
+/** The Transcript's word said at this time, which its hover note opens with. */
+const wordAtTime = (time: string) => [...container.querySelectorAll<HTMLElement>(".simple-transcript [data-w]")].find(w => w.title.startsWith(time))!;
+/** Where in the video the Before clip's picture is. Its passage starts at 0:02. */
+const beforePicture = () => Math.round((2 + beforeClip().currentTime) * 100) / 100;
+
+it("takes a word or a match picked in the Transcript as a point picked on the timeline while Before shows", async () => {
+  beforeClipReady();
+  await show();
+  await openTranscript();
+  await captionsOnBefore();
+  const video = container.querySelector<HTMLVideoElement>('.watch-monitor video[aria-label="The video"]')!;
+  Object.defineProperty(video, "readyState", { configurable: true, value: 1 });
+  await beforePlayedTo(1);
+  // Inside the passage the picture goes to the word, and Before plays on from there.
+  await click(wordAtTime("0:08"));
+  expect([sideShown(), playhead(), beforePicture(), beforeClip().paused]).toEqual(["Before", 8.3, 8.3, false]);
+  // One the editor paused stays paused. Enter in the search picks its match the same way.
+  await press(" ");
+  await searchTranscript("useful");
+  await act(async () => { transcriptField().dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })); });
+  expect([sideShown(), playhead(), beforePicture(), beforeClip().paused]).toEqual(["Before", 6.04, 6.04, true]);
+  // Before has nothing to show at a word outside the passage: that is on After, paused as the clip was.
+  await click(wordAtTime("0:01"));
+  expect([openTitle(), sideShown(), playhead(), video.paused]).toEqual(["captions", "After", 1.42, true]);
+  // So is the time beside a turn, and After plays on from it as the clip was playing.
+  await click(compareButton(editPanel()!));
+  await act(async () => {});
+  await beforeStarts();
+  await click(container.querySelector(".simple-transcript .reading-time")!);
+  expect([sideShown(), playhead(), video.paused]).toEqual(["After", 0.05, false]);
+});
+
+it("plays the side on screen from a word on Enter in the Transcript, never After under the picture of Before", async () => {
+  beforeClipReady();
+  await show();
+  await openTranscript();
+  await captionsOnBefore();
+  const video = container.querySelector<HTMLVideoElement>('.watch-monitor video[aria-label="The video"]')!;
+  Object.defineProperty(video, "readyState", { configurable: true, value: 1 });
+  const enter = (word: HTMLElement) => act(async () => { word.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })); });
+  await press(" ");
+  await enter(wordAtTime("0:08"));
+  expect([sideShown(), playhead(), beforePicture(), beforeClip().paused, video.paused]).toEqual(["Before", 8.3, 8.3, false, true]);
+  // Outside the passage After plays from the word, though the clip was paused.
+  await press(" ");
+  await enter(wordAtTime("0:01"));
+  expect([openTitle(), sideShown(), playhead(), video.paused]).toEqual(["captions", "After", 1.42, false]);
+});
+
 it("leaves the playhead to the Before clip while it shows, stops it with the video, and takes the video to where it got to", async () => {
   beforeClipReady();
   await show();
@@ -1318,6 +1368,31 @@ it("compares the volume on the applied version, with the question on the final l
   expect(document.querySelector(".edit-card-full-note")?.textContent).toBe(check + reason);
   await click(cue);
   expect(document.querySelector(".edit-card-full-note")).toBeNull();
+});
+
+it("says what each edit of a save did, though one save landed before it and another has moved the video since", async () => {
+  const changeId = "chg_approved_2";
+  const level = (clipId: string, volume: number) => ({ op: "updateClip" as const, clipId, patch: { volume } });
+  const ops = [level("clip_b", 0.25), level("clip_c", 0.5)];
+  const written = data.timeline!, landed = applyOps(written, [{ op: "rippleDelete", start: 0, end: 5.5 }]);
+  const timeline = { ...applyOps(landed, [...ops, { op: "rippleInsertGap", at: 0, duration: 6 }]), version: written.version };
+  data = { ...data, timeline, changes: data.changes.filter(c => c.id === changeId).map(c => ({ ...c, fromVersion: "written_on", appliedOnto: "landed_on", ops,
+    timelineEdits: [{ label: "point one", range: { start: 5.5, end: 11.5 } }, { label: "wrap", range: { start: 11.5, end: 16 } }] })), tasks: [], notes: [] };
+  useProjectStore.setState({ current: data });
+  vi.spyOn(api, "timeline").mockImplementation(async (_, version = "head") => ({ timeline: { ...(version === "written_on" ? written : landed), version } }));
+  vi.mocked(api.threadEdits).mockResolvedValue({ version: data.project.head!, edits: [
+    { changeId, spot: 0, label: "point one", kind: "audio", range: { start: 6, end: 12 }, previous: [] },
+    { changeId, spot: 1, label: "wrap", kind: "audio", range: { start: 12, end: 16.5 }, previous: [] },
+  ] });
+  await showFolded();
+  await showPart("Done");
+  const said: (string | null)[][] = [];
+  for (const row of columnRows("Done")) {
+    await click(row);
+    await act(async () => {});
+    said.push([...editPanel()!.querySelectorAll(".edit-card-what")].map(el => el.textContent));
+  }
+  expect(said).toEqual([["Point one 0 dB", "Point one −12 dB"], ["Wrap 0 dB", "Wrap −6 dB"]]);
 });
 
 it("keeps one review line below Before and After even with dozens of warnings", async () => {
@@ -1840,6 +1915,172 @@ it("opens a red cut on the review bar, keeps just that cut on its card, and rest
   expect(editPanel()?.querySelector('[data-key="K"]')).toBeTruthy();
 });
 
+/**
+ * Two B-roll shots from one request, one right after the other: the column lists them as one row. `shorten` saves the
+ * second one as an edit of its own that takes the first's place, as the engine does for a moved edge and for a revision.
+ */
+function twoShots(over: object = {}) {
+  const shots = [["City skyline", 3], ["Street crowd", 6]] as const;
+  const { timeline, media } = data;
+  const tracks = timeline!.tracks.toSpliced(timeline!.tracks.findIndex(t => t.kind === "video") + 1, 0, { ...makeTrack("video", "B-roll", "v2"),
+    clips: shots.map(([label, start]) => makeMediaClip(label, 0, 3, start, { id: label })) });
+  data = { ...data, timeline: { ...timeline!, tracks },
+    media: [...media, ...shots.map(([label]) => ({ ...media.find(m => m.kind === "video")!, id: label, name: label, transcriptId: undefined }))] };
+  useProjectStore.setState({ current: data });
+  const thread = threadWith("chg_approved_2").id;
+  let saves = 0, out: string[] = [], shorter: string | undefined;
+  vi.spyOn(api, "threadEdits").mockImplementation(async (_project, threadId) => ({ version: data.project.head!,
+    edits: threadId !== thread ? [] : shots.map(([label, start], spot) => ({ label, kind: "broll" as const, ...over,
+      ...(spot && shorter ? { changeId: shorter, spot: 0, range: { start, end: start + 2 }, previous: [{ changeId: "chg_approved_2", spot }] }
+        : { changeId: "chg_approved_2", spot, range: { start, end: start + 3 }, previous: [] }),
+      ...(out.includes(label) && { rejected: true as const }) })) }));
+  const land = () => {
+    landVersion(`ver_shots_${++saves}`);
+    const end = shorter ? 2 : 3;
+    data = { ...data, timeline: { ...data.timeline!, tracks: data.timeline!.tracks.map(t => t.id !== "v2" ? t
+      : { ...t, clips: t.clips.map(c => c.id === "Street crowd" ? { ...c, sourceOut: end } as typeof c : c) }) } };
+    useProjectStore.setState({ current: data });
+    return `ver_shots_${saves}`;
+  };
+  const shorten = (id: string, by: object) => {
+    const was = data.changes.find(c => c.id === "chg_approved_2")!;
+    shorter = id;
+    const version = land();
+    data = { ...data, changes: [...data.changes, { ...was, id, threadId: thread, fromVersion: was.toVersion!, appliedOnto: was.toVersion!, toVersion: version, appliedVersion: version,
+      createdAt: new Date().toISOString(), ranges: [{ start: 8, end: 9 }],
+      timelineEdits: [{ label: "Street crowd", range: { start: 6, end: 8 }, replaces: { changeId: "chg_approved_2", spot: 1 } }], ...by }] };
+    useProjectStore.setState({ current: data });
+    return version;
+  };
+  const rejectEdits = vi.fn(async (_thread: string, _head: string, edits: { label: string }[]) => { out = edits.map(e => e.label); return land(); });
+  const adjustEdit = vi.fn(async () => ({ version: shorten("chg_moved_edge", { author: { type: "human", name: "Editor" }, taskId: undefined }), rejected: false }));
+  // ⌘Z takes the newest of them out again.
+  const historyEdit = async () => {
+    if (out.length) out = [];
+    else shorter = undefined;
+    land();
+  };
+  useProjectStore.setState({ createTask: vi.fn(), rejectEdits: rejectEdits as never, adjustEdit: adjustEdit as never, historyEdit: historyEdit as never });
+  return { thread, shorten, adjustEdit, out: () => out,
+    undo: async () => {
+      await act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "z", metaKey: true, bubbles: true })); });
+      await act(async () => {});
+    },
+    moveEdge: async () => {
+      await act(async () => { container.querySelector('[data-cut-handle="end"]')!.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true })); });
+      await act(async () => {});
+    } };
+}
+/** The card and the message box are on the second shot by itself, and its tick is on the band. */
+const onlySecondShot = (end: number, keep: boolean) => {
+  expect(boxTag()).toBe("Edit at 0:06");
+  expect(useUiStore.getState().agentContext).toMatchObject({ time: 6, end, label: "Street crowd" });
+  const at = (part: string) => container.querySelector<HTMLElement>(part)!.style.left;
+  expect(at(".simple-timeline-mark.is-on")).toBe(at(".simple-timeline-band"));
+  expect(!!editPanel()!.querySelector('[data-key="K"]')).toBe(keep);
+};
+
+it("rejects and revises only the B-roll shot whose red mark was pressed, and both shots from their row in the column", async () => {
+  enableReviewBar();
+  const shots = twoShots();
+  await show();
+  await pressReviewBar(600);
+  onlySecondShot(9, true);
+  await press("x");
+  await act(async () => {});
+  expect(shots.out()).toEqual(["Street crowd"]);
+  // ⌘Z brings the card back for that shot alone.
+  await shots.undo();
+  onlySecondShot(9, true);
+  // Moving its edge saves the shot as the editor's own change, which has no red mark. The card stays on the shot.
+  await shots.moveEdge();
+  expect(shots.adjustEdit).toHaveBeenCalledOnce();
+  onlySecondShot(8, false);
+  await press("x");
+  await act(async () => {});
+  expect(shots.out()).toEqual(["Street crowd"]);
+  await shots.undo();
+  onlySecondShot(8, false);
+  await shots.undo();
+  onlySecondShot(9, true);
+  await press("Escape");
+  await showPart("Done");
+  await click(rowNamed("City skyline"));
+  await act(async () => {});
+  expect(boxTag()).toBe("2 edits at 0:03");
+  await click(rejectIcon());
+  await act(async () => {});
+  expect(shots.out()).toEqual(["City skyline", "Street crowd"]);
+});
+
+it.each(["x", "k"])("keeps a shot opened from its red mark alone on its card when its revision lands (%s)", async key => {
+  enableReviewBar();
+  const shots = twoShots();
+  const keep = vi.spyOn(api, "keepEdits").mockResolvedValue(undefined);
+  await show();
+  await pressReviewBar(600);
+  const base = buildDb().tasks.find(t => t.id === "task_done")!, now = new Date().toISOString();
+  await event(d => ({ ...d, tasks: [...d.tasks, { ...base, id: "task_shorter", state: "running" as const, createdAt: now, startedAt: now, finishedAt: undefined, summary: null, changeIds: [],
+    context: { changeId: "chg_approved_2", editIndex: 1, threadId: shots.thread, message: "A little shorter" } }] }));
+  await act(async () => { shots.shorten("chg_shorter", { taskId: "task_shorter" }); });
+  await event(d => ({ ...d, tasks: d.tasks.map(t => t.id === "task_shorter" ? { ...t, state: "done" as const, finishedAt: now, changeIds: ["chg_shorter"] } : t) }));
+  await act(async () => {});
+  onlySecondShot(8, true);
+  await press(key);
+  await act(async () => {});
+  expect(shots.out()).toEqual(key === "x" ? ["Street crowd"] : []);
+  expect(keep.mock.calls.map(([, body]) => body.edits.map(e => `${e.changeId}/${e.spot}`))).toEqual(key === "k" ? [["chg_shorter/0"]] : []);
+});
+
+it("keeps only the shot its red mark opened after its edge was moved, while the row of both waits", async () => {
+  enableReviewBar();
+  const shots = twoShots({ check: CHECK });
+  const keep = vi.spyOn(api, "keepEdits").mockResolvedValue(undefined);
+  vi.spyOn(api, "unkeepEdits").mockResolvedValue(undefined);
+  await show();
+  await pressReviewBar(600);
+  await shots.moveEdge();
+  onlySecondShot(8, true);
+  await press("k");
+  await act(async () => {});
+  expect(keep.mock.calls.map(([, body]) => body.edits.map(e => `${e.changeId}/${e.spot}`))).toEqual([["chg_moved_edge/0"]]);
+  // As from any red mark, the card closes, and ⌘Z brings it back for that shot alone.
+  expect(editPanel()).toBeNull();
+  await shots.undo();
+  onlySecondShot(8, true);
+});
+
+it("keeps an edit in a waiting pass's request that its red mark opened, after its edge was moved", async () => {
+  enableReviewBar();
+  runningPass();
+  const thread = threadWith("chg_ready").id, was = data.changes.find(c => c.id === "chg_approved_2")!;
+  const part = { ...was, id: "chg_part", taskId: "task_done", threadId: thread, createdAt: new Date(Date.now() - 30_000).toISOString() };
+  data = { ...data, changes: [...data.changes, part], tasks: data.tasks.map(t => t.id === "task_done" ? { ...t, changeIds: [part.id, ...t.changeIds] } : t) };
+  useProjectStore.setState({ current: data });
+  let wrap = { changeId: "chg_part", spot: 0, range: { start: 11.5, end: 16 }, previous: [] as { changeId: string; spot: number }[] };
+  vi.spyOn(api, "threadEdits").mockImplementation(async (_project, threadId) => ({ version: data.project.head!,
+    edits: threadId === thread ? [{ ...wrap, label: "wrap", check: CHECK }]
+      : threadId === threadWith("chg_approved_2").id ? [{ changeId: "chg_approved_2", spot: 0, label: "captions", range: { start: 5, end: 7 }, previous: [], check: CHECK }] : [] }));
+  const keep = vi.spyOn(api, "keepEdits").mockResolvedValue(undefined);
+  await show();
+  // Another request's edit is open, so the red mark goes over to the pass's request.
+  await click(rowNamed("captions"));
+  await act(async () => {});
+  await pressReviewBar(1150);
+  expect(boxTag()).toBe("Edit at 0:11.500");
+  wrap = { changeId: "chg_moved_edge", spot: 0, range: { start: 11.5, end: 15 }, previous: [{ changeId: "chg_part", spot: 0 }] };
+  await act(async () => {
+    landVersion("ver_moved_edge");
+    data = { ...data, changes: [...data.changes, { ...part, id: "chg_moved_edge", taskId: undefined, author: { type: "human", name: "Editor" }, toVersion: "ver_moved_edge", appliedVersion: "ver_moved_edge",
+      createdAt: new Date().toISOString(), timelineEdits: [{ label: "wrap", range: wrap.range, replaces: { changeId: "chg_part", spot: 0 } }] }] };
+    useProjectStore.setState({ current: data });
+  });
+  await act(async () => {});
+  await press("k");
+  await act(async () => {});
+  expect(keep.mock.calls.map(([, body]) => body.edits.map(e => `${e.changeId}/${e.spot}`))).toEqual([["chg_moved_edge/0"]]);
+});
+
 it("restores the selected part of a review bar decision only while that part still exists", async () => {
   enableReviewBar();
   withCut({ affected: [{ kind: "cut", start: 2, end: 2 }, { kind: "cut", start: 5, end: 5 }] });
@@ -1956,7 +2197,9 @@ const rejectedSays = () => rejectedCard() && [rejectedCard()!.querySelector(".ed
 
 it("puts a rejected cut back on the engine at once, shows the timeline without it, and ⌘Z takes that version out", async () => {
   appliedEdits();
-  const listed = withCut();
+  // Its Before plays on a copy put together for it; the cut goes back from the version it was made on.
+  const madeOn = { version: "ver_made_on", removed: { start: 3, end: 3.4 } };
+  const listed = withCut({ savedCut: madeOn });
   const head = data.project.head;
   const createTask = vi.fn();
   // The video without the cut lands with the engine's answer: its list has the cut as a rejected row.
@@ -1979,7 +2222,7 @@ it("puts a rejected cut back on the engine at once, shows the timeline without i
   await click(rejectIcon());
   await act(async () => {});
   expect(rejectEdits.mock.calls).toEqual([[threadWith("chg_approved_2").id, head, [{ changeId: "chg_approved_2", spot: 1, label: "captions", range: { start: 0.5, end: 3.5 }, at: 2,
-    before: { version: head, removed: { start: 2, end: 2.4 } } }]]]);
+    before: madeOn }]]]);
   expect(createTask).not.toHaveBeenCalled();
   expect(vi.mocked(api.recordEditReview).mock.calls).toEqual([[PRJ, { changeId: "chg_approved_2", spot: 1, decision: "undo" }]]);
   // Rejecting closes the card and shows the working timeline without that edit (no next edit opened, no Rejected card or band).
@@ -2114,6 +2357,31 @@ it("asks Scarlet to put a rejected cut back when the engine can't", async () => 
   await act(async () => {});
   expect(rejectEdits).toHaveBeenCalledTimes(1);
   expect(createTask).toHaveBeenCalledWith(PRJ, expect.objectContaining({ context: expect.objectContaining({ changeId: "chg_approved_2", editIndex: 1, message: "Reject edit" }) }));
+});
+
+it.each([
+  { version: 1, previous: [{ changeId: "chg_todos", spot: 0 }], asks: 0 },
+  { version: 2, previous: [{ changeId: "chg_todos", spot: 0 }, { changeId: "chg_added", spot: 0 }], asks: 1 },
+])("sends Scarlet a rejection of what it added for a to-do only once that was revised (version $version)", async ({ previous, asks }) => {
+  appliedEdits();
+  vi.mocked(api.threadEdits).mockImplementation(async (_project, threadId) => ({ version: data.project.head!,
+    edits: threadId !== threadWith("chg_approved_2").id ? [] : [
+      { changeId: "chg_approved_2", spot: 1, label: "Boat comparison footage", range: { start: 7.7, end: 10.7 }, kind: "broll" as const, previous, priorMarkers: 1 },
+    ] }));
+  // The engine knows only what an edit's latest version changed.
+  const rejectEdits = vi.fn(async (_thread: string, _head: string, edits: { revised?: boolean }[]) => {
+    if (edits.some(e => e.revised)) throw new ScarletApiError(409, "needs_scarlet", "This edit can’t be put back as it was.");
+    return "ver_back";
+  });
+  const createTask = vi.fn().mockResolvedValue({ id: "task_reject" });
+  useProjectStore.setState({ createTask, rejectEdits: rejectEdits as never });
+  await show();
+  await click(rowNamed("Boat comparison footage"));
+  await act(async () => {});
+  await click(rejectIcon());
+  await act(async () => {});
+  expect(rejectEdits).toHaveBeenCalledTimes(1);
+  expect(createTask).toHaveBeenCalledTimes(asks);
 });
 
 /** A request's list as the engine has it once "captions" was rejected: the put-back's row stands where the edit was. */
@@ -3102,7 +3370,7 @@ it("appends published calls while holding back provisional notes and keeps the o
   await event(d => ({ ...d, changes: d.changes.map(c => c.id === "chg_ready_part2" ? { ...c,
     cutAssessments: c.cutAssessments!.map(a => a.index === 1 ? { ...a, verdict: "keep" } : a) } : c) }));
   expect(passRows()[1]).toBe(first);
-  expect(passRows().map(r => [rowTime(r), columnWords(r), rowDetail(r)])).toEqual([["0:05", middle!.reason, "Cut"], ["0:10", late!.reason, "Skipped"]]);
+  expect(passRows().map(r => [rowTime(r), columnWords(r), rowDetail(r)])).toEqual([["0:05", middle!.reason, "Cut"], ["0:10", late!.reason, "Rejected"]]);
   expect(call().querySelector(".edit-card-count")?.textContent).toBe("Cut 0:05");
 });
 
@@ -3129,7 +3397,7 @@ it("keeps a newly published call when an earlier decision's HTTP response arrive
   expect(passRows()[2]).toBe(third);
   expect(call()).toBe(card);
   expect(waitingCount()).toBe("2 need you");
-  expect([rowTime(passRows()[0]), columnWords(passRows()[0]!), rowDetail(passRows()[0])]).toEqual(["0:02", asks[0]!.reason, "Skipped"]);
+  expect([rowTime(passRows()[0]), columnWords(passRows()[0]!), rowDetail(passRows()[0])]).toEqual(["0:02", asks[0]!.reason, "Rejected"]);
 });
 
 it.each(["done", "failed", "cancelled"] as const)("hands provisional and unchecked cuts to the editor when the producer is %s", async state => {
@@ -3185,6 +3453,32 @@ it.each(["saved", "another call", "unchecked part", "failed"] as const)("uses th
   } else {
     expect(approve.mock.calls).toEqual([["chg_ready_part2", undefined, [0, 2]]]);
   }
+});
+
+it("applies a pass by itself once a request about a decided cut ends with nothing new, though it began while the last call was being saved", async () => {
+  const { save } = finishedPass();
+  idle();
+  const approve = vi.fn().mockResolvedValue({ outcome: "applied" });
+  useProjectStore.setState({ approve });
+  await show();
+  await reviewCalls();
+  await press("k");
+  await press("k");
+  let land!: () => void;
+  save.mockImplementationOnce((id, body) => new Promise(resolve => { const answer = savedCalls(id, body); land = () => resolve(answer); }));
+  await press("k");
+  // The editor's note on the first cut starts as the last call is on its way: the pass is with Scarlet when the save's answer is in.
+  const note = callRequest("task_note", 0, { state: "running", startedAt: new Date().toISOString() });
+  const at = new Date(Date.now() + 1000).toISOString();
+  await event(d => ({ ...d, tasks: [...d.tasks, note], changes: d.changes.map(c => c.id === "chg_ready" ? { ...c, updatedAt: at, state: "revising" as const,
+    cutChoices: STAGED.map(({ start, end }, index) => ({ index, start, end, choice: "cut" as const })) } : c) }));
+  await act(async () => land());
+  expect(approve).not.toHaveBeenCalled();
+  // Stopped, it leaves the pass as it was, with every call made. Nothing waits on the editor any more.
+  await event(d => ({ ...d, tasks: d.tasks.map(t => t.id === note.id ? { ...t, state: "cancelled" as const } : t),
+    changes: d.changes.map(c => c.id === "chg_ready" ? { ...c, state: "ready" as const } : c) }));
+  await act(async () => {});
+  expect(approve.mock.calls).toEqual([["chg_ready", undefined, []]]);
 });
 
 it("keeps the last call's decision made while the pass's cut list loads, and applies the pass once it is in", async () => {
@@ -3426,6 +3720,38 @@ it("shows the cuts already in the video around an open call as grey gaps, After 
   expect(container.querySelector(".edit-card .edit-card-count")?.textContent).not.toBe("Cut 0:06");
 });
 
+it("keeps a flagged cut of the waiting pass that was opened from its grey gap beside another request's cut", async () => {
+  // Another request took 10–12.4 s out before the pass applied its part.
+  const other = { op: "rippleDelete" as const, start: 10, end: 12.4 }, earlier = { ...data.timeline!, version: "v_earlier" }, check = "Listen to the join";
+  data = { ...data, timeline: applyOps(earlier, [other]), changes: data.changes.map(c => c.id === "chg_approved_2" ? { ...c, ops: [other], fromVersion: "v_earlier", toVersion: "ver_base",
+    appliedVersion: "ver_base", timelineEdits: undefined, approvedSpots: undefined, appliedReview: undefined, cutReasons: [{ ...other, reason: "Keep the image test" }] } : c) };
+  appliedPart();
+  data = { ...data, changes: data.changes.map(c => c.id === "chg_part" ? { ...c, flags: [{ spot: 0, check, taskId: "task_done", at: c.createdAt! }] } : c) };
+  useProjectStore.setState({ current: data });
+  const passThread = threadWith("chg_ready").id, otherThread = threadWith("chg_approved_2").id;
+  const lists = vi.mocked(api.threadEdits).getMockImplementation()!, versions = vi.mocked(api.timeline).getMockImplementation()!;
+  vi.mocked(api.threadEdits).mockImplementation(async (projectId, id) => ({ version: data.project.head!, edits: id === otherThread
+    ? [{ changeId: "chg_approved_2", spot: 0, label: "Keep the image test", range: { start: 7.46, end: 10.46 }, at: 8.96, beforeCut: { version: "v_earlier", removed: { start: 10, end: 12.4 } }, previous: [] }]
+    : (await lists(projectId, id)).edits.map(e => ({ ...e, check, checks: [{ check }] })) }));
+  vi.mocked(api.timeline).mockImplementation(async (projectId, version) => version === "v_earlier" ? { timeline: earlier } : versions(projectId, version));
+  const keep = vi.spyOn(api, "keepEdits").mockResolvedValue(undefined);
+  await show();
+  await act(async () => {});
+  await click(buttonIn(turnFor("chg_approved_2"), "See edit")!);
+  await act(async () => {});
+  await act(async () => {});
+  const gap = container.querySelector<HTMLElement>(".simple-timeline-gap")!;
+  await act(async () => {
+    for (const type of ["pointerdown", "pointerup"]) gap.dispatchEvent(new PointerEvent(type, { pointerId: 1, isPrimary: true, button: 0, bubbles: true }));
+  });
+  await act(async () => {});
+  expect(editPanel()?.textContent).toContain(check);
+  expect(editPanel()!.querySelector('[data-key="K"]')).not.toBeNull();
+  await press("k");
+  await act(async () => {});
+  expect(keep.mock.calls.map(([, body]) => [body.threadId, body.edits.map(e => `${e.changeId}/${e.spot}`)])).toEqual([[passThread, ["chg_part/0"]]]);
+});
+
 it("keeps an open call card open when Esc cancels a timeline edge drag, and closes it on the next Esc", async () => {
   appliedPart();
   await show();
@@ -3569,6 +3895,8 @@ it("keeps staged cuts a frame apart as two cuts while the cut list is on its way
 
 it("plays a call straight through while the pass saves its next parts, and takes them up once the video stops", async () => {
   runningPass();
+  // It only plays once its stream opens.
+  vi.spyOn(await import("../lib/cutStream"), "openCutStream").mockReturnValue({ seek() {}, finishSeek() {}, dispose() {}, sourceTime: () => 0, bufferThrough: async () => {} });
   const listen = vi.spyOn(player, "audition");
   const drafts = vi.spyOn(api, "cutReviewDraft");
   await show();
@@ -3765,6 +4093,7 @@ it("marks, shades and plays a waiting call where its footage sits once the worki
   // So is its shaded passage: a click inside it plays the cut footage from the passage's first frame.
   await clickBand();
   expect(listen).toHaveBeenLastCalledWith({ start: 8, end: 13, skips: [], from: 10, through: true }, expect.any(Number));
+  expect(container.querySelector(".monitor-status-notice")?.textContent).toBe("Switched to Before · playing the cut footage");
   await press("\\");
   expect(listen).toHaveBeenLastCalledWith({ start: 8, end: 14, skips: [{ start: 10, end: 11, removed: true }] }, expect.any(Number));
   // Its words are the cut's own footage, read where that sits on the working cut.
@@ -4407,6 +4736,29 @@ it("reads a revised call's earlier version by the pass's cut list when staged cu
   expect(call().querySelector(".edit-version")?.getAttribute("title")).toBe("v1: Repeated aside.\nYou: “Start it later.”");
 });
 
+it.each([
+  ["Paused", { editingPaused: true }, {}],
+  ["On hold", {}, { heldAfterFailures: true }],
+  ["Starting…", {}, {}],
+])("marks a waiting request on the timeline with the word its row in Working says: %s", async (word, project, held) => {
+  idle();
+  const base = data.tasks.find(t => t.id === "task_done")!;
+  const asked = (id: string, instruction: string, spot: { time: number; end?: number }) => ({ ...base, id, kind: "edit" as const, state: "queued" as const,
+    startedAt: undefined, finishedAt: undefined, hostId: null, summary: null, changeIds: [], instruction, createdAt: new Date().toISOString(),
+    context: { threadId: id, message: instruction, version: data.project.head!, ...spot }, ...held });
+  data = { ...data, project: { ...data.project, ...project },
+    tasks: [...data.tasks, asked("task_caption", "Add a caption here.", { time: 3 }), asked("task_music", "Quieter music here.", { time: 12, end: 15 })] };
+  useProjectStore.setState({ current: data });
+  await show();
+  await showPart("Working");
+  const row = (words: string) => columnRows("Working").find(r => r.textContent?.includes(words))!;
+  const mark = () => container.querySelector(".simple-timeline-band, .simple-timeline-cut")?.textContent;
+  await click(row("Add a caption here."));
+  expect([rowDetail(row("Add a caption here.")), mark()]).toEqual([word, word]);
+  await click(row("Quieter music here."));
+  expect([rowDetail(row("Quieter music here.")), mark()]).toEqual([word, `${word} · 3.0 s`]);
+});
+
 it("keeps a call Revising… when its revision named an earlier part and a later part moved the cut", async () => {
   runningPass();
   const threadId = threadWith("chg_ready").id;
@@ -5019,8 +5371,13 @@ it("plays changed footage while the editor answers the question about that cut",
   expect(listen).toHaveBeenLastCalledWith({ start: 5, end: 11, skips: [] }, expect.any(Number));
   expect(onVideo()).toBe("Current passage at 0:07");
   expect(boxTag()).toBe("Answer");
-  // When Scarlet has no unique passage, the same card can still take the editor's answer without seeking.
+  // Nothing plays into a message being spoken.
   listen.mockClear();
+  await act(async () => useUiStore.getState().setSpeaking(true));
+  await click(call().querySelector('button[aria-label="Answer"]')!);
+  expect(listen).not.toHaveBeenCalled();
+  await act(async () => useUiStore.getState().setSpeaking(false));
+  // When Scarlet has no unique passage, the same card can still take the editor's answer without seeking.
   await event(d => ({ ...d, tasks: d.tasks.map(t => t.id === question.id ? { ...t, cutConflict: { version: shifted.version } } : t) }));
   await click(call().querySelector('button[aria-label="Answer"]')!);
   expect(listen).not.toHaveBeenCalled();
@@ -5605,6 +5962,85 @@ it("shows the whole transcript, places the playhead on a clicked word, lights th
   expect(seek).toHaveBeenCalledTimes(1);
   await act(async () => { Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(field, "zzzz"); field.dispatchEvent(new Event("input", { bubbles: true })); });
   expect(pane.querySelector(".transcript-search-count")!.textContent).toBe("No matches.");
+});
+
+/** The Transcript's search field, and these words typed in it with the caret there. */
+const transcriptField = () => container.querySelector<HTMLInputElement>('.simple-transcript input[type="search"]')!;
+const searchTranscript = (text: string) => act(async () => {
+  const field = transcriptField();
+  field.focus();
+  Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(field, text);
+  field.dispatchEvent(new Event("input", { bubbles: true }));
+});
+
+it("keeps the Transcript's search, chosen words and caret when Scarlet saves an edit, so the next letter isn't a shortcut", async () => {
+  appliedEdits();
+  await show();
+  await click(rowNamed("wrap"));
+  await openTranscript();
+  await pauses();
+  await act(async () => { container.querySelector('.simple-transcript [data-w="3"]')!.dispatchEvent(new MouseEvent("dblclick", { bubbles: true })); });
+  await searchTranscript("tal");
+  const field = transcriptField(), seen = () => [transcriptField() === field, transcriptField().value, document.activeElement === field,
+    container.querySelector(".transcript-search-count")?.textContent, container.querySelector(".transcript-chosen span")?.textContent,
+    container.querySelector(".simple-transcript .bg-hi-dim")?.textContent];
+  expect(seen()).toEqual([true, "tal", true, "1 of 1", "0:01 – 0:02", "Today"]);
+  // The next edit is saved: the video has a new version, with “Welcome back.” cut from the clip that has the chosen word.
+  await event(d => ({ ...d, project: { ...d.project, head: "ver_next" },
+    timeline: { ...applyOps(d.timeline!, [{ op: "rippleDelete", start: 0.6, end: 1.8 }]), version: "ver_next" } }));
+  expect(useShownCutStore.getState().head).toBe("ver_next");
+  expect(seen()).toEqual([true, "tal", true, "1 of 1", "0:00 – 0:01", "Today"]);
+  // K goes on with the word. On the page it would keep the edit that's open.
+  await act(async () => { document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key: "k", bubbles: true, cancelable: true })); });
+  expect([!!editPanel(), vi.mocked(api.recordEditReview).mock.calls]).toEqual([true, []]);
+});
+
+it("keeps the Transcript's search when a project's first edit takes the place of the raw footage", async () => {
+  const edited = data;
+  data = { ...data, project: { ...data.project, head: null }, timeline: null, tasks: [], changes: [], notes: [] };
+  useProjectStore.setState({ current: data });
+  await show();
+  await openTranscript();
+  await searchTranscript("tal");
+  const field = transcriptField(), heading = () => container.querySelector(".simple-transcript-rail h1")!.textContent;
+  expect(heading()).toBe("Transcript · interview-take2.mp4");
+  await event(() => edited);
+  expect(heading()).toBe("Transcript");
+  expect([transcriptField() === field, transcriptField().value, document.activeElement === field]).toEqual([true, "tal", true]);
+});
+
+it("keeps the Transcript's search while a call opens on an earlier version and closes", async () => {
+  appliedPart();
+  await show();
+  await act(async () => {});
+  await openTranscript();
+  await searchTranscript("tal");
+  const field = transcriptField(), words = () => container.querySelectorAll(".simple-transcript [data-w]").length;
+  const working = words();
+  await openCall("Breath before the price.");
+  await act(async () => {});
+  // The version that has the footage the working cut lost: its words are here too.
+  expect(words()).toBeGreaterThan(working);
+  expect([transcriptField() === field, transcriptField().value]).toEqual([true, "tal"]);
+  await press("Escape");
+  await act(async () => {});
+  expect([call(), words()]).toEqual([null, working]);
+  expect([transcriptField() === field, transcriptField().value]).toEqual([true, "tal"]);
+});
+
+it.each(["is still being read", "couldn't be read"])("places the playhead on a word picked in the Transcript while a suggestion's version %s", async state => {
+  const failed = state === "couldn't be read";
+  vi.spyOn(api, "timeline").mockImplementation(() => failed ? Promise.reject(new Error("The engine is restarting.")) : new Promise(() => {}));
+  await show();
+  await openTranscript();
+  await click(suggestion("chg_ready"));
+  await act(async () => {});
+  // The Transcript still has the video's words. The player has no length for the suggestion to hold the playhead to.
+  expect(container.querySelector('[aria-label="Suggestion"]')).not.toBeNull();
+  expect(container.querySelector(".watch-monitor")!.textContent?.includes("Couldn’t open this version.")).toBe(failed);
+  const word = wordAtTime("0:08");
+  await click(word);
+  expect(container.querySelector<HTMLElement>(".simple-transcript [data-current]")?.title).toBe(word.title);
 });
 
 it("closes the Transcript on one Esc from its search field once the field is empty, after Esc has cleared a search", async () => {
@@ -6511,6 +6947,27 @@ it("shows a rule learned from the editor's decisions as one line that unfolds in
   expect(fromWords!.querySelector(".learn-said")?.textContent).toBe("You said: “Don’t cut the laugh.”");
 });
 
+it("puts a clip from Media away when a decision's time in Learnings is pressed over it, and goes to that time in the video", async () => {
+  useSkillsStore.setState({ skills: [skillNamed("skl_dialogue", "dialogue-pass")], status: "ready", error: null });
+  // The editor rejected this call as the pass went in, so there is no edit to open: its footage is still in the video.
+  data = { ...data, learnings: [learning("lrn_from", { learnedFrom: { what: "cuts you rejected", decisions: [
+    { id: "call:chg_pass:1", decision: "rejected", label: "Cut 3.00 s", projectId: PRJ, time: 12 }] } })] };
+  useProjectStore.setState({ current: data });
+  await show();
+  await openMedia();
+  await act(async () => { await vi.dynamicImportSettled(); });
+  const play = await vi.waitFor(() => { const b = container.querySelector<HTMLButtonElement>('button[aria-label^="Preview source"]'); if (!b) throw new Error("no Media row yet"); return b; });
+  await click(play);
+  expect(container.querySelector('[aria-label="Source preview"]')).not.toBeNull();
+  // The clip is over before the call's time in the video.
+  await act(async () => usePlayerStore.setState({ time: 3, duration: 4 }));
+  await openMenu();
+  await click(menuRow("Learnings"));
+  await click(container.querySelector("button.learn-from")!);
+  await click(container.querySelector("button.learn-decision-time")!);
+  expect([!!container.querySelector('[aria-label="Source preview"]'), usePlayerStore.getState().time]).toEqual([false, 12]);
+});
+
 it("opens Learnings at a rule from Review on its line in the chat, and takes the line away once the rule is decided", async () => {
   useSkillsStore.setState({ skills: [skillNamed("skl_dialogue", "dialogue-pass")], status: "ready", error: null });
   data = { ...data, learnings: [learning("lrn_a"), learning("lrn_b", { rule: "Keep a laugh in.", said: "Don’t cut the laugh." })] };
@@ -6646,6 +7103,108 @@ it("lets the editor reword a rule in place by clicking it: Esc puts it back, Ent
   expect(panel()).toBeNull();
 });
 
+it("saves a rule still being reworded when Scarlet quits, and holds the quit until it is saved", async () => {
+  useSkillsStore.setState({ skills: [skillNamed("skl_dialogue", "dialogue-pass")], status: "ready", error: null });
+  const pending = learning("lrn_a");
+  const rule = "Keep the breath before every punchline.";
+  let finish!: () => void;
+  const revise = vi.spyOn(api, "reviseLearning").mockImplementation(() => new Promise(resolve => {
+    finish = () => resolve({ learning: { ...pending, rule } });
+  }));
+  useProjectStore.setState({ current: { ...data, learnings: [pending] } });
+  await show();
+  await openMenu();
+  await click(menuRow("Learnings"));
+  const row = container.querySelector<HTMLElement>(".learn-item")!;
+  await click(row.querySelector(".learn-rule")!);
+  const field = row.querySelector<HTMLTextAreaElement>("textarea")!;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(field, rule);
+    field.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  expect(revise).not.toHaveBeenCalled();
+  await act(async () => { expect(flushSaves(true)).toBe("saving"); });
+  expect(revise).toHaveBeenCalledExactlyOnceWith(PRJ, pending.id, { rule });
+  await act(async () => finish());
+  expect(flushSaves(false)).toBe("ready");
+  expect(row.querySelector(".learn-rule")?.textContent).toBe(rule);
+});
+
+it("brings a rewording back in its line when Learnings opens again without it saved, and lets it go once it is saved or put back", async () => {
+  useSkillsStore.setState({ skills: [skillNamed("skl_dialogue", "dialogue-pass")], status: "ready", error: null });
+  const pending = learning("lrn_a");
+  const revise = vi.spyOn(api, "reviseLearning").mockRejectedValue(new Error("Couldn’t reach Scarlet’s engine."));
+  data = { ...data, learnings: [pending] };
+  useProjectStore.setState({ current: data });
+  await show();
+  const field = () => container.querySelector<HTMLTextAreaElement>(".learn-panel textarea");
+  const rule = () => container.querySelector<HTMLElement>(".learn-panel p.learn-rule");
+  const write = (text: string) => act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(field()!, text);
+    field()!.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  const open = async () => { await openMenu(); await click(menuRow("Learnings")); };
+  const pressOutside = () => act(async () => { document.body.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true })); });
+  await open();
+  await click(rule()!);
+  await write("Keep the breath before every punchline.");
+  // A press outside closes the list and saves what was written. The engine can't be reached.
+  await pressOutside();
+  expect(container.querySelector(".learn-panel")).toBeNull();
+  expect(revise).toHaveBeenCalledExactlyOnceWith(PRJ, "lrn_a", { rule: "Keep the breath before every punchline." });
+  await open();
+  expect([field()?.value, document.activeElement === field()]).toEqual(["Keep the breath before every punchline.", true]);
+  // Opening the list sends nothing by itself. Enter does, and once it is saved the line starts from the rule again.
+  expect(revise).toHaveBeenCalledOnce();
+  revise.mockResolvedValue({ learning: { ...pending, rule: "Keep the breath before every punchline." } });
+  await act(async () => { field()!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })); });
+  await pressOutside();
+  await open();
+  expect([field(), rule()?.textContent]).toEqual([null, "Keep the breath before every punchline."]);
+  // Esc puts the rule back for good.
+  await click(rule()!);
+  await write("Never cut a breath.");
+  await press("Escape");
+  await pressOutside();
+  await open();
+  expect([field(), rule()?.textContent]).toEqual([null, "Keep the breath before every punchline."]);
+  expect(revise).toHaveBeenCalledTimes(2);
+  // Saved as the list closed, it is let go as well. Reworded on another computer since, that is the rule.
+  revise.mockResolvedValue({ learning: { ...pending, rule: "Keep every breath." } });
+  await click(rule()!);
+  await write("Keep every breath.");
+  await pressOutside();
+  expect(revise).toHaveBeenLastCalledWith(PRJ, "lrn_a", { rule: "Keep every breath." });
+  await act(async () => useProjectStore.setState(({ current }) => ({ current: { ...current!, learnings: [{ ...pending, rule: "Keep a breath, half a second at most." }] } })));
+  await open();
+  expect([field(), rule()?.textContent]).toEqual([null, "Keep a breath, half a second at most."]);
+  // Emptied, there was nothing to save.
+  await click(rule()!);
+  await write(" ");
+  await pressOutside();
+  await open();
+  expect([field(), rule()?.textContent]).toEqual([null, "Keep a breath, half a second at most."]);
+  expect(revise).toHaveBeenCalledTimes(3);
+});
+
+it("stays on the rule Review opened, and brings another rule's unsaved words back the next time the list opens", async () => {
+  useSkillsStore.setState({ skills: [skillNamed("skl_dialogue", "dialogue-pass")], status: "ready", error: null });
+  data = { ...data, learnings: [learning("lrn_a"), learning("lrn_b", { rule: "Keep a laugh in.", said: "Don’t cut the laugh." })] };
+  useProjectStore.setState({ current: data });
+  // As they are when Scarlet closed before it could save them.
+  localStorage.setItem("scarlet.learningRule.v1/lrn_a", "Keep every breath.");
+  await show();
+  const field = () => container.querySelector<HTMLTextAreaElement>(".learn-panel textarea");
+  await click(buttonIn([...container.querySelectorAll<HTMLElement>(".simple-learned")].find(l => l.textContent?.includes("laugh"))!, "Review")!);
+  expect([field(), container.querySelector(".learn-item[aria-current=true] .learn-rule")?.textContent]).toEqual([null, "Keep a laugh in."]);
+  // Esc closes the list. It doesn't put the other rule back.
+  await press("Escape");
+  expect(container.querySelector(".learn-panel")).toBeNull();
+  await openMenu();
+  await click(menuRow("Learnings"));
+  expect(field()?.value).toBe("Keep every breath.");
+});
+
 it("waits for Learnings and offers Retry before showing an empty list", async () => {
   useSkillsStore.setState({ skills: [], status: "ready", error: null });
   const loadLearnings = vi.fn(async () => {});
@@ -6768,6 +7327,24 @@ it("discards an answer when the skill changes and lets the editor write a differ
   expect(row.querySelector(".learn-rule")?.textContent).toBe(ownRule);
   await click(buttonIn(row, "Approve")!);
   expect(approveLearning).toHaveBeenLastCalledWith(pending.id, { skillId: pending.skillId, agent: "claude", model: "opus" });
+});
+
+it("leaves a rule's unsaved words closed while a question waits under it, so the first press on an answer counts", async () => {
+  useSkillsStore.setState({ skills: [skillNamed("skl_dialogue", "dialogue-pass")], status: "ready", error: null });
+  const words = () => localStorage.getItem("scarlet.learningRule.v1/lrn_a");
+  const revise = vi.spyOn(api, "reviseLearning").mockResolvedValue({ learning: learning("lrn_a", { rule: "Keep every breath." }) });
+  useProjectStore.setState({ current: { ...data, learnings: [learning("lrn_a", { rule: "Shorten all pauses.", clarification: question })] } });
+  localStorage.setItem("scarlet.learningRule.v1/lrn_a", "Keep every breath.");
+  await show();
+  await openMenu();
+  await click(menuRow("Learnings"));
+  const row = container.querySelector<HTMLElement>(".learn-item")!, answer = buttonIn(row, keepException.label)!;
+  expect([row.querySelector(".learn-rule")?.textContent, words()]).toEqual(["Shorten all pauses.", "Keep every breath."]);
+  // A press takes the keyboard before it clicks.
+  await act(async () => answer.focus());
+  await click(answer);
+  expect([row.querySelector(".learn-rule")?.textContent, buttonIn(row, "Approve")!.disabled, words()]).toEqual([keepException.rule, false, null]);
+  expect(revise).not.toHaveBeenCalled();
 });
 
 it("leaves a rule's skill list open, with the keyboard on its picker, when the workspace draws again under Learnings", async () => {
@@ -7017,6 +7594,7 @@ it.each([true, false])("shows the entire removed passage at a moved join and ope
   expect(player.mediaTime(7)).toBe(7);
   await clickBand();
   expect(onVideo()).toContain("Before");
+  expect(container.querySelector(".monitor-status-notice")?.textContent).toBe("Switched to Before · playing the cut footage");
   expect(container.querySelectorAll("[data-cut-handle][aria-disabled=true]")).toHaveLength(2);
   expect(preview.mock.lastCall?.[0].simple.focus?.band).toMatchObject({ start: 10, end: 12 });
   expect(playhead()).toBeCloseTo(10);
@@ -7914,6 +8492,52 @@ it("leaves the flagged edit open and playing when the last call applies the pass
   expect(editPanel()?.querySelector(".edit-card-title")?.getAttribute("title")).toContain(SUMMARY);
 });
 
+it("lists nothing new to decide while the pass goes in after its last call, and the pass's request once it couldn't", async () => {
+  finishedPass();
+  idle();
+  let refuse!: () => void;
+  const approve = vi.fn(() => new Promise((_, reject) => { refuse = () => reject(new Error("There’s no room left on the disk.")); }));
+  useProjectStore.setState({ approve: approve as never });
+  await show();
+  await act(async () => {});
+  const heading = () => Number(container.querySelector(".review-rail > h2.review-sec .review-sec-num")?.textContent ?? 0);
+  const requests = () => [...editsColumn().querySelectorAll(".review-rail-list .conversation-row")].map(row => row.textContent!);
+  const waited = heading(), others = requests();
+  await reviewCalls();
+  await press("k");
+  await press("k");
+  await press("k");
+  expect(approve).toHaveBeenCalledTimes(1);
+  // The count drops with the last press, and the pass's own request doesn't take that call's place.
+  expect([requests(), heading()]).toEqual([others, waited - 3]);
+  // It didn't go in. Its request waits with the editor, and leads to why.
+  await act(async () => refuse());
+  expect(requests().filter(row => !others.includes(row))).toEqual([expect.stringMatching(/Suggested edit$/)]);
+  expect(heading()).toBe(waited - 2);
+  expect(turnFor("chg_ready").querySelector('[role="alert"]')?.textContent).toContain("There’s no room left on the disk.");
+});
+
+it("plays the video on that the editor started after the last call, when the pass goes in with nothing open", async () => {
+  finishedPass();
+  let applied!: () => void;
+  const approve = vi.fn(() => new Promise(resolve => { applied = () => resolve({ outcome: "applied" }); }));
+  useProjectStore.setState({ approve: approve as never });
+  await show();
+  await act(async () => {});
+  await reviewCalls();
+  await press("k");
+  await press("k");
+  await press("k");
+  await act(async () => {});
+  // No other edit waits, so the last call closed its card, paused. The editor watches on while the pass is being applied.
+  expect(approve).toHaveBeenCalledWith("chg_ready", undefined, []);
+  expect([openHead(), player.isPlaying()]).toEqual([null, false]);
+  await act(async () => player.play());
+  expect(player.isPlaying()).toBe(true);
+  await act(async () => applied());
+  expect(player.isPlaying()).toBe(true);
+});
+
 it("keeps an open call in place when the engine publishes an earlier cut and backfills its order", async () => {
   runningPass();
   const [early, , later] = askAll(STAGED);
@@ -8091,7 +8715,7 @@ it("keeps a request about one call that couldn't finish under its cut, whatever 
   expect(call().querySelector(".edit-card-count")?.textContent).toBe("Cut 0:06");
   await press("x");
   await act(async () => {});
-  expect(stands()).toEqual(["Skipped", STAGED[1]!.reason, "Couldn’t finish", "Retry"]);
+  expect(stands()).toEqual(["Rejected", STAGED[1]!.reason, "Couldn’t finish", "Retry"]);
   // The pass is applied: every call is made, and the request leaves with them.
   await event(d => ({ ...d, changes: d.changes.map(c => c.id === "chg_ready" ? { ...c, state: "approved" as const, appliedVersion: c.toVersion } : c) }));
   await act(async () => {});
@@ -8353,6 +8977,70 @@ it("returns the cut to an open cut's join when a clip from Media was played over
   expect(editPanel()).toBeNull();
 });
 
+it("returns the cut to the same footage when a clip from Media was played over a call shown with a cut's footage beside it", async () => {
+  appliedPart();
+  await show();
+  await act(async () => {});
+  await openCall("Breath before the price.");
+  await act(async () => {});
+  // The call plays on the version that still has the second the cut at 0:07 took out. The editor has gone on to 0:09 on
+  // it, which is 0:08 in the video as it runs now.
+  expect(container.querySelector(".simple-timeline-gap")).not.toBeNull();
+  await act(async () => usePlayerStore.setState({ time: 9 }));
+  await openMedia();
+  await act(async () => { await vi.dynamicImportSettled(); });
+  const play = await vi.waitFor(() => { const b = container.querySelector<HTMLButtonElement>('button[aria-label^="Preview source"]'); if (!b) throw new Error("no Media row yet"); return b; });
+  await click(play);
+  expect(container.querySelector('[aria-label="Source preview"]')).not.toBeNull();
+  await click(container.querySelector(".notes-mode-back")!);
+  expect(call()).toBeNull();
+  expect(usePlayerStore.getState().time).toBeCloseTo(8, 3);
+});
+
+it("keeps the place of a call shown with a cut's footage beside it as a time in the video, and opens the call there again", async () => {
+  appliedPart();
+  await show();
+  await act(async () => {});
+  await openCall("Breath before the price.");
+  await act(async () => {});
+  // 0:12 on the version the call plays on, which still has the second the cut at 0:07 took out, is 0:11 in the video.
+  await act(async () => usePlayerStore.setState({ time: 12 }));
+  const place = bookmark();
+  expect(Number(new URLSearchParams(place.split("?")[1]).get("t"))).toBeCloseTo(11, 3);
+  // Back there, the call is open again on the footage the editor left.
+  await reopen(place);
+  await act(async () => {});
+  expect(container.querySelector(".simple-timeline-gap")).not.toBeNull();
+  expect(usePlayerStore.getState().time).toBeCloseTo(12, 3);
+  // So it is when the cuts around the call are read after it has opened.
+  const edits = vi.mocked(api.threadEdits).getMockImplementation()!;
+  let read!: () => void;
+  const reading = new Promise<void>(resolve => { read = resolve; });
+  vi.mocked(api.threadEdits).mockImplementation(async (...args) => { await reading; return edits(...args); });
+  await reopen(place);
+  await act(async () => {});
+  expect(call()).not.toBeNull();
+  expect(container.querySelector(".simple-timeline-gap")).toBeNull();
+  await act(async () => read());
+  await act(async () => {});
+  expect(container.querySelector(".simple-timeline-gap")).not.toBeNull();
+  expect(usePlayerStore.getState().time).toBeCloseTo(12, 3);
+  // One decided meanwhile opens nothing, and the video is where they left it.
+  await reopen(place.replace("chg_ready", "chg_gone"));
+  await act(async () => {});
+  expect(call()).toBeNull();
+  expect(usePlayerStore.getState().time).toBeCloseTo(11, 3);
+});
+
+it("opens a call again where an earlier Scarlet kept its place, in the time of the version the call plays on", async () => {
+  appliedPart();
+  await reopen(`/p/${PRJ}?t=12&open=${encodeURIComponent("call:chg_ready:1")}`);
+  await act(async () => {});
+  expect(call()).not.toBeNull();
+  expect(container.querySelector(".simple-timeline-gap")).not.toBeNull();
+  expect(usePlayerStore.getState().time).toBeCloseTo(12, 3);
+});
+
 it("tells Settings and a restart to update where the video is, and opens there on the way back", async () => {
   // Both ask the project's page, before it goes, to add where the editor is to the address they come back to.
   const { captureProjectPlace } = await import("../lib/updatePlace");
@@ -8366,6 +9054,33 @@ it("tells Settings and a restart to update where the video is, and opens there o
   root = createRoot(container);
   await act(async () => root.render(<MemoryRouter initialEntries={[`/p/${PRJ}?t=9.5`]}><SimpleWorkspace /></MemoryRouter>));
   expect(usePlayerStore.getState().time).toBe(9.5);
+});
+
+it("plays the first edit opened from Grid from that edit when Scarlet reopened in Grid, not from the saved time", async () => {
+  appliedEdits();
+  // As the project tabs do: Grid has no full player, and opening a review brings it back at the same address.
+  function Desk({ grid }: { grid: boolean }) {
+    const [inGrid, setInGrid] = useState(grid);
+    return <ProjectDeskContext.Provider value={{ expandGrid: inGrid ? () => setInGrid(false) : undefined, leavingForLibrary() {}, reportStatus() {} }}>
+      <SimpleWorkspace /><Address />
+    </ProjectDeskContext.Provider>;
+  }
+  const relaunch = async (grid: boolean) => {
+    await act(async () => root.unmount());
+    usePlayerStore.setState({ time: 0, playing: false });
+    root = createRoot(container);
+    await act(async () => root.render(<MemoryRouter initialEntries={[`/p/${PRJ}?t=5.5`]}><Desk grid={grid} /></MemoryRouter>));
+    await act(async () => {});
+  };
+  await relaunch(false);
+  expect(usePlayerStore.getState().time).toBe(5.5);
+  await relaunch(true);
+  expect(container.querySelector("video")).toBeNull();
+  await click(rowNamed("wrap"));
+  await act(async () => {});
+  expect(openTitle()).toBe("wrap");
+  expect(usePlayerStore.getState().time).toBe(9.5);
+  expect(container.querySelector("#address")?.textContent).toBe(`/p/${PRJ}`);
 });
 
 it("bookmarks a place in the video itself while a suggestion, an open cut or a clip from Media has the player", async () => {
@@ -8615,6 +9330,56 @@ it("keeps words chosen in the transcript with a call open on an empty box, for t
   await askAboutWord(4);
   expect(boxTag()).toBe("Cut at 0:02");
   expect(useUiStore.getState().agentContext).toMatchObject({ changeId: "chg_ready", cutIndex: 0, label: "“I”", time: expect.closeTo(2.3, 1) });
+});
+
+/** Opens the conversation about one call from its row. */
+const openCallChat = (reason: string) => click(passRows().find(r => r.textContent?.includes(reason))!.closest("li")!.querySelector(".edit-conversation button")!);
+
+it("keeps words chosen in a call's conversation about that call when the pass saves its next part", async () => {
+  runningPass();
+  await show();
+  await act(async () => {});
+  await openTranscript();
+  await openCallChat("A clean retake.");
+  expect(call()).toBeNull();
+  await askAboutWord(4);
+  const words = { cutIndex: 0, time: expect.closeTo(2.3, 1), end: expect.closeTo(2.5, 1), label: "“I”" };
+  expect(useUiStore.getState().agentContext).toMatchObject({ changeId: "chg_ready", ...words });
+  await act(async () => useUiStore.getState().setAgentDraft("Keep this word"));
+  await nextPart({ cutReasons: [...STAGED, { start: 14, end: 15, reason: "A cough." }] });
+  expect(useUiStore.getState().agentDraft).toBe("Keep this word");
+  expect(useUiStore.getState().agentContext).toMatchObject({ changeId: "chg_ready_part2", ...words });
+});
+
+it("keeps words chosen in a call's conversation about that call once the working cut has moved on from the pass's version", async () => {
+  runningPass();
+  await show();
+  await act(async () => {});
+  await openTranscript();
+  await workingCutMoves(0.2, 1.2);
+  await openCallChat("A clean retake.");
+  // The call takes out the footage from 2 s to 3 s of the pass's version, which is a second earlier now.
+  const word = [...container.querySelectorAll<HTMLElement>(".simple-transcript [data-w]")].find(w => w.textContent === "I")!;
+  await askAboutWord(Number(word.dataset.w));
+  expect(useUiStore.getState().agentContext).toMatchObject({ changeId: "chg_ready", cutIndex: 0, version: "ver_moved",
+    time: expect.closeTo(1.3, 1), end: expect.closeTo(1.5, 1), label: "“I”" });
+});
+
+it.each(["another window applies the pass", "the pass comes back without that call"])("keeps a call's conversation open, with the message being written in it, when %s", async how => {
+  runningPass();
+  await show();
+  await act(async () => {});
+  await openCall("A clean retake.");
+  await openCallChat("A clean retake.");
+  await act(async () => useUiStore.getState().setAgentDraft("And the next o"));
+  if (how === "another window applies the pass") {
+    await event(d => ({ ...d, project: { ...d.project, head: "ver_applied" }, timeline: { ...applyOps(d.timeline!, ripples(STAGED)), version: "ver_applied" },
+      changes: d.changes.map(c => c.id === "chg_ready" ? { ...c, state: "approved" as const, toVersion: "ver_applied", appliedVersion: "ver_applied", appliedOnto: c.fromVersion } : c) }));
+  } else await nextPart({ cutReasons: STAGED.slice(1) });
+  await act(async () => {});
+  expect(call()).toBeNull();
+  expect(container.querySelector<HTMLElement>("#conversation-panel")!.hidden).toBe(false);
+  expect(useUiStore.getState().agentDraft).toBe("And the next o");
 });
 
 it("keeps an applied cut aimed when asking about transcript words in its passage, and shows its cut on every queued request", async () => {
@@ -9987,12 +10752,13 @@ const reopen = async (at: string) => {
   await act(async () => root.render(<MemoryRouter initialEntries={[at]}><SimpleWorkspace /><Address /></MemoryRouter>));
 };
 
-it("leaves the incoming tab’s bookmark untouched while the outgoing project is still visible", async () => {
+it.each(["the full editor", "Grid"])("leaves the incoming tab’s bookmark untouched while the outgoing project is still visible in %s", async place => {
   idle();
   const address = "/p/next?t=12.5&speed=1.5";
-  await act(async () => root.render(<MemoryRouter initialEntries={[address]}><Routes>
+  const desk = { expandGrid: place === "Grid" ? vi.fn() : undefined, leavingForLibrary: vi.fn(), reportStatus: vi.fn() };
+  await act(async () => root.render(<MemoryRouter initialEntries={[address]}><ProjectDeskContext.Provider value={desk}><Routes>
     <Route path="/p/:id" element={<><SimpleWorkspace /><Address /></>} />
-  </Routes></MemoryRouter>));
+  </Routes></ProjectDeskContext.Provider></MemoryRouter>));
   expect(container.querySelector("#address")?.textContent).toBe(address);
   expect([usePlayerStore.getState().time, usePlayerStore.getState().rate]).toEqual([0, 1]);
 });
@@ -10137,6 +10903,8 @@ it("leaves the box where it is on Revise and Answer while a message is being spo
 
 it("keeps the call the editor is on, and the list of calls, when another call's revision lands with more still queued", async () => {
   finishedPass();
+  // The open call plays, which it only does once its stream opens.
+  vi.spyOn(await import("../lib/cutStream"), "openCutStream").mockReturnValue({ seek() {}, finishSeek() {}, dispose() {}, sourceTime: () => 0, bufferThrough: async () => {} });
   await show();
   await act(async () => {});
   // The editor sent the first and the last call back. Scarlet is on the first; the last waits its turn.
@@ -11607,7 +12375,7 @@ it("keeps the timeline ruler, clock, and typed times on the working video's cloc
   expect(container.querySelector('[data-w="0"]')?.getAttribute("title")).toMatch(/^1:51/);
   const transcriptSeek = vi.spyOn(player, "seek");
   await click(transcriptTime);
-  expect(transcriptSeek).toHaveBeenCalledWith(132.4);
+  expect(transcriptSeek).toHaveBeenCalledWith(132.4, true);
 
   // Inside the 14s cut (view 138.0 = 4.2s into the cut) stays anchored to 1:53 with its +0:04 cut offset.
   await act(async () => usePlayerStore.setState({ time: 138.0 }));

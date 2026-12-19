@@ -260,6 +260,7 @@ mod tests {
             cancel,
             timeout: Some(Duration::from_secs(10)),
             stall: None,
+            answered: Default::default(),
             task: None,
         };
         (node, opts)

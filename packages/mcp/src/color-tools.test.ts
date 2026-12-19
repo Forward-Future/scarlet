@@ -149,7 +149,8 @@ describe("color evidence at several times", () => {
     const { info } = await run({ times: [1, 2.03, 8, 11], detail: "summary", pictures: false,
       regions: [{ name: "patch", area: [0, 0, 100, 100], skin: true }] }, 9_000, undefined, undefined, { samples: [...samples, frame(30)] });
     expect(info.summary[6]).toEqual([25, 100, 8]);
-    expect(info.summary[7]).toEqual([25, 100, 2]);
+    // The blue of the second picture is full, and so is the third, whose 253 is how a full one comes back.
+    expect(info.summary[7]).toEqual([50, 100, 2]);
     expect(info.summary[8][0]).toBeGreaterThan(0);
     expect(info.summary[8][2]).toBe(11);
     const hue = info.regions[0].summary[9];

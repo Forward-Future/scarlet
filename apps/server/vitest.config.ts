@@ -9,10 +9,10 @@ execFileSync(process.execPath, [fileURLToPath(new URL("./scripts/gen-skills.mjs"
 export default defineConfig({
   test: {
     include: ["src/**/*.test.ts"],
-    // workspace.test.ts is one long file that would hold a full run on one worker. A full run spreads it over its
-    // part files instead; named on the command line, it runs whole on its own.
-    exclude: [...configDefaults.exclude, ...(process.argv.some(arg => arg.includes("workspace.test"))
-      ? ["src/workspace.part*.test.ts"] : ["src/workspace.test.ts"])],
+    // These long files would each hold a full run on one worker. A full run spreads them over their part files
+    // instead; named on the command line, each runs whole on its own.
+    exclude: [...configDefaults.exclude, ...["workspace", "devices/linkedDevices"].map(file =>
+      process.argv.some(arg => arg.includes(`${file.split("/").pop()}.test`)) ? `src/${file}.part*.test.ts` : `src/${file}.test.ts`)],
     testTimeout: 90_000,
     hookTimeout: 60_000,
   },

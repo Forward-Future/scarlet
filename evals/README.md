@@ -74,7 +74,7 @@ pass unseen.
 
 ## The dialogue scorecard
 
-`scorecard.ts` turns manifest-eligible `dialogue-playable-v5` passes into **Watchability** (the craft mistakes an editor's ears confirmed, scored by
+`scorecard.ts` turns manifest-eligible `dialogue-playable-v6` passes into **Watchability** (the craft mistakes an editor's ears confirmed, scored by
 rate per 10 finished minutes: missed retakes and stutter cuts), **Editorial
 match** (cut decisions, take choice, lines kept, words the editor kept, same cuts, pauses, dead air, cut count, space at a cut, restarts left
 in, known mistakes), a combined **Overall** (geometric mean of Watchability and Editorial match, withheld when required
@@ -172,7 +172,7 @@ Labels derived from the editor's approve and skip decisions give a separate agre
 - Time to the first call for the editor: when the first staged cut reached Needs your call. This is how soon
   the editor can start deciding. Also the time to the agent's first saved recommendation.
 - Tool calls by tool, and errors by tool.
-- Listening calls (`source_audio`, or `includeAudio` on a check, inspect, or review), visual inspections,
+- Listening calls (`source_audio` or `listen`, or `includeAudio` on a check, inspect, or review), visual inspections,
   and level reads.
 - `task.usage` token counts when the engine records them.
 - Estimated cost: the engine's `estimatedApiCostUsd`, each run priced at its model's API list price and speed. Runs use
@@ -205,7 +205,8 @@ node_modules/.bin/tsx evals/src/inUse.ts                # your library; add --si
 
 Deleting a project deletes its history from the library, so each run of the editor's own library saves what it read to
 `<eval data>/in-use/history.json` and keeps reporting a project that has gone. `--db <copy> --save` adds a copy of a
-library taken before its projects were deleted.
+library taken before its projects were deleted, and keeps what was saved about a project later than the copy. `--db`
+without `--save` reports that library on its own.
 
 ## The picture scorecard
 
@@ -220,14 +221,17 @@ cuts of the same recording disagree. It reads no model.
 - **Shown while you talk about it.** While you say a sentence you marked, the screen is on picture.
 - **Kept off when it mustn't show.** While you say a sentence you marked "don't show the screen" (H: your notes, a
   script, a call), the screen isn't on picture.
-- **No flash shots.** No layout (camera, camera over the screen, screen) on for under 1.5 s between two others.
+- **No flash shots.** No layout (camera, camera over the screen, screen) on for under 1.5 s between two others. Without
+  marks the camera is the recording on screen that is heard most, and a cut where nothing says which that is has no figure.
 
 The marks come from you: `talkedAbout.ts` opens a page on this computer that shows your screen recording with your
 voice, a sentence at a time, and you drag a box round the main thing you're talking about (1) and, if you like, one
 round the wider part of the screen that's also fine to show (2). N (nothing on this screen is what you mean) and H
 (this screen mustn't be shown) answer every sentence until the screen changes. The marks are saved as you go to
 `<eval data>/talked-about/<screen recording>.json`, and every cut of that recording is scored against them; a cut
-that plays a sentence you didn't mark isn't scored on it.
+that plays a sentence you didn't mark isn't scored on it. A sentence keeps its mark when a later cut takes off some of
+its words or splits it, and one you marked in two halves shows the boxes of both when it plays whole again. Stepping
+past a sentence leaves its marks as they are; changing what it shows puts one new mark in their place.
 
 The page offers only what the project's video plays now, so retakes and other footage its cut took out are never
 marked, and leaves out screens the video never puts on picture (`--all` offers everything). It asks about the most
@@ -241,7 +245,9 @@ tsx evals/src/pictureScorecard.ts <run dir> [<another run dir>] [--labels main,c
 tsx evals/src/pictureScorecard.ts --timeline <file>[,<file>]
 ```
 
-run.ts saves each trial's `applied-timeline.json`, so eval passes can be scored on the picture later.
+run.ts saves the cut each trial left as `applied-timeline.json`, so eval passes can be scored on the picture later. A
+run recorded before 2026-12-17 saved it without the held cuts that went in as a pass finished, or anything changed after
+them: run main again before comparing its picture with a newer run.
 
 ## Known moments, and how far trials agree
 
@@ -482,14 +488,16 @@ $TSX evals/src/run.ts --cases my-case --trials 3 --yes
 `--yes` refuses a case with no published video attached (`reference.published`): its scorecard would fill only 2 of 15
 lines, as 24 passes on 2026-11-19 did. An audio map alone feeds the published-word figures, not the card. Attach the
 published video (`dataset.ts build … --published-media`), or pass `--partial-score` when the other figures are what the
-run is for. A case frozen with its own grading transcript (`gradingEvidence`) is scored on that transcript, whatever
-transcript the trial cut from, so a transcriber comparison keeps one measuring stick.
+run is for. It refuses in the same way a case with a recording its published video plays nothing of, such as a sound
+check: the card would leave the mistakes, cut decisions, take choice, pauses and Overall blank. Build that case from a
+version that leaves the recording out or mutes it. A case frozen with its own grading transcript (`gradingEvidence`) is
+scored on that transcript, whatever transcript the trial cut from, so a transcriber comparison keeps one measuring stick.
 
 Each trial follows these steps:
 
 1. Creates a branch from the case's source version. Its name includes the trial number and a unique run ID, even when long case or model names need shortening.
 2. Sends the composer's first-cut request on that branch.
-3. Waits for the task. A question or a timeout cancels it.
+3. Waits for the task. A question, a timeout or an engine that misses six status checks in a row cancels it. So does a run cut short, by its model's connection or an engine that restarted: Scarlet would go on with it by itself as another task, which the trial doesn't score.
 4. Switches the project back to the editor's branch.
 5. Scores the run.
 

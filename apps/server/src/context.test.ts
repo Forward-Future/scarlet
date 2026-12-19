@@ -6,7 +6,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { engineIsAlive } from "./context.js";
 import { openDb, type Db } from "./db.js";
 
-/** `ps` as the engine runs it: what it was asked, and what each test has it say. An error when it can't be run. */
+/** `ps`, or PowerShell on Windows, as the engine runs it: what it was asked, and what each test has it say. An error when it can't be run. */
 const ps = vi.hoisted(() => ({ asked: [] as string[][], says: "" as string | Error }));
 vi.mock("node:child_process", async original => ({
   ...await original<typeof import("node:child_process")>(),
@@ -21,6 +21,8 @@ const platform = process.platform;
 /** A process that is running now: another engine at work in the library, or a program since given a killed engine's id. */
 const other = process.ppid;
 const gone = spawnSync(process.execPath, ["-e", ""]).pid;
+
+const on = (system: NodeJS.Platform) => Object.defineProperty(process, "platform", { value: system });
 
 let directory: string;
 let db: Db;
@@ -42,12 +44,12 @@ beforeEach(() => {
   ps.says = "";
   // The computer has been up for weeks, so no note here is from before it started.
   vi.spyOn(os, "uptime").mockReturnValue(30 * 86_400);
-  // Only macOS is asked when a process began.
-  Object.defineProperty(process, "platform", { value: "darwin" });
+  // Windows is asked another way, and Linux not at all.
+  on("darwin");
 });
 afterEach(() => {
   vi.restoreAllMocks();
-  Object.defineProperty(process, "platform", { value: platform });
+  on(platform);
   db.close();
   rmSync(directory, { recursive: true, force: true });
 });
@@ -153,15 +155,56 @@ it("asks again after half a minute, since an id can go to another program at any
   expect(engineIsAlive(ctx, other)).toBe(false);
 });
 
-it("never asks about this engine's own id, a process that is gone, an id with no note, or off macOS", () => {
+/** What Windows is asked to print of a process: its id, and what the clock read as it began, in tenths of a microsecond since 1601. */
+const began = (pid: number, at: number) => `${pid} ${(BigInt(Math.floor(at)) + 11_644_473_600_000n) * 10_000n}\r\n`;
+/** This engine's own line there. */
+const ownBegan = () => began(process.pid, performance.timeOrigin - 40);
+
+it("frees an id noted before Windows was shut down, though Windows counts on as if it had stayed up", async () => {
+  on("win32");
+  // Fast Startup: the count of how long the computer has been up isn't begun again, so only the process can tell.
+  note(86_400);
+  ps.says = began(other, Date.now() - 600_000) + ownBegan();
+  expect(engineIsAlive(ctx, other)).toBe(true);
+  await answered();
+  expect(engineIsAlive(ctx, other)).toBe(false);
+  expect(lines).toEqual([expect.stringMatching(new RegExp(`^\\[engine\\] process ${other} began at least 23h 50m after the engine that noted that id,`))]);
+  // The answer stands, and nothing more is asked.
+  expect(engineIsAlive(ctx, other)).toBe(false);
+  expect(ps.asked).toHaveLength(1);
+  expect(ps.asked[0]!.at(-1)).toContain(`${other},${process.pid}`);
+});
+
+it.each<[string, (noted: number) => string | Error]>([
+  ["it is the engine", noted => began(other, noted - 40) + ownBegan()],
+  ["Scarlet may not ask about the process", () => ownBegan()],
+  ["Windows says nothing of this engine", () => began(other, Date.now() - 600_000)],
+  ["what it says of this engine can't be so", () => began(other, Date.now() - 600_000) + began(process.pid, performance.timeOrigin + 3_600_000)],
+  ["PowerShell can't be run", () => new Error("spawn powershell.exe ENOENT")],
+])("leaves a claim with its engine on Windows when %s, and asks at most once a minute", async (_doubt, says) => {
+  on("win32");
+  note(86_400);
+  ps.says = says(Date.now() - 86_400_000);
+  const time = performance.now.bind(performance);
+  let passed = 0;
+  vi.spyOn(performance, "now").mockImplementation(() => time() + passed);
+  for (const [seconds, asked] of [[0, 1], [59, 1], [61, 2]] as const) {
+    passed = seconds * 1000;
+    expect(engineIsAlive(ctx, other)).toBe(true);
+    await answered();
+    expect(engineIsAlive(ctx, other)).toBe(true);
+    expect(ps.asked).toHaveLength(asked);
+  }
+  expect(lines).toEqual([]);
+});
+
+it("never asks about this engine's own id, a process that is gone, an id with no note, or on Linux", () => {
   expect(engineIsAlive(ctx, process.pid)).toBe(true);
   expect(engineIsAlive(ctx, gone)).toBe(false);
   // An engine from an earlier build noted nothing: a process with its id is taken for it, as it always was.
   expect(engineIsAlive(ctx, other)).toBe(true);
   note(3600);
-  for (const elsewhere of ["linux", "win32"]) {
-    Object.defineProperty(process, "platform", { value: elsewhere });
-    expect(engineIsAlive(ctx, other)).toBe(true);
-  }
+  on("linux");
+  expect(engineIsAlive(ctx, other)).toBe(true);
   expect(ps.asked).toEqual([]);
 });

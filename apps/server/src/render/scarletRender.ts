@@ -71,6 +71,8 @@ export const scarletRenderAdapter: RenderAdapter = {
       ...(fields.audioStreams ? { audioStreams: fields.audioStreams } : {}),
       hasAlpha: probe.hasAlpha,
       color: fields.color,
+      still: fields.still,
+      tileSize: probe.tileSize,
       kind,
       originalPlaybackType: originalPlaybackType(path, kind, probe.videoCodec, probe.audioCodec),
       formatName: probe.formatName,

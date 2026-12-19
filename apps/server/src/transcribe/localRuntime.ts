@@ -40,8 +40,9 @@ function crisperPaths(root: string) {
 }
 
 function crisperInstallation(paths: ReturnType<typeof crisperPaths>) {
-  // The installer builds the venv at its permanent path. Python appears before its dependencies are ready.
-  if (venvBuildInProgress(paths.building)) return "installing";
+  // The installer builds the venv at its permanent path. Python appears before its dependencies are ready, so a build
+  // that stopped partway isn't an installation.
+  if (existsSync(paths.building)) return venvBuildInProgress(paths.building) ? "installing" : "missing";
   return usableFile(paths.binary, constants.X_OK) && usableFile(paths.script) && usableFile(paths.model) ? "ready" : "missing";
 }
 

@@ -17,8 +17,10 @@ import {
   type Project,
   type Timeline,
   type Transcript,
+  type TranscriptWord,
 } from "@scarlet/timeline";
 import type { Ctx } from "../context.js";
+import { linkedTranscript } from "./transcriptReader.js";
 
 export interface FinalTimelineWord {
   mediaId: string;
@@ -83,31 +85,34 @@ export function collectFinalTimelineWords(
 
 function wordsOnClips(clips: MediaClip[], transcripts: Map<string, Transcript>): FinalTimelineWord[] {
   const out: FinalTimelineWord[] = [];
+  const mid = (w: TranscriptWord) => (w.start + w.end) / 2;
+  // An edit can play a long recording in hundreds of clips. Each looks up its own words rather than reading them all.
+  const wordsAt = new Map<string, ReturnType<typeof intervalCandidates<TranscriptWord>>>();
   for (const raw of clips) {
     const clip = raw.speed > 0 ? raw : { ...raw, speed: 1 };
     const tr = transcripts.get(clip.mediaId);
     if (!tr) continue;
-    for (const seg of tr.segments) {
-      const words = seg.words && seg.words.length > 0
+    let near = wordsAt.get(clip.mediaId);
+    if (!near) {
+      const words = tr.segments.flatMap(seg => seg.words && seg.words.length > 0
         ? seg.words
-        : segmentToPseudoWords(seg.text, seg.start, seg.end, seg.speaker);
-      for (const w of words) {
-        const text = w.text.trim();
-        if (!text) continue;
-        const mid = (w.start + w.end) / 2;
-        if (mid < clip.sourceIn || mid >= clip.sourceOut) continue;
-        const a = sourceToTimeline(clip, Math.max(clip.sourceIn, w.start));
-        const b = sourceToTimeline(clip, Math.min(clip.sourceOut, w.end));
-        out.push({
-          mediaId: clip.mediaId,
-          text,
-          start: round3(Math.min(a, b)),
-          end: round3(Math.max(a, b)),
-          sourceStart: w.start,
-          sourceEnd: w.end,
-          ...(w.speaker && { speaker: w.speaker }),
-        });
-      }
+        : segmentToPseudoWords(seg.text, seg.start, seg.end, seg.speaker));
+      wordsAt.set(clip.mediaId, near = intervalCandidates(words, mid, mid));
+    }
+    for (const w of near(clip.sourceIn, clip.sourceOut)) {
+      const text = w.text.trim();
+      if (!text || mid(w) >= clip.sourceOut) continue;
+      const a = sourceToTimeline(clip, Math.max(clip.sourceIn, w.start));
+      const b = sourceToTimeline(clip, Math.min(clip.sourceOut, w.end));
+      out.push({
+        mediaId: clip.mediaId,
+        text,
+        start: round3(Math.min(a, b)),
+        end: round3(Math.max(a, b)),
+        sourceStart: w.start,
+        sourceEnd: w.end,
+        ...(w.speaker && { speaker: w.speaker }),
+      });
     }
   }
 
@@ -141,12 +146,23 @@ const LEADING_FILLERS = new Set([
   "yeah", "yes", "and", "but", "like", "basically", "actually", "hey", "hi", "hello",
 ]);
 
-function cleanChapterTitle(raw: string, fallback: string): string {
+const seconds = (stamp: string) => stamp.split(":").reduce((sum, part) => sum * 60 + Number(part), 0);
+
+/** `at` is when the chapter starts, a time its title can have in front. */
+function cleanChapterTitle(raw: string, fallback: string, at = -Infinity): string {
   const cleaned = raw
+    // YouTube refuses a description with either sign in it.
+    .replace(/</g, "‹")
+    .replace(/>/g, "›")
     .replace(/[\r\n]+/g, " ")
     .replace(/\s+/g, " ")
-    .replace(/^[-–—•*\d.:)\s]+/, "")
-    .replace(/["'“”`]+/g, "")
+    // A bullet, a list number or a time in front. "5 tips" and "24/7 support" keep their numbers.
+    .replace(/^(?:[-–—•*\s]+|\d{1,2}(?::\d{2}){1,2}[.:)]*(?=[-–—\s]|$)|\d{1,3}[.:)]+(?=\s|$))+/, front => {
+      // So do "9:16 for shorts" and "10:30 PM the show": no mark or dash follows, and the chapter isn't near that time.
+      const [time, end] = front.match(/\d{1,2}(?::\d{2}){1,2}/g) ?? [];
+      return time && !end && front.endsWith(`${time} `) && Math.abs(seconds(time) - at) > 5 ? `${time} ` : "";
+    })
+    .replace(/["“”`]+/g, "")
     .trim();
   if (!cleaned) return fallback;
   return cleaned.length > 68 ? `${cleaned.slice(0, 67).trimEnd()}…` : cleaned;
@@ -156,10 +172,16 @@ function titleFromWords(words: FinalTimelineWord[], fallback: string): string {
   if (!words.length) return fallback;
   const firstSentence: string[] = [];
   for (const w of words.slice(0, 14)) {
+    // The number of a list isn't part of a title: "Okay, 1. Open the app."
+    if (/^\d{1,3}[.:)]+$/.test(w.text) && firstSentence.every(said => LEADING_FILLERS.has(said.replace(/\W/g, "").toLowerCase()))) continue;
     firstSentence.push(w.text);
     if (/[.?!]["”’)]*$/.test(w.text) && firstSentence.length >= 3) break;
   }
-  const stripped = firstSentence.map(w => w.replace(/^[^a-zA-Z0-9]+|[^a-zA-Z0-9'-]+$/g, "")).filter(Boolean);
+  // A quote mark at the end of a word closes a quote if the sentence opened one. Otherwise it's an apostrophe: "students'".
+  const quoted = firstSentence.some(w => /^[^\p{L}\p{N}]*['‘]/u.test(w));
+  // Without the punctuation around a word, but with the signs that are part of it: "$20", "50%", "C++".
+  const stripped = firstSentence.map(w => w.replace(/^[^\p{L}\p{M}\p{N}\p{Sc}#%+°]+/u, "")
+    .replace(/(['’]?)[^\p{L}\p{M}\p{N}\p{Sc}#%+°-]*$/u, quoted ? "" : "$1")).filter(Boolean);
   let startIdx = 0;
   while (startIdx < stripped.length - 2 && LEADING_FILLERS.has(stripped[startIdx]!.toLowerCase())) {
     startIdx++;
@@ -174,7 +196,7 @@ function titleFromWords(words: FinalTimelineWord[], fallback: string): string {
  * Enforce YouTube chapter rules:
  * - Starts at `0:00`
  * - Strictly ascending whole-second timestamps within `[0, duration)`
- * - Respects minimum chapter spacing (`minSpacingSeconds`) so YouTube accepts them
+ * - Respects minimum chapter spacing (`minSpacingSeconds`), the last chapter's length included, so YouTube accepts them
  */
 export function normalizeYouTubeChapters(
   raw: Array<{ time: number; title: string }>,
@@ -183,11 +205,12 @@ export function normalizeYouTubeChapters(
 ): YouTubeChapter[] {
   const maxSecond = Math.max(0, Math.floor(Math.max(0, duration) - 0.5));
   const minSpacing = opts.minSpacingSeconds ?? (duration >= 35 ? 10 : duration >= 15 ? 5 : 2);
+  const minLast = minSpacing >= 10 ? minSpacing : Math.min(3, minSpacing / 2);
   const sorted = [...raw]
     .filter(c => Number.isFinite(c.time) && c.time >= 0)
     .map(c => ({
       sec: Math.min(maxSecond, Math.max(0, Math.floor(c.time + 1e-6))),
-      title: cleanChapterTitle(c.title, "Section"),
+      title: cleanChapterTitle(c.title, "Section", c.time),
     }))
     .sort((a, b) => a.sec - b.sec);
 
@@ -200,14 +223,14 @@ export function normalizeYouTubeChapters(
       out.push({ sec: 0, title: sorted[0]!.title });
     } else {
       out.push({ sec: 0, title: "Intro" });
-      if (sorted[0]!.sec >= minSpacing) out.push(sorted[0]!);
+      if (sorted[0]!.sec >= minSpacing && duration - sorted[0]!.sec >= minLast) out.push(sorted[0]!);
     }
     for (let i = 1; i < sorted.length; i++) {
       const item = sorted[i]!;
       const prev = out[out.length - 1]!;
       if (item.sec <= prev.sec) continue;
       if (item.sec - prev.sec < minSpacing) continue;
-      if (duration - item.sec < Math.min(3, minSpacing / 2)) continue;
+      if (duration - item.sec < minLast) continue;
       out.push(item);
     }
   }
@@ -249,6 +272,7 @@ export function buildFinalCutChapters(
   if (words.length >= 6) {
     const targetCount = duration < 30 ? 3 : duration < 120 ? 4 : duration < 420 ? 5 : duration < 900 ? 6 : 8;
     const minSpacing = duration >= 35 ? 10 : Math.max(5, Math.floor(duration / (targetCount + 1)));
+    const latest = duration - minSpacing;
 
     const candidates: Array<{ idx: number; time: number; priority: number }> = [];
     for (let i = 1; i < words.length; i++) {
@@ -272,7 +296,7 @@ export function buildFinalCutChapters(
       const ideal = (duration * slot) / targetCount;
       const windowHalf = (duration / targetCount) * 0.42;
       const eligible = candidates.filter(
-        c => c.time >= lastTime + minSpacing && c.time <= duration - Math.max(4, minSpacing * 0.6) && Math.abs(c.time - ideal) <= windowHalf,
+        c => c.time >= lastTime + minSpacing && c.time <= latest && Math.abs(c.time - ideal) <= windowHalf,
       );
       let chosen: { idx: number; time: number } | undefined;
       if (eligible.length) {
@@ -283,7 +307,7 @@ export function buildFinalCutChapters(
         });
         chosen = eligible[0];
       } else {
-        const fallbackIdx = words.findIndex(w => w.start >= Math.max(ideal, lastTime + minSpacing) && w.start <= duration - 4);
+        const fallbackIdx = words.findIndex(w => w.start >= Math.max(ideal, lastTime + minSpacing) && w.start <= latest);
         if (fallbackIdx > 0) chosen = { idx: fallbackIdx, time: words[fallbackIdx]!.start };
       }
       if (chosen) {
@@ -304,7 +328,13 @@ export function buildFinalCutChapters(
     .sort((a, b) => a.timelineIn - b.timelineIn);
 
   if (videoClips.length >= 2) {
-    const raw = videoClips.slice(0, 8).map((clip, i) => ({
+    // Eight at most, spread over the whole video.
+    const most = 8;
+    const nearest = (time: number) => videoClips.reduce((best, clip) =>
+      Math.abs(clip.timelineIn - time) < Math.abs(best.timelineIn - time) ? clip : best);
+    const starts = videoClips.length <= most ? videoClips
+      : [...new Set(Array.from({ length: most }, (_, i) => nearest((duration * i) / most)))];
+    const raw = starts.map((clip, i) => ({
       time: clip.timelineIn,
       title: clip.label?.trim() || (i === 0 ? "Intro" : `Section ${i + 1}`),
     }));
@@ -325,8 +355,9 @@ export function computeYouTubeChapters(
 ): YouTubeChaptersResponse {
   const duration = Math.max(0, timelineDuration(timeline));
   const transcripts = new Map<string, Transcript>();
+  const played = new Set(timeline.tracks.flatMap(t => t.clips.flatMap(c => c.kind === "media" ? [c.mediaId] : [])));
   for (const media of project.media) {
-    const tr = ctx.repos.transcripts.get(media.id);
+    const tr = played.has(media.id) ? linkedTranscript(ctx, project.id, media.id, media.transcriptId) : undefined;
     if (tr) transcripts.set(media.id, tr);
   }
   const words = collectFinalTimelineWords(timeline, transcripts);

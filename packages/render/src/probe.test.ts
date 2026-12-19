@@ -170,7 +170,7 @@ it("lets FFmpeg 9.1 open an iPhone photo with its multi-picture reader", async (
   // What FFprobe 9.1 answers: a frame rate and no length, for a photo and its gain map.
   const stream = (index: number, width: number, height: number) => ({ index, codec_type: "video", codec_name: "mjpeg", width, height,
     pix_fmt: "yuvj420p", r_frame_rate: "25/1", avg_frame_rate: "25/1", disposition: { default: index ? 0 : 1, attached_pic: 0 } });
-  const answer = { streams: [stream(0, 3672, 2066), stream(1, 1836, 1034)], format: { format_name: "jpeg_mpf" } };
+  const answer = { streams: [stream(0, 3672, 2066), stream(1, 1836, 1034)], format: { format_name: "jpeg_mpf" }, frames: [{ width: 3672 }] };
   const run = vi.spyOn(exec, "runCapture").mockImplementation(async (_bin, args) => {
     if (!args[args.indexOf("-format_whitelist") + 1]!.split(",").includes("jpeg_mpf")) throw new Error("Format not on whitelist");
     return { code: 0, stdout: Buffer.from(JSON.stringify(answer)), stderr: "" };
@@ -181,7 +181,8 @@ it("lets FFmpeg 9.1 open an iPhone photo with its multi-picture reader", async (
     const probe = await probeMedia(file);
     expect(probe).toMatchObject({ isStillImage: true, width: 3672, height: 2066, duration: 0, fps: 0 });
     expect(detectMediaKind(probe)).toBe("image");
-    expect(run).toHaveBeenCalledOnce();
+    // Its headers, and its first picture for the way it is turned.
+    expect(run).toHaveBeenCalledTimes(2);
     expect(spawnStats.ffmpeg).toBe(measured);
   } finally {
     run.mockRestore();

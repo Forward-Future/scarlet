@@ -21,6 +21,7 @@
         "minWidth": 1100,
         "minHeight": 700,
         "center": true,
+        "preventOverflow": true,
         "resizable": true,
         "theme": "Dark",
         "backgroundColor": "#101010",
@@ -84,7 +85,7 @@
         "Resources/Credits.rtf": "Credits.rtf",
         "Resources/Install-Scarlet-FFmpeg-macOS.sh": "../scripts/Install-Scarlet-FFmpeg-macOS.sh"
       },
-      "minimumSystemVersion": "13.0",
+      "minimumSystemVersion": "13.3",
       "signingIdentity": "-",
       "hardenedRuntime": true,
       "entitlements": "Entitlements.plist"

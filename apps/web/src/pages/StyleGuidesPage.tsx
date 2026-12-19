@@ -7,7 +7,7 @@ import { errorMessage } from "../lib/client";
 import { computerApi } from "../lib/computerApi";
 import { desktop } from "../lib/desktop";
 import { isActiveTask } from "../lib/taskRun";
-import { useFileDropTarget } from "../lib/uiHooks";
+import { useFileDropTarget, useStillOpen } from "../lib/uiHooks";
 import { useStyleGuidesStore } from "../stores/styleGuides";
 import { useUiStore } from "../stores/ui";
 import { Dropdown, MenuItem } from "../components/shell/WorkspaceNavigation";
@@ -58,6 +58,7 @@ function StyleActions({ guide }: { guide: StyleGuideRecord }) {
 
 export function StyleGuidesPage() {
   const navigate = useNavigate();
+  const stillOpen = useStillOpen();
   const styleGuides = useStyleGuidesStore(s => s.styleGuides);
   const status = useStyleGuidesStore(s => s.status);
   const error = useStyleGuidesStore(s => s.error);
@@ -88,6 +89,7 @@ export function StyleGuidesPage() {
           const res = await computerApi().importStyleGuideFile(only, { name });
           if (res.imported) {
             useStyleGuidesStore.getState().apply(res.styleGuide);
+            if (!stillOpen.current) return;
             navigate(`/settings/styles/${res.styleGuide.id}`, {
               state: { importedFrom: name },
             });
@@ -104,7 +106,7 @@ export function StyleGuidesPage() {
 
     // Any other settings document (.md, .yaml, .txt, .pdf, .cube, custom .json, logos, fonts)
     // opens a new style with the file staged in chat for Scarlet to read and apply.
-    navigate("/settings/styles/new", { state: { initialFiles: items } });
+    if (stillOpen.current) navigate("/settings/styles/new", { state: { initialFiles: items } });
   };
 
   const { over: dropping, dropProps } = useFileDropTarget(
@@ -149,7 +151,7 @@ export function StyleGuidesPage() {
         sounds: preset.sounds,
         colorLook: preset.colorLook,
       });
-      navigate(`/settings/styles/${created.id}`);
+      if (stillOpen.current) navigate(`/settings/styles/${created.id}`);
     } catch (e) {
       setAddError(errorMessage(e));
     } finally {

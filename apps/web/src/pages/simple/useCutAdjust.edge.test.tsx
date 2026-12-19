@@ -11,6 +11,7 @@ import type { Thread } from "../../lib/threads";
 import { player } from "../../lib/player";
 import { api } from "../../lib/client";
 import { beginPendingUndo, hasPendingUndo, recordUndo, undoLast, useUndoStore } from "../../lib/undo";
+import { ENGINE_UNREACHABLE } from "../../lib/requestError";
 import { useProjectStore, type ProjectData } from "../../stores/project";
 import type { AppliedCutSide } from "./useAppliedCut";
 import type { Listening } from "./types";
@@ -219,6 +220,88 @@ describe("Undo after an edge drag", () => {
     await act(async () => fresh.resolve({ version: "latest", edits: [captionEdit] }));
     await waiting;
     expect(adjustEdit).toHaveBeenCalledTimes(1);
+    expect(api.cancelTask).not.toHaveBeenCalled();
+    expect(useUndoStore.getState().error).toBeUndefined();
+    expect(steps()).toMatchObject([{ taskId: "earlier" }]);
+  });
+
+  function staleCutDrag(edit: ThreadEdit, error: Error = stale) {
+    const adjustCut = vi.fn<typeof store.adjustCut>().mockRejectedValueOnce(error).mockResolvedValue({ version: "drag", rejected: false });
+    useProjectStore.setState({ adjustCut, current: { id: "prj_test", project: { branch: "main", head: "latest" } } as ProjectData });
+    vi.spyOn(api, "threadEdits").mockResolvedValue({ version: "latest", edits: [edit] });
+    return adjustCut;
+  }
+
+  it.each<[string, Partial<ThreadEdit>]>([
+    ["the saved cut", { comparisonPending: true }],
+    ["the saved cut and a copy for its Before, as an older engine does", { beforeCut: { version: "copy", removed: { start: 48, end: 50 } }, savedCut: appliedEdit.beforeCut }],
+  ])("retries a cut's edge once where another edit moved the cut, then undoes just the drag, when the engine lists %s", async (_listed, change) => {
+    // Two seconds went before it, so it sits earlier. It is still moved from the footage it took out.
+    const adjustCut = staleCutDrag({ ...appliedEdit, range: { start: 48, end: 48 }, at: 48, ...change });
+    await render(applied());
+    await commit({ start: 50.5, end: 53 });
+    expect(adjustCut).toHaveBeenCalledTimes(2);
+    expect(adjustCut).toHaveBeenLastCalledWith(thread.id, "latest",
+      { changeId: "chg_cut", spot: 0, label: "Trimmed the pause", range: { start: 48, end: 48 }, at: 48, before: appliedEdit.beforeCut },
+      { start: 50.5, end: 53 });
+    expect(useUndoStore.getState().error).toBeUndefined();
+    await undo();
+    expect(revert).toHaveBeenCalledExactlyOnceWith("drag");
+    expect(api.cancelTask).not.toHaveBeenCalled();
+  });
+
+  it.each<[string, Partial<ThreadEdit>]>([
+    ["put back in part", { beforeCut: { version: "v1", removed: { start: 50, end: 51.5 } } }],
+    ["rejected", { rejected: true }],
+    ["replaced", { changeId: "replacement" }],
+    ["no longer placed on the video", { at: undefined }],
+  ])("doesn't retry a drag on a cut that is by then %s", async (_now, change) => {
+    const adjustCut = staleCutDrag({ ...appliedEdit, ...change });
+    await render(applied());
+    await commit({ start: 50.5, end: 52 });
+    expect(api.threadEdits).toHaveBeenCalledOnce();
+    expect(adjustCut).toHaveBeenCalledTimes(1);
+    expect(useUndoStore.getState().error?.text).toBe(stale.message);
+    await undo();
+    expect(api.cancelTask).not.toHaveBeenCalled();
+  });
+
+  it("doesn't retry a cut's edge the engine won't move", async () => {
+    const adjustCut = staleCutDrag(appliedEdit, new ScarletApiError(409, "needs_scarlet", "This cut can’t be adjusted directly. Use Revise instead."));
+    await render(applied());
+    await commit({ start: 50.5, end: 52 });
+    expect(api.threadEdits).not.toHaveBeenCalled();
+    expect(adjustCut).toHaveBeenCalledTimes(1);
+    expect(useUndoStore.getState().error?.text).toBe("This cut can’t be adjusted directly. Use Revise instead.");
+  });
+
+  it.each(["a cut's edge", "a caption's edge"])("says the video changed, not to use Revise, when the newer video has no room to move %s that far", async edge => {
+    const [adjusts, opened, next] = edge === "a cut's edge"
+      ? [staleCutDrag(appliedEdit), applied(), { start: 50, end: 55 }] : [staleDrag(captionEdit), editing(), { start: 10, end: 18 }];
+    adjusts.mockRejectedValueOnce(new ScarletApiError(409, "needs_scarlet", "This edit can’t be adjusted directly. Use Revise instead."));
+    await render(opened);
+    await commit(next);
+    expect(adjusts).toHaveBeenCalledTimes(2);
+    expect(useUndoStore.getState().error?.text).toBe(stale.message);
+    // Any other failure says its own reason.
+    adjusts.mockRejectedValueOnce(stale).mockRejectedValueOnce(new TypeError("Failed to fetch"));
+    await commit(next);
+    expect(adjusts).toHaveBeenCalledTimes(4);
+    expect(useUndoStore.getState().error?.text).toBe(ENGINE_UNREACHABLE);
+  });
+
+  it.each(["undo", "switch edits"] as const)("skips a cut's retry if the editor chooses to %s while checking it", async action => {
+    const adjustCut = staleCutDrag(appliedEdit);
+    const fresh = deferred<{ version: string; edits: ThreadEdit[] }>();
+    vi.mocked(api.threadEdits).mockReturnValueOnce(fresh.promise);
+    await render(applied());
+    await commit({ start: 50.5, end: 52 });
+    expect(api.threadEdits).toHaveBeenCalledOnce();
+    const waiting = action === "undo" ? undo() : undefined;
+    if (action === "switch edits") await render(editing());
+    await act(async () => fresh.resolve({ version: "latest", edits: [appliedEdit] }));
+    await waiting;
+    expect(adjustCut).toHaveBeenCalledTimes(1);
     expect(api.cancelTask).not.toHaveBeenCalled();
     expect(useUndoStore.getState().error).toBeUndefined();
     expect(steps()).toMatchObject([{ taskId: "earlier" }]);
@@ -618,6 +701,19 @@ describe("an edge moved again before the last move is on the band", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("still waits for the move when another edit that landed first has the edit read again while the move is saved", async () => {
+    const answer = deferred<{ version: string; rejected: boolean }>();
+    useProjectStore.setState({ adjustEdit: vi.fn(() => answer.promise) });
+    await render(editing());
+    await commit({ start: 9, end: 14 });
+    // The same caption, where it was, on the working cut the other edit made.
+    await render(editing({ head: "v6", reviewingEdit: { ...captionEdit } }));
+    await act(async () => { answer.resolve({ version: "v7", rejected: false }); });
+    expect(adjust!.busy!()).toBe(true);
+    await render(landed({ start: 9, end: 14 }, "v7"));
+    expect(adjust!.busy!()).toBe(false);
   });
 
   it("waits on an applied cut and on a call as on a timed edit", async () => {

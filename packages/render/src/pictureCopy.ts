@@ -1,8 +1,8 @@
 import path from "node:path";
-import { rm } from "node:fs/promises";
 import type { Project, ProjectSettings, Timeline } from "@scarlet/timeline";
 import { LOCAL_MEDIA_INPUT, resolveFfprobe, runCapture, runFfmpeg } from "./exec.js";
 import { avcConfigurationArgs, sameAvcConfiguration } from "./avcConfiguration.js";
+import { removeTemporary } from "./heldFile.js";
 import { directExportPicture } from "./graphOptimize.js";
 import { parseRate, probeMedia } from "./probe.js";
 import type { RenderOptions } from "./render.js";
@@ -74,7 +74,7 @@ export async function copyOriginalPicture(original: OriginalPicture,
       ...avcConfigurationArgs(parameters)],
       { signal: opts.signal, ffmpegPath: opts.ffmpegPath, onProgress: t => opts.onProgress?.(Math.min(0.97, t / duration * 0.97)) });
     if (!await sameAvcConfiguration(parameters, opts.signal)) return false;
-  } finally { await rm(parameters, { force: true }); }
+  } finally { await removeTemporary(parameters); }
   const final = await probeMedia(output, opts);
   return final.videoTimeBase === original.timeBase && final.videoFrameCount === original.frames && final.fps === original.fps &&
     final.audioCodec === "aac" && final.sampleRate === sampleRate && final.channels === audioChannels &&

@@ -119,7 +119,15 @@ it("counts for the library what the project's chat counts: a pass's calls that s
   repos.changes.put({ ...pass, state: "revising" });
   const revision = task("revision", { kind: "revise", state: "queued", context: { threadId: "run", changeId: "pass", cutIndex: 4 }, createdAt: new Date(2000).toISOString() });
   expect(count()).toBe(4);
-  repos.tasks.put({ ...revision, state: "cancelled" });
+  // Another one sent back beside it, and Scarlet asks about both: each waits on its own answer, and so do the other three.
+  repos.tasks.put({ ...revision, state: "waiting_for_user", question: "Which take?" });
+  const beside = task("beside", { kind: "revise", state: "waiting_for_user", question: "Keep the laugh?", context: { threadId: "run", changeId: "pass", cutIndex: 3 },
+    createdAt: new Date(2500).toISOString() });
+  expect(count()).toBe(5);
+  // A number saved when a conversation's questions counted as one is worked out again.
+  db.exec("UPDATE project_review_counts SET format = 1, pending = 4");
+  expect(createRepos(db).projects.summaries()[0]!.pendingChanges).toBe(5);
+  for (const sent of [revision, beside]) repos.tasks.put({ ...sent, state: "cancelled" });
   expect(count()).toBe(0);
 
   // A question waits with nothing proposed at all.

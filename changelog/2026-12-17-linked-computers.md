@@ -1,0 +1,26 @@
+## December 17, 2026
+
+- Moving a project to another computer carries on after Scarlet closes on either one, works for longer edit histories and very long names, and ends with the reason when a file has gone.
+- A project can’t be moved to another computer while files that a linked computer is sending it are still on their way.
+- Files you add to a project on another computer are no longer sent twice, wait while that computer is offline, and when some can’t be read the others are still sent.
+- A file that failed on its way to another computer now sends when you press Retry, where it could stop again with “This operation was aborted”.
+- In a project on another of your computers, you can rename and delete any mix, import and delete LUTs and transitions, and Play starts as soon as the first part is ready.
+- A linked computer that is busy looking through its videos no longer shows as offline or disconnects the project you have open from it.
+- Your saved LUTs and transitions stay on every linked computer when one of them can’t read its list of them.
+- Quitting or restarting Scarlet while it is sending files to another computer asks first.
+- Opening a project on a computer that no longer links to this one says so instead of “Reconnecting…” forever.
+- While this computer is offline or has to sign in again, Settings › Linked computers offers Sign out instead of a Cancel button that made Scarlet forget your other computers.
+- When a linked computer shows why one of your files couldn’t be read, it names the file without the folders it is in.
+- A shared video folder that is a link opens on your other computers, and one that can’t be read says so.
+- A Scarlet Server restarts and updates while a request waits in its queue, or while files wait for a computer that is switched off.
+- When two videos of the same name arrive from another computer at the same moment, Scarlet keeps both, also on an exFAT drive.
+- A project no longer gets stuck at Finishing… when the computer it was moving to is removed or signs in again, and it can be backed up or moved after a computer that asked for an export of it is removed.
+- A computer you removed while it was off no longer goes on listing your other computer and its projects, and it can be linked again by signing out and in on it.
+- Downloads and requests to a linked computer no longer hang when Scarlet there crashes and starts again.
+- A request waiting for footage from someone else’s approved computer keeps waiting for it when Scarlet restarts.
+- When signing in to Tailscale fails before its page opens, Linked computers shows why and offers Sign in again.
+- Retrying a file whose project is gone from the other computer says so instead of dropping the file without a word.
+- After you move a project on another computer to Trash, Projects offers Undo there too when another tab took its place.
+- You can close the dialog that sets up a Scarlet Server while it is being built, and opening it again says whether it is still being built or how it went.
+- The dialog that manages a Scarlet Server stays open while the server restarts.
+- Refreshing your plan’s limits in a project on a linked computer now updates that computer’s figures.

@@ -228,10 +228,10 @@ export const ProjectCard = memo(function ProjectCard({ p, lastEdited = relTime(p
     }
   }
   async function addRemote(sources:string[]) {
-    if (!p.device || unavailable) return;
+    if (!p.device) return;
     try {
       setDrop("Adding files…");
-      setDrop(await addDeviceFiles(p.device.id, p.id, sources));
+      setDrop(await addDeviceFiles(p.device.id, p.id, sources, true));
       refresh?.();
     } catch (e) { setDrop(errorMessage(e)); }
   }

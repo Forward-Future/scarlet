@@ -46,7 +46,7 @@ export async function openingPictures(ctx: Ctx, project: Project, timeline: Time
     const cached = await readSourceColor(ctx, project.id, media);
     if (!cached) {
       // Older projects may predate preparation. Never wait for a decode at request time.
-      void ctx.track(prepareSourceColor(ctx, project.id, media), project.id);
+      void ctx.track(prepareSourceColor(ctx, project.id, media), project.id, "unasked");
       return [];
     }
     const result: Picture[] = [];

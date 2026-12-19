@@ -63,7 +63,7 @@ describe.skipIf(process.platform === "win32")("reading pages ahead of any pass w
       for (let second = 0; second < SECONDS; second++) samples.fill(second + 1, second * 16_000, (second + 1) * 16_000);
       writeFileSync(wav, Buffer.concat([pcmWavHeader(samples.byteLength), Buffer.from(samples.buffer)]));
     });
-    vi.spyOn(WhisperCppProvider.prototype, "transcribeWav").mockImplementation(async (wav, _tmp, signal, _language, _prompt, _progress, _dictation, early) => {
+    vi.spyOn(WhisperCppProvider.prototype, "transcribeWav").mockImplementation(async (wav, _tmp, signal, _language, _prompt, _progress, _dictation, _onHold, early) => {
       const from = readFileSync(wav).readInt16LE(44) - 1, start = from ? from + SEAM_CONTEXT : 0;
       begun.push(start);
       if (early) ahead.push(start);

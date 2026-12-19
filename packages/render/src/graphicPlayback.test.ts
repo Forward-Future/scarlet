@@ -26,7 +26,8 @@ async function fixture() {
   await mkdir(mediaRoot);
   const path = "med_title.mov", file = join(mediaRoot, path);
   await runCapture(resolveFfmpeg(), ["-v", "error", "-f", "lavfi", "-i",
-    "color=c=red@0.5:s=160x96:r=24,format=yuva444p10le", "-frames:v", "24",
+    // Labelled as Scarlet labels the graphics it draws.
+    "color=c=red@0.5:s=160x96:r=24,format=yuva444p10le,setparams=range=tv:colorspace=bt709:color_primaries=bt709:color_trc=bt709", "-frames:v", "24",
     "-c:v", "prores_ks", "-profile:v", "4444", "-threads:v", "1", file]);
   const asset: MediaAsset = { id: "med_title", kind: "graphic", name: "Title", path, duration: 1, width, height, fps,
     hasAudio: false, hasAlpha: true, hash: await hashFile(file), graphic: { source: "graphics/gfx_title/index.html" },

@@ -1,11 +1,12 @@
 // @vitest-environment happy-dom
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { buildThreads, ScarletApiError, threadEditList, type VersionSummary } from "@scarlet/shared";
 import { api } from "../../lib/client";
 import { buildDb, PRJ } from "../../lib/mock/fixtures";
 import { useProjectStore, type ProjectData } from "../../stores/project";
+import { READ_AGAIN_AFTER_MS } from "../../stores/projectHelpers";
 import { addInstruction, RejectEdit, rejectInstruction, ThreadStatus } from "./ThreadEdits";
 import { revisionWord, useThreadEdits } from "./threadEditState";
 import { ProjectDeskContext } from "../shell/ProjectDeskContext";
@@ -195,6 +196,71 @@ it("waits for the engine's first edit list instead of flashing raw saved edits, 
   expect(seen.at(-1)).toEqual({ count: raw.length, settled: true });
 });
 
+it("reads a request's edits again after a read that failed, a few times by itself and anew once the connection returns", async () => {
+  vi.useFakeTimers();
+  onTestFinished(() => { vi.useRealTimers(); });
+  const thread = buildThreads(data).find(t => t.changes.some(c => c.id === "chg_approved_2"))!;
+  const edits = threadEditList(thread) as ThreadEdit[];
+  let reached = true;
+  const read = vi.spyOn(api, "threadEdits").mockImplementation(async () => {
+    if (!reached) throw new ScarletApiError(503, "device_offline", "That computer isn’t reachable right now.");
+    return { version: useProjectStore.getState().current!.project.head!, edits };
+  });
+  let placed: number | undefined;
+  function Probe() {
+    placed = useThreadEdits(PRJ, thread).located?.length;
+    return null;
+  }
+  const save = (head: string) => act(async () => { useProjectStore.setState({ current: { ...data, project: { ...data.project, head } } }); });
+  const wait = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+  const reconnect = () => act(async () => { window.dispatchEvent(new Event("scarlet:reconnected")); });
+  useProjectStore.setState({ current: data, status: "ready" });
+  await act(async () => root.render(<Probe />));
+  expect(placed).toBe(edits.length);
+
+  // The link to another computer drops for a moment as Scarlet saves an edit.
+  reached = false;
+  await save("ver_4");
+  expect(placed).toBeUndefined();
+  reached = true;
+  await wait(READ_AGAIN_AFTER_MS[0]!);
+  expect(placed).toBe(edits.length);
+
+  // Away for longer, the list is asked for a few times and no more, until the connection is back.
+  reached = false;
+  read.mockClear();
+  await save("ver_5");
+  for (const ms of [...READ_AGAIN_AFTER_MS, 60_000]) await wait(ms);
+  expect(read).toHaveBeenCalledTimes(1 + READ_AGAIN_AFTER_MS.length);
+  await reconnect();
+  expect(read).toHaveBeenCalledTimes(2 + READ_AGAIN_AFTER_MS.length);
+  // The connection can return a moment before the computer behind it answers.
+  expect(placed).toBeUndefined();
+  reached = true;
+  await wait(READ_AGAIN_AFTER_MS[0]!);
+  expect(placed).toBe(edits.length);
+
+  // The last of those reads can still be out as the connection returns, and fail after it.
+  reached = false;
+  await save("ver_6");
+  for (const ms of READ_AGAIN_AFTER_MS.slice(0, -1)) await wait(ms);
+  let drop!: () => void;
+  read.mockImplementationOnce(() => new Promise((_, reject) => { drop = () => reject(new Error("The connection was lost.")); }));
+  await wait(READ_AGAIN_AFTER_MS.at(-1)!);
+  await reconnect();
+  reached = true;
+  await act(async () => drop());
+  expect(placed).toBeUndefined();
+  await wait(READ_AGAIN_AFTER_MS[0]!);
+  expect(placed).toBe(edits.length);
+
+  // A list that came in is left alone.
+  read.mockClear();
+  await reconnect();
+  await wait(60_000);
+  expect(read).not.toHaveBeenCalled();
+});
+
 it("words the request to reject one edit by its time and name", () => {
   expect(rejectInstruction({ time: 62, label: "captions" })).toBe("The editor rejected the edit at 1:02, “captions”. Undo the whole edit and preserve independent edits.");
   expect(rejectInstruction({ label: "captions" })).toMatch(/^The editor rejected “captions”\. /);
@@ -236,8 +302,9 @@ it("refreshes edit positions and retries engine rejection on 409 cut_changed ins
   const head = data.project.head!;
   const stale = [{ changeId: "chg_approved_2", spot: 1, label: "captions", range: { start: 0.5, end: 3.5 }, at: 2,
     before: { version: "ver_1", removed: { start: 2, end: 3 } } }];
+  // Its Before plays on a copy put together for it; the cut goes back from the version it was made on.
   const freshEdit: ThreadEdit = { changeId: "chg_approved_2", spot: 1, label: "captions", range: { start: 0.5, end: 3.5 }, at: 4,
-    beforeCut: { version: "ver_1", removed: { start: 2, end: 3 } }, previous: [] };
+    beforeCut: { version: "ver_1_on_latest", removed: { start: 6, end: 7 } }, savedCut: { version: "ver_1", removed: { start: 2, end: 3 } }, previous: [] };
   const rejectEdits = vi.fn()
     .mockRejectedValueOnce(new ScarletApiError(409, "cut_changed", "The video changed. Try again."))
     .mockResolvedValueOnce("ver_after_2");
@@ -260,4 +327,52 @@ it("refreshes edit positions and retries engine rejection on 409 cut_changed ins
   }]]);
   expect(createTask).not.toHaveBeenCalled();
   expect(sent).toEqual([{ version: "ver_after_2" }]);
+});
+
+it.each([
+  { version: 1, previous: [{ changeId: "chg_todos", spot: 0 }], revised: {} },
+  { version: 2, previous: [{ changeId: "chg_todos", spot: 0 }, { changeId: "chg_added", spot: 0 }], revised: { revised: true } },
+])("asks the engine again about version $version of an edit that filled a to-do", async ({ previous, revised }) => {
+  const thread = buildThreads(data).find(t => t.changes.some(c => c.id === "chg_approved_2"))!;
+  const edit = { changeId: "chg_approved_2", spot: 1, label: "captions", range: { start: 0.5, end: 3.5 } };
+  const rejectEdits = vi.fn()
+    .mockRejectedValueOnce(new ScarletApiError(409, "cut_changed", "The video changed. Try again."))
+    .mockResolvedValueOnce("ver_after_2");
+  vi.spyOn(api, "threadEdits").mockResolvedValue({ version: "ver_after_1", edits: [{ ...edit, previous, priorMarkers: 1 }] });
+  vi.spyOn(api, "recordEditReview").mockResolvedValue(undefined);
+  useProjectStore.setState({ current: data, status: "ready", rejectEdits: rejectEdits as never });
+  await act(async () => root.render(
+    <RejectEdit projectId={PRJ} thread={thread} target={{ clipIds: [], changeId: "chg_approved_2", editIndex: 1, label: "captions", time: 2 }}
+      edits={[edit]} editsOn={data.project.head!} onSent={() => {}} />,
+  ));
+  await click(container.querySelector(".edit-card-reject")!);
+  await act(async () => {});
+  expect(rejectEdits.mock.calls[1]).toEqual([thread.id, "ver_after_1", [{ ...edit, ...revised }]]);
+});
+
+it("reads the lists of every request that made a B-roll section when the video just changed, and has the engine take it out", async () => {
+  const [one, two] = ["chg_approved_1", "chg_approved_2"].map(id => buildThreads(data).find(t => t.changes.some(c => c.id === id))!);
+  const shot = (changeId: string, start: number) => ({ changeId, spot: 0, label: changeId, range: { start, end: start + 4 } });
+  const lists = (version: string, later: number) => ({
+    [one!.id]: { version, edits: [{ ...shot("chg_approved_1", 10 + later), previous: [] }] }, [two!.id]: { version, edits: [{ ...shot("chg_approved_2", 14 + later), previous: [] }] } });
+  const rejectEdits = vi.fn()
+    .mockRejectedValueOnce(new ScarletApiError(409, "cut_changed", "The video changed. Try again."))
+    .mockResolvedValueOnce("ver_after_3");
+  const createTask = vi.fn();
+  // An older engine reads the two lists one by one, and the video changed again in between.
+  const reads = [lists("ver_after_1", 1)[one!.id]!, lists("ver_after_2", 2)[two!.id]!];
+  const read = vi.spyOn(api, "threadEdits").mockImplementation(async (_projectId, id) => reads.shift() ?? lists("ver_after_2", 2)[id]!);
+  vi.spyOn(api, "recordEditReview").mockResolvedValue(undefined);
+  useProjectStore.setState({ current: data, status: "ready", rejectEdits: rejectEdits as never, createTask: createTask as never });
+  const sent: { task?: unknown; version?: string }[] = [];
+  await act(async () => root.render(
+    <RejectEdit projectId={PRJ} thread={two!} target={{ clipIds: [], changeId: "chg_approved_2", editIndex: 0, label: "City B-roll", time: 10 }}
+      edits={[shot("chg_approved_1", 10), shot("chg_approved_2", 14)]} editsOn={data.project.head!} editsFrom={[one!.id, two!.id]} onSent={s => sent.push(s)} />,
+  ));
+  await click(container.querySelector(".edit-card-reject")!);
+  await act(async () => {});
+  expect(read.mock.calls.map(([, id]) => id)).toEqual([one!.id, two!.id, one!.id, two!.id]);
+  expect(rejectEdits.mock.calls.slice(1)).toEqual([[two!.id, "ver_after_2", [shot("chg_approved_1", 12), shot("chg_approved_2", 16)]]]);
+  expect(createTask).not.toHaveBeenCalled();
+  expect(sent).toEqual([{ version: "ver_after_3" }]);
 });

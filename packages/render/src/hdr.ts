@@ -28,9 +28,14 @@ export interface PictureColor {
   transfer?: string;
   /** Bits per sample, when above 8. */
   bitDepth?: number;
+  /** What an ordinary recording's samples stand for, when it isn't what the finished video's do (`storedColors`). */
+  range?: "full";
+  matrix?: string;
 }
 
 interface ColorStream {
+  color_range?: string;
+  color_space?: string;
   color_primaries?: string;
   color_transfer?: string;
   pix_fmt?: string;
@@ -61,6 +66,9 @@ const LOG_NAMES: Array<[RegExp, string]> = [
   [/\bred[_-]?log(?:3g10|film)?\b/i, "RED Log"],
 ];
 
+/** Tags that people and download tools write about a video, in any language: a curve named in its title isn't the camera's own. */
+const WRITTEN_TAG = /(^|\.)(title|displayname|description|information|synopsis|comment|keywords|(album_)?artist|author|composer|album|show|episode_id|network|genre|lyrics|copyright|purl)(-[a-z]{3})?$/i;
+
 /** The camera Log curve a text names, as Scarlet names it ("S-Log3"), or undefined. */
 export function logName(texts: string[]): string | undefined {
   for (const text of texts) for (const [pattern, name] of LOG_NAMES) if (pattern.test(text)) return name;
@@ -78,7 +86,7 @@ export function pictureColorOf(stream: ColorStream | undefined, formatTags?: Rec
   const transfer = stream.color_transfer ?? "";
   const primaries = stream.color_primaries ?? "";
   const hdr: HdrTransfer | undefined = transfer === "arib-std-b67" ? "hlg" : transfer === "smpte2084" ? "pq" : undefined;
-  const tagText = [stream.tags, formatTags].flatMap(tags => Object.entries(tags ?? {}).map(([k, v]) => `${k} ${v ?? ""}`));
+  const tagText = [stream.tags, formatTags].flatMap(tags => Object.entries(tags ?? {}).filter(([k]) => !WRITTEN_TAG.test(k)).map(([k, v]) => `${k} ${v ?? ""}`));
   // FFmpeg 8 names Panasonic's curve as a transfer ("vlog"); its generic log curves are "log100" and "log316".
   const log = (transfer === "vlog" ? "V-Log" : logName([transfer, ...tagText])) ?? (/^log(100|316)$/.test(transfer) ? `Log (${transfer})` : undefined);
   const bits = Number(stream.bits_per_raw_sample) || Number(/p(\d{2})(?:le|be)$/.exec(stream.pix_fmt ?? "")?.[1]) || 8;
@@ -91,6 +99,19 @@ export function pictureColorOf(stream: ColorStream | undefined, formatTags?: Rec
     ...(bits > 8 && { bitDepth: bits }),
   };
   return Object.keys(color).length ? color : undefined;
+}
+
+/** Every YUV layout FFmpeg has, packed ones included, and no RGB, grey or palette one. */
+export const YUV_PIX_FMTS = /^(a?[yuv]{3}|nv\d|p[024]1|y21|xv\d|v30x)/;
+
+/** What a recording's samples stand for where it isn't what the video's do: full range, and another matrix ("unknown" when the file names none). */
+export function storedColors(stream: ColorStream | undefined): { range?: "full"; matrix?: string } {
+  if (!stream?.pix_fmt || !YUV_PIX_FMTS.test(stream.pix_fmt) || stream.color_space === "gbr") return {};
+  const matrix = !stream.color_space || /^(unspecified|reserved)$/.test(stream.color_space) ? "unknown" : stream.color_space;
+  return {
+    ...((stream.color_range === "pc" || stream.pix_fmt.startsWith("yuvj")) && { range: "full" as const }),
+    ...(matrix !== "bt709" && { matrix }),
+  };
 }
 
 /**
@@ -128,9 +149,9 @@ export function toneMapChain(hdr: HdrTransfer | undefined, zscale: boolean, look
   if (!zscale) return convertTransfer(hdr, "sdr", false, look);
   const hlg = hdr === "hlg" && hlgToSdr(look);
   return [
-    `zscale=tin=${hlg ? "arib-std-b67" : "smpte2084"}:pin=bt2020:min=bt2020nc:t=linear:npl=${hlg ? hlg.white : 100}`,
+    // Light and primaries in one step. In a step of their own the primaries give the same picture, and a 4K one takes half as long again.
+    `zscale=tin=${hlg ? "arib-std-b67" : "smpte2084"}:pin=bt2020:min=bt2020nc:t=linear:p=bt709:npl=${hlg ? hlg.white : 100}`,
     "format=gbrpf32le",
-    "zscale=p=bt709",
     !hlg ? "tonemap=tonemap=mobius:desat=0"
       : `tonemap=tonemap=${hlg.knee === undefined ? "hable" : `mobius:param=${hlg.knee}`}:desat=0:peak=${hlg.peak.toFixed(4)}`,
     "zscale=t=bt709:m=bt709:r=tv",

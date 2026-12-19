@@ -1,9 +1,10 @@
-import { chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import {
   AbortError,
+  agreesColor,
   FfmpegError,
   INDEXED_MP4_INPUT,
   failureReason,
@@ -14,6 +15,8 @@ import {
   ffmpegMajor,
   ffmpegVersion,
   fnum,
+  forgetsEnds,
+  forgetsRate,
   hasDrawtext,
   missingTextFilterMessage,
   parseFilterList,
@@ -125,6 +128,58 @@ it.skipIf(process.platform !== "darwin")("uses the FFprobe beside FFmpeg, and pa
   }
 });
 
+it.skipIf(process.platform !== "darwin")("passes over an FFmpeg too old for previews and exports, and takes the one installed meanwhile", async () => {
+  const home = await mkdtemp(join(tmpdir(), "scarlet-old-ffmpeg-"));
+  const helper = join(home, ".local", "bin");
+  const stale = join(home, "stale");
+  // What FFmpeg 4.4 says (issue #1575). It opens files and draws stills like any other.
+  const old = (option: string) => `#!/bin/sh\necho asked >> "$0.log"\ncase "$*" in *-${option}*) echo "Unrecognized option '${option}'." >&2; exit 1;; esac\n`;
+  try {
+    for (const dir of [helper, stale]) await mkdir(dir, { recursive: true });
+    vi.stubEnv("HOME", home);
+    vi.stubEnv("PATH", "/usr/bin:/bin");
+    for (const key of ["SCARLET_FFMPEG", "FFMPEG_PATH", "SCARLET_FFPROBE", "FFPROBE_PATH"]) vi.stubEnv(key, undefined);
+    vi.stubEnv("SCARLET_BIN_DIR", stale);
+    vi.doMock("node:sea", () => ({ isSea: () => true }));
+    for (const dir of [helper, stale]) await writeFile(join(dir, "ffprobe"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+    for (const option of ["movie_timescale", "fps_mode:v"]) {
+      // One earlier in the search gives way to a working one after it.
+      await writeFile(join(stale, "ffmpeg"), old(option), { mode: 0o755 });
+      await writeFile(join(helper, "ffmpeg"), "#!/bin/sh\necho helper\n", { mode: 0o755 });
+      vi.resetModules();
+      expect((await import("./exec.js")).resolveFfmpeg()).toBe(join(helper, "ffmpeg"));
+
+      // With only an old one, it runs. Every still looks for FFmpeg, and that must not start the old one again each time.
+      await rm(join(helper, "ffmpeg"));
+      await rm(join(stale, "ffmpeg.log"), { force: true });
+      vi.resetModules();
+      const only = await import("./exec.js");
+      for (let still = 0; still < 3; still++) expect(only.resolveFfmpeg()).toBe(join(stale, "ffmpeg"));
+      expect(await readFile(join(stale, "ffmpeg.log"), "utf8")).toBe("asked\n");
+      expect(only.resolveFfprobe()).toBe(join(stale, "ffprobe"));
+
+      // Previews and exports work in this same engine once the installer has supplied a working pair.
+      await writeFile(join(helper, "ffmpeg"), "#!/bin/sh\necho helper\n", { mode: 0o755 });
+      expect(only.resolveFfmpeg()).toBe(join(helper, "ffmpeg"));
+      expect(only.resolveFfprobe()).toBe(join(helper, "ffprobe"));
+    }
+
+    // So they do once the old one itself is updated.
+    await rm(join(helper, "ffmpeg"));
+    vi.resetModules();
+    const updated = await import("./exec.js");
+    expect(updated.resolveFfmpeg()).toBe(join(stale, "ffmpeg"));
+    await writeFile(join(stale, "ffmpeg"), "#!/bin/sh\necho updated\n");
+    await writeFile(join(helper, "ffmpeg"), "#!/bin/sh\necho helper\n", { mode: 0o755 });
+    expect(updated.resolveFfmpeg()).toBe(join(stale, "ffmpeg"));
+  } finally {
+    vi.doUnmock("node:sea");
+    vi.unstubAllEnvs();
+    vi.resetModules();
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
 it("says what to do about a media tool too old to open files, and nothing about other failures", () => {
   const said = "Failed to set value 'file' for option 'protocol_whitelist': Option not found\n";
   expect(outdatedMediaToolMessage("C:\\Tools\\ffprobe.exe", said, "win32")).toBe(
@@ -164,7 +219,9 @@ describe("progress lines", () => {
     const times: number[] = [];
     await runFfmpeg(["-f", "lavfi", "-i", "color=c=black:s=16x16:r=10:d=1", "-f", "null", "-"], { onProgress: t => times.push(t) });
     expect(times.length).toBeGreaterThan(0);
-    expect(times.at(-1)).toBeCloseTo(1, 1);
+    // The end of the last picture, or its start before FFmpeg 7.
+    expect(times.at(-1)).toBeGreaterThanOrEqual(0.9);
+    expect(times.at(-1)).toBeLessThan(1.05);
     expect([...times].sort((a, b) => a - b)).toEqual(times);
   });
 });
@@ -226,8 +283,8 @@ describe("failures", () => {
   });
 
   it("names the cause of a refused encode, which ffmpeg writes first and follows with what came of it", async () => {
-    // The one-frame encoder test, at a size libx264 refuses.
-    const encode = () => runCapture(resolveFfmpeg(), ["-hide_banner", "-nostdin", "-loglevel", "error", "-f", "lavfi", "-i", "color=c=black:s=15x15:r=30",
+    // The one-frame encoder test, at a size libx264 refuses. (`color` makes an even picture of it before FFmpeg 7.)
+    const encode = () => runCapture(resolveFfmpeg(), ["-hide_banner", "-nostdin", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc=s=15x15:r=30",
       "-frames:v", "1", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-f", "null", "-"]).catch(e => e);
     const refused = await encode();
     expect(refused).toBeInstanceOf(FfmpegError);
@@ -275,6 +332,14 @@ describe("failures", () => {
     const running = new AbortController();
     const endless = runFfmpeg(["-f", "lavfi", "-i", "color=c=black:s=16x16:r=10", "-f", "null", "-"], { signal: running.signal, onProgress: () => running.abort() });
     await expect(endless).rejects.toBeInstanceOf(AbortError);
+  });
+
+  it.skipIf(process.platform === "win32")("takes a file that FFmpeg couldn't finish for a failure, also from one that ends as if all were well", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "scarlet-unfinished-")), ffmpegPath = join(dir, "ffmpeg");
+    try {
+      await writeFile(ffmpegPath, "#!/bin/sh\necho '[out#0/mp4 @ 0x600] Error writing trailer: No space left on device' >&2\n", { mode: 0o755 });
+      await expect(runFfmpeg(["-i", "in.mp4", "out.mp4"], { ffmpegPath })).rejects.toThrow(/^ffmpeg couldn't finish the file:\n.*No space left on device/);
+    } finally { await rm(dir, { recursive: true, force: true }); }
   });
 
   it.skipIf(process.platform === "win32")("preserves the signal when a helper exits without a status", async () => {
@@ -399,6 +464,50 @@ describe("what a build offers", () => {
       const unreadable = join(dir, "ffmpeg-new-format");
       await writeFile(unreadable, "#!/bin/sh\necho 'Filters: (a layout Scarlet does not know)'\n", { mode: 0o755 });
       expect(await hasDrawtext(unreadable)).toBe(true);
+    } finally { await rm(dir, { recursive: true, force: true }); }
+  });
+
+  // Shell scripts stand in for ffmpeg here, with the filter's options as version 6 and version 7 list them.
+  it.skipIf(process.platform === "win32")("tells an FFmpeg that agrees a picture's colours from one that can't, and takes one that can't be asked for able", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "scarlet-exec-"));
+    try {
+      const stands = async (name: string, ...lines: string[]) => {
+        await writeFile(join(dir, name), `#!/bin/sh\n[ "$*" = "-hide_banner -h filter=format" ] && printf '%s\\n' ${lines.map(line => `'${line}'`).join(" ")}\n`, { mode: 0o755 });
+        return join(dir, name);
+      };
+      const formats = "   pix_fmts          <string>     ..FV....... A list of pixel formats", spaces = "   color_spaces      <string>     ..FV....... A list of color spaces";
+      expect(await agreesColor(await stands("six", "format AVOptions:", formats))).toBe(false);
+      expect(await agreesColor(await stands("seven", "format AVOptions:", formats, spaces))).toBe(true);
+      expect(await agreesColor(await stands("unknown", "a layout Scarlet does not know"))).toBe(true);
+      expect(await agreesColor(join(dir, "missing"))).toBe(true);
+    } finally { await rm(dir, { recursive: true, force: true }); }
+  });
+
+  // A shell script stands in for ffmpeg here, on a computer whose processors are all busy.
+  it.skipIf(process.platform === "win32")("waits for an FFmpeg that takes its time to say what it can do", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "scarlet-exec-"));
+    try {
+      const bin = join(dir, "ffmpeg");
+      await writeFile(bin, "#!/bin/sh\nsleep 6\necho '   pix_fmts          <string>     ..FV....... A list of pixel formats'\n", { mode: 0o755 });
+      expect(await agreesColor(bin)).toBe(false);
+    } finally { await rm(dir, { recursive: true, force: true }); }
+  }, 30_000);
+
+  // Shell scripts stand in for ffmpeg here, each with the first line of a build.
+  it.skipIf(process.platform === "win32")("tells an FFmpeg that forgets when a layer's last picture ends by its version", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "scarlet-exec-"));
+    try {
+      const forgets = async (version: string) => {
+        const bin = join(dir, version);
+        await writeFile(bin, `#!/bin/sh\necho 'ffmpeg version ${version} Copyright (c) 2000-2026 the FFmpeg developers'\n`, { mode: 0o755 });
+        return forgetsEnds(bin);
+      };
+      for (const version of ["5.1.6-0+deb12u1", "6.1.1-3ubuntu5", "n7.0", "7.0.2-static"]) expect(await forgets(version), version).toBe(true);
+      for (const version of ["7.1.1-1+b1", "n8.0", "9.0.2-full_build", "10.1", "N-118193-g5f38c82536"]) expect(await forgets(version), version).toBe(false);
+      expect(await forgetsEnds(join(dir, "missing"))).toBe(false);
+      // The rate of its pictures is another matter: every 7 forgets that.
+      const known = await Promise.all(["6.1.1-3ubuntu5", "n7.0", "7.1.1-1+b1", "n8.0", "missing"].map(version => forgetsRate(join(dir, version))));
+      expect(known).toEqual([false, true, true, false, false]);
     } finally { await rm(dir, { recursive: true, force: true }); }
   });
 

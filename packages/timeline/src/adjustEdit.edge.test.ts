@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { adjustEdit, editAdjustBounds } from "./adjustEdit.js";
-import { applyOps } from "./ops.js";
+import { applyOps, type TimelineOp } from "./ops.js";
 import { splitJoinOps } from "./splitJoin.js";
 import { clipEnd, sourceAt, timelineDuration } from "./time.js";
 import { dipKeyframes } from "./volume.js";
@@ -89,6 +89,41 @@ describe("overlays", () => {
     expect(clip.videoFadeIn).toBeCloseTo(clip.videoFadeOut, 9);
     expect(clip.audioFadeIn + clip.audioFadeOut).toBeLessThan(2);
     expect(clip.audioFadeOut).toBeCloseTo(2 * clip.audioFadeIn, 9);
+  });
+
+  it("keeps a still picture's slide in and out at its edges, wherever they are dragged", () => {
+    const slide = [{ time: 0, transform: { x: 1.2 }, ease: "easeOut" as const }, { time: 0.6, transform: { x: 0.25 }, ease: "linear" as const },
+      { time: 3.4, transform: { x: 0.25 }, ease: "easeIn" as const }, { time: 4, transform: { x: 1.2 }, ease: "linear" as const }];
+    const picture: MediaAsset = { id: "m_logo", kind: "image", name: "logo.png", path: "logo.png" };
+    const keys = (clip: MediaClip, start: number, end: number) => {
+      const tl = baseTimeline([main(), track("v2", "video", [clip])]);
+      return media(adjustEdit(tl, { start: 5, end: 9 }, { start, end }, FPS, [...assets, picture], { kind: "graphic", clipIds: ["ov"] })!.timeline, 1, 0)
+        .keyframes!.map(k => Math.round(k.time * 1000) / 1000);
+    };
+    // A picture, and a held frame of a recording: neither has a moment of its own for the slide to stay on.
+    for (const clip of [mc("ov", "m_logo", 0, 4, 5, { keyframes: slide }), mc("ov", "m_broll", 0, 4, 5, { keyframes: slide, freezeFrame: true })]) {
+      expect(keys(clip, 3.5, 9)).toEqual([0, 0.6, 4.9, 5.5]);
+      expect(keys(clip, 5.6, 9)).toEqual([0, 0.6, 2.8, 3.4]);
+      expect(keys(clip, 5, 10)).toEqual([0, 0.6, 4.4, 5]);
+      expect(keys(clip, 5, 8)).toEqual([0, 0.6, 2.4, 3]);
+      // Too short for both, they share what there is and stay in order.
+      expect(keys(clip, 5, 5.8)).toEqual([0, 0.4, 0.4, 0.8]);
+    }
+    // Moves in the middle of a picture stay at their moment, as footage's do.
+    expect(keys(mc("ov", "m_logo", 0, 4, 5, { keyframes: [{ time: 1.8, transform: { x: 0 }, ease: "linear" }, { time: 2.2, transform: { x: 1 }, ease: "linear" }] }), 4, 9)).toEqual([2.8, 3.2]);
+  });
+
+  it("leaves the zoom of a still picture that a later cut divided as it plays when an edge is dragged", () => {
+    const zoom = [{ time: 0, transform: { scale: 1 }, ease: "linear" as const }, { time: 6, transform: { scale: 1.3 }, ease: "linear" as const }];
+    const picture: MediaAsset = { id: "m_logo", kind: "image", name: "logo.png", path: "logo.png" };
+    for (const clip of [mc("ov", "m_logo", 0, 6, 4, { keyframes: zoom }), mc("ov", "m_broll", 0, 6, 4, { keyframes: zoom, freezeFrame: true })]) {
+      const cut = applyOps(baseTimeline([main(), track("v2", "video", [clip])]), [{ op: "rippleDelete", start: 6, end: 8 }]);
+      // When each piece's zoom starts and ends on the video: the second one goes on as if the picture had come up at 2 s.
+      const keys = (tl: Timeline) => tl.tracks[1]!.clips.map(c => c.kind === "media" && c.keyframes!.map(k => Math.round((c.timelineIn + k.time) * 1000) / 1000));
+      expect(keys(cut)).toEqual([[4, 10], [2, 8]]);
+      for (const [start, end] of [[4, 9], [4, 7.5], [4.5, 8], [3.5, 8]] as const)
+        expect(keys(adjustEdit(cut, { start: 4, end: 8 }, { start, end }, FPS, [...assets, picture], { kind: "graphic", clipIds: ["ov"] })!.timeline), `${start}–${end} s`).toEqual([[4, 10], [2, 8]]);
+    }
   });
 
   it("keeps keyframes where they are when only the end moves", () => {
@@ -257,6 +292,17 @@ describe("rolls", () => {
     expect(media(result.timeline, 0, 0).sourceOut).toBe(8);
   });
 
+  it("leaves a shot's own fades and the transition into it when an edit at either end of it is pulled to zero", () => {
+    const shot = { videoFadeIn: 0.5, audioFadeIn: 1, transitionIn: { type: "dissolve", duration: 0.5, direction: "left" }, videoFadeOut: 1.5, audioFadeOut: 1 } satisfies Partial<MediaClip>;
+    const was = roll([mc("before", "m_broll", 0, 5, 0), mc("shot", "m_main", 0, 15, 5, shot)]);
+    const zoom = (at: number, from: string, on: string): TimelineOp[] => [{ op: "splitClip", clipId: from, at, newClipId: "piece" }, { op: "updateClip", clipId: on, patch: zoomed }];
+    const played = (tl: Timeline) => tl.tracks[0]!.clips.map(({ id: _id, ...clip }) => clip);
+    const closing = adjustEdit(applyOps(was, zoom(15, "shot", "piece")), { start: 15, end: 20 }, { start: 20, end: 20 }, FPS, assets, { kind: "zoom" })!;
+    expect(played(closing.timeline)).toEqual(played(was));
+    const opening = adjustEdit(applyOps(was, zoom(8, "shot", "shot")), { start: 5, end: 8 }, { start: 5, end: 5 }, FPS, assets, { kind: "zoom" })!;
+    expect(played(opening.timeline)).toEqual(played(was));
+  });
+
   it("gives the zoomed footage to the clip after, keyframes and all, when there is none before", () => {
     const tl = roll([
       mc("c2", "m_main", 0, 3, 0, zoomed),
@@ -304,6 +350,25 @@ describe("rolls", () => {
     const result = adjustEdit(tl, { start: 5, end: 8 }, { start: 6, end: 7 }, FPS, assets, { kind: "zoom" })!;
     expect(result.timeline.tracks[0]!.clips.map(c => c.kind === "media" && [c.timelineIn, c.sourceIn, c.sourceOut])).toEqual([[0, 0, 6], [6, 6, 7], [7, 7, 20]]);
     expect(timelineDuration(result.timeline)).toBe(20);
+  });
+
+  it("leaves no gap or overlap where an edit is named a frame off the clip it was made on", () => {
+    // Named 5–8 s, on a clip that starts a frame later and ends a frame sooner.
+    const from = 5 + 1 / FPS, to = 8 - 1 / FPS;
+    const plain = { ...zoomed.transform, scale: 1 };
+    const inAndOut = [[0, plain], [0.3, zoomed.transform], [to - from - 0.3, zoomed.transform], [to - from, plain]] as const;
+    const tl = roll([
+      mc("c1", "m_main", 0, from, 0),
+      mc("c2", "m_main", from, to, from, { keyframes: inAndOut.map(([time, transform]) => ({ time, transform, ease: "linear" as const })) }),
+      mc("c3", "m_main", to, 20, to),
+    ]);
+    for (const [start, end, left, right] of [[4, 8, 4, to], [6, 8, 6, to], [5, 9, from, 9], [5, 7, from, 7], [6, 7, 6, 7]] as const) {
+      const { timeline } = adjustEdit(tl, { start: 5, end: 8 }, { start, end }, FPS, assets, { kind: "zoom" })!;
+      // Each clip plays from where the one before it ends, straight on through the recording.
+      expect(timeline.tracks[0]!.clips.map(c => c.kind === "media" && [c.timelineIn, c.sourceIn, c.sourceOut].map(t => Math.round(t * 1e6) / 1e6)), `dragged to ${start}–${end}`)
+        .toEqual([[0, 0, left], [left, left, right], [right, right, 20]].map(clip => clip.map(t => Math.round(t * 1e6) / 1e6)));
+      expect(media(timeline, 0, 1).keyframes!.at(-1)!.time, "back to the whole picture as the edit ends").toBeCloseTo(right - left, 6);
+    }
   });
 
   it("rolls the outer edges of a run of several clips and keeps a frame of each", () => {

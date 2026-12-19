@@ -28,6 +28,11 @@ describe("display-referred color readings", () => {
     expect(result.luma.p99).toBe(1);
   });
 
+  it("counts a channel as full from 252, where one that is full comes back from the video its picture was drawn as", () => {
+    const { clipPct } = analyzeColor(strip(gray(251), [252, 251, 251], [251, 253, 254], gray(252)));
+    expect(clipPct).toMatchObject({ white: 25, highRGB: [50, 50, 50] });
+  });
+
   it("reports hue coherence of the chosen patch without assuming a skin hue", () => {
     const frame = { width: 2, height: 2, rgb: Uint8Array.from([255, 0, 0, 0, 255, 255, 10, 10, 10, 10, 10, 10]) };
     const region = (area: number[]) => analyzeColor({ ...frame, area }, { skin: true });

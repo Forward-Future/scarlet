@@ -19,6 +19,10 @@ export interface LinkedVideo {
   context: string;
   /** Older hosts only provide the render. Current hosts also identify the published file. */
   downloadId?: string;
+  /** Its mix, whether it is only a part, and the files kept beside it, as on the saved file (`SavedFile`). An earlier Scarlet wrote none of them. */
+  mix?: string;
+  part?: true;
+  others?: LinkedVideo[];
 }
 
 const linkedExportKey = (device: string, project: string) => `scarlet.linkedExport.${device}.${project}`;
@@ -36,12 +40,17 @@ export function lastLinkedExport(device: string, project: string): LinkedVideo |
   try {
     const raw = localStorage.getItem(linkedExportKey(device, project));
     if (!raw) return;
-    const { renderId, name, context, downloadId } = JSON.parse(raw);
-    if (typeof renderId !== "string" || !/^rnd_[\w-]+$/.test(renderId) || typeof context !== "string"
-      || typeof name !== "string" || !/^[^/\\]+\.mp4$/i.test(name)
-      || (downloadId !== undefined && (typeof downloadId !== "string" || !/^[a-f\d-]{36}$/i.test(downloadId)))) return;
-    return { renderId, name, context, downloadId };
+    const { others: beside = [], ...newest } = JSON.parse(raw);
+    const [last, ...others] = [newest, ...beside].flatMap(readLinkedVideo);
+    return last && { ...last, ...(others.length > 0 && { others }) };
   } catch { return; }
+}
+
+function readLinkedVideo({ renderId, name, context, downloadId, mix, part }: Record<string, unknown>): LinkedVideo[] {
+  if (typeof renderId !== "string" || !/^rnd_[\w-]+$/.test(renderId) || typeof context !== "string"
+    || typeof name !== "string" || !/^[^/\\]+\.mp4$/i.test(name)
+    || (downloadId !== undefined && (typeof downloadId !== "string" || !/^[a-f\d-]{36}$/i.test(downloadId)))) return [];
+  return [{ renderId, name, context, downloadId, ...(typeof mix === "string" && { mix }), ...(part === true && { part }) }];
 }
 
 /** Both places offering Get file own the same transfer. Resolve the link only after the editor chooses a file. */

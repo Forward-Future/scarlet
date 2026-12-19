@@ -2,7 +2,7 @@ import { RETURN_FRAMING_SECONDS } from "@scarlet/shared";
 import { clipEnd, type MediaAsset, type MediaClip, type Timeline } from "@scarlet/timeline";
 import { round2, round3 } from "./analysis.js";
 import { BRIEF_PICTURE_SECONDS, briefPictures, isOpaqueAsset, sourceOnScreen, type BriefPicture } from "./brief-pictures.js";
-import { boxArea, boxMeet, frameInRegionShown, maskRectAt, pictureBox, type Box } from "./framing.js";
+import { boxArea, fillsCanvas, frameInRegionShown, visibleCanvasBox, type Box } from "./framing.js";
 
 /** A same-framing source-jump cut this soon after returning from full-screen B-roll reads as a flash before a jump. */
 export const RETURN_JUMP_CUT_SECONDS = BRIEF_PICTURE_SECONDS;
@@ -63,7 +63,6 @@ interface FramingState {
   region: Box;
 }
 
-const WHOLE: Box = [0, 0, 1, 1];
 /** Relative zoom change (4%) or framing/region edge shift (3%) required to count as a noticeable framing change. */
 const ZOOM_CHANGE = 0.04;
 const BOX_CHANGE = 0.03;
@@ -71,23 +70,6 @@ const BOX_CHANGE = 0.03;
 const MIN_REVEALED_SHARE = 0.25;
 /** Sub-half-frame rounding tolerance (at 30 fps) below which a clip boundary isn't treated as a separate visible jump cut. */
 const SEAM_SLACK = 0.017;
-
-function visibleCanvasBox(clip: MediaClip, local: number, source: { width: number; height: number }, canvas: { width: number; height: number }): Box | null {
-  if (clip.transform?.rotation) return null;
-  const box = boxMeet(pictureBox(clip, local, source, canvas), WHOLE);
-  if (box[2] <= box[0] || box[3] <= box[1]) return null;
-  if (!clip.mask && !(clip.keyframes ?? []).some(k => k.mask !== undefined)) return box;
-  const rect = maskRectAt(clip, local);
-  if (!rect) return null;
-  const masked = boxMeet(box, rect);
-  return masked[2] > masked[0] && masked[3] > masked[1] ? masked : null;
-}
-
-function fillsCanvas(clip: MediaClip, local: number, source: { width: number; height: number }, canvas: { width: number; height: number }): boolean {
-  if (clip.opacity < 1) return false;
-  const box = visibleCanvasBox(clip, local, source, canvas);
-  return !!box && box[0] <= 0.004 && box[1] <= 0.004 && box[2] >= 0.996 && box[3] >= 0.996;
-}
 
 function framingStateAt(clip: MediaClip, local: number, source: { width: number; height: number }, canvas: { width: number; height: number }): FramingState | null {
   const clamped = Math.max(0, Math.min(local, Math.max(0, clipEnd(clip) - clip.timelineIn - 1e-4)));
@@ -348,12 +330,12 @@ export function newReturnFramings(
   const beforeOpts: ReturnFramingOptions = {
     windowSeconds: opts.windowSeconds,
     jumpCutSeconds: opts.jumpCutSeconds,
-    existingBrief: before ? briefPictures(before, media, canvas) : [],
+    existingBrief: before ? briefPictures(before, media, canvas, undefined, undefined, true) : [],
   };
   const afterOpts: ReturnFramingOptions = {
     windowSeconds: opts.windowSeconds,
     jumpCutSeconds: opts.jumpCutSeconds,
-    existingBrief: opts.existingBrief ?? briefPictures(after, media, canvas),
+    existingBrief: opts.existingBrief ?? briefPictures(after, media, canvas, undefined, undefined, true),
   };
   const had = new Set(before ? returnFramings(before, media, canvas, beforeOpts).map(r => sigOf(before, r)) : []);
   return returnFramings(after, media, canvas, afterOpts).filter(r => !had.has(sigOf(after, r)));

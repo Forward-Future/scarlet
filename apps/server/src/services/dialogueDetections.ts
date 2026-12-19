@@ -1,12 +1,12 @@
 import { elevenLabsWorkspaceRevision, selectedElevenLabsModel } from "../transcribe/elevenlabsSetup.js";
 import { labelTranscript, speakerAnalysisVersion, speakerTurnCacheVersion } from "../transcribe/speakerLabels.js";
 import { createHash, randomUUID } from "node:crypto";
-import { rm, stat } from "node:fs/promises";
+import { stat } from "node:fs/promises";
 import { join } from "node:path";
-import { heardAudio, heardAudioKey, mediaFilePath, resolveMediaFile, speechActivityOf, speechActivityStart, type HeardAudio } from "@scarlet/render";
+import { heardAudio, heardAudioKey, mediaFilePath, removeTemporary, resolveMediaFileAsync, speechActivityOf, speechActivityStart, type HeardAudio } from "@scarlet/render";
 import { ELEVENLABS_CONNECTION_CHANGED, ELEVENLABS_RETRY_RECORDING, isHandOff, type DialogueDetections, type ServerSettings } from "@scarlet/shared";
 import type { MediaAsset, TimeRange } from "@scarlet/timeline";
-import type { Ctx } from "../context.js";
+import type { Ctx, ProjectWork } from "../context.js";
 import { clip, humanDuration, logId, throttledLog } from "../logText.js";
 import { badRequest, conflict, notFound } from "../errors.js";
 import { UhmDetector } from "../transcribe/uhm.js";
@@ -154,10 +154,10 @@ export function dialogueDetector(ctx: Ctx) {
   const stops = (projectId: string, edit?: ScanEdit) => edit ? ctx.projectSignal(projectId) : ctx.mediaSignal(projectId);
   /** What a page hears: the input a pass names for a voice of its own, or else the track the editor chose. */
   const pageAudio = (media: MediaAsset, stream: number | undefined): HeardAudio => stream ? { audioTrack: stream } : heardAudio(media);
-  function sourceFile(projectId: string, media: MediaAsset, to: number) {
+  async function sourceFile(projectId: string, media: MediaAsset, to: number) {
     if (media.kind !== "audio" && !media.hasAudio) throw badRequest("no_audio", "Choose a source with dialogue.");
     if (!media.duration || to > media.duration + 0.000001) throw badRequest("outside_media", "Window exceeds source duration.");
-    const file = resolveMediaFile(ctx.paths.media(projectId), media);
+    const file = await resolveMediaFileAsync(ctx.paths.media(projectId), media);
     if (!file) throw notFound("source file");
     return file;
   }
@@ -175,7 +175,7 @@ export function dialogueDetector(ctx: Ctx) {
   }
   async function source(projectId: string, media: MediaAsset, to: number, settings: ServerSettings["transcription"]) {
     if (settings.provider === "none") throw conflict("transcription_unavailable", "Transcription isn't available in this build of Scarlet.");
-    const file = sourceFile(projectId, media, to);
+    const file = await sourceFile(projectId, media, to);
     // Bump the format for changes to the bundled models, prompt, VAD or detection algorithm.
     const runtime = settings.provider === "whispercpp" ? resolveLocalRuntime(ctx, settings) : undefined;
     const model = settings.provider === "elevenlabs"
@@ -217,7 +217,7 @@ export function dialogueDetector(ctx: Ctx) {
     if (edit && !activeEdit(edit)) throw conflict("edit_inactive", "This edit is no longer running.");
     if (keptSide?.cachedOnly) {
       // Never reuse a transcribed reading. A missing emissions window may be filled between checks.
-      const file = sourceFile(projectId, media, to);
+      const file = await sourceFile(projectId, media, to);
       const ready = ctx.track(cachedSpeech(projectId, media, file, from, to, keptSide.audioStream, policy.settings.language)
         .then(result => result ?? { acoustic: [], segments: [], keptSideUnavailable: true as const }), projectId);
       return { analyzed: ready, ready };
@@ -309,6 +309,8 @@ export function dialogueDetector(ctx: Ctx) {
       const first = provider.separateWhisperLane === "crisperwhisper" && !beside ? whisperLane(ctx, provider.separateWhisperLane) : whisper;
       return (first.idle ? first : whisper).run(work, signal, job);
     };
+    // Only the read-ahead opens a page nobody waits for. Whoever does wait for one says so (`detect`).
+    const kind: ProjectWork = edit || keptSide ? "work" : "unasked";
     const analyzed = ctx.track((keptSide ? keptWindows : beside ? besideWindows : acousticWindows).get(key, async () => {
       signal.throwIfAborted();
       const stream = keptSide?.audioStream;
@@ -415,14 +417,14 @@ export function dialogueDetector(ctx: Ctx) {
         return result;
       } finally {
         recording.release();
-        await Promise.all([rm(wav, { force: true }), rm(heard, { force: true })]);
+        await Promise.all([removeTemporary(wav), removeTemporary(heard)]);
       }
-    }, { signal }), projectId);
+    }, { signal }), projectId, kind);
     // A cut reads only its surviving words. Its short window is never a completed dialogue-scan page.
     if (keptSide) return { analyzed, ready: analyzed, work };
     // The expensive window detectors share one worker. Whole-recording speaker
     // matching runs independently so the next window can start before labels arrive.
-    const speakers = ctx.track(ctx.speakers.turns(ctx, projectId, media, undefined, !!edit), projectId);
+    const speakers = ctx.track(ctx.speakers.turns(ctx, projectId, media, undefined, !!edit), projectId, kind);
     const ready = ctx.track(analyzed.then(async result => {
       try {
         const turns = await speakers;
@@ -442,7 +444,7 @@ export function dialogueDetector(ctx: Ctx) {
           .run(...params, JSON.stringify(result));
       }
       return result;
-    }).finally(() => pending.delete(key)), projectId);
+    }).finally(() => pending.delete(key)), projectId, kind);
     const page = { analyzed, ready, work };
     pending.set(key, page);
     return page;
@@ -469,7 +471,7 @@ export function dialogueDetector(ctx: Ctx) {
     const page = await openPage(projectId, media, from, to, taskId ? scanEdit(projectId, taskId, startedAt) : undefined, undefined, keptSide);
     // The request's tool call waits on this page now, also when the background scan queued it first.
     if (taskId && page.work) askFor(ctx, page.work);
-    const result = await page.ready;
+    const result = await ctx.track(page.ready, projectId);
     return keptSide ? result : withOtherInput(projectId, media, from, to, result);
   }
   // The engine owns the requested range. A slow reader or an MCP timeout does

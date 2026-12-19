@@ -13,7 +13,7 @@ const restored = { project: createProject("Restored") };
 const el = document.createElement("div");
 let root: ReturnType<typeof createRoot>;
 const action = () => el.querySelector<HTMLButtonElement>(".trash-undo-action")!;
-const shortcut = () => window.dispatchEvent(new KeyboardEvent("keydown", { key: "z", ctrlKey: true, cancelable: true }));
+const shortcut = (key = "z") => window.dispatchEvent(new KeyboardEvent("keydown", { key, code: "KeyZ", ctrlKey: true, cancelable: true }));
 
 beforeEach(async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
@@ -67,6 +67,14 @@ it.each(["succeeds", "fails"])("leaves a newer move alone when a slow restore %s
   expect(el.textContent).toBe("");
 });
 
+it("takes a project back out with Ctrl+Z on a keyboard that types another alphabet", async () => {
+  const restore = vi.spyOn(localApi(), "restoreProject").mockResolvedValue(restored);
+  await act(() => announceTrashed([first]));
+  await act(async () => { shortcut("я"); });
+  expect(restore.mock.calls).toEqual([[first.id]]);
+  expect(el.textContent).toBe("");
+});
+
 it("does not reopen a dismissed failure or keep the next note held", async () => {
   let fail!: () => void;
   vi.spyOn(localApi(), "restoreProject").mockImplementationOnce(() => new Promise((_, reject) => {
@@ -85,6 +93,12 @@ it("does not reopen a dismissed failure or keep the next note held", async () =>
   expect(el.textContent).toBe("");
 });
 
+it.each([["Macintosh", "⌘Z"], ["Windows NT 10.0", "Ctrl+Z"], ["Linux x86_64", "Ctrl+Z"]])("names the Undo key on %s", async (system, keys) => {
+  vi.spyOn(navigator, "userAgent", "get").mockReturnValue(system);
+  await act(() => announceTrashed([first]));
+  expect(action().title).toBe(`Undo (${keys})`);
+});
+
 it("carries the linked project's computer across one reload and discards expired moves", async () => {
   const reload = async () => {
     vi.resetModules();
@@ -96,4 +110,16 @@ it("carries the linked project's computer across one reload and discards expired
   announceProjectTrashed(first.id, first.name, device.id);
   vi.advanceTimersByTime(8000);
   expect(await reload()).toBeNull();
+});
+
+it.each(["Undo", "Dismiss", "its time running out"])("offers Undo for a linked computer's project without a reload, and not again after one once %s ends it", async end => {
+  const restore = vi.spyOn(clientForDevice(device.id), "restoreProject").mockResolvedValue(restored);
+  await act(() => announceProjectTrashed(first.id, first.name, device.id));
+  expect(el.textContent).toContain("“First” moved to Trash");
+  if (end === "Undo") await act(async () => action().click());
+  else if (end === "Dismiss") await act(() => el.querySelector<HTMLButtonElement>(".trash-undo-close")!.click());
+  else await act(() => { vi.advanceTimersByTime(8000); });
+  expect(el.textContent).toBe("");
+  expect(restore.mock.calls).toEqual(end === "Undo" ? [[first.id]] : []);
+  expect(sessionStorage.getItem("scarlet.trashUndo")).toBeNull();
 });

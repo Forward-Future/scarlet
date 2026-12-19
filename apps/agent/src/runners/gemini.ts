@@ -36,9 +36,11 @@ import {
   defaultStartupRetryPolicy,
   GEMINI_NOT_SIGNED_IN_ERROR,
   GEMINI_OFFLINE_ERROR,
+  GEMINI_SLOW_START_ERROR,
   isNetworkError,
   isSessionAuthError,
   probeConnectivity,
+  START_LIMIT_MS,
   waitForConnectivity,
   type LogSnapshot,
   type StartupRetryPolicy,
@@ -95,6 +97,7 @@ async function runGeminiAttempt(
   bin: string,
   ownDir: string | undefined,
   runLog: (line: string) => void,
+  startLimitMs: number,
 ): Promise<AttemptOutcome> {
   const gate = await acquireGeminiAuthGate(opts.signal);
   if (gate === "cancelled") {
@@ -480,6 +483,8 @@ async function runGeminiAttempt(
   };
 
   let usagePoll: NodeJS.Timeout | undefined;
+  let startTimer: NodeJS.Timeout | undefined;
+  let tookTooLong = false;
   let outcome;
   try {
     handle = spawnLines(cmd.file, cmd.args, {
@@ -520,6 +525,14 @@ async function runGeminiAttempt(
       params: { protocolVersion: 1, clientCapabilities: {}, clientInfo: { name: "scarlet", version: "0.1.4" } },
     });
 
+    // Until its session opens a run holds the gate, and agy can hang before that: it is stopped then, so the gate comes
+    // free with its process gone.
+    startTimer = setTimeout(() => {
+      if (startupGateReleased) return;
+      tookTooLong = true;
+      handle.kill();
+    }, startLimitMs).unref();
+
     // Periodically poll transcript.jsonl while a prompt turn is active so token counts
     // still update if agy flushes PLANNER_RESPONSE right after tool_call before a slow tool runs.
     usagePoll = setInterval(() => {
@@ -533,6 +546,7 @@ async function runGeminiAttempt(
     outcome = await handle.done;
   } finally {
     clearInterval(usagePoll);
+    clearTimeout(startTimer);
     clearTimeout(stopTimer);
     // Catch any fallback token written mid-run (e.g. a 1-hour OAuth refresh) or during a failed startup
     // before releasing the startup gate or returning to clean up `ownDir`.
@@ -548,6 +562,10 @@ async function runGeminiAttempt(
   reportUsage();
   reportSteps(transcript.report(), opts.onEvent, runLog);
 
+  if (tookTooLong && !outcome.aborted) {
+    opts.onEvent({ type: "error", text: GEMINI_SLOW_START_ERROR });
+    return { result: { ok: false, summary: "", error: GEMINI_SLOW_START_ERROR, exitCode: outcome.code }, logsBefore };
+  }
   const usage = usageWithModel(st.usage, opts.model);
   const early = earlyResult(st, outcome, { sessionId: st.sessionId, usage });
   if (early) return { result: early, logsBefore };
@@ -690,7 +708,7 @@ export async function runGeminiWithRetry(opts: RunAgentOptions, policy: StartupR
   let notifiedWaiting = false;
 
   for (let attempt = 0; attempt <= policy.maxRetries; attempt++) {
-    const attemptOut = await runGeminiAttempt(opts, env, bin, activeGeminiDir, runLog);
+    const attemptOut = await runGeminiAttempt(opts, env, bin, activeGeminiDir, runLog, policy.startLimitMs ?? START_LIMIT_MS);
     const failure = attemptOut.startupFailure;
     if (!failure) return attemptOut.result;
 

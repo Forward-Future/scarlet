@@ -20,22 +20,37 @@ export function nativeFrameBinary(): string | undefined {
   return existsSync(file) ? file : undefined;
 }
 
-type OutputPlan = NativeRequest & {
+export type OutputPlan = NativeRequest & {
   packing?: "nv12" | "p010";
   planarInput?: true;
   hevc?: { scale: number; ticks: number; transfer: "hlg" | "pq"; bitrate: number; interval: number };
-  /** Only an interactive preview may start two independent movie readers together. */
-  parallelFirstFrame?: boolean;
   /** A still for a check, not for a seek the editor waits on: it has its own workers, which average every source pixel. */
   check?: boolean;
-  avc?: { scale: number; ticks: number; quality: number; interval: number; boundaries?: number[]; copy?: boolean; planar?: boolean };
+  /** The player waits for this movie: it has its own workers beside those of background jobs. */
+  editorWaiting?: boolean;
+  avc?: {
+    scale: number; ticks: number; quality: number; interval: number; boundaries?: number[]; copy?: boolean; planar?: boolean;
+    /** Whose encoder the helper opens, with that maker's own preset and quality. Apple's needs no name. */
+    encoder?: "nvidia"; preset?: number; lowLatency?: boolean;
+    /** Pictures may leave in the order they are decoded. Each packet then follows the number (uint32) of the one it shows. */
+    reorder?: boolean;
+  };
 };
 
 export class UnsupportedPicture extends Error {
   constructor() { super("This picture needs the reference compositor"); }
 }
 
+/** What a helper says when the driver has no encoder session left, or the graphics card no memory for one more. */
+const NO_SESSION = "every encoder session is taken";
+/** Then the section is made on another helper of ours, which has a session and will be done with its own section. */
+class SessionTaken extends Error {
+  constructor() { super(NO_SESSION); }
+}
+
 interface PlanarInput { ffmpegPath?: string; args: string[] }
+type Lane = "movie" | "playback" | "still" | "check";
+const isMovie = ({ packing, frames }: OutputPlan) => !!packing || frames.length > 1;
 
 // Each child processes one request at a time. Backpressure on its stdout also
 // bounds how far a movie can render ahead of a slower consumer.
@@ -47,14 +62,17 @@ class FrameWorker {
   private idle?: NodeJS.Timeout;
   private deadline?: NodeJS.Timeout;
   busy = true;
-  constructor(readonly binary: string, public lane: string) {
+  constructor(readonly binary: string, public lane: Lane) {
     this.child = spawn(binary, [], { windowsHide: true, stdio: "pipe" });
     this.child.stderr.on("data", chunk => { this.diagnostic = (this.diagnostic + chunk).slice(-1024); });
     const failed = (error: Error) => { this.diagnostic = error.message; this.stop(); };
     this.child.once("error", failed);
     this.child.stdin.on("error", failed);
     this.child.stdout.on("error", failed);
-    this.child.once("close", () => this.stop());
+    this.child.once("close", () => {
+      this.stop();
+      this.freeSession();
+    });
     this.stream = this.child.stdout[Symbol.asyncIterator]();
   }
   private keepAlive(active: boolean) {
@@ -66,8 +84,26 @@ class FrameWorker {
   stop() {
     clearTimeout(this.idle);
     clearTimeout(this.deadline);
-    workers.delete(this);
     if (this.child.exitCode === null && !this.child.killed) this.child.kill("SIGKILL");
+    // Its session is free once the process is gone. One that hangs in the driver may never be.
+    if (encoding.has(this) && this.child.exitCode === null && this.child.signalCode === null)
+      setTimeout(() => this.freeSession(), 5_000).unref();
+    if (workers.delete(this)) serve();
+  }
+  private freeSession() { if (encoding.delete(this)) serve(); }
+  /** The driver had no session for this one. Those that have one are all there are for a while. */
+  private refused() {
+    encoding.delete(this);
+    room = { encoders: Math.max(1, encoding.size), until: Date.now() + 120_000 };
+    if (encoding.size) return new SessionTaken();
+    // Other programs have them all, so there is no helper to wait for.
+    for (const turn of waiting.filter(turn => turn.refused)) turn.start(undefined, new Error(NO_SESSION));
+    return new Error(NO_SESSION);
+  }
+  /** Why it refused. That comes through a pipe of its own, now and then a moment later. */
+  private async reason() {
+    if (!this.diagnostic) await once(this.child.stderr, "data", { signal: AbortSignal.timeout(250) }).catch(() => undefined);
+    return this.diagnostic.trim();
   }
   private async read(length: number): Promise<Buffer> {
     const result = Buffer.allocUnsafe(length);
@@ -96,11 +132,48 @@ class FrameWorker {
     });
     if (bytes) throw new UnsupportedPicture();
   }
+  /** Free for the next request. */
+  wait() {
+    this.busy = false;
+    clearTimeout(this.idle);
+    this.idle = setTimeout(() => this.rest(), 20_000).unref();
+    this.keepAlive(false);
+    serve();
+  }
+  /** After 20 seconds without work. The editor's last process stays three minutes, or the next seek would wait for a new one to start. */
+  private rest() {
+    const editors = [...workers].filter(({ lane }) => lane === "still" || lane === "playback");
+    if (editors.length > 1 || editors[0] !== this) return this.stop();
+    this.idle = setTimeout(() => this.stop(), 160_000).unref();
+    void this.letGo();
+  }
+  /** Asked for nothing, a helper closes its movies and its encoder, hundreds of megabytes, and refuses. It keeps the GPU, which takes longest to open. */
+  private async letGo() {
+    this.busy = true;
+    this.deadline = setTimeout(() => this.stop(), 2_000).unref();
+    this.child.stdin.write("{}\n");
+    const refused = await this.read(4).then(answer => !answer.readUInt32LE(), () => false);
+    clearTimeout(this.deadline);
+    if (!refused) return this.stop();
+    await this.reason();
+    this.diagnostic = "";
+    this.busy = false;
+    if (!workers.has(this)) return;
+    encoding.delete(this);
+    this.lane = "still";
+    serve();
+  }
   async *frames(request: OutputPlan, signal?: AbortSignal, onCopied?: (count: number) => void, input?: PlanarInput) {
     this.busy = true;
     clearTimeout(this.idle);
     this.keepAlive(true);
-    const abort = () => this.stop();
+    const stop = () => this.stop();
+    // Scrubbing leaves most pictures before they are drawn. Finishing one takes about a tenth of a second and a new
+    // process, which opens the movies again, several times that. So only a stuck one is stopped.
+    const abort = isMovie(request) ? stop : () => {
+      clearTimeout(this.deadline);
+      this.deadline = setTimeout(stop, 2_000).unref();
+    };
     signal?.addEventListener("abort", abort, { once: true });
     let complete = false;
     const source = input && new AbortController();
@@ -113,13 +186,17 @@ class FrameWorker {
         feeding = this.feed(input, request.frames.length * request.width * request.height * 1.5, source.signal)
           .catch(error => { inputError = error; this.stop(); });
       }
+      // A helper that is stuck is stopped. On a computer busy with other work a new one can take that long for its first picture, and
+      // FFmpeg would then take minutes over the section. So a movie nobody waits for gives it longer.
+      const patient = isMovie(request) && !request.editorWaiting;
       for (let i = 0; i < request.frames.length; ++i) {
-        this.deadline = setTimeout(abort, 15_000).unref();
+        this.deadline = setTimeout(stop, patient && !i ? 60_000 : 15_000).unref();
         const length = (await this.read(4)).readUInt32LE();
         const pixels = request.width * request.height;
         const movie = request.avc ?? request.hevc;
-        const encoded = movie || request.format === "jpeg";
-        if (!length || (encoded ? length > 4 * pixels + 65536 : length !== (request.packing === "nv12" ? 1.5 : 4) * pixels))
+        const encoded = movie || request.format === "jpeg", numbered = request.avc?.reorder ? 4 : 0;
+        if (!length && !i && request.avc?.encoder && (await this.reason()).includes(NO_SESSION)) throw this.refused();
+        if (!length || (encoded ? length > 4 * pixels + 65536 + numbered : length !== (request.packing === "nv12" ? 1.5 : 4) * pixels))
           throw new Error(this.diagnostic.trim() || "Native renderer rejected the frame");
         const frame = await this.read(length);
         // The final callback precedes VideoToolbox's drain status. Never
@@ -136,12 +213,12 @@ class FrameWorker {
           } else if (status !== 0xffffffff) throw new Error("Video session did not finish");
         }
         clearTimeout(this.deadline);
-        signal?.throwIfAborted();
         if (request.format === "jpeg" && (length < 4 || frame.readUInt16BE(0) !== 0xffd8 || frame.readUInt16BE(length - 2) !== 0xffd9))
           throw new Error("Incomplete native JPEG");
-        if (movie && (length < 5 || frame.readUInt32BE(0) !== 1))
+        if (movie && (length < numbered + 5 || frame.readUInt32BE(numbered) !== 1))
           throw new Error("Missing video start code");
         complete = i === request.frames.length - 1;
+        signal?.throwIfAborted();
         if (copied) onCopied?.(copied);
         yield frame;
       }
@@ -150,32 +227,107 @@ class FrameWorker {
       throw error;
     } finally {
       signal?.removeEventListener("abort", abort);
+      clearTimeout(this.deadline);
       source?.abort();
       if (feeding) await feeding;
-      this.busy = false;
-      if (!complete || !workers.has(this)) this.stop();
-      else {
-        this.idle = setTimeout(abort, 20_000).unref();
-        this.keepAlive(false);
+      if (complete && workers.has(this)) {
+        this.diagnostic = "";
+        // Whatever else it draws, it closes its encoder after that.
+        if (!request.avc?.encoder) encoding.delete(this);
+        this.wait();
+      } else {
+        this.busy = false;
+        this.stop();
       }
     }
   }
 }
 
 const workers = new Set<FrameWorker>();
-// Match the desktop's normal upper bound for simultaneous 4K jobs. The
-// scheduler may choose fewer. Seeks always have independent workers.
-const limits = {
-  movie: Math.max(2, Math.min(8, Math.floor(availableParallelism() / 4), Math.floor(totalmem() / (4 * 1024 ** 3)))),
+// The desktop's normal upper bound for simultaneous 4K jobs. The scheduler may choose fewer.
+const jobs = Math.max(2, Math.min(8, Math.floor(availableParallelism() / 4), Math.floor(totalmem() / (4 * 1024 ** 3))));
+// Off the Mac the graphics card is the limit, not the cores: it has three encoders at most, and one more job prepares the
+// next section. Older drivers open only five sessions for all programs together. What they refuse waits for one of ours.
+const mac = process.platform === "darwin";
+const limits: Record<Lane, number> = {
+  movie: mac ? jobs : Math.min(4, jobs),
+  playback: mac ? jobs : 2,
   still: 2,
   // As many as the engine's picture lane draws at once.
   check: Math.max(2, Math.min(4, Math.floor(availableParallelism() / 6))),
 };
 
+/** Workers with one of the graphics card's encoder sessions, open or about to be. They keep it between movies. */
+const encoding = new Set<FrameWorker>();
+/** How many can have one, learned from a driver that refused another, and until when that is believed. */
+let room = { encoders: Infinity, until: 0 };
+
+/** A worker for one more request, if its lane has room. Seeks and playback have lanes of their own beside background jobs. */
+function freeWorker(binary: string, lane: Lane, encodes: boolean) {
+  const own = [...workers].filter(w => w.binary === binary && w.lane === lane);
+  // Once every session is taken, a movie can only go to a worker that has one.
+  const taken = encodes && encoding.size >= room.encoders && Date.now() < room.until;
+  const free = (w: FrameWorker) => w.binary === binary && !w.busy && (!taken || encoding.has(w));
+  let worker = own.find(free);
+  if (!worker) {
+    if (own.length >= limits[lane]) return;
+    // After a seek, the first playback request can reuse the open movie and compiled shaders, and the other way around.
+    // A background job never takes the editor's idle worker: the next seek would open its movie again. Only when no
+    // other has an encoder session does it take the player's.
+    const background = (lane === "movie" || lane === "check") && !(taken && !own.some(w => encoding.has(w)));
+    worker = [...workers].find(w => free(w) && !(background && (w.lane === "still" || w.lane === "playback")));
+    if (worker) worker.lane = lane;
+    else if (taken) return;
+    else {
+      worker = new FrameWorker(binary, lane);
+      workers.add(worker);
+    }
+  }
+  worker.busy = true;
+  if (encodes) encoding.add(worker);
+  return worker;
+}
+
+interface Turn {
+  binary: string; lane: Lane; encodes: boolean; refused: boolean; signal?: AbortSignal;
+  start(worker?: FrameWorker, reason?: Error): void;
+}
+const waiting: Turn[] = [];
+
+/** Give workers that have become free to those who waited longest, and to the player first where it has to share them. */
+function serve() {
+  for (const turn of [...waiting].sort((a, b) => Number(a.lane === "movie") - Number(b.lane === "movie"))) {
+    const worker = turn.signal?.aborted ? undefined : freeWorker(turn.binary, turn.lane, turn.encodes);
+    if (worker) turn.start(worker);
+  }
+}
+
+/** Wait while a lane is full. FFmpeg would take longer, most of all on a computer this busy. */
+async function nextWorker(binary: string, lane: Lane, encodes: boolean, refused: boolean, signal?: AbortSignal) {
+  return freeWorker(binary, lane, encodes) ?? new Promise<FrameWorker>((resolve, reject) => {
+    const turn: Turn = { binary, lane, encodes, refused, signal, start(worker, reason = new UnsupportedPicture()) {
+      waiting.splice(waiting.indexOf(turn), 1);
+      signal?.removeEventListener("abort", leave);
+      if (worker) resolve(worker);
+      else reject(reason);
+    } };
+    const leave = () => turn.start(undefined, signal!.reason as Error);
+    signal?.addEventListener("abort", leave, { once: true });
+    // A section that was refused has had its turn already.
+    if (refused) waiting.unshift(turn); else waiting.push(turn);
+  });
+}
+
+/** Have a worker open the GPU while its request is still being planned. Both take about as long. */
+export function readyWorker(binary: string, lane: Lane, encodes = false) {
+  freeWorker(binary, lane, encodes)?.wait();
+}
+
 export async function* renderNativeFrames(project: Project, timeline: Timeline, opts: NativePlanOptions) {
   const binary = nativeFrameBinary();
   if (!binary) throw new UnsupportedPicture();
   opts.signal?.throwIfAborted();
+  readyWorker(binary, opts.check ? "check" : "still");
   const plan = await nativePlan(project, timeline, opts);
   if (!plan) throw new UnsupportedPicture();
   yield* renderFramePlan(binary, { ...plan, ...(opts.check && { check: true }) }, opts.signal);
@@ -183,23 +335,14 @@ export async function* renderNativeFrames(project: Project, timeline: Timeline, 
 
 export async function* renderFramePlan(binary: string, plan: OutputPlan, signal?: AbortSignal, onCopied?: (count: number) => void, input?: PlanarInput) {
   signal?.throwIfAborted();
-  const lane = plan.packing || plan.frames.length > 1 ? "movie" : plan.check ? "check" : "still";
-  const pool = [...workers].filter(w => w.binary === binary && w.lane === lane);
-  let worker = pool.find(w => !w.busy);
-  if (!worker) {
-    // Keep interactive seeks independent of a long background render.
-    if (pool.length >= limits[lane]) throw new UnsupportedPicture();
-    // After a seek, the first playback request can reuse the open movie and
-    // compiled shaders. A busy movie can never take either reserved seek slot, and a
-    // check never takes a seek's idle worker: the next seek would open its movie again.
-    worker = [...workers].find(w => w.binary === binary && !w.busy && !(lane === "check" && w.lane === "still"));
-    if (worker) worker.lane = lane;
-    else {
-      worker = new FrameWorker(binary, lane);
-      workers.add(worker);
+  const lane = isMovie(plan) ? plan.editorWaiting ? "playback" : "movie" : plan.check ? "check" : "still";
+  for (let refused = false; ; refused = true) {
+    const worker = await nextWorker(binary, lane, !!plan.avc?.encoder, refused, signal);
+    try { return yield* worker.frames(plan, signal, onCopied, input); }
+    catch (error) {
+      if (!(error instanceof SessionTaken)) throw error;
     }
   }
-  yield* worker.frames(plan, signal, onCopied, input);
 }
 
 export function releaseIdleFrames() {
@@ -213,5 +356,6 @@ export function releaseIdleFrames() {
 }
 
 export function closeNativeFrames() {
+  for (const turn of [...waiting]) turn.start();
   for (const worker of workers) worker.stop();
 }

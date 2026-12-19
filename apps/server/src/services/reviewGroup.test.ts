@@ -1,13 +1,14 @@
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { expect, it, onTestFinished } from "vitest";
-import { countReviewDecisions, matchesEdit, threadTimeline, type ProposeChangeRequest, type ThreadEdit } from "@scarlet/shared";
+import { expect, it, onTestFinished, vi } from "vitest";
+import { countReviewDecisions, editRevisionCount, matchesEdit, threadTimeline, type ProposeChangeRequest, type ThreadEdit } from "@scarlet/shared";
 import { applyOps, createProject, emptyTimeline, makeMediaClip, makeTrack, type TimelineOp } from "@scarlet/timeline";
 import { createApp } from "../app.js";
 import { localUser } from "../auth.js";
 import { keepEdits, proposeChange, unkeepEdits } from "./changes.js";
 import { rejectEdits } from "./cutHistory.js";
+import { rejectionContext } from "./rejection.js";
 import { createTask } from "./tasks.js";
 import { storeVersion } from "./timeline.js";
 
@@ -52,8 +53,9 @@ async function fixture() {
   const read = (version: string) => ctx.repos.versions.get(id, version)?.timeline;
   const rows = () => threadTimeline(ctx.repos.projects.threads(id).find(t => t.id === taskId)!, read(head())!,
     ctx.repos.versions.links(id), read, settings.fps, ctx.repos.projects.listMedia(id));
-  const reject = ({ changeId, spot, label, range, previous, marker }: ThreadEdit) => {
-    const { timeline } = rejectEdits(ctx, user, id, taskId, [{ changeId, spot, label, range, marker, revised: !!previous.length }], head(), branch);
+  const reject = (edit: ThreadEdit) => {
+    const { changeId, spot, label, range, marker } = edit;
+    const { timeline } = rejectEdits(ctx, user, id, taskId, [{ changeId, spot, label, range, marker, revised: editRevisionCount(edit) > 0 }], head(), branch);
     expect(rows().filter(e => e.rejected)).toHaveLength(1);
     return timeline;
   };
@@ -164,4 +166,97 @@ it("keeps a reused key in a later request independent, even in the same thread",
   const listed = rows();
   expect(listed).toHaveLength(2);
   expect(reject(listed.find(e => e.label === "Card")!).tracks).toEqual(applyOps(first, [later]).tracks);
+});
+
+const todo = (text: string, time: number): TimelineOp => ({ op: "addMarker", marker: { id: "todo", kind: "todo", time, text, resolved: false } });
+const done: TimelineOp = { op: "updateMarker", markerId: "todo", patch: { resolved: true } };
+
+it("takes out what a decision added for a to-do, and the to-do is open again", async () => {
+  const { first, save, rows, request, taskId, reject } = await fixture();
+  const asked = save([todo("Show the checkout", 5)], [row("Checkout", 5, 5)], null);
+  const reworded = save([{ op: "updateMarker", markerId: "todo", patch: { text: "Show the new checkout" } }],
+    [{ ...row("New checkout", 5, 5), replaces: { changeId: asked.id, spot: 0 } }], null, request(taskId));
+  const add = request(taskId);
+  save([insert("shot", "screen", 5, 9), done], [{ ...row("New checkout", 5, 9), replaces: { changeId: reworded.id, spot: 0 } }], "example", add);
+  save([insert("ding", "sound", 5, 6)], [row("Cue", 5, 6)], "example", add);
+  expect(rows()).toHaveLength(1);
+  const result = reject(rows()[0]!);
+  expect(result.tracks).toEqual(first.tracks);
+  expect(result.markers).toMatchObject([{ id: "todo", text: "Show the new checkout", resolved: false }]);
+});
+
+it("takes out what was added for a to-do when the request that left it also changed the footage there", async () => {
+  const { first, save, rows, request, taskId, reject } = await fixture();
+  const zoom: TimelineOp = { op: "updateClip", clipId: "speaker", patch: { transform: { scale: 1.2 } } };
+  save([zoom], [row("Punch in", 0, 20)], null);
+  const asked = save([todo("Show the checkout", 5)], [row("Checkout", 5, 5)], null);
+  save([insert("shot", "screen", 5, 9), done], [{ ...row("Checkout", 5, 9), replaces: { changeId: asked.id, spot: 0 } }], null, request(taskId));
+  const result = reject(rows().find(e => e.label === "Checkout")!);
+  expect(result.tracks).toEqual(applyOps(first, [zoom]).tracks);
+  expect(result.markers).toMatchObject([{ id: "todo", resolved: false }]);
+});
+
+it("leaves what was added for a to-do to Scarlet when its own request also changed the footage there", async () => {
+  const { save, rows, request, taskId, reject } = await fixture();
+  const asked = save([todo("Show the checkout", 5)], [row("Checkout", 5, 5)], null);
+  const add = request(taskId);
+  save([{ op: "updateClip", clipId: "speaker", patch: { transform: { scale: 1.2 } } }], [row("Make room", 4, 10)], null, add);
+  save([insert("shot", "screen", 5, 9), done], [{ ...row("Checkout", 5, 9), replaces: { changeId: asked.id, spot: 0 } }], null, add);
+  expect(() => reject(rows().find(e => e.label === "Checkout")!)).toThrow("This edit can’t be put back as it was.");
+});
+
+it.each([
+  { key: "example", reworded: false }, { key: null, reworded: false }, { key: "example", reworded: true }, { key: null, reworded: true },
+])("leaves an edit whose to-do stood in an earlier shot's place to Scarlet (%j)", async ({ key, reworded }) => {
+  const { save, rows, request, taskId, reject } = await fixture();
+  const shot = save([insert("shot", "screen", 5, 9)], [row("Checkout", 5, 9)], null);
+  let asked = save([todo("Use your own recording", 5)], [{ ...row("Your recording", 5, 5), replaces: { changeId: shot.id, spot: 0 } }], null, request(taskId));
+  // This save doesn't say which edit it rewords. The list knows it by its marker.
+  if (reworded) asked = save([{ op: "updateMarker", markerId: "todo", patch: { text: "Use your new recording" } }], [row("Your new recording", 5, 5)], null, request(taskId));
+  save([{ op: "updateClip", clipId: "shot", patch: { mediaId: "card" } }, done],
+    [{ ...row("Your recording", 5, 9), replaces: { changeId: asked.id, spot: 0 } }], key, request(taskId));
+  const [listed] = rows();
+  expect(listed!.previous).toHaveLength(reworded ? 3 : 2);
+  // The list numbers it as a first version, but with it out the first shot would play again.
+  expect(editRevisionCount(listed!)).toBe(0);
+  expect(() => reject(listed!)).toThrow("This edit can’t be put back as it was.");
+});
+
+it("leaves a decision that also revised a shot to Scarlet, though that shot came with a to-do of its own", async () => {
+  const { save, rows, request, taskId, reject } = await fixture();
+  const asked = save([todo("Show the checkout", 5)], [row("Checkout", 5, 5)], null);
+  const segue = save([insert("segue", "screen", 10, 14), { op: "addMarker", marker: { id: "sponsor", kind: "todo", time: 12, text: "Insert the sponsor", resolved: false } }],
+    [row("Sponsor segue", 10, 14)], null, request(taskId));
+  const add = request(taskId);
+  save([insert("shot", "screen", 5, 9), done], [{ ...row("Checkout", 5, 9), replaces: { changeId: asked.id, spot: 0 } }], "example", add);
+  save([{ op: "updateClip", clipId: "segue", patch: { sourceOut: 3 } }],
+    [{ ...row("Shorter segue", 10, 13), replaces: { changeId: segue.id, spot: 0 } }], "example", add);
+  const listed = rows().find(e => e.decision)!;
+  expect([listed.label, editRevisionCount(listed)]).toEqual(["Checkout + Shorter segue", 0]);
+  expect(() => reject(listed)).toThrow("This edit can’t be put back as it was.");
+});
+
+it("tells the model that room made for a shot belongs to the edit, though a to-do stood in the shot's place since", async () => {
+  const { save, request, taskId, ctx, id } = await fixture();
+  const shot = save([insert("shot", "screen", 5, 9)], [row("Checkout", 5, 9)], null);
+  save([{ op: "updateClip", clipId: "speaker", patch: { transform: { scale: 0.6 } } }], [row("Make room", 4, 10)], null);
+  const asked = save([todo("Use your own recording", 5)], [{ ...row("Your recording", 5, 5), replaces: { changeId: shot.id, spot: 0 } }], null, request(taskId));
+  const filled = save([{ op: "updateClip", clipId: "shot", patch: { mediaId: "card" } }, done],
+    [{ ...row("Your recording", 5, 9), replaces: { changeId: asked.id, spot: 0 } }], null, request(taskId));
+  const project = ctx.repos.projects.withMedia(ctx.repos.projects.get(id)!);
+  const context = rejectionContext(ctx, project, ctx.repos.versions.get(id, project.head!)!.timeline, filled, 0);
+  expect(JSON.parse(context.split("\n").find(line => line.includes("Make room"))!)).toMatchObject({ sameRun: true });
+});
+
+it("reads a request's edits once to take out a section of shots it saved one by one", async () => {
+  const { first, save, rows, taskId, ctx, id } = await fixture();
+  for (const at of [4, 5, 6, 7]) save([insert(`shot-${at}`, "screen", at, at + 1)], [row(`Shot ${at}`, at, at + 1)], null);
+  const edits = rows().map(({ changeId, spot, label, range }) => ({ changeId, spot, label, range }));
+  expect(edits).toHaveLength(4);
+  const { head, branch = "main" } = ctx.repos.projects.get(id)!;
+  const lists = vi.spyOn(ctx.repos.projects, "threads");
+  const { timeline } = rejectEdits(ctx, localUser(ctx), id, taskId, edits, head!, branch);
+  expect(timeline.tracks).toEqual(first.tracks);
+  // On a long video each reading takes a while, and nothing else gets an answer meanwhile.
+  expect(lists).toHaveBeenCalledTimes(1);
 });

@@ -2,12 +2,13 @@
  * Media inspection: ffprobe wrapper and media-kind detection, with content hashing from hashFile.ts.
  */
 import type { BigIntStats } from "node:fs";
-import { stat } from "node:fs/promises";
+import { open, stat } from "node:fs/promises";
 import path from "node:path";
 import type { AudioStreamInfo, MediaAsset, MediaKind } from "@scarlet/timeline";
-import { LOCAL_MEDIA_INPUT, failureReason, logElapsed, logReason, logRender, resolveFfprobe, runCapture, runFfmpeg } from "./exec.js";
-import { pictureColorOf, type PictureColor } from "./hdr.js";
+import { FFMPEG_BASE_ARGS, LOCAL_MEDIA_INPUT, MissingFilterError, failureReason, ffmpegMajor, logElapsed, logReason, logRender, resolveFfmpeg, resolveFfprobe, runCapture, runFfmpeg } from "./exec.js";
+import { pictureColorOf, storedColors, YUV_PIX_FMTS, type PictureColor } from "./hdr.js";
 import { restoreGraphicFile } from "./graphicRestore.js";
+import { TILES_INPUT } from "./mediaInput.js";
 import { cameraColor } from "./cameraMeta.js";
 import { cudaDecodes, cudaFailedOn, formatFields } from "./cudaDecode.js";
 export { cudaDecodes, forgetCudaFormats } from "./cudaDecode.js";
@@ -54,6 +55,12 @@ export interface ProbeResult {
   hasAlpha: boolean;
   /** True for image2/png_pipe style demuxers or single-frame "video" streams. */
   isStillImage: boolean;
+  /** The stream group that is the whole photo, where the file keeps it in tiles and each tile is a stream, as a phone's HEIC does. */
+  tiles?: number;
+  /** One tile's size, which Scarlet saved as the photo's before it read `tiles`. */
+  tileSize?: { width?: number; height?: number };
+  /** Whether a photo is stored on its side, with only its own tag to say so. `width` and `height` are as it is shown. Unset when that tag couldn't be read. */
+  turned?: boolean;
   videoCodec?: string;
   videoCodecTag?: string;
   /** The video codec's profile as FFmpeg names it ("High", "High 4:2:2", "Main 10"): with `pixFmt`, what a GPU decoder must read. */
@@ -115,7 +122,7 @@ interface FfprobeStream {
   bit_rate?: string;
   nb_frames?: string;
   disposition?: { attached_pic?: number };
-  side_data_list?: Array<{ side_data_type?: string; rotation?: number }>;
+  side_data_list?: Array<{ side_data_type?: string; rotation?: number; displaymatrix?: string }>;
   bits_per_raw_sample?: string;
   /** `-show_data`'s hex dump of the codec configuration. */
   extradata?: string;
@@ -123,7 +130,13 @@ interface FfprobeStream {
 }
 export interface FfprobeOutput {
   streams?: FfprobeStream[];
-  format?: { start_time?: string; duration?: string; bit_rate?: string; format_name?: string; tags?: Record<string, string | undefined> };
+  format?: { start_time?: string; duration?: string; bit_rate?: string; format_name?: string; nb_stream_groups?: number; tags?: Record<string, string | undefined> };
+}
+interface FfprobeStreamGroup {
+  index: number;
+  type?: string;
+  disposition?: { default?: number };
+  components?: Array<{ nb_tiles?: number; width?: number; height?: number; side_data_list?: FfprobeStream["side_data_list"] }>;
 }
 
 const ALPHA_PIX_FMTS = /^(yuva|rgba|bgra|argb|abgr|gbrap|ya\d|ayuv|vuya|pal8)/;
@@ -175,6 +188,10 @@ export function parseRate(rate: string | undefined): number {
   return n / d;
 }
 
+/** Whether a rate is one that pictures come at. A browser's recording gives none or, once it is copied into another
+ * file, the thousand milliseconds that its times are counted in. */
+export const isPictureRate = (fps: number): boolean => fps > 0 && fps < 1000;
+
 /**
  * Whether decoded frames are already the picture as shown. A phone's portrait video is stored on its side with a
  * display matrix (a rotation, a flip or both), and a photo carries its turn in its own orientation tag, which the
@@ -192,6 +209,32 @@ export function sampleAspectRatio(probe: ProbeResult | undefined): number {
   const parsed = parseRate(stream?.sample_aspect_ratio?.replace(":", "/"));
   const sar = Number.isFinite(parsed) && parsed > 0 ? parsed : 1;
   return Math.abs(probe.rotation) % 180 === 90 ? 1 / sar : sar;
+}
+
+/**
+ * The colour matrix of a file's picture when the file names none: BT.709 for HD and BT.601 below it, on every platform.
+ * FFmpeg takes every such file for BT.601, and a Mac's own decoder takes one over 704 wide or 576 lines for BT.709.
+ * A preview copy says no more than its recording does, so the recording's size decides.
+ */
+export function unnamedMatrix(probe: Pick<ProbeResult, "raw" | "repairYuvTags"> | undefined, recording?: { width?: number; height?: number }): "bt709" | "bt601" | undefined {
+  const stream = (probe?.raw as FfprobeOutput | undefined)?.streams?.find(s => s.codec_type === "video" && !s.disposition?.attached_pic);
+  // A file whose tags are repaired is given its matrix there.
+  if (!stream || probe?.repairYuvTags || (stream.color_space && stream.color_space !== "unknown") || !YUV_PIX_FMTS.test(stream.pix_fmt ?? "")) return undefined;
+  const turned = Math.abs(stream.side_data_list?.find(data => data.rotation !== undefined)?.rotation ?? Number(stream.tags?.rotate)) % 180 === 90;
+  const { width = 0, height = 0 } = recording?.height ? recording : turned ? { width: stream.height, height: stream.width } : stream;
+  return height >= 720 || width > 1024 ? "bt709" : "bt601";
+}
+
+/**
+ * `unnamedMatrix` for a reader that has only a path. It asks for the file's headers alone, which are kept: `probeMedia`
+ * reads a recording that leaves its length out to its end, and a thumbnail doesn't need that.
+ */
+export async function unnamedFileMatrix(file: string, recording?: { width?: number; height?: number }, signal?: AbortSignal) {
+  const bin = resolveFfprobe(), key = probeCacheKey(bin, file);
+  const stamp = probeFileStamp(await stat(file, { bigint: true }).catch(() => undefined)), known = probeCache.get(key)?.stamp;
+  const raw = await readHeaders(file, bin, key, stamp, () => !pendingProbes.has(key) && probeCache.get(key)?.stamp === known, signal)
+    .catch(() => { signal?.throwIfAborted(); return undefined; });
+  return unnamedMatrix({ raw }, recording);
 }
 
 /** The unaltered source must carry the same picture and display properties as the compositor's square-pixel canvas. */
@@ -244,7 +287,7 @@ export async function withDecoderFallback<D extends "cuda" | "videotoolbox", T>(
 
 // Import, proxy chunks and render inspection often probe the same MP4. Keep
 // bounded JSON strings so every caller still gets independent mutable metadata.
-const probeCache = new Map<string, { stamp: string; json: string; measured?: number; plainStill?: boolean; repairYuvTags?: boolean }>();
+const probeCache = new Map<string, { stamp: string; json: string; measured?: number; decoded?: DecodedStill; grid?: TileGrid | null; repairYuvTags?: boolean }>();
 const pendingProbes = new Map<string, { stamp: string; result: Promise<ProbeResult>; stop: AbortController; readers: number }>();
 
 /**
@@ -304,22 +347,143 @@ export function cachedMediaHeaders(file: string, info: BigIntStats): FfprobeOutp
   return cachedHeaders(probeCacheKey(resolveFfprobe(), file), probeFileStamp(info));
 }
 
-/** EXIF orientation is attached to a decoded photo, absent from stream headers.
- * Both native still readers draw stored pixels. Cache the check with those headers. */
-export async function plainStill(file: string, signal?: AbortSignal): Promise<boolean> {
-  const bin = resolveFfprobe();
-  const stamp = probeFileStamp(await stat(file, { bigint: true }));
+/** How many quarter turns clockwise a display matrix asks for, from ffprobe's print of one. Undefined for anything
+ * else it can ask for, such as a mirrored picture. */
+export function quarterTurns(matrix: string | undefined): number | undefined {
+  const rows = matrix?.trim().split("\n").map(row => row.split(":")[1]?.trim().split(/\s+/).map(Number));
+  const [a, b] = rows?.[0] ?? [], [c, d] = rows?.[1] ?? [], one = 65536;
+  const turns = [[one, 0], [0, one], [-one, 0], [0, -one]].findIndex(([x, y]) => a === x && b === y && c === -y! && d === x);
+  return turns < 0 ? undefined : turns;
+}
+
+function turnOf(sideData: FfprobeStream["side_data_list"]): number | undefined {
+  const turned = sideData?.find(d => d.rotation !== undefined || /display.?matrix/i.test(d.side_data_type ?? ""));
+  return turned ? quarterTurns(turned.displaymatrix) : 0;
+}
+
+interface DecodedStill { empty: boolean; rotation?: number; turns: number | undefined }
+
+/** EXIF orientation is attached to a decoded photo, absent from stream headers. Cache what it says with those headers. */
+async function decodedStill(file: string, bin: string, stamp: string | undefined, signal?: AbortSignal): Promise<DecodedStill> {
   const entry = probeCache.get(probeCacheKey(bin, file));
-  signal?.throwIfAborted();
-  if (stamp && entry?.stamp === stamp && entry.plainStill !== undefined) return entry.plainStill;
+  if (stamp && entry?.stamp === stamp && entry.decoded) return entry.decoded;
   const { stdout } = await runCapture(bin, ["-v", "error", "-of", "json", "-select_streams", "v:0",
-    "-read_intervals", "%+#1", "-show_frames", "-show_entries", "frame=width:frame_side_data=side_data_type,rotation",
+    "-read_intervals", "%+#1", "-show_frames", "-show_entries", "frame=width:frame_side_data=side_data_type,rotation,displaymatrix",
     ...LOCAL_MEDIA_INPUT, file], { signal });
   const frame = JSON.parse(stdout.toString()).frames?.[0] as { width?: number; side_data_list?: FfprobeStream["side_data_list"] } | undefined;
-  const plain = !!frame?.width && !frame.side_data_list?.some(d => d.rotation !== undefined ||
-    /display.?matrix|icc profile|exif/i.test(d.side_data_type ?? ""));
-  if (stamp && entry?.stamp === stamp) entry.plainStill = plain;
-  return plain;
+  const decoded = {
+    empty: !frame?.width,
+    rotation: frame?.side_data_list?.find(d => d.rotation !== undefined)?.rotation,
+    turns: turnOf(frame?.side_data_list),
+  };
+  if (stamp && entry?.stamp === stamp) entry.decoded = decoded;
+  return decoded;
+}
+
+/** How many quarter turns clockwise a photo asks for besides its pixels (undefined for a mirrored one), for the native
+ * still readers, which draw the stored pixels. Undefined for one that doesn't decode. */
+export async function stillNeeds(file: string, signal?: AbortSignal): Promise<Pick<DecodedStill, "turns"> | undefined> {
+  const stamp = probeFileStamp(await stat(file, { bigint: true }));
+  signal?.throwIfAborted();
+  const { empty, turns } = await decodedStill(file, resolveFfprobe(), stamp, signal);
+  return empty ? undefined : { turns };
+}
+
+/**
+ * Whether a file is a TIFF kept in tiles or as JPEG data. FFmpeg can't read one, but instead of failing it gives a
+ * picture of one flat colour. It does read a camera's raw photo (DNG), which is a TIFF too.
+ */
+export async function isUnreadableTiff(file: string): Promise<boolean> {
+  const handle = await open(file, "r");
+  try {
+    const read = async (at: number, bytes: number) => {
+      const { buffer, bytesRead } = await handle.read(Buffer.alloc(bytes), 0, bytes, at);
+      return buffer.subarray(0, bytesRead);
+    };
+    const header = await read(0, 8), order = header.toString("latin1", 0, 4), little = order === "II*\0";
+    if (header.length < 8 || (!little && order !== "MM\0*")) return false;
+    const number = (from: Buffer, at: number, bytes: number) => little ? from.readUIntLE(at, bytes) : from.readUIntBE(at, bytes);
+    const at = number(header, 4, 4), count = await read(at, 2);
+    // One cut short is left for FFmpeg to report.
+    if (count.length < 2) return false;
+    const tags = await read(at + 2, number(count, 0, 2) * 12);
+    let flat = false;
+    for (let entry = 0; entry + 12 <= tags.length; entry += 12) {
+      const tag = number(tags, entry, 2);
+      if (tag === 50706) return false; // DNGVersion
+      // How wide its tiles are, or how it is compressed: 6 and 7 are JPEG.
+      flat ||= tag === 322 || (tag === 259 && [6, 7].includes(number(tags, entry + 8, 2)));
+    }
+    return flat;
+  } finally {
+    await handle.close();
+  }
+}
+
+interface TileGrid { group: number; width: number; height: number; rotation: number }
+
+/**
+ * The whole photo in a file that lists each of its tiles as a stream: a phone's HEIC, a large AVIF. The same file can
+ * keep a brightness map in tiles too, and the photo is the group shown by default. Its size is the one FFmpeg draws,
+ * without the last row or column of an odd one. A grid of one tile is drawn as that tile, like any other picture.
+ */
+async function tileGrid(file: string, bin: string, stamp: string | undefined, signal?: AbortSignal): Promise<TileGrid | undefined> {
+  const entry = probeCache.get(probeCacheKey(bin, file));
+  if (stamp && entry?.stamp === stamp && entry.grid !== undefined) return entry.grid ?? undefined;
+  const { stdout } = await runCapture(bin, ["-v", "error", "-of", "json", "-show_stream_groups", ...LOCAL_MEDIA_INPUT, file], { signal });
+  const group = (JSON.parse(stdout.toString("utf8")).stream_groups as FfprobeStreamGroup[] | undefined)
+    ?.find(g => g.type === "Tile Grid" && g.disposition?.default);
+  const photo = group?.components?.[0];
+  let grid: TileGrid | undefined;
+  if (group && photo?.width && photo.height && photo.nb_tiles !== 1) {
+    grid = { group: group.index, width: photo.width - photo.width % 2, height: photo.height - photo.height % 2,
+      rotation: photo.side_data_list?.find(d => d.rotation !== undefined)?.rotation ?? 0 };
+    // Only FFmpeg 9 and later report the turn.
+    const major = await ffmpegMajor().catch(() => undefined);
+    if (!major || major < 9) grid = await joinedTiles(file, grid, signal);
+  }
+  if (stamp && entry?.stamp === stamp) entry.grid = grid ?? null;
+  return grid;
+}
+
+/**
+ * The same from what FFmpeg draws, which is always upright. One before 8.1 draws the first tile as the whole photo
+ * without an error, so a photo that comes out at another size than it says is refused.
+ */
+async function joinedTiles(file: string, grid: TileGrid, signal?: AbortSignal): Promise<TileGrid> {
+  const { stdout } = await runCapture(resolveFfmpeg(), [...FFMPEG_BASE_ARGS, ...TILES_INPUT, ...LOCAL_MEDIA_INPUT, "-i", file, "-filter_complex", `[0:g:${grid.group}]null[photo]`,
+    "-map", "[photo]", "-frames:v", "1", "-f", "framecrc", "pipe:1"], { signal });
+  const [width = 0, height = 0] = /^#dimensions 0: (\d+)x(\d+)/m.exec(stdout.toString("utf8"))?.slice(1).map(Number) ?? [];
+  // Upright, its sides can have changed places, and an odd one can still have its last row or column.
+  const sides = (...size: number[]) => size.sort((a, b) => a - b);
+  const said = sides(grid.width, grid.height);
+  if (sides(width, height).some((side, i) => Math.abs(side - said[i]!) > 1)) throw new MissingFilterError("tile grid",
+    "This copy of FFmpeg can read only one corner of this photo, which is saved in tiles as iPhone photos are. " +
+    "Update FFmpeg to version 8.1 or later and restart Scarlet, or save the photo as a JPEG and use that.");
+  return { group: grid.group, width, height, rotation: 0 };
+}
+
+/** `ProbeResult.tiles` for a reader that has only a path. A HEIC or an AVIF says so in its opening bytes, whatever its name. */
+export async function photoTiles(file: string, signal?: AbortSignal): Promise<ProbeResult["tiles"]> {
+  const handle = await open(file).catch(() => undefined);
+  if (!handle) return undefined;
+  try {
+    const { buffer } = await handle.read(Buffer.alloc(64), 0, 64, 0);
+    if (!/^.{4}ftyp.*(mif1|hei[cxms]|avif)/s.test(buffer.toString("latin1"))) return undefined;
+  } finally { await handle.close(); }
+  return (await probeMedia(file, { signal })).tiles;
+}
+
+/** Whether a photo keeps its colours in a palette, as many small screenshots and logos do. A PNG's opening bytes say so, and a BMP or a TIFF is probed. */
+export async function hasPalette(file: string, opts: { ffprobePath?: string; signal?: AbortSignal } = {}): Promise<boolean> {
+  const handle = await open(file).catch(() => undefined);
+  if (!handle) return false;
+  try {
+    const { buffer } = await handle.read(Buffer.alloc(26), 0, 26, 0);
+    if (buffer.toString("latin1", 1, 4) === "PNG") return buffer[25] === 3;
+    if (!/^(BM|II\*|MM\0\*)/.test(buffer.toString("latin1", 0, 4))) return false;
+  } finally { await handle.close(); }
+  return (await probeMedia(file, opts).catch(() => { opts.signal?.throwIfAborted(); return undefined; }))?.pixFmt === "pal8";
 }
 
 /**
@@ -402,24 +566,29 @@ export async function probeMedia(
   return { ...structuredClone(result), path: file };
 }
 
-async function readProbe(file: string, bin: string, key: string, stamp?: string, signal?: AbortSignal, savedDuration?: number): Promise<ProbeResult> {
-  let json = cachedHeaders(key, stamp);
-  if (!json) {
-    const { stdout } = await runCapture(
-      bin,
-      ["-v", "error", "-print_format", "json", "-show_format", "-show_streams", "-show_data", ...LOCAL_MEDIA_INPUT, file],
-      { signal },
-    );
-    const source = stdout.toString("utf8");
-    json = JSON.parse(source) as FfprobeOutput;
-    // A slow probe of a replaced file must not evict the replacement's headers.
-    if (stamp && stdout.length <= 128 * 1024 && pendingProbes.get(key)?.stop.signal === signal) {
-      // A file that changed takes the newest place too: setting a key that is there keeps its old place.
-      probeCache.delete(key);
-      probeCache.set(key, { stamp, json: source });
-      if (probeCache.size > 32) probeCache.delete(probeCache.keys().next().value!);
-    }
+/** What ffprobe says of a file, kept while the file stays as it was. */
+async function readHeaders(file: string, bin: string, key: string, stamp: string | undefined, current: () => boolean, signal?: AbortSignal): Promise<FfprobeOutput> {
+  const kept = cachedHeaders(key, stamp);
+  if (kept) return kept;
+  const { stdout } = await runCapture(
+    bin,
+    ["-v", "error", "-print_format", "json", "-show_format", "-show_streams", "-show_data", ...LOCAL_MEDIA_INPUT, file],
+    { signal },
+  );
+  const source = stdout.toString("utf8");
+  const json = JSON.parse(source) as FfprobeOutput;
+  // A slow probe of a replaced file must not evict the replacement's headers.
+  if (stamp && stdout.length <= 128 * 1024 && current()) {
+    // A file that changed takes the newest place too: setting a key that is there keeps its old place.
+    probeCache.delete(key);
+    probeCache.set(key, { stamp, json: source });
+    if (probeCache.size > 32) probeCache.delete(probeCache.keys().next().value!);
   }
+  return json;
+}
+
+async function readProbe(file: string, bin: string, key: string, stamp?: string, signal?: AbortSignal, savedDuration?: number): Promise<ProbeResult> {
+  const json = await readHeaders(file, bin, key, stamp, () => pendingProbes.get(key)?.stop.signal === signal, signal);
   const streams = json.streams ?? [];
   // Ignore cover-art "video" streams in audio files.
   const videoStreams = streams.filter(s => s.codec_type === "video");
@@ -466,8 +635,25 @@ async function readProbe(file: string, bin: string, key: string, stamp?: string,
   if (isStillImage) fps = 0;
 
   // Phone cameras can store portrait video as a landscape stream with a display rotation.
-  const rotation = video?.side_data_list?.find(data => data.rotation !== undefined)?.rotation ?? Number(video?.tags?.rotate);
+  let rotation = video?.side_data_list?.find(data => data.rotation !== undefined)?.rotation ?? Number(video?.tags?.rotate);
+  // A still takes one more read. Where the streams are tiles, the size and the turn are the whole photo's. Any other
+  // photo can keep its turn on the decoded picture alone.
+  const grouped = isStillImage && !!json.format?.nb_stream_groups;
+  const grid = grouped ? await tileGrid(file, bin, stamp, signal) : undefined;
+  const decoded = isStillImage && !grouped
+    ? await decodedStill(file, bin, stamp, signal).catch(() => { signal?.throwIfAborted(); return undefined; }) : undefined;
+  // FFprobe takes a file named .jpg for a picture whatever it holds, and gives one it can't read no size. One that was
+  // cut short can have its size and still not decode. In the video, either stops every export.
+  if (isStillImage && (!(video.width && video.height) || decoded?.empty || (video.codec_name === "tiff" && await isUnreadableTiff(file)))) {
+    throw new MissingFilterError("picture", "Scarlet couldn’t read this picture. Save it as a PNG or JPEG and try again.");
+  }
+  const ownTurn = decoded?.rotation !== undefined && !Number.isFinite(rotation);
+  if (grid) rotation = grid.rotation;
+  else if (ownTurn) rotation = decoded.rotation!;
   const swapDimensions = Math.abs(rotation) % 180 === 90;
+  const stored = grid ?? video;
+  const width = (swapDimensions ? stored?.height : stored?.width) ?? 0;
+  const height = (swapDimensions ? stored?.width : stored?.height) ?? 0;
   const bitrate = Number(json.format?.bit_rate);
   let color = isStillImage ? undefined : pictureColorOf(video, json.format?.tags);
   // A camera that names its Log curve only in its own metadata (a Sony's XML) is read there.
@@ -475,13 +661,17 @@ async function readProbe(file: string, bin: string, key: string, stamp?: string,
     const camera = await cachedCameraColor(file, stamp, signal);
     if (camera) color = { ...color, ...camera };
   }
+  if (video && !isStillImage && !color?.hdr && !color?.log) {
+    const stored = storedColors(video);
+    if (stored.range || stored.matrix) color = { ...color, ...stored };
+  }
   const videoStart = Number(video?.start_time) - Number(json.format?.start_time);
   const audioStart = Number(audio?.start_time) - Number(json.format?.start_time);
   return {
     path: file,
     // A chunk's zero-based clock can be mapped back to source frames only for
     // recordings with consistent declared and measured frame rates.
-    previewClock: video?.start_pts !== undefined && video === videoStreams[0] && video.avg_frame_rate && fps > 0 &&
+    previewClock: video?.start_pts !== undefined && video === videoStreams[0] && video.avg_frame_rate && isPictureRate(parseRate(video.avg_frame_rate)) &&
       Math.abs(fps - parseRate(video.r_frame_rate)) < 1e-6
       ? { frameRate: video.avg_frame_rate, startPts: video.start_pts, videoStart: Number.isFinite(videoStart) ? videoStart : undefined } : undefined,
     videoDuration: Number(video?.duration) || undefined,
@@ -491,8 +681,8 @@ async function readProbe(file: string, bin: string, key: string, stamp?: string,
     videoStartPts: video?.start_pts,
     duration: isStillImage ? 0 : duration,
     fps,
-    width: (swapDimensions ? video?.height : video?.width) ?? 0,
-    height: (swapDimensions ? video?.width : video?.height) ?? 0,
+    width,
+    height,
     hasVideo: !!video,
     videoStreamCount: videoStreams.length,
     hasAudio: !!audio,
@@ -500,6 +690,8 @@ async function readProbe(file: string, bin: string, key: string, stamp?: string,
     hasAlpha: (!!video?.pix_fmt && ALPHA_PIX_FMTS.test(video.pix_fmt)) ||
       (video?.tags?.alpha_mode ?? video?.tags?.ALPHA_MODE) === "1",
     isStillImage,
+    ...(grid && { tiles: grid.group, tileSize: { width: video?.width, height: video?.height } }),
+    ...((grouped || decoded) && { turned: ownTurn && swapDimensions }),
     videoCodec: video?.codec_name,
     videoCodecTag: video?.codec_tag_string,
     ...(video?.profile ? { videoProfile: video.profile } : {}),
@@ -652,16 +844,20 @@ export function isMovingAsset(asset: Pick<MediaAsset, "kind" | "path">, file = a
 
 /**
  * How Scarlet reads a file's colour (`MediaAsset.color.read`): 2 reads the camera's own metadata as well as ffprobe's
- * tags, and 3 an HLG file's phone maker (`sdrLook`).
+ * tags, 3 an HLG file's phone maker (`sdrLook`), 4 an ordinary file's range and matrix (`STORED_COLORS_READ`), and 5 no
+ * longer takes a Log curve from a title or a comment.
  */
-export const COLOR_READ = 3;
+export const COLOR_READ = 5;
+export const STORED_COLORS_READ = 4;
 
 /** The media-asset fields the schema stores, taken from a probe. A moving picture always records its colour, `{}` for
- * ordinary SDR, so an asset without it is one imported before Scarlet read colour. */
+ * ordinary SDR, so an asset without it is one imported before Scarlet read colour. A still records how its file keeps
+ * it for the same reason, unless that couldn't be read. */
 export function probeToAssetFields(probe: ProbeResult) {
   return {
     // `read` says the camera's own metadata was read too (`cameraColor`), so an older read is done again once.
     ...(probe.hasVideo && !probe.isStillImage && { color: { ...probe.color, read: COLOR_READ } }),
+    ...(probe.turned !== undefined && { still: { ...(probe.tiles !== undefined && { tiled: true }), ...(probe.turned && { turned: true }) } }),
     duration: probe.duration || undefined,
     fps: probe.fps || undefined,
     width: probe.width || undefined,

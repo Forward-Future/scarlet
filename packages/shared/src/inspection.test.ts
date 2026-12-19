@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { DialogueRangeRequest, DialogueScanRequest, DialogueWindowRequest, InspectionReviewRequest, PictureActivityRequest, SheetRequest, SourceAudioRequest, WATCH_SLOWEST, WatchClipRequest } from "./inspection.js";
+import { DialogueRangeRequest, DialogueScanRequest, DialogueWindowRequest, InspectionReviewRequest, PictureActivityRequest, RepeatAuditRequest, SheetRequest, SourceAudioRequest, WATCH_SLOWEST, WatchClipRequest } from "./inspection.js";
 
 const ok = (schema: { safeParse(v: unknown): { success: boolean } }, value: unknown) => schema.safeParse(value).success;
 const reason = (schema: { safeParse(v: unknown): { success: boolean; error?: { issues: Array<{ message: string }> } } }, value: unknown) =>
@@ -96,4 +96,10 @@ describe("the other inspection requests", () => {
     expect(ok(WatchClipRequest, { from: 0, to: 61, slow: 30 })).toBe(false);
     expect(ok(WatchClipRequest, { from: 0, to: 1, slow: 31 })).toBe(false);
   });
+});
+
+// The closing check sends every finding on the picture itself: a long or very fast-cut video has hundreds.
+it("takes a closing check's picture findings however many a long video has", () => {
+  const findings = Array.from({ length: 2400 }, (_, i) => ({ id: `returnFraming:${i}`, kind: "returnFraming", from: i, to: i + 0.5 }));
+  expect(RepeatAuditRequest.parse({ version: "v1", pictures: { version: "v1", findings } }).pictures!.findings).toHaveLength(2400);
 });

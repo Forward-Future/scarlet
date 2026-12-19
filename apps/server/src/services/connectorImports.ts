@@ -7,6 +7,7 @@ import { now } from "../db.js";
 import { forbidden, HttpError, notFound } from "../errors.js";
 import { importTranscriptionPolicy, queuedImportConsent } from "../transcribe/index.js";
 import { connector } from "./connectors.js";
+import { awaitingVideoFormat, matchArrivedFormat } from "./filesOnTheWay.js";
 import { ingestMedia } from "./ingest.js";
 
 type Selection = ConnectorFile & { importId: string };
@@ -22,6 +23,8 @@ export function checkConnectorAccess(status: ConnectorStatus, linked: boolean) {
 }
 
 function wakeWaitingEdits(ctx: Ctx, projectId: string) {
+  // They work in the project's format, so the last download settles it first.
+  ctx.db.transaction(() => { if (!awaitingVideoFormat(ctx, projectId)) matchArrivedFormat(ctx, projectId); }, "immediate")();
   for (const task of ctx.repos.tasks.select("project_id = ? AND state = 'queued'", [projectId])) {
     ctx.bus.taskQueued({ taskId: task.id, projectId });
   }
@@ -39,9 +42,13 @@ export class ConnectorImports {
 
   add(projectId: string, provider: string, files: Selection[], linked: boolean) {
     const { db, repos } = this.ctx;
+    // A file still on its way stays as it is. One that failed downloads again, as its message asks.
     const insert = db.prepare(`INSERT OR IGNORE INTO connector_imports
       (id, project_id, provider, file_id, resource_key, name, size, since, linked, cloud_consent, state)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued')`);
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued')
+      ON CONFLICT(project_id, provider, file_id) DO UPDATE SET state = 'queued', error = NULL, resource_key = excluded.resource_key,
+        name = excluded.name, size = excluded.size, since = excluded.since, linked = excluded.linked, cloud_consent = excluded.cloud_consent
+      WHERE state = 'failed'`);
     const consent = queuedImportConsent(this.ctx);
     const since = now();
     db.transaction(() => {

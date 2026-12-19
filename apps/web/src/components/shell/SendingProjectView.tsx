@@ -8,6 +8,8 @@ import { cachedComputer, changeFileSend } from "../../lib/linkedDevices";
 import { sendItemCanPreview, sendItemFrameUrl } from "../../lib/sendThumbnails";
 import { itemMeta, sendStatus } from "../media/SendProgress";
 import { DotList, Icon, InlineError, Spinner, type IconName } from "../ui/primitives";
+import { ReportLink } from "./ReportLink";
+import { SlowProgressReport } from "./SlowProgressReport";
 import "./sending-project.css";
 
 const AUDIO = /\.(wav|mp3|m4a|aac|flac|aif|aiff|ogg|opus)$/i;
@@ -114,6 +116,7 @@ export function SendingProjectView({ projectName, computer, sends, media }: {
   const allFromPeers = sends.every(s => !!s.source);
   // Once one failed, Retry and Dismiss are about that one: the others carry on, or stay paused, as they were.
   const about = state === "failed" ? sends.filter(s => s.state === "failed") : sends;
+  const reason = state === "failed" && send.items?.find(item => item.error)?.error;
   const change = (method: "PUT" | "DELETE", body?: unknown) => {
     setError("");
     void Promise.all(about.map(s => changeFileSend(
@@ -161,7 +164,11 @@ export function SendingProjectView({ projectName, computer, sends, media }: {
               route && <span key="route" className={`file-send-route${route.relay ? " is-relay" : ""}`} title={route.tip}>{route.label}</span>,
             ]} />
           </p>
+          {(phase === "sending" || phase === "stalled") && send.sent < send.total && (
+            <SlowProgressReport key={`${send.id}-${send.file}`} progress={send.sent} />
+          )}
           <InlineError>{error || send.error}</InlineError>
+          {state === "failed" && <ReportLink key={send.id} className="btn-quiet" about={`Sending files failed${reason ? `: ${reason}` : ""}`} />}
           <ul className={`sending-project-grid${columns === 1 ? " is-single" : ""}`} style={{ "--columns": columns } as CSSProperties}>
             {entries.map(({ sendId, source, index, item }) => (
               <li key={`${source ?? ""}-${sendId}-${index}-${item.name}`} className="sending-card">
@@ -171,7 +178,7 @@ export function SendingProjectView({ projectName, computer, sends, media }: {
               </li>
             ))}
           </ul>
-          <p className="sending-project-note">The project opens here once everything has arrived. You can close this window: sending carries on.</p>
+          <p className="sending-project-note">The project opens here once everything has arrived. You can go back to Projects: sending carries on while Scarlet is open.</p>
         </section>
       </main>
     </div>

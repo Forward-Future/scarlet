@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { isLinkedMedia, mediaFilePath } from "@scarlet/render";
 import type { Render, ResourcePressure, StorageDisk } from "@scarlet/shared";
-import { newId, spanningSections, stableStringify, timelineDuration, type Project, type TimeRange } from "@scarlet/timeline";
+import { newId, spanningSections, stableStringify, timelineDuration, type MediaAsset, type Project, type TimeRange } from "@scarlet/timeline";
 import type { Ctx } from "../context.js";
 import { now } from "../db.js";
 import { conflict } from "../errors.js";
@@ -16,14 +16,17 @@ import { autoSaveHostRender } from "../devices/export.js";
 import { computerCrowded } from "./computerLoad.js";
 import { editorFirst } from "./editorFirst.js";
 import { availableMemory, effectiveRenderLimits, engineMemoryLine, renderConcurrency, type RenderLimits } from "./machine.js";
+import { readColorsOf, unreadColors } from "./mediaColor.js";
 import { PlaybackLevels } from "./playbackLevels.js";
 import { pictureLane } from "./pictureWork.js";
 import { quietProgress } from "./progressSave.js";
 import {
   ASSEMBLY_REVISION,
+  assertFootageLasts,
   computeRenderContentKey,
   withoutOldMix,
   isVideoExport,
+  NO_ROOM_TO_RENDER,
   playbackCoverage,
   playbackRangeAt,
   renderFailure,
@@ -45,7 +48,7 @@ import {
 import { releaseIdleHelpers, scarletMemory } from "./scarletMemory.js";
 import { prepareSourceProxies, sourcePreviewMemoryChanged, wantSourceProxy } from "./sourcePreviews.js";
 import { previewPictures } from "./previewPictures.js";
-import { CRITICAL_DISK_BYTES, isLibraryDiskCritical, libraryDisk, relieveDiskSpaceIfLow, trimForLowDisk } from "./storage.js";
+import { CRITICAL_DISK_BYTES, isLibraryDiskCritical, libraryDisk, libraryDiskSync, relieveDiskSpaceIfLow, trimForLowDisk } from "./storage.js";
 import { activeProjectUpload } from "./youtubePublish.js";
 
 type MediaHold = "memory" | "disk";
@@ -74,6 +77,9 @@ const BACKGROUND_SLOTS = 4;
 const backgroundSlots = () => computerCrowded() ? 1 : BACKGROUND_SLOTS;
 const roomToGuess = (guesses: number) => !computerCrowded() && guesses < MAX_GUESSES;
 
+// Free space moves a little by itself. A render that ran the drive short needs clearly more to get any further.
+const MORE_ROOM_BYTES = 256 * 1024 ** 2;
+
 const playbackRanks = { standby: Priority.Standby, next: Priority.Next, ahead: Priority.Ahead, playback: Priority.Playback };
 
 function readerPriority(input: RenderInput, exporting: boolean): Priority {
@@ -93,9 +99,15 @@ interface RenderJob {
   waitForMemory?: boolean;
   /** Keep this export to one encoder after parallel work exhausted the computer's memory. */
   serialAfterPressure?: boolean;
+  /** What each try that ran the drive short began with: the free space, and the seconds of video already finished. */
+  ranShort?: { room: number; ready: number }[];
+  /** A background preview the drive has no room for waits until this much is free. */
+  needsRoom?: number;
   /** A background preview interrupted by playback rests briefly before trying again. */
   restartDelay?: number;
   rest?: { timer?: AbortController };
+  /** The recordings that hadn't been read for their colors yet when this job got its key. */
+  unread?: readonly MediaAsset[];
 }
 
 // A cut the editor just opened is a requested, owned preview segment. Unowned
@@ -121,15 +133,24 @@ interface Worker {
   activeBatches: number;
   /** Between batches an export can lend even its last encoder to the playhead. */
   lending?: boolean;
+  /** Free space on the library's drive as a whole render started. */
+  room?: number;
   /** Settles once the encoder has closed its files and released its running row. */
   closed?: Promise<void>;
 }
 
-function jobFor(render: Render): RenderJob {
+function jobFor(render: Render, media: readonly MediaAsset[] = []): RenderJob {
   return { id: render.id, projectId: render.projectId, key: render.previewContentKey ?? render.key,
     playback: render.kind === "playback",
     previewSegment: render.quality === "preview" && render.kind === "segment",
-    fullPreview: isFullPreview(render) };
+    fullPreview: isFullPreview(render),
+    unread: unreadColors(media) };
+}
+
+/** The project as it was before these recordings were read for their colors: the same files, which have said more since. */
+function beforeRead(project: Project, unread: readonly MediaAsset[]): Project {
+  const colors = new Map(unread.map(asset => [asset.id, asset.color]));
+  return { ...project, media: project.media.map(asset => colors.has(asset.id) ? { ...asset, color: colors.get(asset.id) } : asset) };
 }
 
 function isFullPreview(render: Pick<Render, "kind" | "quality">): boolean {
@@ -150,6 +171,8 @@ export class RenderQueue {
   private waitingForPicture = false;
   private cacheDisk?: "checking" | "waiting";
   private samplingDisk = false;
+  /** Free space on the library's drive, as last read. */
+  private freeBytes = 0;
   private resources: ResourcePressure = {};
   private shortage?: { since: number; nextCheck: number; critical: boolean };
   private memoryReport?: { at: number; level: number };
@@ -193,7 +216,7 @@ export class RenderQueue {
     });
   }
 
-  private assertQueuedSourceUnchanged(render: Render, project: Project, currentKey = this.contentKeyOf(render, project)): void {
+  private assertQueuedSourceUnchanged(render: Render, project: Project, currentKey = this.contentKeyOf(render, project), unread?: RenderJob["unread"]): void {
     const previousKey = render.previewContentKey;
     // A corrected placement or overlay window retires the old pictures, but an interrupted export can
     // still finish if the same inputs reproduce its original fingerprint.
@@ -223,7 +246,18 @@ export class RenderQueue {
       // A different app build can gain or lose its native helper mid-export. Check the same
       // sources and picture clock, then rekey the queued work before looking up completed files.
       if (sameQueuedSource(previousKey, currentKey) ||
+          (unread?.length && sameQueuedSource(previousKey, this.contentKeyOf(render, beforeRead(project, unread)))) ||
           sameQueuedSource(previousKey, priorRevision("other-renderer")) ||
+          sameQueuedSource(previousKey, priorRevision("before-on-screen")) ||
+          sameQueuedSource(previousKey, priorRevision("before-on-screen-other-renderer")) ||
+          sameQueuedSource(previousKey, priorRevision("before-section-color")) ||
+          sameQueuedSource(previousKey, priorRevision("before-section-color-other-renderer")) ||
+          sameQueuedSource(previousKey, priorRevision("before-held-end")) ||
+          sameQueuedSource(previousKey, priorRevision("before-held-end-other-renderer")) ||
+          sameQueuedSource(previousKey, priorRevision("before-clip-sound")) ||
+          sameQueuedSource(previousKey, priorRevision("before-clip-sound-other-renderer")) ||
+          sameQueuedSource(previousKey, priorRevision("before-video-colors")) ||
+          sameQueuedSource(previousKey, priorRevision("before-video-colors-other-renderer")) ||
           sameQueuedSource(previousKey, priorRevision("before-graphic-hold")) ||
           sameQueuedSource(previousKey, priorRevision("before-graphic-hold-other-renderer")) ||
           sameQueuedSource(previousKey, priorRevision("before-trim-tail")) ||
@@ -289,9 +323,10 @@ export class RenderQueue {
           continue;
         }
         // An older engine could queue an export with the preview's software-only setting.
-        // It goes on with the editor's setting as it is now.
+        // It goes on with the editor's setting as it is now. When that is software-only too, there is nothing to change:
+        // `run` checks its sources, without holding the engine while a drive answers.
         // Check its original source identity before changing either of its cache keys.
-        if (isVideoExport(render) && (!render.hwaccel || render.hwaccel === "none")) {
+        if (isVideoExport(render) && (!render.hwaccel || (render.hwaccel === "none" && this.ctx.settings().render.hwaccel !== "none"))) {
           try {
             const saved = { ...this.ctx.repos.projects.get(render.projectId)!, settings: render.projectSettings };
             const input: RenderInput = { ...render, quality: render.quality ?? "preview" };
@@ -320,7 +355,7 @@ export class RenderQueue {
         this.ctx.db.afterCommit(() => {
           this.ctx.log(`[render] recovered render=${logId(queued.id)} project=${logId(queued.projectId)} outcome=queued reason=worker_gone`);
           if (owners.size) this.owners.set(queued.id, owners);
-          this.queue.push({ ...jobFor(queued), waitForMemory });
+          this.queue.push({ ...jobFor(queued, this.ctx.repos.projects.get(queued.projectId)?.media), waitForMemory });
         });
       }
     }, "immediate")();
@@ -394,9 +429,17 @@ export class RenderQueue {
    * they're all in the project's own folder, which the engine reads on the spot as it does its database.
    */
   private linkedSourceFiles(projectId: string, version: string, window?: SourceWindow): string[] | undefined {
+    const assets = this.sourceAssets(projectId, version, window);
+    if (!assets.some(isLinkedMedia)) return undefined;
+    const root = this.ctx.paths.media(projectId);
+    return assets.map(asset => mediaFilePath(root, asset));
+  }
+
+  /** What a version's renders read, or those of one window of it. */
+  private sourceAssets(projectId: string, version: string, window?: SourceWindow): MediaAsset[] {
     try {
       const header = this.ctx.repos.projects.header(projectId);
-      if (!header) return undefined;
+      if (!header) return [];
       const entry = this.version(header, version);
       const settings = window?.settings ?? header.settings;
       let ids = entry.sourceIds;
@@ -409,13 +452,10 @@ export class RenderQueue {
           for (const id of scope.sourceIds) ids.add(id);
         }
       }
-      const assets = this.ctx.repos.projects.assets(projectId, ids);
-      if (!assets.some(isLinkedMedia)) return undefined;
-      const root = this.ctx.paths.media(projectId);
-      return assets.map(asset => mediaFilePath(root, asset));
+      return this.ctx.repos.projects.assets(projectId, ids);
     } catch {
       // An unknown version fails where it's asked for.
-      return undefined;
+      return [];
     }
   }
 
@@ -430,9 +470,9 @@ export class RenderQueue {
    * up while a key is worked out, one on a sleeping drive would hold the whole engine. `fn` runs straight after the
    * lookup, so no key is named by an older one.
    */
-  async withSources<T>(projectId: string, version: string, fn: () => T, window?: SourceWindow): Promise<T> {
-    const files = this.linkedSourceFiles(projectId, version, window);
-    return this.withStats(files && await statSourceFiles(files), fn);
+  async withSources<T>(projectId: string, version: string | string[], fn: () => T, window?: SourceWindow): Promise<T> {
+    const files = [version].flat().flatMap(v => this.linkedSourceFiles(projectId, v, window) ?? []);
+    return this.withStats(files.length ? await statSourceFiles(files) : undefined, fn);
   }
 
   inspectionKey(project: Project, version: string) {
@@ -646,7 +686,7 @@ export class RenderQueue {
     }
     this.ctx.db.afterCommit(() => {
       if (owner) this.owners.set(render.id, new Map([[owner, priority]]));
-      this.queue.push(jobFor(render));
+      this.queue.push(jobFor(render, project.media));
       this.pump();
     });
     return render;
@@ -1056,6 +1096,7 @@ export class RenderQueue {
   private reportDisk(sample: StorageDisk | undefined) {
     if (!sample || this.ctx.shutdown.aborted) return;
     const { freeBytes } = sample;
+    this.freeBytes = freeBytes;
     const level = freeBytes < CRITICAL_DISK_BYTES ? "critical" : sample.low ? "low" : undefined;
     const { disk, ...rest } = this.resources;
     // Report exact counts once per 64 MiB band, including every change in the rounded space to free.
@@ -1091,6 +1132,24 @@ export class RenderQueue {
     }
   }
 
+  /**
+   * Stopping a render for disk space clears its unfinished parts, and cleanup can take its finished ones too, so the
+   * same try could fit again and stop again without end. One that began with no more room and no more finished than an
+   * earlier one can't get further. A background preview then waits for clearly more room. What the editor asked for
+   * ends here, and says why.
+   */
+  private outOfRoom({ job, room = 0 }: Worker): boolean {
+    const render = this.ctx.repos.renders.get(job.id);
+    if (render?.state !== "running" || (render.kind !== "full" && render.kind !== "export")) return false;
+    const ready = render.reused?.seconds ?? 0;
+    const again = job.ranShort?.some(earlier => ready <= earlier.ready && room <= earlier.room + MORE_ROOM_BYTES);
+    (job.ranShort ??= []).push({ room, ready });
+    if (!again) return false;
+    if (this.priority(job) !== Priority.FullCache) return true;
+    job.needsRoom = room + MORE_ROOM_BYTES;
+    return false;
+  }
+
   // Space can run out during a long encode even if no new jobs arrive. Sample off
   // the engine thread, at most once per resource tick and with one lookup in flight.
   private async sampleDisk(active: boolean) {
@@ -1118,7 +1177,9 @@ export class RenderQueue {
     if (this.cacheDisk === "waiting") void this.ctx.track(this.checkCacheSpace());
     else if (!this.waitingForCacheSpace && !this.samplingDisk) {
       const active = this.ctx.pending.size > 0;
-      if (active || this.ctx.bus.listenerCount("resources.changed")) void this.ctx.track(this.sampleDisk(active));
+      if (active || this.ctx.bus.listenerCount("resources.changed") || this.queue.some(job => job.needsRoom)) {
+        void this.ctx.track(this.sampleDisk(active));
+      }
     }
     this.updateWorkers();
     this.pump();
@@ -1267,7 +1328,7 @@ export class RenderQueue {
         if (rank >= Priority.Preparation && total >= backgroundSlots()) continue;
         if (rank === Priority.Preparation && (!roomToGuess(guesses) || this.waitingForPicture)) continue;
         if (rank === Priority.FullCache) {
-          if (job.rest?.timer || this.waitingForPicture || hasFullPreview) continue;
+          if (job.rest?.timer || this.waitingForPicture || hasFullPreview || (job.needsRoom ?? 0) > this.freeBytes) continue;
           if (cacheIndex < 0) cacheIndex = i;
         }
         if (index >= 0 && rank >= priority) continue;
@@ -1308,11 +1369,13 @@ export class RenderQueue {
       if (!livePicture(job, priority) && !this.canStartCache(projectId)) continue;
       this.queue.splice(index, 1);
       delete job.waitForMemory;
+      delete job.needsRoom;
       job.rest?.timer?.abort(); // An explicit request promoted the preview during its delay.
       delete job.rest;
       this.activeKeys.add(key);
       const ac = new AbortController();
       const worker: Worker = { job, controller: ac, priority, drain: new AbortController(), activeBatches: 0,
+        room: livePicture(job, priority) ? undefined : libraryDiskSync(this.ctx)?.freeBytes,
         release: awaited(job, priority) ? editorFirst.hold() : undefined };
       this.running.set(id, worker);
       // Recheck ownership while encoding: a preparation can become the section being watched.
@@ -1333,7 +1396,10 @@ export class RenderQueue {
             try {
               // Release durable work only after the cancelled encoder has closed its file.
               if (this.ctx.shutdown.aborted) this.releaseWorker(id);
-              else if (ac.signal.reason === yieldCacheWorker || ac.signal.reason === yieldForMemory || ac.signal.reason === yieldForDisk) {
+              else if (ac.signal.reason === yieldForDisk && this.outOfRoom(worker)) {
+                this.ctx.log(`[render] ${id} failed: ${NO_ROOM_TO_RENDER}`);
+                this.finish(id, { state: "failed", error: NO_ROOM_TO_RENDER, finishedAt: now() });
+              } else if (ac.signal.reason === yieldCacheWorker || ac.signal.reason === yieldForMemory || ac.signal.reason === yieldForDisk) {
                 const queued = this.update(id, r => r.state === "running" ? { state: "queued", progress: 0, reused: undefined, remainingSeconds: undefined } : undefined);
                 if (queued) {
                   const reason = ac.signal.reason === yieldForDisk ? "low_disk" : ac.signal.reason === yieldForMemory ? "low_memory" : "higher_priority";
@@ -1378,8 +1444,15 @@ export class RenderQueue {
     let project: Project | undefined;
     let encoding: RenderEncoding | void = undefined;
     try {
-      // The keys below name this render by its source files: linked ones are looked up first without holding the engine.
       const upgrading = !render.key.endsWith(ASSEMBLY_REVISION);
+      // What leaves Scarlet is drawn from what its recordings say about their colors, also right after an update that
+      // reads more of it (`readMissingColors`). A preview doesn't wait: it's drawn again once they're read.
+      const unread = isVideoExport(render) ? unreadColors(this.sourceAssets(render.projectId, render.version)) : [];
+      if (unread.length) {
+        await readColorsOf(this.ctx, unread);
+        if (signal.aborted) return;
+      }
+      // The keys below name this render by its source files: linked ones are looked up first without holding the engine.
       const linked = this.linkedSourceFiles(render.projectId, render.version, upgrading ? undefined : sourceWindow(render));
       const sources = linked && await statSourceFiles(linked);
       if (signal.aborted) return;
@@ -1392,7 +1465,7 @@ export class RenderQueue {
         project = { ...current, settings: render.projectSettings ?? current.settings };
         const previousKey = render.previewContentKey;
         const currentKey = this.contentKeyOf(render, project);
-        this.assertQueuedSourceUnchanged(render, project, currentKey);
+        this.assertQueuedSourceUnchanged(render, project, currentKey, job.unread);
         if (upgrading || currentKey !== previousKey) {
           const rekeyed = this.update(id, r => ({ key: upgrading ? withoutOldMix(r.key) + ASSEMBLY_REVISION : r.key, previewContentKey: currentKey }));
           if (!rekeyed) return;
@@ -1415,6 +1488,7 @@ export class RenderQueue {
       // A cut review still plans its section boundaries on the original timeline.
       const timeline = render.kind === "playback" ? scope.timeline : entry.timeline;
       read = scope.sourceIds;
+      if (sources && isVideoExport(render)) await assertFootageLasts(this.ctx, project, timeline, render.range, sources, signal);
       if (!render.audioOnly && !render.hdrPreview && (render.quality ?? "preview") === "preview" && render.kind !== "export" && !this.preparingOnly(id)) prepareSourceProxies(this.ctx, read);
       const dir = this.ctx.paths.renders(project.id);
       mkdirSync(dir, { recursive: true });
@@ -1530,12 +1604,13 @@ export class RenderQueue {
       if (signal.aborted || this.running.get(id)?.draining) return;
       if (queuedKey) {
         const done = render;
+        const started = project.media;
         const linkedNow = this.linkedSourceFiles(done.projectId, done.version, sourceWindow(done));
         const sourcesNow = linkedNow && await statSourceFiles(linkedNow);
         if (signal.aborted) return;
         const current = this.withStats(sourcesNow, () => {
           const latest = this.projectFor(done);
-          return !!latest && this.isCurrent(done, latest);
+          return !!latest && (this.isCurrent(done, latest) || this.isCurrent(done, beforeRead(latest, unreadColors(started))));
         });
         if (!current) throw conflict("render_source_changed", "A source changed during the render. Request a new render.");
       }
@@ -1566,7 +1641,9 @@ export class RenderQueue {
       const sources = (project?.media ?? []).filter(asset => read.has(asset.id))
         .map(asset => ({ name: asset.name, file: mediaFilePath(media, asset), linked: isLinkedMedia(asset) }));
       const what = render.kind === "full" || render.kind === "export" ? "the video" : "this part of the video";
-      const error = renderFailure(e, sources, what);
+      const error = await renderFailure(e, sources, what);
+      // Stopped while a source's drive answered: it has an end already, or goes back in the queue.
+      if (signal.aborted || this.running.get(id)?.draining) return;
       // ffmpeg's own words stay with the render for an agent to read, as far as they say anything the sentence doesn't.
       this.finish(id, { state: "failed", error, ...(error !== message && { errorDetail: message.slice(0, 4000) }), finishedAt: now() });
     } finally {

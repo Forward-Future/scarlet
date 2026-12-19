@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import type { FileSend, LinkedDevicesView } from "@scarlet/shared";
+import { ScarletApiError, type FileSend, type LinkedDevicesView } from "@scarlet/shared";
 import { readFileSync } from "node:fs";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -50,11 +50,71 @@ it.each([true, false])("keeps references on this computer when dropping a folder
   </MemoryRouter>));
   await act(async () => { dropTargets.get(el.querySelector("[data-file-drop]")!)!.drop(["/shoot"]); });
   if (withFootage) {
-    expect(changeFileSend).toHaveBeenCalledExactlyOnceWith("POST", "", { destination: studio.id, projectId: PRJ, sources: footage });
+    expect(changeFileSend).toHaveBeenCalledExactlyOnceWith("POST", "", { destination: studio.id, projectId: PRJ, sources: footage, importIds: [expect.any(String)] });
   } else {
     expect(changeFileSend).not.toHaveBeenCalled();
   }
   expect(el.textContent).toContain("Add reference files on the computer that holds the project.");
+});
+
+it("says when a folder dropped on a linked project held more than was sent", async () => {
+  const project = { ...buildDb().summaries[PRJ]!, poster: null, device: studio };
+  vi.spyOn(api, "expandMediaPaths").mockResolvedValue({ files: ["/shoot/take.mp4"], folders: 1, emptyFolders: [], limitedFolders: [{ path: "/shoot", name: "shoot" }] });
+  vi.mocked(changeFileSend).mockClear();
+  await act(async () => root.render(<MemoryRouter>
+    <ProjectCard p={project} here={here} notice="" selected={false} selecting={false} onSelect={() => {}} />
+  </MemoryRouter>));
+  await act(async () => { dropTargets.get(el.querySelector("[data-file-drop]")!)!.drop(["/shoot"]); });
+  expect(changeFileSend).toHaveBeenCalledExactlyOnceWith("POST", "", { destination: studio.id, projectId: PRJ, sources: ["/shoot/take.mp4"], importIds: [expect.any(String)] });
+  expect(el.textContent).toContain("Some files in “shoot” may have been left out. Scarlet can only add so much at once.");
+});
+
+it.each(["offline", "reconnecting"])("sends files dropped on a project whose computer is %s, to wait until it is back", async away => {
+  const project = { ...buildDb().summaries[PRJ]!, poster: null, device: studio, [away]: true };
+  vi.spyOn(api, "expandMediaPaths").mockResolvedValue({ files: ["/shoot/take.mp4"], folders: 0, emptyFolders: [] });
+  vi.mocked(changeFileSend).mockClear();
+  await act(async () => root.render(<MemoryRouter>
+    <ProjectCard p={project} here={here} notice="" selected={false} selecting={false} onSelect={() => {}} />
+  </MemoryRouter>));
+  await act(async () => { dropTargets.get(el.querySelector("[data-file-drop]")!)!.drop(["/shoot/take.mp4"]); });
+  expect(changeFileSend).toHaveBeenCalledExactlyOnceWith("POST", "", { destination: studio.id, projectId: PRJ, sources: ["/shoot/take.mp4"], importIds: [expect.any(String)] });
+});
+
+it("sends files dropped again after a lost answer under the same identity, and ones dropped later as new files", async () => {
+  const project = { ...buildDb().summaries[PRJ]!, poster: null, device: studio };
+  const files = ["/shoot/a.mp4", "/shoot/b.mp4"];
+  vi.spyOn(api, "expandMediaPaths").mockResolvedValue({ files, folders: 0, emptyFolders: [] });
+  vi.mocked(changeFileSend).mockClear();
+  vi.mocked(changeFileSend).mockRejectedValueOnce(new Error("Scarlet isn’t responding right now."));
+  await act(async () => root.render(<MemoryRouter>
+    <ProjectCard p={project} here={here} notice="" selected={false} selecting={false} onSelect={() => {}} />
+  </MemoryRouter>));
+  const drop = () => act(async () => { dropTargets.get(el.querySelector("[data-file-drop]")!)!.drop(files); });
+  await drop();
+  expect(el.textContent).toContain("Scarlet isn’t responding right now.");
+  await drop();
+  await drop();
+  const [lost, again, later] = vi.mocked(changeFileSend).mock.calls.map(call => (call[2] as { importIds?: string[] }).importIds!);
+  expect(new Set(lost).size).toBe(2);
+  expect(again).toEqual(lost);
+  expect(new Set([...lost!, ...later!]).size).toBe(4);
+});
+
+it("sends the other files dropped on a linked project when some can't be read, and names those", async () => {
+  const project = { ...buildDb().summaries[PRJ]!, poster: null, device: studio };
+  const files = ["/shoot/a.mp4", "/shoot/gone.mp4", "/shoot/b.mp4", "/shoot/locked.mp4"];
+  const said = "“gone.mp4”, “locked.mp4” can’t be read on this computer.";
+  vi.spyOn(api, "expandMediaPaths").mockResolvedValue({ files, folders: 0, emptyFolders: [] });
+  vi.mocked(changeFileSend).mockClear();
+  vi.mocked(changeFileSend).mockRejectedValueOnce(new ScarletApiError(400, "file_path", said, { unreadable: [files[1], files[3]] }));
+  await act(async () => root.render(<MemoryRouter>
+    <ProjectCard p={project} here={here} notice="" selected={false} selecting={false} onSelect={() => {}} />
+  </MemoryRouter>));
+  await act(async () => { dropTargets.get(el.querySelector("[data-file-drop]")!)!.drop(files); });
+  const [all, others] = vi.mocked(changeFileSend).mock.calls.map(call => call[2] as { importIds: string[] });
+  expect(others).toEqual({ ...all, sources: [files[0], files[2]], importIds: [all!.importIds[0], all!.importIds[2]] });
+  expect(changeFileSend).toHaveBeenCalledTimes(2);
+  expect([...el.querySelectorAll('[role="status"]')].map(line => line.textContent)).toContain(said);
 });
 
 it("keeps transfers in the project row with controls separate from opening or selecting it", async () => {

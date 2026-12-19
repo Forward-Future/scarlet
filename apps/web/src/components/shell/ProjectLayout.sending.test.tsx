@@ -152,6 +152,7 @@ it("switches a fresh remote project to the full-screen SendingProjectView when m
     destination: STUDIO,
     projectId: project.id,
     sources: ["/Users/matt/a.mov", "/Users/matt/b.mov"],
+    importIds: [expect.any(String), expect.any(String)],
   }]);
   expect(el.querySelector("[data-workspace]")).toBeNull();
   expect(el.querySelector(".sending-project")).not.toBeNull();

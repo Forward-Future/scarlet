@@ -9,6 +9,7 @@ use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 
 use crate::host::providers::ProviderSettings;
+use crate::util::unless_held;
 
 /// Task control files may contain the workspace bearer token.
 pub fn private_directory(path: &Path) -> Result<()> {
@@ -130,7 +131,8 @@ pub struct AppConfig {
     pub models: HashMap<String, String>,
     /// Optional cap on one agent run, in minutes. Unset (the default) or 0, a run continues while its agent works.
     pub timeout_minutes: Option<u64>,
-    /// Stop a run whose agent has written nothing for this many minutes (default 10). 0 never stops one for silence.
+    /// Stop a run whose agent has written nothing for this many minutes (default 10), or a fifth longer once it has
+    /// answered. 0 never stops one for silence.
     pub stall_minutes: Option<u64>,
     /// Requests each agent runtime may run at once (default 4, max 12). Settings → Advanced → Requests at once sets it.
     #[serde(default)]
@@ -138,41 +140,74 @@ pub struct AppConfig {
     /// Custom library folder chosen by the editor (SQLite, media, renders). Unset uses the default app data folder.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub data_dir: Option<String>,
+    /// Why the file couldn't be read, when it may name a library folder. Never saved.
+    #[serde(skip)]
+    pub unread: Option<String>,
 }
 
 impl AppConfig {
+    /// The defaults where there is no file, or none that can be read (`unread` says when that matters).
     pub fn load(path: &Path) -> AppConfig {
-        match std::fs::read_to_string(path) {
-            // Files edited by PowerShell/Notepad may carry a UTF-8 BOM.
-            Ok(txt) => serde_json::from_str(txt.trim_start_matches('\u{feff}')).unwrap_or_else(|e| {
-                // The next save writes the defaults over this file. What was typed is kept beside it.
-                let mut kept = path.as_os_str().to_owned();
-                kept.push(".invalid");
-                let kept = PathBuf::from(kept);
-                match std::fs::write(&kept, &txt) {
-                    Ok(()) => log::warn!("config {} unreadable ({e}); using defaults. Its text is kept as {}", path.display(), kept.display()),
-                    Err(copy) => log::warn!("config {} unreadable ({e}); using defaults. Its text could not be kept: {copy}", path.display()),
-                }
-                AppConfig::default()
-            }),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => AppConfig::default(),
-            Err(e) => {
-                log::warn!("config {} could not be read ({e}); using defaults", path.display());
-                AppConfig::default()
-            }
+        match AppConfig::read(path) {
+            Ok(saved) => saved.unwrap_or_default(),
+            Err(why) => AppConfig { unread: Some(why), ..Default::default() },
         }
+    }
+
+    /// What the file holds: None when it isn't there, or holds nothing Scarlet can read and names no library folder.
+    /// The error says why a file that may name one couldn't be read.
+    fn read(path: &Path) -> std::result::Result<Option<AppConfig>, String> {
+        let saved = match unless_held(|| std::fs::read(path)) {
+            Ok(saved) => saved,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => {
+                log::warn!("config {} could not be read ({e})", path.display());
+                // Without its code. On Windows the start screen gives its own advice for that, about the library folder.
+                return Err(e.to_string().split(" (os error").next().unwrap_or_default().trim_end_matches('.').to_owned());
+            }
+        };
+        // Files edited by PowerShell/Notepad may carry a UTF-8 BOM.
+        let parsed = std::str::from_utf8(&saved).map_err(|e| e.to_string())
+            .and_then(|txt| serde_json::from_str(txt.trim_start_matches('\u{feff}')).map_err(|e| e.to_string()));
+        let why = match parsed {
+            Ok(config) => return Ok(Some(config)),
+            Err(why) => why,
+        };
+        // A later save may write over this file. What was typed is kept beside it.
+        let mut kept = path.as_os_str().to_owned();
+        kept.push(".invalid");
+        let kept = PathBuf::from(kept);
+        match std::fs::write(&kept, &saved) {
+            Ok(()) => log::warn!("config {} unreadable ({why}). Its text is kept as {}", path.display(), kept.display()),
+            Err(copy) => log::warn!("config {} unreadable ({why}). Its text could not be kept: {copy}", path.display()),
+        }
+        // Text saved as UTF-16 has an empty byte beside each of these letters.
+        let names_library = String::from_utf8_lossy(&saved).replace('\0', "").contains("\"dataDir\"");
+        if names_library { Err(why) } else { Ok(None) }
+    }
+
+    /// Change a setting in the file as it is now: another open Scarlet may have saved there since this one read it. A
+    /// file that can't be read is left alone, unless the change is worth more than what it may hold (`over_unread`).
+    pub fn change(&mut self, path: &Path, over_unread: bool, set: impl FnOnce(&mut AppConfig)) -> Result<()> {
+        let mut next = match AppConfig::read(path) {
+            Ok(saved) => saved.unwrap_or_else(|| self.clone()),
+            Err(_) if over_unread => self.clone(),
+            Err(why) => anyhow::bail!("{} couldn’t be read: {why}", path.display()),
+        };
+        next.unread = None;
+        set(&mut next);
+        next.save(path)?;
+        *self = next;
+        Ok(())
     }
 
     pub fn save(&self, path: &Path) -> Result<()> {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent).with_context(|| format!("create {}", parent.display()))?;
         }
-        let tmp = path.with_extension("json.tmp");
-        std::fs::write(&tmp, serde_json::to_string_pretty(self)? + "\n")?;
-        std::fs::rename(&tmp, path).or_else(|_| {
-            std::fs::copy(&tmp, path).map(|_| ())?;
-            std::fs::remove_file(&tmp)
-        })?;
+        let bytes = serde_json::to_string_pretty(self)? + "\n";
+        // On the drive before it takes the old file's place, so a power cut can't leave it empty.
+        crate::util::write_file_atomic(path, bytes.as_bytes(), true)?;
         Ok(())
     }
 }
@@ -182,8 +217,9 @@ pub struct Paths {
     pub config_file: PathBuf,
     /// Default engine data directory (`<app_data_dir>/data`), used unless the editor picks another drive/folder.
     pub default_data_dir: PathBuf,
-    /// Active engine data directory (SQLite, media, renders). Shared so changing location updates every consumer live.
-    data_dir: Arc<RwLock<PathBuf>>,
+    /// Active engine data directory (SQLite, media, renders), or why the settings that name it couldn't be read. Shared so
+    /// changing location updates every consumer live.
+    library: Arc<RwLock<std::result::Result<PathBuf, String>>>,
     /// Per-task workspaces for the agent CLIs.
     pub work_dir: PathBuf,
     pub log_dir: PathBuf,
@@ -279,7 +315,7 @@ impl Paths {
         Self {
             config_file,
             default_data_dir,
-            data_dir: Arc::new(RwLock::new(active_data_dir)),
+            library: Arc::new(RwLock::new(Ok(active_data_dir))),
             work_dir,
             log_dir,
             resource_dir,
@@ -287,14 +323,23 @@ impl Paths {
         }
     }
 
-    /// Current library directory (SQLite, media, renders).
+    /// Current library directory (SQLite, media, renders). While it isn't known, `ensure` keeps the engine from starting
+    /// on this one.
     pub fn data_dir(&self) -> PathBuf {
-        self.data_dir.read().unwrap().clone()
+        self.library().unwrap_or_else(|_| self.default_data_dir.clone())
     }
 
     /// Update the active library directory in place across all clones of `Paths`.
     pub fn set_data_dir(&self, path: PathBuf) {
-        *self.data_dir.write().unwrap() = path;
+        self.set_library(Ok(path));
+    }
+
+    pub(crate) fn library(&self) -> std::result::Result<PathBuf, String> {
+        self.library.read().unwrap().clone()
+    }
+
+    pub(crate) fn set_library(&self, library: std::result::Result<PathBuf, String>) {
+        *self.library.write().unwrap() = library;
     }
 
     /// True when the editor is using a library location other than Scarlet's default folder.
@@ -417,20 +462,39 @@ impl Paths {
     /// Ollama, LM Studio, OpenRouter and a custom endpoint as the editor set them in Settings › Accounts. It holds their keys, so
     /// only its owner can read it, and nothing about it is logged but that it couldn't be read.
     pub fn provider_settings(&self) -> ProviderSettings {
-        let path = self.provider_settings_file();
-        let saved = match std::fs::read(&path) {
-            Ok(saved) => saved,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return ProviderSettings::default(),
-            Err(e) => {
-                log::warn!("could not read the provider settings: {e}");
-                return ProviderSettings::default();
-            }
-        };
-        let text = String::from_utf8_lossy(&saved);
-        serde_json::from_str(text.trim_start_matches('\u{feff}')).unwrap_or_else(|e| {
-            log::warn!("invalid provider settings (line {}, column {}); using none", e.line(), e.column());
+        self.read_provider_settings().map(|(settings, _)| settings).unwrap_or_else(|e| {
+            log::warn!("could not read the provider settings: {e}");
             ProviderSettings::default()
         })
+    }
+
+    /// What is saved, and the text of a damaged file, which counts as none. The error is for a file that is there and
+    /// can't be read.
+    fn read_provider_settings(&self) -> std::io::Result<(ProviderSettings, Option<Vec<u8>>)> {
+        let saved = match unless_held(|| std::fs::read(self.provider_settings_file())) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Default::default()),
+            saved => saved?,
+        };
+        match serde_json::from_str(String::from_utf8_lossy(&saved).trim_start_matches('\u{feff}')) {
+            Ok(settings) => Ok((settings, None)),
+            Err(e) => {
+                log::warn!("invalid provider settings (line {}, column {}); using none", e.line(), e.column());
+                Ok((ProviderSettings::default(), Some(saved)))
+            }
+        }
+    }
+
+    /// Change one of them. Where the others can't be read, saving would lose their keys.
+    pub fn change_provider_settings(&self, change: impl FnOnce(&mut ProviderSettings)) -> Result<()> {
+        let (mut settings, damaged) = self.read_provider_settings()?;
+        if let Some(text) = damaged {
+            // Its keys are kept beside it before they are saved over, also for the owner alone.
+            let kept = self.provider_settings_file().with_file_name("providers.json.invalid");
+            crate::util::write_file_atomic(&kept, &text, true)?;
+            log::warn!("the invalid provider settings are kept as {}", kept.display());
+        }
+        change(&mut settings);
+        self.save_provider_settings(&settings)
     }
 
     pub fn save_provider_settings(&self, settings: &ProviderSettings) -> Result<()> {
@@ -470,7 +534,11 @@ impl Paths {
     pub fn ensure(&self) -> Result<()> {
         // This also protects runner configs left by older versions.
         private_directory(&self.work_dir).context(WorkspaceStage("workspace"))?;
-        let data_dir = self.data_dir();
+        // Opening the default library here would hide one that is only out of sight, as below.
+        let data_dir = self.library().map_err(|why| anyhow::anyhow!(
+            "Custom library folder unavailable: Scarlet couldn’t read {}, where its location is saved ({why}). Reopen Scarlet to try again, or switch back to the default library.",
+            self.config_file.display()
+        ))?;
         if data_dir != self.default_data_dir {
             // Settings creates the folder before saving its location. Opening a new one here would hide a missing library.
             let meta = std::fs::symlink_metadata(&data_dir).with_context(|| format!(
@@ -648,6 +716,61 @@ mod tests {
         assert!(crate::util::test_log::find(&["sk-or-v1-leak"]).is_none());
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn a_change_to_one_provider_never_loses_the_keys_of_the_others() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let paths = paths(dir.path());
+        paths.change_provider_settings(|saved| saved.openrouter.api_key = Some("sk-or-v1-abc".into())).unwrap();
+        let file = paths.provider_settings_file();
+        let mode = |mode| std::fs::set_permissions(&file, std::fs::Permissions::from_mode(mode)).unwrap();
+        mode(0o000);
+        // Root reads any file, so there is nothing to see there.
+        if std::fs::read_to_string(&file).is_ok() {
+            return;
+        }
+        let changed = paths.change_provider_settings(|saved| saved.ollama.disabled = true);
+        mode(0o600);
+        assert_eq!(paths.provider_settings().openrouter.api_key.as_deref(), Some("sk-or-v1-abc"));
+        assert!(changed.is_err());
+        paths.change_provider_settings(|saved| saved.ollama.disabled = true).unwrap();
+        let saved = paths.provider_settings();
+        assert!(saved.ollama.disabled && saved.openrouter.api_key.is_some());
+    }
+
+    #[test]
+    fn a_damaged_provider_file_is_kept_before_a_change_replaces_it() {
+        crate::util::test_log::capture();
+        let dir = tempfile::tempdir().unwrap();
+        let paths = paths(dir.path());
+        let file = paths.provider_settings_file();
+        let kept = file.with_file_name("providers.json.invalid");
+        std::fs::create_dir_all(&kept).unwrap();
+        // A hand edit with a trailing comma.
+        let typed = "{\"openrouter\":{\"apiKey\":\"sk-or-v1-typed\"},}";
+        std::fs::write(&file, typed).unwrap();
+        // Where it can't be kept, nothing is saved over it.
+        let changed = paths.change_provider_settings(|saved| saved.ollama.disabled = true);
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), typed);
+        assert!(changed.is_err());
+        std::fs::remove_dir(&kept).unwrap();
+        // Looking at the settings makes no second copy of the keys.
+        assert_eq!(paths.provider_settings(), ProviderSettings::default());
+        assert!(!kept.exists());
+        for disabled in [true, false] {
+            paths.change_provider_settings(|saved| saved.ollama.disabled = disabled).unwrap();
+            assert_eq!(paths.provider_settings().ollama.disabled, disabled);
+            assert_eq!(std::fs::read_to_string(&kept).unwrap(), typed);
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(std::fs::metadata(&kept).unwrap().permissions().mode() & 0o777, 0o600);
+        }
+        assert!(crate::util::test_log::find(&["sk-or-v1-typed"]).is_none());
+    }
+
     #[test]
     fn ignores_an_unreadable_editor_model_preference() {
         let dir = tempfile::tempdir().unwrap();
@@ -794,6 +917,123 @@ mod tests {
         assert!(!p.data_dir().exists());
         std::fs::create_dir(p.data_dir()).unwrap();
         p.ensure().unwrap();
+    }
+
+    /// The library a start opens with the settings file as it is, or what it says instead.
+    fn opens(paths: &Paths) -> std::result::Result<PathBuf, String> {
+        crate::storage::read_settings(paths);
+        paths.ensure().map(|_| paths.data_dir()).map_err(|e| format!("{e:#}"))
+    }
+
+    #[test]
+    fn a_damaged_settings_file_that_names_a_library_stops_the_start_and_is_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let library = dir.path().join("Scarlet Library");
+        std::fs::create_dir(&library).unwrap();
+        let named = serde_json::to_string(&library).unwrap();
+        let paths = paths(dir.path());
+        std::fs::create_dir_all(paths.config_file.parent().unwrap()).unwrap();
+        let typed = format!("{{\"timeoutMinutes\":45,\"dataDir\":{named},}}");
+        for damaged in [
+            typed.as_bytes(),
+            // A setting of the wrong kind, a file cut short inside the folder's name, and one saved as UTF-16.
+            format!("{{\"timeoutMinutes\":\"45\",\"dataDir\":{named}}}").as_bytes(),
+            format!("{{\"maxParallel\":6,\"dataDir\":{}", &named[..named.len() - 4]).as_bytes(),
+            &typed.encode_utf16().flat_map(u16::to_le_bytes).collect::<Vec<_>>(),
+        ] {
+            std::fs::write(&paths.config_file, damaged).unwrap();
+            let shown = String::from_utf8_lossy(damaged);
+            let why = opens(&paths).expect_err(&format!("another library opened with {shown}"));
+            assert!(why.contains("Custom library folder unavailable") && why.contains("desktop.json"), "{why}");
+            assert!(!paths.default_data_dir.exists(), "an empty library was made with {shown}");
+            // Nor is it saved over, which would lose the folder for good.
+            assert!(AppConfig::load(&paths.config_file).change(&paths.config_file, false, |next| next.max_parallel = Some(6)).is_err());
+            assert_eq!(std::fs::read(&paths.config_file).unwrap(), damaged);
+            assert_eq!(std::fs::read(dir.path().join("config").join("desktop.json.invalid")).unwrap(), damaged);
+        }
+        // Put right, the library opens again.
+        std::fs::write(&paths.config_file, typed.replace(",}", "}")).unwrap();
+        assert_eq!(opens(&paths), Ok(library));
+    }
+
+    #[test]
+    fn a_damaged_settings_file_that_names_no_library_opens_the_default_one() {
+        for damaged in ["", "{\"timeoutMinutes\":45,}", "{\"models\":{},\"maxPar"] {
+            let dir = tempfile::tempdir().unwrap();
+            let paths = paths(dir.path());
+            std::fs::create_dir_all(paths.config_file.parent().unwrap()).unwrap();
+            std::fs::write(&paths.config_file, damaged).unwrap();
+            assert_eq!(opens(&paths), Ok(paths.default_data_dir.clone()), "{damaged:?}");
+            AppConfig::load(&paths.config_file).change(&paths.config_file, false, |next| next.max_parallel = Some(6)).unwrap();
+            assert_eq!(AppConfig::load(&paths.config_file).max_parallel, Some(6));
+            assert_eq!(std::fs::read_to_string(dir.path().join("config").join("desktop.json.invalid")).unwrap(), damaged);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_settings_file_kept_from_scarlet_is_asked_for_again_and_never_saved_over() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let library = dir.path().join("Scarlet Library");
+        std::fs::create_dir(&library).unwrap();
+        let paths = paths(dir.path());
+        AppConfig { data_dir: Some(library.to_string_lossy().into_owned()), ..Default::default() }.save(&paths.config_file).unwrap();
+        let saved = std::fs::read_to_string(&paths.config_file).unwrap();
+        let mode = |mode| std::fs::set_permissions(&paths.config_file, std::fs::Permissions::from_mode(mode)).unwrap();
+        mode(0o000);
+        // Root reads any file, so there is nothing to see there.
+        if std::fs::read_to_string(&paths.config_file).is_ok() {
+            return;
+        }
+        // For a moment, as a virus scanner on Windows does.
+        let opened = std::thread::scope(|scope| {
+            scope.spawn(|| {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+                mode(0o600);
+            });
+            opens(&paths)
+        });
+        assert_eq!(opened, Ok(library.clone()));
+
+        // For good.
+        mode(0o000);
+        let why = opens(&paths).expect_err("another library opened");
+        assert!(why.contains("Custom library folder unavailable") && why.contains("desktop.json"), "{why}");
+        // Its code would have the start screen show what Windows says about a folder instead.
+        assert!(!why.contains("os error"), "{why}");
+        assert!(!paths.default_data_dir.exists(), "an empty library was made");
+        // Read before it was kept away, or not: either way it stays as it is.
+        for mut config in [AppConfig { max_parallel: Some(2), ..Default::default() }, AppConfig::load(&paths.config_file)] {
+            assert!(config.change(&paths.config_file, false, |next| next.max_parallel = Some(6)).is_err());
+            assert_ne!(config.max_parallel, Some(6));
+        }
+        mode(0o600);
+        assert_eq!(std::fs::read_to_string(&paths.config_file).unwrap(), saved);
+        assert_eq!(opens(&paths), Ok(library));
+    }
+
+    #[test]
+    fn two_open_scarlets_each_change_only_their_own_setting() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("desktop.json");
+        for library_first in [true, false] {
+            AppConfig { stall_minutes: Some(5), ..Default::default() }.save(&file).unwrap();
+            // Both opened before either changed anything.
+            let (mut one, mut two) = (AppConfig::load(&file), AppConfig::load(&file));
+            let mut library = || one.change(&file, false, |next| next.data_dir = Some("/drive/Scarlet Library".into())).unwrap();
+            if library_first { library(); }
+            two.change(&file, false, |next| next.max_parallel = Some(6)).unwrap();
+            if !library_first { library(); }
+            let kept = AppConfig::load(&file);
+            assert_eq!((kept.data_dir.as_deref(), kept.max_parallel, kept.stall_minutes), (Some("/drive/Scarlet Library"), Some(6), Some(5)));
+        }
+        // With no file there anymore, what this one knows is saved.
+        let mut open = AppConfig::load(&file);
+        std::fs::remove_file(&file).unwrap();
+        open.change(&file, false, |next| next.max_parallel = Some(2)).unwrap();
+        let saved = AppConfig::load(&file);
+        assert_eq!((saved.data_dir.as_deref(), saved.max_parallel), (Some("/drive/Scarlet Library"), Some(2)));
     }
 
     #[test]

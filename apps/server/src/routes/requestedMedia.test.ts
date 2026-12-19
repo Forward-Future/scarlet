@@ -221,11 +221,12 @@ it("keeps paths, folders, filenames and matches scoped to the current editor req
     expect((await post(task, "find-local", body)).ok).toBe(false);
   }
   const history = request(brief, project, { message: "Tighten my edit." });
+  const quoted = request("What would that find?\n\nFrom Scarlet’s reply\n> " + brief);
   const remote = request(brief, project, { fromLinkedComputer: true });
   const spawned = request(brief, project, { spawnedFromTaskId: task.id });
   const local = request(brief, project, { dialogueOperation: "local-pauses" });
   const side = saveTask(app.ctx, { ...request(), kind: "hand_off" });
-  for (const invalid of [undefined, history, remote, spawned, local, side, { ...task, startedAt: "2026-01-01T00:00:00Z" }]) {
+  for (const invalid of [undefined, history, quoted, remote, spawned, local, side, { ...task, startedAt: "2026-01-01T00:00:00Z" }]) {
     expect((await post(invalid, "find-local", query)).ok).toBe(false);
   }
   expect((await post(task, "find-local", query, project, { "x-scarlet-peer": "1" })).status).toBe(403);
@@ -243,6 +244,22 @@ it("keeps paths, folders, filenames and matches scoped to the current editor req
   expect((await post(task, "import-match", { matchId })).status).toBe(403);
   expect(app.ctx.repos.projects.listMedia(project)).toEqual([]);
   expect(app.ctx.repos.projects.listMedia(other)).toEqual([]);
+});
+
+// Windows keeps the Desktop in OneDrive while it backs it up, and Linux names it in the editor's language.
+it.each(["Desktop", "Schreibtisch"])("finds a take on a Desktop the system keeps elsewhere, asked for as %s", async folder => {
+  const desktop = join(root, "home", "OneDrive", "Schreibtisch");
+  mkdirSync(desktop, { recursive: true });
+  copyFileSync(join(downloads, recording), join(desktop, recording));
+  app.ctx.options.env!.SCARLET_FOLDER_DESKTOP = desktop;
+  const search = post(request(`Use the wave file on my ${folder}.`), "find-local", { folder, terms: ["wave file"] });
+  await Promise.race([search, pending().then(prompt => {
+    expect(prompt.folder).toBe(desktop);
+    return decide(prompt.id);
+  })]);
+  const response = await search;
+  expect(response.status, await response.clone().text()).toBe(200);
+  expect(await response.json()).toMatchObject({ matches: [{ name: recording }] });
 });
 
 it("ignores hidden files, documents, subfolders, links and unrelated names, and detects replacements before import", async () => {
@@ -269,6 +286,19 @@ it("ignores hidden files, documents, subfolders, links and unrelated names, and 
   expect(result2.status).toBe(403);
   expect(await result2.text()).not.toContain(root);
   expect(app.ctx.repos.projects.listMedia(project)).toEqual([]);
+});
+
+it.skipIf(process.platform !== "darwin")("searches a folder and imports from it whichever way its accent is typed", async () => {
+  // Mac apps store an accent apart from its letter. People and models type the two as one.
+  const folder = join(root, "home", "Sesión".normalize("NFD")), name = "Canción 1.wav".normalize("NFD");
+  mkdirSync(folder);
+  copyFileSync(join(downloads, recording), join(folder, name));
+  const typed = folder.normalize("NFC");
+  const task = request("Import the WAV files from " + typed);
+  const { matches } = await find(task, { folder: typed, terms: ["WAV"] });
+  expect(matches).toMatchObject([{ name }]);
+  expect((await post(task, "import-match", { matchId: matches[0]!.matchId })).status).toBe(201);
+  expect(app.ctx.repos.projects.listMedia(project)).toMatchObject([{ name }]);
 });
 
 it.skipIf(process.platform === "win32" || process.getuid?.() === 0)("respects file access at discovery and again before import", async () => {
@@ -325,6 +355,13 @@ it("keeps a named file narrower than its folder or format and supports an explic
   const found = await find(full, { folder: downloads, terms: [recording] });
   expect(found.matches.map(m => m.name)).toEqual([recording]);
   expect((await post(full, "find-local", { folder: downloads, terms: ["wav"] })).status).toBe(403);
+});
+
+it("finds a named file with curly brackets in its name", async () => {
+  const name = "teaser {final}.wav";
+  copyFileSync(join(downloads, recording), join(downloads, name));
+  const found = await find(request(`Import ${name} from Downloads.`), { ...query, terms: [name] });
+  expect(found.matches.map(m => m.name)).toEqual([name]);
 });
 
 it("reports incomplete results and never lets an expired selection open a file", async () => {

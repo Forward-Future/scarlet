@@ -1,15 +1,16 @@
 import { execFile } from "node:child_process";
-import { chmod, mkdir, mkdtemp, readFile, readlink, rm, stat, utimes, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, readlink, realpath, rm, stat, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { promisify } from "node:util";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import type { AgentUsage } from "@scarlet/shared";
 import { windowsAclShell } from "../private-files.js";
+import { claudeProjectDir } from "../taskDirs.js";
 import { runClaude } from "./claude.js";
 import { codexHomeDir, runCodex } from "./codex.js";
 import { containsOAuthToken, preserveSignIn, reportSteps, runGemini, runGeminiWithRetry } from "./gemini.js";
-import { agyLogShowsNetworkError, captureLogSnapshot, GEMINI_NOT_SIGNED_IN_ERROR, GEMINI_OFFLINE_ERROR } from "./geminiOffline.js";
+import { agyLogShowsNetworkError, captureLogSnapshot, GEMINI_NOT_SIGNED_IN_ERROR, GEMINI_OFFLINE_ERROR, GEMINI_SLOW_START_ERROR } from "./geminiOffline.js";
 import { cacheMiss, stepsReport } from "./geminiTranscript.js";
 import { runAgent, runnerFor } from "./index.js";
 import type { RunAgentFn, RunAgentOptions, RunnerEvent } from "./types.js";
@@ -461,6 +462,64 @@ describe("runClaude", { timeout: 20_000 }, () => {
     expect(await probe({ extendedCacheTtl: true, env: { DISABLE_PROMPT_CACHING: "1" } })).toBe("");
   });
 
+  // The counts are those of runs of claude 2.1.345, which prints a message as it begins and saves it as it ended.
+  it("counts a stopped run from the session Claude Code saved", async () => {
+    /** A message with its input, output, cache read and cache write tokens. */
+    const message = (id: string, [input, output, read, write]: number[], helper: string | null = null) => JSON.stringify({
+      type: "assistant", parent_tool_use_id: helper, message: { id, model: "sample-model", content: [{ type: "text", text: id }],
+        usage: { input_tokens: input, output_tokens: output, cache_read_input_tokens: read, cache_creation_input_tokens: write } },
+    });
+    /**
+     * A run of a Claude Code that prints `lines` and stays, until its question or the editor's Stop at "stop here".
+     * `saved` is the session it leaves: files by their path in the run's project folder.
+     */
+    const stoppedRun = async (lines: string[], saved: Record<string, string>) => {
+      const dir = await mkdtemp(join(root, "session-"));
+      const [cwd, config] = [join(dir, "task"), join(dir, "claude")];
+      await mkdir(cwd);
+      const project = claudeProjectDir(await realpath(cwd), config)!;
+      for (const [name, text] of Object.entries(saved)) {
+        await mkdir(dirname(join(project, name)), { recursive: true });
+        await writeFile(join(project, name), text);
+      }
+      const stop = new AbortController();
+      const { result } = await run(runClaude, { lines: [claudeInit, ...lines], sleep: 30 }, {
+        cwd, env: { CLAUDE_CONFIG_DIR: config }, signal: stop.signal,
+        // Just after the line, once the stand-in has started its sleep.
+        onEvent: (ev) => { if (ev.text === "stop here") setTimeout(() => stop.abort(), 100); },
+      });
+      const { inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens } = result.usage!;
+      return { question: result.question, aborted: result.aborted, counts: [inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens] };
+    };
+
+    const ask = [
+      message("m1", [2000, 3, 0, 10000]), message("m2", [300, 3, 10000, 2000]), message("m3", [300, 3, 12000, 6500]),
+      JSON.stringify({ type: "assistant", message: { id: "m3", content: [{ type: "tool_use", id: "q1", name: "mcp__scarlet__task_question", input: { text: "Which take?" } }],
+        usage: { input_tokens: 300, output_tokens: 3, cache_read_input_tokens: 12000, cache_creation_input_tokens: 6500 } } }),
+      JSON.stringify({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: "q1", content: "Question posted" }] } }),
+    ];
+    // The session also holds the run before this one, and its last line was cut short.
+    const saved = [message("before", [9000, 9000, 9000, 9000]), message("m1", [2000, 1200, 0, 10000]), message("m2", [300, 6000, 10000, 2000]),
+      message("m3", [300, 9000, 12000, 6500]), message("m3", [300, 9000, 12000, 6500]), '{"type":"assistant","message":{"id":"m3","us'].join("\n");
+    expect(await stoppedRun(ask, { "s1.jsonl": saved })).toEqual({ question: "Which take?", counts: [2600, 16200, 22000, 18500] });
+    // Nothing saved: what was printed counts.
+    expect(await stoppedRun(ask, {})).toEqual({ question: "Which take?", counts: [2600, 9, 22000, 18500] });
+
+    // Stopped by the editor in its second turn. The first one's result line has its messages, saved as they are too,
+    // and a helper's are saved in a file of its own.
+    const turn = { inputTokens: 2300, outputTokens: 7000, cacheReadInputTokens: 10000, cacheCreationInputTokens: 13000 };
+    expect(await stoppedRun([
+      message("m1", [2000, 3, 0, 10000]), message("m2", [300, 3, 10000, 3000]),
+      JSON.stringify({ type: "result", subtype: "success", is_error: false, result: "Done.", model_usage_since_last_result: { "sample-model": turn },
+        usage: { input_tokens: 2300, output_tokens: 7000, cache_read_input_tokens: 10000, cache_creation_input_tokens: 13000 } }),
+      message("h1", [1000, 3, 0, 4000], "t1"), message("stop here", [300, 3, 13000, 500]),
+    ], {
+      "s1.jsonl": [message("m1", [2000, 3000, 0, 10000]), message("m2", [300, 4000, 10000, 3000]), message("stop here", [300, 700, 13000, 500])].join("\n"),
+      "s1/subagents/agent-1.jsonl": message("h1", [1000, 2500, 0, 4000]),
+      "s1/subagents/agent-1.meta.json": "{}",
+    })).toEqual({ aborted: true, counts: [3600, 10200, 23000, 17500] });
+  });
+
   it("stops the CLI once its question is posted and reports the question, not a failure", async () => {
     const started = Date.now();
     const { result, events } = await run(runClaude, { lines: [claudeInit, ...claudeQuestion], sleep: 30 });
@@ -569,6 +628,29 @@ describe("runClaude", { timeout: 20_000 }, () => {
     expect(cancelled.result.timedOut).toBeUndefined();
   });
 
+  // Claude Code waits for a command it left running about as long as a run may stay silent. That wait gets to end first,
+  // and when it doesn't, the answer it gave still stands.
+  it("keeps the answer of a run that fell silent after giving it", async () => {
+    const done = '{"type":"result","subtype":"success","is_error":false,"result":"Tightened the intro."}';
+    const silent = async (lines: string[]) => {
+      const log: string[] = [];
+      let spoke = performance.now();
+      const { result } = await run(runClaude, { lines, sleep: 30 }, { stallMs: 5000, log: (line) => log.push(line), onEvent: (ev) => { if (ev.type === "result") spoke = performance.now(); } });
+      return { result, log: log.join("\n"), waited: performance.now() - spoke };
+    };
+    const [answered, working] = await Promise.all([
+      silent([claudeInit, claudeText("m1", "Reading."), done]), silent([claudeInit, done, claudeInit, claudeText("m2", "Checking the render.")]),
+    ]);
+    expect(answered.result).toMatchObject({ ok: true, error: undefined, summary: "Tightened the intro." });
+    expect(answered.result).not.toHaveProperty("timedOut");
+    expect(answered.waited).toBeGreaterThanOrEqual(6000);
+    // A turn begun since then is work under way again.
+    expect(working.result).toMatchObject({ ok: false, error: "stalled", stalled: true });
+    // The log gives the silence each was allowed.
+    expect(answered.log).toContain("wrote nothing for 6s and was stopped after");
+    expect(working.log).toContain("wrote nothing for 5s and was stopped after");
+  });
+
   it("never discovers a harness in the media launcher directory", async () => {
     const cwd = await mkdtemp(join(root, "empty-path-"));
     const binDir = await mkdtemp(join(root, "media-"));
@@ -669,6 +751,19 @@ describe.skipIf(process.platform === "win32")("runCodex App Server", { timeout: 
     expect(await counts([usage([10, 5], [10, 5]), usage([30, 12], [20, 7])])).toEqual({ seen: [[10, 5], [30, 12]], total: [30, 12] });
   });
 
+  // An account can have a limit of its own for one model, and Codex sends notices of that one in any run.
+  it("takes live limits only from the account's main limit", async () => {
+    const limit = (usedPercent: number, limitId?: string) =>
+      notification("account/rateLimits/updated", { rateLimits: { limitId, primary: { usedPercent, windowDurationMins: 300 } } });
+    const left: number[] = [];
+    await run(runCodex, { appServer: true, lines: [
+      limit(80, "codex"), limit(0, "codex_sample"),
+      // An older Codex names none.
+      limit(85), notification("turn/completed", { turn: { id: "turn1", status: "completed" } }),
+    ] }, { onQuota: (quota) => left.push(quota.buckets[0]!.remainingPercent) });
+    expect(left).toEqual([20, 15]);
+  });
+
   it("drains the usage reported when an edit stops for a question", async () => {
     const question = { type: "mcpToolCall", id: "q1", server: "scarlet", tool: "task_question", arguments: { text: "Keep it?" } };
     const { result, stdin } = await run(runCodex, {
@@ -691,6 +786,29 @@ describe.skipIf(process.platform === "win32")("runCodex App Server", { timeout: 
     expect(result).toMatchObject({ ok: true, summary: "Kept it." });
     expect(result.question).toBeUndefined();
     expect(await stdin()).not.toContain('"method":"turn/interrupt"');
+  });
+
+  it("ends on the first rejected sign-in instead of waiting out Codex's retries, and rides out a dropped stream", async () => {
+    // App Server names the retry in `message` and the reason for it in `additionalDetails`.
+    const retry = (reason: string) => notification("error", { willRetry: true, error: { message: "Reconnecting... 1/5", additionalDetails: reason } });
+    const signIn = "unexpected status 401 Unauthorized: Incorrect API key provided";
+    // The stand-in goes on retrying in silence: only the stall limit would end the run if nothing else did.
+    const rejected = await run(runCodex, {
+      appServer: true, lines: [retry(signIn)],
+      afterInterrupt: [notification("turn/completed", { turn: { id: "turn1", status: "interrupted" } })],
+    }, { stallMs: 3000 });
+    const reason = `Reconnecting... 1/5 (${signIn})`;
+    expect(rejected.result).toMatchObject({ ok: false, error: reason });
+    expect(rejected.result.stalled).toBeUndefined();
+    expect(rejected.events.filter((e) => e.type === "error").map((e) => e.text)).toEqual([reason]);
+
+    const dropped = await run(runCodex, { appServer: true, lines: [
+      retry("stream disconnected before completion"),
+      notification("item/completed", { item: { type: "agentMessage", id: "msg1", phase: "final_answer", text: "Kept it." } }),
+      notification("turn/completed", { turn: { id: "turn1", status: "completed" } }),
+    ] });
+    expect(dropped.result).toMatchObject({ ok: true, summary: "Kept it." });
+    expect(dropped.events).toContainEqual({ type: "log", text: "Reconnecting... 1/5 (stream disconnected before completion)", data: { kind: "connection" } });
   });
 
   it("drains the last App Server usage after the host cancels the edit", async () => {
@@ -1133,6 +1251,20 @@ describe("runGemini", { timeout: 20_000 }, () => {
       ["log", "Went with 16:9."],
       ["result", "Went with 16:9."],
     ]);
+  });
+
+  it("stops on a question asked through agy's own dispatcher, and names the session to carry on in", async () => {
+    const { result, events, stdin } = await run(runGemini, {
+      acp: true,
+      lines: [
+        upd({ sessionUpdate: "tool_call", toolCallId: "c1", name: "call_mcp_tool", kind: "execute", rawInput: { ServerName: "scarlet", ToolName: "task_question", Arguments: { text: "9:16 or 16:9?" } } }),
+        upd({ sessionUpdate: "tool_call_update", toolCallId: "c1", status: "completed", rawOutput: "Question posted" }),
+      ],
+      sleep: 30,
+    }, { agent: "gemini" });
+    expect(result).toMatchObject({ ok: true, question: "9:16 or 16:9?", questionPosted: true, sessionId: "g1" });
+    expect(events.map((e) => [e.type, e.text])).toEqual([["log", "Gemini session started (gemini-2.5-pro)"], ["question", "9:16 or 16:9?"]]);
+    expect(await stdin()).toContain('"method":"session/cancel"');
   });
 
   it("reads a call through tool_call as the tool it calls, and a question asked through it as no question", async () => {
@@ -1691,6 +1823,52 @@ done
       const res1 = await p1;
       expect(res1.ok, res1.error).toBe(true);
       expect(await readFile(join(home, ".gemini", "antigravity-cli", "antigravity-oauth-token"), "utf8")).toBe(midRunJson);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  // agy can hang while it opens a session, waiting on the keychain or the network. It held the gate until the stall
+  // limit, and every other Gemini run waited behind it.
+  it.runIf(process.platform !== "win32")("ends a start that never opens its session, and lets the next run in", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "scarlet-agy-stuck-start-"));
+    try {
+      const hangs = join(dir, "hangs");
+      const script = join(dir, "fake-agy-hangs");
+      // It never answers the run that carries on in a session. A new one works.
+      await writeFile(script, `#!/bin/sh
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | grep -o '"id":[0-9]*' | head -1 | cut -d: -f2)
+  case "$line" in
+    *'"method":"initialize"'*) echo '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentCapabilities":{"_meta":{"antigravity":{"systemPrompt":{"append":true}}}}}}' ;;
+    *'"method":"session/resume"'*) : > '${hangs}' ;;
+    *'"method":"session/new"'*) echo '{"jsonrpc":"2.0","id":2,"result":{"sessionId":"s-1"}}' ;;
+    *'"method":"session/prompt"'*) echo "{\\"jsonrpc\\":\\"2.0\\",\\"id\\":$id,\\"result\\":{\\"stopReason\\":\\"end_turn\\"}}" ;;
+  esac
+done
+`);
+      await chmod(script, 0o755);
+      const events: RunnerEvent[] = [];
+      const start = async (task: string, extra: Partial<RunAgentOptions> = {}) => {
+        const cwd = join(dir, task);
+        await mkdir(cwd);
+        // The start limit is long enough for the stand-in to start and ask for its session on a busy machine.
+        return runGeminiWithRetry({
+          agent: "gemini", systemPrompt: "SYS", instruction: "edit", cwd, mcp, bin: script, stallMs: 6_000,
+          env: { ...process.env, HOME: dir, USERPROFILE: dir }, onEvent: () => {}, ...extra,
+        }, { budgetMs: 0, pollIntervalMs: 10, settleDelayMs: 0, maxRetries: 0, startLimitMs: 3_000, probe: async () => true });
+      };
+
+      const first = start("task1", { resumeSession: "s-prev", onEvent: (event) => events.push(event) });
+      await vi.waitFor(() => stat(hangs), 10_000);
+      const second = await start("task2");
+      expect(second.ok, second.error).toBe(true);
+
+      // It says why, in words the engine reads as a model that couldn't be reached. Its session isn't given up as lost.
+      const stuck = await first;
+      expect(stuck).toMatchObject({ ok: false, error: GEMINI_SLOW_START_ERROR });
+      expect([stuck.aborted, stuck.timedOut, stuck.resumeFailed]).toEqual([undefined, undefined, undefined]);
+      expect(events).toContainEqual({ type: "error", text: GEMINI_SLOW_START_ERROR });
     } finally {
       await rm(dir, { recursive: true, force: true });
     }

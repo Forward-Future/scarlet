@@ -2,24 +2,24 @@
  * Global custom video transition packs: transparent alpha swipes (.mov/.webm), light leaks / film burns (.mp4),
  * and black-and-white luma wipe masks. Stored once under `paths.transitions` so every project and skill can use them.
  */
-import { randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync } from "node:fs";
-import { createWriteStream } from "node:fs";
-import { rename, rm, stat } from "node:fs/promises";
+import { createWriteStream, mkdirSync } from "node:fs";
+import { rm, stat } from "node:fs/promises";
 import { basename, extname, join } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { Readable } from "node:stream";
-import { fileInDirectory } from "@scarlet/render";
+import { fileInDirectory, renameWithRetry } from "@scarlet/render";
 import { TransitionPack } from "@scarlet/shared";
 import { newId, type TransitionPackMode } from "@scarlet/timeline";
 import type { Ctx } from "../context.js";
 import { now } from "../db.js";
-import { atomicWriteFileSync } from "../util.js";
 import { badRequest, HttpError, notFound } from "../errors.js";
+import type { ProbeResult } from "../render/adapter.js";
+import { listSaved, mendSaved, readSaved, writeSaved, type SavedList } from "./savedList.js";
 
 export const MAX_TRANSITION_PACK_BYTES = 200 * 1024 * 1024;
 const ALLOWED_EXT = new Set([".mov", ".mp4", ".m4v", ".webm", ".mkv", ".avi"]);
 const PACK_ID_RE = /^[a-zA-Z0-9_-]+$/;
+const UNNAMED = "Custom transition";
 
 /** Check that a pack's id and filename stay a regular video file and can never collide with index.json or escape the folder. */
 export function isValidTransitionFilename(id: string, filename: string): boolean {
@@ -34,35 +34,19 @@ function transitionPackFile(ctx: Pick<Ctx, "paths">, pack: Pick<TransitionPack, 
   return fileInDirectory(ctx.paths.transitions, pack.path);
 }
 
-function manifestPath(ctx: Pick<Ctx, "paths">) {
-  return join(ctx.paths.transitions, "index.json");
-}
+const PACKS: SavedList<TransitionPack> = {
+  kind: "transition",
+  called: "transitions",
+  folder: ctx => ctx.paths.transitions,
+  schema: TransitionPack,
+  isFile: isValidTransitionFilename,
+  describe: async (ctx, file) => ({ name: UNNAMED, ...packFacts(await ctx.render.probeMedia(file, ctx.shutdown), basename(file)) }),
+};
 
-function readManifest(ctx: Pick<Ctx, "paths">): TransitionPack[] {
-  const file = manifestPath(ctx);
-  if (!existsSync(file)) return [];
-  try {
-    const raw = JSON.parse(readFileSync(file, "utf8")) as unknown;
-    if (!Array.isArray(raw)) return [];
-    const out: TransitionPack[] = [];
-    for (const item of raw) {
-      const parsed = TransitionPack.safeParse(item);
-      if (parsed.success && transitionPackFile(ctx, parsed.data)) {
-        out.push(parsed.data);
-      }
-    }
-    return out;
-  } catch {
-    return [];
-  }
-}
-
-/** Keep reading and replacing the small index together, including inside an import undo transaction. */
-export function writeTransitionPacks(ctx: Pick<Ctx, "paths">, change: (items: TransitionPack[]) => TransitionPack[]) {
-  const file = manifestPath(ctx);
-  const tmp = `${file}.tmp.${randomUUID()}`;
-  atomicWriteFileSync(file, JSON.stringify(change(readManifest(ctx)), null, 2), tmp, { flag: "wx", mode: 0o600 });
-}
+/** The saved transitions, or an error when the list of them can't be read. */
+export const readTransitionPacks = (ctx: Pick<Ctx, "paths">): TransitionPack[] => readSaved(ctx, PACKS);
+export const writeTransitionPacks = (ctx: Pick<Ctx, "paths">, change: (items: TransitionPack[]) => TransitionPack[]) => writeSaved(ctx, PACKS, change);
+export const mendTransitionPacks = (ctx: Ctx, reads?: boolean) => mendSaved(ctx, PACKS, reads);
 
 /** The file's extension, or a refusal when it isn't a video Scarlet takes as a transition. Asked before a file is opened for it. */
 export function transitionPackExtension(filename: string): string {
@@ -79,7 +63,7 @@ function friendlyPackName(filename: string): string {
     .replace(/[_-]+/g, " ")
     .replace(/\s+/g, " ")
     .trim();
-  if (!stem) return "Custom transition";
+  if (!stem) return UNNAMED;
   return stem.charAt(0).toUpperCase() + stem.slice(1);
 }
 
@@ -90,26 +74,33 @@ export function detectTransitionPackMode(filename: string, hasAlpha: boolean | u
   return "screen";
 }
 
+/** What an imported file is as a transition, from what the probe says of it. */
+function packFacts(probe: ProbeResult, filename: string, mode?: TransitionPackMode) {
+  if (probe.kind !== "video" && probe.kind !== "graphic") {
+    throw badRequest("not_a_video", "That file doesn’t have a video picture Scarlet can use as a transition.");
+  }
+  const duration = probe.duration && probe.duration > 0 ? Math.min(10, Math.max(0.1, probe.duration)) : 0.8;
+  return {
+    mode: mode ?? detectTransitionPackMode(filename, probe.hasAlpha),
+    duration: Math.round(duration * 100) / 100,
+    width: probe.width,
+    height: probe.height,
+    fps: probe.fps,
+    hasAlpha: !!probe.hasAlpha,
+  };
+}
+
+/** What can be read of the saved transitions. */
 export function listTransitionPacks(ctx: Pick<Ctx, "paths">): TransitionPack[] {
-  return readManifest(ctx);
+  return listSaved(ctx, PACKS);
 }
 
 export function getTransitionPack(ctx: Pick<Ctx, "paths">, packId: string): { pack: TransitionPack; file: string } | undefined {
   if (!PACK_ID_RE.test(packId) || packId.toLowerCase() === "index") return undefined;
-  const pack = readManifest(ctx).find(p => p.id === packId);
+  const pack = listTransitionPacks(ctx).find(p => p.id === packId);
   if (!pack) return undefined;
   const file = transitionPackFile(ctx, pack);
   return file ? { pack, file } : undefined;
-}
-
-/** Build a map of packId -> absolute file path for the renderer. */
-export function transitionPackFileMap(ctx: Pick<Ctx, "paths">): Record<string, string> {
-  const map: Record<string, string> = {};
-  for (const pack of readManifest(ctx)) {
-    const file = transitionPackFile(ctx, pack);
-    if (file) map[pack.id] = file;
-  }
-  return map;
 }
 
 export async function importTransitionPack(
@@ -136,25 +127,17 @@ export async function importTransitionPack(
     await pipeline(src, out, { signal });
     const info = await stat(part);
     if (!info.size) throw badRequest("empty_file", "That transition file is empty.");
-    const probe = await ctx.render.probeMedia(part, signal);
-    if (probe.kind !== "video" && probe.kind !== "graphic") {
-      throw badRequest("not_a_video", "That file doesn’t have a video picture Scarlet can use as a transition.");
-    }
-    const duration = probe.duration && probe.duration > 0 ? Math.min(10, Math.max(0.1, probe.duration)) : 0.8;
-    const mode = input.mode ?? detectTransitionPackMode(input.filename, probe.hasAlpha);
-    const name = input.name?.trim() || friendlyPackName(input.filename);
-    await rename(part, dest);
+    const facts = packFacts(await ctx.render.probeMedia(part, signal), input.filename, input.mode);
+    const name = (input.name?.trim() || friendlyPackName(input.filename)).slice(0, 120);
+    // The probe has just read this file, so a crash on another is that file's own.
+    await mendTransitionPacks(ctx, true);
+    await renameWithRetry(part, dest, signal);
     const pack: TransitionPack = {
       id,
       name,
       fileName: basename(input.filename),
       path: relPath,
-      mode,
-      duration: Math.round(duration * 100) / 100,
-      width: probe.width,
-      height: probe.height,
-      fps: probe.fps,
-      hasAlpha: !!probe.hasAlpha,
+      ...facts,
       size: info.size,
       createdAt: now(),
     };
@@ -170,7 +153,7 @@ export async function importTransitionPack(
 
 export async function deleteTransitionPack(ctx: Pick<Ctx, "paths" | "log">, packId: string): Promise<void> {
   if (!PACK_ID_RE.test(packId) || packId.toLowerCase() === "index") throw notFound("transition pack");
-  const existing = readManifest(ctx).find(p => p.id === packId);
+  const existing = readTransitionPacks(ctx).find(p => p.id === packId);
   const file = existing && transitionPackFile(ctx, existing);
   if (!existing || !file) throw notFound("transition pack");
   await rm(file, { force: true });

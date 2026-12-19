@@ -58,7 +58,7 @@ it("exports a selected range at a chosen output height through the engine", asyn
   const output = await probeMedia(join(workspace.ctx.paths.renders(projectId), path!));
   expect(output.height).toBe(144);
   expect(output.duration).toBeCloseTo(1, 1);
-}, 20000);
+});
 
 it("keeps the synchronized presenter in the bottom right of the full dialogue draft and proposed cut", async () => {
   const { ctx } = workspace;
@@ -81,7 +81,10 @@ it("keeps the synchronized presenter in the bottom right of the full dialogue dr
   const dialogue = ctx.repos.skills.select("name = 'dialogue-pass'")[0]!;
   const queued = createTask(ctx, { projectId: id, kind: "edit", agent: "codex", instruction: "/dialogue-pass",
     context: { mediaId: "m1-screen", skillIds: [dialogue.id] }, createdBy: { type: "human", name: "Editor" } });
-  const task = ctx.repos.tasks.put({ ...queued, state: "claimed", startedAt: new Date().toISOString() });
+  const startedAt = new Date().toISOString();
+  // With a worker behind it, as a claim leaves it. The engine takes back a running task that has none.
+  ctx.db.prepare("UPDATE tasks SET worker_seen_at = ? WHERE id = ?").run(startedAt, queued.id);
+  const task = ctx.repos.tasks.put({ ...queued, state: "claimed", startedAt });
   const editor = new Client({ name: "test", version: "1" });
   const [engineSide, editorSide] = InMemoryTransport.createLinkedPair();
   const server = createScarletMcpServer(client, { projectId: id, taskId: task.id, task, author: { type: "agent", name: "Codex" } });
@@ -195,7 +198,7 @@ it("returns a memory warning from watch_video after one request and can deliver 
     await editor.close();
     await server.close();
   }
-}, 10_000);
+});
 
 it("pauses source and edited sheets under memory pressure, drops abandoned reads and resumes the rest", async ({ signal: testSignal, onTestFinished }) => {
   const { ctx, app } = workspace;
@@ -331,7 +334,7 @@ it("shows a brief local change alongside the early, late and exit pictures on th
     const red = (col: number) => stdout[3 * (108 * width + col * 386 + 192)]!;
     expect([0, 1, 2, 3].map(col => red(col) > 180)).toEqual([false, true, false, false]);
   }
-}, 20_000);
+});
 
 it("shares full-rate composite activity pictures while preserving a two-frame screen change across blocks", async () => {
   const { ctx } = workspace;
@@ -382,6 +385,47 @@ it("shares full-rate composite activity pictures while preserving a two-frame sc
     "-c:v", "libx264", "-threads", "1", file]);
   expect((await inspect(1.6, 2.4, "uniform")).jpeg).not.toBe(cached.jpeg);
   expect((await inspect(1.8, 2.6, "activity")).changedFrames).toBe(0);
+});
+
+it("draws the edit in its own colours on every kind of sheet", async () => {
+  const { ctx } = workspace;
+  const p = ctx.repos.projects.insert(createProject("Colours", { width: 1280, height: 720, fps: 25 }));
+  ctx.paths.ensureProject(p.id);
+  // HD video is BT.709, and a sheet is a JPEG, which is read as BT.601.
+  await runCapture(resolveFfmpeg(), ["-v", "error", "-f", "lavfi", "-i", "color=c=0x45CC2B:s=1280x720:r=25:d=2,format=gbrp",
+    "-vf", "scale=out_color_matrix=bt709:out_range=tv,format=yuv420p,setparams=range=tv:colorspace=bt709", "-c:v", "libx264", "-preset", "ultrafast", "-threads", "2",
+    join(ctx.paths.media(p.id), "green.mp4")]);
+  ctx.repos.projects.putMedia(p.id, { id: "green", kind: "video", name: "Green", path: "green.mp4", hasAudio: false, duration: 2, fps: 25, width: 1280, height: 720 }, "ready");
+  const tl = emptyTimeline(p.id);
+  tl.tracks[0]!.clips = [makeMediaClip("green", 0, 2, 0)];
+  const { version } = storeVersion(ctx, p.id, tl, { parent: null });
+  for (const mode of ["activity", "scene", "uniform"] as const) {
+    const sheet = await client.contactSheet(p.id, { from: 0, to: 2, version, mode, count: 3 });
+    if (sheet.state !== "ready") throw new Error("Picture inspection queued a playable video.");
+    const { stdout } = await runCapture(resolveFfmpeg(), ["-v", "error", "-i", "pipe:0", "-vf", "crop=16:16:200:80,scale=1:1:flags=area", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"],
+      { stdin: Buffer.from(sheet.windows[0]!.jpeg, "base64") });
+    expect(Math.max(...[69, 204, 43].map((value, i) => Math.abs(stdout[i]! - value))), `${mode}: ${[...stdout]}`).toBeLessThanOrEqual(4);
+  }
+});
+
+it("shows the pictures right before and at a cut of the edit whose time is rounded", async () => {
+  const { ctx } = workspace;
+  const p = ctx.repos.projects.insert(createProject("Rounded cut", { width: 320, height: 180, fps: 30 }));
+  ctx.paths.ensureProject(p.id);
+  for (const color of ["red", "blue"]) {
+    await runCapture(resolveFfmpeg(), ["-v", "error", "-f", "lavfi", "-i", `color=${color}:s=320x180:r=30:d=4`, "-c:v", "libx264", "-pix_fmt", "yuv420p", "-threads", "1",
+      join(ctx.paths.media(p.id), `${color}.mp4`)]);
+    ctx.repos.projects.putMedia(p.id, { id: `rounded-${color}`, kind: "video", name: color, path: `${color}.mp4`, hasAudio: false, duration: 4, fps: 30, width: 320, height: 180 }, "ready");
+  }
+  const tl = emptyTimeline(p.id);
+  tl.tracks[0]!.clips = [makeMediaClip("rounded-red", 0, 50 / 30, 0), makeMediaClip("rounded-blue", 0, 2, 50 / 30)];
+  const { version } = storeVersion(ctx, p.id, tl, { parent: null });
+  // The cut is at 1.666667 s: the tools write it with three or four decimals.
+  for (const focus of [1.667, 1.6667]) {
+    const sheet = await client.contactSheet(p.id, { from: 0.667, to: 2.667, version, mode: "uniform", count: 6, focus });
+    if (sheet.state !== "ready") throw new Error("Picture inspection queued a playable video.");
+    expect(sheet.windows[0]!.timestamps.map(t => Math.round(t * 30))).toEqual(expect.arrayContaining([49, 50]));
+  }
 });
 
 it("decodes a sheet's stills side by side, as many at a time as the picture lane has room for", async () => {
@@ -481,7 +525,7 @@ it("compares both original boundaries to the proposed join and auditions its ren
   await review();
   expect(spawnStats.ffmpeg).toBe(decodes);
   expect(ctx.repos.projects.header(projectId)?.head).toBe(base);
-}, 20000);
+});
 
 it("finds a newly black composite and can inspect an unapproved version directly", async () => {
   const { ctx } = workspace;
@@ -494,7 +538,7 @@ it("finds a newly black composite and can inspect an unapproved version directly
     { from: 0.4, to: 1.4, version: change.toVersion, focus: 1 }));
   expect(sheet).toMatchObject({ clock: "timeline", id: change.toVersion });
   expect(sheet!.timestamps).toEqual(expect.arrayContaining([0.96, 1]));
-}, 20000);
+});
 
 it("refreshes changed filmstrip frames and reuses unaffected pictures across same-duration edits", async () => {
   const { ctx } = workspace;
@@ -820,7 +864,7 @@ it("samples a completed preview once per strip and refuses it for another timeli
   const current = await strip(await preview(change.toVersion), change.toVersion);
   expect(current.status).toBe(200);
   expect(Buffer.from(await current.arrayBuffer())).not.toEqual(picture);
-}, 20000);
+});
 
 it("auditions only a short audio range from the selected project before any edit", async () => {
   const request = { mediaId: "m", from: 0.5, to: 1 };
@@ -950,7 +994,7 @@ it("requires another look before framing a shot whose overlay changed sides", as
     expect(framed.tracks[0]!.clips.find(c => c.timelineIn === 1)).toMatchObject({ volume: .8, transform: { cropLeft: 0, cropRight: .25 } });
     expect(framed.tracks.find(t => t.id === "cards")!.clips[0]).toMatchObject({ id: "overlay", transform: { x: -.25 } });
   } finally { await editor.close(); }
-}, 20000);
+});
 
 it("selects a four-frame menu that opens and disappears between normal screen thumbnails", async () => {
   const file = join(workspace.ctx.paths.media(projectId), "menu.mp4");
@@ -1076,4 +1120,50 @@ it("reads the strip a crop a hair off the video's shape leaves along the edge of
     expect(Math.max(...Object.values(sides))).toBeLessThanOrEqual(3);
   }
   expect((await client.timelineEdges(id, { version: version({ cropTop: 0.01, scale: 1.02 }), times: [0.5] })).frames).toEqual([{ time: 0.5, sides: {} }]);
-}, 20000);
+});
+
+it("draws a named mix in its own shape while the open one has another", async () => {
+  const { ctx } = workspace;
+  const { id } = ctx.repos.projects.insert(createProject("Two shapes", { width: 320, height: 180, fps: 25 }));
+  ctx.paths.ensureProject(id);
+  await runCapture(resolveFfmpeg(), ["-v", "error", "-f", "lavfi", "-i", "color=c=white:s=640x360:r=25:d=2",
+    "-c:v", "libx264", "-threads", "1", "-pix_fmt", "yuv420p", join(ctx.paths.media(id), "poster.mp4")]);
+  ctx.repos.projects.putMedia(id, { id: "poster", kind: "video", name: "poster", path: "poster.mp4", hasAudio: false, duration: 2, fps: 25, width: 640, height: 360 }, "ready");
+  const tl = emptyTimeline(id);
+  // The upright middle of the picture, a hair less high than the upright frame.
+  tl.tracks[0]!.clips = [makeMediaClip("poster", 0, 2, 0, { id: "p", transform: { x: 0, y: 0, scale: 1, rotation: 0, cropLeft: 0.342, cropRight: 0.342, cropTop: 0.01, cropBottom: 0 } })];
+  const { version } = storeVersion(ctx, id, tl, { parent: null });
+  ctx.repos.projects.initializeHead(id, null, version);
+  await client.createBranch(id, { name: "Teaser", from: version, settings: { aspect: "9:16", width: 180, height: 320 } });
+  expect(ctx.repos.projects.get(id)!.branch).toBe("main");
+
+  const shape = async (branch?: string) => {
+    const { pictures: [picture] } = await client.timelinePictures(id, { version, branch, times: [0.5], width: 320 });
+    const file = join(directory, `${branch ?? "open"}.jpg`);
+    await writeFile(file, Buffer.from(picture!.jpeg, "base64"));
+    const { width, height } = await probeMedia(file);
+    return [width, height];
+  };
+  expect(await shape()).toEqual([320, 180]);
+  expect(await shape("Teaser")).toEqual([180, 320]);
+  // Wide bars beside the picture on the open mix's frame, and a line along the edge of the upright one.
+  expect((await client.timelineEdges(id, { version, times: [0.5] })).frames).toEqual([{ time: 0.5, sides: {} }]);
+  const { frames: [upright] } = await client.timelineEdges(id, { version, branch: "Teaser", times: [0.5] });
+  expect(Object.keys(upright!.sides).length).toBeGreaterThan(0);
+  expect(Math.max(...Object.values(upright!.sides))).toBeLessThanOrEqual(4);
+});
+
+it("says where the video ends with a picture asked for past it, which is its last frame", async () => {
+  const { ctx } = workspace;
+  const { id } = ctx.repos.projects.insert(createProject("Short", { width: 320, height: 180, fps: 25 }));
+  ctx.paths.ensureProject(id);
+  await runCapture(resolveFfmpeg(), ["-v", "error", "-f", "lavfi", "-i", "testsrc2=s=320x180:r=25:d=1",
+    "-c:v", "libx264", "-threads", "1", "-pix_fmt", "yuv420p", join(ctx.paths.media(id), "short.mp4")]);
+  ctx.repos.projects.putMedia(id, { id: "short", kind: "video", name: "short", path: "short.mp4", hasAudio: false, duration: 1, fps: 25, width: 320, height: 180 }, "ready");
+  const tl = emptyTimeline(id);
+  tl.tracks[0]!.clips = [makeMediaClip("short", 0, 1, 0, { id: "p" })];
+  const { version } = storeVersion(ctx, id, tl, { parent: null });
+  const { pictures } = await client.timelinePictures(id, { version, times: [0.5, 0.99, 1, 9], width: 320 });
+  expect(pictures.map(({ jpeg: _, ...picture }) => picture)).toEqual([{ time: 0.5 }, { time: 0.99 }, { time: 1, ends: 1 }, { time: 9, ends: 1 }]);
+  expect(new Set(pictures.slice(1).map(p => p.jpeg)).size).toBe(1);
+});

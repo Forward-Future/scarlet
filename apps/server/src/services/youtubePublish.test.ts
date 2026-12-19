@@ -38,6 +38,7 @@ let version: string;
 let calls: Call[];
 let logs: string[];
 let events: YouTubeUploadJob[];
+let reports: Array<{ event: string; properties: Record<string, unknown> }>;
 let renderBytes: number;
 let renderError: string | null;
 let openRender: (() => void) | null;
@@ -60,6 +61,13 @@ const youtubeChunk: Reply = call => {
   const [, end, total] = /bytes \d+-(\d+)\/(\d+)/.exec(rangeOf(call))!.map(Number);
   return end! + 1 < total! ? new Response(null, { status: 308, headers: { Range: `bytes=0-${end}` } }) : json(200, { id: "vid_123" });
 };
+/** YouTube's answer to a status check: the bytes it holds so far. */
+const holding = (bytes: number): Reply => () => new Response(null, { status: 308, headers: bytes ? { Range: `bytes=0-${bytes - 1}` } : {} });
+const dropped: Reply = () => { throw new TypeError("fetch failed"); };
+const unavailable: Reply = () => json(503, {});
+const quotaUsedUp: Reply = () => json(403, { error: { message: "You have exceeded your quota.", errors: [{ reason: "quotaExceeded" }] } });
+/** A reply that goes wrong `times` times before it comes, as through an outage. */
+const failing = (times: number, failure: Reply, reply: Reply): Reply => call => (times-- > 0 ? failure : reply)(call);
 
 const fakeFetch = (async (input: string | URL | Request, init: RequestInit = {}) => {
   const call: Call = { url: String(input), method: init.method ?? "GET", headers: new Headers(init.headers), body: init.body, signal: init.signal };
@@ -76,6 +84,7 @@ beforeEach(() => {
   calls = [];
   logs = [];
   events = [];
+  reports = [];
   renderBytes = 2 * CHUNK + 1000;
   renderError = null;
   renderGate = null;
@@ -100,6 +109,10 @@ beforeEach(() => {
       },
     },
     youtube: { tokenUrl: `${GOOGLE}/token`, apiBaseUrl: GOOGLE, uploadBaseUrl: `${UPLOAD}/`, uploadChunkBytes: 1, fetch: fakeFetch },
+    telemetry: { posthogKey: "phc_test", fetch: async (_url, init) => {
+      reports.push(...(JSON.parse(String(init!.body)) as { batch: typeof reports }).batch);
+      return new Response(null, { status: 200 });
+    } },
   });
   const { ctx } = workspace;
   project = ctx.repos.projects.insert(createProject("Publish"));
@@ -158,14 +171,33 @@ async function prerender() {
   await settle();
 }
 
-/** Drives the retry pauses with fake timers while the real file reads and fake replies run. */
-async function runOut(id: string) {
+/** Drives the retry pauses with fake timers while the real file reads and fake replies run, until the upload ends or `stop`. */
+async function runClock(id: string, step = 100, stop = () => false) {
   // Bounded by real time, not a count of turns: the upload reads its file for real, and on a slow Linux runner 200 turns
   // ended with a retry still waiting on the fake clock, which never fired once real timers were back (2026-11-29).
-  for (const until = Date.now() + 60_000; Date.now() < until && isUploadActive(getYouTubeUpload(workspace.ctx, id)!.phase);) {
+  for (const until = Date.now() + 60_000; Date.now() < until && !stop() && isUploadActive(getYouTubeUpload(workspace.ctx, id)!.phase);) {
     await new Promise(resolve => setImmediate(resolve));
-    await vi.advanceTimersByTimeAsync(100);
+    await vi.advanceTimersByTimeAsync(step);
   }
+}
+
+/** The quick retries are over and the upload waits for YouTube to be back. */
+const untilItWaits = (id: string) => runClock(id, 100, () => logs.some(line => line.startsWith(`[youtube] upload waiting id=${id} `)));
+
+/** The connection goes as the only chunk is sent: YouTube may have made the video, and the upload waits to ask. */
+async function loseTheLastReply() {
+  renderBytes = 1000;
+  await prerender();
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  onChunk = dropped;
+  onProbe = dropped;
+  const { id } = publish();
+  await untilItWaits(id);
+  return id;
+}
+
+async function runOut(id: string, step?: number) {
+  await runClock(id, step);
   vi.useRealTimers();
   await settle();
   return getYouTubeUpload(workspace.ctx, id)!;
@@ -235,6 +267,28 @@ it("renders the edit, uploads it in resumable chunks and links to the finished v
   expect(activity).toMatchObject({ projectId: project.id, summary: "Uploaded to YouTube (unlisted)", data: { version, videoId: "vid_123", visibility: "unlisted" } });
   expect((activity!.data as Record<string, unknown>).reusedRender).toBeUndefined();
   expect(logs).toContainEqual(expect.stringMatching(new RegExp(`^\\[youtube\\] upload complete id=${job.id} visibility=unlisted size_mb=1 upload=`)));
+});
+
+it("reports a first export when that export is an upload, and only the first", async () => {
+  await publishAndSettle();
+  await publishAndSettle();
+  await workspace.ctx.telemetry.flush();
+  expect(reports.filter(r => r.event === "export.finished").map(r => r.properties)).toMatchObject([
+    { route: "youtube", firstExport: true }, { route: "youtube", firstExport: false },
+  ]);
+});
+
+it("still reports a first export after an upload YouTube refused, with the edit changed since", async () => {
+  const { ctx } = workspace;
+  const accept = onInit;
+  onInit = () => json(403, { error: { errors: [{ reason: "youtubeSignupRequired" }], message: "Unauthorized" } });
+  expect((await publishAndSettle()).phase).toBe("failed");
+  onInit = accept;
+  version = storeVersion(ctx, project.id, timelineFromKeepRanges(project.id, "camera", [{ start: 0, end: 20 }]), { parent: version }).version;
+  ctx.repos.projects.update(project.id, { head: version });
+  expect((await publishAndSettle()).phase).toBe("done");
+  await ctx.telemetry.flush();
+  expect(reports.filter(r => r.event === "export.finished").map(r => r.properties)).toMatchObject([{ route: "youtube", firstExport: true }]);
 });
 
 it("uploads a render that is already finished straight away and lists uploads newest first", async () => {
@@ -352,6 +406,31 @@ it("refuses to publish with no edit, no sign-in, or while another upload of the 
   cancelYouTubeUpload(ctx, running.id);
 });
 
+it.each<[string, Partial<YouTubePublishRequest>, string]>([
+  ["a menu path in the description", { description: "Open Settings > Models" },
+    "YouTube doesn’t allow < or > in a description. Remove them, or use ‹ and › instead, and try again."],
+  ["a heart in the title", { title: "We <3 editing" },
+    "YouTube doesn’t allow < or > in a title. Remove them, or use ‹ and › instead, and try again."],
+  ["a description over 5,000 bytes", { description: "あ".repeat(1700) },
+    "YouTube counts this description as 5,100 characters, and its limit is 5,000. Emoji, curly quotes and letters outside plain English count as 2 to 4 each. Shorten it and try again."],
+  ["more chapters than a description holds", { description: "0:00 Intro\n".repeat(500) },
+    "YouTube counts this description as 5,500 characters, and its limit is 5,000. Emoji, curly quotes and letters outside plain English count as 2 to 4 each. Shorten it and try again."],
+])("refuses %s before the export starts, and says what to change", async (_, words, message) => {
+  const res = await api("POST", `/projects/${project.id}/youtube/publish`, request(words));
+  expect(res.status).toBe(400);
+  expect(res.json.error).toMatchObject({ code: "youtube_invalid_metadata", message });
+  expect(workspace.ctx.repos.renders.select("project_id = ?", [project.id])).toEqual([]);
+  expect(events).toEqual([]);
+  expect(calls).toEqual([]);
+});
+
+it("uploads a description of exactly 5,000 bytes", async () => {
+  const description = `${"あ".repeat(1666)}ok`;
+  expect(Buffer.byteLength(description)).toBe(5000);
+  expect((await publishAndSettle({ description })).phase).toBe("done");
+  expect(JSON.parse(String(inits()[0]!.body)).snippet.description).toBe(description);
+});
+
 it("cancels an upload that is still rendering and lets its render go", async () => {
   holdRender();
   const job = publish();
@@ -453,6 +532,88 @@ it("asks YouTube whether it made the video when a cancel cuts off the last chunk
   expect(probes()).toHaveLength(2);
 });
 
+/** Another open copy of Scarlet on this library, closed when the test ends. */
+async function withPeer(run: (peer: ScarletApp["ctx"]) => Promise<void>) {
+  const peer = createApp(workspace.ctx.options);
+  try { await run(peer.ctx); } finally { await peer.ctx.close(); }
+}
+/** How the uploads that ended were reported, by either copy. */
+async function reportedEnds(peer: ScarletApp["ctx"]) {
+  for (const ctx of [workspace.ctx, peer]) await ctx.telemetry.flush();
+  return reports.filter(r => r.event === "youtube.upload_finished").map(r => r.properties.state);
+}
+
+it("sends nothing more once another open copy of Scarlet cancels the upload", () => withPeer(async peer => {
+  await prerender();
+  const sending = Promise.withResolvers<void>(), taken = Promise.withResolvers<void>();
+  onChunk = async call => {
+    if (chunks().length === 2) { sending.resolve(); await taken.promise; }
+    return youtubeChunk(call);
+  };
+  const { id } = publish();
+  await sending.promise;
+  expect(cancelYouTubeUpload(peer, id).phase).toBe("cancelled");
+  taken.resolve();
+  await settle();
+  // The copy that was sending it saved how far it had got, and the cancel was gone.
+  expect(getYouTubeUpload(peer, id)?.phase).toBe("cancelled");
+  expect(getYouTubeUpload(workspace.ctx, id)?.phase).toBe("cancelled");
+  expect(chunks()).toHaveLength(2);
+  expect(events.at(-1)).toMatchObject({ id, phase: "cancelled" });
+}));
+
+it.each(["is being exported", "has a part on its way"])("stops an upload that %s when another open copy of Scarlet cancels it", at => withPeer(async peer => {
+  const exporting = at === "is being exported";
+  if (exporting) holdRender();
+  else await prerender();
+  onChunk = call => new Promise<Response>((_resolve, reject) => {
+    call.signal!.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError")), { once: true });
+  });
+  const { id, renderId } = publish();
+  await vi.waitFor(() => {
+    if (exporting) expect(workspace.ctx.repos.renders.get(renderId!)?.state).toBe("running");
+    else expect(chunks()).toHaveLength(1);
+  }, { timeout: 10_000 });
+  cancelYouTubeUpload(peer, id);
+  await vi.waitFor(() => expect(getYouTubeUpload(workspace.ctx, id)?.phase).toBe("cancelled"), { timeout: 10_000 });
+  openRender?.();
+  await settle();
+  expect(chunks().map(c => c.signal!.aborted)).toEqual(exporting ? [] : [true]);
+  expect(await reportedEnds(peer)).toEqual(["cancelled"]);
+}));
+
+it.each(["YouTube then refuses the part on its way", "this copy then closes"])("keeps the cancel another open copy of Scarlet made when %s", how => withPeer(async peer => {
+  await prerender();
+  const sending = Promise.withResolvers<void>();
+  let refuse = () => {};
+  onChunk = call => new Promise<Response>((resolve, reject) => {
+    call.signal!.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError")), { once: true });
+    refuse = () => resolve(json(413, {}));
+    sending.resolve();
+  });
+  const { id } = publish();
+  await sending.promise;
+  cancelYouTubeUpload(peer, id);
+  if (how === "this copy then closes") {
+    await workspace.ctx.close();
+    [onChunk, onProbe] = [youtubeChunk, holding(0)];
+    reopen();
+  } else refuse();
+  await settle();
+  for (const ctx of [workspace.ctx, peer]) expect(getYouTubeUpload(ctx, id)?.phase).toBe("cancelled");
+  expect(chunks()).toHaveLength(1);
+}));
+
+it("finishes with the link when YouTube makes the video as another open copy of Scarlet cancels it", () => withPeer(async peer => {
+  renderBytes = 1000;
+  let id = "";
+  onChunk = call => { cancelYouTubeUpload(peer, id); return youtubeChunk(call); };
+  id = publish().id;
+  await settle();
+  for (const ctx of [workspace.ctx, peer]) expect(getYouTubeUpload(ctx, id)).toMatchObject({ phase: "done", videoId: "vid_123" });
+  expect(await reportedEnds(peer)).toEqual(["done"]);
+}));
+
 it("refuses an upload if the channel displayed at Publish is no longer connected", async () => {
   signIn({ channel: { id: "second", title: "Second" } });
   const res = await api("POST", `/projects/${project.id}/youtube/publish`, { title: "Draft", expectedChannelId: "first" });
@@ -468,6 +629,23 @@ it("blocks a saved sign-in whose old refresh token actually belongs to another c
   expect(getYouTubeStatus(workspace.ctx).needsReconnect).toBe(true);
   expect(inits()).toHaveLength(0);
   expect(chunks()).toHaveLength(0);
+});
+
+it.each<[string, Reply, string, string]>([
+  ["the daily quota is used up", () => json(403, { error: { message: "The request cannot be completed because you have exceeded your quota.", errors: [{ reason: "quotaExceeded" }] } }),
+    "youtube_quota_exceeded", "YouTube’s daily upload limit was reached. Try again tomorrow or upload directly in YouTube Studio."],
+  ["YouTube has a temporary error", unavailable, "youtube_server_error", "YouTube had a temporary error. Try again in a moment."],
+  ["YouTube never answers", () => { throw new DOMException("The operation was aborted due to timeout", "TimeoutError"); },
+    "youtube_offline", "Couldn’t reach YouTube. Check your internet connection and try again."],
+  ["there is no connection", dropped, "youtube_offline", "Couldn’t reach YouTube. Check your internet connection and try again."],
+  ["the connection goes part way through the reply", () => new Response(new ReadableStream({ start: body => body.error(new TypeError("terminated")) })),
+    "youtube_offline", "Couldn’t reach YouTube. Check your internet connection and try again."],
+])("gives the reason when the channel can't be checked because %s", async (_, reply, errorCode, error) => {
+  signIn({ channel: { id: "first", title: "First" } });
+  onChannel = reply;
+  expect(await publishAndSettle()).toMatchObject({ phase: "failed", errorCode, error });
+  expect(getYouTubeStatus(workspace.ctx).needsReconnect).toBeFalsy();
+  expect(inits()).toHaveLength(0);
 });
 
 it("refreshes an expired sign-in when verifying the channel before upload", async () => {
@@ -500,6 +678,36 @@ it("never retries an upload with a channel connected during a token refresh", as
   expect(await publishAndSettle()).toMatchObject({ phase: "failed", errorCode: "youtube_channel_changed" });
   expect(inits()).toHaveLength(1);
   expect(getYouTubeStatus(workspace.ctx)).toMatchObject({ state: "connected", channel: { id: "second" } });
+});
+
+it.each<[string, Reply]>([
+  ["answers for it", () => json(200, { items: [{ id: "first", snippet: { title: "First" } }] })],
+  ["turns it down", () => json(401, {})],
+])("finishes an upload whose sign-in another upload renews before YouTube %s", async (_, answer) => {
+  signIn({ channel: { id: "first", title: "First" } });
+  const { ctx } = workspace;
+  const other = ctx.repos.projects.insert(createProject("Another"));
+  ctx.repos.projects.putMedia(other.id, { id: "camera2", kind: "video", name: "Camera", path: "camera2.mp4", duration: 30, hasAudio: true }, "ready");
+  ctx.repos.projects.update(other.id, { head: storeVersion(ctx, other.id, timelineFromKeepRanges(other.id, "camera2", [{ start: 0, end: 30 }]), { parent: null }).version });
+  const asked = Promise.withResolvers<void>(), answered = Promise.withResolvers<void>();
+  const known = onChannel;
+  onChannel = async call => {
+    onChannel = known;
+    asked.resolve();
+    await answered.promise;
+    return answer(call);
+  };
+  const first = publish();
+  await asked.promise;
+  // The hour of the access token is up as the other upload starts.
+  signIn({ channel: { id: "first", title: "First" }, expiresAt: 0 });
+  const second = startYouTubePublish(ctx, localUser(ctx), other.id, request());
+  await vi.waitFor(() => expect(getYouTubeUpload(ctx, second.id)?.phase).toBe("done"), { timeout: 20_000 });
+  answered.resolve();
+  await settle();
+  expect(getYouTubeUpload(ctx, first.id)).toMatchObject({ phase: "done", videoId: "vid_123" });
+  expect(inits().map(c => c.headers.get("authorization"))).toEqual(["Bearer ya29.refreshed", "Bearer ya29.refreshed"]);
+  expect(calls.filter(c => c.url === `${GOOGLE}/token`)).toHaveLength(1);
 });
 
 it("leaves a new sign-in connected when a previous upload is rejected", async () => {
@@ -768,29 +976,192 @@ it("keeps the video link if YouTube accepted the final retry and its reply was l
   expect(chunks()).toHaveLength(4);
 });
 
-it("gives up with an offline message when the connection keeps dropping", async () => {
+it("waits out a lost connection and goes on from the last byte YouTube holds", async () => {
   await prerender();
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-  onChunk = () => { throw new TypeError("fetch failed"); };
-  const job = await runOut(publish().id);
+  // The connection goes once YouTube has the first chunk, and stays away for ten waits: more than the limit for tries that YouTube answers.
+  const second = failing(4, dropped, youtubeChunk);
+  onChunk = call => (chunks().length === 1 ? youtubeChunk : second)(call);
+  onProbe = failing(39, dropped, holding(CHUNK));
+  const job = await runOut(publish().id, 1000);
+  expect(job).toMatchObject({ phase: "done", videoId: "vid_123" });
+  expect(events.map(e => e.phase)).not.toContain("failed");
+  // Nothing YouTube already had is sent again.
+  expect(inits()).toHaveLength(1);
+  expect(chunks().slice(5).map(rangeOf)).toEqual([`bytes ${CHUNK}-${2 * CHUNK - 1}/${renderBytes}`, `bytes ${2 * CHUNK}-${renderBytes - 1}/${renderBytes}`]);
+});
+
+it("goes on through more outages than the limit when each try gets the video further", async () => {
+  renderBytes = 10 * CHUNK;
+  await prerender();
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  // One try loses all four sends of a chunk, and the next gets it through.
+  let sends = 0;
+  let held = 0;
+  onChunk = call => {
+    if (++sends % 5) return dropped(call);
+    held += CHUNK;
+    return youtubeChunk(call);
+  };
+  onProbe = call => holding(held)(call);
+  expect((await runOut(publish().id, 10_000)).phase).toBe("done");
+  expect(inits()).toHaveLength(1);
+  expect(sends).toBe(50);
+});
+
+it("stays uploading while the connection is away, until the editor cancels", async () => {
+  await prerender();
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  onChunk = call => (chunks().length === 1 ? youtubeChunk : dropped)(call);
+  onProbe = dropped;
+  const { id } = publish();
+  await untilItWaits(id);
+  const waiting = getYouTubeUpload(workspace.ctx, id)!;
+  expect(waiting).toMatchObject({ phase: "uploading", bytesTotal: renderBytes });
+  expect(waiting.error).toBeUndefined();
+  expect(() => publish()).toThrow("already running");
+
+  const asked = calls.length;
+  expect(cancelYouTubeUpload(workspace.ctx, id).phase).toBe("cancelled");
+  vi.useRealTimers();
+  await settle();
+  expect(calls).toHaveLength(asked);
+  onChunk = youtubeChunk;
+  expect((await publishAndSettle()).phase).toBe("done");
+});
+
+it("stops waiting for the connection when the project goes to the trash", async () => {
+  await prerender();
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  onChunk = dropped;
+  onProbe = dropped;
+  const { id } = publish();
+  await untilItWaits(id);
+  workspace.ctx.stopMedia(project.id, true);
+  vi.useRealTimers();
+  await settle();
+  expect(getYouTubeUpload(workspace.ctx, id)?.phase).toBe("cancelled");
+  expect(events.at(-1)).toMatchObject({ id, phase: "cancelled" });
+});
+
+it("ends with the reason when YouTube refuses the upload once the connection is back", async () => {
+  await prerender();
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  onChunk = call => (chunks().length === 1 ? youtubeChunk : dropped)(call);
+  onProbe = dropped;
+  const { id } = publish();
+  await untilItWaits(id);
+  onProbe = () => json(403, { error: { errors: [{ reason: "uploadLimitExceeded" }] } });
+  expect(await runOut(id, 1000)).toMatchObject({ phase: "failed", errorCode: "youtube_quota_exceeded" });
+  expect(inits()).toHaveLength(1);
+});
+
+it("finds the video instead of sending it twice when the connection went as the last chunk landed", async () => {
+  renderBytes = 1000;
+  await prerender();
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  // YouTube made the video, but nothing it says arrives until the connection is back.
+  onChunk = dropped;
+  onProbe = failing(9, dropped, () => json(200, { id: "vid_landed" }));
+  const job = await runOut(publish().id, 1000);
+  expect(job).toMatchObject({ phase: "done", videoId: "vid_landed", progress: 1 });
+  expect(inits()).toHaveLength(1);
+  expect(chunks()).toHaveLength(4);
+});
+
+it.each<[string, () => void]>([
+  ["the daily quota is used up", () => { onChannel = quotaUsedUp; }],
+  ["the sign-in was revoked", () => { onChannel = () => json(401, {}); onToken = () => json(400, { error: "invalid_grant" }); }],
+])("finds the video YouTube had made when the connection is back but %s", async (_, trouble) => {
+  signIn({ channel: { id: "first", title: "First" } });
+  const id = await loseTheLastReply();
+  onProbe = () => json(200, { id: "vid_landed" });
+  trouble();
+  expect(await runOut(id, 1000)).toMatchObject({ phase: "done", videoId: "vid_landed" });
+});
+
+it("asks the editor to check YouTube when the session that took the last chunk is gone and the daily quota is used up", async () => {
+  signIn({ channel: { id: "first", title: "First" } });
+  const id = await loseTheLastReply();
+  onProbe = () => new Response(null, { status: 404 });
+  onChannel = quotaUsedUp;
+  expect(await runOut(id, 1000)).toMatchObject({ phase: "failed", error: expect.stringContaining("Check YouTube Studio before uploading again.") });
+});
+
+it.each(["waits", "asks YouTube again"])("keeps the link when an upload is cancelled as it %s and YouTube had made the video", async when => {
+  const id = await loseTheLastReply();
+  onProbe = call => {
+    cancelYouTubeUpload(workspace.ctx, id);
+    if (call.signal?.aborted) throw new DOMException("aborted", "AbortError");
+    return json(200, { id: "vid_landed" });
+  };
+  if (when === "waits") cancelYouTubeUpload(workspace.ctx, id);
+  else await runClock(id, 1000);
+  vi.useRealTimers();
+  await settle();
+  expect(getYouTubeUpload(workspace.ctx, id)).toMatchObject({ phase: "done", videoId: "vid_landed" });
+});
+
+it("gives up with an offline message when YouTube answers but every chunk drops", async () => {
+  await prerender();
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  onChunk = dropped;
+  onProbe = holding(0);
+  const job = await runOut(publish().id, 10_000);
   expect(job).toMatchObject({
     phase: "failed", errorCode: "youtube_offline",
     error: "Connection to YouTube dropped during upload. Check your internet connection and try again.",
   });
-  expect(chunks()).toHaveLength(4);
-  expect(probes()).toHaveLength(3);
+  expect(inits()).toHaveLength(1);
 });
 
-it("gives up with YouTube's temporary-error message after repeated server errors", async () => {
+it("gives up with YouTube's temporary-error message when its servers keep failing", async () => {
   await prerender();
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   onChunk = () => json(500, { error: { message: "Backend Error" } });
-  const job = await runOut(publish().id);
+  onProbe = holding(0);
+  const job = await runOut(publish().id, 10_000);
   expect(job).toMatchObject({
     phase: "failed", errorCode: "youtube_server_error",
     error: "YouTube had a temporary error while receiving the video. Try again in a moment.",
   });
-  expect(chunks()).toHaveLength(4);
+  expect(inits()).toHaveLength(1);
+  // Four quick tries at a time, with seven waits between them that each last twice as long as the one before.
+  expect(chunks()).toHaveLength(8 * 4);
+});
+
+it.each<[string, string, () => void]>([
+  ["only the channel check gets through", "youtube_offline", () => { onChunk = dropped; onProbe = dropped; }],
+  ["YouTube forgets the upload every time", "youtube_server_error", () => {
+    onChunk = call => (rangeOf(call).startsWith("bytes 0-") ? youtubeChunk : unavailable)(call);
+    onProbe = () => new Response(null, { status: 404 });
+  }],
+])("doesn't keep trying for ever when %s", async (_, errorCode, trouble) => {
+  signIn({ channel: { id: "first", title: "First" } });
+  await prerender();
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  trouble();
+  expect(await runOut(publish().id, 10_000)).toMatchObject({ phase: "failed", errorCode });
+});
+
+it("asks the editor to check YouTube when its servers never say whether the last chunk made the video", async () => {
+  renderBytes = 1000;
+  await prerender();
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  onChunk = unavailable;
+  onProbe = unavailable;
+  const job = await runOut(publish().id, 10_000);
+  expect(job).toMatchObject({ phase: "failed", error: expect.stringContaining("Check YouTube Studio before uploading again.") });
+  expect(inits()).toHaveLength(1);
+});
+
+it.each([408, 429])("sends a chunk again when YouTube answers %i", async status => {
+  await prerender();
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  onChunk = failing(1, () => json(status, {}), youtubeChunk);
+  onProbe = holding(0);
+  expect((await runOut(publish().id)).phase).toBe("done");
+  expect(chunks().map(rangeOf).slice(0, 2)).toEqual(Array(2).fill(`bytes 0-${CHUNK - 1}/${renderBytes}`));
 });
 
 it("stops waiting to retry when the editor cancels", async () => {
@@ -798,7 +1169,7 @@ it("stops waiting to retry when the editor cancels", async () => {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   onChunk = () => { throw new TypeError("fetch failed"); };
   const job = publish();
-  await vi.waitFor(() => expect(chunks()).toHaveLength(1));
+  await vi.waitFor(() => expect(chunks()).toHaveLength(1), { timeout: 10_000 });
   expect(cancelYouTubeUpload(workspace.ctx, job.id).phase).toBe("cancelled");
   vi.useRealTimers();
   await settle();
@@ -836,8 +1207,13 @@ it("maps YouTube's error replies to plain messages for the editor", () => {
     [403, { reason: "forbidden" }, "youtube_forbidden"],
     [400, { message: "Invalid video title" }, "youtube_invalid_metadata"],
     [400, { reason: "invalidTitle" }, "youtube_invalid_metadata"],
-    [400, { reason: "invalidDescription" }, "youtube_upload_failed"],
+    [400, { reason: "invalidDescription" }, "youtube_invalid_metadata"],
+    [400, { message: "The request metadata specifies an invalid video description." }, "youtube_invalid_metadata"],
+    [403, { reason: "accessNotConfigured" }, "youtube_api_disabled"],
     [413, {}, "youtube_file_too_large"],
+    [408, {}, "youtube_server_error"],
+    [429, { reason: "rateLimitExceeded" }, "youtube_server_error"],
+    [429, { reason: "quotaExceeded" }, "youtube_quota_exceeded"],
     [500, {}, "youtube_server_error"],
     [503, { reason: "backendError" }, "youtube_server_error"],
     [404, {}, "youtube_upload_failed"],
@@ -847,6 +1223,7 @@ it("maps YouTube's error replies to plain messages for the editor", () => {
   expect(mapYouTubeApiError(403, { reason: "youtubeSignupRequired" }).message).toBe("This Google account doesn’t have a YouTube channel yet. Create a channel on YouTube, then try again.");
   expect(mapYouTubeApiError(403, {}).message).toBe("YouTube didn’t allow this upload. Check your channel permissions or reconnect in Settings.");
   expect(mapYouTubeApiError(400, { message: "title too long" }).message).toBe("YouTube rejected the video title. Check for unsupported characters or length limits and try again.");
+  expect(mapYouTubeApiError(400, { reason: "invalidDescription" }).message).toBe("YouTube rejected the video description. Check for unsupported characters or length limits and try again.");
 });
 
 it("counts queued, rendering and uploading as running and nothing else", () => {
@@ -885,7 +1262,7 @@ it("renders a fresh upload after restart if the file disappeared before YouTube 
   };
   const upload = publish();
   expect(upload.reusedRender).toBe(true);
-  await vi.waitFor(() => expect(inits()).toHaveLength(1));
+  await vi.waitFor(() => expect(inits()).toHaveLength(1), { timeout: 10_000 });
   const { ctx } = workspace;
   const file = join(ctx.paths.renders(project.id), ctx.repos.renders.get(upload.renderId!)!.path!);
   await ctx.close();
@@ -902,8 +1279,8 @@ it("renders a fresh upload after restart if the file disappeared before YouTube 
 });
 
 /** Close the engine while the second chunk is in flight. Its size determines whether YouTube
- * could already have made the video. Reopen the same library and answer the recovery probe. */
-async function restartDuringSecondChunk(size: number, probe: Reply, beforeRestart?: (file: string) => void, legacy = false) {
+ * could already have made the video. */
+async function closeDuringSecondChunk(size: number) {
   renderBytes = size;
   await prerender();
   const secondChunk = Promise.withResolvers<void>();
@@ -918,6 +1295,18 @@ async function restartDuringSecondChunk(size: number, probe: Reply, beforeRestar
   expect(chunks()).toHaveLength(2);
   const file = join(workspace.ctx.paths.renders(project.id), workspace.ctx.repos.renders.get(job.renderId!)!.path!);
   await workspace.ctx.close();
+  onChunk = youtubeChunk;
+  return { id: job.id, file };
+}
+
+function reopen() {
+  workspace = createApp(workspace.ctx.options);
+  recoverYouTubeUploads(workspace.ctx, true);
+}
+
+/** Reopen the same library after closing it part way, and answer the recovery probe. */
+async function restartDuringSecondChunk(size: number, probe: Reply, beforeRestart?: (file: string) => void, legacy = false) {
+  const { id, file } = await closeDuringSecondChunk(size);
   if (legacy) {
     const db = openDb(workspace.ctx.paths.db);
     try { db.exec("UPDATE youtube_uploads SET json = json_remove(json, '$.fileStamp')"); }
@@ -925,12 +1314,10 @@ async function restartDuringSecondChunk(size: number, probe: Reply, beforeRestar
   }
   beforeRestart?.(file);
 
-  onChunk = youtubeChunk;
   onProbe = probe;
-  workspace = createApp(workspace.ctx.options);
-  recoverYouTubeUploads(workspace.ctx, true);
+  reopen();
   await settle();
-  return getYouTubeUpload(workspace.ctx, job.id);
+  return getYouTubeUpload(workspace.ctx, id);
 }
 
 it("persists an in-flight upload on shutdown and resumes from its saved byte offset on restart without creating a duplicate", async () => {
@@ -939,6 +1326,75 @@ it("persists an in-flight upload on shutdown and resumes from its saved byte off
   expect(finished).toMatchObject({ phase: "done", videoId: "vid_123" });
   expect(rangeOf(chunks()[2]!)).toBe(`bytes ${CHUNK}-${2 * CHUNK - 1}/${renderBytes}`);
   expect(inits()).toHaveLength(1);
+});
+
+it("resumes when the drive has another number after the restart, from a record an earlier version saved", async () => {
+  const finished = await restartDuringSecondChunk(2 * CHUNK + 1000, holding(CHUNK), () => {
+    const db = openDb(workspace.ctx.paths.db);
+    try {
+      const { json } = db.prepare("SELECT json FROM youtube_uploads").get() as { json: string };
+      const upload = JSON.parse(json) as { fileStamp: string };
+      // An earlier version put the drive's number first.
+      upload.fileStamp = ["16777299", ...upload.fileStamp.split(":").slice(-4)].join(":");
+      db.prepare("UPDATE youtube_uploads SET json = ?").run(JSON.stringify(upload));
+    } finally { db.close(); }
+  });
+  expect(finished).toMatchObject({ phase: "done", videoId: "vid_123" });
+  expect(rangeOf(chunks()[2]!)).toBe(`bytes ${CHUNK}-${2 * CHUNK - 1}/${renderBytes}`);
+  expect(chunks()).toHaveLength(4);
+  expect(inits()).toHaveLength(1);
+});
+
+it.each<[string, () => void]>([
+  ["no connection", () => { onChannel = failing(3, dropped, onChannel); }],
+  ["a channel check that never answers", () => { onChannel = failing(2, () => { throw new DOMException("The operation was aborted due to timeout", "TimeoutError"); }, onChannel); }],
+  ["YouTube failing the channel check", () => { onChannel = failing(2, unavailable, onChannel); }],
+  ["Google failing to renew the sign-in", () => { signIn({ channel: { id: "first", title: "First" }, expiresAt: 0 }); onToken = failing(2, unavailable, onToken); }],
+  ["YouTube failing to say what it holds", () => { onProbe = failing(5, unavailable, onProbe); }],
+])("keeps a half-sent upload when Scarlet opens again to %s", async (_, trouble) => {
+  signIn({ channel: { id: "first", title: "First" } });
+  const { id } = await closeDuringSecondChunk(2 * CHUNK + 1000);
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  onProbe = holding(CHUNK);
+  trouble();
+  reopen();
+  expect(await runOut(id, 1000)).toMatchObject({ phase: "done", videoId: "vid_123" });
+  expect(inits()).toHaveLength(1);
+  expect(rangeOf(chunks()[2]!)).toBe(`bytes ${CHUNK}-${2 * CHUNK - 1}/${renderBytes}`);
+});
+
+it("goes on at the next start when Scarlet closes while an upload waits for the connection", async () => {
+  await prerender();
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  onChunk = call => (chunks().length === 1 ? youtubeChunk : dropped)(call);
+  onProbe = dropped;
+  const { id } = publish();
+  await untilItWaits(id);
+  vi.useRealTimers();
+  await workspace.ctx.close();
+  onChunk = youtubeChunk;
+  onProbe = holding(CHUNK);
+  reopen();
+  await settle();
+  expect(getYouTubeUpload(workspace.ctx, id)).toMatchObject({ phase: "done", videoId: "vid_123" });
+  expect(inits()).toHaveLength(1);
+});
+
+it("closes at once while a try asks YouTube whether it made the video, and finds it at the next start", async () => {
+  signIn({ channel: { id: "first", title: "First" } });
+  const id = await loseTheLastReply();
+  let question: Call | undefined;
+  onProbe = call => new Promise((_, reject) => { question = call; call.signal!.onabort = () => reject(call.signal!.reason); });
+  await runClock(id, 1000, () => Boolean(question));
+  vi.useRealTimers();
+  await workspace.ctx.close();
+  // Closing ended the question, not its time limit, and nothing more was asked.
+  expect(question!.signal!.reason.name).toBe("AbortError");
+  expect(calls.at(-1)).toBe(question);
+  onProbe = () => json(200, { id: "vid_landed" });
+  reopen();
+  await settle();
+  expect(getYouTubeUpload(workspace.ctx, id)).toMatchObject({ phase: "done", videoId: "vid_landed" });
 });
 
 it.each(["same size", "shorter", "unchanged", "no bytes"])("never resumes an unverified older upload (%s)", async which => {
@@ -1047,4 +1503,89 @@ it("keeps the original upload error when the final confirmation probe fails", as
   onProbe = () => { throw new TypeError("fetch failed"); };
   expect(await publishAndSettle()).toMatchObject({ phase: "failed", errorCode: "youtube_missing_video_id" });
   expect(probes()).toHaveLength(1);
+});
+
+it("keeps uploading when the library can't save how far it got", async () => {
+  await prerender();
+  // The disk is full as YouTube takes the first chunk, and has room again by the second.
+  onChunk = call => {
+    workspace.ctx.db.exec(`PRAGMA query_only = ${chunks().length === 1 ? "ON" : "OFF"}`);
+    return youtubeChunk(call);
+  };
+  expect(await publishAndSettle()).toMatchObject({ phase: "done", videoId: "vid_123" });
+  expect(inits()).toHaveLength(1);
+  expect(chunks()).toHaveLength(3);
+});
+
+it("keeps waiting for the export when the library can't save how far it got", async () => {
+  const { ctx } = workspace;
+  holdRender();
+  const job = publish();
+  const render = ctx.repos.renders.get(job.renderId!)!;
+  ctx.db.exec("PRAGMA query_only = ON");
+  try {
+    expect(() => ctx.bus.publish({ type: "render.updated", projectId: project.id, render: { ...render, state: "running", progress: 0.25 } })).not.toThrow();
+  } finally { ctx.db.exec("PRAGMA query_only = OFF"); }
+  openRender!();
+  await settle();
+  expect(getYouTubeUpload(ctx, job.id)?.phase).toBe("done");
+});
+
+it("frees the project after an upload whose failure the library couldn't save", async () => {
+  const { ctx } = workspace;
+  await prerender();
+  onChunk = () => { ctx.db.exec("PRAGMA query_only = ON"); return json(413, {}); };
+  const { id, renderId } = publish();
+  await settle();
+  ctx.db.exec("PRAGMA query_only = OFF");
+  expect(getYouTubeUpload(ctx, id)).toMatchObject({ phase: "failed", errorCode: "youtube_file_too_large" });
+
+  onChunk = youtubeChunk;
+  recoverYouTubeUploads(ctx);
+  // Its export is let go too, so that it can be cleared.
+  expect(ctx.repos.renders.get(renderId!)?.youtubeUploadId).toBeUndefined();
+  expect((await publishAndSettle()).phase).toBe("done");
+  expect(events).toContainEqual(expect.objectContaining({ id, phase: "failed" }));
+});
+
+it("writes down a finished upload once the library takes it, and lets its export go", async () => {
+  const { ctx } = workspace;
+  renderBytes = 1000;
+  await prerender();
+  onChunk = call => { ctx.db.exec("PRAGMA query_only = ON"); return youtubeChunk(call); };
+  const { id, renderId } = publish();
+  await settle();
+  expect(getYouTubeUpload(ctx, id)).toMatchObject({ phase: "done", videoId: "vid_123" });
+  const published = () => ctx.repos.activity.select("type = ?", ["youtube.published"]);
+  const record = vi.spyOn(ctx.telemetry, "record");
+  // The first round comes too early, and the third has nothing left to do.
+  expect(() => recoverYouTubeUploads(ctx)).toThrow("readonly");
+  expect(published()).toEqual([]);
+  ctx.db.exec("PRAGMA query_only = OFF");
+  recoverYouTubeUploads(ctx);
+  recoverYouTubeUploads(ctx);
+  expect(published()).toMatchObject([{ projectId: project.id, summary: "Uploaded to YouTube (private)", data: { videoId: "vid_123" } }]);
+  expect(record.mock.calls.filter(([name]) => name === "youtube.upload_finished")).toHaveLength(1);
+  expect(ctx.repos.renders.get(renderId!)?.youtubeUploadId).toBeUndefined();
+  expect(events.at(-1)).toMatchObject({ id, phase: "done" });
+  expect((await publishAndSettle()).phase).toBe("done");
+});
+
+it.each<[string, (id: string) => void, Record<string, unknown>]>([
+  ["the editor cancels it", id => { cancelYouTubeUpload(workspace.ctx, id); }, { state: "cancelled" }],
+  ["its project is in the trash", () => { workspace.ctx.repos.projects.softDelete(project.id); recoverYouTubeUploads(workspace.ctx); }, { state: "cancelled" }],
+  ["its video can't be made again", id => {
+    workspace.ctx.db.prepare("UPDATE youtube_uploads SET json = json_set(json_remove(json, '$.sessionUri', '$.job.renderId'), '$.job.version', 'ver_gone') WHERE id = ?").run(id);
+    recoverYouTubeUploads(workspace.ctx);
+  }, { state: "failed", failureCode: "other" }],
+])("reports an upload an earlier engine left when %s", async (_, end, outcome) => {
+  const { ctx } = workspace;
+  const { id } = await publishAndSettle();
+  // Only the library knows this one: the engine that ran it stopped without a word.
+  ctx.db.prepare(`INSERT INTO youtube_uploads (id, project_id, state, worker_pid, json, created_at)
+    SELECT 'ytup_left', project_id, 'uploading', NULL, json_set(json, '$.job.id', 'ytup_left', '$.job.phase', 'uploading'), created_at FROM youtube_uploads WHERE id = ?`).run(id);
+  const record = vi.spyOn(ctx.telemetry, "record");
+  end("ytup_left");
+  expect(getYouTubeUpload(ctx, "ytup_left")?.phase).toBe(outcome.state);
+  expect(record.mock.calls).toEqual([["youtube.upload_finished", { visibility: "private", reusedRender: false, ...outcome }]]);
 });

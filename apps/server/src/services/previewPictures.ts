@@ -1,6 +1,6 @@
 import { stat } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
-import { graphicFileStamp, heardAudio, heardAudioKey, mediaFilePath, probeMedia, proxyCheckpoint, toneMapRevision } from "@scarlet/render";
+import { NO_INDEX, graphicFileStamp, hasSteadyRate, heardAudio, heardAudioKey, mediaFilePath, probeMedia, proxyCheckpoint, toneMapRevision, webmAlpha } from "@scarlet/render";
 import {
   previewPixelHeight,
   sha256,
@@ -14,25 +14,30 @@ async function sourceStamp(file: string, asset: MediaAsset) {
   const graphic = asset.kind === "graphic" ? graphicFileStamp(file, asset, stats) : undefined;
   const info = graphic ?? stats;
   const stamp = graphic?.localArchiveKey ?? (info ? JSON.stringify([info.size, info.mtimeMs, info.ctimeMs]) : "");
-  return { stamp, missingMovie: !stats && asset.kind === "graphic" };
+  return { stamp, info: graphic?.localArchiveKey ? undefined : info, missingMovie: !stats && asset.kind === "graphic" };
 }
 
 /** Early imports stay local to this exact file. Only a verified source may publish under its hash. */
 export async function previewIdentity(mediaRoot: string, asset: MediaAsset) {
-  const file = mediaFilePath(mediaRoot, asset), { stamp, missingMovie } = await sourceStamp(file, asset);
+  const file = mediaFilePath(mediaRoot, asset), { stamp, info, missingMovie } = await sourceStamp(file, asset);
   const recorded = asset.fingerprintStamp;
   const verified = recorded && stamp === JSON.stringify([recorded.size, recorded.mtimeMs, recorded.ctimeMs]);
+  // Moving, opening or tagging a recording changes its attribute time alone. A copy made of the file as it is now still
+  // shows its pictures. Different bytes come with another size or modification time.
+  const replaced = !!recorded && (info?.size !== recorded.size || info.mtimeMs !== recorded.mtimeMs);
   const local = sha256(JSON.stringify([asset.id, asset.path, stamp]));
   const shared = verified && asset.hash ? sha256(asset.hash) : undefined;
   // Old range encodes can contain a duplicate even when their duration and reported rate match.
   // Long recordings without a verified steady clock may contain VFR checkpoints with millisecond-rounded frame offsets.
   // An HDR source's preview is tone-mapped to SDR. One made before that, or by another tone-mapping, isn't its preview.
   // A preview plays the track the editor chose, or every track mixed: one of another track isn't its preview. The first
-  // track's previews keep the names they always had.
+  // track's previews keep the names they always had. One of a see-through WebM used to be made solid, and one of another
+  // see-through file Scarlet didn't draw was called BT.709 whatever it held.
+  const seeThrough = webmAlpha(asset) ? "see-through:" : asset.kind === "graphic" && asset.hasAlpha && !asset.graphic ? "bt709:" : "";
   const heard = heardAudioKey(heardAudio(asset));
-  const clock = (asset.kind === "video" && (asset.duration ?? 0) > 30 && !asset.previewClock ? "proxy-clock-v3:" : "proxy-clock-v2:") +
-    (asset.color?.hdr ? `sdr-v${toneMapRevision(asset.color.hdr)}${asset.color.sdrLook ? "-" + asset.color.sdrLook : ""}:` : "") + (heard === null ? "" : `audio-${heard}:`);
-  return { file, missingMovie, local: sha256(clock + local), shared: shared && sha256(clock + shared),
+  const clock = (asset.kind === "video" && (asset.duration ?? 0) > 30 && !hasSteadyRate(asset) ? "proxy-clock-v3:" : "proxy-clock-v2:") +
+    (asset.color?.hdr ? `sdr-v${toneMapRevision(asset.color.hdr)}${asset.color.sdrLook ? "-" + asset.color.sdrLook : ""}:` : "") + (heard === null ? "" : `audio-${heard}:`) + seeThrough;
+  return { file, missingMovie, replaced, local: sha256(clock + local), shared: shared && sha256(clock + shared),
     legacyKeys: asset.color?.hdr || heard !== null ? [] : shared ? [shared, local] : [local], present: !!stamp, async check() {
     if ((await sourceStamp(file, asset)).stamp !== stamp) throw new Error("Source changed while preparing its preview.");
   } };
@@ -64,6 +69,7 @@ async function clockedPicture(mediaRoot: string, asset: MediaAsset, file: string
     if (proxy.height < minimumHeight || source.width !== asset.width || source.height !== asset.height ||
         Math.abs(source.width * proxy.height / source.height - proxy.width) > 2) return;
     const steady = !!source.previewClock && !!proxy.previewClock && Math.abs(source.fps - proxy.fps) <= 1e-6;
+    const length = (probe: typeof source) => probe.videoDuration ?? probe.duration;
     if (chunk) {
       if (!steady || source.previewClock!.startPts !== 0 || source.videoStart !== 0) return;
       // A short but readable part can otherwise produce a clip whose sound outlasts its picture.
@@ -81,9 +87,12 @@ async function clockedPicture(mediaRoot: string, asset: MediaAsset, file: string
       // (`-fps_mode:v passthrough`), even when a recording's frame rate drifts slightly (OBS, phones, screen
       // captures) so `previewClock` isn't set or `avg_frame_rate` differs by a few microseconds. Confirm it spans
       // the whole recording before reusing it for previews and frames.
-      const length = (probe: typeof source) => probe.videoDuration ?? probe.duration;
       if (Math.abs(length(proxy) - length(source)) > 2 / source.fps + 1e-6) return;
       if (source.videoFrameCount && proxy.videoFrameCount && Math.abs(source.videoFrameCount - proxy.videoFrameCount) > 2) return;
+    } else if (NO_INDEX.test(asset.path) && length(source) - length(proxy) > 5 && !(source.hasAudio && source.duration - proxy.duration > 5)) {
+      // FFmpeg closes a gap of over ten seconds in a stream as it makes the copy. Where the sound has none, the pictures
+      // after it come that much early.
+      return;
     }
     return { file, start: (chunk?.start ?? source.videoStart) - proxy.videoStart };
   } catch { signal?.throwIfAborted(); return; }
@@ -128,8 +137,8 @@ export async function legacyFullPicture(mediaRoot: string, asset: MediaAsset, ke
  */
 export async function previewCopyByTime(mediaRoot: string, asset: MediaAsset, minimumHeight: number, signal?: AbortSignal, range?: TimeRange) {
   if (asset.hasAlpha !== false || !asset.fps || !asset.height) return;
-  const { local, shared, present } = await previewIdentity(mediaRoot, asset);
-  if (!present || (asset.fingerprintStamp && !shared)) return;
+  const { local, shared, present, replaced } = await previewIdentity(mediaRoot, asset);
+  if (!present || replaced) return;
   const root = join(dirname(mediaRoot), "proxies"), frame = 1 / asset.fps;
   for (const { file, height } of fullProxyVariants(root, shared ? [shared, local] : [local], asset.height, asset.width)) {
     if (height < minimumHeight || !(await stat(file).catch(() => null))?.size) continue;
@@ -186,8 +195,8 @@ export function previewPictures(mediaRoot: string, frame?: { signal?: AbortSigna
       !asset.height
     )
       return;
-    const { local, shared, present, legacyKeys } = await previewIdentity(mediaRoot, asset);
-    if (!present || (asset.fingerprintStamp && !shared)) return;
+    const { local, shared, present, replaced, legacyKeys } = await previewIdentity(mediaRoot, asset);
+    if (!present || replaced) return;
     // A source cached before hashing or uploaded without a saved fingerprint can
     // still use the writer's asset-local path bound to this exact file stamp.
     const keys = shared ? [shared, local] : [local];
@@ -196,7 +205,7 @@ export function previewPictures(mediaRoot: string, frame?: { signal?: AbortSigna
       if (height >= minimumHeight && (await stat(file).catch(() => null))?.size) {
         // Older imports only recorded stream PTS. Their container can start
         // before the video even when its first absolute PTS was zero.
-        if (!frame && asset.previewClock?.videoStart === 0) return { file, start: 0 };
+        if (!frame && asset.previewClock?.videoStart === 0 && !NO_INDEX.test(asset.path)) return { file, start: 0 };
         const picture = await clockedPicture(mediaRoot, asset, file, undefined, minimumHeight, frame?.signal);
         if (picture) return picture;
       }

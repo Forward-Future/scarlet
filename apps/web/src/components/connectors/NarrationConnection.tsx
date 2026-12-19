@@ -7,12 +7,17 @@ import { ConfirmDialog, InlineError, Spinner, Toggle } from "../ui/primitives";
 
 type Connected = { status: Status; voices: NarrationPage; models: NarrationPage };
 const options = (page?: NarrationPage) => page?.items.map(item => ({ value: item.id, label: item.name })) ?? [];
+const named = (page: NarrationPage | undefined, id: string) => !!page?.items.some(item => item.id === id);
 const post = <T,>(action: string, body: unknown) => localRequest<T>("POST", "/narration/" + action, body);
+/** How many pages of voices to read for the saved one's name. A voice deleted from the account is on none of them. */
+const NAME_PAGES = 10;
 
 export function NarrationConnection() {
   const [status, setStatus] = useState<Status>();
   const [voices, setVoices] = useState<NarrationPage>();
   const [models, setModels] = useState<NarrationPage>();
+  /** The saved voice as a page after the ones listed names it. It has no name if it was on none of them. */
+  const [later, setLater] = useState<{ id: string; name?: string }>();
   const [editing, setEditing] = useState(false);
   const [asking, setAsking] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -31,6 +36,7 @@ export function NarrationConnection() {
       setStatus(next);
       setVoices(undefined);
       setModels(undefined);
+      setLater(undefined);
       if (!next.connected) return;
       const page = (list: string) => localRequest<NarrationPage>("POST", "/narration/options", { list, revision: next.revision }, { signal });
       const [voiceList, modelList] = await Promise.all([page("voices"), page("models")]);
@@ -40,6 +46,30 @@ export function NarrationConnection() {
       .finally(() => { if (!signal.aborted) setBusy(false); });
     return () => controller.abort();
   }, [reload]);
+
+  // Only the ID is saved, and its voice can be on a page after the first. The card stays in use while the name is read, so
+  // the list gains that one voice: whole pages would push More voices away under the pointer. Saving a choice changes the
+  // connection, so the reading stops for it and starts again after.
+  const voiceId = status?.voiceId;
+  const naming = !busy && !error && !!voiceId && !!voices?.nextCursor && !named(voices, voiceId) && later?.id !== voiceId;
+  useEffect(() => {
+    if (!naming) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    async function readOn(id: string) {
+      let name: string | undefined, cursor = voices?.nextCursor;
+      for (let pages = 1; pages < NAME_PAGES && cursor && !name; pages++) {
+        const next = await localRequest<NarrationPage>("POST", "/narration/options", { list: "voices", revision: status?.revision, cursor }, { signal });
+        if (signal.aborted) return;
+        name = next.items.find(item => item.id === id)?.name;
+        cursor = next.nextCursor;
+      }
+      setLater({ id, name });
+    }
+    void readOn(voiceId!).catch(e => { if (!signal.aborted) setError(errorMessage(e)); });
+    return () => controller.abort();
+  }, [naming, voiceId, voices, status?.revision]);
+  const listed = voices && later?.name && !named(voices, later.id) ? { ...voices, items: [...voices.items, { id: later.id, name: later.name }] } : voices;
 
   async function act(work: () => Promise<void>) {
     setBusy(true);
@@ -52,6 +82,10 @@ export function NarrationConnection() {
     const { revision, voiceId, modelId, allowExternal } = status!;
     setStatus(await trackSave(post<Status>("preferences", { revision, voiceId, modelId, allowExternal, ...change })));
   });
+
+  // Until the name has come, the field says what it holds and never the ID.
+  const nameless = (page: NarrationPage | undefined, id: string | undefined, words: string, loading = busy) =>
+    id && !named(page, id) ? loading ? "Loading…" : words : undefined;
 
   return <section className="card space-y-4 p-5" aria-label="ElevenLabs narration">
     <div className="flex items-center gap-3 flex-wrap">
@@ -95,8 +129,8 @@ export function NarrationConnection() {
       <div className="grid gap-4 sm:grid-cols-2">
         <div className="min-w-0">
           <label className="label" htmlFor="narration-voice">Default voice</label>
-          <PreferenceSelect id="narration-voice" value={status.voiceId ?? ""} disabled={busy}
-            options={[{ value: "", label: "Choose per request" }, ...options(voices)]} onChange={value => update({ voiceId: value || undefined })}
+          <PreferenceSelect id="narration-voice" value={voiceId ?? ""} valueLabel={nameless(listed, voiceId, "Saved voice", busy || naming)} disabled={busy}
+            options={[{ value: "", label: "Choose per request" }, ...options(listed)]} onChange={value => update({ voiceId: value || undefined })}
             more={voices?.nextCursor ? { label: "More voices", onPick: () => void act(async () => {
               const next = await post<NarrationPage>("options", { list: "voices", revision: status.revision, cursor: voices.nextCursor });
               setVoices({ ...next, items: [...voices.items, ...next.items] });
@@ -104,7 +138,7 @@ export function NarrationConnection() {
         </div>
         <div className="min-w-0">
           <label className="label" htmlFor="narration-model">Default speech model</label>
-          <PreferenceSelect id="narration-model" value={status.modelId ?? ""} disabled={busy}
+          <PreferenceSelect id="narration-model" value={status.modelId ?? ""} valueLabel={nameless(models, status.modelId, "Saved speech model")} disabled={busy}
             options={[{ value: "", label: "Choose per request" }, ...options(models)]} onChange={value => update({ modelId: value || undefined })} />
         </div>
       </div>
@@ -124,6 +158,7 @@ export function NarrationConnection() {
           setStatus(await trackSave(post<Status>("disconnect", { revision: status?.revision })));
           setVoices(undefined);
           setModels(undefined);
+          setLater(undefined);
         });
       }} />
   </section>;

@@ -28,23 +28,24 @@ function standaloneDirectory() {
   return standalone;
 }
 
-function compileLut(grade: Grade): string {
+function compileLut(pixel: (rgb: number[]) => readonly number[]): string {
   const size = 33;
   const lines = [`LUT_3D_SIZE ${size}`];
   for (let b = 0; b < size; b++) for (let g = 0; g < size; g++) for (let r = 0; r < size; r++) {
-    const rgb = gradePixel(grade, [r / (size - 1), g / (size - 1), b / (size - 1)]);
+    const rgb = pixel([r / (size - 1), g / (size - 1), b / (size - 1)]);
     lines.push(rgb.map(x => x.toFixed(6)).join(" "));
   }
   return lines.join("\n") + "\n";
 }
 
-function lutPath(grade: Grade, directory: string) {
-  const key = createHash("sha256").update(JSON.stringify(grade)).digest("hex");
-  const file = join(directory, `grade-${key}.cube`);
+/** The `.cube` file of what `pixel` makes of every colour, named by the values it works with. */
+export function cubeFile(name: string, values: unknown, pixel: (rgb: number[]) => readonly number[], ctx: EffectContext) {
+  const key = createHash("sha256").update(JSON.stringify([name, values])).digest("hex");
+  const file = join(ctx.tempDir ?? standaloneDirectory(), `${name}-${key}.cube`);
   if (existsSync(file)) return file;
   let text = tables.get(key);
   if (text === undefined) {
-    text = compileLut(grade);
+    text = compileLut(pixel);
     if (tables.size >= 8) tables.delete(tables.keys().next().value!);
     tables.set(key, text);
   }
@@ -52,13 +53,14 @@ function lutPath(grade: Grade, directory: string) {
   return file;
 }
 
-// Keep expression depth logarithmic for long tracks. The four edges and playback clock are evaluated
-// once per row, independent of the picture width. Values are validated numbers, never filter fragments.
-function segments(count: number, end: (i: number) => number, value: (i: number) => string, time: string) {
+// Keep expression depth logarithmic for long tracks: FFmpeg refuses one nested about a hundred levels deep. The four
+// edges and playback clock are evaluated once per row, independent of the picture width. Values are validated numbers,
+// never filter fragments.
+export function segments(count: number, end: (i: number) => number, value: (i: number) => string, time: string, digits = 9) {
   const tree = (lo: number, hi: number): string => {
     if (lo === hi) return value(lo);
     const mid = (lo + hi) >> 1;
-    return `if(lt(${time},${fnum(end(mid), 9)}),${tree(lo, mid)},${tree(mid + 1, hi)})`;
+    return `if(lt(${time},${fnum(end(mid), digits)}),${tree(lo, mid)},${tree(mid + 1, hi)})`;
   };
   return tree(0, count - 1);
 }
@@ -122,15 +124,17 @@ export function gradeFilter(params: Record<string, unknown>, ctx: EffectContext)
   const mix = fine ? grade.mix ?? 1 : 1;
   const key = qualifier ?? (mix < 1 ? { luma: [0, 1] } : undefined);
   const primary = fine ? { ...grade, hues: undefined, saturation: undefined, mix: undefined } : grade;
-  const lut = `lut3d=file=${escapeFilterPath(lutPath(primary, ctx.tempDir ?? standaloneDirectory()))}:interp=tetrahedral`;
+  const lut = `lut3d=file=${escapeFilterPath(cubeFile("grade", primary, rgb => gradePixel(primary, rgb), ctx))}:interp=tetrahedral`;
   const correction = fine ? `${lut},${fine}` : lut;
   if (!mask && !key) return `format=gbrap16le,${correction}`;
   const tag = ctx.nextLabel!("grade");
   // A round trip through RGB clips over-range YUV highlights even where the mask is black.
-  // Split before conversion, then let maskedmerge negotiate the source format on all three inputs.
+  // Split before conversion, then let maskedmerge negotiate the source format on all three inputs. A graphics chip
+  // hands over a layout it can't take, and all three would become RGB, the weights too: name the recording's own.
   const yuv = !!ctx.sourceYuv && !grade.matte;
+  const layout = typeof ctx.sourceYuv === "string" ? `format=${ctx.sourceYuv},` : "";
   return [
-    `${yuv ? "" : "scale=iw:ih,format=gbrap16le,"}split=3[${tag}a][${tag}b][${tag}c]`,
+    `${yuv ? layout : "scale=iw:ih,format=gbrap16le,"}split=3[${tag}a][${tag}b][${tag}c]`,
     `[${tag}b]${yuv ? `scale=iw:ih,format=gbrp16le,${correction},scale=iw:ih` : correction}[${tag}graded]`,
     `[${tag}c]${coverage(mask, key, ctx.gradeClock, yuv, mix)}[${tag}weight]`,
     ...(grade.matte ? [`[${tag}a]lutrgb=r=0:g=0:b=0[${tag}black]`] : []),

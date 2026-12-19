@@ -321,4 +321,4 @@ it("finds the speech in a window from the recording's one decode where a decode 
   expect(differing / total).toBeLessThan(0.002);
   // Every window read the one decode.
   expect(decode).toHaveBeenCalledTimes(1);
-}, 60_000);
+});

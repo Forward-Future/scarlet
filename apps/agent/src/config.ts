@@ -54,7 +54,8 @@ export function workRoot(env: NodeJS.ProcessEnv = process.env): string {
   return join(scarletHome(env), "work");
 }
 
-export async function loadConfig(env: NodeJS.ProcessEnv = process.env): Promise<Partial<AgentConfig>> {
+/** What agent.json holds, without the environment's overrides. */
+async function savedConfig(env: NodeJS.ProcessEnv): Promise<Partial<AgentConfig>> {
   let file: Partial<AgentConfig> = {};
   const path = configPath(env);
   // Windows has no O_NOFOLLOW: there the path is compared with what was opened, before and after its ACL is reset.
@@ -82,6 +83,11 @@ export async function loadConfig(env: NodeJS.ProcessEnv = process.env): Promise<
       await handle.close();
     }
   }
+  return file;
+}
+
+export async function loadConfig(env: NodeJS.ProcessEnv = process.env): Promise<Partial<AgentConfig>> {
+  const file = await savedConfig(env);
   return {
     ...file,
     ...(env.SCARLET_SERVER && !sameServer(env.SCARLET_SERVER, file.server) ? { server: env.SCARLET_SERVER, token: undefined, hostId: undefined } : {}),
@@ -92,6 +98,17 @@ export async function loadConfig(env: NodeJS.ProcessEnv = process.env): Promise<
 export async function saveConfig(cfg: Partial<AgentConfig>, env: NodeJS.ProcessEnv = process.env): Promise<void> {
   const p = configPath(env);
   await writePrivateFile(p, JSON.stringify(cfg, null, 2) + "\n");
+}
+
+/**
+ * Keep the id the engine gave this host. An address or token from the environment is for one launch: a file paired with
+ * another engine stays as it is, and one paired with this engine is only given what it lacks. One with no engine yet is
+ * paired as it was launched.
+ */
+export async function saveHostId(cfg: AgentConfig, env: NodeJS.ProcessEnv = process.env): Promise<void> {
+  const saved = await savedConfig(env);
+  if (saved.server && !sameServer(saved.server, cfg.server)) return;
+  await saveConfig(saved.server ? { ...cfg, ...saved, hostId: cfg.hostId } : cfg, env);
 }
 
 export function requireConfig(cfg: Partial<AgentConfig>): AgentConfig {

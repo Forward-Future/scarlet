@@ -90,9 +90,8 @@ export async function readPassRepeats(ctx: Ctx, task: Task, request: z.output<ty
     if (!owner || owner.startedAt !== task.startedAt || (request.startedAt && owner.startedAt !== request.startedAt) ||
         !(editsDialogue(owner.kind) || isHandOff(owner)) || !["claimed", "running"].includes(owner.state))
       throw conflict("edit_inactive", "This edit is no longer running.");
-    const active = ctx.repos.projects.header(projectId);
-    const project = resolveBranchHeader(ctx, projectId, owner.context.branch);
-    if (!active || project.head !== request.version || (owner.context.branch && !owner.context.spawnedFromTaskId && owner.context.branch !== active.branch))
+    // The mix the request edits, whichever one the editor has open.
+    if (resolveBranchHeader(ctx, projectId, owner.context.branch).head !== request.version)
       throw conflict("cut_changed", "Read the current edit and check its audio again.");
     return owner;
   }

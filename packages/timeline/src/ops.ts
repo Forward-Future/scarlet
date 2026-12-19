@@ -5,7 +5,8 @@
 import { z } from "zod/v3";
 import { Seconds, Id, RenderColor } from "./schemaBase.js";
 import { duplicateClipId, WritableTimeline, Clip, Effect, Marker, Track, Timeline, CaptionStyle } from "./timelineSchema.js";
-import type { CaptionClip } from "./timelineSchema.js";
+import type { CaptionClip, CaptionWord } from "./timelineSchema.js";
+import { captionTextFor, isBlankCaption } from "./captions.js";
 import { newId } from "./ids.js";
 import { firstIndexBy } from "./intervals.js";
 import { clipEnd, descendingCuts, findClipLocation, pictureOrder, sourceAt } from "./time.js";
@@ -256,15 +257,15 @@ export function applyOps(timeline: Timeline, ops: TimelineOp[]): Timeline {
 }
 
 /** Replay on a private copy. Comparing old versions must preserve their original clip geometry. */
-export function replayOnCopy(timeline: Timeline, ops: TimelineOp[]): Timeline {
+export function replayOnCopy(timeline: Timeline, ops: TimelineOp[], splitId = freshClipId): Timeline {
   let tl = structuredClone(timeline);
   if (ops.length > 1 && descendingCuts(ops)) {
-    applyDescendingCuts(tl, ops);
+    applyDescendingCuts(tl, ops, splitId);
     return tl;
   }
   // Effect parameters can contain arbitrary nested data shared by multiple ops.
   const batch = clipBatch(tl, ops);
-  for (const op of ops) tl = applyToDraft(tl, structuredClone(op), freshClipId, batch);
+  for (const op of ops) tl = applyToDraft(tl, structuredClone(op), clip => splitId(clip, op), batch);
   if (batch) for (const track of batch.touched) sortClips(track);
   return tl;
 }
@@ -282,20 +283,25 @@ export function applyOpInPlace(draft: Timeline, op: TimelineOp, splitId?: () => 
 }
 
 type Removal = Extract<TimelineOp, { op: "rippleDelete" }>;
-const freshClipId = () => newId("clip");
+/** The id of the later piece of a clip, where the op that divides it doesn't name one. */
+type PieceId = (clip: Clip, op: TimelineOp) => string;
+const freshClipId: PieceId = () => newId("clip");
 
 /** The two surviving pieces, still on the original clock. Meeting edges can
- * differ in the thirteenth decimal after several ripples. */
-function cutPieces(clip: Clip, { start, end }: Removal, splitId = freshClipId): [Clip?, Clip?] {
+ * differ in the thirteenth decimal after several ripples. A caption stays up
+ * past its last word to be read, and a piece of just that isn't kept. */
+function cutPieces(clip: Clip, op: Removal, splitId = freshClipId): [Clip?, Clip?] {
+  const { start, end } = op;
   const a = clip.timelineIn, b = clipEnd(clip);
   if (b <= start + MEET) return [clip];
   if (a >= end - MEET) return [undefined, clip];
+  const kept = (piece: Clip) => isBlankCaption(piece) ? undefined : piece;
   if (a < start - MEET && b > end + MEET) {
-    const [left, right] = splitClip(clip, start, splitId());
-    return [left, trimHead(right, end)];
+    const [left, right] = splitClip(clip, start, splitId(clip, op));
+    return [kept(left), kept(trimHead(right, end))];
   }
-  if (a < start - MEET) return [trimTail(clip, start)];
-  if (b > end + MEET) return [undefined, trimHead(clip, end)];
+  if (a < start - MEET) return [kept(trimTail(clip, start))];
+  if (b > end + MEET) return [undefined, kept(trimHead(clip, end))];
   return [];
 }
 
@@ -317,7 +323,7 @@ function rippleTrack(track: Track, op: Removal, splitId = freshClipId) {
  * same piece retains the clip id and outer fades), then move each survivor once.
  * Overlapping sound needs its crossfades straightened at each affected join.
  */
-function applyDescendingCuts(tl: Timeline, ops: Removal[]) {
+function applyDescendingCuts(tl: Timeline, ops: Removal[], splitId = freshClipId) {
   const cuts = [...ops].reverse();
   const removed = [0];
   for (const cut of cuts) removed.push(removed.at(-1)! + (cut.end - cut.start));
@@ -330,7 +336,7 @@ function applyDescendingCuts(tl: Timeline, ops: Removal[]) {
       return end > clip.timelineIn + MEET;
     });
     if (!ordered) {
-      for (const op of ops) rippleTrack(track, op);
+      for (const op of ops) rippleTrack(track, op, splitId);
       continue;
     }
     const next: Clip[] = [];
@@ -343,7 +349,7 @@ function applyDescendingCuts(tl: Timeline, ops: Removal[]) {
       const tails: Clip[] = [];
       let rest: Clip | undefined = clip;
       for (let i = last - 1; i >= first && rest; i--) {
-        const [left, right]: [Clip?, Clip?] = cutPieces(rest, cuts[i]!);
+        const [left, right]: [Clip?, Clip?] = cutPieces(rest, cuts[i]!, splitId);
         if (right) tails.push(shiftClip(right, -removed[i + 1]!));
         rest = left;
       }
@@ -432,7 +438,7 @@ function applyToDraft(tl: Timeline, op: TimelineOp, splitId = freshClipId, batch
       if (op.at <= clip.timelineIn || op.at >= end) {
         throw new OpError(`split point ${op.at} outside clip [${clip.timelineIn}, ${end})`, op);
       }
-      const rightId = op.newClipId ?? splitId();
+      const rightId = op.newClipId ?? splitId(clip, op);
       if (findClipLocation(tl, rightId)) throw new OpError(`clip ${rightId} already exists`, op);
       keepSplitLayer(found.track, found.index, op.at);
       const [left, right] = splitClip(clip, op.at, rightId);
@@ -471,7 +477,7 @@ function applyToDraft(tl: Timeline, op: TimelineOp, splitId = freshClipId, batch
           // can miss the join by a few microseconds, and splitting there left a clip of that length on each track.
           if (clip.timelineIn >= op.at - SLIVER) next.push(shiftClip(clip, op.duration));
           else if (clipEnd(clip) > op.at + SLIVER) {
-            const [l, r] = splitClip(clip, op.at, splitId());
+            const [l, r] = splitClip(clip, op.at, splitId(clip, op));
             next.push(l, shiftClip(r, op.duration));
           } else next.push(clip);
         }
@@ -592,13 +598,22 @@ export function rippleMovesMainTrack(tl: Timeline, trackIds: readonly string[] |
 function trimCaption(clip: CaptionClip, start: number, end: number): CaptionClip {
   const out = { ...clip, timelineIn: start, timelineOut: end };
   if (!clip.words?.length) return out;
+  // A word that only touches the kept span by rounding is outside it: kept, it would be a word of no length on screen.
+  const heard = (w: CaptionWord) => w.end > start + WORD_TOUCH && w.start < end - WORD_TOUCH;
   out.words = clip.words
-    // A word that only touches the kept span by rounding is outside it: kept, it would be a word of no length on screen.
-    .filter((w) => w.end > start + WORD_TOUCH && w.start < end - WORD_TOUCH)
+    .filter(heard)
     .map((w) => ({ ...w, start: Math.max(start, w.start), end: Math.min(end, w.end) }))
     .filter((w) => w.end - w.start > WORD_TOUCH);
-  out.text = out.words.map((w) => w.text).join(" ");
+  if (!clip.words.every(heard)) out.text = captionTextFor(clip.text, clip.words, heard);
   return out;
+}
+
+/**
+ * A caption's words moved along with it. Its start can be later than its first words, once the start alone was moved, and
+ * a word that would then go before the start of the video is held there.
+ */
+export function shiftWords(words: readonly CaptionWord[], delta: number): CaptionWord[] {
+  return words.map((w) => ({ ...w, start: Math.max(0, w.start + delta), end: Math.max(0, w.end + delta) }));
 }
 
 export function shiftClip<T extends Clip>(clip: T, delta: number): T;
@@ -607,8 +622,7 @@ export function shiftClip(clip: Clip, delta: number): Clip {
   if (clip.kind === "media") return { ...clip, timelineIn };
   const timelineOut = Math.max(0, clip.timelineOut + delta);
   if (clip.kind === "caption" && clip.words) {
-    const words = clip.words.map((w) => ({ ...w, start: w.start + delta, end: w.end + delta }));
-    const shifted = { ...clip, timelineIn, timelineOut, words };
+    const shifted = { ...clip, timelineIn, timelineOut, words: shiftWords(clip.words, delta) };
     return clip.timelineIn + delta < 0 ? trimCaption(shifted, timelineIn, timelineOut) : shifted;
   }
   return { ...clip, timelineIn, timelineOut };
@@ -675,6 +689,13 @@ function withoutSplitAt<T extends object>(clip: T, end: "leads" | "trails"): T {
   const { [end]: _gone, ...rest } = split;
   const { splitEdit: _old, ...plain } = clip as T & { splitEdit?: unknown };
   return (Object.keys(rest).length ? { ...plain, splitEdit: rest } : plain) as T;
+}
+
+/** The clip each piece that `ops` split off came from, by the ids the splits name. */
+export function splitFrom(ops: readonly TimelineOp[]): Map<string, string> {
+  const from = new Map<string, string>();
+  for (const op of ops) if (op.op === "splitClip" && op.newClipId) from.set(op.newClipId, from.get(op.clipId) ?? op.clipId);
+  return from;
 }
 
 export function splitClip(clip: Clip, at: number, newId: string): [Clip, Clip] {

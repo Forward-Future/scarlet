@@ -3,7 +3,7 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { ADD_MESSAGE, fullRenderContext, REVISED_CHECK, ScarletApiError, Task } from "@scarlet/shared";
+import { ADD_MESSAGE, CREATED_MIX_OFFER, fullRenderContext, REVISED_CHECK, ScarletApiError, Task } from "@scarlet/shared";
 import { applyOps, makeMediaClip, makeTrack, timelineDuration } from "@scarlet/timeline";
 import { ProjectDeskContext } from "../../components/shell/ProjectDeskContext";
 import { ProjectTabCache } from "../../stores/projectTabCache";
@@ -16,11 +16,15 @@ import { recordUndo, undoLast, useUndoStore } from "../../lib/undo";
 import { captureProjectPlace } from "../../lib/updatePlace";
 import { startSelectionRelease } from "../../lib/selection";
 import { startFocusRing } from "../../lib/focusRing";
+import { PageCovered } from "../../lib/pageVisibility";
 import { player } from "../../lib/player";
+import { setMicWarmMs } from "../../lib/recorder";
 import { useProjectStore, type ProjectData } from "../../stores/project";
 import { useHostsStore } from "../../stores/hosts";
 import { usePlayerStore } from "../../stores/player";
 import { useUiStore } from "../../stores/ui";
+import { useAttachmentsStore } from "../../stores/attachments";
+import { usePictureMarksStore } from "../../stores/pictureMarks";
 import { SimpleWorkspace } from "../SimpleWorkspace";
 import { WORKING_HIGHLIGHT_MS } from "./Workspace";
 import { LINGER_FADE_MS, LINGER_MS } from "../../lib/reviewTabs";
@@ -386,6 +390,106 @@ describe("the workspace and its column of edits", () => {
     expect(working.querySelector(".simple-stop")?.getAttribute("aria-label")).toBe("Stop " + repair.instruction);
     await act(async () => useProjectStore.setState({ current: { ...current, tasks: [original, { ...repair, state: "done" }] } }));
     expect(working.previousElementSibling?.textContent).toBe("Working0");
+  });
+
+  it("keeps a revision in Working after another request takes its graphic out of the video, beside an answer still to read", async () => {
+    const { data } = setupReview();
+    const change = data.changes.find(c => c.id === "chg_approved_2")!;
+    const original = Task.parse({
+      id: "original", projectId: PRJ, kind: "edit", agent: "claude", instruction: "Add two graphics",
+      state: "done", createdBy: { type: "human", name: "Editor" }, changeIds: [change.id],
+      createdAt: "2026-11-24T10:00:00.000Z", finishedAt: "2026-11-24T10:01:00.000Z",
+    });
+    const asked = Task.parse({ ...original, id: "asked", instruction: "Which font is this?", summary: "The title font.", changeIds: [],
+      createdAt: "2026-11-24T10:02:00.000Z", finishedAt: "2026-11-24T10:03:00.000Z", context: { threadId: original.id, changeId: change.id, editIndex: 1 } });
+    const revision = Task.parse({ ...original, id: "revision", instruction: "Make this calmer", state: "running", changeIds: [],
+      createdAt: "2026-11-24T10:04:00.000Z", finishedAt: undefined, context: { threadId: original.id, changeId: change.id, editIndex: 0 } });
+    const current = { ...data, changes: [{ ...change, taskId: original.id }], tasks: [original, asked, revision], notes: [] };
+    const listed = (...edits: { spot: number; label: string; start: number }[]) => vi.mocked(api.threadEdits).mockImplementation(async () => ({
+      version: useProjectStore.getState().current!.project.head!,
+      edits: edits.map(({ spot, label, start }) => ({ changeId: change.id, spot, label, range: { start, end: start + 2 }, previous: [] })),
+    }));
+    const title = { spot: 0, label: "Title card", start: 1 }, lower = { spot: 1, label: "Lower third", start: 6 };
+    listed(title, lower);
+    useProjectStore.setState({ current });
+    await act(async () => root.render(<MemoryRouter><SimpleWorkspace /></MemoryRouter>));
+    const working = container.querySelector('.review-sec-body[aria-label="Working"]')!;
+    const answer = () => container.querySelector(".review-rail-list .conversation-row")?.textContent;
+    expect(working.previousElementSibling?.textContent).toBe("Working1");
+    expect(working.textContent).toContain(title.label);
+    expect(answer()).toContain(asked.instruction);
+    // The cut without the title card lands while Scarlet is still on it.
+    listed(lower);
+    const cut = { ...current, project: { ...current.project, head: "v_without_title" }, timeline: { ...current.timeline!, version: "v_without_title" } };
+    await act(async () => useProjectStore.setState({ current: cut }));
+    expect(working.textContent).not.toContain(title.label);
+    expect(working.previousElementSibling?.textContent).toBe("Working1");
+    expect(working.textContent).toContain(original.instruction);
+    expect(answer()).toContain(asked.instruction);
+    await act(async () => useProjectStore.setState({ current: { ...cut, tasks: [original, asked, { ...revision, state: "done" }] } }));
+    expect(working.previousElementSibling?.textContent).toBe("Working0");
+  });
+
+  it("keeps Scarlet’s work on an edit in Working once the edit is rejected, also beside a question about another edit", async () => {
+    const { data } = setupReview();
+    const change = data.changes.find(c => c.id === "chg_approved_2")!;
+    const original = Task.parse({
+      id: "original", projectId: PRJ, kind: "edit", agent: "claude", instruction: "Add two graphics",
+      state: "done", createdBy: { type: "human", name: "Editor" }, changeIds: [change.id],
+      createdAt: "2026-11-24T10:00:00.000Z", finishedAt: "2026-11-24T10:01:00.000Z",
+    });
+    const reject = Task.parse({ ...original, id: "reject", instruction: "The editor rejected this edit. Undo it.", state: "running", changeIds: [],
+      createdAt: "2026-11-24T10:02:00.000Z", finishedAt: undefined, context: { threadId: original.id, changeId: change.id, editIndex: 0, message: "Reject edit" } });
+    const asking = Task.parse({ ...original, id: "asking", instruction: "Make this bigger", state: "waiting_for_user", question: "How big?", changeIds: [],
+      createdAt: "2026-11-24T10:03:00.000Z", finishedAt: undefined, context: { threadId: original.id, changeId: change.id, editIndex: 1 } });
+    const title = { changeId: change.id, spot: 0, label: "Title card", range: { start: 1, end: 3 }, previous: [] as { changeId: string; spot: number }[] };
+    const lower = { ...title, spot: 1, label: "Lower third", range: { start: 6, end: 8 } };
+    const listed = (...edits: (typeof title & { rejected?: true })[]) => vi.mocked(api.threadEdits).mockImplementation(async () => ({
+      version: useProjectStore.getState().current!.project.head!, edits }));
+    const made = { ...change, taskId: original.id };
+    const current = { ...data, changes: [made], tasks: [original, reject], notes: [] };
+    listed(title, lower);
+    useProjectStore.setState({ current });
+    await act(async () => root.render(<MemoryRouter><SimpleWorkspace /></MemoryRouter>));
+    const working = container.querySelector('.review-sec-body[aria-label="Working"]')!;
+    const headings = () => [...container.querySelectorAll(".review-rail .review-sec")].map(heading => heading.textContent);
+    expect(working.textContent).toContain(title.label);
+    // The edit is out of the video, and its row in Done, while Scarlet still checks the rest.
+    listed({ ...title, changeId: "chg_back", rejected: true, previous: [{ changeId: change.id, spot: 0 }] }, lower);
+    const back = { ...made, id: "chg_back", taskId: reject.id, timelineEdits: [{ label: title.label, range: title.range, replaces: { changeId: change.id, spot: 0 } }] };
+    const saved = { ...current, project: { ...current.project, head: "v_back" }, timeline: { ...current.timeline!, version: "v_back" },
+      changes: [made, back], tasks: [original, { ...reject, changeIds: [back.id] }] };
+    await act(async () => useProjectStore.setState({ current: saved }));
+    expect(headings()).toEqual(["Needs review0", "Working1", "Done2"]);
+    expect(working.textContent).toContain(original.instruction);
+    await act(async () => useProjectStore.setState({ current: { ...saved, tasks: [...saved.tasks, asking] } }));
+    expect(headings()).toEqual(["Needs review1", "Working1", "Done1"]);
+    expect(working.textContent).toContain(original.instruction);
+    await act(async () => useProjectStore.setState({ current: { ...saved, tasks: [original, { ...reject, state: "done" }, asking] } }));
+    expect(headings()).toEqual(["Needs review1", "Working0", "Done1"]);
+  });
+
+  it("lists in Working what the editor asks about a call they decided, whose row stays in Done", async () => {
+    const { data } = setupReview();
+    const change = data.changes.find(c => c.id === "chg_approved_2")!;
+    const original = Task.parse({
+      id: "original", projectId: PRJ, kind: "edit", agent: "claude", instruction: "Tighten the dialogue",
+      state: "done", createdBy: { type: "human", name: "Editor" }, changeIds: [change.id],
+      createdAt: "2026-11-24T10:00:00.000Z", finishedAt: "2026-11-24T10:01:00.000Z",
+    });
+    const again = Task.parse({ ...original, id: "again", instruction: "Cut it after all", state: "running", changeIds: [],
+      createdAt: "2026-11-24T10:02:00.000Z", finishedAt: undefined, context: { threadId: original.id, changeId: change.id, cutIndex: 0 } });
+    // Scarlet proposed leaving the pause in, and the editor kept it so.
+    const pause = { start: 5, end: 6, reason: "The pause reads as a beat." };
+    const pass = { ...change, taskId: original.id, cutReasons: [pause], cutChoices: [{ index: 0, start: 5, end: 6, choice: "keep" as const }],
+      cutAssessments: [{ index: 0, ...pause, verdict: "ask" as const, proposes: "keep" as const }] };
+    vi.mocked(api.threadEdits).mockImplementation(async () => ({ version: data.project.head!, edits: [] }));
+    useProjectStore.setState({ current: { ...data, changes: [pass], tasks: [original, again], notes: [] } });
+    await act(async () => root.render(<MemoryRouter><SimpleWorkspace /></MemoryRouter>));
+    const headings = () => [...container.querySelectorAll(".review-rail .review-sec")].map(heading => heading.textContent);
+    expect(headings()).toEqual(["Needs review0", "Working1", "Done1"]);
+    await act(async () => useProjectStore.setState({ current: { ...useProjectStore.getState().current!, tasks: [original, { ...again, state: "done" }] } }));
+    expect(headings()).toEqual(["Needs review0", "Working0", "Done1"]);
   });
 
   it("keeps questions available without counting conversations as completed edits while the first lists load", async () => {
@@ -942,6 +1046,36 @@ describe("the workspace and its column of edits", () => {
       expect(quote()).toBeUndefined();
     });
 
+    it("quotes a reply picked right up to the start of the next message, as a triple-click picks it", async () => {
+      await start([answer, follow]);
+      await click(row);
+      const line = (text: string) => [...container.querySelectorAll(panel + " .conversation-turn:not([hidden]) .said")].find(p => p.textContent === text)!;
+      const pick = (from: string, to: string, letters: number) => act(async () => {
+        const range = document.createRange(), last = line(to);
+        range.setStart(line(from).firstChild!, 0);
+        range.setEnd(letters ? last.firstChild! : last, letters);
+        const selection = document.getSelection()!;
+        selection.removeAllRanges();
+        selection.addRange(range);
+        document.dispatchEvent(new Event("selectionchange"));
+      });
+      await pick("There are three more.", "Add them", 0);
+      expect(quoteAction()).not.toBeNull();
+      await act(async () => {
+        document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "l", ctrlKey: true, bubbles: true, cancelable: true }));
+      });
+      expect(quote()).toBe("There are three more.");
+      // Once any of another message is picked too, or the editor's own words are, it is no reply of Scarlet's to quote.
+      for (const [from, to, letters] of [
+        ["There are three more.", "Add them", 3],
+        ["There are three more.", "Added all three.", 0],
+        ["Any more demos?", "There are three more.", 0],
+      ] as const) {
+        await pick(from, to, letters);
+        expect(quoteAction(), `${from} to ${letters} letters of ${to}`).toBeNull();
+      }
+    });
+
     it("quotes each selected line in a typed answer and leaves the shortcut alone in the text field", async () => {
       const { answerTask, createTask } = await start([{ ...answer, summary: "Try these.\nTrim at 0:30." }, trim]);
       await click(row);
@@ -1086,12 +1220,394 @@ describe("the workspace and its column of edits", () => {
       expect(hold).toHaveBeenLastCalledWith(queued.id, false);
       await click(".queue-reword");
       await click(".simple-header .conversation-back");
+      expect(hold).toHaveBeenLastCalledWith(queued.id, false);
       await click(row);
       expect(container.querySelector<HTMLTextAreaElement>(panel + " textarea")!.value).toBe("");
       await type("Use jazz");
       await click(panel + " .composer-send");
       expect(rewordTask).not.toHaveBeenCalled();
       expect(createTask.mock.calls[0]?.[1].context.threadId).toBe(other.id);
+    });
+
+    describe("a queued request's new words", () => {
+      const queued = { ...follow, state: "queued" as const, summary: null };
+      const other = task("other", 5, "Music suggestions?", { context: {}, summary: "Try jazz." });
+      const working = '.review-sec-body[aria-label="Working"] button.simple-edit';
+      const words = "Add just two of them";
+      const begun = { ...queued, state: "running" as const, startedAt: "2026-11-24T10:06:00.000Z" };
+      const box = () => container.querySelector<HTMLTextAreaElement>(panel + " textarea")!.value;
+      const write = (text: string) => act(async () => {
+        const field = container.querySelector(panel + " textarea")!;
+        Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(field, text);
+        field.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      /** `made` is all the column has of its request by then: this many edits. */
+      const show = (made: Task, count: number, others: Task[]) => act(async () => {
+        const saved = buildDb().changes.find(c => c.id === "chg_approved_2")!;
+        const changes = Array.from({ length: count }, (_, i) => ({ ...saved, id: "made-" + i, taskId: made.id, threadId: made.context.threadId ?? made.id }));
+        vi.mocked(api.threadEdits).mockResolvedValue({ version: useProjectStore.getState().current!.project.head!, edits: changes.map((c, i) => ({
+          changeId: c.id, spot: 0, label: "Demo", range: { start: i * 4, end: i * 4 + 2 }, previous: [], check: "Check it.",
+        })) });
+        useProjectStore.setState(s => ({ current: { ...s.current!, changes, tasks: [...others, { ...made, changeIds: changes.map(c => c.id) }] } }));
+      });
+      const finished = { state: "done" as const, summary: "Added them.", finishedAt: "2026-11-24T10:09:00.000Z" };
+      /** What the box says in each edit's conversation. */
+      async function boxes() {
+        const chats = () => container.querySelectorAll<HTMLButtonElement>(".review-rail-list .edit-conversation button");
+        const found: string[] = [];
+        for (let i = 0; i < chats().length; i++) {
+          await act(async () => chats()[i]!.click());
+          found.push(box());
+          await click(".simple-header .conversation-back");
+        }
+        return found;
+      }
+
+      async function reword(before?: () => Promise<void>) {
+        const hold = vi.fn(async (_id: string, _on: boolean) => {}), rewordTask = vi.fn().mockResolvedValue(undefined);
+        useProjectStore.setState({ holdForRewording: hold, rewordTask });
+        const { update, createTask } = await start([answer, queued, other]);
+        await click(working);
+        await before?.();
+        await click(".queue-reword");
+        await write(words);
+        expect(box()).toBe(words);
+        return { update, createTask, hold, rewordTask };
+      }
+
+      it.each(["Back", "another conversation"])("are in the box again after %s, with the request held all along", async way => {
+        const { hold, rewordTask } = await reword();
+        if (way === "Back") await click(".simple-header .conversation-back");
+        await click(row);
+        expect(container.querySelector(panel)!.textContent).toContain(other.instruction);
+        expect(box()).toBe("");
+        await click(".simple-header .conversation-back");
+        await click(working);
+        expect(box()).toBe(words);
+        expect(hold.mock.calls.filter(([, on]) => !on)).toEqual([]);
+        await click(panel + " .composer-send");
+        expect(rewordTask).toHaveBeenCalledWith(queued.id, words, undefined);
+        expect(hold).toHaveBeenLastCalledWith(queued.id, false);
+      });
+
+      it("hold it for five minutes with their conversation closed, and again once it is open", async () => {
+        vi.useFakeTimers();
+        try {
+          const { hold } = await reword();
+          await click(".simple-header .conversation-back");
+          await act(async () => vi.advanceTimersByTime(4 * 60_000));
+          expect(hold).toHaveBeenLastCalledWith(queued.id, true);
+          await act(async () => vi.advanceTimersByTime(60_000));
+          expect(hold).toHaveBeenLastCalledWith(queued.id, false);
+          await click(working);
+          expect(box()).toBe(words);
+          expect(hold).toHaveBeenLastCalledWith(queued.id, true);
+        } finally { vi.useRealTimers(); }
+      });
+
+      it.each(["open", "closed"])("wait in the box as an unsent message when it began without them, with their conversation %s", async at => {
+        const { update, hold } = await reword();
+        if (at === "closed") await click(".simple-header .conversation-back");
+        await update([answer, { ...queued, state: "running", startedAt: "2026-11-24T10:06:00.000Z" }, other]);
+        expect(hold).toHaveBeenLastCalledWith(queued.id, false);
+        if (at === "closed") await click(working);
+        expect(useUiStore.getState().agentDraft).toBe(words);
+        expect(box()).toBe(words);
+        expect(localStorage.getItem("scarlet.rewording.v1:" + PRJ)).toBeNull();
+      });
+
+      it("outlast a stop of the request that began without them, and are in the box once it is resumed", async () => {
+        const { update } = await reword();
+        await click(".simple-header .conversation-back");
+        const begun = { ...queued, startedAt: "2026-11-24T10:06:00.000Z" }, stopped = { ...begun, state: "cancelled" as const };
+        await update([answer, { ...begun, state: "running" }, other]);
+        await update([answer, stopped, other]);
+        await update([answer, { ...stopped, retryTaskId: "again" }, { ...begun, id: "again", resumeRootId: queued.id, state: "running" }, other]);
+        await click(working);
+        expect(box()).toBe(words);
+      });
+
+      it("wait for the message already being written in their box to go first, when it began without them", async () => {
+        const { update, createTask } = await reword(() => type("And add music"));
+        await update([answer, { ...queued, state: "running", startedAt: "2026-11-24T10:06:00.000Z" }, other]);
+        expect(box()).toBe("And add music");
+        await click(panel + " .composer-send");
+        expect(createTask.mock.calls[0]?.[1].instruction).toBe("And add music");
+        expect(box()).toBe(words);
+      });
+
+      it("wait for a quote in their box to go first, when it began without them", async () => {
+        const { update } = await reword(() => act(async () => useUiStore.setState({ replyQuote: "There are three more." })));
+        await update([answer, { ...queued, state: "running", startedAt: "2026-11-24T10:06:00.000Z" }, other]);
+        expect(box()).toBe("");
+        await click(panel + " .reply-quote button");
+        expect(box()).toBe(words);
+      });
+
+      it("don't open their closed conversation when the project is opened again", async () => {
+        await reword();
+        await click(".simple-header .conversation-back");
+        await act(async () => root.unmount());
+        root = createRoot(container);
+        await act(async () => root.render(<MemoryRouter><SimpleWorkspace /></MemoryRouter>));
+        expect(container.querySelector<HTMLElement>(panel)?.hidden).not.toBe(false);
+        await click(working);
+        expect(box()).toBe(words);
+      });
+
+      it("let the request go after five minutes behind Settings too, and hold it again on the way back", async () => {
+        vi.useFakeTimers();
+        try {
+          const { hold } = await reword();
+          const cover = (covered: boolean) => act(async () => root.render(
+            <PageCovered.Provider value={covered}><MemoryRouter><SimpleWorkspace /></MemoryRouter></PageCovered.Provider>));
+          await cover(false);
+          await cover(true);
+          await act(async () => vi.advanceTimersByTime(4 * 60_000));
+          expect(hold).toHaveBeenLastCalledWith(queued.id, true);
+          await act(async () => vi.advanceTimersByTime(60_000));
+          expect(hold).toHaveBeenLastCalledWith(queued.id, false);
+          await cover(false);
+          expect(box()).toBe(words);
+          expect(hold).toHaveBeenLastCalledWith(queued.id, true);
+        } finally { vi.useRealTimers(); }
+      });
+
+      it("say nothing each time the project is opened once the request has begun without them", async () => {
+        await reword();
+        await click(".simple-header .conversation-back");
+        const { current } = useProjectStore.getState();
+        for (const opening of ["first", "second"]) {
+          await act(async () => root.unmount());
+          root = createRoot(container);
+          // The page is up, and asks for the hold, a moment before the project's requests are read.
+          let refuse = () => {};
+          useProjectStore.setState({ current: { ...current!, tasks: [], reviewStatus: "loading" }, holdForRewording: (_id, on) => new Promise((done, fail) => {
+            if (on) refuse = () => fail(new ScarletApiError(409, "already_started", "Scarlet has already started on this request."));
+            else done();
+          }) });
+          await act(async () => root.render(<MemoryRouter><SimpleWorkspace /></MemoryRouter>));
+          await act(async () => useProjectStore.setState({ current: { ...current!, tasks: [first, answer, begun, other] } }));
+          await act(async () => refuse());
+          expect(container.querySelector(".simple-banner")?.textContent, opening).toBeUndefined();
+        }
+        await click(working);
+        expect(box()).toBe(words);
+      });
+
+      it.each([["open", 1], ["open", 2], ["closed", 1], ["closed", 2]] as const)(
+        "are found from every edit it made without them, with their conversation %s when it began and %i made", async (at, count) => {
+          const { update, createTask } = await reword();
+          if (at === "closed") await click(".simple-header .conversation-back");
+          await update([answer, begun, other]);
+          if (at === "open") await click(".simple-header .conversation-back");
+          await show({ ...begun, ...finished }, count, [first, answer, other]);
+          expect(await boxes()).toEqual(Array(count).fill(words));
+          await click(".review-rail-list .edit-conversation button");
+          await click(panel + " .composer-send");
+          expect(createTask.mock.calls[0]?.[1]).toMatchObject({ instruction: words, context: { threadId: first.id, changeId: "made-0" } });
+          await click(".simple-header .conversation-back");
+          expect(await boxes()).toEqual(Array(count).fill(""));
+        });
+
+      it("are in the box again after a restart when the conversation of an edit it made without them was open", async () => {
+        const { update } = await reword();
+        await click(".simple-header .conversation-back");
+        await update([answer, begun, other]);
+        await show({ ...begun, ...finished }, 2, [first, answer, other]);
+        await act(async () => container.querySelectorAll<HTMLButtonElement>(".review-rail-list .edit-conversation button")[1]!.click());
+        expect(box()).toBe(words);
+        const place = captureProjectPlace({ pathname: "/p/" + PRJ, search: "", hash: "" })!;
+        await act(async () => root.unmount());
+        useUiStore.getState().openDraft(null);
+        root = createRoot(container);
+        await act(async () => root.render(<MemoryRouter initialEntries={[place]}><SimpleWorkspace /></MemoryRouter>));
+        expect(container.querySelector(panel + " h2")?.textContent).toContain("0:04");
+        expect(box()).toBe(words);
+      });
+
+      it.each(["open", "closed"])("are found from the edit it made of one moment without them, with their conversation %s when it began", async at => {
+        const spot = task("spot", 6, "Zoom in here", { context: { time: 4, end: 6 }, state: "queued", summary: null });
+        const chat = '.review-sec-body[aria-label="Working"] .edit-conversation button';
+        useProjectStore.setState({ holdForRewording: async () => {} });
+        const { update } = await start([other, spot]);
+        await click(chat);
+        await click(".queue-reword");
+        await write(words);
+        if (at === "closed") await click(".simple-header .conversation-back");
+        const running = { ...spot, state: "running" as const, startedAt: begun.startedAt };
+        await update([other, running]);
+        if (at === "closed") await click(chat);
+        expect(box()).toBe(words);
+        await click(".simple-header .conversation-back");
+        await show({ ...running, ...finished }, 1, [first, other]);
+        expect(await boxes()).toEqual([words]);
+      });
+
+      it("stay with a request of one moment that began without them, and out of its conversation's earlier edits", async () => {
+        const spot = task("spot", 6, "Zoom in here", { context: { time: 4, end: 6, threadId: first.id }, state: "queued", summary: null });
+        useProjectStore.setState({ holdForRewording: async () => {} });
+        const chat = '.review-sec-body[aria-label="Working"] .edit-conversation button';
+        const { update } = await start([answer, spot]);
+        await click(chat);
+        await click(".queue-reword");
+        await write(words);
+        await click(".simple-header .conversation-back");
+        const running = { ...spot, state: "running" as const, startedAt: begun.startedAt };
+        await update([answer, running]);
+        await show(first, 2, [answer, running]);
+        expect(await boxes()).toEqual(["", ""]);
+        await click(chat);
+        expect(box()).toBe(words);
+      });
+
+      it("are found from the other edits of its conversation once it is stopped without having made one", async () => {
+        const { update } = await reword();
+        await click(".simple-header .conversation-back");
+        await update([answer, begun, other]);
+        await show(first, 2, [other, { ...begun, state: "cancelled" }]);
+        expect(await boxes()).toEqual([words, words]);
+      });
+
+      it("wait in their own box as an unsent message once another waiting request's words are changed", async () => {
+        const { update, hold } = await reword();
+        const second = task("second", 6, "Find a song", { context: {}, state: "queued", summary: null });
+        await click(".simple-header .conversation-back");
+        await update([answer, queued, other, second]);
+        await act(async () => container.querySelectorAll<HTMLButtonElement>(working)[1]!.click());
+        await click(".queue-reword");
+        expect(box()).toBe(second.instruction);
+        expect(hold.mock.calls.slice(-2)).toEqual([[queued.id, false], [second.id, true]]);
+        await click(".simple-header .conversation-back");
+        await click(working);
+        expect(box()).toBe(words);
+      });
+
+      it.each([["an unsent message", "And add music " + words, undefined], ["a quote", words, "There are three more."]] as const)(
+        "go after %s in their own box once another waiting request's words are changed", async (there, text, quoted) => {
+          const { update } = await reword(() => quoted ? act(async () => useUiStore.setState({ replyQuote: quoted })) : type("And add music"));
+          const second = task("second", 6, "Find a song", { context: {}, state: "queued", summary: null });
+          await click(".simple-header .conversation-back");
+          await update([answer, queued, other, second]);
+          await act(async () => container.querySelectorAll<HTMLButtonElement>(working)[1]!.click());
+          await click(".queue-reword");
+          expect(box()).toBe(second.instruction);
+          await click(".simple-header .conversation-back");
+          await click(working);
+          expect([box(), quote()]).toEqual([text, quoted]);
+        });
+
+      it("leave a quote waiting in the box of an edit it made in view", async () => {
+        const { update } = await reword();
+        const chat = ".review-rail-list .edit-conversation button";
+        await click(".simple-header .conversation-back");
+        await update([answer, begun, other]);
+        await show(begun, 1, [first, answer, other]);
+        await click(chat);
+        await act(async () => useUiStore.setState({ replyQuote: "There are three more." }));
+        await click(".simple-header .conversation-back");
+        await show({ ...begun, ...finished }, 1, [first, answer, other]);
+        await click(chat);
+        expect(container.querySelector(panel + " .reply-quote")?.textContent).toContain("There are three more.");
+      });
+
+      it("leave the boxes of edits already made alone while its own conversation is there", async () => {
+        const { update } = await reword();
+        await update([answer, begun, other]);
+        await click(".simple-header .conversation-back");
+        await show(begun, 2, [first, answer, other]);
+        expect(await boxes()).toEqual(["", ""]);
+        await click(working);
+        expect(box()).toBe(words);
+      });
+    });
+
+    describe("a message being spoken in a conversation", () => {
+      beforeEach(() => {
+        class TestRecorder {
+          static isTypeSupported() { return true; }
+          state = "inactive";
+          mimeType = "audio/webm";
+          onstop?: () => void;
+          ondataavailable?: (event: { data: Blob }) => void;
+          start() { this.state = "recording"; }
+          stop() {
+            this.state = "inactive";
+            this.ondataavailable?.({ data: new Blob(["voice"]) });
+            this.onstop?.();
+          }
+        }
+        setMicWarmMs(0);
+        vi.stubGlobal("MediaRecorder", TestRecorder);
+        Object.defineProperty(navigator, "mediaDevices", { configurable: true,
+          value: { getUserMedia: async () => ({ getTracks: () => [{ stop() {} }] }) } });
+        vi.spyOn(api, "speechToText").mockResolvedValue({ text: "Use the wide shot here." });
+      });
+      afterEach(() => { Reflect.deleteProperty(navigator, "mediaDevices"); });
+      const speak = async () => {
+        await click(row);
+        await click(panel + ' [aria-label="Talk to Scarlet"]');
+        expect(useUiStore.getState().speaking).toBe(true);
+      };
+      /** The recording went on, and its words land in the box of the conversation it was made in. */
+      const finish = async () => {
+        expect(useUiStore.getState().speaking).toBe(true);
+        expect(container.querySelector<HTMLElement>(panel)!.hidden).toBe(false);
+        // Long enough to be a message and not a slip of the finger.
+        const now = performance.now.bind(performance);
+        vi.spyOn(performance, "now").mockImplementation(() => now() + 1000);
+        await click(panel + " .mic-stop");
+        expect(useUiStore.getState().agentDraft).toBe("Use the wide shot here.");
+      };
+      /** Main is open, and Scarlet's answer made the mix Shorts. */
+      const mixes = async () => {
+        await start([answer]);
+        const switchBranch = async (branch: string) => {
+          useProjectStore.setState(s => ({ current: { ...s.current!, project: { ...s.current!.project, branch } } }));
+          return useProjectStore.getState().current!.project;
+        };
+        await act(async () => useProjectStore.setState(s => ({ switchBranch, loadBranches: async () => {}, current: { ...s.current!,
+          branches: ["main", "Shorts"].map(name => ({ name, head: s.current!.project.head!, settings: s.current!.project.settings })),
+          taskEvents: { [answer.id]: [{ id: "made", taskId: answer.id, type: "log", text: "Made Shorts.", at: answer.createdAt!,
+            data: { kind: "editor_progress", offer: CREATED_MIX_OFFER, branch: "Shorts" } }] },
+        } })));
+      };
+
+      it("goes on when a file is pressed in Media", async () => {
+        await start([answer]);
+        await speak();
+        await click(".simple-tools button.simple-media");
+        const file = useProjectStore.getState().current!.media.find(m => m.kind === "video")!;
+        const card = await vi.waitFor(() => {
+          const button = container.querySelector<HTMLButtonElement>(`button[aria-label="Take notes on ${file.name}"]`);
+          if (!button) throw new Error("Media is still opening");
+          return button;
+        }, { timeout: 60_000 });
+        await act(async () => card.click());
+        expect(container.querySelector(".notes-mode-head")).toBeNull();
+        await finish();
+      });
+
+      it.each([
+        ["another mix", '.version-row-select[aria-checked="false"]'], ["New mix…", ".version-new-btn"],
+        ["the open mix's delete", '[aria-label="Delete Main"]'], ["a reply's link to a mix", panel + " button.created-mix-card"],
+      ])("goes on when %s is pressed", async (_, button) => {
+        await mixes();
+        await speak();
+        if (!button.startsWith(panel)) await click(".version-pill");
+        await click(button);
+        expect(document.querySelector("dialog")).toBeNull();
+        await finish();
+      });
+
+      it("doesn't keep the mix from changing when it is spoken in the box for new edits, which stays", async () => {
+        await mixes();
+        await click('[aria-label="Talk to Scarlet"]');
+        await click(".version-pill");
+        await click('.version-row-select[aria-checked="false"]');
+        expect(useProjectStore.getState().current!.project.branch).toBe("Shorts");
+        expect(useUiStore.getState().speaking).toBe(true);
+      });
     });
 
     it("keeps an answer in review while a different edit runs and after it saves", async () => {
@@ -1594,6 +2110,643 @@ describe("the workspace and its column of edits", () => {
     } finally {
       useHostsStore.setState(oldHosts, true);
     }
+  });
+
+  describe("a message beside an open edit and its conversation", () => {
+    const changeId = "chg_approved_2";
+    const opening = Task.parse({ id: "opening", projectId: PRJ, kind: "edit", agent: "claude", instruction: "Polish the opening",
+      createdBy: { type: "human", name: "Editor" }, state: "done", changeIds: [changeId], summary: "Added music and captions.",
+      createdAt: "2026-11-24T10:00:00.000Z" });
+    const captions = { threadId: opening.id, changeId, editIndex: 1, time: 4, end: 6 };
+    const music = { changeId, spot: 0, label: "Music", range: { start: 0, end: 2 }, previous: [], check: "Check level." };
+    const listed = [music, { changeId, spot: 1, label: "Captions", range: { start: 4, end: 6 }, previous: [], check: "Check spelling." }];
+    const asks = (extra: Partial<Task> = {}) => Task.parse({ ...opening, id: "asks", instruction: "Make the captions pop",
+      state: "waiting_for_user", question: "Which colour should they be?", questionAt: "2026-11-24T10:31:00.000Z", context: captions,
+      changeIds: [], summary: null, createdAt: "2026-11-24T10:30:00.000Z", startedAt: "2026-11-24T10:30:01.000Z", ...extra });
+    const ideas = (extra: Partial<Task> = {}) => Task.parse({ ...opening, id: "ideas", instruction: "Try some titles",
+      changeIds: ["titles"], summary: null, createdAt: "2026-11-24T10:20:00.000Z", ...extra });
+    const goneFrom = { question: null, questionAt: undefined, questionChoices: undefined };
+    const answeredElsewhere = { ...goneFrom, state: "running" as const };
+    const stopped = { ...goneFrom, state: "cancelled" as const, finishedAt: "2026-11-24T10:33:00.000Z" };
+    const oldHosts = useHostsStore.getState(), oldPlayer = usePlayerStore.getState();
+    const oldFiles = useAttachmentsStore.getState(), oldMarks = usePictureMarksStore.getState();
+    afterEach(() => act(async () => {
+      useHostsStore.setState(oldHosts, true);
+      usePlayerStore.setState(oldPlayer, true);
+      useAttachmentsStore.setState(oldFiles, true);
+      usePictureMarksStore.setState(oldMarks, true);
+    }));
+
+    /** The real message box and stores. Only what the engine would answer is made up. */
+    async function open(...tasks: Task[]) {
+      const { db, data } = setupReview();
+      const applied = data.changes.find(c => c.id === changeId)!;
+      const suggested = tasks.find(t => t.id === "ideas");
+      const titles = { ...applied, id: "titles", taskId: "ideas", threadId: suggested?.context.threadId ?? "ideas", state: "ready" as const,
+        intent: "suggestion" as const, fromVersion: data.project.head!, toVersion: "after", description: "Try new titles", timelineEdits: undefined };
+      vi.mocked(api.threadEdits).mockImplementation(async (_project, id) => ({ version: data.project.head!, edits: id === opening.id ? listed : [] }));
+      vi.spyOn(api, "timeline").mockImplementation(async (_project, version = "head") => ({ timeline: { ...data.timeline!, version } }));
+      vi.spyOn(api, "transcript").mockImplementation(async mediaId => {
+        const transcript = db.transcripts[mediaId];
+        if (!transcript) throw new Error("No transcript");
+        return transcript as never;
+      });
+      vi.spyOn(api, "uploadAttachment").mockResolvedValue({ attachment: { id: "att_ref", name: "reference.png", size: 8 } });
+      vi.spyOn(api, "createTask").mockImplementation(async (_project, body) => ({ task: { ...opening, id: "sent", state: "queued",
+        instruction: body.instruction, context: body.context, changeIds: [], summary: null, createdAt: "2026-11-24T10:40:00.000Z" } }) as never);
+      vi.spyOn(api, "createNote").mockResolvedValue({ note: db.notes[0]! } as never);
+      vi.spyOn(api, "answerTask").mockImplementation(async id => ({ task: { ...tasks.find(t => t.id === id)!, ...goneFrom, state: "queued" } }) as never);
+      vi.spyOn(api, "reviseChange").mockResolvedValue({ change: { ...titles, state: "revising" }, note: db.notes[0]!,
+        task: { ...opening, id: "sent", kind: "revise", state: "queued", changeIds: [], summary: null } } as never);
+      useHostsStore.setState({ hosts: db.hosts });
+      useProjectStore.setState({ current: { ...data, tasks: [opening, ...tasks], changes: suggested ? [applied, titles] : [applied], notes: [] } });
+      await act(async () => root.render(<MemoryRouter initialEntries={["/?transcript=1"]}><SimpleWorkspace /></MemoryRouter>));
+    }
+
+    const panel = () => container.querySelector<HTMLElement>("#conversation-panel")!;
+    const shown = (selector: string) => [...container.querySelectorAll<HTMLElement>(selector)].filter(el => !el.closest("[hidden]"));
+    const press = (el: HTMLElement | null | undefined) => act(async () => el!.click());
+    const box = () => shown(".composer-input textarea")[0] as HTMLTextAreaElement;
+    const type = (words: string) => act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(box(), words);
+      box().dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    const send = () => press(shown(".composer-send")[0]);
+    const tag = () => shown(".composer-aim-line")[0]?.textContent ?? "";
+    const files = () => shown(".composer-files")[0]?.textContent ?? "";
+    const openCard = (edit = "Captions") => press(shown("button.simple-edit").find(b => b.textContent!.includes(edit)));
+    // An edit Scarlet is at work on, or asks about, has its line among the conversations.
+    const openChat = (edit = "Captions") => press(shown(`.edit-conversation button[aria-label*="${edit}"]`)[0] ?? shown(".conversation-row")[0]);
+    const back = () => press(container.querySelector<HTMLElement>(".simple-header .conversation-back"));
+    const change = (id: string, extra: Partial<Task>) => act(async () => useProjectStore.setState(s => ({ current: { ...s.current!,
+      tasks: s.current!.tasks.map(t => t.id === id ? { ...t, ...extra } : t) } })));
+    /** A new version of the video lands, on which the request's edits are these, or can't be read. */
+    async function saved(version: string, edits: typeof listed | Error) {
+      vi.mocked(api.threadEdits).mockImplementation(async (_project, id) => {
+        if (edits instanceof Error) throw edits;
+        return { version, edits: id === opening.id ? edits : [] };
+      });
+      await act(async () => useProjectStore.setState(s => ({ current: { ...s.current!, project: { ...s.current!.project, head: version }, timeline: { ...s.current!.timeline!, version } } })));
+      await act(async () => {});
+    }
+    const quote = (words: string) => act(async () => useUiStore.setState({ replyQuote: words }));
+    const addPicture = () => act(async () => useAttachmentsStore.getState().add(PRJ, [new File(["png"], "reference.png", { type: "image/png" })]));
+    const key = (name: string) => act(async () => {
+      (document.activeElement as HTMLElement | null)?.blur();
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: name, bubbles: true, cancelable: true }));
+    });
+    /** Picks the word spoken at this time in the Transcript and presses Ask about this. */
+    async function askAbout(time: string) {
+      const word = await vi.waitFor(() => {
+        const found = [...container.querySelectorAll<HTMLElement>(".simple-transcript [data-w]")].find(w => w.title.startsWith(time));
+        if (!found) throw new Error(`No word at ${time}`);
+        return found;
+      }, { timeout: 120_000 });
+      await act(async () => word.dispatchEvent(new MouseEvent("dblclick", { bubbles: true })));
+      await press(shown(".transcript-ask-btn").find(b => b.textContent!.includes("Ask about this")));
+    }
+    async function markStretch(from: number, to: number) {
+      const slider = container.querySelector<HTMLElement>(".timeline-slider")!;
+      slider.getBoundingClientRect = () => new DOMRect(0, 0, 100 * Number(slider.getAttribute("aria-valuemax")), 40);
+      const pointer = (type: string, at: number) => new PointerEvent(type, { bubbles: true, button: 0, isPrimary: true, pointerId: 1, clientX: 100 * at });
+      await act(async () => {
+        container.querySelector(".timeline-range-zone")!.dispatchEvent(pointer("pointerdown", from));
+        document.dispatchEvent(pointer("pointermove", to));
+        document.dispatchEvent(pointer("pointerup", to));
+      });
+    }
+    const sentToCaptions = (instruction: string, more: object = {}) => expect.objectContaining({ instruction,
+      context: expect.objectContaining({ threadId: opening.id, changeId, editIndex: 1, ...more }) });
+    const wentToCaptions = (instruction: string, more: object = {}) =>
+      expect(api.createTask).toHaveBeenCalledExactlyOnceWith(PRJ, sentToCaptions(instruction, more));
+
+    it.each([["R", false], ["the card’s Revise", false], ["R", true]] as const)(
+      "revises a suggestion opened from its conversation with %s (another request asking something: %s)", async (how, asking) => {
+        await open(ideas(), ...asking ? [asks({ context: {} })] : []);
+        await press(shown(".conversation-row").find(r => r.textContent!.includes("titles")));
+        await press(panel().querySelector<HTMLElement>(".simple-suggest"));
+        if (how === "R") await key("r");
+        else await press(shown(".edit-card button").find(b => b.textContent!.includes("Revise")));
+        expect(panel().hidden).toBe(true);
+        expect(shown(".simple-target")[0]?.textContent).toBe("Revising this suggestion");
+        await type("Smaller type");
+        await send();
+        expect(api.reviseChange).toHaveBeenCalledExactlyOnceWith("titles", expect.objectContaining({ text: "Smaller type" }));
+        expect(api.createTask).not.toHaveBeenCalled();
+        expect(api.answerTask).not.toHaveBeenCalled();
+      });
+
+    it("takes the message in the conversation along to the words chosen in its open edit", async () => {
+      await open();
+      await openCard();
+      await openChat();
+      await type("Make this bigger");
+      await askAbout("0:04");
+      expect(panel().hidden).toBe(true);
+      expect(box().value).toBe("Make this bigger");
+      await send();
+      wentToCaptions("Make this bigger", { time: 4.225, end: 4.54, label: "“why”" });
+      expect(Object.values(useUiStore.getState().savedDrafts).map(d => d.agentDraft).filter(Boolean)).toEqual([]);
+    });
+
+    it.each(["on", "taken off"])("starts a new edit about words chosen outside the open edit, and leaves its conversation’s message there (the edit’s tag %s)", async edit => {
+      await open();
+      await openCard();
+      if (edit === "taken off") await press(shown(".composer-aim-clear")[0]);
+      await openChat();
+      await type("Make this bigger");
+      await askAbout("0:14");
+      expect(panel().hidden).toBe(true);
+      expect(box().value).toBe("");
+      expect(useUiStore.getState().agentContext).toEqual({ version: "ver_3", time: 14.215, end: 14.485, clipIds: ["clip_c"], label: "“is”" });
+      await type("Cut this");
+      await send();
+      expect(api.createNote).toHaveBeenCalledExactlyOnceWith(PRJ, expect.objectContaining({ text: "Cut this", time: 14.215, end: 14.485 }));
+      expect(api.createTask).not.toHaveBeenCalled();
+      await openChat();
+      expect(box().value).toBe("Make this bigger");
+      await send();
+      wentToCaptions("Make this bigger", { time: 4, end: 6 });
+    });
+
+    it("leaves a message typed for the open edit about that edit when words chosen elsewhere start a new one", async () => {
+      await open();
+      await openCard();
+      await type("Make this bigger");
+      await askAbout("0:14");
+      expect(box().value).toBe("");
+      await type("Cut this");
+      await send();
+      expect(api.createNote).toHaveBeenCalledExactlyOnceWith(PRJ, expect.objectContaining({ text: "Cut this", time: 14.215, end: 14.485 }));
+      expect(box().value).toBe("Make this bigger");
+      await send();
+      wentToCaptions("Make this bigger", { time: 4, end: 6 });
+    });
+
+    it("starts a new edit about words chosen elsewhere while a queued request’s words are in the box, and leaves the open edit’s message as it was", async () => {
+      await open(asks({ ...goneFrom, id: "later", instruction: "Use the brand font", state: "queued", startedAt: undefined }));
+      await openCard();
+      await type("Make this bigger");
+      await openChat();
+      await press(shown(".queue-reword")[0]);
+      expect(box().value).toBe("Use the brand font");
+      await askAbout("0:14");
+      expect(panel().hidden).toBe(true);
+      expect(box().value).toBe("");
+      expect(useUiStore.getState().agentContext).toMatchObject({ time: 14.215, end: 14.485, label: "“is”" });
+      await openChat();
+      expect(box().value).toBe("Make this bigger");
+      await send();
+      wentToCaptions("Make this bigger", { time: 4, end: 6 });
+    });
+
+    it("brings the message in the conversation, and its picture, along to the question on the card’s Needs your answer", async () => {
+      await open(asks());
+      await openCard();
+      await openChat();
+      // Its × makes the box a new edit's, and Needs your answer puts it back.
+      await press(shown(".composer-ask-clear")[0]);
+      await openChat();
+      await type("White, with a thin outline");
+      await addPicture();
+      await press(shown(".edit-card button").find(b => b.textContent!.includes("Needs your answer")));
+      expect(panel().hidden).toBe(true);
+      expect(box().value).toBe("White, with a thin outline");
+      expect(files()).toContain("reference.png");
+      await send();
+      expect(api.answerTask).toHaveBeenCalledExactlyOnceWith("asks", "White, with a thin outline", undefined, expect.anything(),
+        expect.objectContaining({ attachments: [expect.objectContaining({ name: "reference.png" })] }));
+    });
+
+    it("keeps the conversation open with a half-typed answer when a time in its question is pressed", async () => {
+      await open(asks({ question: "Should I change them at 0:12 – 0:14 as well?" }));
+      await openCard();
+      await openChat();
+      await type("Yes, but keep the");
+      await press(shown(".composer-ask-text button")[0]);
+      expect(shown(".edit-card")).toEqual([]);
+      expect(panel().hidden).toBe(false);
+      expect(box().value).toBe("Yes, but keep the");
+    });
+
+    it("keeps the conversation of an edit Scarlet is at work on open when the video is moved off the edit", async () => {
+      await open(asks({ ...goneFrom, state: "running" }));
+      await openCard();
+      await openChat();
+      await type("And make it ye");
+      await act(async () => { player.seek(14, true); });
+      expect(panel().hidden).toBe(false);
+      expect(box().value).toBe("And make it ye");
+    });
+
+    it("keeps the conversation open when its suggestion is played over the open edit", async () => {
+      await open(ideas({ context: captions }));
+      await openCard();
+      await openChat();
+      await type("The second one, but");
+      await press(panel().querySelector<HTMLElement>(".simple-suggest"));
+      expect(shown(".edit-card")[0]?.textContent).toContain("titles");
+      expect(panel().hidden).toBe(false);
+      expect(box().value).toBe("The second one, but");
+    });
+
+    it("keeps the conversation open when the edit under it leaves its request’s list", async () => {
+      await open();
+      await openCard();
+      await openChat();
+      await type("And then ma");
+      await saved("ver_4", [music]);
+      expect(shown(".edit-card")).toEqual([]);
+      expect(panel().hidden).toBe(false);
+      expect(box().value).toBe("And then ma");
+    });
+
+    it("keeps the conversation open when the edits can’t be read for a moment and the card under it goes and comes back", async () => {
+      await open();
+      await openCard();
+      await openChat();
+      await type("And then ma");
+      await saved("ver_4", new Error("The engine is restarting."));
+      expect(shown(".edit-card")).toEqual([]);
+      expect(panel().hidden).toBe(false);
+      await saved("ver_5", listed);
+      expect(shown(".edit-card")).toHaveLength(1);
+      expect(panel().hidden).toBe(false);
+      expect(box().value).toBe("And then ma");
+      // The next edit the editor steps to takes its place, as ever.
+      await key("ArrowUp");
+      expect(shown(".edit-card")[0]!.textContent).toContain("Music");
+      expect(panel().hidden).toBe(true);
+    });
+
+    it.each([
+      ["N", { time: 4, end: 6, messageTime: { time: 5, version: "ver_3" } }],
+      ["Shift and a drag on the ruler", { time: 4, end: 6, markedRange: expect.objectContaining({ start: 4, end: 5 }) }],
+      ["Ask about this", { time: 4.225, end: 4.54, label: "“why”" }],
+    ] as const)("keeps a message in an edit’s conversation about that edit after %s", async (how, where) => {
+      await open();
+      await openChat();
+      if (how === "N") {
+        await act(async () => { player.seek(5, true); });
+        await key("n");
+        expect(container.querySelector<HTMLElement>(".timeline-message-time")?.dataset.time).toBe("5");
+      } else if (how === "Ask about this") {
+        await askAbout("0:04");
+        expect(tag()).toContain("Range 0:04.225 – 0:04.540");
+      } else await markStretch(4, 5);
+      expect(panel().hidden).toBe(false);
+      const words = `${box().value}Make this bigger`;
+      await type(words);
+      await send();
+      wentToCaptions(words, where);
+    });
+
+    it("leaves the message about the edit when × takes the chosen words off it", async () => {
+      await open();
+      await openChat();
+      await askAbout("0:04");
+      await press(shown(".composer-aim-clear")[0]);
+      expect(tag()).toBe("");
+      await type("Make this bigger");
+      await send();
+      wentToCaptions("Make this bigger", { time: 4, end: 6 });
+    });
+
+    it("tells Scarlet the frame each message stopped on, also after N in another edit’s conversation", async () => {
+      await open();
+      await openCard();
+      await act(async () => { player.seek(5, true); });
+      await key("n");
+      const bigger = `${box().value}Make this bigger`;
+      await type(bigger);
+      await openChat("Music");
+      await act(async () => { player.seek(1, true); });
+      await key("n");
+      const quieter = `${box().value}Make this quieter`;
+      await type(quieter);
+      await back();
+      await send();
+      wentToCaptions(bigger, { messageTime: { time: 5, version: "ver_3" } });
+      await openChat("Music");
+      await send();
+      expect(api.createTask).toHaveBeenLastCalledWith(PRJ, sentToCaptions(quieter, { editIndex: 0, messageTime: { time: 1, version: "ver_3" } }));
+    });
+
+    it("tells Scarlet the frame a message stopped on, also once words chosen elsewhere took the box to a new edit and back", async () => {
+      await open();
+      await openCard();
+      await act(async () => { player.seek(5, true); });
+      await key("n");
+      const bigger = `${box().value}Make this bigger`;
+      await type(bigger);
+      await askAbout("0:14");
+      expect(box().value).toBe("");
+      await openCard();
+      expect(box().value).toBe(bigger);
+      await send();
+      wentToCaptions(bigger, { messageTime: { time: 5, version: "ver_3" } });
+    });
+
+    it("tells Scarlet the frame only with the message it was picked for", async () => {
+      await open();
+      await openCard();
+      await press(shown(".edit-card button").find(b => b.textContent!.startsWith("Keep")));
+      await press(shown("button").find(b => b.textContent!.startsWith("Done")));
+      await openCard();
+      await act(async () => { player.seek(5, true); });
+      await key("n");
+      const bigger = `${box().value}Make this bigger`;
+      await type(bigger);
+      await send();
+      wentToCaptions(bigger, { messageTime: { time: 5, version: "ver_3" } });
+      await type("And quieter");
+      await send();
+      expect(api.createTask).toHaveBeenLastCalledWith(PRJ, sentToCaptions("And quieter"));
+      expect(vi.mocked(api.createTask).mock.lastCall![1].context).not.toHaveProperty("messageTime");
+    });
+
+    it("keeps the message in its conversation when words in that edit’s passage are chosen over another edit’s card", async () => {
+      await open();
+      await openCard("Music");
+      await openChat();
+      await type("Make this bigger");
+      await askAbout("0:04");
+      expect(panel().hidden).toBe(false);
+      expect(box().value).toBe("Make this bigger");
+      expect(tag()).toContain("Range 0:04.225 – 0:04.540");
+      await send();
+      wentToCaptions("Make this bigger", { time: 4.225, end: 4.54, label: "“why”" });
+    });
+
+    const quoted = "Make this bigger\n\nFrom Scarlet’s reply\n> They sit at the bottom.";
+    it("keeps a message with a quote in its conversation, and gives it the words chosen in the open edit", async () => {
+      await open();
+      await openCard();
+      await openChat();
+      await type("Make this bigger");
+      await quote("They sit at the bottom.");
+      await askAbout("0:04");
+      expect(panel().hidden).toBe(false);
+      expect(shown(".reply-quote")).toHaveLength(1);
+      expect(box().value).toBe("Make this bigger");
+      await send();
+      wentToCaptions(quoted, { time: 4.225, end: 4.54, label: "“why”" });
+    });
+
+    it.each(["words are chosen in another edit that is open", "Needs your answer is pressed on the open edit"])("leaves a message with a quote in its conversation as it was when %s", async how => {
+      const asking = how.startsWith("Needs");
+      await open(...asking ? [asks()] : []);
+      await openCard(asking ? "Captions" : "Music");
+      // Its × makes the box a new edit's, and Needs your answer puts it back.
+      if (asking) await press(shown(".composer-ask-clear")[0]);
+      await openChat(asking ? "Music" : "Captions");
+      await type("Make this bigger");
+      await quote("They sit at the bottom.");
+      if (asking) await press(shown(".edit-card button").find(b => b.textContent!.includes("Needs your answer")));
+      else await askAbout("0:01");
+      expect(panel().hidden).toBe(true);
+      expect(box().value).toBe("");
+      await openChat(asking ? "Music" : "Captions");
+      expect(box().value).toBe("Make this bigger");
+      await send();
+      expect(api.createTask).toHaveBeenCalledExactlyOnceWith(PRJ, sentToCaptions(quoted, asking ? { editIndex: 0, time: 0, end: 2 } : { time: 4, end: 6 }));
+    });
+
+    it("takes the picture along with the words that ask about the open edit", async () => {
+      await open();
+      await addPicture();
+      await type("Make it look like this picture");
+      await openCard();
+      await askAbout("0:04");
+      expect(box().value).toBe("Make it look like this picture");
+      expect(files()).toContain("reference.png");
+      await send();
+      wentToCaptions("Make it look like this picture", { attachments: [expect.objectContaining({ name: "reference.png" })] });
+    });
+
+    /** The next file waits until the test says it is in, or can’t be added. */
+    function slowUpload(added: boolean) {
+      let finish!: () => void;
+      vi.mocked(api.uploadAttachment).mockImplementation(() => new Promise((resolve, reject) => {
+        finish = () => added ? resolve({ attachment: { id: "att_ref", name: "reference.png", size: 8 } }) : reject(new Error("The disk is full."));
+      }));
+      return async () => { await act(async () => finish()); await act(async () => {}); };
+    }
+    const sentPicture = (more: object = {}) => expect.objectContaining({ instruction: "Make it look like this picture",
+      context: expect.objectContaining({ ...more, attachments: [expect.objectContaining({ name: "reference.png" })] }) });
+
+    it.each([true, false])("leaves a message on its way out where it was sent from when words are chosen in the open edit, and sends it only with its picture (added: %s)", async added => {
+      await open();
+      const finish = slowUpload(added);
+      await addPicture();
+      await type("Make it look like this picture");
+      await openCard();
+      await send();
+      await askAbout("0:04");
+      // The box is free for what the editor has to say about those words.
+      expect([box().value, files()]).toEqual(["", ""]);
+      await type("And bigger");
+      await finish();
+      expect(box().value).toBe("And bigger");
+      if (added) {
+        expect(api.createTask).toHaveBeenCalledExactlyOnceWith(PRJ, sentPicture());
+        await send();
+        expect(api.createTask).toHaveBeenLastCalledWith(PRJ, sentToCaptions("And bigger", { time: 4.225, end: 4.54, label: "“why”" }));
+        expect(vi.mocked(api.createTask).mock.lastCall![1].context).not.toHaveProperty("attachments");
+        expect(Object.values(useAttachmentsStore.getState().byProject).flat()).toEqual([]);
+        return;
+      }
+      expect(api.createTask).not.toHaveBeenCalled();
+      // It is back, about what it was, with the file that couldn’t be added, once the edit closes.
+      await type("");
+      await key("Escape");
+      expect(box().value).toBe("Make it look like this picture");
+      expect(files()).toContain("The disk is full.");
+      expect(tag()).not.toContain("Range");
+    });
+
+    it.each([true, false])("keeps a conversation open while its message is on its way out, with the words chosen in its open edit for the next one (added: %s)", async added => {
+      await open();
+      const finish = slowUpload(added);
+      await openCard();
+      await openChat();
+      await addPicture();
+      await type("Make it look like this picture");
+      await send();
+      await askAbout("0:04");
+      expect(panel().hidden).toBe(false);
+      await finish();
+      expect(tag()).toContain("Range 0:04.225 – 0:04.540");
+      if (!added) {
+        expect(api.createTask).not.toHaveBeenCalled();
+        expect(box().value).toBe("Make it look like this picture");
+        expect(files()).toContain("The disk is full.");
+        return;
+      }
+      expect(api.createTask).toHaveBeenCalledExactlyOnceWith(PRJ, sentPicture({ changeId, editIndex: 1, time: 4, end: 6 }));
+      expect([box().value, files()]).toEqual(["", ""]);
+      await type("And bigger");
+      await send();
+      expect(api.createTask).toHaveBeenLastCalledWith(PRJ, sentToCaptions("And bigger", { time: 4.225, end: 4.54, label: "“why”" }));
+      expect(vi.mocked(api.createTask).mock.lastCall![1].context).not.toHaveProperty("attachments");
+    });
+
+    it.each([["answered in another window", answeredElsewhere], ["stopped", stopped]] as const)(
+      "takes an answer’s picture along to a new edit when its question is %s", async (_how, now) => {
+        await open(asks({ context: {} }));
+        await addPicture();
+        await type("Use this one");
+        await change("asks", now);
+        expect(box().value).toBe("Use this one");
+        expect(files()).toContain("reference.png");
+        await send();
+        expect(api.createTask).toHaveBeenCalledExactlyOnceWith(PRJ, expect.objectContaining({ instruction: "Use this one",
+          context: expect.objectContaining({ attachments: [expect.objectContaining({ name: "reference.png" })] }) }));
+      });
+
+    it.each([["answered in another window", answeredElsewhere], ["stopped", stopped]] as const)(
+      "keeps an answer being written in a conversation in its box when the question is %s", async (_how, now) => {
+        await open(asks());
+        await openChat();
+        await addPicture();
+        await type("White, with a thin outline");
+        await change("asks", now);
+        expect(shown(".composer-ask-text")).toEqual([]);
+        expect(box().value).toBe("White, with a thin outline");
+        expect(files()).toContain("reference.png");
+        // The next key is still the message's, not Keep or Reject on a card.
+        expect(document.activeElement).toBe(box());
+        await send();
+        wentToCaptions("White, with a thin outline", { attachments: [expect.objectContaining({ name: "reference.png" })] });
+        expect(box().value).toBe("");
+      });
+
+    it.each([["a stretch is marked", "stopped", stopped], ["a stretch is marked", "answered in another window", answeredElsewhere],
+      ["a message is typed", "stopped", stopped]] as const)(
+      "takes an answer along to words chosen elsewhere when %s in another edit’s conversation and its question is %s meanwhile", async (what, _how, now) => {
+        await open(asks({ context: {} }));
+        await type("White, with a thin outline");
+        await openCard("Music");
+        await openChat("Music");
+        if (what === "a stretch is marked") await markStretch(4, 5);
+        else await type("And louder");
+        await change("asks", now);
+        await askAbout("0:14");
+        expect(panel().hidden).toBe(true);
+        expect(box().value).toBe("White, with a thin outline");
+        await send();
+        expect(api.createNote).toHaveBeenCalledExactlyOnceWith(PRJ, expect.objectContaining({ text: "White, with a thin outline", time: 14.215, end: 14.485 }));
+        expect(Object.values(useUiStore.getState().savedDrafts).map(d => d.agentDraft)).not.toContain("White, with a thin outline");
+      });
+
+    it.each([false, true])("has a revision of an edit Scarlet asks about in the box again after another edit’s conversation (a stretch marked there: %s)", async marked => {
+      await open(asks());
+      await openCard();
+      await askAbout("0:04");
+      await type("Make this bigger");
+      await openChat("Music");
+      if (marked) await markStretch(4, 5);
+      await back();
+      expect(box().value).toBe("Make this bigger");
+      await send();
+      wentToCaptions("Make this bigger", { time: 4.225, end: 4.54, label: "“why”" });
+    });
+
+    it("leaves a revision with its edit when Scarlet’s question about it goes and words chosen elsewhere start a new edit from another conversation", async () => {
+      await open(asks());
+      await openCard();
+      await askAbout("0:04");
+      await type("Make this bigger");
+      await openChat("Music");
+      await change("asks", stopped);
+      await askAbout("0:14");
+      expect(box().value).toBe("");
+      await openCard();
+      expect(box().value).toBe("Make this bigger");
+    });
+
+    it("keeps an answer left in a closed conversation for when it is open again, after the words written there before it", async () => {
+      await open();
+      await openChat();
+      await type("Also add a title.");
+      await act(async () => useProjectStore.setState(s => ({ current: { ...s.current!, tasks: [...s.current!.tasks, asks()] } })));
+      await press(panel().querySelector<HTMLElement>(".conversation-pending"));
+      expect(box().value).toBe("");
+      await type("White, with a thin outline");
+      await back();
+      await change("asks", stopped);
+      await openChat();
+      expect(box().value).toBe("Also add a title. White, with a thin outline");
+    });
+
+    it.each(["a conversation", "the chat"])("keeps the words in the box when one of the answers Scarlet offered is pressed in %s, and sends the picture once", async where => {
+      await open(asks({ questionChoices: ["White", "Yellow"], ...(where === "the chat" && { context: {} }) }));
+      if (where === "a conversation") await openChat();
+      await addPicture();
+      await type("Also add a title at the start");
+      await press(shown(".composer-ask-choice").find(b => b.textContent!.includes("White")));
+      expect(api.answerTask).toHaveBeenCalledExactlyOnceWith("asks", "White", undefined, expect.anything(),
+        expect.objectContaining({ attachments: [expect.objectContaining({ name: "reference.png" })] }));
+      expect(shown(".composer-ask-text")).toEqual([]);
+      expect(box().value).toBe("Also add a title at the start");
+      expect(files()).toBe("");
+    });
+
+    it.each([["pressed", "a conversation"], ["pressed", "the chat"], ["typed", "a conversation"], ["typed", "the chat"]] as const)(
+      "sends a stretch marked on the ruler with an answer %s in %s, and the next message without it", async (how, where) => {
+        await open(asks({ questionChoices: ["White", "Yellow"], ...(where === "the chat" && { context: {} }) }));
+        if (where === "a conversation") await openChat();
+        await markStretch(2, 5);
+        expect(box().value).toBe("0:02 – 0:05 ");
+        if (how === "pressed") await press(shown(".composer-ask-choice").find(b => b.textContent!.includes("White")));
+        else {
+          await type("0:02 – 0:05 White");
+          await send();
+        }
+        expect(api.answerTask).toHaveBeenCalledExactlyOnceWith("asks", how === "pressed" ? "At 0:02 – 0:05 — White" : "0:02 – 0:05 White",
+          undefined, expect.anything(), expect.anything());
+        expect([box().value, container.querySelector(".timeline-range")]).toEqual(["", null]);
+        await type("Add a title at the start");
+        await send();
+        const { instruction, context } = vi.mocked(api.createTask).mock.lastCall![1];
+        expect(instruction).toBe("Add a title at the start");
+        expect(context).not.toHaveProperty("markedRange");
+      });
+
+    it("goes on recording an answer in a conversation when its question goes, and puts the words in the box", async ({ onTestFinished }) => {
+      class TestRecorder {
+        static isTypeSupported() { return true; }
+        state = "inactive";
+        mimeType = "audio/webm";
+        onstop?: () => void;
+        ondataavailable?: (event: { data: Blob }) => void;
+        start() { this.state = "recording"; }
+        stop() {
+          this.state = "inactive";
+          this.ondataavailable?.({ data: new Blob(["voice"]) });
+          this.onstop?.();
+        }
+      }
+      setMicWarmMs(0);
+      vi.stubGlobal("MediaRecorder", TestRecorder);
+      Object.defineProperty(navigator, "mediaDevices", { configurable: true,
+        value: { getUserMedia: async () => ({ getTracks: () => [{ stop() {} }] }) } });
+      onTestFinished(() => { Reflect.deleteProperty(navigator, "mediaDevices"); });
+      vi.spyOn(api, "speechToText").mockResolvedValue({ text: "White, with a thin outline." });
+      await open(asks());
+      await openChat();
+      await press(shown('[aria-label="Talk to Scarlet"]')[0]);
+      expect(useUiStore.getState().speaking).toBe(true);
+      await change("asks", answeredElsewhere);
+      expect(useUiStore.getState().speaking).toBe(true);
+      // Long enough to be a message and not a slip of the finger.
+      const now = performance.now.bind(performance);
+      vi.spyOn(performance, "now").mockImplementation(() => now() + 1000);
+      await press(shown(".mic-stop")[0]);
+      expect(box().value).toBe("White, with a thin outline.");
+      await send();
+      wentToCaptions("White, with a thin outline.");
+    });
   });
 
   it("offers chat for every edit and marks only the one waiting for an answer", async () => {
@@ -3047,7 +4200,7 @@ describe("the workspace and its column of edits", () => {
         await act(async () => {});
         return workingItems().find(li => li.textContent?.includes("Safe music bed"))?.querySelector(".review-work-step")?.textContent;
       };
-      expect(await queuedWord({ ...queuedTask, retryAfter: "2026-11-26T10:03:00.000Z" })).toBe("Reconnecting…");
+      expect(await queuedWord({ ...queuedTask, retryAfter: new Date(Date.now() + 60_000).toISOString() })).toBe("Reconnecting…");
       expect(await queuedWord(queuedTask)).toBe("Waiting for an agent");
 
       // 3) Pausing project editing marks the queued row paused while keeping the running row spinning.
@@ -3241,6 +4394,46 @@ describe("the workspace and its column of edits", () => {
     await act(async () => keepBtn.click());
     await act(async () => {});
     expect(keepSpy).toHaveBeenCalledTimes(2);
+  });
+
+  it("sends each shot of a B-roll section once on Reject when another request flagged one, and again where they are if the video just changed", async () => {
+    const { db, data } = setupReview();
+    const applied = db.changes.find(c => c.id === "chg_approved_2")!;
+    // Two requests laid a shot each, back to back, and a third checked the whole video and flagged the second.
+    const shot = (name: string) => ({ ...applied, id: `chg_${name}`, taskId: `task_${name}`, threadId: undefined, noteIds: [], timelineEdits: undefined, appliedVersion: data.project.head! });
+    const changes = [shot("launch"), { ...shot("flight"), flags: [{ spot: 0, check: "It shows the plane twice.", taskId: "task_check", at: "2026-11-26T10:20:00.000Z" }] }];
+    const tasks = ["launch", "flight", "check"].map((name, i) => Task.parse({ id: `task_${name}`, projectId: PRJ, kind: "edit", agent: "claude", instruction: name, state: "done",
+      createdBy: { type: "human", name: "Editor" }, changeIds: name === "check" ? [] : [`chg_${name}`], createdAt: `2026-11-26T10:0${i}:00.000Z` }));
+    const requests = buildThreads({ changes, tasks, notes: [] });
+    const footage = { id: "med_plane", kind: "video" as const, name: "Plane.mp4", path: "media/plane.mp4", hash: "plane", duration: 30, source: { url: "https://example.com/plane", capturedAt: "2026-11-26T00:00:00Z" } };
+    const timeline = { ...data.timeline!, tracks: [...data.timeline!.tracks, { ...makeTrack("video", "B-roll", "v_broll"), clips: [
+      makeMediaClip(footage.id, 0, 4, 10, { id: "clip_launch", volume: 0 }), makeMediaClip(footage.id, 8, 12, 14, { id: "clip_flight", volume: 0 })] }] };
+    let later = 0;
+    const launch = () => ({ changeId: "chg_launch", spot: 0, label: "Launch rail", range: { start: 10 + later, end: 14 + later }, kind: "broll" as const, previous: [] });
+    const flight = () => ({ changeId: "chg_flight", spot: 0, label: "Lifts off", range: { start: 14 + later, end: 18 + later }, kind: "broll" as const, previous: [] });
+    const lists: Record<string, () => object[]> = { task_launch: () => [launch()], task_flight: () => [flight()],
+      task_check: () => [{ ...flight(), check: "It shows the plane twice.", elsewhere: true }] };
+    vi.spyOn(api, "threadEdits").mockImplementation(async (_projectId, threadId) => ({
+      version: useProjectStore.getState().current!.project.head!, edits: lists[requests.find(t => t.id === threadId)!.tasks[0]!.id]!() as never }));
+    const rejectEdits = vi.fn().mockImplementationOnce(async () => {
+      // Another edit landed just before, and moved everything on by a second.
+      later = 1;
+      useProjectStore.setState(s => ({ current: { ...s.current!, project: { ...s.current!.project, head: "ver_moved_on" } } }));
+      throw new ScarletApiError(409, "cut_changed", "The video changed. Try again.");
+    }).mockResolvedValue("ver_rejected");
+    const createTask = vi.fn();
+    useProjectStore.setState({ current: { ...data, timeline, media: [...data.media, footage], changes, tasks }, rejectEdits, createTask });
+    await act(async () => root.render(<MemoryRouter><SimpleWorkspace /></MemoryRouter>));
+    await act(async () => {});
+    const rows = [...container.querySelectorAll<HTMLButtonElement>('.review-rail-list ol[aria-label="Edits that need you"] > li > button')];
+    expect(rows.map(row => row.querySelector(".review-poster-meta")?.textContent)).toEqual(["0:10 · B-roll"]);
+    await act(async () => rows[0]!.click());
+    await act(async () => {});
+    await act(async () => container.querySelector<HTMLButtonElement>(".edit-card-reject")!.click());
+    await act(async () => {});
+    const sent = rejectEdits.mock.calls.map(([, version, edits]) => [version, edits.map((e: { label: string; range: { start: number } }) => [e.label, e.range.start])]);
+    expect(sent).toEqual([[data.project.head, [["Launch rail", 10], ["Lifts off", 14]]], ["ver_moved_on", [["Launch rail", 11], ["Lifts off", 15]]]]);
+    expect(createTask).not.toHaveBeenCalled();
   });
 
   it("keeps single-edit revisions visible in chronological order in the chat with target headers while queued, working, and done", async () => {
@@ -4991,6 +6184,39 @@ describe("the workspace and its column of edits", () => {
     } finally {
       useHostsStore.setState(prevHosts, true);
     }
+  });
+
+  it("keeps a cut opened from Working open when a minute came out ahead of it, until the editor goes elsewhere", async () => {
+    const { db, data } = setupReview();
+    // A pass took a minute out at 0:20 and three seconds at 3:00. An open cut plays on the version before the pass,
+    // where the second one is a minute later than on the video as it runs now.
+    const before = { ...data.timeline!, version: "before_pass",
+      tracks: [{ ...makeTrack("video", "Main", "v1"), clips: [makeMediaClip(data.media[0]!.id, 0, 300, 0, { id: "clip_long" })] }] };
+    const after = { ...applyOps(before, [{ op: "rippleDelete", start: 180, end: 183 }, { op: "rippleDelete", start: 20, end: 80 }]), version: data.project.head! };
+    const request = { projectId: PRJ, kind: "edit", agent: "claude", createdBy: { type: "human", name: "Editor" } };
+    const cutting = Task.parse({ ...request, id: "task_pass", instruction: "Clean up the dialogue", state: "done", changeIds: ["chg_pass"], createdAt: "2026-12-01T10:00:00.000Z" });
+    const revising = Task.parse({ ...request, id: "task_revise", instruction: "Leave more of a pause", state: "running", createdAt: "2026-12-01T10:05:00.000Z",
+      startedAt: "2026-12-01T10:05:01.000Z", context: { changeId: "chg_pass", editIndex: 1, threadId: cutting.id, message: "Leave more of a pause" } });
+    const pass = { ...db.changes[0]!, id: "chg_pass", taskId: cutting.id, state: "approved" as const, fromVersion: before.version, toVersion: after.version, createdAt: "2026-12-01T10:01:00.000Z" };
+    useHostsStore.setState({ hosts: db.hosts });
+    useProjectStore.setState({ current: { ...data, timeline: after, changes: [pass], tasks: [cutting, revising] } });
+    vi.spyOn(api, "timeline").mockImplementation(async (_, version) => ({ timeline: version === before.version ? before : after }));
+    vi.spyOn(api, "threadEdits").mockResolvedValue({ version: after.version, edits: [
+      { changeId: pass.id, spot: 0, label: "Long tangent", kind: "cut", range: { start: 20, end: 20 }, at: 20, previous: [], beforeCut: { version: before.version, removed: { start: 20, end: 80 } } },
+      { changeId: pass.id, spot: 1, label: "Second pause", kind: "cut", range: { start: 120, end: 120 }, at: 120, previous: [], beforeCut: { version: before.version, removed: { start: 180, end: 183 } } },
+    ] });
+    await act(async () => root.render(<MemoryRouter><SimpleWorkspace /></MemoryRouter>));
+    await act(async () => {});
+    const row = () => [...container.querySelectorAll<HTMLButtonElement>('.review-sec-body[aria-label="Working"] button.simple-edit')].find(b => b.textContent?.includes("Second pause"))!;
+    await act(async () => row().click());
+    // Scarlet put the player on the cut itself, which isn't the editor going elsewhere.
+    await vi.waitFor(async () => { await act(async () => {}); expect(usePlayerStore.getState().time).toBe(178); });
+    expect(row().getAttribute("aria-current")).toBe("true");
+    // Neither is a press just past its join. Another part of the video is.
+    await act(async () => player.seek(185, true));
+    expect(row().getAttribute("aria-current")).toBe("true");
+    await act(async () => player.seek(120, true));
+    expect(row().getAttribute("aria-current")).toBeNull();
   });
 
   it("lets the editor click a question's section or subject to highlight and play it on the timeline without losing the question", async () => {

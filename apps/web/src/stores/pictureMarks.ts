@@ -42,6 +42,8 @@ interface PictureMarksState {
   undo(draftKey: string): void;
   /** Take every mark off, and the frame with them. */
   clear(draftKey: string): void;
+  /** Take a draft's marked frame to another draft, with the message it is on. A message carries one, so a draft that has its own keeps that. */
+  move(from: string, to: string): void;
 }
 
 const savedFrame = PictureMarks.omit({ attachmentId: true }).extend({
@@ -109,6 +111,12 @@ export const usePictureMarksStore = create<PictureMarksState>((set, get) => ({
     byProject: { ...state.byProject, [draftKey]: undefined },
     past: { ...state.past, [draftKey]: undefined },
   })),
+  move: (from, to) => set(state => {
+    const frame = state.byProject[from];
+    if (from === to || !frame?.marks.length || state.byProject[to]?.marks.length) return {};
+    return { byProject: { ...state.byProject, [from]: undefined, [to]: frame },
+      past: { ...state.past, [from]: undefined, [to]: state.past[from] } };
+  }),
 }));
 
 /** How many marks one frame takes, as the engine takes them. */

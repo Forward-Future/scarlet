@@ -8,6 +8,7 @@ import {
   GESTURE_KEYWORDS,
   isBuiltInPreset,
   isMacPlatform,
+  keyLeftFor,
   modifierLabel,
   TIMELINE_MODIFIERS,
   presetBase,
@@ -167,6 +168,8 @@ export function ShortcutsSettings({ revealAction }: { revealAction?: string }) {
       if (isComposing(e) || (e.target instanceof Element && e.target.closest("dialog[open]"))) return;
       e.preventDefault();
       e.stopPropagation();
+      // The press that started the recording, still held down.
+      if (e.repeat) return;
       if (e.key === "Escape") {
         setRecordingId(null);
         setNotice(null);
@@ -447,6 +450,8 @@ export function ShortcutsSettings({ revealAction }: { revealAction?: string }) {
                           aria-label={isRecording ? `Press new shortcut for ${what}` : `Change shortcut for ${what}`}
                           aria-pressed={isRecording}
                           title={isRecording ? "Press keys, or Esc to cancel" : "Click to change shortcut"}
+                          // Held after it was picked, Space or Enter would press the button and record again.
+                          onKeyDown={e => { if (e.repeat && (e.key === " " || e.key === "Enter")) e.preventDefault(); }}
                           onClick={() => {
                             setRecordingId(cur => (cur === action.id ? null : action.id));
                             setNotice(null);
@@ -474,7 +479,7 @@ export function ShortcutsSettings({ revealAction }: { revealAction?: string }) {
                         <div className="shortcuts-notice-actions">
                           {rowNotice.kind === "conflict" && rowNotice.conflictId && rowNotice.binding && (
                             <>
-                              {bindings[action.id] !== null && (
+                              {keyLeftFor(bindings, action.id, rowNotice.conflictId) !== null && (
                                 <button
                                   type="button"
                                   className="btn-primary shortcuts-inline-btn"

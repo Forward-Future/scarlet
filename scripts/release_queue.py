@@ -174,13 +174,24 @@ def discover():
         cursor = page["pageInfo"]["endCursor"]
 
 
+def newest(runs, name):
+    # Reopening a PR runs its workflow again on the same commit, in a suite of its own. The
+    # newest suite decides, as on GitHub. Suite ids follow that order. Run ids don't.
+    # A job that waits for others isn't listed at first. Its earlier success must not stand in
+    # for it, so the newest suite is the last to repeat anything that ran beside the check.
+    listed = {r["check_suite"]["id"] for r in runs if r["name"] == name}
+    beside = {r["name"] for r in runs if r["check_suite"]["id"] in listed}
+    last = max((r["check_suite"]["id"] for r in runs if r["name"] in beside), default=None)
+    return [r for r in runs if r["name"] == name and r["check_suite"]["id"] == last]
+
+
 def checks(sha, rules):
     runs = api(f"commits/{sha}/check-runs?per_page=100&filter=latest")
     require(runs["total_count"] <= 100, "Check list truncated")
     results = []
     for rule in rules:
-        matches = [r for r in runs["check_runs"] if r["name"] == rule["context"]
-                   and r["head_sha"] == sha and r["app"]["id"] == rule["app_id"]]
+        matches = newest([r for r in runs["check_runs"] if r["head_sha"] == sha
+                          and r["app"]["id"] == rule["app_id"]], rule["context"])
         if not matches or any(r["status"] != "completed" for r in matches):
             results.append("waiting")
         elif any(r["conclusion"] != "success" for r in matches):
@@ -290,6 +301,11 @@ def landing_state():
     return state.setdefault("landings", {})
 
 
+def report_conflict(n, sha):
+    if queued(n, sha, status(n, sha)):
+        post(n, sha, "error", "Conflict with main. Resolve and resubmit the reviewed revision.")
+
+
 def land(landings, n, sha, required):
     if not eligible(n, sha, required):
         return
@@ -300,9 +316,7 @@ def land(landings, n, sha, required):
     # Only a conflict against current main is conclusive. The protected merge
     # endpoint checks the live branch and the exact approved head atomically.
     if pr["mergeable"] is False and pr["base"]["sha"] == api("git/ref/heads/main")["object"]["sha"]:
-        if queued(n, sha, status(n, sha)):
-            post(n, sha, "error", "Conflict with main. Resolve and resubmit the reviewed revision.")
-        return
+        return report_conflict(n, sha)
     if not queued(n, sha, status(n, sha)):
         return
     # The request stops appearing in discovery as soon as GitHub merges it.
@@ -310,7 +324,16 @@ def land(landings, n, sha, required):
     key = str(n)
     landings[key] = dict(sha=sha)
     save(JOURNAL, dict(landings=landings))
-    result = api(f"pulls/{n}/merge", "PUT", sha=sha, merge_method="merge")
+    try:
+        result = api(f"pulls/{n}/merge", "PUT", sha=sha, merge_method="merge")
+    except RuntimeError as refusal:
+        # That endpoint judges current main, whatever base GitHub still shows. It refuses for
+        # other reasons too, such as a check that is missing or a base that moved meanwhile.
+        if re.search("not mergeable|merge conflict", str(refusal), re.IGNORECASE):
+            pr = api(f"pulls/{n}")
+            if valid(pr, sha) and pr["mergeable"] is False:
+                return report_conflict(n, sha)
+        raise
     require(result["merged"], "GitHub declined the merge")
     landings[key]["merge"] = result["sha"]
     save(JOURNAL, dict(landings=landings))
@@ -368,10 +391,10 @@ def landing_tick(retry_after=None):
             check_mode()
             required = rules()
             for n, sha in requests:
+                if retry_after is not None:
+                    retry_after[n, sha] = now + 30
                 try:
                     land(landings, n, sha, required)
-                    if retry_after is not None:
-                        retry_after[n, sha] = now + 30
                 except Exception as e:
                     log("Landing paused", n, str(e)[:400])
     finally:

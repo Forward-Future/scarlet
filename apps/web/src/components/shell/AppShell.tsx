@@ -13,7 +13,7 @@ import { useAuthStore } from "../../stores/auth";
 import { showThisComputer } from "../../stores/computerScope";
 import { PROJECT_TRASHED, tabKey } from "../../stores/projectTabs";
 import { useRangePicker } from "../../stores/rangePicker";
-import { useProjectStore } from "../../stores/project";
+import { forgetOpenProject, useProjectStore } from "../../stores/project";
 import { useUiStore } from "../../stores/ui";
 import { useYouTubeStore } from "../../stores/youtube";
 import { scheduleStorageScan } from "../../lib/storage";
@@ -46,6 +46,17 @@ let leftAt: string | null = null;
 useAuthStore.subscribe((state, before) => {
   if (before.status === "ready" && state.status !== "ready") leftAt = captureProjectPlace(window.location) ?? leftAt;
 });
+
+/**
+ * The start screen is going back to the default library, which doesn't have the project the window is at, so the window
+ * comes back at Projects. It is told as the change begins: the engine is back before the desktop answers. A change that
+ * fails keeps the library, and the place in it.
+ */
+function leaveLibrary(change: Promise<unknown>) {
+  const place = leftAt;
+  leftAt = "/";
+  change.catch(() => { leftAt = place; });
+}
 
 /**
  * A visit to Settings or Projects covers the current editor. Keep its outlet in
@@ -131,10 +142,14 @@ export function AppShell() {
   useLayoutEffect(() => {
     if (!returning) return;
     const place = leftAt!;
+    if (place === "/") {
+      forgetOpenProject();
+      // The project's page would still be drawn until the address has changed. Then this runs again.
+      if (location.pathname.startsWith("/p/")) return void navigate(place, { replace: true });
+    } else if (place.split("?")[0] === window.location.pathname) navigate(place, { replace: true });
     leftAt = null;
-    if (place.split("?")[0] === window.location.pathname) navigate(place, { replace: true });
     shown(n => n + 1);
-  }, [returning]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [returning, location.pathname]); // eslint-disable-line react-hooks/exhaustive-deps
   const setShortcutsOpen = useUiStore((s) => s.setShortcutsOpen);
   const [slowStart, setSlowStart] = useState(false);
   const listing = useProjectStore((s) => s.listStatus === "idle" || s.listStatus === "loading");
@@ -235,6 +250,7 @@ export function AppShell() {
       detail={!error || STILL_STARTING.test(error) ? (connectedOnce ? "Waiting for Scarlet to come back." : "Scarlet is still opening.") : error}
       showLogs
       waiting={!failed}
+      onDefaultLibrary={leaveLibrary}
     />
   );
   // On startup the engine is still booting, so "offline" is expected: the startup screen stays instead of an error.

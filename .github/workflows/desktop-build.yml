@@ -30,6 +30,13 @@ on:
         required: true
       APPLE_TEAM_ID:
         required: true
+      # Only a release that signs the Windows packages needs these.
+      AZURE_TENANT_ID:
+        required: false
+      AZURE_CLIENT_ID:
+        required: false
+      AZURE_CLIENT_SECRET:
+        required: false
 
 env:
   CARGO_TERM_COLOR: always

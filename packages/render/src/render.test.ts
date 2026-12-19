@@ -4,12 +4,15 @@ import syncFs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import { applyOps, createProject, makeMediaClip, planPlaybackSegments, planSegments, spanningSections, timelineFromKeepRanges } from "@scarlet/timeline";
+import { applyOps, createProject, EFFECT_NAMES, makeMediaClip, mediaSourceWindow, planPlaybackSegments, planSegments, planTransitions, SOUND_EFFECTS, spanningSections, timelineFromKeepRanges } from "@scarlet/timeline";
 import type { MediaClip, Project, Timeline } from "@scarlet/timeline";
+import { effectKind } from "./effects.js";
 import * as ffmpeg from "./exec.js";
+import { JPEG_COLOR } from "./frame.js";
 import * as joiner from "./joinMovies.js";
 import * as programAudio from "./programAudio.js";
-import { pictureTimeline } from "./segmentKey.js";
+import { pictureTimeline, segmentInfo } from "./segmentKey.js";
+import { STILL_COLORS, VIDEO_COLORS } from "./videoColors.js";
 import { nativePictureKey } from "./nativeMovie.js";
 import { publishRenderFile, withStagedFile } from "./segmentUtils.js";
 import { resolveFfmpeg, resolveFfprobe } from "./exec.js";
@@ -19,6 +22,7 @@ import {
   buildFilterGraph,
   checkFfmpeg,
   closeCaptionBrowsers,
+  COLOR_READ,
   detectMediaKind,
   effectFilters,
   encoderArgs,
@@ -70,6 +74,9 @@ async function ffmpegWithoutText(dir: string): Promise<string> {
   ].join("\n") + "\n", { mode: 0o755 });
   return bin;
 }
+
+/** Every section was drawn again once, when they all took one colour space. The tests of older names are about what else sets one apart. */
+const beforeSectionColor = { previousSectionColor: true, previousColors: true } as const;
 
 let dir: string;
 let src: string;
@@ -252,7 +259,7 @@ describe("ffmpeg", () => {
   it("samples distant frames, including the last, identically to one continuous filmstrip decode", async () => {
     const frames = [0, 146, 299];
     const filter = `fps=30:round=near,select='${frames.map(f => `eq(n,${f})`).join("+")}',`
-      + "scale=160:90:force_original_aspect_ratio=decrease,pad=160:90:(ow-iw)/2:(oh-ih)/2,setsar=1,tile=3x1:padding=1:color=black";
+      + "scale=160:90:force_original_aspect_ratio=decrease,pad=160:90:(ow-iw)/2:(oh-ih)/2,setsar=1,tile=3x1:padding=1:color=black," + JPEG_COLOR;
     const { stdout } = await runCapture(ffmpeg.resolveFfmpeg(), ["-v", "error", "-i", src, "-an", "-vf", filter,
       "-frames:v", "1", "-c:v", "mjpeg", "-q:v", "4", "-f", "image2pipe", "-"]);
     expect((await extractFilmstrip(src, frames, 30)).equals(stdout)).toBe(true);
@@ -346,7 +353,10 @@ describe("probe", () => {
     await expect(probeMedia(file, { signal: AbortSignal.abort() })).rejects.toThrow();
     await fs.copyFile(still, file);
     expect((await probeMedia(file)).isStillImage).toBe(true);
-    expect(spawnStats.ffprobe).toBe(before + 2);
+    // A still takes a second read, once: its own tag can turn it.
+    expect(spawnStats.ffprobe).toBe(before + 3);
+    await probeMedia(file);
+    expect(spawnStats.ffprobe).toBe(before + 3);
   });
 
   it("matches the displayed dimensions of rotated phone footage", async () => {
@@ -522,7 +532,7 @@ it("reuses the last completed proxy section after interruption and preserves the
 
 function pictureTimes(file: string) {
   return runCapture(resolveFfprobe(), ["-v", "error", "-select_streams", "v:0", "-show_entries",
-    "frame=pts_time", "-of", "csv=p=0", file]).then(result => result.stdout.toString().split("\n").filter(Boolean).map(parseFloat));
+    "frame=pts_time", "-of", "csv=p=0", file]).then(result => result.stdout.toString().split(/[\r\n]+/).filter(Boolean).map(parseFloat));
 }
 
 it("makes a long recording's parts side by side where the hardware decoder can help, every picture at its source time", async () => {
@@ -781,6 +791,15 @@ describe("pure helpers", () => {
       .toEqual(["acompressor=threshold=0.1:ratio=3:attack=20:release=250:makeup=1.995262:knee=2.8", "alimiter=limit=1:attack=5:release=50:level=false:latency=true", "asetpts=STARTPTS+N/SR/TB"]);
   });
 
+  it("knows the effects the shared list names, and no others: a save tells the model that any other type does nothing", async () => {
+    const source = await fs.readFile(new URL("./effects.ts", import.meta.url), "utf8");
+    const registered = [...source.matchAll(/^register(?:Effect|StaticVideo)\("(\w+)"/gm)].map(m => m[1]!);
+    expect(registered.filter(type => !effectKind(type))).toEqual([]);
+    expect(registered.sort()).toEqual(Object.keys(EFFECT_NAMES).sort());
+    // Merging two saves and naming an edit go by the list of those that change only sound.
+    expect(registered.filter(type => effectKind(type) === "audio")).toEqual([...SOUND_EFFECTS].sort());
+  });
+
   it("stamps each LUT a cut uses, so a changed file is a different picture", async () => {
     const mediaRoot = await fs.mkdtemp(path.join(dir, "stamps-"));
     const { timeline } = fixture();
@@ -790,14 +809,15 @@ describe("pure helpers", () => {
     clips[1]!.effects = [{ type: "lut", params: { path: "cool.cube" }, enabled: true }, { type: "lut", params: { file: "warm.cube" }, enabled: true }, { type: "lut", params: {}, enabled: true }];
     // Named once each, in order, and a file that is not there yet is stamped as missing.
     expect(lutFileStamps(timeline, mediaRoot)).toEqual([["cool.cube", null], ["warm.cube", null]]);
-    await fs.writeFile(path.join(mediaRoot, "warm.cube"), "LUT_3D_SIZE 2\n");
+    const lut = "LUT_3D_SIZE 2\n" + "1 0.5 0\n".repeat(8);
+    await fs.writeFile(path.join(mediaRoot, "warm.cube"), lut);
     const [, warm] = lutFileStamps(timeline, mediaRoot);
     // Windows may return either the short or long spelling of the same temporary directory.
     const stamp = warm?.[1];
     if (!Array.isArray(stamp) || typeof stamp[0] !== "string") throw new Error("Expected an existing LUT file stamp");
     const stampedFile = stamp[0];
     expect(await fs.realpath(stampedFile)).toBe(await fs.realpath(path.join(mediaRoot, "warm.cube")));
-    expect(warm).toEqual(["warm.cube", [stampedFile, 14, expect.any(Number), expect.any(Number)]]);
+    expect(warm).toEqual(["warm.cube", [stampedFile, lut.length, expect.any(Number), expect.any(Number)]]);
     await fs.appendFile(path.join(mediaRoot, "warm.cube"), "# graded again\n");
     expect(lutFileStamps(timeline, mediaRoot)[1]).not.toEqual(warm);
     // A disabled clip's LUT is not read at all.
@@ -1167,6 +1187,27 @@ describe("render", () => {
     }
   });
 
+  // One is a whole picture late in a file that rounds its times to the millisecond, so a little less than that.
+  it.each([["mp4", 40, "aac"], ["mkv", 33, "flac"]])("opens on a camera's first picture when it comes a moment after its sound, in an .%s file", async (type, late, codec) => {
+    const source = path.join(dir, `camera-after-sound.${type}`);
+    // Red, then green from its second picture, 33 ms later.
+    await runCapture(resolveFfmpeg(), ["-v", "error", "-f", "lavfi", "-i", "color=red:s=64x64:r=30:d=1", "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:d=1.04",
+      "-vf", `drawbox=color=lime:t=fill:enable='gte(n,1)',settb=1/1000,setpts=PTS+${late}`, "-fps_mode:v", "passthrough", "-enc_time_base:v", "1:1000", "-c:v", "libx264", "-c:a", codec, source]);
+    const probe = await probeMedia(source);
+    expect(probe.videoStart).toBeCloseTo(late / 1000, 3);
+    const project = createProject("Late camera", { width: 64, height: 64 });
+    project.media.push({ id: "top", kind: "video", name: "top", path: source, ...probeToAssetFields(probe), previewClock: probe.previewClock });
+    const timeline = timelineFromKeepRanges(project.id, "top", [{ start: 0, end: 1 }]);
+    timeline.tracks.unshift({ id: "under", name: "Under", kind: "video", hidden: false, muted: false,
+      clips: [{ kind: "color", id: "card", enabled: true, color: "blue", opacity: 1, timelineIn: 0, timelineOut: 1 }] });
+    const output = path.join(dir, `camera-after-sound-${type}-out.mp4`);
+    await renderRange(project, timeline, { start: 0, end: 1 }, output, { mediaRoot: dir, quality: "preview" });
+    const { stdout } = await runCapture(resolveFfmpeg(), ["-v", "error", "-i", output, "-an", "-vf", "scale=1:1,format=rgb24", "-f", "rawvideo", "-"]);
+    const colour = (i: number) => ["red", "green", "blue"][[...stdout.subarray(i * 3, i * 3 + 3)].reduce((best, v, k, all) => v > all[best]! ? k : best, 0)];
+    // Its pictures keep their own times: the second still comes about two frames in.
+    expect(Array.from({ length: 5 }, (_, i) => colour(i))).toEqual(["red", "red", "green", "green", "green"]);
+  });
+
   it("encodes adjacent preview sections from one decode exactly as if each were rendered alone", async () => {
     const { project, timeline } = fixture();
     const cacheDir = path.join(dir, "run-cache");
@@ -1254,8 +1295,8 @@ describe("render", () => {
     const edit = (...tracks: Timeline["tracks"]): Timeline =>
       ({ version: "draft", parent: null, projectId: stills.id, name: "Main", background: "#000000", markers: [], tracks });
     /** Every frame of the range as raw RGB, composited as a render composites it. */
-    async function pictures(project: Project, timeline: Timeline, range: { start: number; end: number }, inputLoops?: boolean) {
-      const graph = await buildFilterGraph(project, timeline, range, { mediaRoot: dir, pictureOnly: true });
+    async function pictures(project: Project, timeline: Timeline, range: { start: number; end: number }, inputLoops?: boolean, singleFrame = false) {
+      const graph = await buildFilterGraph(project, timeline, range, { mediaRoot: dir, pictureOnly: true, singleFrame });
       try {
         if (inputLoops !== undefined) expect(graph.args.includes("-loop")).toBe(inputLoops);
         const { stdout } = await runCapture(resolveFfmpeg(), ["-v", "error", ...graph.args, "-pix_fmt", "rgb24", "-f", "rawvideo", "-"]);
@@ -1288,6 +1329,76 @@ describe("render", () => {
       const clips = cuts.slice(0, -1).map((cut, i) => makeMediaClip(i % 2 ? "blue" : "red", 1, 1 + (cuts[i + 1]! - cut) / 30, cut / 30));
       expect(centres(await pictures(stills, edit(track(clips)), { start: 0, end: 3 })))
         .toBe("r".repeat(20) + "b".repeat(21) + "r".repeat(20) + "b".repeat(21) + "r".repeat(8));
+    });
+
+    /** An import, with the picture clock a recording at a steady rate is given. */
+    const recording = (id: string, fps = 30, steady = true) => ({ id, kind: "video" as const, name: id, path: `${id}.mp4`, duration: 4, fps, width: 64, height: 64, hasAudio: false, hasAlpha: false,
+      ...(steady && { previewClock: { frameRate: `${fps}/1`, startPts: 0, videoStart: 0 } }) });
+    const look = { effects: [{ type: "saturation", params: { value: 1.2 }, enabled: true }] };
+    const zoom = { keyframes: [{ time: 0, transform: { scale: 1 }, ease: "linear" as const }, { time: 2, transform: { scale: 1.1 }, ease: "linear" as const }] };
+
+    it.each([
+      // Read from between two pictures, a take begins with the later one, and so has one picture fewer than its frames.
+      { takes: "an unsteady recording", steady: false, from: 0.51, change: {} },
+      { takes: "a steady one with a colour effect", steady: true, from: 0.51, change: look },
+      // There one picture lasts more than three frames.
+      { takes: "a steady one with a colour effect at a third of its speed", steady: true, from: 0.505, change: { ...look, speed: 0.3 } },
+      // Whole pictures placed a fifth of a frame late.
+      { takes: "a steady one, untouched", steady: true, from: 1, change: {} },
+      // Moving graphics too. Scarlet's own can have no saved clock.
+      { takes: "an imported animation", steady: true, from: 1, change: {}, asset: { kind: "graphic" as const } },
+      { takes: "a zoomed title", steady: false, from: 1, change: zoom, asset: { kind: "graphic" as const, graphic: { source: "title.html" } } },
+      { takes: "a title with a colour effect", steady: true, from: 0.51, change: look, asset: { kind: "graphic" as const, graphic: { source: "title.html" } } },
+    ])("shows no background where a cut falls between two frames of $takes", async ({ steady, from, change, asset }) => {
+      stills.media = ["red", "blue"].map(id => ({ ...recording(id, 30, steady), ...asset }));
+      const cuts = [0, 79.21, 99.21, 120];
+      const clips = cuts.slice(0, -1).map((cut, i) => ({ ...makeMediaClip(i % 2 ? "blue" : "red", from,
+        from + (cuts[i + 1]! - cut) / 30 * ((change as Partial<MediaClip>).speed ?? 1), cut / 30), ...change }));
+      expect(centres(await pictures(stills, edit(track(clips)), { start: 0, end: 4 }))).toBe("r".repeat(80) + "b".repeat(20) + "r".repeat(20));
+    });
+
+    it("shows an insert at another rate on its last frame, when it starts between two of its pictures", async () => {
+      await runCapture(resolveFfmpeg(), [...common, "-f", "lavfi", "-i", "color=c=blue:s=64x64:r=25:d=4", "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", path.join(dir, "insert.mp4")]);
+      stills.media = [recording("red"), recording("insert", 25)];
+      const insert = { ...track([makeMediaClip("insert", 1.002, 1.002 + 20.28 / 30, 1)]), id: "broll" };
+      expect(centres(await pictures(stills, edit(track([makeMediaClip("red", 0, 4, 0)]), insert), { start: 0, end: 2 })))
+        .toBe("r".repeat(30) + "b".repeat(21) + "r".repeat(9));
+    });
+
+    it.each([
+      // Read from just after picture 15. Picture 45 comes a tick late, which puts it past the end.
+      { when: "a picture at its end comes a moment late", times: "20*N+eq(N,45)", from: 0.501, start: 30, end: 60 },
+      // Read from just after picture 118. There is no picture 119.
+      { when: "a picture at its start is missing", times: "round(19.5*N)", gone: "eq(n,119)", from: 3.84, start: 39.8, end: 94.09 },
+      // A screen recorder writes no picture until the screen changes. A third of a second of that is left at the start.
+      { when: "it starts while the screen stood still", average: 28.125, gone: "between(n,40,54)", from: 1.5, start: 30, end: 60.4 },
+      { when: "it starts while the screen stood still, at a faster rate", rate: 60, average: 56.25, gone: "between(n,80,109)", from: 1.5, start: 30, end: 60 },
+      // A Matroska file of one gives its full rate as the average too.
+      { when: "it starts while the screen stood still, in a file that looks steady", type: "mkv", gone: "between(n,40,54)", from: 1.51, start: 30, end: 60.4, change: look },
+    ])("shows an uneven recording on its clip's last frame when $when", async ({ rate = 30, average = rate, times = `${600 / rate}*N`, gone = "0", type = "mp4", from, start, end, change = {} }) => {
+      await runCapture(resolveFfmpeg(), [...common, "-f", "lavfi", "-i", `color=c=blue:s=64x64:r=${rate}:d=8`, "-vf", `settb=1/600,setpts='${times}',select='not(${gone})'`,
+        "-fps_mode", "passthrough", "-enc_time_base", "1:600", "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-video_track_timescale", "600", path.join(dir, `phone.${type}`)]);
+      stills.media = [recording("red"), { ...recording("phone", average, type === "mkv"), path: `phone.${type}`, duration: 8 }];
+      const clips = [makeMediaClip("red", 0, start / 30, 0), { ...makeMediaClip("phone", from, from + (end - start) / 30, start / 30), ...change }, makeMediaClip("red", 1, 3, end / 30)];
+      expect(centres(await pictures(stills, edit(track(clips)), { start: 0, end: 4 })))
+        .toBe("r".repeat(Math.ceil(start)) + "b".repeat(Math.ceil(end) - Math.ceil(start)) + "r".repeat(120 - Math.ceil(end)));
+    });
+
+    it.each([
+      { look: "plain", start: 120, from: 0 }, { look: "zoomed", start: 120, from: 0 },
+      { look: "plain", start: 119.7, from: 0 }, { look: "zoomed", start: 119.7, from: 0 },
+      // Its first picture comes almost a frame after the cut.
+      { look: "zoomed", start: 120, from: 0.501 },
+    ])("shows a stretch that speeds up from its first frame to its last ($look, from frame $start and $from s)", async ({ look, start, from }) => {
+      stills.media = [recording("red"), recording("blue")];
+      const length = (156.25 - start) / 30;
+      const ramp = { ...makeMediaClip("blue", from, 4, start / 30),
+        speedKeyframes: [{ time: 0, speed: 1, ease: "linear" as const }, { time: length, speed: 4, ease: "linear" as const }],
+        ...(look === "zoomed" && { keyframes: [{ time: 0, transform: { scale: 1 }, ease: "linear" as const }, { time: length, transform: { scale: 1.1 }, ease: "linear" as const }] }) };
+      ramp.sourceOut = mediaSourceWindow(ramp, 0, length).end;
+      // What follows it starts on the next whole frame.
+      const clips = [makeMediaClip("red", 0, start / 30, 0), ramp, makeMediaClip("red", 1, 2, 157 / 30)];
+      expect(centres(await pictures(stills, edit(track(clips)), { start: 3, end: 6 }))).toBe("r".repeat(30) + "b".repeat(37) + "r".repeat(23));
     });
 
     it("rounds the cropped inset and preserves source transparency and clip opacity", async () => {
@@ -1384,14 +1495,15 @@ describe("render", () => {
 
     it("keeps whole-frame pictures and their keys unchanged while reading AAC early at cuts", async () => {
       // This graph includes sound. Give its fixtures the audio stream their catalog entries
-      // declare, keeping the silent originals for the picture-only cases.
+      // declare, keeping the silent originals for the picture-only cases. They stand in for HD recordings, whose
+      // label is named here because players read files of their size otherwise.
       const mediaRoot = await fs.mkdtemp(path.join(dir, "whole-frames-"));
       await fs.copyFile(path.join(dir, "red.png"), path.join(mediaRoot, "red.png"));
       for (const name of ["red.mp4", "blue.mp4"]) {
         await runCapture(resolveFfmpeg(), [...common, "-i", path.join(dir, name), "-f", "lavfi", "-i",
-          "anullsrc=r=48000:cl=stereo:d=4", "-c:v", "copy", "-c:a", "aac", path.join(mediaRoot, name)]);
+          "anullsrc=r=48000:cl=stereo:d=4", "-c:v", "copy", "-bsf:v", "h264_metadata=matrix_coefficients=1", "-c:a", "aac", path.join(mediaRoot, name)]);
       }
-      const movie = (id: string, hash?: string) => ({ id, kind: "video" as const, name: id, path: `${id}.mp4`, hash, duration: 4, fps: 30, width: 64, height: 64, hasAudio: true, hasAlpha: false });
+      const movie = (id: string, hash?: string) => ({ id, kind: "video" as const, name: id, path: `${id}.mp4`, hash, duration: 4, fps: 30, width: 64, height: 64, hasAudio: true, hasAlpha: false, color: { read: COLOR_READ } });
       stills.media = [movie("red", "red-fixture"), movie("blue"), { id: "still", kind: "image", name: "red.png", path: "red.png", hasAlpha: false }];
       // 20/30 and 41/30 s are written a hair late at six decimals, 61/30 and 82/30 a hair early.
       const cuts = [0, 20, 41, 61, 82, 120];
@@ -1406,15 +1518,21 @@ describe("render", () => {
       const timeline = edit(track(main), track(upper), track([words], "caption"));
       const sections = planSegments(stills, timeline, 1);
       expect(sections.map(range => [Math.round(range.start * 30), Math.round(range.end * 30)])).toEqual([[0, 25], [25, 41], [41, 70], [70, 95], [95, 120]]);
-      const preview = { quality: "preview" as const, height: 64, encoder: "libx264", captionRenderer: "drawtext" as const };
+      const preview = { ...beforeSectionColor, quality: "preview" as const, height: 64, encoder: "libx264", captionRenderer: "drawtext" as const };
       const keys = (format: Parameters<typeof segmentKey>[3]) => sections.map(range => segmentKey(stills, timeline, range, format));
+      // The steps into the video's colours came later and have tests of their own. An FFmpeg before 7 needs more of them.
+      // So did those for a recording that changes its size, the canvas's layout, and a colour drawn once and held.
+      const plain = (graph: string) => [`${STILL_COLORS.join(",")},`, `,${VIDEO_COLORS}`, ":color_spaces=bt709:color_ranges=tv", ":eval=frame"].reduce((text, step) => text.replaceAll(step, ""), graph)
+        .replaceAll(",format=yuv420p[base]", "[base]").replaceAll("format=rgba,trim=end_frame=1,scale=in_color_matrix=auto:out_color_matrix=bt709:out_range=tv,", "")
+        .replace(/,tpad=stop_mode=clone:stop=\d+,select='[^']*'/g, "");
+      const drawn = (await ffmpeg.ffmpegMajor() ?? 7) >= 7;
       /** What a graph reads and how it composites it, without the folders this machine keeps things in. */
       const built = async (range: { start: number; end: number }, pictureOnly: boolean) => {
         const graph = await buildFilterGraph(stills, { ...timeline, tracks: timeline.tracks.slice(0, 2) }, range, { mediaRoot, pictureOnly });
         try {
           const reads = graph.args.slice(0, graph.args.indexOf("-map"))
             .filter((arg, i, all) => /^-(ss|t|loop|framerate|i)$/.test(arg) || /^-(ss|t|loop|framerate|i)$/.test(all[i - 1] ?? "")).map(arg => path.basename(arg)).join(" ");
-          return { reads, graph: graph.graph };
+          return { reads, graph: plain(graph.graph) };
         } finally { await graph.cleanup(); }
       };
       const fit = "scale=w='max(2,trunc(iw*sar*min(64/(iw*sar),64/ih)*1/2+1e-9)*2)':h='max(2,trunc(ih*min(64/(iw*sar),64/ih)*1/2+1e-9)*2)':flags=bicubic,format=yuva420p";
@@ -1442,7 +1560,7 @@ describe("render", () => {
             "-ss 1 -t 0.7 -i blue.mp4 -ss 0.8 -t 1 -i blue.mp4 " +
             "-ss 1 -t 1.266667 -i red.mp4 -ss 0.8 -t 1.566667 -i red.mp4 -t 0.333333 -i red.png " +
             "-ss 2 -t 0.333333 -i red.mp4 -ss 1.8 -t 0.633333 -i red.mp4",
-          graph: [
+          graph: !drawn ? expect.any(String) : [
             "color=c=0x000000:s=64x64:r=30:d=4[base]",
             `[0:v]trim=duration=0.666667,setpts=(PTS-STARTPTS),${fit}[v0]`,
             `[base][v0]${over}:enable='gte(t,-0.001)*lt(t,0.665667)'[s1]`,
@@ -1479,7 +1597,7 @@ describe("render", () => {
           "-ss 1.3 -t 0.4 -i blue.mp4 -ss 1 -t 0.433333 -i red.mp4",
           "-ss 1.433333 -t 0.833333 -i red.mp4 -ss 2 -t 0.333333 -i red.mp4",
         ]);
-        expect(parts.map(part => createHash("sha256").update(part.graph).digest("hex"))).toEqual([
+        if (drawn) expect(parts.map(part => createHash("sha256").update(part.graph).digest("hex"))).toEqual([
           "d313164cfe1637c48b1ae1bd729f202b3a2176d6eba619cd220c4e714a77d155",
           "4c1e9045e818568c9d60d70c51614b3b520bf2654906321d533edba990f821ca",
           "67bb43a1c8460794310fb5f92abc01ea23fb612364e6b5d17a5bc13c5c698a19",
@@ -1580,8 +1698,11 @@ describe("render", () => {
             ["199b82fa4f4f7eba5b76d8d8082a632b267d6c5e46a8da771a6255915eb3d02b", "041b87400ddac69ef80387e376c311600b01ab4cfef2190a30c272137199ae14"]],
         };
         const formats = [{ quality: "preview" as const, height: 64, encoder: "libx264" }, { quality: "delivery" as const, height: 64, encoder: "libx264", pictureOnly: true }];
-        expect([rate, formats.map((format, i) => sections.map((range, k) => segmentKey(stills, timeline, range, format) === previous[rate]![i]![k]))])
-          .toEqual([rate, rate === 25 ? [[true, false], [true, false]] : [[true, true], [true, true]]]);
+        const kept = (previousHeldEnd?: boolean) => [rate, formats.map((format, i) => sections.map((range, k) => segmentKey(stills, timeline, range, { ...format, ...beforeSectionColor, previousHeldEnd }) === previous[rate]![i]![k]))];
+        expect(kept(true)).toEqual([rate, rate === 25 ? [[true, false], [true, false]] : [[true, true], [true, true]]]);
+        // Nothing is known of these takes' clocks. One that starts or ends between two frames can have run out before its
+        // last frame, so its section is set apart too.
+        expect(kept()).toEqual([rate, [[true, false], [true, false]]]);
         // And an export put together from those sections.
         const output = path.join(dir, `back-to-back-${rate}.mp4`);
         const exported = await renderFullCached(stills, timeline, path.join(dir, `back-to-back-${rate}-cache`), output, { mediaRoot: dir, quality: "delivery", segmentSeconds: 1 });
@@ -1674,6 +1795,44 @@ describe("render", () => {
       }
     });
 
+    it.each(["photo", "zoomed photo", "GIF", "held frame", "colour card", "small colour card"])("keeps a %s up to a cut between two frames, where the next clip takes over", async kind => {
+      stills.media = [recording("red"), recording("blue"), { id: "photo", kind: "image", name: "photo", path: "red.png", hasAlpha: false },
+        { id: "gif", kind: "graphic", name: "gif", path: "blink.gif", hasAlpha: true }];
+      const shown = (start: number, end: number) => kind.endsWith("card")
+        ? { id: "card", kind: "color" as const, timelineIn: start / 30, timelineOut: end / 30, color: "#FF0000", opacity: 1, enabled: true,
+          ...(kind.startsWith("small") && { transform: { x: 0, y: 0, scale: 0.8, rotation: 0, cropLeft: 0, cropRight: 0, cropTop: 0, cropBottom: 0 } }) }
+        : makeMediaClip(kind === "held frame" ? "red" : kind === "GIF" ? "gif" : "photo", 0, (end - start) / 30, start / 30, {
+          freezeFrame: kind === "held frame" || undefined,
+          ...(kind.startsWith("zoomed") && { keyframes: [{ time: 0, transform: { scale: 1 }, ease: "linear" as const }, { time: 0.3, transform: { scale: 1.1 }, ease: "linear" as const }] }) });
+      for (const [start, end] of [[95, 105.35], [95.3, 105.1]] as const) {
+        const timeline = edit(track([shown(start, end), makeMediaClip("blue", 1, 2, end / 30)]));
+        const whole = centres(await pictures(stills, timeline, { start: 3, end: 4 }));
+        expect([end, whole]).toEqual([end, ".".repeat(Math.ceil(start) - 90) + "r".repeat(106 - Math.ceil(start)) + "b".repeat(14)]);
+        // In the section that starts on the frame of the cut, and paused there.
+        expect([end, centres(await pictures(stills, timeline, { start: 3.5, end: 4 })), centres(await pictures(stills, timeline, { start: 3.5, end: 106 / 30 }, undefined, true))])
+          .toEqual([end, whole.slice(15), "r"]);
+      }
+    });
+
+    it("shows a photo laid exactly over a take up to the cut they share", async () => {
+      stills.media = [recording("blue"), { id: "photo", kind: "image", name: "photo", path: "red.png", hasAlpha: false }];
+      const cut = 105.35 / 30;
+      const timeline = edit(track([makeMediaClip("blue", 0, cut, 0), makeMediaClip("blue", 1, 2, cut)]),
+        { ...track([makeMediaClip("photo", 0, cut - 95 / 30, 95 / 30)]), id: "photos" });
+      expect(centres(await pictures(stills, timeline, { start: 3, end: 4 }))).toBe("b".repeat(5) + "r".repeat(11) + "b".repeat(14));
+      // A section that starts under the photo doesn't draw the take beneath it.
+      expect(centres(await pictures(stills, timeline, { start: 100 / 30, end: 4 }))).toBe("r".repeat(6) + "b".repeat(14));
+    });
+
+    it("shows a closing photo on the video's last frame", async () => {
+      stills.media = [{ id: "photo", kind: "image", name: "photo", path: "red.png", hasAlpha: false }];
+      // Six tenths of frame 105 are the photo's, so the video has that frame too.
+      const timeline = edit(track([makeMediaClip("photo", 0, 9.3 / 30, 96.3 / 30)]));
+      const sections = planPlaybackSegments(stills, timeline);
+      expect(sections.at(-1)!.end).toBe(106 / 30);
+      expect(centres(await pictures(stills, timeline, { start: 3, end: 106 / 30 }))).toBe(".".repeat(7) + "r".repeat(9));
+    });
+
     it("keeps each take's sound up to a cut between two frames, on both sides of a section's edge", async () => {
       const { project } = fixture();
       /** The milliseconds of a range's mixed sound that are silent. The source is a steady tone. */
@@ -1754,6 +1913,14 @@ describe("render", () => {
   });
 
   describe("what a render fell back from", () => {
+    // The stand-ins can't be asked for their version, or what they do. The graph has to suit the FFmpeg that draws it.
+    beforeAll(async () => {
+      const major = await ffmpeg.ffmpegMajor(), agreed = await ffmpeg.agreesColor(), forgets = await ffmpeg.forgetsEnds(), untimed = await ffmpeg.forgetsRate();
+      const asked = [vi.spyOn(ffmpeg, "ffmpegMajor").mockImplementation(async () => major), vi.spyOn(ffmpeg, "agreesColor").mockImplementation(async () => agreed),
+        vi.spyOn(ffmpeg, "forgetsEnds").mockImplementation(async () => forgets), vi.spyOn(ffmpeg, "forgetsRate").mockImplementation(async () => untimed)];
+      return () => asked.forEach(question => question.mockRestore());
+    });
+
     it("says when a preview copy could not be read and the range came from the originals", async () => {
       const { project, timeline } = fixture();
       let asked = 0;
@@ -1929,6 +2096,8 @@ describe("render", () => {
         }
         return run(args, opts);
       });
+      // FFmpeg starts only for sections that can't be joined here.
+      const join = vi.spyOn(joiner, "joinMovies").mockRejectedValue(new Error("can't join these"));
       try {
         const opts = { quality: "delivery" as const, hwaccel: "none" as const, mediaRoot: dir, omitCaptions: true,
           exportRange: { start: 0, end: 2 }, segmentSeconds: 1 };
@@ -1940,8 +2109,10 @@ describe("render", () => {
         expect(await probeOut(output)).toMatchObject({ width: 320, height: 180, hasAudio: true, duration: 2 });
         expect(lines.some(line => line.includes("stage=assembly") && line.includes("exitCode=3221225477"))).toBe(true);
         expect(lines.join(" ")).not.toMatch(/private diagnostic|private stderr|assembly-recovered/);
+        expect(join).toHaveBeenCalledTimes(1);
       } finally {
         ffmpeg.renderLog.log = original;
+        join.mockRestore();
         encode.mockRestore();
       }
     });
@@ -1966,7 +2137,7 @@ describe("render", () => {
         if (scenario === "cancelled") controller.abort();
         throw new ffmpeg.FfmpegError("failure " + assemblies.length, "ffmpeg", args, code, "");
       });
-      // A preview starts FFmpeg only for sections it can't join here.
+      // FFmpeg starts only for sections that can't be joined here. After a crash it does it all by itself.
       const join = vi.spyOn(joiner, "joinMovies").mockRejectedValue(new Error("can't join these"));
       try {
         await expect(renderFullCached(project, timeline, cache, output, {
@@ -1974,7 +2145,7 @@ describe("render", () => {
           omitCaptions: true, exportRange: { start: 0, end: 1 }, signal: controller.signal,
         })).rejects.toThrow("failure " + expected);
         expect(assemblies).toHaveLength(expected);
-        expect(join).toHaveBeenCalledTimes(scenario === "preview" ? 1 : 0);
+        expect(join).toHaveBeenCalledTimes(1);
         expect(assemblies.every(file => !syncFs.existsSync(file))).toBe(true);
         expect(await fs.readFile(output, "utf8")).toBe("previous export");
       } finally {
@@ -2492,7 +2663,7 @@ describe("render", () => {
     project.media.push({ id: "camera", name: "Video", kind: "video", path: "clip.mp4", hash: "fixture", hasAlpha: false,
       hasAudio: true, height: 2160, width: 3840, fps: 30000 / 1001, previewClock: { frameRate: "30000/1001", startPts: 0 } });
     const timeline = timelineFromKeepRanges(project.id, "camera", [{ start: 24, end: 28 }]);
-    const preview = { quality: "preview" as const, height: 480, encoder: "libx264" }, range = { start: 0, end: 4 };
+    const preview = { ...beforeSectionColor, quality: "preview" as const, height: 480, encoder: "libx264" }, range = { start: 0, end: 4 };
     const key = (format: Parameters<typeof segmentKey>[3]) => segmentKey(project, timeline, range, format);
     // Filenames emitted by the previous renderer for this cut.
     expect(key({ ...preview, allowProxy: true })).not.toBe("7d34089ca92c8b1625ebb0cc458c9c432e91840ba7a3321e87301ba31e016670");
@@ -2515,20 +2686,21 @@ describe("render", () => {
     const timeline = timelineFromKeepRanges(project.id, "camera", [{ start: 1, end: 1 + 20 / 30 }, { start: 3, end: 5 }]);
     const key = (format: Parameters<typeof segmentKey>[3]) => segmentKey(project, timeline, { start: 0, end: 2 }, format);
     // Filenames emitted by the previous renderer for this cut.
-    expect(key({ quality: "preview", height: 540, encoder: "libx264" })).not.toBe("01a6b8a3c5d7a159fe4fc3f3b89b7e47173adea440e3afd23d4d49dc85046865");
-    expect(key({ quality: "delivery", height: 1080, encoder: "libx264", pictureOnly: true })).not.toBe("3e249c4a03189b2808db877eb64f487cddc98ddc5ef7e11668949893906fd960");
+    expect(key({ ...beforeSectionColor, quality: "preview", height: 540, encoder: "libx264" })).not.toBe("01a6b8a3c5d7a159fe4fc3f3b89b7e47173adea440e3afd23d4d49dc85046865");
+    expect(key({ ...beforeSectionColor, quality: "delivery", height: 1080, encoder: "libx264", pictureOnly: true })).not.toBe("3e249c4a03189b2808db877eb64f487cddc98ddc5ef7e11668949893906fd960");
   });
 
   it("retires only the sections cached without the fraction of a frame a take has at their edge", () => {
     const project = createProject("SliverKeys", { width: 1920, height: 1080, fps: 30 });
     project.media.push({ id: "camera", name: "Video", kind: "video", path: "clip.mp4", hash: "fixture", hasAlpha: false, hasAudio: true, height: 1080, width: 1920, fps: 30 });
-    const preview = { quality: "preview" as const, height: 540, encoder: "libx264" };
-    const delivery = { quality: "delivery" as const, height: 1080, encoder: "libx264", pictureOnly: true };
+    const preview = { ...beforeSectionColor, quality: "preview" as const, height: 540, encoder: "libx264" };
+    const delivery = { ...beforeSectionColor, quality: "delivery" as const, height: 1080, encoder: "libx264", pictureOnly: true };
     const sections = [{ start: 0, end: 3.5 }, { start: 3.5, end: 7 }];
     const takes = (frame: number) => timelineFromKeepRanges(project.id, "camera", [{ start: 1, end: 1 + frame / 30 }, { start: 5, end: 12 - frame / 30 }]);
     /** Two takes joined at `frame`, and which of the previous renderer's files for the two sections, preview then delivery, still stand. */
     const kept = (frame: number, previous: string[]) => {
-      const keys = sections.flatMap(range => [segmentKey(project, takes(frame), range, preview), segmentKey(project, takes(frame), range, delivery)]);
+      // Nothing is known of this take's clock, so its last picture is held now. That sets more sections apart.
+      const keys = sections.flatMap(range => [preview, delivery].map(format => segmentKey(project, takes(frame), range, { ...format, previousHeldEnd: true })));
       return keys.map((key, i) => key === previous[i]);
     };
     // The first take runs a third of a frame into the second section, which was cached without that frame and its 12 ms of sound.
@@ -2558,8 +2730,8 @@ describe("render", () => {
     project.media.push(footage("camera", true), footage("silent", false),
       { id: "still", name: "still", kind: "image", path: "still.png", hash: "still" },
       { id: "gif", name: "gif", kind: "graphic", path: "logo.gif", hash: "gif", hasAlpha: true });
-    const preview = { quality: "preview" as const, height: 540, encoder: "libx264" };
-    const delivery = { quality: "delivery" as const, height: 1080, encoder: "libx264", pictureOnly: true };
+    const preview = { ...beforeSectionColor, quality: "preview" as const, height: 540, encoder: "libx264" };
+    const delivery = { ...beforeSectionColor, quality: "delivery" as const, height: 1080, encoder: "libx264", pictureOnly: true };
     const sections = [{ start: 0, end: 3.5 }, { start: 3.5, end: 7 }];
     /** Two clips joined at `frame`: one of `first`, then one of `second`. */
     const takes = (frame: number, first: string, second: string) => {
@@ -2568,19 +2740,19 @@ describe("render", () => {
       return timeline;
     };
     /** A still that runs a third of a frame into the second section, and which of the previous renderer's files for the two sections, preview then delivery, still stand. */
-    const kept = (still: string, previous: string[]) => {
+    const kept = (still: string, previous: string[]) => [true, undefined].map(previousHeldEnd => {
       const timeline = takes(105.35, still, "camera");
-      return sections.flatMap(range => [segmentKey(project, timeline, range, preview), segmentKey(project, timeline, range, delivery)]).map((key, i) => key === previous[i]);
-    };
-    // A still is drawn for whole frames, and a third of one is none.
+      return sections.flatMap(range => [preview, delivery].map(format => segmentKey(project, timeline, range, { ...format, previousHeldEnd }))).map((key, i) => key === previous[i]);
+    });
+    // A still was drawn for whole frames, and a third of one is none. It now stays up to the camera, which starts a third into that frame.
     expect(kept("still", [
       "1d272101f9d2a7b5fc126e9a725677ac9a3595a4b23afc2916ed97eb61eaccaa", "0dfa1926cc3814b26bebdd52365f33b68ad6c6d7e0f98cd33277c8482efc02c1",
       "f0b3868246fa6e4a88657dfc99ece3f5a447a385e29088053e685898e7e7ea87", "4486a5a644bf6c20968e62cbd3bb40f3b82a1876e298349c0a4508d170e2b4bc",
-    ])).toEqual([true, true, true, true]);
+    ])).toEqual([[true, true, true, true], [true, true, false, false]]);
     expect(kept("gif", [
       "2daed0664cb1a80cbd2b21fc83dd775389105469ceee016b0abcc7a0d0aea151", "d061457157a07d202d35d7943fbf6c9610f25b07ed59bd84ec0b4c7d81d333a8",
       "f0b3868246fa6e4a88657dfc99ece3f5a447a385e29088053e685898e7e7ea87", "4486a5a644bf6c20968e62cbd3bb40f3b82a1876e298349c0a4508d170e2b4bc",
-    ])).toEqual([true, true, true, true]);
+    ])).toEqual([[true, true, true, true], [true, true, false, false]]);
     // A clip that starts a fraction of a frame before the first section ends has no frame there. A silent take or a still has no sound
     // either. At 48 kHz, 10 µs rounds to zero samples, but 10.45 µs reaches the last sample of this section.
     const firstKey = (frame: number, second: string, both: boolean) => {
@@ -2599,8 +2771,8 @@ describe("render", () => {
     const project = createProject("RateKeys", { width: 1920, height: 1080, fps: 30 });
     const footage = (id: string, fps?: number) => ({ id, name: id, kind: "video" as const, path: `${id}.mp4`, hash: id, hasAlpha: false, hasAudio: true, height: 1080, width: 1920, fps });
     project.media.push(footage("camera", 30), footage("screen", 60), footage("older"), { id: "still", name: "still", kind: "image", path: "still.png", hash: "still" });
-    const preview = { quality: "preview" as const, height: 540, encoder: "libx264" };
-    const delivery = { quality: "delivery" as const, height: 1080, encoder: "libx264", pictureOnly: true };
+    const preview = { ...beforeSectionColor, quality: "preview" as const, height: 540, encoder: "libx264" };
+    const delivery = { ...beforeSectionColor, quality: "delivery" as const, height: 1080, encoder: "libx264", pictureOnly: true };
     /** One two-second clip, and which of the previous renderer's files for it, preview then delivery, still stand. */
     const kept = (mediaId: string, speed: number, previous: string[], track: Partial<Timeline["tracks"][number]> = {}) => {
       const timeline = timelineFromKeepRanges(project.id, mediaId, [{ start: 1, end: 1 + 2 * speed }]);
@@ -2623,16 +2795,16 @@ describe("render", () => {
   it("retires only the sections cached with a sound or a blur that was drawn wrong", () => {
     const project = createProject("SoundKeys", { width: 1920, height: 1080, fps: 30 });
     project.media.push({ id: "camera", name: "camera", kind: "video", path: "camera.mp4", hash: "camera", hasAlpha: false, hasAudio: true, height: 1080, width: 1920, fps: 30 });
-    const preview = { quality: "preview" as const, height: 540, encoder: "libx264" };
-    const formats = [preview, { ...preview, allowProxy: true }, { quality: "delivery" as const, height: 1080, encoder: "libx264", pictureOnly: true }];
+    const preview = { ...beforeSectionColor, quality: "preview" as const, height: 540, encoder: "libx264" };
+    const formats = [preview, { ...preview, allowProxy: true }, { ...beforeSectionColor, quality: "delivery" as const, height: 1080, encoder: "libx264", pictureOnly: true }];
     const on = (type: string, enabled = true) => [{ type, params: {}, enabled }];
     /** One two-second clip, and which of the previous renderer's files for it still stand: a preview, a preview that may read small copies, and a delivery's picture. */
-    const kept = (change: { clip?: Partial<MediaClip>; track?: Partial<Timeline["tracks"][number]>; timeline?: Partial<Timeline> }, previous: string[]) => {
+    const kept = (change: { clip?: Partial<MediaClip>; track?: Partial<Timeline["tracks"][number]>; timeline?: Partial<Timeline> }, previous: string[], before?: { previousClipSound: true }) => {
       const timeline = timelineFromKeepRanges(project.id, "camera", [{ start: 1, end: 3 }]);
       Object.assign(timeline, change.timeline);
       Object.assign(timeline.tracks[0]!, change.track);
       Object.assign(timeline.tracks[0]!.clips[0]!, change.clip);
-      return formats.map((format, i) => segmentKey(project, timeline, { start: 0, end: 2 }, format) === previous[i]);
+      return formats.map((format, i) => segmentKey(project, timeline, { start: 0, end: 2 }, { ...format, ...before }) === previous[i]);
     };
     const all = [true, true, true], sound = [false, false, true];
     expect(kept({}, ["ba9eb0e57f023b58371ebff71b55454c17e13a32325d4667bb1192550c98656b", "3921c01cc8a6b740a8231f27bb47cab083df65b4317d78df5c3e1752ac45f673", "9eeb0ecbf01c395312d7789a64572cd64e3148f73c390de91d0e953adc6d634e"])).toEqual(all);
@@ -2654,12 +2826,68 @@ describe("render", () => {
     // A track's blur was several times too strong in a preview drawn from a small copy of the footage, and nowhere else. A track's colour look is the same at any size.
     expect(kept({ track: { effects: [{ type: "blur", params: { sigma: 6 }, enabled: true }] } }, ["f86c86da5bee8765b01788b7e56f1ceda44e3f5763508cc853fdd1bdc329ee29", "9e217babe358d0a977e545ead10369a528f5ee9237f36e0133a285fbcfd36785", "f95ae9811d38db37cd31b6c6152fb832f3cb2b99f7a3e88ac94a5d5d9549425f"])).toEqual([true, false, true]);
     expect(kept({ track: { effects: [{ type: "color", params: { saturation: 1.2 }, enabled: true }] } }, ["e62ddb3f30ab0c3419de1d20a843d33950954a828955478095f34f04edaeca99", "e3ff7a22b27aac9730529a74148dfa995c57c166ef8429b210f89aac749f7519", "0b46c90dd7146fce7fab982329bd0a4c8590c9f2ef6659fbf105058bc1fa0b6f"])).toEqual(all);
+    // A blurred or pixelated region that ended past the picture's edge was read at a hundredth of its size, or as the last corner, on a clip or its track. Any other is as it was.
+    const region = (type: string, params: Record<string, unknown>) => [{ type, params, enabled: true }];
+    const none = [false, false, false];
+    const pastEdge = [{ clip: { effects: region("spotBlur", { x: 0.72, y: 0.4, width: 0.3, height: 0.2 }) } }, ["931f474ddb86e73b6a962496be2964f2d46a53fb655d6a586b48c48125757aea", "46e1613df6f94f1ceb1abe6bddee8089af49a2c293ff3babd1e7e9af14e64628", "7bb30702e5effa56d93024612bbae29d96342609621dc20127e58b824b867b61"]] as const;
+    expect(kept(pastEdge[0], [...pastEdge[1]])).toEqual(none);
+    // An export that the update interrupted is still checked by the key it was queued with.
+    expect(kept(pastEdge[0], [...pastEdge[1]], { previousClipSound: true })).toEqual(all);
+    expect(kept({ clip: { effects: region("pixelate", { left: 0.72, top: 0.4, right: 1.02, bottom: 0.6 }) } }, ["41bb16087107556e64d825d95e6d4168b083a45601088f77bd2cf0796435dac4", "5a2757c49f797d2b656eed95d67028d3417f451982a32c723dc9de0c301411e0", "42e9a5f5fe0ad01bdd61992f7ce16dbaef45621cad3f43a2080691cdfc8b98fc"])).toEqual(none);
+    expect(kept({ track: { effects: region("spotBlur", { box: [0.72, 0.4, 1.02, 0.6] }) } }, ["d1dd0d38dfb8be3749dd2e760a56ce3761fc2024267a5b65f09f91f2c0d8d471", "4d7bfec7690e0f72540e00807f447e8d2cd49dc55036f15762efb0da00b728a5", "6331fc9f627f38e4f6fc2dba41430c4f32fe36e0ff3c618185d12cad3648e941"])).toEqual(none);
+    expect(kept({ clip: { effects: region("spotBlur", { x: 72, y: 40, width: 30, height: 20 }) } }, ["871a4be794c18ea64502e6b956f84639fc5dbab81393bacf94d271e8904d26f9", "a5c3d698b6bbc42cf2cbb0d1ee2949ae9e046f9b09f91a3a8e335bc555b4d1dd", "87e06d4a5f1146b084b37368688e8814ec50fe26fbb7c61ac7949da82cfa3144"])).toEqual(none);
+    expect(kept({ clip: { effects: region("spotBlur", { left: 0.72, top: 0.4, right: 1, bottom: 0.6 }) } }, ["9337c5e10446094b4372f88806f2f73f86ebf225ab3a0b9939aa723e0d3e3555", "9092da92474ed00f41795f031e69942c500c471548336d6e713f50c0898fe13f", "0e75fc93d53d7b10b62a2a7616e9c525293383bd678d4b1c54489e2f21f1b3a3"])).toEqual(all);
+    expect(kept({ clip: { effects: region("spotBlur", { left: 72, top: 40, right: 100, bottom: 60 }) } }, ["05dad2aaddc428fad8d044a7f41b8517302a5c962b8e06d1ac51ea24f2d1b7c7", "624769cf605319ecb5c3d17dfd4fd36a0cb4b72dfcc40dc4504f9193712f3cdd", "00bf79b4b3d850493d42c56bd4a68039428c4e5728eaa713679e261434d5c1b0"])).toEqual(all);
+    expect(kept({ clip: { effects: region("pixelate", { blockSize: 24 }) } }, ["cccfae8348a08a69e865f1246290ab1bc49ddc53df90b8f79154d503802cb855", "89357d29354c39b6774e3c3509c3a95f29bb646b8adff46cd5ba8a45c6e1fef9", "81e203827a49176fdffaba3d473cba937d4923219da70958e8d818c57c800d9a"])).toEqual(all);
+  });
+
+  it("retires only the sections cached with sound that clicked or dropped out where they meet, or with a fade that didn't end at nothing", () => {
+    const project = createProject("ClipSoundKeys", { width: 1920, height: 1080, fps: 30 });
+    project.media.push({ id: "camera", name: "camera", kind: "video", path: "camera.mp4", hash: "camera", hasAlpha: false, hasAudio: true, height: 1080, width: 1920, fps: 30, duration: 60 },
+      { id: "song", name: "song", kind: "audio", path: "song.mp3", hash: "song", hasAudio: true, duration: 60 },
+      { id: "voice", name: "voice", kind: "audio", path: "voice.wav", hash: "voice", hasAudio: true, duration: 60 },
+      { id: "download", name: "download", kind: "video", path: "download.mp4", hash: "download", originalPlaybackType: 'video/mp4; codecs="av01,opus"', hasAlpha: false, hasAudio: true, height: 1080, width: 1920, fps: 30, duration: 60 },
+      { id: "screen", name: "screen", kind: "video", path: "screen.webm", hash: "screen", originalPlaybackType: 'video/webm; codecs="vp9,opus"', hasAlpha: false, hasAudio: true, height: 1080, width: 1920, fps: 30, duration: 60 });
+    const preview = { ...beforeSectionColor, quality: "preview" as const, height: 540, encoder: "libx264" }, delivery = { ...beforeSectionColor, quality: "delivery" as const, height: 1080, encoder: "libx264", pictureOnly: true };
+    const key = (clips: MediaClip[], range: { start: number; end: number }, format: (typeof preview | typeof delivery) & { previousClipSound?: boolean }) => segmentKey(project, { version: "draft", parent: null, projectId: project.id, name: "Main", background: "#000000", markers: [],
+      tracks: [{ id: "video", kind: "video", name: "video", muted: false, hidden: false, clips }] }, range, format);
+    /** Which of the previous renderer's files still stand for the sections from 0 to 2 s and from 2 to 4 s: of each, a preview and a delivery's picture. */
+    const kept = (clips: MediaClip[], previous: string[]) => {
+      const keys = (previousClipSound: boolean) => [{ start: 0, end: 2 }, { start: 2, end: 4 }].flatMap(range => [preview, delivery].map(format => key(clips, range, { ...format, previousClipSound })));
+      // A job queued before is known by the name it had.
+      expect(keys(true)).toEqual(previous);
+      return keys(false).map((now, i) => now === previous[i]);
+    };
+    const all = [true, true], sound = [false, true];
+    expect(kept([makeMediaClip("camera", 1, 5, 0)], ["ba9eb0e57f023b58371ebff71b55454c17e13a32325d4667bb1192550c98656b", "9eeb0ecbf01c395312d7789a64572cd64e3148f73c390de91d0e953adc6d634e", "b623e072c7bbdaa587676d65adfb543d6bc3b0aa3e6aaba2e5aa62cbd0aada65", "6ba7a28dee3ef4b261895475e9f358aacb154dba94daf2afa12f588c4cc5c810"])).toEqual([...all, ...all]);
+    // An MP3 fell silent for a moment wherever it was cut into, but not at its own start.
+    expect(kept([makeMediaClip("song", 1, 5, 0)], ["cb414049a3f13b8f8228fcc809cb45335e18de4fcf9e90ca616754c0c70db117", "5711dc614952528218db87621206461d19dc8efa2b94011d9ebe160d2858afd5", "27c2f7c92983d76b878a8979270dfba4a0297a6c644c66e5d44d8c5dd8c76e8b", "b8fb711e6133e1be36bbe17647a536619b70715a3bcacb5f25b8f2a4dcb91795"])).toEqual([...sound, ...sound]);
+    expect(kept([makeMediaClip("song", 0, 4, 0)], ["f9c43b8fcff18b2769b81d451328a75b4af52111718fd9104d41fe59aaf7ac96", "ad7be252b254827ccd32752cbfeb470c9d0176a6572ac3020afe4ac521696943", "1ed0dd1afd1a569ff891ffc008863e378e52836c397ac2f2f91965407cae6b22", "8107adfdc4541a435f7f4d0745d108f87cb7e2c309f25750d1e90ee1e5fe5198"])).toEqual([...all, ...sound]);
+    // So did an MP4's Opus when the cut was on a key picture, and a WebM's never.
+    expect(kept([makeMediaClip("download", 1, 3, 0), makeMediaClip("screen", 1, 3, 2)], ["3ac5425143d9662530d75e61c2a4fe9f713b511f3c73ef69413908feecdcf007", "9b39ec7cd37f8f2f2e0b69661754eca32d641b475e9174827683bfbedc5b79d6", "8c7816e0725f36d6391225474df09db28e96794a21d914e68f7b9c67c782921d", "54c3f3393b144b1089691ced1b350d4b2afce9c635a75299db4f7be559eb465f"])).toEqual([...sound, ...all]);
+    // Sound at another speed clicked where a take ran on into the next section. A take that is whole in its own didn't.
+    const ramp = { speedKeyframes: [{ time: 0, speed: 1, ease: "linear" as const }, { time: 2, speed: 1.5, ease: "linear" as const }] };
+    expect(kept([makeMediaClip("camera", 1, 6, 0, { speed: 1.25 })], ["b9a363ea46f00be8d686355b4a92e8ef9e64112b13afbbdee9a8f7f7c280b274", "8690adab7b65f9931dc257379ab3be321a44c29042b25fbbd36fdabb406b3608", "aa2c81c957e02ca567e78f4b60029d78a9986ec04fbc4caf295cee123555efe3", "af4b68560fa0e833743b0bac6b81d497c85241144d5702b595a523c220bb8ccd"])).toEqual([...sound, ...sound]);
+    expect(kept([makeMediaClip("camera", 1, 8, 0, ramp)], ["acfc7678fbb6f67bc372960716fdb54715f33c98f7e0dd17408429ca60f89b51", "918f3fd3f3938f4d41dbd02bce0801621947479bd378b4ae6dabbb9aa33b3df6", "ac11ac10cf927cae1023b24761361d92226629722c158a8825e2aa448e4963be", "319c6d96c808183654b8ea6312ce687e68ec7a1d8a8d7d08d8b37e155909ae30"])).toEqual([...sound, ...sound]);
+    expect(kept([makeMediaClip("camera", 1, 3.5, 0, { speed: 1.25 }), makeMediaClip("camera", 5, 7.5, 2, { speed: 1.25 })], ["b9a363ea46f00be8d686355b4a92e8ef9e64112b13afbbdee9a8f7f7c280b274", "8690adab7b65f9931dc257379ab3be321a44c29042b25fbbd36fdabb406b3608", "3f85f6df6bafb18c3f9f94a4b6f04f3e9938cfbe4d210195f0430882bd1f8147", "53f580ccae26008d52736b78dcd099049dde0d4efa5c8f1f4289f3984bb7eb86"])).toEqual([...all, ...all]);
+    // The end of a speed ramp skipped a moment of a WAV, whose sound comes in long frames, and of no camera's.
+    expect(kept([makeMediaClip("camera", 1, 3.5, 0, ramp), makeMediaClip("voice", 1, 3.5, 2, ramp)], ["acfc7678fbb6f67bc372960716fdb54715f33c98f7e0dd17408429ca60f89b51", "918f3fd3f3938f4d41dbd02bce0801621947479bd378b4ae6dabbb9aa33b3df6", "dcf5cea1dbf2e8acda808e9a2745d0db051f96f8a65ddc78f4f835d4d220d590", "ed4bdc3ae97ec5b6bbe9eed54667a0c453d6134f7dd76c1cb333b7b3a9fa90fd"])).toEqual([...all, ...sound]);
+    // A take that a cut left shorter than its fade-out stopped partway down: the sound of the first here, the picture of the second.
+    expect(kept([makeMediaClip("camera", 1, 3, 0, { audioFadeOut: 3 }), makeMediaClip("camera", 5, 7, 2, { videoFadeOut: 3 })], ["9dd8dea4ce146a6d7534926dfb5e8d43da734abbb953862b2cecbcc986b0aee0", "b25c38be142452f63e7b1b044ee9045d914ab8779d9b9719469b510522224abd", "5011b88d49bb0ed0d2db47e1c65096f3eeb58116d24438079606e3b448c75c83", "e5d2ab214f0e0dd1c619f96f692959bbabe55a377159fb0a1a2d3391e53b3a3c"])).toEqual([...sound, false, false]);
+    expect(kept([makeMediaClip("camera", 1, 3, 0, { audioFadeOut: 2 }), makeMediaClip("camera", 5, 7, 2, { videoFadeOut: 2 })], ["1e5590bb33c2a286e4ee3309c41f9f39ba280bd55045d2da01ce796179629186", "cf4a5a384898c1b66e394e009b9dcce3863a020abe434daa70b1379c40c0e4ed", "fd418df7f7e99bf1ca369af72e6c88110dde71ccdf69d71304ec6c10d77cdbf9", "5bcb11d58ba52c3b9c9f98084d247620a75839df182f34ad30cc416139fd5d0c"])).toEqual([...all, ...all]);
+    // Sound at another speed is made in blocks that lie where they do in the recording. A cut before a section leaves its
+    // sound as it was, unless the section starts in the block that the cut shortened.
+    const uncut = [makeMediaClip("camera", 0, 41, 0, { speed: 1.25 })], cut = [makeMediaClip("camera", 10, 41, 8, { speed: 1.25 })];
+    expect(key(cut, { start: 16, end: 20 }, preview)).toBe(key(uncut, { start: 16, end: 20 }, preview));
+    expect(key(cut, { start: 8, end: 12 }, preview)).not.toBe(key(uncut, { start: 8, end: 12 }, preview));
   });
 
   it("retires only the sections cached with a dip that began before them, or with a luma matte pack", () => {
     const project = createProject("TransitionKeys", { width: 1920, height: 1080, fps: 30 });
     project.media.push({ id: "camera", name: "camera", kind: "video", path: "camera.mp4", hash: "camera", hasAlpha: false, hasAudio: true, height: 1080, width: 1920, fps: 30, duration: 10 });
-    const formats = [{ quality: "preview" as const, height: 540, encoder: "libx264" }, { quality: "delivery" as const, height: 1080, encoder: "libx264", pictureOnly: true }];
+    // Sections that end between two frames, as these do and real ones don't, would hold each take's last picture too.
+    const formats = [{ quality: "preview" as const, height: 540, encoder: "libx264" }, { quality: "delivery" as const, height: 1080, encoder: "libx264", pictureOnly: true }]
+      .map(format => ({ ...format, ...beforeSectionColor, previousHeldEnd: true }));
     /** Two takes joined at 2 s by a one-second transition, and which of the previous renderer's files still stand: each section's preview, then its delivery picture. */
     const kept = (transition: NonNullable<MediaClip["transitionIn"]>, sections: number[], previous: string[], arriving: Partial<MediaClip> = {}) => {
       const timeline: Timeline = { version: "draft", parent: null, projectId: project.id, name: "Main", background: "#000000", markers: [],
@@ -2690,8 +2918,8 @@ describe("render", () => {
     const footage = (id: string, file: string) => ({ id, name: id, kind: "video" as const, path: file, hash: id, hasAlpha: false, hasAudio: true, height: 1080, width: 1920, fps: 30 });
     project.media.push(footage("camera", "camera.mp4"), footage("screen", "screen.mkv"), footage("tape", "tape.avi"), footage("reel", "Reel 01.MXF"), footage("web", "clip.ogv"),
       { id: "photo", name: "photo", kind: "image", path: "photo.png", hash: "photo" });
-    const preview = { quality: "preview" as const, height: 540, encoder: "libx264" };
-    const formats = [preview, { ...preview, allowProxy: true }, { quality: "delivery" as const, height: 1080, encoder: "libx264", pictureOnly: true }];
+    const preview = { ...beforeSectionColor, quality: "preview" as const, height: 540, encoder: "libx264" };
+    const formats = [preview, { ...preview, allowProxy: true }, { ...beforeSectionColor, quality: "delivery" as const, height: 1080, encoder: "libx264", pictureOnly: true }];
     const all = [true, true, true], none = [false, false, false];
     // One take that runs through both sections, or two with the second starting 1 s into the first section.
     const one = [{ start: 1, end: 5 }], two = [{ start: 1, end: 2 }, { start: 5, end: 8 }];
@@ -2761,6 +2989,73 @@ describe("render", () => {
     for (const clip of after.tracks[0]!.clips) clip.timelineIn -= 240 / fps;
     const keys = (tl: Timeline) => planSegments(project, tl).map(range => segmentKey(project, tl, range, "preview"));
     expect(keys(after)).toEqual(keys(before).slice(1));
+  });
+
+  it("draws again only the sections around a cut in footage that is counted on its own clock, whatever is done to it", () => {
+    const exact = 30000 / 1001, clock = { startPts: 0, videoStart: 0 };
+    const looks: Record<string, Partial<MediaClip>> = { plain: {}, "sped up": { speed: 2 }, zoomed: { transform: { scale: 1.2 } } as Partial<MediaClip>, faded: { videoFadeIn: 0.5, videoFadeOut: 0.5 },
+      "with a LUT": { effects: [{ type: "lut", enabled: true, params: { file: "look.cube" } }] } };
+    const luts: ReturnType<typeof lutFileStamps> = [["look.cube", ["/looks/look.cube", 100, 1, 1]]];
+    const again: Record<string, number> = {};
+    for (const [fps, rate] of [[exact, exact], [30, exact], [exact, 30]] as const) for (const saved of [false, true]) for (const [look, change] of Object.entries(looks)) {
+      const { project } = fixture(), speed = change.speed ?? 1;
+      project.settings.fps = fps;
+      Object.assign(project.media[0]!, { hash: "footage", fps: rate, duration: 600, previewClock: saved ? { frameRate: String(rate), ...clock } : undefined });
+      // Shots of many lengths on whole frames, one after the other.
+      let from = 0, at = 0;
+      const clips = Array.from({ length: 24 }, (_, i) => {
+        const length = 97 + i * 37 % 160, clip = makeMediaClip("m1", from / fps, (from + length * speed) / fps, at / fps, { id: `c${i}`, ...change });
+        from += length * speed + 14 + 2 * i;
+        at += length;
+        return clip;
+      });
+      const before = applyOps(timelineFromKeepRanges(project.id, "m1", []), clips.map(clip => ({ op: "addClip" as const, trackId: "v1", clip })));
+      const names = (tl: Timeline) => planPlaybackSegments(project, tl).map(range => segmentKey(project, tl, range, { quality: "preview", pictureOnly: true, luts }));
+      const cached = new Set(names(before));
+      again[`${look}, ${rate.toFixed(2)} in ${fps.toFixed(2)}${saved ? ", with a clock on record" : ""}`] =
+        names(applyOps(before, [{ op: "rippleDelete", start: 40 / fps, end: 52 / fps }])).filter(name => !cached.has(name)).length;
+    }
+    // The section with the cut, and at most the next where the first shot ends.
+    expect(Object.entries(again).filter(([, sections]) => sections > 2)).toEqual([]);
+  });
+
+  it.each([["at the rate that its camera's recordings share", 1 - 2e-7], ["made for another of its camera's recordings", 1 - 3.5e-6]] as const)(
+    "draws again only the sections around a cut in one long take, in a project %s", (_project, off) => {
+      // Each recording averages a hair more or less than the rate its pictures come at.
+      const { project } = fixture(), fps = 30000 / 1001, again: Record<string, number> = {};
+      project.settings.fps = fps;
+      Object.assign(project.media[0]!, { hash: "footage", fps: fps * off, duration: 1200, hasAlpha: false });
+      for (const [look, change] of Object.entries({ "as it is": {}, "sped up": { speed: 2 }, reframed: { transform: { scale: 1.2 } } } as Record<string, Partial<MediaClip>>)) {
+        const take = makeMediaClip("m1", 9000 / fps, (9000 + 3000 * (change.speed ?? 1)) / fps, 0, { id: "take", ...change });
+        const before = applyOps(timelineFromKeepRanges(project.id, "m1", []), [{ op: "addClip", trackId: "v1", clip: take }]);
+        const names = (tl: Timeline) => planPlaybackSegments(project, tl).map(range => segmentKey(project, tl, range, { quality: "preview", pictureOnly: true }));
+        const cached = new Set(names(before));
+        again[look] = names(applyOps(before, [{ op: "rippleDelete", start: 200 / fps, end: 212 / fps }])).filter(name => !cached.has(name)).length;
+      }
+      expect(Object.entries(again).filter(([, sections]) => sections > 2)).toEqual([]);
+    });
+
+  const push: MediaClip["keyframes"] = [{ time: 0, transform: { scale: 1 }, ease: "linear" }, { time: 2, transform: { scale: 1.3 }, ease: "linear" }];
+  it.each([
+    // An odd number of pictures at double speed ends half way into a frame.
+    ["a sped-up take that ends half way into a frame", { speed: 2 }, 85.5, 260, 340],
+    ["a moving take that a dissolve carries on", { keyframes: push }, 86, 260, 340],
+    ["a moving take that starts with its section", { keyframes: push }, 86, 200, 260],
+    ["a take whose fade starts a frame after its section", { videoFadeOut: 0.8 }, 124, 210, 299],
+  ] as const)("keeps the drawn sections of %s after a cut before it, by however many frames", (_what, change, length, start, end) => {
+    const again: string[] = [];
+    for (const fps of [30, 25, 30000 / 1001]) {
+      const { project } = fixture(), at = (frame: number) => frame / fps, speed = "speed" in change ? change.speed : 1;
+      project.settings.fps = fps;
+      Object.assign(project.media[0]!, { hash: "footage", fps, duration: 600 });
+      const clips = [makeMediaClip("m1", at(20), at(220), 0, { id: "talk" }),
+        makeMediaClip("m1", at(300), at(300 + length * speed), at(200), { id: "take", ...change } as Partial<MediaClip>),
+        makeMediaClip("m1", at(700), at(800), at(Math.ceil(200 + length)), { id: "after", ...("speed" in change ? {} : { transitionIn: { type: "dissolve", duration: 0.5, direction: "left" } }) } as Partial<MediaClip>)];
+      const before = applyOps(timelineFromKeepRanges(project.id, "m1", []), clips.map(clip => ({ op: "addClip" as const, trackId: "v1", clip })));
+      const name = (tl: Timeline, by = 0) => segmentKey(project, tl, { start: at(start - by), end: at(end - by) }, { quality: "preview", pictureOnly: true });
+      for (let by = 1; by <= 60; by++) if (name(applyOps(before, [{ op: "rippleDelete", start: at(40), end: at(40 + by) }]), by) !== name(before)) again.push(`${by} at ${fps.toFixed(2)}`);
+    }
+    expect(again).toEqual([]);
   });
 
   it("re-renders only the playback pictures around a whole-frame cut, wherever the edit's earlier joins fall", () => {
@@ -2860,6 +3155,31 @@ describe("render", () => {
     expect(key()).not.toBe(beforeFade);
   });
 
+  it("ends a fade-out in silence on the background when a cut leaves its clip shorter than the fade", async () => {
+    const { project, timeline } = fixture();
+    timeline.background = "#000000";
+    timeline.tracks = [timeline.tracks[0]!];
+    timeline.tracks[0]!.clips = [makeMediaClip("m1", 0, 10, 0, { audioFadeOut: 4, videoFadeOut: 4 })];
+    // The last second is left of the clip that fades, so it opens a quarter of the way up and still ends at nothing.
+    const cut = applyOps(timeline, [{ op: "rippleDelete", start: 7.5, end: 9 }]);
+    const whole = path.join(dir, "short-fade.mp4"), section = path.join(dir, "short-fade-section.mp4");
+    await renderFullCached(project, cut, path.join(dir, "short-fade-cache"), whole, { mediaRoot: dir, quality: "delivery", hwaccel: "none" });
+    await renderRange(project, cut, { start: 8, end: 8.5 }, section, { mediaRoot: dir, hwaccel: "none" });
+    for (const file of [whole, section]) {
+      const { stdout: pcm } = await runCapture(resolveFfmpeg(), ["-v", "error", "-i", file, "-map", "0:a:0", "-ac", "1", "-ar", "48000", "-f", "f32le", "-"]);
+      const sound = new Float32Array(pcm.buffer.slice(pcm.byteOffset, pcm.byteOffset + pcm.byteLength));
+      const end = file === whole ? 8.5 : 0.5;
+      const loudest = (from: number, to: number) => sound.subarray(Math.round(from * 48000), Math.round(to * 48000)).reduce((peak, s) => Math.max(peak, Math.abs(s)), 0);
+      expect(loudest(end - 0.45, end - 0.4)).toBeGreaterThan(0.01);
+      expect(loudest(end - 0.03, end - 0.01)).toBeLessThan(0.002);
+      const { stdout: levels } = await runCapture(resolveFfmpeg(), ["-v", "error", "-i", file, "-vf", "format=yuv420p,signalstats,metadata=print:key=lavfi.signalstats.YAVG:file=-", "-an", "-f", "null", "-"]);
+      const light = [...levels.toString().matchAll(/YAVG=([\d.]+)/g)].map(match => Number(match[1]));
+      // Black is 16 here, and the footage about 122.
+      expect(light.at(-14)).toBeGreaterThan(24);
+      expect(light.at(-1)).toBeLessThan(18);
+    }
+  });
+
   it("reuses cached segments on the second full render", async () => {
     const { project, timeline } = fixture();
     const cacheDir = path.join(dir, "cache");
@@ -2880,8 +3200,11 @@ describe("render", () => {
     const first = await renderFullCached(project, timeline, cacheDir, out1, { mediaRoot: dir, height: 180, segmentSeconds: 2 });
     expect(first.rendered).toBe(2);
     expect(first.reused).toBe(0);
+    const media = new Map(project.media.map(asset => [asset.id, asset])), picture = planTransitions(pictureTimeline(project, timeline), media, project.settings.fps);
     for (const segment of first.segments) {
-      expect(segment.key).toBe(segmentKey(project, pictureTimeline(project, timeline), segment.range, { quality: "preview", height: 180, encoder: nativePictureKey(first.encoder, {}), pictureOnly: true }));
+      // With the captions' font, which is named where this computer doesn't have it.
+      expect(segment.key).toBe(segmentInfo(project, picture.timeline, segment.range, cacheDir,
+        { quality: "preview", height: 180, encoder: nativePictureKey(first.encoder, {}), pictureOnly: true }, dir, media, picture).key);
     }
 
     const before = spawnStats.ffmpeg;
@@ -3051,7 +3374,7 @@ it("assembles a cut's preview window from cached playback sections and encodes o
   const sound = await runCapture(resolveFfmpeg(), ["-v", "error", "-i", file, "-vn", "-ac", "1", "-ar", "48000", "-f", "s16le", "-"]);
   expect(Math.abs(sound.stdout.length / 2 - 11 * 48000)).toBeLessThanOrEqual(1024);
   expect(sound.stdout.length / 2).toBeLessThanOrEqual(Number(audio.nb_frames) * 1024);
-}, 60_000);
+});
 
 it("assembles a multi-cut preview with continuous audio and no seam pops or cumulative drift", async () => {
   const toneSrc = path.join(dir, "steady-tone-preview.mp4");
@@ -3115,7 +3438,7 @@ it("assembles a multi-cut preview with continuous audio and no seam pops or cumu
     if (d2 > maxJump) maxJump = d2;
   }
   expect(maxJump).toBeLessThan(0.12);
-}, 60_000);
+});
 
 it("encodes multi-split batches cleanly when an adelay audio clip precedes an earlier track in amix", async () => {
   const src44 = path.join(dir, "src44.mp4");
@@ -3156,7 +3479,7 @@ it("encodes multi-split batches cleanly when an adelay audio clip precedes an ea
     expect(info.hasAudio).toBe(true);
     expect(info.duration).toBeCloseTo(2, 1);
   }
-}, 60_000);
+});
 
 it("fits anamorphic footage by its displayed shape rather than its stored pixels", async () => {
   const renderBounds = async (name: string, sar: string, srcW = 144, srcH = 108, outW = 96, outH = 54, zoom = false, still = false) => {
@@ -3299,4 +3622,4 @@ it("fills rounded 9:16 preview canvases edge-to-edge without leaving a camera sl
   await assertNoRedSliver("color", makeTimeline({
     id: "col", kind: "color", timelineIn: 0, timelineOut: 0.2, enabled: true, color: "#102030", opacity: 1,
   }), 720, 406);
-}, 30_000);
+});

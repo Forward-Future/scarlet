@@ -7,7 +7,7 @@ import { access, constants, mkdir, mkdtemp, readdir, readFile, readlink, rename,
 import { tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join } from "node:path";
 import { rootCertificates } from "node:tls";
-import { isAllowedPublicRequestUrl, resolveFfmpeg, resolveFfprobe, startPublicWebProxy } from "@scarlet/render";
+import { colorInputFilters, isAllowedPublicRequestUrl, JPEG_COLOR, resolveFfmpeg, resolveFfprobe, startPublicWebProxy } from "@scarlet/render";
 import type { Ctx } from "../context.js";
 import { badRequest, HttpError, notFound } from "../errors.js";
 import { clip, humanDuration, logId } from "../logText.js";
@@ -34,7 +34,7 @@ function downloader(ctx: Ctx): Promise<VideoDownloader> {
   if (!tool) {
     downloaders.set(folder, tool = (async () => {
       const set = (ctx.options.env?.YT_DLP_PATH ?? process.env.YT_DLP_PATH)?.trim();
-      return new VideoDownloader({ folder, pinned: DOWNLOADERS[`${process.platform}-${process.arch}`], log: ctx.log,
+      return new VideoDownloader({ folder, pinned: DOWNLOADERS[`${process.platform}-${process.arch}`], log: ctx.log, shutdown: ctx.shutdown,
         own: set && isAbsolute(set) && await runnable(set) ? set : undefined });
     })());
   }
@@ -124,7 +124,7 @@ const parts = new Map<string, { folder: string; file: string; projectId: string 
 
 function forget(key: string, reading: Promise<Reading>) {
   if (readings.get(key) === reading) readings.delete(key);
-  void reading.then(r => rm(r.folder, { recursive: true, force: true }), () => {});
+  void reading.then(r => letGo(r.folder), () => {});
 }
 
 /** yt-dlp's own last word on why it stopped, without its prefix. */
@@ -270,7 +270,7 @@ function read(ctx: Ctx, url: string, signal: AbortSignal): Promise<Reading> {
       ctx.log(`[web-video] read a video's page in ${took(began)}: ${read.duration ? `${Math.round(read.duration)} s long` : "length unknown"}`);
       return { folder, info, about: read, raw, at: Date.now() };
     } catch (error) {
-      await rm(folder, { recursive: true, force: true });
+      await letGo(folder);
       if (isOutOfDiskError(error) && !(error instanceof HttpError)) throw outOfDiskError("read this web video");
       throw error;
     }
@@ -421,9 +421,10 @@ export async function saveWebVideoPart(ctx: Ctx, projectId: string, raw: string,
     const probed = JSON.parse((await run(resolveFfprobe(), ["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height:format=duration",
       "-of", "json", file], { signal })).toString("utf8")) as { streams?: Array<{ width?: number; height?: number }>; format?: { duration?: string } };
     const duration = Number(probed.format?.duration) || to - range.from;
+    const filters = [...await colorInputFilters(file, { signal }), "scale=960:-2:force_original_aspect_ratio=decrease", JPEG_COLOR];
     // The part is still usable without its picture: the call returns it with none.
     const poster = await run(resolveFfmpeg(), ["-hide_banner", "-loglevel", "error", "-nostdin", "-ss", String(duration / 2), "-i", file, "-frames:v", "1",
-      "-vf", "scale=960:-2:force_original_aspect_ratio=decrease", "-q:v", "4", "-f", "image2pipe", "-c:v", "mjpeg", "pipe:1"], { signal }).catch((error: unknown) => {
+      "-vf", filters.join(","), "-q:v", "4", "-f", "image2pipe", "-c:v", "mjpeg", "pipe:1"], { signal }).catch((error: unknown) => {
       // ffmpeg names its input in what it says: the part's working folder is left out.
       const text = error instanceof FfmpegError ? error.stderr || error.message : error instanceof Error ? error.message : String(error);
       if (!signal.aborted) ctx.log(`[web-video] couldn't take a picture from a part for ${logId(projectId)}: ${clip(text.split(folder).join("<part>"))}`);
@@ -432,24 +433,27 @@ export async function saveWebVideoPart(ctx: Ctx, projectId: string, raw: string,
     const id = randomUUID();
     parts.set(id, { folder, file, projectId });
     // A part nobody came for doesn't stay on the disk.
-    setTimeout(() => { if (parts.delete(id)) void rm(folder, { recursive: true, force: true }); }, KEEP_MS).unref();
+    setTimeout(() => { if (parts.delete(id)) void letGo(folder); }, KEEP_MS).unref();
     const size = (await stat(file)).size;
     ctx.log(`[web-video] saved a ${Math.round(duration)} s part for ${logId(projectId)} (${size} bytes, ${probed.streams?.[0]?.height ?? "?"}p) in ${took(began)}`);
     return { about: reading.about, part: { id, from: range.from, to, duration: Math.round(duration * 1000) / 1000, width: probed.streams?.[0]?.width, height: probed.streams?.[0]?.height,
       size, ...(poster?.length && { poster: poster.toString("base64") }) } };
   } catch (error) {
-    await rm(folder, { recursive: true, force: true });
+    await letGo(folder);
     if (isOutOfDiskError(error) && !(error instanceof HttpError)) throw outOfDiskError("download this web video");
     throw error;
   }
 }
+
+/** Remove a reading's or a part's folder. One that can't be (Windows refuses while anything holds its file) stays for the system to clear. */
+const letGo = (folder: string) => rm(folder, { recursive: true, force: true }).catch(() => {});
 
 /** A saved part's bytes, once: it leaves the engine as it is read. */
 export async function readWebVideoPart(projectId: string, id: string): Promise<Buffer> {
   const part = parts.get(id);
   if (!part || part.projectId !== projectId) throw notFound("video part");
   parts.delete(id);
-  try { return await readFile(part.file); } finally { await rm(part.folder, { recursive: true, force: true }); }
+  try { return await readFile(part.file); } finally { await letGo(part.folder); }
 }
 
 const YOUTUBE_ID_RE = /^[A-Za-z0-9_-]{11}$/;

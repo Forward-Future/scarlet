@@ -4,9 +4,9 @@ import { dirname, isAbsolute, join, relative, sep } from "node:path";
 import { fileInDirectoryAsync, resolveMediaFileAsync, type MediaPathRef } from "@scarlet/render";
 import { z } from "zod/v3";
 import type { Ctx } from "../context.js";
-import { allowedVideoFolderRoots, hasFolderMetaTable, resolveHomeDir, type AllowedVideoFolderRoot } from "../services/videoFolders.js";
-import { insidePrivateLibrary, isInsideDir, samePathKey, scanVideoFolder } from "../services/videoFolderScan.js";
-import { boundedVideoAccess } from "../services/videoFolderAccess.js";
+import { allowedVideoFolderRoots, hasFolderMetaTable, resolveHomeDir, userFoldersFor, type AllowedVideoFolderRoot } from "../services/videoFolders.js";
+import { insidePrivateLibrary, isInsideDir, oneSpelling, samePathKey, scanVideoFolder } from "../services/videoFolderScan.js";
+import { boundedVideoAccess, foldersInReach } from "../services/videoFolderAccess.js";
 import type { FileStamp } from "../util.js";
 import { matchFileFingerprint, quickFingerprint, sameTransferStamp, verifiedAssetHash, verifiedFolderHash } from "./fileFingerprints.js";
 
@@ -87,7 +87,7 @@ async function matchExternalFile(ctx: Ctx, candidate: Candidate, query: FileMatc
   const key = JSON.stringify([candidate.realPath, candidate.size, candidate.mtimeMs, candidate.ctimeMs]);
   const sample = await boundedVideoAccess(ctx, "reuse:open:" + key, async active =>
     quickFingerprint(candidate.realPath, active).catch(() => undefined), { signal });
-  if (!sample || sample.realPath !== candidate.realPath || sample.quickHash !== query.quickHash ||
+  if (!sample || oneSpelling(sample.realPath) !== oneSpelling(candidate.realPath) || sample.quickHash !== query.quickHash ||
       !sameTransferStamp(sample, candidate)) return;
   // A full hash may take minutes for raw footage. Only the initial open has the short deadline.
   const timeoutMs = query.sha256
@@ -323,14 +323,19 @@ export async function findLocalMatches(
 
   if (unresolvedNames.size > 0) {
     const checked = await discover(async signal => {
-      const moviesDir = join(resolveHomeDir(ctx), process.platform === "darwin" ? "Movies" : "Videos");
-      const moviesDirReal = await realpath(moviesDir).catch(() => null);
       const directTargets: Array<{ dir: string; isHomeMovies: boolean }> = [];
-      if (moviesDirReal) directTargets.push({ dir: moviesDirReal, isHomeMovies: true });
+      const moviesDirs = new Set<string>();
+      const homeMovies = userFoldersFor(process.platform === "darwin" ? "Movies" : "Videos", resolveHomeDir(ctx), ctx.options.env);
+      for (const dir of await foldersInReach(homeMovies, 1_000)) {
+        const dirReal = await realpath(dir).catch(() => null);
+        if (!dirReal || moviesDirs.has(samePathKey(dirReal))) continue;
+        moviesDirs.add(samePathKey(dirReal));
+        directTargets.push({ dir: dirReal, isHomeMovies: true });
+      }
       for (const dir of knownLinkedDirs) {
         signal.throwIfAborted();
         const dirReal = await realpath(dir).catch(() => null);
-        if (!dirReal || (moviesDirReal && samePathKey(dirReal) === samePathKey(moviesDirReal))) continue;
+        if (!dirReal || moviesDirs.has(samePathKey(dirReal))) continue;
         if (isInsideDir(libraryReal, dirReal)) continue;
         directTargets.push({ dir: dirReal, isHomeMovies: false });
       }

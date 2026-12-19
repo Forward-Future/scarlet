@@ -191,6 +191,40 @@ fn prepare_workspace(windows: bool, mut ensure: impl FnMut() -> Result<()>, wait
     ensure()
 }
 
+/// How often Scarlet looks for a library whose drive is away.
+const LIBRARY_CHECK: Duration = Duration::from_secs(2);
+
+/// Get Scarlet's folders ready for a start. While the editor's own library is away with its drive, `away` says so once
+/// and the start waits for it: reconnecting the drive is all the message asks. `over` ends the wait with its start.
+async fn prepare_start(paths: &Paths, check: Duration, over: impl Fn() -> bool, away: impl Fn(&anyhow::Error)) -> Result<()> {
+    let mut waiting = false;
+    loop {
+        let preparing = paths.clone();
+        let prepared = tauri::async_runtime::spawn_blocking(move || {
+            prepare_workspace(cfg!(windows), || preparing.ensure(), std::thread::sleep)
+        }).await.map_err(anyhow::Error::from).and_then(|result| result);
+        let Err(error) = prepared else { return Ok(()) };
+        // Only a library that can't be found may come back by itself. A file in its place, or a workspace folder that
+        // can't be made, needs the editor.
+        if !paths.is_custom_data_dir() || !error.is::<std::io::Error>() || error.is::<crate::config::WorkspaceStage>() {
+            return Err(error);
+        }
+        if !std::mem::replace(&mut waiting, true) {
+            away(&error);
+        }
+        // An empty folder where the drive will appear isn't the library: an engine there would start a new one.
+        let library = paths.data_dir().join("scarlet.db");
+        let mut back = false;
+        while !back {
+            if over() {
+                return Err(error);
+            }
+            tokio::time::sleep(check).await;
+            back = tokio::fs::try_exists(&library).await.unwrap_or(false);
+        }
+    }
+}
+
 /// These exit codes come from the Windows privacy check in privateStorage.ts.
 /// A known unsafe item always needs the owner's attention. Give a failed check
 /// or a locked file a few tries, then leave the library closed.
@@ -340,15 +374,8 @@ impl EngineManager {
         });
         let me = self.clone();
         tauri::async_runtime::spawn(async move {
-            // On Windows this applies the workspace ACL. Let the window paint while it runs,
-            // but never start the engine or host on failure.
-            let paths = me.paths.clone();
-            let prepared = tauri::async_runtime::spawn_blocking(move || {
-                prepare_workspace(cfg!(windows), || paths.ensure(), std::thread::sleep)
-            }).await;
-            if me.generation.load(Ordering::SeqCst) != generation { return; }
-            if let Err(error) = prepared.map_err(anyhow::Error::from).and_then(|result| result) {
-                let os_code = error_os_code(&error);
+            let failed = |error: &anyhow::Error| {
+                let os_code = error_os_code(error);
                 let code = os_code.map(|c| format!(" code={c}")).unwrap_or_default();
                 let stage = error.downcast_ref::<crate::config::WorkspaceStage>().map_or("library", |stage| stage.0);
                 log::error!("[desktop] workspace-prepare-failed stage={stage}{code}");
@@ -358,13 +385,25 @@ impl EngineManager {
                 } else {
                     format!("Could not prepare the Scarlet workspace: {error:#}")
                 };
-                me.stopped.store(true, Ordering::SeqCst);
                 me.update(|s| {
                     s.state = "error".into();
                     s.error = Some(message);
                 });
+            };
+            // On Windows this applies the workspace ACL. Let the window paint while it runs,
+            // but never start the engine or host on failure.
+            let prepared = prepare_start(&me.paths, LIBRARY_CHECK, || me.superseded(generation), &failed).await;
+            if me.generation.load(Ordering::SeqCst) != generation { return; }
+            if let Err(error) = prepared {
+                me.stopped.store(true, Ordering::SeqCst);
+                failed(&error);
                 return;
             }
+            // A drive that was away is back: the window waits for the engine now, no longer for the drive.
+            me.update(|s| {
+                s.state = "starting".into();
+                s.error = None;
+            });
             if launch.kind == "dev" {
                 let watcher = me.clone();
                 tauri::async_runtime::spawn(async move { watcher.watch_dev_build(generation).await });
@@ -495,6 +534,7 @@ impl EngineManager {
             env.entry("SCARLET_SAMPLE_DIR".into()).or_insert_with(|| dir.to_string_lossy().into_owned());
         }
         set_chrome_env(&mut env, bundled_chrome(self.paths.resource_dir.as_deref(), tauri::is_dev()).as_deref());
+        launch::set_folder_env(&mut env, std::env::consts::OS, &launch::user_folders());
         env.insert("SCARLET_DATA".into(), self.paths.data_dir().to_string_lossy().to_string());
         // Only the public packages are built for a release feed. The engine reports usage under the `release` channel
         // only with it, so source, local-main and review builds count as `dev` (docs/telemetry.md).
@@ -503,7 +543,8 @@ impl EngineManager {
     }
 
     async fn run_once(&self, launch: &EngineLaunch, generation: u64, starts: u32) -> Result<RunOutcome> {
-        let env = self.launch_env(launch);
+        let mut env = self.launch_env(launch);
+        crate::ffmpeg::look_last_for_old_copies(&mut env).await;
 
         let mut cmd = tokio::process::Command::new(&launch.program);
         cmd.args(&launch.prefix_args);
@@ -928,6 +969,68 @@ mod tests {
             }, |_| {}).unwrap_err();
             assert_eq!(calls, expected);
             assert_eq!(error_os_code(&failure), Some(code));
+        }
+    }
+
+    /// Scarlet's folders in `root`, with a library the editor keeps at `library`.
+    fn library_at(root: &std::path::Path, library: PathBuf) -> Paths {
+        Paths::new(root.join("config").join("desktop.json"), root.join("data"), library, root.join("work"), root.join("logs"), None, root.join("home"))
+    }
+
+    #[tokio::test]
+    async fn a_library_on_an_unplugged_drive_opens_once_the_drive_is_back() {
+        let root = tempfile::tempdir().unwrap();
+        let library = root.path().join("Drive").join("Scarlet Library");
+        let paths = library_at(root.path(), library.clone());
+        let shown = std::sync::Mutex::new(Vec::new());
+        let started = AtomicBool::new(false);
+        let start = async {
+            let prepared = prepare_start(&paths, Duration::from_millis(10), || false, |error| shown.lock().unwrap().push(error.to_string())).await;
+            started.store(true, Ordering::SeqCst);
+            prepared
+        };
+        let drive = async {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            // The empty folder a drive is about to appear at isn't the library: an engine there would start a new one.
+            std::fs::create_dir_all(&library).unwrap();
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            let early = started.load(Ordering::SeqCst);
+            std::fs::write(library.join("scarlet.db"), "the editor's projects").unwrap();
+            early
+        };
+        let (prepared, early) = tokio::time::timeout(Duration::from_secs(20), async { tokio::join!(start, drive) }).await.expect("it never looked again");
+        prepared.expect("it gave up on the library");
+        assert!(!early, "it opened a folder without the library");
+        let shown = shown.into_inner().unwrap();
+        assert!(shown.len() == 1 && shown[0].contains("Reconnect the drive"), "{shown:?}");
+        assert!(root.path().join("logs").is_dir());
+    }
+
+    #[tokio::test]
+    async fn a_wait_for_a_drive_ends_with_the_start_it_belongs_to_and_other_failures_wait_for_nothing() {
+        // Use default library and quitting both stop the start that waits.
+        let root = tempfile::tempdir().unwrap();
+        let paths = library_at(root.path(), root.path().join("Drive").join("Scarlet Library"));
+        let stopped = AtomicBool::new(false);
+        let waits = std::sync::atomic::AtomicU32::new(0);
+        let start = prepare_start(&paths, Duration::from_millis(10), || stopped.load(Ordering::SeqCst), |_| { waits.fetch_add(1, Ordering::SeqCst); });
+        let stop = async {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            stopped.store(true, Ordering::SeqCst);
+        };
+        let (ended, ()) = tokio::time::timeout(Duration::from_secs(20), async { tokio::join!(start, stop) }).await.expect("it waited on after the stop");
+        assert!(ended.is_err());
+        assert_eq!(waits.load(Ordering::SeqCst), 1);
+        assert!(!root.path().join("Drive").exists());
+        // A file in the library's place, and a default library that can't be made, need the editor first.
+        let file = root.path().join("file");
+        std::fs::write(&file, "x").unwrap();
+        let mut unusable = library_at(root.path(), file.clone());
+        for _ in 0..2 {
+            let failed = tokio::time::timeout(Duration::from_secs(20), prepare_start(&unusable, Duration::from_millis(10), || false, |_| panic!("it waited"))).await.unwrap();
+            assert!(failed.is_err());
+            unusable.default_data_dir = file.join("data");
+            unusable.set_data_dir(file.join("data"));
         }
     }
 

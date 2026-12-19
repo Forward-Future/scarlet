@@ -5,7 +5,7 @@ import { useShallow } from "zustand/react/shallow";
 import type { ThreadEdit } from "@scarlet/shared";
 import { isPlayableMedia, timelineDuration, type Change, type MediaAsset, type TimeRange, type Timeline } from "@scarlet/timeline";
 import { playbackArrowTime, blurOnPointerClick, handleCutArrow, isComposing, isInEditableElement, matchStepShortcut, useHotkeys } from "../lib/hotkeys";
-import { matchesShortcut } from "../stores/shortcuts";
+import { isMacPlatform, matchesShortcut } from "../stores/shortcuts";
 import { canPlayOriginal, isPreparingMedia } from "../lib/upload";
 import { PageCovered } from "../lib/pageVisibility";
 import { useImportCount } from "../components/media/UploadDropzone";
@@ -142,6 +142,8 @@ interface PreviewProps {
     activity?: readonly TimelineCue[];
     typedTimes?: number[];
     seekFromMessage?: Ref<(time: number) => void>;
+    /** A word picked in the Transcript, and whether to play from it. */
+    seekFromTranscript?: Ref<(time: number, play?: boolean) => void>;
     /** Changes each time the editor asks to see the whole timeline. */
     fit?: number;
     focus?: ProgressFocus; label?: string; compareHost?: HTMLElement | null; above?: ReactNode;
@@ -441,7 +443,7 @@ export function CutPreview({ threadView, workingCache, draftVersion, draft, draf
     && reach.spot === selectedForReach.spot && reach.original.start === selectedForReach.range.start
     && reach.original.end === selectedForReach.range.end ? reach : undefined;
   const shownPassage = useRef<TimeRange>(undefined);
-  const seekFull = useCallback((t: number) => {
+  const seekFull = useCallback((t: number, play = false) => {
     const selected = threadView?.selected;
     const range = shownPassage.current;
     const at = Math.min(t, lastFrame);
@@ -450,24 +452,30 @@ export function CutPreview({ threadView, workingCache, draftVersion, draft, draf
     // clip has opened, there is nothing of Before to show: the point is on After, which carries on as the clip was.
     // A reframe's Before is a still of the moment the playhead is on, so it stays on the side it was on.
     const onBefore = !!selected && beforeShown.current;
-    if (onBefore && beforeClip.current?.seek(at)) return;
+    if (onBefore && beforeClip.current?.seek(at)) {
+      if (play) beforeClip.current.play();
+      return;
+    }
     if (onBefore && selected && range) {
       setBeforeOf(undefined);
       notifyMonitor("Switched to After", "outside Before clip");
       setReach({ request: threadView.request, at, edit: selected.changeId, spot: selected.spot, original: selected.range,
-        playing: !!beforeClip.current?.playing(),
+        playing: play || !!beforeClip.current?.playing(),
         range: { start: Math.min(range.start, at), end: Math.min(lastFrame, Math.max(range.end, at + REACH_AFTER_SECONDS)) } });
       return;
     }
     // On After a point anywhere is a plain seek, so it can be scrubbed: the edit's passage stops once at its end, and
     // from a point the editor picks it plays on until they pause it, as a cut does. The arrows and the timeline are
-    // the player's all the same, and only Esc closes the edit.
-    player.seek(Math.min(t, lastFrame), true);
+    // the player's all the same, and only Esc closes the edit. A version that is still being read has no length yet,
+    // while the Transcript has the video's words to pick from.
+    player.seek(duration > 0 ? Math.min(t, lastFrame) : t, true);
     if (draft || cut) player.prepare();
-  }, [threadView, draft, cut, lastFrame]);
+    if (play) player.play();
+  }, [threadView, draft, cut, duration, lastFrame]);
   useImperativeHandle(simple.seekFromMessage, () => (time: number) => {
     if (active && playable) seekFull(time);
   }, [active, playable, seekFull]);
+  useImperativeHandle(simple.seekFromTranscript, () => seekFull, [seekFull]);
   // A drag on the timeline pauses what is playing until it ends. On Before that is the earlier version's clip. It is
   // held before the player is: the player's pause reaches the clip too, and would leave it stopped.
   const scrubStart = useCallback((gesture: AbortSignal) => {
@@ -781,6 +789,8 @@ export function CutPreview({ threadView, workingCache, draftVersion, draft, draf
     if (!active) return;
     const onChatKey = (e: KeyboardEvent) => {
       if (e.defaultPrevented || isComposing(e) || playingBefore || !playable) return;
+      // On a Mac Ctrl belongs to the text: ⌃K deletes to the end of the line.
+      if (isMacPlatform() && e.ctrlKey && !e.metaKey) return;
       if (!isInEditableElement(e.target) || !e.target.closest(".composer-box")) return;
       if (document.querySelector('dialog[open], [role="dialog"], [role="menu"]')) return;
       if (matchesShortcut(e, "chatBack")) {

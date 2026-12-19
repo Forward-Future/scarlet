@@ -9,7 +9,7 @@ import { ALL_CACHE_SCOPES, claimProjectCache, clearClaimedCache, libraryDisk, mi
 import { libraryMedia } from "../services/libraryMedia.js";
 import { purgeDate, removeTrashed } from "../services/trash.js";
 import { browseVideos, browsingEnabled } from "../services/videoBrowser.js";
-import { defaultVideoFolder, resolveHomeDir, listFolderVideos, selectedFolderVideo, withFolderVideo } from "../services/videoFolders.js";
+import { defaultVideoFolders, resolveHomeDir, listFolderVideos, selectedFolderVideo, withFolderVideo } from "../services/videoFolders.js";
 import { EXTERNAL_PEER_HEADER } from "../devices/origin.js";
 import { canBrowseVideoFolders } from "./libraryAccess.js";
 import { jsonBody, optionalNumberParam } from "./util.js";
@@ -38,17 +38,18 @@ export function storageRoutes(ctx: Ctx) {
       const offset = z.coerce.number().int().min(0).max(Number.MAX_SAFE_INTEGER).safeParse(c.req.query("offset") ?? 0);
       if (!offset.success) throw badRequest("offset", "Invalid directory page.");
       c.header("Cache-Control", "no-store");
-      return c.json(await browseVideos(ctx, resolveHomeDir(ctx), defaultVideoFolder(ctx), directory, offset.data, c.req.raw.signal));
+      return c.json(await browseVideos(ctx, resolveHomeDir(ctx), defaultVideoFolders(ctx), directory, offset.data, c.req.raw.signal));
     }
     let unavailable: HttpError | undefined;
     const [projects, folderVideos] = await Promise.all([
       libraryMedia(ctx),
-      canSendVideos ? listFolderVideos(ctx, { signal: c.req.raw.signal, onUnavailable: error => { unavailable ??= error; } }) : [],
+      canSendVideos ? listFolderVideos(ctx, { signal: c.req.raw.signal, onUnavailable: (error, partly) => { if (!partly) unavailable ??= error; } }) : [],
     ]);
     if (unavailable && !canBrowseFolders && !folderVideos.length && !projects.some(p => p.files.length)) {
       throw unavailable;
     }
-    return c.json({ projects, folderVideos, canSendVideos, ...(canBrowseFolders && { canBrowseFolders, folderWarning: unavailable?.message }), canCheckFolderVideos: canSendVideos });
+    return c.json({ projects, folderVideos, canSendVideos, ...(canBrowseFolders && { canBrowseFolders }),
+      ...(unavailable && { folderWarning: unavailable.message }), canCheckFolderVideos: canSendVideos });
   });
   // An indexed item may have a name and duration even when the original cannot be opened.
   r.get("/storage/folder-videos/:videoId/check", async c => {

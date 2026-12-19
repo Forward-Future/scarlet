@@ -167,7 +167,8 @@ export const useHostsStore = create<HostsState>((set, get) => {
     set({ refreshingQuota: true });
     pendingQuotaRefresh = (async () => {
       try {
-        if (isDesktop()) {
+        const remote = Boolean(activeDevice) && !showsThisComputer();
+        if (isDesktop() && !remote) {
           const status = await desktop.hostRefreshQuota(force);
           if (status?.hostId && Array.isArray(status.agents)) {
             const hosts = get().hosts;

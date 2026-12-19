@@ -3,6 +3,7 @@ import { z } from "zod/v3";
 import { CaptionStyle, Grade, Id, RenderColor, TransitionDirection, TransitionPackMode, TransitionType } from "@scarlet/timeline";
 import { RunChoice } from "./agents.js";
 import { BUILT_IN_STYLE_SOUNDS, findBuiltInStyleSound } from "./builtInSfx.js";
+import { ownWords } from "./replyQuote.js";
 import { SkillSlug } from "./skills.js";
 
 export const StyleGuideSlug = SkillSlug;
@@ -219,6 +220,7 @@ export const StyleGuideColorLook = z.object({
 });
 export type StyleGuideColorLook = z.infer<typeof StyleGuideColorLook>;
 
+/** A linked computer on an earlier Scarlet drops any field added here or inside. STYLE_FORMAT in the engine's devices/library.ts says what to add there to keep it. */
 export const StyleGuideRecord = z.object({
   id: Id,
   /** Slug referenced as @name in chat or in skills. */
@@ -272,12 +274,14 @@ export const UpdateStyleGuideRequest = z.object({
   graphics: z.array(StyleGuideGraphic).max(64).optional(),
   sounds: z.array(StyleGuideSound).max(64).optional(),
   colorLook: StyleGuideColorLook.nullable().optional(),
+  /** The `updatedAt` of the copy this was made on. The save is refused once the style has another, and isn't checked without this. */
+  baseUpdatedAt: StyleGuideRecord.shape.updatedAt,
 });
 export type UpdateStyleGuideRequest = z.infer<typeof UpdateStyleGuideRequest>;
 
 /** Ask Scarlet to design or update a style guide in chat, optionally with files attached to the message. */
 export const EditStyleGuideRequest = RunChoice.extend({
-  prompt: z.string().trim().max(8000).default(""),
+  prompt: z.string().trim().default(""),
   attachments: z.array(StyleGuideAsset.pick({ id: true, name: true, size: true, mime: true })).max(20).optional(),
 }).refine(
   body => body.prompt.length > 0 || (body.attachments?.length ?? 0) > 0,
@@ -360,7 +364,7 @@ export type StyleGuidePreviewRenderResponse = z.infer<typeof StyleGuidePreviewRe
 
 /** Whole whitespace-delimited @tokens, used to locate style mentions in the composer. */
 export function styleGuideCommands(draft: string) {
-  return Array.from(draft.matchAll(/(?:^|\s)(@([a-z0-9][a-z0-9-]*)?)(?=\s|$)/gi), match => {
+  return Array.from(ownWords(draft).matchAll(/(?:^|\s)(@([a-z0-9][a-z0-9-]*)?)(?=\s|$)/gi), match => {
     const end = match.index + match[0].length;
     return { start: end - match[1]!.length, end, name: (match[2] ?? "").toLowerCase() };
   });
@@ -369,7 +373,7 @@ export function styleGuideCommands(draft: string) {
 /** Unique @style-name slugs referenced in chat text or skill instructions (ignoring emails). */
 export function styleGuideMentions(text: string): string[] {
   const names = Array.from(
-    text.matchAll(/(?:^|[\s(])[*`"'“‘]*@([a-z0-9][a-z0-9-]*)(?=[\s.,;:!?)*`"'’”]|$)/gim),
+    ownWords(text).matchAll(/(?:^|[\s(])[*`"'“‘]*@([a-z0-9][a-z0-9-]*)(?=[\s.,;:!?)*`"'’”]|$)/gim),
     match => match[1]!.toLowerCase(),
   );
   return [...new Set(names)];
@@ -444,9 +448,14 @@ const StyleGuideDefinitionColorLookInput = z.object({
   adjustments: StyleGuideColorAdjustments.partial().optional(),
 });
 
+/** A file in a style file can be 4 MB. Its base64 is a third longer. */
+const MAX_FILE_BASE64 = Math.ceil(4 * 1024 * 1024 / 3) * 4;
+/** As many files as linked computers send of a style. */
+const MAX_FILES = 256;
+
 const StyleGuideDefinitionPreviewLinkedInput = z.object({
   path: z.string().trim().min(1).max(255),
-  dataBase64: z.string().min(1).max(4 * 1024 * 1024),
+  dataBase64: z.string().min(1).max(MAX_FILE_BASE64),
 });
 
 const StyleGuideDefinitionPreviewInput = z.object({
@@ -454,14 +463,14 @@ const StyleGuideDefinitionPreviewInput = z.object({
   height: z.number().int().positive().max(2160).optional(),
   html: z.string().max(512 * 1024).optional(),
   pngBase64: z.string().min(1).max(5 * 1024 * 1024).optional(),
-  linked: z.array(StyleGuideDefinitionPreviewLinkedInput).max(32).optional(),
+  linked: z.array(StyleGuideDefinitionPreviewLinkedInput).max(MAX_FILES).optional(),
 });
 
 const StyleGuideDefinitionAssetInput = z.object({
   id: Id.optional(),
   name: z.string().trim().min(1).max(STYLE_GUIDE_LIMITS.assetName),
   mime: z.string().max(STYLE_GUIDE_LIMITS.assetMime).optional(),
-  dataBase64: z.string().min(1).max(4 * 1024 * 1024),
+  dataBase64: z.string().min(1).max(MAX_FILE_BASE64),
 });
 
 const StyleGuideDefinitionSchema = z.object({
@@ -476,7 +485,7 @@ const StyleGuideDefinitionSchema = z.object({
   sounds: z.array(StyleGuideDefinitionSoundInput).max(64).optional(),
   colorLook: StyleGuideDefinitionColorLookInput.nullable().optional(),
   preview: StyleGuideDefinitionPreviewInput.optional(),
-  assets: z.array(StyleGuideDefinitionAssetInput).max(32).optional(),
+  assets: z.array(StyleGuideDefinitionAssetInput).max(MAX_FILES).optional(),
 });
 
 export type StyleGuideDefinitionPreview = z.infer<typeof StyleGuideDefinitionPreviewInput>;
@@ -534,7 +543,10 @@ export function parseStyleGuideDefinitionJson(
   }
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
   const obj = raw as Record<string, unknown>;
-  if (!DEFINITION_SIGNAL_KEYS.some(key => key in obj)) return null;
+  const signals = DEFINITION_SIGNAL_KEYS.filter(key => key in obj);
+  if (!signals.length) return null;
+  // A brand file can have a description too. What a style file doesn't hold, such as its colors, is for Scarlet to read.
+  if (signals.every(key => key === "description") && Object.keys(obj).some(key => !Object.hasOwn(StyleGuideDefinitionSchema.shape, key))) return null;
 
   const parsed = StyleGuideDefinitionSchema.safeParse(obj);
   if (!parsed.success) return null;

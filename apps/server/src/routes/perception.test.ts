@@ -162,9 +162,11 @@ it("answers a reading of the picture for what went wrong: the caller's mistake, 
   }
   picture.next = async () => { throw new Error("the model wouldn't load"); };
   expect(await ask("screen-text", "clip")).toEqual({ status: 500, code: "internal_error" });
+  // The caller goes away once the reading is under way.
   const gone = new AbortController();
-  picture.next = signal => new Promise((_, reject) => signal!.addEventListener("abort", () => reject(new Error("stopped")), { once: true }));
-  const asked = ask("screen-text", "clip", "", gone.signal);
-  setTimeout(() => gone.abort(), 20);
-  expect((await asked).status).toBe(499);
+  picture.next = signal => new Promise((_, reject) => {
+    signal!.addEventListener("abort", () => reject(new Error("stopped")), { once: true });
+    gone.abort();
+  });
+  expect((await ask("screen-text", "clip", "", gone.signal)).status).toBe(499);
 });

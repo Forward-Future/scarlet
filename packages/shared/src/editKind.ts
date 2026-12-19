@@ -1,4 +1,4 @@
-import { clipEnd, clipRange, indexBySource, intervalCandidates, isGlobalRippleDelete, mergeRanges, SOUND_EFFECTS, sameJson as equal, sourceAt, sourceToTimeline, timelineDuration, type Change, type Clip, type Timeline, type TimelineEditKind, type TimeRange, type Track } from "@scarlet/timeline";
+import { clipEnd, clipRange, indexBySource, intervalCandidates, isGlobalRippleDelete, mergeRanges, rippleMovesMainTrack, SOUND_EFFECTS, sameJson as equal, sourceAt, sourceToTimeline, timelineDuration, type Change, type Clip, type Timeline, type TimelineEditKind, type TimeRange, type Track } from "@scarlet/timeline";
 import { visualKind, type VisualFile } from "./visualKind.js";
 
 /**
@@ -205,7 +205,7 @@ function clipFinder(timeline: Timeline | undefined, batch: boolean) {
  * Where a time in the cut, as one step left it, sits once the steps after it have run. A change's removals are stored
  * last to first, each in the clock it was made in, so an earlier one has since moved up by every later one before it.
  */
-function settled(time: number, later: Op[]): number {
+export function settled(time: number, later: Op[]): number {
   for (const op of later) {
     if (op.trackIds !== undefined) continue;
     if (op.op === "rippleDelete" && typeof op.start === "number" && typeof op.end === "number") {
@@ -411,16 +411,28 @@ function opFacets(change: Change, { before, after, media }: Clocks, fallbackPlac
     const over = visibleOverlay(found.track) && laid(found.clip);
     return over === "graphic" || over === "broll" ? over : "neutral";
   };
+  /** What a removal or a gap changed when the tracks it names leave the main footage where it is: the music alone, say. */
+  const layersOnly = (op: Op, at: unknown): Facet[] | undefined => {
+    const video = before ?? after, ids = op.trackIds;
+    if (!video || !Array.isArray(ids) || rippleMovesMainTrack(video, ids)) return;
+    const away = (clip: Clip) => typeof at === "number" ? Math.max(clip.timelineIn - at, at - clipEnd(clip), 0) : 0;
+    const facets = ids.flatMap(id => {
+      const clips = [before, after].flatMap(t => t?.tracks.find(track => track.id === id)?.clips ?? []);
+      const nearest = clips.sort((a, b) => away(a) - away(b))[0];
+      return nearest ? [placed(nearest, id)] : [];
+    });
+    return facets.length ? [...new Set(facets)] : ["neutral"];
+  };
   return ops.flatMap((op, index): Placed[] => {
     const now = (time: number) => settled(time, ops.slice(index + 1));
     switch (op.op) {
       case "rippleDelete": {
         const at = typeof op.start === "number" ? now(op.start) : undefined;
-        return [{ facet: "cut", range: at !== undefined ? { start: at, end: at } : undefined }];
+        return (layersOnly(op, op.start) ?? ["cut" as const]).map(facet => ({ facet, range: at !== undefined ? { start: at, end: at } : undefined }));
       }
       case "rippleInsertGap":
-        return [{ facet: inserts.has(index) ? "insert" : "restore", range: typeof op.at === "number" && typeof op.duration === "number"
-          ? { start: now(op.at), end: now(op.at + op.duration) } : undefined }];
+        return (layersOnly(op, op.at) ?? [inserts.has(index) ? "insert" as const : "restore" as const]).map(facet => ({ facet,
+          range: typeof op.at === "number" && typeof op.duration === "number" ? { start: now(op.at), end: now(op.at + op.duration) } : undefined }));
       case "addClip": {
         const clip = op.clip as Clip | undefined;
         if (clip?.kind === "media" && clip.splitEdit) return splitAt(clip, clip.splitEdit).map(range => ({ facet: "split" as const, range, clipId: clip.id }));
@@ -854,8 +866,11 @@ export function classifyEdits(change: Change, ranges: TimeRange[], clocks: Clock
   /** The edit has no step of its own and none the change couldn't place: Scarlet named it and changed nothing there. */
   nothing: boolean[];
   framing?: Map<number, FramingChange[]>;
+  /** The edits with a step of their own besides placing the main picture or leaving a marker. */
+  acted?: Set<number>;
 } {
   const found = placeEdits(change, ranges, clocks, rippleJoins);
+  const acted = new Set(found.flatMap(({ here }, spot) => here.some(({ facet }) => facet !== "picture" && facet !== "marker") ? [spot] : []));
   const framing = new Map<number, FramingChange[]>();
   if (clocks.before && clocks.after && found.some(f => f.verdict === "zoom" || f.verdict === "reframe")) {
     const before = clipFinder(clocks.before, true), after = clipFinder(clocks.after, true);
@@ -889,6 +904,7 @@ export function classifyEdits(change: Change, ranges: TimeRange[], clocks: Clock
     restated: found.map(({ verdict, here }) => verdict === "marker" && here.some(f => f.ask && f.restated)),
     nothing: found.map(f => !!f.nothing),
     ...(framing.size && { framing }),
+    ...(acted.size && { acted }),
   };
 }
 
@@ -970,6 +986,7 @@ function placeEdits(change: Change, ranges: TimeRange[], clocks: Clocks = {},
     const unplaced = anywhere.length ? verdict(anywhere) : { verdict: "other" as const, here: [], nothing: true as const };
     const placed = facets.filter((f): f is Placed & { range: TimeRange } => !!f.range);
     const candidates = intervalCandidates(placed, f => f.range.start, f => f.range.end + 0.5);
+    const says = change.timelineEdits?.length === ranges.length ? change.timelineEdits.map(e => e.kind) : [];
     found = ranges.map((range, spot) => {
       const near = candidates(range.start, range.end + 0.5);
       // The slack reaches a join or a marker at an edit's edge. A stretch that only touches the edit there belongs to
@@ -987,8 +1004,11 @@ function placeEdits(change: Change, ranges: TimeRange[], clocks: Clocks = {},
       // A to-do left inside, beside, or on the exact same stretch as another edit stays a to-do: the clip, zoom or
       // crop belongs to that other edit. On Matt's "reimann 2" punch-ins ran under sponsor/outro spots (2026-11-23),
       // and on mixed clip + to-do saves a ranged to-do can match or enclose the clip edit's range.
-      const elsewhere = (f: Placed & { range: TimeRange }) => ranges.some((other, j) => {
-        if (j === spot) return false;
+      // A cut inside a stretch named for it and a closer one named for something else, such as a crossfade on its join, is the first one's.
+      const covers = (r: TimeRange, f: TimeRange) => f.start >= r.start - TOUCH && f.end <= r.end + TOUCH;
+      const cutsHere = (f: Placed & { range: TimeRange }) => f.facet === "cut" && says[spot] ? ranges.flatMap((r, j) => says[j] === "cut" && covers(r, f.range) ? [j] : []) : [];
+      const elsewhere = (f: Placed & { range: TimeRange }) => cutsHere(f).length > 0 && says[spot] !== "cut" || ranges.some((other, j) => {
+        if (j === spot || cutsHere(f).length && says[j] && says[j] !== "cut") return false;
         const extendsBeyond = (f.range.start < range.start - TOUCH && other.start < range.start - TOUCH)
           || (f.range.end > range.end + TOUCH && other.end > range.end + TOUCH);
         if (extendsBeyond && overlaps(other, f.range)) return true;
@@ -998,7 +1018,9 @@ function placeEdits(change: Change, ranges: TimeRange[], clocks: Clocks = {},
           && (other.start > range.start + TOUCH || other.end < range.end - TOUCH);
         return narrower && f.range.start >= other.start - TOUCH && f.range.end <= other.end + TOUCH;
       });
-      const marked = here.some(f => f.facet === "marker") ? here.filter(f => f.facet === "marker" || !elsewhere(f)) : here;
+      // Likewise a cut named on its own join: B-roll laid across it did what it laid there, and read as one more cut (2026-12-17).
+      const besides = here.some(f => f.facet === "marker") ? (f: Placed) => f.facet === "marker" : (f: Placed) => f.facet !== "cut";
+      const marked = here.some(besides) ? here.filter(f => besides(f) || !elsewhere(f)) : here;
       const own = marked.length ? marked : near.filter(f => !ranges.some((other, j) => j !== spot && (
         f.range.end - f.range.start <= TOUCH
           ? f.range.start >= other.start - TOUCH && f.range.start <= other.end + TOUCH
@@ -1021,6 +1043,9 @@ export function touchedMarkerIds(change: Change): string[] {
   }
   return [...ids];
 }
+
+/** Whether the video had moved by the time a save went in. Its steps are timed on the version it was made on. */
+export const landedElsewhere = (change: Change) => change.appliedOnto !== undefined && change.appliedOnto !== change.fromVersion;
 
 /** Clip removals, media replacements, enable/disable toggles, track removals, and splits made by a change's ops. */
 export function clipMutations(change: Change, read?: (version: string) => Timeline | undefined): ClipMutations | undefined {
@@ -1083,7 +1108,7 @@ export function clipMutations(change: Change, read?: (version: string) => Timeli
   if (read && ops.some(op => timed(op) && !op.newClipId)) {
     const before = read(change.appliedOnto ?? change.fromVersion), after = read(change.appliedVersion ?? change.toVersion);
     if (before && after) {
-      if (ops.every(positionPreserving)) generatedSplits(ops, before, after, splits);
+      if (!landedElsewhere(change) && ops.every(positionPreserving)) generatedSplits(ops, before, after, splits);
       else {
         const added = new Set(ops.flatMap(op => op.op === "addClip" && typeof (op.clip as Clip | undefined)?.id === "string" ? [(op.clip as Clip).id] : []));
         sourceSplits(before, after, splits, added);

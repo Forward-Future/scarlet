@@ -45,7 +45,9 @@ async function rescore(run: string, database: string, output: string) {
           return typeof json === "string" ? JSON.parse(json) as Timeline : loaded.timeline(version);
         } }, { edgeOptions: old.edgeOptions });
       for (const key of ["versions", "left", "review", "applied"] as const) {
-        if (!isDeepStrictEqual(JSON.parse(JSON.stringify(result.score[key])), old.score[key])) throw new Error(`Reconstructed ${key} differs from the saved trial ${row.taskId}.`);
+        // What the pass flagged is read another way since v6, so it alone may differ.
+        const [now, then] = [JSON.parse(JSON.stringify(result.score[key])), old.score[key]].map(part => key === "left" ? { ...part, flagged: undefined } : part);
+        if (!isDeepStrictEqual(now, then)) throw new Error(`Reconstructed ${key} differs from the saved trial ${row.taskId}.`);
       }
       if (!isDeepStrictEqual(result.score.reference?.published, old.score.reference?.published) ||
         !isDeepStrictEqual(result.score.reference?.operatingPoints.applied.cut, old.score.reference?.operatingPoints.applied.cut)) throw new Error("Reference does not reproduce the saved applied score.");

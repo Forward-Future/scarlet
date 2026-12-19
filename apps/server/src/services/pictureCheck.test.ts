@@ -13,7 +13,7 @@ import { createTask } from "./tasks.js";
 const scan = vi.hoisted(() => ({ detect: vi.fn() }));
 vi.mock("./dialogueDetections.js", async original => {
   const actual = await original<typeof import("./dialogueDetections.js")>();
-  return { ...actual, dialogueDetector: (ctx: Parameters<typeof actual.dialogueDetector>[0]) => ({ ...actual.dialogueDetector(ctx), detect: scan.detect }) };
+  return { ...actual, sharedDialogueDetector: (ctx: Parameters<typeof actual.sharedDialogueDetector>[0]) => ({ ...actual.sharedDialogueDetector(ctx), detect: scan.detect }) };
 });
 
 let directory: string;

@@ -1,6 +1,6 @@
 import { browsedClip } from "./videoBrowser.js";
 import { createHash, randomUUID } from "node:crypto";
-import { link, lstat, mkdir, open, realpath, rename, rm, stat } from "node:fs/promises";
+import { lstat, open, realpath, rm, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, dirname, extname, isAbsolute, join, parse, resolve } from "node:path";
 import { resolveMediaFileAsync } from "@scarlet/render";
@@ -11,13 +11,14 @@ import type { ProbeResult } from "../render/adapter.js";
 import { ensureColumn } from "../dbMigrations.js";
 import { badRequest, HttpError, notFound } from "../errors.js";
 import { errorMessage } from "../util.js";
-import { isInsideDir, insidePrivateLibrary, samePathKey, scanVideoFolder } from "./videoFolderScan.js";
-import { boundedVideoAccess } from "./videoFolderAccess.js";
+import { isInsideDir, insidePrivateLibrary, oneSpelling, samePathKey, scanVideoFolder } from "./videoFolderScan.js";
+import { boundedVideoAccess, foldersInReach, makeFolder, statInTime, takeName } from "./videoFolderAccess.js";
 import { verifiedProjectVideo } from "./verifiedProjectVideo.js";
 import { videoSnapshot } from "./videoSnapshot.js";
 import { isVideoFile, VIDEO_EXTENSIONS } from "./folderMedia.js";
 import { isEditorMedia } from "./libraryMedia.js";
 import { cloneOrSteadyCopy, tryCloneFile } from "./steadyCopy.js";
+import { shortFileName } from "./fileName.js";
 import { assertDiskSpace, IMPORT_RESERVE_BYTES } from "./diskSpace.js";
 
 const MAX_VIDEOS = 500;
@@ -86,36 +87,51 @@ export function resolveHomeDir(ctx: Pick<Ctx, "options" | "paths">): string {
   return homedir();
 }
 
-/** Scarlet's default video folder for a given home directory and OS platform. */
-export function defaultVideoFolderFor(home: string, platform: NodeJS.Platform = process.platform): string {
-  return join(home, platform === "darwin" ? "Movies" : "Videos", "Scarlet");
+/**
+ * Where the editor keeps Desktop, Downloads or another of their own folders. The desktop app passes on where the system
+ * has it (`set_folder_env` in its engine/launch.rs): Windows can keep it in OneDrive or on another drive, and Linux names
+ * it in the editor's language. The English name in the home folder comes after it, since that is where Scarlet looked and
+ * saved before it was told, and it is the only one when the app has nothing to pass on.
+ */
+export function userFoldersFor(name: string, home: string, env: NodeJS.ProcessEnv = process.env): string[] {
+  const guess = join(home, name);
+  const told = env[`SCARLET_FOLDER_${name.toUpperCase()}`];
+  // Checking a folder on another computer can hang while that computer is off.
+  if (!told || !isAbsolute(told) || /^[\\/]{2}/.test(told)) return [guess];
+  const folder = resolve(told);
+  // Linux gives the home folder itself when the editor has no such folder, and nobody's Desktop is a whole drive.
+  if (parse(folder).root === folder || isInsideDir(folder, resolve(home)) || samePathKey(folder) === samePathKey(guess)) return [guess];
+  return [folder, guess];
 }
 
+const videosName = (platform: NodeJS.Platform) => platform === "darwin" ? "Movies" : "Videos";
+const scarletFolders = (home: string, env?: NodeJS.ProcessEnv) =>
+  userFoldersFor(videosName(process.platform), home, env).map(folder => join(folder, "Scarlet"));
+
 /** Standard user folders offered as quick toggles in Settings › Media › Video folders. */
-export function standardVideoFoldersFor(home: string, platform: NodeJS.Platform = process.platform): Array<{ name: string; path: string }> {
-  const videosName = platform === "darwin" ? "Movies" : "Videos";
-  return [
-    { name: videosName, path: join(home, videosName) },
-    { name: "Downloads", path: join(home, "Downloads") },
-    { name: "Desktop", path: join(home, "Desktop") },
-  ];
+export function standardVideoFoldersFor(home: string, platform: NodeJS.Platform = process.platform, env?: NodeJS.ProcessEnv): Array<{ name: string; path: string }> {
+  return [videosName(platform), "Downloads", "Desktop"].map(name => ({ name, path: userFoldersFor(name, home, env)[0]! }));
+}
+
+/** The default video folder, then the one Scarlet used before the desktop app told it where Videos is. */
+export function defaultVideoFolders(ctx: Pick<Ctx, "options" | "paths">): string[] {
+  if (ctx.options.videoDir) return [resolve(ctx.options.videoDir)];
+  if (ctx.options.env?.SCARLET_VIDEO_DIR) return [resolve(ctx.options.env.SCARLET_VIDEO_DIR)];
+  if (ctx.options.env?.HOME || ctx.options.env?.USERPROFILE) {
+    return scarletFolders(resolveHomeDir(ctx), ctx.options.env);
+  }
+  if (process.env.VITEST) return [join(ctx.paths.root, "video-folder")];
+  return scarletFolders(homedir());
 }
 
 /** Where Scarlet saves transferred videos on this computer, and always looks first for remote video selection. */
 export function defaultVideoFolder(ctx: Pick<Ctx, "options" | "paths">): string {
-  if (ctx.options.videoDir) return resolve(ctx.options.videoDir);
-  if (ctx.options.env?.SCARLET_VIDEO_DIR) return resolve(ctx.options.env.SCARLET_VIDEO_DIR);
-  if (ctx.options.env?.HOME || ctx.options.env?.USERPROFILE) {
-    return defaultVideoFolderFor(resolveHomeDir(ctx));
-  }
-  if (process.env.VITEST) return join(ctx.paths.root, "video-folder");
-  return defaultVideoFolderFor(homedir());
+  return defaultVideoFolders(ctx)[0]!;
 }
 
 /** Clean, validate, and deduplicate user-configured extra video folders before saving in Settings. */
 export function normalizeRemoteVideoFolders(ctx: Pick<Ctx, "options" | "paths">, folders: readonly string[]): string[] {
-  const defaultKey = samePathKey(defaultVideoFolder(ctx));
-  const seen = new Set<string>([defaultKey]);
+  const seen = new Set<string>(defaultVideoFolders(ctx).map(folder => samePathKey(folder)));
   const out: string[] = [];
   for (const raw of folders) {
     const trimmed = raw.trim();
@@ -136,7 +152,7 @@ export function normalizeRemoteVideoFolders(ctx: Pick<Ctx, "options" | "paths">,
 }
 
 async function folderExists(path: string): Promise<boolean> {
-  return stat(path).then(s => s.isDirectory(), () => false);
+  return statInTime(path, 5_000).then(s => s.isDirectory(), () => false);
 }
 
 /** Local-only view for Settings › Media › Video folders (contains local paths; never served across peer links). */
@@ -146,7 +162,7 @@ export async function videoFoldersInfo(ctx: Ctx): Promise<VideoFoldersResponse> 
   const configured = ctx.settings().remoteVideoFolders ?? [];
   const enabledKeys = new Set(configured.map(p => samePathKey(p)));
 
-  const standards = standardVideoFoldersFor(home);
+  const standards = standardVideoFoldersFor(home, process.platform, ctx.options.env);
   const standardKeys = new Set(standards.map(s => samePathKey(s.path)));
   const defaultKey = samePathKey(defPath);
 
@@ -198,8 +214,8 @@ function transferredVideoName(rawName: string, probe: ProbeResult): string | und
   // Keep transport streams recognizable as video even on computers that open .ts as source code.
   const ext = suffix.toLowerCase() === ".ts" && probe.formatName === "mpegts" ? ".mts" : suffix || extensions[0]!;
   if (!extensions.includes(ext.toLowerCase())) return undefined;
-  const stem = base.slice(0, Math.min(160, base.length - suffix.length)).trim() || "Video";
-  return stem + ext;
+  const short = shortFileName(base.slice(0, base.length - suffix.length) + ext);
+  return (short.slice(0, -ext.length).trim() || "Video") + ext;
 }
 
 function readMeta(ctx: Ctx, realPath: string, size: number, mtimeMs: number, ctimeMs: number): { duration?: number; hash?: string } | undefined {
@@ -254,26 +270,16 @@ async function findExistingByHash(ctx: Ctx, dirReal: string, size: number, hash:
   return undefined;
 }
 
-async function claimUniqueTarget(dir: string, cleanName: string, partial: string): Promise<string> {
+async function claimUniqueTarget(dir: string, cleanName: string, source: string): Promise<string> {
   const ext = extname(cleanName);
   const stem = ext ? cleanName.slice(0, -ext.length) : cleanName;
   for (let n = 1; n <= 10_000; n++) {
     const candidate = join(dir, n === 1 ? cleanName : `${stem} (${n})${ext}`);
-    try {
-      await link(partial, candidate);
-      await rm(partial, { force: true }).catch(() => {});
-      return candidate;
-    } catch (error) {
-      const code = (error as NodeJS.ErrnoException).code;
-      if (code === "EEXIST") continue;
-      if (code === "EPERM" || code === "ENOTSUP" || code === "EXDEV" || code === "ENOSYS") {
-        // Filesystem doesn't support hard links; fall back to non-existing rename.
-        if (await lstat(candidate).then(() => true, () => false)) continue;
-        await rename(partial, candidate);
-        return candidate;
-      }
-      throw error;
-    }
+    const named = await takeName(source, candidate);
+    if (!named) continue;
+    // The video has its name. An old one still in use must not start a second.
+    if (named === "linked") await rm(source, { force: true }).catch(() => {});
+    return candidate;
   }
   throw new Error("Could not pick a unique filename in Scarlet's video folder.");
 }
@@ -295,11 +301,9 @@ export interface SaveTransferredResult {
 export async function saveTransferredVideoToDefaultFolder(
   ctx: Ctx,
   sourcePath: string,
-  opts: { name: string; hash?: string; probe: ProbeResult; allowMove?: boolean; signal?: AbortSignal },
+  opts: { name: string; hash?: string; probe: ProbeResult; allowMove?: boolean; /** A second name of the source, removed once it is moved. */ otherName?: string; signal?: AbortSignal },
 ): Promise<SaveTransferredResult | undefined> {
-  const dir = defaultVideoFolder(ctx);
   let partial: string | undefined;
-  let renamedFromSource = false;
   try {
     const cleanName = transferredVideoName(opts.name, opts.probe);
     if (!cleanName) {
@@ -310,16 +314,20 @@ export async function saveTransferredVideoToDefaultFolder(
     // The upload is already safe in its project. Only race optional preparation, never
     // a move or publication that could later remove the project's only copy.
     const staging = `.scarlet-${randomUUID()}.part`;
+    const folders = await foldersInReach(defaultVideoFolders(ctx), 2_000);
     const prepared = await boundedVideoAccess(ctx, "mirror:" + staging, async signal => {
-      await mkdir(dir, { recursive: true });
-      const dirReal = await realpath(dir);
+      const dirReal = await realpath(await makeFolder(folders));
       const srcInfo = await stat(sourcePath);
       signal.throwIfAborted();
       if (!srcInfo.isFile()) return;
       if (opts.hash) {
-        const existing = await findExistingByHash(ctx, dirReal, srcInfo.size, opts.hash, cleanName, signal);
-        signal.throwIfAborted();
-        if (existing) return { existing };
+        // Videos received before the app told Scarlet where Videos is are still in the folder it used then.
+        for (const folder of folders) {
+          const real = await realpath(folder).catch(() => undefined);
+          const existing = real && await findExistingByHash(ctx, real, srcInfo.size, opts.hash, cleanName, signal);
+          signal.throwIfAborted();
+          if (existing) return { existing };
+        }
       }
       const target = join(dirReal, staging);
       try {
@@ -337,34 +345,30 @@ export async function saveTransferredVideoToDefaultFolder(
     if (!dirReal || !target) return undefined;
     partial = target;
     opts.signal?.throwIfAborted();
-    let moved = false;
-    if (!cloned) {
-      const copy = {
-        clone: async () => false, // Already tried above, before considering a move.
-        checkSpace: (remaining: number) => assertDiskSpace(dirReal, remaining + IMPORT_RESERVE_BYTES, "save this video", ctx.options.env),
-      };
-      const shouldMove = opts.allowMove !== false && ctx.settings().mediaStorage !== "copy";
-      if (shouldMove) {
-        try {
-          await rename(sourcePath, partial);
-          moved = true;
-          renamedFromSource = true;
-        } catch (error) {
-          if ((error as NodeJS.ErrnoException).code !== "EXDEV") throw error;
-          await cloneOrSteadyCopy(sourcePath, partial, opts.signal, copy);
-          moved = true;
-        }
-      } else {
-        await cloneOrSteadyCopy(sourcePath, partial, opts.signal, copy);
+    const moved = !cloned && opts.allowMove !== false && ctx.settings().mediaStorage !== "copy";
+    let savedPath: string | undefined;
+    if (moved) {
+      try {
+        // Give the project's only copy its final name in one step, so any refusal leaves it where it is.
+        savedPath = await claimUniqueTarget(dirReal, cleanName, sourcePath);
+        // Removing its other name changes its attribute time, so that goes before its times are noted.
+        if (opts.otherName) await rm(opts.otherName, { force: true }).catch(() => {});
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "EXDEV") throw error;
       }
     }
-
-    const savedPath = await claimUniqueTarget(dirReal, cleanName, partial);
-    partial = undefined;
-    if (moved && !renamedFromSource) {
-      // Cross-device move copied into partial first; remove the staging copy inside the project folder now that target is committed.
-      await rm(sourcePath, { force: true }).catch(() => {});
+    if (!savedPath) {
+      if (!cloned) {
+        await cloneOrSteadyCopy(sourcePath, partial, opts.signal, {
+          clone: async () => false, // Already tried above, before considering a move.
+          checkSpace: (remaining: number) => assertDiskSpace(dirReal, remaining + IMPORT_RESERVE_BYTES, "save this video", ctx.options.env),
+        });
+      }
+      savedPath = await claimUniqueTarget(dirReal, cleanName, partial);
+      // Cross-device move copied into partial first; remove the copy inside the project folder now that target is committed.
+      if (moved) await rm(sourcePath, { force: true }).catch(() => {});
     }
+    partial = undefined;
     const savedReal = await realpath(savedPath).catch(() => savedPath);
     try {
       const savedInfo = await stat(savedReal);
@@ -374,18 +378,12 @@ export async function saveTransferredVideoToDefaultFolder(
         hash: opts.hash,
       });
     } catch (error) {
-      ctx.log(`[media] saved transferred video but couldn’t cache its metadata: ${errorMessage(error)}`);
+      // The video may be here alone by now. Its details are read again when the folder is listed.
+      ctx.log(`[media] couldn’t note a saved video's details: ${errorMessage(error)}`);
     }
     return { path: savedReal, moved };
   } catch (error) {
-    if (partial) {
-      if (renamedFromSource) {
-        // `sourcePath` was moved here via rename; restore it instead of deleting the only copy.
-        await rename(partial, sourcePath).catch(() => {});
-      } else {
-        await rm(partial, { force: true }).catch(() => {});
-      }
-    }
+    if (partial) await rm(partial, { force: true }).catch(() => {});
     if (!opts.signal?.aborted) {
       const code = (error as NodeJS.ErrnoException)?.code;
       ctx.log(`[media] couldn’t save transferred video to Scarlet’s video folder${code ? ` (${code})` : ""}: ${errorMessage(error)}`);
@@ -421,14 +419,15 @@ export async function mirrorMovedProjectVideos(ctx: Ctx, projectId: string, hash
   }
 }
 
-type FolderReadError = (error: unknown) => void;
+/** `inside`: the folder itself can be read, but not something in it. */
+type FolderReadError = (error: unknown, inside?: boolean) => void;
 
 export async function allowedVideoFolderRoots(ctx: Ctx, onError?: (error: unknown, folder: string) => void): Promise<AllowedVideoFolderRoot[]> {
   const home = resolveHomeDir(ctx);
-  const standards = new Map(standardVideoFoldersFor(home).map(s => [samePathKey(s.path), s.name]));
-  const defPath = defaultVideoFolder(ctx);
+  const standards = new Map(standardVideoFoldersFor(home, process.platform, ctx.options.env).map(s => [samePathKey(s.path), s.name]));
   const candidates: Array<{ path: string; name: string; isDefaultFolder: boolean }> = [
-    { path: defPath, name: "Scarlet", isDefaultFolder: true },
+    // Callers wait two seconds for the whole list, so leave time for the other folders.
+    ...(await foldersInReach(defaultVideoFolders(ctx), 1_000, onError)).map(path => ({ path, name: "Scarlet", isDefaultFolder: true })),
     ...(ctx.settings().remoteVideoFolders ?? []).map(p => ({
       path: p,
       name: standards.get(samePathKey(p)) ?? (basename(p) || p),
@@ -484,7 +483,7 @@ async function scanRoot(ctx: Ctx, root: AllowedVideoFolderRoot, libraryReal: str
   const records: FolderVideoRecord[] = [];
   for await (const { name, realPath, info } of scanVideoFolder(root.realPath, libraryReal, signal, onError)) {
     signal.throwIfAborted();
-    if (!(await isVideoFile(realPath, onError))) continue;
+    if (!(await isVideoFile(realPath, error => onError(error, true)))) continue;
     signal.throwIfAborted();
     const cached = readMeta(ctx, realPath, info.size, info.mtimeMs, info.ctimeMs);
     records.push({
@@ -522,19 +521,24 @@ function missingOrThrow(error: unknown) {
 
 // Concurrent listings share the entire read. Carry the failure with its result so
 // every caller sees it, and still list other folders that can be read.
-async function folderListing<T>(read: (onError: FolderReadError) => Promise<T>) {
-  let problem: HttpError | undefined;
-  const entries = await read(error => { problem ??= folderReadError(error); });
-  return { entries, problem };
+async function folderListing<T>(read: (onError: FolderReadError) => Promise<T[]>) {
+  let problem: HttpError | undefined, inside = false;
+  const entries = await read((error, part = false) => {
+    if (problem) return;
+    problem = folderReadError(error);
+    inside = part;
+  });
+  // Another user's folder in it stays closed for good, which is no reason to warn while the rest is listed.
+  return { entries, problem, partly: inside && entries.length > 0 };
 }
 
 /** Never send local paths over the link. A blocked folder must not hold up the other folders. */
 export async function listFolderVideos(
   ctx: Ctx,
-  opts: { signal?: AbortSignal; probeMissing?: boolean; onUnavailable?: (error: HttpError) => void } = {},
+  opts: { signal?: AbortSignal; probeMissing?: boolean; onUnavailable?: (error: HttpError, partly?: boolean) => void } = {},
 ): Promise<FolderVideoItem[]> {
   const roots = await boundedVideoAccess(ctx, "video-roots:" + JSON.stringify(ctx.settings().remoteVideoFolders),
-    () => folderListing(report => allowedVideoFolderRoots(ctx, report)), { signal: opts.signal, metadataOnly: true });
+    () => folderListing(report => allowedVideoFolderRoots(ctx, error => report(error))), { signal: opts.signal, metadataOnly: true });
   if (!roots) { opts.onUnavailable?.(folderTimeout()); return []; }
   if (roots.problem) opts.onUnavailable?.(roots.problem);
   const libraryReal = await realpath(ctx.paths.root).catch(() => ctx.paths.root);
@@ -550,7 +554,7 @@ export async function listFolderVideos(
         signal => folderListing(report => indexedTransfers(ctx, root, signal, report)),
         { signal: opts.signal, metadataOnly: true });
       opts.onUnavailable?.(scanned?.problem ?? folderTimeout());
-    } else if (scanned.problem) opts.onUnavailable?.(scanned.problem);
+    } else if (scanned.problem) opts.onUnavailable?.(scanned.problem, scanned.partly);
     for (const record of scanned?.entries ?? []) {
       const file = samePathKey(record.path);
       if (seenFiles.has(file)) continue;
@@ -609,7 +613,7 @@ export async function listFolderVideos(
  * Re-validates the allowed-folder boundary on every call so disabling a folder immediately revokes access.
  */
 export async function selectedFolderVideo(ctx: Ctx, id: string, signal?: AbortSignal, resumePath?: string): Promise<FolderVideoRecord | undefined> {
-  if (id.startsWith("bv_")) return browsedClip(ctx, id, defaultVideoFolder(ctx), signal, resumePath);
+  if (id.startsWith("bv_")) return browsedClip(ctx, id, defaultVideoFolders(ctx), signal, resumePath);
   if (!/^fv_[0-9a-f]{24}$/.test(id)) return undefined;
   let rec = registryFor(ctx).get(id);
   if (!rec) {
@@ -678,7 +682,7 @@ export async function withFolderVideo<T>(
 async function validateSelection(ctx: Ctx, rec: FolderVideoRecord, signal?: AbortSignal) {
   const result = await boundedVideoAccess(ctx, "selection:" + JSON.stringify([rec.id, ctx.settings().remoteVideoFolders]), async () => {
     const path = await realpath(rec.path).catch(missingOrThrow);
-    if (!path || path !== rec.path) return null;
+    if (!path || oneSpelling(path) !== oneSpelling(rec.path)) return null;
     const info = await stat(path).catch(missingOrThrow);
     if (!info?.isFile() || !(await isVideoFile(path, missingOrThrow))) return null;
     let problem: HttpError | undefined;
@@ -694,8 +698,9 @@ async function validateSelection(ctx: Ctx, rec: FolderVideoRecord, signal?: Abor
   if (result === undefined) throw folderTimeout();
   if (!result) return;
   const { info, root } = result;
-  if (info.size !== rec.size || info.mtimeMs !== rec.mtimeMs || info.ctimeMs !== rec.ctimeMs) return;
-  const hash = readMeta(ctx, rec.path, info.size, info.mtimeMs, info.ctimeMs)?.hash;
+  if (info.size !== rec.size || info.mtimeMs !== rec.mtimeMs) return;
+  // The change time also moves with a tag, or when the video is opened. Only the saved fingerprint stops counting then.
+  const hash = info.ctimeMs === rec.ctimeMs ? readMeta(ctx, rec.path, info.size, info.mtimeMs, info.ctimeMs)?.hash : undefined;
   if (rec.fromIndex && (!root.isDefaultFolder || !hash || hash !== rec.hash)) return;
   return { ...rec, hash, size: info.size, mtimeMs: info.mtimeMs, ctimeMs: info.ctimeMs, folderName: root.name, isDefaultFolder: root.isDefaultFolder };
 }

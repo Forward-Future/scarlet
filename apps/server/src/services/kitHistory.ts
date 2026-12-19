@@ -1,11 +1,12 @@
 /** An import changes the ordinary library. Keep the previous values here, and expose only names and
  * what can still be undone. Recheck the whole selection under the write lock before touching anything. */
 import { createHash, randomUUID } from "node:crypto";
-import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import { rm } from "node:fs/promises";
 import { dirname, join } from "node:path";
+import { renameWithRetrySync } from "@scarlet/render";
 import {
-  KitPreference, kitReferences, type KitImport, type KitImportItem, type KitKind, type SavedLut,
+  earlierSummaries, KitPreference, kitReferences, type KitImport, type KitImportItem, type KitKind, type SavedLut,
   type Skill, type StyleGuideRecord, type TransitionPack, type User,
 } from "@scarlet/shared";
 import { stableStringify } from "@scarlet/timeline";
@@ -14,10 +15,10 @@ import { now } from "../db.js";
 import { inside } from "../devices/files.js";
 import { badRequest, conflict, notFound } from "../errors.js";
 import { atomicWriteFileSync } from "../util.js";
-import { listLuts, writeLuts } from "./luts.js";
+import { listLuts, readLuts, writeLuts } from "./luts.js";
 import { deleteSkill, skillDiskPath, updateSkill } from "./skills.js";
 import { deleteStyleGuide, listStyleGuides, updateStyleGuide } from "./styleGuides.js";
-import { listTransitionPacks, writeTransitionPacks } from "./transitions.js";
+import { listTransitionPacks, readTransitionPacks, writeTransitionPacks } from "./transitions.js";
 
 type Entry = Skill | StyleGuideRecord | TransitionPack | SavedLut;
 type Link = { source_id: string; local_id: string; source_hash: string; local_hash: string };
@@ -54,6 +55,13 @@ type Library = ReturnType<typeof library>;
 function skillStamp({ updatedAt: _, ...skill }: Skill, mirror: string | false) {
   return digest([skill, mirror]);
 }
+/** A skill's stamp, and those an earlier version can have taken of it, which stored some summaries wrong. */
+const skillStamps = (skill: Skill, mirror: string | false) =>
+  [skill.description, ...earlierSummaries(skill)].map(description => skillStamp({ ...skill, description }, mirror));
+function mirrorOf(ctx: Ctx, skill: Skill) {
+  const path = skillDiskPath(ctx, skill);
+  return existsSync(path) && readFileSync(path, "utf8");
+}
 
 // Check every file in a style, including files added outside Scarlet. A renamed copy is checked too.
 // File identity and change time catch replacements even when the size and modification time are preserved.
@@ -61,29 +69,29 @@ function fileStamp(path: string) {
   const stat = statSync(path, { bigint: true, throwIfNoEntry: false });
   return stat && [String(stat.ino), String(stat.size), String(stat.mtimeNs), String(stat.ctimeNs)];
 }
-function styleFiles(folder: string): unknown[] {
+/** Opening a style draws pictures of its graphics into its folder. They change nothing the editor made. */
+const DRAWN = /^(assets\/[^/]+\/\.thumb(-whole)?\.jpg|graphics\/(\.stage-|[^/]+-[0-9a-f]{16}\.png))/;
+function styleFiles(folder: string, asOf: number, within = ""): unknown[] {
   const stat = lstatSync(folder, { throwIfNoEntry: false });
   if (!stat) return [];
   if (!stat.isDirectory()) throw changed("A style folder changed.");
   return readdirSync(folder, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name)).flatMap<unknown>(entry => {
-    const path = join(folder, entry.name);
+    const path = join(folder, entry.name), name = within + entry.name;
+    if (DRAWN.test(name) && (statSync(path, { throwIfNoEntry: false })?.mtimeMs ?? Infinity) > asOf) return [];
     if (entry.isFile()) return [[entry.name, fileStamp(path)]];
     if (!entry.isDirectory()) throw changed("A style file changed.");
-    const children = styleFiles(path);
+    const children = styleFiles(path, asOf, `${name}/`);
     return children.length ? [[entry.name, children]] : [];
   });
 }
-function stamp(ctx: Ctx, kind: KitKind, entry: Entry) {
+/** Earlier versions counted the pictures that were there when they recorded an import. `asOf`, that moment, takes a style's stamp the same way. */
+function stamp(ctx: Ctx, kind: KitKind, entry: Entry, asOf = 0) {
   if (kind === "style") {
     // Changing the default is its own choice, independent of the style's contents.
     const { updatedAt: _, isDefault: __, ...style } = entry as StyleGuideRecord;
-    return digest([style, styleFiles(ctx.paths.styleGuideDir(entry.id))]);
+    return digest([style, styleFiles(ctx.paths.styleGuideDir(entry.id), asOf)]);
   }
-  if (kind === "skill") {
-    const skill = entry as Skill;
-    const path = skillDiskPath(ctx, skill);
-    return skillStamp(skill, existsSync(path) && readFileSync(path, "utf8"));
-  }
+  if (kind === "skill") return skillStamp(entry as Skill, mirrorOf(ctx, entry as Skill));
   return digest([entry, fileStamp(join(kind === "lut" ? ctx.paths.luts : ctx.paths.transitions, (entry as SavedLut).path))]);
 }
 
@@ -94,8 +102,8 @@ export function withImportFiles<T>(ctx: Ctx, work: (files: ImportFiles) => T): T
     revert: undo => revert.push(undo),
     move(from, to) {
       mkdirSync(dirname(to), { recursive: true, mode: 0o700 });
-      renameSync(from, to);
-      revert.push(() => renameSync(to, from));
+      renameWithRetrySync(from, to);
+      revert.push(() => renameWithRetrySync(to, from));
     },
   };
   try {
@@ -139,7 +147,13 @@ export function startKitImport(ctx: Ctx, name: string) {
     /** Put checked files in place only when committing. Keep anything overwritten for undo. */
     install(files: ImportFiles, stage: string, style: string, names: string[]) {
       const original = previous.style.get(style);
-      if (original) previousStamps.set(style, stamp(ctx, "style", original));
+      if (original) {
+        const before = stamp(ctx, "style", original);
+        // Undoing this import finds the one before it by this stamp. If that was recorded with the pictures counted, it is noted again without them.
+        const last = receipts(ctx).find(r => r.items.some(i => !i.undone && (i.local === style || i.before?.id === style)));
+        if (last) noteRestored(ctx, [last], style, [stamp(ctx, "style", original, Date.parse(last.createdAt))], before);
+        previousStamps.set(style, before);
+      }
       copies.set(style, names.map(name => {
         const target = inside(ctx.paths.styleGuideDir(style), name);
         const copy = inside(backup(ctx, id), `${style}/${name}`);
@@ -217,11 +231,14 @@ function protectedReason(ctx: Ctx, receipt: Receipt, item: Change, lib: Library,
   }
   const current = lib[kind].get(local);
   if (!current) return "Already removed.";
+  const same = (entry: Entry, recorded?: string) => stamp(ctx, kind, entry) === recorded || (kind === "skill"
+    ? skillStamps(entry as Skill, mirrorOf(ctx, entry as Skill)).some(then => then === recorded)
+    : stamp(ctx, kind, entry, Date.parse(receipt.createdAt)) === recorded);
   try {
-    if (stamp(ctx, kind, current) !== item.after) return edited;
+    if (!same(current, item.after)) return edited;
     if (before && before.id !== local) {
       const old = lib[kind].get(before.id);
-      if (!old || stamp(ctx, kind, old) !== item.displaced) return "The previous copy changed or was removed.";
+      if (!old || !same(old, item.displaced)) return "The previous copy changed or was removed.";
     }
     if (item.files?.some(f => f.saved && f.saved !== digest(fileStamp(inside(backup(ctx, receipt.id), `${local}/${f.name}`)) ?? null))) {
       return "An earlier file changed or is missing.";
@@ -325,13 +342,13 @@ function restoreDefault(ctx: Ctx, previous: unknown) {
 
 // Restoring an exact earlier import creates a new skill version or changes the timestamps of
 // files moved back into place. Recognize that restore without blessing edits to any other version.
-function noteRestored(ctx: Ctx, history: Receipt[], id: string, before: string, restored: string) {
+function noteRestored(ctx: Ctx, history: Receipt[], id: string, before: string[], restored: string) {
   for (const receipt of history) {
     let touched = false;
     for (const item of receipt.items) {
       if (item.undone) continue;
-      if (item.local === id && item.after === before) { item.after = restored; touched = true; }
-      if (item.before?.id === id && item.displaced === before) { item.displaced = restored; touched = true; }
+      if (item.local === id && before.includes(item.after)) { item.after = restored; touched = true; }
+      if (item.before?.id === id && item.displaced && before.includes(item.displaced)) { item.displaced = restored; touched = true; }
     }
     if (touched) save(ctx, receipt);
   }
@@ -345,7 +362,7 @@ function restoreSkill(ctx: Ctx, user: User, files: ImportFiles, current: Skill, 
   const restored = updateSkill(ctx, user, current, previous);
   const saved = ctx.repos.skills.put({ ...restored, source: previous.source, bundledName: previous.bundledName });
   ctx.bus.publish({ type: "skill.updated", skill: saved });
-  noteRestored(ctx, history, saved.id, skillStamp(previous, previous.content), stamp(ctx, "skill", saved));
+  noteRestored(ctx, history, saved.id, skillStamps(previous, previous.content), stamp(ctx, "skill", saved));
 }
 
 function restoreStyle(ctx: Ctx, user: User, files: ImportFiles, receipt: Receipt, item: Change, history: Receipt[]) {
@@ -365,7 +382,7 @@ function restoreStyle(ctx: Ctx, user: User, files: ImportFiles, receipt: Receipt
   ctx.db.afterCommit(() => { void rm(trash, { recursive: true, force: true }).catch(() => undefined); });
   const styleGuide = ctx.repos.styleGuides.put({ ...before, isDefault: current.isDefault, updatedAt: now() });
   ctx.bus.publish({ type: "style_guide.updated", styleGuide });
-  if (item.previousStamp) noteRestored(ctx, history, current.id, item.previousStamp, stamp(ctx, "style", styleGuide));
+  if (item.previousStamp) noteRestored(ctx, history, current.id, [item.previousStamp], stamp(ctx, "style", styleGuide));
 }
 
 function restoreFile<T extends SavedLut | TransitionPack>(
@@ -402,8 +419,8 @@ export function undoKitImport(ctx: Ctx, user: User, id: string, selected: string
     for (const item of changes) {
       if (item.kind === "skill") restoreSkill(ctx, user, files, context.lib.skill.get(item.local)!, item.before as Skill | undefined, history);
       if (item.kind === "style") restoreStyle(ctx, user, files, receipt, item, history);
-      if (item.kind === "transition") restoreFile(ctx, files, item, ctx.paths.transitions, listTransitionPacks(ctx), writeTransitionPacks);
-      if (item.kind === "lut") restoreFile(ctx, files, item, ctx.paths.luts, listLuts(ctx), writeLuts);
+      if (item.kind === "transition") restoreFile(ctx, files, item, ctx.paths.transitions, readTransitionPacks(ctx), writeTransitionPacks);
+      if (item.kind === "lut") restoreFile(ctx, files, item, ctx.paths.luts, readLuts(ctx), writeLuts);
       if (item.source) {
         // Reopening the same file after undo must offer the change again.
         const removed = ctx.db.prepare("DELETE FROM kit_items WHERE source_id = ? AND local_id = ?").run(item.source, item.local);

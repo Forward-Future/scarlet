@@ -2,9 +2,11 @@ import { basename, join } from "node:path";
 import { z } from "zod/v3";
 import {
   apiPathId,
+  calledSkill,
   ClarifyLearningRequest,
   DEFAULT_RESULT_CHARS,
   isProjectEditTask,
+  keepEndings,
   NarrationOptions,
   NarrationRequest,
   ProgressStage,
@@ -58,10 +60,14 @@ const SkillEditDraft = {
 /** A conflict can surface when the rule is first offered or later as the skill is revised. */
 const LEARNING_QUESTION = "Ask one short, plain question about all affected cases together, without quotes or explanations. Include exceptions marked as taking priority when a new general rule could change them. Offer to keep or override the exceptions. Give each choice a short label and the complete rule to save if chosen. In each choice’s replaces, quote every passage that choice would override word for word, including any previously shown. Omit passages it keeps.";
 
+const lf = (text: string) => text.replace(/\r\n/g, "\n");
+
 /** The instructions with each passage replaced in turn. Each must be found exactly once in the text as it stands then. */
 export function applySkillEdits(body: string, edits: ReadonlyArray<{ find: string; replace: string }>): { text: string } | { error: string } {
-  let out = body;
-  for (const [i, { find, replace }] of edits.entries()) {
+  // A skill packed or pasted on Windows has CRLF endings, and a model quotes it with plain newlines.
+  let out = lf(body);
+  for (const [i, edit] of edits.entries()) {
+    const find = lf(edit.find), replace = lf(edit.replace);
     const at = out.indexOf(find);
     const which = edits.length > 1 ? `Edit ${i + 1}` : "The edit";
     if (at < 0) return { error: `${which}: its find isn't in the skill as it reads now. Quote the passage word for word, with its punctuation and Markdown. Nothing was saved.` };
@@ -74,7 +80,7 @@ export function applySkillEdits(body: string, edits: ReadonlyArray<{ find: strin
     out = replace ? before + replace + after
       : before.slice(0, before.length - lead) + "\n".repeat(Math.min(2, lead + trail)) + after.slice(trail);
   }
-  const text = out.trim();
+  const text = keepEndings(body, out).trim();
   return text ? { text } : { error: "These edits would leave the skill empty. Nothing was saved." };
 }
 
@@ -263,7 +269,8 @@ export function registerChangeAndAssetTools(deps: ChangeAndAssetToolsDeps) {
       if (Boolean(path) === Boolean(attachmentId)) return errorText("Provide either `path` (inside the task artifact directory) or `attachmentId` (a chat attachment), not both.");
       const by = { by: "agent", name: provenance?.name ?? author.name, model: provenance?.model ?? author.model, prompt: provenance?.prompt, createdAt: new Date().toISOString() };
       // A LUT isn't footage: it goes in the project's LUTs, for \`lut\` effects.
-      if (kind === "lut" || (path && LUT_FILE.test(path)) || (attachmentId && !kind && lutPurpose)) {
+      const given = path ?? task?.context.attachments?.find(a => a.id === attachmentId)?.name;
+      if (kind === "lut" || (given && LUT_FILE.test(given)) || (attachmentId && !kind && lutPurpose)) {
         if (source) return errorText("`source` is for footage from the web, not a LUT.");
         const body = attachmentId ? { attachmentId } : { name: basename(path!), text: (await readArtifact(await artifactDir(), path!)).toString("utf8") };
         return json(await client.post<{ file: string; effect: unknown }>(`/projects/${projectId}/luts`, { ...body, lutPurpose: lutPurpose ?? "look" }));
@@ -338,6 +345,8 @@ export interface ExportAndTaskToolsDeps {
   taskModels?: TaskModelOffer[];
   /** Seconds a wait inside the call under way may take (`waitLeft` in server.ts). */
   waitLeft(margin: number, most?: number): number;
+  /** The version of each skill read with `skills_list`, by id, so `skill_manage` saves over no later one. */
+  skillVersions: Map<string, number>;
 }
 
 /** A kind of work the editor gave another model, as the engine tells a request of it. */
@@ -468,9 +477,12 @@ export function registerExportAndTaskTools(deps: ExportAndTaskToolsDeps) {
       ...(deps.standalone && { includeVersion: z.boolean().optional().describe("With skillId, return the content and version together for a guarded edit.") }),
     },
     async ({ skillId, includeDisabled, includeVersion }) => {
-      const read = (skill: Skill) => includeVersion
-        ? json({ id: skill.id, name: skill.name, content: skill.content, version: skill.version })
-        : text(skill.content);
+      const read = (skill: Skill) => {
+        deps.skillVersions.set(skill.id, skill.version);
+        return includeVersion
+          ? json({ id: skill.id, name: skill.name, content: skill.content, version: skill.version })
+          : text(skill.content);
+      };
       if (includeDisabled) {
         const { skills } = await client.skills({ projectId });
         if (skillId) {
@@ -486,7 +498,7 @@ export function registerExportAndTaskTools(deps: ExportAndTaskToolsDeps) {
         ...(taskId && { taskId }) });
       const applicable = skills.filter((s: Skill) => s.enabled);
       if (skillId) {
-        const skill = applicable.find(s => s.id === skillId) ?? applicable.find(s => s.name === skillId);
+        const skill = applicable.find(s => s.id === skillId) ?? calledSkill(skillId, applicable);
         if (!skill) throw new Error("This skill is unavailable for this request. Use skills_list to find an available workflow.");
         return read(skill);
       }

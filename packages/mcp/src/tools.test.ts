@@ -9,7 +9,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { agentCapabilities, EDITING_TOOL_GROUPS, ScarletApiError, ScarletClient, Task } from "@scarlet/shared";
-import { applyOps, emptyTimeline, makeMediaClip, OpError, timelineDuration, type MediaClip, type Note, type Timeline, type Transcript } from "@scarlet/timeline";
+import { applyOps, clipEnd, clipGainAt, emptyTimeline, makeMediaClip, OpError, replayOps, timelineDuration, type MediaClip, type Note, type Timeline, type TimelineOp, type Transcript } from "@scarlet/timeline";
 import { z } from "zod/v3";
 import { toolAnnotations } from "./annotations.js";
 import { syncRate } from "./audio-sync.js";
@@ -577,6 +577,20 @@ describe("timeline_framing", () => {
     } finally { await c.close(); }
   });
 
+  it("frames the part of a shot that a removal in the same save split off, in steps the engine can replay", async () => {
+    const tl = mock.state.timeline!;
+    tl.tracks = [{ id: "v1", kind: "video", name: "Camera", muted: false, hidden: false, clips: [makeMediaClip("m1", 0, 30, 0, { id: "speaker", volume: 0 })] }];
+    const c = await connect();
+    try {
+      await ok(c, "timeline_get");
+      await ok(c, "timeline_propose", { description: "Cut the pause and punch in on the answer", reason: "The editor asked for both.",
+        ops: [{ op: "rippleDelete", start: 5, end: 6 }], framing: { mediaId: "m1", framings: [{ at: 12, show: [20, 20, 80, 80], over: 0 }], to: 15 } });
+      const [track] = applyOps(tl, proposed()[0]!.ops as unknown as TimelineOp[]).tracks;
+      expect(track!.clips.map(clip => clip.kind === "media" && [clip.timelineIn, clip.sourceIn, clip.sourceOut, clip.transform?.cropLeft]))
+        .toEqual([[0, 0, 5, undefined], [5, 6, 13, undefined], [12, 13, 16, 0.2], [15, 16, 30, undefined]]);
+    } finally { await c.close(); }
+  });
+
   it("refuses saving an empty side-shift via timeline_framing ahead of graphics, and bundles graphic + framing atomically in timeline_propose", async () => {
     mock.state.project.media.push(
       { id: "gfx_rumor", kind: "graphic", name: "Rumor.png", path: "gfx_rumor.png", duration: 9, width: 1920, height: 1080, hasAlpha: true, hasAudio: false },
@@ -895,6 +909,32 @@ describe("timeline_framing", () => {
     }
   });
 
+  it("names nothing in the closing check after a full-screen insert that ends less than a frame before the cut", async () => {
+    mock.state.project.media.push({ id: "g_full", kind: "graphic", name: "Full B-roll.mp4", path: "g_full.mp4", duration: 6, width: 1920, height: 1080, hasAudio: false, hasAlpha: false, graphic: { source: "graphics/g_full/index.html", fullFrame: true } });
+    const clip = (id: string, mediaId: string, sourceIn: number, sourceOut: number, timelineIn: number, scale = 1) => ({ id, kind: "media", mediaId, sourceIn, sourceOut, timelineIn, volume: 1, opacity: 1, enabled: true, speed: 1,
+      audioFadeIn: 0, audioFadeOut: 0, videoFadeIn: 0, videoFadeOut: 0, transform: { x: 0, y: 0, scale, rotation: 0, cropLeft: 0, cropRight: 0, cropTop: 0, cropBottom: 0 } }) as const;
+    const track = (id: string, ...clips: ReturnType<typeof clip>[]) => ({ id, kind: "video" as const, name: id, muted: false, hidden: false, clips });
+    const audits: { kind: string }[][] = [], prevExtra = mock.state.extra;
+    mock.state.extra = (req, res) => {
+      if (req.method !== "POST" || !req.path.endsWith("/repeat-audit")) return prevExtra ? prevExtra(req, res) : false;
+      const body = req.body as { version: string; pictures: { findings: { kind: string }[] } };
+      audits.push(body.pictures.findings);
+      return reply(res, { version: body.version, heard: 0, staged: 0, remaining: 0, repeats: [], pictures: body.pictures.findings });
+    };
+    const c = await connect({ taskId: "tsk_ret" });
+    try {
+      // The insert ends 0.4 s before the closer shot, then after the last frame there is before it.
+      for (const [version, end] of [["v_seen", 12], ["v_unseen", 12.37]] as const) {
+        mock.state.timeline = { ...mock.state.timeline, version, tracks: [track("v1", clip("cam1", "m1", 0, 12.4, 0), clip("cam2", "m1", 14, 24, 12.4, 1.15)), track("v2", clip("b1", "g_full", 0, 6, end - 6))] };
+        await ok(c, "dialogue_check_repeats", { version });
+      }
+      expect(audits.map(findings => findings.map(f => f.kind))).toEqual([["brief"], []]);
+    } finally {
+      mock.state.extra = prevExtra;
+      await c.close();
+    }
+  });
+
   it("reports cameraMotion on timeline_propose, timeline_framing preview/save, and dialogue_check_repeats for double zoom-outs and quick zoom reversals", async () => {
     mock.state.project.media = [
       ...mock.state.project.media,
@@ -1020,14 +1060,14 @@ describe("timeline_framing", () => {
     const others = mock.state.extra!;
     mock.state.extra = (req, res) => {
       if (req.method !== "POST" || req.path !== "/projects/prj_test/changes") return others(req, res);
-      const body = req.body as { ops: Parameters<typeof applyOps>[1] };
+      const body = req.body as { ops: Parameters<typeof applyOps>[1]; fromVersion: string };
       const version = ++rev === 1 ? "placed" : `placed_${rev}`;
       const after = { ...applyOps(mock.state.timeline!, body.ops), version };
       // The service returned a compact receipt and saved a shorter shot than requested.
       const placed = after.tracks.at(-1)!.clips[0] as MediaClip;
       placed.sourceOut = 1;
       mock.state.timeline = after;
-      return reply(res, { change: { id: version, fromVersion: "cut", toVersion: version, state: "approved", ranges: [] } });
+      return reply(res, { change: { id: version, fromVersion: body.fromVersion, toVersion: version, state: "approved", ranges: [] } });
     };
     const c = await connect();
     try {
@@ -1089,10 +1129,10 @@ describe("timeline_framing", () => {
     const others = mock.state.extra!;
     mock.state.extra = (req, res) => {
       if (req.method !== "POST" || req.path !== "/projects/prj_test/changes") return others(req, res);
-      const body = req.body as { ops: Parameters<typeof applyOps>[1]; description: string; timelineEdits?: unknown };
+      const body = req.body as { ops: Parameters<typeof applyOps>[1]; fromVersion: string; description: string; timelineEdits?: unknown };
       const after = { ...applyOps(mock.state.timeline!, body.ops), version: `gfx${++saves}` };
       mock.state.timeline = after;
-      return reply(res, { change: { id: `chg_gfx${saves}`, projectId: "prj_test", fromVersion: "cut", toVersion: after.version, description: body.description,
+      return reply(res, { change: { id: `chg_gfx${saves}`, projectId: "prj_test", fromVersion: body.fromVersion, toVersion: after.version, description: body.description,
         author: { type: "agent", name: "mock" }, noteIds: [], ranges: [], state: "approved", renders: [], timelineEdits: body.timelineEdits }, timeline: after });
     };
     const c = await connect();
@@ -1197,6 +1237,7 @@ describe("timeline_framing", () => {
       const result = JSON.parse(textOf(res).split("\n")[0]!);
       expect(result.briefPictures).toBeUndefined();
       expect(result.metCut).toEqual([{ from: 9.9, to: 10, seconds: 0.1, clips: ["wide"] }]);
+      expect(result.metCutMore).toBeUndefined();
       expect(result.metCutNext).toContain("onto the cut beside it");
       // Scarlet automatically renders the frame before and first frame at the snapped cut so the model verifies the snap.
       const snapReq = sent("/projects/prj_test/timeline-pictures").at(-1)?.body as { times: number[] } | undefined;
@@ -1205,6 +1246,38 @@ describe("timeline_framing", () => {
       expect(textOf(res)).toContain("snapped cut (9.9 s -> 10 s) — frame before cut:");
       expect(textOf(res)).toContain("snapped cut — first frame at cut (10 s):");
     } finally { await c.close(); }
+  });
+
+  it("says how many more picture edges it moved than the twenty it lists", async () => {
+    mock.state.project.media = mock.state.project.media.map(m => ({ ...m, duration: 240 }));
+    const each = <T>(make: (i: number) => T) => Array.from({ length: 22 }, (_, i) => make(i));
+    // The camera changes framing every 4 s until 1:28, then holds. The screen recording switches windows every 3.5 s until 1:16.
+    const tl = emptyTimeline("prj_test");
+    tl.version = "talk";
+    const tight = { scale: 1.18, x: 0, y: -0.06 } as MediaClip["transform"];
+    tl.tracks[0]!.clips = [...each(i => makeMediaClip("m1", i * 4.5, i * 4.5 + 4, i * 4, i % 2 ? { transform: tight } : {})), makeMediaClip("m1", 100, 200, 88)];
+    mock.state.timeline = tl;
+    const pictureCuts = mock.state.pictureCuts;
+    const whole = Buffer.alloc(64 * 36 / 8, 0xff).toString("base64");
+    mock.state.pictureCuts = id => id === "scr" ? each(i => ({ at: i * 3.5 + 2, share: 0.6, cells: whole })) : [];
+    const c = await connect();
+    try {
+      await ok(c, "timeline_get");
+      const res = await ok(c, "timeline_propose", { ops: [{ op: "addTrack", track: { id: "v2", kind: "video", name: "Screen", clips: [
+        // The first inserts each end two frames before the camera's cut, the rest each run half a second past a switch of windows.
+        ...each(i => makeMediaClip("scr", 120 + i * 4, 122 - 2 / 30 + i * 4, 2 + i * 4, { id: `short_${i}`, volume: 0 })),
+        ...each(i => makeMediaClip("scr", i * 3.5, i * 3.5 + 2.5, 90 + i * 3.5, { id: `long_${i}`, volume: 0 })),
+      ] } }], description: "Laid the screen over the camera", reason: "Show what he describes." });
+      const moved = (sent("/projects/prj_test/changes").at(-1)!.body as { ops: Array<{ op: string }> }).ops.filter(op => op.op === "updateClip");
+      expect(moved).toHaveLength(44);
+      const result = JSON.parse(textOf(res).split("\n")[0]!);
+      expect(result.metCut).toHaveLength(20);
+      expect(result.metRecordingCut).toHaveLength(20);
+      expect([result.metCutMore, result.metRecordingCutMore]).toEqual([2, 2]);
+    } finally {
+      mock.state.pictureCuts = pictureCuts;
+      await c.close();
+    }
   });
 
   it("snaps a lingering corner inset created inline via addTrack onto the screen cut", async () => {
@@ -1318,6 +1391,30 @@ describe("timeline_framing", () => {
       await ok(c, "timeline_propose", { ops: [{ op: "splitClip", clipId: "s1", at: 20, newClipId: "s1b" }], description: "Split the demo", reason: "Two parts." });
       expect(sent("/projects/prj_test/timeline-edges")).toHaveLength(before);
     } finally { mock.state.edgeStrips = undefined; await c.close(); }
+  });
+
+  it("draws what it looks at after an edit of a named mix in that mix's own shape", async () => {
+    mock.state.project.media = [...mock.state.project.media, { id: "card", kind: "graphic", name: "Title", path: "title.mov", duration: 2, hasAudio: false }];
+    const engine = mock.state.extra;
+    mock.state.extra = (req, res) => req.path === "/projects/prj_test/branches"
+      ? reply(res, { branches: [{ name: "Teaser", branchId: "mix_teaser", head: mock.state.timeline!.version, settings: { ...mock.state.project.settings, aspect: "9:16", width: 1080, height: 1920 } }] })
+      : engine?.(req, res) ?? false;
+    const c = await connect();
+    try {
+      await ok(c, "timeline_get", { branch: "Teaser" });
+      const camera = (id: string, from: number, to: number, at: number, transform?: object) =>
+        ({ op: "addClip", trackId: "v3", clip: { id, kind: "media", mediaId: "m1", sourceIn: from, sourceOut: to, timelineIn: at, volume: 0, ...(transform && { transform }) } });
+      const from = mock.requests.length;
+      const result = JSON.parse(textOf(await ok(c, "timeline_propose", { branch: "Teaser", ops: [{ op: "addTrack", track: { id: "v3", kind: "video", name: "Full camera", clips: [] } },
+        camera("wide", 0, 9.9, 0), camera("punch", 10, 30, 10, { scale: 1.18, x: 0, y: -0.06 }), { op: "addTrack", track: { id: "cards", kind: "video", name: "Titles", clips: [] } },
+        { op: "addClip", trackId: "cards", clip: { id: "title", kind: "media", mediaId: "card", sourceIn: 0, sourceOut: 2, timelineIn: 3, volume: 0 } }],
+      description: "Punched in on the camera", reason: "He makes the main point here." })).split("\n")[0]!);
+      expect(result.metCut).toHaveLength(1);
+      const looks = mock.requests.slice(from).filter(r => /\/timeline-(pictures|edges)$/.test(r.path));
+      // At the cut it moved, at the title and at the same moment without it, and along the edges.
+      expect(looks.map(r => r.path.split("/").at(-1)).sort()).toEqual(["timeline-edges", ...Array(3).fill("timeline-pictures")]);
+      expect(looks.map(r => (r.body as { branch?: string }).branch)).toEqual(looks.map(() => "Teaser"));
+    } finally { await c.close(); }
   });
 
   it("shows all an inset shows of its recording, close up, when an edit crops it anew", async () => {
@@ -1761,6 +1858,566 @@ describe("timeline_propose: duckUnderSpeech", () => {
       expect(proposed()[0]!.ops[1]!.patch.volumeKeyframes).toHaveLength(4);
     } finally { await c.close(); }
   });
+
+  it("dips the music on both sides of a cut made in the same proposal, and says so", async () => {
+    // The line twice, 0.2–1.8 s and 2.2–3.8 s, with the pause between cut shorter by a stretch that isn't on whole frames.
+    const tl = mock.state.timeline!;
+    tl.tracks[0]!.clips = [makeMediaClip("m1", 0, 2, 0), makeMediaClip("m1", 0, 2, 2)];
+    mock.state.waveform = (mediaId, from, to, points) => ({ mediaId, from, to, peaks: Array.from({ length: points }, () => 0) });
+    const c = await connect();
+    try {
+      const result = await ok(c, "timeline_propose", { intent: "requested", description: "Tighten the pause and dip the music", reason: "The editor asked for both.",
+        ops: [{ op: "rippleDelete", start: 1.89, end: 2.11 }, { op: "duckUnderSpeech", clipId: music.id }] });
+      const pieces = applyOps(tl, proposed()[0]!.ops as unknown as TimelineOp[]).tracks[1]!.clips as MediaClip[];
+      expect(pieces).toHaveLength(2);
+      const level = (piece: MediaClip, at: number) => 20 * Math.log10(clipGainAt(piece, at) / piece.volume);
+      for (const at of [0.2, 1, 1.8]) expect(level(pieces[0]!, at)).toBeCloseTo(-18, 6);
+      for (const at of [2, 3, 3.5]) expect(level(pieces[1]!, at)).toBeCloseTo(-18, 6);
+      expect(dips(result)).toEqual([{ clipId: music.id, under: "speech", depthDb: -18, dips: [{ start: 0.2, end: 3.58 }] }]);
+    } finally { await c.close(); }
+  });
+
+  it.each([["before", 1.8], ["after", 1]])("dips the music in a proposal that puts a cut back %s it", async (order, end) => {
+    // Half a second in the middle of the line was cut, on the music too.
+    const tl = mock.state.timeline!, bed = makeMediaClip("m2", 10, 11, 0);
+    tl.tracks[0]!.clips = [makeMediaClip("m1", 0, 1, 0), makeMediaClip("m1", 1.5, 6, 1)];
+    tl.tracks[1]!.clips = [bed, makeMediaClip("m2", 11.5, 16, 1)];
+    mock.state.waveform = (mediaId, from, to, points) => ({ mediaId, from, to, peaks: Array.from({ length: points }, () => 0) });
+    const steps = [{ op: "restoreCut", at: 1 }, { op: "duckUnderSpeech", clipId: bed.id, fadeDown: 0, fadeUp: 0 }];
+    const c = await connect();
+    try {
+      const result = await ok(c, "timeline_propose", { intent: "requested", description: "Put the line back and dip the music", reason: "The editor asked for both.",
+        ops: order === "before" ? steps : steps.toReversed() });
+      const next = applyOps(tl, proposed()[0]!.ops as unknown as TimelineOp[]);
+      expect(timelineDuration(next)).toBeCloseTo(6, 6);
+      const level = (at: number) => { const clip = next.tracks[1]!.clips.find(m => at < clipEnd(m))! as MediaClip; return 20 * Math.log10(clipGainAt(clip, at) / clip.volume); };
+      expect(level(0.5)).toBeCloseTo(-18, 6);
+      expect(dips(result)).toEqual([{ clipId: bed.id, under: "speech", depthDb: -18, dips: [{ start: 0.2, end }] }]);
+    } finally { await c.close(); }
+  });
+
+  it("refuses a cut through a word by its place among the steps sent, whatever it wrote ahead of them", async () => {
+    mock.state.waveform = (mediaId, from, to, points) => {
+      const levels = Array.from({ length: points }, (_, i) => { const t = from + (i + 0.5) * (to - from) / points; return t > 0.2 && t < 1.8 ? 0.2 : 0.001; });
+      return { mediaId, from, to, peaks: levels, rms: levels, speechActivity: [{ start: 0.2, end: 1.8 }] };
+    };
+    const c = await connect();
+    try {
+      const refused = await call(c, "timeline_propose", { intent: "requested", description: "Cut the line short and dip the music", reason: "The editor asked for both.",
+        ops: [{ op: "duckUnderSpeech", clipId: music.id, ranges: [[0, 0.5]] }, { op: "rippleDelete", start: 1.7, end: 3.4 }, { op: "duckUnderSpeech", clipId: music.id }] });
+      expect(textOf(refused)).toContain("ops[1] start at 1.70 s falls inside");
+      expect(proposed()).toHaveLength(0);
+    } finally { await c.close(); }
+  });
+
+  it("names a removal it couldn't measure by its place among the steps sent too", async () => {
+    mock.state.extra = (req, res) => req.path.endsWith("/media/m1/waveform") && reply(res, { error: { code: "engine_error", message: "The waveform cache is locked." } }, 500);
+    const c = await connect();
+    try {
+      expect(textOf(await call(c, "timeline_propose", { intent: "requested", description: "Dip the music and cut the pause", reason: "The editor asked for both.",
+        ops: [{ op: "duckUnderSpeech", clipId: music.id, ranges: [[0, 0.5]] }, { op: "rippleDelete", start: 2.4, end: 3.4 }, { op: "duckUnderSpeech", clipId: music.id }] })))
+        .toContain("failed to measure the edges of ripple 1 (");
+    } finally { await c.close(); }
+  });
+
+  it("refuses a split join by its place among the steps sent too", async () => {
+    const tl = mock.state.timeline!, answer = makeMediaClip("m1", 0, 2, 2);
+    tl.tracks[0]!.clips = [makeMediaClip("m1", 0, 2, 0), answer];
+    mock.state.waveform = (mediaId, from, to, points) => ({ mediaId, from, to, peaks: Array.from({ length: points }, () => 0) });
+    const c = await connect();
+    try {
+      expect(textOf(await call(c, "timeline_propose", { intent: "requested", description: "Tighten the pause, lead with the answer and dip the music", reason: "The editor asked for all three.",
+        ops: [{ op: "rippleDelete", start: 1.9, end: 2 }, { op: "splitJoin", leftClipId: "nope", rightClipId: answer.id, leads: 0.1 }, { op: "duckUnderSpeech", clipId: music.id }] })))
+        .toContain("ops[1] (splitJoin): nope doesn't cut to");
+    } finally { await c.close(); }
+  });
+});
+
+describe("timeline_propose with a whole timeline", () => {
+  const effect = (type: string) => ({ type, params: {}, enabled: true });
+  const saved = () => (sent("/projects/prj_test/changes").at(-1)!.body as { timeline: Timeline }).timeline;
+  const params = (tl: Timeline) => [...tl.audioEffects ?? [], ...tl.tracks.flatMap(t => [...t.effects ?? [], ...t.clips.flatMap(clip => clip.kind === "media" ? clip.effects : [])])].map(e => e.params);
+  const rebuilt = { intent: "requested", description: "Built the video", reason: "He asked for a first pass." };
+  beforeEach(() => { mock.state.waveform = (mediaId, from, to, points) => ({ mediaId, from, to, peaks: Array.from({ length: points }, () => 0) }); });
+
+  it("saves its sound effects at the levels the tool says, as it does an edit's", async () => {
+    const tl = emptyTimeline("prj_test");
+    tl.tracks[1] = { ...tl.tracks[1]!, effects: [effect("loudnorm")], clips: [makeMediaClip("m1", 0, 10, 0, { effects: [effect("voiceCleanup"), effect("compressor")] })] };
+    tl.audioEffects = [{ ...effect("loudnorm"), params: { i: -16 } }];
+    const c = await connect();
+    try {
+      await ok(c, "timeline_propose", { ...rebuilt, timeline: tl });
+      expect(params(saved())).toEqual([{ i: -16, tp: -1 }, { i: -14, tp: -1 }, { mix: 0.67 }, {}]);
+    } finally { await c.close(); }
+  });
+
+  it("leaves a sound effect the video already has as it is, on the pieces of its clip too", async () => {
+    // Saved before those levels were written down: it plays at the renderer's own.
+    const tl = emptyTimeline("prj_test");
+    tl.version = "cut";
+    tl.tracks[1]!.clips = [makeMediaClip("m1", 0, 10, 0, { id: "talk", effects: [effect("voiceCleanup")] })];
+    mock.state.timeline = tl;
+    const next = structuredClone(tl);
+    next.tracks[1]!.clips = [makeMediaClip("m1", 0, 4, 0, { id: "talk", effects: [effect("voiceCleanup")] }), makeMediaClip("m1", 5, 10, 4, { id: "rest", effects: [effect("voiceCleanup")] })];
+    next.audioEffects = [effect("loudnorm")];
+    const c = await connect();
+    try {
+      await ok(c, "timeline_get");
+      await ok(c, "timeline_propose", { ...rebuilt, timeline: next });
+      expect(params(saved())).toEqual([{ i: -14, tp: -1 }, {}, {}]);
+    } finally { await c.close(); }
+  });
+});
+
+describe("timeline_propose with an effect or a mask Scarlet doesn't draw", () => {
+  const ignored = (result: CallToolResult) => textOf(result).split("\n").filter(line => line.startsWith("ignored (")).map(line => JSON.parse(line.slice(line.indexOf("): ") + 3)));
+  const save = { intent: "requested", description: "Put the camera in a circle", reason: "He asked for it." };
+  const circle = { shape: "circle", centerX: 0.8, centerY: 0.8, radius: 0.2, feather: 0.01, invert: false };
+  beforeEach(() => {
+    const tl = emptyTimeline("prj_test");
+    tl.version = "cut";
+    tl.tracks[0]!.clips = [makeMediaClip("m1", 0, 10, 0, { id: "talk" })];
+    mock.state.timeline = tl;
+  });
+
+  it("saves the edit and names in its answer what changes nothing", async () => {
+    const c = await connect();
+    try {
+      const { shape: _shape, ...unnamed } = circle;
+      const result = await ok(c, "timeline_propose", { ...save, ops: [
+        { op: "addTrack", track: { id: "v2", kind: "video", name: "Camera", clips: [{ id: "cam", kind: "media", mediaId: "m1", sourceIn: 0, sourceOut: 5, timelineIn: 0, volume: 0, mask: { type: "circle", ...unnamed } }] } },
+        { op: "updateClip", clipId: "talk", patch: { mask: { circle }, keyframes: [{ time: 0, mask: { size: 0.1, radius: 0.1 } }],
+          effects: [{ type: "glow" }, { type: "vignette", amount: 0.9 }, { type: "blur", params: { sigma: 4 } }, { type: "sparkle", enabled: false }] } },
+        { op: "setTimeline", patch: { audioEffects: [{ type: "Limiter", params: {} }] } }] });
+      expect(ignored(result)).toEqual([[{ mask: "linear", keys: ["type", "centerX", "centerY", "radius"] }, { mask: "linear", keys: ["circle"] }, { mask: "keyframes", keys: ["size"] },
+        { effect: "glow" }, { effect: "vignette", keys: ["amount"] }, { effect: "Limiter" }]]);
+      expect(sent("/projects/prj_test/changes")).toHaveLength(1);
+    } finally { await c.close(); }
+  });
+
+  it("saves the edit and names a mask put where none is read, whatever shape it asks for", async () => {
+    const c = await connect();
+    try {
+      const { feather: _feather, invert: _invert, ...round } = circle;
+      const result = await ok(c, "timeline_propose", { ...save, ops: [
+        { op: "updateClip", clipId: "talk", patch: { transform: { scale: 0.5, mask: { shape: "ellipse", centerX: 0.8 } }, keyframes: [{ time: 0, transform: { scale: 0.5, mask: { radius: 0.1 } } }] } },
+        { op: "updateTrack", trackId: "v1", patch: { mask: round } },
+        { op: "addTrack", track: { id: "c1", kind: "caption", name: "Captions", mask: { shape: "oval" }, clips: [{ id: "cap", kind: "caption", timelineIn: 0, timelineOut: 2, text: "Hello", mask: { shape: "rect", x: 0.5 } }] } }] });
+      expect(ignored(result)).toEqual([[{ mask: "ellipse", keys: ["shape", "centerX"] }, { mask: "linear", keys: ["radius"] }, { mask: "circle", keys: ["shape", "centerX", "centerY", "radius"] },
+        { mask: "oval", keys: ["shape"] }, { mask: "rect", keys: ["shape", "x"] }]]);
+      expect(sent("/projects/prj_test/changes")).toHaveLength(1);
+    } finally { await c.close(); }
+  });
+
+  it("names it once for a whole timeline that gives it on every clip", async () => {
+    const c = await connect();
+    try {
+      const timeline = structuredClone(mock.state.timeline!) as unknown as { tracks: Array<{ clips: object[] }> };
+      timeline.tracks[0]!.clips = [0, 1, 2].map(i => ({ ...makeMediaClip("m1", i * 3, i * 3 + 3, i * 3), effects: [{ type: "glow" }] }));
+      expect(ignored(await ok(c, "timeline_propose", { ...save, timeline }))).toEqual([[{ effect: "glow" }]]);
+    } finally { await c.close(); }
+  });
+
+  it("says nothing where Scarlet draws or plays all of it", async () => {
+    const c = await connect();
+    try {
+      const patches = [{ mask: circle, effects: ["highpass", "lowpass", "fromLog", "grade", "loudnorm"].map(type => ({ type, params: {} })) }, { mask: { progress: 0.5, angle: 90 } },
+        { mask: { shape: "rect", x: 0.5, y: 0.5, width: 0.4, height: 0.4, cornerRadius: 0.1 }, keyframes: [{ time: 0, mask: { width: 0.1 } }] }, { mask: null, effects: [] }];
+      const result = await ok(c, "timeline_propose", { ...save, ops: patches.map(patch => ({ op: "updateClip", clipId: "talk", patch })) });
+      expect(ignored(result)).toEqual([]);
+    } finally { await c.close(); }
+  });
+});
+
+describe("a save whose call is stopped", () => {
+  const cut = { intent: "requested", description: "Cut the false start", reason: "He starts over.", ops: [{ op: "rippleDelete", start: 10, end: 15 }] };
+  const aside = { ...cut, description: "Cut the aside", ops: [{ op: "rippleDelete", start: 40, end: 42 }] };
+  /** Said of an edit asked for again that a stopped call had saved. */
+  const had = (id: string) => `Your call that was stopped or timed out had saved this edit as ${id}, so it wasn't saved again.`;
+  const saves = () => sent("/projects/prj_test/changes").map(r => r.body as { fromVersion?: string; description: string });
+  const answer = (result: CallToolResult) => JSON.parse(textOf(result).split("\n")[0]!);
+  const length = () => timelineDuration(mock.state.timeline!);
+  let task: string, tasks = 0;
+  const session = () => connect({ taskId: task = `task-stopped-${++tasks}`, taskStartedAt: "2026-12-15T08:00:00.000Z" });
+  /** The session's calls of a tool that ran to their end, each with its outcome. */
+  const ended = (tool = "timeline_propose") => mock.diagnostics.filter(d => d.path.includes(`/tasks/${task}/`)).map(d => d.body as { tool: string; outcome: string }).filter(d => d.tool === tool);
+  const editor = { type: "human", name: "Ada" };
+  let versions: Map<string, Timeline>, history: Array<Record<string, unknown>>, changes: Map<string, Record<string, unknown>>;
+  beforeEach(() => {
+    const tl = emptyTimeline("prj_test");
+    tl.version = "first";
+    tl.tracks[0]!.clips = [makeMediaClip("m1", 0, 60, 0, { id: "talk" })];
+    versions = new Map();
+    history = [];
+    changes = new Map();
+    show(tl);
+    mock.state.waveform = (mediaId, from, to, points) => ({ mediaId, from, to, peaks: Array.from({ length: points }, () => 0) });
+    // The engine lays each edit on the video as it is by then, and that is the video from then on. A suggestion waits.
+    mock.state.extra = (req, res) => {
+      if (req.path === "/projects/prj_test/versions") return reply(res, { versions: history.map(v => ({ ...v, isHead: v.version === mock.state.timeline!.version })) });
+      const one = changes.get(/\/changes\/(chg_\d+)$/.exec(req.path)?.[1] ?? "");
+      if (one) return reply(res, { change: one });
+      if (req.method !== "POST" || req.path !== "/projects/prj_test/changes") return false;
+      const body = req.body as { ops: TimelineOp[]; fromVersion: string; description: string; intent: string };
+      const id = `chg_${changes.size + 1}`, onto = mock.state.timeline!, waits = body.intent === "suggestion";
+      const saved = { ...replayOps(versions.get(body.fromVersion)!, body.ops, onto), version: `saved_${changes.size + 1}` };
+      const change = { id, projectId: "prj_test", fromVersion: onto.version, toVersion: saved.version, description: body.description,
+        author: { type: "agent", name: "mock" }, noteIds: [], ranges: [], state: waits ? "ready" : "approved", renders: [] };
+      changes.set(id, change);
+      if (!waits) show(saved, { changeId: id, description: body.description, author: change.author });
+      return reply(res, { timeline: saved, change });
+    };
+  });
+  /** Makes a version the video as it is now, saved as `made` says. */
+  function show(tl: Timeline, made: object = {}) {
+    history.unshift({ version: tl.version, parent: mock.state.timeline?.version ?? null, ...made });
+    versions.set(tl.version, tl);
+    mock.state.timeline = tl;
+    mock.state.project.head = tl.version;
+  }
+  /** Holds the engine's answer to the first request `which` picks, before it is acted on, until `release`. */
+  function hold(which: (req: RecordedRequest) => boolean) {
+    const engine = mock.state.extra!;
+    let reach!: () => void, release!: () => void, held = false;
+    const reached = new Promise<void>(resolve => { reach = resolve; }), released = new Promise<void>(resolve => { release = resolve; });
+    mock.state.extra = async (req, res) => {
+      if (!held && which(req)) { held = true; reach(); await released; }
+      return engine(req, res);
+    };
+    return { reached, release };
+  }
+  /** The first thing a call does once its save is in. */
+  const saved = (req: RecordedRequest) => req.path.endsWith("/events") && (req.body as { type: string }).type === "change";
+  /** Sends an edit and stops its call once the engine holds the request `which` picks. */
+  async function stopAt(c: Client, which: (req: RecordedRequest) => boolean, name = "timeline_propose", args: Record<string, unknown> = cut) {
+    const { reached, release } = hold(which);
+    const stop = new AbortController();
+    const call = c.callTool({ name, arguments: args }, undefined, { signal: stop.signal });
+    const told = expect(call).rejects.toThrow("Stopped");
+    await reached;
+    stop.abort("Stopped");
+    await told;
+    return release;
+  }
+
+  it("saves nothing when it was stopped before its save, and the edit once when it is asked for again", async () => {
+    const c = await session();
+    try {
+      await ok(c, "timeline_get");
+      // The sound beside the new edges is being measured for the first time.
+      const release = await stopAt(c, req => req.path.endsWith("/waveform"));
+      release();
+      await vi.waitFor(() => expect(ended()).toEqual([expect.objectContaining({ outcome: "failed" })]));
+      expect(saves()).toEqual([]);
+      // A run that carries on later reads there that this work is still to do.
+      expect(mock.state.events.at(-1)).toMatchObject({ type: "log", text: expect.stringContaining("nothing was saved"), data: { kind: "tool_refused", tool: "scarlet.timeline_propose" } });
+      const again = await ok(c, "timeline_propose", cut);
+      expect(answer(again)).toMatchObject({ state: "approved", fromVersion: "first" });
+      expect(textOf(again)).not.toContain("stopped");
+      expect(length()).toBeCloseTo(55, 9);
+    } finally { await c.close(); }
+  });
+
+  it.each([
+    ["on its way", (req: RecordedRequest) => req.path === "/projects/prj_test/changes"],
+    ["in", saved],
+  ])("makes the edit once when it was stopped with its save already %s and is asked for again", async (_when, which) => {
+    const c = await session();
+    try {
+      await ok(c, "timeline_get");
+      const release = await stopAt(c, which);
+      // Asked for again in other words while the stopped call still runs.
+      const again = ok(c, "timeline_propose", { ...cut, description: "Cut the false start again" });
+      release();
+      expect(answer(await again)).toMatchObject({ changeId: "chg_1", state: "approved", fromVersion: "first", toVersion: "saved_1", duration: 55 });
+      expect(textOf(await again)).toContain(had("chg_1"));
+      expect(saves()).toHaveLength(1);
+      expect(length()).toBeCloseTo(55, 9);
+      expect(mock.state.events.filter(e => e.type === "change")).toHaveLength(1);
+      // Its answer was heard this time, so the same words now ask for five more seconds, on the video as it is.
+      const more = await ok(c, "timeline_propose", cut);
+      expect(answer(more)).toMatchObject({ changeId: "chg_2", fromVersion: "saved_1" });
+      expect(textOf(more)).not.toContain("stopped");
+    } finally { await c.close(); }
+  });
+
+  // Each reads the newest version by itself, and captions get new ids every time.
+  it.each([
+    ["timeline_propose", { ...cut, fromVersion: "head" }],
+    ["captions_import_srt", { intent: "requested", reason: "They read it muted.", srt: "1\n00:00:00,250 --> 00:00:01,500\nBonjour" }],
+    ["captions_generate", { intent: "requested", reason: "They read it muted.", destination: "new" }],
+  ])("makes an edit of %s on the newest version once", async (name, args) => {
+    const c = await session();
+    try {
+      const release = await stopAt(c, saved, name, args);
+      release();
+      const again = textOf(await ok(c, name, args));
+      expect(again).toContain('"changeId":"chg_1"');
+      expect(again).toContain(had("chg_1"));
+      expect(saves()).toHaveLength(1);
+    } finally { await c.close(); }
+  });
+
+  it.each([["answered", false], ["stopped as well", true]])("makes both edits once when two were sent together and the other was %s", async (_how, both) => {
+    const c = await session();
+    try {
+      await ok(c, "timeline_get");
+      const of = (id: string) => (req: RecordedRequest) => saved(req) && (req.body as { data: { changeId: string } }).data.changeId === id;
+      const { reached, release } = hold(of("chg_1"));
+      const stop = new AbortController();
+      const first = expect(c.callTool({ name: "timeline_propose", arguments: cut }, undefined, { signal: stop.signal })).rejects.toThrow("Stopped");
+      await reached;
+      if (both) (await stopAt(c, of("chg_2"), "timeline_propose", aside))();
+      else expect(answer(await ok(c, "timeline_propose", aside))).toMatchObject({ changeId: "chg_2" });
+      stop.abort("Stopped");
+      await first;
+      release();
+      expect(textOf(await ok(c, "timeline_propose", cut))).toContain(had("chg_1"));
+      if (both) expect(textOf(await ok(c, "timeline_propose", aside))).toContain(had("chg_2"));
+      expect(saves()).toHaveLength(2);
+      expect(length()).toBeCloseTo(53, 9);
+    } finally { await c.close(); }
+  });
+
+  it("makes it once though the call that asked for it again was stopped too", async () => {
+    const c = await session();
+    try {
+      await ok(c, "timeline_get");
+      (await stopAt(c, saved))();
+      (await stopAt(c, req => req.path.endsWith("/versions")))();
+      await vi.waitFor(() => expect(ended()).toHaveLength(2));
+      expect(textOf(await ok(c, "timeline_propose", cut))).toContain(had("chg_1"));
+      expect(saves()).toHaveLength(1);
+    } finally { await c.close(); }
+  });
+
+  it("answers with what was saved when the editor has changed the video since", async () => {
+    const c = await session();
+    try {
+      await ok(c, "timeline_get");
+      (await stopAt(c, saved))();
+      show({ ...applyOps(mock.state.timeline!, [{ op: "rippleDelete", start: 30, end: 32 }]), version: "trimmed" }, { description: "Cut 0:30 – 0:32", author: editor });
+      const again = await ok(c, "timeline_propose", cut);
+      expect(answer(again)).toMatchObject({ changeId: "chg_1", state: "approved", toVersion: "saved_1" });
+      expect(textOf(again)).toContain(`${had("chg_1")} The editor has changed the video since: “Cut 0:30 – 0:32”.`);
+      expect(saves()).toHaveLength(1);
+      expect(length()).toBeCloseTo(53, 9);
+      // The next edit goes on the video as it is, as after any save the model hears of.
+      await ok(c, "timeline_propose", aside);
+      expect(saves().at(-1)!.fromVersion).toBe("trimmed");
+    } finally { await c.close(); }
+  });
+
+  it("says the editor took the edit back, and makes it when it is asked for once more", async () => {
+    const c = await session();
+    try {
+      await ok(c, "timeline_get");
+      (await stopAt(c, saved))();
+      show({ ...versions.get("first")!, version: "undone" }, { description: "Undo · Cut the false start", revertsVersion: "saved_1", author: editor });
+      expect(textOf(await ok(c, "timeline_propose", cut))).toBe(`${had("chg_1")} The video no longer has it. The editor has changed the video since: “Undo · Cut the false start”. If it should still be made, ask for it once more.`);
+      expect(length()).toBeCloseTo(60, 9);
+      expect(answer(await ok(c, "timeline_propose", cut))).toMatchObject({ changeId: "chg_2", fromVersion: "undone" });
+      expect(saves()).toHaveLength(2);
+    } finally { await c.close(); }
+  });
+
+  it("goes by the named mix's own versions when the edit was for one", async () => {
+    // Only a tool that works outside a request names a mix.
+    const c = await connect();
+    const engine = mock.state.extra!;
+    mock.state.extra = (req, res) => {
+      if (req.path === "/projects/prj_test/branches") {
+        return reply(res, { branches: [{ name: "Teaser", branchId: "mix_teaser", head: mock.state.timeline!.version, settings: mock.state.project.settings }] });
+      }
+      if (req.path === "/projects/prj_test/versions" && req.query.get("branch") !== "Teaser") return reply(res, { versions: [{ version: "open", parent: null, isHead: true }] });
+      return engine(req, res);
+    };
+    const onTeaser = { ...cut, branch: "Teaser" };
+    try {
+      await ok(c, "timeline_get", { branch: "Teaser" });
+      (await stopAt(c, req => req.method === "POST" && req.path === "/projects/prj_test/changes", "timeline_propose", onTeaser))();
+      const again = await ok(c, "timeline_propose", onTeaser);
+      expect(answer(again)).toMatchObject({ changeId: "chg_1", state: "approved" });
+      expect(textOf(again).split("\n").at(-1)).toBe(had("chg_1"));
+      expect(saves()).toHaveLength(1);
+      expect(length()).toBeCloseTo(55, 9);
+    } finally { await c.close(); }
+  });
+
+  it("leaves one card waiting, and says when the editor has rejected it", async () => {
+    const c = await session();
+    const suggestion = { ...cut, intent: "suggestion" };
+    try {
+      await ok(c, "timeline_get");
+      (await stopAt(c, saved, "timeline_propose", suggestion))();
+      const again = await ok(c, "timeline_propose", suggestion);
+      expect(answer(again)).toMatchObject({ changeId: "chg_1", state: "ready" });
+      expect(textOf(again)).toContain(had("chg_1"));
+      expect(saves()).toHaveLength(1);
+      (await stopAt(c, saved, "timeline_propose", { ...suggestion, ops: aside.ops }))();
+      changes.get("chg_2")!.state = "rejected";
+      expect(textOf(await ok(c, "timeline_propose", { ...suggestion, ops: aside.ops }))).toBe(`${had("chg_2")} Its state is now rejected. If it should still be made, ask for it once more.`);
+      expect(saves()).toHaveLength(2);
+    } finally { await c.close(); }
+  });
+
+  it("counts no look at the video whose call was stopped as well", async () => {
+    const c = await session();
+    try {
+      await ok(c, "timeline_get");
+      (await stopAt(c, saved))();
+      (await stopAt(c, req => req.path === "/projects/prj_test/timeline", "timeline_get", {}))();
+      await vi.waitFor(() => expect(ended("timeline_get")).toHaveLength(2));
+      await ok(c, "timeline_propose", aside);
+      expect(saves().at(-1)!.fromVersion).toBe("first");
+      expect(textOf(await ok(c, "timeline_propose", cut))).toContain(had("chg_1"));
+      expect(length()).toBeCloseTo(53, 9);
+    } finally { await c.close(); }
+  });
+
+  it.each([["has looked at the video with it", {}], ["names the version with it", { fromVersion: "saved_1" }]])("makes it again when the model %s", async (_how, on) => {
+    const c = await session();
+    try {
+      await ok(c, "timeline_get");
+      (await stopAt(c, saved))();
+      await vi.waitFor(() => expect(ended()).toHaveLength(1));
+      if (!("fromVersion" in on)) await ok(c, "timeline_get");
+      const again = await ok(c, "timeline_propose", { ...cut, ...on });
+      expect(answer(again)).toMatchObject({ changeId: "chg_2", fromVersion: "saved_1" });
+      expect(textOf(again)).not.toContain("stopped");
+      expect(length()).toBeCloseTo(50, 9);
+    } finally { await c.close(); }
+  });
+
+  it("writes another edit on the version the model last saw when the call before it was stopped after its save", async () => {
+    const c = await session();
+    try {
+      await ok(c, "timeline_get");
+      const release = await stopAt(c, saved);
+      release();
+      await vi.waitFor(() => expect(ended()).toHaveLength(1));
+      // Nobody said the video is five seconds shorter: 40 to 42 s are still where the model read them.
+      await ok(c, "timeline_propose", aside);
+      expect(saves().map(s => s.fromVersion)).toEqual(["first", "first"]);
+      // Once it has looked, an edit goes on what it saw.
+      await ok(c, "timeline_get");
+      await ok(c, "timeline_propose", { ...cut, description: "Cut the end", ops: [{ op: "rippleDelete", start: 50, end: 52 }] });
+      expect(saves().at(-1)!.fromVersion).toBe("saved_2");
+    } finally { await c.close(); }
+  });
+
+  it("writes another edit on the version the model last saw when the engine refused the stopped one for its framing", async () => {
+    const c = await session(), engine = mock.state.extra!;
+    let refused = false;
+    mock.state.extra = (req, res) => {
+      if (refused || req.method !== "POST" || req.path !== "/projects/prj_test/changes") return engine(req, res);
+      refused = true;
+      return reply(res, { error: { code: "stale_framing", message: "The framing no longer matches the layout." } }, 409);
+    };
+    try {
+      await ok(c, "timeline_get");
+      (await stopAt(c, req => req.path === "/projects/prj_test/changes"))();
+      await vi.waitFor(() => expect(ended()).toHaveLength(1));
+      show({ ...applyOps(mock.state.timeline!, [{ op: "rippleDelete", start: 0, end: 5 }]), version: "trimmed" }, { author: editor });
+      await ok(c, "timeline_propose", aside);
+      expect(saves().map(s => s.fromVersion)).toEqual(["first", "first"]);
+    } finally { await c.close(); }
+  });
+});
+
+describe("what timeline_propose checks once its save is in", () => {
+  const answer = (result: CallToolResult) => JSON.parse(textOf(result).split("\n")[0]!);
+  const web = (id: string, sourceIn: number, sourceOut: number, timelineIn: number, volume: number): TimelineOp =>
+    ({ op: "addClip", trackId: "v2", clip: makeMediaClip("web", sourceIn, sourceOut, timelineIn, { id, volume }) });
+  const broll: TimelineOp = { op: "addTrack", track: { id: "v2", kind: "video", name: "B-roll", muted: false, hidden: false, clips: [] } };
+  const cut = (start: number, end: number): TimelineOp => ({ op: "rippleDelete", start, end });
+  let versions: Map<string, Timeline>;
+  /** Makes a version the video as it is now. */
+  const show = (tl: Timeline) => { versions.set(tl.version, tl); mock.state.timeline = tl; };
+  beforeEach(() => {
+    mock.state.project.media = [...mock.state.project.media, { id: "web", kind: "video", name: "web.mp4", path: "web.mp4", duration: 30, fps: 30, width: 1920, height: 1080, hasAudio: true }];
+    // A talk that punches in at its cut at 34 s, its sound on the track below.
+    const tl = emptyTimeline("prj_test");
+    tl.version = "read";
+    tl.tracks[0]!.clips = [makeMediaClip("m1", 0, 34, 0, { id: "p1", volume: 0 }), makeMediaClip("m1", 36, 60, 34, { id: "p2", volume: 0, transform: { scale: 1.2 } as MediaClip["transform"] })];
+    tl.tracks[1]!.clips = [makeMediaClip("m1", 0, 34, 0, { id: "s1" }), makeMediaClip("m1", 36, 60, 34, { id: "s2" })];
+    versions = new Map();
+    show(tl);
+    // The engine lays an edit on the video as it is by then, and its answer leaves the timeline out.
+    mock.state.extra = (req, res) => {
+      const kept = req.path === "/projects/prj_test/timeline" && versions.get(req.query.get("version")!);
+      if (kept) return reply(res, { timeline: kept });
+      if (req.path === "/projects/prj_test/timeline-pictures")
+        return reply(res, { pictures: (req.body as { times: number[] }).times.map(time => ({ time, jpeg: "/9j/4A==" })) });
+      if (req.method !== "POST" || req.path !== "/projects/prj_test/changes") return false;
+      const body = req.body as { ops: TimelineOp[]; fromVersion: string; description: string };
+      const onto = mock.state.timeline!, saved = { ...replayOps(versions.get(body.fromVersion)!, body.ops, onto), version: `saved_${versions.size}` };
+      show(saved);
+      return reply(res, { change: { id: saved.version, projectId: "prj_test", fromVersion: onto.version, toVersion: saved.version, description: body.description,
+        author: { type: "agent", name: "mock" }, noteIds: [], ranges: [], state: "approved", renders: [] }, duration: timelineDuration(saved), diffDescription: [] });
+    };
+  });
+  afterEach(() => { mock.state.edgeStrips = undefined; });
+
+  it("is the video it was saved onto, when another request moved that meanwhile", async () => {
+    // The picture of the site has a line along its top.
+    mock.state.edgeStrips = time => time >= 15 && time < 19 ? { top: 4 } : {};
+    const c = await connect();
+    try {
+      await ok(c, "timeline_get");
+      show({ ...applyOps(versions.get("read")!, [cut(0, 5)]), version: "moved" });
+      const result = answer(await ok(c, "timeline_propose", { intent: "requested", description: "Showed the site", reason: "He names it.",
+        ops: [broll, web("heard", 0, 4, 20, 1), web("short", 10, 13.9, 30, 0)] }));
+      expect(result).toMatchObject({ fromVersion: "moved", toVersion: "saved_2" });
+      expect(result.soundOverSound).toEqual([{ clipId: "heard", trackId: "v2", mediaId: "web", from: 15, to: 19, volume: 1 }]);
+      expect(result.edgeStrips).toEqual([{ clipId: "heard", mediaId: "web", at: [15.05], sides: { top: 4 } }]);
+      // The short one ended three frames before the talk's cut, which plays at 29 s now.
+      expect(result.metCut).toEqual([{ from: 28.9, to: 29, seconds: 0.1, clips: ["short"] }]);
+      expect(sent("/projects/prj_test/timeline-pictures").map(r => r.body)).toContainEqual({ version: "saved_2", times: [28.9833, 29.0083] });
+    } finally { await c.close(); }
+  });
+
+  it("says when footage framed with no area on record plays in the video it was saved onto", async () => {
+    const engine = mock.state.extra!;
+    mock.state.extra = (req, res) => req.path.endsWith("/show-area") ? reply(res, { done: true, areas: [], unset: [[0, 60]] }) : engine(req, res);
+    const c = await connect();
+    try {
+      await ok(c, "timeline_get");
+      // The editor cut the first five seconds meanwhile, and two where the framing of the talk changes.
+      show({ ...applyOps(versions.get("read")!, [cut(34, 36), cut(0, 5)]), version: "moved" });
+      const closer = { transform: { scale: 1.5 } as MediaClip["transform"] };
+      const result = answer(await ok(c, "timeline_propose", { intent: "requested", description: "Went closer", reason: "The text is small.",
+        ops: [broll, { op: "addClip", trackId: "v2", clip: makeMediaClip("web", 0, 4, 20, { id: "site", volume: 0, ...closer }) }, { op: "updateClip", clipId: "p2", patch: closer }] }));
+      expect(result.noAreaUnanswered).toEqual([{ mediaId: "web", from: 0, to: 60, look: 0.05, at: 15.05 }, { mediaId: "m1", from: 0, to: 60, look: 36.05 }]);
+    } finally { await c.close(); }
+  });
+
+  it("names a piece of a clip the edit split by the id it was saved with", async () => {
+    show({ ...applyOps(versions.get("read")!, [broll, web("heard", 0, 8, 20, 1)]), version: "with_site" });
+    const c = await connect();
+    try {
+      await ok(c, "timeline_get");
+      const result = answer(await ok(c, "timeline_propose", { intent: "requested", description: "Cut the aside", reason: "He repeats it.", ops: [cut(22, 24)] }));
+      const site = mock.state.timeline!.tracks.find(t => t.id === "v2")!.clips.map(clip => clip.id);
+      expect(site).toEqual(["heard", expect.any(String)]);
+      expect(result.soundOverSound).toEqual([expect.objectContaining({ clipId: site[1], from: 22, to: 26 })]);
+    } finally { await c.close(); }
+  });
+
+  it("is left out, not the save, when the saved video can't be read", async () => {
+    const c = await connect();
+    try {
+      await ok(c, "timeline_get");
+      show({ ...applyOps(versions.get("read")!, [cut(0, 5)]), version: "moved" });
+      const engine = mock.state.extra!;
+      mock.state.extra = (req, res) => req.path === "/projects/prj_test/timeline" && req.query.get("version") === "saved_2"
+        ? reply(res, { error: { code: "not_found", message: "no such version" } }, 404) : engine(req, res);
+      const said = textOf(await ok(c, "timeline_propose", { intent: "requested", description: "Showed the site", reason: "He names it.", ops: [broll, web("heard", 0, 4, 20, 1)] }));
+      expect(JSON.parse(said.split("\n")[0]!)).toMatchObject({ state: "approved", toVersion: "saved_2" });
+      expect(said).not.toContain("soundOverSound");
+      expect(said).toContain("Not measured: failed to read the saved video");
+    } finally { await c.close(); }
+  });
 });
 
 describe("change_review_cut", () => {
@@ -2060,6 +2717,11 @@ describe("hearing and seeing the edit itself", () => {
       expect(textOf(closer)).toBe("The edit (version v7) at 3.500 s, area [60, 70, 100, 100] % of the frame, up to 1600px wide, in that order.");
       expect(sent("/projects/prj_test/timeline-pictures")[1]!.body).toEqual({ version: "v7", times: [3.5], width: 1600, area: [0.6, 0.7, 1, 1] });
       expect(textOf(await call(c, "timeline_frame", { times: [3.5], area: [60, 70, 40, 100] }))).toContain("Give an area that ends right of and below");
+      // A second remembered from a longer version isn't in this one: the picture is the last frame.
+      mock.state.extra = (req, res) => req.path === "/projects/prj_test/timeline-pictures"
+        ? reply(res, { pictures: (req.body as { times: number[] }).times.map(time => ({ time, jpeg: "/9j/", ...(time >= 4 && { ends: 4 }) })) }) : false;
+      expect(textOf(await ok(c, "timeline_frame", { times: [3.5, 12] })))
+        .toBe("The edit (version v7) at 3.500 s, 12.000 s (past the end at 4.000 s, so its last frame), up to 1280px wide, in that order.");
     } finally { await c.close(); mock.state.project.head = pristine.head; }
   });
 
@@ -2382,6 +3044,21 @@ describe("watch_video and watch", () => {
     } finally { await c.close(); }
   });
 
+  it.each([["listen", "passages", "heard"], ["watch", "stretches", "seen"]] as const)("answers the rest of a %s when one of its %s starts past the end", async (name, several, answered) => {
+    mock.state.extra = (req, res) => {
+      if (req.path !== `/projects/prj_test/${name}`) return false;
+      if ((req.body as { from: number }).from < 90) return reply(res, { state: answered, answer: "She trails off.", by: { agent: "gemini" } });
+      return reply(res, { error: { code: "outside", message: "This recording is 90 s long: choose a stretch that starts before it ends." } }, 400);
+    };
+    const c = await connect({ taskId: edit.id, task: edit, listener: { agent: "gemini" }, watcher: { agent: "gemini" } });
+    try {
+      const question = "How does the take end?";
+      const { results } = JSON.parse(textOf(await ok(c, name, { mediaId: "m2", [several]: [{ from: 80, to: 89, question }, { from: 95, to: 99, question }] })));
+      expect(results).toMatchObject([{ from: 80, [answered]: "She trails off." },
+        { from: 95, to: 99, error: "This recording is 90 s long: choose a stretch that starts before it ends." }]);
+    } finally { await c.close(); }
+  });
+
   it("delivers timestamped pictures and matching sound to an inline Vision helper in bounded pages", async () => {
     mock.state.extra = (req, res) => {
       const { from, to, mediaId } = (req.body ?? {}) as { from: number; to: number; mediaId: string };
@@ -2464,6 +3141,7 @@ describe("watch_video and watch", () => {
     const video = name === "learn_video_clip";
     const check = Task.parse({ ...base, id: "learn-helper", agent: "gemini", kind: "listen_check", instruction: "Study this reference.",
       context: { checksTaskId: "study-task", ...(video ? { watchCheck: target } : { listenCheck: target }) } });
+    mock.state.extra = (req, res) => req.path === "/learn/study" ? reply(res, { learnSession: { videos: [{ id: "video", duration: 60 }] } }) : false;
     const c = await connect({ agent: "gemini", taskId: check.id, task: check, fetch: async () => new Response("clip") });
     try {
       await ok(c, name, { videoId: "video", from: 10, to: 25 });
@@ -2471,6 +3149,33 @@ describe("watch_video and watch", () => {
         data: { kind: "helper_delivery", learnSessionId: "study", learnVideoId: "video", from: 10, to: 25, audio: true, video },
       });
     } finally { await c.close(); }
+  });
+
+  it.each(["learn_video_audio", "learn_video_clip"])("keeps %s passages from the same second in a file each, and says where each ends", async name => {
+    const target = { learnSessionId: "study", learnVideoId: "video", from: 12, to: 14, question: "Which take is faster?" };
+    const check = Task.parse({ ...base, id: "learn-helper", agent: "gemini", kind: "listen_check", instruction: "Study this reference.",
+      context: { checksTaskId: "study-task", ...(name === "learn_video_clip" ? { watchCheck: target } : { listenCheck: target }) } });
+    mock.state.extra = (req, res) => req.path === "/learn/study"
+      ? reply(res, { learnSession: { videos: [{ id: "other", duration: 9 }, { id: "video", duration: 200.5 }] } }) : false;
+    const workDir = mkdtempSync(join(tmpdir(), "scarlet-study-"));
+    // Each file holds the passage the engine was asked for.
+    const fetch = async (url: Parameters<typeof globalThis.fetch>[0]) => {
+      const asked = new URL(String(url)).searchParams;
+      return new Response(`${asked.get("from")} to ${asked.get("to")}`);
+    };
+    const c = await connect({ agent: "gemini", taskId: check.id, task: check, workDir, fetch });
+    try {
+      const saved: Array<{ path: string; to: number }> = [];
+      for (const [from, to] of [[12.2, 12.9], [12.4, 13.3], [0, 300], [190, 230]]) saved.push(JSON.parse(textOf(await ok(c, name, { videoId: "video", from, to }))));
+      expect(saved.slice(0, 2).map(({ path }) => readFileSync(path, "utf8"))).toEqual(["12.2 to 12.9", "12.4 to 13.3"]);
+      // The engine stops a passage 120 s in, however long the one asked for, and the video itself ends at 200.5 s.
+      expect(saved.map(({ to }) => to)).toEqual([12.9, 13.3, 120, 200.5]);
+      // The helper has still been given everything there is of the passage it was asked about.
+      expect(sent("/projects/prj_test/tasks/learn-helper/events").at(-1)?.body).toMatchObject({ data: { from: 190, to: 230 } });
+    } finally {
+      await c.close();
+      rmSync(workDir, { recursive: true, force: true });
+    }
   });
 });
 
@@ -2901,6 +3606,19 @@ describe("tool annotations", () => {
 });
 
 describe("timeline_join_audit", () => {
+  /** Every page of the audit as text, following `next` from the start of the edit to its end. */
+  async function auditPages(c: Client) {
+    const pages: string[] = [];
+    let from: number | undefined;
+    do {
+      const page = textOf(await ok(c, "timeline_join_audit", { ...(from !== undefined && { from }) }));
+      pages.push(page);
+      const next = /"next":"Call again with from=([\d.]+)"/.exec(page);
+      from = next ? Number(next[1]) : undefined;
+    } while (from !== undefined && pages.length < 100);
+    return pages;
+  }
+
   it("audits forty joins a call and says where the next page starts", async () => {
     // Forty-six one-second pieces of the camera, each from a second later in the source: 45 joins.
     const tl = emptyTimeline("prj_test");
@@ -2967,6 +3685,67 @@ describe("timeline_join_audit", () => {
       await full.close();
       await tight.close();
     }
+  });
+
+  it.each([[45, 40_000], [81, 40_000], [45, 9_000]])("audits each of %i joins once on every microphone cut there, in results of %i characters", async (joins, resultChars) => {
+    // An interview on two microphones, in pieces a second long. The guest's plays straight on through every third join.
+    const cutOn = Array.from({ length: joins }, (_, i) => (i + 1) % 3 ? ["a1", "a2"] : ["a1"]);
+    const pieces = (mediaId: string, trackId: string) => {
+      let source = 0;
+      return Array.from({ length: joins + 1 }, (_, i) => {
+        if (i) source += cutOn[i - 1]!.includes(trackId) ? 1.4 : 1;
+        return makeMediaClip(mediaId, source, source + 1, i);
+      });
+    };
+    const tl = emptyTimeline("prj_test");
+    tl.version = "two_mics";
+    tl.tracks[1]!.clips = pieces("m1", "a1");
+    tl.tracks.push({ id: "a2", kind: "audio", name: "Guest mic", muted: false, hidden: false, clips: pieces("m2", "a2") });
+    mock.state.timeline = tl;
+    // Quiet at every cut but the fourth, where the guest is still sounding and the host's microphone doesn't hear it.
+    mock.state.waveform = (mediaId, from, to, points) => {
+      const levels = Array.from({ length: points }, (_, i) => mediaId === "m2" && Math.abs(from + (i + .5) * (to - from) / points - 4.75) < .05 ? .2 : .001);
+      return { mediaId, from, to, peaks: levels, rms: levels, speechActivity: [] };
+    };
+    const c = await connect({ capabilities: { images: true, audio: false, files: false, plan: false, resultChars } });
+    try {
+      const pages = await auditPages(c);
+      for (const page of pages) expect(page.length).toBeLessThanOrEqual(resultChars);
+      const read = pages.map(page => JSON.parse(page) as { clean: number; audits: Array<{ join: number; trackId: string; verdict: string }> });
+      const audits = read.flatMap(page => page.audits);
+      expect(audits.map(a => `${a.join} ${a.trackId}`)).toEqual(cutOn.flatMap((tracks, i) => tracks.map(id => `${i + 1} ${id}`)));
+      expect(audits.filter(a => a.verdict !== "clean")).toEqual([expect.objectContaining({ join: 4, trackId: "a2", verdict: "check: outgoing edge on sound" })]);
+      // A join counts as clean when it is on every microphone.
+      expect(read.reduce((sum, page) => sum + page.clean, 0)).toBe(joins - 1);
+    } finally { await c.close(); }
+  });
+
+  it("reads an edit with one audible track word for word as it did when pages were counted in audits", async () => {
+    // One track has one audit a join. The file was written by the code that counted audits, from this edit whole and in pages.
+    const words = Array.from({ length: 80 }, (_, k) => ({ text: `w${k}`, start: (18 * k + 6) / 30, end: (18 * k + 15) / 30 }));
+    mock.state.transcripts = { m1: { id: "t1", mediaId: "m1", segments: [{ id: "s1", start: 0, end: 48, text: words.map(w => w.text).join(" "), words }] } };
+    mock.state.waveform = (mediaId, from, to, points) => {
+      const levels = Array.from({ length: points }, (_, i) => {
+        const t = from + (i + .5) * (to - from) / points;
+        return words.some(w => w.start <= t && t < w.end) ? .2 : .001;
+      });
+      return { mediaId, from, to, peaks: levels, rms: levels, speechActivity: words.map(w => ({ start: w.start, end: w.end })) };
+    };
+    const tl = emptyTimeline("prj_test");
+    tl.version = "one_track";
+    // Joins in a pause, with the voice on the cut, and through a word on either side.
+    let at = 0;
+    for (const [from, to] of [[0, 3.65], [7.35, 10.25], [14, 17], [21.5, 24.35], [30.35, 33], [40, 43.2]] as const) {
+      tl.tracks[0]!.clips.push(makeMediaClip("m1", from, to, at));
+      at += to - from;
+    }
+    mock.state.timeline = tl;
+    const whole = await connect(), paged = await connect({ capabilities: { images: true, audio: false, files: false, plan: false, resultChars: 1_500 } });
+    try {
+      const pages = [await auditPages(whole), await auditPages(paged)];
+      expect(pages.map(p => p.length)).toEqual([1, 3]);
+      await expect(pages.flat().join("\n") + "\n").toMatchFileSnapshot("./__snapshots__/join-audit/one-audible-track.txt");
+    } finally { await Promise.all([whole.close(), paged.close()]); }
   });
 
   it("pages timeline_transcript to stay within caps.resultChars", async () => {
@@ -3137,6 +3916,35 @@ describe("what goes to stderr when a read fails and the tool answers without it"
       // The false start has no index in the transcript: it is named with where it plays, so a cut of it can be given in seconds.
       expect(saved.heardNotInTranscript).toEqual([{ at: 0.95, seconds: 4.35, text: "just feel, uh. It", context: "And it just feel, uh. It just feels like this.",
         mediaId: "m1", sourceSeconds: [0.95, 5.3] }]);
+    } finally { await c.close(); }
+  });
+
+  it("reads a saved part where it plays once an earlier part's settled cut goes in with it", async () => {
+    const tl = emptyTimeline("prj_test");
+    tl.version = "settled";
+    tl.tracks[0]!.clips = [makeMediaClip("m1", 0, 40, 0)];
+    mock.state.timeline = tl;
+    const timed = (list: Array<[string, number, number]>) => list.map(([text, start, end]) => ({ text, start, end }));
+    // The part is 12–30 s. Its first line is said “Then we paint a, um. We paint the fence blue.”, tidied in the transcript.
+    const stored = timed([["Hello.", 1, 1.4], ["Then", 12.5, 12.75], ["we", 12.8, 13], ["paint", 15, 15.3], ["the", 15.3, 15.6], ["fence", 15.6, 15.8], ["blue.", 15.8, 16.1],
+      ["so", 17.05, 17.35], ["Next.", 18.6, 19], ["Bye.", 28, 28.4]]);
+    const read = timed([["Then", 12.5, 12.7], ["we", 12.7, 12.8], ["paint", 12.95, 13.3], ["a,", 13.4, 13.75], ["um.", 13.75, 14.1], ["We", 14.9, 15], ["paint", 15, 15.3], ["the", 15.3, 15.6],
+      ["fence", 15.6, 15.8], ["blue.", 15.8, 16.1]]);
+    mock.state.transcripts = { m1: { ...transcript, segments: [{ ...transcript.segments[0]!, words: stored, text: stored.map(w => w.text).join(" "), end: 28.4 }] } };
+    // The staged cut of an earlier part, 2–10 s, goes in with this part's own two, which leave “so” between them.
+    const applied = { ...tl, version: "applied", tracks: tl.tracks.map((t, i) => i ? t : { ...t,
+      clips: [makeMediaClip("m1", 0, 2, 0), makeMediaClip("m1", 10, 16.5, 2), makeMediaClip("m1", 17, 17.4, 8.5), makeMediaClip("m1", 18.5, 40, 8.9)] }) };
+    mock.state.extra = (req, res) => req.path.endsWith("/dialogue-cuts") ? reply(res, { changes: [{ id: "chg_1", intent: "requested", state: "approved", fromVersion: "settled", toVersion: "applied", description: "Tightened" }],
+        head: "applied", settledApplied: { cuts: 1, why: "Settled." } })
+      : req.path === "/projects/prj_test/timeline" && req.query.get("version") === "applied" ? reply(res, { timeline: applied })
+      : req.path.endsWith("/dialogue-verbatim") ? reply(res, { words: read }) : false;
+    const c = await connect();
+    try {
+      const pause = { kind: "pause", decision: "cut", reason: "A long wait." };
+      const saved = JSON.parse(textOf(await ok(c, "dialogue_apply_cuts", { version: "settled", description: "Tightened", range: { start: 12, end: 30 },
+        cuts: [{ ...pause, start: 16.5, end: 17 }, { ...pause, start: 17.4, end: 18.5 }] })));
+      expect(saved.heardNotInTranscript).toMatchObject([{ at: 4.95, text: "paint a, um. We" }]);
+      expect(saved.shortPieces).toMatchObject([{ from: 8.5, to: 8.9, plays: "so" }]);
     } finally { await c.close(); }
   });
 
@@ -3602,6 +4410,8 @@ describe("screen_motion", () => {
     expect(await asked([makeMediaClip("scr", 30, 90, 0, { volume: 0 })], {})).toEqual([29, 91]);
     // A clip that runs past its recording's end: the range in that tail still asks from inside the recording.
     expect(await asked([makeMediaClip("scr", 0, 1810, 0, { volume: 0 })], { from: 1805, to: 1808 })).toEqual([1800, 1809]);
+    // Slowed to half by a ramp, ten seconds of the recording play for twenty.
+    expect(await asked([makeMediaClip("scr", 0, 10, 0, { volume: 0, speedKeyframes: [{ time: 0, speed: 0.5, ease: "hold" }] })], { from: 15, to: 20 })).toEqual([6.5, 11]);
   });
 });
 

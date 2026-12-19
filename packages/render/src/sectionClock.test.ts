@@ -4,7 +4,7 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { applyOps, clipEnd, createProject, emptyTimeline, makeMediaClip, planPlaybackSegments, timelineFromKeepRanges, type Project, type Timeline } from "@scarlet/timeline";
 import { resolveFfmpeg, runCapture, spawnStats } from "./exec.js";
-import { sectionClock, soundInputs } from "./masterSound.js";
+import { isStretchedPart, samplePlacement, sectionClock, soundInputs } from "./masterSound.js";
 import { renderSectionSound } from "./programAudio.js";
 import { renderPlaybackSegment } from "./segments.js";
 
@@ -66,6 +66,37 @@ describe("a playback section's own sample clock", () => {
     }
   });
 
+  it.each(rates)("takes a faster take for a part only where an edge of what is mixed divides it, at %f fps and %i Hz", (fps, rate) => {
+    const project = camera(fps, rate), media = new Map(project.media.map(asset => [asset.id, asset]));
+    const timeline = emptyTimeline(project.id), near = 0.5 / rate;
+    // The compressor on the whole mix hears the takes before a section too.
+    timeline.audioEffects = [{ type: "compressor", params: {}, enabled: true }];
+    for (let i = 0, at = 0; at < 9000; i++) {
+      const frames = i % 9 === 8 ? 700 : 7 + i % 5 * 2, speed = i % 3 ? 1.5 : 1, from = 1.37 + i * 2.113;
+      timeline.tracks[1]!.clips.push(makeMediaClip("cam", from, from + frames / fps * speed, at / fps, { speed }));
+      at += frames;
+    }
+    let shorter = 0, before = 0, divided = 0;
+    for (const range of planPlaybackSegments(project, timeline)) {
+      const clock = sectionClock(timeline, range, rate, media);
+      for (const [clip, place] of clock.clips) {
+        const heard = samplePlacement(clip, range, rate, clock);
+        if (clip.kind !== "media" || clip.speed === 1 || !heard) continue;
+        // One that only sounds around the section is whole with the lead-in, unless that starts in the middle of it.
+        const own = clipEnd(clip) > range.start + near && clip.timelineIn < range.end - near;
+        const start = own ? range.start : range.start - clock.before / rate, end = own ? range.end : range.end + clock.after / rate;
+        if (!own && (Math.abs(clip.timelineIn - start) < 2 / rate || Math.abs(clipEnd(clip) - end) < 2 / rate)) continue;
+        const part = clip.timelineIn < start - near || clipEnd(clip) > end + near;
+        expect(isStretchedPart(clip, heard, range, rate, clock)).toBe(part);
+        if (part) divided++;
+        else if (place.limit - place.origin < place.length) own ? shorter++ : before++;
+      }
+    }
+    expect(divided).toBeGreaterThan(0);
+    // At 24 fps a frame isn't a whole number of samples. A whole take can get one less than its length, also in the sound before the section.
+    if (fps === 24) expect(Math.min(shorter, before)).toBeGreaterThan(0);
+  });
+
   it("hands out finished sections again after a cut moved them by a length that isn't whole samples", async () => {
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), "scarlet-moved-sections-"));
     try {
@@ -89,7 +120,7 @@ describe("a playback section's own sample clock", () => {
     } finally {
       await fs.rm(dir, { recursive: true, force: true });
     }
-  }, 60_000);
+  });
 
   it("mixes a section again for a fade it hears, and not for one it doesn't", async () => {
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), "scarlet-section-fades-"));

@@ -35,6 +35,8 @@ interface UseCutAdjustInputs {
   selectedMoment?: boolean;
   hasReviewRange?: boolean;
   singleEdit?: boolean;
+  /** Set on a card opened from a red mark, for ⌘Z to put it back so. */
+  reviewBar?: { part?: TimeRange };
   leaving?: boolean;
   cutKey?: string;
   appliedCut?: TimeRange;
@@ -134,6 +136,17 @@ function sameTimedEdit(shown: ThreadEdit, fresh: ThreadEdit) {
     && Math.abs(fresh.range.start - shown.range.start) <= 1e-6 && Math.abs(fresh.range.end - shown.range.end) <= 1e-6;
 }
 
+/** Only retry the very same cut, by the footage it took out. Its join can have moved, and its Before can play a copy made on the latest video. */
+function sameCut(shown: ThreadEdit, fresh: ThreadEdit) {
+  const was = (shown.savedCut ?? shown.beforeCut)?.removed, now = (fresh.savedCut ?? fresh.beforeCut)?.removed;
+  return fresh.changeId === shown.changeId && fresh.spot === shown.spot
+    && !fresh.rejected && !fresh.marker && fresh.at !== undefined && !!was && !!now
+    && Math.abs(now.start - was.start) <= 1e-6 && Math.abs(now.end - was.end) <= 1e-6;
+}
+
+/** Sent again on the newer video, a move can just reach too far, where a shorter one would save. The engine says to use Revise then too, so the first reason stands. */
+const refusedAgain = (first: unknown, again: unknown) => again instanceof ScarletApiError && again.code === "needs_scarlet" ? first : again;
+
 /**
  * Provides timeline edge-drag adjustment for any open edit that can be updated directly by the engine
  * without asking the AI model again:
@@ -147,7 +160,7 @@ const MOVE_HOLD_MS = 3000;
 
 export function useCutAdjust({
   projectId, branch = "main", branchId, head, timeline, media, fps,
-  focusThread, shownChange, reviewingEdit, selectedMoment, hasReviewRange, singleEdit, leaving, cutKey, appliedCut, beforeTimeline, expandedTimeline, originalTimeline = beforeTimeline, otherCuts, stagedAround, setCutSide, onAppliedRejected, onEngineLeave, cutName,
+  focusThread, shownChange, reviewingEdit, selectedMoment, hasReviewRange, singleEdit, reviewBar, leaving, cutKey, appliedCut, beforeTimeline, expandedTimeline, originalTimeline = beforeTimeline, otherCuts, stagedAround, setCutSide, onAppliedRejected, onEngineLeave, cutName,
   pass, openCall, listening, setListening, conflict, openCallBack, deciding, heard, callTimeline, callView, passRemovals, onDecideCall,
 }: UseCutAdjustInputs): CutAdjustOptions | undefined {
   const busy = useRef(false);
@@ -161,6 +174,8 @@ export function useCutAdjust({
   const moved = useRef<({ edit: ThreadEdit } | { pass: Change }) & { at: number }>(undefined);
   useLayoutEffect(() => {
     const was = moved.current;
+    // An edit read again while its move is still being saved, as when another edit landed first, hasn't moved yet.
+    if (was && "edit" in was && busy.current && reviewingEdit?.changeId === was.edit.changeId && reviewingEdit.spot === was.edit.spot) was.edit = reviewingEdit;
     if (was && ("pass" in was ? was.pass !== pass : was.edit !== reviewingEdit)) moved.current = undefined;
   }, [reviewingEdit, pass]);
   // A save that changed nothing reads the edit again as the same one: the hold ends by itself, so an edge is never stuck.
@@ -382,30 +397,36 @@ export function useCutAdjust({
     busy.current = true;
     const origin = selection.current;
     moved.current = { edit: reviewingEdit, at: Date.now() };
-    const own = reviewingEdit.beforeCut.removed;
     const deltaStart = next.start - appliedCut.start;
     const deltaEnd = next.end - appliedCut.end;
-    const nextRemoved: TimeRange = {
+    const moveFrom = (own: TimeRange): TimeRange => ({
       start: Math.max(0, own.start + deltaStart),
       end: Math.max(0, own.end + deltaEnd),
-    };
+    });
+    const nextRemoved = moveFrom(reviewingEdit.beforeCut.removed);
     const pullsToZero = nextRemoved.end - nextRemoved.start <= 0.5 / fps;
     if (pullsToZero) onEngineLeave?.(true);
     const undo = beginEdgeUndo(projectId, branch, branchId, cutName);
     try {
-      const res = await useProjectStore.getState().adjustCut(
+      const save = (version: string, range: TimeRange, at: number, before: NonNullable<ThreadEdit["beforeCut"]>) => useProjectStore.getState().adjustCut(
         focusThread.id,
-        head,
-        {
-          changeId: reviewingEdit.changeId,
-          spot: reviewingEdit.spot,
-          label: reviewingEdit.label,
-          range: reviewingEdit.range,
-          at: reviewingEdit.at,
-          before: reviewingEdit.beforeCut,
-        },
-        nextRemoved,
+        version,
+        { changeId: reviewingEdit.changeId, spot: reviewingEdit.spot, label: reviewingEdit.label, range, at, before },
+        moveFrom(before.removed),
       );
+      const res = await save(head, reviewingEdit.range, reviewingEdit.at, reviewingEdit.beforeCut).catch(async error => {
+        // Playback can hold an older timeline during a drag. Check the cut again before retrying once. The plain list has
+        // the saved cut, so the engine needn't build what each Before plays.
+        if (!(error instanceof ScarletApiError) || error.status !== 409 || error.code !== "cut_changed" || undo.claimed) throw error;
+        const fresh = await api.threadEdits(projectId, focusThread.id, "list");
+        const current = useProjectStore.getState().current;
+        if (undo.claimed || selection.current !== origin || current?.id !== projectId
+          || (current.project.branch ?? "main") !== branch || current.project.branchId !== branchId) throw error;
+        const target = fresh.edits.find(e => sameCut(reviewingEdit, e));
+        if (!fresh.version || fresh.version === head || !target) throw error;
+        return save(fresh.version, target.range, target.at!, (target.savedCut ?? target.beforeCut)!)
+          .catch(again => { throw refusedAgain(error, again); });
+      });
       undo.record({
         kind: "revision",
         word: res.rejected ? "Reject" : "Adjust",
@@ -413,6 +434,7 @@ export function useCutAdjust({
         version: res.version,
         threadId: focusThread.id,
         edit: { changeId: reviewingEdit.changeId, spot: reviewingEdit.spot, ...(singleEdit && { single: true }) },
+        ...(reviewBar && { reviewBar }),
         ...(cutName && { name: cutName }),
       });
       if (res.rejected) {
@@ -433,7 +455,7 @@ export function useCutAdjust({
       undo.settled();
       busy.current = false;
     }
-  }, [head, focusThread, reviewingEdit, appliedCut, cutKey, fps, projectId, branch, branchId, singleEdit, cutName, onEngineLeave, onAppliedRejected, setCutSide]);
+  }, [head, focusThread, reviewingEdit, appliedCut, cutKey, fps, projectId, branch, branchId, singleEdit, reviewBar, cutName, onEngineLeave, onAppliedRejected, setCutSide]);
 
   const commitEdit = useCallback(async (next: TimeRange) => {
     if (busy.current || undoBusy() || !head || !focusThread || !reviewingEdit) return;
@@ -461,7 +483,7 @@ export function useCutAdjust({
           || (current.project.branch ?? "main") !== branch || current.project.branchId !== branchId) throw error;
         const target = fresh.edits.find(e => sameTimedEdit(reviewingEdit, e));
         if (!fresh.version || fresh.version === head || !target) throw error;
-        return save(fresh.version, target.range);
+        return save(fresh.version, target.range).catch(again => { throw refusedAgain(error, again); });
       });
       undo.record({
         kind: "revision",
@@ -470,6 +492,7 @@ export function useCutAdjust({
         version: res.version,
         threadId: focusThread.id,
         edit: { changeId: reviewingEdit.changeId, spot: reviewingEdit.spot, ...(singleEdit && { single: true }) },
+        ...(reviewBar && { reviewBar }),
         ...(cutName && { name: cutName }),
       });
       if (res.rejected) {
@@ -490,7 +513,7 @@ export function useCutAdjust({
       undo.settled();
       busy.current = false;
     }
-  }, [head, focusThread, reviewingEdit, fps, projectId, branch, branchId, singleEdit, cutName, onEngineLeave, onAppliedRejected]);
+  }, [head, focusThread, reviewingEdit, fps, projectId, branch, branchId, singleEdit, reviewBar, cutName, onEngineLeave, onAppliedRejected]);
 
   const commitCall = useCallback(async (next: TimeRange) => {
     if (busy.current || undoBusy() || !pass || !openCall || !listening || !heard) return;

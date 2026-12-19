@@ -1,6 +1,5 @@
-import { bestVideoFormat, hasInitialTimeline, ProjectSettings } from "@scarlet/timeline";
 import { z } from "zod/v3";
-import { awaitingVideoFormat } from "../services/filesOnTheWay.js";
+import { awaitingVideoFormat, matchArrivedFormat } from "../services/filesOnTheWay.js";
 import { now } from "../db.js";
 import { notFound } from "../errors.js";
 import { Id } from "./files.js";
@@ -21,7 +20,7 @@ const Progress = z.object({ sends: z.array(z.object({ id: z.string(), sent: z.nu
 export class FileArrivals {
   private asking = new Set<string>();
   constructor(private links: DeviceLinks) {
-    const timer = setInterval(() => this.check(), CHECK_MS);
+    const timer = setInterval(() => links.inBackground(() => this.check()), CHECK_MS);
     timer.unref();
     links.ctx.shutdown.addEventListener("abort", () => clearInterval(timer), { once: true });
   }
@@ -40,10 +39,9 @@ export class FileArrivals {
 
   private check() {
     if (this.links.ctx.shutdown.aborted) return;
-    const known = new Set(this.links.peers().map(p => p.id));
     for (const { peer } of this.db.prepare("SELECT DISTINCT peer FROM files_on_the_way").all() as { peer: string }[]) {
       // Unlinked, or signed out here: nothing more can come from it.
-      if (!known.has(peer)) this.drop(this.from(peer));
+      if (!this.links.stillLinked(peer)) this.drop(this.from(peer));
       else if (!this.asking.has(peer)) {
         this.asking.add(peer);
         void this.ask(peer).catch(() => { /* Out of reach: asked again shortly. */ }).finally(() => this.asking.delete(peer));
@@ -64,19 +62,6 @@ export class FileArrivals {
     this.drop(before.filter(id => !sends.some(send => send.id === id)));
   }
 
-  /** The editor may have chosen a format or started editing while the files were arriving. */
-  private matchFormat(projectId: string) {
-    const { ctx } = this.links;
-    const projects = ctx.repos.projects;
-    const current = projects.header(projectId);
-    if (!current || projects.formatSet(projectId) || !hasInitialTimeline(current) ||
-        JSON.stringify(current.settings) !== JSON.stringify(ProjectSettings.parse({}))) return;
-    const settings = bestVideoFormat(projects.listMedia(projectId));
-    if (!settings) return;
-    const project = projects.update(projectId, { settings });
-    ctx.bus.publish({ type: "project.updated", projectId, project });
-  }
-
   /** All in, cancelled or given up on: the requests that waited for them can start. */
   private drop(ids: string[]) {
     const { ctx } = this.links;
@@ -84,7 +69,7 @@ export class FileArrivals {
       const row = this.db.transaction(() => {
         const ended = this.db.prepare("DELETE FROM files_on_the_way WHERE id = ? RETURNING project_id, match_format").get(id) as
           { project_id: string; match_format: number } | undefined;
-        if (ended?.match_format && !awaitingVideoFormat(ctx, ended.project_id)) this.matchFormat(ended.project_id);
+        if (ended?.match_format && !awaitingVideoFormat(ctx, ended.project_id)) matchArrivedFormat(ctx, ended.project_id);
         return ended;
       }, "immediate")();
       if (!row) continue;

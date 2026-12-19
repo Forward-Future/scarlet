@@ -1,8 +1,15 @@
-import { describe, expect, it } from "vitest";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { describe, expect, it, vi } from "vitest";
+import { evidencePath, scanPath, timelinePath } from "../src/case.ts";
 import { againstBase, baseRow, classProblem, entryProblem, judge, partAt, runChecks, type BoardRow, type Entry } from "../src/ledger.ts";
 import { flagsOf } from "../src/leftovers.ts";
 import type { MediaEvidence } from "../src/metrics.ts";
+import { caseDir, writeJson } from "../src/paths.ts";
 import type { ReplayResult } from "../src/replay.ts";
+import { ledgerPct } from "../src/scorecard.ts";
+import { cut, lines, media } from "./fixtures.ts";
 
 const M = "med_a";
 const words = ["so", "the", "the", "plan", "works"].map((text, i) => ({ text, start: i, end: i + 0.8 }));
@@ -141,6 +148,45 @@ describe("an entry's check", () => {
     expect(entryProblem(entry({ cause: "model", check: replay, status: "retired", retired: "the block it checked is gone" }))).toBeUndefined();
     expect(entryProblem(entry({ status: "closed" as never }))).toContain("fixed, open or retired");
   });
+
+  it("never runs a retired entry's check, so the scorecard's past mistakes don't count it as failing", async () => {
+    const { results } = await runChecks([entry({ id: "kept", status: "fixed", check: { kind: "command", run: "exit 0" } }),
+      entry({ id: "gone", status: "retired", retired: "the rule was taken out", check: { kind: "command", run: "exit 1" } })]);
+    expect(results.map(r => r.id)).toEqual(["kept"]);
+    expect(ledgerPct(results)).toEqual({ pct: 100, pass: 1, checked: 1 });
+  });
+
+  it("says a cut isn't applied where the code refuses it, and can't say so where the request was never replayed", async () => {
+    const root = mkdtempSync(join(tmpdir(), "ledger-cases-"));
+    vi.stubEnv("SCARLET_EVAL_DATA", root);
+    try {
+      const source = cut("source", "mic", [[0, 8]]);
+      source.tracks = source.tracks.filter(t => t.id === "cam");
+      /** An entry on a stored pass whose one request takes out the pause between two lines, 1.5–2.5 s. */
+      const pass = (id: string, plan: { version?: string; range?: { start: number; end: number } }): Entry => {
+        const dir = caseDir(id), input = { version: "source", cuts: [{ kind: "pause", start: 1.6, end: 2.4, decision: "cut", reason: "Dead air." }], ...plan };
+        writeJson(join(dir, "case.json"), { schema: 1, id, suite: "regression", createdAt: "", projectId: source.projectId, fps: 30, sourceVersion: "source",
+          media: [media("mic", 8)], dialogueMedia: ["mic"], request: { instruction: "/dialogue-pass", skillIds: [], skillNames: [] }, origin: { taskId: "task" } });
+        writeJson(join(dir, "origin", "task.json"), {
+          task: { id: "task", projectId: source.projectId, kind: "edit", state: "done", changeIds: [], instruction: "/dialogue-pass", context: { version: "source" } },
+          events: [{ type: "tool", text: "", data: { tool: "scarlet.dialogue_apply_cuts", input } }] });
+        writeJson(join(dir, "origin", "changes.json"), []);
+        writeJson(timelinePath(dir, "source"), source);
+        writeJson(evidencePath(dir, "mic"), lines("mic", 4));
+        writeJson(scanPath(dir, "mic"), { scans: [{ mediaId: "mic", fingerprint: "test", source: "engine", coverage: 1, audioStream: 0, pages: [] }], waveforms: {} });
+        return entry({ id, status: "fixed", check: { kind: "replay", case: id, expect: [{ notApplied: { mediaId: "mic", start: 1.7, end: 2.3 } }] } });
+      };
+      const { results } = await runChecks([pass("applied", {}), pass("refused", { range: { start: 4, end: 8 } }), pass("not-stored", { version: "gone" })]);
+      expect(results.map(r => [r.id, r.verdict, r.detail])).toEqual([
+        ["applied", "fail", expect.stringContaining("applied without the editor")],
+        ["refused", "pass", "nothing applied there"],
+        ["not-stored", "error", expect.stringContaining("no timeline for gone")],
+      ]);
+    } finally {
+      vi.unstubAllEnvs();
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
 });
 
 describe("the sweep of an edit", () => {
@@ -182,5 +228,16 @@ describe("the sweep of an edit", () => {
     // Long-form edits play the picture silent beside its dialogue track: the words count once.
     expect(flagsOf([{ kind: "video", clips: pieces.map(c => ({ ...c, volume: 0 })) }, { kind: "audio", clips: pieces }], words)).toEqual(onTrack);
     expect(flagsOf([{ kind: "video", clips: pieces.map(c => ({ ...c, volume: 0 })) }], words)).toEqual({ flags: [], minutes: 0 });
+  });
+
+  it("hears a passage each time it plays, and one a camera and a microphone play together once", () => {
+    const dead = (tracks: Parameters<typeof flagsOf>[0]) => flagsOf(tracks, words).flags.filter(f => f.family === "deadAir");
+    // “everything looks good and” opens the video, then the whole recording plays with it in its place.
+    const opened = [clip(4.9, 8.9, 0), clip(0, 16.7, 4)];
+    expect(dead([{ kind: "audio", clips: opened }])).toEqual([]);
+    // “good” is taken out of the recording the second time, and 2 s of quiet put in its place.
+    expect(dead([{ kind: "audio", clips: [clip(4.9, 8.9, 0), clip(0, 6.8, 4), clip(7.9, 16.7, 12.8)] }]).map(f => f.at)).toEqual([10]);
+    const once = flagsOf([{ kind: "audio", clips: opened }], words).flags.filter(f => f.family === "restart");
+    expect(flagsOf([{ kind: "video", clips: opened }, { kind: "audio", clips: opened }], words).flags.filter(f => f.family === "restart")).toEqual(once);
   });
 });

@@ -7,6 +7,7 @@ import { availableParallelism } from "node:os";
 import path from "node:path";
 import { previewPixelHeight, snapToFrame } from "@scarlet/timeline";
 import type { MediaAsset, Project, ProjectSettings, Timeline, TimeRange } from "@scarlet/timeline";
+import { chipWatch } from "./chipWatch.js";
 import { FfmpegError, even, failureReason, fnum, machineBusy, runFfmpeg, sampleCount, threadedAvcPreview, withStreamInfoFallback } from "./exec.js";
 import type { FontOptions } from "./fonts.js";
 import { buildFilterGraph, type GraphOptions } from "./graph.js";
@@ -204,6 +205,10 @@ export async function renderRange(
     return withRenderEncoder({ ...size, fps: settings.fps }, opts,
       attempt => renderRange(project, timeline, range, output, attempt));
   }
+  // The chip got stuck a moment ago. Begin on the CPU, where this part would end up after a minute of waiting.
+  if (!opts.softwareDecode && performance.now() < chipWatch.restUntil) {
+    return renderRange(project, timeline, range, output, { ...opts, softwareDecode: true });
+  }
   const notes: string[] = [];
   const { name: encoder, args: encodingArgs, pixelFormat } = opts.videoEncoder;
 
@@ -367,7 +372,7 @@ export async function renderRange(
         `A preview copy could not be read for this range (${failureReason(e)}); rendered from the original files.`);
     }
     if (graph.coversComplete && !opts.signal?.aborted && e instanceof FfmpegError &&
-        /no such filter: ['"]?(metadata|select|nullsink)|Parsed_(metadata|select|nullsink)_\d+|cover-\d+\.txt/i.test(e.stderr)) {
+        /no such filter: ['"]?metadata|Parsed_metadata_\d+|cover-\d+\.txt/i.test(e.stderr)) {
       return await retryWith({ verifyCoverEdges: false }, `Could not verify the upper picture (${failureReason(e)}). Rendered all layers.`);
     }
     // The graph is the thing you need to debug a failed render; keep it with the error.

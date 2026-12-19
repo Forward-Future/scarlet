@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { applyOps, emptyTimeline } from "@scarlet/timeline";
+import { applyOps, emptyTimeline, type MediaAsset } from "@scarlet/timeline";
 import { screenReadings, type ScreenLine } from "./screen-reading.js";
-import { framingReport } from "./framing-report.js";
+import { besideReach, framingReport } from "./framing-report.js";
 import { pictureFindings } from "./picture-check.js";
 import { motionSpans } from "./screen-motion.js";
 import type { TimelineWord } from "./timeline-perception.js";
@@ -303,6 +303,40 @@ describe("framingReport", () => {
   });
 });
 
+describe("framingReport on footage that doesn't play straight", () => {
+  const media = ["screen", "camera", "broll"].map(id => ({ id, kind: "video", width: 1920, height: 1080, duration: 400, hasAudio: id !== "screen" })) as MediaAsset[];
+  // Text under the camera inset from second 150 of the recording on.
+  const text: ScreenLine[] = [{ start: 150, end: 230, text: "Total cost 41 dollars this month", box: [0.75, 0.8, 0.95, 0.85] }];
+  const covered = (more: object) => {
+    const framed = applyOps(emptyTimeline("p"), [
+      { op: "addTrack", track: { id: "scr", kind: "video", name: "Screen", clips: [{ id: "s", kind: "media", mediaId: "screen", sourceIn: 100, sourceOut: 220, timelineIn: 0, volume: 0, transform: { scale: 1.02 }, ...more }] } },
+      { op: "addTrack", track: { id: "cam", kind: "video", name: "Camera", clips: [{ id: "i", kind: "media", mediaId: "camera", sourceIn: 0, sourceOut: 5, timelineIn: 0, transform: { scale: 0.25, x: 0.35, y: 0.35 } }] } },
+    ]);
+    const report = framingReport(null, framed, media, { width: 1920, height: 1080 }, [], [], { lines: new Map([["screen", text]]), seconds: new Map(), cuts: new Map(), words: [] });
+    return report.find(r => r.mediaId === "screen")!.holds.flatMap(h => h.underCover ?? []);
+  };
+  it("names the text an inset covers by the second of the recording on screen: on a speed ramp, in reverse and in a held frame", () => {
+    expect(covered({ speed: 24 })).toEqual([text[0]!.text]);
+    // The same footage in about the same time, starting and ending at normal speed.
+    expect(covered({ speedKeyframes: [{ time: 0, speed: 1 }, { time: 0.6, speed: 30 }, { time: 4, speed: 30 }, { time: 4.6, speed: 1 }] })).toEqual([text[0]!.text]);
+    expect(covered({ sourceIn: 145, sourceOut: 150, freezeFrame: true })).toEqual([]);
+    expect(covered({ sourceIn: 146, sourceOut: 151, reverse: true })).toEqual([text[0]!.text]);
+  });
+  it("tells the time beside a stretch by the recording that plays on, never by a held frame", () => {
+    const tl = (held: object) => applyOps(emptyTimeline("p"), [
+      { op: "addTrack", track: { id: "dlg", kind: "audio", name: "Dialogue", clips: [{ id: "d", kind: "media", mediaId: "camera", sourceIn: 5, sourceOut: 40, timelineIn: 5 }] } },
+      { op: "addTrack", track: { id: "scr", kind: "video", name: "Screen", clips: [{ id: "s", kind: "media", mediaId: "screen", sourceIn: 100, sourceOut: 110, timelineIn: 0, volume: 0, transform: { scale: 1.02 } }] } },
+      { op: "addTrack", track: { id: "pic", kind: "video", name: "Picture", clips: [{ id: "h", kind: "media", mediaId: "broll", sourceIn: 0, sourceOut: 40, timelineIn: 0, ...held }] } },
+    ]);
+    const clocks = (held: object) => {
+      const timeline = tl(held);
+      return besideReach(timeline, framingReport(null, timeline, media, { width: 1920, height: 1080 }, [], [])).clocks.map(c => c.id);
+    };
+    expect(clocks({})).toEqual(["broll"]);
+    expect(clocks({ freezeFrame: true })).toEqual(["camera"]);
+  });
+});
+
 describe("motionSpans", () => {
   it("runs seconds where the same area changes into one span on the timeline, and keeps a pointer apart", () => {
     const seconds = [
@@ -317,5 +351,16 @@ describe("motionSpans", () => {
       { mediaId: "screen", from: 5, to: 6, box: [0.7, 0.2, 0.71, 0.22], share: 0.001 },
       { mediaId: "screen", from: 6, to: 7, box: [0.05, 0.05, 0.2, 0.2], share: 0.05 },
     ]);
+  });
+
+  it("runs forward in time over a reversed clip, and finds nothing moving in a held frame", () => {
+    const area: [number, number, number, number, number] = [0.3, 0.3, 0.6, 0.8, 0.1];
+    const seconds = new Map([["screen", [12, 13, 14].map(at => ({ at, areas: [area] }))]]);
+    const clip = { id: "s1", kind: "media", mediaId: "screen", sourceIn: 10, sourceOut: 20, timelineIn: 100 };
+    const playing = (more: object) => applyOps(emptyTimeline("p"), [{ op: "addTrack", track: { id: "scr", kind: "video", name: "Screen", clips: [{ ...clip, ...more }] } }]);
+    const at = (more: object) => motionSpans(playing(more), seconds).map(s => [s.from, s.to]);
+    expect(at({})).toEqual([[102, 105]]);
+    expect(at({ reverse: true })).toEqual([[105, 108]]);
+    expect(at({ sourceIn: 13, sourceOut: 16, freezeFrame: true })).toEqual([]);
   });
 });

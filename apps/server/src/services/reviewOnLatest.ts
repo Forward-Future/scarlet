@@ -1,5 +1,5 @@
 import { effectKind, isAudibleClip } from "@scarlet/render";
-import { contentHash, cutsLineUp, putBackPassages, reviewCopy, stableStringify, stillLeftOut, type Effect, type Timeline, type Track } from "@scarlet/timeline";
+import { contentHash, cutsLineUp, historyLineage, laidByUndone, mainFootage, putBackPassages, reviewCopy, stableStringify, stillLeftOut, type Effect, type Timeline, type Track } from "@scarlet/timeline";
 import { finishReview, matchesEdit, type EditRef, type ThreadEdit } from "@scarlet/shared";
 import type { Ctx } from "../context.js";
 import { errorMessage } from "../util.js";
@@ -9,6 +9,36 @@ import { storeVersion } from "./timeline.js";
 const copies = new Map<string, string | null>();
 const COPIES_KEEP = 4_000;
 const LAID = "Footage left out, for review, on the latest version";
+
+/** What the video after a save, with only the footage its cuts took out back, is saved as (`leftOutOf`). */
+export const LEFT_OUT_FOR_REVIEW = "Footage left out, for review";
+/** The version such a save was made on, which has what lay over that footage. */
+function savedOn(ctx: Ctx, projectId: string, version: string, read: ReadVersion) {
+  const saved = ctx.repos.versions.get(projectId, version);
+  return saved?.description === LEFT_OUT_FOR_REVIEW && saved.parent ? read(saved.parent) : undefined;
+}
+
+type ReadVersion = (version: string) => Timeline | undefined;
+
+/**
+ * The versions the cuts' footage is read from, each without what the edits undone since had laid over the video there and
+ * `head` hasn't got again: rejecting a cut doesn't put that back with it, so its Before doesn't show it.
+ */
+function withoutUndoneClips(ctx: Ctx, projectId: string, head: Timeline, read: ReadVersion): ReadVersion {
+  let links: ReturnType<Ctx["repos"]["versions"]["links"]> | undefined, now: ReturnType<typeof historyLineage> | undefined;
+  const made = new Map<string, Timeline | undefined>(), on = new Set(head.tracks.flatMap(t => t.clips.map(c => c.id)));
+  const without = (version: string) => {
+    const timeline = read(version);
+    const laid = laidByUndone(links ??= ctx.repos.versions.links(projectId), now ??= historyLineage(links, head.version!), version, id => ctx.repos.changes.get(id));
+    if (!timeline || ![...laid].some(id => !on.has(id))) return timeline;
+    const main = mainFootage(timeline)?.id;
+    return { ...timeline, tracks: timeline.tracks.map(t => t.id === main ? t : { ...t, clips: t.clips.filter(c => !laid.has(c.id) || on.has(c.id)) }) };
+  };
+  return version => {
+    if (!made.has(version)) made.set(version, without(version));
+    return made.get(version);
+  };
+}
 
 /**
  * The version a cut's review plays and shows is the latest video with the cut's footage put back, not the video as it
@@ -23,16 +53,16 @@ export function reviewOnLatest(...args: Parameters<typeof reviewOnLatestSteps>):
 
 /** Each earlier version is laid on the latest one, and read there again, in a step of its own. */
 export function* reviewOnLatestSteps(ctx: Ctx, projectId: string, head: Timeline, fps: number, edits: ThreadEdit[],
-  read: (version: string) => Timeline | undefined): Generator<void, ThreadEdit[]> {
+  read: ReadVersion): Generator<void, ThreadEdit[]> {
   if (!head.version || !edits.some(e => e.beforeCut)) return edits;
-  const onLatest: ThreadEdit[] = [];
+  const onLatest: ThreadEdit[] = [], standing = withoutUndoneClips(ctx, projectId, head, read);
   for (const edit of edits) {
     if (!edit.beforeCut || edit.beforeCut.version === head.version) {
       onLatest.push(edit);
       continue;
     }
     yield;
-    const version = latestCopy(ctx, projectId, head, fps, edit.beforeCut.version, read);
+    const version = latestCopy(ctx, projectId, head, fps, edit.beforeCut.version, standing);
     onLatest.push(version && version !== edit.beforeCut.version ? { ...edit, beforeCut: { ...edit.beforeCut, version } } : edit);
   }
   const shown = yield* putBackStrays(ctx, projectId, head, fps, edits, onLatest, read);
@@ -49,7 +79,7 @@ export function* reviewOnLatestSteps(ctx: Ctx, projectId: string, head: Timeline
 /** Listing the chat needs only saved cut clocks. Reconstruct the comparison when it opens, together
  * with the surrounding cuts the zoomed timeline can show, including those sharing a Before version. */
 export function* reviewForList(ctx: Ctx, projectId: string, head: Timeline, fps: number, edits: ThreadEdit[],
-  read: (version: string) => Timeline | undefined, before: "list" | EditRef | undefined): Generator<void, ThreadEdit[]> {
+  read: ReadVersion, before: "list" | EditRef | undefined): Generator<void, ThreadEdit[]> {
   if (!before) return yield* reviewOnLatestSteps(ctx, projectId, head, fps, edits, read);
   const focus = before !== "list" && (edits.find(e => !e.rejected && matchesEdit(e, before)) ?? edits.find(e => matchesEdit(e, before)));
   const near = new Set<string>();
@@ -81,7 +111,7 @@ const STRAYS_KEEP = 500;
  * line the two up by, and the cut showed as a line with none of its footage (2026-12-03).
  */
 function* putBackStrays(ctx: Ctx, projectId: string, head: Timeline, fps: number, saved: ThreadEdit[], edits: ThreadEdit[],
-  read: (version: string) => Timeline | undefined): Generator<void, ThreadEdit[]> {
+  read: ReadVersion): Generator<void, ThreadEdit[]> {
   const at: number[] = [], cuts: PlacedCut[] = [];
   edits.forEach((edit, i) => {
     if (!edit.beforeCut || edit.at === undefined || edit.rejected || edit.beforeCut.version === head.version) return;
@@ -108,7 +138,7 @@ function* putBackStrays(ctx: Ctx, projectId: string, head: Timeline, fps: number
 }
 
 function* placeStrays(ctx: Ctx, projectId: string, head: Timeline, fps: number, cuts: PlacedCut[],
-  read: (version: string) => Timeline | undefined): Generator<void, (BeforeCut | undefined)[]> {
+  read: ReadVersion): Generator<void, (BeforeCut | undefined)[]> {
   const perVersion = <T>(make: (base: Timeline, head: Timeline, fps: number) => T) => {
     const made = new Map<string, T | undefined>();
     return (version: string) => {
@@ -119,7 +149,8 @@ function* placeStrays(ctx: Ctx, projectId: string, head: Timeline, fps: number, 
       return made.get(version);
     };
   };
-  const linesUp = perVersion(cutsLineUp), leftOut = perVersion(stillLeftOut);
+  const standing = withoutUndoneClips(ctx, projectId, head, read);
+  const linesUp = perVersion(cutsLineUp), leftOut = perVersion(stillLeftOut), madeOn = perVersion(({ version }) => savedOn(ctx, projectId, version, standing));
   const lost = new Set<PlacedCut>();
   for (const cut of cuts) {
     yield;
@@ -128,8 +159,8 @@ function* placeStrays(ctx: Ctx, projectId: string, head: Timeline, fps: number, 
   const result: (BeforeCut | undefined)[] = cuts.map(() => undefined);
   let left = cuts.flatMap((cut, n) => {
     if (![...lost].some(s => Math.abs(s.at - cut.at) <= ROUND)) return [];
-    const base = read(cut.own.version), removed = leftOut(cut.own.version)?.(cut.own.removed, cut.at);
-    return base && removed ? [{ n, lost: lost.has(cut), base, removed, at: cut.at }] : [];
+    const base = standing(cut.own.version), removed = leftOut(cut.own.version)?.(cut.own.removed, cut.at);
+    return base && removed ? [{ n, lost: lost.has(cut), base, removed, at: cut.at, madeOn: madeOn(cut.own.version) }] : [];
   }).sort((a, b) => Number(b.lost) - Number(a.lost));
   // Two cuts that meet at one join can hold the same footage, so each is on a version of its own.
   while (left.some(p => p.lost)) {
@@ -208,13 +239,13 @@ function withLatestSound(base: Timeline, head: Timeline): Timeline | undefined {
   };
 }
 
-function latestCopy(ctx: Ctx, projectId: string, head: Timeline, fps: number, version: string, read: (version: string) => Timeline | undefined) {
+function latestCopy(ctx: Ctx, projectId: string, head: Timeline, fps: number, version: string, read: ReadVersion) {
   const key = JSON.stringify([projectId, version, head.version, fps]);
   if (copies.has(key)) return copies.get(key)!;
   let made: string | null = null;
   try {
     const base = read(version);
-    const copy = base && (reviewCopy(base, head, fps) ?? withLatestSound(base, head));
+    const copy = base && (reviewCopy(base, head, fps, savedOn(ctx, projectId, version, read)) ?? withLatestSound(base, head));
     if (copy) made = copy === head ? head.version! : storeVersion(ctx, projectId, copy,
       { parent: head.version!, description: LAID }).version!;
   } catch (err) {

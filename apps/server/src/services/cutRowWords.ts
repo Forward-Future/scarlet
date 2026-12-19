@@ -1,4 +1,5 @@
-import { cutKindOfRow, firstIndexBy, type Timeline, type Transcript } from "@scarlet/timeline";
+import { audibleMediaClips } from "@scarlet/mcp";
+import { cutKindOfRow, firstIndexBy, sourceToTimeline, type Timeline, type Transcript } from "@scarlet/timeline";
 import { flattenWords, LEFT_OUT, type ThreadEdit } from "@scarlet/shared";
 import type { Ctx } from "../context.js";
 
@@ -22,28 +23,25 @@ const TRANSCRIPTS_KEEP = 64;
 
 const quote = (words: readonly { text: string }[], more = false) => `“${words.map(w => w.text.trim()).join(" ").replace(/[.,!?;:]+$/, "")}${more ? "…" : ""}”`;
 
-/** The transcript's words on a version, in its clock, around `range`. */
+/** The transcript's words heard on a version, in its clock, around `range`: none of silent B-roll's, or of a muted camera's beside the microphone. */
 function wordsAround(timeline: Timeline, words: (mediaId: string) => ReturnType<typeof indexWords> | undefined, start: number, end: number) {
   const out: { text: string; start: number; end: number }[] = [];
-  for (const track of timeline.tracks) {
-    if (track.kind === "caption") continue;
-    for (const clip of track.clips) {
-      if (clip.kind !== "media" || !clip.enabled) continue;
-      const speed = clip.speed ?? 1;
-      const timelineAt = (source: number) => clip.timelineIn + (source - clip.sourceIn) / speed;
-      if (timelineAt(clip.sourceOut) < start || clip.timelineIn > end) continue;
-      const index = words(clip.mediaId);
-      if (!index) continue;
-      const list = index.words;
-      const first = index.ordered ? firstIndexBy(list, w => w.mid >= clip.sourceIn && timelineAt(w.mid) >= start) : 0;
-      for (let i = first; i < list.length; i++) {
-        const w = list[i]!;
-        const at = timelineAt(w.mid);
-        if (index.ordered && (w.mid >= clip.sourceOut || at > end)) break;
-        if (w.mid < clip.sourceIn || w.mid >= clip.sourceOut) continue;
-        if (at < start || at > end || !w.text.trim()) continue;
-        out.push({ text: w.text, start: at, end: at });
-      }
+  for (const clip of audibleMediaClips(timeline)) {
+    const timelineAt = (source: number) => sourceToTimeline(clip, source);
+    if (timelineAt(clip.reverse ? clip.sourceIn : clip.sourceOut) < start || clip.timelineIn > end) continue;
+    const index = words(clip.mediaId);
+    if (!index) continue;
+    const list = index.words;
+    // A clip played backwards says its last word first.
+    const ordered = index.ordered && !clip.reverse;
+    const first = ordered ? firstIndexBy(list, w => w.mid >= clip.sourceIn && timelineAt(w.mid) >= start) : 0;
+    for (let i = first; i < list.length; i++) {
+      const w = list[i]!;
+      const at = timelineAt(w.mid);
+      if (ordered && (w.mid >= clip.sourceOut || at > end)) break;
+      if (w.mid < clip.sourceIn || w.mid >= clip.sourceOut) continue;
+      if (at < start || at > end || !w.text.trim()) continue;
+      out.push({ text: w.text, start: at, end: at });
     }
   }
   out.sort((a, b) => a.start - b.start);

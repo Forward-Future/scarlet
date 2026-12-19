@@ -43,3 +43,17 @@ it("checks audio layers that end within the pause and sound spanning two wavefor
   next.edges!.levels!.db.fill(-15, 22, 28);
   expect(resolveOutgoingPause(tl, layered, range, [first, next, layer])).toMatchObject({ status: "unavailable" });
 });
+
+it("tightens a pause with music under it, and leaves one where the other recording may be someone talking", () => {
+  const tl = structuredClone(timeline);
+  const layered = structuredClone(project);
+  layered.media.push({ id: "song", name: "Song", kind: "audio", path: "song.wav" });
+  tl.tracks[1]!.clips.push(makeMediaClip("song", 0, 10, 0));
+  // It plays at its own usual level all the way through.
+  const song = (voice: Array<{ start: number; end: number }>): JoinPage => ({ mediaId: "song", start: 0, end: 8,
+    edges: { words: [], quiet: [], valleys: [], voice, levels: { from: 0, step: .02, db: Array(400).fill(-30) } } });
+  const range = { start: 5, end: 6 };
+  expect(resolveOutgoingPause(tl, layered, range, [page(0, 7), song([])], .2)).toMatchObject({ status: "moved", start: 37 / 30, end: 6, word: { text: "finished" } });
+  expect(resolveOutgoingPause(tl, layered, range, [page(0, 7), song([{ start: 3, end: 3.6 }])], .2)).toMatchObject({ status: "unavailable" });
+  expect(resolveOutgoingPause(tl, layered, range, [page(0, 7)], .2)).toMatchObject({ status: "unavailable" });
+});

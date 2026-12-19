@@ -77,6 +77,17 @@ it("says where each guide a skill builds on is, and which are only described, ne
   expect(skillLeftToRead(framing)).toBe(false);
 });
 
+it("names a stock guide the editor renamed by the name it has now, with the one the skill calls it by", () => {
+  const guide = skill({ id: "skl_fs", name: "my-framing", bundledName: "frame-screen", content: "---\nname: my-framing\ndescription: Frame the screen.\n---\nFill the video. Never /frame-screen a full-screen camera." });
+  const mine = skill({ id: "skl_in", name: "my-demo", content: "---\nname: my-demo\ndescription: Mine.\n---\n## Show the demo\n\n/frame-screen, with these changes: my camera sits bottom right." });
+  const full = buildSystemPrompt({ project: "A project.", skills: [guide, mine] });
+  expect(full).toContain("This builds on my-framing (called frame-screen here), above, and calls each as /name where it applies, with what it changes beside the call. Where the two differ, follow this one.");
+  // Its own text can still say its first name. It doesn't build on itself.
+  expect(full.match(/This builds on/g)).toHaveLength(1);
+  expect(buildSystemPrompt({ project: "A project.", skills: [{ ...guide, content: skillLookupLine(guide.id) }, mine] }))
+    .toContain("This builds on my-framing (called frame-screen here), and calls each as /name where it applies, with what it changes beside the call. Only the description of my-framing is here: read it with skills_list where this needs it.");
+});
+
 describe("the prompt for revising a skill", () => {
   it("is about the skill alone: its description and instructions as they stand, then what an editing agent is told", () => {
     const prompt = buildSystemPrompt({ project: "A project the task only borrows.", editSkill: skill(), skills: [skill({ id: "other", name: "other-skill", content: "Other brief." })],

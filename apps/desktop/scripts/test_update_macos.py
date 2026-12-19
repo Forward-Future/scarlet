@@ -1,3 +1,4 @@
+import contextlib
 import importlib.util
 import json
 import os
@@ -118,6 +119,39 @@ class UpdateTest(unittest.TestCase):
             updater.configure(True, updater.PENDING)
         stop.assert_not_called()
         self.assertTrue(updater.PENDING.exists())
+
+    @contextlib.contextmanager
+    def launchd(self, bootout, listed):
+        """Stands in for launchctl: bootout answers with that code, and the service is listed that many times after it."""
+        calls, looks = [], iter([0] * (1 + listed))
+
+        def run(args, check=False, **_):
+            self.assertEqual(args[0], "launchctl")
+            calls.append(args[1])
+            code = bootout if args[1] == "bootout" else next(looks, 113)
+            if check and code:
+                raise subprocess.CalledProcessError(code, args)
+            return subprocess.CompletedProcess(args, code)
+
+        with patch.object(subprocess, "run", side_effect=run), patch.object(updater, "time", Clock()), patch.object(updater, "log"):
+            yield calls
+
+    def test_switching_off_waits_for_a_build_that_is_still_ending(self):
+        updater.AGENT.touch()
+        with self.launchd(bootout=36, listed=3) as calls:
+            updater.configure(False)
+        self.assertFalse(updater.AGENT.exists())
+        self.assertEqual(calls, ["print", "bootout"] + ["print"] * 4)
+
+    def test_a_service_that_does_not_stop_keeps_its_login_item(self):
+        for code in (0, 5, 36):
+            with self.subTest(code=code):
+                updater.AGENT.touch()
+                with self.launchd(bootout=code, listed=10_000) as calls, self.assertRaises((subprocess.SubprocessError, ValueError)):
+                    updater.configure(False)
+                self.assertTrue(updater.AGENT.exists())
+                # A refusal is said at once. Only a stop under way is waited for.
+                self.assertLess(len(calls), 4 if code == 5 else 200)
 
     @staticmethod
     def stamp_release(commit="b" * 40, version="0.1.2"):
@@ -660,6 +694,57 @@ class UpdateTest(unittest.TestCase):
             (source / "personal.txt").write_text("save this")
             with self.assertRaisesRegex(ValueError, "other changes"):
                 updater.assemble(run, progress, rev, candidate)
+            self.assertEqual((source / "personal.txt").read_text(), "save this")
+
+    def test_a_move_stopped_partway_is_undone_and_other_changes_are_still_kept(self):
+        source = updater.CACHE.resolve() / "source"
+        source.mkdir()
+
+        def git(*args):
+            return subprocess.check_output(["git", "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+                                            "-c", "commit.gpgsign=false", "-c", "core.hooksPath=", *args],
+                                           cwd=source, stderr=subprocess.DEVNULL, text=True).strip()
+
+        def commit(text):
+            for name in ("a", "z"):
+                (source / f"{name}.txt").write_text(text)
+            git("add", "--all")
+            git("commit", "-m", text)
+            return git("rev-parse", "HEAD")
+
+        class Built(Exception):
+            """The checkout is at the new commit, and the build goes on from there."""
+
+        def run(*args):
+            if "-ffdx" in args:
+                raise Built()
+            subprocess.run(args, cwd=source, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+        git("init", "-b", "main")
+        (source / ".gitattributes").write_text("z.txt filter=stop")
+        first = commit("one")
+        (source / "new.txt").write_text("two")
+        second = commit("two")
+        (source / "new.txt").unlink()
+        third = commit("three")
+        for name, value in {"clean": "cat", "smudge": "cat", "required": "true"}.items():
+            git("config", f"filter.stop.{name}", value)
+        with patch.multiple(updater, SOURCE=source):
+            for after in second, third:  # Main may have moved on by the next check.
+                git("reset", "--hard", first)
+                # git stops at the file whose filter fails, with the ones before it written.
+                git("config", "filter.stop.smudge", "false")
+                with self.assertRaises(subprocess.CalledProcessError):
+                    updater.assemble(run, None, second, updater.CACHE / "candidate.app")
+                git("config", "filter.stop.smudge", "cat")
+                self.assertEqual([(source / f"{name}.txt").read_text() for name in ("a", "new")], ["two", "two"])
+                (source / ".git/index.lock").touch()  # A computer that shuts down leaves this too.
+                with self.assertRaises(Built):
+                    updater.assemble(run, None, after, updater.CACHE / "candidate.app")
+                self.assertEqual((git("rev-parse", "HEAD"), git("status", "--porcelain")), (after, ""))
+            (source / "personal.txt").write_text("save this")
+            with self.assertRaisesRegex(ValueError, "other changes"):
+                updater.assemble(run, None, second, updater.CACHE / "candidate.app")
             self.assertEqual((source / "personal.txt").read_text(), "save this")
 
     def test_a_build_runs_under_the_workers_attendant_and_leaves_the_verified_build_on_offer(self):

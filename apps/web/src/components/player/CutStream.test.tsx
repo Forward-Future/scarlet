@@ -167,13 +167,58 @@ it("says why a stream that failed part-way did, without logging what the stream 
   const { opened } = streams();
   await show();
   await act(async () => player.play());
+  await act(async () => { video().dispatchEvent(new Event("play")); });
+  expect(usePlayerStore.getState().playing).toBe(true);
+  // The stream has let go of its video by then: paused and emptied, it never says `pause`.
   await act(async () => opened[0]!.fail(new Error("Couldn’t load the preview file.")));
   expect(alert()).toBe("Couldn’t load the preview file.");
   expect(button()?.textContent?.trim()).toBe("Retry");
   expect(streamLines()).toEqual([]);
+  expect(usePlayerStore.getState().playing).toBe(false);
   await act(async () => button()!.click());
   expect(opened).toHaveLength(2);
   expect(alert()).toBeUndefined();
+});
+
+it.each([
+  ["planned", "24 hours"],
+  ["opened", "cannot play"],
+])("doesn't say it plays a video that can't be %s", async (what, why) => {
+  // A video with nothing to play says that it plays, and waits for good.
+  vi.spyOn(HTMLMediaElement.prototype, "play").mockImplementation(function (this: HTMLMediaElement) {
+    this.dispatchEvent(new Event("play"));
+    return new Promise(() => {});
+  });
+  vi.spyOn(cutStream, "openCutStream").mockImplementation(() => { throw new Error("This device cannot play segmented previews."); });
+  const shown = structuredClone(timeline);
+  if (what === "planned") shown.tracks[0]!.clips[0]!.timelineIn = 86_401;
+  await act(async () => root.render(<CutStream project={project} timeline={shown} version={project.head!} onStart={onStart} />));
+  for (const press of ["play", "shuttleForward"] as const) {
+    await act(async () => player[press]());
+    expect(alert()).toContain(why);
+    expect([usePlayerStore.getState().playing, usePlayerStore.getState().shuttleRate]).toEqual([false, 0]);
+  }
+});
+
+it("leaves the side that is playing alone when the stream waiting behind it fails", async () => {
+  const { opened } = streams();
+  await act(async () => root.render(<CutStream project={project} timeline={timeline} version={project.head!} onStart={onStart} parkedAt={4} />));
+  const other = document.createElement("video");
+  player.attach(other);
+  try {
+    other.dispatchEvent(new Event("play"));
+    await act(async () => opened[0]!.fail(new Error("Couldn’t load the preview file.")));
+    expect(usePlayerStore.getState().playing).toBe(true);
+  } finally { player.detach(); }
+});
+
+it("opens the stream at the shuttle's speed, not the one chosen before it", async () => {
+  const { opened } = streams();
+  usePlayerStore.setState({ rate: 2 });
+  await show();
+  await act(async () => player.shuttleForward());
+  expect(opened).toHaveLength(1);
+  expect([usePlayerStore.getState().shuttleRate, video().playbackRate]).toEqual([1, 1]);
 });
 
 it("waits for play before opening a suggested video at the current time", async () => {
@@ -640,6 +685,26 @@ function describeLiveEditIntegration() {
       expect(update).not.toHaveBeenCalled();
       expect(dispose).not.toHaveBeenCalled();
       expect(open).toHaveBeenCalledTimes(1);
+    } finally {
+      await cleanupLive();
+    }
+  });
+
+  it("brings in an edit saved after the stream ran into missing footage", async () => {
+    try {
+      const { opened } = streams();
+      const v1 = longTimeline("v1", 60);
+      usePlayerStore.setState({ time: 10, rate: 1, playing: false });
+      await mountLive(v1);
+      await act(async () => player.play());
+      await act(async () => { video().dispatchEvent(new Event("play")); });
+      await act(async () => opened[0]!.fail(new Error("Couldn’t find the footage.")));
+      expect(alert()).toBe("Couldn’t find the footage.");
+
+      await act(async () => saveTimeline(addCaption(v1, 9, 13, "v2")));
+      expect(useShownCutStore.getState().head).toBe("v2");
+      expect(useCaughtUpStore.getState().waiting).toBeFalsy();
+      expect(alert()).toBeUndefined();
     } finally {
       await cleanupLive();
     }

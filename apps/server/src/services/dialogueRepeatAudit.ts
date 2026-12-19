@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { heardAudio, resolveMediaFile } from "@scarlet/render";
+import { heardAudio, resolveMediaFileAsync } from "@scarlet/render";
 import { carriesAudio, clipEnd, mergeRanges, sourceToTimeline, timelineToSource, type MediaClip, type Project, type Timeline, type TimeRange } from "@scarlet/timeline";
 import { adjacentRepeatCandidates, closesSentence, cutAnchorOn, findRestarts, flattenWords, isJoinWordOverlap, isVocalFiller, joinFragment, joinsPlacedByCuts, movedJoinFragment, normalizeTranscriptToken,
   QUIET_PHRASE_DROP_DB, sameJoin, SHORT_PIECE_SECONDS, SILENCE_LEFT_SECONDS, versionJoins, type JoinEdges, type JoinFragment, type JoinHearing,
@@ -11,8 +11,8 @@ import { acousticWordReader } from "../transcribe/acousticWords.js";
 import { EmissionFile } from "../transcribe/emissions.js";
 import { readsEnglishSpeech, measureRecordingWords } from "../transcribe/wordAlign.js";
 import { round3 } from "../util.js";
-import { transcriptLanguage } from "./transcriptReader.js";
-import { dialogueDetector, sharedDialogueDetector, wordsFromPages } from "./dialogueDetections.js";
+import { linkedTranscript, transcriptLanguage } from "./transcriptReader.js";
+import { sharedDialogueDetector, wordsFromPages } from "./dialogueDetections.js";
 import { emissionStore, recordingWav, type RecordingAudio } from "./recordingAudio.js";
 import { readBackJoins } from "./editReadBack.js";
 import { joinKey } from "./joinsHeard.js";
@@ -700,7 +700,7 @@ function dividedSentences(ctx: Ctx, project: Project, parts: Placement[], placed
   const wordsOf = (mediaId: string) => {
     if (!transcripts.has(mediaId)) {
       const media = project.media.find(m => m.id === mediaId);
-      const transcript = media?.transcriptId ? ctx.repos.transcripts.get(media.transcriptId) : undefined;
+      const transcript = media?.transcriptId ? linkedTranscript(ctx, project.id, mediaId, media.transcriptId) : undefined;
       // Indexed as the pass names words (flattenWords), then put in the order they sound: a word the aligner placed
       // late sits out of the transcript's order, and it plays where it sounds.
       const lastOfSegment = new Set<number>();
@@ -801,7 +801,7 @@ export async function auditDialogueAudio(ctx: Ctx, project: Project, tl: Timelin
     let store: EmissionFile | null = null, recording: RecordingAudio | undefined;
     const heard: Heard[] = [], spoken: Heard[] = [], transcribed: Heard[] = [];
     try {
-      const file = resolveMediaFile(ctx.paths.media(project.id), media);
+      const file = await resolveMediaFileAsync(ctx.paths.media(project.id), media);
       if (!file) throw new Error("The source recording is unavailable.");
       const language = transcriptLanguage(ctx, project.id, media);
       const add = (p: Placement, w: Word, into = heard) => {
@@ -819,27 +819,27 @@ export async function auditDialogueAudio(ctx: Ctx, project: Project, tl: Timelin
       };
       if (lang && lang !== "auto" && !readsEnglishSpeech(lang)) {
         // Read the verbatim dialogue scan in its own language. Use the same authorised detector and page cache as the pass.
-        const detector = dialogueDetector(ctx);
+        const detector = sharedDialogueDetector(ctx);
         const pages = new Map<number, { end: number; words: Word[] }>();
         for (const part of selected) {
           for (let start = Math.floor(part.source.start / 58) * 58; start < part.source.end; start += 58) {
+            if (pages.has(start)) continue;
             const end = Math.min(media.duration ?? part.source.end, start + 60);
-            let entry = pages.get(start);
-            if (!entry) {
-              const page = await detector.detect(project.id, media, start, end, task.id, task.startedAt);
-              entry = { end, words: page.segments.flatMap(s => s.words) };
-              pages.set(start, entry);
-            }
-            for (const word of entry.words) {
-              const middle = (word.start + word.end) / 2;
-              if (middle >= Math.max(start, part.source.start) && middle < Math.min(start + 58, part.source.end)) add(part, word);
-            }
+            const page = await detector.detect(project.id, media, start, end, task.id, task.startedAt);
+            pages.set(start, { end, words: page.segments.flatMap(s => s.words) });
           }
         }
         if (pages.size) {
           const scannedNonEn = wordsFromPages([...pages.entries()].map(([start, p]) => ({ start, end: p.end, words: p.words })));
           scans.set(mediaId, scannedNonEn);
-          recordingWords.set(mediaId, [...scannedNonEn.words].sort((a, b) => a.start - b.start));
+          const playedWords = [...scannedNonEn.words].sort((a, b) => a.start - b.start);
+          recordingWords.set(mediaId, playedWords);
+          // A word where two pages overlap is timed a little differently by each. Taken by each page's own times it was
+          // heard twice, or not at all.
+          for (const part of selected) for (const word of playedWords) {
+            const middle = (word.start + word.end) / 2;
+            if (middle >= part.source.start && middle < part.source.end) add(part, word);
+          }
         }
         // Its joins still play. They go back unheard rather than as clean.
         const unheard = `Its speech (${lang}) can't be read letter by letter, so these joins weren't heard.`;
@@ -855,7 +855,7 @@ export async function auditDialogueAudio(ctx: Ctx, project: Project, tl: Timelin
           store = await EmissionFile.open(path);
         }
         if (!store) throw new Error("The recording's speech measurements are unavailable.");
-        const transcript = media.transcriptId ? ctx.repos.transcripts.get(media.transcriptId) : undefined;
+        const transcript = media.transcriptId ? linkedTranscript(ctx, project.id, mediaId, media.transcriptId) : undefined;
         const said = transcript?.segments.flatMap(s => s.words).filter(w => w.end > w.start && !/^\s*\[.*\]\s*$/.test(w.text)) ?? [];
         // What a part plays, in the verbatim words the pass's scan read wherever it read them: the transcript tidies a
         // restart away ("including 3D, including three, uh, including its ability" reads "including 3D, including its

@@ -80,15 +80,17 @@ const r2 = round2, r3 = round3;
  */
 export function motionSpans(tl: Timeline, seconds: ReadonlyMap<string, readonly MotionSecond[]>, range?: { start: number; end: number }): MotionSpan[] {
   const clips = tl.tracks.filter(t => t.kind === "video" && !t.hidden)
-    .flatMap(t => t.clips.filter((c): c is MediaClip => c.kind === "media" && c.enabled !== false && seconds.has(c.mediaId)))
+    .flatMap(t => t.clips.filter((c): c is MediaClip => c.kind === "media" && c.enabled !== false && !c.freezeFrame && seconds.has(c.mediaId)))
     .sort((a, b) => a.timelineIn - b.timelineIn);
   const spans: MotionSpan[] = [];
   for (const clip of clips) {
     let open: MotionSpan | undefined;
-    for (const second of seconds.get(clip.mediaId)!) {
+    // In the order they play.
+    const read = seconds.get(clip.mediaId)!;
+    for (const second of clip.reverse ? read.toReversed() : read) {
       if (second.at + 1 <= clip.sourceIn || second.at >= clip.sourceOut) continue;
-      const from = Math.max(clip.timelineIn, sourceToTimeline(clip, second.at));
-      const to = Math.min(clipEnd(clip), sourceToTimeline(clip, second.at + 1));
+      const edges = [sourceToTimeline(clip, second.at), sourceToTimeline(clip, second.at + 1)];
+      const from = Math.max(clip.timelineIn, Math.min(...edges)), to = Math.min(clipEnd(clip), Math.max(...edges));
       if (range && (to < range.start || from > range.end)) continue;
       if (!second.areas.length) continue;
       const big = second.areas.filter(a => a[4] >= SMALL), small = second.areas.filter(a => a[4] < SMALL);

@@ -265,7 +265,7 @@ export function buildSheet(paths: readonly string[], out: string, opts: { roots:
     const picks: Array<{ kind: Kind; at: number; end: number; text: string }> = [
       ...shuffled(clipped.map(e => ({ kind: "midword" as const, at: e.at, end: e.at, text: e.clippedWord ?? "" })), opts.seed).slice(0, opts.perVideo),
       ...shuffled(clean.map(e => ({ kind: "control" as const, at: e.at, end: e.at, text: "" })), opts.seed).slice(0, 1),
-      ...shuffled(runs(point.detail.wronglyCut.filter(x => x.words >= 2)).map(x => ({ kind: "wrong" as const, ...x })), opts.seed).slice(0, opts.perVideo),
+      ...shuffled(runs(point.detail.wronglyCut.filter(x => x.words >= 2 && !x.otherTake)).map(x => ({ kind: "wrong" as const, ...x })), opts.seed).slice(0, opts.perVideo),
       ...shuffled(runs(point.detail.leftIn.filter(x => x.words >= 6 && x.retake)).map(x => ({ kind: "retake" as const, ...x })), opts.seed).slice(0, Math.ceil(opts.perVideo / 2)),
       ...shuffled(runs(point.detail.leftIn.filter(x => x.words >= 6 && !x.retake && !x.otherTake)).map(x => ({ kind: "content" as const, ...x })), opts.seed).slice(0, Math.ceil(opts.perVideo / 2)),
       // Checks not yet scored: every flag of theirs, since they are few, so the next sheet says how many are real.

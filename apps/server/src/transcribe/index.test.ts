@@ -208,7 +208,9 @@ describe("choosing a transcription provider", () => {
     const warm = vi.spyOn(whisperWorker, "warm").mockReturnValue(true);
     ctx.whisperModel.status = vi.fn(async () => ({ state: "ready" as const }));
     await getTranscriptionProvider(ctx)!.warm!();
-    expect(warm.mock.calls[0]?.[0].args).toContain("--no-gpu");
+    // A helper reads only for a request that would start it the same way. One warmed with its options in another order
+    // was stopped as the editor finished speaking, and the model loaded again.
+    expect(warm.mock.calls[0]?.[0].args).toEqual(serve.mock.lastCall![0].args);
   });
 
   it("tries CPU when a Metal allocation fails during model load, without switching permanently if both fail", async () => {

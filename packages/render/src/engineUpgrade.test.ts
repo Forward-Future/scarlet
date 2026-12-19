@@ -5,6 +5,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { applyOps, pictureSyncOps, createProject, makeMediaClip, makeTrack, type Timeline } from "@scarlet/timeline";
 import { buildFilterGraph } from "./graph.js";
 import { FFMPEG_BASE_ARGS, resolveFfmpeg, runCapture } from "./exec.js";
+import { probeMedia, probeToAssetFields } from "./probe.js";
 import { renderProgramAudio, renderSectionSound } from "./programAudio.js";
 import { segmentKey } from "./segmentKey.js";
 
@@ -182,6 +183,106 @@ describe("engine upgrade bundle — real FFmpeg pixel and audio verification", (
     });
     const fullPix = await renderRgbFrames(project, makeTimeline(project.id, [{ ...makeTrack("video", "V1", "v1"), clips: [fullPixClip] }]), { start: 0, end: 1 / FPS });
     expect(regionContrast(fullPix, 20, 20, 300, 160)).toBeLessThan(regionContrast(orig, 20, 20, 300, 160) * 0.6);
+  });
+
+  it("cuts a picture into as many blocks as fit in it, of one colour each, and shows every picture of clips that follow each other so", async () => {
+    await runCapture(resolveFfmpeg(), ["-v", "error", "-y", "-f", "lavfi", "-i", `color=black:s=${W}x${H}:r=${FPS}:d=1,format=gray,geq=lum='X*128/W+Y*127/H'`,
+      "-c:v", "libx264", "-qp", "0", "-pix_fmt", "yuv444p", path.join(dir, "slope.mp4")]);
+    const project = makeBaseProject(), effects = [{ type: "pixelate", enabled: true, params: { blockSize: 33 } }];
+    project.media.push({ id: "slope", kind: "video", name: "Slope", path: "slope.mp4", duration: 1, width: W, height: H, fps: FPS, hasAudio: false, hasAlpha: false });
+    const timeline = makeTimeline(project.id, [{ ...makeTrack("video", "V1", "v1"), clips: [makeMediaClip("slope", 0, 0.5, 0, { effects }), makeMediaClip("slope", 0.2, 0.7, 0.5, {
+      effects: [{ type: "pixelate", enabled: true, params: { blockSize: 33, left: 0.25, top: 0, right: 1, bottom: 1 } }], transitionIn: { type: "whip", duration: 0.2, direction: "up" },
+    })] }]);
+    // What was left of a picture after its size was read from it went to a sink, which FFmpeg 7.0 could wait for for ever.
+    const graph = await buildFilterGraph(project, timeline, { start: 0, end: 1 }, { mediaRoot: dir, pictureOnly: true });
+    await graph.cleanup();
+    expect(graph.graph).not.toContain("nullsink");
+    const drawn = await renderRgbFrames(project, timeline, { start: 0, end: 1 });
+    expect(drawn.length / (W * H * 3)).toBe(FPS);
+    /** The lengths of the stretches of one colour along a line of the picture. */
+    const stretches = (levels: number[]) => { const lengths = [0]; levels.forEach((level, i) => { if (i && Math.abs(level - levels[i - 1]!) > 4) lengths.push(0); lengths[lengths.length - 1]!++; }); return lengths; };
+    const across = stretches(Array.from({ length: W }, (_, x) => pixelAt(drawn, 3, x, 100)[0])), down = stretches(Array.from({ length: H }, (_, y) => pixelAt(drawn, 3, 100, y)[0]));
+    expect(across).toHaveLength(Math.floor(W / 33));
+    expect(down).toHaveLength(Math.floor(H / 33));
+    for (const [side, lengths] of [[W, across], [H, down]] as const) for (const length of lengths) expect(Math.abs(length - side / lengths.length)).toBeLessThan(1);
+  });
+
+  it.each(["png", "jpg"])("leaves the coloured edges of a %s outside a blurred or pixelated region as they are", async type => {
+    // Red and white stripes three pixels wide, so that every other edge falls inside one colour sample of the video.
+    await runCapture(resolveFfmpeg(), [
+      ...FFMPEG_BASE_ARGS, "-y",
+      "-f", "lavfi", "-i", `color=c=black:s=${W}x${H}:d=0.1,format=rgb24,geq=r=230:g='if(mod(floor(X/3),2),235,30)':b='if(mod(floor(X/3),2),235,30)'`,
+      ...(type === "jpg" ? ["-pix_fmt", "yuvj444p", "-q:v", "1"] : []), "-frames:v", "1", "-update", "1", path.join(dir, `stripes.${type}`),
+    ]);
+    const project = makeBaseProject();
+    project.media.push({ id: "stripes", kind: "image", name: "stripes", path: `stripes.${type}`, width: W, height: H, hasAudio: false, hasAlpha: false });
+    const drawn = (params?: object) => renderRgbFrames(project, makeTimeline(project.id, [{ ...makeTrack("video", "V1", "v1"), clips: [
+      makeMediaClip("stripes", 0, 1, 0, params && { effects: [{ type: "spotBlur", enabled: true, params: { left: 0.5, top: 0.25, right: 0.9, bottom: 0.75, ...params } }] }),
+    ] }]), { start: 0, end: 1 / FPS });
+    const plain = await drawn();
+    for (const params of [{ sigma: 18 }, { sigma: 18, cornerRadius: 0.15 }, { mode: "pixelate", blockSize: 20 }]) {
+      const covered = await drawn(params);
+      expect(regionContrast(covered, 180, 60, 270, 120)).toBeLessThan(regionContrast(plain, 180, 60, 270, 120) * 0.6);
+      let furthest = 0;
+      for (let y = 0; y < H; y++) for (let x = 0; x < W * 0.45; x++) {
+        const a = pixelAt(plain, 0, x, y), b = pixelAt(covered, 0, x, y);
+        furthest = Math.max(furthest, ...a.map((value, channel) => Math.abs(value - b[channel]!)));
+      }
+      // Rounding takes a level or two, and halving the colours first took fifteen or more.
+      expect(furthest, JSON.stringify(params)).toBeLessThanOrEqual(4);
+    }
+  });
+
+  it("covers a region up to the picture's edge when it is given as ending a little past it", async () => {
+    const project = makeBaseProject();
+    const drawn = (type: string, params: Record<string, unknown>) => renderRgbFrames(project, makeTimeline(project.id, [{
+      ...makeTrack("video", "V1", "v1"), clips: [makeMediaClip("checker", 0, 1, 0, { effects: [{ type, enabled: true, params }] })],
+    }]), { start: 0, end: 1 / FPS });
+    for (const type of ["spotBlur", "pixelate"]) {
+      const toEdge = await drawn(type, { left: 0.7, top: 0.4, right: 1, bottom: 0.6 });
+      expect(regionContrast(toEdge, 10, 10, 200, 60)).toBeGreaterThan(20);
+      expect(regionContrast(toEdge, 240, 80, W, 100)).toBeLessThan(15);
+      for (const params of [
+        { x: 0.7, y: 0.4, width: 0.32, height: 0.2 }, { left: 0.7, top: 0.4, right: 1.02, bottom: 0.6 }, { box: [0.7, 0.4, 1.02, 0.6] },
+        // As percentages, which older edits can hold.
+        { left: 70, top: 40, right: 100, bottom: 60 }, { x: 70, y: 40, width: 32, height: 20 },
+      ]) expect([type, params, (await drawn(type, params)).equals(toEdge)]).toEqual([type, params, true]);
+    }
+  });
+
+  it.each(["spotBlur", "pixelate"])("leaves no sharp line along the picture's edge under a %s region that ends there, wherever it starts", async type => {
+    const project = makeBaseProject();
+    const drawn = (params: Record<string, unknown>) => renderRgbFrames(project, makeTimeline(project.id, [{
+      ...makeTrack("video", "V1", "v1"), clips: [makeMediaClip("checker", 0, 1, 0, { effects: [{ type, enabled: true, params }] })],
+    }]), { start: 0, end: 1 / FPS });
+    // How far apart the squares under a strip two pixels wide still are, clear of the region's other edges: 220 where it is sharp.
+    const spread = (frame: Buffer, x0: number, y0: number, x1: number, y1: number) => {
+      const reds = Array.from({ length: (x1 - x0) * (y1 - y0) }, (_, i) => pixelAt(frame, 0, x0 + i % (x1 - x0), y0 + Math.floor(i / (x1 - x0)))[0]);
+      return Math.max(...reds) - Math.min(...reds);
+    };
+    expect(spread(await drawn({ left: 0.1, top: 0.1, right: 0.3, bottom: 0.3 }), W - 2, 60, W, 120)).toBeGreaterThan(200);
+    expect(spread(await drawn({ left: 0.72, top: 0.2, right: 1, bottom: 0.8 }), W - 2, 60, W, 120)).toBeLessThan(60);
+    expect(spread(await drawn({ left: 0.2, top: 0.82, right: 0.8, bottom: 1 }), 100, H - 2, 220, H)).toBeLessThan(60);
+  });
+
+  it.each([["spotBlur", "png"], ["pixelate", "png"], ["spotBlur", "webm"], ["pixelate", "webm"]])("leaves none under a %s region on a .%s file with an odd width and height", async (type, ending) => {
+    // Squares eight pixels wide on a picture of 321 by 181, drawn at twice its size: its last column and row are two wide here.
+    const file = `odd-squares.${ending}`;
+    // An older FFmpeg makes a colour of an odd size one smaller.
+    await runCapture(resolveFfmpeg(), ["-v", "error", "-y", "-f", "lavfi", "-i", "color=c=black:s=322x182:r=30:d=0.2,format=yuv444p,geq=lum='16+219*mod(floor(X/8)+floor(Y/8),2)':cb=128:cr=128,crop=321:181:0:0:exact=1",
+      ...ending === "png" ? ["-frames:v", "1"] : ["-c:v", "libvpx-vp9", "-crf", "10", "-b:v", "0", "-pix_fmt", "yuv420p"], path.join(dir, file)]);
+    const project = createProject("Odd", { width: 642, height: 362, fps: 30, aspect: "custom" }), probe = await probeMedia(path.join(dir, file));
+    project.media.push({ id: "odd", kind: ending === "png" ? "image" : "video", name: "Squares", path: file, ...probeToAssetFields(probe) });
+    const spread = async (params: Record<string, unknown>, x0: number, y0: number, x1: number, y1: number) => {
+      const timeline = makeTimeline(project.id, [{ ...makeTrack("video", "V1", "v1"), clips: [makeMediaClip("odd", 0, 0.1, 0, { effects: [{ type, enabled: true, params }] })] }]);
+      const graph = await buildFilterGraph(project, timeline, { start: 0, end: 1 / 30 }, { mediaRoot: dir, pictureOnly: true });
+      const { stdout } = await runCapture(resolveFfmpeg(), [...FFMPEG_BASE_ARGS, ...graph.args, "-frames:v", "1", "-pix_fmt", "gray", "-f", "rawvideo", "-"]).finally(() => graph.cleanup());
+      const levels = Array.from({ length: (x1 - x0) * (y1 - y0) }, (_, i) => stdout[(y0 + Math.floor(i / (x1 - x0))) * 642 + x0 + i % (x1 - x0)]!);
+      return Math.max(...levels) - Math.min(...levels);
+    };
+    expect(await spread({ left: 0.1, top: 0.1, right: 0.3, bottom: 0.3 }, 641, 120, 642, 240)).toBeGreaterThan(200);
+    expect(await spread({ left: 0.72, top: 0.2, right: 1, bottom: 0.8 }, 638, 120, 642, 240)).toBeLessThan(60);
+    expect(await spread({ left: 0.2, top: 0.82, right: 0.8, bottom: 1 }, 200, 358, 440, 362)).toBeLessThan(60);
   });
 
   it("flips frames horizontally and vertically via transform flipX/flipY and the flip effect", async () => {
@@ -395,6 +496,20 @@ describe("engine upgrade bundle — real FFmpeg pixel and audio verification", (
     expect(early.left).toBeGreaterThan(late.left * 2);
   });
 
+  // FFmpeg refuses an expression that is nested about a hundred deep.
+  it("draws a speed that changes for a long time and a clip with hundreds of keyframes", async () => {
+    const project = makeBaseProject();
+    const keyframes = Array.from({ length: 240 }, (_, i) => ({ time: i / 20, ease: "linear" as const, transform: { scale: 1.2 + (i % 2) / 10 } }));
+    const speedKeyframes = [{ time: 0, speed: 0.2, ease: "linear" as const }, { time: 12, speed: 0.3, ease: "linear" as const }];
+    // The three seconds of the recording are red, green and blue. Both clips take twelve for them.
+    for (const changes of [{ speedKeyframes }, { speed: 0.25, keyframes }]) {
+      const tl = makeTimeline(project.id, [{ ...makeTrack("video", "V1"), clips: [makeMediaClip("rgb", 0, 3, 0, changes)] }]);
+      const frames = await renderRgbFrames(project, tl, { start: 0, end: 12 });
+      const brightest = [1, 6, 11].map(second => { const color = [...pixelAt(frames, second * FPS, 160, 90)]; return color.indexOf(Math.max(...color)); });
+      expect(brightest).toEqual([0, 1, 2]);
+    }
+  }, 120_000);
+
   it("keeps ramped sound present through the last slice and out of the following shot in preview and export", async () => {
     const project = makeBaseProject();
     const file = path.join(dir, "ramp-tone.wav");
@@ -421,7 +536,19 @@ describe("engine upgrade bundle — real FFmpeg pixel and audio verification", (
         expect(channelRms(pcm, 4 * 48000 + 480).left).toBeLessThan(0.001);
       }
     }
-  }, 30000);
+  });
+
+  it.each([["wav", "pcm_s16le"], ["flac", "flac"]])("mixes a ramp whose last samples start late in a long %s frame", async (ext, codec) => {
+    const project = makeBaseProject();
+    const file = path.join(dir, `long-frames.${ext}`);
+    await runCapture(resolveFfmpeg(), [...FFMPEG_BASE_ARGS, "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=10,volume=4", "-c:a", codec, file]);
+    project.media.push({ id: "tone", kind: "audio", name: "tone", path: file, duration: 10, hasAudio: true });
+    const clip = makeMediaClip("tone", 1, 9.1, 0, {
+      speedKeyframes: [{ time: 0, speed: 1, ease: "linear" }, { time: 6, speed: 1.5, ease: "linear" }],
+    });
+    const pcm = await renderAudioPcm(project, makeTimeline(project.id, [{ ...makeTrack("audio", "A1"), clips: [clip] }]), { start: 0, end: 6.4 });
+    for (let at = 0; at < 6.4 * 48000; at += 960) expect(channelRms(pcm, at, at + 960).left).toBeGreaterThan(0.1);
+  });
 
   it("retires only audible ramp mixes and preserves the original picture and unaffected sections", () => {
     const project = makeBaseProject();

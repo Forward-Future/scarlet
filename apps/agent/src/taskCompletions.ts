@@ -21,8 +21,9 @@ interface PendingCompletion {
 }
 
 /**
- * Whether the engine has a run's completion, and whether it handed the attempt's CLI session to the attempt that
- * resumes it, as a pause of the project's editing does, or keeps it warm briefly for a follow-up request.
+ * Whether the engine has a run's completion, and whether the attempt's CLI session carries on: the engine handed it to
+ * the attempt that resumes it, as a pause of the project's editing does, or the run's question is still open, though the
+ * host took the run for done. Or it is kept warm briefly for a follow-up request.
  */
 interface Delivery {
   landed: boolean;
@@ -30,7 +31,7 @@ interface Delivery {
   warmUntil?: string;
 }
 
-function isRetryableCompletionError(err: unknown): boolean {
+export function isRetryableCompletionError(err: unknown): boolean {
   if (!(err instanceof ScarletApiError)) return true;
   return err.status === 408 || err.status === 429 || err.status === 500 || err.status === 502 || err.status === 503 || err.status === 504;
 }
@@ -86,7 +87,7 @@ export class TaskCompletions {
     this.record(item, saved, { landed, reason });
     const warm = saved?.sessionWarmUntil;
     return {
-      landed, carriesOn: saved?.sessionCarriesOn === true,
+      landed, carriesOn: saved?.sessionCarriesOn === true || saved?.state === "waiting_for_user",
       warmUntil: typeof warm === "string" && warm.trim() ? warm : undefined,
     };
   }

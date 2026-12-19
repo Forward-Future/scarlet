@@ -367,6 +367,9 @@ it("sends each kind of event to the part of the window it is about", async () =>
   dispatchWsEvent({ type: "task.updated", projectId: PRJ, task });
   expect(useHostsStore.getState().hosts).toContainEqual(host);
   expect(useSkillsStore.getState().skills[0]).toEqual(skill);
+  // Deleted by a request in the chat, or on a linked computer, it leaves the list.
+  dispatchWsEvent({ type: "skill.deleted", skillId: skill.id });
+  expect(useSkillsStore.getState().skills).not.toContainEqual(skill);
   expect(applied).toHaveBeenCalledExactlyOnceWith({ type: "task.updated", projectId: PRJ, task });
 
   // A local import's copy reports how far it has been checked to whoever started it, and to nobody afterwards.
@@ -391,6 +394,7 @@ it("sends each kind of event to the part of the window it is about", async () =>
     "[realtime] skill.updated skill=skl_new",
     `[realtime] notification project=${PRJ}`,
     `[realtime] task.updated project=${PRJ} task=${task.id}:${task.state}`,
+    "[realtime] skill.deleted skill=skl_new",
     `[realtime] media.import.checking project=${PRJ} import=11111111-1111-4111-8111-111111111111`,
     `[realtime] media.import.checking project=${PRJ} import=22222222-2222-4222-8222-222222222222`,
     `[realtime] media.import.checking project=${PRJ} import=11111111-1111-4111-8111-111111111111`,
@@ -425,6 +429,10 @@ it("keeps the project's connection open through Settings, which hears this compu
   expect(named("skl_there")).toBe(false);
   here.hear({ type: "skill.updated", skill: { ...skill, id: "skl_here" } });
   expect(named("skl_here")).toBe(true);
+  project.hear({ type: "skill.deleted", skillId: "skl_here" });
+  expect(named("skl_here")).toBe(true);
+  here.hear({ type: "skill.deleted", skillId: "skl_here" });
+  expect(named("skl_here")).toBe(false);
 
   // A linked project's model selector still follows the studio's providers while Settings manages local accounts.
   const host = { ...buildDb().hosts[0]!, id: "host_studio", online: true };

@@ -166,8 +166,9 @@ export const Task = z.object({
       /**
        * The other edits in the moment the editor's words are about, when they were looking at a moment of the list and
        * not one edit: edits whose stretches overlap and play as one change. `time` and `end` span the whole moment.
+       * A B-roll section is such a moment too, with all of its shots.
        */
-      momentEdits: z.array(z.object({ changeId: Id, spot: z.number().int().nonnegative(), label: z.string().max(400).optional() })).max(50).optional(),
+      momentEdits: z.array(z.object({ changeId: Id, spot: z.number().int().nonnegative(), label: z.string().max(400).optional() })).max(500).optional(),
       /** Slug authorized by the editor when requesting a skill from an approved change. */
       skillName: SkillSlug.optional(),
       /** The skill the editor asked Scarlet to revise. */
@@ -391,6 +392,11 @@ export const Task = z.object({
    */
   reconnects: z.number().int().positive().optional(),
   /**
+   * Scarlet put this attempt in line by itself, after the run before it was cut short (a quit, a lost worker, a dropped
+   * connection). A Stop on its way to that run is meant for this one. An attempt the editor started has none.
+   */
+  resumedByScarlet: z.boolean().optional(),
+  /**
    * A finished run waited for these recordings' transcripts or dialogue analysis and ended before they were ready,
    * so it saved only what it could do without them. Scarlet measures this from the run's waits; it can be resumed.
    */
@@ -450,7 +456,9 @@ export const Task = z.object({
   cutConflict: z.object({ version: Id, range: TimeRange.optional(), changeId: Id.optional(), index: z.number().int().nonnegative().optional(),
     answered: z.literal(true).optional(), retried: z.literal(true).optional(),
     /** The editor already approved this call before the agent was asked to recheck it. */
-    approved: z.literal(true).optional() }).optional(),
+    approved: z.literal(true).optional(),
+    /** Approved without the editor: Scarlet settled this cut by itself, or a tool made the call for them. */
+    unasked: z.literal(true).optional(), automatic: z.literal(true).optional() }).optional(),
   summary: z.string().nullable().default(null),
   /**
    * What Scarlet said to the editor as a dialogue pass finished. The pass's `summary` is Scarlet's receipt of what it
@@ -481,6 +489,8 @@ export interface AnswerOptions {
   attachments?: TaskAttachment[];
   pictureMarks?: PictureMarks;
   mediaIds?: string[];
+  /** The styles the answer names. */
+  styleGuideIds?: string[];
 }
 
 /** Capture the question shown when the editor pressed Send, before uploads or another window can move it on. */

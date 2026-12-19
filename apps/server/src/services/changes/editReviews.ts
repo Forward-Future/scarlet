@@ -136,7 +136,8 @@ export function flagsForReview(ctx: Ctx, projectId: string, task: Task, excludeF
           .filter(e => !e.elsewhere);
         projected.set(thread.id, rows);
       }
-      return rows.map(edit => ({ edit, thread }));
+      // What the editor rejected isn't in the video any more, and its row shows no note.
+      return rows.filter(e => !e.rejected).map(edit => ({ edit, thread }));
     });
     return applyFlag(ctx, projectId, task, body, { version, head, read, edits }, excludeFromRange);
   };

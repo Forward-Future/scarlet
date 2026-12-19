@@ -5,7 +5,9 @@ import type { DeviceIdentity } from "@scarlet/shared";
 import { clientForDevice, errorMessage, localApi } from "../../lib/client";
 import { rememberedDevice } from "../../lib/deviceScope";
 import { isEditableTarget } from "../../lib/hotkeys";
+import { pressesLetter } from "../../lib/keyLayout";
 import { plural } from "../../lib/format";
+import { shortKeyLabel } from "../../lib/shortcutLabels";
 import { Icon, Spinner } from "../ui/primitives";
 import { trashChanged } from "./TrashView";
 import { projectRestored } from "../../stores/libraryTrash";
@@ -23,7 +25,7 @@ interface TrashMove {
 const SHOW_MS = 8000;
 const REMOTE_MOVE = "scarlet.trashUndo";
 
-/** Returning from a linked computer reloads the window. Carry its move across that one reload only. */
+/** Going back to Projects from a linked computer loads the window again. Carry its move across that one reload only. */
 function pendingRemoteMove(): TrashMove | null {
   try {
     const saved = sessionStorage.getItem(REMOTE_MOVE);
@@ -48,11 +50,16 @@ export function announceProjectTrashed(id: string, name: string, device: string)
   try {
     sessionStorage.setItem(REMOTE_MOVE, JSON.stringify({ id, name, device, at: Date.now() }));
   } catch { /* The project can still be restored from Trash if session storage is unavailable. */ }
+  // A tab on this computer can take the project's place first, and then Projects opens without a reload.
+  announceTrashed([{ id, name, device: rememberedDevice(device) }]);
 }
 
 // An earlier request or timer may finish after another move or a dismissal.
 function replaceMove(previous: TrashMove, last: TrashMove | null) {
-  useTrashUndo.setState(state => state.last === previous ? { last } : state);
+  if (useTrashUndo.getState().last !== previous) return;
+  useTrashUndo.setState({ last });
+  if (last) return;
+  try { sessionStorage.removeItem(REMOTE_MOVE); } catch { /* It is too old to show again in a few seconds. */ }
 }
 
 /**
@@ -102,7 +109,7 @@ function MoveNote({ last, onRestored }: { last: TrashMove; onRestored: () => voi
   useEffect(() => {
     if (covered) return;
     function onKey(e: KeyboardEvent) {
-      if (e.defaultPrevented || e.shiftKey || e.altKey || !(e.metaKey || e.ctrlKey) || e.key.toLowerCase() !== "z") return;
+      if (e.defaultPrevented || e.shiftKey || e.altKey || !(e.metaKey || e.ctrlKey) || !pressesLetter(e, "Z")) return;
       if (isEditableTarget(e.target) || document.querySelector('dialog[open], [role="dialog"]')) return;
       e.preventDefault();
       void undoRef.current();
@@ -120,7 +127,7 @@ function MoveNote({ last, onRestored }: { last: TrashMove; onRestored: () => voi
       <span className="trash-undo-text">
         {error ? <>Couldn’t restore {what}: {error}</> : <><span className="trash-undo-name">{what}</span> moved to Trash</>}
       </span>
-      <button type="button" className="trash-undo-action" disabled={busy} onClick={() => void undo()} title="Undo (⌘Z)">
+      <button type="button" className="trash-undo-action" disabled={busy} onClick={() => void undo()} title={`Undo (${shortKeyLabel("Mod+Z")})`}>
         {busy ? <Spinner className="size-3" /> : error ? "Try again" : "Undo"}
       </button>
       <button type="button" className="trash-undo-close" aria-label="Dismiss" title="Dismiss" onClick={() => replaceMove(last, null)}>

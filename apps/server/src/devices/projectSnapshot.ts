@@ -1,19 +1,28 @@
 import { randomBytes } from "node:crypto";
 import { stat } from "node:fs/promises";
 import { basename, extname, join } from "node:path";
+import { setImmediate as yieldToEditor } from "node:timers/promises";
 import { packedGraphicPath, resolveMediaFileAsync } from "@scarlet/render";
+import type { TaskEvent } from "@scarlet/shared";
 import { z } from "zod/v3";
 import { newId } from "@scarlet/timeline";
 import type { Ctx } from "../context.js";
 import { ensureColumn, type Db } from "../db.js";
-import { conflict, notFound } from "../errors.js";
+import { badRequest, conflict, notFound } from "../errors.js";
 import { warmProjectGraphics } from "../services/graphicArchive.js";
+import { nameLuts } from "../services/luts.js";
 import { checkedProjectDir, projectBusy } from "../services/storage.js";
+import { resolveHomeDir } from "../services/videoFolders.js";
 import { verifiedAssetHash } from "./fileFingerprints.js";
 import { digest, FileEntry, Id, listFiles, relativeFile, type LocalFile } from "./files.js";
 
+// The transcript each recording reads: the one it names, else its newest. The ones it had before stay behind: earlier
+// builds kept one for every word corrected, and a project corrected dozens of times outgrew a backup.
+const CURRENT_TRANSCRIPTS = `project_id=? AND id=coalesce(
+  (SELECT t.id FROM media m JOIN transcripts t ON t.id=json_extract(m.json,'$.transcriptId') WHERE m.id=transcripts.media_id),
+  (SELECT t.id FROM transcripts t WHERE t.media_id=transcripts.media_id ORDER BY t.created_at DESC LIMIT 1))`;
 const filters = {
-  projects: "id=?", members: "project_id=?", media: "project_id=?", transcripts: "project_id=?",
+  projects: "id=?", members: "project_id=?", media: "project_id=?", transcripts: CURRENT_TRANSCRIPTS,
   timeline_versions: "project_id=?", changes: "project_id=?", notes: "project_id=?", tasks: "project_id=?",
   task_events: "task_id IN (SELECT id FROM tasks WHERE project_id=?)", task_usage: "project_id=?",
   activity: "project_id=?", cut_branches: "project_id=?", learnings: "project_id=?", batch_summaries: "project_id=?",
@@ -29,10 +38,27 @@ export const Manifest = z.object({ version: z.literal(1), project: Id, sourceRoo
   rows: Tables, files: z.array(FileEntry), external: z.record(z.string()) });
 export type Manifest = z.infer<typeof Manifest>;
 
+// Libraries opened by a build that had Make shorts keep these columns, which nothing reads now. A project fits a library
+// that has them and one that doesn't alike.
+const retired: Partial<Record<string, readonly string[]>> = { projects: ["source", "source_notice"] };
+
+// What a request's history calls the library's folder once it leaves this computer. An earlier build takes words that start
+// with "scarlet-library/" for a path, and refuses one outside the project, so these start otherwise.
+const LIBRARY_IN_HISTORY = "{scarlet-library}";
+
+// The words of a request. Like its history, they can name any file, and nothing opens one by them.
+const requestWords = new Set(["instruction", "message", "asked", "question", "summary", "reply", "error"]);
+
+// What the editor and the model said to each other. The chat shows these words, and finds the question still waiting and
+// the closing reply by the same ones on the request. The rest of a history is calls and what came of them.
+function wasSaid({ type, data }: TaskEvent) {
+  return type === "question" || type === "answer" || type === "plan" || (type === "log" && (!data?.kind || data.kind === "editor_progress"));
+}
+
 function columns(ctx: Ctx, table: string) {
   return (ctx.db.prepare("PRAGMA table_info(" + table + ")").all() as {name:string}[]).map(c => c.name);
 }
-export function projectRows(ctx: Ctx, id: string) {
+export function projectRows(ctx: Ctx, id: string, purpose: "move" | "backup" = "move", everyTranscript = false) {
   if (!ctx.repos.projects.header(id)) throw notFound("Project");
   // The destination cannot resume a download using the source computer's private sign-in.
   if (ctx.db.prepare("SELECT 1 FROM connector_imports WHERE project_id=?").get(id))
@@ -41,11 +67,24 @@ export function projectRows(ctx: Ctx, id: string) {
   // in the move's final transaction, including jobs waiting for a restart.
   if (ctx.db.prepare("SELECT 1 FROM url_imports WHERE project_id=?").get(id))
     throw conflict("project_busy", "Finish or cancel the downloads in Media before moving this project.");
-  if (projectBusy(ctx, id) || ctx.db.prepare("SELECT 1 FROM renders WHERE project_id=? AND json_extract(json, '$.export.owner') IS NOT NULL").get(id))
-    throw conflict("project_busy", "Wait for the current edit, import or export to finish.");
+  // Another of the editor's computers sends these here, and gives up on them once the project has left.
+  if (purpose === "move" && ctx.db.prepare("SELECT 1 FROM files_on_the_way WHERE project_id=?").get(id))
+    throw conflict("project_busy", "Wait for the files on their way to this project from another computer, or cancel them, before moving it.");
+  if (projectBusy(ctx, id, purpose) ||
+      ctx.db.prepare("SELECT 1 FROM renders WHERE project_id=? AND json_extract(json, '$.export.owner') IS NOT NULL").get(id))
+    throw conflict("project_busy", "Wait for the current edit, import, export or backup to finish.");
   const rows: Record<string, Row[]> = {};
-  for (const [table, where] of Object.entries(filters))
+  for (const [table, where] of Object.entries(everyTranscript ? { ...filters, transcripts: "project_id=?" } : filters))
     rows[table] = ctx.db.prepare("SELECT " + columns(ctx, table).join(",") + " FROM " + table + " WHERE " + where).all(id) as Row[];
+  // What is still in line here holds nothing (projectBusy), and no copy takes a request in line: it stays behind. An
+  // earlier run of a read for a rule, cut short when Scarlet closed, then has no next one to name.
+  const waiting = new Set(rows.tasks!.filter(row => row.state === "queued").map(row => row.id));
+  leaveOut(rows, "tasks", waiting);
+  if (waiting.size) for (const row of rows.tasks!) {
+    if (row.kind !== "learning_check") continue;
+    const task = JSON.parse(String(row.json));
+    if (waiting.has(task.retryTaskId)) row.json = JSON.stringify({ ...task, retryTaskId: undefined });
+  }
   // Keep the history of the export, but leave private video links and channel details on this computer.
   for (const row of rows.activity!) {
     if (row.type !== "youtube.published") continue;
@@ -54,19 +93,53 @@ export function projectRows(ctx: Ctx, id: string) {
   }
   return rows;
 }
+
+/** Takes requests or clips out of a copy, with every record that belongs to one of them. */
+function leaveOut(rows: Record<string, Row[]>, table: "tasks" | "media", ids: Pick<ReadonlySet<unknown>, "has" | "size">) {
+  const owner = table === "tasks" ? "task_id" : "media_id";
+  if (ids.size) for (const [name, all] of Object.entries(rows)) rows[name] = all.filter(row => !ids.has(row[name === table ? "id" : owner]));
+}
+
 export type SnapshotFile = LocalFile & {
   /** Original human filename (basename) for matching against existing files on the destination computer. */
   mediaName?: string;
+  /** What Media calls it. The editor may have located it in a file with another name. */
+  listedAs?: string;
   /** Already-verified SHA-256 hex digest when the asset's fingerprintStamp matches disk. */
   knownHash?: string;
   isMedia?: boolean;
 };
 
+const missingFootage = (name: string) => conflict("missing_media", "Locate the missing footage before moving this project: " + name);
+/** A file of the project isn't what it was when its move began. */
+export const fileChanged = (file: SnapshotFile) => new Error(`The ${file.isMedia ? "footage" : "project"} changed during the move. Try again.`);
+/**
+ * Why a move can't read a file of the project. What the system says about it holds the whole path. The computer that asked
+ * for the move can be another one than this, so the reason names neither.
+ */
+export function unreadable(file: SnapshotFile, error: unknown) {
+  const { code, syscall } = error as NodeJS.ErrnoException;
+  if (!syscall) return error;
+  const name = file.listedAs || file.mediaName;
+  if (code === "ENOENT" || code === "ENOTDIR") return name ? missingFootage(name) : fileChanged(file);
+  return badRequest("file_path", `“${name || basename(file.file)}” can’t be read. Check that the file opens, then move the project again.`);
+}
+
+/** What a copy must find unchanged when it ends. Scarlet reads the project's recordings ahead meanwhile, and saves each
+ * page once it is whole: the copy holds the pages there were when it began. */
+export const projectRevision = (rows: Record<string, Row[]>) => digest(JSON.stringify({ ...rows, dialogue_scan_pages: undefined }));
+
 export async function snapshot(ctx: Ctx, project: string, purpose: "move" | "backup" = "move") {
   Id.parse(project);
-  const rows = ctx.db.transaction(() => projectRows(ctx, project))();
+  const rows = ctx.db.transaction(() => projectRows(ctx, project, purpose))();
   // Compare the original records at commit, before assigning destinations to repeated links.
-  const revision = digest(JSON.stringify(rows));
+  const revision = projectRevision(rows);
+  // Edits saved by earlier builds can name a look by its full path here, or another way that isn't the plain one.
+  for (const row of [...rows.timeline_versions!, ...rows.changes!]) {
+    if (!/"(?:file|path)":"(?:[a-z]:|(?:[^"]*\/)?\.{0,2}\/|[^"]*\\)/i.test(String(row.json))) continue;
+    row.json = JSON.stringify(nameLuts(ctx, project, JSON.parse(String(row.json))));
+    await yieldToEditor();
+  }
   if (purpose === "backup") {
     // The backup should contain the conversation, not a runnable session or duplicate token charges.
     const tasks = new Set(rows.tasks!.map(row => Id.parse(row.id)));
@@ -80,15 +153,21 @@ export async function snapshot(ctx: Ctx, project: string, purpose: "move" | "bac
     // A cancelled download can still be closing or awaiting cleanup. Its private bytes never travel.
     .filter(f => !/^media\/\.[^/]+\.part$/i.test(f.name))
     .map(f => ({ ...f, ...(f.name.startsWith("media/") && { isMedia: true }) }));
+  joinAccents(rows, files);
   const byName = new Map(files.map(f => [f.name, f]));
   const external: Record<string,string> = {};
   const archives = new Set<string>();
+  const gone = new Map<unknown, string>();
   for (const row of rows.media!) {
     const asset = JSON.parse(String(row.json));
     const source = await resolveMediaFileAsync(ctx.paths.media(project), asset);
+    if (!source && row.removed_at) {
+      gone.set(row.id, asset.path ?? "");
+      continue;
+    }
     if (!source) {
       if (purpose === "backup") throw conflict("missing_media", `Locate “${asset.name}” in Media before backing up this project.`);
-      throw new Error("Locate the missing footage before moving this project: " + asset.name);
+      throw missingFootage(asset.name);
     }
     const info = await stat(source);
     const knownHash = verifiedAssetHash(asset, info);
@@ -100,6 +179,7 @@ export async function snapshot(ctx: Ctx, project: string, purpose: "move" | "bac
       if (!existing) throw new Error("A file changed while preparing the move. Try again.");
       existing.isMedia = true;
       existing.mediaName = basename(asset.name || source);
+      existing.listedAs = asset.name;
       if (knownHash) existing.knownHash = knownHash;
       continue;
     }
@@ -120,13 +200,69 @@ export async function snapshot(ctx: Ctx, project: string, purpose: "move" | "bac
       stamp: info.mtimeMs,
       isMedia: true,
       mediaName: basename(source),
+      listedAs: asset.name,
       ...(knownHash && { knownHash }),
     });
+  }
+  // A clip the editor removed can't be brought back without its file, so the copy does without it.
+  leaveOut(rows, "media", gone);
+  // A request's calls name this computer's folders anywhere in their words, and nothing opens a path from its history.
+  // Those folders stay here.
+  const history = withoutPaths([...Object.entries(external).map(([path, name]): [string, string] => [path, `linked/${name}`]),
+    ...[...gone].map(([id, path]): [string, string] => [path, `linked/${id}${extname(path)}`]),
+    [ctx.paths.root, LIBRARY_IN_HISTORY], [resolveHomeDir(ctx), "~"]]);
+  for (const [i, row] of rows.task_events!.entries()) {
+    // A long project has tens of thousands of these, and the editor's clicks wait for this thread.
+    if (i % 200 === 0) await yieldToEditor();
+    const event = JSON.parse(String(row.json));
+    if (!wasSaid(event)) row.json = JSON.stringify(event, (_key, value: unknown) => typeof value === "string" ? history(value) : value);
   }
   const transfer = files.filter(f => !archives.has(f.name) || f.mediaName !== undefined);
   const manifest: Manifest = { version:1, project, sourceRoot:ctx.paths.root, rows,
     files: transfer.map(({name,size}) => ({name,size})), external };
   return { manifest, files: transfer, revision };
+}
+
+/** On some drives, such as an exFAT one, a Mac lists the accents in a name apart from their letters, however it was
+ * written. A backup, Windows and Linux find a file only by the very same characters, so the names of attachments and of
+ * the style guide travel with both in one piece, in the records and in the list of files. */
+function joinAccents(rows: Manifest["rows"], files: SnapshotFile[]) {
+  const named = (a: { name: string }) => ({ ...a, name: a.name.normalize("NFC") });
+  for (const file of files) if (/^(?:attachments|style-guide)\//.test(file.name)) file.name = file.name.normalize("NFC");
+  const project = rows.projects![0]!;
+  if (project.reference_files) project.reference_files = JSON.stringify(JSON.parse(String(project.reference_files)).map(named));
+  if (project.style_guide) {
+    const guide = JSON.parse(String(project.style_guide));
+    project.style_guide = JSON.stringify({ ...guide, file: guide.file?.normalize("NFC") });
+  }
+  for (const row of rows.tasks!) {
+    const task = String(row.json).includes('"attachments"') ? JSON.parse(String(row.json)) : undefined;
+    if (!task?.context?.attachments) continue;
+    row.json = JSON.stringify({ ...task, context: { ...task.context, attachments: task.context.attachments.map(named) } });
+  }
+}
+
+/** Names folders and files of this computer another way wherever words mention them, the longest path first. A call spells
+ * a path with either slash, and JSON and shells put a backslash before its slashes and spaces. */
+export function withoutPaths(places: [path: string, name: string][]) {
+  const found = places.filter(([path]) => /[\\/][^\\/]/.test(path)).sort(([a], [b]) => b.length - a.length).map(([path, name]) => {
+    // Git Bash writes C:\Users as /c/Users, and Linux on Windows as /mnt/c/Users.
+    const drive = /^[a-z](?=:)/i.exec(path)?.[0];
+    const parts = path.slice(drive ? 2 : 0).split(/[\\/]+/);
+    const folders = parts.map(part => part.replace(/[^\p{L}\p{N}]/gu, sign => `\\\\*\\u{${sign.codePointAt(0)!.toString(16)}}`)).join("[\\\\/]+");
+    // Part of a longer path or name isn't this one: /Users/jane says nothing of /Users/jane2, nor /data of src/data or
+    // ~/data. In JSON, the n of a line break can come right before a path, and in a file URL a slash before its drive.
+    const spelled = `(?<=^|[^\\p{L}\\p{N}\\p{M}_.~})*\\\\/-]|\\\\[nrt]${drive ? `|[\\\\/](?=${drive}:)` : ""})` +
+      (drive ? `(?:${drive}:|(?:[\\\\/]mnt)?[\\\\/]${drive})?` : "") + folders + "(?![\\p{L}\\p{N}\\p{M}_-]|\\.[\\p{L}\\p{N}])";
+    // A project can link hundreds of recordings. A word of the file's own name rules out most of them at once.
+    const word = parts.at(-1)!.toLowerCase().match(/[\p{L}\p{N}]+/gu)?.sort((a, b) => b.length - a.length)[0] ?? "";
+    return { word, spelled: new RegExp(spelled, drive ? "giu" : "gu"), name };
+  });
+  return (text: string) => {
+    if (!/[\\/]/.test(text)) return text;
+    const lower = text.toLowerCase();
+    return found.reduce((words, { word, spelled, name }) => lower.includes(word) ? words.replace(spelled, () => name) : words, text);
+  };
 }
 
 // The receiver needs stable names to rebase file references. Give it placeholders, never
@@ -164,10 +300,10 @@ export function secureEarlierMoves(db: Db) {
         AND state='done' AND json_extract(json, '$.continueWhenReady')=1 AND json_extract(json, '$.retryTaskId') IS NULL;`);
 }
 
-export async function checkFiles(files: LocalFile[]) {
+export async function checkFiles(files: SnapshotFile[]) {
   for (const file of files) {
-    const s = await stat(file.file);
-    if (s.size !== file.size || s.mtimeMs !== file.stamp) throw new Error("The footage changed during the move. Try again.");
+    const s = await stat(file.file).catch(error => { throw unreadable(file, error); });
+    if (s.size !== file.size || s.mtimeMs !== file.stamp) throw fileChanged(file);
   }
 }
 
@@ -251,12 +387,13 @@ export function installRows(ctx: Ctx, m: Manifest, ids: Record<string,string>) {
   const mapped = (v: string) => mappedTokens(v, ids);
   const receivedTasks = new Set([...tasks].map(t => mapped(Id.parse(t))));
   const projectDir = `projects/${m.project}`;
-  function portable(value: unknown): unknown {
-    if (Array.isArray(value)) return value.map(portable);
+  /** `words`: what a request's history or the request says, which is only read back. Nothing opens a path from it. */
+  function portable(value: unknown, words: boolean): unknown {
+    if (Array.isArray(value)) return value.map(v => portable(v, words));
     if (value && typeof value === "object") {
       const obj = value as Record<string,unknown>;
-      const result = Object.fromEntries(Object.entries(obj).map(([k,v]) => [mapped(k), portable(v)]));
-      if (obj.storage === "linked" && typeof obj.path === "string") {
+      const result = Object.fromEntries(Object.entries(obj).map(([k,v]) => [mapped(k), portable(v, words || (typeof v === "string" && requestWords.has(k)))]));
+      if (!words && obj.storage === "linked" && typeof obj.path === "string") {
         const name = m.external[obj.path];
         if (!name || basename(name) !== name) throw new Error("Linked footage was not included.");
         relativeFile(name);
@@ -272,19 +409,26 @@ export function installRows(ctx: Ctx, m: Manifest, ids: Record<string,string>) {
       return mapped(name);
     }
     for (const slash of ["/","\\"]) if (value.startsWith(m.sourceRoot + slash)) {
-      const rel = relativeFile(value.slice(m.sourceRoot.length + 1).split(slash).join("/"));
-      if (rel !== projectDir && !rel.startsWith(projectDir + "/")) throw new Error("A project record points outside its own folder.");
-      return join(ctx.paths.root, mapped(rel));
+      try {
+        const rel = relativeFile(value.slice(m.sourceRoot.length + 1).split(slash).join("/"));
+        if (rel !== projectDir && !rel.startsWith(projectDir + "/")) throw new Error("A project record points outside its own folder.");
+        return join(ctx.paths.root, mapped(rel));
+      } catch (error) {
+        if (words) return mapped(LIBRARY_IN_HISTORY + value.slice(m.sourceRoot.length));
+        throw error;
+      }
     }
     return mapped(value);
   }
   for (const table of Object.keys(filters)) {
     const rows = m.rows[table];
     if (!rows) throw new Error("Missing project records. Update Scarlet on both devices.");
-    const cols = columns(ctx, table);
+    const unused = retired[table] ?? [];
+    const cols = columns(ctx, table).filter(c => !unused.includes(c));
     const insert = ctx.db.prepare("INSERT INTO " + table + "(" + cols.join(",") + ") VALUES(" + cols.map(()=>"?").join(",") + ")");
     if (table === "cut_branches") ctx.db.prepare("DELETE FROM cut_branches WHERE project_id=?").run(id);
     for (const row of rows) {
+      for (const column of unused) delete row[column];
       if (Object.keys(row).length !== cols.length || !cols.every(c => Object.hasOwn(row,c))) throw new Error("The devices use different project formats. Update Scarlet on both.");
       if ("project_id" in row && row.project_id !== m.project || "task_id" in row && !tasks.has(row.task_id) ||
         "media_id" in row && !media.has(row.media_id)) throw new Error("This record belongs to a different project.");
@@ -300,7 +444,7 @@ export function installRows(ctx: Ctx, m: Manifest, ids: Record<string,string>) {
         if (["json","settings","completed_threads","style_guide","result","alignment"].includes(c)) {
           let parsed: unknown;
           try { parsed = JSON.parse(v); } catch { return mapped(v); }
-          return JSON.stringify(portable(parsed));
+          return JSON.stringify(portable(parsed, table === "task_events"));
         }
         return mapped(v);
       };

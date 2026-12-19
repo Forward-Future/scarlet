@@ -288,7 +288,7 @@ Open **⋯ → Export**. Scarlet estimates **1.70 GB** for this 4K cut at **High
 
 ## Run from source
 
-Scarlet is in active early development and builds on **macOS 13+** (Apple Silicon or Intel), **Windows x64**, and **Ubuntu 24.04 x86-64**. [Community source builds](docs/development.md#arch-linux-x86-64-and-aarch64) also support Arch Linux, Omarchy and ARM64 Linux, including Asahi.
+Scarlet is in active early development and builds on **macOS 13.3+** (Apple Silicon or Intel), **Windows x64**, and **Ubuntu 24.04 x86-64**. [Community source builds](docs/development.md#arch-linux-x86-64-and-aarch64) also support Arch Linux, Omarchy and ARM64 Linux, including Asahi.
 
 Install Git, Node.js 22 or 24, pnpm 12.16.1, Rust, and the [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/). On Ubuntu, install the [desktop build and playback dependencies](docs/development.md#ubuntu-2404-x86-64) first.
 

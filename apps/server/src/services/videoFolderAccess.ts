@@ -1,3 +1,5 @@
+import type { Stats } from "node:fs";
+import { link, mkdir, open, rename, stat, unlink } from "node:fs/promises";
 import type { Ctx } from "../context.js";
 
 interface Read {
@@ -89,4 +91,84 @@ export async function boundedVideoAccess<T>(
     signal.addEventListener("abort", cancel, { once: true });
     shared.then(resolve, reject).finally(() => signal.removeEventListener("abort", cancel));
   });
+}
+
+const folderChecks = new Map<string, { since: number; answer: Promise<Stats> }>();
+
+/**
+ * stat, giving up with ETIMEDOUT. On a mapped drive or a mounted share it can go without an answer for minutes. Everyone who
+ * asks meanwhile shares that one check and counts from its start, so a folder holds one file worker and is waited for once.
+ * It takes no slot, so it can run inside a read that has one.
+ */
+export async function statInTime(path: string, timeoutMs: number): Promise<Stats> {
+  let check = folderChecks.get(path);
+  if (!check) {
+    check = { since: performance.now(), answer: stat(path).finally(() => folderChecks.delete(path)) };
+    folderChecks.set(path, check);
+  }
+  const left = Math.max(0, check.since + timeoutMs - performance.now());
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(Object.assign(new Error("The folder didn’t answer in time."), { code: "ETIMEDOUT" })), left);
+  });
+  return Promise.race([check.answer, late]).finally(() => clearTimeout(timer));
+}
+
+/**
+ * What `userFoldersFor` gives, without the system's own folder while its drive doesn't answer. One such drive must not hold
+ * up what is in the home folder.
+ */
+export async function foldersInReach(folders: string[], timeoutMs: number, onError?: (error: unknown, folder: string) => void): Promise<string[]> {
+  const [system, ...home] = folders;
+  if (!home.length) return folders;
+  const error = await statInTime(system!, timeoutMs).then(() => undefined, (e: NodeJS.ErrnoException) => e);
+  if (error?.code !== "ETIMEDOUT") return folders;
+  onError?.(error, system!);
+  return home;
+}
+
+/** Make the first of these folders that can be made. The system's own Videos folder can be on a drive that isn't connected. */
+export async function makeFolder(folders: string[]): Promise<string> {
+  let failure: unknown;
+  for (const folder of folders) {
+    try {
+      await mkdir(folder, { recursive: true });
+      return folder;
+    } catch (error) {
+      failure ??= error;
+    }
+  }
+  throw failure;
+}
+
+/** What link() answers on a drive without hard links, such as exFAT, FAT or some network shares. Windows says EISDIR. */
+const NO_HARD_LINKS = new Set(["ENOTSUP", "EOPNOTSUPP", "EPERM", "ENOSYS", "EXDEV", "EISDIR"]);
+
+/**
+ * Give a finished video the name `path`, never in the place of another file. "linked" leaves its old name for the caller
+ * to remove, and false says that the name is taken. A rename replaces what has the name, so on a drive without hard links
+ * an empty file takes it first: of two videos of one name that arrive together, one has to look for the next name.
+ */
+export async function takeName(video: string, path: string): Promise<"linked" | "moved" | false> {
+  try {
+    await link(video, path);
+    return "linked";
+  } catch (e) {
+    const code = (e as NodeJS.ErrnoException).code ?? "";
+    if (code === "EEXIST") return false;
+    if (!NO_HARD_LINKS.has(code)) throw e;
+  }
+  try {
+    await (await open(path, "wx")).close();
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === "EEXIST") return false;
+    throw e;
+  }
+  try {
+    await rename(video, path);
+  } catch (e) {
+    await unlink(path).catch(() => {});
+    throw e;
+  }
+  return "moved";
 }

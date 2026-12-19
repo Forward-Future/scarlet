@@ -7,7 +7,7 @@
 import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { curvePeak, heardAudio, heardAudioKey, lipSyncStretch, resolveMediaFile, type CropBox, type LipSyncReading } from "@scarlet/render";
+import { curvePeak, heardAudio, heardAudioKey, lipSyncStretch, resolveMediaFileAsync, type CropBox, type LipSyncReading } from "@scarlet/render";
 import type { MediaAsset, TranscriptWord } from "@scarlet/timeline";
 import type { Ctx } from "../context.js";
 import { atomicWriteFile, rememberLast } from "../util.js";
@@ -18,7 +18,7 @@ import { r3, readingIdentity, type VideoMedia } from "./pictureReading.js";
 import { pictureLane, readingDecoder } from "./pictureWork.js";
 
 /** Bump when the measurement changes. Kept stretches are measured again. */
-const LIP_SYNC_VERSION = 4;
+const LIP_SYNC_VERSION = 5;
 /** Seconds either way a stretch looks for the sound's shift. */
 const MAX_SHIFT = 1.5;
 /** Stretches measured by default, and their length: six of 30 s found the same 0.65 s on a 35-minute recording, each 0.6-0.7 s. */
@@ -195,7 +195,7 @@ export async function lipSync(ctx: Ctx, media: VideoMedia, range: { from?: numbe
   if (media.hasAudio === false) throw new Error("This video has no sound of its own to measure against its picture.");
   const duration = media.duration;
   if (!duration || !media.width || !media.height || !media.fps) throw new Error("The recording is still being prepared. Ask again in a moment.");
-  const file = resolveMediaFile(ctx.paths.media(media.projectId), media);
+  const file = await resolveMediaFileAsync(ctx.paths.media(media.projectId), media);
   if (!file) throw new Error("The recording's file is missing.");
   const fps = media.fps, width = media.width, height = media.height;
   const from = Math.max(0, range.from ?? 0), to = Math.min(duration, range.to ?? duration);
@@ -287,7 +287,7 @@ export async function lipSync(ctx: Ctx, media: VideoMedia, range: { from?: numbe
         if (!signal.aborted) ctx.log(`[media] lip-sync ${what} failed after ${humanDuration(performance.now() - began)}: ${clip(error instanceof Error ? error.message : String(error))}`);
         throw error;
       }
-    }), media.projectId, unasked).finally(() => measuring.delete(id));
+    }), media.projectId, () => unasked?.() ? "unasked" : "work").finally(() => measuring.delete(id));
     measuring.set(id, Object.assign(own, { job }));
     return job;
   };

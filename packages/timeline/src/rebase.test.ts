@@ -4,6 +4,7 @@ import {
   assignSpots,
   canApproveSpots,
   changedSpots,
+  clipEnd,
   clipsAt,
   indexClipsAt,
   independentCutSpots,
@@ -11,13 +12,16 @@ import {
   diffTimelines,
   emptyTimeline,
   makeTimeMap,
+  playedAtJoin,
   removedJoins,
   replacedStretches,
   makeMediaClip,
   makeTrack,
   crossfadeJoins,
   pictureSyncOps,
+  splitJoinOps,
   planApply,
+  putBackCut,
   rebaseOp,
   replayOps,
   timelineDuration,
@@ -202,6 +206,44 @@ describe("removedJoins", () => {
   });
 });
 
+describe("playedAtJoin", () => {
+  const whole = timelineFromKeepRanges("p", "m", [{ start: 0, end: 60 }]), footage = { start: 18, end: 28 };
+  const cut = (tl: Timeline, start: number, end: number) => applyOps(tl, [{ op: "rippleDelete", start, end }]);
+  // 20–26 s cut out, and then 2 s more either side.
+  const first = cut(whole, 20, 26), head = cut(first, 18, 22);
+  const either = [{ start: 18, end: 20, from: 18 }, { start: 26, end: 28, from: 20 }];
+
+  it("reads what an earlier version still played where a cut is now, and where it played it", () => {
+    expect(playedAtJoin(head, 18, first, whole, footage)).toEqual({ stretches: either, other: false });
+    expect(playedAtJoin(head, 18, whole, whole, footage)).toEqual({ stretches: [{ ...footage, from: 18 }], other: false });
+    expect(playedAtJoin(head, 18, head, whole, footage)).toEqual({ stretches: [], other: false });
+    // Cut from the start of the video, and from its end.
+    expect(playedAtJoin(cut(whole, 0, 5), 0, cut(whole, 0, 3), whole, { start: 0, end: 5 })).toEqual({ stretches: [{ start: 3, end: 5, from: 0 }], other: false });
+    expect(playedAtJoin(cut(whole, 50, 60), 50, cut(whole, 55, 60), whole, { start: 50, end: 60 })).toEqual({ stretches: [{ start: 50, end: 55, from: 50 }], other: false });
+    // A cut made shorter since: the earlier version didn't play all of the shot before it.
+    expect(playedAtJoin(timelineFromKeepRanges("p", "m", [{ start: 0, end: 22 }, { start: 28, end: 60 }]), 22, first, whole, { start: 22, end: 28 }))
+      .toEqual({ stretches: [{ start: 26, end: 28, from: 20 }], other: false });
+  });
+
+  it("leaves out the same words elsewhere, a layer over them and a recording that plays straight through", () => {
+    const again = (tl: Timeline): Timeline => ({ ...tl, tracks: tl.tracks.map((t, i) => i ? t
+      : { ...t, clips: [...t.clips, makeMediaClip("m", 15, 30, timelineDuration(tl), { id: "again" })] }) });
+    expect(playedAtJoin(again(head), 18, again(first), again(whole), footage)).toEqual({ stretches: either, other: false });
+    const charted = { ...whole, tracks: [...whole.tracks, { ...makeTrack("video", "Charts", "v9"), clips: [makeMediaClip("chart", 0, 2, 18.5, { volume: 0 })] }] };
+    expect(playedAtJoin(head, 18, first, charted, footage)).toEqual({ stretches: either, other: false });
+    const through = (tl: Timeline): Timeline => ({ ...tl, tracks: [{ ...makeTrack("video", "Screen", "v0"),
+      clips: [makeMediaClip("screen", 0, timelineDuration(tl), 0, { volume: 0 })] }, ...tl.tracks] });
+    expect(playedAtJoin(through(head), 18, through(first), through(whole), footage)).toEqual({ stretches: either, other: false });
+  });
+
+  it("says when something the footage doesn't have was there too", () => {
+    for (const card of [makeMediaClip("card", 0, 2, 20, { volume: 0 }), { id: "card", kind: "color" as const, color: "#000000", timelineIn: 20, timelineOut: 22, enabled: true }]) {
+      const carded = applyOps(first, [{ op: "rippleInsertGap", at: 20, duration: 2 }, { op: "addClip", trackId: "v1", clip: card }]);
+      expect(playedAtJoin(cut(carded, 18, 24), 18, carded, whole, footage), card.kind).toEqual({ stretches: [either[0], { ...either[1], from: 22 }], other: true });
+    }
+  });
+});
+
 describe("replacedStretches", () => {
   it("finds a take put in place of another, with the stretch it replaced, and not footage put back or trimmed", () => {
     const first = timelineFromKeepRanges("p", "m", [{ start: 10, end: 18 }, { start: 30, end: 100 }]);
@@ -246,6 +288,34 @@ describe("makeTimeMap", () => {
     expect(map(5.5)).toBeNull(); // inside the cut: gone
     const back = makeTimeMap(after, before);
     close(back(9), 10);
+  });
+
+  it("doesn't take footage that was cut for another place the same recording plays", () => {
+    // One take, with the same whoosh at 10 s and at 40 s.
+    const before = timelineFromKeepRanges(P, "m1", [{ start: 0, end: 60 }]);
+    before.tracks.push({ ...makeTrack("audio", "Sounds"), clips: [makeMediaClip("whoosh", 0, 2, 10, { id: "one" }), makeMediaClip("whoosh", 0, 2, 40, { id: "two" })] });
+    const second = makeTimeMap(before, applyOps(before, [{ op: "rippleDelete", start: 39, end: 43 }]));
+    expect(second(41)).toBeNull();
+    close(second(11), 11);
+    const first = makeTimeMap(before, applyOps(before, [{ op: "rippleDelete", start: 9, end: 13 }]));
+    expect(first(11)).toBeNull();
+    close(first(41), 37);
+  });
+
+  it("finds the end of a shot's footage where the next clip of the same shot begins", () => {
+    const shots = (...pieces: Array<[id: string, start: number, end: number]>) => {
+      const tl = timelineFromKeepRanges(P, "m1", [{ start: 0, end: 60 }]);
+      tl.tracks[0]!.clips = pieces.map(([id, start, end]) => makeMediaClip("m1", start, end, start, { id }));
+      return tl;
+    };
+    // The piece in the middle has a name of its own, and its footage is the last clip's on the other video.
+    const map = makeTimeMap(shots(["start", 0, 30], ["back", 30, 34], ["rest", 34, 60]), shots(["start", 0, 30], ["rest", 30, 60]));
+    expect([map(30, "right"), map(32), map(34, "left"), map(34, "right"), map(40)]).toEqual([30, 32, 34, 34, 40]);
+    // Between frames as well, less than half a frame inside either edge of that piece.
+    const pieces = shots(["start", 0, 8], ["back", 8, 10], ["rest", 10, 60]);
+    const [before, after] = [makeTimeMap(pieces, shots(["start", 0, 60])), makeTimeMap(pieces, shots(["start", 0, 8], ["rest", 8, 60]))];
+    expect([8, 8.005, 8.016, 8.02].map(t => before(t, "left"))).toEqual([8, 8.005, 8.016, 8.02]);
+    expect([9.98, 9.984, 9.995, 10].map(t => after(t, "right"))).toEqual([9.98, 9.984, 9.995, 10]);
   });
 
   it("stays anchored to the dialogue clock after a lip-sync picture shift, including across crossfaded clip edges", () => {
@@ -419,6 +489,55 @@ describe("changedSpots", () => {
     expect(spots[0]!.before.end).toBeCloseTo(6.5, 5);
   });
 
+  it.each([
+    ["the whole cut", [{ start: 0, end: 20 }], 8],
+    ["its start, so the shot before it runs on", [{ start: 0, end: 5.8 }, { start: 8, end: 20 }], 5.8],
+    ["its end, so the shot after it starts sooner", [{ start: 0, end: 5 }, { start: 7.2, end: 20 }], 5.8],
+    ["the footage as shots of its own", [0, 5, 6, 7, 8].map((start, i, all) => ({ start, end: all[i + 1] ?? 20 })), 8],
+  ])("reports footage put back at a cut where it plays, with the join it came back to as 'before': %s", (_what, keep, end) => {
+    const spots = changedSpots(timelineFromKeepRanges(P, "m1", [{ start: 0, end: 5 }, { start: 8, end: 20 }]), timelineFromKeepRanges(P, "m1", keep));
+    expect(spots).toHaveLength(1);
+    close(spots[0]!.after.start, 5);
+    close(spots[0]!.after.end, end);
+    close(spots[0]!.before.start, 5);
+    close(spots[0]!.before.end, 5);
+  });
+
+  it("places another recording in the middle of the shot it took the place of, and an outro where the video ended", () => {
+    const keep = [{ start: 0, end: 4 }, { start: 20, end: 26 }, { start: 40, end: 48 }];
+    const cut = timelineFromKeepRanges(P, "m1", keep);
+    for (const [i, middle] of [2, 7, 14].entries()) for (const longer of [0, 5]) {
+      const swapped = timelineFromKeepRanges(P, "m1", keep.map((r, j) => j === i ? { ...r, end: r.end + longer } : r));
+      Object.assign(swapped.tracks[0]!.clips[i]!, { mediaId: "m2" });
+      const spots = changedSpots(cut, swapped);
+      expect(spots).toHaveLength(1);
+      close(spots[0]!.before.start, middle - 1 / 60);
+      close(spots[0]!.before.end, middle + 1 / 60);
+    }
+    const outro = applyOps(cut, [{ op: "addClip", trackId: cut.tracks[0]!.id, clip: makeMediaClip("m2", 0, 5, 18) }]);
+    expect(changedSpots(cut, outro).map(s => s.before)).toEqual([{ start: 18, end: 18 }]);
+  });
+
+  it.each([24, 29.97, 30, 59.94, 60])("finds a single frame put back at %s fps", (fps) => {
+    const at = (frame: number) => frame / fps;
+    const cut = (start: number, end: number) => timelineFromKeepRanges(P, "m1", [{ start: 0, end: at(start) }, { start: at(end), end: at(300) }]);
+    for (const nudged of [cut(101, 110), cut(100, 109)]) {
+      const { spots } = diffTimelines(cut(100, 110), nudged, fps);
+      expect(spots).toHaveLength(1);
+      close(spots[0]!.after.start, at(100));
+      close(spots[0]!.after.end, at(101));
+      close(spots[0]!.before.start, at(100));
+      close(spots[0]!.before.end, at(100));
+    }
+  });
+
+  it.each([["J", -0.4, 25, 26], ["L", 0.4, 5, 6]] as const)("reads a cut in a shot beside a %s cut as only that cut", (_name, shift, start, end) => {
+    const media: MediaAsset[] = [{ id: "m1", kind: "video", name: "Cam", path: "cam.mp4", duration: 100, hasAudio: true }];
+    const talk = timelineFromKeepRanges(P, "m1", [{ start: 0, end: 20 }, { start: 30, end: 90 }]);
+    const before = applyOps(talk, splitJoinOps(talk, media, 30, [{ clipId: talk.tracks[0]!.clips[1]!.id, shift }]).ops);
+    expect(changedSpots(before, applyOps(before, [{ op: "rippleDelete", start, end }]))).toEqual([{ before: { start, end }, after: { start, end: start } }]);
+  });
+
   it("limits a fade-in change to the fade itself", () => {
     const before = take();
     const id = before.tracks[0]!.clips[0]!.id;
@@ -570,6 +689,113 @@ describe("parallel changes", () => {
     const to = applyOps(base, overlapping);
     const plan = planApply({ from: base, to, head, ops: overlapping, changeRanges: diffTimelines(base, to).ranges });
     expect(plan.kind).toBe("conflict");
+  });
+
+  it("carries an edit beside footage put back since, and sends back one across it or that puts it back too", () => {
+    const base = timelineFromKeepRanges(P, "m1", [{ start: 0, end: 5 }, { start: 8, end: 20 }]);
+    let head = take();
+    const land = (...ops: TimelineOp[]) => {
+      const to = applyOps(base, ops);
+      const plan = planApply({ from: base, to, head, ops, changeRanges: diffTimelines(base, to).ranges });
+      return plan.kind === "conflict" ? plan.kind : plan.timeline.tracks.flatMap(t => t.clips.map(c => c.kind === "media" && [c.mediaId, c.timelineIn, c.sourceIn, c.sourceOut]));
+    };
+    const cut = (start: number, end: number): TimelineOp => ({ op: "rippleDelete", start, end });
+    const laid = (at: number, seconds: number, id = "broll"): TimelineOp => ({ op: "addTrack", track: { ...makeTrack("video", id, id), clips: [makeMediaClip("m2", 0, seconds, at)] } });
+    expect(land(cut(5, 6))).toEqual([["m1", 0, 0, 8], ["m1", 8, 9, 20]]);
+    expect(land(cut(4, 5))).toEqual([["m1", 0, 0, 4], ["m1", 4, 5, 20]]);
+    expect(land(laid(4, 1))).toEqual([["m1", 0, 0, 20], ["m2", 4, 0, 1]]);
+    expect(land(laid(6, 1))).toEqual([["m1", 0, 0, 20], ["m2", 9, 0, 1]]);
+    expect(land(cut(4, 6))).toBe("conflict");
+    expect(land(laid(4, 2))).toBe("conflict");
+    expect(land({ op: "rippleInsertGap", at: 5, duration: 3 }, { op: "addClip", trackId: base.tracks[0]!.id, clip: makeMediaClip("m1", 5, 8, 5) })).toBe("conflict");
+    // A graphic laid since just after the join doesn't make what is between them changed.
+    head = applyOps(head, [laid(8.3, 1, "graphic")]);
+    expect(land(laid(4, 1))).toEqual([["m1", 0, 0, 20], ["m2", 8.3, 0, 1], ["m2", 4, 0, 1]]);
+  });
+
+  describe("footage one edit puts in where another changed the video", () => {
+    const blur = (clipId: string): TimelineOp => ({ op: "updateClip", clipId, patch: { effects: [{ type: "blur", params: {} }] } });
+    const pause = (at = 5, duration = 3): TimelineOp => ({ op: "rippleInsertGap", at, duration });
+    const card = (tl: Timeline, at = 5): TimelineOp[] => [pause(at), { op: "addClip", trackId: tl.tracks[0]!.id, clip: makeMediaClip("card", 0, 3, at, { id: "card" }) }];
+    const land = (base: Timeline, ops: TimelineOp[], since: TimelineOp[] | Timeline) => {
+      const to = applyOps(base, ops), head = Array.isArray(since) ? applyOps(base, since) : since;
+      const plan = planApply({ from: base, to, head, ops, changeRanges: diffTimelines(base, to).ranges });
+      return plan.kind === "conflict" ? plan.reason : plan.timeline.tracks.flatMap(t => t.clips.map(c =>
+        c.kind === "media" ? [c.id, c.timelineIn, c.sourceIn, c.sourceOut, c.effects.length] : [c.id, c.timelineIn, clipEnd(c), c.enabled]));
+    };
+    const sentBack = expect.stringContaining("overlaps with a change approved since");
+    /** One take, with b-roll over 4–8 s of it. */
+    const shot = () => {
+      const tl = take();
+      tl.tracks[0]!.clips[0]!.id = "take";
+      tl.tracks.push({ ...makeTrack("video", "B-roll", "broll"), clips: [makeMediaClip("m2", 0, 4, 4, { id: "over" })] });
+      return tl;
+    };
+    /** Two shots of it, with 3 s cut between them at 5 s. */
+    const shots = () => {
+      const tl = timelineFromKeepRanges(P, "m1", [{ start: 0, end: 5 }, { start: 8, end: 20 }]);
+      tl.tracks[0]!.clips.forEach((c, i) => { c.id = ["first", "second"][i]!; });
+      return tl;
+    };
+    const looks = [blur("first"), blur("second")];
+    const putBack = (seconds: number): TimelineOp[] => [pause(5, seconds), { op: "updateClip", clipId: "first", patch: { sourceOut: 5 + seconds } }];
+
+    it.each<[string, TimelineOp]>([
+      ["a look on the shot", blur("take")],
+      ["b-roll turned off", { op: "updateClip", clipId: "over", patch: { enabled: false } }],
+      ["b-roll taken out", { op: "removeClip", clipId: "over" }],
+      ["b-roll moved", { op: "moveClip", clipId: "over", timelineIn: 12 }],
+    ])("sends back an edit to a clip it split, as only the first piece keeps the id: %s", (_what, op) => {
+      for (const since of [card(shot()), [pause()]]) expect(land(shot(), [op], since)).toEqual(sentBack);
+    });
+
+    it("sends back b-roll moved over it", () => {
+      expect(land(shot(), [{ op: "moveClip", clipId: "over", timelineIn: 12 }], card(shot(), 14))).toEqual(sentBack);
+    });
+
+    it("takes an edit to the shots either side of it, and to a clip that runs on over it", () => {
+      expect(land(shots(), looks, card(shots()))).toEqual([["first", 0, 0, 5, 1], ["card", 5, 0, 3, 0], ["second", 8, 8, 20, 1]]);
+      expect(land(shots(), looks, putBack(0.8))).toEqual([["first", 0, 0, 5.8, 1], ["second", 5.8, 8, 20, 1]]);
+      const backed = shots();
+      backed.tracks.unshift({ ...makeTrack("video", "Background", "back"), clips: [{ id: "back", kind: "color", color: "#000000", timelineIn: 0, timelineOut: 17, opacity: 1, enabled: true }] });
+      expect(land(backed, [{ op: "updateClip", clipId: "back", patch: { enabled: false } }], putBackCut(backed, 5, 3, 30)!)).toEqual([["back", 0, 20, false], ["first", 0, 0, 20, 0]]);
+    });
+
+    it("goes into a shot that changed since, or where two titles play over each other", () => {
+      expect(land(shots(), putBack(3), looks)).toEqual([["first", 0, 0, 8, 1], ["second", 8, 8, 20, 1]]);
+      const titled = shots();
+      titled.tracks.push({ ...makeTrack("video", "Titles", "titles"), clips: [[9, 13], [11, 15]].map(([timelineIn, timelineOut], i) =>
+        ({ id: `title${i}`, kind: "color", color: "#000000", timelineIn: timelineIn!, timelineOut: timelineOut!, opacity: 1, enabled: true })) });
+      expect(land(titled, card(titled, 12), [{ op: "rippleDelete", start: 6, end: 7 }])).toEqual(expect.arrayContaining([["card", 11, 0, 3, 0], ["title0", 8, 11, true], ["title1", 10, 11, true]]));
+      // The cut leaves the rest of the shot under another id.
+      expect(land(shots(), card(shots(), 10), [blur("second"), { op: "rippleDelete", start: 6, end: 7 }])).toEqual([
+        ["first", 0, 0, 5, 0], ["second", 5, 8, 9, 1], [expect.any(String), 6, 10, 13, 1], ["card", 9, 0, 3, 0], [expect.any(String), 12, 13, 20, 1]]);
+    });
+
+    it("is sent back where it would leave a hole in music added since", () => {
+      const music: TimelineOp = { op: "addTrack", track: { ...makeTrack("audio", "Music", "music"), clips: [makeMediaClip("song", 0, 17, 0, { id: "bed" })] } };
+      for (const ops of [card(shots()), putBack(3)]) expect(land(shots(), ops, [music])).toEqual(sentBack);
+    });
+
+    it("is sent back where something else was put in since, also beside another change or in place of the end of a shot", () => {
+      const colour = (tl: Timeline): TimelineOp[] => [pause(5, 2), { op: "addClip", trackId: tl.tracks[0]!.id, clip: { id: "plain", kind: "color", color: "#000000", timelineIn: 5, timelineOut: 7, opacity: 1, enabled: true } }];
+      const instead = (start: number, end: number): TimelineOp[] => [{ op: "rippleDelete", start, end }, ...card(shots(), start)];
+      const theirs = [pause(5, 2), { op: "addClip" as const, trackId: shots().tracks[0]!.id, clip: makeMediaClip("title", 0, 2, 5, { id: "title" }) }];
+      for (const [mine, since] of [
+        [[...card(shots()), blur("first")], theirs], [[...card(shots()), blur("second")], theirs], [[...colour(shots()), blur("first")], theirs],
+        [card(shots()), [...theirs, blur("first")]], [card(shots()), [...putBack(1), blur("second")]], [[...card(shots()), blur("second")], putBack(1)],
+        [instead(4, 5), theirs], [instead(5, 6), theirs], [instead(5, 6), putBack(1)],
+      ] as const) expect(land(shots(), [...mine], [...since])).toEqual(sentBack);
+      const covered = shots(), moves: TimelineOp[] = [{ op: "moveClip", clipId: "over", trackId: covered.tracks[0]!.id, timelineIn: 5 }, { op: "updateClip", clipId: "over", patch: { timelineIn: 5 } }];
+      covered.tracks[0]!.clips.push(makeMediaClip("m2", 0, 2, 17, { id: "over" }));
+      for (const move of moves) expect(land(covered, [pause(5, 2), move, blur("first")], theirs)).toEqual(sentBack);
+    });
+
+    it("sends back an edit to a shot that plays another recording since, and takes one to the shot beside it", () => {
+      const swap: TimelineOp = { op: "updateClip", clipId: "second", patch: { mediaId: "m2" } };
+      expect(land(shots(), [blur("second")], [swap])).toEqual(sentBack);
+      expect(land(shots(), [blur("first")], [swap])).toEqual([["first", 0, 0, 5, 1], ["second", 5, 8, 20, 0]]);
+    });
   });
 
   it("refuses a clip trim when a cut approved since split that clip", () => {
@@ -1197,6 +1423,18 @@ describe("parallel clip properties", () => {
     });
   });
 
+  it("carries a word retimed to before its caption's start no earlier than the start of the video", () => {
+    const words = [{ text: "hello", start: 5.5, end: 5.6 }, { text: "there", start: 5.6, end: 6 }];
+    const base = applyOps(scene(), [update("line", { timelineIn: 5.5, text: "hello there", words })]);
+    // The opening goes up to a moment before the caption, while the correction to its first word waits.
+    const head = applyOps(base, [{ op: "rippleDelete", start: 0, end: 5.25 }]);
+    const plan = approve(base, head, [update("line", { words: [{ ...words[0], start: 5.1 }, words[1]] })]);
+    expect(plan.kind === "conflict" ? plan.reason : plan.kind).toBe("rebased");
+    if (plan.kind === "rebased") expect(plan.timeline.tracks[2]!.clips[0]).toMatchObject({
+      timelineIn: 0.25, words: [{ text: "hello", start: 0, end: expect.closeTo(0.35, 9) }, { text: "there", start: expect.closeTo(0.35, 9), end: 0.75 }],
+    });
+  });
+
   it("carries word timings with a caption that is retimed too, after an earlier cut", () => {
     const base = scene();
     const head = applyOps(base, [{ op: "rippleDelete", start: 0, end: 1 }]);
@@ -1476,22 +1714,21 @@ it("reviews word timing changes for highlighted captions and ignores a ripple th
   expect(diffTimelines(base, shifted).ranges).toEqual([{ start: 1, end: 1 }]);
 });
 
-it("keeps independently selectable cuts through generated splits and declines ambiguous repeated footage", () => {
+it("keeps independently selectable cuts through generated splits, also where the same footage plays again later", () => {
   const ops: TimelineOp[] = [
     { op: "rippleDelete", start: 2, end: 3 },
     { op: "rippleDelete", start: 11, end: 12 },
   ];
-  const base = take();
-  const to = applyOps(base, ops);
-  const changeRanges = diffTimelines(base, to).ranges;
-  const owners = assignSpots(base, ops, changeRanges);
-  expect(owners).toEqual([0, 1]);
-  for (const [i, start] of [2, 12].entries()) {
-    const plan = planApply({ from: base, to, head: base, ops, changeRanges, spots: [i] }, owners);
-    expect(plan).toMatchObject({ kind: "partial", timeline: { tracks: [{ clips: [
-      { sourceIn: 0, sourceOut: start }, { sourceIn: start + 1, sourceOut: 20 },
-    ] }, { clips: [] }] } });
+  for (const base of [take(), timelineFromKeepRanges(P, "m1", [{ start: 0, end: 20 }, { start: 0, end: 20 }])]) {
+    const to = applyOps(base, ops);
+    const changeRanges = diffTimelines(base, to).ranges;
+    const owners = assignSpots(base, ops, changeRanges);
+    expect(owners).toEqual([0, 1]);
+    for (const [i, start] of [2, 12].entries()) {
+      const plan = planApply({ from: base, to, head: base, ops, changeRanges, spots: [i] }, owners);
+      expect(plan).toMatchObject({ kind: "partial", timeline: { tracks: [{ clips: [
+        { sourceIn: 0, sourceOut: start }, { sourceIn: start + 1, sourceOut: 20 }, ...base.tracks[0]!.clips.slice(1).map(() => ({ sourceIn: 0, sourceOut: 20 })),
+      ] }, { clips: [] }] } });
+    }
   }
-  const repeated = timelineFromKeepRanges(P, "m1", [{ start: 0, end: 20 }, { start: 0, end: 20 }]);
-  expect(assignSpots(repeated, ops, diffTimelines(repeated, applyOps(repeated, ops)).ranges)).toBeNull();
 });

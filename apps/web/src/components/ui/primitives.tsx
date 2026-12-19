@@ -1,5 +1,6 @@
 import { PageCovered } from "../../lib/pageVisibility";
 import { useContext, useEffect, useLayoutEffect, useId, useRef, useState, type ComponentPropsWithoutRef, type ReactNode } from "react";
+import { isComposing } from "../../lib/composing";
 import { canMove } from "../../lib/motion";
 import { errorMessage } from "../../lib/requestError";
 import { ReportLink } from "../shell/ReportLink";
@@ -151,7 +152,7 @@ export function DialogSurface({ children, onDismiss, focusSelf, modal = true, di
     if (modal || covered) return;
     const dialog = ref.current!;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key !== "Escape" || e.defaultPrevented || e.isComposing || e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return;
+      if (e.key !== "Escape" || e.defaultPrevented || isComposing(e) || e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return;
       if ([...document.querySelectorAll("dialog[open]")].some(d => d !== dialog)) return;
       if (dialog.querySelector('[role="listbox"], [data-escape-owner]') || document.querySelector("[data-escape-owner]")) return;
       e.preventDefault();

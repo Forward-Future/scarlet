@@ -1023,6 +1023,18 @@ it("shuttles forward (1×, 2×, 4×), rewinds with muted stepping (−1×, −2�
   }
 });
 
+it("gives a source put in while the shuttle runs the shuttle's speed, and the chosen speed back after it", () => {
+  player.setRate(1.25);
+  for (const speed of [1, 2, 4]) {
+    player.shuttleForward();
+    // A new source puts the speed back to the element's default, as when a raw clip moves to the fast stream above 2×.
+    video.playbackRate = video.defaultPlaybackRate;
+    expect([usePlayerStore.getState().shuttleRate, video.playbackRate]).toEqual([speed, speed]);
+  }
+  player.shuttleStop();
+  expect([video.playbackRate, video.defaultPlaybackRate]).toEqual([1.25, 1.25]);
+});
+
 it("seeks to the listen's start without auto-playing when audition opens paused, then plays normally on Play", () => {
   player.seek(2, true);
   const playSpy = vi.spyOn(player, "play");
@@ -1141,14 +1153,22 @@ it("keeps the forward shuttle's speed when a raw file's prepared section ends an
   player.shuttleForward();
   expect(usePlayerStore.getState().shuttleRate).toBe(2);
   expect(video.playbackRate).toBe(2);
+  // An element that plays out is paused and ended at once, and says `pause` before `ended`.
+  const playOut = () => {
+    const paused = vi.spyOn(video, "paused", "get").mockReturnValue(true), ended = vi.spyOn(video, "ended", "get").mockReturnValue(true);
+    video.dispatchEvent(new Event("pause"));
+    video.dispatchEvent(new Event("ended"));
+    paused.mockRestore();
+    ended.mockRestore();
+  };
   // The section ends: the stream carries on in the next one.
-  video.dispatchEvent(new Event("ended"));
+  playOut();
   expect(usePlayerStore.getState().shuttleRate).toBe(2);
   expect(video.playbackRate).toBe(2);
   expect(usePlayerStore.getState().playing).toBe(true);
   // The real end of the file stops it as before.
   carries = false;
-  video.dispatchEvent(new Event("ended"));
+  playOut();
   expect(usePlayerStore.getState().shuttleRate).toBe(0);
   expect(usePlayerStore.getState().playing).toBe(false);
 });

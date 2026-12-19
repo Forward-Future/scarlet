@@ -1,8 +1,8 @@
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
-import { fileInDirectory } from "@scarlet/render";
+import { fileInDirectoryAsync, resolveFfprobe } from "@scarlet/render";
 import { createProject, type MediaAsset, type Transcript } from "@scarlet/timeline";
 import { createApp, type ScarletApp } from "../app.js";
 import { ffmpeg } from "../render/ffmpeg.js";
@@ -70,6 +70,19 @@ it("names a recorder's three synchronized streams, and finds nothing to compare 
   await expect(sourceLabels(join(media, "broken.mka"), never)).rejects.toThrow(/exited with code/);
 });
 
+it.skipIf(process.platform === "win32")("names them with an FFprobe installed while Scarlet is open", async () => {
+  const installed = join(directory, "ffprobe");
+  writeFileSync(installed, `#!/bin/sh\necho used >> "$0.log"\nexec "${resolveFfprobe()}" "$@"\n`, { mode: 0o755 });
+  writeFileSync(`${installed}.log`, "");
+  vi.stubEnv("SCARLET_FFPROBE", installed);
+  try {
+    expect(await sourceLabels(join(workspace.ctx.paths.media(projectId), "podcast.mka"), never)).toEqual(["Host mic", "Track 2", "Guest"]);
+  } finally {
+    vi.unstubAllEnvs();
+  }
+  expect(readFileSync(`${installed}.log`, "utf8")).toBe("used\n");
+});
+
 it("finds which stream is the mix of the other two from the recording itself", async () => {
   const file = join(workspace.ctx.paths.media(projectId), "podcast.mka");
   const whole = await readSourceEnergy(file, 0, 3, never);
@@ -101,7 +114,7 @@ it("marks each word of a transcript page with the microphone it came from, and l
 });
 
 it("reads a window's levels once for every reader that asks for it, as a decode of that window reads them", async () => {
-  const file = fileInDirectory(workspace.ctx.paths.media(projectId), "podcast.mka")!;
+  const file = (await fileInDirectoryAsync(workspace.ctx.paths.media(projectId), "podcast.mka"))!;
   const decode = vi.spyOn(sources, "readSourceEnergy");
   const probe = vi.spyOn(sources, "sourceLabels");
   try {

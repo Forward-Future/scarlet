@@ -3,6 +3,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { SavedLut } from "@scarlet/shared";
 import { api } from "../lib/client";
 import { useAttachmentsStore } from "./attachments";
+import { draftOwnerKey } from "./draftParts";
 import { useLutsStore } from "./luts";
 import { useUiStore } from "./ui";
 
@@ -57,6 +58,28 @@ it.each(["remove", "switch drafts"])("does not insert a pending LUT after %s", a
     expect(useLutsStore.getState().luts).toContainEqual(lut);
   } finally {
     useUiStore.setState({ focusComposer: focus });
+    box.openDraft(null);
+  }
+});
+
+it("names a pending LUT in the draft its message was moved to", async () => {
+  let finish!: (value: { lut: SavedLut }) => void;
+  vi.spyOn(api, "importLut").mockReturnValue(new Promise(resolve => { finish = resolve; }));
+  const box = useUiStore.getState();
+  box.openDraft("first");
+  const { add, move, settled } = useAttachmentsStore.getState();
+  add("first", [{ path: "/fixture/color.cube" }]);
+  const done = settled("first");
+  const reply = draftOwnerKey("first", "reply");
+  box.openDraft("first", "reply");
+  move("first", reply);
+  box.setAgentDraft("Grade it with the");
+  try {
+    finish({ lut });
+    await done;
+    expect(useUiStore.getState().agentDraft).toBe('Grade it with the "Sony S Log3 to 709" LUT ');
+    expect(useAttachmentsStore.getState().byProject[reply]).toEqual([]);
+  } finally {
     box.openDraft(null);
   }
 });

@@ -2,10 +2,10 @@
  * Level-correlation join finder for retakes that begin on the same word the
  * first take broke off after, with no quiet gap before the first delivery.
  */
-import { clipDuration, sourceToTimeline, timelineToSource, type MediaClip, type Project, type TimeRange, type Timeline } from "@scarlet/timeline";
+import { clipDuration, frameAligned, sourceToTimeline, timelineToSource, type MediaClip, type Project, type TimeRange, type Timeline } from "@scarlet/timeline";
 import { normalizeTranscriptToken } from "@scarlet/shared";
 import { isTag, round2, round3 } from "./analysis.js";
-import { dialogueAudioStream, gaps, levelBars, pageAt, pageReaches, plain, wordMargin, type JoinPage, type Word } from "./dialogue-acoustics.js";
+import { clipAudioStream, gaps, levelBars, pageAt, pageReaches, plain, wordMargin, type JoinPage, type Word } from "./dialogue-acoustics.js";
 import { dialogueClips } from "./dialogue-kept-words.js";
 
 /** Two deliveries of one word match on their sound when their levels follow each other at least this closely (Pearson r). */
@@ -35,6 +35,8 @@ export interface SameWordJoin extends TimeRange {
    * delivery with no pause and the range's own end left the last removed word still sounding.
    */
   endMoved?: number;
+  /** With `endMoved`: that last removed word, when a cut that keeps the range's own end plays more of it than a save's rounding could leave. */
+  leavesEndOf?: string;
 }
 
 /**
@@ -53,7 +55,7 @@ export interface SameWordJoin extends TimeRange {
  * don't match.
  */
 export function sameWordJoin(tl: Timeline, project: Pick<Project, "media" | "settings">, range: TimeRange, pages: JoinPage[]): SameWordJoin | undefined {
-  const { clips, streams } = dialogueClips(tl, project);
+  const { clips, assets } = dialogueClips(tl, project);
   const clipAt = (at: number) => {
     const found = clips.filter(c => c.timelineIn + 1e-6 < at && at < c.timelineIn + clipDuration(c) - 1e-6);
     // One recording at one source second: several mics would each need their own match.
@@ -62,8 +64,8 @@ export function sameWordJoin(tl: Timeline, project: Pick<Project, "media" | "set
   };
   const out = clipAt(range.start), back = clipAt(range.end);
   if (!out || !back || out.mediaId !== back.mediaId || Math.abs((out.speed ?? 1) - 1) > 1e-6 || Math.abs((back.speed ?? 1) - 1) > 1e-6) return;
-  const stream = dialogueAudioStream(out) ?? streams.get(out.mediaId);
-  if ((dialogueAudioStream(back) ?? streams.get(back.mediaId)) !== stream) return;
+  const asset = assets.get(out.mediaId), stream = clipAudioStream(out, asset);
+  if (stream === undefined || clipAudioStream(back, asset) !== stream) return;
   const tS = timelineToSource(out, range.start), tE = timelineToSource(back, range.end);
   const page = [tS, tE].map(t => pageAt(pages, out.mediaId, stream, t)).find(p => p?.levels && pageReaches(p, tS - .3) && pageReaches(p, tE + .5));
   const levels = page?.levels;
@@ -142,13 +144,21 @@ export function sameWordJoin(tl: Timeline, project: Pick<Project, "media" | "set
   // reading counts as the delivery that stays is cut: an end one frame past the transcript's start was refused as
   // reaching the take the pass chose to keep.
   const lastRemoved = words.filter(w => middle(w) > tS && middle(w) <= tE).at(-1);
-  let sounding = matchStart;
-  while (sounding > index(tE) && db[sounding - 1]! > dipBar) sounding--;
-  const runsIn = !!lastRemoved && lastRemoved.end >= second.start - wordMargin && (matchStart - sounding) * step > SOFT_START;
+  const soundsFrom = (t: number) => {
+    let sounding = matchStart;
+    while (sounding > index(t) && db[sounding - 1]! > dipBar) sounding--;
+    return (matchStart - sounding) * step;
+  };
+  const runsIn = !!lastRemoved && lastRemoved.end >= second.start - wordMargin && soundsFrom(tE) > SOFT_START;
   const resumes = Math.floor(sourceToTimeline(back, Math.min(from + matchStart * step, second.start)) * fps + 1e-6) / fps;
   const end = runsIn && resumes > range.end ? resumes : range.end;
   if (source >= middle(first) || source <= out.sourceIn || end - start < 2 / fps) return;
+  // Kept, the range's own end goes on a frame, up to one further into the word. It is judged there, so a cut reads the
+  // same before and after its save, and what that rounding alone could leave doesn't count.
+  const kept = frameAligned(range, fps).end;
+  const leaves = end !== range.end && end - kept > wordMargin + 1 / fps && soundsFrom(timelineToSource(back, kept)) > SOFT_START + 1 / fps + step;
   const span = (clip: MediaClip, w: Word) => ({ start: round3(sourceToTimeline(clip, w.start)), end: round3(sourceToTimeline(clip, w.end)) });
   return { start, end, word: plain(second), first: span(out, first), second: span(back, second), lag: round3(lag), match: round2(match),
-    ...(takesFirst && { takesFirst: before.slice(-repeated).map(plain).join(" ") }), ...(end !== range.end && { endMoved: round3(end - range.end) }) };
+    ...(takesFirst && { takesFirst: before.slice(-repeated).map(plain).join(" ") }), ...(end !== range.end && { endMoved: round3(end - range.end) }),
+    ...(lastRemoved && leaves && { leavesEndOf: plain(lastRemoved) }) };
 }

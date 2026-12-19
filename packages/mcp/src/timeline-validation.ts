@@ -3,13 +3,18 @@ import {
   Clip,
   clipDuration,
   clipEnd,
+  EFFECT_NAMES,
+  MaskKeyframePatch,
   ProposedOp,
+  stableStringify,
   type LouderDoubledSound,
+  type MaskShape,
+  type MediaAsset,
   type MediaClip,
   type Timeline,
 } from "@scarlet/timeline";
 import { audibleClipsByTrack, audibleMediaClips } from "./analysis.js";
-import { dialogueAudioStream } from "./dialogue-join.js";
+import { clipWordStream } from "./dialogue-join.js";
 import { unreadFields } from "./mcp-schema.js";
 import { DIP_DEFAULTS } from "./music-dips.js";
 
@@ -21,20 +26,20 @@ import { DIP_DEFAULTS } from "./music-dips.js";
  * Whatever made the edge counts: a ripple, a trimmed or added clip, a whole new timeline. A pass that built its
  * video from added clips skipped every edge check there was, and a revision that trimmed one clip by a frame did too.
  */
-export function newClipEdges(before: Timeline | null, next: Timeline, media: ReadonlyArray<{ id: string; duration?: number }>):
+export function newClipEdges(before: Timeline | null, next: Timeline, media: ReadonlyArray<Pick<MediaAsset, "id" | "duration" | "audioTrack" | "audioStreams">>):
   Array<{ clipId: string; mediaId: string; stream?: number; side: "in" | "out"; source: number }> {
   const old = before ? audibleMediaClips(before) : [];
   const seen = new Set<string>();
   const edges: ReturnType<typeof newClipEdges> = [];
   const clips = audibleClipsByTrack(next).flat();
   for (const clip of clips) {
-    const length = media.find(m => m.id === clip.mediaId)?.duration, stream = dialogueAudioStream(clip), ends = clip.timelineIn + clipDuration(clip);
+    const asset = media.find(m => m.id === clip.mediaId), length = asset?.duration, stream = clipWordStream(clip, asset), ends = clip.timelineIn + clipDuration(clip);
     for (const [side, source] of [["in", clip.sourceIn], ["out", clip.sourceOut]] as const) {
       const key = `${clip.mediaId}/${stream ?? ""}/${side}/${source.toFixed(3)}`;
       if (seen.has(key)) continue;
       if (source < .05 || (length !== undefined && source > length - .05)) continue;
       if (old.some(c => c.mediaId === clip.mediaId && Math.abs((side === "in" ? c.sourceIn : c.sourceOut) - source) < 1e-3)) continue;
-      if (clips.some(c => c !== clip && c.mediaId === clip.mediaId && dialogueAudioStream(c) === stream && (side === "out"
+      if (clips.some(c => c !== clip && c.mediaId === clip.mediaId && clipWordStream(c, asset) === stream && (side === "out"
         ? Math.abs(c.sourceIn - source) < 1e-3 && Math.abs(c.timelineIn - ends) < 1e-3
         : Math.abs(c.sourceOut - source) < 1e-3 && Math.abs(c.timelineIn + clipDuration(c) - clip.timelineIn) < 1e-3))) continue;
       // Counted once it is a cut: where this clip plays straight on, another clip may still cut at the same second.
@@ -201,20 +206,30 @@ const EFFECT_DEFAULTS: Record<string, Array<{ names: readonly string[]; value: n
   voiceCleanup: [{ names: ["mix", "amount"], value: 0.67 }],
 };
 
-function withEffectDefaults<T>(value: T, key?: string): T {
+function withEffectDefaults<T>(value: T, key?: string, asItWas?: (effect: unknown) => boolean): T {
   if (Array.isArray(value)) {
-    if (key !== "effects" && key !== "audioEffects") return value.map(item => withEffectDefaults(item)) as T;
+    if (key !== "effects" && key !== "audioEffects") return value.map(item => withEffectDefaults(item, undefined, asItWas)) as T;
     return value.map(effect => {
       const type = effect && typeof effect === "object" ? (effect as { type?: unknown }).type : undefined;
       const defaults = typeof type === "string" && Object.hasOwn(EFFECT_DEFAULTS, type) ? EFFECT_DEFAULTS[type] : undefined;
-      if (!defaults) return effect;
+      if (!defaults || asItWas?.(effect)) return effect;
       const params = { ...((effect as { params?: Record<string, unknown> }).params ?? {}) };
       for (const { names, value: fallback } of defaults) if (!names.some(name => params[name] !== undefined)) params[names[0]!] = fallback;
       return { ...effect, params };
     }) as T;
   }
   if (!value || typeof value !== "object") return value;
-  return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, withEffectDefaults(v, k)])) as T;
+  return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, withEffectDefaults(v, k, asItWas)])) as T;
+}
+
+/**
+ * The same for a whole timeline. An effect the version before has word for word stays as it is: it can be older than these
+ * defaults, and an edit somewhere else doesn't change how it sounds.
+ */
+export function timelineEffectDefaults(timeline: Timeline, before: Timeline | null): Timeline {
+  const had = new Set([before?.audioEffects, ...before?.tracks.flatMap(t => [t.effects, ...t.clips.map(c => c.kind === "media" ? c.effects : [])]) ?? []]
+    .flatMap(effects => effects ?? []).map(effect => stableStringify(effect)));
+  return withEffectDefaults(timeline, undefined, effect => had.has(stableStringify(effect)));
 }
 
 /** A release shorter than one cycle of a low voice (ms): the level follows the sound wave itself, which distorts it. */
@@ -253,6 +268,47 @@ const CLIP_FIELDS = new Set(Clip.options.flatMap(kind => Object.keys(kind.shape)
 
 /** What the model reads beside an edit that set one. */
 export const FAST_RELEASE = `fastRelease (attack and release are in milliseconds; a release under ${FAST_RELEASE_MS} ms follows the sound wave itself and distorts a voice, so one meant in seconds needs setting again)`;
+
+/** The keys each mask shape is drawn from. */
+const MASK_KEYS: Record<MaskShape, readonly string[]> = {
+  linear: ["shape", "feather", "invert", "progress", "angle"],
+  circle: ["shape", "feather", "invert", "progress", "centerX", "centerY", "radius"],
+  rect: ["shape", "feather", "invert", "x", "y", "width", "height", "cornerRadius"],
+};
+
+/**
+ * What an edit gives that changes nothing: an effect of a type Scarlet doesn't have, values written beside an effect's
+ * params, and keys a mask isn't drawn from. A camera put in a circle with `type` where `shape` goes is a linear mask that
+ * hides nothing, and the save answered as if it were a circle. The edit is saved as asked; the model is told.
+ * A mask is read on a picture's clip and in its keyframes alone: one in a transform, on a track or on a caption is dropped
+ * whole. `own` is the clip's own mask, for its keyframes: they move its numbers and can't give it another shape.
+ */
+export function ignoredValues(value: unknown, key?: string, own?: Record<string, unknown>): Array<{ effect: string; keys?: string[] } | { mask: string; keys: string[] }> {
+  if (Array.isArray(value)) {
+    if (key !== "effects" && key !== "audioEffects") return value.flatMap(item => ignoredValues(item, undefined, own));
+    return (value as Array<{ type: string; enabled?: boolean } | null>).flatMap(effect => {
+      if (!effect || effect.enabled === false) return [];
+      if (!Object.hasOwn(EFFECT_NAMES, effect.type)) return [{ effect: effect.type }];
+      const keys = Object.keys(effect).filter(k => !["type", "params", "enabled"].includes(k));
+      return keys.length ? [{ effect: effect.type, keys }] : [];
+    });
+  }
+  if (!value || typeof value !== "object") return [];
+  const given = value as Record<string, unknown>;
+  const masked = key === "updateClip" || given.kind === "media" || given.kind === "color";
+  return Object.entries(given).flatMap(([k, v]) => {
+    // A clip's patch doesn't say its kind, so it goes by its op.
+    if (k !== "mask") return ignoredValues(v, k === "patch" ? String(given.op) : k, k === "keyframes" ? (given.mask ?? {}) as Record<string, unknown> : undefined);
+    if (!v || typeof v !== "object") return [];
+    const mask = v as Record<string, unknown>, shape = String(mask.shape ?? "linear");
+    const drawn = masked && Object.hasOwn(MASK_KEYS, shape) ? MASK_KEYS[shape as MaskShape] : [];
+    const keys = Object.keys(mask).filter(name => own ? !Object.hasOwn(MaskKeyframePatch.shape, name) && mask[name] !== own[name] : !drawn.includes(name));
+    return keys.length ? [{ mask: own ? "keyframes" : shape, keys }] : [];
+  });
+}
+
+/** What the model reads beside an edit that gave some. */
+export const IGNORED_VALUES = "ignored (these change nothing: Scarlet has no effect of that type, or doesn't read those keys. An effect's values go in params. A mask's `shape` is linear, circle or rect, set on the clip's own mask)";
 
 export function validateOps(ops: unknown, options?: { preserveEffects?: boolean }): { ok: true; ops: ProposedOp[] } | { ok: false; error: string } {
   if (!Array.isArray(ops)) return { ok: false, error: "ops must be an array of op objects" };

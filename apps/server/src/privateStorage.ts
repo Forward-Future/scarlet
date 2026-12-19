@@ -180,6 +180,8 @@ export function restrictWindowsAccess(path: string, kind: "File" | "Directory", 
           SCARLET_REPAIR_ACLS: repairMode === "acls" ? "1" : "",
         },
         windowsHide: true, stdio: "pipe", input,
+        // The first pass names every file to repair. A large library's list is longer than the 1 MB Node reads by default.
+        maxBuffer: Infinity,
       });
       return;
     } catch (error) {

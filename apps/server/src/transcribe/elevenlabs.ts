@@ -1,7 +1,8 @@
-import { open, rm } from "node:fs/promises";
+import { open } from "node:fs/promises";
 import { join } from "node:path";
 import type { ElevenLabs } from "@elevenlabs/elevenlabs-js";
-import { otherTranscriptionLanguages, type ServerSettings } from "@scarlet/shared";
+import { removeTemporary } from "@scarlet/render";
+import { canonicalTranscriptionLanguage, otherTranscriptionLanguages, type ServerSettings } from "@scarlet/shared";
 import { newId, type TranscriptAudioEvent, type TranscriptSegment, type TranscriptWord } from "@scarlet/timeline";
 import { extractWav } from "../render/ffmpeg.js";
 import { readWavDataLayout } from "../util.js";
@@ -55,7 +56,7 @@ export class ElevenLabsProvider implements TranscriptionProvider {
       input.onProgress?.(1);
       return result;
     } finally {
-      if (!alreadyDecoded && !input.keepWavAt) await rm(wav, { force: true });
+      if (!alreadyDecoded && !input.keepWavAt) await removeTemporary(wav);
     }
   }
 
@@ -154,8 +155,8 @@ function readTranscript(response: ElevenLabs.SpeechToTextChunkResponseModel, dia
   if (!segments.length && response.words.some(word => word.type === "word" && word.text.trim())) {
     throw new Error("ElevenLabs returned speech without usable word timings.");
   }
-  // The local alignment and dialogue tools recognize these languages by their two-letter codes.
-  const language = response.languageCode === "eng" ? "en" : response.languageCode === "spa" ? "es" : response.languageCode;
+  // The local transcription, alignment and dialogue tools know a language by its two-letter code, where it has one.
+  const language = canonicalTranscriptionLanguage(response.languageCode);
   return { segments, language, ...(speakers.size && { speakerSource: "provider" }),
     ...(audioEvents.length && { audioEvents }) };
 }

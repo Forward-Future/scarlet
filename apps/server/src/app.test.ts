@@ -1321,6 +1321,31 @@ describe("scarlet server", () => {
     for (const open of [asked.id, check.id]) await api("POST", `/tasks/${open}/cancel`);
   });
 
+  it("sends back a passage the save couldn't find: two items of a list quoted as one line", async () => {
+    const content = "---\nname: list-style\ndescription: House rules\n---\n\n- Keep the cold open.\n- Cut every laugh.\n- Cut every sigh.\n";
+    const skill = (await api<{ skill: Skill }>("POST", "/skills", { body: { name: "list-style", description: "House rules", content } })).json.skill;
+    for (const queued of scarlet.ctx.repos.tasks.select("project_id = ? AND state = 'queued'", [project.id])) await api("POST", `/tasks/${queued.id}/cancel`);
+    const asked = (await api<{ task: Task }>("POST", `/projects/${project.id}/tasks`, { body: { agent: "claude", instruction: "Leave the laughs and the sighs in." } })).json.task;
+    const check = scarlet.ctx.repos.tasks.select("kind = 'learning_check' AND json_extract(json, '$.context.checksTaskId') = ?", [asked.id])[0]!;
+    await api("POST", `/hosts/${host.id}/claim`, { body: { taskId: check.id } });
+    const offer = (passage: string) => api<{ learning: Learning; error: { code: string } }>("POST", `/projects/${project.id}/tasks/${check.id}/learnings`,
+      { body: { rule: "Keep every laugh and sigh.", skill: skill.id, replaces: [passage] } });
+    const joined = await offer("Cut every laugh. - Cut every sigh.");
+    expect(joined.status).toBe(400);
+    expect(joined.json.error.code).toBe("not_in_skill");
+
+    // Quoted with its line break it is taken, and the save the editor approves takes both items out.
+    const { learning } = (await offer("Cut every laugh.\n- Cut every sigh.")).json;
+    const saving = (await api<{ learning: Learning }>("POST", `/projects/${project.id}/learnings/${learning.id}/approve`, { body: {} })).json.learning;
+    await api("POST", `/hosts/${host.id}/claim`, { body: { taskId: saving.editTaskId } });
+    const saved = await api<{ skill: Skill }>("POST", `/projects/${project.id}/tasks/${saving.editTaskId}/skill-edit`,
+      { body: { skillId: skill.id, hostId: host.id, description: "House rules", instructions: "- Keep the cold open.\n- Keep every laugh and sigh." } });
+    expect(saved.status).toBe(200);
+    await api("POST", `/tasks/${saving.editTaskId}/complete`, { body: { state: "done" } });
+    expect(scarlet.ctx.repos.learnings.get(learning.id)).toMatchObject({ state: "saved" });
+    for (const open of [asked.id, check.id]) await api("POST", `/tasks/${open}/cancel`);
+  });
+
   it("allows trimming contradicted phrases inside approved quotations while still rejecting unapproved rewrites, and lets a rule dismissed after a failed save be offered again", async () => {
     const content = [
       "---",

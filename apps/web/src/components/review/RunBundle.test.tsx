@@ -150,7 +150,7 @@ it("surfaces handed-off work as an active stage with live steps and capped recen
   expect(view.host.querySelector("[aria-current=step] [role=status]")?.textContent).toBe("Drawing a graphic");
   // Active stage shows latest 3 milestones with a toggle for earlier ones.
   const shownMilestones = () => [...view.host.querySelectorAll("[aria-current=step] .milestone-text")].map(n => n.textContent);
-  expect(shownMilestones()).toEqual(["Looking through your footage", "Reading a graphic", "Looking at the edit"]);
+  expect(shownMilestones()).toEqual(["Looking through your footage", "Reading a graphic", "Looking at the video"]);
   expect(view.host.textContent).not.toMatch(/Framed the speaker|CIRG/);
   const expandBtn = view.host.querySelector<HTMLButtonElement>(".stage-more-updates")!;
   expect(expandBtn.textContent).toBe("+1 earlier update");
@@ -174,6 +174,44 @@ it("surfaces handed-off work as an active stage with live steps and capped recen
   expect(view.host.textContent).not.toContain("What to update");
   expect(shownMilestones()).toEqual(["Matching visuals"]);
   expect(view.host.querySelectorAll("[aria-current=step] li .milestone-dot")).toHaveLength(1);
+  view.unmount();
+});
+
+it("keeps handed-off work in view with its Stop while it runs, however many stages follow it", () => {
+  const running: Task = { ...task, state: "running", summary: null, finishedAt: undefined };
+  const handOff: Task = {
+    ...running, id: "tsk_ho_1", kind: "hand_off", model: "sample-model",
+    context: { checksTaskId: running.id, handOff: { typeId: "graphics", name: "Motion graphics", brief: "Build graphics" } },
+    createdAt: "2026-12-05T23:02:00.000Z", startedAt: "2026-12-05T23:02:00.000Z",
+  };
+  const finished = (stage: string, minute: number): TaskEvent => ({ id: `p${minute}`, type: "log", at: `2026-12-05T23:0${minute}:00.000Z`, text: `Finished ${stage}.`,
+    data: { kind: "editor_progress", stage, stageResult: `Finished ${stage}.` } });
+  const later = ["Cold open", "Voice level", "Theme music", "End credits"];
+  // The request's own work is done, and it waits for the part it handed off.
+  const events: TaskEvent[] = [finished("Dialogue cut", 1), ...later.map((stage, i) => finished(stage, i + 3)),
+    { id: "wait", type: "tool", at: "2026-12-05T23:16:00.000Z", text: "scarlet.hand_off", data: { tool: "scarlet.hand_off", input: { handoffId: handOff.id } } }];
+  const handOffEvents: TaskEvent[] = [
+    { id: "h1", type: "tool", at: "2026-12-05T23:15:00.000Z", text: "scarlet.graphic_render", data: { tool: "scarlet.graphic_render", input: { name: "Title" } } },
+  ];
+  const showHandOff = (handedOff: Task) => useProjectStore.setState({
+    current: { id: "prj_1", tasks: [running], handOffs: [handedOff], taskEvents: { [running.id]: events, [handOff.id]: handOffEvents } } as unknown as ProjectData,
+  });
+  showHandOff(handOff);
+  const view = render(<RunBundle task={running} events={events} changes={[]} showStages onStop={() => {}} />);
+  const headings = () => [...view.host.querySelectorAll(".stage-heading :is(strong, .stage-title)")].map(n => n.textContent);
+  const more = () => view.host.querySelector<HTMLButtonElement>(".request-stages > button")!;
+  expect(headings()).toEqual(["Motion graphics", ...later]);
+  expect([...view.host.querySelectorAll("[aria-current=step] :is(strong, [role=status], .run-stop)")].map(n => n.textContent))
+    .toEqual(["Motion graphics", "Stop", "Drawing a graphic"]);
+  // Only the finished stage before it is folded away.
+  expect(more().textContent).toBe("1 earlier stage");
+  act(() => more().click());
+  expect(headings()).toEqual(["Dialogue cut", "Motion graphics", ...later]);
+  act(() => more().click());
+  // Once it is done too, it folds away with the rest.
+  act(() => showHandOff({ ...handOff, state: "done", finishedAt: "2026-12-05T23:17:00.000Z" }));
+  expect(headings()).toEqual(later);
+  expect(more().textContent).toBe("2 earlier stages");
   view.unmount();
 });
 
@@ -693,6 +731,19 @@ it("leaves a question under a heading to the heading, opens the steps before it 
   openDetails(bare.host);
   expect(rows(bare.host)).toEqual(["One.", "Two.", "Three."]);
   bare.unmount();
+});
+
+it("says the connection was lost until the wait to try again is over, then Queued, with nothing else redrawing the chat", () => {
+  vi.useFakeTimers();
+  const queued: Task = { ...task, state: "queued", summary: null, finishedAt: undefined, retryAfter: new Date(Date.now() + 60_000).toISOString() };
+  const view = render(<RunBundle task={queued} events={[]} changes={[]} banded />);
+  const line = () => view.host.querySelector(".req-status [role=status]")?.textContent;
+  expect(line()).toBe("Connection lost. Trying again…");
+  act(() => { vi.advanceTimersByTime(74_000); });
+  expect(line()).toBe("Connection lost. Trying again…");
+  act(() => { vi.advanceTimersByTime(1_100); });
+  expect(line()).toBe("Queued");
+  view.unmount();
 });
 
 it("says what a request in line again waits for when that is the editor, with the way to start it before their calls", () => {

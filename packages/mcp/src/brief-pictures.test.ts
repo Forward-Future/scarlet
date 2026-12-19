@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { applyOps, clipEnd, emptyTimeline, type MediaAsset, type MediaClip, type Timeline } from "@scarlet/timeline";
+import { applyOps, clipEnd, emptyTimeline, sourceAt, type MediaAsset, type MediaClip, type Timeline } from "@scarlet/timeline";
 import {
   BRIEF_FADE_NEXT,
   BRIEF_PICTURES_NEXT,
@@ -19,6 +19,7 @@ import {
   newGraphicHoldsDuringReturn,
   type RecordingCut,
 } from "./brief-pictures.js";
+import { newReturnFramings } from "./return-framing.js";
 
 const canvas = { width: 3840, height: 2160 };
 const media = [
@@ -64,6 +65,62 @@ describe("briefPictures", () => {
     ] as never);
     // b is the same wide framing as a, so a→b→c changes the picture once; d plays only under the screen.
     expect(briefPictures(tl, media, canvas)).toEqual([]);
+  });
+
+  it("says nothing of a stretch no frame falls in, as a sped-up shot leaves before the next one", () => {
+    const at30 = { ...canvas, fps: 30 };
+    /** 5 s at 4x end at 5.25 s, half a frame before frame 158. */
+    const spedUp = (nextFrame: number) => applyOps(emptyTimeline("p"), [
+      { op: "addClip", trackId: "v1", clip: { id: "fast", kind: "media", mediaId: "camera", sourceIn: 0, sourceOut: 5, speed: 4, timelineIn: 4 } },
+      { op: "addClip", trackId: "v1", clip: { id: "next", kind: "media", mediaId: "camera", sourceIn: 5, sourceOut: 20, timelineIn: nextFrame / 30, transform: tight } },
+    ] as never);
+    const named = (tl: Timeline) => [briefPictures(tl, media, at30), newPictureWarnings(null, tl, media, at30).brief].map(list => list.filter(f => f.from > 5));
+    expect(named(spedUp(158))).toEqual([[], []]);
+    const flash = { from: 5.25, to: 5.3, seconds: 0.05, shows: [], before: ["fast"], after: ["next"] };
+    expect(named(spedUp(159))).toEqual([[flash], [flash]]);
+
+    // The same between two inserts, with the camera going on beneath them.
+    const inserts = (nextFrame: number) => applyOps(emptyTimeline("p"), [
+      { op: "addTrack", track: { id: "v2", kind: "video", name: "Screen", clips: [] } },
+      { op: "addClip", trackId: "v1", clip: { id: "camera", kind: "media", mediaId: "camera", sourceIn: 0, sourceOut: 20, timelineIn: 0 } },
+      { op: "addClip", trackId: "v2", clip: { id: "fast", kind: "media", mediaId: "screen", sourceIn: 0, sourceOut: 5, speed: 4, timelineIn: 4 } },
+      { op: "addClip", trackId: "v2", clip: { id: "next", kind: "media", mediaId: "screen", sourceIn: 30, sourceOut: 34, timelineIn: nextFrame / 30 } },
+    ] as never);
+    expect(named(inserts(158))).toEqual([[], []]);
+    expect(named(inserts(159))).toEqual(Array(2).fill([{ ...flash, shows: ["camera"] }]));
+  });
+
+  describe("where an insert ends just before a punch-in", () => {
+    const photo = { id: "photo", kind: "image", width: 3840, height: 2160, hasAlpha: false } as MediaAsset, over = [...media, photo];
+    /** The wide shot, a picture over it that ends at `end`, and the punch-in at `cut`. */
+    const insert = (mediaId: string, end: number, cut: number) => applyOps(emptyTimeline("p"), [
+      { op: "addTrack", track: { id: "v2", kind: "video", name: "Over", clips: [] } },
+      { op: "addClip", trackId: "v1", clip: { id: "wide", kind: "media", mediaId: "camera", sourceIn: 0, sourceOut: cut, timelineIn: 0 } },
+      { op: "addClip", trackId: "v1", clip: { id: "punch", kind: "media", mediaId: "camera", sourceIn: 20, sourceOut: 30, timelineIn: cut, transform: tight } },
+      { op: "addClip", trackId: "v2", clip: { id: "over", kind: "media", mediaId, sourceIn: 0, sourceOut: 2, timelineIn: end - 2 } },
+    ] as never);
+    const ms = (t: number) => Math.round(t * 1000) / 1000;
+
+    it("tells of one frame of the wide shot between them, at times kept to the millisecond", () => {
+      for (const fps of [24, 25, 30, 60, 24000 / 1001, 30000 / 1001]) for (let n = Math.round(4 * fps); n < Math.round(4 * fps) + 12; n++) {
+        const at = { ...canvas, fps }, told = (end: number, cut: number) => {
+          const tl = insert("screen", end, cut);
+          return [briefPictures(tl, media, at), newPictureWarnings(null, tl, media, at).brief].map(list => list.length);
+        };
+        expect(told(ms(n / fps), (n + 1) / fps), `frame ${n} at ${fps}`).toEqual([1, 1]);
+        expect(told(ms(n / fps), ms((n + 1) / fps)), `frame ${n} at ${fps}, the cut to the millisecond too`).toEqual([1, 1]);
+        expect(told((n + .5) / fps, (n + 1) / fps), `half of frame ${n} at ${fps}`).toEqual([0, 0]);
+      }
+    });
+
+    it("says nothing in other words of a stretch no frame falls in", () => {
+      const at30 = { ...canvas, fps: 30 };
+      for (const mediaId of ["screen", "photo"]) for (const end of [4.968, 4.975, 4.98, 4.99]) {
+        const tl = insert(mediaId, end, 5);
+        expect([newPictureWarnings(null, tl, over, at30).brief, newGraphicEndsBeforeCut(null, tl, over, at30), newReturnFramings(null, tl, over, at30)], `${mediaId} to ${end}`)
+          .toEqual([[], [], []]);
+      }
+    });
   });
 
   it("leaves a dissolve alone", () => {
@@ -227,6 +284,14 @@ describe("briefPictures with the cuts in a recording", () => {
     expect(cutShareOf(cutAt(1, [0, 0, 0.5, 1]), [0.25, 0, 0.75, 1])).toBe(0.5);
   });
 
+  it("reads a mirrored recording's cut in the part that plays", () => {
+    // Zoomed in on its left third, and mirrored, so its right third plays.
+    const mirrored = applyOps(insert(), [{ op: "updateClip", clipId: "wang_reply", patch: { transform: { ...reply, x: 1, y: 0, scale: 3, flipX: true } } }] as never);
+    const brief = (box: number[]) => briefPictures(mirrored, media, canvas, undefined, new Map([["screen", [cutAt(325.967, box)]]])).map(p => p.from);
+    expect(brief([0.67, 0, 1, 1])).toEqual([81.76]);
+    expect(brief([0, 0, 0.33, 1])).toEqual([]);
+  });
+
   it("reports a brief picture at a recording's cut once, also when its cuts were read after it was laid", () => {
     expect(newBriefPictures(insert(), insert(), media, canvas, cuts)).toEqual([]);
     expect(newBriefPictures(null, insert(), media, canvas, cuts)).toHaveLength(2);
@@ -261,6 +326,14 @@ describe("flashesOntoCuts", () => {
     expect(briefPictures(fixed, media, canvas)).toEqual([]);
   });
 
+  it("ends an insert that stops part of a frame short of the camera's cut on that cut too, though no frame shows it", () => {
+    const after = over(83.05, 86.305), at30 = { ...canvas, fps: 30 };
+    expect(briefPictures(after, media, at30)).toEqual([]);
+    const { ops, met } = flashesOntoCuts(plain, after, media, at30, all);
+    expect(met).toEqual([{ from: 86.305, to: 86.32, seconds: 0.015, clips: ["insert"] }]);
+    expect(clipEnd(applyOps(after, ops).tracks.find(t => t.id === "v_demo")!.clips[0]!)).toBeCloseTo(86.32, 6);
+  });
+
   it("starts an insert that begins two frames after the cut on that cut, keeping its moves where they were", () => {
     const after = over(86.38, 89);
     const { ops, met } = flashesOntoCuts(plain, after, media, canvas, all);
@@ -269,6 +342,37 @@ describe("flashesOntoCuts", () => {
     expect(insert.timelineIn).toBeCloseTo(86.32, 6);
     expect(insert.sourceIn).toBeCloseTo(99.94, 6);
     expect(insert.kind === "media" && insert.keyframes!.map(k => k.time)).toEqual([expect.closeTo(0.06, 6), expect.closeTo(1.06, 6)]);
+  });
+
+  it("moves only the edge of an insert that is held still, plays backwards or changes speed, not what the rest of it shows", () => {
+    // A page held from the moment it opened, laid two frames after the cut, went onto the cut holding what was there before it opened.
+    const insertOf = (tl: Timeline) => tl.tracks.find(t => t.id === "v_demo")!.clips[0] as MediaClip;
+    const ramp = [{ time: 0, speed: 1, ease: "linear" as const }, { time: 1, speed: 3, ease: "linear" as const }];
+    for (const how of [{ freezeFrame: true }, { reverse: true }, { speedKeyframes: ramp }]) {
+      for (const [start, end, side] of [[86.38, 89, "start"], [83.05, 86.25, "end"]] as const) {
+        const said = `${Object.keys(how)[0]}, moved at its ${side}`;
+        const plays = { ...insertOf(over(start, end)), ...how };
+        const after = applyOps(over(start, end), [{ op: "updateClip", clipId: "insert", patch: { ...how, ...("speedKeyframes" in how && { sourceOut: sourceAt(plays, end) }) } }] as never);
+        const { ops, met } = flashesOntoCuts(plain, after, media, canvas, all);
+        expect(met, said).toHaveLength(1);
+        const was = insertOf(after), now = insertOf(applyOps(after, ops));
+        expect([now.timelineIn, clipEnd(now)], said).toEqual([expect.closeTo(side === "start" ? 86.32 : start, 6), expect.closeTo(side === "end" ? 86.32 : end, 6)]);
+        for (const t of [start + 0.01, start + 0.8, start + 2, end - 0.01]) expect(sourceAt(now, t), `${said}, at ${t} s`).toBeCloseTo(sourceAt(was, t), 6);
+      }
+    }
+  });
+
+  it("doesn't run a reversed insert back into another window of its recording to reach the cut", () => {
+    // It opens on its last source second, 102.62, and the recording switched to another window at 102.65.
+    const cuts = new Map([["screen", [{ at: 102.65, share: 1, cells: Buffer.alloc(CUT_GRID.cols * CUT_GRID.rows / 8, 0xff).toString("base64") }]]]);
+    const after = applyOps(over(86.38, 89), [{ op: "updateClip", clipId: "insert", patch: { reverse: true } }] as never);
+    expect(flashesOntoCuts(plain, after, media, canvas, all, cuts).met).toEqual([]);
+    expect(flashesOntoCuts(plain, after, media, canvas, all).met).toHaveLength(1);
+    // It reaches the cut where what it opens on, the right half of the recording, stayed the same there. It ends on all of it.
+    const leftHalf = Buffer.from(Array.from({ length: CUT_GRID.cols * CUT_GRID.rows / 8 }, (_, i) => i % 8 < 4 ? 0xff : 0));
+    const switched = new Map([["screen", [{ at: 102.65, share: 0.5, cells: leftHalf.toString("base64") }]]]);
+    const opens = applyOps(after, [{ op: "updateClip", clipId: "insert", patch: { keyframes: [{ time: 0, transform: { x: -0.5, y: 0, scale: 2 } }, { time: 1, transform: { x: 0, y: 0, scale: 1 } }] } }] as never);
+    expect(flashesOntoCuts(plain, opens, media, canvas, all, switched).met).toHaveLength(1);
   });
 
   it("slows a graphic drawn two frames too short so it ends on the cut, and leaves one that would slow visibly", () => {
@@ -377,6 +481,50 @@ describe("edgesOntoRecordingCuts", () => {
     expect(edgesOntoRecordingCuts(base, laid(70, 76, 100, 1), media, canvas, late, all).met).toEqual([]);
     expect(edgesOntoRecordingCuts(base, laid(70, 76, 100), media, canvas, late, id => id !== "inset").met).toEqual([]);
     expect(edgesOntoRecordingCuts(laid(70, 76, 100), laid(70, 76, 100), media, canvas, late, all).met).toEqual([]);
+  });
+
+  it("leaves an edge where moving it would uncover a jump in the camera", () => {
+    // Two takes at one framing meet at 10 s, and the insert's recording switches a moment from its edge. Moved onto the
+    // switch, the insert no longer hid the jump: the camera jumped, held for three frames and was gone.
+    const place = (start: number, end: number, switches: number[], over: { take2?: object; insert?: object; clips?: object[] } = {}) => {
+      const cuts = new Map([["screen", [50, ...switches.map(at => 100 + at - start)].map(cutAt)]]);
+      const camera = applyOps(emptyTimeline("p"), [
+        { op: "addTrack", track: { id: "v_screen", kind: "video", name: "Screen", clips: [] } },
+        { op: "addClip", trackId: "v1", clip: { id: "take1", kind: "media", mediaId: "camera", sourceIn: 0, sourceOut: 10, timelineIn: 0 } },
+        { op: "addClip", trackId: "v1", clip: { id: "take2", kind: "media", mediaId: "camera", sourceIn: 30, sourceOut: 50, timelineIn: 10, ...over.take2 } },
+      ] as never);
+      const insert = { id: "insert", kind: "media", mediaId: "screen", sourceIn: 100, sourceOut: 100 + end - start, timelineIn: start, volume: 0, ...over.insert };
+      const after = applyOps(camera, [insert, ...over.clips ?? []].map(clip => ({ op: "addClip", trackId: "v_screen", clip })) as never);
+      const { ops, met } = edgesOntoRecordingCuts(camera, after, media, canvas, cuts, all);
+      return { met, left: briefPictures(applyOps(after, ops), media, canvas, undefined, cuts) };
+    };
+    for (const [start, end, switchAt] of [[9.9, 15, 10.1], [10, 15, 10.2], [5, 10.1, 9.9], [5, 10, 9.8]] as const) {
+      const { met, left } = place(start, end, [switchAt]);
+      expect(met, `an insert over ${start}-${end} s that switches at ${switchAt} s`).toEqual([]);
+      // The run is told of the picture instead.
+      expect(left.map(b => b.recordingCuts?.map(c => c.at))).toEqual([[switchAt]]);
+    }
+    // A few frames come off the recording instead, and the insert still hides the jump.
+    expect(place(10, 15, [10.07]).met).toEqual([{ from: 10, to: 10, seconds: 0.07, clips: ["insert"], source: 100.07 }]);
+
+    // A second or more from where the edge lands, the jump is a cut like any other, and the pictures go as at 1:20.
+    expect(place(5, 10, [8.8, 9.67]).met).toMatchObject([{ from: 10, to: 8.8 }]);
+    expect(place(9.9, 20, [10.8, 11.7]).met).toMatchObject([{ from: 9.9, to: 11.7 }]);
+    expect(place(5.1, 10, [9, 9.5]).met).toMatchObject([{ from: 10, to: 9 }]);
+    expect(place(10, 15, [10.5, 10.9]).met).toEqual([]);
+
+    // It moves as before where the camera plays on, or dissolves into another framing, also one timeline_framing wrote as a
+    // crop, which lies on the video as the whole picture does; where the jump showed beside the insert all along; and with
+    // an earlier window of the recording that meets it.
+    expect(place(9.9, 15, [10.1], { take2: { sourceIn: 10, sourceOut: 30 } }).met).toMatchObject([{ from: 9.9, to: 10.1 }]);
+    const cropped = { scale: 1.003, cropLeft: 0.2, cropTop: 0.1, cropRight: 0.2, cropBottom: 0.3 };
+    for (const [framing, transform] of Object.entries({ tight, cropped })) {
+      expect(place(9.9, 15, [10.1], { take2: { transform, transitionIn: { type: "dissolve", duration: 0.4 } } }).met, framing).toMatchObject([{ from: 9.9, to: 10.1 }]);
+      expect(place(9.9, 20, [10.8, 11.7], { take2: { transform } }).met, framing).toMatchObject([{ from: 9.9, to: 11.7 }]);
+    }
+    expect(place(9.9, 15, [10.1], { insert: { transform: { x: 0.25, y: 0, scale: 0.5 } } }).met).toMatchObject([{ from: 9.9, to: 10.1 }]);
+    const earlier = { id: "earlier", kind: "media", mediaId: "screen", sourceIn: 20, sourceOut: 23, timelineIn: 9, volume: 0 };
+    expect(place(12, 15, [12.2], { clips: [earlier] }).met).toMatchObject([{ from: 12, to: 12.2, clips: ["earlier", "insert"] }]);
   });
 
   it("snaps sourceOut onto the exact source cut timestamp without rounding up across the next scene frame", () => {
@@ -663,6 +811,29 @@ describe("graphicEndsBeforeCut", () => {
     expect(GRAPHIC_ENDS_BEFORE_CUT_NEXT).toContain("exitDuration: 0");
   });
 
+  it("sees the cut beside a panel zoomed inside its half of a split screen, and none where a reversed shot is only split", () => {
+    const panel = [
+      { op: "addTrack", track: { id: "v_panel", kind: "video", name: "Panel", clips: [] } },
+      { op: "addTrack", track: { id: "v_top", kind: "video", name: "Titles", clips: [] } },
+      { op: "addClip", trackId: "v_panel", clip: {
+        id: "panel", kind: "media", mediaId: "screen", sourceIn: 0, sourceOut: 20, timelineIn: 0, volume: 0,
+        transform: { ...tight, x: 0, y: 0, scale: 2 }, mask: { shape: "rect", x: 0.3, y: 0.5, width: 0.6, height: 1 },
+      } },
+      { op: "addClip", trackId: "v_top", clip: { id: "g1", kind: "media", mediaId: "lt", sourceIn: 0, sourceOut: 5, timelineIn: 5, videoFadeOut: 0.3 } },
+    ];
+    expect(graphicEndsBeforeCut(withJumpCut(panel), gfxMedia, hd)).toEqual([
+      { clip: "g1", mediaId: "lt", graphicEnd: 10, cutAt: 10, gap: 0, fade: "clip", videoFadeOut: 0.3 },
+    ]);
+
+    const reversed = applyOps(emptyTimeline("p"), [
+      { op: "addTrack", track: { id: "v2", kind: "video", name: "Graphics", clips: [] } },
+      { op: "addClip", trackId: "v1", clip: { id: "cam1", kind: "media", mediaId: "camera", sourceIn: 10, sourceOut: 20, timelineIn: 0, reverse: true } },
+      { op: "addClip", trackId: "v1", clip: { id: "cam2", kind: "media", mediaId: "camera", sourceIn: 0, sourceOut: 10, timelineIn: 10, reverse: true } },
+      { op: "addClip", trackId: "v2", clip: { id: "g1", kind: "media", mediaId: "lt", sourceIn: 0, sourceOut: 5, timelineIn: 5, videoFadeOut: 0.3 } },
+    ] as never);
+    expect(graphicEndsBeforeCut(reversed, gfxMedia, hd)).toEqual([]);
+  });
+
   it("flags a non-fading graphic that drops off early before a jump cut, and clears once extended onto the cut", () => {
     const earlyDrop = withJumpCut([
       { op: "addClip", trackId: "v2", clip: { id: "g1", kind: "media", mediaId: "lt", sourceIn: 0, sourceOut: 4.6, timelineIn: 5 } },
@@ -869,6 +1040,12 @@ describe("graphicEndsBeforeCut", () => {
     ]);
     expect(graphicHoldsDuringReturn(fullCard, gfxMedia, hd)).toEqual([]);
 
+    // A round picture shows the camera around it, so its exit is judged like any other overlay's.
+    const roundCard = withReturn([
+      { op: "addClip", trackId: "v2", clip: { id: "c1", kind: "media", mediaId: "card", sourceIn: 0, sourceOut: 4.96, timelineIn: 5, mask: { shape: "circle", radius: 0.3 } } },
+    ]);
+    expect(graphicHoldsDuringReturn(roundCard, gfxMedia, hd).map(f => f.clip)).toEqual(["c1"]);
+
     // 5. Slow multi-second centered push-in (not a return-to-full-screen move) is not flagged.
     const slowPush = applyOps(emptyTimeline("p"), [
       { op: "addTrack", track: { id: "v2", kind: "video", name: "Graphics", clips: [] } },
@@ -959,6 +1136,69 @@ describe("general quick-scene-switch detection and flash closing", () => {
     const { ops, met } = flashesOntoCuts(base, after, media, canvas, all);
     expect(met).toEqual([{ from: 10, to: 10.06, seconds: 0.06, clips: ["flash_card"], removed: true }]);
     expect(briefPictures(applyOps(after, ops), media, canvas)).toEqual([]);
+  });
+
+  describe("under a picture that doesn't hide everything beneath it", () => {
+    const angles = [...media, { id: "second", kind: "video", width: 3840, height: 2160 }] as MediaAsset[];
+    const zoom = { ...zoomed, x: 0, y: 0, scale: 2 };
+    const leftHalf = { shape: "rect", x: 0.3, y: 0.5, width: 0.6, height: 1 }, rightHalf = { shape: "rect", x: 0.8, y: 0.5, width: 0.4, height: 1 };
+    const panel = (id: string, look: object) => [
+      { op: "addTrack", track: { id: `v_${id}`, kind: "video", name: id, clips: [] } },
+      { op: "addClip", trackId: `v_${id}`, clip: { id, kind: "media", mediaId: "screen", sourceIn: 0, sourceOut: 10, timelineIn: 0, volume: 0, ...look } },
+    ];
+    /** The camera, half a second of another angle, and the camera again, with `ops` laid over them. */
+    const flashUnder = (ops: object[]) => applyOps(emptyTimeline("p"), [
+      { op: "addClip", trackId: "v1", clip: { id: "cam1", kind: "media", mediaId: "camera", sourceIn: 0, sourceOut: 5, timelineIn: 0 } },
+      { op: "addClip", trackId: "v1", clip: { id: "angle", kind: "media", mediaId: "second", sourceIn: 5, sourceOut: 5.5, timelineIn: 5 } },
+      { op: "addClip", trackId: "v1", clip: { id: "cam2", kind: "media", mediaId: "camera", sourceIn: 5.5, sourceOut: 10, timelineIn: 5.5 } },
+      ...ops,
+    ] as never);
+
+    it.each([
+      ["a panel zoomed inside its part of a split screen", { transform: zoom, mask: leftHalf }],
+      ["a round panel", { transform: zoom, mask: { shape: "circle", radius: 0.3 } }],
+      ["a panel whose part of the screen is set by keyframes", { transform: zoom, mask: { shape: "rect" }, keyframes: [{ time: 0, mask: { x: 0.3, y: 0.5, width: 0.6, height: 1 } }] }],
+      ["a light leak blended over it", { blendMode: "screen" }],
+    ])("names a flash beside or through %s", (_, look) => {
+      expect(briefPictures(flashUnder(panel("top", look)), angles, canvas)).toEqual([
+        { from: 5, to: 5.5, seconds: 0.5, shows: ["top", "angle"], before: ["top", "cam1"], after: ["top", "cam2"] },
+      ]);
+    });
+
+    it("says nothing of what plays under two panels that fill the frame between them", () => {
+      const split = flashUnder([...panel("left", { transform: zoom, mask: leftHalf }), ...panel("right", { transform: zoom, mask: rightHalf })]);
+      expect(briefPictures(split, angles, canvas)).toEqual([]);
+    });
+
+    it("takes a stray flash off over two panels that fill the frame, and leaves it where only an empty background would show", () => {
+      const stray = (ops: object[]) => applyOps(emptyTimeline("p"), [
+        ...ops,
+        { op: "addTrack", track: { id: "v_stray", kind: "video", name: "Stray", clips: [] } },
+        { op: "addClip", trackId: "v_stray", clip: { id: "stray", kind: "media", mediaId: "second", sourceIn: 0, sourceOut: 0.06, timelineIn: 4, volume: 0 } },
+      ] as never);
+      const left = panel("left", { transform: zoom, mask: leftHalf }), right = panel("right", { transform: zoom, mask: rightHalf });
+      expect(flashesOntoCuts(null, stray([...left, ...right]), angles, canvas, all).met).toEqual([
+        { from: 4, to: 4.06, seconds: 0.06, clips: ["stray"], removed: true },
+      ]);
+      expect(flashesOntoCuts(null, stray(left), angles, canvas, all).met).toEqual([]);
+    });
+  });
+
+  it("reads what a hold or a reversed shot shows, so the recording going on from there is one picture", () => {
+    const cuts = new Map([["screen", [fullCut(4.4)]]]);
+    // It plays to 4.0, holds that picture for three seconds and goes on from 4.0. Its own cut comes 0.4 s later.
+    const held = applyOps(emptyTimeline("p"), [
+      { op: "addClip", trackId: "v1", clip: { id: "a", kind: "media", mediaId: "screen", sourceIn: 0, sourceOut: 4, timelineIn: 0 } },
+      { op: "addClip", trackId: "v1", clip: { id: "hold", kind: "media", mediaId: "screen", sourceIn: 4, sourceOut: 7, timelineIn: 4, freezeFrame: true } },
+      { op: "addClip", trackId: "v1", clip: { id: "b", kind: "media", mediaId: "screen", sourceIn: 4, sourceOut: 12, timelineIn: 7 } },
+    ] as never);
+    expect(briefPictures(held, media, canvas, undefined, cuts)).toEqual([]);
+    // It runs back to 4.0 and forward again: past the cut, and past it once more a little over a second later.
+    const boomerang = applyOps(emptyTimeline("p"), [
+      { op: "addClip", trackId: "v1", clip: { id: "back", kind: "media", mediaId: "screen", sourceIn: 3.8, sourceOut: 9, timelineIn: 0, reverse: true } },
+      { op: "addClip", trackId: "v1", clip: { id: "on", kind: "media", mediaId: "screen", sourceIn: 3.8, sourceOut: 9, timelineIn: 5.2 } },
+    ] as never);
+    expect(briefPictures(boomerang, media, canvas, undefined, cuts)).toEqual([]);
   });
 
   it("closes a brief camera flash between two upper-track overlays, including on a muted track", () => {

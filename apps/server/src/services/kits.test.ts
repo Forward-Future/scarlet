@@ -1,11 +1,13 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
-import { mkdir } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import files, { existsSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import fs, { mkdir } from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Readable } from "node:stream";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { skillOperation, type ImportKitRequest, type ImportKitResult, type KitAction, type KitChoices, type KitImport, type KitPlan, type StyleGuideRecord } from "@scarlet/shared";
-import { createProject, timelineFromKeepRanges } from "@scarlet/timeline";
+import { createProject, stableStringify, timelineFromKeepRanges } from "@scarlet/timeline";
 import { createApp, type ScarletApp } from "../app.js";
 import { accessToken, editorToken } from "../auth.js";
 import { openZip, textEntry, writeZip } from "../zip.js";
@@ -13,6 +15,12 @@ import { importLut, listLuts } from "./luts.js";
 import { createSkill, seedSkillList, skillDiskPath, skillHistory, updateSkill } from "./skills.js";
 import { createStyleGuide, findStyleGuideAsset, saveStyleGuideAsset, updateStyleGuide } from "./styleGuides.js";
 import { getTransitionPack, importTransitionPack, listTransitionPacks } from "./transitions.js";
+
+// Drawing a page needs a real headless Chrome.
+vi.mock("@scarlet/render", async importOriginal => ({
+  ...await importOriginal<typeof import("@scarlet/render")>(),
+  renderGraphicStill: async () => ({ png: Buffer.from("PNG"), missingFonts: [], installedFonts: [], problems: [] }),
+}));
 
 const user = { id: "usr_1", name: "Editor" } as Parameters<typeof updateSkill>[1];
 const cube = (low = 0) => ["LUT_3D_SIZE 2", ...Array.from({ length: 8 }, (_, i) => `${i & 1 || low} ${(i >> 1) & 1} ${(i >> 2) & 1}`)].join("\n");
@@ -80,6 +88,36 @@ async function furnished() {
   return app;
 }
 
+/** A style with a phone's photo, a video and a page among its graphics. */
+async function illustrated({ ctx }: ScarletApp, instructions: string) {
+  const guide = createStyleGuide(ctx, user, { name: "neon", instructions });
+  const { asset: photo } = await saveStyleGuideAsset(ctx, guide.id, "studio.heic", bytes("photo"), "image/heic");
+  const { asset } = await saveStyleGuideAsset(ctx, guide.id, "sting.mov", bytes("sting"), "video/quicktime");
+  updateStyleGuide(ctx, user, ctx.repos.styleGuides.get(guide.id)!, { graphics: [
+    { id: "gfx_photo", name: "Studio", kind: "graphic", assetId: photo.id, editableText: false, usageRule: "" },
+    { id: "gfx_sting", name: "Sting", kind: "sting", assetId: asset.id, editableText: false, usageRule: "" },
+    { id: "gfx_lower", name: "Lower third", kind: "graphic", html: "<b>Name</b>", editableText: false, usageRule: "" },
+  ] });
+}
+/** Open a style's page, which draws a picture of each of its graphics. */
+async function look(app: ScarletApp, name: string) {
+  app.ctx.options.env!.SCARLET_CHROME = process.execPath;
+  vi.spyOn(app.ctx.render, "extractFrame").mockResolvedValue(Buffer.from("JPEG"));
+  const guide = style(app, name)!;
+  for (const graphic of guide.graphics) {
+    const res = await app.app.request(`/api/style-guides/${guide.id}/graphics/${graphic.id}/thumbnail`, { headers: { Authorization: `Bearer ${accessToken(app.ctx)}` } });
+    expect(res.status).toBe(200);
+  }
+}
+/** A LUT and a transition. `low` makes their contents their own. */
+async function lutAndTransition({ ctx }: ScarletApp, lut: string, transition: string, low = 0) {
+  return [
+    await importLut(ctx, { filename: "look.cube", text: cube(low), name: lut }),
+    await importTransitionPack(ctx, { filename: "clip.mov", stream: Readable.from(bytes(`clip ${low}`)), name: transition }),
+  ];
+}
+const listed = ({ ctx }: ScarletApp) => [listLuts(ctx), listTransitionPacks(ctx)].map(list => list.map(i => i.name).sort());
+
 it("carries skills, styles, transitions and LUTs to another library, where they work the same", async () => {
   const there = library("sam");
   expect(await bring(there, await save(await furnished()))).toEqual({ added: 5, updated: 0 });
@@ -94,6 +132,32 @@ it("carries skills, styles, transitions and LUTs to another library, where they 
   expect(readFileSync(font.path, "utf8")).toBe("font");
   expect(guide.captionStyle!.fontFamily!.replaceAll("\\", "/")).toBe(font.path.replaceAll("\\", "/"));
   expect(guide.isDefault).toBe(false);
+});
+
+it("brings in a kit though a scanner on Windows holds each file and folder for a moment", async () => {
+  const kit = await save(await furnished()), there = library("sam");
+  // This reads the token as well, so nothing below asks Windows to protect it.
+  await inspect(there, kit);
+  const { platform } = process, { renameSync } = files, rename = fs.rename.bind(fs), held = new Set<unknown>();
+  const scan = (from: unknown) => {
+    if (held.has(from)) return;
+    held.add(from);
+    throw Object.assign(new Error("EPERM: operation not permitted"), { code: "EPERM" });
+  };
+  Object.defineProperty(process, "platform", { value: "win32" });
+  vi.spyOn(fs, "rename").mockImplementation(async (from, to) => { scan(from); await rename(from, to); });
+  vi.spyOn(files, "renameSync").mockImplementation((from, to) => { scan(from); renameSync(from, to); });
+  syncBuiltinESMExports();
+  try {
+    expect(await bring(there, kit)).toEqual({ added: 5, updated: 0 });
+    expect(held.size).toBeGreaterThan(5);
+  } finally {
+    vi.restoreAllMocks();
+    syncBuiltinESMExports();
+    Object.defineProperty(process, "platform", { value: platform });
+  }
+  const guide = style(there, "neon")!;
+  expect(readFileSync((await findStyleGuideAsset(there.ctx, guide.id, guide.assets[0]!.id))!.path, "utf8")).toBe("font");
 });
 
 it("finds nothing to do in a kit that is already here, and leaves the maker's own folders out of it", async () => {
@@ -172,6 +236,78 @@ it("replaces: the kit's takes the name, and the editor's own stays in history or
   expect(listLuts(there.ctx).map(l => l.name).sort()).toEqual(["Teal", "Teal (old)"]);
 });
 
+it("brings in both of two that share a name with the editor's own when both are to replace it", async () => {
+  const matt = library("matt"), there = library("sam");
+  const mine = await lutAndTransition(there, "Teal", "Burn", 0.5);
+  await lutAndTransition(matt, "Teal", "Burn");
+  await lutAndTransition(matt, "Teal", "Burn", 0.2);
+  await bring(there, await save(matt), "replace");
+  expect(listed(there)).toEqual([["Teal", "Teal (Matt)", "Teal (old)"], ["Burn", "Burn (Matt)", "Burn (old)"]]);
+  const [entry] = await history(there);
+  await undo(there, entry!, ...entry!.items.map(i => i.name));
+  expect([...listLuts(there.ctx), ...listTransitionPacks(there.ctx)]).toEqual(mine);
+});
+
+it.each([["words of its own", "Something new."], ["the words the first one had", "Cut tight."]])("updates the skill an earlier kit brought in, and adds another that has since taken its name with %s", async (_, other) => {
+  const matt = library("matt"), there = library("sam");
+  const first = createSkill(matt.ctx, user, { name: "cuts", content: text("cuts", "Cut tight.") });
+  await bring(there, await save(matt));
+  updateSkill(matt.ctx, user, first, { name: "trims", content: text("trims", "Cut tighter.") });
+  createSkill(matt.ctx, user, { name: "cuts", content: text("cuts", other) });
+  expect(await bring(there, await save(matt), "replace")).toEqual({ added: 1, updated: 1 });
+  expect(skill(there, "cuts")!.content).toContain("Cut tighter.");
+  expect(skill(there, "cuts-matt")!.content).toContain(other);
+});
+
+it("brings in again what was already here when another of the kit's takes the place of its copy", async () => {
+  const matt = library("matt"), there = library("sam");
+  const cuts = createSkill(matt.ctx, user, { name: "cuts", content: text("cuts", "Cut tight.") });
+  const neon = createStyleGuide(matt.ctx, user, { name: "neon", instructions: "Bright." });
+  await importLut(matt.ctx, { filename: "teal.cube", text: cube() });
+  await bring(there, await save(matt));
+  // Matt gives them other names, and makes new ones under the old names.
+  updateSkill(matt.ctx, user, cuts, { name: "trims" });
+  updateStyleGuide(matt.ctx, user, neon, { name: "glow" });
+  createSkill(matt.ctx, user, { name: "cuts", content: text("cuts", "Something new.") });
+  createStyleGuide(matt.ctx, user, { name: "neon", instructions: "Dark." });
+  await importLut(matt.ctx, { filename: "teal.cube", text: cube(0.5) });
+  createSkill(matt.ctx, user, { name: "pass", content: text("pass", "Use /trims, then /cuts, with @glow or @neon.") });
+  const file = await save(matt), statuses = async () => (await inspect(there, file)).items.map(i => `${i.name} ${i.status}`).sort();
+  const reviewed = await statuses();
+  expect(reviewed).toEqual(["Teal conflict", "Teal same", "cuts conflict", "glow same", "neon conflict", "pass new", "trims same"]);
+
+  expect(await bring(there, file, "replace")).toEqual({ added: 3, updated: 3 });
+  expect(skill(there, "pass")!.content).toContain("Use /trims, then /cuts, with @glow or @neon.");
+  expect(skill(there, "trims")!.content).toContain("Cut tight.");
+  expect(skill(there, "cuts")!.content).toContain("Something new.");
+  expect([style(there, "glow")!.instructions, style(there, "neon")!.instructions]).toEqual(["Bright.", "Dark."]);
+  // A LUT keeps its file under another name, and what uses it finds it there.
+  expect(listLuts(there.ctx).map(l => l.name).sort()).toEqual(["Teal", "Teal (old)"]);
+  expect(new Set((await inspect(there, file)).items.map(i => i.status))).toEqual(new Set(["same"]));
+
+  const [entry] = await history(there);
+  await undo(there, entry!, ...entry!.items.map(i => i.name));
+  expect(skill(there, "cuts")!.content).toContain("Cut tight.");
+  expect(style(there, "neon")!.instructions).toBe("Bright.");
+  expect([skill(there, "trims"), style(there, "glow")]).toEqual([undefined, undefined]);
+  expect(await statuses()).toEqual(reviewed);
+});
+
+it("makes room in a long name for its ending, so the editor's own and the kit's both stay in the list", async () => {
+  const matt = library("matt"), there = library("sam");
+  const teal = "Teal".padEnd(118, " Teal"), burn = "Burn".padEnd(118, " Burn");
+  const mine = await lutAndTransition(there, teal, burn, 0.5);
+  await lutAndTransition(matt, teal, burn);
+  await bring(there, await save(matt), "replace");
+  expect(listed(there)).toEqual([teal, burn].map(name => [name, `${name.slice(0, 114)} (old)`].sort()));
+  await undo(there, (await history(there))[0]!, teal, burn);
+  expect([...listLuts(there.ctx), ...listTransitionPacks(there.ctx)]).toEqual(mine);
+  // Keeping both puts the kit's name in the ending, which can be 60 characters long.
+  const kit = "M".repeat(60);
+  await bring(there, await save(matt, { name: kit }), "add");
+  expect(listed(there)).toEqual([teal, burn].map(name => [name, `${name.slice(0, 57)} (${kit})`].sort()));
+});
+
 it("preselects personal skills and built-ins the editor switched on or off, then adds the skills they call", async () => {
   const matt = library("matt", true);
   const stock = matt.ctx.repos.skills.select("json_extract(json, '$.source') = 'bundled'");
@@ -214,6 +350,30 @@ it("includes the skill behind a built-in command when it goes by another name", 
   const file = await save(matt, { items: [edit.id] });
   const plan = await inspect(library("sam"), file);
   expect(plan.items.map(i => i.name).sort()).toEqual(["dialogue-pass", "edit"]);
+});
+
+it("includes the stock guide a workflow calls when the editor gave it another name, and the call still means that one", async () => {
+  const matt = library("matt", true), there = library("sam", true);
+  const stock = skill(matt, "motion-graphics")!;
+  updateSkill(matt.ctx, user, stock, { name: "my-graphics", content: `${stock.content}\nMy cards stay up for 3 s.\n` });
+  const show = createSkill(matt.ctx, user, { name: "my-show", content: text("my-show", "Run /motion-graphics.") });
+  const file = await save(matt, { items: [show.id] });
+  expect((await inspect(there, file)).items.map(i => i.name).sort()).toEqual(["my-graphics", "my-show"]);
+  await bring(there, file);
+  expect(skill(there, "my-show")!.content).toContain("Run /my-graphics.");
+  expect(skill(there, "my-graphics")!.content).toContain("My cards stay up for 3 s.");
+  expect(skill(there, "motion-graphics")!.content).toBe(stock.content);
+  for (const app of [matt, there]) expect(new Set((await inspect(app, file)).items.map(i => i.status))).toEqual(new Set(["same"]));
+});
+
+it("leaves a workflow's call to a built-in command as it is where the maker gave the stock skill of that name another", async () => {
+  const matt = library("matt", true), there = library("sam", true);
+  const stock = skill(matt, "dialogue-pass")!;
+  updateSkill(matt.ctx, user, stock, { name: "my-pass", content: `${stock.content}\nI like short pauses.\n` });
+  const show = createSkill(matt.ctx, user, { name: "my-show", content: text("my-show", "Run /dialogue-pass.") });
+  await bring(there, await save(matt, { items: [show.id] }));
+  expect(skill(there, "my-pass")!.content).toContain("I like short pauses.");
+  expect(skill(there, "my-show")!.content).toContain("Run /dialogue-pass.");
 });
 
 it("takes preferences only where asked, and suggests the ones the editor never set", async () => {
@@ -333,6 +493,50 @@ it("lets the editor unwind successive updates to the same skill in reverse order
   expect(skill(there, "intro")).toBeUndefined();
 });
 
+it.each([
+  ["in quotes", String.raw`"Cuts the \"ums\" out."`, String.raw`Cuts the \"ums\" out.`, 'Cuts the "ums" out.'],
+  ["over several lines", ">-\n  Cuts the ums\n  out.", ">-", "Cuts the ums out."],
+])("undoes and updates a skill whose summary, written %s, an earlier version stored wrong", async (_, written, stored, whole) => {
+  const words = (body: string) => `---\nname: intro\ndescription: ${written}\n---\n\n${body}\n`;
+  const sha = (value: string) => createHash("sha256").update(value).digest("hex");
+  // As that version stored it, which is how its kits carry it.
+  const matt = library("matt");
+  const original = createSkill(matt.ctx, user, { name: "intro", description: stored, content: words("First.") });
+  const first = await save(matt);
+  matt.ctx.repos.skills.put({ ...updateSkill(matt.ctx, user, original, { content: words("Second.") }), description: stored });
+  const second = await save(matt);
+  for (const [name, imported] of [["sam", "before this version"], ["kim", "with it"]] as const) {
+    let there = library(name);
+    await bring(there, first);
+    if (imported === "before this version") {
+      const { updatedAt: _saved, ...skillThen } = there.ctx.repos.skills.put({ ...skill(there, "intro")!, description: stored });
+      const hash = sha(`${stored}\n${skillThen.content.replace("name: intro\n", "")}`);
+      there.ctx.db.prepare("UPDATE kit_imports SET json = json_set(json, '$.items[0].after', ?)").run(sha(stableStringify([skillThen, skillThen.content])));
+      there.ctx.db.prepare("UPDATE kit_items SET source_hash = ?, local_hash = ?").run(hash, hash);
+    }
+    // Opened again, Scarlet reads the summary whole. The editor changed nothing.
+    await there.ctx.close();
+    open.splice(open.indexOf(there), 1);
+    there = library(name);
+    const brought = skill(there, "intro")!;
+    expect(brought.description).toBe(whole);
+    const status = async (kit: string) => (await inspect(there, kit)).items[0]!.status;
+    const state = async () => item((await history(there))[0]!, "intro").state;
+    expect([imported, await status(first), await status(second), await state()]).toEqual([imported, "same", "update", "available"]);
+    // A summary the editor wrote is theirs, and the kit it came from still has nothing new.
+    updateSkill(there.ctx, user, brought, { description: "My own words." });
+    expect([imported, await status(first), await status(second), await state()]).toEqual([imported, "same", "conflict", "protected"]);
+    there.ctx.repos.skills.put(brought);
+
+    await bring(there, second);
+    const [latest, earlier] = await history(there);
+    await undo(there, latest!, "intro");
+    expect(skill(there, "intro")!.content).toBe(words("First."));
+    await undo(there, earlier!, "intro");
+    expect(skill(there, "intro")).toBeUndefined();
+  }
+});
+
 it("keeps references intact, including new uses outside the import", async () => {
   const there = library("sam");
   await bring(there, await save(await furnished()));
@@ -421,6 +625,85 @@ it("keeps files added under an imported style even when the style itself looks u
   await expect(undo(there, entry, "neon", "talking-head")).rejects.toThrow();
   expect(item((await history(there))[0]!, "neon").state).toBe("protected");
   expect(readFileSync(path, "utf8")).toBe("Keep these notes.");
+});
+
+it("doesn't take opening a style for a change to it, though that draws pictures of its graphics into its folder", async () => {
+  const matt = library("matt"), there = library("sam");
+  await illustrated(matt, "Bright.");
+  await illustrated(there, "Mine.");
+  await bring(there, await save(matt), "replace");
+  const blocked = async () => item((await history(there))[0]!, "neon").reason;
+  await look(there, "neon");
+  expect(await blocked()).toBeUndefined();
+  await look(there, "neon-old");
+  expect(await blocked()).toBeUndefined();
+  // A file of the editor's own beside those pictures is still theirs to keep.
+  const notes = join(there.ctx.paths.styleGuideGraphics(style(there, "neon")!.id), "my-notes.txt");
+  writeFileSync(notes, "Keep these notes.");
+  expect(await blocked()).toBe("Changed since import.");
+  rmSync(notes);
+  await undo(there, (await history(there))[0]!, "neon");
+  expect(style(there, "neon")!.instructions).toBe("Mine.");
+});
+
+it("still undoes imports recorded when the pictures drawn of a style's graphics counted as part of it", async () => {
+  const matt = library("matt"), there = library("sam");
+  const files = (folder: string): unknown[] => readdirSync(folder, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name)).flatMap<unknown>(entry => {
+    const path = join(folder, entry.name);
+    if (entry.isDirectory()) return files(path).length ? [[entry.name, files(path)]] : [];
+    const { ino, size, mtimeNs, ctimeNs } = statSync(path, { bigint: true });
+    return [[entry.name, [ino, size, mtimeNs, ctimeNs].map(String)]];
+  });
+  /** Put a stamp in the newest record as it was taken then. */
+  const recorded = (key: "after" | "displaced", name: string) => {
+    const { updatedAt: _, isDefault: __, ...guide } = style(there, name)!;
+    const stamp = createHash("sha256").update(stableStringify([guide, files(there.ctx.paths.styleGuideDir(guide.id))])).digest("hex");
+    there.ctx.db.prepare(`UPDATE kit_imports SET json = json_set(json, '$.items[0].${key}', ?) WHERE rowid = (SELECT max(rowid) FROM kit_imports)`).run(stamp);
+  };
+  const update = async (instructions: string) => {
+    updateStyleGuide(matt.ctx, user, style(matt, "neon")!, { instructions });
+    await bring(there, await save(matt));
+  };
+  const blocked = async () => item((await history(there))[0]!, "neon").reason;
+  const photo = (name: string, picture: string) => {
+    const guide = style(there, name)!;
+    return join(there.ctx.paths.styleGuideAssets(guide.id), guide.graphics.find(g => g.id === "gfx_photo")!.assetId!, picture);
+  };
+  /** Open a style as it was opened then: a phone's photo had its picture under the name every other file's has. */
+  const lookThen = async (name: string) => {
+    await look(there, name);
+    renameSync(photo(name, ".thumb-whole.jpg"), photo(name, ".thumb.jpg"));
+  };
+  /** Draw the page and the photo again under other names, as a later version can. */
+  const redraw = (name: string) => {
+    const later = Date.now() / 1000 + 60;
+    for (const path of [join(there.ctx.paths.styleGuideGraphics(style(there, name)!.id), "gfx_lower-0123456789abcdef.png"), photo(name, ".thumb-whole.jpg")]) {
+      writeFileSync(path, "picture");
+      utimesSync(path, later, later);
+    }
+  };
+
+  await illustrated(matt, "Bright.");
+  await illustrated(there, "Mine.");
+  await lookThen("neon");
+  await bring(there, await save(matt), "replace");
+  recorded("displaced", "neon-old");
+  expect(await blocked()).toBeUndefined();
+  redraw("neon-old");
+  expect(await blocked()).toBeUndefined();
+
+  // An update in place finds the pictures already drawn. It can be undone after a later one has been.
+  await lookThen("neon");
+  await update("Brighter.");
+  recorded("after", "neon");
+  expect(await blocked()).toBeUndefined();
+  redraw("neon");
+  expect(await blocked()).toBeUndefined();
+  await update("Brightest.");
+  await undo(there, (await history(there))[0]!, "neon");
+  expect(style(there, "neon")!.instructions).toBe("Brighter.");
+  await undo(there, (await history(there))[1]!, "neon");
+  expect(style(there, "neon")!.instructions).toBe("Bright.");
 });
 
 it("keeps a same-size change even when the original modification time is restored", async () => {

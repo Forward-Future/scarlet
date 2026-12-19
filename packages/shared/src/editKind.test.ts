@@ -56,6 +56,27 @@ describe("telling what an applied edit did", () => {
       { op: "updateClip", clipId: shot.id, patch: { sourceIn: 3, timelineIn: 10 } }]), [one])).toEqual(["restore"]);
   });
 
+  it("names a stretch taken out of the music, B-roll or titles alone, or a gap opened in them, for what it changed", () => {
+    const text = { kind: "caption" as const, id: "title", text: "Chapter one", timelineIn: 5, timelineOut: 25 };
+    const layered = after(t => t.tracks.push({ ...makeTrack("audio", "Music", "music"), clips: [makeMediaClip("song", 0, 60, 0, { id: "song" })] },
+      { ...upper, clips: [makeMediaClip("plant", 0, 20, 5, { id: "plant" })] }, { ...makeTrack("caption", "Titles", "titles"), clips: [{ ...text, enabled: true }] as never }));
+    const media = [{ id: "song", kind: "audio" as const }, { id: "plant", kind: "video" as const }];
+    const read = (op: TimelineOp, kind?: string) => editKinds(Change.parse({ ...change([op]), ...(kind && { timelineEdits: [{ label: "Shorter", kind, range: one }] }) }), [one],
+      { before: layered, after: applyOps(layered, [op]), media });
+    const out = (...trackIds: string[]): TimelineOp => ({ op: "rippleDelete", start: 10, end: 14, ...(trackIds.length && { trackIds }) });
+    const gap = (...trackIds: string[]): TimelineOp => ({ op: "rippleInsertGap", at: 10, duration: 2, ...(trackIds.length && { trackIds }) });
+    for (const step of [out, gap]) {
+      expect(read(step("music"), "audio")).toEqual(["audio"]);
+      expect(read(step("music"))).toEqual(["audio"]);
+      expect(read(step("v2"), "broll")).toEqual(["broll"]);
+      expect(read(step("titles"), "text")).toEqual(["text"]);
+    }
+    // One that takes the video itself is a cut, however many tracks it names.
+    expect(read(out("music", picture.id), "audio")).toEqual(["cut"]);
+    expect(read(out(...layered.tracks.map(t => t.id)))).toEqual(["cut"]);
+    expect(read(gap(picture.id))).toEqual(["restore"]);
+  });
+
   it("names footage from another file put into the main picture an insert, and the recording's own footage put back", () => {
     const joined = timelineFromKeepRanges("project", "interview", [{ start: 0, end: 10 }, { start: 30, end: 120 }]);
     const main = joined.tracks.find(t => t.kind === "video")!.id;
@@ -237,8 +258,9 @@ describe("telling what an applied edit did", () => {
     const cleanup = [{ type: "voiceCleanup", params: {}, enabled: true }];
     expect(editKinds(change([{ op: "updateClip", clipId: shot.id, patch: { effects: cleanup } }]), [one], { before: base })).toEqual(["voice"]);
     // Another effect only the sound has is a sound edit wherever the clip is; one on the picture is still an overlay.
-    expect(editKinds(change([{ op: "updateClip", clipId: shot.id, patch: { effects: [{ type: "eq", params: { highpass: 80 }, enabled: true }] } }]), [one],
-      { before: base })).toEqual(["audio"]);
+    for (const effect of [{ type: "eq", params: { highpass: 80 }, enabled: true }, { type: "highpass", params: { frequency: 80 }, enabled: true }, { type: "lowpass", params: {}, enabled: true }]) {
+      expect(editKinds(change([{ op: "updateClip", clipId: shot.id, patch: { effects: [effect] } }]), [one], { before: base }), effect.type).toEqual(["audio"]);
+    }
     expect(editKinds(change([{ op: "updateClip", clipId: shot.id, patch: { effects: [{ type: "blur", params: {}, enabled: true }] } }]), [one],
       { before: base })).toEqual(["overlay"]);
   });
@@ -447,6 +469,23 @@ describe("telling what an applied edit did", () => {
     ]);
     expect(editKinds(pass, [{ start: 29.5, end: 31 }, { start: 59.5, end: 60.5 }, { start: 88, end: 89 }], { before: base, after: base }))
       .toEqual(["other", "cut", "cut"]);
+  });
+
+  it("gives a cut to the edit named on it, not to one that plays across it and did something else", () => {
+    const cut = { op: "rippleDelete", start: 60, end: 61.5 }, across = { start: 58, end: 62 };
+    const roll = { op: "addClip", trackId: "v2", clip: makeMediaClip("street", 0, 4, 58, { id: "roll" }) };
+    const zoom = { op: "updateClip", clipId: shot.id, patch: { transform: { scale: 1.2 } } };
+    const laid = after(t => { t.tracks.push({ ...upper, clips: [roll.clip] }); });
+    const kinds = (ops: object[], ...ranges: Array<{ start: number; end: number }>) => editKinds(change(ops as Change["ops"]), ranges, { before: base, after: laid });
+    for (const on of [{ start: 60, end: 60 }, { start: 59.5, end: 60.5 }]) {
+      expect(kinds([cut, roll], on, across)).toEqual(["cut", "overlay"]);
+      expect(kinds([cut, roll], across, on)).toEqual(["overlay", "cut"]);
+      expect(kinds([cut, zoom], across, on)).toEqual(["zoom", "cut"]);
+    }
+    // With nothing else of its own, or a cut of its own besides, it is a cut too. So is one that did both under one name.
+    expect(kinds([cut], across, { start: 60, end: 60 })).toEqual(["cut", "cut"]);
+    expect(kinds([{ op: "rippleDelete", start: 62, end: 63 }, cut, roll], across, { start: 60, end: 60 })).toEqual(["cut", "cut"]);
+    expect(kinds([cut, roll], across, { start: 80, end: 80 })[0]).toBe("cut");
   });
 
   it("places a removal where it sits once the removals stored after it have run", () => {

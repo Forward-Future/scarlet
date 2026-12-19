@@ -4,7 +4,7 @@
  * request and outside the project's queue, whose edits join the request. The request waits for it and hears back what
  * it saved and said.
  */
-import { AgentId, type RunChoice, skillCommands, skillLeadTasks, formatSelectedModelName, inspectSelectedModels, isProjectEditTask, REVIEW_TASK_ID, supportedOptions, taskModelChoice, type HandOffModel, type HandOffResult, type Task, type TaskModelType } from "@scarlet/shared";
+import { AgentId, type RunChoice, skillCommands, skillLeadTasks, formatSelectedModelName, inspectSelectedModels, isAgentConfiguredOnHost, isProjectEditTask, REVIEW_TASK_ID, supportedOptions, taskModelChoice, type HandOffModel, type HandOffResult, type Task, type TaskModelType } from "@scarlet/shared";
 import type { Ctx } from "../context.js";
 import { badRequest } from "../errors.js";
 import { waitFor } from "../events.js";
@@ -21,7 +21,8 @@ const onlineHosts = (ctx: Ctx) => hostsWithOnline(ctx).filter(h => h.online);
 
 function matchingAgents(ctx: Ctx, by: Pick<By, "agent" | "model">) {
   return onlineHosts(ctx).flatMap(h => h.agents.filter(a => a.id === by.agent && a.installed && a.loggedIn !== false
-    && (!by.model || a.model === by.model || !!a.models?.includes(by.model))));
+    // When its list of models couldn't be read, any model may be there. The queue and unavailableHandOffTypes take it so too.
+    && (!by.model || a.model === by.model || (a.models ? a.models.includes(by.model) : isAgentConfiguredOnHost(a)))));
 }
 
 function modelProfiles(ctx: Ctx, by: Pick<By, "agent" | "model">) {

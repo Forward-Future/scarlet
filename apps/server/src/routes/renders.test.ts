@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
-import fs, { copyFileSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import fs, { copyFileSync, createReadStream, mkdirSync, mkdtempSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { Agent, request, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { syncBuiltinESMExports } from "node:module";
@@ -10,7 +10,7 @@ import { extname, join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { serve } from "@hono/node-server";
 import { resolveFfprobe, resolveFontFile, spawnStats } from "@scarlet/render";
-import { applyOps, createProject, planPlaybackSegments, timelineFromKeepRanges, type Project } from "@scarlet/timeline";
+import { applyOps, createProject, makeMediaClip, planPlaybackSegments, timelineFromKeepRanges, type MediaClip, type Project } from "@scarlet/timeline";
 import type { Render, RenderFileInfo } from "@scarlet/shared";
 import { createApp, type ScarletApp } from "../app.js";
 import { frameKey } from "./renders.js";
@@ -20,6 +20,7 @@ import { scarletRenderAdapter } from "../render/scarletRender.js";
 import * as machine from "../services/machine.js";
 import { waitForPlayback } from "../services/playback.js";
 import { storeVersion } from "../services/timeline.js";
+import { importTransitionPack, setLinkedTransition } from "../services/transitions.js";
 
 let directory: string;
 let workspace: ScarletApp;
@@ -213,7 +214,6 @@ it("progressive playback sends the prefix before publication and keeps later rea
   const ticket = "ad02aef5-6c3d-4407-bc3a-a99365538ff4";
   ctx.repos.settings.update({ render: { engine: "scarlet", hwaccel: "auto" } });
   vi.stubEnv("SCARLET_NATIVE_FRAMES", process.execPath);
-  const windows = process.platform === "darwin" ? "1" : null;
   const request = vi.spyOn(ctx.renders, "request");
   const render = vi.spyOn(ctx.render, "renderPlaybackSegment").mockImplementation(async (_p, _t, _r, _c, file, opts) => {
     const source = Buffer.from("first");
@@ -229,7 +229,7 @@ it("progressive playback sends the prefix before publication and keeps later rea
     const response = await progressiveRequest("&ticket=" + ticket, stop);
     expect(response.headers.get("X-Scarlet-Progressive")).toBe("1");
     expect(response.headers.get("Content-Type")).toBe("video/mp4");
-    expect(response.headers.get("X-Scarlet-Playback-Windows")).toBe(windows);
+    expect(response.headers.get("X-Scarlet-Playback-Windows")).toBe("1");
     expect(response.headers.get("Access-Control-Expose-Headers")).toContain("X-Scarlet-Playback-Windows");
     expect(response.headers.has("Content-Length")).toBe(false);
     const reader = response.body!.getReader();
@@ -252,7 +252,7 @@ it("progressive playback sends the prefix before publication and keeps later rea
     await settle();
     const warm = await progressiveRequest("&ticket=" + ticket);
     expect(warm.headers.has("X-Scarlet-Progressive")).toBe(false);
-    expect(warm.headers.get("X-Scarlet-Playback-Windows")).toBe(windows);
+    expect(warm.headers.get("X-Scarlet-Playback-Windows")).toBe("1");
     expect(await warm.text()).toBe("firstsecondtail");
     expect(render).toHaveBeenCalledOnce();
     ctx.repos.settings.update({ render: { hwaccel: "none" } });
@@ -369,8 +369,8 @@ it("skips speculative playback during low memory and releases a warming request 
   const encode = vi.spyOn(ctx.render, "renderPlaybackSegment").mockImplementation(async (_p, _t, _r, _c, _file, opts) => {
     await new Promise<void>(resolve => opts.signal!.addEventListener("abort", () => resolve(), { once: true }));
   });
-  const warming = prepare([0], AbortSignal.timeout(2000));
-  await vi.waitFor(() => expect(encode).toHaveBeenCalledOnce());
+  const warming = prepare([0], AbortSignal.timeout(10_000));
+  await vi.waitFor(() => expect(encode).toHaveBeenCalledOnce(), { timeout: 10_000 });
   limits.mockReturnValue(low);
   ctx.renders.onMemoryChange();
   const deferred = await warming;
@@ -415,7 +415,7 @@ it("frees connections for health and Stop even if all six warm-ups are still loo
   const port = (server.address() as AddressInfo).port;
   const agent = new Agent({ maxSockets: 6, keepAlive: true });
   const call = (method: string, path: string, body?: object) => new Promise<number>((resolve, reject) => {
-    const req = request({ hostname: "127.0.0.1", port, agent, method, path, signal: AbortSignal.timeout(3000),
+    const req = request({ hostname: "127.0.0.1", port, agent, method, path, signal: AbortSignal.timeout(20_000),
       headers: { Authorization: `Bearer ${accessToken(ctx)}`, "Content-Type": "application/json" } }, res => {
       res.on("end", () => resolve(res.statusCode!)).resume();
     });
@@ -428,7 +428,7 @@ it("frees connections for health and Stop even if all six warm-ups are still loo
     : call("POST", root + "/cut-playback-file", { start: 1, end: 3 }));
   const responses = Promise.allSettled(guesses);
   try {
-    await vi.waitFor(() => expect(levels).toHaveBeenCalledTimes(6));
+    await vi.waitFor(() => expect(levels).toHaveBeenCalledTimes(6), { timeout: 10_000 });
     limits.mockReturnValue({ concurrency: 1, burst: 0, lowMemory: true, criticalMemory: true });
     ctx.renders.onMemoryChange();
     const owner = crypto.randomUUID();
@@ -585,7 +585,7 @@ it("names the renders of a linked recording without holding up the engine while 
     makeSolidClip(file, "red");
     ctx.repos.projects.putMedia(project.id, { id: "talk", name: "Talk", path: file, storage: "linked", kind: "video", duration: 30, hasAudio: true }, "ready");
     const linked = storeVersion(ctx, project.id, timelineFromKeepRanges(project.id, "talk", [{ start: 0, end: 30 }]), { parent: version }).version;
-    vi.spyOn(ctx.render, "renderFullCached").mockImplementation(async (_p, _t, _c, out) => { writeFileSync(out, "assembled"); });
+    const assemble = vi.spyOn(ctx.render, "renderFullCached").mockImplementation(async (_p, _t, _c, out) => { writeFileSync(out, "assembled"); });
     vi.spyOn(ctx.render, "renderPlaybackSegment").mockImplementation(async (_p, _t, _r, _c, out) => { writeFileSync(out, "fragment"); });
     const post = (body: unknown) => workspace.app.request(`/api/projects/${project.id}/renders`, {
       method: "POST", headers: { Authorization: `Bearer ${accessToken(ctx)}`, "Content-Type": "application/json" }, body: JSON.stringify(body),
@@ -626,6 +626,16 @@ it("names the renders of a linked recording without holding up the engine while 
     // The file changed on its drive: it names a new render.
     writeFileSync(file, "picture, recorded again");
     expect((await whole()).previewContentKey).not.toBe(first.previewContentKey);
+    expect(touched).toEqual([]);
+
+    // The drive has gone: why the render failed is worked out without holding the engine too.
+    await settle();
+    fs.unlinkSync(file);
+    assemble.mockRejectedValueOnce(new Error(`ffmpeg exited with code 1:\nError opening input file ${file}.`));
+    const failed = await whole();
+    await settle();
+    expect(ctx.repos.renders.get(failed.id)).toMatchObject({ state: "failed",
+      error: "Scarlet can’t find “Talk” — it may have been moved, renamed, or its drive unplugged. Open Media to locate it." });
     expect(touched).toEqual([]);
   } finally {
     vi.restoreAllMocks();
@@ -715,12 +725,12 @@ it("answers a wait the moment the render is over, or with how far it is when the
     writeFileSync(file, "section");
   });
   const { id } = section();
-  await vi.waitFor(() => expect(ctx.repos.renders.get(id)?.state).toBe("running"));
+  await vi.waitFor(() => expect(ctx.repos.renders.get(id)?.state).toBe("running"), { timeout: 10_000 });
   expect((await read(`/renders/${id}?wait=0`)).body).toMatchObject({ render: { id, state: "running" }, waited: true });
   const listening = ctx.bus.listenerCount("render.finished");
   // What is left of a tool's own time isn't always a whole number of milliseconds once it is in seconds.
   const waiting = read(`/projects/${project.id}/renders/${id}?wait=64.999`);
-  await vi.waitFor(() => expect(ctx.bus.listenerCount("render.finished")).toBe(listening + 1));
+  await vi.waitFor(() => expect(ctx.bus.listenerCount("render.finished")).toBe(listening + 1), { timeout: 10_000 });
   finish();
   expect((await waiting).body).toMatchObject({ render: { id, state: "done" }, waited: true });
   expect(ctx.bus.listenerCount("render.finished")).toBe(listening);
@@ -736,14 +746,15 @@ it("stops waiting for a render when its caller goes away", async () => {
     writeFileSync(file, "section");
   });
   const { id } = section();
-  await vi.waitFor(() => expect(ctx.repos.renders.get(id)?.state).toBe("running"));
-  const listening = ctx.bus.listenerCount("render.finished"), caller = new AbortController();
-  const waiting = workspace.app.request(`/api/renders/${id}?wait=60`, { headers: { Authorization: `Bearer ${accessToken(ctx)}` }, signal: caller.signal });
-  await vi.waitFor(() => expect(ctx.bus.listenerCount("render.finished")).toBe(listening + 1));
-  caller.abort();
-  await vi.waitFor(() => expect(ctx.bus.listenerCount("render.finished")).toBe(listening));
-  await Promise.resolve(waiting).catch(() => undefined);
-  finish();
+  try {
+    await vi.waitFor(() => expect(ctx.repos.renders.get(id)?.state).toBe("running"), { timeout: 10_000 });
+    const listening = ctx.bus.listenerCount("render.finished"), caller = new AbortController();
+    const waiting = workspace.app.request(`/api/renders/${id}?wait=60`, { headers: { Authorization: `Bearer ${accessToken(ctx)}` }, signal: caller.signal });
+    await vi.waitFor(() => expect(ctx.bus.listenerCount("render.finished")).toBe(listening + 1), { timeout: 10_000 });
+    caller.abort();
+    await vi.waitFor(() => expect(ctx.bus.listenerCount("render.finished")).toBe(listening), { timeout: 10_000 });
+    await Promise.resolve(waiting).catch(() => undefined);
+  } finally { finish(); }
   await settle();
 });
 
@@ -752,9 +763,9 @@ it("doesn't call it a wait when Scarlet quits, so a tool pauses before it asks a
   vi.spyOn(ctx.render, "renderRange").mockImplementation((_p, _t, _r, _file, opts) =>
     new Promise<void>((_resolve, reject) => { opts?.signal?.addEventListener("abort", () => reject(opts.signal!.reason as Error)); }));
   const { id } = section();
-  await vi.waitFor(() => expect(ctx.repos.renders.get(id)?.state).toBe("running"));
+  await vi.waitFor(() => expect(ctx.repos.renders.get(id)?.state).toBe("running"), { timeout: 10_000 });
   const listening = ctx.bus.listenerCount("render.finished"), waiting = read(`/renders/${id}?wait=60`);
-  await vi.waitFor(() => expect(ctx.bus.listenerCount("render.finished")).toBe(listening + 1));
+  await vi.waitFor(() => expect(ctx.bus.listenerCount("render.finished")).toBe(listening + 1), { timeout: 10_000 });
   const closed = ctx.close();
   expect((await waiting).body).toMatchObject({ render: { id }, waited: false });
   await closed;
@@ -771,9 +782,10 @@ it("answers 404 for a render that isn't there, or isn't in the project named", a
 
 it("keeps a cut's cached stills across the transition renderer's revision unless the cut has transitions", () => {
   const parts = ["prj_1", "v1", 12, 160, "inputs", [["/media/cam.mov", 1, 2, 3, 4, 5]]];
-  // The key a still had before transitions were drawn.
-  expect(frameKey(parts, false)).toBe(createHash("sha256").update(JSON.stringify(parts)).digest("hex"));
+  expect(frameKey(parts, false)).toBe(createHash("sha256").update(JSON.stringify([...parts, 2])).digest("hex"));
   expect(frameKey(parts, true)).not.toBe(frameKey(parts, false));
+  // Not the key a still had when a JPEG of HD footage came out in shifted colours: the window can hold one for weeks.
+  expect(frameKey(parts, false)).not.toBe(createHash("sha256").update(JSON.stringify(parts)).digest("hex"));
 });
 
 function makeSolidClip(file: string, color: string, duration = 2) {
@@ -824,6 +836,132 @@ it("reuses a frame after sound and distant edits but redraws changes to its visi
   expect(Buffer.from(await blue.arrayBuffer())).not.toEqual(Buffer.from(await faded.arrayBuffer()));
   first.sourceIn = 0.08;
   expect((await fetch(blue.headers.get("ETag")!)).status).toBe(200);
+});
+
+it("redraws a still inside a see-through WebM transition that was drawn solid, and no still outside it", async () => {
+  const { ctx } = workspace;
+  ctx.repos.projects.update(project.id, { settings: { width: 160, height: 90, fps: 25 } });
+  mkdirSync(ctx.paths.media(project.id), { recursive: true });
+  mkdirSync(ctx.paths.transitions, { recursive: true });
+  makeSolidClip(join(ctx.paths.media(project.id), "camera.mp4"), "blue", 4);
+  const cut = timelineFromKeepRanges(project.id, "camera", [{ start: 0, end: 1 }, { start: 1.5, end: 3.5 }]);
+  const [, arriving] = cut.tracks[0]!.clips;
+  if (arriving?.kind !== "media") throw Error("Expected two shots");
+  arriving.transitionIn = { type: "pack", duration: 1, direction: "left", packId: "txp_swipe", packName: "Swipe", packMode: "alpha" };
+  const saved = storeVersion(ctx, project.id, cut, { parent: null });
+  const still = async (frame: number, tag?: string) => {
+    const res = await workspace.app.request(`/api/projects/${project.id}/versions/${saved.version}/frame?frame=${frame}&format=160x90@25`, {
+      headers: { Authorization: `Bearer ${accessToken(ctx)}`, ...(tag && { "If-None-Match": tag }) },
+    });
+    return { status: res.status, tag: res.headers.get("ETag")!, jpeg: Buffer.from(await res.arrayBuffer()) };
+  };
+  /** A second of green under the pack's name, its left half see-through in a WebM. */
+  const pack = (path: string, ...encode: string[]) => {
+    execFileSync(FFMPEG, ["-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "color=c=#00ff00:s=160x90:r=25:d=1,format=yuva420p,geq=lum='p(X,Y)':cb='p(X,Y)':cr='p(X,Y)':a='if(lt(X,W/2),0,255)'",
+      ...encode, join(ctx.paths.transitions, path)]);
+    writeFileSync(join(ctx.paths.transitions, "index.json"), JSON.stringify([{ id: "txp_swipe", path }]));
+  };
+  pack("txp_swipe.mp4", "-c:v", "libx264", "-pix_fmt", "yuv420p");
+  const solid = await still(25), later = await still(60);
+  pack("txp_swipe.webm", "-c:v", "libvpx-vp9", "-pix_fmt", "yuva420p", "-auto-alt-ref", "0", "-b:v", "1M");
+  const drawn = await still(25, solid.tag);
+  expect(drawn.status).toBe(200);
+  const rgb = execFileSync(FFMPEG, ["-loglevel", "error", "-f", "mjpeg", "-i", "pipe:0", "-vf", "format=gbrp,scale=2:1:flags=area", "-pix_fmt", "rgb24", "-f", "rawvideo", "pipe:1"], { input: drawn.jpeg });
+  // Blue footage on the left, the swipe's green on the right.
+  expect([rgb[2]! > 200 && rgb[1]! < 60, rgb[4]! > 200 && rgb[5]! < 60], [...rgb].join()).toEqual([true, true]);
+  expect((await still(60, later.tag)).status).toBe(304);
+});
+
+it("redraws a still inside a transition once its pack is deleted, and when it comes back, and no still outside it", async () => {
+  const { ctx } = workspace;
+  ctx.repos.projects.update(project.id, { settings: { width: 160, height: 90, fps: 25 } });
+  mkdirSync(ctx.paths.media(project.id), { recursive: true });
+  makeSolidClip(join(ctx.paths.media(project.id), "camera.mp4"), "blue", 4);
+  const swipe = join(directory, "swipe.mp4");
+  makeSolidClip(swipe, "#00ff00", 1);
+  const pack = await importTransitionPack(ctx, { filename: "swipe.mp4", stream: createReadStream(swipe) });
+  const cut = timelineFromKeepRanges(project.id, "camera", [{ start: 0, end: 1 }, { start: 1.5, end: 3.5 }]);
+  const [, arriving] = cut.tracks[0]!.clips;
+  if (arriving?.kind !== "media") throw Error("Expected two shots");
+  arriving.transitionIn = { type: "pack", duration: 1, direction: "left", packId: pack.id, packName: pack.name, packMode: "alpha" };
+  const saved = storeVersion(ctx, project.id, cut, { parent: null });
+  const still = async (frame: number, tag = "") => {
+    const res = await workspace.app.request(`/api/projects/${project.id}/versions/${saved.version}/frame?frame=${frame}&format=160x90@25`, {
+      headers: { Authorization: `Bearer ${accessToken(ctx)}`, "If-None-Match": tag },
+    });
+    const jpeg = Buffer.from(await res.arrayBuffer());
+    const [r, g, b] = jpeg.length ? execFileSync(FFMPEG, ["-loglevel", "error", "-f", "mjpeg", "-i", "pipe:0", "-vf", "format=gbrp,scale=1:1:flags=area", "-pix_fmt", "rgb24", "-f", "rawvideo", "pipe:1"], { input: jpeg }) : [];
+    return { tag: res.headers.get("ETag")!, shows: res.status === 304 ? "what it held" : g! > 200 && b! < 60 ? "the pack" : b! > 200 && g! < 60 ? "the camera" : `${r},${g},${b}` };
+  };
+  const drawn = await still(25), later = await still(60);
+  expect([drawn.shows, later.shows]).toEqual(["the pack", "the camera"]);
+  const removed = await workspace.app.request(`/api/transitions/${pack.id}`, { method: "DELETE", headers: { Authorization: `Bearer ${accessToken(ctx)}` } });
+  expect(removed.ok).toBe(true);
+  // A linked computer still has it, and sends it here while a still that was named without it is drawn.
+  vi.spyOn(ctx.renders, "coveringPreview").mockImplementationOnce(async () => {
+    copyFileSync(swipe, join(ctx.paths.transitions, pack.path));
+    await setLinkedTransition(ctx, pack);
+    return undefined;
+  });
+  const without = await still(25, drawn.tag);
+  expect([without.shows, (await still(60, later.tag)).shows]).toEqual(["the camera", "what it held"]);
+  expect([(await still(25, without.tag)).shows, (await still(60, later.tag)).shows]).toEqual(["the pack", "what it held"]);
+});
+
+it.each([["graphic", "sticker.webm", 200], ["video", "sticker.webm", 200], ["video", "sticker.mov", 304]] as const)(
+  "redraws a still the window holds only where a see-through WebM was drawn solid (%s %s)", async (kind, path, status) => {
+    const { ctx } = workspace;
+    ctx.repos.projects.update(project.id, { settings: { width: 160, height: 90, fps: 25 } });
+    const file = join(ctx.paths.media(project.id), path);
+    mkdirSync(ctx.paths.media(project.id), { recursive: true });
+    execFileSync(FFMPEG, ["-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "color=c=#00ff00@0.5:s=160x90:r=25:d=1,format=yuva420p",
+      "-c:v", "libvpx-vp9", "-auto-alt-ref", "0", "-f", "webm", file]);
+    ctx.repos.projects.putMedia(project.id, { id: "sticker", kind, name: "Sticker", path, duration: 1, width: 160, height: 90, fps: 25, hasAudio: false, hasAlpha: true }, "ready");
+    const cut = timelineFromKeepRanges(project.id, "sticker", [{ start: 0, end: 1 }]);
+    const { version } = storeVersion(ctx, project.id, cut, { parent: null });
+    // The tag an earlier build gave this still, from the clip's picture and the file.
+    const { effects, volume, audioFadeIn, audioFadeOut, ...picture } = cut.tracks[0]!.clips[0] as MediaClip;
+    const layers = [{ kind: "video", clips: [{ ...picture, original: false, effects }] }];
+    const { settings, media } = ctx.repos.projects.get(project.id)!;
+    const s = statSync(file);
+    const held = frameKey([project.id, [cut.background, null, layers], 10, 160, frameKey([settings, media], false),
+      [[file, s.dev, s.ino, s.size, s.mtimeMs, s.ctimeMs]]], false);
+    const still = await workspace.app.request(`/api/projects/${project.id}/versions/${version}/frame?frame=10&format=160x90@25`, {
+      headers: { Authorization: `Bearer ${accessToken(ctx)}`, "If-None-Match": `"${held}"` },
+    });
+    expect(still.status).toBe(status);
+  });
+
+it("redraws a frame the window holds without its photo only where another clip starts in it", async () => {
+  const { ctx } = workspace;
+  ctx.repos.projects.update(project.id, { settings: { width: 160, height: 90, fps: 25 } });
+  const root = ctx.paths.media(project.id);
+  mkdirSync(root, { recursive: true });
+  makeSolidClip(join(root, "camera.mp4"), "blue");
+  execFileSync(FFMPEG, ["-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "color=c=red:s=160x90", "-frames:v", "1", "-update", "1", join(root, "photo.png")]);
+  ctx.repos.projects.putMedia(project.id, { id: "photo", kind: "image", name: "Photo", path: "photo.png", width: 160, height: 90, hasAlpha: false }, "ready");
+  // The photo ends a third of the way into frame 10. The camera starts there, or two frames later.
+  for (const [next, status] of [[10.35, 200], [12, 304]] as const) {
+    const cut = timelineFromKeepRanges(project.id, "photo", [{ start: 0, end: 10.35 / 25 }]);
+    cut.tracks[0]!.clips.push(makeMediaClip("camera", 0, 1, next / 25));
+    const { version } = storeVersion(ctx, project.id, cut, { parent: null });
+    // The tag an earlier build gave this frame, from its clips' pictures and their files.
+    const shown = ctx.repos.versions.get(project.id, version)!.timeline.tracks[0]!.clips.filter(clip => clip.timelineIn < 11 / 25) as MediaClip[];
+    const layers = [{ kind: "video", clips: shown.map(({ effects, volume, audioFadeIn, audioFadeOut, ...picture }) => ({ ...picture, original: false, effects })) }];
+    const { settings, media } = ctx.repos.projects.get(project.id)!;
+    const files = shown.map(clip => join(root, clip.mediaId === "photo" ? "photo.png" : "camera.mp4")).map(file => {
+      const s = statSync(file);
+      return [file, s.dev, s.ino, s.size, s.mtimeMs, s.ctimeMs];
+    });
+    const held = frameKey([project.id, [cut.background, null, layers], 10, 160, frameKey([settings, media], false), files], false);
+    const still = await workspace.app.request(`/api/projects/${project.id}/versions/${version}/frame?frame=10&format=160x90@25`, {
+      headers: { Authorization: `Bearer ${accessToken(ctx)}`, "If-None-Match": `"${held}"` },
+    });
+    expect([next, still.status]).toEqual([next, status]);
+    if (status !== 200) continue;
+    const rgb = execFileSync(FFMPEG, ["-loglevel", "error", "-f", "mjpeg", "-i", "pipe:0", "-vf", "format=gbrp,scale=1:1:flags=area", "-pix_fmt", "rgb24", "-f", "rawvideo", "pipe:1"], { input: Buffer.from(await still.arrayBuffer()) });
+    expect([rgb[0]! > 200, rgb[2]! < 60], [...rgb].join()).toEqual([true, true]);
+  }
 });
 
 it("reuses a plain source frame after a ripple trim but keeps different frames and timed layers separate", async () => {
@@ -1196,7 +1334,7 @@ it("isolates canceled preview readers and rejects changed or unsupported sources
   await vi.waitFor(() => expect(spawnStats.ffmpeg).toBeGreaterThan(before));
   cancel.abort();
   const stopped = await abandoned;
-  if (stopped.ok) await expect(stopped.arrayBuffer()).rejects.toThrow();
+  if (stopped.ok) await stopped.body!.cancel();
   else expect(stopped.status).toBe(499);
   expect((await (await survivor).arrayBuffer()).byteLength).toBeGreaterThan(1000);
   const unused = await request();

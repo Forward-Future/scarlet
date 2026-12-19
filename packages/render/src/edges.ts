@@ -8,6 +8,7 @@
 import type { Project, Timeline, TimeRange } from "@scarlet/timeline";
 import { buildFilterGraph, type GraphOptions } from "./graph.js";
 import { FFMPEG_BASE_ARGS, even, resolveFfmpeg, runCapture, withStreamInfoFallback } from "./exec.js";
+import { CaptionPictures } from "./nativeCaptions.js";
 import { nativeFrameBinary, renderNativeFrames } from "./nativeFrames.js";
 
 export type EdgeSide = "top" | "bottom" | "left" | "right";
@@ -81,13 +82,16 @@ export async function timelineEdgeStrips(project: Project, timeline: Timeline, r
   inputs?: FrameInputs & { nativeFrames?: boolean }): Promise<EdgeStrips> {
   if (inputs?.nativeFrames && nativeFrameBinary()) {
     const width = even(project.settings.width), height = even(project.settings.height);
+    const captions = new CaptionPictures(inputs);
     try {
       for await (const bgra of renderNativeFrames(project, timeline, {
-        mediaRoot, start: range.start, count: 1, width, height, format: "bgra", pictureSource: inputs.pictureSource, signal, check: true,
+        mediaRoot, start: range.start, count: 1, width, height, format: "bgra", pictureSource: inputs.pictureSource, lutRoots: inputs.lutRoots, captions, signal, check: true,
       })) return stripsOf(at => Math.round(0.0722 * bgra[at * 4]! + 0.7152 * bgra[at * 4 + 1]! + 0.2126 * bgra[at * 4 + 2]!), width, height);
     } catch {
       // What the helper can't draw, or failed to, the reference path below does.
       signal?.throwIfAborted();
+    } finally {
+      await captions.close();
     }
   }
   const { gray, width, height } = await renderTimelineGray(project, timeline, range, mediaRoot, signal, inputs);

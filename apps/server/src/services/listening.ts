@@ -1,5 +1,5 @@
 import { taskCapabilities, canHear, inspectSelectedModels, isHandOff, isLearnFromVideo, isProjectEditTask, workspaceCapabilities, WATCH_SECONDS, WATCH_SLOWEST, watchPlays, type AgentId, type Listener, type ListenResult, type Task, type WatchResult } from "@scarlet/shared";
-import { mergeRanges } from "@scarlet/timeline";
+import { mergeRanges, timelineDuration } from "@scarlet/timeline";
 import type { Ctx } from "../context.js";
 import { badRequest } from "../errors.js";
 import { waitFor } from "../events.js";
@@ -12,7 +12,7 @@ import { WATCH_LOW_MEMORY } from "./pictureWork.js";
 import { computerNameForModelStatus, hostsWithOnline, recordHelperUnavailable } from "./modelValidation.js";
 import { runAttemptIds, runRoot } from "./runAttempts.js";
 import { reviewModel } from "./taskModels.js";
-import { ASSISTANT_UNAVAILABLE_REASONS, FINISHED_TASK, cancelTask, createTask } from "./tasks.js";
+import { ASSISTANT_UNAVAILABLE_REASONS, FINISHED_TASK, cancelTask, createTask, mayTryHelperAgain } from "./tasks.js";
 
 /** The passage a request wants heard, and what it wants to know of it: a recording's own seconds, or the edit's. */
 export interface ListenAsk {
@@ -107,9 +107,11 @@ const answered = (ctx: Ctx, task: Task) => task.state !== "done" || "answer" in 
 
 /**
  * If this request's most recent finished listen/watch check on `helper` already failed because the assistant itself is
- * signed out, missing, incompatible, rate-limited, or missing the chosen model, stop spawning new checks on it.
+ * signed out, missing, incompatible, rate-limited, or missing the chosen model, stop spawning new checks on it until it
+ * may be tried again. Given a check that was `stopped`, say whether that failure is why: one from before it isn't.
  */
-function unavailableFromPriorFailure(ctx: Ctx, asker: Task, helper: Listener, fallback: string, automaticListen = false): string | undefined {
+function unavailableFromPriorFailure(ctx: Ctx, asker: Task, helper: Listener, fallback: string,
+  { stopped, automaticListen }: { stopped?: Task; automaticListen?: boolean } = {}): string | undefined {
   const attempts = runAttemptIds(asker.projectId, runRoot(asker));
   const recent = ctx.repos.tasks.select(
     `project_id = ? AND kind = 'listen_check' AND json_extract(json, '$.context.checksTaskId') IN (${attempts.sql}) AND agent = ? AND state IN ('done', 'failed')`,
@@ -131,7 +133,19 @@ function unavailableFromPriorFailure(ctx: Ctx, asker: Task, helper: Listener, fa
   const reason = taskFailureReason(latest);
   if (!ASSISTANT_UNAVAILABLE_REASONS.has(reason)) return undefined;
   if (reason === "model_unavailable" && latest.model && helper.model && latest.model !== helper.model) return undefined;
+  if (stopped ? latest.finishedAt! < stopped.createdAt! : mayTryHelperAgain(latest)) return undefined;
   return latest.error?.trim() || fallback;
+}
+
+/**
+ * A length read off a rounded figure overshoots by a hair, and the clip made of such a stretch stops where the footage
+ * does (routes/inspection.ts). Ask only for what there is, to the last whole millisecond, as the helper is told its times.
+ * A stretch with less than `least` left to play gets no clip, so no helper is asked and it is refused here in the same words.
+ */
+function toTheEnd<T extends { from: number; to: number }>(ask: T, what: string, length: number | undefined, least: number): T {
+  if (!length) return ask;
+  if (ask.from >= length - least) throw badRequest("outside", `${what} is ${+length.toFixed(2)} s long: choose a stretch that starts before it ends.`);
+  return { ...ask, to: Math.min(ask.to, Math.floor(length * 1000 + 1e-6) / 1000) };
 }
 
 /**
@@ -156,11 +170,13 @@ export async function listenFor(ctx: Ctx, askerId: string, ask: ListenAsk, waitM
     const media = ctx.repos.projects.getMedia(ask.mediaId);
     if (!media || media.projectId !== asker.projectId) throw badRequest("invalid_media", `Media ${ask.mediaId} is not in this project.`);
     if (media.hasAudio === false) throw badRequest("no_audio", `Media ${ask.mediaId} has no sound.`);
+    ask = toTheEnd(ask, "This recording", media.duration, 0.01);
     what = media.name ?? media.id;
   } else {
     // The edit as it stands now, pinned, so the run hears what the request asked about though the edit moves on: the
     // request's own mix, which may not be the one open in the editor.
-    ask = { ...ask, version: resolveTimeline(ctx, askersMix(ctx, asker), ask.version === "head" ? undefined : ask.version).version };
+    const timeline = resolveTimeline(ctx, askersMix(ctx, asker), ask.version === "head" ? undefined : ask.version);
+    ask = toTheEnd({ ...ask, version: timeline.version }, "The edit", timelineDuration(timeline), 0.01);
     what = "the edit";
   }
   const listener = listenerFor(ctx, asker);
@@ -179,7 +195,7 @@ export async function listenFor(ctx: Ctx, askerId: string, ask: ListenAsk, waitM
   // the request asks `again` because what came back doesn't hold up.
   let check = again ? earlier.find(task => !FINISHED_TASK.has(task.state)) : earlier.find(task => task.state !== "failed" && answered(ctx, task));
   if (!check) {
-    const blocked = unavailableFromPriorFailure(ctx, asker, listener, "The model that listens isn't available right now.", !again);
+    const blocked = unavailableFromPriorFailure(ctx, asker, listener, "The model that listens isn't available right now.", { automaticListen: !again });
     if (blocked) {
       recordHelperUnavailable(ctx, asker, "hearing", blocked);
       return { state: "unavailable", reason: blocked };
@@ -198,7 +214,7 @@ export async function listenFor(ctx: Ctx, askerId: string, ask: ListenAsk, waitM
   for (;;) {
     const now = ctx.repos.tasks.get(check.id);
     if (!now || now.state === "cancelled") {
-      const blocked = unavailableFromPriorFailure(ctx, asker, listener, "The model that listens isn't available right now.");
+      const blocked = unavailableFromPriorFailure(ctx, asker, listener, "The model that listens isn't available right now.", { stopped: check });
       if (blocked) {
         recordHelperUnavailable(ctx, asker, "hearing", blocked);
         return { state: "unavailable", reason: blocked };
@@ -310,11 +326,13 @@ export async function watchFor(ctx: Ctx, askerId: string, ask: WatchAsk, waitMs:
     const media = ctx.repos.projects.getMedia(ask.mediaId);
     if (!media || media.projectId !== asker.projectId) throw badRequest("invalid_media", `Media ${ask.mediaId} is not in this project.`);
     if (media.kind !== "video") throw badRequest("no_video", `Media ${ask.mediaId} has no picture to watch.`);
+    ask = toTheEnd(ask, "This recording", media.duration, 0.05);
     what = media.name ?? media.id;
   } else {
     // The edit as it stands now, pinned, so the run watches what the request asked about though the edit moves on: the
     // request's own mix, which may not be the one open in the editor.
-    ask = { ...ask, version: resolveTimeline(ctx, askersMix(ctx, asker), ask.version).version };
+    const timeline = resolveTimeline(ctx, askersMix(ctx, asker), ask.version);
+    ask = toTheEnd({ ...ask, version: timeline.version }, "The edit", timelineDuration(timeline), 0.05);
     what = "the edit";
   }
   const watcher = watcherFor(ctx, asker);
@@ -363,7 +381,7 @@ export async function watchFor(ctx: Ctx, askerId: string, ask: WatchAsk, waitMs:
   for (;;) {
     const now = ctx.repos.tasks.get(check.id);
     if (!now || now.state === "cancelled") {
-      const blocked = unavailableFromPriorFailure(ctx, asker, watcher, "The model that watches video isn't available right now.");
+      const blocked = unavailableFromPriorFailure(ctx, asker, watcher, "The model that watches video isn't available right now.", { stopped: check });
       if (blocked) {
         recordHelperUnavailable(ctx, asker, "vision", blocked);
         return { state: "unavailable", reason: blocked };

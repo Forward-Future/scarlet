@@ -78,6 +78,14 @@ export function requireProjectEditAttempt(ctx: Ctx, attempt: TaskAttempt | undef
   return task;
 }
 
+/** For what is recorded as the editor's own decision. A final review's repair changes the video only by saving an edit, which is held to its passages. */
+export function requireDecisionAttempt(ctx: Ctx, attempt: TaskAttempt | undefined, projectId: string) {
+  const task = requireProjectEditAttempt(ctx, attempt, projectId);
+  if (task?.context.reviewRepair) {
+    throw badRequest("cut_scope", "A final review repair leaves what the editor decided and earlier versions as they are. Save its fix as an edit.");
+  }
+}
+
 /** Local pause work can prepare source measurements and address the notes that requested it. */
 function requireLocalPauseTarget(task: Task | undefined, noteId?: string) {
   if (task && taskDialogueOperation(task) === "local-pauses" && !(noteId && task.context.noteIds?.includes(noteId)))

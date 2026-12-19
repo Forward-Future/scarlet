@@ -1,11 +1,11 @@
 import { normalizeTranscriptToken } from "@scarlet/shared";
-import { clipDuration, sourceToTimeline, timelineToSource, type Project, type TimeRange, type Timeline, type TranscriptWord } from "@scarlet/timeline";
-import { dialogueAudioStream, dialogueClips } from "./dialogue-join.js";
+import { clipDuration, sourceToTimeline, timelineToSource, type AudioTrackSelection, type Project, type TimeRange, type Timeline, type TranscriptWord } from "@scarlet/timeline";
+import { audioTrackOf, clipWordStream, dialogueAudioStream, dialogueClips } from "./dialogue-join.js";
 import type { RepeatedTake } from "./dialogue-retakes.js";
 
 type Word = Pick<TranscriptWord, "text" | "start" | "end">;
 interface ContinuedTake extends RepeatedTake { followingWord: Word }
-export interface AcousticRetakePage { mediaId: string; audioStream?: number; takes: ContinuedTake[] }
+export interface AcousticRetakePage { mediaId: string; audioStream?: number; /** As on a JoinPage. */ audioTrack?: AudioTrackSelection; takes: ContinuedTake[] }
 
 /** The following word must come from the same uninterrupted measurement as both attempts. */
 export function acousticRetakeContinuations(wordRuns: Word[][], repeats: RepeatedTake[]): ContinuedTake[] {
@@ -44,13 +44,14 @@ function cutEffect(cut: TimeRange, { phrase, first, next, followingWord }: Conti
 /** Project the proposed removal through this version. A previous edit between the
  * attempts, a muted clip or a different stream cannot establish the original delivery. */
 export function acousticRetakeJoin(tl: Timeline, project: Project, range: TimeRange, pages: Iterable<AcousticRetakePage>) {
-  const { clips } = dialogueClips(tl, project);
-  // FFmpeg's default input and an explicit stream 0 need not be the same microphone.
-  const streams = new Map(project.media.map(m => [m.id, dialogueAudioStream(m)]));
+  const { clips, assets } = dialogueClips(tl, project);
   const results = new Map<string, NonNullable<ReturnType<typeof cutEffect>> & { mediaId: string; audioStream?: number }>();
-  for (const { mediaId, audioStream, takes } of pages) {
+  for (const { mediaId, audioStream, audioTrack, takes } of pages) {
     for (const clip of clips) {
-      if (clip.mediaId !== mediaId || (dialogueAudioStream(clip) ?? streams.get(mediaId)) !== audioStream) continue;
+      const asset = assets.get(mediaId);
+      // FFmpeg's default input and an explicit stream 0 need not be the same microphone.
+      if (!asset || clip.mediaId !== mediaId || dialogueAudioStream(asset) !== audioStream || clipWordStream(clip, asset) === undefined) continue;
+      if (audioTrack !== undefined && audioTrack !== audioTrackOf(asset)) continue; // Another track is chosen for it since.
       if (range.end <= clip.timelineIn || range.start >= clip.timelineIn + clipDuration(clip)) continue;
       const cut = { start: timelineToSource(clip, range.start), end: Math.min(clip.sourceOut, timelineToSource(clip, range.end)) };
       for (const take of takes) {

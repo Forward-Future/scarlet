@@ -11,10 +11,10 @@
  * check was told goes back to the pass with both readings.
  */
 import { createHash, randomUUID } from "node:crypto";
-import { rm, writeFile } from "node:fs/promises";
+import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { heardAudio, heardAudioKey, resolveMediaFile } from "@scarlet/render";
-import { normalizeTranscriptToken, type ReadBackJoin } from "@scarlet/shared";
+import { heardAudio, heardAudioKey, removeTemporary, resolveMediaFileAsync } from "@scarlet/render";
+import { canonicalTranscriptionLanguage, normalizeTranscriptToken, type ReadBackJoin } from "@scarlet/shared";
 import type { MediaAsset, Project, TimeRange } from "@scarlet/timeline";
 import type { Ctx } from "../context.js";
 import { clip as clipText } from "../logText.js";
@@ -49,6 +49,11 @@ const SAID_AS: Record<string, string[]> = { gonna: ["going", "to"], wanna: ["wan
   alright: ["all", "right"], ok: ["okay"], cause: ["because"], cuz: ["because"], til: ["until"], till: ["until"] };
 /** A heard word this near either end of a window is the edge of the sound read, half a word or a guess at what follows. */
 const WINDOW_EDGE = .4;
+/** The languages Whisper reads, by its own codes. */
+const WHISPER_LANGUAGES: ReadonlySet<string> = new Set(("en zh de es ru ko fr ja pt tr pl ca nl ar sv it id hi fi vi he uk el ms cs ro da hu ta no th ur hr bg lt la mi ml cy sk te fa lv bn sr az sl kn et mk " +
+  "br eu is hy ne mn bs kk sq sw gl mr pa si km sn yo so af oc ka be tg sd gu am yi lo uz fo ht ps tk nn mt sa lb my bo tl mg as tt haw ln ha ba jw su yue").split(" "));
+/** Its codes for Filipino and Javanese, which aren't the standard ones. */
+const WHISPER_CODES: Record<string, string> = { fil: "tl", jv: "jw" };
 
 /** A number said out (“sixty-five”, “point”): one transcription writes it in figures, the other in words. */
 const NUMBER_WORD = /^(?:(?:twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety)(?:one|two|three|four|five|six|seven|eight|nine)?|zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|hundred|thousand|million|billion|trillion|point|percent)$/;
@@ -167,17 +172,19 @@ async function layOut(windows: readonly Window[], audio: (mediaId: string) => Pr
 }
 
 /** An unread join stays in the clock of the edit so a passage staged for review can be excluded. */
-type UnreadJoin = { at: number; reason: "speed-or-media" | "time-cap" | { error: string } };
+type UnreadJoin = { at: number; reason: "speed-or-media" | "language" | "time-cap" | { error: string } };
 
 export function unreadPlaybackReason(unread: readonly UnreadJoin[]) {
   const reasons = new Set<string>();
-  let skipped = 0, timedOut = 0;
+  let skipped = 0, language = 0, timedOut = 0;
   for (const { reason } of unread) {
     if (reason === "speed-or-media") skipped++;
+    else if (reason === "language") language++;
     else if (reason === "time-cap") timedOut++;
     else reasons.add(reason.error);
   }
   if (skipped) reasons.add(`${skipped} ${skipped === 1 ? "join used" : "joins used"} a different playback speed or had missing source media.`);
+  if (language) reasons.add(`${language} ${language === 1 ? "join is" : "joins are"} in a language the local model doesn't read.`);
   if (timedOut) reasons.add(`${timedOut} ${timedOut === 1 ? "join was" : "joins were"} left unread at the time cap.`);
   return [...reasons].join(" ") || undefined;
 }
@@ -187,8 +194,9 @@ const joinTime = (out: ReadBackSide, inn: ReadBackSide) =>
 
 /**
  * Read back every join in `joins` that hasn't been read on its sound before, and compare each with `expected`, the
- * words the check's own reading says the edit plays. Joins played faster or slower than they were recorded are named in
- * `unread` instead, as are all of them when no local transcription is set up: a cloud service would bill every read.
+ * words the check's own reading says the edit plays. Joins played faster or slower than they were recorded, or in a
+ * language Whisper doesn't read, are named in `unread` instead, as are all of them when no local transcription is set up:
+ * a cloud service would bill every read.
  */
 export async function readBackJoins(ctx: Ctx, project: Project, joins: ReadonlyArray<[ReadBackSide, ReadBackSide]>, expected: readonly ExpectedWord[],
   signal: AbortSignal, opts: { provider?: TranscriptionProvider; budgetMs?: number } = {}): Promise<{ joins: ReadBackJoin[]; read: number; unread: UnreadJoin[] }> {
@@ -203,7 +211,10 @@ export async function readBackJoins(ctx: Ctx, project: Project, joins: ReadonlyA
   const configuredLang = ctx.settings().transcription.language;
   const languageOf = (media: MediaAsset) => {
     const lang = transcriptLanguage(ctx, project.id, media) || (configuredLang === "auto" ? undefined : configuredLang);
-    return lang && lang !== "auto" ? lang : undefined;
+    if (!lang || lang === "auto") return undefined;
+    // Transcripts from ElevenLabs were saved with three letters (“deu”), which Whisper refuses.
+    const code = lang.length === 3 ? canonicalTranscriptionLanguage(lang) : lang;
+    return WHISPER_CODES[code] ?? code;
   };
   const stamp = (m: MediaAsset) => m.hash ?? m.path;
   const windows: Window[] = [];
@@ -216,6 +227,11 @@ export async function readBackJoins(ctx: Ctx, project: Project, joins: ReadonlyA
     }
     const outFrom = Math.max(out.source.start, out.source.end - READ_BACK_SIDE), inTo = Math.min(inn.source.end, inn.source.start + READ_BACK_SIDE);
     const language = languageOf(outMedia) ?? languageOf(inMedia);
+    // Whisper takes a language's name too, but refuses a code it doesn't know, and with it every other join of the edit.
+    if (language && /^[a-z]{2,3}$/i.test(language) && !WHISPER_LANGUAGES.has(language)) {
+      unread.push({ at: joinTime(out, inn), reason: "language" });
+      continue;
+    }
     const key = JSON.stringify([label, language ?? "auto", out.mediaId, stamp(outMedia), heardAudioKey(heardAudio(outMedia)), round3(outFrom), round3(out.source.end),
       inn.mediaId, stamp(inMedia), heardAudioKey(heardAudio(inMedia)), round3(inn.source.start), round3(inTo)]);
     const outLength = out.source.end - outFrom;
@@ -229,8 +245,10 @@ export async function readBackJoins(ctx: Ctx, project: Project, joins: ReadonlyA
     let read = recordings.get(mediaId);
     if (!read) {
       const media = mediaOf(mediaId)!;
-      const file = resolveMediaFile(ctx.paths.media(project.id), media);
-      read = file ? recordingWav(ctx, project.id, mediaId, file, signal, heardAudio(media)) : Promise.reject(new Error("The source recording is unavailable."));
+      read = resolveMediaFileAsync(ctx.paths.media(project.id), media).then(file => {
+        if (!file) throw new Error("The source recording is unavailable.");
+        return recordingWav(ctx, project.id, mediaId, file, signal, heardAudio(media));
+      });
       recordings.set(mediaId, read);
     }
     return read;
@@ -271,7 +289,7 @@ export async function readBackJoins(ctx: Ctx, project: Project, joins: ReadonlyA
       batch.forEach((win, i) => heardWindows.set(win.key, { words: heard[i]!, solo }));
       while (heardWindows.size > HEARD_KEPT) heardWindows.delete(heardWindows.keys().next().value!);
       return heard;
-    } finally { await rm(wav, { force: true }); }
+    } finally { await removeTemporary(wav); }
   };
 
   try {

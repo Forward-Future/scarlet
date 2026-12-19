@@ -33,7 +33,7 @@ use acp_parse::{extract_tool_name, flush_streams};
 pub(in crate::host) use offline::{agy_log_shows_authenticated, agy_log_shows_network_error, is_network_error, LogSnapshot};
 use offline::{
     is_session_auth_error, probe_connectivity, wait_for_connectivity, StartupRetryPolicy, WaitOutcome,
-    GEMINI_NOT_SIGNED_IN_ERROR, GEMINI_OFFLINE_ERROR,
+    GEMINI_NOT_SIGNED_IN_ERROR, GEMINI_OFFLINE_ERROR, GEMINI_SLOW_START_ERROR,
 };
 use transcript::{user_gemini_dir, TranscriptUsageTailer};
 
@@ -49,6 +49,25 @@ pub(in crate::host) fn gemini_auth_gate() -> Arc<tokio::sync::Mutex<()>> {
     static GATE: LazyLock<Arc<tokio::sync::Mutex<()>>> =
         LazyLock::new(|| Arc::new(tokio::sync::Mutex::new(())));
     GATE.clone()
+}
+
+/// How long a check of the sign-in, the models or the limits waits for its turn at the gate.
+const CHECK_WAIT: Duration = Duration::from_secs(15);
+
+#[cfg(test)]
+tokio::task_local! {
+    /// A shorter `CHECK_WAIT` for one test: the gate is every test's, so none may hold it that long.
+    pub(in crate::host) static SHORT_CHECK_WAIT: Duration;
+}
+
+/// A check's turn at the gate, or None when it doesn't come in time: a Gemini run stuck on its start may cost what is
+/// known of Gemini, not of the other assistants, which are checked with it.
+pub(in crate::host) async fn gemini_auth_turn() -> Option<OwnedMutexGuard<()>> {
+    let wait = CHECK_WAIT;
+    // The other tests' checks queue behind all their runs, which can take longer than that on a busy machine.
+    #[cfg(test)]
+    let wait = SHORT_CHECK_WAIT.try_with(|short| *short).unwrap_or(4 * wait);
+    tokio::time::timeout(wait, gemini_auth_gate().lock_owned()).await.ok()
 }
 
 const STOP_GRACE: Duration = Duration::from_secs(2);
@@ -279,6 +298,7 @@ impl AcpSession {
         };
         self.step = Step::Prompt;
         self.refused.clear();
+        self.st.turn_error = None;
         let mut prompt = vec![json!({ "type": "text", "text": text })];
         if let Some(jpeg) = self.prompt_jpeg.take() {
             prompt.push(json!({ "type": "image", "mimeType": "image/jpeg", "data": jpeg }));
@@ -574,6 +594,10 @@ impl AcpSession {
                 if stop_reason == "end_turn" && self.carry_on_after_refusal() {
                     return self.step == Step::Done;
                 }
+                if let Some(error) = self.st.turn_error.take() {
+                    self.fail_session(error);
+                    return true;
+                }
                 if matches!(stop_reason, "end_turn" | "max_tokens" | "stop_sequence") {
                     self.st.completed = true;
                     let summary = self.st.last_message.clone().unwrap_or_else(|| "done".to_string());
@@ -705,7 +729,7 @@ struct AttemptOutcome {
     logs_before: LogSnapshot,
 }
 
-async fn run_gemini_attempt(opts: &RunOptions, bin: &str, gemini_dir: Option<&Path>) -> AttemptOutcome {
+async fn run_gemini_attempt(opts: &RunOptions, bin: &str, gemini_dir: Option<&Path>, start_limit: Duration) -> AttemptOutcome {
     let startup_gate = tokio::select! {
         biased;
         _ = opts.cancel.cancelled() => {
@@ -816,10 +840,24 @@ async fn run_gemini_attempt(opts: &RunOptions, bin: &str, gemini_dir: Option<&Pa
         }
     });
 
+    // Until its session opens a run holds the gate, and agy can hang before that: it is stopped then, so the gate comes
+    // free with its process gone.
+    let start = opts.cancel.child_token();
+    let late = tokio::spawn({
+        let (state, start) = (state.clone(), start.clone());
+        async move {
+            tokio::time::sleep(start_limit).await;
+            if state.lock().unwrap().startup_gate.is_some() {
+                start.cancel();
+            }
+        }
+    });
+    let mut spawn = opts.spawn_options(None);
+    spawn.cancel = start.clone();
     let spawn_res = spawn_interactive(
         &cmd.file,
         &cmd.args,
-        opts.spawn_options(None),
+        spawn,
         lines,
         STOP_GRACE,
         interrupt,
@@ -827,6 +865,7 @@ async fn run_gemini_attempt(opts: &RunOptions, bin: &str, gemini_dir: Option<&Pa
     )
     .await;
     poll_handle.abort();
+    late.abort();
     let outcome = match spawn_res {
         Ok(o) => o,
         Err(e) => {
@@ -863,6 +902,11 @@ async fn run_gemini_attempt(opts: &RunOptions, bin: &str, gemini_dir: Option<&Pa
         usage: usage.clone(),
         ..Default::default()
     };
+    if start.is_cancelled() && !opts.cancel.is_cancelled() {
+        (opts.on_event)(RunnerEvent::new("error", GEMINI_SLOW_START_ERROR));
+        let result = RunResult { exit_code: outcome.code, ..RunResult::failed(GEMINI_SLOW_START_ERROR) };
+        return AttemptOutcome { result, startup_failure: None, logs_before };
+    }
     if let Some(result) = cut_short(&st.texts, st.question.as_ref(), st.question_posted, &outcome, &base) {
         return AttemptOutcome { result, startup_failure: None, logs_before };
     }
@@ -923,7 +967,7 @@ async fn run_gemini_with(mut opts: RunOptions, policy: StartupRetryPolicy) -> Ru
     let mut notified_waiting = false;
 
     for attempt in 0..=policy.max_retries {
-        let mut attempt_out = run_gemini_attempt(&opts, &bin, gemini_dir.as_deref()).await;
+        let mut attempt_out = run_gemini_attempt(&opts, &bin, gemini_dir.as_deref(), policy.start_limit).await;
         let Some(failure) = attempt_out.startup_failure else {
             return attempt_out.result;
         };

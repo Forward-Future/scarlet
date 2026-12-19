@@ -12,15 +12,16 @@ export const TRANSCRIPT_RAIL_MIN = 260;
 type TranscriptPaneProps = Parameters<typeof TranscriptPane>[0];
 
 /** The Transcript is its own column on the right of the player, so the chat stays in view beside it. */
-export function TranscriptRail({ compact, paneKey, draft, displayClock, source, beside = "simple-chat", onAsk, onClose }: {
+export function TranscriptRail({ compact, paneKey, draft, displayClock, source, beside = "simple-chat", onSeek, onAsk, onClose }: {
   compact: boolean;
-  /** The version the words are read from: a new one opens a new pane. */
+  /** The file picked in Media, or the version of the video the editor is on: another one opens a new pane, a save doesn't. */
   paneKey: string | null | undefined;
   draft: TranscriptPaneProps["draft"];
   source: TranscriptPaneProps["source"];
   displayClock?: TranscriptPaneProps["displayClock"];
   /** Other rails sharing the row whose widths count against the room this one can be dragged into. */
   beside?: string | readonly string[];
+  onSeek: TranscriptPaneProps["onSeek"];
   onAsk: TranscriptPaneProps["onAsk"];
   onClose: () => void;
 }) {
@@ -34,7 +35,7 @@ export function TranscriptRail({ compact, paneKey, draft, displayClock, source, 
       {/* An applied cut plays on the version before it, so its transcript is that version's: the working cut's
           would highlight and seek early by everything the pass took out before that point. */}
       <TranscriptPane key={paneKey} draft={draft} source={source} displayClock={displayClock}
-        onAsk={onAsk} />
+        onSeek={onSeek} onAsk={onAsk} />
     </div>
   </ChatRail>;
 }

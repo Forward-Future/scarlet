@@ -1,7 +1,7 @@
-import { copyFile, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { basename, dirname, join } from "node:path";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
@@ -57,6 +57,20 @@ describe("the style guide and attachments", () => {
     expect((await call("attachment_read", {})).isError).toBe(true);
   });
 
+  it("keeps what several requests add to one library style at the same moment", async () => {
+    const { styleGuide } = await api.createStyleGuide({ name: "house-look", instructions: "Keep titles small." });
+    const add = async (request: number) => {
+      const call = await session(agentCapabilities("claude"));
+      return () => call("style_guide_manage", { action: "update", styleGuideId: "@house-look", addInstructions: `Rule from request ${request}.`,
+        transitions: [{ id: `tr_${request}`, name: "Swipe", type: "wipe", duration: 0.35, direction: "right", usageRule: "", isDefault: false }] });
+    };
+    const requests = await Promise.all([1, 2, 3].map(add));
+    for (const saved of await Promise.all(requests.map(send => send()))) expect(saved.isError, textOf(saved)).toBeFalsy();
+    const kept = (await api.styleGuide(styleGuide.id)).styleGuide;
+    expect(kept.transitions.map(t => t.id).sort()).toEqual(["tr_1", "tr_2", "tr_3"]);
+    expect(kept.instructions.split("\n\n").sort()).toEqual(["Keep titles small.", "Rule from request 1.", "Rule from request 2.", "Rule from request 3."]);
+  });
+
   it("imports a chat-attached image into project media via asset_add(attachmentId)", async () => {
     const call = await session({ ...agentCapabilities("claude"), files: true });
     // Minimal 1x1 PNG so ffprobe/ingest treats it as a real image.
@@ -75,6 +89,21 @@ describe("the style guide and attachments", () => {
 
     const both = await call("asset_add", { path: "a.png", attachmentId: attachment.id });
     expect(both.isError).toBe(true);
+  });
+
+  it("says how to add a LUT attached to an earlier request, which can't be read as footage", async () => {
+    // This request came without the file, so the tool has no name to go by.
+    const call = await session({ ...agentCapabilities("claude"), files: true });
+    const form = new FormData();
+    form.append("file", new Blob([`LUT_3D_SIZE 2\n${"0.5 0.4 0.3\n".repeat(8)}`]), "Warm.cube");
+    const { attachment } = await api.post<{ attachment: { id: string } }>(`/projects/${projectId}/attachments`, form);
+
+    const refused = await call("asset_add", { attachmentId: attachment.id });
+    expect(refused.isError).toBe(true);
+    expect(textOf(refused)).toContain("“Warm.cube” is a LUT, not footage. Add it with kind lut.");
+    const added = await call("asset_add", { attachmentId: attachment.id, kind: "lut" });
+    expect(added.isError, textOf(added)).toBeFalsy();
+    expect(JSON.parse(textOf(added)).effect).toMatchObject({ type: "lut", params: { file: expect.stringMatching(/^looks\/Warm-\w+\.cube$/) } });
   });
 });
 
@@ -166,6 +195,156 @@ describe.skipIf(!hasChrome())("graphics", () => {
     const src = /<img src="([^"]+)"/.exec(await readFile(source, "utf8"))![1]!;
     expect(await readFile(join(dirname(source), src), "utf8")).toBe(picture);
     expect(checks[0].box).toBeTruthy();
+  });
+
+  const RED = [1, 0, 0], GREEN = [0, 1, 0], BLUE = [0, 0, 1];
+  /** Draw a plain picture of one colour. */
+  const plain = (file: string, color: string) =>
+    runCapture(resolveFfmpeg(), ["-v", "error", "-f", "lavfi", "-i", `color=c=${color}:s=320x360`, "-frames:v", "1", file]);
+  /** The colour in the middle of a drawn still's left and right half, each channel rounded to off or on. */
+  async function halves(mediaId: string) {
+    const file = join(workspace.ctx.paths.media(projectId), workspace.ctx.repos.projects.getMedia(mediaId)!.path);
+    return Promise.all([80, 240].map(async x => {
+      const { stdout } = await runCapture(resolveFfmpeg(), ["-v", "error", "-i", file, "-vf", `crop=8:8:${x}:90,scale=1:1:flags=area`, "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "rgb24", "pipe:1"]);
+      return [...stdout].map(channel => Math.round(channel / 255));
+    }));
+  }
+  /** Save a design with a picture on each half, and say how to ask for it. */
+  async function pairDesign(name: string) {
+    const { styleGuide } = await api.createStyleGuide({ name, instructions: "Two pictures side by side." });
+    const slot = (field: string, left: number) => `<img data-slot-src="${field}" src="data:image/svg+xml;utf8,%3Csvg/%3E" style="position:absolute;left:${left}px;top:0;width:160px;height:180px">`;
+    await api.updateStyleGuide(styleGuide.id, { graphics: [{
+      id: "gfx_pair", name: "Pair", kind: "graphic", editableText: true, usageRule: "", duration: 1, width: 320, height: 180,
+      html: `<!doctype html><body style="margin:0;background:#101010">${slot("photo", 0)}${slot("photo2", 160)}</body>`,
+    }] });
+    return { styleGuideId: styleGuide.id, graphicId: "gfx_pair" };
+  }
+  /** Attach a file to a request, and say where it is kept. */
+  async function attached(file: string, name: string) {
+    const form = new FormData();
+    form.append("file", new Blob([await readFile(file)]), name);
+    const { attachment } = await api.post<{ attachment: { id: string; name: string } }>(`/projects/${projectId}/attachments`, form);
+    return join(workspace.ctx.paths.attachments(projectId), attachment.id, attachment.name);
+  }
+
+  it("changes only the picture a revision sends, when the other has the same file name", async () => {
+    const work = await mkdtemp(join(dir, "pair-"));
+    for (const color of ["red", "lime", "blue"]) {
+      await mkdir(join(work, color));
+      await plain(join(work, color, "shot.png"), color);
+    }
+    const call = await session(agentCapabilities("claude"), undefined, work);
+    const drawn = await call("graphic_render", { ...await pairDesign("before-after"), fields: { photo: { path: "red/shot.png" }, photo2: { path: "lime/shot.png" } } });
+    expect(drawn.isError, textOf(drawn)).toBeFalsy();
+    const { mediaId } = JSON.parse(textOf(drawn));
+    expect(await halves(mediaId)).toEqual([RED, GREEN]);
+    const revised = await call("graphic_render", { basedOn: mediaId, duration: 1, fields: { photo2: { path: "blue/shot.png" } } });
+    expect(revised.isError, textOf(revised)).toBeFalsy();
+    expect(await halves(JSON.parse(textOf(revised)).mediaId)).toEqual([RED, BLUE]);
+    await rm(work, { recursive: true });
+  });
+
+  it("shows an attached picture whose name has an apostrophe and an & in a design's slot", async () => {
+    const work = await mkdtemp(join(dir, "slot-name-"));
+    await plain(join(work, "shot.png"), "red");
+    const photo = await attached(join(work, "shot.png"), "Matt's Q&A.png");
+    const call = await session(agentCapabilities("claude"));
+    const drawn = await call("graphic_render", { ...await pairDesign("names"), fields: { photo, photo2: photo } });
+    expect(drawn.isError, textOf(drawn)).toBeFalsy();
+    const card = JSON.parse(textOf(drawn));
+    expect(card.problems).toBeUndefined();
+    expect(await halves(card.mediaId)).toEqual([RED, RED]);
+    // It is held to its own pixels, as every picture in a slot is.
+    expect(workspace.ctx.repos.projects.getMedia(card.mediaId)!.graphic!.sourcePictures).toEqual([expect.stringMatching(/^linked\/[0-9a-f]{8}-Matt%27s%20Q%26A\.png$/)]);
+    await rm(work, { recursive: true });
+  });
+
+  it("shows such a picture on a page that writes its name as HTML, attached or beside the page", async () => {
+    const work = await mkdtemp(join(dir, "page-name-"));
+    await plain(join(work, "Matt's Q&A.png"), "red");
+    await plain(join(work, "blue.png"), "blue");
+    const escaped = (path: string) => path.replace("&", "&amp;").replace("'", "&#39;");
+    const photo = await attached(join(work, "blue.png"), "Matt's Q&A.png");
+    await writeFile(join(work, "card.html"), `<!doctype html><body style="margin:0;background:#101010">
+      <a hidden id="f-image" href="Matt&#39;s Q&amp;A.png"></a>
+      <img src="Matt&#39;s Q&amp;A.png" style="position:absolute;left:0;top:0;width:160px;height:180px">
+      <img src='${escaped(photo)}' style="position:absolute;left:160px;top:0;width:160px;height:180px"></body>`);
+    const call = await session({ ...agentCapabilities("claude"), files: true }, undefined, work);
+    const drawn = await call("graphic_render", { path: "card.html", duration: 1 });
+    expect(drawn.isError, textOf(drawn)).toBeFalsy();
+    const card = JSON.parse(textOf(drawn));
+    expect(card.problems).toBeUndefined();
+    expect(await halves(card.mediaId)).toEqual([RED, BLUE]);
+    // The page's own capture slot names its picture the same way.
+    expect(workspace.ctx.repos.projects.getMedia(card.mediaId)!.graphic!.sourcePictures).toEqual(["Matt's Q&A.png"]);
+    await rm(work, { recursive: true });
+  });
+
+  it("shows an attached scan and a phone's photo, which Chrome can't read as they are", async () => {
+    const work = await mkdtemp(join(dir, "scans-"));
+    await plain(join(work, "scan.tif"), "red");
+    // FFmpeg can't write HEIC, so the photo is a TIFF under a phone's name: Chrome reads neither.
+    await plain(join(work, "blue.tif"), "blue");
+    await copyFile(join(work, "blue.tif"), join(work, "IMG_0412.HEIC"));
+    const photo = await attached(join(work, "scan.tif"), "scan.tif");
+    // A file kept read-only is copied beside the page as one.
+    await chmod(photo, 0o444);
+    const call = await session(agentCapabilities("claude"), undefined, work);
+    const drawn = await call("graphic_render", { ...await pairDesign("scans"), fields: { photo, photo2: { path: "IMG_0412.HEIC" } } });
+    expect(drawn.isError, textOf(drawn)).toBeFalsy();
+    expect(await halves(JSON.parse(textOf(drawn)).mediaId)).toEqual([RED, BLUE]);
+    expect(images(await call("attachment_read", { attachmentId: basename(dirname(photo)) }))).toHaveLength(1);
+    await rm(work, { recursive: true });
+  });
+
+  it("names a scan it can't read, and doesn't show the model one flat colour for it", async () => {
+    // Both are red on the left and blue on the right. One is kept as JPEG data and one in tiles: FFmpeg can read
+    // neither, and draws each as one flat colour without an error.
+    const scans = {
+      "copier.tif": "SUkqAE4AAAD/2P/AABEIABAAIANSEQBHEQBCEQD/2gAMA1IARwBCAAA/APf6+f6+f6KKK+AKK+/6KKK+/wCivgCiiivgCivv+iiiv//ZDAAAAQMAAQAAACAAAAABAQMAAQAAABAAAAACAQMAAwAAAOQAAAADAQMAAQAAAAcAAAAGAQMAAQAAAAIAAAARAQQAAQAAAAgAAAASAQMAAQAAAAEAAAAVAQMAAQAAAAMAAAAWAQMAAQAAABAAAAAXAQQAAQAAAEYAAAAcAQMAAQAAAAEAAABbAQcAIQEAAOoAAAAAAAAACAAIAAgA/9j/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRofHh0aHBwgJC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPC4zNDL/xAAfAAABBQEBAQEBAQAAAAAAAAAAAQIDBAUGBwgJCgv/xAC1EAACAQMDAgQDBQUEBAAAAX0BAgMABBEFEiExQQYTUWEHInEUMoGRoQgjQrHBFVLR8CQzYnKCCQoWFxgZGiUmJygpKjQ1Njc4OTpDREVGR0hJSlNUVVZXWFlaY2RlZmdoaWpzdHV2d3h5eoOEhYaHiImKkpOUlZaXmJmaoqOkpaanqKmqsrO0tba3uLm6wsPExcbHyMnK0tPU1dbX2Nna4eLj5OXm5+jp6vHy8/T19vf4+fr/2Q==",
+      "tiles.tif": "TU0AKgAAACp4nPvPwPB/FI2ikYoAGAD/AXicY2D4zzCKRtFIRQAZ4v8BAAwBAAADAAAAAQAgAAABAQADAAAAAQAQAAABAgADAAAAAwAAAMABAwADAAAAAQAIAAABBgADAAAAAQACAAABEgADAAAAAQABAAABFQADAAAAAQADAAABHAADAAAAAQABAAABQgADAAAAAQAQAAABQwADAAAAAQAQAAABRAAEAAAAAgAAAMYBRQADAAAAAgARABEAAAAAAAgACAAIAAAACAAAABk=",
+    };
+    const work = await mkdtemp(join(dir, "flat-"));
+    const files = await Promise.all(Object.entries(scans).map(async ([name, data]) => {
+      await writeFile(join(work, name), Buffer.from(data, "base64"));
+      return attached(join(work, name), name);
+    }));
+    const call = await session(agentCapabilities("claude"));
+    const drawn = await call("graphic_render", { duration: 0.4,
+      html: `<!doctype html><body style="margin:0;background:#101010">${files.map(file => `<img src="${file}">`).join("")}</body>` });
+    expect(drawn.isError, textOf(drawn)).toBeFalsy();
+    const problems = JSON.parse(textOf(drawn)).problems as string[] | undefined;
+    expect(problems?.map(line => line.replace(/^[0-9a-f]{8}-/, "")).toSorted()).toEqual([
+      "copier.tif couldn't be read as a picture, so its place is empty.", "tiles.tif couldn't be read as a picture, so its place is empty."]);
+    for (const file of files) expect(images(await call("attachment_read", { attachmentId: basename(dirname(file)) }))).toHaveLength(0);
+    await rm(work, { recursive: true });
+  });
+
+  it("names a picture Chrome couldn't read, once, and not a slot's placeholder", async () => {
+    const work = await mkdtemp(join(dir, "unread-"));
+    await writeFile(join(work, "Old scan.png"), "not a picture");
+    await writeFile(join(work, "card.html"), `<!doctype html><body style="margin:0;background:#101010">
+      <img src="Old scan.png"><img src="gone.png"><img src="data:image/svg+xml;utf8,%3Csvg/%3E"><img src=""></body>`);
+    const call = await session({ ...agentCapabilities("claude"), files: true }, undefined, work);
+    const drawn = await call("graphic_render", { path: "card.html", duration: 0.4 });
+    expect(drawn.isError, textOf(drawn)).toBeFalsy();
+    const problems = JSON.parse(textOf(drawn)).problems as string[];
+    // A file that isn't there is named by its failed download alone.
+    expect(problems.toSorted()).toEqual([expect.stringMatching(/404.*gone\.png/), expect.stringMatching(/^Old scan\.png /)]);
+    await rm(work, { recursive: true });
+  });
+
+  it("answers a page that fails with its error and the files it couldn't load, not as a fault of its own", async () => {
+    const log = vi.spyOn(workspace.ctx, "log");
+    const call = await session(agentCapabilities("claude"));
+    const failed = await call("graphic_render", { duration: 0.4, html: `<!doctype html><body><img id="photo" src="missing-photo.png">
+      <script>window.scarletSeek = async () => { await photo.decode(); };</script></body>` });
+    expect(failed.isError).toBe(true);
+    expect(textOf(failed)).toContain("graphic_page_failed");
+    expect(textOf(failed)).toContain("EncodingError");
+    expect(textOf(failed)).toMatch(/404.*missing-photo\.png/);
+    expect(log.mock.calls.filter(([line]) => line.startsWith("[error]"))).toEqual([]);
+    log.mockRestore();
   });
 
   it("protects motion and checks the visible screenshot crop before adding a saved design", async () => {
@@ -395,11 +574,35 @@ describe.skipIf(!hasChrome())("graphics", () => {
     const bug2 = JSON.parse(textOf(await call("style_guide_media_import", { styleGuideId: createdGuide.styleGuide.id, graphicId: "gfx_ff_bug" })));
     expect(bug1.mediaId).toMatch(/^med_/);
     expect(bug2.mediaId).toBe(bug1.mediaId);
+    // It is a still, which lasts no time itself. The design says for how long it is shown.
+    expect(bug1.duration).toBe(1);
 
     // Editable HTML graphics tell the caller to instantiate via graphic_render with fields.
     const editableImport = await call("style_guide_media_import", { styleGuideId: createdGuide.styleGuide.id, graphicId: "gfx_ff_full_article" });
     expect(editableImport.isError).toBe(true);
     expect(textOf(editableImport)).toContain("graphic_render");
+  });
+
+  it("draws a saved style's graphic again when its stored copy can't be read, and reuses the new one from then on", async () => {
+    const { styleGuide } = await api.createStyleGuide({ name: "on-air", description: "Live", instructions: "Show when live." });
+    await api.updateStyleGuide(styleGuide.id, { graphics: [{ id: "gfx_on_air", name: "On air", kind: "overlay", html: PAGE.replace("{{Name}}", "On air"),
+      editableText: true, duration: 0.5, width: 320, height: 180, hasAlpha: true, placement: "bottom left", usageRule: "Live" }] });
+    const call = await session(agentCapabilities("claude"));
+    const draw = async () => {
+      const drawn = await call("graphic_render", { styleGuideId: styleGuide.id, graphicId: "gfx_on_air" });
+      expect(drawn.isError, textOf(drawn)).toBeFalsy();
+      const { mediaId, reused } = JSON.parse(textOf(drawn)) as { mediaId: string; reused?: boolean };
+      return { mediaId, reused };
+    };
+    const first = await draw();
+    expect(await draw()).toEqual({ ...first, reused: true });
+    // A project left alone keeps its movies compressed. This one was damaged there.
+    const movie = join(workspace.ctx.paths.media(projectId), `${first.mediaId}.mov`);
+    await writeFile(`${movie}.zst`, "damaged");
+    await rm(movie);
+    const second = await draw();
+    expect(second).toEqual({ mediaId: expect.not.stringMatching(first.mediaId), reused: undefined });
+    expect(await draw()).toEqual({ ...second, reused: true });
   });
 
   it("reports how a graphic sits on the footage, and refuses only a highlight that can't be seen", async () => {
@@ -630,7 +833,7 @@ describe.skipIf(!hasChrome())("graphics", () => {
     expect(rendered.isError, textOf(rendered)).toBeFalsy();
     const out = JSON.parse(textOf(rendered));
     const savedHtml = await readFile(out.source, "utf8");
-    expect(savedHtml).toContain('data-slot-src="photo" src="picture-1/portrait.png"');
+    expect(savedHtml).toMatch(/data-slot-src="photo" src="picture-[0-9a-f]{8}\/portrait\.png"/);
     expect(savedHtml).toContain("Elon Musk");
     expect(savedHtml).toMatch(/data-slot="subtitle"[^>]*display:none !important/);
     expect(out.fadesOut).toBeUndefined();

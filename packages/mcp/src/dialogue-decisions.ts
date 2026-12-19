@@ -1,4 +1,4 @@
-import { dialogueAudioStream, type JoinPage } from "./dialogue-join.js";
+import { clipWordStream, type JoinPage } from "./dialogue-join.js";
 import { normalizeTranscriptToken, type AcousticFiller, type DialogueDetections } from "@scarlet/shared";
 import { clipRange, rangesOverlap, timelineToSource, type Project, type TimeRange, type Timeline, type TranscriptWord } from "@scarlet/timeline";
 import { audibleMediaClips } from "./analysis.js";
@@ -49,7 +49,7 @@ export class DialogueEvidence {
       if (!asset || placed.start > c.start || placed.end < c.end)
         return { result: "unverified", why: "The audio source changes during this aside." };
       const range = { start: timelineToSource(clip, c.start), end: timelineToSource(clip, c.end) };
-      const stream = dialogueAudioStream(clip) ?? dialogueAudioStream(asset) ?? 0;
+      const stream = clipWordStream(clip, asset);
       const pages = this.scans.filter(s => s.mediaId === clip.mediaId && (s.audioStream ?? 0) === stream && rangesOverlap(s, range));
       // Compare the quoted words against the most complete scan page for this source interval.
       const margin = (s: Scan) => Math.min(range.start - s.start, s.end - range.end);

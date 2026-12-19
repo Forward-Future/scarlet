@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join, relative } from "node:path";
@@ -44,6 +45,12 @@ function onPlatform(platform: NodeJS.Platform) {
   Object.defineProperty(process, "platform", { value: platform, configurable: true });
   onTestFinished(() => void Object.defineProperty(process, "platform", { value: real, configurable: true }));
 }
+
+/**
+ * A stand-in for Claude Code or Codex: it runs a command in a process group of its own, whose id it prints, and does
+ * `onStop` when it is asked to stop.
+ */
+const withCommand = (onStop: string) => `const c=require("child_process").spawn("sleep",["60"],{detached:true,stdio:"ignore"});process.on("SIGTERM",()=>{${onStop}});console.log(c.pid);setInterval(()=>{},1000)`;
 
 async function tempDir(): Promise<string> {
   const dir = await mkdtemp(join(tmpdir(), "scarlet-spawn-"));
@@ -153,6 +160,15 @@ describe("spawnLines", { timeout: 20_000 }, () => {
     expect(Date.now() - started).toBeGreaterThanOrEqual(400);
   });
 
+  it.skipIf(process.platform === "win32")("ends the command of a CLI that doesn't stop when asked", async () => {
+    // It hangs, so it never ends its command itself.
+    let command = 0;
+    const hung = node(withCommand(""), { killAfterMs: 400, onLine: (line) => { command = Number(line); hung.handle.kill(); } });
+    onTestFinished(() => { try { process.kill(command, "SIGKILL"); } catch { /* gone */ } });
+    expect(await hung.done).toMatchObject({ killed: true, signal: "SIGKILL" });
+    await vi.waitFor(() => expect(alive(command), "the command it was running is still running").toBe(false), 3000);
+  });
+
   it.skipIf(process.platform === "win32")("at exit, kills the group of a CLI it has just asked to stop", async () => {
     const dir = await tempDir();
     const pids = join(dir, "pids");
@@ -259,6 +275,26 @@ describe.skipIf(process.platform === "win32")("CLIs an earlier launch left runni
     expect(await stillRuns(child.pid!, "/bin/sleep")).toBe(false);
   });
 
+  it("ends the command such a CLI was running, whether or not the CLI stops when asked", async () => {
+    const dir = await tempDir();
+    const leftover = async (onStop: string) => {
+      const cli = spawn(process.execPath, ["-e", withCommand(onStop)], { detached: true, stdio: ["ignore", "pipe", "ignore"] });
+      const command = Number(await new Promise<Buffer>((resolve) => cli.stdout.once("data", resolve)));
+      onTestFinished(() => { for (const pid of [cli.pid!, command]) try { process.kill(pid, "SIGKILL"); } catch { /* gone */ } });
+      await writeFile(join(dir, String(cli.pid)), `${process.execPath}\n${await stamp(cli.pid!)}`);
+      return { cli: cli.pid!, command };
+    };
+    const session = join(await tempDir(), "session");
+    const [polite, deaf] = [await leftover(`require("fs").writeFileSync(${JSON.stringify(session)},"saved");process.kill(-c.pid);process.exit()`), await leftover("")];
+    await stopOrphans(dir);
+    expect(await readdir(dir)).toEqual([]);
+    // Asked first: Claude Code writes its session then, for the attempt that resumes it.
+    expect(existsSync(session), "the polite one was killed without being asked").toBe(true);
+    const running = () => Object.entries({ polite: polite.cli, "its command": polite.command, deaf: deaf.cli, "the deaf one's command": deaf.command })
+      .filter(([, pid]) => alive(pid)).map(([name]) => name);
+    await vi.waitFor(() => expect(running()).toEqual([]), 3000);
+  });
+
   it("stops a CLI a crashed host left, leaves one whose host is still open, and notes each CLI it starts until it ends", async () => {
     const dir = join(await tempDir(), "agent-pids");
     await mkdir(dir, { recursive: true });
@@ -327,10 +363,75 @@ describe("Windows launchers", () => {
     expect(runnerSpec(native, ["--sandbox"], {})).toEqual({ file: join(dirname(native), "node_modules", "@google/gemini-cli", "bin/gemini.exe"), args: ["--sandbox"], verbatim: false });
   });
 
+  /** A package's manifest in the `node_modules` folder a package manager keeps it in. */
+  async function installed(modules: string, pkg: string, bin: unknown): Promise<string> {
+    const root = join(modules, pkg);
+    await mkdir(root, { recursive: true });
+    await writeFile(join(root, "package.json"), JSON.stringify({ bin }));
+    return root;
+  }
+
+  async function shim(file: string, text: string): Promise<string> {
+    await mkdir(dirname(file), { recursive: true });
+    await writeFile(file, text);
+    return file;
+  }
+
+  it("finds the CLI a pnpm or Yarn shim launches, though the package isn't beside the shim", async () => {
+    onPlatform("win32");
+    const dir = await tempDir();
+    const claude = "@anthropic-ai/claude-code";
+    // pnpm keeps global packages under its home's global folder, and its shim names the script there.
+    const pnpm = join(dir, "pnpm");
+    const pnpmPackage = await installed(join(pnpm, "global", "5", "node_modules"), claude, { claude: "cli.js" });
+    const pnpmShim = await shim(join(pnpm, "claude.CMD"), [
+      "@SETLOCAL",
+      "@IF NOT DEFINED NODE_PATH (",
+      '  @SET "NODE_PATH=C:\\Users\\ed\\AppData\\Local\\pnpm\\global\\5\\.pnpm\\node_modules"',
+      ") ELSE (",
+      '  @SET "NODE_PATH=%NODE_PATH%;C:\\Users\\ed\\AppData\\Local\\pnpm\\global\\5\\.pnpm\\node_modules"',
+      ")",
+      '@IF EXIST "%~dp0\\node.exe" (',
+      '  "%~dp0\\node.exe"  "%~dp0\\global\\5\\node_modules\\@anthropic-ai\\claude-code\\cli.js" %*',
+      ") ELSE (",
+      "  @SET PATHEXT=%PATHEXT:;.JS;=;%",
+      '  node  "%~dp0\\global\\5\\node_modules\\@anthropic-ai\\claude-code\\cli.js" %*',
+      ")",
+      "",
+    ].join("\r\n"));
+    expect(runnerSpec(pnpmShim, ["-p", "a & b"], {})).toEqual({ file: process.execPath, args: [join(pnpmPackage, "cli.js"), "-p", "a & b"], verbatim: false });
+
+    // Yarn's shim calls the one in its global folder's .bin, beside the package.
+    const yarnPackage = await installed(join(dir, "Yarn", "Data", "global", "node_modules"), claude, "bin/claude.js");
+    const yarnShim = await shim(join(dir, "Yarn", "bin", "claude.cmd"), '@"%~dp0\\..\\Data\\global\\node_modules\\.bin\\claude.cmd"   %*\r\n');
+    expect(runnerSpec(yarnShim, [], {}).args).toEqual([join(yarnPackage, "bin/claude.js")]);
+
+    // A shim may also name the script by its full path.
+    const codexPackage = await installed(join(dir, "tools", "node_modules"), "@openai/codex", { codex: "bin/codex.js" });
+    const fullShim = await shim(join(dir, "bin", "codex.cmd"), `node "${join(codexPackage, "bin/codex.js")}" %*\r\n`);
+    expect(runnerSpec(fullShim, [], {}).args).toEqual([join(codexPackage, "bin/codex.js")]);
+
+    const other = await shim(join(dir, "other", "claude.cmd"), '@"%~dp0\\somewhere\\else.exe" %*\r\n');
+    expect(() => runnerSpec(other, [], {})).toThrow("runs no copy of @anthropic-ai/claude-code Scarlet can find");
+  });
+
+  it("starts OpenCode from the package of either version, and the one its shim names when both are there", async () => {
+    onPlatform("win32");
+    const v1 = await npmInstall("opencode.cmd", "opencode-ai", { bin: { opencode: "bin/opencode.js" } });
+    expect(runnerSpec(v1, ["acp"], {}).args).toEqual([join(dirname(v1), "node_modules", "opencode-ai", "bin/opencode.js"), "acp"]);
+    const v2 = await npmInstall("opencode.cmd", "@opencode/cli", { bin: { opencode: "./bin/opencode.cjs" } });
+    const entry = join(dirname(v2), "node_modules", "@opencode/cli", "bin/opencode.cjs");
+    expect(runnerSpec(v2, ["acp"], {}).args).toEqual([entry, "acp"]);
+    // npm leaves the older package in place when the newer one takes over its shim.
+    await installed(join(dirname(v2), "node_modules"), "opencode-ai", { opencode: "bin/opencode.js" });
+    await shim(v2, '@ECHO off\r\n"%_prog%"  "%dp0%\\node_modules\\@opencode\\cli\\bin\\opencode.cjs" %*\r\n');
+    expect(runnerSpec(v2, ["acp"], {}).args).toEqual([entry, "acp"]);
+  });
+
   it("refuses a batch launcher it can't resolve to an npm entry point", async () => {
     onPlatform("win32");
     expect(() => runnerSpec("C:\\tools\\my-agent.bat", [], {})).toThrow("Batch launchers are unsupported for agent tasks. Use the native or npm CLI.");
-    expect(() => runnerSpec(join(tmpdir(), "scarlet-no-such-dir", "codex.cmd"), [], {})).toThrow(/ENOENT/);
+    expect(() => runnerSpec(join(tmpdir(), "scarlet-no-such-dir", "codex.cmd"), [], {})).toThrow("runs no copy of @openai/codex Scarlet can find");
     const renamed = await npmInstall("codex.cmd", "@openai/codex", { bin: { "codex-helper": "helper.js" } });
     expect(() => runnerSpec(renamed, [], {})).toThrow("No npm entry point for codex");
     const script = await npmInstall("codex.cmd", "@openai/codex", { bin: { codex: "bin/codex.sh" } });
@@ -347,11 +448,24 @@ describe("Windows launchers", () => {
 describe("spawn helpers", () => {
   it("resolveCli takes an explicit path as given, else the first match on PATH, else says the CLI is missing", async () => {
     const dir = await tempDir();
-    await writeFile(join(dir, "codex"), "", { mode: 0o755 });
+    const installed = join(dir, process.platform === "win32" ? "codex.exe" : "codex");
+    await writeFile(installed, "", { mode: 0o755 });
     expect(await resolveCli("codex", "/opt/custom/codex", { PATH: dir })).toBe("/opt/custom/codex");
-    expect(await resolveCli("codex", undefined, { PATH: [await tempDir(), dir].join(delimiter) })).toBe(join(dir, "codex"));
+    expect(await resolveCli("codex", undefined, { PATH: [await tempDir(), dir].join(delimiter) })).toBe(installed);
     await expect(resolveCli("gemini", undefined, { PATH: dir })).rejects.toThrow("gemini CLI not found on PATH");
     await expect(resolveCli("gemini", "", {})).rejects.toThrow("gemini CLI not found on PATH");
+  });
+
+  it("passes over a Windows launcher it can't start for the next copy on PATH", async () => {
+    onPlatform("win32");
+    const [wrapper, native] = [await tempDir(), await tempDir()];
+    // A shim Scarlet can't see through to its program, with the shell script Windows can't start beside it.
+    await writeFile(join(wrapper, "claude.cmd"), '@"C:\\tools\\launch-claude.exe" %*\r\n');
+    await writeFile(join(wrapper, "claude"), "#!/bin/sh\n");
+    await writeFile(join(native, "claude.exe"), "");
+    expect(await resolveCli("claude", undefined, { PATH: [wrapper, native].join(delimiter) })).toBe(join(native, "claude.exe"));
+    // Only the shim: the run gets the reason, not a bare "not found".
+    await expect(resolveCli("claude", undefined, { PATH: wrapper })).rejects.toThrow("runs no copy of @anthropic-ai/claude-code Scarlet can find");
   });
 
   it.skipIf(process.platform === "win32")("finds a runnable CLI past directories and non-executable files of the same name", async () => {

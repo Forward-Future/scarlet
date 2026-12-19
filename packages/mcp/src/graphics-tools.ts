@@ -3,7 +3,7 @@
  * guide and the files the editor attached. Scarlet draws the page (packages/render/src/graphic.ts); these tools carry
  * the page and its files there and report what the drawing measured.
  */
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { lstat, readdir, readFile, realpath } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, relative, sep } from "node:path";
 import { z } from "zod/v3";
@@ -11,6 +11,7 @@ import {
   BUILT_IN_STYLE_SOUNDS,
   CapturePhrases,
   dbToLinearGain,
+  decodeHtmlEntities,
   extractGraphicSlots,
   GraphicFieldValue,
   GraphicReplacement,
@@ -168,13 +169,13 @@ async function readBrainImage(geminiDir: string, requestedPath: string): Promise
 }
 
 /**
- * The files a page links to by a path relative to it, each once, as a browser reads the link: percent-decoded, and as
- * written when it isn't valid percent-encoding. Links with a scheme and absolute paths are left out.
+ * The files a page links to by a path relative to it, each once, as a browser reads the link: HTML escapes and percent
+ * codes decoded, and as written when it isn't valid percent-encoding. Links with a scheme and absolute paths are left out.
  */
 export function relativeLinks(html: string): string[] {
   const links = new Set<string>();
   for (const match of html.matchAll(/(?:\b(?:src|href)\s*=\s*|url\(\s*)(?:"([^"]*)"|'([^']*)'|([^"')\s>]+))/gi)) {
-    let link = (match[1] ?? match[2] ?? match[3] ?? "").trim().split(/[?#]/, 1)[0]!;
+    let link = decodeHtmlEntities(match[1] ?? match[2] ?? match[3] ?? "").trim().split(/[?#]/, 1)[0]!;
     if (!link) continue;
     try { link = decodeURIComponent(link); } catch { /* A stray % is part of the file's name. */ }
     if (/^[a-z][a-z0-9+.-]*:/i.test(link) || link.startsWith("/") || link.startsWith("\\")) continue;
@@ -211,8 +212,8 @@ function offersGraphicOptions(task?: Task): boolean {
 
 export function registerGraphics(deps: GraphicsDeps) {
   const { tool, client } = deps;
-  // Retain only the geometry across a queued render, never the pictures or timeline.
-  const queuedChecks = new Map<string, CameraCheck>();
+  // Retain only the geometry and what the planned camera does across a queued render, never the pictures or timeline.
+  const queuedChecks = new Map<string, { camera?: CameraCheck; motion: CameraMotionIssue[] }>();
   const planDeps: PlanFramingDeps = {
     client, projectId: deps.projectId,
     recordingAreas: deps.recordingAreas ?? (async () => undefined),
@@ -235,6 +236,12 @@ export function registerGraphics(deps: GraphicsDeps) {
     return { html, assets };
   }
 
+  /**
+   * A picture's place beside the page, by what it shows. A revision sends only the slots it changes, and its picture
+   * must not take the name of one the graphic already has. The same picture keeps its name, so an identical graphic is reused.
+   */
+  const pictureName = (data: Buffer, file: string) => `picture-${createHash("sha256").update(data).digest("hex").slice(0, 8)}/${file.replace(/[^\w.-]+/g, "-")}`;
+
   /** Only an explicit file or recording-frame slot attaches an image. A caption can itself be a file name. */
   async function picturesInFields(given: Record<string, z.infer<typeof TemplateField>>) {
     const fields: Record<string, GraphicFieldValue> = {};
@@ -252,7 +259,7 @@ export function registerGraphics(deps: GraphicsDeps) {
         let name = attached.get(key);
         if (!name) {
           const { bytes } = await deps.sourceFrameBytes(mediaId, t, { native: true, format: "png", area });
-          name = `picture-${assets.length + 1}/${mediaId.replace(/[^\w.-]+/g, "-")}.png`;
+          name = pictureName(bytes, `${mediaId}.png`);
           assets.push({ name, data: bytes });
           attached.set(key, name);
         }
@@ -263,7 +270,7 @@ export function registerGraphics(deps: GraphicsDeps) {
       let name = attached.get(path);
       if (!name) {
         const data = await deps.readArtifact(path);
-        name = `picture-${assets.length + 1}/${basename(path).replace(/[^\w.-]+/g, "-")}`;
+        name = pictureName(data, basename(path));
         assets.push({ name, data });
         attached.set(path, name);
       }
@@ -322,10 +329,12 @@ export function registerGraphics(deps: GraphicsDeps) {
       const extraAssets = (args as { assets?: string[] }).assets;
       const waitSeconds = deps.waitLeft ? deps.waitLeft(20, 200) : 200;
       let outcome;
-      let camera = jobId ? queuedChecks.get(jobId) : undefined;
-      let previewCameraMotion: CameraMotionIssue[] = [];
+      const queued = jobId ? queuedChecks.get(jobId) : undefined;
+      let camera = queued?.camera;
+      let previewCameraMotion = queued?.motion ?? [];
       if (jobId) {
-        if (args.previewOnly !== undefined || args.background !== undefined || html !== undefined || path !== undefined || styleGuideId !== undefined || graphicId !== undefined || basedOn !== undefined || args.retime !== undefined || framing !== undefined || keepClear !== undefined) {
+        // It is drawn as it was asked for, so anything else sent along would be dropped.
+        if (Object.entries(args).some(([option, value]) => option !== "jobId" && value !== undefined)) {
           return errorText("Pass jobId by itself to wait for a graphic render already in progress.");
         }
         outcome = await client.waitGraphicRender(deps.projectId, jobId, waitSeconds);
@@ -377,9 +386,9 @@ export function registerGraphics(deps: GraphicsDeps) {
         outcome = await client.startGraphicRender(deps.projectId, fd, args.background === true ? 0 : waitSeconds, args.previewOnly === true);
       }
       if (isGraphicRenderPending(outcome)) {
-        if (camera && !jobId) {
+        if ((camera || previewCameraMotion.length) && !jobId) {
           if (queuedChecks.size >= 32) queuedChecks.delete(queuedChecks.keys().next().value!);
-          queuedChecks.set(outcome.jobId, camera);
+          queuedChecks.set(outcome.jobId, { camera, motion: previewCameraMotion });
         }
         notePreparing();
         const detail = outcome.status === "queued"

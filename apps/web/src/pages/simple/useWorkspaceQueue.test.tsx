@@ -50,6 +50,19 @@ it("updates both labels when a request has waited 15 seconds without another pro
   expect(queue.queueStatusKey).not.toBe(key);
 });
 
+it("says the connection was lost until the request's wait to try again is over, then that it waits for an agent", async () => {
+  // The next attempt at a request that already has its place in the chat, as the engine puts it in line.
+  await draw([request("again", { resumeRootId: "first", retryAfter: new Date(Date.now() + 60_000).toISOString() })],
+    { rootOf: task => task.resumeRootId ?? task.id });
+  const status = () => queue.byId.get("again")?.status;
+  expect(status()).toEqual({ word: "Reconnecting…", short: "Reconnecting…", line: "Connection lost. Trying again…" });
+  // A free agent gets the moment a new request gets to start.
+  await act(async () => { vi.advanceTimersByTime(74_000); });
+  expect(status()?.word).toBe("Reconnecting…");
+  await act(async () => { vi.advanceTimersByTime(1_100); });
+  expect(status()).toEqual({ word: "Waiting for an agent", short: "Waiting for an agent", line: "Waiting for an agent to be free" });
+});
+
 it("checks for transfers while drafting, then follows the actual hold on the sent request", async () => {
   files = [{ since: createdAt, sent: 1, total: 2 }];
   await draw([]);

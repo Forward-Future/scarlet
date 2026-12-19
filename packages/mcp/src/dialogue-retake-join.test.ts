@@ -28,10 +28,13 @@ describe("acoustic retake continuity", () => {
     }]);
     expect(acousticRetakeJoin(tl, project, { start: 3.08, end: 3.76 }, [page])).toEqual([]);
     expect(acousticRetakeJoin(tl, project, range, [{ ...page, audioStream: 0 }])).toEqual([]);
-    Object.assign(clip, { audioStream: 1 });
+    clip.audioTrack = 1;
     expect(read()).toEqual([]);
-    expect(acousticRetakeJoin(tl, project, range, [{ ...page, audioStream: 1 }])).toMatchObject([{ audioStream: 1, retainedOccurrence: "second" }]);
-    Object.assign(clip, { audioStream: undefined });
+    clip.audioTrack = undefined;
+    // Measured on the track chosen for the recording then, it says nothing of the one chosen since.
+    const chosen = { ...project, media: [{ ...project.media[0]!, audioStreams: [{ index: 0 }, { index: 1 }], audioTrack: "all" as const }] };
+    expect(acousticRetakeJoin(tl, chosen, range, [{ ...page, audioTrack: 0 }])).toEqual([]);
+    expect(acousticRetakeJoin(tl, chosen, range, [{ ...page, audioTrack: "all" }])).toMatchObject([{ retainedOccurrence: "second" }]);
     tl.tracks[0]!.muted = true;
     expect(read()).toEqual([]);
     tl.tracks[0]!.muted = false;

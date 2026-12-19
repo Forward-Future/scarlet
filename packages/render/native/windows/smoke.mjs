@@ -59,12 +59,17 @@ function graphics() {
     request([[layer(png)]], { format: "jpeg" }),
     request([[], [layer(join(root, "absent.mp4"))], []]),
     request([[]]),
+    request([[layer(png, 0, { x: 40, w: 160, sw: .75, flipX: true })]]),
   ]);
-  assert.deepEqual(frames.map(x => x.length), [bytes, 318 * height * 3 / 2, frames[2]?.length, bytes, 0, bytes], diagnostics);
+  // A missing recording is found before the first picture of its request.
+  assert.deepEqual(frames.map(x => x.length), [bytes, 318 * height * 3 / 2, frames[2]?.length, 0, bytes, bytes], diagnostics);
   pixel(frames[0], 30, 60, [64, 64, 64, 255]); // Magnified crop must not pick up red from the hidden half.
-  pixel(frames[0], 37, 60, [64, 64, 64, 255]);
+  pixel(frames[0], 34, 60, [64, 64, 64, 255]);
+  pixel(frames[0], 37, 60, [64, 127, 64, 255]); // The shadow, which the border casts too, starts here. It shows as much as the picture leaves of the layer's opacity.
   pixel(frames[0], 18, 60, [0, 0, 128, 255]);
   pixel(frames[0], 150, 60, [0, 128, 0, 255]);
+  pixel(frames[0], 162, 60, [0, 128, 0, 255]);
+  pixel(frames[0], 166, 60, [0, 0, 0, 255]);
   pixel(frames[0], 17, 17, [0, 0, 0, 255]);
   const y = 318 * height;
   assert(frames[1].subarray(0, y).every(value => value === 16));
@@ -73,9 +78,21 @@ function graphics() {
   const decoded = output(["-i", "pipe:0", "-pix_fmt", "bgra", "-f", "rawvideo", "pipe:1"], frames[2]);
   assert.equal(decoded.length, bytes);
   pixel(decoded, 65, 60, [0, 0, 255, 255], 12);
-  pixel(frames[3], 5, 10, [0, 0, 0, 255]);
-  pixel(frames[5], 5, 10, [0, 0, 0, 255]);
-  log("Passed image composition, cropped alpha, rounded border, shadow, JPEG, NV12 row padding and error recovery");
+  pixel(frames[4], 5, 10, [0, 0, 0, 255]);
+  // Mirrored, the visible third of the pale half comes first.
+  pixel(frames[5], 45, 90, [128, 128, 128, 255]);
+  pixel(frames[5], 150, 90, [0, 0, 255, 255]);
+  pixel(frames[5], 205, 90, [0, 0, 0, 255]);
+  log("Passed image composition, cropped alpha, mirroring, rounded border, shadow, JPEG, NV12 row padding and error recovery");
+}
+
+// Asked for nothing, a worker closes all it has open but the GPU. Nobody may notice in the next picture.
+function resting(path) {
+  const pictures = request([[layer(path, 5 / fps)], [layer(path, 40 / fps), layer(path, 6 / fps, { w: 80, h: 45 })]]);
+  const { frames, diagnostics } = run([{}, pictures, {}, {}, pictures]);
+  assert.deepEqual(frames.map(frame => frame.length), [0, bytes, bytes, 0, 0, bytes, bytes], diagnostics);
+  assert(frames[1].equals(frames[5]) && frames[2].equals(frames[6]), "A picture changed after a rest");
+  log("Passed the same pictures again after a rest");
 }
 
 function video(codec) {
@@ -90,7 +107,7 @@ function video(codec) {
     yuv.fill(108 + (i * 13) % 40, start + area * 5 / 4, start + frame);
   }
   // A saturated patch outside the RGB gamut distinguishes intact source
-  // planes from a decode to 8-bit RGB followed by a conversion back to NV12.
+  // planes from a trip through 8-bit RGB and back to NV12.
   const base = 12 * frame;
   for (let row = 0; row < 32; ++row) {
     const y = base + row * width;
@@ -117,9 +134,9 @@ function video(codec) {
     request([[at(55), { ...at(4), x: 160, w: 160 }]]),
     // A transparent second layer forces the compositor with identical visible content.
     request([[at(12)], [{ ...at(12), x: 80 }], [{ ...at(12), opacity: .5 }], [at(12)],
-      [at(12), { ...at(12), opacity: 0 }]], { packing: "nv12" }),
+      [at(12), { ...at(12), opacity: 0 }], [{ ...at(12), flipX: true, flipY: true }]], { packing: "nv12" }),
   ]);
-  assert.equal(frames.length, 14, diagnostics || "missing " + codec + " frames");
+  assert.equal(frames.length, 15, diagnostics || "missing " + codec + " frames");
   const sample = (52 * width + 74) * 4;
   const color = i => [...reference.subarray(i * bytes + sample, i * bytes + sample + 4)];
   [0, 57, 3, 10, 12, 13, 11, 71, 55].forEach((index, i) => {
@@ -132,39 +149,52 @@ function video(codec) {
   assert.equal(nv12.length, frame);
   const luma = 16 * width + 16, chroma = area + 8 * width + 16;
   assert(nv12[luma] < 40 && nv12[chroma] > 180 && nv12[chroma + 1] < 70, "Missing saturated source patch");
-  // The planar copy is optional. If the driver lacks it, require the same
-  // output as the forced shader path, including its expected gamut clipping.
-  const direct = frames[9].equals(nv12);
-  assert(frames[9].equals(frames[12]), "Repeated NV12 output changed");
-  assert(direct || frames[9].equals(frames[13]), "Unexpected NV12 output");
-  const converted = frames[13];
-  // The patch is constant inside this 2x2 block. Compute its expected studio
-  // values from the independently decoded BGRA reference.
-  const source = bytes * 12 + luma * 4;
-  const [b, g, r] = [...reference.subarray(source, source + 3)].map(c => c / 255);
-  const y = r * .2126 + g * .7152 + b * .0722;
-  const close = (a, v) => Math.abs(a - v) <= 3;
-  assert(close(converted[luma], 16 + 219 * y) && close(converted[chroma], 128 + 224 * (b - y) / 1.8556) &&
-    close(converted[chroma + 1], 128 + 224 * (r - y) / 1.5748), "Incorrect composited NV12 color");
+  // A movie is drawn in the recording's own color codes, so not a single sample may change,
+  // whether the picture is copied or drawn under another layer.
+  for (const i of [9, 12, 13]) assert(frames[i].equals(nv12), "An untouched picture changed on its way to NV12");
+  const mirrored = Buffer.concat([Buffer.from(nv12.subarray(0, area)).reverse(), Buffer.from(nv12.subarray(area)).reverse().swap16()]);
+  assert(frames[14].equals(mirrored), "A mirrored picture must keep every sample");
   assert.equal(frames[10][luma], 16, "Translated source should leave a black margin");
   assert.equal(frames[10][chroma], 128);
   const middle = 90 * width + 160;
-  const uv = area + 45 * width + 160;
-  for (const i of [middle, uv, uv + 1]) assert(close(converted[i], nv12[i]), "Incorrect NV12 background color");
   assert(Math.abs(frames[11][middle] - (16 + nv12[middle]) / 2) <= 3, "Opacity must still composite over black");
   log("Passed " + codec + " seeks, B-frame ordering, reverse jumps, same-source inset and compositing");
-  log(codec + (direct ? " preserved NV12 samples directly" : " used the verified compositing path for NV12"));
-  return direct;
+  resting(path);
+}
+
+// A window that is resized while it is recorded changes the pictures' size on the way, and the file's header knows only the first.
+// Drawn by the header, the later pictures would be cut off or run over their edge.
+function resized(codec) {
+  const raw = codec === "libx265" ? "hevc" : "h264";
+  const part = size => output(["-f", "lavfi", "-i", `testsrc2=s=${size}:r=${fps}:d=1`, "-pix_fmt", "yuv420p", "-c:v", codec, "-bf", "0", "-threads", "2",
+    ...(codec === "libx265" ? ["-x265-params", "log-level=error:pools=2"] : []), "-f", raw, "pipe:1"]);
+  for (const size of ["160x90", "640x360"]) {
+    const path = join(root, `resized-${codec}-${size}.mp4`);
+    output(["-r", String(fps), "-f", raw, "-i", "pipe:0", "-c", "copy", ...(codec === "libx265" ? ["-tag:v", "hvc1"] : []), path], Buffer.concat([part(width + "x" + height), part(size)]));
+    const before = request([[layer(path, 5 / fps)]]), after = request([[layer(path, 45 / fps)]]);
+    // Also when the first picture a worker ever reads comes after the change.
+    for (const [requests, expected] of [[[before, after, before], [bytes, 0, bytes]], [[after, before], [0, bytes]]]) {
+      const { frames, diagnostics } = run(requests);
+      assert.deepEqual(frames.map(frame => frame.length), expected, `A picture of ${size} was drawn as one of ${width}x${height}. ${diagnostics}`);
+    }
+  }
+  log("Passed " + codec + " recordings that change their size, which are left to FFmpeg");
 }
 
 try {
-  const direct = {};
+  const passed = {};
   if (!values["hevc-only"]) {
     graphics();
-    direct.H264 = video("libx264");
+    video("libx264");
+    resized("libx264");
+    passed.H264 = true;
   }
-  if (!values["h264-only"]) direct.HEVC = video("libx265");
-  if (values.status) console.log(JSON.stringify(direct));
+  if (!values["h264-only"]) {
+    video("libx265");
+    resized("libx265");
+    passed.HEVC = true;
+  }
+  if (values.status) console.log(JSON.stringify(passed));
 } finally {
   rmSync(root, { recursive: true, force: true });
 }

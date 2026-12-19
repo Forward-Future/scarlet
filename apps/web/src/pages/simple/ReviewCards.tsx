@@ -256,7 +256,7 @@ export function RejectedEditCard({ edit }: { edit: ThreadEdit }) {
 export function AppliedEditCard({ projectId, focusThread, reviewingEdit, editDid, selectedMoment, skippedInCard, showCutResult,
   shownMarker, reviewRange, checkIndex, onChooseCheck, visiting, beforeCut, cutBeforeTimeline, cutBeforeError, onRetryCutBefore,
   media, removedLength, otherCuts, scriptKey, scriptOpen, onToggleScript, shownSource, sourceKey, sourceOpen, onToggleSource, cutSwitched, cutTake, appliedSide, workspaceActive,
-  cutKey, onChooseCutSide, setCompareHost, onRevise, onKeep, kept, onSentAdd, onPressAdd, onFailedAdd, appliedTarget, rejectTarget, openEditKey, rejectedEdits, onEngineReject, onSentReject, asking }: {
+  cutKey, onChooseCutSide, setCompareHost, onRevise, onKeep, kept, onSentAdd, onPressAdd, onFailedAdd, appliedTarget, rejectTarget, openEditKey, rejectedEdits, rejectedFrom, onEngineReject, onSentReject, asking }: {
   projectId: string;
   focusThread: Thread;
   reviewingEdit: ThreadEdit;
@@ -305,6 +305,8 @@ export function AppliedEditCard({ projectId, focusThread, reviewingEdit, editDid
   rejectTarget?: AgentContext;
   openEditKey?: string;
   rejectedEdits?: RejectedEdit[];
+  /** The requests that list `rejectedEdits`, for a B-roll section, which can hold shots of several. */
+  rejectedFrom?: string[];
   onEngineReject(asked: boolean): void;
   onSentReject(sent: { task?: Task; version?: string }): void;
   /**
@@ -389,7 +391,7 @@ export function AppliedEditCard({ projectId, focusThread, reviewingEdit, editDid
           approve={kept ? undefined : onKeep}
           approveLabel={shownMarker ? "Done" : "Keep"} approveKey={shownMarker ? "D" : "K"}
           reject={appliedTarget && rejectTarget && <RejectEdit key={`reject ${openEditKey}`} projectId={projectId} thread={focusThread}
-            target={rejectTarget} edits={rejectedEdits} editsOn={appliedTarget.version} onEngine={onEngineReject} onSent={onSentReject} />} />
+            target={rejectTarget} edits={rejectedEdits} editsOn={appliedTarget.version} editsFrom={rejectedFrom} onEngine={onEngineReject} onSent={onSentReject} />} />
       </span>}
     </div>
   </section>;

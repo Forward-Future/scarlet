@@ -19,7 +19,7 @@ import { pathToFileURL } from "node:url";
 import { ScarletClient } from "@scarlet/shared";
 import type { AgentId } from "@scarlet/shared";
 import { readTokenFile } from "@scarlet/mcp/cli";
-import { loadConfig, requireConfig, sameServer, saveConfig, workRoot } from "./config.js";
+import { loadConfig, requireConfig, sameServer, saveConfig, saveHostId, workRoot } from "./config.js";
 import { apiKeyVars, cmdShellArgs, detect, findOnPath, formatAvailability, needsCmdShell, stripVars } from "./detect.js";
 import { privateDirectory } from "./private-files.js";
 import { AgentHost } from "./host.js";
@@ -132,6 +132,16 @@ async function cmdStatus(): Promise<void> {
   else console.log("\nnot connected (scarlet-agent connect --server URL)");
 }
 
+const unprinted = () => undefined;
+/**
+ * A terminal that has closed refuses whatever is printed to it, and an error nobody hears ends the process: the command
+ * would be gone before it had stopped its models. Both streams are opened here too, while the terminal is there: the
+ * first print to one that has closed never returns.
+ */
+function outliveTerminal(): void {
+  for (const out of [process.stdout, process.stderr]) out.off("error", unprinted).on("error", unprinted);
+}
+
 async function cmdStart(): Promise<void> {
   const cfg = requireConfig(await loadConfig());
   const client = new ScarletClient({ baseUrl: cfg.server, token: cfg.token });
@@ -140,9 +150,10 @@ async function cmdStart(): Promise<void> {
   const host = new AgentHost({
     client,
     config: cfg,
-    saveConfig: (c) => saveConfig(c),
+    saveConfig: (c) => saveHostId(c),
     workRoot: root,
   });
+  outliveTerminal();
   let stopping = false;
   const shutdown = async (sig: string) => {
     if (stopping) return;
@@ -173,22 +184,27 @@ async function cmdRun(flags: Record<string, string>, positional: string[]): Prom
   const host = new AgentHost({
     client,
     config: cfg,
-    saveConfig: (c) => saveConfig(c),
+    saveConfig: (c) => saveHostId(c),
     workRoot: root,
     timeoutMs: flags.timeout ? Number(flags.timeout) * 60_000 : undefined,
     log: (msg) => console.error(`[scarlet-agent] ${msg}`),
     onRunnerEvent: (_task, ev) => console.log(`[${ev.type}] ${ev.text}`),
   });
+  outliveTerminal();
   const stop = new AbortController();
   const cancel = () => stop.abort();
   process.once("SIGINT", cancel);
+  // Closing the terminal, or ending the command another way, cancels too: the model has a process group of its own and
+  // would work on with no host. Either can be sent twice, and the second must not end the command before its model.
+  process.on("SIGTERM", cancel);
+  if (process.platform !== "win32") process.on("SIGHUP", cancel);
   let task;
   try {
     await host.stopOrphans();
     task = await host.runOne(projectId, { kind: "edit", agent, model: flags.model ?? cfg.models?.[agent], instruction }, stop.signal);
   } finally {
-    process.off("SIGINT", cancel);
     killStoppedNow();
+    for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) process.off(signal, cancel);
   }
   const ok = task.state === "done";
   const question = task.state === "waiting_for_user" ? task.question : null;

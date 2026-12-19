@@ -1,7 +1,7 @@
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { createProject, makeMediaClip, type Timeline } from "@scarlet/timeline";
 import { effectFilters, lutFileStamps, resolveFfmpeg, resolveLutFile, runCapture } from "./index.js";
 
@@ -151,8 +151,9 @@ describe("style guide LUT resolution and containment", () => {
     expect(resolveLutFile(outsideCube, mediaRoot, [styleGuidesRoot])).toBeUndefined();
     expect(resolveLutFile("sg_brand/assets/sga_lut/notes.txt", mediaRoot, [styleGuidesRoot])).toBeUndefined();
     const escapeLink = path.join(lutDir, "escape.cube");
-    await fs.symlink(outsideCube, escapeLink);
-    expect(resolveLutFile("sg_brand/assets/sga_lut/escape.cube", mediaRoot, [styleGuidesRoot])).toBeUndefined();
+    // Windows doesn't let every account make a link.
+    const linked = await fs.symlink(outsideCube, escapeLink).then(() => true, err => { if (process.platform !== "win32") throw err; return false; });
+    if (linked) expect(resolveLutFile("sg_brand/assets/sga_lut/escape.cube", mediaRoot, [styleGuidesRoot])).toBeUndefined();
     expect(() =>
       effectFilters([{ type: "lut", enabled: true, params: { file: "../outside.cube" } }], "video", { mediaRoot, lutRoots: [styleGuidesRoot], warn: () => {} }),
     ).toThrow(/project media/);
@@ -178,5 +179,28 @@ describe("style guide LUT resolution and containment", () => {
     const stamps = lutFileStamps(timeline, mediaRoot, [styleGuidesRoot]);
     expect(stamps).toHaveLength(1);
     expect(stamps[0]![1]).not.toBeNull();
+  });
+
+  it("plays a clip without a LUT that was deleted, and still refuses one outside the folders", async () => {
+    const warn = vi.fn();
+    const filters = (file: string) => effectFilters([{ type: "lut", enabled: true, params: { file } }, { type: "saturation", enabled: true, params: { value: 1.2 } }],
+      "video", { mediaRoot, lutRoots: [styleGuidesRoot, path.join(dir, "no-luts-yet")], warn });
+    // A LUT of the library or a style, a whole style, and the project's own.
+    for (const file of ["lut_gone.cube", "sg_brand/assets/sga_lut/gone.cube", "sg_gone/assets/sga_lut/gone.cube", "luts/Gone-0123456789.cube", path.join(styleGuidesRoot, "gone.3dl")]) {
+      warn.mockClear();
+      expect(filters(file)).toEqual(["eq=saturation=1.2"]);
+      expect(warn).toHaveBeenCalledTimes(1);
+    }
+    warn.mockClear();
+    const outside = path.join(dir, "elsewhere");
+    await fs.mkdir(outside, { recursive: true });
+    for (const file of ["../gone.cube", path.join(outside, "gone.cube")]) expect(() => filters(file)).toThrow(/project media/);
+    if (process.platform !== "win32") {
+      // A link that leaves the folder, with nothing at its end or on the way to a missing file.
+      await fs.symlink(path.join(outside, "gone.cube"), path.join(mediaRoot, "dangling.cube"));
+      await fs.symlink(outside, path.join(mediaRoot, "away"));
+      for (const file of ["dangling.cube", "away/gone.cube"]) expect(() => filters(file)).toThrow(/project media/);
+    }
+    expect(warn).not.toHaveBeenCalled();
   });
 });

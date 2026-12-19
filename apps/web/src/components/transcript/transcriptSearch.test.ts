@@ -1,7 +1,9 @@
 import { expect, it } from "vitest";
+import { indexTranscriptWords } from "@scarlet/shared";
 import { indexSearchWords, searchTerms } from "./transcriptSearch";
 
-const findWords = (words: { word: { text: string } }[], query: string | string[]) => indexSearchWords(words)(query);
+/** The first word of each match. */
+const findWords = (words: { word: { text: string } }[], query: string | string[]) => indexSearchWords(words)(query).map(match => match.start);
 const words = (...texts: string[]) => texts.map(text => ({ word: { text } }));
 
 it("compares words in lower case without their punctuation, and drops a term that is only punctuation", () => {
@@ -34,4 +36,17 @@ it("keeps the marks that make a word in Hindi or Thai, so a different word isn't
   expect(findWords(words("ไก่"), "ไก่")).toEqual([0]);
   // An accent written as a letter and a mark finds the same word written as one letter.
   expect(findWords(words("cafe\u0301"), "café")).toEqual([0]);
+});
+
+it("finds a phrase across a dash the transcript holds as a word of its own, as Scarlet's own search does", () => {
+  const said = words("I", "say", "—", "the", "scarlet", "editor", "'", "is", "new");
+  const find = indexSearchWords(said);
+  // The match runs from its first word to its last, with the dash that plays inside it.
+  expect(find("say the scarlet")).toEqual([{ start: 1, end: 5 }]);
+  expect(find("say — the")).toEqual([{ start: 1, end: 4 }]);
+  expect(find("editor is n")).toEqual([{ start: 5, end: 9 }]);
+  expect(find("say")).toEqual([{ start: 1, end: 2 }]);
+  const phrases = ["say the scarlet", "say — the", "say", "editor is new", "scarlet the", "—"];
+  const shared = indexTranscriptWords(said.map(({ word }, i) => ({ text: word.text, start: i, end: i + 1 })));
+  for (const phrase of phrases) expect(find(phrase), phrase).toEqual(shared(phrase).map(m => ({ start: m.wordIndex, end: m.end })));
 });

@@ -1,5 +1,5 @@
 import { requireVideoTools } from "../lib/videoTools";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type { SourceCacheStatus } from "@scarlet/shared";
 import type { AudioStreamInfo, AudioTrackSelection, MediaAsset } from "@scarlet/timeline";
@@ -214,7 +214,10 @@ export function MediaPage({ uploads, openId, headerSlot, folderSlot, inDrawer = 
   const caches = useSourceCaches();
   const [cacheError, setCacheError] = useState("");
   const [relinkingId, setRelinkingId] = useState<string | null>(null);
-  const [relinkError, setRelinkError] = useState("");
+  // Why a press on a file came to nothing. The line is over the cards, so each press brings it into view.
+  const [fileError, setFileError] = useState<{ reason: string }>();
+  const errorLine = useRef<HTMLDivElement>(null);
+  useEffect(() => { if (fileError) errorLine.current?.scrollIntoView?.({ block: "nearest" }); }, [fileError]);
   const processing = useMediaProcessing();
   const draggingId = useMediaDragStore(s => s.active?.asset.id);
   const startMediaDrag = useMediaDragStore(s => s.start);
@@ -225,18 +228,27 @@ export function MediaPage({ uploads, openId, headerSlot, folderSlot, inDrawer = 
   const here = onFolder ? folder : "";
   const hasContents = !!(current.media.length || current.project.referenceFiles?.length || folders.length || here);
   const paused = !!current.project.mediaPaused;
-  const locateFile = async (m: MediaAsset) => {
-    // One line shows the first of these errors, so an older one would stand in front of why this file couldn't be located.
+  const clearErrors = () => {
+    // One line shows the first of these errors, so an older one would stand in front of why this press came to nothing.
     setPickerError("");
     setCacheError("");
-    setRelinkError("");
+    setFileError(undefined);
+  };
+  // A project on another computer keeps its originals there, and is transcribed by that computer's settings.
+  const doThere = remoteComputer && (() => {
+    clearErrors();
+    setFileError({ reason: `Do this on ${remoteComputer.name}.` });
+  });
+  const locateFile = async (m: MediaAsset) => {
+    if (doThere) return doThere();
+    clearErrors();
     setRelinkingId(m.id);
     try {
       const picked = await desktop.pickFile(`Locate ${m.name}`);
       if (!picked) return;
       await useProjectStore.getState().relinkMedia(m.id, picked);
     } catch (e) {
-      setRelinkError(errorMessage(e));
+      setFileError({ reason: errorMessage(e) });
     } finally {
       setRelinkingId(null);
     }
@@ -404,7 +416,8 @@ export function MediaPage({ uploads, openId, headerSlot, folderSlot, inDrawer = 
                   onCache={() => { setCacheError(""); caches.start(m.id).catch(e => setCacheError(errorMessage(e))); }} />
                 {/* A file with no audio track has nothing to transcribe. */}
                 {m.hasAudio !== false && (
-                  <TranscriptLine asset={m} available={transcriptionAvailable} cloud={cloud} elevenLabsRecovery={elevenLabsRecovery} quietDone />
+                  <TranscriptLine asset={m} available={transcriptionAvailable} cloud={cloud} fixElsewhere={doThere}
+                    elevenLabsRecovery={elevenLabsRecovery} quietDone />
                 )}
               </div>
               <AudioTrackPicker media={m} onError={setCacheError} />
@@ -490,7 +503,7 @@ export function MediaPage({ uploads, openId, headerSlot, folderSlot, inDrawer = 
         headerControls && <div className="mb-2 flex flex-wrap items-center justify-end gap-2">{headerControls}</div>
       )}
       <p id="media-file-types" className="sr-only">{MEDIA_FORMAT_HINT}</p>
-      {notice && <ImportTranscriptionNotice policy={importTranscription} />}
+      {notice && <ImportTranscriptionNotice policy={importTranscription} fixElsewhere={doThere} />}
       {localImport && (
         <div className="card mb-3 px-3 py-2.5">
           <ImportProgress localImport={localImport} />
@@ -498,7 +511,7 @@ export function MediaPage({ uploads, openId, headerSlot, folderSlot, inDrawer = 
       )}
       {sends.map(send => <div key={`${send.source ?? ""}/${send.destination}/${send.id}`} className="card mb-3 px-3 py-2.5"><SendProgress send={send} detailed /></div>)}
       <ConnectorProgress key={current.id} projectId={current.id} device={activeDevice} onActiveChange={reportDriveActivity} />
-      <InlineError>{processing.error || pickerError || cacheError || relinkError}</InlineError>
+      <div ref={errorLine} className="scroll-mt-4"><InlineError>{processing.error || pickerError || cacheError || fileError?.reason}</InlineError></div>
       <UploadList items={items} onDismiss={dismiss} />
       {!hasContents ? (
         !showHeaderAdd && <div className="media-empty"><EmptyState icon="upload" title="No media yet" body={`Drop files here (${MEDIA_FORMATS}), or add footage later.`} action={
@@ -538,7 +551,8 @@ export function MediaPage({ uploads, openId, headerSlot, folderSlot, inDrawer = 
           <ProjectReferences projectId={current.id} folder={here} />
         </div>
       )}
-      {editable && !here && (IS_DESKTOP || IS_MOCK) && <RemovedMedia key={current.id} projectId={current.id} mediaCount={media.length} />}
+      {/* Its key is its own: with the one ConnectorProgress has above, React started another check at every update and stopped none. */}
+      {editable && !here && (IS_DESKTOP || IS_MOCK) && <RemovedMedia key={`removed/${current.id}`} projectId={current.id} mediaCount={media.length} />}
       {drivePickerProject === current.id && <DrivePicker device={activeDevice} deviceName={remoteComputer?.name}
         onChoose={async files => {
           if (!activeDevice && !await requireVideoTools()) return false;

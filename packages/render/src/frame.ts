@@ -4,16 +4,27 @@
 import { readFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { FILMSTRIP_SEEK_BATCH, sparseFilmstrip, type Project, type Timeline, type TimeRange } from "@scarlet/timeline";
+import { CaptionPictures } from "./nativeCaptions.js";
 import { nativeFrameBinary, renderNativeFrames, UnsupportedPicture } from "./nativeFrames.js";
 import { buildFilterGraph, type FilterGraph, type GraphOptions } from "./graph.js";
 import { FFMPEG_BASE_ARGS, FfmpegError, INDEXED_MP4_INPUT, LOCAL_MEDIA_INPUT, even, failureReason, ffSeconds, hardwarePictureTimeout, requireDrawtext, resolveFfmpeg, runCapture, withStreamInfoFallback } from "./exec.js";
 import { seekInput } from "./matroskaSeek.js";
-import { CUDA_FRAMES_INPUT, VIDEOTOOLBOX_INPUT } from "./mediaInput.js";
-import { isImagePath, withDecoderFallback } from "./probe.js";
+import { CUDA_FRAMES_INPUT, TILES_INPUT, VIDEOTOOLBOX_INPUT } from "./mediaInput.js";
+import { NO_INDEX, OWN_CLOCK, heldFrames, onScreenSeek, type PictureRead } from "./pictureSeek.js";
+import { isImagePath, photoTiles, withDecoderFallback } from "./probe.js";
 import { toneMapFilters, type HdrTransfer, type SdrLook } from "./hdr.js";
 import { escapeFilterPath, logConversionFilters } from "./effects.js";
-import { LOG_C3_TRANSPORT, logInputFilters, type LogConversion } from "./logConversion.js";
+import { colorInputFilters, LOG_C3_TRANSPORT, type LogConversion } from "./logConversion.js";
+import { drawableLut } from "./lutFile.js";
 import { drawtextFontArg } from "./fonts.js";
+import { UNNAMED } from "./videoColors.js";
+
+/**
+ * The last filters of a picture written as a JPEG. Every viewer reads a JPEG as full-range BT.601, and the encoder writes
+ * down whatever it is given: HD footage, which is BT.709, came out in shifted colours. The flags keep greys as they are.
+ * FFmpeg 7.0 keeps the old matrix on the way to a format of JPEG's own, so an ordinary one comes first.
+ */
+export const JPEG_COLOR = "scale=out_color_matrix=bt601:out_range=pc:flags=bicubic+accurate_rnd+full_chroma_int,format=yuv420p|yuv422p|yuv444p";
 
 export interface FrameOptions {
   /** Output width in pixels; height follows the source aspect (default 320). Ignored when `native` is true (unless `grid` is set). */
@@ -44,26 +55,20 @@ export interface FrameOptions {
   log?: LogConversion;
   /** A LUT file (absolute path) drawn on the frame after that, to see a look on it. */
   lut?: string;
+  /** The recording's size when `file` is a preview copy of it: how the copy's colour is read, if neither names it. */
+  recording?: { width?: number; height?: number };
   /** Hears why the frame came the slower way: the GPU could not decode it, or the movie's index could not be used. */
   onFallback?: (reason: string) => void;
   /** Only this area of the picture, as fractions of it: left, top, right, bottom. */
   area?: [number, number, number, number];
   /** Lines over the picture at round percents of the whole source, each labelled, so an area of it can be named. Needs the source's size. */
   grid?: { width: number; height: number };
-  /** The picture is shown in place of the movie it came from, so its colors have to match (`SCREEN_JPEG`). */
-  screen?: boolean;
   /** True when the asset is known to be a still image regardless of filename extension. */
   still?: boolean;
   ffmpegPath?: string;
   signal?: AbortSignal;
 }
 
-/**
- * A JPEG is always read as BT.601, and FFmpeg writes a BT.709 picture's codes into one unchanged, so its reds, greens
- * and yellows shift against the movie beside it. This converts them. Pictures made to be measured or compared with
- * one another keep FFmpeg's own codes.
- */
-const SCREEN_JPEG = "scale=in_color_matrix=bt709:in_range=tv:out_color_matrix=bt601:out_range=pc,format=yuvj420p";
 
 /**
  * Filters that draw lines at round percents of a source picture over the part of it in `area`, drawn `width` by
@@ -118,7 +123,8 @@ export async function extractFrame(file: string, tSeconds: number, opts: FrameOp
 async function frameFrom(file: string, tSeconds: number, opts: FrameOptions): Promise<Buffer> {
   // A still has one picture, shown for as long as its clip is (a GIF's first, as the render holds it). Its file ends
   // after one frame, so a later time would find nothing, and FFmpeg 9's image demuxer yields no frames with `-ss 0`.
-  const still = opts.still ?? isImagePath(file);
+  const tiles = await photoTiles(file, opts.signal);
+  const still = tiles !== undefined || (opts.still ?? isImagePath(file));
   const t = still ? 0 : Math.max(0, tSeconds);
   const width = Math.max(2, Math.round(opts.width ?? 320));
   const format = opts.format ?? "jpeg";
@@ -127,19 +133,19 @@ async function frameFrom(file: string, tSeconds: number, opts: FrameOptions): Pr
   // So is an HDR picture's tone-mapping, which has no GPU filter in the bundled builds, and a Log picture's conversion.
   const gpu = opts.decoder === "cuda" && !native && format === "jpeg" && !opts.area && !opts.grid && !opts.hdr && !opts.log && !opts.lut;
   const toneFilters = [...await toneMapFilters(opts.hdr, opts.ffmpegPath, opts.sdrLook), ...logConversionFilters(opts.log),
-    ...opts.lut ? [`lut3d=file=${escapeFilterPath(opts.lut)}`] : []];
+    ...opts.lut ? [`lut3d=file=${escapeFilterPath(drawableLut(opts.lut) ?? opts.lut)}`] : []];
   const area = opts.area ?? [0, 0, 1, 1];
   const height = opts.grid ? Math.max(2, Math.round(width * (area[3] - area[1]) * opts.grid.height / ((area[2] - area[0]) * opts.grid.width) / 2) * 2) : -2;
-  const pictureFilters = await logInputFilters(file, opts, native);
+  const pictureFilters = still ? [] : await colorInputFilters(file, opts, native);
   if (gpu) {
-    pictureFilters.push(`scale_cuda=${width}:-2:interp_algo=bicubic:format=yuv420p,hwdownload,format=yuv420p`);
+    pictureFilters.unshift(`scale_cuda=${width}:-2:interp_algo=bicubic:format=yuv420p,hwdownload,format=yuv420p`);
   } else {
     if (opts.area) pictureFilters.push(`crop=iw*${area[2] - area[0]}:ih*${area[3] - area[1]}:iw*${area[0]}:ih*${area[1]}`);
     if (!native) pictureFilters.push(`scale=${width}:${height}`);
     pictureFilters.push(...toneFilters);
     if (opts.grid) pictureFilters.push(...percentGrid(area, width, height));
   }
-  if (opts.screen && format === "jpeg") pictureFilters.push(SCREEN_JPEG);
+  if (format === "jpeg") pictureFilters.push(JPEG_COLOR);
   const picture = pictureFilters.join(",");
   const apple = opts.decoder === "videotoolbox" && !still;
   const input = [
@@ -149,34 +155,39 @@ async function frameFrom(file: string, tSeconds: number, opts: FrameOptions): Pr
     // keep that conversion on one thread while still decoding in hardware.
     ...(apple && format === "png" ? ["-filter_threads", "1"] : []),
     ...(opts.indexedMp4 && !still ? INDEXED_MP4_INPUT : []),
+    ...(tiles !== undefined ? TILES_INPUT : []),
   ];
   /**
    * A seek gives the first frame starting at or after where it lands, which for a time inside a frame is the next
    * one. So decoding starts `lookback` seconds before the time, keeps the frames up to it and gives the last of them.
    * `select` keeps them exactly; `trim`, which rounds to the stream's clock, only stops the decoding a little after.
-   * Without `lookback`, the first frame at or after the time: for a time before the video's first frame.
+   * Without `lookback`, the first frame at or after the time: for a time before the video's first frame. With `key`,
+   * the last frame up to the time of all that are read from there, however many.
    */
-  const decode = async (inputArgs: string[], lookback?: number) => {
-    const from = lookback === undefined ? t : Math.max(0, t - lookback);
+  const decode = async (inputArgs: string[], lookback?: number, key?: PictureRead) => {
+    const from = key?.from ?? (lookback === undefined ? t : Math.max(0, t - lookback));
     const end = t - from + FRAME_START_SLACK;
-    const filter = lookback === undefined
-      ? picture
-      : [`trim=end=${end + lookback * 0.4}`, `select='lte(t,${end})'`, ...(picture ? [picture] : []), "reverse"].join(",");
-    const seek = still || (lookback === undefined && from === 0) ? [] : ["-ss", ffSeconds(from)];
+    const filter = key ? [...heldFrames(key.lead, FRAME_START_SLACK, 1, 1), ...(picture ? [picture] : [])].join(",")
+      : lookback === undefined
+        ? picture
+        : [`trim=end=${end + lookback * 0.4}`, `select='lte(t,${end})'`, ...(picture ? [picture] : []), "reverse"].join(",");
+    const seek = [...(key ? OWN_CLOCK : []), ...(still || (lookback === undefined && from === 0) ? [] : [...(key ? ["-noaccurate_seek"] : []), "-ss", ffSeconds(from)])];
     const source = await seekInput(file, from, opts);
     const codecArgs = format === "png"
       ? ["-f", "image2", "-update", "1", "-c:v", "png", "-compression_level", "3", "pipe:1"]
       : ["-f", "image2", "-update", "1", "-c:v", "mjpeg", "-q:v", String(opts.quality ?? 4), "pipe:1"];
     const read = (vf: string) => withStreamInfoFallback(source, opts.signal, args => runCapture(resolveFfmpeg(opts.ffmpegPath), [
       ...inputArgs, ...seek, ...args,
-      "-map", "0:v:0", "-frames:v", "1", ...(vf ? ["-vf", vf] : []),
+      // The first stream of a photo kept in tiles is one tile.
+      ...(tiles !== undefined ? ["-filter_complex", `[0:g:${tiles}]${vf || "null"}[photo]`, "-map", "[photo]", "-frames:v", "1"]
+        : ["-map", "0:v:0", "-frames:v", "1", ...(vf ? ["-vf", vf] : [])]),
       ...codecArgs,
     ], { signal: opts.signal, hardwareTimeoutMs: hardwarePictureTimeout() }), error => opts.onFallback?.(indexFallback(error)));
     const { stdout } = await read(filter).catch(error => {
       // An unconverted source still has no Log options. Retry only the invalid YUV/RGB combination,
       // keeping the original Log values intact, including when conversion is explicitly bypassed.
       if (!(error instanceof FfmpegError) || opts.signal?.aborted || pictureFilters.includes(LOG_C3_TRANSPORT)
-        || !/fmt:yuva?444p12\w* csp:gbr prim:reserved trc:reserved/.test(error.stderr)) throw error;
+        || !/fmt:yuva?444p12\w* csp:(gbr|bt709) prim:reserved trc:reserved/.test(error.stderr)) throw error;
       return read([LOG_C3_TRANSPORT, ...(native ? ["scale=iw:ih"] : []), filter].filter(Boolean).join(","));
     });
     const valid = format === "png"
@@ -192,8 +203,12 @@ async function frameFrom(file: string, tSeconds: number, opts: FrameOptions): Pr
   const lookbacks = t > near && near < LONG_FRAME_LOOKBACK ? [near, LONG_FRAME_LOOKBACK] : [near];
   return withStreamInfoFallback(input, opts.signal, async inputArgs => {
     if (still) return decode(inputArgs);
-    for (const lookback of lookbacks) {
-      try { return await decode(inputArgs, lookback); }
+    const searches = lookbacks.map(lookback => () => decode(inputArgs, lookback));
+    // One that has been on screen for longer still, as while a recorded screen stands still. A file without an index is
+    // read from the next key frame on, so there it comes first.
+    if (t > 0) searches.splice(NO_INDEX.test(file) ? 0 : searches.length, 0, async () => decode(inputArgs, undefined, await onScreenSeek(file, t, opts)));
+    for (const search of searches) {
+      try { return await search(); }
       catch (error) {
         opts.signal?.throwIfAborted();
         // Another seek can find a missing frame. A crashed decoder must fall back immediately.
@@ -225,7 +240,7 @@ export async function extractFilmstrip(file: string, frames: number[], fps: numb
   });
   const cells = groups.map((_, i) => `[cell${i}]`).join("");
   const tile = `tile=${frames.length}x1:padding=${layout === "16:9" ? 1 : 0}:color=black`;
-  filters.push(cells + (seek ? `concat=n=${groups.length}:v=1:a=0,` : "") + tile + "[sheet]");
+  filters.push(cells + (seek ? `concat=n=${groups.length}:v=1:a=0,` : "") + `${tile},${JPEG_COLOR}[sheet]`);
   const { stdout } = await runCapture(resolveFfmpeg(), [...args,
     "-filter_complex_threads", "2", "-filter_complex", filters.join(";"), "-map", "[sheet]",
     "-frames:v", "1", "-c:v", "mjpeg", "-q:v", "4", "-f", "image2pipe", "pipe:1"], { signal });
@@ -235,21 +250,24 @@ export async function extractFilmstrip(file: string, frames: number[], fps: numb
 
 /** Sample the edited picture, using the same composition as playback. */
 export async function renderTimelineFrame(project: Project, timeline: Timeline, range: TimeRange, mediaRoot: string, signal?: AbortSignal, maxDimension = 160,
-  inputs?: Pick<GraphOptions, "pictureSource" | "decoder" | "fontDirs" | "lutRoots" | "transitionPacks" | "chromePath" | "captionRenderer"> & Pick<FrameOptions, "onFallback" | "screen"> & {
+  inputs?: Pick<GraphOptions, "pictureSource" | "decoder" | "fontDirs" | "lutRoots" | "transitionPacks" | "chromePath" | "captionRenderer"> & Pick<FrameOptions, "onFallback"> & {
     /** Draw on the GPU helper where it can: for the editor's seek, or for a `check`, which leaves the seek's workers alone. */
     nativeFrames?: boolean | "check";
   }) {
   if (inputs?.nativeFrames && nativeFrameBinary()) {
     const { width, height } = project.settings;
     const scale = Math.min(1, maxDimension / Math.max(width, height));
+    const captions = new CaptionPictures(inputs);
     try {
       for await (const frame of renderNativeFrames(project, timeline, {
         mediaRoot, start: range.start, count: 1, width: even(width * scale), height: even(height * scale),
-        format: "jpeg", pictureSource: inputs.pictureSource, signal, check: inputs.nativeFrames === "check",
+        format: "jpeg", pictureSource: inputs.pictureSource, lutRoots: inputs.lutRoots, captions, signal, check: inputs.nativeFrames === "check",
       })) return frame;
     } catch (error) {
       signal?.throwIfAborted();
       if (!(error instanceof UnsupportedPicture)) inputs.onFallback?.(failureReason(error));
+    } finally {
+      await captions.close();
     }
   }
   return renderTimelineFrameFFmpeg(project, timeline, range, mediaRoot, signal, maxDimension, inputs);
@@ -272,7 +290,7 @@ export async function cropPicture(jpeg: Buffer, area: readonly [number, number, 
 }
 
 type TimelineFrameInputs = Pick<GraphOptions, "pictureSource" | "decoder" | "fontDirs" | "lutRoots" | "transitionPacks" | "chromePath" | "captionRenderer">
-  & Pick<FrameOptions, "onFallback" | "format" | "screen">;
+  & Pick<FrameOptions, "onFallback" | "format">;
 const pngOptions = ["-c:v", "png", "-pix_fmt", "rgb24", "-compression_level", "2"];
 
 function frameOptions(project: Project, mediaRoot: string, signal: AbortSignal | undefined, maxDimension: number, inputs?: TimelineFrameInputs): GraphOptions {
@@ -281,7 +299,6 @@ function frameOptions(project: Project, mediaRoot: string, signal: AbortSignal |
   return {
     pictureSource: inputs?.pictureSource, decoder: inputs?.decoder, fontDirs: inputs?.fontDirs, lutRoots: inputs?.lutRoots,
     transitionPacks: inputs?.transitionPacks, chromePath: inputs?.chromePath, captionRenderer: inputs?.captionRenderer,
-    pictureFilter: inputs?.screen && inputs.format !== "png" ? SCREEN_JPEG : undefined,
     mediaRoot, signal, width: width * scale, height: height * scale, singleFrame: true, indexedInputs: true, rowThreads: true,
   };
 }
@@ -289,7 +306,8 @@ function frameOptions(project: Project, mediaRoot: string, signal: AbortSignal |
 /** The reference path is also used for matched comparisons on the same edit. */
 export async function renderTimelineFrameFFmpeg(project: Project, timeline: Timeline, range: TimeRange, mediaRoot: string, signal?: AbortSignal, maxDimension = 160,
   inputs?: TimelineFrameInputs) {
-  const graph = await buildFilterGraph(project, timeline, range, frameOptions(project, mediaRoot, signal, maxDimension, inputs));
+  const graph = await buildFilterGraph(project, timeline, range, { ...frameOptions(project, mediaRoot, signal, maxDimension, inputs),
+    pictureFilter: inputs?.format === "png" ? UNNAMED : JPEG_COLOR });
   try {
     return await withStreamInfoFallback(graph.args, signal, async inputArgs => {
       const { stdout } = await runCapture(resolveFfmpeg(), [
@@ -318,9 +336,11 @@ export async function renderTimelineFramesFFmpeg(project: Project, timelines: Ti
   const graphs: FilterGraph[] = [];
   try {
     for (const timeline of timelines) {
-      const graph = await buildFilterGraph(project, timeline, range, { ...options, singleFrameIndex: graphs.length });
+      const graph = await buildFilterGraph(project, timeline, range, { ...options, pictureFilter: UNNAMED, singleFrameIndex: graphs.length });
       graphs.push(graph);
       signal?.throwIfAborted();
+      // FFmpeg joins a photo's tiles for one graph of an input and gives the next a single tile, so each is drawn by itself.
+      if (/:g:\d+\]/.test(graph.graph)) return;
       const common = graphs[0]!.inputArgs;
       if (!common.length || graph.inputArgs.length !== common.length || graph.inputArgs.some((arg, i) => arg !== common[i])) return;
     }

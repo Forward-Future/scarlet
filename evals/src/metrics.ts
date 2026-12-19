@@ -490,9 +490,9 @@ export interface EventLike { at?: string; type: string; text: string; data?: Rec
 
 export const toolName = (raw: string) => raw.replace(/^.*(?:__|\.)/, "");
 
-const AUDIO_TOOLS = new Set(["source_audio"]);
+const AUDIO_TOOLS = new Set(["source_audio", "listen"]);
 const AUDIO_FLAG_TOOLS = new Set(["dialogue_check_join", "dialogue_review_inspect", "change_review_cut"]);
-const VISUAL_TOOLS = new Set(["frame_contact_sheet", "frame_contact_sheet_batch", "media_frame", "change_review_cut", "dialogue_review_inspect"]);
+const VISUAL_TOOLS = new Set(["frame_contact_sheet", "frame_contact_sheet_batch", "media_frame", "timeline_frame", "watch", "watch_video", "change_review_cut", "dialogue_review_inspect"]);
 const LEVEL_TOOLS = new Set(["dialogue_check_join", "waveform_get", "dialogue_scan"]);
 
 export interface TraceMetrics {

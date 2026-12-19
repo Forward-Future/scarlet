@@ -207,11 +207,11 @@ it("is known to have a project's file open, without keeping the project busy", a
   const { ctx } = app, known: boolean[] = [];
   put("screen", { words: false, duration: 30 });
   copies.add("screen");
-  during.set("edges screen", () => { known.push(ctx.projectWorkPending(projectId, true), ctx.projectWorkPending(projectId)); });
+  during.set("edges screen", () => { known.push(ctx.projectWorkPending(projectId), ctx.projectWorkPending(projectId, ["work", "backup"])); });
   readPicturesAhead(ctx, projectId);
   await settled();
   expect(known).toEqual([true, false]);
-  expect(ctx.projectWorkPending(projectId, true)).toBe(false);
+  expect(ctx.projectWorkPending(projectId)).toBe(false);
 });
 
 it("doesn't begin a recording that was removed while it asked whether the computer is plugged in", async () => {

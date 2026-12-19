@@ -82,6 +82,28 @@ class PrepareTakePairsTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "new output directory"):
                 prepare(episodes, out)
 
+    def test_words_sharing_a_start_or_an_end_are_told_apart_by_what_was_said(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            media = root / "recording.wav"
+            with wave.open(str(media), "wb") as wav:
+                wav.setparams((1, 2, 16000, 0, "NONE", "not compressed"))
+                wav.writeframes(bytes(16000 * 2 * 4))
+            tokens = "so goes right goes right through the middle".split()
+            # A transcript can hold a word of no length, which starts with the word after it.
+            ties = {"one saying": {1: (.75, .75)}, "both sayings": {1: (.75, .75), 3: (1.25, 1.25)},
+                    "the words around them": {0: (.5, .5), 5: (1.45, 1.45)}}
+            for name, tied in ties.items():
+                with self.subTest(name):
+                    times = {**{i: (.25 * (i + 1), .25 * (i + 1) + .2) for i in range(len(tokens))}, **tied}
+                    evidence = root / "source.json"
+                    evidence.write_text(json.dumps(dict(duration=4, words=[
+                        dict(text=t, start=times[i][0], end=times[i][1]) for i, t in enumerate(tokens)])))
+                    out = root / name.replace(" ", "-")
+                    self.assertEqual(prepare([("clip", "unseen", media, evidence)], out), 1)
+                    trial, = json.loads((out / "cases.json").read_bytes())["trials"]
+                    self.assertEqual((trial["phrase"], trial["occurrences"]), ("goes right", [[1, 2], [3, 4]]))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -4,6 +4,7 @@
 import { normalizeTranscriptToken } from "@scarlet/shared";
 import { clipDuration, clipsAt, indexClipsAt, sourceToTimeline, timelineToSource, type Project, type TimeRange, type Timeline, type TranscriptWord } from "@scarlet/timeline";
 import { audibleClipsByTrack } from "./analysis.js";
+import { clipWordStream } from "./dialogue-acoustics.js";
 
 /** Every clip of a recording that sounds on this version, in track and clip order. */
 export const audibleClipsInTrackOrder = (tl: Timeline) => audibleClipsByTrack(tl).flat();
@@ -15,7 +16,9 @@ export async function timelineWordsNear(tl: Timeline, project: Pick<Project, "me
   for (const clip of audibleClipsInTrackOrder(tl)) {
     const lo = clip.timelineIn, hi = lo + clipDuration(clip);
     if (hi <= range.start - reach || lo >= range.end + reach) continue;
-    if (!project.media.some(m => m.id === clip.mediaId && (m.kind === "audio" || m.hasAudio))) continue;
+    const asset = project.media.find(m => m.id === clip.mediaId && (m.kind === "audio" || m.hasAudio));
+    // On another audio track of its recording a clip plays none of the words read there.
+    if (!asset || clipWordStream(clip, asset) === undefined) continue;
     for (const w of await words(clip.mediaId).catch(() => null) ?? []) {
       const middle = (w.start + w.end) / 2;
       if (middle < clip.sourceIn || middle >= clip.sourceOut || !w.text.trim()) continue;

@@ -1,9 +1,9 @@
 import { expect, it, vi } from "vitest";
 import type { ThreadEdit } from "@scarlet/shared";
-import { makeMediaClip, reviewCopy, timelineFromKeepRanges, type Effect, type Timeline } from "@scarlet/timeline";
+import { makeMediaClip, makeTrack, reviewCopy, timelineFromKeepRanges, type Change, type Effect, type MediaClip, type Timeline } from "@scarlet/timeline";
 import type { Ctx } from "../context.js";
 import { reviewTimelines } from "./timeline.js";
-import { reviewOnLatest } from "./reviewOnLatest.js";
+import { LEFT_OUT_FOR_REVIEW, reviewOnLatest } from "./reviewOnLatest.js";
 
 const FPS = 30;
 const version = (id: string, kept: [number, number][]): Timeline =>
@@ -13,9 +13,11 @@ function setUp(...saved: Timeline[]) {
   const versions = new Map(saved.map(t => [t.version!, t]));
   const insert = vi.fn((row: { version: string; timeline: Timeline }) => { versions.set(row.version, row.timeline); return row; });
   const log = vi.fn();
+  /** How the versions follow each other, and what the edits that made them did. */
+  const links: { version: string; parent: string | null; changeId?: string; revertsVersion?: string }[] = [], changes: Record<string, Pick<Change, "ops">> = {};
   const ctx = { log, repos: { versions: { get: (_: string, v: string) => versions.has(v) ? { timeline: versions.get(v) } : undefined,
-    ids: () => new Set(versions.keys()), insert } } } as unknown as Ctx;
-  return { ctx, insert, log, read: (v: string) => versions.get(v) };
+    ids: () => new Set(versions.keys()), links: () => links, insert }, changes: { get: (id: string) => changes[id] } } } as unknown as Ctx;
+  return { ctx, insert, log, read: (v: string) => versions.get(v), links, changes };
 }
 const cut = (spot: number, at: number, before: string, start: number, end: number): ThreadEdit =>
   ({ changeId: "pass", spot, label: "Cut", range: { start: at, end: at }, at, previous: [], beforeCut: { version: before, removed: { start, end } } });
@@ -41,6 +43,92 @@ it("shows a cut's whole footage after the shot beside it was lengthened", () => 
   const saves = insert.mock.calls.length;
   expect(reviewOnLatest(ctx, "project", head, FPS, edits, read)).toEqual(shown);
   expect(insert.mock.calls.length).toBe(saves);
+});
+
+it("shows what lay over a cut saved with other steps, from the version that save was made on", () => {
+  const over = (t: Timeline, clips: MediaClip[]): Timeline => ({ ...t, tracks: [...t.tracks, { ...makeTrack("video", "B-roll", "over"), clips }] });
+  const shot = (from: number, at: number) => makeMediaClip("screen", from, 6, at, { id: "shot", volume: 0 });
+  // 5–8 s came out in a save that did something else too, and took the first 2 s of the shot over it.
+  const first = over(version("made-on", [[0, 60]]), [shot(0, 6)]), head = over(version("saved-with", [[0, 5], [8, 60]]), [shot(2, 5)]);
+  // As the engine keeps such a save: the video after it with only the cut's footage back.
+  const left = { ...over(version("left-out", [[0, 60]]), [shot(2, 8)]), parent: "made-on" };
+  const { ctx, log, read } = setUp(first, head, left);
+  const get = ctx.repos.versions.get;
+  ctx.repos.versions.get = ((id: string, v: string) => v === "left-out" ? { timeline: left, parent: "made-on", description: LEFT_OUT_FOR_REVIEW } : get(id, v)) as typeof get;
+  const [shown] = reviewOnLatest(ctx, "project", head, FPS, [cut(0, 5, "left-out", 5, 8)], read);
+  expect(log).not.toHaveBeenCalled();
+  expect(read(shown!.beforeCut!.version)!.tracks.at(-1)!.clips.map(c => c.kind === "media" && [c.timelineIn, c.sourceIn, c.sourceOut])).toEqual([[6, 0, 6]]);
+});
+
+it("leaves out what an edit undone since had laid over a cut's footage, as rejecting the cut does", () => {
+  const over = (t: Timeline, ...clips: MediaClip[]): Timeline => ({ ...t, tracks: [...t.tracks, { ...makeTrack("video", "B-roll", "over"), clips }] });
+  const map = makeMediaClip("map", 0, 1, 6, { id: "map", volume: 0 }), street = makeMediaClip("street", 0, 1, 7, { id: "street", volume: 0 });
+  // The map and then the street over 6–8 s, a cut of 5–8 s that took both, and the street's own edit undone.
+  const whole = over(version("whole-3", [[0, 60]])), one = over(version("one-3", [[0, 60]]), map), both = over(version("both-3", [[0, 60]]), map, street);
+  const once = over(version("once-3", [[0, 5], [8, 60]])), head = over(version("head-3", [[0, 5], [8, 60]]));
+  // Then again with the shot after the cut started a little sooner, which puts the footage back on the latest video itself.
+  const sooner = over(version("sooner-3", [[0, 5], [7.8, 60]]));
+  const { ctx, log, read, links, changes } = setUp(whole, one, both, once, head, sooner);
+  links.push({ version: "whole-3", parent: null }, { version: "one-3", parent: "whole-3", changeId: "map" }, { version: "both-3", parent: "one-3", changeId: "street" },
+    { version: "once-3", parent: "both-3", changeId: "pass" }, { version: "head-3", parent: "once-3", changeId: "undo", revertsVersion: "both-3" }, { version: "sooner-3", parent: "head-3", changeId: "trim" });
+  for (const clip of [map, street]) changes[clip.id] = { ops: [{ op: "addClip", trackId: "over", clip }] };
+  for (const latest of [head, sooner]) {
+    const [shown] = reviewOnLatest(ctx, "project", latest, FPS, [cut(0, 5, "both-3", 5, 8)], read), { version: at, removed } = shown!.beforeCut!;
+    expect(at).not.toBe("both-3");
+    expect(read(at)!.tracks.at(-1)!.clips.map(c => c.kind === "media" && [c.mediaId, c.timelineIn - removed.start])).toEqual([["map", 1]]);
+  }
+  expect(log).not.toHaveBeenCalled();
+  // Still there on the version the undone edit was on.
+  expect(read("both-3")!.tracks.at(-1)!.clips).toHaveLength(2);
+});
+
+it("shows all of what an undone edit had laid over a cut's footage where an earlier version has brought the rest back", () => {
+  const over = (t: Timeline, ...clips: MediaClip[]): Timeline => ({ ...t, tracks: [...t.tracks, { ...makeTrack("video", "B-roll", "over"), clips }] });
+  const street = makeMediaClip("street", 0, 2, 7, { id: "street", volume: 0 }), rest = makeMediaClip("street", 1, 2, 5, { id: "street", volume: 0 });
+  // The street over 7–9 s, a cut of 5–8 s that left its second half, the street's own edit undone, and the version with the cut brought back.
+  const whole = over(version("whole-4", [[0, 60]])), laid = over(version("laid-4", [[0, 60]]), street), once = over(version("once-4", [[0, 5], [8, 60]]), rest);
+  const undone = over(version("undone-4", [[0, 5], [8, 60]])), back = over(version("back-4", [[0, 5], [8, 60]]), rest);
+  const { ctx, read, links, changes } = setUp(whole, laid, once, undone, back);
+  links.push({ version: "whole-4", parent: null }, { version: "laid-4", parent: "whole-4", changeId: "street" }, { version: "once-4", parent: "laid-4", changeId: "pass" },
+    { version: "undone-4", parent: "once-4", changeId: "undo", revertsVersion: "laid-4" }, { version: "back-4", parent: "undone-4", changeId: "restore" });
+  changes.street = { ops: [{ op: "addClip", trackId: "over", clip: street }] };
+  const [shown] = reviewOnLatest(ctx, "project", back, FPS, [cut(0, 5, "laid-4", 5, 8)], read), { version: at, removed } = shown!.beforeCut!;
+  expect(read(at)!.tracks.at(-1)!.clips.map(c => c.kind === "media" && [c.timelineIn - removed.start, c.sourceIn, c.sourceOut])).toEqual([[2, 0, 2]]);
+});
+
+it("leaves out what one undone edit had laid over a cut's footage and shows what another had, where an earlier version has brought that back", () => {
+  const over = (t: Timeline, ...clips: MediaClip[]): Timeline => ({ ...t, tracks: [...t.tracks, { ...makeTrack("video", "B-roll", "over"), clips }] });
+  const map = makeMediaClip("map", 0, 1, 5.5, { id: "map", volume: 0 }), street = makeMediaClip("street", 0, 2, 7, { id: "street", volume: 0 }), rest = makeMediaClip("street", 1, 2, 5, { id: "street", volume: 0 });
+  // The street over 7–9 s, the map over 5.5–6.5 s, a cut of 5–8 s that left the street's second half, both their edits undone, and the version with only the map's undone brought back.
+  const cut0 = version("once-5", [[0, 5], [8, 60]]), whole = over(version("whole-5", [[0, 60]])), one = over(version("one-5", [[0, 60]]), street), both = over(version("both-5", [[0, 60]]), street, map);
+  const once = over(cut0, rest), noMap = over({ ...cut0, version: "no-map-5" }, rest), none = over({ ...cut0, version: "none-5" }), back = over({ ...cut0, version: "back-5" }, rest);
+  const { ctx, read, links, changes } = setUp(whole, one, both, once, noMap, none, back);
+  links.push({ version: "whole-5", parent: null }, { version: "one-5", parent: "whole-5", changeId: "street" }, { version: "both-5", parent: "one-5", changeId: "map" }, { version: "once-5", parent: "both-5", changeId: "pass" },
+    { version: "no-map-5", parent: "once-5", changeId: "undo-map", revertsVersion: "both-5" }, { version: "none-5", parent: "no-map-5", changeId: "undo-street", revertsVersion: "one-5" }, { version: "back-5", parent: "none-5", changeId: "restore" });
+  for (const clip of [map, street]) changes[clip.id] = { ops: [{ op: "addClip", trackId: "over", clip }] };
+  const [shown] = reviewOnLatest(ctx, "project", back, FPS, [cut(0, 5, "both-5", 5, 8)], read), { version: at, removed } = shown!.beforeCut!;
+  expect(read(at)!.tracks.at(-1)!.clips.map(c => c.kind === "media" && [c.mediaId, c.timelineIn - removed.start, c.sourceIn, c.sourceOut])).toEqual([["street", 2, 0, 2]]);
+});
+
+it("shows all of a cut whose first moment the line the video opens with repeats", () => {
+  // The video opens with 14–16.2 s of the recording and plays all of it after that. Then 16–20 s of that goes, and the list names what plays nowhere now.
+  const whole = version("whole-6", [[14, 16.2], [0, 60]]), head = version("head-6", [[14, 16.2], [0, 16], [20, 60]]);
+  const { ctx, log, read } = setUp(whole, head);
+  const [shown] = reviewOnLatest(ctx, "project", head, FPS, [cut(0, 18.2, "whole-6", 18.4, 22.2)], read), { version: at, removed } = shown!.beforeCut!;
+  expect(log).not.toHaveBeenCalled();
+  expect([removed.start, removed.end].map(t => Math.round(t * 1e3) / 1e3)).toEqual([18.2, 22.2]);
+  expect(played(read(at)!, removed)).toEqual([[16, 20]]);
+});
+
+it.each([
+  { which: "last", line: [19, 21], named: [16, 19], before: [14, 16], after: [20, 22] },
+  { which: "first", line: [14, 17], named: [17, 20], before: [14, 16], after: [20, 22] },
+] as const)("shows a cut whose $which second the line the video opens with repeats as the video is now, with just what the list names back", ({ which, line, named, before, after }) => {
+  // The video opens with a line of the recording and plays all of it after that. Then 16–20 s of that goes, and the list names what plays nowhere now.
+  const by = line[1] - line[0], whole = version(`whole-7-${which}`, [[...line], [0, 60]]), head = version(`head-7-${which}`, [[...line], [0, 16], [20, 60]]);
+  const { ctx, read } = setUp(whole, head);
+  const [shown] = reviewOnLatest(ctx, "project", head, FPS, [cut(0, 16 + by, whole.version!, named[0] + by, named[1] + by)], read), { version: at, removed } = shown!.beforeCut!, tl = read(at)!;
+  expect([{ start: removed.start - 2, end: removed.start }, removed, { start: removed.end, end: removed.end + 2 }].map(range => played(tl, range))).toEqual([[[...before]], [[...named]], [[...after]]]);
 });
 
 it("leaves a cut on its own version's clock while the video round it only lost footage", () => {

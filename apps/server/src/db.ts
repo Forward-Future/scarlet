@@ -256,6 +256,7 @@ function initializeDb(db: Db, log: (line: string) => void) {
   ) WITHOUT ROWID;`);
   ensureColumn(db, "watched_folders", "recursive", "ALTER TABLE watched_folders ADD COLUMN recursive INTEGER NOT NULL DEFAULT 0;");
   ensureColumn(db, "watched_folders", "media_folder", "ALTER TABLE watched_folders ADD COLUMN media_folder TEXT;");
+  ensureColumn(db, "watched_folders", "drive_id", "ALTER TABLE watched_folders ADD COLUMN drive_id TEXT;");
   ensureColumn(db, "watched_files", "media_id", "ALTER TABLE watched_files ADD COLUMN media_id TEXT;");
   ensureColumn(db, "watched_files", "imported_version", "ALTER TABLE watched_files ADD COLUMN imported_version TEXT;");
   // Files another of the editor's computers is sending here (devices/arrivals.ts).
@@ -285,6 +286,8 @@ function initializeDb(db: Db, log: (line: string) => void) {
     worker_pid INTEGER, json TEXT NOT NULL, created_at TEXT NOT NULL
   );
   CREATE INDEX IF NOT EXISTS idx_url_imports_project ON url_imports(project_id, created_at ASC);`);
+  // When the player was last handed each playback file, by the file's number on its drive and its size (services/playedFiles.ts).
+  db.exec("CREATE TABLE IF NOT EXISTS played_files (file TEXT PRIMARY KEY, played_at INTEGER NOT NULL) WITHOUT ROWID;");
   // What came from an editing kit: which item here an item of its maker's became, and what both were then.
   db.exec(`CREATE TABLE IF NOT EXISTS kit_items (
     source_id TEXT PRIMARY KEY, local_id TEXT NOT NULL, source_hash TEXT NOT NULL, local_hash TEXT NOT NULL

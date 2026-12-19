@@ -332,9 +332,13 @@ function bucketing(r: Reading, words?: readonly TranscriptWord[]) {
   };
 }
 
+/** The window of a side that plays something nobody read. It has no levels, so nothing is said of that side. */
+const UNREAD: Reading = { from: 0, to: STRIP_STEP, peaks: [] };
+
 /** Audit one track's join from two measured windows, one around each source edge. */
-export function auditJoin(join: number, at: number, side: TrackJoin, out: Reading, inn: Reading,
+export function auditJoin(join: number, at: number, side: TrackJoin, out: Reading = UNREAD, inn: Reading = UNREAD,
   words: { out?: TranscriptWord[]; in?: TranscriptWord[] } = {}): JoinAudit {
+  const readOut = out !== UNREAD, readIn = inn !== UNREAD;
   const o = bucketing(out, words.out), n = bucketing(inn, words.in);
   const oEdge = o.index(side.out.source), nEdge = n.index(side.in.source);
   const reach = Math.round(STRIP_REACH / STRIP_STEP);
@@ -382,23 +386,23 @@ export function auditJoin(join: number, at: number, side: TrackJoin, out: Readin
   const issues: string[] = [];
   if (clippedOut) issues.push(`cuts off ${name(clippedOut)}`);
   if (clippedIn) issues.push(`starts inside ${name(clippedIn)}`);
-  if (!clippedOut && airAfter < 1e-6) issues.push(voiceOut ? "outgoing edge on speech" : "outgoing edge on sound");
-  else if (!clippedOut && airAfter < MIN_AIR_AFTER) issues.push(`only ${airAfter.toFixed(2)} s after ${name(lastWord) || "the last sound"}`);
+  if (readOut && !clippedOut && airAfter < 1e-6) issues.push(voiceOut ? "outgoing edge on speech" : "outgoing edge on sound");
+  else if (readOut && !clippedOut && airAfter < MIN_AIR_AFTER) issues.push(`only ${airAfter.toFixed(2)} s after ${name(lastWord) || "the last sound"}`);
   if (voiceOnCut) { /* The word starts on the cut and plays whole. */ }
-  else if (!clippedIn && airBefore < 1e-6) issues.push(voiceIn ? "incoming edge on speech" : "incoming edge on sound");
-  else if (!clippedIn && airBefore < MIN_AIR_BEFORE) issues.push(`only ${airBefore.toFixed(2)} s before ${name(firstWord) || "the next sound"}`);
+  else if (readIn && !clippedIn && airBefore < 1e-6) issues.push(voiceIn ? "incoming edge on speech" : "incoming edge on sound");
+  else if (readIn && !clippedIn && airBefore < MIN_AIR_BEFORE) issues.push(`only ${airBefore.toFixed(2)} s before ${name(firstWord) || "the next sound"}`);
   // Room tone is only comparable when both 60 ms windows are quiet and at room level: a breath after a word is air, not room tone.
   if (airAfter >= .06 - 1e-6 && airBefore >= .06 - 1e-6 && outQuiet >= .06 - 1e-6 && inQuiet >= .06 - 1e-6 && Math.abs(jumpDb) >= ROOM_TONE_JUMP_DB &&
       Math.max(outLevel ?? -99, inLevel ?? -99) > AUDIBLE_ROOM_TONE_DB) issues.push(`room tone ${jumpDb > 0 ? "rises" : "drops"} ${Math.abs(jumpDb)} dB`);
   return {
     join, at: round(at), trackId: side.trackId, ...(side.overlap && { overlap: side.overlap }),
-    out: { mediaId: side.out.mediaId, source: round(side.out.source), voice: voiceOut, ...(clippedOut && { clipped: clippedOut.text.trim() }),
+    out: { mediaId: side.out.mediaId, source: round(side.out.source), ...(readOut && { voice: voiceOut }), ...(clippedOut && { clipped: clippedOut.text.trim() }),
       ...(lastWord && { lastWord: lastWord.text.trim(), lastWordEnd: round(lastWord.end), wordEndToJoin }),
       ...(out.rms?.length && { levelQuiet: round(outQuiet, 2) }), ...(spanOut && !clippedOut && { stretchedWord: spanOut.text.trim() }) },
-    in: { mediaId: side.in.mediaId, source: round(side.in.source), voice: voiceIn, ...(clippedIn && { clipped: clippedIn.text.trim() }),
+    in: { mediaId: side.in.mediaId, source: round(side.in.source), ...(readIn && { voice: voiceIn }), ...(clippedIn && { clipped: clippedIn.text.trim() }),
       ...(firstWord && { firstWord: firstWord.text.trim() }), ...(inn.rms?.length && { levelQuiet: round(inQuiet, 2) }), ...(spanIn && !clippedIn && { stretchedWord: spanIn.text.trim() }) },
-    levels: before.join(" ") + " | " + after.join(" "),
-    airAfter: round(airAfter, 2), airBefore: round(airBefore, 2), jumpDb, ...(voiceOnCut && { voiceOnCut }),
+    levels: readOut || readIn ? before.join(" ") + " | " + after.join(" ") : "",
+    ...(readOut && { airAfter: round(airAfter, 2) }), ...(readIn && { airBefore: round(airBefore, 2) }), ...(readOut && readIn && { jumpDb }), ...(voiceOnCut && { voiceOnCut }),
     ...(side.out.mediaId === side.in.mediaId && side.in.source - side.out.source > .05 && { removed: round(side.in.source - side.out.source, 2) }),
     verdict: issues.length ? "check: " + issues.join("; ") : voiceOnCut ? "clean: the voice starts on the cut" : "clean",
   };

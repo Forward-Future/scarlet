@@ -92,6 +92,9 @@ function channelMean(totals: number[], n: number): RGB {
   return [round4(totals[0]! / n), round4(totals[1]! / n), round4(totals[2]! / n)];
 }
 
+/** A channel at full comes back at 252 to 255 from the limited-range video a picture of the edit is drawn as. */
+const FULL = 252;
+
 /** "skin" names a region the caller identified. No pixel is selected or rejected on the basis of its complexion. */
 export function analyzeColor(sample: ColorSample, options: {
   scopes?: boolean; skin?: boolean; totals?: ReturnType<typeof colorScopes>;
@@ -111,13 +114,13 @@ export function analyzeColor(sample: ColorSample, options: {
       sat += hi ? (hi - lo) / hi : 0;
       hist[Math.round(v * 255)]!++;
       if (hi === 0) black++;
-      if (lo === 1) white++;
+      if (lo >= FULL / 255) white++;
       const band = v < 1 / 3 ? 0 : v < 2 / 3 ? 1 : 2;
       counts[band]!++;
       for (let c = 0; c < 3; c++) {
         const code = data[k + c]!;
         if (code === 0) low[c]!++;
-        if (code === 255) high[c]!++;
+        if (code >= FULL) high[c]!++;
         all[c]! += code / 255;
         bands[band]![c]! += code / 255;
       }

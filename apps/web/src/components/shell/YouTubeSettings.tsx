@@ -5,6 +5,7 @@ import { errorMessage } from "../../lib/client";
 import { computerApi } from "../../lib/computerApi";
 import { desktop } from "../../lib/desktop";
 import { initials } from "../../lib/format";
+import { isComposing } from "../../lib/hotkeys";
 import { useYouTubeStore } from "../../stores/youtube";
 import { ConfirmDialog, InlineError, Spinner } from "../ui/primitives";
 
@@ -291,7 +292,8 @@ export function YouTubeSettings() {
           role="group"
           aria-label="Your own Google app"
           onKeyDown={e => {
-            if (e.key === "Enter" && !busy && canSaveConfig) {
+            // Enter in either field saves. On a button it presses that button.
+            if (e.key === "Enter" && e.target instanceof HTMLInputElement && !isComposing(e) && !busy && canSaveConfig) {
               e.preventDefault();
               void saveOAuthConfig();
             }

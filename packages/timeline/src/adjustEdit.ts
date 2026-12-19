@@ -93,11 +93,13 @@ function canRollKeyframes(clip: MediaClip): boolean {
 
 function retimedRollKeyframes(keys: readonly TransformKeyframe[] | undefined, oldDur: number, newDur: number): TransformKeyframe[] | undefined {
   if (!keys?.length) return undefined;
-  const deltaDur = newDur - oldDur;
-  const mid = oldDur / 2;
-  return keys.map(k => ({
-    ...k,
-    time: k.time > mid ? Math.max(0, Math.min(newDur, k.time + deltaDur)) : Math.max(0, Math.min(newDur, k.time)),
+  const mid = oldDur / 2, isOut = (k: TransformKeyframe) => k.time > mid;
+  const times = keys.map(k => Math.max(0, Math.min(newDur, isOut(k) ? k.time + newDur - oldDur : k.time)));
+  const inEnd = Math.max(0, ...times.filter((_, i) => !isOut(keys[i]!))), outStart = Math.min(newDur, ...times.filter((_, i) => isOut(keys[i]!)));
+  // Where there isn't room for both ramps, they meet halfway instead of running through each other.
+  const meet = inEnd > outStart ? (inEnd + outStart) / 2 : undefined;
+  return keys.map((k, i) => ({
+    ...k, time: meet === undefined ? times[i]! : isOut(k) ? Math.max(meet, times[i]!) : Math.min(meet, times[i]!),
   }));
 }
 
@@ -473,7 +475,15 @@ function resolveEditTarget(head: Timeline, range: TimeRange, fps: number, media?
   }
   if (opts?.kind === "dip") {
     const dip = findDipMatch(head, range, fps, opts.clipIds);
-    return dip && hasAnyMovement(dip.bounds, range, fps) ? { kind: "dip" as const, match: dip } : undefined;
+    if (dip) return hasAnyMovement(dip.bounds, range, fps) ? { kind: "dip" as const, match: dip } : undefined;
+    // Music laid in already ducked under speech is listed as a dip too, and its own edges move. An edit named by the speech it
+    // is for has that speech's edges: where anything that goes quiet there has others, they aren't this edit's to move.
+    const near = 1.5 / fps;
+    const quiet = head.tracks.flatMap(t => t.kind === "audio" ? t.clips : []).filter(c => c.kind === "media" && c.volumeKeyframes?.some(k => k.db <= -3)
+      && c.timelineIn < range.end - near && clipEnd(c) > range.start + near && (!opts.clipIds?.length || opts.clipIds.includes(c.id)));
+    const bed = quiet.length ? findOverlayMatch(head, range, fps, media, { ...opts, clipIds: quiet.map(c => c.id) }) : undefined;
+    return bed && quiet.every(c => bed.items.some(item => item.clips.includes(c))) && hasAnyMovement(bed.bounds, range, fps)
+      ? { kind: "overlay" as const, match: bed } : undefined;
   }
   // A voice or audio edit split out of continuous sound on an audio track rolls into its neighbours, as on the main
   // video; an overlay match there would always win (a lone clip can always move) and leave a gap instead.
@@ -604,12 +614,16 @@ export function adjustEdit(head: Timeline, range: TimeRange, nextRange: TimeRang
       const nextSourceIn = isImage ? clip.sourceIn : Math.max(0, mapped ? Math.min(...mapped) : clip.sourceIn + clipDeltaStart * clip.speed);
       const nextSourceOut = isImage ? clip.sourceIn + newDur * clip.speed : mapped ? Math.max(...mapped) : clip.sourceOut + clipDeltaEnd * clip.speed;
       if (nextSourceOut <= nextSourceIn + EPS) return undefined;
+      // A still has no moment of its own for a slide or a zoom to stay on: one at its start or end keeps to that edge.
+      // One that a cut divided has keys outside this piece, and they stay where they play.
+      const whole = !clip.keyframes?.some(k => k.time < -EPS || k.time > clipDuration(clip) + EPS);
+      const ramps = isImage && whole && canRollKeyframes(clip) ? retimedRollKeyframes(clip.keyframes, clipDuration(clip), newDur) : undefined;
       const patch: Record<string, unknown> = {
         timelineIn: clipStart,
         sourceIn: nextSourceIn,
         sourceOut: nextSourceOut,
         ...clampFades(clip, newDur),
-        ...(clip.keyframes?.length && Math.abs(clipDeltaStart) > EPS && {
+        ...(ramps ? { keyframes: ramps } : clip.keyframes?.length && Math.abs(clipDeltaStart) > EPS && {
           keyframes: clip.keyframes.map(k => ({ ...k, time: k.time - clipDeltaStart })),
         }),
         ...(clip.volumeKeyframes?.length && Math.abs(clipDeltaStart) > EPS && {
@@ -663,7 +677,8 @@ export function adjustEdit(head: Timeline, range: TimeRange, nextRange: TimeRang
     } else if (prev) {
       ops.push(
         { op: "removeClip", clipId: only.id },
-        { op: "updateClip", clipId: prev.id, patch: { sourceOut: only.sourceOut } },
+        // The fade at the end of the removed piece is the shot's own, so it stays with the footage.
+        { op: "updateClip", clipId: prev.id, patch: { sourceOut: only.sourceOut, audioFadeOut: only.audioFadeOut, videoFadeOut: only.videoFadeOut } },
       );
     } else if (next) {
       const shiftNext = next.timelineIn - only.timelineIn;
@@ -675,6 +690,9 @@ export function adjustEdit(head: Timeline, range: TimeRange, nextRange: TimeRang
           patch: {
             timelineIn: only.timelineIn,
             sourceIn: only.sourceIn,
+            audioFadeIn: only.audioFadeIn,
+            videoFadeIn: only.videoFadeIn,
+            ...(only.transitionIn && { transitionIn: only.transitionIn }),
             ...(next.keyframes?.length && { keyframes: next.keyframes.map(k => ({ ...k, time: k.time + shiftNext })) }),
             ...(next.volumeKeyframes?.length && { volumeKeyframes: next.volumeKeyframes.map(k => ({ ...k, time: k.time + shiftNext })) }),
           },

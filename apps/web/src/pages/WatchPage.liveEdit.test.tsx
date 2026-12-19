@@ -181,6 +181,43 @@ it("keeps a CachedVideo rolling smoothly across an earlier cut, shifts the clock
   expect(statusPillText()).toBeNull();
 });
 
+it("carries on from the same place when the file has to load again after an earlier cut", async () => {
+  const { timeline: v1 } = setupProject("v1", 60);
+  setPlaybackScope("working");
+  usePlayerStore.setState({ time: 22 });
+  await renderPreview({ cacheUrl: "http://127.0.0.1/renders/v1/file" });
+  const el = videoEl();
+  const ready = (value: number) => Object.defineProperty(el, "readyState", { configurable: true, value });
+  ready(4);
+  Object.defineProperty(el, "duration", { configurable: true, value: 60 });
+  await act(async () => {
+    el.dispatchEvent(new Event("loadedmetadata"));
+    player.play();
+  });
+  await act(async () => saveTimeline({ ...applyOps(v1, [{ op: "rippleDelete", start: 4, end: 7 }]), version: "v2" }));
+  await act(async () => {
+    el.currentTime = 24.5;
+    el.dispatchEvent(new Event("timeupdate"));
+  });
+  expect(usePlayerStore.getState().time).toBeCloseTo(21.5, 3);
+
+  // A read fails, twice: each time the file still on screen, the one from before the cut, loads again from its start.
+  vi.spyOn(el, "load").mockImplementation(() => {
+    ready(0);
+    el.currentTime = 0;
+    Object.defineProperty(el, "paused", { configurable: true, value: true });
+  });
+  for (let i = 0; i < 2; i++) {
+    await act(async () => { el.dispatchEvent(new Event("error")); });
+    ready(4);
+    await act(async () => { el.dispatchEvent(new Event("loadedmetadata")); });
+    await act(async () => { el.dispatchEvent(new Event("timeupdate")); });
+    expect(el.paused).toBe(false);
+    expect(el.currentTime).toBeCloseTo(24.5, 3);
+    expect(usePlayerStore.getState().time).toBeCloseTo(21.5, 3);
+  }
+});
+
 it("keeps a CachedVideo rolling silently for an edit safely ahead, and only asks to pause right before reaching it", async () => {
   const { timeline: v1 } = setupProject("v1", 60);
   setPlaybackScope("working");
@@ -392,4 +429,33 @@ it.each(["Play", "seek", "different time", "different version", "replaced footag
   } else expect(videoEl().getAttribute("poster")).toBeNull();
   expect(open).toHaveBeenCalledOnce();
   expect(open.mock.calls[0]![2]).toBe(action === "seek" ? 14 : 8);
+});
+
+it("leaves Ctrl to the text in the message box on a Mac, and plays with Command there", async () => {
+  const computer = vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Macintosh");
+  setupProject("v1", 60);
+  setPlaybackScope("working");
+  await renderPreview({ cacheUrl: "http://127.0.0.1/renders/v1/file" });
+  const played = [vi.spyOn(player, "shuttleReverse"), vi.spyOn(player, "toggle"), vi.spyOn(player, "shuttleForward")]
+    .map(action => action.mockImplementation(() => {}));
+  // The message box, as the page draws it.
+  const box = document.createElement("div");
+  box.className = "composer-box";
+  const field = box.appendChild(document.createElement("textarea"));
+  container.append(box);
+  /** Whether the press was taken from the text, and how often each of rewind, play/pause and play forward has run. */
+  const press = (key: string, init: KeyboardEventInit) => {
+    const e = new KeyboardEvent("keydown", { key, code: `Key${key.toUpperCase()}`, bubbles: true, cancelable: true, ...init });
+    field.dispatchEvent(e);
+    return [e.defaultPrevented, played.map(action => action.mock.calls.length)];
+  };
+  // ⌃K deletes to the end of the line there, also on a Russian keyboard.
+  for (const key of ["j", "k", "l"]) expect([key, press(key, { ctrlKey: true })]).toEqual([key, [false, [0, 0, 0]]]);
+  expect(press("л", { code: "KeyK", ctrlKey: true })).toEqual([false, [0, 0, 0]]);
+  expect(press("k", { metaKey: true })).toEqual([true, [0, 1, 0]]);
+
+  computer.mockReturnValue("Windows NT 10.0");
+  expect(press("j", { ctrlKey: true })).toEqual([true, [1, 1, 0]]);
+  expect(press("k", { ctrlKey: true })).toEqual([true, [1, 2, 0]]);
+  expect(press("д", { code: "KeyL", ctrlKey: true })).toEqual([true, [1, 2, 1]]);
 });

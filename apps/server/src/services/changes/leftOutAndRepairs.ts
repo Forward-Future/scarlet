@@ -1,9 +1,10 @@
-import type { Task } from "@scarlet/shared";
-import { LEFT_OUT_READING, leftOutJoins, type Change, type Project, type Timeline } from "@scarlet/timeline";
+import { namedTimelineEdits, type Task } from "@scarlet/shared";
+import { appliedReviewChange, LEFT_OUT_READING, leftOutJoins, type Change, type Project, type Timeline } from "@scarlet/timeline";
 import type { Ctx } from "../../context.js";
 import { errorMessage } from "../../util.js";
 import { runAttemptIds, runRoot } from "../runAttempts.js";
 import { resolveBranchHeader } from "../branches.js";
+import { LEFT_OUT_FOR_REVIEW } from "../reviewOnLatest.js";
 import { resolveTimeline, storeVersion } from "../timeline.js";
 import { putAway, SAVED_AGAIN, STALE_SAVE, threadOfChange } from "./common.js";
 import { submitDialogueCuts } from "./dialoguePass.js";
@@ -49,7 +50,7 @@ export function leftOutOf(ctx: Ctx, project: Omit<Project, "media">, change: Cha
     const lengths = new Map(ctx.repos.projects.assets(project.id, sources).flatMap(asset => asset.duration ? [[asset.id, asset.duration] as const] : []));
     const found = leftOutJoins(before, after, project.settings.fps, whole ? lengths : undefined);
     if (!found) return { joins: [], reading: LEFT_OUT_READING };
-    const original = storeVersion(ctx, project.id, found.original, { parent: change.fromVersion, description: "Footage left out, for review" });
+    const original = storeVersion(ctx, project.id, found.original, { parent: change.fromVersion, description: LEFT_OUT_FOR_REVIEW });
     return { version: original.version, joins: found.joins, reading: LEFT_OUT_READING };
   } catch (err) {
     ctx.log(`[edit] couldn’t read the footage ${change.id} left out: ${errorMessage(err)}`);
@@ -72,6 +73,34 @@ function changeProjectHeader(ctx: Ctx, fallback: Omit<Project, "media">, change:
   }
 }
 
+/**
+ * Whether something is saved about a cut or a to-do the change gave no name: a Keep, a question, a request, or the edit in its
+ * place. Each names it by its number in the list, and those come after the edits the change named, or the places it changed.
+ */
+function hasRefsByNumber(ctx: Ctx, change: Change): boolean {
+  const first = namedTimelineEdits(change)?.length ?? (change.firstCut && !change.ops?.length ? 0 : appliedReviewChange(change).ranges.length);
+  if ([...change.kept ?? [], ...change.flags ?? []].some(({ spot }) => spot >= first)) return true;
+  const ref = [change.projectId, change.id, first];
+  // `json_each` has a `json` column of its own, so each table's is named.
+  return !!ctx.db.prepare(`SELECT 1 FROM changes, json_each(changes.json, '$.timelineEdits') AS e WHERE project_id = ?
+      AND json_extract(e.value, '$.replaces.changeId') = ? AND json_extract(e.value, '$.replaces.spot') >= ?
+    UNION ALL SELECT 1 FROM tasks WHERE project_id = ? AND json_extract(json, '$.context.changeId') = ? AND json_extract(json, '$.context.editIndex') >= ?
+    UNION ALL SELECT 1 FROM tasks, json_each(tasks.json, '$.context.momentEdits') AS e WHERE project_id = ?
+      AND json_extract(e.value, '$.changeId') = ? AND json_extract(e.value, '$.spot') >= ? LIMIT 1`).get(...ref, ...ref, ...ref);
+}
+
+/**
+ * What a change left out, read again with this build's reading. A cut more or a cut less changes the number of every row after
+ * it, and what was said about those rows is saved under their numbers: such a change keeps the cuts it is listed with.
+ */
+function leftOutAgain(ctx: Ctx, project: Omit<Project, "media">, change: Change): Change["leftOut"] {
+  const found = leftOutOf(ctx, changeProjectHeader(ctx, project, change), change), was = change.leftOut;
+  if (!found || !was) return found;
+  const near = 0.5 / project.settings.fps;
+  const same = found.joins.length === was.joins.length && found.joins.every(({ at }, i) => Math.abs(at - was.joins[i]!.at) <= near);
+  return same || !hasRefsByNumber(ctx, change) ? found : { ...was, reading: LEFT_OUT_READING };
+}
+
 /** A previous reading could mark a real cut as empty. Revisit it when the editor opens this project or edit;
  * successful readings are stamped, so opening it again needs no timeline read. */
 export function refreshEmptyLeftOut(ctx: Ctx, project: Omit<Project, "media">, change: Change): Change {
@@ -83,8 +112,8 @@ export function refreshEmptyLeftOut(ctx: Ctx, project: Omit<Project, "media">, c
   const couldCut = change.ops.some(op => op.op === "updateClip"
     ? op.patch && typeof op.patch === "object" && Object.keys(op.patch).some(k => timingFields.has(k))
     : placementOps.has(String(op.op)));
-  if (!couldCut) return change;
-  const leftOut = leftOutOf(ctx, changeProjectHeader(ctx, project, change), change);
+  if (!couldCut) return ctx.repos.changes.put({ ...change, leftOut: { ...change.leftOut, reading: LEFT_OUT_READING } });
+  const leftOut = leftOutAgain(ctx, project, change);
   if (!leftOut) {
     let failed = failedLeftOutReads.get(ctx);
     if (!failed) failedLeftOutReads.set(ctx, failed = new Set());
@@ -107,7 +136,7 @@ export function recordLeftOutFootage(ctx: Ctx): void {
     ORDER BY created_at`).all() as { json: string }[]).map(row => ctx.repos.changes.parse(row.json));
   for (const change of stale) {
     const project = ctx.repos.projects.header(change.projectId);
-    const leftOut = project && leftOutOf(ctx, changeProjectHeader(ctx, project, change), change);
+    const leftOut = project && leftOutAgain(ctx, project, change);
     if (!leftOut) continue;
     ctx.repos.changes.put({ ...change, leftOut });
     const was = change.leftOut!.joins.length;

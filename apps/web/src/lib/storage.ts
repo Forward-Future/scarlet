@@ -1,4 +1,5 @@
 import type { StorageDisk, StorageProject } from "@scarlet/shared";
+import { create } from "zustand";
 import type { ScarletApi } from "./api";
 import { IS_DESKTOP } from "./client";
 import { computerApi } from "./computerApi";
@@ -10,6 +11,13 @@ export interface StorageScan { projects: MeasuredProject[]; disk?: StorageDisk; 
 let current: StorageScan | undefined;
 let pending: Promise<StorageScan> | undefined;
 let owner: ScarletApi | undefined;
+
+/**
+ * What the last change of library folder came to, or that one is under way. The engine comes back from one on a new
+ * address, which takes down the page that asked, so the answer is kept here for the page drawn in its place.
+ */
+export const useLibraryOutcome = create<{ changing: boolean; error: string; notice: string }>(() => ({ changing: false, error: "", notice: "" }));
+export const clearLibraryOutcome = () => useLibraryOutcome.setState({ error: "", notice: "" });
 
 /** What a permanent delete gives back, for its confirmation. Empty when nothing was measured. */
 export function freedSpace(sizes: Pick<StorageSize, "bytes" | "estimated">[]): string {

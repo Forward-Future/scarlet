@@ -345,4 +345,27 @@ describe("fullTimelinePage", () => {
     expect(pages).toBeGreaterThan(1);
     expect(seen.size).toBe(60);
   });
+
+  it.each([30, 30_000 / 1001, 60])("gives each clip and marker on one page, on to the last, under music that fills most of every page (%f fps)", fps => {
+    const tl = emptyTimeline("prj"), shots = 40, at = (shot: number) => shot * 161 / fps;
+    for (let i = 0; i < shots; i++) {
+      tl.tracks[0]!.clips.push(makeMediaClip("m1", at(i), at(i + 1), at(i), { id: `shot_${i}` }));
+      tl.markers.push({ id: `note_${i}`, time: at(i), kind: "note", text: "Look here", resolved: false });
+    }
+    tl.tracks[1]!.clips.push(makeMediaClip("song", 0, at(shots), 0, { id: "music",
+      volumeKeyframes: Array.from({ length: 240 }, (_, i) => ({ time: i / 4, db: i % 4 < 2 ? 0 : -14, ease: "linear" as const })) }));
+    // One shot a page, then about ten.
+    for (const maxChars of [9_000, 12_000]) {
+      const pages: Record<string, number> = {};
+      let from: number | undefined;
+      for (let i = 0; i < shots + 5; i++) {
+        const page = JSON.parse(fullTimelinePage(tl, { from, maxChars }));
+        for (const { id } of [...page.tracks[0].clips, ...page.markers]) pages[id] = (pages[id] ?? 0) + 1;
+        const next = /from=([\d.]+)/.exec(page.page ?? "");
+        if (!next) break;
+        from = Number(next[1]);
+      }
+      expect(pages).toEqual(Object.fromEntries([...tl.tracks[0]!.clips, ...tl.markers].map(({ id }) => [id, 1])));
+    }
+  });
 });

@@ -6,7 +6,7 @@
 // A build is kept while its receipt (this script, the helper's sources and the toolchain) matches.
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -39,7 +39,10 @@ function cacheRoot() {
   return join(process.env.XDG_CACHE_HOME ?? join(homedir(), ".cache"), "scarlet-build");
 }
 
-/** The pinned toolchain for this computer, downloaded and checked once. */
+/**
+ * The pinned toolchain for this computer, downloaded and checked once. Checkouts on one computer share it and may want it
+ * at the same moment, so each unpacks a copy of its own and the first one finished stays.
+ */
 async function toolchain(cache) {
   if (process.env.SCARLET_GO) return process.env.SCARLET_GO;
   const arch = { x64: "amd64", arm64: "arm64" }[process.arch];
@@ -48,20 +51,36 @@ async function toolchain(cache) {
   if (!pinned) throw new Error(`No Go toolchain is pinned for ${host}; set SCARLET_GO to a ${GO} go binary.`);
   const root = join(cache, GO + "-" + host);
   const go = join(root, "go/bin", process.platform === "win32" ? "go.exe" : "go");
+  mkdirSync(cache, { recursive: true });
+  // What a build that was stopped left behind. One under way is never a day old.
+  for (const name of readdirSync(cache).filter(name => /^go.*\.partial/.test(name))) {
+    const left = statSync(join(cache, name), { throwIfNoEntry: false });
+    if (left && Date.now() - left.mtimeMs > 86_400_000) rmSync(join(cache, name), { recursive: true, force: true });
+  }
   if (existsSync(go)) return go;
   const [kind, expected] = pinned;
-  const archive = join(cache, `${GO}.${host}.${kind}`);
-  mkdirSync(cache, { recursive: true });
-  console.log(`[net] downloading ${GO} for ${host}`);
-  await downloadVerifiedFile(`https://go.dev/dl/${GO}.${host}.${kind}`, archive, expected, { label: "[net]" });
-  const partial = root + ".partial";
-  rmSync(partial, { recursive: true, force: true });
-  mkdirSync(partial, { recursive: true });
-  if (kind === "zip") unzip(archive, partial);
-  else execFileSync("tar", ["-xzf", archive, "-C", partial], { stdio: "inherit" });
-  rmSync(root, { recursive: true, force: true });
-  renameSync(partial, root);
-  rmSync(archive, { force: true });
+  const partial = mkdtempSync(root + ".partial-");
+  try {
+    const archive = join(partial, `${GO}.${host}.${kind}`);
+    console.log(`[net] downloading ${GO} for ${host}`);
+    await downloadVerifiedFile(`https://go.dev/dl/${GO}.${host}.${kind}`, archive, expected, { label: "[net]" });
+    const unpacked = join(partial, "unpacked");
+    mkdirSync(unpacked);
+    if (kind === "zip") unzip(archive, unpacked);
+    else execFileSync("tar", ["-xzf", archive, "-C", unpacked], { stdio: "inherit" });
+    try {
+      renameSync(unpacked, root);
+    } catch (error) {
+      // Another build's copy is there, whole, and may be in use. A folder without the program is no copy.
+      if (!existsSync(go)) {
+        if (!existsSync(root)) throw error;
+        rmSync(root, { recursive: true, force: true });
+        renameSync(unpacked, root);
+      }
+    }
+  } finally {
+    rmSync(partial, { recursive: true, force: true });
+  }
   return go;
 }
 

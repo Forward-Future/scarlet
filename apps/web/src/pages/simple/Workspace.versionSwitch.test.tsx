@@ -266,6 +266,10 @@ describe("version switching playhead behavior in SimpleWorkspace", () => {
   });
 
   it("keeps playback going when another computer renames the active mix", async () => {
+    // It only plays once its stream opens.
+    vi.spyOn(await import("../../lib/cutStream"), "openCutStream").mockImplementation(el => ({
+      seek(t: number) { el.currentTime = t; }, finishSeek() {}, dispose() {}, sourceTime: () => el.currentTime, bufferThrough: async () => {},
+    }));
     setupWorkspace({ branchId: "original" });
     await renderWorkspace();
     await act(async () => {
@@ -306,6 +310,37 @@ describe("version switching playhead behavior in SimpleWorkspace", () => {
     expect(useProjectStore.getState().current?.project.branch).toBe("Shorts");
     expect(usePlayerStore.getState().time).toBe(0);
     expect(player.element()?.currentTime).toBe(0);
+  });
+
+  it("shows the edits another version already had without marking them on the timeline as just applied", async () => {
+    vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(1000);
+    const { timelinesByVersion } = setupWorkspace({ branches: [{ name: "main", head: "v_main" }, { name: "Short", head: "v_short" }] });
+    const db = buildDb();
+    const request = db.tasks.find(t => t.id === "task_done")!, applied = db.changes.find(c => c.state === "approved")!;
+    const versions = [{ branch: "main", head: "v_main" }, { branch: "Short", head: "v_short" }];
+    useProjectStore.setState(s => ({ current: s.current && { ...s.current,
+      project: { ...s.current.project, head: "v_main" }, timeline: timelinesByVersion.get("v_main")!,
+      tasks: versions.map(({ branch, head }) => ({ ...request, id: `task_${head}`, context: { branch, message: "Add a title" }, changeIds: [`chg_${head}`] })),
+      changes: versions.map(({ branch, head }) => ({ ...applied, id: `chg_${head}`, taskId: `task_${head}`, branch, toVersion: head, appliedVersion: head })) } }));
+    vi.mocked(api.threadEdits).mockImplementation(async (_project, threadId) => {
+      const head = threadId.slice("task_".length);
+      return { version: head, edits: [{ changeId: `chg_${head}`, spot: 0, label: `Title on ${head}`, kind: "graphic", range: { start: 10, end: 14 }, previous: [] }] };
+    });
+    let now = Date.now();
+    vi.spyOn(Date, "now").mockImplementation(() => now);
+    const settle = async () => { for (let i = 0; i < 6; i++) await act(async () => { await new Promise(r => setTimeout(r, 10)); }); };
+    const cues = () => [...container.querySelectorAll<HTMLElement>("[data-cue]")].map(c => c.dataset.cue);
+    await renderWorkspace();
+    await settle();
+    expect(cues()).toEqual([]);
+
+    // A minute later the editor opens the other version, whose title went in long ago.
+    now += 60_000;
+    await click(container.querySelector(".version-pill")!);
+    await click([...container.querySelectorAll<HTMLButtonElement>(".version-row-select")].find(b => b.textContent?.includes("Short"))!);
+    await settle();
+    expect(container.querySelector(".review-rail")?.textContent).toContain("Title on v_short");
+    expect(cues()).toEqual([]);
   });
 
   it("starts each unvisited clip at 0:00, restores visited versions, keeps playhead on rename, and clamps shortened versions", async () => {

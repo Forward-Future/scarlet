@@ -4,6 +4,9 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { gradePixel } from "@scarlet/timeline";
 import { StyleGuideColorAdjustments, type StyleGuideColorLook } from "@scarlet/shared";
+import { api } from "../../lib/client";
+import { buildDb } from "../../lib/mock/fixtures";
+import { useStyleGuidesStore } from "../../stores/styleGuides";
 import { ColorLookPreview, colorLookReadouts } from "./ColorLookPreview";
 
 let root: Root;
@@ -42,6 +45,7 @@ beforeEach(() => {
 afterEach(async () => {
   await act(async () => root.unmount());
   container.remove();
+  useStyleGuidesStore.setState(useStyleGuidesStore.getInitialState());
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
@@ -150,6 +154,36 @@ it("opens the shadows and pulls down the highlights where they are", async () =>
   expect(graded()[BRIGHT]![0]).toBeLessThan(235);
   // The shadows hardly move.
   expect(20 - graded()[DARK]![0]!).toBeLessThanOrEqual(1);
+});
+
+it("puts the style's own look file on After, over the look's settings", async () => {
+  // A negative: every color turned over.
+  const negative = `LUT_3D_SIZE 2\n${[0, 1, 2, 3, 4, 5, 6, 7].map(i => [1, 2, 4].map(c => (i & c ? 0 : 1)).join(" ")).join("\n")}\n`;
+  const files = vi.fn(async (_url: string) => new Response(negative));
+  vi.stubGlobal("fetch", files);
+  const asset = { id: "sga_negative", name: "negative.cube", size: negative.length, createdAt: "2026-11-24T12:00:00.000Z" };
+  const keep = (id: string) => act(async () => useStyleGuidesStore.setState({ styleGuides: [{ ...buildDb().styleGuides[0]!, id: "sg_film", assets: [{ ...asset, id }] }] }));
+  await keep(asset.id);
+  await show(look());
+  expect(files).not.toHaveBeenCalled();
+  await show(look({}, { lutAssetId: asset.id, lutName: asset.name }));
+  expect(graded()).toEqual([[127, 127, 127], [235, 235, 235], [15, 15, 15], [55, 105, 135]]);
+  expect(files.mock.calls.map(([url]) => url)).toEqual([api.styleGuideAssetUrl("sg_film", asset.id)]);
+  // Twice the light comes first, then the file, as on the video.
+  await show(look({ exposure: 1 }, { lutAssetId: asset.id, lutName: asset.name }));
+  expect(graded()[DARK]).toEqual([215, 215, 215]);
+  // With a grade of its own, that comes before the file too.
+  const grade: StyleGuideColorLook["grade"] = { gain: [0.5, 1, 1] };
+  await show(look({}, { grade, lutAssetId: asset.id, lutName: asset.name }));
+  expect(graded()[BRIGHT]).toEqual([255 - Math.round(gradePixel(grade, [240 / 255, 240 / 255, 240 / 255])[0]! * 255), 15, 15]);
+  // One that turns a camera's flat recording into normal color would be wrong on a picture that has normal color already.
+  await show(look({}, { lutAssetId: asset.id, lutName: asset.name, lutPurpose: "conversion" }));
+  expect(drawn.graded.at(-1)).toEqual(SOURCE);
+  // A file that can't be read leaves what the settings do.
+  files.mockResolvedValue(new Response("Not found", { status: 404 }));
+  await keep("sga_gone");
+  await show(look({ exposure: 1 }, { lutAssetId: "sga_gone" }));
+  expect(graded()[DARK]).toEqual([40, 40, 40]);
 });
 
 it("shows no graded frame where there's no canvas to draw on", async () => {

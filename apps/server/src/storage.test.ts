@@ -1,7 +1,9 @@
 import { chmodSync, existsSync, linkSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import fs from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createProject } from "@scarlet/timeline";
 import { createApp, type ScarletApp } from "./app.js";
 import { accessToken } from "./auth.js";
@@ -298,7 +300,7 @@ it.each(["move", "legacy link"] as const)("protects a source needed by a %s duri
   // Even a previous engine that already removed the source's rows must leave its files alone.
   ctx.repos.projects.remove(id);
   ctx.db.prepare("INSERT INTO storage_purges VALUES (?)").run(id);
-  // Startup sweeps old med_* files before Trash recovery runs, when no media row is left to identify the original.
+  // Startup clears leftovers before Trash recovery runs, when no media row is left to identify the original.
   await sweepLeftovers(ctx, expired);
   expect(existsSync(file)).toBe(true);
   purgeTrash(ctx, expired);
@@ -424,6 +426,25 @@ it("measures trashed project folder sizes on GET /trash?sizes=1 without followin
   const byId = new Map(measured.projects.map(p => [p.id, p]));
   expect(byId.get(id)).toMatchObject({ bytes: 4096, estimated: true });
   expect(byId.get(emptyId)).toMatchObject({ bytes: 0, estimated: false });
+});
+
+it("deletes a busy project for good once a program that holds one of its files lets go", async () => {
+  const ctx = workspace.ctx, folder = ctx.paths.project(id);
+  ctx.db.prepare("INSERT INTO renders VALUES (?,?,?,?,?,?,?,?)")
+    .run("rnd_busy", id, "k_busy", "v1", "full", "running", JSON.stringify({ id: "rnd_busy", queuePid: process.pid }), "now");
+  ctx.repos.projects.softDelete(id);
+  const [{ deletedAt }] = ctx.repos.projects.listDeleted() as [{ deletedAt: string }];
+  const remove = vi.spyOn(fs, "rm").mockRejectedValueOnce(Object.assign(new Error("EBUSY: held"), { code: "EBUSY" }));
+  syncBuiltinESMExports();
+  try {
+    expect((await api("POST", "/storage/cleanup", { kind: "trash", force: true, projects: [{ id, deletedAt }] })).status).toBe(200);
+    expect(existsSync(folder)).toBe(false);
+    // Without Node's own tries: those start anew in every folder inside, over a minute and a half for a file in one of them.
+    expect(remove.mock.calls).toEqual(Array(2).fill([folder, { recursive: true, force: true }]));
+  } finally {
+    vi.restoreAllMocks();
+    syncBuiltinESMExports();
+  }
 });
 
 it("reports active jobs on GET /trash, ignores dead ingest_pid, and force-deletes busy trashed projects", async () => {

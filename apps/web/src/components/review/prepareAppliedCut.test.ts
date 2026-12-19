@@ -122,6 +122,15 @@ it("plays the video as it is now when a later cut that meets this one took out a
   expect(appliedCutClock(before, more, undefined, 30, removed, listen)).toBeUndefined();
 });
 
+it.each([1, 2])("plays After for a cut its revision made %s s longer, whose own steps are on the version before the revision", length => {
+  // The row says all that both versions took, on the version before the first. The revision's steps say only what it took itself.
+  const cut = { start: 10, end: 12 + length }, revision = [{ start: 10, end: 10 + length }];
+  const now = timeline("revised", [{ start: 0, end: 10 }, { start: cut.end, end: 30 }]);
+  const clock = appliedCutClock(before, now, revision, 30, cut, cutAudition(cut, "after", 30));
+  expect(clock?.toMedia(cut.end + 1)).toBe(11);
+  expect(clock?.toView(11)).toBe(cut.end + 1);
+});
+
 it.each([1, 2])("maps a replacement of %s seconds in the lead-in without moving the selected join", length => {
   const edited = timeline("replacement", [{ start: 0, end: 8.5 }, { start: 40, end: 40 + length }, { start: 9.5, end: 10 }, { start: 12, end: 30 }]);
   const clock = appliedCutClock(before, edited, undefined, 30, removed, cutAudition(removed, "after", 30));

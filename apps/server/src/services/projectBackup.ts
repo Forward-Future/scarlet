@@ -7,11 +7,12 @@ import { MediaAsset, Timeline } from "@scarlet/timeline";
 import { z } from "zod/v3";
 import type { Ctx } from "../context.js";
 import { digest, Id, inside, relativeFile, type LocalFile } from "../devices/files.js";
-import { checkFiles, importNames, installRows, Manifest, manifestForPeer, mappedTokens, projectRows, snapshot } from "../devices/projectSnapshot.js";
+import { checkFiles, importNames, installRows, Manifest, manifestForPeer, mappedTokens, projectRevision, projectRows, snapshot } from "../devices/projectSnapshot.js";
 import { badRequest, conflict, HttpError } from "../errors.js";
 import { addBackupAssets, validateBackupAssets } from "./backupAssets.js";
 import { assertDiskSpace, IMPORT_RESERVE_BYTES, isOutOfDiskError, outOfDiskError } from "./diskSpace.js";
 import { safeFileName } from "./fileName.js";
+import { OPENING } from "./leftovers.js";
 import { migrateBackupV1 } from "./projectBackupV1.js";
 import { localPath } from "./requestedMedia.js";
 import { steadyCopy } from "./steadyCopy.js";
@@ -68,7 +69,8 @@ async function finalVideo(ctx: Ctx, projectId: string, name: string, head: strin
 function projectFile(name: string) {
   const parts = relativeFile(name).split("/");
   if (parts.length < 2 || !dataFolders.has(parts[0]!) || parts.length > 64 ||
-    parts.some(p => /[. ]$|[?*"<>|]/.test(p) || /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\.|$)/i.test(p))) throw unreadable();
+    // Windows can't hold these names. Elsewhere a project can have one, and it backs up like any other.
+    (process.platform === "win32" && parts.some(p => /[. ]$|[?*"<>|]/.test(p) || /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\.|$)/i.test(p)))) throw unreadable();
   return name;
 }
 
@@ -106,7 +108,8 @@ function validateProjectFiles(m: Manifest) {
   if (references) for (const reference of JSON.parse(String(references))) check(reference);
   for (const row of m.rows.tasks ?? []) {
     const task = JSON.parse(String(row.json));
-    for (const attachment of task.context?.attachments ?? []) check(attachment);
+    // A change to a style borrows the project used last. Its files are the style's.
+    if (task.kind !== "style_guide_edit") for (const attachment of task.context?.attachments ?? []) check(attachment);
   }
   return files;
 }
@@ -177,7 +180,12 @@ async function withPrivateFolder<T>(folder: string, work: () => Promise<T>) {
   }
 }
 
-export async function backUpProject(ctx: Ctx, id: string, selected: string, includeExport: boolean, progress: BackupProgress, signal: AbortSignal) {
+/** Copies a project to a folder the editor chose. Until it ends, the project's files stay as they are (`projectBusy`). */
+export function backUpProject(ctx: Ctx, id: string, selected: string, includeExport: boolean, progress: BackupProgress, signal: AbortSignal) {
+  return ctx.track(copyProject(ctx, id, selected, includeExport, progress, signal), id, "backup");
+}
+
+async function copyProject(ctx: Ctx, id: string, selected: string, includeExport: boolean, progress: BackupProgress, signal: AbortSignal) {
   const parent = await chosenFolder(ctx, selected);
   const { name, contents, serialized, revision, video, details } = await plan(ctx, id);
   if (includeExport && !video) throw conflict("missing_export", "The final export is unavailable. Export the current cut or leave the video out of this backup.");
@@ -192,7 +200,7 @@ export async function backUpProject(ctx: Ctx, id: string, selected: string, incl
     }
     if (includeExport && video) await copy(video.file, folder, "Export/" + video.name, video.size, progress, signal);
     await checkFiles(includeExport && video ? [...contents, video] : contents).catch(() => { throw changed(); });
-    if (ctx.db.transaction(() => digest(JSON.stringify(projectRows(ctx, id))))() !== revision) throw changed();
+    if (ctx.db.transaction(() => projectRevision(projectRows(ctx, id, "backup")))() !== revision) throw changed();
     signal.throwIfAborted();
     // A backup becomes readable only after every file has arrived. A torn or truncated index fails its checksum.
     const body = indexBody(hashes, serialized);
@@ -202,6 +210,16 @@ export async function backUpProject(ctx: Ctx, id: string, selected: string, incl
     progress.total = progress.copied;
     return { folder, bytes: progress.copied };
   });
+}
+
+// A Mac writes the accents in a name its own way on some drives, such as an exFAT one, whatever the index says. Windows
+// and Linux find a file only by the letters written.
+async function savedFile(folder: string, name: string) {
+  for (const spelled of [name, name.normalize("NFC"), name.normalize("NFD")]) {
+    const path = inside(folder, "Files/" + spelled);
+    if (await lstat(path).catch(() => undefined)) return path;
+  }
+  return inside(folder, "Files/" + name);
 }
 
 async function readIndex(folder: string) {
@@ -283,12 +301,15 @@ export async function restoreProjectBackup(ctx: Ctx, selected: string, progress:
     checkedProjectDir(ctx, id);
     await mkdir(root, { mode: 0o700 });
     const restored = await withPrivateFolder(root, async () => {
+      await writeFile(join(root, OPENING), String(process.pid), { flag: "wx", mode: 0o600, flush: true });
       for (const [index, file] of manifest.files.entries()) {
-        const path = inside(folder, "Files/" + file.name);
+        const path = await savedFile(folder, file.name);
         const target = projectFile(mappedTokens(file.name, names));
         if (await copy(path, root, target, file.size, progress, signal) !== hashes[index]) throw unreadable();
       }
       signal.throwIfAborted();
+      // The cleanup never takes a folder without it. On Windows a scanner can hold it for a moment.
+      await rm(join(root, OPENING), { recursive: true, maxRetries: 5, retryDelay: 50 });
       // The private folder is invisible to the library until all checks and inserts commit together.
       return ctx.db.transaction(() => {
         if (installRows(ctx, manifest, names) !== id) throw unreadable();

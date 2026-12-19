@@ -1,6 +1,10 @@
+import type { Stats } from "node:fs";
+import { stat } from "node:fs/promises";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { Ctx } from "../context.js";
-import { boundedVideoAccess } from "./videoFolderAccess.js";
+import { boundedVideoAccess, foldersInReach } from "./videoFolderAccess.js";
+
+vi.mock("node:fs/promises", async real => ({ ...await real<typeof import("node:fs/promises")>(), stat: vi.fn() }));
 
 beforeEach(() => { vi.useFakeTimers(); });
 afterEach(() => { vi.useRealTimers(); vi.unstubAllEnvs(); });
@@ -147,4 +151,27 @@ it.each([[4, 2, 1], [16, 4, 2]])("keeps metadata checks available with all file 
   expect(peak).toBe(checks);
   expect(vi.getTimerCount()).toBe(0);
   gate.resolve();
+});
+
+it("waits once for a folder whose drive doesn't answer, however many ask, and uses it again once it does", async () => {
+  const folders = ["/drive/Videos", "/home/alex/Videos"], home = folders.slice(1);
+  const answer = Promise.withResolvers<Stats>();
+  vi.mocked(stat).mockReturnValue(answer.promise);
+  const onError = vi.fn(), first = foldersInReach(folders, 1_000, onError);
+  await vi.advanceTimersByTimeAsync(1_000);
+  expect(await first).toEqual(home);
+  expect(onError.mock.calls).toEqual([[expect.objectContaining({ code: "ETIMEDOUT" }), "/drive/Videos"]]);
+  const next = foldersInReach(folders, 1_000), patient = foldersInReach(folders, 10_000);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(await next).toEqual(home);
+  await vi.advanceTimersByTimeAsync(8_000);
+  expect(stat).toHaveBeenCalledOnce();
+  answer.resolve({} as Stats);
+  expect(await patient).toEqual(folders);
+  expect(vi.getTimerCount()).toBe(0);
+
+  // Where there is no such folder yet, or no such drive, the answer comes at once. Saving there may still make it.
+  vi.mocked(stat).mockRejectedValue(Object.assign(new Error("no such drive"), { code: "ENOENT" }));
+  expect(await foldersInReach(folders, 1_000)).toEqual(folders);
+  expect(stat).toHaveBeenCalledTimes(2);
 });

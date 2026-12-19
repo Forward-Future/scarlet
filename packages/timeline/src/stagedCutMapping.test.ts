@@ -1,9 +1,11 @@
 import { expect, it } from "vitest";
-import { applyOps, emptyTimeline, makeMediaClip, makeStagedCutMapper, mapStagedCut, pictureSyncOps, timelineFromKeepRanges, type MediaAsset, type Timeline } from "./index.js";
+import { applyOps, emptyTimeline, makeMediaClip, makeStagedCutMapper, mapStagedCut, pictureSyncOps, timelineFromKeepRanges, type MediaAsset, type Timeline, type TimelineOp, type Track } from "./index.js";
 
 const range = { start: 5, end: 10 };
 const original = () => timelineFromKeepRanges("project", "camera", [{ start: 0, end: 20 }], { audioMediaId: "mic" });
 const remove = (start: number, end: number) => ({ op: "rippleDelete" as const, start, end });
+const addTrack = (id: string, kind: Track["kind"], clips: Track["clips"]) => ({ op: "addTrack" as const, track: { id, kind, name: id, clips } });
+const caption = (start: number, end: number) => ({ id: `cue_${start}`, kind: "caption" as const, timelineIn: start, timelineOut: end, text: "A line", enabled: true });
 
 it("locates the same source after an earlier cut and across existing joins", () => {
   const from = timelineFromKeepRanges("project", "camera", [{ start: 0, end: 8 }, { start: 12, end: 24 }], { audioMediaId: "mic" });
@@ -11,13 +13,26 @@ it("locates the same source after an earlier cut and across existing joins", () 
   expect(mapStagedCut(from, head, range, 30)).toEqual({ kind: "exact", range: { start: 4, end: 9 } });
 });
 
+it("finds the same footage beside a cut made in a caption, by this version or an older one", () => {
+  const from = original();
+  const caption = { id: "line", kind: "caption" as const, enabled: true, timelineIn: 2, timelineOut: 7, text: "Nginx is fast",
+    words: ["engine", "x", "is", "fast"].map((text, i) => ({ text, start: 2 + i, end: 3 + i })) };
+  from.tracks.push({ id: "captions", name: "Captions", kind: "caption", muted: false, hidden: false, clips: [caption] });
+  const head = applyOps(from, [remove(6.25, 6.75)]);
+  expect(mapStagedCut(from, head, { start: 6.75, end: 10 }, 30)).toEqual({ kind: "exact", range: { start: 6.25, end: 9.5 } });
+  // Cuts used to write the caption again from the words that time it, and to leave an empty one after its last word.
+  head.tracks.at(-1)!.clips = [{ ...caption, timelineOut: 6.25, text: "engine x is fast" },
+    { ...caption, id: "left-over", timelineIn: 6.25, timelineOut: 6.5, text: "", words: [] }];
+  expect(mapStagedCut(from, head, { start: 3, end: 6 }, 30)).toEqual({ kind: "exact", range: { start: 3, end: 6 } });
+});
+
 it("finds only the remaining footage when the head, tail, or middle was already taken out", () => {
   const from = original();
   const head = applyOps(from, [remove(7, 9)]);
   const map = makeStagedCutMapper(from, head, 30);
-  expect(map({ start: 8, end: 11 })).toEqual({ kind: "shortened", range: { start: 7, end: 9 } });
-  expect(map({ start: 4, end: 8 })).toEqual({ kind: "shortened", range: { start: 4, end: 7 } });
-  expect(map(range)).toEqual({ kind: "shortened", range: { start: 5, end: 8 } });
+  expect(map({ start: 8, end: 11 })).toEqual({ kind: "shortened", range: { start: 7, end: 9 }, missing: [{ start: 8, end: 9 }] });
+  expect(map({ start: 4, end: 8 })).toEqual({ kind: "shortened", range: { start: 4, end: 7 }, missing: [{ start: 7, end: 8 }] });
+  expect(map(range)).toEqual({ kind: "shortened", range: { start: 5, end: 8 }, missing: [{ start: 7, end: 9 }] });
   expect(map({ start: 8, end: 9 })).toEqual({ kind: "gone", at: 7 });
   expect(map({ start: 9, end: 10 })).toEqual({ kind: "exact", range: { start: 7, end: 8 } });
 });
@@ -48,13 +63,112 @@ it("rejects repeated source occurrences in either version even when one copy kep
   expect(mapStagedCut(head, from, range, 30)).toMatchObject({ kind: "conflict" });
 });
 
-it("detects a changed sound or a disabled clip on otherwise identical footage", () => {
+it("detects a sound that was muted, however it was done, or a disabled clip on otherwise identical footage", () => {
   const from = original();
   const mic = from.tracks[1]!.clips[0]!;
-  const mixed = applyOps(from, [{ op: "updateClip", clipId: mic.id, patch: { volume: 0.5 } }]);
-  expect(mapStagedCut(from, mixed, range, 30)).toMatchObject({ kind: "conflict", range });
+  const level = (patch: object) => applyOps(from, [{ op: "updateClip", clipId: mic.id, patch }]);
+  const word = (at: number) => level({ volumeKeyframes: [{ time: 0, db: 0, ease: "hold" }, { time: at, db: -96, ease: "hold" }, { time: at + 0.4, db: 0 }] });
+  for (const muted of [level({ volume: 0 }), level({ volumeKeyframes: [{ time: 0, db: -96 }] }), word(6),
+    applyOps(from, [{ op: "updateTrack", trackId: "a1", patch: { muted: true } }])])
+    expect(mapStagedCut(from, muted, range, 30)).toMatchObject({ kind: "conflict", range });
+  expect(mapStagedCut(from, word(14), range, 30)).toEqual({ kind: "exact", range });
+  // A mute that was there when the cut was staged stands. Taken off, the passage plays words nobody judged.
+  expect(mapStagedCut(word(6), applyOps(word(6), [remove(1, 2)]), range, 30)).toEqual({ kind: "exact", range: { start: 4, end: 9 } });
+  expect(mapStagedCut(word(6), from, range, 30)).toMatchObject({ kind: "conflict", range });
   const disabled = applyOps(from, [{ op: "updateClip", clipId: from.tracks[0]!.clips[0]!.id, patch: { enabled: false } }]);
   expect(mapStagedCut(from, disabled, range, 30)).toMatchObject({ kind: "conflict", range });
+});
+
+it("hears the same silence in a passage wherever an earlier cut moved it", () => {
+  // An earlier cut moves a passage and the level keys at its edges by a rounding error apart. A mute from where a call
+  // ended then read as part of it: a pass's own save was refused, and Keep sent the call back for a recheck (2026-12-15).
+  const from = original();
+  const levels = (...keys: Array<[time: number, db: number, ease?: "hold" | "easeOut"]>) => applyOps(from, [{ op: "updateClip", clipId: from.tracks[1]!.clips[0]!.id,
+    patch: { volumeKeyframes: keys.map(([time, db, ease]) => ({ time, db, ...(ease && { ease }) })) } }]);
+  const mute = (start: number, end: number) => levels([0, 0, "hold"], [start, -96, "hold"], [end, 0]);
+  const quiet = { "a mute from its end": mute(10, 12), "a mute up to its start": mute(3, 5), "a mute up to its end": mute(8, 10), "a mute over it": mute(5, 10),
+    "a fade that ends with it": levels([9, 0], [10, -60], [12, -60], [12.2, 0]), "a rise that starts with it": levels([3, 0], [3.2, -96], [5, -96], [5.2, 0]),
+    "an eased fade inside it": levels([7, 0, "easeOut"], [8, -80], [12, -80]) };
+  for (const [name, muted] of Object.entries(quiet)) {
+    const changed = Array.from({ length: 110 }, (_, i) => (i + 1) / 30)
+      .filter(length => mapStagedCut(muted, applyOps(muted, [remove(1, 1 + length)]), range, 30).kind !== "exact");
+    expect(changed, name).toEqual([]);
+  }
+  // Laid since, a mute that only meets the passage leaves it as it was, and one that takes its last word doesn't.
+  for (const beside of [mute(10, 12), mute(3, 5)]) expect(mapStagedCut(from, beside, range, 30)).toEqual({ kind: "exact", range });
+  expect(mapStagedCut(from, mute(9.8, 12), range, 30)).toMatchObject({ kind: "conflict", range });
+});
+
+/** What a save does to the recording itself stays seen under whatever else it did over the passage. */
+function expectRecordingWatched(from: Timeline, head: Timeline) {
+  const [camera, mic] = [head.tracks[0]!.clips[0]!.id, head.tracks[1]!.clips[0]!.id];
+  const after = (...ops: TimelineOp[]) => mapStagedCut(from, applyOps(head, ops), range, 30);
+  expect(after(remove(1, 2))).toEqual({ kind: "exact", range: { start: 4, end: 9 } });
+  expect(after(remove(7, 9))).toEqual({ kind: "shortened", range: { start: 5, end: 8 }, missing: [{ start: 7, end: 9 }] });
+  expect(after(remove(4, 11))).toEqual({ kind: "gone", at: 4 });
+  expect(after({ op: "updateClip", clipId: mic, patch: { volume: 0 } })).toMatchObject({ kind: "conflict", range });
+  expect(after({ op: "updateClip", clipId: mic, patch: { mediaId: "pickup" } })).toMatchObject({ kind: "conflict", range });
+  expect(after({ op: "removeClip", clipId: mic })).toMatchObject({ kind: "conflict", range });
+  expect(after({ op: "updateClip", clipId: camera, patch: { sourceIn: 30, sourceOut: 50 } })).toMatchObject({ kind: "conflict", range });
+}
+
+it("finds the same footage under captions or music laid over it, and still sees what happens to the recording", () => {
+  // Once captions or music lay over a pass's three waiting calls, each Keep sent its call back for a recheck, and a
+  // later save that took a call's footage away was let in (2026-12-14).
+  const from = original();
+  const music = makeMediaClip("song", 0, 20, 0, { volume: 0.2 });
+  for (const over of [[addTrack("captions", "caption", [caption(4, 7), caption(7, 11)])], [addTrack("music", "audio", [music])]]) {
+    const laid = applyOps(from, over);
+    expect(mapStagedCut(from, laid, range, 30)).toEqual({ kind: "exact", range });
+    expectRecordingWatched(from, laid);
+  }
+  // Captions that were there already can change or go.
+  const captioned = applyOps(from, [addTrack("captions", "caption", [caption(4, 11)])]);
+  const retyped = applyOps(captioned, [{ op: "updateClip", clipId: "cue_4", patch: { text: "Another line" } }]);
+  expect(mapStagedCut(captioned, retyped, range, 30)).toEqual({ kind: "exact", range });
+  expect(mapStagedCut(captioned, from, range, 30)).toEqual({ kind: "exact", range });
+  // Music on the audio track a camera that plays its own sound left empty, also once its picture was put in time with that sound.
+  const camera = timelineFromKeepRanges("project", "camera", [{ start: 0, end: 20 }]);
+  const media: MediaAsset[] = [{ id: "camera", kind: "video", name: "Camera", path: "camera", duration: 60, hasAudio: true }];
+  for (const played of [camera, applyOps(camera, pictureSyncOps(camera, media, "camera", 0.2).ops)]) {
+    const laid = applyOps(played, [{ op: "addClip", trackId: "a1", clip: music }]);
+    expect(mapStagedCut(camera, laid, range, 30)).toEqual({ kind: "exact", range: { start: expect.closeTo(5, 6), end: expect.closeTo(10, 6) } });
+    const own = laid.tracks.flatMap(t => t.clips).filter(c => c.kind === "media" && c.mediaId === "camera");
+    expect(mapStagedCut(camera, applyOps(laid, own.map(c => ({ op: "updateClip" as const, clipId: c.id, patch: { volume: 0 } }))), range, 30)).toMatchObject({ kind: "conflict" });
+  }
+});
+
+it("counts a voice laid over the passage, whose words a cut would take too", () => {
+  const from = original();
+  // The recording's own words from elsewhere, and a narration, whose words only the caller knows: here a line at 2–3 s of it.
+  const line = applyOps(from, [addTrack("line", "audio", [makeMediaClip("mic", 40, 43, 6)])]);
+  expect(mapStagedCut(from, line, range, 30)).toMatchObject({ kind: "conflict", range });
+  const narrated = applyOps(from, [addTrack("voice", "audio", [makeMediaClip("narration", 0, 10, 6)]), addTrack("music", "audio", [makeMediaClip("song", 0, 20, 0)])]);
+  const map = makeStagedCutMapper(from, narrated, 30, (mediaId, source) => mediaId === "narration" && source.start < 3 && source.end > 2);
+  expect(map(range)).toMatchObject({ kind: "conflict", range });
+  expect(map({ start: 12, end: 14 })).toEqual({ kind: "exact", range: { start: 12, end: 14 } });
+});
+
+it("finds the same footage after its level, the music under it, its mask or the look of the video changed", () => {
+  // While a call waited, setting a recording's level, lifting one line, dipping the music and restyling captions were
+  // each refused as taking the call's footage away (2026-12-14).
+  const from = applyOps(original(), [addTrack("music", "audio", [makeMediaClip("song", 0, 20, 0, { id: "bed" })])]);
+  const [camera, mic] = [from.tracks[0]!.clips[0]!.id, from.tracks[1]!.clips[0]!.id];
+  const lift = (at: number) => [{ time: at, db: 0 }, { time: at + 0.2, db: 5 }, { time: at + 3, db: 5 }, { time: at + 3.2, db: 0 }];
+  const changes: TimelineOp[] = [
+    { op: "updateClip", clipId: mic, patch: { volume: 1.8 } },
+    { op: "updateClip", clipId: mic, patch: { volumeKeyframes: lift(14) } },
+    { op: "updateClip", clipId: mic, patch: { volumeKeyframes: lift(6) } },
+    { op: "updateClip", clipId: "bed", patch: { volumeKeyframes: [{ time: 0, db: -18 }] } },
+    { op: "updateClip", clipId: camera, patch: { mask: { shape: "rect", x: 0.5, y: 0.5, width: 0.9, height: 0.9, cornerRadius: 0.1 } } },
+    { op: "setTimeline", patch: { captionStyle: { fontSize: 0.06 } } },
+    { op: "setTimeline", patch: { background: "#ffffff" } },
+  ];
+  for (const change of changes) {
+    const head = applyOps(from, [change]);
+    expect(mapStagedCut(from, head, range, 30), JSON.stringify(change)).toEqual({ kind: "exact", range });
+    expectRecordingWatched(from, head);
+  }
 });
 
 it("finds the same footage under a picture laid over it, on a new track or one that already had pictures elsewhere", () => {
@@ -120,7 +234,7 @@ it("keeps a staged cut in place when the recording's picture is put in time with
   expect(makeStagedCutMapper(from, kept, 30)({ start: 15, end: 18 })).toEqual({ kind: "exact", range: { start: 15, end: 18 } });
   // Footage a later save takes out is still gone, and still found shortened, with the picture in time.
   const cut = applyOps(head, [remove(6, 9)]);
-  expect(mapStagedCut(from, cut, range, 30)).toEqual({ kind: "shortened", range: { start: 5, end: 7 } });
+  expect(mapStagedCut(from, cut, range, 30)).toEqual({ kind: "shortened", range: { start: 5, end: 7 }, missing: [{ start: 6, end: 9 }] });
   expect(mapStagedCut(from, cut, { start: 6.5, end: 8 }, 30)).toEqual({ kind: "gone", at: 6 });
   // Other footage in its place is a conflict, as before.
   const replaced = applyOps(head, [{ op: "updateClip", clipId: "a", patch: { sourceIn: 40, sourceOut: 52 } }]);

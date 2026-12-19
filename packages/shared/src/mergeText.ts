@@ -66,29 +66,87 @@ export function takeChanges(a: string, b: string, take: (index: number) => boole
   return [...out, ...lines.slice(at)].join("\n");
 }
 
-// Lines one side rewrote right beside the other's are still each their own. Text added against either is not.
-const touch = (a: Hunk, b: Hunk) => a.from === a.to || b.from === b.to ? a.from <= b.to && b.from <= a.to : a.from < b.to && b.from < a.to;
+/** A text's lines, whichever way they end: a Windows line ending is a character longer. */
+const plainLines = (text: string) => text.replace(/\r\n/g, "\n").split("\n");
+
+/**
+ * A text revised with the line endings it had. An earlier Scarlet on a linked computer compares a skill's lines with
+ * their endings, so it would set a revision that changed every one of them against whatever changed there.
+ */
+export function keepEndings(text: string, revised: string): string {
+  if (!text.includes("\r\n")) return revised;
+  // The last line has no ending yet, and needs one when something now follows it.
+  const lines = `${text}\r`.split("\n");
+  let at = 0;
+  return textOps(plainLines(text), plainLines(revised)).flatMap(op => {
+    const own = lines.slice(at, at += op.a.length);
+    return op.kind === "same" ? own : op.b.map(line => `${line}\r`);
+  }).join("\n").replace(/\r$/, "");
+}
+
+const adds = (h: Hunk) => h.from === h.to;
+const written = (line: string) => line.trim() !== "";
+
+/** A heading, or a line that leads into the ones after it: `## Titles`, `Titles:` or `**Titles**`. It says nothing by itself. */
+const leads = (line: string) => /^#|[:：][^\p{L}\p{N}]*$|^\*\*[^*]*[^*.!?]\*\*$/u.test(line.trim());
+
+/** A heading's marks, or the indent and mark of a rule in a list. */
+const mark = (line: string) => /^(?:#+|\s*(?:[-*+•]|\d+[.)]))(?=\s)/.exec(line)?.[0] ?? "";
+
+/** Whether `next` can't be about `line`, somewhere before it: it is another rule of one list, or a heading of its own. */
+function apart(line: string, next: string): boolean {
+  const its = mark(line), own = mark(next);
+  if (own.startsWith("#")) return !its.startsWith("#") || its.length >= own.length;
+  return own !== "" && its === own && !leads(line);
+}
+
+/** Whether two additions have a rule in common. An empty line, a divider or a heading in both is none. */
+const share = (a: string[], b: string[]) => a.some(line => /[\p{L}\p{N}]/u.test(line) && !leads(line) && b.includes(line));
+
+/**
+ * The longer of two additions where it has all the other's lines, one after the other. Not where they follow a line they
+ * can be about, such as a heading or "For shorts,": the same words can be another rule there.
+ */
+function saysBoth(a: string[], b: string[]): string[] | undefined {
+  const [ours, theirs] = [a.filter(written), b.filter(written)];
+  const [longer, all, run] = theirs.length > ours.length ? [b, theirs, ours] : [a, ours, theirs];
+  const at = all.findIndex((_, i) => run.every((line, k) => line === all[i + k]));
+  return at >= 0 && run[0] && all.slice(0, at).every(line => apart(line, run[0]!)) ? longer : undefined;
+}
 
 /**
  * Two edits of one text, put together line by line. Where both changed the same lines, `text` has `a`'s and `other`
- * has `b`'s: the two are the same text when the edits agree. `base` is the text both started from. Without one there
- * is nothing to tell an edit from what was there, so each is taken whole.
+ * has `b`'s: the two are the same text when the edits agree. Line endings are no edit: both have `a`'s. `base` is the
+ * text both started from. Without one there is nothing to tell an edit from what was there, so each is taken whole.
+ *
+ * `asks` is false where the editor isn't asked about `other`, or already was. What either side added then stays in both,
+ * right beside lines the other rewrote too.
  */
-export function mergeText(base: string | undefined, a: string, b: string): { text: string; other: string } {
+export function mergeText(base: string | undefined, a: string, b: string, asks = true): { text: string; other: string } {
   if (base === undefined) return { text: a, other: b };
-  const lines = base.split("\n"), text: string[] = [], other: string[] = [];
-  const left = hunks(lines, a.split("\n")), right = hunks(lines, b.split("\n"));
+  const lines = plainLines(base), text: string[] = [], other: string[] = [];
+  const left = hunks(lines, plainLines(a)), right = hunks(lines, plainLines(b));
+  const touch = (x: Hunk, y: Hunk) => {
+    if (adds(x) && adds(y)) {
+      // A rule both added is at one place, whichever side of an empty line it went.
+      const between = lines.slice(Math.min(x.from, y.from), Math.max(x.from, y.from));
+      return !between.length || (asks && !between.some(written) && share(x.lines, y.lines));
+    }
+    // Lines one side rewrote right beside the other's are still each their own. Text added against either is not.
+    return asks && (adds(x) || adds(y)) ? x.from <= y.to && y.from <= x.to : x.from < y.to && y.from < x.to;
+  };
   let at = 0;
   const both = (kept: string[]) => { text.push(...kept); other.push(...kept); };
   while (left.length || right.length) {
-    const first = !right.length || (left.length && left[0]!.from <= right[0]!.from) ? left : right;
+    // Of two at one place, what was added goes before the lines rewritten there.
+    const first = !right.length || (left.length && (left[0]!.from - right[0]!.from || left[0]!.to - right[0]!.to) <= 0) ? left : right;
     const group = { left: [] as Hunk[], right: [] as Hunk[] };
     (first === left ? group.left : group.right).push(first.shift()!);
-    // Everything either side changed that runs into what is already in the group is one passage.
+    // Everything either side changed that runs into what is already in the group, or comes before its end, is one passage.
     for (let grew = true; grew;) {
       grew = false;
       for (const [from, into, against] of [[left, group.left, group.right], [right, group.right, group.left]] as const) {
-        if (from[0] && against.some(h => touch(h, from[0]!))) { into.push(from.shift()!); grew = true; }
+        if (from[0] && against.some(h => from[0]!.from < h.to || touch(h, from[0]!))) { into.push(from.shift()!); grew = true; }
       }
     }
     const all = [...group.left, ...group.right];
@@ -104,10 +162,14 @@ export function mergeText(base: string | undefined, a: string, b: string): { tex
     const l = said(group.left), r = said(group.right);
     if (!group.right.length || l.join("\n") === r.join("\n")) both(l);
     else if (!group.left.length) both(r);
-    // Both only added something here, so both additions stay.
-    else if (start === end) both([...l, ...r]);
-    else { text.push(...l); other.push(...r); }
+    else {
+      // Where both only added something, both additions stay, once if one says it all. Two that share a rule and differ
+      // may be one addition worded two ways, which is the editor's to say.
+      const added = all.every(adds) ? saysBoth(l, r) ?? (asks && share(l, r) ? undefined : [...l, ...r]) : undefined;
+      text.push(...added ?? l);
+      other.push(...added ?? r);
+    }
   }
   both(lines.slice(at));
-  return { text: text.join("\n"), other: other.join("\n") };
+  return { text: keepEndings(a, text.join("\n")), other: keepEndings(a, other.join("\n")) };
 }

@@ -34,14 +34,13 @@ window.scarletPlaybackBench = {
     const library = () => {
       const sample = q('.project-link[href="' + project + '"]');
       const size = sample?.querySelector(".project-size-total");
-      return shown(sample?.querySelector("h2")) && shown(sample.querySelector(".project-format")) &&
-        shown(size) && /\d/.test(size.textContent);
+      return shown(sample?.querySelector("h2")) && shown(size) && /\d/.test(size.textContent);
     };
     const menu = () => shown(q('[role=menuitem]'));
     const tabs = {
-      General: "Ask me to check", Models: "Task models", Accounts: "Refresh models", "Linked computers": "Your other computers", Connectors: "Google Drive",
+      General: "Checking with you", Models: "Task models", Accounts: "Refresh models", "Linked computers": "Your other computers", Connectors: "Google Drive",
       Media: "All media", Skills: "Getting started", Styles: "Built-in styles", Shortcuts: "Keyboard shortcuts",
-      Usage: "Cached files", Advanced: "Requests at once", Updates: "What’s new", About: "Usage telemetry",
+      Usage: "Cached files", Advanced: "Requests at once", Updates: "What’s new", About: "Send usage reports",
     };
     // WebKit limits history writes in a short interval. Pace whole rounds outside
     // the measured clicks or rapid navigation can force a document reload.

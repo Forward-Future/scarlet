@@ -210,8 +210,8 @@ export function CachedVideo({ url, preview = false, label, hidden, active, autoP
         reloadAt.current = undefined;
         // The transport's pending Play also reads this clock when metadata arrives.
         if (ownsPlayhead && time !== saved.time) saved.setTime(time);
-        e.currentTarget.currentTime = Math.max(0, Math.min(player.mediaTime(time) - start, e.currentTarget.duration));
-        e.currentTarget.playbackRate = saved.rate;
+        e.currentTarget.currentTime = Math.max(0, Math.min(player.elementTime(time), e.currentTarget.duration));
+        e.currentTarget.playbackRate = saved.shuttleRate > 0 ? saved.shuttleRate : saved.rate;
         if (ownsPlayhead && active && !hidden && resume.current) player.play();
         resume.current = false;
       }} />

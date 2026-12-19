@@ -121,6 +121,68 @@ pub(crate) fn is_transient_windows_lock(error: &std::io::Error) -> bool {
     }
 }
 
+/// Whether a drive says it doesn't offer the flush it was asked for, rather than that the flush failed.
+fn cannot_flush(error: &std::io::Error) -> bool {
+    #[cfg(target_os = "macos")]
+    if matches!(error.raw_os_error(), Some(libc::ENOTSUP | libc::EOPNOTSUPP | libc::ENOTTY)) {
+        return true;
+    }
+    error.kind() == std::io::ErrorKind::Unsupported || (cfg!(unix) && error.kind() == std::io::ErrorKind::InvalidInput)
+}
+
+/// Put a written file on its drive, so a power cut can't take it back. On a Mac this also has the drive empty its own
+/// cache, which many network drives don't offer (WebDAV, SMB without Apple's full sync). There an ordinary flush does.
+/// A drive that offers neither has the file as written.
+pub fn flush_to_drive(file: &std::fs::File) -> std::io::Result<()> {
+    flush_or_less(|| file.sync_all(), || {
+        // `sync_data` asks a Mac for the same as `sync_all`.
+        #[cfg(target_os = "macos")]
+        {
+            use std::os::fd::AsRawFd;
+            if unsafe { libc::fsync(file.as_raw_fd()) } == 0 { Ok(()) } else { Err(std::io::Error::last_os_error()) }
+        }
+        #[cfg(not(target_os = "macos"))]
+        file.sync_data()
+    })
+}
+
+fn flush_or_less(full: impl FnOnce() -> std::io::Result<()>, ordinary: impl FnOnce() -> std::io::Result<()>) -> std::io::Result<()> {
+    match full() {
+        Err(e) if cannot_flush(&e) => match ordinary() {
+            Err(e) if cannot_flush(&e) => {
+                let code = crate::logs::safe_error_code(&e.to_string()).unwrap_or_else(|| "unsupported".into());
+                log::warn!("[files] flush-skipped code={code}");
+                Ok(())
+            }
+            flushed => flushed,
+        },
+        flushed => flushed,
+    }
+}
+
+/// A virus scanner or a backup can hold a file for a moment, on Windows above all, where a player or Explorer can hold it
+/// longer: a refusal of that kind is waited for longest. That a file isn't there is an answer.
+pub fn unless_held<T>(mut run: impl FnMut() -> std::io::Result<T>) -> std::io::Result<T> {
+    for (tried, delay) in WINDOWS_REPLACE_RETRY_DELAYS.iter().enumerate() {
+        match run() {
+            Err(e) if is_transient_windows_lock(&e) || (tried < 3 && e.kind() != std::io::ErrorKind::NotFound) => std::thread::sleep(*delay),
+            done => return done,
+        }
+    }
+    run()
+}
+
+/// Give a finished temporary file its name. It is deleted only once the last try has failed and its path, which comes
+/// with the refusal, is let go of.
+pub fn persist_file(temp: tempfile::TempPath, path: &Path) -> Result<(), tempfile::PathPersistError> {
+    let mut finished = Some(temp);
+    unless_held(|| finished.take().unwrap().persist(path).map_err(|e| {
+        finished = Some(e.path);
+        e.error
+    }))
+    .map_err(|error| tempfile::PathPersistError { error, path: finished.unwrap() })
+}
+
 /// Write `bytes` to a sibling temp file in `path`'s parent directory, optionally fsync, then atomically replace `path`.
 pub fn write_file_atomic(path: &Path, bytes: &[u8], sync: bool) -> std::io::Result<()> {
     use std::io::Write;
@@ -128,10 +190,10 @@ pub fn write_file_atomic(path: &Path, bytes: &[u8], sync: bool) -> std::io::Resu
     let mut tmp = tempfile::NamedTempFile::new_in(parent)?;
     tmp.write_all(bytes)?;
     if sync {
-        tmp.as_file().sync_all()?;
+        flush_to_drive(tmp.as_file())?;
     }
-    tmp.persist(path).map_err(|e| e.error)?;
-    Ok(())
+    // Closed first: some network drives don't rename a file that is open.
+    Ok(persist_file(tmp.into_temp_path(), path)?)
 }
 
 pub fn assistant_prefix(home: &Path) -> PathBuf {
@@ -157,6 +219,10 @@ pub(crate) fn windows_local_app_dirs(local: &Path) -> Vec<PathBuf> {
 /// agent CLIs and node are usually installed so detection and spawning work
 /// when Scarlet is launched from the Dock/Finder.
 pub fn augmented_path(env: &HashMap<String, String>, home: &Path) -> String {
+    search_path(env, home, cfg!(target_os = "linux"))
+}
+
+fn search_path(env: &HashMap<String, String>, home: &Path, linux: bool) -> String {
     let sep = if cfg!(windows) { ';' } else { ':' };
     let current = env_get(env, "PATH").unwrap_or("").to_string();
     let mut parts: Vec<String> = current.split(sep).filter(|p| !p.is_empty()).map(String::from).collect();
@@ -198,6 +264,12 @@ pub fn augmented_path(env: &HashMap<String, String>, home: &Path) -> String {
                 let bins = versions.into_iter().filter_map(|v| [v.join("bin"), v.join("installation/bin")].into_iter().find(|bin| bin.is_dir()));
                 extra.extend(bins.take(3));
             }
+        }
+        // Homebrew, mise, asdf and Nix on Linux. An app menu there gives only the system's folders, and no login shell is
+        // asked for the rest as on a Mac (`login_shell_path`). Last, so a tool found elsewhere stays the one that runs.
+        if linux {
+            extra.extend(["/home/linuxbrew/.linuxbrew/bin", "/nix/var/nix/profiles/default/bin"].map(PathBuf::from));
+            extra.extend([".linuxbrew/bin", ".local/share/mise/shims", ".asdf/shims", ".nix-profile/bin"].map(|dir| home.join(dir)));
         }
     }
     for e in extra {
@@ -416,10 +488,32 @@ impl Drop for ProcessJob {
 /// How long a Unix process group gets between `kill_tree`'s SIGTERM and its SIGKILL.
 pub const KILL_AFTER: std::time::Duration = std::time::Duration::from_secs(5);
 
+/// The process groups of the commands a process is running. Claude Code and Codex give each command one of its own, so
+/// a kill of theirs leaves it running, and it then has no parent to be found by.
+#[cfg(not(windows))]
+pub fn command_groups(pid: u32) -> Vec<u32> {
+    // Every process is under these.
+    if pid <= 1 {
+        return Vec::new();
+    }
+    let out = std::process::Command::new("ps").args(["-A", "-o", "pid=", "-o", "ppid=", "-o", "pgid="]).output();
+    let listed = out.map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
+    let ids = |row: &str| row.split_whitespace().filter_map(|id| id.parse().ok()).collect::<Vec<u32>>().try_into().ok();
+    let rows: Vec<[u32; 3]> = listed.lines().filter_map(ids).collect();
+    let mut under = vec![pid];
+    let mut at = 0;
+    while let Some(&parent) = under.get(at) {
+        under.extend(rows.iter().filter(|[_, of, _]| *of == parent).map(|[child, ..]| *child));
+        at += 1;
+    }
+    rows.into_iter().filter(|[child, _, group]| child == group && under[1..].contains(child)).map(|[child, ..]| child).collect()
+}
+
 /// Stop a process and everything it spawned (cmd.exe shims start node as a
 /// grandchild). Windows: `taskkill /T /F`. Unix: SIGTERM to the process group
 /// (agent CLIs start their own MCP servers and node children; `build_command`
-/// puts each in its own group) and the process, then SIGKILL after 5 s.
+/// puts each in its own group) and the process, then SIGKILL after 5 s, which
+/// also goes to the commands it hasn't ended by then (`command_groups`).
 pub async fn kill_tree(pid: u32) {
     #[cfg(windows)]
     {
@@ -445,7 +539,10 @@ pub async fn kill_tree(pid: u32) {
         signal("-TERM", pid).await;
         tokio::spawn(async move {
             tokio::time::sleep(KILL_AFTER).await;
-            signal("-KILL", pid).await;
+            let commands = tokio::task::spawn_blocking(move || command_groups(pid)).await.unwrap_or_default();
+            for pid in commands.into_iter().chain([pid]) {
+                signal("-KILL", pid).await;
+            }
         });
     }
 }
@@ -649,6 +746,65 @@ pub(crate) mod test_log {
 mod tests {
     use super::*;
 
+    /// A network drive without Apple's full flush answers it as a terminal does: not supported, though it can be flushed.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn flushes_a_file_on_a_drive_without_apples_full_flush() {
+        let drive = std::fs::OpenOptions::new().read(true).write(true).open("/dev/ptmx").unwrap();
+        assert_eq!(drive.sync_all().unwrap_err().raw_os_error(), Some(libc::ENOTTY));
+        flush_to_drive(&drive).unwrap();
+    }
+
+    #[test]
+    fn a_flush_a_drive_does_not_offer_is_no_failure_and_a_failed_one_is() {
+        use std::io::{Error, ErrorKind};
+        let mut asked = 0;
+        flush_or_less(|| Err(Error::new(ErrorKind::Unsupported, "enotsup")), || { asked += 1; Ok(()) }).unwrap();
+        #[cfg(target_os = "macos")]
+        flush_or_less(|| Err(Error::from_raw_os_error(45)), || { asked += 1; Ok(()) }).unwrap();
+        assert_eq!(asked, if cfg!(target_os = "macos") { 2 } else { 1 });
+        flush_or_less(|| Err(Error::new(ErrorKind::Unsupported, "not supported")), || Err(Error::new(ErrorKind::Unsupported, "not supported"))).unwrap();
+        for full in [Err(Error::new(ErrorKind::PermissionDenied, "denied")), Err(Error::new(ErrorKind::Unsupported, "not supported"))] {
+            let refused = flush_or_less(|| full, || Err(Error::new(ErrorKind::PermissionDenied, "denied"))).unwrap_err();
+            assert_eq!(refused.kind(), ErrorKind::PermissionDenied);
+        }
+    }
+
+    #[test]
+    fn a_finished_file_that_cannot_take_its_name_comes_back_with_the_refusal() {
+        let dir = tempfile::tempdir().unwrap();
+        let finished = dir.path().join(".tmp-kept");
+        std::fs::write(&finished, b"still-here").unwrap();
+        let temp = tempfile::TempPath::try_from_path(&finished).unwrap();
+        let refused = persist_file(temp, &dir.path().join("missing-parent").join("out.mp4")).unwrap_err();
+        assert_eq!(refused.error.kind(), std::io::ErrorKind::NotFound);
+        refused.path.keep().unwrap();
+        assert_eq!(std::fs::read(&finished).unwrap(), b"still-here");
+    }
+
+    #[test]
+    fn a_file_is_saved_though_the_system_refuses_it_its_name_for_a_moment() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("desktop.json");
+        // As Windows does while a virus scanner reads the file. Here a folder has the name.
+        std::fs::create_dir(&file).unwrap();
+        let saved = std::thread::scope(|scope| {
+            scope.spawn(|| {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+                std::fs::remove_dir(&file).unwrap();
+            });
+            write_file_atomic(&file, b"saved", false)
+        });
+        saved.unwrap();
+        assert_eq!(std::fs::read(&file).unwrap(), b"saved");
+
+        // For good: the refusal is given, and nothing is left beside it.
+        std::fs::remove_file(&file).unwrap();
+        std::fs::create_dir(&file).unwrap();
+        assert!(write_file_atomic(&file, b"again", false).is_err());
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
     #[test]
     fn logs_an_event_the_window_did_not_get() {
         test_log::capture();
@@ -765,6 +921,24 @@ mod tests {
             let path = augmented_path(&HashMap::new(), home.path());
             let nodes: Vec<&str> = path.split(sep).filter(|p| p.contains(".nvm")).map(|p| p.rsplit('/').nth(1).unwrap()).collect();
             assert_eq!(nodes, ["v22.11.0", "v20.9.0", "v18.20.0"], "three newest, newest first");
+            // Opened from a menu on Linux, Scarlet is given the system's folders only. Tools that Homebrew, mise, asdf
+            // or Nix put on the shell's PATH are found by where those keep them, after everything else.
+            let kept = [".linuxbrew/bin", ".local/share/mise/shims", ".asdf/shims", ".nix-profile/bin"].map(|dir| home.path().join(dir));
+            for dir in &kept {
+                std::fs::create_dir_all(dir).unwrap();
+            }
+            let menu = HashMap::from([("PATH".to_string(), "/usr/bin:/bin".to_string())]);
+            let path = search_path(&menu, home.path(), true);
+            let parts: Vec<&str> = path.split(sep).collect();
+            assert_eq!(parts[..2], ["/usr/bin", "/bin"]);
+            let node = parts.iter().position(|p| p.contains(".nvm"));
+            for dir in &kept {
+                let at = parts.iter().position(|p| *p == text(dir));
+                assert!(at.is_some() && at > node, "{} is not at the end of {path}", dir.display());
+            }
+            // A Mac's login shell names the ones in use. Codex runs there as the file a link leads to: for mise's, mise.
+            let mac = search_path(&menu, home.path(), false);
+            assert!(kept.iter().all(|dir| !mac.split(sep).any(|p| p == text(dir))), "{mac}");
         }
     }
 

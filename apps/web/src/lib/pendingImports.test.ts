@@ -12,16 +12,17 @@ beforeEach(() => {
 afterEach(() => { stopAppLog(); vi.useRealTimers(); vi.restoreAllMocks(); });
 
 it("keeps the files still to import for each project, each once, until they are done", () => {
-  addPendingImports("prj_1", ["/cards/A001.mov", "/cards/A002.mov"]);
+  const chosen = addPendingImports("prj_1", ["/cards/A001.mov", "/cards/A002.mov"]);
   addPendingImports("prj_2", ["/cards/A001.mov"]);
-  // Asked for again: it is already waiting.
+  // Asked for again: it is already waiting, under the identity it was given then.
   vi.setSystemTime(new Date("2026-11-01T11:00:00Z"));
-  addPendingImports("prj_1", ["/cards/A002.mov", "https://example.com/b-roll.mp4"]);
+  const later = addPendingImports("prj_1", ["/cards/A002.mov", "https://example.com/b-roll.mp4"]);
   expect(pendingImports("prj_1")).toEqual([
-    { projectId: "prj_1", source: "/cards/A001.mov", at: "2026-11-01T10:00:00.000Z", started: false },
-    { projectId: "prj_1", source: "/cards/A002.mov", at: "2026-11-01T10:00:00.000Z", started: false },
-    { projectId: "prj_1", source: "https://example.com/b-roll.mp4", at: "2026-11-01T11:00:00.000Z", started: false },
+    { projectId: "prj_1", source: "/cards/A001.mov", at: "2026-11-01T10:00:00.000Z", started: false, importId: chosen.get("/cards/A001.mov")!.importId },
+    { projectId: "prj_1", source: "/cards/A002.mov", at: "2026-11-01T10:00:00.000Z", started: false, importId: chosen.get("/cards/A002.mov")!.importId },
+    { projectId: "prj_1", source: "https://example.com/b-roll.mp4", at: "2026-11-01T11:00:00.000Z", started: false, importId: later.get("https://example.com/b-roll.mp4")!.importId },
   ]);
+  expect(new Set(pendingImports("prj_1").map(i => i.importId)).size).toBe(3);
   removePendingImport("prj_1", "/cards/A001.mov");
   expect(pendingImports("prj_1").map(i => i.source)).toEqual(["/cards/A002.mov", "https://example.com/b-roll.mp4"]);
   // The same file in another project is its own import.
@@ -34,12 +35,12 @@ it("keeps the files still to import for each project, each once, until they are 
 });
 
 it("marks a file whose copy has begun, and a new project's first files until its format is settled", () => {
-  addPendingImports("prj_1", ["/cards/A001.mov", "/cards/A002.mov"], true);
+  const chosen = addPendingImports("prj_1", ["/cards/A001.mov", "/cards/A002.mov"], true);
   addPendingImports("prj_2", ["/cards/B001.mov"], true);
-  const importId = markImportStarted("prj_1", "/cards/A001.mov");
+  markImportStarted("prj_1", "/cards/A001.mov");
   expect(pendingImports("prj_1")).toEqual([
-    { projectId: "prj_1", source: "/cards/A001.mov", at: "2026-11-01T10:00:00.000Z", started: true, setsFormat: true, importId },
-    { projectId: "prj_1", source: "/cards/A002.mov", at: "2026-11-01T10:00:00.000Z", started: false, setsFormat: true },
+    { projectId: "prj_1", source: "/cards/A001.mov", at: "2026-11-01T10:00:00.000Z", started: true, setsFormat: true, importId: chosen.get("/cards/A001.mov")!.importId },
+    { projectId: "prj_1", source: "/cards/A002.mov", at: "2026-11-01T10:00:00.000Z", started: false, setsFormat: true, importId: chosen.get("/cards/A002.mov")!.importId },
   ]);
   const saved = localStorage.getItem(KEY);
   // Already started, or not waiting at all: nothing is written again.

@@ -6,6 +6,7 @@ import { reviewForList } from "../services/reviewOnLatest.js";
 import { cancelTask } from "../services/tasks.js";
 import { resumeImportsInBackground } from "../services/ingest.js";
 import { annotateMissingMedia, withAvailablePoster } from "../services/mediaPath.js";
+import { readStillsWhenSeen } from "../services/mediaStills.js";
 import { holdTranscriptions } from "../services/transcription.js";
 import { recoverSourcePreviews } from "../services/sourcePreviews.js";
 import { readPicturesAhead } from "../services/pictureAhead.js";
@@ -17,7 +18,7 @@ import { Hono } from "hono";
 import { z } from "zod/v3";
 import { EditActionRequest, EditReviewRequest, RunChoice, listForThread, THREADS_PER_EDIT_REQUEST, threadTimelineSteps, type EditRef, type Thread, type KeptCallRanges, type ThreadEdit, threadRevision, ThreadDisposition, CreateProjectRequest, UpdateProjectRequest, WorkspaceEditSection, type ProjectDetail } from "@scarlet/shared";
 import { awaitingVideoFormat } from "../services/filesOnTheWay.js";
-import { createProject, hasInitialTimeline } from "@scarlet/timeline";
+import { bestVideoFormat, createProject, hasInitialTimeline } from "@scarlet/timeline";
 import type { AppEnv } from "../auth.js";
 import { PEER_HEADER, peerMediaValue } from "../devices/origin.js";
 import { linkedDevices } from "../devices/links.js";
@@ -138,11 +139,12 @@ export function projectRoutes(ctx: Ctx) {
       })();
       prepareWorkspaceGraphics(ctx, id, snapshot.project.media, snapshot.timeline);
       const project = { ...snapshot.project, media: await annotateMissingMedia(ctx, id, snapshot.project.media, { retryMissing: true }) };
+      readStillsWhenSeen(ctx, project, project.media);
       // This fast path sends the saved timeline directly and bypasses the normal JSON responder.
       const shown = JSON.stringify(project, c.req.header(PEER_HEADER) === "1" ? peerMediaValue : undefined);
       // The first drag can land before any playback response arrives. An older or
       // software-only engine keeps the original section protocol.
-      const windows = process.platform === "darwin" && nativePictureKey("", ctx.settings().render);
+      const windows = nativePictureKey("", ctx.settings().render);
       return c.body(`{"project":${shown},"timeline":${snapshot.timeline}${windows ? ',"playbackWindows":true' : ""}}`, 200, { "Content-Type": "application/json" });
     }
     const project = resolveBranchProject(ctx, id, branch);
@@ -256,7 +258,9 @@ export function projectRoutes(ctx: Ctx) {
       const background = target.branch !== previous.branch;
       if (expectedFormat) {
         const sameHead = previous.head === expectedFormat.head || (expectedFormat.head === null && hasInitialTimeline(previous));
-        if (ctx.repos.projects.formatSet(previous.id, true) || awaitingVideoFormat(ctx, previous.id) || !sameHead || JSON.stringify(previous.settings) !== JSON.stringify(expectedFormat.settings))
+        // Videos sent here or downloaded were in before the last of the window's own. The best of them all counts.
+        if (sameHead && ctx.repos.projects.formatMatched(previous.id)) body.settings = bestVideoFormat(ctx.repos.projects.listMedia(previous.id));
+        else if (ctx.repos.projects.formatSet(previous.id, true) || awaitingVideoFormat(ctx, previous.id) || !sameHead || JSON.stringify(previous.settings) !== JSON.stringify(expectedFormat.settings))
           return requireProject(ctx, previous.id);
       }
       // Project-wide fields still belong to the library entry. Format belongs to the request's mix,

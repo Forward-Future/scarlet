@@ -242,7 +242,9 @@ export function serveAudioWorker() {
   const ready = Promise.all([import("./uhm.js"), import("./wordAlign.js"), import("./screenTextModel.js"), import("./faceModel.js")]);
   let sessions: import("./uhm.js").Sessions | undefined;
   let chain: Promise<void> = Promise.resolve();
-  const send = (reply: Reply) => { if (process.connected) process.send!(reply); };
+  // The engine can go while a model holds this process, which then hears of it only after its next answer. The callback
+  // takes the refusal of that answer, and `disconnect` ends the helper.
+  const send = (reply: Reply) => { if (process.connected) process.send!(reply, () => {}); };
   process.on("message", (message: AudioRequest & { id: number }) => {
     chain = chain.then(async () => {
       try {
@@ -261,6 +263,7 @@ export function serveAudioWorker() {
       }
     });
   });
-  // At once: leaving the usual way in the middle of a run on another thread (inferenceCrew.ts) ends in a crash report.
+  // Killed, not exited: on macOS, ONNX Runtime 1.22 aborts a process that exits with it loaded, or in the middle of a run
+  // on another thread (inferenceCrew.ts), and the system kept a crash report each time the engine stopped before its helper had.
   process.on("disconnect", () => process.kill(process.pid, "SIGKILL"));
 }

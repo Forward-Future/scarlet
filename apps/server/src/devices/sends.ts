@@ -94,6 +94,8 @@ interface Item {
   headHash?: string;
   /** Bytes confirmed written on the destination computer (persisted across restarts). */
   sent?: number;
+  /** Tried again after failing, and the destination hasn't started it over yet: what it still holds may be from before the file was last saved. */
+  startOver?: boolean;
   done?: boolean;
   reused?: boolean;
   error?: string;
@@ -135,7 +137,7 @@ export class FileSends {
     if (links.ctx.inheritedEnginePid) {
       db.prepare("UPDATE linked_sends SET worker=NULL WHERE worker=?").run(process.pid);
     }
-    const timer = setInterval(() => this.recover(), 15_000);
+    const timer = setInterval(() => links.inBackground(() => this.recover()), 15_000);
     timer.unref();
     shutdown.addEventListener("abort", () => {
       clearInterval(timer);
@@ -217,19 +219,38 @@ export class FileSends {
     return (approval === "editor" || video) && !isLink(source) ? source : undefined;
   }
 
-  async start(destination: string, projectId: string, sources: string[], approvals: "editor" | Map<string, TransferApproval>) {
+  /** `importIds`, one a source, come from a window that may have to ask again. */
+  async start(destination: string, projectId: string, sources: string[], approvals: "editor" | Map<string, TransferApproval>, importIds: string[] = []) {
     Id.parse(projectId); DeviceId.parse(destination);
     if (!this.links.peers().some(p => p.id === destination)) throw notFound("Linked computer");
-    const items = await Promise.all(sources.map(async (source): Promise<Item> => {
-      if (isLink(source)) return { source, importId: randomUUID(), size: 0 };
+    const unread = new Set<string>();
+    const items = await Promise.all(sources.map(async (source, index): Promise<Item> => {
+      const importId = importIds[index] ?? randomUUID();
+      if (isLink(source)) return { source, importId, size: 0 };
       const approval = approvals === "editor" ? "editor" : approvals.get(source);
       if (!approval) throw forbidden("Transfer not approved.");
-      const info = await regularFile(source);
+      const info = await regularFile(source).catch(() => { unread.add(source); });
+      if (!info) return { source, importId, size: 0 };
       if (approval !== "editor") transferCheck(this.links.ctx, destination, projectId, source, approval)(info);
-      return { source, approval, importId: randomUUID(), size: info.size, mtimeMs: info.mtimeMs, sent: 0 };
+      return { source, approval, importId, size: info.size, mtimeMs: info.mtimeMs, sent: 0 };
     }));
-    await this.queue(destination, projectId, items);
+    // Nothing is queued, and a window learns of every one, so it can have the editor choose again or ask for the others alone.
+    if (unread.size) {
+      const unreadable = [...new Set(sources)].filter(source => unread.has(source)), more = unreadable.length - 2;
+      const named = unreadable.slice(0, 2).map(source => `“${basename(source)}”`).join(", ");
+      throw badRequest("file_path", `${named}${more > 0 ? ` and ${more} more` : ""} can’t be read on this computer.`, { unreadable });
+    }
+    const pending = this.notQueued(destination, projectId, items);
+    if (pending.length) await this.queue(destination, projectId, pending);
     return { sends: this.list() };
+  }
+
+  /** A reply can get lost after queuing. Do not open a second writer for the same import on a retry. */
+  private notQueued(destination: string, projectId: string, items: Item[]) {
+    const rows = this.db.prepare(`SELECT json_extract(i.value,'$.importId') AS id FROM linked_sends s, json_each(s.job,'$.items') i
+      WHERE json_extract(s.job,'$.destination')=? AND json_extract(s.job,'$.projectId')=?`).all(destination, projectId) as { id: string }[];
+    const queued = new Set(rows.map(r => r.id));
+    return items.filter(item => !queued.has(item.importId));
   }
 
   async sendRequested(peer: string, projectId: string, videos: RequestedVideo[], signal: AbortSignal) {
@@ -251,11 +272,7 @@ export class FileSends {
       const info = await regularFile(path);
       items.push({ source: path, video, name, importId: video.importId, size: info.size, mtimeMs: info.mtimeMs, sent: 0 });
     }
-    // A reply can get lost after queuing. Do not open a second writer for the same import on a retry.
-    const rows = this.db.prepare(`SELECT json_extract(i.value,'$.importId') AS id FROM linked_sends s, json_each(s.job,'$.items') i
-      WHERE json_extract(s.job,'$.destination')=? AND json_extract(s.job,'$.projectId')=?`).all(peer, projectId) as { id: string }[];
-    const queued = new Set(rows.map(r => r.id));
-    const pending = items.filter(item => !queued.has(item.importId));
+    const pending = this.notQueued(peer, projectId, items);
     signal.throwIfAborted();
     if (pending.length) await this.queue(peer, projectId, pending);
     return { sends: this.list(peer).filter(send => send.projectId === projectId) };
@@ -287,7 +304,7 @@ export class FileSends {
   }
 
   private async announce({ id, projectId, destination, items }: Saved): Promise<boolean> {
-    const body: Announced = { id, projectId, ...(items[0]?.video && { matchFormat: true }), total: items.reduce((sum, i) => sum + i.size, 0), imports: items.map(i => i.importId) };
+    const body: Announced = { id, projectId, matchFormat: true, total: items.reduce((sum, i) => sum + i.size, 0), imports: items.map(i => i.importId) };
     try {
       const reply = await this.links.request(destination, "/files-on-the-way", { ...jsonRequest(body), signal: AbortSignal.timeout(5_000) }, { skipOfflineMark: true });
       await reply.body?.cancel();
@@ -374,12 +391,12 @@ export class FileSends {
     try {
       this.db.prepare("INSERT OR REPLACE INTO linked_send_discards(id,peer) VALUES(?,?)").run(importId, peer);
     } catch { return; }
-    void this.discardRemote(importId, peer);
+    this.links.inBackground(() => this.discardRemote(importId, peer));
   }
 
   private async discardRemote(importId: string, peer: string) {
     if (this.links.ctx.shutdown.aborted || !this.links.signedIn()) return;
-    if (!this.links.peers().some(p => p.id === peer)) {
+    if (!this.links.stillLinked(peer)) {
       try { this.db.prepare("DELETE FROM linked_send_discards WHERE id=?").run(importId); } catch { /* Shutting down. */ }
       return;
     }
@@ -423,7 +440,7 @@ export class FileSends {
       if (claimed.changes) this.adopt(JSON.parse(row.job) as Saved);
     }
     for (const row of this.db.prepare("SELECT id, peer FROM linked_send_discards").all() as { id: string; peer: string }[]) {
-      void this.discardRemote(row.id, row.peer);
+      this.links.inBackground(() => this.discardRemote(row.id, row.peer));
     }
   }
 
@@ -442,8 +459,11 @@ export class FileSends {
       const keepProgress = item.errorCode === "insufficient_space";
       delete item.error;
       delete item.errorCode;
+      // The failed try's removal may still be waiting for the destination. It goes by the same id, so it would stop this one.
+      try { this.db.prepare("DELETE FROM linked_send_discards WHERE id=?").run(item.importId); } catch { /* Shutting down. */ }
       if (!keepProgress) {
         item.sent = 0;
+        item.startOver = true;
         delete item.mtimeMs;
         delete item.headHash;
       }
@@ -475,7 +495,14 @@ export class FileSends {
             } catch (error) {
               signal.throwIfAborted();
               // The project or that computer is gone, so there is nowhere to send the rest.
-              if (error instanceof HttpError && error.status === 404) { this.forget(job.id); return; }
+              if (error instanceof HttpError && error.status === 404) {
+                if (!retry || !this.links.stillLinked(job.destination)) { this.forget(job.id); return; }
+                // The editor asked for these again, so they stay until the next start and say why they can't go.
+                const name = this.links.peers().find(p => p.id === job.destination)?.name ?? "the other computer";
+                for (const left of job.items) if (!left.done) left.error ??= `The project is no longer on ${name}.`;
+                this.save(job);
+                return;
+              }
               // A local folder read can time out even while both computers are online.
               // Let the editor retry that file and keep sending the remaining ones.
               // A lost connection still resumes from the last confirmed byte.
@@ -688,6 +715,7 @@ export class FileSends {
             name: itemName(item),
             size: item.size,
             headHash: item.headHash,
+            ...(item.startOver && { reset: true }),
           }),
           signal,
         },
@@ -698,6 +726,7 @@ export class FileSends {
         return "fallback";
       }
       let opened = await readReply<{ done: boolean; offset?: number; tailHash?: string }>(openRes);
+      delete item.startOver;
       if (opened.done) {
         item.sent = item.size;
         job.current = item.size;

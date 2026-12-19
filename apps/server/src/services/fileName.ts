@@ -6,6 +6,27 @@ export function safeFileName(name: string, replacement = " "): string {
   return name.replace(UNSAFE, replacement);
 }
 
+/** The longest name Linux takes, in bytes: a Japanese letter takes three of them and an emoji four. */
+const NAME_BYTES = 255;
+
+/** What a name ends in that says what the file is, such as ".pdf", or nothing. */
+export const nameEnding = (name: string) => /\.[^.\s]{1,16}$/.exec(name)?.[0] ?? "";
+
+/**
+ * A name every system can hold: at most `letters` letters before its ending, and short enough for Linux with a number
+ * such as " (10000)" added to it. It is cut between characters, never inside one.
+ */
+export function shortFileName(name: string, letters = 160): string {
+  const ending = nameEnding(name);
+  const room = NAME_BYTES - Buffer.byteLength(` (10000)${ending}`);
+  let stem = "";
+  for (const char of name.slice(0, name.length - ending.length)) {
+    if (stem.length + char.length > letters || Buffer.byteLength(stem + char) > room) break;
+    stem += char;
+  }
+  return stem + ending;
+}
+
 /** Controls and marks that reorder text, which could disguise a file's name. */
 const HIDDEN = /[\u007f-\u009f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069]/g;
 /** Names Windows keeps for devices, whatever extension follows them. */
@@ -15,8 +36,6 @@ const DEVICE = /^(?:con|prn|aux|nul|(?:com|lpt)[0-9¹²³])(?=\s*(?:\.|$))/i;
 export function isWindowsReservedFileName(name: string): boolean {
   return DEVICE.test(name);
 }
-/** The longest file name Linux takes, in UTF-8 bytes. Windows and macOS take at least as many characters. */
-const NAME_BYTES = 255;
 
 function shorten(name: string, bytes: number) {
   const characters = [...name];

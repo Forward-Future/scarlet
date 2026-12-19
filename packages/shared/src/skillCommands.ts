@@ -1,4 +1,5 @@
 /** Skill slash-command parsing and dialogue shortcut resolution. */
+import { ownWords } from "./replyQuote.js";
 import type { Skill } from "./skills.js";
 import type { Task } from "./tasks.js";
 
@@ -11,7 +12,7 @@ export type RunKind = "pass" | "cut";
 
 /** Punctuation may wrap a command. Require a word boundary after it all, so /clip.mov and /path/to/file stay paths. */
 export function skillCommands(draft: string) {
-  return Array.from(draft.matchAll(/(?:^|[\s([{"'“‘])(\/([a-z0-9][a-z0-9-]*)?)(?=[.,;:!?…)\]}"'”’]*(?:\s|$))/gi), match => {
+  return Array.from(ownWords(draft).matchAll(/(?:^|[\s([{"'“‘])(\/([a-z0-9][a-z0-9-]*)?)(?=[.,;:!?…)\]}"'”’]*(?:\s|$))/gi), match => {
     const end = match.index + match[0].length;
     return { start: end - match[1]!.length, end, name: (match[2] ?? "").toLowerCase() };
   });
@@ -72,6 +73,16 @@ export function commandGuides(command: string, library: readonly Skill[]): Skill
 }
 
 /**
+ * The enabled skill that a name called in another skill's text means: the one that goes by it, else the stock skill the
+ * editor gave another name, which the workflows Scarlet ships still call by its first. What guides a built-in command
+ * is said in each skill's own header (`commandGuides`).
+ */
+export function calledSkill(name: string, library: readonly Skill[]): Skill | undefined {
+  return library.find(skill => skill.enabled && skill.name === name)
+    ?? (builtIn(name) ? undefined : library.find(skill => skill.enabled && skill.bundledName === name));
+}
+
+/**
  * What a prompt carries of a workflow it leaves to be read when it applies (rule 17), in place of its text, after its
  * name and description.
  */
@@ -114,8 +125,8 @@ export function skillOperation(skill: Skill, library: readonly Skill[], seen = n
   const own = skillRuns(skill)[0];
   if (own) return builtIn(own)!.operation;
   for (const base of skillExtends(skill)) {
-    const guide = library.find(s => s.name === base && s.enabled && !seen.has(s.id));
-    const operation = (guide && skillOperation(guide, library, seen)) || builtIn(base)?.operation;
+    const guide = calledSkill(base, library);
+    const operation = (guide && !seen.has(guide.id) && skillOperation(guide, library, seen)) || builtIn(base)?.operation;
     if (operation) return operation;
   }
 }

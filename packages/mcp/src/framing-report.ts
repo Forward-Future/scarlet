@@ -16,7 +16,7 @@
  * moves its edges.
  */
 import { SMALL_TEXT_PERCENT } from "@scarlet/shared";
-import { clipEnd, sourceToTimeline, type MediaAsset, type MediaClip, type Timeline } from "@scarlet/timeline";
+import { clipEnd, sourceAt, sourceToTimeline, timelineToSource, type MediaAsset, type MediaClip, type Timeline } from "@scarlet/timeline";
 import { pct1, round2 } from "./analysis.js";
 import { CORNERS, boxArea, boxInCorner, boxMeet, clipFramingKey, coverOnText, frameShown, pictureBox, type Box, type Corner } from "./framing.js";
 import { CUT_SHOWN, cutShareOf, sourceOnScreen, type RecordingCut } from "./brief-pictures.js";
@@ -320,7 +320,7 @@ export function framingReport(before: Timeline | null, after: Timeline, media: r
     const samples: Array<{ t: number; frame: Box | null; source: number }> = [];
     for (const clip of run) {
       const end = clipEnd(clip);
-      const at = (t: number) => ({ t, frame: frameShown(clip, Math.max(0, t - clip.timelineIn), source, canvas), source: clip.sourceIn + Math.max(0, t - clip.timelineIn) * (clip.speed ?? 1) });
+      const at = (t: number) => ({ t, frame: frameShown(clip, Math.max(0, t - clip.timelineIn), source, canvas), source: timelineToSource(clip, t) });
       for (let t = clip.timelineIn; t < end - 1e-6; t = Math.min(end, t + STEP)) {
         samples.push(at(t));
         if (end - t <= STEP) { samples.push(at(end - 1e-3)); break; }
@@ -689,10 +689,10 @@ function besideWalk(tl: Timeline, run: readonly MediaClip[], side: "after" | "be
   const edgeClip = side === "after" ? run.at(-1)! : run[0]!;
   const at = side === "after" ? clipEnd(edgeClip) : edgeClip.timelineIn;
   const inside = side === "after" ? at - 1e-3 : at + 1e-3;
-  const sourceAt = (c: MediaClip, t: number) => c.sourceIn + (t - c.timelineIn) * (c.speed ?? 1);
   const edge = sourceAt(edgeClip, inside);
   const media = tl.tracks.flatMap(t => t.clips.filter((c): c is MediaClip => c.kind === "media" && c.enabled !== false).map(clip => ({ clip, trackId: t.id, kind: t.kind })));
-  const others = media.filter(({ clip: c }) => c.mediaId !== mediaId && (c.speed ?? 1) === 1);
+  // Only footage playing at its own pace keeps the time.
+  const others = media.filter(({ clip: c }) => c.mediaId !== mediaId && (c.speed ?? 1) === 1 && !c.speedKeyframes?.length && !c.reverse && !c.freezeFrame);
   const playing = (id: string, trackId: string, t: number) =>
     others.find(({ clip: c, trackId: k }) => k === trackId && c.mediaId === id && c.timelineIn <= t + 1e-6 && t < clipEnd(c) - 1e-6)?.clip;
   const step = side === "after" ? BESIDE_STEP : -BESIDE_STEP;

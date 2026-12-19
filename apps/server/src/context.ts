@@ -37,12 +37,14 @@ export function processIsAlive(pid: number): boolean {
   }
 }
 
-/** When this engine's process began: what it notes beside its process id, and what `ps` has to say of it as well. */
+/** When this engine's process began: what it notes beside its process id, and what the system has to say of it as well. */
 const ENGINE_STARTED = performance.timeOrigin;
 /** A process that began within this of an engine's note is taken for that engine: `ps` counts whole seconds, and no id is handed on so soon. */
 const START_LEEWAY_MS = 60_000;
 /** How long "its engine still runs" is believed before asking again: the id can go to another program at any time. */
 const START_ASK_EVERY_MS = 30_000;
+/** The same on Windows, where asking starts PowerShell. */
+const WINDOWS_START_ASK_EVERY_MS = 60_000;
 
 /** What was last learned of the process that has an id, for the engine start noted beside that id. */
 interface StartCheck { noted: number; reused: boolean; asked: number }
@@ -90,10 +92,10 @@ const BOOT_MARGIN_MS = 60_000;
  *
  * Two engines on one import or render write the same files, so only a process known to have begun after the note is
  * another program. Anything less leaves the claim where it is: an engine that noted nothing (an earlier build), a
- * start that can't be read or made out, a clock that moved. `ps` reads the start, off the engine's thread, and the
- * answer is kept, so this says the engine runs until that is known. Only macOS is asked: its `ps` counts a process's
- * age from what the clock read as it began, as the note does. Linux counts it from boot, so a clock set forward since
- * would read as a later start, and Windows has no `ps`.
+ * start that can't be read or made out, a clock that moved, a process of another account that Windows won't let Scarlet
+ * ask about. The system is asked for the start off the engine's thread, and the answer is kept, so this says the engine
+ * runs until that is known. macOS and Windows are asked: both go by what the clock read as a process began, as the note
+ * does. Linux counts from boot, so a clock set forward since would read as a later start.
  */
 export function engineIsAlive(ctx: Pick<Ctx, "db" | "track" | "log">, pid: number): boolean {
   if (pid === process.pid) return true;
@@ -105,38 +107,56 @@ export function engineIsAlive(ctx: Pick<Ctx, "db" | "track" | "log">, pid: numbe
   if (!note) return true;
   // An engine that began before the computer did is gone, whatever has its id now. This is known at once and on
   // every system, so a restart or a power cut never leaves an import or an export held for a program that isn't Scarlet.
+  // Shut down with Fast Startup, Windows counts on as if it had stayed up. There only the question below can tell.
   if (note.started_at < Date.now() - os.uptime() * 1000 - BOOT_MARGIN_MS) {
     startChecks.delete(pid);
     return false;
   }
-  if (process.platform !== "darwin") return true;
+  const windows = process.platform === "win32";
+  if (!windows && process.platform !== "darwin") return true;
   let check = startChecks.get(pid);
   // A later engine given the same id notes its own start. What was learned for the earlier note says nothing of it.
   if (check?.noted !== note.started_at) startChecks.set(pid, check = { noted: note.started_at, reused: false, asked: -Infinity });
   if (check.reused) return false;
   const time = performance.now();
-  if (time - check.asked >= START_ASK_EVERY_MS) {
+  if (time - check.asked >= (windows ? WINDOWS_START_ASK_EVERY_MS : START_ASK_EVERY_MS)) {
     check.asked = time;
     void ctx.track(askStart(ctx, pid, check));
   }
   return true;
 }
 
-/** Asks `ps` when the process that has an id began, and marks the id as another program's when that was after its engine's note. */
-async function askStart(ctx: Pick<Ctx, "log">, pid: number, check: StartCheck): Promise<void> {
+/** What a program prints. Nothing when it can't be run or takes too long. */
+const printed = (program: string, args: string[]) => new Promise<string>(resolve =>
+  execFile(program, args, { timeout: 10_000, windowsHide: true }, (error, stdout) => resolve(error ? "" : stdout)));
+
+/** The earliest these processes can have begun, by the age `ps` gives each. */
+async function startsFromPs(pids: number[]): Promise<Map<number, number>> {
   const asked = Date.now();
-  // This engine is asked about too: what `ps` says of it shows how far to believe what it says of the other.
-  const said = await new Promise<string>(resolve => execFile("/bin/ps", ["-o", "pid=,etime=", "-p", `${pid},${process.pid}`], { timeout: 10_000 },
-    (error, stdout) => resolve(error ? "" : stdout)));
   // `ps` gives each process's age in whole seconds, as [[days-]hours:]minutes:seconds. Counted back from before it was
   // asked, with a second for the rounding, a process began no earlier than this.
   const earliest = new Map<number, number>();
-  for (const line of said.split("\n")) {
+  for (const line of (await printed("/bin/ps", ["-o", "pid=,etime=", "-p", pids.join()])).split("\n")) {
     const age = /^\s*(\d+)\s+(?:(?:(\d+)-)?(\d+):)?(\d+):(\d+)\s*$/.exec(line);
     if (!age) continue;
     const [id, days, hours, minutes, seconds] = age.slice(1).map(part => Number(part ?? 0)) as [number, number, number, number, number];
     earliest.set(id, asked - 1000 * (((days * 24 + hours) * 60 + minutes) * 60 + seconds + 1));
   }
+  return earliest;
+}
+
+/** When these processes began, by the start Windows noted for each. One Scarlet may not ask about is left out. */
+async function startsFromWindows(pids: number[]): Promise<Map<number, number>> {
+  const said = await printed("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command",
+    `foreach ($id in ${pids.join()}) { try { "$id $([System.Diagnostics.Process]::GetProcessById($id).StartTime.ToFileTimeUtc())" } catch {} }`]);
+  // A file time counts tenths of a microsecond since 1601.
+  return new Map(Array.from(said.matchAll(/^(\d+) (\d+)\r?$/gm), ([, id, start]) => [Number(id), Number(start) / 10_000 - 11_644_473_600_000]));
+}
+
+/** Asks the system when the process that has an id began, and marks the id as another program's when that was after its engine's note. */
+async function askStart(ctx: Pick<Ctx, "log">, pid: number, check: StartCheck): Promise<void> {
+  // This engine is asked about too: what the system says of it shows how far to believe what it says of the other.
+  const earliest = await (process.platform === "win32" ? startsFromWindows : startsFromPs)([pid, process.pid]);
   const own = earliest.get(process.pid), other = earliest.get(pid);
   // Counted this way no process began after it really did. If this engine seems to have, the clock moved while `ps`
   // was asked, and the other count is off by as much.
@@ -242,18 +262,22 @@ export interface Ctx {
   spotChecks: AnalysisCache<Array<number | null> | null>;
   /** A review selection's saved draft, and the crossfade Scarlet put on its joins. */
   reviewDrafts: Map<string, { version: string; joinFades?: JoinFades }>;
+  /** Whether a project has work of these kinds under way: of any kind, when none is named. */
+  projectWorkPending(projectId: string, kinds?: readonly ProjectWork[]): boolean;
   /**
-   * Whether work is under way in a project that someone asked for. With `any`, also what nobody has: it leaves the
-   * project free to be moved, backed up or cleared, but can have one of its files open.
+   * Track work for shutdown and, when it belongs to a project, for storage cleanup. Work that nobody has asked for yet can
+   * be asked for while it is under way: its kind is then a function, which says what it is by now.
    */
-  projectWorkPending(projectId: string, any?: boolean): boolean;
-  /**
-   * Track work for shutdown and, when it belongs to a project, for storage cleanup. `unasked` says for as long as it
-   * holds that nobody has asked for it.
-   */
-  track<T>(p: Promise<T>, projectId?: string, unasked?: () => boolean): Promise<T>;
+  track<T>(p: Promise<T>, projectId?: string, kind?: ProjectWork | (() => ProjectWork)): Promise<T>;
   close(): Promise<void>;
 }
+
+/**
+ * Work under way for a project, by what it holds back (`projectBusy`). `unasked` is a reading nobody waits for. Its end
+ * changes nothing a move or a backup compares: the only records it saves are dialogue pages, which `projectRevision` leaves
+ * out. `backup` is a backup copying it. `work` is everything else.
+ */
+export type ProjectWork = "work" | "unasked" | "backup";
 
 export function createContext(options: ServerOptions): Omit<Ctx, "renders"> {
   const paths = new Paths(options.dataDir);
@@ -277,7 +301,7 @@ export function createContext(options: ServerOptions): Omit<Ctx, "renders"> {
   const prices = new ModelPrices({ file: join(paths.root, "model-prices.json"), fetch: options.modelPrices?.fetch, log: options.log ?? (m => console.log(m)) });
   const repos = createRepos(db, () => whisperCli || hasCrisperWhisper(paths.root) ? "whispercpp" : "none", prices);
   const pending = new Set<Promise<unknown>>();
-  const projectWork = new Map<string, Set<{ unasked?: () => boolean }>>();
+  const projectWork = new Map<string, Set<{ kind: ProjectWork | (() => ProjectWork) }>>();
   const shutdown = new AbortController();
   const log = options.log ?? ((m: string) => console.log(m));
   if (bundledWhisper && process.platform === "linux") {
@@ -361,12 +385,12 @@ export function createContext(options: ServerOptions): Omit<Ctx, "renders"> {
     reviewDrafts: new Map(),
     whisperModel: new LocalWhisperModel(join(paths.root, "models"), undefined, undefined, { shutdown: shutdown.signal }),
     dictationModel: new LocalWhisperModel(join(paths.root, "models"), dictationWhisperModel, undefined, { shutdown: shutdown.signal }),
-    projectWorkPending(projectId, any) {
-      return [...projectWork.get(projectId) ?? []].some(work => any || !work.unasked?.());
+    projectWorkPending(projectId, kinds) {
+      return [...projectWork.get(projectId) ?? []].some(({ kind }) => !kinds || kinds.includes(typeof kind === "function" ? kind() : kind));
     },
-    track<T>(p: Promise<T>, projectId?: string, unasked?: () => boolean) {
+    track<T>(p: Promise<T>, projectId?: string, kind: ProjectWork | (() => ProjectWork) = "work") {
       pending.add(p);
-      const work = { unasked }, all = projectId === undefined ? undefined : projectWork.get(projectId) ?? new Set();
+      const work = { kind }, all = projectId === undefined ? undefined : projectWork.get(projectId) ?? new Set();
       if (all) projectWork.set(projectId!, all.add(work));
       p.finally(() => {
         pending.delete(p);

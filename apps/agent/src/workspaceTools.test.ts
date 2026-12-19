@@ -5,7 +5,7 @@ import { delimiter, dirname, join } from "node:path";
 import { expect, it, onTestFinished } from "vitest";
 import { resolveCli } from "./runners/spawn.js";
 import { workspaceEnv } from "./runners/types.js";
-import { withWorkspaceTools } from "./workspaceTools.js";
+import { windowsLauncher, withWorkspaceTools } from "./workspaceTools.js";
 
 const win = process.platform === "win32";
 const launcher = win ? "ffmpeg.cmd" : "ffmpeg";
@@ -41,7 +41,7 @@ it("ignores a redirected .tools on resume, keeps media available and removes eac
       const shell = workspaceEnv(host, workspace);
       expect(shell.PATH).toBe([dir, bin].join(delimiter));
       expect(await resolveCli("codex", undefined, shell)).toBe(join(bin, cli));
-      if (win) expect(await readFile(join(dir, launcher), "utf8")).toBe(`@"${media}" %*\r\n`);
+      if (win) expect(await readFile(join(dir, launcher), "utf8")).toBe(windowsLauncher(media));
       else expect(execFileSync("ffmpeg", ["two words"], { cwd, env: shell, encoding: "utf8" })).toBe("two words");
       return dir;
     });
@@ -50,7 +50,14 @@ it("ignores a redirected .tools on resume, keeps media available and removes eac
     expect(await readFile(join(target, launcher), "utf8")).toBe("unchanged");
   }
   expect(dirs.size).toBe(2);
-}, 20_000);
+});
+
+it("a Windows launcher reaches a folder with an accent or a percent sign", () => {
+  expect(windowsLauncher("C:\\Scarlet\\ffmpeg.exe")).toBe('@"C:\\Scarlet\\ffmpeg.exe" %*\r\n');
+  // cmd.exe reads the file in the console's code page, and takes a % for the start of a variable.
+  expect(windowsLauncher("C:\\Users\\Jürgen\\100%\\ffmpeg.exe")).toBe(
+    '@"%SystemRoot%\\System32\\chcp.com" 65001 >nul 2>nul\r\n@"C:\\Users\\Jürgen\\100%%\\ffmpeg.exe" %*\r\n');
+});
 
 it.skipIf(win)("ignores linked launcher files and PATH aliases into a task, including on a failed run", async () => {
   const { root, cwd, bin, old } = await fixture();

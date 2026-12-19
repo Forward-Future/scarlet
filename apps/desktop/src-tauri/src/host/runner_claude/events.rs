@@ -6,7 +6,7 @@ use super::plan::{flatten_tool_result, plan_call, plan_change, plan_result};
 use super::ClaudeState;
 use crate::host::runner::parse_json_object;
 use crate::host::types::{brief, brief_input, compacting_event, compaction_ended_event, is_question_tool, pretty_tool_name, prune_nulls, question_words, tool_call_target, value_text, RunnerEvent};
-use crate::host::usage::{claude_usage, AgentUsage};
+use crate::host::usage::{add_usage, claude_usage, claude_usage_since_last_result, AgentUsage};
 
 /// A compaction Claude Code reports once it has happened: what set it off and the context's size before and after.
 fn compaction_event(meta: Option<&Value>) -> RunnerEvent {
@@ -38,6 +38,9 @@ fn note_stream_event(msg: &Value, st: &mut ClaudeState) {
         Some("message_start") => {
             let Some(id) = event.pointer("/message/id").and_then(Value::as_str) else { return };
             st.streaming.insert(writer.to_string(), id.to_string());
+            if !writer.is_empty() {
+                st.helper_messages.insert(id.to_string());
+            }
             let model = event.pointer("/message/model").and_then(Value::as_str).or(st.model.as_deref());
             if let Some(usage) = claude_usage(event.pointer("/message/usage"), model) {
                 note_message(st, id, usage);
@@ -61,8 +64,9 @@ pub fn parse_claude_line(line: &str, st: &mut ClaudeState) -> Vec<RunnerEvent> {
     let mut events = Vec::new();
     let kind = msg.get("type").and_then(Value::as_str);
     let init = kind == Some("system") && msg.get("subtype").and_then(Value::as_str) == Some("init");
-    if init || kind == Some("assistant") || kind == Some("user") {
+    if init || matches!(kind, Some("assistant" | "user" | "stream_event")) {
         st.started = true;
+        st.answered = false;
     }
 
     if kind == Some("system") {
@@ -132,9 +136,15 @@ pub fn parse_claude_line(line: &str, st: &mut ClaudeState) -> Vec<RunnerEvent> {
         let message = msg.get("message");
         let content = message.and_then(|m| m.get("content"));
         if let (true, Some(id)) = (is_assistant, message.and_then(|m| m.get("id")).and_then(Value::as_str)) {
+            // One API message can arrive as several lines, each with the count it began with. `note_stream_event` has the
+            // final one of the run's own, and a result line or the session Claude Code saves (`take_final_counts`) that of
+            // a helper's.
             let model = message.and_then(|m| m.get("model")).and_then(Value::as_str).or(st.model.as_deref());
             if let Some(usage) = claude_usage(message.and_then(|m| m.get("usage")), model) {
                 note_message(st, id, usage);
+                if msg.get("parent_tool_use_id").is_some_and(Value::is_string) {
+                    st.helper_messages.insert(id.to_string());
+                }
             }
         }
         match content {
@@ -235,7 +245,13 @@ pub fn parse_claude_line(line: &str, st: &mut ClaudeState) -> Vec<RunnerEvent> {
             String::new()
         });
         st.result_is_error = is_error;
-        if let Some(usage) = claude_usage(msg.get("usage"), st.model.as_deref()) {
+        st.answered = !is_error;
+        // One line ends each turn, and a command or a helper that ends in the background starts another.
+        if let Some(since) = claude_usage_since_last_result(msg.get("model_usage_since_last_result"), st.model.as_deref()) {
+            st.usage = add_usage(st.usage.take(), Some(since));
+            st.counted = st.message_order.len();
+        } else if let Some(usage) = claude_usage(msg.get("usage"), st.model.as_deref()) {
+            // An older Claude Code gives the turn's own count, without its helpers (see `claude_run_usage`).
             st.usage = Some(usage);
         }
         let text = match st.result.as_deref() {

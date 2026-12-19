@@ -85,30 +85,55 @@ fn finds_the_cli_a_pnpm_yarn_or_npm_shim_launches() {
         "  node  \"%~dp0\\global\\5\\node_modules\\@anthropic-ai\\claude-code\\cli.js\" %*\r\n",
         ")\r\n",
     ));
-    assert_eq!(npm_entry(&pnpm_shim, "claude", claude).unwrap(), package.join("cli.js"));
+    assert_eq!(npm_entry(&pnpm_shim, "claude").unwrap(), package.join("cli.js"));
 
     // Yarn's shim calls the one in its global folder's .bin, beside the package.
     let yarn = dir.path().join("Yarn");
     let package = install(&yarn.join("Data/global/node_modules"), claude, r#""bin/claude.js""#);
     let yarn_shim = shim(&yarn.join("bin/claude.cmd"), "@\"%~dp0\\..\\Data\\global\\node_modules\\.bin\\claude.cmd\"   %*\r\n");
-    assert_eq!(npm_entry(&yarn_shim, "claude", claude).unwrap(), package.join("bin/claude.js"));
+    assert_eq!(npm_entry(&yarn_shim, "claude").unwrap(), package.join("bin/claude.js"));
 
     // npm keeps the package beside its shim, and a shim may also name the script by its full path.
     let npm = dir.path().join("npm");
     let package = install(&npm.join("node_modules"), "@openai/codex", r#"{"codex":"bin/codex.js"}"#);
     let npm_shim = shim(&npm.join("codex.cmd"), "@ECHO off\r\n\"%_prog%\"  \"%dp0%\\node_modules\\@openai\\codex\\bin\\codex.js\" %*\r\n");
-    assert_eq!(npm_entry(&npm_shim, "codex", "@openai/codex").unwrap(), package.join("bin/codex.js"));
+    assert_eq!(npm_entry(&npm_shim, "codex").unwrap(), package.join("bin/codex.js"));
     let elsewhere = dir.path().join("tools");
     let package = install(&elsewhere.join("node_modules"), "@openai/codex", r#"{"codex":"bin/codex.js"}"#);
     let full = shim(&dir.path().join("bin/codex.cmd"), &format!("node \"{}\" %*\r\n", package.join("bin/codex.js").display()));
-    assert_eq!(npm_entry(&full, "codex", "@openai/codex").unwrap(), package.join("bin/codex.js"));
+    assert_eq!(npm_entry(&full, "codex").unwrap(), package.join("bin/codex.js"));
 
     // A shim that names no copy of the package is refused with the advice Scarlet gives for any batch launcher.
     let other = shim(&dir.path().join("other/claude.cmd"), "@\"%~dp0\\somewhere\\else.exe\" %*\r\n");
-    let error = format!("{:#}", npm_entry(&other, "claude", claude).unwrap_err());
+    let error = format!("{:#}", npm_entry(&other, "claude").unwrap_err());
     assert!(error.contains("use a native or npm agent CLI"), "{error}");
     // A shim that is gone is too.
-    assert!(npm_entry(&dir.path().join("missing/claude.cmd"), "claude", claude).is_err());
+    assert!(npm_entry(&dir.path().join("missing/claude.cmd"), "claude").is_err());
+}
+
+#[test]
+fn starts_opencode_from_the_package_of_either_version() {
+    let dir = tempfile::tempdir().unwrap();
+    let install = |modules: &Path, package: &str, bin: &str| {
+        let root = modules.join(package);
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("package.json"), format!(r#"{{"bin":{{"opencode":"{bin}"}}}}"#)).unwrap();
+        root.join(bin)
+    };
+    let shim = |npm: &Path, script: &str| {
+        let shim = npm.join("opencode.cmd");
+        std::fs::write(&shim, format!("@ECHO off\r\n\"%_prog%\"  \"%dp0%\\node_modules\\{script}\" %*\r\n")).unwrap();
+        shim
+    };
+    let (one, two) = (dir.path().join("one"), dir.path().join("two"));
+    let v1 = install(&one.join("node_modules"), "opencode-ai", "bin/opencode.js");
+    assert_eq!(npm_entry(&shim(&one, "opencode-ai\\bin\\opencode.js"), "opencode").unwrap(), v1);
+    let v2 = install(&two.join("node_modules"), "@opencode/cli", "bin/opencode.cjs");
+    let v2_shim = shim(&two, "@opencode\\cli\\bin\\opencode.cjs");
+    assert_eq!(npm_entry(&v2_shim, "opencode").unwrap(), v2);
+    // npm leaves the older package in place when the newer one takes over its shim, and the shim says which it runs.
+    install(&two.join("node_modules"), "opencode-ai", "bin/opencode.js");
+    assert_eq!(npm_entry(&v2_shim, "opencode").unwrap(), v2);
 }
 
 #[test]
@@ -121,7 +146,7 @@ fn finds_node_on_this_machine() {
 async fn run_node(script: &str, stall: Duration) -> (SpawnOutcome, Duration) {
     let env = crate::util::env_map();
     let node = find_on_path("node", &env).expect("node");
-    let opts = SpawnLinesOptions { cwd: std::env::temp_dir(), env, stdin: None, cancel: CancellationToken::new(), timeout: None, stall: Some(stall), task: None };
+    let opts = SpawnLinesOptions { cwd: std::env::temp_dir(), env, stdin: None, cancel: CancellationToken::new(), timeout: None, stall: Some(stall), answered: Default::default(), task: None };
     let started = std::time::Instant::now();
     let outcome = spawn_lines(&node, &["-e".to_string(), script.to_string()], opts, Box::new(|_| false)).await.unwrap();
     (outcome, started.elapsed())
@@ -176,7 +201,7 @@ fn hands_the_cli_its_prompt_without_waiting_for_its_start_time() {
         PID_DIR.set(notes.clone()).expect("only this test sets the note directory");
         // No other test runs `sh` or `cat` through `spawn_lines`, so a note that names one is this test's.
         let noted = |program: &str| std::fs::read_dir(&notes).unwrap().flatten().any(|e| std::fs::read_to_string(e.path()).is_ok_and(|note| note.starts_with(&format!("{program}\n"))));
-        let options = || SpawnLinesOptions { cwd: std::env::temp_dir(), env: crate::util::env_map(), stdin: Some("the prompt\n".into()), cancel: CancellationToken::new(), timeout: Some(Duration::from_secs(30)), stall: None, task: None };
+        let options = || SpawnLinesOptions { cwd: std::env::temp_dir(), env: crate::util::env_map(), stdin: Some("the prompt\n".into()), cancel: CancellationToken::new(), timeout: Some(Duration::from_secs(30)), stall: None, answered: Default::default(), task: None };
 
         // The blocking thread is busy until the CLI has repeated its prompt, so the prompt can't have waited for a
         // start time read there. The CLI isn't noted by then either, so none was read on the way. It then waits
@@ -239,7 +264,7 @@ async fn run_script(script: &str, task: &str, change: impl FnOnce(&mut SpawnLine
     crate::util::test_log::capture();
     let env = crate::util::env_map();
     let node = find_on_path("node", &env).expect("node");
-    let mut opts = SpawnLinesOptions { cwd: std::env::temp_dir(), env, stdin: None, cancel: CancellationToken::new(), timeout: None, stall: None, task: Some(task.into()) };
+    let mut opts = SpawnLinesOptions { cwd: std::env::temp_dir(), env, stdin: None, cancel: CancellationToken::new(), timeout: None, stall: None, answered: Default::default(), task: Some(task.into()) };
     change(&mut opts);
     let lines = Arc::new(std::sync::Mutex::new(Vec::new()));
     let heard = lines.clone();
@@ -271,7 +296,7 @@ fn a_computer_that_slept_neither_stalls_a_run_nor_spends_its_time_limit() {
     let mut dog = Watchdog { limit: Some(secs(3600)), stall: Some(secs(600)), awake: Duration::ZERO };
     // Ticking along while the CLI is quiet: a stall only once it has been quiet for the whole window.
     assert_eq!(dog.look(secs(1), secs(599)), Watch::Running);
-    assert_eq!(dog.look(secs(1), secs(600)), Watch::Stalled);
+    assert_eq!(dog.look(secs(1), secs(600)), Watch::Stalled(secs(600)));
     // Windows counts on through a suspend, so the first tick after waking comes hours late and the last line
     // looks hours old. That is sleep: the stall clock starts again, and none of it counts toward the limit.
     let mut dog = Watchdog { limit: Some(secs(3600)), stall: Some(secs(600)), awake: secs(3590) };
@@ -286,7 +311,7 @@ fn a_computer_that_slept_neither_stalls_a_run_nor_spends_its_time_limit() {
     // A tick a few seconds late is a busy machine, not sleep: it counts, and a quiet CLI still stalls.
     let mut dog = Watchdog { limit: None, stall: Some(secs(10)), awake: Duration::ZERO };
     assert_eq!(dog.look(secs(5), secs(5)), Watch::Running);
-    assert_eq!(dog.look(secs(6), secs(11)), Watch::Stalled);
+    assert_eq!(dog.look(secs(6), secs(11)), Watch::Stalled(secs(10)));
     assert_eq!(dog.awake, secs(11));
 }
 
@@ -341,6 +366,21 @@ async fn stops_the_process_when_a_line_asks_for_it() {
     assert_eq!(level, log::Level::Info, "{line}");
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn ends_the_command_of_a_cli_that_does_not_stop_when_asked() {
+    // Claude Code and Codex give each command a process group of its own. This one hangs, so it never ends its command.
+    let script = "const c=require('child_process').spawn('sleep',['60'],{detached:true,stdio:'ignore'});process.on('SIGTERM',()=>{});console.log(c.pid);console.log('ask');setInterval(()=>{},1000)";
+    let (outcome, lines, _) = run_script(script, "tsk_hung", |_| {}, Some("ask")).await;
+    assert!(outcome.killed && outcome.code.is_none(), "{outcome:?}");
+    let alive = || std::process::Command::new("kill").args(["-0", &lines[0]]).stderr(Stdio::null()).status().is_ok_and(|s| s.success());
+    let deadline = std::time::Instant::now() + Duration::from_secs(3);
+    while alive() && std::time::Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(!alive(), "the command it was running is still running");
+}
+
 #[tokio::test]
 async fn keeps_the_end_of_a_long_stderr_and_logs_a_failed_exit() {
     // 200 KB of stderr, then the line that says what went wrong.
@@ -356,7 +396,7 @@ async fn keeps_the_end_of_a_long_stderr_and_logs_a_failed_exit() {
 
 #[tokio::test]
 async fn reports_a_program_that_cannot_be_started() {
-    let opts = SpawnLinesOptions { cwd: std::env::temp_dir(), env: crate::util::env_map(), stdin: None, cancel: CancellationToken::new(), timeout: None, stall: None, task: None };
+    let opts = SpawnLinesOptions { cwd: std::env::temp_dir(), env: crate::util::env_map(), stdin: None, cancel: CancellationToken::new(), timeout: None, stall: None, answered: Default::default(), task: None };
     let missing = std::env::temp_dir().join("scarlet-no-such-cli").to_string_lossy().into_owned();
     let error = spawn_lines(&missing, &[], opts, Box::new(|_| false)).await.unwrap_err();
     assert!(format!("{error:#}").starts_with(&format!("spawn {missing}")), "{error:#}");

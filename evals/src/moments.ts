@@ -10,13 +10,14 @@
  *
  * Moments are the editor's words and times: they live in the case folder (`moments.json`), never in the repository.
  */
-import { existsSync, readdirSync } from "node:fs";
+import { existsSync, readdirSync, statSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
 import { cli, isMain, main } from "./args.ts";
 import { loadCase } from "./case.ts";
 import { merge, overlap, subtract, type Range } from "./intervals.ts";
 import type { MediaEvidence, Word } from "./metrics.ts";
 import { checkedPath, dataDir, readJson, resultsDir, writeChosenJson } from "./paths.ts";
+import type { TrialRow } from "./report.ts";
 import type { SourceRange } from "./timeline.ts";
 
 export interface Moment {
@@ -158,16 +159,21 @@ function leftOf(score: StoredScore, evidence: ReadonlyMap<string, MediaEvidence>
   return { kept, removed, staged: (score.review?.cuts ?? []).map(c => ({ mediaId: c.mediaId, start: c.start, end: c.end })) };
 }
 
-function trialsUnder(run: string, caseId: string): StoredTrial[] {
+export function trialsUnder(run: string, caseId: string): StoredTrial[] {
   const root = isAbsolute(run) ? run : join(resultsDir(), "runs", run);
   const base = checkedPath(isAbsolute(run) ? run : dataDir(), join(root, caseId));
   if (!existsSync(base)) throw new Error(`No results for case ${caseId} under ${root}.`);
+  // A pass the run threw out, such as one that read another transcript, is done and scored like the rest. Only trials.json says so.
+  const list = join(root, "trials.json");
+  const thrownOut = new Set((existsSync(list) ? readJson<TrialRow[]>(list) : []).flatMap(r => r.error && r.taskId ? [r.taskId] : []));
+  const folders = (dir: string) => readdirSync(dir).filter(d => statSync(join(dir, d)).isDirectory());
   const out: StoredTrial[] = [];
-  for (const config of readdirSync(base)) for (const trial of readdirSync(join(base, config)).filter(d => d.startsWith("trial-")).sort()) {
+  for (const config of folders(base)) for (const trial of folders(join(base, config)).filter(d => d.startsWith("trial-")).sort()) {
     const dir = join(base, config, trial);
     if (!existsSync(join(dir, "evaluation.json"))) continue;
+    const { taskId, score } = readJson<{ taskId: string; score: StoredScore }>(join(dir, "evaluation.json"));
     const state = existsSync(join(dir, "task.json")) ? readJson<{ task?: { state?: string } }>(join(dir, "task.json")).task?.state : undefined;
-    out.push({ dir, state, score: readJson<{ score: StoredScore }>(join(dir, "evaluation.json")).score });
+    out.push({ dir, state: thrownOut.has(taskId) ? "thrown out" : state, score });
   }
   return out;
 }
@@ -228,8 +234,8 @@ const USAGE = `Usage:
 
 Reads finished trials of a case and reports, for each labelled set of runs (an arm): its headline numbers with their
 spread, how each known moment of the case came out (the case folder's moments.json), and how far the arm's trials agree
-with each other. A run is a folder name under $SCARLET_EVAL_DATA/results/runs, or a path. Trials that did not finish
-are left out unless --all-states is given.`;
+with each other. A run is a folder name under $SCARLET_EVAL_DATA/results/runs, or a path. Trials that did not finish,
+or that the run threw out, are left out unless --all-states is given.`;
 
 async function runCli(argv = process.argv.slice(2)) {
   const { values } = cli({ case: { type: "string" }, runs: { type: "string", multiple: true }, "all-states": { type: "boolean" }, json: { type: "string" } }, USAGE, argv);

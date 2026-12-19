@@ -132,6 +132,10 @@ def install(source, data_root):
     model = root / "model"
     env = root / "venv"
     with install_lock(root / ".setup.lock"):
+        # A setup that was stopped, as when Scarlet quits, left its copy of the model. The lock means none is in use.
+        for left in root.glob(".setup-*"):
+            if not source.is_relative_to(left.resolve()):  # The copy chosen to install from stays.
+                shutil.rmtree(left, ignore_errors=True)
         with tempfile.TemporaryDirectory(prefix=".setup-", dir=root) as work:
             work = Path(work)
             hashes = manifest["sha256"]
@@ -161,6 +165,8 @@ def main():
     args = parser.parse_args()
     if sys.version_info[:2] != (3, 12):
         parser.error("Use 64-bit CPython 3.12 to install the pinned runtime.")
+    # On Windows, printing a folder's name can fail on a letter the computer's code page lacks. That isn't a failed setup.
+    sys.stdout.reconfigure(errors="backslashreplace")
     try:
         install(args.model.expanduser().resolve(), (args.data_dir or default_data_dir()).expanduser().resolve())
     except (OSError, ValueError, RuntimeError, subprocess.CalledProcessError) as err:

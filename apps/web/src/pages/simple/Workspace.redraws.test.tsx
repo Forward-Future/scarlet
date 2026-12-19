@@ -382,6 +382,27 @@ describe("a redraw of the workspace that has nothing to do with the requests", (
     expect(api.createTask).not.toHaveBeenCalled();
   });
 
+  it("offers the provider's other models when only the request's own model has reached its limit", async () => {
+    const { retryTask, run } = await failEdit("You've hit your Opus limit · resets 10:35pm (America/Los_Angeles)");
+    expect(run.textContent).toContain("This model has reached its usage limit.");
+    // Claude is the only one signed in, and its usage says nothing of a single model's limit.
+    const claude = (remainingPercent: number) => act(async () => useHostsStore.setState(s => ({ hosts: s.hosts.map(h => ({ ...h, agents: h.agents.map(a => a.id === "claude"
+      ? { ...a, models: ["opus", "opus[1m]", "sonnet"], quota: { fetchedAt: new Date().toISOString(), buckets: [{ id: "5h", label: "5-hour", remainingPercent }] } }
+      : { ...a, loggedIn: false }) })) })));
+    useModelPreferences.setState({ shown: ["claude:sonnet"] });
+    await claude(70);
+    await act(async () => run.querySelector<HTMLButtonElement>('[aria-label="Retry with another model"]')!.click());
+    // The limit names no version of Opus, so the larger one isn't offered either.
+    const rows = [...run.querySelectorAll<HTMLButtonElement>('[aria-label="Models"] [role="radio"]')];
+    expect(rows.map(row => row.textContent)).toEqual([expect.stringContaining("Sonnet")]);
+    await act(async () => rows[0]!.click());
+    await act(async () => [...run.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')].find(b => b.textContent === "Retry")!.click());
+    expect(retryTask).toHaveBeenCalledExactlyOnceWith("blocked", { agent: "claude", model: "sonnet" });
+    // With the account's own allowance gone too, none of its models would work.
+    await claude(0);
+    expect(run.querySelector('[aria-label="Retry with another model"]')).toBeNull();
+  });
+
   it("lets the editor tune a single resume without changing project preferences", async () => {
     const { retryTask, run, pinned, other } = await failEdit("Please sign in again", true);
     const options = { efforts: [{ id: "first" }, { id: "second" }], speeds: [{ id: "express" }] };

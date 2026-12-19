@@ -1,6 +1,7 @@
 import { useEffect, useState, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import { isComposing, isInEditableElement } from "../../lib/hotkeys";
+import { SELECTABLE } from "../../lib/selection";
 import { matchesBinding, shortKeyLabel } from "../../stores/shortcuts";
 import { useUiStore } from "../../stores/ui";
 import { Icon } from "../ui/primitives";
@@ -9,25 +10,37 @@ import "./replyQuote.css";
 const shortcut = "Mod+L";
 type SelectedReply = { text: string; left: number; top: number };
 
-/** Keep the editor's own request first in the conversation and queue. Quote every line, including commands. */
-export function withReplyQuote(text: string, quote?: string) {
-  return quote ? `${text}\n\nFrom Scarlet’s reply\n> ${quote.replace(/\r\n?|\n/g, "\n> ")}` : text;
+/** Whether a selection that ends past `reply` takes in any words after it that can be selected. */
+function picksWordsAfter(reply: Element, range: Range) {
+  const walk = document.createTreeWalker(range.commonAncestorContainer, NodeFilter.SHOW_TEXT);
+  for (let node = walk.nextNode(); node; node = walk.nextNode()) {
+    if (reply.contains(node) || !range.intersectsNode(node) || !node.parentElement?.closest(SELECTABLE)) continue;
+    const picked = node === range.endContainer ? node.textContent!.slice(0, range.endOffset) : node.textContent!;
+    if (picked.trim()) return true;
+  }
+  return false;
 }
 
 function selectedReply(input: HTMLTextAreaElement | null, threadId: string): SelectedReply | undefined {
   const selection = document.getSelection();
   if (!selection || selection.isCollapsed || selection.rangeCount !== 1) return;
-  const range = selection.getRangeAt(0);
+  const range = selection.getRangeAt(0).cloneRange();
   const start = range.startContainer;
   const reply = (start instanceof Element ? start : start.parentElement)?.closest(
     ".from-scarlet .said, .req-say.said:not(.is-yours)",
   );
-  if (!reply || !reply.contains(range.endContainer) || reply.closest("[hidden], [inert]")) return;
+  if (!reply || reply.closest("[hidden], [inert]")) return;
+  let text = selection.toString().trim();
+  if (!reply.contains(range.endContainer)) {
+    // A triple-click ends where the next words that can be selected begin, with none of them picked.
+    if (picksWordsAfter(reply, range)) return;
+    range.setEnd(reply, reply.childNodes.length);
+    text = range.toString().trim();
+  }
   // Other conversations stay mounted, including while their project is covered.
   const turn = reply.closest<HTMLElement>(".simple-turn");
   const chat = reply.closest(".simple-chat");
   if (turn?.dataset.thread !== threadId || !chat || chat.closest(".simple-thread") !== input?.closest(".simple-thread")) return;
-  const text = selection.toString().trim();
   if (!text) return;
   const rect = range.getBoundingClientRect();
   const box = chat.getBoundingClientRect();

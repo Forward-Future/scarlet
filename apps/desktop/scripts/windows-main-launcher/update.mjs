@@ -15,6 +15,7 @@ const cache = path.join(root, 'cache'), src = path.join(cache, 'source');
 const target = path.join(cache, 'target'), setup = path.join(cache, 'ready-setup.exe');
 const installed = path.join(root, 'installed.json'), ready = path.join(cache, 'ready.json');
 const stampFile = path.join(cache, 'build-version.json');
+const moving = path.join(cache, 'source-moving');
 const versionScript = 'apps/desktop/scripts/release-version.mjs';
 const tools = JSON.parse(fs.readFileSync(path.join(root, 'tools.json'), 'utf8').replace(/^\uFEFF/, ''));
 const youtubeSecretFile = path.join(root, 'youtube-client-secret');
@@ -122,18 +123,28 @@ export function stageVerifiedBuild(checkout,release,rev) {
   write(ready,JSON.stringify(next,null,2)+'\n');
   log('Verified release staged at '+rev);
 }
-function checkoutMain(rev) {
+export function checkoutMain(rev) {
   if (!fs.existsSync(path.join(src,'.git'))) {
     status('Fetching the private Scarlet build checkout…');
     run(tools.git,['clone','--no-checkout','--single-branch','--branch','main',remote,src]);
   }
   if (run(tools.git,['remote','get-url','origin'],src,true)===movedFrom) run(tools.git,['remote','set-url','origin',remote],src);
   if (run(tools.git,['remote','get-url','origin'],src,true)!==remote) throw Error('Unexpected origin in the private build checkout.');
+  if (fs.existsSync(moving)) {
+    // Nothing else was changed when this was left. Signing out, a crash or a full disk stopped git partway.
+    fs.rmSync(path.join(src,'.git/index.lock'),{force:true});
+    run(tools.git,['reset','--hard'],src);
+    run(tools.git,['clean','-fd'],src);
+    fs.rmSync(moving);
+  }
   restoreStamp();
   const shallow = run(tools.git,['rev-parse','--is-shallow-repository'],src,true) === 'true';
   run(tools.git,['fetch',...(shallow ? ['--unshallow'] : []),'--no-tags','origin','+refs/heads/main:refs/remotes/origin/main'],src);
   if (run(tools.git,['rev-parse','refs/remotes/origin/main'],src,true)!==rev) return false;
+  // With anyone else's changes here, git's own could not be told apart from them. A new clone holds only .git.
+  if (fs.readdirSync(src).length===1 || !run(tools.git,['status','--porcelain','--untracked-files=normal'],src,true)) fs.writeFileSync(moving,'');
   run(tools.git,['checkout','--detach',rev],src);
+  fs.rmSync(moving,{force:true});
   assertSource(src,rev);
   return true;
 }

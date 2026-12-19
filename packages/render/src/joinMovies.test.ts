@@ -10,24 +10,30 @@ let dir: string;
 const fps = 30000 / 1001, sampleRate = 48000;
 const ffmpeg = (...args: string[]) => runCapture(resolveFfmpeg(), ["-v", "error", "-y", ...args]);
 
-/** Pictures of `frames` frames each, and one continuous soundtrack over all of them. */
-async function parts(name: string, frames: number[], encoder: string[], size = "160x90") {
+/** Pictures of `frames` frames each, all of them `times` over, and one continuous soundtrack. */
+async function parts(name: string, frames: number[], encoder: string[], size = "160x90", times = 1) {
   const files = await Promise.all(frames.map(async (count, i) => {
     const file = path.join(dir, `${name}-${i}.mp4`);
     await ffmpeg("-f", "lavfi", "-i", `testsrc2=s=${size}:r=30000/1001,hue=h=${i * 70}`, "-frames:v", String(count), "-pix_fmt", "yuv420p", ...encoder, file);
     return file;
   }));
-  const pictureDurations = frames.map(count => count / fps), sound = path.join(dir, name + ".m4a");
+  const again = <T>(values: T[]) => Array.from({ length: times }, () => values).flat();
+  const pictureDurations = again(frames.map(count => count / fps)), sound = path.join(dir, name + ".m4a");
   const samples = Math.round(pictureDurations.reduce((sum, n) => sum + n, 0) * sampleRate);
   await ffmpeg("-f", "lavfi", "-i", `aevalsrc=0.4*sin(2*PI*(200+90*t)*t):s=${sampleRate}`, "-af", `atrim=end_sample=${samples}`, "-ac", "2",
     "-c:a", "aac", "-movie_timescale", String(sampleRate), sound);
-  return { files, audio: { file: sound, pictureDurations, sampleRate } };
+  return { files: again(files), audio: { file: sound, pictureDurations, sampleRate } };
 }
 
 const packets = async (file: string) => {
   const { stdout } = await runCapture(resolveFfprobe(), ["-v", "error", "-show_packets", "-show_entries", "packet=stream_index,pts,dts,duration,flags", "-of", "json", file]);
   const all = JSON.parse(stdout.toString()).packets as { stream_index: number; dts: number }[];
   return all.sort((a, b) => a.stream_index - b.stream_index || a.dts - b.dts);
+};
+/** What a player is told of the pictures and the sound. FFmpeg repeats an encoder's settings in every section, which adds a few bytes. */
+const described = async (file: string) => {
+  const { stdout } = await runCapture(resolveFfprobe(), ["-v", "error", "-show_streams", "-of", "json", file]);
+  return (JSON.parse(stdout.toString()).streams as Record<string, unknown>[]).map(({ bit_rate: _, ...stream }) => stream);
 };
 const decoded = async (file: string) => (await ffmpeg("-i", file, "-map", "0:v", "-map", "0:a", "-fps_mode", "passthrough", "-f", "framehash", "-hash", "md5", "-"))
   .stdout.toString().split("\n").filter(line => /^[01],/.test(line)).sort();
@@ -51,6 +57,51 @@ it.each([
   expect(bytes.indexOf("moov")).toBeGreaterThan(0);
   expect(bytes.indexOf("moov")).toBeLessThan(bytes.indexOf("mdat"));
 }, 120_000);
+
+it.each([[false, "stco"], [true, "co64"]])("joins an export of many sections from disk to disk, just as FFmpeg copies them (over 4 GB: %s)", async (wide, places) => {
+  const { files, audio } = await parts("export-" + places, [60, 75, 122], ["-c:v", "libx264", "-preset", "fast", "-bf", "3", "-g", "48"], undefined, 12);
+  const here = path.join(dir, "export-here.mp4"), there = path.join(dir, "export-there.mp4");
+  await expect(joinMovies(files, audio, here)).rejects.toThrow("without FFmpeg");
+  await assembleSegments(files, there, { deliveryFps: fps, completedAudio: audio });
+  const before = spawnStats.ffmpeg;
+  if (wide) await joinMovies(files, audio, here, { large: true, wide });
+  else await assembleSegments(files, here, { deliveryFps: fps, completedAudio: audio, joinHere: "export" });
+  expect(spawnStats.ffmpeg).toBe(before);
+  expect(await described(here)).toEqual(await described(there));
+  expect(await packets(here)).toEqual(await packets(there));
+  expect(await decoded(here)).toEqual(await decoded(there));
+  const bytes = await fs.readFile(here);
+  expect(bytes.indexOf(places)).toBeGreaterThan(bytes.indexOf("moov"));
+  expect(bytes.indexOf(places)).toBeLessThan(bytes.indexOf("mdat"));
+}, 120_000);
+
+it("joins an HDR export with everything a screen needs to know of its colours", async context => {
+  const encoders = (await ffmpeg("-hide_banner", "-encoders")).stdout.toString();
+  if (!encoders.includes(" libx265 ")) context.skip();
+  const colours = "colorprim=bt2020:transfer=smpte2084:colormatrix=bt2020nc";
+  const { files, audio } = await parts("hdr", [24, 30, 31], ["-pix_fmt", "yuv420p10le", "-c:v", "libx265", "-preset", "ultrafast", "-tag:v", "hvc1",
+    "-color_primaries", "bt2020", "-color_trc", "smpte2084", "-colorspace", "bt2020nc", "-color_range", "tv",
+    "-x265-params", `log-level=error:pools=2:${colours}:master-display=G(13250,34500)B(7500,3000)R(34000,16000)WP(15635,16450)L(10000000,1):max-cll=1000,400`]);
+  const here = path.join(dir, "hdr-here.mp4"), there = path.join(dir, "hdr-there.mp4");
+  await assembleSegments(files, there, { deliveryFps: fps, completedAudio: audio });
+  const before = spawnStats.ffmpeg;
+  await assembleSegments(files, here, { deliveryFps: fps, completedAudio: audio, joinHere: "export" });
+  expect(spawnStats.ffmpeg).toBe(before);
+  expect(await described(here)).toEqual(await described(there));
+  expect(await packets(here)).toEqual(await packets(there));
+  expect(await decoded(here)).toEqual(await decoded(there));
+}, 120_000);
+
+it("leaves an export with a section that is cut short while it is read to FFmpeg, and stops for one that is cancelled", async () => {
+  const { files, audio } = await parts("short", [30, 30, 30], ["-c:v", "libx264", "-preset", "ultrafast", "-bf", "0"]);
+  const cut = path.join(dir, "short-cut.mp4"), output = path.join(dir, "short-out.mp4");
+  await fs.copyFile(files[1]!, cut);
+  const refused = expect(joinMovies([files[0]!, cut, files[2]!], audio, output, { large: true })).rejects.toThrow("without FFmpeg");
+  await fs.truncate(cut, (await fs.stat(cut)).size - 500);
+  await refused;
+  const reason = new Error("The export was stopped.");
+  await expect(assembleSegments(files, output, { completedAudio: audio, joinHere: "export", signal: AbortSignal.abort(reason) })).rejects.toBe(reason);
+}, 60_000);
 
 it("reads how long a soundtrack plays as ffprobe does", async () => {
   const probed = async (file: string) => {
@@ -108,4 +159,4 @@ it("stops for a cancelled preview instead of starting FFmpeg", async () => {
   const before = spawnStats.ffmpeg, reason = new Error("The editor moved on.");
   await expect(assembleSegments(files, path.join(dir, "cancelled-out.mp4"), { completedAudio: audio, joinHere: true, signal: AbortSignal.abort(reason) })).rejects.toBe(reason);
   expect(spawnStats.ffmpeg).toBe(before);
-}, 60_000);
+});

@@ -91,6 +91,8 @@ export const WorkspaceTaskItem = z.object({
     "paused",
     "needs_transcripts",
     "held_for_rewording",
+    "files",
+    "reconnecting",
   ]).optional(),
   waitDetail: z.string().optional(),
   canStartNow: z.boolean().optional(),
@@ -199,7 +201,7 @@ export const EditActionRequest = z.discriminatedUnion("action", [
   z.object({
     action: z.literal("reject_edit"),
     branch: z.string().trim().min(1).max(80).optional(),
-    edits: z.array(EditRefInput).min(1).max(32),
+    edits: z.array(EditRefInput).min(1).max(500),
   }),
   z.object({
     action: z.literal("adjust_cut"),

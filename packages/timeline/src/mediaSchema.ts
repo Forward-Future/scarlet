@@ -106,6 +106,19 @@ export const MediaFolderPath = z.string().min(1).max(4096).refine(path =>
   path.split("/").every(part => part.trim() && part !== "." && part !== ".." && part.length <= 255),
   "Choose a folder name without special path characters.");
 
+/**
+ * A spelling the editor corrected across a transcript: the words that read `find` read `replace`, with their times.
+ * Kept on the transcript so a transcription made again, or its words placed again, reads the same.
+ * `from`/`to`: the source seconds the fix was limited to.
+ */
+export const TranscriptWordFix = z.object({
+  find: z.string().min(1),
+  replace: z.string().min(1),
+  from: Seconds.optional(),
+  to: Seconds.optional(),
+});
+export type TranscriptWordFix = z.infer<typeof TranscriptWordFix>;
+
 export const MediaAsset = z.object({
   folder: MediaFolderPath.optional(),
   voiceRoles: DialogueVoiceRoles.optional(),
@@ -148,7 +161,8 @@ export const MediaAsset = z.object({
    * to SDR, a camera Log curve it names (converted to ordinary colour when Scarlet knows it), the camera's gamut when
    * its own metadata names it, and its colour tags when they aren't BT.709. `{}` for ordinary SDR. Absent on a file
    * imported before Scarlet read colour, until it is read. `read` is how it was read: 2 includes the camera's own
-   * metadata (a Sony camera's XML); absent, an older read, which is read again once.
+   * metadata (a Sony camera's XML), 4 an ordinary file's full range and its matrix when it isn't BT.709 ("unknown" when
+   * it names none); absent, an older read, which is read again once.
    */
   color: z.object({
     hdr: z.enum(["hlg", "pq"]).optional(),
@@ -160,7 +174,15 @@ export const MediaAsset = z.object({
     primaries: z.string().optional(),
     transfer: z.string().optional(),
     bitDepth: z.number().int().positive().optional(),
+    range: z.enum(["full"]).optional(),
+    matrix: z.string().optional(),
   }).optional(),
+  /**
+   * How a still's file keeps its picture: in tiles, as a phone's HEIC does, or on its side with only its own tag to say
+   * so. `{}` for any other. Absent until that has been read, as on a still imported before Scarlet read it: the size
+   * saved with it can be one tile's, or have its width and height swapped.
+   */
+  still: z.object({ tiled: z.boolean().optional(), turned: z.boolean().optional() }).optional(),
   /** Automatic transcription permitted at import, retained across interrupted preparation. */
   transcriptionOnImport: TranscriptionService.optional(),
   /** Provider revision when imported. An older import without it needs a new transcription request. */
@@ -174,6 +196,11 @@ export const MediaAsset = z.object({
     /** Recorded model name, without local directory paths. */
     model: z.string().optional(),
   }).optional(),
+  /**
+   * Spellings the editor corrected, while the recording has no transcript to hold them: choosing another audio track
+   * clears its words. The next transcript takes them (`Transcript.wordFixes`).
+   */
+  wordFixes: z.array(TranscriptWordFix).optional(),
   provenance: Provenance.optional(),
   /** Where it came from on the web, shown on the card of the edit that uses it. */
   source: WebSource.optional(),
@@ -258,19 +285,6 @@ export const TranscriptSegment = z.object({
   words: z.array(TranscriptWord).default([]),
 });
 export type TranscriptSegment = z.infer<typeof TranscriptSegment>;
-
-/**
- * A spelling the editor corrected across a transcript: the words that read `find` read `replace`, with their times.
- * Kept on the transcript so a transcription made again, or its words placed again, reads the same.
- * `from`/`to`: the source seconds the fix was limited to.
- */
-export const TranscriptWordFix = z.object({
-  find: z.string().min(1),
-  replace: z.string().min(1),
-  from: Seconds.optional(),
-  to: Seconds.optional(),
-});
-export type TranscriptWordFix = z.infer<typeof TranscriptWordFix>;
 
 export const LocalTranscriptionModel = z.enum(["crisperwhisper", "whispercpp", "custom"]);
 export type LocalTranscriptionModel = z.infer<typeof LocalTranscriptionModel>;

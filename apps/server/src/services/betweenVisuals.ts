@@ -75,7 +75,8 @@ function lastBaseMove(clips: MediaClip[], start: number, end: number, until: num
 const placementFields = new Set(["mediaId", "timelineIn", "sourceIn", "sourceOut", "speed", "freezeFrame",
   "transform", "keyframes", "opacity", "mask", "enabled", "pictureLayer"]);
 
-function supportingPictures(project: Project, head: Timeline, task: Task, changes: Change[], baseIds: Set<string>) {
+function supportingPictures(project: Project, head: Timeline, task: Task, changes: Change[], baseIds: Set<string>,
+  read: (version: string) => Timeline | undefined) {
   const dialogue = taskDialogueOperation(task);
   if (dialogue === "local-pauses") return;
   // A first cut can add pictures, but syncing cameras or trimming dialogue can also
@@ -83,6 +84,16 @@ function supportingPictures(project: Project, head: Timeline, task: Task, change
   const added = new Set<string>();
   for (const change of changes) {
     if (change.state !== "approved") continue;
+    // A save of the whole video has no steps to read. It placed what its version has and the one before it didn't.
+    // The first cut Scarlet assembles is saved whole too, but holds only the recordings.
+    if (!change.ops?.length && !change.firstCut) {
+      const clips = (version: string) => new Map(read(version)?.tracks.flatMap(t => t.clips.map(c => [c.id, c as Record<string, unknown>] as const)));
+      const before = clips(change.fromVersion);
+      for (const [id, clip] of clips(change.toVersion)) {
+        const was = before.get(id);
+        if (!was || (dialogue === "none" && [...placementFields].some(k => !sameJson(was[k], clip[k])))) added.add(id);
+      }
+    }
     for (const raw of change.ops ?? []) {
       const adding = raw.op === "addClip" || raw.op === "addTrack";
       const revising = dialogue === "none" && (raw.op === "updateClip" || raw.op === "moveClip");
@@ -112,8 +123,8 @@ export function baseCameraIds(project: Project, head: Timeline) {
   return new Set(base?.clips.flatMap(c => c.kind === "media" && c.enabled && !external.has(c.mediaId) ? [c.mediaId] : []));
 }
 
-export function hasPictureReview(project: Project, head: Timeline, task: Task, changes: Change[]) {
-  return !!supportingPictures(project, head, task, changes, baseCameraIds(project, head));
+export function hasPictureReview(project: Project, head: Timeline, task: Task, changes: Change[], read: (version: string) => Timeline | undefined) {
+  return !!supportingPictures(project, head, task, changes, baseCameraIds(project, head), read);
 }
 
 /** A marked pass can leave a whole passage on camera. The three-second handles around
@@ -122,7 +133,7 @@ export function markedPictureScope(project: Project, head: Timeline, task: Task,
   read: (version: string) => Timeline | undefined, duration: number) {
   if (!(task.context.markedRange ?? selectedRange(task.context))) return;
   const ids = baseCameraIds(project, head);
-  const info = supportingPictures(project, head, task, changes, ids);
+  const info = supportingPictures(project, head, task, changes, ids, read);
   if (!info && !task.context.reviewRepair) return;
   // Even a misplaced insert or a selection that no longer maps cannot grant a repair outside the mark.
   return requested(head, task, read, [{ start: 0, end: duration }]);
@@ -146,7 +157,7 @@ export function pictureOverview(ctx: Ctx, project: Project, head: Timeline, task
   reviewed: TimeRange[], read: (version: string) => Timeline | undefined): PictureReview {
   const result: PictureReview = { version: head.version, moves: [], rows: [] };
   const base = baseCameraIds(project, head);
-  const support = supportingPictures(project, head, task, changes, base);
+  const support = supportingPictures(project, head, task, changes, base, read);
   if (!support) return result;
   const scope = requested(head, task, read, reviewed);
   if (!scope.length) return result;
@@ -231,7 +242,7 @@ export function visualReviewContext(ctx: Ctx, project: Project, head: Timeline, 
   reviewed: TimeRange[], read: (version: string) => Timeline | undefined, baseIds: Set<string>):
   Pick<NonNullable<WatchReviewCheckContext["final"]>, "betweenVisuals" | "graphicEndings" | "recordingSplices"> | undefined {
   if (!reviewed.length) return;
-  const support = supportingPictures(project, head, task, changes, baseIds);
+  const support = supportingPictures(project, head, task, changes, baseIds, read);
   if (!support) return;
   const { tracks, kinds, pictures, placedByRequest } = support;
   const scope = requested(head, task, read, reviewed);

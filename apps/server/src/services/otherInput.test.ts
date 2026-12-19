@@ -64,17 +64,18 @@ it("says which words came from the other input, and what sounded there alone in 
   const dir = mkdtempSync(join(tmpdir(), "inputs-"));
   writeFileSync(join(dir, "talk.mp4"), "");
   const said = [...words(talk), ...words(talk, 60), { start: 113.2, end: 113.7, text: "okay" }];
-  const ctx = { paths: { media: () => dir }, projectSignal: () => new AbortController().signal,
-    repos: { transcripts: { get: () => ({ segments: [{ words: said }] }) } } } as never;
+  // A word was corrected since the recording was read: its transcript "trs" is gone, and "trs_fixed" took its place.
+  const library = (said: ReturnType<typeof words>) => ({ paths: { media: () => dir }, projectSignal: () => new AbortController().signal,
+    db: { prepare: () => ({ get: (id: string) => id === "trs_fixed" ? {} : undefined }) },
+    repos: { projects: { getMedia: () => ({ transcriptId: "trs_fixed" }) }, transcripts: { get: (id: string) => id === "trs_fixed" ? { segments: [{ words: said }] } : null } } }) as never;
   const media = { id: "med", kind: "video", hasAudio: true, path: "talk.mp4", duration: 120, transcriptId: "trs" } as MediaAsset;
-  const reading = await otherInputReader(ctx).classify("prj", media, [{ start: 61, end: 61.4 }, { start: 113.2, end: 113.7 }], [{ start: 114, end: 118 }, { start: 30, end: 31 }]);
+  const reading = await otherInputReader(library(said)).classify("prj", media, [{ start: 61, end: 61.4 }, { start: 113.2, end: 113.7 }], [{ start: 114, end: 118 }, { start: 30, end: 31 }]);
   expect(reading).toEqual({ available: true, words: [false, true], gaps: [[{ start: 116, end: 116.5 }], []] });
   // A recording whose words are on both inputs says nothing.
   const both = page([[1, 28]], [[31, 58]]);
   reads.page = () => both;
-  const shared = { ...media, id: "two", path: "two.mp4" } as MediaAsset;
+  const shared = { ...media, id: "two", path: "two.mp4", transcriptId: "trs_fixed" } as MediaAsset;
   writeFileSync(join(dir, "two.mp4"), "x");
   const twoPeople = [0, 60].flatMap(offset => [...words([[1, 28]], offset), ...words([[31, 58]], offset)]);
-  const other = { ...ctx as object, repos: { transcripts: { get: () => ({ segments: [{ words: twoPeople }] }) } } } as never;
-  expect((await otherInputReader(other).classify("prj", shared, [{ start: 35, end: 35.4 }], [])).available).toBe(false);
+  expect((await otherInputReader(library(twoPeople)).classify("prj", shared, [{ start: 35, end: 35.4 }], [])).available).toBe(false);
 });

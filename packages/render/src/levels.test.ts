@@ -3,7 +3,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { createProject, emptyTimeline, makeMediaClip, type Effect, type Project, type Timeline, type VolumeKeyframe } from "@scarlet/timeline";
+import { createProject, dipKeyframes, emptyTimeline, makeMediaClip, volumeDbAt, type Effect, type Project, type Timeline, type VolumeKeyframe } from "@scarlet/timeline";
 import { audioEffectDelay, effectFilters } from "./effects.js";
 import { runCapture, runFfmpeg, resolveFfmpeg } from "./exec.js";
 import { buildFilterGraph, levelFilters } from "./graph.js";
@@ -23,8 +23,27 @@ describe("the level filters", () => {
   it("move the level in dB on the clip's own clock, in short steps", () => {
     const [steps, volume] = levelFilters({ volume: 0.5, volumeKeyframes: dip }, 1.5);
     expect(steps).toBe("asetnsamples=n=256:p=0");
-    expect(volume).toMatch(/^volume='0\.5\*pow\(10,\(if\(lt\(\(t\+1\.5\),2\),/);
+    expect(volume).toMatch(/^volume='0\.5\*pow\(10,\(if\(lt\(\(t\+1\.5\),\d/);
     expect(volume).toMatch(/':eval=frame$/);
+  });
+
+  it("follow every dip of a song under a long talk, however many pauses it comes back up in", async () => {
+    // FFmpeg reads an expression about a hundred levels deep and refuses the rest. Sixty dips are 240 keyframes.
+    const talk = Array.from({ length: 60 }, (_, i) => ({ start: 1 + i * 4, end: 2.5 + i * 4 }));
+    const clip = makeMediaClip("music", 0, 250, 0);
+    const { keys } = dipKeyframes(clip, talk, { depth: -18, down: 0.3, up: 0.8 });
+    expect(keys).toHaveLength(240);
+    for (const from of [0, 100.5]) {
+      const { stdout } = await runCapture(resolveFfmpeg(), ["-v", "error", "-f", "lavfi", "-i", `aevalsrc=1:s=8000:d=${245 - from}`,
+        "-af", levelFilters({ volume: 1, volumeKeyframes: keys }, from).join(","), "-f", "f32le", "-"]);
+      const levels: number[] = [], wanted: number[] = [];
+      for (let block = 0; block * 1024 < stdout.length; block++) {
+        levels.push(20 * Math.log10(stdout.readFloatLE(block * 1024)));
+        wanted.push(volumeDbAt(keys, from + block * 256 / 8000));
+      }
+      expect(levels.length).toBeGreaterThan(4000);
+      expect(Math.max(...levels.map((level, i) => Math.abs(level - wanted[i]!)))).toBeLessThan(0.001);
+    }
   });
 });
 

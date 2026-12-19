@@ -181,7 +181,7 @@ impl HostRuntime {
             engine_lost: if self.cancel.is_cancelled() { true } else { body.engine_lost },
             ..body
         });
-        let carries_on = ack.as_ref().is_some_and(|ack| ack.session_carries_on == Some(true));
+        let carries_on = ack.as_ref().is_some_and(|ack| ack.session_carries_on == Some(true) || ack.state.as_deref() == Some("waiting_for_user"));
         let warm_secs = ack
             .as_ref()
             .and_then(|ack| ack.session_warm_until.as_deref())
@@ -204,6 +204,7 @@ impl HostRuntime {
         // A run the host cut short keeps its CLI session: the attempt that resumes it carries on there.
         // So does one whose completion never landed: the engine takes it for interrupted and resumes it.
         // So does one the engine handed to a later attempt, as a pause does, though the host never stopped it.
+        // So does one whose question is still open, though the host took the run for done: the answer carries on in it.
         // A completed project-edit session with `sessionWarmUntil` stays warm briefly for a follow-up request.
         // The folder's prune removes it if nothing ever does.
         let session_stays = !landed || interrupted || carries_on;
@@ -362,6 +363,11 @@ impl HostRuntime {
     /// the agent's model catalog in the background.
     pub(super) async fn run_task_attempt(&self, task: Task, cancel: CancellationToken, run: Option<Arc<RunningTask>>, on_quota: Option<runner::QuotaSink>) -> bool {
         log::info!("[host] task-started task={} kind={}", task.id, task.kind);
+        // Before the prompt is asked for, so that it says how the project is once the run can start.
+        tokio::select! {
+            _ = cancel.cancelled() => {}
+            _ = super::update::settled(&task.agent) => {}
+        }
         if cancel.is_cancelled() {
             self.complete_attempt(&task, "cancelled", None, Some("host shutting down".into()), run.as_ref()).await;
             return false;

@@ -6,12 +6,14 @@
 import { roundedCornersFilter } from "./alpha.js";
 import { escapeFilterPath } from "./filterPath.js";
 export { escapeFilterPath } from "./filterPath.js";
-import { fileInDirectory } from "./assetPath.js";
+import { fileInDirectory, missingInDirectory } from "./assetPath.js";
 import type { Effect } from "@scarlet/timeline";
 import { fnum } from "./exec.js";
+import { colorBalanceFilter } from "./colorBalance.js";
 import { gradeFilter, type GradeClock } from "./grade.js";
 import { voiceModelFile } from "./voiceModel.js";
 import { logConversionFromParams, logLutFile, type LogConversion } from "./logConversion.js";
+import { drawableLut } from "./lutFile.js";
 
 export type EffectKind = "video" | "audio";
 
@@ -22,8 +24,8 @@ export interface EffectContext {
   tempDir?: string;
   /** Playback clock for masks placed on the original recording. */
   gradeClock?: GradeClock;
-  /** Preserve the camera's original YUV samples outside a local grade, including superwhites. */
-  sourceYuv?: boolean;
+  /** Preserve the camera's original YUV samples outside a local grade, including superwhites. The layout they are stored in, if known. */
+  sourceYuv?: boolean | string;
   /** Optional extra trusted directories (such as library-wide style guides) where `.cube`/`.3dl` LUTs may live. */
   lutRoots?: readonly string[];
   /** Optional allocator for unique FFmpeg pad prefixes when an effect builds an internal split/overlay branch. */
@@ -32,6 +34,10 @@ export interface EffectContext {
   sampleRate?: number;
   /** Successive pictures have the same alpha, so a region can reuse its rounded edge. */
   constantAlpha?: boolean;
+  /** A photo: it takes the video's colours after its effects. */
+  still?: boolean;
+  /** An HDR picture that stays HDR, in ten bits, with no transparency of its own: on that, FFmpeg can lay a region right only in eight. */
+  tenBit?: boolean;
   warn: (message: string) => void;
 }
 
@@ -94,6 +100,17 @@ export function hasRevisedSound(effects: readonly Effect[] | undefined): boolean
   ));
 }
 
+/**
+ * Whether any enabled effect shifts colours and keeps their lightness: warmth, tint or a colour balance. In sections
+ * cached before `colorBalanceFilter`, FFmpeg's own filter had turned deep and bright colours grey. Cache keys say so,
+ * which sets those sections apart.
+ */
+export function hasColorBalance(effects: readonly Effect[] | undefined): boolean {
+  return (effects ?? []).some(({ enabled, type, params }) => enabled !== false && (
+    type === "colorBalance" ? params?.preserveLightness !== false && params?.pl !== false :
+      (type === "whiteBalance" || type === "color") && [params?.warmth, params?.temperature, params?.tint].some(v => num(v, 0) !== 0)));
+}
+
 /** Picture effects measured in the pixels of the picture they are given: a blur's reach, a block's size, a grain's dot. */
 const PIXEL_SIZED = new Set(["blur", "spotBlur", "pixelate", "sharpen", "grain", "videoDenoise"]);
 
@@ -111,6 +128,16 @@ export function hasPixelSizedEffect(effects: readonly Effect[] | undefined): boo
  * sharpening, a vignette or a flip works the same on an HDR picture.
  */
 const SDR_GRADES = new Set(["brightness", "contrast", "saturation", "exposure", "whiteBalance", "shadowsHighlights", "colorBalance", "color", "grade", "lut"]);
+
+/** Whether an effect changes a pixel by its own colour alone, unless a grade is limited to a part of the picture. */
+export function isTonal(type: string): boolean {
+  return SDR_GRADES.has(type);
+}
+
+/** Whether a clip's picture effects only ever change a pixel by its own colour, wherever it is and whatever is around it. */
+export function onlyColors(effects: readonly Effect[]): boolean {
+  return effects.every(({ type, params, enabled }) => enabled === false || effectKind(type) === "audio" || (isTonal(type) && !params.mask && !params.qualifier));
+}
 
 /** Whether any enabled effect is a grade or a look made for SDR pictures (`SDR_GRADES`). */
 export function hasSdrGrade(effects: readonly Effect[] | undefined): boolean {
@@ -225,9 +252,11 @@ interface NormalizedBox {
 
 /**
  * Parse a region box from `{ left, top, right, bottom }`, `{ x, y, width, height }`, or `{ box: [l, t, r, b] }`.
- * Accepts 0..1 fractions (preferred) and automatically scales 0..100 percent values when any coordinate > 1.
+ * Accepts 0..1 fractions (preferred) and automatically scales 0..100 percent values when any coordinate is over
+ * `fractionsTo`, what two fractions can add up to (`x + width`): a region that ends a little past the picture's edge
+ * ends at the edge.
  */
-function parseRegionBox(p: Record<string, unknown>): NormalizedBox | undefined {
+function parseRegionBox(p: Record<string, unknown>, fractionsTo = 2): NormalizedBox | undefined {
   let left: number | undefined;
   let top: number | undefined;
   let right: number | undefined;
@@ -252,7 +281,7 @@ function parseRegionBox(p: Record<string, unknown>): NormalizedBox | undefined {
   }
   if (left === undefined || top === undefined || right === undefined || bottom === undefined) return undefined;
   const maxVal = Math.max(Math.abs(left), Math.abs(top), Math.abs(right), Math.abs(bottom));
-  const scale = maxVal > 1 && maxVal <= 100 ? 1 / 100 : 1;
+  const scale = maxVal > fractionsTo && maxVal <= fractionsTo * 100 ? 1 / 100 : 1;
   const l = clamp(left * scale, 0, 0.99);
   const t = clamp(top * scale, 0, 0.99);
   const r = clamp(right * scale, 0, 1);
@@ -261,6 +290,26 @@ function parseRegionBox(p: Record<string, unknown>): NormalizedBox | undefined {
   return { left: l, top: t, right: r, bottom: b };
 }
 
+/**
+ * Whether any enabled effect has a region that was drawn wrong in sections cached before it was fixed: one that ends
+ * past the picture's edge was read at a hundredth of its size, or as the last corner. Cache keys say so, which sets
+ * those sections apart from the ones cached then.
+ */
+export function hasRevisedRegion(effects: readonly Effect[] | undefined): boolean {
+  return (effects ?? []).some(e => e.enabled !== false && (e.type === "spotBlur" || e.type === "pixelate") &&
+    JSON.stringify(parseRegionBox(e.params ?? {})) !== JSON.stringify(parseRegionBox(e.params ?? {}, 1)));
+}
+
+/**
+ * Cut a picture into blocks: made small enough for a pixel to stand for each of them and then as large as it was, across and after that
+ * down. How large that was is in the shape of its pixels (`sar`), which one step across or down changes by as much as the picture.
+ * `scale2ref` reads it from a copy of the picture, and what then becomes of the copy (`nullsink`) is to FFmpeg 7 an output of its own.
+ * It could wait for that one for ever, crash, or end after a few pictures as if all went well.
+ */
+const inBlocks = (size: number) => "setsar=1," +
+  `scale=w='max(2,trunc(iw/${size}))':h=ih:flags=area,scale=w='round(iw*sar)':h=ih:flags=neighbor,setsar=1,` +
+  `scale=w=iw:h='max(2,trunc(ih/${size}))':flags=area,scale=w=iw:h='round(ih/sar)':flags=neighbor,setsar=1`;
+
 function buildRegionCensor(
   box: NormalizedBox,
   mode: "blur" | "pixelate",
@@ -268,34 +317,67 @@ function buildRegionCensor(
   ctx: EffectContext,
 ): string {
   const tag = ctx.nextLabel!("sb");
-  const cw = box.right - box.left;
-  const ch = box.bottom - box.top;
   const bxCrop = `trunc(iw*${fnum(box.left)}/2)*2`;
   const byCrop = `trunc(ih*${fnum(box.top)}/2)*2`;
-  const bwCrop = `max(2,min(iw-${bxCrop},trunc(iw*${fnum(cw)}/2)*2))`;
-  const bhCrop = `max(2,min(ih-${byCrop},trunc(ih*${fnum(ch)}/2)*2))`;
+  // Where it ends is rounded as where it starts is. Rounding its size as well left the last two columns or rows of the
+  // picture sharp under a region that ends at the picture's edge.
+  // There, an odd one takes the last of them too, which `exact` keeps.
+  const bwCrop = box.right === 1 ? `iw-${bxCrop}` : `max(2,trunc(iw*${fnum(box.right)}/2)*2-${bxCrop})`;
+  const bhCrop = box.bottom === 1 ? `ih-${byCrop}` : `max(2,trunc(ih*${fnum(box.bottom)}/2)*2-${byCrop})`;
   const ox = `trunc(W*${fnum(box.left)}/2)*2`;
   const oy = `trunc(H*${fnum(box.top)}/2)*2`;
   const cr = clamp(pick(p, ["cornerRadius", "radius"], 0), 0, 0.5);
-  const roundSuffix = cr > 0 ? `,format=yuva420p,${roundedCornersFilter(cr, ctx.constantAlpha ? tag + "round" : undefined)}` : "";
+  const round = cr > 0 ? `,format=yuva420p${ctx.tenBit ? "10le" : ""},${roundedCornersFilter(cr, ctx.constantAlpha ? tag + "round" : undefined, ctx.tenBit)}` : "";
+  // Left to itself, FFmpeg lays the region back in 8-bit 4:2:0. That takes the finer steps of the whole HDR picture, and
+  // halves a photo's colours before they are converted, which roughens its coloured edges. Only the region is drawn that way.
+  const photo = ctx.still && !ctx.tenBit;
+  const start = photo ? ",scale=iw:ih,format=yuva420p" : "";
+  const layout = ctx.tenBit ? ":format=yuv420p10" : photo ? ":format=yuv444" : "";
   if (mode === "pixelate") {
     const block = Math.round(clamp(pick(p, ["blockSize", "size", "amount", "strength"], 16), 2, 128));
     return [
       `split[${tag}a][${tag}b]`,
-      `[${tag}b]crop=w='${bwCrop}':h='${bhCrop}':x='${bxCrop}':y='${byCrop}',split[${tag}p][${tag}r]`,
-      `[${tag}p]scale=w='max(2,trunc(iw/${block}))':h='max(2,trunc(ih/${block}))':flags=area[${tag}s]`,
-      `[${tag}s][${tag}r]scale2ref=w=iw:h=ih:flags=neighbor[${tag}px][${tag}d]`,
-      `[${tag}d]nullsink`,
-      `[${tag}px]setsar=1${roundSuffix}[${tag}c]`,
-      `[${tag}a][${tag}c]overlay=x='${ox}':y='${oy}'`,
+      `[${tag}b]crop=w='${bwCrop}':h='${bhCrop}':x='${bxCrop}':y='${byCrop}':exact=1${start},${inBlocks(block)}${round}[${tag}c]`,
+      `[${tag}a][${tag}c]overlay=x='${ox}':y='${oy}'${layout}`,
     ].join(";");
   }
   const sigma = clamp(pick(p, ["sigma", "strength", "amount"], 20), 0.5, 256);
   return [
     `split[${tag}a][${tag}b]`,
-    `[${tag}b]crop=w='${bwCrop}':h='${bhCrop}':x='${bxCrop}':y='${byCrop}',gblur=sigma=${fnum(sigma)}:steps=2${roundSuffix}[${tag}c]`,
-    `[${tag}a][${tag}c]overlay=x='${ox}':y='${oy}'`,
+    `[${tag}b]crop=w='${bwCrop}':h='${bhCrop}':x='${bxCrop}':y='${byCrop}':exact=1${start},gblur=sigma=${fnum(sigma)}:steps=2${round}[${tag}c]`,
+    `[${tag}a][${tag}c]overlay=x='${ox}':y='${oy}'${layout}`,
   ].join(";");
+}
+
+/** Part of a picture to blur or cut into blocks: its place and size in whole pixels, how far it is blurred across and down, how much further its
+ * colours are, how often, how much of the result to use, the part's corner radius, and the size of the blocks instead of a blur. */
+export type BlurredPart = [x: number, y: number, w: number, h: number, across: number, down: number, spread: number, passes: number,
+  amount: number, corner: number, block: number];
+
+/** Whether an effect is one of those `blurredParts` knows. */
+export const isBlur = (type: string) => type === "blur" || type === "spotBlur" || type === "pixelate";
+
+/** What the blur effects below do to an upright picture of this size, in order, for the GPU helper. Undefined when one has no valid region. */
+export function blurredParts(effects: readonly Effect[], width: number, height: number): BlurredPart[] | undefined {
+  const parts: BlurredPart[] = [], fraction = (n: number) => Number(fnum(n));
+  for (const { type, params } of effects) {
+    const p = params ?? {}, box = type === "blur" ? undefined : parseRegionBox(p);
+    if (type === "spotBlur" && !box) return;
+    // As `buildRegionCensor` crops it. Without a region it is the whole picture.
+    const across = (at: number, side: number) => Math.trunc(side * fraction(at) / 2) * 2;
+    const reach = (from: number, to: number, side: number) => Math.min(side - from, to === 1 ? side : Math.max(2, across(to, side) - from));
+    const [x, y] = box ? [across(box.left, width), across(box.top, height)] : [0, 0];
+    const [w, h] = box ? [reach(x, box.right, width), reach(y, box.bottom, height)] : [width, height];
+    const corner = box ? clamp(pick(p, ["cornerRadius", "radius"], 0), 0, .5) * Math.min(w!, h!) : 0;
+    if (type === "pixelate" || p.mode === "pixelate" || p.mode === "mosaic") {
+      parts.push([x!, y!, w!, h!, 0, 0, 1, 0, 1, corner, Math.round(clamp(pick(p, ["blockSize", "size", "amount", "strength"], 16), 2, 128))]);
+    } else {
+      const sigma = box ? clamp(pick(p, ["sigma", "strength", "amount"], 20), .5, 256) : clamp(pick(p, ["sigma", "amount", "radius"], 5), .1, 1024);
+      // FFmpeg blurs a recording's colours as far in their own pixels, of which there are half as many.
+      parts.push([x!, y!, w!, h!, sigma, sigma, 2, box ? 2 : 1, 1, corner, 0]);
+    }
+  }
+  return parts;
 }
 
 // ---------------------------------------------------------------------------
@@ -326,23 +408,22 @@ registerStaticVideo("spotBlur", (p, ctx) => {
 registerStaticVideo("pixelate", (p, ctx) => {
   const box = parseRegionBox(p);
   if (box) return buildRegionCensor(box, "pixelate", p, ctx);
-  const tag = ctx.nextLabel!("px");
-  const block = Math.round(clamp(pick(p, ["blockSize", "size", "amount", "strength"], 16), 2, 128));
-  return [
-    `split[${tag}p][${tag}r]`,
-    `[${tag}p]scale=w='max(2,trunc(iw/${block}))':h='max(2,trunc(ih/${block}))':flags=area[${tag}s]`,
-    `[${tag}s][${tag}r]scale2ref=w=iw:h=ih:flags=neighbor[${tag}o][${tag}d]`,
-    `[${tag}d]nullsink`,
-    `[${tag}o]setsar=1`,
-  ].join(";");
+  return inBlocks(Math.round(clamp(pick(p, ["blockSize", "size", "amount", "strength"], 16), 2, 128)));
 });
 
 /** flip { horizontal?: boolean, vertical?: boolean } — mirrors horizontally by default when neither axis is named. */
-registerStaticVideo("flip", (p) => {
+function flipAxes(p: Record<string, unknown>): [horizontal: boolean, vertical: boolean] {
   const hasH = p.horizontal !== undefined || p.x !== undefined;
   const hasV = p.vertical !== undefined || p.y !== undefined;
-  const h = hasH ? Boolean(p.horizontal ?? p.x) : !hasV;
-  const v = hasV ? Boolean(p.vertical ?? p.y) : false;
+  return [hasH ? Boolean(p.horizontal ?? p.x) : !hasV, hasV ? Boolean(p.vertical ?? p.y) : false];
+}
+
+/** Whether a clip's flips, all taken together, leave its picture mirrored sideways and upside down. */
+export const flippedBy = (effects: readonly Effect[]) => effects.filter(({ type, enabled }) => type === "flip" && enabled !== false)
+  .map(({ params }) => flipAxes(params ?? {})).reduce(([x, y], [h, v]) => [x !== h, y !== v] as const, [false, false] as const);
+
+registerStaticVideo("flip", (p) => {
+  const [h, v] = flipAxes(p);
   const out: string[] = [];
   if (h) out.push("hflip");
   if (v) out.push("vflip");
@@ -397,6 +478,39 @@ export function resolveLutFile(file: string, mediaRoot: string, lutRoots?: reado
   return undefined;
 }
 
+/** The file a `lut` effect names. */
+export function lutName(params: Record<string, unknown>): string | undefined {
+  return typeof params.file === "string" ? params.file : typeof params.path === "string" ? params.path : undefined;
+}
+
+/**
+ * The file FFmpeg draws a `lut` effect from. Null, with a warning, for one that was deleted or holds no LUT: its clip
+ * plays without it. Undefined for a name that leaves the trusted folders, which is refused.
+ */
+function lutToDraw(name: string, { mediaRoot, lutRoots = [], warn }: EffectContext): string | null | undefined {
+  const file = resolveLutFile(name, mediaRoot, lutRoots);
+  if (file) {
+    const drawn = drawableLut(file);
+    if (!drawn) warn("lut effect whose file holds no LUT ignored");
+    return drawn ?? null;
+  }
+  const missing = [mediaRoot, ...lutRoots].map(root => missingInDirectory(root, name));
+  if (!missing.includes(true) || missing.includes(false)) return undefined;
+  warn("lut effect whose file was deleted ignored");
+  return null;
+}
+
+/**
+ * A clip's effects without the LUTs it plays without (`lutToDraw`), so nothing else about its picture counts on them:
+ * Log footage whose camera LUT was deleted is converted as footage without one is.
+ */
+export function playedEffects(effects: Effect[], ctx: EffectContext): Effect[] {
+  return effects.filter(e => {
+    const name = e.type === "lut" && e.enabled !== false ? lutName(e.params) : undefined;
+    return !name || lutToDraw(name, ctx) !== null;
+  });
+}
+
 function exposureFilter(exposure: number, black = 0): string | undefined {
   const e = clamp(exposure, -3, 3);
   const b = clamp(black, -1, 1);
@@ -404,7 +518,7 @@ function exposureFilter(exposure: number, black = 0): string | undefined {
   return `exposure=exposure=${fnum(e)}${Math.abs(b) >= 1e-4 ? `:black=${fnum(b)}` : ""}`;
 }
 
-function whiteBalanceFilters(warmth: number, tint: number, kelvin?: number): string[] {
+function whiteBalanceFilters(warmth: number, tint: number, kelvin: number | undefined, ctx: EffectContext): string[] {
   const out: string[] = [];
   if (kelvin !== undefined && Number.isFinite(kelvin)) {
     const k = clamp(kelvin, 1000, 40000);
@@ -418,18 +532,8 @@ function whiteBalanceFilters(warmth: number, tint: number, kelvin?: number): str
     const g = clamp(-t * 0.28, -1, 1);
     const b = clamp(-w * 0.28 + t * 0.14, -1, 1);
     const edge = 0.75;
-    out.push([
-      `colorbalance=rs=${fnum(r * edge)}`,
-      `gs=${fnum(g * edge)}`,
-      `bs=${fnum(b * edge)}`,
-      `rm=${fnum(r)}`,
-      `gm=${fnum(g)}`,
-      `bm=${fnum(b)}`,
-      `rh=${fnum(r * edge)}`,
-      `gh=${fnum(g * edge)}`,
-      `bh=${fnum(b * edge)}`,
-      "pl=true",
-    ].join(":"));
+    const ends = [r * edge, g * edge, b * edge] as const;
+    out.push(colorBalanceFilter({ shadows: ends, midtones: [r, g, b], highlights: ends }, ctx));
   }
   return out;
 }
@@ -464,11 +568,12 @@ registerStaticVideo("grade", gradeFilter);
 registerStaticVideo("exposure", (p) => exposureFilter(pick(p, ["exposure", "value", "amount"], 0), pick(p, ["black"], 0)));
 
 /** whiteBalance { warmth | temperature (-1..1), tint (-1..1), kelvin (1000..40000, 6500 neutral) } */
-registerStaticVideo("whiteBalance", (p) => {
+registerStaticVideo("whiteBalance", (p, ctx) => {
   const filters = whiteBalanceFilters(
     pick(p, ["warmth", "temperature"], 0),
     pick(p, ["tint"], 0),
     p.kelvin !== undefined ? num(p.kelvin, 6500) : undefined,
+    ctx,
   );
   return filters.length ? filters : undefined;
 });
@@ -484,7 +589,7 @@ registerStaticVideo("shadowsHighlights", (p) =>
 );
 
 /** colorBalance { rs, gs, bs, rm, gm, bm, rh, gh, bh (-1..1) | shadows/midtones/highlights [r,g,b], preserveLightness } */
-registerStaticVideo("colorBalance", (p) => {
+registerStaticVideo("colorBalance", (p, ctx) => {
   const s = rgbTriple(p.shadows);
   const m = rgbTriple(p.midtones);
   const h = rgbTriple(p.highlights);
@@ -498,15 +603,17 @@ registerStaticVideo("colorBalance", (p) => {
   const gh = clamp(h ? h[1] : pick(p, ["gh"], 0), -1, 1);
   const bh = clamp(h ? h[2] : pick(p, ["bh"], 0), -1, 1);
   if ([rs, gs, bs, rm, gm, bm, rh, gh, bh].every(v => Math.abs(v) < 1e-4)) return undefined;
-  const pl = p.preserveLightness === false || p.pl === false ? "false" : "true";
-  return `colorbalance=rs=${fnum(rs)}:gs=${fnum(gs)}:bs=${fnum(bs)}:rm=${fnum(rm)}:gm=${fnum(gm)}:bm=${fnum(bm)}:rh=${fnum(rh)}:gh=${fnum(gh)}:bh=${fnum(bh)}:pl=${pl}`;
+  if (p.preserveLightness !== false && p.pl !== false) {
+    return colorBalanceFilter({ shadows: [rs, gs, bs], midtones: [rm, gm, bm], highlights: [rh, gh, bh] }, ctx);
+  }
+  return `colorbalance=rs=${fnum(rs)}:gs=${fnum(gs)}:bs=${fnum(bs)}:rm=${fnum(rm)}:gm=${fnum(gm)}:bm=${fnum(bm)}:rh=${fnum(rh)}:gh=${fnum(gh)}:bh=${fnum(bh)}`;
 });
 
 /**
  * color { brightness, contrast, saturation, gamma, exposure, black, warmth/temperature, kelvin, tint, shadows, highlights, blacks, whites }
  * Keeps the single `eq=...` pass when only eq parameters are given, and composes exposure, curves, eq, and white balance cleanly when extended grading params are present.
  */
-registerStaticVideo("color", (p) => {
+registerStaticVideo("color", (p, ctx) => {
   const hasExtended = ["exposure", "black", "warmth", "temperature", "kelvin", "tint", "shadows", "highlights", "blacks", "whites"]
     .some(k => p[k] !== undefined);
   const brightness = clamp(pick(p, ["brightness"], 0), -1, 1);
@@ -532,6 +639,7 @@ registerStaticVideo("color", (p) => {
     pick(p, ["warmth", "temperature"], 0),
     pick(p, ["tint"], 0),
     p.kelvin !== undefined ? num(p.kelvin, 6500) : undefined,
+    ctx,
   ));
   return filters.length ? filters : eq;
 });
@@ -543,7 +651,7 @@ const lutInterpolations = new Set(["nearest", "trilinear", "tetrahedral", "pyram
 
 /** lut { file } (.cube/.3dl, relative to mediaRoot or a trusted style guide root), { interp } optional */
 registerStaticVideo("lut", (p, ctx) => {
-  const file = typeof p.file === "string" ? p.file : typeof p.path === "string" ? p.path : undefined;
+  const file = lutName(p);
   if (!file) {
     ctx.warn('lut effect without a "file" parameter ignored');
     return undefined;
@@ -552,15 +660,19 @@ registerStaticVideo("lut", (p, ctx) => {
   if (mode !== undefined && !(typeof mode === "string" && lutInterpolations.has(mode))) {
     throw new Error("Invalid LUT interpolation");
   }
-  const abs = resolveLutFile(file, ctx.mediaRoot, ctx.lutRoots);
+  const abs = lutToDraw(file, ctx);
+  if (abs === null) return undefined;
   if (!abs) throw new Error("LUT file must be a file inside the project media or style guides directory");
   const interp = mode === undefined ? "" : `:interp=${mode}`;
   return `lut3d=file=${escapeFilterPath(abs)}${interp}`;
 });
 
-/** The filter that converts a Log picture to ordinary BT.709 colour (`logConversion.ts`). */
+/**
+ * What converts a Log picture to ordinary BT.709 colour (`logConversion.ts`). The table is applied in RGB. From there
+ * FFmpeg would go back to the camera's own matrix, often the wider BT.2020, in a video that says it is BT.709.
+ */
 export function logConversionFilters(conversion: LogConversion | undefined): string[] {
-  return conversion ? [`lut3d=file=${escapeFilterPath(logLutFile(conversion))}:interp=tetrahedral`] : [];
+  return conversion ? [`lut3d=file=${escapeFilterPath(logLutFile(conversion))}:interp=tetrahedral`, "setparams=colorspace=bt709"] : [];
 }
 
 /**

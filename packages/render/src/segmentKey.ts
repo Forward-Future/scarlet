@@ -4,24 +4,30 @@
 import { createHash } from "node:crypto";
 import { statSync } from "node:fs";
 import path from "node:path";
-import { mediaSourceWindow, pictureOrder, previewPixelHeight, sha256, SOURCE_PREVIEW_SECONDS, stableStringify } from "@scarlet/timeline";
-import type { Clip, MediaAsset, Project, Timeline, TimeRange, Track, TransitionPlan } from "@scarlet/timeline";
-import { audioEffectDelay, effectKind, hasPixelSizedEffect, hasRevisedSound, resolveLutFile } from "./effects.js";
+import { clipEnd, isBlankCaption, mediaSourceWindow, pictureOrder, previewPixelHeight, sha256, SOURCE_PREVIEW_SECONDS, stableStringify } from "@scarlet/timeline";
+import type { Clip, MediaAsset, MediaClip, Project, Timeline, TimeRange, Track, TransitionPlan } from "@scarlet/timeline";
+import { audioEffectDelay, effectKind, hasColorBalance, hasPixelSizedEffect, hasRevisedRegion, hasRevisedSound, lutName } from "./effects.js";
 import { captionCues } from "./captionCues.js";
-import { captionRendererKind } from "./chromeCaptions.js";
-import { resolveFontFile, resolveWebFontFile, type CaptionFontWeight, type FontOptions } from "./fonts.js";
-import { clipSoundContext, delayedMixClock, samplePlacement, sectionSoundKey, sourceSampleOverride, usesRampAudio } from "./masterSound.js";
+import { captionFixes, captionRendererKind } from "./chromeCaptions.js";
+import { familyFiles, resolveFontFile, resolveWebFontFile, type CaptionFontWeight, type FontOptions } from "./fonts.js";
+import { clipSoundContext, clipSoundRevision, delayedMixClock, samplePlacement, sectionSoundKey, sourceSampleOverride } from "./masterSound.js";
+import { usesRampAudio } from "./stretchedSound.js";
 import { toneMapRevision } from "./hdr.js";
 import { renderSourceHash } from "./graphicKey.js";
 import { clipLogConversion, LOG_CONVERSION_REVISION } from "./logConversion.js";
 import { fnum } from "./exec.js";
-import { FRAME_CLOCKED, clipPlacement, endsJustPastFrame, endsWithinFrameSlack, fillsFrames, hasAnimatedTransform, holdsFrame, holdsSample, needsTrimTail, previewCopyHeight, proxyHeightForClip, usesExtendedMotion, videoClockStart, wholeFrameShift } from "./graphTransform.js";
-import { sectionPictureClock } from "./graphOptimize.js";
+import { FRAME_CLOCKED, clipPlacement, endsAtCut, endsJustPastFrame, endsWithinFrameSlack, fadeOutLead, fillsFrames, hasAnimatedTransform, holdsFrame, holdsSample, needsTrimTail, offGrid, previewCopyHeight, proxyHeightForClip, ramps, stopsShort, usesExtendedMotion, videoClockStart, wholeFrameShift, type Placement } from "./graphTransform.js";
+import { heldPictures, readPastEnd, sectionPictureClock, startsBetween } from "./graphOptimize.js";
+import { lutStamp, usesLook } from "./nativeLooks.js";
+import { blackBackground, nativeBlend, nativeMoves, nativeShape } from "./nativePlan.js";
+import { readsOnScreen, sameRate } from "./pictureSeek.js";
 import { isMovingAsset, isStillAsset } from "./probe.js";
 import { outputSize, type RenderQuality } from "./render.js";
 import { motionsIn, planTransitions, type TransitionMotion } from "./transitions.js";
+import { webmAlpha, type transitionPackStamps } from "./webmAlpha.js";
 
-export const RENDER_REVISION = 5;
+/** 6: every section is drawn and labelled in one colour space. A section from before can't join one from after. */
+export const RENDER_REVISION = 6;
 export const PROXY_CLOCK_REVISION = 3;
 export const DELIVERY_AUDIO_REVISION = 7;
 /** Historical source fingerprints used only to verify interrupted jobs before rendering them again. */
@@ -30,6 +36,8 @@ export const TRANSITION_RENDER_REVISION = 3;
 export const SMOOTH_TRANSFORM_REVISION = 1;
 export const CAPTION_RENDER_REVISION = 1;
 export const MOTION_TRANSFORM_REVISION = 2;
+/** Captions, blend modes, color tables, shapes, transitions, plain colors, blurs and speed ramps drawn by the native worker. */
+const NATIVE_LAYERS_REVISION = "native-layers-1";
 
 export interface SegmentKeyOptions {
   quality: RenderQuality;
@@ -49,14 +57,32 @@ export interface SegmentKeyOptions {
   previousTrimTail?: boolean;
   /** Verify a queued job from before generated graphic holds covered their final tick. */
   previousGraphicHold?: boolean;
+  /** Verify a queued job from before every clip held its last picture to its end. */
+  previousHeldEnd?: boolean;
+  /** Verify a queued job from before every section was drawn and labelled in one colour space. */
+  previousSectionColor?: boolean;
+  /** Verify a queued job from before a recording that stands still showed what is on screen. */
+  previousOnScreen?: boolean;
+  /** Verify a queued job from before every picture left in the video's colours, whatever it is stored in (`recordingColors`). */
+  previousColors?: boolean;
   /** A whole program is split into picture sections after this fingerprint is taken. */
   assembled?: boolean;
   /** Verify interrupted jobs from before ramp audio was aligned by sample. */
   previousRampAudio?: boolean;
+  /** Verify a queued job from the last version before `clipSoundRevision`. Its keys said nothing either of the pictures put
+   * right with it: captions left out or drawn anew, a fade longer than its clip, a region past the picture's edge, a
+   * see-through WebM and a photo read whole. */
+  previousClipSound?: boolean;
   /** Keep proxy-eligible previews separate from renders which require original pictures. */
   allowProxy?: boolean;
   /** Caption renderer used for caption tracks in this segment. */
   captionRenderer?: "chrome" | "drawtext";
+  /** The cut's LUT files (`lutFileStamps`): Log footage whose own LUT was deleted, or holds none, is converted as if it had none. */
+  luts?: ReturnType<typeof lutFileStamps>;
+  /** The transition packs whose file is a see-through WebM (`webmAlphaPacks`). */
+  webmPacks?: readonly string[];
+  /** The transition packs' files (`transitionPackStamps`), for the parts each one plays in. */
+  packs?: ReturnType<typeof transitionPackStamps>;
 }
 
 export interface SegmentInfo {
@@ -107,18 +133,64 @@ function mediaFingerprint(asset: MediaAsset | undefined, format: SegmentKeyOptio
     ...(format.pictureOnly || asset.audioTrack === undefined ? {} : { audioTrack: asset.audioTrack }),
     sourceAlpha: format.pictureOnly || format.allowProxy ? asset.hasAlpha : undefined,
     proxyGeometry: format.allowProxy ? [asset.width, asset.height, asset.fps, asset.previewClock] : undefined,
+    // A photo kept in tiles was drawn as one of them, and a turned one could hide a clip it doesn't cover, until each
+    // was read at its whole size, as shown. Absent for every other picture, so their keys stay as they were.
+    photoSize: !format.previousClipSound && (asset.still?.tiled || asset.still?.turned) ? [asset.width, asset.height] : undefined,
     // An HDR source depends on the colour conversion revision. Absent for every other source, so their keys stay as they were.
     sdr: asset.color?.hdr ? toneMapRevision(asset.color.hdr) : undefined,
     sdrLook: asset.color?.hdr ? asset.color.sdrLook : undefined,
+    // A photo, and a recording that is stored in other colours than the video's, used to keep them in its section.
+    ...(!format.previousColors && !asset.color?.hdr && !asset.color?.log && (isStillAsset(asset) || asset.color?.range || asset.color?.matrix) && { videoColors: 1 }),
     // Recheck 12-bit ProRes frame tags even when a conversion LUT or a bypass handles the camera signal.
     ...(asset.color?.bitDepth === 12 && { yuv444Tags: 1 }),
+    // A see-through WebM was drawn solid. Absent for every other source, as above.
+    seeThrough: (!format.previousClipSound && webmAlpha(asset)) || undefined,
   };
+}
+
+/** The longest stretch of a preview drawn in one pass. */
+export const RUN_SECONDS = 40;
+
+/**
+ * Where a clip sat when a pass that began with it drew this section of a preview, or undefined when that is no different.
+ * A pass draws several sections, and read from its own start a clip can be a picture short where a read from the section's
+ * start isn't. One played backwards is read from where the pass ends. Its length, and that of a clip from a file whose
+ * first picture comes late, was counted from the first picture read (`readPastEnd`), so while it runs on it wasn't short.
+ */
+function passPlacement(clip: Clip, asset: MediaAsset | undefined, range: TimeRange, p: Placement, fps: number): Placement | undefined {
+  const back = clip.kind === "media" && !!clip.reverse, late = (asset?.previewClock?.videoStart ?? 0) > 0;
+  const starts = p.local0 <= 1e-6, runsOn = p.local0 + p.vis < p.clipDur - 1e-6;
+  if (starts ? !back || !runsOn : runsOn && (back || late)) return undefined;
+  const start = Math.floor(clip.timelineIn * fps + 1e-6) / fps, end = back ? clipEnd(clip) : range.end;
+  return end - start <= RUN_SECONDS + 1e-6 ? clipPlacement(clip, { start, end }, 0) : undefined;
+}
+
+/**
+ * What a picture clock (`sectionPictureClock`) says of the pictures in one section, to the microsecond as the graph writes
+ * it: which are read, from where on it can show them, and where they fall on its frames. An edit leaves every clip after
+ * it a hair from where it was, and a cut gives the rest of its take a new start. Neither changes a picture further on, and
+ * all of those were drawn again. Fades and moving effects run on the clip's own time, which `videoStart` says.
+ */
+function clockKey({ rate, start, end, ...clock }: NonNullable<ReturnType<typeof sectionPictureClock>>, fps: number) {
+  const first = clock.minStart ?? clock.origin;
+  const place = clock.origin === undefined ? clock.graphicOffset ?? clock.offset ?? clock.clipOffset! + clock.segmentShift! : clock.shift / fps - clock.origin / rate;
+  return { rate, start, end, first: first !== undefined && first > start ? first : undefined, whole: clock.origin !== undefined || undefined, place: fnum(place) };
+}
+
+/** A clip's keyframes at the times the graph writes. Those of a take that a transition carries on count from its join,
+ * which each edit before it leaves a hair from where it was. */
+function keyedTimes(clip: Pick<MediaClip, "keyframes" | "speedKeyframes" | "volumeKeyframes">) {
+  const written = (keys?: readonly { time: number }[]) => keys?.map(key => ({ ...key, time: fnum(key.time) }));
+  return { keyframes: written(clip.keyframes), speedKeyframes: written(clip.speedKeyframes), volumeKeyframes: written(clip.volumeKeyframes) };
 }
 
 /** Fingerprint times at the precision passed to FFmpeg. Include sample offsets
  * separately: adelay rounds to samples before formatting its argument. */
-function segmentClip(clip: Clip, range: TimeRange, media: Map<string, MediaAsset>, settings: Project["settings"], track: Pick<Track, "kind" | "hidden" | "muted" | "effects">, format: SegmentKeyOptions,
+function segmentClip(clip: Clip, range: TimeRange, media: Map<string, MediaAsset>, settings: Project["settings"], track: Pick<Track, "kind" | "hidden" | "muted" | "effects">, tracks: readonly Track[], format: SegmentKeyOptions,
   motions?: readonly TransitionMotion[], chromeCaptions = false) {
+  // A caption with no text used to be drawn as its empty box. Left out, it sets its sections apart from the ones cached
+  // then. An export that an update interrupted is still checked by the key it was queued with, which had it.
+  if (isBlankCaption(clip) && !format.previousGraphicHold && !format.previousClipSound) return undefined;
   const samples = clip.kind === "media" && !format.pictureOnly && !format.previousMix
     ? samplePlacement(clip, range, settings.sampleRate) : undefined;
   const p = clipPlacement(clip, range, 0.5 / settings.sampleRate) ?? samples;
@@ -126,14 +198,17 @@ function segmentClip(clip: Clip, range: TimeRange, media: Map<string, MediaAsset
   const audio = format.previousMix ? p : samples;
   // A transition's movement in this section, on the section's own clock. Absent for every clip none moves, so their
   // part of the key is as it was.
-  // Two movements were drawn wrong, and saying so on them sets just their sections apart from the ones cached then,
+  // Three movements were drawn wrong, and saying so on them sets just their sections apart from the ones cached then,
   // with every other transition's as they were. A dip that began before its section moved its footage or colour a
   // tick early from there to the section's end, which on a clock that counts frames is a frame, with nothing on the
   // last one. A luma matte pack made a see-through picture solid inside its matte, and where the join was inside
-  // the section it gave the clip after the join the wrong matte.
+  // the section it gave the clip after the join the wrong matte. A see-through pack from a WebM was drawn solid.
+  // A pack's file is said too: it can be deleted, or get here after the section was cached.
   const moving = motionsIn(motions, range.start, range.end).map(m => ({ ...m, start: fnum(m.start), end: fnum(m.end),
     ...(m.type === "dip" && Number(fnum(m.start)) < 0 && (clip.kind === "media" || clip.kind === "color") ? { wholeTicks: true } : {}),
-    ...(m.type === "pack" && m.packMode === "luma" && m.role === "in" && clip.kind === "media" ? { ownMatte: true } : {}) }));
+    ...(m.type === "pack" && m.packMode === "luma" && m.role === "in" && clip.kind === "media" ? { ownMatte: true } : {}),
+    ...(m.type === "pack" && m.packMode === "alpha" && m.packId && !format.previousClipSound && format.webmPacks?.includes(m.packId) ? { seeThrough: true } : {}),
+    ...(m.type === "pack" && !format.previousClipSound && !format.previousSectionColor ? { file: format.packs?.find(([id]) => id === m.packId)?.[1] } : {}) }));
   const motion = moving.length ? moving : undefined;
   const source = clip.kind === "media" ? media.get(clip.mediaId) : undefined;
   const still = !!source && isStillAsset(source);
@@ -144,7 +219,16 @@ function segmentClip(clip: Clip, range: TimeRange, media: Map<string, MediaAsset
   // of sound that is heard, from a file that has some.
   const heard = clip.kind === "media" && !freeze && !format.pictureOnly && !track.muted && clip.volume > 0 && !!source && !still &&
     (source.kind === "audio" || source.hasAudio !== false) && !!audioWin && holdsSample(audioWin.duration, settings.sampleRate);
-  if (track.kind !== "audio" && !holdsFrame(p, settings.fps, still || freeze) && !heard) return undefined;
+  const redrawn = !format.previousHeldEnd && !format.previousClipSound && track.kind === "video" && !track.hidden;
+  // An export draws its sections one at a time.
+  const pass = redrawn && format.quality === "preview" && !format.assembled ? passPlacement(clip, source, range, p, settings.fps) : undefined;
+  const placements = pass ? [p, pass] : [p];
+  // A photo, a held frame or a colour card used to stop a frame short of some cuts. Saying so sets just those sections
+  // apart. A whole program is split after it is keyed, and a section can start anywhere in the clip.
+  const standing = redrawn && (still || freeze || clip.kind === "color");
+  const atCut = standing && endsAtCut(clip, tracks, settings.fps);
+  const short = standing && (placements.some(at => stopsShort(at, settings.fps, atCut, clip.kind === "color")) || (format.assembled && atCut && offGrid((p.pos + p.vis) * settings.fps)));
+  if (track.kind !== "audio" && !holdsFrame(p, settings.fps, (still || freeze) && !atCut) && !heard) return undefined;
   const { id: _id, label: _label, timelineIn, ...rest } = clip;
   const placement = { start: fnum(p.pos), end: fnum(p.pos + p.vis), duration: fnum(p.vis) };
   if (rest.kind !== "media") {
@@ -159,7 +243,7 @@ function segmentClip(clip: Clip, range: TimeRange, media: Map<string, MediaAsset
     if (format.pictureOnly && visual.kind === "caption") return { ...visual, words: undefined, placement, motion };
     const endSlack = (!format.previousMix && !format.previousPlacement && !format.previousOverlayEnd &&
       visual.kind === "color" && !track.hidden && endsWithinFrameSlack(p, settings.fps)) || undefined;
-    return { ...visual, placement, motion, ...(endSlack ? { endSlack } : {}) };
+    return { ...visual, placement, motion, ...(endSlack ? { endSlack } : {}), ...(short ? { heldEnd: true } : {}) };
   }
   // The transition into a clip is drawn from `motion`, where it shows; elsewhere it changes nothing.
   delete (rest as Partial<typeof rest> & { transitionIn?: unknown }).transitionIn;
@@ -189,9 +273,18 @@ function segmentClip(clip: Clip, range: TimeRange, media: Map<string, MediaAsset
   } : undefined;
   const rampAudio = (heard && !format.previousMix && !format.previousRampAudio && usesRampAudio(rest)) || undefined;
   const revisedSound = (heard && hasRevisedSound(mergedEffects)) || undefined;
+  const previousSound = format.previousMix || format.previousRampAudio || format.previousClipSound;
+  const clipSound = heard && audio && clip.kind === "media" && !previousSound
+    ? clipSoundRevision(clip, asset, audio, soundContext, settings.sampleRate, format.assembled ? undefined : range) : undefined;
+  // A picture's fade-out longer than its clip didn't end at nothing either.
+  const pictureLead = !previousSound && track.kind === "video" && !track.hidden ? fadeOutLead(rest.videoFadeOut, p.clipDur) : 0;
+  const pictureFadeLead = pictureLead ? fnum(pictureLead) : undefined;
   // A track's blur, grain or sharpening was drawn on a preview's small copy of the footage, several times too strong.
   // Previews that may read a copy are set apart from the ones cached then; the footage itself is read for them now.
   const fullPicture = (format.allowProxy && track.kind === "video" && !track.hidden && hasPixelSizedEffect(track.effects)) || undefined;
+  const colorBalance = (!format.previousColors && track.kind === "video" && !track.hidden && hasColorBalance(mergedEffects)) || undefined;
+  // A blurred or pixelated region that ends past the picture's edge (`hasRevisedRegion`), on the clip or its track.
+  const revisedRegion = (!format.previousClipSound && track.kind === "video" && !track.hidden && hasRevisedRegion(mergedEffects)) || undefined;
   // Animated transforms render with subpixel `perspective` instead of integer `scale:eval=frame` + `overlay`.
   // Tagging only clips that actually animate invalidates previously cached shaky segments without disturbing others.
   // Clips using animated crop/rotation, masks, or extended easing use MOTION_TRANSFORM_REVISION so old cached renders never collide.
@@ -203,25 +296,39 @@ function segmentClip(clip: Clip, range: TimeRange, media: Map<string, MediaAsset
   // an animated or speed-ramped take of any file, which is put on the project's frames before it is moved. Such takes
   // are set apart from the ones cached then. One that starts with its section and has no clock of its own to keep was
   // not moved, and is left, as is a held frame, which was already moved by whole ticks.
-  const pictureClock = clip.kind === "media" && !format.previousMix && track.kind === "video" && !track.hidden
-    ? sectionPictureClock(clip, asset, p, settings.fps, track.effects) ??
-      (format.previousPlacement ? undefined : wholeFrameShift(clip, asset, p, settings.fps)) : undefined;
+  const shot = clip.kind === "media" && track.kind === "video" && !track.hidden ? clip : undefined;
+  const beforeCounted = format.previousSectionColor || format.previousClipSound;
+  const clockOf = (shot: MediaClip, asset: MediaAsset | undefined) => {
+    const clock = sectionPictureClock(shot, asset, p, settings.fps, track.effects, !!format.previousClipSound);
+    return clock && !beforeCounted ? clockKey(clock, settings.fps) : clock;
+  };
+  const pictureClock = shot && !format.previousMix
+    ? clockOf(shot, asset) ?? (format.previousPlacement ? undefined : wholeFrameShift(shot, asset, p, settings.fps)) : undefined;
+  // A recording with no clock on record, or whose picture starts a moment late, can be counted by what its file says
+  // (`counted`). That is set apart by the clock it would have with one.
+  const counts = asset?.fps && !asset.previewClock && sameRate(asset.fps, settings.fps) ? settings.fps : asset?.fps;
+  const fileClock = shot && !beforeCounted && asset?.kind === "video" && counts && asset.previewClock?.videoStart !== 0
+    ? clockOf(shot, { ...asset, fps: counts, previewClock: { frameRate: String(counts), startPts: 0, videoStart: 0 } }) : undefined;
   const videoStart = videoClockStart(rest, p.local0, track.effects);
+  // An edit leaves a take that starts with its section a hair before it, which isn't a way into the take.
+  const inside = (beforeCounted ? videoStart : Number(fnum(videoStart))) > 0;
   const countsFrames = track.kind === "video" && !track.hidden && !!asset && isMovingAsset(asset) && !freeze &&
     (FRAME_CLOCKED.test(asset.path) || smoothTransform !== undefined || !!rest.speedKeyframes?.length);
   // The full job is keyed before splitting. A later section can enter the
   // clip partway through a tick even when the full job begins on a tick.
-  const usesClipClock = countsFrames && (videoStart > 0 ||
+  const usesClipClock = countsFrames && (inside ||
     (format.assembled && videoClockStart(rest, 1, track.effects) > 0));
   const frameClock = usesClipClock && !format.previousPictureClock && !format.previousMix &&
     !format.previousPlacement && !format.previousOverlayEnd ? "whole-tick-return" :
-    (countsFrames && (Number(fnum(p.pos - videoStart)) !== 0 || videoStart > 0 ||
+    (countsFrames && (Number(fnum(p.pos - videoStart)) !== 0 || inside ||
       // Read from before its file's first picture, a take is moved to where that picture is.
       (!rest.reverse && !rest.speedKeyframes?.length && (asset.previewClock?.videoStart ?? 0) > win!.start))) || undefined;
   // Footage put on the project's frames (filled, or drawn with a smooth transform) ended on the frame nearest its end,
   // so a take that ran less than half a frame into its last frame had nothing there and the frame showed what was under
   // it. The sections where a take ends so are set apart from the ones cached then; every other clip's key is as it was.
-  const lastFrame = (track.kind === "video" && !track.hidden && !!asset && isMovingAsset(asset) && !freeze &&
+  // Those cached since the last revision never had it, and an end just half way into a frame falls on either side of the
+  // half with each edit before it.
+  const lastFrame = (beforeCounted && track.kind === "video" && !track.hidden && !!asset && isMovingAsset(asset) && !freeze &&
     (frameFill || smoothTransform !== undefined) && endsJustPastFrame(p, settings.fps)) || undefined;
   // Unfilled overlays (such as a camera inset at project fps) used to keep their raw end without `- FRAME_SLACK`,
   // and filled ones used an inclusive `between`, leaving a layer drawn for one extra frame when its end landed
@@ -230,6 +337,23 @@ function segmentClip(clip: Clip, range: TimeRange, media: Map<string, MediaAsset
     track.kind === "video" && !track.hidden && endsWithinFrameSlack(p, settings.fps)) || undefined;
   const trimTail = (!format.previousTrimTail && track.kind === "video" && !track.hidden &&
     clip.kind === "media" && needsTrimTail(clip, asset, p, win!, settings.fps)) || undefined;
+  // Only reframed clips used to repeat their last picture to the end of the clip, and at most twice. The sections of
+  // every other clip that needs it are set apart from the ones cached with an empty frame there. So are those of a clip
+  // that could show the picture after its end, repeats or not.
+  const lastPictures = redrawn && clip.kind === "media" ? placements.map(at => {
+    const read = mediaSourceWindow(clip, at.local0, at.vis), clock = sectionPictureClock(clip, asset, at, settings.fps, track.effects);
+    return { short: heldPictures(clip, asset, at, read, settings.fps, clock, format.assembled) > (needsTrimTail(clip, asset, at, read, settings.fps) ? 2 : 0),
+      past: readPastEnd(clip, asset, at, read, settings.fps, clock, format.assembled) };
+  }) : [];
+  const heldEnd = short || lastPictures.some(last => last.short) || undefined;
+  const pastEnd = lastPictures.some(last => last.past) || undefined;
+  // A moving clip at a changing speed used to leave its first frame empty when its first picture came late in it.
+  const heldStart = (!format.previousColors && smoothTransform !== undefined && !still && !rest.reverse && ramps(rest) &&
+    (!redrawn || format.assembled || asset?.previewClock?.videoStart === undefined || startsBetween(win!.start, asset.previewClock.videoStart, asset.fps || settings.fps))) || undefined;
+  // A cut into a still part of a screen recording, or into a file without an index, used to show nothing or the next
+  // picture. So did the moment a camera's picture takes to start, or its sound goes on for. Those sections are set apart.
+  const onScreen = (!format.previousOnScreen && !format.previousClipSound && track.kind === "video" && !track.hidden && asset?.kind === "video" && !still &&
+    readsOnScreen(asset, win!, freeze)) || undefined;
   // A program or playback job can split the graphic after keying it. Include even a
   // fraction of a hold at the start of a section when it owns the first picture.
   const graphicHold = (!format.previousGraphicHold && track.kind === "video" && !track.hidden && rest.opacity !== 0 &&
@@ -237,11 +361,13 @@ function segmentClip(clip: Clip, range: TimeRange, media: Map<string, MediaAsset
     asset.graphic?.holds?.some(h => h.start < win!.end && h.end > win!.start)) || undefined;
   // Camera Log footage converted to ordinary colour (`clipLogConversion`): the conversion and its maths' revision.
   // Absent for every other clip, so their keys stay as they were.
-  const conversion = track.kind === "video" && !track.hidden && !!asset && isMovingAsset(asset) ? clipLogConversion(asset.color, mergedEffects) : undefined;
-  const fromLog = conversion && { ...conversion, revision: LOG_CONVERSION_REVISION };
-  if (!renderSourceHash(asset) || mergedEffects.some(effect => effect.enabled && effect.type === "lut")) {
-    // Pending/legacy sources and external LUTs retain the old placement-sensitive identity.
-    return { ...rest, timelineIn, range, media: mediaFingerprint(asset, format), pictureClock, frameFill, lastFrame, endSlack, trimTail, graphicHold, lateTail, rampAudio, revisedSound, soundContext, sampleWindow, fullPicture, frameClock, motion, smoothTransform, fromLog };
+  const conversion = track.kind === "video" && !track.hidden && !!asset && isMovingAsset(asset) ? clipLogConversion(asset.color,
+    mergedEffects.filter(e => e.type !== "lut" || !format.luts?.some(([name, stamp]) => !stamp && name === lutName(e.params)))) : undefined;
+  const fromLog = conversion && { ...conversion, revision: format.previousColors ? 1 : LOG_CONVERSION_REVISION };
+  if (!renderSourceHash(asset) || mergedEffects.some(effect => effect.enabled && effect.type === "lut" && (beforeCounted || !format.luts?.some(([name]) => name === lutName(effect.params))))) {
+    // Pending/legacy sources retain the old placement-sensitive identity, and so do LUTs whose files aren't said beside
+    // it. With those said, a cut no longer redraws every later shot that has a look from a LUT.
+    return { ...rest, timelineIn, range, media: mediaFingerprint(asset, format), pictureClock, fileClock, frameFill, lastFrame, endSlack, trimTail, heldEnd, heldStart, pastEnd, onScreen, graphicHold, lateTail, rampAudio, revisedSound, soundContext, sampleWindow, fullPicture, colorBalance, revisedRegion, frameClock, motion, smoothTransform, fromLog, pictureFadeLead, ...clipSound };
   }
   const { sourceIn, sourceOut: _out, ...input } = rest;
   const audioStart = rest.audioFadeIn || rest.audioFadeOut || rest.volumeKeyframes?.length ? p.local0 : 0;
@@ -250,12 +376,12 @@ function segmentClip(clip: Clip, range: TimeRange, media: Map<string, MediaAsset
   const rampStart = format.previousMix !== 4 && !freeze && rest.speedKeyframes?.some((k, _, keys) => k.speed !== keys[0]!.speed) ? fnum(p.local0) : undefined;
   const fadeStart = (duration: number) => {
     const start = Math.max(0, p.clipDur - duration);
-    return duration > 0 && start <= p.local0 + p.vis + 1 / settings.fps ? fnum(start) : undefined;
+    return duration > 0 && start <= p.local0 + p.vis + 1 / settings.fps + (beforeCounted ? 0 : 1e-6) ? fnum(start) : undefined;
   };
-  return { ...input, placement, media: mediaFingerprint(asset, format),
+  return { ...input, ...(beforeCounted ? {} : keyedTimes(rest)), placement, media: mediaFingerprint(asset, format),
     seek: fnum(freeze ? sourceIn : win!.start), sourceDuration: fnum(freeze ? p.vis : win!.duration),
     videoStart: fnum(videoStart), audioStart: fnum(audioStart), rampStart, shift: fnum(p.pos - videoStart), delaySamples: format.pictureOnly ? undefined : Math.round(p.pos * settings.sampleRate),
-    pictureClock, videoFadeStart: fadeStart(rest.videoFadeOut), audioFadeStart: fadeStart(rest.audioFadeOut), frameFill, lastFrame, endSlack, trimTail, graphicHold, lateTail, rampAudio, revisedSound, soundContext, sampleWindow, fullPicture, frameClock, motion, smoothTransform, fromLog };
+    pictureClock, fileClock, videoFadeStart: fadeStart(rest.videoFadeOut), audioFadeStart: fadeStart(rest.audioFadeOut), frameFill, lastFrame, endSlack, trimTail, heldEnd, heldStart, pastEnd, onScreen, graphicHold, lateTail, rampAudio, revisedSound, soundContext, sampleWindow, fullPicture, colorBalance, revisedRegion, frameClock, motion, smoothTransform, fromLog, pictureFadeLead, ...clipSound };
 }
 
 /** Fingerprint the rendered window independently of its absolute timeline position. */
@@ -274,7 +400,7 @@ export function segmentKey(
   // What the section plays: with effects on the whole mix, its sound also depends on the sound before it, and a
   // loudness on the whole video's (`renderSectionSound`). The encoded section itself is keyed without it.
   const sound = format.pictureOnly ? undefined : sectionSoundKey(project, timeline, range, media,
-    format.previousMix ?? (format.previousRampAudio ? "before-ramp-audio" : undefined));
+    format.previousMix ?? (format.previousRampAudio ? "before-ramp-audio" : format.previousClipSound ? "before-clip-sound" : undefined));
   return sound ? sha256(stableStringify([key, sound])) : key;
 }
 
@@ -286,8 +412,13 @@ function plannedSegmentKey(project: Project, timeline: Timeline, range: TimeRang
       // Hash in drawing order too, so a section encoded with a split background on top
       // misses the cache while unaffected sections keep their original keys.
       const clips = pictureOrder(t.clips).filter(c => c.enabled !== false)
-        .map(c => segmentClip(c, range, media, project.settings, t, o,
-          legacyTransitions && c.kind !== "media" ? undefined : transitions.motions.get(c.id), useChromeCaptions)).filter(c => c !== undefined);
+        .map(c => {
+          const keyed = segmentClip(c, range, media, project.settings, t, timeline.tracks, o,
+            legacyTransitions && c.kind !== "media" ? undefined : transitions.motions.get(c.id), useChromeCaptions);
+          // An export an update interrupted is checked by the key it was queued with, which said nothing of these.
+          return keyed && c.kind === "caption" && useChromeCaptions && !t.hidden && !o.previousGraphicHold && !o.previousClipSound
+            ? { ...keyed, ...captionFixes(c, c.style?.highlightColor ?? t.captionStyle?.highlightColor ?? timeline.captionStyle?.highlightColor) } : keyed;
+        }).filter(c => c !== undefined);
       const trackEffects = t.effects?.length
         ? (o.pictureOnly ? t.effects.filter(e => effectKind(e.type) !== "audio") : t.effects)
         : [];
@@ -304,7 +435,9 @@ function plannedSegmentKey(project: Project, timeline: Timeline, range: TimeRang
   const canvasSize = outputSize(project.settings, o.quality, o.height, o.height);
   const roundedCanvas = canvasSize.width * project.settings.height !== canvasSize.height * project.settings.width;
   return createHash("sha256").update(stableStringify({
-    v: RENDER_REVISION,
+    v: o.previousSectionColor || o.previousClipSound ? 5 : RENDER_REVISION,
+    // Linux uses the system's FFmpeg. Before version 7 that drew everything but untouched footage in Rec. 601.
+    ...(process.platform === "linux" && !o.previousColors && { videoColors: 1 }),
     ...(roundedCanvas ? { projectAspectFit: 1 } : {}),
     captions: hasVisibleCaption && useChromeCaptions ? CAPTION_RENDER_REVISION : undefined,
     transitions: !legacyTransitions && tracks.some(track => track.clips.some(clip => clip.motion)) ? TRANSITION_RENDER_REVISION : undefined,
@@ -362,24 +495,24 @@ export function lutFileStamps(timeline: Timeline, mediaRoot: string, lutRoots?: 
       collect(clip.effects);
     }
   }
-  return [...names].sort().map(name => {
-    const file = resolveLutFile(name, mediaRoot, lutRoots);
-    const info = file && statSync(file, { throwIfNoEntry: false });
-    return [name, info ? [file, info.size, info.mtimeMs, info.ctimeMs] : null];
-  });
+  return [...names].sort().map(name => [name, lutStamp(name, { mediaRoot, lutRoots }) ?? null]);
 }
 
 /** The font file a caption's style finds for each renderer, and its identity, looked up once for a plan's sections. */
-export type CaptionFonts = (style: { fontFamily: string; fontWeight?: CaptionFontWeight }, wide: boolean, renderer: "chrome" | "drawtext") => unknown;
+export type CaptionFonts = (style: { fontFamily: string; fontWeight?: CaptionFontWeight }, wide: boolean, renderer: "chrome" | "drawtext") =>
+  [file: string, stamp: number[] | null] | { missing: unknown[] } | undefined;
 
 export function captionFonts(opts: FontOptions = {}): CaptionFonts {
-  const found = new Map<string, unknown>();
+  const found = new Map<string, ReturnType<CaptionFonts>>();
   return ({ fontFamily, fontWeight }, wide, renderer) => {
     const key = JSON.stringify([fontFamily, fontWeight, renderer === "drawtext" && wide, renderer]);
     if (!found.has(key)) {
       const file = renderer === "chrome" ? resolveWebFontFile(fontFamily, opts, fontWeight) : resolveFontFile(fontFamily, opts, wide, fontWeight)?.file;
       const info = file && statSync(file, { throwIfNoEntry: false });
-      found.set(key, file ? [file, info ? [info.size, info.mtimeMs, info.ctimeMs] : null] : undefined);
+      // Chrome finds this computer's own fonts by itself. One that's missing can be installed later, also as another of
+      // its family's files.
+      const missing = !file && renderer === "chrome" && !resolveFontFile(fontFamily, {}, false, fontWeight)?.exact;
+      found.set(key, file ? [file, info ? [info.size, info.mtimeMs, info.ctimeMs] : null] : missing ? { missing: [fontFamily, fontWeight ?? null, ...familyFiles(fontFamily, fontWeight)] } : undefined);
     }
     return found.get(key);
   };
@@ -404,16 +537,23 @@ export function captionFaces(timeline: Timeline, range: TimeRange, settings: Pro
 
 /**
  * The font files `faces` (`captionFaces`) are drawn in by `renderer`, and their identity: a style guide's or a
- * project's font can arrive after a section was cached. A face no font file is found for adds nothing.
+ * project's font can arrive after a section was cached. So can one of this computer's own, so a font that's missing in
+ * its weight is named, with what there is of its family, but not in a key from `before` it was. A face Chrome finds on
+ * this computer adds nothing.
  */
-export function captionFontStamps(faces: readonly CaptionFace[], renderer: "chrome" | "drawtext", fonts: CaptionFonts): unknown[] {
+export function captionFontStamps(faces: readonly CaptionFace[], renderer: "chrome" | "drawtext", fonts: CaptionFonts, before = false): unknown[] {
   const stamps = new Map<string, unknown>();
   for (const face of faces) {
     const stamp = fonts(face, face.wide, renderer);
-    if (stamp) stamps.set(stableStringify(stamp), stamp);
+    if (stamp && !(before && "missing" in stamp)) stamps.set(stableStringify(stamp), stamp);
   }
   return [...stamps.keys()].sort().map(key => stamps.get(key));
 }
+
+const helperLayers = ({ tracks, background }: Timeline, range: TimeRange, media: Map<string, MediaAsset>, { motions }: TransitionPlan) =>
+  !blackBackground(background) || tracks.some(track => track.kind === "video" && !track.hidden && track.clips.some(clip => clip.enabled !== false &&
+    (clip.kind === "color" || nativeMoves(motionsIn(motions.get(clip.id), range.start, range.end)) || (clip.kind === "media" &&
+      (ramps(clip) || nativeBlend(clip) || nativeShape(clip, media.get(clip.mediaId), motions.get(clip.id)) || usesLook([...clip.effects, ...track.effects ?? []], media.get(clip.mediaId)))))));
 
 export function segmentInfo(project: Project, timeline: Timeline, range: TimeRange, cacheDir: string, format: SegmentKeyOptions,
   mediaRoot: string, media: Map<string, MediaAsset>, transitions: TransitionPlan, lutRoots?: readonly string[], fonts = captionFonts()): SegmentInfo {
@@ -421,11 +561,15 @@ export function segmentInfo(project: Project, timeline: Timeline, range: TimeRan
   const renderer = format.captionRenderer ?? captionRendererKind();
   const faces = captionFaces(timeline, range, project.settings);
   const place = (captionRenderer: "chrome" | "drawtext") => {
-    let key = plannedSegmentKey(project, timeline, range, { ...format, captionRenderer }, media, transitions);
+    let key = plannedSegmentKey(project, timeline, range, { ...format, captionRenderer, luts }, media, transitions);
     if (luts.length) key = sha256(stableStringify([key, luts]));
-    // Only a section with captions in a font file found: every other key stays as it was.
-    const fontFiles = captionFontStamps(faces, captionRenderer, fonts);
+    // Only a section with captions in a font file found, or in a font that's missing: every other key stays as it was.
+    const fontFiles = captionFontStamps(faces, captionRenderer, fonts, format.previousClipSound || format.previousSectionColor);
     if (fontFiles.length) key = sha256(stableStringify([key, fontFiles]));
+    // The GPU helper rounds captions, blends, colors and edges its own way. Only sections it draws them in move to files of their own.
+    if (format.encoder?.includes("-native-sdr-") && ((captionRenderer === "chrome" && faces.length > 0) || helperLayers(timeline, range, media, transitions))) {
+      key = sha256(stableStringify([key, NATIVE_LAYERS_REVISION]));
+    }
     return { key, file: path.join(cacheDir, `${key}.mp4`) };
   };
   return { range, ...place(renderer), cached: false, ...(faces.length > 0 && renderer === "chrome" && { drawtext: place("drawtext") }) };

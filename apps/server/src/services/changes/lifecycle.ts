@@ -3,8 +3,8 @@ import { beginRevision, type ApproveResponse, type Task, type User } from "@scar
 import {
   appliedCutReview,
   diffTimelines,
+  followJoinFades,
   historyLineage,
-  makeTimeMap,
   mergeSave,
   planApply,
   replayHistoryEdit,
@@ -134,13 +134,12 @@ function resolveRestoredCutsTarget(
     const savedChoices = new Map(change.cutChoices?.map(c => [c.index, c]));
     const restored = new Set(restoredCuts);
     for (const [i, cut] of review.cuts.entries()) {
-      if (i === index) savedChoices.delete(i);
-      else {
-        const choice = restored.has(i) ? "keep" : "cut";
-        const prior = savedChoices.get(i);
-        const automatic = prior?.choice === choice ? prior.automatic : byTool;
-        savedChoices.set(i, { index: i, ...cut.removed, choice, ...(automatic && { automatic }) });
-      }
+      const choice = restored.has(i) ? "keep" : "cut";
+      const prior = savedChoices.get(i);
+      // With no call saved, a cut goes by Scarlet's verdict. Repeating that is no decision of the editor's.
+      if (!prior && change.cutAssessments?.some(a => a.index === i && a.verdict === choice)) continue;
+      const automatic = prior?.choice === choice ? prior.automatic : byTool;
+      savedChoices.set(i, { index: i, ...cut.removed, choice, ...(automatic && { automatic }) });
     }
     const { change: pending, task } = recheckApprovedCut(ctx, project, { ...change, applyWhenDone: undefined }, review, { index, range, reason }, head,
       [...savedChoices.values()]);
@@ -168,8 +167,8 @@ function resolvePlanApplyTarget(
   const ops = change.ops ? z.array(TimelineOp).parse(change.ops) : undefined;
   if (!allSpots && ops?.length && change.spotAssignment?.fps !== project.settings.fps)
     throw conflict("review_spots_changed", "The project format changed. Reopen the proposal to review its spots.");
-  let plan: ApplyPlan = planApply({ from, to, head: headTl, ops, spots, changeRanges: change.ranges, fps: project.settings.fps },
-    change.spotAssignment?.owners);
+  const owners = change.spotAssignment?.owners, placed: TimelineOp[] = [];
+  let plan: ApplyPlan = planApply({ from, to, head: headTl, ops, spots, changeRanges: change.ranges, fps: project.settings.fps }, owners, placed);
   if (automatic && plan.kind !== "conflict" && head !== change.fromVersion) {
     // Check the recorded delta as well as the visible footage. Markers, track
     // settings and timeline names can conflict without changing a single frame.
@@ -194,12 +193,9 @@ function resolvePlanApplyTarget(
   let appliedJoinFades: JoinFades | undefined = merged ? change.joinFades : undefined;
   if (!merged && change.joinFades?.fades.length) {
     // The removals landed on a cut that moved: each join they made gets the crossfade there, as far as it can.
-    const map = makeTimeMap(to, timeline, project.settings.fps);
     const record = change.joinFades;
-    const joins = record.fades.flatMap(f => {
-      const at = map(f.at, "right");
-      return at === null ? [] : [{ at, duration: f.duration ?? record.duration }];
-    });
+    const wentIn = (i: number) => allSpots || owners?.[i] == null || spots!.includes(owners[i]);
+    const joins = followJoinFades(record.fades, ops ?? [], placed, wentIn).map(f => ({ at: f.at, duration: f.duration ?? record.duration }));
     const faded = fadeJoins(ctx, project.id, timeline, joins);
     timeline = faded.timeline;
     appliedJoinFades = faded.joinFades;
@@ -340,7 +336,8 @@ export function approveChange(ctx: Ctx, user: User, change: Change,
   }
   for (const noteId of saved.noteIds) {
     const note = ctx.repos.notes.get(noteId);
-    if (note?.projectId === change.projectId && note.state !== "resolved") {
+    // A note on a raw file holds for every later request, until the editor takes it off.
+    if (note?.projectId === change.projectId && !note.mediaId && note.state !== "resolved") {
       const n = ctx.repos.notes.put({ ...note, state: "resolved", updatedAt: now() });
       ctx.bus.publish({ type: "note.updated", projectId: n.projectId, note: n });
     }

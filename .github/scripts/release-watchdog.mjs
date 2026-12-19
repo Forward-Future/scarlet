@@ -150,7 +150,13 @@ export async function handleDesktopWorkflowRun({
 
   const attempt = Number(run.run_attempt ?? 1);
   if (attempt <= 1) {
-    await request(`/actions/runs/${run.id}/rerun-failed-jobs`, { method: "POST" });
+    try {
+      await request(`/actions/runs/${run.id}/rerun-failed-jobs`, { method: "POST" });
+    } catch (error) {
+      // Another watchdog restarted it moments ago, before the list of runs showed the new attempt.
+      if (/ returned 403: .*already running/.test(error.message)) return { action: "noop", reason: "already-running" };
+      throw error;
+    }
     return { action: "rerun-failed-jobs", runId: run.id };
   }
 

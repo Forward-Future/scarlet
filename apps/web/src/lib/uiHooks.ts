@@ -152,7 +152,7 @@ export function useEscapeToLeave(onLeave: () => void, overlaySelector = 'dialog[
   useEffect(() => {
     if (covered) return;
     const leave = (e: KeyboardEvent) => {
-      if (e.key !== "Escape" || e.defaultPrevented || e.isComposing || e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return;
+      if (e.key !== "Escape" || e.defaultPrevented || isComposing(e) || e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return;
       if (useUiStore.getState().shortcutsOpen || document.querySelector(overlaySelector)) return;
       if (isInEditableElement(e.target)) {
         e.target.blur();
@@ -166,6 +166,16 @@ export function useEscapeToLeave(onLeave: () => void, overlaySelector = 'dialog[
   }, [overlaySelector, covered]);
 }
 
+/** Whether a page is still open once a request it made ends, so its answer doesn't move an editor who has left. */
+export function useStillOpen() {
+  const open = useRef(false);
+  useLayoutEffect(() => {
+    open.current = true;
+    return () => { open.current = false; };
+  }, []);
+  return open;
+}
+
 /** True while external files are being dragged anywhere over the window. */
 export function useFileDragActive() {
   return useSyncExternalStore(subscribeFileDrag, isFileDragActive, isFileDragActive);
@@ -177,15 +187,17 @@ export function useFileDropTarget(onPaths: (paths: string[]) => void, enabled = 
   const ref = useRef<HTMLDivElement>(null);
   const pathsRef = useRef(onPaths);
   pathsRef.current = onPaths;
+  const target = useRef({ highlight: setOver, drop: (paths: string[]) => pathsRef.current(paths) });
+  // On every draw: a page that opens on Loading or an error draws its zone later.
   useLayoutEffect(() => {
     const el = ref.current;
     if (!el || !enabled) {
       setOver(false);
       return;
     }
-    dropTargets.set(el, { highlight: setOver, drop: paths => pathsRef.current(paths) });
+    dropTargets.set(el, target.current);
     return () => { dropTargets.delete(el); };
-  }, [enabled]);
+  });
   const dropProps = {
     ref,
     ...(enabled ? { "data-file-drop": "" } : {}),

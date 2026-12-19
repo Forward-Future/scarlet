@@ -35,7 +35,7 @@ function codexPlan(items: unknown): PlanStep[] | undefined {
 
 /** Codex reports stream retries and its HTTPS fallback as errors, then usually carries on. */
 function isRetryNotice(text: string) {
-  return /^Reconnecting\.{3} \d+\/\d+/.test(text) || /^Falling back from WebSockets/.test(text);
+  return /^Reconnecting\.{3} (?:\d+\/\d+|waiting for network)/.test(text) || /^Falling back from WebSockets/.test(text);
 }
 
 export function newCodexState(): CodexParseState {

@@ -401,6 +401,20 @@ describe("workspace state and edit control", () => {
     expect(prompt).toContain("1 waiting for editor's answer");
   });
 
+  it("lists every question a conversation waits on, about one of its edits or about the whole video", async () => {
+    const { ctx } = workspace;
+    const made = cut(10);
+    const ask = (instruction: string, question: string, context: Task["context"] = {}) => saveTask(ctx, {
+      ...editTask(instruction, { branch: "main", threadId: made.threadId, ...context }), state: "waiting_for_user", question });
+    // A request about one edit works beside one about the whole video. The edit's question came first here.
+    ask("Make this cut gentler", "How gentle?", { changeId: made.changeId, editIndex: made.spot });
+    ask("Add music", "Which song?");
+    const { edits, summary } = (await api<WorkspaceStateResponse>("GET", `/projects/${project.id}/workspace-state`)).json;
+    expect(edits!.items.map(i => [i.section, i.itemType, i.question])).toEqual([
+      ["needs_review", "applied_edit", "How gentle?"], ["needs_review", "question", "Which song?"]]);
+    expect(summary.mixes[0]!.counts).toMatchObject({ needsReview: 2, waitingQuestions: 2 });
+  });
+
   it("supports keep, keep allSafe, unkeep, reject_edit, adjust_cut, and change lifecycle actions", async () => {
     const { ctx } = workspace;
     const user = editorUser();
@@ -706,6 +720,25 @@ describe("workspace state and edit control", () => {
     expect(ctx.repos.tasks.get(caller.id)!.state).toBe("running");
     expect(ctx.repos.tasks.get(other.id)!.state).toBe("cancelled");
   });
+
+  it("keeps the work a request handed to another model running when that request pauses everything else", async () => {
+    const { ctx } = workspace;
+    const running = (task: Task) => saveTask(ctx, { ...task, state: "running" });
+    const handOff = (asker: Task) => running(createTask(ctx, { projectId: project.id, kind: "hand_off", agent: "gemini", instruction: "Add a title",
+      createdBy: asker.createdBy, context: { branch: "main", checksTaskId: asker.id, handOff: { typeId: "motion-graphics", name: "Motion graphics", brief: "Add a title" } } }));
+    const caller = running(editTask("Add a title and pause everything else"));
+    const other = running(editTask("Tighten the outro"));
+    const [mine, theirs] = [handOff(caller), handOff(other)];
+    const states = () => [caller, mine, other, theirs].map(task => ctx.repos.tasks.get(task.id)!.state);
+
+    const stop = (body: object) => api("POST", `/projects/${project.id}/stop-editing`, body, { [TASK_HEADER]: caller.id });
+    expect((await stop({ exceptTaskId: caller.id })).status).toBe(200);
+    expect(states()).toEqual(["running", "running", "cancelled", "cancelled"]);
+    // The editor's own pause spares no request, nor its handed-off work.
+    expect((await stop({})).status).toBe(200);
+    expect(states()).toEqual(["cancelled", "cancelled", "cancelled", "cancelled"]);
+  });
+
   it("puts footage back across requests using the current location of each cut", async () => {
     const { ctx } = workspace;
     const edits = [cut(2), cut(12)];
@@ -714,6 +747,25 @@ describe("workspace state and edit control", () => {
     const state = await api<WorkspaceStateResponse>("GET", `/projects/${project.id}/workspace-state`);
     expect(state.json.edits!.items.filter(item => item.status === "rejected")).toHaveLength(2);
     expect(ctx.repos.versions.duration(project.id, response.json.head!)).toBe(30);
+  });
+
+  it("rejects a section with more edits than a moment has", async () => {
+    const { ctx } = workspace;
+    const task = editTask("Caption every line");
+    saveTask(ctx, { ...task, state: "running" });
+    const lines = Array.from({ length: 33 }, (_, i) => ({ id: `line_${i}`, text: `Line ${i + 1}`, timelineIn: i / 2, timelineOut: i / 2 + 0.4 }));
+    const { change } = proposeChange(ctx, editorUser(), project.id, {
+      taskId: task.id, description: "Captions", intent: "requested", skipRender: true, autoApprove: true,
+      ops: [{ op: "addTrack", track: { id: "captions", kind: "caption", name: "Captions",
+        clips: lines.map(line => ({ kind: "caption", ...line })) } }],
+      timelineEdits: lines.map(line => ({ label: line.text, range: { start: line.timelineIn, end: line.timelineOut } })),
+    });
+    saveTask(ctx, { ...ctx.repos.tasks.get(task.id)!, state: "done" });
+    const response = await api<EditActionResponse>("POST", `/projects/${project.id}/edits/action`, {
+      action: "reject_edit", edits: lines.map((_, spot) => ({ threadId: task.id, changeId: change.id, spot })),
+    });
+    expect(response).toMatchObject({ status: 200, json: { outcome: "rejected" } });
+    expect(ctx.repos.versions.get(project.id, response.json.head!)!.timeline.tracks.find(t => t.id === "captions")?.clips ?? []).toEqual([]);
   });
 
   it("rolls back a rejected batch and its notifications when a later edit needs Scarlet", async () => {
@@ -765,6 +817,27 @@ describe("workspace state and edit control", () => {
       { [TASK_HEADER]: task!.id, [ATTEMPT_HEADER]: task!.startedAt! }))
       .toMatchObject({ status: 409, json: { error: { code: "inactive_task_attempt" } } });
     expect(workspace.ctx.repos.changes.get(pass.change.id)?.state).toBe("ready");
+  });
+
+  it.each(["edits/action", "restore", "revert"])("leaves the editor’s decisions to them while a final review’s repair runs (%s)", async action => {
+    const { ctx } = workspace, prefix = `/projects/${project.id}`;
+    const claim = await hostClaims(), edits = [cut(2), cut(12)];
+    const head = () => ctx.repos.projects.header(project.id)!.head!;
+    const undo = (edit: typeof edits[number], task?: Task | null) => {
+      const headers = task ? { [TASK_HEADER]: task.id, [ATTEMPT_HEADER]: task.startedAt! } : undefined;
+      if (action === "edits/action") return api("POST", `${prefix}/edits/action`, { action: "reject_edit", edits: [edit] }, headers);
+      const version = action === "restore" ? project.head! : ctx.repos.changes.get(edit.changeId)!.toVersion;
+      return api("POST", `${prefix}/versions/${version}/${action}`, { expectedHead: head(), branch: "main" }, headers);
+    };
+    const repair = await claim(editTask("Fix what the final review found", { branch: "main", reviewRepair: {
+      reviewId: "tsk_review", version: head(), asked: "Edit this talk", answers: [], findings: [{ start: 20, end: 21, check: "This is said twice." }] } }));
+    const before = head();
+    expect(await undo(edits[0]!, repair)).toMatchObject({ status: 400, json: { error: { code: "cut_scope" } } });
+    expect(head()).toBe(before);
+    expect((await undo(edits[0]!)).status).toBe(200);
+    expect((await api("POST", `/tasks/${repair!.id}/complete`, { state: "done" })).status).toBe(200);
+    const asked = await claim(editTask("Put the second cut back"));
+    expect((await undo(edits[1]!, asked)).status).toBe(200);
   });
 
   it.each([true, false])("refuses an approval from the previous mix (with task: %s)", async withTask => {
@@ -857,6 +930,53 @@ describe("workspace state and edit control", () => {
       timelineEdits: [{ label: "Badge", range: { start: 2, end: 3 } }] });
     const distantSpot = editTask("Adjust this caption", { time: 24, version: vBefore });
     expect((await claim(distantSpot))?.id).toBe(distantSpot.id);
+  });
+
+  it("names the note the engine starts first as next in line, when the edits they are about were made on different versions", async () => {
+    const claim = await hostClaims();
+    const make = (label: string, time: number) => {
+      const task = editTask(`Add a ${label}`);
+      const { change } = proposeChange(workspace.ctx, editorUser(), project.id, { taskId: task.id, description: label, intent: "requested", autoApprove: true, skipRender: true,
+        ops: [{ op: "addMarker", marker: { id: label, time, text: label } }], timelineEdits: [{ label, range: { start: time, end: time + 1 } }] });
+      saveTask(workspace.ctx, { ...workspace.ctx.repos.tasks.get(task.id)!, state: "done", changeIds: [change.id] });
+      return { task, change };
+    };
+    const title = make("title", 8);
+    proposeChange(workspace.ctx, editorUser(), project.id, { description: "Trim intro", intent: "requested", autoApprove: true, skipRender: true, ops: [{ op: "rippleDelete", start: 0, end: 4 }] });
+    const chart = make("chart", 14);
+    const head = workspace.ctx.repos.projects.header(project.id)!.head!;
+    expect(await claim(editTask("Add a lower third", { time: 24, version: head }))).not.toBeNull();
+    const note = (made: typeof title, time: number) => editTask("Make it bigger", { threadId: made.task.id, changeId: made.change.id, editIndex: 0, time, end: time + 1, version: head });
+    const first = note(title, 4), second = note(chart, 14);
+    const rows = async () => (await api<WorkspaceStateResponse>("GET", `/projects/${project.id}/workspace-state?include=edits`)).json.edits!.items
+      .filter(item => item.section === "working" && item.taskId).map(item => [item.taskId, item.status]);
+    expect(await rows()).toEqual(expect.arrayContaining([[first.id, "up_next"], [second.id, "queued"]]));
+    // Nothing starts next while editing is paused.
+    workspace.ctx.repos.projects.setEditingPaused(project.id, true);
+    expect(await rows()).toEqual(expect.arrayContaining([[first.id, "queued"], [second.id, "queued"]]));
+    workspace.ctx.repos.projects.setEditingPaused(project.id, false);
+    expect((await claim(first))?.id).toBe(first.id);
+  });
+
+  it("says when a request waits for files on their way or to reconnect, and that the one waiting for files can start now", async () => {
+    const { ctx } = workspace;
+    ctx.db.prepare("INSERT INTO files_on_the_way(id,project_id,peer,since,sent,total,imports,match_format) VALUES('send',?,'peer',?,0,10,'[]',0)")
+      .run(project.id, new Date(Date.now() - 60_000).toISOString());
+    const row = async (task: Task) => (await api<WorkspaceStateResponse>("GET", `/projects/${project.id}/workspace-state?include=tasks`)).json.tasks!.find(t => t.id === task.id);
+    const claim = await hostClaims();
+    const task = editTask("Cut in the new clip");
+    expect(await claim(task)).toBeNull();
+    expect(await row(task)).toMatchObject({ state: "queued", waitReason: "files", canStartNow: true });
+    expect((await api("POST", `/tasks/${task.id}/start-now`)).status).toBe(200);
+    expect(await row(task)).not.toHaveProperty("waitReason");
+    expect(await row(task)).not.toHaveProperty("canStartNow");
+    saveTask(ctx, { ...ctx.repos.tasks.get(task.id)!, retryAfter: new Date(Date.now() + 60_000).toISOString() });
+    expect(await claim(task)).toBeNull();
+    expect(await row(task)).toMatchObject({ state: "queued", waitReason: "reconnecting" });
+    expect(await row(task)).not.toHaveProperty("canStartNow");
+    saveTask(ctx, { ...ctx.repos.tasks.get(task.id)!, retryAfter: new Date(Date.now() - 1).toISOString() });
+    expect(await row(task)).not.toHaveProperty("waitReason");
+    expect((await claim(task))?.id).toBe(task.id);
   });
 
   it("keeps the host and tray in agreement about earlier saves after Resume", async () => {

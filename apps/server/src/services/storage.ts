@@ -1,17 +1,20 @@
-import { lstatSync, readdirSync, renameSync, statfsSync, type Stats } from "node:fs";
+import { lstatSync, readdirSync, renameSync, statfsSync, type BigIntStats } from "node:fs";
 import { lstat, readdir, rm, statfs } from "node:fs/promises";
 import { basename, join } from "node:path";
 import { setImmediate as yieldToEditor } from "node:timers/promises";
 import { packedGraphicPath, resolveMediaFileAsync, seekableGraphicsSupported } from "@scarlet/render";
 import type { StorageCacheScope, StorageDisk, StorageProject, StorageSelection, UnusedGraphicFile } from "@scarlet/shared";
 import type { MediaAsset } from "@scarlet/timeline";
-import { engineIsAlive, type Ctx } from "../context.js";
+import { engineIsAlive, type Ctx, type ProjectWork } from "../context.js";
 import { OWED_RENDER } from "../dbMigrations.js";
 import { conflict } from "../errors.js";
 import { editorFirst } from "./editorFirst.js";
 import { sweepLeftovers } from "./leftovers.js";
-import { hasDependentMediaLinks } from "./mediaPath.js";
+import { dependentMediaFiles, hasDependentMediaLinks } from "./mediaPath.js";
+import { lastPlayed } from "./playedFiles.js";
 import { invalidateProjectSize } from "./projectSize.js";
+import { runAttempts, runRoot } from "./runAttempts.js";
+import { requestOf } from "./taskModels.js";
 import { activeProjectUpload } from "./youtubePublish.js";
 
 const GB = 1024 ** 3;
@@ -61,22 +64,41 @@ function projectHasActiveMediaWork(ctx: Ctx, id: string, runningOnly = false): b
   return cacheWorkers.some(({ worker_pid }) => engineIsAlive(ctx, worker_pid));
 }
 
-export function projectBusy(ctx: Ctx, id: string): boolean {
+/** Whether anything under way holds a project back from being cleared or purged, or from the `copy` asked about. A backup
+ * doesn't wait for another one: neither changes anything here. */
+export function projectBusy(ctx: Ctx, id: string, copy?: "move" | "backup"): boolean {
+  const holding: ProjectWork[] = copy === "backup" ? ["work"] : ["work", "backup"];
+  // A reading nobody waits for can itself wait for memory without end, and changes nothing a move or a backup compares
+  // (`ProjectWork`): it holds nothing. It can have one of the project's files open, so a purge gives it a moment to let go.
   // Other engine instances also publish their jobs to this database.
   // Trashed projects cannot claim queued work. Preserve it for Restore, but
   // only an actual worker needs to delay permanently removing the project.
   // Tasks paused in `waiting_for_user` are idle until the editor replies — blocking cleanup there creates a Catch-22
   // when Scarlet pauses to ask the editor to free disk space.
-  if (ctx.projectWorkPending(id) || projectHasActiveMediaWork(ctx, id) || ctx.db.prepare(`SELECT 1 WHERE
+  // A read for a rule isn't shown to the editor, and waits for as long as editing is paused: it holds nothing until it starts.
+  // Neither are the checks of a finished edit. While editing is paused they hold only a move, which would lose them.
+  const held = copy === "move" ? "" : "AND NOT (p.editing_paused = 1 AND t.kind IN ('watch_review_check','instruction_check'))";
+  if (ctx.projectWorkPending(id, holding) || projectHasActiveMediaWork(ctx, id) || ctx.db.prepare(`SELECT 1 WHERE
     EXISTS (SELECT 1 FROM tasks t JOIN projects p ON p.id=t.project_id WHERE t.project_id=?
-      AND (t.state IN ('claimed','running') OR (p.deleted_at IS NULL AND t.state = 'queued')))`).get(id)) return true;
+      AND (t.state IN ('claimed','running') OR (p.deleted_at IS NULL AND t.state = 'queued' AND t.kind <> 'learning_check' ${held})))`).get(id)) return true;
   return false;
 }
 
-const lstatOf = (path: string) => lstat(path).catch((error: NodeJS.ErrnoException) => {
+/** What holds the project a cleanup makes room for, which is at work itself: a render of it, or a backup copying it. */
+const activeProjectBusy = (ctx: Ctx, id: string) => ctx.projectWorkPending(id, ["backup"]) || projectHasActiveMediaWork(ctx, id);
+
+/** Whether a backup is copying a project, or a move is sending it to another computer or waits for that one to come back. */
+export function beingCopied(ctx: Ctx, id: string): boolean {
+  return ctx.projectWorkPending(id, ["backup"]) ||
+    (!!ctx.db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='linked_outgoing'").get() &&
+      !!ctx.db.prepare("SELECT 1 FROM linked_outgoing WHERE project=?").get(id));
+}
+
+const unlessGone = (error: NodeJS.ErrnoException) => {
   if (error.code === "ENOENT") return undefined;
   throw error;
-});
+};
+const lstatOf = (path: string) => lstat(path).catch(unlessGone);
 
 function diskFromStats(info: { bsize: number | bigint; bavail: number | bigint; blocks: number | bigint }): StorageDisk {
   const bsize = Number(info.bsize);
@@ -108,10 +130,11 @@ const storageAsset = (row: { id: string; json: string }): MediaAsset => ({ ...JS
 
 /**
  * Whether any of a project's recordings can't be found. Asked off the engine's thread: a linked recording may be on a
- * drive that takes seconds to wake, or a network share that has gone away.
+ * drive that takes seconds to wake, or a network share that has gone away. One the editor removed isn't looked for: no
+ * version uses it, and its file may be gone for good.
  */
 export async function missingSource(ctx: Ctx, id: string): Promise<boolean> {
-  const rows = ctx.db.prepare("SELECT id, json FROM media WHERE project_id=?").all(id) as { id: string; json: string }[];
+  const rows = ctx.db.prepare("SELECT id, json FROM media WHERE project_id=? AND removed_at IS NULL").all(id) as { id: string; json: string }[];
   const media = rows.map(storageAsset);
   const dir = ctx.paths.media(id);
   const hasLibrary = media.some(asset => asset.storage !== "linked");
@@ -187,7 +210,8 @@ async function listEntries(dir: string | undefined, matchFile: (name: string) =>
 
 /**
  * Agent-drawn graphics in a project that are not referenced by any timeline version, change, note, or unfinished task.
- * User-imported media (which has no `graphic.source`) and linked files are never included.
+ * User-imported media (which has no `graphic.source`) and linked files are never included, nor is a graphic whose file
+ * another project links to.
  */
 export function unusedGraphics(ctx: Ctx, id: string, opts?: { olderThanMs?: number; nowMs?: number }): UnusedGraphicFile[] {
   // Explicit cleanup already holds the write lock. Check all candidates in a single pass without releasing it.
@@ -204,7 +228,8 @@ function timelineMentions(ctx: Ctx, id: string, mediaId: string) {
 function graphicCandidates(ctx: Ctx, id: string, opts: { olderThanMs?: number; nowMs?: number } | undefined,
   inTimeline: (mediaId: string) => boolean): UnusedGraphicFile[] {
   const mediaDir = checkedSubdir(ctx, id, "media");
-  if (!mediaDir) return [];
+  // A copy under way has listed them, and fails at its end when one is gone.
+  if (!mediaDir || beingCopied(ctx, id)) return [];
   const rows = ctx.db.prepare(`SELECT m.id, m.json, m.created_at AS createdAt
     FROM media m
     WHERE m.project_id = ?
@@ -228,14 +253,22 @@ function graphicCandidates(ctx: Ctx, id: string, opts: { olderThanMs?: number; n
   const candidates = rows.filter(row => !mentioned.has(row.id));
   if (!candidates.length) return [];
 
-  const unfinishedTask = ctx.db.prepare(`SELECT 1 FROM tasks
-    WHERE id = ? AND state IN ('queued', 'claimed', 'running', 'waiting_for_user')`);
+  // After a restart the request a graphic was drawn for goes on as another run, which names the first. One drawn by a
+  // model the request handed the work to waits for the request as well.
+  const unfinishedRequest = (taskId: string) => {
+    const maker = ctx.repos.tasks.get(taskId);
+    return !!maker && [...new Set([maker, requestOf(ctx, maker)])].some(task => {
+      const { where, params } = runAttempts(task.projectId, runRoot(task));
+      return ctx.repos.tasks.count(`${where} AND state IN ('queued', 'claimed', 'running', 'waiting_for_user')`, params) > 0;
+    });
+  };
   const refChange = ctx.db.prepare(`SELECT 1 FROM changes
     WHERE project_id = ? AND json LIKE ? LIMIT 1`);
   const refNote = ctx.db.prepare(`SELECT 1 FROM notes
     WHERE project_id = ? AND json LIKE ? LIMIT 1`);
   const refPendingTask = ctx.db.prepare(`SELECT 1 FROM tasks
     WHERE project_id = ? AND state IN ('queued', 'claimed', 'running', 'waiting_for_user') AND json LIKE ? LIMIT 1`);
+  const linkedTo = dependentMediaFiles(ctx);
 
   const out: UnusedGraphicFile[] = [];
   for (const row of candidates) {
@@ -245,7 +278,7 @@ function graphicCandidates(ctx: Ctx, id: string, opts: { olderThanMs?: number; n
     }
     const asset = storageAsset(row);
     if (!asset.path || !singleFileName.test(asset.path) || basename(asset.path) !== asset.path) continue;
-    if (asset.provenance?.taskId && unfinishedTask.get(asset.provenance.taskId)) continue;
+    if (asset.provenance?.taskId && unfinishedRequest(asset.provenance.taskId)) continue;
     const needle = `%"${row.id}"%`;
     if (refChange.get(id, needle) || refNote.get(id, needle) || refPendingTask.get(id, needle) || inTimeline(row.id)) continue;
 
@@ -262,7 +295,7 @@ function graphicCandidates(ctx: Ctx, id: string, opts: { olderThanMs?: number; n
       if (ctx.db.prepare(`SELECT 1 FROM media WHERE id<>? AND
           ((project_id=? AND json_extract(json, '$.path')=? COLLATE NOCASE) OR json_extract(json, '$.path')=? COLLATE NOCASE)`)
           .get(row.id, id, mediaFile, archive)) continue;
-    } else if (!original.isFile()) continue;
+    } else if (!original.isFile() || linkedTo(movie)) continue;
 
     const match = asset.graphic?.source ? graphicSourcePath.exec(asset.graphic.source) : null;
     const graphicDir = match && graphicsDir && lstatSync(join(graphicsDir, match[1]!), { throwIfNoEntry: false })?.isDirectory()
@@ -703,12 +736,12 @@ function pauseBudgetScan(ctx: Ctx) {
 }
 
 /** A playback render can be a hard link to a section. Only the last link releases its bytes. */
-function playbackBytes(info: Stats, links: Map<string, number>) {
-  if (info.nlink === 1 || !info.ino) return info.size;
+function playbackBytes(info: BigIntStats, links: Map<string, number>) {
+  if (info.nlink === 1n || !info.ino) return Number(info.size);
   const key = info.dev + ":" + info.ino;
-  const remaining = (links.get(key) ?? info.nlink) - 1;
+  const remaining = (links.get(key) ?? Number(info.nlink)) - 1;
   links.set(key, remaining);
-  return remaining === 0 ? info.size : 0;
+  return remaining === 0 ? Number(info.size) : 0;
 }
 
 /** Older recordings play this file directly. Without it the player can only try the original, which may not decode. */
@@ -718,7 +751,7 @@ function requiredPlaybackProxy(ctx: Ctx, id: string, name: string) {
 }
 
 /** Read recognized finished files only. Keep the working set to one folder, with bounded async disk reads. */
-async function playbackFiles(ctx: Ctx, id: string, folder: PlaybackFolder, nowMs: number, measure?: Map<string, number>) {
+async function playbackFiles(ctx: Ctx, id: string, folder: PlaybackFolder, nowMs: number, played: (info: BigIntStats) => number, measure?: Map<string, number>) {
   const dir = checkedSubdir(ctx, id, folder);
   if (!dir) return;
   const pattern = folder === "segments" ? segmentName : folder === "renders" ? renderFileName : proxyFileName;
@@ -749,11 +782,11 @@ async function playbackFiles(ctx: Ctx, id: string, folder: PlaybackFolder, nowMs
     await Promise.all(names.slice(i, i + CACHE_BATCH).map(async name => {
       if (previews && !previews.has(name)) return;
       if (folder === "proxies" && requiredPlaybackProxy(ctx, id, name)) return;
-      const info = await lstatOf(join(dir, name));
+      const info = await lstat(join(dir, name), { bigint: true }).catch(unlessGone);
       if (!info?.isFile() || !info.size) return;
       if (measure) bytes += playbackBytes(info, measure);
-      const used = Math.max(info.atimeMs, info.mtimeMs);
-      if (used <= cutoff && (!measure || !cold.length)) cold.push({ name, used, bytes: info.size });
+      const used = Math.max(Number(info.atimeMs), Number(info.mtimeMs), played(info));
+      if (used <= cutoff && (!measure || !cold.length)) cold.push({ name, used, bytes: Number(info.size) });
     }));
   }
   return { bytes, cold };
@@ -763,12 +796,13 @@ async function playbackFiles(ctx: Ctx, id: string, folder: PlaybackFolder, nowMs
 async function trimPlaybackCache(ctx: Ctx, projects: { id: string }[], nowMs: number, limit: number, shortfall: number, activeId?: string) {
   const result = { removed: 0, reclaimedBytes: 0 };
   const candidates: { id: string; folder: PlaybackFolder }[] = [];
+  const played = lastPlayed(ctx, nowMs);
   let total = 0;
   for (const { id } of projects) {
     const links = new Map<string, number>();
     for (const folder of ["segments", "renders", "proxies"] as const) {
       if (pauseBudgetScan(ctx)) return result;
-      const files = await playbackFiles(ctx, id, folder, nowMs, links).catch(() => undefined);
+      const files = await playbackFiles(ctx, id, folder, nowMs, played, links).catch(() => undefined);
       if (!files) continue;
       total += files.bytes;
       if (files.cold.length && id !== activeId) candidates.push({ id, folder });
@@ -781,7 +815,7 @@ async function trimPlaybackCache(ctx: Ctx, projects: { id: string }[], nowMs: nu
   for (const { id, folder } of candidates) {
     if (total <= target || pauseBudgetScan(ctx)) break;
     if (projectBusy(ctx, id) || activeProjectUpload(ctx, id)) continue;
-    const files = await playbackFiles(ctx, id, folder, nowMs).catch(() => undefined);
+    const files = await playbackFiles(ctx, id, folder, nowMs, played).catch(() => undefined);
     if (!files?.cold.length || !await sourcesAvailableForPruning(ctx, id)) continue;
     files.cold.sort((a, b) => a.used - b.used || a.name.localeCompare(b.name));
     let protectedRenders: { revision: string; names: Set<string> } | undefined;
@@ -812,13 +846,13 @@ async function trimPlaybackCache(ctx: Ctx, projects: { id: string }[], nowMs: nu
           const src = join(dir, file.name);
           const dst = join(dir, CLAIMED + file.name);
           try {
-            const info = lstatSync(src);
-            if (!info.isFile() || info.size !== file.bytes || Math.max(info.atimeMs, info.mtimeMs) > file.used) continue;
+            const info = lstatSync(src, { bigint: true });
+            if (!info.isFile() || Number(info.size) !== file.bytes || Math.max(Number(info.atimeMs), Number(info.mtimeMs), played(info)) > file.used) continue;
             renameSync(src, dst);
             paths.push(dst);
             const released = playbackBytes(info, links);
             needed -= released;
-            shared += info.size - released;
+            shared += file.bytes - released;
           } catch { /* Open on Windows, gone, or changed since the scan. */ }
         }
         return { paths, shared };
@@ -859,7 +893,7 @@ export async function pruneCaches(ctx: Ctx, opts: PruneOptions = {}): Promise<Pr
 
     // Phase 1: Routine age-based safe pruning (stale previews, old saved exports, unreferenced graphic drafts > 1h).
     for (const p of projects) {
-      const busy = p.id === opts.activeProjectId ? projectHasActiveMediaWork : projectBusy;
+      const busy = p.id === opts.activeProjectId ? activeProjectBusy : projectBusy;
       if (busy(ctx, p.id)) continue;
       try {
         const old = await oldRenders(ctx, p.id, nowMs);
@@ -977,7 +1011,8 @@ export async function pruneCaches(ctx: Ctx, opts: PruneOptions = {}): Promise<Pr
           try {
             claimed = ctx.db.transaction(() => {
               if (!liveProject.get(activeId) || busy()) return [];
-              return claimProjectCache(ctx, activeId, ["segments", "renders"]);
+              // A backup may have yet to copy the finished export.
+              return claimProjectCache(ctx, activeId, ctx.projectWorkPending(activeId, ["backup"]) ? ["segments"] : ["segments", "renders"]);
             }, "immediate")();
           } catch {
             claimed = [];

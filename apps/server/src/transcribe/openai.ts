@@ -1,12 +1,13 @@
-import { open, readFile, rm, stat } from "node:fs/promises";
+import { open, readFile, stat } from "node:fs/promises";
 import { join } from "node:path";
+import { removeTemporary } from "@scarlet/render";
 import { newId, type TranscriptSegment, type TranscriptWord } from "@scarlet/timeline";
 import { extractWav } from "../render/ffmpeg.js";
 import { fallbackAdapter } from "../render/adapter.js";
 import { clip } from "../logText.js";
 import { readWavDataLayout } from "../util.js";
 import type { TranscribeInput, TranscribeResult, TranscriptionProvider } from "./index.js";
-import { SEAM_CONTEXT, savedWindows } from "./seams.js";
+import { LANGUAGE_SECONDS, SEAM_CONTEXT, savedWindows, speechStart } from "./seams.js";
 import { dictationPrompt } from "./dictationHints.js";
 
 const CHUNK_SECONDS = 600; // 10 minutes of 16k mono wav ≈ 19 MB, with the 16 s either side under the 25 MB API limit
@@ -40,7 +41,7 @@ async function decodedSeconds(input: TranscribeInput) {
       return ((await readWavDataLayout(handle))?.samples ?? 0) / 16000;
     } finally { await handle.close(); }
   } finally {
-    await rm(wav, { force: true });
+    await removeTemporary(wav);
   }
 }
 
@@ -57,7 +58,7 @@ function openaiFailure(status: number, answer: string, model: string): string {
   if (/insufficient_quota|exceeded your current quota/i.test(said)) return "Your OpenAI account is out of credit: add credit with OpenAI, or choose local transcription in Settings.";
   if (status === 429) return "OpenAI is getting too many requests from this key: try again in a minute.";
   if (status === 413 || /too large|maximum content size/i.test(said)) return "This audio is too large for OpenAI to transcribe: choose local transcription in Settings.";
-  if (status === 404 || /model_not_found/i.test(said)) return `OpenAI doesn’t offer the model “${model}” to this key: change the OpenAI model in Settings → Advanced.`;
+  if (status === 404 || /model_not_found/i.test(said)) return `OpenAI doesn’t offer the model “${model}” to this key: use a key that can use it, or choose local transcription in Settings.`;
   if (status >= 500) return "OpenAI’s transcription service isn’t working right now: try again in a few minutes.";
   // Anything else OpenAI explains in words of its own, such as a language code it doesn't know.
   const own = withoutKeys(clip(message, 200));
@@ -110,7 +111,8 @@ export class OpenAIProvider implements TranscriptionProvider {
     const windows = savedWindows(checkpoint?.through ?? 0, (through, chunk) => {
       checkpoint?.save(through, { language, segments: chunk }, through / length);
       segments.push(...chunk);
-    });
+    }, checkpoint?.result.segments);
+    let guess: string | undefined;
     // Send only the audio track, including for small videos and screen recordings. Each chunk is heard SEAM_CONTEXT
     // past both of its ends, and chunks hand over at a word both read (seams.ts): OpenAI's Whisper finishes a sentence
     // cut off at the end of the audio it is sent with a word nobody said, as the local one does.
@@ -140,16 +142,20 @@ export class OpenAIProvider implements TranscriptionProvider {
             audio: input.audio,
             signal: input.signal,
           });
-          const json = await this.call(out, input.language ?? this.opts.language, input);
-          language ??= json.language;
+          const asked = input.language ?? this.opts.language;
+          const json = await this.call(out, asked, input);
           chunk = toSegments(json, readFrom);
+          // Named over music or silence, the language is a guess. A later chunk somebody speaks early in names it.
+          guess ??= json.language;
+          if (asked || speechStart(chunk) < readFrom + LANGUAGE_SECONDS) language ??= json.language;
         }
+        if (seam >= length) language ??= guess;
         input.signal?.throwIfAborted();
         const saved = windows.add(chunk, from, seam, seam >= length);
         input.onProgress?.(saved / length);
         from = seam;
       } finally {
-        await rm(out, { force: true });
+        await removeTemporary(out);
       }
     }
     return { language, segments };

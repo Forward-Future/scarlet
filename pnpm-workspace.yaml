@@ -6,9 +6,11 @@ packages:
 patchedDependencies:
   zod@4.6.6: packages/shared/patches/zod@4.6.6.patch
 
-# ONNX Runtime 1.22 uses the ZIP reader only in its install script.
+# ONNX Runtime 1.22 uses the ZIP reader only in its install script, and the MCP SDK starts programs with cross-spawn
+# only in its own stdio client, which Scarlet doesn't use.
 overrides:
   onnxruntime-node@1.22.0>adm-zip: 0.6.1
+  "@modelcontextprotocol/sdk>cross-spawn": 7.1.1
 
 allowBuilds:
   onnxruntime-node: false # CPU binaries are included in the package.

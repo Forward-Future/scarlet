@@ -478,3 +478,42 @@ it("keeps an undo step on the stack when a transient disconnect interrupts it so
   expect(await undoLast("prj", { changes: [], tasks: [] }, revert)).toMatchObject({ version: "ver_keep" });
   expect(lastStep(useUndoStore.getState().steps, "prj")).toBeUndefined();
 });
+
+it("keeps an undo step when another edit landed first, so Try again takes back that step", async () => {
+  recordUndo({ kind: "revision", word: "Reject", projectId: "prj", version: "ver_older" });
+  recordUndo({ kind: "revision", word: "Reject", projectId: "prj", version: "ver_newest" });
+  const revert = vi.fn().mockRejectedValueOnce(new ScarletApiError(409, "cut_changed", "The video changed. Try again.")).mockResolvedValue(undefined);
+  expect(await undoLast("prj", { changes: [], tasks: [] }, revert)).toBeUndefined();
+  expect(useUndoStore.getState().error?.text).toBe("Couldn’t undo reject: the video changed. Try again.");
+  expect(await undoLast("prj", { changes: [], tasks: [] }, revert)).toMatchObject({ version: "ver_newest" });
+  expect(revert.mock.calls).toEqual([["ver_newest"], ["ver_newest"]]);
+});
+
+it("goes on to a request's other saves when an earlier ⌘Z already took one of them out", async () => {
+  const project = {
+    changes: [change("first", "approved", { taskId: "task_a", createdAt: "2026-11-18T10:00:00Z" }), change("second", "approved", { taskId: "task_a", createdAt: "2026-11-18T10:01:00Z" })],
+    tasks: [task("task_a", "done")],
+  };
+  const out = new Set<string>();
+  let connected = false;
+  const revert = vi.fn(async (version: string) => {
+    if (out.has(version)) throw new ScarletApiError(409, "revert_conflict", "This edit has already been undone on this branch.");
+    if (version === "ver_first" && !connected) throw new TypeError("Failed to fetch");
+    out.add(version);
+  });
+  recordUndo({ kind: "revision", projectId: "prj", taskId: "task_a" });
+  expect(await undoLast("prj", project, revert)).toBeUndefined();
+  connected = true;
+  expect(await undoLast("prj", project, revert)).toMatchObject({ taskId: "task_a" });
+  expect([...out]).toEqual(["ver_second", "ver_first"]);
+  expect(useUndoStore.getState().error).toBeUndefined();
+});
+
+it("says a step was taken back when only the answer to the first ⌘Z was lost", async () => {
+  recordUndo({ kind: "revision", word: "Adjust", projectId: "prj", version: "ver_moved" });
+  const revert = vi.fn().mockRejectedValueOnce(new TypeError("Failed to fetch"))
+    .mockRejectedValueOnce(new ScarletApiError(409, "revert_conflict", "This edit has already been undone on this branch."));
+  expect(await undoLast("prj", { changes: [], tasks: [] }, revert)).toBeUndefined();
+  expect(await undoLast("prj", { changes: [], tasks: [] }, revert)).toMatchObject({ version: "ver_moved" });
+  expect(useUndoStore.getState()).toMatchObject({ steps: [], error: undefined, notice: { phase: "done", word: "adjust" } });
+});

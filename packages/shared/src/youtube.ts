@@ -68,7 +68,8 @@ export const YouTubePublishRequest = z.object({
   /** The channel shown to the editor when they pressed Publish. */
   expectedChannelId: z.string().min(1).optional(),
   title: z.string().trim().min(1, "Enter a video title.").max(100, "Title must be 100 characters or fewer."),
-  description: z.string().max(5000, "Description must be 5,000 characters or fewer.").default(""),
+  /** YouTube limits it by bytes. The engine measures it when it is published, and says what to change. */
+  description: z.string().default(""),
   visibility: YouTubeVisibility.default("private"),
   quality: z.enum(["preview", "delivery"]).default("delivery"),
   height: z.number().int().min(2).max(16384).multipleOf(2).optional(),

@@ -1,9 +1,10 @@
 import { rmSync } from "node:fs";
-import { readFile, rm } from "node:fs/promises";
+import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import JSON5 from "json5";
-import { privateDirectory, writePrivateFile } from "../private-files.js";
+import { privateDirectory } from "../private-files.js";
+import { shareSignIns } from "./openCodeSignIns.js";
 import { workspaceEnv } from "./types.js";
 
 // The bridge starts in a writable task folder. Never load relative provider or sign-in paths from there.
@@ -52,34 +53,31 @@ async function modelSettings(base: NodeJS.ProcessEnv, userHome: string) {
 }
 
 /**
- * OpenCode reads its credentials from the host, but its session database, instructions, MCP servers, plugins and
- * configuration belong to this task alone. Credentials reach the child only via env vars and this private auth file
- * inside the isolated home — never the task folder or command arguments; the file is removed when OpenCode exits
- * and on the next spawn after a sign-out. OpenCode does not sandbox its shell. Only the task-scoped Scarlet MCP server
- * can run tools, even on a full edit.
+ * OpenCode is signed in as the user is, but its session database, instructions, MCP servers, plugins and configuration
+ * belong to this task alone. The sign-ins go in its private home, never in the task folder or in command arguments, and
+ * the file that brings them there is removed once OpenCode has exited. `shareRenewed` gives the user those it renewed,
+ * and it those they did: call it while OpenCode runs and once it has ended.
+ * OpenCode does not sandbox its shell. Only the task-scoped Scarlet MCP server can run tools, even on a full edit.
  */
-export async function openCodeEnv(base: NodeJS.ProcessEnv, home: string): Promise<NodeJS.ProcessEnv> {
+export async function openCodeEnv(base: NodeJS.ProcessEnv, home: string, bin: string, resumes = false): Promise<{ env: NodeJS.ProcessEnv; shareRenewed: () => Promise<void> }> {
   await privateDirectory(home);
   const env = workspaceEnv(base, undefined);
   const userHome = base.HOME || base.USERPROFILE || homedir();
   const settings = await modelSettings(base, userHome);
-  const data = absolute(base.XDG_DATA_HOME) || join(userHome, ".local", "share");
-  const auth = base.OPENCODE_AUTH_CONTENT || await readFile(join(data, "opencode", "auth.json"), "utf8").catch(err => {
-    if (err.code !== "ENOENT") throw new Error("OpenCode couldn’t read its saved sign-in. Run opencode auth login and refresh models.");
-    return "";
+  const data = join(absolute(base.XDG_DATA_HOME) || join(userHome, ".local", "share"), "opencode");
+  const shareRenewed = await shareSignIns(bin, base, data, join(home, "data", "opencode"), resumes).catch(() => {
+    throw new Error("OpenCode couldn’t read its saved sign-in. Run opencode auth login and refresh models.");
   });
-  if (auth) await writePrivateFile(openCodeAuthFile(home), auth);
-  else await rm(openCodeAuthFile(home), { force: true });
   for (const k of Object.keys(env)) if (/^(?:OPENCODE_|XDG_|HOME$|USERPROFILE$)/i.test(k)) delete env[k];
-  return {
+  return { shareRenewed, env: {
     ...env,
     HOME: home, USERPROFILE: home, XDG_CONFIG_HOME: join(home, "config"), XDG_DATA_HOME: join(home, "data"),
     XDG_STATE_HOME: join(home, "state"), XDG_CACHE_HOME: join(home, "cache"),
-    ...(auth && { OPENCODE_AUTH_CONTENT: auth }),
+    ...(base.OPENCODE_AUTH_CONTENT && { OPENCODE_AUTH_CONTENT: base.OPENCODE_AUTH_CONTENT }),
     OPENCODE_DISABLE_PROJECT_CONFIG: "1",
     OPENCODE_DISABLE_CLAUDE_CODE: "1",
     OPENCODE_DISABLE_EXTERNAL_SKILLS: "1",
     OPENCODE_DISABLE_AUTOUPDATE: "1",
     OPENCODE_CONFIG_CONTENT: JSON.stringify({ ...settings, share: "disabled", permission: { "*": "deny", "scarlet_*": "allow" } }),
-  };
+  } };
 }

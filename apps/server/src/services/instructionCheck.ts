@@ -11,7 +11,7 @@ import { runRoot } from "./runAttempts.js";
 import { createTask } from "./tasks.js";
 import { resolveTimeline, reviewTodosSince } from "./timeline.js";
 import { queueRepairs, type Repairs } from "./reviewRepair.js";
-import { repairsFindings, reviewLeftTodo } from "./watchReviewCheck.js";
+import { repairsFindings, reviewLeftTodo, unchangedReviewPassage } from "./watchReviewCheck.js";
 import { taskFailureReason } from "../telemetry/failureReason.js";
 
 function start(ctx: Ctx, task: Task, instructionChanges: string[], again = false) {
@@ -99,6 +99,29 @@ function decisions(summary: string | null) {
   return results;
 }
 
+/**
+ * Where a place on the version the second check read plays now, or undefined once something changed there. The two are
+ * compared as they are, since the version it read may itself have been undone by now. A To do left since then changes
+ * nothing there, captions follow the words, and a change to the whole video, such as its music or its colour, says
+ * nothing about one place.
+ */
+function placeOn(reviewed: Timeline, head: Timeline, fps: number) {
+  const known = new Set(reviewed.markers.map(m => m.id));
+  const bare = (tl: Timeline): Timeline => ({ ...tl, captionStyle: undefined, tracks: tl.tracks.filter(t => t.kind !== "caption"),
+    markers: tl.markers.filter(m => known.has(m.id) || m.kind !== "todo" || m.resolved) });
+  const from = bare(reviewed), to = bare(head);
+  const frame = 1 / fps, length = seconds(timelineDuration(from)), ends = timelineDuration(to);
+  const locate = unchangedReviewPassage(from, to, fps, spot => spot.after.end - spot.after.start <= ends / 2);
+  return (time: number) => {
+    // Read a frame either side too: a demo put in right at the join leaves the point itself as it was.
+    const start = Math.max(0, time - frame), end = Math.min(length, time + frame);
+    const at = locate({ start, end });
+    // The start and the end of the video have a frame on one side only. What was put in there moves the place off them.
+    if (!at || (!start && at.start > frame / 2) || (end === length && ends - at.end > frame / 2)) return;
+    return Math.min(ends, seconds(at.start + time - start));
+  };
+}
+
 function finish(ctx: Ctx, check: Task) {
   const task = request(ctx, check);
   const project = resolveBranchHeader(ctx, task.projectId, check.context.branch, check.context.branchId);
@@ -106,15 +129,21 @@ function finish(ctx: Ctx, check: Task) {
   const results = decisions(check.summary);
   const retry = () => { if (!check.context.recheckingInstructions) start(ctx, task, check.context.instructionChanges ?? [], true); };
   // A queued request or an editor decision can move the footage underneath the reviewer.
-  const added = reviewTodosSince(ctx, task, check.context.version, project.head);
-  if (!added) return retry();
+  const since = reviewTodosSince(ctx, task, check.context.version, project.head);
+  // No other check follows the second one. Keep what it says of each place nobody has changed, at the time it plays now.
+  if (!since && !(check.context.recheckingInstructions && check.context.version)) return retry();
+  const head = resolveTimeline(ctx, project);
+  const here: (time: number) => number | undefined = since ? time => time
+    : placeOn(resolveTimeline(ctx, project, check.context.version), head, project.settings.fps);
+  const added = since ?? head.markers.filter(m => m.kind === "todo");
   const { cues, duration, todos, version } = instructionCheckContext(ctx, check);
   const evidence = ctx.repos.taskEvents.list(check.id).flatMap(e => e.data?.kind === "instruction_evidence" &&
     e.data.version === version ? [e.data] : []);
   const markers: Marker[] = [];
   const repairs: Repairs = [];
-  const valid = (time: unknown): time is number => typeof time === "number" && time >= 0 && time <= duration;
-  let incomplete = false;
+  // Rounding can put the end of the video a hair past its last frame.
+  const valid = (time: unknown): time is number => typeof time === "number" && time >= 0 && time <= duration + 1e-3;
+  let incomplete = false, changed = 0;
   for (const cue of cues) {
     const result = results.get(cue.id);
     if (result?.status === "aside") continue;
@@ -138,25 +167,32 @@ function finish(ctx: Ctx, check: Task) {
     // if the reviewer omitted its suggested To do. Never turn unclassified production chatter into instructions.
     const text = result?.todo || (result && ["verified", "repair", "todo"].includes(result.status) && cue.removed
       ? `Check the spoken direction “${cue.removed}”` : undefined);
-    const time = valid(result?.at) ? result.at : cue.at;
-    if (!text || !valid(time)) {
+    const said = valid(result?.at) ? result.at : cue.at;
+    if (!text || !valid(said)) {
       incomplete = true;
       continue;
     }
+    const time = Math.min(said, duration), at = here(time);
+    if (at === undefined) {
+      changed++;
+      continue;
+    }
     // Parallel reviewers can describe the same moment a few frames apart, in either completion order.
-    if (reviewLeftTodo(ctx, task, version, added, text, time) ||
-        [...todos, ...markers].some(m => m.text === text && m.time === time)) continue;
+    if (reviewLeftTodo(ctx, task, version, added, text, time, at) || todos.some(m => m.text === text && m.time === time) ||
+        markers.some(m => m.text === text && m.time === at)) continue;
     if (result?.status === "input") {
-      markers.push({ id: newId("mk"), kind: "todo", text, time, resolved: false });
+      markers.push({ id: newId("mk"), kind: "todo", text, time: at, resolved: false });
     } else {
       // Older checks called all unfinished work a "todo". Confirm it on playback before acting.
+      // A repair keeps the version and times the check read, and finds them on the video as it is by then.
       repairs.push({ start: time, check: text.slice(0, 600), unverified: true });
     }
   }
   if (incomplete) ctx.log(`[instructions] incomplete check for ${task.id}`);
+  if (changed) ctx.log(`[instructions] ${task.id}: ${changed} unfinished direction${changed === 1 ? "" : "s"} left out, as the video changed there`);
   if (repairs.length && repairsFindings(ctx, task, version, check.context.branch)) queueRepairs(ctx, task, check, repairs);
   // After a small request the check only tells the editor.
-  else markers.push(...repairs.map(({ start, check: text }) => ({ id: newId("mk"), kind: "todo" as const, text, time: start, resolved: false })));
+  else markers.push(...repairs.map(({ start, check: text }) => ({ id: newId("mk"), kind: "todo" as const, text, time: here(start)!, resolved: false })));
   if (!markers.length) return incomplete ? retry() : undefined;
   const user = (task.createdBy.id && ctx.repos.users.get(task.createdBy.id)) || ctx.repos.users.primary() || { id: "editor", name: task.createdBy.name };
   ctx.db.savepoint(() => {

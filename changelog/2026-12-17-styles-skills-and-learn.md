@@ -1,0 +1,24 @@
+## December 17, 2026
+
+- A style’s logos, fonts, color grade and example stills stay with it on your linked computers, after you move your library, and when you share it in a kit.
+- A brand file with a description goes to Scarlet to read, so its colors and fonts are used.
+- Taking a graphic or a sound out of a style keeps its file when something else in the style uses it.
+- When two items in a kit match one of yours, Replace mine brings in both, and opening an imported style to look at it no longer stops you from undoing the import.
+- Pressing a zoom, blur, light leak, film burn, wipe or spin in a style plays that move, and a style’s Before and After picture shows its LUT.
+- Files you drop on Styles, Transitions or Learn are taken even if the page had to load first, and when one can’t be used the others are still added.
+- A style with many graphics can be changed and saved again, and you can take a graphic out of a large study.
+- Saving a skill, restoring an older version of it or undoing a change no longer overwrites what you or Scarlet changed in the meantime.
+- A skill you rename or delete no longer comes back.
+- On the Learn page, the first message of a study stays in the chat, and a message sent while videos are still being added waits for them.
+- Scarlet sees the true colors of phone HDR and camera Log recordings when it studies them in Learn.
+- New wording for a rule in Learnings comes back if it couldn’t be saved before Scarlet closed.
+- LUTs from DaVinci Resolve and other grading programs draw in the right colors, and a clip whose LUT you deleted plays and exports without it.
+- When your transition packs can’t be loaded for a moment, Packs says so and offers Retry instead of saying you have none.
+- A skill whose summary is written over several lines shows all of it in Settings, and the model reads it whole.
+- Scarlet can offer you a rule from what you kept and rejected in a request even after you sent one of its cuts back with Revise.
+- When Scarlet makes several changes to a style, or to Talking to you, at the same moment, all of them are kept.
+- A rule you add to a skill on two linked computers appears once after they sync, and Scarlet asks you to choose when you also added a different rule beside it on each.
+- When Scarlet changes what a skill is for, Settings and the skill list show the new description.
+- Undoing a kit’s import removes its skills from your linked computers right away.
+- A style whose graphic holds one mistyped symbol no longer stops every edit that uses it.
+- A kit brings along a built-in skill you renamed, and the kit’s own skills go on using it.

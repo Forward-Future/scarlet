@@ -17,13 +17,21 @@ import { badRequest, HttpError, notFound } from "../errors.js";
 import { clip, humanDuration, logId } from "../logText.js";
 import { recordYouTubeUploadFinished } from "../telemetry/events.js";
 import { actorFor, logActivity } from "./activity.js";
+import { quietProgress } from "./progressSave.js";
 import { getYouTubeStatus } from "./youtubeAuth.js";
-import { uploadFileStamp, uploadVideoResumable } from "./youtubeUpload.js";
+import { uploadFileStamp, uploadVideoResumable, waitToResume } from "./youtubeUpload.js";
 
-export { mapYouTubeApiError } from "./youtubeUpload.js";
+export { mapYouTubeApiError } from "./youtubeErrors.js";
 
 const PROGRESS_THROTTLE_MS = 200;
 const MAX_UPLOAD_RECORDS = 40;
+const MAX_DESCRIPTION_BYTES = 5000;
+// How a try ends when the connection is lost or Google is failing for now.
+const OUTAGES = new Set(["youtube_offline", "youtube_server_error", "youtube_refresh_failed"]);
+const OUTAGE_WAIT_MS = 30_000;
+// A try that YouTube answers spends some of the daily quota all uploads share, even if the video gets no further. Each
+// wait after one is twice as long as the last, and after about an hour of them the upload ends with the reason.
+const MAX_IDLE_TRIES = 7;
 
 interface StoredYouTubeUpload {
   job: YouTubeUploadJob;
@@ -40,6 +48,8 @@ interface ActiveUpload extends StoredYouTubeUpload {
   controller: AbortController;
   explicitCancel?: boolean;
   pausedForShutdown?: boolean;
+  /** Writes down a finished upload, for when the library refused to save that it finished. */
+  finish?: () => void;
 }
 
 interface UploadStore {
@@ -94,6 +104,23 @@ function persistUpload(ctx: Ctx, entry: StoredYouTubeUpload, workerPid: number |
      VALUES (?, ?, ?, ?, ?, ?)`,
   ).run(entry.job.id, entry.job.projectId, entry.job.phase, workerPid, payload, entry.job.createdAt);
   pruneUploadRecords(ctx);
+}
+
+/**
+ * Save how far an upload that runs here has got. Another open copy of Scarlet on this library can cancel it, and has
+ * only the row to say so in: that cancel stands, and stops the upload here as the editor's own does.
+ */
+function persistRunning(ctx: Ctx, entry: ActiveUpload): void {
+  const { changes } = ctx.db.prepare("UPDATE youtube_uploads SET state = ?, worker_pid = ?, json = ? WHERE id = ? AND state <> 'cancelled'")
+    .run(entry.job.phase, process.pid, JSON.stringify(toStored(entry)), entry.job.id);
+  if (!changes) cancelYouTubeUpload(ctx, entry.job.id);
+}
+
+/** Stop the uploads that run here and that another open copy of Scarlet cancelled. */
+export function followCancelledUploads(ctx: Ctx): void {
+  for (const { job } of stores.get(ctx)?.byId.values() ?? []) {
+    if (isUploadActive(job.phase) && readStoredUpload(ctx, job.id)?.job.phase === "cancelled") cancelYouTubeUpload(ctx, job.id);
+  }
 }
 
 function pruneUploadRecords(ctx: Ctx): void {
@@ -180,6 +207,7 @@ export function cancelYouTubeUpload(ctx: Ctx, uploadId: string): YouTubeUploadJo
     const stored = readStoredUpload(ctx, uploadId);
     if (!stored) throw notFound(`YouTube upload ${uploadId}`);
     if (!isUploadActive(stored.job.phase)) return { ...stored.job };
+    const { worker } = ctx.db.prepare("SELECT worker_pid AS worker FROM youtube_uploads WHERE id = ?").get(uploadId) as { worker: number | null };
     const wasRendering = stored.job.phase === "rendering";
     if (stored.job.renderId && stored.renderOwner) {
       ctx.renders.release(stored.job.renderId, stored.renderOwner);
@@ -190,6 +218,10 @@ export function cancelYouTubeUpload(ctx: Ctx, uploadId: string): YouTubeUploadJo
       ctx.renders.stopProject(stored.job.projectId, true);
     }
     emitUpload(ctx, stored.job);
+    // Another open copy of Scarlet that is sending it follows the cancel, and reports how it ended.
+    if (worker === null || !engineIsAlive(ctx, worker)) {
+      recordYouTubeUploadFinished(ctx, { state: "cancelled", visibility: stored.req.visibility, reusedRender: !!stored.job.reusedRender });
+    }
     ctx.log(`[youtube] upload cancelled id=${uploadId}`);
     return { ...stored.job };
   }
@@ -250,6 +282,19 @@ function launchUploadPipeline(ctx: Ctx, entry: ActiveUpload, render: Render | nu
   void ctx.track(pipeline, entry.job.projectId);
 }
 
+/** YouTube turns these down only once the upload opens, after the whole export. Say what to change before it starts. */
+function checkMetadata({ title, description }: YouTubePublishRequest): void {
+  for (const [field, words] of Object.entries({ title, description })) {
+    if (/[<>]/.test(words)) {
+      throw badRequest("youtube_invalid_metadata", `YouTube doesn’t allow < or > in a ${field}. Remove them, or use ‹ and › instead, and try again.`);
+    }
+  }
+  const bytes = Buffer.byteLength(description);
+  if (bytes > MAX_DESCRIPTION_BYTES) {
+    throw badRequest("youtube_invalid_metadata", `YouTube counts this description as ${bytes.toLocaleString("en-US")} characters, and its limit is 5,000. Emoji, curly quotes and letters outside plain English count as 2 to 4 each. Shorten it and try again.`);
+  }
+}
+
 export function startYouTubePublish(
   ctx: Ctx,
   user: User,
@@ -283,6 +328,7 @@ export function startYouTubePublish(
   if (activeProjectUpload(ctx, projectId)) {
     throw new HttpError(409, "youtube_upload_in_progress", "A YouTube upload is already running for this project.");
   }
+  checkMetadata(req);
 
   const uploadId = newId("ytup");
   const render = requestUploadRender(ctx, projectId, version, req, uploadId);
@@ -335,7 +381,17 @@ export function recoverYouTubeUploads(ctx: Ctx, inherited = false): void {
 
   for (const row of rows) {
     const existing = store.byId.get(row.id);
-    if (existing && isUploadActive(existing.job.phase)) continue;
+    if (existing) {
+      // It ended here and the library refused to save that: the row alone would keep the project from uploading again.
+      // Its export is let go first, as nothing comes back for it once the row is saved.
+      if (!isUploadActive(existing.job.phase)) {
+        if (existing.job.renderId) ctx.renders.release(existing.job.renderId, existing.renderOwner);
+        persistUpload(ctx, existing, null);
+        existing.finish?.();
+        emitUpload(ctx, existing.job);
+      }
+      continue;
+    }
     const workerAlive = row.worker_pid !== null
       && !(inherited && row.worker_pid === process.pid)
       && engineIsAlive(ctx, row.worker_pid);
@@ -371,6 +427,7 @@ export function recoverYouTubeUploads(ctx: Ctx, inherited = false): void {
         ctx.renders.release(claimed.parsed.job.renderId, claimed.parsed.renderOwner);
       }
       emitUpload(ctx, claimed.parsed.job);
+      recordYouTubeUploadFinished(ctx, { state: "cancelled", visibility: claimed.parsed.req.visibility, reusedRender: !!claimed.parsed.job.reusedRender });
       ctx.log(`[youtube] upload cancelled on recovery id=${row.id} reason=project_unavailable`);
       continue;
     }
@@ -405,6 +462,7 @@ export function recoverYouTubeUploads(ctx: Ctx, inherited = false): void {
         stored.job = { ...stored.job, phase: "failed", error: message, errorCode: code, finishedAt: now() };
         persistUpload(ctx, stored, null);
         emitUpload(ctx, stored.job);
+        recordYouTubeUploadFinished(ctx, { state: "failed", visibility: stored.req.visibility, reusedRender: !!stored.job.reusedRender, failureCode: code });
         ctx.log(`[youtube] upload recovery failed id=${stored.job.id} code=${code}`);
         continue;
       }
@@ -483,7 +541,8 @@ async function runPublishPipeline(
     // A video YouTube has made is on the channel, however the upload was stopped: it ends done, with its link.
     if (entry.job.phase === "done" || (entry.job.phase === "cancelled" && patch.phase !== "done")) return;
     entry.job = { ...entry.job, ...patch };
-    persistUpload(ctx, entry, isUploadActive(entry.job.phase) ? process.pid : null);
+    if (isUploadActive(entry.job.phase)) persistRunning(ctx, entry);
+    else persistUpload(ctx, entry, null);
     emitUpload(ctx, entry.job);
   };
 
@@ -497,7 +556,7 @@ async function runPublishPipeline(
       const cleared = entry.job.remainingSeconds !== undefined && remainingSeconds === undefined;
       if (!cleared && t - lastProgressAt < PROGRESS_THROTTLE_MS && progress < 1) return;
       lastProgressAt = t;
-      update({ phase: "rendering", progress, remainingSeconds });
+      quietProgress(ctx, `YouTube export progress (${entry.job.id})`, () => update({ phase: "rendering", progress, remainingSeconds }));
     }, signal);
     signal.throwIfAborted();
 
@@ -531,6 +590,7 @@ async function runPublishPipeline(
     const finish = (videoId: string) => {
       const studioUrl = `https://studio.youtube.com/video/${encodeURIComponent(videoId)}/edit`;
       const watchUrl = `https://www.youtube.com/watch?v=${encodeURIComponent(videoId)}`;
+      entry.finish = () => finish(videoId);
       update({
         phase: "done",
         progress: 1,
@@ -542,7 +602,7 @@ async function runPublishPipeline(
         finishedAt: now(),
       });
       ctx.log(`[youtube] upload complete id=${entry.job.id} visibility=${req.visibility}${entry.job.reusedRender ? " reusedRender=true" : ""} size_mb=${Math.round(fileSize / 1024 / 1024)} upload=${humanDuration(Date.now() - uploadStarted)} total=${humanDuration(Date.now() - started)}${retries ? ` retries=${retries}` : ""}`);
-      recordYouTubeUploadFinished(ctx, { state: "done", visibility: req.visibility, reusedRender: !!entry.job.reusedRender });
+      recordYouTubeUploadFinished(ctx, { state: "done", visibility: req.visibility, reusedRender: !!entry.job.reusedRender, renderId: entry.job.renderId });
       logActivity(ctx, {
         projectId: entry.job.projectId,
         actor: actorFor(user),
@@ -558,7 +618,12 @@ async function runPublishPipeline(
       });
     };
 
-    await uploadVideoResumable(ctx, {
+    // How far the video has got in any session, and how the tries have gone since.
+    let furthest = 0;
+    let idle = 0;
+    let answered = false;
+    let waitingOn: string | undefined;
+    const send = () => uploadVideoResumable(ctx, {
       channelId: entry.channelId,
       filePath: videoFile,
       fileSize,
@@ -569,32 +634,62 @@ async function runPublishPipeline(
       sessionUri: entry.sessionUri,
       finalSent: entry.finalSent,
       signal,
+      onChannelChecked: () => { answered = true; },
       onSessionUri: uri => {
         entry.sessionUri = uri;
         if (!uri) entry.finalSent = false;
-        persistUpload(ctx, entry, process.pid);
+        persistRunning(ctx, entry);
       },
       onFinalSent: () => {
         if (entry.finalSent) return;
         entry.finalSent = true;
-        persistUpload(ctx, entry, process.pid);
+        persistRunning(ctx, entry);
       },
       onVideo: finish,
       onRetry: () => { retries++; },
       onProgress: (uploaded, total) => {
+        answered = true;
+        if (uploaded > furthest) {
+          furthest = uploaded;
+          idle = 0;
+          waitingOn = undefined;
+        }
         const t = Date.now();
         if (t - lastProgressAt < PROGRESS_THROTTLE_MS && uploaded < total) return;
         lastProgressAt = t;
-        update({
+        quietProgress(ctx, `YouTube upload progress (${entry.job.id})`, () => update({
           phase: "uploading",
           bytesUploaded: uploaded,
           bytesTotal: total,
           progress: total > 0 ? Math.min(1, uploaded / total) : 1,
-        });
+        }));
       },
     });
+
+    // YouTube keeps what a saved session has sent, so an outage is waited out and the upload goes on from there, as it
+    // does after a restart. A cancel, the trash and quitting end the wait as they end an upload.
+    for (;;) {
+      answered = false;
+      try {
+        return await send();
+      } catch (err) {
+        if (signal.aborted || !entry.sessionUri || !(err instanceof HttpError) || !OUTAGES.has(err.code)) throw err;
+        if (err.code !== "youtube_offline") answered = true;
+        if (answered && ++idle > MAX_IDLE_TRIES) {
+          if (!entry.finalSent) throw err;
+          throw new HttpError(502, "youtube_unconfirmed", "Scarlet couldn’t confirm whether YouTube finished the video. Check YouTube Studio before uploading again.");
+        }
+        if (waitingOn !== err.code) ctx.log(`[youtube] upload waiting id=${entry.job.id} code=${err.code} after=${humanDuration(Date.now() - started)}`);
+        waitingOn = err.code;
+        const wait = OUTAGE_WAIT_MS * (answered ? 2 ** (idle - 1) : 1);
+        const videoId = await waitToResume(ctx, { sessionUri: entry.sessionUri, fileSize, finalSent: entry.finalSent }, wait, signal);
+        if (videoId) return finish(videoId);
+      }
+    }
   } catch (err) {
     if (entry.job.phase === "done") return;
+    // Saved below as failed, or as waiting for the next start, a cancel made in another copy would be gone.
+    try { followCancelledUploads(ctx); } catch { /* A library that can't be read says nothing of one. */ }
     if (err instanceof HttpError && err.code === "render_changed" && entry.job.renderId) {
       const render = ctx.repos.renders.get(entry.job.renderId);
       if (render?.path) ctx.renders.invalidateOutput(entry.job.projectId, render.path, entry.fileStamp ? undefined : entry.job.bytesTotal);

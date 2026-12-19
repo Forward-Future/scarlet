@@ -2,7 +2,7 @@
  * Acoustic boundary primitives for dialogue cuts: quiet/valley extraction,
  * word-on-sound retiming, trough/dip detection, edge padding, and frame snapping.
  */
-import type { MediaClip, TimeRange, TranscriptWord } from "@scarlet/timeline";
+import type { AudioTrackSelection, MediaAsset, MediaClip, TimeRange, TranscriptWord } from "@scarlet/timeline";
 import { appendInterval, dbfs, isTag, round3 } from "./analysis.js";
 import { QUIET_RMS, quietReading, quietRms, roomRms, soundFloor, type HeldBreath } from "./gap-sound.js";
 
@@ -12,7 +12,7 @@ export type JoinWord = Word & { timed?: TimeRange };
 export interface Waveform { from: number; to: number; peaks: number[]; rms?: number[]; speechActivity?: TimeRange[] }
 /** Measured RMS level of the source in dBFS, one value per waveform bucket. */
 export interface AudioLevels { from: number; step: number; db: number[] }
-export interface JoinPage extends TimeRange { mediaId: string; audioStream?: number; edges?: { words: JoinWord[]; quiet: TimeRange[]; valleys: TimeRange[]; voice: TimeRange[]; levels?: AudioLevels;
+export interface JoinPage extends TimeRange { mediaId: string; audioStream?: number; /** The track its recording was read on (audioTrackOf), where a session read it. */ audioTrack?: AudioTrackSelection; edges?: { words: JoinWord[]; quiet: TimeRange[]; valleys: TimeRange[]; voice: TimeRange[]; levels?: AudioLevels;
   /** Breaths after a word that `quiet` holds as part of the pause (quietReading). */
   breaths?: HeldBreath[] } }
 export interface SourceEdge { clip: MediaClip; page: NonNullable<JoinPage["edges"]>; at: number; clipped: Word[]; touching: Word[] }
@@ -20,6 +20,42 @@ export type Sound = "quiet" | "valley" | "sound";
 
 export function dialogueAudioStream(source: object) {
   return "audioStream" in source && typeof source.audioStream === "number" ? source.audioStream : undefined;
+}
+
+type ReadAsset = Pick<MediaAsset, "audioTrack" | "audioStreams">;
+type HeardClip = Pick<MediaClip, "mediaId" | "audioTrack">;
+
+/** The audio track a clip plays, settled as the video settles it. Without a clip, the one its recording is read on. */
+export function audioTrackOf(asset: ReadAsset | undefined, clip?: HeardClip): AudioTrackSelection {
+  const tracks = asset?.audioStreams?.length, chosen = clip?.audioTrack ?? asset?.audioTrack ?? 0;
+  if (chosen === "all") return (tracks ?? 1) > 1 ? "all" : 0;
+  return tracks ? Math.min(chosen, tracks - 1) : chosen;
+}
+
+/**
+ * The reading of its recording that says how loud a clip is and where it is quiet. A recording is read on the track
+ * chosen for it, and a clip can play another, such as a guest's microphone from the host's file. Nothing was read of
+ * that one, so there is no reading: taken for the host's quiet, a guest's whole answer went out as a pause. A recording
+ * read with every track mixed was read on each of them.
+ */
+export function clipAudioStream(clip: HeardClip, asset: ReadAsset | undefined): number | undefined {
+  const read = audioTrackOf(asset);
+  return read === "all" || audioTrackOf(asset, clip) === read ? (asset && dialogueAudioStream(asset)) ?? 0 : undefined;
+}
+
+/** The reading whose words a clip plays. One that plays every track mixed plays the words read from one of them too. */
+export function clipWordStream(clip: HeardClip, asset: ReadAsset | undefined): number | undefined {
+  return audioTrackOf(asset, clip) === "all" ? (asset && dialogueAudioStream(asset)) ?? 0 : clipAudioStream(clip, asset);
+}
+
+/** Why nothing read says how a clip sounds (clipAudioStream), and what to choose to have it read. */
+export function otherTrackNote(clip: HeardClip, asset: ReadAsset | undefined) {
+  const plays = audioTrackOf(asset, clip), one = JSON.stringify(plays), read = JSON.stringify(audioTrackOf(asset)), all = plays === "all";
+  return `This version plays audioTrack ${one} of ${clip.mediaId} here, and its words and quiet are read from audioTrack ${read}, ` +
+    `so nothing measured says whether someone ${all ? "else " : ""}is talking at this edge. To have it read, choose ${all ? one : `${one} or "all"`} for the recording ` +
+    `(media_manage set_audio_track) and read its words again. Its clips with no audioTrack of their own then play it too.` +
+    // A file with one track is stored without a list of them, as some older imports with more are.
+    (asset?.audioStreams ? "" : ` If its file has one audio track, that one plays here and no other can be chosen: set this clip's audioTrack to ${read} instead (timeline_propose updateClip).`);
 }
 
 /** 85th percentile of dBFS buckets, used as the local speaking level. */

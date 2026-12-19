@@ -1,5 +1,6 @@
 import { cutInPass, taskDialogueOperation, type Task } from "@scarlet/shared";
-import { bySound, isPublishedCall, makeStagedCutMapper, preferStagedCutMapping, type Change, type Project, type Timeline, type TimeRange } from "@scarlet/timeline";
+import { bySound, isPublishedCall, makeStagedCutMapper, preferStagedCutMapping, subtractRanges, type Change, type Project, type StagedCutMapping,
+  type Timeline, type TimeRange } from "@scarlet/timeline";
 import type { Ctx } from "../../context.js";
 import { badRequest, conflict, HttpError } from "../../errors.js";
 import { logId } from "../../logText.js";
@@ -165,6 +166,8 @@ function footageOf(timeline: Timeline, base: Timeline): Timeline {
   return { ...timeline, tracks: timeline.tracks.filter(t => kept.has(`${t.kind}:${t.id}`)) };
 }
 
+const missingFrom = (found: StagedCutMapping) => found.kind === "shortened" ? found.missing : [];
+
 /** Later saves by the producing run can move a published call on the timeline but must preserve its footage and edges. */
 export function assertStagedCallsStand(ctx: Ctx, project: Omit<Project, "media">, task: Task, base: Timeline, next: Timeline): void {
   const parts = dialogueParts(project.id, runRoot(task));
@@ -185,7 +188,11 @@ export function assertStagedCallsStand(ctx: Ctx, project: Omit<Project, "media">
   for (const change of waiting) {
     const review = prepareCutReview(ctx, change).review;
     if (!review) continue;
-    const before = currentCutRanges(ctx, project, change, review, base);
+    // A narration laid over a call takes none of its footage away, so the call is still kept from later saves.
+    const before = currentCutRanges(ctx, project, change, review, base, () => false);
+    // The version a call was staged on says what its footage is. Music laid over it since is no part of that, so a save
+    // can move it, swap it or take it off. `next` still names the version it was made from, which it no longer is.
+    const after = currentCutRanges(ctx, project, change, review, { ...next, version: "" }, () => false);
     const published = new Set([...(change.cutAssessments ?? []).filter(a => isPublishedCall(a) || a.askOrder !== undefined),
       ...(change.cutChoices ?? [])].map(c => c.index));
     const taken: Array<{ index: number } & TimeRange> = [];
@@ -194,7 +201,13 @@ export function assertStagedCallsStand(ctx: Ctx, project: Omit<Project, "media">
       const earlier = before(index);
       if (earlier.kind === "gone" || earlier.kind === "conflict") continue;
       const saved = place(earlier.range);
-      const moved = saved.kind === "exact" ? saved : preferStagedCutMapping(saved, placeHeard(earlier.range));
+      let moved = saved.kind === "exact" ? saved : preferStagedCutMapping(saved, placeHeard(earlier.range));
+      if (moved.kind === "conflict") {
+        // A call an earlier save shortened stands as long as this one takes no more of it.
+        const own = after(index);
+        if (own.kind === "exact" || own.kind === "shortened")
+          moved = subtractRanges(missingFrom(own), missingFrom(earlier)).some(r => r.end > r.start + 1e-6) ? own : { kind: "exact", range: own.range };
+      }
       // A few remaining frames give the editor nothing to judge, even for a cut the pass has yet to check.
       const least = Math.max(3 / project.settings.fps, (earlier.range.end - earlier.range.start) / 10);
       if (moved.kind !== "exact" && (moved.kind !== "shortened" || moved.range.end - moved.range.start < least)) {

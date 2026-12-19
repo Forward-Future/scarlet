@@ -1,6 +1,7 @@
 import { trackSave } from "../lib/pendingSaves";
 import { create } from "zustand";
 import type { SavedLut } from "@scarlet/shared";
+import { localApi } from "../lib/client";
 import { computerApi, sameComputer } from "../lib/computerApi";
 
 interface LutsState {
@@ -29,13 +30,14 @@ export const useLutsStore = create<LutsState>((set, get) => ({
   },
   add: async file => {
     const current = sameComputer();
-    const { lut } = await trackSave(computerApi().importLut(file));
+    // Saved on this computer, which shares it: the link to another one only reads its LUTs.
+    const { lut } = await trackSave(localApi().importLut(file));
     if (current()) set(state => ({ luts: [lut, ...state.luts.filter(l => l.id !== lut.id)] }));
     return lut;
   },
   remove: async id => {
     const current = sameComputer();
-    await trackSave(computerApi().deleteLut(id));
+    await trackSave(localApi().deleteLut(id));
     if (current()) set(state => ({ luts: state.luts.filter(l => l.id !== id) }));
   },
 }));

@@ -1,8 +1,8 @@
 import { randomUUID } from "node:crypto";
-import { open, readFile, rm, writeFile } from "node:fs/promises";
+import { open, readFile, writeFile } from "node:fs/promises";
 import { basename, join } from "node:path";
 import { QUIET_PEAK, QUIET_RMS } from "@scarlet/mcp/gap-sound";
-import { speechActivityOf, type HeardAudio } from "@scarlet/render";
+import { removeTemporary, speechActivityOf, type HeardAudio } from "@scarlet/render";
 import type { TimeRange, TranscriptSegment } from "@scarlet/timeline";
 import { clip, humanDuration } from "../logText.js";
 import { extractWav } from "../render/ffmpeg.js";
@@ -137,7 +137,7 @@ export class WordAligner {
     try {
       await writeFile(request, JSON.stringify({ groups: [], measure: ranges, store: { file: source.file, offset: 0 } } satisfies AlignRequest));
       await this.dispatch({ kind: "align", wav, model, request }, { signal });
-    } finally { await rm(request, { force: true }); }
+    } finally { await removeTemporary(request); }
   }
 
   /** `wav` supplies 16 kHz mono PCM on the segments' clock. A recording store supplies its own inference
@@ -234,7 +234,7 @@ export class WordAligner {
           const from = reached(first), to = last >= groups.length ? 1 : reached(last);
           return await this.dispatch({ kind: "align", wav: audio, model, request }, { signal,
             onProgress: done => { if (done >= 0 && done <= 1) report(from + (to - from) * done); } });
-        } finally { await rm(request, { force: true }); }
+        } finally { await removeTemporary(request); }
       };
       const response = lane
         ? await lane.lane.run(lane.work, opts.signal, () => turn(opts.signal), { more: !shared && (last < groups.length || !!opts.more) })
@@ -331,7 +331,7 @@ export async function alignTranscript(ctx: { paths: { root: string; tmp: string 
     input.onFailure?.();
     return placed;
   } finally {
-    if (!input.wav) await rm(wav, { force: true });
+    if (!input.wav) await removeTemporary(wav);
   }
 }
 

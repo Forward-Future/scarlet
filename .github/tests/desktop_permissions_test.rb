@@ -141,7 +141,11 @@ class DesktopPermissionsTest < Minitest::Test
     assert_includes mac_full, "pnpm -r --filter '!@scarlet/web' --filter '!@scarlet/server' test"
     shard = @ci.fetch("windows-engine-shard")
     assert_equal "windows-latest", shard.fetch("runs-on")
-    assert_equal [1, 2, 3], shard.dig("strategy", "matrix", "shard")
+    assert_equal [1, 2, 3, 4], shard.dig("strategy", "matrix", "shard")
+    # Every part runs, and no test falls between them.
+    count = shard.dig("strategy", "matrix", "shard").length
+    assert_equal "Windows engine (${{ matrix.shard }}/#{count})", shard.fetch("name")
+    assert_equal 1, shard.fetch("steps").count { |step| step["run"].to_s.include?("--shard=${{ matrix.shard }}/#{count} ") }
     summary = @ci.fetch("windows-engine")
     assert_equal "Build and test (Windows engine)", summary.fetch("name")
     assert_equal ["windows-engine-shard"], summary.fetch("needs")
@@ -267,8 +271,14 @@ class DesktopPermissionsTest < Minitest::Test
     refute @build.key?("permissions")
     apple_names = %w[APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID]
     apple_secrets = apple_names.to_h { |name| [name, "${{ secrets.#{name} }}"] }
-    assert_equal youtube_secret.merge(apple_secrets), @jobs.fetch("build").fetch("secrets")
+    azure_names = %w[AZURE_TENANT_ID AZURE_CLIENT_ID AZURE_CLIENT_SECRET]
+    azure_secrets = azure_names.to_h { |name| [name, "${{ secrets.#{name} }}"] }
+    assert_equal youtube_secret.merge(apple_secrets, azure_secrets), @jobs.fetch("build").fetch("secrets")
     apple_names.each { |name| assert_equal true, @installer_secrets.dig(name, "required"), name }
+    # A release can sign the Mac apps alone.
+    azure_names.each { |name| assert_equal false, @installer_secrets.dig(name, "required"), name }
+    # A secret the build reads arrives empty unless it is declared there and forwarded by name.
+    assert_equal [@build, @shell_tests].to_s.scan(/secrets\.([A-Z0-9_]+)/).flatten.uniq.sort, @installer_secrets.keys.sort
     assert_equal youtube_secret, @jobs.fetch("linux").fetch("secrets")
     refute @jobs.fetch("linux").key?("permissions")
     assert_equal({"contents" => "read"}, @linux_workflow.fetch("permissions"))
@@ -286,6 +296,7 @@ class DesktopPermissionsTest < Minitest::Test
     assert_equal apple_secrets, secret_steps.first.fetch("env")
     windows_steps = @build.fetch("steps").select { |step| step.to_s.include?("secrets.AZURE_") }
     assert_equal ["inputs.release && matrix.sign && runner.os == 'Windows'"], windows_steps.map { |step| step.fetch("if") }
+    assert_equal azure_secrets, windows_steps.first.fetch("env").slice(*azure_names)
     refute_includes @build.to_s, "secrets.TAURI_SIGNING_PRIVATE_KEY"
     publish = @jobs.fetch("publish")
     assert_equal "release", publish.fetch("environment")

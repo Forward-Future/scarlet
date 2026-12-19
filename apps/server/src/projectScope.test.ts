@@ -236,3 +236,20 @@ it("edits two named mixes concurrently without switching or changing the open mi
   expect((await api.projectInfo(first)).project).toMatchObject({ head: before.head, branch: before.branch });
   expect((await call("timeline_get", { branch: "missing" })).isError).toBe(true);
 });
+
+it("refuses an edit of a named mix that changed after it was read, until it is read again", async () => {
+  await api.createBranch(first, { name: "Dutch" });
+  const mark = (text: string) => ({ branch: "Dutch", description: "Marked " + text, reason: "Label the opening.", autoApprove: true,
+    ops: [{ op: "addMarker" as const, marker: { id: text, time: 0, text } }] });
+  const changes = () => workspace.ctx.repos.changes.select().filter(c => c.branch === "Dutch").map(c => [c.description, c.state]);
+  await call("timeline_get", { branch: "Dutch" });
+  // The tool's first edit waits for the editor, who marks the opening by hand meanwhile.
+  expect((await call("timeline_propose", mark("first"))).isError).toBeFalsy();
+  await api.proposeChangeSummary(first, mark("by hand"));
+  const late = await call("timeline_propose", mark("late"));
+  expect(late.isError).toBe(true);
+  expect(JSON.stringify(late.content)).toContain("This mix changed. Read its current version and try again.");
+  await call("timeline_get", { branch: "Dutch" });
+  expect((await call("timeline_propose", mark("late"))).isError).toBeFalsy();
+  expect(changes()).toEqual([["Marked first", "ready"], ["Marked by hand", "approved"], ["Marked late", "ready"]]);
+});

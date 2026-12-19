@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import type { Skill } from "@scarlet/shared";
+import { withReplyQuote, type Skill } from "@scarlet/shared";
 import { api } from "../lib/client";
 import { buildDb } from "../lib/mock/fixtures";
 import { commandSkillIds, enabledSkills, skillCommands, useSkillsStore } from "./skills";
@@ -56,6 +56,8 @@ it("turns the commands in a message into skill ids, loading the library first wh
   await expect(commandSkillIds("Use /captions.")).resolves.toEqual(["skl_captions"]);
   await expect(commandSkillIds("/off")).rejects.toThrow("No enabled skill named /off.");
   await expect(commandSkillIds("/nothing-like-it")).rejects.toThrow("No enabled skill named /nothing-like-it.");
+  // A reworded request still has the reply it quotes in it. A command there isn't the editor's.
+  await expect(commandSkillIds(withReplyQuote("/captions", "Or /nothing-like-it?"))).resolves.toEqual(["skl_captions"]);
   expect(read).toHaveBeenCalledTimes(1);
 });
 
@@ -156,10 +158,36 @@ it("shows a change to a skill at once and puts it back if the engine refuses", a
   send.mockResolvedValue({ skill: saved });
   await expect(useSkillsStore.getState().update(captions.id, { enabled: false })).resolves.toBe(saved);
   expect(useSkillsStore.getState().skills).toEqual([saved]);
+  // The version a save was made on goes with it, and isn't one of the skill's own fields.
+  const typing = useSkillsStore.getState().update(captions.id, { content: "Cut tight.", baseVersion: 1 });
+  expect(useSkillsStore.getState().skills).toEqual([{ ...saved, content: "Cut tight." }]);
+  await typing;
+  expect(send).toHaveBeenLastCalledWith(captions.id, { content: "Cut tight.", baseVersion: 1 });
   // A skill that isn't listed yet is added when the engine answers.
   send.mockResolvedValue({ skill: skill("new-one") });
   await useSkillsStore.getState().update("skl_new-one", { description: "x" });
   expect(names()).toEqual(["captions", "new-one"]);
+});
+
+it("never puts an older copy of a skill over a newer one, or back once it is deleted, when a change to it is refused", async () => {
+  const captions = skill("captions");
+  const { apply, removeLocal, update } = useSkillsStore.getState();
+  useSkillsStore.setState({ skills: [captions] });
+  let refuse!: (error: Error) => void;
+  vi.spyOn(api, "updateSkill").mockImplementation(() => new Promise((_resolve, reject) => { refuse = reject; }));
+  const renaming = update(captions.id, { name: "zoom-in" });
+  // Scarlet saved the same skill while its new name was out.
+  const newer = { ...captions, version: captions.version + 1, content: "Bolder titles." };
+  apply(newer);
+  refuse(new Error("name taken"));
+  await expect(renaming).rejects.toThrow("name taken");
+  expect(useSkillsStore.getState().skills).toEqual([newer]);
+
+  const again = update(captions.id, { name: "zoom-in" });
+  removeLocal(captions.id);
+  refuse(new Error("no such skill"));
+  await expect(again).rejects.toThrow("no such skill");
+  expect(names()).toEqual([]);
 });
 
 it("lists favorited skills first in enabledSkills without marking built-in command aliases", async () => {

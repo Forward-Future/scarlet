@@ -109,6 +109,12 @@ export function CutStream({ project, timeline, version, onStart, proposed = fals
       setStatus("idle");
       setPrerollProgress(undefined);
       setError(errorMessage(reason));
+      // The stream emptied its own video, which drops the `pause` the transport listens for. Left on playing, the
+      // button would say Pause over the error, and new cuts would wait for a pause that can't come.
+      if (player.ownsPlayhead(el)) {
+        player.pause();
+        usePlayerStore.getState().setPlaying(false);
+      }
     };
     const prepare = (start: number) => {
       const { project: curProj, version: curVer, plan: curPlan } = latestRef.current;
@@ -116,7 +122,8 @@ export function CutStream({ project, timeline, version, onStart, proposed = fals
       setError(undefined);
       setStatus("waiting");
       try {
-        el.playbackRate = usePlayerStore.getState().rate;
+        const { rate, shuttleRate } = usePlayerStore.getState();
+        el.playbackRate = shuttleRate > 0 ? shuttleRate : rate;
         const load = playbackLoader(curProj.id, curVer, curProj.settings.fps);
         const current = useProjectStore.getState().current;
         if (current?.id === curProj.id && current.playbackWindows) load.windowFps = curProj.settings.fps;
@@ -152,9 +159,11 @@ export function CutStream({ project, timeline, version, onStart, proposed = fals
     player.attach(el, {
       duration: latestRef.current.plan.ranges.at(-1)?.end,
       prepare() {
-        if (latestRef.current.plan.error || session.current) return;
+        if (latestRef.current.plan.error) return false;
+        if (session.current) return true;
         onStart();
         prepare(player.mediaTime(usePlayerStore.getState().time));
+        return !!session.current;
       },
       startBuffer: () => session.current?.startBuffer?.(prepared.current),
       bufferThrough(start, end, signal) {

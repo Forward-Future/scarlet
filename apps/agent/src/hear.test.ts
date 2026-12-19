@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
 import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 // `tools/hear.mjs` is one file with nothing to install, so it can be copied to any computer. It is tested here because
@@ -155,9 +155,42 @@ describe("hear", () => {
     expect(got.text).toMatch(/== notes\.txt 0-500 s\nDID NOT HEAR: (ffmpeg could not read it|it has no sound)/);
     expect(got.text).toContain("== clip.wav 0-500 s\nDID NOT HEAR: 500 s is too long to judge by ear in one listen");
     expect((await run([clip, "--from", "2"], agy.env)).text).toContain("--from and --to leave nothing of it (it is 0.5 s long)");
-    // A file named from the folder the command was typed in, which a package script leaves in INIT_CWD.
-    expect((await run(["gone.wav"], { ...agy.env, INIT_CWD: dir })).text).toContain(`there is no file at ${join(dir, "gone.wav")}`);
     expect(await agy.asked()).toEqual([]);
+  });
+
+  it.skipIf(!ffmpeg)("counts only a passage the clip has, and names that one", { timeout: 120_000 }, async () => {
+    const dir = await tempDir();
+    const clip = join(dir, "clip.wav");
+    await writeFile(clip, tone(1));
+    const agy = await listener(`CHECK: ${SENTENCE}\nHEARD: Nothing plays after the beep.`);
+    // Past the end only the check sentence would play, which any listener can repeat.
+    const past = await run([clip, "--from", "2", "--to", "3"], agy.env);
+    expect(past.code).toBe(2);
+    expect(past.text).toContain("== clip.wav 2-3 s\nDID NOT HEAR: --from and --to leave nothing of it (it is 1.0 s long)");
+    expect(await agy.asked()).toEqual([]);
+    const over = await run([clip, "--from", "0.5", "--to", "3"], agy.env);
+    expect(over.text).toContain("== clip.wav 0.5-1 s\nHEARD (by");
+  });
+
+  it.skipIf(!ffmpeg)("counts nothing when the listener says the clip did not reach it, though it repeated the sentence", { timeout: 120_000 }, async () => {
+    const dir = await tempDir();
+    const clip = join(dir, "clip.wav");
+    await writeFile(clip, tone(0.5));
+    const half = await listener(`CHECK: ${SENTENCE}\nHEARD: **DID NOT HEAR**: the clip after the beep did not play.`);
+    const got = await run([clip], half.env);
+    expect(got.code).toBe(2);
+    expect(got.text).not.toContain("\nHEARD (by");
+    // An answer to a question in those words is an answer.
+    const answer = await listener(`CHECK: ${SENTENCE}\nHEARD: Did not hear a click at the join.`);
+    expect((await run([clip, "-q", "Is there a click?"], answer.env)).code).toBe(0);
+  });
+
+  it("looks for a clip in the folder it is run in, or the one `pnpm hear` was typed in", async () => {
+    const typedIn = await tempDir();
+    const refusal = async (script: string) => (await run(["gone.wav"], { HEAR_FFMPEG: "ffmpeg", HEAR_AGY: "agy", INIT_CWD: typedIn, npm_lifecycle_event: script })).text;
+    expect(await refusal("hear")).toContain(`there is no file at ${join(typedIn, "gone.wav")}`);
+    // A shell some other script started: INIT_CWD is where that script was typed.
+    expect(await refusal("dev")).toContain(`there is no file at ${resolve("gone.wav")}`);
   });
 
   it("says what is missing when ffmpeg or the listener is not installed", async () => {

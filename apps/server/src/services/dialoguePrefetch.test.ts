@@ -1,10 +1,11 @@
-import { mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it, vi } from "vitest";
 import { createProject, makeMediaClip, makeTrack, timelineFromKeepRanges } from "@scarlet/timeline";
-import { createApp } from "../app.js";
+import { createApp, type ScarletApp } from "../app.js";
 import { accessToken } from "../auth.js";
+import { snapshot, type Manifest } from "../devices/projectSnapshot.js";
 import { WhisperCppProvider } from "../transcribe/whispercpp.js";
 import { UhmDetector } from "../transcribe/uhm.js";
 import { measuredLoudness } from "../render/loudness.js";
@@ -12,6 +13,9 @@ import { cancelTask, createTask } from "./tasks.js";
 import { storeVersion } from "./timeline.js";
 import { passRecordings, prefetchDialoguePass, scanAheadOfPasses } from "./dialoguePrefetch.js";
 import { audioLane } from "./audioWork.js";
+import { backUpProject } from "./projectBackup.js";
+import * as copies from "./steadyCopy.js";
+import { projectBusy } from "./storage.js";
 
 vi.mock("@scarlet/render", async original => ({
   ...await original<typeof import("@scarlet/render")>(),
@@ -268,6 +272,132 @@ it("reads the page the read-ahead is on once when a pass claims the recording, a
     expect(whisper).toHaveBeenCalledTimes(5);
     cancelTask(ctx, later);
     await settle();
+  } finally {
+    release();
+    await app.ctx.close();
+    vi.restoreAllMocks();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+/** A recording being read ahead, whose pages wait until `pages` lets each go. */
+async function readingAhead(work: (at: { app: ScarletApp; dir: string; id: string; pages: PromiseWithResolvers<void>[]; saved: () => unknown[] }) => Promise<void>) {
+  const dir = await mkdtemp(join(tmpdir(), "scarlet-dialogue-ahead-busy-"));
+  const app = createApp({ dataDir: join(dir, "library"), skillsSeedDir: dir, env: {}, log: () => {} });
+  const pages = Array.from({ length: 4 }, () => Promise.withResolvers<void>());
+  try {
+    const { ctx } = app;
+    const { id } = ctx.repos.projects.insert(createProject("Read ahead"));
+    ctx.paths.ensureProject(id);
+    ctx.repos.projects.putMedia(id, { id: "mic", name: "mic", kind: "audio", path: "mic.wav", duration: 180, hasAudio: true, transcriptId: "trs_mic" }, "ready");
+    ctx.repos.transcripts.put({ id: "trs_mic", projectId: id, mediaId: "mic",
+      segments: [{ id: "s", start: 1, end: 2, text: "hello", words: [{ text: "hello", start: 1, end: 2 }] }] });
+    await writeFile(join(ctx.paths.media(id), "mic.wav"), "mic");
+    ctx.repos.settings.update({ transcription: { provider: "whispercpp", whisperCppPath: process.execPath } });
+    vi.spyOn(ctx.speakers, "turns").mockResolvedValue([]);
+    vi.spyOn(UhmDetector.prototype, "detect").mockResolvedValue([]);
+    const whisper = vi.spyOn(WhisperCppProvider.prototype, "transcribeWav").mockImplementation(async () => {
+      await pages[whisper.mock.calls.length - 1]!.promise;
+      return { language: "en", segments: [] };
+    });
+    scanAheadOfPasses(ctx, id);
+    await vi.waitFor(() => expect(whisper).toHaveBeenCalledTimes(1), { timeout: 10_000 });
+    await work({ app, dir, id, pages, saved: () => ctx.db.prepare("SELECT start, end FROM dialogue_scan_pages ORDER BY start").all() });
+  } finally {
+    for (const page of pages) page.resolve();
+    await app.ctx.close();
+    vi.restoreAllMocks();
+    await rm(dir, { recursive: true, force: true });
+  }
+}
+const readsFor = (app: ScarletApp, path: string, body: unknown) => app.app.request("/api" + path, { method: "POST",
+  headers: { Authorization: `Bearer ${accessToken(app.ctx)}`, "Content-Type": "application/json" }, body: JSON.stringify(body) });
+
+it("backs up a project while a recording is read ahead, with the pages read by then", async () => {
+  await readingAhead(async ({ app: { ctx }, dir, id, pages, saved }) => {
+    pages[0]!.resolve();
+    await vi.waitFor(() => expect(saved()).toEqual([{ start: 0, end: 60 }]), { timeout: 10_000 });
+    const begun = Promise.withResolvers<void>(), held = Promise.withResolvers<void>();
+    const copy = copies.steadyCopy;
+    vi.spyOn(copies, "steadyCopy").mockImplementation(async (...args) => {
+      begun.resolve();
+      await held.promise;
+      return copy(...args);
+    });
+    const drive = join(dir, "drive");
+    await mkdir(drive);
+    const saving = backUpProject(ctx, id, drive, false, { copied: 0, total: 0 }, new AbortController().signal);
+    await Promise.race([begun.promise, saving]);
+    // The rest of the recording is read while its files are copied.
+    for (const page of pages) page.resolve();
+    await vi.waitFor(() => expect(saved()).toHaveLength(4), { timeout: 10_000 });
+    held.resolve();
+    const { folder } = await saving;
+    const { manifest } = JSON.parse((await readFile(join(folder, "project.scarlet"), "utf8")).slice(65)) as { manifest: Manifest };
+    // Only whole pages, as they were when it began. Whoever opens it reads the others again.
+    expect(manifest.rows.dialogue_scan_pages!.map(({ start, end }) => ({ start, end }))).toEqual([{ start: 0, end: 60 }]);
+  });
+});
+
+it("holds a project for a page somebody asks for, and for none that is read ahead", async () => {
+  await readingAhead(async ({ app, id, pages, saved }) => {
+    const { ctx } = app;
+    const clear = async () => (await readsFor(app, "/storage/cleanup", { kind: "cache", projects: [{ id, deletedAt: null }] })).status;
+    expect(projectBusy(ctx, id)).toBe(false);
+    expect(await clear()).toBe(200);
+    // The same page, asked for: the project is busy until it has been read.
+    const asked = readsFor(app, `/projects/${id}/dialogue-detections`, { mediaId: "mic", from: 0, to: 60 });
+    await vi.waitFor(() => expect(projectBusy(ctx, id)).toBe(true), { timeout: 10_000 });
+    for (const purpose of ["backup", "move"] as const) await expect(snapshot(ctx, id, purpose)).rejects.toMatchObject({ code: "project_busy" });
+    expect(await clear()).toBe(409);
+    pages[0]!.resolve();
+    expect((await asked).status).toBe(200);
+    expect(saved()).toHaveLength(1);
+    expect(projectBusy(ctx, id)).toBe(false);
+    // The next page is being read ahead. Whoever empties the Trash gives that a moment to let go of its files (`removeTrashed`).
+    ctx.repos.projects.softDelete(id);
+    expect([projectBusy(ctx, id), ctx.projectWorkPending(id)]).toEqual([false, true]);
+  });
+});
+
+it("reads the page the read-ahead is on once when a check for repeats wants it, in a recording it reads by its scan", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "scarlet-dialogue-ahead-check-"));
+  const app = createApp({ dataDir: dir, skillsSeedDir: dir, env: {}, log: () => {} });
+  let release = () => {};
+  try {
+    const { ctx } = app;
+    const project = ctx.repos.projects.insert(createProject("A check meets the read-ahead"));
+    ctx.paths.ensureProject(project.id);
+    ctx.repos.projects.putMedia(project.id, { id: "mic", name: "mic", kind: "audio", path: "mic.wav", duration: 50, hasAudio: true, transcriptId: "trs_mic" }, "ready");
+    ctx.repos.transcripts.put({ id: "trs_mic", projectId: project.id, mediaId: "mic", language: "de",
+      segments: [{ id: "s", start: 1, end: 2, text: "hallo", words: [{ text: "hallo", start: 1, end: 2 }] }] });
+    await writeFile(join(ctx.paths.media(project.id), "mic.wav"), "mic");
+    const { version } = storeVersion(ctx, project.id, timelineFromKeepRanges(project.id, "mic", [{ start: 0, end: 50 }]), { parent: null });
+    ctx.repos.projects.update(project.id, { head: version });
+    ctx.repos.settings.update({ transcription: { provider: "whispercpp", whisperCppPath: process.execPath } });
+    const reading = Promise.withResolvers<void>(), wanted = Promise.withResolvers<void>();
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    // The check asks for the recording's speakers as it opens a page. The read-ahead asks for them without a pass.
+    vi.spyOn(ctx.speakers, "turns").mockImplementation(async (_ctx, _project, _media, _decoded, forPass) => { if (forPass) wanted.resolve(); return []; });
+    vi.spyOn(UhmDetector.prototype, "detect").mockResolvedValue([]);
+    const whisper = vi.spyOn(WhisperCppProvider.prototype, "transcribeWav").mockImplementation(async () => {
+      reading.resolve();
+      await gate;
+      return { language: "de", segments: [] };
+    });
+    scanAheadOfPasses(ctx, project.id);
+    await reading.promise;
+    const made = createTask(ctx, { projectId: project.id, kind: "edit", agent: "api", instruction: "First cut", state: "running", createdBy: { type: "scarlet", name: "Scarlet" } });
+    const pass = ctx.repos.tasks.put({ ...made, startedAt: new Date().toISOString() });
+    const check = app.app.request(`/api/projects/${project.id}/tasks/${pass.id}/repeat-audit`, { method: "POST",
+      headers: { Authorization: `Bearer ${accessToken(ctx)}`, "Content-Type": "application/json" }, body: JSON.stringify({ version, startedAt: pass.startedAt }) });
+    await wanted.promise;
+    release();
+    const found = await (await check).json();
+    expect(found).toMatchObject({ version, heard: 0 });
+    expect(found.unavailable).toBeUndefined();
+    await Promise.all([...ctx.pending]);
+    expect(whisper).toHaveBeenCalledTimes(1);
   } finally {
     release();
     await app.ctx.close();

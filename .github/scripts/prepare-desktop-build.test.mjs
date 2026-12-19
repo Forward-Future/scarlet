@@ -38,6 +38,18 @@ test("installer steps cover each local prebuild command before skipping it", () 
   ]);
 });
 
+test("the Mac app asks for a macOS whose WebKit can show the interface", () => {
+  // The page and its styles need Safari 16.4's WebKit, which came with macOS 13.3. On 13.0 to 13.2 Scarlet installed
+  // and only ever said it couldn't start.
+  const [major, minor = 0] = config.bundle.macOS.minimumSystemVersion.split(".").map(Number);
+  assert.ok(major > 13 || (major === 13 && minor >= 3), `minimum macOS is ${config.bundle.macOS.minimumSystemVersion}`);
+});
+
+test("the first window is fitted to the screen", () => {
+  // At 1440 by 900 it reached past the bottom of a common Windows laptop's screen, with the message box under the taskbar.
+  assert.equal(config.app.windows.find(window => window.label === "main").preventOverflow, true);
+});
+
 for (const workflow of ["desktop-build.yml", "linux-desktop.yml"]) {
   test(`${workflow} stages the ElevenLabs helper for the target before skipping local prebuild`, () => {
     const source = readFileSync(new URL("../workflows/" + workflow, import.meta.url), "utf8");

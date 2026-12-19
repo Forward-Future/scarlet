@@ -5,9 +5,10 @@
  * there. The recording says where that happened: sound at speaking level that no word explains. Those stretches are
  * laid end to end, read once more on their own, and the words heard go back where they were said.
  */
-import { open, rm, writeFile } from "node:fs/promises";
+import { open, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { gapSound, roomLevel, speakingLevel, type GapLevels } from "@scarlet/mcp/gap-sound";
+import { removeTemporary } from "@scarlet/render";
 import { normalizeTranscriptToken } from "@scarlet/shared";
 import { newId, type TimeRange, type TranscriptSegment, type TranscriptWord } from "@scarlet/timeline";
 import { alignerHeard, FRAME_SECONDS, SAMPLE_RATE } from "./ctcAlign.js";
@@ -144,7 +145,7 @@ async function restoreShortEndings(input: HoleInput, segments: TranscriptSegment
           pending.set(id, { gap, segment: { id, start: previous.start, end: word.end,
             text: previous.text + " " + word.text, words: [{ ...previous }, word] } });
         }
-      } finally { await rm(laid, { force: true }); }
+      } finally { await removeTemporary(laid); }
       break;
     }
   }
@@ -301,10 +302,11 @@ const LINE_PAD = 0.05;
  * all its words. A quiet line is also a muttered aside, though: "You can get a screenshot of that." sat 25 dB under
  * the speech on the same recording. The aligner tells them apart (`heard`): it finds the letters of an aside in the
  * sound and none of an invented line's, so a quiet segment whose words it placed stays. Without the aligner's word,
- * only a segment under UNHEARD_DBFS goes.
+ * only a segment under UNHEARD_DBFS goes. `heardBefore`: it placed words of this recording before a restart, which
+ * have no verdict any more.
  */
 export function withoutUnheardSegments(segments: TranscriptSegment[], levels: GapLevels,
-  heard: (word: TranscriptWord) => boolean | undefined = () => undefined): { segments: TranscriptSegment[]; dropped: TranscriptSegment[] } {
+  heard: (word: TranscriptWord) => boolean | undefined = () => undefined, heardBefore = false): { segments: TranscriptSegment[]; dropped: TranscriptSegment[] } {
   const step = levels.rms.length ? (levels.to - levels.from) / levels.rms.length : 0;
   if (!step) return { segments, dropped: [] };
   const peakOf = (seg: TranscriptSegment) => {
@@ -334,7 +336,7 @@ export function withoutUnheardSegments(segments: TranscriptSegment[], levels: Ga
   // word heard anywhere is speech: talk the aligner follows badly (an accent, another language, a voice over music)
   // has under half of every line heard, and would otherwise lose its whole transcript.
   const judged = segments.filter(seg => seg.words.some(w => heard(w) !== undefined));
-  const noSpeech = judged.length > 0 && !judged.some(seg => seg.words.some(w => heard(w)));
+  const noSpeech = !heardBefore && judged.length > 0 && !judged.some(seg => seg.words.some(w => heard(w)));
   const unheard = segments.map((seg, i) => (noSpeech && judged.includes(seg)) || (peaks[i] !== undefined &&
     (peaks[i]! < UNHEARD_DBFS || (typical !== undefined && peaks[i]! <= typical - UNHEARD_BELOW_LINES_DB && notHeard(seg)))));
   const dropped = segments.filter((_, i) => unheard[i]);
@@ -457,6 +459,8 @@ interface HoleInput {
   wav: string; segments: TranscriptSegment[]; tmpDir: string; signal: AbortSignal;
   /** Whole words decoded independently of the transcript, from the cached English alignment. */
   acoustic?: AcousticReading;
+  /** The aligner placed words of this recording before a restart, so it holds speech whatever is heard of the rest. */
+  heardBefore?: boolean;
   /** Without `read`, the words are only brought in to the sound. */
   read?(wav: string): Promise<TranscriptSegment[]>;
   align(found: TranscriptSegment[]): Promise<TranscriptSegment[]>;
@@ -470,7 +474,7 @@ interface HoleInput {
 export async function fillTranscriptHoles(input: HoleInput) {
   const { wav, signal } = input;
   const levels = await wavLevels(wav, signal);
-  const heardOnly = withoutUnheardSegments(input.segments, levels, word => alignerHeard.get(word));
+  const heardOnly = withoutUnheardSegments(input.segments, levels, word => alignerHeard.get(word), input.heardBefore);
   if (heardOnly.dropped.length) {
     const lines = heardOnly.dropped.map(s => `“${s.text.trim()}” at ${(s.words[0]?.start ?? s.start).toFixed(1)} s`);
     input.log(`[transcribe] took out ${lines.length} ${lines.length === 1 ? "line" : "lines"} Whisper wrote where nobody spoke: ${lines.slice(0, 6).join(", ")}${lines.length > 6 ? ", …" : ""}`);
@@ -520,7 +524,7 @@ export async function fillTranscriptHoles(input: HoleInput) {
       const pieces = await writeHoleAudio(wav, batch, laid);
       signal.throwIfAborted();
       heard.push(...heardInHoles(await input.read(laid), pieces, reading));
-    } finally { await rm(laid, { force: true }); }
+    } finally { await removeTemporary(laid); }
   }
   const seconds = holes.reduce((sum, h) => sum + h.end - h.start, 0);
   const chronological = () => squashed.length

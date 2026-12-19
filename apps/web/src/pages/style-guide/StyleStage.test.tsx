@@ -274,6 +274,58 @@ it("removes an uploaded sound by deleting its file, and says why when it can't",
   expect(alert()).toBe("File is in use");
 });
 
+it("keeps a picture's file while another graphic's page links it, however the path is written", async () => {
+  const del = vi.spyOn(api, "deleteStyleGuideAsset").mockResolvedValue({ styleGuide: base });
+  const bug: StyleGuideGraphic = { id: "gfx_bug", name: "Corner bug", kind: "overlay", assetId: "ast_logo", editableText: false, usageRule: "" };
+  const lowerThird = (link: string): StyleGuideGraphic => ({ id: "gfx_lt", name: "Lower third", kind: "graphic", html: `<img src="${link}">`, editableText: true, usageRule: "" });
+  for (const link of [
+    "/Users/editor/style-guides/sg_main/assets/ast_logo/brand%20logo.png",
+    "file:///C:/Users/editor/style-guides/sg_main/assets/ast_logo/logo.png",
+    "C:\\Users\\editor\\style-guides\\sg_main\\assets\\ast_logo\\logo.png",
+  ]) {
+    onSave.mockClear();
+    await show({ guide: { ...base, graphics: [bug, lowerThird(link)] } });
+    await act(async () => byLabel("Remove Corner bug").click());
+    const asked = dialog()!.querySelector(".text-muted")?.textContent;
+    await act(async () => inDialog("Remove").click());
+    expect(del).not.toHaveBeenCalled();
+    expect(onSave).toHaveBeenCalledExactlyOnceWith({ graphics: [lowerThird(link)] });
+    expect(asked).toBe("Scarlet takes this graphic out of this style. Videos already edited keep it. This cannot be undone.");
+  }
+  // A page that links another of the style's files doesn't hold on to this one.
+  await show({ guide: { ...base, graphics: [bug, lowerThird("/Users/editor/style-guides/sg_main/assets/ast_photo/photo.png")] } });
+  await remove("Corner bug");
+  expect(del).toHaveBeenCalledExactlyOnceWith("sg_main", "ast_logo");
+});
+
+it("removes only the sound it was asked to when something else in the style uses the same file", async () => {
+  const del = vi.spyOn(api, "deleteStyleGuideAsset").mockResolvedValue({ styleGuide: base });
+  const soft: StyleGuideSound = { ...hit, id: "sfx_soft", name: "Soft hit", volumeDb: -20 };
+  const chapter: StyleGuideTransition = { ...push, soundId: hit.id };
+  await show({ guide: { ...base, sounds: [soft, hit], transitions: [chapter, fade] } });
+  await act(async () => byLabel("Remove Soft hit").click());
+  const asked = dialog()!.querySelector(".text-muted")?.textContent;
+  await act(async () => inDialog("Remove").click());
+  expect(del).not.toHaveBeenCalled();
+  expect(onSave).toHaveBeenLastCalledWith({ sounds: [hit] });
+  expect(asked).toBe("Scarlet takes this sound out of this style. This cannot be undone.");
+  // The one a transition plays goes with that pairing, and the other keeps the file.
+  await remove("Big hit");
+  expect(onSave).toHaveBeenLastCalledWith({ sounds: [soft], transitions: [{ ...chapter, soundId: undefined }, fade] });
+  // A graphic can play the file too, even one that happens to go by the sound's id.
+  const sting: StyleGuideGraphic = { id: hit.id, name: "Logo sting", kind: "sting", assetId: "ast_hit", editableText: false, usageRule: "" };
+  await show({ guide: { ...base, graphics: [sting] } });
+  await remove("Big hit");
+  expect(onSave).toHaveBeenLastCalledWith({ sounds: [pop] });
+  await remove("Logo sting");
+  expect(onSave).toHaveBeenLastCalledWith({ graphics: [] });
+  // So can the color look.
+  await show({ guide: { ...base, colorLook: { ...colorLook, lutAssetId: "ast_hit" } } });
+  await remove("Big hit");
+  expect(onSave).toHaveBeenLastCalledWith({ sounds: [pop] });
+  expect(del).not.toHaveBeenCalled();
+});
+
 it("removes the color look, and goes back to the graphics if it was showing", async () => {
   await show();
   await press("Warm studio");
@@ -328,6 +380,9 @@ it("puts a little search box over a long list, which narrows it by name, use or 
   expect(groups()).toEqual([]);
   expect(container.querySelector(".sg-stage-empty")!.textContent).toBe("Nothing in this style matches “zebra”.");
   expect(hint()).toBe("To add or change anything, ask Scarlet in the chat or drop a file.");
+  // Esc that only puts away an input method's suggestions leaves the search as typed.
+  await act(async () => box.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", keyCode: 229, bubbles: true })));
+  expect(box.value).toBe("zebra");
   await act(async () => box.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
   expect(box.value).toBe("");
   expect(rows()).toHaveLength(13);

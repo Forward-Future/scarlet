@@ -167,6 +167,8 @@ export function cutDetail(words: readonly Word[], base: readonly Range[], scarle
   opts: { unscored?: readonly Range[]; asked?: readonly Range[] } = {}): CutDetail {
   const sorted = words.filter(w => w.text.trim()).slice().sort((a, b) => a.start - b.start);
   const s = labelWords(sorted, base, scarlet), e = labelWords(sorted, base, editor);
+  // What Scarlet plays, words left unscored included: its joins are where these words meet.
+  const plays = s.slice();
   // Words whose fate in the published video isn't known are out of scope for both cuts.
   let unscored = 0;
   if (opts.unscored?.length) sorted.forEach((w, i) => {
@@ -247,13 +249,14 @@ export function cutDetail(words: readonly Word[], base: readonly Range[], scarle
   };
 
   // Joins: two words Scarlet plays one after the other with words of the recording taken out between them. A join the
-  // editor's cut makes too, between the same two words, is the editor's choice as well and isn't counted.
+  // editor's cut makes too, between the same two words, is the editor's choice as well and isn't counted. Nor is one
+  // beside an unscored word, where the editor's cut isn't known.
   const doubled: JoinFlaw[] = [], halfSentence: JoinFlaw[] = [];
-  const keptIdx = sorted.flatMap((_, i) => s[i] === "keep" ? [i] : []);
+  const keptIdx = sorted.flatMap((_, i) => plays[i] === "keep" ? [i] : []);
   const begun = (w: Word) => /[-–—]$/u.test(w.text.trim());
   for (let k = 0; k + 1 < keptIdx.length; k++) {
     const a = keptIdx[k]!, b = keptIdx[k + 1]!;
-    if (b === a + 1) continue;
+    if (!plays.slice(a + 1, b).includes("cut") || s[a] === undefined || s[b] === undefined) continue;
     const editorToo = e[a] === "keep" && e[b] === "keep" && [...Array(b - a - 1).keys()].every(n => e[a + 1 + n] !== "keep");
     if (editorToo) continue;
     const ta = tokens[a]!, tb = tokens[b]!;

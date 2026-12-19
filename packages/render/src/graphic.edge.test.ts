@@ -1,3 +1,4 @@
+import { createReadStream } from "node:fs";
 import fs from "node:fs/promises";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
@@ -192,8 +193,15 @@ describe.skipIf(!hasChrome())("taking a page's picture", () => {
   beforeAll(async () => {
     server = http.createServer((req, res) => {
       if (req.url === "/moved") { res.writeHead(302, { location: "/article" }); res.end(); return; }
+      if (req.url?.startsWith("/large.png")) { res.writeHead(200, { "content-type": "image/png" }); createReadStream(path.join(dir, "large.png")).pipe(res); return; }
       res.writeHead(200, { "content-type": "text/html" });
       if (req.url === "/long") { res.end(`<!doctype html><html><body style="margin:0"><div style="height:9000px;background:#eee"></div></body></html>`); return; }
+      if (req.url === "/pictures") {
+        res.end(`<!doctype html><body style="margin:0">${[1, 2, 3].map(i => `<img src="/large.png?${i}" decoding="async" style="display:block;width:400px;height:1000px">`).join("")}</body>`);
+        return;
+      }
+      if (req.url === "/asks") { res.end(`<!doctype html><script>alert("Subscribe?")</script><h1>Still here</h1>`); return; }
+      if (req.url === "/endless") { res.end(`<!doctype html><h1>Busy</h1><script>onload = () => setTimeout(() => { for (;;); }, 200);</script>`); return; }
       if (req.url === "/bands") {
         res.end(`<!doctype html><html><body style="margin:0">${BANDS.map(([r, g, b], i) =>
           `<h2 style="margin:0;height:1000px;background:rgb(${r},${g},${b})">Band ${i}</h2>`).join("")}</body></html>`);
@@ -367,6 +375,21 @@ describe.skipIf(!hasChrome())("taking a page's picture", () => {
     expect([window.width, window.height]).toEqual([1600, 12000]);
     expect(await bandAt(window.png, 1500, 12000, [4, 3995, 4004, 7995, 8004, 8192, 11995])).toEqual([0, 0, 1, 1, 2, 2, 2]);
   }, process.platform === "win32" ? 300_000 : 120_000);
+
+  it("shows every picture of a whole page, also those the page lets Chrome decode later", async () => {
+    await runCapture(resolveFfmpeg(), ["-v", "error", "-y", "-f", "lavfi", "-i", "color=red:s=7680x4320", "-frames:v", "1", path.join(dir, "large.png")]);
+    const { png } = await capturePage({ url: `${base}/pictures`, width: 400, height: 300, fullPage: true });
+    const file = path.join(dir, "pictures.png");
+    await fs.writeFile(file, png);
+    const pixels = await column(file, 200, 3000);
+    expect([500, 1500, 2500].map(y => pixels[y]![0] > 200 && pixels[y]![1] < 50)).toEqual([true, true, true]);
+  });
+
+  it("closes a message box a page opens, and gives up on a page whose script never ends", async () => {
+    const shoot = (page: string, stepMs?: number) => capturePage({ url: base + page, width: 320, height: 200, stepMs, signal: AbortSignal.timeout(45_000) })
+      .then(({ text }) => text, String);
+    expect([await shoot("/asks"), await shoot("/endless", 4000)]).toEqual(["Still here", "Error: The page stopped responding while its picture was taken."]);
+  });
 
   it("says the page, not the graphic, couldn't be opened", async () => {
     const closed = http.createServer();

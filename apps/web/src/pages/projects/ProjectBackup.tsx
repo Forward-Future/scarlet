@@ -140,8 +140,11 @@ export function ProjectBackup({ project, onClose }: { project: { id: string; nam
   </Modal>;
 }
 
-/** The picker supplies the source. Restoring always creates its own library project. */
-export function OpenBackup({ compact }: { compact: boolean }) {
+/**
+ * The picker supplies the source. Restoring always creates its own library project. The page holds the dialog apart from
+ * its button, which moves once an empty library has a project: a copy under way must not go with it.
+ */
+export function useOpenBackup() {
   const navigate = useNavigate();
   const [picking, setPicking] = useState(false);
   const [folder, setFolder] = useState("");
@@ -163,10 +166,10 @@ export function OpenBackup({ compact }: { compact: boolean }) {
     catch (e) { setError(errorMessage(e)); }
     finally { setStarting(false); }
   };
-  return <>
-    <button type="button" className={compact ? "btn-icon" : "btn-ghost"} aria-label="Open backup" title="Open backup"
-      disabled={picking} onClick={() => void choose()}><Icon name="folder" size={16} />{!compact && "Open backup"}</button>
-    {(folder || error) && <Modal open title="Open backup" onClose={close} focusSelf footer={!job && <>
+  return {
+    button: (compact: boolean) => <button type="button" className={compact ? "btn-icon" : "btn-ghost"} aria-label="Open backup" title="Open backup"
+      disabled={picking} onClick={() => void choose()}><Icon name="folder" size={16} />{!compact && "Open backup"}</button>,
+    dialog: (folder || error) && <Modal open title="Open backup" onClose={close} focusSelf footer={!job && <>
       <button type="button" className="btn-ghost" disabled={starting} onClick={close}>Cancel</button>
       {folder && <button type="button" className="btn-primary" disabled={starting} onClick={() => void start()}>Open copy</button>}
     </>}>
@@ -183,6 +186,6 @@ export function OpenBackup({ compact }: { compact: boolean }) {
         </>}
         <InlineError>{error}</InlineError>
       </div>
-    </Modal>}
-  </>;
+    </Modal>,
+  };
 }

@@ -4,6 +4,8 @@ import { CaptionStyle, Id } from "@scarlet/timeline";
 import { RunChoice } from "./agents.js";
 import { SkillSlug } from "./skills.js";
 import {
+  slugifyStyleGuideName,
+  STYLE_GUIDE_LIMITS,
   StyleGuideColorLook,
   StyleGuideGraphic,
   StyleGuidePreview,
@@ -55,14 +57,17 @@ export const LearnVideo = z.object({
 });
 export type LearnVideo = z.infer<typeof LearnVideo>;
 
-/** Draft Style rules and assets built during a Learn session before (and after) saving to the library. */
+/**
+ * Draft Style rules and assets built during a Learn session before (and after) saving to the library. It holds all that
+ * TaskStyleGuideDraft lets through.
+ */
 export const LearnStyleDraft = z.object({
-  description: z.string().max(500).default(""),
-  instructions: z.string().max(50_000).default(""),
+  description: z.string().max(STYLE_GUIDE_LIMITS.description).default(""),
+  instructions: z.string().max(STYLE_GUIDE_LIMITS.instructions).default(""),
   captionStyle: CaptionStyle.partial().optional(),
   transitions: z.array(StyleGuideTransition).max(40).default([]),
-  graphics: z.array(StyleGuideGraphic).max(40).default([]),
-  sounds: z.array(StyleGuideSound).max(40).default([]),
+  graphics: z.array(StyleGuideGraphic).max(64).default([]),
+  sounds: z.array(StyleGuideSound).max(64).default([]),
   colorLook: StyleGuideColorLook.optional(),
   preview: StyleGuidePreview.optional(),
 });
@@ -88,11 +93,18 @@ export const LearnLastSave = z.object({
 });
 export type LearnLastSave = z.infer<typeof LearnLastSave>;
 
+const MAX_LEARN_NAME = 64;
+
+/** Turn a typed name or a video's title into a study's name, cut to the length one can have. Empty if nothing remains. */
+export function learnStudyName(text: string): string {
+  return slugifyStyleGuideName(text).slice(0, MAX_LEARN_NAME).replace(/-$/, "");
+}
+
 /** A Learn session: reference videos, live Style + Skill drafts, and optional links to saved library records. */
 export const LearnSession = z.object({
   id: Id,
-  /** Slug shared by the saved @style and /skill. Empty while untitled. */
-  name: z.string().max(64).default(""),
+  /** Slug for the saved @style and /skill. One the editor renamed keeps its own until this changes. Empty while untitled. */
+  name: z.string().max(MAX_LEARN_NAME).default(""),
   videos: z.array(LearnVideo).max(12).default([]),
   styleDraft: LearnStyleDraft.default({}),
   skillDraft: LearnSkillDraft.default({}),
@@ -113,12 +125,12 @@ export const CreateLearnSessionRequest = z.object({
 export type CreateLearnSessionRequest = z.infer<typeof CreateLearnSessionRequest>;
 
 export const UpdateLearnStyleDraftRequest = z.object({
-  description: z.string().max(500).optional(),
-  instructions: z.string().max(50_000).optional(),
+  description: z.string().max(STYLE_GUIDE_LIMITS.description).optional(),
+  instructions: z.string().max(STYLE_GUIDE_LIMITS.instructions).optional(),
   captionStyle: CaptionStyle.partial().nullable().optional(),
   transitions: z.array(StyleGuideTransition).max(40).optional(),
-  graphics: z.array(StyleGuideGraphic).max(40).optional(),
-  sounds: z.array(StyleGuideSound).max(40).optional(),
+  graphics: z.array(StyleGuideGraphic).max(64).optional(),
+  sounds: z.array(StyleGuideSound).max(64).optional(),
   colorLook: StyleGuideColorLook.nullable().optional(),
 }).strict();
 export type UpdateLearnStyleDraftRequest = z.infer<typeof UpdateLearnStyleDraftRequest>;
@@ -142,7 +154,7 @@ export const AddLearnVideoUrlRequest = z.object({
 export type AddLearnVideoUrlRequest = z.infer<typeof AddLearnVideoUrlRequest>;
 
 export const RunLearnRequest = RunChoice.extend({
-  prompt: z.string().max(10_000).default(""),
+  prompt: z.string().default(""),
   videoIds: z.array(Id).max(12).optional(),
 }).strict();
 export type RunLearnRequest = z.infer<typeof RunLearnRequest>;

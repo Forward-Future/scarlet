@@ -104,6 +104,38 @@ it("names a field a clip's patch or a whole timeline gives that no clip has", as
   } finally { await c.close(); }
 });
 
+it("names what an effect or a mask doesn't read once, with where it goes", async () => {
+  const c = await connect();
+  try {
+    const clip = { id: "b1", kind: "media", mediaId: "m1", sourceIn: 0, sourceOut: 1, timelineIn: 5, muted: true, volume: 0,
+      mask: { type: "circle" }, effects: [{ type: "blur", radius: 4, params: {} }] };
+    const said = texts(await call(c, "timeline_propose", { intent: "requested", description: "Added a clip", reason: "Shows the page.", ops: [{ op: "addClip", trackId: "v1", clip }] }));
+    expect(said).toContain("Not used, since Scarlet has no such field: addClip clip.muted.");
+    const ignored = said.filter(t => t.startsWith("ignored"));
+    expect(ignored).toHaveLength(1);
+    expect(ignored[0]).toContain('{"mask":"linear","keys":["type"]}');
+    expect(ignored[0]).toContain('{"effect":"blur","keys":["radius"]}');
+  } finally { await c.close(); }
+});
+
+it("gives an edit named by its clips their range beside a cut whose range goes on whole frames", async () => {
+  const c = await connect();
+  try {
+    const clip = { id: "b1", kind: "media", mediaId: "m1", sourceIn: 0, sourceOut: 1, timelineIn: 5, volume: 0 };
+    const saved = await call(c, "timeline_propose", { intent: "requested", description: "Cut and added", reason: "Tighter.",
+      ops: [{ op: "addClip", trackId: "v1", clip }, { op: "rippleDelete", start: 0.51, end: 0.99 }],
+      timelineEdits: [{ kind: "broll", label: "Page", reason: "Shows the page.", clipIds: ["b1"] }, { kind: "cut", label: "Pause", reason: "Tighter.", range: { start: 0.51, end: 0.51 } }] });
+    expect(saved.isError, texts(saved).join("\n")).toBeFalsy();
+    const sent = mock.requests.findLast(r => r.method === "POST" && r.path.endsWith("/changes"))!.body as { ops: Array<{ op: string; start: number; end: number }>; timelineEdits: Array<{ range: { start: number; end: number }; clipIds?: string[] }> };
+    const cut = sent.ops.find(op => op.op === "rippleDelete")!, removed = cut.end - cut.start;
+    expect(cut.start).not.toBe(0.51);
+    expect(sent.timelineEdits[0]!.clipIds).toBeUndefined();
+    expect(sent.timelineEdits[0]!.range.start).toBeCloseTo(5 - removed, 3);
+    expect(sent.timelineEdits[0]!.range.end).toBeCloseTo(6 - removed, 3);
+    expect(sent.timelineEdits[1]!.range.start).toBeCloseTo(cut.start, 9);
+  } finally { await c.close(); }
+});
+
 it("names a misspelled parameter beside the refusal its absence led to", async () => {
   const c = await connect();
   try {

@@ -20,6 +20,8 @@ export const REPEAT_WITHIN = 3;
 
 export interface KeptPause {
   mediaId: string;
+  /** Where it starts on the planned version: the same seconds of a recording can play more than once. */
+  start: number;
   /** The recording's seconds from the word before the pause to the word after it. */
   source: TimeRange;
   /** How long the pause plays, word to word, with this part's cuts out. */
@@ -32,6 +34,8 @@ export interface KeptPause {
 
 export interface RepeatedWords {
   mediaId: string;
+  /** Where it starts on the planned version. */
+  start: number;
   /** Where the first saying starts in the recording. */
   source: number;
   /** Both sayings as they play. */
@@ -48,8 +52,8 @@ export interface RepeatedWords {
   pause: number;
 }
 
-/** A stretch of a recording the part still plays between two words it keeps, for a reading of what sounds in it. */
-export interface KeptGap { mediaId: string; source: TimeRange; after: string; before: string }
+/** A stretch of a recording the part still plays between two words it keeps, for a reading of what sounds in it. `start` is on the planned version. */
+export interface KeptGap { mediaId: string; start: number; source: TimeRange; after: string; before: string }
 /** The shortest stretch between two kept words worth a reading: a syllable. */
 const KEPT_GAP_SECONDS = 0.12;
 
@@ -104,7 +108,7 @@ export function partLeftovers(words: readonly TimelineWord[], cuts: readonly Tim
     if (a && b && left.mediaId === right.mediaId && right.index > left.index && Math.abs((right.start - left.end) - (b.start - a.end)) < .01) {
       let from = left.end;
       const piece = (to: number) => {
-        if (to - from >= KEPT_GAP_SECONDS) gaps.push({ mediaId: left.mediaId, source: { start: a.end + from - left.end, end: a.end + to - left.end }, after: left.text, before: right.text });
+        if (to - from >= KEPT_GAP_SECONDS) gaps.push({ mediaId: left.mediaId, start: from, source: { start: a.end + from - left.end, end: a.end + to - left.end }, after: left.text, before: right.text });
       };
       for (const c of removed) {
         if (c.end <= from || c.start >= right.start) continue;
@@ -120,7 +124,7 @@ export function partLeftovers(words: readonly TimelineWord[], cuts: readonly Tim
     // Untouched, and still one stretch of the recording: across a join an earlier part made, the pause is the join's.
     const whole = out < 1e-6 && left.mediaId === right.mediaId && right.index === left.index + 1 &&
       Math.abs((right.start - left.end) - (b.start - a.end)) < .01;
-    pauses.push({ mediaId: left.mediaId, source: { start: a.end, end: b.start }, seconds: round3(seconds),
+    pauses.push({ mediaId: left.mediaId, start: left.end, source: { start: a.end, end: b.start }, seconds: round3(seconds),
       after: left.text, before: right.text, ...(whole && { afterWord: left.index }) });
   }
   // Compare attempts on the clock the audience hears, including a long removal between the two.
@@ -154,6 +158,7 @@ export function partLeftovers(words: readonly TimelineWord[], cuts: readonly Tim
           !endsSentence(first.text) && isJoinWordOverlap(first.text, next.text)) {
         repeats.push({
           mediaId: first.mediaId,
+          start: first.start,
           source: at.start,
           text: `${first.text} ${next.text}`,
           fromWord: first.index,
@@ -166,7 +171,7 @@ export function partLeftovers(words: readonly TimelineWord[], cuts: readonly Tim
       continue;
     }
     const last = heard[i + found - 1]!, next = heard[i + found]!;
-    repeats.push({ mediaId: first.mediaId, source: at.start, text: heard.slice(i, i + 2 * found).map(w => w.text).join(" "),
+    repeats.push({ mediaId: first.mediaId, start: first.start, source: at.start, text: heard.slice(i, i + 2 * found).map(w => w.text).join(" "),
       fromWord: first.index, toWord: first.index + found - 1, atJoin: cutIn(first.start, heard[i + 2 * found - 1]!.end) > 1e-6,
       pause: round2(Math.max(0, next.start - last.end - cutIn(last.end, next.start))) });
     i += found;

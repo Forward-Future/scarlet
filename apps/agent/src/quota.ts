@@ -6,7 +6,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AgentAvailability, QuotaBucket, SubscriptionQuota } from "@scarlet/shared";
-import { acquireGeminiAuthGate } from "./geminiAuthGate.js";
+import { geminiAuthTurn } from "./geminiAuthGate.js";
 import type { CliAgent } from "./modelCatalog.js";
 import { humanDuration, stderrTail } from "./logText.js";
 import { asRecord, jsonLine, spawnLines, type SpawnOutcome } from "./runners/spawn.js";
@@ -331,7 +331,11 @@ export async function probeSubscriptionQuota(
   env: NodeJS.ProcessEnv,
   log: (msg: string) => void = () => undefined,
 ): Promise<SubscriptionQuota | undefined> {
-  const releaseGate = agent === "gemini" ? await acquireGeminiAuthGate() : undefined;
+  const releaseGate = agent === "gemini" ? await geminiAuthTurn() : undefined;
+  if (agent === "gemini" && !releaseGate) {
+    log("probe had no turn: another Gemini run is still starting");
+    return undefined;
+  }
   let cwd: string | undefined;
   try {
     cwd = await mkdtemp(join(tmpdir(), "scarlet-quota-"));

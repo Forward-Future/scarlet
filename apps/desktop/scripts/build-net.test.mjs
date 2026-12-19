@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync, spawn } from "node:child_process";
+import { createHash } from "node:crypto";
+import { once } from "node:events";
+import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -41,4 +44,66 @@ esac
   writeFileSync(notices, "damaged");
   assert.match(run(), /building scarlet-net/);
   assert.match(readFileSync(notices, "utf8"), /Go license/);
+});
+
+test("two checkouts that fetch the toolchain at once both build, and keep one whole copy", { skip: process.platform === "win32" }, async t => {
+  const root = mkdtempSync(join(tmpdir(), "scarlet-net-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  // A Go that looks for its own files for as long as it builds.
+  const files = Array.from({ length: 30 }, (_, i) => `part-${i}`);
+  mkdirSync(join(root, "archive/go/bin"), { recursive: true });
+  mkdirSync(join(root, "archive/go/pkg"));
+  for (const name of files) writeFileSync(join(root, "archive/go/pkg", name), "x".repeat(200_000));
+  writeFileSync(join(root, "archive/go/bin/go"), `#!/bin/sh
+for i in 1 2 3 4 5 6; do
+  for n in ${files.join(" ")}; do [ -s "$(dirname "$0")/../pkg/$n" ] || { echo "missing $n" >&2; exit 1; }; done
+  sleep 0.05
+done
+`, { mode: 0o755 });
+  const packed = join(root, "go.tar.gz");
+  execFileSync("tar", ["-czf", packed, "-C", join(root, "archive"), "go"]);
+  const archive = readFileSync(packed);
+  // Neither download ends before both have begun.
+  const waiting = [];
+  const server = createServer((_, res) => {
+    waiting.push(res);
+    if (waiting.length === 2) for (const each of waiting) each.end(archive);
+  }).listen(0, "127.0.0.1");
+  t.after(() => server.close());
+  await once(server, "listening");
+  const pinned = readFileSync(new URL("build-net.mjs", import.meta.url), "utf8")
+    .replace("https://go.dev/dl/", `http://127.0.0.1:${server.address().port}/`)
+    .replace(/"tar\.gz", "[0-9a-f]{64}"/g, `"tar.gz", "${createHash("sha256").update(archive).digest("hex")}"`);
+  const home = join(root, "home");
+  const cache = join(home, process.platform === "darwin" ? "Library/Caches/scarlet-build" : ".cache/scarlet-build");
+  // What a build that was stopped long ago left, and what one under way now has.
+  const day = 86_400_000;
+  for (const [name, age] of [["go1.0.0-old.partial", 2 * day], ["go1.0.0-new.partial-a1b2c3", 0]]) {
+    mkdirSync(join(cache, name), { recursive: true });
+    utimesSync(join(cache, name), new Date(Date.now() - age), new Date(Date.now() - age));
+  }
+  const build = async name => {
+    const scripts = join(root, name, "apps/desktop/scripts");
+    for (const dir of [scripts, join(root, name, "apps/desktop/net")]) mkdirSync(dir, { recursive: true });
+    copyFileSync(new URL("targets.mjs", import.meta.url), join(scripts, "targets.mjs"));
+    writeFileSync(join(scripts, "build-net.mjs"), pinned);
+    const child = spawn(process.execPath, [join(scripts, "build-net.mjs"), "--artifacts-only"], { env: { HOME: home, PATH: process.env.PATH } });
+    let said = "";
+    for (const stream of [child.stdout, child.stderr]) stream.on("data", chunk => { said += chunk; });
+    const [code] = await once(child, "close");
+    return { code, said };
+  };
+  for (const { code, said } of await Promise.all([build("one"), build("two")])) assert.equal(code, 0, said);
+  const kept = readdirSync(cache);
+  assert.equal(kept.length, 2, kept.join(", "));
+  assert.ok(kept.includes("go1.0.0-new.partial-a1b2c3"));
+  const toolchain = kept.find(name => !name.includes("partial"));
+  assert.deepEqual(readdirSync(join(cache, toolchain, "go/pkg")).sort(), [...files].sort());
+  // A build that finds the toolchain there clears up too: most of them do.
+  const stopped = join(cache, `${toolchain}.partial-d4e5f6`);
+  mkdirSync(stopped);
+  utimesSync(stopped, new Date(Date.now() - 2 * day), new Date(Date.now() - 2 * day));
+  const { code, said } = await build("one");
+  assert.equal(code, 0, said);
+  assert.deepEqual(readdirSync(cache).sort(), kept.sort());
 });

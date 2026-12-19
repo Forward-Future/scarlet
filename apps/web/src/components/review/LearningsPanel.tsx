@@ -4,6 +4,7 @@ import type { Learning, LearningDecision, LearningResolution } from "@scarlet/sh
 import { errorMessage } from "../../lib/client";
 import { clock } from "../../lib/format";
 import { isComposing } from "../../lib/hotkeys";
+import { clearSentDraft, useMessageDraft } from "../../lib/localChoice";
 import { useProjectStore } from "../../stores/project";
 import { useSkillsStore } from "../../stores/skills";
 import { useAgentAvailability } from "../agent/AgentChip";
@@ -90,7 +91,7 @@ export function LearningsPanel({ onClose, focus, onOpenDecision }: { onClose(): 
     <h2 className="learn-heading">Learnings</h2>
     {list.length > 0 && skillsError !== null && <p className="learn-problem" role="alert">Couldn’t load skills.{skillsError && ` ${skillsError}`}{" "}
       <button type="button" className="simple-link" onClick={() => void loadSkills()}>Retry</button></p>}
-    {list.length ? <ol className="learn-list">{list.map(l => <LearningRow key={l.id} learning={l} rewording={rewording} focused={l.id === focus} onOpenDecision={onOpenDecision} />)}</ol>
+    {list.length ? <ol className="learn-list">{list.map(l => <LearningRow key={l.id} learning={l} rewording={rewording} focused={l.id === focus} resumes={!focus || l.id === focus} onOpenDecision={onOpenDecision} />)}</ol>
       : status === "loading" ? <p className="learn-empty" role="status">Loading learnings…</p>
       : status === "error" ? <p className="learn-problem" role="alert">Couldn’t load learnings.{" "}
         <button type="button" className="simple-link" onClick={() => void useProjectStore.getState().loadLearnings()}>Retry</button></p>
@@ -101,7 +102,9 @@ export function LearningsPanel({ onClose, focus, onOpenDecision }: { onClose(): 
 
 const DECIDED = { kept: "Kept", rejected: "Rejected", revised: "Revised" } as const;
 
-function LearningRow({ learning, rewording, focused, onOpenDecision }: { learning: Learning; rewording: { current: (() => void) | null }; focused?: boolean;
+function LearningRow({ learning, rewording, focused, resumes, onOpenDecision }: { learning: Learning; rewording: { current: (() => void) | null }; focused?: boolean;
+  /** Whether a rewording that was never saved opens again with the list. Opened for another rule, the list stays on that one. */
+  resumes: boolean;
   onOpenDecision?(decision: LearningDecision): void }) {
   const skills = useSkillsStore(s => s.skills);
   const [skillId, setSkillId] = useState(learning.skillId);
@@ -132,6 +135,10 @@ function LearningRow({ learning, rewording, focused, onOpenDecision }: { learnin
   const ruleEl = useRef<HTMLParagraphElement>(null);
   const returnFocus = useRef(false);
   const revised = useRef<Promise<boolean>>(Promise.resolve(true));
+  // What the editor wrote is kept until it is saved or put back, so nothing is lost when the list or Scarlet closes
+  // and the save fails.
+  const wordsKey = `scarlet.learningRule.v1/${learning.id}`;
+  const [kept, keepWords] = useMessageDraft(wordsKey);
   const now = useRef({ editing, draft, rule: shownRule });
   now.current = { editing: now.current.editing, draft, rule: shownRule };
   const store = useProjectStore.getState;
@@ -146,13 +153,14 @@ function LearningRow({ learning, rewording, focused, onOpenDecision }: { learnin
     now.current.editing = false;
     if (rewording.current === takeEsc) rewording.current = null;
     setEditing(false);
-    const rule = now.current.draft.replace(/\s+/g, " ").trim();
-    if (!keep || !rule || rule === now.current.rule) { setDraft(now.current.rule); return; }
+    const words = now.current.draft;
+    const rule = words.replace(/\s+/g, " ").trim();
+    if (!keep || !rule || rule === now.current.rule) { setDraft(now.current.rule); keepWords(""); return; }
     setAnswer(undefined);
     setRewritten(rule);
     setError("");
     // An Approve pressed while this saves doesn't go ahead if it fails. The next one approves the rule as it shows.
-    const attempt: Promise<boolean> = store().reviseLearning(learning.id, rule).then(() => true, (err: unknown) => {
+    const attempt: Promise<boolean> = store().reviseLearning(learning.id, rule).then(() => { clearSentDraft(wordsKey, words); return true; }, (err: unknown) => {
       setError(errorMessage(err));
       return false;
     }).finally(() => setRewritten(null));
@@ -164,9 +172,16 @@ function LearningRow({ learning, rewording, focused, onOpenDecision }: { learnin
     if (saving || busy) return;
     now.current.editing = true;
     rewording.current = takeEsc;
-    setDraft(d => error ? d : shownRule);
+    setDraft(kept || shownRule);
     setEditing(true);
   }
+  // Words that were never saved open again in their line. Nothing is sent until the editor presses Enter or elsewhere,
+  // so with a question under the rule they stay closed: a press on its answer would save them and take the question away.
+  // Those saved as Scarlet closed are the rule by now, and done with.
+  useEffect(() => {
+    if (kept.replace(/\s+/g, " ").trim() === learning.rule) keepWords("");
+    else if (kept && resumes && !clarification && !rewording.current) startRewording();
+  }, []);
   useEffect(() => {
     const el = field.current;
     if (editing && el) {
@@ -189,8 +204,11 @@ function LearningRow({ learning, rewording, focused, onOpenDecision }: { learnin
   // A press outside closes the list while a rule is being reworded. What the editor wrote is kept, as a press elsewhere in it would.
   useEffect(() => () => {
     if (rewording.current === takeEsc) rewording.current = null;
-    const rule = now.current.draft.replace(/\s+/g, " ").trim();
-    if (now.current.editing && rule && rule !== now.current.rule) void store().reviseLearning(learning.id, rule).catch(() => {});
+    if (!now.current.editing) return;
+    const words = now.current.draft, rule = words.replace(/\s+/g, " ").trim();
+    const done = () => clearSentDraft(wordsKey, words);
+    if (rule && rule !== now.current.rule) void store().reviseLearning(learning.id, rule).then(done, () => {});
+    else done();
   }, [learning.id, rewording, store]);
 
   async function decide(run: () => Promise<void>) {
@@ -218,8 +236,12 @@ function LearningRow({ learning, rewording, focused, onOpenDecision }: { learnin
   const canEdit = !saving && !busy;
 
   return <li className="learn-item" data-learning={learning.id} aria-current={focused || undefined} aria-busy={saving || undefined}>
-    {editing ? <textarea ref={field} className="learn-rule learn-rule-edit" aria-label="Rule" rows={1} maxLength={280} spellCheck value={draft}
-      onChange={e => setDraft(e.target.value.replace(/[\r\n]+/g, " "))}
+    {editing ? <textarea ref={field} className="learn-rule learn-rule-edit" data-save-on-blur="" aria-label="Rule" rows={1} maxLength={280} spellCheck value={draft}
+      onChange={e => {
+        const words = e.target.value.replace(/[\r\n]+/g, " ");
+        setDraft(words);
+        keepWords(words);
+      }}
       onKeyDown={e => {
         if (e.key !== "Enter" || isComposing(e)) return;
         e.preventDefault();
@@ -237,7 +259,7 @@ function LearningRow({ learning, rewording, focused, onOpenDecision }: { learnin
       <p>{clarification.question}</p>
       <div className="learn-choices">{clarification.choices.map(choice =>
         <button key={choice.label} type="button" aria-pressed={choice === resolution} disabled={busy}
-          onClick={() => { setError(""); setAnswer(choice); }}>{choice.label}</button>
+          onClick={() => { setError(""); keepWords(""); setAnswer(choice); }}>{choice.label}</button>
       )}</div>
     </div>}
     {problem && !saving && (error || !longWhy
@@ -271,10 +293,12 @@ function LearningRow({ learning, rewording, focused, onOpenDecision }: { learnin
         <button type="button" className="btn-primary" disabled={busy || (!!clarification && !resolution) || !options.some(o => o.value === chosen)}
           onClick={() => void decide(async () => {
             if (missing) throw new Error(unavailableReason);
-            if (await revised.current) await store().approveLearning(learning.id, { ...effective, skillId: chosen, ...(resolution && { resolution }) });
+            if (!await revised.current) return;
+            await store().approveLearning(learning.id, { ...effective, skillId: chosen, ...(resolution && { resolution }) });
+            keepWords("");
           })}>Approve</button>
         <button type="button" className="edit-card-icon" aria-label="Decline" title="Decline" disabled={busy}
-          onClick={() => void decide(async () => { await revised.current; await store().declineLearning(learning.id); })}><Icon name="x" size={12} /></button>
+          onClick={() => void decide(async () => { await revised.current; await store().declineLearning(learning.id); keepWords(""); })}><Icon name="x" size={12} /></button>
       </>}</span>
     </div>
     {detailsOpen && hasDetails && <div className="learn-details">

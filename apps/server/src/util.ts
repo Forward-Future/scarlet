@@ -1,8 +1,11 @@
-import { mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { mkdir, open, rename, rm, writeFile, type FileHandle } from "node:fs/promises";
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdir, open, rm, writeFile, type FileHandle } from "node:fs/promises";
 import { dirname } from "node:path";
+import { renameWithRetry, renameWithRetrySync } from "@scarlet/render";
 
 export function errorMessage(err: unknown): string {
+  // A connection tried at several addresses fails with a reason for each and no words of its own.
+  if (err instanceof AggregateError && !err.message && err.errors.length) return errorMessage(err.errors[0]);
   return err instanceof Error ? err.message : String(err);
 }
 
@@ -50,7 +53,7 @@ export async function atomicWriteFile(
   await mkdir(dirname(path), { recursive: true });
   try {
     await writeFile(tempPath, data, opts);
-    await rename(tempPath, path);
+    await renameWithRetry(tempPath, path);
   } finally {
     await rm(tempPath, { force: true }).catch(() => {});
   }
@@ -61,12 +64,12 @@ export function atomicWriteFileSync(
   path: string,
   data: string | NodeJS.ArrayBufferView,
   tempPath: string,
-  opts?: { mode?: number; flag?: string },
+  opts?: { mode?: number; flag?: string; flush?: boolean },
 ): void {
   mkdirSync(dirname(path), { recursive: true });
   try {
     writeFileSync(tempPath, data, opts);
-    renameSync(tempPath, path);
+    renameWithRetrySync(tempPath, path);
   } finally {
     rmSync(tempPath, { force: true });
   }

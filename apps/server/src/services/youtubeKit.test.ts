@@ -48,6 +48,11 @@ it("joins chapters into the lines pasted into a description", () => {
   expect(formatChaptersBlock([{ time: 0, timestamp: "0:00", title: "Intro" }, { time: 75, timestamp: "1:15", title: "Demo" }])).toBe("0:00 Intro\n1:15 Demo");
 });
 
+it("swaps the two signs YouTube refuses in a description", () => {
+  const chapters = normalizeYouTubeChapters([{ time: 0, title: "Settings > Models" }, { time: 60, title: "Costs <$5 a month" }], 180);
+  expect(formatChaptersBlock(chapters)).toBe("0:00 Settings › Models\n1:00 Costs ‹$5 a month");
+});
+
 it("collects no words when there are no transcripts", () => {
   expect(collectFinalTimelineWords(timeline([track("audio", [clip({ id: "a", timelineIn: 0, sourceIn: 0, sourceOut: 10 })])]), new Map())).toEqual([]);
 });
@@ -135,6 +140,15 @@ it("puts words on the edited clock through a speed ramp and reverse playback", (
   expect(words.map(w => [w.text, w.start, w.end])).toEqual([["ramp", 2, 3], ["first", 7, 8], ["last", 9, 10]]);
 });
 
+it("reads only the words near a clip, however long its recording is", () => {
+  let reads = 0;
+  const lines = Array.from({ length: 200 }, (_, line) => ({ start: line * 10, end: line * 10 + 10, text: "", words:
+    Array.from({ length: 10 }, (_, i) => ({ get text() { reads++; return "word"; }, start: line * 10 + i, end: line * 10 + i + 0.5 })) }));
+  const clips = Array.from({ length: 400 }, (_, i) => clip({ id: `c${i}`, timelineIn: i * 5, sourceIn: i * 5, sourceOut: i * 5 + 5 }));
+  expect(collectFinalTimelineWords(timeline([track("audio", clips)]), new Map([["med_1", transcript(lines)]]))).toHaveLength(2000);
+  expect(reads).toBeLessThan(5000);
+});
+
 it("counts a word centered on a clip split only once", () => {
   const tr = transcript([{ start: 1.5, end: 2.5, text: "joined" }]);
   const tl = timeline([track("video", [
@@ -198,6 +212,45 @@ it("cleans chapter titles of numbering, quotes and line breaks, and shortens lon
   ], 120);
   expect(chapters.map(c => c.title)).toEqual(["The opening", "‘Quoted’ bit", "Section", `${long.trim().slice(0, 67).trimEnd()}…`]);
   expect(chapters[3]!.title.length).toBeLessThanOrEqual(68);
+});
+
+it("keeps apostrophes, numbers that belong to the title, and letters of every language", () => {
+  const titles = ["What's new", "5 tips for better sound", "2024 in review", "24/7 support", "3.5 mm jacks", "1. The opening", "10) Wrap up", "1:40: Q&A", "2:00) Credits"];
+  expect(normalizeYouTubeChapters(titles.map((title, i) => ({ time: i * 20, title })), 200).map(c => c.title))
+    .toEqual(["What's new", "5 tips for better sound", "2024 in review", "24/7 support", "3.5 mm jacks", "The opening", "Wrap up", "Q&A", "Credits"]);
+  // A time in front goes when it is the chapter's own or a dash follows it. Otherwise it is a shape or a time of day.
+  const timed = ["0:00 - 0:20 Intro", "0:20 Demo", "1:15 – Setup", "1. 1:00 Tour", "9:16 for shorts", "10:30 PM the show", "- 7:45 Breakfast"];
+  expect(normalizeYouTubeChapters(timed.map((title, i) => ({ time: i * 20, title })), 200).map(c => c.title))
+    .toEqual(["Intro", "Demo", "Setup", "Tour", "9:16 for shorts", "10:30 PM the show", "7:45 Breakfast"]);
+  const said = (text: string) => buildFinalCutChapters(timeline([]), text.split(" ").map((w, i) => word(w, i)), 10)[0]!.title;
+  expect(said("We're 'live' today.")).toBe("We're live today");
+  expect(said("The students' guide.")).toBe("The students' guide");
+  expect(said("Rockin', isn't it?")).toBe("Rockin' isn't it");
+  expect(said("The 'best practice' guide.")).toBe("The best practice guide");
+  expect(said("1. Open the app.")).toBe("Open the app");
+  expect(said("Okay, 2. Open the app.")).toBe("Open the app");
+  expect(said("«Él está aquí».")).toBe("Él está aquí");
+  expect(said("Привет, мир!")).toBe("Привет мир");
+  expect(said("It costs $20 a month.")).toBe("It costs $20 a month");
+  expect(said("“100% of people” agree.")).toBe("100% of people agree");
+  expect(said("Why C++ is #1.")).toBe("Why C++ is #1");
+});
+
+it("spreads the chapters of a video without speech over all of it", () => {
+  const montage = Array.from({ length: 60 }, (_, i) => clip({ id: `c${i}`, timelineIn: i * 10, sourceIn: i * 10, sourceOut: i * 10 + 10 }));
+  expect(buildFinalCutChapters(timeline([track("video", montage)]), [], 600).map(c => `${c.timestamp} ${c.title}`)).toEqual([
+    "0:00 Intro", "1:10 Section 2", "2:30 Section 3", "3:40 Section 4", "5:00 Section 5", "6:10 Section 6", "7:30 Section 7", "8:40 Section 8",
+  ]);
+});
+
+it("gives the last chapter the ten seconds YouTube asks of every chapter", () => {
+  expect(normalizeYouTubeChapters([{ time: 0, title: "A" }, { time: 40, title: "B" }, { time: 115, title: "Bye" }], 120).map(c => c.time)).toEqual([0, 40]);
+  expect(normalizeYouTubeChapters([{ time: 0, title: "A" }, { time: 40, title: "B" }, { time: 110, title: "Bye" }], 120).map(c => c.time)).toEqual([0, 40, 110]);
+  expect(normalizeYouTubeChapters([{ time: 115, title: "Bye" }], 120).map(c => c.title)).toEqual(["Intro"]);
+  // The only break is a pause 7 s before the end, too late for a chapter: the last one takes an evenly spaced word.
+  const words = Array.from({ length: 40 }, (_, t) => word(`word${t}`, t, { end: t + 1, sourceEnd: t + 1 }));
+  words[33] = word("Bye", 33.9, { end: 34, sourceEnd: 34 });
+  expect(buildFinalCutChapters(timeline([]), words, 41).map(c => c.time)).toEqual([0, 11, 21, 31]);
 });
 
 it("uses chapter markers on the edit first, in order, skipping empty and out-of-range ones", () => {

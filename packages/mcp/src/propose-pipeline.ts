@@ -1,7 +1,12 @@
 import {
+  afterRemoval,
   driftOp,
+  insideLimits,
+  markedStretches,
+  onLimits,
   rippleDrift,
   ScarletApiError,
+  selectedRange,
   type AgentCapabilities,
   type ProposeChangeRequest,
   type ScarletClient,
@@ -15,18 +20,23 @@ import {
   cutSliverLimit,
   describeDiff,
   diffTimelines,
+  expandCutEdits,
   frameAligned,
-  onFrame,
+  makeTimeMap,
   pictureSyncOnly,
   snapRangeToCutJoins,
+  snapToFrame,
+  stopAtCutJoins,
   timelineCutJoins,
   timelineDuration,
   unevenPictures,
   type Author,
   type MediaAsset,
   type Project,
+  type ProposedOp,
   type Timeline,
   type TimelineOp,
+  type TimeRange,
 } from "@scarlet/timeline";
 import { pct1, round3 } from "./analysis.js";
 import {
@@ -72,6 +82,7 @@ import type { registerPerception } from "./perception-tools.js";
 import { CAMERA_MOTION_NEXT, newCameraMotions } from "./camera-motion.js";
 import { newReturnFramings, RETURN_FRAMING_NEXT } from "./return-framing.js";
 import { NO_AREA_UNANSWERED_NEXT, NO_AREA_UNCHECKED_NEXT, showAreaFindings, showAreaRefusal, type NoAreaSet, type RecordingAreas } from "./show-area.js";
+import { refuseStopped, sent } from "./stopped-calls.js";
 import { insetStretches, presetInset, type FaceReading, type InsetPresenter, type PresetInset } from "./sync-layout.js";
 import { json, noteUnmeasured, type ToolResult } from "./tool-result.js";
 
@@ -115,6 +126,9 @@ const EYE_LOOKS = 12, EYE_LOOK_WIDTH = 320;
 /** A ripple removal that went onto whole frames: asked as given, removed where it went, and how much later it moved first. */
 export type FrameAdjustment = { asked: [number, number]; removed: [number, number]; movedBy?: number };
 
+/** Footage framed with no area on record, in the saved video. It has no second when the one it was placed at was cut meanwhile. */
+type PlacedNoArea = Omit<NoAreaSet, "at"> & Partial<Pick<NoAreaSet, "at">>;
+
 export type PerceptionApi = ReturnType<typeof registerPerception>;
 
 export interface ProposePipelineDeps {
@@ -132,10 +146,33 @@ export interface ProposePipelineDeps {
   getPerception(): PerceptionApi;
 }
 
+/**
+ * Cuts as the engine is sent them. It puts each in place again, and one of an earlier version, as a linked computer can
+ * run, turns away an edge even a little outside `range`, as the frame of a mark kept to the millisecond can be. It also
+ * rounds an edge given on a join between two frames off that join, which leaves a flash of the piece taken out. Given
+ * just inside the join, by more than the microsecond snapRangeToCutJoins lets pass, either puts it on the join.
+ */
+function cutsToSend(ops: TimelineOp[], range: TimeRange | undefined, fps: number, duration: number): TimelineOp[] {
+  const inside = (t: number) => Math.abs(snapToFrame(t, fps) - t) > 1e-6 ? 2e-6 : 0;
+  // Each is written on the edit the ones before it leave as they are sent.
+  const drift = rippleDrift();
+  let video = { start: 0, end: duration }, left = range ?? video;
+  return ops.map(op => {
+    if (op.op !== "rippleDelete") return op;
+    const held = insideLimits(drift.place(op), left);
+    // The end of the edit need not be on a frame, and stays where it is.
+    const sent = { ...op, start: held.start + inside(op.start), end: held.end >= video.end - 1e-6 ? held.end : held.end - inside(op.end) };
+    drift.removed(op, sent);
+    left = afterRemoval(left, sent);
+    video = afterRemoval(video, sent);
+    return sent;
+  });
+}
+
 export function createProposePipeline(deps: ProposePipelineDeps) {
   const { client, projectId, taskId, task, author, caps, session, errors, waitLeft, postEvent, sourceFrame, getPerception } = deps;
   const { getProject, getHeader, moveBase } = session;
-  const { withoutOnce, together } = errors;
+  const { without, withoutOnce, together } = errors;
   /** Reads the project. A save passes one read of it to every check it makes, as the save doesn't change the media or settings they look at. */
   type ProjectRead = () => ReturnType<typeof getProject>;
 
@@ -145,7 +182,7 @@ export function createProposePipeline(deps: ProposePipelineDeps) {
    * edit the earlier ones leave as asked, so a later one first moves by what the earlier rounding left in (rippleDrift),
    * which `movedBy` reports.
    */
-  async function ripplesOnFrames(ops: TimelineOp[], before: Timeline | null, onWholeFrames: FrameAdjustment[]): Promise<TimelineOp[]> {
+  async function ripplesOnFrames(ops: ProposedOp[], before: Timeline | null, onWholeFrames: FrameAdjustment[]): Promise<ProposedOp[]> {
     if (!ops.some(op => op.op === "rippleDelete")) return ops;
     const fps = (await getHeader()).project.settings.fps;
     const base = before ? timelineDuration(before) : Infinity;
@@ -158,7 +195,9 @@ export function createProposePipeline(deps: ProposePipelineDeps) {
     const sliver = cutSliverLimit(fps);
     let cur: Timeline | undefined = pureGlobalRipples ? before : undefined;
     const drift = rippleDrift();
-    return ops.map(op => {
+    // The marked stretch as the removals so far leave it, for one the request told to the hundredth beside other ops.
+    let marks = before && selectedRange(task?.context) ? markedStretches(before, await session.cutAnchor(before)) : [];
+    const onFrames = (op: ProposedOp): ProposedOp => {
       if (op.op !== "rippleDelete" || typeof op.start !== "number" || typeof op.end !== "number") {
         known = false;
         ends = base;
@@ -172,19 +211,13 @@ export function createProposePipeline(deps: ProposePipelineDeps) {
         }
         return driftOp(op, drift);
       }
-      const placed = drift.place(op);
+      const placed = marks.reduce(onLimits, drift.place(op)), joins = cur ? timelineCutJoins(cur) : [];
       const met = cur && placed.end > placed.start
-        ? snapRangeToCutJoins(placed, timelineCutJoins(cur), sliver, { min: 0, max: Math.min(ends, timelineDuration(cur)) })
-        : { range: placed, snapped: [] };
+        ? snapRangeToCutJoins(placed, joins, sliver, { min: 0, max: Math.min(ends, timelineDuration(cur)) }).range : placed;
       // A removal that runs to the end of the edit keeps its end, which need not be on a frame.
-      const runsToEnd = met.range.end >= ends - 1e-6;
-      const raw = frameAligned(met.range, fps);
-      const startSnapped = met.snapped.some(s => s.side === "start");
-      const endSnapped = met.snapped.some(s => s.side === "end");
-      const aligned = {
-        start: startSnapped ? onFrame(met.range.start, fps) : raw.start,
-        end: runsToEnd ? (Math.abs(met.range.end - ends) < 1e-6 ? ends : met.range.end) : (endSnapped ? onFrame(met.range.end, fps) : raw.end),
-      };
+      const runsToEnd = met.end >= ends - 1e-6;
+      const raw = stopAtCutJoins(met, frameAligned(met, fps), joins, fps);
+      const aligned = marks.reduce(insideLimits, { start: raw.start, end: runsToEnd ? (Math.abs(met.end - ends) < 1e-6 ? ends : met.end) : raw.end });
       if (Math.abs(aligned.start - op.start) > 1e-6 || Math.abs(aligned.end - op.end) > 1e-6) {
         const movedBy = round3(placed.start - op.start);
         onWholeFrames.push({ asked: [op.start, op.end], removed: [round3(aligned.start), round3(aligned.end)], ...(movedBy && { movedBy }) });
@@ -193,10 +226,26 @@ export function createProposePipeline(deps: ProposePipelineDeps) {
       if (cur) {
         try { cur = applyOps(cur, [nextOp]); } catch { cur = undefined; }
       }
-      if (!op.trackIds) drift.removed(op, aligned);
+      if (!op.trackIds) {
+        drift.removed(op, aligned);
+        marks = marks.map(m => afterRemoval(m, aligned));
+      }
       if (known && !op.trackIds && aligned.start < ends) ends = Math.max(aligned.start, ends - (aligned.end - aligned.start));
       return nextOp;
-    });
+    };
+    const cutEdit = (op?: ProposedOp) => op?.op === "restoreCut" || op?.op === "adjustCut";
+    const media = before && ops.some(cutEdit) ? (await getProject()).project.media : undefined;
+    const made: ProposedOp[] = [];
+    let followed = 0;
+    for (const [i, op] of ops.entries()) {
+      made.push(onFrames(op));
+      // A cut put back or moved carries along what the rounding before it left in further on. How far is known once the steps so far are laid.
+      if (!before || !cutEdit(op) || i + 1 === ops.length || cutEdit(ops[i + 1])) continue;
+      const { edits } = expandCutEdits(before, media, fps, made);
+      for (const edit of edits.slice(followed)) drift.moved(edit);
+      followed = edits.length;
+    }
+    return made;
   }
 
   /** A recording's areas viewers may see and where each holds. A first ask reads the recording's edges, within one tool call where it can. */
@@ -406,22 +455,27 @@ export function createProposePipeline(deps: ProposePipelineDeps) {
       }
     }
     // The summary leaves the saved timeline out, so the edit is laid on its base here, once, for the checks before and after saving.
-    const made = body.timeline ?? (body.ops && before ? body === askedFor && askedMade ? askedMade
+    let made = body.timeline ?? (body.ops && before ? body === askedFor && askedMade ? askedMade
       : (() => { try { return applyOps(before, body.ops!); } catch { return undefined; } })() : undefined);
-    const { unchecked: noAreaUnchecked, unanswered: noAreaUnanswered, pendingAreaMedia } = author.type === "agent" && made
+    const areas: Awaited<ReturnType<typeof insideShowAreas>> = author.type === "agent" && made
       ? await insideShowAreas(before, made, readProject) : { unchecked: [], unanswered: [] };
+    let noAreaUnchecked: PlacedNoArea[] = areas.unchecked, noAreaUnanswered: PlacedNoArea[] = areas.unanswered;
+    // Outside a request, and without a range, the engine saves the times it is given.
+    const placedAgain = (taskId || body.range) && body.ops?.every(op => op.op === "rippleDelete" && !op.trackIds);
     const mix = session.targetMix();
     const req: ProposeChangeRequest = {
       ...body,
       ...(mix && { branch: mix.name, branchId: mix.branchId }),
+      ...(before && placedAgain && { ops: cutsToSend(body.ops!, body.range, (await readProject()).project.settings.fps, timelineDuration(before)) }),
       fromVersion: before && before.version !== "draft" ? before.version : undefined,
       framingReads: made && body.ops ? session.framingReads(made, body.ops) : undefined,
-      pendingAreaMedia,
+      pendingAreaMedia: areas.pendingAreaMedia,
       author,
       ...(taskId ? { taskId } : {}),
     };
-    const asked = session.nextBaseAsk();
-    const { change, timeline, diffDescription, duration, onWholeFrames: placed, notApplied } = await client.proposeChangeSummary(projectId, req).catch(error => {
+    refuseStopped();
+    const asked = session.nextBaseAsk(), movedOn = session.aboutToSave(before, asked);
+    const { change, timeline, diffDescription, duration, onWholeFrames: placed, notApplied } = await sent(client.proposeChangeSummary(projectId, req)).catch(error => {
       if (error instanceof ScarletApiError && error.code === "stale_framing") moveBase(undefined, asked);
       throw error;
     });
@@ -429,9 +483,35 @@ export function createProposePipeline(deps: ProposePipelineDeps) {
     if (change.state === "approved" && !notApplied) {
       for (const read of req.framingReads ?? []) session.sawPictures(change.toVersion, read.times, asked);
     }
-    if (placed?.length) onWholeFrames.push(...placed);
+    // The engine says each one it moved. A cut it put where it was meant to go is no news.
+    onWholeFrames.push(...(placed ?? []).filter(({ removed: [start, end] }) => !body.ops?.some(op =>
+      op.op === "rippleDelete" && Math.abs(op.start - start) <= 0.001 && Math.abs(op.end - end) <= 0.001)));
     // The video moved on, with this edit or under it: the next read is of the video as it is now.
-    if (change.state === "approved" || notApplied) moveBase(undefined);
+    if (change.state === "approved" || notApplied) movedOn();
+    // The checks below are of the video as saved. The engine lays an edit on the video as it is by then, which can have
+    // moved on since `before`, and the pieces of a clip it splits get ids of their own.
+    const merged = !!req.fromVersion && change.fromVersion !== req.fromVersion;
+    const splits = body.ops?.some(op => op.op === "rippleDelete" || op.op === "rippleInsertGap" || (op.op === "splitClip" && !op.newClipId));
+    if (made && !notApplied && (merged || splits)) {
+      const laid = made;
+      [before, made] = await Promise.all([merged ? session.peekTimeline(change.fromVersion) : before, timeline ?? session.peekTimeline(change.toVersion)])
+        .catch(without<[Timeline | null, Timeline | undefined]>("failed to read the saved video to check this edit on it", [before, undefined]));
+      if (merged && made && [metCut, metRecordingCut, noAreaUnchecked, noAreaUnanswered].some(rows => rows.length)) {
+        const map = makeTimeMap(laid, made);
+        const asSaved = <T extends MetCut | MetRecordingCut>(met: T[]) => met.flatMap(row => {
+          const to = map(row.to);
+          return to === null ? [] : [{ ...row, from: round3(row.from + to - row.to), to: round3(to) }];
+        });
+        metCut = asSaved(metCut);
+        metRecordingCut = asSaved(metRecordingCut);
+        const placed = (rows: NoAreaSet[]) => rows.map(({ at, ...row }): PlacedNoArea => {
+          const plays = map(at);
+          return plays === null ? row : { ...row, at: round3(plays) };
+        });
+        noAreaUnchecked = placed(areas.unchecked);
+        noAreaUnanswered = placed(areas.unanswered);
+      }
+    }
     const action = change.state === "approved" ? "Applied" : "Proposed";
     const lines = diffDescription ?? (before && timeline ? describeDiff(diffTimelines(before, timeline), undefined, clipById) : []);
     const unframed = made && !notApplied ? unframedBeside(before, made) : [];
@@ -476,7 +556,7 @@ export function createProposePipeline(deps: ProposePipelineDeps) {
         if (s.at < totalDur - 1e-3) slots.push({ time: +Math.min(totalDur - 1e-4, s.at + frameSec * 0.25).toFixed(4), label: `snapped ${s.kind} — first frame at cut (${s.at} s):` });
       }
       if (!slots.length) return [];
-      const got = await client.timelinePictures(projectId, { version, times: slots.map(s => s.time) })
+      const got = await client.timelinePictures(projectId, { version, branch: mix?.name, times: slots.map(s => s.time) })
         .catch(withoutOnce("pictures at the snapped cut", undefined));
       if (!got) return [];
       return got.pictures.flatMap((picture, n) => [
@@ -489,7 +569,7 @@ export function createProposePipeline(deps: ProposePipelineDeps) {
       const { project } = await readProject();
       const moments = edgeMoments(before, tl, project.media);
       if (!moments.length) return [];
-      const { frames } = await client.timelineEdges(projectId, { version, times: moments.map(m => m.at) }, AbortSignal.timeout(30_000));
+      const { frames } = await client.timelineEdges(projectId, { version, branch: mix?.name, times: moments.map(m => m.at) }, AbortSignal.timeout(30_000));
       return edgeStripsShown(moments, frames.map(f => f.sides));
     }
     async function savedCues(laid: Timeline) {
@@ -513,10 +593,10 @@ export function createProposePipeline(deps: ProposePipelineDeps) {
           }));
           const [under, got] = await Promise.all([
             ops.length ? client.timelinePictures(projectId, {
-              version: saved.version, times: compare.map(s => s.at), width: 640, ops,
+              version: saved.version, branch: mix?.name, times: compare.map(s => s.at), width: 640, ops,
             }, AbortSignal.timeout(30_000)).catch(withoutOnce("the picture behind the saved graphics", undefined)) : undefined,
             client.timelinePictures(projectId, {
-              version: saved.version, times: sample.map(s => s.at), width: 640,
+              version: saved.version, branch: mix?.name, times: sample.map(s => s.at), width: 640,
             }, AbortSignal.timeout(30_000)).catch(withoutOnce("the saved insert pictures", undefined)),
           ]);
           const clean = new Map(under?.pictures.map(p => [p.time, p.jpeg]));
@@ -600,8 +680,9 @@ export function createProposePipeline(deps: ProposePipelineDeps) {
       ...(uneven.length && { pictureFromSound: uneven, pictureFromSoundNext: PICTURE_FROM_SOUND_NEXT }),
       ...(stepped.length && { outOfStep: stepped, outOfStepNext: OUT_OF_STEP_NEXT }),
       ...(oneEditNext && { oneEdit: { listed: body.timelineEdits!.length }, oneEditNext }),
-      ...(metCut.length && { metCut: metCut.slice(0, 20), metCutNext: MET_CUT_NEXT }),
-      ...(metRecordingCut.length && { metRecordingCut: metRecordingCut.slice(0, 20), metRecordingCutNext: MET_RECORDING_CUT_NEXT }),
+      ...(metCut.length && { metCut: metCut.slice(0, 20), ...(metCut.length > 20 && { metCutMore: metCut.length - 20 }), metCutNext: MET_CUT_NEXT }),
+      ...(metRecordingCut.length && { metRecordingCut: metRecordingCut.slice(0, 20), ...(metRecordingCut.length > 20 && { metRecordingCutMore: metRecordingCut.length - 20 }),
+        metRecordingCutNext: MET_RECORDING_CUT_NEXT }),
       // Named once ahead of the list, as timeline_framing does: among a hundred framings, the few with text under a cover were read past.
       ...(framedNow?.covered.length && { hiddenUnderCover: framedNow.covered.slice(0, 20) }),
       ...(framedNow?.framed.some(f => f.shownBefore?.following || f.shownAfter?.reads) && { offPictureNext: OFF_PICTURE_NEXT }),

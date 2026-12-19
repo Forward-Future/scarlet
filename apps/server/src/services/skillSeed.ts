@@ -1,9 +1,10 @@
 import { createHash } from "node:crypto";
 import { closeSync, constants, existsSync, fstatSync, lstatSync, openSync, readdirSync, readFileSync, realpathSync } from "node:fs";
 import { join } from "node:path";
-import { Skill, skillGuides, taskNeedsTranscripts } from "@scarlet/shared";
+import { followsHeader, Skill, skillGuides, skillSummary, taskNeedsTranscripts } from "@scarlet/shared";
 import type { Ctx } from "../context.js";
 import { BUNDLED_SKILLS, RETIRED_SKILLS } from "../bundledSkills.js";
+import { digest } from "../devices/files.js";
 import { errorMessage } from "../util.js";
 import {
   createSkill,
@@ -155,7 +156,7 @@ export function retireMergedSkills(ctx: Ctx) {
     }
     for (const skill of RETIRED_WORKFLOWS.length ? ctx.repos.skills.select(`name IN (${marks(RETIRED_WORKFLOWS)})`, RETIRED_WORKFLOWS) : []) {
       if (!outOfBoxSkill(skill) || !retiredWorkflowRevisions.has(contentHash(skill.content)) ||
-          skill.description !== parseFrontmatter(skill.content).description) continue;
+          !followsHeader(skill)) continue;
       // Preserve edits explicitly requested for this skill, including its revision history and learnings awaiting a decision.
       if (latestSkillEdit(ctx, skill.id) || ctx.repos.learnings.select("state != 'declined' AND json_extract(json, '$.skillId') = ?", [skill.id]).length ||
           ctx.repos.skillVersions.list(skill.id).some(v => !retiredWorkflowRevisions.has(contentHash(v.content)))) continue;
@@ -212,9 +213,9 @@ export function seedSkillList(ctx: Ctx, list: Array<{ folder: string; content: s
         if (!existing) {
           const deleted = deletedStockSkills(ctx);
           if (deleted.has(name)) return 0;
+          // The editor may have renamed this skill. Its ID still owns its preferences and history.
+          if (ctx.repos.skills.select("json_extract(json, '$.bundledName') = ?", [name]).length) return 0;
           if (renamedStock) {
-            // The editor may have renamed this skill. Its ID still owns its preferences and history.
-            if (ctx.repos.skills.select("json_extract(json, '$.bundledName') = ?", [name]).length) return 0;
             if (former.some(old => deleted.has(old))) return 0;
             for (const old of former) {
               const legacy = withBundledName(ctx, findDuplicateSkill(ctx, old));
@@ -246,7 +247,7 @@ export function seedSkillList(ctx: Ctx, list: Array<{ folder: string; content: s
         // A directory seed may have given this command its own instructions before Scarlet used the name.
         if (renamedStock && existing.name === name && existing.source === "seed" &&
             contentHash(existing.content) !== contentHash(content)) return 0;
-        const description = existing.description === parseFrontmatter(existing.content).description ? fm.description : existing.description;
+        const description = followsHeader(existing) ? fm.description : existing.description;
         // Keep the old name for unmirroring. Pins, revision history and learnings already use the stable id.
         const stock = existing.name === name ? existing : { ...existing, bundledName: name, source: "bundled" };
         updateSkill(ctx, null, stock, { name, content, description });
@@ -282,5 +283,28 @@ export function addCommandHeaders(ctx: Ctx) {
         : `---\nname: ${copy.name}\n${line}\n---\n\n${copy.content}`;
       updateSkill(ctx, null, copy, { content: updated });
     }
+  }
+}
+
+/**
+ * An earlier version stored only the first line of a summary written over several, and a quoted one with its escape
+ * codes. A skill whose summary is still its header's gets that one whole. It counts as no edit: the version and the time
+ * it was saved stay, and so does the revision linked computers go by. As a new one it would bring back a skill deleted
+ * on another of them.
+ */
+export function mendSummaries(ctx: Ctx) {
+  try {
+    ctx.db.transaction(() => {
+      const linked = ctx.db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='linked_assets'").get();
+      for (const skill of ctx.repos.skills.select()) {
+        const description = skillSummary(skill);
+        if (description === skill.description) continue;
+        const mended = ctx.repos.skills.put({ ...skill, description });
+        if (linked) ctx.db.prepare("UPDATE linked_assets SET fingerprint = ? WHERE kind = 'skill' AND id = ? AND fingerprint = ?")
+          .run(digest(JSON.stringify(mended)), skill.id, digest(JSON.stringify(skill)));
+      }
+    }, "immediate")();
+  } catch (e) {
+    ctx.log(`[skills] could not mend the summaries an earlier version stored: ${errorMessage(e)}`);
   }
 }

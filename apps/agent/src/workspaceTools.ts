@@ -65,6 +65,15 @@ function launcher(target: string): string {
   return `#!/bin/sh\nexec '${target.replaceAll("'", "'\\''")}' "$@"\n`;
 }
 
+/**
+ * The same for cmd.exe. It takes a % for the start of a variable, and reads the file in the console's code page: a path
+ * outside ASCII has it switched to UTF-8 first.
+ */
+export function windowsLauncher(target: string): string {
+  const utf8 = /^[\x20-\x7e]*$/.test(target) ? "" : '@"%SystemRoot%\\System32\\chcp.com" 65001 >nul 2>nul\r\n';
+  return `${utf8}@"${target.replaceAll("%", "%%")}" %*\r\n`;
+}
+
 /** The folder a program needs to read to run: its whole app bundle on a Mac, else the folder it sits in. */
 function programFolder(path: string): string {
   const app = path.indexOf(".app/");
@@ -94,7 +103,7 @@ export async function withWorkspaceTools<T>(
   try {
     await privateDirectory(binDir);
     for (const [name, target] of programs) {
-      if (process.platform === "win32") await writeFile(join(binDir, `${name}.cmd`), `@"${target}" %*\r\n`, { flag: "wx" });
+      if (process.platform === "win32") await writeFile(join(binDir, `${name}.cmd`), windowsLauncher(target), { flag: "wx" });
       else await writeFile(join(binDir, name), launcher(target), { flag: "wx", mode: 0o755 });
     }
     return await run(env, { binDir, readDirs: [binDir, ...readDirs] });

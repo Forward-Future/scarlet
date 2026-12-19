@@ -48,21 +48,23 @@ def main():
         shutil.copy2(HERE / 'WINDOWS.md', root / 'README.md')
         native = payload / 'native'
         native.mkdir()
-        for name in ('Cargo.lock','Cargo.toml','build.rs','tauri.conf.json','Entitlements.plist','Info.plist'):
+        for name in ('Cargo.lock','Cargo.toml','build.rs','tauri.conf.json','Entitlements.plist','Info.plist','linux/install-update.sh'):
+            (native / name).parent.mkdir(exist_ok=True)
             shutil.copy2(DESKTOP / name, native / name)
+        for dirname in ('src','icons','licenses','capabilities','installers'):
+            shutil.copytree(DESKTOP / dirname, native / dirname)
         config_path = native / 'tauri.conf.json'
         config = json.loads(config_path.read_text('utf8'))
         resources = config['bundle']['resources']
         for source, target in list(resources.items()):
-            if target.startswith('crisperwhisper-setup/'):
+            # The archive holds the crate alone, so what it bundles from elsewhere in the repository goes inside it.
+            if source.startswith('../'):
                 staged = native / target
-                staged.parent.mkdir(exist_ok=True)
-                shutil.copy2(DESKTOP / source, staged)
+                staged.parent.mkdir(parents=True, exist_ok=True)
+                (shutil.copytree if source.endswith('/') else shutil.copy2)(DESKTOP / source, staged)
                 del resources[source]
                 resources[target] = target
         config_path.write_text(json.dumps(config), 'utf8')
-        for dirname in ('src','icons','licenses','capabilities'):
-            shutil.copytree(DESKTOP / dirname, native / dirname)
         shutil.copy2(REPO / 'LICENSE', root / 'LICENSE')
         postject = REPO / 'apps/server/node_modules/postject'
         shutil.copy2(postject / 'LICENSE', payload / 'postject-license.txt')

@@ -4,11 +4,17 @@ import { basename, dirname } from "node:path";
 import type { Ctx } from "../context.js";
 import { forbidden } from "../errors.js";
 import type { MediaAccess } from "../routes/mediaImportAccess.js";
-import { fileIdentity, fileVersion, localPath } from "../services/requestedMedia.js";
+import { fileIdentity, fileImportId, fileVersion, localPath } from "../services/requestedMedia.js";
 import type { DeviceLinks } from "./links.js";
 
 /** Persist with the job. A pause, retry or engine restart must never turn a path into fresh authority. */
 export interface TransferApproval { pairing: string; version: string; grant?: string }
+
+// The drive's number isn't part of it: the system gives that out anew when the computer starts or a drive is connected. The
+// change time is, since a file can be rewritten and get its size and modification time back.
+function approvedVersion(path: string, { ino, size, mtimeMs, ctimeMs }: Stats) {
+  return fileImportId(JSON.stringify([path, ino, size, mtimeMs, ctimeMs]));
+}
 
 export function transferCheck(ctx: Ctx, peer: string, projectId: string, path: string, approval: TransferApproval) {
   const allowed = ctx.db.prepare(`SELECT 1 FROM device_peers WHERE id=? AND removed=0 AND transfer_key=?
@@ -17,7 +23,8 @@ export function transferCheck(ctx: Ctx, peer: string, projectId: string, path: s
   const grant = approval.grant ?? null;
   return (info?: Stats) => {
     if (!allowed.get(peer, approval.pairing, grant, grant, projectId, folder)) throw forbidden("Transfer access revoked.");
-    if (info && (!info.isFile() || info.nlink !== 1 || fileVersion(path, info) !== approval.version)) {
+    // An approval saved by an earlier Scarlet has the drive's number in it as well.
+    if (info && (!info.isFile() || info.nlink !== 1 || ![approvedVersion(path, info), fileVersion(path, info)].includes(approval.version))) {
       throw forbidden("The approved file changed. Ask the editor to approve the transfer again.");
     }
   };
@@ -47,7 +54,7 @@ export async function approveTransfers(links: DeviceLinks, access: MediaAccess, 
     for (const path of paths) {
       signal.throwIfAborted();
       const { info } = await fileIdentity(path);
-      const approval = { pairing, version: fileVersion(path, info), grant: permission };
+      const approval = { pairing, version: approvedVersion(path, info), grant: permission };
       transferCheck(ctx, peer, projectId, path, approval)(info);
       approvals.set(path, approval);
     }

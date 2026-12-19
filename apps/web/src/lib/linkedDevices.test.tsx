@@ -12,6 +12,7 @@ const fetchState = vi.hoisted(() => ({
   sends: [] as FileSend[],
   calls: [] as string[],
   failures: new Set<string>(),
+  refusals: new Map<string, () => Response>(),
   moves: new Map<string, ProjectMove[]>(),
   /** Set to keep replies back until each is let go. */
   held: undefined as (() => void)[] | undefined,
@@ -28,6 +29,7 @@ vi.mock("./client", () => ({
     if (fetchState.held) await new Promise<void>(resolve => fetchState.held!.push(resolve));
     if (fetchState.failures.has(path)) throw new TypeError("Load failed");
     if (path === "/api/devices/updates") return Response.json({ computers: [] });
+    if (fetchState.refusals.has(path)) return fetchState.refusals.get(path)!();
     if (path.startsWith("/api/devices/moves/")) {
       return Response.json({ moves: fetchState.moves.get(path) ?? [] });
     }
@@ -51,7 +53,7 @@ vi.mock("./client", () => ({
   }),
 }));
 
-const { cachedComputer, changeFileSend, clearDeviceCache, rememberLocalComputer, setTailnetPeerApproval, useDeviceList, useFileSends, useLocalComputer, useProjectMoves } = await import("./linkedDevices");
+const { cachedComputer, changeFileSend, clearDeviceCache, deviceCall, rememberLocalComputer, setTailnetPeerApproval, useDeviceList, useFileSends, useLocalComputer, useProjectMoves } = await import("./linkedDevices");
 const { useOtherComputersUpdate } = await import("./otherComputersUpdate");
 
 const here = { id: "11111111-1111-4111-8111-111111111111", name: "MacBook Pro" };
@@ -62,6 +64,7 @@ let root: Root;
 
 beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  fetchState.refusals.clear();
   clearDeviceCache();
   sessionStorage.clear();
   fetchState.calls = [];
@@ -556,4 +559,16 @@ it("asks each list just once more for all the news of other computers that came 
   fetchState.held = undefined;
   await act(async () => { held.forEach(go => go()); await new Promise(resolve => setTimeout(resolve, 0)); });
   expect(reads()).toEqual([3, 3, 3]);
+});
+
+// The network helper answers in plain words when that computer no longer allows this one or its engine is silent, and
+// an engine that is closing answers with nothing at all.
+it.each([
+  ["refuses this one", 403, "forbidden\n"],
+  ["has no Scarlet answering", 502, "Scarlet isn't answering\n"],
+  ["is closing", 503, null],
+])("says a linked computer couldn't be reached when it %s", async (_, status, body) => {
+  fetchState.refusals.set(`/api/devices/to/${studio.id}/api/storage/media`, () => new Response(body, { status }));
+  await expect(deviceCall(`/to/${studio.id}/api/storage/media`))
+    .rejects.toMatchObject({ status, code: "device_error", message: "Couldn’t reach the device." });
 });

@@ -1,7 +1,7 @@
 import { normalizeTranscriptToken } from "@scarlet/shared";
 import { clipEnd, rangesOverlap, timelineToSource, type Project, type Timeline, type TimeRange } from "@scarlet/timeline";
 import { appendInterval, isTag, round3 } from "./analysis.js";
-import { dialogueAudioStream, dialogueClips, type AudioLevels } from "./dialogue-join.js";
+import { clipAudioStream, dialogueClips, type AudioLevels } from "./dialogue-join.js";
 import { readWithout, type DialoguePlanSources } from "./dialogue-cut-resolve.js";
 import { timelineJoins } from "./timeline-perception.js";
 
@@ -32,7 +32,7 @@ const rounded = (r: TimeRange) => ({ start: round3(r.start), end: round3(r.end) 
 /** Only pieces newly isolated by this save. A join already on the timeline may form the other edge. */
 function isolatedPieces(tl: Timeline, project: Project, cuts: TimeRange[], held: TimeRange[], scope: TimeRange): SourcePiece[] {
   if (!cuts.length) return [];
-  const { clips, streams } = dialogueClips(tl, project);
+  const { clips, assets } = dialogueClips(tl, project);
   const existingIn = new Map<string, number>(), existingOut = new Map<string, number>();
   for (const join of timelineJoins(tl, project)) {
     for (const side of join.tracks) {
@@ -48,7 +48,7 @@ function isolatedPieces(tl: Timeline, project: Project, cuts: TimeRange[], held:
   let cutIndex = 0;
   for (const { clip, start: from, end: to } of audible) {
     // Source transcripts and prepared RMS describe stream zero.
-    if ((dialogueAudioStream(clip) ?? streams.get(clip.mediaId)) !== 0) continue;
+    if (clipAudioStream(clip, assets.get(clip.mediaId)) !== 0) continue;
     const previous = existingIn.get(clip.id), next = existingOut.get(clip.id);
     const add = (start: number, end: number) => {
       if (!shortEnough(end - start) || start < scope.start - EPS || end > scope.end + EPS) return;

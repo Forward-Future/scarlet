@@ -43,6 +43,8 @@ export interface InstantiateGraphicResult {
   appliedFields: string[];
   unknownFields: string[];
   unmatchedReplacements: string[];
+  /** The template's own `{{placeholders}}` the page still shows, braces and all. */
+  unfilled: string[];
   slots: GraphicTemplateSlot[];
 }
 
@@ -71,6 +73,8 @@ const VOID_TAGS = new Set([
 
 const RAW_TEXT_TAGS = new Set(["script", "style"]);
 
+const PLACEHOLDER = /\{\{\s*([A-Za-z_][A-Za-z0-9_-]*)\s*\}\}/g;
+
 const OPTIONAL_SLOTS = new Set([
   "kicker", "byline", "highlight", "link", "footerLeft", "footerRight",
   "verified", "highlightStart", "highlightEnd", "entryDuration", "exitDuration",
@@ -87,16 +91,14 @@ export function escapeGraphicHtml(text: string): string {
     .replaceAll("'", "&#39;");
 }
 
-function decodeHtmlEntities(text: string): string {
+/** The character a number stands for. One that names none is the mark a page draws for it: half a character would make the whole prompt unreadable. */
+const character = (code: number) => code > 0 && code <= 0x10ffff && !(code >= 0xd800 && code <= 0xdfff) ? String.fromCodePoint(code) : "\uFFFD";
+
+/** Text as a page shows it: `escapeGraphicHtml` undone, and the numbered characters a page writes itself. */
+export function decodeHtmlEntities(text: string): string {
   return text
-    .replace(/&#x([0-9a-f]+);/gi, (_, hex: string) => {
-      const code = Number.parseInt(hex, 16);
-      return Number.isFinite(code) ? String.fromCodePoint(code) : _;
-    })
-    .replace(/&#(\d+);/g, (_, dec: string) => {
-      const code = Number.parseInt(dec, 10);
-      return Number.isFinite(code) ? String.fromCodePoint(code) : _;
-    })
+    .replace(/&#x([0-9a-f]+);/gi, (_, hex: string) => character(Number.parseInt(hex, 16)))
+    .replace(/&#(\d+);/g, (_, dec: string) => character(Number.parseInt(dec, 10)))
     .replaceAll("&nbsp;", " ")
     .replaceAll("&quot;", '"')
     .replaceAll("&apos;", "'")
@@ -366,8 +368,7 @@ function discoverBindings(html: string): {
   }
 
   // 2. Mustache {{SlotName}} placeholders outside <style>, <script>, and comments
-  const mustacheRe = /\{\{\s*([A-Za-z_][A-Za-z0-9_-]*)\s*\}\}/g;
-  for (const m of html.matchAll(mustacheRe)) {
+  for (const m of html.matchAll(PLACEHOLDER)) {
     const pos = m.index ?? 0;
     if (insideRanges(pos, rawRanges)) continue;
     const name = m[1]!;
@@ -490,6 +491,21 @@ export function extractGraphicSlots(html: string): GraphicTemplateSlot[] {
     sample,
     ...(optional ? { optional: true } : {}),
   }));
+}
+
+/**
+ * The `{{placeholders}}` among the words a page shows. One in an attribute or a hidden element is there for the page's
+ * script, and a page whose script looks for the braces leaves out what nothing filled itself.
+ */
+function shownPlaceholders(html: string): string[] {
+  const { elements, scripts, rawRanges } = scanHtml(html);
+  if (scripts.some(s => /\{\\?\{/.test(html.slice(s.openEnd, s.closeStart)))) return [];
+  const unseen = [...rawRanges];
+  for (const el of elements) {
+    const hidden = /^(?:title|template|noscript)$/.test(el.tag) || hasAttr(el.attrsRaw, "hidden") || /display\s*:\s*none/i.test(readAttr(el.attrsRaw, "style") ?? "");
+    unseen.push({ start: el.start, end: hidden ? el.closeStart : el.openEnd });
+  }
+  return [...new Set([...html.matchAll(PLACEHOLDER)].filter(m => !insideRanges(m.index, unseen)).map(m => m[1]!))];
 }
 
 function addDisplayNoneToOpenTag(openTag: string): string {
@@ -825,8 +841,7 @@ export function instantiateGraphicTemplate(
 
   // Apply mustache placeholder replacements outside raw ranges.
   if (mustacheReplacements.size) {
-    const re = /\{\{\s*([A-Za-z_][A-Za-z0-9_-]*)\s*\}\}/g;
-    for (const m of templateHtml.matchAll(re)) {
+    for (const m of templateHtml.matchAll(PLACEHOLDER)) {
       const pos = m.index ?? 0;
       if (insideRanges(pos, rawRanges)) continue;
       const rep = mustacheReplacements.get(m[1]!);
@@ -846,5 +861,9 @@ export function instantiateGraphicTemplate(
     else out = applied.out;
   }
 
-  return { html: out, appliedFields, unknownFields, unmatchedReplacements, slots };
+  // The words a field was given can hold braces too, so only the template's own count.
+  const shown = shownPlaceholders(out);
+  const unfilled = shown.length ? shownPlaceholders(templateHtml).filter(name => shown.includes(name)) : [];
+
+  return { html: out, appliedFields, unknownFields, unmatchedReplacements, unfilled, slots };
 }

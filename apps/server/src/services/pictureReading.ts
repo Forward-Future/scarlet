@@ -6,9 +6,9 @@
  */
 import { createHash, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { mkdir, open as openFile, readFile, rm, type FileHandle } from "node:fs/promises";
+import { mkdir, open as openFile, readFile, type FileHandle } from "node:fs/promises";
 import { join } from "node:path";
-import { logConversionOf, probeMedia, resolveMediaFileAsync, screenFrameSize, screenFrames, toneMapRevision } from "@scarlet/render";
+import { NO_INDEX, hasSteadyRate, isUneven, logConversionOf, probeMedia, removeTemporary, resolveMediaFileAsync, screenFrameSize, screenFrames, standsStill, toneMapRevision } from "@scarlet/render";
 import type { MediaAsset } from "@scarlet/timeline";
 import type { Ctx } from "../context.js";
 import { atomicWriteFile, errorMessage, rememberLast, round3 } from "../util.js";
@@ -29,6 +29,9 @@ export interface PictureReading<W> {
   window: number;
   /** What the kept reading depends on. A reading kept under another identity is read again. */
   identity(media: MediaAsset): string;
+  /** The identity of the version before, when what it kept still answers. It is read again once, behind everything
+   * else, so an update makes nobody wait for a recording that was already read. */
+  olderIdentity?(media: MediaAsset): string;
   /** Read a fixed group on its original clock, selecting the windows of one priority. Split only readings whose
    * samples are independent at these boundaries, including older files saved one group at a time. */
   group?: {
@@ -64,6 +67,8 @@ export interface ReadingTurn {
 export function readingIdentity(version: number, media: MediaAsset, ...dependsOn: unknown[]): string {
   // Older HLG analyses used different brightness. Never mix those windows with newly read frames.
   if (media.color?.hdr === "hlg") dependsOn.push("hlg", toneMapRevision("hlg"), media.color.sdrLook);
+  // One of a file without an index had each window's pictures from the next key picture on, under the seconds before it.
+  if (NO_INDEX.test(media.path)) dependsOn.push("key-picture");
   return createHash("sha256").update(JSON.stringify([version, media.hash ?? media.path, media.duration, ...dependsOn])).digest("hex");
 }
 
@@ -85,7 +90,14 @@ export interface PictureReadResult<W> {
   error?: string;
 }
 
-interface Kept<W> { identity: string; chunks: Record<string, W> }
+interface Kept<W> {
+  identity: string;
+  chunks: Record<string, W>;
+  /** Windows as the version before read them, still to be read again. */
+  older?: number[];
+  /** Read for what is on screen, in a recording that stands still. */
+  onScreen?: true;
+}
 
 interface Recording<W> {
   kept?: Promise<Kept<W>>;
@@ -151,16 +163,25 @@ export function pictureReader<W>(spec: PictureReading<W>) {
       const { start, end } = bounds(media, i);
       kept.chunks[i] = spec.group ? spec.group.slice(value, start, end) : value;
     }
+    if (kept.older) kept.older = kept.older.filter(i => !indices.includes(i));
   }
 
-  async function loadKept(ctx: Ctx, media: VideoMedia): Promise<Kept<W>> {
+  /** Whether this version has still to read a window. */
+  const unread = (kept: Kept<W>, index: number) => !kept.chunks[index] || !!kept.older?.includes(index);
+
+  async function loadKept(ctx: Ctx, media: VideoMedia, file: string): Promise<Kept<W>> {
     const id = spec.identity(media);
+    // A window that begins while a recorded screen stands still used to be read from the next picture on, under the
+    // seconds before it. What was kept of such a recording then is read again.
+    const probe = hasSteadyRate(media) ? undefined : await probeMedia(file, { imported: media }).catch(() => undefined);
+    const onScreen = isUneven(probe) && await standsStill(probe, { start: 0, end: media.duration ?? 0 }) || undefined;
     try {
       const kept = JSON.parse(await readFile(keptPath(ctx, media), "utf8")) as Kept<W>;
-      if (kept.chunks && typeof kept.chunks === "object") {
+      if (kept.chunks && typeof kept.chunks === "object" && kept.onScreen === onScreen) {
         if (kept.identity === id) return kept;
+        if (spec.olderIdentity && kept.identity === spec.olderIdentity(media)) return { identity: id, onScreen, chunks: kept.chunks, older: Object.keys(kept.chunks).map(Number) };
         if (spec.group && kept.identity === spec.group.previousIdentity(media)) {
-          const split: Kept<W> = { identity: id, chunks: {} };
+          const split: Kept<W> = { identity: id, onScreen, chunks: {} };
           for (const [index, value] of Object.entries(kept.chunks)) {
             const first = Number(index) * spec.group.windows;
             store(split, media, groupOf(media, first), value);
@@ -169,7 +190,7 @@ export function pictureReader<W>(spec: PictureReading<W>) {
         }
       }
     } catch { /* Not read yet, or from another reading. */ }
-    return { identity: id, chunks: {} };
+    return { identity: id, onScreen, chunks: {} };
   }
 
   /** Saves go one after another, each with all that is kept by then: an earlier one that landed last would leave the file without what was read after it. */
@@ -179,13 +200,13 @@ export function pictureReader<W>(spec: PictureReading<W>) {
       .then(() => atomicWriteFile(path, JSON.stringify(kept), `${path}.${randomUUID()}.tmp`));
   }
 
-  function recordingFor(ctx: Ctx, media: VideoMedia) {
+  function recordingFor(ctx: Ctx, media: VideoMedia, file: string) {
     const key = `${ctx.paths.root}\0${media.id}\0${spec.identity(media)}`;
     // What was read is kept on disk, so a recording let go is read back from there when it is asked for again. One
     // being read, or waited for, stays.
     const state = rememberLast<string, Recording<W>>(recordings, key, recordings.get(key) ?? { queue: [], busy: new Set(), asked: new Set(), waiters: new Set() }, MAX_RECORDINGS,
       other => !!other.reading || other.waiters.size > 0);
-    state.kept ??= loadKept(ctx, media);
+    state.kept ??= loadKept(ctx, media, file);
     return state;
   }
 
@@ -199,8 +220,6 @@ export function pictureReader<W>(spec: PictureReading<W>) {
   function readQueued(ctx: Ctx, media: VideoMedia, file: string, state: Recording<W>) {
     if (state.reading) return;
     const running = new Set<{ asked(): boolean; stop: AbortController; decoding: boolean; done: Promise<void> }>();
-    /** Nobody asked for what is left, which can take the better part of an hour. It doesn't keep the project busy. */
-    const nobodyAsked = () => ![...running].some(r => r.asked()) && !state.queue.some(i => state.asked.has(i));
     state.reading = ctx.track((async () => {
       const kept = await state.kept!;
       const lane = pictureLane(ctx);
@@ -265,12 +284,12 @@ export function pictureReader<W>(spec: PictureReading<W>) {
           break;
         }
         state.queue.shift();
-        if (kept.chunks[index] || state.busy.has(index)) continue;
+        if (!unread(kept, index) || state.busy.has(index)) continue;
         const group = groupOf(media, index);
-        start(group, group.filter(i => !kept.chunks[i] && !state.busy.has(i) && state.asked.has(i) === asked), asked, signal);
+        start(group, group.filter(i => unread(kept, i) && !state.busy.has(i) && state.asked.has(i) === asked), asked, signal);
       }
       await Promise.all([...running].map(r => r.done));
-    })(), media.projectId, nobodyAsked).finally(() => {
+    })(), media.projectId, "unasked").finally(() => {
       state.reading = undefined;
       // What a failure or a removal left unread is asked for again by whoever still wants it.
       state.queue = [];
@@ -294,7 +313,7 @@ export function pictureReader<W>(spec: PictureReading<W>) {
     if (!file) throw new Error("The recording's file is missing.");
     const from = Math.max(0, range.from ?? 0), to = Math.min(duration, range.to ?? duration);
     if (!(to > from)) throw new Error(`Choose a range inside the recording's ${duration.toFixed(2)} s.`);
-    const state = recordingFor(ctx, media);
+    const state = recordingFor(ctx, media, file);
     const kept = await state.kept!;
     const wanted: number[] = [];
     for (let i = Math.floor(from / spec.window); i * spec.window < to; i++) wanted.push(i);
@@ -304,8 +323,10 @@ export function pictureReader<W>(spec: PictureReading<W>) {
     const requested = opts.wholeGroups ? [...new Set(wanted.flatMap(i => groupOf(media, i)))] : wanted;
     const missing = () => requested.filter(i => !kept.chunks[i]);
     const windows = Math.ceil(duration / spec.window);
-    // Windows already queued keep their place behind the asked ones.
-    const every = Array.from({ length: windows }, (_, i) => i).filter(i => !kept.chunks[i]);
+    // Windows already queued keep their place behind the asked ones. What the version before read comes last, the
+    // windows asked about first.
+    const every = [...Array.from({ length: windows }, (_, i) => i).filter(i => !kept.chunks[i]),
+      ...[...wanted, ...(kept.older ?? [])].filter(i => kept.older?.includes(i))];
     const first = missing();
     // It can be told to stop while the recording is looked up: then it begins nothing.
     const stopped = () => !!opts.ahead && !!opts.signal?.aborted;
@@ -320,14 +341,16 @@ export function pictureReader<W>(spec: PictureReading<W>) {
     }
     if (missing().length && !stopped()) {
       const waitMs = opts.waitMs ?? 30_000;
-      await new Promise<void>(resolve => {
+      // The project is at work only while somebody waits. The reading itself goes on, and while memory is low that can be
+      // without end.
+      await ctx.track(new Promise<void>(resolve => {
         const timer = opts.ahead ? undefined : setTimeout(done, waitMs);
         const check = () => { if (!missing().length || !state.reading) done(); };
         function done() { clearTimeout(timer); state.waiters.delete(check); opts.signal?.removeEventListener("abort", done); resolve(); }
         state.waiters.add(check);
         opts.signal?.addEventListener("abort", done, { once: true });
         check();
-      });
+      }), media.projectId, opts.ahead ? "unasked" : "work");
     }
     if (stopped()) await state.letGo?.();
     const window = (i: number) => ({ ...bounds(media, i), value: kept.chunks[i]! });
@@ -374,11 +397,15 @@ export function pictureReader<W>(spec: PictureReading<W>) {
  * behind everything that was asked for, for as long as it holds. No frame from `until` on is wanted, and `turn` is the
  * window's place among those being read at once: its files wait for those of the windows before it, so what `use` sees
  * comes in the same order as one window at a time.
+ *
+ * With `onSecond`, every frame is read, and it hears the source second each one starts at (`screenFrames`). The seconds
+ * `keep` and `use` get still count `fps` a second.
  */
 export async function withFrames<T>(ctx: Ctx, media: VideoMedia, file: string, name: string,
-  frames: { start: number; end: number; fps: number; width: number; height: number; signal: AbortSignal; batch?: number; fromCopy?: boolean; unasked?: Unasked; until?: number; turn?: ReadingTurn },
+  frames: { start: number; end: number; fps: number; width: number; height: number; signal: AbortSignal; batch?: number; fromCopy?: boolean; unasked?: Unasked; until?: number; turn?: ReadingTurn;
+    onSecond?: (index: number, at: number) => void },
   keep: (at: number, rgb: Buffer) => boolean, use: (path: string, times: number[]) => Promise<T>): Promise<T[]> {
-  const { start, end, fps, width, height, signal, batch = Infinity, until = Infinity, turn } = frames;
+  const { start, end, fps, width, height, signal, batch = Infinity, until = Infinity, turn, onSecond } = frames;
   const lane = pictureLane(ctx);
   const place = { priority: () => frames.unasked?.() ? "background" as const : false, spare: turn?.behind };
   const copy = frames.fromCopy ? await lane.run(active => previewCopyByTime(ctx.paths.media(media.projectId), media, height, active),
@@ -399,7 +426,7 @@ export async function withFrames<T>(ctx: Ctx, media: VideoMedia, file: string, n
     const { path, handle, times } = open;
     open = undefined;
     await handle.close();
-    const used = (times.length ? turn ? turn.earlier.then(() => use(path, times)) : use(path, times) : Promise.resolve(undefined as T)).finally(() => rm(path, { force: true }));
+    const used = (times.length ? turn ? turn.earlier.then(() => use(path, times)) : use(path, times) : Promise.resolve(undefined as T)).finally(() => removeTemporary(path));
     // Settled below; a failure while frames are still decoding is not left unhandled meanwhile.
     used.catch(() => {});
     handed.push(used);
@@ -434,7 +461,8 @@ export async function withFrames<T>(ctx: Ctx, media: VideoMedia, file: string, n
     await lane.run(async turned => {
       const signal = AbortSignal.any([turned, enough.signal]);
       if (copy && useCopy) {
-        try { return await screenFrames(copy.file, { start: start - copy.start, end: end - copy.start }, { fps, width, height, signal, onFallback }, onFrame); }
+        const copySecond = onSecond && ((i: number, at: number) => onSecond(i, at + copy.start));
+        try { return await screenFrames(copy.file, { start: start - copy.start, end: end - copy.start }, { fps, width, height, signal, onFallback, onSecond: copySecond }, onFrame); }
         catch (error) {
           // Frames already handed over stay handed over: the original is read only when the copy gave none.
           signal.throwIfAborted();
@@ -443,7 +471,7 @@ export async function withFrames<T>(ctx: Ctx, media: VideoMedia, file: string, n
           onFallback(`its preview copy could not be read (${error instanceof Error ? error.message : String(error)}); read the original.`);
         }
       }
-      return screenFrames(file, { start, end }, { fps, width, height, decoder, hdr: media.color?.hdr, sdrLook: media.color?.sdrLook, log: logConversionOf(media.color), signal, onFallback }, onFrame);
+      return screenFrames(file, { start, end }, { fps, width, height, decoder, hdr: media.color?.hdr, sdrLook: media.color?.sdrLook, log: logConversionOf(media.color), signal, onFallback, onSecond }, onFrame);
     }, { signal, ...place }).catch((error: unknown) => { if (!enough.signal.aborted || signal.aborted) throw error; });
     turn?.decoded();
     await close();
@@ -453,7 +481,7 @@ export async function withFrames<T>(ctx: Ctx, media: VideoMedia, file: string, n
       const leftover = open;
       open = undefined;
       await leftover.handle.close().catch(() => {});
-      await rm(leftover.path, { force: true });
+      await removeTemporary(leftover.path);
     }
     await Promise.allSettled(handed);
   }

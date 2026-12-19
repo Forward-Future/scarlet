@@ -1,0 +1,33 @@
+## December 17, 2026
+
+- Rejecting a cut puts its footage back right away in more places: at the very start or end of the video, between two recordings, next to a transition, in the middle of a caption and in a shot that plays backwards. Those used to wait for Scarlet.
+- Rejecting a cut also puts back the captions, graphics, sounds and markers that went with its footage, and the footage keeps its own framing and volume.
+- When a zoom or B-roll became a cut because you asked for that, rejecting the cut puts the footage back without the old zoom or B-roll.
+- A held picture, a slow zoom and a crossfade next to a cut are whole again once you reject it.
+- Undoing a cut puts its shots back with the look you have given the rest of the video since, as rejecting it does.
+- Undoing or rejecting a look, a zoom or a voice cleanup no longer leaves part of it on where a later zoom, split or crossfade had divided the shot, and a look on the whole video comes off every shot when you reject it together with a cut.
+- Rejecting an edit no longer takes off the one next to it when another request had made the video shorter or longer in the meantime.
+- You can more often undo an earlier cut or zoom when later cuts run through captions, a color or the same shot, or when B-roll, a graphic or another zoom was added elsewhere in that shot.
+- After you reject a cut without a crossfade, you can still undo or reject a look, a zoom, a volume or a voice cleanup on the shots around it.
+- Before shows the footage that was cut next to a frozen, reversed or sped-up shot, with the captions, B-roll and sounds that played over it.
+- Before no longer plays the voice twice where a cut runs on into the next shot, and it shows the right footage when a picture or sound that lay over it is used again somewhere else.
+- When you reject a cut after dragging its edge, a zoom or volume you set beside it since starts exactly where it did.
+- When you mark a stretch and ask Scarlet to cut it, exactly that stretch goes the first time unless an end falls inside a word, also on a clip that plays backward.
+- An edit made while another request changes the video is less often sent back as a clash when the two don’t overlap, and it is listed where it plays, under the right name.
+- Keeping a cut Scarlet asked about no longer sends it back to Scarlet for another look when captions, music without words or a volume change went in while it waited.
+- An edit with a question for you stays in the list when a later cut takes only its first or last moment.
+- Ask for a change to any cut in the list, and the new version takes its place instead of showing up beside it.
+- An edit that was stopped, or that took too long to save, is no longer made later or made twice when Scarlet tries again.
+- Cutting no longer leaves a flash of the footage or an empty caption box where the two sides meet.
+- A corrected caption keeps its correction and its line breaks when you cut a pause or a word from it.
+- Dragging the edge of a cut at the very start or end of the video no longer brings in footage the cut didn’t take.
+- Moving the edge of a cut works while Scarlet saves another edit, and dragging the start or end of a still picture that slides or zooms keeps its movement at that edge.
+- When Undo is interrupted, pressing it again takes back the same step instead of an older one.
+- You can reject, or send a message about, a long run of B-roll, up to 500 shots.
+- Rejecting a cut right after a held frame brings the footage back instead of holding the frame longer, and Reject takes off a to-do that was saved together with a cut or B-roll.
+- A to-do that marks a stretch keeps its whole stretch when you reject a cut in it.
+- When you reject a cut or drag its edge in a shot with a J or L cut, the footage comes back with its sound.
+- Rejecting one of several zooms in a shot no longer takes off another one with it, and you can undo one of several cuts made in a shot that already had a J or L cut.
+- In a video that plays the same footage or sound twice, undoing a cut at one of the two is no longer refused because of the other.
+- Dragging an edit’s edge keeps the fades and the transition at its outer edge, and keeps a sped-up shot’s sound in step with its picture.
+- When Scarlet cuts several pauses at once, every one of those cuts has its Before and can be rejected.

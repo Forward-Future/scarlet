@@ -1,10 +1,11 @@
-import { spawn } from "node:child_process";
+import { spawn, type ChildProcess } from "node:child_process";
 import { editorFirst } from "../services/editorFirst.js";
 import { audioMapArgs, LOCAL_MEDIA_INPUT, SOURCE_AUDIO_CLOCK, mediaToolLaunchError, outdatedMediaToolMessage, resolveFfmpeg, resolveFfprobe, type HeardAudio } from "@scarlet/render";
 
-// Same resolution as the renderer: env override → binary beside the engine → PATH.
+// Same resolution as the renderer: env override → binary beside the engine → PATH. Both are looked for as the engine starts,
+// so that no request waits while a copy is checked. Whatever runs one looks again: a working copy may be installed since.
 export const FFMPEG = resolveFfmpeg();
-export const FFPROBE = resolveFfprobe();
+resolveFfprobe();
 
 export interface RunOptions {
   onStdoutBytes?: (total: number) => void;
@@ -21,6 +22,8 @@ export interface RunOptions {
   onStderrLine?: (line: string) => void;
   /** The program's environment, in place of the engine's own. */
   env?: NodeJS.ProcessEnv;
+  /** Ends the program once `signal` aborts, in place of SIGKILL: for one that works in processes it starts itself. */
+  stop?: (child: ChildProcess) => void;
 }
 
 export class FfmpegError extends Error {
@@ -52,7 +55,7 @@ function start(bin: string, args: string[], opts: RunOptions): Promise<Buffer> {
     let err = "";
     let progressBuf = "";
     const max = opts.maxStdout ?? 64 * 1024 * 1024;
-    const onAbort = () => child.kill("SIGKILL");
+    const onAbort = () => { if (opts.stop) opts.stop(child); else child.kill("SIGKILL"); };
     opts.signal?.addEventListener("abort", onAbort, { once: true });
 
     child.stdout!.on("data", (d: Buffer) => {

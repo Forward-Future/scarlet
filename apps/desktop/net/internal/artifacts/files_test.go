@@ -2,6 +2,7 @@ package artifacts
 
 import (
 	"bytes"
+	"encoding/json"
 	"io"
 	"os"
 	"path/filepath"
@@ -43,6 +44,27 @@ func TestRoundTripAndCleanup(t *testing.T) {
 	contents(t, filepath.Join(root, "keep"), "export")
 	if _, err := os.Stat(filepath.Join(root, "frames")); !os.IsNotExist(err) {
 		t.Fatal("scratch directory remains")
+	}
+}
+
+// Macs and Windows PCs open one folder under either spelling, so both exports are in it.
+func TestCleanupKeepsExportsWhenAFolderIsSpelledTwoWays(t *testing.T) {
+	root := t.TempDir()
+	kept := []string{filepath.Join("Exports", "a.otio"), filepath.Join("exports", "b.srt")}
+	for _, path := range append(kept, filepath.Join("exports", "scratch.png")) {
+		must(t, Run([]string{"write", root, path, "4"}, strings.NewReader("edit"), io.Discard))
+	}
+	if folders, err := os.ReadDir(root); err != nil || len(folders) != 1 {
+		t.Skip("this disk keeps the two spellings apart")
+	}
+	keep, err := json.Marshal(kept)
+	must(t, err)
+	must(t, Run([]string{"clean", root}, bytes.NewReader(keep), io.Discard))
+	for _, path := range kept {
+		contents(t, filepath.Join(root, path), "edit")
+	}
+	if _, err := os.Stat(filepath.Join(root, "exports", "scratch.png")); !os.IsNotExist(err) {
+		t.Fatal("scratch file remains")
 	}
 }
 

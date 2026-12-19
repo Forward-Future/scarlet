@@ -36,6 +36,7 @@ pub fn stop_orphans(dir: &Path) {
 }
 
 fn stop_noted(dir: &Path) {
+    let mut asked = Vec::new();
     for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
         let note = entry.path();
         let (cli, scarlet) = note_halves(&std::fs::read_to_string(&note).unwrap_or_default());
@@ -47,10 +48,34 @@ fn stop_noted(dir: &Path) {
         if let Some(pid) = entry.file_name().to_str().and_then(|n| n.parse::<u32>().ok()) {
             if still_runs(pid, &cli) {
                 log::warn!("stopping agent CLI {pid} left running by an earlier session");
-                kill_group_now(pid);
+                ask_to_stop(pid);
+                asked.push((pid, cli, note));
+                continue;
             }
         }
         let _ = std::fs::remove_file(&note);
+    }
+    // Waited for here: the request each was working on is handed out again once this is done.
+    let since = std::time::Instant::now();
+    for (pid, cli, note) in asked {
+        while !cfg!(windows) && since.elapsed() < KILL_AFTER && still_runs(pid, &cli) {
+            std::thread::sleep(std::time::Duration::from_millis(200));
+        }
+        kill_group_now(pid);
+        let _ = std::fs::remove_file(&note);
+    }
+}
+
+/// SIGTERM the CLI and its process group. Claude Code and Codex end the commands they are running then, which a kill
+/// alone would leave going. On Windows the kill that follows ends the whole tree, commands included.
+fn ask_to_stop(pid: u32) {
+    if cfg!(windows) {
+        return;
+    }
+    record_stopped(pid);
+    for target in [format!("-{pid}"), pid.to_string()] {
+        let quiet = std::process::Stdio::null;
+        let _ = std::process::Command::new("kill").args(["-TERM", "--", &target]).stdout(quiet()).stderr(quiet()).status();
     }
 }
 
@@ -155,7 +180,7 @@ fn runs_program(pid: u32, name: &str) -> bool {
     cmd.output().is_ok_and(|o| String::from_utf8_lossy(&o.stdout).to_lowercase().contains(&name.to_lowercase()))
 }
 
-/// SIGKILL the CLI's whole process group at once. Windows: `taskkill /T /F`.
+/// SIGKILL the CLI's whole process group at once, and the commands it is still running. Windows: `taskkill /T /F`.
 pub(crate) fn kill_group_now(pid: u32) {
     let quiet = std::process::Stdio::null;
     #[cfg(windows)]
@@ -167,7 +192,7 @@ pub(crate) fn kill_group_now(pid: u32) {
         }
     }
     #[cfg(not(windows))]
-    {
+    for pid in crate::util::command_groups(pid).into_iter().chain([pid]) {
         // A nonzero exit only says nothing was left to signal. Not starting at all leaves the group running.
         if let Err(e) = std::process::Command::new("kill").args(["-KILL", "--", &format!("-{pid}")]).stdout(quiet()).stderr(quiet()).status() {
             log::warn!("could not run kill for agent CLI group {pid}: {e}");
@@ -300,19 +325,65 @@ mod tests {
         // another process.
         std::fs::write(note(orphan.id()), stamped(&orphan)).unwrap();
         std::fs::write(note(app.id()), format!("{node}\nan earlier start")).unwrap();
+        // Waited for as it ends, as the system waits for one whose Scarlet is gone.
+        let (orphaned, orphan) = (orphan.id(), std::thread::spawn(move || orphan.wait().unwrap()));
         stop_noted(dir.path());
-        // Killed, not left to run out.
-        assert!(!orphan.wait().unwrap().success());
+        // Stopped, not left to run out.
+        assert!(!orphan.join().unwrap().success());
         assert!(ours.try_wait().unwrap().is_none() && kept.try_wait().unwrap().is_none() && app.try_wait().unwrap().is_none());
-        assert!(note(ours.id()).exists() && note(kept.id()).exists() && !note(orphan.id()).exists() && !note(app.id()).exists());
+        assert!(note(ours.id()).exists() && note(kept.id()).exists() && !note(orphaned).exists() && !note(app.id()).exists());
         // Once that Scarlet has gone, its CLI is an orphan too.
         app.kill().unwrap();
         app.wait().unwrap();
+        let (orphaned, kept) = (kept.id(), std::thread::spawn(move || kept.wait().unwrap()));
         stop_noted(dir.path());
-        assert!(!kept.wait().unwrap().success());
-        assert!(ours.try_wait().unwrap().is_none() && note(ours.id()).exists() && !note(kept.id()).exists());
+        assert!(!kept.join().unwrap().success());
+        assert!(ours.try_wait().unwrap().is_none() && note(ours.id()).exists() && !note(orphaned).exists());
         ours.kill().unwrap();
         ours.wait().unwrap();
+    }
+
+    /// A stand-in for Claude Code or Codex: it runs a command in a process group of its own, and does `on_stop` when
+    /// it is asked to stop. Its process id, and the command's.
+    #[cfg(not(windows))]
+    fn cli_with_a_command(on_stop: &str) -> (u32, u32) {
+        use std::io::BufRead;
+        use std::os::unix::process::CommandExt;
+        let node = find_on_path("node", &crate::util::env_map()).expect("node");
+        let script = format!("const c=require('child_process').spawn('sleep',['60'],{{detached:true,stdio:'ignore'}});process.on('SIGTERM',()=>{{{on_stop}}});console.log(c.pid);setInterval(()=>{{}},1000)");
+        let quiet = std::process::Stdio::null;
+        let mut cli = std::process::Command::new(node).args(["-e", &script]).stdin(quiet()).stdout(std::process::Stdio::piped()).stderr(quiet()).process_group(0).spawn().unwrap();
+        let mut command = String::new();
+        std::io::BufReader::new(cli.stdout.take().unwrap()).read_line(&mut command).unwrap();
+        let pid = cli.id();
+        // Waited for as it ends, as the system waits for one whose Scarlet is gone.
+        std::thread::spawn(move || cli.wait());
+        (pid, command.trim().parse().unwrap())
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn ends_the_command_an_orphan_was_running_whether_or_not_the_orphan_stops_when_asked() {
+        let (dir, saved) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let session = saved.path().join("session");
+        let (polite, polites) = cli_with_a_command(&format!("require('fs').writeFileSync('{}','saved');process.kill(-c.pid);process.exit()", session.display()));
+        let (deaf, deafs) = cli_with_a_command("");
+        for cli in [polite, deaf] {
+            std::fs::write(dir.path().join(cli.to_string()), format!("node\n{}", start_stamp(cli))).unwrap();
+        }
+        stop_noted(dir.path());
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+        // Asked first: Claude Code writes its session then, for the attempt that resumes it.
+        assert!(session.exists(), "the polite CLI was killed without being asked");
+        let running = || {
+            let all = [("the polite CLI", polite), ("its command", polites), ("the deaf CLI", deaf), ("its command", deafs)];
+            all.into_iter().filter(|(_, pid)| !start_stamp(*pid).is_empty()).collect::<Vec<_>>()
+        };
+        let sent = std::time::Instant::now();
+        while !running().is_empty() && sent.elapsed() < Duration::from_secs(3) {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert_eq!(running(), []);
     }
 
     #[cfg(windows)]

@@ -936,6 +936,117 @@ it("clears Drive selections and their suggested name when Work from changes, the
   }
 });
 
+/** New project on Mac Studio, with a screen recording that is already there and a camera file from this computer. */
+async function startOnStudio(overrides: Partial<ScarletApi> = {}, files = ["/local/Camera.mp4"]) {
+  const project = createProject("Interview");
+  const screen: MediaAsset = { id: "med_screen", kind: "video", name: "Interview.mov", path: "med_screen.mov", width: 3024, height: 1964, fps: 60 };
+  const studio = mockPeerClient({
+    libraryMedia: vi.fn().mockResolvedValue(studioLibrary), createProject: vi.fn().mockResolvedValue({ project }),
+    importMedia: vi.fn().mockResolvedValue({ media: screen }), ...overrides,
+  });
+  vi.spyOn(client, "clientForDevice").mockReturnValue(studio);
+  vi.spyOn(client.api, "expandMediaPaths").mockImplementation(async files => ({ files, folders: 0, emptyFolders: [] }));
+  const assign = vi.fn();
+  vi.spyOn(window, "location", "get").mockReturnValue({ ...window.location, assign });
+  localStorage.setItem("scarlet.newProjectDevice", "studio");
+  await showLocalProject(computers, files);
+  await act(async () => firstVideo().click());
+  return { project, studio, assign };
+}
+
+it("counts every video of a new project on another computer towards its format, wherever it comes from", async () => {
+  const { importFiles } = mockDrive();
+  const send = vi.spyOn(linkedDevices, "changeFileSend").mockResolvedValue(undefined);
+  const { project, studio, assign } = await startOnStudio();
+  await chooseRecording();
+  await act(async () => localButton("Create project").click());
+  // The one already there doesn't set the format alone, and is put forward only once the others are on their way.
+  expect(studio.importMedia).toHaveBeenCalledExactlyOnceWith(project.id, expect.objectContaining({ mediaId: "med_take", deferFormat: true }));
+  expect(studio.updateProject).toHaveBeenCalledExactlyOnceWith(project.id, {
+    settings: { width: 3024, height: 1964, aspect: "custom", fps: 60 }, expectedFormat: { settings: project.settings, head: null },
+  });
+  const order = [importFiles, send, vi.mocked(studio.updateProject)].map(call => call.mock.invocationCallOrder[0]!);
+  expect(order).toEqual([...order].sort((a, b) => a - b));
+  expect(assign).toHaveBeenCalledExactlyOnceWith(`/p/${project.id}?device=studio&panel=media`);
+});
+
+it("hands files for another computer over once when New project has to be continued", async () => {
+  const send = vi.spyOn(linkedDevices, "changeFileSend").mockRejectedValueOnce(new Error("Scarlet isn’t responding right now.")).mockResolvedValue(undefined);
+  const { project, studio, assign } = await startOnStudio({
+    updateProject: vi.fn().mockRejectedValueOnce(new Error("Reconnect Mac Studio.")).mockResolvedValue({}),
+  });
+  await act(async () => localButton("Create project").click());
+  expect(container.textContent).toContain("Your project was created. Scarlet isn’t responding right now.");
+  expect(send).toHaveBeenCalledExactlyOnceWith("POST", "", {
+    destination: "studio", projectId: project.id, sources: ["/local/Camera.mp4"], importIds: [expect.any(String)],
+  });
+  // This computer's engine may have queued the file before its answer was lost.
+  await act(async () => localButton("Continue").click());
+  expect(send).toHaveBeenCalledTimes(2);
+  expect(send.mock.calls[1]).toEqual(send.mock.calls[0]);
+  expect(container.textContent).toContain("Your project was created. Reconnect Mac Studio.");
+  // Accepted now, it isn't sent again whatever else fails.
+  await act(async () => localButton("Continue").click());
+  expect(send).toHaveBeenCalledTimes(2);
+  expect(studio.updateProject).toHaveBeenCalledTimes(2);
+  expect(assign).toHaveBeenCalledExactlyOnceWith(`/p/${project.id}?device=studio&panel=media`);
+});
+
+it.each(["Cancel", "Continue"])("matches a new project on another computer to the video it has when the file after it fails: %s", async press => {
+  vi.spyOn(linkedDevices, "changeFileSend").mockRejectedValueOnce(new Error("Scarlet isn’t responding right now.")).mockResolvedValue(undefined);
+  const { project, studio } = await startOnStudio();
+  await act(async () => localButton("Create project").click());
+  expect(container.textContent).toContain("Your project was created. Scarlet isn’t responding right now.");
+  // More can still follow, and the best of them all counts.
+  expect(studio.updateProject).not.toHaveBeenCalled();
+  await act(async () => localButton(press).click());
+  expect(studio.importMedia).toHaveBeenCalledOnce();
+  expect(studio.updateProject).toHaveBeenCalledExactlyOnceWith(project.id, {
+    settings: { width: 3024, height: 1964, aspect: "custom", fps: 60 }, expectedFormat: { settings: project.settings, head: null },
+  });
+});
+
+it("asks nothing of the other computer when New project is cancelled before anything was made there", async () => {
+  const { studio } = await startOnStudio();
+  await act(async () => localButton("Cancel").click());
+  expect(studio.createProject).not.toHaveBeenCalled();
+  expect(studio.updateProject).not.toHaveBeenCalled();
+});
+
+it("keeps New project open when a file for another computer can't be read, and sends none until the editor has chosen again", async () => {
+  const files = ["/local/Camera.mp4", "/local/Gone.mov"];
+  const send = vi.spyOn(linkedDevices, "changeFileSend").mockResolvedValue(undefined)
+    .mockRejectedValueOnce(new ScarletApiError(400, "file_path", "“Gone.mov” can’t be read on this computer.", { unreadable: [files[1]] }));
+  const { assign } = await startOnStudio({}, files);
+  await act(async () => localButton("Create project").click());
+  expect(container.textContent).toContain("Your project was created. “Gone.mov” can’t be read on this computer.");
+  expect(send).toHaveBeenCalledOnce();
+  expect(assign).not.toHaveBeenCalled();
+  await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Remove Gone.mov"]')!.click());
+  await act(async () => localButton("Continue").click());
+  expect(send.mock.calls.map(call => (call[2] as { sources: string[] }).sources)).toEqual([files, files.slice(0, 1)]);
+  expect(assign).toHaveBeenCalledOnce();
+});
+
+it.each([
+  ["a file from this computer and a video already there", true], ["a file from this computer", false],
+] as const)("opens a new project on another computer without asking whether to leave, once %s went with it", async (_chosen, there) => {
+  const send = vi.spyOn(linkedDevices, "changeFileSend").mockResolvedValue(undefined);
+  const { project, studio, assign } = await startOnStudio();
+  if (!there) await act(async () => firstVideo().click());
+  // Linux asks once the form is drawn again, which is after the page was told to go.
+  const leaves = () => window.dispatchEvent(new Event("beforeunload", { cancelable: true }));
+  expect(leaves()).toBe(false);
+  await act(async () => localButton("Create project").click());
+  expect(assign).toHaveBeenCalledOnce();
+  expect(leaves()).toBe(true);
+  // Something else on the page can still ask. An editor who stays can carry on, and nothing goes twice.
+  await act(async () => localButton("Continue").click());
+  expect(assign.mock.calls).toEqual(Array(2).fill([`/p/${project.id}?device=studio&panel=media`]));
+  expect(send).toHaveBeenCalledOnce();
+  expect(studio.importMedia).toHaveBeenCalledTimes(there ? 1 : 0);
+});
+
 it("retries a Drive handoff without creating another project or sending a linked batch again", async () => {
   const { importFiles } = mockDrive();
   importFiles.mockRejectedValueOnce(new Error("Please reconnect Google Drive."));

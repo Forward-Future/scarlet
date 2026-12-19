@@ -8,14 +8,15 @@ import {
   SavedLut, Skill, SkillVersion, StyleGuideRecord, TransitionPack, sharedLibraryKinds, taskModelRevision, worstLibrarySyncState,
   type LibrarySyncState, type LibrarySyncView, type PeerLibrarySync, type SharedLibraryKind, type TaskModelSyncView, type WsEvent,
 } from "@scarlet/shared";
+import { sameJson } from "@scarlet/timeline";
 import { z } from "zod/v3";
 import type { Ctx } from "../context.js";
 import { conflict, HttpError, notFound } from "../errors.js";
 import { assertDiskSpace } from "../services/diskSpace.js";
-import { deleteLut, isValidLutFilename, listLuts, MAX_LUT_BYTES, setLinkedLut } from "../services/luts.js";
+import { deleteLut, isValidLutFilename, MAX_LUT_BYTES, readLuts, setLinkedLut } from "../services/luts.js";
 import { deleteSkill, findDuplicateSkill, mirrorSkill, outOfBoxSkill, unmirrorSkill } from "../services/skills.js";
 import { deleteStyleGuide, findDuplicateStyleGuide, listStyleGuides } from "../services/styleGuides.js";
-import { deleteTransitionPack, isValidTransitionFilename, listTransitionPacks, MAX_TRANSITION_PACK_BYTES, setLinkedTransition } from "../services/transitions.js";
+import { deleteTransitionPack, isValidTransitionFilename, MAX_TRANSITION_PACK_BYTES, readTransitionPacks, setLinkedTransition } from "../services/transitions.js";
 import { digest, FileEntry, Id, inside, listFiles, receiveFile, relativeFile } from "./files.js";
 import type { DeviceLinks } from "./links.js";
 import { callByOwnNames, mergeSkills, ownName, replaceSkill, type SkillCopy } from "./skillMerge.js";
@@ -26,13 +27,51 @@ const Kind = z.enum(["skill","style","lut","transition"]);
 type Kind = z.infer<typeof Kind>;
 const Revision = z.object({kind:Kind,id:Id,time:z.number().int().nonnegative().safe(),origin:z.string().uuid(),deleted:z.boolean(),
   /** On a delete: the time of the revision it deleted. An edit made after that one wasn't there to see. */
-  over:z.number().int().nonnegative().safe().optional()});
+  over:z.number().int().nonnegative().safe().optional(),
+  /** On a style: the format its copy is whole in, or PASSED_ON. A Scarlet from before formats says none, and leaves out what it doesn't know. */
+  format:z.number().positive().finite().optional()});
 type Revision = z.infer<typeof Revision>;
-type Saved = Revision & { fingerprint:string };
+/**
+ * The format of a style here. 2 added a color look's grade, reference stills and LUT purpose. The next field a style
+ * gains takes the next number, and needs its own line wherever this file says 2 and in keepNewerLook.
+ */
+const STYLE_FORMAT = 2;
+/**
+ * As good as whole, of a copy that came by way of another computer than the one that made the change: what was missing is
+ * filled in here, or may have been taken off. The word of the computer that made the change counts more.
+ */
+const PASSED_ON = STYLE_FORMAT - 0.5;
+/** Never more than this Scarlet can hold: what a later one adds is dropped here as it arrives. */
+const formatOf = (r:Revision|undefined) => Math.min(r?.format ?? 1,STYLE_FORMAT);
+/**
+ * The format a copy is whole in: the one said, or 2 for one that has any of what 2 added, since it was never cut down.
+ * Releases from 0.1.1455 on can hold all of that, and the first of them don't say so.
+ */
+const wholeIn = (g:StyleGuideRecord, said:number) => g.colorLook?.grade || g.colorLook?.references || g.colorLook?.lutPurpose ? Math.max(said,2) : said;
+/** A look changed on a Scarlet that couldn't hold these keeps what this computer has of them. Another look chosen there is taken as it was made. */
+function keepNewerLook(guide:StyleGuideRecord, mine:StyleGuideRecord): StyleGuideRecord {
+  const look = guide.colorLook, had = mine.colorLook;
+  if (!look || !had || look.name !== had.name) return guide;
+  const stills = had.references?.filter(ref => guide.assets.some(a => a.id === ref.assetId));
+  return StyleGuideRecord.parse({...guide, colorLook:{...look, grade:look.grade ?? had.grade,
+    references:look.references ?? (stills?.length ? stills : undefined),
+    lutPurpose:look.lutPurpose ?? (look.lutAssetId === had.lutAssetId ? had.lutPurpose : undefined)}});
+}
+/**
+ * Whether that copy is this one but for these, so they were taken off there: a Scarlet that couldn't hold them saves a
+ * style only when something else of it changed.
+ */
+const onlyWithout = (guide:StyleGuideRecord, mine:StyleGuideRecord) => sameJson({...guide,updatedAt:""},
+  {...mine,updatedAt:"",colorLook:{...mine.colorLook,grade:undefined,references:undefined,lutPurpose:undefined}});
+type Saved = Revision & { fingerprint:string;
+  /** On a style: whether its copy came from the computer that made the change, which may have more of it than another passed on. */
+  asked?:boolean };
 /** The same skill, whatever it is called here and there. */
 const sameSkill = (a:Skill,b:Skill) => JSON.stringify(Skill.parse({...a,name:b.name})) === JSON.stringify(Skill.parse(b));
 type Item = Skill | StyleGuideRecord | SavedLut | TransitionPack;
-type Local = {kind:Kind; id:string; fingerprint:string};
+type Local = {kind:Kind; id:string; fingerprint:string;
+  /** On a style: the format its copy is whole in by what it holds alone. */
+  format?:number};
 interface LocalRead {
   items: Local[];
   stockSkills: Map<string, () => string[]>;
@@ -53,6 +92,13 @@ const MAX_SKILL_VERSIONS = 500;
 const Descriptor = z.object({revision:Revision, item:z.unknown(), versions:z.array(SkillVersion).max(MAX_SKILL_VERSIONS), files:z.array(FileEntry).max(MAX_STYLE_FILES)});
 const itemKey = (kind:Kind,id:string) => kind + "/" + id;
 const newer = (a:Revision,b:Revision|undefined) => !b || a.time > b.time || a.time === b.time && a.origin > b.origin;
+/**
+ * Newer, or the same style nearer to whole there: here it was cut down by the Scarlet this computer had before, or only
+ * passed on. The computer that made the change is asked for its own copy once, since it may not say what it can hold.
+ */
+const wanted = (a:Revision,b:Saved|undefined,peer:string) => newer(a,b)
+  || a.kind === "style" && !a.deleted && !b!.deleted && a.time === b!.time && a.origin === b!.origin
+    && (formatOf(a) > formatOf(b) || peer === a.origin && !b!.asked && formatOf(b) < STYLE_FORMAT);
 
 // A bundled copy can acknowledge the last shared revision without offering it for download.
 type StatusRevision = Revision & { bundled?: boolean };
@@ -88,6 +134,7 @@ const LOCAL_LIBRARY_EVENTS = new Set<WsEvent["type"]>([
   "style_guide.updated",
   "style_guide.deleted",
   "skill.updated",
+  "skill.deleted",
 ]);
 
 export class SharedLibrary {
@@ -115,6 +162,7 @@ export class SharedLibrary {
   constructor(private links:DeviceLinks) {
     this.ctx.db.exec(`CREATE TABLE IF NOT EXISTS linked_assets (kind TEXT NOT NULL,id TEXT NOT NULL,time INTEGER NOT NULL,
       origin TEXT NOT NULL,deleted INTEGER NOT NULL,fingerprint TEXT NOT NULL,PRIMARY KEY(kind,id));
+      CREATE TABLE IF NOT EXISTS linked_style_formats (id TEXT PRIMARY KEY,time INTEGER NOT NULL,origin TEXT NOT NULL,format REAL NOT NULL,asked INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS linked_library (singleton INTEGER PRIMARY KEY CHECK(singleton=1),revision TEXT NOT NULL);
       INSERT OR IGNORE INTO linked_library VALUES(1,hex(randomblob(16)));`);
     // Any engine's write to a skill or a style is seen here. Random, so a write that is undone never leaves its number
@@ -156,7 +204,7 @@ export class SharedLibrary {
     if (this.pokeTimer) clearTimeout(this.pokeTimer);
     this.pokeTimer = setTimeout(() => {
       this.pokeTimer = undefined;
-      void this.pokePeers();
+      this.links.inBackground(() => this.pokePeers());
     }, POKE_DEBOUNCE_MS);
     this.pokeTimer.unref();
   }
@@ -166,6 +214,7 @@ export class SharedLibrary {
     if (!onlinePeers.length) return;
     await Promise.allSettled(onlinePeers.map(async peer => {
       try {
+        // It answers once it has taken the change in. A large one takes longer than this waits, and slow isn't offline.
         const res = await this.links.request(peer.id, "/library/poke", {
           method: "POST",
           signal: AbortSignal.any([this.ctx.shutdown, AbortSignal.timeout(8000)]),
@@ -379,7 +428,8 @@ export class SharedLibrary {
     const items: Local[] = known ? [...known.items] : [];
     const stockSkills = known?.stockSkills ?? new Map<string, () => string[]>();
     const errors: Partial<Record<Kind, string>> = {};
-    const add = (kind: Kind, item: Item) => items.push({ kind, id: item.id, fingerprint: fingerprintOf(item) });
+    const add = (kind: Kind, item: Item) => items.push({ kind, id: item.id, fingerprint: fingerprintOf(item),
+      ...(kind === "style" && { format: wholeIn(item as StyleGuideRecord, 1) }) });
     const collect = (kind: Kind, load: () => void) => {
       try {
         load();
@@ -414,35 +464,52 @@ export class SharedLibrary {
       this.lastRead = errors.skill || errors.style ? undefined : { items: [...items], stockSkills, revision };
     }
     collect("lut", () => {
-      for (const item of listLuts(this.ctx)) add("lut", item);
+      for (const item of readLuts(this.ctx)) add("lut", item);
     });
     collect("transition", () => {
-      for (const item of listTransitionPacks(this.ctx)) add("transition", item);
+      for (const item of readTransitionPacks(this.ctx)) add("transition", item);
     });
     for (const kind of sharedLibraryKinds) {
       if (!errors[kind]) delete this.loggedLocalErrors[kind];
     }
     return { items, stockSkills, errors };
   }
-  private record(r:Revision, item?:Item) {
+  private record(r:Revision & Pick<Saved,"asked">, item?:Item) {
     this.save({...r,fingerprint:item ? fingerprintOf(item) : String(r.over ?? "")});
   }
   private save(r:Saved) {
     this.ctx.db.prepare("INSERT OR REPLACE INTO linked_assets VALUES(?,?,?,?,?,?)").run(r.kind,r.id,r.time,r.origin,Number(r.deleted),r.fingerprint);
+    if (r.kind === "style" && !r.deleted) this.note(r);
+  }
+  /** Beside linked_assets, which a Scarlet from before this writes by column order. */
+  private note(r:Saved) {
+    this.ctx.db.prepare("INSERT OR REPLACE INTO linked_style_formats VALUES(?,?,?,?,?)").run(r.id,r.time,r.origin,formatOf(r),Number(r.asked ?? false));
   }
   private scan() {
     const saved = new Map<string,Saved>((this.ctx.db.prepare("SELECT * FROM linked_assets").all() as Saved[])
       .map(r => [itemKey(r.kind,r.id),{...r,deleted:!!r.deleted,over:r.deleted && r.fingerprint ? Number(r.fingerprint) : undefined}]));
     const { items: locals, stockSkills: stock, errors: localErrors } = this.readLocals();
+    const formats = new Map((this.ctx.db.prepare("SELECT * FROM linked_style_formats").all() as {id:string;time:number;origin:string;format:number;asked:number}[]).map(f => [f.id,f]));
+    for (const {kind,id,format:least=1} of locals) if (kind === "style") {
+      const r = saved.get(itemKey(kind,id)), f = formats.get(id);
+      if (!r || r.deleted) continue;
+      const known = f && f.time === r.time && f.origin === r.origin;
+      r.format = known ? f.format : least;
+      r.asked = !!known && !!f.asked;
+      // An earlier Scarlet saved it without one. Noted the first time it's seen, before anything is taken off it here.
+      if (!known) this.note(r);
+    }
     let time = Date.now();
     const maxAllowed = time + MAX_FUTURE_SKEW_MS;
     for (const r of saved.values()) if (r.time <= maxAllowed) time = Math.max(time,r.time);
     const current = new Set<string>();
-    for (const {kind,id,fingerprint} of locals) {
+    for (const {kind,id,fingerprint,format:least=1} of locals) {
       const k = itemKey(kind,id), old = saved.get(k);
       current.add(k);
       if (old?.fingerprint === fingerprint && !old.deleted) continue;
-      const r = {kind,id,time:++time,origin:this.links.id,deleted:false,fingerprint};
+      const r = {kind,id,time:++time,origin:this.links.id,deleted:false,fingerprint,
+        // An edit to a copy that was cut down leaves it cut down, until another computer fills it in. One that was filled in here is whole.
+        ...(kind === "style" && {format:old && !old.deleted && ![PASSED_ON,STYLE_FORMAT].includes(formatOf(old)) ? least : STYLE_FORMAT})};
       this.save(r); saved.set(k,r);
       if (this.initializedScan && !this.applying) this.localEditsSinceStart.add(k);
     }
@@ -533,12 +600,16 @@ export class SharedLibrary {
     const {saved, localErrors} = this.scan();
     const deleted = new Map(revisions.filter(r => r.deleted && r.kind === "skill").map(r => [r.id,r]));
     const failedKinds = new Set<Kind>();
+    // The style that is the default here comes first: another one taken in as the default clears that here by itself, and
+    // what an earlier Scarlet left out of this one would then look taken off there.
+    const givesUp = revisions.filter(r => r.kind === "style" && !r.deleted && !localErrors.style && wanted(r,saved.get(itemKey(r.kind,r.id)),peerId)
+      && this.ctx.repos.styleGuides.get(r.id)?.isDefault);
     // Skills are deleted last: one that took another's place brings along what used it.
-    for (const r of [...revisions.filter(r => !deleted.has(r.id)),...deleted.values()]) {
+    for (const r of [...givesUp,...revisions.filter(r => !deleted.has(r.id) && !givesUp.includes(r)),...deleted.values()]) {
       if (r.time > Date.now() + MAX_FUTURE_SKEW_MS) continue;
       if (localErrors[r.kind]) continue;
       const k = itemKey(r.kind,r.id);
-      if (!newer(r,saved.get(k))) continue;
+      if (!wanted(r,saved.get(k),peerId)) continue;
       try {
         await this.apply(peerId,r,k,deleted);
       } catch(e) {
@@ -569,7 +640,7 @@ export class SharedLibrary {
   private item(kind:Kind,id:string):Item | null | undefined {
     if (kind === "skill") return this.ctx.repos.skills.get(id);
     if (kind === "style") return this.ctx.repos.styleGuides.get(id);
-    return (kind === "lut" ? listLuts(this.ctx) : listTransitionPacks(this.ctx)).find(asset => asset.id === id);
+    return (kind === "lut" ? readLuts(this.ctx) : readTransitionPacks(this.ctx)).find(asset => asset.id === id);
   }
   private async assets(kind:Kind,item:Item) {
     if (kind === "style") return listFiles(this.ctx.paths.styleGuideDir(item.id));
@@ -592,7 +663,7 @@ export class SharedLibrary {
     const {saved,current,acknowledged,localErrors} = this.scan();
     if (path === "/library/index") {
       const revisions = [...saved].filter(([k,r]) => !localErrors[r.kind] && (r.deleted || current.has(k)))
-        .map(([, { fingerprint, ...r }]) => r);
+        .map(([, { fingerprint, asked, ...r }]) => r);
       if (!sameAccount || req.headers.get("accept") !== MODEL_INDEX) return Response.json(revisions);
       const bundledSkills = [...saved].filter(([key]) => acknowledged.has(key))
         .map(([, { fingerprint, ...r }]) => r);
@@ -668,7 +739,7 @@ export class SharedLibrary {
   private async apply(peer:string,revision:Revision,key:string,deleted:Map<string,Revision>) {
     if (revision.time > Date.now() + MAX_FUTURE_SKEW_MS) throw new Error("Shared asset timestamp is too far in the future.");
     const {kind,id} = revision;
-    const current = () => newer(revision,this.scan().saved.get(key));
+    const current = () => wanted(revision,this.scan().saved.get(key),peer);
     if (revision.deleted) {
       if (!current()) return;
       this.applying = true;
@@ -680,8 +751,8 @@ export class SharedLibrary {
           if (item) deleteSkill(this.ctx,item);
         }
         if (kind === "style") { const item=this.ctx.repos.styleGuides.get(id); if(item) deleteStyleGuide(this.ctx,item); }
-        if (kind === "lut" && listLuts(this.ctx).some(l=>l.id===id)) await deleteLut(this.ctx,id);
-        if (kind === "transition" && listTransitionPacks(this.ctx).some(l=>l.id===id)) await deleteTransitionPack(this.ctx,id);
+        if (kind === "lut" && readLuts(this.ctx).some(l=>l.id===id)) await deleteLut(this.ctx,id);
+        if (kind === "transition" && readTransitionPacks(this.ctx).some(l=>l.id===id)) await deleteTransitionPack(this.ctx,id);
         this.record(revision);
       } finally { this.applying = false; }
       return;
@@ -721,9 +792,26 @@ export class SharedLibrary {
           this.placeSkill(Skill.parse(item),descriptor.versions,revision,deleted);
           this.unchecked = true;
         } else if (kind === "style") {
-          const guide = StyleGuideRecord.parse(item);
+          const {saved} = this.scan(), had = saved.get(key), mine = this.ctx.repos.styleGuides.get(id), asked = peer === revision.origin;
+          let guide = StyleGuideRecord.parse(item), kept = {...revision,format:revision.format === undefined ? wholeIn(guide,1) : formatOf(revision),asked};
+          if (mine && wholeIn(mine,1) === STYLE_FORMAT && kept.format < STYLE_FORMAT) {
+            // It doesn't say that it can hold these, but had them taken off: nothing else changed, or this computer has them
+            // from it. Taken off with another change, on a style last changed elsewhere or heard of first through another
+            // computer, they come back until it is updated.
+            const again = had?.time === revision.time && had.origin === revision.origin;
+            if (!again && onlyWithout(guide,mine) || asked && had?.origin === peer && formatOf(had) === STYLE_FORMAT) kept.format = asked ? STYLE_FORMAT : PASSED_ON;
+            else {
+              const whole = keepNewerLook(guide,mine);
+              // The filled-in copy comes right after the change it was made from, so every computer takes it, and a later
+              // change still wins. One that was passed on stays under the change itself, which its own computer may still have whole.
+              if (!sameJson(whole,guide)) {
+                guide = whole;
+                kept = asked ? {...kept,time:revision.time + 1,origin:this.links.id,format:STYLE_FORMAT} : {...kept,format:PASSED_ON};
+              }
+            }
+          }
           if (findDuplicateStyleGuide(this.ctx,guide.name,id)) guide.name += "-" + id.slice(-6).toLowerCase();
-          const {saved} = this.scan(), defaults = listStyleGuides(this.ctx).filter(g => g.isDefault && g.id !== id);
+          const defaults = listStyleGuides(this.ctx).filter(g => g.isDefault && g.id !== id);
           // The default changed last stays the default, so every computer settles on the same one.
           if (defaults.some(g => newer(saved.get(itemKey(kind,g.id))!,revision))) guide.isDefault = false;
           for (const a of guide.assets) { Id.parse(a.id); relativeFile(a.name); if(basename(a.name)!==a.name) throw new Error("Invalid style asset."); }
@@ -737,7 +825,7 @@ export class SharedLibrary {
                 const cleared = {...old,isDefault:false};
                 this.ctx.repos.styleGuides.put(cleared); this.record(saved.get(itemKey(kind,old.id))!,cleared);
               }
-              this.ctx.repos.styleGuides.put(guide); this.record(revision,guide);
+              this.ctx.repos.styleGuides.put(guide); this.record(kept,guide);
             },"immediate")();
           } catch(err) {
             if (existsSync(target)) renameSync(target,tmp);

@@ -7,7 +7,7 @@ import { effectFilters, hasSdrGrade } from "./effects.js";
 import { resolveFfmpeg, runCapture } from "./exec.js";
 import { buildFilterGraph } from "./graph.js";
 
-const ff = async (...args: string[]) => (await runCapture(resolveFfmpeg(), ["-v", "error", ...args])).stdout;
+const ff = async (...args: string[]) => (await runCapture(resolveFfmpeg(), ["-v", "error", "-y", ...args])).stdout;
 let dir: string;
 beforeAll(async () => {
   dir = await mkdtemp(join(tmpdir(), "scarlet-grade-test-"));
@@ -141,6 +141,71 @@ describe("editable grades in the renderer", () => {
     }
   });
 
+  it.each([["nv12", "yuv420p"], ["p010le", "yuv420p10le"], ["p210le", "yuv422p10le"]])(
+    "leaves what a range doesn't select alone when the graphics chip hands the picture over as %s", async (packed, stored) => {
+      const bytes = stored.includes("10") ? 2 : 1;
+      // Bright on the left, dark on the right.
+      const read = (filter: string) => ff("-f", "lavfi", "-i", `testsrc2=s=160x96:r=1:d=1,format=${stored},` +
+        `geq=lum='if(lt(X,W/2),max(lum(X,Y),${bytes === 2 ? 720 : 180}),lum(X,Y)/3)':cb='cb(X,Y)':cr='cr(X,Y)',format=${packed}`,
+        // A clip is fitted to the frame after its grade, so what is written doesn't settle the grade's own layout.
+        "-vf", filter + ",scale=iw:ih", "-f", "rawvideo", "-pix_fmt", stored, "-");
+      const before = await read("null");
+      const after = await read(effectFilters([effect({ exposure: .8, qualifier: { luma: [0, .3] } })], "video", {
+        mediaRoot: dir, tempDir: dir, sourceYuv: stored, warn: () => {},
+      }).join(","));
+      expect(after.equals(before)).toBe(false);
+      for (let y = 0; y < 96; y++) {
+        const start = y * 160 * bytes, end = start + 72 * bytes;
+        expect(after.subarray(start, end).equals(before.subarray(start, end)), `row ${y}`).toBe(true);
+      }
+    });
+
+  it.skipIf(process.platform !== "darwin")("draws a grade limited to a range alike from the Mac's graphics chip and its processor", async () => {
+    const file = "camera.mp4", bt709 = "setparams=range=tv:colorspace=bt709:color_primaries=bt709:color_trc=bt709";
+    // From dark to light in one colour: a virtual Mac's decoder, as GitHub has, blurs colours where two of them meet.
+    await ff("-f", "lavfi", "-i", "color=black:s=640x360:r=10:d=1,format=yuv420p,geq=lum='16+219*X/W':cb=100:cr=160," + bt709, "-c:v", "libx264", join(dir, file));
+    const project = createProject("Color", { width: 640, height: 360, fps: 10 });
+    project.media.push({ id: "m", kind: "video", name: "Camera", path: file, width: 640, height: 360, fps: 10, hasAlpha: false,
+      originalPlaybackType: 'video/mp4; codecs="avc1.64001e"' });
+    const timeline = emptyTimeline(project.id);
+    timeline.tracks[0]!.clips = [makeMediaClip("m", 0, 1, 0, { effects: [effect({ exposure: .8, qualifier: { luma: [0, .3] } })] })];
+    const read = async (decoder?: "videotoolbox") => {
+      const graph = await buildFilterGraph(project, timeline, { start: 0, end: .5 }, { mediaRoot: dir, tempDir: dir, pictureOnly: true, decoder });
+      try {
+        expect(graph.args.includes("-hwaccel")).toBe(!!decoder);
+        return await ff(...graph.args, "-frames:v", "1", "-pix_fmt", "rgb24", "-f", "rawvideo", "-");
+      } finally { await graph.cleanup(); }
+    };
+    const processor = await read(), chip = await read("videotoolbox");
+    let furthest = 0;
+    processor.forEach((value, i) => { furthest = Math.max(furthest, Math.abs(value - chip[i]!)); });
+    expect(furthest).toBeLessThanOrEqual(1);
+  });
+
+  it.each(["ellipse", "rect"] as const)("keeps the see-through parts of a graphic under a grade limited to an area (%s)", async shape => {
+    const bt709 = "setparams=range=tv:colorspace=bt709:color_primaries=bt709:color_trc=bt709";
+    await ff("-f", "lavfi", "-i", "color=0x2040c0:s=160x96:r=10:d=1,format=yuv420p," + bt709, "-c:v", "libx264", join(dir, "under.mp4"));
+    // Drawn on its right half only, in the format of the graphics Scarlet makes.
+    await ff("-f", "lavfi", "-i", "color=0xd07030:s=160x96:r=10:d=1,format=rgba,geq=r='r(X,Y)':g='g(X,Y)':b='b(X,Y)':a='255*gt(X,80)'," +
+      "scale=out_color_matrix=bt709:out_range=tv,format=yuva444p10le," + bt709, "-c:v", "prores_ks", "-profile:v", "4444", join(dir, "card.mov"));
+    const project = createProject("Color", { width: 160, height: 96, fps: 10 });
+    project.media.push({ id: "under", kind: "video", name: "Under", path: "under.mp4", width: 160, height: 96, fps: 10, hasAlpha: false },
+      { id: "card", kind: "graphic", name: "Card", path: "card.mov", width: 160, height: 96, fps: 10, hasAlpha: true });
+    const read = async (effects: ReturnType<typeof effect>[]) => {
+      const timeline = emptyTimeline(project.id);
+      timeline.tracks[0]!.clips = [makeMediaClip("under", 0, 1, 0)];
+      timeline.tracks.push({ ...timeline.tracks[0]!, id: "v2", clips: [makeMediaClip("card", 0, 1, 0, { effects })] });
+      const graph = await buildFilterGraph(project, timeline, { start: 0, end: .2 }, { mediaRoot: dir, tempDir: dir, pictureOnly: true });
+      try {
+        const frame = await ff(...graph.args, "-frames:v", "1", "-pix_fmt", "rgba", "-f", "rawvideo", "-");
+        return { empty: sample(frame, 40, 48), drawn: sample(frame, 120, 48) };
+      } finally { await graph.cleanup(); }
+    };
+    const plain = await read([]), graded = await read([effect({ exposure: .4, mask: { shape, box: [.5, .1, .9, .9] } })]);
+    expect(graded.empty).toEqual(plain.empty);
+    expect(graded.drawn[1]!).toBeGreaterThan(plain.drawn[1]! + 10);
+  });
+
   it("keeps a moving selective grade on the same source through trim, faster playback and frame previews", async () => {
     const project = createProject("Color", { width: 160, height: 96, fps: 10 });
     project.media.push({ id: "m", kind: "video", name: "Camera", path: "clip.mp4", width: 160, height: 96, fps: 10, hasAlpha: false });
@@ -186,5 +251,5 @@ describe("editable grades in the renderer", () => {
     const freeze = await frames(.2,1.2);
     expect(sample(freeze,20,48,9)).toEqual(sample(freeze,20,48));
     expect(sample(freeze,20,48,9)[0]).toBeGreaterThan(180);
-  }, 20_000);
+  });
 });

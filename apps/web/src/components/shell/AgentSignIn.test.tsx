@@ -324,6 +324,24 @@ it("offers to install a missing agent in the app, and says what else is needed",
   expect(container.textContent).not.toContain("Install Node.js");
 });
 
+it("still shows an install that is running, and why it ended, to an editor who left the page meanwhile", async () => {
+  let fail!: (reason: Error) => void;
+  const install = vi.spyOn(desktop, "agentInstall").mockReturnValue(new Promise((_, reject) => { fail = reject; }));
+  const gemini: AgentAvailability = { id: "gemini", installed: false };
+  const leave = () => act(async () => root.render(null));
+  await show(gemini);
+  await click("Install Gemini");
+  await leave();
+  await show(gemini);
+  expect(button("Installing…")?.disabled).toBe(true);
+  await leave();
+  await act(async () => fail(new Error("The download stopped.")));
+  await show(gemini);
+  expect(button("Install Gemini")?.disabled).toBe(false);
+  expect(alert()).toBe("The download stopped.");
+  expect(install).toHaveBeenCalledTimes(1);
+});
+
 it("follows this app's own agent host: what it last reported, then each report after", async () => {
   const host = (name: string): HostStatus => ({ hostId: "local", agents: [], running: [], connected: true, name, error: null, mcpCommand: null, configured: true });
   let tell: (status: HostStatus) => void = () => {};

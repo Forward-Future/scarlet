@@ -1,7 +1,9 @@
 import type { MediaAsset } from "./mediaSchema.js";
 import { applyOps, rippleMovesMainTrack, shiftClip, type AdjustCutOp, type ProposedOp, type RestoreCutOp, type TimelineOp } from "./ops.js";
-import { adjustCut, cutAdjustBounds, putBackCut, straightenJoinFades } from "./putBack.js";
+import { adjustCut, cutAdjustBounds, missingBetween, playsOnTo, putBackCut, startsAt, startsSooner, staysOut, straightenJoinFades } from "./putBack.js";
 import type { TimeRange } from "./schemaBase.js";
+import { splitJoinOps, splitJoinTarget } from "./splitJoin.js";
+import { stepPieces } from "./stepPieces.js";
 import { clipEnd, timelineDuration } from "./time.js";
 import type { Clip, MediaClip, Timeline } from "./timelineSchema.js";
 
@@ -14,6 +16,11 @@ export interface CutEditPlaced {
   at: number;
   /** Seconds added to (> 0) or removed from (< 0) timeline duration by this op. */
   shift: number;
+  /** The join's time on the timeline the ops before this one left, and how far this one moved it there. */
+  on: number;
+  by: number;
+  /** `by` and `shift` as the op gave them: an edge it moves goes on a whole frame. */
+  asked: { by: number; shift: number };
   /** True when the cut was completely restored (either via `restoreCut` or pulling `adjustCut` edges together). */
   restored?: true;
   /** Resulting range on the timeline after this op (start..end for a restored span, or start==end for a moved join). */
@@ -26,7 +33,6 @@ interface LocatedJoin {
   kind: "interior" | "opening" | "closing";
   left?: MediaClip;
   right?: MediaClip;
-  speed: number;
 }
 
 const sameJson = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
@@ -46,22 +52,23 @@ function locateCutJoin(tl: Timeline, at: number, fps: number, media?: readonly M
     for (let i = 0; i < clips.length; i++) {
       const c = clips[i]!;
       if (c.kind !== "media") continue;
-      if (i === 0 && c.timelineIn <= near && c.sourceIn / c.speed > near) {
-        candidates.push({ at: 0, length: c.sourceIn / c.speed, kind: "opening", right: c, speed: c.speed, isVideo });
+      // A clip that plays backwards, or starts held, doesn't say what was cut off it there.
+      if (i === 0 && !c.reverse && !c.freezeFrame && c.timelineIn <= near && startsSooner(c, 0) > near) {
+        candidates.push({ at: 0, length: startsSooner(c, 0), kind: "opening", right: c, isVideo });
       }
-      if (i === clips.length - 1 && duration > near && Math.abs(clipEnd(c) - duration) <= near) {
+      if (i === clips.length - 1 && !c.reverse && duration > near && Math.abs(clipEnd(c) - duration) <= near) {
         const assetDur = assets?.get(c.mediaId)?.duration;
-        const avail = assetDur !== undefined ? Math.max(0, (assetDur - c.sourceOut) / c.speed) : 0;
-        candidates.push({ at: duration, length: avail, kind: "closing", left: c, speed: c.speed, isVideo });
+        const avail = assetDur !== undefined ? Math.max(0, playsOnTo(c, assetDur)) : 0;
+        candidates.push({ at: duration, length: avail, kind: "closing", left: c, isVideo });
       }
       const next = clips[i + 1];
       if (!next || next.kind !== "media") continue;
       const cEnd = clipEnd(c);
       if (c.mediaId !== next.mediaId || c.speed !== next.speed || next.transitionIn) continue;
       if (Math.abs(next.timelineIn - cEnd) > 1 / fps) continue;
-      const missing = (next.sourceIn - c.sourceOut) / c.speed;
+      const missing = missingBetween(c, next);
       if (missing <= near) continue;
-      candidates.push({ at: next.timelineIn, length: missing, kind: "interior", left: c, right: next, speed: c.speed, isVideo });
+      candidates.push({ at: next.timelineIn, length: missing, kind: "interior", left: c, right: next, isVideo });
     }
   }
   if (!candidates.length) return {};
@@ -149,12 +156,15 @@ function expandOneCutEdit(
     }
     const next = putBackCut(current, join.at, join.length, fps);
     if (!next) {
-      throw new Error(`Could not restore the cut at ${op.at.toFixed(2)} s: another clip spans the join, a transition sits on it, or the tracks don't share one cut.`);
+      const { left } = join;
+      throw new Error(`Could not restore the cut at ${op.at.toFixed(2)} s: ` + (left?.freezeFrame || left?.reverse || left?.speedKeyframes?.length
+        ? `the clip before it is held, plays backwards or changes speed. Use adjustCut there with sourceIn ${left.sourceOut.toFixed(3)} to give the footage back.`
+        : "another clip spans the join, a transition sits on it, or the tracks don't share one cut."));
     }
     const shift = timelineDuration(next) - timelineDuration(current);
     return {
       next,
-      placed: { op: "restoreCut", requestedAt: op.at, at: join.at, shift, restored: true, range: { start: join.at, end: join.at + join.length } },
+      placed: { op: "restoreCut", requestedAt: op.at, at: join.at, shift, on: join.at, by: 0, asked: { by: 0, shift }, restored: true, range: { start: join.at, end: join.at + join.length } },
     };
   }
   // adjustCut
@@ -170,20 +180,31 @@ function expandOneCutEdit(
   if (op.sourceIn !== undefined && !join.right) {
     throw new Error(`adjustCut at ${op.at.toFixed(2)} s: no incoming clip follows this join for sourceIn.`);
   }
-  const rawDs = op.sourceOut !== undefined ? (op.sourceOut - join.left!.sourceOut) / join.speed : (op.deltaStart ?? 0);
-  const rawDe = op.sourceIn !== undefined ? (op.sourceIn - join.right!.sourceIn) / join.speed : (op.deltaEnd ?? 0);
+  const rawDs = op.sourceOut !== undefined ? playsOnTo(join.left!, op.sourceOut) : (op.deltaStart ?? 0);
+  const rawDe = op.sourceIn !== undefined ? -startsSooner(join.right!, op.sourceIn) : (op.deltaEnd ?? 0);
   if (Math.abs(rawDs) < 1e-6 && Math.abs(rawDe) < 1e-6) {
     throw new Error(`adjustCut at ${op.at.toFixed(2)} s makes no change: give non-zero deltaStart/deltaEnd or sourceOut/sourceIn.`);
   }
   // Closing cuts with no asset duration still allow trimming more off the tail (deltaStart < 0).
   const effectiveLength = join.length > 0.5 / fps ? join.length : Math.max(0.5 / fps + 1e-3, Math.abs(rawDs) + Math.abs(rawDe));
   const near = 0.5 / fps;
-  const pullsToZero = join.kind === "interior" && effectiveLength + rawDe - rawDs <= near;
+  // On a ramp an edge goes through more or less footage than the time it moves by, so the footage says when all of it is back.
+  const allBack = (start: number, end: number) => join.kind === "interior" && staysOut(join.left!, join.right!, start, end) <= near;
+  const pullsToZero = allBack(rawDs, rawDe);
   // Snap deltas to project frames unless restoring the entire cut to zero (which keeps exact source continuity).
   const snapDelta = (d: number) => Math.abs(d) < 1e-6 ? 0 : Math.round(d * fps) / fps;
-  const ds = pullsToZero ? rawDs : snapDelta(rawDs);
-  const de = pullsToZero ? rawDe : snapDelta(rawDe);
-  const next = adjustCut(current, join.at, effectiveLength, ds, de, fps, media);
+  let ds = pullsToZero ? rawDs : snapDelta(rawDs);
+  let de = pullsToZero ? rawDe : snapDelta(rawDe);
+  if (!pullsToZero && !ds && !de) {
+    throw new Error(`adjustCut at ${op.at.toFixed(2)} s makes no change: less than half a frame (${near.toFixed(3)} s) rounds to nothing.`);
+  }
+  let next = adjustCut(current, join.at, effectiveLength, ds, de, fps, media);
+  if (!next && pullsToZero) {
+    // A shot sped up since has given all of it back before its edge has moved that far.
+    de = Math.max(de, -startsSooner(join.right!, join.left!.sourceOut));
+    ds = Math.min(ds, playsOnTo(join.left!, startsAt(join.right!, de)));
+    next = adjustCut(current, join.at, effectiveLength, ds, de, fps, media);
+  }
   if (!next) {
     const bounds = cutAdjustBounds(current, join.at, effectiveLength, fps, media);
     if (!bounds) {
@@ -194,7 +215,10 @@ function expandOneCutEdit(
   }
   const shift = timelineDuration(next) - timelineDuration(current);
   const newJoin = Math.max(0, join.at + ds);
-  const restored = pullsToZero || (join.kind === "interior" && effectiveLength + de - ds <= near);
+  // Edges that meet in time can leave footage out beside a ramp, and another track can have more out than this one.
+  const still = locateCutJoin(next, newJoin, fps, media).join;
+  const restored = join.kind === "interior" && (allBack(ds, de) || effectiveLength + de - ds <= near)
+    && !(still?.kind === "interior" && Math.abs(still.at - newJoin) <= near);
   return {
     next,
     placed: {
@@ -202,8 +226,11 @@ function expandOneCutEdit(
       requestedAt: op.at,
       at: newJoin,
       shift,
+      on: join.at,
+      by: newJoin - join.at,
+      asked: pullsToZero ? { by: newJoin - join.at, shift } : { by: rawDs, shift: shift + rawDs - rawDe - (ds - de) },
       ...(restored && { restored: true as const }),
-      range: restored ? { start: join.at, end: join.at + join.length } : { start: newJoin, end: newJoin },
+      range: restored ? { start: join.at, end: join.at + shift } : { start: newJoin, end: newJoin },
     },
   };
 }
@@ -234,6 +261,7 @@ export function expandCutEdits(
     return base;
   };
   const editSteps: number[] = [];
+  const pieces = stepPieces();
 
   for (const [step, op] of ops.entries()) {
     if (op.op === "restoreCut" || op.op === "adjustCut") {
@@ -252,10 +280,16 @@ export function expandCutEdits(
         const moves = (op.op === "rippleDelete" || op.op === "rippleInsertGap") && rippleMovesMainTrack(current, op.trackIds);
         if (moves && op.op === "rippleDelete" && op.end > op.start) shifts.push({ baseAt: toBase(op.start), delta: op.start - op.end, step });
         if (moves && op.op === "rippleInsertGap" && op.duration) shifts.push({ baseAt: toBase(op.at), delta: op.duration, step });
-        current = applyOps(current, [op]);
+        current = pieces.apply(current, [op]);
+      } else if (op.op === "splitJoin") {
+        // Written out after these steps, and refused there in its own words. A later cut edit moves the sound it lays too.
+        try { current = applyOps(current, splitJoinOps(current, media ?? [], fps, [splitJoinTarget(op)], pieces.cutFrom).ops); } catch { /* `expandSplitJoins` says why */ }
       }
     }
   }
+  // A step above can name a piece one before it made, which has that id nowhere else: it is given it, and all are worked out again.
+  const named = pieces.named(ops, expanded);
+  if (named) return expandCutEdits(before, media, fps, named);
   // Adjust each edit's reported range for shifts introduced by *later* ops that occurred earlier on the timeline.
   for (let i = 0; i < edits.length; i++) {
     let laterShift = 0;
