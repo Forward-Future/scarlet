@@ -162,7 +162,8 @@ describe("editable grades in the renderer", () => {
 
   it.skipIf(process.platform !== "darwin")("draws a grade limited to a range alike from the Mac's graphics chip and its processor", async () => {
     const file = "camera.mp4", bt709 = "setparams=range=tv:colorspace=bt709:color_primaries=bt709:color_trc=bt709";
-    await ff("-f", "lavfi", "-i", "testsrc2=s=640x360:r=10:d=1,format=yuv420p," + bt709, "-c:v", "libx264", join(dir, file));
+    // From dark to light in one colour: a virtual Mac's decoder, as GitHub has, blurs colours where two of them meet.
+    await ff("-f", "lavfi", "-i", "color=black:s=640x360:r=10:d=1,format=yuv420p,geq=lum='16+219*X/W':cb=100:cr=160," + bt709, "-c:v", "libx264", join(dir, file));
     const project = createProject("Color", { width: 640, height: 360, fps: 10 });
     project.media.push({ id: "m", kind: "video", name: "Camera", path: file, width: 640, height: 360, fps: 10, hasAlpha: false,
       originalPlaybackType: 'video/mp4; codecs="avc1.64001e"' });
