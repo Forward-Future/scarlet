@@ -1039,6 +1039,23 @@ describe.skipIf(!hasChrome())("drawing a graphic", () => {
     expect(await frames(4)).toBe(await frames(1));
   });
 
+  it("asks Chrome again for a picture it never sends", async () => {
+    const htmlFile = path.join(dir, "no-picture.html");
+    await fs.writeFile(htmlFile, PAGE);
+    const draw = async (name: string) => (await runCapture(resolveFfmpeg(), ["-v", "error", "-i",
+      (await renderGraphic({ htmlFile, width: 160, height: 90, fps: 5, duration: 1, pages: 1, output: path.join(dir, name) })).output, "-f", "framemd5", "pipe:1"])).stdout.toString();
+    const whole = await draw("every-picture.mov");
+    const send = cdp.Browser.prototype.send;
+    let pictures = 0;
+    const spy = vi.spyOn(cdp.Browser.prototype, "send").mockImplementation(function (this: cdp.Browser, method, params, page) {
+      return method === "Page.captureScreenshot" && ++pictures === 3 ? new Promise(() => {}) : send.call(this, method, params, page);
+    });
+    try {
+      expect(await draw("no-picture.mov")).toBe(whole);
+      expect(pictures).toBeGreaterThan(3);
+    } finally { spy.mockRestore(); }
+  });
+
   it("draws every page once before its first jump, so how far Chrome had got by then changes no picture", async () => {
     const htmlFile = path.join(dir, "first-draw.html");
     await fs.writeFile(htmlFile, PAGE);

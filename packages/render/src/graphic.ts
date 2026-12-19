@@ -17,7 +17,6 @@ import { writeFile } from "node:fs/promises";
 import { availableParallelism } from "node:os";
 import path from "node:path";
 import {
-  ask,
   ChromeNotFound,
   chromeCandidates,
   closePage,
@@ -29,6 +28,7 @@ import {
   inBrowser,
   openPage,
   PageError,
+  takePicture,
   withGraphicBrowsers,
   within,
   type Browser,
@@ -542,8 +542,7 @@ async function prepare(browser: Browser, page: CdpPage, clockScale = 1) {
 const digest = (png: Buffer) => createHash("sha1").update(png).digest("hex");
 
 async function captureFrame(browser: Browser, page: CdpPage): Promise<Buffer> {
-  const { data } = await ask(browser, page, "Page.captureScreenshot", { format: "png", optimizeForSpeed: true, captureBeyondViewport: false, fromSurface: true }) as { data: string };
-  return Buffer.from(data, "base64");
+  return takePicture(browser, page, { format: "png", optimizeForSpeed: true, captureBeyondViewport: false, fromSurface: true });
 }
 
 /** How long a frame waits for the files it has only now asked for: as long as a page has to load. */
@@ -2677,8 +2676,8 @@ export async function capturePage(opts: PageCaptureOptions): Promise<PageCapture
       const quotes = opts.locate?.length
         ? await step(evaluate<PageCapture["quotes"]>(browser, page, `(${QUOTE_BOXES})(${JSON.stringify(opts.locate)}, ${opts.width}, ${height})`))
         : undefined;
-      const shoot = async (top: number, tall: number) => Buffer.from((await step(browser.send("Page.captureScreenshot", { format: "png",
-        captureBeyondViewport: !!opts.fullPage, clip: { x: 0, y: top, width: opts.width, height: tall, scale: 1 } }, page.sessionId)) as { data: string }).data, "base64");
+      const shoot = (top: number, tall: number) => step(browser.picture({ format: "png",
+        captureBeyondViewport: !!opts.fullPage, clip: { x: 0, y: top, width: opts.width, height: tall, scale: 1 } }, page.sessionId));
       let png: Buffer;
       if (height * used <= PAGE_CAPTURE_PIECE_HEIGHT) png = await shoot(0, height);
       else {
