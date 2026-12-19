@@ -99,6 +99,14 @@ jobs:
         if: runner.os == 'Linux'
         run: node apps/server/scripts/smoke-headless.mjs
 
+      - name: Test the headless editing CLI (Windows)
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: |
+          ./.github/scripts/use-windows-test-owner.ps1
+          node apps/server/scripts/smoke-headless.mjs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
       - name: Test
         if: runner.os == 'Linux'
         run: pnpm -r --no-bail test

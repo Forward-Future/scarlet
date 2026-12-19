@@ -32,6 +32,11 @@ const HIDDEN = /[\u007f-\u009f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069]/g;
 /** Names Windows keeps for devices, whatever extension follows them. */
 const DEVICE = /^(?:con|prn|aux|nul|(?:com|lpt)[0-9¹²³])(?=\s*(?:\.|$))/i;
 
+/** Whether `name` collides with a Windows reserved device name. */
+export function isWindowsReservedFileName(name: string): boolean {
+  return DEVICE.test(name);
+}
+
 function shorten(name: string, bytes: number) {
   const characters = [...name];
   while (Buffer.byteLength(characters.join("")) > bytes) characters.pop();

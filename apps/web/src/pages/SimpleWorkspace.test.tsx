@@ -300,7 +300,13 @@ it("opens the speed popover, lets the editor pick a custom L shortcut speed (def
   check(0.75);
   expect(panel()!.querySelector("output")?.textContent).toBe("0.75×");
   await key(slower!, { key: "L", shiftKey: true });
+  check(0.5);
+  expect(slower!.disabled).toBe(false);
+  await click(slower!);
+  check(0.25);
   expect(slower!.disabled).toBe(true);
+  await click(faster!);
+  check(0.5);
   await click(faster!);
   check(0.75);
 
@@ -362,10 +368,12 @@ it("opens the speed popover, lets the editor pick a custom L shortcut speed (def
   await key(slider, { key: "l" });
   check(1);
 
-  // Shift+L still steps slower and wraps from 0.5× to 3×.
+  // Shift+L still steps slower and wraps from 0.25× to 3×.
   await key(slider, { key: "L", shiftKey: true });
   await key(slider, { key: "L", shiftKey: true });
   check(0.5);
+  await key(slider, { key: "L", shiftKey: true });
+  check(0.25);
   await key(slider, { key: "L", shiftKey: true });
   check(3);
 
@@ -444,11 +452,11 @@ it("resets playback speed to 1× on pause while keeping the L shortcut speed rea
   await key(slider, { key: "l" });
   expect([paused, usePlayerStore.getState().rate, video.playbackRate]).toEqual([false, 2, 2]);
 
-  // Pausing from a slower speed (0.5×) resets to 1× and L plays at 1×, then jumps to the chosen 2×.
+  // Pausing from a slower speed (0.25×) resets to 1× and L plays at 1×, then jumps to the chosen 2×.
   await key(slider, { key: " " });
-  await act(async () => player.setRate(0.5));
+  await act(async () => player.setRate(0.25));
   await key(slider, { key: " " });
-  expect([paused, usePlayerStore.getState().rate]).toEqual([false, 0.5]);
+  expect([paused, usePlayerStore.getState().rate]).toEqual([false, 0.25]);
   await key(slider, { key: " " });
   expect([paused, usePlayerStore.getState().rate]).toEqual([true, 1]);
   await key(slider, { key: "l" });

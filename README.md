@@ -320,7 +320,7 @@ Scarlet is a native Tauri 2 desktop app built on a Rust shell, a local Node + SQ
 
 - **External clients** · Configure `scarlet-engine mcp` or `pnpm mcp` as a stdio MCP server in Antigravity, Cursor, Claude Desktop, or another MCP client. It connects to the running desktop app and follows the latest project by default.
 - **Media imports** · External tools can request local files with `media_import` and wait for files or transcripts with `media_wait`. Approve one file or a specific folder for that project. Subfolders need separate approval. Revoke access in **Settings → Media**.
-- **Headless engine** · On Linux, [run Scarlet from the command line](docs/headless.md) to import footage, edit a project, and export an MP4 from a script.
+- **Headless engine** · On Linux, macOS or Windows, [run Scarlet from the command line](docs/headless.md) to import footage, edit a project, and export an MP4 from a script.
 
 See the [development guide](docs/development.md) for testing, packaging installers, diagnostics, and remote engine configuration.
 
