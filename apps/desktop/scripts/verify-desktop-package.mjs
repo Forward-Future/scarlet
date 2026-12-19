@@ -43,8 +43,7 @@ function verifyWindowsPayload(names, description) {
   requireExternalMediaTools(names, description);
   // MSI returns short|long file names; NSIS returns paths.
   const files = new Set(names.map(name => name.split(/[\\/|]/).pop().toLowerCase()));
-  if (files.has("scarlet-frames.exe")) throw new Error(`${description} unexpectedly bundles scarlet-frames.exe`);
-  for (const required of [...runtimeNotices, ...chromeFiles, "scarlet.txt", "uhm.txt", "uhm-model-license.txt", "ThirdPartyNotices.txt", "LICENSE-CODE.txt", "LICENSE-LLVM.txt", "nsis-3.13.txt"]) {
+  for (const required of [...runtimeNotices, ...chromeFiles, "scarlet-frames.exe", "nvEncodeAPI.txt", "scarlet.txt", "uhm.txt", "uhm-model-license.txt", "ThirdPartyNotices.txt", "LICENSE-CODE.txt", "LICENSE-LLVM.txt", "nsis-3.13.txt"]) {
     if (!files.has(required.toLowerCase())) throw new Error(`${description} is missing ${required}`);
   }
 }

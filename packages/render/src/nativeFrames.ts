@@ -9,14 +9,22 @@ import { Socket } from "node:net";
 import type { Project, Timeline } from "@scarlet/timeline";
 import { nativePlan, type NativePlanOptions, type NativeRequest } from "./nativePlan.js";
 
+/**
+ * Whether the installed app draws with its helper on this computer. On Windows that takes an NVIDIA graphics card, the only
+ * make it has been tried on: their driver brings the encoder it uses.
+ */
+function packagedHelper() {
+  if (process.platform === "darwin") return process.arch === "arm64";
+  return process.platform === "win32" && existsSync(join(process.env.SystemRoot ?? "C:\\Windows", "System32", "nvEncodeAPI64.dll"));
+}
+
 export function nativeFrameBinary(): string | undefined {
+  if (isSea() && !packagedHelper()) return;
   // An explicit worker path remains available to standalone Node benchmarks.
-  // Packaged engines must never discover or honor a Windows helper, even a stale one.
-  if (isSea() && (process.platform !== "darwin" || process.arch !== "arm64")) return;
   const configured = process.env.SCARLET_NATIVE_FRAMES;
   if (configured) return isAbsolute(configured) ? configured : undefined;
   if (!isSea()) return;
-  const file = join(dirname(process.execPath), "scarlet-frames");
+  const file = join(dirname(process.execPath), process.platform === "win32" ? "scarlet-frames.exe" : "scarlet-frames");
   return existsSync(file) ? file : undefined;
 }
 
@@ -63,7 +71,9 @@ class FrameWorker {
   private deadline?: NodeJS.Timeout;
   busy = true;
   constructor(readonly binary: string, public lane: Lane) {
-    this.child = spawn(binary, [], { windowsHide: true, stdio: "pipe" });
+    // A driver can outlast its card. The installed app then finds a card nobody has tried this on, and FFmpeg draws.
+    const only = isSea() && process.platform === "win32" ? ["--nvidia"] : [];
+    this.child = spawn(binary, only, { windowsHide: true, stdio: "pipe" });
     this.child.stderr.on("data", chunk => { this.diagnostic = (this.diagnostic + chunk).slice(-1024); });
     const failed = (error: Error) => { this.diagnostic = error.message; this.stop(); };
     this.child.once("error", failed);
