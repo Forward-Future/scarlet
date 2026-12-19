@@ -183,7 +183,7 @@ describe("the × on a queued request", () => {
     // A press opens the request's conversation: its block while Scarlet is on it, its bubble while it waits.
     await act(async () => rows()[0]!.click());
     expect(container.querySelector('#conversation-panel [data-run="task_all"]')).not.toBeNull();
-    await act(async () => container.querySelector<HTMLButtonElement>("#conversation-panel .conversation-back")!.click());
+    await act(async () => container.querySelector<HTMLButtonElement>(".simple-header .conversation-back")!.click());
     await act(async () => rows()[1]!.click());
     expect(container.querySelector('#conversation-panel [data-queued="task_first"]')).not.toBeNull();
   });
