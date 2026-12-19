@@ -5,7 +5,7 @@ import type { BigIntStats } from "node:fs";
 import { open, stat } from "node:fs/promises";
 import path from "node:path";
 import type { AudioStreamInfo, MediaAsset, MediaKind } from "@scarlet/timeline";
-import { FFMPEG_BASE_ARGS, LOCAL_MEDIA_INPUT, MissingFilterError, failureReason, ffmpegMajor, logElapsed, logReason, logRender, resolveFfmpeg, resolveFfprobe, runCapture, runFfmpeg } from "./exec.js";
+import { FFMPEG_BASE_ARGS, LOCAL_MEDIA_INPUT, MissingFilterError, addFfmpeg, failureReason, ffmpegMajor, logElapsed, logReason, logRender, resolveFfmpeg, resolveFfprobe, runCapture, runFfmpeg } from "./exec.js";
 import { pictureColorOf, storedColors, YUV_PIX_FMTS, type PictureColor } from "./hdr.js";
 import { restoreGraphicFile } from "./graphicRestore.js";
 import { TILES_INPUT } from "./mediaInput.js";
@@ -136,6 +136,8 @@ interface FfprobeStreamGroup {
   index: number;
   type?: string;
   disposition?: { default?: number };
+  /** Where FFmpeg 9.1 and later say how a photo in tiles is turned. 9.0 says it in the component. */
+  side_data_list?: FfprobeStream["side_data_list"];
   components?: Array<{ nb_tiles?: number; width?: number; height?: number; side_data_list?: FfprobeStream["side_data_list"] }>;
 }
 
@@ -437,7 +439,7 @@ async function tileGrid(file: string, bin: string, stamp: string | undefined, si
   let grid: TileGrid | undefined;
   if (group && photo?.width && photo.height && photo.nb_tiles !== 1) {
     grid = { group: group.index, width: photo.width - photo.width % 2, height: photo.height - photo.height % 2,
-      rotation: photo.side_data_list?.find(d => d.rotation !== undefined)?.rotation ?? 0 };
+      rotation: [...group.side_data_list ?? [], ...photo.side_data_list ?? []].find(d => d.rotation !== undefined)?.rotation ?? 0 };
     // Only FFmpeg 9 and later report the turn.
     const major = await ffmpegMajor().catch(() => undefined);
     if (!major || major < 9) grid = await joinedTiles(file, grid, signal);
@@ -459,7 +461,7 @@ async function joinedTiles(file: string, grid: TileGrid, signal?: AbortSignal): 
   const said = sides(grid.width, grid.height);
   if (sides(width, height).some((side, i) => Math.abs(side - said[i]!) > 1)) throw new MissingFilterError("tile grid",
     "This copy of FFmpeg can read only one corner of this photo, which is saved in tiles as iPhone photos are. " +
-    "Update FFmpeg to version 8.1 or later and restart Scarlet, or save the photo as a JPEG and use that.");
+    `${["win32", "darwin"].includes(process.platform) ? addFfmpeg() : "Update FFmpeg to version 8.1 or later."} Then restart Scarlet, or save the photo as a JPEG and use that.`);
   return { group: grid.group, width, height, rotation: 0 };
 }
 
@@ -857,7 +859,7 @@ export function probeToAssetFields(probe: ProbeResult) {
   return {
     // `read` says the camera's own metadata was read too (`cameraColor`), so an older read is done again once.
     ...(probe.hasVideo && !probe.isStillImage && { color: { ...probe.color, read: COLOR_READ } }),
-    ...(probe.turned !== undefined && { still: { ...(probe.tiles !== undefined && { tiled: true }), ...(probe.turned && { turned: true }) } }),
+    ...(probe.turned !== undefined && { still: { ...(probe.tiles !== undefined && { tiled: true, turnRead: true }), ...(probe.turned && { turned: true }) } }),
     duration: probe.duration || undefined,
     fps: probe.fps || undefined,
     width: probe.width || undefined,

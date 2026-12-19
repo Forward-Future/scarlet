@@ -180,9 +180,10 @@ export const MediaAsset = z.object({
   /**
    * How a still's file keeps its picture: in tiles, as a phone's HEIC does, or on its side with only its own tag to say
    * so. `{}` for any other. Absent until that has been read, as on a still imported before Scarlet read it: the size
-   * saved with it can be one tile's, or have its width and height swapped.
+   * saved with it can be one tile's, or have its width and height swapped. The latter is also so of one in tiles without
+   * `turnRead`: it was read before Scarlet knew where FFmpeg 9.1 says how such a photo is turned.
    */
-  still: z.object({ tiled: z.boolean().optional(), turned: z.boolean().optional() }).optional(),
+  still: z.object({ tiled: z.boolean().optional(), turnRead: z.boolean().optional(), turned: z.boolean().optional() }).optional(),
   /** Automatic transcription permitted at import, retained across interrupted preparation. */
   transcriptionOnImport: TranscriptionService.optional(),
   /** Provider revision when imported. An older import without it needs a new transcription request. */

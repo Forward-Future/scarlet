@@ -311,7 +311,8 @@ it("keeps the same source picture when a finer preview clock places it half a mi
   clip.sourceIn = 15 / asset.fps;
   clip.sourceOut = clip.sourceIn + 8;
   const source = path.join(dir, asset.path), proxy = path.join(dir, "copy.mp4");
-  await ff("-f", "lavfi", "-i", `testsrc2=s=${width}x${height}:r=30000/1001:d=9`, "-c:v", "ffv1", source);
+  // Both say where their colours are sampled, as H.264 always does: from 9.1, FFmpeg converts a picture by that.
+  await ff("-f", "lavfi", "-i", `testsrc2=s=${width}x${height}:r=30000/1001:d=9`, "-c:v", "ffv1", "-chroma_sample_location", "left", source);
   await ff("-i", source, "-vf", "settb=1/16000,setpts=max(0\\,PTS-8)", "-fps_mode", "passthrough",
     "-enc_time_base", "1:16000", "-c:v", "libx264", "-qp", "0", "-bf", "0", proxy);
   const whole = await render(0, 253);

@@ -16,7 +16,8 @@ const probed: string[] = [];
 /** What happens once, while a picture is read. */
 let duringRead: (() => void) | undefined;
 const files: Record<string, Pick<MediaAsset, "width" | "height" | "still">> = {
-  "phone.heic": { width: 4032, height: 3024, still: { tiled: true } },
+  "phone.heic": { width: 4032, height: 3024, still: { tiled: true, turnRead: true } },
+  "sideways.heic": { width: 3024, height: 4032, still: { tiled: true, turnRead: true } },
   "portrait.jpg": { width: 1080, height: 1920, still: { turned: true } },
   "chart.png": { width: 800, height: 600, still: {} },
   "earlier.png": { width: 640, height: 480, still: {} },
@@ -63,6 +64,9 @@ it("reads once more the pictures saved at one tile's size or with their sides sw
   ctx.db.prepare("UPDATE projects SET updated_at = ? WHERE id = ?").run("2026-01-01T00:00:00.000Z", earlier.id);
   add("phone", "phone.heic");
   add("portrait", "portrait.jpg", { width: 1920, height: 1080 });
+  // One in tiles that was read before Scarlet knew where FFmpeg 9.1 says how it is turned, and one read since.
+  add("sideways", "sideways.heic", { width: 4032, height: 3024, still: { tiled: true } });
+  add("read", "read.heic", { width: 3024, height: 4032, still: { tiled: true, turnRead: true } });
   add("chart", "chart.png", { kind: "graphic", width: 800, height: 600, hasAlpha: true });
   // This FFmpeg reads one tile of it: as it was, until one that reads the whole photo is installed.
   add("waiting", "waiting.heic");
@@ -76,22 +80,23 @@ it("reads once more the pictures saved at one tile's size or with their sides sw
 
   await readMissingStills(ctx);
   ctx.bus.off("ws", listen);
-  expect(probed).toEqual(["phone.heic", "portrait.jpg", "chart.png", "waiting.heic", "earlier.png"]);
+  expect(probed).toEqual(["phone.heic", "portrait.jpg", "sideways.heic", "chart.png", "waiting.heic", "earlier.png"]);
   const saved = (id: string) => { const { width, height, still } = workspace.ctx.repos.projects.getMedia(id)!; return { width, height, still }; };
   expect(saved("phone")).toEqual(files["phone.heic"]);
   expect(saved("portrait")).toEqual(files["portrait.jpg"]);
+  expect(saved("sideways")).toEqual(files["sideways.heic"]);
   expect(saved("chart")).toEqual(files["chart.png"]);
   expect(saved("waiting")).toEqual({ width: 512, height: 512 });
-  expect(updated).toEqual(["phone", "portrait", "chart", "earlier"]);
+  expect(updated).toEqual(["phone", "portrait", "sideways", "chart", "earlier"]);
 
   // It is tried once by each engine, which reads what is left as it starts.
   await readMissingStills(ctx);
-  expect(probed.slice(5)).toEqual([]);
+  expect(probed.slice(6)).toEqual([]);
   await ctx.close();
-  files["waiting.heic"] = { width: 2048, height: 1536, still: { tiled: true } };
+  files["waiting.heic"] = { width: 2048, height: 1536, still: { tiled: true, turnRead: true } };
   start();
   await settle();
-  expect(probed.slice(5)).toEqual(["waiting.heic"]);
+  expect(probed.slice(6)).toEqual(["waiting.heic"]);
   expect(saved("waiting")).toEqual(files["waiting.heic"]);
 });
 

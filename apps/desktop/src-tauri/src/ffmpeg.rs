@@ -108,6 +108,21 @@ fn gives_way(tool: &str, named: &Path) -> bool {
 }
 
 pub fn find_tool(tool: &str, home: &Path, resources: Option<&Path>) -> Option<PathBuf> {
+    if let Some(chosen) = find_ahead_of_path(tool, home, resources) {
+        return Some(chosen);
+    }
+    // 4. Anything already installed on the user's augmented PATH
+    let env = child_env(home);
+    if cfg!(windows) {
+        return best_on_path(tool, env_get(&env, "PATH")?);
+    }
+    find_on_path(tool, &env)
+        .map(PathBuf::from)
+        .filter(|p| is_usable_file(p))
+}
+
+/// A copy that comes before any on the editor's PATH. Install FFmpeg supplies the last of these.
+fn find_ahead_of_path(tool: &str, home: &Path, resources: Option<&Path>) -> Option<PathBuf> {
     let file = exe_name(tool);
     // 1. Explicit environment override
     for key in named_by(tool) {
@@ -133,14 +148,7 @@ pub fn find_tool(tool: &str, home: &Path, resources: Option<&Path>) -> Option<Pa
             return Some(local);
         }
     }
-    // 4. Anything already installed on the user's augmented PATH
-    let env = child_env(home);
-    if cfg!(windows) {
-        return best_on_path(tool, env_get(&env, "PATH")?);
-    }
-    find_on_path(tool, &env)
-        .map(PathBuf::from)
-        .filter(|p| is_usable_file(p))
+    None
 }
 
 /// The copy the engine picks from a Windows PATH: the first that is new enough, or the first of all when none is.
@@ -190,6 +198,47 @@ pub struct FfmpegStatus {
     pub can_install: bool,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub incompatible: bool,
+    /// What the copy in use can't do and the one Install FFmpeg supplies can. The editor can add that one beside it.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub lacks: Vec<Lack>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Lack {
+    /// Drawing text: Homebrew's FFmpeg is built without it.
+    Text,
+    /// Reading a phone's photo whole, which is kept in tiles. FFmpeg before 8.1 reads one tile of it.
+    Photos,
+}
+
+/// What this copy of FFmpeg leaves out. One that doesn't answer lacks nothing that is known of.
+fn lacks(ffmpeg: &Path) -> Vec<Lack> {
+    let mut cmd = std::process::Command::new(ffmpeg);
+    // The filters are listed on stdout, after the version on stderr.
+    cmd.arg("-filters").stdin(std::process::Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(crate::util::CREATE_NO_WINDOW);
+    }
+    let Ok(said) = cmd.output() else { return Vec::new() };
+    let filters = String::from_utf8_lossy(&said.stdout);
+    let mut lacks = Vec::new();
+    if said.status.success() && filters.contains("->") && !filters.split_whitespace().any(|word| word == "drawtext") {
+        lacks.push(Lack::Text);
+    }
+    if release_of(&String::from_utf8_lossy(&said.stderr)).is_some_and(|release| release < (8, 1)) {
+        lacks.push(Lack::Photos);
+    }
+    lacks
+}
+
+/// The release in "ffmpeg version 8.0.1-essentials_build". None for a build of the source between releases, which is named after a commit or a day.
+fn release_of(banner: &str) -> Option<(u32, u32)> {
+    let name = banner.split("ffmpeg version ").nth(1)?.trim_start_matches('n');
+    let mut numbers = name.split(|c: char| c != '.' && !c.is_ascii_digit()).next()?.split('.').map(|part| part.parse().ok());
+    Some((numbers.next()??, numbers.next()??))
 }
 
 /// Whether an FFprobe accepts the options the engine opens every file with. Copies from before FFmpeg 3.0 (2016)
@@ -227,7 +276,17 @@ fn accepts_options(path: &Path, options: &[&str]) -> bool {
 pub fn status(home: &Path, resources: Option<&Path>) -> FfmpegStatus {
     let ffmpeg = find_tool("ffmpeg", home, resources);
     let ffprobe = find_tool("ffprobe", home, resources);
-    check_tools(ffmpeg.as_deref(), ffprobe.as_deref(), cfg!(target_os = "linux"))
+    let status = check_tools(ffmpeg.as_deref(), ffprobe.as_deref(), cfg!(target_os = "linux"));
+    // Install FFmpeg puts its copy ahead of any on PATH, and would replace one in the same place.
+    let on_path = ffmpeg.filter(|_| find_ahead_of_path("ffmpeg", home, resources).is_none());
+    with_lacks(status, on_path.as_deref())
+}
+
+fn with_lacks(mut status: FfmpegStatus, on_path: Option<&Path>) -> FfmpegStatus {
+    if let Some(ffmpeg) = on_path.filter(|_| status.installed && status.can_install) {
+        status.lacks = lacks(ffmpeg);
+    }
+    status
 }
 
 fn check_tools(ffmpeg: Option<&Path>, found: Option<&Path>, linux: bool) -> FfmpegStatus {
@@ -253,6 +312,7 @@ fn check_tools(ffmpeg: Option<&Path>, found: Option<&Path>, linux: bool) -> Ffmp
         can_install: platform_archives().is_some(),
         // Its words are about Ubuntu. Elsewhere such a copy counts as missing, so Install FFmpeg shows.
         incompatible: linux && old_ffmpeg.is_some(),
+        lacks: Vec::new(),
     }
 }
 
@@ -405,6 +465,7 @@ async fn status_off_runtime(home: &Path, resources: Option<&Path>) -> FfmpegStat
             installed: false,
             can_install: platform_archives().is_some(),
             incompatible: false,
+            lacks: Vec::new(),
         })
 }
 
@@ -547,7 +608,7 @@ async fn download_archive(
 pub async fn install(home: &Path, resources: Option<&Path>) -> Result<FfmpegStatus, String> {
     let _guard = INSTALL_LOCK.lock().await;
     let current = status_off_runtime(home, resources).await;
-    if current.installed {
+    if current.installed && current.lacks.is_empty() {
         return Ok(current);
     }
     let archives = platform_archives().ok_or_else(|| {
@@ -955,6 +1016,44 @@ mod tests {
             write_tool(&named, "");
             assert_eq!(find_tool(tool, &home, None), Some(named));
         }
+    }
+
+    #[test]
+    fn reads_the_release_an_ffmpeg_names() {
+        for (named, release) in [("8.0 Copyright", Some((8, 0))), ("n7.1.2-1ubuntu", Some((7, 1))), ("9.1", Some((9, 1))), ("10.0.1-essentials_build-www.gyan.dev", Some((10, 0))),
+            ("N-119999-gabcdef", None), ("2026-01-05-git-abc", None)] {
+            assert_eq!(release_of(&format!("ffmpeg version {named} (c) 2000-2026")), release, "{named}");
+        }
+        assert_eq!(release_of("zsh: killed"), None);
+    }
+
+    /// Homebrew's FFmpeg opens and exports videos, and draws no text. The editor couldn't do what Scarlet asks for then:
+    /// "Click Install FFmpeg", which showed only where there was none.
+    #[cfg(unix)]
+    #[test]
+    fn a_working_copy_that_leaves_something_out_says_what() {
+        let home = tempfile::tempdir().unwrap();
+        let ffmpeg = home.path().join("brew/ffmpeg");
+        let says = |release: &str, filter: &str| format!("case \"$*\" in *-filters*) echo 'ffmpeg version {release} Copyright' >&2; echo ' T.. {filter} V->V';; esac");
+        let ready = |can_install| FfmpegStatus { installed: true, can_install, incompatible: false, lacks: Vec::new() };
+        for (release, filter, leaves_out) in [("9.1", "scale", vec![Lack::Text]), ("8.0", "drawtext", vec![Lack::Photos]), ("8.0", "scale", vec![Lack::Text, Lack::Photos]), ("8.1", "drawtext", vec![])] {
+            write_tool(&ffmpeg, &says(release, filter));
+            let found = with_lacks(ready(true), Some(&ffmpeg));
+            // It works, so nothing waits for another.
+            assert!(found.installed);
+            assert_eq!(found.lacks, leaves_out, "{release} with {filter}");
+        }
+        write_tool(&ffmpeg, &says("8.0", "scale"));
+        assert_eq!(serde_json::to_value(with_lacks(ready(true), Some(&ffmpeg))).unwrap()["lacks"], serde_json::json!(["text", "photos"]));
+        // Where Scarlet has none to install, or it wouldn't be the one used.
+        assert_eq!(with_lacks(ready(false), Some(&ffmpeg)).lacks, vec![]);
+        assert_eq!(with_lacks(ready(true), None).lacks, vec![]);
+        // One that doesn't answer isn't held against it.
+        write_tool(&ffmpeg, "exit 1");
+        assert_eq!(lacks(&ffmpeg), vec![]);
+        let resources = cfg!(target_os = "linux").then(|| home.path().join(".local"));
+        for tool in ["ffmpeg", "ffprobe"] { write_tool(&install_dir(home.path()).join(tool), &says("8.0", "scale")); }
+        assert_eq!(status(home.path(), resources.as_deref()).lacks, vec![], "the editor's own copy in Scarlet's place is left alone");
     }
 
     #[cfg(unix)]
