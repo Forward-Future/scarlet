@@ -968,8 +968,9 @@ describe.skipIf(!hasChrome())("drawing a graphic", () => {
     } finally { watched.mockRestore(); }
     expect(started.length).toBeGreaterThan(1);
     const running = (pid: number) => { try { process.kill(pid, 0); return true; } catch { return false; } };
-    // Chrome's helpers end by themselves once it is gone, on a busy computer after a while.
-    await vi.waitFor(() => expect(started.filter(({ id }) => running(id)).map(({ id, type }) => `${type} ${id}`)).toEqual([]), { timeout: 30_000, interval: 200 });
+    // Chrome's helpers end by themselves once it is gone. During all the tests on GitHub's Windows computers that took up to
+    // 36 s (240 pages, 2026-12-19), and none stayed.
+    await vi.waitFor(() => expect(started.filter(({ id }) => running(id)).map(({ id, type }) => `${type} ${id}`)).toEqual([]), { timeout: 120_000, interval: 200 });
   });
 
   it("gives up on a page while its second Chrome is still starting, and closes that one too", async () => {
