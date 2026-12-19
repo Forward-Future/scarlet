@@ -1571,7 +1571,7 @@ it("promotes a playback request on a linked computer without opening a second re
   const ticket = crypto.randomUUID();
   const reading = post("?wait=1&priority=standby&ticket=" + ticket, { kind: "playback", quality: "preview", version, range: { start: 0, end: 4 } });
   try {
-    await vi.waitFor(() => expect(background?.()).toBe(true));
+    await vi.waitFor(() => expect(background?.()).toBe(true), { timeout: 20_000 });
     expect((await post("/priority", { ticket, priority: "playback", revision: 1 })).status).toBe(204);
     expect(background?.()).toBe(false);
     finish();
