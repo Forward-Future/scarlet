@@ -10,6 +10,11 @@ export function safeFileName(name: string, replacement = " "): string {
 const HIDDEN = /[\u007f-\u009f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069]/g;
 /** Names Windows keeps for devices, whatever extension follows them. */
 const DEVICE = /^(?:con|prn|aux|nul|(?:com|lpt)[0-9¹²³])(?=\s*(?:\.|$))/i;
+
+/** Whether `name` collides with a Windows reserved device name. */
+export function isWindowsReservedFileName(name: string): boolean {
+  return DEVICE.test(name);
+}
 /** The longest file name Linux takes, in UTF-8 bytes. Windows and macOS take at least as many characters. */
 const NAME_BYTES = 255;
 

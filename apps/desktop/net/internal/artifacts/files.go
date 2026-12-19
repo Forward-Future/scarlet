@@ -176,6 +176,9 @@ func prune(dir *os.Root, keep []string) error {
 
 // Run is a one-operation pipe. File bytes go through stdin/stdout, never argv.
 func Run(args []string, in io.Reader, out io.Writer) error {
+	if len(args) > 0 && args[0] == "headless" {
+		return runHeadless(args[1:], in, out)
+	}
 	if len(args) < 2 || !filepath.IsAbs(args[1]) {
 		return errors.New("invalid artifact operation")
 	}

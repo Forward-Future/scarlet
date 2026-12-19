@@ -25,12 +25,16 @@ function artifactName(workDir: string, root: string, input: string): string {
 // Node cannot anchor mkdir, open, rename and cleanup to directory handles on
 // every desktop. Use the same Go implementation in the app and standalone MCP.
 // Never fall back to a path-based operation or search the task's PATH.
-function run(operation: string[], data?: string | Uint8Array): Promise<Buffer<ArrayBuffer>> {
+export function confinedFileHelper(): { program: string; prefix: string[] } {
   const ext = process.platform === "win32" ? ".exe" : "";
-  const program = isSea()
-    ? join(dirname(process.execPath), "scarlet-net" + ext)
-    : fileURLToPath(new URL("../dist/scarlet-artifacts" + ext, import.meta.url));
-  const args = isSea() ? ["artifact", ...operation] : operation;
+  return isSea()
+    ? { program: join(dirname(process.execPath), "scarlet-net" + ext), prefix: ["artifact"] }
+    : { program: fileURLToPath(new URL("../dist/scarlet-artifacts" + ext, import.meta.url)), prefix: [] };
+}
+
+function run(operation: string[], data?: string | Uint8Array): Promise<Buffer<ArrayBuffer>> {
+  const { program, prefix } = confinedFileHelper();
+  const args = [...prefix, ...operation];
   return new Promise((resolve, reject) => {
     const child = spawn(program, args, {
       windowsHide: true,

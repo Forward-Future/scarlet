@@ -14,8 +14,9 @@ import { scarletRenderAdapter } from "../render/scarletRender.js";
 import type { outputFolder } from "../services/headlessOutput.js";
 import { storeVersion } from "../services/timeline.js";
 
-// The approved folder itself needs Linux or macOS, and headlessOutput.test.ts covers it there. This stands in for it
-// everywhere: one folder, no replacing, and a name taken before the render refuses that file.
+// headlessOutput.test.ts exercises the real approved-folder checks on Linux, macOS and Windows.
+// This stands in for it so the mix-loop tests stay fast and focused: one folder, no replacing,
+// and a name taken before the render refuses that file.
 vi.mock("../services/headlessOutput.js", async importOriginal => ({
   ...await importOriginal<object>(),
   async prepareHeadlessOutput({ root }: { root: string }, name: string) {
