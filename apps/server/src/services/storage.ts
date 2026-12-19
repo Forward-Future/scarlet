@@ -1,4 +1,4 @@
-import { lstatSync, readdirSync, renameSync, statfsSync, type Stats } from "node:fs";
+import { lstatSync, readdirSync, renameSync, statfsSync, type BigIntStats } from "node:fs";
 import { lstat, readdir, rm, statfs } from "node:fs/promises";
 import { basename, join } from "node:path";
 import { setImmediate as yieldToEditor } from "node:timers/promises";
@@ -94,10 +94,11 @@ export function beingCopied(ctx: Ctx, id: string): boolean {
       !!ctx.db.prepare("SELECT 1 FROM linked_outgoing WHERE project=?").get(id));
 }
 
-const lstatOf = (path: string) => lstat(path).catch((error: NodeJS.ErrnoException) => {
+const unlessGone = (error: NodeJS.ErrnoException) => {
   if (error.code === "ENOENT") return undefined;
   throw error;
-});
+};
+const lstatOf = (path: string) => lstat(path).catch(unlessGone);
 
 function diskFromStats(info: { bsize: number | bigint; bavail: number | bigint; blocks: number | bigint }): StorageDisk {
   const bsize = Number(info.bsize);
@@ -735,12 +736,12 @@ function pauseBudgetScan(ctx: Ctx) {
 }
 
 /** A playback render can be a hard link to a section. Only the last link releases its bytes. */
-function playbackBytes(info: Stats, links: Map<string, number>) {
-  if (info.nlink === 1 || !info.ino) return info.size;
+function playbackBytes(info: BigIntStats, links: Map<string, number>) {
+  if (info.nlink === 1n || !info.ino) return Number(info.size);
   const key = info.dev + ":" + info.ino;
-  const remaining = (links.get(key) ?? info.nlink) - 1;
+  const remaining = (links.get(key) ?? Number(info.nlink)) - 1;
   links.set(key, remaining);
-  return remaining === 0 ? info.size : 0;
+  return remaining === 0 ? Number(info.size) : 0;
 }
 
 /** Older recordings play this file directly. Without it the player can only try the original, which may not decode. */
@@ -750,7 +751,7 @@ function requiredPlaybackProxy(ctx: Ctx, id: string, name: string) {
 }
 
 /** Read recognized finished files only. Keep the working set to one folder, with bounded async disk reads. */
-async function playbackFiles(ctx: Ctx, id: string, folder: PlaybackFolder, nowMs: number, played: (info: Stats) => number, measure?: Map<string, number>) {
+async function playbackFiles(ctx: Ctx, id: string, folder: PlaybackFolder, nowMs: number, played: (info: BigIntStats) => number, measure?: Map<string, number>) {
   const dir = checkedSubdir(ctx, id, folder);
   if (!dir) return;
   const pattern = folder === "segments" ? segmentName : folder === "renders" ? renderFileName : proxyFileName;
@@ -781,11 +782,11 @@ async function playbackFiles(ctx: Ctx, id: string, folder: PlaybackFolder, nowMs
     await Promise.all(names.slice(i, i + CACHE_BATCH).map(async name => {
       if (previews && !previews.has(name)) return;
       if (folder === "proxies" && requiredPlaybackProxy(ctx, id, name)) return;
-      const info = await lstatOf(join(dir, name));
+      const info = await lstat(join(dir, name), { bigint: true }).catch(unlessGone);
       if (!info?.isFile() || !info.size) return;
       if (measure) bytes += playbackBytes(info, measure);
-      const used = Math.max(info.atimeMs, info.mtimeMs, played(info));
-      if (used <= cutoff && (!measure || !cold.length)) cold.push({ name, used, bytes: info.size });
+      const used = Math.max(Number(info.atimeMs), Number(info.mtimeMs), played(info));
+      if (used <= cutoff && (!measure || !cold.length)) cold.push({ name, used, bytes: Number(info.size) });
     }));
   }
   return { bytes, cold };
@@ -845,13 +846,13 @@ async function trimPlaybackCache(ctx: Ctx, projects: { id: string }[], nowMs: nu
           const src = join(dir, file.name);
           const dst = join(dir, CLAIMED + file.name);
           try {
-            const info = lstatSync(src);
-            if (!info.isFile() || info.size !== file.bytes || Math.max(info.atimeMs, info.mtimeMs, played(info)) > file.used) continue;
+            const info = lstatSync(src, { bigint: true });
+            if (!info.isFile() || Number(info.size) !== file.bytes || Math.max(Number(info.atimeMs), Number(info.mtimeMs), played(info)) > file.used) continue;
             renameSync(src, dst);
             paths.push(dst);
             const released = playbackBytes(info, links);
             needed -= released;
-            shared += info.size - released;
+            shared += file.bytes - released;
           } catch { /* Open on Windows, gone, or changed since the scan. */ }
         }
         return { paths, shared };
