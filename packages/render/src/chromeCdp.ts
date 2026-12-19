@@ -148,9 +148,6 @@ export interface CdpPage {
   dispose?: () => void;
 }
 
-/** How long a page's picture may take before Chrome is asked for it again, each time. */
-const PICTURE_WAITS_MS = [5_000, 10_000, 20_000, 40_000];
-
 /** How long a broken pipe waits for Chrome's exit to say why it broke. */
 const PIPE_EXIT_GRACE_MS = 1_000;
 
@@ -200,9 +197,8 @@ export class Browser {
       "--password-store=basic", "--use-mock-keychain",
       // Chrome puts off decoding a large picture marked decoding="async", and shows the page without it meanwhile.
       "--disable-checker-imaging",
-      // Nothing of a page goes to disk: its caches and storage were 60 small files each time, for a folder that is deleted
-      // right after. Windows let go of Chrome only when its virus scanner had read them, 5 s and more on a busy computer.
-      ...(/headless[-_]shell/i.test(chromeName(chrome)) ? ["--incognito"] : []),
+      // Not --incognito, though it spares a disk 60 small files a time: on Windows a page then never gave its picture now
+      // and then. 68 of 23,600 small graphics got stuck on GitHub's computers with it on 2026-12-19, and 0 of 5,500 without.
       ...extraArgs,
       "about:blank",
     ];
@@ -271,25 +267,6 @@ export class Browser {
       this.pending.set(id, { resolve, reject });
       (this.child.stdio[3] as Writable).write(JSON.stringify({ id, method, params, ...(sessionId && { sessionId }) }) + "\0");
     });
-  }
-
-  /**
-   * A page's picture. Now and then Chrome never sends one on Windows, while it and the page answer everything else: for
-   * 1 of 400 small graphics on GitHub's computers on 2026-12-19. So it is asked again after a while. A computer that is
-   * only slow still gets to finish the first: whichever comes first is taken.
-   */
-  async picture(params: Record<string, unknown>, sessionId: string, waits: readonly number[] = PICTURE_WAITS_MS): Promise<Buffer> {
-    const ask = () => this.send("Page.captureScreenshot", params, sessionId) as Promise<{ data: string }>;
-    const asked = [ask()];
-    let taken: { data: string } | undefined;
-    for (const ms of waits) {
-      let timer: ReturnType<typeof setTimeout> | undefined;
-      try { taken = await Promise.race([...asked, new Promise<undefined>(resolve => { timer = setTimeout(resolve, ms, undefined); })]); }
-      finally { clearTimeout(timer); }
-      if (taken) break;
-      asked.push(ask());
-    }
-    return Buffer.from((taken ?? await Promise.race(asked)).data, "base64");
   }
 
   on(listen: (m: CdpMessage) => void) {
@@ -484,12 +461,12 @@ export async function closePage(browser: Browser, page: CdpPage): Promise<void> 
 /** The page's own script failed. */
 export class PageError extends GraphicPageError {}
 
-/** Wait for what the page was asked, for as long as its limit allows. One that takes longer never answers, whatever it is asked next, so it is given up on. */
-async function answerOf<T>(browser: Browser, page: CdpPage, asked: () => Promise<T>): Promise<T> {
+/** Ask the page something, for as long as its limit allows. One that takes longer never answers, whatever it is asked next, so it is given up on. */
+export async function ask(browser: Browser, page: CdpPage, method: string, params: Record<string, unknown> = {}): Promise<Record<string, unknown>> {
   const { limit } = page;
   const timer = limit && setTimeout(() => browser.fail(new GraphicPageError(limit.message, page.problems)), limit.ms);
   try {
-    return await asked();
+    return await browser.send(method, params, page.sessionId);
   } catch (error) {
     // A page that crashes while its picture is taken only fails to give one. Asked anything more, it says it crashed.
     if (limit) await browser.send("Runtime.evaluate", { expression: "0" }, page.sessionId);
@@ -498,10 +475,6 @@ async function answerOf<T>(browser: Browser, page: CdpPage, asked: () => Promise
     clearTimeout(timer);
   }
 }
-
-/** Take the page's picture, within its limit. */
-export const takePicture = (browser: Browser, page: CdpPage, params: Record<string, unknown>): Promise<Buffer> =>
-  answerOf(browser, page, () => browser.picture(params, page.sessionId));
 
 /** Wait up to `ms` for every file the page is loading. False when that wasn't enough. */
 export async function filesArrive(browser: Browser, page: CdpPage, ms: number): Promise<boolean> {
@@ -522,7 +495,7 @@ export async function filesArrive(browser: Browser, page: CdpPage, ms: number): 
 }
 
 export async function evaluate<T>(browser: Browser, page: CdpPage, expression: string): Promise<T> {
-  const result = await answerOf(browser, page, () => browser.send("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true }, page.sessionId)) as {
+  const result = await ask(browser, page, "Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true }) as {
     result?: { value?: T }; exceptionDetails?: { text?: string; exception?: { description?: string } };
   };
   if (result.exceptionDetails) {

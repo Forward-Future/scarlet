@@ -1,10 +1,10 @@
 import { existsSync } from "node:fs";
-import fs, { mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
+import fs, { mkdtemp, rm, writeFile } from "node:fs/promises";
 import http from "node:http";
 import { syncBuiltinESMExports } from "node:module";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
-import { basename, join } from "node:path";
+import { join } from "node:path";
 import type { ChildProcess } from "node:child_process";
 import type { Readable } from "node:stream";
 import { afterEach, expect, it, vi } from "vitest";
@@ -111,23 +111,6 @@ it.skipIf(!hasChrome())("takes a web page whose picture, stylesheet or script ne
     expect(await look("/unstyled", 3000)).toEqual([true, "Read me", 10, true]);
     expect(await look("/deferred", 3000)).toEqual([true, "Read me", 10, true]);
     await expect(look("/unfinished", 500, AbortSignal.timeout(4000))).rejects.toThrow(/abort|timeout/i);
-  } finally {
-    await browser.close();
-    server.closeAllConnections();
-    await new Promise(resolve => server.close(resolve));
-  }
-});
-
-it.skipIf(!hasChrome() || !/headless[-_]shell/i.test(basename(findChrome())))("writes nothing of a page to disk, and lets the page save what it likes while it is open", async () => {
-  const server = http.createServer((_, res) => { res.writeHead(200, { "content-type": "text/html", "set-cookie": "biscuit=1" }); res.end("<!doctype html><p>Hi</p>"); });
-  await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
-  const browser = await Browser.launch(findChrome());
-  const { profile } = browser as unknown as { profile: string };
-  try {
-    const page = await openPage(browser, `http://127.0.0.1:${(server.address() as AddressInfo).port}`, { width: 64, height: 64, scale: 1 });
-    expect(await evaluate(browser, page, `(localStorage.setItem("note", "saved"), localStorage.getItem("note") + " " + document.cookie)`)).toBe("saved biscuit=1");
-    const files = (await readdir(profile, { recursive: true, withFileTypes: true })).filter(entry => entry.isFile()).map(entry => entry.name);
-    expect(files.filter(name => /cookies|\.log$|index|data_|\.db$|^LOCK$/i.test(name) && name !== "chrome_debug.log")).toEqual([]);
   } finally {
     await browser.close();
     server.closeAllConnections();

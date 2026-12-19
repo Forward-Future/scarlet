@@ -1183,13 +1183,14 @@ export async function renderChromeCaptions(opts: ChromeCaptionOptions): Promise<
     };
     const capture = async (box: PixelBox) => {
       const { browser, tab } = await open();
-      return answered(browser.picture({
+      const { data } = await answered(browser.send("Page.captureScreenshot", {
         format: "png",
         optimizeForSpeed: true,
         captureBeyondViewport: false,
         fromSurface: true,
         clip: { ...box, scale: 1 },
-      }, tab.page.sessionId));
+      }, tab.page.sessionId)) as { data: string };
+      return Buffer.from(data, "base64");
     };
     /** Where a caption is, in whole pixels. */
     const measure = async (item: VisibleCaption, spec: Spec) => {
