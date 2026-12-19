@@ -61,7 +61,7 @@ it("requires a separate export folder even for a client with the library token",
   expect((await save()).status).toBe(403);
 });
 
-describe.runIf(["linux", "darwin"].includes(process.platform))("with an approved output folder", () => {
+describe.runIf(["linux", "darwin", "win32"].includes(process.platform))("with an approved output folder", () => {
   it("refuses peers, tasks, editor sessions and query tokens before starting a render", async () => {
     const ctx = start("export");
     addTimeline();
@@ -107,17 +107,29 @@ describe.runIf(["linux", "darwin"].includes(process.platform))("with an approved
   it("saves several mixes through the same folder checks", async () => {
     const ctx = start("export");
     const version = addTimeline();
-    ctx.db.prepare("INSERT INTO cut_branches (project_id, name, head) VALUES (?, 'Shorts', ?), (?, 'link', ?)").run(id, version, id, version);
+    const outsideDir = join(root, "outside-dir");
+    mkdirSync(outsideDir);
+    symlinkSync(outsideDir, join(output, "Movie - junction.mp4"), "junction");
     const outside = join(root, "outside.mp4");
-    symlinkSync(outside, join(output, "Movie - link.mp4"));
+    let hasFileSymlink = false;
+    try {
+      symlinkSync(outside, join(output, "Movie - link.mp4"));
+      hasFileSymlink = true;
+    } catch (error) {
+      if (process.platform !== "win32" || (error as NodeJS.ErrnoException)?.code !== "EPERM" || process.env.CI) throw error;
+    }
+    ctx.db.prepare("INSERT INTO cut_branches (project_id, name, head) VALUES (?, 'Shorts', ?), (?, 'junction', ?)").run(id, version, id, version);
+    if (hasFileSymlink) ctx.db.prepare("INSERT INTO cut_branches (project_id, name, head) VALUES (?, 'link', ?)").run(id, version);
     const { files } = await (await save({}, { mixes: "all", name: "{project} - {mix}" })).json();
     expect(files).toMatchObject([
       { mix: "Shorts", out: "Movie - Shorts.mp4", version, renderId: expect.any(String) },
-      { mix: "link", out: "Movie - link.mp4", error: { message: expect.stringMatching(/already exists/i) } },
+      { mix: "junction", out: "Movie - junction.mp4", error: { message: expect.stringMatching(/already exists/i) } },
+      ...(hasFileSymlink ? [{ mix: "link", out: "Movie - link.mp4", error: { message: expect.stringMatching(/already exists/i) } }] : []),
       { mix: "main", out: "Movie - main.mp4", version, renderId: expect.any(String) },
     ]);
     expect(existsSync(outside)).toBe(false);
-    expect(readdirSync(output).sort()).toEqual(["Movie - Shorts.mp4", "Movie - link.mp4", "Movie - main.mp4"]);
+    expect(readdirSync(outsideDir)).toEqual([]);
+    expect(readdirSync(output).sort()).toEqual(["Movie - Shorts.mp4", "Movie - junction.mp4", ...(hasFileSymlink ? ["Movie - link.mp4"] : []), "Movie - main.mp4"]);
   });
 
   it("reports a late collision and preserves the file that won the race", async () => {

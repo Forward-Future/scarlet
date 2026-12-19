@@ -309,7 +309,12 @@ export function resumeImportsInBackground(ctx: Ctx, projectId?: string): void {
 
 export type IngestSource =
   | { type: "upload"; path: string; hash: string; importId?: string }
-  | { type: "path"; path: string; importId?: string; hash?: string; signal?: AbortSignal; verify?: (linkedPath?: string) => Promise<void> }
+  | {
+    type: "path"; path: string; importId?: string; hash?: string; signal?: AbortSignal;
+    verify?: (linkedPath?: string) => Promise<void>;
+    /** Copy directly from an already-open, verified handle without reopening `path` (Windows headless imports). */
+    checkedCopy?: { size: number; copyTo: (destination: string, signal: AbortSignal, checkSpace: (remaining: number) => Promise<void>) => Promise<void> };
+  }
   | { type: "url"; url: string; signal?: AbortSignal; importId?: string; revision?: DownloadRevision }
   | { type: "google-drive"; file: ResolvedGoogleDriveFile; importId: string; signal: AbortSignal; onProgress: (received: number) => void };
 
@@ -620,6 +625,26 @@ export async function ingestMedia(
         if (clientSignal?.aborted) throw cancelled();
         throw error;
       }
+    }
+  } else if (source.type === "path" && source.checkedCopy) {
+    if (!opts.name) name = basename(source.path);
+    const destination = join(mediaDir, mediaId + safeExt(name));
+    const { size, copyTo } = source.checkedCopy;
+    await copyOriginal(destination, signal, partial => copyTo(
+      partial,
+      signal,
+      remaining => assertDiskSpace(mediaDir, remaining + IMPORT_RESERVE_BYTES, "copy this recording", ctx.options.env),
+    ));
+    const { importId } = source;
+    if (importId && size > 0) {
+      let lastReport = -Infinity;
+      onBytesRead = (bytes) => {
+        const time = performance.now();
+        if (time - lastReport < 250 && bytes < size) return;
+        lastReport = time;
+        ctx.bus.publish({ type: "media.import.checking", projectId: project.id, importId, fraction: Math.min(1, bytes / size) });
+      };
+      onBytesRead(0);
     }
   } else if (source.type === "path") {
     const info = await stat(source.path).catch((error: NodeJS.ErrnoException) => {

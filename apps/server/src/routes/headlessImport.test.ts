@@ -1,12 +1,22 @@
-import { copyFileSync, linkSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { copyFileSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { createProject } from "@scarlet/timeline";
 import { createApp, type ScarletApp } from "../app.js";
 import { accessToken } from "../auth.js";
-import { importFolder, insideFolder } from "../headless.js";
+import { headlessImportFile, importFolder, insideFolder, openCheckedFile } from "../headless.js";
 import { ffmpeg } from "../render/ffmpeg.js";
+
+function tryFileSymlink(target: string, linkPath: string) {
+  try {
+    symlinkSync(target, linkPath);
+    return true;
+  } catch (error) {
+    if (process.platform === "win32" && (error as NodeJS.ErrnoException)?.code === "EPERM" && !process.env.CI) return false;
+    throw error;
+  }
+}
 
 // A headless engine has no editor to ask. The folder the operator named at startup is the only approval.
 let root: string, folder: string, outside: string, app: ScarletApp | undefined, project: string;
@@ -60,19 +70,51 @@ it("refuses a path outside the folder, a parent reference and every link that le
   expect((await add(outside)).status).toBe(403);
   // Written out, since join() would resolve the parent reference before the engine saw it.
   expect((await add(`${folder}/../elsewhere/Secret.wav`)).status).toBe(400);
-  if (process.platform !== "win32") {
-    symlinkSync(outside, join(folder, "link.wav"));
+  if (tryFileSymlink(outside, join(folder, "link.wav"))) {
     expect((await add(join(folder, "link.wav"))).status).toBe(403);
     // A link that stays inside is refused too: only the file's own name is approved.
     symlinkSync(join(folder, "Take 1.wav"), join(folder, "inner.wav"));
     expect((await add(join(folder, "inner.wav"))).status).toBe(403);
-    // A second name inside for a file that lives outside.
-    linkSync(outside, join(folder, "hard.wav"));
-    expect((await add(join(folder, "hard.wav"))).status).toBe(403);
   }
+  // A second name inside for a file that lives outside.
+  linkSync(outside, join(folder, "hard.wav"));
+  expect((await add(join(folder, "hard.wav"))).status).toBe(403);
   symlinkSync(join(root, "elsewhere"), join(folder, "redirect"), "junction");
   expect((await add(join(folder, "redirect", "Secret.wav"))).status).toBe(403);
+  mkdirSync(join(folder, "nested"));
+  copyFileSync(outside, join(folder, "nested", "Inside.wav"));
+  symlinkSync(join(folder, "nested"), join(folder, "inner-redirect"), "junction");
+  expect((await add(join(folder, "inner-redirect", "Inside.wav"))).status).toBe(403);
   expect(media()).toEqual([]);
+});
+
+it.runIf(process.platform === "win32")("pins the checked Windows import file by open handle and refuses swaps or replaced folders", async () => {
+  const canonical = importFolder(folder);
+  const clip = join(canonical, "Take 1.wav");
+  const original = readFileSync(clip);
+  const identity = await headlessImportFile({ importDir: canonical }, clip);
+  const opened = await openCheckedFile(clip, identity.info, canonical);
+  expect(opened && "copyTo" in opened).toBe(true);
+  if (!opened || !("copyTo" in opened)) return;
+  try {
+    // Replace the path with different contents while the verified handle is held open.
+    const moved = join(root, "moved-take.wav");
+    renameSync(clip, moved);
+    writeFileSync(clip, Buffer.from("swapped-after-open"));
+    const copied = join(root, "copied.wav");
+    await opened.copyTo(copied, new AbortController().signal, async () => {});
+    expect(readFileSync(copied)).toEqual(original);
+  } finally {
+    await opened.handle.close();
+  }
+  // Opening the swapped file with the earlier identity fails.
+  const stale = lstatSync(join(root, "moved-take.wav"), { bigint: true });
+  await expect(openCheckedFile(clip, stale, canonical)).rejects.toMatchObject({ status: 403 });
+  // Replacing the import folder itself with a junction after startup fails.
+  open(canonical);
+  renameSync(canonical, join(root, "approved-old"));
+  symlinkSync(join(root, "elsewhere"), canonical, "junction");
+  expect((await add(join(canonical, "Secret.wav"))).status).toBe(403);
 });
 
 it("takes a name inside the folder that only begins with two dots", async () => {

@@ -53,9 +53,14 @@ export async function importApprovedMedia(ctx: Ctx, project: Pick<Project, "id">
   const importing = (async () => {
     const transcription = await importTranscriptionPolicy(ctx);
     await verify();
-    const opened = copy ? await openCheckedFile(path, info) : undefined;
+    const opened = copy ? await openCheckedFile(path, info, ctx.options.headless?.importDir) : undefined;
     try {
-      return await ingestMedia(ctx, project, { type: "path", path: opened?.path ?? path, importId, verify, signal }, {
+      return await ingestMedia(ctx, project, {
+        type: "path",
+        path: opened && "path" in opened ? opened.path : path,
+        ...(opened && "copyTo" in opened && { checkedCopy: { size: opened.size, copyTo: opened.copyTo } }),
+        importId, verify, signal,
+      }, {
         transcription, folder, checkAttempt: check, hideSourcePath: true, uploadedBy, by,
         ...(copy && { forceLibraryCopy: true, name: basename(path) }),
       });
