@@ -911,7 +911,8 @@ mod tests {
                 while fs::read_dir(out.path()).unwrap().next().is_none() {}
                 if File::create_new(&dest).is_ok() {
                     std::thread::sleep(Duration::from_millis(100));
-                    fs::remove_file(&dest).unwrap();
+                    // Windows may refuse this too, while the export is trying the name.
+                    while fs::remove_file(&dest).is_err() { std::thread::sleep(Duration::from_millis(5)); }
                 }
             });
             watching.wait();
