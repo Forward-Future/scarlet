@@ -782,6 +782,9 @@ registerEffect("compressor", "audio", (p) => {
   ].join(":");
 });
 
+const limiterLimit = (p: Record<string, unknown>) =>
+  p.limit !== undefined ? clamp(num(p.limit, 0.89), 0.0625, 1) : clamp(dbToLinear(pick(p, ["limitDb"], -1)), 0.0625, 1);
+
 /**
  * limiter { limitDb (default -1) | limit (linear), attack ms, release ms }
  * The limiter looks ahead by its attack and plays the sound that much late: `latency` has it drop that lead and play
@@ -790,11 +793,15 @@ registerEffect("compressor", "audio", (p) => {
  * they are timed again by their count for the fades and levels that follow.
  */
 registerEffect("limiter", "audio", (p) => {
-  const limit = p.limit !== undefined ? clamp(num(p.limit, 0.89), 0.0625, 1) : clamp(dbToLinear(pick(p, ["limitDb"], -1)), 0.0625, 1);
+  const limit = limiterLimit(p);
   return [
     `alimiter=limit=${fnum(limit)}:attack=${fnum(clamp(pick(p, ["attack", "attackMs"], 5), 0.1, 80))}:release=${fnum(clamp(pick(p, ["release", "releaseMs"], 50), 1, 8000))}:level=false:latency=true`,
     "asetpts=STARTPTS+N/SR/TB",
   ];
+});
+
+const loudnormTarget = (p: Record<string, unknown>) => ({
+  i: clamp(pick(p, ["i", "I", "target"], -16), -70, -5), tp: clamp(pick(p, ["tp", "TP", "truePeak"], -1.5), -9, 0),
 });
 
 /**
@@ -806,8 +813,7 @@ registerEffect("limiter", "audio", (p) => {
  * left alone: one gain doesn't change a loudness range. Without a measurement it is FFmpeg's single pass, as it was.
  */
 registerEffect("loudnorm", "audio", (p, ctx) => {
-  const i = clamp(pick(p, ["i", "I", "target"], -16), -70, -5);
-  const tp = clamp(pick(p, ["tp", "TP", "truePeak"], -1.5), -9, 0);
+  const { i, tp } = loudnormTarget(p);
   const lra = clamp(pick(p, ["lra", "LRA"], 11), 1, 50);
   if (typeof p.measured !== "number" || !Number.isFinite(p.measured)) return `loudnorm=I=${fnum(i)}:TP=${fnum(tp)}:LRA=${fnum(lra)}`;
   // Silence (BS.1770 gates out everything under -70 LUFS) is left at its level.
@@ -821,6 +827,21 @@ registerEffect("loudnorm", "audio", (p, ctx) => {
     ...(sr ? [`aresample=${sr}`] : []),
   ];
 });
+
+/** The loudness and peak the effects on a whole mix aim for. A normalizer sets both; a limiter only ever lowers the peak. */
+export function soundTargets(effects: readonly Effect[]): { integratedLufs?: number; truePeakDbtp?: number } {
+  const targets: { integratedLufs?: number; truePeakDbtp?: number } = {};
+  for (const { type, params } of effects) {
+    if (type === "limiter") {
+      targets.truePeakDbtp = Math.min(targets.truePeakDbtp ?? 0, Math.round(200 * Math.log10(limiterLimit(params))) / 10);
+    }
+    if (type === "loudnorm") {
+      const { i, tp } = loudnormTarget(params);
+      Object.assign(targets, { integratedLufs: i, truePeakDbtp: tp });
+    }
+  }
+  return targets;
+}
 
 /** deesser { intensity | amount (0..1, default 0.5), max (0..1, default 0.5), frequency (0..1, default 0.5) } */
 registerEffect("deesser", "audio", (p) => {

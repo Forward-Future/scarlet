@@ -374,6 +374,14 @@ export function registerExportAndTaskTools(deps: ExportAndTaskToolsDeps) {
     },
   );
 
+  // Left out of Scarlet's own chat, where the editor exports one mix at a time and watches it.
+  if (deps.standalone) tool(
+    "export_report",
+    "Check finished video exports by measuring their files. Lists each mix with its latest export: duration, frames, size, black and frozen stretches, integrated LUFS and true peak, beside the mix's settings and whether each matches. Starts no export. If one says measuring, call again.",
+    { renderId: z.string().min(1).optional().describe("One export. Default every mix") },
+    async args => json(await client.exportReports(projectId, args)),
+  );
+
   // -- task events ----------------------------------------------------------
 
   tool(

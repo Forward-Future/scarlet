@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { beforeEach, expect, it, vi } from "vitest";
 import * as exec from "./exec.js";
 import { resolveFfmpeg, runCapture, spawnStats } from "./exec.js";
-import { UNLABELLED_SHEET, audition, contactSheet, packSheet, pictureActivity, qualityEvents, reviewWindow, sampleTimes, screenFrames, watchClip } from "./inspection.js";
+import { UNLABELLED_SHEET, audition, contactSheet, movieFaults, packSheet, pictureActivity, qualityEvents, reviewWindow, sampleTimes, screenFrames, watchClip } from "./inspection.js";
 import { soundPicture } from "./soundPicture.js";
 import { extractFrame } from "./frame.js";
 import { forgetCudaFormats, isStoredAsShown, storedAsShown } from "./probe.js";
@@ -295,6 +295,20 @@ it("spreads a sheet's frames evenly, and around scene changes and a point of int
   for (const focus of [50, -3]) expect(sampleTimes(10, 10, 4, [], focus)).toEqual(near([0, 2.475, 4.95, 9.9]));
   // A window too short to fill stops when no gap is wider than a frame and a half.
   expect(sampleTimes(0.2, 10, 6, [], 0.1)).toEqual(near([0, 0.1]));
+});
+
+it("reads a whole movie's frames, black and still pictures, including one that lasts to the end", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "scarlet-movie-"));
+  try {
+    const file = join(dir, "movie.mp4");
+    await runCapture(resolveFfmpeg(), ["-v", "error", "-f", "lavfi", "-i", "color=c=black:s=320x180:r=25:d=0.2", "-f", "lavfi", "-i", "testsrc2=s=320x180:r=25:d=1",
+      "-filter_complex", "[1:v]tpad=stop_mode=clone:stop_duration=1[moving];[0:v][moving]concat=n=2[v]",
+      "-map", "[v]", "-c:v", "libx264", "-qp", "0", "-pix_fmt", "yuv420p", file]);
+    const { frames, black, frozen } = await movieFaults(file, 2.2);
+    expect(frames).toBe(55);
+    expect(black).toEqual([{ start: 0, end: expect.closeTo(0.2, 2) }]);
+    expect(frozen).toEqual([{ start: expect.closeTo(1.16, 1), end: 2.2 }]);
+  } finally { await rm(dir, { recursive: true, force: true }); }
 });
 
 it("finds a black stretch, a frozen picture and a jump in level, on the clock the editor sees", async () => {

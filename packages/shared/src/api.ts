@@ -73,6 +73,7 @@
  *   GET    /renders/:renderId                            → { render: Render }
  *   GET    /renders/:renderId/file                       → bytes (mp4, range requests)
  *   GET    /projects/:id/renders?kind=&version=          → { renders: Render[], fullRenderKeys?: FullRenderKeys }
+ *   GET    /projects/:id/export-reports?renderId=&wait=  → { exports: ExportReport[] }  finished exports, measured; waits up to `wait` seconds
  *
  *  Agent tasks
  *   POST   /projects/:id/tasks      CreateTaskRequest    → { task: Task }     (queue work for an agent host)
@@ -378,6 +379,49 @@ export interface SoundLevels {
   hissDbfs: number | null;
   speechDbfs: number | null;
   snrDb: number | null;
+}
+
+/** Stretches of a finished file, in its own seconds: how many, how long together, and the longest of them in order. */
+export interface FileStretches {
+  count: number;
+  seconds: number;
+  longest: Array<[start: number, end: number]>;
+}
+
+/** What an exported file holds, or what the mix's settings ask of it. Silence and a mix with no loudness target read null. */
+export interface ExportFigures {
+  /** Of the picture, in seconds. An export of part of the video is asked for that part, at the size chosen for it. */
+  duration: number;
+  frames: number;
+  width: number;
+  height: number;
+  fps: number;
+  sampleRate: number | null;
+  audioChannels: number | null;
+  integratedLufs: number | null;
+  truePeakDbtp: number | null;
+}
+
+/** A finished video export beside the mix it came from. Measurements only: what to do about one is the reader's. */
+export interface ExportReport {
+  /** The mix this is an export of as it stands now. Null once the mix or its settings have changed. */
+  mix: string | null;
+  version: string | null;
+  /** `not_exported`: this mix has no finished export of its current version. `measuring`: ask again. */
+  state: "ready" | "measuring" | "not_exported" | "unavailable";
+  renderId?: string;
+  finishedAt?: string;
+  /** The part of the video exported, in timeline seconds. Left out for the whole video. */
+  range?: { start: number; end: number };
+  file?: ExportFigures;
+  settings?: ExportFigures;
+  /** Loudness counts within 1 LU, and a true peak at or under the limit. Left out where the mix sets no target. */
+  matches?: { duration: boolean; frames: boolean; size: boolean; fps: boolean; sound: boolean; integratedLufs?: boolean; truePeakDbtp?: boolean };
+  black?: FileStretches;
+  /** Pictures that hold still for 0.4 s or more, including black, stills and freeze frames the edit asked for. */
+  frozen?: FileStretches;
+  /** Why it couldn't be measured, or why its loudness couldn't. */
+  problem?: string;
 }
 
 /** Stream and container measurements read from a completed output on demand. */
