@@ -100,7 +100,7 @@ export const SHORTCUT_ACTIONS: ShortcutAction[] = [
   { id: "stepFrameBack", group: "playback", what: "Back 1 frame", where: "Preview", scope: "workspace" },
   { id: "stepFrameForward", group: "playback", what: "Forward 1 frame", where: "Preview", scope: "workspace" },
   { id: "speedUp", group: "playback", what: "Faster playback", detail: "From pause, plays at 1×; then fast speed, +0.5× each press up to 3×", where: "Preview", scope: "workspace" },
-  { id: "speedDown", group: "playback", what: "Slower playback", detail: "3× down to 0.5×", where: "Preview", scope: "workspace" },
+  { id: "speedDown", group: "playback", what: "Slower playback", detail: "3× down to 0.25×", where: "Preview", scope: "workspace" },
 
   // While typing in chat
   { id: "chatSend", group: "chat", what: "Send message", where: "Chat box", scope: "chat" },
