@@ -40,7 +40,7 @@ import {
 import { FULL_TIMELINE_DEFAULTS, fullTimelinePage, round3, summarizeTimelinePage } from "./analysis.js";
 import { BriefPicturesInput } from "./brief-pictures.js";
 import { joinAudio } from "./dialogue-join.js";
-import { editReasonInput, makeIntentInput, reviewGroupInput, timelineEditsInput } from "./mcp-schema.js";
+import { clipEditsInput, editReasonInput, makeIntentInput, reviewGroupInput, unreadFields } from "./mcp-schema.js";
 import { EDGES_IN_SOUND, type MediaSession, type SoundingEdge } from "./media-session.js";
 import type { SessionErrorHelpers } from "./media-state.js";
 import type { FrameAdjustment, ProposePipeline } from "./propose-pipeline.js";
@@ -48,7 +48,8 @@ import { InsetFraming, InsetPresenter, syncPictureOps } from "./sync-layout.js";
 import { sourceRangeToTimeline, sourceToTimeline, timelineWords } from "./timeline-perception.js";
 import { expandDips, type DipReport } from "./music-dips.js";
 import { proposalGrades, videoSources } from "./grade-patch.js";
-import { DOUBLED_SOUND, doubledSoundText, FAST_RELEASE, fastReleases, introducedStretchedGraphics, layeredSoundFound, OPS_DOC, STRETCHED_GRAPHIC, stretchedGraphicText, validateOps } from "./timeline-validation.js";
+import { DOUBLED_SOUND, doubledSoundText, FAST_RELEASE, fastReleases, introducedStretchedGraphics, layeredSoundFound, OPS_DOC, STRETCHED_GRAPHIC, stretchedGraphicText, unreadOpFields, validateOps } from "./timeline-validation.js";
+import { atWordsReport, clipRanges, placeOnWords, type PlacedOnWord } from "./word-placement.js";
 import { errorText, formatZodError, json, text, type ToolRegistrar } from "./tool-result.js";
 import type { SnappedEdge } from "./framing.js";
 import { computeFramingPlan, emptySideShiftError, findEmptySideShifts, FramingSpecSchema } from "./framing-plan.js";
@@ -80,7 +81,7 @@ export function registerTimelineTools(deps: TimelineToolsDeps) {
   const {
     getProject, getHeader, getTimeline, peekTimeline, cutAnchor, baseTimeline,
     headTimelineOrNull, transcriptWords, measureTimelinesInOrder,
-    edgesInSound, edgeInSoundText,
+    edgesInSound, edgeInSoundText, planSources,
   } = session;
   const { without, withoutUnlessPreparing, withoutOnce, unavailableOnce } = errors;
   const { ripplesOnFrames, recordingAreas, propose, presetInsetOver, presetInsetText } = proposePipeline;
@@ -197,7 +198,7 @@ ${OPS_DOC}`,
       withoutVisual: z.boolean().optional().describe("Save `framing` side-shifts (`align: \"left\" | \"right\"`) with nothing beside the speaker. Your skill or the editor's words say when an off-center framing over empty space is wanted."),
       intent: intentInput,
       reviewGroup: reviewGroupInput,
-      timelineEdits: timelineEditsInput,
+      timelineEdits: clipEditsInput,
       ...(!taskId && { autoApprove: z.boolean().optional().describe("Apply a standalone edit authored directly by the editor") }),
       skipRender: z.boolean().optional().describe("Skip before/after renders (metadata-only changes like markers)"),
       withdraws: z.array(z.string()).max(20).optional().describe("Change ids of this request's own suggestions or alternatives, still waiting for the editor, that this one replaces, such as a draft; they leave the review when this one is saved."),
@@ -249,7 +250,7 @@ ${OPS_DOC}`,
       }
       if (range && (typeof pictureLayout === "object" || !before || !ops?.length || ops.some(o => o.op !== "rippleDelete" || o.trackIds)))
         throw new Error("A bounded ripple edit takes only rippleDelete ops across all tracks on the existing timeline.");
-      const body: ProposeChangeRequest = { description, reason, noteIds, intent, reviewGroup, autoApprove: !taskId && autoApprove === true ? true : undefined, timelineEdits, skipRender,
+      const body: ProposeChangeRequest = { description, reason, noteIds, intent, reviewGroup, autoApprove: !taskId && autoApprove === true ? true : undefined, skipRender,
         ...(withdraws?.length && { withdraws }) };
       const frameChanges: FrameAdjustment[] = [];
       let cutEdits: CutEditPlaced[] = [];
@@ -257,6 +258,9 @@ ${OPS_DOC}`,
       const inset = typeof pictureLayout === "object" ? pictureLayout : undefined;
       let insetNote: string | undefined;
       let dips: DipReport[] = [];
+      let unread: string[] = [];
+      let onWords: PlacedOnWord[] = [];
+      let final: Timeline;
       const framingSnappedEdges: SnappedEdge[] = [];
       const applyBundledFraming = async (cur: Timeline): Promise<{ timeline: Timeline; ops: TimelineOp[] }> => {
         if (!framing) return { timeline: cur, ops: [] };
@@ -302,6 +306,12 @@ ${OPS_DOC}`,
         // must stay byte-for-byte intact, including controls that were never set.
         const checked = validateOps(ops, { preserveEffects: !!batch });
         if (!checked.ok) return errorText(checked.error);
+        unread = unreadOpFields(ops, checked.ops);
+        if (checked.ops.some(op => "atWord" in op && op.atWord)) {
+          const { project } = await getProject();
+          ({ ops: checked.ops, placed: onWords } = await placeOnWords(checked.ops, before ?? emptyTimeline(projectId),
+            { fps: project.settings.fps, media: project.media, sources: planSources }));
+        }
         const expanded = await expandDips(checked.ops, before ?? emptyTimeline(projectId), speechOn);
         dips = expanded.dips;
         const v: { ops: ProposedOp[] } = { ops: expanded.ops };
@@ -410,21 +420,27 @@ ${OPS_DOC}`,
             body.framedVisualId = visual.clip.id;
           }
           body.ops = [...body.ops, ...framed.ops];
+          cur = framed.timeline;
         }
+        final = cur;
       } else {
         const parsed = WritableTimeline.safeParse({ ...timeline, projectId, version: (timeline as { version?: string })?.version ?? "draft" });
         if (!parsed.success) {
           return errorText(`Invalid timeline:\n${formatZodError(parsed.error)}`);
         }
         body.timeline = parsed.data;
+        unread = unreadFields(timeline, parsed.data, "timeline");
         await refuseClipIssues(parsed.data);
         await refuseEdgesInSound(before, parsed.data);
         if (inset) body.timeline = applyOps(parsed.data, syncPictureOps((await getProject()).project, parsed.data, await insetLayout(parsed.data)));
         if (framing) body.timeline = (await applyBundledFraming(body.timeline)).timeline;
+        final = body.timeline;
       }
+      if (timelineEdits && !body.timelineEdits) body.timelineEdits = clipRanges(timelineEdits, final);
       const result = await propose(body, before, frameChanges, { briefPictures });
       const fast = result.isError ? [] : fastReleases(ops ?? timeline);
-      const notes = [insetNote, fast.length ? `${FAST_RELEASE}: ${JSON.stringify(fast)}` : undefined,
+      const notes = [insetNote, unread.length ? `Not used, since Scarlet has no such field: ${unread.join(", ")}.` : undefined, fast.length ? `${FAST_RELEASE}: ${JSON.stringify(fast)}` : undefined,
+        onWords.length ? `atWords: ${JSON.stringify(atWordsReport(onWords, final))}` : undefined,
         dips.length ? `musicDips: ${JSON.stringify(dips)}` : undefined,
         framingSnappedEdges.length ? `framingSnappedEdges: ${JSON.stringify(framingSnappedEdges)}` : undefined,
         cutEdits.length ? `cutEdits: ${JSON.stringify(cutEdits.map(e => ({ op: e.op, at: round3(e.at), shift: round3(e.shift), ...(e.restored && { restored: true }), range: { start: round3(e.range.start), end: round3(e.range.end) } })))}` : undefined,
