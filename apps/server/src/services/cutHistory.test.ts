@@ -2,7 +2,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { buildThreads, threadTimeline } from "@scarlet/shared";
 import { applyOps, clipEnd, createProject, crossfadeJoins, emptyTimeline, expandCutEdits, makeMediaClip, makeTrack, splitJoinOps, SOUND_EFFECTS, timelineDuration, timelineFromKeepRanges, type Change, type Clip, type MediaClip, type Project, type Timeline, type TimelineOp, type Track } from "@scarlet/timeline";
 import { createApp, type ScarletApp } from "../app.js";
@@ -16,12 +16,17 @@ let dataDir: string;
 let app: ScarletApp;
 let project: Project;
 
-beforeEach(async () => {
+// One library for all of them, each with a project of its own: opening one takes Windows seconds.
+beforeAll(async () => {
   dataDir = await mkdtemp(join(tmpdir(), "scarlet-cut-history-"));
   app = createApp({ dataDir, env: {}, log: () => {} });
-  project = app.ctx.repos.projects.insert(createProject("Long interview"));
 });
+beforeEach(() => { project = app.ctx.repos.projects.insert(createProject("Long interview")); });
 afterEach(async () => {
+  while (app.ctx.pending.size) await Promise.allSettled(app.ctx.pending);
+  app.ctx.repos.projects.remove(project.id);
+});
+afterAll(async () => {
   await app.ctx.close();
   await rm(dataDir, { recursive: true, force: true });
 });

@@ -141,7 +141,11 @@ class DesktopPermissionsTest < Minitest::Test
     assert_includes mac_full, "pnpm -r --filter '!@scarlet/web' --filter '!@scarlet/server' test"
     shard = @ci.fetch("windows-engine-shard")
     assert_equal "windows-latest", shard.fetch("runs-on")
-    assert_equal [1, 2, 3], shard.dig("strategy", "matrix", "shard")
+    assert_equal [1, 2, 3, 4], shard.dig("strategy", "matrix", "shard")
+    # Every part runs, and no test falls between them.
+    count = shard.dig("strategy", "matrix", "shard").length
+    assert_equal "Windows engine (${{ matrix.shard }}/#{count})", shard.fetch("name")
+    assert_equal 1, shard.fetch("steps").count { |step| step["run"].to_s.include?("--shard=${{ matrix.shard }}/#{count} ") }
     summary = @ci.fetch("windows-engine")
     assert_equal "Build and test (Windows engine)", summary.fetch("name")
     assert_equal ["windows-engine-shard"], summary.fetch("needs")

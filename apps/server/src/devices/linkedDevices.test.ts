@@ -12,7 +12,8 @@ import { AgentId, DEFAULT_TASK_MODELS, Render, REVIEW_TASK_ID, ScarletClient, St
 import { mediaFilePath } from "@scarlet/render";
 import { createProject, timelineFromKeepRanges } from "@scarlet/timeline";
 import { WebSocket } from "ws";
-import { afterEach, expect, it, onTestFailed, vi } from "vitest";
+import { afterEach, expect, it as vitestIt, onTestFailed, vi } from "vitest";
+import { partedIt } from "../../../../test/parts";
 import { createApp } from "../app.js";
 import type { Ctx } from "../context.js";
 import { ensureGraphics, openDb } from "../db.js";
@@ -59,6 +60,9 @@ vi.mock("node:fs/promises", async real => {
   };
   return { ...fs, link: onOneDisk(fs.link), rename: onOneDisk(fs.rename) };
 });
+
+/** A full run spreads this file's tests over linkedDevices.part*.test.ts. */
+const it = partedIt(vitestIt);
 
 const clean:Array<()=>Promise<void>>=[];
 afterEach(async()=>{vi.restoreAllMocks(); otherDisk.videoFolder = false; for(const f of clean.splice(0).reverse()) await f();});
