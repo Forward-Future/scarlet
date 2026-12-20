@@ -1,4 +1,4 @@
-import { taskCapabilities, canHear, inspectSelectedModels, isHandOff, isLearnFromVideo, isProjectEditTask, workspaceCapabilities, WATCH_SECONDS, WATCH_SLOWEST, watchPlays, type AgentId, type Listener, type ListenResult, type Task, type WatchResult } from "@scarlet/shared";
+import { taskCapabilities, canHear, inspectSelectedModels, isHandOff, isLearnFromVideo, isProjectEditTask, mediaModelKey, parseModelSetting, workspaceCapabilities, WATCH_SECONDS, WATCH_SLOWEST, watchPlays, type AgentId, type Listener, type ListenResult, type Task, type WatchResult } from "@scarlet/shared";
 import { mergeRanges, timelineDuration } from "@scarlet/timeline";
 import type { Ctx } from "../context.js";
 import { badRequest } from "../errors.js";
@@ -182,7 +182,7 @@ export async function listenFor(ctx: Ctx, askerId: string, ask: ListenAsk, waitM
   const listener = listenerFor(ctx, asker);
   if (!listener) {
     const reason = helperUnavailableReason(ctx, asker, "hearing");
-    if (ctx.settings().listening !== "off") recordHelperUnavailable(ctx, asker, "hearing", reason);
+    if (parseModelSetting(mediaModelKey(ctx.settings().listening ?? "auto"))) recordHelperUnavailable(ctx, asker, "hearing", reason);
     return { state: "unavailable", reason };
   }
   const attempts = runAttemptIds(asker.projectId, runRoot(asker));
@@ -338,7 +338,7 @@ export async function watchFor(ctx: Ctx, askerId: string, ask: WatchAsk, waitMs:
   const watcher = watcherFor(ctx, asker);
   if (!watcher) {
     const reason = helperUnavailableReason(ctx, asker, "vision");
-    if (ctx.settings().watching !== "off") recordHelperUnavailable(ctx, asker, "vision", reason);
+    if (parseModelSetting(mediaModelKey(ctx.settings().watching ?? "auto"))) recordHelperUnavailable(ctx, asker, "vision", reason);
     return { state: "unavailable", reason };
   }
   const attempts = runAttemptIds(asker.projectId, runRoot(asker));

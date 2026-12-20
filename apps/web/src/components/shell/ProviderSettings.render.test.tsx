@@ -141,6 +141,7 @@ it("lets you sign in to a disconnected provider or switch accounts right from Pr
   expect(row("claude").textContent).toContain("Max subscription");
   expect(button(row(first), "Switch account")).toBeDefined();
   expect(row("codex").textContent).toContain("Not signed in");
+  expect(row("codex").querySelector(".bg-warn, .text-warn")).toBeNull();
   expect(button(row("codex"), "Sign in with ChatGPT")).toBeDefined();
   expect(row("gemini").textContent).toContain("Not installed on this computer");
   expect(button(row("gemini"), "Install Gemini")).toBeDefined();

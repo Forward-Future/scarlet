@@ -3157,7 +3157,7 @@ it("offers to raise the selected assistant’s limit only while it is full, with
   expect(hint()).toBeNull();
 });
 
-it("shows a model status notice, blocks silent send when explicit Vision is signed out, and lets the editor continue without Vision", async () => {
+it("hides the banner above the box, still blocks silent send when explicit Vision is signed out, and lets the editor continue without Vision", async () => {
   const studioId = "2f1b15a7-5282-4989-9b16-2fb18f7114c5";
   const oldHosts = useHostsStore.getState();
   localStorage.setItem("scarlet.device." + studioId, "Mac Studio");
@@ -3179,11 +3179,7 @@ it("shows a model status notice, blocks silent send when explicit Vision is sign
   useProjectStore.setState({ current: { ...current, project: { ...project, chatModel: { agent: "claude", model: "claude-opus-4-6" } } } });
   try {
     await show();
-    const notice = container.querySelector(".composer-model-notice")!;
-    expect(notice).not.toBeNull();
-    expect(notice.textContent).toContain("Gemini is signed out on Mac Studio");
-    expect(notice.textContent).toContain("Vision");
-    expect(notice.querySelector(".composer-model-notice-action")).toBeNull();
+    expect(container.querySelector(".composer-model-notice")).toBeNull();
 
     // Trying to send does NOT silently send without Vision.
     await type("Watch the screen recording and tighten it");
@@ -3207,6 +3203,33 @@ it("shows a model status notice, blocks silent send when explicit Vision is sign
     localStorage.removeItem("scarlet.device." + studioId);
     useHostsStore.setState(oldHosts, true);
   }
+});
+
+it("stays quiet above the box and lets sends proceed when an installed provider is signed out on automatic helpers", async () => {
+  const oldHosts = useHostsStore.getState();
+  onTestFinished(() => useHostsStore.setState(oldHosts, true));
+  useHostsStore.setState({
+    hosts: [{
+      ...db.hosts[0]!,
+      online: true,
+      agents: [
+        { id: "claude", installed: true, loggedIn: true, models: ["claude-opus-4-6"] },
+        { id: "gemini", installed: true, loggedIn: false, models: [] },
+      ],
+    }],
+    modelSettings: { watching: "auto", listening: "auto", taskModels: [] },
+    status: "ready",
+  });
+  useProjectStore.setState({ current: { ...current, project: { ...project, chatModel: { agent: "claude", model: "claude-opus-4-6" } } } });
+  await show();
+  expect(container.querySelector(".composer-model-notice")).toBeNull();
+  expect(container.querySelector(".composer-dock")?.textContent).not.toContain("signed out");
+  await type("Trim the pauses");
+  await submit();
+  expect(container.querySelector('[role="alert"]')).toBeNull();
+  expect(useProjectStore.getState().createTask).toHaveBeenCalledWith(PRJ, expect.objectContaining({
+    instruction: "Trim the pauses",
+  }));
 });
 
 it("keeps later attachments for the next message while Send waits for an upload", async () => {
@@ -3335,8 +3358,8 @@ it("shows one explanation per missing model, clears it after a switch and keeps 
   await show({ modelPicker: false });
   await type("Keep the last take");
   const box = () => container.querySelector(".composer-dock")!.textContent!;
-  expect(box().match(/missing/g)).toHaveLength(1);
-  expect(box()).toMatch(/Vision.*Hearing/);
+  expect(container.querySelector(".composer-model-notice")).toBeNull();
+  expect(box()).not.toContain("missing");
   await submit();
   expect(box().match(/missing/g)).toHaveLength(1);
   expect(box().match(/Linked device/g)).toHaveLength(1);

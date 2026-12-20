@@ -7,6 +7,8 @@ import {
   inspectSelectedModels,
   isHandOff,
   isProjectEditTask,
+  mediaModelKey,
+  parseModelSetting,
   type AgentId,
   type GenerateImageReferenceInput,
   type GenerateImageRequest,
@@ -235,7 +237,7 @@ export async function generateImageFor(
     generator = imageGeneratorFor(ctx, asker);
     if (!generator) {
       const reason = imageGeneratorUnavailableReason(ctx, asker);
-      if (ctx.settings().imageGeneration !== "off") recordHelperUnavailable(ctx, asker, "imageGeneration", reason);
+      if (parseModelSetting(mediaModelKey(ctx.settings().imageGeneration ?? "auto"))) recordHelperUnavailable(ctx, asker, "imageGeneration", reason);
       return { state: "unavailable", reason };
     }
 

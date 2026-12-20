@@ -365,7 +365,7 @@ it("shows live monochrome Synced (and amber Out of sync) on library styles for r
   expect(el.querySelector(".project-info-menu .sync-status")).toBeNull();
 });
 
-it("shows an amber dot and Providers row when a provider is signed out on a linked computer", async () => {
+it("keeps unused signed-out providers muted on a linked computer and warns only when a selected model is affected", async () => {
   const studioId = "22222222-2222-4222-8222-222222222222";
   const oldHosts = useHostsStore.getState();
   mocks.activeDevice = studioId;
@@ -393,18 +393,25 @@ it("shows an amber dot and Providers row when a provider is signed out on a link
   });
   try {
     await act(async () => { root.render(<ProjectInfoPill />); });
-    expect(el.querySelector(".project-info-dot.is-warn")).not.toBeNull();
+    expect(el.querySelector(".project-info-dot.is-warn")).toBeNull();
     await click(el.querySelector(".project-info-trigger")!);
     const rows = [...el.querySelectorAll(".project-info-kv-row")];
     const providersRow = rows.find(r => r.querySelector("dt")?.textContent === "Providers");
     const hosts = useHostsStore.getState().hosts;
     const signedOut = hosts[0]!.agents.find(a => !a.loggedIn)!;
     expect(providersRow?.querySelector("dd")?.textContent).toBe(`${AGENT_LABEL[signedOut.id]} signed out`);
+    expect(providersRow?.querySelector(".text-warn")).toBeNull();
+    expect(providersRow?.querySelector(".text-muted")).not.toBeNull();
     expect(providersRow?.querySelector("button, a")).toBeNull();
     expect(providersRow?.classList.contains("is-style-link")).toBe(false);
 
+    await act(() => useHostsStore.setState({ modelSettings: { watching: "gemini:sample-model", listening: "auto", taskModels: [] } }));
+    expect(el.querySelector(".project-info-dot.is-warn")).not.toBeNull();
+    expect(el.querySelector("[data-project-info-providers] .text-warn")).not.toBeNull();
+
     await act(() => useHostsStore.setState({
       hosts: hosts.map(h => ({ ...h, agents: h.agents.filter(a => a.loggedIn) })),
+      modelSettings: null,
     }));
     expect(el.querySelector(".project-info-dot.is-warn")).toBeNull();
     expect(el.querySelector("[data-project-info-providers]")).toBeNull();
