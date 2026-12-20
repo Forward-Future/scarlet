@@ -43,7 +43,7 @@ import {
 import { BriefPicturesInput, type RecordingCut } from "./brief-pictures.js";
 import { CAMERA_MOTION_NEXT, newCameraMotions } from "./camera-motion.js";
 import { parseSubRip } from "./subrip.js";
-import { firstCutRanges, KeepsNeedRevision } from "./first-cut-ranges.js";
+import { firstCutRanges, KeepsNeedRevision, type FirstCutKeep } from "./first-cut-ranges.js";
 import { cornerOf, CORNERS, coverOnText, frameShown, boxInCorner, type Box } from "./framing.js";
 import { computeFramingPlan, emptySideShiftError, findEmptySideShifts, FramingEntrySchema, framingsThatHold } from "./framing-plan.js";
 import { moveCrossesScreenChange } from "./framing-report.js";
@@ -75,6 +75,9 @@ export interface TimelineGenerateToolsDeps {
   proposePipeline: ProposePipeline;
   useStagedCut(): Promise<Error | undefined>;
 }
+
+/** What a refused first cut is answered with: 121 keeps were sent again whole for nine of them, three times (2026-12-19). */
+const FIX_NEXT = "Send the corrected ones alone in `fix`, by number: every other keep stands as sent.";
 
 export function registerTimelineGenerateTools(deps: TimelineGenerateToolsDeps) {
   const { tool, client, projectId, taskId, task, caps, session, errors, proposePipeline, useStagedCut } = deps;
@@ -285,20 +288,25 @@ export function registerTimelineGenerateTools(deps: TimelineGenerateToolsDeps) {
     },
   );
 
+  // What the last refused first cut asked, so its correction sends only the keeps that change.
+  let refusedCut: { keep: FirstCutKeep[]; rest: object } | undefined;
+  /** What a keep still has to say, or nothing. */
+  const keepNeeds = (r: FirstCutKeep) => (r.fromWord ?? r.start) === undefined ? "where it starts (fromWord or start)" : (r.toWord ?? r.end) === undefined ? "where it ends (toWord or end)" : undefined;
+  const KeepInput = z.object({
+    fromWord: z.number().int().nonnegative().optional(), toWord: z.number().int().nonnegative().optional(),
+    start: z.number().finite().nonnegative().optional(), end: z.number().finite().nonnegative().optional(), label: z.string().optional(),
+  });
+
   tool(
     "timeline_first_cut",
     "Replace the timeline with SOURCE keeps (for assembly, syncing, or reordering; on an assembled recording, cut dialogue with dialogue_apply_cuts instead). For dialogue, {fromWord,toWord} keeps those inclusive transcript_get word indices and places their edges in measured quiet. Split adjacent words into separate keeps to tighten their pause to `leave`. For picture, reordered jumps, or a boundary that needs review, supply exact source seconds as start/end on the affected keeps. {start,end} alone keeps an exact passage. The first and last source words keep the recording head and tail unless you give those handles. With synced A1 audio or audible layer sound, word indices belong to the recording that is heard. `layer` adds a second recording of the same event (a camera beside a screen capture) on a video track above V1, in sync at the offset audio_sync measured with mediaId as the reference: each keep range plays the same moment of both, wherever the layer has footage, as an inset placed on the presenter where `faces` finds one face: `presenter` sets its corner, how much of them it shows, its shape, size and rounded corners (bottom right, head and shoulders, a quarter of the video when omitted), or `framing` sets its transform outright. One recording is heard: mediaId's, or the layer's with `sound`. `audioMediaId` places a separate audio recording on A1 with the same ranges and mutes the video clips; use it only when it shares mediaId's timebase. `crossfade` adds that many seconds of audio fade in/out on each clip. For centered audio joins, leave crossfade unset. After the assembly is applied, timeline_get returns its clip IDs for timeline_crossfade_audio, which keeps this assembly separately reviewable. Each keep edge is measured on the recording that is heard: one that would leave a piece of a sound playing moves onto the quiet that ends it, 0.12 s away at most, and comes back in `movedEdges`; one inside a sounding word saves nothing and is named with what was measured.",
     {
       intent: intentInput,
       mediaId: z.string().describe("Video (or audio-only) media to cut from"),
-      keep: z
-        .array(z.object({
-          fromWord: z.number().int().nonnegative().optional(), toWord: z.number().int().nonnegative().optional(),
-          start: z.number().finite().nonnegative().optional(), end: z.number().finite().nonnegative().optional(), label: z.string().optional(),
-        }).refine(r => r.fromWord !== undefined || r.toWord !== undefined ? r.fromWord !== undefined && r.toWord !== undefined
-          : r.start !== undefined && r.end !== undefined, "Give both kept word indices, or both source seconds."))
-        .min(1)
-        .describe("Ordered keeps from the same source. start/end on an indexed keep fix just those source handles."),
+      keep: z.array(KeepInput).min(1).optional()
+        .describe("Ordered keeps from the same source, each with where it starts (fromWord, start) and where it ends (toWord, end). start/end on an indexed keep fix just those source handles."),
+      fix: z.array(KeepInput.extend({ keep: z.number().int().nonnegative().describe("Which keep of the refused call, from 0") })).min(1).optional()
+        .describe("After a refusal, in place of `keep`: only the keeps that change, each whole. The refused call's other keeps stand, and so does any setting this call leaves out."),
       layer: z.object({
         mediaId: z.string().describe("The second video recording"),
         offset: z.number().finite().describe("Seconds it starts after mediaId (negative = earlier): audio_sync's offset with mediaId as referenceId"),
@@ -314,7 +322,19 @@ export function registerTimelineGenerateTools(deps: TimelineGenerateToolsDeps) {
       reason: editReasonInput,
       noteIds: z.array(z.string()).optional(),
     },
-    async ({ intent, mediaId, keep, layer, audioMediaId, crossfade, pace, leave, description, reason, noteIds }) => {
+    async ({ intent, mediaId, keep: given, fix, description, reason, noteIds, ...set }) => {
+      if (!given === !fix) throw new Error("Give the keeps in `keep`, or in `fix` the ones that change in a first cut that was refused.");
+      const was = fix && refusedCut;
+      if (fix && !was) throw new Error("No first cut was refused in this run, so there is nothing to fix. Give every keep in `keep`.");
+      const beyond = was && fix.find(f => f.keep >= was.keep.length);
+      if (beyond) throw new Error(`The refused first cut has keeps 0–${was.keep.length - 1}, not ${beyond.keep}. To add or take out a keep, give them all in \`keep\`.`);
+      const changed = new Map(fix?.map(({ keep: at, ...r }) => [at, r]));
+      const keep: FirstCutKeep[] = given ?? was!.keep.map((r, i) => changed.get(i) ?? r);
+      const settings: typeof set = { ...was?.rest, ...Object.fromEntries(Object.entries(set).filter(([, v]) => v !== undefined)) };
+      const { layer, audioMediaId, crossfade, pace, leave } = settings;
+      refusedCut = { keep, rest: settings };
+      const unsaid = keep.flatMap((r, i) => { const needs = keepNeeds(r); return needs ? [`keep[${i}] doesn't say ${needs}.`] : []; });
+      if (unsaid.length) throw new Error(`${unsaid.join("\n")}\nNothing was saved. ${FIX_NEXT}`);
       const detail = session.lastTimeline ? { ...await getProject(), timeline: session.lastTimeline } : await client.workspace(projectId);
       const before = detail.timeline ?? await headTimelineOrNull();
       const media = requireMediaAsset(detail.project, mediaId);
@@ -329,9 +349,10 @@ export function registerTimelineGenerateTools(deps: TimelineGenerateToolsDeps) {
       const anchor = task?.context;
       if (before?.tracks.some(t => t.clips.length) && selectedRange(anchor))
         throw new Error("A whole-timeline replacement exceeds the scoped selection. Submit the local removals on the existing timeline.");
-      const staged = keep.some(r => r.fromWord !== undefined) && await useStagedCut();
+      const indexed = keep.some(r => r.fromWord !== undefined || r.toWord !== undefined);
+      const staged = indexed && await useStagedCut();
       if (staged) throw staged;
-      const indexedLayer = layer?.sound && second && keep.some(r => r.fromWord !== undefined);
+      const indexedLayer = layer?.sound && second && indexed;
       const offset = indexedLayer ? layer!.offset : 0;
       const handles = offset ? keep.map(r => ({
         ...r, start: r.start === undefined ? undefined : r.start - offset,
@@ -371,8 +392,8 @@ export function registerTimelineGenerateTools(deps: TimelineGenerateToolsDeps) {
           problems.push(`keep[${i}]: start ${r.start} is past the recording's end at ${media.duration} s`);
         }
       });
-      if (revise && problems.length) throw revise;
-      if (problems.length) return errorText(`Invalid keep ranges:\n${problems.map((p) => `- ${p}`).join("\n")}`);
+      if (revise && problems.length) throw new Error(`${revise.message}\nNothing was saved. ${FIX_NEXT}`);
+      if (problems.length) return errorText(`Invalid keep ranges:\n${problems.map((p) => `- ${p}`).join("\n")}\n${FIX_NEXT}`);
       // The layer plays the source seconds of the keeps, `offset` later in its own recording.
       const preset = layer && second && !layer.framing ? await presetInsetOver(detail.project, second,
         Math.max(0, Math.min(...ranges.map(r => r.start)) - layer.offset), Math.min(second.duration!, Math.max(...ranges.map(r => r.end)) - layer.offset), layer.presenter) : undefined;
@@ -431,13 +452,16 @@ export function registerTimelineGenerateTools(deps: TimelineGenerateToolsDeps) {
         tl = build();
         sounding = await measure(tl);
       }
-      const inSound = sounding.length ? sounding.slice(0, 12).map(e => {
+      // An edge nothing placed is already named with why, and where it stands meanwhile isn't an edge to move.
+      const misplaced = sounding.filter(e => !revise?.unplaced.has(`${rangeOf(tl, e.clipId)}.${e.side === "in" ? "start" : "end"}`));
+      const inSound = misplaced.length ? misplaced.slice(0, 12).map(e => {
         const i = rangeOf(tl, e.clipId);
         return edgeInSoundText(e, i < 0 ? `clip ${e.clipId}` : `keep[${i}]`);
-      }).join("; ") + `${sounding.length > 12 ? `; and ${sounding.length - 12} more` : ""}. Nothing was saved. Move each edge onto quiet: source seconds here are those of the recording that is heard.` : "";
-      if (revise) throw new Error(revise.message + (inSound ? `\n${inSound}` : "\nNothing was saved."));
-      if (inSound) throw new Error(inSound);
+      }).join("; ") + `${misplaced.length > 12 ? `; and ${misplaced.length - 12} more` : ""}. Nothing was saved. Move each edge onto quiet: source seconds here are those of the recording that is heard.` : "";
+      if (revise) throw new Error(`${revise.message}\n${inSound || "Nothing was saved."} ${FIX_NEXT}`);
+      if (inSound) throw new Error(`${inSound} ${FIX_NEXT}`);
       const result = await propose({ intent, timeline: tl, firstCut: true, description, reason, noteIds }, before);
+      if (!result.isError) refusedCut = undefined;
       const total = ranges.reduce((acc, r) => acc + (r.end - r.start), 0);
       // What the layer covers is evidence: a wrong offset or a short recording shows here, before anything is cut.
       const inset = tl.tracks.find(t => t.id === "v2")?.clips ?? [];

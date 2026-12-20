@@ -868,6 +868,48 @@ describe("timeline_first_cut indexed keeps", () => {
     } finally { await editor.close(); }
   });
 
+  // 2026-12-19: 121 keeps were sent four times over for nine, nineteen and nine of them, each refusal naming what the last had held back.
+  it("corrects a refused first cut by sending only the keeps that change", async () => {
+    mock.state.waveform = spokenWaveform;
+    const editor = await connectEditor();
+    const about = { intent: "requested", mediaId: "m1", description: "Show the closing words before the opening.", reason: "The closing words introduce the stakes." };
+    const call = (more: object) => editor.callTool({ name: "timeline_first_cut", arguments: { ...about, ...more } }) as Promise<CallToolResult>;
+    const changes = () => mock.requests.filter(r => r.method === "POST" && r.path === "/projects/prj_test/changes");
+    try {
+      const early = await call({ fix: [{ keep: 0, start: 1, end: 2 }] });
+      expect(textOf(early)).toContain("No first cut was refused in this run");
+      // The reordered pair has no edge between them, and the third keep stops before its words are said: both are named at once.
+      const refused = await call({ crossfade: 0.05, keep: [{ fromWord: 5, toWord: 9, start: 3.5 }, { fromWord: 0, toWord: 3, end: 1.9 }, { start: 3.5, end: 4, fromWord: 5, toWord: 9 }, { start: 15, end: 18 }] });
+      expect(refused.isError).toBe(true);
+      expect(textOf(refused)).toMatch(/keep\[0\]\.end and keep\[1\]\.start: give exact source seconds[^]*keep\[2\] at 3\.5–4 s does not play exactly #5–#9/);
+      expect(textOf(refused)).toContain("Send the corrected ones alone in `fix`");
+      const beyond = await call({ fix: [{ keep: 4, start: 1, end: 2 }] });
+      expect(textOf(beyond)).toContain("keeps 0–3, not 4");
+      const saved = await call({ fix: [{ keep: 0, fromWord: 5, toWord: 9, start: 3.5, end: 5.4 }, { keep: 1, fromWord: 0, toWord: 3, start: 0.1, end: 1.9 }, { keep: 2, start: 10, end: 12 }] });
+      expect(saved.isError, textOf(saved)).toBeFalsy();
+      expect(changes()).toHaveLength(1);
+      const clips = ProposeChangeRequest.parse(changes()[0]!.body).timeline!.tracks[0]!.clips;
+      expect(clips).toMatchObject([{ sourceIn: 3.5, sourceOut: 5.4, audioFadeIn: 0.05 }, { sourceIn: 0.1, sourceOut: 1.9 }, { sourceIn: 10, sourceOut: 12 }, { sourceIn: 15, sourceOut: 18, audioFadeOut: 0.05 }]);
+      // Once saved there is nothing left to correct.
+      expect(textOf(await call({ fix: [{ keep: 0, start: 1, end: 2 }] }))).toContain("No first cut was refused in this run");
+    } finally { await editor.close(); }
+  });
+
+  it("reads a keep that starts in seconds and ends at a word, and says what one leaves out", async () => {
+    mock.state.waveform = spokenWaveform;
+    const editor = await connectEditor();
+    const call = (keep: object[]) => editor.callTool({ name: "timeline_first_cut", arguments: {
+      intent: "requested", mediaId: "m1", description: "Keep the second opening.", reason: "It is the cleaner one.", keep } }) as Promise<CallToolResult>;
+    try {
+      const half = await call([{ start: 3.5, toWord: 9 }, { fromWord: 0 }, { end: 4 }]);
+      expect(half.isError).toBe(true);
+      expect(textOf(half)).toContain("keep[1] doesn't say where it ends (toWord or end).\nkeep[2] doesn't say where it starts (fromWord or start).");
+      const saved = await call([{ start: 3.5, toWord: 9 }]);
+      expect(saved.isError, textOf(saved)).toBeFalsy();
+      expect(textOf(saved)).toContain("keep[0] plays #5–#9.");
+    } finally { await editor.close(); }
+  });
+
   it("measures the first and last handles of a kept phrase and preserves an already short pause", async () => {
     const editor = await connectEditor();
     mock.state.waveform = spokenWaveform;
