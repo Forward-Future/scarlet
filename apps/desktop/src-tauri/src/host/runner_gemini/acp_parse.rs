@@ -147,7 +147,7 @@ pub const SCARLET_TOOLS: &[&str] = &[
     "scarlet_status", "tasks_list", "task_manage", "project_update", "media_manage", "learning_manage", "skill_manage",
     "style_guide_manage", "settings_update",
     "task_log", "task_question", "hand_off", "skills_list", "learning_suggest", "skill_save_from_change", "skill_save_edit",
-    "web_image", "web_capture", "web_video", "image_generate", "image_prepare_references", "image_submit", "graphic_render", "graphic_get", "style_guide_get", "style_guide_save", "style_guide_update", "style_guide_sound_import", "style_guide_media_import", "style_guide_preview_render", "style_guide_preview_get", "style_guide_preview_backdrop", "attachment_read",
+    "web_image", "web_sound", "web_capture", "web_video", "image_generate", "image_prepare_references", "image_submit", "graphic_render", "graphic_get", "style_guide_get", "style_guide_save", "style_guide_update", "style_guide_sound_import", "style_guide_media_import", "style_guide_preview_render", "style_guide_preview_get", "style_guide_preview_backdrop", "attachment_read",
     "learn_session_get", "learn_video_frame", "learn_video_clip", "learn_video_audio", "learn_watch", "learn_listen", "learn_save_draft", "learn_preview_render",
     "media_frame", "timeline_frame", "frame_contact_sheet", "frame_contact_sheet_batch", "screen_area",
     "change_review_cut", "color_analyze", "color_match", "color_track",
@@ -275,6 +275,19 @@ fn named_paths(params: &Value) -> Vec<String> {
     out
 }
 
+/// Whether a call asks agy to run it outside the sandbox (`BypassSandbox` on `run_command`, agy 1.6.1). agy grants that to
+/// whoever answers the permission request, with `--sandbox` on: a command then reaches the network and writes anywhere the
+/// user can. Read from both copies of the input, by any spelling of the name, and by anything but a plain no.
+fn leaves_sandbox(params: &Value) -> bool {
+    let Some(tc) = params.get("toolCall") else { return false };
+    ["rawInput", "args"].iter().filter_map(|copy| tc.get(*copy).and_then(Value::as_object)).any(|input| {
+        input.iter().any(|(key, value)| {
+            let name: String = key.chars().filter(char::is_ascii_alphabetic).map(|c| c.to_ascii_lowercase()).collect();
+            name == "bypasssandbox" && !matches!(value, Value::Bool(false) | Value::Null)
+        })
+    })
+}
+
 /// A path from a root with `.` and `..` worked out, the way Node's `path.resolve` reads one: from the folder Scarlet
 /// runs in when it isn't from a root, and without looking at what is on the disk.
 fn resolved(path: &Path) -> PathBuf {
@@ -394,6 +407,9 @@ pub fn workspace_permission(params: &Value, write_roots: &[String], read_roots: 
     let writable = real(write_roots);
     let tc = params.get("toolCall");
     if ["name", "toolName"].iter().any(|key| tc.and_then(|call| call.get(*key)).and_then(Value::as_str) == Some("call_mcp_tool")) {
+        return false;
+    }
+    if leaves_sandbox(params) {
         return false;
     }
     let kind = tc.and_then(|tc| non_empty_str(tc.get("kind")));

@@ -224,6 +224,17 @@ function namedPaths(params: unknown): string[] {
 }
 
 /**
+ * Whether a call asks agy to run it outside the sandbox (`BypassSandbox` on `run_command`, agy 1.6.1). agy grants that to
+ * whoever answers the permission request, with `--sandbox` on: a command then reaches the network and writes anywhere the
+ * user can. Read from both copies of the input, by any spelling of the name, and by anything but a plain no.
+ */
+function leavesSandbox(params: unknown): boolean {
+  const tc = asRecord(asRecord(params)?.toolCall);
+  return [tc?.rawInput, tc?.args].some((input) => Object.entries(asRecord(input) ?? {}).some(([key, value]) =>
+    key.replace(/[^a-z]/gi, "").toLowerCase() === "bypasssandbox" && value !== false && value !== undefined && value !== null));
+}
+
+/**
  * Where a path really is, through any link on the way: the nearest part of it that exists, made real, with the rest
  * after it, as a file about to be written has no real path of its own yet. Undefined when a part exists but can't be
  * made real (a link to nowhere, which a write would create the file at the far end of).
@@ -290,6 +301,7 @@ export function workspacePermission(params: unknown, writeRoots: string[], readR
   const writable = writeRoots.filter((r) => r.trim()).map((r) => real(resolvePath(r)));
   const tc = asRecord(asRecord(params)?.toolCall);
   if (tc?.name === "call_mcp_tool" || tc?.toolName === "call_mcp_tool") return false;
+  if (leavesSandbox(params)) return false;
   const kind = asString(tc?.kind);
   const rawTool = (asString(tc?.name) ?? asString(tc?.toolName))?.trim().toLowerCase();
   const readsOnly = kind ? READ_KINDS.has(kind) : Boolean(rawTool && READ_TOOLS.has(rawTool));

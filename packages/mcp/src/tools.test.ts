@@ -3368,13 +3368,14 @@ describe("tool annotations", () => {
 
   it("marks exactly the tools that change something as writes, and nothing as destructive", () => {
     expect(every.filter(name => !toolAnnotations(name).readOnlyHint).sort()).toEqual([...writes].sort());
-    for (const name of every.filter(n => n !== "web_image" && n !== "web_capture" && n !== "web_video" && n !== "hand_off" && !n.startsWith("narration_"))) {
+    for (const name of every.filter(n => n !== "web_image" && n !== "web_sound" && n !== "web_capture" && n !== "web_video" && n !== "hand_off" && !n.startsWith("narration_"))) {
       const a = toolAnnotations(name);
       // A read may be repeated; a write may not, and every edit stays reversible.
       expect(a).toMatchObject({ idempotentHint: a.readOnlyHint, destructiveHint: false, openWorldHint: false });
     }
-    // A page, image, or video from the web changes nothing in the project, and reads the open web, which may say something else next time.
+    // A page, image, sound or video from the web changes nothing in the project, and reads the open web, which may say something else next time.
     expect(toolAnnotations("web_image")).toEqual({ readOnlyHint: true, destructiveHint: false, idempotentHint: false, openWorldHint: true });
+    expect(toolAnnotations("web_sound")).toEqual(toolAnnotations("web_image"));
     expect(toolAnnotations("web_capture")).toEqual({ readOnlyHint: true, destructiveHint: false, idempotentHint: false, openWorldHint: true });
     expect(toolAnnotations("web_video")).toEqual({ readOnlyHint: true, destructiveHint: false, idempotentHint: false, openWorldHint: true });
     expect(toolAnnotations("narration_options")).toEqual(toolAnnotations("web_image"));

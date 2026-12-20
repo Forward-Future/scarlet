@@ -61,12 +61,15 @@ export const FrameBox = z.object({
 export type FrameBox = z.infer<typeof FrameBox>;
 
 /**
- * Where a picture or clip from outside the project came from, such as an article or a post Scarlet framed as B-roll:
- * the page's address, when it was captured, the page as captured and the part of it in the video.
+ * Where a picture, clip or sound from outside the project came from, such as an article or a post Scarlet framed as
+ * B-roll or a free sound effect: the page's address, when it was captured or downloaded, its license, the page as
+ * captured and the part of it in the video.
  */
 export const WebSource = z.object({
   url: z.string().trim().max(2048).url().refine(u => /^https?:\/\//i.test(u), "a web address"),
   capturedAt: z.string().datetime().optional(),
+  /** The license the page gives it, as the editor reads it: "CC0", "CC BY 4.0". */
+  license: z.string().trim().min(1).max(120).optional(),
   /** The page as captured, an image relative to the project's folder. */
   capture: z.string().optional(),
   /** The part of the capture in the video. */
