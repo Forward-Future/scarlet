@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
 import { test } from "node:test";
 import { applyEarlyAccessProduct } from "./early-access-product.mjs";
-import { verifyDesktopPackage } from "./verify-desktop-package.mjs";
+import { verifyDesktopPackage, verifyWindowsProduct } from "./verify-desktop-package.mjs";
 
 // Stub native metadata readers on POSIX. The Desktop workflow checks the actual
 // disk images, PE resources and MSI databases on the native runners.
@@ -99,12 +99,13 @@ test("checks Windows app and both installer resources before staging either inst
   const app = join(release, "scarlet-desktop.exe");
   const setup = join(release, "bundle/nsis/Scarlet Early Access_0.1.4_x64-setup.exe");
   const msi = join(release, "bundle/msi/Scarlet Early Access_0.1.4_x64_en-US.msi");
-  tool("powershell.exe", `case "$SCARLET_VERIFY_FILE" in
+  const powershell = `case "$SCARLET_VERIFY_FILE" in
     *.msi) case "$4" in *OpenDatabase*ProductVersion*) ;; *) exit 2;; esac; printf '{"product":"Scarlet Early Access","upgradeCode":"{7C84D69F-5F09-50DE-84D2-2DEF58073B57}","version":"%s","names":["scarlet.txt","node.txt","JAVASC~1.TXT|javascript.txt","rust.txt","rust-standard-library.html","whisper-audio-dependencies.txt","sherpa-dependencies.txt","rnnoise-models.txt","speaker-onnxruntime-1.28.2-third-party.txt","chrome-headless-shell.txt","chrome-headless-shell.exe","LICENSE.headless_shell","icudtl.dat","uhm.txt","uhm-model-license.txt","ThirdPartyNotices.txt","LICENSE-CODE.txt","LICENSE-LLVM.txt","nsis-3.13.txt","SCARLE~4.EXE|scarlet-frames.exe","nvEncodeAPI.txt"]}' "$(cat "$SCARLET_VERIFY_FILE")"; exit 0;;
     *.exe) case "$4" in *GetVersionInfo*ProductVersion*) ;; *) exit 2;; esac;;
     *) exit 2;;
   esac
-  printf '{"product":"Scarlet Early Access","version":"%s"}' "$(cat "$SCARLET_VERIFY_FILE")"`);
+  printf '{"product":"Scarlet Early Access","version":"%s"}' "$(cat "$SCARLET_VERIFY_FILE")"`;
+  tool("powershell.exe", powershell);
   const payload = "scarlet-desktop.exe scarlet.txt node.txt javascript.txt rust.txt rust-standard-library.html whisper-audio-dependencies.txt sherpa-dependencies.txt rnnoise-models.txt speaker-onnxruntime-1.28.2-third-party.txt chrome-headless-shell.txt chrome-headless-shell/chrome-headless-shell.exe chrome-headless-shell/LICENSE.headless_shell chrome-headless-shell/icudtl.dat uhm.txt uhm-model-license.txt ThirdPartyNotices.txt LICENSE-CODE.txt LICENSE-LLVM.txt nsis-3.13.txt scarlet-frames.exe nvEncodeAPI.txt";
   tool("7z", `for file in ${payload}; do echo "Path = $file"; done`);
   file(app, "0.1.4.0");
@@ -123,6 +124,13 @@ test("checks Windows app and both installer resources before staging either inst
   assert.throws(verify, /missing chrome-headless-shell.exe/);
   tool("7z", `for file in ${payload.replace(" scarlet-frames.exe", "")}; do echo "Path = $file"; done`);
   assert.throws(verify, /missing scarlet-frames.exe/);
+  // The published MSI can be older than the rendering engine. A new one has to bring it.
+  tool("7z", `for file in ${payload}; do echo "Path = $file"; done`);
+  tool("powershell.exe", powershell.replace('"SCARLE~4.EXE|scarlet-frames.exe",', ""));
+  verifyWindowsProduct(msi, "0.1.4", "Scarlet Early Access", true);
+  assert.throws(verify, /msi is missing scarlet-frames.exe/);
+  tool("powershell.exe", powershell);
+  verify();
   tool("7z", 'printf "Path = scarlet-desktop.exe\\nPath = ffmpeg.exe\\n"');
   assert.throws(verify, /unexpectedly bundles ffmpeg.exe/);
   tool("powershell.exe", `case "$SCARLET_VERIFY_FILE" in

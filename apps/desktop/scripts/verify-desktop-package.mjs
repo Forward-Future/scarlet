@@ -39,13 +39,16 @@ const runtimeNotices = ["node.txt", "javascript.txt", "rust.txt", "rust-standard
 // Motion graphics render in the bundled headless browser, with its own copy of its notices beside it.
 const chromeFiles = ["chrome-headless-shell.exe", "LICENSE.headless_shell", "icudtl.dat"];
 
-function verifyWindowsPayload(names, description) {
-  requireExternalMediaTools(names, description);
+function requireNames(names, description, required) {
   // MSI returns short|long file names; NSIS returns paths.
   const files = new Set(names.map(name => name.split(/[\\/|]/).pop().toLowerCase()));
-  for (const required of [...runtimeNotices, ...chromeFiles, "scarlet-frames.exe", "nvEncodeAPI.txt", "scarlet.txt", "uhm.txt", "uhm-model-license.txt", "ThirdPartyNotices.txt", "LICENSE-CODE.txt", "LICENSE-LLVM.txt", "nsis-3.13.txt"]) {
-    if (!files.has(required.toLowerCase())) throw new Error(`${description} is missing ${required}`);
-  }
+  const missing = required.find(name => !files.has(name.toLowerCase()));
+  if (missing) throw new Error(`${description} is missing ${missing}`);
+}
+
+function verifyWindowsPayload(names, description) {
+  requireExternalMediaTools(names, description);
+  requireNames(names, description, [...runtimeNotices, ...chromeFiles, "scarlet.txt", "uhm.txt", "uhm-model-license.txt", "ThirdPartyNotices.txt", "LICENSE-CODE.txt", "LICENSE-LLVM.txt", "nsis-3.13.txt"]);
 }
 
 function verifyDmg(dmg, productName, identifier, expected, arch, updateArchive) {
@@ -151,11 +154,13 @@ export function verifyDesktopPackage(target, expected, destination, root = tauri
     const setup = join(bundle, "nsis", `${productName}_${expected}_x64-setup.exe`);
     const msi = join(bundle, "msi", `${productName}_${expected}_x64_en-US.msi`);
     for (const file of [app, setup]) verifyWindowsProduct(file, expected, productName);
-    verifyWindowsProduct(msi, expected, productName, true);
+    const { names: msiNames } = verifyWindowsProduct(msi, expected, productName, true);
     const listing = output("7z", ["l", "-slt", "-ba", setup]);
     const names = [...listing.matchAll(/^Path = (.+)$/gm)].map(match => match[1].trim());
     if (!names.some(name => name.toLowerCase().endsWith("scarlet-desktop.exe"))) throw new Error(`Could not inspect installer payload: ${setup}`);
     verifyWindowsPayload(names, setup);
+    // Only asked of a new build: WinGet's check reads the published MSI, which can be older than the rendering engine.
+    for (const [file, list] of [[msi, msiNames], [setup, names]]) requireNames(list, file, ["scarlet-frames.exe", "nvEncodeAPI.txt"]);
     packages.set(setup, `${assetName}-${expected}-Windows-x64-Setup.exe`);
     packages.set(msi, `${assetName}-${expected}-Windows-x64.msi`);
   } else {
