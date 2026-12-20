@@ -146,6 +146,8 @@ pub struct Size {
     files: u64,
     estimated: bool,
     #[serde(skip_serializing_if = "is_zero")]
+    shared_bytes: u64,
+    #[serde(skip_serializing_if = "is_zero")]
     segment_bytes: u64,
     #[serde(skip_serializing_if = "is_zero")]
     render_bytes: u64,
@@ -155,7 +157,7 @@ pub struct Size {
     graphic_bytes: u64,
     #[cfg(unix)]
     #[serde(skip)]
-    links: HashMap<(u64, u64), u64>,
+    links: HashMap<(u64, u64), (u64, u64, u64)>,
 }
 
 #[cfg(target_os = "macos")]
@@ -185,6 +187,15 @@ fn linked(meta: &fs::Metadata) -> bool {
     { meta.file_type().is_symlink() }
 }
 
+#[cfg(target_os = "macos")]
+fn link_shared_size(meta: &fs::Metadata) -> u64 {
+    use std::os::unix::fs::MetadataExt;
+    meta.blocks().saturating_mul(512)
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+fn link_shared_size(meta: &fs::Metadata) -> u64 { meta.len() }
+
 impl Size {
     fn measure(&mut self, path: &Path) -> io::Result<()> {
         let meta = match fs::symlink_metadata(path) {
@@ -211,18 +222,34 @@ impl Size {
             {
                 use std::os::unix::fs::MetadataExt;
                 if meta.nlink() > 1 {
-                    let count = self.links.entry((meta.dev(), meta.ino())).or_default();
-                    *count += 1;
-                    if *count < meta.nlink() { return Ok(()); }
+                    let entry = self.links.entry((meta.dev(), meta.ino())).or_insert_with(|| (0, meta.nlink(), link_shared_size(&meta)));
+                    entry.0 += 1;
+                    if entry.0 < entry.1 { return Ok(()); }
                 }
             }
             match private_size(path) {
-                Some(n) => self.bytes += n,
+                Some(n) => {
+                    self.bytes += n;
+                    #[cfg(target_os = "macos")]
+                    {
+                        self.shared_bytes += link_shared_size(&meta).saturating_sub(n);
+                    }
+                }
                 None => { self.estimated = true; self.bytes += meta.len(); }
             }
         }
         Ok(())
     }
+
+    #[cfg(unix)]
+    fn count_external_links(&mut self) {
+        for &(seen, nlink, bytes) in self.links.values() {
+            if seen < nlink { self.shared_bytes += bytes; }
+        }
+    }
+
+    #[cfg(not(unix))]
+    fn count_external_links(&mut self) {}
 }
 
 fn plain_dir(path: &Path) -> io::Result<bool> {
@@ -284,6 +311,7 @@ fn measure_projects(data: &Path, projects: Vec<ProjectFiles>) -> io::Result<Hash
         if library_exists && plain_dir(&dir)? {
             if p.deleted_at.is_some() {
                 size.measure(&dir)?;
+                size.count_external_links();
             } else {
                 size.segment_bytes = measure_named_files(&mut size, &dir.join("segments"), &p.segments, "segment", false)?;
                 size.render_bytes = measure_named_files(&mut size, &dir.join("renders"), &p.renders, "render", false)?;
@@ -1437,6 +1465,57 @@ mod tests {
         assert_eq!(size.bytes, 0);
         size.measure(&b).unwrap();
         assert!(size.bytes > 0);
+        assert_eq!(size.shared_bytes, 0);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn reports_external_hardlinks_in_trashed_projects_as_shared() {
+        let tmp = tempfile::tempdir().unwrap();
+        let outside = tmp.path().join("outside.mp4");
+        let project = tmp.path().join("projects/prj_link/media");
+        fs::create_dir_all(&project).unwrap();
+        write_synced(&outside, &vec![7; 32768]);
+        fs::hard_link(&outside, project.join("kept.mp4")).unwrap();
+        let inner_a = project.join("inner_a.mp4");
+        write_synced(&inner_a, &vec![8; 16384]);
+        fs::hard_link(&inner_a, project.join("inner_b.mp4")).unwrap();
+
+        let measured = measure_projects(tmp.path(), vec![ProjectFiles {
+            id: "prj_link".into(), deleted_at: Some("now".into()),
+            segments: vec![], renders: vec![], proxies: vec![], unused_graphics: vec![],
+        }]).unwrap();
+        let s = &measured["prj_link"];
+        assert!(s.bytes >= 16384 && s.bytes < 32768);
+        assert!(s.shared_bytes >= 32768);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn reports_cloned_blocks_in_trashed_projects_as_shared_until_other_copy_goes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let outside = tmp.path().join("outside.mp4");
+        let project = tmp.path().join("projects/prj_clone/media");
+        fs::create_dir_all(&project).unwrap();
+        write_synced(&outside, &vec![5; 65536]);
+        let cloned = project.join("cloned.mp4");
+        let status = std::process::Command::new("/bin/cp").arg("-c").arg(&outside).arg(&cloned).status();
+        if !status.is_ok_and(|s| s.success()) { return; }
+
+        let scan = || measure_projects(tmp.path(), vec![ProjectFiles {
+            id: "prj_clone".into(), deleted_at: Some("now".into()),
+            segments: vec![], renders: vec![], proxies: vec![], unused_graphics: vec![],
+        }]).unwrap().remove("prj_clone").unwrap();
+
+        let with_copy = scan();
+        if with_copy.estimated { return; }
+        assert_eq!(with_copy.bytes, 0);
+        assert!(with_copy.shared_bytes >= 65536);
+
+        fs::remove_file(&outside).unwrap();
+        let alone = scan();
+        assert!(alone.bytes >= 65536);
+        assert_eq!(alone.shared_bytes, 0);
     }
 
     #[test]

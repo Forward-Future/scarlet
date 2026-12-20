@@ -722,6 +722,11 @@ it("shows each trashed project's computer, dates, and space to be freed across l
   await click(el.querySelector<HTMLButtonElement>('button[aria-label="Trash (3)"]')!);
   expect(remoteTrash).toHaveBeenCalledWith({ sizes: true });
 
+  expect(el.querySelector(".library-trash-note")?.textContent).toContain("Frees about 3.50 GB");
+  const trashRows = [...el.querySelectorAll(".library-trash-row")];
+  expect(trashRows.find(r => r.textContent?.includes("Laptop recap"))?.querySelector(".trash-row-size")?.textContent).toBe("Frees 1.00 GB");
+  expect(trashRows.find(r => r.textContent?.includes("Studio interview"))?.querySelector(".trash-row-size")?.textContent).toBe("Frees about 2.00 GB");
+
   await click([...el.querySelectorAll("button")].find(b => b.textContent?.trim() === "Empty Trash")!);
   const dialog = el.querySelector("dialog[open]")!;
   expect(dialog.querySelector("h2")?.textContent).toBe("Empty Trash?");
@@ -770,12 +775,67 @@ it("shows a partial space total honestly when an older linked computer omits tra
 
   await mount(<TrashHarness here={here} others={[studio]} />);
   await click(el.querySelector<HTMLButtonElement>('button[aria-label="Trash (2)"]')!);
+  expect(el.querySelector(".library-trash-note")?.textContent).toContain("Frees at least 2.00 GB");
   await click([...el.querySelectorAll("button")].find(b => b.textContent?.trim() === "Empty Trash")!);
   const dialog = el.querySelector("dialog[open]")!;
   expect(dialog.querySelector(".empty-trash-summary-value")?.textContent).toBe("At least 2.00 GB");
   const rows = [...dialog.querySelectorAll(".empty-trash-row")];
   const remoteRow = rows.find(r => r.textContent?.includes("Remote cut"))!;
   expect(remoteRow.querySelector(".empty-trash-size")?.textContent).toBe("—");
+});
+
+it("notes original files aren’t deleted in Trash and Empty Trash only when shared bytes exist", async () => {
+  const deletedAt = new Date().toISOString();
+  const purgeAt = new Date(Date.now() + 30 * 86_400_000).toISOString();
+  const GB = 1024 ** 3;
+  vi.spyOn(api, "trash").mockResolvedValue({
+    projects: [
+      { id: "prj_shared", name: "Podcast interview", deletedAt, purgeAt },
+      { id: "prj_plain", name: "Quick intro", deletedAt, purgeAt },
+    ],
+  });
+  vi.spyOn(desktop, "measureProjectStorage").mockResolvedValue({
+    prj_shared: { bytes: 7 * GB, files: 10, estimated: false, sharedBytes: 60 * GB },
+    prj_plain: { bytes: 4 * GB, files: 2, estimated: false },
+  });
+
+  await mount(<TrashHarness />);
+  await click(el.querySelector<HTMLButtonElement>('button[aria-label="Trash (2)"]')!);
+  expect(el.querySelector(".library-trash-note")?.textContent).toContain("Frees 11.00 GB");
+
+  const rows = [...el.querySelectorAll(".library-trash-row")];
+  const sharedRow = rows.find(r => r.textContent?.includes("Podcast interview"))!;
+  expect(sharedRow.querySelector(".trash-row-size")?.textContent).toContain("Frees 7.00 GB");
+  expect(sharedRow.querySelector(".trash-row-shared")?.textContent).toBe("Original files aren’t deleted");
+
+  const plainRow = rows.find(r => r.textContent?.includes("Quick intro"))!;
+  expect(plainRow.querySelector(".trash-row-size")?.textContent).toBe("Frees 4.00 GB");
+  expect(plainRow.querySelector(".trash-row-shared")).toBeNull();
+
+  await click([...el.querySelectorAll("button")].find(b => b.textContent?.trim() === "Empty Trash")!);
+  const dialog = el.querySelector("dialog[open]")!;
+  expect(dialog.querySelector(".empty-trash-shared-note")?.textContent).toBe("Deletes files Scarlet created, not your original files (60.00 GB).");
+});
+
+it("notes original files aren’t deleted on the Trash row and dialog in Storage settings", async () => {
+  invalidateStorageScan();
+  const deletedAt = new Date().toISOString();
+  const purgeAt = new Date(Date.now() + 30 * 86_400_000).toISOString();
+  const GB = 1024 ** 3;
+  vi.spyOn(api, "storage").mockResolvedValue({
+    projects: [
+      { id: "prj_shared", name: "Podcast interview", busy: false, missingSource: false, segments: [], deletedAt, purgeAt },
+    ],
+  });
+  vi.spyOn(desktop, "measureProjectStorage").mockResolvedValue({
+    prj_shared: { bytes: 7 * GB, files: 10, estimated: false, sharedBytes: 60 * GB },
+  });
+  await mount(<SettingsPage />, "/settings#storage");
+  const trashSection = el.querySelector('section[aria-label="Trash"]')!;
+  expect(trashSection.querySelector(".trash-row-shared")?.textContent).toBe("Original files aren’t deleted");
+  await click([...trashSection.querySelectorAll("button")].find(b => b.textContent?.trim() === "Empty Trash")!);
+  expect(el.querySelector("dialog[open] .empty-trash-shared-note")?.textContent).toBe("Deletes files Scarlet created, not your original files (60.00 GB).");
+  invalidateStorageScan();
 });
 
 it("warns about active jobs in Empty Trash and lets the user delete anyway with force", async () => {
