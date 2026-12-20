@@ -5,10 +5,10 @@ Scarlet can compose an edited picture on the GPU. The editor turns this on with 
 There is a worker for each system:
 
 - **Mac**, on Apple Silicon. AVFoundation reads the recordings, Metal draws and VideoToolbox encodes. The Mac app includes it.
-- **Windows**. The H.264 and HEVC decoders that come with Windows read the recordings, Direct3D 11 draws and NVIDIA's encoder encodes.
+- **Windows**, with an NVIDIA GPU. The H.264 and HEVC decoders that come with Windows read the recordings, Direct3D 11 draws and NVIDIA's encoder encodes. The installers include it.
 - **Linux**, with an NVIDIA GPU. NVIDIA's decoder reads the recordings, CUDA draws and NVIDIA's encoder encodes.
 
-The workers for Windows and Linux are experimental and excluded from the installers. A packaged Scarlet draws with FFmpeg there, whichever engine is chosen. With any other encoder than Apple's or NVIDIA's, the worker hands its finished pictures to FFmpeg, which encodes them.
+The installed Windows app offers its worker where NVIDIA's driver is installed, and tells it to draw on no other maker's GPU: it hasn't been tried on those. Elsewhere the app draws with FFmpeg, whichever engine is chosen. The worker for Linux is experimental and excluded from the package. With any other encoder than Apple's or NVIDIA's, the worker hands its finished pictures to FFmpeg, which encodes them.
 
 ## Which pictures use it
 
@@ -50,7 +50,7 @@ The benchmark counts source copies within the native frame count. Pass `smartCop
 
 ## Building and selecting the worker
 
-Build the workspace dependencies and `@scarlet/render` first. The Mac desktop build compiles and stages the worker. For standalone local checks, use the root of this checkout and an absolute path to the worker.
+Build the workspace dependencies and `@scarlet/render` first. The Mac and Windows desktop builds compile and stage the worker. A local update made from main on Windows leaves it out. For standalone local checks, use the root of this checkout and an absolute path to the worker.
 
 On Apple Silicon with the Xcode command line tools installed, run
 
@@ -96,7 +96,7 @@ The last one times a worker by itself, on footage it makes. Give it `--baseline`
 
 For a portable Windows check, run `node packages/render/bench/native-windows-kit.mjs --out DIR` after the Windows executable and render package have been built. Copy the resulting folder to the PC. Its readme covers the local Node runtime, Scarlet media tools and launcher. The builder tests scheduling on a generated database with no media.
 
-Use `SCARLET_NATIVE_FRAMES=off` to run the FFmpeg control. Clear that environment variable to find the packaged worker on Apple Silicon again. The variable only says where the worker is: the engine still draws with FFmpeg until the library’s rendering engine is Scarlet, and a direct call to `@scarlet/render` until it passes `engine: "scarlet"`. A standalone Node process requires an absolute worker path. An existing cached playback file can answer a seek in either build, so compare fresh copies of the same saved version. Interrupted renders can resume after changing renderers if the source fingerprint still matches.
+Use `SCARLET_NATIVE_FRAMES=off` to run the FFmpeg control. Clear that environment variable to find the packaged worker again. The Windows app ignores it. The variable only says where the worker is: the engine still draws with FFmpeg until the library’s rendering engine is Scarlet, and a direct call to `@scarlet/render` until it passes `engine: "scarlet"`. A standalone Node process requires an absolute worker path. An existing cached playback file can answer a seek in either build, so compare fresh copies of the same saved version. Interrupted renders can resume after changing renderers if the source fingerprint still matches.
 
 ## Reproducing a comparison
 

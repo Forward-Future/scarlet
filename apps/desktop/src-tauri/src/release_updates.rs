@@ -453,6 +453,7 @@ const WINDOWS_UPDATE_HELPER_EXES: &[&str] = &[
     "ffprobe.exe",
     "chrome-headless-shell.exe",
     "scarlet-net.exe",
+    "scarlet-frames.exe",
 ];
 
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -767,6 +768,7 @@ mod tests {
         assert!(is_install_dir_helper(dir, Path::new(r"C:\Users\ed\AppData\Local\Scarlet\ffprobe.exe")));
         assert!(is_install_dir_helper(dir, Path::new(r"C:\Users\ed\AppData\Local\Scarlet\chrome-headless-shell\chrome-headless-shell.exe")));
         assert!(is_install_dir_helper(dir, Path::new(r"C:\Users\ed\AppData\Local\Scarlet\scarlet-net.exe")));
+        assert!(is_install_dir_helper(dir, Path::new(r"C:\Users\ed\AppData\Local\Scarlet\scarlet-frames.exe")));
         // Never matches the desktop app itself, unrelated binaries, or another copy (such as a review build).
         assert!(!is_install_dir_helper(dir, Path::new(r"C:\Users\ed\AppData\Local\Scarlet\scarlet-desktop.exe")));
         assert!(!is_install_dir_helper(dir, Path::new(r"C:\Users\ed\AppData\Local\Scarlet Review\scarlet-engine.exe")));

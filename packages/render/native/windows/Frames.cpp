@@ -304,7 +304,9 @@ struct Renderer {
     }
 };
 
-int main() {
+// With --nvidia it draws on NVIDIA's GPUs only and refuses every request on a computer without one.
+int main(int argc, char** argv) {
+    const UINT only = argc > 1 && std::string(argv[1]) == "--nvidia" ? EncodeSettings::nvidia : 0;
     std::ios::sync_with_stdio(false);
     std::cin.tie(nullptr);
     timeBeginPeriod(1); // Without this, the shortest wait is 16 ms.
@@ -312,7 +314,7 @@ int main() {
         std::fputs("Windows media services unavailable\n", stderr);
         return 1;
     }
-    auto renderer = std::make_unique<Renderer>();
+    auto renderer = std::make_unique<Renderer>(only);
     constexpr uint32_t nothing = 0;
     std::string line;
     while (std::getline(std::cin, line)) {
@@ -324,8 +326,9 @@ int main() {
                 continue;
             }
             const Request request(line);
-            if (!renderer) renderer = std::make_unique<Renderer>();
+            if (!renderer) renderer = std::make_unique<Renderer>(only);
             if (!renderer->render(request)) {
+                require(!only, "no GPU of that make");
                 renderer = std::make_unique<Renderer>(request.encode.maker);
                 renderer->render(request);
             }

@@ -207,18 +207,18 @@ fn is_executable_file(path: &Path) -> bool {
     true
 }
 
-/// A dev engine runs under Node, away from the signed sidecars in the Mac app.
+/// A dev engine runs under Node, away from the app's own sidecars.
 pub(super) fn set_frames_env(env: &mut HashMap<String, String>, bin_dir: &Path, target: &str, development: bool) {
     const KEY: &str = "SCARLET_NATIVE_FRAMES";
-    // An override from a standalone benchmark must never activate the Windows editor.
-    if target.contains("windows") {
+    let windows = target == "x86_64-pc-windows-msvc";
+    // An override from a standalone benchmark must never reach the Windows editor.
+    if windows {
         env_remove_ci(env, &[KEY]);
+    }
+    if !development || !(windows || target == "aarch64-apple-darwin") || env.keys().any(|key| key.eq_ignore_ascii_case(KEY)) {
         return;
     }
-    if !development || target != "aarch64-apple-darwin" || env.keys().any(|key| key.eq_ignore_ascii_case(KEY)) {
-        return;
-    }
-    let helper = bin_dir.join("scarlet-frames");
+    let helper = bin_dir.join(if windows { "scarlet-frames.exe" } else { "scarlet-frames" });
     if helper.is_absolute() && is_executable_file(&helper) {
         env.insert(KEY.into(), helper.to_string_lossy().trim_start_matches(r"\\?\").to_string());
     }
@@ -409,12 +409,20 @@ mod tests {
         set_frames_env(&mut env, bin, "aarch64-apple-darwin", true);
         assert_eq!(env["SCARLET_NATIVE_FRAMES"], helper.to_string_lossy().trim_start_matches(r"\\?\"));
         env.clear();
-        std::fs::copy(&helper, bin.join("scarlet-frames.exe")).unwrap();
+        // On Windows an override never reaches the engine. A dev engine is given the app's own helper once that is built.
+        let windows_helper = bin.join("scarlet-frames.exe");
         for development in [false, true] {
-            env.insert("scarlet_native_frames".into(), bin.join("scarlet-frames.exe").display().to_string());
+            env.insert("scarlet_native_frames".into(), r"C:\benchmark\scarlet-frames.exe".into());
             set_frames_env(&mut env, bin, "x86_64-pc-windows-msvc", development);
             assert!(env.is_empty());
         }
+        std::fs::copy(&helper, &windows_helper).unwrap();
+        env.insert("scarlet_native_frames".into(), r"C:\benchmark\scarlet-frames.exe".into());
+        set_frames_env(&mut env, bin, "x86_64-pc-windows-msvc", false);
+        assert!(env.is_empty());
+        set_frames_env(&mut env, bin, "x86_64-pc-windows-msvc", true);
+        assert_eq!(env["SCARLET_NATIVE_FRAMES"], windows_helper.to_string_lossy().trim_start_matches(r"\\?\"));
+        env.clear();
         set_frames_env(&mut env, bin, "aarch64-apple-darwin", false);
         assert!(env.is_empty());
         for target in ["x86_64-apple-darwin", "x86_64-unknown-linux-gnu"] {

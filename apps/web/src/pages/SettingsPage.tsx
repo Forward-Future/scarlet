@@ -460,7 +460,7 @@ function ServerSettingsForm({ section }: { section: "general" | "advanced" }) {
               <div className="min-w-0">
                 <label className="block text-[13px] font-medium text-fg" htmlFor="rd-engine">Rendering engine</label>
                 <p className="mt-0.5 text-[12px] text-muted">{accelerated
-                  ? "Scarlet’s own engine uses this Mac’s graphics chip, with FFmpeg as a backup."
+                  ? `Scarlet’s own engine uses this ${isMacPlatform() ? "Mac’s graphics chip" : "PC’s graphics card"}, with FFmpeg as a backup.`
                   : "Turn on Hardware acceleration to use Scarlet’s own engine."}</p>
               </div>
               <div className="sm:w-48 shrink-0">

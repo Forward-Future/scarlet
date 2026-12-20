@@ -67,8 +67,10 @@ for (const windows of [false, true]) {
     if (windows) {
       mkdirSync(join(licenses, "runtime/DirectML"));
       mkdirSync(join(licenses, "runtime/Vulkan-Headers"));
+      mkdirSync(join(licenses, "runtime/NVIDIA"));
+      writeFileSync(join(dir, "scarlet-frames.exe"), "renderer");
       for (const name of ["DirectML/LICENSE.txt", "DirectML/LICENSE-CODE.txt", "DirectML/ThirdPartyNotices.txt",
-        "Vulkan-Headers/MIT.txt", "Vulkan-Headers/NOTICE.txt"]) {
+        "Vulkan-Headers/MIT.txt", "Vulkan-Headers/NOTICE.txt", "NVIDIA/nvEncodeAPI.txt"]) {
         writeFileSync(join(licenses, "runtime", name), "notice");
       }
     } else {
