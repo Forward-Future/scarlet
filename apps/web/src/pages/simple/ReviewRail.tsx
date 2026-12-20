@@ -460,9 +460,9 @@ export function ReviewRail({ conversations, projectId, queueHint, store, sample,
         {reviewQuestions}
         {renderSectionList("you")}
         {reading === "loading" && !hasYouRows && <p role="status" className="px-1.5 py-2 text-[13px] text-muted">Loading edits…</p>}
-        {!reading && !hasYouRows && (
-          working > 0 || nothing
-            ? <p className="simple-review-empty">{nothing ? "Edits Scarlet makes show up here." : "Nothing waits on you."}</p>
+        {!reading && !hasYouRows && working === 0 && (
+          nothing
+            ? <p className="simple-review-empty">Edits Scarlet makes show up here.</p>
             : sample && example ? <div className="px-1 py-4 text-[14px] leading-relaxed">
               {/* Use the original clip’s rounded length and the finished time shown on the player clock. */}
               <p>I cut this from {Math.round(sample.before)} to {Math.floor(sample.after)} seconds.</p>
