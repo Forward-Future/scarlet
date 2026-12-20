@@ -248,6 +248,8 @@ export class RenderQueue {
       if (sameQueuedSource(previousKey, currentKey) ||
           (unread?.length && sameQueuedSource(previousKey, this.contentKeyOf(render, beforeRead(project, unread)))) ||
           sameQueuedSource(previousKey, priorRevision("other-renderer")) ||
+          sameQueuedSource(previousKey, priorRevision("before-edge-room")) ||
+          sameQueuedSource(previousKey, priorRevision("before-edge-room-other-renderer")) ||
           sameQueuedSource(previousKey, priorRevision("before-on-screen")) ||
           sameQueuedSource(previousKey, priorRevision("before-on-screen-other-renderer")) ||
           sameQueuedSource(previousKey, priorRevision("before-section-color")) ||

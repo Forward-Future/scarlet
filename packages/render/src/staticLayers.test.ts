@@ -116,6 +116,21 @@ it("keeps every 10-bit luma value while drawing opaque rounded corners once", as
   }
 });
 
+it.each([false, true])("leaves what is around a moving clip with a border and a shadow see-through (ten bits: %s)", async tenBit => {
+  const input = `color=red:s=160x96:r=1:d=1,format=${tenBit ? "yuva420p10le" : "yuva420p"}`;
+  for (const style of [{ borderWidth: 40 }, { shadow: { blur: 60, offsetX: 40 } }, { borderWidth: 40, shadow: true }]) {
+    const tf = resolveTransform({ id: "edges", transform: { x: 0, y: 0, scale: 1, rotation: 0, cropLeft: 0, cropRight: 0, cropTop: 0, cropBottom: 0, ...style },
+      keyframes: [{ time: 0, ease: "linear", transform: { scale: 0.5 } }, { time: 1, ease: "linear", transform: { scale: 1 } }] });
+    const { prepare, animate } = smoothTransformStages(tf, 160, 96, { fps, startTime: 0, tenBit, constantAlpha: true, source: { width: 160, height: 96, hasAlpha: false } });
+    const alpha = await ff("-f", "lavfi", "-i", input, "-filter_complex", `[0:v]${[...prepare, ...animate].join(",")},extractplanes=a,format=gray[v]`,
+      "-map", "[v]", "-frames:v", "1", "-f", "rawvideo", "-");
+    // The clip reaches from 40 to 120 across and from 24 to 72 down.
+    const at = (x: number, y: number) => alpha[y * 160 + x]!;
+    expect(at(80, 48)).toBeGreaterThan(252);
+    for (const [x, y] of [[1, 1], [158, 1], [1, 94], [158, 94], [1, 48], [158, 48], [80, 1], [80, 94]] as const) expect(at(x, y), `${JSON.stringify(style)} at ${x}, ${y}`).toBe(0);
+  }
+});
+
 it("keeps every 10-bit value of a picture while drawing its shadow, and of the mask after it", async () => {
   const input = "nullsrc=s=160x96:r=1:d=1,format=yuva420p10le,geq=lum='64+mod(X+160*Y,876)':cb='240+X':cr='560+Y':a=1023";
   for (const shadow of [true, { color: "#334455", blur: 40, offsetX: -20 }]) for (const mask of [undefined, { shape: "linear" as const, angle: 0, progress: 0.5, feather: 0, invert: false }]) {

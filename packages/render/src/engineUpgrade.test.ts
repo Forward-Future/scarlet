@@ -371,6 +371,58 @@ describe("engine upgrade bundle — real FFmpeg pixel and audio verification", (
     expect(frameAnim.length).toBe(5 * W * H * 3);
   });
 
+  it("keeps the border and the shadow of a full-size clip on the clip when it gets smaller", async () => {
+    // FFmpeg repeats the outermost pixels of what it moves. A full-size clip's border was cut off right there, so its colour,
+    // or its shadow's, filled the picture around the clip.
+    const project = makeBaseProject();
+    const border = { borderWidth: 24, borderColor: "#ffff00" }, shadow = { shadow: { blur: 12, offsetX: 12, offsetY: 24, opacity: 1, color: "#ff0000" } };
+    const at = (scale: number, more = {}) => ({ x: 0, y: 0, scale, rotation: 0, ...more });
+    const smaller = (from: object) => [{ time: 0, transform: from, ease: "linear" as const }, { time: 0.8, transform: { scale: 1 }, ease: "linear" as const }];
+    const frame = async (clip: Parameters<typeof makeMediaClip>[4], settings = {}) => renderRgbFrames({ ...project, settings: { ...project.settings, ...settings } }, makeTimeline(project.id, [
+      { ...makeTrack("video", "V1", "v1"), clips: [makeMediaClip("gray", 0, 1, 0)] },
+      { ...makeTrack("video", "V2", "v2"), clips: [makeMediaClip("orange", 0, 1, 0, clip)] },
+    ]), { start: 0, end: 1 / FPS });
+    const far: [number, number][] = [[2, 2], [317, 2], [2, 177], [317, 177], [2, 90], [317, 90], [160, 2], [160, 177]];
+    const gray = (picture: Buffer, name: string) => {
+      for (const [x, y] of far) for (const level of pixelAt(picture, 0, x, y)) expect(Math.abs(level - 128), `${name} at ${x}, ${y}`).toBeLessThan(6);
+    };
+    // At 0.6 the clip is 192x108, from (64, 36) to (256, 144). Its border is 4 px wide at full size.
+    const bordered = await frame({ transform: at(1, border), keyframes: smaller({ scale: 0.6 }) });
+    gray(bordered, "border");
+    for (const [x, y] of [[62, 90], [257, 90], [160, 34], [160, 145]] as const) {
+      const [r, g, b] = pixelAt(bordered, 0, x, y);
+      expect(Math.min(r, g) - b, `the border at ${x}, ${y}`).toBeGreaterThan(90);
+    }
+    const cast = await frame({ transform: at(1, shadow), keyframes: smaller({ scale: 0.6 }) });
+    gray(cast, "shadow");
+    const [r, g] = pixelAt(cast, 0, 160, 146);
+    expect(r - g).toBeGreaterThan(90);
+    gray(await frame({ transform: at(1, { ...border, ...shadow, cornerRadius: 0.1 }), keyframes: smaller({ scale: 0.6 }) }), "both, with round corners");
+    gray(await frame({ transform: at(1, { ...border, ...shadow }), keyframes: smaller({ scale: 0.5, rotation: 15 }) }), "both, turning");
+    // Just under full size the clip leaves room on the canvas, but not enough for its border.
+    gray(await frame({ transform: at(0.5, { ...border, ...shadow }), keyframes: [{ time: 0, transform: { scale: 0.5 }, ease: "linear" }, { time: 0.8, transform: { scale: 0.96 }, ease: "linear" }] }), "never full size");
+    // A mask is drawn the same way, moving or not.
+    gray(await frame({ transform: at(0.6, border), mask: { shape: "rect", width: 1, height: 1, x: 0.5, y: 0.5, feather: 0, invert: false }, keyframes: [{ time: 0, transform: { scale: 0.6 }, ease: "linear" }, { time: 0.8, transform: { scale: 1.2 }, ease: "linear" }] }), "masked");
+  });
+
+  it("makes the saved pictures again only of clips whose border had no room", () => {
+    const project = makeBaseProject();
+    const key = (clip: Parameters<typeof makeMediaClip>[4], previousEdgeRoom?: boolean) => segmentKey(project, makeTimeline(project.id, [
+      { ...makeTrack("video", "V1", "v1"), clips: [makeMediaClip("orange", 0, 1, 0, clip)] },
+    ]), { start: 0, end: 1 }, { quality: "preview", pictureOnly: true, previousEdgeRoom });
+    const at = (scale: number, more = {}) => ({ x: 0, y: 0, scale, rotation: 0, ...more });
+    const moving = (from: number, to: number) => [{ time: 0, transform: { scale: from }, ease: "linear" as const }, { time: 0.8, transform: { scale: to }, ease: "linear" as const }];
+    const changed = (clip: Parameters<typeof makeMediaClip>[4]) => key(clip) !== key(clip, true);
+    expect(changed({ transform: at(1, { borderWidth: 24 }), keyframes: moving(0.6, 1) })).toBe(true);
+    expect(changed({ transform: at(1, { shadow: true }), keyframes: moving(0.6, 1) })).toBe(true);
+    expect(changed({ transform: at(1, { borderWidth: 24 }), keyframes: moving(0.6, 0.97) })).toBe(true);
+    // A small picture in picture always had room, one that stands still is drawn another way, and a moving crop has no border.
+    expect(changed({ transform: at(1, { borderWidth: 24, shadow: true }), keyframes: moving(0.2, 0.5) })).toBe(false);
+    expect(changed({ transform: at(0.6, { borderWidth: 24, shadow: true }) })).toBe(false);
+    expect(changed({ transform: at(1), keyframes: moving(0.6, 1) })).toBe(false);
+    expect(changed({ transform: at(1, { borderWidth: 24 }), keyframes: [{ time: 0, transform: { scale: 0.6, cropLeft: 0.2 }, ease: "linear" }, { time: 0.8, transform: { scale: 1, cropLeft: 0 }, ease: "linear" }] })).toBe(false);
+  });
+
   it("composites layer blendMode (screen, multiply, add, overlay) accurately while preserving alpha outside scaled layers", async () => {
     const project = makeBaseProject();
     // Base gray (128,128,128), top scaled 0.5x centered orange (200,100,60) with multiply blendMode.
