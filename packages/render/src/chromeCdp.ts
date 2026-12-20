@@ -20,6 +20,14 @@ function chromeName(chrome: string): string {
   return parse(chrome.replace(/\\/g, "/")).name || "Chrome";
 }
 
+/**
+ * Starts Chrome on Linux so that one of its pages that crashes is gone at once. The system may have a program that keeps
+ * the memory of whatever crashes, and until that is done nobody hears of the crash. systemd's took over a minute for a page
+ * in Chrome's sandbox (Ubuntu 26.04), and the graphic waited until its time was up. A limit of one byte skips it, and
+ * Chrome's processes inherit that. Where the limit can't be set, Chrome starts as it would have.
+ */
+const WITHOUT_CORE = ["-c", 'prlimit --pid $$ --core=1 2>/dev/null; exec "$0" "$@"'];
+
 /** How long Chrome has to start, and a page to load. */
 const CHROME_START_MS = 30_000;
 const PAGE_LOAD_MS = 30_000;
@@ -190,15 +198,15 @@ export class Browser {
       "--password-store=basic", "--use-mock-keychain",
       // Chrome puts off decoding a large picture marked decoding="async", and shows the page without it meanwhile.
       "--disable-checker-imaging",
-      // Nothing of a page goes to disk: its caches and storage were 60 small files each time, for a folder that is deleted
-      // right after. Windows let go of Chrome only when its virus scanner had read them, 5 s and more on a busy computer.
-      ...(/headless[-_]shell/i.test(chromeName(chrome)) ? ["--incognito"] : []),
+      // Not --incognito, though it spares a disk 60 small files a time: on Windows a page then never gave its picture now
+      // and then. 68 of 23,600 small graphics got stuck on GitHub's computers with it on 2026-12-19, and 0 of 5,500 without.
       ...extraArgs,
       "about:blank",
     ];
     let browser: Browser | undefined;
     try {
-      const child = spawn(chrome, args, { stdio: ["ignore", "ignore", "pipe", "pipe", "pipe"], windowsHide: true });
+      const [program, ...given] = process.platform === "linux" ? ["/bin/sh", ...WITHOUT_CORE, chrome, ...args] : [chrome, ...args];
+      const child = spawn(program!, given, { stdio: ["ignore", "ignore", "pipe", "pipe", "pipe"], windowsHide: true });
       const stderr: string[] = [];
       child.stderr?.on("data", (chunk: Buffer) => { stderr.push(chunk.toString("utf8")); if (stderr.length > 40) stderr.shift(); });
       browser = new Browser(child, profile, stderr);

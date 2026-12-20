@@ -173,6 +173,7 @@ export interface StorageSize {
   bytes: number;
   files: number;
   estimated: boolean;
+  sharedBytes?: number;
   segmentBytes?: number;
   renderBytes?: number;
   proxyBytes?: number;
@@ -194,6 +195,8 @@ export interface FfmpegStatus {
   installed: boolean;
   canInstall: boolean;
   incompatible?: boolean;
+  /** What the copy in use can't do and the one Scarlet installs can. */
+  lacks?: Array<"text" | "photos">;
 }
 
 export interface ExportCopyProgress { bytes: number; total?: number }

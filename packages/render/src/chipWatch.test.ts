@@ -262,7 +262,11 @@ describe("a video whose graphics chip lets it down", () => {
       const { result, chip } = await beside(fails, () => makeProxy(source, join(dir, name), { height: 90, hwaccel: "videotoolbox" }));
       return { encoder: result.encoder, warnings: result.warnings, chip, frames: await decoded(join(dir, name)) };
     };
-    const { encoder, frames } = await copy("plain.mp4", () => false);
+    // As it comes out when the decoder is left alone from the start: a virtual Mac's chip doesn't decode to the very values a processor does.
+    chipWatch.restUntil = Infinity;
+    const { encoder, chip, frames } = await copy("plain.mp4", () => false);
+    expect(chip).toEqual(["encode"]);
+    rested();
     const why = [expect.stringContaining("(the graphics chip stopped answering)")];
     const decoder = (args: string[]) => args.includes("-hwaccel");
     expect(await copy("decoder.mp4", decoder)).toEqual({ encoder, warnings: why, chip: ["decode and encode failed", "encode"], frames });

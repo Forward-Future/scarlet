@@ -1,6 +1,7 @@
 import { PageCovered } from "../../lib/pageVisibility";
 import { useContext, useEffect, useLayoutEffect, useId, useRef, useState, type ComponentPropsWithoutRef, type ReactNode } from "react";
 import { isComposing } from "../../lib/composing";
+import { canMove } from "../../lib/motion";
 import { errorMessage } from "../../lib/requestError";
 import { ReportLink } from "../shell/ReportLink";
 
@@ -329,12 +330,37 @@ export function Toggle({ checked, onChange, label, disabled }: { checked: boolea
   );
 }
 
+/** Slides the highlight from the choice that was pressed to the one that is. At rest the pressed button wears its own. */
+function useSlidingHighlight(value: string | undefined) {
+  const group = useRef<HTMLDivElement>(null);
+  const thumb = useRef<HTMLSpanElement>(null);
+  const last = useRef<HTMLElement | null>(null);
+  useLayoutEffect(() => {
+    const from = last.current;
+    const root = group.current, mark = thumb.current;
+    const to = root?.querySelector<HTMLElement>('button[aria-pressed="true"]') ?? null;
+    last.current = to;
+    if (!root || !mark || !from?.isConnected || !to || from === to || !canMove()) return;
+    const place = (el: HTMLElement) => ({ transform: `translateX(${el.offsetLeft}px)`, width: `${el.offsetWidth}px` });
+    root.dataset.sliding = "";
+    const slide = mark.animate([place(from), place(to)], { duration: 200, easing: "cubic-bezier(.22, 1, .36, 1)", fill: "both" });
+    const settle = () => { delete root.dataset.sliding; };
+    slide.onfinish = settle;
+    // Cancelling one on its way is ordinary, not an error to report.
+    slide.finished?.catch(() => {});
+    return () => { slide.cancel(); settle(); };
+  }, [value]);
+  return { group, thumb };
+}
+
 /** A few choices side by side, one of them pressed, or none where `value` is none of them. */
 export function Segmented<const T extends string>({ id, label, options, value, onChange, disabled }: {
   id?: string; label: string; options: Array<{ value: T; label: string; detail?: string }>; value: T | undefined; onChange(value: NoInfer<T>): void; disabled?: boolean;
 }) {
+  const { group, thumb } = useSlidingHighlight(value);
   return (
-    <div id={id} role="group" aria-label={label} className="export-segment">
+    <div ref={group} id={id} role="group" aria-label={label} className="export-segment">
+      <span ref={thumb} className="export-segment-thumb" aria-hidden="true" />
       {options.map(option => (
         <button key={option.value} type="button" aria-pressed={option.value === value} disabled={disabled}
           aria-label={option.detail ? option.label : undefined} aria-description={option.detail}
@@ -344,6 +370,16 @@ export function Segmented<const T extends string>({ id, label, options, value, o
         </button>
       ))}
     </div>
+  );
+}
+
+/** A copy button's words, which roll over to “Copied” in place. The button keeps the wider one's width. */
+export function CopyLabel({ copied, children }: { copied: boolean; children: string }) {
+  return (
+    <span className="copy-label" data-copied={copied || undefined}>
+      <span aria-hidden={copied || undefined}>{children}</span>
+      <span aria-hidden={!copied || undefined}>Copied</span>
+    </span>
   );
 }
 
@@ -368,10 +404,10 @@ function CloseIcon() {
   );
 }
 
-export type IconName = "fullscreen" | "more" | "undo" | "reply" | "refresh" | "sync" | "update" | "play" | "pause" | "mic" | "stop" | "plus" | "chevron" | "check" | "checks" | "x" | "note" | "chat" | "diff" | "down" | "upload" | "export" | "link" | "trash" | "search" | "zoom" | "settings" | "help" | "warning" | "compare" | "film" | "folder" | "library" | "history" | "clock" | "stack" | "audio" | "sound" | "sound-off" | "image" | "arrow" | "monitor" | "review" | "star" | "star-filled" | "trim" | "captions" | "scissors" | "bulb" | "pencil" | "archive" | "box" | "point" | "file" | "paperclip" | "transitions"
+export type IconName = "fullscreen" | "fullscreen-exit" | "more" | "undo" | "reply" | "refresh" | "sync" | "update" | "play" | "pause" | "mic" | "stop" | "plus" | "chevron" | "check" | "checks" | "x" | "note" | "chat" | "diff" | "down" | "upload" | "export" | "link" | "trash" | "search" | "zoom" | "settings" | "help" | "warning" | "compare" | "film" | "folder" | "library" | "history" | "clock" | "stack" | "audio" | "sound" | "sound-off" | "image" | "arrow" | "monitor" | "review" | "star" | "star-filled" | "trim" | "captions" | "scissors" | "bulb" | "pencil" | "archive" | "box" | "point" | "file" | "paperclip" | "transitions"
   | "range" | "playhead" | "usage" | "folder-plus" | "watch-folder" | "laptop" | "desktop-pc" | "all-in-one" | "mac-mini" | "mac-studio" | "mac-pro" | "server" | "computer-chip";
 
-const iconPaths: Record<IconName, ReactNode> = {
+export const iconPaths: Record<IconName, ReactNode> = {
   usage: <path d="M3 13V9.5M8 13V3M13 13V6.5" strokeWidth="1.8" />,
   scissors: <><circle cx="4" cy="4" r="2" /><circle cx="4" cy="12" r="2" /><path d="M5.4 5.4 8 8m5.3-5.3-7.9 7.9m4.4-.7 3.5 3.5" /></>,
   trim: <path d="M8 2v2m0 3v2m0 3v2M1 8h4L3 6m2 2-2 2m12-2h-4l2-2m-2 2 2 2" />,
@@ -382,6 +418,7 @@ const iconPaths: Record<IconName, ReactNode> = {
   play: <path d="M4 2.5v11l9-5.5z" fill="currentColor" stroke="none" />,
   pause: <path d="M4 3v10M12 3v10" strokeWidth="2.4" />,
   fullscreen: <path d="M6 2H2v4m8-4h4v4M2 10v4h4m4 0h4v-4" />,
+  "fullscreen-exit": <path d="M6 2v4H2m8-4v4h4M2 10h4v4m4 0v-4h4" />,
   mic: <><rect x="5.5" y="1" width="5" height="9" rx="2.5" fill="currentColor" stroke="none" />
     <path d="M3 7.5a5 5 0 0 0 10 0M8 12.5v2.25" /></>,
   stop: <rect x="3.5" y="3.5" width="9" height="9" rx="1.5" fill="currentColor" stroke="none" />,

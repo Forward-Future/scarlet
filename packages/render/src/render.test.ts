@@ -1470,35 +1470,6 @@ describe("render", () => {
       }
     });
 
-    it("holds a still, a held frame or a colour through its last frame, wherever in a frame it ends", async () => {
-      // Two chart pictures met 0.4 of a frame into one: the first was counted out a frame early and the second starts
-      // on the frame after, so the frame between them showed only what was under them (2026-12-15).
-      const movie = { id: "blue", kind: "video" as const, name: "blue", path: "blue.mp4", duration: 4, fps: 30, width: 64, height: 64, hasAudio: false, hasAlpha: false };
-      stills.media = [{ id: "red", kind: "image", name: "red.png", path: "red.png", hasAlpha: false }, movie];
-      const keyframes = [{ time: 0, transform: { scale: 1 } }, { time: 0.3, transform: { scale: 1.2 } }];
-      // Where the first starts and the two meet, in frames; the frame in which they meet is the first one's.
-      for (const [start, cut] of [[0, 10.408], [0, 10.6], [3.4, 9.1], [3.49, 8.98], [3.7, 9.3]] as const) {
-        const from = start / 30, to = cut / 30, first = Math.ceil(start), firstNext = Math.ceil(cut);
-        const shown = ".".repeat(first) + "r".repeat(firstNext - first) + "b".repeat(20 - firstNext);
-        const next = makeMediaClip("blue", 1, 1 + (20 - cut) / 30, to, { freezeFrame: true });
-        const colour = { id: "colour", kind: "color" as const, timelineIn: from, timelineOut: to, color: "#FF0000", opacity: 1, enabled: true };
-        for (const [name, held] of [
-          ["still", makeMediaClip("red", 0, to - from, from)],
-          ["moving still", makeMediaClip("red", 0, to - from, from, { keyframes })],
-          ["colour", colour],
-        ] as const) {
-          const timeline = edit(track([held, next]));
-          expect([name, start, cut, centres(await pictures(stills, timeline, { start: 0, end: 20 / 30 }))]).toEqual([name, start, cut, shown]);
-          // A section that begins inside the frame the two meet in has only that sliver of the first.
-          const late = firstNext - 1;
-          expect([name, start, cut, centres(await pictures(stills, timeline, { start: late / 30, end: 20 / 30 }))]).toEqual([name, start, cut, shown.slice(late)]);
-        }
-      }
-      // A held frame of footage ends the same way, over the black background.
-      const frozen = edit(track([makeMediaClip("blue", 1, 1 + 5.7 / 30, 3.4 / 30, { freezeFrame: true })]));
-      expect(centres(await pictures(stills, frozen, { start: 0, end: 15 / 30 }))).toBe("....bbbbbb.....");
-    });
-
     it("holds an AVIF or HEIC photo, which FFmpeg opens as a movie rather than as an image", async (ctx) => {
       // A phone's photos are HEIC; AVIF is the same container. The image reader's loop option is unknown to it.
       const encoders = await ffmpeg.ffmpegEncoders();
@@ -1817,24 +1788,21 @@ describe("render", () => {
       expect([await lit({ start: 3, end: 3.5 }), await lit({ start: 3.5, end: 4 })]).toEqual([whole.slice(0, 15), whole.slice(15)]);
     });
 
-    it("holds a still on its last frame when a section starts on that frame", async () => {
+    it("ends a still on its last whole frame, in whichever section the frame after it falls", async () => {
       const take = { id: "blue", kind: "video" as const, name: "blue", path: "blue.mp4", duration: 4, fps: 30, width: 64, height: 64, hasAudio: false, hasAlpha: false };
       const sections = [{ start: 3, end: 3.5 }, { start: 3.5, end: 4 }];
       for (const name of ["red.png", "blink.gif", "one.mp4"]) {
         const kind = name === "blink.gif" ? "graphic" : "image";
         stills.media = [take, { id: "still", kind, name, path: name, hasAlpha: kind === "graphic" }];
-        // As a caption or a take does, it keeps the frame it ends in: a third of the way into frame 105.
+        // A still's length is counted in whole frames: from frame 95 to a third of the way into frame 105 is ten, and frame 105 is the take's.
         const timeline = edit(track([makeMediaClip("blue", 0, 4, 0)]), track([makeMediaClip("still", 0, 10.35 / 30, 95 / 30)]));
         const whole = centres(await pictures(stills, timeline, { start: 3, end: 4 }));
-        expect([name, whole]).toEqual([name, "b".repeat(5) + "r".repeat(11) + "b".repeat(14)]);
+        expect([name, whole]).toEqual([name, "b".repeat(5) + "r".repeat(10) + "b".repeat(15)]);
         const parts: string[] = [];
         for (const range of sections) parts.push(centres(await pictures(stills, timeline, range)));
         expect([name, parts]).toEqual([name, [whole.slice(0, 15), whole.slice(15)]]);
-        // Ending within a millisecond of the frame's time, it has none of it: that frame is the take's, and the
-        // section from there does not read the still.
-        const short = edit(track([makeMediaClip("blue", 0, 4, 0)]), track([makeMediaClip("still", 0, 10.02 / 30, 95 / 30)]));
-        expect([name, centres(await pictures(stills, short, { start: 3, end: 4 }))]).toEqual([name, "b".repeat(5) + "r".repeat(10) + "b".repeat(15)]);
-        const graph = await buildFilterGraph(stills, short, sections[1]!, { mediaRoot: dir, pictureOnly: true });
+        // The section from frame 105 has nothing of the still to show, so it does not read it.
+        const graph = await buildFilterGraph(stills, timeline, sections[1]!, { mediaRoot: dir, pictureOnly: true });
         try { expect([name, graph.inputs.map(input => path.basename(input))]).toEqual([name, ["blue.mp4"]]); }
         finally { await graph.cleanup(); }
       }
@@ -2789,7 +2757,7 @@ describe("render", () => {
       const timeline = takes(105.35, still, "camera");
       return sections.flatMap(range => [preview, delivery].map(format => segmentKey(project, timeline, range, { ...format, previousHeldEnd }))).map((key, i) => key === previous[i]);
     });
-    // A still or a GIF's picture was counted in whole frames, and a third of one is none. It now keeps the frame it ends in, as a take does.
+    // A still was drawn for whole frames, and a third of one is none. It now stays up to the camera, which starts a third into that frame.
     expect(kept("still", [
       "1d272101f9d2a7b5fc126e9a725677ac9a3595a4b23afc2916ed97eb61eaccaa", "0dfa1926cc3814b26bebdd52365f33b68ad6c6d7e0f98cd33277c8482efc02c1",
       "f0b3868246fa6e4a88657dfc99ece3f5a447a385e29088053e685898e7e7ea87", "4486a5a644bf6c20968e62cbd3bb40f3b82a1876e298349c0a4508d170e2b4bc",

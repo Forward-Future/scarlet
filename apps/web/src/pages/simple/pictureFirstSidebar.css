@@ -139,7 +139,7 @@
   padding-bottom: 10px;
   padding-right: 14px;
 }
-[data-workspace] .simple-rail .composer-input > :is(.composer-aim-line, .composer-files, .composer-ask, .composer-model-notice) + .composer-box {
+[data-workspace] .simple-rail .composer-input > :is(.composer-aim-line, .composer-files, .composer-ask) + .composer-box {
   border-top-left-radius: 0;
   border-top-right-radius: 0;
 }

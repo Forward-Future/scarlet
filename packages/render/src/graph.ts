@@ -66,6 +66,7 @@ import {
   atempoFactors,
   canPerspective,
   clipPlacement,
+  endsAtCut,
   fadeOutLead,
   ffColor,
   fillsFrames,
@@ -93,7 +94,7 @@ import {
   type AnimatedTransform,
   type Placement,
 } from "./graphTransform.js";
-import { CUDA_FRAMES_INPUT, KEPT_GRAPH_INPUT, knownSize, PRORES_INPUT, TILES_INPUT, VIDEOTOOLBOX_INPUT, webmAlphaInput } from "./mediaInput.js";
+import { CUDA_FRAMES_INPUT, KEPT_GRAPH_INPUT, knownSize, PRORES_INPUT, takesAnySize, TILES_INPUT, VIDEOTOOLBOX_INPUT, webmAlphaInput } from "./mediaInput.js";
 import { isPlatformDecoder, platformDecodeArgs, type PlatformDecoder } from "./platformDecode.js";
 import { cudaDecodes, hasIndexedAvc, hasIndexedClock, hasPalette, isQuickTimeAvc, isStillAsset, parseRate, photoTiles, probeMedia, sampleAspectRatio, storedAsShown, unnamedMatrix, verifiedQuickTimeIndex, type ProbeResult } from "./probe.js";
 import { applyJoinOverlays, applyLayerMotions, motionOffsets, motionsIn, planTransitions, type TransitionMotion } from "./transitions.js";
@@ -112,6 +113,7 @@ export {
   atempoFactors,
   clipPlacement,
   directExportPicture,
+  endsAtCut,
   ffColor,
   fillsFrames,
   holdsFrame,
@@ -824,7 +826,15 @@ async function writeFilterGraph(
     pictures.set(clip.id, { file: inputs[idx]!, args: inputArgs[idx]!, steps: chain, forgets });
     const timed = untimed ? timedHolds(chain, media.get(clip.mediaId)?.fps || fps) : chain;
     const srcPad = tiles === undefined ? `[${idx}:v]` : `[${idx}:g:${tiles}]`;
-    const steps = (resizes ? knownSize(timed, !copyOpaque && !check && !moves.length, unpaired) : timed).join(",");
+    // A recording that fills the frame can have another shape by now, but that fits inside the frame as well.
+    const size = layerSize(tf, W, H, source, smooth, frameAspect), full = layerSize(tf, W, H, frameAspect ?? { width: W, height: H }, smooth, frameAspect);
+    const certain = !resizes || size?.width === full?.width && size?.height === full?.height;
+    // Before a transition each of its pictures then gets clear margins of its own. FFmpeg can expect another size than the
+    // section starts with: while it waits for another file it reads on, and takes a size the recording has only later.
+    const margins = resizes && certain && size && moves.length && !smooth && !copyOpaque && !check && takesAnySize(timed) &&
+      timed.findLast(step => /^(?:scale|format)=/.test(step))?.startsWith("format=yuva");
+    const steps = [...resizes ? knownSize(timed, !copyOpaque && !check && (!moves.length || !!margins), unpaired) : timed,
+      ...margins ? [`pad=w=${size.width}:h=${size.height}:x=(ow-iw)/2:y=(oh-ih)/2:color=black@0:eval=frame`] : []].join(",");
     lines.push(`${srcPad}${steps}${check ? `,${check.filter}` : ""}${rawLbl}`);
     if (copyOpaque) {
       // With zero weight on the canvas, blend copies the second picture without making or
@@ -845,9 +855,6 @@ async function writeFilterGraph(
         if (mask) lumaMasks.set(m, mask);
       }
     }
-    // A recording that fills the frame can have another shape by now, but that fits inside the frame as well.
-    const size = layerSize(tf, W, H, source, smooth, frameAspect), full = layerSize(tf, W, H, frameAspect ?? { width: W, height: H }, smooth, frameAspect);
-    const certain = !resizes || size?.width === full?.width && size?.height === full?.height;
     const lbl = applyLayerMotions(rawLbl, moves, W, H, c => ffColor(c), label, lines, m => lumaMasks.get(m), !!hdrOutput, certain ? size : undefined, resizes && !smooth);
     const pos = smooth ? { x: "0", y: "0" } : overlayPosition(tf, shift ? `(t${signed(-shift)})` : "t");
     overlay(lbl, pos, moves, p, clip.blendMode);
@@ -1123,7 +1130,7 @@ async function writeFilterGraph(
       const showVideo = !!picture && !opts.audioOnly && track.kind === "video" && !track.hidden && holdsFrame(p, fps) && !covered(trackIndex, p, clip);
 
       if (clip.kind === "color") {
-        if (showVideo) videoForColor(clip, p, stopsShort(p, fps, true), track.effects);
+        if (showVideo) videoForColor(clip, p, stopsShort(p, fps, endsAtCut(clip, timeline.tracks, fps), true), track.effects);
         continue;
       }
       if (clip.kind !== "media") continue;
@@ -1139,7 +1146,8 @@ async function writeFilterGraph(
       const reversed = Boolean(clip.reverse) && !freeze;
       const ramped = !freeze && Boolean(clip.speedKeyframes?.length);
       const clipEffects = playedEffects(track.effects?.length ? [...clip.effects, ...track.effects] : clip.effects, effectCtx);
-      const wantVideo = showVideo && asset.kind !== "audio";
+      const atCut = (still || freeze) && endsAtCut(clip, timeline.tracks, fps);
+      const wantVideo = showVideo && asset.kind !== "audio" && holdsFrame(p, fps, (still || freeze) && !atCut);
       const speed = clip.speed ?? 1;
       const win = mediaSourceWindow(clip, p.local0, p.vis);
       const audioWindow = heard && heard !== p ? mediaSourceWindow(clip, heard.local0, heard.vis) : win;
@@ -1421,7 +1429,7 @@ async function writeFilterGraph(
           opening: coarse ? [`settb=${timeBase}/512`, ...opening] : opening,
           held,
           heldStatic,
-          short: (still || freeze) && stopsShort(p, fps),
+          short: (still || freeze) && stopsShort(p, fps, atCut),
           // A single frame already seeks to the picture shown at its time.
           filled: !opts.singleFrame && (loose || fillsFrames(clip, timed, fps)),
           trimByEnd: !opts.singleFrame && !still && !freeze && !heldStatic && !shared && !clock && !pastEnd && !onBeat &&

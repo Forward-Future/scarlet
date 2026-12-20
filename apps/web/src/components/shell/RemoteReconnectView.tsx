@@ -236,9 +236,9 @@ function RememberedWorkspace({ snapshot, host }: { snapshot: RemoteProjectSnapsh
                   ))}
                 </ol>
               )}
-              {!hasYouRows && (
-                workingCount > 0 || doneCount === 0
-                  ? <p className="rr-empty">{workingCount > 0 ? "Nothing waits on you." : "Edits Scarlet makes show up here."}</p>
+              {!hasYouRows && workingCount === 0 && (
+                doneCount === 0
+                  ? <p className="rr-empty">Edits Scarlet makes show up here.</p>
                   : <p className="rr-edits-end">That’s everything for now</p>
               )}
             </>

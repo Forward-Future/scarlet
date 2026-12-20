@@ -2850,7 +2850,7 @@ describe("change_review_cut", () => {
       expect(tools.find(tool => tool.name === "dialogue_review_inspect")?.inputSchema.properties).not.toHaveProperty("wholePicture");
       const list = tools.map(tool => tool.name);
       for (const name of ["media_frame", "frame_contact_sheet", "frame_contact_sheet_batch", "sound_picture"]) expect(list).not.toContain(name);
-      const result = await ok(c, "change_review_cut", { changeId: "chg_1", includeAudio: audio });
+      const result = await ok(c, "change_review_cut", { changeId: "chg_1", ...(audio && { includeAudio: true }) });
       expect(result.content.map(part => part.type)).toEqual(audio ? ["text", "text", "audio"] : ["text", "text"]);
       expect(textOf(result)).toContain('"kind":"black"');
       expect(textOf(result)).not.toContain("Check the images");

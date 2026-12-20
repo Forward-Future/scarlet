@@ -20,7 +20,7 @@ import type { AudioTrackSelection, Author, Change, CutAssessment, CutReview, Dia
 import type { EditActionRequest, EditActionResponse, WorkspaceEditSection, WorkspaceStateResponse } from "./workspaceState.js";
 import type { TransitionPack } from "./transitions.js";
 import type { SavedLut } from "./luts.js";
-import type { ActivityEntry, ExpandMediaPathsResponse, MusicReading, TrashedProject, FullRenderKeys, PlaybackCacheStatus, SourceCacheStatus, ProjectDetail, ProjectSummary, CreateProjectRequest, UpdateProjectRequest, Render, RenderFileInfo, RenderRequest, ServerSettings, User, WaveformResponse, RetakeGroup, LocalModelStatus, ElevenLabsTranscriptionSetup, TelemetryUnavailable, HandoffResponse } from "./api.js";
+import type { ActivityEntry, ExpandMediaPathsResponse, MusicReading, TrashedProject, FullRenderKeys, PlaybackCacheStatus, SourceCacheStatus, ProjectDetail, ProjectSummary, CreateProjectRequest, UpdateProjectRequest, ExportReport, Render, RenderFileInfo, RenderRequest, ServerSettings, User, WaveformResponse, RetakeGroup, LocalModelStatus, ElevenLabsTranscriptionSetup, TelemetryUnavailable, HandoffResponse } from "./api.js";
 import type { AgentHost, RunChoice } from "./agents.js";
 import type { AnswerOptions, CompleteTaskRequest, CreateTaskRequest, RewordTaskRequest, TaskAttachment, Task, TaskEvent, TaskPrompt, TaskSkillDraft } from "./tasks.js";
 import type { KeepEditsRequest, UnkeepEditsRequest, KeptEdit, ApproveResponse, CreateNoteRequest, ProposeChangeRequest, ReviseRequest, UpdateNoteRequest, VersionSummary, DialogueCutsRequest, JoinCrossfades, FlagEditRequest, CutChoicesRequest, StagedCutRevision } from "./changes.js";
@@ -682,6 +682,10 @@ export class ScarletClient extends ClientTransport {
   }
   renders(projectId: string, q: { kind?: string; version?: string; currentDelivery?: boolean } = {}) {
     return this.get<{ renders: Render[]; currentDeliveryKey?: string | null; fullRenderKeys?: FullRenderKeys }>(withQuery(`/projects/${projectId}/renders`, q));
+  }
+  /** Finished video exports, measured beside the settings of the mix each came from. */
+  exportReports(projectId: string, q: { renderId?: string; wait?: number } = {}) {
+    return this.get<{ exports: ExportReport[] }>(withQuery(`/projects/${encodeURIComponent(projectId)}/export-reports`, q));
   }
   renderFileUrl(renderId: string, waitForPlayback = false) {
     return this.fileUrl(`/renders/${renderId}/file`, waitForPlayback ? { wait: "1" } : undefined);

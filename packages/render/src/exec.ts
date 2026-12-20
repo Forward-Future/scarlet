@@ -194,6 +194,11 @@ function installFfmpeg(platform: NodeJS.Platform = process.platform): string {
     : "Install the FFmpeg package from your system’s package manager.";
 }
 
+/** The same where the FFmpeg in use works but leaves something out: only Settings offers another one then. */
+export function addFfmpeg(platform: NodeJS.Platform = process.platform): string {
+  return platform === "win32" || platform === "darwin" ? "Click Install FFmpeg in Settings > Media." : installFfmpeg(platform);
+}
+
 /** Show the prerequisite at the import or render that needs it. Other launch errors keep their diagnostics. */
 export function mediaToolLaunchError(bin: string, error: NodeJS.ErrnoException, fallback: string): string {
   if (error.code !== "ENOENT" || !/^ff(mpeg|probe)(\.exe)?$/i.test(basename(bin))) return fallback;
@@ -208,7 +213,7 @@ export function mediaToolLaunchError(bin: string, error: NodeJS.ErrnoException, 
 export function missingTextFilterMessage(need: string, platform: NodeJS.Platform = process.platform): string {
   const install = platform === "linux"
     ? "Install an FFmpeg package built with text drawing (libfreetype) from your system’s package manager."
-    : installFfmpeg(platform);
+    : addFfmpeg(platform);
   return `This copy of FFmpeg can’t draw text, so Scarlet can’t ${need}. ${install} Then restart Scarlet and try again.`;
 }
 

@@ -36,7 +36,7 @@ const HEARING_SPEC: HelperSpec = {
   missingLine: name => `${name} isn’t available, so nothing hears for now. Sign in again or choose another model.`,
   activeLine: "Listens for models that can’t hear",
   loadingLine: "Looking for models that can hear…",
-  noneLine: "No model here can hear. Refresh models or sign in to an account that supports audio.",
+  noneLine: "Optional. Sign in to a model that hears audio so Scarlet can listen to your edit.",
 };
 
 const VISION_SPEC: HelperSpec = {
@@ -52,7 +52,7 @@ const VISION_SPEC: HelperSpec = {
   missingLine: name => `${name} isn’t signed in, so nothing watches video for now. Sign in again or choose another model.`,
   activeLine: "Watches for models that can’t see video",
   loadingLine: "Looking for models that watch video…",
-  noneLine: "No Vision model is available. Refresh models or sign in to an account that supports video review.",
+  noneLine: "Optional. Sign in to a model that watches video so Scarlet can watch your edit.",
 };
 
 const IMAGE_GENERATION_SPEC: HelperSpec = {

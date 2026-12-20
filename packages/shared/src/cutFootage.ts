@@ -4,7 +4,6 @@ import { clipEnd, makeTimeMap, mergeRanges, sourceAt, sourceToTimeline, straight
 /** A stretch of a recording: what a join skips, or what a cut took out. */
 export type Footage = { mediaId: string; start: number; end: number };
 export type RemovedPiece = Footage & { clip: MediaPiece };
-/** `track` is the id of the track that plays it. */
 export type MediaPiece = MediaClip & { end: number; track: string };
 /** Footage a save took out, in the clock of a version that plays it. */
 export interface CutOut { version: string; removed: TimeRange }

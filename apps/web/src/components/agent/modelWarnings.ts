@@ -31,7 +31,8 @@ export function modelIssueSummary(issues: readonly SelectedModelIssue[], compute
         : first.reason === "not_installed" ? "isn’t installed" : first.reason === "host_offline" ? "is offline" : undefined;
       if (reason) {
         const work = list(roles, "and")!;
-        return `${provider} ${reason}${where}. ${work[0]!.toUpperCase()}${work.slice(1)} can’t run.`;
+        const verb = group.some(i => i.explicit) ? "can’t run" : roles.length > 1 ? "aren’t available" : "isn’t available";
+        return `${provider} ${reason}${where}. ${work[0]!.toUpperCase()}${work.slice(1)} ${verb}.`;
       }
     }
     return first.message;

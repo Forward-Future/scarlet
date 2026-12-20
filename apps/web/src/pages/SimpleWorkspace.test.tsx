@@ -300,7 +300,13 @@ it("opens the speed popover, lets the editor pick a custom L shortcut speed (def
   check(0.75);
   expect(panel()!.querySelector("output")?.textContent).toBe("0.75×");
   await key(slower!, { key: "L", shiftKey: true });
+  check(0.5);
+  expect(slower!.disabled).toBe(false);
+  await click(slower!);
+  check(0.25);
   expect(slower!.disabled).toBe(true);
+  await click(faster!);
+  check(0.5);
   await click(faster!);
   check(0.75);
 
@@ -362,10 +368,12 @@ it("opens the speed popover, lets the editor pick a custom L shortcut speed (def
   await key(slider, { key: "l" });
   check(1);
 
-  // Shift+L still steps slower and wraps from 0.5× to 3×.
+  // Shift+L still steps slower and wraps from 0.25× to 3×.
   await key(slider, { key: "L", shiftKey: true });
   await key(slider, { key: "L", shiftKey: true });
   check(0.5);
+  await key(slider, { key: "L", shiftKey: true });
+  check(0.25);
   await key(slider, { key: "L", shiftKey: true });
   check(3);
 
@@ -444,11 +452,11 @@ it("resets playback speed to 1× on pause while keeping the L shortcut speed rea
   await key(slider, { key: "l" });
   expect([paused, usePlayerStore.getState().rate, video.playbackRate]).toEqual([false, 2, 2]);
 
-  // Pausing from a slower speed (0.5×) resets to 1× and L plays at 1×, then jumps to the chosen 2×.
+  // Pausing from a slower speed (0.25×) resets to 1× and L plays at 1×, then jumps to the chosen 2×.
   await key(slider, { key: " " });
-  await act(async () => player.setRate(0.5));
+  await act(async () => player.setRate(0.25));
   await key(slider, { key: " " });
-  expect([paused, usePlayerStore.getState().rate]).toEqual([false, 0.5]);
+  expect([paused, usePlayerStore.getState().rate]).toEqual([false, 0.25]);
   await key(slider, { key: " " });
   expect([paused, usePlayerStore.getState().rate]).toEqual([true, 1]);
   await key(slider, { key: "l" });
@@ -4931,7 +4939,7 @@ it("leaves the box as it is while a queued request's words are in it, and follow
   // Once the words are done with and the conversation closes, the box talks to the edit that's open, as an empty box does.
   await act(async () => composer.props!.rewording!.onCancel());
   expect(composer.props?.rewording).toBeUndefined();
-  await click(container.querySelector("#conversation-panel .conversation-back")!);
+  await click(container.querySelector(".simple-header .conversation-back")!);
   await act(async () => {});
   expect(boxOn()).toEqual(JSON.stringify([PRJ, threadWith("chg_approved_2").id]));
   expect(boxTag()).toBe("Edit at 0:11");
@@ -5773,7 +5781,8 @@ it("shows cache hit rates, expands other usage categories, and opens a request's
   expect(dialog()).toBeNull();
   const panel = () => container.querySelector<HTMLElement>("#conversation-panel");
   expect(panel()?.hidden).toBe(false);
-  expect(panel()?.querySelector("h2")?.textContent).toBe("Tighten the intro");
+  expect(panel()?.querySelector("h2")).toBeNull();
+  expect(panel()?.querySelector(".conversation-turn:not([hidden]) .unit-bubble")?.textContent).toContain("Tighten the intro");
   await click(button);
   const repairLinkAgain = [...dialog()!.querySelectorAll<HTMLButtonElement>(".project-usage-link")]
     .find(el => el.textContent === "Fix problems found in final review")!;
@@ -5788,7 +5797,8 @@ it("shows cache hit rates, expands other usage categories, and opens a request's
   await click(shortLink);
   expect(switchBranch).toHaveBeenCalledWith("Short");
   await vi.waitFor(() => expect(panel()?.hidden).toBe(false));
-  expect(panel()?.querySelector("h2")?.textContent).toBe("Cut vertical clip");
+  expect(panel()?.querySelector("h2")).toBeNull();
+  expect(panel()?.querySelector(".conversation-turn:not([hidden]) .unit-bubble")?.textContent).toContain("Cut vertical clip");
 
   // Without category metadata (e.g. an older linked computer), Other usage stays a plain row with no toggle.
   await act(async () => useProjectStore.setState(s => ({
@@ -11797,11 +11807,12 @@ it("keeps the column of edits, and no \u201cNothing waits on you.\u201d, for a k
   // Nothing is counted: only calls and flagged edits are.
   expect(says()).toEqual([false, ["captions"], true, undefined, "0"]);
   expect(buttonIn(container.querySelector('.unit[data-run="task_fix"]')!, "Resume")?.textContent).toBe("Resume");
-  // Picked up again, the edit moves immediately to Working while Needs review shows "Nothing waits on you.".
+  // Picked up again, the edit moves immediately to Working while Needs review stays blank.
   await onTestClock(async wait => {
     await event(d => ({ ...d, tasks: d.tasks.map(t => t.id === "task_fix" ? { ...t, state: "running" as const, finishedAt: undefined } : t) }));
     await wait(0);
-    expect(says()).toEqual([false, [], false, "Nothing waits on you.", "0"]);
+    expect(says()).toEqual([false, [], false, undefined, "0"]);
+    expect(forYou().textContent).toBe("");
     expect(columnRows("Working").map(columnWords)).toEqual(["captions"]);
   });
   localStorage.clear();

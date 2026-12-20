@@ -144,3 +144,125 @@ it.runIf(process.platform === "darwin")("keeps the headings along the window's t
     vi.unstubAllGlobals();
   }
 }, 65_000);
+
+it("switches the top-left Projects arrow to Edits while a conversation is open", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const backToEdits = vi.fn();
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  try {
+    await act(async () => root.render(<MemoryRouter>
+      <SimpleHeader projectName="Interview" importing={0} threadInput={undefined}
+        menuSays="" toLearn={0} transcript={false} escClosesTranscript={false} setTranscript={vi.fn()} setPanel={vi.fn()}
+        openLearnings={vi.fn()} exportReady={false} backToEdits={backToEdits} />
+    </MemoryRouter>));
+    expect(container.querySelector('[aria-label="Projects"]')).toBeNull();
+    const back = container.querySelector<HTMLButtonElement>('.simple-header [aria-label="Back to Edits"]')!;
+    expect(back.textContent?.trim()).toBe("Edits");
+    expect(back.title).toBe("Back to Edits (Esc)");
+    await act(async () => back.click());
+    expect(backToEdits).toHaveBeenCalledOnce();
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  }
+});
+
+it.runIf(process.platform === "darwin")("keeps the Edits back arrow aligned with Projects and collapses its label before tools crowd it", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  try {
+    const renderHeader = async (backToEdits?: () => void) => {
+      await act(async () => root.render(<MemoryRouter>
+        <SimpleHeader projectName="Interview" importing={0} threadInput={undefined}
+          menuSays="" toLearn={0} transcript={false} escClosesTranscript={false} setTranscript={vi.fn()} setPanel={vi.fn()}
+          openLearnings={vi.fn()} exportReady={false} backToEdits={backToEdits} />
+      </MemoryRouter>));
+      return container.innerHTML;
+    };
+    const projectsHtml = await renderHeader();
+    const editsHtml = await renderHeader(vi.fn());
+    const { execFileSync } = await import("node:child_process");
+    const { readFileSync } = await import("node:fs");
+    const { join } = await import("node:path");
+    const styles = await Promise.all([
+      import("../../index.css?inline"), import("../../studio.css?inline"), import("../../simple.css?inline"),
+      import("./conversations.css?inline"), import("./simpleWorkspace.css?inline"), import("./pictureFirstSidebar.css?inline"),
+    ]);
+    const html = `<!doctype html><html data-title-bar="overlay"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">
+      <style>${styles.map(s => s.default).join("\n")} *, ::before, ::after { transition: none !important; } body { margin: 0; }
+        .simple-rail { width: 450px; height: 300px; }</style>
+      <div data-workspace id="proj"><aside class="simple-rail">${projectsHtml}<div class="simple-thread"><aside class="review-rail"><h2 class="review-sec"><span>Needs review</span></h2></aside></div></aside></div>
+      <div data-workspace id="conv"><aside class="simple-rail">${editsHtml}<div class="learn-panel"></div><div class="simple-thread"><section id="conversation-panel"><div class="simple-chat"></div></section></div></aside></div>
+      <div data-workspace id="narrow"><aside class="simple-rail" style="width:320px">${editsHtml}</aside></div>`;
+    const config = JSON.parse(readFileSync(join(import.meta.dirname, "../../../../desktop/src-tauri/tauri.conf.json"), "utf8"));
+    const level = config.app.windows[0].trafficLightPosition.y - 2;
+    const measure = `(() => {
+      const box = (id, sel) => document.querySelector("#" + id + " " + sel).getBoundingClientRect();
+      const zooms = [0.7, 0.8, 0.9, 1, 1.1, 1.2, 1.3, 1.4].map(zoom => {
+        document.documentElement.style.setProperty("--interface-zoom", zoom);
+        const pb = box("proj", ".simple-back svg"), cb = box("conv", ".simple-back svg");
+        const header = box("conv", ".simple-header"), back = box("conv", ".simple-back");
+        const seamDiff = Math.round((box("conv", "#conversation-panel").top - header.bottom) - (box("proj", "h2.review-sec").top - box("proj", ".simple-header").bottom));
+        return {
+          arrowAligned: Math.abs(pb.left - cb.left) < 0.5 && Math.abs((back.top - header.top + back.height / 2) * zoom - ${level}) < 1,
+          seamDiff,
+          panelGap: Math.round(box("conv", ".learn-panel").top - header.bottom),
+        };
+      });
+      const checks = [];
+      const checkFits = (name, zoom, width, extraTools, busy) => {
+        document.documentElement.style.setProperty("--interface-zoom", zoom);
+        const rail = document.querySelector("#narrow .simple-rail");
+        rail.style.width = width + "px";
+        rail.querySelectorAll(".extra-tool").forEach(el => el.remove());
+        const tools = rail.querySelector(".simple-tools");
+        for (let i = 0; i < extraTools; i++) {
+          const d = document.createElement("div");
+          d.className = "extra-tool header-notice";
+          d.innerHTML = '<button class="btn-icon"></button>';
+          tools.prepend(d);
+        }
+        const media = rail.querySelector(".simple-media");
+        media.classList.toggle("is-busy", busy);
+        const existingAct = media.querySelector(".media-activities");
+        if (busy && !existingAct) {
+          const a = document.createElement("span");
+          a.className = "media-activities";
+          a.innerHTML = '<span class="media-activity"><span class="media-activity-percent">42%</span></span>';
+          media.append(a);
+        } else if (!busy && existingAct) existingAct.remove();
+        const b = rail.querySelector(".simple-back").getBoundingClientRect();
+        const t = tools.firstElementChild.getBoundingClientRect();
+        const h = rail.querySelector(".simple-header").getBoundingClientRect();
+        const label = getComputedStyle(rail.querySelector(".simple-back-label")).display;
+        checks.push({ name, noOverlap: b.right <= t.left + 0.5, fitsHeader: tools.getBoundingClientRect().right <= h.right - 9, label });
+      };
+      checkFits("default-450", 1, 450, 0, false);
+      checkFits("min-320-100", 1, 320, 0, false);
+      checkFits("min-320-70", 0.7, 320, 0, false);
+      checkFits("min-320-5tools", 1, 320, 1, false);
+      checkFits("min-320-7tools", 1, 320, 3, false);
+      checkFits("min-320-busy", 1, 320, 0, true);
+      checkFits("wide-500-busy", 1, 500, 0, true);
+      return { zooms, checks };
+    })()`;
+    const output = execFileSync("xcrun", ["swift", join(import.meta.dirname, "../../../test/measureLayout.swift")], {
+      input: JSON.stringify({ html, measure }), encoding: "utf8", timeout: 60_000,
+    });
+    const result = JSON.parse(output);
+    expect(result.zooms).toEqual(Array(8).fill({ arrowAligned: true, seamDiff: 0, panelGap: 10 }));
+    for (const row of result.checks) expect({ ...row }).toMatchObject({ noOverlap: true, fitsHeader: true });
+    expect(result.checks.find((r: { name: string }) => r.name === "default-450").label).not.toBe("none");
+    expect(result.checks.find((r: { name: string }) => r.name === "min-320-70").label).toBe("none");
+    expect(result.checks.find((r: { name: string }) => r.name === "min-320-5tools").label).toBe("none");
+    expect(result.checks.find((r: { name: string }) => r.name === "min-320-busy").label).toBe("none");
+  } finally {
+    await act(async () => root.unmount());
+    vi.unstubAllGlobals();
+  }
+}, 65_000);

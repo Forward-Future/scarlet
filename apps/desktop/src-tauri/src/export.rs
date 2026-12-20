@@ -700,9 +700,9 @@ fn allowed_library_handoff_roots(library: &Path) -> Vec<PathBuf> {
 /// chosen name never holds half a folder. Copies come only from allowlisted asset folders in Scarlet's library or its
 /// linked media allow-list. On an APFS volume a copy is a clone.
 pub(crate) fn write_handoff_folder(dest: &Path, files: &[HandoffFile], library: &Path, demo: bool) -> Result<(), String> {
-    if dest.symlink_metadata().is_ok() {
-        return Err("Something with that name is already there. Export again and choose another name.".into());
-    }
+    let taken = || dest.symlink_metadata().is_ok();
+    const TAKEN: &str = "Something with that name is already there. Export again and choose another name.";
+    if taken() { return Err(TAKEN.into()); }
     let parent = dest.parent().ok_or("Unsupported save destination")?;
     let library = library.canonicalize().map_err(|e| format!("Scarlet's library is unavailable ({})", e.kind()))?;
     let allowed_roots = allowed_library_handoff_roots(&library);
@@ -730,12 +730,16 @@ pub(crate) fn write_handoff_folder(dest: &Path, files: &[HandoffFile], library: 
         }
     }
     let staged = staging.keep();
-    crate::util::unless_held(|| fs::rename(&staged, dest)).map_err(|e| {
+    crate::util::unless_held(|| {
+        // Windows would put the folder in the place of a file that took the name while it was written.
+        if taken() { return Err(io::ErrorKind::PermissionDenied.into()); }
+        fs::rename(&staged, dest)
+    }).map_err(|e| {
         // Left behind, the hidden half-built folder would sit beside the editor's files.
         if let Err(left) = fs::remove_dir_all(&staged) {
             log::warn!("[export] staging-cleanup outcome=failed code={}", left.raw_os_error().unwrap_or(0));
         }
-        format!("Could not save the folder ({})", e.kind())
+        if taken() { TAKEN.into() } else { format!("Could not save the folder ({})", e.kind()) }
     })
 }
 
@@ -898,27 +902,51 @@ mod tests {
         assert_eq!((fs::read(&style).unwrap(), fs::read(&video).unwrap()), (b"{}".to_vec(), b"copied".to_vec()));
     }
 
-    #[test]
-    fn a_finished_folder_takes_its_name_though_the_system_refuses_it_for_a_moment() {
-        let (library, out) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-        let dest = out.path().join("Trip");
+    /// Exports a folder whose name a file takes while it is written, and keeps for good or for a moment.
+    fn exports_to_a_name_taken_meanwhile(for_good: bool) -> (Result<(), String>, tempfile::TempDir) {
         let files = [HandoffFile::Text { path: "notes.txt".into(), text: "x".repeat(20_000_000) }];
-        let watching = std::sync::Barrier::new(2);
-        let saved = std::thread::scope(|scope| {
-            // The name has to be free when the export starts, so it is taken once the folder is being written beside it.
-            scope.spawn(|| {
+        loop {
+            let (library, out) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+            let dest = out.path().join("Trip");
+            let watching = std::sync::Barrier::new(2);
+            let (saved, in_time) = std::thread::scope(|scope| {
+                // The name has to be free when the export starts, so it is taken once the folder is being written beside it.
+                let other = scope.spawn(|| {
+                    use std::io::Write;
+                    watching.wait();
+                    while fs::read_dir(out.path()).unwrap().next().is_none() {}
+                    let Ok(mut file) = File::create_new(&dest) else { return false };
+                    file.write_all(b"mine").unwrap();
+                    drop(file);
+                    if !for_good {
+                        std::thread::sleep(Duration::from_millis(100));
+                        assert_eq!(fs::read_to_string(&dest).unwrap(), "mine");
+                        crate::util::unless_held(|| fs::remove_file(&dest)).unwrap();
+                    }
+                    true
+                });
                 watching.wait();
-                while fs::read_dir(out.path()).unwrap().next().is_none() {}
-                if File::create_new(&dest).is_ok() {
-                    std::thread::sleep(Duration::from_millis(100));
-                    fs::remove_file(&dest).unwrap();
-                }
+                let saved = write_handoff_folder(&dest, &files, library.path(), false);
+                (saved, other.join().unwrap())
             });
-            watching.wait();
-            write_handoff_folder(&dest, &files, library.path(), false)
-        });
+            // On a busy computer the folder can be done first.
+            if in_time { return (saved, out); }
+        }
+    }
+
+    #[test]
+    fn a_finished_folder_takes_its_name_once_a_file_lets_go_of_it() {
+        let (saved, out) = exports_to_a_name_taken_meanwhile(false);
         assert_eq!(saved, Ok(()));
-        assert_eq!(fs::metadata(dest.join("notes.txt")).unwrap().len(), 20_000_000);
+        assert_eq!(fs::metadata(out.path().join("Trip").join("notes.txt")).unwrap().len(), 20_000_000);
+    }
+
+    #[test]
+    fn a_finished_folder_leaves_a_file_that_took_its_name_alone() {
+        let (saved, out) = exports_to_a_name_taken_meanwhile(true);
+        assert!(saved.unwrap_err().contains("already there"));
+        assert_eq!(fs::read_to_string(out.path().join("Trip")).unwrap(), "mine");
+        assert_eq!(fs::read_dir(out.path()).unwrap().count(), 1);
     }
 
     #[test]

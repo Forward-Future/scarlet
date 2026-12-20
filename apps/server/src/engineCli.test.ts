@@ -149,6 +149,9 @@ it("requires one explicit project and output for an export, except when asking f
     ["export"], ["export", "--out=Movie.mp4"], ["export", "--project=p"],
     ["export", "--project=latest", "--out=Movie.mp4"], ["export", "--project=p", "--out= "],
     ["export", "--project=p", "--out=a.mp4", "--out=b.mp4"], ["export", "--project=p", "--out=a.mp4", "b.mp4"],
+    ["export", "--project=p", "--mix=main"], ["export", "--project=p", "--name={mix}"], ["export", "--mix=main", "--name={mix}"],
+    ["export", "--project=p", "--mix=main", "--all-mixes", "--name={mix}"], ["export", "--project=p", "--mix=main", "--name={mix}", "--out=a.mp4"],
+    ["export", "--project=p", "--mix= ", "--name={mix}"], ["status", "--project=p", "--all-mixes"],
     ["status", "--project=p", "--out=Movie.mp4"], ["tool", "render_request", "--project=p", "--out=Movie.mp4"],
   ]) expect(() => parseEngineCliArgs(args)).toThrow();
   output.length = 0;
@@ -178,6 +181,31 @@ it("prints one matching export receipt after the engine's progress whitespace", 
   vi.stubGlobal("fetch", fetch);
   expect(await run("--project=prj_film", "export", "--out", receipt.out)).toEqual(receipt);
   expect(fetch).toHaveBeenCalledTimes(1);
+});
+
+it("saves several mixes in one request, prints what was saved and fails when any mix did", async () => {
+  mkdirSync(data);
+  writeFileSync(join(data, "access-token"), "private", { mode: 0o600 });
+  const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+  const saved = { mix: "main", out: "main.mp4", version: "v1", renderId: "rnd_1" }, failed = { mix: "9:16", out: "9 16.mp4", error: { message: "That output file already exists." } };
+  const fetch = vi.fn();
+  vi.stubGlobal("fetch", fetch);
+  const before = process.exitCode;
+  try {
+    fetch.mockResolvedValueOnce(Response.json({ projectId: "p", files: [saved] }));
+    expect(await run("export", "--project=p", "--all-mixes", "--name={mix}")).toEqual({ projectId: "p", files: [saved] });
+    expect(JSON.parse(fetch.mock.calls[0]![1].body)).toEqual({ mixes: "all", name: "{mix}" });
+    expect(process.exitCode).toBe(before);
+    fetch.mockResolvedValueOnce(Response.json({ projectId: "p", files: [saved, failed] }));
+    expect(await run("export", "--project=p", "--mix=main", "--mix=9:16", "--name={mix}")).toEqual({ projectId: "p", files: [saved, failed] });
+    expect(JSON.parse(fetch.mock.calls[1]![1].body)).toEqual({ mixes: ["main", "9:16"], name: "{mix}" });
+    expect(process.exitCode).toBe(1);
+    expect(errors).toHaveBeenCalledWith("[scarlet-engine cli] 1 of 2 mixes were not exported.");
+  } finally { process.exitCode = before; }
+  for (const body of ["null", "{}", '{"projectId":"p","files":[]}', '{"projectId":"other","files":[{"renderId":"r"}]}', '{"projectId":"p","files":[{"mix":"main"}]}']) {
+    fetch.mockResolvedValueOnce(new Response(body, { headers: { "Content-Type": "application/json" } }));
+    await expect(run("export", "--project=p", "--mix=main", "--name={mix}")).rejects.toThrow(/not confirmed/i);
+  }
 });
 
 it("does not print or retry a failed, truncated or mismatched export receipt even on HTTP 200", async () => {

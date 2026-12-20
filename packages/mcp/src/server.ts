@@ -325,7 +325,7 @@ export function createScarletMcpServer(workspace: ScarletClient, ctx: ScarletMcp
   }
 
   /** Each tool's parameters, as the SDK checks a call's arguments against them. */
-  const toolParameters = new Map<string, z.ZodTypeAny>();
+  const toolParameters = new Map<string, z.AnyZodObject>();
   /** Whether this session offers a tool: what its harness can use, and the few tools a side check or a skill's revision has. */
   function offers(name: McpToolName): boolean {
     if (ctx.task?.context.evidenceOnly && !EVIDENCE_TOOLS.has(name)) return false;

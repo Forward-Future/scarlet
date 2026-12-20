@@ -16,7 +16,7 @@ import { toneMapRevision } from "./hdr.js";
 import { renderSourceHash } from "./graphicKey.js";
 import { clipLogConversion, LOG_CONVERSION_REVISION } from "./logConversion.js";
 import { fnum } from "./exec.js";
-import { FRAME_CLOCKED, clipPlacement, endsJustPastFrame, endsWithinFrameSlack, fadeOutLead, fillsFrames, hasAnimatedTransform, holdsFrame, holdsSample, needsTrimTail, offGrid, previewCopyHeight, proxyHeightForClip, ramps, stopsShort, usesExtendedMotion, videoClockStart, wholeFrameShift, type Placement } from "./graphTransform.js";
+import { FRAME_CLOCKED, clipPlacement, endsAtCut, endsJustPastFrame, endsWithinFrameSlack, fadeOutLead, fillsFrames, hasAnimatedTransform, holdsFrame, holdsSample, needsTrimTail, offGrid, previewCopyHeight, proxyHeightForClip, ramps, stopsShort, usesExtendedMotion, videoClockStart, wholeFrameShift, type Placement } from "./graphTransform.js";
 import { heldPictures, readPastEnd, sectionPictureClock, startsBetween } from "./graphOptimize.js";
 import { lutStamp, usesLook } from "./nativeLooks.js";
 import { blackBackground, nativeBlend, nativeMoves, nativeShape } from "./nativePlan.js";
@@ -186,7 +186,7 @@ function keyedTimes(clip: Pick<MediaClip, "keyframes" | "speedKeyframes" | "volu
 
 /** Fingerprint times at the precision passed to FFmpeg. Include sample offsets
  * separately: adelay rounds to samples before formatting its argument. */
-function segmentClip(clip: Clip, range: TimeRange, media: Map<string, MediaAsset>, settings: Project["settings"], track: Pick<Track, "kind" | "hidden" | "muted" | "effects">, format: SegmentKeyOptions,
+function segmentClip(clip: Clip, range: TimeRange, media: Map<string, MediaAsset>, settings: Project["settings"], track: Pick<Track, "kind" | "hidden" | "muted" | "effects">, tracks: readonly Track[], format: SegmentKeyOptions,
   motions?: readonly TransitionMotion[], chromeCaptions = false) {
   // A caption with no text used to be drawn as its empty box. Left out, it sets its sections apart from the ones cached
   // then. An export that an update interrupted is still checked by the key it was queued with, which had it.
@@ -223,13 +223,12 @@ function segmentClip(clip: Clip, range: TimeRange, media: Map<string, MediaAsset
   // An export draws its sections one at a time.
   const pass = redrawn && format.quality === "preview" && !format.assembled ? passPlacement(clip, source, range, p, settings.fps) : undefined;
   const placements = pass ? [p, pass] : [p];
-  // A photo, a held frame or a colour card used to stop a frame short when it ended partway into one. Saying so sets just
-  // those sections apart. A whole program is split after it is keyed, and a section can start anywhere in the clip.
-  const short = redrawn && (still || freeze || clip.kind === "color") &&
-    (placements.some(at => stopsShort(at, settings.fps, clip.kind === "color")) || (format.assembled && offGrid((p.pos + p.vis) * settings.fps)));
-  // A photo and a held frame used to be counted in whole frames, so that less than half of one was none.
-  const drawn = redrawn || !(still || freeze) ? holdsFrame(p, settings.fps) : p.vis >= 0.5 / settings.fps;
-  if (track.kind !== "audio" && !drawn && !heard) return undefined;
+  // A photo, a held frame or a colour card used to stop a frame short of some cuts. Saying so sets just those sections
+  // apart. A whole program is split after it is keyed, and a section can start anywhere in the clip.
+  const standing = redrawn && (still || freeze || clip.kind === "color");
+  const atCut = standing && endsAtCut(clip, tracks, settings.fps);
+  const short = standing && (placements.some(at => stopsShort(at, settings.fps, atCut, clip.kind === "color")) || (format.assembled && atCut && offGrid((p.pos + p.vis) * settings.fps)));
+  if (track.kind !== "audio" && !holdsFrame(p, settings.fps, (still || freeze) && !atCut) && !heard) return undefined;
   const { id: _id, label: _label, shot: _shot, timelineIn, ...rest } = clip;
   const placement = { start: fnum(p.pos), end: fnum(p.pos + p.vis), duration: fnum(p.vis) };
   if (rest.kind !== "media") {
@@ -414,7 +413,7 @@ function plannedSegmentKey(project: Project, timeline: Timeline, range: TimeRang
       // misses the cache while unaffected sections keep their original keys.
       const clips = pictureOrder(t.clips).filter(c => c.enabled !== false)
         .map(c => {
-          const keyed = segmentClip(c, range, media, project.settings, t, o,
+          const keyed = segmentClip(c, range, media, project.settings, t, timeline.tracks, o,
             legacyTransitions && c.kind !== "media" ? undefined : transitions.motions.get(c.id), useChromeCaptions);
           // An export an update interrupted is checked by the key it was queued with, which said nothing of these.
           return keyed && c.kind === "caption" && useChromeCaptions && !t.hidden && !o.previousGraphicHold && !o.previousClipSound

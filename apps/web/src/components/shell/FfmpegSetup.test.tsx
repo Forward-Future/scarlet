@@ -73,6 +73,30 @@ it("shows installed status in Settings and offers install when missing", async (
   }
 });
 
+it("offers Scarlet's copy in Settings beside one that works but leaves something out", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.spyOn(desktopModule, "isDesktop").mockReturnValue(true);
+  vi.spyOn(desktop, "ffmpegStatus").mockResolvedValue({ ...INSTALLED, lacks: ["text", "photos"] });
+  vi.spyOn(desktop, "ffmpegInstall").mockResolvedValue(INSTALLED);
+  const container = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(container);
+  try {
+    // Nothing waits for it, so Projects doesn't ask.
+    await act(async () => root.render(<FfmpegSetupBanner />));
+    expect(container.textContent).toBe("");
+    await act(async () => root.render(<FfmpegSetupCard />));
+    expect(container.textContent).toContain("Yours works, but it can’t draw text or read iPhone photos whole.");
+    expect(container.textContent).not.toContain("✓ Installed");
+    await act(async () => container.querySelector<HTMLButtonElement>("button")!.click());
+    expect(container.textContent).toContain("✓ Installed");
+  } finally {
+    await act(() => root.unmount());
+    container.remove();
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  }
+});
+
 it("identifies an incompatible system FFmpeg in Settings without offering a desktop download", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.spyOn(desktopModule, "isDesktop").mockReturnValue(true);

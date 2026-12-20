@@ -6,7 +6,7 @@
 import { useLayoutEffect, useRef, type Ref } from "react";
 import { usePopupState } from "../../lib/pageVisibility";
 import { createPortal } from "react-dom";
-import { chooseListener, chooseWatcher, inspectSelectedModels, modelAbilities, modelInputModalities, type AgentHost, type AgentId, type Listener, type MediaModelSetting, type ModelAbilities, type TaskModelType } from "@scarlet/shared";
+import { chooseListener, chooseWatcher, inspectSelectedModels, mediaModelKey, modelAbilities, modelInputModalities, type AgentHost, type AgentId, type Listener, type MediaModelSetting, type ModelAbilities, type TaskModelType } from "@scarlet/shared";
 import { useFloatingPosition } from "../../lib/uiHooks";
 import { AGENT_LABEL, type OnlineAgent } from "../../stores/hosts";
 import { modelSearchText, type ModelChoice } from "../../stores/modelPicker";
@@ -194,6 +194,8 @@ export function helperModelsLine(
 export interface HelperModelsNotice {
   text: string;
   warn: boolean;
+  /** Quiet nudge shown when optional Vision or Hearing is left unset with no capable model signed in. */
+  optional?: boolean;
   title?: string;
 }
 
@@ -233,7 +235,6 @@ export function describeHelperModels(
 
   const visionIssue = report.activeHelperIssues.find((i) => i.role === "vision");
   const hearingIssue = report.activeHelperIssues.find((i) => i.role === "hearing");
-  if (!visionIssue && !hearingIssue) return { text: baseText, warn: false };
 
   const where = opts.computerName && !opts.omitLocationInText ? ` on ${opts.computerName}` : "";
   const lowerFirst = (s: string) => s ? s[0]!.toLowerCase() + s.slice(1) : s;
@@ -256,14 +257,29 @@ export function describeHelperModels(
     };
   }
 
-  // Automatic mode where a capable provider (e.g. Gemini) is signed out.
-  const provider = visionIssue?.agent ?? hearingIssue?.agent;
-  const providerName = provider ? AGENT_LABEL[provider] : "Provider";
-  const roles = visionIssue && hearingIssue ? "No vision or hearing" : visionIssue ? "No vision" : "No hearing";
+  // Vision and Hearing are optional when left automatic, so invite enabling them quietly rather than warning.
+  const signedIn = opts.hosts.filter((h) => h.online).flatMap((h) => h.agents);
+  const own = modelAbilities(selected.agent, selected.model, modelInputModalities(signedIn, selected.agent, selected.model));
+  const listening = settings.listening ?? "auto";
+  const watching = settings.watching ?? "auto";
+  const wantsVision = Boolean(visionIssue) || (!own.video && mediaModelKey(watching) !== "off" && !chooseWatcher(signedIn, watching));
+  const wantsHearing = Boolean(hearingIssue) || (!own.audio && mediaModelKey(listening) !== "off" && !chooseListener(signedIn, listening));
+  if (!wantsVision && !wantsHearing) return { text: baseText, warn: false };
+
+  const roles = wantsVision && wantsHearing ? "Vision & hearing" : wantsVision ? "Vision" : "Hearing";
+  const ability = wantsVision && wantsHearing ? "watch video and hear audio" : wantsVision ? "watch video" : "hear audio";
+  const issue = visionIssue ?? hearingIssue;
+  const providerName = issue?.agent ? AGENT_LABEL[issue.agent] : undefined;
+  const hint = providerName
+    ? (issue?.reason === "invalid_key"
+      ? `Update your ${providerName} API key${where} so Scarlet can also ${ability}.`
+      : `Sign in to ${providerName}${where} so Scarlet can also ${ability}.`)
+    : `Connect a model that can ${ability} so Scarlet can review your edit directly.`;
   return {
-    text: `${roles} · ${providerName} signed out${where}`,
-    warn: true,
-    title: [visionIssue?.message, hearingIssue?.message].filter(Boolean).join(" "),
+    text: `Optional · Add ${roles}`,
+    warn: false,
+    optional: true,
+    title: hint,
   };
 }
 

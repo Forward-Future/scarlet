@@ -244,6 +244,33 @@ it("keeps Working visible above Done when the project is empty or has only finis
   store.dispose();
 });
 
+it("leaves Needs review blank while Working still has rows, even alongside Done edits", async () => {
+  const store = new RailStore();
+  try {
+    store.report("t1", {
+      threadOrder: 0, listLoaded: true,
+      rows: [
+        graphic(0, 10, "Working item", { place: "working", pending: true, busy: true, word: "Revising…", workingTaskIds: ["task_0"], workingRunId: "task_0" }),
+      ],
+    });
+    await show(store, { working: true, done: false });
+    expect(container.querySelector(".review-rail-list")?.textContent).toBe("");
+    expect(container.querySelector(".simple-review-empty, .review-rail-end")).toBeNull();
+
+    await act(async () => {
+      store.report("t2", {
+        threadOrder: 1, listLoaded: true,
+        rows: [graphic(1, 20, "Finished item")],
+      });
+    });
+    await show(store, { working: true, done: false });
+    expect(container.querySelector(".review-rail-list")?.textContent).toBe("");
+    expect(container.querySelector(".simple-review-empty, .review-rail-end")).toBeNull();
+  } finally {
+    store.dispose();
+  }
+});
+
 it("only stops or removes the chosen Working row and keeps timestamps and handed-off model labels", async () => {
   const store = new RailStore();
   const onStopWorking = vi.fn();
@@ -267,7 +294,10 @@ it("only stops or removes the chosen Working row and keeps timestamps and handed
   await act(async () => root.render(<ReviewRail projectId={PRJ} conversations={emptyConversations()} store={store} open={{ working: true, done: false }} onOpen={() => {}} onStopWorking={onStopWorking} />));
 
   expect(container.textContent).not.toContain("Stop all");
+  expect(container.textContent).not.toContain("Nothing waits on you.");
+  expect(container.textContent).not.toContain("Edits Scarlet makes show up here.");
   expect(container.textContent).not.toContain("That’s everything for now");
+  expect(container.querySelector(".simple-review-empty")).toBeNull();
   const rows = [...container.querySelectorAll<HTMLLIElement>('.review-sec-body[aria-label="Working"] ol > li')];
   expect(rows.map(li => [
     li.dataset.run,

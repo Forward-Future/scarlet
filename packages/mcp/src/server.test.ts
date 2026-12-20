@@ -1264,9 +1264,9 @@ describe("timeline_propose", () => {
     expect(t).toContain("ops[0]");
     expect(t).toContain("ops[1] (splitClip).at");
     expect(t).toContain("Op types");
-    // Nothing is saved; only the reason is, in the task's events.
+    // Nothing is saved; only the reason is, in the task's events, which keep a refusal's first 8,000 characters.
     expect(mock.requests.some((q) => q.method === "POST" && !q.path.endsWith("/events"))).toBe(false);
-    expect(mock.state.events.at(-1)).toMatchObject({ type: "log", text: t, data: { kind: "tool_refused", tool: "scarlet.timeline_propose", error: true } });
+    expect(mock.state.events.at(-1)).toMatchObject({ type: "log", text: t.slice(0, 8000), data: { kind: "tool_refused", tool: "scarlet.timeline_propose", error: true } });
   });
 
   it("dry-runs ops locally and reports unknown clip ids", async () => {

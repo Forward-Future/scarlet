@@ -381,7 +381,7 @@ describe("transitions", () => {
 
     // A clip shown at half size, or punched in to one and a half, is that size through the section its transition
     // is in: the frames either side of the transition are the frames drawn without it, but for the colour at an
-    // edge, which a blurred transition's finer colour sampling draws a shade apart (16 of 255; the wrong size is 255).
+    // edge, which a blurred transition's finer colour sampling draws a shade apart (up to 26 of 255, with FFmpeg 9.1; the wrong size is 255).
     const resized: Record<string, number> = {};
     for (const [type, direction] of kinds) {
       for (const scale of [0.5, 1.5]) {
@@ -396,7 +396,7 @@ describe("transitions", () => {
       const middle = white(moving);
       expect(Math.max(Math.abs(middle.x - 31.5), Math.abs(middle.y - 31.5)), `${type} ${direction}`).toBeLessThanOrEqual(1);
     }
-    for (const [kind, most] of Object.entries(resized)) expect(most, `${kind}: ${JSON.stringify(resized)}`).toBeLessThanOrEqual(24);
+    for (const [kind, most] of Object.entries(resized)) expect(most, `${kind}: ${JSON.stringify(resized)}`).toBeLessThanOrEqual(28);
   }, 180_000);
 
   it("leaves every frame in its place around a zoom or a spin, on footage whose clock counts frames at 29.97", async () => {

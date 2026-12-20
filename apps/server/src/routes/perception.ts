@@ -10,6 +10,7 @@ import type { Ctx } from "../context.js";
 import { badRequest, conflict, HttpError, notFound } from "../errors.js";
 import { serveOriginal } from "../files.js";
 import { branchForAttempt, resolveBranchProject } from "../services/branches.js";
+import { exportReports } from "../services/exportReport.js";
 import { mixReader } from "../services/mixLoudness.js";
 import { resolveTimeline } from "../services/timeline.js";
 import { measuredLoudness, measuredSoundLevels } from "../render/loudness.js";
@@ -58,6 +59,13 @@ export function perceptionRoutes(ctx: Ctx) {
     const timeline = resolveTimeline(ctx, project, body.version);
     const wait = Math.min(60, Math.max(0, optionalNumberParam(c.req.query("wait"), "wait") ?? 20));
     return c.json(await mix(project, timeline, body, wait * 1000));
+  });
+
+  // Finished video exports as files: what each holds, beside what its mix asks for. Starts no export.
+  r.get("/projects/:projectId/export-reports", async c => {
+    const wait = Math.min(60, Math.max(0, optionalNumberParam(c.req.query("wait"), "wait") ?? 20));
+    const project = requireProjectHeader(ctx, c.req.param("projectId"));
+    return c.json({ exports: await exportReports(ctx, project.id, { renderId: c.req.query("renderId"), waitMs: wait * 1000 }) });
   });
 
   // Integrated loudness (EBU R128) of a source's chosen audio track, or its first, optionally for a range.

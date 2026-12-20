@@ -115,3 +115,38 @@ it("draws a transition the quick way on a recording that fills the frame, and in
     }
   } finally { await rm(dir, { recursive: true, force: true }); }
 }, 120_000);
+
+// FFmpeg sets each file's steps up for one size. While it waits for another file it can read on, and it then took a size this
+// recording has only later: 2 to 6 in 100 of these transitions came out too narrow on a busy Windows computer (2026-12-19).
+// A section that changes right after its first picture is set up for the wrong size every time.
+it("draws each picture of a transition in its own shape, whatever size FFmpeg expects", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "scarlet-changing-section-"));
+  try {
+    const fps = 25, ffmpeg = resolveFfmpeg(), width = 640, height = 360, changes = 26;
+    const part = async (size: string, frames: number) => (await runCapture(ffmpeg, ["-v", "error", "-f", "lavfi", "-i",
+      `color=0xc0c0c0:s=${size}:r=${fps},format=yuv420p`, "-frames:v", String(frames), "-c:v", "libx264", "-bf", "0", "-qp", "4", "-f", "h264", "pipe:1"])).stdout;
+    const source = join(dir, "resized.mp4");
+    await runCapture(ffmpeg, ["-v", "error", "-r", String(fps), "-f", "h264", "-i", "pipe:0", "-c:v", "copy", source],
+      { stdin: Buffer.concat([await part("640x360", changes), await part("180x320", 50)]) });
+    const project = createProject("Resized window", { width, height, fps });
+    project.media.push({ id: "cam", name: "Recording", kind: "video", path: source, ...probeToAssetFields(await probeMedia(source)) });
+    for (const look of [{ type: "dissolve" }, { type: "blur" }, { type: "whip" }, { type: "spin" }, { type: "wipe" }, { type: "zoom", direction: "out" }, { type: "zoom", direction: "in" }] as const) {
+      // The second clip, and what is left of the first beside it, start one picture before the change.
+      const timeline = timelineFromKeepRanges(project.id, "cam", [{ start: 0, end: 2 }]), cut = 20, from = (changes - 1 - cut) / fps;
+      const next = makeMediaClip("cam", from + cut / fps, from + 2 * cut / fps, cut / fps);
+      next.transitionIn = Transition.parse({ ...look, duration: 0.4 });
+      timeline.tracks[0]!.clips = [makeMediaClip("cam", from, from + cut / fps, 0), next];
+      const graph = await buildFilterGraph(project, timeline, { start: 0, end: 2 * cut / fps }, { mediaRoot: dir, pictureOnly: true });
+      try {
+        const { stdout } = await runCapture(ffmpeg, ["-v", "error", ...graph.args, "-pix_fmt", "gray", "-f", "rawvideo", "-"]);
+        expect(stdout.length).toBe(2 * cut * width * height);
+        const at = (n: number, x: number) => stdout[n * width * height + (height / 2) * width + x]!;
+        const travels = look.type === "whip" || look.type === "spin";
+        for (let n = 0; n < 2 * cut; n++) if (!travels || n < 15 || n > 31) {
+          const wide = n <= cut;
+          expect([n, at(n, 40) > 100, at(n, 320) > 100, at(n, 600) > 100], look.type).toEqual([n, wide, true, wide]);
+        }
+      } finally { await graph.cleanup(); }
+    }
+  } finally { await rm(dir, { recursive: true, force: true }); }
+}, 120_000);

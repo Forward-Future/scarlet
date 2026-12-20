@@ -173,7 +173,8 @@ describe("HDR sources", () => {
         // Read as BT.709, the HLG picture keeps under half its colour. Tone-mapped, it is close to the SDR it was made from.
         expect(untreated.sat).toBeLessThan(reference.sat * 0.5);
         expect(sat).toBeGreaterThan(reference.sat * 0.75);
-        expect(Math.abs(yavg - reference.yavg)).toBeLessThan(reference.yavg * 0.1);
+        // Without zscale, the clip is made as BT.2100 says and read as zscale reads one, which takes strong colours a little darker.
+        expect(Math.abs(yavg - reference.yavg)).toBeLessThan(reference.yavg * (zscale ? 0.1 : 0.12));
       }
 
       // A Samsung phone's own recording is shown as the phone shows it: below the SDR it was made at 203 nits from,

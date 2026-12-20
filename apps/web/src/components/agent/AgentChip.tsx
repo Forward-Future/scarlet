@@ -126,17 +126,16 @@ export function AgentChip({ direction = "up", threadInput, variant = "chip", mod
     computerName: remoteComputerName,
   });
   const helpers = relevantModelIssues(modelReport);
-  const issues = missing && modelReport.mainIssue ? [modelReport.mainIssue, ...helpers] : helpers;
+  const explicitHelpers = helpers.filter((i) => i.explicit);
+  const issues = missing && modelReport.mainIssue ? [modelReport.mainIssue, ...explicitHelpers] : explicitHelpers;
   const linkedIssues = remote && modelReport.hasScannedOnlineHost ? [
     modelIssueSummary(issues, remoteComputerName),
-    ...modelReport.signedOutProviders.filter(p => !issues.some(i => i.agent === p.id)).map(p =>
-      `${p.label} · ${p.status === "invalid_key" ? "Invalid key" : "Signed out"}`),
   ].filter(Boolean) : [];
-  const taskModelIssues = helpers.filter(i => i.role === "task");
+  const extraModelIssues = explicitHelpers.filter((i) => i.role === "task" || i.role === "imageGeneration");
   const effectiveUnavailableReason = missing && modelReport.mainIssue
     ? `${modelReport.mainIssue.message} Choose another model.`
     : unavailableReason;
-  const helperWarning = modelIssueSummary(helpers, remoteComputerName) || linkedIssues.join(". ") || undefined;
+  const helperWarning = modelIssueSummary(explicitHelpers, remoteComputerName) || undefined;
 
   // Installed on this computer but not signed in yet: offer the one-click sign-in.
   const needsSignIn = localAgents.filter((a) => a.installed && canSignIn(a.id) && a.loggedIn === false && !agents.some((x) => x.id === a.id));
@@ -155,8 +154,8 @@ export function AgentChip({ direction = "up", threadInput, variant = "chip", mod
       </div>
     )),
   } : undefined;
-  const helperNotice = open && !remote && modelReport.activeHelperIssues.length
-    ? describeHelperModels(effective, agents, modelSettings ?? {}, { hosts }) : undefined;
+  const helperNotice = open && modelSettings
+    ? describeHelperModels(effective, agents, modelSettings, { hosts, computerName: remoteComputerName }) : undefined;
 
   const needsSetup = setupNeeded(hostsReady, localHost, hasConfiguredHost, discoveringHost, remote);
   const inMenu = variant === "menu";
@@ -301,24 +300,25 @@ export function AgentChip({ direction = "up", threadInput, variant = "chip", mod
             !linkedWarning && <p className="px-3 py-3 text-[13px] text-muted">{unavailable}</p>
           ) : (
             <>
-              {helperNotice?.warn && (
+              {((!remote && helperNotice?.warn) || (!linkedWarning && helperNotice?.optional)) && helperNotice && (
                 <Link
                   to="/settings#models"
                   data-model-helpers
-                  data-helper-warn="true"
+                  data-helper-warn={helperNotice.warn ? "true" : undefined}
+                  data-helper-optional={helperNotice.optional ? "true" : undefined}
                   title={helperNotice.title}
                   onClick={() => setOpen(false)}
-                  className="flex w-full items-center justify-between gap-2 border-t border-line/60 bg-bg/40 px-3 py-1.5 text-left text-detail text-warn transition-colors hover:bg-raised/60"
+                  className={`flex w-full items-center justify-between gap-2 border-t border-line/60 bg-bg/40 px-3 py-1.5 text-left text-detail transition-colors hover:bg-raised/60 ${helperNotice.warn ? "text-warn" : "text-muted hover:text-fg"}`}
                 >
                   <span className="flex min-w-0 items-center gap-1.5">
-                    <span className="size-1.5 shrink-0 rounded-full bg-warn" aria-hidden />
+                    {helperNotice.warn && <span className="size-1.5 shrink-0 rounded-full bg-warn" aria-hidden />}
                     <span className="truncate">{helperNotice.text}</span>
                   </span>
                   <span className="shrink-0 opacity-70"><Icon name="chevron" size={11} /></span>
                 </Link>
               )}
 
-              {!remote && taskModelIssues.map((issue) => (
+              {!remote && extraModelIssues.map((issue) => (
                 <Link
                   key={issue.taskTypeId ?? issue.roleLabel}
                   to="/settings#models"
@@ -345,7 +345,7 @@ export function AgentChip({ direction = "up", threadInput, variant = "chip", mod
               )}
               <p className="text-muted">
                 {missing && choices.length > 0 ? "Choose another model for this project."
-                  : modelReport.signedOutProviders.some(provider => provider.status === "signed_out") || (needsSetup && !linkedIssues.length)
+                  : issues.some(issue => issue.reason === "signed_out") || (needsSetup && !linkedIssues.length)
                     ? `Sign in on ${remoteComputerName} in Scarlet’s Settings → Accounts.`
                     : "Check Settings → Models and Settings → Accounts."}
               </p>

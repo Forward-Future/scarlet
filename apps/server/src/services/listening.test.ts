@@ -124,6 +124,19 @@ it("says plainly when no model can hear, and starts nothing", async () => {
   const claude = request("claude");
   expect(await listenFor(ctx, claude.id, ask, 0)).toEqual({ state: "unavailable", reason: "No model that can hear is signed in on this computer." });
   expect(ctx.repos.tasks.select("kind = 'listen_check'")).toHaveLength(0);
+  expect(ctx.repos.taskEvents.list(claude.id, "conversation").filter(e => e.data?.warning === "model_unavailable")).toEqual([]);
+});
+
+it("records a conversation warning when an explicitly picked listener is unavailable, not on automatic", async () => {
+  hostWith([{ id: "claude", installed: true, loggedIn: true }, { id: "gemini", installed: true, loggedIn: false }]);
+  const autoTask = request("claude");
+  expect((await listenFor(ctx, autoTask.id, ask, 0)).state).toBe("unavailable");
+  expect(ctx.repos.taskEvents.list(autoTask.id, "conversation").filter(e => e.data?.warning === "model_unavailable")).toEqual([]);
+
+  ctx.repos.settings.update({ listening: "gemini:sample-model" });
+  const explicitTask = createTask(ctx, { projectId: autoTask.projectId, kind: "edit", agent: "claude", instruction: "Check the join", createdBy: by });
+  expect((await listenFor(ctx, explicitTask.id, ask, 0)).state).toBe("unavailable");
+  expect(ctx.repos.taskEvents.list(explicitTask.id, "conversation").filter(e => e.data?.warning === "model_unavailable")).toHaveLength(1);
 });
 
 it("has the listener hear the passage beside the request, while it works, and gives the request its words", async () => {

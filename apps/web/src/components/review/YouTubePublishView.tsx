@@ -21,7 +21,7 @@ import { useYouTubeStore } from "../../stores/youtube";
 import { ReportLink } from "../shell/ReportLink";
 import { SlowProgressReport } from "../shell/SlowProgressReport";
 import { PreferenceSelect } from "../ui/PreferenceSelect";
-import { ActivityProgress, DotList, Icon, InlineError, Spinner } from "../ui/primitives";
+import { ActivityProgress, CopyLabel, DotList, Icon, InlineError, Spinner } from "../ui/primitives";
 
 export function isYouTubeUploadActive(phase?: YouTubeUploadJob["phase"]): boolean {
   return phase === "queued" || phase === "rendering" || phase === "uploading";
@@ -460,7 +460,7 @@ export function YouTubePublishView({
                     className="btn-quiet text-detail py-0.5 px-1.5"
                     onClick={() => void ctrl.copyChapters()}
                   >
-                    {copiedChapters ? "Copied" : "Copy chapters"}
+                    <CopyLabel copied={copiedChapters}>Copy chapters</CopyLabel>
                   </button>
                 )}
                 <span className="shrink-0 whitespace-nowrap text-detail text-dim tnum">{description.length} / 5,000</span>

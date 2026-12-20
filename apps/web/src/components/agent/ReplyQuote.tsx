@@ -77,7 +77,19 @@ export function ReplyQuote({ input, threadId, quote }: {
     input.current?.focus();
   };
   useEffect(() => {
-    const update = () => setSelection(selectedReply(input.current, threadId));
+    // While the mouse is still picking words the action stays away: under the pointer, it would end the selection short.
+    let picking = false;
+    const update = () => setSelection(picking ? undefined : selectedReply(input.current, threadId));
+    const press = (event: PointerEvent) => {
+      if (event.button === 0 && !(event.target instanceof Element && event.target.closest("[data-quote-selection]"))) picking = true;
+    };
+    const release = () => {
+      if (!picking) return;
+      picking = false;
+      update();
+    };
+    // A release the page never hears of, as after dragging a scroll bar, shows in the next move.
+    const move = (event: PointerEvent) => { if (!event.buttons) release(); };
     const key = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.repeat || isComposing(event) || isInEditableElement(event.target)) return;
       if (event.key !== "Escape" && !matchesBinding(event, shortcut)) return;
@@ -91,11 +103,19 @@ export function ReplyQuote({ input, threadId, quote }: {
       } else choose(picked.text);
     };
     document.addEventListener("selectionchange", update);
+    document.addEventListener("pointerdown", press, true);
+    document.addEventListener("pointermove", move, true);
+    document.addEventListener("pointerup", release, true);
+    document.addEventListener("pointercancel", release, true);
     window.addEventListener("keydown", key, true);
     window.addEventListener("resize", update);
     document.addEventListener("scroll", update, true);
     return () => {
       document.removeEventListener("selectionchange", update);
+      document.removeEventListener("pointerdown", press, true);
+      document.removeEventListener("pointermove", move, true);
+      document.removeEventListener("pointerup", release, true);
+      document.removeEventListener("pointercancel", release, true);
       window.removeEventListener("keydown", key, true);
       window.removeEventListener("resize", update);
       document.removeEventListener("scroll", update, true);

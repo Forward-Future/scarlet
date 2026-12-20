@@ -439,9 +439,9 @@ describe("what a build offers", () => {
   it("says in plain words what an FFmpeg without text drawing stops and how to install one that has it", () => {
     const mac = missingTextFilterMessage("draw the video’s captions", "darwin");
     expect(mac).toBe("This copy of FFmpeg can’t draw text, so Scarlet can’t draw the video’s captions. "
-      + "Click Install FFmpeg on the Projects screen or in Settings > Media. Then restart Scarlet and try again.");
+      + "Click Install FFmpeg in Settings > Media. Then restart Scarlet and try again.");
     expect(missingTextFilterMessage("draw the video’s captions", "win32"))
-      .toContain("Click Install FFmpeg on the Projects screen or in Settings > Media.");
+      .toContain("Click Install FFmpeg in Settings > Media.");
     expect(missingTextFilterMessage("draw the video’s captions", "linux")).toContain("libfreetype");
   });
 

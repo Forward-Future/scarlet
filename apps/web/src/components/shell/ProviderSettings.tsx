@@ -239,9 +239,9 @@ export function ProviderSettings({ projectOpen = false, actions = null }: { proj
           <div className="min-w-[100px] flex-1">
             <div className="flex items-center gap-2 text-[13px]">
               <span className="whitespace-nowrap">{AGENT_LABEL[id]}</span>
-              {a && <span className={`size-1.5 rounded-full shrink-0 ${signedIn ? "bg-ok" : disconnected ? "bg-warn" : "bg-dim"}`} aria-hidden />}
+              {a && <span className={`size-1.5 rounded-full shrink-0 ${signedIn ? "bg-ok" : "bg-dim"}`} aria-hidden />}
             </div>
-            {a && <div className={`text-[12px] ${signedIn ? "text-muted" : disconnected ? "text-warn" : "text-dim"}`}>
+            {a && <div className={`text-[12px] ${signedIn || disconnected ? "text-muted" : "text-dim"}`}>
               {signedIn ? authLabel(a) : disconnected ? "Not signed in" : "Not installed on this computer"}
             </div>}
             {a && <AgentUpdate agent={a} />}

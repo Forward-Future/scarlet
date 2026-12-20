@@ -9,6 +9,7 @@ import { Icon, InlineError, Modal, Spinner } from "../ui/primitives";
 export interface EmptyTrashSize {
   bytes: number;
   estimated?: boolean;
+  sharedBytes?: number;
 }
 
 export interface EmptyTrashItem {
@@ -29,20 +30,36 @@ interface ComputerSummary {
   estimated: boolean;
 }
 
-const ESTIMATED_HINT = "Estimated size. Shared storage can reduce the space freed.";
+export const ESTIMATED_HINT = "Estimated size. Shared storage can reduce the space freed.";
+export const FREED_HINT = "Space freed when emptied. Original files outside Scarlet aren’t deleted.";
+export const ORIGINAL_FILES_LABEL = "Original files aren’t deleted";
+
+export function trashSizeTitle(size: EmptyTrashSize): string {
+  if (size.sharedBytes) {
+    return `Deletes files Scarlet created, not your original files (${fmtBytes(size.sharedBytes)}).`;
+  }
+  return size.estimated ? ESTIMATED_HINT : FREED_HINT;
+}
 
 export function formatTrashTotal(
   sizes: Array<EmptyTrashSize | undefined>,
   measuring: boolean,
-): { label: string; estimated: boolean } | null {
+): { label: string; freedLabel: string; estimated: boolean } | null {
   const known = sizes.filter((s): s is EmptyTrashSize => s !== undefined);
   const allMeasured = sizes.length > 0 && known.length === sizes.length;
   if (measuring && !allMeasured) return null;
   if (!known.length) return null;
   const bytes = known.reduce((sum, s) => sum + s.bytes, 0);
   const estimated = known.some((s) => s.estimated);
-  if (allMeasured) return { label: `${estimated ? "≈ " : ""}${fmtBytes(bytes)}`, estimated };
-  return { label: `At least ${fmtBytes(bytes)}`, estimated };
+  const formatted = fmtBytes(bytes);
+  if (allMeasured) {
+    return {
+      label: `${estimated ? "≈ " : ""}${formatted}`,
+      freedLabel: estimated ? `Frees about ${formatted}` : `Frees ${formatted}`,
+      estimated,
+    };
+  }
+  return { label: `At least ${formatted}`, freedLabel: `Frees at least ${formatted}`, estimated };
 }
 
 /**
@@ -79,6 +96,7 @@ export function EmptyTrashDialog({
   const knownSizes = items.map((p) => p.size).filter((s): s is EmptyTrashSize => s !== undefined);
   const allMeasured = items.length > 0 && knownSizes.length === items.length;
   const total = formatTrashTotal(items.map((p) => p.size), measuring);
+  const sharedBytes = knownSizes.reduce((sum, s) => sum + (s.sharedBytes ?? 0), 0);
   const showCalculating = measuring && !allMeasured;
 
   const busyCount = items.filter((p) => p.busy).length;
@@ -164,19 +182,26 @@ export function EmptyTrashDialog({
               {showSummary && (
                 <div className="empty-trash-summary">
                   {(showCalculating || total !== null) && (
-                    <div className="empty-trash-summary-row">
-                      <span className="empty-trash-summary-label">Space to be freed</span>
-                      <span className="empty-trash-summary-value" title={total?.estimated ? ESTIMATED_HINT : undefined}>
-                        {showCalculating ? (
-                          <span className="empty-trash-calc">
-                            <Spinner className="size-3" />
-                            Calculating…
-                          </span>
-                        ) : (
-                          total!.label
-                        )}
-                      </span>
-                    </div>
+                    <>
+                      <div className="empty-trash-summary-row">
+                        <span className="empty-trash-summary-label">Space to be freed</span>
+                        <span className="empty-trash-summary-value" title={total?.estimated ? ESTIMATED_HINT : undefined}>
+                          {showCalculating ? (
+                            <span className="empty-trash-calc">
+                              <Spinner className="size-3" />
+                              Calculating…
+                            </span>
+                          ) : (
+                            total!.label
+                          )}
+                        </span>
+                      </div>
+                      {!showCalculating && sharedBytes > 0 && (
+                        <p className="empty-trash-shared-note">
+                          Deletes files Scarlet created, not your original files ({fmtBytes(sharedBytes)}).
+                        </p>
+                      )}
+                    </>
                   )}
                   {computerSummaries.length > 1 && (
                     <div className="empty-trash-computers">
@@ -231,9 +256,9 @@ export function EmptyTrashDialog({
                             <span
                               className={`empty-trash-size${p.size && p.size.bytes > 0 ? "" : " is-dim"}`}
                               title={
-                                p.size?.estimated
-                                  ? ESTIMATED_HINT
-                                  : p.size === undefined && !measuring && p.device
+                                p.size
+                                  ? trashSizeTitle(p.size)
+                                  : !measuring && p.device
                                     ? `Update Scarlet on ${p.device.name} to measure storage`
                                     : undefined
                               }

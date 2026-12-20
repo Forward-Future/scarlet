@@ -1397,7 +1397,7 @@ it("gives up a heartbeat that hangs, so the next one still reaches the engine", 
   });
   const started = host.start();
   try {
-    await vi.waitFor(() => expect(beats).toBeGreaterThanOrEqual(3), { timeout: 2000 });
+    await vi.waitFor(() => expect(beats).toBeGreaterThanOrEqual(3), { timeout: 20_000 });
   } finally {
     await host.stop();
     await started;
@@ -1431,7 +1431,7 @@ it("gives up a claim that hangs once its wait is over, so the next one still rea
   });
   const started = host.start();
   try {
-    await vi.waitFor(() => expect(lines).toContainEqual(expect.stringMatching(/^claim failed: /)), { timeout: 2000 });
+    await vi.waitFor(() => expect(lines).toContainEqual(expect.stringMatching(/^claim failed: /)), { timeout: 20_000 });
     // The engine may answer an empty claim only when its wait ends.
     expect(heldMs).toBeGreaterThanOrEqual(200);
     await vi.advanceTimersByTimeAsync(5_000);

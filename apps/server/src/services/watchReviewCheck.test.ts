@@ -262,6 +262,21 @@ it("starts automatic review even when a Vision warning arrives after the edit ha
   expect(warnings.map(e => e.data?.role)).toEqual(["vision"]);
 });
 
+it("does not record a Vision warning when watching stays automatic and Gemini is signed out", () => {
+  const { task } = setupEditWithWatch("none");
+  const { ctx } = app;
+  ctx.repos.hosts.put({ id: "host", userId: "editor", name: "Desktop", platform: "test", online: true,
+    lastSeenAt: new Date().toISOString(), agents: [
+      { id: task.agent, installed: true, loggedIn: true, model: "sample-model" },
+      { id: "gemini", installed: true, loggedIn: false, model: "sample-watcher" },
+    ] });
+  ctx.repos.settings.update({ watching: "auto" });
+  done(task, "Done");
+  expect(checks()).toEqual([expect.objectContaining({ agent: task.agent })]);
+  const warnings = ctx.repos.taskEvents.list(task.id, "conversation").filter(e => e.data?.warning === "model_unavailable");
+  expect(warnings).toEqual([]);
+});
+
 it.each([false, true])("uses the selected Vision options for automatic final review (saved default: %s)", saved => {
   const { task } = setupEditWithWatch("none");
   const { ctx } = app;

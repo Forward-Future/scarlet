@@ -75,6 +75,28 @@
 .simple-workspace .composer-dock .composer-scope { display: none; }
 .simple-workspace .composer-dock .composer-context-row { display: none; }
 .simple-header .simple-back { flex: none; margin-left: -8px; }
+.simple-header .simple-back-labeled { width: auto; padding: 0 9px 0 8px; gap: 6px; font-size: 13px; font-weight: 500; line-height: 1; white-space: nowrap; }
+/* Drop the "Edits" label before the toolbar crowds it, keeping the arrow in the exact same spot. */
+@container workspace-header (width < 220px) {
+  .simple-header .simple-back-labeled { width: 32px; padding: 0; }
+  .simple-header .simple-back-label { display: none; }
+}
+@container workspace-header (width < 256px) {
+  .simple-back-labeled:has(~ .simple-tools > :nth-child(5)) { width: 32px; padding: 0; }
+  .simple-back-labeled:has(~ .simple-tools > :nth-child(5)) .simple-back-label { display: none; }
+}
+@container workspace-header (width < 292px) {
+  .simple-back-labeled:has(~ .simple-tools > :nth-child(6)) { width: 32px; padding: 0; }
+  .simple-back-labeled:has(~ .simple-tools > :nth-child(6)) .simple-back-label { display: none; }
+}
+@container workspace-header (width < 328px) {
+  .simple-back-labeled:has(~ .simple-tools > :nth-child(7)) { width: 32px; padding: 0; }
+  .simple-back-labeled:has(~ .simple-tools > :nth-child(7)) .simple-back-label { display: none; }
+}
+@container workspace-header (width < 380px) {
+  .simple-back-labeled:has(~ .simple-tools .simple-media.is-busy) { width: 32px; padding: 0; }
+  .simple-back-labeled:has(~ .simple-tools .simple-media.is-busy) .simple-back-label { display: none; }
+}
 .simple-header-sub { font-weight: 400; color: var(--color-muted); }
 .simple-banner { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; padding: 7px 18px; border-bottom: 1px solid var(--color-line); font-size: 12px; color: var(--color-warn); }
 .simple-banner > span { min-width: 0; overflow-wrap: anywhere; }
@@ -392,7 +414,7 @@
 :is(.simple-media:not(.is-busy), .simple-more).needs-you::after { top: 7px; right: 6px; }
 :is(.simple-media, .simple-more) .progress-line { left: 4px; right: 4px; bottom: 2px; }
 /* Use the actual room beside the window controls. */
-.simple-header:has(.media-activities, .update-trigger) { container: workspace-header / inline-size; }
+.simple-header:has(.simple-back-labeled, .media-activities, .update-trigger) { container: workspace-header / inline-size; }
 /* Media keeps room for its percentage unless the back arrow and the other tools need it. */
 .simple-tools:has(> :nth-child(5)) { --beside-media: 164px; }
 .simple-tools:has(> :nth-child(6)) { --beside-media: 198px; }

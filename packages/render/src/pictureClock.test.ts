@@ -192,8 +192,8 @@ it("retires only sections where a clip could run out of pictures before its last
   // could be drawn in one pass with its end, and was then read from there.
   expect(changed(back)).toEqual([true, true, false]);
   expect(changed(back, 135)).toEqual(none);
-  // A photo with nothing after it keeps the frame it ends in too.
-  expect(changed({ mediaId: "photo" }, 135.35, 140)).toEqual(cut);
+  // A photo alone over a gap is drawn for whole frames, as before.
+  expect(changed({ mediaId: "photo" }, 135.35, 140)).toEqual(none);
   // The same goes for a moving graphic. One of Scarlet's own holds its last picture itself, until it is moved, faded or coloured.
   Object.assign(asset, { kind: "graphic", path: "title.mov", duration: 60 });
   expect(changed({})).toEqual(none);
@@ -311,7 +311,8 @@ it("keeps the same source picture when a finer preview clock places it half a mi
   clip.sourceIn = 15 / asset.fps;
   clip.sourceOut = clip.sourceIn + 8;
   const source = path.join(dir, asset.path), proxy = path.join(dir, "copy.mp4");
-  await ff("-f", "lavfi", "-i", `testsrc2=s=${width}x${height}:r=30000/1001:d=9`, "-c:v", "ffv1", source);
+  // Both say where their colours are sampled, as H.264 always does: from 9.1, FFmpeg converts a picture by that.
+  await ff("-f", "lavfi", "-i", `testsrc2=s=${width}x${height}:r=30000/1001:d=9`, "-c:v", "ffv1", "-chroma_sample_location", "left", source);
   await ff("-i", source, "-vf", "settb=1/16000,setpts=max(0\\,PTS-8)", "-fps_mode", "passthrough",
     "-enc_time_base", "1:16000", "-c:v", "libx264", "-qp", "0", "-bf", "0", proxy);
   const whole = await render(0, 253);

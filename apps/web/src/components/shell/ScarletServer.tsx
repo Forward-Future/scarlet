@@ -6,7 +6,7 @@ import { desktop } from "../../lib/desktop";
 import { errorMessage } from "../../lib/client";
 import { plural } from "../../lib/format";
 import { deviceCall } from "../../lib/linkedDevices";
-import { ConfirmDialog, Icon, InlineError, Modal, Spinner, Toggle } from "../ui/primitives";
+import { ConfirmDialog, CopyLabel, Icon, InlineError, Modal, Spinner, Toggle } from "../ui/primitives";
 
 type Candidate = { id: string; name: string; ip: string; online: boolean };
 
@@ -193,7 +193,7 @@ export function ServerSetupModal({ open, onClose, connected, peers, account }: {
                     catch { useSetup.setState({ error: "Select the command above to copy it." }); }
                   }}
                 >
-                  {copied ? "Copied" : "Copy"}
+                  <CopyLabel copied={copied}>Copy</CopyLabel>
                 </button>
               </div>
               <p className="text-[11.5px] text-dim leading-relaxed">

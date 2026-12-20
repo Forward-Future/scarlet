@@ -24,6 +24,7 @@ import type {
   SourceWindow,
   SpeedRampSlice,
   TimeRange,
+  Track,
   Transform,
   TransformKeyframe,
 } from "@scarlet/timeline";
@@ -137,20 +138,29 @@ export function previewCopyHeight(needed: number): number {
 
 /** Whether a placed clip has a frame of the range to draw. One there for half a frame or more always did. A shorter
  * one does when a frame's time falls inside it: a take that runs a fraction of a frame into a section is still the
- * picture on the section's first frame, which the take after it does not draw. The graph and its cache key share this. */
-export function holdsFrame(p: Placement, fps: number): boolean {
-  return p.vis >= 0.5 / fps || Math.ceil((p.pos - FRAME_SLACK) * fps) / fps < p.pos + p.vis - FRAME_SLACK;
+ * picture on the section's first frame, which the take after it does not draw. A still's length is counted in whole
+ * frames, so less than half of one is none of it, unless another picture starts there (`endsAtCut`). The graph and
+ * its cache key share this. */
+export function holdsFrame(p: Placement, fps: number, still = false): boolean {
+  return p.vis >= 0.5 / fps || (!still && Math.ceil((p.pos - FRAME_SLACK) * fps) / fps < p.pos + p.vis - FRAME_SLACK);
 }
 
-/** Whether a photo, a held frame or a colour card runs out before a frame that is its own. It starts on the nearest
- * frame and lasts a whole number of them (a card's rounded up), so one that ends partway into a frame can have no
- * picture there, and what is beneath flashed for that frame before the next picture. It keeps every frame whose time it
- * covers, as a caption and a take do: it is held a frame longer, and the overlay's window ends it. The graph, the Mac's
- * renderer and the cache key share this. */
-export function stopsShort(p: Placement, fps: number, card = false): boolean {
-  const length = Number(fnum(p.vis)) * fps;
+/** Whether another picture, on any track, starts partway into the frame this clip ends in, and so shows from the next. */
+export function endsAtCut(clip: Clip, tracks: readonly Track[], fps: number): boolean {
+  const next = (seconds: number) => Math.ceil((seconds - FRAME_SLACK) * fps);
+  const end = next(clipEnd(clip));
+  return tracks.some(track => track.kind === "video" && !track.hidden && track.clips.some(other =>
+    other !== clip && other.enabled !== false && next(other.timelineIn) === end && other.timelineIn < end / fps));
+}
+
+/** Whether a photo, a held frame or a colour card runs out before a frame that is still its own. It starts on the
+ * nearest frame and lasts a whole number of them (a card's rounded up), so one that ends partway into a frame can have
+ * no picture there. The frame is its own when it holds half of it, or when another picture starts at its end (`atCut`):
+ * what is beneath would flash between the two. The graph, the Mac's renderer and the cache key share this. */
+export function stopsShort(p: Placement, fps: number, atCut: boolean, card = false): boolean {
+  const length = Number(fnum(p.vis)) * fps, end = (p.pos + p.vis) * fps;
   const drawn = Math.round(Number(fnum(p.pos)) * fps) + (card ? Math.ceil(length) : Math.round(length));
-  return drawn < Math.ceil((p.pos + p.vis - FRAME_SLACK) * fps);
+  return drawn < (atCut ? Math.ceil(end - FRAME_SLACK * fps) : Math.round(end));
 }
 
 /** Whether a placed clip ends a little way into a frame of its own: more than `FRAME_SLACK` past the frame's time and

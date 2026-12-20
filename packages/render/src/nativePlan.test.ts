@@ -85,21 +85,17 @@ describe("native picture clock", () => {
     }
   });
 
-  it.each(["photo", "held frame", "colour card"])("keeps a %s through the frame it ends in, as FFmpeg does, whether the next clip starts there or later", async kind => {
-    for (const [start, end] of [[5, 15.35], [5.3, 15.1], [3.4, 9.1]] as const) for (const next of [end, 40]) {
-      const last = Math.floor(end), { project, timeline, plan, reference } = fixture();
+  it.each(["photo", "held frame"])("keeps a %s up to a cut between two frames, as FFmpeg does", async kind => {
+    for (const [start, end] of [[5, 15.35], [5.3, 15.1]] as const) {
+      const still = makeMediaClip(kind === "photo" ? "photo" : "camera", 1, 1 + (end - start) / fps, start / fps, { freezeFrame: kind !== "photo" || undefined });
+      const { project, plan, reference } = fixture(still, makeMediaClip("camera", 2.01, 4, end / fps));
       project.media.push({ id: "photo", kind: "image", name: "Photo", path: "picture.png", width, height, hasAlpha: false });
-      // The card is as bright as the photo.
-      timeline.tracks[0]!.clips = [kind === "colour card"
-        ? { id: "card", kind: "color", timelineIn: start / fps, timelineOut: end / fps, color: "#1C1C1C", opacity: 1, enabled: true }
-        : makeMediaClip(kind === "photo" ? "photo" : "camera", 1, 1 + (end - start) / fps, start / fps, { freezeFrame: kind !== "photo" || undefined }),
-      makeMediaClip("camera", 2.01, 4, next / fps)];
-      for (const [from, count] of [[0, 20], [last, 5], [last, 1]] as const) {
+      for (const [from, count] of [[0, 20], [15, 5], [15, 1]] as const) {
         const planned = (await plan({ start: from / fps, count }))?.frames.map(frame => expectedFrame(frame[0]));
         // As a PNG the picture is one or two shades darker, depending on the processor.
-        expect([start, next, planned]).toEqual([start, next, (await reference(from / fps, count)).map(shade => shade === -2 || shade === -1 ? 0 : shade)]);
-        // The frame it ends in is its own, and the next clip starts after it.
-        expect(planned![last - from]).toBe(kind === "held frame" ? 30 : 0);
+        expect(planned).toEqual((await reference(from / fps, count)).map(shade => shade === -2 || shade === -1 ? 0 : shade));
+        // Frame 15 is the still's, and the next clip starts on frame 16.
+        expect(planned![15 - from]).toBe(kind === "photo" ? 0 : 30);
       }
     }
   });

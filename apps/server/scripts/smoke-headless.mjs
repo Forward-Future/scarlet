@@ -1,33 +1,96 @@
 // Run after the workspace build with ffmpeg and ffprobe on PATH. Each command
 // starts a new process against the same library, as it would in a shell script.
 import assert from "node:assert/strict";
-import { execFile, spawn } from "node:child_process";
+import { execFile, execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import { openDb } from "../dist/db.js";
 import { Paths } from "../dist/paths.js";
 import { SettingsRepo } from "../dist/repo/settings.js";
 
 const exec = promisify(execFile);
+const windows = process.platform === "win32";
 const engine = fileURLToPath(new URL("../dist/cli.js", import.meta.url));
-const work = realpathSync(mkdtempSync(join(tmpdir(), "scarlet-headless-")));
+const work = realpathSync.native(mkdtempSync(join(tmpdir(), "scarlet-headless-")));
 const inbox = join(work, "import folder"), output = join(work, "export folder");
 const paths = new Paths(join(work, "library"));
-const options = {
-  cwd: work, timeout: 120_000, encoding: "utf8",
-  env: { HOME: work, PATH: process.env.PATH, TMPDIR: work, SCARLET_TELEMETRY_ENABLED: "false" },
-};
+
+function smokeEnv() {
+  const env = { HOME: work, PATH: process.env.PATH ?? "", TMPDIR: work, SCARLET_TELEMETRY_ENABLED: "false" };
+  if (windows) {
+    // Windows PowerShell ACL setup and system tools need the OS environment variables.
+    const keep = new Set(["systemroot", "windir", "systemdrive", "comspec", "programdata", "programfiles",
+      "programfiles(x86)", "programw6432", "commonprogramfiles", "commonprogramfiles(x86)", "commonprogramw6432",
+      "allusersprofile", "pathext", "userprofile", "localappdata", "appdata", "homedrive", "homepath",
+      "username", "userdomain", "computername", "processor_architecture"]);
+    for (const [key, value] of Object.entries(process.env)) {
+      if (value !== undefined && keep.has(key.toLowerCase())) env[key] = value;
+    }
+    env.TEMP = env.TMP = work;
+  }
+  return env;
+}
+
+function tryFileSymlink(target, linkPath) {
+  try {
+    symlinkSync(target, linkPath);
+    return true;
+  } catch (error) {
+    if (windows && error?.code === "EPERM" && !process.env.CI) return false;
+    throw error;
+  }
+}
+
+const options = { cwd: work, timeout: 120_000, encoding: "utf8", env: smokeEnv() };
 
 // Only speech recognition is a fixture. The engine must extract real audio, invoke
 // the configured local adapter, save its words, and serve their source timings.
 function provisionLibrary() {
-  const adapter = join(work, "transcribe.cjs");
-  writeFileSync(adapter, `#!/usr/bin/env node
+  let adapter;
+  if (windows) {
+    // Node does not execute shebang scripts directly on Windows, so compile a tiny native fixture executable.
+    const payload = JSON.stringify({
+      result: { language: "fr" },
+      transcription: [{
+        text: "Bonjour Scarlet",
+        offsets: { from: 250, to: 1250 },
+        tokens: [
+          { text: " Bonjour", offsets: { from: 250, to: 650 } },
+          { text: " Scarlet", offsets: { from: 750, to: 1250 } },
+        ],
+      }],
+    }).replaceAll('"', '""');
+    const source = join(work, "transcribe.cs");
+    adapter = join(work, "transcribe.exe");
+    writeFileSync(source, `using System;
+using System.IO;
+using System.Text;
+class Program {
+  static int Main(string[] args) {
+    string wav = null, outBase = null;
+    for (int i = 0; i + 1 < args.Length; i++) {
+      if (args[i] == "-f") wav = args[i + 1];
+      else if (args[i] == "-of") outBase = args[i + 1];
+    }
+    if (wav == null || outBase == null) return 1;
+    byte[] audio = File.ReadAllBytes(wav);
+    if (audio.Length < 32000 || audio[8] != 'W' || audio[9] != 'A' || audio[10] != 'V' || audio[11] != 'E') return 1;
+    File.WriteAllText(outBase + ".json", @"${payload}", new UTF8Encoding(false));
+    return 0;
+  }
+}
+`);
+    const systemRoot = process.env.SystemRoot ?? process.env.SYSTEMROOT ?? "C:\\Windows";
+    const csc = join(systemRoot, "Microsoft.NET", "Framework64", "v4.0.30319", "csc.exe");
+    execFileSync(csc, ["/nologo", "/target:exe", "/optimize+", `/out:${adapter}`, source], options);
+  } else {
+    adapter = join(work, "transcribe.cjs");
+    writeFileSync(adapter, `#!/usr/bin/env node
 const fs = require("node:fs");
 const arg = flag => process.argv[process.argv.indexOf(flag) + 1];
 const audio = fs.readFileSync(arg("-f"));
@@ -41,6 +104,7 @@ fs.writeFileSync(arg("-of") + ".json", JSON.stringify({
   transcription: [{ text: "Bonjour Scarlet", offsets: { from: 250, to: 1250 }, tokens }],
 }));
 `, { mode: 0o700 });
+  }
   const db = openDb(paths.db);
   try {
     new SettingsRepo(db).update({ transcription: { provider: "whispercpp", localModel: "custom", whisperCppPath: adapter } });
@@ -60,14 +124,15 @@ try {
   // Keep optional speaker model and price refreshes offline in this disposable engine.
   const offline = join(work, "offline.mjs");
   writeFileSync(offline, "globalThis.fetch = async () => new Response(null, { status: 404 });\n");
-  server = spawn(process.execPath, ["--import", offline, engine, "serve", "--headless", "--port", "0",
+  server = spawn(process.execPath, ["--import", pathToFileURL(offline).href, engine, "serve", "--headless", "--port", "0",
     "--data", paths.root, "--import-dir", inbox, "--export-dir", output],
     { cwd: work, env: options.env, stdio: ["ignore", "pipe", "inherit"] });
+  const startupMs = windows ? 60_000 : 30_000;
   const url = await new Promise((resolve, reject) => {
-    const timeout = setTimeout(() => reject(new Error("Engine did not start in 30 seconds")), 30_000);
+    const timeout = setTimeout(() => reject(new Error(`Engine did not start in ${startupMs / 1000} seconds`)), startupMs);
     server.once("error", error => { clearTimeout(timeout); reject(error); });
     server.once("exit", code => { clearTimeout(timeout); reject(new Error("Engine exited with code " + code)); });
-    createInterface({ input: server.stdout }).on("line", line => {
+    createInterface({ input: server.stdout, crlfDelay: Infinity }).on("line", line => {
       const port = /^Scarlet engine listening on 127\.0\.0\.1:(\d+)$/.exec(line)?.[1];
       if (port) { clearTimeout(timeout); resolve("http://127.0.0.1:" + port); }
     });
@@ -86,11 +151,19 @@ try {
   assert.ok((await cli("tool", "timeline_propose", "--help")).inputSchema.properties.timeline);
 
   const outside = join(work, "outside.mp4"), indirect = join(inbox, "link.mp4");
+  const outsideDir = join(work, "outside folder");
+  mkdirSync(outsideDir);
   copyFileSync(clip, outside);
-  symlinkSync(outside, indirect);
-  for (const path of [outside, indirect]) {
+  copyFileSync(clip, join(outsideDir, "clip.mp4"));
+  const refusedImports = [outside];
+  if (tryFileSymlink(outside, indirect)) refusedImports.push(indirect);
+  symlinkSync(outsideDir, join(inbox, "junction"), "junction");
+  refusedImports.push(join(inbox, "junction", "clip.mp4"));
+  for (const path of refusedImports) {
     await assert.rejects(cli("import", path, ...projectArgs), { stderr: /inside the engine's import folder/i });
   }
+  linkSync(outside, join(inbox, "hard.mp4"));
+  await assert.rejects(cli("import", join(inbox, "hard.mp4"), ...projectArgs), { stderr: /hard link/i });
   const { media } = await cli("import", clip, ...projectArgs);
   assert.equal(media[0].status, "ready");
   const { mediaId } = media[0];
@@ -116,9 +189,13 @@ try {
   const save = name => cli("export", ...projectArgs, "--out", name);
   const escaped = join(work, "escaped.mp4");
   await assert.rejects(save("../escaped.mp4"), { stderr: /filename|output folder/i });
-  symlinkSync(escaped, join(output, "link.mp4"));
-  await assert.rejects(save("link.mp4"), { stderr: /already exists/i });
-  assert.equal(existsSync(escaped), false);
+  if (windows) await assert.rejects(save("CON.mp4"), { stderr: /filename|output folder/i });
+  if (tryFileSymlink(escaped, join(output, "link.mp4"))) {
+    await assert.rejects(save("link.mp4"), { stderr: /already exists/i });
+    assert.equal(existsSync(escaped), false);
+  }
+  symlinkSync(outsideDir, join(output, "junction.mp4"), "junction");
+  await assert.rejects(save("junction.mp4"), { stderr: /already exists/i });
   const saved = await save("movie.mp4");
   assert.equal(saved.projectId, project.id);
   assert.equal(saved.version, proposal.toVersion);
@@ -139,5 +216,5 @@ try {
     const timer = setTimeout(() => server.kill("SIGKILL"), 10_000);
     try { await stopped; } finally { clearTimeout(timer); }
   }
-  rmSync(work, { recursive: true, force: true });
+  rmSync(work, { recursive: true, force: true, maxRetries: 5, retryDelay: 500 });
 }

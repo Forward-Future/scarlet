@@ -10,7 +10,7 @@ import { clock, hasInitialTimeline, newId, previewPixelHeight, ProjectSettings, 
 import { engineIsAlive, type Ctx } from "../context.js";
 import { now } from "../db.js";
 import { readMissingColors } from "./mediaColor.js";
-import { readMissingStills } from "./mediaStills.js";
+import { readMissingStills, sizeUnread } from "./mediaStills.js";
 import { badRequest, conflict, HttpError, notFound } from "../errors.js";
 import { clip, humanDuration, logId } from "../logText.js";
 import type { ProbeResult } from "../render/adapter.js";
@@ -385,7 +385,12 @@ export function resumeImportsInBackground(ctx: Ctx, projectId?: string): void {
 
 export type IngestSource =
   | { type: "upload"; path: string; hash: string; importId?: string; /** A second name of the same file. It goes before the file's times are noted, and is put back if saving fails. */ otherName?: string }
-  | { type: "path"; path: string; importId?: string; hash?: string; signal?: AbortSignal; verify?: (linkedPath?: string) => Promise<void> }
+  | {
+    type: "path"; path: string; importId?: string; hash?: string; signal?: AbortSignal;
+    verify?: (linkedPath?: string) => Promise<void>;
+    /** Copy directly from an already-open, verified handle without reopening `path` (Windows headless imports). */
+    checkedCopy?: { size: number; copyTo: (destination: string, signal: AbortSignal, checkSpace: (remaining: number) => Promise<void>) => Promise<void> };
+  }
   | { type: "url"; url: string; signal?: AbortSignal; importId?: string; revision?: DownloadRevision }
   | { type: "google-drive"; file: ResolvedGoogleDriveFile; importId: string; signal: AbortSignal; onProgress: (received: number) => void };
 
@@ -707,6 +712,26 @@ export async function ingestMedia(
         throw error;
       }
     }
+  } else if (source.type === "path" && source.checkedCopy) {
+    if (!opts.name) name = basename(source.path);
+    const destination = join(mediaDir, mediaId + safeExt(name));
+    const { size, copyTo } = source.checkedCopy;
+    await copyOriginal(destination, signal, partial => copyTo(
+      partial,
+      signal,
+      remaining => assertDiskSpace(mediaDir, remaining + IMPORT_RESERVE_BYTES, "copy this recording", ctx.options.env),
+    ));
+    const { importId } = source;
+    if (importId && size > 0) {
+      let lastReport = -Infinity;
+      onBytesRead = (bytes) => {
+        const time = performance.now();
+        if (time - lastReport < 250 && bytes < size) return;
+        lastReport = time;
+        ctx.bus.publish({ type: "media.import.checking", projectId: project.id, importId, fraction: Math.min(1, bytes / size) });
+      };
+      onBytesRead(0);
+    }
   } else if (source.type === "path") {
     const info = await stat(source.path).catch((error: NodeJS.ErrnoException) => {
       if (error.code === "ENOENT" || error.code === "ENOTDIR") return null;
@@ -922,8 +947,9 @@ function differentFile(existing: MediaAsset, probe: Pick<ProbeResult, "kind" | "
   }
   // An import from before Scarlet read how a still's file keeps it saved one tile's size, or a turned photo's sides swapped.
   const { tileSize } = probe;
-  const misread = !existing.still && ((tileSize && tileSize.width === existing.width && tileSize.height === existing.height) ||
-    (probe.still?.turned && probe.width === existing.height && probe.height === existing.width));
+  const swapped = probe.width === existing.height && probe.height === existing.width;
+  const misread = sizeUnread(existing) && ((tileSize && tileSize.width === existing.width && tileSize.height === existing.height) ||
+    ((probe.still?.turned || probe.still?.tiled) && swapped));
   if (!misread && existing.width && existing.height && probe.width && probe.height && (probe.width !== existing.width || probe.height !== existing.height)) {
     const size = `${probe.width}×${probe.height}`, sizeWas = `${existing.width}×${existing.height}`;
     return probe.kind === "image"

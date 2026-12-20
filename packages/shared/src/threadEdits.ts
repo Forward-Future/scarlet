@@ -842,12 +842,10 @@ export function* savedEditSteps(thread: Pick<Thread, "changes"> & Partial<Pick<T
       const took = edit.beforeCut ? [edit.beforeCut] : !sides ? []
         : leftOutNear(after, near, unplayedRanges(sides.before, sides.after, fps).map(removed => ({ version: change.fromVersion, removed })), read!, fps);
       edit.versionsTook = [...earlier, ...took];
-      // An edge moved by a frame reads as no kind of edit: by that alone the row said it was no cut at all, and the footage
-      // that went with the first version of it couldn't be seen or put back (2026-12-17).
-      const gave = !took.length && !!sides && unplayedRanges(sides.after, sides.before, fps).some(range => range.start <= near.end && range.end >= near.start);
-      const rolled = !!change.ops?.length && change.ops.every(op => op.op === "adjustCut");
+      // A frame or two given back is too little to read as footage put back, and a save that only adjusts cuts can leave this one as it was.
+      const gaveBack = () => !!sides && !edit.marker && ((!!change.ops?.length && change.ops.every(op => op.op === "adjustCut")) || unplayedRanges(sides.after, sides.before, fps).some(r => r.start <= near.end && r.end >= near.start));
       // One that put some back on one side and took more on the other reads as a swap. A zoom or a level on the join is another kind of edit.
-      const isCut = !!edit.beforeCut || edit.kind === "restore" || ((edit.kind === "cut" || edit.kind === "other") && (took.length > 0 || gave || rolled))
+      const isCut = !!edit.beforeCut || edit.kind === "restore" || ((edit.kind === "cut" || edit.kind === "other") && (took.length > 0 || gaveBack()))
         || (!took.length && (edit.kind === "audio" || edit.kind === "zoom" || edit.kind === "reframe"));
       const whole = isCut ? versionsCut(after, near, edit.versionsTook, read!, fps, !edit.beforeCut) : undefined;
       if (whole && (!edit.beforeCut || whole.cut.removed.end - whole.cut.removed.start > edit.beforeCut.removed.end - edit.beforeCut.removed.start + 0.5 / fps)) {

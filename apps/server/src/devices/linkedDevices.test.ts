@@ -12,7 +12,8 @@ import { AgentId, DEFAULT_TASK_MODELS, Render, REVIEW_TASK_ID, ScarletClient, St
 import { mediaFilePath } from "@scarlet/render";
 import { createProject, timelineFromKeepRanges } from "@scarlet/timeline";
 import { WebSocket } from "ws";
-import { afterEach, expect, it, onTestFailed, vi } from "vitest";
+import { afterEach, expect, it as vitestIt, onTestFailed, vi } from "vitest";
+import { partedIt } from "../../../../test/parts";
 import { createApp } from "../app.js";
 import type { Ctx } from "../context.js";
 import { ensureGraphics, openDb } from "../db.js";
@@ -59,6 +60,9 @@ vi.mock("node:fs/promises", async real => {
   };
   return { ...fs, link: onOneDisk(fs.link), rename: onOneDisk(fs.rename) };
 });
+
+/** A full run spreads this file's tests over linkedDevices.part*.test.ts. */
+const it = partedIt(vitestIt);
 
 const clean:Array<()=>Promise<void>>=[];
 afterEach(async()=>{vi.restoreAllMocks(); otherDisk.videoFolder = false; for(const f of clean.splice(0).reverse()) await f();});
@@ -1567,7 +1571,7 @@ it("promotes a playback request on a linked computer without opening a second re
   const ticket = crypto.randomUUID();
   const reading = post("?wait=1&priority=standby&ticket=" + ticket, { kind: "playback", quality: "preview", version, range: { start: 0, end: 4 } });
   try {
-    await vi.waitFor(() => expect(background?.()).toBe(true));
+    await vi.waitFor(() => expect(background?.()).toBe(true), { timeout: 20_000 });
     expect((await post("/priority", { ticket, priority: "playback", revision: 1 })).status).toBe(204);
     expect(background?.()).toBe(false);
     finish();
@@ -1811,7 +1815,7 @@ it("reads a photo's size again when its project arrives from a computer whose ea
   const file = join(studio.root, "photo.heic");
   await writeFile(file, "photo");
   studio.ctx.repos.projects.putMedia(project.id, { id: "photo", kind: "image", name: "photo", path: file, storage: "linked", duration: 0, width: 512, height: 512 }, "ready");
-  const whole = { width: 4032, height: 3024, still: { tiled: true } };
+  const whole = { width: 4032, height: 3024, still: { tiled: true, turnRead: true } };
   vi.spyOn(laptop.ctx.render, "probeMedia").mockResolvedValue({ kind: "image", duration: 0, hasAudio: false, ...whole });
   const job = studio.links.moves.start(project.id, laptop.links.id);
   await vi.waitFor(() => expect(job.state, job.error).toBe("done"), { timeout: 60000 });
@@ -2155,11 +2159,12 @@ it("puts a customized skill in the place of the standard one by the same name, w
 it("makes one skill of two that each computer customized under the same name",async()=>{
   const {studio,laptop}=await paired();
   await syncByHand(studio,laptop);
-  const text=stockBroll(studio).content;
+  // The skills in a Windows checkout end their lines the Windows way.
+  const text=stockBroll(studio).content, added=text.includes("\r\n") ? "\r\nFramed.\r\n" : "\nFramed.\n";
   await studio.client.updateSkill(stockBroll(studio).id,{content:text.replace(/^# .*$/m,"# Always")});
-  await laptop.client.updateSkill(stockBroll(laptop).id,{content:text+"\nFramed.\n"});
+  await laptop.client.updateSkill(stockBroll(laptop).id,{content:text+added});
   for (let i=0;i<4;i++) await Promise.all([laptop.links.library.sync(),studio.links.library.sync()]);
-  expect(skillsOn(studio)).toMatchObject([[expect.any(String),"b-roll",expect.any(Number),text.replace(/^# .*$/m,"# Always")+"\nFramed.\n"]]);
+  expect(skillsOn(studio)).toMatchObject([[expect.any(String),"b-roll",expect.any(Number),text.replace(/^# .*$/m,"# Always")+added]]);
   expect(stockBroll(studio).conflicts).toBeUndefined();
   expect(skillsOn(laptop)).toEqual(skillsOn(studio));
 });

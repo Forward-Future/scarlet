@@ -1014,12 +1014,12 @@ describe.skipIf(!hasChrome())("drawing a graphic", () => {
   ])("gives up on a page %s, and leaves none of its Chrome behind", async (_, { script, says, answerMs, crashes }) => {
     const htmlFile = path.join(dir, "stuck.html");
     await fs.writeFile(htmlFile, `<!doctype html><p>Hi</p><script>${script}</script>`);
-    const pids: number[] = [];
+    const started: { id: number; type: string }[] = [];
     const open = cdp.openPage;
     const watched = vi.spyOn(cdp, "openPage").mockImplementation(async (browser, ...rest) => {
       const page = await open(browser, ...rest);
-      const { processInfo } = await browser.send("SystemInfo.getProcessInfo") as { processInfo: { id: number }[] };
-      pids.push(...processInfo.map(process => process.id));
+      const { processInfo } = await browser.send("SystemInfo.getProcessInfo") as { processInfo: typeof started };
+      started.push(...processInfo);
       const send = cdp.Browser.prototype.send.bind(browser);
       const crash = () => void send("Page.crash", {}, page.sessionId).catch(() => undefined);
       if (crashes === "waiting") setTimeout(crash, 1000);
@@ -1038,9 +1038,11 @@ describe.skipIf(!hasChrome())("drawing a graphic", () => {
       expect(failed).toMatchObject({ name: "GraphicPageError" });
       expect([failed!.message, ...failed!.problems].join("\n")).toMatch(says);
     } finally { watched.mockRestore(); }
-    expect(pids.length).toBeGreaterThan(1);
+    expect(started.length).toBeGreaterThan(1);
     const running = (pid: number) => { try { process.kill(pid, 0); return true; } catch { return false; } };
-    await vi.waitFor(() => expect(pids.filter(running)).toEqual([]), { timeout: 10_000 });
+    // Chrome's helpers end by themselves once it is gone. During all the tests on GitHub's Windows computers that took up to
+    // 36 s (240 pages, 2026-12-19), and none stayed.
+    await vi.waitFor(() => expect(started.filter(({ id }) => running(id)).map(({ id, type }) => `${type} ${id}`)).toEqual([]), { timeout: 120_000, interval: 200 });
   });
 
   it("gives up on a page while its second Chrome is still starting, and closes that one too", async () => {

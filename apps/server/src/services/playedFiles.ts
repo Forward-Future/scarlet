@@ -1,4 +1,4 @@
-import type { Stats } from "node:fs";
+import type { BigIntStats } from "node:fs";
 import { stat } from "node:fs/promises";
 import type { Ctx } from "../context.js";
 import { rememberLast } from "../util.js";
@@ -10,8 +10,11 @@ const FORGET_MS = 30 * 86_400_000;
 
 const noted = new WeakMap<Ctx, Map<string, number>>();
 
-/** The file under each of its names: on a drive without clones, a playback file is a hard link to its section. */
-const fileId = (info: Stats) => `${info.ino}-${info.size}`;
+/**
+ * The file under each of its names: on a drive without clones, a playback file is a hard link to its section. Its number
+ * is read whole. Windows gives longer ones than plain `Stats` can hold, where files made one after another share one.
+ */
+const fileId = (info: BigIntStats) => `${info.ino}-${info.size}`;
 
 /**
  * Notes that one of Scarlet's own playback files was handed to the player, for the clean-up (`trimPlaybackCache`) to
@@ -19,7 +22,7 @@ const fileId = (info: Stats) => `${info.ino}-${info.size}`;
  * in the file's own times. Scarlet knows a file it has probed, measured or drawn from by those, and would do it again.
  */
 export function notePlayed(ctx: Ctx, file: string): void {
-  void ctx.track(stat(file).then(info => {
+  void ctx.track(stat(file, { bigint: true }).then(info => {
     let last = noted.get(ctx);
     if (!last) noted.set(ctx, last = new Map());
     const id = fileId(info), now = Date.now();
@@ -30,7 +33,7 @@ export function notePlayed(ctx: Ctx, file: string): void {
 }
 
 /** When each file was last noted, or 0, for one pass of the clean-up. */
-export function lastPlayed(ctx: Ctx, nowMs: number): (info: Stats) => number {
+export function lastPlayed(ctx: Ctx, nowMs: number): (info: BigIntStats) => number {
   try {
     ctx.db.unsynced(() => ctx.db.prepare("DELETE FROM played_files WHERE played_at < ?").run(nowMs - FORGET_MS));
   } catch { /* The library is busy or its drive is full. The clean-up goes on, and old notes can go the next time. */ }

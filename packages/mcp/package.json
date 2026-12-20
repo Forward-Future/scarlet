@@ -18,6 +18,7 @@
     "./read-aloud": { "types": "./dist/read-aloud.d.ts", "import": "./dist/read-aloud.js" },
     "./gap-sound": { "types": "./dist/gap-sound.d.ts", "import": "./dist/gap-sound.js" },
     "./annotations": { "types": "./dist/annotations.d.ts", "import": "./dist/annotations.js" },
+    "./workspace-files": { "types": "./dist/workspace-files.d.ts", "import": "./dist/workspace-files.js" },
     "./mock": { "types": "./dist/mock-server.d.ts", "import": "./dist/mock-server.js" }
   },
   "files": ["dist"],

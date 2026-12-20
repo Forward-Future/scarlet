@@ -168,11 +168,44 @@ body {
 
       &:enabled:not(:checked, :indeterminate):hover { border-color: var(--color-muted); }
       &:is(:checked, :indeterminate) { border-color: var(--color-hi); background-color: var(--color-hi); }
-      &:checked { background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12' fill='none' stroke='%23101010' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M2.5 6.3 5 8.7l4.5-5'/%3E%3C/svg%3E"); }
+      /* The tick is a layer of its own, so it can be drawn from left to right as the box is checked. */
+      &::before {
+        content: "";
+        display: block;
+        width: 12px;
+        height: 12px;
+        margin: 1px;
+        background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12' fill='none' stroke='%23101010' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M2.5 6.3 5 8.7l4.5-5'/%3E%3C/svg%3E") center / 12px no-repeat;
+        clip-path: inset(0 100% 0 0);
+      }
+      &:checked:not(:indeterminate)::before { clip-path: inset(0); }
+      @media (prefers-reduced-motion: no-preference) {
+        transition: background-color 120ms ease-out, border-color 120ms ease-out;
+        &:checked:not(:indeterminate)::before { transition: clip-path 180ms 40ms ease-out; }
+      }
       &:indeterminate { background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12' stroke='%23101010' stroke-width='1.8' stroke-linecap='round'%3E%3Cpath d='M3 6h6'/%3E%3C/svg%3E"); }
       &:disabled { opacity: .45; }
     }
   }
+}
+
+/* A copy button's two words share one place: the one leaving rolls up as the other rolls in from below. */
+.copy-label {
+  display: inline-grid;
+  overflow: hidden;
+  line-height: 1.5;
+  margin-block: -.25em;
+  text-align: center;
+}
+.copy-label > span { grid-area: 1 / 1; }
+.copy-label > span:last-child,
+.copy-label[data-copied] > span:first-child { opacity: 0; }
+.copy-label[data-copied] > span:last-child { opacity: 1; }
+@media (prefers-reduced-motion: no-preference) {
+  .copy-label > span { transition: transform 220ms cubic-bezier(.22, 1, .36, 1), opacity 160ms ease-out; }
+  .copy-label > span:last-child { transform: translateY(100%); }
+  .copy-label[data-copied] > span:first-child { transform: translateY(-100%); }
+  .copy-label[data-copied] > span:last-child { transform: none; }
 }
 
 .time-ms {
@@ -411,6 +444,10 @@ input[type="range"] {
     .export-notice {
       animation: export-notice-in 180ms ease-out;
     }
+    .export-notice-badge { animation: export-badge-in 220ms 60ms cubic-bezier(.22, 1, .36, 1) backwards; }
+    .export-notice-badge path { stroke-dasharray: 17; animation: export-tick-draw 200ms 140ms ease-out backwards; }
+    @keyframes export-badge-in { from { opacity: 0; transform: scale(.6); } }
+    @keyframes export-tick-draw { from { stroke-dashoffset: 17; } to { stroke-dashoffset: 0; } }
     @keyframes export-notice-in {
       from { opacity: 0; transform: translateY(4px); }
       to { opacity: 1; transform: translateY(0); }
@@ -812,8 +849,16 @@ details.all-media-project > .all-media-summary:hover { background: color-mix(in 
   white-space: nowrap;
 }
 .empty-trash-calc { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 400; color: var(--color-dim); }
+.empty-trash-shared-note {
+  margin: 4px 0 0;
+  font-size: 11.5px;
+  line-height: 16px;
+  color: var(--color-dim);
+  font-variant-numeric: tabular-nums;
+}
 .empty-trash-computers { display: grid; gap: 4px; }
-.empty-trash-summary-row + .empty-trash-computers { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--color-seam); }
+.empty-trash-summary-row + .empty-trash-computers,
+.empty-trash-shared-note + .empty-trash-computers { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--color-seam); }
 .empty-trash-computer-chip {
   display: flex;
   align-items: center;
@@ -938,10 +983,21 @@ details.all-media-project > .all-media-summary:hover { background: color-mix(in 
 .trash-row-meta .dot-list { align-items: center; }
 .trash-row-meta .dot-list > .dot-item { display: inline-flex; align-items: center; }
 .trash-row-size {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 1px;
   flex: none;
   font-size: 12px;
+  line-height: 16px;
   color: var(--color-muted);
   font-family: var(--font-time, inherit);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
+}
+.trash-row-shared {
+  font-size: 11px;
+  line-height: 15px;
+  font-weight: 400;
+  color: var(--color-dim);
 }

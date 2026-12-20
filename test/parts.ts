@@ -19,7 +19,9 @@ function add(register: Register) {
 type Fn = (...args: unknown[]) => unknown;
 
 /** Modifiers that take an argument first and return the registering function: `it.each(table)(name, fn)`. */
-const CURRIED = new Set(["each", "for", "skipIf", "runIf"]);
+const CURRIED = new Set(["each", "for"]);
+/** Those that return another `it`: `it.skipIf(windows)(name, fn)`, `it.skipIf(windows).each(table)(name, fn)`. */
+const CHAINED = new Set(["skipIf", "runIf"]);
 
 /**
  * The long file's `it`: the caller's own, so this module needs no Vitest of its own. Every form waits for its part:
@@ -29,8 +31,8 @@ export function partedIt<T extends object>(it: T): T {
   const run = it as unknown as Fn & Record<string, Fn>;
   const call = (...args: unknown[]) => add(() => run(...args));
   return new Proxy(call, {
-    get: (_, key: string) => CURRIED.has(key)
-      ? (...first: unknown[]) => (...args: unknown[]) => add(() => (run[key]!(...first) as Fn)(...args))
+    get: (_, key: string) => CHAINED.has(key) ? (...first: unknown[]) => partedIt(run[key]!(...first) as object)
+      : CURRIED.has(key) ? (...first: unknown[]) => (...args: unknown[]) => add(() => (run[key]!(...first) as Fn)(...args))
       : (...args: unknown[]) => add(() => run[key]!(...args)),
   }) as unknown as T;
 }
