@@ -289,7 +289,7 @@ export function registerTimelineGenerateTools(deps: TimelineGenerateToolsDeps) {
   );
 
   // What the last refused first cut asked, so its correction sends only the keeps that change.
-  let refusedCut: { keep: FirstCutKeep[]; rest: object } | undefined;
+  let refusedCut: { keep: FirstCutKeep[]; rest: object; said: { description?: string; reason?: string } } | undefined;
   /** What a keep still has to say, or nothing. */
   const keepNeeds = (r: FirstCutKeep) => (r.fromWord ?? r.start) === undefined ? "where it starts (fromWord or start)" : (r.toWord ?? r.end) === undefined ? "where it ends (toWord or end)" : undefined;
   const KeepInput = z.object({
@@ -318,11 +318,11 @@ export function registerTimelineGenerateTools(deps: TimelineGenerateToolsDeps) {
       crossfade: z.number().min(0).max(2).optional().describe("Audio fade in/out per clip, seconds"),
       pace: paceInput,
       leave: z.number().finite().min(0.05).max(10).optional().describe("Seconds the pause between two adjacent keeps still plays, word to word, as the editor hears it. Omitted: pace's after and before together."),
-      description: z.string().min(1).describe("Short plain-English past-tense summary of what you placed on the timeline"),
+      description: z.string().min(1).optional().describe("Short plain-English past-tense summary of what you placed on the timeline. Only `fix` can leave it out"),
       reason: editReasonInput,
       noteIds: z.array(z.string()).optional(),
     },
-    async ({ intent, mediaId, keep: given, fix, description, reason, noteIds, ...set }) => {
+    async ({ intent, mediaId, keep: given, fix, description: summary, reason: why, noteIds, ...set }) => {
       if (!given === !fix) throw new Error("Give the keeps in `keep`, or in `fix` the ones that change in a first cut that was refused.");
       const was = fix && refusedCut;
       if (fix && !was) throw new Error("No first cut was refused in this run, so there is nothing to fix. Give every keep in `keep`.");
@@ -332,7 +332,9 @@ export function registerTimelineGenerateTools(deps: TimelineGenerateToolsDeps) {
       const keep: FirstCutKeep[] = given ?? was!.keep.map((r, i) => changed.get(i) ?? r);
       const settings: typeof set = { ...was?.rest, ...Object.fromEntries(Object.entries(set).filter(([, v]) => v !== undefined)) };
       const { layer, audioMediaId, crossfade, pace, leave } = settings;
-      refusedCut = { keep, rest: settings };
+      const description = summary ?? was?.said.description, reason = why ?? was?.said.reason;
+      refusedCut = { keep, rest: settings, said: { description, reason } };
+      if (!description) throw new Error(`Give a description: one short sentence on what you placed on the timeline. Nothing was saved. ${was ? "Send it with `fix`." : FIX_NEXT}`);
       const unsaid = keep.flatMap((r, i) => { const needs = keepNeeds(r); return needs ? [`keep[${i}] doesn't say ${needs}.`] : []; });
       if (unsaid.length) throw new Error(`${unsaid.join("\n")}\nNothing was saved. ${FIX_NEXT}`);
       const detail = session.lastTimeline ? { ...await getProject(), timeline: session.lastTimeline } : await client.workspace(projectId);

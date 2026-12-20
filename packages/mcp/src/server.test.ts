@@ -908,7 +908,7 @@ describe("timeline_first_cut indexed keeps", () => {
     mock.state.waveform = spokenWaveform;
     const editor = await connectEditor();
     const about = { intent: "requested", mediaId: "m1", description: "Show the closing words before the opening.", reason: "The closing words introduce the stakes." };
-    const call = (more: object) => editor.callTool({ name: "timeline_first_cut", arguments: { ...about, ...more } }) as Promise<CallToolResult>;
+    const call = (more: object) => editor.callTool({ name: "timeline_first_cut", arguments: { ...("keep" in more ? about : { intent: about.intent, mediaId: about.mediaId }), ...more } }) as Promise<CallToolResult>;
     const changes = () => mock.requests.filter(r => r.method === "POST" && r.path === "/projects/prj_test/changes");
     try {
       const early = await call({ fix: [{ keep: 0, start: 1, end: 2 }] });
@@ -923,10 +923,23 @@ describe("timeline_first_cut indexed keeps", () => {
       const saved = await call({ fix: [{ keep: 0, fromWord: 5, toWord: 9, start: 3.5, end: 5.4 }, { keep: 1, fromWord: 0, toWord: 3, start: 0.1, end: 1.9 }, { keep: 2, start: 10, end: 12 }] });
       expect(saved.isError, textOf(saved)).toBeFalsy();
       expect(changes()).toHaveLength(1);
+      // What the refused call said about the cut stands too.
+      expect(changes()[0]!.body).toMatchObject({ description: about.description, reason: about.reason });
       const clips = ProposeChangeRequest.parse(changes()[0]!.body).timeline!.tracks[0]!.clips;
       expect(clips).toMatchObject([{ sourceIn: 3.5, sourceOut: 5.4, audioFadeIn: 0.05 }, { sourceIn: 0.1, sourceOut: 1.9 }, { sourceIn: 10, sourceOut: 12 }, { sourceIn: 15, sourceOut: 18, audioFadeOut: 0.05 }]);
       // Once saved there is nothing left to correct.
       expect(textOf(await call({ fix: [{ keep: 0, start: 1, end: 2 }] }))).toContain("No first cut was refused in this run");
+    } finally { await editor.close(); }
+  });
+
+  it("asks for a first cut's description when no earlier call gave one", async () => {
+    const editor = await connectEditor();
+    try {
+      const refused = await editor.callTool({ name: "timeline_first_cut", arguments: { intent: "requested", mediaId: "m1", keep: [{ start: 15, end: 18 }] } }) as CallToolResult;
+      expect(refused.isError).toBe(true);
+      expect(textOf(refused)).toContain("Give a description");
+      const saved = await editor.callTool({ name: "timeline_first_cut", arguments: { intent: "requested", mediaId: "m1", description: "Kept the closing words.", reason: "They end the story.", fix: [{ keep: 0, start: 15, end: 18 }] } }) as CallToolResult;
+      expect(saved.isError, textOf(saved)).toBeFalsy();
     } finally { await editor.close(); }
   });
 
