@@ -608,6 +608,13 @@ describe("gemini ACP parser", () => {
     const roots = ["/w"];
     expect(workspacePermission({ toolCall: { name: "mcp__scarlet__timeline_get" } }, roots)).toBe(true);
     expect(workspacePermission({ toolCall: { name: "run_shell_command", rawInput: { command: "ffmpeg -version" } } }, roots)).toBe(true);
+    // agy runs a command outside its sandbox when the call asks and the host allows it.
+    const command = (input: object) => workspacePermission({ toolCall: { name: "run_command", kind: "execute", ...input } }, roots);
+    expect(command({ rawInput: { CommandLine: "ls", BypassSandbox: false } })).toBe(true);
+    for (const asked of [{ BypassSandbox: true }, { BypassSandbox: "true" }, { bypass_sandbox: true }]) {
+      expect(command({ rawInput: { CommandLine: "ls", ...asked } })).toBe(false);
+      expect(command({ rawInput: { CommandLine: "ls" }, args: { CommandLine: "ls", ...asked } })).toBe(false);
+    }
     expect(workspacePermission({ toolCall: { name: "write_file", locations: [{ path: "/w/artifacts/page.html" }] } }, roots)).toBe(true);
     expect(workspacePermission({ toolCall: { name: "web_fetch", rawInput: { url: "https://example.com/story" } } }, roots)).toBe(true);
     expect(workspacePermission({ toolCall: { name: "read_file", rawInput: { absolute_path: "/Users/me/Library/Application Support/com.forwardfuture.scarlet/data/access-token" } } }, roots)).toBe(false);

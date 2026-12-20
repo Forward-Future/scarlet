@@ -16,6 +16,7 @@ import { assetPath, findAttachment, mimeFor, graphicSource, MAX_ATTACHMENT_BYTES
   saveAttachment, saveStyleGuide, startGraphicRenderJob, waitGraphicRenderJob } from "../services/graphics.js";
 import { publicWebAddress } from "../services/publicWeb.js";
 import { downloadWebImage, MAX_IMAGE_RESULTS, searchWebImages } from "../services/webImage.js";
+import { fetchWebSound } from "../services/webSound.js";
 import { aboutWebVideo, MAX_VIDEO_SEARCH_RESULTS, readWebVideoPart, saveWebVideoPart, searchWebVideos, webVideoCaptions } from "../services/webVideo.js";
 import { branchForAttempt, resolveBranchProject } from "../services/branches.js";
 import { jsonBody, multipartError, requireProjectHeader } from "./util.js";
@@ -58,6 +59,7 @@ const WebImageSearchRequest = z.object({
 const WebImageDownloadRequest = z.object({
   url: z.string().trim().min(1).max(4096),
 });
+const WebSoundRequest = WebImageDownloadRequest;
 
 export function graphicRoutes(ctx: Ctx) {
   const r = new Hono<AppEnv>();
@@ -251,6 +253,16 @@ export function graphicRoutes(ctx: Ctx) {
     const body = await jsonBody(c, WebImageDownloadRequest);
     const signal = AbortSignal.any([ctx.projectSignal(project.id), c.req.raw.signal]);
     return c.json(await ctx.track(downloadWebImage(ctx, body.url, signal), project.id));
+  });
+
+  // -- sounds from the web ----------------------------------------------------
+
+  // A public sound file, or the sound files and licenses a public page links to.
+  r.post("/projects/:id/web-sounds", async (c) => {
+    const project = requireProjectHeader(ctx, c.req.param("id"));
+    const body = await jsonBody(c, WebSoundRequest);
+    const signal = AbortSignal.any([ctx.projectSignal(project.id), c.req.raw.signal]);
+    return c.json(await ctx.track(fetchWebSound(ctx, body.url, signal), project.id));
   });
 
   // -- videos from the web ----------------------------------------------------
