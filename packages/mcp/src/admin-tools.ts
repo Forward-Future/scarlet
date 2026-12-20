@@ -262,7 +262,7 @@ export function registerChangeAndAssetTools(deps: ChangeAndAssetToolsDeps) {
 
   tool(
     "asset_add",
-    `Add an existing file from this task’s artifact directory (\`path\`, for example an animation, graphic or music bed) or a file the editor attached to chat (\`attachmentId\`, for example an image, sound or video clip) into the project's media so it can be placed on the timeline with addClip. \`kind\` is video|audio|image|graphic|lut (guessed from the extension when omitted). A LUT (\`.cube\` or \`.3dl\`, kind lut) is checked and kept in the project, outside the media list, and comes back as the \`file\` and \`effect\` to put on clips. Keep the returned effect intact so the camera conversion is applied once. \`provenance\` records how it was made (prompt/tool) so others can revise it.${caps.shell ? " For B-roll taken from the web (an article, a post, a clip), \`source\` records the page's address, when it was captured, the page as captured (a PNG, JPEG or WebP in the artifact directory) and the part of that capture in the video (fractions of its width and height), or for a clip of a video its seconds of that video; the editor sees it on the card of the edit that lays the file over the picture." : ""} Returns the new mediaId and probed duration. Agents never upload finished videos; Scarlet renders the edit.`,
+    `Add an existing file from this task’s artifact directory (\`path\`, for example an animation, graphic or music bed) or a file the editor attached to chat (\`attachmentId\`, for example an image, sound or video clip) into the project's media so it can be placed on the timeline with addClip. \`kind\` is video|audio|image|graphic|lut (guessed from the extension when omitted). A LUT (\`.cube\` or \`.3dl\`, kind lut) is checked and kept in the project, outside the media list, and comes back as the \`file\` and \`effect\` to put on clips. Keep the returned effect intact so the camera conversion is applied once. \`provenance\` records how it was made (prompt/tool) so others can revise it.${caps.shell ? " For B-roll or a sound taken from the web (an article, a post, a clip, a sound effect, a music track), \`source\` records the page's address, its license, when it was captured, the page as captured (a PNG, JPEG or WebP in the artifact directory) and the part of that capture in the video (fractions of its width and height), or for a clip of a video its seconds of that video; the editor sees it on the card of the edit that uses the file." : ""} Returns the new mediaId and probed duration. Agents never upload finished videos; Scarlet renders the edit.`,
     {
       path: z.string().optional().describe("File inside the task artifact directory (relative or absolute path)"),
       attachmentId: z.string().optional().describe("An attachment id the editor dropped or pasted in chat to import into project media"),
@@ -271,7 +271,8 @@ export function registerChangeAndAssetTools(deps: ChangeAndAssetToolsDeps) {
       provenance: z.object({ prompt: z.string().optional(), model: z.string().optional(), name: z.string().optional() }).optional(),
       // Only a run that can reach the web has anything to say of where a file came from.
       ...(caps.shell ? { source: z.object({
-        url: z.string().describe("The page's web address"),
+        url: z.string().describe("The page's web address: for a sound, the page that offers it and names its license"),
+        license: z.string().max(120).optional().describe('The license that page gives it, in short: "CC0", "CC BY 4.0"'),
         capturedAt: z.string().optional().describe("When it was captured, ISO 8601; default now"),
         capture: z.string().optional().describe("The page as captured, a picture in the task artifact directory"),
         region: z.object({ left: z.number(), top: z.number(), right: z.number(), bottom: z.number() }).optional()
@@ -280,7 +281,7 @@ export function registerChangeAndAssetTools(deps: ChangeAndAssetToolsDeps) {
       }).optional() } : {}),
     },
     async ({ path, attachmentId, kind, lutPurpose, provenance, ...rest }) => {
-      const source = (rest as { source?: { url: string; capturedAt?: string; capture?: string; region?: { left: number; top: number; right: number; bottom: number }; clip?: { start: number; end: number } } }).source;
+      const source = (rest as { source?: { url: string; license?: string; capturedAt?: string; capture?: string; region?: { left: number; top: number; right: number; bottom: number }; clip?: { start: number; end: number } } }).source;
       if (Boolean(path) === Boolean(attachmentId)) return errorText("Provide either `path` (inside the task artifact directory) or `attachmentId` (a chat attachment), not both.");
       const by = { by: "agent", name: provenance?.name ?? author.name, model: provenance?.model ?? author.model, prompt: provenance?.prompt, createdAt: new Date().toISOString() };
       // A LUT isn't footage: it goes in the project's LUTs, for \`lut\` effects.

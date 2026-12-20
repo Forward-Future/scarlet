@@ -560,7 +560,7 @@ export class ScarletClient extends ClientTransport {
   /** Flag an applied edit for the editor, as the run that found a doubt about it, or take back this run's doubts about it (`withdraw`). */
   flagEdit(projectId: string, body: FlagEditRequest) {
     type Flagged = { changeId: string; spot: number; label: string; request: string; range: TimeRange; at?: number };
-    return this.post<{ flagged: Flagged; version: string; alsoThere?: Flagged[] } | { withdrawn: number; changeId: string; spot: number }>(`/projects/${encodeURIComponent(projectId)}/edit-flags`, body);
+    return this.post<{ flagged: Flagged; version: string; alsoThere?: Flagged[]; playsElsewhere?: string } | { withdrawn: number; changeId: string; spot: number }>(`/projects/${encodeURIComponent(projectId)}/edit-flags`, body);
   }
   /** One press can cover a whole recording. Finish its writes in order before the next Keep or Undo. */
   private async postKeptEdits(path: string, body: KeepEditsRequest | UnkeepEditsRequest) {

@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { isSea } from "node:sea";
 import { basename, join } from "node:path";
@@ -133,16 +133,30 @@ it.runIf(process.platform === "darwin" && process.arch === "arm64" && !!nativeFr
   },
 );
 
-it.each([["win32", "x64"], ["linux", "x64"], ["darwin", "x64"], ["darwin", "arm64"]])(
-  "only accepts a packaged frame helper on Apple Silicon even with an inherited override (%s, %s)", (platform, arch) => {
+it.each([
+  ["win32", "x64", true, true], ["win32", "x64", false, false], ["linux", "x64", true, false],
+  ["darwin", "x64", false, false], ["darwin", "arm64", false, true],
+])("draws with the installed app's helper only where it has been tried (%s, %s, NVIDIA driver %s)", async (platform, arch, nvidia, enabled) => {
+  const dir = await mkdtemp(join(tmpdir(), "scarlet-packaged-helper-"));
+  try {
+    await mkdir(join(dir, "System32"));
+    if (nvidia) await writeFile(join(dir, "System32", "nvEncodeAPI64.dll"), "driver");
     vi.mocked(isSea).mockReturnValue(true);
-    vi.stubEnv("SCARLET_NATIVE_FRAMES", process.execPath);
-    vi.stubGlobal("process", Object.create(process, { platform: { value: platform }, arch: { value: arch } }));
-    const enabled = platform === "darwin" && arch === "arm64";
-    expect(nativeFrameBinary()).toBe(enabled ? process.execPath : undefined);
+    vi.stubEnv("SystemRoot", dir);
+    vi.stubEnv("SCARLET_NATIVE_FRAMES", "");
+    vi.stubGlobal("process", Object.create(process, { platform: { value: platform }, arch: { value: arch },
+      execPath: { value: join(dir, "scarlet-engine") } }));
+    // An install without the helper, such as one made from source with no compiler, keeps FFmpeg.
+    expect(nativeFrameBinary()).toBeUndefined();
+    const helper = join(dir, platform === "win32" ? "scarlet-frames.exe" : "scarlet-frames");
+    await writeFile(helper, "helper");
+    expect(nativeFrameBinary()).toBe(enabled ? helper : undefined);
     expect(nativePictureKey("default", { engine: "scarlet" }) !== "default").toBe(enabled);
-  },
-);
+    // Nor does an inherited override turn it on anywhere else.
+    vi.stubEnv("SCARLET_NATIVE_FRAMES", process.execPath);
+    expect(nativeFrameBinary()).toBe(enabled ? process.execPath : undefined);
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
 
 it("keeps both cache levels separate and respects the engine, hardware and quality settings", () => {
   const key = "auto";

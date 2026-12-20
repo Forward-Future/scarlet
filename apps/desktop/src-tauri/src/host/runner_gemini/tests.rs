@@ -213,6 +213,23 @@ fn checks_dispatched_scarlet_mcp_permissions() {
     }
 }
 
+/// agy runs a command outside its sandbox when the call asks and the host allows it.
+#[test]
+fn refuses_a_command_that_asks_to_leave_the_sandbox() {
+    let roots = ["/w".to_string()];
+    let allow = |call: Value| workspace_permission(&json!({ "toolCall": call }), &roots, &[]);
+    let input = |asked: Value| {
+        let mut input = json!({ "CommandLine": "ls" });
+        input.as_object_mut().unwrap().extend(asked.as_object().unwrap().clone());
+        input
+    };
+    assert!(allow(json!({ "name": "run_command", "kind": "execute", "rawInput": input(json!({ "BypassSandbox": false })) })));
+    for asked in [json!({ "BypassSandbox": true }), json!({ "BypassSandbox": "true" }), json!({ "bypass_sandbox": true })] {
+        assert!(!allow(json!({ "name": "run_command", "kind": "execute", "rawInput": input(asked.clone()) })), "{asked}");
+        assert!(!allow(json!({ "name": "run_command", "kind": "execute", "rawInput": input(json!({})), "args": input(asked.clone()) })), "{asked}");
+    }
+}
+
 #[test]
 fn allows_only_scarlet_mcp_permissions() {
     assert!(is_scarlet_mcp_permission(&json!({ "toolCall": { "name": "mcp__scarlet__timeline_get" } })));

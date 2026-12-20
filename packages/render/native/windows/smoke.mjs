@@ -164,6 +164,7 @@ function video(codec) {
 
 // A window that is resized while it is recorded changes the pictures' size on the way, and the file's header knows only the first.
 // Drawn by the header, the later pictures would be cut off or run over their edge.
+// Tagged hev1, because from some version on FFmpeg leaves the later sizes out of an hvc1 file, and then nothing can tell.
 function resized(codec) {
   const raw = codec === "libx265" ? "hevc" : "h264";
   const part = size => output(["-f", "lavfi", "-i", `testsrc2=s=${size}:r=${fps}:d=1`, "-pix_fmt", "yuv420p", "-c:v", codec, "-bf", "0", "-threads", "2",

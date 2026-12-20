@@ -122,6 +122,41 @@ describe("MCP file tools", () => {
     }
   });
 
+  it("saves a sound from the web under a name that says it is one, and passes on what a page links to", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "scarlet-artifact-test-"));
+    const mp3 = Buffer.from("ID3 whoosh");
+    const page = { page: "https://sounds.example/60026/", files: [] as string[], licenses: [], licenseText: ["Creative Commons 0 License"] };
+    const extra = mock.state.extra;
+    mock.state.extra = async (rec, res) => {
+      if (!rec.path.endsWith("/web-sounds")) return extra ? extra(rec, res) : false;
+      const { url } = rec.body as { url: string };
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify(url.endsWith(".mp3") ? { url, mimeType: "audio/mpeg", ext: ".mp3", size: mp3.length, data: mp3.toString("base64") } : page));
+      return true;
+    };
+    const run = Task.parse({ id: "tsk_edit_snd", projectId: "prj_test", kind: "edit", agent: "gemini", state: "running", instruction: "Add a whoosh",
+      createdBy: { type: "human", name: "Editor" } });
+    const c = await connect(run.id, dir, run);
+    const sound = async (args: Record<string, string>) => {
+      const called = await c.callTool({ name: "web_sound", arguments: args }) as CallToolResult;
+      expect(called.isError, textOf(called)).toBeFalsy();
+      return JSON.parse(textOf(called));
+    };
+    try {
+      const url = "https://cdn.sounds.example/60026.mp3";
+      const saved = await sound({ url });
+      expect(saved).toMatchObject({ path: expect.stringMatching(/sound-cdn\.sounds\.example-\d+\.mp3$/), url, mimeType: "audio/mpeg", size: mp3.length });
+      expect(await readFile(saved.path)).toEqual(mp3);
+      expect((await sound({ url, path: "Soft whoosh" })).path).toMatch(/Soft whoosh\.mp3$/);
+      expect((await sound({ url, path: "whoosh.mp3" })).path).toMatch(/[/\\]whoosh\.mp3$/);
+      expect(await sound({ url: page.page })).toEqual({ ...page, note: expect.stringContaining("no sound file") });
+    } finally {
+      mock.state.extra = extra;
+      await c.close();
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
   it("searches public images with thumbnails and downloads a chosen image into the artifact directory", async () => {
     const dir = await mkdtemp(join(tmpdir(), "scarlet-artifact-test-"));
     const jpeg = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff]), Buffer.from("portrait")]);
@@ -464,14 +499,14 @@ describe("tools/list", () => {
       try {
         const tools = await reachableTools(c);
         const names = tools.map(t => t.name);
-        expect([names.includes("web_image"), names.includes("web_capture"), names.includes("web_video"), names.includes("asset_add"), names.includes("timeline_propose"), names.includes("broll_make")], agent).toEqual([true, true, true, true, true, false]);
+        expect([names.includes("web_image"), names.includes("web_sound"), names.includes("web_capture"), names.includes("web_video"), names.includes("asset_add"), names.includes("timeline_propose"), names.includes("broll_make")], agent).toEqual([true, true, true, true, true, true, false]);
         expect(Object.keys(tools.find(t => t.name === "asset_add")!.inputSchema.properties ?? {}), agent).toEqual(["path", "attachmentId", "kind", "lutPurpose", "provenance", "source"]);
       } finally { await c.close(); }
     }
     const check = await connect("tsk_check", undefined, Task.parse({ ...edit, id: "tsk_check", kind: "learning_check", context: { checksTaskId: edit.id } }));
     try {
       const names = (await check.listTools()).tools.map(t => t.name);
-      expect([names.includes("web_image"), names.includes("web_capture"), names.includes("web_video"), names.includes("asset_add")]).toEqual([false, false, false, false]);
+      expect([names.includes("web_image"), names.includes("web_sound"), names.includes("web_capture"), names.includes("web_video"), names.includes("asset_add")]).toEqual([false, false, false, false, false]);
     } finally { await check.close(); }
   });
   it("offers flagging an edit and the repeat check only to a request, which the engine keeps both under", async () => {
@@ -491,7 +526,7 @@ describe("tools/list", () => {
     // file tools: nothing imports from the artifact directory or captures a page. Only the check that reads a request
     // offers a rule, only a request with a model that can hear signed in has it listen, only one with a model that watches
     // signed in has it watch, and only one with work the editor gave another model hands it off.
-    expect(names).toEqual([...SCARLET_TOOL_NAMES].filter(n => !["source_audio", "listen", "watch_video", "watch", "playback_confirm", "hand_off", "learning_suggest", "asset_add", "web_image", "web_capture", "web_video", "image_generate", "media_find", "media_import", "media_wait"].includes(n)).sort());
+    expect(names).toEqual([...SCARLET_TOOL_NAMES].filter(n => !["source_audio", "listen", "watch_video", "watch", "playback_confirm", "hand_off", "learning_suggest", "asset_add", "web_image", "web_sound", "web_capture", "web_video", "image_generate", "media_find", "media_import", "media_wait"].includes(n)).sort());
     for (const t of tools) expect(Object.keys(t.inputSchema.properties ?? {})).not.toContain("includeAudio");
     expect(JSON.stringify(tools)).not.toMatch(/\bWAV\b|can (hear|play)|accepts audio|consume audio/);
     for (const t of tools) expect(t.description?.length ?? 0).toBeGreaterThan(20);

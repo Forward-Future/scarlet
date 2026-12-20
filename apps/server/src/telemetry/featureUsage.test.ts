@@ -177,7 +177,7 @@ const NOT_FEATURES = new Set([
   "POST /projects/:x/media/:x/show-area/ask", "POST /projects/:x/media/from-style-sound", "POST /projects/:x/media/from-style-media",
   "POST /projects/:x/graphics", "POST /projects/:x/graphics/preview",
   "PUT /projects/:x/style-guide", "DELETE /projects/:x/style-guide", "POST /projects/:x/web-captures",
-  "POST /projects/:x/web-images/search", "POST /projects/:x/web-images/download",
+  "POST /projects/:x/web-images/search", "POST /projects/:x/web-images/download", "POST /projects/:x/web-sounds",
   "POST /projects/:x/web-videos/search", "POST /projects/:x/web-videos", "POST /style-guides/:x/assets/:x/read", "POST /style-guides/:x/preview",
   "POST /learn/:x/preview",
   "POST /settings/youtube/cancel", "POST /changes/:x/cut-review", "POST /projects/:x/changes/:x/cut-review",

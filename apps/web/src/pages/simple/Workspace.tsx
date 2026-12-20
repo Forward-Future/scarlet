@@ -33,8 +33,9 @@ import { focusAround } from "../../components/player/SimpleProgress";
 import { useCutReview, type SingleCutDrafts } from "../../components/review/useCutReview";
 import { callToPrepare, editToPrepare, usePrepareReview, type PreparedCut } from "../../components/review/usePrepareNextCut";
 import { reviewPassage, reviewPlaybackQueue } from "../../components/review/reviewPlayback";
+import { editClipIdsBySpot } from "../../lib/editClips";
 import { editComparison, editDetail, editTransitionWord } from "../../lib/editDetail";
-import { editSource } from "../../components/review/EditSource";
+import { editSounds, editSource, type UsedSource } from "../../components/review/EditSource";
 import { useReviewTimeline } from "../../components/review/useReviewTimeline";
 import { ExportSheet } from "../../components/review/ExportVideo";
 import { useThreadTimeline } from "../../components/review/useThreadTimeline";
@@ -2552,11 +2553,18 @@ export function Workspace() {
   // The transcript stays folded away. Its icon on the card opens it for this edit only.
   const scriptKey = reviewingEdit && beforeCut ? editKey(reviewingEdit) : undefined;
   const scriptOpen = !!scriptKey && scriptFor === scriptKey;
-  // B-roll from the web says where it came from, behind its own icon, and folds again on the next edit as a cut's words do.
-  const shownSource = reviewingEdit && !beforeCut
-    ? editSource(openContinuousBroll ? { ...reviewingEdit, kind: "broll", range: openContinuousBroll.range } : reviewingEdit, timeline ?? undefined, media)
-    : undefined;
-  const sourceKey = shownSource && `source ${editKey(reviewingEdit!)}`;
+  // B-roll and sounds from the web say where they came from, behind one icon, and fold again on the next edit as a cut's words do.
+  const shownSources = useMemo((): UsedSource[] => {
+    if (!reviewingEdit || beforeCut || !timeline) return [];
+    const picture = editSource(openContinuousBroll ? { ...reviewingEdit, kind: "broll", range: openContinuousBroll.range } : reviewingEdit, timeline, media);
+    // Edits saved together split their clips between them; edits decided together share theirs.
+    const members = (reviewingEdit.decision?.members ?? []).filter(m => editKey(m) !== editKey(reviewingEdit)).map(m => ({ ...reviewingEdit, ...m, previous: [] }));
+    const clips = editClipIdsBySpot(focusChanges, [...threadEdits.filter(e => e.changeId === reviewingEdit.changeId), ...members], timeline);
+    const added = new Set(focusChanges.flatMap(c => (c.ops ?? []).flatMap(op => op.op === "addClip" ? [(op.clip as { id?: string } | undefined)?.id ?? ""] : [])));
+    const sounds = editSounds(reviewingEdit, [reviewingEdit, ...members].flatMap(e => clips.get(editKey(e))?.clipIds ?? []), added, timeline, media);
+    return [...(picture ? [{ file: picture, name: picture.name }] : []), ...sounds.filter(s => s.file.id !== picture?.id)];
+  }, [reviewingEdit, beforeCut, timeline, media, openContinuousBroll, focusChanges, threadEdits]);
+  const sourceKey = shownSources.length > 0 ? `source ${editKey(reviewingEdit!)}` : undefined;
   const sourceOpen = !!sourceKey && scriptFor === sourceKey;
   // Reject edit is about the open edit, whatever the message box is aimed at just then: a message
   // still being written may be about another one.
@@ -2671,7 +2679,7 @@ export function Workspace() {
         shownMarker={shownMarker} reviewRange={reviewRange && (selectedPart ?? reviewRange)} checkIndex={threadTimeline.checkIndex} onChooseCheck={threadTimeline.chooseCheck} visiting={visiting}
         beforeCut={beforeCut} cutBeforeTimeline={cutBefore.timeline} cutBeforeError={cutBefore.error} onRetryCutBefore={cutBefore.retry}
         media={media} removedLength={removedLength} otherCuts={otherCuts} scriptKey={scriptKey} scriptOpen={scriptOpen}
-        onToggleScript={() => setScriptFor(scriptOpen ? undefined : scriptKey)} shownSource={shownSource} sourceKey={sourceKey}
+        onToggleScript={() => setScriptFor(scriptOpen ? undefined : scriptKey)} shownSources={shownSources} sourceKey={sourceKey}
         sourceOpen={sourceOpen} onToggleSource={() => setScriptFor(sourceOpen ? undefined : sourceKey)} cutSwitched={cutSwitched} cutTake={shownSide?.take}
         appliedSide={appliedSide} workspaceActive={workspaceActive} cutKey={cutKey} onChooseCutSide={chooseCutSide}
         setCompareHost={setCompareHost} onRevise={() => actions.revise(focusThread, shownChange)}

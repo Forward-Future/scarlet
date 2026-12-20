@@ -196,6 +196,7 @@ it("offers Scarlet’s rendering engine where the computer has it, with FFmpeg c
   await selectOption(engine(), "Scarlet");
   expect(save).toHaveBeenLastCalledWith({ render: { ...settings.render, engine: "scarlet" } });
   expect(engine().textContent).toBe("Scarlet");
+  expect(el.querySelector("#rendering-engine p")?.textContent).toBe("Scarlet’s own engine uses this PC’s graphics card, with FFmpeg as a backup.");
 
   // It draws on the graphics chip, so the main switch pauses it and brings the same choice back.
   await act(async () => hardwareAccel().click());
@@ -204,6 +205,13 @@ it("offers Scarlet’s rendering engine where the computer has it, with FFmpeg c
   await act(async () => hardwareAccel().click());
   expect(engine().disabled).toBe(false);
   expect(engine().textContent).toBe("Scarlet");
+});
+
+it("names the graphics chip on a Mac", async () => {
+  vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)");
+  vi.mocked(api.settings).mockResolvedValue({ settings, scarletEngineAvailable: true });
+  await open("/settings#advanced");
+  expect(el.querySelector("#rendering-engine p")?.textContent).toBe("Scarlet’s own engine uses this Mac’s graphics chip, with FFmpeg as a backup.");
 });
 
 it("leaves the rendering engine out where FFmpeg is the only one", async () => {

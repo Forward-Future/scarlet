@@ -51,6 +51,7 @@ import type { Explained } from "./explained.js";
 import { fromPageFolder, fromTaskFolder, namedFiles } from "./page-files.js";
 import { biggerThanSaved, ShotCheckInput, styleFiles, type ShotCard, type Shots, type ShotUse } from "./shots.js";
 import { errorText, json, notePreparing, type ToolRegistrar, type ToolResult } from "./tool-result.js";
+import { guessKind } from "./workspace-files.js";
 
 /** Search results a call returns at most. One that asks for more gets as many: refused, five searches for 20 were each sent again (2026-12-16). */
 const MOST_RESULTS = 8;
@@ -656,6 +657,29 @@ export function registerGraphics(deps: GraphicsDeps) {
         size: downloaded.size,
         source: { url: downloaded.url, capture: saved },
       });
+    },
+  );
+
+  // A sound file from the web, or the sound files a page links to: a sandboxed run can't fetch either itself.
+  if (deps.caps.shell) tool(
+    "web_sound",
+    "Get a sound effect or a music track from the web. `url` is a sound file's address, which is saved in the task artifact directory (returns `path` for `asset_add`, with url, mimeType and size), or a page's, which returns the sound files the page links to and what it says of their license, to pick from and call again. Pass the page and its license as `source` to `asset_add`, so the editor sees where the sound came from. Only public http and https addresses, with no sign-in.",
+    {
+      url: z.string().trim().min(1).max(4096).describe("Public address of a sound file, or of a page that offers one"),
+      path: z.string().trim().min(1).optional().describe("Where to save the sound in the task artifact directory, named for what it is, since the editor sees the name in Media; default sound-<host>-<time><ext>"),
+    },
+    async ({ url, path }) => {
+      type Page = { page: string; title?: string; files: string[]; more?: number; licenses: string[]; licenseText: string[] };
+      const got = await deps.client.post<Page | { url: string; mimeType: string; ext: string; size: number; data: string }>(
+        `/projects/${deps.projectId}/web-sounds`, { url });
+      if ("page" in got) {
+        return json({ ...got, ...(!got.files.length && { note: "This page links to no sound file. It may need a sign-in, or load its sounds as it plays them." }) });
+      }
+      let host = "web";
+      try { host = new URL(got.url).hostname.replace(/^www\./, "").replace(/[^a-z0-9.-]/gi, "") || host; } catch { /* the default name */ }
+      const named = path && (guessKind(path) === "audio" ? path : path + got.ext);
+      const saved = await deps.writeArtifact(named ?? `sound-${host}-${Date.now()}${got.ext}`, Buffer.from(got.data, "base64"));
+      return json({ path: saved, url: got.url, mimeType: got.mimeType, size: got.size });
     },
   );
 

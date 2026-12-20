@@ -581,7 +581,7 @@ it("tells a look at a frame nothing of the video's timeline or skills, and a req
 });
 
 it("launches every request with its harness's own tools, a dialogue pass included, and a side check without", async () => {
-  const OUTSIDE = "Scarlet refused {tool}: it reaches outside your task folder. Keep your files in the task folder, and read the project's footage and the video through Scarlet's tools. Carry on.";
+  const OUTSIDE = "Scarlet refused {tool}: it reaches outside your task folder or asks to leave the terminal's sandbox. Keep your files in the task folder, get files from the web with Scarlet's web tools, and read the project's footage and the video through Scarlet's tools. Carry on.";
   for (const agent of ["gemini", "claude", "codex"] as const) {
     for (const context of [{}, { dialogueOperation: "first-cut" as const }]) {
       const task = createTask(app.ctx, { projectId: project.id, kind: "edit", agent, instruction: "Show the article where I mention it", context, createdBy: scarlet });

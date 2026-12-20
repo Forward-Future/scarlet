@@ -6,7 +6,7 @@ import { EditCardRow } from "../../components/review/EditCardRow";
 import { ReviewTransport } from "../../components/review/ReviewTransport";
 import { BeforeToggle } from "../../components/review/BeforeToggle";
 import { CutMark, CutWordsLine, EditPassage } from "../../components/review/CutTranscript";
-import { SourceLink, SourceRow } from "../../components/review/EditSource";
+import { SourceLink, SourceRow, type UsedSource } from "../../components/review/EditSource";
 import { OtherTakes } from "../../components/review/OtherTakes";
 import { ReviewActions } from "../../components/review/ReviewActions";
 import { AddTodo, EditVersion, RejectEdit, type RejectedEdit } from "../../components/review/ThreadEdits";
@@ -255,7 +255,7 @@ export function RejectedEditCard({ edit }: { edit: ThreadEdit }) {
 
 export function AppliedEditCard({ projectId, focusThread, reviewingEdit, editDid, selectedMoment, skippedInCard, showCutResult,
   shownMarker, reviewRange, checkIndex, onChooseCheck, visiting, beforeCut, cutBeforeTimeline, cutBeforeError, onRetryCutBefore,
-  media, removedLength, otherCuts, scriptKey, scriptOpen, onToggleScript, shownSource, sourceKey, sourceOpen, onToggleSource, cutSwitched, cutTake, appliedSide, workspaceActive,
+  media, removedLength, otherCuts, scriptKey, scriptOpen, onToggleScript, shownSources, sourceKey, sourceOpen, onToggleSource, cutSwitched, cutTake, appliedSide, workspaceActive,
   cutKey, onChooseCutSide, setCompareHost, onRevise, onKeep, kept, onSentAdd, onPressAdd, onFailedAdd, appliedTarget, rejectTarget, openEditKey, rejectedEdits, rejectedFrom, onEngineReject, onSentReject, asking }: {
   projectId: string;
   focusThread: Thread;
@@ -279,7 +279,7 @@ export function AppliedEditCard({ projectId, focusThread, reviewingEdit, editDid
   scriptKey?: string;
   scriptOpen: boolean;
   onToggleScript(): void;
-  shownSource?: MediaAsset;
+  shownSources: readonly UsedSource[];
   sourceKey?: string;
   sourceOpen: boolean;
   onToggleSource(): void;
@@ -367,7 +367,7 @@ export function AppliedEditCard({ projectId, focusThread, reviewingEdit, editDid
     {scriptOpen && beforeCut && <div className="thread-passage">{cutBeforeTimeline
       ? <EditPassage key={editKey(reviewingEdit)} timeline={cutBeforeTimeline} media={media} range={beforeCut.removed} length={lengthLabel(removedLength)} others={otherCuts} />
       : <PassageWaiting length={lengthLabel(removedLength)} error={cutBeforeError} retry={onRetryCutBefore} />}</div>}
-    {sourceOpen && shownSource && <SourceRow key={sourceKey} file={shownSource} />}
+    {sourceOpen && <SourceRow key={sourceKey} sources={shownSources} />}
     {question && <ScarletAsks question={question} />}
     {/* The comparison and transcript follow the player. The decisions stay with the note. */}
     <div className="edit-card-controls">

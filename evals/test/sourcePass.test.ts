@@ -29,7 +29,7 @@ it("rejects media substitutions, invalid timing, forged captures and path traver
   expect(() => checkCues({ cues: [cue] }, speech, new Map())).toThrow();
 });
 it("audits local-only searches and ignores a capture outside the recording", () => {
-  for (const name of ["search_web", "web_image", "web_capture", "web_search", "read_url_content", "web_video", "exec_command", "run_command"]) {
+  for (const name of ["search_web", "web_image", "web_sound", "web_capture", "web_search", "read_url_content", "web_video", "exec_command", "run_command"]) {
     expect(() => trace([{ type: "tool", text: name }], recordings)).toThrow();
   }
   expect(trace([{ type: "tool", text: "scarlet.media_frame", data: { input: { ...saved, t: 21 } } }], recordings).size).toBe(0);

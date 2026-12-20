@@ -47,11 +47,12 @@ const PAUSED = "The editor paused editing while you were working on this request
 /**
  * What a host tells the model after refusing it a tool that isn't Scarlet's, with `{tool}` for the tool's name. Gemini's
  * harness offers its own shell and file tools whatever it is launched with, so its hosts refuse them in the turn: all of
- * them on a side check, and on a request one that reaches outside the task folder.
+ * them on a side check, and on a request one that reaches outside the task folder or asks to leave its sandbox.
  */
 const REFUSED_TOOL = "Scarlet refused {tool}: only Scarlet's own tools (the scarlet MCP server) run here, with no shell or file tools. " +
   "Carry on with the request using Scarlet's tools.";
-const REFUSED_OUTSIDE = "Scarlet refused {tool}: it reaches outside your task folder. Keep your files in the task folder, " +
+const REFUSED_OUTSIDE = "Scarlet refused {tool}: it reaches outside your task folder or asks to leave the terminal's sandbox. " +
+  "Keep your files in the task folder, get files from the web with Scarlet's web tools, " +
   "and read the project's footage and the video through Scarlet's tools. Carry on.";
 
 type PromptOptions = { workDir?: string; fresh?: boolean; timeLimitMinutes?: number; shell?: false; layoutCheck?: LayoutCheckContext };

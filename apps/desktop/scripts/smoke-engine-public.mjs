@@ -26,6 +26,7 @@ export function inspectPublicPayload(root, windows) {
   const dir = engines[0];
   if (!windows && dir !== join(root, "Scarlet.app", "Contents", "MacOS")) throw new Error("Missing engine in Scarlet.app/Contents/MacOS");
   if (!statSync(join(dir, signInHelper(windows))).size) throw new Error("Empty ElevenLabs sign-in helper");
+  if (windows && !statSync(join(dir, "scarlet-frames.exe")).size) throw new Error("Empty rendering engine");
   const resources = windows ? dir : join(root, "Scarlet.app", "Contents", "Resources");
   if (!windows) {
     const helper = "Install-Scarlet-FFmpeg-macOS.sh";
@@ -37,7 +38,7 @@ export function inspectPublicPayload(root, windows) {
   if (!readFileSync(join(licenses, "scarlet.txt")).equals(mit)) throw new Error("Packaged Scarlet license differs from the source license");
   if (!statSync(join(licenses, "elevenlabs", "elevenlabs-cli.txt")).size) throw new Error("Empty ElevenLabs notice");
   const platformNotices = windows ? ["DirectML/LICENSE.txt", "DirectML/LICENSE-CODE.txt", "DirectML/ThirdPartyNotices.txt",
-    "Vulkan-Headers/MIT.txt", "Vulkan-Headers/NOTICE.txt"] : [];
+    "Vulkan-Headers/MIT.txt", "Vulkan-Headers/NOTICE.txt", "NVIDIA/nvEncodeAPI.txt"] : [];
   for (const file of ["node.txt", "javascript.txt", "rust.txt", ...platformNotices]) {
     if (!statSync(join(licenses, "runtime", file)).size) throw new Error(`Empty runtime notice: ${file}`);
   }

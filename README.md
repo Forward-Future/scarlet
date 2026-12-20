@@ -150,7 +150,7 @@ The new placement covers the event logo, so Scarlet flags it for review. Switch 
 - **Sync and mix** · Sync cameras and microphones, check lip sync, clean up speech, smooth joins with crossfades, and duck music under dialogue. Scarlet can line up a silent screen recording from the keys and clicks your camera heard, or from its camera preview when that matches near both ends.
 - **Narration** · Connect ElevenLabs in **Settings → Connectors**, choose a voice, and ask Scarlet to narrate a script. Each take stays separate in Media. Generating speech uses ElevenLabs credits.
 - **Loudness** · Ask “How loud is the finished mix, and which moment is loudest?” to check levels before exporting.
-- **Responsive previews** · Scarlet renders just the changed sections, reuses cached footage, and prepares the part you're watching first. Background previews pause when memory runs low. FFmpeg renders by default. On Apple silicon you can switch to [Scarlet’s own rendering engine](docs/native-video-renderer.md) in Settings → Advanced to speed up previews and 4K exports and copy eligible H.264 footage without re-encoding it.
+- **Responsive previews** · Scarlet renders just the changed sections, reuses cached footage, and prepares the part you're watching first. Background previews pause when memory runs low. FFmpeg renders by default. On Apple silicon, or a Windows PC with an NVIDIA graphics card, you can switch to [Scarlet’s own rendering engine](docs/native-video-renderer.md) in Settings → Advanced to speed up previews and 4K exports. On Apple silicon it also copies eligible H.264 footage without re-encoding it.
 
 ### Models & accounts
 

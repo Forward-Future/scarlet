@@ -346,6 +346,13 @@ it("projects only the named change's thread on edit-flags by changeId and preser
   expect(errReadVersions).not.toContain(c3.toVersion);
   errReadSpy.mockRestore();
 
+  // A range away from the edit named is said, so a doubt about one line doesn't stand on another line's card.
+  const away = await postFlag({ changeId: c2Rev.id, spot: 0, range: { start: 8.5, end: 9.5 }, check: "Flag away" });
+  expect(away.status).toBe(201);
+  expect((await away.json() as { playsElsewhere?: string }).playsElsewhere).toMatch(/^This edit plays 2\.00\u20138\.00 s, outside the range given\. .*withdraw it/);
+  const beside = await postFlag({ changeId: c2Rev.id, spot: 0, range: { start: 7, end: 9 }, check: "Flag beside" });
+  expect(await beside.json()).not.toHaveProperty("playsElsewhere");
+
   // Range form still projects across threads, picks the best overlap, and reports alsoThere.
   const byRange = await postFlag({ range: { start: 2, end: 8 }, check: "Check overlap by range" });
   expect(byRange.status).toBe(201);

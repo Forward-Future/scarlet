@@ -2564,7 +2564,7 @@ it("opens where a captured graphic came from behind the card's source icon, fold
   await click(sourceIcon()!);
   // The page as captured, with the part in the video lit, its address and when it was captured, between the note and
   // the controls, where a cut's passage opens.
-  const row = panel.querySelector(".edit-card > .edit-source")!;
+  const row = panel.querySelector(".edit-card > .edit-sources")!;
   expect(row.nextElementSibling?.classList.contains("edit-card-controls")).toBe(true);
   expect([sourceIcon()!.getAttribute("aria-label"), sourceIcon()!.getAttribute("aria-expanded")]).toEqual(["Hide source", "true"]);
   expect(row.querySelector("img")!.getAttribute("src")).toContain("/media/med_article/source-capture");

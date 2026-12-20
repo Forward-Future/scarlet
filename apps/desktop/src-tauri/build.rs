@@ -10,28 +10,38 @@ use std::path::{Path, PathBuf};
 /// Tauri copies the target-suffixed executable next to the engine before packaging and signing.
 /// Installer builds skip the local beforeBuildCommand, so build it here for both installers and dev.
 fn build_frames(manifest: &Path, target: &str) {
-    let arch = match target {
-        "aarch64-apple-darwin" => "arm64",
+    let (system, arch) = match target {
+        "aarch64-apple-darwin" => ("mac", vec!["arm64"]),
         // The two Mac packages share a sidecar list. Only Apple Silicon enables it by default.
-        "x86_64-apple-darwin" => "x86_64",
+        "x86_64-apple-darwin" => ("mac", vec!["x86_64"]),
+        "x86_64-pc-windows-msvc" => ("windows", vec!["--arch", "x64"]),
         _ => return,
     };
-    let source = manifest.join("../../../packages/render/native/mac");
+    let windows = system == "windows";
+    let ext = if windows { ".exe" } else { "" };
+    let native = manifest.join("../../../packages/render/native");
+    let source = native.join(system);
     println!("cargo:rerun-if-changed={}", source.display());
-    let staged = PathBuf::from(std::env::var_os("OUT_DIR").unwrap()).join("scarlet-frames");
-    let destination = manifest.join("binaries").join(format!("scarlet-frames-{target}"));
+    if windows {
+        println!("cargo:rerun-if-changed={}", native.join("shared").display());
+    }
+    let staged = PathBuf::from(std::env::var_os("OUT_DIR").unwrap()).join(format!("scarlet-frames{ext}"));
+    let destination = manifest.join("binaries").join(format!("scarlet-frames-{target}{ext}"));
     let status = std::process::Command::new("node")
         .arg(source.join("build.mjs"))
         .arg(&staged)
-        .arg(arch)
+        .args(&arch)
         .status();
     if status.as_ref().is_ok_and(|s| s.success()) && staged.metadata().is_ok_and(|m| m.is_file() && m.len() > 0) {
         std::fs::copy(&staged, destination).expect("stage the native frame renderer");
+        if windows {
+            return;
+        }
         // The local updater overrides the shared sidecar array to add FFmpeg on both
         // platforms. Only its macOS bundle includes this extra executable.
         let local = manifest.join("binaries/scarlet-frames");
         std::fs::copy(&staged, &local).expect("stage the local Mac renderer");
-        if arch == "x86_64" {
+        if target == "x86_64-apple-darwin" {
             // The Intel linker does not supply the ad hoc signature that arm64 gets by default.
             let signed = std::process::Command::new("codesign")
                 .args(["--force", "--sign", "-"]).arg(local).status();
