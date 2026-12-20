@@ -223,7 +223,12 @@ private:
         NV_ENCODE_API_FUNCTION_LIST functions{};
         Library() {
 #ifdef _WIN32
-            const HMODULE module = LoadLibraryExW(L"nvEncodeAPI64.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+#ifdef _M_ARM64
+            const wchar_t* library = L"nvEncodeAPIa64.dll"; // The driver keeps its ARM library beside the x64 one.
+#else
+            const wchar_t* library = L"nvEncodeAPI64.dll";
+#endif
+            const HMODULE module = LoadLibraryExW(library, nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
             auto find = [&](const char* name) { return module ? reinterpret_cast<void*>(GetProcAddress(module, name)) : nullptr; };
 #else
             void* module = dlopen("libnvidia-encode.so.1", RTLD_NOW);
