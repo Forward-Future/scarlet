@@ -22,6 +22,8 @@ function useFfmpegSetup(onboarding = false) {
   return { active, status, installing, error, install: () => installVideoTools(onboarding) };
 }
 
+const LACKS = { text: "draw text", photos: "read iPhone photos whole" };
+
 /** Keep the original picker or project form in place until the requested import can proceed. */
 export function VideoToolsForImport() {
   const { waiting, status, checking, installing, error } = useVideoTools();
@@ -92,6 +94,7 @@ export function FfmpegSetupBanner({ onboarding = false }: { onboarding?: boolean
 export function FfmpegSetupCard() {
   const { active, status, installing, error, install } = useFfmpegSetup();
   if (!active || !status) return null;
+  const lacks = status.lacks ?? [];
 
   return (
     <section className="card p-5 space-y-3" aria-labelledby="ffmpeg-setup-heading">
@@ -100,13 +103,15 @@ export function FfmpegSetupCard() {
           <h2 id="ffmpeg-setup-heading" className="text-[15px] leading-tight font-semibold tracking-[-.02em] text-fg">Video tools (FFmpeg)</h2>
           <p className="text-[12.5px] text-muted">
             {status.installed
-              ? "Ready for importing, playback, and exports."
+              ? lacks.length
+                ? `Yours works, but it can’t ${lacks.map(lack => LACKS[lack]).join(" or ")}. Install Scarlet’s copy beside it, then restart Scarlet.`
+                : "Ready for importing, playback, and exports."
               : status.incompatible ? `${updateFfmpeg} Then reopen Scarlet.` : status.canInstall
                 ? "Needed to import, play, and export video. Installs automatically without a terminal."
                 : "Needed to import, play, and export video. Install the ffmpeg package from your system’s package manager."}
           </p>
         </div>
-        {status.installed ? (
+        {status.installed && !lacks.length ? (
           <span className="text-[12.5px] text-muted shrink-0">✓ Installed</span>
         ) : status.canInstall ? (
           <button type="button" className="btn-primary shrink-0" disabled={installing} onClick={() => void install()}>

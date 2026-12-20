@@ -1815,7 +1815,7 @@ it("reads a photo's size again when its project arrives from a computer whose ea
   const file = join(studio.root, "photo.heic");
   await writeFile(file, "photo");
   studio.ctx.repos.projects.putMedia(project.id, { id: "photo", kind: "image", name: "photo", path: file, storage: "linked", duration: 0, width: 512, height: 512 }, "ready");
-  const whole = { width: 4032, height: 3024, still: { tiled: true } };
+  const whole = { width: 4032, height: 3024, still: { tiled: true, turnRead: true } };
   vi.spyOn(laptop.ctx.render, "probeMedia").mockResolvedValue({ kind: "image", duration: 0, hasAudio: false, ...whole });
   const job = studio.links.moves.start(project.id, laptop.links.id);
   await vi.waitFor(() => expect(job.state, job.error).toBe("done"), { timeout: 60000 });

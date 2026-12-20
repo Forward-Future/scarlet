@@ -35,7 +35,7 @@ it("skips most of the file without changing picture timestamps, frames or audio 
     ])).stdout.toString();
     for (const video of [true, false]) {
       const reference = await hash(normal(file), video);
-      expect(reference).toMatch(video ? /^0,\s*\d+/m : /0,a,SHA256=/);
+      expect(reference).toMatch(video ? /^0,\s*\d+/m : /^0,(?:a,SHA256=|\s*\d+,\s*)[\da-f]{64}$/m);
       expect(await hash(args, video)).toBe(reference);
     }
   }

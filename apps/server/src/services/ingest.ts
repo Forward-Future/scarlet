@@ -10,7 +10,7 @@ import { clock, hasInitialTimeline, newId, previewPixelHeight, ProjectSettings, 
 import { engineIsAlive, type Ctx } from "../context.js";
 import { now } from "../db.js";
 import { readMissingColors } from "./mediaColor.js";
-import { readMissingStills } from "./mediaStills.js";
+import { readMissingStills, sizeUnread } from "./mediaStills.js";
 import { badRequest, conflict, HttpError, notFound } from "../errors.js";
 import { clip, humanDuration, logId } from "../logText.js";
 import type { ProbeResult } from "../render/adapter.js";
@@ -947,8 +947,9 @@ function differentFile(existing: MediaAsset, probe: Pick<ProbeResult, "kind" | "
   }
   // An import from before Scarlet read how a still's file keeps it saved one tile's size, or a turned photo's sides swapped.
   const { tileSize } = probe;
-  const misread = !existing.still && ((tileSize && tileSize.width === existing.width && tileSize.height === existing.height) ||
-    (probe.still?.turned && probe.width === existing.height && probe.height === existing.width));
+  const swapped = probe.width === existing.height && probe.height === existing.width;
+  const misread = sizeUnread(existing) && ((tileSize && tileSize.width === existing.width && tileSize.height === existing.height) ||
+    ((probe.still?.turned || probe.still?.tiled) && swapped));
   if (!misread && existing.width && existing.height && probe.width && probe.height && (probe.width !== existing.width || probe.height !== existing.height)) {
     const size = `${probe.width}×${probe.height}`, sizeWas = `${existing.width}×${existing.height}`;
     return probe.kind === "image"

@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { encodeWaveformCache, MissingFilterError, readMediaMeta, resolveFfmpeg, runCapture } from "@scarlet/render";
-import { createProject, sha256, timelineFromKeepRanges, type Project } from "@scarlet/timeline";
+import { createProject, sha256, timelineFromKeepRanges, type MediaAsset, type Project } from "@scarlet/timeline";
 import { ATTEMPT_HEADER, ScarletClient, TASK_HEADER } from "@scarlet/shared";
 import { createApp, type ScarletApp } from "../app.js";
 import { accessToken } from "../auth.js";
@@ -667,15 +667,18 @@ it("saves a photo stored on its side at the size it is shown, added or located",
   expect(await added.json()).toMatchObject({ media: upright });
   // An older import saved a turned photo with its sides swapped, and one kept in tiles at a tile's size. Neither makes
   // the photo another one.
-  const locate = async (id: string, width: number, height: number) => {
-    ctx.repos.projects.putMedia(project.id, { id, kind: "image", name: "Photo", path: join(directory, "gone.jpg"), storage: "linked", width, height }, "ready");
+  const locate = async (id: string, width: number, height: number, still?: MediaAsset["still"]) => {
+    ctx.repos.projects.putMedia(project.id, { id, kind: "image", name: "Photo", path: join(directory, "gone.jpg"), storage: "linked", width, height, still }, "ready");
     return (await api("PUT", `/projects/${project.id}/media/${id}/relink`, { path: source })).json();
   };
   expect(await locate("turned", 160, 90)).toMatchObject({ media: upright });
   expect(await locate("other", 320, 180)).toMatchObject({ error: { code: "different_file" } });
-  const whole = { width: 4032, height: 3024, still: { tiled: true } };
+  const whole = { width: 4032, height: 3024, still: { tiled: true, turnRead: true } };
   vi.spyOn(ctx.render, "probeMedia").mockResolvedValue({ kind: "image", duration: 0, hasAudio: false, ...whole, tileSize: { width: 512, height: 512 } });
   expect(await locate("tiled", 512, 512)).toMatchObject({ media: whole });
+  // One in tiles had its sides swapped too, until Scarlet knew where FFmpeg 9.1 says how it is turned.
+  expect(await locate("sideways", 3024, 4032, { tiled: true })).toMatchObject({ media: whole });
+  expect(await locate("upright", 3024, 4032, { tiled: true, turnRead: true })).toMatchObject({ error: { code: "different_file" } });
   // A picture whose saved size is no tile's is another one.
   expect(await locate("drawing", 1920, 1080)).toMatchObject({ error: { code: "different_file" } });
 });

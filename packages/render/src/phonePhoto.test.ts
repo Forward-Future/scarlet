@@ -83,9 +83,9 @@ it("reads and draws all of a photo its file keeps in tiles, the right way up", a
   const older: MediaAsset = { id: "older", kind: "image", name: "older", path: "tiled.heic", hash: "older", width: 512, height: 512, hasAlpha: false };
   if (made === "512x512") {
     // One tile, which is never passed off as the photo. The editor is told what to do.
-    await expect(probeMedia(file)).rejects.toThrow(/Update FFmpeg/);
-    await expect(extractFrame(file, 0)).rejects.toThrow(/Update FFmpeg/);
-    return expect(drawn(older)).rejects.toThrow(/Update FFmpeg/);
+    await expect(probeMedia(file)).rejects.toThrow(/one corner of this photo/);
+    await expect(extractFrame(file, 0)).rejects.toThrow(/one corner of this photo/);
+    return expect(drawn(older)).rejects.toThrow(/one corner of this photo/);
   }
   const probe = await probeMedia(file);
   const quarters: Array<[number, number]> = [[20, 20], [220, 20], [20, 160], [220, 160]];
@@ -126,6 +126,31 @@ it("saves a photo in tiles at the size it is drawn when FFmpeg doesn't say that 
   expect([probe.width, probe.height, probe.tiles]).toEqual([...made.split("x").map(Number), 0]);
 });
 
+it("reads the turn of a photo in tiles wherever FFmpeg says it", async ctx => {
+  if (!made || made === "512x512") return ctx.skip();
+  // FFmpeg 9.0 says it with the photo's tiles, 9.1 with the group they are in.
+  const capture = exec.runCapture;
+  for (const [name, inGroup] of [["tiles.heic", false], ["group.heic", true]] as const) {
+    await writeFile(join(dir, name), TILED);
+    vi.spyOn(exec, "ffmpegMajor").mockResolvedValue(9);
+    vi.spyOn(exec, "runCapture").mockImplementation(async (bin, args, opts) => {
+      const read = await capture(bin, args, opts);
+      if (!args.includes("-show_stream_groups")) return read;
+      const said = JSON.parse(read.stdout.toString()) as { stream_groups: Array<{ side_data_list?: unknown; components: Array<{ side_data_list?: unknown }> }> };
+      for (const group of said.stream_groups) {
+        const turn = [{ side_data_type: "Display Matrix", rotation: -90 }];
+        delete group.side_data_list;
+        for (const component of group.components) delete component.side_data_list;
+        (inGroup ? group : group.components[0]!).side_data_list = turn;
+      }
+      return { ...read, stdout: Buffer.from(JSON.stringify(said)) };
+    });
+    const probe = await probeMedia(join(dir, name));
+    vi.restoreAllMocks();
+    expect([name, probe.width, probe.height]).toEqual([name, ...made.split("x").map(Number)]);
+  }
+});
+
 it("refuses a photo in tiles when FFmpeg draws one of them as the photo, even one with less area than a tile", async ctx => {
   if (!made) return ctx.skip();
   const capture = exec.runCapture;
@@ -134,7 +159,7 @@ it("refuses a photo in tiles when FFmpeg draws one of them as the photo, even on
     const read = await capture(bin, args, opts);
     return args.includes("framecrc") ? { ...read, stdout: Buffer.from("#dimensions 0: 512x512\n") } : read;
   });
-  await expect(probeMedia(join(dir, "narrow.heic"))).rejects.toThrow(/Update FFmpeg/);
+  await expect(probeMedia(join(dir, "narrow.heic"))).rejects.toThrow(/one corner of this photo/);
 });
 
 it("saves a photo turned by its own tag at the size it is shown, and keeps the clip it leaves in view", async () => {
