@@ -1617,7 +1617,7 @@ it("keeps setup and refresh in the linked picker when no account is signed in", 
   expect(discover).not.toHaveBeenCalled();
   expect(picker.querySelector('[role="radio"]')).toBeTruthy();
   expect(picker.querySelector("[data-linked-warnings]")).toBeNull();
-  expect(picker.querySelector("[data-model-helpers]")).toBeNull();
+  expect(picker.querySelector("[data-helper-warn]")).toBeNull();
 });
 
 it("replaces an unavailable project model on a linked computer while helpers are unavailable", async () => {
@@ -1662,4 +1662,44 @@ it("replaces an unavailable project model on a linked computer while helpers are
   ] }));
   expect(warnings()).toContain("Titles");
   expect(warnings()).not.toMatch(/Vision|Hearing/);
+});
+
+it.each([false, true])("keeps the header quiet for automatic Vision/Hearing when Gemini is signed out (remote: %s) and offers a muted optional row", async remote => {
+  const host = modelHost(["sample-model"]);
+  host.agents.push({ id: "gemini", installed: true, loggedIn: false, models: [] });
+  const { container, root } = setupModelRefresh(host);
+  useUiStore.setState({ agent: { agent: "codex", model: "sample-model" } });
+  const settings = { ...buildDb().settings, watching: "auto" as const, listening: "auto" as const, taskModels: [] };
+  useHostsStore.setState({ modelSettings: settings });
+  vi.spyOn(api, "settings").mockResolvedValue({ settings });
+  if (remote) vi.spyOn(client, "activeDevice", "get").mockReturnValue("2f1b15a7-5282-4989-9b16-2fb18f7114c5");
+  await act(() => root.render(<MemoryRouter><AgentChip variant="header" /></MemoryRouter>));
+  const trigger = container.querySelector<HTMLButtonElement>(".simple-model")!;
+  expect(trigger.classList.contains("needs-you")).toBe(false);
+  expect(trigger.querySelector(".menu-dot")).toBeNull();
+  await act(async () => trigger.click());
+  const picker = container.querySelector('[aria-label="Model selector"]')!;
+  expect(picker.querySelector("[data-helper-warn]")).toBeNull();
+  expect(picker.querySelector("[data-linked-warnings]")).toBeNull();
+  const optional = picker.querySelector<HTMLAnchorElement>("[data-helper-optional]");
+  expect(optional?.textContent).toContain("Optional · Add Vision & hearing");
+  expect(optional?.getAttribute("href")).toBe("/settings#models");
+  expect(optional?.title).toContain("Sign in to Gemini");
+});
+
+it("explains an explicitly chosen unavailable Image generation helper inside the open picker", async () => {
+  const host = modelHost(["sample-model"]);
+  host.agents.push({ id: "gemini", installed: true, loggedIn: false, models: [] });
+  const { container, root } = setupModelRefresh(host);
+  useUiStore.setState({ agent: { agent: "codex", model: "sample-model" } });
+  const settings = { ...buildDb().settings, watching: "off" as const, listening: "off" as const, imageGeneration: "gemini:default" as const, taskModels: [] };
+  useHostsStore.setState({ modelSettings: settings });
+  vi.spyOn(api, "settings").mockResolvedValue({ settings });
+  await act(() => root.render(<MemoryRouter><AgentChip variant="header" /></MemoryRouter>));
+  const trigger = container.querySelector<HTMLButtonElement>(".simple-model")!;
+  expect(trigger.querySelector(".menu-dot")).not.toBeNull();
+  await act(async () => trigger.click());
+  const row = container.querySelector('[data-task-model-issue="Image generation"]');
+  expect(row?.textContent).toContain("Image generation");
+  expect(row?.textContent).toContain("signed out");
 });

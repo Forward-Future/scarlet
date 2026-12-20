@@ -20,6 +20,8 @@ it("groups send and retry errors by missing model, keeping other failures distin
 it("combines account errors across models, retaining all affected roles", () => {
   const issues = [vision, { ...hearing, model: "other" }].map(i => ({ ...i, reason: "signed_out" as const }));
   expect(modelIssueSummary(issues, "Studio")).toBe("Codex is signed out on Studio. Vision and Hearing can’t run.");
+  const automatic = issues.map(i => ({ ...i, explicit: false }));
+  expect(modelIssueSummary(automatic, "Studio")).toBe("Codex is signed out on Studio. Vision and Hearing aren’t available.");
 });
 
 it("preserves the server explanation without usable details and leaves unrelated errors alone", () => {

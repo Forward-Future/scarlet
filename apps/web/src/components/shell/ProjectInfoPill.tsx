@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { usePopupState } from "../../lib/pageVisibility";
 import { useInRouterContext, useNavigate } from "react-router-dom";
-import { formatComputerProvidersLine, summarizeComputerProviders, type DeviceIdentity, type LinkedDevicesView } from "@scarlet/shared";
+import { formatComputerProvidersLine, inspectSelectedModels, type DeviceIdentity, type LinkedDevicesView } from "@scarlet/shared";
 import type { MediaAsset, ProjectSettings } from "@scarlet/timeline";
 import { activeDevice } from "../../lib/client";
 import { peerStatus, rememberedDevice } from "../../lib/deviceScope";
@@ -122,6 +122,7 @@ export function ProjectInfoPill({ compact = false }: { compact?: boolean }) {
   const styleGuides = useStyleGuidesStore(s => s.styleGuides);
   const wsStatus = useUiStore(s => s.wsStatus);
   const hosts = useHostsStore(s => s.hosts);
+  const modelSettings = useHostsStore(s => s.modelSettings);
   const { view: devices } = useDeviceList();
 
   const [open, setOpen] = usePopupState(false);
@@ -169,9 +170,23 @@ export function ProjectInfoPill({ compact = false }: { compact?: boolean }) {
   const computerName = computer.device?.name ?? "This computer";
   const computerTitle = computer.detail ? `${computerName} · ${computer.detail}` : computerName;
 
-  const providerSummary = summarizeComputerProviders(hosts);
-  const providerLine = providerSummary.hasScannedOnlineHost ? formatComputerProvidersLine(providerSummary.providers) : null;
-  const remoteWarning = activeDevice && computer.tone === "ok" && providerLine?.signedOutText;
+  const modelReport = inspectSelectedModels({
+    hosts,
+    main: project.chatModel,
+    settings: modelSettings,
+    computerName: activeDevice ? computerName : undefined,
+  });
+  const providerLine = modelReport.hasScannedOnlineHost ? formatComputerProvidersLine(modelReport.providers) : null;
+  const signedOutText = providerLine?.signedOutText;
+  const selectedSignedOut = [
+    modelReport.mainIssue,
+    ...modelReport.activeHelperIssues.filter(i => i.explicit),
+    ...modelReport.explicitHelperIssues.filter(i => i.role === "task" || i.role === "imageGeneration"),
+  ].some(i => i?.reason === "signed_out" || i?.reason === "invalid_key");
+  const noneSignedIn = modelReport.hasScannedOnlineHost && modelReport.signedInProviders.length === 0 && modelReport.signedOutProviders.length > 0;
+  const providersNeedAttention = Boolean(signedOutText && (noneSignedIn || selectedSignedOut));
+  const remoteSignedOut = activeDevice && computer.tone === "ok" ? signedOutText : undefined;
+  const remoteWarning = providersNeedAttention ? remoteSignedOut : undefined;
   const providerWarnTip = remoteWarning ? `${remoteWarning} on ${computerName}` : undefined;
 
   const format = formatSummary(project.settings);
@@ -257,13 +272,13 @@ export function ProjectInfoPill({ compact = false }: { compact?: boolean }) {
                 ) : null}
               </dd>
             </div>
-            {remoteWarning && (
+            {remoteSignedOut && (
               <div className="project-info-kv-row" data-project-info-providers>
                 <dt>Providers</dt>
-                <dd><span className="text-warn whitespace-normal">{remoteWarning}</span></dd>
+                <dd><span className={`${providersNeedAttention ? "text-warn" : "text-muted"} whitespace-normal`}>{remoteSignedOut}</span></dd>
               </div>
             )}
-            {!activeDevice && providerLine?.signedOutText && (
+            {!activeDevice && signedOutText && (
               <div className="project-info-kv-row is-style-link" data-project-info-providers>
                 <dt>Providers</dt>
                 <dd>
@@ -276,8 +291,8 @@ export function ProjectInfoPill({ compact = false }: { compact?: boolean }) {
                       useUiStore.getState().setAgentSetupOpen(true);
                     }}
                   >
-                    {providerLine.signedInText && <span>{providerLine.signedInText}</span>}
-                    <span className="text-warn">{providerLine.signedOutText}</span>
+                    {providerLine?.signedInText && <span>{providerLine.signedInText}</span>}
+                    <span className={providersNeedAttention ? "text-warn" : "text-muted"}>{signedOutText}</span>
                   </button>
                 </dd>
               </div>

@@ -477,7 +477,7 @@ function start(ctx: Ctx, task: Task, watchCheckIds: string[], again = false) {
       computerName: computerNameForModelStatus(ctx, task.context.fromLinkedComputer),
     });
     const visionIssue = report.activeHelperIssues.find((i) => i.role === "vision");
-    if (visionIssue) reviewWarning(ctx, task, "vision", visionIssue.message);
+    if (visionIssue?.explicit) reviewWarning(ctx, task, "vision", visionIssue.message);
   }
   const check = createTask(ctx, {
     projectId: task.projectId,

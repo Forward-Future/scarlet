@@ -500,8 +500,8 @@ it("shows the active Hearing and Vision models and lets the editor save each cho
     expect(container.querySelectorAll("section.card")).toHaveLength(1);
     expect(shown("hearing-model")).toBe("None");
     expect(shown("vision-model")).toBe("None");
-    expect(status("hearing-heading")).toBe("No model here can hear. Refresh models or sign in to an account that supports audio. Manage sign-in");
-    expect(status("vision-heading")).toBe("No Vision model is available. Refresh models or sign in to an account that supports video review. Manage sign-in");
+    expect(status("hearing-heading")).toBe("Optional. Sign in to a model that hears audio so Scarlet can listen to your edit. Manage sign-in");
+    expect(status("vision-heading")).toBe("Optional. Sign in to a model that watches video so Scarlet can watch your edit. Manage sign-in");
     await show([claude, gemini, codex]);
     expect(shown("hearing-model")).toBe("Gemini");
     expect(container.querySelector("#hearing-model")?.getAttribute("title")).not.toContain("Automatic");

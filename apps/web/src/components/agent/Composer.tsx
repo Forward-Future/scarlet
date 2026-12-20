@@ -205,7 +205,6 @@ function ComposerBox({ project, conversation, transfer, newRequestHint, thread, 
   const [refused, setRefused] = useState(false);
   // Enter was pressed while an explicitly selected Vision or Hearing model was unavailable on the target computer.
   const [helperBlocked, setHelperBlocked] = useState(false);
-  const [dismissedNoticeKey, setDismissedNoticeKey] = useState("");
   const availability = useAgentAvailability("project");
   const { effective, none } = availability;
   const hosts = useHostsStore((s) => s.hosts);
@@ -350,24 +349,9 @@ function ComposerBox({ project, conversation, transfer, newRequestHint, thread, 
   const blockingHelperIssues: SelectedModelIssue[] = !noteMode && !rewording && !question && !unavailable
     ? modelReport.activeHelperIssues.filter((i) => i.explicit)
     : [];
-  const taskHelperIssues: SelectedModelIssue[] = !noteMode && !rewording && !question && !unavailable
-    ? modelReport.explicitHelperIssues.filter((i) => i.role === "task")
-    : [];
-  const advisoryHelperIssues: SelectedModelIssue[] = !noteMode && !rewording && !question && !unavailable && !blockingHelperIssues.length
-    ? [...modelReport.activeHelperIssues, ...taskHelperIssues]
-    : [];
-  const allNoticeIssues = blockingHelperIssues.length ? [...blockingHelperIssues, ...taskHelperIssues] : advisoryHelperIssues;
-  const noticeKey = allNoticeIssues.map((i) => `${i.role}:${i.taskTypeId ?? ""}:${i.agent ?? ""}:${i.model ?? ""}:${i.reason}:${remoteComputerName ?? ""}`).join("|");
   useEffect(() => {
     if (!blockingHelperIssues.length) setHelperBlocked(false);
   }, [blockingHelperIssues.length]);
-  const modelNotice = useMemo(() => {
-    if (!allNoticeIssues.length) return null;
-    const blocking = blockingHelperIssues.length > 0;
-    if (!blocking && dismissedNoticeKey === noticeKey) return null;
-    const text = modelIssueSummary(allNoticeIssues, remoteComputerName);
-    return { text, blocking };
-  }, [allNoticeIssues, blockingHelperIssues.length, dismissedNoticeKey, noticeKey, remoteComputerName]);
   const missingHelperRolesLabel = useMemo(() => {
     const roles = [...new Set(blockingHelperIssues.map((i) => i.roleLabel))];
     return roles.length > 1 ? `${roles.slice(0, -1).join(", ")} & ${roles.at(-1)}` : roles[0] ?? "helpers";
@@ -1049,31 +1033,6 @@ function ComposerBox({ project, conversation, transfer, newRequestHint, thread, 
             onClick={() => void trackSave(submitChoice(choice))}>{choice}</button>)}
         </div>}
       </div>}
-      {/* Selected helper / provider unavailability notice above the box so signed-out Vision/Hearing/Task models are never a surprise. */}
-      {modelNotice && !asked && !helperBlockedReason && !(error && typeof failureMessage !== "string") && (
-        <div className="composer-model-notice" role="status" data-composer-model-notice>
-          <span className="composer-ask-dot" aria-hidden />
-          <span className="composer-model-notice-text">{modelNotice.text}</span>
-          {!activeComputer.remote && <button
-            type="button"
-            className="simple-link composer-model-notice-action"
-            onClick={() => useUiStore.getState().setAgentSetupOpen(true)}
-          >
-            Providers
-          </button>}
-          {!modelNotice.blocking && (
-            <button
-              type="button"
-              className="composer-ask-clear"
-              aria-label="Dismiss notice"
-              title="Dismiss"
-              onClick={() => setDismissedNoticeKey(noticeKey)}
-            >
-              <Icon name="x" size={11} />
-            </button>
-          )}
-        </div>
-      )}
       {!footerAim && aimLine}
       {!rewording && (attached.length > 0 || attachedMedia.length > 0 || markedFrame) && <AttachedFiles projectId={project.id} files={attached} media={attachedMedia}
         onRemove={key => { detach(draftKey, key); inputRef.current?.focus(); }}
@@ -1198,7 +1157,7 @@ function ComposerBox({ project, conversation, transfer, newRequestHint, thread, 
             onClick={() => useUiStore.getState().setAgentSetupOpen("subscription")}>Use a subscription</button>
         </div>}
         {requestLimit && <RequestLimitHint key={`${effective?.agent}:${requestLimit}`} limit={requestLimit}
-          hidden={!!(modelNotice || question || noteMode || rewording || project.editingPaused || dictating || transcribing || errorText)} />}
+          hidden={!!(question || noteMode || rewording || project.editingPaused || dictating || transcribing || errorText)} />}
       </div>
     </div>
   );

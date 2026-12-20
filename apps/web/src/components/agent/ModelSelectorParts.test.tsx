@@ -128,4 +128,71 @@ it("highlights explicitly selected or signed-out Hearing and Vision helpers in a
   expect(explicit?.warn).toBe(true);
   expect(explicit?.text).toBe("Vision · gemini-4-neon (signed out on Mac Studio)");
   expect(explicit?.title).toContain("Gemini is signed out on Mac Studio");
+
+  const automaticSignedOut = describeHelperModels(
+    { agent: "claude", model: "opus" },
+    agents,
+    { watching: "auto", listening: "auto" },
+    {
+      hosts: [{
+        id: "hst_local",
+        userId: "usr_local",
+        name: "Local",
+        platform: "darwin",
+        lastSeenAt: "2026-12-06T00:00:00Z",
+        online: true,
+        agents: [
+          { id: "claude", installed: true, loggedIn: true, models: ["opus"] },
+          { id: "gemini", installed: true, loggedIn: false, models: [] },
+        ],
+      }],
+    },
+  );
+  expect(automaticSignedOut).toEqual({
+    text: "Optional · Add Vision & hearing",
+    warn: false,
+    optional: true,
+    title: "Sign in to Gemini so Scarlet can also watch video and hear audio.",
+  });
+
+  const automaticNotInstalled = describeHelperModels(
+    { agent: "claude", model: "opus" },
+    agents,
+    { watching: "auto", listening: "auto" },
+    {
+      hosts: [{
+        id: "hst_local",
+        userId: "usr_local",
+        name: "Local",
+        platform: "darwin",
+        lastSeenAt: "2026-12-06T00:00:00Z",
+        online: true,
+        agents: [
+          { id: "claude", installed: true, loggedIn: true, models: ["opus"] },
+          { id: "gemini", installed: false, models: [] },
+        ],
+      }],
+    },
+  );
+  expect(automaticNotInstalled?.warn).toBe(false);
+  expect(automaticNotInstalled?.optional).toBe(true);
+  expect(automaticNotInstalled?.text).toBe("Optional · Add Vision & hearing");
+
+  const turnedOff = describeHelperModels(
+    { agent: "claude", model: "opus" },
+    agents,
+    { watching: "off", listening: "off" },
+    {
+      hosts: [{
+        id: "hst_local",
+        userId: "usr_local",
+        name: "Local",
+        platform: "darwin",
+        lastSeenAt: "2026-12-06T00:00:00Z",
+        online: true,
+        agents: [{ id: "claude", installed: true, loggedIn: true, models: ["opus"] }],
+      }],
+    },
+  );
+  expect(turnedOff).toEqual({ text: "Hearing & vision off", warn: false });
 });

@@ -305,7 +305,7 @@ describe("LinkedDevicesSettings", () => {
     expect(text()).toContain("Projects, media, and sign-ins stay on each computer.");
   });
 
-  it("shows signed-out providers in amber on connected linked computers", async () => {
+  it("shows signed-out providers muted on a linked computer when another provider is signed in", async () => {
     state.peerHosts[studio.id] = [{
       id: "hst_studio",
       name: "Mac Studio",
@@ -320,7 +320,8 @@ describe("LinkedDevicesSettings", () => {
     await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
     expect(text()).toContain("Mac Studio");
     expect(text()).toContain("2 projects");
-    expect(el.querySelector(".linked-setting-row .text-warn")?.textContent).toBe("Gemini signed out");
+    expect(el.querySelector(".linked-setting-row .text-warn")).toBeNull();
+    expect(el.querySelector(".linked-setting-row .text-muted")?.textContent).toBe("Gemini signed out");
   });
 
   it("asks a linked computer about its sign-ins again on return to the window and every half minute, but not while hidden or once left", async () => {

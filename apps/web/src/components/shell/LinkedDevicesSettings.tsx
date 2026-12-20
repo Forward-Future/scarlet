@@ -228,7 +228,7 @@ export function LinkedDevicesSettings() {
                       {providerLine?.signedOutText && (
                         <>
                           {" · "}
-                          <span className="text-warn" title={providerLine.signedInText ? `${providerLine.signedInText} signed in · ${providerLine.signedOutText}` : providerLine.signedOutText}>
+                          <span className={providerSummary?.signedInProviders.length === 0 ? "text-warn" : "text-muted"} title={providerLine.signedInText ? `${providerLine.signedInText} signed in · ${providerLine.signedOutText}` : providerLine.signedOutText}>
                             {providerLine.signedOutText}
                           </span>
                         </>
