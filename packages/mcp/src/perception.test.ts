@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { emptyTimeline, makeMediaClip, makeTrack, type Timeline, type TimeRange, type TranscriptWord } from "@scarlet/timeline";
 import { fuzzySearchTranscript, normalizeTranscriptToken } from "@scarlet/shared";
-import { auditJoin, formatTimelineTranscript, heardOnlyVerbatim, misplacedVerbatim, newJoins, round, sourceRangeToTimeline, sourceToTimeline, timelineJoins, timelineWords, type Reading } from "./timeline-perception.js";
+import { auditJoin, formatTimelineTranscript, heardOnlyVerbatim, misplacedVerbatim, newJoins, round, sourceRangeToTimeline, sourceToTimeline, timelineJoins, timelineWords, type Reading, type TimelineWord } from "./timeline-perception.js";
 import { pictureEntranceReader } from "./picture-entrance.js";
 import { audibleMediaClips, captionSourceClips, captionWordMapper, mapWordsThroughClip } from "./analysis.js";
 import { levelProfile, pauseStats, retakeGroups } from "./media-profile.js";
@@ -108,6 +108,23 @@ describe("timeline perception", () => {
     // The sound of one stretch runs on for 0.2 s under the next picture.
     expect(captions([makeMediaClip("cam", 0, 10, 0, silent), makeMediaClip("cam", 20, 40, 10, silent)], [makeMediaClip("cam", 0, 10.2, 0)], words([["First", 1, 1.4], ["next", 20.05, 20.3], ["last", 39, 39.4]])))
       .toEqual([["First", 1], ["next", 10.05], ["last", 29]]);
+  });
+
+  it("says which line of the transcript carries on the sentence before it", () => {
+    const said = (texts: string[], gaps: Record<number, number> = {}): TimelineWord[] => {
+      let at = 0;
+      return texts.map((text, index) => {
+        at += gaps[index] ?? 0;
+        const word = { start: at, end: at + 0.2, text, index, mediaId: "cam", source: { start: at, end: at + 0.2 } } as unknown as TimelineWord;
+        at += 0.25;
+        return word;
+      });
+    };
+    const lines = (words: TimelineWord[]) => formatTimelineTranscript(words, [], { detail: "lines", fps: 30 }).split("\n").filter(l => /^\d/.test(l)).map(l => l.replace(/^\S+ \S+ /, ""));
+    const long = Array.from({ length: 16 }, (_, i) => `w${i}`);
+    // Wrapped at 14 words, the sentence goes on; after its full stop, or a real pause, a new one starts.
+    expect(lines(said([...long.slice(0, 15), "w15.", "Next", "one."]))).toEqual([long.slice(0, 14).join(" "), "… w14 w15.", "Next one."]);
+    expect(lines(said(long, { 5: 1 }))).toEqual([long.slice(0, 5).join(" "), long.slice(5).join(" ")]);
   });
 
   it("reads the edit's words in playback order with stable indices and marks each join", () => {

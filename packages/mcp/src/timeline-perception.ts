@@ -264,13 +264,16 @@ export function formatTimelineTranscript(words: TimelineWord[], joins: TimelineJ
   const pause = opts.pause ?? .6;
   const lines: string[] = [];
   const heard = opts.heard ?? [];
-  let j = 0, h = 0, line: TimelineWord[] = [];
+  // A long sentence takes several lines, and a line that starts partway through one says so: zooms were placed at such
+  // starts as if a sentence began there (2026-12-20).
+  let j = 0, h = 0, line: TimelineWord[] = [], carriesOn = false;
   const heardLine = (x: HeardOnly) => `  + heard ${x.start.toFixed(2)}-${x.end.toFixed(2)} ${x.mediaId} ${x.source.start.toFixed(2)}-${x.source.end.toFixed(2)}, not in the transcript: “${x.text}” in “${x.context}”${x.next ? `. “${x.next.text}” is said after it, from ${x.next.said.toFixed(2)}, not at ${x.next.listed.toFixed(2)}` : ""}`;
   const flush = () => {
     if (!line.length) return;
     const head = line[0]!, who = line.find(w => w.speaker)?.speaker;
-    lines.push(`${head.start.toFixed(2)} #${head.index}${who ? ` ${who}:` : ""} ${line.map(w => w.text).join(" ")}`);
+    lines.push(`${head.start.toFixed(2)} #${head.index}${who ? ` ${who}:` : ""} ${carriesOn ? "… " : ""}${line.map(w => w.text).join(" ")}`);
     line = [];
+    carriesOn = false;
   };
   const allNumbers = opts.all && new Map(opts.all.map((join, i) => [join, i + 1]));
   const joinLine = (index: number, before?: TimelineWord, after?: TimelineWord) => {
@@ -308,6 +311,7 @@ export function formatTimelineTranscript(words: TimelineWord[], joins: TimelineJ
       if (line.length && (gap >= pause || line.length >= 14 || handoff)) {
         flush();
         if (gap >= pause) lines.push(`  (${gap.toFixed(2)} s)`);
+        carriesOn = gap < pause && !handoff;
       }
       line.push(w);
       if (/[.?!]["”’)]*$/.test(w.text)) flush();
