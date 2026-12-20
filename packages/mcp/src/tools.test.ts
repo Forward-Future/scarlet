@@ -759,6 +759,32 @@ describe("timeline_framing", () => {
     } finally { await c.close(); }
   });
 
+  it("keeps a picture good through its own saves, and not through anyone else's", async () => {
+    const c = await connect();
+    const prior = mock.state.extra!;
+    const saves = [["survey", "card1"], ["card1", "card2"], ["theirs", "card3"], ["card3", "card4"]];
+    mock.state.extra = (req, res) => {
+      if (req.method === "POST" && req.path.endsWith("/changes")) {
+        const [fromVersion, toVersion] = saves.shift()!;
+        return reply(res, { change: { id: toVersion, state: "approved", fromVersion, toVersion, ranges: [] } });
+      }
+      return prior(req, res);
+    };
+    const lay = () => ok(c, "timeline_propose", { description: "Lay a card", reason: "It shows the chart.", ops: [{ op: "updateClip", clipId: "s0", patch: { volume: 0.5 } }] });
+    const frame = () => ok(c, "timeline_propose", { description: "Frame the chart", reason: "Keep the labels clear.", ops: [{ op: "updateClip", clipId: "s1", patch: { transform: { scale: 1.1 } } }] });
+    try {
+      await ok(c, "timeline_frame", { version: "survey", times: [12, 14] });
+      await lay();
+      await frame();
+      // It laid the card itself, so what it saw before is the layout it planned on.
+      expect(proposed().at(-1)).toMatchObject({ framingReads: [{ version: "card1", times: [12, 14] }] });
+      // Someone else's edit came between: the engine compares the layout it last knew with theirs.
+      await lay();
+      await frame();
+      expect(proposed().at(-1)).toMatchObject({ framingReads: [{ version: "card2", times: [12, 14] }] });
+    } finally { await c.close(); }
+  });
+
   it("leaves behind the pictures whose moment its own cut moved, and keeps the ones before it", async () => {
     const c = await connect();
     const prior = mock.state.extra!;

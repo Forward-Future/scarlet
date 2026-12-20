@@ -137,6 +137,14 @@ export function createMediaSession(deps: MediaSessionDeps) {
   // A pass can inspect many shots together, then frame them one by one. A save elsewhere moves
   // the editing base but says nothing about which version of each picture the pass saw.
   const pictures = new Map<number, { version: string; asked: number }>();
+  // What this run laid over a shot itself is no news to it: a hand-off that saved a card over each passage had 15 later
+  // framings refused, all for its own cards (2026-12-20). A picture it saw is good through its own saves, and stale once
+  // anyone else's comes between.
+  const ownSaves = new Map<string, string>();
+  const throughOwnSaves = (version: string) => {
+    for (let next = ownSaves.get(version); next; next = ownSaves.get(version)) version = next;
+    return version;
+  };
   function sawPictures(version: string, times: number[], asked: number) {
     if (target.getStore()) return;
     for (const time of times) {
@@ -161,6 +169,14 @@ export function createMediaSession(deps: MediaSessionDeps) {
     }
   }
 
+  /** This run's save took the video from one version to the next, with nobody else's edit between them. */
+  function savedOver(from: string | undefined, to: string | undefined) {
+    if (target.getStore() || !from || !to || from === to) return;
+    // Back to a version it was on before: what it saved over that one no longer plays.
+    ownSaves.delete(to);
+    ownSaves.set(from, to);
+  }
+
   function framingReads(made: Timeline, ops: TimelineOp[]): ProposeChangeRequest["framingReads"] {
     if (target.getStore() || !pictures.size) return;
     const framed = new Set(ops.flatMap(op => op.op === "updateClip" &&
@@ -170,8 +186,9 @@ export function createMediaSession(deps: MediaSessionDeps) {
     const clips = made.tracks.flatMap(t => t.kind === "video" && !t.hidden ? t.clips.filter(c => c.enabled && framed.has(c.id)) : []);
     const at = intervalCandidates(clips, c => c.timelineIn, clipEnd);
     const byVersion = new Map<string, number[]>();
-    for (const [time, { version }] of pictures) {
+    for (const [time, seen] of pictures) {
       if (!at(time).some(c => time < clipEnd(c))) continue;
+      const version = throughOwnSaves(seen.version);
       const times = byVersion.get(version) ?? [];
       times.push(time);
       byVersion.set(version, times);
@@ -936,6 +953,7 @@ export function createMediaSession(deps: MediaSessionDeps) {
     nextBaseAsk,
     sawPictures,
     forgetMoved,
+    savedOver,
     framingReads,
     moveBase,
     aboutToSave,

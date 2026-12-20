@@ -197,11 +197,13 @@ describe.skipIf(!hasChrome() || process.platform === "win32")("when ffmpeg can't
 
 describe.skipIf(!hasChrome())("taking a page's picture", () => {
   let server: http.Server;
-  let base: string;
+  let base: string, opened = 0;
 
   beforeAll(async () => {
     server = http.createServer((req, res) => {
       if (req.url === "/moved") { res.writeHead(302, { location: "/article" }); res.end(); return; }
+      if (req.url === "/late-face.png") { setTimeout(() => { res.writeHead(200, { "content-type": "image/svg+xml" }); res.end(`<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48"><rect width="48" height="48" fill="red"/></svg>`); }, 2500); return; }
+      if (req.url === "/no-face.png") { res.writeHead(404); res.end(); return; }
       if (req.url?.startsWith("/large.png")) { res.writeHead(200, { "content-type": "image/png" }); createReadStream(path.join(dir, "large.png")).pipe(res); return; }
       res.writeHead(200, { "content-type": "text/html" });
       if (req.url === "/long") { res.end(`<!doctype html><html><body style="margin:0"><div style="height:9000px;background:#eee"></div></body></html>`); return; }
@@ -270,6 +272,14 @@ describe.skipIf(!hasChrome())("taking a page's picture", () => {
           <div style="margin-top:450px">Still below</div><p>Price<br>changed</p></body>`);
         return;
       }
+      // A post builds itself once its page has loaded, some seconds later on a busy computer.
+      if (req.url === "/builds-late" || (req.url === "/second-time" && ++opened > 1)) {
+        res.end(`<!doctype html><title>Embed</title><body style="margin:0"><script>setTimeout(() => {
+          document.body.innerHTML = '<img src="/late-face.png" width="48" height="48"><img src="/no-face.png" width="50" height="60" style="position:absolute;left:100px;top:30px"><p>Built late</p>';
+        }, ${req.url === "/builds-late" ? 3000 : 0});</script>`);
+        return;
+      }
+      if (req.url === "/second-time" || req.url === "/nothing") { res.end("<!doctype html><title>Embed</title><body>"); return; }
       if (req.url === "/one-look") {
         res.end(`<!doctype html><html><body style="margin:0;background:#333;color:oklch(0.95 0 0)"><h1>Review group</h1><p>A page with one look, whatever the reader's browser asks for.</p></body></html>`);
         return;
@@ -438,6 +448,22 @@ describe.skipIf(!hasChrome())("taking a page's picture", () => {
     const pixels = await column(file, 200, 3000);
     expect([500, 1500, 2500].map(y => pixels[y]![0] > 200 && pixels[y]![1] < 50)).toEqual([true, true, true]);
   });
+
+  // 15 of the 22 posts one edit captured were pictures of an empty page, each given as a good one (2026-12-19).
+  it("waits for a page that builds itself late and for its pictures, and names the ones that never come", async () => {
+    const shot = await capturePage({ url: `${base}/builds-late`, width: 400, height: 300 });
+    expect(shot.text).toContain("Built late");
+    expect(shot.blank).toBeUndefined();
+    expect(shot.missingPictures).toEqual([{ left: 0.25, top: 0.1, right: 0.375, bottom: 0.3 }]);
+    const file = path.join(dir, "face.png");
+    await fs.writeFile(file, shot.png);
+    expect((await column(file, 24, 300))[24]).toEqual(expect.arrayContaining([expect.closeTo(255, -1), expect.closeTo(0, -1)]));
+  }, 60_000);
+
+  it("opens a page that shows nothing once more, and says so when it still doesn't", async () => {
+    expect(await capturePage({ url: `${base}/second-time`, width: 400, height: 300, showsMs: 500 })).toMatchObject({ text: expect.stringContaining("Built late") });
+    expect(await capturePage({ url: `${base}/nothing`, width: 400, height: 300, showsMs: 500 })).toMatchObject({ blank: true, text: "" });
+  }, 60_000);
 
   it("closes a message box a page opens, and gives up on a page whose script never ends", async () => {
     const shoot = (page: string, stepMs?: number) => capturePage({ url: base + page, width: 320, height: 200, stepMs, signal: AbortSignal.timeout(45_000) })

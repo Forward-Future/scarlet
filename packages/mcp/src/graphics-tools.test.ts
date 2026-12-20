@@ -915,6 +915,19 @@ describe("web_capture", () => {
     expect(firstJson(await call(c, "web_capture", { url }))).not.toHaveProperty("stillLoading");
   });
 
+  it("says first that a picture is empty, and where pictures on the page never came", async () => {
+    const url = "https://example.com/post", box = { left: 0.03, top: 0.02, right: 0.12, bottom: 0.05 };
+    routes["POST /projects/prj_1/web-captures"] = () => ({ ...shot(url), blank: true });
+    const c = await connect();
+    const empty = firstJson(await call(c, "web_capture", { url }));
+    expect(Object.keys(empty)[0]).toBe("blank");
+    expect(empty).not.toHaveProperty("missingPictures");
+    routes["POST /projects/prj_1/web-captures"] = () => ({ ...shot(url), missingPictures: [box] });
+    const faceless = firstJson(await call(c, "web_capture", { url }));
+    expect(faceless).not.toHaveProperty("blank");
+    expect(faceless.missingPictures.boxes).toEqual([box]);
+  });
+
   it("saves the picture under a name from the page's host and rounds heading boxes", async () => {
     routes["POST /projects/prj_1/web-captures"] = () => shot("https://www.example.com/post");
     const c = await connect();

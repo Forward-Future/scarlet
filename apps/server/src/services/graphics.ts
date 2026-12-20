@@ -660,14 +660,15 @@ function picturePath(path: string): string {
 
 interface SourcePictureCheck { mode: "paths" | "custom"; paths: string[]; pageWidth: number; pageHeight: number }
 
-/** Times its own size a picture is drawn before it looks soft beside the rest of the frame, and before nobody would choose it. */
+/** Times its own size a picture is drawn before it looks soft beside the rest of the frame, and before it plainly looks blurred. */
 const SOFT = 1.1, BLURRED = 1.5;
 
 /**
  * Check each capture at its placed size: a crop supplies one pixel per pixel of a 1080p video (or of a smaller project),
- * however large the page is laid out or drawn. One enlarged past `BLURRED` is refused; one a little short is drawn and
- * reported, since the skill may want a page's words that large. Until 2026-12-15 a single missing pixel refused it, 14 of
- * 35 times by under 7%, and the way out it named was smaller words.
+ * however large the page is laid out or drawn. One that comes up short is drawn and reported with its sizes: how sharp a
+ * picture has to be is the model's to weigh, against the footage and what else there is (`docs/AI-AGENTS.md` rule 5).
+ * Until 2026-12-15 a single missing pixel refused it, 14 of 35 times by under 7%, and from half as large again until
+ * 2026-12-20, when one edit had 20 refused.
  */
 function checkSourcePictures(check: SourcePictureCheck, outputScale: number, samples: GraphicImageSample[], report: (key: string, message: string) => void) {
   const minimum = Math.min(1, outputScale, 1080 / Math.min(check.pageWidth, check.pageHeight));
@@ -686,9 +687,9 @@ function checkSourcePictures(check: SourcePictureCheck, outputScale: number, sam
   const sizes = (list: typeof short) => list.slice(0, 6).map(s =>
     `${basename(s.path)} has ${Math.round(s.sourceWidth)}×${Math.round(s.sourceHeight)} source pixels in view for ${Math.round(s.width * outputScale)}×${Math.round(s.height * outputScale)} video pixels`).join(". ");
   const sharper = "The original image, a full-resolution frame (media_frame with path, or { mediaId, t, area }) or the page captured at high resolution with web_capture has more. Enlarging the file won't restore detail.";
-  const blurred = short.filter(s => s.enlarged >= BLURRED);
-  if (blurred.length) throw badRequest("graphic_capture_too_small", `${sizes(blurred)}. ${sharper} A wider crop or a smaller place needs fewer.`);
-  for (const s of short) report(`soft-picture:${s.path}`, `${sizes([s])}, so it looks a little soft there. ${sharper}`);
+  for (const s of short) report(`soft-picture:${s.path}`, s.enlarged >= BLURRED
+    ? `${sizes([s])}, so it looks blurred there. ${sharper} A wider crop or a smaller place needs fewer.`
+    : `${sizes([s])}, so it looks a little soft there. ${sharper}`);
 }
 
 /**

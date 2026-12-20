@@ -385,11 +385,11 @@ describe.skipIf(!hasChrome())("graphics", () => {
     const frozen = await call("graphic_render", { ...request, fields, replacements });
     expect(frozen.isError).toBe(true);
     expect(textOf(frozen)).toContain("motion");
-    const soft = await call("graphic_render", { ...request, fields });
-    expect(soft.isError, textOf(soft)).toBe(true);
-    expect(textOf(soft)).toContain("60×30 source pixels in view for 240×120 video pixels");
-    expect(textOf(soft)).toContain("web_capture");
     expect(workspace.ctx.repos.projects.listMedia(projectId)).toHaveLength(before);
+    // Short of pixels is the model's to weigh: it is drawn, with the sizes.
+    const soft = await call("graphic_render", { ...request, fields });
+    expect(soft.isError, textOf(soft)).toBeFalsy();
+    expect(JSON.parse(textOf(soft)).problems).toContainEqual(expect.stringMatching(/60×30 source pixels in view for 240×120 video pixels, so it looks blurred there\..*web_capture/));
 
     const good = await call("graphic_render", { ...request, fields: { ...fields, size: 640 } });
     expect(good.isError, textOf(good)).toBeFalsy();
@@ -422,8 +422,9 @@ describe.skipIf(!hasChrome())("graphics", () => {
     const result = await call("graphic_render", {
       styleGuideId: styleGuide.id, graphicId: "gfx_swap", fields: { image2: file, logo }, checkTimes: [0],
     });
-    expect(result.isError, textOf(result)).toBe(true);
-    expect(textOf(result)).toContain("80×53 source pixels in view for 240×160 video pixels");
+    expect(result.isError, textOf(result)).toBeFalsy();
+    const { problems } = JSON.parse(textOf(result));
+    expect(problems.filter((p: string) => p.includes("source pixels in view"))).toEqual([expect.stringContaining("80×53 source pixels in view for 240×160 video pixels")]);
   });
 
   it("checks an uploaded picture whose name a web address spells another way", async () => {
@@ -441,7 +442,8 @@ describe.skipIf(!hasChrome())("graphics", () => {
       const form = new FormData();
       form.append("options", JSON.stringify({ styleGuideId: styleGuide.id, graphicId: "gfx_named", fields: { image: field }, fps: 2 }));
       form.append("asset", new Blob([data]), asset);
-      return await api.renderGraphic(projectId, form).then(() => "drawn with no check", (e: Error) => /^\S.*? has \d+×\d+ source pixels in view for \d+×\d+ video pixels/.exec(e.message)?.[0] ?? e.message);
+      const drawn = await api.renderGraphic(projectId, form);
+      return JSON.stringify(drawn).match(/[^"]*? has \d+×\d+ source pixels in view for \d+×\d+ video pixels/)?.[0] ?? "drawn with no check";
     }));
     expect(said).toEqual(["Screenshot 1.png", "Café capture.png", "small.png"].map(name => `${name} has 60×30 source pixels in view for 240×120 video pixels`));
   });
@@ -465,12 +467,10 @@ describe.skipIf(!hasChrome())("graphics", () => {
       <img src="866.png" style="position:absolute;inset:0;width:320px;height:180px;opacity:0.1">
     </body>`);
     const call = await session({ ...agentCapabilities("claude"), files: true }, undefined, work);
-    const before = workspace.ctx.repos.projects.listMedia(projectId).length;
     const blurry = await call("graphic_render", { path: "blurry.html", width: 320, height: 180, duration: 0.4, fps: 2 });
-    expect(blurry.isError, textOf(blurry)).toBe(true);
-    expect(textOf(blurry)).toContain("866.png has 60×30 source pixels in view for 240×120 video pixels");
+    expect(blurry.isError, textOf(blurry)).toBeFalsy();
+    expect(textOf(blurry)).toContain("866.png has 60×30 source pixels in view for 240×120 video pixels, so it looks blurred there.");
     expect(textOf(blurry)).toContain("media_frame");
-    expect(workspace.ctx.repos.projects.listMedia(projectId)).toHaveLength(before);
 
     const good = await call("graphic_render", { path: "good.html", width: 320, height: 180, duration: 0.4, fps: 2 });
     expect(good.isError, textOf(good)).toBeFalsy();

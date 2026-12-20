@@ -94,6 +94,28 @@ export function pngIsFullyOpaque(png: Buffer): boolean {
   }
 }
 
+/** Whether a whole picture is one plain colour, give or take what a soft gradient or its compression makes of it. */
+export function pngIsPlain(png: Buffer): boolean {
+  const { width, height, bitDepth, colorType, interlace, idat } = pngImage(png);
+  const channels = colorType === 6 ? 4 : 3;
+  if ((colorType !== 2 && colorType !== 6) || bitDepth !== 8 || interlace !== 0) return false;
+  const raw = inflateSync(Buffer.concat(idat)), stride = width * channels;
+  let prev = new Uint8Array(stride), curr = new Uint8Array(stride);
+  const low = [255, 255, 255], high = [0, 0, 0];
+  for (let y = 0; y < height; y++) {
+    unfilterRow(raw.subarray(y * (stride + 1), (y + 1) * (stride + 1)), prev, channels, curr);
+    for (let i = 0; i < stride; i++) {
+      const c = i % channels;
+      if (c === 3) continue;
+      if (curr[i]! < low[c]!) low[c] = curr[i]!;
+      if (curr[i]! > high[c]!) high[c] = curr[i]!;
+      if (high[c]! - low[c]! > 3) return false;
+    }
+    [prev, curr] = [curr, prev];
+  }
+  return true;
+}
+
 /**
  * Whether two pictures look the same: for each of `limits`, no more than `share` of the pixels have a colour, as bright
  * as its alpha shows it, more than `levels` of 255 apart. Reads a 4K picture a few rows at a time, so nothing else waits

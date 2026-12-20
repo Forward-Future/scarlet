@@ -43,7 +43,7 @@ import { PRORES_INPUT } from "./mediaInput.js";
 import { renderBatch } from "./segmentUtils.js";
 import { pdfPageCount, pdfPages, renderPdfDocument } from "./pdf.js";
 import { measureText, textContrast, type TextSample } from "./graphicText.js";
-import { pngIsFullyOpaque, pngsLookAlike } from "./png.js";
+import { pngIsFullyOpaque, pngIsPlain, pngsLookAlike } from "./png.js";
 import { embedCaptureMeta, type CaptureTextBlock } from "./pngMeta.js";
 import { stackPngs } from "./pngStack.js";
 import { isImagePath } from "./probe.js";
@@ -2580,6 +2580,8 @@ export interface PageCaptureOptions {
   signal?: AbortSignal;
   /** How long each step of taking the picture may take (default `PAGE_STEP_MS`). */
   stepMs?: number;
+  /** How long a page that shows nothing is waited for each time it is opened (default `PAGE_SHOWS_MS`). */
+  showsMs?: number;
 }
 
 export interface PageCaptureTypography {
@@ -2615,6 +2617,10 @@ export interface PageCapture {
   postLinks?: string[];
   /** Something the page asked for hadn't come, and nothing had for `PAGE_LOAD_GRACE_MS`. */
   stillLoading?: true;
+  /** The picture is one plain colour: the page showed nothing, opened twice and waited for each time. */
+  blank?: true;
+  /** Where in the picture the page keeps room for pictures that never came, in fractions of it. */
+  missingPictures?: Array<{ left: number; top: number; right: number; bottom: number }>;
   /** The page's headings and the part of the picture each sits in, as fractions of it. */
   headings: Array<{ text: string; box: { left: number; top: number; right: number; bottom: number } }>;
   /** Each occurrence has one box per line, and `edges` the rows between the lines round it, all in fractions of the saved picture. */
@@ -2894,6 +2900,27 @@ export const PAGE_CAPTURE_PIECE_HEIGHT = 8192;
  * less, two aside.
  */
 export const PAGE_LOAD_GRACE_MS = 8_000;
+/**
+ * How long a loaded page that shows nothing yet is waited for, before it is opened once more and waited for again. A post
+ * builds itself after its page has loaded: with six captured at once on a busy Mac, 15 of 22 were pictures of an empty
+ * page, each given as a good one (2026-12-19).
+ */
+export const PAGE_SHOWS_MS = 10_000;
+/** How long the pictures of a page that shows are waited for. */
+const PAGE_PICTURES_MS = 5_000;
+/** The pictures a page keeps room for within `height`: how many are on their way, and where those are that didn't come. */
+const PAGE_PICTURES = String.raw`(height => {
+  const coming = [], missing = [];
+  for (const img of document.images) {
+    const box = img.getBoundingClientRect(), top = box.top + scrollY;
+    if (box.width < 12 || box.height < 12 || top >= height || top + box.height <= 0 || box.right <= 0 || box.left >= innerWidth || !(img.currentSrc || img.src)) continue;
+    if (!img.checkVisibility({ opacityProperty: true, visibilityProperty: true })) continue;
+    img.loading = "eager";
+    if (img.complete && img.naturalWidth) continue;
+    (img.complete ? missing : coming).push({ left: box.left, top, right: box.right, bottom: top + box.height });
+  }
+  return { coming: coming.length, missing: [...missing, ...coming].slice(0, 12) };
+})`;
 /** How long each step of taking a page's picture may take. One whose script never rests answers nothing. */
 const PAGE_STEP_MS = 60_000;
 
@@ -2917,11 +2944,35 @@ export async function capturePage(opts: PageCaptureOptions): Promise<PageCapture
       ...opts,
       ...(proxy && { extraArgs: [`--proxy-server=${proxy.url}`, "--proxy-bypass-list=<-loopback>"] }),
     }, async browser => {
-      const page = await openPage(browser, opts.url, { width: opts.width, height: opts.height, scale }, opts.signal,
-        { allowRequest, loadGraceMs: PAGE_LOAD_GRACE_MS, ...(opts.colorScheme && { colorScheme: opts.colorScheme }) });
       const step = <T>(work: Promise<T>) => within(work, opts.stepMs ?? PAGE_STEP_MS, "The page stopped responding while its picture was taken.", opts.signal);
-      await step(browser.send("Emulation.setDefaultBackgroundColorOverride", {}, page.sessionId));
-      await within(new Promise(resolve => setTimeout(resolve, 1500)), 5000, "", opts.signal);
+      const pause = (ms: number) => within(new Promise(resolve => setTimeout(resolve, ms)), ms + 5000, "", opts.signal);
+      const open = async () => {
+        const page = await openPage(browser, opts.url, { width: opts.width, height: opts.height, scale }, opts.signal,
+          { allowRequest, loadGraceMs: PAGE_LOAD_GRACE_MS, ...(opts.colorScheme && { colorScheme: opts.colorScheme }) });
+        await step(browser.send("Emulation.setDefaultBackgroundColorOverride", {}, page.sessionId));
+        await pause(1500);
+        // A small picture of the window says whether anything shows, whatever draws it: words, a canvas, a frame.
+        const plain = async () => pngIsPlain(Buffer.from((await step(browser.send("Page.captureScreenshot", { format: "png",
+          clip: { x: 0, y: 0, width: opts.width, height: opts.height, scale: Math.min(1, 480 / (opts.width * scale)) } }, page.sessionId)) as { data: string }).data, "base64"));
+        const until = performance.now() + (opts.showsMs ?? PAGE_SHOWS_MS);
+        let blank = await plain();
+        if (blank) {
+          while (blank && performance.now() < until) { await pause(300); blank = await plain(); }
+          // What came first is rarely all of it.
+          if (!blank) await pause(1500);
+        }
+        return { page, blank };
+      };
+      let { page, blank } = await open();
+      if (blank) {
+        await closePage(browser, page);
+        ({ page, blank } = await open());
+      }
+      const picturesUntil = performance.now() + PAGE_PICTURES_MS;
+      const reach = opts.fullPage ? opts.maxHeight ?? 12_000 : opts.height;
+      const pictures = () => step(evaluate<{ coming: number; missing: NonNullable<PageCapture["missingPictures"]> }>(browser, page, `${PAGE_PICTURES}(${reach})`));
+      let shown = await pictures();
+      while (shown.coming && performance.now() < picturesUntil) { await pause(200); shown = await pictures(); }
       const facts = await step(evaluate<{ title: string; url: string; text: string; height: number; postLinks: string[]; background?: PageCapture["background"];
         typography?: PageCaptureTypography;
         blocks?: Array<{ left: number; top: number; right: number; bottom: number; fs: number; chars: number; heading?: boolean }>;
@@ -2961,6 +3012,8 @@ export async function capturePage(opts: PageCaptureOptions): Promise<PageCapture
       const headings = facts.headings.filter(h => h.top < height).map(h => ({ text: h.text, box: {
         left: Math.max(0, h.left / opts.width), top: Math.max(0, h.top / height), right: Math.min(1, h.right / opts.width), bottom: Math.min(1, h.bottom / height) } }));
       const round4 = (n: number) => Math.round(n * 10000) / 10000;
+      const missingPictures = shown.missing.filter(m => m.top < height).map(m => ({ left: round4(Math.max(0, m.left / opts.width)), top: round4(Math.max(0, m.top / height)),
+        right: round4(Math.min(1, m.right / opts.width)), bottom: round4(Math.min(1, m.bottom / height)) }));
       const blocks: CaptureTextBlock[] = (facts.blocks ?? [])
         .filter(b => b.bottom > 0 && b.top < height && b.right > 0 && b.left < opts.width && b.fs > 0)
         .map(b => ({
@@ -2987,6 +3040,7 @@ export async function capturePage(opts: PageCaptureOptions): Promise<PageCapture
       return { png, title: facts.title, url: facts.url, text: facts.text, ...(quotes && { quotes }),
         ...(facts.background && { background: facts.background }),
         ...(facts.postLinks.length && { postLinks: facts.postLinks }), ...(page.stillLoading && { stillLoading: page.stillLoading }),
+        ...(blank && { blank }), ...(missingPictures.length && { missingPictures }),
         width: drawn?.width ?? Math.round(opts.width * used), height: drawn?.height ?? Math.round(height * used),
         cssWidth: opts.width, scale: used, ...(facts.typography && { typography: facts.typography }), headings };
     }).catch((error: Error) => { throw /the graphic's page/i.test(error.message) ? new Error(error.message.replace(/(the) graphic's page/gi, "$1 page")) : error; });

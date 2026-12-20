@@ -503,7 +503,10 @@ export function createProposePipeline(deps: ProposePipelineDeps) {
     // A follow-up can refine our own move. Leave observations of other shots alone.
     if (change.state === "approved" && !notApplied) {
       for (const read of req.framingReads ?? []) session.sawPictures(change.toVersion, read.times, asked);
-      if (made) session.forgetMoved(before, made);
+      if (made) {
+        session.forgetMoved(before, made);
+        session.savedOver(change.fromVersion, change.toVersion);
+      }
     }
     // The engine says each one it moved. A cut it put where it was meant to go is no news.
     onWholeFrames.push(...(placed ?? []).filter(({ removed: [start, end] }) => !body.ops?.some(op =>
