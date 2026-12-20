@@ -11824,11 +11824,12 @@ it("keeps the column of edits, and no \u201cNothing waits on you.\u201d, for a k
   // Nothing is counted: only calls and flagged edits are.
   expect(says()).toEqual([false, ["captions"], true, undefined, "0"]);
   expect(buttonIn(container.querySelector('.unit[data-run="task_fix"]')!, "Resume")?.textContent).toBe("Resume");
-  // Picked up again, the edit moves immediately to Working while Needs review shows "Nothing waits on you.".
+  // Picked up again, the edit moves immediately to Working while Needs review stays blank.
   await onTestClock(async wait => {
     await event(d => ({ ...d, tasks: d.tasks.map(t => t.id === "task_fix" ? { ...t, state: "running" as const, finishedAt: undefined } : t) }));
     await wait(0);
-    expect(says()).toEqual([false, [], false, "Nothing waits on you.", "0"]);
+    expect(says()).toEqual([false, [], false, undefined, "0"]);
+    expect(forYou().textContent).toBe("");
     expect(columnRows("Working").map(columnWords)).toEqual(["captions"]);
   });
   localStorage.clear();

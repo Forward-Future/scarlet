@@ -197,3 +197,39 @@ it("renders completed snapshots cleanly in the unified 2-column layout with fall
   expect(backdrop.textContent).toContain("That’s everything for now");
   expect(backdrop.querySelector(".rr-rail-foot .rr-sec:last-child")?.textContent).toBe("Done3");
 });
+
+it("leaves Needs review blank while remembered work is running and keeps the empty-project line when idle", async () => {
+  const { conversationRows: _dropConv, ...base } = fullSnapshot;
+  for (const doneCount of [0, 3]) {
+    await act(async () => root.render(
+      <MemoryRouter>
+        <RemoteReconnectView
+          deviceId={DEVICE}
+          deviceName="Mac Studio"
+          projectId="prj_remote"
+          status="reconnecting"
+          snapshot={{ ...base, needsCount: 0, needsRows: [], workingCount: 1, doneCount }}
+        />
+      </MemoryRouter>,
+    ));
+    const backdrop = host.querySelector(".remote-reconnect-backdrop")!;
+    expect(backdrop.querySelector(".rr-sec.is-heading")?.textContent).toBe("Needs review0");
+    expect(backdrop.querySelector(".rr-empty, .rr-edits-end")).toBeNull();
+    expect(backdrop.textContent).not.toContain("Nothing waits on you.");
+    expect(backdrop.textContent).not.toContain("Edits Scarlet makes show up here.");
+    expect(backdrop.textContent).not.toContain("That’s everything for now");
+  }
+
+  await act(async () => root.render(
+    <MemoryRouter>
+      <RemoteReconnectView
+        deviceId={DEVICE}
+        deviceName="Mac Studio"
+        projectId="prj_remote"
+        status="reconnecting"
+        snapshot={{ ...base, needsCount: 0, needsRows: [], workingCount: 0, doneCount: 0 }}
+      />
+    </MemoryRouter>,
+  ));
+  expect(host.querySelector(".remote-reconnect-backdrop .rr-empty")?.textContent).toBe("Edits Scarlet makes show up here.");
+});
