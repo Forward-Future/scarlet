@@ -466,7 +466,8 @@ export type PreviousRenderRevision = PreviousMix | "before-frame-placement" | "b
   | "before-video-colors" | "before-video-colors-other-renderer"
   | "before-clip-sound" | "before-clip-sound-other-renderer"
   | "before-held-end" | "before-held-end-other-renderer"
-  | "before-section-color" | "before-section-color-other-renderer" | "before-on-screen" | "before-on-screen-other-renderer";
+  | "before-section-color" | "before-section-color-other-renderer" | "before-on-screen" | "before-on-screen-other-renderer"
+  | "before-edge-room" | "before-edge-room-other-renderer";
 
 export function computeRenderContentKey(
   ctx: Ctx,
@@ -501,8 +502,10 @@ export function computeRenderContentKey(
     previousRevision === "before-trim-tail-other-renderer" || previousRevision === "before-graphic-hold-other-renderer" ||
     previousRevision === "before-video-colors-other-renderer" ||
     previousRevision === "before-clip-sound-other-renderer" || previousRevision === "before-held-end-other-renderer" ||
-    previousRevision === "before-section-color-other-renderer" || previousRevision === "before-on-screen-other-renderer";
-  const beforeOnScreen = (previousRevision !== undefined && previousRevision !== "other-renderer") || legacyTransitions;
+    previousRevision === "before-section-color-other-renderer" || previousRevision === "before-on-screen-other-renderer" ||
+    previousRevision === "before-edge-room-other-renderer";
+  const beforeEdgeRoom = (previousRevision !== undefined && previousRevision !== "other-renderer") || legacyTransitions;
+  const beforeOnScreen = beforeEdgeRoom && previousRevision !== "before-edge-room" && previousRevision !== "before-edge-room-other-renderer";
   const beforeSectionColor = beforeOnScreen && previousRevision !== "before-on-screen" && previousRevision !== "before-on-screen-other-renderer";
   const beforeHeldEnd = beforeSectionColor && previousRevision !== "before-section-color" && previousRevision !== "before-section-color-other-renderer";
   const beforeClipSound = beforeHeldEnd && previousRevision !== "before-held-end" && previousRevision !== "before-held-end-other-renderer";
@@ -539,6 +542,7 @@ export function computeRenderContentKey(
     previousHeldEnd: beforeHeldEnd || input.audioOnly,
     previousSectionColor: beforeSectionColor || input.audioOnly,
     previousOnScreen: beforeOnScreen || input.audioOnly,
+    previousEdgeRoom: beforeEdgeRoom || input.audioOnly,
     webmPacks,
     previousClipSound: beforeClipSound,
     previousColors: beforeColors || input.audioOnly,
