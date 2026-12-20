@@ -173,6 +173,7 @@ export interface StorageSize {
   bytes: number;
   files: number;
   estimated: boolean;
+  sharedBytes?: number;
   segmentBytes?: number;
   renderBytes?: number;
   proxyBytes?: number;

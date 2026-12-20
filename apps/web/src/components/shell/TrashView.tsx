@@ -8,7 +8,7 @@ import { desktop } from "../../lib/desktop";
 import { invalidateStorageScan } from "../../lib/storage";
 import { ComputerIcon } from "../ui/ComputerIcon";
 import { DotList, EmptyState, InlineError, Spinner } from "../ui/primitives";
-import { EmptyTrashDialog, formatTrashTotal, type EmptyTrashItem, type EmptyTrashSize } from "./EmptyTrashDialog";
+import { EmptyTrashDialog, ESTIMATED_HINT, formatTrashTotal, FREED_HINT, ORIGINAL_FILES_LABEL, trashSizeTitle, type EmptyTrashItem, type EmptyTrashSize } from "./EmptyTrashDialog";
 
 /** A project in the Trash, and the computer whose Trash it is in (none: this one). */
 export type TrashItem = TrashedProject & { device?: DeviceIdentity };
@@ -105,7 +105,11 @@ export function useTrash({ others = [], libraryCount = 0, active = false }: {
         if (stale) return;
         const next: Record<string, EmptyTrashSize> = {};
         for (const [id, size] of Object.entries(sizes)) {
-          next[id] = { bytes: size.bytes, estimated: size.estimated };
+          next[id] = {
+            bytes: size.bytes,
+            estimated: size.estimated,
+            ...(size.sharedBytes && { sharedBytes: size.sharedBytes }),
+          };
         }
         setLocalSizes(next);
       })
@@ -212,7 +216,12 @@ export function TrashView({
       <div className="library-trash-bar">
         <span className="library-trash-note">
           Projects stay in Trash for 30 days before permanent deletion · {plural(visibleItems.length, "project")}
-          {measuring && !total ? " · Calculating…" : total ? ` · ${total.label}` : ""}
+          {measuring && !total ? " · Calculating…" : total ? (
+            <>
+              {" · "}
+              <span title={total.estimated ? ESTIMATED_HINT : FREED_HINT}>{total.freedLabel}</span>
+            </>
+          ) : ""}
         </span>
         <button
           type="button"
@@ -247,8 +256,11 @@ export function TrashView({
                 </div>
               </div>
               {size !== undefined && (
-                <span className="trash-row-size">
-                  {size.estimated ? "≈ " : ""}{fmtBytes(size.bytes)}
+                <span className="trash-row-size" title={trashSizeTitle(size)}>
+                  <span>{size.estimated ? `Frees about ${fmtBytes(size.bytes)}` : `Frees ${fmtBytes(size.bytes)}`}</span>
+                  {!!size.sharedBytes && (
+                    <span className="trash-row-shared">{ORIGINAL_FILES_LABEL}</span>
+                  )}
                 </span>
               )}
               <button

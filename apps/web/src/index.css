@@ -849,8 +849,16 @@ details.all-media-project > .all-media-summary:hover { background: color-mix(in 
   white-space: nowrap;
 }
 .empty-trash-calc { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 400; color: var(--color-dim); }
+.empty-trash-shared-note {
+  margin: 4px 0 0;
+  font-size: 11.5px;
+  line-height: 16px;
+  color: var(--color-dim);
+  font-variant-numeric: tabular-nums;
+}
 .empty-trash-computers { display: grid; gap: 4px; }
-.empty-trash-summary-row + .empty-trash-computers { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--color-seam); }
+.empty-trash-summary-row + .empty-trash-computers,
+.empty-trash-shared-note + .empty-trash-computers { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--color-seam); }
 .empty-trash-computer-chip {
   display: flex;
   align-items: center;
@@ -975,10 +983,21 @@ details.all-media-project > .all-media-summary:hover { background: color-mix(in 
 .trash-row-meta .dot-list { align-items: center; }
 .trash-row-meta .dot-list > .dot-item { display: inline-flex; align-items: center; }
 .trash-row-size {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 1px;
   flex: none;
   font-size: 12px;
+  line-height: 16px;
   color: var(--color-muted);
   font-family: var(--font-time, inherit);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
+}
+.trash-row-shared {
+  font-size: 11px;
+  line-height: 15px;
+  font-weight: 400;
+  color: var(--color-dim);
 }
