@@ -14,7 +14,7 @@ import { resolveBranchHeader, resolveBranchProject } from "./branches.js";
 import { resolveTimeline } from "./timeline.js";
 import { runAttempts, runRoot } from "./runAttempts.js";
 import { runTaskIds } from "./watchReviewCheck.js";
-import { heardJoinKeys, listenWindows, type HeardStretch } from "./joinsHeard.js";
+import { heardJoins, listenWindows, type HeardStretch } from "./joinsHeard.js";
 
 /**
  * The staged cuts of a pass that leave their footage in as things stand, on its proposal's timeline: the editor's call
@@ -282,9 +282,9 @@ export async function readPassRepeats(ctx: Ctx, task: Task, request: z.output<ty
     // Every join this pass plays that the run hasn't heard the edit play: a transcript misses what an ear hears at a
     // join (a word cut off, a restart's first try left in), and a pass that never listened left 17 of them in a
     // 12-minute edit (2026-12-05). Only for a run that can hear, itself or through a model that listens for it.
-    const heardKeys = request.listenSeconds ? heardJoinKeys(heardStretches, versionOf) : undefined;
-    const notHeardAt = heardKeys ? check.played.filter(j => plays(j.at) && !heardKeys.has(j.key)).map(j => j.at) : [];
-    const notHeard = heardKeys && notHeardAt.length
+    const wasHeard = request.listenSeconds ? heardJoins(heardStretches, versionOf) : undefined;
+    const notHeardAt = wasHeard ? check.played.filter(j => plays(j.at) && !wasHeard(j.join)).map(j => j.at) : [];
+    const notHeard = wasHeard && notHeardAt.length
       ? { joins: notHeardAt.length, heard: check.played.length - notHeardAt.length, listen: listenWindows(notHeardAt, request.listenSeconds!, timelineDuration(tl)).slice(0, 12) }
       : undefined;
     const left = leftovers({ repeats, silences, shortPieces, quietPhrases, fragments, readBack, slips: [...slips, ...keptUnheard.map(s => ({ ...s, kept: true as const }))], pictures, joins });
@@ -294,7 +294,7 @@ export async function readPassRepeats(ctx: Ctx, task: Task, request: z.output<ty
     // the evals. It holds nothing open: a pass that says it is done is done (2026-11-21). What an earlier engine noted of
     // sending the pass back for a closing check goes on as it was; the window names such a check while it runs.
     saveTask(ctx, { ...owner, state: "running", repeatAudit: { version: tl.version, checkedAt: now(), remaining, unavailable, noFindings, returns: last?.returns ?? 0,
-      ...(left.length && { left }), ...(heardKeys && { notHeard: notHeardAt.length }),
+      ...(left.length && { left }), ...(wasHeard && { notHeard: notHeardAt.length }),
       ...(last?.totalReturns !== undefined && { totalReturns: last.totalReturns }), ...(last?.queuedAt && { queuedAt: last.queuedAt }) } });
     return { version: tl.version, ...(named !== tl.version && { readInsteadOf: named }), heard: check.repeats.length, staged: staged.length, remaining,
       // One offset pages the repeats, divided sentences, joins read back and picture findings together.

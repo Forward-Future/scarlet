@@ -15,7 +15,7 @@ import { linkedTranscript, transcriptLanguage } from "./transcriptReader.js";
 import { sharedDialogueDetector, wordsFromPages } from "./dialogueDetections.js";
 import { emissionStore, recordingWav, type RecordingAudio } from "./recordingAudio.js";
 import { readBackJoins } from "./editReadBack.js";
-import { joinKey } from "./joinsHeard.js";
+import { joinOf } from "./joinsHeard.js";
 import { getWaveform } from "./waveforms.js";
 
 interface Word extends TimeRange { text: string }
@@ -1001,7 +1001,7 @@ export async function auditDialogueAudio(ctx: Ctx, project: Project, tl: Timelin
   // Every join read here, where it plays and what meets there: what the run heard of the edit is set beside it.
   const played = pairs.flatMap(([a, b]) => {
     const ca = clipById(tl, a.clipId), cb = clipById(tl, b.clipId);
-    return ca && cb ? [{ at: round3(a.timelineEnd > b.timelineStart ? (a.timelineEnd + b.timelineStart) / 2 : b.timelineStart), key: joinKey(ca, cb) }] : [];
+    return ca && cb ? [{ at: round3(a.timelineEnd > b.timelineStart ? (a.timelineEnd + b.timelineStart) / 2 : b.timelineStart), join: joinOf(ca, cb) }] : [];
   });
   return { version: tl.version, repeats, silences, shortPieces, quietPhrases, fragments: dividedSentences(ctx, project, parts, cutToolJoins(ctx, project, tl), scans), unavailable, joins,
     unheardJoins: [...unheard.values()], readBack: readBack.joins, unreadPlayback: readBack.unread, played };
