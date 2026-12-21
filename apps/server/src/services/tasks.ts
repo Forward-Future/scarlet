@@ -379,8 +379,8 @@ export function appendTaskEvent(ctx: Ctx, task: Task, ev: TaskEvent): { task: Ta
   } else if (ev.type === "log" && ev.data?.kind === "init" && typeof ev.data.sessionId === "string" && ev.data.sessionId && harnessResumes(task.agent)) {
     // The CLI session this run works in. A run cut short when Scarlet quits carries on in it.
     if (next.session?.id !== ev.data.sessionId) next = { ...next, session: { agent: task.agent, id: ev.data.sessionId } };
-    // It opened with the word that its hand-offs had ended.
-    if (next.endedHandOffs) next = { ...next, endedHandOffs: undefined };
+    // It opened with the word that its hand-offs had ended. Until then the host that stopped keeps the session's files.
+    if (next.endedHandOffs) next = { ...next, endedHandOffs: undefined, sessionCarriesOn: undefined };
   }
   // The step it takes (running, waiting for the editor, queued again) is logged once, where it is saved. What was asked
   // and what was answered stay out of the log.
@@ -527,14 +527,19 @@ export function completeTask(ctx: Ctx, task: Task, body: CompleteTaskRequest, de
   // saving edits. Finishing now would cancel it and run final review against an incomplete version.
   if (body.state === "done" && isProjectEditTask(task)) {
     const active = openChecks(ctx, task, "hand_off");
-    if (active.length) {
-      const pendingHandOffs = { ids: active.map(run => run.id), summary: body.summary, promptSuggestion };
-      // The host keeps the CLI session: the model that asked for the work hears how it ended there (`settleHandOffs`).
-      const session = !harnessResumes(task.agent) ? undefined
-        : task.session ?? (body.sessionId ? { agent: task.agent, id: body.sessionId } : undefined);
-      return saveTask(ctx, { ...task, state: "running", hostId: null, pendingHandOffs, session, sessionCarriesOn: !!session || undefined,
+    // The host keeps the CLI session: the model that asked for the work hears how it ended there (`settleHandOffs`).
+    const session = !harnessResumes(task.agent) ? undefined
+      : task.session ?? (body.sessionId ? { agent: task.agent, id: body.sessionId } : undefined);
+    // One can end, or fail, while the model is busy with the rest. Told not to ask after it, the model hasn't heard.
+    const unheard = session ? unheardHandOffs(ctx, task) : [];
+    if (active.length || unheard.length) {
+      const pendingHandOffs = { ids: [...unheard, ...active].map(run => run.id), summary: body.summary, promptSuggestion };
+      const parked = saveTask(ctx, { ...task, state: "running", hostId: null, pendingHandOffs, session, sessionCarriesOn: !!session || undefined,
         ...(!session && { sessionWorkspaceId: undefined }),
         changeIds: [...new Set([...task.changeIds, ...(body.changeIds ?? [])])] });
+      if (active.length) return parked;
+      settleHandOffs(ctx, parked);
+      return ctx.repos.tasks.get(task.id)!;
     }
   }
   // A host can finish after an unsuccessful save. Keep the actual passage and the editor's answer
@@ -612,6 +617,7 @@ export function completeTask(ctx: Ctx, task: Task, body: CompleteTaskRequest, de
     questionAt: undefined,
     questionChoices: undefined,
     endedHandOffs: undefined,
+    sessionCarriesOn: undefined,
     finishedAt,
     sessionWarmUntil: keepWarm ? new Date(Date.parse(finishedAt) + WARM_SESSION_TTL_MS).toISOString() : undefined,
     ...(keepWarm ? { sessionWorkspaceId: task.sessionWorkspaceId ?? runRoot(task) } : {}),
@@ -705,7 +711,8 @@ export function completeTask(ctx: Ctx, task: Task, body: CompleteTaskRequest, de
     link: reviewItemPath(saved.projectId, saved.id),
   });
   finishHandOffParent(ctx, saved);
-  return saved;
+  // Its request may have been told of it just now.
+  return isHandOff(saved) ? ctx.repos.tasks.get(saved.id)! : saved;
 }
 
 /**
@@ -722,9 +729,11 @@ export function settleHandOffs(ctx: Ctx, parent: Task): void {
   });
   // A queued run may be waiting for a slot or a reconnect. Its normal recovery and cancellation rules still apply.
   if (children.some(c => c && !FINISHED_TASK.has(c.state))) return;
-  if (parent.session) {
+  for (const child of children) if (child) handOffHeard(ctx, child);
+  // A request that paused editing itself goes on through the pause, but wouldn't start again until the editor resumes.
+  if (parent.session && !ctx.repos.projects.header(parent.projectId)?.editingPaused) {
     const queued = saveTask(ctx, { ...recordWorkThrough(parent, now()), state: "queued", hostId: null, pendingHandOffs: undefined,
-      endedHandOffs: pending.ids, sessionCarriesOn: undefined, summary: pending.summary ?? parent.summary });
+      endedHandOffs: pending.ids, summary: pending.summary ?? parent.summary });
     ctx.log(`[hand-off] ${parent.id} carries on: ${children.map((c, i) => `${c?.id ?? pending.ids[i]} ${c?.state ?? "gone"}`).join(", ")}`);
     ctx.bus.taskQueued({ taskId: queued.id, projectId: queued.projectId });
     return;
@@ -733,6 +742,17 @@ export function settleHandOffs(ctx: Ctx, parent: Task): void {
   completeTask(ctx, { ...parent, pendingHandOffs: undefined }, incomplete
     ? { state: "failed", interrupted: true, error: "A delegated edit couldn’t finish. Your saved edits are still here. Resume to finish." }
     : { state: "done", summary: pending.summary }, pending.promptSuggestion);
+}
+
+/** The hand-offs of a request that have ended without its model hearing how. */
+function unheardHandOffs(ctx: Ctx, task: Task): Task[] {
+  return ctx.repos.tasks.select("project_id = ? AND kind = 'hand_off' AND json_extract(json, '$.context.checksTaskId') = ?", [task.projectId, task.id], "created_at, rowid")
+    .filter(run => FINISHED_TASK.has(run.state) && !run.retryTaskId && !run.resultHeard);
+}
+
+/** Its request's model is told how a hand-off ended: it isn't told again. */
+export function handOffHeard(ctx: Ctx, run: Task): void {
+  if (!run.resultHeard) saveTask(ctx, { ...run, resultHeard: true });
 }
 
 function finishHandOffParent(ctx: Ctx, task: Task) {

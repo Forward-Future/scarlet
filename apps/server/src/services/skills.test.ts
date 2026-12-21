@@ -521,10 +521,12 @@ describe("the skills Scarlet comes with", () => {
     const captions = createTask(ctx, { ...base, kind: "edit", instruction: "/add-captions", context: { skillIds: [named("add-captions").id] } });
     expect(unread(captions)).toContain("my-titles");
     // The chosen guide to the dialogue is the one that is followed: another for the same work isn't sent for.
-    createSkill(ctx, editor, { name: "my-pace", content: "---\nname: my-pace\ndescription: Mine.\nread-before: dialogue_scan, dialogue_apply_cuts, splitJoin\n---\nLeave a quarter second.", scope: "team" });
+    createSkill(ctx, editor, { name: "my-pace", content: "---\nname: my-pace\ndescription: Mine.\nread-before: dialogue_scan, dialogue_apply_cuts\n---\nLeave a quarter second.", scope: "team" });
     const pass = createTask(ctx, { ...base, kind: "edit", instruction: "/dialogue-pass", context: { skillIds: [named("dialogue-pass").id] } });
     expect(unreadGuides(ctx, pass).filter(guide => guide.before.some(work => work.startsWith("dialogue")))).toEqual([]);
-    expect(unreadGuides(ctx, pass).find(guide => guide.name === "my-pace")?.before).toEqual(["splitjoin"]);
+    // One that shares a tool with it and is for other work besides stays listed.
+    const graphics = createTask(ctx, { ...base, kind: "edit", instruction: "/motion-graphics", context: { skillIds: [named("motion-graphics").id] } });
+    expect(unread(graphics)).toContain("b-roll");
     // House rules of the editor's own are in an open request's prompt already.
     expect(unread(plain)).not.toContain("my-titles");
     expect(unread(plain)).not.toContain("color-match");

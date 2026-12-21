@@ -362,6 +362,8 @@ export const Task = z.object({
   pendingHandOffs: z.object({ ids: z.array(Id).min(1), summary: z.string().optional(), promptSuggestion: PromptSuggestion.optional() }).optional(),
   /** Those delegated edits have ended, and the editor's model hasn't heard it yet: its session carries on with that. */
   endedHandOffs: z.array(Id).min(1).optional(),
+  /** This hand-off has ended, and the model that asked for it was told how. */
+  resultHeard: z.boolean().optional(),
   /** Change(s) produced. */
   changeIds: z.array(Id).default([]),
   /** Median running time of recent comparable completed requests, when available. */

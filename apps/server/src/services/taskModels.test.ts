@@ -359,6 +359,54 @@ it("wakes the request to do the rest itself when the work it handed off failed",
   expect(await handOff(ctx, claude.id, { handoffId: run.id }, 0)).toMatchObject({ state: "failed", error: "Render failed." });
 });
 
+it.each(["failed", "done"] as const)("tells the request about work that was %s while it was still busy, once", async state => {
+  const { host, claude, run } = await handOffWithLook();
+  ctx.repos.tasks.put({ ...ctx.repos.tasks.get(claude.id)!, session: { agent: "claude", id: "lead" } });
+  completeTask(ctx, ctx.repos.tasks.get(run.id)!, state === "failed" ? { state, error: "Render failed." } : { state, summary: "Added the title. The logo is missing." });
+  const ended = finishRun(ctx, ctx.repos.tasks.get(claude.id)!, { state: "done", summary: "Titles are on their way.", sessionId: "lead" });
+  // The host keeps the session's files: the request goes on in it.
+  expect(ended).toMatchObject({ state: "queued", hostId: null, endedHandOffs: [run.id], sessionCarriesOn: true });
+  const again = claimTask(ctx, host, claude.id)!;
+  expect(taskPrompt(ctx, again)).toMatchObject({ resumeSession: "lead", instruction: expect.stringContaining(`handoffId ${run.id}`) });
+  appendTaskEvent(ctx, again, { type: "log", text: "Session", data: { kind: "init", sessionId: "lead" } });
+  expect(ctx.repos.tasks.get(claude.id)?.sessionCarriesOn).toBeUndefined();
+  // It was told, whether or not it asked for more.
+  expect(finishRun(ctx, ctx.repos.tasks.get(claude.id)!, { state: "done", summary: "Titles are in." })).toMatchObject({ state: "done", summary: "Titles are in." });
+});
+
+it("doesn't wake a request for work whose ending it already asked after", async () => {
+  const { claude, run } = await handOffWithLook();
+  ctx.repos.tasks.put({ ...ctx.repos.tasks.get(claude.id)!, session: { agent: "claude", id: "lead" } });
+  completeTask(ctx, ctx.repos.tasks.get(run.id)!, { state: "failed", error: "Render failed." });
+  expect(await handOff(ctx, claude.id, { handoffId: run.id }, 0)).toMatchObject({ state: "failed" });
+  expect(finishRun(ctx, ctx.repos.tasks.get(claude.id)!, { state: "done", summary: "Made the titles myself." })).toMatchObject({ state: "done" });
+});
+
+it("names every hand-off it hasn't heard of when the last one ends", async () => {
+  const { host, claude, run } = await handOffWithLook();
+  ctx.repos.tasks.put({ ...ctx.repos.tasks.get(claude.id)!, session: { agent: "claude", id: "lead" } });
+  const second = await handOff(ctx, claude.id, { type: "Motion graphics", brief: "Add an end card" }, 0) as { handoffId: string };
+  completeTask(ctx, ctx.repos.tasks.get(run.id)!, { state: "failed", error: "Render failed." });
+  finishRun(ctx, ctx.repos.tasks.get(claude.id)!, { state: "done", summary: "Under way.", sessionId: "lead" });
+  completeTask(ctx, claimTask(ctx, host, second.handoffId)!, { state: "done", summary: "Added it." });
+  expect(ctx.repos.tasks.get(claude.id)).toMatchObject({ state: "queued", endedHandOffs: [run.id, second.handoffId] });
+});
+
+it("tells a request that work it handed off was stopped with it when editing was paused", async () => {
+  const { claude, run } = await stoppedToWait();
+  holdProjectEditing(ctx, claude.projectId);
+  const next = ctx.repos.tasks.get(ctx.repos.tasks.get(claude.id)!.retryTaskId!)!;
+  expect(ctx.repos.tasks.get(run.id)?.state).toBe("cancelled");
+  expect(taskPrompt(ctx, next).instruction).toContain(`Ended since: Motion graphics (handoffId ${run.id})`);
+});
+
+it("finishes a request that paused editing itself rather than leave it in the paused line", async () => {
+  const { claude, run } = await stoppedToWait();
+  holdProjectEditing(ctx, claude.projectId, { exceptTaskId: claude.id });
+  completeTask(ctx, ctx.repos.tasks.get(run.id)!, { state: "done", summary: "Added the title." });
+  expect(ctx.repos.tasks.get(claude.id)).toMatchObject({ state: "done" });
+});
+
 it("still tells a woken request what ended when Scarlet restarts before it heard", async () => {
   const { host, claude, run } = await stoppedToWait();
   completeTask(ctx, ctx.repos.tasks.get(run.id)!, { state: "done", summary: "Added the title." });

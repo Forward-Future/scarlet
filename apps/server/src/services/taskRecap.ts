@@ -11,8 +11,9 @@ import { CONVERSATION_FULL, taskFailureReason } from "../telemetry/failureReason
 /** The change row can be durable even if its id hasn't yet been copied onto the task. */
 export function savedChanges(ctx: Ctx, tasks: Task[]) {
   return ctx.repos.changes.select(`project_id = ? AND
-    (json_extract(json, '$.taskId') IN (SELECT value FROM json_each(?)) OR id IN (SELECT value FROM json_each(?)))`,
-    [tasks[0]!.projectId, JSON.stringify(tasks.map(t => t.id)), JSON.stringify(tasks.flatMap(t => t.changeIds))], "created_at, rowid");
+    (json_extract(json, '$.taskId') IN (SELECT value FROM json_each(?)) OR json_extract(json, '$.handedOff.taskId') IN (SELECT value FROM json_each(?))
+      OR id IN (SELECT value FROM json_each(?)))`,
+    [tasks[0]!.projectId, ...Array<string>(2).fill(JSON.stringify(tasks.map(t => t.id))), JSON.stringify(tasks.flatMap(t => t.changeIds))], "created_at, rowid");
 }
 
 /**
@@ -104,14 +105,13 @@ function sessionLacks(ctx: Ctx, attempts: Task[]): string[] {
 
 const named = (run: Task) => `${run.context.handOff?.name ?? "the work"} (handoffId ${run.id})`;
 
-/** The hand-offs still at work for a run as its next attempt starts, and those that ended after the last one stopped. */
+/** The hand-offs still at work for a run as its next attempt starts, and those that ended without its model hearing how. */
 function handOffsUnderWay(ctx: Ctx, attempts: Task[]): string[] {
   const ids = runAttemptIds(attempts[0]!.projectId, runRoot(attempts[0]!));
-  const stopped = attempts.at(-1)!.finishedAt;
   const runs = ctx.repos.tasks.select(`project_id = ? AND kind = 'hand_off' AND json_extract(json, '$.context.checksTaskId') IN (${ids.sql})`,
     [attempts[0]!.projectId, ...ids.params], "created_at, rowid").filter(run => !run.retryTaskId);
   const working = runs.filter(run => !FINISHED_TASK.has(run.state));
-  const ended = runs.filter(run => FINISHED_TASK.has(run.state) && stopped && run.finishedAt && run.finishedAt > stopped);
+  const ended = runs.filter(run => FINISHED_TASK.has(run.state) && !run.resultHeard);
   return [
     ...(working.length ? [`Still at work on what you handed off: ${working.map(named).join(", ")}. Don't start it again.`] : []),
     ...(ended.length ? [`Ended since: ${ended.map(named).join(", ")}. Call \`hand_off\` with the handoffId for what it saved and said.`] : []),
