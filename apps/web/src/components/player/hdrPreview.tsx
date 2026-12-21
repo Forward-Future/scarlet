@@ -8,12 +8,19 @@ import { usePlaybackCache } from "./usePlaybackCache";
 type Transfer = "hlg" | "pq";
 type Fallback = "slow" | "error";
 const preference = "scarlet.sdrPreview";
-const useSdr = create<boolean>(() => {
+export const useSdrPreview = create<boolean>(() => {
   try { return localStorage.getItem(preference) === "true"; } catch { return false; }
 });
 // Why the HDR preview gave way to SDR, kept for the session: each new version of the edit would only fail or stutter
 // again. Kept per project, file, render settings and transfer, so other footage and changed settings try HDR afresh.
 const useFallbacks = create<Partial<Record<string, Fallback>>>(() => ({}));
+
+export function setSdrPreview(sdr: boolean) {
+  // Returning to automatic playback gives footage that previously stuttered a fresh try.
+  if (!sdr) useFallbacks.setState({}, true);
+  useSdrPreview.setState(sdr, true);
+  try { localStorage.setItem(preference, String(sdr)); } catch { /* Session only. */ }
+}
 
 export function timelineHdr(media: MediaAsset[], timeline?: Timeline | null, range?: TimeRange): Transfer | undefined {
   if (!timeline) return;
@@ -77,7 +84,7 @@ export function useMonitorCache(project: Project, media: MediaAsset[], timeline:
   const height = source?.height || previewPixelHeight(settings);
   const width = source?.width || 2 * Math.round(settings.width * height / settings.height / 2);
   const supported = useHdrSupport(transfer, width, height, source?.fps || settings.fps);
-  const sdr = useSdr();
+  const sdr = useSdrPreview();
   const key = JSON.stringify([project.id, source?.id, settingsRevision, transfer]);
   const fallback = useFallbacks(s => s[key]);
   const fail = useCallback((reason: Fallback) => useFallbacks.setState({ [key]: reason }), [key]);
@@ -92,28 +99,6 @@ export function useMonitorCache(project: Project, media: MediaAsset[], timeline:
   useEffect(() => {
     if (enabled && cache?.state === "failed") fail("error");
   }, [enabled, cache?.state, fail]);
-  const toggle = () => {
-    useFallbacks.setState({ [key]: undefined });
-    useSdr.setState(enabled, true);
-    try { localStorage.setItem(preference, String(enabled)); } catch { /* Session only. */ }
-  };
-  const hdr = transfer ? { enabled, url: original ?? (enabled ? cache?.url : undefined), fallback, fail,
-    toggle: available ? toggle : undefined } : undefined;
+  const hdr = transfer ? { enabled, url: original ?? (enabled ? cache?.url : undefined), fallback, fail } : undefined;
   return { ...result, ...(hdr && { hdr }) };
-}
-
-export function PreviewRange({ hdr, showing, comparison }: {
-  hdr: ReturnType<typeof useMonitorCache>["hdr"]; showing: boolean; comparison: boolean;
-}) {
-  if (!hdr) return null;
-  const toggle = comparison ? undefined : hdr.toggle;
-  const title = comparison ? "This comparison uses an SDR preview."
-    : !toggle ? "HDR footage shown in SDR. HDR playback is unavailable here."
-    : showing ? "HDR preview. Switch to SDR for smoother playback."
-    : hdr.fallback ? (hdr.fallback === "slow" ? "Switched to SDR for smoother playback." : "HDR preview unavailable.") + " Try HDR again."
-    : hdr.enabled ? "Showing SDR while the HDR preview loads. Keep using SDR."
-    : "SDR preview. Switch to automatic HDR.";
-  const label = showing ? "HDR" : "SDR";
-  return toggle ? <button type="button" className="preview-range" title={title} aria-label={title} onClick={toggle}>{label}</button>
-    : <span className="preview-range" title={title} aria-label={title}>{label}</span>;
 }

@@ -10,6 +10,8 @@ Settings → Advanced → **Rendering engine** sits between **Transcription lang
 
 On Mac, Settings → Advanced → **Faster HDR exports** sits below **Hardware acceleration** (2026-12-14). It starts off. It lets Original quality use this Mac’s video encoder for HDR, with software as a fallback. Turning off Hardware acceleration disables the switch and remembers the choice. On Apple silicon with the Scarlet rendering engine chosen, Scarlet draws supported HDR previews on the graphics chip and, with Faster HDR exports on, supported Original quality HDR exports. Scarlet manages background work and memory automatically.
 
+Settings → Advanced → **Always preview in SDR** (2026-12-20) keeps previews on this computer in SDR and leaves exports alone. The switch starts off, so Scarlet uses HDR when supported and falls back to SDR if playback fails or stutters. It keeps the choice previously made in the player.
+
 Settings → Advanced → Alpha features includes **Project tabs and grid** (2026-12-10). It starts off. This computer’s choice applies to the window even when the project is on a linked computer.
 
 Search settings sits under the Settings title in the sidebar. ⌘F on Mac or Ctrl+F focuses it. As the editor types, matches and their sections take the place of the section list. A click or ↑/↓ and Enter opens the section and briefly outlines the match. Esc clears the search and restores the list without leaving Settings.

@@ -34,7 +34,7 @@ import { MonitorPlayback, PlayerTime } from "../components/player/MonitorPlaybac
 import { MonitorLoadOverlay } from "../components/player/MonitorLoadOverlay";
 import { useReturnPicture } from "../components/player/useMonitorPicture";
 import { useCutAudio } from "../components/player/useCutAudio";
-import { PreviewRange, timelineHdr, useMonitorCache } from "../components/player/hdrPreview";
+import { timelineHdr, useMonitorCache } from "../components/player/hdrPreview";
 import { CutStream } from "../components/player/CutStream";
 import { Player } from "../components/player/Player";
 import { cutFrameUrl, firstVideoPoster, interactiveFrameUrl, scrubFrameUrl } from "../components/review/thumbs";
@@ -1172,7 +1172,6 @@ export function CutPreview({ threadView, workingCache, draftVersion, draft, draf
           </MonitorPlayback>}
           {reviewing && wideMonitor && <div className="player-review-host" ref={setReviewHost} />}
           {hasPreview && <div className="monitor-controls">
-            <PreviewRange hdr={hdr} showing={showingHdr} comparison={comparisonPreview} />
             <MuteButton />
             <PlaybackSpeed playable={playable} />
             {expanded && returnToGrid && <button type="button" className="btn-icon" aria-label="Back to grid" title="Back to grid"
