@@ -79,7 +79,7 @@
   [data-workspace] .simple-rail :is(.review-rail-list, .review-sec-body) { padding-right: 0; }
 }
 [data-workspace] .review-rail :is(.review-rail-list, .simple-edits) { row-gap: 2px; }
-[data-workspace] .simple-rail .review-sec-body > .conversation-row + * { margin-top: 2px; }
+[data-workspace] .simple-rail .review-sec-body > :is(.conversation-row, .conversation-item) + * { margin-top: 2px; }
 [data-workspace] .review-rail .conversation-row,
 [data-workspace] .review-rail .simple-pass-list.simple-edits > li > button.with-poster {
   min-height: 55px;
@@ -90,7 +90,7 @@
   line-height: 20px;
   color: #e5e5e7;
 }
-[data-workspace] .review-rail .conversation-row,
+[data-workspace] .review-rail .conversation-row:not(.is-reviewable),
 [data-workspace] .review-rail .simple-pass-list.simple-edits > li:not(:has(> .edit-conversation)) > button.with-poster { padding-right: 7px; }
 [data-workspace] .review-rail .review-poster { width: 66px; height: 37px; border-radius: 5px; }
 [data-workspace] .review-rail .with-poster .simple-edit-words,
@@ -99,14 +99,15 @@
   line-height: 19px;
   font-size: 13px;
 }
-[data-workspace] .review-rail .simple-pass-list.simple-edits > li > button.with-poster.is-on {
+[data-workspace] .review-rail .simple-pass-list.simple-edits > li > button.with-poster.is-on,
+[data-workspace] .review-rail button.conversation-row.is-reviewable.is-on {
   position: relative;
   background: #2b2b2e;
   color: var(--color-fg);
   font-weight: 600;
   box-shadow: none;
 }
-[data-workspace] .review-rail button.with-poster.is-on::before {
+[data-workspace] .review-rail :is(button.with-poster, button.conversation-row.is-reviewable).is-on::before {
   content: "";
   position: absolute;
   inset: 11px auto 11px 0;

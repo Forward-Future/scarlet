@@ -913,6 +913,10 @@ describe("the workspace and its column of edits", () => {
     expect(row.querySelector(".is-need")).toBeNull();
     await act(async () => row.click());
     expect(row.textContent).toContain("7:30 · Replied");
+    expect(container.querySelector(".edit-card.is-reply")).not.toBeNull();
+    expect(panel.hidden).toBe(true);
+    await act(async () => container.querySelector<HTMLButtonElement>(".conversation-item .conversation-chat button")!.click());
+    expect(panel.hidden).toBe(false);
     expect(panel.querySelector(".composer-ask-text")).toBeNull();
     expect(panel.querySelector(".composer-destination")?.textContent).toContain(question.context.message);
     const order = () => [...panel.querySelectorAll(".unit[data-run]")].map(el => el.getAttribute("data-run"));
@@ -947,7 +951,13 @@ describe("the workspace and its column of edits", () => {
     const follow = task("follow", 4, "Add them", { summary: "Added all three." });
     const row = ".review-rail-list .conversation-row";
     const panel = "#conversation-panel";
-    const click = (selector: string) => act(async () => container.querySelector<HTMLButtonElement>(selector)!.click());
+    const click = (selector: string) => act(async () => {
+      const target = selector === row
+        ? container.querySelector<HTMLButtonElement>(".review-rail-list .conversation-item .conversation-chat button")
+          ?? container.querySelector<HTMLButtonElement>(row)
+        : container.querySelector<HTMLButtonElement>(selector);
+      target!.click();
+    });
     const type = (text: string) => act(async () => useUiStore.getState().setAgentDraft(text));
     const oldHosts = useHostsStore.getState();
     afterEach(() => { useHostsStore.setState(oldHosts, true); });
@@ -1677,6 +1687,7 @@ describe("the workspace and its column of edits", () => {
       await act(async () => { button!.click(); });
     };
     const review = ".review-rail-list .conversation-row";
+    const reviewChat = ".review-rail-list .conversation-item .conversation-chat button";
     const edits = () => container.querySelector<HTMLElement>("#simple-review-rail")!;
     const panel = () => container.querySelector<HTMLElement>("#conversation-panel")!;
     const type = async (text: string) => { await act(async () => useUiStore.getState().setAgentDraft(text)); };
@@ -1694,32 +1705,47 @@ describe("the workspace and its column of edits", () => {
       expect(heading.classList.contains("is-none")).toBe(false);
       expect(heading.querySelector("button, svg")).toBeNull();
       await type("An unfinished new request");
+      // Clicking the reply row opens its review card under the video, matching other edits.
       await click(review);
+      expect(panel().hidden).toBe(true);
+      expect(edits().hidden).toBe(false);
+      expect(container.querySelector(".edit-card.is-reply")?.textContent).toContain(first.summary);
+      expect(container.querySelector(review)?.textContent).toBe(question + "Replied");
+      expect(useUiStore.getState().agentDraft).toBe("An unfinished new request");
+      // Opening the conversation panel shows no Done button and no duplicate heading row.
+      await click(reviewChat);
       expect(panel().hidden).toBe(false);
       expect(panel().parentElement).toBe(edits().parentElement);
       expect(heading.closest("[hidden]")).toBe(edits());
       expect(edits().hidden).toBe(true);
+      expect(panel().querySelector(".conversation-heading")).toBeNull();
+      expect(panel().querySelector('[title="Move this conversation to Done"]')).toBeNull();
       expect(panel().textContent).toContain(first.summary);
-      expect(container.querySelector(review)?.textContent).toBe(question + "Replied");
       expect(container.querySelectorAll(".composer-input textarea").length).toBe(1);
       await type(next.instruction);
       await act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", cancelable: true })); });
       expect(panel().hidden).toBe(true);
       expect(edits().hidden).toBe(false);
-      expect(document.activeElement).toBe(container.querySelector(review));
+      expect(document.activeElement).toBe(container.querySelector(reviewChat));
       expect(useUiStore.getState().agentDraft).toBe("An unfinished new request");
-      await click(review);
+      // Reply on the card reopens the conversation with its saved draft.
+      await click('.edit-card.is-reply [data-log-control="revise-edit"]');
+      expect(panel().hidden).toBe(false);
       expect(useUiStore.getState().agentDraft).toBe(next.instruction);
-      await click('[title="Move this conversation to Done"]');
+      await click('.simple-header [aria-label="Back to Edits"]');
+      // Done on the review card moves the reply out of Needs review into Done.
+      await click('.edit-card.is-reply [data-log-control="mark-done"]');
+      expect(container.querySelector(".edit-card.is-reply")).toBeNull();
       expect(edits().hidden).toBe(false);
       expect(container.querySelector(review)).toBeNull();
       expect(heading.classList.contains("is-none")).toBe(true);
       expect(heading.closest("[hidden]")).toBeNull();
       expect([...container.querySelectorAll(".review-sec .review-sec-num")].map(el => el.textContent)).toEqual(["0", "0", "1"]);
-      // Its row went to Done, so the keyboard waits there rather than on nothing.
-      expect(document.activeElement).toBe(edits().querySelector(".review-rail-foot .review-sec:last-of-type"));
       await click(".review-rail-foot .review-sec:last-of-type");
       await click(".review-sec-body[aria-label=Done] .conversation-row");
+      expect(container.querySelector('.edit-card.is-reply [data-log-control="mark-done"]')).toBeNull();
+      expect(container.querySelector(".edit-card.is-reply .edit-card-kept")?.textContent).toBe("Done");
+      await click(".review-sec-body[aria-label=Done] .conversation-chat button");
       expect(edits().hidden).toBe(true);
       await click("#conversation-panel .composer-send");
       expect(create).toHaveBeenCalledWith(PRJ, expect.objectContaining({
@@ -1749,7 +1775,7 @@ describe("the workspace and its column of edits", () => {
       expect(container.querySelector(review + " .is-need")).toBeNull();
       expect(panel().hidden).toBe(true);
       expect(useUiStore.getState().agentDraft).toBe("An unfinished new request");
-      await click(review);
+      await click(reviewChat);
       expect(panel().textContent).toContain(first.summary);
       expect(panel().textContent).toContain(tasks[1].summary);
       expect(container.querySelector(review)?.textContent).toBe(question + "Replied");
@@ -3006,7 +3032,7 @@ describe("the workspace and its column of edits", () => {
     await act(async () => useUiStore.getState().setAgentDraft("Shorten this cut"));
     const target = useUiStore.getState().agentContext;
     expect(target).toHaveProperty("changeId");
-    await click(".conversation-row");
+    await click(".conversation-item .conversation-chat button");
     expect(useUiStore.getState().agentDraft).toBe("");
     expect(useUiStore.getState().agentContext).toBeNull();
     expect(container.querySelector(".edit-card")).toBeTruthy();
@@ -3020,7 +3046,7 @@ describe("the workspace and its column of edits", () => {
     expect(container.querySelector(".edit-card")).toBeTruthy();
     await click(".review-rail-list button.simple-edit");
     expect(useUiStore.getState().agentDraft).toBe("Shorten this cut");
-    await click(".conversation-row");
+    await click(".conversation-item .conversation-chat button");
     expect(useUiStore.getState().agentDraft).toBe("Can you give an example?");
   });
 
@@ -6440,8 +6466,8 @@ describe("the workspace and its column of edits", () => {
       expect((await pressOnActive(" ")).defaultPrevented).toBe(true);
       expect(toggle).toHaveBeenCalledTimes(1);
 
-      // Open the conversation, then leave with Esc (with keyboard mode active so the row wears the focus ring).
-      const row = container.querySelector<HTMLButtonElement>(".review-rail-list .conversation-row")!;
+      // Open the conversation via its chat icon, then leave with Esc (with keyboard mode active so the button wears the focus ring).
+      const row = container.querySelector<HTMLButtonElement>(".review-rail-list .conversation-chat button")!;
       await act(async () => { row.click(); });
       const panel = container.querySelector<HTMLElement>("#conversation-panel")!;
       expect(panel.hidden).toBe(false);
@@ -6687,12 +6713,71 @@ describe("the workspace and its column of edits", () => {
     expect(header().querySelector('[aria-label="Projects"]')).not.toBeNull();
     expect(header().querySelector('[aria-label="Back to Edits"]')).toBeNull();
 
-    // Replied conversation with Done: keeps the compact Done row without repeating the opening message as an h2.
+    // Replied conversation: clicking the row opens its review card with Done; opening chat shows no Done bar or duplicate heading.
     await act(async () => rows().find(r => r.textContent?.includes("Should I trim the intro?"))!.click());
-    const heading = container.querySelector<HTMLElement>("#conversation-panel .conversation-heading")!;
-    expect(heading).not.toBeNull();
-    expect(heading.querySelector("h2")).toBeNull();
-    expect(heading.querySelector<HTMLButtonElement>('[title="Move this conversation to Done"]')).not.toBeNull();
+    expect(container.querySelector('.edit-card.is-reply [data-log-control="mark-done"]')).not.toBeNull();
+    expect(container.querySelector<HTMLElement>("#conversation-panel")!.hidden).toBe(true);
+    await act(async () => container.querySelector<HTMLButtonElement>('.conversation-chat button[aria-label*="Should I trim the intro?"]')!.click());
+    expect(container.querySelector("#conversation-panel .conversation-heading")).toBeNull();
+    expect(container.querySelector('#conversation-panel [title="Move this conversation to Done"]')).toBeNull();
+  });
+
+  it("opens timed replies and stopped requests in a review card, seeks to the time, closes in Esc order, and advances on Done", async () => {
+    vi.spyOn(previews, "useCutFrame").mockImplementation(src => src);
+    const { data } = setupReview();
+    const timed = Task.parse({
+      id: "timed_reply", projectId: PRJ, kind: "edit", agent: "claude",
+      instruction: "0:04 missed a retake", createdBy: { type: "human", name: "Editor" },
+      context: { time: 4 }, state: "done", summary: "Already trimmed on the latest cut.",
+      createdAt: "2026-12-20T10:00:00.000Z", finishedAt: "2026-12-20T10:02:00.000Z",
+    });
+    const failed = Task.parse({
+      id: "failed_req", projectId: PRJ, kind: "edit", agent: "claude",
+      instruction: "Match the color", createdBy: { type: "human", name: "Editor" },
+      state: "failed", error: "Model timed out.",
+      createdAt: "2026-12-20T09:00:00.000Z", finishedAt: "2026-12-20T09:01:00.000Z",
+    });
+    useProjectStore.setState({ current: { ...data, tasks: [timed, failed], changes: [], notes: [] } });
+    const seek = vi.spyOn(player, "seek").mockImplementation(() => {});
+    const pause = vi.spyOn(player, "pause").mockImplementation(() => {});
+    await act(async () => root.render(<MemoryRouter><SimpleWorkspace /></MemoryRouter>));
+
+    // Timed reply shows a video thumbnail; untimed failed request keeps the speech-bubble icon with no img.
+    const timedItem = container.querySelector<HTMLElement>('[data-conversation-key="timed_reply"]')!;
+    const failedItem = container.querySelector<HTMLElement>('[data-conversation-key="failed_req"]')!;
+    expect(timedItem.querySelector(".review-poster img")?.getAttribute("src")).toBeTruthy();
+    expect(failedItem.querySelector(".review-poster img")).toBeNull();
+    expect(failedItem.querySelector(".review-poster-meta .is-need")?.textContent).toBe("Couldn’t finish");
+
+    await act(async () => timedItem.querySelector<HTMLButtonElement>(".conversation-row")!.click());
+    expect(seek).toHaveBeenCalledWith(4, true);
+    expect(timedItem.querySelector(".conversation-row")?.classList.contains("is-on")).toBe(true);
+    const card = () => container.querySelector<HTMLElement>(".edit-card.is-reply");
+    expect(card()?.textContent).toContain("0:04 missed a retake");
+    expect(card()?.textContent).toContain("0:04");
+    expect(card()?.textContent).toContain("Already trimmed on the latest cut.");
+
+    // Reply (R) opens the conversation; Esc closes the conversation first, then the card.
+    await act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "r", cancelable: true })); });
+    const panel = container.querySelector<HTMLElement>("#conversation-panel")!;
+    expect(panel.hidden).toBe(false);
+    expect(card()).not.toBeNull();
+    await act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", cancelable: true })); });
+    expect(panel.hidden).toBe(true);
+    expect(card()).not.toBeNull();
+    await act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", cancelable: true })); });
+    expect(card()).toBeNull();
+    expect(pause).toHaveBeenCalled();
+
+    // Reopen and press D to mark Done; advances to the failed request card, which also dismisses to Done.
+    await act(async () => timedItem.querySelector<HTMLButtonElement>(".conversation-row")!.click());
+    await act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "d", cancelable: true })); });
+    expect(card()?.textContent).toContain("Match the color");
+    expect(card()?.querySelector(".edit-card-reply-status")?.textContent).toBe("Couldn’t finish");
+    expect(card()?.textContent).toContain("Model timed out.");
+    await act(async () => card()!.querySelector<HTMLButtonElement>('[data-log-control="mark-done"]')!.click());
+    expect(card()).toBeNull();
+    expect([...container.querySelectorAll(".review-sec .review-sec-num")].map(el => el.textContent)).toEqual(["0", "0", "2"]);
   });
 
   it("keeps timestamps clickable across sent bubbles, replies, answered questions, quotes, and the follow-up box", async () => {
@@ -6711,9 +6796,8 @@ describe("the workspace and its column of edits", () => {
     ];
     useProjectStore.setState({ current: { ...data, tasks: [task], changes: [], notes: [], taskEvents: { [task.id]: events } } });
     await act(async () => root.render(<MemoryRouter><SimpleWorkspace /></MemoryRouter>));
-    const row = [...container.querySelectorAll<HTMLButtonElement>(".review-rail-list .conversation-row")]
-      .find(r => r.textContent?.includes("0:04 missed a retake"))!;
-    await act(async () => row.click());
+    const chatBtn = container.querySelector<HTMLButtonElement>('[data-conversation-key="task_ts"] .conversation-chat button')!;
+    await act(async () => chatBtn.click());
 
     const panel = container.querySelector<HTMLElement>("#conversation-panel")!;
     const seek = vi.spyOn(player, "seek");

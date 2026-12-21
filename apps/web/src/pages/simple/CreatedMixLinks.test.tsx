@@ -150,8 +150,13 @@ describe("created mix links in threads", () => {
 
     await act(async () => row().click());
 
+    const card = container.querySelector<HTMLElement>(".edit-card.is-reply")!;
+    expect(card).toBeTruthy();
+    expect(card.querySelector<HTMLButtonElement>('[data-log-control="reply-open-mix"]')).toBeTruthy();
+
+    await act(async () => container.querySelector<HTMLButtonElement>(".conversation-item .conversation-chat button")!.click());
     const panel = container.querySelector<HTMLElement>("#conversation-panel")!;
-    expect(panel).toBeTruthy();
+    expect(panel.hidden).toBe(false);
     const mixButton = panel.querySelector<HTMLButtonElement>('[data-log-control="reply-open-mix"]')!;
     expect(mixButton).toBeTruthy();
     expect(mixButton.textContent).toContain("Created a new mix");

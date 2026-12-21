@@ -6,12 +6,6 @@
   flex: 1; min-width: 0; margin: 0; font-size: 14px; font-weight: 500; letter-spacing: -.01em; color: var(--color-fg);
   overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
 }
-[data-workspace] .conversation-heading button {
-  flex: none; display: inline-flex; gap: 6px; align-items: center; border-radius: 6px; padding: 6px 8px;
-  color: var(--color-muted); font-size: 13px; white-space: nowrap;
-}
-[data-workspace] .conversation-heading button:hover { color: var(--color-fg); background: #303030; }
-[data-workspace] .conversation-heading .conversation-done { margin-left: auto; margin-right: -8px; }
 [data-workspace] .conversation-row,
 [data-workspace] .review-rail .simple-pass-list.simple-edits > li > button.with-poster {
   display: flex; align-items: center; width: 100%; gap: 12px; min-width: 0; min-height: 48px;
@@ -19,8 +13,18 @@
   line-height: 18px; font-weight: 500;
 }
 [data-workspace] .conversation-row:hover { background: #262626; }
-[data-workspace] .review-rail button.simple-edit.with-poster.is-on {
+[data-workspace] .review-rail .conversation-row.is-reviewable:focus-visible { outline-offset: -2px; }
+[data-workspace] .review-rail :is(button.simple-edit.with-poster, button.conversation-row.is-reviewable).is-on {
   background: #303030; box-shadow: inset 0 0 0 1px rgb(255 255 255 / 15%);
+}
+[data-workspace] .review-rail .conversation-item { position: relative; display: flex; align-items: center; min-width: 0; }
+[data-workspace] .review-rail .conversation-item > .conversation-row.is-reviewable { flex: 1; padding-right: 34px; }
+[data-workspace] .review-rail .conversation-item > .conversation-chat {
+  position: absolute; right: 0; top: 50%; transform: translateY(-50%);
+  opacity: 0; pointer-events: none;
+}
+[data-workspace] .review-rail .conversation-item:is(:hover, :has(:focus-visible)) > .conversation-chat {
+  opacity: 1; pointer-events: auto;
 }
 [data-workspace] .review-poster {
   display: grid; place-items: center; position: relative; width: 60px; height: 34px; flex: none;
@@ -188,7 +192,8 @@
   font-family: var(--font-time); font-variant-numeric: tabular-nums;
   overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
 }
-[data-workspace] .conversation-label small.is-need { color: var(--color-warn); }
+[data-workspace] .conversation-label small.is-need,
+[data-workspace] .conversation-item .review-poster-meta .is-need { color: var(--color-warn); }
 [data-workspace] .review-poster-time { font-family: var(--font-time); font-variant-numeric: tabular-nums; }
 /* Reserve room for the longest time in the list (m:ss, mm:ss or h:mm:ss) so labels line up without a gap. */
 [data-workspace] .review-poster-meta .review-poster-time { display: inline-block; min-width: 3.5ch; }
@@ -242,12 +247,12 @@
   background: #ffd34e; box-shadow: 0 0 0 1.5px #242424; pointer-events: none;
 }
 @media (prefers-reduced-motion: no-preference) {
-  [data-workspace] .edit-conversation { transition: opacity 100ms ease-out; }
+  [data-workspace] :is(.edit-conversation, .conversation-chat) { transition: opacity 100ms ease-out; }
 }
-[data-workspace] .edit-conversation button {
+[data-workspace] :is(.edit-conversation, .conversation-chat) button {
   display: grid; place-items: center; width: 32px; height: 32px; border-radius: 6px; color: var(--color-muted);
 }
-[data-workspace] .edit-conversation button:is(:hover, :focus-visible) { color: var(--color-fg); background: #303030; }
+[data-workspace] :is(.edit-conversation, .conversation-chat) button:is(:hover, :focus-visible) { color: var(--color-fg); background: #303030; }
 [data-workspace] .with-poster > svg { grid-column: -2 / -1; justify-self: end; }
 [data-workspace] .review-rail .simple-pass-list > li > button.with-poster.is-decided .simple-pass-label { color: var(--color-fg); }
 [data-workspace] .review-rail .review-sec-body > .simple-edits > li.has-stop > .simple-row-stop {
