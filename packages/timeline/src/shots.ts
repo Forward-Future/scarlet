@@ -1082,64 +1082,7 @@ export function placeShot(timeline: Timeline, media: readonly MediaAsset[], shot
   return { ops, timeline: made, from: r4(from), to: r4(to), layers: [...placed].sort(([a], [b]) => a - b).map(([, layer]) => layer), cuts, replaced, ...(fitted && { fitted }), alsoOver, lengths, landed, shared, noPlace: spare.map(p => p.mediaId), noTime, empty, ...(squeezed < 0.99 && { faster: Math.round(10 / squeezed) / 10 }) };
 }
 
-/** What tells whether a video still has a look: its recordings where they settled, and how its pictures sat beside them. A page is only there or not: which part of it shows isn't the look. */
-export const ShotLook = z.array(z.object({ mediaId: Id.optional(), pose: z.record(z.number()) }));
-export type ShotLook = z.infer<typeof ShotLook>;
-
-export const lookOf = ({ layers, played }: Pick<ShotReading, "layers" | "played">): ShotLook => {
-  // Beside the camera a page drawn for the moment may be drawn again: another in its place is the same look.
-  const beside = layers.some(l => l.plays === "camera" && !l.copy);
-  return layers.flatMap((l, i) => l.plays === "color" || l.copy || l.fixed ? []
-    : [{ ...(l.plays !== "picture" && !(played[i]!.page && beside) && { mediaId: played[i]!.mediaId }), pose: l.fills ? {} : played[i]!.pose ?? poseOf(l.transform) }]);
-};
-
-/** Whether a video still shows a look anywhere: the recording settles in that framing, with a picture where each of its own sat. A card redrawn with other words is the same look. */
-export function showsLook(timeline: Timeline, look: ShotLook): boolean {
-  const recordings = new Set(look.flatMap(l => l.mediaId ?? [])), layers = layersOf(timeline).flatMap(l => l.clip.kind === "media" ? [l.clip] : []);
-  const settles = (clip: MediaClip, pose: ShotLook[number]["pose"]) => {
-    const is = (here: Pose) => POSE.every(p => pose[p] === undefined || Math.abs(here[p] - pose[p]!) <= 1e-3);
-    const stops = [0, ...(clip.keyframes ?? []).map(k => k.time).sort((a, b) => a - b)].map(t => poseAt(clip, t));
-    // A slow push is read partway: between two framings every part of it has gone the same share of its way.
-    return stops.some(is) || stops.some((a, i) => {
-      const b = stops[i + 1], widest = b && POSE.filter(p => pose[p] !== undefined).sort((p, q) => Math.abs(b[q] - a[q]) - Math.abs(b[p] - a[p]))[0];
-      if (!b || !widest || Math.abs(b[widest] - a[widest]) < 1e-3) return false;
-      const share = (pose[widest]! - a[widest]) / (b[widest] - a[widest]);
-      return share > 0 && share < 1 && is(Object.fromEntries(POSE.map(p => [p, a[p] + (b[p] - a[p]) * share])) as Pose);
-    });
-  };
-  // The camera first: where it sits is the look, and a page under it only has to be there.
-  const [base, ...others] = look.filter(l => l.mediaId).sort((a, b) => Object.keys(b.pose).length - Object.keys(a.pose).length), pictures = look.filter(l => !l.mediaId);
-  if (!base) return false;
-  return layers.some(clip => clip.mediaId === base.mediaId && settles(clip, base.pose)
-    && [...others, ...pictures].every(l => layers.some(c => (l.mediaId ? c.mediaId === l.mediaId : !recordings.has(c.mediaId)) && during(c, clip.timelineIn, clipEnd(clip)) && settles(c, l.pose))));
-}
-
-type ShotParts = { layers: readonly ShotLayer[]; designs?: ReadonlyArray<{ id: string; html?: string }> };
 const blank = (v: string | undefined) => !v?.trim();
-
-/** Whether a card sits where another did: the same framing, or by the same edge where it is another size. */
-function sitsAlike(a: ShotLayer, b: ShotLayer): boolean {
-  if (a.fills && b.fills && a.landed && b.landed) return sameBox(a.landed, b.landed, 0.004);
-  const p = poseOf(a.transform), q = poseOf(b.transform);
-  if (samePose(p, q, 2e-3)) return true;
-  if (a.plays !== "picture" || !a.landed || !b.landed || Math.abs(p.scale - q.scale) > 2e-3) return false;
-  const by = (i: 0 | 1) => {
-    const was = [a.landed![i], a.landed![i + 2]!] as const, now = [b.landed![i], b.landed![i + 2]!] as const;
-    return Math.abs((was[1] - was[0]) - (now[1] - now[0])) >= 0.005 && Math.abs(keepPlace(was, now)) < 0.004 || Math.abs(was[0] - now[0]) < 0.004;
-  };
-  return by(0) && by(1);
-}
-
-/** Whether two shots look the same: the same layers, sitting and set alike, each picture drawn by the same page. A setting only one of them gives is that use's own. */
-export function sameShotLook(a: ShotParts, b: ShotParts): boolean {
-  const own = (s: ShotParts) => s.layers.filter(l => !l.fixed), page = (s: ShotParts, l: ShotLayer) => s.designs?.find(d => d.id === l.graphicId)?.html;
-  const x = own(a), y = own(b);
-  return x.length === y.length && x.every((l, i) => {
-    const m = y[i]!;
-    return l.plays === m.plays && !!l.copy === !!m.copy && sitsAlike(l, m) && page(a, l) === page(b, m)
-      && Object.entries(l.fields ?? {}).every(([k, v]) => blank(v) || blank(m.fields?.[k]) || v === m.fields![k]);
-  });
-}
 
 /**
  * A saved shot's new look, read from a place it was laid: what that place left out isn't part of the change. Where the

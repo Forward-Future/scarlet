@@ -335,25 +335,24 @@ pub async fn restart_for_update(app: AppHandle, revision: String) -> Result<(), 
 /// cancel; asked from another of the editor's computers, nobody is here to answer, and that work carries on once
 /// Scarlet reopens, as after any restart.
 pub async fn restart_into(app: AppHandle, revision: String, ask: bool) -> Result<(), String> {
-    let release = app.try_state::<Source>().is_some_and(|source| *source == Source::Release);
-    if !release && !valid_revision(&revision) {
-        log::warn!("restart for an update refused: not a revision");
-        return Err("Invalid update revision.".into());
-    }
-    log::info!("restart requested via update restart ({revision}){}", if ask { "" } else { " from another computer" });
-    // A build made here asks as a release does: each of four edits stopped part way on 2026-12-13 was an update.
-    if ask && !crate::quit::confirm_if_busy(&app, crate::quit::Leaving::Restart).await {
-        log::info!("restart for update {revision} postponed: the editor chose Cancel");
-        return Err("Update postponed.".into());
-    }
-    if ask { crate::quit::flush_saves(&app).await?; }
-    if release {
+    if app.try_state::<Source>().is_some_and(|source| *source == Source::Release) {
+        log::info!("restart requested via update restart ({revision}){}", if ask { "" } else { " from another computer" });
+        if ask && !crate::quit::confirm_if_busy(&app, crate::quit::Leaving::Restart).await {
+            log::info!("restart for update {revision} postponed: the editor chose Cancel");
+            return Err("Update postponed.".into());
+        }
+        if ask { crate::quit::flush_saves(&app).await?; }
         return tauri::async_runtime::spawn_blocking(move || crate::release_updates::restart(&app, &revision)).await
             .map_err(|e| {
                 log::error!("release update: restart to install did not finish: {e}");
                 e.to_string()
             })?;
     }
+    if !valid_revision(&revision) {
+        log::warn!("restart for an update refused: not a revision");
+        return Err("Invalid update revision.".into());
+    }
+    if ask { crate::quit::flush_saves(&app).await?; }
     match exchange(&app, "restart", format!("restart {revision}\n")).await.as_deref() {
         Some("accepted") => {}
         answer => {

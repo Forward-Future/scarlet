@@ -709,15 +709,6 @@ describe("saying each thing once", () => {
     }
   });
 
-  it("has a run offer to keep a look unless the editor turned Learnings off", () => {
-    for (const progressStages of [true, false]) {
-      const told = (offersLooks?: boolean) => buildPromptParts({ project: "", skills: [], task, progressStages, offersLooks }).systemPrompt;
-      expect(told()).toContain("offer to keep it: `offerShot`");
-      expect(told(true)).toBe(told());
-      expect(told(false)).not.toContain("offerShot");
-    }
-  });
-
   it("directs questions and export offers to the main request and keeps unavailable controls out of hand-offs", () => {
     const context = { project: "", skills: [], task };
     const staged = buildPromptParts({ ...context, progressStages: true }).systemPrompt;

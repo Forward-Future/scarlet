@@ -1,6 +1,6 @@
-/** Keeping a moment's look: the editor's yes to a finished shot, or their asking for one to be saved. */
+/** Keeping a moment's look, when the editor asks for one to be saved. */
 import { z } from "zod/v3";
-import { Id, Seconds, SHOT_LIMITS, type ShotLook } from "@scarlet/timeline";
+import { Id, Seconds, SHOT_LIMITS } from "@scarlet/timeline";
 
 /** One of a shot's pictures, where what changes on it from one use to the next can't be told from its page. */
 export const SaveShotPicture = z.object({
@@ -37,31 +37,5 @@ export const SaveShotRequest = z.object({
 });
 export type SaveShotRequest = z.infer<typeof SaveShotRequest>;
 
-/**
- * A finished shot Scarlet asks the editor about, at the end of the request that made it. Its layout and picture wait
- * with the project, and nothing is saved until they say yes.
- */
-export const ShotOffer = z.object({
-  id: Id,
-  name: SaveShotRequest.shape.name,
-  when: SaveShotRequest.shape.when,
-  /** The saved shot a yes gives this new look. */
-  replaces: z.object({ id: Id, name: z.string() }).optional(),
-  /** The style a yes puts it in, as it was offered. A new one when the editor has none. */
-  styleGuide: z.object({ id: Id, name: z.string() }).optional(),
-  /** Where it is in the video, on the version it was read from. */
-  version: Id, from: Seconds, to: Seconds, at: Seconds,
-  state: z.enum(["offered", "saved", "declined"]),
-  /** Where a yes put it. */
-  saved: z.object({ styleGuideId: Id, styleGuideName: z.string(), shotId: Id }).optional(),
-  createdAt: z.string().datetime(),
-});
-export type ShotOffer = z.infer<typeof ShotOffer>;
-
-export const AnswerShotOfferRequest = z.object({ save: z.boolean() });
-export type AnswerShotOfferRequest = z.infer<typeof AnswerShotOfferRequest>;
-
-/** What keeping or offering a shot came to. `notes` says how it was read, so the caller can put a wrong guess right. */
+/** What keeping a shot came to. `notes` says how it was read, so the caller can put a wrong guess right. */
 export interface SavedShotResult { shot: { id: string; name: string; when: string; layers: string[] }; styleGuide: { id: string; name: string }; replaced?: boolean; notes: string[] }
-/** `look` tells whether a later save changed what was offered. `dropped` names earlier offers of the request there was no more room for. */
-export interface OfferedShotResult { offer: ShotOffer; look: ShotLook; layers: string[]; notes: string[]; dropped?: string[] }

@@ -4,7 +4,7 @@
  * event emitter that plays the role of the WebSocket: renders progress,
  * tasks stream log lines, a change becomes ready, uploads finish ingesting.
  */
-import { archivedMixName, relocateBranchHistory, buildThreads, threadTimeline, taskNeedsTranscripts, taskRecoveryAction, takeChanges, ScarletApiError, isAsideTask, isProjectEditTask, isSkillEdit, ReviseLearningRequest, type AnswerShotOfferRequest } from "@scarlet/shared";
+import { archivedMixName, relocateBranchHistory, buildThreads, threadTimeline, taskNeedsTranscripts, taskRecoveryAction, takeChanges, ScarletApiError, isAsideTask, isProjectEditTask, isSkillEdit, ReviseLearningRequest } from "@scarlet/shared";
 import { appliedReviewChange } from "@scarlet/timeline";
 import type { KeptCallRanges, ApproveLearningRequest, EditSkillRequest, Learning, RunChoice, UsageGroupBy, UsageResponse } from "@scarlet/shared";
 import type {
@@ -1058,19 +1058,6 @@ export class MockClient implements ScarletApi {
   async declineLearning(projectId: string, learningId: string): Promise<{ learning: Learning }> {
     this.requireAuth();
     return this.latency(declineLearning(this.store, projectId, learningId), 120);
-  }
-  async answerShotOffer(projectId: string, taskId: string, offerId: string, body: AnswerShotOfferRequest): Promise<{ task: Task }> {
-    this.requireAuth();
-    const task = this.store.db.tasks.find(t => t.id === taskId && t.projectId === projectId);
-    const offer = task?.shotOffers?.find(o => o.id === offerId && o.state === "offered");
-    if (!task || !offer) throw new ScarletApiError(404, "not_found", "This question is gone.");
-    const state = body.save ? "saved" as const : "declined" as const;
-    task.shotOffers = task.shotOffers!.map(o => o.id === offerId ? { ...o, state, ...(body.save && { saved: { styleGuideId: "house", styleGuideName: "House style", shotId: o.id } }) } : o);
-    this.store.emit({ type: "task.updated", projectId, task: { ...task } });
-    return this.latency({ task: { ...task } }, 150);
-  }
-  shotOfferPictureUrl(projectId: string, offerId: string): string {
-    return this.fileUrl(`/projects/${encodeURIComponent(projectId)}/shot-offers/${encodeURIComponent(offerId)}/picture`);
   }
 
   async updateSkill(skillId: string, body: UpdateSkillRequest): Promise<{ skill: Skill }> {

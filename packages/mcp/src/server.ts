@@ -54,7 +54,7 @@ import { pickLatestProject, resolveProjectSelection, sortProjectsNewestFirst } f
 import { createExplained } from "./explained.js";
 import { createProposePipeline } from "./propose-pipeline.js";
 import type { StagedReviewState } from "./staged-review.js";
-import { createShotOffers, createShots } from "./shots.js";
+import { createShots } from "./shots.js";
 import { createStoppedCalls, currentCall, type ToolCall } from "./stopped-calls.js";
 import { registerTimelineTools } from "./timeline-tools.js";
 import {
@@ -582,7 +582,6 @@ export function createScarletMcpServer(workspace: ScarletClient, ctx: ScarletMcp
       client, projectId, taskId: ctx.taskId, task: ctx.task, author: ctx.author,
       caps, session, errors, waitLeft, postEvent, sourceFrame: inspection.sourceFrame,
       getPerception: () => perception, explained: createExplained(),
-      offers: createShotOffers({ client, projectId, taskId: ctx.taskId, waitLeft }),
     });
 
     // One reading of the presenter's place and of the saved shots, for every use in this run.
@@ -634,7 +633,7 @@ export function createScarletMcpServer(workspace: ScarletClient, ctx: ScarletMcp
 
     registerTimelineTools({
       tool, client, projectId, taskId: ctx.taskId, task: ctx.task, authoring,
-      caps, session, errors, proposePipeline, shots, useStagedCut: revision.useStagedCut, readApprovedExample,
+      caps, session, errors, proposePipeline, shots, useStagedCut: revision.useStagedCut, readApprovedExample, waitLeft,
       // Words, not sound or pictures: it takes none of the room a run has for those.
       writeArtifact: async (path, data) => writeArtifact(await artifactDir(), path, data),
     });

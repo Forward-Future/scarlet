@@ -2,7 +2,7 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { StyleGuideColorAdjustments, type StyleGuideGraphic, type StyleGuideRecord, type StyleGuideShot, type StyleGuideSound, type StyleGuideTransition } from "@scarlet/shared";
+import { StyleGuideColorAdjustments, type StyleGuideGraphic, type StyleGuideRecord, type StyleGuideSound, type StyleGuideTransition } from "@scarlet/shared";
 import { api } from "../../lib/client";
 import { clearStyleSoundWaveformCache, SOUND_WAVEFORM_BARS } from "./soundWaveform";
 import type { StyleSoundPlayer } from "./stageAudio";
@@ -119,39 +119,10 @@ it("says where a style's transitions, sounds and color look come from when it ha
   expect(container.querySelector(".sg-item-list")).toBeNull();
   expect(container.querySelector(".sg-stage-shell")!.classList.contains("has-list")).toBe(false);
   expect(container.querySelector(".style-guide-preview-caption")).toBeNull();
-  expect(hint()).toBe("Shots you keep, transitions, graphics, sounds and a color look show here once this style has them. Ask Scarlet in the chat or drop a file.");
+  expect(hint()).toBe("Transitions, graphics, sounds and a color look show here once this style has them. Ask Scarlet in the chat or drop a file.");
   await show({ guide: null });
   expect(picture().querySelector(".graphics")).not.toBeNull();
   expect(container.querySelector(".sg-item-list")).toBeNull();
-});
-
-it("lists the shots kept from videos first, shows one whole on a press, and asks before taking it out", async () => {
-  const shot = (id: string, name: string, when: string, pictureAssetId?: string): StyleGuideShot => ({
-    id, name, when, layers: [], duration: 8, canvas: { width: 1920, height: 1080 }, ...(pictureAssetId && { pictureAssetId }),
-  });
-  const beside = shot("shot_card", "Me beside a card", "when a post or a page backs up what I'm saying", "sga_still");
-  const corner = shot("shot_corner", "Page with me in the corner", "");
-  await show({ guide: { ...base, shots: [beside, corner] } });
-  expect(groups()[0]).toEqual(["Shots", "Me beside a card", "Page with me in the corner"]);
-  expect(rules("Me beside a card")).toEqual(["When a post or a page backs up what I'm saying"]);
-  expect(rules("Page with me in the corner")).toEqual([]);
-  const src = row("Me beside a card").querySelector("img")!.getAttribute("src")!;
-  expect(src).toContain("sg_main");
-  expect(src).toContain("sga_still");
-  // A press shows it whole in the viewer, under its name.
-  await press("Me beside a card");
-  expect(picture().querySelector<HTMLImageElement>(".sg-shot-stage img")!.getAttribute("src")).toBe(src);
-  expect(picture().querySelector(".sg-viewer-showing")!.textContent).toBe("Me beside a card");
-  expect(row("Me beside a card").classList.contains("is-active")).toBe(true);
-  // One with no still says so instead of showing an empty frame.
-  await press("Page with me in the corner");
-  expect(picture().querySelector(".sg-shot-stage")!.textContent).toBe("This shot has no picture. It still works in videos.");
-  // Its × asks first, and takes out that one alone.
-  await act(async () => byLabel("Remove Me beside a card").click());
-  expect(dialog()!.textContent).toContain("Videos already edited keep it.");
-  expect(onSave).not.toHaveBeenCalled();
-  await act(async () => inDialog("Remove").click());
-  expect(onSave).toHaveBeenCalledExactlyOnceWith({ shots: [corner] });
 });
 
 it("plays a transition in the picture with its sound, then goes back to the graphics", async () => {

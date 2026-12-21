@@ -1132,9 +1132,7 @@ const WAITS_ON_EDITOR: ReadonlySet<FailureReason> = new Set(["agent_not_installe
 
 /**
  * Runs after a finished edit request: its final review, which also reads any edit watch-throughs. A failure never rolls
- * back the editor's work, is tried once more, and is said in the conversation if it stands: a review that failed on a
- * 12-minute edit left a request that looked checked (2026-12-15). The same check-in preference applies whether or not
- * the review runs.
+ * back the editor's work and is tried once more. The same check-in preference applies whether or not the review runs.
  */
 export function checkWatchReviews(ctx: Ctx, task: Task, prepared?: ReviewProjection) {
   try {
@@ -1155,7 +1153,7 @@ export function checkWatchReviews(ctx: Ctx, task: Task, prepared?: ReviewProject
         return;
       }
       if (task.context.finalReview) {
-        reviewWarning(ctx, req, "task", "The final review couldn’t finish. Your edit is saved, but it wasn’t checked.");
+        ctx.log(`[watch-review] ${req.id}: the final review couldn't finish, so its edit is saved unchecked`);
         const project = resolveBranchProject(ctx, req.projectId, task.context.branch ?? req.context.branch);
         if (project.head) {
           const checked = task.context.version;

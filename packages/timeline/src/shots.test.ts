@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { emptyTimeline, makeMediaClip, makeTrack } from "./builders.js";
 import type { MediaAsset } from "./mediaSchema.js";
 import { applyOps } from "./ops.js";
-import { describeShot, drawnPageAt, faceOff, faceStretches, lookOf, placeShot, readShot, renewShot, sameShotLook, SavedShot, showsLook, usualFace, type PageAsk, type PlaceShotOptions, type ShotBox } from "./shots.js";
+import { describeShot, drawnPageAt, faceOff, faceStretches, placeShot, readShot, renewShot, SavedShot, usualFace, type PageAsk, type PlaceShotOptions, type ShotBox } from "./shots.js";
 import { clipEnd } from "./time.js";
 import type { MediaClip, Timeline } from "./timelineSchema.js";
 
@@ -369,7 +369,6 @@ describe("a page in a shot", () => {
     expect(layers[1]).toMatchObject({ fills: true, landed: [0, 0, 0.6669, 1], transform: { x: -0.1665, scale: 1.003, cropLeft: 0 } });
     const later = read(splitVideo(), 8, 20).layers;
     for (const k of ["x", "scale", "cropLeft", "cropRight"] as const) expect(later[0]!.transform[k]).toBeCloseTo(layers[0]!.transform[k], 3);
-    expect(sameShotLook({ layers }, { layers: later })).toBe(true);
     expect(describeShot({ layers, duration: 20, canvas })).toEqual(["Camera, at 67%–100% across, 0%–100% down", "Screen, at 0%–67% across, 0%–100% down"]);
   });
 
@@ -536,19 +535,16 @@ describe("a page in a shot", () => {
     for (const which of [saved(cornerVideo(), 0, 20), saved(splitVideo(), 0, 20), saved(rounded, 0, 20)]) {
       const laid = lay(cornerVideo(), which, 40, 48, { pictures: [{ mediaId: "page" }] }).timeline, standsFor = (mark: { id: string; layer: number }) => mark.id === which.id ? which.layers[mark.layer] : undefined;
       const again = readShot(laid, media, { from: 40, to: 48, canvas, camera: "cam", screen: "scr", standsFor });
-      // Offered as it was laid, it is the shot they have, not one that never takes the recording again (2026-12-15).
+      // Saved again as it was laid, it is the shot they have, not one that never takes the recording again (2026-12-15).
       expect(again.layers.map(l => l.plays)).toEqual(which.layers.map(l => l.plays));
-      expect([sameShotLook(which, again), renewShot(which, again).layers.map(l => l.landed)]).toEqual([true, which.layers.map(l => l.landed)]);
-      // Drawn again, the page is another picture in the same look.
-      const redrawn = lay(laid, which, 40, 48, { pictures: [{ mediaId: "other" }] }).timeline;
-      expect([showsLook(laid, lookOf(again)), showsLook(redrawn, lookOf(again))]).toEqual([true, true]);
+      expect(renewShot(which, again).layers.map(l => l.landed)).toEqual(which.layers.map(l => l.landed));
     }
     // Moved since, its new place is the shot's.
     const which = saved(rounded, 0, 20), laid = lay(stack(["t_cam", [clip("c1", "cam", 0, 80)]]), which, 40, 48, { screen: undefined, pictures: [{ mediaId: "page" }] }).timeline;
     const page = laid.tracks.flatMap(t => t.clips).find((c): c is MediaClip => c.kind === "media" && c.mediaId === "page")!;
     page.transform = { ...page.transform!, scale: 0.8 };
     const moved = readShot(laid, media, { from: 40, to: 48, canvas, camera: "cam", standsFor: mark => which.layers[mark.layer] });
-    expect([sameShotLook(which, moved), renewShot(which, moved).layers[0]]).toEqual([false, expect.objectContaining({ plays: "screen", name: "Screen", fills: true, landed: [0.1, 0.1, 0.9, 0.9] })]);
+    expect(renewShot(which, moved).layers[0]).toMatchObject({ plays: "screen", name: "Screen", fills: true, landed: [0.1, 0.1, 0.9, 0.9] });
   });
 
   it("doesn't take the recording laid again over the camera for a page", () => {
@@ -640,19 +636,9 @@ describe("a page in a shot", () => {
     // All of its width, and as much of its height as the place takes.
     expect(area(on(r.timeline, r.layers[1]!.trackId, 40, 50)[0]!)).toEqual([0, 0.219, 1, 0.781]);
   });
-
-  it("is the same look with another part of the page in it", () => {
-    const tl = cornerVideo(), r = read(tl, 0, 20), look = lookOf(r);
-    expect(look).toEqual([{ mediaId: "scr", pose: {} }, { mediaId: "cam", pose: expect.objectContaining({ x: 0.332, scale: 0.345 }) }]);
-    (tl.tracks[0]!.clips[0] as MediaClip).transform = tf({ x: 0.2, scale: 2 });
-    expect(showsLook(tl, look)).toBe(true);
-    expect(sameShotLook(r, read(tl, 0, 20))).toBe(true);
-    (tl.tracks[1]!.clips[0] as MediaClip).transform = tf({ ...corner, x: -0.332 });
-    expect(showsLook(tl, look)).toBe(false);
-  });
 });
 
-describe("telling looks apart", () => {
+describe("saving a shot again", () => {
   const box: ShotBox = [0.528, 0.276, 0.971, 0.67];
   const files = media.map(m => m.id === "card" ? { ...m, graphic: { source: "card.html", box } } : m.id === "other" ? { ...m, duration: 10, graphic: { source: "other.html", box: [0.528, 0.1, 0.971, 0.846] as ShotBox } } : m);
   const read = (tl: Timeline, from: number, to: number) => readShot(tl, files, { from, to, canvas, camera: "cam", screen: "scr" });
@@ -661,48 +647,15 @@ describe("telling looks apart", () => {
   // Laid over a hard cut to another layout, with a taller card and its hold set for that cut.
   const laid = (extra: Partial<PlaceShotOptions> = {}, which = saved) => placeShot(sideShot(), files, which, { from: 25, to: 35, canvas, camera: "cam", screen: "scr", drawn: { 2: { mediaId: "shade" } }, pictures: [{ mediaId: "other" }], moveIn: false, moveOut: false, ...extra }).timeline;
 
-  it("knows a saved shot where it was laid, whatever the card's height and though it was cut in", () => {
-    const here = { layers: named(read(laid(), 25, 35).layers, { side: "right", hold: "1" }) };
-    expect(here.layers[1]!.keys ?? []).toHaveLength(0);
-    expect(sameShotLook(saved, here)).toBe(true);
-    expect(sameShotLook(saved, { layers: named(here.layers, { side: "left" }) })).toBe(false);
-  });
-
   it("gives a corrected shot its new framing and keeps the moves that place left out", () => {
     const tl = laid(), cam = on(tl, "t_cam", 26, 34)[0]!;
     cam.transform = tf({ x: -0.22, y: 0.09, scale: 1.18 });
     on(tl, "t_under", 26, 34)[0]!.transform = tf({ x: 0.959, y: 0.09, scale: 1.18, flipX: true });
     const here = { layers: named(read(tl, 25, 35).layers, { side: "right", hold: "1" }) };
-    expect(sameShotLook(saved, here)).toBe(false);
     const now = renewShot(saved, here).layers;
     expect(now[1]!.transform).toMatchObject({ x: -0.22, y: 0.09, scale: 1.18 });
     // The video's own framing stays where the move starts; the rest of it settles on the new one.
     expect(now[1]!.keys!.map(k => [k.from, k.time, k.transform!.x])).toEqual([["start", 0, 0], ["start", 0.75, -0.22], ["end", 0.75, -0.22], ["end", 0, 0]]);
     expect(now[3]!.fields).toEqual({ side: "right", hold: "" });
-  });
-
-  it("sees whether the video still has a look", () => {
-    const r = read(sideShot(), 5, 15), look = lookOf({ ...r, layers: named(r.layers) });
-    expect(look.map(l => l.mediaId)).toEqual(["cam", undefined]);
-    expect(showsLook(sideShot(), look)).toBe(true);
-    // Another card in the same place is the same look; the camera put back, or the card moved, isn't.
-    const other = sideShot(), card = other.tracks.at(-1)!.clips[0] as MediaClip;
-    card.mediaId = "other";
-    expect(showsLook(other, look)).toBe(true);
-    card.transform = tf({ y: 0 });
-    expect(showsLook(other, look)).toBe(false);
-    const undone = sideShot(), cam = undone.tracks.find(t => t.id === "t_cam")!.clips[1] as MediaClip;
-    delete cam.keyframes;
-    expect(showsLook(undone, look)).toBe(false);
-  });
-
-  it("sees a look read partway through a slow push", () => {
-    const pushing = (over: object = {}) => { const tl = sideShot(), cam = tl.tracks.find(t => t.id === "t_cam")!.clips[1] as MediaClip;
-      cam.keyframes = [{ time: 0, transform: { x: -0.18, y: 0.09, scale: 1.1 }, ease }, { time: 10, transform: { x: -0.2, y: 0.09, scale: 1.3, ...over }, ease }]; return tl; };
-    const look = [{ mediaId: "cam", pose: { x: -0.187, y: 0.09, scale: 1.17 } }];
-    expect(showsLook(pushing(), look)).toBe(true);
-    // Another push isn't it: it goes through that size somewhere else.
-    expect(showsLook(pushing({ x: 0.1 }), look)).toBe(false);
-    expect(showsLook(pushing({ scale: 1.15 }), look)).toBe(false);
   });
 });

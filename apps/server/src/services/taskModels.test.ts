@@ -403,12 +403,11 @@ it("stops the work it handed off when the editor stops the request", async () =>
   expect(ctx.repos.tasks.get(run.id)?.state).toBe("cancelled");
 });
 
-it("tells the editor once when the model they chose for a kind of work stopped partway and the request does the rest itself", async () => {
+it("tells the request, and says nothing in the chat, when the model chosen for a kind of work stopped partway", async () => {
   const { claude, run } = await handOffWithLook();
   ctx.repos.tasks.put({ ...ctx.repos.tasks.get(run.id)!, state: "failed", error: "INVALID_ARGUMENT (code 400): Request contains an invalid argument." });
   for (let i = 0; i < 2; i++) expect(await handOff(ctx, claude.id, { handoffId: run.id }, 0)).toMatchObject({ state: "failed", error: expect.stringContaining("code 400") });
-  const told = ctx.repos.taskEvents.list(claude.id, "conversation").filter(e => e.data?.warning === "model_unavailable");
-  expect(told.map(e => e.text)).toEqual([expect.stringMatching(/stopped partway through Motion graphics\. Scarlet is doing the rest/)]);
+  expect(ctx.repos.taskEvents.list(claude.id, "conversation").filter(e => e.data?.warning)).toEqual([]);
 });
 
 it("leaves no look at a frame waiting once the hand-off that asked for it finishes or is stopped", async () => {

@@ -18,7 +18,6 @@ import { useArrivingRows, useLeavingRows } from "./lowRiskFold";
 import { useProjectStore } from "../../stores/project";
 import { useUiStore } from "../../stores/ui";
 import { FirstEditResult } from "./FirstEditResult";
-import { FromNowOn } from "./FromNowOn";
 import { doneInTimelineOrder, type RailSection, type RailStore, type UnifiedRailRow } from "./railStore";
 import { letGo, type HoveredReviewRow, type Nest } from "./types";
 import { WorkingElapsed } from "./WorkingElapsed";
@@ -117,7 +116,7 @@ function WorkingRowPoster({ task, activeTaskId, chat, outcome, working, resolve 
   return <ReviewPoster src={resolve(task, inspectedMediaId)} chat={chat} outcome={outcome} working={working} />;
 }
 
-export function ReviewRail({ conversations, projectId, queueHint, store, sample, firstResult, open, onOpen, selected, spotlightRows, quietWorking = false, onStopWorking, onHover, onReviewRule, hidden = false }: {
+export function ReviewRail({ conversations, projectId, queueHint, store, sample, firstResult, open, onOpen, selected, spotlightRows, quietWorking = false, onStopWorking, onHover, hidden = false }: {
   projectId: string;
   conversations: ConversationList;
   queueHint?: (taskId: string) => string | undefined;
@@ -138,8 +137,6 @@ export function ReviewRail({ conversations, projectId, queueHint, store, sample,
   onStopWorking?(taskIds: readonly string[], queuedOnly?: boolean): void;
   /** Light the timeline's marker while hovering a row. */
   onHover?(time?: number, target?: HoveredReviewRow): void;
-  /** Opens Learnings at a rule Scarlet asks about. */
-  onReviewRule?(id: string): void;
   /** Out of sight while Notes mode or a conversation is open: it keeps its place and state for the way back. */
   hidden?: boolean;
 }) {
@@ -482,7 +479,6 @@ export function ReviewRail({ conversations, projectId, queueHint, store, sample,
         )}
       </div>
     </div>
-    {!reading && !hidden && <FromNowOn projectId={projectId} rail={store} onReview={onReviewRule} />}
     <div className="review-rail-foot">
       {section("Working", "working", working)}
       {section("Done", "done", done)}

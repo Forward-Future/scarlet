@@ -57,7 +57,7 @@ import { atWordsReport, clipRanges, placeOnWords, type PlacedOnWord } from "./wo
 import { errorText, formatZodError, json, text, type ToolRegistrar } from "./tool-result.js";
 import type { SnappedEdge } from "./framing.js";
 import { computeFramingPlan, coversFirst, emptySideShiftError, findEmptySideShifts, FramingSpecSchema, framingsThatHold } from "./framing-plan.js";
-import { OfferShotInput, shotReport, ShotUseInput, type LaidShot, type Shots } from "./shots.js";
+import { saveAskedShot, SaveShotInput, shotReport, ShotUseInput, type LaidShot, type Shots } from "./shots.js";
 import { splitJoinEvidence, splitJoinLabel } from "./split-join.js";
 import { transitionOps } from "./transition.js";
 import { registerMulticamTools } from "./multicam-tools.js";
@@ -80,11 +80,13 @@ export interface TimelineToolsDeps {
   shots: Shots;
   useStagedCut(): Promise<Error | undefined>;
   readApprovedExample(changeId: string): Promise<Change>;
+  /** Seconds left for this call, less a margin. */
+  waitLeft?(margin: number, most?: number): number;
   writeArtifact?(path: string, data: Uint8Array): Promise<string>;
 }
 
 export function registerTimelineTools(deps: TimelineToolsDeps) {
-  const { tool, client, projectId, taskId, task, authoring, caps, session, errors, proposePipeline, shots: saved, readApprovedExample } = deps;
+  const { tool, client, projectId, taskId, task, authoring, caps, session, errors, proposePipeline, shots: saved, readApprovedExample, waitLeft } = deps;
   const {
     getProject, getHeader, getTimeline, peekTimeline, cutAnchor, baseTimeline,
     headTimelineOrNull, transcriptWords, measureTimelinesInOrder,
@@ -214,7 +216,7 @@ ${OPS_DOC}`,
         .describe("Optional camera framing ({ mediaId, trackId?, framings, to? }, same shape as timeline_framing, or an array of them) applied together on the base timeline or after any supplied operations or replacement. Save B-roll, graphics or other overlays with the camera moves made for them. Give each visual and its supporting moves a single timelineEdits entry, including any check or revision, so one Reject undoes both. Save independent zooms separately even when they overlap."),
       shots: z.array(ShotUseInput).min(1).max(30).optional()
         .describe("The editor's saved shots to lay, each over its stretch, after any `ops`: the camera and screen framed and moved as the shot has them, its copies and shades added, your pictures put in its place. Laying one where a shot was replaces it"),
-      offerShot: OfferShotInput.optional().describe("Offer to keep a finished look, so later videos start from it exactly. Give it with a save or on its own. Scarlet shows the editor its picture when this request is done and asks once"),
+      saveShot: SaveShotInput.optional().describe("Keep a finished look in the editor's style, so later videos can start from it exactly. Only when their own words ask to keep or reuse it. Give it with a save or on its own"),
       withoutVisual: z.boolean().optional().describe("Save `framing` side-shifts (`align: \"left\" | \"right\"`) with nothing beside the speaker, and `shots` with a picture's place left empty. Your skill or the editor's words say when an off-center framing over empty space is wanted."),
       intent: intentInput,
       reviewGroup: reviewGroupInput,
@@ -225,7 +227,7 @@ ${OPS_DOC}`,
       layeredSound: z.boolean().optional().describe("The same moment of a recording is meant to play on two clips at once, louder together: the save keeps them and lists each such stretch in `layeredSound`. Leave it out otherwise"),
       briefPictures: BriefPicturesInput,
     },
-    async ({ ops, grades, timeline, description, reason, noteIds, fromVersion, intent, reviewGroup, autoApprove, timelineEdits, skipRender, range, pictureLayout, framing, shots, offerShot, withoutVisual, withdraws, layeredSound, briefPictures }) => {
+    async ({ ops, grades, timeline, description, reason, noteIds, fromVersion, intent, reviewGroup, autoApprove, timelineEdits, skipRender, range, pictureLayout, framing, shots, saveShot, withoutVisual, withdraws, layeredSound, briefPictures }) => {
       // Every clip edge the edit makes is measured on its recording, however the edit makes it: a ripple, a clip added
       // or trimmed, a whole new timeline. One pass built its video from added clips, which nothing measured, and began
       // a clip inside the end of an “uh”; the revision the editor then asked for trimmed that join by one frame, into
@@ -260,7 +262,7 @@ ${OPS_DOC}`,
       };
       if (grades && (timeline || ops || pictureLayout || range || shots)) throw new Error("Use grades without ops, timeline, shots, pictureLayout or ripple range.");
       if (!ops?.length && !timeline && !framing && !grades && !shots) {
-        if (offerShot) return json(await proposePipeline.offers.put(offerShot));
+        if (saveShot) return json(await saveAskedShot({ client, projectId, waitLeft }, saveShot));
         throw new Error("Provide either nonempty `ops`, a replacement `timeline`, `grades`, `framing` or `shots`.");
       }
       if (ops && timeline) throw new Error("Provide only one of `ops` or `timeline`.");
@@ -526,10 +528,10 @@ ${OPS_DOC}`,
           said.set(mediaId, await transcriptWords(mediaId, false).catch(withoutOnce(`failed to read the words of ${mediaId} beside a split join`, null)));
         notes.push(`Split joins: ${JSON.stringify(splitJoinEvidence(applyOps(before!, body.ops!), splitJoins, id => said.get(id)))}`);
       }
-      if (offerShot && !result.isError) {
+      if (saveShot && !result.isError) {
         const saved = JSON.parse((result.content[0] as { text: string }).text) as { state: string; toVersion: string; notApplied?: unknown };
-        notes.push(JSON.stringify(saved.state === "approved" && !saved.notApplied ? await proposePipeline.offers.put(offerShot, saved.toVersion)
-          : { shotNotOffered: "This save isn't in the video yet. Offer the shot once it is." }));
+        notes.push(JSON.stringify(saved.state === "approved" && !saved.notApplied ? await saveAskedShot({ client, projectId, waitLeft }, saveShot, saved.toVersion)
+          : { shotNotSaved: "This save isn't in the video yet. Save the shot once it is." }));
       }
       return notes.length ? { ...result, content: [...result.content, ...notes.map(text => ({ type: "text" as const, text }))] } : result;
     },

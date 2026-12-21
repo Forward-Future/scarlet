@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
-import type { StyleGuideGraphic, StyleGuideRecord, StyleGuideShot, StyleGuideSound, StyleGuideTransition, UpdateStyleGuideRequest } from "@scarlet/shared";
+import type { StyleGuideGraphic, StyleGuideRecord, StyleGuideSound, StyleGuideTransition, UpdateStyleGuideRequest } from "@scarlet/shared";
 import { ConfirmDialog, Icon, InlineError, type IconName } from "../../components/ui/primitives";
 import { errorMessage } from "../../lib/client";
 import { computerApi } from "../../lib/computerApi";
@@ -30,7 +30,6 @@ const KEEP_SELECTION_SELECTOR = [
   ".sg-item-row",
   ".sg-color-stage",
   ".sg-graphic-stage",
-  ".sg-shot-stage",
   ".sg-ab-stage",
   ".sg-backdrop-bar-wrap",
   ".sg-stage-search",
@@ -79,20 +78,6 @@ function GraphicThumb({
       <span className="sg-item-thumb-badge">
         <Icon name="play" size={7} />
       </span>
-    </span>
-  );
-}
-
-/** A saved shot's picture, in the list and whole in the viewer. */
-function ShotPicture({ guide, shot, whole }: { guide: StyleGuideRecord; shot: StyleGuideShot; whole?: boolean }) {
-  const [broken, setBroken] = useState(false);
-  const src = shot.pictureAssetId ? computerApi().styleGuideAssetUrl(guide.id, shot.pictureAssetId) : undefined;
-  useEffect(() => { setBroken(false); }, [src]);
-  const picture = src && !broken && <img src={src} alt={whole ? shot.name : ""} loading={whole ? undefined : "lazy"} onError={() => setBroken(true)} />;
-  if (whole) return <div className="style-guide-preview-frame sg-shot-stage">{picture || <p className="sg-stage-empty">This shot has no picture. It still works in videos.</p>}</div>;
-  return (
-    <span className="sg-item-thumb" aria-hidden="true">
-      {picture || <span className="sg-item-thumb-fallback"><Icon name="image" size={11} /></span>}
     </span>
   );
 }
@@ -261,7 +246,7 @@ function affectedTransitionsNote(affected: readonly StyleGuideTransition[]): str
 
 /**
  * A style's picture and, under it, one list of everything else the style holds, grouped by kind under quiet headings:
- * the shots the editor kept, its transitions, its graphics, its sounds and its color look. A press on a row plays or shows it in the picture, and
+ * its transitions, its graphics, its sounds and its color look. A press on a row plays or shows it in the picture, and
  * its × takes it out of the style. Nothing is set here by hand: adding or changing any of it is asked of Scarlet in the
  * style's chat or comes from a style file (the editor's decision, 2026-11-29, in place of a tab for each kind).
  */
@@ -284,10 +269,9 @@ export function StyleStage({
   glowUrl?: string;
   /** Whether a click on the overview opens it full size, which the viewer says while the overview shows. */
   zoomable?: boolean;
-  onSave(patch: Pick<UpdateStyleGuideRequest, "shots" | "transitions" | "graphics" | "sounds" | "colorLook">): Promise<void>;
+  onSave(patch: Pick<UpdateStyleGuideRequest, "transitions" | "graphics" | "sounds" | "colorLook">): Promise<void>;
   onGuideUpdated(next: StyleGuideRecord): void;
 }) {
-  const shots = guide?.shots ?? [];
   const transitions = guide?.transitions ?? [];
   const graphicItems = guide?.graphics ?? [];
   const sounds = guide?.sounds ?? [];
@@ -296,7 +280,6 @@ export function StyleStage({
   const shellRef = useRef<HTMLDivElement>(null);
   const pressedInsideRef = useRef(false);
   const playback = useTransitionPlayback(player.play);
-  const [shownShotId, setShownShotId] = useState<string | null>(null);
   const [shownGraphicId, setShownGraphicId] = useState<string | null>(null);
   const [graphicPlayNonce, setGraphicPlayNonce] = useState(0);
   const [lookShown, setLookShown] = useState(false);
@@ -305,9 +288,8 @@ export function StyleStage({
   const [busy, setBusy] = useState(false);
   const [query, setQuery] = useState("");
   const [err, setErr] = useState<string | null>(null);
-  // A shot's ×, a transition's ×, a graphic's ×, and an uploaded sound's × ask first, as every press that deletes does; a starter sound comes back from the chat.
+  // A transition's ×, a graphic's ×, and an uploaded sound's × ask first, as every press that deletes does; a starter sound comes back from the chat.
   const [removal, setRemoval] = useState<
-    | { kind: "shot"; item: StyleGuideShot }
     | { kind: "transition"; item: StyleGuideTransition }
     | { kind: "graphic"; item: StyleGuideGraphic }
     | { kind: "sound"; item: StyleGuideSound }
@@ -338,18 +320,8 @@ export function StyleStage({
     }
   };
 
-  const selectShot = (shot: StyleGuideShot) => {
-    playback.stop();
-    setSoundRow(null);
-    player.stop();
-    setShownGraphicId(null);
-    setLookShown(false);
-    setShownShotId(shot.id);
-  };
-
   const playTransition = (tr: StyleGuideTransition) => {
     setSoundRow(null);
-    setShownShotId(null);
     setShownGraphicId(null);
     player.stop();
     playback.play(tr);
@@ -359,7 +331,6 @@ export function StyleStage({
     playback.stop();
     setSoundRow(null);
     player.stop();
-    setShownShotId(null);
     setLookShown(false);
     if (shownGraphicId === item.id) {
       if (isVideoGraphic(guide, item)) setGraphicPlayNonce(n => n + 1);
@@ -371,7 +342,6 @@ export function StyleStage({
 
   const playSound = (sound: StyleGuideSound) => {
     playback.stop();
-    setShownShotId(null);
     setShownGraphicId(null);
     setLookShown(false);
     setSoundRow(sound.id);
@@ -382,15 +352,9 @@ export function StyleStage({
     playback.stop();
     setSoundRow(null);
     player.stop();
-    setShownShotId(null);
     setShownGraphicId(null);
     setLookShown(true);
   };
-
-  const removeShot = (shot: StyleGuideShot) => save(async () => {
-    if (shownShotId === shot.id) setShownShotId(null);
-    await onSave({ shots: shots.filter(s => s.id !== shot.id) });
-  });
 
   const removeTransition = (tr: StyleGuideTransition) => save(async () => {
     if (playback.transition?.id === tr.id) playback.stop();
@@ -473,17 +437,16 @@ export function StyleStage({
     await onSave({ colorLook: null });
   });
 
-  const shownShot = !playback.transition && shots.find(s => s.id === shownShotId) || null;
-  const shownGraphic = !playback.transition && !shownShot && shownGraphicId
+  const shownGraphic = !playback.transition && shownGraphicId
     ? graphicItems.find(g => g.id === shownGraphicId) ?? null
     : null;
-  const showingLook = lookShown && !!look && !playback.transition && !shownShot && !shownGraphic;
+  const showingLook = lookShown && !!look && !playback.transition && !shownGraphic;
   const playingSound = Boolean(soundRow && player.playingId === soundRow);
-  const hasSelection = Boolean(playback.transition || shownShot || shownGraphic || showingLook || playingSound);
-  const holds = shots.length + transitions.length + graphicItems.length + sounds.length + (look ? 1 : 0);
+  const hasSelection = Boolean(playback.transition || shownGraphic || showingLook || playingSound);
+  const holds = transitions.length + graphicItems.length + sounds.length + (look ? 1 : 0);
   /** What the picture shows, said at the viewer's top. */
-  const showingName = playback.transition?.name ?? shownShot?.name ?? shownGraphic?.name ?? (showingLook ? look?.name || "Camera look" : "Overview");
-  const showingOverview = !playback.transition && !shownShot && !shownGraphic && !showingLook;
+  const showingName = playback.transition?.name ?? shownGraphic?.name ?? (showingLook ? look?.name || "Camera look" : "Overview");
+  const showingOverview = !playback.transition && !shownGraphic && !showingLook;
   const backdropPosterUrl = guide?.previewBackdrop
     ? computerApi().styleGuidePreviewBackdropUrl(guide.id, "poster", guide.previewBackdrop.updatedAt)
     : undefined;
@@ -491,7 +454,7 @@ export function StyleStage({
   const handleBackdropChanged = (updated: StyleGuideRecord, changed: "set" | "clear") => {
     onGuideUpdated(updated);
     // When setting custom footage while on the static overview, jump straight into a preview that shows it in action.
-    if (changed === "set" && showingOverview) {
+    if (changed === "set" && !playback.transition && !shownGraphic && !showingLook) {
       const overlayGraphic = updated.graphics.find(g => g.hasAlpha !== false && g.kind !== "intro" && g.kind !== "outro");
       if (overlayGraphic) {
         setShownGraphicId(overlayGraphic.id);
@@ -507,7 +470,6 @@ export function StyleStage({
   clearSelectionRef.current = () => {
     const stopAudio = Boolean(playback.transition || playingSound);
     playback.stop();
-    setShownShotId(null);
     setShownGraphicId(null);
     setLookShown(false);
     setSoundRow(null);
@@ -553,20 +515,6 @@ export function StyleStage({
   // One group for each kind the style holds, under a quiet heading; a kind it has none of has no heading.
   const searching = holds > SEARCH_FROM && query.trim() !== "";
   const shown = (kind: string, words: (string | undefined)[]) => !searching || matches(query, [kind, ...words]);
-  const shotRows = guide ? shots.filter(shot => shown("Shots", [shot.name, shot.when])).map(shot => (
-    <Row
-      key={shot.id}
-      name={shot.name}
-      active={shownShot?.id === shot.id}
-      leading={<ShotPicture guide={guide} shot={shot} />}
-      hint="See this shot"
-      pressed={shownShot?.id === shot.id}
-      rule={shot.when && shot.when[0]!.toLocaleUpperCase() + shot.when.slice(1)}
-      locked={locked}
-      onPress={() => selectShot(shot)}
-      onRemove={() => setRemoval({ kind: "shot", item: shot })}
-    />
-  )) : [];
   const transitionRows = transitions.filter(tr => {
     const sting = tr.type === "sting" && tr.graphicId ? graphicItems.find(g => g.id === tr.graphicId) : undefined;
     return shown("Transitions", [tr.name, tr.usageRule, transitionKind(tr, guide), sting?.name, soundLabelFor(guide, tr.soundId)]);
@@ -687,7 +635,6 @@ export function StyleStage({
     />
   );
   const groups = [
-    { name: "Shots", rows: shotRows },
     { name: "Transitions", rows: transitionRows },
     { name: "Graphics", rows: graphicRows },
     { name: "Sounds", rows: soundRows },
@@ -701,9 +648,6 @@ export function StyleStage({
         ? "Scarlet deletes this style's copy of this file."
         : "Scarlet takes this sound out of this style.";
       return `${lead} This cannot be undone.`;
-    }
-    if (removal.kind === "shot") {
-      return "Scarlet takes this shot out of this style and won't start from it again. Videos already edited keep it. This cannot be undone.";
     }
     if (removal.kind === "graphic") {
       const affected = transitions.filter(t => t.graphicId === removal.item.id);
@@ -730,8 +674,6 @@ export function StyleStage({
             <div className="sg-viewer-frame">
               {playback.transition
                 ? <TransitionPreview transition={playback.transition} phase={playback.phase} guide={guide} />
-                : shownShot && guide
-                  ? <ShotPicture key={shownShot.id} guide={guide} shot={shownShot} whole />
                 : shownGraphic && guide
                   ? <GraphicPreview guide={guide} graphic={shownGraphic} playNonce={graphicPlayNonce} onEnded={() => setShownGraphicId(null)} />
                   : showingLook
@@ -766,9 +708,7 @@ export function StyleStage({
               ? removeSound(removal.item)
               : removal.kind === "graphic"
                 ? removeGraphic(removal.item)
-                : removal.kind === "shot"
-                  ? removeShot(removal.item)
-                  : removeTransition(removal.item)
+                : removeTransition(removal.item)
           )}
         />
       )}
@@ -812,7 +752,7 @@ export function StyleStage({
           <p className="sg-stage-hint">
             {holds > 0
               ? "To add or change anything, ask Scarlet in the chat or drop a file."
-              : "Shots you keep, transitions, graphics, sounds and a color look show here once this style has them. Ask Scarlet in the chat or drop a file."}
+              : "Transitions, graphics, sounds and a color look show here once this style has them. Ask Scarlet in the chat or drop a file."}
           </p>
         </div>
       </div>

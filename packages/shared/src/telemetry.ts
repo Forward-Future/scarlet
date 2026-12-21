@@ -190,7 +190,6 @@ const FEATURES = [
 
   ["POST", "/projects/:id/learnings/:learningId/approve", "learning.approve"],
   ["POST", "/projects/:id/shots", "shot.save"],
-  ["POST", "/projects/:id/tasks/:taskId/shot-offers/:offerId", "shot.answer"],
   ["PATCH", "/projects/:id/learnings/:learningId", "learning.revise"],
   ["POST", "/projects/:id/learnings/:learningId/decline", "learning.decline"],
 

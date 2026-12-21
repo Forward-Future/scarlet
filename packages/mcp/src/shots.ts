@@ -1,5 +1,5 @@
 /** Laying the editor's saved shots: which recording is which, where the presenter sits, and the parts Scarlet draws itself. */
-import { clipEnd, describeShot, drawnPageAt, faceStretches, placeShot, showsLook, usualFace, type MediaAsset, type PageAsk, type PlacedShot, type Project, type ShotBox, type ShotLayer, type ShotLook, type ShotPicture, type Timeline } from "@scarlet/timeline";
+import { clipEnd, describeShot, drawnPageAt, faceStretches, placeShot, usualFace, type MediaAsset, type PageAsk, type PlacedShot, type Project, type ShotBox, type ShotLayer, type ShotPicture, type Timeline } from "@scarlet/timeline";
 import { areaAt, extractGraphicSlots, isGraphicRenderPending, SaveShotPicture, SaveShotRequest, ScarletApiError, styleGuideDesign, styleGuideShot, type ActiveStyleGuide, type GraphicRenderPending, type GraphicRenderResponse, type ScarletClient, type StyleGuideShot } from "@scarlet/shared";
 import { z } from "zod/v3";
 import { pct1, round3 } from "./analysis.js";
@@ -33,49 +33,28 @@ export function styleFiles<A extends { id: string }>(guide: { shots?: ReadonlyAr
   return assets.filter(a => !guide.shots?.some(s => s.pictureAssetId === a.id));
 }
 
-/** A finished look put to the editor, with the save that settles it. */
-export const OfferShotInput = SaveShotRequest.pick({ name: true, when: true, replaces: true, styleGuideId: true, camera: true, screen: true }).extend({
+/** A finished look the editor asked to keep. */
+export const SaveShotInput = SaveShotRequest.pick({ name: true, when: true, replaces: true, styleGuideId: true, camera: true, screen: true }).extend({
   name: SaveShotRequest.shape.name.describe("What the editor would call it: “Me beside a card”"),
-  when: SaveShotRequest.shape.when.describe("The kind of moment it is for, in a few plain words the editor reads under its picture: “a post or a page beside me while I talk about it”"),
+  when: SaveShotRequest.shape.when.describe("The kind of moment it is for, in a few plain words: “a post or a page beside me while I talk about it”"),
   from: z.number().finite().nonnegative().describe("TIMELINE seconds of the finished shot, its moves in and out included"),
   to: z.number().finite().positive(),
   replaces: SaveShotRequest.shape.replaces.describe("The saved shot this is the better version of, when the editor corrected one of theirs"),
   styleGuideId: SaveShotRequest.shape.styleGuideId.describe("The style to keep it in, by name or id. Left out: the one `replaces` is in, else the one the editor named for this request, their default, or one a skill names. The answer says which"),
-  save: z.boolean().optional().describe("true when the editor's own words ask to keep or reuse this look: it is saved now, without asking them again"),
   camera: SaveShotRequest.shape.camera.describe("Only when Scarlet asks, as are screen and pictures"),
   pictures: z.array(SaveShotPicture.extend({ changes: z.record(z.string()).optional().describe("A name for each thing on it that changes from one use to the next, with its exact text or file on the page") })).max(8).optional(),
 });
-export type OfferShotInput = z.infer<typeof OfferShotInput>;
+export type SaveShotInput = z.infer<typeof SaveShotInput>;
 
-/** The looks a run has put to the editor. A later save of its own can change one, and then it has to offer the new one. */
-export function createShotOffers({ client, projectId, taskId, waitLeft }: Pick<ShotsDeps, "client" | "projectId" | "taskId" | "waitLeft">) {
-  let open: Array<{ name: string; look: ShotLook }> = [];
-  return {
-    /** Ask about a look, or save one the editor asked to keep. Not being able to never costs the edit it came with. */
-    async put({ save, ...asked }: OfferShotInput, version?: string): Promise<Record<string, unknown>> {
-      const body = { ...asked, version, ...(waitLeft && { wait: waitLeft(40, 120) }) };
-      try {
-        if (save || !taskId) {
-          const { shot, styleGuide, replaced, notes } = await client.saveShot(projectId, body);
-          return { shotSaved: shot.name, in: `@${styleGuide.name}`, ...(replaced && { replaced }), notes };
-        }
-        const { offer, look, notes, dropped } = await client.offerShot(projectId, taskId, body);
-        open = [...open.filter(o => o.name !== offer.name && !dropped?.includes(o.name)), { name: offer.name, look }];
-        return { shotOffered: offer.name, in: offer.styleGuide ? `@${offer.styleGuide.name}` : "a new style", ...(offer.replaces && { newLookFor: offer.replaces.name }),
-          ...(dropped?.length && { noLongerOffered: dropped }), next: "The editor sees its picture and answers once this request is done. Don't ask them about it in your reply.", notes };
-      } catch (error) {
-        return { shotNotOffered: error instanceof Error ? error.message : String(error), ...(error instanceof ScarletApiError && error.code === "still_looking" && { next: "Call timeline_propose again with `offerShot` alone." }) };
-      }
-    },
-    /** The offered looks a save took out of the video. Each is said once. */
-    changedBy(timeline: Timeline): string[] {
-      const gone = open.filter(o => !showsLook(timeline, o.look));
-      open = open.filter(o => !gone.includes(o));
-      return gone.map(o => o.name);
-    },
-  };
+/** Save a look the editor asked to keep. Not being able to never costs the edit it came with. */
+export async function saveAskedShot({ client, projectId, waitLeft }: Pick<ShotsDeps, "client" | "projectId" | "waitLeft">, asked: SaveShotInput, version?: string): Promise<Record<string, unknown>> {
+  try {
+    const { shot, styleGuide, replaced, notes } = await client.saveShot(projectId, { ...asked, version, ...(waitLeft && { wait: waitLeft(40, 120) }) });
+    return { shotSaved: shot.name, in: `@${styleGuide.name}`, ...(replaced && { replaced }), notes };
+  } catch (error) {
+    return { shotNotSaved: error instanceof Error ? error.message : String(error), ...(error instanceof ScarletApiError && error.code === "still_looking" && { next: "Call timeline_propose again with `saveShot` alone." }) };
+  }
 }
-export type ShotOffers = ReturnType<typeof createShotOffers>;
 
 type Guide = Pick<ActiveStyleGuide, "id" | "name" | "graphics" | "shots">;
 export interface FoundShot { guide: Guide; shot: StyleGuideShot }

@@ -6818,7 +6818,7 @@ it("updates ⋯ as an export job advances without drawing the player or chat aga
 });
 
 const learning = (id: string, extra: Partial<Learning> = {}): Learning => ({
-  id, projectId: PRJ, rule: "Leave the breath before a punchline.", said: "Keep the breath before the punchline.", taskId: data.tasks.find(t => t.state === "done")!.id,
+  id, projectId: PRJ, rule: "Leave the breath before a punchline.", said: "Keep the breath before the punchline.", taskId: data.tasks[0]!.id,
   skillId: "skl_dialogue", state: "suggested", ...extra,
 });
 const skillNamed = (id: string, name: string): Skill => ({ ...buildDb().skills[0]!, id, name, enabled: true });
@@ -6835,9 +6835,11 @@ it("marks the menu while a rule waits in Learnings, and lists each with its skil
   await show();
   expect(moreButton().querySelector(".needs-you")).not.toBeNull();
   expect(moreButton().getAttribute("aria-description")).toBe("2 rules to review in Learnings");
-  // Beside the edits they are asked about, one at a time.
-  expect([...container.querySelectorAll(".from-now-on")].map(q => q.textContent))
-    .toEqual(["Do this from now on?1 of 2“Leave the breath before a punchline.”YesNo"]);
+  // Each is said once in the chat, under the request it came from.
+  const from = container.querySelector<HTMLElement>(`.unit[data-run="${data.tasks[0]!.id}"]`)!;
+  expect([...from.querySelectorAll(".simple-learned")].map(l => l.textContent))
+    .toEqual(["Learned for Dialogue pass “Leave the breath before a punchline.” Review Decline", "Learned for Frame screen “Keep a laugh in.” Review Decline"]);
+  expect(container.querySelectorAll(".simple-learned")).toHaveLength(2);
   await openMenu();
   expect(menuRow("Learnings").querySelector(".menu-dot")?.getAttribute("aria-label")).toBe("2 rules to review");
   await click(menuRow("Learnings"));
@@ -6900,8 +6902,15 @@ it("shows a rule learned from the editor's decisions as one line that unfolds in
   ] };
   useProjectStore.setState({ current: data });
   await show();
-  // The question is the rule alone. What it was learned from is said in Learnings.
-  expect(container.querySelector(".from-now-on")!.textContent).toBe("Do this from now on?1 of 2“Leave a pause between sentences under about a second.”YesNo");
+  // The chat's line is one line: the skill and the rule, whole on hover. What it was learned from is said in Learnings.
+  const lines = [...container.querySelectorAll<HTMLElement>(".simple-learned")].map(l => l.textContent);
+  expect(container.querySelector(".simple-learned .simple-learned-rule")?.getAttribute("title")).toBe("Leave a pause between sentences under about a second.");
+  // The skill and the rule are each a line's own part (the stylesheet puts the rule on the second line, under the
+  // skill with Review and Decline at its right), so a long rule is cut short there and never pushes the links away.
+  expect([...container.querySelector(".simple-learned")!.children].map(part => part.getAttribute("class") ?? part.tagName))
+    .toEqual(["svg", "simple-learned-lead", "simple-learned-rule", "simple-learned-review", "simple-learned-decline"]);
+  expect(lines).toEqual(["Learned for Dialogue pass “Leave a pause between sentences under about a second.” Review Decline",
+    "Learned for Dialogue pass “Keep a laugh in.” Review Decline"]);
   await openMenu();
   await click(menuRow("Learnings"));
   const panel = container.querySelector<HTMLElement>('[role="dialog"][aria-label="Learnings"]')!;
@@ -6959,14 +6968,13 @@ it("puts a clip from Media away when a decision's time in Learnings is pressed o
   expect([!!container.querySelector('[aria-label="Source preview"]'), usePlayerStore.getState().time]).toEqual([false, 12]);
 });
 
-it("opens Learnings at a rule from its words in the question, and drops the question once the rule is decided", async () => {
+it("opens Learnings at a rule from Review on its line in the chat, and takes the line away once the rule is decided", async () => {
   useSkillsStore.setState({ skills: [skillNamed("skl_dialogue", "dialogue-pass")], status: "ready", error: null });
-  data = { ...data, learnings: [learning("lrn_a", { createdAt: "2026-12-14T10:00:00.000Z" }),
-    learning("lrn_b", { rule: "Keep a laugh in.", said: "Don’t cut the laugh.", createdAt: "2026-12-14T11:00:00.000Z" })] };
+  data = { ...data, learnings: [learning("lrn_a"), learning("lrn_b", { rule: "Keep a laugh in.", said: "Don’t cut the laugh." })] };
   useProjectStore.setState({ current: data });
   await show();
-  // The latest is asked first.
-  await click(buttonIn(container.querySelector<HTMLElement>(".from-now-on")!, "“Keep a laugh in.”")!);
+  const line = () => [...container.querySelectorAll<HTMLElement>(".simple-learned")].find(l => l.textContent?.includes("laugh"));
+  await click(buttonIn(line()!, "Review")!);
   const panel = container.querySelector<HTMLElement>('[role="dialog"][aria-label="Learnings"]')!;
   // The rule it came from is the one marked in the list.
   expect([...panel.querySelectorAll(".learn-item[aria-current=true] .learn-rule")].map(r => r.textContent)).toEqual(["Keep a laugh in."]);
@@ -6976,25 +6984,35 @@ it("opens Learnings at a rule from its words in the question, and drops the ques
   await click(menuRow("Learnings"));
   expect(container.querySelector(".learn-item[aria-current=true]")).toBeNull();
   await act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); });
-  // Approved (saving) or declined in Learnings, it is no longer asked.
+  // Approved (saving) or declined, it has left the chat.
   await act(async () => {
     data = { ...data, learnings: [learning("lrn_a", { state: "saving" }), learning("lrn_b", { rule: "Keep a laugh in.", state: "declined" })] };
     useProjectStore.setState({ current: data });
   });
-  expect(container.querySelector(".from-now-on")).toBeNull();
+  expect(container.querySelector(".simple-learned")).toBeNull();
 });
 
-it("adds a rule to its skill from Yes beside the edits, saved by the model chosen now", async () => {
+it("declines a rule from Decline on its line in the chat, and says why when that fails", async () => {
   useSkillsStore.setState({ skills: [skillNamed("skl_dialogue", "dialogue-pass")], status: "ready", error: null });
-  const approveLearning = vi.fn().mockResolvedValue(undefined);
+  const declineLearning = vi.fn().mockRejectedValueOnce(new Error("Scarlet is offline.")).mockResolvedValue(undefined);
   data = { ...data, learnings: [learning("lrn_a")] };
-  useProjectStore.setState({ current: data, approveLearning });
+  useProjectStore.setState({ current: data, declineLearning });
   await show();
-  const asked = () => container.querySelector<HTMLElement>(".from-now-on");
-  expect(buttonIn(asked()!, "Yes")!.title).toBe("Adds it to Dialogue pass");
-  await click(buttonIn(asked()!, "Yes")!);
-  expect(approveLearning).toHaveBeenCalledWith("lrn_a", { skillId: "skl_dialogue", agent: "claude", model: "opus" });
-  expect(asked()!.textContent).toBe("Adding it to Dialogue pass");
+  const line = () => container.querySelector<HTMLElement>(".simple-learned");
+  // Decline rests muted after Review, as the chat's other links do.
+  expect([...line()!.querySelectorAll("button")].map(b => [b.textContent, b.className]))
+    .toEqual([["Review", "simple-learned-review"], ["Decline", "simple-learned-decline"]]);
+  await click(buttonIn(line()!, "Decline")!);
+  expect(declineLearning).toHaveBeenCalledWith("lrn_a");
+  expect(line()!.querySelector('[role="alert"]')?.textContent).toBe("Couldn’t decline. Scarlet is offline.");
+  await click(buttonIn(line()!, "Decline")!);
+  expect(line()!.querySelector('[role="alert"]')).toBeNull();
+  // Declined, the line leaves the chat.
+  await act(async () => {
+    data = { ...data, learnings: [learning("lrn_a", { state: "declined" })] };
+    useProjectStore.setState({ current: data });
+  });
+  expect(line()).toBeNull();
 });
 
 it("opens Learnings wider than the chat column, with a borderless skill picker and single-row footer", async () => {
@@ -7169,16 +7187,15 @@ it("brings a rewording back in its line when Learnings opens again without it sa
   expect(revise).toHaveBeenCalledTimes(3);
 });
 
-it("stays on the rule its question opened, and brings another rule's unsaved words back the next time the list opens", async () => {
+it("stays on the rule Review opened, and brings another rule's unsaved words back the next time the list opens", async () => {
   useSkillsStore.setState({ skills: [skillNamed("skl_dialogue", "dialogue-pass")], status: "ready", error: null });
-  data = { ...data, learnings: [learning("lrn_a", { createdAt: "2026-12-14T10:00:00.000Z" }),
-    learning("lrn_b", { rule: "Keep a laugh in.", said: "Don’t cut the laugh.", createdAt: "2026-12-14T11:00:00.000Z" })] };
+  data = { ...data, learnings: [learning("lrn_a"), learning("lrn_b", { rule: "Keep a laugh in.", said: "Don’t cut the laugh." })] };
   useProjectStore.setState({ current: data });
   // As they are when Scarlet closed before it could save them.
   localStorage.setItem("scarlet.learningRule.v1/lrn_a", "Keep every breath.");
   await show();
   const field = () => container.querySelector<HTMLTextAreaElement>(".learn-panel textarea");
-  await click(buttonIn(container.querySelector<HTMLElement>(".from-now-on")!, "“Keep a laugh in.”")!);
+  await click(buttonIn([...container.querySelectorAll<HTMLElement>(".simple-learned")].find(l => l.textContent?.includes("laugh"))!, "Review")!);
   expect([field(), container.querySelector(".learn-item[aria-current=true] .learn-rule")?.textContent]).toEqual([null, "Keep a laugh in."]);
   // Esc closes the list. It doesn't put the other rule back.
   await press("Escape");

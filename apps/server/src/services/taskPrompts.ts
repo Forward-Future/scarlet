@@ -246,7 +246,6 @@ function* promptSteps(ctx: Ctx, task: Task, opts: PromptOptions = {},
     watchCheck: isListenCheck(task) ? task.context.watchCheck : undefined,
     imageGenerate: isImageGenerate(task) ? task.context.imageGenerate : undefined,
     checkIn: c.evidenceOnly ? undefined : ctx.settings().checkIn,
-    offersLooks: ctx.settings().learningChecks,
     // A run that edits no video writes nothing the editor reads as Scarlet talking to them.
     talkingToYou: aside || c.evidenceOnly ? undefined : ctx.settings().talkingToYou,
     promptSuggestions: !c.evidenceOnly && wantsPromptSuggestion(ctx, task),

@@ -162,8 +162,6 @@ export type ScarletApi = Pick<
   | "approveLearning"
   | "reviseLearning"
   | "declineLearning"
-  | "answerShotOffer"
-  | "shotOfferPictureUrl"
   | "localModelStatus"
   | "connectElevenLabs"
   | "disconnectElevenLabs"

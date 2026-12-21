@@ -4,7 +4,7 @@ import { expect, it } from "vitest";
 import type { RecordingAreas } from "./show-area.js";
 import { unframedBeside } from "./clip-framing.js";
 import { framingReport } from "./framing-report.js";
-import { biggerThanSaved, createShotOffers, createShots, shotReport, type LaidShot, type ShotUse } from "./shots.js";
+import { biggerThanSaved, createShots, saveAskedShot, shotReport, type LaidShot, type ShotUse } from "./shots.js";
 
 const mask = (x: number, width: number): ClipMask => ({ shape: "rect", x, y: 0.5, width, height: 1, feather: 0, invert: false });
 const face = [0.45, 0.2, 0.61, 0.5] as [number, number, number, number], canvas = { width: 1920, height: 1080 };
@@ -201,17 +201,15 @@ it("says what a shot took the place of, how much faster its moves play, and whic
   expect(again).not.toHaveProperty("empty");
 });
 
-it("says which style a look is offered for, and which earlier offer made room for it", async () => {
-  const client = { offerShot: async (_project: string, _task: string, body: { name: string; styleGuideId?: string }) => ({ offer: { name: body.name, ...(body.styleGuideId && { styleGuide: { id: "sg", name: body.styleGuideId } }) }, look: [], layers: [], notes: [], ...(body.name === "Ninth" && { dropped: ["First"] }) }) } as unknown as ScarletClient;
-  const offers = createShotOffers({ client, projectId: "prj", taskId: "tsk" });
-  expect(await offers.put({ name: "First", when: "a page", from: 40, to: 50, styleGuideId: "reviews" }, "v1")).toMatchObject({ shotOffered: "First", in: "@reviews" });
-  expect(await offers.put({ name: "Ninth", when: "a page", from: 40, to: 50 }, "v1")).toMatchObject({ shotOffered: "Ninth", in: "a new style", noLongerOffered: ["First"] });
-});
-
-it("says to offer a look again while the presenter is still being found", async () => {
+it("saves a look the editor asked to keep, and says how to try again while the presenter is still being found", async () => {
   const waits: unknown[] = [];
-  const client = { offerShot: async (_project: string, _task: string, body: { wait?: number }) => { waits.push(body.wait); throw new ScarletApiError(409, "still_looking", "Still finding them."); } } as unknown as ScarletClient;
-  const offers = createShotOffers({ client, projectId: "prj", taskId: "tsk", waitLeft: () => 55 });
-  expect(await offers.put({ name: "Page", when: "a page", from: 40, to: 50 }, "v1")).toEqual({ shotNotOffered: "Still finding them.", next: expect.stringContaining("`offerShot` alone") });
-  expect(waits).toEqual([55]);
+  const client = { saveShot: async (_project: string, body: { name: string; wait?: number }) => {
+    waits.push(body.wait);
+    if (body.name === "Page") throw new ScarletApiError(409, "still_looking", "Still finding them.");
+    return { shot: { id: "shot_1", name: body.name, when: "a page", layers: [] }, styleGuide: { id: "sg", name: "reviews" }, notes: [] };
+  } } as unknown as ScarletClient;
+  const save = (name: string) => saveAskedShot({ client, projectId: "prj", waitLeft: () => 55 }, { name, when: "a page", from: 40, to: 50 }, "v1");
+  expect(await save("First")).toEqual({ shotSaved: "First", in: "@reviews", notes: [] });
+  expect(await save("Page")).toEqual({ shotNotSaved: "Still finding them.", next: expect.stringContaining("`saveShot` alone") });
+  expect(waits).toEqual([55, 55]);
 });

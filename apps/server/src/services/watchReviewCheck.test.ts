@@ -1428,7 +1428,7 @@ it("bounds both passage count and transcript size, retaining both ends of the ed
 it.each([
   ["request inline media budget exceeded: request media exceeds limit 25165824", 2],
   ["Not signed in to Gemini.", 1],
-])("tries a failed final review once more where that can help, and says so if it stands (%s)", (error, tries) => {
+])("tries a failed final review once more where that can help, and adds nothing to the chat (%s)", (error, tries) => {
   const { task } = setupEditWithWatch("none");
   const said = () => app.ctx.repos.taskEvents.list(task.id, "conversation").filter(e => e.data?.warning).map(e => e.text);
   done(task, "Done");
@@ -1438,7 +1438,7 @@ it.each([
     app.ctx.db.transaction(() => completeTask(app.ctx, checks()[n - 1]!, { state: "failed", error }), "immediate")();
   }
   expect(checks()).toHaveLength(tries);
-  expect(said()).toEqual(["The final review couldn’t finish. Your edit is saved, but it wasn’t checked."]);
+  expect(said()).toEqual([]);
 });
 
 it("leaves an unmatched measurement in the audit when the final review fails", () => {

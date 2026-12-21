@@ -3,8 +3,7 @@ import { useServerSetting } from "./useServerSetting";
 
 /**
  * Whether Scarlet reads what the editor asks, and what they decide once a request's edits are done, for a rule to offer
- * for their skills (Learnings). Each read is a short model run of its own, so they can turn it off. With it off, no
- * finished shot is offered to keep either. The same for every
+ * for their skills (Learnings). Each read is a short model run of its own, so they can turn it off. The same for every
  * project, saved as chosen.
  */
 export function LearningSettings() {
@@ -19,7 +18,7 @@ export function LearningSettings() {
             <h2 id="learnings-heading">Learnings</h2>
             <p>{value
               ? "Scarlet uses a short model run to suggest skill rules based on your decisions. You approve each change."
-              : "Scarlet offers no new rules for your skills and doesn't ask to keep shots. Any already waiting stay."}</p>
+              : "Scarlet offers no new rules for your skills. Any already waiting stay in Learnings."}</p>
           </div>
         </div>
         <div className="flex min-w-0 items-center justify-end">

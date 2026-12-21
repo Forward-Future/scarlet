@@ -88,7 +88,6 @@ import { refuseStopped, sent } from "./stopped-calls.js";
 import { insetStretches, presetInset, type FaceReading, type InsetPresenter, type PresetInset } from "./sync-layout.js";
 import { json, noteUnmeasured, type ToolResult } from "./tool-result.js";
 import type { Explained } from "./explained.js";
-import type { ShotOffers } from "./shots.js";
 
 /** What to do about an edit another request's change kept off the video. Its own result says what met and where. */
 const NOT_APPLIED_NEXT = "Nothing was applied. Another request changed this footage after fromVersion. Read that passage on currentVersion and make the edit again there.";
@@ -151,7 +150,6 @@ export interface ProposePipelineDeps {
   sourceFrame(mediaId: string, t: number, width: number, area?: readonly number[], grid?: boolean): Promise<{ data: string; mimeType: string }>;
   getPerception(): PerceptionApi;
   explained: Explained;
-  offers: ShotOffers;
 }
 
 /**
@@ -178,7 +176,7 @@ function cutsToSend(ops: TimelineOp[], range: TimeRange | undefined, fps: number
 }
 
 export function createProposePipeline(deps: ProposePipelineDeps) {
-  const { client, projectId, taskId, task, author, caps, session, errors, waitLeft, postEvent, sourceFrame, getPerception, explained, offers } = deps;
+  const { client, projectId, taskId, task, author, caps, session, errors, waitLeft, postEvent, sourceFrame, getPerception, explained } = deps;
   const { getProject, getHeader, moveBase } = session;
   const { without, withoutOnce, together } = errors;
   /** Reads the project. A save passes one read of it to every check it makes, as the save doesn't change the media or settings they look at. */
@@ -673,7 +671,6 @@ export function createProposePipeline(deps: ProposePipelineDeps) {
     const edges = edgesNow.filter(row => !named.has(row.clipId));
     const graphicEnds = briefNow?.graphicEnds ?? [];
     const graphicReturnHolds = briefNow?.graphicReturnHolds ?? [];
-    const offerGone = made && change.state === "approved" && !notApplied ? offers.changedBy(made) : [];
     const result = {
       changeId: change.id,
       state: change.state,
@@ -706,7 +703,6 @@ export function createProposePipeline(deps: ProposePipelineDeps) {
       ...(inserts?.highlights.length && { offTheVoice: inserts.highlights, offTheVoiceNext: LAID_NEXT }),
       ...(inserts && { visualCues: inserts.cues, visualCuesNext: "Transcript around each insert on the saved cut. Compare the crop with the words during and just after it. A hiddenRecording gives the underlying source time for media_frame. A later cut can change these times." }),
       ...(inserts?.checkSpeaker && { clearanceNext: "For visuals meant to sit beside the speaker, compare the shot with and without the overlay during the entrance, hold and exit. If it hides shoulders, hands, mic or face, make room with a smooth camera move timed to the entrance, even at 0:00, or change the layout. Verify the revision. If you cannot see the pictures, say what remains unchecked." }),
-      ...(offerGone.length && { offerGone: `${offerGone.map(n => `“${n}”`).join(", ")}: this save changed the look you offered the editor, so that offer is dropped. Offer it again with offerShot once it is as it should be.` }),
       ...(uneven.length && { pictureFromSound: uneven, pictureFromSoundNext: PICTURE_FROM_SOUND_NEXT }),
       ...(stepped.length && { outOfStep: stepped, outOfStepNext: OUT_OF_STEP_NEXT }),
       ...(oneEditNext && { oneEdit: { listed: body.timelineEdits!.length }, oneEditNext }),
@@ -753,7 +749,6 @@ export function createProposePipeline(deps: ProposePipelineDeps) {
 
   return {
     explained,
-    offers,
     ripplesOnFrames,
     recordingAreas,
     insideShowAreas,

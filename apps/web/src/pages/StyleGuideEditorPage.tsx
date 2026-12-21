@@ -527,7 +527,6 @@ export function StyleGuideEditorPage() {
   const hasGuideContent = Boolean(
     hasVisualRules ||
     guide?.preview ||
-    guide?.shots?.length ||
     guide?.transitions.length ||
     guide?.graphics.length ||
     guide?.sounds.length ||

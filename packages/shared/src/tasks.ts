@@ -4,7 +4,6 @@ import { Author, Id, LocalTranscriptionModel, Seconds, TimeRange } from "@scarle
 import { AgentEffort, AgentId, AgentOptionId, ModelOptions, RunChoice } from "./agents.js";
 import { agentCapabilities } from "./capabilities.js";
 import { WATCH_SLOWEST } from "./inspection.js";
-import { ShotOffer } from "./shots.js";
 import { SkillSlug } from "./skills.js";
 
 /** Supported aspect ratios for generated images. */
@@ -327,8 +326,6 @@ export const Task = z.object({
   resultStyleGuideId: Id.optional(),
   /** The Learn session a learn_from_video task updated. */
   resultLearnSessionId: Id.optional(),
-  /** Finished shots this request asks the editor about keeping, newest last. */
-  shotOffers: z.array(ShotOffer).max(8).optional(),
   /** Playback coverage of a finished review. No reported defects does not imply every passage was inspected. */
   reviewPlayback: z.object({
     version: Id, status: z.enum(["complete", "partial", "unverified"]),

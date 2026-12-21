@@ -254,9 +254,6 @@ export async function handOff(ctx: Ctx, askerId: string, ask: HandOffAsk, waitMs
         recordHelperUnavailable(ctx, asker, "task", reason);
         return { state: "unavailable", reason };
       }
-      // The request goes on with that part itself, so what the editor sees isn't by the model they chose for it.
-      if (current.context.handOff) recordHelperUnavailable(ctx, asker, "task",
-        `${by.label ?? by.model ?? by.agent} stopped partway through ${current.context.handOff.name}. Scarlet is doing the rest with this request’s own model.`);
       return { state: "failed", handoffId: run.id, error: current.error ?? "The model couldn't finish.", by };
     }
     if (current.state === "done") {

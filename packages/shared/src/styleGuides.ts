@@ -172,7 +172,7 @@ export const StyleGuideShotEdits = z.object({
     id: z.string().min(1).describe("Its id or name"),
     name: z.string().trim().min(1).max(SHOT_LIMITS.name).optional(),
     when: z.string().trim().min(1).max(SHOT_LIMITS.when).optional(),
-  })).max(SHOT_LIMITS.perStyle).optional().describe("Saved shots to rename, or to say anew when each is for. How one looks is kept from a video: timeline_propose offerShot"),
+  })).max(SHOT_LIMITS.perStyle).optional().describe("Saved shots to rename, or to say anew when each is for. How one looks is kept from a video: timeline_propose saveShot"),
   removeShotIds: z.array(z.string().min(1)).max(SHOT_LIMITS.perStyle).optional().describe("Saved shots to take out, by id or name"),
 });
 export type StyleGuideShotEdits = z.infer<typeof StyleGuideShotEdits>;
