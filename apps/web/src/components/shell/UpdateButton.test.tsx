@@ -233,7 +233,7 @@ it("reopens the project that was on screen, forgets it at the library, and never
   }
 });
 
-it("fetches pending changes only when Updates opens and lets the editor expand the whole list", async () => {
+it("fetches pending changes only when the update menu opens and shares them with Updates", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.useRealTimers();
   const commit = "d".repeat(40);
@@ -247,12 +247,14 @@ it("fetches pending changes only when Updates opens and lets the editor expand t
   try {
     await act(async () => root.render(<RouterProvider router={router} />));
     const trigger = container.querySelector<HTMLButtonElement>("button.update-trigger")!;
-    await act(async () => { trigger.dispatchEvent(new PointerEvent("pointerover", { bubbles: true, pointerType: "mouse" })); });
+    // Idle trigger never reads the pending changelog until the editor opens or hovers it.
     expect(read).not.toHaveBeenCalled();
-    await act(async () => trigger.click());
+    await act(async () => { trigger.dispatchEvent(new PointerEvent("pointerover", { bubbles: true, pointerType: "mouse" })); });
+    await vi.waitFor(() => expect(read).toHaveBeenCalledWith(commit));
+    await vi.waitFor(() => expect(document.querySelector('[role="menu"] .update-whats-new-row')).not.toBeNull());
     await act(async () => document.querySelector<HTMLAnchorElement>('[role="menu"] a[href="/settings#updates"]')!.click());
     await vi.waitFor(() => expect(container.querySelector(".update-hint-news")).not.toBeNull());
-    expect(read).toHaveBeenCalledWith(commit);
+    expect(read).toHaveBeenCalledTimes(1);
     const pending = container.querySelector(".update-hint-news")!;
     expect(pending.textContent).toContain("In this update");
     const items = () => [...pending.querySelectorAll("li")].map(li => li.textContent);
@@ -267,6 +269,101 @@ it("fetches pending changes only when Updates opens and lets the editor expand t
     await act(async () => root.unmount());
     router.dispose();
     container.remove();
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  }
+});
+
+it("shows a side panel for What’s new on hover, pins on click, flips sides and closes cleanly with Escape", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.useFakeTimers();
+  const commit = "a".repeat(40);
+  vi.spyOn(desktop, "updateStatus").mockResolvedValue({ ready: commit, building: null });
+  vi.spyOn(desktop, "updateChangelog").mockResolvedValue(
+    `# Changelog\n\n## December 20, 2026\n\n- First **bold** change.\n- Second change.\n\n${CHANGELOG_SOURCE}`,
+  );
+  const container = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(container);
+  const router = updateRouter();
+  const rect = { left: 60, top: 44, right: 322, bottom: 200, width: 262, height: 156, x: 60, y: 44, toJSON: () => ({}) };
+  const rectSpy = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+    if (this.getAttribute("role") === "menu") return rect as DOMRect;
+    return { left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0, x: 0, y: 0, toJSON: () => ({}) } as DOMRect;
+  });
+  Object.defineProperty(window, "innerWidth", { configurable: true, value: 1200 });
+  Object.defineProperty(window, "innerHeight", { configurable: true, value: 800 });
+  const point = (el: Element, type: string) => act(async () => {
+    el.dispatchEvent(new PointerEvent(type, { bubbles: true, pointerType: "mouse" }));
+    await vi.advanceTimersByTimeAsync(40);
+  });
+  const menu = () => document.querySelector<HTMLElement>('[role="menu"]');
+  const row = () => document.querySelector<HTMLButtonElement>(".update-whats-new-row");
+  const flyout = () => document.querySelector<HTMLElement>('[role="region"][aria-label="In this update"]');
+  enableUpdateStatus();
+  try {
+    await act(async () => root.render(<RouterProvider router={router} />));
+    await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
+    const trigger = container.querySelector<HTMLButtonElement>("button.update-trigger")!;
+    await point(trigger, "pointerover");
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    expect(row()?.textContent).toContain("What’s new");
+    expect(row()?.querySelector(".update-whats-new-count")?.textContent).toBe("2");
+    expect(row()?.getAttribute("data-side")).toBe("right");
+
+    // Hover opens on the right and moving across into the flyout keeps both menu and panel open.
+    await point(row()!, "pointerover");
+    expect(flyout()).not.toBeNull();
+    expect(flyout()?.getAttribute("data-side")).toBe("right");
+    expect(flyout()?.textContent).toContain("December 20, 2026");
+    expect(flyout()?.textContent).toContain("First bold change.");
+    expect(flyout()?.textContent).toContain("2 changes since this build");
+    await point(row()!, "pointerout");
+    await point(flyout()!, "pointerover");
+    await act(async () => { await vi.advanceTimersByTimeAsync(300); });
+    expect(flyout()).not.toBeNull();
+    expect(menu()).not.toBeNull();
+
+    // Flip to left when the menu sits near the right edge of the window.
+    rect.left = 910;
+    rect.right = 1172;
+    await act(async () => { window.dispatchEvent(new Event("resize")); });
+    expect(flyout()?.getAttribute("data-side")).toBe("left");
+    expect(row()?.getAttribute("data-side")).toBe("left");
+
+    // Stack below when neither side has room.
+    Object.defineProperty(window, "innerWidth", { configurable: true, value: 420 });
+    rect.left = 80;
+    rect.right = 342;
+    await act(async () => { window.dispatchEvent(new Event("resize")); });
+    expect(flyout()?.getAttribute("data-side")).toBe("below");
+
+    // Leaving after hover closes only the flyout.
+    await point(flyout()!, "pointerout");
+    await point(menu()!, "pointerover");
+    await act(async () => { await vi.advanceTimersByTimeAsync(250); });
+    expect(flyout()).toBeNull();
+    expect(menu()).not.toBeNull();
+
+    // Clicking pins both the menu and flyout open; inside mousedown keeps it open; Escape closes panel then menu.
+    await act(async () => { row()!.click(); });
+    await point(menu()!, "pointerout");
+    await act(async () => { await vi.advanceTimersByTimeAsync(300); });
+    expect(flyout()).not.toBeNull();
+    expect(menu()).not.toBeNull();
+    await act(async () => { flyout()!.dispatchEvent(new MouseEvent("mousedown", { bubbles: true })); });
+    expect(flyout()).not.toBeNull();
+    await act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" })); });
+    expect(flyout()).toBeNull();
+    expect(menu()).not.toBeNull();
+    expect(document.activeElement).toBe(row());
+    await act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" })); });
+    expect(menu()).toBeNull();
+  } finally {
+    rectSpy.mockRestore();
+    await act(async () => root.unmount());
+    router.dispose();
+    container.remove();
+    vi.useRealTimers();
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
   }

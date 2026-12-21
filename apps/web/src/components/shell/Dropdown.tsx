@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, type ReactNode, type RefObject } from "react";
 import { keyboardFocused } from "../../lib/focusRing";
 import { usePopupState } from "../../lib/pageVisibility";
 import { createPortal } from "react-dom";
@@ -6,6 +6,18 @@ import { Link } from "react-router-dom";
 
 /** A menu's rows the keys can land on. */
 const ENABLED_ITEM = '[role="menuitem"]:not(:disabled)';
+
+export interface DropdownSurface {
+  menuRef: RefObject<HTMLDivElement | null>;
+  pin: () => void;
+  register: (node: HTMLElement | null) => () => void;
+  onPosition: (listener: () => void) => () => void;
+}
+
+const DropdownSurfaceContext = createContext<DropdownSurface | null>(null);
+
+/** Connect a portaled side panel to its enclosing Dropdown for containment, pinning and layout updates. */
+export function useDropdownSurface() { return useContext(DropdownSurfaceContext); }
 
 /** `description` explains a visual mark. `floating` lets the menu escape a scrolling container. */
 export function Dropdown({ button, children, align = "left", width = 260, label, above = false, description, floating = false, triggerClass, previewOnHover, onOpenChange }: { button: ReactNode; children: (close: () => void) => ReactNode; align?: "left" | "right"; width?: number; label: string; above?: boolean; description?: string; floating?: boolean; triggerClass?: string; previewOnHover?: boolean; onOpenChange?: (open: boolean) => void }) {
@@ -32,7 +44,28 @@ export function Dropdown({ button, children, align = "left", width = 260, label,
   const ref = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
   const menu = useRef<HTMLDivElement>(null);
-  const contains = (target: Node | null) => ref.current?.contains(target) || menu.current?.contains(target);
+  const surfaces = useRef(new Set<HTMLElement>());
+  const positionListeners = useRef(new Set<() => void>());
+  const inSurface = (target: Node | null) => {
+    if (!target) return false;
+    for (const node of surfaces.current) if (node.contains(target)) return true;
+    return false;
+  };
+  const contains = (target: Node | null) => ref.current?.contains(target) || menu.current?.contains(target) || inSurface(target);
+  const pin = useCallback(() => {
+    clearTimeout(leaveTimer.current);
+    setMode("pinned");
+  }, [setMode]);
+  const register = useCallback((node: HTMLElement | null) => {
+    if (!node) return () => {};
+    surfaces.current.add(node);
+    return () => { surfaces.current.delete(node); };
+  }, []);
+  const onPosition = useCallback((listener: () => void) => {
+    positionListeners.current.add(listener);
+    return () => { positionListeners.current.delete(listener); };
+  }, []);
+  const surface = useMemo<DropdownSurface>(() => ({ menuRef: menu, pin, register, onPosition }), [pin, register, onPosition]);
   /** On the next frame, once the menu that just opened is drawn, the keyboard starts on its first row. */
   const focusFirstItem = () => requestAnimationFrame(() => menu.current?.querySelector<HTMLElement>(ENABLED_ITEM)?.focus());
   // Whether the row being chosen was pressed with the pointer: a click carries a count, a key doesn't.
@@ -47,6 +80,7 @@ export function Dropdown({ button, children, align = "left", width = 260, label,
       // A panel one of the rows opened, such as the model selector, closes on this Esc by itself and hands the focus
       // back to its row. Its listener runs after this one, so the menu has to leave the press to it.
       if (menu.current?.querySelector('[role="dialog"]')) return;
+      for (const node of surfaces.current) if (node.hasAttribute("data-escape-owner")) return;
       setMode("closed");
       if (mode === "pinned" || contains(document.activeElement)) trigger.current?.focus();
     };
@@ -75,6 +109,7 @@ export function Dropdown({ button, children, align = "left", width = 260, label,
       const flip = above || (panel.offsetHeight > roomBelow && roomAbove > roomBelow);
       const top = flip ? anchor.top - gap - panel.offsetHeight : anchor.bottom + gap;
       panel.style.top = `${Math.max(inset, Math.min(top, viewportHeight - panel.offsetHeight - inset))}px`;
+      positionListeners.current.forEach(listener => listener());
     };
     position();
     window.addEventListener("resize", position);
@@ -87,14 +122,16 @@ export function Dropdown({ button, children, align = "left", width = 260, label,
   const panel = open && (
     <div ref={menu} role="menu" aria-label={label} onClickCapture={e => { pointer.current = e.detail > 0; }}
       className={`${floating ? "fixed" : `absolute max-md:fixed max-md:inset-x-2 max-md:w-auto! ${above ? "bottom-full mb-1 max-md:bottom-10" : "top-full mt-1 max-md:top-10"} ${align === "right" ? "right-0" : "left-0"}`} z-50 rounded-[10px] bg-panel border border-line shadow-2xl p-1 max-h-[75dvh] overflow-y-auto`} style={{ width }}>
-      {children(() => {
-        setMode("closed");
-        // A row chosen with the keyboard hands focus back to the menu's button, and Tab goes on from there. Chosen
-        // with the pointer, the menu lets go of the focus, so the keys are the page's: Space plays, where it would
-        // have pressed the button and opened the menu again, also once whatever the row opened has closed.
-        if (!pointer.current) trigger.current?.focus();
-        else if (contains(document.activeElement)) (document.activeElement as HTMLElement).blur();
-      })}
+      <DropdownSurfaceContext.Provider value={surface}>
+        {children(() => {
+          setMode("closed");
+          // A row chosen with the keyboard hands focus back to the menu's button, and Tab goes on from there. Chosen
+          // with the pointer, the menu lets go of the focus, so the keys are the page's: Space plays, where it would
+          // have pressed the button and opened the menu again, also once whatever the row opened has closed.
+          if (!pointer.current) trigger.current?.focus();
+          else if (contains(document.activeElement)) (document.activeElement as HTMLElement).blur();
+        })}
+      </DropdownSurfaceContext.Provider>
     </div>
   );
   return (
@@ -109,7 +146,7 @@ export function Dropdown({ button, children, align = "left", width = 260, label,
       if (e.defaultPrevented) return;
       if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(e.key) || e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement) return;
       // A panel one of the rows opened, such as the model selector, has its own arrow keys.
-      if (menu.current?.querySelector('[role="dialog"]')?.contains(e.target as Node)) return;
+      if (menu.current?.querySelector('[role="dialog"]')?.contains(e.target as Node) || inSurface(e.target as Node)) return;
       const items = Array.from(menu.current?.querySelectorAll<HTMLElement>(ENABLED_ITEM) ?? []);
       if (!open) {
         if (e.target !== trigger.current || e.key !== "ArrowDown") return;

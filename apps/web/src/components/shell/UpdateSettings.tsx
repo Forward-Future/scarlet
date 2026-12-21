@@ -1,9 +1,8 @@
-import { useEffect, useState } from "react";
+import { useEffect } from "react";
 import { useAppUpdate } from "../../lib/appUpdate";
-import { changesSince, parseChangelog } from "../../lib/changelog";
-import { desktop } from "../../lib/desktop";
 import { useLocalUpdateCheck } from "../../lib/localUpdateCheck";
 import { useOtherComputersUpdate } from "../../lib/otherComputersUpdate";
+import { pendingUpdateRevision, useUpdateChanges } from "../../lib/updateChanges";
 import { ExpandableChanges } from "./Changelog";
 import { ComputerUpdates, type UpdateTargets } from "./ComputerUpdates";
 
@@ -11,7 +10,7 @@ export function UpdateSettings() {
   const local = useAppUpdate();
   const others = useOtherComputersUpdate();
   const check = useLocalUpdateCheck(local);
-  const revision = local.updating?.revision ?? local.ready ?? others.ready[0]?.ready;
+  const revision = pendingUpdateRevision(local, others);
   // Refresh the list on entry. Only Check asks the computers to contact their updaters.
   useEffect(() => { void others.refresh(); }, [others.refresh]);
   useEffect(() => local.clearRefusal, [local.clearRefusal]);
@@ -22,42 +21,8 @@ export function UpdateSettings() {
   </div>;
 }
 
-// What each build's changelog adds to this one's, read once per build from the updater's checkout.
-const changes = new Map<string, Promise<string[]>>();
-function changesIn(revision: string) {
-  let read = changes.get(revision);
-  if (!read) {
-    // Nothing read is not kept: the updater can name a build before its checkout has fetched it.
-    read = desktop.updateChangelog(revision)
-      .then(text => text ? changesSince(parseChangelog(text)) : undefined)
-      .catch(() => undefined)
-      .then(list => { if (!list) changes.delete(revision); return list ?? []; });
-    changes.set(revision, read);
-  }
-  return read;
-}
-/** How long the page waits before reading again a build's changelog that wasn't there yet, and how many times. */
-const REREAD_MS = 15_000, REREADS = 8;
-
-function useChanges(revision: string) {
-  const [found, setFound] = useState<{ revision: string; changes: string[] } | null>(null);
-  const [reread, setReread] = useState(0);
-  useEffect(() => setReread(0), [revision]);
-  useEffect(() => {
-    let current = true;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    void changesIn(revision).then(list => {
-      if (!current) return;
-      setFound({ revision, changes: list });
-      if (!changes.has(revision) && reread < REREADS) timer = setTimeout(() => setReread(n => n + 1), REREAD_MS);
-    });
-    return () => { current = false; clearTimeout(timer); };
-  }, [revision, reread]);
-  return found?.revision === revision ? found.changes : [];
-}
-
 function UpdateNews({ revision }: { revision: string }) {
-  const news = useChanges(revision);
+  const { changes: news } = useUpdateChanges(revision);
   if (!news.length) return null;
   return <section className="update-hint-news" aria-labelledby="pending-changes-heading">
     <h2 id="pending-changes-heading">In this update</h2>
