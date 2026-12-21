@@ -1,5 +1,52 @@
-import type { MouseEvent, ReactNode } from "react";
+import { createContext, useContext, type MouseEvent, type ReactNode } from "react";
 import { desktop } from "../../lib/desktop";
+import { messageTimestamps } from "../../lib/messageTimestamps";
+
+export interface TimestampClock {
+  duration: number;
+  seek(time: number): void;
+}
+
+/** The active video's clock for clickable inline timestamps in workspace prose (absent on non-project pages). */
+export const TimestampClockContext = createContext<TimestampClock | undefined>(undefined);
+
+/**
+ * Plain words with in-range video timestamps turned into subtle clickable buttons that seek the player.
+ * Leaves everything unchanged outside a video clock or when there are no matching clocks.
+ */
+export function TimestampText({ text, clock }: { text: string; clock?: TimestampClock | null }): ReactNode {
+  const inherited = useContext(TimestampClockContext);
+  const active = clock === undefined ? inherited : clock ?? undefined;
+  if (!active || !(active.duration > 0) || !text.includes(":")) return text;
+  const stamps = messageTimestamps(text, active.duration);
+  if (!stamps.length) return text;
+  const nodes: ReactNode[] = [];
+  let from = 0;
+  for (const stamp of stamps) {
+    if (stamp.start > from) nodes.push(text.slice(from, stamp.start));
+    nodes.push(
+      <button
+        key={stamp.start}
+        type="button"
+        className="inline-timestamp"
+        aria-label={`Jump to ${stamp.text}`}
+        title={`Jump to ${stamp.text}`}
+        onClick={event => {
+          const selection = window.getSelection();
+          if (selection && !selection.isCollapsed && selection.toString() && selection.rangeCount > 0
+            && selection.getRangeAt(0).intersectsNode(event.currentTarget)) return;
+          event.stopPropagation();
+          // Release mouse focus so Space still plays the video, while keeping keyboard focus for Tab.
+          if (event.detail) event.currentTarget.blur();
+          active.seek(stamp.time);
+        }}
+      >{stamp.text}</button>,
+    );
+    from = stamp.start + stamp.text.length;
+  }
+  if (from < text.length) nodes.push(text.slice(from));
+  return nodes;
+}
 
 /**
  * A web address in Scarlet's words, written out or as a Markdown link, which is how a model often writes one. A
@@ -140,10 +187,11 @@ export function stripStandaloneUrls(text: string): string {
  * it doesn't fold or open the words it is in. Scarlet opens https pages only, so any other address stays as text.
  */
 export function Linked({ text, compact = false }: { text: string; compact?: boolean }): ReactNode {
+  const clock = useContext(TimestampClockContext);
   const parts = linkParts(text, compact);
-  if (parts.every(part => typeof part === "string")) return text;
+  if (parts.every(part => typeof part === "string")) return clock ? <TimestampText text={text} clock={clock} /> : text;
   return parts.map((part, i) => {
-    if (typeof part === "string") return part;
+    if (typeof part === "string") return clock ? <TimestampText key={i} text={part} clock={clock} /> : part;
     // An address Scarlet doesn't open still says itself whole on hover, since its label may be cut short.
     if (!/^https:\/\//i.test(part.url)) return <span key={i} title={part.url}>{part.label}</span>;
     const open = (event: MouseEvent) => {

@@ -4,6 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { ScarletApiError } from "@scarlet/shared";
 import { QueueInChat, queueRuns, runTag, useRewordingHold, type QueuedRequest } from "./QueueInChat";
+import { TimestampClockContext } from "../ui/Linked";
 
 let root: Root;
 let container: HTMLDivElement;
@@ -386,4 +387,22 @@ it("keeps the pencil and remove buttons visible at rest alongside the play mark"
     container.removeAttribute("data-workspace");
     sheet.remove();
   }
+});
+
+it("lets clicks on inline timestamps in a queued bubble seek without starting reword mode", async () => {
+  const seek = vi.fn();
+  const onReword = vi.fn();
+  await act(async () => root.render(
+    <TimestampClockContext.Provider value={{ duration: 120, seek }}>
+      <QueueInChat items={[{ id: "q1", text: "Tighten the pause around 0:08 and check 0:12." }]} onRemove={() => {}} onReword={onReword} />
+    </TimestampClockContext.Provider>,
+  ));
+  const stamps = [...container.querySelectorAll<HTMLButtonElement>(".queue-text .inline-timestamp")];
+  expect(stamps.map(s => s.textContent)).toEqual(["0:08", "0:12"]);
+  await act(async () => stamps[0]!.click());
+  expect(seek).toHaveBeenCalledExactlyOnceWith(8);
+  expect(onReword).not.toHaveBeenCalled();
+
+  await act(async () => container.querySelector<HTMLElement>(".queue-text")!.click());
+  expect(onReword).toHaveBeenCalledExactlyOnceWith("q1");
 });
