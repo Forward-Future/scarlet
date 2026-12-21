@@ -17,7 +17,7 @@ const m1 = 2610 / 16384, m2 = 2523 / 32, c1 = 3424 / 4096, c2 = 2413 / 128, c3 =
 const luma = ([r, g, b]: RGB) => 0.2627 * r + 0.678 * g + 0.0593 * b;
 
 /** A phone whose own screen shows its HLG video unlike BT.2408's SDR, and whose look Scarlet matches for its recordings. */
-export type SdrLook = "samsung";
+export type SdrLook = "samsung" | "iphone";
 
 /**
  * How an HLG picture becomes SDR: the nits SDR white stands for, the peak in units of that white, and the roll-off.
@@ -52,9 +52,28 @@ function decode(x: number, source: Transfer) {
   return 10000 * (Math.max(y - c1, 0) / (c2 - c3 * y)) ** (1 / m1);
 }
 
+function to709([r, g, blue]: RGB): RGB {
+  return [
+    1.660491 * r - 0.587641 * g - 0.07285 * blue,
+    -0.12455 * r + 1.1329 * g - 0.00835 * blue,
+    -0.018151 * r - 0.100579 * g + 1.11873 * blue,
+  ];
+}
+
 function convert(rgb: RGB, source: Transfer, target: Transfer, look?: SdrLook) {
   let [r, g, blue] = rgb;
   if (source === "hlg" && target === "sdr") {
+    if (look === "iphone") {
+      // Approximate AVFoundation forceSDR on a BT.2020 HLG colour grid. Neutral values follow
+      // scene light ^ 0.35. Share the gain between channels before changing primaries to keep hues.
+      const level = (Math.max(...rgb) + luma(rgb)) / 2;
+      const gain = level > 0 ? level ** (0.35 * 2.4 - 1) : 0;
+      // Encode for a tagged Rec.709 movie. Approximate Apple’s HDTV profile (gamma 1.96 with a linear toe).
+      return to709(rgb).map(v => {
+        const light = Math.min(1, Math.max(0, v * gain));
+        return light < 0.003 ? light * 17.2 : light ** (1 / 1.96);
+      });
+    }
     // Match FFmpeg zscale's approximate-gamma path, which applies the display exponent per channel.
     r = 1000 * r ** 1.2;
     g = 1000 * g ** 1.2;
@@ -74,11 +93,7 @@ function convert(rgb: RGB, source: Transfer, target: Transfer, look?: SdrLook) {
     // Linear BT.2020 to BT.709, then the same roll-off as the zscale path, with one gain to preserve hue.
     // PQ: SDR white at 100 nits, and Möbius from 0.3 to white at 10 (1000 nits).
     const { white, peak: top, knee } = source === "hlg" ? hlgToSdr(look) : { white: 100, peak: 10, knee: 0.3 };
-    const light = [
-      1.660491 * r - 0.587641 * g - 0.07285 * blue,
-      -0.12455 * r + 1.1329 * g - 0.00835 * blue,
-      -0.018151 * r - 0.100579 * g + 1.11873 * blue,
-    ].map(v => Math.max(0, v / white));
+    const light = to709([r, g, blue]).map(v => Math.max(0, v / white));
     const peak = Math.max(...light);
     const gain = !peak ? 1 : (knee === undefined ? hable(peak, top) : mobius(peak, knee, top)) / peak;
     return light.map(v => Math.min(1, v * gain) ** (1 / 2.4));
@@ -127,7 +142,7 @@ export function convertTransfer(source: Transfer, target: Transfer, alpha = fals
   return [
     source === "sdr" ? "scale=out_range=pc" : "scale=in_color_matrix=bt2020:out_range=pc",
     alpha ? "format=gbrap16le" : "format=gbrp16le",
-    "lut3d=file=" + escapeFilterPath(conversionFile(source, target, source === "hlg" && target === "sdr" && look === "samsung" ? "samsung" : undefined)) + ":interp=tetrahedral",
+    "lut3d=file=" + escapeFilterPath(conversionFile(source, target, source === "hlg" && target === "sdr" ? look : undefined)) + ":interp=tetrahedral",
     "setparams=color_primaries=" + primaries + ":color_trc=" + transferTag(target),
     "scale=out_color_matrix=" + (target === "sdr" ? "bt709" : "bt2020") + ":out_range=tv",
     target === "sdr" ? "format=yuv420p" : alpha ? "format=yuva420p10le" : "format=yuv420p10le",

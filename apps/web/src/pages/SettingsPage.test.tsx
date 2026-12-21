@@ -140,7 +140,7 @@ it("keeps what the editor wrote about how Scarlet talks when the save fails, to 
   expect(el.querySelector(".talking-to-you")?.textContent).not.toContain("The engine is offline.");
 });
 
-it("shows only language and hardware acceleration on Advanced and saves each right away", async () => {
+it("saves language and hardware acceleration on Advanced right away", async () => {
   const save = vi.spyOn(api, "updateSettings").mockImplementation(async patch => ({ settings: { ...settings, ...patch } as typeof settings }));
   await open("/settings#advanced");
   // No Save button, and internal knobs (preview quality, handle seconds, concurrency, OpenAI model, encoder list) stay out of view.
@@ -162,6 +162,23 @@ it("shows only language and hardware acceleration on Advanced and saves each rig
   await act(async () => hardwareAccel().click());
   expect(save).toHaveBeenLastCalledWith({ render: expect.objectContaining({ hwaccel: "auto" }) });
   expect(hardwareAccel().getAttribute("aria-checked")).toBe("true");
+});
+
+it("finds the local SDR override and restores automatic HDR without changing exports", async () => {
+  const save = vi.spyOn(api, "updateSettings");
+  await open();
+  await typeInto(settingsSearch(), "HDR preview");
+  expect(results()[0]?.textContent).toBe("Always preview in SDRAdvanced");
+  await searchKey("Enter");
+  const toggle = () => el.querySelector<HTMLButtonElement>('[role="switch"][aria-label="Always preview in SDR"]')!;
+  expect(toggle().getAttribute("aria-checked")).toBe("false");
+  await act(async () => toggle().click());
+  expect(localStorage.getItem("scarlet.sdrPreview")).toBe("true");
+  await open("/settings#advanced");
+  expect(toggle().getAttribute("aria-checked")).toBe("true");
+  await act(async () => toggle().click());
+  expect(localStorage.getItem("scarlet.sdrPreview")).toBe("false");
+  expect(save).not.toHaveBeenCalled();
 });
 
 it("saves faster HDR exports on Mac and honors the main hardware switch", async () => {

@@ -61,16 +61,17 @@ it("follows playback without drawing the slider again: two transforms, the time,
   expect(label.innerHTML).toBe('0:30<span class="time-ms">.000</span>');
 
   act(() => usePlayerStore.setState({ playing: true }));
+  expect(label.textContent).toBe("0:30");
   renders = 0;
   for (const time of [30.016, 30.033, 30.05, 30.5, 30.99]) await tick(time);
   expect(renders).toBe(0);
   expect(at(head())).toBeCloseTo(30.99 / 120 * 100);
   expect(stamp()!.style.transform).toBe(`translateX(min(${30.99 / 120 * 100}%, calc(100% - 0px)))`);
-  expect(label.innerHTML).toBe('0:30<span class="time-ms">.990</span>');
+  expect(label.textContent).toBe("0:30");
   expect(head()!.classList.contains("is-gliding")).toBe(false);
   // Assistive tech isn't told sixty times a second: within a second the value holds…
   expect(slider().getAttribute("aria-valuenow")).toBe("30");
-  // A tick inside a second touches only the two layers' transforms, the label's anchor and the milliseconds.
+  // A tick inside a second touches only the two layers' transforms and the label's anchor.
   const records: MutationRecord[] = [];
   const seen = new MutationObserver(list => { records.push(...list); });
   seen.observe(slider(), { subtree: true, attributes: true, characterData: true, childList: true });
@@ -79,20 +80,24 @@ it("follows playback without drawing the slider again: two transforms, the time,
   records.push(...seen.takeRecords());
   seen.disconnect();
   const kinds = records.map(r => r.type === "attributes" ? `${(r.target as HTMLElement).className}:${r.attributeName}` : r.type);
-  expect(kinds.sort()).toEqual(["characterData", "timeline-playhead-label:style", "timeline-playhead-time:style", "timeline-playhead:style"]);
+  expect(kinds.sort()).toEqual(["timeline-playhead-label:style", "timeline-playhead-time:style", "timeline-playhead:style"]);
   // …and the value moves on with the clock's next second.
   await tick(31.007);
   expect(slider().getAttribute("aria-valuenow")).toBe("31.007");
-  expect(slider().getAttribute("aria-valuetext")).toBe("0:31.007");
+  expect(slider().getAttribute("aria-valuetext")).toBe("0:31");
   await tick(31.4);
   expect(slider().getAttribute("aria-valuenow")).toBe("31.007");
   // A pause writes the exact value at once, with no move of the playhead.
   act(() => usePlayerStore.getState().setPlaying(false));
   expect(slider().getAttribute("aria-valuenow")).toBe("31.4");
+  expect(label.textContent).toBe("0:31.400");
   // And a seek during playback does too.
   act(() => usePlayerStore.setState({ playing: true }));
   await tick(31.6, true);
   expect(slider().getAttribute("aria-valuenow")).toBe("31.6");
+  expect(label.textContent).toBe("0:31");
+  act(() => usePlayerStore.getState().setPlaying(false));
+  expect(label.textContent).toBe("0:31.600");
   expect(renders).toBe(0);
 });
 
@@ -156,7 +161,7 @@ it("draws the slider again only when the playhead leaves or enters the stretch i
   await tick(5, true);
   expect(renders).toBe(2);
   expect(at(head())).toBeCloseTo(25);
-  expect(stamp()!.textContent).toBe("0:05.000");
+  expect(stamp()!.textContent).toBe("0:05");
 });
 
 it("leaves the time out while the frame-by-frame loupe shows it, and moves the playhead as before", async () => {

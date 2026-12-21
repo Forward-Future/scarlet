@@ -22,11 +22,12 @@ beforeEach(() => {
       async probeMedia(path) {
         probed.push(path);
         const samsung = path.endsWith("samsung.mov");
-        const hdr = path.endsWith("hlg.mov") || samsung;
+        const iphone = path.endsWith("phone.mov");
+        const hdr = path.endsWith("hlg.mov") || samsung || iphone;
         // The Sony clips' curve is in their own metadata, which an earlier read didn't look at.
         const sony = /(older|slog)\.mp4$/.test(path);
         return { duration: 1, hasAudio: false, kind: "video",
-          color: hdr ? { hdr: "hlg", ...(samsung && { sdrLook: "samsung" as const }), primaries: "bt2020", transfer: "arib-std-b67" } : sony ? { log: "S-Log3", gamut: "S-Gamut3.Cine" }
+          color: hdr ? { hdr: "hlg", ...(iphone && { sdrLook: "iphone" as const }), ...(samsung && { sdrLook: "samsung" as const }), primaries: "bt2020", transfer: "arib-std-b67" } : sony ? { log: "S-Log3", gamut: "S-Gamut3.Cine" }
             : path.endsWith("webcam.mp4") ? { range: "full" as const, matrix: "smpte170m" } : {} };
       },
     },
@@ -54,7 +55,7 @@ it("reads the colour of videos imported before Scarlet read it, once each, and t
   ctx.repos.projects.putMedia(project.id, { id: "titled", kind: "video", name: "S-Log3 explained", path: "titled.mp4", duration: 1, color: { log: "S-Log3", read: 3 } }, "ready");
   // HLG read before Scarlet read the phone that recorded it: read again once. Other HDR isn't.
   ctx.repos.projects.putMedia(project.id, { id: "samsung", kind: "video", name: "Samsung", path: "samsung.mov", duration: 1, color: { hdr: "hlg", read: 2 } }, "ready");
-  ctx.repos.projects.putMedia(project.id, { id: "phone", kind: "video", name: "Phone", path: "phone.mov", duration: 1, color: { hdr: "hlg", read: 3 } }, "ready");
+  ctx.repos.projects.putMedia(project.id, { id: "phone", kind: "video", name: "Phone", path: "phone.mov", duration: 1, color: { hdr: "hlg", read: 5 } }, "ready");
   ctx.repos.projects.putMedia(project.id, { id: "hdr10", kind: "video", name: "HDR10", path: "hdr10.mov", duration: 1, color: { hdr: "pq", read: 2 } }, "ready");
   ctx.repos.projects.putMedia(project.id, { id: "voice", kind: "audio", name: "Voice", path: "voice.wav", duration: 1 }, "ready");
   const updated: string[] = [];
@@ -63,20 +64,20 @@ it("reads the colour of videos imported before Scarlet read it, once each, and t
 
   await readMissingColors(ctx);
   ctx.bus.off("ws", listen);
-  expect(probed.map(path => path.split(/[\\/]/).pop())).toEqual(["hlg.mov", "sdr.mp4", "webcam.mp4", "older.mp4", "slog.mp4", "titled.mp4", "samsung.mov"]);
-  expect(ctx.repos.projects.getMedia("hlg")?.color).toEqual({ hdr: "hlg", primaries: "bt2020", transfer: "arib-std-b67", read: 5 });
-  expect(ctx.repos.projects.getMedia("samsung")?.color).toEqual({ hdr: "hlg", sdrLook: "samsung", primaries: "bt2020", transfer: "arib-std-b67", read: 5 });
-  expect(ctx.repos.projects.getMedia("phone")?.color).toEqual({ hdr: "hlg", read: 3 });
+  expect(probed.map(path => path.split(/[\\/]/).pop())).toEqual(["hlg.mov", "sdr.mp4", "webcam.mp4", "older.mp4", "slog.mp4", "titled.mp4", "samsung.mov", "phone.mov"]);
+  expect(ctx.repos.projects.getMedia("hlg")?.color).toEqual({ hdr: "hlg", primaries: "bt2020", transfer: "arib-std-b67", read: 6 });
+  expect(ctx.repos.projects.getMedia("samsung")?.color).toEqual({ hdr: "hlg", sdrLook: "samsung", primaries: "bt2020", transfer: "arib-std-b67", read: 6 });
+  expect(ctx.repos.projects.getMedia("phone")?.color).toMatchObject({ hdr: "hlg", sdrLook: "iphone", read: 6 });
   expect(ctx.repos.projects.getMedia("hdr10")?.color).toEqual({ hdr: "pq", read: 2 });
-  expect(ctx.repos.projects.getMedia("sdr")?.color).toEqual({ read: 5 });
-  expect(ctx.repos.projects.getMedia("webcam")?.color).toEqual({ range: "full", matrix: "smpte170m", read: 5 });
-  for (const id of ["older", "slog"]) expect(ctx.repos.projects.getMedia(id)?.color).toEqual({ log: "S-Log3", gamut: "S-Gamut3.Cine", read: 5 });
-  expect(ctx.repos.projects.getMedia("titled")?.color).toEqual({ read: 5 });
+  expect(ctx.repos.projects.getMedia("sdr")?.color).toEqual({ read: 6 });
+  expect(ctx.repos.projects.getMedia("webcam")?.color).toEqual({ range: "full", matrix: "smpte170m", read: 6 });
+  for (const id of ["older", "slog"]) expect(ctx.repos.projects.getMedia(id)?.color).toEqual({ log: "S-Log3", gamut: "S-Gamut3.Cine", read: 6 });
+  expect(ctx.repos.projects.getMedia("titled")?.color).toEqual({ read: 6 });
   expect(ctx.repos.projects.getMedia("voice")?.color).toBeUndefined();
-  expect(updated.sort()).toEqual(["hlg", "older", "samsung", "sdr", "slog", "titled", "webcam"]);
+  expect(updated.sort()).toEqual(["hlg", "older", "phone", "samsung", "sdr", "slog", "titled", "webcam"]);
 
   await readMissingColors(ctx);
-  expect(probed).toHaveLength(7);
+  expect(probed).toHaveLength(8);
 });
 
 it("reads for a render only what it draws from, and tries a recording it couldn't read once", async () => {
@@ -94,7 +95,7 @@ it("reads for a render only what it draws from, and tries a recording it couldn'
   await Promise.all([readColorsOf(ctx, media), readColorsOf(ctx, media)]);
   await readColorsOf(ctx, media.map(({ id }) => ctx.repos.projects.getMedia(id)!));
   expect(probed.map(path => path.split(/[\\/]/).pop())).toEqual(["webcam.mp4", "titled.mp4", "gone.mp4"]);
-  expect(ctx.repos.projects.getMedia("webcam")?.color).toEqual({ range: "full", matrix: "smpte170m", read: 5 });
-  expect(ctx.repos.projects.getMedia("titled")?.color).toEqual({ read: 5 });
+  expect(ctx.repos.projects.getMedia("webcam")?.color).toEqual({ range: "full", matrix: "smpte170m", read: 6 });
+  expect(ctx.repos.projects.getMedia("titled")?.color).toEqual({ read: 6 });
   expect(ctx.repos.projects.getMedia("elsewhere")?.color).toBeUndefined();
 });

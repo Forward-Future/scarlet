@@ -236,11 +236,12 @@ export function buildDisplayClock(
  * Format a displayed-timeline position as a precise timestamp. Inside cut footage, anchors on the cut's join time in
  * the working video plus the offset into the cut (`1:53 +0:04.200`) so scrubbing and dragging still advance cleanly.
  */
-export function formatDisplayTime(viewTime: number, displayClock?: TimelineDisplayClock): string {
-  if (!displayClock) return playbackClock(viewTime);
+export function formatDisplayTime(viewTime: number, displayClock?: TimelineDisplayClock, precision: "seconds" | "milliseconds" = "milliseconds"): string {
+  const format = precision === "seconds" ? clock : playbackClock;
+  if (!displayClock) return format(viewTime);
   const { time, cutOffset } = displayClock.sample(viewTime);
-  if (cutOffset === undefined) return playbackClock(time);
-  return `${clock(time)} +${playbackClock(cutOffset)}`;
+  if (cutOffset === undefined) return format(time);
+  return `${clock(time)} +${format(cutOffset)}`;
 }
 
 /** Whole-second clock parts for the timeline and fullscreen clocks (`1:51 / 38:10`, or `1:53 +0:04 / 38:10` inside a cut). */

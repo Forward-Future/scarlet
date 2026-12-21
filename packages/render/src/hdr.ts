@@ -14,10 +14,7 @@ export type HdrTransfer = "hlg" | "pq";
 export interface PictureColor {
   /** An HDR transfer. Scarlet tone-maps it to BT.709 SDR except in Original quality exports. */
   hdr?: HdrTransfer;
-  /**
-   * HLG recorded by a phone whose own screen shows it its own way, which its SDR pictures follow (`hlgToSdr`): "samsung",
-   * from the keys a Samsung phone writes into the file. Absent: BT.2408's SDR, as for a camera, a drone or an edited copy.
-   */
+  /** Follow the recording phone's SDR rendering when identified by its camera metadata. */
   sdrLook?: SdrLook;
   /** A camera Log curve the file names, as named ("Apple Log", "S-Log3"). The picture is flat until a look is applied. */
   log?: string;
@@ -90,9 +87,12 @@ export function pictureColorOf(stream: ColorStream | undefined, formatTags?: Rec
   // FFmpeg 8 names Panasonic's curve as a transfer ("vlog"); its generic log curves are "log100" and "log316".
   const log = (transfer === "vlog" ? "V-Log" : logName([transfer, ...tagText])) ?? (/^log(100|316)$/.test(transfer) ? `Log (${transfer})` : undefined);
   const bits = Number(stream.bits_per_raw_sample) || Number(/p(\d{2})(?:le|be)$/.exec(stream.pix_fmt ?? "")?.[1]) || 8;
+  const tags = { ...stream.tags, ...formatTags };
+  const phone = hdr === "hlg" && (/^iphone\b/i.test(tags["com.apple.quicktime.model"]?.trim() ?? "")
+    ? "iphone" : fromSamsung(tags) ? "samsung" : undefined);
   const color: PictureColor = {
     ...(hdr && { hdr }),
-    ...(hdr === "hlg" && fromSamsung({ ...stream.tags, ...formatTags }) && { sdrLook: "samsung" as const }),
+    ...(phone && { sdrLook: phone }),
     ...(log && { log }),
     ...(!PLAIN.has(primaries) && { primaries }),
     ...(!PLAIN.has(transfer) && { transfer }),
@@ -146,7 +146,7 @@ export async function toneMapFilters(hdr: HdrTransfer | undefined, ffmpegPath?: 
 /** `toneMapFilters` once it is known whether this build has zscale and tonemap. */
 export function toneMapChain(hdr: HdrTransfer | undefined, zscale: boolean, look?: SdrLook): string[] {
   if (!hdr) return [];
-  if (!zscale) return convertTransfer(hdr, "sdr", false, look);
+  if (!zscale || (hdr === "hlg" && look === "iphone")) return convertTransfer(hdr, "sdr", false, look);
   const hlg = hdr === "hlg" && hlgToSdr(look);
   return [
     // Light and primaries in one step. In a step of their own the primaries give the same picture, and a 4K one takes half as long again.

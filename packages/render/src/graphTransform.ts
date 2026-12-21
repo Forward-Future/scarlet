@@ -901,6 +901,9 @@ export function applyCanvasMask(
   return multiplyCoverageAlpha(cov, opts.nextName(), opts.tenBit);
 }
 
+/** How wide a layer's border is, in pixels of a canvas `H` high. */
+const borderPixels = (base: Transform, H: number) => base.borderWidth && base.borderWidth > 0 ? Math.max(1, Math.round((base.borderWidth * H) / 1080)) : 0;
+
 /**
  * Corner rounding and optional border stroke around the layer.
  * - Square border: fast native `pad`.
@@ -911,7 +914,7 @@ function cornerAndBorderFilters(
   H: number,
   opts: { opaque?: boolean; dynamicSize?: boolean; tenBit?: boolean; singleFrame?: boolean; nextName: () => string },
 ): string[] {
-  const bw = base.borderWidth && base.borderWidth > 0 ? Math.max(1, Math.round((base.borderWidth * H) / 1080)) : 0;
+  const bw = borderPixels(base, H);
   const cr = base.cornerRadius && base.cornerRadius > 0 ? base.cornerRadius : 0;
   if (!bw && !cr) return [];
 
@@ -957,10 +960,8 @@ function cornerAndBorderFilters(
   ];
 }
 
-/**
- * Soft Gaussian drop shadow behind a layer, preserving the layer's exact center so overlay coordinates stay identical.
- */
-function shadowFilter(shadow: boolean | LayerShadow | undefined, H: number, nextName: () => string, tenBit = false, turned = false, old = false): string | undefined {
+/** A layer's shadow in pixels of a canvas `H` high. `pad` is how far it reaches past the layer on each side. */
+function shadowShape(shadow: boolean | LayerShadow | undefined, H: number) {
   if (!shadow) return undefined;
   const cfg: LayerShadow = shadow === true ? {} : shadow;
   const blur = Math.max(0.5, ((cfg.blur ?? 18) * H) / 1080);
@@ -971,6 +972,16 @@ function shadowFilter(shadow: boolean | LayerShadow | undefined, H: number, next
   const opacity = baseOpacity * rgba.alpha;
   if (opacity <= 1e-4) return undefined;
   const pad = even(Math.max(4, Math.ceil(blur * 3 + Math.max(Math.abs(ox), Math.abs(oy)) + 4)));
+  return { blur, ox, oy, rgba, opacity, pad };
+}
+
+/**
+ * Soft Gaussian drop shadow behind a layer, preserving the layer's exact center so overlay coordinates stay identical.
+ */
+function shadowFilter(shadow: boolean | LayerShadow | undefined, H: number, nextName: () => string, tenBit = false, turned = false, old = false): string | undefined {
+  const shape = shadowShape(shadow, H);
+  if (!shape) return undefined;
+  const { blur, ox, oy, rgba, opacity, pad } = shape;
   // lutrgb makes every colour sample of a black shadow zero, including the
   // transparent padding. Only its alpha can change under the Gaussian blur.
   const planes = rgba.r === 0 && rgba.g === 0 && rgba.b === 0 ? ":planes=8" : "";
@@ -1162,6 +1173,24 @@ export function opaqueCanvasWindow(base: Transform, W: number, H: number): { cro
   return { crop: `crop=w='if(eq(iw,${w}),${W},0)':h='if(eq(ih,${h}),${H},0)':x=${x}:y=${y}` };
 }
 
+/**
+ * Clear pixels around the canvas a moving layer is drawn on, `sRel` of its size. `perspective` repeats the outermost pixels
+ * over everything past them, so those have to be transparent. A border or a shadow that doesn't fit on the canvas, as round
+ * a clip that fills it, needs room for itself too: cut off there, its colour filled the picture around a clip that got smaller.
+ */
+function canvasRim(base: Transform, W: number, H: number, sRel: number): number {
+  const reach = borderPixels(base, H) + (shadowShape(base.shadow, H)?.pad ?? 0);
+  return 2 + (reach > (Math.min(W, H) * (1 - sRel)) / 2 ? reach : 0);
+}
+
+/** Whether a clip's border or shadow needs room past the canvas (`canvasRim`), on a picture of this size. */
+export function needsEdgeRoom(clip: { transform?: Transform; mask?: ClipMask; keyframes?: TransformKeyframe[] }, W: number, H: number): boolean {
+  if (!clip.transform?.borderWidth && !clip.transform?.shadow) return false;
+  const tf = resolveTransform({ id: "", transform: clip.transform, mask: clip.mask, keyframes: clip.keyframes });
+  return usesCanvasStage(tf) && needsPerspectiveStage(tf) && !hasAnimatedCrop(tf) &&
+    canvasRim(tf.base, W, H, smoothWorkingSize(W, H, tf.maxScale).sRel) > 2;
+}
+
 let fallbackTransformLabel = 0;
 export interface SmoothTransformContext {
   tenBit?: boolean;
@@ -1327,7 +1356,8 @@ export function smoothTransformStages(
   prepare.push(containScaleFilter(Wp, Hp, sRelStr, "", ctx.frameAspect, !!ctx.colors?.length), ...ctx.colors ?? []);
 
   const rgbFormat = ctx.tenBit ? "format=gbrap16le" : "format=gbrap";
-  const B = opaqueFullCanvas ? 0 : 2;
+  // A moving crop draws no border and no shadow.
+  const B = opaqueFullCanvas ? 0 : animCrop ? 2 : canvasRim(base, Wp, Hp, sRel);
   const PW = Wp + 2 * B;
   const PH = Hp + 2 * B;
   const animate: string[] = [];
@@ -1351,7 +1381,7 @@ export function smoothTransformStages(
     }
     const sh = shadowFilter(base.shadow, Hp, nextName, ctx.tenBit);
     if (sh) prepare.push(sh);
-    // Pad with a 2px transparent border in planar RGB+A and premultiply so out-of-bounds pixels stay
+    // Pad with a transparent border (`canvasRim`) in planar RGB+A and premultiply so out-of-bounds pixels stay
     // transparent and subpixel cubic edges composite without dark halos.
     if (base.borderWidth || base.shadow) {
       prepare.push(

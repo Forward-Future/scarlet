@@ -16,7 +16,7 @@ import { toneMapRevision } from "./hdr.js";
 import { renderSourceHash } from "./graphicKey.js";
 import { clipLogConversion, LOG_CONVERSION_REVISION } from "./logConversion.js";
 import { fnum } from "./exec.js";
-import { FRAME_CLOCKED, clipPlacement, endsAtCut, endsJustPastFrame, endsWithinFrameSlack, fadeOutLead, fillsFrames, hasAnimatedTransform, holdsFrame, holdsSample, needsTrimTail, offGrid, previewCopyHeight, proxyHeightForClip, ramps, stopsShort, usesExtendedMotion, videoClockStart, wholeFrameShift, type Placement } from "./graphTransform.js";
+import { FRAME_CLOCKED, clipPlacement, endsAtCut, endsJustPastFrame, endsWithinFrameSlack, fadeOutLead, fillsFrames, hasAnimatedTransform, holdsFrame, holdsSample, needsEdgeRoom, needsTrimTail, offGrid, previewCopyHeight, proxyHeightForClip, ramps, stopsShort, usesExtendedMotion, videoClockStart, wholeFrameShift, type Placement } from "./graphTransform.js";
 import { heldPictures, readPastEnd, sectionPictureClock, startsBetween } from "./graphOptimize.js";
 import { lutStamp, usesLook } from "./nativeLooks.js";
 import { blackBackground, nativeBlend, nativeMoves, nativeShape } from "./nativePlan.js";
@@ -63,6 +63,8 @@ export interface SegmentKeyOptions {
   previousSectionColor?: boolean;
   /** Verify a queued job from before a recording that stands still showed what is on screen. */
   previousOnScreen?: boolean;
+  /** Verify a queued job from before a moving clip's border and shadow had room on every side (`needsEdgeRoom`). */
+  previousEdgeRoom?: boolean;
   /** Verify a queued job from before every picture left in the video's colours, whatever it is stored in (`recordingColors`). */
   previousColors?: boolean;
   /** A whole program is split into picture sections after this fingerprint is taken. */
@@ -230,6 +232,11 @@ function segmentClip(clip: Clip, range: TimeRange, media: Map<string, MediaAsset
   const short = standing && (placements.some(at => stopsShort(at, settings.fps, atCut, clip.kind === "color")) || (format.assembled && atCut && offGrid((p.pos + p.vis) * settings.fps)));
   if (track.kind !== "audio" && !holdsFrame(p, settings.fps, (still || freeze) && !atCut) && !heard) return undefined;
   const { id: _id, label: _label, shot: _shot, timelineIn, ...rest } = clip;
+  // The colour of a border or a shadow filled the picture around a full-size clip that got smaller. Only the sections with
+  // such a clip are set apart from the ones cached then.
+  const size = outputSize(settings, format.quality, format.height, format.height);
+  const edgeRoom = (!format.previousEdgeRoom && track.kind === "video" && !track.hidden && rest.kind !== "caption" &&
+    needsEdgeRoom(rest, size.width, size.height)) || undefined;
   const placement = { start: fnum(p.pos), end: fnum(p.pos + p.vis), duration: fnum(p.vis) };
   if (rest.kind !== "media") {
     const { timelineOut: _out, ...visual } = rest;
@@ -243,7 +250,7 @@ function segmentClip(clip: Clip, range: TimeRange, media: Map<string, MediaAsset
     if (format.pictureOnly && visual.kind === "caption") return { ...visual, words: undefined, placement, motion };
     const endSlack = (!format.previousMix && !format.previousPlacement && !format.previousOverlayEnd &&
       visual.kind === "color" && !track.hidden && endsWithinFrameSlack(p, settings.fps)) || undefined;
-    return { ...visual, placement, motion, ...(endSlack ? { endSlack } : {}), ...(short ? { heldEnd: true } : {}) };
+    return { ...visual, placement, motion, ...(endSlack ? { endSlack } : {}), ...(short ? { heldEnd: true } : {}), ...(edgeRoom ? { edgeRoom } : {}) };
   }
   // The transition into a clip is drawn from `motion`, where it shows; elsewhere it changes nothing.
   delete (rest as Partial<typeof rest> & { transitionIn?: unknown }).transitionIn;
@@ -367,7 +374,7 @@ function segmentClip(clip: Clip, range: TimeRange, media: Map<string, MediaAsset
   if (!renderSourceHash(asset) || mergedEffects.some(effect => effect.enabled && effect.type === "lut" && (beforeCounted || !format.luts?.some(([name]) => name === lutName(effect.params))))) {
     // Pending/legacy sources retain the old placement-sensitive identity, and so do LUTs whose files aren't said beside
     // it. With those said, a cut no longer redraws every later shot that has a look from a LUT.
-    return { ...rest, timelineIn, range, media: mediaFingerprint(asset, format), pictureClock, fileClock, frameFill, lastFrame, endSlack, trimTail, heldEnd, heldStart, pastEnd, onScreen, graphicHold, lateTail, rampAudio, revisedSound, soundContext, sampleWindow, fullPicture, colorBalance, revisedRegion, frameClock, motion, smoothTransform, fromLog, pictureFadeLead, ...clipSound };
+    return { ...rest, timelineIn, range, media: mediaFingerprint(asset, format), pictureClock, fileClock, frameFill, lastFrame, endSlack, trimTail, heldEnd, heldStart, pastEnd, onScreen, graphicHold, lateTail, rampAudio, revisedSound, soundContext, sampleWindow, fullPicture, colorBalance, revisedRegion, frameClock, motion, smoothTransform, edgeRoom, fromLog, pictureFadeLead, ...clipSound };
   }
   const { sourceIn, sourceOut: _out, ...input } = rest;
   const audioStart = rest.audioFadeIn || rest.audioFadeOut || rest.volumeKeyframes?.length ? p.local0 : 0;
@@ -381,7 +388,7 @@ function segmentClip(clip: Clip, range: TimeRange, media: Map<string, MediaAsset
   return { ...input, ...(beforeCounted ? {} : keyedTimes(rest)), placement, media: mediaFingerprint(asset, format),
     seek: fnum(freeze ? sourceIn : win!.start), sourceDuration: fnum(freeze ? p.vis : win!.duration),
     videoStart: fnum(videoStart), audioStart: fnum(audioStart), rampStart, shift: fnum(p.pos - videoStart), delaySamples: format.pictureOnly ? undefined : Math.round(p.pos * settings.sampleRate),
-    pictureClock, fileClock, videoFadeStart: fadeStart(rest.videoFadeOut), audioFadeStart: fadeStart(rest.audioFadeOut), frameFill, lastFrame, endSlack, trimTail, heldEnd, heldStart, pastEnd, onScreen, graphicHold, lateTail, rampAudio, revisedSound, soundContext, sampleWindow, fullPicture, colorBalance, revisedRegion, frameClock, motion, smoothTransform, fromLog, pictureFadeLead, ...clipSound };
+    pictureClock, fileClock, videoFadeStart: fadeStart(rest.videoFadeOut), audioFadeStart: fadeStart(rest.audioFadeOut), frameFill, lastFrame, endSlack, trimTail, heldEnd, heldStart, pastEnd, onScreen, graphicHold, lateTail, rampAudio, revisedSound, soundContext, sampleWindow, fullPicture, colorBalance, revisedRegion, frameClock, motion, smoothTransform, edgeRoom, fromLog, pictureFadeLead, ...clipSound };
 }
 
 /** Fingerprint the rendered window independently of its absolute timeline position. */

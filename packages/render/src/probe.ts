@@ -846,10 +846,10 @@ export function isMovingAsset(asset: Pick<MediaAsset, "kind" | "path">, file = a
 
 /**
  * How Scarlet reads a file's colour (`MediaAsset.color.read`): 2 reads the camera's own metadata as well as ffprobe's
- * tags, 3 an HLG file's phone maker (`sdrLook`), 4 an ordinary file's range and matrix (`STORED_COLORS_READ`), and 5 no
- * longer takes a Log curve from a title or a comment.
+ * tags, 3 an HLG file's phone maker (`sdrLook`), 4 an ordinary file's range and matrix (`STORED_COLORS_READ`), 5 no
+ * longer takes a Log curve from a title or a comment, and 6 recognises iPhone HLG.
  */
-export const COLOR_READ = 5;
+export const COLOR_READ = 6;
 export const STORED_COLORS_READ = 4;
 
 /** The media-asset fields the schema stores, taken from a probe. A moving picture always records its colour, `{}` for

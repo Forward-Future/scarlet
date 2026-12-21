@@ -26,8 +26,8 @@ const sources: Record<string, string[]> = {
   "logo.png": ["format=rgb24", "-frames:v", "1"],
 };
 const stored: Record<string, MediaAsset["color"]> = {
-  "camera.mp4": { read: 5 }, "untagged.mp4": { matrix: "unknown", read: 5 }, "untagged-hd.mp4": { matrix: "unknown", read: 5 }, "action.mp4": { range: "full", read: 5 },
-  "webcam.mp4": { matrix: "smpte170m", read: 5 }, "phone.mp4": { range: "full", matrix: "smpte170m", read: 5 },
+  "camera.mp4": { read: 6 }, "untagged.mp4": { matrix: "unknown", read: 6 }, "untagged-hd.mp4": { matrix: "unknown", read: 6 }, "action.mp4": { range: "full", read: 6 },
+  "webcam.mp4": { matrix: "smpte170m", read: 6 }, "phone.mp4": { range: "full", matrix: "smpte170m", read: 6 },
 };
 
 let dir: string;
@@ -143,7 +143,7 @@ it("records how a recording is stored, and sets apart the sections that used to 
     project.media[0] = { ...project.media[0]!, hash: "a".repeat(64), color };
     return segmentKey(project, timeline, { start: 0, end: .5 }, { quality: "preview", pictureOnly: true, previousColors });
   };
-  const camera = key("camera.mp4", { read: 5 });
+  const camera = key("camera.mp4", { read: 6 });
   expect(key("camera.mp4", { read: 3 })).toBe(camera);
   for (const color of [{ range: "full" as const }, { matrix: "smpte170m" }, { matrix: "unknown" }]) {
     expect(key("camera.mp4", color)).not.toBe(camera);
@@ -151,7 +151,7 @@ it("records how a recording is stored, and sets apart the sections that used to 
   }
   expect(key("photo.jpg", undefined)).not.toBe(key("photo.jpg", undefined, true));
   // Only Linux may have an FFmpeg that drew more than these wrong.
-  expect(key("camera.mp4", { read: 5 }, true) === camera).toBe(process.platform !== "linux");
+  expect(key("camera.mp4", { read: 6 }, true) === camera).toBe(process.platform !== "linux");
 });
 
 it("asks an older FFmpeg for the ink that comes out as the colour meant", () => {
