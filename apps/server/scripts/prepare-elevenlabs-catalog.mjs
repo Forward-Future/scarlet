@@ -1,6 +1,7 @@
 // Use immutable provider sources for the recording contract and recommendations.
 import { createHash, randomUUID } from "node:crypto";
 import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -80,12 +81,62 @@ async function writeAtomically(path, data) {
   }
 }
 
-export async function readPinnedSource(source, { cacheDir = sourceDir, fetchSource = fetch, timeoutMs = 15_000 } = {}) {
+function defaultSharedCacheDir() {
+  if (process.platform === "darwin") return join(homedir(), "Library/Caches/scarlet/elevenlabs-sources");
+  if (process.platform === "win32") return join(process.env.LOCALAPPDATA || join(homedir(), "AppData/Local"), "scarlet/Cache/elevenlabs-sources");
+  return join(process.env.XDG_CACHE_HOME || join(homedir(), ".cache"), "scarlet/elevenlabs-sources");
+}
+
+async function fetchWithIdleTimeout(fetchSource, url, headers, timeoutMs) {
+  const controller = new AbortController();
+  let timer;
+  const reset = () => {
+    clearTimeout(timer);
+    timer = setTimeout(() => controller.abort(new DOMException("The operation was aborted due to timeout", "TimeoutError")), timeoutMs);
+  };
+  reset();
+  try {
+    const response = await fetchSource(url, { headers, signal: controller.signal });
+    if (!response.ok) throw new Error("HTTP " + response.status);
+    reset();
+    if (!response.body?.getReader) return Buffer.from(await response.arrayBuffer());
+    const reader = response.body.getReader();
+    const onAbort = () => { void reader.cancel(controller.signal.reason).catch(() => {}); };
+    controller.signal.addEventListener("abort", onAbort, { once: true });
+    try {
+      const chunks = [];
+      while (true) {
+        const { done, value } = await reader.read();
+        if (controller.signal.aborted) throw controller.signal.reason;
+        if (done) break;
+        chunks.push(Buffer.from(value));
+        reset();
+      }
+      return Buffer.concat(chunks);
+    } finally {
+      controller.signal.removeEventListener("abort", onAbort);
+    }
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export async function readPinnedSource(source, { cacheDir, fetchSource = fetch, timeoutMs = 30_000 } = {}) {
   const { repository, revision, path, sha256 } = source;
-  const cacheFile = join(cacheDir, sha256);
+  const targetCacheDir = cacheDir ?? sourceDir;
+  const sharedCacheDir = cacheDir === undefined ? defaultSharedCacheDir() : undefined;
+  const cacheFile = join(targetCacheDir, sha256);
+  const sharedFile = sharedCacheDir ? join(sharedCacheDir, sha256) : undefined;
   const matches = bytes => createHash("sha256").update(bytes).digest("hex") === sha256;
   const cached = await readFile(cacheFile).catch(() => undefined);
   if (cached && matches(cached)) return cached.toString("utf8");
+  if (sharedFile) {
+    const shared = await readFile(sharedFile).catch(() => undefined);
+    if (shared && matches(shared)) {
+      await writeAtomically(cacheFile, shared);
+      return shared.toString("utf8");
+    }
+  }
 
   const endpoints = [
     ["https://raw.githubusercontent.com/" + repository + "/" + revision + "/" + path],
@@ -96,21 +147,20 @@ export async function readPinnedSource(source, { cacheDir = sourceDir, fetchSour
   for (const [url, headers] of endpoints) {
     let bytes;
     try {
-      const response = await fetchSource(url, { headers, signal: AbortSignal.timeout(timeoutMs) });
-      if (!response.ok) throw new Error("HTTP " + response.status);
-      bytes = Buffer.from(await response.arrayBuffer());
+      bytes = await fetchWithIdleTimeout(fetchSource, url, headers, timeoutMs);
       if (!matches(bytes)) throw new Error("SHA-256 mismatch");
     } catch (error) {
       errors.push(new Error(url + ": " + error.message));
       continue;
     }
     await writeAtomically(cacheFile, bytes);
+    if (sharedFile) await writeAtomically(sharedFile, bytes).catch(() => {});
     return bytes.toString("utf8");
   }
   throw new AggregateError(errors, "Couldn’t retrieve the pinned ElevenLabs source " + path);
 }
 
-export async function prepareElevenLabsCatalog({ timeoutMs = 15_000 } = {}) {
+export async function prepareElevenLabsCatalog({ timeoutMs = 30_000 } = {}) {
   const [openapi, guide, { ElevenLabs }] = await Promise.all([
     readPinnedSource(recordingSource, { timeoutMs }),
     readPinnedSource(guideSource, { timeoutMs }),

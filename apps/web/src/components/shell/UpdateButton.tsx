@@ -110,7 +110,7 @@ export function useUpdateMenu() {
   }
 
   return {
-    local, others, publishedReady, preparingPeers,
+    local, others, publishedReady, preparingPeers, peersRestarting,
     visible: tone !== "idle",
     tone,
     label,
@@ -464,7 +464,7 @@ export function UpdateShortcut({ updates, workspace = false }: {
   const [open, setOpen] = useState(false);
   const { tone, label, ariaLabel, title, progress, showSpinner } = updates;
   const downloading = !!updates.local.updating || updates.preparingPeers.length > 0;
-  const showMenu = downloading || tone === "ok" || (open && (tone === "warn" || updates.local.restarting || updates.others.asking));
+  const showMenu = downloading || tone === "ok" || (open && (tone === "warn" || updates.local.restarting || updates.others.asking || updates.peersRestarting));
   if (!updates.visible || (workspace && !showMenu)) return null;
   const toneClass = tone === "ok" ? "is-ready" : tone === "warn" ? "is-warn" : "is-busy";
   if (showMenu) return <Dropdown floating align="right" width={262} label="Update Scarlet"

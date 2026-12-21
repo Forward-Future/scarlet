@@ -89,3 +89,38 @@ test("rejects a corrupt cache and downloads that disagree with the pin", async t
   assert.equal(await readPinnedSource(source, { cacheDir, fetchSource: async () => new Response(sourceContent) }), sourceContent);
   assert.equal(await readFile(cached, "utf8"), sourceContent);
 });
+
+test("allows slow steady downloads past the idle limit and aborts stalled bodies", async t => {
+  const cacheDir = await mkdtemp(join(tmpdir(), "scarlet-provider-catalog-"));
+  t.after(() => rm(cacheDir, { recursive: true, force: true }));
+  const encoder = new TextEncoder();
+  const pieces = ["Pinned ", "provider ", "fixture\n"];
+  const steady = await readPinnedSource(source, {
+    cacheDir,
+    timeoutMs: 60,
+    fetchSource: async () => new Response(new ReadableStream({
+      async start(controller) {
+        for (const piece of pieces) {
+          await new Promise(resolve => setTimeout(resolve, 35));
+          controller.enqueue(encoder.encode(piece));
+        }
+        controller.close();
+      },
+    })),
+  });
+  assert.equal(steady, sourceContent);
+
+  const stalledCache = await mkdtemp(join(tmpdir(), "scarlet-provider-catalog-stall-"));
+  t.after(() => rm(stalledCache, { recursive: true, force: true }));
+  await assert.rejects(readPinnedSource(source, {
+    cacheDir: stalledCache,
+    timeoutMs: 40,
+    fetchSource: async () => new Response(new ReadableStream({
+      start() { /* Never sends a byte or closes. */ },
+    })),
+  }), error => {
+    assert(error instanceof AggregateError);
+    assert.equal(error.errors.length, 2);
+    return true;
+  });
+});

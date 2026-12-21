@@ -3483,6 +3483,54 @@ it("forgets the last failed restart once another is asked, also while a manual c
   expect(asked.computers).toMatchObject([{ id: studio.links.id, ready: "1.5.0", restarting: true }]);
 });
 
+it("keeps an online computer’s ready update across brief poll failures, without reusing it for checks, offline peers or restarts", async () => {
+  const { studio, laptop } = await paired();
+  studio.links.updates.report({ version: "1.4.0", ready: "1.5.0", release: true });
+  expect(await laptop.links.updates.others()).toMatchObject([{ id: studio.links.id, ready: "1.5.0" }]);
+
+  const original = laptop.links.request.bind(laptop.links);
+  let fail = true;
+  const transport = vi.spyOn(laptop.links, "request").mockImplementation(async (id, path, ...rest) => {
+    if (fail && path === "/app-update") throw new DOMException("The operation was aborted due to timeout", "TimeoutError");
+    return original(id, path, ...rest);
+  });
+  try {
+    // Up to two transient passive-poll timeouts keep the last known ready state so the update icon does not flicker.
+    expect(await laptop.links.updates.others()).toMatchObject([{ id: studio.links.id, ready: "1.5.0" }]);
+    expect(await laptop.links.updates.others()).toMatchObject([{ id: studio.links.id, ready: "1.5.0" }]);
+    // A third consecutive failure clears it.
+    expect((await laptop.links.updates.others())[0]).toMatchObject({ id: studio.links.id, unavailable: "unreported" });
+    expect((await laptop.links.updates.others())[0]?.ready).toBeUndefined();
+
+    // Recover, then confirm restart() and manual check always read live status rather than the grace entry.
+    fail = false;
+    expect(await laptop.links.updates.others()).toMatchObject([{ id: studio.links.id, ready: "1.5.0" }]);
+    fail = true;
+    const offer = { id: studio.links.id, ready: "1.5.0", release: true };
+    const restarted = await laptop.links.updates.restart([studio.links.id], [offer]);
+    expect(restarted.failures).toHaveLength(1);
+    expect(restarted.computers[0]?.unavailable).toBe("unreported");
+
+    // Going offline clears immediately even after a single fresh read.
+    fail = false;
+    studio.links.updates.report({ version: "1.4.0", ready: "1.6.0", release: true });
+    expect(await laptop.links.updates.others()).toMatchObject([{ id: studio.links.id, ready: "1.6.0" }]);
+    const peers = laptop.links.peers();
+    const offline = vi.spyOn(laptop.links, "peers").mockReturnValue(peers.map(peer => ({ ...peer, online: false, status: "offline" })));
+    try {
+      const [down] = await laptop.links.updates.others();
+      expect(down?.unavailable).toBe("offline");
+      expect(down?.ready).toBeUndefined();
+    } finally { offline.mockRestore(); }
+
+    // An explicit report without `ready` clears immediately on the next poll.
+    studio.links.updates.report({ version: "1.6.0", release: true });
+    const [updated] = await laptop.links.updates.others();
+    expect(updated?.ready).toBeUndefined();
+    expect(updated?.version).toBe("1.6.0");
+  } finally { transport.mockRestore(); }
+});
+
 it("stops only sends to the project and computer that confirmed Trash, even after Undo", async () => {
   const { studio, laptop, account } = await paired();
   const other = await machine("Office", account);

@@ -22,6 +22,7 @@ export function waitingForUpdate(computer: ComputerUpdate) {
 let state = { requestingCheck: false, computers: [] as ComputerUpdate[], pending: [] as string[], error: "" };
 let timer: ReturnType<typeof setTimeout> | undefined;
 let round = 0;
+let inFlightPoll: Promise<void> | undefined;
 let unsubscribe: (() => void) | undefined;
 const listeners = new Set<() => void>();
 
@@ -39,27 +40,37 @@ function schedule() {
 }
 
 // Opening Updates only reads status. Only a deliberate Check asks each app to contact its updater.
-const poll = () => readComputers(false);
+const poll = () => inFlightPoll ?? readComputers(false);
 async function readComputers(check: boolean) {
   if (!devicesAvailable || state.pending.length || state.requestingCheck) return;
   const mine = ++round;
-  if (check) publish({ requestingCheck: true, error: "" });
-  try {
-    const { device, computers } = await deviceCall<{ device?: DeviceIdentity; computers: ComputerUpdate[] }>(
-      check ? "/updates/check" : "/updates", check ? "POST" : "GET",
-    );
-    if (device?.name) rememberLocalComputer?.(device);
-    if (mine !== round) return;
-    if (check || JSON.stringify(computers) !== JSON.stringify(state.computers)) publish({ computers, requestingCheck: false });
-  } catch {
-    if (mine !== round) return;
-    if (check || state.computers.some(c => c.check === "checking")) {
-      publish({ requestingCheck: false, error: "Couldn’t check your other computers. Try again.",
-        computers: state.computers.map(c => c.check === "checking" ? { ...c, check: "failed" } : c) });
-    }
-  } finally {
-    if (mine === round) schedule();
+  if (check) {
+    inFlightPoll = undefined;
+    publish({ requestingCheck: true, error: "" });
   }
+  const run = (async () => {
+    try {
+      const { device, computers } = await deviceCall<{ device?: DeviceIdentity; computers: ComputerUpdate[] }>(
+        check ? "/updates/check" : "/updates", check ? "POST" : "GET",
+      );
+      if (device?.name) rememberLocalComputer?.(device);
+      if (mine !== round) return;
+      if (check || JSON.stringify(computers) !== JSON.stringify(state.computers)) publish({ computers, requestingCheck: false });
+    } catch {
+      if (mine !== round) return;
+      if (check || state.computers.some(c => c.check === "checking")) {
+        publish({ requestingCheck: false, error: "Couldn’t check your other computers. Try again.",
+          computers: state.computers.map(c => c.check === "checking" ? { ...c, check: "failed" } : c) });
+      }
+    } finally {
+      if (mine === round) {
+        if (!check) inFlightPoll = undefined;
+        schedule();
+      }
+    }
+  })();
+  if (!check) inFlightPoll = run;
+  return run;
 }
 
 function subscribe(listener: () => void) {
@@ -105,6 +116,7 @@ export function useOtherComputersUpdate() {
 async function updateOtherComputers(selected: ReadyComputer[]): Promise<boolean> {
   if (state.pending.length || state.requestingCheck) return false;
   round++;
+  inFlightPoll = undefined;
   clearTimeout(timer);
   publish({ pending: selected.map(computer => computer.id), error: "" });
   try {

@@ -639,7 +639,7 @@ class UpdateTest(unittest.TestCase):
                                            cwd=source, stderr=subprocess.DEVNULL, text=True).strip()
 
         fixture_root = Path(__file__).resolve().parents[3]
-        files = [".gitignore", "package.json", "apps/desktop/src-tauri/Cargo.toml", "apps/desktop/src-tauri/Cargo.lock",
+        files = [".gitignore", "apps/server/.gitignore", "package.json", "apps/desktop/src-tauri/Cargo.toml", "apps/desktop/src-tauri/Cargo.lock",
                  "apps/desktop/src-tauri/Info.plist", "apps/desktop/src-tauri/tauri.conf.json", "apps/desktop/src-tauri/tauri.local-media.conf.json",
                  "apps/server/src/telemetry/config.ts", "apps/agent/src/modelCatalog.ts", "packages/mcp/src/server.ts",
                  updater.VERSION_SCRIPT]
@@ -669,6 +669,9 @@ class UpdateTest(unittest.TestCase):
         other = "scarlet-net-x86_64-apple-darwin" if triple.startswith("aarch64") else "scarlet-net-aarch64-apple-darwin"
         for name in cached | {helper + ".partial", f"scarlet-engine-{triple}", other, f".{other}.receipt"}:
             (binaries / name).write_text(name)
+        catalog_cache = source / "apps/server/build/elevenlabs-sources"
+        catalog_cache.mkdir(parents=True)
+        (catalog_cache / "pinned").write_text("cached-source")
 
         def run(*args):
             if args[0] == "git" or args[:2] == ("node", updater.VERSION_SCRIPT):
@@ -678,6 +681,7 @@ class UpdateTest(unittest.TestCase):
                 self.assertEqual(config["bundle"]["macOS"]["signingIdentity"], "Test Developer ID")
                 self.assertIn("binaries/ffmpeg", config["bundle"]["externalBin"])
                 self.assertEqual({f.name: f.read_text() for f in binaries.glob("*")}, {name: name for name in cached})
+                self.assertEqual((catalog_cache / "pinned").read_text(), "cached-source")
                 config = json.loads((source / "apps/desktop/src-tauri/tauri.conf.json").read_text())
                 self.assertEqual(config["version"], version)
                 (candidate / "Contents").mkdir(parents=True)

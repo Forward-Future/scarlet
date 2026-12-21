@@ -377,6 +377,7 @@ def assemble(run, progress, commit, candidate):
     for name in ("ffmpeg-*", "ffprobe-*", ".pinned-media-*", "whisper-cli-*", "chrome-headless-shell", ".pinned-chrome.json",
                  f"scarlet-net-{triple}", f".scarlet-net-{triple}.receipt", "scarlet-net-notices.txt"):
         keep.extend(["-e", "/apps/desktop/src-tauri/binaries/" + name])
+    keep.extend(["-e", "/apps/server/build/elevenlabs-sources/"])
     run("git", "clean", "-ffdx", *keep)
     native = SOURCE / "apps/desktop/src-tauri"
     run("node", VERSION_SCRIPT, "check")
