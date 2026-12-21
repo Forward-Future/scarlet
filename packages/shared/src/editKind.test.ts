@@ -93,6 +93,72 @@ describe("telling what an applied edit did", () => {
     expect(editKinds(change(back), spot, { before: joined })).toEqual(["restore"]);
   });
 
+  it("names footage from another file filling a gap on another visible video track an insert, not a restore", () => {
+    const joined = timelineFromKeepRanges("project", "screen", [{ start: 0, end: 10 }, { start: 30, end: 120 }]);
+    joined.tracks.push({
+      id: "v2",
+      kind: "video",
+      name: "Camera inset",
+      muted: false,
+      hidden: false,
+      clips: [makeMediaClip("camera", 0, 10, 0, { id: "cam-a" }), makeMediaClip("camera", 30, 120, 10, { id: "cam-b" })],
+    });
+    const media = [
+      { id: "screen", kind: "video" as const },
+      { id: "camera", kind: "video" as const },
+      { id: "guest-a", kind: "video" as const },
+      { id: "guest-b", kind: "video" as const },
+    ];
+    const onNewTrack: TimelineOp[] = [
+      { op: "addTrack", track: { id: "v_clips", kind: "video", name: "Interview clips", muted: false, hidden: false, clips: [] } },
+      { op: "rippleInsertGap", at: 10, duration: 5 },
+      { op: "addClip", trackId: "v_clips", clip: makeMediaClip("guest-a", 0, 5, 10, { id: "clip-guest-a" }) },
+    ];
+    const spot = [{ start: 10, end: 15 }];
+    const afterOne = applyOps(joined, onNewTrack);
+    expect(editKinds(change(onNewTrack), spot, { before: joined, after: afterOne, media })).toEqual(["insert"]);
+    expect(editKinds(change(onNewTrack), spot, { before: joined, after: afterOne })).toEqual(["insert"]);
+    expect(editKinds(change(onNewTrack), spot, { before: joined, media })).toEqual(["insert"]);
+
+    // Two gaps placed last-to-first on an existing track above the bottom track both read as inserts.
+    const twoClips: TimelineOp[] = [
+      { op: "rippleInsertGap", at: 20, duration: 6 },
+      { op: "addClip", trackId: "v_clips", clip: makeMediaClip("guest-b", 0, 6, 20, { id: "clip-guest-b" }) },
+      { op: "rippleInsertGap", at: 16, duration: 4 },
+      { op: "addClip", trackId: "v_clips", clip: makeMediaClip("guest-a", 10, 14, 16, { id: "clip-guest-a2" }) },
+    ];
+    const twoSpots = [{ start: 16, end: 20 }, { start: 24, end: 30 }];
+    expect(editKinds(change(twoClips), twoSpots, { before: afterOne, after: applyOps(afterOne, twoClips), media }))
+      .toEqual(["insert", "insert"]);
+
+    // Restoring footage from the paired camera inset beside the gap still reads as a restore.
+    const restoreCam: TimelineOp[] = [
+      { op: "rippleInsertGap", at: 10, duration: 5 },
+      { op: "addClip", trackId: "v2", clip: makeMediaClip("camera", 10, 15, 10, { id: "cam-back" }) },
+    ];
+    expect(editKinds(change(restoreCam), spot, { before: joined, after: applyOps(joined, restoreCam), media })).toEqual(["restore"]);
+    expect(editKinds(change(restoreCam), spot, { before: joined, media })).toEqual(["restore"]);
+
+    // Extending the bottom track to fill the gap keeps an added overlay track clip from turning the gap into an insert.
+    const baseClipId = joined.tracks[0]!.clips[0]!.id;
+    const restoreBaseWithOverlay: TimelineOp[] = [
+      { op: "rippleInsertGap", at: 10, duration: 5 },
+      { op: "updateClip", clipId: baseClipId, patch: { sourceOut: 15 } },
+      { op: "addTrack", track: { id: "v_over", kind: "video", name: "Overlay", muted: false, hidden: false, clips: [] } },
+      { op: "addClip", trackId: "v_over", clip: makeMediaClip("guest-a", 0, 5, 10, { id: "over-a" }) },
+    ];
+    expect(editKinds(change(restoreBaseWithOverlay), spot, { before: joined, after: applyOps(joined, restoreBaseWithOverlay), media }))
+      .toEqual(["restore"]);
+
+    // A hidden track never fills a gap as a visible insert.
+    const hiddenTrack: TimelineOp[] = [
+      { op: "addTrack", track: { id: "v_hidden", kind: "video", name: "Hidden", muted: false, hidden: true, clips: [] } },
+      { op: "rippleInsertGap", at: 10, duration: 5 },
+      { op: "addClip", trackId: "v_hidden", clip: makeMediaClip("guest-a", 0, 5, 10, { id: "hid-a" }) },
+    ];
+    expect(editKinds(change(hiddenTrack), spot, { before: joined, after: applyOps(joined, hiddenTrack), media })).toEqual(["restore"]);
+  });
+
   it("distinguishes moving an excerpt from copying it, restoring footage or inserting a new take", () => {
     const before = timelineFromKeepRanges("project", "camera", [{ start: 0, end: 40 }]);
     const range = { start: 20, end: 25 };
