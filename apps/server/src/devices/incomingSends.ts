@@ -1,5 +1,5 @@
 import { createHash, randomUUID, type Hash } from "node:crypto";
-import type { Stats } from "node:fs";
+import type { BigIntStats } from "node:fs";
 import { link, lstat, mkdir, open, rename, rm, truncate, writeFile } from "node:fs/promises";
 import { basename, join } from "node:path";
 import { z } from "zod/v3";
@@ -53,11 +53,11 @@ interface ActiveOp {
 }
 
 /** SHA-256 of `[start, start + length)` in a regular file, used to verify resume continuity without rereading the whole file. */
-export async function hashFileSlice(filePath: string, start: number, length: number, signal?: AbortSignal, check?: (info: Stats) => void): Promise<string> {
+export async function hashFileSlice(filePath: string, start: number, length: number, signal?: AbortSignal, check?: (info: BigIntStats) => void): Promise<string> {
   if (length <= 0) return createHash("sha256").digest("hex");
   const handle = await open(filePath, "r");
   try {
-    check?.(await handle.stat());
+    check?.(await handle.stat({ bigint: true }));
     const buf = Buffer.allocUnsafe(length);
     let pos = 0;
     while (pos < length) {
@@ -66,7 +66,7 @@ export async function hashFileSlice(filePath: string, start: number, length: num
       if (bytesRead === 0) throw new Error("Unexpected end of file while verifying transfer.");
       pos += bytesRead;
     }
-    check?.(await handle.stat());
+    check?.(await handle.stat({ bigint: true }));
     return createHash("sha256").update(buf).digest("hex");
   } finally {
     await handle.close();
