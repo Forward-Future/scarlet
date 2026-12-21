@@ -198,7 +198,7 @@ it("says whether each passage read aloud is on the finished picture, and carries
 
 describe("timeline_get to a file", () => {
   it("saves the whole timeline for a script and answers with its version and counts, where the run has files", async () => {
-    const workDir = realpathSync(mkdtempSync(join(tmpdir(), "scarlet-timeline-"))), old = mock.state.timeline, tl = emptyTimeline("prj_test");
+    const workDir = realpathSync.native(mkdtempSync(join(tmpdir(), "scarlet-timeline-"))), old = mock.state.timeline, tl = emptyTimeline("prj_test");
     tl.tracks[0]!.clips = [makeMediaClip("m1", 0, 3, 0), makeMediaClip("m1", 5, 9, 3)];
     mock.state.timeline = { ...tl, version: "v_file" };
     const c = await connect({ workDir, capabilities: { images: true, audio: false, files: true, shell: true, plan: false } }), plain = await connect({ workDir });
