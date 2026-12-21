@@ -9,7 +9,7 @@ import { clearLibraryOutcome, freedSpace, invalidateStorageScan, lastStorageScan
 import { useAuthStore } from "../../stores/auth";
 import { forgetOpenProject, useProjectStore } from "../../stores/project";
 import { ConfirmDialog, Icon, InlineError } from "../ui/primitives";
-import { EmptyTrashDialog, ORIGINAL_FILES_LABEL, trashSizeTitle } from "./EmptyTrashDialog";
+import { EmptyTrashDialog, trashSizeTitle } from "./EmptyTrashDialog";
 import { trashChanged } from "./TrashView";
 
 const INITIAL_STORAGE_ROWS = 6;
@@ -567,13 +567,8 @@ export function StorageSettings() {
                             {trashedLine(p.deletedAt!, p.purgeAt)}
                           </div>
                         </div>
-                        <span className="trash-row-size shrink-0" title={trashSizeTitle(p)}>
-                          <span className="text-[13px] font-medium text-fg">
-                            {p.estimated ? "≈ " : ""}{fmtBytes(p.bytes)}
-                          </span>
-                          {!!p.sharedBytes && (
-                            <span className="trash-row-shared">{ORIGINAL_FILES_LABEL}</span>
-                          )}
+                        <span className="text-[13px] font-medium tabular-nums text-fg shrink-0" title={trashSizeTitle(p)}>
+                          {p.estimated ? "≈ " : ""}{fmtBytes(p.bytes)}
                         </span>
                       </div>
                       {barPct > 0 && (
