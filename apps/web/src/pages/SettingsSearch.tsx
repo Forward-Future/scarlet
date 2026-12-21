@@ -86,6 +86,7 @@ function entries(options: TranscriptionOptions, hasImportFolders: boolean, stepB
       { label: "Rendering engine", target: "#rendering-engine", keywords: "ffmpeg scarlet renderer previews exports", available: !!lastSettings()?.scarletEngineAvailable },
       { label: "Hardware acceleration", target: "#hardware-acceleration", keywords: "gpu graphics render previews exports" },
       { label: "Faster HDR exports", target: "#faster-hdr-exports", keywords: "mac original quality hardware hevc videotoolbox", available: isMacPlatform() },
+      { label: "Always preview in SDR", target: "#sdr-preview", keywords: "hdr playback player dynamic range automatic" },
       { label: "Requests at once", target: "#parallel", keywords: "parallel simultaneous concurrency", available: local },
       { label: "Diagnostics", target: "#desktop", keywords: "engine logs folder host MCP command" },
     ],

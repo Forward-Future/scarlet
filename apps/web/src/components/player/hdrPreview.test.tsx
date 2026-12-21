@@ -4,7 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createProject, timelineFromKeepRanges, type MediaAsset } from "@scarlet/timeline";
 import { api } from "../../lib/client";
-import { PreviewRange, timelineHdr, useMonitorCache } from "./hdrPreview";
+import { setSdrPreview, timelineHdr, useMonitorCache } from "./hdrPreview";
 import { watchHdrPlayback } from "./CachedVideo";
 
 const project = createProject("test");
@@ -17,11 +17,11 @@ let fail: (reason: "slow" | "error") => void;
 function Monitor({ media = source }: { media?: MediaAsset }) {
   const { hdr } = useMonitorCache(project, [media], undefined, { source: media, automatic: false });
   if (hdr) fail = hdr.fail;
-  return <><PreviewRange hdr={hdr} showing={!!hdr?.url} comparison={false} /><output>{hdr?.url}</output></>;
+  return <output>{hdr ? hdr.url ?? "sdr" : "standard"}</output>;
 }
 const show = (media?: MediaAsset) => act(async () => root.render(<Monitor media={media} />));
-const click = () => act(async () => { host.querySelector("button")!.click(); });
-const badge = () => host.querySelector(".preview-range")?.textContent;
+const preview = () => host.querySelector("output")!.textContent;
+const forceSdr = (sdr: boolean) => act(async () => setSdrPreview(sdr));
 beforeEach(() => {
   host = document.createElement("div");
   root = createRoot(host);
@@ -53,43 +53,41 @@ it("ignores unused, hidden and disabled HDR footage", () => {
 
 it("plays the original, follows display changes, and remembers manual SDR until switched back", async () => {
   await show();
-  expect(badge()).toBe("HDR");
-  expect(host.querySelector("output")!.textContent).toBe(api.mediaFileUrl(source.id));
+  expect(preview()).toBe(api.mediaFileUrl(source.id));
   high = false;
   await act(async () => { screen.dispatchEvent(new Event("change")); });
-  expect(badge()).toBe("SDR");
-  expect(host.querySelector("button")).toBeNull();
+  expect(preview()).toBe("sdr");
   high = true;
   await act(async () => { screen.dispatchEvent(new Event("change")); });
-  expect(badge()).toBe("HDR");
-  await click();
-  expect(badge()).toBe("SDR");
+  expect(preview()).toBe(api.mediaFileUrl(source.id));
+  await forceSdr(true);
+  expect(preview()).toBe("sdr");
   expect(localStorage.getItem("scarlet.sdrPreview")).toBe("true");
   await show({ ...source, id: "next" });
-  expect(badge()).toBe("SDR");
-  await click();
-  expect(badge()).toBe("HDR");
+  expect(preview()).toBe("sdr");
+  await forceSdr(false);
+  expect(preview()).toBe(api.mediaFileUrl("next"));
   await show({ ...source, color: {} });
-  expect(badge()).toBeUndefined();
+  expect(preview()).toBe("standard");
 });
 
 it("keeps SDR if decoding would be slow", async () => {
   smooth = false;
   await show();
-  expect(badge()).toBe("SDR");
-  expect(host.querySelector("button")).toBeNull();
+  expect(preview()).toBe("sdr");
 });
 
 it("lets the editor retry after a problem without disabling HDR for other footage", async () => {
   await show();
   await act(async () => fail("slow"));
-  expect(badge()).toBe("SDR");
-  await click();
-  expect(badge()).toBe("HDR");
+  expect(preview()).toBe("sdr");
+  await forceSdr(true);
+  await forceSdr(false);
+  expect(preview()).toBe(api.mediaFileUrl(source.id));
   await act(async () => fail("error"));
-  expect(badge()).toBe("SDR");
+  expect(preview()).toBe("sdr");
   await show({ ...source, id: "next" });
-  expect(badge()).toBe("HDR");
+  expect(preview()).toBe(api.mediaFileUrl("next"));
 });
 
 it("ignores isolated drops, fast playback and seeks, then falls back for sustained drops", () => {
@@ -120,7 +118,7 @@ it("keeps the edit's preview in SDR for the session once HDR failed or stuttered
   function Edit({ version, settingsRevision = 0, project = film }: { version: string; settingsRevision?: number; project?: typeof film }) {
     const { hdr } = useMonitorCache(project, [source], { ...timeline, version }, { version, automatic: false, settingsRevision });
     if (hdr) fail = hdr.fail;
-    return <><PreviewRange hdr={hdr} showing={!!hdr?.url} comparison={false} /><output>{hdr?.enabled ? "hdr" : hdr?.fallback ?? "sdr"}</output></>;
+    return <output>{hdr?.enabled ? "hdr" : hdr?.fallback ?? "sdr"}</output>;
   }
   const edit = (props: Parameters<typeof Edit>[0]) => act(async () => root.render(<Edit {...props} />));
   const state = () => host.querySelector("output")!.textContent;
@@ -147,7 +145,8 @@ it("keeps the edit's preview in SDR for the session once HDR failed or stuttered
   expect(state()).toBe("hdr");
   await edit({ version: "v4", settingsRevision: 1 });
   expect(state()).toBe("error");
-  await click();
+  await forceSdr(true);
+  await forceSdr(false);
   expect(state()).toBe("hdr");
   expect(requested).not.toHaveBeenCalled();
 });

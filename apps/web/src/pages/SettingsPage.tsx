@@ -1,5 +1,6 @@
 import { SkillSyncContext } from "../lib/librarySync";
 import { SyncStatus } from "../components/ui/SyncStatus";
+import { setSdrPreview, useSdrPreview } from "../components/player/hdrPreview";
 import { SettingsSearch } from "./SettingsSearch";
 import { NarrationConnection } from "../components/connectors/NarrationConnection";
 import { DriveConnection } from "../components/connectors/DriveConnection";
@@ -247,6 +248,7 @@ const renderEngines: { value: RenderEngine; label: string; tag?: string }[] = [
 
 function ServerSettingsForm({ section }: { section: "general" | "advanced" }) {
   const [saveError, setSaveError] = useState("");
+  const sdrPreview = useSdrPreview();
   const [settings, setSettings] = useState<ServerSettings | null>(() => lastSettings()?.settings ?? null);
   const [elevenLabsSetup, setElevenLabsSetup] = useState<ElevenLabsTranscriptionSetup | undefined>(() => lastSettings()?.elevenLabsTranscription);
   const [scarletEngine, setScarletEngine] = useState(() => !!lastSettings()?.scarletEngineAvailable);
@@ -489,7 +491,7 @@ function ServerSettingsForm({ section }: { section: "general" | "advanced" }) {
           </div>
 
           {isMacPlatform() && (
-            <div id="faster-hdr-exports" className="flex items-center justify-between gap-4 pt-3.5">
+            <div id="faster-hdr-exports" className="flex items-center justify-between gap-4 py-3.5">
               <div className="min-w-0">
                 <div className="text-[13px] font-medium text-fg">Faster HDR exports</div>
                 <p className="mt-0.5 text-[12px] text-muted">{canAccelerateHdr
@@ -504,6 +506,14 @@ function ServerSettingsForm({ section }: { section: "general" | "advanced" }) {
               />
             </div>
           )}
+
+          <div id="sdr-preview" className="flex items-center justify-between gap-4 pt-3.5">
+            <div className="min-w-0">
+              <div className="text-[13px] font-medium text-fg">Always preview in SDR</div>
+              <p className="mt-0.5 text-[12px] text-muted">Leave off to use HDR when available on this computer. This won’t affect exports.</p>
+            </div>
+            <Toggle checked={sdrPreview} onChange={setSdrPreview} label="Always preview in SDR" />
+          </div>
         </div>
 
         {showCustomModel && (
