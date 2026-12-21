@@ -4,7 +4,7 @@ import { visualKind, type VisualFile } from "./visualKind.js";
 /**
  * What an applied edit did to the cut, so the timeline can draw it for what it is:
  * - `cut` took footage out, `restore` put footage back in.
- * - `insert` put footage from another file into the video, on the main picture: a clip the editor played on screen, say.
+ * - `insert` put footage from another file into a gap in the video (on the main picture track, or filling that gap from another visible video track).
  * - `move` put an existing passage of the main picture in a different place.
  * - `audio` changed only sound (levels, room tone, a swapped dialogue track).
  * - `dip` moved a clip's level over time, as music dipping under speech does.
@@ -233,37 +233,148 @@ function splitAt(clip: Extract<Clip, { kind: "media" }>, split: SplitRecord, pat
 }
 
 /**
- * The gaps a change opened on the main picture to put another file's footage in, by their step's index. A gap filled
- * with the same file as the picture beside it puts that file's footage back. One filled with a file that isn't beside
- * it there is new footage in the video: on Matt's "reimann 2", two clips taken from his screen recording and played
- * after he introduced them read as "put back 2 passages" (2026-11-23).
+ * The gaps a change opened across the video to put another file's footage in (by `rippleInsertGap` step index), and
+ * the added clips on another visible video track that fill them (so they count as picture rather than an overlay). A
+ * gap filled with the same file as the footage beside it puts that file's footage back. One filled with a file that
+ * isn't beside it there is new footage in the video: on Matt's "reimann 2", two clips taken from his screen recording
+ * and played after he introduced them read as "put back 2 passages" (2026-11-23), and clips placed into a gap on a
+ * separate video track above the bottom track still read as "Put back" (2026-12-20).
  */
-function insertedGaps(ops: Op[], baseVideo: string | undefined, before: Timeline | undefined, after: Timeline | undefined) {
-  const found = new Set<number>();
-  if (!baseVideo || (!before && !after)) return found;
-  const addedIds = new Set(ops.flatMap(op => op.op === "addClip" && typeof (op.clip as Clip | undefined)?.id === "string" ? [(op.clip as Clip).id] : []));
+function insertedGaps(
+  ops: Op[],
+  baseVideo: string | undefined,
+  before: Timeline | undefined,
+  after: Timeline | undefined,
+  trackById: (id: unknown) => Partial<Track> | undefined,
+) {
+  const gaps = new Set<number>();
+  const fills = new Set<string>();
+  if (!baseVideo || (!before && !after)) return { gaps, fills };
   const mediaOf = (clip: Clip | undefined) => clip?.kind === "media" ? clip.mediaId : undefined;
+  const clipSpan = (clip: Clip) => {
+    try { return clipRange(clip); } catch { return undefined; }
+  };
+  const addedClipsAt = (op: Op, opIndex: number): { trackId: string; clip: Clip; key: string }[] => {
+    if (op.op === "addClip" && typeof op.trackId === "string" && op.clip && typeof op.clip === "object") {
+      return [{ trackId: op.trackId, clip: op.clip as Clip, key: String(opIndex) }];
+    }
+    if (op.op === "addTrack") {
+      const track = op.track as Partial<Track> | undefined;
+      if (typeof track?.id === "string" && Array.isArray(track.clips)) {
+        return (track.clips as Clip[]).map((clip, slot) => ({ trackId: track.id!, clip, key: `${opIndex}:${slot}` }));
+      }
+    }
+    return [];
+  };
+  const addedIds = new Set<string>();
+  ops.forEach((op, i) => {
+    for (const { clip } of addedClipsAt(op, i)) if (typeof clip.id === "string") addedIds.add(clip.id);
+  });
+  const isVisibleVideo = (id: string) => {
+    const track = trackById(id);
+    return track?.kind === "video" && !track.hidden;
+  };
+  const settleEnd = (start: number, duration: number, later: Op[]) => {
+    const eps = Math.min(1e-6, duration / 2);
+    return settled(start + duration - eps, later) + eps;
+  };
+  const baseAfter = after?.tracks.find(t => t.id === baseVideo)?.clips;
+  const basePlaced = baseAfter && [...baseAfter].sort((x, y) => x.timelineIn - y.timelineIn);
+  const baseBefore = before?.tracks.find(t => t.id === baseVideo)?.clips;
+  const visibleAfter = after?.tracks.filter(t => t.kind === "video" && !t.hidden) ?? [];
+  const visibleBefore = before?.tracks.filter(t => t.kind === "video" && !t.hidden) ?? [];
+
   ops.forEach((op, index) => {
     if (op.op !== "rippleInsertGap" || typeof op.at !== "number" || op.trackIds !== undefined) return;
     const at = op.at;
-    const fill = ops.slice(index + 1).find(next => next.op === "addClip" && next.trackId === baseVideo &&
-      typeof (next.clip as Clip | undefined)?.timelineIn === "number" && Math.abs((next.clip as Clip).timelineIn - at) <= TOUCH)?.clip as Clip | undefined;
-    const media = mediaOf(fill);
-    if (!fill || !media) return;
-    // Beside it on the finished picture, leaving out what this change placed too.
-    const clips = after?.tracks.find(t => t.id === baseVideo)?.clips;
-    const placed = clips && [...clips].sort((x, y) => x.timelineIn - y.timelineIn);
-    const spot = placed?.findIndex(c => c.id === fill.id) ?? -1;
-    if (placed && spot >= 0) {
-      const sides = [placed.slice(0, spot).reverse(), placed.slice(spot + 1)]
-        .map(side => side.find(c => !addedIds.has(c.id)));
-      if (sides.every(c => mediaOf(c) !== media)) found.add(index);
+    const duration = typeof op.duration === "number" ? op.duration : undefined;
+    const later = ops.slice(index + 1);
+    const findFill = (onTrack: (trackId: string) => boolean, preferLongest = false) => {
+      let best: { clip: Clip; trackId: string; key: string; cover: number } | undefined;
+      for (let j = index + 1; j < ops.length; j++) {
+        const expected = settled(at, ops.slice(index + 1, j));
+        const end = duration !== undefined && duration > 0 ? settleEnd(at, duration, ops.slice(index + 1, j)) : expected;
+        for (const entry of addedClipsAt(ops[j]!, j)) {
+          const { clip, trackId } = entry;
+          if (!onTrack(trackId) || clip.enabled === false || !mediaOf(clip) || typeof clip.timelineIn !== "number") continue;
+          if (Math.abs(clip.timelineIn - expected) > TOUCH) continue;
+          if (!preferLongest) return entry;
+          const span = clipSpan(clip);
+          const cover = span ? Math.max(0, Math.min(span.end, end) - Math.max(span.start, expected)) : 0;
+          if (!best || cover > best.cover + TOUCH) best = { ...entry, cover };
+        }
+      }
+      return best;
+    };
+    const gapStart = settled(at, later);
+    const gapEnd = duration !== undefined && duration > 0 ? settleEnd(at, duration, later) : gapStart;
+    let match = findFill(id => id === baseVideo);
+    if (!match && duration !== undefined && duration > 0) {
+      // Only treat a clip on another video track as filling the gap when the bottom track stayed empty there.
+      const edge = Math.min(TOUCH, duration * 0.5);
+      const baseFilled = basePlaced?.some(c => {
+        if (c.enabled === false) return false;
+        const span = clipSpan(c);
+        return !!span && Math.min(span.end, gapEnd) - Math.max(span.start, gapStart) > edge;
+      });
+      if (!baseFilled) match = findFill(id => id !== baseVideo && isVisibleVideo(id), true);
+    }
+    if (!match) return;
+    const { clip: fill, trackId } = match;
+    const media = mediaOf(fill)!;
+    if (trackId === baseVideo) {
+      // Beside it on the finished picture, leaving out what this change placed too.
+      const spot = basePlaced?.findIndex(c => c.id === fill.id) ?? -1;
+      if (basePlaced && spot >= 0) {
+        const sides = [basePlaced.slice(0, spot).reverse(), basePlaced.slice(spot + 1)]
+          .map(side => side.find(c => !addedIds.has(c.id)));
+        if (sides.every(c => mediaOf(c) !== media)) gaps.add(index);
+        return;
+      }
+      // Without the finished picture, a file the main picture didn't play at all is new to it.
+      if (baseBefore && !baseBefore.some(c => mediaOf(c) === media)) gaps.add(index);
       return;
     }
-    // Without the finished picture, a file the main picture didn't play at all is new to it.
-    if (before && !before.tracks.find(t => t.id === baseVideo)?.clips.some(c => mediaOf(c) === media)) found.add(index);
+    // Check both the picture beside the gap on the bottom track and any existing clip touching the gap on another
+    // visible video track (such as a paired camera inset) so restoring a synced track still reads as a restore.
+    const sameAsNeighbor = (id: string) => {
+      if (after) {
+        if (basePlaced) {
+          const existing = basePlaced.filter(c => !addedIds.has(c.id) && c.enabled !== false);
+          const beforeGap = [...existing].reverse().find(c => {
+            const span = clipSpan(c);
+            return !!span && span.end <= gapStart + TOUCH;
+          });
+          const afterGap = existing.find(c => c.timelineIn >= gapEnd - TOUCH);
+          if (mediaOf(beforeGap) === id || mediaOf(afterGap) === id) return true;
+        }
+        return visibleAfter.some(track => track.id !== baseVideo && track.clips.some(c => {
+          if (addedIds.has(c.id) || c.enabled === false || mediaOf(c) !== id) return false;
+          const span = clipSpan(c);
+          return !!span && (Math.abs(span.end - gapStart) <= TOUCH || Math.abs(span.start - gapEnd) <= TOUCH);
+        }));
+      }
+      // Without the finished picture, a file no visible video track played at all is new to the video.
+      return !before || visibleBefore.some(track => track.clips.some(c => c.enabled !== false && mediaOf(c) === id));
+    };
+    if (sameAsNeighbor(media)) return;
+    gaps.add(index);
+    fills.add(match.key);
+    // Count follow-on clips from other files added on the same track within the same gap as part of the insert.
+    if (duration !== undefined && duration > 0) {
+      for (let j = index + 1; j < ops.length; j++) {
+        const start = settled(at, ops.slice(index + 1, j));
+        const end = settleEnd(at, duration, ops.slice(index + 1, j));
+        for (const entry of addedClipsAt(ops[j]!, j)) {
+          if (entry.key === match.key || entry.trackId !== trackId || entry.clip.enabled === false) continue;
+          const id = mediaOf(entry.clip);
+          const span = id ? clipSpan(entry.clip) : undefined;
+          if (id && span && span.start >= start - TOUCH && span.end <= end + TOUCH && !sameAsNeighbor(id)) fills.add(entry.key);
+        }
+      }
+    }
   });
-  return found;
+  return { gaps, fills };
 }
 
 const sameSpan = (a: TimeRange, b: TimeRange) => Math.abs(a.start - b.start) <= TOUCH && Math.abs(a.end - b.end) <= TOUCH;
@@ -384,7 +495,7 @@ function opFacets(change: Change, { before, after, media }: Clocks, fallbackPlac
   };
   const markerNow = (id: unknown) => typeof id !== "string" ? undefined
     : after?.markers?.find(m => m.id === id) ?? before?.markers?.find(m => m.id === id);
-  const inserts = insertedGaps(ops, baseVideo, before, after);
+  const inserts = insertedGaps(ops, baseVideo, before, after, trackById);
   const retimes = (patch: unknown) => !!patch && typeof patch === "object" &&
     ("sourceIn" in patch || "sourceOut" in patch || "timelineIn" in patch || "timelineOut" in patch);
   // Dialogue can come from the same video file as the picture. A timing edit on the audio
@@ -431,14 +542,14 @@ function opFacets(change: Change, { before, after, media }: Clocks, fallbackPlac
         return (layersOnly(op, op.start) ?? ["cut" as const]).map(facet => ({ facet, range: at !== undefined ? { start: at, end: at } : undefined }));
       }
       case "rippleInsertGap":
-        return (layersOnly(op, op.at) ?? [inserts.has(index) ? "insert" as const : "restore" as const]).map(facet => ({ facet,
+        return (layersOnly(op, op.at) ?? [inserts.gaps.has(index) ? "insert" as const : "restore" as const]).map(facet => ({ facet,
           range: typeof op.at === "number" && typeof op.duration === "number" ? { start: now(op.at), end: now(op.at + op.duration) } : undefined }));
       case "addClip": {
         const clip = op.clip as Clip | undefined;
         if (clip?.kind === "media" && clip.splitEdit) return splitAt(clip, clip.splitEdit).map(range => ({ facet: "split" as const, range, clipId: clip.id }));
         if (!clip) return [];
         const trackId = typeof op.trackId === "string" ? op.trackId : undefined;
-        let facet = placed(clip, op.trackId);
+        let facet = inserts.fills.has(String(index)) ? "picture" as const : placed(clip, op.trackId);
         if (facet === "neutral" && fallbackPlaced && !before && !after && clip.kind === "media" && clip.enabled !== false
           && trackId && trackId !== "v1" && !added.has(trackId)) {
           facet = laid(clip);
@@ -549,8 +660,8 @@ function opFacets(change: Change, { before, after, media }: Clocks, fallbackPlac
       case "addTrack": {
         const track = op.track as Partial<Track> | undefined;
         if (!track?.id || !Array.isArray(track.clips) || !track.clips.length) return [{ facet: "neutral" }];
-        const addedClips = (track.clips as Clip[]).flatMap((clip): Placed[] => {
-          const facet = placed(clip, track.id);
+        const addedClips = (track.clips as Clip[]).flatMap((clip, slot): Placed[] => {
+          const facet = inserts.fills.has(`${index}:${slot}`) ? "picture" as const : placed(clip, track.id);
           const isOverlay = facet !== "picture" && facet !== "neutral";
           const span = range(clip);
           return [{
