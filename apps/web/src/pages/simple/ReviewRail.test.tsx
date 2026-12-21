@@ -1401,3 +1401,64 @@ it("shimmers Thinking and other live Working step summaries while keeping queued
     store.dispose();
   }
 });
+
+it("renders timed reply thumbnails with aligned time width, skips folded Done thumbnails, and separates card click from chat click", async () => {
+  const store = new RailStore();
+  try {
+    const baseTask = buildDb().tasks[0]!;
+    const timed = Task.parse({
+      ...baseTask, id: "t_timed", projectId: PRJ, kind: "edit",
+      instruction: "1:10 missed a retake", createdBy: { type: "human", name: "Editor" },
+      context: { time: 70 }, state: "done", changeIds: [], summary: "Already trimmed.",
+      finishedAt: "2026-12-20T10:01:00.000Z",
+    });
+    const doneTimed = Task.parse({
+      ...baseTask, id: "t_done", projectId: PRJ, kind: "edit",
+      instruction: "2:00 check level", createdBy: { type: "human", name: "Editor" },
+      context: { time: 120 }, state: "done", changeIds: [], summary: "Looks balanced.",
+      finishedAt: "2026-12-20T09:01:00.000Z",
+    });
+    const general = Task.parse({
+      ...baseTask, id: "t_general", projectId: PRJ, kind: "edit",
+      instruction: "How is pacing?", createdBy: { type: "human", name: "Editor" },
+      context: {}, state: "done", changeIds: [], summary: "Tight.",
+      finishedAt: "2026-12-20T09:30:00.000Z",
+    });
+    store.report("t_edit", {
+      threadOrder: 0, listLoaded: true,
+      rows: [graphic(1021, 1021, "Viral alignment post", { key: "g/1021", needs: true })],
+    });
+    const open = vi.fn();
+    const openReply = vi.fn();
+    const thumbnail = vi.fn((time: number) => `/frame/${time}`);
+    const mkThread = (t: Task) => ({ ...buildThreads({ changes: [], tasks: [t], notes: [] })[0]!, id: t.id });
+    const rows = [
+      { thread: mkThread(timed), section: "you" as const, answer: "a1", at: 70, answerTime: "1:10", replyText: "Already trimmed.", spotTask: timed },
+      { thread: mkThread(general), section: "you" as const, answer: "a2", replyText: "Tight.", spotTask: general },
+      { thread: mkThread(doneTimed), section: "done" as const, answer: "a3", at: 120, answerTime: "2:00", replyText: "Looks balanced.", spotTask: doneTimed },
+    ];
+    await act(async () => root.render(
+      <ReviewRail projectId={PRJ} store={store} open={{ working: false, done: false }} onOpen={vi.fn()}
+        conversations={emptyConversations({ rows, open, openReply, thumbnail, conversationThumbnail: () => undefined })} />,
+    ));
+
+    const timedEl = container.querySelector<HTMLElement>('[data-conversation-key="t_timed"]')!;
+    const generalEl = container.querySelector<HTMLElement>('[data-conversation-key="t_general"]')!;
+    const doneEl = container.querySelector<HTMLElement>('[data-conversation-key="t_done"]')!;
+    expect(timedEl.classList.contains("has-tens")).toBe(true);
+    expect(timedEl.querySelector(".review-poster img")?.getAttribute("src")).toBe("/frame/70");
+    expect(generalEl.querySelector(".review-poster img")).toBeNull();
+    expect(doneEl.querySelector(".review-poster img")).toBeNull();
+    expect(thumbnail).not.toHaveBeenCalledWith(120);
+
+    await act(async () => timedEl.querySelector<HTMLButtonElement>(".conversation-row")!.click());
+    expect(openReply).toHaveBeenCalledExactlyOnceWith(rows[0]);
+    expect(open).not.toHaveBeenCalled();
+
+    await act(async () => timedEl.querySelector<HTMLButtonElement>(".conversation-chat button")!.click());
+    expect(open).toHaveBeenCalledTimes(1);
+    expect(open.mock.calls[0]?.[0]).toBe("t_timed");
+  } finally {
+    store.dispose();
+  }
+});

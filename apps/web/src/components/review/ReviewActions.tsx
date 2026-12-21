@@ -22,7 +22,7 @@ export function ReviewActions({ lead, beside, reject, approve, revise, disabled,
   const isApply = approveLabel === "Apply" || approveLabel === "Applying…";
   const isDone = approveLabel === "Done";
   const effectiveApprove = isKeep ? keepBinding : isApply ? applyBinding : isDone ? doneBinding : approveKey;
-  const effectiveRevise = reviseLabel === "Revise" ? reviseBinding : reviseKey;
+  const effectiveRevise = reviseLabel === "Revise" || reviseLabel === "Reply" ? reviseBinding : reviseKey;
   const shownApprove = shortKeyLabel(effectiveApprove);
   const shownRevise = shortKeyLabel(effectiveRevise);
   function handleShortcut(event: KeyboardEvent, closeMenu?: () => void) {

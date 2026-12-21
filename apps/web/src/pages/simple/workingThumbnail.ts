@@ -114,6 +114,60 @@ export function latestVisualMediaId(
 }
 
 /**
+ * Resolve a preview thumbnail only when a task explicitly points at a raw file, project media,
+ * attached image, or specific timeline clip. Returns undefined for general whole-video requests
+ * so pure conversation rows keep their speech-bubble fallback instead of showing a generic frame.
+ */
+export function guessExplicitThumbnail(
+  source: WorkingThumbnailSource,
+  task?: Task,
+): string | undefined {
+  const { project, timeline, cutDuration, media } = source;
+  const context = task?.context;
+  if (!context) return undefined;
+  const mediaById = new Map(media.map(asset => [asset.id, asset]));
+
+  // 1. Explicitly targeted raw file (e.g. from Notes mode or Media).
+  const rawMediaId = context.markedRange?.mediaId ?? context.mediaId;
+  if (rawMediaId) {
+    const asset = mediaById.get(rawMediaId);
+    if (isUsablePicture(asset)) {
+      const time = context.markedRange?.mediaId === asset.id
+        ? context.markedRange.start
+        : context.mediaId === asset.id
+          ? context.time
+          : undefined;
+      return assetFrameUrl(asset, time);
+    }
+  }
+
+  // 2. Project media dragged into the request.
+  if (context.mediaIds?.length) {
+    for (const id of context.mediaIds) {
+      const asset = mediaById.get(id);
+      if (isUsablePicture(asset)) return assetFrameUrl(asset);
+    }
+  }
+
+  // 3. Attached image file (reference image or marked-up picture).
+  if (context.attachments?.length) {
+    const image = context.attachments.find(att => attachmentKind(att.name, att.mime) === "image");
+    if (image) return attachmentUrl(project.id, image.id);
+  }
+
+  // 4. Specific clip(s) on the current cut.
+  if (timeline && cutDuration && cutDuration > 0 && context.clipIds?.length) {
+    const clipTime = targetedClipTime(timeline, context.clipIds, mediaById);
+    if (clipTime !== undefined) {
+      const fps = project.settings.fps || 30;
+      return timelineFrameUrl(cutFrameUrl(project, timeline, clampTime(clipTime, cutDuration, fps), true));
+    }
+  }
+
+  return undefined;
+}
+
+/**
  * Guess a representative video/image thumbnail for a Working row with no single timeline timestamp
  * (whole-video requests like a skill run, or requests aimed at a raw file). Returns undefined when
  * no visual footage or image attachment is available so the row keeps its placeholder icon.
@@ -123,45 +177,18 @@ export function guessWorkingThumbnail(
   task?: Task,
   inspectedMediaId?: string,
 ): string | undefined {
+  const explicit = guessExplicitThumbnail(source, task);
+  if (explicit) return explicit;
+
   const { project, timeline, cutDuration, media } = source;
   const mediaById = new Map(media.map(asset => [asset.id, asset]));
-  const context = task?.context;
 
-  // 1. Explicitly targeted raw file (e.g. from Notes mode or Media).
-  const rawMediaId = context?.markedRange?.mediaId ?? context?.mediaId;
-  if (rawMediaId) {
-    const asset = mediaById.get(rawMediaId);
-    if (isUsablePicture(asset)) {
-      const time = context?.markedRange?.mediaId === asset.id
-        ? context.markedRange.start
-        : context?.mediaId === asset.id
-          ? context.time
-          : undefined;
-      return assetFrameUrl(asset, time);
-    }
-  }
-
-  // 2. Project media dragged into the request.
-  if (context?.mediaIds?.length) {
-    for (const id of context.mediaIds) {
-      const asset = mediaById.get(id);
-      if (isUsablePicture(asset)) return assetFrameUrl(asset);
-    }
-  }
-
-  // 3. Attached image file (reference image or marked-up picture).
-  if (context?.attachments?.length) {
-    const image = context.attachments.find(att => attachmentKind(att.name, att.mime) === "image");
-    if (image) return attachmentUrl(project.id, image.id);
-  }
-
-  // 4. Current cut frame (matching a targeted clip if any, else ~2 s into the cut).
+  // 4. Fallback cut frame (~2 s into the cut).
   if (timeline && cutDuration && cutDuration > 0) {
     const spans = visualSpans(timeline, mediaById);
     if (spans.length > 0) {
       const fps = project.settings.fps || 30;
-      const rawTime = (context?.clipIds?.length ? targetedClipTime(timeline, context.clipIds, mediaById) : undefined)
-        ?? defaultCutTime(spans, cutDuration);
+      const rawTime = defaultCutTime(spans, cutDuration);
       return timelineFrameUrl(cutFrameUrl(project, timeline, clampTime(rawTime, cutDuration, fps), true));
     }
   }
