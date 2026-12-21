@@ -186,6 +186,57 @@ it("lets a waiting repair go once the editor asks for something, and repairs wha
   expect(repairs().map(r => [r.state, r.context.reviewRepair!.findings.map(f => f.start)])).toEqual([["done", [20]], ["queued", [5]]]);
 });
 
+it("lets a later repair put right what an earlier one of the same review left where it worked", async () => {
+  const { review, repair } = await repairing();
+  save(repair, "Kept the report up", clip("s2", "v2", "scr", 20, 14));
+  ends(repair);
+  createTask(app.ctx, { projectId, kind: "edit", agent: "gemini", model: "neon", instruction: "Make the title bigger", createdBy: { type: "human", name: "Editor" } });
+  completeTask(app.ctx, now(review), { state: "done", summary: found({ start: 24, end: 26, check: "A word is said twice." }) });
+  const later = repairs()[1]!;
+  expect(later).toMatchObject({ state: "queued", context: { reviewRepair: { findings: [{ start: 24 }] } } });
+  cancelTask(app.ctx, tasks("json_extract(json, '$.instruction') = 'Make the title bigger'")[0]!);
+  opens(claim(later)!);
+  expect(save(now(later), "Took the double word out", { op: "rippleDelete", start: 24, end: 24.5 }).change.state).toBe("approved");
+  // What neither reported stays closed to it.
+  expect(() => save(now(later), "Cut something else", { op: "rippleDelete", start: 2, end: 3 })).toThrow();
+});
+
+it("leaves what a repair changed to a final review still in line", async () => {
+  const { request, review, repair } = await repairing();
+  save(repair, "Kept the report up", clip("s2", "v2", "scr", 20, 14));
+  completeTask(app.ctx, now(review), { state: "done", summary: "Looks great." });
+  ends(repair);
+  // One look at the repaired edit, not two.
+  expect(reviews().map(r => [r.context.checksTaskId, r.state])).toEqual([[request.id, "done"], [request.id, "queued"]]);
+});
+
+it("doesn't put a waiting repair back to work as editing pauses, once the editor's own request goes first", async () => {
+  const { repair } = await repairing();
+  save(repair, "Kept the report up", clip("s2", "v2", "scr", 20, 14));
+  expect(ends(repair)).toMatchObject({ state: "running", hostId: null });
+  // One asked for before the repair, at work beside it.
+  const mine = createTask(app.ctx, { projectId, kind: "edit", agent: "gemini", model: "neon", instruction: "Make the title bigger", createdBy: { type: "human", name: "Editor" }, state: "running" });
+  app.ctx.db.prepare("UPDATE tasks SET created_at = '2026-01-01T00:00:00.000Z' WHERE id = ?").run(mine.id);
+  expect(now(repair)).toMatchObject({ state: "running" });
+  holdProjectEditing(app.ctx, projectId);
+  expect(now(repair)).toMatchObject({ state: "done" });
+  expect(now(repair).retryTaskId).toBeUndefined();
+  expect(repairs()).toHaveLength(1);
+});
+
+it("tells a repair what the editor answered, not what was found again", async () => {
+  const { review, repair } = await repairing();
+  completeTask(app.ctx, now(review), { state: "done", summary: found(slip) });
+  ends(repair);
+  claim(now(repair));
+  const says = (type: "question" | "answer", text: string) => appendTaskEvent(app.ctx, now(repair), { id: newId("evt"), taskId: repair.id, at: new Date().toISOString(), type, text } as TaskEvent);
+  says("question", "Which page?");
+  says("answer", "The second one");
+  const told = await hostTaskPrompt(app.ctx, claim(now(repair))!);
+  expect(told.instruction).toContain("The second one");
+  expect(told.instruction).not.toContain("found more");
+});
+
 it("lets a waiting repair go when the review is stopped or fails", async () => {
   const { review, repair } = await repairing();
   save(repair, "Kept the report up", clip("s2", "v2", "scr", 20, 14));

@@ -475,6 +475,9 @@ function start(ctx: Ctx, task: Task, watchCheckIds: string[], again = false, on?
     const source = ctx.repos.tasks.get(repair.reviewId);
     if (!source?.context.pictureReview || source.projectId !== task.projectId ||
         (source.kind !== "layout_check" && !(source.kind === "watch_review_check" && source.context.finalReview))) return;
+    // A final review still in line reads everything this repair changed.
+    const reviewed = ctx.repos.tasks.get(repair.reviewedTaskId ?? "");
+    if (reviewed && finalReviews(ctx, reviewed).some(r => r.state === "queued")) return;
   }
   if (!again && finalReviews(ctx, task).length) return;
   const changes = runChanges(ctx, task);

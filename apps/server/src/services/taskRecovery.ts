@@ -288,7 +288,10 @@ export function holdProjectEditing(ctx: Ctx, projectId: string, opts: { exceptTa
     const active = ctx.repos.tasks.select(`project_id = ? AND kind IN ${PROJECT_EDIT_KINDS} AND state IN ('claimed','running')`,
       [projectId], "created_at, rowid")
       .filter(task => !exceptRoot || (task.id !== opts.exceptTaskId && runRoot(task) !== exceptRoot));
-    const tasks = active.flatMap(task => {
+    const tasks = active.flatMap(({ id }) => {
+      // Putting an earlier one back in line can have ended a repair that only waited.
+      const task = ctx.repos.tasks.get(id)!;
+      if (FINISHED_TASK.has(task.state)) return [task];
       const next = resumeTask(ctx, task, { afterProjectStop: true });
       return [ctx.repos.tasks.get(task.id)!, next];
     });

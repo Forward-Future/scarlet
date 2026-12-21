@@ -377,6 +377,8 @@ export function appendTaskEvent(ctx: Ctx, task: Task, ev: TaskEvent): { task: Ta
       for (const check of openChecks(ctx, task, "layer_check")) cancelTask(ctx, check);
       if (!next.context.layers?.includes("footage")) next.context = { ...next.context, layers: [] };
     }
+    // It asked, so it had started with what it was to be told.
+    if (next.context.reviewRepair?.untold) next.context = { ...next.context, reviewRepair: { ...next.context.reviewRepair, untold: undefined } };
   } else if (ev.type === "change" && typeof ev.data?.changeId === "string") {
     const id = ev.data.changeId;
     if (!next.changeIds.includes(id)) next = { ...next, changeIds: [...next.changeIds, id] };

@@ -163,7 +163,8 @@ function reachOf(repair: Pick<ReviewRepair, "pictureScope" | "findings">, review
 }
 
 /** The versions between the one the review read and this one, oldest first: a row of them saved by this repair, its
- * earlier attempts included, or by anything else reads as one. */
+ * earlier attempts included, or by anything else reads as one. An earlier repair of the same review counts as this one:
+ * it ended before another check had answered, and what that check found where it worked is still to be put right. */
 function savesSince(ctx: Ctx, task: Task, reviewed: string, before: Timeline): { timeline: Timeline; own: boolean }[] {
   const later = [{ timeline: before, own: false }];
   const links = new Map(ctx.repos.versions.links(task.projectId).map(l => [l.version, l]));
@@ -174,7 +175,8 @@ function savesSince(ctx: Ctx, task: Task, reviewed: string, before: Timeline): {
     links.delete(at);
     const by = link.changeId ? ctx.repos.changes.get(link.changeId)?.taskId : undefined;
     const maker = by === task.id ? task : by ? ctx.repos.tasks.get(by) : undefined;
-    const own = !!maker && runRoot(maker) === runRoot(task);
+    const other = maker?.context.reviewRepair, mine = task.context.reviewRepair;
+    const own = !!maker && (runRoot(maker) === runRoot(task) || (!!other && other.version === mine?.version && other.reviewedTaskId === mine.reviewedTaskId));
     if (saves.at(-1)?.own !== own) saves.push({ version: at, own });
     at = link.parent ?? "";
   }
