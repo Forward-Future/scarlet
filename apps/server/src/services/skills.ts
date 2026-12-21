@@ -340,13 +340,16 @@ export function taskSkills(ctx: Ctx, task: Task): Skill[] {
 /**
  * The enabled guides this request's prompt doesn't carry in full, each with the tools and steps it says to read it
  * before. A run is told of one when it starts that work (`unreadGuideNote` in packages/mcp): a guide only described is
- * read when the model chooses to open it, and none of the 51 follow-ups on one edit had (2026-12-03).
+ * read when the model chooses to open it, and none of the 51 follow-ups on one edit had (2026-12-03). Work that a guide
+ * the prompt does carry is for isn't listed: sent to a second guide for it, all ten test runs of /dialogue-pass took
+ * that one's looser pace over the pace of the guide the editor chose (2026-12-20).
  */
 export function unreadGuides(ctx: Ctx, task: Task): UnreadGuide[] {
-  const carried = new Set(taskSkills(ctx, task).filter(skill => !skillLeftToRead(skill)).map(skill => skill.id));
+  const full = taskSkills(ctx, task).filter(skill => !skillLeftToRead(skill));
+  const carried = new Set(full.map(skill => skill.id)), covered = new Set(full.flatMap(skillReadBefore));
   return assistantSkills(ctx.repos.skills.select("1=1", [], "name ASC"), undefined, false)
     .filter(skill => !carried.has(skill.id) && !skill.source?.startsWith("quick-action:"))
-    .map(skill => ({ id: skill.id, name: skill.name, before: skillReadBefore(skill) }))
+    .map(skill => ({ id: skill.id, name: skill.name, before: skillReadBefore(skill).filter(work => !covered.has(work)) }))
     .filter(guide => guide.before.length);
 }
 

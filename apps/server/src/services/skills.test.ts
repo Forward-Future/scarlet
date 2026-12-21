@@ -517,7 +517,14 @@ describe("the skills Scarlet comes with", () => {
     // A guide of the editor's own can say what it is for, and one switched off is never named.
     createSkill(ctx, editor, { name: "my-titles", content: "---\nname: my-titles\ndescription: Mine.\nread-before: graphic_render\n---\nAlways lowercase.", scope: "team" });
     updateSkill(ctx, editor, named("color-match"), { enabled: false });
-    expect(unread(chosen).sort()).toEqual(["add-captions", "multi-cam", "my-titles", "split-edits"]);
+    expect(unread(chosen).sort()).toEqual(["add-captions", "multi-cam", "split-edits"]);
+    const captions = createTask(ctx, { ...base, kind: "edit", instruction: "/add-captions", context: { skillIds: [named("add-captions").id] } });
+    expect(unread(captions)).toContain("my-titles");
+    // The chosen guide to the dialogue is the one that is followed: another for the same work isn't sent for.
+    createSkill(ctx, editor, { name: "my-pace", content: "---\nname: my-pace\ndescription: Mine.\nread-before: dialogue_scan, dialogue_apply_cuts, splitJoin\n---\nLeave a quarter second.", scope: "team" });
+    const pass = createTask(ctx, { ...base, kind: "edit", instruction: "/dialogue-pass", context: { skillIds: [named("dialogue-pass").id] } });
+    expect(unreadGuides(ctx, pass).filter(guide => guide.before.some(work => work.startsWith("dialogue")))).toEqual([]);
+    expect(unreadGuides(ctx, pass).find(guide => guide.name === "my-pace")?.before).toEqual(["splitjoin"]);
     // House rules of the editor's own are in an open request's prompt already.
     expect(unread(plain)).not.toContain("my-titles");
     expect(unread(plain)).not.toContain("color-match");
