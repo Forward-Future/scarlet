@@ -105,3 +105,79 @@ it("keeps a resumed request in Working without giving it a new bubble, using the
   });
   expect(queue.queuedWord("resumed")).toBeUndefined();
 });
+
+it("names short whole-video blockers and falls back to plain wording for a single long prompt", async () => {
+  const running = (instruction: string, context: Partial<Task["context"]> = {}) => request("run", {
+    state: "running", startedAt: createdAt, instruction,
+    context: { branch: "main", version: "v1", dialogueOperation: "first-cut", message: instruction, ...context },
+  });
+  const spotA = request("a", { kind: "note", createdAt: "2026-12-06T10:01:00.000Z", context: { branch: "main", version: "v1", time: 51 } });
+  const spotB = request("b", { kind: "note", createdAt: "2026-12-06T10:02:00.000Z", context: { branch: "main", version: "v1", time: 70 } });
+
+  // Short slash skill: both parallel-eligible notes name the same skill instead of Up next / Queued.
+  await draw([running("/talking-head"), spotA, spotB]);
+  expect([queue.queuedWord("a"), queue.byId.get("a")?.status?.short]).toEqual(["After /talking-head", "After /talking-head"]);
+  expect([queue.queuedWord("b"), queue.byId.get("b")?.status?.short]).toEqual(["After /talking-head", "After /talking-head"]);
+
+  // Leading slash skill followed by a long paragraph still keeps the compact skill name.
+  await draw([running("/talking-head skip the sponsor read at the end and tighten the intro."), spotA]);
+  expect(queue.queuedWord("a")).toBe("After /talking-head");
+
+  // Short plain prompt is quoted; the one-click first-cut button uses its "First edit" title.
+  await draw([running("Add captions"), spotA]);
+  expect(queue.queuedWord("a")).toBe("After “Add captions”");
+  await draw([running("Make first cut"), spotA]);
+  expect(queue.queuedWord("a")).toBe("After “First edit”");
+
+  // Long paragraph falls back to "After the current edit" when only one whole-video edit is running.
+  const para = "Go through the whole video, cut out repeated takes, and add punch-ins.\nKeep the pacing snappy.";
+  await draw([running(para), spotA, spotB]);
+  expect(queue.queuedWord("a")).toBe("After the current edit");
+  expect(queue.queuedWord("b")).toBe("After the current edit");
+  expect(queue.byId.get("a")?.status?.short).toBe("After the current edit");
+
+  // Final review repair uses "After final review".
+  await draw([running("Fix problems found in final review", {
+    dialogueOperation: "none", layers: ["footage"],
+    reviewRepair: { reviewId: "r1", version: "v1", asked: "Check", answers: [], findings: [{ start: 50, end: 52, check: "Stumble" }] },
+  }), spotA]);
+  expect(queue.queuedWord("a")).toBe("After final review");
+  expect(queue.byId.get("a")?.status?.short).toBe("After final review");
+});
+
+it("clips long blocker titles at a word boundary when multiple whole-video edits run together, and keeps same-thread follow-ups as Up next / Queued", async () => {
+  const first = request("r1", {
+    state: "running", startedAt: createdAt, instruction: "Go through the whole video, cut out all the repeated takes and pauses",
+    context: { branch: "main", version: "v1", layers: ["captions"], dialogueOperation: "none" },
+  });
+  const second = request("r2", {
+    state: "running", startedAt: createdAt, instruction: "Lower the background music whenever someone starts speaking here",
+    context: { branch: "main", version: "v1", layers: ["sound"], dialogueOperation: "none" },
+  });
+  const captionsSpot = request("s1", {
+    kind: "note", createdAt: "2026-12-06T10:01:00.000Z",
+    context: { branch: "main", version: "v1", time: 20, layers: ["captions"] },
+  });
+  const musicSpot = request("s2", {
+    kind: "note", createdAt: "2026-12-06T10:02:00.000Z",
+    context: { branch: "main", version: "v1", time: 40, layers: ["sound"] },
+  });
+  // With one long whole-video edit running, s1 gets the plain fallback.
+  await draw([first, captionsSpot]);
+  expect(queue.queuedWord("s1")).toBe("After the current edit");
+  const singleKey = queue.queueStatusKey;
+
+  // Once a second whole-video edit runs concurrently on the same branch, both switch to word-clipped snippets.
+  await draw([first, second, captionsSpot, musicSpot]);
+  expect(queue.queuedWord("s1")).toBe("After “Go through the whole video…”");
+  expect(queue.queuedWord("s2")).toBe("After “Lower the background music…”");
+  expect(queue.queueStatusKey).not.toBe(singleKey);
+
+  // A follow-up in the same thread keeps Up next / Queued.
+  const reply = request("rep", {
+    createdAt: "2026-12-06T10:03:00.000Z",
+    context: { branch: "main", version: "v1", threadId: "r1", time: 60 },
+  });
+  await draw([first, reply]);
+  expect(queue.queuedWord("rep")).toBe("Up next");
+});

@@ -246,7 +246,7 @@ describe("the × on a queued request", () => {
       "1:27 make the screenshots bigger everywhere",
       "Cut this",
     ]);
-    expect(rows().map(r => r.querySelector(".review-work-step")?.textContent)).toEqual(["Working on your edit", "Up next", "Queued", "Working on your edit"]);
+    expect(rows().map(r => r.querySelector(".review-work-step")?.textContent)).toEqual(["Working on your edit", "After the current edit", "After the current edit", "Working on your edit"]);
     expect(rows().map(r => !!r.querySelector(".review-work-elapsed-time")?.textContent)).toEqual([true, false, false, true]);
     // A press opens the request's conversation: its block while Scarlet is on it, its bubble while it waits.
     await act(async () => rows()[0]!.click());

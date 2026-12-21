@@ -5872,7 +5872,7 @@ describe("the workspace and its column of edits", () => {
     useProjectStore.setState({ current });
     await act(async () => root.render(<MemoryRouter><SimpleWorkspace /></MemoryRouter>));
     const status = () => container.querySelector<HTMLElement>('[data-run="spot"] .review-work-step')!;
-    expect(status().textContent).toBe("Up next");
+    expect(status().textContent).toBe("After final review");
     await act(async () => { status().dispatchEvent(new PointerEvent("pointerover", { bubbles: true, pointerType: "mouse" })); });
     expect(document.querySelector(".button-tip")?.textContent).toContain("final review to finish fixing this part");
     await act(async () => useProjectStore.setState({ current: { ...current, tasks: [{ ...spot, state: "running" }] } }));
@@ -5927,7 +5927,7 @@ describe("the workspace and its column of edits", () => {
       const rows = [...container.querySelectorAll<HTMLLIElement>('.review-sec-body[aria-label="Working"] ol > li')];
       const word = (text: string) => rows.find(li => li.textContent?.includes(text))?.querySelector(".review-work-step")?.textContent;
       expect(word("Make that bigger")).toBe("After 0:07");
-      expect(word("Add captions")).toBe("Queued");
+      expect(word("Add captions")).toBe("After the current edit");
       expect(word("The graphic says")).toBe("Starting…");
 
       const status = (text: string) => rows.find(li => li.textContent?.includes(text))!.querySelector<HTMLElement>(".review-work-step")!;
@@ -6002,7 +6002,7 @@ describe("the workspace and its column of edits", () => {
       const rows = [...container.querySelectorAll<HTMLLIElement>('.review-sec-body[aria-label="Working"] ol > li')];
       const row = (text: string) => rows.find(li => li.textContent?.includes(text));
       expect(row("Add captions")?.querySelector(".review-work-step")?.textContent).toBe("Answer Scarlet first");
-      expect(row("Brighten the whole video")?.querySelector(".review-work-step")?.textContent).toBe("Queued");
+      expect(row("Brighten the whole video")?.querySelector(".review-work-step")?.textContent).toBe("After “Add captions”");
       expect(rows.map(li => li.textContent ?? "").join("|")).not.toContain("which is working");
 
       const openQueued = async (text: string) => {
