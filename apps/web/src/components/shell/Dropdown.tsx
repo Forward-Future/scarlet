@@ -34,7 +34,7 @@ export function Dropdown({ button, children, align = "left", width = 260, label,
     clearTimeout(leaveTimer.current);
     leaveTimer.current = setTimeout(() => {
       setMode(current => current === "preview" ? "closed" : current);
-    }, 160);
+    }, 200);
   }
   useEffect(() => {
     if (!open || !onOpenChange) return;

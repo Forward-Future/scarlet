@@ -17,7 +17,7 @@ export function UpdateSettings() {
   return <div className="card update-settings">
     <ComputerUpdates local={local} others={others} check={check} />
     <UpdateFooterNote local={local} others={others} />
-    {revision && <UpdateNews key={revision} revision={revision} />}
+    {revision && <UpdateNews revision={revision} />}
   </div>;
 }
 

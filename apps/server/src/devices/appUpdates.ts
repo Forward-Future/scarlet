@@ -8,7 +8,11 @@ import type { DeviceLinks } from "./links.js";
 const FRESH_MS = 20_000;
 /** How long a restart asked from here counts as under way before it reads as not having happened. */
 const RESTART_MS = 4 * 60_000;
-const ASK_TIMEOUT_MS = 5_000;
+const ASK_TIMEOUT_MS = 10_000;
+// Keep an online computer's last reported status across up to two transient passive-poll failures so a brief
+// connection delay doesn't hide the update icon. Never persisted across restarts or reused for restart/check.
+const PEER_GRACE_MS = 3 * 60_000;
+const PEER_GRACE_MISSES = 2;
 // Allow a reporting interval on either side of the desktop's 40-second check.
 const CHECK_TIMEOUT_MS = 60_000;
 const CHECK_RESULT_MS = 5 * 60_000;
@@ -63,6 +67,7 @@ export class AppUpdates {
   private state?: { update: AppUpdateState; at: number };
   /** A restart another computer asked for, until the desktop app hears of it. */
   private pending?: { ready: string; expiresAt: number };
+  private lastPeer = new Map<string, { update: AppUpdateState; at: number; misses: number }>();
 
   constructor(private readonly links: DeviceLinks) {}
 
@@ -124,7 +129,7 @@ export class AppUpdates {
 
   /** Ask the other computers (these, or every one that can) to restart into what they have ready. */
   async restart(ids?: string[], offers: Offer[] = []) {
-    const found = await this.others();
+    const found = await this.others(false, { fresh: true });
     const targets = new Set(ids ?? found.filter(item => item.ready && !item.blocked && !item.restarting).map(item => item.id));
     const peers = this.links.peers();
     const failures: { id: string; name: string; error: string }[] = [];
@@ -159,7 +164,7 @@ export class AppUpdates {
         fail(error);
       }
     }));
-    const computers = await this.others();
+    const computers = await this.others(false, { fresh: true });
     for (const item of computers) {
       if (targets.has(item.id) && item.error && !failures.some(failure => failure.id === item.id)) {
         failures.push({ id: item.id, name: item.name, error: item.error });
@@ -174,9 +179,28 @@ export class AppUpdates {
   }
 
   /** Keep the last known version through a restart or a lost link, never a cached offer to install. */
-  async others(check = false): Promise<ComputerUpdate[]> {
+  async others(check = false, { fresh = check }: { fresh?: boolean } = {}): Promise<ComputerUpdate[]> {
     return Promise.all(this.links.peers().map(async (peer): Promise<ComputerUpdate> => {
-      const update = peer.online ? await this.peerUpdate(peer.id, check) : null;
+      let update: AppUpdateState | null = null;
+      if (!peer.online) {
+        this.lastPeer.delete(peer.id);
+      } else {
+        const reply = await this.peerUpdate(peer.id, check);
+        const now = Date.now();
+        if (reply.ok) {
+          update = reply.update;
+          if (update) this.lastPeer.set(peer.id, { update, at: now, misses: 0 });
+          else this.lastPeer.delete(peer.id);
+        } else {
+          const cached = !fresh ? this.lastPeer.get(peer.id) : undefined;
+          if (cached && now - cached.at < PEER_GRACE_MS && cached.misses < PEER_GRACE_MISSES) {
+            cached.misses++;
+            update = cached.update;
+          } else {
+            this.lastPeer.delete(peer.id);
+          }
+        }
+      }
       const db = this.links.ctx.db;
       const row = db.prepare("SELECT installed_version, update_request FROM device_peers WHERE id=?").get(peer.id) as
         { installed_version: string | null; update_request: string | null } | undefined;
@@ -216,7 +240,7 @@ export class AppUpdates {
     }));
   }
 
-  private async peerUpdate(id: string, check: boolean): Promise<AppUpdateState | null> {
+  private async peerUpdate(id: string, check: boolean): Promise<{ ok: true; update: AppUpdateState | null } | { ok: false }> {
     try {
       const response = await this.links.request(id, check ? "/app-update/check" : "/app-update", {
         method: check ? "POST" : "GET", signal: AbortSignal.timeout(ASK_TIMEOUT_MS),
@@ -224,14 +248,14 @@ export class AppUpdates {
       if (!response.ok) {
         await response.body?.cancel();
         // Older peers can still report their version and any verified update.
-        if (!check || ![403, 404, 405].includes(response.status)) return null;
+        if (!check || ![403, 404, 405].includes(response.status)) return { ok: false };
         const previous = await this.peerUpdate(id, false);
-        return previous && { ...previous, check: "unsupported" };
+        return previous.ok && previous.update ? { ok: true, update: { ...previous.update, check: "unsupported" } } : previous;
       }
       const parsed = PeerUpdate.nullable().safeParse(((await response.json()) as { update?: unknown }).update ?? null);
-      return parsed.success ? parsed.data : null;
+      return parsed.success ? { ok: true, update: parsed.data } : { ok: false };
     } catch {
-      return null;
+      return { ok: false };
     }
   }
 }

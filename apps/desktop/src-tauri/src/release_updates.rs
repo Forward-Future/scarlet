@@ -100,8 +100,8 @@ fn cannot_update_with(exe: &Path, has_apt: bool) -> Option<&'static str> {
 struct Inner {
     /// A verified release that installs on restart, and where its package is.
     ready: Option<(Update, Arc<Package>)>,
-    /// The release being downloaded: its version, the bytes so far and the size the server gave.
-    downloading: Option<(String, u64, Option<u64>)>,
+    /// The release being downloaded: its version, bytes received, total size if known, and release notes.
+    downloading: Option<(String, u64, Option<u64>, Option<String>)>,
     installing: bool,
     /// The release whose download last failed, how many times in a row, and when.
     failed: Option<(String, u32, Instant)>,
@@ -149,15 +149,19 @@ pub struct Status {
 
 impl ReleaseUpdates {
     pub fn changelog(&self, version: &str) -> String {
-        self.inner.lock().unwrap().ready.as_ref().filter(|(update, _)| update.version == version)
-            .and_then(|(update, _)| update.body.clone()).unwrap_or_default()
+        let inner = self.inner.lock().unwrap();
+        inner.ready.as_ref().filter(|(update, _)| update.version == version)
+            .and_then(|(update, _)| update.body.clone())
+            .or_else(|| inner.downloading.as_ref().filter(|(downloading, _, _, _)| downloading == version)
+                .and_then(|(_, _, _, notes)| notes.clone()))
+            .unwrap_or_default()
     }
 
     pub fn status(&self) -> Status {
         let inner = self.inner.lock().unwrap();
         Status {
             ready: inner.ready.as_ref().map(|(update, _)| update.version.clone()),
-            downloading: inner.downloading.as_ref().map(|(version, received, total)| (version.clone(), share(*received, *total))),
+            downloading: inner.downloading.as_ref().map(|(version, received, total, _)| (version.clone(), share(*received, *total))),
         }
     }
 }
@@ -211,7 +215,7 @@ async fn check(app: &AppHandle) -> Result<Option<String>, String> {
             note(&mut inner, line);
             return Ok(None);
         }
-        inner.downloading = Some((version.clone(), 0, None));
+        inner.downloading = Some((version.clone(), 0, None, update.body.clone()));
         // The download writes its own lines. Whatever the next check finds is news again.
         inner.noted = None;
     }
@@ -220,7 +224,7 @@ async fn check(app: &AppHandle) -> Result<Option<String>, String> {
     let progress = updates.inner.clone();
     // The package is checked against the release's signature before it comes back.
     let downloaded = update.download(move |chunk, total| {
-        if let Some((_, received, size)) = progress.lock().unwrap().downloading.as_mut() {
+        if let Some((_, received, size, _)) = progress.lock().unwrap().downloading.as_mut() {
             *received += chunk as u64;
             *size = total;
         }
@@ -341,7 +345,7 @@ pub async fn check_now(app: &AppHandle) -> Result<Option<String>, String> {
     match found.map(|update| update.version) {
         Some(version) => {
             let here = inner.ready.as_ref().is_some_and(|(update, _)| update.version == version)
-                || inner.downloading.as_ref().is_some_and(|(downloading, _, _)| *downloading == version);
+                || inner.downloading.as_ref().is_some_and(|(downloading, _, _, _)| *downloading == version);
             if here {
                 log::info!("release update: check asked from Settings found {version}, already here");
             } else {
@@ -817,5 +821,13 @@ mod tests {
         assert!(!remember_note(&mut inner, "release update: check failed: timeout".into()));
         assert!(remember_note(&mut inner, "release update: none newer than 0.1.797".into()));
         assert!(remember_note(&mut inner, "release update: check failed: timeout".into()));
+    }
+
+    #[test]
+    fn exposes_release_notes_while_a_download_is_under_way() {
+        let updates = ReleaseUpdates::default();
+        updates.inner.lock().unwrap().downloading = Some(("0.1.1531".into(), 10, Some(100), Some("## Today\n\n- Fresh fix.\n".into())));
+        assert_eq!(updates.changelog("0.1.1531"), "## Today\n\n- Fresh fix.\n");
+        assert_eq!(updates.changelog("0.1.1530"), "");
     }
 }

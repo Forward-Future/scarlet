@@ -466,6 +466,50 @@ it("labels the shared What’s new panel against this computer when linked compu
   expect(desktop.restartForUpdate).not.toHaveBeenCalled();
 });
 
+it("keeps What’s new mounted and open while switching from a local build to a linked release computer", async () => {
+  const localCommit = "9".repeat(40);
+  const peerRelease = "9.8.7";
+  enableUpdateStatus("local");
+  status.mockResolvedValue({ ready: null, building: { revision: localCommit, done: 0.4, step: 0, stepStarted: 0, stepSeconds: 0 }, source: "local" });
+  listed = [{ ...studio, ready: peerRelease, release: true }];
+  let resolvePeer!: (text: string) => void;
+  const changelog = vi.mocked(desktop.updateChangelog).mockImplementation(rev => {
+    if (rev === localCommit) return Promise.resolve("# Changelog\n\n## December 20, 2026\n\n- Local build pending line.\n");
+    if (rev === peerRelease) return new Promise<string>(resolve => { resolvePeer = resolve; });
+    return Promise.resolve("");
+  });
+  await open();
+  await press(trigger());
+  await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+  const row = () => document.querySelector<HTMLButtonElement>(".update-whats-new-row");
+  const flyout = () => document.querySelector<HTMLElement>('[role="region"][aria-label="In this update"]');
+  expect(row()?.textContent).toContain("What’s new");
+  await press(row()!);
+  expect(flyout()?.textContent).toContain("Local build pending line.");
+
+  // Local build stops; menu switches to the linked release computer while its changelog is still loading.
+  status.mockResolvedValue({ ready: null, building: null, source: "local" });
+  await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
+  expect(changelog).toHaveBeenCalledWith(peerRelease);
+  expect(row()).not.toBeNull();
+  expect(flyout()).not.toBeNull();
+
+  // Once the release changelog arrives, the open flyout swaps smoothly to its lines.
+  await act(async () => {
+    resolvePeer("# Changelog\n\n## December 20, 2026\n\n- Linked release pending line.\n");
+    await Promise.resolve();
+    await Promise.resolve();
+  });
+  expect(flyout()?.textContent).toContain("Linked release pending line.");
+  expect(flyout()?.textContent).not.toContain("Local build pending line.");
+
+  // Closing and reopening shows the cached What’s new row immediately on mount.
+  await press(trigger());
+  expect(row()).toBeNull();
+  await act(async () => { trigger().click(); });
+  expect(row()?.textContent).toContain("What’s new");
+});
+
 // Last because an accepted local restart lasts until Scarlet closes.
 it("checks unsaved work first and restarts here only after all selected computers accept", async () => {
   listed = [studio, mini];

@@ -58,6 +58,24 @@ fn valid_revision(value: &str) -> bool {
     value.len() == 40 && value.bytes().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
 }
 
+fn parse_release_version(value: &str) -> Option<(u128, u128, u128)> {
+    let mut parts = value.split('.');
+    let (Some(a), Some(b), Some(c), None) = (parts.next(), parts.next(), parts.next(), parts.next()) else {
+        return None;
+    };
+    let valid_part = |part: &str| {
+        !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit()) && (part.len() == 1 || !part.starts_with('0'))
+    };
+    if !valid_part(a) || !valid_part(b) || !valid_part(c) {
+        return None;
+    }
+    Some((a.parse().ok()?, b.parse().ok()?, c.parse().ok()?))
+}
+
+fn valid_release_version(value: &str) -> bool {
+    parse_release_version(value).is_some()
+}
+
 /// The updater has no socket while idle. Report real polling faults, and rate-limit repeated ones.
 type FaultKey = (&'static str, &'static str, i32);
 
@@ -280,50 +298,227 @@ fn prepend_changelog_fragments(base: String, mut fragments: Vec<(String, String)
     out
 }
 
-/// The changelog of a build the updater has fetched, read from its private checkout of main (`CHANGELOG.md` plus any
-/// `changelog/*.md` fragments), so the update menu says what the build brings.
-#[tauri::command]
-pub async fn update_changelog(app: AppHandle, revision: String) -> Result<String, String> {
-    if let Some(updates) = app.try_state::<crate::release_updates::ReleaseUpdates>() {
-        return Ok(updates.changelog(&revision));
-    }
-    if !valid_revision(&revision) {
-        return Err("Invalid update revision.".into());
-    }
-    let Some(source) = socket_path(&app).map(|socket| socket.with_file_name("source")) else { return Ok(String::new()) };
-    if !source.is_dir() {
-        return Ok(String::new());
-    }
+async fn git_stdout(source: &Path, args: &[&str], timeout: Duration) -> Option<String> {
     let mut git = tokio::process::Command::new("git");
     crate::util::hide_console(&mut git);
-    git.args(["show", &format!("{revision}:CHANGELOG.md")]).current_dir(&source).kill_on_drop(true);
-    let output = tokio::time::timeout(std::time::Duration::from_secs(5), git.output()).await
-        .map_err(|_| "Reading the update's changelog took too long.".to_owned())?
-        .map_err(|err| format!("Couldn't read the update's changelog: {err}"))?;
-    let base = if output.status.success() { String::from_utf8_lossy(&output.stdout).into_owned() } else { String::new() };
+    git.args(args).current_dir(source).kill_on_drop(true);
+    let output = tokio::time::timeout(timeout, git.output()).await.ok()?.ok()?;
+    output.status.success().then(|| String::from_utf8_lossy(&output.stdout).trim().to_owned())
+}
 
-    let mut ls = tokio::process::Command::new("git");
-    crate::util::hide_console(&mut ls);
-    ls.args(["ls-tree", "--name-only", &format!("{revision}:changelog")]).current_dir(&source).kill_on_drop(true);
-    let mut fragments = Vec::new();
-    if let Ok(Ok(list)) = tokio::time::timeout(std::time::Duration::from_secs(3), ls.output()).await {
-        if list.status.success() {
-            for name in String::from_utf8_lossy(&list.stdout).lines().map(str::trim) {
-                if !name.to_ascii_lowercase().ends_with(".md") || name.eq_ignore_ascii_case("readme.md") {
-                    continue;
-                }
-                let mut show = tokio::process::Command::new("git");
-                crate::util::hide_console(&mut show);
-                show.args(["show", &format!("{revision}:changelog/{name}")]).current_dir(&source).kill_on_drop(true);
-                if let Ok(Ok(file)) = tokio::time::timeout(std::time::Duration::from_secs(3), show.output()).await {
-                    if file.status.success() {
-                        fragments.push((name.to_owned(), String::from_utf8_lossy(&file.stdout).into_owned()));
-                    }
-                }
+/// Map a stable `major.minor.patch` release version to a commit in the local updater's checkout, checking tags first
+/// and then walking `package.json` version baselines along first-parent history using `release-version.mjs`'s rule.
+async fn resolve_release_commit(source: &Path, version: &str) -> Option<String> {
+    let target = parse_release_version(version)?;
+    let tag_spec = format!("refs/tags/v{version}^{{commit}}");
+    if let Some(commit) = git_stdout(source, &["rev-parse", "--verify", "--quiet", &tag_spec], Duration::from_secs(3)).await {
+        if valid_revision(&commit) {
+            return Some(commit);
+        }
+    }
+    if git_stdout(source, &["rev-parse", "--is-shallow-repository"], Duration::from_secs(3)).await.as_deref() != Some("false") {
+        return None;
+    }
+    let mut tips = Vec::new();
+    for candidate in ["HEAD", "FETCH_HEAD"] {
+        let spec = format!("{candidate}^{{commit}}");
+        if let Some(commit) = git_stdout(source, &["rev-parse", "--verify", "--quiet", &spec], Duration::from_secs(3)).await {
+            if valid_revision(&commit) && !tips.contains(&commit) {
+                tips.push(commit);
             }
         }
     }
+    for start in tips {
+        let mut tip = start;
+        for _ in 0..64 {
+            let anchor = match git_stdout(
+                source,
+                &["log", "--first-parent", "-1", "-G", "^  \"version\":", "--format=%H", &tip, "--", "package.json"],
+                Duration::from_secs(3),
+            ).await {
+                Some(found) if valid_revision(&found) => found,
+                _ => break,
+            };
+            let pkg_spec = format!("{anchor}:package.json");
+            let pkg = git_stdout(source, &["show", &pkg_spec], Duration::from_secs(3)).await?;
+            let base_str = serde_json::from_str::<serde_json::Value>(&pkg).ok()?.get("version")?.as_str()?.to_owned();
+            let base = parse_release_version(&base_str)?;
+            let range = format!("{anchor}..{tip}");
+            let distance: u128 = git_stdout(source, &["rev-list", "--first-parent", "--count", &range], Duration::from_secs(3)).await?.parse().ok()?;
+            let top_patch = base.2.checked_add(distance)?;
+            if target.0 == base.0 && target.1 == base.1 && target.2 >= base.2 && target.2 <= top_patch {
+                let steps_back = top_patch - target.2;
+                let spec = if steps_back == 0 {
+                    format!("{tip}^{{commit}}")
+                } else {
+                    format!("{tip}~{steps_back}^{{commit}}")
+                };
+                if let Some(commit) = git_stdout(source, &["rev-parse", "--verify", "--quiet", &spec], Duration::from_secs(3)).await {
+                    if valid_revision(&commit) {
+                        return Some(commit);
+                    }
+                }
+            }
+            if target > (base.0, base.1, top_patch) {
+                break;
+            }
+            let parents = git_stdout(source, &["rev-list", "--parents", "-n", "1", &anchor], Duration::from_secs(3)).await?;
+            let Some(parent) = parents.split_whitespace().nth(1).filter(|p| valid_revision(p)) else { break };
+            tip = parent.to_owned();
+        }
+    }
+    None
+}
+
+fn parse_cat_file_batch(raw: &[u8], count: usize) -> Vec<Option<String>> {
+    let mut results = Vec::with_capacity(count);
+    let mut pos = 0;
+    for _ in 0..count {
+        let Some(nl) = raw[pos..].iter().position(|&b| b == b'\n') else { break };
+        let header = String::from_utf8_lossy(&raw[pos..pos + nl]);
+        let header = header.strip_suffix('\r').unwrap_or(&header);
+        pos += nl + 1;
+        if header.ends_with(" missing") {
+            results.push(None);
+            continue;
+        }
+        let mut parts = header.split(' ');
+        let (Some(_oid), Some(kind), Some(size_str), None) = (parts.next(), parts.next(), parts.next(), parts.next()) else {
+            break;
+        };
+        let Ok(size) = size_str.parse::<usize>() else { break };
+        if pos.saturating_add(size) > raw.len() {
+            break;
+        }
+        if kind == "blob" {
+            results.push(Some(String::from_utf8_lossy(&raw[pos..pos + size]).into_owned()));
+        } else {
+            results.push(None);
+        }
+        pos += size;
+        if raw.get(pos) == Some(&b'\n') {
+            pos += 1;
+        }
+    }
+    results
+}
+
+async fn read_changelog_at_commit(source: &Path, commit: &str) -> Result<String, String> {
+    use std::process::Stdio;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let tree_spec = format!("{commit}:changelog");
+    let names: Vec<String> = git_stdout(source, &["ls-tree", "--name-only", &tree_spec], Duration::from_secs(3))
+        .await
+        .map(|list| {
+            list.lines()
+                .map(str::trim)
+                .filter(|name| name.to_ascii_lowercase().ends_with(".md") && !name.eq_ignore_ascii_case("readme.md"))
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let mut input = format!("{commit}:CHANGELOG.md\n");
+    for name in &names {
+        input.push_str(commit);
+        input.push_str(":changelog/");
+        input.push_str(name);
+        input.push('\n');
+    }
+
+    let mut git = tokio::process::Command::new("git");
+    crate::util::hide_console(&mut git);
+    git.args(["cat-file", "--batch"])
+        .current_dir(source)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .kill_on_drop(true);
+    let mut child = git.spawn().map_err(|err| format!("Couldn't read the update's changelog: {err}"))?;
+    let mut stdin = child.stdin.take();
+    let mut stdout = child.stdout.take();
+    let run = async {
+        let write = async {
+            if let Some(mut stream) = stdin.take() {
+                stream.write_all(input.as_bytes()).await?;
+                stream.shutdown().await?;
+            }
+            std::io::Result::Ok(())
+        };
+        let read = async {
+            let mut buf = Vec::new();
+            if let Some(mut stream) = stdout.take() {
+                stream.read_to_end(&mut buf).await?;
+            }
+            std::io::Result::Ok(buf)
+        };
+        let (write_res, read_res) = tokio::join!(write, read);
+        let _ = write_res;
+        let bytes = read_res?;
+        let status = child.wait().await?;
+        std::io::Result::Ok((status, bytes))
+    };
+    let (status, bytes) = tokio::time::timeout(Duration::from_secs(10), run).await
+        .map_err(|_| "Reading the update's changelog took too long.".to_owned())?
+        .map_err(|err| format!("Couldn't read the update's changelog: {err}"))?;
+    if !status.success() {
+        return Ok(String::new());
+    }
+    let mut parsed = parse_cat_file_batch(&bytes, 1 + names.len()).into_iter();
+    let base = parsed.next().flatten().unwrap_or_default();
+    let fragments = names.into_iter().zip(parsed)
+        .filter_map(|(name, content)| content.map(|text| (name, text)))
+        .collect();
     Ok(prepend_changelog_fragments(base, fragments))
+}
+
+async fn fetch_release_changelog(version: &str) -> Option<String> {
+    if cfg!(test) || option_env!("SCARLET_RELEASE_CHANNEL") == Some("early-access") || !valid_release_version(version) {
+        return None;
+    }
+    let url = format!("https://github.com/Forward-Future/scarlet/releases/download/v{version}/latest.json");
+    let client = reqwest::Client::builder()
+        .https_only(true)
+        .user_agent(concat!("Scarlet/", env!("CARGO_PKG_VERSION")))
+        .timeout(Duration::from_secs(10))
+        .build()
+        .ok()?;
+    let body: serde_json::Value = client.get(&url).send().await.ok()?.error_for_status().ok()?.json().await.ok()?;
+    if body.get("version").and_then(serde_json::Value::as_str) != Some(version) {
+        return None;
+    }
+    body.get("notes").and_then(serde_json::Value::as_str).map(str::to_owned)
+}
+
+/// The changelog of a pending build or stable release, read from the release updater, the local updater's checkout
+/// (`CHANGELOG.md` plus `changelog/*.md`), or the published release manifest when a linked computer is ahead.
+#[tauri::command]
+pub async fn update_changelog(app: AppHandle, revision: String) -> Result<String, String> {
+    if let Some(updates) = app.try_state::<crate::release_updates::ReleaseUpdates>() {
+        let local = updates.changelog(&revision);
+        if !local.is_empty() {
+            return Ok(local);
+        }
+        return Ok(fetch_release_changelog(&revision).await.unwrap_or_default());
+    }
+    let source = socket_path(&app).map(|socket| socket.with_file_name("source")).filter(|path| path.is_dir());
+    if valid_revision(&revision) {
+        let Some(source) = source else { return Ok(String::new()) };
+        return read_changelog_at_commit(&source, &revision).await;
+    }
+    if valid_release_version(&revision) {
+        if let Some(source) = source {
+            if let Some(commit) = resolve_release_commit(&source, &revision).await {
+                let text = read_changelog_at_commit(&source, &commit).await?;
+                if !text.is_empty() {
+                    return Ok(text);
+                }
+            }
+        }
+        return Ok(fetch_release_changelog(&revision).await.unwrap_or_default());
+    }
+    Err("Invalid update revision.".into())
 }
 
 #[tauri::command]
@@ -430,5 +625,70 @@ mod tests {
         assert!(merged.starts_with("## December 5, 2026\n\n- Fragment item."));
         assert!(merged.contains("## December 4, 2026\n\n- Old."));
         assert!(!merged.contains("Ignore me"));
+    }
+
+    #[test]
+    fn validates_stable_release_versions_strictly() {
+        for ok in ["0.0.0", "0.1.4", "0.1.1531", "12.34.567"] {
+            assert!(valid_release_version(ok), "rejected {ok:?}");
+        }
+        for bad in ["", "0.1", "0.1.2.3", "v0.1.1531", "01.1.1", "0.01.1", "0.1.01", "0.1.1-beta", "../0.1.1", "0.1.1\n"] {
+            assert!(!valid_release_version(bad), "accepted {bad:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn resolves_release_versions_and_reads_changelog_fragments_in_one_batch() {
+        use std::process::Command;
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path();
+        let git = |args: &[&str]| {
+            let out = Command::new("git")
+                .args(["-c", "user.name=Test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null"])
+                .args(args)
+                .current_dir(repo)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "git {args:?} failed: {}", String::from_utf8_lossy(&out.stderr));
+            String::from_utf8_lossy(&out.stdout).trim().to_owned()
+        };
+        git(&["init", "-b", "main"]);
+        std::fs::write(repo.join("package.json"), "{\n  \"version\": \"0.1.4\"\n}\n").unwrap();
+        std::fs::write(repo.join("CHANGELOG.md"), "# Changelog\n\n## December 19, 2026\n\n- Old.\n").unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-m", "Base 0.1.4"]);
+        let v4 = git(&["rev-parse", "HEAD"]);
+        std::fs::create_dir(repo.join("changelog")).unwrap();
+        std::fs::write(repo.join("changelog/README.md"), "- Ignored.\n").unwrap();
+        std::fs::write(repo.join("changelog/2026-12-20-first.md"), "- First release line.\n").unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-m", "Release 0.1.5"]);
+        let v5 = git(&["rev-parse", "HEAD"]);
+        std::fs::write(repo.join("changelog/2026-12-20-second.md"), "## December 20, 2026\n\n- Newer main line.\n").unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-m", "Main 0.1.6"]);
+        let v6 = git(&["rev-parse", "HEAD"]);
+        // Also test a newer version baseline bump on main and a tagged commit.
+        std::fs::write(repo.join("package.json"), "{\n  \"version\": \"0.2.0\"\n}\n").unwrap();
+        git(&["add", "package.json"]);
+        git(&["commit", "-m", "Bump 0.2.0"]);
+        let v20 = git(&["rev-parse", "HEAD"]);
+        git(&["tag", "v0.1.5", &v5]);
+
+        assert_eq!(resolve_release_commit(repo, "0.1.4").await.as_deref(), Some(v4.as_str()));
+        assert_eq!(resolve_release_commit(repo, "0.1.5").await.as_deref(), Some(v5.as_str()));
+        assert_eq!(resolve_release_commit(repo, "0.1.6").await.as_deref(), Some(v6.as_str()));
+        assert_eq!(resolve_release_commit(repo, "0.2.0").await.as_deref(), Some(v20.as_str()));
+        assert_eq!(resolve_release_commit(repo, "0.2.1").await, None);
+        assert_eq!(resolve_release_commit(repo, "0.1.7").await, None);
+        assert_eq!(resolve_release_commit(repo, "not-a-version").await, None);
+
+        let text = read_changelog_at_commit(repo, &v5).await.unwrap();
+        assert!(text.contains("## December 20, 2026\n\n- First release line."));
+        assert!(text.contains("- Old."));
+        assert!(!text.contains("Newer main line."));
+        assert!(!text.contains("Ignored."));
+
+        assert_eq!(read_changelog_at_commit(repo, REVISION).await.unwrap(), "");
     }
 }

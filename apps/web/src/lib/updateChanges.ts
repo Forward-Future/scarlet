@@ -8,9 +8,11 @@ export interface PendingUpdateChanges {
 
 const EMPTY: PendingUpdateChanges = { changes: [], date: null };
 
-// What each build's changelog adds to this one's, read once per build from the updater's checkout.
+// What each build's changelog adds to this one's, read once per build from the updater's checkout or release manifest.
+// Keep both the in-flight promise and its resolved value so reopening the menu or switching revisions never flashes empty.
 // Load the bundled changelog lazily so startup and the main editor chunk stay free of full release history.
 const cache = new Map<string, Promise<PendingUpdateChanges>>();
+const resolved = new Map<string, PendingUpdateChanges>();
 
 function readChanges(revision: string): Promise<PendingUpdateChanges> {
   let read = cache.get(revision);
@@ -28,7 +30,8 @@ function readChanges(revision: string): Promise<PendingUpdateChanges> {
       })
       .catch(() => undefined)
       .then(result => {
-        if (!result) cache.delete(revision);
+        if (result) resolved.set(revision, result);
+        else cache.delete(revision);
         return result ?? EMPTY;
       });
     cache.set(revision, read);
@@ -42,19 +45,36 @@ const REREADS = 8;
 
 /** The pending build whose notes should be described in Settings › Updates and the Update Scarlet menu. */
 export function pendingUpdateRevision(
-  local: { updating: { revision: string } | null; ready: string | null },
-  others: { ready: ReadonlyArray<{ ready: string }> },
+  local: { updating: { revision: string } | null; ready: string | null; release?: boolean },
+  others: { ready: ReadonlyArray<{ ready: string; release?: boolean }> },
 ): string | undefined {
-  return local.updating?.revision ?? local.ready ?? others.ready[0]?.ready;
+  if (local.updating?.revision) return local.updating.revision;
+  if (local.ready) return local.ready;
+  if (typeof local.release === "boolean") {
+    const matching = others.ready.find(peer => peer.release === local.release);
+    if (matching) return matching.ready;
+  }
+  return others.ready[0]?.ready;
 }
 
 /** Lazily read and share the pending update's new changelog lines and newest date while a view is open. */
 export function useUpdateChanges(revision: string | undefined): PendingUpdateChanges {
-  const [found, setFound] = useState<{ revision: string; data: PendingUpdateChanges } | null>(null);
+  const cached = revision ? resolved.get(revision) : undefined;
+  const [found, setFound] = useState<{ revision: string; data: PendingUpdateChanges } | null>(() =>
+    revision && cached ? { revision, data: cached } : null,
+  );
   const [reread, setReread] = useState(0);
   useEffect(() => setReread(0), [revision]);
   useEffect(() => {
-    if (!revision) return;
+    if (!revision) {
+      setFound(null);
+      return;
+    }
+    const hit = resolved.get(revision);
+    if (hit) {
+      setFound({ revision, data: hit });
+      return;
+    }
     let current = true;
     let timer: ReturnType<typeof setTimeout> | undefined;
     void readChanges(revision).then(data => {
@@ -64,5 +84,8 @@ export function useUpdateChanges(revision: string | undefined): PendingUpdateCha
     });
     return () => { current = false; clearTimeout(timer); };
   }, [revision, reread]);
-  return revision && found?.revision === revision ? found.data : EMPTY;
+  if (!revision) return EMPTY;
+  if (cached) return cached;
+  // Keep the previous revision's notes mounted while the replacement revision finishes loading so the panel stays open.
+  return found?.data ?? EMPTY;
 }
