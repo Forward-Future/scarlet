@@ -6176,7 +6176,7 @@ it("filters short memory dips and keeps a separate problems button steady throug
   await report("low");
   await wait(8_000);
   const button = problemsButton()!;
-  expect(button.title).toBe("Low memory on this computer\nScarlet is limiting background work.\nClose unused apps if memory stays low.");
+  expect(button.title).toBe("Low memory\nThis computer\nScarlet is slowing down background tasks for now.\nClose unused apps if memory stays low.");
   expect(mediaButton().classList.contains("needs-you")).toBe(false);
   expect(mediaButton().title).toBe("Media");
   expect(container.querySelector(".simple-rail > .simple-banner")).toBeNull();
@@ -6185,7 +6185,7 @@ it("filters short memory dips and keeps a separate problems button steady throug
   expect(document.activeElement).toBe(panel);
   expect(panel.textContent).toContain("Close unused apps");
   await report();
-  expect(panel.textContent).toContain("Memory is back to normal.");
+  expect(panel.textContent).toContain("Memory is back to normal");
   expect(panel.textContent).not.toContain("Close unused apps");
   await wait(10_000);
   await report("low");
@@ -6205,26 +6205,26 @@ it("shows the project's memory share and reports only cleanup the engine perform
     useProjectStore.getState().applyEvent({ type: "project.resources", projectId: PRJ,
       resources: { memory: "critical", memoryUsage: { scarletBytes, totalBytes: 32 * gb }, releasedIdleHelpers } }));
   await report(12 * gb);
-  expect(problemsButton()?.title).toContain("Scarlet uses about 12 GB of 32 GB (38%).");
+  expect(problemsButton()?.title).toContain("Scarlet is using about 12 GB of memory (38% of 32 GB) and slowing down background tasks.");
   await click(problemsButton()!);
   const panel = problemsPanel()!;
   expect(panel.textContent).not.toContain("closed idle helpers");
   await report(gb / 2, true);
   expect(problemsPanel()).toBe(panel);
-  expect(panel.textContent).toContain("Scarlet uses about 512 MB of 32 GB (2%).");
-  expect(panel.textContent).toContain("Scarlet closed idle helpers to free memory.");
+  expect(panel.textContent).toContain("Scarlet is using about 512 MB of memory (2% of 32 GB) and closed idle helpers to free memory.");
   await report(gb / 8);
-  expect(panel.textContent).toContain("(<1%)");
+  expect(panel.textContent).toContain("(under 1% of 32 GB)");
   expect(panel.textContent).not.toContain("closed idle helpers");
 });
 
 it("reports critical memory immediately, updates the open panel and clears it when switching projects", async () => {
   await show();
   await act(async () => useProjectStore.setState({ current: { ...data, resources: { memory: "critical" } } }));
-  expect(container.querySelector('.computer-problems [role="alert"]')?.textContent).toContain("Waiting jobs resume automatically.");
+  expect(container.querySelector('.computer-problems [role="alert"]')?.textContent).toContain("Waiting jobs will resume automatically.");
   await click(problemsButton()!);
   await act(async () => useProjectStore.setState({ current: { ...data, resources: { memory: "low" } } }));
-  expect(problemsPanel()?.textContent).toContain("Low memory on this computer");
+  expect(problemsPanel()?.textContent).toContain("Low memory");
+  expect(problemsPanel()?.textContent).toContain("This computer");
   expect(problemsPanel()?.textContent).not.toContain("resume");
   await act(async () => useProjectStore.setState({ current: { ...data, id: "prj_other" } }));
   expect(problemsButton()).toBeNull();
@@ -6239,12 +6239,17 @@ it("names the linked computer and explains held transcription alongside disk pre
   const disk = { level: "low" as const, freeBytes: 8 * 1024 ** 3, criticalBytes: 4 * 1024 ** 3 };
   useProjectStore.setState({ current: { ...data, tasks: [task], resources: { memory: "critical", disk, memoryUsage: { scarletBytes: 2 * 1024 ** 3, totalBytes: 16 * 1024 ** 3 } } } });
   await show();
-  expect(problemsButton()?.title).toContain("Low disk space and memory on MacBook Pro");
+  expect(problemsButton()?.title).toContain("MacBook Pro · 2 issues");
+  expect(problemsButton()?.title).toContain("Low disk space (8.00 GB free): Free up space on the library drive to avoid delays.");
   await click(problemsButton()!);
-  expect(problemsPanel()?.textContent).toContain("Free up space on the library drive to avoid delays.");
-  expect(problemsPanel()?.textContent).toContain("Close unused apps");
-  expect(problemsPanel()?.textContent).toContain("Transcription will resume automatically.");
-  expect(problemsPanel()?.textContent).toContain("Scarlet uses about 2 GB of 16 GB (13%).");
+  const panel = problemsPanel()!;
+  expect(panel.querySelectorAll(".header-notice-section")).toHaveLength(2);
+  expect(panel.textContent).toContain("MacBook Pro");
+  expect(panel.textContent).toContain("2 issues");
+  expect(panel.textContent).toContain("Free up space on the library drive to avoid delays.");
+  expect(panel.textContent).toContain("Close unused apps");
+  expect(panel.textContent).toContain("Transcription will resume automatically.");
+  expect(panel.textContent).toContain("Scarlet is using about 2 GB (13% of 16 GB).");
 });
 
 it("shows disk advice on the problems icon and leaves Media clear", async () => {
@@ -6252,7 +6257,7 @@ it("shows disk advice on the problems icon and leaves Media clear", async () => 
   const disk = { level: "critical" as const, freeBytes: 1.5 * 1024 ** 3, criticalBytes: 4 * 1024 ** 3 };
   await act(async () => useProjectStore.setState({ current: { ...data, resources: { disk } } }));
   const button = problemsButton()!;
-  expect(button.title).toContain("Low disk space on this computer · 1.50 GB free");
+  expect(button.title).toContain("Low disk space\nThis computer · 1.50 GB free");
   expect(button.title).toContain("Free up at least 2.50 GB on the library drive.");
   expect(mediaButton().title).toBe("Media");
   await click(button);
@@ -6276,18 +6281,60 @@ it("says when the processor or graphics chip is overloaded, whose work it is, an
     useProjectStore.getState().applyEvent({ type: "project.resources", projectId: PRJ, resources }));
   await report({ processor: {} });
   // The engine reports it only once it has lasted, so there is nothing to wait out here.
-  expect(problemsButton()?.title).toBe("Processor overloaded on this computer\nScarlet is limiting background work.\nClose unused apps if things feel slow.");
+  expect(problemsButton()?.title).toBe("Processor overloaded\nThis computer\nScarlet is slowing down background tasks for now.\nClose unused apps if things feel slow.");
   await report({ processor: { scarletPercent: 70 } });
-  expect(problemsButton()!.title).toBe("Processor overloaded on this computer\nScarlet uses about 70% of the processor.\nScarlet is limiting background work.\nThis clears as Scarlet finishes its current work.");
+  expect(problemsButton()!.title).toBe("Processor overloaded\nThis computer\nScarlet is using about 70% of the processor and slowing down background tasks.\nThis clears on its own once current work finishes.");
+  // Hover previews the formatted notice card directly instead of the plain text button tooltip.
+  await act(async () => {
+    problemsButton()!.dispatchEvent(new PointerEvent("pointerover", { bubbles: true, pointerType: "mouse" }));
+    problemsButton()!.dispatchEvent(new PointerEvent("pointerenter", { bubbles: false, pointerType: "mouse" }));
+  });
+  expect(container.querySelector(".computer-problems .header-notice-panel.is-preview")?.textContent).toContain("Processor overloaded");
+  expect(problemsPanel()).toBeNull();
+  expect(document.querySelector(".button-tip")).toBeNull();
+  expect(problemsButton()!.getAttribute("title")).toBeNull();
+  await act(async () => {
+    problemsButton()!.dispatchEvent(new PointerEvent("pointerout", { bubbles: true, pointerType: "mouse" }));
+    problemsButton()!.dispatchEvent(new PointerEvent("pointerleave", { bubbles: false, pointerType: "mouse" }));
+  });
+  expect(container.querySelector(".computer-problems .header-notice-panel.is-preview")).toBeNull();
   await report({ processor: { scarletPercent: 0 }, graphics: true });
-  expect(problemsButton()!.title).toContain("Processor and graphics chip overloaded on this computer\nScarlet uses about <5% of the processor.");
+  expect(problemsButton()!.title).toBe(
+    "This computer · 2 issues\n" +
+    "Processor overloaded: Scarlet is using under 5% of it.\n" +
+    "Graphics chip overloaded: Running near full capacity.\n" +
+    "Background tasks are slowed down. Close unused apps if things feel slow.",
+  );
   await report({ graphics: true, disk: { level: "low", freeBytes: 8 * 1024 ** 3, criticalBytes: 4 * 1024 ** 3 } });
-  expect(problemsButton()!.title).toBe("Low disk space · Graphics chip overloaded on this computer · 8.00 GB free\nFree up space on the library drive to avoid delays.\nScarlet is limiting background work.\nClose unused apps if things feel slow.");
+  expect(problemsButton()!.title).toBe(
+    "This computer · 2 issues\n" +
+    "Low disk space (8.00 GB free): Free up space on the library drive to avoid delays.\n" +
+    "Graphics chip overloaded: Close unused apps if things feel slow.\n" +
+    "Background tasks are slowed down.",
+  );
   await report({});
   expect(problemsButton()).toBeNull();
   await report({ graphics: true, memory: "critical" });
-  // One line about background work and one about other apps, however many of these there are.
-  expect(problemsButton()!.title).toBe("Low memory · Graphics chip overloaded on this computer\nScarlet is limiting background work.\nClose unused apps if memory stays low.\nWaiting jobs resume automatically.");
+  // One line about background tasks and one about other apps, however many of these there are.
+  expect(problemsButton()!.title).toBe(
+    "This computer · 2 issues\n" +
+    "Low memory (Critical): Close unused apps if memory stays low.\n" +
+    "Graphics chip overloaded: Running near full capacity.\n" +
+    "Background tasks are slowed down. Waiting jobs will resume automatically.",
+  );
+  await report({
+    disk: { level: "low", freeBytes: 8 * 1024 ** 3, criticalBytes: 4 * 1024 ** 3 },
+    memory: "critical",
+    memoryUsage: { scarletBytes: 12 * 1024 ** 3, totalBytes: 32 * 1024 ** 3 },
+    processor: { scarletPercent: 70 },
+  });
+  expect(problemsButton()!.title).toBe(
+    "This computer · 3 issues\n" +
+    "Low disk space (8.00 GB free): Free up space on the library drive to avoid delays.\n" +
+    "Low memory (Critical): Scarlet is using about 12 GB (38% of 32 GB). Close unused apps if memory stays low.\n" +
+    "Processor overloaded: Scarlet is using about 70% of it. Clears on its own once current work finishes.\n" +
+    "Background tasks are slowed down. Waiting jobs will resume automatically.",
+  );
 });
 
 it("marks Media (and not ⋯) when a file couldn't be read or a transcription stopped, and not otherwise", async () => {
