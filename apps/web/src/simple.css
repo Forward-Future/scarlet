@@ -420,7 +420,7 @@
 .simple-tools:has(> :nth-child(6)) { --beside-media: 198px; }
 .simple-tools:has(> :nth-child(7)) { --beside-media: 232px; }
 .simple-tools > .simple-media.is-busy { flex: 0 1 auto; min-width: clamp(40px, 100cqi - var(--beside-media, 130px), 78px); width: auto;
-  gap: 7px; padding: 3px 8px; }
+  --media-gap: 14px; gap: var(--media-gap); padding: 3px 8px; }
 .simple-media.is-busy > svg { flex: none; }
 .media-activities { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; container: media-activities / inline-size; width: 110px; min-width: 0; column-gap: 17px; font-size: 12px; line-height: 16px; font-weight: 500; }
 .media-activity { display: flex; align-items: center; justify-content: space-between; gap: 5px; position: relative;
@@ -453,7 +453,7 @@
 .simple-tools:has(.media-activities) > div:has(> .simple-model) { min-width: 28px; }
 .simple-rail[data-narrow] .simple-header:has(.media-activities) { gap: 2px; }
 .simple-rail[data-narrow] .simple-tools:has(.media-activities) .simple-model { padding-inline: 4px; }
-.simple-rail[data-narrow] .simple-media.is-busy { min-width: clamp(40px, 100cqi - var(--beside-media, 130px), 70px); }
+.simple-rail[data-narrow] .simple-media.is-busy { --media-gap: 7px; min-width: clamp(40px, 100cqi - var(--beside-media, 130px), 70px); }
 /* Leave the model and usage controls accessible even beside an update and an active transfer. */
 @container workspace-header (width < 245px) {
   .simple-tools:has(.media-activities):has(.update-trigger) { gap: 0; }
@@ -466,7 +466,7 @@
   .media-activities { font-size: 11px; column-gap: 9px; }
   .media-activity { gap: 2px; }
   .media-activity + .media-activity::before { left: -5px; }
-  .simple-tools > .simple-media.is-busy { padding-inline: 3px; gap: 3px; }
+  .simple-tools > .simple-media.is-busy { padding-inline: 3px; --media-gap: 10px; }
 }
 
 .simple-menu-project { padding: 5px 10px 4px; font-size: var(--text-detail); font-weight: 500; color: var(--color-dim);

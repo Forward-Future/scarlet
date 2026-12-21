@@ -66,7 +66,7 @@
 }
 @container media-activities (width < 30px) {
   .media-activity-percent { display: none; }
-  .simple-media .media-activity .progress-line { inset: auto 0 -10px -17px; }
+  .simple-media .media-activity .progress-line { inset: auto 0 -10px calc(-14px - var(--media-gap)); }
 }
 
 /* All rows retain their second line, including live work, while the active edit alone gets an amber edge. */
