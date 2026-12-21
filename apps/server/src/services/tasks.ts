@@ -38,6 +38,7 @@ import { checkSpokenInstructions } from "./instructionCheck.js";
 import type { ReviewProjection } from "./reviewProjection.js";
 import { checkWatchReviews } from "./watchReviewCheck.js";
 import { checkLayouts } from "./layoutCheck.js";
+import { checksAtWork, repairsUnderWay, takeMore } from "./reviewRepair.js";
 import { now } from "../db.js";
 import { badRequest, conflict } from "../errors.js";
 import { clip, logId, since } from "../logText.js";
@@ -282,6 +283,9 @@ export function createTask(
   // What the editor said is read for a standing rule now, beside the request, so a rule reaches Learnings in seconds
   // and whether or not the request finishes.
   if (!input.wordsRead && !task.context.evidenceOnly) startLearningCheck(ctx, task);
+  // A repair that only waits to hear of more gives way to what the editor asks for.
+  if (task.createdBy.type === "human" && isProjectEditTask(task)) for (const repair of ctx.repos.tasks.select(`project_id = ? AND state = 'running' AND host_id IS NULL
+    AND json_extract(json, '$.pendingHandOffs') IS NOT NULL AND json_extract(json, '$.context.reviewRepair') IS NOT NULL`, [task.projectId])) settleHandOffs(ctx, repair);
   return task;
 }
 
@@ -380,7 +384,8 @@ export function appendTaskEvent(ctx: Ctx, task: Task, ev: TaskEvent): { task: Ta
     // The CLI session this run works in. A run cut short when Scarlet quits carries on in it.
     if (next.session?.id !== ev.data.sessionId) next = { ...next, session: { agent: task.agent, id: ev.data.sessionId } };
     // It opened with the word that its hand-offs had ended. Until then the host that stopped keeps the session's files.
-    if (next.endedHandOffs) next = { ...next, endedHandOffs: undefined, sessionCarriesOn: undefined };
+    if (next.endedHandOffs || next.context.reviewRepair?.untold) next = { ...next, endedHandOffs: undefined, sessionCarriesOn: undefined,
+      context: { ...next.context, ...(next.context.reviewRepair && { reviewRepair: { ...next.context.reviewRepair, untold: undefined } }) } };
   }
   // The step it takes (running, waiting for the editor, queued again) is logged once, where it is saved. What was asked
   // and what was answered stay out of the log.
@@ -532,7 +537,7 @@ export function completeTask(ctx: Ctx, task: Task, body: CompleteTaskRequest, de
       : task.session ?? (body.sessionId ? { agent: task.agent, id: body.sessionId } : undefined);
     // One can end, or fail, while the model is busy with the rest. Told not to ask after it, the model hasn't heard.
     const unheard = session ? unheardHandOffs(ctx, task) : [];
-    if (active.length || unheard.length) {
+    if (active.length || unheard.length || task.context.reviewRepair?.more || checksAtWork(ctx, task).length) {
       const pendingHandOffs = { ids: [...unheard, ...active].map(run => run.id), summary: body.summary, promptSuggestion };
       const parked = saveTask(ctx, { ...task, state: "running", hostId: null, pendingHandOffs, session, sessionCarriesOn: !!session || undefined,
         ...(!session && { sessionWorkspaceId: undefined }),
@@ -729,12 +734,16 @@ export function settleHandOffs(ctx: Ctx, parent: Task): void {
   });
   // A queued run may be waiting for a slot or a reconnect. Its normal recovery and cancellation rules still apply.
   if (children.some(c => c && !FINISHED_TASK.has(c.state))) return;
-  for (const child of children) if (child) handOffHeard(ctx, child);
   // A request that paused editing itself goes on through the pause, but wouldn't start again until the editor resumes.
-  if (parent.session && !ctx.repos.projects.header(parent.projectId)?.editingPaused) {
-    const queued = saveTask(ctx, { ...recordWorkThrough(parent, now()), state: "queued", hostId: null, pendingHandOffs: undefined,
-      endedHandOffs: pending.ids, summary: pending.summary ?? parent.summary });
-    ctx.log(`[hand-off] ${parent.id} carries on: ${children.map((c, i) => `${c?.id ?? pending.ids[i]} ${c?.state ?? "gone"}`).join(", ")}`);
+  const hears = children.length > 0 && !!parent.session && !ctx.repos.projects.header(parent.projectId)?.editingPaused;
+  const more = parent.context.reviewRepair?.more;
+  if (!hears && !more && checksAtWork(ctx, parent).length) return;
+  for (const child of children) if (child) handOffHeard(ctx, child);
+  if (hears || more) {
+    const queued = saveTask(ctx, { ...takeMore(ctx, recordWorkThrough(parent, now())), state: "queued", hostId: null, pendingHandOffs: undefined,
+      endedHandOffs: children.length ? pending.ids : undefined, summary: pending.summary ?? parent.summary });
+    if (children.length) ctx.log(`[hand-off] ${parent.id} carries on: ${children.map((c, i) => `${c?.id ?? pending.ids[i]} ${c?.state ?? "gone"}`).join(", ")}`);
+    if (more) ctx.log(`[repair] ${parent.id} carries on with ${more.length} more found while it worked`);
     ctx.bus.taskQueued({ taskId: queued.id, projectId: queued.projectId });
     return;
   }
@@ -755,8 +764,13 @@ export function handOffHeard(ctx: Ctx, run: Task): void {
   if (!run.resultHeard) saveTask(ctx, { ...run, resultHeard: true });
 }
 
+/** The run that waits for this work goes on: the request that handed it off, or the repair beside a check. */
 function finishHandOffParent(ctx: Ctx, task: Task) {
-  if (!isHandOff(task) || !task.context.checksTaskId) return;
+  if (!task.context.checksTaskId) return;
+  if (!isHandOff(task)) {
+    for (const repair of repairsUnderWay(ctx, { id: task.context.checksTaskId, projectId: task.projectId })) settleHandOffs(ctx, repair);
+    return;
+  }
   const parent = ctx.repos.tasks.get(task.context.checksTaskId);
   if (parent?.projectId === task.projectId) settleHandOffs(ctx, parent);
 }

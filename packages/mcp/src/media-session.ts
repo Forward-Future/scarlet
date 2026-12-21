@@ -103,8 +103,12 @@ export function createMediaSession(deps: MediaSessionDeps) {
     if (!mix?.head || !mix.settings) throw new Error(`Mix "${name}" has no saved version. Check mix_list.`);
     return target.run(mix, run);
   }
+  // A check of a finished edit answers about the version it was given, while a repair may already be saving over it: a
+  // read that names no version is of that one.
+  const checked = task?.kind === "watch_review_check" || task?.kind === "instruction_check" ? task.context.version : undefined;
+  const onChecked = <P extends { head?: string | null }>(result: { project: P }) => checked ? { ...result, project: { ...result.project, head: checked } } : result;
   const getProject = async () => {
-    const result = await client.projectInfo(projectId);
+    const result = onChecked(await client.projectInfo(projectId));
     dropOtherTracks(result.project.media);
     const mix = target.getStore();
     if (!mix) return result;
@@ -112,7 +116,7 @@ export function createMediaSession(deps: MediaSessionDeps) {
   };
   const getHeader = async () => {
     const mix = target.getStore();
-    return mix ? { project: { id: projectId, head: mix.head, settings: mix.settings! } } : client.projectHeader(projectId);
+    return mix ? { project: { id: projectId, head: mix.head, settings: mix.settings! } } : onChecked(await client.projectHeader(projectId));
   };
 
   let localRange = task?.context.dialogueRange;
@@ -237,6 +241,7 @@ export function createMediaSession(deps: MediaSessionDeps) {
       moveBase(timeline);
       return timeline;
     }
+    if (checked && (version ?? "head") === "head") version = checked;
     if (lastTimeline && version === lastTimeline.version && version !== "head") return lastTimeline;
     const asked = ++baseAsked;
     const { timeline } = await client.timeline(projectId, version ?? "head");
@@ -252,7 +257,7 @@ export function createMediaSession(deps: MediaSessionDeps) {
    */
   const measuredVersions = new Map<string, Timeline>();
   async function peekTimeline(version: string): Promise<Timeline> {
-    if (version === "head") version = target.getStore()?.head ?? version;
+    if (version === "head") version = target.getStore()?.head ?? checked ?? version;
     if (lastTimeline && version === lastTimeline.version && version !== "head") return lastTimeline;
     const kept = measuredVersions.get(version);
     if (kept) return kept;

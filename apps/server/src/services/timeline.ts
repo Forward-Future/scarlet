@@ -110,13 +110,17 @@ export function resolveTimeline(ctx: Ctx, project: Pick<Project, "id" | "head">,
  * the other is reading it. Only accept a chain of those additions, with all earlier content intact.
  * Undefined means the caller needs a fresh check.
  */
-export function reviewTodosSince(ctx: Ctx, task: { id: string; projectId: string }, reviewed: string | undefined, head: string) {
+export function reviewTodosSince(ctx: Ctx, task: { id: string; projectId: string }, reviewed: string | undefined, head: string, repairs: ReadonlySet<string> = new Set()) {
   if (!reviewed) return;
   const added: (Marker & { changeId: string })[] = [];
   for (let version = head; version !== reviewed;) {
     const row = ctx.repos.versions.get(task.projectId, version);
     if (!row?.parent || !row.changeId) return;
     const change = ctx.repos.changes.get(row.changeId);
+    if (change?.taskId && repairs.has(change.taskId)) {
+      version = row.parent;
+      continue;
+    }
     if (!change?.autoApplied || change.state !== "approved" || change.author.type !== "agent" ||
         change.taskId !== task.id || change.projectId !== task.projectId ||
         change.fromVersion !== row.parent || change.toVersion !== version || !change.ops?.length) return;
