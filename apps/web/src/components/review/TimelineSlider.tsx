@@ -77,7 +77,7 @@ export function TimelineSlider({ playhead, start, end, from, span, width, zoomSp
     m.position = at;
     m.glideUntil = glideUntil;
     const gliding = glideUntil > now;
-    const stampText = formatDisplayTime(at, displayClock);
+    const stampText = formatDisplayTime(at, displayClock, usePlayerStore.getState().playing ? "seconds" : "milliseconds");
     const place = playheadTransforms(span ? (at - from) / span * 100 : 0, width, zoomSpace);
     if (head.current) {
       head.current.style.transform = place.playhead;
@@ -115,12 +115,13 @@ export function TimelineSlider({ playhead, start, end, from, span, width, zoomSp
   // Drawn again (a new view, zoom, cut or playhead, or the playhead coming into view): everything, exactly.
   useLayoutEffect(() => paint(position(), true));
   useLayoutEffect(() => {
-    if (typeof playhead === "number") return;
     return usePlayerStore.subscribe((state, before) => {
+      // Play and pause change the label even when the position stays fixed.
+      const toggled = state.playing !== before.playing;
+      if (typeof playhead === "number" && !toggled) return;
       const at = position();
-      // A seek, or a video that isn't playing, writes the value at once.
-      const exact = !state.playing || state.seeks !== before.seeks;
-      if (at !== motion.current.position || (exact && at !== motion.current.value)) paint(at, exact);
+      const exact = toggled || !state.playing || state.seeks !== before.seeks;
+      if (toggled || at !== motion.current.position || (exact && at !== motion.current.value)) paint(at, exact);
     });
   }, [playhead]); // eslint-disable-line react-hooks/exhaustive-deps
 
