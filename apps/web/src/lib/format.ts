@@ -106,13 +106,17 @@ export function formatEstimatedCost(estimate: number | null | undefined) {
   return estimate > 0 && estimate < 0.01 ? `<${usd.format(0.01)}` : usd.format(estimate);
 }
 
-/** A token count at a glance: 850 tokens, 48.2K tokens, 312K tokens, 1.2M tokens, 1.2B tokens. */
-export function tokenLabel(n: number): string {
-  if (n === 1) return "1 token";
-  if (n < 1000) return `${n} tokens`;
+/** A token count without its unit word: 850, 48.2K, 312K, 1.2M, 1.2B. */
+export function tokenCount(n: number): string {
+  if (n < 1000) return `${n}`;
   const [value, unit] = n < 999_500 ? [n / 1000, "K"] : n < 999_500_000 ? [n / 1_000_000, "M"] : [n / 1_000_000_000, "B"];
   const shown = value >= 100 ? Math.round(value).toString() : (Math.round(value * 10) / 10).toString();
-  return `${shown}${unit} tokens`;
+  return `${shown}${unit}`;
+}
+
+/** A token count at a glance: 850 tokens, 48.2K tokens, 312K tokens, 1.2M tokens, 1.2B tokens. */
+export function tokenLabel(n: number): string {
+  return n === 1 ? "1 token" : `${tokenCount(n)} tokens`;
 }
 
 /** Every part of a token total, for a tooltip or an accessible label. */

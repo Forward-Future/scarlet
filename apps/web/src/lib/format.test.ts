@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { absTime, cacheHitDescription, clock, clockRange, distinctClock, fmtBytes, fmtRate, formatCacheHitRate, initials, inlineDay, pct, lengthLabel, nameFieldWidth, playbackClock, plural, preciseRange, relTime, remainingTimeLabel, sameCalendarDay, tokenBreakdown, tokenLabel, trashedLine } from "./format";
+import { absTime, cacheHitDescription, clock, clockRange, distinctClock, fmtBytes, fmtRate, formatCacheHitRate, initials, inlineDay, pct, lengthLabel, nameFieldWidth, playbackClock, plural, preciseRange, relTime, remainingTimeLabel, sameCalendarDay, tokenBreakdown, tokenCount, tokenLabel, trashedLine } from "./format";
 
 afterEach(() => vi.useRealTimers());
 
@@ -92,6 +92,10 @@ it("sizes a file in the unit that reads best", () => {
 });
 
 it("counts tokens at a glance and in full", () => {
+  expect(tokenCount(1)).toBe("1");
+  expect(tokenCount(850)).toBe("850");
+  expect(tokenCount(48_240)).toBe("48.2K");
+  expect(tokenCount(110_393_475)).toBe("110M");
   expect(tokenLabel(1)).toBe("1 token");
   expect(tokenLabel(850)).toBe("850 tokens");
   expect(tokenLabel(48_240)).toBe("48.2K tokens");
