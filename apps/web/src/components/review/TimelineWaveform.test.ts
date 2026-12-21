@@ -5,7 +5,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { emptyTimeline, makeMediaClip, makeTrack, type AudioTrackSelection, type MediaAsset, type Timeline } from "@scarlet/timeline";
 import type { WaveformResponse } from "@scarlet/shared";
 import { api } from "../../lib/client";
-import { TimelineWaveform, CLIP_THRESHOLD, audioSpans, cachedPeaks, indexWaveformClips, readPeaks, sourcePeaks, waveformBars, waveformPaths, waveformScale } from "./TimelineWaveform";
+import { TimelineWaveform, CLIP_THRESHOLD, audioSpans, cachedPeaks, indexWaveformClips, readLoudness, readPeaks, sourcePeaks, waveformBars, waveformPaths, waveformScale } from "./TimelineWaveform";
+import { bindMasterLoudness, bindSpanLoudness, buildLoudnessPlan, levelEffects } from "./waveformEffects";
 
 describe("the source clock of the waveform", () => {
   const media: MediaAsset[] = [{ id: "take", kind: "video", name: "take", path: "take.mp4", hasAudio: true }];
@@ -457,5 +458,202 @@ describe("TimelineWaveform", () => {
     await act(async () => root.render(createElement(TimelineWaveform, { timeline: clipped, media: [asset("wave_clipped_tips")], start: 0, duration: 20 })));
     expect(container.querySelectorAll(".timeline-waveform svg path")).toHaveLength(2);
     expect(container.querySelector(".timeline-waveform .waveform-clip")?.getAttribute("d")).toBeTruthy();
+  });
+
+  it("draws a quiet leveled track at the same height as a louder inserted clip without false clip tips", async () => {
+    // Main recording is ~20 dB quieter than the inserted clip in the raw files, both leveled to -14 LUFS / -1 dBTP.
+    vi.mocked(api.waveform).mockImplementation(async (mediaId, from, to, points = 100) => {
+      const quiet = mediaId === "wave_quiet_mic";
+      return {
+        mediaId, from, to,
+        peaks: Array.from({ length: points }, () => quiet ? 0.05 : 0.5),
+        rms: Array.from({ length: points }, () => quiet ? 0.015 : 0.15),
+      };
+    });
+    const timeline = emptyTimeline("prj_wave");
+    const dialogue = makeTrack("audio", "Dialogue");
+    dialogue.effects = [{ type: "loudnorm", params: { i: -14, tp: -1 }, enabled: true }];
+    dialogue.clips = [makeMediaClip("wave_quiet_mic", 0, 10, 0), makeMediaClip("wave_quiet_mic", 20, 30, 20)];
+    const inserted = makeTrack("video", "Clips");
+    inserted.clips = [makeMediaClip("wave_loud_insert", 0, 10, 10, {
+      effects: [{ type: "loudnorm", params: { i: -14, tp: -1 }, enabled: true }],
+    })];
+    timeline.tracks = [dialogue, inserted];
+    const media = [asset("wave_quiet_mic", { duration: 40 }), asset("wave_loud_insert", { duration: 10 })];
+
+    await act(async () => root.render(createElement(TimelineWaveform, { timeline, media, start: 0, duration: 30 })));
+    const d = drawn() ?? "";
+    const heights = [...d.matchAll(/v([\d.]+)/g)].map(m => Number(m[1]));
+    expect(heights.length).toBeGreaterThan(20);
+    const first = heights[5]!;
+    const middle = heights[Math.floor(heights.length / 2)]!;
+    expect(first).toBeGreaterThan(20);
+    expect(Math.abs(first - middle) / middle).toBeLessThan(0.05);
+    expect(container.querySelector(".timeline-waveform .waveform-clip")).toBeNull();
+  });
+
+  it("measures track loudness across off-screen clips so zooming into a quiet pause does not blow up room tone", async () => {
+    const read = vi.mocked(api.waveform).mockImplementation(async (mediaId, from, to, points = 100) => ({
+      mediaId, from, to,
+      peaks: Array.from({ length: points }, (_, i) => {
+        const t = from + (i + 0.5) * (to - from) / points;
+        return t < 20 ? 0.05 : 0.0005;
+      }),
+      rms: Array.from({ length: points }, (_, i) => {
+        const t = from + (i + 0.5) * (to - from) / points;
+        return t < 20 ? 0.015 : 0.00015;
+      }),
+    }));
+    const timeline = emptyTimeline("prj_wave");
+    timeline.tracks[0]!.effects = [{ type: "loudnorm", params: { i: -14, tp: -1 }, enabled: true }];
+    timeline.tracks[0]!.clips = [
+      makeMediaClip("wave_track_scope", 0, 20, 0),
+      makeMediaClip("wave_track_scope", 20, 30, 20),
+    ];
+    const media = [asset("wave_track_scope", { duration: 30 })];
+
+    await act(async () => root.render(createElement(TimelineWaveform, { timeline, media, start: 20, duration: 10 })));
+    const d = drawn() ?? "";
+    const maxHeight = Math.max(0, ...[...d.matchAll(/v([\d.]+)/g)].map(m => Number(m[1])));
+    // Room tone is 40 dB under the track's speech, so it stays tiny instead of jumping to full height.
+    expect(maxHeight).toBeLessThan(5);
+
+    // An unrelated re-render reuses the cached track measurement without extra reads.
+    const calls = read.mock.calls.length;
+    await act(async () => root.render(createElement(TimelineWaveform, {
+      timeline: { ...timeline, tracks: [...timeline.tracks, makeTrack("video", "Overlay")] }, media, start: 20, duration: 10,
+    })));
+    expect(read).toHaveBeenCalledTimes(calls);
+  });
+});
+
+describe("audio effect leveling on waveform bars", () => {
+  const media: MediaAsset[] = [
+    { id: "fx_quiet", kind: "video", name: "quiet", path: "q.mp4", hash: "hq", duration: 10, hasAudio: true, status: "ready" },
+    { id: "fx_bed", kind: "audio", name: "bed", path: "b.wav", hash: "hb", duration: 10, hasAudio: true, status: "ready" },
+    { id: "fx_silent", kind: "audio", name: "silent", path: "s.wav", hash: "hs", duration: 10, hasAudio: true, status: "ready" },
+  ];
+
+  it("applies compressor makeup, limiter ceiling, expander gating and ignores disabled effects", () => {
+    const timeline = emptyTimeline("prj_fx");
+    timeline.tracks[0]!.effects = [
+      { type: "compressor", params: { thresholdDb: -18, ratio: 2, makeupDb: 18 }, enabled: true },
+      { type: "compressor", params: { makeupDb: 30 }, enabled: false },
+      { type: "limiter", params: { limitDb: -2 }, enabled: true },
+    ];
+    timeline.tracks[0]!.clips = [makeMediaClip("fx_quiet", 0, 2, 0)];
+    const spans = audioSpans({ timeline, media }, 0, 2);
+    const waves = new Map([["fx_quiet", { mediaId: "fx_quiet", from: 0, to: 2, peaks: [0.05, 0.25], rms: [0.015, 0.08] }]]);
+    const limited = waveformBars(spans, waves, 0, 2, 2);
+    const makeup = Math.pow(10, 18 / 20);
+    const ceil = Math.pow(10, -2 / 20);
+    expect(limited.peaks[0]).toBeCloseTo(0.05 * makeup, 4);
+    expect(limited.peaks[1]).toBeCloseTo(ceil, 4);
+    expect([...limited.clipped]).toEqual([0, 0]);
+
+    // Without the limiter, the boosted peak clips.
+    timeline.tracks[0]!.effects = [{ type: "compressor", params: { thresholdDb: -18, ratio: 2, makeupDb: 18 }, enabled: true }];
+    const unlimited = waveformBars(audioSpans({ timeline, media }, 0, 2), waves, 0, 2, 2);
+    expect([...unlimited.clipped]).toEqual([0, 1]);
+
+    // Original comparison mode leaves source peaks untouched.
+    const raw = waveformBars(audioSpans({ timeline, media, original: true }, 0, 2), waves, 0, 2, 2);
+    expect(raw.peaks[0]).toBeCloseTo(0.05, 4);
+
+    // Expander attenuates quiet samples under threshold (-24 dBFS ≈ 0.063) without lowering loud ones (0.08).
+    timeline.tracks[0]!.effects = [{ type: "expander", params: { thresholdDb: -24, ratio: 2, rangeDb: -12 }, enabled: true }];
+    const expanded = waveformBars(audioSpans({ timeline, media }, 0, 2), waves, 0, 2, 2);
+    expect(expanded.rms[0]).toBeLessThan(0.015);
+    expect(expanded.rms[1]).toBeCloseTo(0.08, 4);
+  });
+
+  it("runs clip loudnorm before clip volume, avoids double-boosting after makeup gain, and honors master effects", async () => {
+    const read = vi.spyOn(api, "waveform").mockImplementation(async (mediaId, from, to, points = 100) => {
+      if (mediaId === "fx_silent") return { mediaId, from, to, peaks: new Array(points).fill(0), rms: new Array(points).fill(0) };
+      const rms = mediaId === "fx_bed" ? 0.05 : 0.01;
+      return { mediaId, from, to, peaks: new Array(points).fill(rms * 3), rms: new Array(points).fill(rms) };
+    });
+    try {
+      const timeline = emptyTimeline("prj_fx");
+      // Compressor makeup (+12 dB) before loudnorm (-14 LUFS) should yield the same -14 LUFS output, not +12 dB extra.
+      timeline.tracks[0]!.clips = [
+        makeMediaClip("fx_quiet", 0, 2, 0, {
+          effects: [
+            { type: "compressor", params: { thresholdDb: 0, ratio: 1, makeupDb: 12 }, enabled: true },
+            { type: "loudnorm", params: { i: -14, tp: -1 }, enabled: true },
+          ],
+        }),
+        makeMediaClip("fx_bed", 0, 2, 2, {
+          volume: 0.1,
+          effects: [{ type: "loudnorm", params: { i: -14, tp: -1 }, enabled: true }],
+        }),
+        makeMediaClip("fx_silent", 0, 2, 4, {
+          effects: [{ type: "loudnorm", params: { i: -14, tp: -1 }, enabled: true }],
+        }),
+      ];
+      timeline.audioEffects = [{ type: "limiter", params: { limitDb: -1 }, enabled: true }];
+
+      const spans = audioSpans({ timeline, media }, 0, 6);
+      const waves = await readPeaks(spans, 0, 6, () => false);
+      const plan = buildLoudnessPlan(timeline, media, 0, 6);
+      const levels = await readLoudness(plan, undefined, () => false, waves);
+      const master = bindMasterLoudness(levelEffects(timeline.audioEffects, "m"), levels?.shown);
+      const bars = waveformBars(bindSpanLoudness(spans, levels?.shown), waves, 0, 6, 3, master);
+      const expectedRms = Math.sqrt(Math.pow(10, (-14 + 0.691) / 10) / 2);
+      expect(bars.rms[0]).toBeCloseTo(expectedRms, 3);
+      expect(bars.rms[1]).toBeCloseTo(expectedRms * 0.1, 3);
+      expect(bars.rms[2]).toBe(0);
+      expect([...bars.clipped]).toEqual([0, 0, 0]);
+
+      // A clip pushed past full scale by clip volume is cleared from clipping by a master limiter.
+      const hot = emptyTimeline("prj_fx");
+      hot.tracks[0]!.clips = [makeMediaClip("fx_quiet", 0, 2, 0, {
+        volume: 1.5,
+        effects: [{ type: "loudnorm", params: { i: -14, tp: -1, measured: -34 }, enabled: true }],
+      })];
+      const hotWaves = new Map([["fx_quiet", { mediaId: "fx_quiet", from: 0, to: 2, peaks: [0.2], rms: [0.05] }]]);
+      expect([...waveformBars(audioSpans({ timeline: hot, media }, 0, 2), hotWaves, 0, 2, 1).clipped]).toEqual([1]);
+      hot.audioEffects = [{ type: "limiter", params: { limitDb: -1 }, enabled: true }];
+      const masterLimited = waveformBars(audioSpans({ timeline: hot, media }, 0, 2), hotWaves, 0, 2, 1, levelEffects(hot.audioEffects, "m"));
+      expect([...masterLimited.clipped]).toEqual([0]);
+      expect(masterLimited.peaks[0]).toBeCloseTo(Math.pow(10, -1 / 20), 4);
+    } finally { read.mockRestore(); }
+  });
+
+  it("shares one track loudness scope across split expanded-cut slices and resolves master loudnorm", async () => {
+    const read = vi.spyOn(api, "waveform").mockImplementation(async (mediaId, from, to, points = 100) => ({
+      mediaId, from, to,
+      peaks: Array.from({ length: points }, (_, i) => from + (i + 0.5) * (to - from) / points < 5 ? 0.05 : 0.0005),
+      rms: Array.from({ length: points }, (_, i) => from + (i + 0.5) * (to - from) / points < 5 ? 0.015 : 0.00015),
+    }));
+    try {
+      const splitMedia: MediaAsset[] = [{ id: "fx_split", kind: "video", name: "s", path: "s.mp4", hash: "hsp", duration: 10, hasAudio: true, status: "ready" }];
+      const effects = [{ type: "loudnorm", params: { i: -14, tp: -1 }, enabled: true }];
+      const timeline = emptyTimeline("prj_fx");
+      // Two track slices with the same id and effects (as expandCut produces around an expanded cut).
+      timeline.tracks = [
+        { ...makeTrack("audio", "Dialogue"), id: "v2_dialogue", effects, clips: [makeMediaClip("fx_split", 0, 5, 0)] },
+        { ...makeTrack("audio", "Dialogue"), id: "v2_dialogue", effects, clips: [makeMediaClip("fx_split", 5, 10, 8)] },
+      ];
+      const spans = audioSpans({ timeline, media: splitMedia }, 8, 13);
+      const waves = await readPeaks(spans, 8, 13, () => false);
+      const plan = buildLoudnessPlan(timeline, splitMedia, 8, 13);
+      expect(plan?.tasks).toHaveLength(1);
+      const levels = await readLoudness(plan, undefined, () => false, waves);
+      const bars = waveformBars(bindSpanLoudness(spans, levels.shown), waves, 8, 5, 1);
+      // Quiet second half uses the first half's speech loudness rather than amplifying itself to -14 LUFS.
+      expect(bars.rms[0]).toBeLessThan(0.01);
+
+      // Master loudnorm scales after clip volumes.
+      const masterTl = emptyTimeline("prj_fx");
+      masterTl.tracks[0]!.clips = [makeMediaClip("fx_split", 0, 5, 0, { volume: 0.5 })];
+      masterTl.audioEffects = [{ type: "loudnorm", params: { i: -14, tp: -1 }, enabled: true }];
+      const mSpans = audioSpans({ timeline: masterTl, media: splitMedia }, 0, 5);
+      const mWaves = await readPeaks(mSpans, 0, 5, () => false);
+      const mPlan = buildLoudnessPlan(masterTl, splitMedia, 0, 5);
+      const mLevels = await readLoudness(mPlan, undefined, () => false, mWaves);
+      const mBars = waveformBars(mSpans, mWaves, 0, 5, 1, bindMasterLoudness(levelEffects(masterTl.audioEffects, "m"), mLevels.shown));
+      expect(mBars.rms[0]).toBeCloseTo(Math.sqrt(Math.pow(10, (-14 + 0.691) / 10) / 2), 2);
+    } finally { read.mockRestore(); }
   });
 });

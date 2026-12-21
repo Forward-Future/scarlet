@@ -1,18 +1,23 @@
-import { memo, useEffect, useMemo, useState, type CSSProperties } from "react";
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import type { TimeRange } from "@scarlet/timeline";
 import {
   audioSpans,
+  cachedLoudness,
   cachedPeaks,
+  NO_LOUDNESS,
   NO_SPANS,
+  readLoudness,
   readPeaks,
   useStableSpans,
   waveformBars,
   waveformPaths,
   waveformScale,
   type PeakMap,
+  type ResolvedLoudness,
   type Span,
   type WaveformMedia,
 } from "./TimelineWaveform";
+import { bindMasterLoudness, bindSpanLoudness, buildLoudnessPlan, levelEffects } from "./waveformEffects";
 
 /** Default zoomed audio window (±0.5 s) and tighter fallback (±0.25 s) when the timeline is already zoomed close. */
 const LENS_WIDE_SPAN = 1.0;
@@ -111,9 +116,10 @@ function useWaveformZoomBars({ waveform, time, start, end, windowStart, lensSpan
   const chunkDuration = Math.max(0, chunkTo - chunkFrom);
   const { timeline, source, media, mediaPaused, original, scaleWith, audioFrom } = waveform;
 
+  const shownTimeline = audioFrom ?? timeline;
   const shown = useStableSpans(
-    useMemo(() => audioSpans({ timeline: audioFrom ?? timeline, source, media, original }, chunkFrom, chunkTo),
-      [audioFrom, timeline, source, media, original, chunkFrom, chunkTo]),
+    useMemo(() => audioSpans({ timeline: shownTimeline, source, media, original }, chunkFrom, chunkTo),
+      [shownTimeline, source, media, original, chunkFrom, chunkTo]),
     chunkFrom, chunkDuration,
   );
   const reference = useStableSpans(
@@ -121,6 +127,15 @@ function useWaveformZoomBars({ waveform, time, start, end, windowStart, lensSpan
       [scaleWith, source, media, chunkFrom, chunkTo]),
     chunkFrom, chunkDuration,
   );
+  const masterShown = useMemo(() => !source && !original ? levelEffects(shownTimeline?.audioEffects, "m") : undefined, [source, original, shownTimeline]);
+  const masterRef = useMemo(() => !source ? levelEffects(scaleWith?.audioEffects, "m") : undefined, [source, scaleWith]);
+  const shownPlan = useMemo(() => source ? undefined : buildLoudnessPlan(shownTimeline, media, chunkFrom, chunkTo, original),
+    [source, shownTimeline, media, chunkFrom, chunkTo, original]);
+  const referencePlan = useMemo(() => scaleWith && !source ? buildLoudnessPlan(scaleWith, media, chunkFrom, chunkTo, false) : undefined,
+    [scaleWith, source, media, chunkFrom, chunkTo]);
+  const planKey = `${shownPlan?.key ?? ""}|${referencePlan?.key ?? ""}`;
+  const plans = useRef({ shownPlan, referencePlan });
+  useLayoutEffect(() => { plans.current = { shownPlan, referencePlan }; }, [shownPlan, referencePlan]);
   const spans = useMemo(() => reference.length ? [...shown, ...reference] : shown, [shown, reference]);
   const preparing = useMemo(() => spans.some(s => s.ingesting), [spans]);
 
@@ -128,35 +143,48 @@ function useWaveformZoomBars({ waveform, time, start, end, windowStart, lensSpan
     () => shown.length && !preparing ? cachedPeaks(spans, chunkFrom, chunkTo) : undefined,
     [spans, shown.length, preparing, chunkFrom, chunkTo],
   );
-  const [loaded, setLoaded] = useState<{ spans: Span[]; waves: PeakMap }>();
+  const [loaded, setLoaded] = useState<{ spans: Span[]; planKey: string; waves: PeakMap; levels?: ResolvedLoudness }>();
 
   useEffect(() => {
     let stale = false;
+    const { shownPlan: activeShown, referencePlan: activeRef } = plans.current;
     if (chunkDuration > 0 && shown.length) {
-      void readPeaks(spans, chunkFrom, chunkTo, () => stale).then(waves => {
-        if (!stale && !preparing && waves.size > 0) setLoaded({ spans, waves });
-      });
+      void (async () => {
+        const waves = await readPeaks(spans, chunkFrom, chunkTo, () => stale);
+        if (stale || preparing || waves.size === 0) return;
+        const levels = activeShown || activeRef ? await readLoudness(activeShown, activeRef, () => stale, waves) : NO_LOUDNESS;
+        if (!stale && !preparing) setLoaded({ spans, planKey, waves, levels });
+      })();
     }
     return () => { stale = true; };
-  }, [spans, shown.length, preparing, chunkFrom, chunkTo, chunkDuration, mediaPaused]);
+  }, [spans, shown.length, planKey, preparing, chunkFrom, chunkTo, chunkDuration, mediaPaused]);
 
   // Prefer the high-res chunk once loaded; fall back to cached timeline peaks so frame 0 renders immediately.
-  const activeWaves = loaded?.spans === spans ? loaded.waves : initialWaves?.size ? initialWaves : loaded?.waves;
+  const settled = loaded?.spans === spans && loaded?.planKey === planKey;
+  const activeWaves = settled ? loaded.waves : initialWaves?.size ? initialWaves : loaded?.waves;
+  const activeLevels = useMemo(
+    () => settled ? loaded.levels : cachedLoudness(shownPlan, referencePlan, activeWaves, loaded?.levels?.byCacheKey),
+    [settled, loaded, shownPlan, referencePlan, activeWaves],
+  );
+  const resolvedShown = useMemo(() => bindSpanLoudness(shown, activeLevels?.shown), [shown, activeLevels]);
+  const resolvedReference = useMemo(() => bindSpanLoudness(reference, activeLevels?.reference), [reference, activeLevels]);
+  const resolvedMasterShown = useMemo(() => bindMasterLoudness(masterShown, activeLevels?.shown), [masterShown, activeLevels]);
+  const resolvedMasterRef = useMemo(() => bindMasterLoudness(masterRef, activeLevels?.reference), [masterRef, activeLevels]);
 
   // Compute one stable amplitude scale across the surrounding chunk so silence stays flat and heights never pump.
   const scale = useMemo(() => {
-    if (!activeWaves?.size || !(chunkDuration > 0)) return undefined;
-    const chunkBars = waveformBars(shown, activeWaves, chunkFrom, chunkDuration, 320).body;
-    const refBars = reference.length ? waveformBars(reference, activeWaves, chunkFrom, chunkDuration, 320).body : undefined;
+    if (!activeWaves?.size || !activeLevels || !(chunkDuration > 0)) return undefined;
+    const chunkBars = waveformBars(resolvedShown, activeWaves, chunkFrom, chunkDuration, 320, resolvedMasterShown).body;
+    const refBars = resolvedReference.length ? waveformBars(resolvedReference, activeWaves, chunkFrom, chunkDuration, 320, resolvedMasterRef).body : undefined;
     return waveformScale(chunkBars, refBars);
-  }, [activeWaves, shown, reference, chunkFrom, chunkDuration]);
+  }, [activeWaves, activeLevels, resolvedShown, resolvedReference, resolvedMasterShown, resolvedMasterRef, chunkFrom, chunkDuration]);
 
   const barCount = lensWidth > 0 && lensSpan > 0 ? Math.max(64, Math.min(180, Math.round(lensWidth / 2.2))) : 0;
   const paths = useMemo(() => {
     if (!activeWaves?.size || !scale || !barCount || !(lensSpan > 0)) return undefined;
-    const { body, clipped } = waveformBars(shown, activeWaves, windowStart, lensSpan, barCount);
+    const { body, clipped } = waveformBars(resolvedShown, activeWaves, windowStart, lensSpan, barCount, resolvedMasterShown);
     return waveformPaths(body, scale, clipped);
-  }, [activeWaves, shown, scale, barCount, windowStart, lensSpan]);
+  }, [activeWaves, resolvedShown, resolvedMasterShown, scale, barCount, windowStart, lensSpan]);
 
   return { shown, barCount, paths };
 }
