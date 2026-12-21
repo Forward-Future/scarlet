@@ -15,7 +15,7 @@ import { isWorkingTask, PAUSED_HINT, runAim, runIsActive, runItems, runLines, ru
 import { inputMediaIds, toolInput, toolName, TRANSCRIPT_WAIT } from "../../lib/taskActivity";
 import { useClippedExpand } from "../../lib/uiHooks";
 import { taskModelName } from "../shell/TaskModelsSettings";
-import { Linked } from "../ui/Linked";
+import { Linked, TimestampText } from "../ui/Linked";
 import { Icon } from "../ui/primitives";
 import { WorkingText } from "../ui/WorkingText";
 import { ReportLink } from "../shell/ReportLink";
@@ -40,7 +40,7 @@ export function Said({ text, lead, trail, className, fixed, full, children }: { 
   /** Show the reply in full without collapsing or click-to-expand. */
   full?: boolean; children?: ReactNode }) {
   const { ref, clipped, open, opens, toggle } = useClippedExpand<HTMLParagraphElement>(full ? "" : text);
-  if (fixed) return <p ref={ref} className={`${className ? `${className} ` : ""}said`} title={clipped ? text : undefined}>{lead}{children ?? text}</p>;
+  if (fixed) return <p ref={ref} className={`${className ? `${className} ` : ""}said`} title={clipped ? text : undefined}>{lead}{children ?? <TimestampText text={text} />}</p>;
   // An address in the words is a link that opens in the browser; unless `full` is set, longer words fold and open on click.
   const p = full
     ? <p className={`${className ? `${className} ` : ""}said`}>{lead}{children ?? <Linked text={text} />}</p>
@@ -307,7 +307,7 @@ function MilestoneList({ milestones, showAll = false }: {
       {visible.map(item => <li key={item.id}>
         <span className="milestone-mark" aria-hidden><span className="milestone-dot" /></span>
         <span className="milestone-text" title={item.text}>
-          {item.text}{item.count > 1 ? <span className="milestone-count">×{item.count}</span> : null}
+          <TimestampText text={item.text} />{item.count > 1 ? <span className="milestone-count">×{item.count}</span> : null}
         </span>
       </li>)}
     </ul>
@@ -354,7 +354,7 @@ function ProgressStages({ progress, words, controls, beforeLive, history = false
           </button>}
           {showControls && controls}
         </div>
-        {!active && item.stageResult && <span className="completed-result" title={item.stageResult}>{item.stageResult}</span>}
+        {!active && item.stageResult && <span className="completed-result" title={item.stageResult}><TimestampText text={item.stageResult} /></span>}
         {active && <MilestoneList milestones={item.milestones} />}
         {!active && stageOpen && <MilestoneList milestones={item.milestones} showAll />}
         {active && stageLive && <div className={`stage-live${hasVisibleMilestones ? " has-milestones" : ""}`}>
@@ -618,7 +618,7 @@ function RunList({ lines }: { lines: RunLine[] }) {
   return <div className="req-steps run-list">
     {lines.map((line, i) => <div key={i} className={`req-step run-row is-${line.kind}${line.live ? " run-live" : ""}`}>
       {line.kind === "step" ? <StepMark state={line.live ? "working" : "done"} /> : <span className="req-mark-gap" aria-hidden />}
-      <span className="simple-row-text">{line.text}</span>
+      <span className="simple-row-text"><TimestampText text={line.text} /></span>
     </div>)}
   </div>;
 }

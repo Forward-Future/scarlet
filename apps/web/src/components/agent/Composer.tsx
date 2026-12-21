@@ -722,8 +722,8 @@ function ComposerBox({ project, conversation, transfer, newRequestHint, thread, 
   // whatever times are typed, and once they took the aim off with × ("whole") a typed time doesn't put it back.
   const aimsByText = !context || !!typedPoint;
   const inputClock = !replying && !rewording && (!displayAnchor || pointOf(displayAnchor)) ? messageClock : undefined;
-  const sameClock = !typedPoint || (typedPoint.version === inputClock?.version && typedPoint.mediaId === inputClock?.mediaId);
-  const duration = inputClock?.duration ?? (rewording ? 0 : chipClock?.duration) ?? 0;
+  const sameClock = replying || rewording || !typedPoint || (typedPoint.version === inputClock?.version && typedPoint.mediaId === inputClock?.mediaId);
+  const duration = inputClock?.duration ?? chipClock?.duration ?? 0;
   const times = useMemo(() => messageTimestamps(value, duration), [value, duration]);
   const firstTime = times[0]?.time;
   // A time alone says where but not what: there is nothing to send until words follow it.

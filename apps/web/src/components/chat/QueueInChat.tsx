@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { ScarletApiError, type TaskAttachment } from "@scarlet/shared";
 import { RevisionTargetHeader, type RevisionTargetInfo } from "../../pages/simple/RevisionTargetHeader";
 import { MessageAttachments } from "../agent/ComposerAttachments";
+import { TimestampText } from "../ui/Linked";
 import { Icon } from "../ui/primitives";
 
 export interface QueuedRequest {
@@ -81,7 +82,7 @@ export function QueueInChat({ projectId, items, hint, waits, onWaits, rewording,
         {projectId && <MessageAttachments projectId={projectId} attachments={item.attachments} mediaIds={item.mediaIds} excludeId={item.excludeAttachmentId} />}
         <p className="queue-bubble-text">
           {!item.revisionTarget && item.target && <span className="queue-target">{item.target}</span>}
-          <span className={reword && !editing ? "queue-text is-rewordable" : "queue-text"} onClick={editing ? undefined : reword}>{item.text}</span>
+          <span className={reword && !editing ? "queue-text is-rewordable" : "queue-text"} onClick={editing ? undefined : reword}><TimestampText text={item.text} /></span>
         </p>
       </div>
       <div className="queue-foot">
@@ -104,7 +105,7 @@ export function QueueInChat({ projectId, items, hint, waits, onWaits, rewording,
         <p className="queue-bubble-text">
           <button type="button" className="queue-target queue-batch-open" aria-expanded={false}
             aria-label={`${run.length} requests: ${names.join(", ")}. Show each`} title="Show each" onClick={() => toggle(run)}>{runTag(names)}</button>
-          <span className="queue-text">{head.text}</span>
+          <span className="queue-text"><TimestampText text={head.text} /></span>
         </p>
       </div>
       <div className="queue-foot">

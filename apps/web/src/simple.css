@@ -1044,6 +1044,17 @@ button.req-summary:hover > span { text-decoration: underline; text-decoration-co
 /* An address in Scarlet's words, in the reply or on a card: the words' own type, with a faint rule (it has no colour of its own to say it acts). */
 .said-link { color: inherit; text-decoration: underline; text-decoration-color: rgb(255 255 255 / 22%); text-underline-offset: 3px; cursor: pointer; transition: text-decoration-color .12s ease; }
 .said-link:hover, .said-link:focus-visible { text-decoration-color: currentColor; }
+/* An inline timestamp in chat, queued requests, quotes, progress and cards: drawn in a slightly softer gray with no
+   underline so it stays visibly clickable yet blends quietly into the sentence, matching .composer-timestamp. */
+.inline-timestamp { display: inline; margin: 0; padding: 0; border: 0; border-radius: 3px; background: none;
+  font: inherit; font-variant-numeric: tabular-nums; letter-spacing: inherit; text-align: inherit; white-space: nowrap;
+  color: var(--color-dim); text-decoration: none;
+  user-select: text; -webkit-user-select: text; cursor: pointer;
+  transition: color .12s ease; }
+.inline-timestamp:hover, .inline-timestamp:focus-visible { color: var(--color-fg); text-decoration: none; }
+@media (prefers-reduced-motion: reduce) {
+  .inline-timestamp { transition: none; }
+}
 .req-say.is-note { font-size: 12.5px; color: var(--color-dim); }
 .req-say.is-bad { color: var(--color-bad); }
 /* The editor's answer is their message: it keeps to two lines, as their request does, and opens on a click. */
