@@ -85,6 +85,24 @@ describe("toneMapChain", () => {
     expect(toneMapChain("hlg", false)).toContainEqual(expect.stringMatching(/^lut3d=/));
   });
 
+  it("matches Apple’s SDR rendering of iPhone HLG neutrals and a warm colour", async () => {
+    const tags = { "com.apple.quicktime.make": "Apple", "com.apple.quicktime.model": "iPhone 15 Pro" };
+    const look = pictureColorOf({ color_transfer: "arib-std-b67" }, tags)?.sdrLook;
+    expect(look).toBe("iphone");
+    expect(pictureColorOf({ color_transfer: "smpte2084" }, tags)?.sdrLook).toBeUndefined();
+    expect(pictureColorOf({ color_transfer: "bt709" }, tags)?.sdrLook).toBeUndefined();
+    const filters = toneMapChain("hlg", true, look);
+    expect(filters).toEqual(toneMapChain("hlg", false, look));
+    // 10-bit limited-range patches. AVAssetImageGenerator forceSDR, measured in Rec.709 movie codes.
+    for (const [y, u, v, rgb] of [[502, 512, 512, [88, 88, 88]], [721, 512, 512, [145, 145, 145]],
+      [553, 425, 629, [180, 69, 55]]] as const) {
+      const { stdout } = await runCapture(resolveFfmpeg(), ["-v", "error", "-f", "lavfi", "-i",
+        `nullsrc=s=32x32,format=yuv420p10le,geq=lum=${y}:cb=${u}:cr=${v},setparams=range=tv:colorspace=bt2020nc:color_primaries=bt2020:color_trc=arib-std-b67`,
+        "-vf", [...filters, "scale=in_color_matrix=bt709:out_range=pc"].join(","), "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"]);
+      rgb.forEach((value, channel) => expect(Math.abs(stdout[channel]! - value)).toBeLessThanOrEqual(5));
+    }
+  });
+
   it("converts light and primaries in one step, to the same picture as in two", async () => {
     if (!await canZscale()) return;
     for (const [hdr, look, transfer] of [["hlg", undefined, "arib-std-b67"], ["hlg", "samsung", "arib-std-b67"], ["pq", undefined, "smpte2084"]] as const) {
@@ -131,7 +149,7 @@ describe("HDR sources", () => {
       }
       const probe = await probeMedia(hlg);
       expect(probe.color).toMatchObject({ hdr: "hlg", primaries: "bt2020" });
-      expect(probeToAssetFields(await probeMedia(sdr)).color).toEqual({ matrix: "unknown", read: 5 });
+      expect(probeToAssetFields(await probeMedia(sdr)).color).toEqual({ matrix: "unknown", read: 6 });
 
       const project = createProject("HDR", { width: 160, height: 90, fps: 10 });
       const asset = { id: "cam", name: "HLG", kind: "video" as const, path: hlg, ...probeToAssetFields(probe) };

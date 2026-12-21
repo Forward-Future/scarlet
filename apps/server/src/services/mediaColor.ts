@@ -4,12 +4,13 @@ import type { Ctx } from "../context.js";
 import { errorMessage } from "../util.js";
 
 // The revision that read what a kind of footage can be missing: HLG the phone that recorded it, ordinary footage how it
-// is stored (`STORED_COLORS_READ`). A Log curve is read again since titles stopped counting as one (`COLOR_READ`).
-const PHONE_READ = 3;
+// is stored (`STORED_COLORS_READ`). A Log curve is read again since titles stopped counting as one.
+const PHONE_READ = 6;
+const LOG_READ = 5;
 
 function unread(color: MediaAsset["color"]): boolean {
   const read = color?.read ?? 0;
-  if (color?.log) return read < COLOR_READ;
+  if (color?.log) return read < LOG_READ;
   if (color?.hdr === "hlg") return read < PHONE_READ;
   return !color?.hdr && read < STORED_COLORS_READ;
 }
@@ -26,7 +27,7 @@ export async function readMissingColors(ctx: Ctx, projectId?: string) {
       AND COALESCE(json_extract(m.json, '$.color.read'), 0) < CASE WHEN json_extract(m.json, '$.color.log') IS NOT NULL THEN ?
         WHEN json_extract(m.json, '$.color.hdr') = 'hlg' THEN ? WHEN json_extract(m.json, '$.color.hdr') IS NULL THEN ? ELSE 0 END
     ORDER BY m.created_at`)
-    .all(projectId ?? null, projectId ?? null, COLOR_READ, PHONE_READ, STORED_COLORS_READ) as Array<{ id: string }>;
+    .all(projectId ?? null, projectId ?? null, LOG_READ, PHONE_READ, STORED_COLORS_READ) as Array<{ id: string }>;
   for (const { id } of missing) {
     if (ctx.shutdown.aborted) return;
     await read(ctx, id, true);
