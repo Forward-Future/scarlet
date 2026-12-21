@@ -5678,7 +5678,7 @@ it("keeps Back, the model selector, a compact Media icon and ⋯ in the chat hea
   useUiStore.getState().setProjectSettingsOpen(false);
 });
 
-it("keeps project usage one icon wide after editing and updates the open breakdown as reports arrive", async () => {
+it("keeps project usage one icon wide after editing and updates the open summary and breakdown as reports arrive", async () => {
   const done = Task.parse({
     id: "task_usage", projectId: PRJ, kind: "edit", agent: "codex", instruction: "Tighten the intro",
     state: "done", createdBy: { type: "human", name: "Editor" }, createdAt: new Date().toISOString(), workedMs: 42000,
@@ -5696,8 +5696,17 @@ it("keeps project usage one icon wide after editing and updates the open breakdo
   expect(dialog()).toBeNull();
   await click(button);
   expect(document.activeElement).toBe(dialog());
-  expect([...dialog()!.querySelectorAll("dd")].map(el => el.textContent)).toEqual([(12000).toLocaleString(), "42s", "0%", price]);
+  expect([...dialog()!.querySelectorAll("dd")].map(el => el.textContent)).toEqual([price, "12K", "42s"]);
+  expect(dialog()!.querySelector(".project-usage-meta")?.textContent).toBe("0% cached");
+  expect(dialog()!.querySelector("table")).toBeNull();
+  const detailsToggle = () => dialog()!.querySelector<HTMLButtonElement>(".project-usage-footer")!;
+  expect(detailsToggle().textContent).toBe("Show details");
+  expect(detailsToggle().getAttribute("aria-expanded")).toBe("false");
+  await click(detailsToggle());
+  expect(detailsToggle().textContent).toBe("Hide details");
+  expect(detailsToggle().getAttribute("aria-expanded")).toBe("true");
   expect(dialog()!.querySelector("tbody th")?.textContent).toBe("Tighten the intro");
+  expect([...dialog()!.querySelectorAll("tbody td")].map(el => el.textContent)).toEqual(["12K", price]);
   if (process.platform === "darwin") {
     const { checkUsageLayout } = await import("../../test/usageLayout");
     checkUsageLayout(dialog()!.outerHTML);
@@ -5706,18 +5715,20 @@ it("keeps project usage one icon wide after editing and updates the open breakdo
     type: "task.usage", projectId: PRJ, taskId: done.id, usage: { ...usage, inputTokens: 11000, totalTokens: 13000, estimatedApiCostUsd: null },
   }));
   expect(button.title).toBe("Project usage\n13K tokens\nCost unavailable");
-  expect(dialog()!.querySelector("dd")?.textContent).toBe((13000).toLocaleString());
-  expect(dialog()!.textContent).toContain("Unavailable");
+  expect([...dialog()!.querySelectorAll("dd")].map(el => el.textContent)).toEqual(["13K", "42s"]);
+  expect(dialog()!.querySelector(".project-usage-meta")?.textContent).toBe("0% cached · cost unavailable");
+  expect([...dialog()!.querySelectorAll("tbody td")].map(el => el.textContent)).toEqual(["13K"]);
+  expect(dialog()!.textContent).not.toContain("Unavailable");
   await act(async () => useProjectStore.setState(state => ({ current: { ...state.current!, taskUsageStatus: "error" } })));
   expect(button.title).toBe("Project usage\nHistory unavailable");
   expect(dialog()!.textContent).toContain("These figures may be incomplete.");
-  expect(dialog()!.textContent).not.toContain("Total tokens");
+  expect([...dialog()!.querySelectorAll("dt")].map(el => el.textContent)).toContain("reported tokens");
   await act(async () => { dialog()!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); });
   expect(dialog()).toBeNull();
   expect(document.activeElement).toBe(button);
 });
 
-it("shows cache hit rates, expands other usage categories, and opens a request's thread on click", async () => {
+it("limits initial request rows, collapses background categories, keeps per-row hints, and opens a request's thread on click", async () => {
   const first = Task.parse({
     id: "task_u_first", projectId: PRJ, kind: "edit", agent: "claude", instruction: "Tighten the intro",
     state: "done", createdBy: { type: "human", name: "Editor" }, createdAt: "2026-12-17T10:00:00.000Z",
@@ -5733,6 +5744,11 @@ it("shows cache hit rates, expands other usage categories, and opens a request's
     context: { branch: "Short" }, state: "done", createdBy: { type: "human", name: "Editor" },
     createdAt: "2026-12-17T10:02:00.000Z", startedAt: "2026-12-17T10:02:01.000Z", finishedAt: "2026-12-17T10:03:00.000Z", summary: "Cut.",
   });
+  const extraTasks = [1, 2, 3, 4].map(n => Task.parse({
+    id: `task_u_extra_${n}`, projectId: PRJ, kind: "edit", agent: "claude", instruction: `Older edit ${n}`,
+    state: "done", createdBy: { type: "human", name: "Editor" }, createdAt: `2026-12-17T09:0${n}:00.000Z`,
+    startedAt: `2026-12-17T09:0${n}:01.000Z`, finishedAt: `2026-12-17T09:0${n}:10.000Z`, summary: "Done.",
+  }));
   const rec = (inputTokens: number, cacheReadTokens: number, cacheWriteTokens: number, outputTokens: number, extra: Record<string, unknown> = {}) => ({
     runs: 1, inputTokens, cacheReadTokens, cacheWriteTokens, outputTokens, reasoningTokens: 0,
     totalTokens: inputTokens + cacheReadTokens + cacheWriteTokens + outputTokens,
@@ -5748,31 +5764,52 @@ it("shows cache hit rates, expands other usage categories, and opens a request's
     current: {
       ...data,
       branches: [{ name: "main", head: data.project.head }, { name: "Short", head: data.project.head }],
-      tasks: [first, second, otherMix], changes: [], notes: [],
+      tasks: [first, second, otherMix, ...extraTasks], changes: [], notes: [],
       taskUsage: {
-        [first.id]: rec(100, 800, 100, 50), // 80%
-        [second.id]: rec(0, 0, 0, 20), // —
-        [otherMix.id]: rec(200, 800, 0, 10), // 80%
-        hear_1: rec(200, 1800, 0, 10, { category: "hearing", runs: 4 }), // 90%
-        rev_1: rec(500, 500, 0, 10, { category: "final_review", runs: 1 }), // 50%
+        [first.id]: rec(100, 800, 100, 50, { estimatedApiCostUsd: 1.25 }), // 80%
+        [second.id]: rec(0, 0, 0, 20, { estimatedApiCostUsd: null }), // —
+        [otherMix.id]: rec(200, 800, 0, 10, { estimatedApiCostUsd: null }), // 80%
+        ...Object.fromEntries(extraTasks.map(t => [t.id, rec(100, 900, 0, 10, { estimatedApiCostUsd: null })])),
+        hear_1: rec(200, 1800, 0, 10, { category: "hearing", runs: 4, estimatedApiCostUsd: null }), // 90%
+        rev_1: rec(500, 500, 0, 10, { category: "final_review", runs: 1, estimatedApiCostUsd: null }), // 50%
       },
     },
   });
   await show();
   const button = container.querySelector<HTMLButtonElement>('.simple-tools button[aria-label="Project usage"]')!;
   const dialog = () => container.querySelector<HTMLElement>('[role="dialog"][aria-label="Project usage"]');
-  await click(button);
-  // Overall cache hit: (800 + 0 + 800 + 1800 + 500) / (1000 + 0 + 1000 + 2000 + 1000) = 3900 / 5000 = 78%
-  expect([...dialog()!.querySelectorAll("dd")][2]?.textContent).toBe("78%");
-  const rows = [...dialog()!.querySelectorAll("tbody tr")];
-  expect(rows.map(r => r.querySelectorAll("td")[1]?.textContent)).toEqual(["—", "80%", "80%", "77%", "90%", "50%"]);
+  const openDetails = async () => {
+    await click(button);
+    await click(dialog()!.querySelector<HTMLButtonElement>(".project-usage-footer")!);
+  };
+  await openDetails();
+  // Overall cache hit: (800 + 0 + 800 + 4*900 + 1800 + 500) / (1000 + 0 + 1000 + 4*1000 + 2000 + 1000) = 7500 / 9000 = 83%
+  expect(dialog()!.querySelector(".project-usage-meta")?.textContent).toBe("83% cached · cost unavailable");
+  // Only the 5 most recent requests show initially; Show all reveals the rest.
+  const requestRows = () => [...dialog()!.querySelectorAll('table[aria-label="Usage by request"] tbody tr')];
+  expect(requestRows()).toHaveLength(5);
+  const more = dialog()!.querySelector<HTMLButtonElement>(".project-usage-more")!;
+  expect(more.textContent).toBe("Show all 7");
+  await click(more);
+  expect(requestRows()).toHaveLength(7);
+  expect(more.textContent).toBe("Show fewer");
+  // Cost column is hidden while any price is missing, but individual priced rows retain their price on hover.
+  const firstRowCell = requestRows()[2]!.querySelector("td")!;
+  const priced = (1.25).toLocaleString(undefined, { style: "currency", currency: "USD" });
+  expect(firstRowCell.title).toContain(`${(1050).toLocaleString()} tokens`);
+  expect(firstRowCell.title).toContain("80% cached");
+  expect(firstRowCell.title).toContain(`${priced} est.`);
+  expect(requestRows()[0]!.querySelectorAll("td")).toHaveLength(1);
+  // Background starts collapsed and expands on click.
   const toggle = dialog()!.querySelector<HTMLButtonElement>(".project-usage-toggle")!;
+  expect(toggle.textContent).toContain("Background");
+  expect(toggle.getAttribute("aria-expanded")).toBe("false");
+  expect(dialog()!.querySelectorAll(".project-usage-sub")).toHaveLength(0);
+  await click(toggle);
   expect(toggle.getAttribute("aria-expanded")).toBe("true");
   expect(dialog()!.querySelectorAll(".project-usage-sub")).toHaveLength(2);
   expect(dialog()!.querySelector(".project-usage-sub .project-usage-count")?.textContent).toBe("4");
-  await click(toggle);
-  expect(toggle.getAttribute("aria-expanded")).toBe("false");
-  expect(dialog()!.querySelectorAll(".project-usage-sub")).toHaveLength(0);
+  expect(dialog()!.querySelector<HTMLTableCellElement>(".project-usage-sub td")?.title).toContain("90% cached");
 
   // Clicking a request closes Project usage, opens its thread, and clicking it again keeps the thread open.
   const repairLink = [...dialog()!.querySelectorAll<HTMLButtonElement>(".project-usage-link")]
@@ -5783,14 +5820,14 @@ it("shows cache hit rates, expands other usage categories, and opens a request's
   expect(panel()?.hidden).toBe(false);
   expect(panel()?.querySelector("h2")).toBeNull();
   expect(panel()?.querySelector(".conversation-turn:not([hidden]) .unit-bubble")?.textContent).toContain("Tighten the intro");
-  await click(button);
+  await openDetails();
   const repairLinkAgain = [...dialog()!.querySelectorAll<HTMLButtonElement>(".project-usage-link")]
     .find(el => el.textContent === "Fix problems found in final review")!;
   await click(repairLinkAgain);
   expect(panel()?.hidden).toBe(false);
 
   // Clicking a request on another mix switches to that mix and opens its thread.
-  await click(button);
+  await openDetails();
   const shortLink = [...dialog()!.querySelectorAll<HTMLButtonElement>(".project-usage-link")]
     .find(el => el.textContent === "Cut vertical clip")!;
   expect(shortLink.title).toContain("Short");
@@ -5800,13 +5837,13 @@ it("shows cache hit rates, expands other usage categories, and opens a request's
   expect(panel()?.querySelector("h2")).toBeNull();
   expect(panel()?.querySelector(".conversation-turn:not([hidden]) .unit-bubble")?.textContent).toContain("Cut vertical clip");
 
-  // Without category metadata (e.g. an older linked computer), Other usage stays a plain row with no toggle.
+  // Without category metadata (e.g. an older linked computer), Background stays a plain row with no toggle.
   await act(async () => useProjectStore.setState(s => ({
     current: { ...s.current!, taskUsage: { [first.id]: rec(100, 100, 0, 10), legacy_bg: rec(50, 50, 0, 5) } },
   })));
-  await click(button);
+  await openDetails();
   expect(dialog()!.querySelector(".project-usage-toggle")).toBeNull();
-  expect(dialog()!.textContent).toContain("Other usage");
+  expect(dialog()!.textContent).toContain("Background");
   } finally {
     useProjectStore.setState({ switchBranch: origSwitch });
   }

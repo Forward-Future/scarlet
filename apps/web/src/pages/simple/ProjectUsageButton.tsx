@@ -3,15 +3,29 @@ import { useShallow } from "zustand/react/shallow";
 import { isProjectEditTask } from "@scarlet/shared";
 import { versionDisplayName } from "../../components/shell/VersionSwitcher";
 import { Icon } from "../../components/ui/primitives";
-import { cacheHitDescription, formatCacheHitRate, formatEstimatedCost, plural, tokenBreakdown, tokenLabel } from "../../lib/format";
-import { projectUsage, projectUsageTotals, type RequestUsage } from "../../lib/projectUsage";
+import { cacheHitDescription, formatCacheHitRate, formatEstimatedCost, plural, tokenBreakdown, tokenCount, tokenLabel } from "../../lib/format";
+import { projectUsage, projectUsageTotals, type RequestUsage, type UsageSummary } from "../../lib/projectUsage";
 import { isWorkingTask, workTimeLabel } from "../../lib/taskRun";
 import { usePopoverDismiss } from "../../lib/uiHooks";
 import { useProjectStore } from "../../stores/project";
 
 type OpenRequest = (requestId: string, branch: string) => boolean | void;
 
+const PREVIEW_REQUESTS = 5;
 const OTHER_HINT = "Background checks and helpers outside your chat requests.";
+const UNPRICED_HINT = "Some reported tokens have no listed price, so total cost is unavailable.";
+const RATES_HINT = "Estimated at standard API rates. Your bill may differ.";
+
+function metricsHint(usage: UsageSummary & { runs?: number }) {
+  const cache = formatCacheHitRate(usage);
+  const cost = usage.estimatedApiCostUsd != null ? `${formatEstimatedCost(usage.estimatedApiCostUsd)} est.` : "no price listed";
+  return [
+    `${usage.totalTokens.toLocaleString()} tokens`,
+    cache !== "—" ? `${cache} cached` : "",
+    cost,
+    tokenBreakdown(usage),
+  ].filter(Boolean).join(" · ");
+}
 
 export function ProjectUsageButton({ onOpenRequest }: { onOpenRequest?: OpenRequest } = {}) {
   const [open, setOpen] = useState(false);
@@ -41,11 +55,12 @@ export function ProjectUsageButton({ onOpenRequest }: { onOpenRequest?: OpenRequ
 /** Only the open panel follows the clock and builds the request list. */
 function ProjectUsagePanel({ id, onClose, onOpenRequest }: { id: string; onClose: () => void; onOpenRequest?: OpenRequest }) {
   const panel = useRef<HTMLDivElement>(null);
-  const list = useRef<HTMLDivElement>(null);
-  const [otherOpen, setOtherOpen] = useState(true);
+  const detailsId = useId();
+  const [detailsOpen, setDetailsOpen] = useState(false);
+  const [showAll, setShowAll] = useState(false);
+  const [otherOpen, setOtherOpen] = useState(false);
   useLayoutEffect(() => {
-    const target = list.current && list.current.scrollHeight > list.current.clientHeight ? list.current : panel.current;
-    target?.focus({ preventScroll: true });
+    panel.current?.focus({ preventScroll: true });
   }, []);
   const data = useProjectStore(useShallow(({ current }) => current && ({
     tasks: current.tasks, handOffs: current.handOffs, taskUsage: current.taskUsage, taskEvents: current.taskEvents,
@@ -60,90 +75,113 @@ function ProjectUsagePanel({ id, onClose, onOpenRequest }: { id: string; onClose
   }, [running]);
   const usage = data && data.status !== "loading" && data.taskUsage ? projectUsage(data, Date.now()) : undefined;
   const incomplete = data?.status === "error";
+  const priced = usage?.estimatedApiCostUsd != null;
+  const hasDetails = !!usage && (usage.requests.length > 0 || !!usage.other);
+  const cacheRate = usage ? formatCacheHitRate(usage) : "—";
+  const hasCache = cacheRate !== "—";
   const activeBranch = data?.activeBranch ?? "main";
   const canOpen = (row: RequestUsage) => !!onOpenRequest && (
     row.branch === activeBranch || row.branch === "main" || !data?.branches || data.branches.some(b => b.name === row.branch)
   );
-  return <div id={id} ref={panel} className="project-usage" role="dialog" aria-label="Project usage"
+  const visibleRequests = usage && !showAll ? usage.requests.slice(0, PREVIEW_REQUESTS) : usage?.requests ?? [];
+  const panelClass = `project-usage${detailsOpen && hasDetails ? " is-expanded" : ""}${priced ? " is-priced" : ""}`;
+
+  return <div id={id} ref={panel} className={panelClass} role="dialog" aria-label="Project usage"
     tabIndex={-1} data-escape-owner data-log-private>
     <div className="project-usage-title">
       <h2>Project usage</h2>
-      {!!usage?.requests.length && <span>{plural(usage.requests.length, "request")}</span>}
     </div>
     {incomplete && <p className="mt-3">Couldn’t load usage history.{usage?.totalTokens ? " These figures may be incomplete." : ""}</p>}
     {!usage?.totalTokens ? !incomplete && <p className="mt-3">{usage ? "No tokens reported yet." : "Loading usage…"}</p> : <>
-      <dl>
-        <div>
-          <dt>{incomplete ? "Reported tokens" : "Total tokens"}</dt>
-          <dd title={tokenBreakdown(usage)}>{usage.totalTokens.toLocaleString()}</dd>
+      <dl className={priced ? "is-three" : undefined}>
+        {priced && <div title={RATES_HINT}>
+          <dt>est. cost</dt>
+          <dd>{formatEstimatedCost(usage.estimatedApiCostUsd)}</dd>
+        </div>}
+        <div title={`${usage.totalTokens.toLocaleString()} tokens · ${tokenBreakdown(usage)}`}>
+          <dt>{incomplete ? "reported tokens" : "tokens"}</dt>
+          <dd>{tokenCount(usage.totalTokens)}</dd>
         </div>
         <div>
-          <dt>Active time</dt>
+          <dt>active time</dt>
           <dd>{usage.activeMs == null ? "—" : workTimeLabel(usage.activeMs, !!running)}</dd>
         </div>
-        <div>
-          <dt>Cache hit rate</dt>
-          <dd title={cacheHitDescription(usage)}>{formatCacheHitRate(usage)}</dd>
-        </div>
-        <div>
-          <dt>Estimated cost</dt>
-          <dd>{formatEstimatedCost(usage.estimatedApiCostUsd)}</dd>
-        </div>
       </dl>
-      <div className="project-usage-requests" ref={list} tabIndex={0} role="region" aria-label="Request history">
-        <table aria-label="Usage by request">
-          <thead><tr><th>Request</th><th>Tokens</th><th>Cache</th><th>Est. cost</th></tr></thead>
-          <tbody>
-            {usage.requests.map(row => {
-              const label = row.label || "Untitled request";
-              const title = row.branch !== activeBranch ? `${label} · ${versionDisplayName(row.branch)}` : label;
-              return <tr key={row.id}>
-                <th scope="row">
-                  {canOpen(row)
-                    ? <button type="button" className="project-usage-link" title={title}
-                        onClick={() => { if (onOpenRequest!(row.id, row.branch) !== false) onClose(); }}>
-                        {label}
-                      </button>
-                    : <span title={title}>{label}</span>}
-                </th>
-                <td title={tokenBreakdown(row)}>{row.totalTokens.toLocaleString()}</td>
-                <td title={cacheHitDescription(row)}>{formatCacheHitRate(row)}</td>
-                <td>{formatEstimatedCost(row.estimatedApiCostUsd)}</td>
-              </tr>;
-            })}
-            {usage.other && <>
-              <tr className="project-usage-other">
-                <th scope="row">
-                  {usage.other.items.length > 0
-                    ? <button type="button" className="project-usage-toggle" aria-expanded={otherOpen}
-                        title={OTHER_HINT} onClick={() => setOtherOpen(shown => !shown)}>
-                        <Icon name="chevron" size={11} />
-                        <span>Other usage</span>
-                      </button>
-                    : <span title={OTHER_HINT}>Other usage</span>}
-                </th>
-                <td title={tokenBreakdown(usage.other)}>{usage.other.totalTokens.toLocaleString()}</td>
-                <td title={cacheHitDescription(usage.other)}>{formatCacheHitRate(usage.other)}</td>
-                <td>{formatEstimatedCost(usage.other.estimatedApiCostUsd)}</td>
-              </tr>
-              {otherOpen && usage.other.items.map(item => <tr key={item.key} className="project-usage-sub">
-                <th scope="row" title={`${item.label} — ${item.description}${item.runs > 1 ? ` (${plural(item.runs, "run")})` : ""}`}>
-                  <span className="project-usage-sub-label">
-                    <span>{item.label}</span>
-                    {item.runs > 1 && <span className="project-usage-count" aria-label={plural(item.runs, "run")}>{item.runs}</span>}
-                  </span>
-                </th>
-                <td title={tokenBreakdown({ ...item, runs: item.runs })}>{item.totalTokens.toLocaleString()}</td>
-                <td title={cacheHitDescription(item)}>{formatCacheHitRate(item)}</td>
-                <td>{formatEstimatedCost(item.estimatedApiCostUsd)}</td>
-              </tr>)}
-            </>}
-          </tbody>
-        </table>
-        <p className="project-usage-note">{usage.estimatedApiCostUsd == null
-          ? "Some reported tokens have no price, so the total cost is unavailable."
-          : "Estimated at standard API rates. Your bill may differ."}</p>
-      </div>
+      {(hasCache || !priced) && <p className="project-usage-meta">
+        {hasCache && <span title={cacheHitDescription(usage)}>{cacheRate} cached</span>}
+        {hasCache && !priced && <span aria-hidden="true"> · </span>}
+        {!priced && <span title={UNPRICED_HINT}>cost unavailable</span>}
+      </p>}
+      {hasDetails && <>
+        {detailsOpen && <div id={detailsId} className="project-usage-requests" tabIndex={0} role="region" aria-label="Request history">
+          {visibleRequests.length > 0 && <>
+            <table aria-label="Usage by request">
+              <tbody>
+                {visibleRequests.map(row => {
+                  const label = row.label || "Untitled request";
+                  const linkTitle = row.branch !== activeBranch ? `${label} · ${versionDisplayName(row.branch)}` : label;
+                  const hint = metricsHint(row);
+                  return <tr key={row.id}>
+                    <th scope="row">
+                      {canOpen(row)
+                        ? <button type="button" className="project-usage-link" title={linkTitle}
+                            onClick={() => { if (onOpenRequest!(row.id, row.branch) !== false) onClose(); }}>
+                            {label}
+                          </button>
+                        : <span title={linkTitle}>{label}</span>}
+                    </th>
+                    <td className={priced ? "is-dim" : undefined} title={hint}>{tokenCount(row.totalTokens)}</td>
+                    {priced && <td className="project-usage-cost" title={hint}>{formatEstimatedCost(row.estimatedApiCostUsd)}</td>}
+                  </tr>;
+                })}
+              </tbody>
+            </table>
+            {usage.requests.length > PREVIEW_REQUESTS && <button type="button" className="project-usage-more"
+              onClick={() => setShowAll(all => !all)}>
+              {showAll ? "Show fewer" : `Show all ${usage.requests.length}`}
+            </button>}
+          </>}
+          {usage.other && <div className={visibleRequests.length > 0 ? "project-usage-other-wrap" : undefined}>
+            <table aria-label="Background usage">
+              <tbody>
+                <tr className="project-usage-other">
+                  <th scope="row">
+                    {usage.other.items.length > 0
+                      ? <button type="button" className="project-usage-toggle" aria-expanded={otherOpen}
+                          title={OTHER_HINT} onClick={() => setOtherOpen(shown => !shown)}>
+                          <Icon name="chevron" size={11} />
+                          <span>Background</span>
+                        </button>
+                      : <span title={OTHER_HINT}>Background</span>}
+                  </th>
+                  <td title={metricsHint(usage.other)}>{tokenCount(usage.other.totalTokens)}</td>
+                  {priced && <td className="project-usage-cost" title={metricsHint(usage.other)}>{formatEstimatedCost(usage.other.estimatedApiCostUsd)}</td>}
+                </tr>
+                {otherOpen && usage.other.items.map(item => {
+                  const hint = metricsHint({ ...item, runs: item.runs });
+                  return <tr key={item.key} className="project-usage-sub">
+                    <th scope="row" title={`${item.label} — ${item.description}${item.runs > 1 ? ` (${plural(item.runs, "run")})` : ""}`}>
+                      <span className="project-usage-sub-label">
+                        <span>{item.label}</span>
+                        {item.runs > 1 && <span className="project-usage-count" aria-label={plural(item.runs, "run")}>{item.runs}</span>}
+                      </span>
+                    </th>
+                    <td title={hint}>{tokenCount(item.totalTokens)}</td>
+                    {priced && <td className="project-usage-cost" title={hint}>{formatEstimatedCost(item.estimatedApiCostUsd)}</td>}
+                  </tr>;
+                })}
+              </tbody>
+            </table>
+          </div>}
+        </div>}
+        <div className="project-usage-footer-wrap">
+          <button type="button" className="project-usage-footer" aria-expanded={detailsOpen}
+            aria-controls={detailsOpen ? detailsId : undefined} onClick={() => setDetailsOpen(shown => !shown)}>
+            <span>{detailsOpen ? "Hide details" : "Show details"}</span>
+            <Icon name="chevron" size={12} />
+          </button>
+        </div>
+      </>}
     </>}
   </div>;
 }
