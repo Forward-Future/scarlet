@@ -23,7 +23,7 @@ import { recoveryInstruction, savedChanges } from "./taskRecap.js";
 import { claimInputs } from "./taskQueue.js";
 import { latestAttempt } from "./changes/common.js";
 import { assertSelectedModelsAvailable, hostsWithOnline } from "./modelValidation.js";
-import { appendTaskEvent, cancelTask, completeTask, createTask, dropOrphanedChecks, dropWaitingLooks, FINISHED_TASK, hasTranscript, PROJECT_EDIT_KINDS, recordWorkThrough, returnRulesLeftWithQuestions, saveTask, settleHandOffs } from "./tasks.js";
+import { appendTaskEvent, cancelTask, completeTask, createTask, dropOrphanedChecks, dropHandOffs, dropWaitingLooks, FINISHED_TASK, hasTranscript, moveHandOffs, PROJECT_EDIT_KINDS, recordWorkThrough, returnRulesLeftWithQuestions, saveTask, settleHandOffs } from "./tasks.js";
 
 /** A run that keeps losing its worker stops carrying on by itself after this many attempts, and waits for the editor. */
 const LOST_WORKER_ATTEMPTS = 3;
@@ -77,11 +77,11 @@ function schedulePendingTaskWakeups(ctx: Ctx): void {
   }
 }
 
-/** Whether a hand-off's parent request is still active so an interrupted or dropped hand-off can resume automatically. */
+/** Whether a hand-off's parent request is still active, or about to carry on, so an interrupted or dropped hand-off can resume automatically. */
 function handOffParentActive(ctx: Ctx, task: Task): boolean {
   if (task.kind !== "hand_off" || !task.context.checksTaskId) return false;
   const parent = ctx.repos.tasks.get(task.context.checksTaskId);
-  return !!parent && (parent.state === "claimed" || parent.state === "running");
+  return !!parent && !FINISHED_TASK.has(parent.state);
 }
 
 const AUTO_RETRY_DROP_KINDS: ReadonlySet<Task["kind"]> = new Set([
@@ -158,7 +158,7 @@ function runChoiceOverride(choice: RunChoice) {
  */
 function reconcileTask(ctx: Ctx, task: Task, unstarted: boolean, quit: boolean, lastSeen?: string | null): Task {
   let saved = settleTask(ctx, task, unstarted, quit, lastSeen);
-  if (FINISHED_TASK.has(saved.state)) dropWaitingLooks(ctx, saved);
+  if (FINISHED_TASK.has(saved.state)) dropWaitingLooks(ctx, saved, { keepHandOffs: true });
   const attempts = runAttempts(task.projectId, runRoot(task));
   // Only the attempts that lost their worker count (`settleTask` marks them). A pass that came through three quits, or
   // that the editor resumed by hand, still carries on by itself the first time its worker goes missing.
@@ -170,12 +170,13 @@ function reconcileTask(ctx: Ctx, task: Task, unstarted: boolean, quit: boolean, 
   if (again && saved.state === "failed" && saved.interrupted && (resumableHandOff || (saved.kind !== "transcribe" && saved.kind !== "learning_check" && saved.kind !== "area_check" && saved.kind !== "listen_check" && saved.kind !== "image_generate" && saved.kind !== "instruction_check" && saved.kind !== "watch_review_check" && saved.kind !== "layer_check" && saved.kind !== "layout_check" && saved.kind !== "batch_summary" && saved.kind !== "hand_off"))) {
     try {
       // All of the next attempt or none of it: one left half made would run beside a run that still offers Resume.
-      ctx.db.savepoint(() => resumeTask(ctx, saved, {}));
+      ctx.db.savepoint(() => moveHandOffs(ctx, saved, resumeTask(ctx, saved, {})));
       carriesOn = true;
     } catch (err) {
       ctx.log(`[task] ${task.id} couldn’t resume by itself: ${errorMessage(err)}`);
     }
   }
+  if (!carriesOn && FINISHED_TASK.has(saved.state)) dropHandOffs(ctx, saved);
   // A learning check reads one message and edits nothing, so one cut short by a quit starts again as it first did,
   // unless it had already offered its rule. Otherwise a rule said just before quitting would never reach Learnings.
   // One that lost its worker isn't: the next message is read anyway.
@@ -239,9 +240,10 @@ export function finishRun(ctx: Ctx, task: Task, body: CompleteTaskRequest, prepa
           if (settled.state === "done") skillEditEnded(ctx, settled);
           return settled;
         }
-        dropWaitingLooks(ctx, settled);
+        dropWaitingLooks(ctx, settled, { keepHandOffs: true });
         // The same conversation would be refused again: the next attempt starts its own, from what this one saved.
         const next = resumeTask(ctx, saveTask(ctx, { ...settled, ...(afresh ? { session: undefined } : !stalled && { connectionLost: true }), error: body.error }), {});
+        moveHandOffs(ctx, settled, next);
         const retryAfter = new Date(Date.now() + wait).toISOString();
         saveTask(ctx, { ...next, retryAfter, reconnects: drops + 1 });
         ctx.db.afterCommit(() => scheduleTaskWakeup(ctx, next.id, next.projectId, retryAfter));
@@ -655,8 +657,9 @@ function resumeTask(ctx: Ctx, task: Task, opts: { choice?: RunChoice; afterProje
   // line that way (`settleClosingChecks`).
   const audit = task.repeatAudit && (byEditor ? { ...task.repeatAudit, returns: 0, totalReturns: undefined, queuedAt: undefined, failed: undefined } : task.repeatAudit);
   // A request the editor started ahead of their calls was at work: it isn't put behind those calls again.
-  if (task.startsBeforeCalls || audit || task.reply) {
-    retry = saveTask(ctx, { ...retry, startsBeforeCalls: task.startsBeforeCalls, repeatAudit: audit, reply: task.reply });
+  // Its hand-offs ended and it stopped before its model could hear so.
+  if (task.startsBeforeCalls || audit || task.reply || task.endedHandOffs) {
+    retry = saveTask(ctx, { ...retry, startsBeforeCalls: task.startsBeforeCalls, repeatAudit: audit, reply: task.reply, endedHandOffs: task.endedHandOffs });
   }
   const proposal = task.kind === "revise" && task.context.changeId && ctx.repos.changes.get(task.context.changeId);
   // The revision begins again on the proposal it names while that one stands. A pass a later revision has replaced stays

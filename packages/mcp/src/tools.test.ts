@@ -2996,7 +2996,7 @@ describe("hand_off", () => {
       expect(listed?.description).toContain("In your updates and closing words, speak of the handed-off work as yours and don't name the model");
       expect(listed?.description).not.toContain("what each model did");
       expect(textOf(await ok(c, "hand_off", { type: "Motion graphics", brief: "Lower third for Ana from 5 s to 9 s" })))
-        .toBe("gemini-3-pro is still working on it (handoffId hand-task). Carry on with the rest of the request, then call hand_off again with this handoffId for what it saved.");
+        .toBe("gemini-3-pro is still working on it (handoffId hand-task). Carry on with the rest of the request. When nothing is left to do but wait for one, end your turn: Scarlet wakes you here once when it has ended, so don't ask after it.");
       expect(sent("/projects/prj_test/hand-off")[0]!.body).toEqual({ taskId: "edit-task", type: "Motion graphics", brief: "Lower third for Ana from 5 s to 9 s" });
       answer = { state: "done", handoffId: "hand-task", summary: "Saved chg_1.", changeIds: ["chg_1"], by: { agent: "gemini", model: "gemini-3-pro" } };
       const done = JSON.parse(textOf(await ok(c, "hand_off", { handoffId: "hand-task" }))) as { by: string; saved: string[]; said: string; next?: string };
@@ -3005,6 +3005,22 @@ describe("hand_off", () => {
       const told = mock.requests.filter(r => r.path.endsWith("/tasks/edit-task/events") && (r.body as { text?: string }).text?.startsWith("Handed"));
       expect(told.map(r => (r.body as { text: string }).text)).toEqual(["Handed motion graphics to gemini-3-pro."]);
     } finally { await c.close(); }
+  });
+  it("returns at once where the harness carries on in its session, and waits elsewhere, which asks again", async () => {
+    mock.state.extra = (req, res) => req.path === "/projects/prj_test/hand-off"
+      ? reply(res, { state: "working", handoffId: "hand-task", by: { agent: "gemini", model: "gemini-3-pro" } }) : false;
+    const wait = vi.spyOn(ScarletClient.prototype, "handOff");
+    const [wakes, asks] = [await connect({ taskId: edit.id, task: edit, taskModels: offers }), await connect({ taskId: edit.id, task: edit, taskModels: offers, agent: "sample-agent" })];
+    try {
+      const described = async (c: Client) => (await c.listTools()).tools.find(t => t.name === "hand_off")?.description;
+      expect(await described(wakes)).toContain("Scarlet wakes you here once when it has ended");
+      expect(await described(asks)).toContain("While one is still working, call again with its handoffId.");
+      for (const c of [wakes, asks]) await ok(c, "hand_off", { type: "Motion graphics", brief: "Lower third for Ana" });
+      await ok(wakes, "hand_off", { handoffId: "hand-task" });
+      const waits = wait.mock.calls.map(args => args[2]);
+      expect(waits[0]).toBe(0);
+      expect(Math.min(waits[1]!, waits[2]!)).toBeGreaterThanOrEqual(10);
+    } finally { wait.mockRestore(); await wakes.close(); await asks.close(); }
   });
   it("doesn't say the work was handed over again when a resumed run asks after a hand-off it already started", async () => {
     mock.state.extra = (req, res) => req.path === "/projects/prj_test/hand-off"

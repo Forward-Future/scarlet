@@ -4,8 +4,8 @@ import { mergeRanges, type Change, type Project, type TimeRange } from "@scarlet
 import type { Ctx } from "../context.js";
 import { prepareCutReview } from "./changes.js";
 import { requestInstruction } from "./editConversation.js";
-import { runAttempts } from "./runAttempts.js";
-import { hasTranscript } from "./tasks.js";
+import { runAttemptIds, runAttempts, runRoot } from "./runAttempts.js";
+import { FINISHED_TASK, hasTranscript } from "./tasks.js";
 import { CONVERSATION_FULL, taskFailureReason } from "../telemetry/failureReason.js";
 
 /** The change row can be durable even if its id hasn't yet been copied onto the task. */
@@ -98,7 +98,31 @@ function sessionLacks(ctx: Ctx, attempts: Task[]): string[] {
     const state = c.state === "rejected" && c.replacedBy ? `replaced by ${c.replacedBy}, which holds its cuts now; the editor made no decision on it` : c.state;
     lines.push(`Saved change ${c.id} [${state}], version ${c.appliedVersion ?? c.toVersion}: ${c.description}${unchecked(ctx, c)}`);
   }
+  lines.push(...handOffsUnderWay(ctx, attempts));
   return lines;
+}
+
+const named = (run: Task) => `${run.context.handOff?.name ?? "the work"} (handoffId ${run.id})`;
+
+/** The hand-offs still at work for a run as its next attempt starts, and those that ended after the last one stopped. */
+function handOffsUnderWay(ctx: Ctx, attempts: Task[]): string[] {
+  const ids = runAttemptIds(attempts[0]!.projectId, runRoot(attempts[0]!));
+  const stopped = attempts.at(-1)!.finishedAt;
+  const runs = ctx.repos.tasks.select(`project_id = ? AND kind = 'hand_off' AND json_extract(json, '$.context.checksTaskId') IN (${ids.sql})`,
+    [attempts[0]!.projectId, ...ids.params], "created_at, rowid").filter(run => !run.retryTaskId);
+  const working = runs.filter(run => !FINISHED_TASK.has(run.state));
+  const ended = runs.filter(run => FINISHED_TASK.has(run.state) && stopped && run.finishedAt && run.finishedAt > stopped);
+  return [
+    ...(working.length ? [`Still at work on what you handed off: ${working.map(named).join(", ")}. Don't start it again.`] : []),
+    ...(ended.length ? [`Ended since: ${ended.map(named).join(", ")}. Call \`hand_off\` with the handoffId for what it saved and said.`] : []),
+  ];
+}
+
+/** What a request's model hears once the work it handed off, and stopped to wait for, has ended. */
+export function endedHandOffsInstruction(ctx: Ctx, ids: string[]): string {
+  const runs = ids.flatMap(id => ctx.repos.tasks.get(id) ?? []);
+  return `The work you handed off has ended: ${runs.map(named).join(", ")}. Call \`hand_off\` with ${runs.length > 1 ? "each" : "that"} handoffId for what it saved and said, ` +
+    "read the timeline again, and do what is left of this request.";
 }
 
 /** Structured recap of work already done across `attempts` (progress notes, plan, scanned ranges, refused saves, saved changes). */

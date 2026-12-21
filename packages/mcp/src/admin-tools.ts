@@ -6,6 +6,7 @@ import {
   ClarifyLearningRequest,
   DEFAULT_RESULT_CHARS,
   guidesFor,
+  harnessResumes,
   isProjectEditTask,
   keepEndings,
   NarrationOptions,
@@ -457,16 +458,21 @@ export function registerExportAndTaskTools(deps: ExportAndTaskToolsDeps) {
   if (offers.length && task && taskId && isProjectEditTask(task)) {
     const nameOf = modelDisplayName;
     const told = new Set<string>();
+    // A run whose harness carries on in its own session is woken when the work ends (`settleHandOffs` in the engine).
+    const resumes = harnessResumes(agent);
+    const wait = resumes
+      ? "When nothing is left to do but wait for one, end your turn: Scarlet wakes you here once when it has ended, so don't ask after it."
+      : "While one is still working, call again with its handoffId.";
     tool(
       "hand_off",
       "Hand a piece of this request to the model the editor chose for that kind of work in Settings (listed in the prompt under Work the editor gives to other models). " +
-        "When part of the request is one of those kinds, don't do that part yourself: hand it off, by the kind's name, with a brief that says exactly what to make or change, where on the timeline (in seconds), and what it needs from the editor's words or from your own work so far. The model is given the editor's style and skills itself: say what each piece shows and where, and leave its look to the style rather than naming a layout of your own. That model works on this project with Scarlet's tools and saves its edits into this request, and you hear back what it saved and said. It can't ask the editor anything. A hand-off takes minutes, a long one most of an hour, and works beside you: several can run in parallel, and one can start as soon as what it builds on is saved. Pictures need the words in place and nothing more, so they can be made while you do the sound, the listening and the last small joins: what is laid over a line moves with it when you cut or shift something before it, and your saves and theirs merge. While one is still working, call again with its handoffId. Its edits change the timeline, so read it again before your next save. Do the rest of the request yourself. In your updates and closing words, speak of the handed-off work as yours and don't name the model: Scarlet already tells the editor where the work went, and each edit's card names the model that made it.",
+        `When part of the request is one of those kinds, don't do that part yourself: hand it off, by the kind's name, with a brief that says exactly what to make or change, where on the timeline (in seconds), and what it needs from the editor's words or from your own work so far. The model is given the editor's style and skills itself: say what each piece shows and where, and leave its look to the style rather than naming a layout of your own. That model works on this project with Scarlet's tools and saves its edits into this request, and you hear back what it saved and said. It can't ask the editor anything. A hand-off takes minutes, a long one most of an hour, and works beside you: several can run in parallel, and one can start as soon as what it builds on is saved. Pictures need the words in place and nothing more, so they can be made while you do the sound, the listening and the last small joins: what is laid over a line moves with it when you cut or shift something before it, and your saves and theirs merge. ${wait} Its edits change the timeline, so read it again before your next save. Do the rest of the request yourself. In your updates and closing words, speak of the handed-off work as yours and don't name the model: Scarlet already tells the editor where the work went, and each edit's card names the model that made it.`,
       { type: z.string().trim().min(1).max(40).optional().describe("The kind of work, by its name in Work the editor gives to other models"),
         brief: z.string().trim().min(1).max(8000).optional().describe("What the model should make or change, where, and what it needs to know"),
         handoffId: z.string().min(1).optional().describe("A hand-off already under way, to wait for it") },
       async ({ type, brief, handoffId }) => {
         if (!handoffId && (!type || !brief)) return text("Give the kind of work and a brief, or the handoffId of a hand-off under way.");
-        const result = await client.handOff(projectId, { taskId, ...(type && { type }), ...(brief && { brief }), ...(handoffId && { handoffId }) }, waitLeft(10, 240));
+        const result = await client.handOff(projectId, { taskId, ...(type && { type }), ...(brief && { brief }), ...(handoffId && { handoffId }) }, resumes && !handoffId ? 0 : waitLeft(10, 240));
         if (result.state === "unavailable") return { content: [{ type: "text" as const, text: result.reason }], isError: true };
         const by = nameOf(result.by);
         const kind = offers.find(o => o.id === type || o.name.toLowerCase() === type?.toLowerCase())?.name ?? type ?? "the work";
@@ -480,7 +486,7 @@ export function registerExportAndTaskTools(deps: ExportAndTaskToolsDeps) {
           next: result.changeIds.length
             ? "Read the timeline again before your next save: these edits changed it. Apply the editor's check-in preference to `said`. Use `edit_flag` for an unresolved issue that still needs the editor and isn't already flagged."
             : undefined });
-        if (result.state === "working") return text(`${by} is still working on it (handoffId ${result.handoffId}). Carry on with the rest of the request, then call hand_off again with this handoffId for what it saved.`);
+        if (result.state === "working") return text(`${by} is still working on it (handoffId ${result.handoffId}). Carry on with the rest of the request. ${wait}`);
         return text(`${by} couldn't finish it (handoffId ${result.handoffId}): ${result.error} Do the rest of that part yourself, as fully as you asked for it: what it saved is in the video, and the graphics it drew are in the project's media.`);
       },
     );

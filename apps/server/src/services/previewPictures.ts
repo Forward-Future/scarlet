@@ -148,7 +148,10 @@ export async function previewCopyByTime(mediaRoot: string, asset: MediaAsset, mi
       if (proxy.height < minimumHeight || Math.abs(source.width * proxy.height / source.height - proxy.width) > 2) continue;
       const length = (probe: typeof source) => probe.videoDuration ?? probe.duration;
       if (Math.abs(proxy.videoStart - source.videoStart) > frame + 1e-6 || Math.abs(length(proxy) - length(source)) > 2 * frame + 1e-6) continue;
-      if (source.videoFrameCount && proxy.videoFrameCount && Math.abs(source.videoFrameCount - proxy.videoFrameCount) > 2) continue;
+      // A copy that lost pictures would show an earlier one. Extra ones do no harm to a reading by time: the encoder wrote
+      // six more for a 39-minute recording's 135,153, each beside one of its own, and turning that copy down had a save
+      // wait two minutes for the original (2026-12-20).
+      if (source.videoFrameCount && proxy.videoFrameCount && source.videoFrameCount - proxy.videoFrameCount > 2) continue;
       return { file, start: source.videoStart - proxy.videoStart };
     } catch { signal?.throwIfAborted(); }
   }

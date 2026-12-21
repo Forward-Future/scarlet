@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { expect, it } from "vitest";
 import { extractFrame, makeProxy, probeMedia, probeToAssetFields, resolveFfmpeg, runCapture } from "@scarlet/render";
 import { sha256, type MediaAsset } from "@scarlet/timeline";
-import { previewIdentity, previewPictures, previewSound, sourceCheckpointDir } from "./previewPictures.js";
+import { previewCopyByTime, previewIdentity, previewPictures, previewSound, sourceCheckpointDir } from "./previewPictures.js";
 
 it("uses aligned stereo sound from a seekable screen preview and rejects a copy without sound", async () => {
   const root = await mkdtemp(join(tmpdir(), "scarlet-preview-sound-"));
@@ -111,6 +111,29 @@ it("uses a complete passthrough preview copy for recordings whose frame rate dri
     expect(await resolve(asset, 0.5, 5.5, 54)).toEqual({ file: proxy, start: 0 });
     await utimes(file, new Date(), new Date(Date.now() + 1000));
     expect(await resolve(asset, 0.5, 5.5, 54)).toBeUndefined();
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+it("reads by time from a copy with a few pictures more than its recording, and not from one that lost some", async () => {
+  const root = await mkdtemp(join(tmpdir(), "scarlet-copy-by-time-"));
+  try {
+    const media = join(root, "media"), proxies = join(root, "proxies");
+    await mkdir(media);
+    await mkdir(proxies);
+    const file = join(media, "screen.mp4");
+    const encode = (to: string, pictures: string) => runCapture(resolveFfmpeg(), ["-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=s=96x54:r=60:d=5",
+      "-vf", `select='${pictures}'`, "-fps_mode", "passthrough", "-c:v", "libx264", to]);
+    const lacking = (from: number, to: number) => `not(between(n\\,${from}\\,${to}))`;
+    await encode(file, lacking(100, 105));
+    const asset = { id: "screen", path: "screen.mp4", name: "Screen", kind: "video" as const, ...probeToAssetFields(await probeMedia(file)) };
+    const { local } = await previewIdentity(media, asset);
+    const proxy = join(proxies, `cached-${local}.mp4`);
+    // As VideoToolbox wrote a 39-minute screen recording's copy: six more pictures, over the same seconds.
+    await encode(proxy, "1");
+    expect((await probeMedia(proxy)).videoFrameCount! - (await probeMedia(file)).videoFrameCount!).toBe(6);
+    expect(await previewCopyByTime(media, asset, 54)).toEqual({ file: proxy, start: 0 });
+    await encode(proxy, lacking(90, 115));
+    expect(await previewCopyByTime(media, asset, 54)).toBeUndefined();
   } finally { await rm(root, { recursive: true, force: true }); }
 });
 
