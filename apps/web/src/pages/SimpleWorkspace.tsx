@@ -9,6 +9,6 @@ export function SimpleWorkspace() {
   // can't be dragged says why at once, as a button does.
   return <>
     <Workspace />
-    <InstantTips within="body" except="[data-cut-handle]:not([data-cut-locked]), [data-range-handle], [data-w], .said-link" />
+    <InstantTips within="body" except="[data-cut-handle]:not([data-cut-locked]), [data-range-handle], [data-w], .said-link, .header-notice > button" />
   </>;
 }

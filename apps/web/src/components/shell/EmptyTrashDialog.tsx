@@ -32,7 +32,6 @@ interface ComputerSummary {
 
 export const ESTIMATED_HINT = "Estimated size. Shared storage can reduce the space freed.";
 export const FREED_HINT = "Space freed when emptied. Original files outside Scarlet aren’t deleted.";
-export const ORIGINAL_FILES_LABEL = "Original files aren’t deleted";
 
 export function trashSizeTitle(size: EmptyTrashSize): string {
   if (size.sharedBytes) {
