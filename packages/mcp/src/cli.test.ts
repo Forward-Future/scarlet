@@ -1,4 +1,4 @@
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -250,6 +250,31 @@ describe("main", () => {
       await client.close();
       fetched.mockRestore();
       vi.unstubAllEnvs();
+    }
+  });
+
+  it("puts down the ready file once its agent asks for the tools, and takes it up when the agent hangs up", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "scarlet-ready-")), file = join(dir, "ready");
+    const task = { id: "task", projectId: "project", kind: "edit", state: "running", startedAt: "2026-11-01T00:00:00.000Z", agent: "gemini", context: {} };
+    const fetched = vi.spyOn(globalThis, "fetch").mockImplementation(async input =>
+      Response.json(String(input).endsWith("/settings") ? { settings: {} } : { task, events: [], checksTaskAttempts: true }));
+    vi.stubEnv("SCARLET_TASK_STARTED_AT", task.startedAt);
+    vi.stubEnv("SCARLET_READY_FILE", file);
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    const client = new Client({ name: "test", version: "1" });
+    try {
+      await main(["--server", "http://localhost:4000", "--project", task.projectId, "--task", task.id, "--agent", task.agent], serverTransport);
+      await client.connect(clientTransport);
+      expect(existsSync(file)).toBe(false);
+      expect((await client.listTools()).tools.length).toBeGreaterThan(0);
+      expect(existsSync(file)).toBe(true);
+      await client.close();
+      expect(existsSync(file)).toBe(false);
+    } finally {
+      await client.close();
+      fetched.mockRestore();
+      vi.unstubAllEnvs();
+      rmSync(dir, { recursive: true, force: true });
     }
   });
 

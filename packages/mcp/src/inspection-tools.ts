@@ -12,6 +12,7 @@ import {
   ScarletApiError,
   SheetOptions,
   SheetRequest,
+  SOUND_PICTURE_SECONDS,
   SoundPictureOptions,
   SOURCE_AUDIO_IN_RESULT,
   SOURCE_AUDIO_MOST,
@@ -33,7 +34,7 @@ import {
   modelDisplayName,
 } from "@scarlet/shared";
 import { timelineDuration, type MediaClip, type TimeRange } from "@scarlet/timeline";
-import { addedAfterRequest, colorEvidence, pct1, round3 as r3 } from "./analysis.js";
+import { addedAfterRequest, colorEvidence, drawnMedia, pct1, round2, round3 as r3 } from "./analysis.js";
 import { createAudioOption, percentBox } from "./mcp-schema.js";
 import type { MediaSession } from "./media-session.js";
 import { eachRecording, RecordingList, recordingsAsked, requireMediaAsset, type SessionErrorHelpers } from "./media-state.js";
@@ -43,6 +44,8 @@ import { json, notePreparing, text, type ToolRegistrar, type ToolResult } from "
 
 /** Frames one contact sheet holds (`SheetOptions.count`). */
 const SHEET_MOST = 12;
+/** The most frames one call draws, of the edit or of a recording: a longer list is shown in part, with the rest to ask for. */
+const FRAMES_AT_ONCE = 6;
 
 const AFTER_WATCH = "Fix real problems within the request and verify the result. Use edit_flag for a decision about an existing edit. Reserve a todo for a decision, file or permission only the editor can supply.";
 
@@ -67,6 +70,8 @@ export interface InspectionToolsDeps {
   postEvent(ev: Omit<TaskEvent, "taskId">): Promise<{ posted: boolean; error?: string }>;
   /** Writes a file into the task folder and returns its path, for a model that hears a file it opens there. */
   writeArtifact?(path: string, data: Uint8Array): Promise<string>;
+  /** The most a clip that plays for so long may weigh, where the harness holds only so much (`mediaRoom`). */
+  clipRoom?(plays: number, whole?: number): Promise<number | undefined>;
   /** The model that listens for this request when its own model can't hear (`listen`). */
   listener?: Listener;
   /** The model that watches video for this request when its own model can't (`watch`). */
@@ -106,7 +111,7 @@ export async function deliverWav(
 }
 
 export function registerInspectionTools(deps: InspectionToolsDeps) {
-  const { tool, client, projectId, taskId, task, caps, fetchImpl, session, errors, scanScopes, waitLeft, readPassage, postEvent, writeArtifact, listener, watcher } = deps;
+  const { tool, client, projectId, taskId, task, caps, fetchImpl, session, errors, scanScopes, waitLeft, readPassage, postEvent, writeArtifact, clipRoom, listener, watcher } = deps;
   const { getProject, getHeader, nextBaseAsk, moveBase, baseTimeline, transcriptWords } = session;
   const { withoutOnce } = errors;
   const listen = listening(caps, !!writeArtifact);
@@ -159,16 +164,19 @@ export function registerInspectionTools(deps: InspectionToolsDeps) {
 
   tool(
     "project_get",
-    "Get the project: settings (fps, width x height, aspect), media assets (id, name, kind, duration s, fps, size, hasAudio, hasTranscript, status/missing/audioStreams/voiceRoles/source, provenance, drawn graphic page, and HDR/Log/colour tags — Scarlet already tone-maps HDR to SDR and converts known camera Log), the head version, otherVersions when the project has several mixes (name, shape, duration, version id, plus editing: true and taskState while an edit run is active — never treat an editing mix as finished), workspace status summary (Needs review/Safe edits/Working/Done counts, mixes, tasks, paused state), duration, and tracks. editContext holds the task's selection, change/cut index, and note IDs. Use edits_list, mix_list, tasks_list, or scarlet_status for full detail; use timeline_get for clips.",
-    {},
-    async () => {
+    "Get the project: settings, its files (id, name, kind, duration s, fps, size, hasAudio, hasTranscript, where it came from, status when it isn't ready, and HDR/Log/colour tags — Scarlet already tone-maps HDR to SDR and converts known camera Log), the drawn graphics it plays (graphic_get reads one), the head version, duration, tracks, workspace counts, and otherVersions when the project has several mixes (editing: true while an edit run is active — never treat an editing mix as finished). editContext holds the task's selection, change/cut index, and note IDs. Use timeline_get for clips, and edits_list, mix_list, tasks_list or scarlet_status for full detail.",
+    { drafts: z.boolean().optional().describe("Also list drawn graphics no clip plays") },
+    async ({ drafts }) => {
       const asked = nextBaseAsk();
       const [detail, branchList, ws] = await Promise.all([
         client.workspace(projectId),
         client.branches(projectId, { duration: true, status: true }).catch(() => null),
         client.workspaceState(projectId, { summary: true }).catch(() => null),
       ]);
-      const media = detail.project.media.map((m) => ({
+      const drawn = drawnMedia(detail.project.media, detail.timeline), brief = (used: boolean) => detail.project.media.filter(m => drawn.get(m.id) === used)
+        .map(m => ({ id: m.id, name: m.name, ...(m.duration !== undefined && { duration: round2(m.duration) }), ...(m.graphic?.graphicId && { design: m.graphic.graphicId }) }));
+      const inUse = brief(true), notInUse = brief(false);
+      const media = detail.project.media.filter(m => !drawn.has(m.id)).map((m) => ({
         id: m.id, name: m.name, kind: m.kind, duration: m.duration, fps: m.fps, width: m.width, height: m.height,
         hasAudio: m.hasAudio, hasTranscript: Boolean(m.transcriptId),
         ...(m.status && m.status !== "ready" && { status: m.status }),
@@ -207,6 +215,8 @@ export function registerInspectionTools(deps: InspectionToolsDeps) {
         editContext: task && { ...task.context, dialogueRange: session.localRange },
         duration: tl ? timelineDuration(tl) : 0,
         media,
+        ...(inUse.length && { graphics: inUse }),
+        ...(notInUse.length && { graphicsNotInVideo: drafts ? notInUse : notInUse.length }),
         ...(media.some(m => m.addedAfterThisRequest) && { addedLater: "The editor added the files marked addedAfterThisRequest after sending this request. They aren't part of it unless the editor's words name them." }),
         tracks: tl ? tl.tracks.map((t) => ({ id: t.id, kind: t.kind, name: t.name, clips: t.clips.length, muted: t.muted, hidden: t.hidden })) : [],
       });
@@ -635,11 +645,14 @@ export function registerInspectionTools(deps: InspectionToolsDeps) {
           return res.wav;
         }, helperDelivery);
       }
+      const whole = clipRoom && ask.version ? await session.peekTimeline(ask.version).then(timelineDuration).catch(() => undefined) : undefined;
+      const mostBytes = await clipRoom?.(watchPlays({ from, to, slow }), whole);
+      const request = { ...ask, ...(mostBytes && { mostBytes }) };
       // A long clip takes minutes to make, and the edit's is drawn from its preview render: wait while this call has time.
       const waits = () => Math.max(0, Math.min(20, waitLeft(15)));
-      let clip = await client.watchClip(projectId, ask, waits());
+      let clip = await client.watchClip(projectId, request, waits());
       while (clip.state === "preparing" && waitLeft(15) > 0) {
-        if (await rendersDone(clip.renderIds, waitLeft(15))) clip = await client.watchClip(projectId, ask, waits());
+        if (await rendersDone(clip.renderIds, waitLeft(15))) clip = await client.watchClip(projectId, request, waits());
       }
       if (clip.state === "preparing") {
         notePreparing();
@@ -656,6 +669,7 @@ export function registerInspectionTools(deps: InspectionToolsDeps) {
       return json({ watch: file, ...receipt, clock: clip.clock, ...(clip.clock === "source" ? { mediaId: clip.id } : { version: clip.id, ...await reviewVersion(clip.id) }), from, to: +ends.toFixed(3), seconds: +(ends - from).toFixed(2),
         ...(ends < to - 0.05 && { ends: `${clip.clock === "edit" ? "The edit" : "The recording"} ends at ${+ends.toFixed(2)} s.` }),
         ...(clip.slow > 1 && { slow: clip.slow, plays }),
+        ...(mostBytes && { quality: "Made smaller than usual, to fit what is left of the sound and video this conversation can hold: its fine detail is softer than the video's own." }),
         ...(!passage.audio && { sound: !listen ? "Audio playback is unavailable." : clip.slow > 1 ? "A slowed clip has no sound." : "This recording has no sound." }),
         ...(clip.clock === "edit" && task?.kind !== "watch_review_check" && task?.kind !== "listen_check" && { next: AFTER_WATCH }),
         how: "Open this MP4 with your own file viewer to watch it" + (passage.audio ? ", picture and sound." : ".") + (clip.labelled
@@ -726,11 +740,14 @@ export function registerInspectionTools(deps: InspectionToolsDeps) {
     });
 
   /** One recording's sound picture over a passage: its layout, the picture, and the audio for a model that can hear. */
-  async function soundPicture(mediaId: string, from: number, to: number, remove: Array<{ start: number; end: number }> | undefined, voice: z.infer<typeof SourceAudioOptions.voice>): Promise<ToolResult["content"]> {
+  async function soundPicture(mediaId: string, from: number, asked: number, remove: Array<{ start: number; end: number }> | undefined, voice: z.infer<typeof SourceAudioOptions.voice>): Promise<ToolResult["content"]> {
+    // A longer passage is answered with as much as one picture holds, and told so: two passes asked for 15.5 and 18 s and were refused (2026-12-15).
+    const to = asked - from > SOUND_PICTURE_SECONDS + 1e-6 ? Math.floor((from + SOUND_PICTURE_SECONDS) * 1000) / 1000 : asked;
+    if (to < asked) remove = remove?.filter(r => r.start < to).map(r => ({ start: r.start, end: Math.min(r.end, to) }));
     const words = (await transcriptWords(mediaId).catch(withoutOnce(`failed to read the words of ${mediaId} for a sound picture`, null)))
       ?.filter(w => w.end > from && w.start < to && w.text.trim()).map(w => ({ text: w.text.trim(), start: w.start, end: w.end }));
-    const { jpeg, layout } = await client.soundPicture(projectId, { mediaId, from, to, ...(remove && { remove }), ...(voice && { voice }), ...(words && { words }) });
-    const content: ToolResult["content"] = [{ type: "text", text: JSON.stringify({ mediaId, from, to, ...layout }) }, { type: "image", mimeType: "image/jpeg", data: jpeg }];
+    const { jpeg, layout } = await client.soundPicture(projectId, { mediaId, from, to, ...(remove?.length && { remove }), ...(voice && { voice }), ...(words && { words }) });
+    const content: ToolResult["content"] = [{ type: "text", text: JSON.stringify({ mediaId, from, to, ...(to < asked && { rest: `One picture holds ${SOUND_PICTURE_SECONDS} s: ask from ${to} for the rest.` }), ...layout }) }, { type: "image", mimeType: "image/jpeg", data: jpeg }];
     // A model that can hear gets the passage itself with the picture, without asking twice.
     if (listen && to - from <= listen.most) {
       const passage = await heard(mediaId, from, to, voice).catch(withoutOnce(`failed to read the audio of ${mediaId} for a sound picture`, null));
@@ -860,23 +877,24 @@ export function registerInspectionTools(deps: InspectionToolsDeps) {
     {
       version: z.string().min(1).optional().describe("The edit's version; default head"),
       ...(canPreviewOps && { ops: TimelinePicturesRequest.shape.ops.describe("Raw timeline operations such as addClip or updateClip with transforms and keyframes. Draw them together on this version without saving. Times refer to the resulting preview.") }),
-      times: z.array(z.number().finite().nonnegative()).min(1).max(6).describe("Timeline seconds, up to 6"),
-      width: z.number().int().min(320).max(7680).optional().describe("Width in pixels, default 1280, never past the video's own"),
+      times: z.array(z.number().finite().nonnegative()).min(1).describe(`Timeline seconds, up to ${FRAMES_AT_ONCE} at once`),
+      width: z.number().int().positive().max(7680).optional().describe("Width in pixels, 320 or more, default 1280, never past the video's own"),
       area: percentBox.optional().describe("Only this part of the picture: [left, top, right, bottom] in percent of the video's frame"),
     },
-    async ({ version, ops, times, width, area }) => {
+    async ({ version, ops, times: wanted, width: wide = 1280, area }) => {
+      const times = wanted.slice(0, FRAMES_AT_ONCE), rest = wanted.slice(FRAMES_AT_ONCE), width = Math.max(320, wide);
       if (area && !(area[2]! > area[0]! && area[3]! > area[1]!)) throw new Error("Give an area that ends right of and below where it starts: [left, top, right, bottom] in percent.");
       const asked = nextBaseAsk();
       const pinned = version && version !== "head" ? version : (await getHeader()).project.head;
       if (!pinned) throw new Error("The timeline has no footage yet.");
       const preview = canPreviewOps && Array.isArray(ops) && ops.length > 0;
-      const { pictures } = await client.timelinePictures(projectId, { version: pinned, branch: session.targetMix()?.name, times, width: width ?? 1280, ...(preview && { ops }),
+      const { pictures } = await client.timelinePictures(projectId, { version: pinned, branch: session.targetMix()?.name, times, width, ...(preview && { ops }),
         ...(area && { area: area.map(n => n / 100) }) });
       if (!preview) session.sawPictures(pinned, pictures.map(p => p.time), asked);
       if (!preview && task?.kind === "instruction_check") await postEvent({ type: "log", text: "",
         data: { kind: "instruction_evidence", version: pinned, times: pictures.map(p => p.time) } });
       const label = preview ? `Unsaved preview based on version ${pinned}` : `The edit (version ${pinned})`;
-      return { content: [{ type: "text" as const, text: `${label} at ${pictures.map(p => `${p.time.toFixed(3)} s${p.ends === undefined ? "" : ` (past the end at ${p.ends.toFixed(3)} s, so its last frame)`}`).join(", ")}, ${area ? `area [${area.join(", ")}] % of the frame, up to ` : "up to "}${width ?? 1280}px wide, in that order.` },
+      return { content: [{ type: "text" as const, text: `${label} at ${pictures.map(p => `${p.time.toFixed(3)} s${p.ends === undefined ? "" : ` (past the end at ${p.ends.toFixed(3)} s, so its last frame)`}`).join(", ")}, ${area ? `area [${area.join(", ")}] % of the frame, up to ` : "up to "}${width}px wide, in that order.${rest.length ? ` Not shown, to ask for next: ${rest.join(", ")} s.` : ""}` },
         ...pictures.map(p => ({ type: "image" as const, data: p.jpeg, mimeType: "image/jpeg" }))] };
     },
   );
@@ -884,13 +902,14 @@ export function registerInspectionTools(deps: InspectionToolsDeps) {
   const canSaveFrames = Boolean(caps.files && writeArtifact);
   tool(
     "media_frame",
-    "Look at a single video frame: the one on screen at `t`, which started at or before it. `t` is seconds into the SOURCE media (not the timeline; use timeline_at to map a timeline time to a source time). `width` is the picture's width in pixels: 640 by default when inspecting, up to 8192 for full-resolution screen recordings (1280 to 1920 for reading panes, controls and text). `area` looks closer at one part of the picture. `grid` draws lines at round percents of the source picture, each labelled at the top and left edges, so an area can be named as [left, top, right, bottom] in percent: the units of screen_text's boxes and of timeline_framing." +
+    "Look at a video frame: the one on screen at `t`, which started at or before it. `times` shows several in one call, such as where a page stops scrolling. Both are seconds into the SOURCE media (not the timeline; use timeline_at to map a timeline time to a source time). `width` is the picture's width in pixels: 640 by default when inspecting, up to 8192 for full-resolution screen recordings (1280 to 1920 for reading panes, controls and text). `area` looks closer at one part of the picture. `grid` draws lines at round percents of the source picture, each labelled at the top and left edges, so an area can be named as [left, top, right, bottom] in percent: the units of screen_text's boxes and of timeline_framing." +
       (canSaveFrames
         ? " Pass `path` (e.g. `shots/post.png`) to save the frame directly to your task artifact directory at full native source resolution as a lossless PNG (cropped to `area` if given, never downscaled — `width` only sizes the inline preview image returned here), ready for `graphic_render`, `asset_add`, or local editing — never copy or base64-encode a frame through the shell."
         : ""),
     {
       mediaId: z.string().describe("Media asset id"),
-      t: z.number().min(0).describe("Source time in seconds"),
+      t: z.number().min(0).optional().describe("Source time in seconds"),
+      times: z.array(z.number().min(0)).min(1).optional().describe(`Instead of t: several source times, up to ${FRAMES_AT_ONCE} at once, each its own picture at the same width and area`),
       width: z.number().int().min(64).max(8192).optional().describe("Preview width in pixels (default 640 when inspecting, capped at 1280 when paired with `path`; saved files with `path` always keep full native resolution)"),
       area: percentBox.optional()
         .describe("Only this part of the picture: [left, top, right, bottom] in percent of it"),
@@ -898,8 +917,12 @@ export function registerInspectionTools(deps: InspectionToolsDeps) {
       ...(canSaveFrames ? { path: z.string().trim().min(1).optional().describe("Save the full-resolution frame to this path in the task artifact directory (lossless PNG by default)") } : {}),
     },
     async (args) => {
-      const { mediaId, t, width, area, grid } = args;
+      const { mediaId, width, area, grid } = args;
       const savePath = canSaveFrames ? (args as { path?: string }).path : undefined;
+      const times = [...new Set([...(args.t === undefined ? [] : [args.t]), ...args.times ?? []])];
+      if (!times.length) throw new Error("Give t for one frame, or times for several.");
+      if (savePath && times.length > 1) throw new Error("path saves one frame: give its t, and look at the others in a call without path.");
+      const moments = times.slice(0, FRAMES_AT_ONCE), rest = times.slice(FRAMES_AT_ONCE), t = moments[0]!;
       if (area && !(area[2]! - area[0]! >= 1 && area[3]! - area[1]! >= 1)) throw new Error("area is [left, top, right, bottom] in percent, at least 1 percent each way.");
       if (savePath) {
         const format = /\.jpe?g$/i.test(savePath) ? "jpeg" as const : "png" as const;
@@ -937,12 +960,12 @@ export function registerInspectionTools(deps: InspectionToolsDeps) {
         return { content };
       }
       const w = width ?? 640;
-      const { data, mimeType } = await sourceFrame(mediaId, t, w, area, grid);
-      sawFrame(mediaId, t, w, area);
+      const frames = await Promise.all(moments.map(at => sourceFrame(mediaId, at, w, area, grid)));
+      for (const at of moments) sawFrame(mediaId, at, w, area);
       return {
         content: [
-          { type: "text", text: `Frame of ${mediaId} on screen at ${t.toFixed(3)} s (${w}px wide${area ? `, ${area[0]}–${area[2]}% across and ${area[1]}–${area[3]}% down` : ""}${grid ? ", lines in percent of the whole picture" : ""}).` },
-          { type: "image", data, mimeType },
+          { type: "text", text: `${moments.length > 1 ? "Frames" : "Frame"} of ${mediaId} on screen at ${moments.map(at => `${at.toFixed(3)} s`).join(", ")} (${w}px wide${area ? `, ${area[0]}–${area[2]}% across and ${area[1]}–${area[3]}% down` : ""}${grid ? ", lines in percent of the whole picture" : ""})${moments.length > 1 ? ", in that order" : ""}.${rest.length ? ` Not shown, to ask for next: ${rest.join(", ")} s.` : ""}` },
+          ...frames.map(({ data, mimeType }) => ({ type: "image" as const, data, mimeType })),
         ],
       };
     },

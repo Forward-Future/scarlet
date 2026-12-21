@@ -20,9 +20,11 @@ import { bundledWhisperModel } from "../transcribe/localModel.js";
 import * as ffmpeg from "../render/ffmpeg.js";
 import * as sources from "./transcriptSources.js";
 
+/** What the speech detector hears on every page. */
+const voice = vi.hoisted(() => ({ spans: [{ start: 4, end: 5 }] }));
 vi.mock("@scarlet/render", async original => ({
   ...await original<typeof import("@scarlet/render")>(),
-  speechActivityOf: async () => [{ start: 4, end: 5 }],
+  speechActivityOf: async () => voice.spans,
 }));
 // Word alignment downloads a model and runs a worker; these tests cover scan scheduling, not timing.
 // "loop" stands for a word the aligner can't find in the audio.
@@ -252,6 +254,21 @@ it("reads a page again when Whisper got stuck on words that aren't in the audio,
   upload.mockResolvedValueOnce(said("hello"));
   expect((await request("detections", 0)).ok).toBe(true);
   expect(upload).toHaveBeenCalledTimes(5);
+});
+
+it("reads a page nobody speaks on once, and keeps none of the words made up over its silence", async () => {
+  const { request } = await cloudScanFixture();
+  const spans = voice.spans;
+  onTestFinished(() => { voice.spans = spans; });
+  voice.spans = [];
+  const said = (...words: string[]) => Response.json({ text: words.join(" "), words: words.map((word, i) => ({ word, start: 10 + i, end: 10.5 + i })) });
+  const upload = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(said("loop", "loop", "loop"));
+  expect(await (await request("detections", 60)).json()).toMatchObject({ segments: [], speechActivity: [] });
+  expect(upload).toHaveBeenCalledTimes(1);
+  // One word the aligner finds is speech the detector missed, such as a line said under the breath: the page is read as any other.
+  upload.mockResolvedValueOnce(said("quietly", "loop")).mockResolvedValueOnce(said("quietly", "loop", "loop"));
+  expect(await (await request("detections", 120)).json()).toMatchObject({ segments: [{ words: [{ text: "quietly" }, { text: "loop" }] }] });
+  expect(upload).toHaveBeenCalledTimes(3);
 });
 
 it("rechecks another engine's settings after extraction and before sending audio", async () => {

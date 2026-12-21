@@ -2,6 +2,7 @@
 name: tutorial
 description: "End-to-end edit for screen-recording tutorials, coding walkthroughs, and how-to lessons: cleans narration while keeping visual steps clear, speeds through waits, frames the active screen area, adds lightweight step callouts, and balances voice audio."
 category: Getting started
+on-request: add-captions, fit-length, hook
 ---
 
 # Tutorial and software walkthrough edit

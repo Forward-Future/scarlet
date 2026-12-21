@@ -6,6 +6,7 @@ import { now } from "../db.js";
 import { conflict } from "../errors.js";
 import { logId, since, throttledLog } from "../logText.js";
 import { startLayerChecks } from "./layerCheck.js";
+import { layoutsSettled } from "./layoutCheck.js";
 import { effectiveRenderLimits } from "./machine.js";
 import { hostsWithOnline } from "./modelValidation.js";
 import { beingCopied } from "./storage.js";
@@ -14,7 +15,7 @@ import { appendTaskEvent, editsDialogue, FINISHED_TASK, pausedWork, saveTask } f
 const queueLogs = new WeakMap<Ctx, ReturnType<typeof throttledLog>>();
 const SIDE_CHECKS = `(${SIDE_CHECK_KINDS.map(kind => `'${kind}'`).join(",")})`;
 /** What a pause of the project's editing holds back: its requests, and the reads of their words, which run on Resume. */
-const HELD_WHILE_PAUSED = `(${[...PROJECT_EDIT_TASK_KINDS, "learning_check", "instruction_check", "watch_review_check", "layer_check"].map(kind => `'${kind}'`).join(",")})`;
+const HELD_WHILE_PAUSED = `(${[...PROJECT_EDIT_TASK_KINDS, "learning_check", "instruction_check", "watch_review_check", "layer_check", "layout_check"].map(kind => `'${kind}'`).join(",")})`;
 
 function usableAgent(host: AgentHost, task: Task) {
   const agent = host.agents.find(a => a.id === task.agent && a.installed && a.loggedIn !== false);
@@ -222,6 +223,11 @@ function claimNext(ctx: Ctx, host: AgentHost, taskId?: string, freeAgents?: stri
     const needsPictures = task.kind === "area_check" || (task.context.watchCheck && !task.context.watchCheck.learnVideoId);
     if (needsPictures && effectiveRenderLimits(ctx.settings()).lowMemory) {
       logBlocked(row, "low_memory");
+      continue;
+    }
+    // A final review reads the edit with what is being put right in it, and so does the check of its spoken directions.
+    if ((task.kind === "watch_review_check" || task.kind === "instruction_check") && !layoutsSettled(ctx, task)) {
+      logBlocked(row, "layouts");
       continue;
     }
     if (!isAsideTask({ kind: row.kind })) {

@@ -68,7 +68,7 @@ describe("brief tools", () => {
     // agy dropped the largest of Scarlet's tools past about 60 KB of definitions (2026-11-19). 54 KB listed each tool
     // by its first sentence and parameters; one line each stays well under 19 KB, less than a third of that limit
     // (15 KB until the watch tools joined on 2026-11-29; 16 KB until the 15 workspace context & control tools joined on 2026-12-01;
-    // 18 KB until web_sound joined on 2026-12-18).
+    // 18 KB until the guides' reader was listed whole on 2026-12-15 and web_sound joined on 2026-12-18).
     expect(size(brief)).toBeLessThan(19_000);
   });
 
@@ -87,7 +87,7 @@ describe("brief tools", () => {
     expect(size(many) - base).toBeLessThanOrEqual(added.reduce((sum, line) => sum + line.length + 2, 0));
     for (const line of added) expect(line.length).toBeLessThanOrEqual("extra_tool_149: ".length + INDEX_LINE_MAX);
     // …so three times Scarlet's tools still fit in agy's 60 KB with room to spare.
-    expect(size(many)).toBeLessThan(45_000);
+    expect(size(many)).toBeLessThan(46_000);
   });
 
   it("calls any tool through tool_call as directly, its pictures and errors included", async () => {
@@ -122,6 +122,18 @@ describe("brief tools", () => {
       expect(question).toEqual({ content: [{ type: "text", text: "task_question is listed on its own: call it directly." }], isError: true });
       expect((await through("tool_call", { name: "fake_text" })).isError).toBe(true);
       expect((await direct("tool_call", {})).isError).toBe(true);
+      // One Gemini is listed whole works through it too: seven runs were sent back for reading the timeline this way.
+      expect(textOf(await through("timeline_get"))).not.toMatch(/call it directly/);
+      // The harness's own names for a call, and arguments with no wrapper, are read as they were meant.
+      const said = await direct("fake_text", { word: "hello", times: 2 });
+      expect(await direct("tool_call", { name: "fake_text", args: { word: "hello", times: 2 } })).toEqual(said);
+      expect(await direct("tool_call", { ToolName: "fake_text", Args: { word: "hello", times: 2 } })).toEqual(said);
+      expect(await direct("tool_call", { name: "fake_text", word: "hello", times: 2 })).toEqual(said);
+      // Without a name, arguments only one reading tool takes are read by it; those of a tool that saves are named.
+      expect(await direct("tool_call", { mediaId: "med_1", from: 0, to: 60, granularity: "segment" }))
+        .toEqual(await direct("transcript_get", { mediaId: "med_1", from: 0, to: 60, granularity: "segment" }));
+      expect(textOf(await direct("tool_call", { version: "v1", description: "Cut it", cuts: [{ decision: "cut", kind: "pause", reason: "Dead air", summary: "Cut a pause", start: 1, end: 2 }] })))
+        .toBe("Give tool_call the name of the tool to call. These arguments fit dialogue_apply_cuts.");
     } finally {
       await gemini.close();
     }
@@ -170,10 +182,14 @@ describe("brief tools", () => {
       const unknownFirst = await help({ names: [...Array.from({ length: 8 }, (_, i) => `nothing_${i}`), "timeline_at"] });
       expect(unknownFirst.isError).toBeFalsy();
       expect(textOf(unknownFirst)).toMatch(/Not read in this call, to ask for next: timeline_at\.$/);
-      for (const args of [{}, { name: "timeline_at", names: ["timeline_at"] }]) {
-        const wrong = await help(args);
-        expect(wrong.isError).toBe(true);
-        expect(textOf(wrong)).toBe("Give either name, for one tool, or names, for several.");
+      const wrong = await help({});
+      expect(wrong.isError).toBe(true);
+      expect(textOf(wrong)).toBe("Give either name, for one tool, or names, for several.");
+      // Asked for under another name, or under both, it is still plain which tools are wanted (2026-12-16).
+      for (const args of [{ Name: "timeline_at" }, { toolName: "scarlet/timeline_at" }, { Names: ["timeline_at"] }, { name: "timeline_at", names: ["timeline_at"] }]) {
+        const read = await help(args);
+        expect(read.isError, JSON.stringify(args)).toBeFalsy();
+        expect(textOf(read)).toBe(at);
       }
     } finally {
       await gemini.close();
@@ -218,7 +234,7 @@ describe("brief tools", () => {
       // Text-only providers omit frame/audio-only tools; every remaining non-whole tool is present in the index.
       const expected = full.filter(t => !ALWAYS_LOADED_TOOLS.has(t.name) && indexedNames.includes(t.name)).map(t => t.name);
       expect(indexedNames).toContain("timeline_first_cut");
-      expect(indexedNames).toContain("skills_list");
+      expect(brief.map(t => t.name)).toContain("skills_list");
       expect(indexedNames).toContain("captions_generate");
       expect(indexedNames.length).toBe(expected.length);
     }

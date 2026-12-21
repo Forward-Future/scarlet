@@ -23,10 +23,14 @@ export interface ScreenReading {
   said: string;
   /** How many of them were found on screen. */
   matched: number;
+  /** The most of them found one after another. */
+  longest: number;
   /** The lines they were found on, top to bottom. */
   lines: Array<{ text: string; box: [number, number, number, number] }>;
   /** The area those lines cover, as fractions of the source picture. */
   box: [number, number, number, number];
+  /** The web address a browser shows above them while they are read: most likely the page they are on. */
+  page?: string;
 }
 
 /** A run must hold this many consecutive words found in the same order on screen. */
@@ -40,6 +44,82 @@ const JOIN_SECONDS = 2.5, JOIN_WORDS = 6;
 
 export const tokens = (text: string) => text.toLowerCase().normalize("NFKD").replace(/[̀-ͯ]/g, "")
   .split(/[^a-z0-9]+/).filter(Boolean);
+
+/** A web address as a browser shows it: a dotted name and a path, or the name alone for a site's first page. */
+const ADDRESS = /(?<![@\w.-])(https?:\/\/)?(?:[a-z0-9-]+\.)+([a-z]{2,})(\/\S*)?/i;
+/** What a name with no path ends in when it is a site's: "Settings.tsx" and "alpha.ts" are files. */
+const SITE_ENDINGS = new Set("com org net io ai dev co gov edu app me tv news info blog xyz tech us uk ca eu de fr".split(" "));
+/** And what one ends in when it is a file's, path or not: "Node.js/React", "README.md/CHANGELOG.md". */
+const FILE_ENDINGS = new Set("js jsx ts tsx json html css txt pdf csv md py go cpp yml yaml toml swift java php xml png jpg jpeg gif svg mp4 mov zip doc docx xls xlsx ppt pptx".split(" "));
+/** An address bar holds nothing else but its buttons, which can be read as a letter or two. A line with more is a sentence or a search suggestion. */
+const BAR_LETTERS = 6;
+/** How far down the picture an address bar is looked for, and how far apart two windows' bars can sit to count as side by side. */
+const BAR_REACH = 0.3, SAME_ROW = 0.03;
+/** How far under a tab's name its bar sits, and how level two bars are when there are tabs to tell them from. */
+const UNDER_TAB = 0.06, LEVEL = 0.012;
+
+/** The address in a browser's bar, when a line of a screen's text reads as one. */
+function addressIn(text: string): string | undefined {
+  const found = ADDRESS.exec(text);
+  if (!found) return undefined;
+  const [address, scheme, ending, path] = found, kind = ending!.toLowerCase();
+  if (!scheme && (FILE_ENDINGS.has(kind) || (!path && !SITE_ENDINGS.has(kind)))) return undefined;
+  if (tokens(text.replace(address, " ").replace(/\bnot secure\b/i, " ")).join("").length > BAR_LETTERS) return undefined;
+  return address.slice(0, 200);
+}
+
+interface Bar { address: string; top: number; left: number; during: number }
+
+/** Of the addresses up at once, the topmost window's. */
+function topRow(bars: readonly Bar[]): Bar[] {
+  // A tab can be named like a site ("Cal.com"), right over the bar with the page's address: the bar is the one with a path.
+  const highest = Math.min(...bars.map(b => b.top)), whole = bars.filter(b => b.top <= highest + UNDER_TAB && b.address.includes("/"));
+  const top = Math.min(...(whole.length ? whole : bars).map(b => b.top));
+  return bars.filter(b => Math.abs(b.top - top) <= (whole.length ? LEVEL : SAME_ROW));
+}
+
+/**
+ * The addresses that stand where the browser's bar does. A bar keeps its height on the screen while one page after
+ * another shows in it; a link in a chat or in notes beside the page holds the one address. So a height with fewer than
+ * half the different addresses of the fullest one holds links.
+ */
+function inBar<T extends Pick<Bar, "address" | "top">>(found: readonly T[]): T[] {
+  const pages = found.map(b => new Set(found.filter(o => Math.abs(o.top - b.top) <= LEVEL).map(o => o.address.toLowerCase())).size);
+  const most = Math.max(...pages);
+  return found.filter((_, i) => pages[i]! * 2 >= most);
+}
+
+/** The address a recording's browser shows at a source second, or undefined where none does. Undefined altogether for a recording that never shows one. */
+export function addressReader(lines: readonly ScreenLine[]): ((second: number) => string | undefined) | undefined {
+  const bars = inBar(lines.flatMap(l => {
+    const address = l.box[1] <= BAR_REACH ? addressIn(l.text) : undefined;
+    return address ? [{ address, start: l.start, end: l.end, top: l.box[1], left: Math.round(l.box[0] / 0.05) }] : [];
+  }));
+  if (!bars.length) return undefined;
+  // Of two windows side by side, the left one's. A tab switched there leaves both addresses beside that second: the one up in it is the page's.
+  return second => topRow(bars.filter(b => b.start - SLACK <= second && second <= b.end + SLACK)
+    .map(b => ({ ...b, during: Math.min(0, second - b.start, b.end - second) }))).sort((a, b) => b.during - a.during || a.left - b.left)[0]?.address;
+}
+
+/**
+ * The page a passage is read from, by the browser's bar above it. A visual pass searched the web for pages the speaker
+ * had open (33 searches in one edit), and the closing check couldn't tell a passage read off a source from the speaker's
+ * own script (2026-12-15). What stands above a passage is evidence, not proof: a window with no bar of its own beside
+ * the browser reads as the browser's page.
+ */
+function pageAt(lines: readonly ScreenLine[], [from, to]: readonly [number, number], box: ScreenLine["box"]): string | undefined {
+  const bars = lines.flatMap(l => {
+    // Up when the reading starts, above the passage, and of a window that doesn't begin past it.
+    if (l.start - SLACK > from || l.end + SLACK < from || l.box[3] > box[1] + 0.01 || l.box[1] > BAR_REACH || l.box[0] >= box[2]) return [];
+    const address = addressIn(l.text);
+    return address ? [{ address, top: l.box[1], left: Math.round(l.box[0] / 0.05), during: Math.min(l.end, to) - Math.max(l.start, from) }] : [];
+  });
+  const row = topRow(bars);
+  // A tab switched as the reading starts leaves both addresses beside its first word: the page's is the one that stays.
+  // Of two windows side by side, the passage is under the bar nearest its left.
+  const stays = Math.max(...row.map(b => b.during)) - SLACK;
+  return row.filter(b => b.during >= stays).sort((a, b) => b.left - a.left || b.during - a.during)[0]?.address;
+}
 
 interface Played { clip: MediaClip; mediaId: string }
 
@@ -120,10 +200,10 @@ export function readingsAt(words: ReadonlyArray<Pick<TimelineWord, "text" | "sta
     const box: [number, number, number, number] = [Math.min(...spans.map(s => s.box[0])), Math.min(...spans.map(s => s.box[1])),
       Math.max(...spans.map(s => s.box[2])), Math.max(...spans.map(s => s.box[3]))];
     const said = heard.slice(run.first, run.last + 1);
-    const found = runs.filter(r => r.mediaId === run.mediaId && r.first >= run.first && r.last <= run.last)
-      .reduce((n, r) => n + r.last - r.first + 1, 0);
+    const found = runs.filter(r => r.mediaId === run.mediaId && r.first >= run.first && r.last <= run.last).map(r => r.last - r.first + 1);
+    const page = pageAt(lines.get(run.mediaId)!, run.source, box);
     return { from: round3(said[0]!.start), to: round3(said.at(-1)!.end), mediaId: run.mediaId, source: [round2(run.source[0]), round2(run.source[1])] as [number, number],
-      said: said.map(w => w.text).join(" "), matched: found,
-      lines: spans.map(s => ({ text: s.text, box: s.box })), box };
+      said: said.map(w => w.text).join(" "), matched: found.reduce((n, x) => n + x, 0), longest: Math.max(...found),
+      lines: spans.map(s => ({ text: s.text, box: s.box })), box, ...(page && { page }) };
   });
 }

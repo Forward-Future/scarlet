@@ -7,7 +7,7 @@ import { fromLinkedComputer } from "../devices/origin.js";
 import { badRequest, conflict, notFound } from "../errors.js";
 import { logId } from "../logText.js";
 import { recordTaskFinished } from "../telemetry/events.js";
-import { taskFailureReason } from "../telemetry/failureReason.js";
+import { CONVERSATION_FULL, taskFailureReason } from "../telemetry/failureReason.js";
 import { getTranscriptionProvider, presetLabel } from "../transcribe/index.js";
 import { errorMessage } from "../util.js";
 import { latestTranscription, startTranscription, transcribeForDialogue } from "./transcription.js";
@@ -15,6 +15,7 @@ import { transcriptionInterruption } from "./transcriptionWork.js";
 import { checkSpokenInstructions } from "./instructionCheck.js";
 import type { ReviewProjection } from "./reviewProjection.js";
 import { checkWatchReviews } from "./watchReviewCheck.js";
+import { checkLayouts } from "./layoutCheck.js";
 import { saveLayers } from "./layerCheck.js";
 import { recoverOrphanedLearnings, skillEditEnded, startLearningCheck } from "./learnings.js";
 import { runAttempts, runRoot } from "./runAttempts.js";
@@ -22,7 +23,7 @@ import { recoveryInstruction, savedChanges } from "./taskRecap.js";
 import { claimInputs } from "./taskQueue.js";
 import { latestAttempt } from "./changes/common.js";
 import { assertSelectedModelsAvailable, hostsWithOnline } from "./modelValidation.js";
-import { appendTaskEvent, cancelTask, completeTask, createTask, dropOrphanedChecks, dropWaitingLooks, FINISHED_TASK, hasTranscript, PROJECT_EDIT_KINDS, recordWorkThrough, returnRulesLeftWithQuestions, saveTask, settleHandOffs } from "./tasks.js";
+import { appendTaskEvent, cancelTask, completeTask, createTask, dropOrphanedChecks, dropHandOffs, dropWaitingLooks, FINISHED_TASK, hasTranscript, moveHandOffs, PROJECT_EDIT_KINDS, recordWorkThrough, returnRulesLeftWithQuestions, saveTask, settleHandOffs } from "./tasks.js";
 
 /** A run that keeps losing its worker stops carrying on by itself after this many attempts, and waits for the editor. */
 const LOST_WORKER_ATTEMPTS = 3;
@@ -76,11 +77,11 @@ function schedulePendingTaskWakeups(ctx: Ctx): void {
   }
 }
 
-/** Whether a hand-off's parent request is still active so an interrupted or dropped hand-off can resume automatically. */
+/** Whether a hand-off's parent request is still active, or about to carry on, so an interrupted or dropped hand-off can resume automatically. */
 function handOffParentActive(ctx: Ctx, task: Task): boolean {
   if (task.kind !== "hand_off" || !task.context.checksTaskId) return false;
   const parent = ctx.repos.tasks.get(task.context.checksTaskId);
-  return !!parent && (parent.state === "claimed" || parent.state === "running");
+  return !!parent && !FINISHED_TASK.has(parent.state);
 }
 
 const AUTO_RETRY_DROP_KINDS: ReadonlySet<Task["kind"]> = new Set([
@@ -97,7 +98,8 @@ const AUTO_RETRY_DROP_KINDS: ReadonlySet<Task["kind"]> = new Set([
 const CONNECTION_RETRY_MS = [10_000, 60_000, 180_000];
 /**
  * The failures a run is tried again for: its model couldn't be reached, or answered that it was too busy. A request
- * the provider refused as sent (`request_rejected`) would be refused again, and a limit or a sign-in waits on the editor.
+ * the provider refused as sent (`request_rejected`) would be refused again (but see `refusedPartway`), and a limit or a
+ * sign-in waits on the editor.
  */
 const DROPPED_REASONS: ReadonlySet<FailureReason> = new Set(["network", "provider_error"]);
 /** agy's (Gemini's) own words when its model couldn't be reached. */
@@ -114,6 +116,26 @@ function agyDropped(task: Task, body: CompleteTaskRequest): string | undefined {
   if (task.agent !== "gemini") return;
   if (body.state === "done") return AGY_DROPPED.exec(body.summary ?? "")?.[1];
   if (body.state === "failed" && AGY_FAILED.test(body.error ?? "")) return body.error!.trim();
+}
+
+/**
+ * Whether a model's provider refused to go on with a conversation it had been working in: what is refused is something
+ * the conversation came to hold, not the request. A visual pass was refused after 54 minutes, with a bare “invalid
+ * argument”, and its request made do with a short version of the pictures (2026-12-15). Tried again once in a model's
+ * whole run, however many drops or quits come between: a new conversation refused too has the same thing in it, and each
+ * one is a full run to pay for. One that filled up with sound and video wasn't refused anything it would meet again.
+ */
+function refusedPartway(ctx: Ctx, task: Task, error?: string): boolean {
+  const refused = (error?: string) => taskFailureReason({ kind: task.kind, error }) === "request_rejected";
+  if (!refused(error) || !ctx.db.prepare("SELECT 1 FROM task_events WHERE task_id = ? AND json_extract(json, '$.type') = 'tool' LIMIT 1").get(task.id)) return false;
+  const before = (id: string) => ctx.repos.tasks.select("project_id = ? AND json_extract(json, '$.retryTaskId') = ?", [task.projectId, id])[0];
+  const seen = new Set([task.id]);
+  for (let earlier = before(task.id); earlier && !seen.has(earlier.id); earlier = before(earlier.id)) {
+    if (earlier.agent !== task.agent || (earlier.model ?? "") !== (task.model ?? "")) break;
+    if (refused(earlier.error) && !CONVERSATION_FULL.test(earlier.error ?? "")) return false;
+    seen.add(earlier.id);
+  }
+  return true;
 }
 
 function completedTranscriptAfter(ctx: Ctx, projectId: string, mediaId: string, since: string) {
@@ -136,7 +158,7 @@ function runChoiceOverride(choice: RunChoice) {
  */
 function reconcileTask(ctx: Ctx, task: Task, unstarted: boolean, quit: boolean, lastSeen?: string | null): Task {
   let saved = settleTask(ctx, task, unstarted, quit, lastSeen);
-  if (FINISHED_TASK.has(saved.state)) dropWaitingLooks(ctx, saved);
+  if (FINISHED_TASK.has(saved.state)) dropWaitingLooks(ctx, saved, { keepHandOffs: true });
   const attempts = runAttempts(task.projectId, runRoot(task));
   // Only the attempts that lost their worker count (`settleTask` marks them). A pass that came through three quits, or
   // that the editor resumed by hand, still carries on by itself the first time its worker goes missing.
@@ -145,15 +167,16 @@ function reconcileTask(ctx: Ctx, task: Task, unstarted: boolean, quit: boolean, 
   let carriesOn = false;
   // A learning check cut short isn't run again: its request has moved on, and the next message is read anyway.
   const resumableHandOff = saved.kind === "hand_off" && handOffParentActive(ctx, saved);
-  if (again && saved.state === "failed" && saved.interrupted && (resumableHandOff || (saved.kind !== "transcribe" && saved.kind !== "learning_check" && saved.kind !== "area_check" && saved.kind !== "listen_check" && saved.kind !== "image_generate" && saved.kind !== "instruction_check" && saved.kind !== "watch_review_check" && saved.kind !== "layer_check" && saved.kind !== "batch_summary" && saved.kind !== "hand_off"))) {
+  if (again && saved.state === "failed" && saved.interrupted && (resumableHandOff || (saved.kind !== "transcribe" && saved.kind !== "learning_check" && saved.kind !== "area_check" && saved.kind !== "listen_check" && saved.kind !== "image_generate" && saved.kind !== "instruction_check" && saved.kind !== "watch_review_check" && saved.kind !== "layer_check" && saved.kind !== "layout_check" && saved.kind !== "batch_summary" && saved.kind !== "hand_off"))) {
     try {
       // All of the next attempt or none of it: one left half made would run beside a run that still offers Resume.
-      ctx.db.savepoint(() => resumeTask(ctx, saved, {}));
+      ctx.db.savepoint(() => moveHandOffs(ctx, saved, resumeTask(ctx, saved, {})));
       carriesOn = true;
     } catch (err) {
       ctx.log(`[task] ${task.id} couldn’t resume by itself: ${errorMessage(err)}`);
     }
   }
+  if (!carriesOn && FINISHED_TASK.has(saved.state)) dropHandOffs(ctx, saved);
   // A learning check reads one message and edits nothing, so one cut short by a quit starts again as it first did,
   // unless it had already offered its rule. Otherwise a rule said just before quitting would never reach Learnings.
   // One that lost its worker isn't: the next message is read anyway.
@@ -170,6 +193,7 @@ function reconcileTask(ctx: Ctx, task: Task, unstarted: boolean, quit: boolean, 
   // After a quit the request is read again. A check that lost its worker with Scarlet open could go on losing it.
   if (saved.kind === "instruction_check") checkSpokenInstructions(ctx, saved);
   if (saved.kind === "watch_review_check") checkWatchReviews(ctx, saved);
+  if (saved.kind === "layout_check") checkLayouts(ctx, saved);
   if (!quit && isLayerCheck(saved)) saveLayers(ctx, saved);
   // A rule the editor approved was being saved by this run. An attempt that carries on is still saving it, so the
   // rule stays with that attempt and the skill's next rule waits for it: a skill's edits run one at a time.
@@ -188,7 +212,8 @@ function keepSession(ctx: Ctx, task: Task, sessionId?: string): Task {
 
 /**
  * Called with the write lock held, with how a host says a run ended. A request whose connection to its model dropped
- * carries on by itself in its CLI session after a wait, so the editor isn't left to notice and ask again.
+ * carries on by itself in its CLI session after a wait, so the editor isn't left to notice and ask again. One whose
+ * conversation can hold no more sound and video, or was refused partway, carries on in a new one.
  */
 export function finishRun(ctx: Ctx, task: Task, body: CompleteTaskRequest, prepared?: ReviewProjection): Task {
   if (task.pendingHandOffs) return task;
@@ -196,9 +221,11 @@ export function finishRun(ctx: Ctx, task: Task, body: CompleteTaskRequest, prepa
   const notice = agyDropped(task, body);
   if (notice && body.state === "done") body = { ...body, state: "failed", error: notice, summary: undefined };
   const stalled = body.state === "failed" && !!body.interrupted && /^stalled\b/i.test(body.error ?? "");
+  const full = body.state === "failed" && CONVERSATION_FULL.test(body.error ?? "");
+  const afresh = full || (body.state === "failed" && !body.interrupted && refusedPartway(ctx, task, body.error));
   const dropped = (body.state === "failed" && !body.interrupted
     && (!!notice || DROPPED_REASONS.has(taskFailureReason({ kind: task.kind, error: body.error }))))
-    || stalled;
+    || stalled || afresh;
   const autoRetryable = AUTO_RETRY_DROP_KINDS.has(task.kind) || handOffParentActive(ctx, task);
   if (!dropped || !autoRetryable || FINISHED_TASK.has(task.state)) return completeTask(ctx, task, body, undefined, prepared);
   // The tries made by itself since the editor last started the run: their own Retry or Resume gets the waits afresh.
@@ -213,12 +240,14 @@ export function finishRun(ctx: Ctx, task: Task, body: CompleteTaskRequest, prepa
           if (settled.state === "done") skillEditEnded(ctx, settled);
           return settled;
         }
-        dropWaitingLooks(ctx, settled);
-        const next = resumeTask(ctx, saveTask(ctx, { ...settled, ...(!stalled && { connectionLost: true }), error: body.error }), {});
+        dropWaitingLooks(ctx, settled, { keepHandOffs: true });
+        // The same conversation would be refused again: the next attempt starts its own, from what this one saved.
+        const next = resumeTask(ctx, saveTask(ctx, { ...settled, ...(afresh ? { session: undefined } : !stalled && { connectionLost: true }), error: body.error }), {});
+        moveHandOffs(ctx, settled, next);
         const retryAfter = new Date(Date.now() + wait).toISOString();
         saveTask(ctx, { ...next, retryAfter, reconnects: drops + 1 });
         ctx.db.afterCommit(() => scheduleTaskWakeup(ctx, next.id, next.projectId, retryAfter));
-        ctx.log(`[task] ${task.id} ${stalled ? "stalled" : "lost its connection"}; trying again as ${next.id} in ${wait / 1000} s (${drops + 1} of ${CONNECTION_RETRY_MS.length})`);
+        ctx.log(`[task] ${task.id} ${full ? "filled its conversation with sound and video" : afresh ? "was refused partway by its model's provider" : stalled ? "stalled" : "lost its connection"}; trying again as ${next.id} in ${wait / 1000} s (${drops + 1} of ${CONNECTION_RETRY_MS.length})`);
         // As saved with the next attempt: the host keeps the CLI session it carries on in.
         return ctx.repos.tasks.get(task.id)!;
       });
@@ -227,7 +256,7 @@ export function finishRun(ctx: Ctx, task: Task, body: CompleteTaskRequest, prepa
     }
   }
   const ended = completeTask(ctx, task, body);
-  return stalled ? ended : saveTask(ctx, { ...ended, connectionLost: true });
+  return stalled || afresh ? ended : saveTask(ctx, { ...ended, connectionLost: true });
 }
 
 function restartDecisionCheck(ctx: Ctx, check: Task, asked: Task): Task | undefined {
@@ -628,8 +657,9 @@ function resumeTask(ctx: Ctx, task: Task, opts: { choice?: RunChoice; afterProje
   // line that way (`settleClosingChecks`).
   const audit = task.repeatAudit && (byEditor ? { ...task.repeatAudit, returns: 0, totalReturns: undefined, queuedAt: undefined, failed: undefined } : task.repeatAudit);
   // A request the editor started ahead of their calls was at work: it isn't put behind those calls again.
-  if (task.startsBeforeCalls || audit || task.reply) {
-    retry = saveTask(ctx, { ...retry, startsBeforeCalls: task.startsBeforeCalls, repeatAudit: audit, reply: task.reply });
+  // Its hand-offs ended and it stopped before its model could hear so.
+  if (task.startsBeforeCalls || audit || task.reply || task.endedHandOffs) {
+    retry = saveTask(ctx, { ...retry, startsBeforeCalls: task.startsBeforeCalls, repeatAudit: audit, reply: task.reply, endedHandOffs: task.endedHandOffs });
   }
   const proposal = task.kind === "revise" && task.context.changeId && ctx.repos.changes.get(task.context.changeId);
   // The revision begins again on the proposal it names while that one stands. A pass a later revision has replaced stays

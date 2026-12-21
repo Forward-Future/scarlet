@@ -324,6 +324,140 @@ it("cannot report success for an unfinished hand-off, even after recovery", asyn
   expect(ctx.repos.tasks.get(claude.id)).toMatchObject({ state: "failed", interrupted: true, error: expect.stringContaining("delegated edit") });
 });
 
+/** A request in its own CLI session that stops with its hand-off still at work. */
+async function stoppedToWait() {
+  const made = await handOffWithLook();
+  appendTaskEvent(ctx, ctx.repos.tasks.get(made.claude.id)!, { type: "log", text: "Session", data: { kind: "session", sessionId: "lead" } });
+  ctx.repos.tasks.put({ ...ctx.repos.tasks.get(made.claude.id)!, session: { agent: "claude", id: "lead" } });
+  const parked = finishRun(ctx, ctx.repos.tasks.get(made.claude.id)!, { state: "done", summary: "Cut the words. Titles are under way.", sessionId: "lead" });
+  return { ...made, parked };
+}
+
+it("wakes the request once, in the session it stopped in, when the work it handed off has ended", async () => {
+  const { host, claude, run, parked } = await stoppedToWait();
+  // The host keeps the session's files.
+  expect(parked).toMatchObject({ state: "running", hostId: null, sessionCarriesOn: true, session: { id: "lead" } });
+  completeTask(ctx, ctx.repos.tasks.get(run.id)!, { state: "done", summary: "Added the title." });
+  const woken = ctx.repos.tasks.get(claude.id)!;
+  expect(woken).toMatchObject({ state: "queued", endedHandOffs: [run.id] });
+  expect(woken.pendingHandOffs).toBeUndefined();
+  const again = claimTask(ctx, host, claude.id)!;
+  const prompt = taskPrompt(ctx, again);
+  expect(prompt.resumeSession).toBe("lead");
+  expect(prompt.instruction).toContain(`The work you handed off has ended: Motion graphics (handoffId ${run.id}).`);
+  expect(prompt.instruction).not.toContain("Tighten it");
+  expect(await handOff(ctx, claude.id, { handoffId: run.id }, 0)).toMatchObject({ state: "done", summary: "Added the title." });
+  // Nothing is under way now, so its next ending is the request's.
+  expect(finishRun(ctx, ctx.repos.tasks.get(claude.id)!, { state: "done", summary: "Titles are in." })).toMatchObject({ state: "done", summary: "Titles are in." });
+  expect(ctx.repos.tasks.get(claude.id)?.endedHandOffs).toBeUndefined();
+});
+
+it("wakes the request to do the rest itself when the work it handed off failed", async () => {
+  const { claude, run } = await stoppedToWait();
+  completeTask(ctx, ctx.repos.tasks.get(run.id)!, { state: "failed", error: "Render failed." });
+  expect(ctx.repos.tasks.get(claude.id)).toMatchObject({ state: "queued", endedHandOffs: [run.id] });
+  expect(await handOff(ctx, claude.id, { handoffId: run.id }, 0)).toMatchObject({ state: "failed", error: "Render failed." });
+});
+
+it.each(["failed", "done"] as const)("tells the request about work that was %s while it was still busy, once", async state => {
+  const { host, claude, run } = await handOffWithLook();
+  ctx.repos.tasks.put({ ...ctx.repos.tasks.get(claude.id)!, session: { agent: "claude", id: "lead" } });
+  completeTask(ctx, ctx.repos.tasks.get(run.id)!, state === "failed" ? { state, error: "Render failed." } : { state, summary: "Added the title. The logo is missing." });
+  const ended = finishRun(ctx, ctx.repos.tasks.get(claude.id)!, { state: "done", summary: "Titles are on their way.", sessionId: "lead" });
+  // The host keeps the session's files: the request goes on in it.
+  expect(ended).toMatchObject({ state: "queued", hostId: null, endedHandOffs: [run.id], sessionCarriesOn: true });
+  const again = claimTask(ctx, host, claude.id)!;
+  expect(taskPrompt(ctx, again)).toMatchObject({ resumeSession: "lead", instruction: expect.stringContaining(`handoffId ${run.id}`) });
+  appendTaskEvent(ctx, again, { type: "log", text: "Session", data: { kind: "init", sessionId: "lead" } });
+  expect(ctx.repos.tasks.get(claude.id)?.sessionCarriesOn).toBeUndefined();
+  // It was told, whether or not it asked for more.
+  expect(finishRun(ctx, ctx.repos.tasks.get(claude.id)!, { state: "done", summary: "Titles are in." })).toMatchObject({ state: "done", summary: "Titles are in." });
+});
+
+it("doesn't wake a request for work whose ending it already asked after", async () => {
+  const { claude, run } = await handOffWithLook();
+  ctx.repos.tasks.put({ ...ctx.repos.tasks.get(claude.id)!, session: { agent: "claude", id: "lead" } });
+  completeTask(ctx, ctx.repos.tasks.get(run.id)!, { state: "failed", error: "Render failed." });
+  expect(await handOff(ctx, claude.id, { handoffId: run.id }, 0)).toMatchObject({ state: "failed" });
+  expect(finishRun(ctx, ctx.repos.tasks.get(claude.id)!, { state: "done", summary: "Made the titles myself." })).toMatchObject({ state: "done" });
+});
+
+it("names every hand-off it hasn't heard of when the last one ends", async () => {
+  const { host, claude, run } = await handOffWithLook();
+  ctx.repos.tasks.put({ ...ctx.repos.tasks.get(claude.id)!, session: { agent: "claude", id: "lead" } });
+  const second = await handOff(ctx, claude.id, { type: "Motion graphics", brief: "Add an end card" }, 0) as { handoffId: string };
+  completeTask(ctx, ctx.repos.tasks.get(run.id)!, { state: "failed", error: "Render failed." });
+  finishRun(ctx, ctx.repos.tasks.get(claude.id)!, { state: "done", summary: "Under way.", sessionId: "lead" });
+  completeTask(ctx, claimTask(ctx, host, second.handoffId)!, { state: "done", summary: "Added it." });
+  expect(ctx.repos.tasks.get(claude.id)).toMatchObject({ state: "queued", endedHandOffs: [run.id, second.handoffId] });
+});
+
+it("tells a request that work it handed off was stopped with it when editing was paused", async () => {
+  const { claude, run } = await stoppedToWait();
+  holdProjectEditing(ctx, claude.projectId);
+  const next = ctx.repos.tasks.get(ctx.repos.tasks.get(claude.id)!.retryTaskId!)!;
+  expect(ctx.repos.tasks.get(run.id)?.state).toBe("cancelled");
+  expect(taskPrompt(ctx, next).instruction).toContain(`Ended since: Motion graphics (handoffId ${run.id})`);
+});
+
+it("finishes a request that paused editing itself rather than leave it in the paused line", async () => {
+  const { claude, run } = await stoppedToWait();
+  holdProjectEditing(ctx, claude.projectId, { exceptTaskId: claude.id });
+  completeTask(ctx, ctx.repos.tasks.get(run.id)!, { state: "done", summary: "Added the title." });
+  expect(ctx.repos.tasks.get(claude.id)).toMatchObject({ state: "done" });
+});
+
+it("still tells a woken request what ended when Scarlet restarts before it heard", async () => {
+  const { host, claude, run } = await stoppedToWait();
+  completeTask(ctx, ctx.repos.tasks.get(run.id)!, { state: "done", summary: "Added the title." });
+  claimTask(ctx, host, claude.id);
+  interruptTask(ctx, claude.id);
+  const next = ctx.repos.tasks.get(ctx.repos.tasks.get(claude.id)!.retryTaskId ?? claude.id)!;
+  expect(next.state).toBe("queued");
+  expect(taskPrompt(ctx, claimTask(ctx, host, next.id)!).instruction).toContain(`handoffId ${run.id}`);
+});
+
+it.each(["request first", "hand-off first"])("keeps the work it handed off through a restart, %s", async order => {
+  const { host, claude, run } = await handOffWithLook();
+  for (const [task, id] of [[claude, "lead"], [run, "titles"]] as const) {
+    ctx.repos.tasks.put({ ...ctx.repos.tasks.get(task.id)!, state: "running", session: { agent: task.agent, id } });
+  }
+  for (const task of order === "request first" ? [claude, run] : [run, claude]) interruptTask(ctx, task.id);
+  const lead = ctx.repos.tasks.get(ctx.repos.tasks.get(claude.id)!.retryTaskId!)!;
+  const titles = ctx.repos.tasks.get(ctx.repos.tasks.get(run.id)!.retryTaskId!)!;
+  expect(ctx.repos.tasks.get(run.id)?.state).toBe("failed");
+  expect(titles).toMatchObject({ state: "queued", session: { id: "titles" }, context: { checksTaskId: lead.id } });
+  const told = taskPrompt(ctx, claimTask(ctx, host, lead.id)!).instruction;
+  expect(told).toContain(`Still at work on what you handed off: Motion graphics (handoffId ${titles.id}). Don't start it again.`);
+  expect(claimTask(ctx, host, titles.id)?.state).toBe("claimed");
+  completeTask(ctx, ctx.repos.tasks.get(titles.id)!, { state: "done", summary: "Added the title." });
+  expect(await handOff(ctx, lead.id, { handoffId: titles.id }, 0)).toMatchObject({ state: "done", summary: "Added the title." });
+});
+
+it("keeps the work it handed off when Scarlet stopped without a word and finds both runs as it starts", async () => {
+  const { claude, run } = await handOffWithLook();
+  for (const [task, id] of [[claude, "lead"], [run, "titles"]] as const) {
+    ctx.repos.tasks.put({ ...ctx.repos.tasks.get(task.id)!, state: "running", session: { agent: task.agent, id } });
+    ctx.db.prepare("UPDATE tasks SET worker_pid = 2147483646, worker_seen_at = ? WHERE id = ?").run(new Date().toISOString(), task.id);
+  }
+  recoverTasks(ctx, true);
+  const lead = ctx.repos.tasks.get(ctx.repos.tasks.get(claude.id)!.retryTaskId!)!;
+  expect(ctx.repos.tasks.get(ctx.repos.tasks.get(run.id)!.retryTaskId!)).toMatchObject({ state: "queued", session: { id: "titles" }, context: { checksTaskId: lead.id } });
+});
+
+it("stops the work it handed off when the editor stops the request", async () => {
+  const { claude, run } = await handOffWithLook();
+  cancelTask(ctx, ctx.repos.tasks.get(claude.id)!);
+  expect(ctx.repos.tasks.get(run.id)?.state).toBe("cancelled");
+});
+
+it("tells the request, and says nothing in the chat, when the model chosen for a kind of work stopped partway", async () => {
+  const { claude, run } = await handOffWithLook();
+  ctx.repos.tasks.put({ ...ctx.repos.tasks.get(run.id)!, state: "failed", error: "INVALID_ARGUMENT (code 400): Request contains an invalid argument." });
+  for (let i = 0; i < 2; i++) expect(await handOff(ctx, claude.id, { handoffId: run.id }, 0)).toMatchObject({ state: "failed", error: expect.stringContaining("code 400") });
+  expect(ctx.repos.taskEvents.list(claude.id, "conversation").filter(e => e.data?.warning)).toEqual([]);
+});
+
 it("leaves no look at a frame waiting once the hand-off that asked for it finishes or is stopped", async () => {
   const done = await handOffWithLook();
   completeTask(ctx, ctx.repos.tasks.get(done.run.id)!, { state: "done", summary: "Added the title." });

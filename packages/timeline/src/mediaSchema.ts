@@ -112,13 +112,17 @@ export const MediaFolderPath = z.string().min(1).max(4096).refine(path =>
 /**
  * A spelling the editor corrected across a transcript: the words that read `find` read `replace`, with their times.
  * Kept on the transcript so a transcription made again, or its words placed again, reads the same.
- * `from`/`to`: the source seconds the fix was limited to.
+ * `from`/`to`: the source seconds the fix was limited to. `addedAt`: the source second the words it adds after `find`
+ * start, at the one place that holds it. `again`: how many times in a row the words transcribed after that place then said
+ * the ones it adds, so a transcription that says them once more is known to have heard them since.
  */
 export const TranscriptWordFix = z.object({
   find: z.string().min(1),
   replace: z.string().min(1),
   from: Seconds.optional(),
   to: Seconds.optional(),
+  addedAt: Seconds.optional(),
+  again: z.number().int().nonnegative().optional(),
 });
 export type TranscriptWordFix = z.infer<typeof TranscriptWordFix>;
 
@@ -220,6 +224,8 @@ export const MediaAsset = z.object({
     fullFrame: z.boolean().optional(),
     /** Largest fraction of the fitted video frame covered by opaque pixels in samples of a partial graphic. */
     opaqueShare: z.number().min(0).max(1).optional(),
+    /** Where those pixels sit once the graphic has settled, untransformed: [left, top, right, bottom] in fractions of the video. */
+    box: z.tuple([z.number(), z.number(), z.number(), z.number()]).optional(),
     /** True when a graphic starts clear or faint and comes into view over the underlying picture. */
     fadesIn: z.boolean().optional(),
     /** True when a graphic ends transparent or faded out (e.g. CSS/JS exit animation), revealing what sits beneath at its end. */
@@ -234,6 +240,8 @@ export const MediaAsset = z.object({
     identicalFrames: z.boolean().optional(),
     /** Non-blocking screenshot text-readability warnings measured when the graphic was rendered. */
     readabilityWarnings: z.array(z.string()).optional(),
+    /** Highlights that come on in their own time over its pictures' words: which words, the graphic's seconds each comes on and reaches their end, and when those words are gone from it, where that is before its last frame. */
+    highlights: z.array(z.object({ picture: z.string(), text: z.string(), from: Seconds, to: Seconds, until: Seconds.optional() })).optional(),
     /** Source-time intervals (in seconds) where consecutive rendered frames are byte-identical. */
     holds: z.array(z.object({ start: Seconds, end: Seconds })).optional(),
     /** Content hash of resolved page + assets + dimensions + fps + duration, for instant deduplication. */

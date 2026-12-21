@@ -160,7 +160,7 @@ it("removes the web videos and other working files a stopped engine left in the 
   // The keys a computer was known by while Scarlet Server was installed on it.
   folder("scarlet-ssh-", 2);
   // What a render works in, which can also stay behind on Windows while another program holds a file of it.
-  for (const work of ["graph", "concat", "sound", "loudness"]) folder(`scarlet-${work}-`, 2);
+  for (const work of ["graph", "concat", "captions", "sound", "loudness", "strips"]) folder(`scarlet-${work}-`, 2);
   // Another engine on this computer can still be saving into its own, whatever this one takes the time to be.
   const stays = [folder("scarlet-web-video-part-", 0.9), folder("scarlet-web-video-", 0), folder("another-app-", 40)];
   await sweepLeftovers(ctx, Date.now() + 2 * DAY);

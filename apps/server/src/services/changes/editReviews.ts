@@ -1,4 +1,4 @@
-import { editFlagGroup, namedTimelineEdits, threadTimeline, unlistedTodoMarkers, type FlagEditRequest, type KeepEditsRequest, type KeptEdit, type RepeatAuditResult, type Task, type ThreadEdit, type UnkeepEditsRequest } from "@scarlet/shared";
+import { editFlagGroup, matchesEdit, namedTimelineEdits, reviewGroupKey, settledUntil, threadTimeline, unlistedTodoMarkers, type FlagEditRequest, type KeepEditsRequest, type KeptEdit, type RepeatAuditResult, type Task, type ThreadEdit, type UnkeepEditsRequest } from "@scarlet/shared";
 import { timelineDuration, type Change, type Timeline } from "@scarlet/timeline";
 import type { Ctx } from "../../context.js";
 import { now } from "../../db.js";
@@ -8,7 +8,7 @@ import { resolveBranchHeader } from "../branches.js";
 import { runRoot } from "../runAttempts.js";
 import { projectedRows, type ReviewProjection } from "../reviewProjection.js";
 import { reviewTimelines } from "../timeline.js";
-import { saveChange } from "./common.js";
+import { saveChange, threadOf } from "./common.js";
 
 function groupEditsByChange<T extends { changeId: string }>(ctx: Ctx, projectId: string, edits: readonly T[]): Array<{ change: Change; edits: T[] }> {
   const byChange = new Map<string, T[]>();
@@ -101,7 +101,7 @@ interface FlaggedEdit { changeId: string; spot: number; label: string; request: 
  * The edit is named by its change and place, or found on the working cut where `range` falls. The range also
  * records what the editor should inspect. Caller holds the write lock.
  */
-export function flagEdit(ctx: Ctx, projectId: string, task: Task, body: FlagEditRequest): { flagged: FlaggedEdit; version: string; alsoThere?: FlaggedEdit[] } | { withdrawn: number; changeId: string; spot: number } {
+export function flagEdit(ctx: Ctx, projectId: string, task: Task, body: FlagEditRequest): { flagged: FlaggedEdit; version: string; alsoThere?: FlaggedEdit[]; playsElsewhere?: string } | { withdrawn: number; changeId: string; spot: number } {
   if (body.withdraw) return withdrawFlags(ctx, projectId, task, body.changeId!, body.spot!);
   return flagsForReview(ctx, projectId, task)(body);
 }
@@ -169,9 +169,23 @@ function applyFlag(ctx: Ctx, projectId: string, task: Task, body: FlagEditReques
   const named = (e: { edit: ThreadEdit; thread: { title: string } }): FlaggedEdit => ({ changeId: e.edit.changeId, spot: e.edit.spot,
     label: e.edit.label, request: e.thread.title, range: e.edit.range, ...(e.edit.at !== undefined && { at: e.edit.at }) });
   let found: (typeof edits)[number] | undefined;
-  let alsoThere: (typeof edits) = [];
+  let alsoThere: (typeof edits) = [], playsElsewhere: string | undefined;
+  // A cut is a point, where it joins; any other edit is the footage it changed.
+  const near = 0.25;
+  const overlaps = (e: ThreadEdit, { start, end }: { start: number; end: number }) => e.at !== undefined
+    ? e.at >= start - near && e.at <= end + near
+    : end - start < 1e-6
+      ? start >= e.range.start - near && start <= e.range.end + near
+      : Math.min(end, e.range.end) - Math.max(start, e.range.start) > 0;
   if (body.changeId !== undefined) {
-    found = edits.find(e => e.edit.changeId === body.changeId && e.edit.spot === body.spot);
+    const ref = { changeId: body.changeId, spot: body.spot! }, is = (r: { changeId: string; spot: number }) => r.changeId === ref.changeId && r.spot === ref.spot;
+    found = edits.find(e => is(e.edit));
+    // Saves of one review group are one edit to the editor, listed by its first. A part of it carries its own doubt, and
+    // the whole shows it. Told only that the part wasn't found, one run listed all 112 edits five times to place a doubt (2026-12-16).
+    const holder = found ?? edits.find(e => matchesEdit(e.edit, ref));
+    if (!found && holder?.edit.decision?.members.some(is)) found = { ...holder, edit: { ...holder.edit, ...ref } };
+    // Cuts that meet at one join are one cut now, listed by one of them: a doubt about any of them is about that cut.
+    if (!found && holder?.edit.joined?.some(is)) found = holder;
     if (!found) {
       // A cold-open request flagged each of its three options here, which still waited for the editor, and was told
       // only that nothing was found (2026-11-15). An option carries its doubt from when it is saved.
@@ -183,23 +197,26 @@ function applyFlag(ctx: Ctx, projectId: string, task: Task, body: FlagEditReques
           ? "Its staged cuts are the editor's calls: a doubt about one goes in the reason you save it with (dialogue_revise_cut or dialogue_review_save), which the editor reads on its card."
           : "Give the doubt as the edit's check when you save it with timeline_propose, and withdraw this one there."));
       }
-      throw notFound(`edit ${body.spot} of change ${body.changeId} on the working cut`);
+      throw notFound(`edit ${body.spot} of change ${body.changeId} on the working cut`,
+        holder && `It is now edit ${holder.edit.spot} of ${holder.edit.changeId}, ${quote(holder.edit.label)}: flag that one if the doubt still holds.`);
+    }
+    // A doubt about a line at 5:41 was put on edit 0 of a rough cut, the join at the start, and stood on that card for
+    // 22 minutes (2026-12-20). An effect can show away from its edit, so it is said and not refused.
+    if (location?.version === head.version && !overlaps(found.edit, location.range)) {
+      const there = edits.filter(e => e.edit.changeId === found!.edit.changeId && e.edit.spot !== found!.edit.spot && overlaps(e.edit, location!.range));
+      const place = (e: ThreadEdit) => e.at !== undefined ? `at ${e.at.toFixed(2)} s` : `${e.range.start.toFixed(2)}\u2013${e.range.end.toFixed(2)} s`;
+      playsElsewhere = `This edit plays ${place(found.edit)}, outside the range given. ` + (there.length
+        ? `In that range the same change has ${there.slice(0, 4).map(({ edit }) => `edit ${edit.spot} ${quote(edit.label)} (${place(edit)})`).join("; ")}. If the doubt is about one of those, withdraw this one and flag that.`
+        : "If the doubt isn't about this edit, withdraw it and flag the one it is about.");
     }
   } else {
     const { start, end } = body.range!;
-    // A cut is a point, where it joins; any other edit is the footage it changed. A range-only flag must match an
-    // edit's time range (never latching onto a giant unrelated spanning edit like a music bed or bundled pass): at
-    // least 20% IoU for span-vs-span, and a local stretch (<= 30 s) for a point flag. To flag a short passage inside a
-    // much longer edit, the caller identifies that edit explicitly with changeId and spot.
-    const near = 0.25;
+    // A range-only flag must match an edit's time range (never latching onto a giant unrelated spanning edit like a
+    // music bed or bundled pass): at least 20% IoU for span-vs-span, and a local stretch (<= 30 s) for a point flag. To
+    // flag a short passage inside a much longer edit, the caller identifies that edit explicitly with changeId and spot.
     const minSpanIou = 0.2;
     const maxPointSpan = 30;
     const isPointFlag = end - start < 1e-6;
-    const overlaps = (e: ThreadEdit) => e.at !== undefined
-      ? e.at >= start - near && e.at <= end + near
-      : isPointFlag
-        ? start >= e.range.start - near && start <= e.range.end + near
-        : Math.min(end, e.range.end) - Math.max(start, e.range.start) > 0;
     const weigh = (e: ThreadEdit) => {
       // A parallel check can add a To do the reviewer never saw. It cannot be the edit at fault.
       if (excludeFromRange?.has(e.changeId)) return 0;
@@ -220,7 +237,7 @@ function applyFlag(ctx: Ctx, projectId: string, task: Task, body: FlagEditReques
     };
     const there = edits.map(e => ({ ...e, weight: weigh(e.edit) })).filter(e => e.weight > 0).sort((a, b) => b.weight - a.weight);
     if (!there.length) {
-      const broader = edits.filter(e => overlaps(e.edit));
+      const broader = edits.filter(e => overlaps(e.edit, { start, end }));
       const detail = broader.length
         ? ` Broader edit(s) overlap that spot: ${broader.slice(0, 4).map(({ edit }) =>
           `${edit.changeId}[${edit.spot}] "${edit.label}" (${edit.range.start.toFixed(2)}\u2013${edit.range.end.toFixed(2)} s)`).join("; ")}. ` +
@@ -244,7 +261,7 @@ function applyFlag(ctx: Ctx, projectId: string, task: Task, body: FlagEditReques
   } else if (location && !existing.location) {
     saveChange(ctx, { ...change, flags: flags.map(f => f === existing ? { ...f, location } : f) });
   }
-  return { flagged: named(found!), version: currentVersion, ...(alsoThere.length && { alsoThere: alsoThere.slice(0, 6).map(named) }) };
+  return { flagged: named(found!), version: currentVersion, ...(alsoThere.length && { alsoThere: alsoThere.slice(0, 6).map(named) }), ...(playsElsewhere && { playsElsewhere }) };
 }
 
 /** The run's attempts: a resumed run is a new task of the same run, and the doubts its earlier attempt raised are its own. */
@@ -284,13 +301,20 @@ export type OpenFlag = NonNullable<RepeatAuditResult["openFlags"]>[number];
 export function openFlagsOf(ctx: Ctx, projectId: string, task: Task, changes: readonly Change[] = ctx.repos.changes.select("project_id = ?", [projectId])): OpenFlag[] {
   const sameRun = ofRun(ctx, task);
   const open: OpenFlag[] = [];
+  const settled = new Map<string, string>();
+  for (const change of changes) {
+    const key = change.kept && change.threadId === threadOf(task) ? reviewGroupKey(change) : undefined;
+    if (key) settled.set(key, settledUntil([{ change }], settled.get(key)));
+  }
   for (const change of changes) {
     if (change.state !== "approved" || !change.flags?.length) continue;
+    const until = settled.get(reviewGroupKey(change) ?? "") ?? "";
     for (const spot of new Set(change.flags.map(f => f.spot))) {
       const group = editFlagGroup(change, spot, sameRun);
       if (group.kept) continue;
       const label = change.timelineEdits?.[spot]?.label ?? change.cutReasons?.[spot]?.summary;
       for (const flag of group.flags) {
+        if (flag.at <= until) continue;
         open.push({ changeId: change.id, spot, check: flag.check, ...(label && { label }), ...(flag.location && { location: flag.location }) });
       }
     }

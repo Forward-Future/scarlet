@@ -231,7 +231,7 @@ function segmentClip(clip: Clip, range: TimeRange, media: Map<string, MediaAsset
   const atCut = standing && endsAtCut(clip, tracks, settings.fps);
   const short = standing && (placements.some(at => stopsShort(at, settings.fps, atCut, clip.kind === "color")) || (format.assembled && atCut && offGrid((p.pos + p.vis) * settings.fps)));
   if (track.kind !== "audio" && !holdsFrame(p, settings.fps, (still || freeze) && !atCut) && !heard) return undefined;
-  const { id: _id, label: _label, timelineIn, ...rest } = clip;
+  const { id: _id, label: _label, shot: _shot, timelineIn, ...rest } = clip;
   // The colour of a border or a shadow filled the picture around a full-size clip that got smaller. Only the sections with
   // such a clip are set apart from the ones cached then.
   const size = outputSize(settings, format.quality, format.height, format.height);

@@ -4,6 +4,7 @@ export * from "./api.js";
 export * from "./agents.js";
 export * from "./tasks.js";
 export * from "./taskModels.js";
+export * from "./layoutCheck.js";
 export * from "./changes.js";
 export * from "./learnings.js";
 export * from "./usage.js";
@@ -13,6 +14,7 @@ export * from "./skills.js";
 export * from "./transitions.js";
 export * from "./luts.js";
 export * from "./builtInSfx.js";
+export * from "./shots.js";
 export * from "./styleGuides.js";
 export * from "./learn.js";
 export * from "./kits.js";
@@ -46,7 +48,10 @@ export {
   commandGuides,
   dialogueCommand,
   dialogueShortcut,
+  guidesFor,
   skillCommands,
+  skillOnRequest,
+  skillReadBefore,
   skillExtends,
   skillInherits,
   skillLeftToRead,
@@ -58,6 +63,7 @@ export {
   taskDialogueOperation,
   taskRunKind,
   type RunKind,
+  type UnreadGuide,
 } from "./skillCommands.js";
 export {
   SPOT_CONFLICT_MARGIN_S,
@@ -105,6 +111,7 @@ export {
   LEFT_OUT,
   matchesEdit,
   namedTimelineEdits,
+  NAMED_SLACK,
   REJECT_MESSAGE,
   ADD_MESSAGE,
   isAddRequest,
@@ -119,7 +126,7 @@ export {
 } from "./threadEdits.js";
 export * from "./threadTimeline.js";
 export { playsSame } from "./playsSame.js";
-export { reviewGroupKey } from "./reviewGroups.js";
+export { reviewGroupKey, settledUntil } from "./reviewGroups.js";
 export * from "./revisionState.js";
 export * from "./transcriptSearch.js";
 export * from "./transcriptFix.js";

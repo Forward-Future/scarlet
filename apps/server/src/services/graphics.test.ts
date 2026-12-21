@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { hasChrome, renderGraphic } from "@scarlet/render";
 import { createProject, type Project } from "@scarlet/timeline";
 import { createApp, type ScarletApp } from "../app.js";
 import { adoptLinkedFiles, attachmentName, GraphicLane, graphicRoom, saveStyleGuide, swapInFolder } from "./graphics.js";
@@ -44,6 +45,20 @@ it("gives the next graphic its turn when a queued draw is cancelled as its turn 
   expect(ran).toEqual(["next"]);
   await third;
 });
+
+it.skipIf(!hasChrome())("draws the next graphic in line after one whose page never answers", async () => {
+  const lane = new GraphicLane();
+  const signal = new AbortController().signal;
+  const draw = async (name: string, script: string) => {
+    const htmlFile = join(directory, `${name}.html`);
+    writeFileSync(htmlFile, `<!doctype html><body style="margin:0"><div id="box" style="position:absolute;width:20px;height:20px;background:#0f0"></div><script>${script}</script>`);
+    return lane.run(signal, () => renderGraphic({ htmlFile, width: 100, height: 60, fps: 4, duration: 1, output: join(directory, `${name}.mov`), answerMs: 1500, signal }));
+  };
+  const stuck = draw("stuck", "const ready = new Promise(() => {}); window.scarletSeek = () => ready;");
+  const next = draw("next", "window.scarletSeek = t => { document.getElementById('box').style.left = t * 40 + 'px'; };");
+  await expect(stuck).rejects.toThrow(/stopped answering at 0 s/);
+  await expect(next).resolves.toMatchObject({ frames: 4 });
+}, 30_000);
 
 it("gives a graphic the memory that is spare and the cores the editor isn't using, up to a render limit they chose", () => {
   const GB = 1024 ** 3, host = { cores: 28, memory: 96 * GB, available: 40 * GB, editorActive: false };

@@ -15,11 +15,11 @@ import { linkedTranscript, transcriptLanguage } from "./transcriptReader.js";
 import { sharedDialogueDetector, wordsFromPages } from "./dialogueDetections.js";
 import { emissionStore, recordingWav, type RecordingAudio } from "./recordingAudio.js";
 import { readBackJoins } from "./editReadBack.js";
-import { joinKey } from "./joinsHeard.js";
+import { joinOf } from "./joinsHeard.js";
 import { getWaveform } from "./waveforms.js";
 
 interface Word extends TimeRange { text: string }
-interface Placement { track: string; clip: MediaClip; source: TimeRange }
+export interface Placement { track: string; clip: MediaClip; source: TimeRange }
 export interface Heard extends Word { mediaId: string; source: number; sourceEnd: number; clip: string; track: string; clipStart: number; clipEnd: number;
   /** Source bounds of the clip holding this word, used to distinguish a real cut from a continuous split (e.g. a punch-in). */
   clipSourceIn?: number; clipSourceOut?: number;
@@ -147,7 +147,8 @@ export function joinSides(sides: JoinSide[]) {
     .sort(([a], [b]) => a.timelineEnd - b.timelineEnd);
 }
 
-function placements(project: Project, tl: Timeline): Placement[] {
+/** Every clip of a version whose sound plays, by its track and the stretch of its recording. */
+export function placements(project: Project, tl: Timeline): Placement[] {
   const audible = new Set(project.media.filter(carriesAudio).map(m => m.id));
   return tl.tracks.filter(t => t.kind !== "caption" && !t.muted).flatMap(t => t.clips.flatMap(c =>
     c.kind === "media" && c.enabled && c.volume > 0 && audible.has(c.mediaId)
@@ -1000,7 +1001,7 @@ export async function auditDialogueAudio(ctx: Ctx, project: Project, tl: Timelin
   // Every join read here, where it plays and what meets there: what the run heard of the edit is set beside it.
   const played = pairs.flatMap(([a, b]) => {
     const ca = clipById(tl, a.clipId), cb = clipById(tl, b.clipId);
-    return ca && cb ? [{ at: round3(a.timelineEnd > b.timelineStart ? (a.timelineEnd + b.timelineStart) / 2 : b.timelineStart), key: joinKey(ca, cb) }] : [];
+    return ca && cb ? [{ at: round3(a.timelineEnd > b.timelineStart ? (a.timelineEnd + b.timelineStart) / 2 : b.timelineStart), join: joinOf(ca, cb) }] : [];
   });
   return { version: tl.version, repeats, silences, shortPieces, quietPhrases, fragments: dividedSentences(ctx, project, parts, cutToolJoins(ctx, project, tl), scans), unavailable, joins,
     unheardJoins: [...unheard.values()], readBack: readBack.joins, unreadPlayback: readBack.unread, played };

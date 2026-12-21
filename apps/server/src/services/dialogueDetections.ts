@@ -374,7 +374,12 @@ export function dialogueDetector(ctx: Ctx) {
         }
         let read = { from: readFrom, to: readTo };
         const first = alignmentOnPage(page.words, readFrom, from, to);
-        if (first.share > READ_AGAIN && (readFrom !== from || readTo !== to)) {
+        if (first.words && !first.heard && !page.activity.value.length) {
+          // Nobody speaks on the page and none of its words is in the audio: over silence the recognizer makes them up.
+          // A screen recording's silent minutes each read 110 words of one looped phrase, and were read twice for it
+          // (2026-12-15).
+          page = { ...page, words: [] };
+        } else if (first.share > READ_AGAIN && (readFrom !== from || readTo !== to)) {
           // Try the page alone once. A failed, unmeasured or nearly empty retry must not erase a useful reading.
           const speech = await settled(inWhisperLane(() => transcribeWindow(wav, verbatim)));
           const again = speech.status === "fulfilled" && speech.value.segments.length
@@ -618,12 +623,13 @@ export function dialogueDetector(ctx: Ctx) {
    * tool calls of four minutes on its pages and cut 23 s; passes that found the pages saved cut 25 minutes (2026-11-20).
    * Pages go one at a time on the same grid a pass reads (60 s, overlapping by 2 s), at the back of the lane and below
    * the editor's playback, and stop with the project's media work. Once a pass reads the recording, its own scan takes
-   * over. Only a local reading is made unasked: one sent to a cloud service is paid for by the minute.
+   * over. Only a local reading is made unasked: one sent to a cloud service is paid for by the minute. `wanted` is asked
+   * before each page: an edit laid meanwhile can leave the recording silent, and then no pass reads it.
    *
    * Where CrisperWhisper may have a second worker (crisperWorker.ts), that one reads a page further on meanwhile. It
    * isn't given one while the editor is active, while a transcript needs CrisperWhisper or while a pass reads anything.
    */
-  async function scanAhead(projectId: string, media: MediaAsset) {
+  async function scanAhead(projectId: string, media: MediaAsset, wanted: () => boolean = () => true) {
     const policy = scanPolicy();
     if (policy.settings.provider !== "whispercpp" || !media.duration || (media.kind !== "audio" && !media.hasAudio)) return;
     const key = `${projectId}/${media.id}`;
@@ -645,7 +651,7 @@ export function dialogueDetector(ctx: Ctx) {
       let stopped = false;
       const failures: unknown[] = [];
       const failed = (error: unknown) => { stopped = true; failures.push(error); };
-      const goesOn = () => !stopped && !lane.focusedOn(media.id) && !ctx.mediaSignal(projectId).aborted && !policy.signal.aborted;
+      const goesOn = () => !stopped && !lane.focusedOn(media.id) && !ctx.mediaSignal(projectId).aborted && !policy.signal.aborted && wanted();
       const readPage = async (page: TimeRange, beside = false) => {
         try {
           const result = await (await openPage(projectId, media, page.start, page.end, undefined, policy, undefined, beside)).ready;

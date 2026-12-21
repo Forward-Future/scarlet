@@ -8,6 +8,7 @@ import {
   isHandOff,
   isImageGenerate,
   isLayerCheck,
+  isLayoutCheck,
   isLearningCheck,
   isProjectEditTask,
   isSkillEdit,
@@ -36,6 +37,7 @@ import { requireWritableTask } from "./taskAttempt.js";
 import { checkSpokenInstructions } from "./instructionCheck.js";
 import type { ReviewProjection } from "./reviewProjection.js";
 import { checkWatchReviews } from "./watchReviewCheck.js";
+import { checkLayouts } from "./layoutCheck.js";
 import { now } from "../db.js";
 import { badRequest, conflict } from "../errors.js";
 import { clip, logId, since } from "../logText.js";
@@ -362,7 +364,7 @@ export function appendTaskEvent(ctx: Ctx, task: Task, ev: TaskEvent): { task: Ta
     });
   } else if (ev.type === "answer") {
     const operation = editsDialogue(task.kind) && requestedDialogue(ctx, ev.text);
-    next = { ...next, workedMs: pausedWork(ctx, task), state: "queued", hostId: null, question: null, questionAt: undefined, questionChoices: undefined,
+    next = { ...next, workedMs: pausedWork(ctx, task), state: "queued", hostId: null, question: null, questionAt: undefined, questionChoices: undefined, endedHandOffs: undefined,
       ...(operation && operation !== taskDialogueOperation(task) && { context: { ...task.context, dialogueOperation: operation, dialogueRange: undefined }, repeatAudit: undefined }),
       ...(task.cutConflict && { cutConflict: { ...task.cutConflict, answered: true, retried: undefined } }) };
     // A layer check sees only the original request. An answer can broaden it, so those words alone can no
@@ -377,6 +379,8 @@ export function appendTaskEvent(ctx: Ctx, task: Task, ev: TaskEvent): { task: Ta
   } else if (ev.type === "log" && ev.data?.kind === "init" && typeof ev.data.sessionId === "string" && ev.data.sessionId && harnessResumes(task.agent)) {
     // The CLI session this run works in. A run cut short when Scarlet quits carries on in it.
     if (next.session?.id !== ev.data.sessionId) next = { ...next, session: { agent: task.agent, id: ev.data.sessionId } };
+    // It opened with the word that its hand-offs had ended. Until then the host that stopped keeps the session's files.
+    if (next.endedHandOffs) next = { ...next, endedHandOffs: undefined, sessionCarriesOn: undefined };
   }
   // The step it takes (running, waiting for the editor, queued again) is logged once, where it is saved. What was asked
   // and what was answered stay out of the log.
@@ -523,10 +527,19 @@ export function completeTask(ctx: Ctx, task: Task, body: CompleteTaskRequest, de
   // saving edits. Finishing now would cancel it and run final review against an incomplete version.
   if (body.state === "done" && isProjectEditTask(task)) {
     const active = openChecks(ctx, task, "hand_off");
-    if (active.length) {
-      const pendingHandOffs = { ids: active.map(run => run.id), summary: body.summary, promptSuggestion };
-      return saveTask(ctx, { ...task, state: "running", hostId: null, pendingHandOffs, session: undefined, sessionWorkspaceId: undefined,
+    // The host keeps the CLI session: the model that asked for the work hears how it ended there (`settleHandOffs`).
+    const session = !harnessResumes(task.agent) ? undefined
+      : task.session ?? (body.sessionId ? { agent: task.agent, id: body.sessionId } : undefined);
+    // One can end, or fail, while the model is busy with the rest. Told not to ask after it, the model hasn't heard.
+    const unheard = session ? unheardHandOffs(ctx, task) : [];
+    if (active.length || unheard.length) {
+      const pendingHandOffs = { ids: [...unheard, ...active].map(run => run.id), summary: body.summary, promptSuggestion };
+      const parked = saveTask(ctx, { ...task, state: "running", hostId: null, pendingHandOffs, session, sessionCarriesOn: !!session || undefined,
+        ...(!session && { sessionWorkspaceId: undefined }),
         changeIds: [...new Set([...task.changeIds, ...(body.changeIds ?? [])])] });
+      if (active.length) return parked;
+      settleHandOffs(ctx, parked);
+      return ctx.repos.tasks.get(task.id)!;
     }
   }
   // A host can finish after an unsuccessful save. Keep the actual passage and the editor's answer
@@ -603,6 +616,8 @@ export function completeTask(ctx: Ctx, task: Task, body: CompleteTaskRequest, de
     question: null,
     questionAt: undefined,
     questionChoices: undefined,
+    endedHandOffs: undefined,
+    sessionCarriesOn: undefined,
     finishedAt,
     sessionWarmUntil: keepWarm ? new Date(Date.parse(finishedAt) + WARM_SESSION_TTL_MS).toISOString() : undefined,
     ...(keepWarm ? { sessionWorkspaceId: task.sessionWorkspaceId ?? runRoot(task) } : {}),
@@ -666,8 +681,8 @@ export function completeTask(ctx: Ctx, task: Task, body: CompleteTaskRequest, de
   // it did and its brief, so the request reads as finished once.
   const handOff = isHandOff(saved);
   const did = handOff ? `${saved.context.handOff?.name ?? "a hand-off"}: ${quote(saved.instruction)}` : quote(asked);
-  // A learning check, layer check or batch summary is Scarlet's own reading. None needs an entry in the activity log.
-  if (saved.kind !== "instruction_check" && saved.kind !== "watch_review_check" && !isLearningCheck(saved) && !isLayerCheck(saved) && !isBatchSummary(saved) && !isImageGenerate(saved)) logActivity(ctx, {
+  // A learning check, layer check, layout check or batch summary is Scarlet's own reading. None needs an entry in the activity log.
+  if (saved.kind !== "instruction_check" && saved.kind !== "watch_review_check" && !isLearningCheck(saved) && !isLayerCheck(saved) && !isLayoutCheck(saved) && !isBatchSummary(saved) && !isImageGenerate(saved)) logActivity(ctx, {
     projectId: isSkillEdit(saved) || isStyleGuideEdit(saved) ? null : saved.projectId,
     actor: { type: "agent", id: saved.agent, name: saved.agent, model: saved.model },
     type: `${handOff ? "hand_off" : "request"}.${body.state}`,
@@ -685,6 +700,7 @@ export function completeTask(ctx: Ctx, task: Task, body: CompleteTaskRequest, de
   if (!saved.context.evidenceOnly) {
     checkSpokenInstructions(ctx, saved, instructionChanges);
     checkWatchReviews(ctx, saved, prepared);
+    checkLayouts(ctx, saved);
   }
   // A follow-up queued behind this task in its thread can start now.
   ctx.bus.taskQueued({ taskId: saved.id, projectId: saved.projectId });
@@ -695,10 +711,15 @@ export function completeTask(ctx: Ctx, task: Task, body: CompleteTaskRequest, de
     link: reviewItemPath(saved.projectId, saved.id),
   });
   finishHandOffParent(ctx, saved);
-  return saved;
+  // Its request may have been told of it just now.
+  return isHandOff(saved) ? ctx.repos.tasks.get(saved.id)! : saved;
 }
 
-/** Check only work still in flight when the parent finished. A previous failure may already have been dealt with. */
+/**
+ * Check only work still in flight when the parent finished. A previous failure may already have been dealt with. The
+ * parent's model hears once that the work has ended, in the session it stopped in, and does what is left. Until
+ * 2026-12-20 it asked after the work every two to four minutes instead: 32 times in one edit, about a fifth of its tokens.
+ */
 export function settleHandOffs(ctx: Ctx, parent: Task): void {
   const pending = parent.pendingHandOffs;
   if (!pending || parent.state !== "running") return;
@@ -708,10 +729,30 @@ export function settleHandOffs(ctx: Ctx, parent: Task): void {
   });
   // A queued run may be waiting for a slot or a reconnect. Its normal recovery and cancellation rules still apply.
   if (children.some(c => c && !FINISHED_TASK.has(c.state))) return;
+  for (const child of children) if (child) handOffHeard(ctx, child);
+  // A request that paused editing itself goes on through the pause, but wouldn't start again until the editor resumes.
+  if (parent.session && !ctx.repos.projects.header(parent.projectId)?.editingPaused) {
+    const queued = saveTask(ctx, { ...recordWorkThrough(parent, now()), state: "queued", hostId: null, pendingHandOffs: undefined,
+      endedHandOffs: pending.ids, summary: pending.summary ?? parent.summary });
+    ctx.log(`[hand-off] ${parent.id} carries on: ${children.map((c, i) => `${c?.id ?? pending.ids[i]} ${c?.state ?? "gone"}`).join(", ")}`);
+    ctx.bus.taskQueued({ taskId: queued.id, projectId: queued.projectId });
+    return;
+  }
   const incomplete = children.some(c => c?.state !== "done");
   completeTask(ctx, { ...parent, pendingHandOffs: undefined }, incomplete
     ? { state: "failed", interrupted: true, error: "A delegated edit couldn’t finish. Your saved edits are still here. Resume to finish." }
     : { state: "done", summary: pending.summary }, pending.promptSuggestion);
+}
+
+/** The hand-offs of a request that have ended without its model hearing how. */
+function unheardHandOffs(ctx: Ctx, task: Task): Task[] {
+  return ctx.repos.tasks.select("project_id = ? AND kind = 'hand_off' AND json_extract(json, '$.context.checksTaskId') = ?", [task.projectId, task.id], "created_at, rowid")
+    .filter(run => FINISHED_TASK.has(run.state) && !run.retryTaskId && !run.resultHeard);
+}
+
+/** Its request's model is told how a hand-off ended: it isn't told again. */
+export function handOffHeard(ctx: Ctx, run: Task): void {
+  if (!run.resultHeard) saveTask(ctx, { ...run, resultHeard: true });
 }
 
 function finishHandOffParent(ctx: Ctx, task: Task) {
@@ -733,14 +774,27 @@ function openChecks(ctx: Ctx, task: Task, kind: "learning_check" | "area_check" 
  * would hold back the next request's asks about the same recording. One already looking finishes, since what it finds
  * is kept for the recording.
  */
-export function dropWaitingLooks(ctx: Ctx, task: Task): void {
+export function dropWaitingLooks(ctx: Ctx, task: Task, opts: { keepHandOffs?: boolean } = {}): void {
   for (const check of openChecks(ctx, task, "area_check")) if (check.state === "queued") cancelTask(ctx, check);
   // What a listen hears or image_generate produces serves only the run that asked, so one under way stops as well. A hand-off works for the
   // run that handed it the work, which is over.
   for (const check of openChecks(ctx, task, "listen_check")) cancelTask(ctx, check);
   for (const check of openChecks(ctx, task, "image_generate")) cancelTask(ctx, check);
-  for (const check of openChecks(ctx, task, "hand_off")) cancelTask(ctx, check);
+  if (!opts.keepHandOffs) dropHandOffs(ctx, task);
   for (const check of openChecks(ctx, task, "layer_check")) cancelTask(ctx, check);
+}
+
+/** Stop the hand-offs of a run that is over and doesn't carry on. */
+export function dropHandOffs(ctx: Ctx, task: Task): void {
+  for (const check of openChecks(ctx, task, "hand_off")) cancelTask(ctx, check);
+}
+
+/**
+ * A run Scarlet restarts takes its hand-offs with it: they go on working, or carry on too, for the attempt that resumes
+ * it. An update once stopped a visual pass 28 minutes in, and its replacement searched and captured again (2026-12-20).
+ */
+export function moveHandOffs(ctx: Ctx, from: Task, to: Task): void {
+  for (const run of openChecks(ctx, from, "hand_off")) saveTask(ctx, { ...run, context: { ...run.context, checksTaskId: to.id } });
 }
 
 /**

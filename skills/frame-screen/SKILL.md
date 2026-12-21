@@ -2,6 +2,7 @@
 name: frame-screen
 description: Frame a screen recording tight on what the speaker is doing or showing, with smooth zooms in and out as the subject changes.
 category: Picture and graphics
+read-before: screen_area, screen_reading, screen_motion, timeline_framing
 ---
 
 # Frame the screen on what I'm doing
@@ -11,6 +12,7 @@ While the screen recording is on picture, the frame holds what I'm doing or show
 - When I play, use or demo something, that pane fills the frame: the game, the preview, the canvas. Sidebars, chat panels, file lists, toolbars and the desktop around it stay out, even when they are part of the same window.
 - When I play a video, the video fills the frame and its player controls stay out.
 - Whenever text is on screen for the viewer to read, because I read it aloud, talk about it or show it (a post, a reply, a headline, a line of code, a screenshot or page shown over my camera), zoom in on it: the passage fills the frame, large enough to read along at the video's size, and the frame follows it down the page.
+- A page I read from for a while can also play as a clean still of itself: the page captured from the web, or a sharp frame of the recording, held still with each line boxed as I say it. `screen_reading` can line that picture up with my voice. A still usually reads better than a recording that scrolls, jumps between places or has tabs and other windows round the page. Keep the recording where what happens on it matters: a demo, a reply being written, my pointer singling something out.
 - When I point at one thing (a chart, a post, a result, a line of code), that thing fills the frame, whole.
 
 What surrounds the subject stays out of the video: the desktop, the taskbar or dock, browser tabs and the address bar, other windows, a call, notifications. They come in only when they are what I'm showing.

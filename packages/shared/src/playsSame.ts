@@ -10,7 +10,7 @@ const MEDIA_DEFAULTS = { speed: 1, opacity: 1, volume: 1, audioFadeIn: 0, audioF
 
 /** What a clip plays, apart from where and for how long: the same key is the same footage, laid the same way. */
 function playKey(clip: Clip, role: string) {
-  const { id: _id, timelineIn, label: _label, enabled: _enabled, ...rest } = clip as Clip & Record<string, unknown>;
+  const { id: _id, timelineIn, label: _label, shot: _shot, enabled: _enabled, ...rest } = clip as Clip & Record<string, unknown>;
   const fields: Record<string, unknown> = clip.kind === "media" ? { ...MEDIA_DEFAULTS, ...rest } : { ...rest };
   for (const key of Object.keys(fields)) if (fields[key] === undefined) delete fields[key];
   if (clip.kind === "media") {

@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
+import { Transform } from "@scarlet/timeline";
 import {
   BUILT_IN_STYLE_SOUNDS,
   dbToLinearGain,
+  editShots,
   findBuiltInStyleSound,
   ImportStyleGuideMediaRequest,
   ImportStyleGuideSoundRequest,
@@ -13,6 +15,7 @@ import {
   styleGuideMentions,
   synthesizeBuiltInSfxWav,
   TaskStyleGuideDraft,
+  type StyleGuideShot,
 } from "./index.js";
 
 it("keeps portable grade controls while excluding a shot’s masks and temporary matte", () => {
@@ -252,6 +255,29 @@ describe("extended StyleGuideRecord schemas", () => {
     const withoutAssets = parseStyleGuideDefinitionJson(JSON.stringify(exported));
     expect(withoutAssets!.graphics!.map(g => g.id)).toEqual(["gfx_lt"]);
     expect(withoutAssets!.transitions!.map(t => [t.name, t.isDefault])).toEqual([["Cut to screen", true]]);
+  });
+});
+
+describe("shots a style keeps", () => {
+  const shot = (id: string, name: string): StyleGuideShot => ({ id, name, when: "", duration: 8, canvas: { width: 1920, height: 1080 }, layers: [{ plays: "camera", transform: Transform.parse({}) }] });
+  const guide = StyleGuideRecord.parse({ id: "sg_1", name: "studio", createdAt: "2026-12-14T10:00:00.000Z", updatedAt: "2026-12-14T10:00:00.000Z",
+    shots: [{ ...shot("shot_1", "Me beside a card"), pictureAssetId: "sga_still", from: { projectId: "prj_1", projectName: "Unreleased", time: 6 } }, shot("shot_2", "Corner")] });
+
+  it("renames and takes out the ones named, and says which it doesn't have", () => {
+    expect(editShots(guide, {})).toBeUndefined();
+    const { shots } = editShots(guide, { shots: [{ id: "me beside a CARD", when: "when a post backs it up" }], removeShotIds: ["shot_2"] })!;
+    expect(shots).toEqual([{ ...guide.shots![0], when: "when a post backs it up" }]);
+    expect(editShots(guide, { removeShotIds: ["Split"] })!.error).toBe("@studio has no saved shot “Split”. It has “Me beside a card”, “Corner”.");
+    expect(editShots(guide, { shots: [{ id: "Corner", name: "me beside a card" }] })!.error).toContain("two saved shots called");
+    // Two that trade names end with one each.
+    expect(editShots(guide, { shots: [{ id: "shot_1", name: "Corner" }, { id: "shot_2", name: "Me beside a card" }] })!.shots!.map(s => s.name)).toEqual(["Corner", "Me beside a card"]);
+  });
+
+  it("leaves in a style file without their stills or the video they came from", () => {
+    const text = JSON.stringify(serializeStyleGuideDefinition(guide));
+    expect(text).not.toContain("Unreleased");
+    expect(text).not.toContain("sga_still");
+    expect(parseStyleGuideDefinitionJson(text)!.shots).toEqual([shot("shot_1", "Me beside a card"), shot("shot_2", "Corner")]);
   });
 });
 

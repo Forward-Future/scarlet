@@ -31,7 +31,7 @@ export const FramingEaseSchema = z.union([
 
 export const FramingEntrySchema = z.object({
   at: z.number().finite().nonnegative().describe("Timeline seconds where the picture starts moving to this frame"),
-  show: percentBox.describe("[left, top, right, bottom] in percent of the source. The frame fits this area tightly. Include the surroundings you want visible. For a specific crop, give the entire viewport in the target aspect ratio and omit align."),
+  show: percentBox.describe("[left, top, right, bottom] in percent of the source. The frame fits this area tightly. Include the surroundings you want visible. Under a camera inset, give only what has to stay clear of it, such as a page's text column for the height you want seen: the frame puts that beside or above the inset, wide enough to keep the lines above and below it clear too. For a specific crop, give the entire viewport in the target aspect ratio and omit align: it is used as given, with the inset over it."),
   within: percentBox.optional().describe("The area the frame may show, in the same units"),
   region: percentBox.optional().describe("Optional canvas region [left, top, right, bottom] in percent of the video this picture fills (e.g. [66.7, 0, 100, 100] for a right 1/3 column or [0, 0, 66.7, 100] for a left 2/3 panel). Whole video [0, 0, 100, 100] when omitted."),
   align: z.enum(ALIGNMENTS).optional().describe("Place `show` in the left or right half, or center it (default). Side alignment can increase the zoom and crop the bottom of `show` to fill the frame. Compare the graphic’s solid pixels against the framed subject with graphic_render keepClear."),
@@ -50,6 +50,17 @@ export const FramingSpecSchema = z.object({
 });
 
 export type FramingSpecInput = z.infer<typeof FramingSpecSchema>;
+
+/**
+ * The framings that hold for something. A run closes a stretch by naming the framing it goes back to where `to` ends it:
+ * that one holds for no time, and refusing it sent the whole list back (8 times in 8 runs to 2026-12-14).
+ */
+export function framingsThatHold<Spec extends FramingSpecInput>(spec: Spec, fps: number): { spec: Spec; leftOut?: string } {
+  const last = spec.framings.at(-1)!, i = spec.framings.length - 1;
+  if (!i || spec.to === undefined || Math.abs(spec.to - last.at) >= 1 / fps) return { spec };
+  return { spec: { ...spec, framings: spec.framings.slice(0, -1) },
+    leftOut: `framings[${i}] starts at ${last.at} s, where to ends the stretch, so it was left out: the picture goes back to how it was framed before.` };
+}
 
 /**
  * How long (seconds) nothing may sit beside the speaker inside a side-shifted (`align: "left" | "right"`) camera hold
@@ -79,6 +90,16 @@ function targetTrackIndex(timeline: Timeline, mediaId: string, trackId: string |
   if (atIdx >= 0) return atIdx;
   return timeline.tracks.findIndex(t =>
     t.kind === "video" && !t.hidden && t.clips.some(c => c.kind === "media" && c.enabled !== false && c.mediaId === mediaId));
+}
+
+/**
+ * One save's framings with the upper tracks' first: a frame is placed clear of the pictures over it as they are by
+ * then. With a page listed ahead of the camera the save shrinks to a corner, the page was placed under a camera that
+ * still filled the video, so nothing was kept clear of it (all 20 such saves in one edit, 2026-12-16).
+ */
+export function coversFirst<Spec extends FramingSpecInput>(timeline: Timeline, specs: readonly Spec[]): Spec[] {
+  const track = (spec: Spec) => targetTrackIndex(timeline, spec.mediaId, spec.trackId, spec.framings[0]!.at);
+  return [...specs].sort((a, b) => track(b) - track(a));
 }
 
 /**
@@ -193,6 +214,7 @@ export async function computeFramingPlan(
   const { mediaId, trackId, framings, to } = spec;
   const corners: Array<Corner | undefined> = framings.map(f => f.inset === "clear" ? undefined : f.inset);
   let withinOnRecord: Array<Box | undefined> = [];
+  let lines: ComputedFramingPlan["lines"] = framings.map(() => undefined);
   const place = () => framingOps(
     before,
     project.media,
@@ -206,6 +228,7 @@ export async function computeFramingPlan(
       over: f.over,
       ...(f.ease && { ease: f.ease as (typeof MOVE_EASES)[number] | CubicBezier }),
       inset: corners[i],
+      ...(lines[i] && { lines: lines[i] }),
     })),
     { mediaId, trackId, to },
   );
@@ -224,21 +247,21 @@ export async function computeFramingPlan(
     }
   }
 
+  // The text on the page decides which side of an inset a frame leaves clear, and which corner is. Placed before it is
+  // read, the same framing would come out another way the next time.
   const wantsClear = framings.some(f => f.inset === "clear");
-  const lines = (opts.readText || wantsClear)
-    ? await Promise.all(plan.frames.map(async (f, i) => {
-      if (f.notOnPicture) return undefined;
-      if (!opts.readText && framings[i]!.inset !== "clear") return undefined;
-      try {
-        const read = await deps.client.get<{ done: boolean; spans: Array<{ text: string; box: [number, number, number, number] }> }>(
-          `/projects/${encodeURIComponent(deps.projectId)}/media/${encodeURIComponent(mediaId)}/screen-text?from=${f.sourceTime}&to=${f.sourceTime + 1}&wait=${framings[i]!.inset === "clear" ? 20 : 2}`);
-        return read.done ? read.spans : undefined;
-      } catch (err) {
-        deps.unavailableOnce(`failed to read the screen text of ${mediaId} for framing`, err);
-        return undefined;
-      }
-    }))
-    : plan.frames.map(() => undefined);
+  lines = await Promise.all(plan.frames.map(async (f, i) => {
+    if (f.notOnPicture || !(opts.readText || f.covers.length || framings[i]!.inset === "clear")) return undefined;
+    try {
+      const read = await deps.client.get<{ done: boolean; spans: Array<{ text: string; box: [number, number, number, number] }> }>(
+        `/projects/${encodeURIComponent(deps.projectId)}/media/${encodeURIComponent(mediaId)}/screen-text?from=${f.sourceTime}&to=${f.sourceTime + 1}&wait=${framings[i]!.inset === "clear" || f.covers.length ? 20 : 2}`);
+      return read.done ? read.spans : undefined;
+    } catch (err) {
+      deps.unavailableOnce(`failed to read the screen text of ${mediaId} for framing`, err);
+      return undefined;
+    }
+  }));
+  if (plan.frames.some((f, i) => f.covers.length && lines[i]?.length)) plan = place();
 
   const home = plan.frames.map(f => f.covers[0] && cornerOf(f.covers[0]));
   const noneClear = new Set<number>();

@@ -3,14 +3,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createProject } from "@scarlet/timeline";
-import { keepEndings, skillGuides, skillOperation, skillRuns, type Skill } from "@scarlet/shared";
+import { keepEndings, skillGuides, skillLeftToRead, skillOnRequest, skillOperation, skillReadBefore, skillRuns, type Skill } from "@scarlet/shared";
 import { createApp, type ScarletApp } from "../app.js";
 import { accessToken } from "../auth.js";
 import { BUNDLED_SKILLS } from "../bundledSkills.js";
 import { Db, migrate } from "../db.js";
 import { migrateQuickActions } from "./migrateQuickActions.js";
 import { exampleSkill } from "./skillSeed.js";
-import { assistantSkills, createSkill, deleteSkill, retireMergedSkills, reviseSkillContent, seedSkillList, skillHistory, updateSkill, versionChange } from "./skills.js";
+import { assistantSkills, createSkill, deleteSkill, retireMergedSkills, reviseSkillContent, seedSkillList, skillHistory, unreadGuides, updateSkill, versionChange } from "./skills.js";
 import { createTask } from "./tasks.js";
 import { taskPrompt } from "./taskPrompts.js";
 
@@ -284,10 +284,8 @@ describe("the skills Scarlet comes with", () => {
       "matt-talking-head",
     ];
     expect(names).toEqual(expectedOrder);
-    // Every chained workflow is injected in full, not as a pointer to open later.
-    for (const name of expectedOrder) {
-      expect(prompt.find(skill => skill.name === name)!.content).not.toContain("Read this workflow");
-    }
+    // Every pass is injected in full, not as a pointer to open later. Captions are only for when they are asked for.
+    expect(prompt.filter(skillLeftToRead).map(skill => skill.name)).toEqual(["add-captions"]);
   });
 
   it("brings the second example style the dialogue and sound guides it calls, and none of the guides it differs from", () => {
@@ -369,10 +367,10 @@ describe("the skills Scarlet comes with", () => {
       const skill = library.find(s => s.name === name)!;
       const guides = assistantSkills(library, [skill.id], true);
       const instructions = guides.map(guide => guide.content).join("\n");
-      expect(skill.content, name).toMatch(/visible card.*upper body.*shoulders.*hands.*mic/i);
-      expect(skill.content, name).toContain("`keepClear`");
-      expect(skill.content, name).toMatch(/timeline_frame.*(?:gesture|hold).*exit/i);
-      expect(skill.content, name).toMatch(/smoothly.*(?:enters|comes in).*0:00/i);
+      expect(instructions, name).toMatch(/visible card.*upper body.*shoulders.*hands.*mic/i);
+      expect(instructions, name).toContain("`keepClear`");
+      expect(instructions, name).toMatch(/timeline_frame.*(?:gesture|hold).*exit/i);
+      expect(instructions, name).toMatch(/smoothly.*(?:enters|comes in).*0:00/i);
       expect(instructions, name).not.toMatch(/only if needed to clear my face|already framed in (its column|that layout)|already in the target framing from frame 0/i);
     }
   });
@@ -380,36 +378,42 @@ describe("the skills Scarlet comes with", () => {
   it("installs starter full-video skills enabled by default and chains their guides in pass order", () => {
     seedSkillList(app.ctx, BUNDLED_SKILLS);
     const library = app.ctx.repos.skills.select();
-    const cases: Array<{ name: string; operation: "first-cut" | undefined; order: string[] }> = [
+    const cases: Array<{ name: string; operation: "first-cut" | undefined; order: string[]; asked?: string[] }> = [
       {
         name: "talking-head",
         operation: "first-cut",
         order: ["dialogue-pass", "sponsor-segue", "clean-up-audio", "even-levels", "music-under-speech", "frame-screen", "punch-in", "b-roll", "motion-graphics", "transitions", "color-match", "add-captions", "hook", "clips", "talking-head"],
+        asked: ["add-captions", "hook", "clips"],
       },
       {
         name: "podcast",
         operation: "first-cut",
         order: ["multi-cam", "dialogue-pass", "sponsor-segue", "clean-up-audio", "even-levels", "music-under-speech", "split-edits", "punch-in", "motion-graphics", "b-roll", "color-match", "transitions", "hook", "add-captions", "clips", "podcast"],
+        asked: ["hook", "add-captions", "clips"],
       },
       {
         name: "tutorial",
         operation: "first-cut",
         order: ["dialogue-pass", "speed-through-waits", "clean-up-audio", "even-levels", "music-under-speech", "frame-screen", "motion-graphics", "b-roll", "punch-in", "transitions", "color-match", "add-captions", "fit-length", "hook", "tutorial"],
+        asked: ["add-captions", "fit-length", "hook"],
       },
       {
         name: "product-demo",
         operation: "first-cut",
         order: ["dialogue-pass", "speed-through-waits", "clean-up-audio", "even-levels", "music-under-speech", "frame-screen", "motion-graphics", "b-roll", "split-edits", "punch-in", "transitions", "color-match", "add-captions", "fit-length", "hook", "product-demo"],
+        asked: ["add-captions", "fit-length", "hook"],
       },
       {
         name: "vlog",
         operation: "first-cut",
-        order: ["dialogue-pass", "clean-up-audio", "even-levels", "music-under-speech", "split-edits", "b-roll", "punch-in", "motion-graphics", "color-match", "transitions", "hook", "add-captions", "sponsor-segue", "vlog"],
+        order: ["dialogue-pass", "clean-up-audio", "even-levels", "music-under-speech", "split-edits", "b-roll", "punch-in", "motion-graphics", "color-match", "transitions", "sponsor-segue", "hook", "add-captions", "vlog"],
+        asked: ["hook", "add-captions"],
       },
       {
         name: "video-essay",
         operation: "first-cut",
-        order: ["dialogue-pass", "clean-up-audio", "even-levels", "music-under-speech", "split-edits", "b-roll", "motion-graphics", "punch-in", "color-match", "transitions", "hook", "add-captions", "sponsor-segue", "fit-length", "video-essay"],
+        order: ["dialogue-pass", "clean-up-audio", "even-levels", "music-under-speech", "split-edits", "b-roll", "motion-graphics", "punch-in", "color-match", "transitions", "sponsor-segue", "hook", "add-captions", "fit-length", "video-essay"],
+        asked: ["hook", "add-captions", "fit-length"],
       },
       {
         name: "short",
@@ -419,15 +423,17 @@ describe("the skills Scarlet comes with", () => {
       {
         name: "highlight-reel",
         operation: undefined,
-        order: ["fit-length", "split-edits", "clean-up-audio", "even-levels", "music-under-speech", "color-match", "motion-graphics", "transitions", "add-captions", "highlight-reel"],
+        order: ["split-edits", "clean-up-audio", "even-levels", "music-under-speech", "color-match", "motion-graphics", "transitions", "fit-length", "add-captions", "highlight-reel"],
+        asked: ["fit-length", "add-captions"],
       },
       {
         name: "commentary",
         operation: "first-cut",
-        order: ["dialogue-pass", "clean-up-audio", "even-levels", "music-under-speech", "frame-screen", "split-edits", "punch-in", "b-roll", "motion-graphics", "transitions", "color-match", "add-captions", "hook", "sponsor-segue", "commentary"],
+        order: ["dialogue-pass", "clean-up-audio", "even-levels", "music-under-speech", "frame-screen", "split-edits", "punch-in", "b-roll", "motion-graphics", "transitions", "color-match", "sponsor-segue", "add-captions", "hook", "commentary"],
+        asked: ["add-captions", "hook"],
       },
     ];
-    for (const { name, operation, order } of cases) {
+    for (const { name, operation, order, asked = [] } of cases) {
       const starter = library.find(skill => skill.name === name)!;
       expect(starter, name).toMatchObject({ name, enabled: true, source: "bundled", bundledName: name });
       expect(exampleSkill(starter.content), name).toBe(false);
@@ -436,9 +442,9 @@ describe("the skills Scarlet comes with", () => {
       expect(assistantSkills([starter], [], true)[0]?.content, name).toContain("Read this workflow");
       const prompt = assistantSkills(library, [starter.id], true);
       expect(prompt.map(skill => skill.name), name).toEqual(order);
-      for (const chained of order) {
-        expect(prompt.find(skill => skill.name === chained)!.content, `${name} -> ${chained}`).not.toContain("Read this workflow");
-      }
+      // Every pass is there in full. What the editor may ask for beside them, captions or a hook, is described.
+      expect(prompt.filter(skillLeftToRead).map(skill => skill.name), name).toEqual(asked);
+      expect(skillOnRequest(starter).sort(), name).toEqual([...asked].sort());
     }
   });
 
@@ -462,9 +468,7 @@ describe("the skills Scarlet comes with", () => {
     expect(assistantSkills([findSources], [], true)[0]?.content).toContain("Read this workflow");
     const prompt = assistantSkills(library, [findSources.id], true);
     expect(prompt.map(skill => skill.name)).toEqual(["b-roll", "motion-graphics", "find-sources"]);
-    for (const chained of ["b-roll", "motion-graphics", "find-sources"]) {
-      expect(prompt.find(skill => skill.name === chained)!.content).not.toContain("Read this workflow");
-    }
+    expect(prompt.filter(skillLeftToRead)).toEqual([]);
     // Routine b-roll, motion-graphics, and starter workflows keep live web lookup opt-in.
     for (const baseName of ["b-roll", "motion-graphics", "talking-head", "commentary", "video-essay"]) {
       const base = library.find(skill => skill.name === baseName)!;
@@ -472,14 +476,60 @@ describe("the skills Scarlet comes with", () => {
       expect(basePrompt.map(skill => skill.name), baseName).not.toContain("find-sources");
     }
     // The guides still offer real photos and footage for subjects that call for them.
-    const broll = library.find(skill => skill.name === "b-roll")!;
-    const motion = library.find(skill => skill.name === "motion-graphics")!;
-    const matt = library.find(skill => skill.name === "matt-talking-head")!;
-    for (const skill of [broll, motion, matt]) {
-      expect(skill.content, skill.name).toContain("web_image");
-      expect(skill.content, skill.name).toContain("web_video");
-      expect(skill.content, skill.name).toContain("web_capture");
+    for (const name of ["b-roll", "motion-graphics", "matt-talking-head"]) {
+      const guide = library.find(skill => skill.name === name)!;
+      const instructions = assistantSkills(library.map(s => ({ ...s, enabled: true })), [guide.id], true).map(s => s.content).join("\n");
+      for (const tool of ["web_image", "web_video", "web_capture"]) expect(instructions, name).toContain(tool);
     }
+  });
+
+  it("keeps a guide a workflow uses only when asked as a description, unless something else needs it in full", () => {
+    const guide = (name: string, content: string, over: Partial<Skill> = {}): Skill => ({ id: `skl_${name}`, name, description: name, content, scope: "team",
+      ownerId: null, projectId: null, agents: [], enabled: true, version: 1, ...over });
+    const titles = guide("titles", "Large type."), captions = guide("captions", "Two lines, in the style of /titles.");
+    const weekly = guide("weekly", "---\nname: weekly\non-request: captions\n---\nCut it. When asked, /captions.");
+    const read = (library: Skill[], selected: string[]) => assistantSkills(library, selected, true).map(s => [s.name, skillLeftToRead(s) ? "described" : "full"]);
+    const library = [captions, titles, weekly];
+    // What a described guide builds on is left with it.
+    expect(read(library, [weekly.id])).toEqual([["captions", "described"], ["weekly", "full"]]);
+    // The editor picked it too, or another skill they picked always uses it.
+    expect(read(library, [weekly.id, captions.id])).toEqual([["titles", "full"], ["captions", "full"], ["weekly", "full"]]);
+    const always = guide("always", "Finish with /captions.");
+    expect(read([...library, always], [weekly.id, always.id])).toEqual([["titles", "full"], ["captions", "full"], ["weekly", "full"], ["always", "full"]]);
+    // Still pinned but switched off, it brings nothing along.
+    expect(read([...library, { ...always, enabled: false }], [weekly.id, always.id])).toEqual([["captions", "described"], ["weekly", "full"]]);
+  });
+
+  it("lists the guides a request's prompt doesn't carry in full, with the work each is for", () => {
+    const { ctx } = app;
+    seedSkillList(ctx, BUNDLED_SKILLS);
+    const project = ctx.repos.projects.insert(createProject("Weekly show"));
+    const base = { projectId: project.id, agent: "codex", createdBy: { type: "human", name: "Editor" } } as const;
+    const named = (name: string) => ctx.repos.skills.select("name = ?", [name])[0]!;
+    const unread = (task: Parameters<typeof unreadGuides>[1]) => unreadGuides(ctx, task).map(guide => guide.name);
+    // Nothing chosen: every stock guide is a line in the prompt, and each one that says what it is for is listed.
+    const plain = createTask(ctx, { ...base, kind: "edit", instruction: "Tighten the intro.", context: {} });
+    expect(unreadGuides(ctx, plain)).toContainEqual({ id: named("dialogue-pass").id, name: "dialogue-pass", before: ["dialogue_scan", "dialogue_apply_cuts"] });
+    expect(unread(plain).sort()).toEqual(BUNDLED_SKILLS.filter(s => skillReadBefore(s).length).map(s => s.folder).sort());
+    // Chosen, a workflow brings its passes in full. What it keeps for when it's asked, and guides it never calls, stay listed.
+    const chosen = createTask(ctx, { ...base, kind: "edit", instruction: "/talking-head", context: { skillIds: [named("talking-head").id] } });
+    expect(unread(chosen).sort()).toEqual(["add-captions", "multi-cam", "split-edits"]);
+    // A guide of the editor's own can say what it is for, and one switched off is never named.
+    createSkill(ctx, editor, { name: "my-titles", content: "---\nname: my-titles\ndescription: Mine.\nread-before: graphic_render\n---\nAlways lowercase.", scope: "team" });
+    updateSkill(ctx, editor, named("color-match"), { enabled: false });
+    expect(unread(chosen).sort()).toEqual(["add-captions", "multi-cam", "split-edits"]);
+    const captions = createTask(ctx, { ...base, kind: "edit", instruction: "/add-captions", context: { skillIds: [named("add-captions").id] } });
+    expect(unread(captions)).toContain("my-titles");
+    // The chosen guide to the dialogue is the one that is followed: another for the same work isn't sent for.
+    createSkill(ctx, editor, { name: "my-pace", content: "---\nname: my-pace\ndescription: Mine.\nread-before: dialogue_scan, dialogue_apply_cuts\n---\nLeave a quarter second.", scope: "team" });
+    const pass = createTask(ctx, { ...base, kind: "edit", instruction: "/dialogue-pass", context: { skillIds: [named("dialogue-pass").id] } });
+    expect(unreadGuides(ctx, pass).filter(guide => guide.before.some(work => work.startsWith("dialogue")))).toEqual([]);
+    // One that shares a tool with it and is for other work besides stays listed.
+    const graphics = createTask(ctx, { ...base, kind: "edit", instruction: "/motion-graphics", context: { skillIds: [named("motion-graphics").id] } });
+    expect(unread(graphics)).toContain("b-roll");
+    // House rules of the editor's own are in an open request's prompt already.
+    expect(unread(plain)).not.toContain("my-titles");
+    expect(unread(plain)).not.toContain("color-match");
   });
 
   it("gives a copy the editor hasn't edited the text a later release ships", () => {
@@ -662,6 +712,30 @@ describe("the skills Scarlet comes with", () => {
     ]);
   });
 
+  it("gives an edited copy the line saying what it is to be read before, as it ships, once", async () => {
+    const stock = BUNDLED_SKILLS.find(s => s.folder === "split-edits")!.content;
+    const line = /^read-before: .*$/m.exec(stock)![0].trim();
+    seedSkillList(app.ctx, [{ folder: "split-edits", content: stock.replace(/read-before: .*\r?\n/, "") }]);
+    const copy = () => app.ctx.repos.skills.select("name = ?", ["split-edits"])[0]!;
+    updateSkill(app.ctx, editor, copy(), { content: `${copy().content}\nNever on a joke.\n` });
+    await upgrade();
+    expect(copy().content).toContain(`\n${line}\n---`);
+    expect(copy().content).toContain("Never on a joke.");
+    // Taken out by the editor, it stays out.
+    const mine = updateSkill(app.ctx, editor, copy(), { content: copy().content.replace(`${line}\n`, "") });
+    await upgrade();
+    expect(copy()).toEqual(mine);
+  });
+
+  it("leaves a line an edited copy has with nothing named in it, however often the engine starts", async () => {
+    const stock = BUNDLED_SKILLS.find(s => s.folder === "split-edits")!.content;
+    seedSkillList(app.ctx, [{ folder: "split-edits", content: stock.replace(/read-before: .*\r?\n/, "read-before:\n") }]);
+    const copy = () => app.ctx.repos.skills.select("name = ?", ["split-edits"])[0]!;
+    const mine = updateSkill(app.ctx, editor, copy(), { content: `${copy().content}\nNever on a joke.\n` });
+    await upgrade();
+    expect(copy()).toEqual(mine);
+  });
+
   it("makes a stock skill edited under an earlier build the editor's own, and keeps unedited ones current", async () => {
     await app.ctx.close();
     const path = join(dataDir, "scarlet.db");
@@ -719,7 +793,7 @@ describe("a stock skill the editor deleted", () => {
     expect(named("add-captions")).toBeUndefined();
 
     // Made again by hand under the same name, it is the editor's own skill, and seeding leaves it as they wrote it.
-    const own = createSkill(app.ctx, null, { name: "frame-screen", content: "---\nname: frame-screen\ndescription: Mine.\n---\n\nMy own framing.\n", scope: "team" });
+    const own = createSkill(app.ctx, editor, { name: "frame-screen", content: "---\nname: frame-screen\ndescription: Mine.\n---\n\nMy own framing.\n", scope: "team" });
     await app.ctx.close();
     launch();
     expect(named("frame-screen")).toMatchObject({ id: own.id, content: own.content, version: 1 });

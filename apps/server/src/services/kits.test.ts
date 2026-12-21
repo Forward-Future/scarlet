@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { Readable } from "node:stream";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { skillOperation, type ImportKitRequest, type ImportKitResult, type KitAction, type KitChoices, type KitImport, type KitPlan, type StyleGuideRecord } from "@scarlet/shared";
-import { createProject, stableStringify, timelineFromKeepRanges } from "@scarlet/timeline";
+import { createProject, stableStringify, timelineFromKeepRanges, Transform } from "@scarlet/timeline";
 import { createApp, type ScarletApp } from "../app.js";
 import { accessToken, editorToken } from "../auth.js";
 import { openZip, textEntry, writeZip } from "../zip.js";
@@ -158,6 +158,31 @@ it("brings in a kit though a scanner on Windows holds each file and folder for a
   }
   const guide = style(there, "neon")!;
   expect(readFileSync((await findStyleGuideAsset(there.ctx, guide.id, guide.assets[0]!.id))!.path, "utf8")).toBe("font");
+});
+
+it("carries the shots a style keeps, without the still or the video each came from", async () => {
+  const matt = library("matt"), there = library("sam"), { ctx } = matt;
+  const guide = createStyleGuide(ctx, user, { name: "neon", instructions: "Bright." });
+  const { asset } = await saveStyleGuideAsset(ctx, guide.id, "Me beside a card.jpg", bytes("my face"));
+  const shot = { id: "shot_1", name: "Me beside a card", when: "when a post backs it up", duration: 8, canvas: { width: 1920, height: 1080 },
+    layers: [{ plays: "camera" as const, transform: Transform.parse({ x: -0.18, y: 0.09, scale: 1.18 }) }] };
+  const keep = (shots: StyleGuideRecord["shots"]) => updateStyleGuide(ctx, user, ctx.repos.styleGuides.get(guide.id)!, { shots });
+  keep([{ ...shot, pictureAssetId: asset.id, from: { projectId: "prj_1", projectName: "Unreleased video", time: 6 } }]);
+  const file = await save(matt), zip = await openZip(file);
+  expect((await zip.read("kit.json", 1e6)).toString()).not.toContain("Unreleased");
+  expect(zip.names.filter(name => name.includes(asset.id))).toEqual([]);
+  await zip.close();
+
+  await bring(there, file);
+  expect(style(there, "neon")!.shots).toEqual([shot]);
+  expect(style(there, "neon")!.assets).toEqual([]);
+  expect((await inspect(there, file)).items.map(i => i.status)).toEqual(["same"]);
+  expect((await inspect(matt, file)).items.map(i => i.status)).toEqual(["same"]);
+  // A shot kept since is something new in the style.
+  keep([shot, { ...shot, id: "shot_2", name: "Me in the corner", when: "" }]);
+  const newer = await save(matt), plan = await inspect(there, newer);
+  expect(plan.items.map(i => i.status)).toEqual(["update"]);
+  expect(plan.items[0]!.theirs).toContain("Shots: Me beside a card (when a post backs it up), Me in the corner");
 });
 
 it("finds nothing to do in a kit that is already here, and leaves the maker's own folders out of it", async () => {

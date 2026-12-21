@@ -2,6 +2,7 @@
 name: multi-cam
 description: Sync multi-camera angles and separate audio tracks, identify each camera and speaker, and cut between angles with natural pacing for podcasts, interviews and conversations.
 category: Story and pacing
+read-before: timeline_sync_multicam, multicam_analyze, timeline_switch_cameras
 ---
 
 # Multi-camera editing

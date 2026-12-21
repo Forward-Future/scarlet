@@ -9,7 +9,7 @@ import { basename, dirname, extname, join } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { Readable } from "node:stream";
 import { createHash, randomUUID } from "node:crypto";
-import { ChromeNotFound, colorInputFilters, findChrome, LOCAL_MEDIA_INPUT, logConversionFilters, logConversionOf, type PictureColor, renameWithRetrySync, renderGraphicStill, resolveFfmpeg, sampledInput, toneMapFilters } from "@scarlet/render";
+import { ChromeNotFound, findChrome, LOCAL_MEDIA_INPUT, logConversionOf, type PictureColor, renameWithRetrySync, renderGraphicStill, resolveFfmpeg, watchClip } from "@scarlet/render";
 import {
   LearnSession,
   learnStudyName,
@@ -37,7 +37,7 @@ import type { Ctx } from "../context.js";
 import { now } from "../db.js";
 import { badRequest, conflict, HttpError, notFound } from "../errors.js";
 import { clip, humanDuration } from "../logText.js";
-import { extractWav, ffmpeg, ffmpegPosition, run } from "../render/ffmpeg.js";
+import { extractWav, run } from "../render/ffmpeg.js";
 import { errorMessage } from "../util.js";
 import { actorFor, logActivity, quote } from "./activity.js";
 import { assertDiskSpace } from "./diskSpace.js";
@@ -882,48 +882,26 @@ export async function extractLearnVideoClip(
   videoId: string,
   from: number,
   to: number,
-  opts: { slow?: number; height?: number } = {},
+  opts: { slow?: number } = {},
   signal?: AbortSignal,
 ): Promise<Buffer> {
   const file = await resolveLearnVideoSource(ctx, learnId, videoId);
   const start = Math.max(0, from);
   const len = Math.min(MAX_CLIP_SECONDS, Math.max(0.25, to - start));
   const slow = Math.max(1, Math.min(4, Math.round(opts.slow ?? 1)));
-  const height = Math.max(180, Math.min(720, Math.round(opts.height ?? 360)));
   const dir = join(ctx.paths.tmp, `learn-clip-${randomUUID()}`);
   await mkdir(dir, { recursive: true, mode: 0o700 });
-  const out = join(dir, "clip.mp4");
   try {
-    const input = ["-ss", ffmpegPosition(start), "-t", String(len), ...LOCAL_MEDIA_INPUT, "-i", file];
-    const args = (inputs: string[], vf: string) => [
-      ...inputs,
-      "-vf",
-      vf,
-      "-c:v",
-      "libx264",
-      "-preset",
-      "veryfast",
-      "-crf",
-      "28",
-      "-pix_fmt",
-      "yuv420p",
-      ...(slow > 1 ? ["-an"] : ["-c:a", "aac", "-b:a", "96k", "-ac", "2"]),
-      "-movflags",
-      "+faststart",
-      "-y",
-      out,
-    ];
-    await pictureLane(ctx).run(async signal => {
-      // HDR and camera Log become ordinary colour, as they do in this video's stills.
-      const { hdr, sdrLook, log } = frameColor((await ctx.render.probeMedia(file, signal)).color);
-      // A recording that stands still, and a file without an index, are read from before the clip, for the picture on
-      // screen as it starts. The sound is then read apart.
-      const picture = await sampledInput(file, { start, end: start + len }, 60, { signal });
-      await ffmpeg(args(picture.early ? ["-an", ...picture.input, ...(slow > 1 ? [] : ["-vn", ...input])] : input,
-        [...await colorInputFilters(file, { log, hdr, signal }), `scale=-2:${height}`, ...await toneMapFilters(hdr, undefined, sdrLook),
-          ...logConversionFilters(log), ...(picture.early ? [picture.sample] : []), ...(slow > 1 ? [`setpts=${slow}*PTS`] : [])].join(",")), { signal });
+    // As a recording's clip is made: at the video's own frame rate, with full sound, two minutes took about a third of
+    // all the sound and video one Google conversation opens.
+    return await pictureLane(ctx).run(async signal => {
+      const { color, duration, hasAudio } = await ctx.render.probeMedia(file, signal);
+      // Asked for more than is left, the clip ends with the video.
+      const end = duration > start ? Math.min(start + len, duration) : start + len;
+      const { mp4 } = await watchClip(file, { start, end }, { origin: start, clock: "source", slow, tempDir: dir, signal,
+        ...(!hasAudio && { audio: false }), ...frameColor(color) });
+      return mp4;
     }, { signal });
-    return await readFile(out);
   } finally {
     await rm(dir, { recursive: true, force: true }).catch(() => undefined);
   }

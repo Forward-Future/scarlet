@@ -790,7 +790,7 @@ export function* workspaceStateSteps(
   if (!opts.summaryOnly && (include.has("tasks") || include.has("handOffs"))) {
     const files = filesOnTheWay(ctx, projectId);
     const visibleMainTasks = snap.allTasks.filter(
-      t => !["skill_edit", "style_guide_edit", "learn_from_video", "learning_check", "area_check", "listen_check", "image_generate", "instruction_check", "watch_review_check", "layer_check", "batch_summary", "hand_off", "broll_make"].includes(t.kind),
+      t => !["skill_edit", "style_guide_edit", "learn_from_video", "learning_check", "area_check", "listen_check", "image_generate", "instruction_check", "watch_review_check", "layer_check", "layout_check", "batch_summary", "hand_off", "broll_make"].includes(t.kind),
     );
     const branchFilteredTasks = allMixes
       ? visibleMainTasks

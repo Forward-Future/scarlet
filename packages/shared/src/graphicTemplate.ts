@@ -867,3 +867,64 @@ export function instantiateGraphicTemplate(
 
   return { html: out, appliedFields, unknownFields, unmatchedReplacements, unfilled, slots };
 }
+
+export interface RestoredGraphicTemplate {
+  /** The page with the design's blanks back in it. */
+  html: string;
+  /** What each blank held on the page. */
+  values: Record<string, string>;
+  /** Blanks of the design the page no longer has in a place that can be told. */
+  lost: string[];
+  /** The page differs from the design in more than its words, pictures and length: someone changed how it looks. */
+  changed: boolean;
+}
+
+/** Whether a page takes its length from a `DURATION` constant, which filling it in sets. */
+export function readsItsLength(html: string): boolean {
+  return new RegExp(SCRIPT_CONST_PATTERNS.DURATION.source).test(html);
+}
+
+const unescapeGraphicHtml = (text: string) => text.replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, "\"").replace(/&#39;/g, "'").replace(/&amp;/g, "&");
+
+/**
+ * Put a saved design's blanks back into a page that was filled from it and then changed by hand, so what was changed is
+ * kept and new words and pictures can go in. Each `{{blank}}` is found by the page around it in the design.
+ */
+export function restoreGraphicTemplate(template: string, page: string): RestoredGraphicTemplate {
+  const blanks = [...template.matchAll(/\{\{\s*([A-Za-z][\w-]*)\s*\}\}/g)].map(m => ({ name: m[1]!, token: m[0], start: m.index, end: m.index + m[0].length }));
+  const values: Record<string, string> = {}, lost = new Set<string>();
+  const found: Array<{ start: number; end: number; name: string; token: string }> = [];
+  let from = 0;
+  blanks.forEach((blank, i) => {
+    const before = template.slice(blanks[i - 1]?.end ?? 0, blank.start), after = template.slice(blank.end, blanks[i + 1]?.start ?? template.length);
+    // The longest run of the design just before the blank that the page still has, once, from here on.
+    let start = -1;
+    for (const length of [120, 60, 32, 16]) {
+      const anchor = before.slice(-length), at = page.indexOf(anchor, from);
+      if (at < 0 || !anchor || page.indexOf(anchor, at + 1) >= 0 && anchor.length < before.length && length > 16) continue;
+      if (page.indexOf(anchor, at + 1) >= 0 && anchor.length < 16) continue;
+      start = at + anchor.length;
+      break;
+    }
+    let end = -1;
+    if (start >= 0) for (const length of [60, 24, 8, 2]) {
+      const anchor = after.slice(0, length);
+      if (!anchor) { end = page.length; break; }
+      const at = page.indexOf(anchor, start);
+      if (at < 0) continue;
+      end = at;
+      break;
+    }
+    const value = start >= 0 && end >= start ? page.slice(start, end) : undefined;
+    // A blank runs over one value: a stretch with a tag in it means the page around it moved.
+    if (value === undefined || /<[a-z/!]/i.test(value) || (values[blank.name] ?? unescapeGraphicHtml(value)) !== unescapeGraphicHtml(value)) { lost.add(blank.name); return; }
+    values[blank.name] = unescapeGraphicHtml(value);
+    found.push({ start, end, name: blank.name, token: blank.token });
+    from = end;
+  });
+  let html = page;
+  for (const f of found.reverse()) html = html.slice(0, f.start) + (lost.has(f.name) ? html.slice(f.start, f.end) : f.token) + html.slice(f.end);
+  for (const name of lost) delete values[name];
+  const plain = (text: string) => instantiateGraphicTemplate(text, { duration: 1, title: "design" }).html;
+  return { html, values, lost: [...lost], changed: plain(html) !== plain(template) };
+}

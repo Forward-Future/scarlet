@@ -40,18 +40,18 @@ it("runs a call that gives a parameter its tool doesn't have, and names it besid
   const c = await connect();
   try {
     const plain = await call(c, "timeline_transcript", {});
-    const asked = await call(c, "timeline_transcript", { start: 2, end: 4 });
+    const asked = await call(c, "timeline_transcript", { speaker: "host", words: true });
     expect(asked.isError).toBeFalsy();
     // The result is the tool's own, whole and first; what went unread follows it.
     expect(texts(asked).slice(0, -1)).toEqual(texts(plain));
-    expect(texts(asked).at(-1)).toBe("Not used, since timeline_transcript has no such parameter: start, end. It takes version, from, to, detail.");
+    expect(texts(asked).at(-1)).toBe("timeline_transcript has no speaker and words, so those were left out. It takes version, from, to and detail.");
   } finally { await c.close(); }
 });
 
 it("says nothing when every argument was read", async () => {
   const c = await connect();
   try {
-    expect(texts(await call(c, "timeline_transcript", { from: 0, to: 4 })).join("\n")).not.toContain("Not used");
+    expect(texts(await call(c, "timeline_transcript", { from: 0, to: 4 })).join("\n")).not.toContain("left out");
   } finally { await c.close(); }
 });
 
@@ -59,7 +59,7 @@ it("names a field inside an argument by where it was given, once however many it
   const c = await connect();
   try {
     const said = texts(await call(c, "frame_contact_sheet_batch", { windows: [{ mediaId: "m1", from: 0, to: 1, label: "a" }, { mediaId: "m1", from: 1, to: 2, label: "b" }] }));
-    expect(said.at(-1)).toBe("Not used, since frame_contact_sheet_batch has no such parameter: windows[].label.");
+    expect(said.at(-1)).toBe("frame_contact_sheet_batch has no windows[].label, so that was left out.");
   } finally { await c.close(); }
 });
 
@@ -67,16 +67,16 @@ it("says it of a tool called through tool_call too, about that tool's parameters
   const c = await connect("gemini");
   try {
     const said = texts(await call(c, "tool_call", { name: "timeline_transcript", arguments: { granularity: "words" } }));
-    expect(said.filter(t => t.startsWith("Not used"))).toEqual(["Not used, since timeline_transcript has no such parameter: granularity. It takes version, from, to, detail."]);
+    expect(said.filter(t => t.includes("left out"))).toEqual(["timeline_transcript has no granularity, so that was left out. It takes version, from, to and detail."]);
   } finally { await c.close(); }
 });
 
 it("names what was given wrong beside the error it led to", async () => {
   const c = await connect();
   try {
-    const failed = await call(c, "timeline_at", { t: 2 });
+    const failed = await call(c, "timeline_at", { moment: 2 });
     expect(failed.isError).toBe(true);
-    expect(texts(failed).at(-1)).toMatch(/^Not used, since timeline_at has no such parameter: t\. It takes /);
+    expect(texts(failed).at(-1)).toMatch(/^timeline_at has no moment, so that was left out\. It takes /);
   } finally { await c.close(); }
 });
 
@@ -141,6 +141,6 @@ it("names a misspelled parameter beside the refusal its absence led to", async (
   try {
     const refused = await call(c, "timeline_propose", { summary: "Muted a clip", intent: "requested", ops: [] });
     expect(refused.isError).toBe(true);
-    expect(texts(refused).at(-1)).toMatch(/^Not used, since timeline_propose has no such parameter: summary\. It takes ops, /);
+    expect(texts(refused).at(-1)).toMatch(/^timeline_propose has no summary, so that was left out\. It takes ops, /);
   } finally { await c.close(); }
 });

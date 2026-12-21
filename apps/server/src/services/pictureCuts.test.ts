@@ -124,6 +124,7 @@ describe("when a recording's picture cuts", () => {
   it.each<[string, string, string, number, number[], number[], string?, ...string[]]>([
     ["at 23.976 frames a second, after its first minute", "a.mp4", "24000/1001", 76, [240, 1736], [240, 1736]],
     ["at 29.97 frames a second, after its first minute", "b.mp4", "30000/1001", 70, [302, 1953], [302, 1953]],
+    ["at 29.97 frames a second, on either side of its first minute", "k.mp4", "30000/1001", 70, [40, 1830, 1876, 1920], [40, 1830, 1876, 1920]],
     ["at 60 frames a second", "c.mp4", "60", 12, [301, 450], [301, 450]],
     ["at 50 frames a second", "d.mp4", "50", 8, [101, 203, 304], [101, 203, 304]],
     ["whose file keeps whole milliseconds", "e.mkv", "30", 8, [100, 161], [100, 161]],

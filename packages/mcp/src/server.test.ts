@@ -201,6 +201,9 @@ describe("MCP file tools", () => {
       createdBy: { type: "human", name: "Editor" } });
     const c = await connect(run.id, dir, run);
     try {
+      // More than a search returns is as many as it does, not a refusal.
+      expect(((await c.callTool({ name: "web_image", arguments: { query: "Bernhard Riemann", limit: 20 } })) as CallToolResult).isError).toBeFalsy();
+      expect(mock.requests.findLast(r => r.path.endsWith("/web-images/search"))?.body).toMatchObject({ limit: 8 });
       const search = await c.callTool({ name: "web_image", arguments: { query: "Bernhard Riemann", limit: 3 } }) as CallToolResult;
       expect(search.isError).toBeFalsy();
       const firstText = (search.content[0] as { type: "text"; text: string }).text;
@@ -747,11 +750,24 @@ describe("timeline_first_cut", () => {
   it("rejects bad keep ranges readably", async () => {
     const r = (await client.callTool({
       name: "timeline_first_cut",
-      arguments: { intent: "requested", mediaId: "m1", keep: [{ start: 5, end: 2 }, { start: 0, end: 999 }], description: "x" },
+      arguments: { intent: "requested", mediaId: "m1", keep: [{ start: 5, end: 2 }, { start: 130, end: 999 }], description: "x" },
     })) as CallToolResult;
     expect(r.isError).toBe(true);
     expect(textOf(r)).toContain("keep[0]: end (2) must be greater than start (5)");
-    expect(textOf(r)).toContain("exceeds media duration 120");
+    expect(textOf(r)).toContain("keep[1]: start 130 is past the recording's end at 120 s");
+  });
+
+  it("plays a keep that runs on past the recording to its end, and says so", async () => {
+    const { timeline } = mock.state, { head } = mock.state.project;
+    const r = (await client.callTool({
+      name: "timeline_first_cut",
+      arguments: { intent: "requested", mediaId: "m1", keep: [{ start: 0, end: 125.4 }], description: "x", reason: "The whole recording, to cut from." },
+    })) as CallToolResult;
+    expect(r.isError, textOf(r)).toBeFalsy();
+    expect(textOf(r)).toContain("First edit: 1 clip(s), 120.00 s total");
+    expect(r.content.map(part => part.type === "text" ? part.text : "")).toContain("Kept to m1's footage: keep[0] ends at 120 s, where the recording does.");
+    mock.state.timeline = timeline;
+    mock.state.project.head = head;
   });
 });
 
@@ -887,6 +903,61 @@ describe("timeline_first_cut indexed keeps", () => {
     } finally { await editor.close(); }
   });
 
+  // 2026-12-19: 121 keeps were sent four times over for nine, nineteen and nine of them, each refusal naming what the last had held back.
+  it("corrects a refused first cut by sending only the keeps that change", async () => {
+    mock.state.waveform = spokenWaveform;
+    const editor = await connectEditor();
+    const about = { intent: "requested", mediaId: "m1", description: "Show the closing words before the opening.", reason: "The closing words introduce the stakes." };
+    const call = (more: object) => editor.callTool({ name: "timeline_first_cut", arguments: { ...("keep" in more ? about : { intent: about.intent, mediaId: about.mediaId }), ...more } }) as Promise<CallToolResult>;
+    const changes = () => mock.requests.filter(r => r.method === "POST" && r.path === "/projects/prj_test/changes");
+    try {
+      const early = await call({ fix: [{ keep: 0, start: 1, end: 2 }] });
+      expect(textOf(early)).toContain("No first cut was refused in this run");
+      // The reordered pair has no edge between them, and the third keep stops before its words are said: both are named at once.
+      const refused = await call({ crossfade: 0.05, keep: [{ fromWord: 5, toWord: 9, start: 3.5 }, { fromWord: 0, toWord: 3, end: 1.9 }, { start: 3.5, end: 4, fromWord: 5, toWord: 9 }, { start: 15, end: 18 }] });
+      expect(refused.isError).toBe(true);
+      expect(textOf(refused)).toMatch(/keep\[0\]\.end and keep\[1\]\.start: give exact source seconds[^]*keep\[2\] at 3\.5–4 s does not play exactly #5–#9/);
+      expect(textOf(refused)).toContain("Send the corrected ones alone in `fix`");
+      const beyond = await call({ fix: [{ keep: 4, start: 1, end: 2 }] });
+      expect(textOf(beyond)).toContain("keeps 0–3, not 4");
+      const saved = await call({ fix: [{ keep: 0, fromWord: 5, toWord: 9, start: 3.5, end: 5.4 }, { keep: 1, fromWord: 0, toWord: 3, start: 0.1, end: 1.9 }, { keep: 2, start: 10, end: 12 }] });
+      expect(saved.isError, textOf(saved)).toBeFalsy();
+      expect(changes()).toHaveLength(1);
+      // What the refused call said about the cut stands too.
+      expect(changes()[0]!.body).toMatchObject({ description: about.description, reason: about.reason });
+      const clips = ProposeChangeRequest.parse(changes()[0]!.body).timeline!.tracks[0]!.clips;
+      expect(clips).toMatchObject([{ sourceIn: 3.5, sourceOut: 5.4, audioFadeIn: 0.05 }, { sourceIn: 0.1, sourceOut: 1.9 }, { sourceIn: 10, sourceOut: 12 }, { sourceIn: 15, sourceOut: 18, audioFadeOut: 0.05 }]);
+      // Once saved there is nothing left to correct.
+      expect(textOf(await call({ fix: [{ keep: 0, start: 1, end: 2 }] }))).toContain("No first cut was refused in this run");
+    } finally { await editor.close(); }
+  });
+
+  it("asks for a first cut's description when no earlier call gave one", async () => {
+    const editor = await connectEditor();
+    try {
+      const refused = await editor.callTool({ name: "timeline_first_cut", arguments: { intent: "requested", mediaId: "m1", keep: [{ start: 15, end: 18 }] } }) as CallToolResult;
+      expect(refused.isError).toBe(true);
+      expect(textOf(refused)).toContain("Give a description");
+      const saved = await editor.callTool({ name: "timeline_first_cut", arguments: { intent: "requested", mediaId: "m1", description: "Kept the closing words.", reason: "They end the story.", fix: [{ keep: 0, start: 15, end: 18 }] } }) as CallToolResult;
+      expect(saved.isError, textOf(saved)).toBeFalsy();
+    } finally { await editor.close(); }
+  });
+
+  it("reads a keep that starts in seconds and ends at a word, and says what one leaves out", async () => {
+    mock.state.waveform = spokenWaveform;
+    const editor = await connectEditor();
+    const call = (keep: object[]) => editor.callTool({ name: "timeline_first_cut", arguments: {
+      intent: "requested", mediaId: "m1", description: "Keep the second opening.", reason: "It is the cleaner one.", keep } }) as Promise<CallToolResult>;
+    try {
+      const half = await call([{ start: 3.5, toWord: 9 }, { fromWord: 0 }, { end: 4 }]);
+      expect(half.isError).toBe(true);
+      expect(textOf(half)).toContain("keep[1] doesn't say where it ends (toWord or end).\nkeep[2] doesn't say where it starts (fromWord or start).");
+      const saved = await call([{ start: 3.5, toWord: 9 }]);
+      expect(saved.isError, textOf(saved)).toBeFalsy();
+      expect(textOf(saved)).toContain("keep[0] plays #5–#9.");
+    } finally { await editor.close(); }
+  });
+
   it("measures the first and last handles of a kept phrase and preserves an already short pause", async () => {
     const editor = await connectEditor();
     mock.state.waveform = spokenWaveform;
@@ -936,6 +1007,23 @@ describe("timeline_propose", () => {
     expect(saved.isError, textOf(saved)).toBeFalsy();
     const request = mock.requests.find(r => r.method === "POST" && r.path.endsWith("/changes"));
     expect(ProposeChangeRequest.parse(request!.body)).toMatchObject({ description, timelineEdits: [{ ...named, reason }] });
+  });
+
+  it("takes a cut named by what it removes, as the dialogue tools name one, for a cut", async () => {
+    const old = mock.state.timeline, tl = emptyTimeline(mock.state.project.id);
+    tl.tracks[0]!.clips = [makeMediaClip("m1", 0, 3, 0)];
+    mock.state.timeline = { ...tl, version: "v_retake" };
+    const c = await connect();
+    try {
+      const named = { label: "Cut the first try", range: { start: 1, end: 1.5 }, reason: "The second try is the complete one." };
+      const saved = await c.callTool({ name: "timeline_propose", arguments: { intent: "requested", description: "Cut the first try.",
+        ops: [{ op: "rippleDelete", start: 1, end: 1.5 }], timelineEdits: [{ ...named, kind: "retake" }] } }) as CallToolResult;
+      expect(saved.isError, textOf(saved)).toBeFalsy();
+      expect(mock.requests.find(r => r.method === "POST" && r.path.endsWith("/changes"))!.body).toMatchObject({ timelineEdits: [{ ...named, kind: "cut" }] });
+    } finally {
+      mock.state.timeline = old;
+      await c.close();
+    }
   });
 
   it("reuses the timeline it read for a proposal while fresh head reads still reach the engine", async () => {
@@ -1290,10 +1378,10 @@ describe("timeline_propose", () => {
     expect(textOf(r)).toContain("clip does_not_exist not found");
   });
 
-  it("requires operations, a replacement timeline or framing", async () => {
+  it("requires operations, a replacement timeline, framing or shots", async () => {
     const r = (await client.callTool({ name: "timeline_propose", arguments: { intent: "requested", description: "x" } })) as CallToolResult;
     expect(r.isError).toBe(true);
-    expect(textOf(r)).toContain("or `framing`");
+    expect(textOf(r)).toContain("`framing` or `shots`");
   });
 
   it("names a picture an insert shows briefly where the recording it comes from cuts to another window and back", async () => {
@@ -1396,6 +1484,15 @@ describe("timeline_propose", () => {
       { op: "rippleDelete", start: 2, end: 2.5 }, { op: "rippleDelete", start: 4, end: 5.52 }]);
     expect(mixed.sent[3]).toMatchObject({ start: 4, end: 5.5 });
     expect(mixed.result.onWholeFrames).toEqual([{ asked: [4, 5.52], removed: [4, 5.5] }]);
+  });
+
+  it("opens a gap asked for 3 ms past a cut on the cut, with what the save lays in it, and says so", async () => {
+    const mediaId = mock.state.project.media[0]!.id;
+    const { sent, result } = await offFrameEdit("task_gap", [{ op: "rippleDelete", start: 1, end: 1.5 }, { op: "rippleInsertGap", at: 1.003, duration: 1 },
+      { op: "addClip", trackId: "v1", clip: { id: "moved", kind: "media", mediaId, sourceIn: 7, sourceOut: 8, timelineIn: 1.003 } }]);
+    expect(sent[1]).toEqual({ op: "rippleInsertGap", at: 1, duration: 1 });
+    expect((sent[2] as unknown as { clip: { timelineIn: number } }).clip.timelineIn).toBeCloseTo(1, 9);
+    expect(result.onWholeFrames).toEqual([{ gapAskedAt: 1.003, openedOnCut: 1 }]);
   });
 
   it("moves a marker or a split after a removal by what the removal's rounding left in, as a later removal moves", async () => {
@@ -1929,6 +2026,18 @@ describe("transcript tools", () => {
       const none = firstJson(await agent.callTool({ name: "transcript_fix", arguments: { find: "Scarlett", replace: "Scarlet" } }) as CallToolResult);
       expect(none).toMatchObject({ places: 0, recordings: [] });
       expect(none.note).toContain("fuzzy");
+      // Words that already read the fix are named, not said to be missing: a pass took that for a wrong find and tried four more (2026-12-15).
+      const made = firstJson(await agent.callTool({ name: "transcript_fix", arguments: { find: "welcome", replace: "Welcome Bach" } }) as CallToolResult);
+      expect(made).toMatchObject({ places: 0, recordings: [] });
+      expect(made.note).toMatch(/^Nothing changed: #2 at 1\.10 s, #5 at 3\.60 s already read "Welcome Bach\."\. .*the second the missing ones start\.$/);
+      // Words left out go in at the one place that holds the second they start. A second in none of them writes nothing, and says where the words are.
+      const apart = firstJson(await agent.callTool({ name: "transcript_fix", arguments: { find: "welcome Bach", replace: "welcome Bach so", mediaIds: ["m1"], addedAt: 2 } }) as CallToolResult);
+      expect(apart).toMatchObject({ places: 1, recordings: [{ count: 1, wordsAdded: 1, places: [{ index: 2, start: 1.1, end: 2.5, after: "Welcome Bach so." }] }] });
+      const nowhere = firstJson(await agent.callTool({ name: "transcript_fix", arguments: { find: "welcome Bach", replace: "welcome Bach so", mediaIds: ["m1"], addedAt: .1 } }) as CallToolResult);
+      expect(nowhere).toMatchObject({ places: 0, recordings: [], note: 'Nothing changed: 0.1 s is in none of the places "welcome Bach" is said, nor in the gap after one: #2 at 1.10–1.80 s, #6 at 3.60–4.30 s.' });
+      // Where the next word is laid over them, it is named with its times, to be found in their place.
+      const under = firstJson(await agent.callTool({ name: "transcript_fix", arguments: { find: "Hello", replace: "Hello and", mediaIds: ["m1"], addedAt: .7 } }) as CallToolResult);
+      expect(under).toMatchObject({ places: 0, note: expect.stringMatching(/#0 at 0\.20–0\.50 s\. The transcript lays the next word, "everyone", over it, at 0\.60–1\.00 s\. Find that word there instead/) });
     } finally { await agent.close(); await fixture.close(); }
   });
   it("transcript_fix counts the captions its fix would still change, not the ones already right", async () => {
@@ -2480,6 +2589,36 @@ describe("timeline_at and captions_generate", () => {
       mock.state.extra = undefined;
     }
   });
+
+  it("takes the caption look of the style asked for when a request has more than one", async () => {
+    const before = mock.state.timeline, tl = emptyTimeline(mock.state.project.id);
+    tl.tracks[0]!.clips = [makeMediaClip("m1", 0, 6, 0)];
+    mock.state.timeline = tl;
+    const style = (name: string, color: string) => ({ id: `sg_${name}`, name, description: "", instructions: "", captionStyle: { color }, assets: [], createdAt: "2026-12-14T10:00:00.000Z", updatedAt: "2026-12-14T10:00:00.000Z" });
+    mock.state.extra = (req, res) => {
+      if (req.path === "/style-guides/active") res.end(JSON.stringify({ styleGuides: [{ ...style("reviews", "#FF0000"), reason: "skill" }, { ...style("matt", "#FFFFFF"), reason: "default" }] }));
+      else if (req.path === "/style-guides") res.end(JSON.stringify({ styleGuides: [style("reviews", "#FF0000"), style("matt", "#FFFFFF"), style("other", "#0000FF")] }));
+      else return false;
+      return true;
+    };
+    const generate = (styleGuideId?: string) => client.callTool({ name: "captions_generate", arguments: { intent: "requested", reason: "Add captions.", destination: "new", ...(styleGuideId && { styleGuideId }) } }) as Promise<CallToolResult>;
+    const color = () => (mock.requests.filter(r => r.method === "POST" && r.path.endsWith("/changes")).at(-1)!.body as { ops: Array<{ track: { captionStyle: { color: string } } }> }).ops[0]!.track.captionStyle.color;
+    try {
+      // The first is the default, said with the others that could have been meant.
+      expect(textOf(await generate())).toContain("Applied caption style from @reviews. @matt has a caption look too: styleGuideId picks one.");
+      expect(color()).toBe("#FF0000");
+      expect(textOf(await generate("@matt"))).toContain("Applied caption style from @matt.");
+      expect(color()).toBe("#FFFFFF");
+      await generate("sg_other");
+      expect(color()).toBe("#0000FF");
+      const missing = await generate("@gone");
+      expect(missing.isError).toBe(true);
+      expect(textOf(missing)).toContain("There is no style called @gone. The library has @reviews, @matt, @other.");
+    } finally {
+      mock.state.timeline = before;
+      mock.state.extra = undefined;
+    }
+  });
 });
 
 describe("media_frame", () => {
@@ -2510,16 +2649,20 @@ describe("task events", () => {
 
   it("task_log and task_question post events and tell the agent to stop", async () => {
     await client.callTool({ name: "task_log", arguments: { text: "reading transcript" } });
-    // A label of three words is refused with what to send instead, not just "Invalid".
+    // A label of three words is left to the text, and the update reaches the editor.
     const long = await client.callTool({ name: "task_log", arguments: { text: "On the second section.", activity: "Cutting section two" } }) as CallToolResult;
-    expect(long.isError).toBe(true);
-    expect(textOf(long)).toContain("Give the activity in one or two words");
+    expect(long.isError).toBeFalsy();
+    expect(textOf(long)).toBe("Logged without the activity, which has room for one or two words.");
+    expect(mock.state.events.at(-1)!.data).toEqual({ kind: "editor_progress" });
+    const empty = await client.callTool({ name: "task_log", arguments: { text: "" } }) as CallToolResult;
+    expect(empty.isError).toBe(true);
     const q = (await client.callTool({ name: "task_question", arguments: { text: "Keep the intro?" } })) as CallToolResult;
     expect(textOf(q)).toContain("Stop now");
     expect(mock.state.events.map((e) => [e.type, e.text])).toEqual([
       ["log", "reading transcript"],
-      // Refused for its arguments, the label is in the task's history as any refusal is.
-      ["log", textOf(long)],
+      ["log", "On the second section."],
+      // Refused for its arguments, an update is in the task's history as any refusal is.
+      ["log", textOf(empty)],
       ["question", "Keep the intro?"],
     ]);
     // A question with a few clear answers hands them over too, for the editor to pick with one press.
@@ -2543,10 +2686,12 @@ describe("task events", () => {
     const text = "Checking the switch to the second camera.";
     await client.callTool({ name: "task_log", arguments: { ...progress, text } });
     expect(mock.state.events.at(-1)).toMatchObject({ type: "log", text, data: { kind: "editor_progress", ...progress } });
-    for (const invalid of [{ stage: "All the things I will do next" }, { stage: "Titles", stageResult: "x".repeat(121) }]) {
-      const result = await client.callTool({ name: "task_log", arguments: { ...invalid, text } });
-      expect(result.isError).toBe(true);
-    }
+    expect((await client.callTool({ name: "task_log", arguments: { stage: "All the things I will do next", text } })).isError).toBe(true);
+    // A result that runs long is shortened, not sent back to be written again.
+    await client.callTool({ name: "task_log", arguments: { stage: "Titles", stageResult: `Set ${"every title the video uses ".repeat(6)}`, text } });
+    const { stageResult } = (mock.state.events.at(-1) as { data: { stageResult: string } }).data;
+    expect(stageResult).toMatch(/^Set every title the video uses/);
+    expect(stageResult.length).toBeLessThanOrEqual(120);
   });
   it("posts plain progress text with explicit per-edit references", async () => {
     const edits = [{ phrase: "leveled the dialogue", changeId: "chg_sound", spot: 1 }];
@@ -2884,6 +3029,69 @@ describe("skills_list and misc", () => {
     expect(textOf(await client.callTool({ name: "skills_list", arguments: { skillId: "stock-name" } }) as CallToolResult)).toBe("x");
     expect(t).toContain("codex-only");
     expect(t).not.toContain("disabled");
+  });
+
+  it("says which guides a workflow read by itself builds on, where each can be read", async () => {
+    const guide = (id: string, name: string, content: string, enabled = true) =>
+      ({ id, name, description: name, content, scope: "team" as const, ownerId: null, projectId: null, agents: [], enabled, version: 1 });
+    mock.state.skills = [
+      guide("s_weekly", "weekly", "/pacing first, then /cards. /off is switched off and /nothing isn't here."),
+      guide("s_pacing", "pacing", "Cut tight."), guide("s_cards", "cards", "Keep it simple. /pacing sets the length."), guide("s_off", "off", "x", false),
+    ];
+    const read = async (skillId: string) => ((await client.callTool({ name: "skills_list", arguments: { skillId } })) as CallToolResult).content
+      .map(item => item.type === "text" ? item.text : "");
+    expect(await read("weekly")).toEqual([mock.state.skills[0]!.content,
+      'A note from Scarlet, not part of the skill: it builds on /pacing (skillId "s_pacing") and /cards (skillId "s_cards"). Read each with skills_list where the skill calls it, unless you have it already. Where the two differ, follow this skill.']);
+    expect((await read("cards"))[1]).toBe('A note from Scarlet, not part of the skill: it builds on /pacing (skillId "s_pacing"). Read that with skills_list where the skill calls it, unless you have it already. Where the two differ, follow this skill.');
+    expect(await read("pacing")).toEqual(["Cut tight."]);
+  });
+
+  it("points a run once to the editor's guide to the work it starts, unless it has read it", async () => {
+    const task = Task.parse({ id: "tsk_unread", state: "running", projectId: mock.state.project.id, kind: "edit", agent: "claude",
+      instruction: "Tidy this up", createdBy: { type: "human", name: "Editor" } });
+    const previous = { extra: mock.state.extra, skills: mock.state.skills, timeline: mock.state.timeline };
+    mock.state.timeline = emptyTimeline(mock.state.project.id);
+    const guides = [{ id: "s_look", name: "looking-around", before: ["timeline_transcript"] }, { id: "s_read", name: "read-it", before: ["transcript_get"] },
+      { id: "s_never", name: "never-needed", before: ["graphic_render"] }];
+    mock.state.skills = guides.map(({ id, name }) => ({ id, name, description: name, content: "Words.", scope: "team", ownerId: null, projectId: null, agents: [], enabled: true, version: 1 }));
+    mock.state.extra = (req, res) => {
+      if (!req.path.endsWith("/tasks/tsk_unread/unread-guides")) return false;
+      res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ guides }));
+      return true;
+    };
+    const editor = await connect(task.id, undefined, task);
+    const call = async (name: string, args: Record<string, unknown> = {}) => textOf(await editor.callTool({ name, arguments: args }) as CallToolResult);
+    try {
+      expect(await call("timeline_get")).not.toContain("guide to this kind of work");
+      expect(await call("skills_list", { skillId: "read-it" })).toBe("Words.");
+      const first = await call("timeline_transcript");
+      expect(first).toContain('The editor has a guide to this kind of work: /looking-around (skillId "s_look").');
+      expect(first).not.toContain("never-needed");
+      expect(await call("timeline_transcript")).not.toContain("guide to this kind of work");
+      expect(await call("transcript_get", { mediaId: "m1" })).not.toContain("guide to this kind of work");
+      // Asked once, however many calls the run makes.
+      expect(mock.requests.filter(r => r.path.endsWith("/unread-guides"))).toHaveLength(1);
+      // An engine at work can miss the question: a later call asks it again, and none asks forever.
+      const answers = mock.state.extra!;
+      let missed = 0;
+      mock.state.extra = (req, res) => {
+        if (!req.path.endsWith("/unread-guides") || ++missed > 2) return answers(req, res);
+        res.writeHead(500, { "content-type": "application/json" }).end(JSON.stringify({ error: { code: "busy", message: "Busy" } }));
+        return true;
+      };
+      const later = await connect(task.id, undefined, task);
+      try {
+        const look = async () => textOf(await later.callTool({ name: "timeline_transcript", arguments: {} }) as CallToolResult);
+        expect(await look()).not.toContain("guide to this kind of work");
+        expect(await look()).not.toContain("guide to this kind of work");
+        expect(await look()).toContain("/looking-around");
+        missed = -Infinity;
+      } finally { await later.close(); }
+      // A run that only gathers evidence edits nothing, so no guide to an edit is its to read first.
+      const evidence = await connect("tsk_evidence", undefined, { ...task, id: "tsk_evidence", context: { evidenceOnly: true } });
+      try { expect((await evidence.callTool({ name: "timeline_transcript", arguments: {} })).isError).toBeFalsy(); } finally { await evidence.close(); }
+      expect(mock.requests.some(r => r.path.endsWith("/tasks/tsk_evidence/unread-guides"))).toBe(false);
+    } finally { Object.assign(mock.state, previous); await editor.close(); }
   });
   it("render_request/render_status and change_list work", async () => {
     const implicit = await client.callTool({ name: "render_request", arguments: {} });
@@ -5076,10 +5284,10 @@ it("lists a silence the pauses miss with what its picture does, and reports it w
         { mediaId: "m3", changedFrames: 59, frames: 246, typicalAreaPct: .04, largestAreaPct: 27, largestAt: expect.closeTo(end + .2, 2), lastChangeAt: 12.15 },
         // The recording's own picture carries no mediaId.
         { changedFrames: 59, frames: 246, typicalAreaPct: .04, largestAreaPct: 27, largestAt: expect.closeTo(end + .2, 2), lastChangeAt: 12.15 }] }]);
-    // One request covers the page, and it asks for the screen on its own clock.
-    const asked = mock.requests.filter(r => r.path.endsWith("/picture-activity"));
-    expect(asked).toHaveLength(1);
-    expect((asked[0]!.body as { windows: unknown[] }).windows).toContainEqual({ mediaId: "m3", from: expect.closeTo(end + 3, 3), to: 15.25 });
+    // Each silence is asked for on its own, so a long one doesn't hold the rest, and the screen on its own clock.
+    const asked = mock.requests.filter(r => r.path.endsWith("/picture-activity")).map(r => (r.body as { windows: unknown[] }).windows);
+    expect(asked).toHaveLength(page.silences.length);
+    expect(asked).toContainEqual([{ mediaId: "m3", from: expect.closeTo(end + 3, 3), to: 15.25 }, { mediaId: "m1", from: expect.closeTo(end, 3), to: 12.25 }]);
 
     const apply = (cuts: object[]) => call("dialogue_apply_cuts", { version: tl.version, description: "Tightened the tour", range: { start: 0, end: 30 }, cuts });
     const pause = { kind: "pause", picture: "safe", reason: "Static page." };
@@ -5594,8 +5802,10 @@ it("says what the recording holds between two words, in the transcript and in wh
   const heard = [{ text: "You", start: 2, end: 2.4 }, { text: "can", start: 2.5, end: 2.9 }, { text: "see,", start: 3.1, end: 3.5 },
     { text: "you", start: 4.2, end: 4.35 }, { text: "can", start: 4.35, end: 4.5 }, { text: "see", start: 4.6, end: 5 }];
   let reads = 0;
+  const submitted: object[][] = [];
   mock.state.extra = (req, res) => {
     let result;
+    if (req.path.endsWith("/dialogue-cuts")) submitted.push((req.body as { cuts: object[] }).cuts);
     if (req.path.endsWith("/dialogue-detections")) {
       const { from, to, keptSide } = req.body as { from: number; to: number; keptSide?: { cachedOnly?: boolean } };
       expect(keptSide).toBeDefined();
@@ -5619,21 +5829,26 @@ it("says what the recording holds between two words, in the transcript and in wh
     const read = textOf(await editor.callTool({ name: "transcript_get", arguments: { mediaId: "m1" } }) as CallToolResult);
     expect(read.split("\n").slice(1)).toEqual(["#0 2.00-2.40 You", "#1 2.50-2.90 can",
       "  · 1.70 s gap, 0.70 s of it sound at speaking level that no word explains (3.10–3.50, 4.20–4.50)", "#2 4.60-5.00 see", "#3 5.05-5.30 all"]);
-    // Trimmed as a pause by the word it follows, the sound in it would come out too: a pause trim removes quiet only,
-    // so it is left out with what sounds there.
-    const refused = await apply({ kind: "pause", reason: "Wait before “see”.", mediaId: "m1", afterWord: 1, leave: .25, decision: "cut" });
-    expect(refused.needsRevision).toBe(true);
-    expect(refused.disputedEdges).toEqual([{ cuts: [0], reason: "cuts[0]: This pause holds 0.70 s of sound at speaking level that no word explains " +
-      "(3.10–3.50, 4.20–4.50 s in m1, 3.10–3.50, 4.20–4.50 s on version restart). A pause trim removes quiet only, so this one was not saved. " +
+    // Trimmed as a pause by the word it follows, the sound in it would come out too. The trim takes it whole, so it waits
+    // for the agent's decision with what sounds there; nothing is applied.
+    const staged = await apply({ kind: "pause", reason: "Wait before “see”.", mediaId: "m1", afterWord: 1, leave: .25, decision: "cut" });
+    expect(staged.notSaved).toBeUndefined();
+    const holds = "This pause holds 0.70 s of sound at speaking level that no word explains " +
+      "(3.10–3.50, 4.20–4.50 s in m1, 3.10–3.50, 4.20–4.50 s on version restart). " +
       "Read on its own, 2.00–5.50 s in m1 (2.00–5.50 s on version restart) says “You can see, you can see”, where the transcript has “can see”. " +
-      "Decide on those words as you would on any: a take said again is a retake to cut, and words that belong play as they are. " +
-      "To remove sound there, give the range in timeline seconds as the kind of cut it is." }]);
+      "A shorter pause doesn't decide on that, so the trim is staged where you placed it, with the sound in it, for you to cut or keep. " +
+      "The quiet either side of it can go without it, in timeline seconds.";
+    expect(staged.gate.decisions).toMatchObject([{ cut: 0, kind: "pause", outcome: "review", evidence: holds }]);
+    expect(submitted.at(-1)).toMatchObject([{ kind: "pause", review: true, held: holds }]);
     expect(reads).toBe(1);
     expect(mock.state.timeline.version).toBe(tl.version);
     // Given in seconds, the pause is read the same way: it holds the first “see”.
     const typed = await apply({ kind: "pause", reason: "Wait before “see”.", start: 3, end: 4.1, decision: "cut" });
-    expect(typed.needsRevision).toBe(true);
-    expect(typed.disputedEdges[0].reason).toContain("It holds 0.40 s of sound at speaking level that no word explains, at 3.10–3.50 s on version restart");
+    expect(typed.gate.decisions).toMatchObject([{ outcome: "review", evidence: expect.stringContaining("It holds 0.40 s of sound at speaking level that no word explains, at 3.10–3.50 s on version restart") }]);
+    // A range that stops inside that sound would leave a piece of it: it is not saved.
+    const through = await apply({ kind: "pause", reason: "Wait before “see”.", start: 3.3, end: 4.1, decision: "cut" });
+    expect(through.needsRevision).toBe(true);
+    expect(through.disputedEdges[0].reason).toContain("A pause trim removes quiet only, so this one was not saved.");
     // Cut as the take it is, up to the quiet before the second “you can”, that take's start still plays before “see”.
     const partly = await apply({ kind: "retake", reason: "First take.", start: 3, end: 4.1, decision: "cut", keepRepeat: ["You can"] });
     expect(partly.unexplainedSound).toEqual([{ at: 4.2, mediaId: "m1", seconds: .3, after: "can", before: "see", sourceSeconds: [4.2, 4.5] }]);
@@ -5701,12 +5916,16 @@ it("saves a pause trim that takes only the quiet between takes the transcript ti
       "but the recording says “would do, it was, it” at 2.20–3.75 s in m1 (2.20–3.75 s on version tidied) there. " +
       "The trim takes out only the quiet beside those words, and they play on. " +
       "Read on its own, 1.40–4.40 s in m1 (1.40–4.40 s on version tidied) says “what it would do, it was, it would,”, where the transcript has “what it”. " +
-      "Saved as you placed it: decide on those words as you would on any, a take said again is a retake to cut and words that belong play as they are." })]);
+      "Saved as you placed it. Whether those words play is yours to decide." })]);
     expect(reads).toBe(1);
     // Sound beside a trim that the reading finds no word in, such as a breath, plays as it did: the trim saves.
     const saved = await apply({ kind: "pause", reason: "Keep the sentence moving.", mediaId: "m1", afterWord: 7, leave: .1, decision: "cut" });
     expect(saved.needsRevision).toBeUndefined();
     expect(reads).toBe(2);
+    // No pause at all is the least a join plays, not a refusal: the same cut as with 0.05.
+    const [none, least] = [await apply({ kind: "pause", reason: "Run them on.", mediaId: "m1", afterWord: 7, leave: 0, decision: "cut" }),
+      await apply({ kind: "pause", reason: "Run them on.", mediaId: "m1", afterWord: 7, leave: .05, decision: "cut" })];
+    expect(none).toEqual(least);
   } finally {
     Object.assign(mock.state, original);
     await editor.close();
@@ -6752,6 +6971,17 @@ it("moves a first cut's edge off a piece of sound and reports it, and refuses a 
     expect(both.isError).toBe(true);
     expect(textOf(both)).toMatch(/keep\[1\] at 3\.55–4\.2 s does not play exactly #5–#9 of m1\.[^]*keep\[0\] ends at source 1\.70 s inside “back”, which is sounding there/);
     expect(posts()).toHaveLength(before + 1);
+    // Nothing plays before the first edge or after the last: each goes to the nearest quiet, on whichever side of its word.
+    const outer = await cut([{ start: .25, end: 2 }, { start: 3.55, end: 4.15 }]);
+    expect(outer.isError, textOf(outer)).toBeFalsy();
+    const { movedEdges } = JSON.parse(outer.content.map(part => part.type === "text" ? part.text : "").find(part => part.startsWith('{"movedEdges"'))!) as { movedEdges: Array<{ keep: number; edge: string; from: number; to: number; evidence: string }> };
+    expect(movedEdges.map(({ keep, edge, from }) => [keep, edge, from])).toEqual([[0, "start", .25], [1, "end", 4.15]]);
+    for (const moved of movedEdges) {
+      expect(Math.abs(moved.to - moved.from)).toBeLessThan(.5);
+      expect(moved.evidence).toMatch(/^the video (began|ended) inside “\w+”; the recording is quiet there$/);
+    }
+    const built = ProposeChangeRequest.parse(posts().at(-1)!.body).timeline!.tracks[0]!.clips;
+    expect([built[0], built[1]]).toMatchObject([{ sourceIn: movedEdges[0]!.to }, { sourceOut: movedEdges[1]!.to }]);
   } finally {
     Object.assign(mock.state, original);
     await c.close();
@@ -6901,6 +7131,59 @@ it.each(["transcript_get", "transcript_search"])("refuses a word reference %s sh
     const applied = await editor.callTool({ name: "dialogue_apply_cuts", arguments: { version: tl.version, description: "Remove the first attempt", cuts: [{ ...cut, toWord: 5 }] } }) as CallToolResult;
     expect(applied.isError).toBeFalsy();
     expect(JSON.parse(textOf(applied)).gate.decisions[0].words).toBe("welcome back. so Um,");
+  } finally {
+    Object.assign(mock.state, original);
+    await editor.close();
+  }
+});
+
+it("holds word references against the words from before the model's own transcript_fix only until it reads them again", async () => {
+  const original = { extra: mock.state.extra, timeline: mock.state.timeline, waveform: mock.state.waveform, transcripts: mock.state.transcripts };
+  const tl = emptyTimeline(mock.state.project.id);
+  tl.version = "fixed";
+  tl.tracks[0]!.clips = [makeMediaClip("m1", 0, 6, 0)];
+  mock.state.timeline = tl;
+  mock.state.waveform = spokenWaveform;
+  mock.state.extra = (req, res) => {
+    if (!req.path.endsWith("/dialogue-cuts")) return false;
+    res.setHeader("Content-Type", "application/json");
+    res.end(JSON.stringify({ changes: [] }));
+    return true;
+  };
+  mock.state.transcripts = { m1: structuredClone(transcript) };
+  const editor = await connect(undefined, undefined, undefined, 0);
+  try {
+    const read = async (fromWord: number, toWord: number) => textOf(await editor.callTool({ name: "transcript_get", arguments: { mediaId: "m1", fromWord, toWord } }) as CallToolResult);
+    const fix = async (args: object) => firstJson(await editor.callTool({ name: "transcript_fix", arguments: { mediaIds: ["m1"], ...args } }) as CallToolResult);
+    const cut = async (fromWord: number, toWord: number) => await editor.callTool({ name: "dialogue_apply_cuts", arguments: { version: tl.version, description: "Remove the first attempt",
+      cuts: [{ mediaId: "m1", fromWord, toWord, kind: "retake", decision: "cut", reason: "The second take is cleaner." }] } }) as CallToolResult;
+    expect(await read(2, 4)).toContain("#4 2.50-2.70 Um,");
+    // Two fixes in a row, each told where the indices moved, then one read: what it names is taken at once.
+    expect((await fix({ find: "back", replace: "back so", to: 2, addedAt: 1.7 })).recordings[0]).toMatchObject({ wordsAdded: 1,
+      next: "Word indices after #3 moved by +1: read the passage again before naming words there.", places: [{ index: 3, start: 1.5, end: 2, before: "back.", after: "back so." }] });
+    await fix({ find: "so", replace: "so then", to: 2 });
+    expect(await read(2, 6)).toMatch(/#3 1\.50-1\.70 back\n#4 1\.70-.* so\n#5 .*-2\.00 then\.\n.*#6 2\.50-2\.70 Um,/s);
+    const taken = await cut(2, 6);
+    expect(taken.isError, textOf(taken)).toBeFalsy();
+    expect(JSON.parse(textOf(taken)).gate.decisions[0].words).toBe("welcome back so then. Um,");
+    // A fix that moves no index leaves each naming the word it did, read again or not.
+    expect((await fix({ find: "welcome", replace: "Welcome", to: 2 })).recordings[0]).not.toHaveProperty("next");
+    const reworded = await cut(2, 6);
+    expect(reworded.isError, textOf(reworded)).toBeFalsy();
+    expect(JSON.parse(textOf(reworded)).gate.decisions[0].words).toBe("Welcome back so then. Um,");
+    // Not read again after a fix that does, an index from before it is refused, and the reason is the fix.
+    await fix({ find: "then", replace: "then we", to: 2 });
+    const refused = await cut(2, 6);
+    expect(refused.isError).toBe(true);
+    expect(textOf(refused)).toContain("The transcript of m1 changed since you read it: your transcript_fix gave it another number of words (12 words then, 13 now)");
+    // What a save elsewhere still plays is listed by the new numbers, which is no read of this passage: the old one stays refused.
+    const elsewhere = await editor.callTool({ name: "dialogue_apply_cuts", arguments: { version: tl.version, description: "Cut the wait",
+      cuts: [{ start: 2.75, end: 2.95, kind: "pause", decision: "cut", reason: "Dead air." }] } }) as CallToolResult;
+    expect(elsewhere.isError, textOf(elsewhere)).toBeFalsy();
+    expect(textOf(await cut(2, 6))).toContain("your transcript_fix gave it another number of words");
+    expect(await read(2, 7)).toContain("#7 2.50-2.70 Um,");
+    const again = await cut(2, 7);
+    expect(again.isError, textOf(again)).toBeFalsy();
   } finally {
     Object.assign(mock.state, original);
     await editor.close();
@@ -7600,6 +7883,17 @@ describe("dialogue_apply_cuts receipts and lost batches", () => {
       expect(body.cuts).toEqual([expect.objectContaining({ summary: "Cut the first “this”" })]);
       expect(body.cuts[0]!.end).toBeLessThan(4.6);
       expect(body.kept).toContainEqual({ start: 4.6, end: 5.2 });
+      // The occurrence says what goes, so the same cut called a filler is that retake.
+      const named = await editor.callTool({ name: "dialogue_apply_cuts", arguments: { version: tl.version, description: "Took out the first take.", cuts: [{ ...retake, kind: "filler" }] } }) as CallToolResult;
+      expect(named.isError, textOf(named)).toBeFalsy();
+      expect((sent[1] as { cuts: unknown[] }).cuts).toEqual(body.cuts);
+      expect(firstJson(named).savedAsRetakes).toEqual({ cuts: [0], reason: "removeRepeat takes out one of two deliveries, which is a retake." });
+      expect(receipt).not.toHaveProperty("savedAsRetakes");
+      // Asked for fillers alone, it is one: what it is called decides, not what it is placed as.
+      const only = await editor.callTool({ name: "dialogue_apply_cuts", arguments: { version: tl.version, only: "filler", description: "Took out the first take.", cuts: [{ ...retake, kind: "filler" }] } }) as CallToolResult;
+      expect(only.isError, textOf(only)).toBeFalsy();
+      const other = await editor.callTool({ name: "dialogue_apply_cuts", arguments: { version: tl.version, only: "filler", description: "Took out the first take.", cuts: [retake] } }) as CallToolResult;
+      expect(textOf(other)).toContain('every decision must be kind "filler"');
     } finally {
       restore();
       await editor.close();

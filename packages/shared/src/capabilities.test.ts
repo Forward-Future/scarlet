@@ -76,7 +76,7 @@ describe("agentCapabilities", () => {
     // Claude Code and Codex have their own to-do tool, for the model's steps (off until 2026-12-13). Gemini's runner reads none.
     expect(agentCapabilities("claude")).toEqual({ images: true, audio: false, files: false, plan: true, resultChars: 40_000, toolPrefix: "mcp__scarlet__", toolWaitSeconds: 240, resume: true, unlistedDefault: true });
     expect(agentCapabilities("codex")).toEqual({ images: true, audio: false, files: true, plan: true, briefTools: true, resultChars: 40_000, toolWaitSeconds: 240, resume: true });
-    expect(agentCapabilities("gemini")).toEqual({ images: true, audio: false, audioFiles: true, videoFiles: true, files: false, plan: false, briefTools: true, resultChars: 9_000, toolWaitSeconds: 120, resume: true });
+    expect(agentCapabilities("gemini")).toEqual({ images: true, audio: false, audioFiles: true, videoFiles: true, mediaBytes: 18_000_000, files: false, plan: false, briefTools: true, resultChars: 9_000, toolWaitSeconds: 120, resume: true });
     for (const agent of [undefined, "", "api", "toString", "Claude"]) expect(agentCapabilities(agent), String(agent)).toEqual({ images: true, audio: false, files: false, plan: false, resultChars: 40_000 });
   });
 
@@ -95,7 +95,7 @@ describe("agentCapabilities", () => {
     }
     for (const model of ["claude-opus-5-5", "claude-sonnet-5-5", "gpt-oss-120b-medium"]) {
       const caps = agentCapabilities("gemini", undefined, model);
-      expect(caps, model).toEqual({ images: true, audio: false, audioFiles: false, videoFiles: false, files: false, plan: false, briefTools: true, resultChars: 9_000, toolWaitSeconds: 120, resume: true });
+      expect(caps, model).toEqual({ images: true, audio: false, audioFiles: false, videoFiles: false, mediaBytes: 18_000_000, files: false, plan: false, briefTools: true, resultChars: 9_000, toolWaitSeconds: 120, resume: true });
       expect(canHear(caps), model).toBe(false);
       expect(modelHearsAudioFiles("gemini", model), model).toBe(false);
     }
@@ -114,6 +114,9 @@ describe("agentCapabilities", () => {
     // A tool wait and brief listing are set the same way, for a harness whose deadline or tool budget differs.
     expect(agentCapabilities("codex", '{"toolWaitSeconds":90,"briefTools":false}')).toMatchObject({ toolWaitSeconds: 90, briefTools: false });
     expect(agentCapabilities("gemini", '{"briefTools":false}').briefTools).toBe(false);
+    // So is how much sound and video a conversation holds, which a harness's update can change.
+    expect(agentCapabilities("gemini", '{"mediaBytes":50000000}').mediaBytes).toBe(50_000_000);
+    expect(agentCapabilities("gemini", '{"mediaBytes":-1}').mediaBytes).toBe(18_000_000);
     for (const bad of ['{"toolWaitSeconds":0}', '{"toolWaitSeconds":-5}', '{"toolWaitSeconds":"90"}', '{"briefTools":"yes"}'])
       expect(agentCapabilities("claude", bad), bad).toMatchObject({ toolWaitSeconds: 240 });
     expect(agentCapabilities("claude", '{"briefTools":"yes"}').briefTools).toBeUndefined();

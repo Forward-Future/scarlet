@@ -3,6 +3,7 @@ name: motion-graphics
 description: Make motion graphics — full-screen explainers, split-screen visuals beside the speaker, camera side-shift floating props and stacks, or overlays on A-cam — that move in sync with speech and read well on this footage, cohesive with the project's style. Made when the editor asks for them, in their words or a skill of theirs.
 category: Picture and graphics
 runs: motion-graphics
+read-before: graphic_render, web_image, web_capture, image_generate
 ---
 
 # Motion graphics

@@ -24,6 +24,8 @@ export interface ListenAsk {
   to: number;
   voice?: "me" | "other voices";
   question: string;
+  /** It only writes down what is said (`heardSlips`). */
+  verbatim?: true;
 }
 
 /**
@@ -101,7 +103,7 @@ function helperUnavailableReason(ctx: Ctx, asker: Task, role: "vision" | "hearin
 const sameAsk = (a: ListenAsk, b: ListenAsk) => a.mediaId === b.mediaId && a.version === b.version
   && a.learnSessionId === b.learnSessionId && a.learnVideoId === b.learnVideoId
   && Math.abs(a.from - b.from) < 0.0005 && Math.abs(a.to - b.to) < 0.0005
-  && a.voice === b.voice && a.question.trim() === b.question.trim();
+  && a.voice === b.voice && a.verbatim === b.verbatim && a.question.trim() === b.question.trim();
 /** A finished check whose reply was no answer is asked again, as a failed one is. */
 const answered = (ctx: Ctx, task: Task) => task.state !== "done" || "answer" in helperAnswer(ctx, task);
 
@@ -152,9 +154,11 @@ function toTheEnd<T extends { from: number; to: number }>(ask: T, what: string, 
  * Have a model that hears listen to a passage for a request whose own model can't, and wait up to `waitMs` for what it
  * heard. The listening is a short run of its own (a listen_check), beside the request and outside the project's queue,
  * that plays the passage and answers the question in words. Asked again for the same passage and question, the request
- * gets the answer already given, or waits on the run already listening.
+ * gets the answer already given, or waits on the run already listening. `pick` names the listener: the closing check has
+ * the edit heard for a request whose own model hears too, by one that hasn't read its transcript.
  */
-export async function listenFor(ctx: Ctx, askerId: string, ask: ListenAsk, waitMs: number, again = false, signal?: AbortSignal): Promise<ListenResult> {
+export async function listenFor(ctx: Ctx, askerId: string, ask: ListenAsk, waitMs: number, again = false, signal?: AbortSignal,
+  pick: (asker: Task) => Listener | undefined = asker => listenerFor(ctx, asker)): Promise<ListenResult> {
   const asker = ctx.repos.tasks.get(askerId);
   if (!asker || (!isProjectEditTask(asker) && !isHandOff(asker) && !isLearnFromVideo(asker))) throw badRequest("invalid_task", "Only a request that edits or studies video can ask for a passage to be heard.");
   const isLearnTarget = Boolean(ask.learnSessionId && ask.learnVideoId);
@@ -179,7 +183,7 @@ export async function listenFor(ctx: Ctx, askerId: string, ask: ListenAsk, waitM
     ask = toTheEnd({ ...ask, version: timeline.version }, "The edit", timelineDuration(timeline), 0.01);
     what = "the edit";
   }
-  const listener = listenerFor(ctx, asker);
+  const listener = pick(asker);
   if (!listener) {
     const reason = helperUnavailableReason(ctx, asker, "hearing");
     if (parseModelSetting(mediaModelKey(ctx.settings().listening ?? "auto"))) recordHelperUnavailable(ctx, asker, "hearing", reason);
@@ -204,7 +208,7 @@ export async function listenFor(ctx: Ctx, askerId: string, ask: ListenAsk, waitM
       projectId: asker.projectId, kind: "listen_check", agent: listener.agent as AgentId, model: listener.model,
       effort: listener.effort, serviceTier: listener.serviceTier,
       instruction: `Hear ${what} from ${ask.from} s to ${ask.to} s`,
-      context: { checksTaskId: asker.id, ...mixOf(asker), listenCheck: { ...(ask.mediaId && { mediaId: ask.mediaId }), ...(ask.version && { version: ask.version }), ...(ask.learnSessionId && { learnSessionId: ask.learnSessionId }), ...(ask.learnVideoId && { learnVideoId: ask.learnVideoId }), from: ask.from, to: ask.to, ...(ask.voice && { voice: ask.voice }), question: ask.question.trim() } },
+      context: { checksTaskId: asker.id, ...mixOf(asker), listenCheck: { ...(ask.mediaId && { mediaId: ask.mediaId }), ...(ask.version && { version: ask.version }), ...(ask.learnSessionId && { learnSessionId: ask.learnSessionId }), ...(ask.learnVideoId && { learnVideoId: ask.learnVideoId }), from: ask.from, to: ask.to, ...(ask.voice && { voice: ask.voice }), question: ask.question.trim(), ...(ask.verbatim && { verbatim: true as const }) } },
       createdBy: asker.createdBy,
     });
     ctx.log(`[listen] ${asker.id} requested audio from ${ask.learnVideoId ?? ask.mediaId ?? ask.version} ${ask.from}–${ask.to} s as ${check.id}`);
@@ -234,7 +238,7 @@ export async function listenFor(ctx: Ctx, askerId: string, ask: ListenAsk, waitM
       return "answer" in heard ? { state: "heard", answer: heard.answer, by } : { state: "failed", error: heard.error, by };
     }
     // If the helper signed out while this check waited in the queue, fail fast instead of hanging until deadline.
-    if (now.state === "queued" && !listenerFor(ctx, asker)) {
+    if (now.state === "queued" && !pick(asker)) {
       cancelTask(ctx, now);
       const reason = helperUnavailableReason(ctx, asker, "hearing");
       recordHelperUnavailable(ctx, asker, "hearing", reason);

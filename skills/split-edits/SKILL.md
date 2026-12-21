@@ -2,6 +2,7 @@
 name: split-edits
 description: J and L cuts, where a join's sound leads or trails its picture, so conversations, interviews and reactions flow across the cut instead of switching sound and picture on the same frame.
 category: Story and pacing
+read-before: splitJoin
 ---
 
 # Split edits

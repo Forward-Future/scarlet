@@ -8,7 +8,8 @@ import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { agentCapabilities, ScarletClient, type AgentCapabilities, type Task } from "@scarlet/shared";
 import { createScarletMcpServer } from "@scarlet/mcp";
 import { embedCaptureMeta, embedMediaMeta, findChrome, hasChrome, renderGraphicStill, resolveFfmpeg, runCapture } from "@scarlet/render";
-import { screenTextIdentity } from "./services/screenText.js";
+import * as screenText from "./services/screenText.js";
+import * as stillText from "./services/stillText.js";
 import { accessToken } from "./auth.js";
 import { createApp, type ScarletApp } from "./app.js";
 
@@ -146,8 +147,10 @@ describe.skipIf(!hasChrome())("graphics", () => {
 
     const source = JSON.parse(textOf(await call("graphic_get", { mediaId: result.mediaId })));
     expect(source.html).toContain("Daniel");
-    const listed = JSON.parse(textOf(await call("project_get", {})));
-    expect(listed.media.find((m: { id: string }) => m.id === result.mediaId)).toMatchObject({ kind: "graphic", graphic: { source: expect.stringMatching(/^graphics\//) } });
+    // The project's listing counts what Scarlet drew and lists a drawing no clip plays only when asked.
+    expect(JSON.parse(textOf(await call("project_get", {}))).media.some((m: { id: string }) => m.id === result.mediaId)).toBe(false);
+    const listed = JSON.parse(textOf(await call("project_get", { drafts: true })));
+    expect(JSON.stringify(listed)).toContain(result.mediaId);
 
     const placed = await call("timeline_propose", { intent: "requested", description: "Lower third for Daniel",
       reason: "Identify Daniel when he first appears on screen.", ops: [
@@ -164,9 +167,10 @@ describe.skipIf(!hasChrome())("graphics", () => {
     expect(stretched.isError).toBe(true);
     expect(textOf(stretched)).toContain("rendered graphic");
 
-    const lowFps = await call("graphic_render", { html: PAGE.replace("{{Name}}", "Smooth"), duration: 0.5, fps: 2, name: "Smooth" });
+    const lowFps = await call("graphic_render", { html: PAGE.replace("{{Name}}", "Smooth"), duration: 0.5, fps: 2, name: "Stepped" });
     expect(lowFps.isError, textOf(lowFps)).toBeFalsy();
-    expect(JSON.parse(textOf(lowFps))).toMatchObject({ fps: 10, problems: [expect.stringContaining("10 fps")] });
+    // Drawn as asked, and said: how smooth it moves is the model's call.
+    expect(JSON.parse(textOf(lowFps))).toMatchObject({ fps: 2, problems: ["Drawn at 2 fps, as asked: its motion moves in 2 steps a second, in a video of 10 fps."] });
   });
 
   it("gives no pictures to a harness that can't see them, and doesn't add a graphic with a missing font", async () => {
@@ -347,6 +351,20 @@ describe.skipIf(!hasChrome())("graphics", () => {
     log.mockRestore();
   });
 
+  it("draws a page kept in a folder of the task's with a picture from the folder beside it", async () => {
+    const work = await mkdtemp(join(dir, "beside-"));
+    for (const folder of ["pages", "sources"]) await mkdir(join(work, folder));
+    const picture = '<svg xmlns="http://www.w3.org/2000/svg" width="120" height="80"><rect width="120" height="80" fill="red"/></svg>';
+    await writeFile(join(work, "sources", "post.svg"), picture);
+    await writeFile(join(work, "pages", "reading.html"), '<!doctype html><body style="background:transparent"><img src="../sources/post.svg"></body>');
+    const call = await session({ ...agentCapabilities("claude"), files: true }, undefined, work);
+    const drawn = await call("graphic_render", { path: "pages/reading.html", width: 320, height: 180, duration: 0.4, fps: 2 });
+    expect(drawn.isError, textOf(drawn)).toBeFalsy();
+    const { source, checks } = JSON.parse(textOf(drawn));
+    expect(await readFile(join(dirname(source), "task-files", "sources", "post.svg"), "utf8")).toBe(picture);
+    expect(checks[0].box).toBeTruthy();
+  });
+
   it("protects motion and checks the visible screenshot crop before adding a saved design", async () => {
     const work = await mkdtemp(join(dir, "screen-"));
     const file = join(work, "page.png");
@@ -367,11 +385,11 @@ describe.skipIf(!hasChrome())("graphics", () => {
     const frozen = await call("graphic_render", { ...request, fields, replacements });
     expect(frozen.isError).toBe(true);
     expect(textOf(frozen)).toContain("motion");
-    const soft = await call("graphic_render", { ...request, fields });
-    expect(soft.isError, textOf(soft)).toBe(true);
-    expect(textOf(soft)).toContain("60×30 source pixels in view for 240×120 video pixels");
-    expect(textOf(soft)).toContain("web_capture");
     expect(workspace.ctx.repos.projects.listMedia(projectId)).toHaveLength(before);
+    // Short of pixels is the model's to weigh: it is drawn, with the sizes.
+    const soft = await call("graphic_render", { ...request, fields });
+    expect(soft.isError, textOf(soft)).toBeFalsy();
+    expect(JSON.parse(textOf(soft)).problems).toContainEqual(expect.stringMatching(/60×30 source pixels in view for 240×120 video pixels, so it looks blurred there\..*web_capture/));
 
     const good = await call("graphic_render", { ...request, fields: { ...fields, size: 640 } });
     expect(good.isError, textOf(good)).toBeFalsy();
@@ -404,8 +422,9 @@ describe.skipIf(!hasChrome())("graphics", () => {
     const result = await call("graphic_render", {
       styleGuideId: styleGuide.id, graphicId: "gfx_swap", fields: { image2: file, logo }, checkTimes: [0],
     });
-    expect(result.isError, textOf(result)).toBe(true);
-    expect(textOf(result)).toContain("80×53 source pixels in view for 240×160 video pixels");
+    expect(result.isError, textOf(result)).toBeFalsy();
+    const { problems } = JSON.parse(textOf(result));
+    expect(problems.filter((p: string) => p.includes("source pixels in view"))).toEqual([expect.stringContaining("80×53 source pixels in view for 240×160 video pixels")]);
   });
 
   it("checks an uploaded picture whose name a web address spells another way", async () => {
@@ -423,7 +442,8 @@ describe.skipIf(!hasChrome())("graphics", () => {
       const form = new FormData();
       form.append("options", JSON.stringify({ styleGuideId: styleGuide.id, graphicId: "gfx_named", fields: { image: field }, fps: 2 }));
       form.append("asset", new Blob([data]), asset);
-      return await api.renderGraphic(projectId, form).then(() => "drawn with no check", (e: Error) => /^\S.*? has \d+×\d+ source pixels in view for \d+×\d+ video pixels/.exec(e.message)?.[0] ?? e.message);
+      const drawn = await api.renderGraphic(projectId, form);
+      return JSON.stringify(drawn).match(/[^"]*? has \d+×\d+ source pixels in view for \d+×\d+ video pixels/)?.[0] ?? "drawn with no check";
     }));
     expect(said).toEqual(["Screenshot 1.png", "Café capture.png", "small.png"].map(name => `${name} has 60×30 source pixels in view for 240×120 video pixels`));
   });
@@ -447,16 +467,148 @@ describe.skipIf(!hasChrome())("graphics", () => {
       <img src="866.png" style="position:absolute;inset:0;width:320px;height:180px;opacity:0.1">
     </body>`);
     const call = await session({ ...agentCapabilities("claude"), files: true }, undefined, work);
-    const before = workspace.ctx.repos.projects.listMedia(projectId).length;
     const blurry = await call("graphic_render", { path: "blurry.html", width: 320, height: 180, duration: 0.4, fps: 2 });
-    expect(blurry.isError, textOf(blurry)).toBe(true);
-    expect(textOf(blurry)).toContain("866.png has 60×30 source pixels in view for 240×120 video pixels");
+    expect(blurry.isError, textOf(blurry)).toBeFalsy();
+    expect(textOf(blurry)).toContain("866.png has 60×30 source pixels in view for 240×120 video pixels, so it looks blurred there.");
     expect(textOf(blurry)).toContain("media_frame");
-    expect(workspace.ctx.repos.projects.listMedia(projectId)).toHaveLength(before);
 
     const good = await call("graphic_render", { path: "good.html", width: 320, height: 180, duration: 0.4, fps: 2 });
     expect(good.isError, textOf(good)).toBeFalsy();
+    expect(textOf(good)).not.toContain("source pixels in view");
+
+    // A crop a pixel short is as sharp as any, one a quarter short is drawn and said to be soft: both were refused, and
+    // the way out was smaller words (35 refusals to 2026-12-14, 14 of them under 7% short).
+    const crop = async (name: string, width: number) => {
+      await runCapture(resolveFfmpeg(), ["-v", "error", "-f", "lavfi", "-i", `testsrc2=s=${width}x${width / 2}`, "-frames:v", "1", join(work, `${name}.png`)]);
+      await writeFile(join(work, `${name}.html`), `<!doctype html><body style="margin:0"><img src="${name}.png" style="width:240px;height:120px"></body>`);
+      const drawn = await call("graphic_render", { path: `${name}.html`, width: 320, height: 180, duration: 0.4, fps: 2 });
+      expect(drawn.isError, textOf(drawn)).toBeFalsy();
+      return textOf(drawn);
+    };
+    expect(await crop("near", 236)).not.toContain("source pixels in view");
+    expect(await crop("soft", 180)).toContain("soft.png has 180×90 source pixels in view for 240×120 video pixels, so it looks a little soft there.");
     await rm(work, { recursive: true });
+  });
+
+  it("says which line of text a card's crop goes through and where its edge would clear it, and draws the card all the same", async () => {
+    const work = await mkdtemp(join(dir, "sliced-line-"));
+    vi.spyOn(screenText, "screenTextReady").mockResolvedValue(true);
+    vi.spyOn(stillText, "framesText").mockResolvedValue([]);
+    // The page's lines are 40 px tall and 60 apart: 40–80, 100–140, and so on. It is read from 64 px above a crop to 64 below: 56–274, and 26–274.
+    const read = vi.spyOn(stillText, "stillText").mockImplementation(async (_ctx, picture) => {
+      const height = Buffer.from(picture).readUInt32BE(20), from = 274 - height;
+      return { width: 800, height, lines: Array.from({ length: 6 }, (_, i) => ({ text: `Line ${i + 1} of the paragraph`, box: [0.1, (40 + i * 60 - from) / height, 0.9, (80 + i * 60 - from) / height], at: [] })) };
+    });
+    try {
+      await runCapture(resolveFfmpeg(), ["-v", "error", "-f", "lavfi", "-i", "testsrc2=s=800x400", "-frames:v", "1", join(work, "page.png")]);
+      const card = (name: string, top: number, height: number) => writeFile(join(work, `${name}.html`), `<!doctype html><body style="margin:0;background:transparent">
+        <div style="position:absolute;left:100px;top:20px;width:200px;height:${height}px;overflow:hidden"><img src="page.png" style="position:absolute;left:0;top:${-top}px;width:200px;height:100px"></div></body>`);
+      // Drawn at a quarter: from 120 px (through line 2) to 210 px (between lines 3 and 4), then from 90 px.
+      await Promise.all([card("sliced", 30, 22.5), card("clear", 22.5, 30)]);
+      const call = await session({ ...agentCapabilities("claude"), files: true }, undefined, work);
+      const sliced = await call("graphic_render", { path: "sliced.html", width: 320, height: 180, duration: 2, fps: 2 });
+      expect(sliced.isError, textOf(sliced)).toBeFalsy();
+      expect(textOf(sliced)).toContain("The crop of page.png slices text: its top edge goes through the line “Line 2 of the paragraph” (at 0.225 the line shows whole, at 0.375 it is left out).");
+      expect(textOf(sliced)).not.toContain("bottom edge");
+      const added = workspace.ctx.repos.projects.listMedia(projectId).find(m => m.graphic?.readabilityWarnings?.some(w => w.includes("Line 2 of the paragraph")));
+      expect(added?.status).toBe("ready");
+      const clear = await call("graphic_render", { path: "clear.html", width: 320, height: 180, duration: 2, fps: 2 });
+      expect(textOf(clear)).not.toContain("slices text");
+      expect(read).toHaveBeenCalledTimes(2);
+    } finally { vi.restoreAllMocks(); await rm(work, { recursive: true }); }
+  });
+
+  // Placed by eye, highlights went out over “n 1024-B” and “for E” on four cards of one edit, with nothing to say so (2026-12-15).
+  it("says which word a highlight cuts through and where the word is, and nothing of one on whole words", async () => {
+    const work = await mkdtemp(join(dir, "off-words-"));
+    vi.spyOn(screenText, "screenTextReady").mockResolvedValue(true);
+    vi.spyOn(stillText, "framesText").mockResolvedValue([]);
+    const text = "broken a 1024-Bit key";
+    vi.spyOn(stillText, "stillText").mockImplementation(async (_ctx, picture) => {
+      const height = Buffer.from(picture).readUInt32BE(20);
+      // The page is read from 96 px down it, 64 above the highlight, to 264. Its one line is letters 32 px wide from 64 px, 40 px tall from 160.
+      expect(height).toBe(168);
+      return { width: 800, height, lines: [{ text, box: [0.08, (160 - 96) / height, 0.92, (200 - 96) / height], at: [...text].map((_, i) => (i + 0.5) / text.length) }] };
+    });
+    try {
+      await runCapture(resolveFfmpeg(), ["-v", "error", "-f", "lavfi", "-i", "color=c=white:s=800x400", "-frames:v", "1", join(work, "page.png")]);
+      // Shown at a quarter, so a letter is 8 px: “a 1024-Bit” is from 72 px to 152.
+      const card = (name: string, left: number, right: number) => writeFile(join(work, `${name}.html`), `<!doctype html><body style="margin:0;background:transparent">
+        <img src="page.png" style="position:absolute;left:0;top:0;width:200px;height:100px">
+        <div style="position:absolute;left:${left}px;top:40px;width:${right - left}px;height:10px;background:#dcc4ff;mix-blend-mode:multiply"></div></body>`);
+      await Promise.all([card("off", 72, 138), card("on", 71, 153)]);
+      const call = await session({ ...agentCapabilities("claude"), files: true }, undefined, work);
+      const off = await call("graphic_render", { path: "off.html", width: 320, height: 180, duration: 2, fps: 2 });
+      expect(off.isError, textOf(off)).toBeFalsy();
+      expect(textOf(off)).toMatch(/The highlight over “a 1024-B” in page\.png is off its words: its right edge goes through “Bit” \(at 0\.7\d* the word is marked whole, at 0\.6\d* it is left out\)\./);
+      expect(textOf(off)).not.toContain("left edge");
+      expect(workspace.ctx.repos.projects.listMedia(projectId).some(m => m.graphic?.readabilityWarnings?.some(w => w.includes("“a 1024-B”")))).toBe(true);
+      expect(textOf(await call("graphic_render", { path: "on.html", width: 320, height: 180, duration: 2, fps: 2 }))).not.toContain("off its words");
+    } finally { vi.restoreAllMocks(); await rm(work, { recursive: true }); }
+  });
+
+  // Hand-timed highlights ran 1.3 to 4.8 s ahead of the voice on five cards of two edits, with nothing to say so (2026-12-16).
+  it("keeps when each highlight of a drawn graphic comes on, and over which words", async () => {
+    const work = await mkdtemp(join(dir, "timed-"));
+    vi.spyOn(screenText, "screenTextReady").mockResolvedValue(true);
+    vi.spyOn(stillText, "framesText").mockResolvedValue([]);
+    const lines = ["the evidence is very thin", "and nobody has shown it"];
+    // Two lines of letters 32 px wide from 64 px, 40 px tall, at 100 and 200 px down a page low enough to be read whole.
+    vi.spyOn(stillText, "stillText").mockResolvedValue({ width: 1000, height: 300, lines: lines.map((text, i) => (
+      { text, box: [0.064, (100 + i * 100) / 300, 0.064 + text.length * 0.032, (140 + i * 100) / 300], at: [...text].map((_, n) => (n + 0.5) / text.length) })) });
+    try {
+      await runCapture(resolveFfmpeg(), ["-v", "error", "-f", "lavfi", "-i", "color=c=white:s=1000x300", "-frames:v", "1", join(work, "page.png")]);
+      // Shown at a fifth. The first line's highlight is there with the picture. The second's sweeps over it from 1 s to 2 s.
+      await writeFile(join(work, "card.html"), `<!doctype html><style>@keyframes sweep { from { width: 0 } to { width: ${23 * 6.4}px } } @keyframes come { from { visibility: hidden } to { visibility: visible } }</style>
+        <body style="margin:0;background:transparent"><img src="page.png" style="position:absolute;left:0;top:0;width:200px;height:60px">
+        <div style="position:absolute;left:12.8px;top:20px;width:${25 * 6.4}px;height:8px;background:#dcc4ff;mix-blend-mode:multiply"></div>
+        <div style="position:absolute;left:12.8px;top:40px;width:${23 * 6.4}px;height:8px;background:#dcc4ff;mix-blend-mode:multiply;animation:sweep 1s linear 1s both"></div></body>`);
+      const call = await session({ ...agentCapabilities("claude"), files: true }, undefined, work);
+      const drawn = await call("graphic_render", { path: "card.html", width: 320, height: 180, duration: 3, fps: 10 });
+      expect(drawn.isError, textOf(drawn)).toBeFalsy();
+      const { mediaId } = JSON.parse(textOf(drawn).split("\n")[0]!) as { mediaId: string };
+      expect(workspace.ctx.repos.projects.listMedia(projectId).find(m => m.id === mediaId)?.graphic?.highlights).toEqual([
+        { picture: "page.png", text: lines[1], from: expect.closeTo(1.1, 1), to: expect.closeTo(2, 1) }]);
+    } finally { vi.restoreAllMocks(); await rm(work, { recursive: true }); }
+  });
+
+  // Told only "textTall": 2.1 where 2.1 can't be read, a pass kept two explainers set in 15 to 19 px (2026-12-15).
+  it("names the words of its own a graphic sets too small for a phone, and says when most of a page it shows is", async () => {
+    const work = await mkdtemp(join(dir, "small-words-"));
+    vi.spyOn(screenText, "screenTextReady").mockResolvedValue(true);
+    const line = (text: string, tall: number) => ({ text, box: [0.1, 0.2, 0.4, 0.2 + tall] as [number, number, number, number] });
+    const read = vi.spyOn(stillText, "framesText").mockImplementation(async (_ctx, frames) => frames.map(() => [line("What it means", 0.05), line("LAPTOPS AND PHONES", 0.016), line("a photo's caption", 0.012)]));
+    try {
+      await writeFile(join(work, "explainer.html"), `<!doctype html><body style="margin:0;background:#101010;color:#f4f4f4;font:9px Helvetica,Arial,sans-serif"><h1>What it means</h1><p style="text-transform:uppercase">Laptops and phones</p></body>`);
+      const call = await session({ ...agentCapabilities("claude"), files: true }, undefined, work);
+      const own = await call("graphic_render", { path: "explainer.html", width: 320, height: 180, duration: 2, fps: 2 });
+      expect(own.isError, textOf(own)).toBeFalsy();
+      expect(textOf(own)).toContain("Too small to read on a phone, each with its height in percent of the video's: “LAPTOPS AND PHONES” 1.6. On a phone, lines of 2.7 or more could be read and lines of 2.1 or less could not.");
+      expect(textOf(own)).not.toContain("caption”");
+      expect(workspace.ctx.repos.projects.listMedia(projectId).some(m => m.graphic?.readabilityWarnings?.some(w => w.includes("LAPTOPS AND PHONES")))).toBe(true);
+      read.mockImplementation(async (_ctx, frames) => frames.map(() => [line("A page's words at the size of its small print", 0.018)]));
+      await writeFile(join(work, "page.html"), `<!doctype html><body style="margin:0;background:#101010"><div style="width:200px;height:100px;background:#eee"></div></body>`);
+      expect(textOf(await call("graphic_render", { path: "page.html", width: 320, height: 180, duration: 2, fps: 2 }))).toContain("Most of its text is 1.8 percent of the video's height.");
+    } finally { vi.restoreAllMocks(); await rm(work, { recursive: true }); }
+  });
+
+  // A card's source line went out as "words.filippo.io · Dec 2, 20…" and nothing said so (2026-12-15).
+  it("says which words a card cuts short with dots, and keeps quiet about words that fit or only open", async () => {
+    const work = await mkdtemp(join(dir, "cut-short-"));
+    try {
+      const card = (name: string, width: number, css = "") => writeFile(join(work, `${name}.html`), `<!doctype html><style>${css}</style><body style="margin:0;background:#101010;color:#f4f4f4;font:16px Helvetica,Arial,sans-serif">
+        <div class="source" style="position:absolute;left:20px;top:20px;width:${width}px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">words.example.com · Dec 2, 2026</div></body>`);
+      await Promise.all([card("short", 160), card("whole", 280), card("opens", 280, "@keyframes open{from{max-width:0}to{max-width:280px}}.source{animation:open 1s linear both}")]);
+      const call = await session({ ...agentCapabilities("claude"), files: true }, undefined, work);
+      const draw = async (name: string) => {
+        const drawn = await call("graphic_render", { path: `${name}.html`, width: 320, height: 180, duration: 2, fps: 4 });
+        expect(drawn.isError, textOf(drawn)).toBeFalsy();
+        return textOf(drawn);
+      };
+      expect(await draw("short")).toMatch(/“words\.example\.com · Dec 2, 2026” never shows whole: its box ends it at “words\.example[^”]*…”\. Fewer words or a wider box would show it all\./);
+      expect(await draw("whole")).not.toContain("never shows whole");
+      expect(await draw("opens")).not.toContain("never shows whole");
+    } finally { await rm(work, { recursive: true }); }
   });
 
   it("instantiates a saved style-guide HTML graphic via fields without sending html, reuses identical renders, revises via basedOn + fields, and imports static HTML graphics directly", async () => {
@@ -531,7 +683,11 @@ describe.skipIf(!hasChrome())("graphics", () => {
     expect(sampled.mediaId).toBeUndefined();
     expect(sampled.source).toBeUndefined();
 
-    // The next full call still reuses the rendered media without redrawing it.
+    // The next full call still reuses the rendered media without redrawing it, with when its highlights come on.
+    const highlights = [{ picture: "statement.png", text: "a quantum computer", from: 0.1, to: 0.4 }], { projects } = workspace.ctx.repos;
+    const kept = projects.listMedia(projectId).find(m => m.id === firstOut.mediaId)!;
+    projects.putMedia(projectId, { ...kept, graphic: { ...kept.graphic!, highlights } }, "ready");
+    const answers = vi.spyOn(ScarletClient.prototype, "startGraphicRender");
     const second = await call("graphic_render", {
       styleGuideId: "ff-test",
       graphicId: "Full-screen article",
@@ -542,6 +698,8 @@ describe.skipIf(!hasChrome())("graphics", () => {
     expect(second.isError, textOf(second)).toBeFalsy();
     const secondOut = JSON.parse(textOf(second));
     expect(secondOut.mediaId).toBe(firstOut.mediaId);
+    expect(await answers.mock.results.at(-1)!.value).toMatchObject({ reused: true, highlights });
+    answers.mockRestore();
     expect(secondOut.reused).toBe(true);
     expect(secondOut.problems).toEqual(firstOut.problems);
     expect(secondOut.renderSeconds).toBe(0);
@@ -885,7 +1043,7 @@ describe.skipIf(!hasChrome())("graphics", () => {
       await writeFile(join(work, "passage.png"), shot.png);
       return draw("passage.png", 780);
     };
-    expect(await paragraph(24)).toEqual([expect.stringMatching(/closely spaced text.*larger card/)]);
+    expect(await paragraph(24)).toEqual([expect.stringMatching(/closely spaced text.* px box\.$/)]);
     expect(await paragraph(34)).toEqual([]);
   });
 
@@ -941,7 +1099,8 @@ describe.skipIf(!hasChrome())("graphics", () => {
     const smallWebcapOut = JSON.parse(textOf(smallWebcap));
     expect(smallWebcapOut.mediaId).toMatch(/^med_/);
     expect(smallWebcapOut.problems?.join(" ")).toContain("captured at 1920px CSS width");
-    expect(smallWebcapOut.problems?.join(" ")).toContain("480–560 CSS px");
+    // The measurement alone: how to capture or show a page is a skill's to say.
+    expect(smallWebcapOut.problems?.join(" ")).not.toMatch(/480|consider|crop/i);
 
     // Reusing an identical cached saved-style render preserves its readability warnings without re-rendering.
     const { styleGuide: warnGuide } = await api.createStyleGuide({ name: "warn-cards", instructions: "Float cards." });
@@ -989,7 +1148,7 @@ describe.skipIf(!hasChrome())("graphics", () => {
       id: "med_rec_ocr", name: "Screen.mp4", path: "screen.mp4", kind: "video", duration: 100, fps: 30, width: 3840, height: 2160, hasAudio: false,
     }, "ready");
     await writeFile(join(workspace.ctx.paths.waveforms(projectId), `${recMedia.id}.screen-text.json`), JSON.stringify({
-      identity: screenTextIdentity(recMedia),
+      identity: screenText.screenTextIdentity(recMedia),
       chunks: {
         "0": [
           { start: 10, end: 20, text: "NSA Advises Immediate Transition to Post-Quantum Cryptography", confidence: 0.99, box: [0.22, 0.30, 0.78, 0.33] },

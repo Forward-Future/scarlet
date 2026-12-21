@@ -932,7 +932,7 @@ it.each([["graphic", "sticker.webm", 200], ["video", "sticker.webm", 200], ["vid
     expect(still.status).toBe(status);
   });
 
-it("redraws a frame the window holds without its photo only where another clip starts in it", async () => {
+it("redraws a frame the window holds only where a photo that ends in its first half was left out", async () => {
   const { ctx } = workspace;
   ctx.repos.projects.update(project.id, { settings: { width: 160, height: 90, fps: 25 } });
   const root = ctx.paths.media(project.id);
@@ -940,9 +940,10 @@ it("redraws a frame the window holds without its photo only where another clip s
   makeSolidClip(join(root, "camera.mp4"), "blue");
   execFileSync(FFMPEG, ["-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "color=c=red:s=160x90", "-frames:v", "1", "-update", "1", join(root, "photo.png")]);
   ctx.repos.projects.putMedia(project.id, { id: "photo", kind: "image", name: "Photo", path: "photo.png", width: 160, height: 90, hasAlpha: false }, "ready");
-  // The photo ends a third of the way into frame 10. The camera starts there, or two frames later.
-  for (const [next, status] of [[10.35, 200], [12, 304]] as const) {
-    const cut = timelineFromKeepRanges(project.id, "photo", [{ start: 0, end: 10.35 / 25 }]);
+  // The photo ends a third of the way into frame 10. It keeps the frame when the camera starts there, and leaves it when
+  // the camera starts two frames later. One that ends past the frame's middle was always there.
+  for (const [end, next, status, shows] of [[10.35, 10.35, 200, true], [10.35, 12, 200, false], [10.75, 12, 304, true]] as const) {
+    const cut = timelineFromKeepRanges(project.id, "photo", [{ start: 0, end: end / 25 }]);
     cut.tracks[0]!.clips.push(makeMediaClip("camera", 0, 1, next / 25));
     const { version } = storeVersion(ctx, project.id, cut, { parent: null });
     // The tag an earlier build gave this frame, from its clips' pictures and their files.
@@ -957,10 +958,10 @@ it("redraws a frame the window holds without its photo only where another clip s
     const still = await workspace.app.request(`/api/projects/${project.id}/versions/${version}/frame?frame=10&format=160x90@25`, {
       headers: { Authorization: `Bearer ${accessToken(ctx)}`, "If-None-Match": `"${held}"` },
     });
-    expect([next, still.status]).toEqual([next, status]);
+    expect([end, next, still.status]).toEqual([end, next, status]);
     if (status !== 200) continue;
     const rgb = execFileSync(FFMPEG, ["-loglevel", "error", "-f", "mjpeg", "-i", "pipe:0", "-vf", "format=gbrp,scale=1:1:flags=area", "-pix_fmt", "rgb24", "-f", "rawvideo", "pipe:1"], { input: Buffer.from(await still.arrayBuffer()) });
-    expect([rgb[0]! > 200, rgb[2]! < 60], [...rgb].join()).toEqual([true, true]);
+    expect([rgb[0]! > 200, rgb[2]! < 60], [...rgb].join()).toEqual([shows, true]);
   }
 });
 

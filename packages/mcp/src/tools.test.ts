@@ -1,6 +1,6 @@
 /** Tools and failure paths server.test.ts leaves alone: sync, crossfades, comparisons, auditions, notes, annotations and what goes to stderr. */
 import "./cutSummaries.testkit.js";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as pause } from "node:timers/promises";
@@ -13,7 +13,8 @@ import { applyOps, clipEnd, clipGainAt, emptyTimeline, makeMediaClip, OpError, r
 import { z } from "zod/v3";
 import { toolAnnotations } from "./annotations.js";
 import { syncRate } from "./audio-sync.js";
-import { relativeLinks } from "./graphics-tools.js";
+import { frameShown } from "./framing.js";
+import { relativeLinks } from "./page-files.js";
 import { ALWAYS_LOADED_TOOLS, createScarletMcpServer, transcriptionNote, validateOps, type ScarletMcpContext } from "./server.js";
 import { describeError, formatZodError } from "./tool-result.js";
 import { makeState, startMockServer, type MockServer, type RecordedRequest } from "./mock-server.js";
@@ -106,6 +107,120 @@ it("takes back the run's doubt about a named edit with edit_flag withdraw, and a
     expect([neither.isError, textOf(neither)]).toEqual([true, expect.stringContaining("Give check, or withdraw")]);
     expect(sent(path).map(req => req.body)).toEqual([{ withdraw: true, changeId: "opening", spot: 0, taskId: "task-review" }]);
   } finally { await c.close(); }
+});
+
+// Highlights were timed and placed by hand off a frame: one ran seconds ahead of the voice, one sat half a line low (2026-12-15).
+it("says when each line of a picture the model will show is read, from where its graphic starts", async () => {
+  const workDir = mkdtempSync(join(tmpdir(), "scarlet-picture-text-"));
+  writeFileSync(join(workDir, "page.png"), "a page");
+  mock.state.timeline = { ...emptyTimeline("prj_test"), version: "cut", tracks: [{ id: "v1", kind: "video", name: "Camera", muted: false, hidden: false, clips: [makeMediaClip("m1", 0, 20, 0, { id: "c1" })] }] };
+  mock.state.transcripts = { m1: { id: "t1", mediaId: "m1", segments: [{ id: "s1", start: 0, end: 20, text: "",
+    words: "so it says labs have engaged with the government to disclose recent finds".split(" ").map((text, i) => ({ text, start: 4 + i * .5, end: 4.4 + i * .5 })) }] } };
+  const lines = [{ text: "Labs have engaged with", box: [0.1, 0.2, 0.52, 0.25] }, { text: "the government to disclose", box: [0.1, 0.26, 0.6, 0.31] }, { text: "recent finds.", box: [0.1, 0.32, 0.4, 0.37] }];
+  let sentFile = "";
+  mock.state.extra = (req, res) => {
+    if (req.path !== "/projects/prj_test/picture-text") return false;
+    sentFile = (req.body as { raw: string }).raw;
+    return reply(res, { width: 1600, height: 900, lines });
+  };
+  const c = await connect({ workDir, capabilities: { images: true, audio: false, files: true, shell: true, plan: false } });
+  try {
+    const read = JSON.parse(textOf(await ok(c, "screen_reading", { picture: "page.png", from: 5, to: 12 })));
+    expect(read).toMatchObject({ range: [5, 12], picture: { path: "page.png", width: 1600, height: 900, lines: 3 }, marks: [
+      { mark: [0.1, 0.2, 0.52, 0.25, 0.5, 2.4], words: "Labs have engaged with" },
+      { mark: [0.1, 0.26, 0.6, 0.31, 2.5, 4.4], words: "the government to disclose" },
+      { mark: [0.1, 0.32, 0.4, 0.37, 4.5, 5.4], words: "recent finds." }] });
+    expect(sentFile).toContain("a page");
+    // Words nobody reads are placed too, alone or beside what is read.
+    const placed = JSON.parse(textOf(await ok(c, "screen_reading", { picture: "page.png", locate: ["Engaged with the", "nowhere"] })));
+    expect(placed).toEqual({ picture: { path: "page.png", width: 1600, height: 900, lines: 3 }, quotes: [
+      { text: "Engaged with the", matches: [[[0.291, 0.2, 0.52, 0.25], [0.1, 0.26, 0.158, 0.31]]] }, { text: "nowhere", matches: [] }] });
+    const both = JSON.parse(textOf(await ok(c, "screen_reading", { picture: "page.png", from: 5, to: 12, locate: ["recent finds"] })));
+    expect([both.quotes, both.marks]).toEqual([[{ text: "recent finds", matches: [[[0.1, 0.32, 0.377, 0.37]]] }], read.marks]);
+    expect(textOf(await c.callTool({ name: "screen_reading", arguments: { locate: ["recent finds"] } }) as never)).toContain("screen_text");
+    const elsewhere = JSON.parse(textOf(await ok(c, "screen_reading", { picture: "page.png", from: 0, to: 5.4 })));
+    expect(elsewhere).toMatchObject({ marks: [], text: lines.map(l => ({ text: l.text, box: l.box })) });
+    expect(textOf(await c.callTool({ name: "screen_reading", arguments: { picture: "../page.png" } }) as never)).not.toContain("marks");
+    // A line begun three times: the transcript keeps one copy and stretches its end over the take that plays, which
+    // left the first half of the line without its mark. The scan heard every word of that take.
+    const heard = "labs have engaged with the government to disclose recent finds".split(" ").map((text, i) => ({ text, start: 8 + i * .4, end: 8.35 + i * .4 }));
+    mock.state.timeline.tracks[0]!.clips = [makeMediaClip("m1", 8, 20, 0, { id: "c1" })];
+    mock.state.transcripts.m1!.segments[0]!.words = [..."labs have engaged with".split(" ").map((text, i) => ({ text, start: 4 + i * .4, end: 4.35 + i * .4 })),
+      ..."the government to disclose recent finds".split(" ").map((text, i) => ({ text, start: 8 + i * .7, end: 8.65 + i * .7 }))];
+    const page = mock.state.extra!;
+    mock.state.extra = (req, res) => req.path === "/projects/prj_test/dialogue-verbatim" ? reply(res, { words: heard, covered: [{ start: 0, end: 60 }] }) : page(req, res);
+    const again = JSON.parse(textOf(await ok(c, "screen_reading", { picture: "page.png", from: 0, to: 12 })));
+    expect(again.marks).toEqual([
+      { mark: [0.1, 0.2, 0.52, 0.25, 0, 1.55], words: "Labs have engaged with" },
+      { mark: [0.1, 0.26, 0.6, 0.31, 1.6, 3.15], words: "the government to disclose" },
+      { mark: [0.1, 0.32, 0.4, 0.37, 3.2, 3.95], words: "recent finds." }]);
+  } finally {
+    await c.close();
+    rmSync(workDir, { recursive: true, force: true });
+  }
+});
+
+// Two passes left passages read off the screen with nothing of them in view, and nothing said so (2026-12-15).
+it("says whether each passage read aloud is on the finished picture, and carries on where a slow look stopped", async () => {
+  mock.state.project = { ...mock.state.project, media: [{ id: "cam", kind: "video", name: "cam.mov", duration: 60, hasAudio: true }, { id: "scr", kind: "video", name: "screen.mov", duration: 60, hasAudio: false }] };
+  mock.state.timeline = { ...emptyTimeline("prj_test"), version: "cut", tracks: [
+    { id: "v1", kind: "video", name: "Camera", muted: false, hidden: false, clips: [makeMediaClip("cam", 0, 40, 0, { id: "c1" })] },
+    { id: "v2", kind: "video", name: "Screen", muted: false, hidden: false, clips: [makeMediaClip("scr", 0, 5, 0, { id: "s1" })] }] };
+  const quote = "do not ignore this do not underestimate it yes we were briefed on something big";
+  mock.state.transcripts = { cam: { id: "t1", mediaId: "cam", segments: [{ id: "s1", start: 0, end: 40, text: "",
+    words: `so he said ${quote}`.split(" ").map((text, i) => ({ text, start: 20 + i * .4, end: 20.35 + i * .4 })) }] } };
+  const page = [{ text: "Do not ignore this. Do not underestimate it.", box: [0.2, 0.4, 0.7, 0.43] }, { text: "Yes, we were briefed on something big.", box: [0.2, 0.44, 0.7, 0.47] }];
+  const looked: number[][] = [];
+  mock.state.extra = (req, res) => {
+    if (req.path === "/projects/prj_test/media/scr/screen-text") return reply(res, { from: 0, to: 60, readSeconds: 60, done: true, spans: [...page, { text: "social.example.com/post/17", box: [0.2, 0.05, 0.5, 0.07] }].map(l => ({ ...l, start: 15, end: 40, mediaId: "scr" })) });
+    if (req.path !== "/projects/prj_test/timeline-text") return false;
+    const { times } = req.body as { times: number[] };
+    looked.push(times);
+    return reply(res, { pictures: times.map(time => ({ time, lines: time > 23 ? page : [] })) });
+  };
+  const c = await connect();
+  try {
+    const seen = JSON.parse(textOf(await ok(c, "screen_reading", { finished: true })));
+    expect(seen).toMatchObject({ version: "cut", recordings: ["scr"], passages: 1, list: [{ said: quote, mediaId: "scr", tall: 3 }] });
+    expect(seen.list[0].shown).toBeGreaterThan(0);
+    expect(seen.list[0].shown).toBeLessThan(100);
+    expect(seen.list[0].missing[0][0]).toBeCloseTo(21.2);
+    expect(looked.flat().length).toBeGreaterThanOrEqual(3);
+    // The post was open to the end, and the screen was on picture for the first five seconds only.
+    expect(seen.pages).toEqual([{ mediaId: "scr", open: [[0, 14]], away: [[5, 14]] }, { mediaId: "scr", page: "social.example.com/post/17", open: [[14, 40]], away: [[14, 40]] }]);
+    mock.state.timeline.tracks[1]!.clips = [makeMediaClip("scr", 0, 40, 0, { id: "s1" })];
+    const plan = JSON.parse(textOf(await ok(c, "screen_reading", {})));
+    expect(plan).toMatchObject({ readings: 1 });
+    expect(plan.pages).toEqual([{ mediaId: "scr", open: [[0, 14]] }, { mediaId: "scr", page: "social.example.com/post/17", open: [[14, 40]] }]);
+    expect(JSON.parse(textOf(await ok(c, "screen_reading", { offset: 1 })))).not.toHaveProperty("pages");
+  } finally { await c.close(); }
+});
+
+describe("timeline_get to a file", () => {
+  it("saves the whole timeline for a script and answers with its version and counts, where the run has files", async () => {
+    const workDir = realpathSync.native(mkdtempSync(join(tmpdir(), "scarlet-timeline-"))), old = mock.state.timeline, tl = emptyTimeline("prj_test");
+    tl.tracks[0]!.clips = [makeMediaClip("m1", 0, 3, 0), makeMediaClip("m1", 5, 9, 3)];
+    mock.state.timeline = { ...tl, version: "v_file" };
+    const c = await connect({ workDir, capabilities: { images: true, audio: false, files: true, shell: true, plan: false } }), plain = await connect({ workDir });
+    try {
+      const saved = JSON.parse(textOf(await ok(c, "timeline_get", { path: "timeline.json" }))) as { path: string; tracks: Array<{ clips: number }> };
+      expect(saved).toMatchObject({ path: join(workDir, "timeline.json"), version: "v_file", duration: 7, markers: 0 });
+      expect(saved.tracks.map(t => t.clips)).toEqual([2, ...tl.tracks.slice(1).map(() => 0)]);
+      expect(readFileSync(saved.path, "utf8")).toBe(textOf(await ok(c, "timeline_get", { format: "full" })));
+      // One stretch of it, and nowhere but the run’s own folder.
+      const part = JSON.parse(textOf(await ok(c, "timeline_get", { path: "part.json", from: 3, to: 7 }))) as { page: string; tracks: Array<{ clips: number }> };
+      expect([part.tracks[0]!.clips, part.page]).toEqual([1, "Clips in 3–7 s: 1 of 2."]);
+      expect((await call(c, "timeline_get", { path: "../outside.json" })).isError).toBe(true);
+      const offered = async (client: Client) => Object.keys((await client.listTools()).tools.find(t => t.name === "timeline_get")!.inputSchema.properties ?? {});
+      expect(await offered(c)).toContain("path");
+      expect(await offered(plain)).not.toContain("path");
+    } finally {
+      mock.state.timeline = old;
+      await c.close();
+      await plain.close();
+      rmSync(workDir, { recursive: true, force: true });
+    }
+  });
 });
 
 describe("audio_sync", () => {
@@ -218,6 +333,95 @@ describe("audio_sync", () => {
       } finally { await c.close(); }
     });
 
+    // Two passes were told only that nothing matched. One found the 1.4 s by hand in fifteen calls, the other left the screen that far out (2026-12-15).
+    describe("by the keys and clicks heard", () => {
+      const path = "/projects/prj_test/media/m1/click-sync/scr";
+      const found = { match: { offset: 2.5, uncertainty: 0.06, moments: 90, heard: 41, usual: 9, examples: [{ heardAt: 12.5, screenAt: 10.04 }] }, moments: 120, readSeconds: 27.5, ofSeconds: 27.5, done: true };
+      const answer = (body: object) => {
+        const read = mock.state.extra!;
+        mock.state.extra = (req, res) => req.path === path ? reply(res, body) : req.path.includes("/preview-sync/") ? reply(res, { match: null }) : read(req, res);
+      };
+      // Silent but for one sound the computer played.
+      beforeEach(() => { levels.scr = mic.map((_, i) => i === 700 ? 0.4 : 0); });
+
+      it.each([true, false])("places a screen that shares no sound, in either order (audio track: %s)", async hasAudio => {
+        mock.state.project.media.find(m => m.id === "scr")!.hasAudio = hasAudio;
+        answer(found);
+        const c = await connect();
+        try {
+          const forward = JSON.parse(textOf(await ok(c, "audio_sync", { referenceId: "m1", secondaryId: "scr" })));
+          expect(forward).toMatchObject({ secondaryStartRelativeToReference: 2.5, method: "keys and clicks", moments: 90, heard: 41, usual: 9, uncertaintySeconds: 0.06,
+            examples: [{ heardAt: 12.5, screenAt: 10.04 }], note: expect.stringContaining("Placed by m1's sound") });
+          expect(forward.saidOnScreen.list[0].pictureAt).toEqual([7.5, 10.9]);
+          const back = JSON.parse(textOf(await ok(c, "audio_sync", { referenceId: "scr", secondaryId: "m1" })));
+          expect(back.secondaryStartRelativeToReference).toBe(-2.5);
+          expect(back.saidOnScreen).toEqual(forward.saidOnScreen);
+          // The camera preview is looked for first, for one blip isn't sound to match by.
+          expect(sent("/projects/prj_test/media/m1/preview-sync/scr", "GET")).toHaveLength(2);
+        } finally { await c.close(); }
+      });
+
+      it("says how far it has read, and what is missing when nothing stands out", async () => {
+        const c = await connect();
+        try {
+          const ask = async (body: object, args = { referenceId: "m1", secondaryId: "scr" }) => { answer({ within: 60, ...body }); return JSON.parse(textOf(await ok(c, "audio_sync", args))); };
+          const partial = await ask({ moments: 12, readSeconds: 120, ofSeconds: 600, done: false });
+          expect(partial).toMatchObject({ matchedWindows: 0, reason: "No unambiguous constant offset from shared audio.", keysAndClicks: "120 of 600 s of scr read so far for moments a key or click changed it: call audio_sync again for the rest." });
+          expect(partial.secondaryStartRelativeToReference).toBeUndefined();
+          expect((await ask({ moments: 31, readSeconds: 600, ofSeconds: 600, done: true })).keysAndClicks)
+            .toMatch(/^31 moments the still picture of scr changed were compared with the keys and clicks heard, for starts up to 60 s apart, and no offset stands clear of the rest\. Nothing measured says how far apart the two start/);
+          expect((await ask({ moments: 0, readSeconds: 240, ofSeconds: 600, done: true, reason: "Its picture never holds still, as a screen's does." })).keysAndClicks)
+            .toMatch(/^Its picture never holds still, as a screen's does\. Nothing measured says/);
+          // The best of them is named as a place to look, never as the offset.
+          const { match } = found, close = { likeliest: { ...match, heard: 22 }, moments: 120, readSeconds: 600, ofSeconds: 600, done: true };
+          const lead = await ask(close);
+          expect(lead.secondaryStartRelativeToReference).toBeUndefined();
+          expect(lead.keysAndClicks).toContain("no offset stands clear of the rest. The likeliest is 2.5 (22 of 90 moments, 9 at a usual offset; one is heard at 12.5 and shown at 10.04). It is a place to look, not a measurement");
+          expect((await ask(close, { referenceId: "scr", secondaryId: "m1" })).keysAndClicks).toContain("The likeliest is -2.5 (");
+        } finally { await c.close(); }
+      });
+
+      it("goes by the one that heard the room when nobody talks in it, once its transcript says so", async () => {
+        answer(found);
+        mock.state.transcripts = {};
+        const c = await connect();
+        try {
+          const ask = async (args: object) => JSON.parse(textOf(await ok(c, "audio_sync", args)));
+          const unread = await ask({ referenceId: "scr", secondaryId: "m1" });
+          expect(unread.keysAndClicks).toBe("The keys and clicks m1 heard weren't compared with scr's picture: m1 has no transcript yet, and its words tell a key from a consonant. Read it with transcript_get, then call audio_sync again.");
+          expect(sent(path, "GET")).toHaveLength(0);
+        } finally { await c.close(); }
+        mock.state.transcripts = { m1: { ...said, segments: [] } };
+        const again = await connect();
+        try {
+          expect(JSON.parse(textOf(await ok(again, "audio_sync", { referenceId: "scr", secondaryId: "m1" })))).toMatchObject({ secondaryStartRelativeToReference: -2.5, method: "keys and clicks" });
+        } finally { await again.close(); }
+      });
+
+      it("waits for the screen to be read within the time its harness gives a call", async () => {
+        answer(found);
+        for (const [toolWaitSeconds, most] of [[240, 60], [45, 15]] as const) {
+          const c = await connect({ capabilities: { ...agentCapabilities("claude"), toolWaitSeconds } });
+          try {
+            await ok(c, "audio_sync", { referenceId: "m1", secondaryId: "scr" });
+            const wait = Number(sent(path, "GET").at(-1)!.query.get("wait"));
+            expect(wait).toBeGreaterThan(0);
+            expect(wait).toBeLessThanOrEqual(most);
+          } finally { await c.close(); }
+        }
+      });
+
+      it("isn't asked for where the sound says how the two lie", async () => {
+        levels.scr = mic;
+        answer(found);
+        const c = await connect();
+        try {
+          expect(JSON.parse(textOf(await ok(c, "audio_sync", { referenceId: "m1", secondaryId: "scr" }))).method).toBeUndefined();
+          expect(mock.requests.some(r => r.path.includes("/click-sync/"))).toBe(false);
+        } finally { await c.close(); }
+      });
+    });
+
     it("keeps the unclear audio result if preview matching is unavailable", async () => {
       levels.scr = Array(mic.length).fill(0);
       const c = await connect();
@@ -315,6 +519,74 @@ describe("timeline_framing", () => {
       expect(proposed()[0]).not.toHaveProperty("timeline");
       await ok(c, "timeline_propose", { ...edit, ops: [], framing: first });
       expect(proposed()[1]!.ops).toMatchObject([{ op: "updateClip", clipId: "s0" }]);
+    } finally { await c.close(); }
+  });
+
+  it("places a page clear of a camera the same save shrinks to its corner, whichever is listed first", async () => {
+    // The camera fills the video until this save, which brings the page up and puts the camera in the corner over it.
+    const camera = mock.state.timeline!.tracks.find(t => t.id === "v2")!.clips[0] as MediaClip;
+    delete camera.transform;
+    const before = structuredClone(mock.state.timeline!);
+    const column = [34, 24, 66, 62];
+    const page = { mediaId: "scr", trackId: before.tracks[0]!.id, framings: [{ at: 0, show: column, over: 0 }], to: 10 };
+    const corner = { mediaId: "m1", trackId: "v2", framings: [{ at: 0, show: [34, 14, 68, 86], region: [75.5, 67.5, 98.5, 96.5], over: 0 }], to: 10 };
+    for (const framing of [[page, corner], [corner, page]]) {
+      mock.state.timeline = structuredClone(before);
+      const c = await connect();
+      try {
+        await ok(c, "timeline_get");
+        await ok(c, "timeline_propose", { description: "Showed the page", reason: "Read from it.", framing });
+      } finally { await c.close(); }
+    }
+    const [listedFirst, listedLast] = proposed().map(({ ops }) =>
+      frameShown(applyOps(before, ops as never).tracks[0]!.clips[0] as MediaClip, 1, screen, mock.state.project.settings));
+    expect(listedFirst).toEqual(listedLast);
+    // The right end of the column stops at the camera, which starts 75.5% across (frames are drawn 0.3% larger than the video).
+    const [left, , right] = listedFirst!;
+    expect((column[2]! / 100 - left) / (right - left)).toBeLessThanOrEqual(0.755 * 1.003);
+  });
+
+  it("keeps a page's column clear of the camera when asked for one passage of it, saved or previewed", async () => {
+    // The camera sits in the bottom right, from 75.5% across and 67.5% down; the passage is one paragraph of a longer column.
+    const camera = mock.state.timeline!.tracks.find(t => t.id === "v2")!.clips[0] as MediaClip;
+    camera.transform = { x: 0.37, y: 0.32, scale: 0.29, cropLeft: 0.1, cropRight: 0.1 } as MediaClip["transform"];
+    const before = structuredClone(mock.state.timeline!), passage = [40, 40, 64, 48], lines = [0.42, 0.45, 0.52, 0.55, 0.58, 0.61];
+    const other = mock.state.extra;
+    mock.state.extra = (req, res) => req.method === "GET" && req.path === "/projects/prj_test/media/scr/screen-text"
+      ? reply(res, { from: 0, to: 1, readSeconds: 1, done: true, spans: lines.map(top => ({ start: 0, end: 30, text: "We have many lines of evidence relevant to it", box: [0.4, top, 0.635, top + 0.012] })) })
+      : other?.(req, res) ?? false;
+    const c = await connect();
+    try {
+      const page = { mediaId: "scr", framings: [{ at: 0, show: passage, over: 0 }], to: 10 };
+      await ok(c, "timeline_get");
+      const previewed = JSON.parse(((await ok(c, "timeline_framing", { ...page, preview: true })).content[0] as { text: string }).text) as { framings: Array<{ frame: number[] }> };
+      await ok(c, "timeline_propose", { description: "Showed the page", reason: "Read from it.", framing: page });
+      const [left, , right] = frameShown(applyOps(before, proposed()[0]!.ops as never).tracks[0]!.clips[0] as MediaClip, 1, screen, mock.state.project.settings)!;
+      expect((passage[2]! / 100 - left) / (right - left)).toBeLessThan(0.78);
+      expect(previewed.framings[0]!.frame[0]! / 100).toBeCloseTo(left, 2);
+      expect(previewed.framings[0]!.frame[2]! / 100).toBeCloseTo(right, 2);
+      // Wider than the tightest it was asked for, and it says by how much.
+      expect(previewed.framings[0]).toMatchObject({ wider: expect.any(Number) });
+      // Without the page's text to go by it is the tightest, and says that can change.
+      mock.state.extra = (req, res) => req.method === "GET" && req.path === "/projects/prj_test/media/scr/screen-text" ? reply(res, { from: 0, to: 1, readSeconds: 0, done: false, spans: [] }) : other?.(req, res) ?? false;
+      const early = JSON.parse(((await ok(c, "timeline_framing", { ...page, preview: true })).content[0] as { text: string }).text) as { framings: object[]; textUnread: string };
+      expect(early.framings[0]).not.toHaveProperty("wider");
+      expect(early.textUnread).toContain("can place one that has a picture over it a little wider");
+    } finally { await c.close(); }
+  });
+
+  it("leaves out a last framing that starts where the stretch ends, and says so", async () => {
+    const c = await connect();
+    try {
+      const closed = { mediaId: "scr", framings: [framings[0], { at: 10, show: [0, 0, 100, 100] }], to: 10 };
+      const edit = { description: "Zoomed in on the chart", reason: "Make the labels readable.", intent: "suggestion" };
+      await ok(c, "timeline_get");
+      const said = "framings[1] starts at 10 s, where to ends the stretch, so it was left out: the picture goes back to how it was framed before.";
+      expect((await ok(c, "timeline_propose", { ...edit, framing: closed })).content).toContainEqual({ type: "text", text: said });
+      const previewed = (await ok(c, "timeline_framing", { ...closed, preview: true })).content[0] as { text: string };
+      expect(JSON.parse(previewed.text)).toMatchObject({ leftOut: said, framings: [{ at: 0 }] });
+      expect(proposed()[0]!.ops).toMatchObject([{ op: "updateClip", clipId: "s0" }]);
+      expect((await call(c, "timeline_framing", { ...closed, to: 9 })).isError).toBe(true);
     } finally { await c.close(); }
   });
 
@@ -480,6 +752,64 @@ describe("timeline_framing", () => {
         { framingReads: [{ version: "survey", times: [2] }, { version: "closer", times: [5] }] },
         { framingReads: [{ version: "edit2", times: [2, 5] }] },
       ]);
+      // The refusal names times to the millisecond, and a look at one rounded further is of the same picture.
+      await ok(c, "timeline_frame", { version: "latest", times: [10.02, 14] });
+      await frame("s1");
+      expect(proposed().at(-1)).toMatchObject({ framingReads: [{ version: "latest", times: [10.02, 14] }] });
+    } finally { await c.close(); }
+  });
+
+  it("keeps a picture good through its own saves, and not through anyone else's", async () => {
+    const c = await connect();
+    const prior = mock.state.extra!;
+    const saves = [["survey", "card1"], ["card1", "card2"], ["theirs", "card3"], ["card3", "card4"]];
+    mock.state.extra = (req, res) => {
+      if (req.method === "POST" && req.path.endsWith("/changes")) {
+        const [fromVersion, toVersion] = saves.shift()!;
+        return reply(res, { change: { id: toVersion, state: "approved", fromVersion, toVersion, ranges: [] } });
+      }
+      return prior(req, res);
+    };
+    const lay = () => ok(c, "timeline_propose", { description: "Lay a card", reason: "It shows the chart.", ops: [{ op: "updateClip", clipId: "s0", patch: { volume: 0.5 } }] });
+    const frame = () => ok(c, "timeline_propose", { description: "Frame the chart", reason: "Keep the labels clear.", ops: [{ op: "updateClip", clipId: "s1", patch: { transform: { scale: 1.1 } } }] });
+    try {
+      await ok(c, "timeline_frame", { version: "survey", times: [12, 14] });
+      await lay();
+      await frame();
+      // It laid the card itself, so what it saw before is the layout it planned on.
+      expect(proposed().at(-1)).toMatchObject({ framingReads: [{ version: "card1", times: [12, 14] }] });
+      // Someone else's edit came between: the engine compares the layout it last knew with theirs.
+      await lay();
+      await frame();
+      expect(proposed().at(-1)).toMatchObject({ framingReads: [{ version: "card2", times: [12, 14] }] });
+    } finally { await c.close(); }
+  });
+
+  it("leaves behind the pictures whose moment its own cut moved, and keeps the ones before it", async () => {
+    const c = await connect();
+    const prior = mock.state.extra!;
+    let save = 0;
+    mock.state.extra = (req, res) => {
+      if (req.method === "POST" && req.path.endsWith("/changes")) {
+        const toVersion = `edit${++save}`;
+        return reply(res, { change: { id: toVersion, state: "approved", fromVersion: "cut", toVersion, ranges: [] } });
+      }
+      return prior(req, res);
+    };
+    const propose = (ops: object[]) => ok(c, "timeline_propose", { description: "Tighten the chart", reason: "Keep the labels clear.", ops });
+    const frame = (clipId: string) => propose([{ op: "updateClip", clipId, patch: { transform: { scale: 1.1 } } }]);
+    try {
+      await ok(c, "timeline_frame", { version: "survey", times: [2, 5, 12, 14] });
+      // A picture move leaves every time where it was.
+      await propose([{ op: "updateClip", clipId: "s1", patch: { volume: 0.5 } }]);
+      await frame("s1");
+      expect(proposed().at(-1)).toMatchObject({ framingReads: [{ version: "survey", times: [12, 14] }] });
+      await ok(c, "timeline_frame", { version: "survey", times: [2, 5, 12, 14] });
+      await propose([{ op: "rippleDelete", start: 4, end: 6 }]);
+      await frame("s0");
+      expect(proposed().at(-1)).toMatchObject({ framingReads: [{ version: "survey", times: [2] }] });
+      await frame("s1");
+      expect(proposed().at(-1)!.framingReads).toBeUndefined();
     } finally { await c.close(); }
   });
 
@@ -588,6 +918,24 @@ describe("timeline_framing", () => {
       const [track] = applyOps(tl, proposed()[0]!.ops as unknown as TimelineOp[]).tracks;
       expect(track!.clips.map(clip => clip.kind === "media" && [clip.timelineIn, clip.sourceIn, clip.sourceOut, clip.transform?.cropLeft]))
         .toEqual([[0, 0, 5, undefined], [5, 6, 13, undefined], [12, 13, 16, 0.2], [15, 16, 30, undefined]]);
+    } finally { await c.close(); }
+  });
+
+  it("lays a saved shot on the part a removal in the same save split off, beside a camera move on it, in steps the engine can replay", async () => {
+    const tl = mock.state.timeline!, others = mock.state.extra!;
+    tl.tracks = [{ id: "v1", kind: "video", name: "Camera", muted: false, hidden: false, clips: [makeMediaClip("m1", 0, 30, 0, { id: "speaker", volume: 0 })] }];
+    const close = { id: "shot_close", name: "Close on me", when: "", duration: 20, canvas: { width: 1920, height: 1080 },
+      layers: [{ plays: "camera", name: "Camera", source: { width: 1920, height: 1080 }, transform: { x: 0, y: 0, scale: 1, rotation: 0, cropLeft: 0.3, cropRight: 0.3, cropTop: 0.3, cropBottom: 0.3 } }] };
+    mock.state.extra = (req, res) => req.path === "/style-guides/active" ? reply(res, { styleGuides: [{ id: "sg", name: "house", graphics: [], shots: [close] }] }) : others(req, res);
+    const c = await connect();
+    try {
+      await ok(c, "timeline_get");
+      await ok(c, "timeline_propose", { description: "Cut the pause, come in close and punch in on the answer", reason: "The editor asked for all three.",
+        ops: [{ op: "rippleDelete", start: 5, end: 6 }], shots: [{ shot: "Close on me", from: 8, to: 11 }],
+        framing: { mediaId: "m1", framings: [{ at: 12, show: [20, 20, 80, 80], over: 0 }], to: 15 } });
+      const [track] = applyOps(tl, proposed()[0]!.ops as unknown as TimelineOp[]).tracks;
+      expect(track!.clips.map(clip => clip.kind === "media" && [clip.timelineIn, clip.sourceIn, clip.sourceOut, clip.transform?.cropLeft]))
+        .toEqual([[0, 0, 5, undefined], [5, 6, 9, undefined], [8, 9, 12, 0.3], [11, 12, 13, undefined], [12, 13, 16, 0.2], [15, 16, 30, undefined]]);
     } finally { await c.close(); }
   });
 
@@ -935,6 +1283,29 @@ describe("timeline_framing", () => {
     }
   });
 
+  it("lists as brief what the skill's own shortest hold rules out, from then on", async () => {
+    const card = (id: string) => ({ id, kind: "graphic" as const, name: `${id}.mp4`, path: `${id}.mp4`, duration: 6, width: 1920, height: 1080, hasAudio: false, hasAlpha: false, graphic: { source: `graphics/${id}/index.html`, fullFrame: true } });
+    mock.state.project.media = [...mock.state.project.media, card("g_one"), card("g_two")];
+    // Two full-screen cards with 1.3 s of camera between them.
+    mock.state.timeline = { ...mock.state.timeline, version: "v_hold", tracks: [
+      { id: "v1", kind: "video", name: "Camera", muted: false, hidden: false, clips: [makeMediaClip("m1", 0, 20, 0, { id: "cam" })] },
+      { id: "v2", kind: "video", name: "Cards", muted: false, hidden: false, clips: [makeMediaClip("g_one", 0, 4, 4, { id: "one", volume: 0 }), makeMediaClip("g_two", 0, 4, 9.3, { id: "two", volume: 0 })] }] };
+    const found: string[][] = [], prevExtra = mock.state.extra;
+    mock.state.extra = (req, res) => {
+      if (req.method !== "POST" || !req.path.endsWith("/repeat-audit")) return prevExtra ? prevExtra(req, res) : false;
+      const body = req.body as { version: string; pictures?: { findings: Array<{ kind: string; from: number }> } };
+      found.push((body.pictures?.findings ?? []).filter(f => f.kind === "brief").map(f => String(f.from)));
+      return reply(res, { version: body.version, heard: 0, staged: 0, remaining: 0, repeats: [], pictures: body.pictures?.findings });
+    };
+    const c = await connect({ taskId: "tsk_hold" });
+    try {
+      await ok(c, "dialogue_check_repeats", { version: "v_hold" });
+      await ok(c, "dialogue_check_repeats", { version: "v_hold", holdsUnder: 1.5 });
+      await ok(c, "dialogue_check_repeats", { version: "v_hold" });
+      expect(found).toEqual([[], ["8"], ["8"]]);
+    } finally { mock.state.extra = prevExtra; await c.close(); }
+  });
+
   it("reports cameraMotion on timeline_propose, timeline_framing preview/save, and dialogue_check_repeats for double zoom-outs and quick zoom reversals", async () => {
     mock.state.project.media = [
       ...mock.state.project.media,
@@ -1010,6 +1381,7 @@ describe("timeline_framing", () => {
         nextToZoom: 1,
       })]);
       expect(shifted.cameraMotionNext).toContain("doubleMove");
+      expect(shifted.cameraMotionNext).toContain("quickReversal");
 
       // 2. Previewing an emphasis zoom-out at 35.55..36.30 (0.65 s before cam_next_gfx at 36.95) warns BEFORE saving.
       const preview = JSON.parse(textOf(await ok(c, "timeline_framing", {
@@ -1040,7 +1412,8 @@ describe("timeline_framing", () => {
           nextToZoom: 1.45,
         }),
       ]);
-      expect(preview.cameraMotionNext).toContain("quickReversal");
+      // The save above explained it already.
+      expect(preview).not.toHaveProperty("cameraMotionNext");
 
       // 3. Closing check lists cameraMotion in pictures.
       await ok(c, "dialogue_check_repeats", { version: shifted.toVersion });
@@ -1100,6 +1473,36 @@ describe("timeline_framing", () => {
       });
       expect(cropped.content.at(-1)).toMatchObject({ type: "image", data: "/9j/4A==" });
     } finally { await c.close(); }
+  });
+
+  it("says which highlights run ahead of the voice where their graphic is laid", async () => {
+    const line = "I think that evidence is very thin", highlights = [{ picture: "post.png", text: `${line}.`, from: 5, to: 7 }];
+    mock.state.project.media.push({ id: "post", kind: "graphic", name: "Post", path: "post.mov", duration: 12, hasAudio: false, graphic: { source: "graphics/post/index.html", highlights } });
+    // The line is said from 8 s of the recording, which plays from the start of the edit.
+    mock.state.transcripts = { m1: { id: "t1", mediaId: "m1", segments: [{ id: "s1", start: 8, end: 10.1, text: line, words: line.split(" ").map((text, i) => ({ text, start: 8 + i * 0.3, end: 8.3 + i * 0.3 })) }] } };
+    mock.state.timeline = { ...mock.state.timeline, version: "cut", tracks: [{ id: "v1", kind: "video", name: "Camera", muted: false, hidden: false, clips: [makeMediaClip("m1", 0, 30, 0, { id: "cam" })] }] };
+    const others = mock.state.extra!;
+    let rev = 0;
+    mock.state.extra = (req, res) => {
+      if (req.method !== "POST" || req.path !== "/projects/prj_test/changes") return others(req, res);
+      const fromVersion = mock.state.timeline!.version, version = `laid_${++rev}`;
+      mock.state.timeline = { ...applyOps(mock.state.timeline!, (req.body as { ops: Parameters<typeof applyOps>[1] }).ops), version };
+      return reply(res, { change: { id: version, fromVersion, toVersion: version, state: "approved", ranges: [] } });
+    };
+    const c = await connect();
+    try {
+      await ok(c, "timeline_get");
+      const save = async (ops: unknown[]) => JSON.parse(textOf(await ok(c, "timeline_propose", { ops, description: "Showed the post", reason: "It is read aloud." })).split("\n")[0]!);
+      const early = await save([{ op: "addTrack", track: { id: "cards", kind: "video", name: "Cards", clips: [] } },
+        { op: "addClip", trackId: "cards", clip: { id: "card", kind: "media", mediaId: "post", sourceIn: 0, sourceOut: 12, timelineIn: 0, volume: 0 } }]);
+      expect(early.offTheVoice).toEqual([{ clip: "card", name: "Post", from: 0, to: 12,
+        notes: ["The highlight in post.png reaches “I think that evidence is very thin.” at 5.0 s, 3.0 s before those words are said (8.0 to 10.1 s)."] }]);
+      expect(early.offTheVoiceNext).toContain("The seconds in `notes` are the graphic's own");
+      // Moved to where it was drawn for, it follows the voice.
+      const moved = await save([{ op: "updateClip", clipId: "card", patch: { timelineIn: 3 } }]);
+      expect(moved.visualCues.inserts).toMatchObject([{ name: "Post", from: 3 }]);
+      expect(moved).not.toHaveProperty("offTheVoice");
+    } finally { mock.state.extra = others; await c.close(); }
   });
 
   it("samples opening, midpoint and ending frames of a silent demo even when no transcript words are nearby", async () => {
@@ -1465,6 +1868,8 @@ describe("timeline_framing", () => {
       expect(saved.noAreaUnanswered).toEqual([expect.objectContaining({ mediaId: "scr" })]);
       expect(saved.noAreaUnansweredNext).toContain("what the framing shows there is unchecked");
       expect(waited.map(([what]) => what)).toEqual(expect.arrayContaining(["scr/picture-cuts", "scr/show-area"]));
+      // The recording's cuts are waited for once, however many times the save looks for them.
+      expect(waited.filter(([what]) => what === "scr/picture-cuts").map(([, wait]) => wait)).toEqual([45, 0]);
       // Claude Code's calls wait 240 s at most: each wait has what the ones before it left.
       expect(waited.reduce((sum, [, wait]) => sum + wait, 0)).toBeLessThanOrEqual(240);
     } finally {
@@ -1611,6 +2016,24 @@ describe("media_frame", () => {
       expect(asked.query.has("preview")).toBe(false);
       expect(textOf(result)).toContain("30–80% across and 10–90% down, lines in percent of the whole picture");
       expect(textOf(await call(c, "media_frame", { mediaId: "m1", t: 12, area: [30, 10, 30.5, 90] }))).toContain("at least 1 percent each way");
+    } finally { await c.close(); }
+  });
+
+  it("shows several moments of a recording in one call, in the order asked", async () => {
+    const c = await connect();
+    try {
+      const result = await ok(c, "media_frame", { mediaId: "m1", times: [12, 4.5, 30], width: 960, area: [30, 10, 80, 90] });
+      expect(mock.requests.filter(r => r.path.endsWith("/media/m1/frame")).map(r => [r.query.get("t"), r.query.get("w"), r.query.get("area")]))
+        .toEqual([["12", "960", "30,10,80,90"], ["4.5", "960", "30,10,80,90"], ["30", "960", "30,10,80,90"]]);
+      expect(textOf(result)).toBe("Frames of m1 on screen at 12.000 s, 4.500 s, 30.000 s (960px wide, 30–80% across and 10–90% down), in that order.");
+      expect(result.content.map(part => part.type)).toEqual(["text", "image", "image", "image"]);
+      // More than one call draws are shown in part, as the edit's own frames are, never refused.
+      const long = await ok(c, "media_frame", { mediaId: "m1", times: [1, 2, 3, 4, 5, 6, 7, 8] });
+      expect(textOf(long)).toContain("6.000 s (640px wide), in that order. Not shown, to ask for next: 7, 8 s.");
+      expect(long.content).toHaveLength(7);
+      expect(textOf(await call(c, "media_frame", { mediaId: "m1" }))).toContain("Give t for one frame, or times for several.");
+      // One moment given both ways is no reason to look at none of them.
+      expect(textOf(await ok(c, "media_frame", { mediaId: "m1", t: 1, times: [2, 1] }))).toContain("on screen at 1.000 s, 2.000 s (640px wide)");
     } finally { await c.close(); }
   });
 
@@ -2573,7 +2996,7 @@ describe("hand_off", () => {
       expect(listed?.description).toContain("In your updates and closing words, speak of the handed-off work as yours and don't name the model");
       expect(listed?.description).not.toContain("what each model did");
       expect(textOf(await ok(c, "hand_off", { type: "Motion graphics", brief: "Lower third for Ana from 5 s to 9 s" })))
-        .toBe("gemini-3-pro is still working on it (handoffId hand-task). Carry on with the rest of the request, then call hand_off again with this handoffId for what it saved.");
+        .toBe("gemini-3-pro is still working on it (handoffId hand-task). Carry on with the rest of the request. When nothing is left to do but wait for one, end your turn: Scarlet wakes you here once when it has ended, so don't ask after it.");
       expect(sent("/projects/prj_test/hand-off")[0]!.body).toEqual({ taskId: "edit-task", type: "Motion graphics", brief: "Lower third for Ana from 5 s to 9 s" });
       answer = { state: "done", handoffId: "hand-task", summary: "Saved chg_1.", changeIds: ["chg_1"], by: { agent: "gemini", model: "gemini-3-pro" } };
       const done = JSON.parse(textOf(await ok(c, "hand_off", { handoffId: "hand-task" }))) as { by: string; saved: string[]; said: string; next?: string };
@@ -2582,6 +3005,22 @@ describe("hand_off", () => {
       const told = mock.requests.filter(r => r.path.endsWith("/tasks/edit-task/events") && (r.body as { text?: string }).text?.startsWith("Handed"));
       expect(told.map(r => (r.body as { text: string }).text)).toEqual(["Handed motion graphics to gemini-3-pro."]);
     } finally { await c.close(); }
+  });
+  it("returns at once where the harness carries on in its session, and waits elsewhere, which asks again", async () => {
+    mock.state.extra = (req, res) => req.path === "/projects/prj_test/hand-off"
+      ? reply(res, { state: "working", handoffId: "hand-task", by: { agent: "gemini", model: "gemini-3-pro" } }) : false;
+    const wait = vi.spyOn(ScarletClient.prototype, "handOff");
+    const [wakes, asks] = [await connect({ taskId: edit.id, task: edit, taskModels: offers }), await connect({ taskId: edit.id, task: edit, taskModels: offers, agent: "sample-agent" })];
+    try {
+      const described = async (c: Client) => (await c.listTools()).tools.find(t => t.name === "hand_off")?.description;
+      expect(await described(wakes)).toContain("Scarlet wakes you here once when it has ended");
+      expect(await described(asks)).toContain("While one is still working, call again with its handoffId.");
+      for (const c of [wakes, asks]) await ok(c, "hand_off", { type: "Motion graphics", brief: "Lower third for Ana" });
+      await ok(wakes, "hand_off", { handoffId: "hand-task" });
+      const waits = wait.mock.calls.map(args => args[2]);
+      expect(waits[0]).toBe(0);
+      expect(Math.min(waits[1]!, waits[2]!)).toBeGreaterThanOrEqual(10);
+    } finally { wait.mockRestore(); await wakes.close(); await asks.close(); }
   });
   it("doesn't say the work was handed over again when a resumed run asks after a hand-off it already started", async () => {
     mock.state.extra = (req, res) => req.path === "/projects/prj_test/hand-off"
@@ -2702,6 +3141,92 @@ describe("hearing and seeing the edit itself", () => {
     } finally { await deaf.close(); }
   });
 
+  it("has the finished edit listened to on the check it asks for, and explains the slips once", async () => {
+    const slip = { id: "slip-1", at: 12.3, heard: "the big bomb dropped. All— the major labs", mediaId: "cam", source: { start: 90, end: 90.2 }, word: 41 };
+    mock.state.extra = (req, res) => req.path.endsWith("/repeat-audit")
+      ? reply(res, { version: (req.body as { version: string }).version, heard: 0, staged: 0, remaining: 1, repeats: [], slips: [slip], slipsUnheard: { passages: 2, reason: "Check again." } }) : false;
+    mock.state.project.head = "v7";
+    const audits = () => sent("/projects/prj_test/tasks/edit-task/repeat-audit").map(r => r.body as { hearSeconds?: number });
+    const c = await connect({ agent: "gemini", taskId: "edit-task" });
+    try {
+      const read = async () => JSON.parse((await ok(c, "dialogue_check_repeats", { version: "v7" })).content[0]!.text as string);
+      expect(await read()).toMatchObject({ slips: [slip], slipsUnheard: { passages: 2 }, slipsNext: expect.stringContaining("hasn't read the transcript") });
+      // The wait stays inside the harness's own limit on one call: two minutes for Gemini.
+      expect(audits().at(-1)!.hearSeconds).toBeGreaterThan(80);
+      expect(audits().at(-1)!.hearSeconds).toBeLessThanOrEqual(100);
+      expect(await read()).not.toHaveProperty("slipsNext");
+      // A later page of the same check starts no listening of its own.
+      await ok(c, "dialogue_check_repeats", { version: "v7", offset: 25 });
+      expect(audits().at(-1)).not.toHaveProperty("hearSeconds");
+      // One that records what was kept starts what is still to hear, and doesn't wait for it.
+      await ok(c, "dialogue_check_repeats", { version: "v7", keep: [{ id: "slip-1", reason: "He says it on purpose." }] });
+      expect(audits().at(-1)!.hearSeconds).toBe(0);
+    } finally { await c.close(); mock.state.project.head = pristine.head; }
+  });
+
+  it("answers a closing check that outlasts its call, and hands over what it found on the next one", async () => {
+    const audits = () => sent("/projects/prj_test/tasks/edit-task/repeat-audit").length, before = audits();
+    const repeat = { id: "r1", phrase: "the reason", first: { start: 1, end: 2 }, second: { start: 3, end: 4 }, before: "", after: "", atJoin: false, occurrences: { first: {} } };
+    let finish: (() => void) | undefined;
+    mock.state.extra = (req, res) => {
+      if (!req.path.endsWith("/repeat-audit")) return false;
+      finish = () => reply(res, { version: (req.body as { version: string }).version, heard: 1, staged: 0, remaining: 1, repeats: [repeat] });
+      return true;
+    };
+    mock.state.project.head = "v7";
+    // A harness that ends a call after seven seconds, with five of them kept for the answer itself.
+    const c = await connect({ taskId: "edit-task", capabilities: { toolWaitSeconds: 7 } });
+    try {
+      const read = async () => JSON.parse((await ok(c, "dialogue_check_repeats", { version: "v7" })).content[0]!.text as string);
+      expect(await read()).toMatchObject({ version: "v7", status: "reading", next: expect.stringContaining("Call again with the same arguments") });
+      expect(audits()).toBe(before + 1);
+      finish!();
+      expect(await read()).toMatchObject({ version: "v7", remaining: 1, repeats: [{ id: "r1", removable: ["first"] }] });
+      expect(audits()).toBe(before + 1);
+      // It was handed over once: the next check reads the edit afresh.
+      const again = read();
+      await vi.waitFor(() => expect(audits()).toBe(before + 2));
+      finish!();
+      expect(await again).toMatchObject({ remaining: 1 });
+      // One left running lists what a later call keeps: once something is kept, the next check reads the edit afresh.
+      expect(await read()).toMatchObject({ status: "reading" });
+      finish!();
+      const keeps = ok(c, "dialogue_check_repeats", { version: "v7", keep: [{ id: "r1", reason: "Meant" }] });
+      await vi.waitFor(() => expect(audits()).toBe(before + 4));
+      finish!();
+      await keeps;
+      const after = read();
+      await vi.waitFor(() => expect(audits()).toBe(before + 5));
+      finish!();
+      expect(await after).toMatchObject({ remaining: 1 });
+    } finally { await c.close(); mock.state.project.head = pristine.head; }
+  });
+
+  it("reads the video as a save sent beside the closing check left it", async () => {
+    const audits = () => sent("/projects/prj_test/tasks/edit-task/repeat-audit"), before = audits().length;
+    mock.state.project.head = "v7";
+    mock.state.extra = (req, res) => {
+      if (!req.path.endsWith("/repeat-audit")) return false;
+      const { version } = req.body as { version: string };
+      if (version !== "v7") return reply(res, { version, heard: 0, staged: 0, remaining: 0, repeats: [] });
+      mock.state.project.head = "v8";
+      mock.state.timeline = { ...mock.state.timeline!, version: "v8" };
+      return reply(res, { error: { code: "cut_changed", message: "Read the current edit and check its audio again." } }, 409);
+    };
+    const beside = await connect({ taskId: "edit-task" });
+    const timeline = mock.state.timeline;
+    try {
+      mock.state.timeline = { ...timeline!, version: "v7" };
+      expect(JSON.parse((await ok(beside, "dialogue_check_repeats", {})).content[0]!.text as string)).toMatchObject({ version: "v8" });
+      expect(audits().slice(before).map(r => (r.body as { version: string }).version)).toEqual(["v7", "v8"]);
+      // What it keeps was heard on the version it names, so that one is never read as another.
+      mock.state.project.head = "v7";
+      mock.state.timeline = { ...timeline!, version: "v7" };
+      expect((await call(beside, "dialogue_check_repeats", { version: "v7", keep: [{ id: "a", reason: "Meant" }] })).isError).toBe(true);
+      expect(audits()).toHaveLength(before + 3);
+    } finally { await beside.close(); mock.state.project.head = pristine.head; mock.state.timeline = timeline; }
+  });
+
   it("shows the edit sharp, every layer drawn, at the timeline seconds asked for", async () => {
     mock.state.extra = (req, res) => req.path === "/projects/prj_test/timeline-pictures"
       ? reply(res, { pictures: (req.body as { times: number[] }).times.map(time => ({ time, jpeg: "/9j/" })) }) : false;
@@ -2717,6 +3242,14 @@ describe("hearing and seeing the edit itself", () => {
       expect(textOf(closer)).toBe("The edit (version v7) at 3.500 s, area [60, 70, 100, 100] % of the frame, up to 1600px wide, in that order.");
       expect(sent("/projects/prj_test/timeline-pictures")[1]!.body).toEqual({ version: "v7", times: [3.5], width: 1600, area: [0.6, 0.7, 1, 1] });
       expect(textOf(await call(c, "timeline_frame", { times: [3.5], area: [60, 70, 40, 100] }))).toContain("Give an area that ends right of and below");
+      // A longer list is shown in part, the smallest picture stands in for a smaller one, and a time under another name is
+      // read: each of these came back with no picture at all (some 90 calls in the test edits to 2026-12-14).
+      const long = await ok(c, "timeline_frame", { times: [1, 2, 3, 4, 5, 6, 7, 8.5], width: 240 });
+      expect(textOf(long)).toBe("The edit (version v7) at 1.000 s, 2.000 s, 3.000 s, 4.000 s, 5.000 s, 6.000 s, up to 320px wide, in that order. Not shown, to ask for next: 7, 8.5 s.");
+      expect(long.content.filter(part => part.type === "image")).toHaveLength(6);
+      const named = await ok(c, "timeline_frame", { t: 9 });
+      expect(sent("/projects/prj_test/timeline-pictures").at(-1)!.body).toEqual({ version: "v7", times: [9], width: 1280 });
+      expect(named.content.at(-1)).toEqual({ type: "text", text: "Read t as times." });
       // A second remembered from a longer version isn't in this one: the picture is the last frame.
       mock.state.extra = (req, res) => req.path === "/projects/prj_test/timeline-pictures"
         ? reply(res, { pictures: (req.body as { times: number[] }).times.map(time => ({ time, jpeg: "/9j/", ...(time >= 4 && { ends: 4 }) })) }) : false;
@@ -2929,6 +3462,13 @@ describe("watch_video and watch", () => {
       expect(slowed).toMatchObject({ slow: 4, plays: 16, seconds: 4, sound: "A slowed clip has no sound." });
       expect(slowed.watch).toBe(join(workDir, "watch", "source-m2-20.00-24.00-slow4.mp4"));
       expect(sent("/projects/prj_test/watch-clip").at(-1)!.body).toEqual({ mediaId: "m2", from: 20, to: 24, slow: 4 });
+      // A clip is asked for smaller only where its ordinary size would take more than its share of what the harness holds.
+      mock.state.timeline = { ...emptyTimeline("prj_test"), version: "long" };
+      mock.state.timeline.tracks = [{ id: "v", kind: "video", name: "Video", muted: false, hidden: false, clips: [makeMediaClip("m2", 0, 2100, 0)] }];
+      expect(edited).not.toHaveProperty("quality");
+      const small = JSON.parse(textOf(await ok(c, "watch_video", { version: "long", from: 0, to: 120 })));
+      expect(sent("/projects/prj_test/watch-clip").at(-1)!.body).toEqual({ version: "long", from: 0, to: 120, mostBytes: 720_000 });
+      expect(small.quality).toContain("Made smaller than usual");
       // Half an hour a clip, as it plays.
       expect(textOf(await call(c, "watch_video", { mediaId: "m2", from: 0, to: 1900 }))).toBe("Choose a stretch that plays for up to 30 minutes: 0–1900 plays for 31.7.");
       expect(textOf(await call(c, "watch_video", { mediaId: "m2", from: 0, to: 600, slow: 4 }))).toBe("Choose a stretch that plays for up to 30 minutes: 0–600 slowed 4 times plays for 40.0.");
@@ -3200,6 +3740,26 @@ describe("sound_picture", () => {
       expect(r.content.map(c => c.type)).toEqual(["text", "image", "audio"]);
       expect(sent("/projects/prj_test/source-audio").at(-1)!.body).toEqual({ mediaId: "m1", from: 0.4, to: 1.45 });
     } finally { await listening.close(); }
+  });
+
+  it("draws as much of a longer passage as one picture holds, and says where the rest starts", async () => {
+    const layout = { width: 1280, height: 384, pixelsPerSecond: 85, rows: [{ shows: "recorded", top: 0, bottom: 384, left: 0, right: 1280, seconds: 15 }] };
+    mock.state.extra = (req, res) => req.path === "/projects/prj_test/sound-picture" ? reply(res, { jpeg: "/9j/", layout }) : false;
+    const seeing = await connect();
+    try {
+      const drawn = async (args: object) => JSON.parse(textOf(await ok(seeing, "sound_picture", { mediaId: "m1", ...args })));
+      expect(await drawn({ from: 1.4, to: 19.4, remove: [{ start: 3, end: 4 }, { start: 15, end: 18 }, { start: 17, end: 19 }] }))
+        .toMatchObject({ from: 1.4, to: 16.4, rest: "One picture holds 15 s: ask from 16.4 for the rest." });
+      expect(sent("/projects/prj_test/sound-picture")[0]!.body).toMatchObject({ from: 1.4, to: 16.4, remove: [{ start: 3, end: 4 }, { start: 15, end: 16.4 }] });
+      // Every range past what is drawn leaves none to take out, and the full fifteen seconds are the whole passage.
+      expect((await drawn({ from: 1.4, to: 30, remove: [{ start: 20, end: 21 }] })).rest).toBeDefined();
+      expect(sent("/projects/prj_test/sound-picture")[1]!.body).not.toHaveProperty("remove");
+      expect((await drawn({ from: 0.1, to: 15.1 })).rest).toBeUndefined();
+      // From between two milliseconds it still ends inside the limit.
+      await drawn({ from: 1.4006, to: 30 });
+      const { from, to } = sent("/projects/prj_test/sound-picture").at(-1)!.body as { from: number; to: number };
+      expect(to - from).toBeLessThanOrEqual(15);
+    } finally { await seeing.close(); }
   });
 
   it("draws the same passage on several recordings in one call, each after its own line", async () => {
@@ -3579,13 +4139,17 @@ describe("tool annotations", () => {
     });
   });
 
-  it("lets the check that sorts a request read the editor's skills and nothing else", async () => {
+  it("lets the checks that sort a request and read its layouts read the editor's skills and nothing else", async () => {
     const check = Task.parse({ state: "running", projectId: "prj_test", agent: "claude", hostId: "host_a", createdBy: { type: "scarlet", name: "Scarlet" },
       id: "layer-task", kind: "layer_check", instruction: "Which parts?", context: { checksTaskId: "edit-task" } });
     const client = await connect({ taskId: check.id, task: check });
     try {
       expect((await client.listTools()).tools.map(t => t.name)).toEqual(["skills_list"]);
     } finally { await client.close(); }
+    const layouts = Task.parse({ ...check, id: "layout-task", kind: "layout_check", instruction: "Check what fills the picture" }), reader = await connect({ taskId: layouts.id, task: layouts });
+    try {
+      expect((await reader.listTools()).tools.map(t => t.name)).toEqual(["skills_list"]);
+    } finally { await reader.close(); }
   });
 
   it("sends a few small tools whole from the start of a request and every tool of a side check, each under Claude Code's cut", async () => {
@@ -4041,6 +4605,60 @@ describe("what goes to stderr when a read fails and the tool answers without it"
     } finally { await c.close(); }
   });
 
+  /** A recording with a word at the start of each page and nothing after it. The first page's pictures are held until they are let go. */
+  function quietRecording(duration: number, { saved = [], onLater }: { saved?: Array<{ start: number; end: number }>; onLater?: () => void } = {}) {
+    mock.state.project.media = [{ id: "m1", kind: "video", name: "talk.mp4", path: "talk.mp4", duration, fps: 30, width: 1920, height: 1080, hasAudio: true, transcriptId: "t1" }];
+    const tl = emptyTimeline("prj_test");
+    tl.tracks[0]!.clips = [makeMediaClip("m1", 0, duration, 0)];
+    mock.state.timeline = tl;
+    mock.state.waveform = (mediaId, from, to, points) => ({ mediaId, from, to, peaks: Array(points).fill(.001), rms: Array(points).fill(.001) });
+    const held: Array<() => void> = [];
+    mock.state.extra = (req, res) => {
+      if (req.path.endsWith("/dialogue-checkpoints")) return reply(res, saved);
+      const { from = 0, windows } = (req.body ?? {}) as { from?: number; windows?: Array<{ from: number; to: number }> };
+      if (req.path.endsWith("/picture-activity")) {
+        const answer = () => reply(res, { windows: windows!.map(w => ({ ...w, changedFrames: 2, frames: 1700, largestArea: .3, typicalArea: .3, largestAt: 31, lastChangeAt: 31 })) });
+        if (windows![0]!.from < 50) held.push(answer);
+        else { answer(); onLater?.(); }
+        return true;
+      }
+      return !req.path.endsWith("/dialogue-detections") ? false : reply(res, { acoustic: [], speechActivity: [], segments: [{ id: "s", text: "Hello", start: from + 1, end: from + 1.4,
+        words: [{ text: "Hello", start: from + 1, end: from + 1.4 }] }] });
+    };
+    return { letGo: () => held.splice(0).forEach(answer => answer()) };
+  }
+
+  it("gives a silence whose picture was still being measured what it did with the next page", async () => {
+    const { letGo } = quietRecording(200);
+    const c = await connect({ capabilities: { ...agentCapabilities("claude"), toolWaitSeconds: 5 } });
+    const read = async (from: number) => JSON.parse(textOf(await ok(c, "dialogue_scan", { mediaId: "m1", from })));
+    try {
+      const first = await read(0), long = first.silences.at(-1);
+      expect(long).toMatchObject({ start: 1.4, end: 60, picture: "measuring" });
+      expect(first).not.toHaveProperty("earlierSilences");
+      letGo();
+      await vi.waitFor(async () => {
+        const next = await read(first.nextFrom);
+        expect(next.earlierSilences).toContainEqual({ start: 1.4, end: 60, picture: [{ changedFrames: 2, frames: 1700, typicalAreaPct: 30, largestAreaPct: 30, largestAt: 31, lastChangeAt: 31 }] });
+      });
+      // Once given, it isn't given again.
+      expect((await read(116)).earlierSilences ?? []).not.toContainEqual(expect.objectContaining({ start: 1.4 }));
+    } finally { await c.close(); }
+  });
+
+  it("waits on the last page for the pictures of the pages that came with it", async () => {
+    // The first page's picture is back only once the last page asks for its own.
+    const quiet = quietRecording(118, { saved: [{ start: 58, end: 118 }], onLater: () => quiet.letGo() });
+    const c = await connect({ capabilities: { ...agentCapabilities("claude"), toolWaitSeconds: 14 } });
+    try {
+      const only = JSON.parse(textOf(await ok(c, "dialogue_scan", { mediaId: "m1", from: 0 })));
+      expect(only).toMatchObject({ nextFrom: null, restoredPages: [{ from: 58, to: 118 }] });
+      expect(only.silences.at(-1)).toMatchObject({ start: 1.4, end: 60, picture: "measuring" });
+      expect(only.earlierSilences).toEqual([[0, 1], [1.4, 60]].map(([start, end]) => ({ start, end, picture: [expect.objectContaining({ changedFrames: 2, frames: 1700 })] })));
+    } finally { await c.close(); }
+    // It waits some six seconds for the first page's picture.
+  }, 20_000);
+
   it("notes an edit that could not be read for the pictures, and not a project that has no edit yet", async () => {
     mock.state.waveform = (mediaId, from, to, points) => ({ mediaId, from, to, peaks: Array(points).fill(.001), rms: Array(points).fill(.001) });
     const scan = async (c: Client) => JSON.parse(textOf(await ok(c, "dialogue_scan", { mediaId: "m1", from: 0, until: 30 })));
@@ -4213,7 +4831,7 @@ describe("dialogue_apply_cuts's receipt of what a saved part still plays", () =>
       expect(result.content).toEqual([{ type: "text", text: JSON.stringify({
         changes: [{ id: "chg_1", intent: "requested", state: "approved", fromVersion: "tidied", toVersion: "applied", description: "Tightened" }], continueFrom: "applied",
         audioRecheck: { version: "applied", heard: 9, remaining: 0, repeats: [], staged: 0, sync: { pairs: [{ reference: "m1", secondary: "m2", offset: 0, togetherSeconds: 2,
-          outOfLine: [], heard: [], unheard: 0 }], summary: "talk.mp4 and mic.wav: placed in line throughout; not compared by sound, as one has none." } },
+          outOfLine: [], heard: [], unheard: 0 }], summary: "talk.mp4 and mic.wav: one offset throughout (0.00 s), which sound can't confirm: too little of it is shared in the kept parts." } },
         gate: { unchangedCuts: 1, decisions: [] },
         keptSilences: [{ at: 1.5, seconds: 3.8, after: "it", before: "just", afterWord: 1 }],
         keptPauses: [{ at: 0.75, mediaId: "m1", seconds: 0.35, after: "And", before: "it", afterWord: 0 }, { at: 6.4, mediaId: "m1", seconds: 1, after: "this.", before: "so" },
@@ -4297,6 +4915,14 @@ describe("validateOps", () => {
     const checked = validateOps([{ op: "rippleDelete", start: 1, end: 2 }, { op: "addMarker", marker: { id: "mk1", time: 3, text: "b-roll" } }]);
     expect(checked).toMatchObject({ ok: true, ops: [{ op: "rippleDelete", start: 1, end: 2 }, { op: "addMarker", marker: { id: "mk1", time: 3, text: "b-roll" } }] });
     expect(validateOps([])).toEqual({ ok: true, ops: [] });
+  });
+
+  it("reads which kind a clip is from what it plays, and still asks where that doesn't say", () => {
+    const at = { timelineIn: 1 }, media = { id: "c1", mediaId: "m1", sourceIn: 0, sourceOut: 2, ...at };
+    const checked = validateOps([{ op: "addClip", trackId: "v1", clip: media }, { op: "addTrack", track: { id: "v2", kind: "video", name: "Words", clips: [{ id: "c2", text: "Hi", timelineOut: 2, ...at }, { id: "c3", color: "#000000", timelineOut: 2, ...at }] } }]);
+    expect(checked).toMatchObject({ ok: true, ops: [{ clip: { kind: "media", mediaId: "m1" } }, { track: { clips: [{ kind: "caption", text: "Hi" }, { kind: "color", color: "#000000" }] } }] });
+    expect(validateOps([{ op: "addClip", trackId: "v1", clip: { id: "c1", ...at } }])).toMatchObject({ ok: false, error: expect.stringContaining("clip.kind") });
+    expect(validateOps([{ op: "addClip", trackId: "v1" }, null])).toMatchObject({ ok: false });
   });
 
   it("names the op and the field that is wrong, and shows the op types", () => {

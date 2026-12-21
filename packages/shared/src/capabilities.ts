@@ -26,6 +26,11 @@ export interface AgentCapabilities {
    * Video is delivered as a file in the task folder. Sound is a separate input.
    */
   videoFiles?: boolean;
+  /**
+   * The most bytes of sound and video files one conversation can open in all. Past it the harness ends the run with an
+   * error. Pictures don't count.
+   */
+  mediaBytes?: number;
   /** Vision helpers can inspect timestamped samples and inline sound, without opening an MP4. */
   sampledVision?: true;
   /** The agent can read and write files in its task artifact directory (needed before `asset_add`). */
@@ -139,7 +144,9 @@ const KNOWN: Record<string, AgentCapabilities> = {
   // Gemini an MP4 as one frame a second at .467 s with its sound: Gemini 4 Neon wrote out the spoken sentence and a
   // whole minute of the interview word for word with their times, read the on-screen text and where the square was each
   // second, and missed only a one-frame flash between samples (`VIDEO_FILE_MODELS`).
-  gemini: { images: true, audio: false, audioFiles: true, videoFiles: true, files: false, plan: false, briefTools: true, resultChars: 9_000, toolWaitSeconds: 120, resume: true },
+  // One conversation holds 24 MiB of sound and video as sent, a third bigger than the files (agy 1.5.31, 2026-12-15:
+  // 17.97 MB of WAV opened and 22.9 MB ended the run; 52.8 MB of pictures opened).
+  gemini: { images: true, audio: false, audioFiles: true, videoFiles: true, mediaBytes: 18_000_000, files: false, plan: false, briefTools: true, resultChars: 9_000, toolWaitSeconds: 120, resume: true },
   // OpenCode ACP namespaces tools as scarlet_<name>. No audio or file blocks, and no unsandboxed built-ins.
   opencode: { mcpOnly: true, images: false, audio: false, files: false, plan: false, briefTools: true, toolPrefix: "scarlet_", resume: true },
   // Ollama, LM Studio, OpenRouter and a custom endpoint run through Claude Code pointed at their Anthropic-compatible endpoint, so the
@@ -499,6 +506,7 @@ export function agentCapabilities(agent: string | undefined, override?: Partial<
       for (const key of ["images", "audio", "audioFiles", "videoFiles", "files", "shell", "web", "plan", "briefTools"] as const) if (typeof parsed[key] === "boolean") extra[key] = parsed[key] as boolean;
       if (typeof parsed.resultChars === "number") extra.resultChars = parsed.resultChars;
       if (typeof parsed.toolDescriptionChars === "number" && Number.isSafeInteger(parsed.toolDescriptionChars) && parsed.toolDescriptionChars >= 1_000) extra.toolDescriptionChars = parsed.toolDescriptionChars;
+      if (typeof parsed.mediaBytes === "number" && Number.isSafeInteger(parsed.mediaBytes) && parsed.mediaBytes > 0) extra.mediaBytes = parsed.mediaBytes;
       if (typeof parsed.toolWaitSeconds === "number" && Number.isFinite(parsed.toolWaitSeconds) && parsed.toolWaitSeconds > 0) extra.toolWaitSeconds = parsed.toolWaitSeconds;
     } catch {
       extra = {};

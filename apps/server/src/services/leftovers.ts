@@ -17,8 +17,8 @@ function temporaryMedia(name: string) {
     /^review-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\.(?:jpg|pcm)$/.test(name) ||
     // A clip made for the model to watch.
     /^watch-[0-9a-f-]{36}\.mp4$/.test(name) ||
-    // The frames a screen-text or face read was working through.
-    /^(?:screen-text|faces)-[0-9a-f-]{36}\.rgb$/.test(name) ||
+    // The frames a screen-text or face read was working through, and a picture whose text was being read.
+    /^(?:screen-text|faces|frames-text|still-text)-[0-9a-f-]{36}\.rgb$/.test(name) || /^still-text-[0-9a-f-]{36}$/.test(name) ||
     // The sound a hole reread cut out, and a word alignment's answer written beside its audio.
     /^holes_[A-Za-z0-9_-]+\.wav$/.test(name) ||
     /\.wav\.[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\.align\.json$/.test(name) ||
@@ -82,7 +82,7 @@ export async function sweepLeftovers(ctx: Ctx, now = Date.now()): Promise<number
   // located from, the keys a computer is known by while Scarlet Server is installed on it, and what a render works in,
   // which a stopped engine never gets to clear. They are in the system's temporary folder, beside what other engines
   // still use, so their age is by the real time whatever `now` is.
-  await sweepFolders(tmpdir(), name => /^scarlet-(?:web-video|yt-dlp|picture|ssh|graph|concat|sound|loudness)-/.test(name), Date.now());
+  await sweepFolders(tmpdir(), name => /^scarlet-(?:web-video|yt-dlp|picture|ssh|graph|concat|captions|sound|loudness|strips)-/.test(name), Date.now());
   // A model or downloaded tool whose download was cut off starts again under a new name.
   await sweep(join(ctx.paths.root, "models"), name => name.endsWith(".part"));
   await sweep(join(ctx.paths.root, "tools"), name => name.endsWith(".part"));
@@ -171,7 +171,7 @@ export async function sweepLeftovers(ctx: Ctx, now = Date.now()): Promise<number
     await sweep(ctx.paths.waveforms(id), name =>
       name.endsWith(".part")
       || /^(?:speakers|loudness|sound-levels)-.*\.tmp$/.test(name)
-      || /\.(?:screen-text|faces|picture-cuts|screen-motion)\.json\.[0-9a-f-]{36}\.tmp$/.test(name));
+      || /\.(?:screen-text|faces|picture-cuts|screen-motion|screen-moments)\.json\.[0-9a-f-]{36}\.tmp$/.test(name));
   }
   if (removed) ctx.log(`[storage] removed ${removed} leftover working ${removed === 1 ? "file" : "files"} from an earlier session`);
   return removed;

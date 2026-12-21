@@ -1,14 +1,16 @@
-import { mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { ScarletClient, StyleGuideRecord, type AgentCapabilities, type Task } from "@scarlet/shared";
-import { applyOps, emptyTimeline, makeMediaClip, TimelineOp, Transform } from "@scarlet/timeline";
-import { relativeLinks } from "./graphics-tools.js";
+import { applyOps, emptyTimeline, makeMediaClip, makeTrack, TimelineOp, Transform } from "@scarlet/timeline";
+import { namedFiles, relativeLinks } from "./page-files.js";
 import { clearanceOption, type CameraCheck } from "./graphic-clearance.js";
+import { DRAWN_NEXT } from "./highlight-timing.js";
 import { createScarletMcpServer, type ScarletMcpContext } from "./server.js";
 
 type Handler = (init: RequestInit | undefined, url: URL) => unknown;
@@ -110,7 +112,84 @@ describe("relativeLinks", () => {
   });
 });
 
+describe("namedFiles", () => {
+  it("reads a page with a picture written into it without going over the picture letter by letter", () => {
+    writeFileSync(join(workDir, "shot.png"), "shot");
+    const inlined = "iVBORw0KGgo/AAAA+x9".repeat(25_000), started = performance.now();
+    expect(namedFiles(`<img src="data:image/png;base64,${inlined}"><script>const FOLDER = "./"; a.src = FOLDER + "shot.png"; b.src = 'data:image/png;base64,${inlined}';</script>`, workDir))
+      .toEqual([{ name: "shot.png", path: "shot.png" }]);
+    // It took minutes for one a fifth of this long.
+    expect(performance.now() - started).toBeLessThan(2000);
+  });
+});
+
 describe("graphic_render", () => {
+  // The tool says to link pictures by absolute path or file address. Seven of the seven pages that did so with a picture
+  // from the task's own folder were drawn without it, and six of them never finished (2026-12-15).
+  it("sends the task's own pictures with a page that names them by their whole address, however its script puts it together", async () => {
+    mkdirSync(join(workDir, "readings"));
+    for (const name of ["banner.png", "body two.png", "readings/post.png", "readings/reply.png", "later.png"]) writeFileSync(join(workDir, name), name);
+    const rendered = () => renderResult({ media: { id: "med_gfx", name: "Reading", kind: "video" } });
+    routes["POST /projects/prj_1/graphics"] = rendered;
+    const c = await connect();
+    const sentPage = async (args: Record<string, unknown>) => {
+      const before = sentTo("POST /projects/prj_1/graphics").length;
+      const r = await call(c, "graphic_render", { duration: 3, ...args });
+      expect(r.isError, texts(r).join(" ")).toBeFalsy();
+      const fd = sentTo("POST /projects/prj_1/graphics")[before]!.init!.body as FormData;
+      const files = Object.fromEntries(await Promise.all((fd.getAll("asset") as File[]).map(async f => [f.name, await f.text()] as const)));
+      const page = fd.get("html") as File | null;
+      return { html: page ? await page.text() : undefined, files, options: JSON.parse(String(fd.get("options"))) as Record<string, unknown> };
+    };
+    const address = pathToFileURL(workDir).href;
+    // Whole addresses, one with a space, as a link and as a plain path.
+    const linked = await sentPage({ html: `<img src="${address}/banner.png"><img src='${workDir}/body%20two.png'><p>${workDir}-old/banner.png</p>` });
+    expect(linked.html).toBe(`<img src="task-files/banner.png"><img src='task-files/body%20two.png'><p>${workDir}-old/banner.png</p>`);
+    expect(linked.files).toEqual({ "task-files/banner.png": "banner.png", "task-files/body two.png": "body two.png" });
+    // The folder in one string and the name in another, joined or in a template.
+    const joined = await sentPage({ html: `<script>const BASE = '${address}/readings/', ROOT = "${workDir}";
+      a.src = BASE + 'post.png'; b.src = \`\${BASE}reply.png\`; c.src = ROOT + '/banner.png'; d.src = BASE + 'gone.png';</script>` });
+    expect(joined.html).toContain(`BASE = 'task-files/readings/', ROOT = "task-files"`);
+    expect(joined.files).toEqual({ "task-files/readings/post.png": "readings/post.png", "task-files/readings/reply.png": "readings/reply.png", "task-files/banner.png": "banner.png" });
+    // A page sent as text is read as if it sat in the task's folder.
+    expect((await sentPage({ html: `<img src="readings/post.png"><img src="gone.png">` })).files).toEqual({ "readings/post.png": "readings/post.png" });
+    // In a revision's changes and in a design's slot. A slot's words that happen to be a file's name bring nothing in.
+    const revised = await sentPage({ basedOn: "med_old", replacements: [{ find: "old.png", replace: `${address}/later.png` }] });
+    expect(revised.options.replacements).toEqual([{ find: "old.png", replace: "task-files/later.png" }]);
+    expect(revised.files).toEqual({ "task-files/later.png": "later.png" });
+    // The page it revises was saved with its addresses rewritten, so an address it names to be replaced is too.
+    expect((await sentPage({ basedOn: "med_old", replacements: [{ find: `${address}/banner.png`, replace: `${workDir}/later.png` }] })).options.replacements)
+      .toEqual([{ find: "task-files/banner.png", replace: "task-files/later.png" }]);
+    // A page sent as a file finds the pictures beside it, whether its path is relative or whole. Those in the folder above
+    // are written from the task's folder, since the page is drawn with nothing above it: six pages were refused for them.
+    writeFileSync(join(workDir, "readings", "card.html"), `<img src="post.png"><img src="../banner.png"><p style="background:url(../later.png)">../gone.png</p><img src="../../banner.png">
+      <script>const UP = '../'; a.src = UP + "body two.png"; b.src = \`../readings/\${name}.png\`; c.src = "../gone.png";</script>`);
+    for (const path of ["readings/card.html", join(workDir, "readings", "card.html"), join(realpathSync(workDir), "readings", "card.html")]) {
+      const card = await sentPage({ path });
+      expect(card.html, path).toBe(`<img src="post.png"><img src="task-files/banner.png"><p style="background:url(task-files/later.png)">../gone.png</p><img src="../../banner.png">
+      <script>const UP = 'task-files/'; a.src = UP + "body two.png"; b.src = \`task-files/readings/\${name}.png\`; c.src = "../gone.png";</script>`);
+      expect(card.files, path).toEqual({ "post.png": "readings/post.png", "task-files/banner.png": "banner.png", "task-files/later.png": "later.png", "task-files/body two.png": "body two.png", "task-files/readings/post.png": "readings/post.png" });
+    }
+    expect((await sentPage({ basedOn: "med_old", replacements: [{ find: "../banner.png", replace: "'../later.png'" }] })).options.replacements)
+      .toEqual([{ find: "task-files/banner.png", replace: "'task-files/later.png'" }]);
+    const filled = await sentPage({ styleGuideId: "sg_1", graphicId: "gfx_1", fields: { image: `${workDir}/banner.png`, caption: "later.png" } });
+    expect(filled.options.fields).toEqual({ image: "task-files/banner.png", caption: "later.png" });
+    expect(filled.files).toEqual({ "task-files/banner.png": "banner.png" });
+  });
+
+  it("says how tall a page's words are when it was read, and what that means on a phone", async () => {
+    routes["POST /projects/prj_1/graphics"] = () => renderResult({ checks: [{ time: 1, box: null, textTall: 2.1 }, { time: 2, box: null }] });
+    const c = await connect();
+    const page = firstJson(await call(c, "graphic_render", { html: "<p>Post</p>", duration: 3 }));
+    expect(page.checks).toEqual([{ time: 1, box: null, textTall: 2.1 }, { time: 2, box: null }]);
+    expect(page.textTallNext).toContain("lines of 2.7 or more could be read and lines of 2.1 or less could not");
+    // The same words on a vertical video are three times as tall on the phone that shows it.
+    routes["GET /projects/prj_1"] = () => ({ project: { id: "prj_1", settings: { width: 1080, height: 1920, fps: 30 }, media: [] } });
+    expect(firstJson(await call(await connect(), "graphic_render", { html: "<p>Post</p>", duration: 3 })).textTallNext).toContain("lines of 0.9 or more could be read and lines of 0.7 or less could not");
+    routes["POST /projects/prj_1/graphics"] = () => renderResult();
+    expect(firstJson(await call(c, "graphic_render", { html: "<p>Mark</p>", duration: 3 }))).not.toHaveProperty("textTallNext");
+  });
+
   const normalEdit = editTask({ kind: "edit", context: { dialogueOperation: "none" } });
   const graphicHelp = async (task?: Task) => {
     const c = await connect({ task, capabilities: { ...full, briefTools: true } });
@@ -131,6 +210,10 @@ describe("graphic_render", () => {
     expect((await graphicHelp(titles)).help).toContain("previewOnly");
     const graphics = editTask({ kind: "hand_off", context: { dialogueOperation: "none", handOff: { typeId: "motion-graphics", name: "Titles", brief: "Draw the title" } } });
     expect((await graphicHelp(graphics)).help).toContain("previewOnly");
+    // The model a full edit hands its visuals to draws the most of all.
+    const visuals = await graphicHelp(editTask({ kind: "hand_off", context: { dialogueOperation: "first-cut", handOff: { typeId: "motion-graphics", name: "Visual pass", brief: "Draw" } } }));
+    expect(visuals.help).toContain("previewOnly");
+    expect(visuals.help).toContain("background");
   });
 
   it.each([
@@ -151,8 +234,11 @@ describe("graphic_render", () => {
     ["staged cut", editTask({ kind: "revise", context: { dialogueOperation: "none" }, stagedCutRevision: true })],
     ["review of all cuts", editTask({ kind: "edit", context: { dialogueOperation: "none", reviewAllCuts: true } })],
     ["conflicting cut", editTask({ kind: "revise", context: { dialogueOperation: "none" }, cutConflict: { version: "ver_1" } })],
-    ["handoff during a dialogue pass", editTask({ kind: "hand_off", context: {
-      dialogueOperation: "first-cut", handOff: { typeId: "motion-graphics", name: "Titles", brief: "Draw" },
+    ["graphics handed off by a local first cut", editTask({ kind: "hand_off", context: {
+      dialogueOperation: "first-cut", dialogueRange: { version: "ver_1", start: 1, end: 3 }, handOff: { typeId: "motion-graphics", name: "Titles", brief: "Draw" },
+    } })],
+    ["dialogue handed off by a full edit", editTask({ kind: "hand_off", context: {
+      dialogueOperation: "first-cut", handOff: { typeId: "dialogue", name: "Talk", brief: "Trim" },
     } })],
     ["older edit", editTask({ kind: "edit", context: {} })],
     ["other hand-off", editTask({ kind: "hand_off", context: { dialogueOperation: "none", handOff: { typeId: "dialogue", name: "Talk", brief: "Trim" } } })],
@@ -233,7 +319,7 @@ describe("graphic_render", () => {
     const options = JSON.parse(String((sentTo("POST /projects/prj_1/graphics")[0]!.init!.body as FormData).get("options")));
     expect(options.keepClear).toEqual(keepClear);
     expect(firstJson(result)).toMatchObject({ keepClear, checks: [{ time: 1, opaqueBox, coveredPercent: [0, 37.5] }] });
-    expect(firstJson(result).clearance).toContain("shoulders");
+    expect(firstJson(result).clearanceNext).toContain("shoulders");
     expect(firstJson(result).problems).toEqual(["At +1 s, solid graphic pixels cover 37.5% of keepClear area 2."]);
     expect(texts(result).join(" ")).not.toMatch(/YmFzZQ==|Y2FyZA==/);
     expect(images(result)).toEqual(["YmFzZQ==", "Y2FyZA=="]);
@@ -307,7 +393,7 @@ describe("graphic_render", () => {
     const c = await connect();
     const result = await call(c, "graphic_render", { html: "<p>Cutaway</p>", duration: 3 });
     expect(result.isError).toBeFalsy();
-    expect(firstJson(result).clearance).toBeUndefined();
+    expect(firstJson(result).clearanceNext).toBeUndefined();
   });
 
   it("reads the same cut the preview was drawn over and includes words after the card leaves", async () => {
@@ -328,6 +414,46 @@ describe("graphic_render", () => {
     const blind = firstJson(await call(await connect({ capabilities: { images: false, files: true, shell: false, briefTools: false } }),
       "graphic_render", { html: "<p>Costs</p>", duration: 4, checkAt: 1 }));
     expect(blind.narration).toMatchObject({ version: "preview", during: "Costs", after: "less" });
+  });
+
+  it("says a highlight runs ahead of the voice, or its picture leaves before it, by the words as they are really said on that cut", async () => {
+    const tl = emptyTimeline("prj_1");
+    tl.version = "preview";
+    tl.tracks[0]!.clips.push(makeMediaClip("speaker", 100, 130, 40));
+    const spoken = (from: number) => "I think that evidence is very thin".split(" ").map((text, i) => ({ text, start: from + i * 0.3, end: from + (i + 1) * 0.3 }));
+    routes["POST /projects/prj_1/graphics"] = () => renderResult({ checkAt: 42, checkVersion: "preview", duration: 10, highlights: [{ picture: "post.png", text: "I think that evidence is very thin.", from: 3, to: 5 }] });
+    routes["GET /projects/prj_1/timeline"] = () => ({ timeline: tl });
+    // The transcript has the line where it was first begun, at 105.2: 3.2 s into the graphic. The take that plays is read word for word at 108.
+    routes["GET /projects/prj_1/media/speaker/transcript"] = () => ({ id: "words", mediaId: "speaker", segments: [{ id: "line", start: 105.2, end: 107.3, text: "…", words: spoken(105.2) }] });
+    const card = async (at: Record<string, unknown> = { checkAt: 42 }) => firstJson(await call(await connect(), "graphic_render", { html: "<p>Post</p>", duration: 10, ...at })).problems;
+    routes["POST /projects/prj_1/dialogue-verbatim"] = () => ({ words: [], covered: [] });
+    expect(await card()).toBeUndefined();
+    routes["POST /projects/prj_1/dialogue-verbatim"] = () => ({ words: spoken(108), covered: [{ start: 100, end: 130 }] });
+    expect(await card()).toEqual(["The highlight in post.png reaches “I think that evidence is very thin.” at 3.0 s, 3.0 s before those words are said (6.0 to 8.1 s)."
+      + ` ${DRAWN_NEXT}`]);
+    // Timed by the voice, on a card that fades as it leaves.
+    routes["POST /projects/prj_1/graphics"] = () => renderResult({ checkAt: 42, checkVersion: "preview", duration: 8, highlights: [{ picture: "post.png", text: "I think that evidence is very thin.", from: 6, to: 8, until: 7.7 }] });
+    expect(await card()).toEqual([`post.png is gone or half faded by 7.7 s, before the voice is done with “I think that evidence is very thin.” (6.0 to 8.1 s). ${DRAWN_NEXT}`]);
+    // Drawn with no place given, it is shown over the playhead, whose words aren't its own.
+    expect(await card({})).toBeUndefined();
+  });
+
+  it("knows the place a queued drawing was given when it is collected", async () => {
+    const tl = emptyTimeline("prj_1");
+    tl.version = "preview";
+    tl.tracks[0]!.clips.push(makeMediaClip("speaker", 100, 130, 40));
+    const spoken = "I think that evidence is very thin".split(" ").map((text, i) => ({ text, start: 108 + i * 0.3, end: 108.3 + i * 0.3 }));
+    routes["GET /projects/prj_1/timeline"] = () => ({ timeline: tl });
+    routes["GET /projects/prj_1/media/speaker/transcript"] = () => ({ id: "words", mediaId: "speaker", segments: [{ id: "line", start: 108, end: 110.1, text: "…", words: spoken }] });
+    routes["POST /projects/prj_1/dialogue-verbatim"] = () => ({ words: [], covered: [] });
+    const c = await connect(), collected = async (jobId: string, at: Record<string, unknown>) => {
+      routes["POST /projects/prj_1/graphics"] = () => ({ jobId, status: "rendering", elapsedSeconds: 1 });
+      routes[`GET /projects/prj_1/graphics/jobs/${jobId}`] = () => renderResult({ checkAt: 42, checkVersion: "preview", duration: 10, highlights: [{ picture: "post.png", text: "I think that evidence is very thin.", from: 3, to: 5 }] });
+      expect(firstJson(await call(c, "graphic_render", { html: "<p>Post</p>", duration: 10, ...at })).jobId).toBe(jobId);
+      return firstJson(await call(c, "graphic_render", { jobId })).problems;
+    };
+    expect(await collected("job_a", { checkAt: 42 })).toEqual([expect.stringContaining("3.0 s before those words are said")]);
+    expect(await collected("job_b", {})).toBeUndefined();
   });
 
   it("draws a page sent as html, aims checks at the editor's playhead, and reports what was added with its check pictures", async () => {
@@ -437,6 +563,83 @@ describe("graphic_render", () => {
     expect(firstJson(reply)).toMatchObject({ mediaId: "med_gfx", cameraMotion: [{ issue: "quickReversal" }], cameraMotionNext: expect.stringContaining("quickReversal") });
   });
 
+  it("draws for a saved shot: its own design with the style named or not, another one in its place, and a page in the shape of the screen recording's", async () => {
+    const tl = emptyTimeline("prj_1"), move = { scale: 1.003, rotation: 0, x: 0, y: 0, cropLeft: 0, cropRight: 0, cropTop: 0, cropBottom: 0 };
+    tl.version = "v_head";
+    tl.tracks[0]!.clips.push(makeMediaClip("cam", 0, 30, 0));
+    const media = [{ id: "cam", name: "cam.mov", kind: "video", duration: 30, width: 1920, height: 1080 }, { id: "med_gfx", name: "Drawn", kind: "graphic", file: "drawn.mov", duration: 6, width: 1920, height: 1080 }];
+    const camera = { plays: "camera", name: "Camera", source: { width: 1920, height: 1080 }, transform: { ...move, x: 0.3335, cropLeft: 0.3635, cropRight: 0.3035 } }, canvas = { width: 1920, height: 1080 };
+    const forms: Array<Record<string, unknown>> = [];
+    routes["GET /projects/prj_1"] = () => ({ project: { id: "prj_1", name: "Demo", head: "v_head", settings: { ...canvas, fps: 30, sampleRate: 48000 }, media } });
+    routes["GET /projects/prj_1/timeline"] = () => ({ timeline: tl });
+    routes["GET /style-guides/active"] = () => ({ styleGuides: [{ id: "sg_ff", name: "FF", graphics: [{ id: "gfx_card", name: "Float card", html: "<p>{{headline}}</p>" }, { id: "gfx_rail", name: "Rail", html: "<p></p>" }], shots: [
+      { id: "shot_card", name: "Me beside a card", when: "", duration: 6, canvas, layers: [camera, { plays: "picture", name: "Float card", graphicId: "gfx_card", fields: { cardWidth: "850" }, landed: [0.5, 0.1, 0.9, 0.5], transform: { ...move, scale: 1 } }] },
+      { id: "shot_page", name: "Page beside me", when: "", duration: 6, canvas, layers: [camera, { plays: "screen", name: "Screen", fills: true, landed: [0, 0, 0.6669, 1], transform: { ...move, x: -0.1665 } }] },
+    ] }] });
+    routes["POST /projects/prj_1/graphics"] = init => {
+      const { checkOps, ...options } = JSON.parse(String((init?.body as FormData).get("options")));
+      expect(checkOps.length).toBeGreaterThan(0);
+      forms.push(options);
+      return renderResult();
+    };
+    routes["POST /projects/prj_1/timeline-pictures"] = () => ({ pictures: [{ time: 10.5, jpeg: "UEFHRQ==" }] });
+    const c = await connect({ capabilities: { ...full } });
+    const draw = async (args: Record<string, unknown>) => { const r = await call(c, "graphic_render", args); expect(r.isError, texts(r)[0]).toBeFalsy(); return { asked: forms.at(-1)!, said: firstJson(r), pictures: images(r) }; };
+    const card = { shot: "Me beside a card", from: 10, to: 16 }, page = { ...card, shot: "Page beside me" };
+
+    const plain = await draw({ shot: card, fields: { headline: "Hi" } }), named = await draw({ shot: card, styleGuideId: "sg_ff", fields: { headline: "Hi" } });
+    expect(plain.asked).toMatchObject({ styleGuideId: "sg_ff", graphicId: "gfx_card", fields: { cardWidth: "850", headline: "Hi" }, duration: 6, checkAt: 10 });
+    // A run named the style a shot is saved in beside it, and was turned away twice (2026-12-15).
+    expect(named.asked).toEqual(plain.asked);
+    expect((await draw({ shot: card, styleGuideId: "sg_ff", graphicId: "Float card", fields: { headline: "Hi" } })).asked).toEqual(plain.asked);
+    // The pictures are the whole shot's.
+    expect([plain.asked.pictures, plain.pictures.at(-1)]).toEqual([false, "UEFHRQ=="]);
+    const other = (await draw({ shot: card, styleGuideId: "sg_ff", graphicId: "gfx_rail" })).asked;
+    expect(other).toMatchObject({ styleGuideId: "sg_ff", graphicId: "gfx_rail", duration: 6 });
+    expect(other).not.toHaveProperty("fields");
+    // Its place is two thirds of the video wide. One drawn in the video's shape is said to lose its sides.
+    const drawn = await draw({ shot: page, html: "<p>The page</p>" });
+    expect(drawn.asked).toMatchObject({ place: { width: 1280, height: 1080 }, duration: 6, checkAt: 10 });
+    expect(drawn.said.problems).toEqual(["In the shot 33% of it doesn't show: its place there is 1280×1080, another shape."]);
+    // The shot plays its card at a size of its own, which is the size its words are judged at.
+    expect([plain.asked.shownAt, drawn.asked.shownAt]).toEqual([1, 1.003]);
+    expect(texts(await call(c, "graphic_render", { shot: page }))[0]).toContain("draw a page for it here with html");
+    expect(texts(await call(c, "graphic_render", { shot: card, keepClear: [[0, 0, 10, 10]] }))[0]).toContain("has its own framing");
+    // The screen recording that shows once a short page ends loses its own sides to the place, which isn't said of the page.
+    media.push({ id: "scr", name: "scr.mov", kind: "video", duration: 30, width: 1920, height: 1080 });
+    Object.assign(media[1]!, { width: 1280, duration: 4 });
+    tl.tracks.push({ ...makeTrack("video", "Screen", "v_scr"), clips: [makeMediaClip("scr", 0, 30, 0)] });
+    const short = firstJson(await call(await connect({ capabilities: { ...full } }), "graphic_render", { shot: { ...page, camera: "cam", screen: "scr" }, html: "<p>The page</p>" }));
+    expect(short).toMatchObject({ mediaId: "med_gfx", shot: { name: "Page beside me" } });
+    expect(short).not.toHaveProperty("problems");
+  });
+
+  it("shows a saved shot's card alone in a layout check, which draws nothing for the shot to put in place", async () => {
+    const tl = emptyTimeline("prj_1"), canvas = { width: 1920, height: 1080 }, move = { scale: 1.003, rotation: 0, x: 0, y: 0, cropLeft: 0, cropRight: 0, cropTop: 0, cropBottom: 0 };
+    tl.version = "v_head";
+    tl.tracks[0]!.clips.push(makeMediaClip("cam", 0, 30, 0));
+    let asked: Record<string, unknown> = {};
+    routes["GET /projects/prj_1"] = () => ({ project: { id: "prj_1", name: "Demo", head: "v_head", settings: { ...canvas, fps: 30, sampleRate: 48000 }, media: [{ id: "cam", name: "cam.mov", kind: "video", duration: 30, ...canvas }] } });
+    routes["GET /projects/prj_1/timeline"] = () => ({ timeline: tl });
+    routes["GET /style-guides/active"] = () => ({ styleGuides: [{ id: "sg_ff", name: "FF", graphics: [{ id: "gfx_card", name: "Float card", html: "<p>{{headline}}</p>" }], shots: [
+      { id: "shot_card", name: "Me beside a card", when: "", duration: 6, canvas, layers: [{ plays: "camera", name: "Camera", source: canvas, transform: { ...move, x: 0.3335 } },
+        { plays: "picture", name: "Float card", graphicId: "gfx_card", landed: [0.5, 0.1, 0.9, 0.5], transform: { ...move, scale: 0.5 } }] }] }] });
+    routes["POST /projects/prj_1/graphics/preview"] = init => {
+      asked = JSON.parse(String((init?.body as FormData).get("options")));
+      return renderResult({ media: undefined, source: undefined, previewOnly: true, textUnread: ["pictures"], layout: { rootWidth: 1920, pixelWidth: 1920, pixelHeight: 1080 }, checks: [{ time: 0.5, box: null, textTall: 4, jpeg: "SlBFR0E=" }] });
+    };
+    const c = await connect({ capabilities: { ...full }, task: editTask({ kind: "edit", context: { dialogueOperation: "none" } } as Partial<Task>) });
+    const r = await call(c, "graphic_render", { shot: { shot: "Me beside a card", from: 10, to: 16 }, fields: { headline: "Hi" }, previewOnly: true });
+    expect(r.isError, texts(r)[0]).toBeFalsy();
+    // Over the edit's own framing it showed centered, where the shot never puts it.
+    expect(asked).toMatchObject({ pictures: true, shownAt: 0.5, duration: 6 });
+    for (const key of ["checkAt", "checkVersion", "checkOps"]) expect(asked).not.toHaveProperty(key);
+    expect(firstJson(r)).toMatchObject({ added: false, shot: { name: "Me beside a card", note: expect.stringContaining("its card alone") }, checks: [{ time: 0.5, textTall: 2 }],
+      textTallNext: expect.stringContaining("at the size the shot plays it"), textUnread: "The text of its pictures couldn't all be read this time, so a crop that slices a line or a highlight off its words may go unsaid here." });
+    expect(texts(r)[1]).toBe("“Float card” alone at +0.500 s:");
+    expect(images(r)).toEqual(["SlBFR0E="]);
+  });
+
   it("reads a page from the task folder with the linked files that exist beside it", async () => {
     writeFileSync(join(workDir, "page.html"), `<img src="logo.svg"><img src="missing.png"><img src="https://x.test/a.png">`);
     writeFileSync(join(workDir, "logo.svg"), "<svg/>");
@@ -490,16 +693,16 @@ describe("graphic_render", () => {
     expect(conflict.isError).toBe(true);
   });
 
-  it("surfaces fadesOut and fadesOutNote when a rendered graphic fades out before its final frame", async () => {
+  it("surfaces fadesOut and fadesOutNext when a rendered graphic fades out before its final frame", async () => {
     routes["POST /projects/prj_1/graphics"] = () => renderResult({
       media: { id: "med_gfx", name: "Lower third", kind: "graphic", graphic: { source: "graphics/med_gfx/index.html", fadesOut: true } },
     });
     const c = await connect();
     const out = firstJson(await call(c, "graphic_render", { html: "<p>fade</p>", name: "Lower third", duration: 4 }));
     expect(out.fadesOut).toBe(true);
-    expect(out.fadesOutNote).toContain("smooth camera transition back to full screen");
-    expect(out.fadesOutNote).toContain("replace a built-in fade with a slide");
-    expect(out.fadesOutNote).toContain("survives at full presence until the cut");
+    expect(out.fadesOutNext).toContain("smooth camera transition back to full screen");
+    expect(out.fadesOutNext).toContain("replace a built-in fade with a slide");
+    expect(out.fadesOutNext).toContain("survives at full presence until the cut");
   });
 });
 
@@ -712,6 +915,19 @@ describe("web_capture", () => {
     expect(firstJson(await call(c, "web_capture", { url }))).not.toHaveProperty("stillLoading");
   });
 
+  it("says first that a picture is empty, and where pictures on the page never came", async () => {
+    const url = "https://example.com/post", box = { left: 0.03, top: 0.02, right: 0.12, bottom: 0.05 };
+    routes["POST /projects/prj_1/web-captures"] = () => ({ ...shot(url), blank: true });
+    const c = await connect();
+    const empty = firstJson(await call(c, "web_capture", { url }));
+    expect(Object.keys(empty)[0]).toBe("blank");
+    expect(empty).not.toHaveProperty("missingPictures");
+    routes["POST /projects/prj_1/web-captures"] = () => ({ ...shot(url), missingPictures: [box] });
+    const faceless = firstJson(await call(c, "web_capture", { url }));
+    expect(faceless).not.toHaveProperty("blank");
+    expect(faceless.missingPictures.boxes).toEqual([box]);
+  });
+
   it("saves the picture under a name from the page's host and rounds heading boxes", async () => {
     routes["POST /projects/prj_1/web-captures"] = () => shot("https://www.example.com/post");
     const c = await connect();
@@ -736,7 +952,7 @@ describe("web_capture", () => {
 
   it("passes the chosen phrases and gives back precise line boxes without selecting a quote or a crop", async () => {
     const locate = ["the original wording", "not here"];
-    const quotes = [{ text: locate[0], matches: [[{ left: 0.1, top: 0.12345, right: 0.6, bottom: 0.12555 }]] }, { text: locate[1], matches: [] }];
+    const quotes = [{ text: locate[0], matches: [[{ left: 0.1, top: 0.12345, right: 0.6, bottom: 0.12555 }]], edges: [0.1227, 0.1263] }, { text: locate[1], matches: [] }];
     const url = "https://example.com/post";
     routes["POST /projects/prj_1/web-captures"] = () => ({ ...shot(url), quotes });
     const c = await connect();
@@ -766,7 +982,8 @@ describe("web_capture", () => {
     const wide = firstJson(await call(c, "web_capture", { url }));
     expect(wide.cssWidth).toBe(1920);
     expect(wide.typography).toEqual({ headingFontPx: 36, bodyFontPx: 16, contentWidth: 960 });
-    expect(wide.readabilityNote).toContain("width: 480–560");
+    // What it measured, and no advice on how to capture or show it: that is a skill's to say.
+    expect(wide.readabilityNote).toMatch(/^Captured at 1920px CSS width \(headline 36px, body 16px .* in a card about 780px wide\.$/);
     const narrow = firstJson(await call(c, "web_capture", { url, width: 520 }));
     expect(narrow.cssWidth).toBe(520);
     expect(narrow.readabilityNote).toBeUndefined();
@@ -776,8 +993,7 @@ describe("web_capture", () => {
       ...shot(url), cssWidth: 520, scale: 4, typography: { headingFontPx: 20, bodyFontPx: 12, contentWidth: 960, scrollWidth: 1024 },
     });
     const fixedDesktop = firstJson(await call(c, "web_capture", { url, width: 520 }));
-    expect(fixedDesktop.readabilityNote).toContain("Read a page");
-    expect(fixedDesktop.readabilityNote).toContain("380–460");
+    expect(fixedDesktop.readabilityNote).toMatch(/in a card about 780px wide\.$/);
   });
 
   it("passes colorScheme through to web-captures and rejects unknown schemes", async () => {
@@ -788,6 +1004,11 @@ describe("web_capture", () => {
     await call(c, "web_capture", { url: "https://example.com/post", colorScheme: "dark" });
     expect(body(sentTo("POST /projects/prj_1/web-captures")[1]!)).toEqual({ url: "https://example.com/post", colorScheme: "dark" });
     expect((await call(c, "web_capture", { url: "https://example.com/post", colorScheme: "sepia" })).isError).toBe(true);
+    // A site with one look draws it whatever was asked for, and the picture isn't in the answer to see that.
+    routes["POST /projects/prj_1/web-captures"] = () => ({ ...shot("https://example.com/post"), background: "dark" });
+    const ignored = firstJson(await call(c, "web_capture", { url: "https://example.com/post", colorScheme: "light" }));
+    expect(ignored).toMatchObject({ background: "dark", backgroundNote: expect.stringContaining("drew itself dark though light was asked for") });
+    expect(firstJson(await call(c, "web_capture", { url: "https://example.com/post", colorScheme: "dark" }))).not.toHaveProperty("backgroundNote");
   });
 
   // How a graphic should look is the editor's skills' and style's to say, once (docs/AI-AGENTS.md rules 3 and 5).

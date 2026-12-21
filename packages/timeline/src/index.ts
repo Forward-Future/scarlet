@@ -23,6 +23,7 @@ export * from "./captions.js";
 export * from "./builders.js";
 export * from "./cutReview.js";
 export * from "./cutJoins.js";
+export * from "./gapJoins.js";
 export * from "./stagedCutMapping.js";
 export * from "./joinCrossfade.js";
 export * from "./doubledSound.js";
@@ -42,6 +43,7 @@ export * from "./premiere.js";
 export * from "./splitJoin.js";
 export { stepPieces } from "./stepPieces.js";
 export * from "./multicam.js";
+export * from "./shots.js";
 export * from "./ass.js";
 
 export { isProjectReference } from "./projectReference.js";

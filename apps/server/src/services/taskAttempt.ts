@@ -23,7 +23,7 @@ export function requireActiveAttempt(ctx: Ctx, attempt: TaskAttempt | undefined,
 // Some inspections accept a request body. Restrict everything else at the HTTP boundary,
 // including editor routes that do not need an attempt to change the project.
 const inspectionPosts = new Set([
-  "contact-sheet", "timeline-pictures", "timeline-edges", "picture-activity", "source-audio",
+  "contact-sheet", "timeline-pictures", "timeline-text", "timeline-edges", "picture-text", "picture-activity", "source-audio",
   "edit-audio", "sound-picture", "watch-clip", "web-captures", "documents/read", "dialogue-verbatim",
 ]);
 const reportPosts = new Set(["events", "usage", "tool-diagnostic", "complete"]);
@@ -66,7 +66,7 @@ export function requireProjectEditAttempt(ctx: Ctx, attempt: TaskAttempt | undef
   if (task?.kind === "area_check") {
     throw forbidden("This task says what of a recording viewers may see and cannot change the project.");
   }
-  if (task?.kind === "layer_check" || task?.kind === "instruction_check" || task?.kind === "watch_review_check") {
+  if (task?.kind === "layer_check" || task?.kind === "layout_check" || task?.kind === "instruction_check" || task?.kind === "watch_review_check") {
     throw forbidden("This task reads a request and cannot change the project.");
   }
   if (task?.kind === "listen_check") {

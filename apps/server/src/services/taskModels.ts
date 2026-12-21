@@ -13,7 +13,7 @@ import { threadOf } from "./changes/common.js";
 import { handedOffBy } from "./handOffScope.js";
 import { computerNameForModelStatus, hostsWithOnline, recordHelperUnavailable } from "./modelValidation.js";
 import { runAttemptIds, runRoot } from "./runAttempts.js";
-import { ASSISTANT_UNAVAILABLE_REASONS, FINISHED_TASK, cancelTask, createTask, requestedDialogue, saveTask } from "./tasks.js";
+import { ASSISTANT_UNAVAILABLE_REASONS, FINISHED_TASK, cancelTask, createTask, handOffHeard, requestedDialogue, saveTask } from "./tasks.js";
 
 type By = HandOffModel;
 
@@ -247,6 +247,7 @@ export async function handOff(ctx: Ctx, askerId: string, ask: HandOffAsk, waitMs
       run = next;
       current = next;
     }
+    if (current && FINISHED_TASK.has(current.state)) handOffHeard(ctx, current);
     if (!current || current.state === "cancelled") return { state: "failed", handoffId: run.id, error: "The hand-off was stopped.", by };
     if (current.state === "failed") {
       if (ASSISTANT_UNAVAILABLE_REASONS.has(taskFailureReason(current))) {

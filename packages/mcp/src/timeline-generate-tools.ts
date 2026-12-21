@@ -11,6 +11,7 @@ import {
   type ProposeChangeRequest,
   type ScarletClient,
   type Task,
+  type ActiveStyleGuide,
 } from "@scarlet/shared";
 import {
   applyOps,
@@ -31,6 +32,7 @@ import {
   type TranscriptWord,
 } from "@scarlet/timeline";
 import {
+  audibleMediaClips,
   captionSourceClips,
   captionWordMapper,
   dedupeWords,
@@ -41,9 +43,9 @@ import {
 import { BriefPicturesInput, type RecordingCut } from "./brief-pictures.js";
 import { CAMERA_MOTION_NEXT, newCameraMotions } from "./camera-motion.js";
 import { parseSubRip } from "./subrip.js";
-import { firstCutRanges, KeepsNeedRevision } from "./first-cut-ranges.js";
+import { firstCutRanges, KeepsNeedRevision, type FirstCutKeep } from "./first-cut-ranges.js";
 import { cornerOf, CORNERS, coverOnText, frameShown, boxInCorner, type Box } from "./framing.js";
-import { computeFramingPlan, emptySideShiftError, findEmptySideShifts, FramingEntrySchema } from "./framing-plan.js";
+import { computeFramingPlan, emptySideShiftError, findEmptySideShifts, FramingEntrySchema, framingsThatHold } from "./framing-plan.js";
 import { moveCrossesScreenChange } from "./framing-report.js";
 import {
   editReasonInput,
@@ -74,6 +76,9 @@ export interface TimelineGenerateToolsDeps {
   useStagedCut(): Promise<Error | undefined>;
 }
 
+/** What a refused first cut is answered with: 121 keeps were sent again whole for nine of them, three times (2026-12-19). */
+const FIX_NEXT = "Send the corrected ones alone in `fix`, by number: every other keep stands as sent.";
+
 export function registerTimelineGenerateTools(deps: TimelineGenerateToolsDeps) {
   const { tool, client, projectId, taskId, task, caps, session, errors, proposePipeline, useStagedCut } = deps;
   const { getProject, peekTimeline, baseTimeline, headTimelineOrNull, transcriptWords, edgesInSound, edgeInSoundText, planSources, edgeWaitMs } = session;
@@ -85,7 +90,7 @@ export function registerTimelineGenerateTools(deps: TimelineGenerateToolsDeps) {
   let framed: Array<{ changeId: string; mediaId: string; trackId?: string; reviewGroup?: string; from: number; to: number }> = [];
   tool(
     "timeline_framing",
-    "Frame a recording's picture on an area of it over a stretch of the edit: a zoom in on a pane, a move from one subject to the next, a pull back out, a camera side-shift, or a split-screen panel. For side-shifts (`align: \"left\" | \"right\"`) making room for graphics you haven't placed yet, do NOT save ahead with timeline_framing: pass `framing` to `graphic_render` to preview the graphic over the shifted camera privately, then pass `framing` to `timeline_propose` alongside `addClip` so the camera shift and graphic land together in one atomic edit (and rejecting the graphic undoes its zoom too). Use `timeline_framing` for standalone screen-demo framing, centered punch-ins, `preview: true`, or adjusting framing over graphics already on the timeline. Each framing names the area that must be seen (`show`) from a timeline second (`at`), as [left, top, right, bottom] in percent of the SOURCE picture: the units of screen_text's boxes" + (caps.images ? " and media_frame's grid" : "") + ". Scarlet places the tightest frame of the target shape around it — the whole video by default, or `region` ([left, top, right, bottom] in percent of the CANVAS, such as [66.7, 0, 100, 100] for a right 1/3 speaker column or [0, 0, 66.7, 100] for a left 2/3 B-roll panel) — so the picture fills that area with no background beside it and stays cleanly masked to its seam. Graphic layers can contain solid cards inside transparent margins. Check those with `graphic_render` and the combined picture. Side `align` targets a whole half of the frame and can zoom further to fill it. To specify the crop directly, omit `align` and give the full source viewport in the target aspect ratio as `show`. `within` is the area the frame may show, one window for example: the frame grows into it and goes past it only when it has to. The same `show`, `within`, `region`, `align` and inset place the same frame again, so a framing you resend unchanged stays as it was while you change others. `inset` moves the picture laid over the recording to another corner of the video from that framing on, at the size and margins it has, travelling with the frame's move; it stays there through `to` unless a later framing moves it again. `inset` as `clear` leaves the choice of corner to what is on screen: the picture's own corner when it sits on none of the frame's text there, else a corner where it sits on none, and the result says which (`inset`) or that no corner is clear (`noCornerClearOfText`). The picture moves to each frame (and smoothly resizes/slides between `region`s, such as split-screen to full-screen) over `over` seconds (0 cuts, default 1 except at the opening), eased as `ease` says (in and out by default), and holds until the next framing or `to`; a move runs on across the cuts that split the footage into clips. At 0:00, an explicit duration such as `over: 0.75` glides from the existing opening shot. Opening side alignments default to a 0.75 s glide and other opening frames start settled. At a cut, a side alignment moves from the new shot’s first frame. Other framings at a cut land immediately. Clips of the recording outside the stretch keep their framing. The result gives each frame as placed: `frame` in percent of the source, `region` when smaller than the whole video, `zoom`, `sourcePixels` (source pixels per pixel of the video; under 1 the picture is enlarged past its own detail), `holds` seconds, `hidden` (percent of `show` that a cover or the frame's edge hides), `beyondWithin` (percent of the frame past `within`, by side) with `insideWithin` (the largest frame that stays inside it, and the percent of `show` that one hides), `covers` (other pictures over the video there, in percent of the video), `notOnPicture` when another picture fills the video there, `screenChanged` (with `screenChangeAt`) when a move glides across a cut where the screen itself changes to something new (`over: 0` cuts straight with it; `movesAcrossScreenChange` lists those framings), and `text` where the recording's text has been read (screen_text reads it): the lines in `show`, their smallest and usual height in pixels of the video, any a cover sits on (`underCover`), and the corners where the cover would sit on none (`cornersClearOfText`); `textUnderCover` lists the framings that have such lines." + (caps.images ? ` With a picture of the video at each frame's settled moment, ${FRAMING_PICTURES} a call starting at \`picturesFrom\`.` : "") + " `preview` works all of this out and shows it without saving. A framing saved over a stretch this request already framed takes that edit's place in the editor's list, unless you give `timelineEdits`. For a floating card with rounded corners/shadow, an inset or a rotation, use timeline_propose's updateClip.",
+    "Frame a recording's picture on an area of it over a stretch of the edit: a zoom in on a pane, a move from one subject to the next, a pull back out, a camera side-shift, or a split-screen panel. For side-shifts (`align: \"left\" | \"right\"`) making room for graphics you haven't placed yet, do NOT save ahead with timeline_framing: pass `framing` to `graphic_render` to preview the graphic over the shifted camera privately, then pass `framing` to `timeline_propose` alongside `addClip` so the camera shift and graphic land together in one atomic edit (and rejecting the graphic undoes its zoom too). Use `timeline_framing` for standalone screen-demo framing, centered punch-ins, `preview: true`, or adjusting framing over graphics already on the timeline. Each framing names the area that must be seen (`show`) from a timeline second (`at`), as [left, top, right, bottom] in percent of the SOURCE picture: the units of screen_text's boxes" + (caps.images ? " and media_frame's grid" : "") + ". Scarlet places the tightest frame of the target shape around it — the whole video by default, or `region` ([left, top, right, bottom] in percent of the CANVAS, such as [66.7, 0, 100, 100] for a right 1/3 speaker column or [0, 0, 66.7, 100] for a left 2/3 B-roll panel) — so the picture fills that area with no background beside it and stays cleanly masked to its seam. Graphic layers can contain solid cards inside transparent margins. Check those with `graphic_render` and the combined picture. Side `align` targets a whole half of the frame and can zoom further to fill it. Under a camera inset or another picture, `show` is only what has to stay clear of it (a page's text column for the height you want seen, a chart), and the frame puts that beside or above it, a little wider than the tightest where that one would run the lines above and below `show` under the inset (`wider`). To specify the crop directly, omit `align` and give the full source viewport in the target aspect ratio as `show`: it is used as given, whatever lies over it. `within` is the area the frame may show, one window for example: the frame grows into it and goes past it only when it has to. The same `show`, `within`, `region`, `align` and inset place the same frame again, so a framing you resend unchanged stays as it was while you change others. `inset` moves the picture laid over the recording to another corner of the video from that framing on, at the size and margins it has, travelling with the frame's move; it stays there through `to` unless a later framing moves it again. `inset` as `clear` leaves the choice of corner to what is on screen: the picture's own corner when it sits on none of the frame's text there, else a corner where it sits on none, and the result says which (`inset`) or that no corner is clear (`noCornerClearOfText`). The picture moves to each frame (and smoothly resizes/slides between `region`s, such as split-screen to full-screen) over `over` seconds (0 cuts, default 1 except at the opening), eased as `ease` says (in and out by default), and holds until the next framing or `to`; a move runs on across the cuts that split the footage into clips. At 0:00, an explicit duration such as `over: 0.75` glides from the existing opening shot. Opening side alignments default to a 0.75 s glide and other opening frames start settled. At a cut, a side alignment moves from the new shot’s first frame. Other framings at a cut land immediately. Clips of the recording outside the stretch keep their framing. The result gives each frame as placed: `frame` in percent of the source, `region` when smaller than the whole video, `zoom`, `sourcePixels` (source pixels per pixel of the video; under 1 the picture is enlarged past its own detail), `holds` seconds, `hidden` (percent of `show` that a cover or the frame's edge hides), `wider` (percent it is wider than the tightest frame, to keep those lines clear), `beyondWithin` (percent of the frame past `within`, by side) with `insideWithin` (the largest frame that stays inside it, and the percent of `show` that one hides), `covers` (other pictures over the video there, in percent of the video), `notOnPicture` when another picture fills the video there, `screenChanged` (with `screenChangeAt`) when a move glides across a cut where the screen itself changes to something new (`over: 0` cuts straight with it; `movesAcrossScreenChange` lists those framings), and `text` where the recording's text has been read (screen_text reads it): the lines in `show`, their smallest and usual height in pixels of the video, any a cover sits on (`underCover`), and the corners where the cover would sit on none (`cornersClearOfText`); `textUnderCover` lists the framings that have such lines." + (caps.images ? ` With a picture of the video at each frame's settled moment, ${FRAMING_PICTURES} a call starting at \`picturesFrom\`.` : "") + " `preview` works all of this out and shows it without saving. A framing saved over a stretch this request already framed takes that edit's place in the editor's list, unless you give `timelineEdits`. For a floating card with rounded corners/shadow, an inset or a rotation, use timeline_propose's updateClip.",
     {
       intent: intentInput,
       reviewGroup: reviewGroupInput,
@@ -100,12 +105,13 @@ export function registerTimelineGenerateTools(deps: TimelineGenerateToolsDeps) {
       reason: editReasonInput,
       timelineEdits: timelineEditsInput,
       noteIds: z.array(z.string()).optional(),
-      fromVersion: z.string().optional().describe("Version the framing applies to. Defaults to the version you last read."),
+      fromVersion: z.string().optional().describe("Version the framing applies to. Defaults to the version you last read, or, after a save of yours, to the newest. Leave it out unless you mean another version."),
       briefPictures: BriefPicturesInput,
     },
-    async ({ intent, reviewGroup, mediaId, trackId, framings, to, preview, withoutVisual, description, reason, timelineEdits, noteIds, fromVersion, briefPictures, ...rest }) => {
+    async ({ intent, reviewGroup, mediaId, trackId, framings: asked, to, preview, withoutVisual, description, reason, timelineEdits, noteIds, fromVersion, briefPictures, ...rest }) => {
       const picturesFrom = (rest as { picturesFrom?: number }).picturesFrom ?? 0;
       const { project } = await getProject();
+      const { spec: { framings }, leftOut } = framingsThatHold({ mediaId, trackId, framings: asked, to }, project.settings.fps);
       const before = fromVersion ? await peekTimeline(fromVersion) : await baseTimeline();
       if (before.version === "draft") throw new Error("There is no saved timeline to frame yet.");
       const fraction = (box: readonly number[]) => box.map(n => n / 100) as Box;
@@ -168,6 +174,7 @@ export function registerTimelineGenerateTools(deps: TimelineGenerateToolsDeps) {
           at: f.at, ...(f.region && { region: percent(f.region) }), arrives: f.arrives, settles: f.settles, holds: f.holds, frame: percent(f.frame), zoom: round2(f.zoom), sourcePixels: round2(f.sourcePixels),
           ...(screenHit && { screenChanged: true as const, screenChangeAt: screenHit.at }),
           ...(f.hidden >= 0.005 && { hidden: Math.round(f.hidden * 100) }),
+          ...(f.wider && { wider: Math.round(f.wider * 100) }),
           ...(f.beyondWithin && { beyondWithin: Object.fromEntries(Object.entries(f.beyondWithin).map(([side, share]) => [side, Math.round(share * 100)])) }),
           ...(f.insideWithin && { insideWithin: { frame: percent(f.insideWithin.frame), hidden: Math.round(f.insideWithin.hidden * 100) } }),
           ...(f.covers.length && { covers: f.covers.map(percent) }),
@@ -206,7 +213,8 @@ export function registerTimelineGenerateTools(deps: TimelineGenerateToolsDeps) {
         }
       }
       const content: ToolResult["content"] = [...(saved?.content ?? []),
-        { type: "text", text: JSON.stringify({ ...(preview && { preview: true, saved: false }), mediaId, clips: plan.clips, ...(plan.insetClips && { insetClips: plan.insetClips }),
+        { type: "text", text: JSON.stringify(proposePipeline.explained({ ...(preview && { preview: true, saved: false }), mediaId, clips: plan.clips, ...(plan.insetClips && { insetClips: plan.insetClips }),
+          ...(leftOut && { leftOut }),
           ...(plan.snappedEdges.length && {
             snappedEdges: plan.snappedEdges,
             snappedEdgesNext: "Scarlet snapped each time in snappedEdges onto the nearest clip or cover cut so rounded times don't flash 1 frame of the previous framing or split sub-frame slivers. Check the before/at-cut pictures below and watch a short window across any snapped cut whose motion or timing matters (with watch_video or watch, using slow up to 30 for frame-by-frame playback) to confirm the snap makes sense — if a snap landed on the wrong shot or timing, adjust it.",
@@ -216,7 +224,7 @@ export function registerTimelineGenerateTools(deps: TimelineGenerateToolsDeps) {
           ...(acrossChange.length && { movesAcrossScreenChange: acrossChange }),
           ...(previewCameraMotion.length && { cameraMotion: previewCameraMotion.slice(0, 20), cameraMotionNext: CAMERA_MOTION_NEXT }),
           video: `${project.settings.width}x${project.settings.height}`, framings: report,
-          ...(unread && { textUnread: `The recording's text at ${unread} of these frames isn't read yet. It is being read now: a later call, or a preview, reports it.` }) }) }];
+          ...(unread && { textUnread: `The recording's text at ${unread} of these frames isn't read yet. It is being read now: a later call, or a preview, reports it${plan.frames.some((f, i) => !f.notOnPicture && !lines[i] && f.covers.length) ? ", and can place one that has a picture over it a little wider, clear of the lines it finds" : ""}.` }) })) }];
       if (caps.images && !saved?.isError) {
         const shown = plan.frames.map((f, index) => ({ f, index })).slice(picturesFrom, picturesFrom + FRAMING_PICTURES);
         // The picture a moment after the frame settles, and before it gives way to the next.
@@ -280,20 +288,25 @@ export function registerTimelineGenerateTools(deps: TimelineGenerateToolsDeps) {
     },
   );
 
+  // What the last refused first cut asked, so its correction sends only the keeps that change.
+  let refusedCut: { keep: FirstCutKeep[]; rest: object; said: { description?: string; reason?: string } } | undefined;
+  /** What a keep still has to say, or nothing. */
+  const keepNeeds = (r: FirstCutKeep) => (r.fromWord ?? r.start) === undefined ? "where it starts (fromWord or start)" : (r.toWord ?? r.end) === undefined ? "where it ends (toWord or end)" : undefined;
+  const KeepInput = z.object({
+    fromWord: z.number().int().nonnegative().optional(), toWord: z.number().int().nonnegative().optional(),
+    start: z.number().finite().nonnegative().optional(), end: z.number().finite().nonnegative().optional(), label: z.string().optional(),
+  });
+
   tool(
     "timeline_first_cut",
     "Replace the timeline with SOURCE keeps (for assembly, syncing, or reordering; on an assembled recording, cut dialogue with dialogue_apply_cuts instead). For dialogue, {fromWord,toWord} keeps those inclusive transcript_get word indices and places their edges in measured quiet. Split adjacent words into separate keeps to tighten their pause to `leave`. For picture, reordered jumps, or a boundary that needs review, supply exact source seconds as start/end on the affected keeps. {start,end} alone keeps an exact passage. The first and last source words keep the recording head and tail unless you give those handles. With synced A1 audio or audible layer sound, word indices belong to the recording that is heard. `layer` adds a second recording of the same event (a camera beside a screen capture) on a video track above V1, in sync at the offset audio_sync measured with mediaId as the reference: each keep range plays the same moment of both, wherever the layer has footage, as an inset placed on the presenter where `faces` finds one face: `presenter` sets its corner, how much of them it shows, its shape, size and rounded corners (bottom right, head and shoulders, a quarter of the video when omitted), or `framing` sets its transform outright. One recording is heard: mediaId's, or the layer's with `sound`. `audioMediaId` places a separate audio recording on A1 with the same ranges and mutes the video clips; use it only when it shares mediaId's timebase. `crossfade` adds that many seconds of audio fade in/out on each clip. For centered audio joins, leave crossfade unset. After the assembly is applied, timeline_get returns its clip IDs for timeline_crossfade_audio, which keeps this assembly separately reviewable. Each keep edge is measured on the recording that is heard: one that would leave a piece of a sound playing moves onto the quiet that ends it, 0.12 s away at most, and comes back in `movedEdges`; one inside a sounding word saves nothing and is named with what was measured.",
     {
       intent: intentInput,
       mediaId: z.string().describe("Video (or audio-only) media to cut from"),
-      keep: z
-        .array(z.object({
-          fromWord: z.number().int().nonnegative().optional(), toWord: z.number().int().nonnegative().optional(),
-          start: z.number().finite().nonnegative().optional(), end: z.number().finite().nonnegative().optional(), label: z.string().optional(),
-        }).refine(r => r.fromWord !== undefined || r.toWord !== undefined ? r.fromWord !== undefined && r.toWord !== undefined
-          : r.start !== undefined && r.end !== undefined, "Give both kept word indices, or both source seconds."))
-        .min(1)
-        .describe("Ordered keeps from the same source. start/end on an indexed keep fix just those source handles."),
+      keep: z.array(KeepInput).min(1).optional()
+        .describe("Ordered keeps from the same source, each with where it starts (fromWord, start) and where it ends (toWord, end). start/end on an indexed keep fix just those source handles."),
+      fix: z.array(KeepInput.extend({ keep: z.number().int().nonnegative().describe("Which keep of the refused call, from 0") })).min(1).optional()
+        .describe("After a refusal, in place of `keep`: only the keeps that change, each whole. The refused call's other keeps stand, and so does any setting this call leaves out."),
       layer: z.object({
         mediaId: z.string().describe("The second video recording"),
         offset: z.number().finite().describe("Seconds it starts after mediaId (negative = earlier): audio_sync's offset with mediaId as referenceId"),
@@ -305,11 +318,25 @@ export function registerTimelineGenerateTools(deps: TimelineGenerateToolsDeps) {
       crossfade: z.number().min(0).max(2).optional().describe("Audio fade in/out per clip, seconds"),
       pace: paceInput,
       leave: z.number().finite().min(0.05).max(10).optional().describe("Seconds the pause between two adjacent keeps still plays, word to word, as the editor hears it. Omitted: pace's after and before together."),
-      description: z.string().min(1).describe("Short plain-English past-tense summary of what you placed on the timeline"),
+      description: z.string().min(1).optional().describe("Short plain-English past-tense summary of what you placed on the timeline. Only `fix` can leave it out"),
       reason: editReasonInput,
       noteIds: z.array(z.string()).optional(),
     },
-    async ({ intent, mediaId, keep, layer, audioMediaId, crossfade, pace, leave, description, reason, noteIds }) => {
+    async ({ intent, mediaId, keep: given, fix, description: summary, reason: why, noteIds, ...set }) => {
+      if (!given === !fix) throw new Error("Give the keeps in `keep`, or in `fix` the ones that change in a first cut that was refused.");
+      const was = fix && refusedCut;
+      if (fix && !was) throw new Error("No first cut was refused in this run, so there is nothing to fix. Give every keep in `keep`.");
+      const beyond = was && fix.find(f => f.keep >= was.keep.length);
+      if (beyond) throw new Error(`The refused first cut has keeps 0–${was.keep.length - 1}, not ${beyond.keep}. To add or take out a keep, give them all in \`keep\`.`);
+      const changed = new Map(fix?.map(({ keep: at, ...r }) => [at, r]));
+      const keep: FirstCutKeep[] = given ?? was!.keep.map((r, i) => changed.get(i) ?? r);
+      const settings: typeof set = { ...was?.rest, ...Object.fromEntries(Object.entries(set).filter(([, v]) => v !== undefined)) };
+      const { layer, audioMediaId, crossfade, pace, leave } = settings;
+      const description = summary ?? was?.said.description, reason = why ?? was?.said.reason;
+      refusedCut = { keep, rest: settings, said: { description, reason } };
+      if (!description) throw new Error(`Give a description: one short sentence on what you placed on the timeline. Nothing was saved. ${was ? "Send it with `fix`." : FIX_NEXT}`);
+      const unsaid = keep.flatMap((r, i) => { const needs = keepNeeds(r); return needs ? [`keep[${i}] doesn't say ${needs}.`] : []; });
+      if (unsaid.length) throw new Error(`${unsaid.join("\n")}\nNothing was saved. ${FIX_NEXT}`);
       const detail = session.lastTimeline ? { ...await getProject(), timeline: session.lastTimeline } : await client.workspace(projectId);
       const before = detail.timeline ?? await headTimelineOrNull();
       const media = requireMediaAsset(detail.project, mediaId);
@@ -324,9 +351,10 @@ export function registerTimelineGenerateTools(deps: TimelineGenerateToolsDeps) {
       const anchor = task?.context;
       if (before?.tracks.some(t => t.clips.length) && selectedRange(anchor))
         throw new Error("A whole-timeline replacement exceeds the scoped selection. Submit the local removals on the existing timeline.");
-      const staged = keep.some(r => r.fromWord !== undefined) && await useStagedCut();
+      const indexed = keep.some(r => r.fromWord !== undefined || r.toWord !== undefined);
+      const staged = indexed && await useStagedCut();
       if (staged) throw staged;
-      const indexedLayer = layer?.sound && second && keep.some(r => r.fromWord !== undefined);
+      const indexedLayer = layer?.sound && second && indexed;
       const offset = indexedLayer ? layer!.offset : 0;
       const handles = offset ? keep.map(r => ({
         ...r, start: r.start === undefined ? undefined : r.start - offset,
@@ -349,6 +377,12 @@ export function registerTimelineGenerateTools(deps: TimelineGenerateToolsDeps) {
         if (end < r.end) trimmed.push(`keep[${i}] ends where ${mediaId} ends, leaving out ${round3(r.end - end)} s of ${layer!.mediaId} after it`);
         r.start = start; r.end = end;
       });
+      // A keep that runs on past the recording plays to its end: ten runs in ten were sent back for a rounded length (to 2026-12-14).
+      if (media.duration !== undefined) ranges.forEach((r, i) => {
+        if (r.end <= media.duration! + 0.01 || r.start >= media.duration!) return;
+        trimmed.push(`keep[${i}] ends at ${media.duration} s, where the recording does`);
+        r.end = media.duration!;
+      });
       const placement = placed.evidence;
       if (anchor?.mediaId && anchor.time !== undefined && anchor.end !== undefined &&
           (mediaId !== anchor.mediaId || ranges.some(r => r.start < anchor.time! || r.end > anchor.end!)))
@@ -357,11 +391,11 @@ export function registerTimelineGenerateTools(deps: TimelineGenerateToolsDeps) {
       ranges.forEach((r, i) => {
         if (r.end <= r.start) problems.push(`keep[${i}]: end (${r.end}) must be greater than start (${r.start})`);
         if (media.duration !== undefined && r.end > media.duration + 0.01) {
-          problems.push(`keep[${i}]: end ${r.end} exceeds media duration ${media.duration}`);
+          problems.push(`keep[${i}]: start ${r.start} is past the recording's end at ${media.duration} s`);
         }
       });
-      if (revise && problems.length) throw revise;
-      if (problems.length) return errorText(`Invalid keep ranges:\n${problems.map((p) => `- ${p}`).join("\n")}`);
+      if (revise && problems.length) throw new Error(`${revise.message}\nNothing was saved. ${FIX_NEXT}`);
+      if (problems.length) return errorText(`Invalid keep ranges:\n${problems.map((p) => `- ${p}`).join("\n")}\n${FIX_NEXT}`);
       // The layer plays the source seconds of the keeps, `offset` later in its own recording.
       const preset = layer && second && !layer.framing ? await presetInsetOver(detail.project, second,
         Math.max(0, Math.min(...ranges.map(r => r.start)) - layer.offset), Math.min(second.duration!, Math.max(...ranges.map(r => r.end)) - layer.offset), layer.presenter) : undefined;
@@ -399,13 +433,37 @@ export function registerTimelineGenerateTools(deps: TimelineGenerateToolsDeps) {
         tl = build();
         sounding = await measure(tl);
       }
-      const inSound = sounding.length ? sounding.slice(0, 12).map(e => {
+      // Nothing plays before the video's first edge or after its last, so one inside a sound goes to the nearest quiet
+      // the recording has, and is reported. A camera that ran before the screen recording put the start of nearly every
+      // whole-recording first cut inside a mouse click: 25 of 28 refusals here were that one edge (to 2026-12-14).
+      const outer = new Map<"start" | "end", { to: number; evidence: string }>();
+      for (const e of sounding) {
+        const i = rangeOf(tl, e.clipId), r = ranges[i], edge = e.side === "in" ? "start" as const : "end" as const;
+        if (!r || outer.has(edge) || i !== (edge === "start" ? 0 : ranges.length - 1)) continue;
+        const [quiet] = [e.wholeAt, e.withoutAt].flatMap(at => at === undefined ? [] : [round3(r[edge] + at - e.source)])
+          .filter(at => at >= 0 && at <= (media.duration ?? Infinity) && (edge === "start" ? at < r.end - .05 : at > r.start + .05))
+          .sort((a, b) => Math.abs(a - r[edge]) - Math.abs(b - r[edge]));
+        if (quiet !== undefined) outer.set(edge, { to: quiet, evidence: `the video ${edge === "start" ? "began" : "ended"} inside ${e.word ? `“${e.word}”` : "a sound"}; the recording is quiet there` });
+      }
+      if (outer.size) {
+        for (const [edge, { to, evidence }] of outer) {
+          const i = edge === "start" ? 0 : ranges.length - 1;
+          movedEdges.push({ keep: i, edge, from: ranges[i]![edge], to, evidence });
+          ranges[i]![edge] = to;
+        }
+        tl = build();
+        sounding = await measure(tl);
+      }
+      // An edge nothing placed is already named with why, and where it stands meanwhile isn't an edge to move.
+      const misplaced = sounding.filter(e => !revise?.unplaced.has(`${rangeOf(tl, e.clipId)}.${e.side === "in" ? "start" : "end"}`));
+      const inSound = misplaced.length ? misplaced.slice(0, 12).map(e => {
         const i = rangeOf(tl, e.clipId);
         return edgeInSoundText(e, i < 0 ? `clip ${e.clipId}` : `keep[${i}]`);
-      }).join("; ") + `${sounding.length > 12 ? `; and ${sounding.length - 12} more` : ""}. Nothing was saved. Move each edge onto quiet: source seconds here are those of the recording that is heard.` : "";
-      if (revise) throw new Error(revise.message + (inSound ? `\n${inSound}` : "\nNothing was saved."));
-      if (inSound) throw new Error(inSound);
+      }).join("; ") + `${misplaced.length > 12 ? `; and ${misplaced.length - 12} more` : ""}. Nothing was saved. Move each edge onto quiet: source seconds here are those of the recording that is heard.` : "";
+      if (revise) throw new Error(`${revise.message}\n${inSound || "Nothing was saved."} ${FIX_NEXT}`);
+      if (inSound) throw new Error(`${inSound} ${FIX_NEXT}`);
       const result = await propose({ intent, timeline: tl, firstCut: true, description, reason, noteIds }, before);
+      if (!result.isError) refusedCut = undefined;
       const total = ranges.reduce((acc, r) => acc + (r.end - r.start), 0);
       // What the layer covers is evidence: a wrong offset or a short recording shows here, before anything is cut.
       const inset = tl.tracks.find(t => t.id === "v2")?.clips ?? [];
@@ -425,6 +483,29 @@ export function registerTimelineGenerateTools(deps: TimelineGenerateToolsDeps) {
     },
   );
 
+  /** The style whose saved caption look goes on: the one asked for, or the first of the request's styles that has one. */
+  const captionGuide = async (asked: string | undefined, style: object | undefined) => {
+    const active = (await client.activeStyleGuides?.({ projectId, taskId }).catch(withoutOnce("failed to read the active style guides for captions", { styleGuides: [] })))?.styleGuides ?? [];
+    const styled = active.filter(g => g.captionStyle && Object.keys(g.captionStyle).length > 0);
+    let guide: Pick<ActiveStyleGuide, "id" | "name" | "captionStyle"> | undefined = styled[0];
+    if (asked) {
+      const slug = asked.replace(/^@+/, "").toLowerCase(), is = (g: { id: string; name: string }) => g.id === asked || g.name.toLowerCase() === slug;
+      const library = active.some(is) ? active : (await client.styleGuides()).styleGuides;
+      guide = library.find(is);
+      if (!guide) throw new Error(`There is no style called ${asked}. The library has ${library.map(g => `@${g.name}`).join(", ") || "none"}.`);
+    }
+    const look = guide?.captionStyle && Object.keys(guide.captionStyle).length ? guide.captionStyle : undefined;
+    const others = asked ? [] : styled.slice(1).map(g => `@${g.name}`);
+    const bare = guide ?? active[0];
+    return {
+      look,
+      /** Chosen for this work, so it takes the place of the look a track already has. */
+      chosen: !!asked || styled[0]?.reason === "mentioned",
+      note: look ? `Applied caption style from @${guide!.name}${style ? " (with explicit style overrides)" : ""}.${others.length ? ` ${others.join(", ")} ${others.length > 1 ? "have caption looks" : "has a caption look"} too: styleGuideId picks one.` : ""}`
+        : !style && bare ? `Active style guide @${bare.name} has no structured captionStyle yet; pass explicit \`style\` fields if its instructions define a caption look.` : undefined,
+    };
+  };
+
   tool(
     "captions_import_srt",
     "Import plain SubRip text timed against the current edit into a new caption track. Paste the complete SRT contents. Existing tracks are preserved. When an active style guide (named with @style or the library Default) has a saved captionStyle, Scarlet applies it automatically and merges any explicit `style` fields on top.",
@@ -432,17 +513,16 @@ export function registerTimelineGenerateTools(deps: TimelineGenerateToolsDeps) {
       srt: z.string().min(1).max(2_000_000),
       trackName: z.string().trim().min(1).default("Imported captions"),
       style: CaptionStyle.partial().optional(),
+      styleGuideId: z.string().optional().describe("Take the saved caption look from this style, by id or name, instead of the request's first one"),
       intent: intentInput,
       reviewGroup: reviewGroupInput,
       reason: editReasonInput,
     },
-    async ({ srt, trackName, style, intent, reviewGroup, reason }) => {
+    async ({ srt, trackName, style, styleGuideId, intent, reviewGroup, reason }) => {
       const cues = parseSubRip(srt);
       const head = (await client.workspace(projectId)).timeline;
       if (!head) throw new Error("Assemble an edit before importing timed captions.");
-      const activeGuides = (await client.activeStyleGuides?.({ projectId, taskId }).catch(withoutOnce("failed to read the active style guides for captions", { styleGuides: [] })))?.styleGuides ?? [];
-      const styledGuide = activeGuides.find(g => g.captionStyle && Object.keys(g.captionStyle).length > 0);
-      const guideStyle = styledGuide?.captionStyle;
+      const { look: guideStyle, note: guideNote } = await captionGuide(styleGuideId, style);
       const captionStyle = guideStyle || style ? { ...guideStyle, ...style } : undefined;
       const visibleCaptions = head.tracks.filter(t => t.kind === "caption" && !t.hidden);
       const editDuration = timelineDuration(head);
@@ -454,9 +534,7 @@ export function registerTimelineGenerateTools(deps: TimelineGenerateToolsDeps) {
       };
       const result = await propose({ intent, reviewGroup, reason, description: `Import ${cues.length} timed captions`, ops: [{ op: "addTrack", track }] }, head);
       const notes: string[] = [];
-      if (styledGuide) {
-        notes.push(`Applied caption style from @${styledGuide.name}${style ? " (with explicit style overrides)" : ""}.`);
-      }
+      if (guideStyle) notes.push(guideNote!);
       if (visibleCaptions.length) {
         notes.push(`Existing visible caption track(s): ${visibleCaptions.map(t => `"${t.name}" (${t.id})`).join(", ")}. Hide one or adjust vertical position (y) if they shouldn't overlap on screen.`);
       }
@@ -470,7 +548,7 @@ export function registerTimelineGenerateTools(deps: TimelineGenerateToolsDeps) {
 
   tool(
     "captions_generate",
-    "Generate a caption track from the transcript, mapped through the CURRENT edit: for audible clips by default (or all enabled placements of an explicitly named mediaId) the words inside its kept source range are placed at the matching timeline time; words that were cut out are dropped. Groups words into caption clips of at most `maxWords` words / `maxChars` characters with per-word timings (karaoke highlighting supported). The result gives each caption's reading rate: the median and the five fastest, in characters a second, with their timeline times. Choose a destination when caption tracks already exist. Replacing one track preserves the others. When an active style guide (named with @style or the library Default) has a saved captionStyle, Scarlet applies it automatically and merges any explicit `style` fields on top. `style` is a partial CaptionStyle: fontFamily (system font or a .woff2/.ttf/.otf font attached to an active style guide), fontWeight (normal, medium, semibold, bold, black), fontSize (fraction of canvas height, e.g. 0.05), color, backgroundColor, borderRadius (pill corner rounding in ems, 0 for square), backdropBlur (frosted-glass blur behind the pill, 0..40), outlineColor, outlineWidth, shadow, y (0..1 from top, 0.85 = lower third), align, maxWidth, uppercase, highlightColor, highlightStyle (color, pill, pop), animation (none, fade, pop).",
+    "Generate a caption track from the transcript, mapped through the CURRENT edit: for audible clips by default (or every enabled placement of a named mediaId, muted ones too where its own sound isn't heard) the words inside its kept source range are placed at the matching timeline time; words that were cut out are dropped. Groups words into caption clips of at most `maxWords` words / `maxChars` characters with per-word timings (karaoke highlighting supported). The result gives each caption's reading rate: the median and the five fastest, in characters a second, with their timeline times. Choose a destination when caption tracks already exist. Replacing one track preserves the others. When an active style guide (named with @style or the library Default) has a saved captionStyle, Scarlet applies it automatically and merges any explicit `style` fields on top. `style` is a partial CaptionStyle: fontFamily (system font or a .woff2/.ttf/.otf font attached to an active style guide), fontWeight (normal, medium, semibold, bold, black), fontSize (fraction of canvas height, e.g. 0.05), color, backgroundColor, borderRadius (pill corner rounding in ems, 0 for square), backdropBlur (frosted-glass blur behind the pill, 0..40), outlineColor, outlineWidth, shadow, y (0..1 from top, 0.85 = lower third), align, maxWidth, uppercase, highlightColor, highlightStyle (color, pill, pop), animation (none, fade, pop).",
     {
       mediaId: z.string().optional(),
       intent: intentInput,
@@ -480,13 +558,14 @@ export function registerTimelineGenerateTools(deps: TimelineGenerateToolsDeps) {
       readingRate: z.number().finite().min(5).max(40).default(16).describe("Characters a second a viewer reads: each caption stays up until it can be read at this rate, past its last word if need be, and never into the next caption (16 when omitted). Your skill says which."),
       sentences: z.boolean().default(true).describe("End each caption with its sentence, so none carries the end of one into the start of the next (on when omitted). Your skill says which."),
       style: CaptionStyle.partial().optional(),
+      styleGuideId: z.string().optional().describe("Take the saved caption look from this style, by id or name, instead of the request's first one"),
       maxGap: z.number().finite().nonnegative().optional().describe("Longest inter-word gap within a cue, in seconds (default 0.8)."),
       destination: z.union([z.literal("new"), z.object({ replaceTrackId: z.string().min(1) })]).optional().describe("Create a new caption track or replace the cues of one named caption track."),
       trackName: z.string().optional(),
       description: z.string().min(1).default("Generate captions from the transcript"),
       reason: editReasonInput,
     },
-    async ({ intent, reviewGroup, mediaId, maxWords, maxChars, maxGap, readingRate, sentences, style, destination, trackName, description, reason }) => {
+    async ({ intent, reviewGroup, mediaId, maxWords, maxChars, maxGap, readingRate, sentences, style, styleGuideId, destination, trackName, description, reason }) => {
       const detail = await client.workspace(projectId);
       const head = detail.timeline;
       if (!head) throw new Error("The project has no timeline yet; assemble an edit before generating captions.");
@@ -496,9 +575,7 @@ export function registerTimelineGenerateTools(deps: TimelineGenerateToolsDeps) {
         next: "Choose destination new or supply replaceTrackId. No tracks were changed." });
       const target = typeof destination === "object" ? tracks.find(t => t.id === destination.replaceTrackId) : undefined;
       if (typeof destination === "object" && !target) throw new Error("Choose a caption track on the current version.");
-      const activeGuides = (await client.activeStyleGuides?.({ projectId, taskId }).catch(withoutOnce("failed to read the active style guides for captions", { styleGuides: [] })))?.styleGuides ?? [];
-      const styledGuide = activeGuides.find(g => g.captionStyle && Object.keys(g.captionStyle).length > 0);
-      const guideStyle = styledGuide?.captionStyle;
+      const { look: guideStyle, chosen, note: guideNote } = await captionGuide(styleGuideId, style);
       const sources = new Set(detail.project.media.filter(carriesAudio).map(m => m.id));
       const clips = captionSourceClips(head, id => sources.has(id), mediaId);
       const mediaIds = new Set(clips.map(c => c.mediaId));
@@ -510,7 +587,7 @@ export function registerTimelineGenerateTools(deps: TimelineGenerateToolsDeps) {
       for (const id of mediaIds) {
         const last = Math.max(...clips.filter(c => c.mediaId === id).map(c => c.sourceOut));
         const words = await transcriptWords(id, true, last + 1, Math.max(0, waitUntil - Date.now()));
-        if (words) mappers.set(id, captionWordMapper(words));
+        if (words) mappers.set(id, captionWordMapper(words, mediaId ? audibleMediaClips(head).filter(c => c.mediaId === id) : []));
       }
       if (!clips.length) {
         throw new Error(
@@ -544,7 +621,7 @@ export function registerTimelineGenerateTools(deps: TimelineGenerateToolsDeps) {
       const mergedCaptionStyle = (() => {
         if (!guideStyle && !target?.captionStyle && !style) return undefined;
         // Replacing an existing track keeps its prior look unless the request explicitly named a @style or passed `style`.
-        const base = target && styledGuide?.reason !== "mentioned"
+        const base = target && !chosen
           ? { ...guideStyle, ...target.captionStyle }
           : { ...target?.captionStyle, ...guideStyle };
         return { ...base, ...style };
@@ -567,11 +644,7 @@ export function registerTimelineGenerateTools(deps: TimelineGenerateToolsDeps) {
       const median = sortedRates.length ? sortedRates[Math.floor(sortedRates.length / 2)]! : 0;
       const fastest = [...rates].sort((a, b) => b.cps - a.cps).slice(0, 5)
         .map(r => `${r.at.toFixed(2)} s ${r.cps.toFixed(1)}/s "${r.text.replace(/\s+/g, " ").trim()}"`);
-      const styleNote = styledGuide
-        ? `\nApplied caption style from @${styledGuide.name}${style ? " (with explicit style overrides)" : ""}.`
-        : !style && activeGuides.length
-          ? `\nActive style guide @${activeGuides[0]!.name} has no structured captionStyle yet; pass explicit \`style\` fields if its instructions define a caption look.`
-          : "";
+      const styleNote = guideNote ? `\n${guideNote}` : "";
       return {
         ...result,
         content: [

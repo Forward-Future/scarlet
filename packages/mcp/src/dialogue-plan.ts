@@ -82,6 +82,9 @@ export function dialogueScanPage(mediaId: string, from: number, to: number, audi
 
 const r2 = round2;
 
+/** Said of a pause trim that takes a whole sound with it, after what was measured and read there. */
+const SOUND_HELD = "A shorter pause doesn't decide on that, so the trim is staged where you placed it, with the sound in it, for you to cut or keep. The quiet either side of it can go without it, in timeline seconds.";
+
 /** A planning step the batch goes on without. The planner's own refusals are answers; anything else is noted. */
 const plannedWithout = <T>(sources: DialoguePlanSources, what: string, fallback: T) => (err: unknown): T => {
   if (!(err instanceof CutNotPlaced || err instanceof NoPauseToTrim)) sources.unavailable?.(what, err);
@@ -149,22 +152,28 @@ async function resolveAndValidatePlanCuts(req: DialoguePlanRequest, sources: Dia
     // A pause is quiet, and trimming one takes out quiet. Sound at speaking level in it is words the transcript missed
     // or mistimed, and whether they stay is a decision about words, which nobody made by asking for a shorter pause.
     // Applied with a note, as it once was, a trim after “Opus” took out the “5.5” of “Opus 5.5” (2026-11-16).
-    if ("holdsSound" in resolved && resolved.holdsSound) {
+    // Where the trim takes that sound whole, it is a cut to decide on as placed: it waits in the pass's own review with
+    // what was read there. Turned away instead, it was never asked for again: two passes over one recording both wanted
+    // the wait after “what is happening?” shorter, were told it held sound, and left the “Us—” in it playing (2026-12-15).
+    let soundHeld: string | undefined;
+    if ("holdsSound" in resolved && resolved.holdsSound && resolved.soundWhole) {
+      soundHeld = `${resolved.notes.join(" ")} ${resolved.heard ?? "Nothing more could be read from it."} ${SOUND_HELD}`;
+      resolved.notes.length = 0;
+    } else if ("holdsSound" in resolved && resolved.holdsSound) {
       unplaced.push({ reason: `cuts[${i}]: ${resolved.notes.join(" ")} A pause trim removes quiet only, so this one was not saved.` +
-        (resolved.heard ? ` ${resolved.heard} Decide on those words as you would on any: a take said again is a retake to cut, ` +
-          `and words that belong play as they are.` : ` Nothing more could be read from it.`) +
+        (resolved.heard ? ` ${resolved.heard} Whether those words play is yours to decide.` : ` Nothing more could be read from it.`) +
         ` To remove sound there, give the range in timeline seconds as the kind of cut it is.`, cuts: [i] });
       return undefined;
     }
     // Words beside the trim, outside what it takes out, play on either way: the trim saves, and the gate says what they are.
-    if ("holdsSound" in resolved && resolved.notes.length) resolved.notes.push(`${resolved.heard ? `${resolved.heard} ` : ""}Saved as you placed it: ` +
-      `decide on those words as you would on any, a take said again is a retake to cut and words that belong play as they are.`);
+    if ("holdsSound" in resolved && resolved.notes.length) resolved.notes.push(`${resolved.heard ? `${resolved.heard} ` : ""}Saved as you placed it. Whether those words play is yours to decide.`);
     // A pause given in seconds is read for what it holds, as one named by its word is.
     if (c.kind === "pause" && c.decision !== "keep" && c.picture !== "protect" && afterWord === undefined && c.mediaId === undefined) {
-      const holds = await secondsPauseHolds(tl, resolved, sources);
-      if (holds.length) {
-        unplaced.push({ reason: `cuts[${i}]: ${holds.join(" ")} A pause trim removes quiet only, so this one was not saved. Decide on those words as you would ` +
-          `on any: a take said again is a retake to cut, and words that belong play as they are. To remove them with the wait, give the range as the kind of cut it is.`, cuts: [i] });
+      const { found: holds, whole } = await secondsPauseHolds(tl, resolved, sources);
+      if (holds.length && whole) soundHeld = `${holds.join(" ")} ${SOUND_HELD}`;
+      else if (holds.length) {
+        unplaced.push({ reason: `cuts[${i}]: ${holds.join(" ")} A pause trim removes quiet only, so this one was not saved. Whether those words play is yours to decide. ` +
+          `To remove them with the wait, give the range as the kind of cut it is.`, cuts: [i] });
         return undefined;
       }
     }
@@ -176,7 +185,7 @@ async function resolveAndValidatePlanCuts(req: DialoguePlanRequest, sources: Dia
         .then(r => ("alternativeWordRanges" in r ? r.alternativeWordRanges ?? [] : []).filter(a => !a.problems.length))
         .catch(plannedWithout(sources, `failed to look for a clean saying of the words cut on ${c.mediaId}`, []))
       : [];
-    return { ...rest, start: resolved.start, end: resolved.end, input: i, ...("air" in resolved && resolved.air && { air: resolved.air }),
+    return { ...rest, start: resolved.start, end: resolved.end, input: i, ...("air" in resolved && resolved.air && { air: resolved.air }), ...(soundHeld && { soundHeld }),
       ...(clean.length && { cleanAlternatives: clean.map(a => ({ fromWord: a.fromWord, toWord: a.toWord })) }),
       ...("wordRef" in resolved && { words: resolved.words, wordEdgeProblems: resolved.problems,
         ...("spoken" in resolved && { spoken: resolved.spoken, wordEdgeDips: resolved.dips }),

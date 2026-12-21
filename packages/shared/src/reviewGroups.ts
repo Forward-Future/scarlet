@@ -1,5 +1,5 @@
 import type { Change } from "@scarlet/timeline";
-import type { EditRef, ThreadEdit } from "./threadEdits.js";
+import type { EditCheck, EditRef, ThreadEdit } from "./threadEdits.js";
 
 /** A key names one decision within one request. A save without a request can only group its own parts. */
 export function reviewGroupKey(c: Change): string | undefined {
@@ -8,6 +8,22 @@ export function reviewGroupKey(c: Change): string | undefined {
 
 const ref = ({ changeId, spot }: EditRef): EditRef => ({ changeId, spot });
 const unique = (texts: (string | undefined)[]) => [...new Set(texts.filter((s): s is string => !!s))];
+
+/**
+ * When the last doubt the editor settled about an edit was raised, over the parts it was saved in: one Keep is recorded on
+ * the part whose doubt they were shown, and settles what was raised about any part until then. "" when nothing was kept.
+ * `before` goes by the Keeps of doubts raised earlier than it alone.
+ */
+export function settledUntil(parts: Iterable<{ change: Change; spot?: number }>, until = "", before?: string): string {
+  for (const { change, spot } of parts) {
+    for (const keep of change.kept ?? []) {
+      if (spot !== undefined && keep.spot !== spot || keep.threadId !== change.threadId) continue;
+      const raised = keep.recheck ?? change.createdAt ?? "";
+      if (raised > until && (before === undefined || raised < before)) until = raised;
+    }
+  }
+  return until;
+}
 
 /**
  * Resolve ownership after placing each part on today's timeline. This preserves displaced, trimmed
@@ -32,6 +48,8 @@ export function groupReviewEdits(edits: ThreadEdit[], changes: readonly Change[]
   }
   // The original placement names the decision even when its supporting audio starts earlier.
   const savedAt = (e: ThreadEdit) => byId.get((e.previous[0] ?? e).changeId)?.createdAt ?? "";
+  // What a part asks came with the save that asks it, or was raised about it later.
+  const raisedAt = (e: ThreadEdit, at: string | undefined) => at ?? byId.get((e.reviewRef ?? e).changeId)?.createdAt ?? "";
   for (const parts of groups.values()) {
     parts.sort((a, b) => savedAt(a).localeCompare(savedAt(b)) || a.spot - b.spot);
     const first = parts.find(e => !e.marker && !e.onlyCheck) ?? parts[0]!;
@@ -71,11 +89,20 @@ export function groupReviewEdits(edits: ThreadEdit[], changes: readonly Change[]
     const why = unique(parts.map(e => e.reason)).join(" ");
     if (why) row.reason = why;
     if (parts.some(e => e.wasCheck)) row.wasCheck = true;
-    const cues = parts.flatMap(e => e.checks ?? (e.check ? [{ check: e.check, reviewRange: e.reviewRange, reviewSays: e.reviewSays }] : []));
-    const latest = parts.findLast(e => e.check);
+    // The doubt raised last is the one the row asks, whichever part it is about: one about an earlier part, raised once the
+    // editor had kept the edit, stayed hidden behind the one they had settled. What they settled before it isn't asked again.
+    const asking = parts.filter(e => e.check).sort((a, b) => raisedAt(a, a.recheck).localeCompare(raisedAt(b, b.recheck)));
+    const latest = asking.at(-1);
     if (latest) {
+      const until = settledUntil(parts.flatMap(e => (e.reviewRef ? [e, e.reviewRef] : [e]).flatMap(({ changeId, spot }) => {
+        const change = byId.get(changeId);
+        return change ? [{ change, spot }] : [];
+      })), "", raisedAt(latest, latest.recheck));
+      const own = (e: ThreadEdit): EditCheck => ({ check: e.check!, ...(e.recheck && { at: e.recheck }), reviewRange: e.reviewRange, reviewSays: e.reviewSays });
+      const cues = asking.flatMap(e => (e.checks ?? [own(e)]).map(cue => ({ cue, raised: raisedAt(e, cue.at) })))
+        .filter(({ raised }) => raised > until).sort((a, b) => a.raised.localeCompare(b.raised)).map(({ cue }) => cue);
       row.check = latest.check;
-      row.checks = cues;
+      row.checks = cues.length ? cues : [own(latest)];
       row.reviewRange = latest.reviewRange;
       row.reviewSays = latest.reviewSays;
       row.recheck = latest.recheck;

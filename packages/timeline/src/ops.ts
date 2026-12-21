@@ -7,7 +7,7 @@ import { Seconds, Id, RenderColor } from "./schemaBase.js";
 import { duplicateClipId, WritableTimeline, Clip, Effect, Marker, Track, Timeline, CaptionStyle } from "./timelineSchema.js";
 import type { CaptionClip, CaptionWord } from "./timelineSchema.js";
 import { captionTextFor, isBlankCaption } from "./captions.js";
-import { newId } from "./ids.js";
+import { newId, sameJson } from "./ids.js";
 import { firstIndexBy } from "./intervals.js";
 import { clipEnd, descendingCuts, findClipLocation, pictureOrder, sourceAt } from "./time.js";
 
@@ -238,6 +238,9 @@ function keepSplitLayer(track: Track, index: number, at: number) {
   }
 }
 
+/** How a clip is framed, whenever its moves fall: a trim that times them again frames it the same. */
+const framedAs = (clip: Clip) => clip.kind === "media" && [clip.transform, clip.mask, clip.keyframes?.map(k => [k.transform, k.mask])];
+
 // Adds and property edits address clips by id. With fixed start times, sorting each touched
 // track once preserves the same stacking order at ties as sorting it after every operation.
 function clipBatch(tl: Timeline, ops: TimelineOp[]) {
@@ -410,7 +413,10 @@ function applyToDraft(tl: Timeline, op: TimelineOp, splitId = freshClipId, batch
       if (next.blendMode === null) delete next.blendMode;
       if (next.reverse === null) delete next.reverse;
       if (next.freezeFrame === null) delete next.freezeFrame;
+      if (next.shot === null) delete next.shot;
       const merged = Clip.parse(next);
+      // Framed some other way than the saved shot has it, the recording isn't that shot any more.
+      if (merged.shot?.recording && !("shot" in patch) && !sameJson(framedAs(found.track.clips[found.index]!), framedAs(merged))) delete merged.shot;
       found.track.clips[found.index] = merged;
       if (batch) batch.touched.add(found.track);
       else sortClips(found.track);

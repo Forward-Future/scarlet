@@ -2,6 +2,7 @@
 name: matt-talking-head
 description: "End-to-end edit for talking-head videos in Scarlet: a tight dialogue pass acting on recorded notes to the editor, automatic sponsor segue placement, dialogue sound optimization, framed screen demos, active-style B-roll and motion graphics, camera punch-ins, and stepped wipe transitions."
 category: Examples
+on-request: add-captions
 ---
 
 # Matt’s talking-head edit

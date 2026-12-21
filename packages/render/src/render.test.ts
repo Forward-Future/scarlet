@@ -1712,6 +1712,19 @@ describe("render", () => {
       }
     });
 
+    it("holds footage of a lower frame rate, slowed or not, to the last frame before its cut", async () => {
+      await runCapture(resolveFfmpeg(), [...common, "-f", "lavfi", "-i", "color=c=blue:s=64x64:r=25:d=4", "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", path.join(dir, "slow25.mp4")]);
+      const project = createProject("Rates", { width: 64, height: 64, fps: 60, aspect: "custom" });
+      project.media = [{ id: "slow", kind: "video", name: "slow", path: "slow25.mp4", duration: 4, fps: 25, width: 64, height: 64, hasAudio: false, hasAlpha: false }];
+      // Each take starts between two of its pictures, so it plays from the later one and has none left at its end.
+      for (const speed of [1, 0.5]) for (const from of [1.045, 1.851]) {
+        const timeline = edit(track([makeMediaClip("slow", from, from + 24 / 60 * speed, 0, { speed })]));
+        for (const range of [{ start: 0, end: 24 / 60 }, { start: 0, end: 13 / 60 }, { start: 13 / 60, end: 24 / 60 }]) {
+          expect([speed, from, range, centres(await pictures(project, timeline, range))]).toEqual([speed, from, range, "b".repeat(Math.round((range.end - range.start) * 60))]);
+        }
+      }
+    });
+
     it("ends a corner camera inset on the exact cut frame when returning to full-screen camera within FRAME_SLACK of a frame", async () => {
       // Screen capture (blue) + camera in corner (red, at project fps so unfilled) end together at `cut`,
       // and the returning full-screen camera (green) starts at `cut`. When `cut` falls within FRAME_SLACK (0..1 ms)

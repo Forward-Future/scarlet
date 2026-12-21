@@ -2,6 +2,7 @@
 name: even-levels
 description: Even out the sound so every voice sits at one steady level, nothing jumps out or drops away, and the finished video hits the loudness the platform expects.
 category: Sound
+read-before: compressor, loudnorm
 ---
 
 # Even out the levels

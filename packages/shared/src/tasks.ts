@@ -66,6 +66,7 @@ export const TaskKind = z.enum([
   "instruction_check", // verify spoken editing directions against the finished playback
   "watch_review_check", // verify issues spotted during edit watch-throughs were either fixed on head or surfaced in Needs review
   "layer_check", // say which parts of the video a request changes, so requests that change different ones run at once
+  "layout_check", // say where a finished edit should have something else on picture, by the editor's words, skills and style; started before a full edit's final review
   "hand_off", // do one kind of work for a request with the model the editor chose for it in Task models; started by its `hand_off` call, its edits join that request
   "batch_summary", // retired 2026-11-30: a run that titled a group of edits, which the edits column no longer groups. Kept so saved tasks still read.
   "broll_make", // retired 2026-11-21: a run beside a request that made one piece of B-roll. Every request has the shell and the web now. Kept so saved tasks still read.
@@ -108,10 +109,12 @@ export const CLOSING_LEFTOVERS_MOST = 80;
  */
 export const ClosingLeftover = z.object({
   id: z.string().min(1),
-  kind: z.enum(["repeat", "join", "readBack", "fragment", "shortPiece", "quietPhrase", "silence", "picture"]),
+  kind: z.enum(["repeat", "join", "readBack", "fragment", "shortPiece", "quietPhrase", "silence", "slip", "picture"]),
   start: z.number().finite().nonnegative(),
   end: z.number().finite().nonnegative(),
   what: z.string().min(1).max(400),
+  /** The pass kept it with its reason. The final review is shown it, and only what that review reports of it goes further. */
+  kept: z.literal(true).optional(),
 });
 export type ClosingLeftover = z.infer<typeof ClosingLeftover>;
 
@@ -225,6 +228,8 @@ export const Task = z.object({
           /** Viewer evidence and original success criterion, separate from the short card. */
           picture: z.string().max(1800).optional(),
           unverified: z.literal(true).optional(),
+          /** The editor's saved shot this stretch is laid from: its layout is their choice, so the fix is in what it shows. */
+          savedShot: z.string().optional(),
         })).min(1),
       }).optional(),
       /**
@@ -237,8 +242,9 @@ export const Task = z.object({
       /**
        * The passage a listen_check task hears, and what the request that asked wants to know of it: a recording in its own
        * seconds (`mediaId`), the edit as the viewer hears it in timeline seconds (`version`), or a Learn reference video.
+       * `verbatim` when it only writes down what is said, for the closing check (`HeardSlip`).
        */
-      listenCheck: z.object({ mediaId: Id.optional(), version: Id.optional(), learnSessionId: Id.optional(), learnVideoId: Id.optional(), from: Seconds, to: Seconds, voice: z.enum(["me", "other voices"]).optional(), question: z.string().min(1).max(2000) }).optional(),
+      listenCheck: z.object({ mediaId: Id.optional(), version: Id.optional(), learnSessionId: Id.optional(), learnVideoId: Id.optional(), from: Seconds, to: Seconds, voice: z.enum(["me", "other voices"]).optional(), question: z.string().min(1).max(2000), verbatim: z.literal(true).optional() }).optional(),
       /** What a listen_check watches instead, for a request whose model can't watch video: a recording's stretch, the edit's (`version`), or a Learn reference video. */
       watchCheck: z.object({ mediaId: Id.optional(), version: Id.optional(), learnSessionId: Id.optional(), learnVideoId: Id.optional(), from: Seconds, to: Seconds, slow: z.number().int().min(1).max(WATCH_SLOWEST).optional(), question: z.string().min(1).max(2000) }).optional(),
       /** What an image_generate helper produces for the request in `checksTaskId`. */
@@ -354,6 +360,10 @@ export const Task = z.object({
   }).optional(),
   /** The editor's model has finished, but these delegated edits are still saving against this request. */
   pendingHandOffs: z.object({ ids: z.array(Id).min(1), summary: z.string().optional(), promptSuggestion: PromptSuggestion.optional() }).optional(),
+  /** Those delegated edits have ended, and the editor's model hasn't heard it yet: its session carries on with that. */
+  endedHandOffs: z.array(Id).min(1).optional(),
+  /** This hand-off has ended, and the model that asked for it was told how. */
+  resultHeard: z.boolean().optional(),
   /** Change(s) produced. */
   changeIds: z.array(Id).default([]),
   /** Median running time of recent comparable completed requests, when available. */
@@ -615,6 +625,11 @@ export function isLayerCheck(task: Pick<Task, "kind">): boolean {
   return task.kind === "layer_check";
 }
 
+/** A run that says where a finished edit should have something else on picture (`LayoutFinding`). It edits nothing. */
+export function isLayoutCheck(task: Pick<Task, "kind">): boolean {
+  return task.kind === "layout_check";
+}
+
 /**
  * A run that does one kind of work for a request with the model the editor chose for it in Task models. It edits the
  * video, but as part of the request that handed it the work: its edits are that request's, so it stays out of the
@@ -640,26 +655,26 @@ export function isBatchSummary(task: Pick<Task, "kind">): boolean {
 
 /**
  * A run that stays out of the project's conversation and queue: one that edits no video (a skill edit, a learning
- * check, an area check, a listen check, an image generation helper, or a layer check), or a hand-off, whose edits are the request's that handed it the work.
+ * check, an area check, a listen check, an image generation helper, a layer check or a layout check), or a hand-off, whose edits are the request's that handed it the work.
  */
 export function isAsideTask(task: Pick<Task, "kind">): boolean {
-  return isSkillEdit(task) || isStyleGuideEdit(task) || isLearnFromVideo(task) || isLearningCheck(task) || isAreaCheck(task) || isListenCheck(task) || isImageGenerate(task) || isLayerCheck(task) || task.kind === "instruction_check" || task.kind === "watch_review_check" || isBatchSummary(task) || isBrollMake(task) || isHandOff(task);
+  return isSkillEdit(task) || isStyleGuideEdit(task) || isLearnFromVideo(task) || isLearningCheck(task) || isAreaCheck(task) || isListenCheck(task) || isImageGenerate(task) || isLayerCheck(task) || isLayoutCheck(task) || task.kind === "instruction_check" || task.kind === "watch_review_check" || isBatchSummary(task) || isBrollMake(task) || isHandOff(task);
 }
 
 /**
  * A run beside a request that the request waits on, and that saves nothing to the video of its own: a learning check,
- * an area check, a listen check, an image generation helper, a layer check, or a hand-off, whose edits join the request. A host runs these in slots of their own,
+ * an area check, a listen check, an image generation helper, a layer check, a layout check, or a hand-off, whose edits join the request. A host runs these in slots of their own,
  * so they never wait behind the requests they serve. A running edit waits on its area checks and its hand-offs, and
  * sharing its slots left it holding one while its checks queued for the rest (20 checks on 2 slots took 12 minutes,
  * 2026-11-20). A skill edit runs in them too: it edits no video and stays out of the queue, and in a request's slot a
  * rule the editor approved waited behind their edits before it began (90 s on 2026-12-03).
  */
 export function isSideCheck(task: Pick<Task, "kind">): boolean {
-  return isLearningCheck(task) || isAreaCheck(task) || isListenCheck(task) || isImageGenerate(task) || isLayerCheck(task) || task.kind === "instruction_check" || task.kind === "watch_review_check" || isHandOff(task) || isSkillEdit(task);
+  return isLearningCheck(task) || isAreaCheck(task) || isListenCheck(task) || isImageGenerate(task) || isLayerCheck(task) || isLayoutCheck(task) || task.kind === "instruction_check" || task.kind === "watch_review_check" || isHandOff(task) || isSkillEdit(task);
 }
 
 /** The kinds `isSideCheck` names, for the engine's claim query. */
-export const SIDE_CHECK_KINDS = ["learning_check", "area_check", "listen_check", "image_generate", "instruction_check", "watch_review_check", "layer_check", "hand_off", "skill_edit"] as const satisfies readonly TaskKind[];
+export const SIDE_CHECK_KINDS = ["learning_check", "area_check", "listen_check", "image_generate", "instruction_check", "watch_review_check", "layer_check", "layout_check", "hand_off", "skill_edit"] as const satisfies readonly TaskKind[];
 
 /**
  * Side checks a host runs at once per runtime, beside its `maxParallel` requests: twice as many, up to 12. Each looks at

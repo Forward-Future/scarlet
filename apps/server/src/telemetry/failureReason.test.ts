@@ -63,6 +63,7 @@ describe("a failed request's reason", () => {
     ["unexpected status 400 Bad Request: {\"error\":{\"message\":\"Your input exceeds the context window of this model.\",\"type\":\"invalid_request_error\"}}", "request_rejected"],
     ["unexpected status 422 Unprocessable Entity", "request_rejected"],
     ["Gemini session/prompt failed: [400] Request contains an invalid argument.", "request_rejected"],
+    ["agent executor error: generating and executing: resolving message[76] media: mediaresolve: request inline media budget exceeded: request media exceeds limit 25165824", "request_rejected"],
     ["stream disconnected before completion: error sending request for url (https://chatgpt.com/backend-api/codex/responses)", "network"],
     ["API Error: Connection error.", "network"],
     ["getaddrinfo ENOTFOUND api.anthropic.com", "network"],

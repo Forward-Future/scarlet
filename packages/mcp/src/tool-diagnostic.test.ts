@@ -75,13 +75,13 @@ it("logs a call whose arguments don't fit its tool and puts the refusal in the t
   const c = new Client({ name: "fixture", version: "0" });
   await c.connect(b);
   try {
-    // The SDK refuses a time given as words before timeline_at runs.
-    const wrong = await c.callTool({ name: "timeline_at", arguments: { time: "soon" } });
+    // The SDK refuses a call that leaves out what its tool needs before timeline_frame runs.
+    const wrong = await c.callTool({ name: "timeline_frame", arguments: { width: 640 } });
     expect(wrong.isError).toBe(true);
     const refusal = (wrong.content as Array<{ text: string }>)[0]!.text;
-    expect(refusal).toContain("timeline_at");
-    expect(diagnostics).toEqual([{ tool: "timeline_at", outcome: "failed", elapsedMs: expect.any(Number), evidenceMisses: 0, resultChars: refusal.length }]);
-    expect(events).toEqual([expect.objectContaining({ type: "log", text: refusal, data: { kind: "tool_refused", tool: "scarlet.timeline_at", error: true } })]);
+    expect(refusal).toContain("timeline_frame");
+    expect(diagnostics).toEqual([{ tool: "timeline_frame", outcome: "failed", elapsedMs: expect.any(Number), evidenceMisses: 0, resultChars: refusal.length }]);
+    expect(events).toEqual([expect.objectContaining({ type: "log", text: refusal, data: { kind: "tool_refused", tool: "scarlet.timeline_frame", error: true } })]);
     // A call that reaches its tool and fails there is reported once, by the tool.
     await c.callTool({ name: "timeline_at", arguments: {} });
     expect(diagnostics).toHaveLength(2);

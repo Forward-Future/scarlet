@@ -1,9 +1,9 @@
 import { describe, expect, it } from "vitest";
 import { emptyTimeline, makeMediaClip, makeTrack, type Timeline, type TimeRange, type TranscriptWord } from "@scarlet/timeline";
 import { fuzzySearchTranscript, normalizeTranscriptToken } from "@scarlet/shared";
-import { auditJoin, formatTimelineTranscript, heardOnlyVerbatim, newJoins, round, sourceRangeToTimeline, sourceToTimeline, timelineJoins, timelineWords, type Reading } from "./timeline-perception.js";
+import { auditJoin, formatTimelineTranscript, heardOnlyVerbatim, misplacedVerbatim, newJoins, round, sourceRangeToTimeline, sourceToTimeline, timelineJoins, timelineWords, type Reading, type TimelineWord } from "./timeline-perception.js";
 import { pictureEntranceReader } from "./picture-entrance.js";
-import { captionSourceClips, mapWordsThroughClip } from "./analysis.js";
+import { audibleMediaClips, captionSourceClips, captionWordMapper, mapWordsThroughClip } from "./analysis.js";
 import { levelProfile, pauseStats, retakeGroups } from "./media-profile.js";
 
 const words = (list: Array<[string, number, number, string?]>): TranscriptWord[] =>
@@ -75,6 +75,58 @@ describe("timeline perception", () => {
     expect(captionSourceClips(tl, () => true, "mic")).toEqual([ramp, reverse]);
   });
 
+  it("captions a named recording once where its picture plays beside its own sound", () => {
+    // The picture is a few frames ahead of the sound, to match the lips. Its words would come a few frames apart, twice.
+    const tl = emptyTimeline("p");
+    const picture = makeMediaClip("cam", 10, 14, 0, { volume: 0 }), sound = makeMediaClip("cam", 9.8, 13.8, 0);
+    const later = makeMediaClip("cam", 40, 42, 6, { volume: 0 });
+    tl.tracks[0]!.clips = [picture, later];
+    tl.tracks[1]!.clips = [sound];
+    expect(captionSourceClips(tl, () => true)).toEqual([sound]);
+    // A muted placement of its own is still captioned when the recording is named.
+    expect(captionSourceClips(tl, () => true, "cam")).toEqual([sound, later]);
+    tl.tracks[1]!.muted = true;
+    expect(captionSourceClips(tl, () => true, "cam")).toEqual([picture, sound, later]);
+  });
+
+  it("captions the rest of a named recording's muted picture where its own sound plays under only part of it", () => {
+    const captions = (picture: MediaClip[], sound: MediaClip[], speech: ReturnType<typeof words>) => {
+      const tl = emptyTimeline("p");
+      tl.tracks[0]!.clips = picture;
+      tl.tracks[1]!.clips = sound;
+      const map = captionWordMapper(speech, audibleMediaClips(tl).filter(c => c.mediaId === "cam"));
+      return captionSourceClips(tl, () => true, "cam").flatMap(map).sort((a, b) => a.start - b.start).map(w => [w.text, w.start]);
+    };
+    const silent = { volume: 0 };
+    // A minute of the picture, five seconds of its own sound two frames behind it.
+    const speech = words([["One", 1, 1.4], ["two", 4.8, 4.9], ["three", 5.2, 5.6], ["four", 50, 50.4]]);
+    expect(captions([makeMediaClip("cam", 0, 60, 0, silent)], [makeMediaClip("cam", 0, 5, 0.066)], speech))
+      .toEqual([["One", 1.066], ["two", 4.866], ["three", 5.2], ["four", 50]]);
+    // One clip split in two, and only the second part silenced: the parts meet to within a rounding error.
+    const at = 0.1 + 0.2, second = makeMediaClip("cam", 10, 12, 0.3, silent);
+    expect(captions([makeMediaClip("cam", 9.7, 9.7 + at, 0), second], [], words([["Yes", 9.75, 9.9], ["and", 10.2, 10.5]]))).toEqual([["Yes", 0.05], ["and", 0.5]]);
+    // The sound of one stretch runs on for 0.2 s under the next picture.
+    expect(captions([makeMediaClip("cam", 0, 10, 0, silent), makeMediaClip("cam", 20, 40, 10, silent)], [makeMediaClip("cam", 0, 10.2, 0)], words([["First", 1, 1.4], ["next", 20.05, 20.3], ["last", 39, 39.4]])))
+      .toEqual([["First", 1], ["next", 10.05], ["last", 29]]);
+  });
+
+  it("says which line of the transcript carries on the sentence before it", () => {
+    const said = (texts: string[], gaps: Record<number, number> = {}): TimelineWord[] => {
+      let at = 0;
+      return texts.map((text, index) => {
+        at += gaps[index] ?? 0;
+        const word = { start: at, end: at + 0.2, text, index, mediaId: "cam", source: { start: at, end: at + 0.2 } } as unknown as TimelineWord;
+        at += 0.25;
+        return word;
+      });
+    };
+    const lines = (words: TimelineWord[]) => formatTimelineTranscript(words, [], { detail: "lines", fps: 30 }).split("\n").filter(l => /^\d/.test(l)).map(l => l.replace(/^\S+ \S+ /, ""));
+    const long = Array.from({ length: 16 }, (_, i) => `w${i}`);
+    // Wrapped at 14 words, the sentence goes on; after its full stop, or a real pause, a new one starts.
+    expect(lines(said([...long.slice(0, 15), "w15.", "Next", "one."]))).toEqual([long.slice(0, 14).join(" "), "… w14 w15.", "Next one."]);
+    expect(lines(said(long, { 5: 1 }))).toEqual([long.slice(0, 5).join(" "), long.slice(5).join(" ")]);
+  });
+
   it("reads the edit's words in playback order with stable indices and marks each join", () => {
     const tl = cutTimeline();
     const mic = words([["So", .5, .7], ["today", .8, 1.1], ["we", 1.2, 1.3], ["uh", 4.5, 4.8], ["Today", 6.3, 6.6], ["we", 6.7, 6.8], ["build.", 6.9, 7.3]]);
@@ -126,6 +178,44 @@ describe("timeline perception", () => {
       ["tokens", 13.2, 13.5]]);
     expect(heardOnlyVerbatim(timelineWords(tl, new Map([["mic", respelled]])), timelineWords(tl, new Map([["mic", mic.slice(0, 6)]])),
       w => mic[w.index]!)).toEqual([]);
+    expect(misplacedVerbatim(said, heard, w => scan[w.index]!)).toEqual([]);
+  });
+
+  it("shows a line the transcript left out where it laid its next words over it, and when those are said", () => {
+    const tl = emptyTimeline("p");
+    tl.version = "v3";
+    // The first take is cut, and the transcript wrote the line only there: over the second it stretches the words that follow.
+    tl.tracks[1]!.clips = [makeMediaClip("mic", 0, 2, 0), makeMediaClip("mic", 10, 20, 2)];
+    const mic = words([["Apple", 0.2, 0.7], ["and", 0.8, 1], ["Oracle.", 1.1, 1.6], ["We", 3, 3.2], ["support", 3.3, 3.9], ["the", 4, 4.1], ["guidance", 4.2, 4.8], ["to", 5, 5.1], ["move", 5.2, 5.5], ["to", 5.6, 5.7],
+      ["algorithms", 10.1, 12.4], ["in", 12.4, 12.8], ["the", 12.8, 13.2], ["Institute", 13.4, 14.6], ["of", 14.6, 15.8], ["Standards.", 15.9, 16.6]]);
+    const scan = words([["Apple", 0.2, 0.7], ["and", 0.8, 1], ["Oracle.", 1.1, 1.6], ["We", 10.1, 10.3], ["support", 10.4, 10.9], ["the", 11, 11.1], ["guidance", 11.2, 11.8], ["to", 12, 12.1], ["move", 12.2, 12.5], ["to", 12.6, 12.7],
+      ["algorithms", 13.1, 13.8], ["in", 13.9, 14], ["the", 14.1, 14.2], ["Institute", 14.4, 15.2], ["of", 15.3, 15.5], ["Standards.", 15.9, 16.6]]);
+    const said = timelineWords(tl, new Map([["mic", mic]])), heard = timelineWords(tl, new Map([["mic", scan]]));
+    expect(heardOnlyVerbatim(said, heard, w => scan[w.index]!)).toEqual([]);
+    const found = misplacedVerbatim(said, heard, w => scan[w.index]!);
+    expect(found).toEqual([{ mediaId: "mic", start: 2.1, end: 4.7, source: { start: 10.1, end: 12.7 }, text: "We support the guidance to move to",
+      context: "Apple and Oracle. We support the guidance to move to algorithms in the Institute", next: { text: "algorithms in the", listed: 2.1, said: 5.1 } }]);
+    expect(formatTimelineTranscript(said, [], { detail: "lines", fps: 30, heard: found }).split("\n")).toEqual([
+      "mediaId mic",
+      "0.20 #0 Apple and Oracle.",
+      "  + heard 2.10-4.70 mic 10.10-12.70, not in the transcript: “We support the guidance to move to” in “Apple and Oracle. We support the guidance to move to algorithms in the Institute”. “algorithms in the” is said after it, from 5.10, not at 2.10",
+      "2.10 #10 algorithms in the Institute of Standards.",
+    ]);
+    // Words made up over a silence stand far from the ones said next, whatever the transcript has there.
+    const quiet = words([...scan.slice(0, 3), ...scan.slice(10)].map(w => [w.text, w.start, w.end] as [string, number, number])
+      .toSpliced(3, 0, ["Thank", 10.1, 10.4], ["you.", 10.4, 10.6], ["Thank", 10.8, 11], ["you.", 11, 11.2]));
+    expect(misplacedVerbatim(said, timelineWords(tl, new Map([["mic", quiet]])), w => quiet[w.index]!)).toEqual([]);
+  });
+
+  it("takes a line said twice and written once for a repeat, where only the scan misread its first word", () => {
+    const tl = emptyTimeline("p");
+    tl.version = "v4";
+    tl.tracks[1]!.clips = [makeMediaClip("mic", 0, 8, 0)];
+    const mic = words([["It", 1.6, 1.8], ["closes", 2, 2.3], ["the", 2.4, 2.5], ["export", 2.6, 2.9], ["window", 3, 3.4], ["and", 6.6, 6.8]]);
+    const scan = words([["It", 1.6, 1.8], ["close", 2, 2.3], ["the", 2.4, 2.5], ["export", 2.6, 2.9], ["window", 3, 3.4], ["closes", 5, 5.3], ["the", 5.4, 5.5], ["export", 5.6, 5.9], ["window", 6, 6.4], ["and", 6.6, 6.8]]);
+    const said = timelineWords(tl, new Map([["mic", mic]])), heard = timelineWords(tl, new Map([["mic", scan]]));
+    expect(misplacedVerbatim(said, heard, w => scan[w.index]!)).toEqual([]);
+    expect(heardOnlyVerbatim(said, heard, w => scan[w.index]!).map(f => [f.text, f.start])).toEqual([["closes the export window", 5]]);
   });
 });
 

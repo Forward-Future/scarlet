@@ -91,7 +91,16 @@ enum Step {
     SetEffort,
     Prompt,
     Done,
+    /// The session opened without Scarlet's tools.
+    Tools,
 }
+
+/// agy gives a session's tools 5 seconds to start. Past that it opens the session without them and says nothing, and the
+/// model has none for its whole turn, even when they come up a moment later (agy 1.5.31, 2026-12-15). On a busy Mac a
+/// visual pass answered that Scarlet's tools weren't available and ended as if it had finished. So a session that opened
+/// without them is closed before anything is asked of the model, and started again this many times in all.
+const TOOL_STARTS: u32 = 3;
+const NO_TOOLS: &str = "Scarlet's tools took too long to start, so Gemini had nothing to edit with. A very busy computer can cause this. Try again.";
 
 impl Step {
     fn label(self) -> &'static str {
@@ -103,6 +112,7 @@ impl Step {
             Step::SetEffort => "set_effort",
             Step::Prompt => "prompt",
             Step::Done => "done",
+            Step::Tools => "tools",
         }
     }
 }
@@ -184,6 +194,12 @@ struct AcpSession {
     /// (`cwd`), where it may also write. None for a side check: Scarlet's tools only.
     read_roots: Option<Vec<String>>,
     carry_ons: u32,
+    /// The file Scarlet's tools put down once agy has asked for them.
+    ready_file: Option<PathBuf>,
+    /// The last start asks the model anyway: an agy that starts the tools later than this one still gets to work.
+    last_start: bool,
+    /// The session opened without Scarlet's tools, and the model hasn't used one since.
+    tools_missing: bool,
     config_options: Vec<Value>,
     has_legacy_models: bool,
     st: GeminiState,
@@ -397,6 +413,9 @@ impl AcpSession {
                     if !allow {
                         self.refused.push(permission_tool(params));
                     }
+                    if is_scarlet_mcp_permission(params) {
+                        self.tools_missing = false;
+                    }
                     self.send(json!({
                         "id": id,
                         "result": { "outcome": permission_outcome(params, allow) }
@@ -507,6 +526,12 @@ impl AcpSession {
                 self.preserve_sign_in();
                 self.startup_gate.take();
                 self.st.session_id = Some(session_id.clone());
+                self.tools_missing = self.ready_file.as_ref().is_some_and(|file| !file.exists());
+                if self.tools_missing && !self.last_start {
+                    self.startup_failure = Some(StartupFailure { step: Step::Tools, code: None, detail: NO_TOOLS.into() });
+                    self.stop_session();
+                    return true;
+                }
                 self.transcript.open(&self.env, self.gemini_dir.as_deref(), &session_id, self.resume_session.is_some());
                 self.config_options = parse_config_options(result);
                 let legacy_models = result.get("models").filter(|v| v.is_object());
@@ -598,6 +623,10 @@ impl AcpSession {
                     self.fail_session(error);
                     return true;
                 }
+                if self.tools_missing {
+                    self.fail_session(NO_TOOLS);
+                    return true;
+                }
                 if matches!(stop_reason, "end_turn" | "max_tokens" | "stop_sequence") {
                     self.st.completed = true;
                     let summary = self.st.last_message.clone().unwrap_or_else(|| "done".to_string());
@@ -612,7 +641,7 @@ impl AcpSession {
                 self.fail_session(format!("Gemini ended with stopReason {stop_reason}"));
                 return true;
             }
-            Step::Done => {}
+            Step::Done | Step::Tools => {}
         }
         false
     }
@@ -729,7 +758,7 @@ struct AttemptOutcome {
     logs_before: LogSnapshot,
 }
 
-async fn run_gemini_attempt(opts: &RunOptions, bin: &str, gemini_dir: Option<&Path>, start_limit: Duration) -> AttemptOutcome {
+async fn run_gemini_attempt(opts: &RunOptions, bin: &str, gemini_dir: Option<&Path>, start_limit: Duration, last_start: bool) -> AttemptOutcome {
     let startup_gate = tokio::select! {
         biased;
         _ = opts.cancel.cancelled() => {
@@ -761,8 +790,15 @@ async fn run_gemini_attempt(opts: &RunOptions, bin: &str, gemini_dir: Option<&Pa
     let has_api_key = has_api_key("gemini", &opts.env);
 
     let mut mcp = opts.mcp.clone();
+    // Each start's own: the tools of one that was stopped can come up late, and take up the file as they go.
+    let ready_file = gemini_dir
+        .filter(|_| mcp.says_ready)
+        .map(|dir| dir.join(format!("scarlet-tools-ready-{}", uuid::Uuid::new_v4())));
     if let Some(dir) = gemini_dir {
         mcp.env.insert("SCARLET_GEMINI_DIR".into(), dir.to_string_lossy().into_owned());
+    }
+    if let Some(ref file) = ready_file {
+        mcp.env.insert("SCARLET_READY_FILE".into(), file.to_string_lossy().into_owned());
     }
     let read_roots = opts.workspace.as_ref().map(|ws| {
         let mut dirs: Vec<String> = ws.read_dirs.iter().map(|d| d.to_string_lossy().into_owned()).collect();
@@ -796,6 +832,9 @@ async fn run_gemini_attempt(opts: &RunOptions, bin: &str, gemini_dir: Option<&Pa
         refused: Vec::new(),
         read_roots,
         carry_ons: 0,
+        ready_file,
+        last_start,
+        tools_missing: false,
         config_options: Vec::new(),
         has_legacy_models: false,
         st: GeminiState::default(),
@@ -950,6 +989,13 @@ async fn run_gemini_with(mut opts: RunOptions, policy: StartupRetryPolicy) -> Ru
         Ok(b) => b,
         Err(e) => return RunResult::failed(format!("{e:#}")),
     };
+    // agy lets its sandboxed shell write to the temporary folder and nowhere else, whichever folder the session is on or
+    // adds: a model that cropped a picture for a card was refused in every edit (agy 1.5.31, macOS, 2026-12-15). So the
+    // temporary folder is the one the task's files go in.
+    #[cfg(not(windows))]
+    if opts.workspace.is_some() {
+        opts.env.insert("TMPDIR".into(), opts.cwd.join("artifacts").to_string_lossy().into_owned());
+    }
     let gemini_dir = gemini_dir(&opts.cwd);
     let gemini_dir = match crate::config::private_directory(&gemini_dir) {
         Ok(()) => Some(gemini_dir),
@@ -967,7 +1013,14 @@ async fn run_gemini_with(mut opts: RunOptions, policy: StartupRetryPolicy) -> Ru
     let mut notified_waiting = false;
 
     for attempt in 0..=policy.max_retries {
-        let mut attempt_out = run_gemini_attempt(&opts, &bin, gemini_dir.as_deref(), policy.start_limit).await;
+        let mut attempt_out = run_gemini_attempt(&opts, &bin, gemini_dir.as_deref(), policy.start_limit, false).await;
+        let mut start = 1;
+        while attempt_out.startup_failure.as_ref().is_some_and(|f| f.step == Step::Tools) {
+            start += 1;
+            log::warn!("agy opened its session without Scarlet's tools; starting it again ({start} of {TOOL_STARTS})");
+            (opts.on_event)(RunnerEvent::new("log", "Scarlet's tools weren't up when Gemini started, so it starts again."));
+            attempt_out = run_gemini_attempt(&opts, &bin, gemini_dir.as_deref(), policy.start_limit, start >= TOOL_STARTS).await;
+        }
         let Some(failure) = attempt_out.startup_failure else {
             return attempt_out.result;
         };

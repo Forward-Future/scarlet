@@ -48,7 +48,7 @@ export interface DialogueCutsAdjustments {
   droppedFromReview?: Array<{ changeId: string; version: string; start: number; end: number; why: string }>;
   /** Cuts that took the place of a staged cut held for its join, with other edges, and applied only because the model sent unsureJoins cut. */
   replacedHeldCuts?: Array<{ asked: TimeRange; staged: TimeRange; why: string }>;
-  /** Cuts whose edges Scarlet moved a few frames to meet a cut or a join beside them, so no flash of footage plays between. */
+  /** Cuts whose edges Scarlet moved a few frames: to meet a cut or a join beside them, so no flash of footage plays between, or off a word at the edge of a pause trim. */
   slivers?: Array<{ asked: TimeRange; saved: TimeRange; why: string }>;
   /** Staged cuts Scarlet checked and settled as cuts, never asked about, that went into the video with this save. */
   settledApplied?: { cuts: number; why: string };
@@ -91,6 +91,7 @@ function whyConfidentCutsWait(ctx: Ctx, sourceTask: Task | null | undefined, bra
   return undefined;
 }
 
+const WHOLE_TIMELINE = "These ranges remove the whole timeline. Retain some footage.";
 /** Refuse a plan whose ranges can't be cut from a timeline of `duration` seconds. */
 function assertCutRanges(cuts: readonly TimeRange[], duration: number): void {
   const sorted = [...cuts].sort((a, b) => a.start - b.start);
@@ -101,13 +102,13 @@ function assertCutRanges(cuts: readonly TimeRange[], duration: number): void {
   if (empty) throw badRequest("invalid_cuts", `The range ${span(empty)} is empty. Give each range an end after its start.`);
   if (past) throw badRequest("invalid_cuts", `The range ${span(past)} runs past the end of the timeline at ${duration.toFixed(2)} s.`);
   if (second > 0) throw badRequest("invalid_cuts", `The ranges ${span(sorted[second - 1]!)} and ${span(sorted[second]!)} overlap. End the first where the second starts, or merge them.`);
-  if (sorted.reduce((n, c) => n + c.end - c.start, 0) >= duration - 1e-7) throw badRequest("invalid_cuts", "These ranges remove the whole timeline. Retain some footage.");
+  if (sorted.reduce((n, c) => n + c.end - c.start, 0) >= duration - 1e-7) throw badRequest("invalid_cuts", WHOLE_TIMELINE);
 }
 
 /** Check the version being saved, after any rebase. A word belongs to the range containing its midpoint,
  * as it does in the planner. Use only real word timings, never estimates made from an entire segment. */
 function pauseWords(ctx: Ctx, projectId: string, tl: Timeline, pauses: TimeRange[], margin: number) {
-  if (!pauses.length) return () => undefined;
+  if (!pauses.length) return () => [];
   const range = { start: pauses[0]!.start - margin, end: pauses.at(-1)!.end + margin };
   const mediaIds = new Set(audibleMediaClips(tl).filter(c => c.timelineIn < range.end && clipEnd(c) > range.start).map(c => c.mediaId));
   const transcripts = new Map([...mediaIds].flatMap(id => {
@@ -118,10 +119,36 @@ function pauseWords(ctx: Ctx, projectId: string, tl: Timeline, pauses: TimeRange
   }));
   const words = timelineWords(tl, transcripts, range).filter(w => w.text);
   const within = wordsByMidpoint(words);
-  return (start: number, end: number) => {
-    const first = within(start, end)[0];
-    return first === undefined ? undefined : words[first];
-  };
+  return (start: number, end: number) => within(start, end).map(i => words[i]!);
+}
+
+/** A word reaching no further than this into a pause trim, in seconds, is beside its quiet and not in it. */
+const WORD_AT_EDGE = 0.15;
+
+/**
+ * A pause trim clear of the words at its edges, with what each edge moved for; undefined when a word is in the middle
+ * of its quiet, or nothing is left to trim. An aligner can squeeze the words said after a long silence against the end
+ * of the line before it: a word 43 ms into 6.7 s of silence had the trim turned away in each of four edits of one
+ * recording (2026-12-15).
+ */
+function clearOfWords(pause: TimeRange, wordsIn: ReturnType<typeof pauseWords>, fps: number): { range: TimeRange; why: string[] } | undefined {
+  const inside = wordsIn(pause.start, pause.end), said = { start: [] as string[], end: [] as string[] };
+  if (!inside.length) return { range: pause, why: [] }; // However short: only a word can have it turned away.
+  let { start, end } = pause;
+  while (inside.length && inside[0]!.end - pause.start <= WORD_AT_EDGE) {
+    start = Math.max(start, inside[0]!.end);
+    said.start.push(inside.shift()!.text.trim());
+  }
+  while (inside.length && pause.end - inside.at(-1)!.start <= WORD_AT_EDGE) {
+    end = Math.min(end, inside.at(-1)!.start);
+    said.end.unshift(inside.pop()!.text.trim());
+  }
+  if (inside.length) return undefined;
+  const range = { start: start === pause.start ? start : Math.ceil(start * fps - 1e-6) / fps, end: end === pause.end ? end : Math.floor(end * fps + 1e-6) / fps };
+  if (range.end - range.start < 2 / fps) return undefined;
+  const why = (["start", "end"] as const).flatMap(edge => said[edge].length
+    ? [`Its ${edge} moved ${Math.round(Math.abs(range[edge] - pause[edge]) * 1000)} ms ${edge === "start" ? "later" : "earlier"} so “${said[edge].join(" ")}” stays.`] : []);
+  return { range, why };
 }
 
 /** A cut of a plan as it goes onto the frame grid. */
@@ -150,7 +177,8 @@ function onWholeFrames<C extends FrameCut>(planned: C[], fps: number, duration: 
     if (before && c.start > before.end && c.start - before.end < 1 / fps) gaps.push({ start: before.end, end: c.start });
     if (after && c.end < after.start && after.start - c.end < 1 / fps) gaps.push({ start: c.end, end: after.start });
     const { start, end } = frameAlignedRemoval(c, fps, scope, gaps);
-    return { ...c, start, end: Math.min(end, duration) };
+    // The end of an edit need not be on a frame. A cut to it takes all of it.
+    return { ...c, start, end: Math.abs(duration - c.end) <= 1e-3 ? duration : Math.min(end, duration) };
   });
   // Two cuts that met at one instant still meet. Rounded inward each, they would leave a frame of footage between
   // them that nobody decided to keep, so their shared edge goes to the nearest frame instead.
@@ -530,14 +558,11 @@ function saveDialogueCuts(ctx: Ctx, user: User, projectId: string, body: Dialogu
     const onFrames = aligned.onFrames;
     const pauses = cuts.filter(c => c.submitted && c.kind === "pause");
     const sliver = cutSliverLimit(fps);
-    const wordIn = pauseWords(ctx, projectId, headTimeline, pauses, sliver);
-    for (const pause of pauses) {
-      const word = wordIn(pause.start, pause.end);
-      if (word) throw badRequest("invalid_cuts", `The pause at ${pause.start.toFixed(2)}–${pause.end.toFixed(2)} s would remove “${word.text}” at ${word.start} s. Trim only the quiet.`);
-    }
+    const wordsIn = pauseWords(ctx, projectId, headTimeline, pauses, sliver);
+    const wordIn = (start: number, end: number) => wordsIn(start, end)[0];
     // Close any 1–3 frame slivers between adjacent cuts (including newly submitted cuts beside carried cuts)
     // and between submitted cuts and existing joins on the target version, without crossing scope, kept footage,
-    // or merging protected review slots.
+    // or merging protected review slots. The video's own start and end are met where the words there are known: in the plan.
     const boundedRebase = !!toHead && (!!body.range || kept.length > 0);
     // Each such move goes back to the model with why (`slivers`), as putting cuts on frames does (`onFrames`).
     const unwidened = cuts.map(({ start, end }) => ({ start, end }));
@@ -545,6 +570,17 @@ function saveDialogueCuts(ctx: Ctx, user: User, projectId: string, body: Dialogu
     const because = (i: number, why: string) => widenedWhy.set(i, [...(widenedWhy.get(i) ?? []), why]);
     const ms = (seconds: number) => `${Math.round(seconds * 1000)} ms`;
     const at = (r: TimeRange) => `${r.start.toFixed(2)}–${r.end.toFixed(2)} s`;
+    // A pause trim takes no word: one at its edge stays and the rest of the quiet goes.
+    cuts = cuts.map((c, i) => {
+      if (!c.submitted || c.kind !== "pause") return c;
+      const clear = clearOfWords(c, wordsIn, fps);
+      if (!clear) {
+        const word = wordIn(c.start, c.end)!;
+        throw badRequest("invalid_cuts", `The pause at ${at(c)} would remove “${word.text}” at ${word.start} s. Trim only the quiet.`);
+      }
+      for (const why of clear.why) because(i, why);
+      return { ...c, ...clear.range };
+    });
     if (cuts.length && !boundedRebase) {
       const isApplied = (c: Planned) => requested && !c.review;
       const scopeMin = body.range ? body.range.start : 0;
@@ -642,6 +678,8 @@ function saveDialogueCuts(ctx: Ctx, user: User, projectId: string, body: Dialogu
         }
       }
     }
+    // Edges that moved outward, or a staged cut settled as one that goes in with these, can leave nothing where what was asked for left something.
+    if (cuts.reduce((n, c) => n + (c.submitted || c.settled ? c.end - c.start : 0), 0) >= duration - 1e-7) throw badRequest("invalid_cuts", WHOLE_TIMELINE);
     const slivers = [...widenedWhy].flatMap(([i, why]) => {
       const c = cuts[i]!, was = unwidened[i]!;
       if (Math.abs(c.start - was.start) < 1e-6 && Math.abs(c.end - was.end) < 1e-6) return [];

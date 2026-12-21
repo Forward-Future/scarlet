@@ -148,7 +148,7 @@ export function clipOver(clip: Clip, { start, end }: TimeRange): Clip {
 }
 
 /** What a clip shows. Its effects are merged apart from the rest of it. */
-const seen = (clip: Clip) => Object.fromEntries(Object.entries(clip).filter(([key]) => !["id", "label", "effects", ...SOUND].includes(key)));
+const seen = (clip: Clip) => Object.fromEntries(Object.entries(clip).filter(([key]) => !["id", "label", "shot", "effects", ...SOUND].includes(key)));
 
 /** The clips on each track of a version, by when they play. */
 type Playing = Map<string, (from: number, to: number) => Clip[]>;

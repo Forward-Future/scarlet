@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { expect, it } from "vitest";
 import { hasDrawtext, probeMedia, resolveFfmpeg, runCapture, watchClip } from "./index.js";
 
-it("makes a small MP4 of a window for a model to watch: 360 high, five frames a second, with its sound in mono", async () => {
+it("makes a small MP4 of a window for a model to watch: 360 high, two frames for each picture it takes, with its sound in mono", async () => {
   const dir = await mkdtemp(join(tmpdir(), "scarlet-watch-clip-"));
   try {
     const source = join(dir, "camera.mp4");
@@ -15,8 +15,13 @@ it("makes a small MP4 of a window for a model to watch: 360 high, five frames a 
     const clip = join(dir, "clip.mp4");
     await writeFile(clip, mp4);
     const meta = await probeMedia(clip);
-    expect(meta).toMatchObject({ width: 640, height: 360, fps: 5, hasAudio: true });
+    expect(meta).toMatchObject({ width: 640, height: 360, fps: 2, hasAudio: true });
     expect(meta.duration).toBeCloseTo(3, 1);
+    // Where there is room for less, half the frames and plainer sound.
+    const lighter = await watchClip(source, { start: 2, end: 5 }, { origin: 2, clock: "source", mostBytes: 15_000, tempDir: dir });
+    await writeFile(clip, lighter.mp4);
+    expect(await probeMedia(clip)).toMatchObject({ width: 640, height: 360, fps: 1, hasAudio: true, duration: expect.closeTo(3, 1) });
+    expect(lighter.mp4.length).toBeLessThan(mp4.length * 0.6);
     // A recording without sound makes a silent clip.
     const silent = await watchClip(source, { start: 0, end: 2 }, { origin: 0, clock: "source", audio: false, tempDir: dir });
     await writeFile(clip, silent.mp4);

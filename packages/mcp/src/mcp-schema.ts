@@ -78,27 +78,6 @@ export function unreadFields(given: unknown, read: unknown, path = ""): string[]
   return [...new Set(fields)];
 }
 
-/**
- * The SDK drops an argument its tool has no parameter for without a word, and the call runs as if it had not been given.
- * Eight of sixteen edits of one recording asked dialogue_check_repeats for pauses with another tool's `pausesFrom`; it
- * listed only the silences its default does, and an edit that kept 129 pauses read as clean (2026-12-17). The call still
- * runs, and its result says what went unread and, for the tool's own parameters, what it takes.
- */
-export function sayUnreadArguments(server: McpServer, parametersOf: (name: string) => z.AnyZodObject | undefined) {
-  aroundCalls(server, "arguments a tool has no parameter for go unmentioned", async (called, request, extra) => {
-    const result = await called(request, extra);
-    const { name, arguments: args } = request.params;
-    const parameters = parametersOf(name);
-    const read = await parameters?.safeParseAsync(args ?? {});
-    if (!parameters || !read) return result;
-    // A call refused for its arguments was read no further than its parameters' names.
-    const unread = read.success ? unreadFields(args, read.data) : Object.keys(args ?? {}).filter(key => !(key in parameters.shape));
-    if (!unread.length) return result;
-    const takes = unread.some(field => !/[.[]/.test(field)) ? ` It takes ${Object.keys(parameters.shape).join(", ") || "none"}.` : "";
-    return { ...result, content: [...result.content, { type: "text", text: `Not used, since ${name} has no such parameter: ${unread.join(", ")}.${takes}` }] };
-  });
-}
-
 /** The includeAudio flag exists only for a model that can hear; the type always carries it so handlers stay simple. */
 export type AudioShape = { includeAudio: z.ZodDefault<z.ZodBoolean> };
 export const createAudioOption = (hearing: boolean, defaultValue = false) => (description: string) =>
@@ -139,7 +118,7 @@ export const clipEditsInput = z.array(timelineEdit.extend({
 export function makeIntentInput(hasTaskId: boolean) {
   const intent = z.enum(["requested", "suggestion", "alternative"]);
   return (hasTaskId ? intent : intent.optional()).describe(
-    "requested only for edits the editor asked you to make; suggestion for extra ideas or previews; alternative for each option offered. Omitted, the edit waits in review.",
+    `requested only for edits the editor asked you to make; suggestion for extra ideas or previews; alternative for each option offered.${hasTaskId ? "" : " Omitted, the edit waits in review."}`,
   );
 }
 
@@ -151,7 +130,8 @@ export const WordRef = {
 
 export const PauseRef = {
   afterWord: z.number().int().nonnegative().optional().describe("Pause reference, with mediaId: the index of the word the pause follows. Scarlet trims the pause to the next word within the measured quiet."),
-  leave: z.number().finite().min(0.05).max(10).optional().describe(`Seconds of pause the join plays, word to word; yours to judge by the delivery and the skill's pace. Required with afterWord. With fromWord/toWord, omitted: pace's after and before (${PAUSE_BEAT} s by default). With start/end: an edge in the quiet beside a kept word plays this pause, or pace's if omitted; one on sound stays. Give it where that quiet matters: a result appearing.`),
+  // None at all reads as the least a join plays: refused, a batch whose first cut opened the video on its first word was sent again (2026-12-15).
+  leave: z.number().finite().min(0).max(10).transform(seconds => Math.max(0.05, seconds)).optional().describe(`Seconds of pause the join plays, word to word; yours to judge by the delivery and the skill's pace. Under 0.05 plays as 0.05. Required with afterWord. With fromWord/toWord, omitted: pace's after and before (${PAUSE_BEAT} s by default). With start/end: an edge in the quiet beside a kept word plays this pause, or pace's if omitted; one on sound stays. Give it where that quiet matters: a result appearing.`),
   voiceIn: z.number().finite().min(LEAST_VOICE_IN).max(2).optional().describe(`Seconds of quiet from the cut to the next word (with a word or pause reference, or start/end); the rest of the pause plays before the cut. pace's before when omitted (${AIR_BEFORE_SPEECH} s by default); 0 cuts on the word's first sound. A voice takes about 0.04 s more to reach speaking level, so 0.03 plays as about two frames. Yours to judge at each cut.`),
 };
 

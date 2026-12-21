@@ -10,12 +10,14 @@ import { measureQuietKeptWords } from "./quiet-kept-word.js";
 export class KeepsNeedRevision extends Error {
   constructor(readonly issues: string[], readonly ranges: Array<{ start: number; end: number; label?: string }>,
     /** Whether the ranges make a timeline: each starts before it ends, inside the recording. */
-    readonly buildable: boolean, readonly advice: string) {
-    super(`First cut needs revision:\n${issues.join("\n")}\n${advice}`);
+    readonly buildable: boolean, readonly advice = "",
+    /** Edges nothing placed (`3.end`), standing at their word's own time so the rest can be measured. What they play says nothing. */
+    readonly unplaced: ReadonlySet<string> = new Set()) {
+    super(["First cut needs revision:", ...issues, ...(advice ? [advice] : [])].join("\n"));
   }
 }
 
-interface FirstCutKeep {
+export interface FirstCutKeep {
   start?: number;
   end?: number;
   fromWord?: number;
@@ -28,7 +30,7 @@ interface FirstCutKeep {
 export async function firstCutRanges(keep: FirstCutKeep[], projectId: string, audio: MediaAsset, sources: DialoguePlanSources, leave?: number) {
   const pause = leave ?? (sources.pace ?? DEFAULT_PACE).after + (sources.pace ?? DEFAULT_PACE).before;
   const rows = keep.map(r => ({ ...r }));
-  const indexed = rows.some(r => r.fromWord !== undefined);
+  const indexed = rows.some(r => r.fromWord !== undefined || r.toWord !== undefined);
   const evidence: string[] = [];
   const ranges = () => rows.map(r => ({ start: r.start!, end: r.end!, label: r.label }));
   if (!indexed) return { ranges: ranges(), evidence };
@@ -40,6 +42,19 @@ export async function firstCutRanges(keep: FirstCutKeep[], projectId: string, au
   if (!ref?.length) throw new Error(`No transcript words for ${audio.id}. Use source seconds.`);
   sources.sameWordsAsRead?.(audio.id, ref);
   let furthest = 0;
+  // One end in seconds and the other by its word says which words play: those whose middles lie between the two.
+  for (const [i, r] of rows.entries()) {
+    if (r.fromWord === undefined && r.toWord !== undefined) {
+      const first = ref.findIndex(w => (w.start + w.end) / 2 >= r.start!);
+      if (first < 0 || first > r.toWord) throw new Error(`keep[${i}] starts at ${r.start} s, after word #${r.toWord} of ${audio.id} is said.`);
+      r.fromWord = first;
+    } else if (r.toWord === undefined && r.fromWord !== undefined) {
+      const last = ref.findLastIndex(w => (w.start + w.end) / 2 < r.end!);
+      if (last < r.fromWord) throw new Error(`keep[${i}] ends at ${r.end} s, before word #${r.fromWord} of ${audio.id} is said.`);
+      r.toWord = last;
+    } else continue;
+    evidence.push(`keep[${i}] plays #${r.fromWord}–#${r.toWord}.`);
+  }
   for (const [i, r] of rows.entries()) {
     if (r.fromWord === undefined) continue;
     if (r.toWord! < r.fromWord || r.toWord! >= ref.length)
@@ -111,7 +126,13 @@ export async function firstCutRanges(keep: FirstCutKeep[], projectId: string, au
       continuous(err.message);
     }
   }
-  if (issues.length) throw new Error(`First cut needs revision:\n${issues.join("\n")}`);
+  // An edge left unplaced stands at its word's own time, so the keeps around it are still read and every problem comes
+  // back at once: 121 keeps were sent four times over, each answer naming what the one before had held back (2026-12-19).
+  const unplaced = new Set<string>();
+  for (const [i, r] of rows.entries()) {
+    if (r.start === undefined) { unplaced.add(`${i}.start`); r.start = Math.min(words[r.fromWord!]!.start, r.end ?? Infinity); }
+    if (r.end === undefined) { unplaced.add(`${i}.end`); r.end = Math.max(words[r.toWord!]!.end, r.start); }
+  }
   const placed = ranges();
   // Every keep that doesn't play exactly its words is listed in one answer. Listed one at a time, with the edges in
   // sound only after them, a pass's first cut of 70 keeps was refused ten times in a row (2026-11-30).
@@ -122,6 +143,7 @@ export async function firstCutRanges(keep: FirstCutKeep[], projectId: string, au
     if (r.fromWord === undefined) continue;
     const { start, end } = placed[i]!;
     const invalid = start < 0 || end <= start || end > duration;
+    if (unplaced.has(`${i}.start`) || unplaced.has(`${i}.end`)) { if (invalid) buildable = false; inexact.add(i); continue; }
     if (invalid || midpoint.some((t, n) => (t >= start && t < end) !== (n >= r.fromWord! && n <= r.toWord!))) {
       if (invalid) buildable = false;
       inexact.add(i);
@@ -136,9 +158,9 @@ export async function firstCutRanges(keep: FirstCutKeep[], projectId: string, au
     return [{ mediaId: audio.id, start: r.start, end: r.end }];
   });
   const conflicts = await measureQuietKeptWords(isolated, sources);
-  if (unplayed.length || conflicts.length) throw new KeepsNeedRevision([...unplayed, ...conflicts.map(c => c.reason)], placed, buildable,
+  if (issues.length || unplayed.length || conflicts.length) throw new KeepsNeedRevision([...issues, ...unplayed, ...conflicts.map(c => c.reason)], placed, buildable,
     [unplayed.length && "Inspect the source and correct each one's handles or word range.",
-      conflicts.length && "Use corrected source handles, or a seconds-only keep for an intentional hold."].filter(Boolean).join(" "));
+      conflicts.length && "Use corrected source handles, or a seconds-only keep for an intentional hold."].filter(Boolean).join(" "), unplaced);
   evidence.unshift(`Resolved ${rows.filter(r => r.fromWord !== undefined).length} indexed keep(s) against ${audio.id}.`);
   return { ranges: placed, evidence };
 }

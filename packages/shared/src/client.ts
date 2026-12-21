@@ -15,7 +15,7 @@ import { ThreadEditReads, type ThreadEdits } from "./threadEditLists.js";
 import type { EditRef } from "./threadEdits.js";
 import type { StorageCleanup, StorageResponse } from "./storage.js";
 import type { LibraryMediaResponse, VideoFoldersResponse } from "./libraryMedia.js";
-import type { AcousticWordsRequest, EditAudioRequest, EditAudioResult, DialogueRangeRequest, DialogueScanRequest, DialogueWindowRequest, DialogueDetections, SourceAudioRequest, WatchClipRequest, WatchClipResult, SoundPictureRequest, SoundPictureLayout, SheetRequest, PictureInspectionRequest, TimelinePicturesRequest, TimelineEdgesRequest, TimelineEdgesResult, InspectionReviewRequest, InspectionResult, PictureActivityRequest, PictureActivityWindow, RepeatAuditRequest, RepeatAuditResult } from "./inspection.js";
+import type { AcousticWordsRequest, EditAudioRequest, EditAudioResult, DialogueRangeRequest, DialogueScanRequest, DialogueWindowRequest, DialogueDetections, SourceAudioRequest, WatchClipRequest, WatchClipResult, SoundPictureRequest, SoundPictureLayout, SheetRequest, PictureInspectionRequest, TimelinePicturesRequest, TimelineTextRequest, TimelineTextResult, TimelineEdgesRequest, TimelineEdgesResult, InspectionReviewRequest, InspectionResult, PictureActivityRequest, PictureActivityWindow, RepeatAuditRequest, RepeatAuditResult } from "./inspection.js";
 import type { AudioTrackSelection, Author, Change, CutAssessment, CutReview, DialogueVoiceRoles, MediaAsset, Note, Project, ProjectSettings, Timeline, TimelineDiff, TimeRange, Transcript, TranscriptWord, TransitionPackMode } from "@scarlet/timeline";
 import type { EditActionRequest, EditActionResponse, WorkspaceEditSection, WorkspaceStateResponse } from "./workspaceState.js";
 import type { TransitionPack } from "./transitions.js";
@@ -30,6 +30,8 @@ import type { RecordTaskUsageRequest, UsageGroupBy, UsageResponse } from "./usag
 import type { GraphicRenderPending, GraphicRenderResponse, SaveStyleGuideRequest } from "./graphics.js";
 import type { ImportKitRequest, ImportKitResult, KitChoices, KitImport, KitPlan, KitPreference, UndoKitImportRequest } from "./kits.js";
 import type { Skill, SkillVersion, SkillTextEditRequest, EditSkillRequest, SettleSkillConflictRequest, UpdateSkillRequest, UpsertSkillRequest } from "./skills.js";
+import type { UnreadGuide } from "./skillCommands.js";
+import type { WordFixFound } from "./transcriptFix.js";
 import type {
   ActiveStyleGuide,
   CreateStyleGuideRequest,
@@ -43,9 +45,11 @@ import type {
   StyleGuidePreviewRenderResponse,
   StyleGuidePreviewSourceProject,
   StyleGuideRecord,
+  StyleGuideShotEdits,
   TaskStyleGuideDraft,
   UpdateStyleGuideRequest,
 } from "./styleGuides.js";
+import type { SavedShotResult, SaveShotRequest } from "./shots.js";
 import type {
   AddLearnVideoUrlRequest,
   CreateLearnSessionRequest,
@@ -177,6 +181,10 @@ export class ScarletClient extends ClientTransport {
   }
   pictureReview(taskId: string) {
     return this.withResource("tasks", taskId, path => this.get<PictureReview>(path + "/picture-review"));
+  }
+  /** The text on the finished picture at some moments of a version. */
+  timelineText(projectId: string, request: z.input<typeof TimelineTextRequest>, signal?: AbortSignal) {
+    return this.request<TimelineTextResult>("POST", `/projects/${encodeURIComponent(projectId)}/timeline-text`, request, { signal });
   }
   /** Frames of an edit at the given timeline seconds, with unsaved `ops` applied to the version first. One past the end is the last frame, with the second the edit `ends` at. */
   timelinePictures(projectId: string, request: z.input<typeof TimelinePicturesRequest>, signal?: AbortSignal) {
@@ -385,9 +393,9 @@ export class ScarletClient extends ClientTransport {
     return this.get<MusicReading>(withQuery(`/projects/${encodeURIComponent(projectId)}/media/${encodeURIComponent(mediaId)}/music-beats`, range));
   }
   /** Correct a word or phrase in the project's transcripts (all of them, or `mediaIds`), keeping word times. */
-  fixTranscriptWords(projectId: string, body: { find: string; replace: string; mediaIds?: string[]; from?: number; to?: number }) {
+  fixTranscriptWords(projectId: string, body: { find: string; replace: string; mediaIds?: string[]; from?: number; to?: number; addedAt?: number }) {
     return this.post<{ recordings: Array<{ mediaId: string; name: string; count: number; wordsAdded: number;
-      places: Array<{ index: number; start: number; end: number; before: string; after: string }> } | { mediaId: string; name: string; skipped: string }> }>(
+      places: Array<{ index: number; start: number; end: number; before: string; after: string }>; already?: WordFixFound[]; apart?: WordFixFound[] } | { mediaId: string; name: string; skipped: string }> }>(
       `/projects/${encodeURIComponent(projectId)}/transcripts/fix`, body);
   }
   /** Repeated lines in one recording with a take inside from–to (source seconds). */
@@ -552,7 +560,7 @@ export class ScarletClient extends ClientTransport {
   /** Flag an applied edit for the editor, as the run that found a doubt about it, or take back this run's doubts about it (`withdraw`). */
   flagEdit(projectId: string, body: FlagEditRequest) {
     type Flagged = { changeId: string; spot: number; label: string; request: string; range: TimeRange; at?: number };
-    return this.post<{ flagged: Flagged; version: string; alsoThere?: Flagged[] } | { withdrawn: number; changeId: string; spot: number }>(`/projects/${encodeURIComponent(projectId)}/edit-flags`, body);
+    return this.post<{ flagged: Flagged; version: string; alsoThere?: Flagged[]; playsElsewhere?: string } | { withdrawn: number; changeId: string; spot: number }>(`/projects/${encodeURIComponent(projectId)}/edit-flags`, body);
   }
   /** One press can cover a whole recording. Finish its writes in order before the next Keep or Undo. */
   private async postKeptEdits(path: string, body: KeepEditsRequest | UnkeepEditsRequest) {
@@ -852,6 +860,10 @@ export class ScarletClient extends ClientTransport {
   skills(q: { projectId?: string; taskId?: string; view?: "prompt" | "assistant" } = {}) {
     return this.get<{ skills: Skill[] }>(withQuery("/skills", q));
   }
+  /** The guides in the editor's library that this request's prompt doesn't carry in full, with what each is to be read before. */
+  unreadGuides(taskId: string) {
+    return this.withResource("tasks", taskId, path => this.get<{ guides: UnreadGuide[] }>(path + "/unread-guides"));
+  }
 
   // Transitions: global imported custom video packs shared across all projects
   transitions() {
@@ -980,7 +992,7 @@ export class ScarletClient extends ClientTransport {
   editStyleGuide(styleGuideId: string, body: EditStyleGuideRequest) {
     return this.post<{ task: Task }>(`/style-guides/${apiPathId(styleGuideId)}/edit`, body);
   }
-  saveTaskStyleGuideEdit(projectId: string, taskId: string, body: TaskStyleGuideDraft & { styleGuideId: string; hostId: string }) {
+  saveTaskStyleGuideEdit(projectId: string, taskId: string, body: TaskStyleGuideDraft & StyleGuideShotEdits & { styleGuideId: string; hostId: string }) {
     return this.post<{ styleGuide: StyleGuideRecord }>(`/projects/${apiPathId(projectId)}/tasks/${apiPathId(taskId)}/style-guide-edit`, body);
   }
   /** Supply bytes, a desktop path, project media or attachment by ID, or a project/library LUT. */
@@ -1150,10 +1162,10 @@ export class ScarletClient extends ClientTransport {
       { t: String(t), ...(width !== undefined && { w: String(width) }) },
     );
   }
-  learnVideoClipUrl(learnId: string, videoId: string, from: number, to: number, opts?: { slow?: number; height?: number }) {
+  learnVideoClipUrl(learnId: string, videoId: string, from: number, to: number, opts?: { slow?: number }) {
     return this.fileUrl(
       `/learn/${apiPathId(learnId)}/videos/${apiPathId(videoId)}/clip`,
-      { from: String(from), to: String(to), ...(opts?.slow && { slow: String(opts.slow) }), ...(opts?.height && { h: String(opts.height) }) },
+      { from: String(from), to: String(to), ...(opts?.slow && { slow: String(opts.slow) }) },
     );
   }
   learnVideoAudioUrl(learnId: string, videoId: string, from: number, to: number) {
@@ -1228,6 +1240,12 @@ export class ScarletClient extends ClientTransport {
   declineLearning(projectId: string, learningId: string) {
     return this.post<{ learning: Learning }>(`/projects/${apiPathId(projectId)}/learnings/${apiPathId(learningId)}/decline`, {});
   }
+
+  /** Read a stretch of a saved version as a shot and keep it in a style. */
+  saveShot(projectId: string, body: SaveShotRequest) {
+    return this.post<SavedShotResult>(`/projects/${apiPathId(projectId)}/shots`, body);
+  }
+  /** Put a finished shot to the editor: it waits at the end of the request until they answer. */
 
   // Activity and trash
   activity(projectId: string, q: { before?: string; beforeId?: string; limit?: number; type?: string } = {}) {

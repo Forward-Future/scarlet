@@ -21,6 +21,8 @@ export interface PairSync {
   heard: HeardSpot[];
   /** Long shared stretches (4 s or more) with too little sound in one recording to compare. */
   unheard: number;
+  /** One of the two carries no sound at all. */
+  silent?: true;
 }
 
 type Levels = (mediaId: string, from: number, to: number) => Promise<number[]>;
@@ -147,7 +149,8 @@ export async function timelineSync(timeline: Timeline, assets: MediaAsset[], fps
     const heard: HeardSpot[] = [];
     let unheard = 0;
     const ref = media.get(reference.mediaId)!, sec = media.get(secondary.mediaId)!;
-    if (carriesAudio(ref) && carriesAudio(sec)) {
+    const silent = !carriesAudio(ref) || !carriesAudio(sec);
+    if (!silent) {
       // Each long shared stretch is compared at its liveliest 3 s in both recordings. A screen capture often
       // hears the room only now and then, so the spots are spread across the stretches that have sound in both.
       const [a, b] = await Promise.all([whole(ref, levels), whole(sec, levels)]);
@@ -159,7 +162,7 @@ export async function timelineSync(timeline: Timeline, assets: MediaAsset[], fps
       heard.sort((a, b) => a.at - b.at);
     }
     result.push({ reference: reference.mediaId, secondary: secondary.mediaId, offset: r3(offset), togetherSeconds: Math.round(total),
-      outOfLine, heard, unheard });
+      outOfLine, heard, unheard, ...(silent && { silent }) });
   }
   return result;
 }
@@ -228,8 +231,10 @@ export function syncSummary(pairs: PairSync[], names: Map<string, string>, fps: 
     const label = `${names.get(p.reference) ?? p.reference} and ${names.get(p.secondary) ?? p.secondary}`;
     const placed = p.outOfLine.length ? `${p.outOfLine.length} stretch${p.outOfLine.length === 1 ? "" : "es"} placed out of line` : "placed in line throughout";
     const off = p.heard.filter(h => Math.abs(h.late) >= OFF_FROM - 1e-3);
-    const heard = !p.heard.length ? (p.unheard ? "not compared by sound, as too little of it is shared in the kept parts" : "not compared by sound, as one has none")
-      : off.length ? `heard ${off.length} of ${p.heard.length} spots off by ${shortFrame ? "a frame" : `${1000 * OFF_FROM} ms`} or more`
+    // One offset throughout is only half of it: two recordings laid down from their starts keep that too. A pass that was
+    // told "placed in line" cut a whole video with the screen 1.4 s out (2026-12-15).
+    if (!p.heard.length) return `${label}: ${p.outOfLine.length ? `${placed}, the rest at ${p.offset.toFixed(2)} s` : `one offset throughout (${p.offset.toFixed(2)} s)`}, which sound can't confirm: ${p.silent ? "one has none" : "too little of it is shared in the kept parts"}.`;
+    const heard = off.length ? `heard ${off.length} of ${p.heard.length} spots off by ${shortFrame ? "a frame" : `${1000 * OFF_FROM} ms`} or more`
       : `heard in line at ${p.heard.length} spot${p.heard.length === 1 ? "" : "s"}, within ${shortFrame ? `${2000 / syncRate} ms` : "a frame"}`;
     return `${label}: ${placed}; ${heard}.`;
   }).join(" ");

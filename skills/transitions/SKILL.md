@@ -2,6 +2,7 @@
 name: transitions
 description: Choose where a transition earns its place instead of a straight cut, such as a dissolve for time passing or a dip to black between chapters, and keep the style consistent across the video.
 category: Picture and graphics
+read-before: timeline_transition
 ---
 
 # Transitions

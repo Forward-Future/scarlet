@@ -170,3 +170,14 @@ it("answers a reading of the picture for what went wrong: the caller's mistake, 
   });
   expect((await ask("screen-text", "clip", "", gone.signal)).status).toBe(499);
 });
+
+it("says what it can't read when it is sent something that isn't a picture", async () => {
+  const ask = async (body?: FormData, project = projectId) => {
+    const res = await workspace.app.request(`/api/projects/${project}/picture-text`, { method: "POST", body, headers: { Authorization: `Bearer ${accessToken(workspace.ctx)}` } });
+    return { status: res.status, code: ((await res.json()) as any).error?.code };
+  };
+  const file = (data: string) => { const form = new FormData(); form.append("file", new Blob([data]), "page.png"); return form; };
+  expect(await ask(file("not a picture"))).toEqual({ status: 400, code: "not_a_picture" });
+  expect(await ask(file(""))).toEqual({ status: 400, code: "missing_file" });
+  expect(await ask(file("not a picture"), "prj_none")).toMatchObject({ status: 404 });
+});

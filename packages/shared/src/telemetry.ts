@@ -189,6 +189,7 @@ const FEATURES = [
   ["POST", "/projects/:id/kept-edits/undo", "edit.keep_confident_undo"],
 
   ["POST", "/projects/:id/learnings/:learningId/approve", "learning.approve"],
+  ["POST", "/projects/:id/shots", "shot.save"],
   ["PATCH", "/projects/:id/learnings/:learningId", "learning.revise"],
   ["POST", "/projects/:id/learnings/:learningId/decline", "learning.decline"],
 

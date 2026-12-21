@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { cutSliverLimit, snapRangeToCutJoins, timelineCutJoins } from "./cutJoins.js";
+import { cutSliverLimit, cutStopName, cutStops, snapRangeToCutJoins, timelineCutJoins } from "./cutJoins.js";
 import { emptyTimeline, makeMediaClip, makeTrack } from "./builders.js";
+import { timelineDuration } from "./time.js";
 import type { Timeline } from "./timelineSchema.js";
 
 const NTSC = 29.9700461927599;
@@ -21,6 +22,17 @@ describe("cutSliverLimit", () => {
     expect(4 / 24).toBeGreaterThan(cutSliverLimit(24));
 
     expect(cutSliverLimit(60)).toBeCloseTo(0.1, 6);
+  });
+});
+
+describe("cutStops", () => {
+  it("counts the video's own start and end, wherever it ends between two frames", () => {
+    const tl = timelineWithTracks([{ ...makeTrack("video", "V1", "v1"), clips: [makeMediaClip("med", 1, 6, 0), makeMediaClip("med", 8, 3 + 300.241 / NTSC, 5)] }]), end = timelineDuration(tl);
+    expect(cutStops(tl)).toEqual([0, 5, end]);
+    expect(cutStops(tl).map(at => cutStopName(at, end))).toEqual(["the start of the video", "the join at 5 s", "the end of the video"]);
+    // A frame short of the start, and a quarter of one short of the end.
+    const met = snapRangeToCutJoins({ start: 1 / NTSC, end: 300 / NTSC }, cutStops(tl), cutSliverLimit(NTSC), { min: 0, max: end });
+    expect(met).toMatchObject({ range: { start: 0, end }, snapped: [{ side: "start", gapMs: 33 }, { side: "end", gapMs: 8 }] });
   });
 });
 

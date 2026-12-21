@@ -2,20 +2,26 @@
  * Read-only tools that let any model verify an edit from measurements: the edited transcript in
  * playback order, a deterministic audit of each join, version diffs and a per-media profile.
  */
+import { basename } from "node:path";
 import { z } from "zod/v3";
-import { DEFAULT_RESULT_CHARS, ScarletApiError, type ProjectDetail, type ScarletClient, type SoundLevels, type WaveformResponse } from "@scarlet/shared";
+import { CapturePhrases, DEFAULT_RESULT_CHARS, readOnAPhone, ScarletApiError, type ProjectDetail, type ScarletClient, type SoundLevels, type WaveformResponse } from "@scarlet/shared";
 import { clipEnd, sourceAt, timelineDuration, type MediaClip, type Project, type Timeline, type TimeRange, type TranscriptWord } from "@scarlet/timeline";
-import { auditJoin, formatTimelineTranscript, heardOnlyVerbatim, joinTook, newJoins, timelineJoins, timelineWords, type HeardOnly, type JoinAudit, type JoinSide, type TimelineJoin, type TimelineWord } from "./timeline-perception.js";
+import { heardWords } from "./heard-words.js";
+import { auditJoin, formatTimelineTranscript, heardOnlyVerbatim, joinTook, misplacedVerbatim, newJoins, timelineJoins, timelineWords, type HeardOnly, type JoinAudit, type JoinSide, type TimelineJoin, type TimelineWord } from "./timeline-perception.js";
 import { pictureEntranceReader } from "./picture-entrance.js";
 import { measuredDenoise, noiseReductionOptions } from "./noise-reduction.js";
 import { levelProfile, pauseStats, retakeGroups } from "./media-profile.js";
 import { json, noteEvidenceMiss, text, type ToolRegistrar } from "./tool-result.js";
 import { requireMediaAsset } from "./media-state.js";
 import { clipAudioStream, clipWordStream, otherTrackNote } from "./dialogue-join.js";
-import { OTHER_INPUT, pct1 } from "./analysis.js";
+import { OTHER_INPUT, pct1, round2, round3 } from "./analysis.js";
+import { placesOf, readAloud, type PictureLine } from "./read-aloud.js";
+import { passagesRead, passagesShown, recordingPlaces, screensBeside } from "./reads-shown.js";
+import { pagesOpen, type RecordingText } from "./pages-open.js";
+import { readArtifact } from "./workspace-files.js";
 import { screenReadings, type ScreenLine } from "./screen-reading.js";
 import { motionSpans, type DetailFrame, type MotionSecond } from "./screen-motion.js";
-import type { RecordingCut } from "./brief-pictures.js";
+import { picturesOn, type RecordingCut } from "./brief-pictures.js";
 import { standingText } from "./screenStanding.js";
 
 interface PerceptionDeps {
@@ -47,6 +53,8 @@ interface PerceptionDeps {
   readWaveform(mediaId: string, from: number, to: number, points: number): Promise<WaveformResponse>;
   /** Note on stderr a read that failed and was answered without. Media still being prepared is not one. */
   unavailable(what: string, err: unknown): void;
+  /** The task's own folder, where the agent keeps its files. */
+  artifactDir(): Promise<string> | string;
   /** Whether this run has the frame tools: its harness shows the model images and the editor left them on. */
   seesFrames: boolean;
   /** Character target for paging long text responses (`AgentCapabilities.resultChars`). */
@@ -57,6 +65,8 @@ interface PerceptionDeps {
 const OUT_WINDOW = [1, .3] as const;
 const IN_WINDOW = [.3, 1] as const;
 const MAX_AUDITS = 40;
+/** Moments of the finished picture read in one go, and the seconds one answer may spend on them. */
+const LOOKS_AT_ONCE = 8, LOOKS_SECONDS = 75;
 /** The picture readings a recording has, by their endpoint, and what each reads of it. */
 const PICTURE_READS = { "screen-text": "its text", "screen-motion": "its picture's changes", "picture-cuts": "its cuts", faces: "its faces" } as const;
 
@@ -83,6 +93,9 @@ export function registerPerception(deps: PerceptionDeps) {
     }
     return map;
   }
+
+  const wordsAsHeard = (tl: Timeline, transcripts: Map<string, TranscriptWord[]>, range: { start: number; end: number }) =>
+    heardWords(client, deps.projectId, tl, transcripts, range, (mediaId, err) => deps.unavailable(`failed to read the verbatim words saved for ${mediaId}`, err));
 
   /**
    * The recordings whose picture plays in a range of a timeline and their source seconds there: `mediaId`, or by default
@@ -119,19 +132,47 @@ export function registerPerception(deps: PerceptionDeps) {
     return { reads, unread };
   }
 
+  /** The recordings whose text is read right through. One still being read would seem to have nothing open for the rest. */
+  const readThrough = (reads: ReadonlyArray<{ id: string; read: { from: number; to: number; done: boolean; spans: ScreenLine[] } }>): RecordingText[] =>
+    reads.filter(({ read }) => read.done).map(({ id, read }) => ({ mediaId: id, lines: read.spans, from: read.from, to: read.to }));
+
   /**
-   * The readings aloud from the screen on a timeline (screen_reading), with how far each recording's text is read.
-   * `wait` is how many seconds a text not read yet may hold the answer. Undefined when the timeline plays no transcribed speech.
+   * The readings aloud from the screen on a timeline (screen_reading) and the pages open through it, with how far each
+   * recording's text is read. `wait` is how many seconds a text not read yet may hold the answer. Undefined when the
+   * timeline plays no transcribed speech.
    */
   async function readingsOn(tl: Timeline, project: Project, range: { start: number; end: number }, opts: { mediaId?: string; wait: number }) {
     const transcripts = await wordsFor(tl, project);
     if (!transcripts.size) return undefined;
-    const heard = timelineWords(tl, transcripts, range);
-    const sources = pictureSources(tl, project, range, new Set(heard.map(w => w.mediaId)), opts.mediaId);
+    const heard = await wordsAsHeard(tl, transcripts, range), spoken = new Set(heard.map(w => w.mediaId));
+    const sources = pictureSources(tl, project, range, spoken, opts.mediaId);
     const { reads, unread } = await readPictures<{ spans: ScreenLine[] }>("screen-text", sources, opts.wait);
     const readings = screenReadings(tl, heard, new Map(reads.map(({ id, read }) => [id, read.spans])))
       .filter(r => r.to >= range.start && r.from <= range.end);
-    return { readings, ids: sources.map(s => s.id), unread };
+    return { readings, ids: sources.map(s => s.id), unread, pages: pagesOpen(readThrough(reads), recordingPlaces(tl, sources.map(s => s.id), spoken), range) };
+  }
+
+  /**
+   * The passages read aloud off a recording's screen, whether or not it is on picture, how each plays on the finished
+   * picture, and the pages it had open and when the picture was away from each. The frames are read a few at a time for
+   * `seconds`; what they hold is kept, so a second ask carries on.
+   */
+  async function readsShownOn(tl: Timeline, project: Project, range: { start: number; end: number }, opts: { mediaId?: string; wait: number; seconds: number }) {
+    const started = Date.now();
+    const transcripts = await wordsFor(tl, project);
+    const words = transcripts.size ? await wordsAsHeard(tl, transcripts, range) : [];
+    if (!words.length) return undefined;
+    const { places, sources } = screensBeside(tl, project.media, words, opts.mediaId);
+    const { reads, unread } = await readPictures<{ spans: ScreenLine[] }>("screen-text", sources, opts.wait);
+    const passages = passagesRead(words, new Map(reads.map(({ id, read }) => [id, read.spans])), places);
+    const looks = [...new Set(passages.flatMap(p => p.looks))].sort((a, b) => a - b), picture = new Map<number, PictureLine[]>();
+    for (let i = 0; i < looks.length && (!i || Date.now() - started < opts.seconds * 1000); i += LOOKS_AT_ONCE) {
+      const { pictures } = await client.timelineText(deps.projectId, { version: tl.version!, times: looks.slice(i, i + LOOKS_AT_ONCE) });
+      for (const { time, lines } of pictures) picture.set(time, lines);
+    }
+    if (picture.size < looks.length) unread.push(`${picture.size} of ${looks.length} moments of the finished picture looked at so far: call again for the rest`);
+    return { ids: sources.map(s => s.id), unread, passages: passagesShown(passages, words, picture, project.settings.width / project.settings.height),
+      pages: pagesOpen(readThrough(reads), places, range, picturesOn(tl, project.media, project.settings)) };
   }
 
   /** Where the picture of each screen recording changes on a timeline (screen_motion), with how far each is read. */
@@ -255,7 +296,7 @@ export function registerPerception(deps: PerceptionDeps) {
    * What the scan's saved verbatim words play in these words' stretch that the transcript doesn't have. A recording
    * with no saved pages there, or a read that fails, adds nothing: the scan reads no more for this.
    */
-  async function heardOnly(tl: Timeline, transcripts: Map<string, TranscriptWord[]>, shown: TimelineWord[]) {
+  async function heardOnly(tl: Timeline, transcripts: Map<string, TranscriptWord[]>, shown: TimelineWord[], misplaced = false) {
     if (!shown.length) return [];
     const range = { start: shown[0]!.start, end: shown.at(-1)!.end };
     const verbatim = new Map<string, TranscriptWord[]>();
@@ -267,7 +308,12 @@ export function registerPerception(deps: PerceptionDeps) {
     }));
     if (!verbatim.size) return [];
     const heard = timelineWords(tl, verbatim, range);
-    return heardOnlyVerbatim(shown, heard, w => verbatim.get(w.mediaId)![w.index]!);
+    const source = (w: TimelineWord) => verbatim.get(w.mediaId)![w.index]!;
+    const found = heardOnlyVerbatim(shown, heard, source);
+    if (!misplaced) return found;
+    // A run found both ways is told once, with where the words after it are said.
+    const moved = misplacedVerbatim(shown, heard, source);
+    return [...found.filter(f => !moved.some(m => m.mediaId === f.mediaId && m.start <= f.start && m.end >= f.end)), ...moved].sort((a, b) => a.start - b.start);
   }
 
   async function readTranscript({ version, from, to, detail }: { version?: string; from?: number; to?: number; detail: "lines" | "words" }) {
@@ -294,7 +340,7 @@ export function registerPerception(deps: PerceptionDeps) {
       shown = shown.map(w => marked.get(w.mediaId)?.has(w.index) ? { ...w, text: `${OTHER_INPUT} ${w.text}` } : w);
     }
     const budget = deps.resultChars ?? DEFAULT_RESULT_CHARS;
-    const allHeard = await heardOnly(tl, transcripts, shown);
+    const allHeard = await heardOnly(tl, transcripts, shown, true);
     const render = (slice: TimelineWord[]) => {
       const sliceJoins = joins.filter(j => !slice.length || j.at <= slice.at(-1)!.end + 1e-3 || slice.length === words.length);
       const sliceHeard = slice.length === words.length ? allHeard : allHeard.filter(h => h.start <= slice.at(-1)!.end + 1e-3);
@@ -325,7 +371,7 @@ export function registerPerception(deps: PerceptionDeps) {
   }
 
   tool("timeline_transcript",
-    "What the audience hears on a timeline version (default head): transcript words in playback order with TIMELINE seconds, and a ‖ line at every join between kept source ranges showing the source jump, the words either side and the words the join took out of the recording (took). Each mediaId line identifies the source of the #indices that follow. Use this mediaId and those transcript_get indices in dialogue_check_join or dialogue_apply_cuts. lines groups words between pauses and joins (`time #firstIndex text`); words lists `start-end #index word` for exact edges. Read it after an edit to check that sentences still read naturally across each join. A word heard only on the input a recording's dialogue isn't on (a producer on a call, playback) reads " + OTHER_INPUT + ": it is not the speaker. The transcript tidies a restart or a stutter away, and a `+ heard` line is where the dialogue scan's saved verbatim reading hears words it left out: their TIMELINE seconds, mediaId and source seconds, and the words around them as heard. They play like any other: cut them by those timeline seconds, or by removeRepeat when dialogue_check_repeats lists them.",
+    "What the audience hears on a timeline version (default head): transcript words in playback order with TIMELINE seconds, and a ‖ line at every join between kept source ranges showing the source jump, the words either side and the words the join took out of the recording (took). Each mediaId line identifies the source of the #indices that follow. Use this mediaId and those transcript_get indices in dialogue_check_join or dialogue_apply_cuts. lines groups words between pauses and joins (`time #firstIndex text`), and text that opens with … carries on the sentence of the line before; words lists `start-end #index word` for exact edges. Read it after an edit to check that sentences still read naturally across each join. A word heard only on the input a recording's dialogue isn't on (a producer on a call, playback) reads " + OTHER_INPUT + ": it is not the speaker. The transcript tidies a restart or a stutter away, and a `+ heard` line is where the dialogue scan's saved verbatim reading hears words it left out: their TIMELINE seconds, mediaId and source seconds, and the words around them as heard. Where the transcript puts its next words over them, the line says when those are said. They play like any other: cut them by those timeline seconds, or by removeRepeat when dialogue_check_repeats lists them.",
     { version: z.string().optional(), from: z.number().min(0).optional().describe("Timeline seconds"), to: z.number().min(0).optional().describe("Timeline seconds"),
       detail: z.enum(["lines", "words"]).default("lines") }, readTranscript);
 
@@ -477,21 +523,59 @@ export function registerPerception(deps: PerceptionDeps) {
     });
 
   tool("screen_reading",
-    "Where the speaker reads aloud from the screen, on a version of the edit (default head): each reading is a run of the words heard that is found, in the same order, in the text on screen of a recording whose picture plays as they are said. `from`-`to` are TIMELINE seconds of the words, `source` the recording's seconds, `said` the words heard, `matched` how many of them were found on screen, `lines` the lines they were found on, and `box` the area those lines cover as [left, top, right, bottom] in percent of the SOURCE picture: the units of screen_text, and of timeline_framing's `show`. A stretch with no reading is one where the speaker says nothing that is on screen: a demo, a comment, or text read too loosely to match. The text on screen is read by a text recognizer, so a misread word can split a reading in two, and a number read aloud as words doesn't match its digits. `mediaId` chooses the recording whose text to match; by default every recording whose picture plays and whose sound isn't the one heard. A recording's text is read once and kept: while it is still being read, the answer says how far it has got; call again for the rest. Readings are listed in time order, 100 at a time; `offset` pages on.",
+    "Where the speaker reads aloud from the screen, on a version of the edit (default head), or with `picture` when each line of a page you will show is read, for a highlight that follows the voice. " +
+      "A reading comes with `page`, the web address in the browser above it, where one shows: most likely the page it is on, and it tells a source from the speaker's own document. " +
+      "`picture` is a file in this task's folder: a page capture, or a frame or crop of a recording. Its own text is found and lined up with the words heard between `from` and `to`, and `marks` holds one entry for each line each time it is read, in the order it is said, so a sentence begun again is there twice: `mark` as [left, top, right, bottom, start, end], the box in fractions of that picture and the seconds after `from`, which are the graphic's own seconds when `from` is where it starts, and `words`, what is read of that line. With `locate`, `quotes` says where those words stand in it, read aloud or not, by their own letters: each of `matches` is a place, one [left, top, right, bottom] for each line it runs over. Where none holds exactly those words, `read` gives what each place holds instead: a letter misread, or another word. " +
+      "With `finished`, it checks the video as it will play: each passage read aloud off a recording's screen, whether that recording is on picture or not, with `shown`, the percent of it during which the words being said can be read somewhere on the picture (the recording, a still or a drawn page alike), `missing`, the seconds in which they can't, and `tall`, the height of the lines being read in percent of the video's, with what could be read on a phone. A speaker reads their own script and notes off a screen too: `page` often tells which is which. " +
+      "Either list of readings begins with `pages`: what each recording had open through the range, in step with the sound whether it is on picture or not, as `page`, the address in its browser, which another window can be covering (left out for the seconds none shows: another app, or a window with its bar out of view), and `open`, the TIMELINE seconds. With `finished`, `away` is the part of those in which that recording isn't on picture with it: a page never shown, or one the picture left while the speaker still had it open. " +
+      "Without either, each reading is a run of the words heard that is found, in the same order, in the text on screen of a recording whose picture plays as they are said. `from`-`to` are TIMELINE seconds of the words, `source` the recording's seconds, `said` the words heard, `matched` how many of them were found on screen, `lines` the lines they were found on, and `box` the area those lines cover as [left, top, right, bottom] in percent of the SOURCE picture: the units of screen_text, and of timeline_framing's `show`. A stretch with no reading is one where the speaker says nothing that is on screen: a demo, a comment, or text read too loosely to match. The text on screen is read by a text recognizer, so a misread word can split a reading in two, and a number read aloud as words doesn't match its digits. `mediaId` chooses the recording whose text to match; by default every recording whose picture plays and whose sound isn't the one heard. A recording's text is read once and kept: while it is still being read, the answer says how far it has got; call again for the rest. Readings are listed in time order, 100 at a time; `offset` pages on.",
     { version: z.string().optional(), from: z.number().min(0).optional().describe("Timeline seconds"), to: z.number().min(0).optional().describe("Timeline seconds"),
       mediaId: z.string().optional().describe("The recording whose text on screen to match"),
+      picture: z.string().min(1).optional().describe("A picture in this task's folder, to find when its own lines are read"),
+      locate: CapturePhrases.optional().describe("With `picture`: up to 8 phrases to find in it, for a mark on words the speaker doesn't read. An empty list means they weren't read in it. Without `from` and `to` too, only these are found"),
+      finished: z.boolean().optional().describe("Whether each passage read aloud is on the finished picture, and how tall it is there"),
       offset: z.number().int().min(0).default(0) },
-    async ({ version, from, to, mediaId, offset }) => {
+    async ({ version, from, to, mediaId, picture, locate, finished, offset }) => {
       const [tl, { project }] = await Promise.all([deps.peekTimeline(version ?? "head"), deps.getProject()]);
       const range = { start: from ?? 0, end: to ?? timelineDuration(tl) };
+      if (locate && !picture) throw new Error("Give the picture to find those words in as `picture`. screen_text finds words on a recording's screen.");
+      if (picture) {
+        const file = new FormData();
+        file.append("file", new Blob([await readArtifact(await deps.artifactDir(), picture)]), basename(picture));
+        const [page, transcripts] = await Promise.all([
+          client.post<{ width: number; height: number; lines: PictureLine[] }>(`/projects/${encodeURIComponent(deps.projectId)}/picture-text`, file),
+          wordsFor(tl, project)]);
+        const aspect = page.width / page.height, about = { path: picture, width: page.width, height: page.height, lines: page.lines.length };
+        const quotes = locate?.map(phrase => ({ text: phrase, ...placesOf(phrase, page.lines, aspect) }));
+        if (quotes && from === undefined && to === undefined) return json({ picture: about, quotes });
+        const reads = readAloud(await wordsAsHeard(tl, transcripts, range), page.lines, aspect);
+        const shown = reads.slice(offset, offset + 100), left = reads.length - offset - shown.length;
+        return json({ version: tl.version, range: [range.start, range.end], picture: about, ...(quotes && { quotes }),
+          marks: shown.map(r => ({ mark: [...r.box, round2(r.from - range.start), round2(r.to - range.start)], words: r.text })),
+          ...(!reads.length && { note: "None of this picture's text is said in this range.",
+            text: page.lines.slice(0, 40).map(l => ({ text: l.text.slice(0, 80), box: l.box.map(round3) })) }),
+          ...(left > 0 && { next: `offset ${offset + shown.length} for the next ${Math.min(100, left)}` }) });
+      }
+      if (finished) {
+        const seen = await readsShownOn(tl, project, range, { mediaId, wait: 20, seconds: LOOKS_SECONDS });
+        if (!seen) return text(`Version ${tl.version} plays no transcribed speech.`);
+        const page = seen.passages.slice(offset, offset + 100), left = seen.passages.length - offset - page.length;
+        return json({ version: tl.version, range: [range.start, range.end], recordings: seen.ids, passages: seen.passages.length,
+          ...(seen.unread.length && { reading: seen.unread }),
+          ...(!offset && seen.pages.length && { pages: seen.pages }),
+          ...(page.some(p => p.tall !== undefined) && { tallNext: readOnAPhone(project.settings) }),
+          list: page.map(p => ({ ...p, said: p.said.length > 120 ? `${p.said.slice(0, 117)}…` : p.said })),
+          ...(left > 0 && { next: `offset ${offset + page.length} for the next ${Math.min(100, left)}` }) });
+      }
       const found = await readingsOn(tl, project, range, { mediaId, wait: 20 });
       if (!found) return text(`Version ${tl.version} plays no transcribed speech.`);
-      const { readings, ids, unread } = found;
+      const { readings, ids, unread, pages } = found;
       const pct = (box: readonly number[]) => box.map(pct1);
       const page = readings.slice(offset, offset + 100), left = readings.length - offset - page.length;
       return json({ version: tl.version, range: [range.start, range.end], recordings: ids, readings: readings.length,
         ...(unread.length && { reading: unread }),
-        list: page.map(r => ({ from: r.from, to: r.to, mediaId: r.mediaId, source: r.source, said: r.said.length > 160 ? `${r.said.slice(0, 157)}…` : r.said,
+        ...(!offset && pages.length && { pages }),
+        list: page.map(r => ({ from: r.from, to: r.to, mediaId: r.mediaId, source: r.source, ...(r.page && { page: r.page }), said: r.said.length > 160 ? `${r.said.slice(0, 157)}…` : r.said,
           matched: r.matched, box: pct(r.box),
           lines: r.lines.slice(0, 8).map(l => ({ text: l.text.slice(0, 80), box: pct(l.box) })), ...(r.lines.length > 8 && { moreLines: r.lines.length - 8 }) })),
         ...(left > 0 && { next: `offset ${offset + page.length} for the next ${Math.min(100, left)}` }) });

@@ -33,6 +33,7 @@ import { narrationRoutes } from "./routes/narration.js";
 import { connectorRoutes } from "./routes/connectors.js";
 import { ConnectorImports } from "./services/connectorImports.js";
 import { youtubeRoutes } from "./routes/youtube.js";
+import { shotRoutes } from "./routes/shots.js";
 import { skillRoutes } from "./routes/skills.js";
 import { styleGuideRoutes } from "./routes/styleGuides.js";
 import { learnRoutes } from "./routes/learn.js";
@@ -412,6 +413,7 @@ export function createApp(options: ServerOptions): ScarletApp {
   api.route("/", historyRoutes(ctx));
   api.route("/", hostRoutes(ctx));
   api.route("/", skillRoutes(ctx));
+  api.route("/", shotRoutes(ctx));
   api.route("/", styleGuideRoutes(ctx));
   api.route("/", learnRoutes(ctx));
   api.route("/", transitionRoutes(ctx));

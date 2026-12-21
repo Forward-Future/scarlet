@@ -58,6 +58,9 @@ const AGENT: readonly Rule[] = [
   ["tools_unavailable", /mcp server|no editing tools/i],
 ];
 
+/** agy's words when a conversation holds more sound and video than its model takes in one request. Every later turn fails the same way. */
+export const CONVERSATION_FULL = /inline media budget exceeded|request media exceeds limit/i;
+
 const LAST: readonly Rule[] = [
   // The provider answered with a 4xx and refused the request as sent: a prompt too long, a picture too big, a conversation
   // it can't carry on. Asked the same way it refuses again, so this comes before the bare "API Error" of a provider error
@@ -65,7 +68,7 @@ const LAST: readonly Rule[] = [
   ["request_rejected", new RegExp([
     /\b(?:api error|unexpected status|status code):?\s*4(?!08|29)\d\d\b|\[4(?!08|29)\d\d\]/,
     /invalid_request_error|request_too_large|invalid_argument|(?:request|payload|entity) (?:is )?too large|prompt is too long/,
-    /provider rejected the request|exceeds? (?:the )?(?:\d+ ?mb )?maximum|context (?:length|window)/,
+    /provider rejected the request|exceeds? (?:the )?(?:\d+ ?mb )?maximum|context (?:length|window)/, CONVERSATION_FULL,
   ].map(re => re.source).join("|"), "i")],
   ["network", new RegExp([
     /ECONNREFUSED|ECONNRESET|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|ENETUNREACH|EHOSTUNREACH|socket hang up|fetch failed/,

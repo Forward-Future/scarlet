@@ -67,9 +67,35 @@ export function skillGuides(skill: Pick<Skill, "content">): string[] {
   return headerList(skill.content, "runs");
 }
 
+/**
+ * What a guide says it is to be read before, from `read-before:` in its header: Scarlet's tools, and steps, effects and
+ * settings of an edit (`graphic_render, splitJoin, denoise`). A run that starts such work with only the guide's
+ * description, or without it, is told once that the guide is there (`unreadGuideNote` in packages/mcp).
+ */
+export function skillReadBefore(skill: Pick<Skill, "content">): string[] {
+  return headerList(skill.content, "read-before");
+}
+
+/**
+ * The guides a skill calls only for what the editor may ask for beside it, such as captions or a hook, from
+ * `on-request:` in its header. A prompt carries those as a description to read from, and the rest in full.
+ */
+export function skillOnRequest(skill: Pick<Skill, "content">): string[] {
+  return headerList(skill.content, "on-request");
+}
+
+/** A guide in the editor's library whose text a run doesn't have, and what the guide says it is to be read before. */
+export interface UnreadGuide { id: string; name: string; before: string[] }
+
 /** The enabled skills that guide a built-in command. */
 export function commandGuides(command: string, library: readonly Skill[]): Skill[] {
   return library.filter(skill => skill.enabled && skillRuns(skill).includes(command));
+}
+
+/** The enabled skills a name calls: the one it means (`calledSkill`), else the skills that guide the built-in command by it. */
+export function guidesFor(name: string, library: readonly Skill[]): Skill[] {
+  const named = calledSkill(name, library);
+  return named ? [named] : builtIn(name) ? commandGuides(name, library) : [];
 }
 
 /**
