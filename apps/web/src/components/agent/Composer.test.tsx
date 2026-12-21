@@ -2657,6 +2657,36 @@ it("updates the note target when a timestamp is edited and recognizes an hour cl
   expect(container.querySelector(".composer-timestamp")).toBeNull();
 });
 
+it("keeps timestamps clickable while rewording a queued request or replying, even with a stale typed point", async () => {
+  const seek = vi.fn();
+  const chipClock = { duration: 150, seek };
+  const stale = { time: 6.25, version: project.head!, mediaId: "camera-a", clipIds: [], fromMessage: true as const };
+  await act(async () => useUiStore.getState().setAgentContext(stale));
+
+  await show({
+    chipClock,
+    rewording: { id: "q1", text: "Tighten 0:08 and 1:10", onChange: vi.fn(), onSave: vi.fn(), onCancel: vi.fn() },
+  });
+  const rewordStamps = [...container.querySelectorAll<HTMLButtonElement>(".composer-timestamp")];
+  expect(rewordStamps.map(b => b.textContent)).toEqual(["0:08", "1:10"]);
+  await act(async () => rewordStamps[1]!.click());
+  expect(seek).toHaveBeenCalledExactlyOnceWith(70);
+  expect(useUiStore.getState().agentContext).toEqual(stale);
+
+  const thread = buildThreads(current)[0]!;
+  await act(async () => {
+    useUiStore.getState().openDraft(PRJ, thread.id);
+    useUiStore.getState().setAgentContext(stale);
+  });
+  await show({ thread, chipClock });
+  await type("Compare 0:04 with 0:14");
+  const replyStamps = [...container.querySelectorAll<HTMLButtonElement>(".composer-timestamp")];
+  expect(replyStamps.map(b => b.textContent)).toEqual(["0:04", "0:14"]);
+  await act(async () => replyStamps[0]!.click());
+  expect(seek).toHaveBeenLastCalledWith(4);
+  expect(useUiStore.getState().agentContext).toEqual(stale);
+});
+
 it("keeps the frame a pause picked when the box starts with its time in whole seconds", async () => {
   const messageClock = { version: project.head!, duration: 150, timeline: current.timeline, seek: vi.fn() };
   await act(async () => {

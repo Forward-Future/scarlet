@@ -1,8 +1,9 @@
 import { randomUUID } from "node:crypto";
-import type { Stats } from "node:fs";
+import type { BigIntStats, Stats } from "node:fs";
+import { lstat } from "node:fs/promises";
 import { basename, dirname } from "node:path";
 import type { Ctx } from "../context.js";
-import { forbidden } from "../errors.js";
+import { badRequest, forbidden } from "../errors.js";
 import type { MediaAccess } from "../routes/mediaImportAccess.js";
 import { fileIdentity, fileImportId, fileVersion, localPath } from "../services/requestedMedia.js";
 import type { DeviceLinks } from "./links.js";
@@ -10,10 +11,27 @@ import type { DeviceLinks } from "./links.js";
 /** Persist with the job. A pause, retry or engine restart must never turn a path into fresh authority. */
 export interface TransferApproval { pairing: string; version: string; grant?: string }
 
-// The drive's number isn't part of it: the system gives that out anew when the computer starts or a drive is connected. The
-// change time is, since a file can be rewritten and get its size and modification time back.
-function approvedVersion(path: string, { ino, size, mtimeMs, ctimeMs }: Stats) {
-  return fileImportId(JSON.stringify([path, ino, size, mtimeMs, ctimeMs]));
+// Match Node's `Stats` millisecond formula (`sec * 1000 + nsec / 1e6`) for comparisons and pre-bigint approvals.
+export function statMs(ns: bigint) {
+  const rem = ns % 1_000_000_000n;
+  const nsec = rem < 0n ? rem + 1_000_000_000n : rem;
+  return Number((ns - nsec) / 1_000_000_000n) * 1000 + Number(nsec) / 1e6;
+}
+
+// The drive's number isn't part of it: the system gives that out anew when the computer starts or a drive is connected.
+// Keep 64-bit values as strings (NTFS file IDs exceed `Number.MAX_SAFE_INTEGER`), and keep the change time since a file
+// can be rewritten and get its size and modification time back.
+function approvedVersion(path: string, { ino, size, mtimeNs, ctimeNs }: BigIntStats) {
+  return fileImportId(JSON.stringify([path, String(ino), String(size), String(mtimeNs), String(ctimeNs)]));
+}
+
+// Approvals saved by earlier Scarlet builds hashed JS numbers (and the oldest ones included the drive's number).
+function legacyVersions(path: string, { dev, ino, size, mtimeNs, ctimeNs }: BigIntStats) {
+  const legacy = { dev: Number(dev), ino: Number(ino), size: Number(size), mtimeMs: statMs(mtimeNs), ctimeMs: statMs(ctimeNs) } as Stats;
+  return [
+    fileImportId(JSON.stringify([path, legacy.ino, legacy.size, legacy.mtimeMs, legacy.ctimeMs])),
+    fileVersion(path, legacy),
+  ];
 }
 
 export function transferCheck(ctx: Ctx, peer: string, projectId: string, path: string, approval: TransferApproval) {
@@ -21,10 +39,9 @@ export function transferCheck(ctx: Ctx, peer: string, projectId: string, path: s
     AND (? IS NULL OR EXISTS (SELECT 1 FROM transfer_grants WHERE id=? AND pairing=transfer_key AND project_id=? AND folder=?))`);
   const folder = dirname(path);
   const grant = approval.grant ?? null;
-  return (info?: Stats) => {
+  return (info?: BigIntStats) => {
     if (!allowed.get(peer, approval.pairing, grant, grant, projectId, folder)) throw forbidden("Transfer access revoked.");
-    // An approval saved by an earlier Scarlet has the drive's number in it as well.
-    if (info && (!info.isFile() || info.nlink !== 1 || ![approvedVersion(path, info), fileVersion(path, info)].includes(approval.version))) {
+    if (info && (!info.isFile() || info.nlink !== 1n || ![approvedVersion(path, info), ...legacyVersions(path, info)].includes(approval.version))) {
       throw forbidden("The approved file changed. Ask the editor to approve the transfer again.");
     }
   };
@@ -53,7 +70,9 @@ export async function approveTransfers(links: DeviceLinks, access: MediaAccess, 
     if (decision === "deny" || signal.aborted) throw forbidden("Transfer not approved.");
     for (const path of paths) {
       signal.throwIfAborted();
-      const { info } = await fileIdentity(path);
+      const { path: canonical } = await fileIdentity(path);
+      const info = await lstat(canonical, { bigint: true }).catch(() => undefined);
+      if (!info?.isFile()) throw badRequest("invalid_media", "Choose a regular media file.");
       const approval = { pairing, version: approvedVersion(path, info), grant: permission };
       transferCheck(ctx, peer, projectId, path, approval)(info);
       approvals.set(path, approval);

@@ -11,11 +11,13 @@ import { ImagePreviewModal } from "../../components/ui/ImagePreviewModal";
 import { RequestMetrics, RunBundle, runEnded, Said, type RunRecovery } from "../../components/review/RunBundle";
 import { editGroups, useReviewState, useRevising, useThreadEdits } from "../../components/review/threadEditState";
 import { Icon } from "../../components/ui/primitives";
+import { TimestampText } from "../../components/ui/Linked";
 import { TipButton } from "../../components/ui/TipButton";
 import { errorMessage } from "../../lib/client";
 import { createdMixesForRun } from "../../lib/createdMixes";
 import { editNote, editRowTitle } from "../../lib/editKind";
 import { clock as clockLabel, parseTimestamp } from "../../lib/format";
+import { blurOnPointerClick, mediaPlaying } from "../../lib/hotkeys";
 import { editKey, reviewKey } from "../../lib/keptEdits";
 import { attachmentUrl } from "../../lib/attachmentKinds";
 import { decidedPassCalls, isDialoguePass, isOpenPass, openPass, waitsToPlay } from "../../lib/passCalls";
@@ -56,11 +58,21 @@ function AnsweredQuestion({ text }: { text: string }) {
   const preview = useMemo(() => questionPreview(text), [text]);
   const { ref, open, opens, toggle } = useClippedExpand<HTMLSpanElement>(text);
   const expandable = preview !== text || opens;
-  return <button type="button" className="req-say is-quiet answered-question" disabled={!expandable}
-    aria-expanded={expandable ? open : undefined} onClick={toggle}>
-    <span ref={ref}>{open ? text : preview}</span>
+  return <div role={expandable ? "button" : undefined} tabIndex={expandable ? 0 : undefined}
+    className="req-say is-quiet answered-question" aria-expanded={expandable ? open : undefined}
+    onClick={expandable ? event => {
+      if ((event.target as Element).closest("button, a") || window.getSelection()?.toString()) return;
+      blurOnPointerClick(event);
+      toggle();
+    } : undefined}
+    onKeyDown={expandable ? event => {
+      if (event.target !== event.currentTarget || event.repeat || (event.key !== "Enter" && (event.key !== " " || mediaPlaying()))) return;
+      event.preventDefault();
+      toggle();
+    } : undefined}>
+    <span ref={ref}><TimestampText text={open ? text : preview} /></span>
     {expandable && <Icon name="chevron" size={11} />}
-  </button>;
+  </div>;
 }
 
 /** "Learned for <skill>". What the rule came from ("from 3 cuts you rejected") is said in Learnings, not in the chat. */
@@ -374,7 +386,7 @@ export const Turn = memo(function Turn({ projectId, history, thread, threadOrder
         if (entry.change.state === "approved" && (hasRows || !listLoaded)) return null;
         return <ChangeReply key={i} thread={thread} entry={entry} actions={actions} />;
       case "system":
-        return <div key={i} className={`simple-note${entry.tone === "bad" ? " is-bad" : entry.tone === "warn" ? " is-warn" : ""}`}>{entry.text}</div>;
+        return <div key={i} className={`simple-note${entry.tone === "bad" ? " is-bad" : entry.tone === "warn" ? " is-warn" : ""}`}><TimestampText text={entry.text} /></div>;
       default:
         return null;
     }

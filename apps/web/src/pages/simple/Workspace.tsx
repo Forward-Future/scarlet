@@ -70,6 +70,7 @@ import { useAttachmentsStore } from "../../stores/attachments";
 import { draftOwnerKey, draftPartKey } from "../../stores/draftParts";
 import { useProjectStore } from "../../stores/project";
 import { messageTimestamps, type MessageClock } from "../../lib/messageTimestamps";
+import { TimestampClockContext } from "../../components/ui/Linked";
 import { editTargetAt, insertInDraft, markedRangeOf, outgoing, pointOf, useUiStore, withMarkedRange, type AgentContext, type MarkedRange } from "../../stores/ui";
 import { AimHostContext } from "../../components/review/AimRow";
 import { CutPreview } from "../WatchPage";
@@ -3648,6 +3649,36 @@ export function Workspace() {
     return displayClock ? parsed.flatMap(t => { const v = displayClock.toView(t); return v !== undefined ? [v] : []; }) : parsed;
   }));
   const chipClock = useMemo(() => messageDuration > 0 ? { duration: messageDuration, seek: seekMessageTime } : undefined, [messageDuration, seekMessageTime]);
+  const chatTimestampDuration = cutDuration ?? uneditedSource?.duration ?? 0;
+  const seekChatTimestamp = useRef((time: number) => { void time; });
+  seekChatTimestamp.current = (time: number) => {
+    if (chosenSource && cutDuration) {
+      cutPlace.current = time;
+      backToVideo();
+      return;
+    }
+    if (!source && (cutKey || callView || pinnedCallVersion)) {
+      if (displayClock) {
+        const mapped = displayClock.toView(time, usePlayerStore.getState().time);
+        if (mapped !== undefined) {
+          seekFromMessage.current?.(mapped);
+          return;
+        }
+      }
+      pendingMessageSeek.current = time;
+      leftCut.current = undefined;
+      leftCallView.current = undefined;
+      threadTimeline.clear();
+      setFocus(undefined);
+      setListening(undefined);
+      return;
+    }
+    seekFromMessage.current?.(displayClock ? (displayClock.toView(time, usePlayerStore.getState().time) ?? time) : time);
+  };
+  const timestampClock = useMemo(
+    () => chatTimestampDuration > 0 ? { duration: chatTimestampDuration, seek: (time: number) => seekChatTimestamp.current(time) } : undefined,
+    [chatTimestampDuration],
+  );
   const [aimHost, setAimHost] = useState<HTMLElement | null>(null);
 
 
@@ -4341,6 +4372,7 @@ export function Workspace() {
                   Answer “{pendingQuestion.question}”
                 </button>}
               {conversation && <WorkspaceComposer key={draftThread} newEdit={false} conversation thread={conversation} selectedEdit={conversationTarget}
+                chipClock={chipClock}
                 promptSuggestion={promptSuggestion} transfer={transfer}
                 onOpenMarked={returnToMarked} onSendingAnswer={setSendingAnswer} pausedAt={pausedAt} onSent={() => setPausedAt(draftThread)}
                 targetTag={conversationQuestion ? "Answer" : undefined} onClearTarget={clearTarget}
@@ -4421,7 +4453,7 @@ export function Workspace() {
       onPlay={id => previewSource(id, true)} onClose={() => setPanel(null)} />}
     {panel === "export" && <ExportSheet hasCut={hasCut} initialRange={exportRange} onClose={() => { setPanel(null); setExportRange(undefined); }} />}
   </>;
-  return <ReviewRailContext.Provider value={rail}><AimHostContext.Provider value={aimHost}><EditHoverContext.Provider value={hoveredEdit}>
+  return <ReviewRailContext.Provider value={rail}><AimHostContext.Provider value={aimHost}><EditHoverContext.Provider value={hoveredEdit}><TimestampClockContext.Provider value={timestampClock}>
       {page}
-    </EditHoverContext.Provider></AimHostContext.Provider></ReviewRailContext.Provider>;
+    </TimestampClockContext.Provider></EditHoverContext.Provider></AimHostContext.Provider></ReviewRailContext.Provider>;
 }

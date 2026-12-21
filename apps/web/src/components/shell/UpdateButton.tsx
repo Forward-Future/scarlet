@@ -1,5 +1,6 @@
-import { useEffect, useState } from "react";
-import { Dropdown, MenuItem } from "./Dropdown";
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type PointerEvent } from "react";
+import { createPortal } from "react-dom";
+import { Dropdown, MENU_ITEM_CLASS, MenuItem, useDropdownSurface } from "./Dropdown";
 import { updateAll } from "./ComputerUpdates";
 import { useLocalUpdateCheck } from "../../lib/localUpdateCheck";
 import { useLocalComputer } from "../../lib/linkedDevices";
@@ -8,6 +9,7 @@ import { useNavigate } from "react-router-dom";
 import { Icon } from "../ui/primitives";
 import { useAppUpdate } from "../../lib/appUpdate";
 import { canUpdate, useOtherComputersUpdate } from "../../lib/otherComputersUpdate";
+import { pendingUpdateRevision, useUpdateChanges } from "../../lib/updateChanges";
 import { updateSource } from "../../lib/updateStatus";
 import { usePublishedUpdate, useReleaseChecks } from "../../lib/publishedUpdate";
 
@@ -186,12 +188,244 @@ function DownloadItem({ device, name, percent }: {
   </div>;
 }
 
+type FlyoutSide = "right" | "left" | "below" | "above";
+
+const FLYOUT_INSET = 8;
+const FLYOUT_GAP = 6;
+const FLYOUT_WIDTH = 356;
+const FLYOUT_MIN_SIDE_WIDTH = 240;
+const FLYOUT_LEAVE_MS = 180;
+
+function UpdateWhatsNew({ changes, date, hasOtherComputers }: {
+  changes: string[];
+  date: string | null;
+  hasOtherComputers: boolean;
+}) {
+  const dropdown = useDropdownSurface();
+  const flyoutId = useId();
+  const [mode, setMode] = useState<"closed" | "hover" | "pinned">("closed");
+  const [side, setSide] = useState<FlyoutSide>("right");
+  const [scrollState, setScrollState] = useState({ top: false, bottom: false, overflow: false });
+  const open = mode !== "closed";
+  const buttonRef = useRef<HTMLButtonElement>(null);
+  const flyoutRef = useRef<HTMLDivElement>(null);
+  const listRef = useRef<HTMLDivElement>(null);
+  const closeTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+
+  useEffect(() => () => clearTimeout(closeTimer.current), []);
+
+  useEffect(() => {
+    if (!open || !dropdown) return;
+    return dropdown.register(flyoutRef.current);
+  }, [open, dropdown]);
+
+  useEffect(() => {
+    if (mode !== "pinned") return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      e.preventDefault();
+      e.stopPropagation();
+      setMode("closed");
+      buttonRef.current?.focus();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [mode]);
+
+  const updateScroll = useCallback(() => {
+    const list = listRef.current;
+    if (!list) return;
+    const overflow = list.scrollHeight > list.clientHeight + 2;
+    const top = list.scrollTop > 2;
+    const bottom = overflow && list.scrollTop + list.clientHeight < list.scrollHeight - 2;
+    setScrollState(prev => (prev.top === top && prev.bottom === bottom && prev.overflow === overflow) ? prev : { top, bottom, overflow });
+  }, []);
+
+  const position = useCallback(() => {
+    const menu = dropdown?.menuRef.current;
+    if (!menu) return;
+    const mr = menu.getBoundingClientRect();
+    if (mr.width === 0 && mr.height === 0) return;
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    const roomRight = vw - mr.right - FLYOUT_GAP - FLYOUT_INSET;
+    const roomLeft = mr.left - FLYOUT_GAP - FLYOUT_INSET;
+    const flyout = flyoutRef.current;
+    let nextSide: FlyoutSide;
+    let width: number;
+    let left: number;
+    let top: number;
+    let maxHeight: number;
+    if (Math.max(roomRight, roomLeft) >= FLYOUT_MIN_SIDE_WIDTH) {
+      nextSide = roomRight >= roomLeft ? "right" : "left";
+      width = Math.min(FLYOUT_WIDTH, nextSide === "right" ? roomRight : roomLeft);
+      left = nextSide === "right" ? mr.right + FLYOUT_GAP : mr.left - FLYOUT_GAP - width;
+      maxHeight = Math.max(160, Math.min(Math.max(300, mr.height + 24), vh - 2 * FLYOUT_INSET));
+      if (flyout) {
+        flyout.style.width = `${width}px`;
+        flyout.style.maxHeight = `${maxHeight}px`;
+      }
+      const height = Math.min(flyout?.offsetHeight || maxHeight, maxHeight);
+      top = Math.max(FLYOUT_INSET, Math.min(mr.top, vh - height - FLYOUT_INSET));
+    } else {
+      const roomBelow = vh - mr.bottom - FLYOUT_GAP - FLYOUT_INSET;
+      const roomAbove = mr.top - FLYOUT_GAP - FLYOUT_INSET;
+      nextSide = roomBelow >= roomAbove ? "below" : "above";
+      width = Math.max(0, Math.min(FLYOUT_WIDTH, vw - 2 * FLYOUT_INSET));
+      left = Math.max(FLYOUT_INSET, Math.min(mr.right - width, vw - width - FLYOUT_INSET));
+      maxHeight = Math.max(140, Math.min(300, nextSide === "below" ? roomBelow : roomAbove));
+      if (flyout) {
+        flyout.style.width = `${width}px`;
+        flyout.style.maxHeight = `${maxHeight}px`;
+      }
+      const height = Math.min(flyout?.offsetHeight || maxHeight, maxHeight);
+      top = nextSide === "below" ? mr.bottom + FLYOUT_GAP : Math.max(FLYOUT_INSET, mr.top - FLYOUT_GAP - height);
+    }
+    setSide(prev => prev === nextSide ? prev : nextSide);
+    if (flyout) {
+      flyout.style.left = `${left}px`;
+      flyout.style.top = `${top}px`;
+    }
+    updateScroll();
+  }, [dropdown, updateScroll]);
+
+  useLayoutEffect(() => {
+    position();
+    const unsub = dropdown?.onPosition(position);
+    window.addEventListener("resize", position);
+    const menu = dropdown?.menuRef.current;
+    const observer = menu && typeof ResizeObserver !== "undefined" ? new ResizeObserver(position) : null;
+    if (menu) observer?.observe(menu);
+    return () => {
+      unsub?.();
+      window.removeEventListener("resize", position);
+      observer?.disconnect();
+    };
+  }, [dropdown, position, open, changes.length]);
+
+  const enterHover = (e: PointerEvent) => {
+    if (e.pointerType === "touch") return;
+    clearTimeout(closeTimer.current);
+    setMode(current => current === "closed" ? "hover" : current);
+  };
+  const leaveHover = (e: PointerEvent) => {
+    if (e.pointerType === "touch") return;
+    clearTimeout(closeTimer.current);
+    closeTimer.current = setTimeout(() => {
+      setMode(current => current === "hover" ? "closed" : current);
+    }, FLYOUT_LEAVE_MS);
+  };
+
+  const openKey = side === "left" ? "ArrowLeft" : side === "right" ? "ArrowRight" : null;
+  const closeKey = side === "left" ? "ArrowRight" : side === "right" ? "ArrowLeft" : null;
+  const countLabel = `${changes.length} ${changes.length === 1 ? "change" : "changes"} since this build`;
+  const footerHint = scrollState.overflow ? (scrollState.bottom ? "Scroll for all" : "All shown") : null;
+
+  const flyout = open && createPortal(
+    <div
+      ref={flyoutRef}
+      id={flyoutId}
+      role="region"
+      aria-label="In this update"
+      data-side={side}
+      data-escape-owner={mode === "pinned" ? "" : undefined}
+      className="update-flyout"
+      onPointerEnter={enterHover}
+      onPointerLeave={leaveHover}
+      onMouseDown={() => {
+        clearTimeout(closeTimer.current);
+        setMode("pinned");
+        dropdown?.pin();
+      }}
+      onKeyDown={e => {
+        if (closeKey && e.key === closeKey) {
+          e.preventDefault();
+          e.stopPropagation();
+          setMode("closed");
+          buttonRef.current?.focus();
+        }
+      }}
+    >
+      <div className="update-flyout-head">
+        <span className="update-flyout-title">In this update</span>
+        {date && <span className="update-flyout-date">{date}</span>}
+      </div>
+      <div
+        className="update-flyout-scroll-wrap"
+        data-fade-top={scrollState.top ? "true" : undefined}
+        data-fade-bottom={scrollState.bottom ? "true" : undefined}
+      >
+        <div ref={listRef} tabIndex={0} className="update-flyout-scroll" onScroll={updateScroll}>
+          <ul className="update-flyout-list">
+            {changes.map((change, index) => <li key={`${index}:${change}`}>{change}</li>)}
+          </ul>
+        </div>
+      </div>
+      <div className="update-flyout-foot">
+        <span>{hasOtherComputers ? "Compared to this computer" : countLabel}</span>
+        {footerHint && <span>{footerHint}</span>}
+      </div>
+    </div>,
+    document.body,
+  );
+
+  return <>
+    <div role="presentation" className="my-1 border-t border-seam" />
+    <button
+      ref={buttonRef}
+      type="button"
+      role="menuitem"
+      aria-expanded={open}
+      aria-controls={flyoutId}
+      data-side={side}
+      data-open={open ? "true" : undefined}
+      className={`${MENU_ITEM_CLASS} text-fg update-whats-new-row`}
+      onPointerEnter={enterHover}
+      onPointerLeave={leaveHover}
+      onClick={() => {
+        clearTimeout(closeTimer.current);
+        if (mode === "pinned") {
+          setMode("closed");
+        } else {
+          setMode("pinned");
+          dropdown?.pin();
+        }
+      }}
+      onKeyDown={e => {
+        if (openKey && e.key === openKey) {
+          e.preventDefault();
+          e.stopPropagation();
+          clearTimeout(closeTimer.current);
+          setMode("pinned");
+          dropdown?.pin();
+          requestAnimationFrame(() => listRef.current?.focus());
+        } else if (open && closeKey && e.key === closeKey) {
+          e.preventDefault();
+          e.stopPropagation();
+          setMode("closed");
+        }
+      }}
+    >
+      {side === "left"
+        ? <span className="update-whats-new-chevron" aria-hidden="true"><Icon name="chevron" size={11} /></span>
+        : <span className="update-whats-new-icon" aria-hidden="true"><Icon name="file" size={14} /></span>}
+      <span className="min-w-0 flex-1 truncate">What’s new</span>
+      <span className="update-whats-new-count">{changes.length}</span>
+      {side !== "left" && <span className="update-whats-new-chevron" aria-hidden="true"><Icon name="chevron" size={11} /></span>}
+    </button>
+    {flyout}
+  </>;
+}
+
 function UpdateOptions({ updates, close }: { updates: Updates; close: () => void }) {
   const { local, others, publishedReady, error } = updates;
   const here = useLocalComputer();
   const check = useLocalUpdateCheck(local);
   const busy = local.restarting || others.asking || others.checking;
   const hasReady = local.canInstall || others.ready.length > 0;
+  const hasOtherComputers = others.computers.some(peer => updates.preparingPeers.includes(peer) || canUpdate(peer));
+  const revision = pendingUpdateRevision(local, others);
+  const { changes, date } = useUpdateChanges(revision);
   useEffect(() => { void others.refresh(); return local.clearRefusal; }, [others.refresh, local.clearRefusal]);
 
   return <>
@@ -212,6 +446,7 @@ function UpdateOptions({ updates, close }: { updates: Updates; close: () => void
     {(error || check.failed) && <div role="alert" className="px-2.5 py-1 text-xs text-warn break-words">
       {error || (typeof check.status === "string" && check.status)}
     </div>}
+    {changes.length > 0 && <UpdateWhatsNew changes={changes} date={date} hasOtherComputers={hasOtherComputers} />}
     <div role="separator" className="my-1 border-t border-line" />
     <div role="presentation" className="flex items-center gap-2.5 pr-2.5">
       <MenuItem to="/settings#updates" onClick={close}><Icon name="settings" />Update details</MenuItem>

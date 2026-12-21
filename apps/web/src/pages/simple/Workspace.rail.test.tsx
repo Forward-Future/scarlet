@@ -5872,7 +5872,7 @@ describe("the workspace and its column of edits", () => {
     useProjectStore.setState({ current });
     await act(async () => root.render(<MemoryRouter><SimpleWorkspace /></MemoryRouter>));
     const status = () => container.querySelector<HTMLElement>('[data-run="spot"] .review-work-step')!;
-    expect(status().textContent).toBe("Up next");
+    expect(status().textContent).toBe("After final review");
     await act(async () => { status().dispatchEvent(new PointerEvent("pointerover", { bubbles: true, pointerType: "mouse" })); });
     expect(document.querySelector(".button-tip")?.textContent).toContain("final review to finish fixing this part");
     await act(async () => useProjectStore.setState({ current: { ...current, tasks: [{ ...spot, state: "running" }] } }));
@@ -5927,7 +5927,7 @@ describe("the workspace and its column of edits", () => {
       const rows = [...container.querySelectorAll<HTMLLIElement>('.review-sec-body[aria-label="Working"] ol > li')];
       const word = (text: string) => rows.find(li => li.textContent?.includes(text))?.querySelector(".review-work-step")?.textContent;
       expect(word("Make that bigger")).toBe("After 0:07");
-      expect(word("Add captions")).toBe("Queued");
+      expect(word("Add captions")).toBe("After the current edit");
       expect(word("The graphic says")).toBe("Starting…");
 
       const status = (text: string) => rows.find(li => li.textContent?.includes(text))!.querySelector<HTMLElement>(".review-work-step")!;
@@ -6002,7 +6002,7 @@ describe("the workspace and its column of edits", () => {
       const rows = [...container.querySelectorAll<HTMLLIElement>('.review-sec-body[aria-label="Working"] ol > li')];
       const row = (text: string) => rows.find(li => li.textContent?.includes(text));
       expect(row("Add captions")?.querySelector(".review-work-step")?.textContent).toBe("Answer Scarlet first");
-      expect(row("Brighten the whole video")?.querySelector(".review-work-step")?.textContent).toBe("Queued");
+      expect(row("Brighten the whole video")?.querySelector(".review-work-step")?.textContent).toBe("After “Add captions”");
       expect(rows.map(li => li.textContent ?? "").join("|")).not.toContain("which is working");
 
       const openQueued = async (text: string) => {
@@ -6693,5 +6693,74 @@ describe("the workspace and its column of edits", () => {
     expect(heading).not.toBeNull();
     expect(heading.querySelector("h2")).toBeNull();
     expect(heading.querySelector<HTMLButtonElement>('[title="Move this conversation to Done"]')).not.toBeNull();
+  });
+
+  it("keeps timestamps clickable across sent bubbles, replies, answered questions, quotes, and the follow-up box", async () => {
+    const { data } = setupReview();
+    const task = Task.parse({
+      id: "task_ts", projectId: PRJ, kind: "edit", agent: "claude",
+      instruction: "0:04 missed a retake", state: "done",
+      summary: "Checked 0:04 and 0:11–0:13.",
+      createdBy: { type: "human", name: "Editor" },
+      createdAt: "2026-12-20T06:40:00.000Z", startedAt: "2026-12-20T06:40:01.000Z", finishedAt: "2026-12-20T06:41:00.000Z",
+    });
+    const events = [
+      { id: "ev_q", taskId: task.id, at: "2026-12-20T06:40:10.000Z", type: "question" as const, text: "Context at 0:02. Keep the take at 0:06?" },
+      { id: "ev_a", taskId: task.id, at: "2026-12-20T06:40:20.000Z", type: "answer" as const, text: "Yes, keep 0:06." },
+      { id: "ev_m", taskId: task.id, at: "2026-12-20T06:40:30.000Z", type: "log" as const, text: "Checked 0:09", data: { kind: "editor_progress", stage: "Review", activity: "Checked 0:09", stageResult: "Checked 0:09" } },
+    ];
+    useProjectStore.setState({ current: { ...data, tasks: [task], changes: [], notes: [], taskEvents: { [task.id]: events } } });
+    await act(async () => root.render(<MemoryRouter><SimpleWorkspace /></MemoryRouter>));
+    const row = [...container.querySelectorAll<HTMLButtonElement>(".review-rail-list .conversation-row")]
+      .find(r => r.textContent?.includes("0:04 missed a retake"))!;
+    await act(async () => row.click());
+
+    const panel = container.querySelector<HTMLElement>("#conversation-panel")!;
+    const seek = vi.spyOn(player, "seek");
+    const sentStamp = panel.querySelector<HTMLButtonElement>(".unit-bubble .inline-timestamp")!;
+    expect(sentStamp.textContent).toBe("0:04");
+    await act(async () => sentStamp.click());
+    expect(seek).toHaveBeenLastCalledWith(4, true);
+
+    const replyStamps = [...panel.querySelectorAll<HTMLButtonElement>(":is(.simple-msg.from-scarlet .said, .req-say.said:not(.is-yours)) .inline-timestamp")];
+    expect(replyStamps.map(b => b.textContent)).toEqual(["0:04", "0:11", "0:13"]);
+    await act(async () => replyStamps[1]!.click());
+    expect(seek).toHaveBeenLastCalledWith(11, true);
+
+    const answerStamp = panel.querySelector<HTMLButtonElement>(".req-say.is-yours .inline-timestamp")!;
+    expect(answerStamp.textContent).toBe("0:06");
+    await act(async () => answerStamp.click());
+    expect(seek).toHaveBeenLastCalledWith(6, true);
+
+    // Clicking a timestamp inside a folded answered question seeks without toggling the disclosure.
+    const answered = panel.querySelector<HTMLElement>(".answered-question")!;
+    expect(answered.getAttribute("aria-expanded")).toBe("false");
+    const answeredStamp = answered.querySelector<HTMLButtonElement>(".inline-timestamp")!;
+    expect(answeredStamp.textContent).toBe("0:06");
+    await act(async () => answeredStamp.click());
+    expect(seek).toHaveBeenLastCalledWith(6, true);
+    expect(answered.getAttribute("aria-expanded")).toBe("false");
+    await act(async () => answered.click());
+    expect(answered.getAttribute("aria-expanded")).toBe("true");
+    expect([...answered.querySelectorAll(".inline-timestamp")].map(b => b.textContent)).toEqual(["0:02", "0:06"]);
+
+    // Progress history result keeps timestamps clickable too.
+    await act(async () => panel.querySelector<HTMLButtonElement>(".progress-history-toggle")!.click());
+    const stageStamp = panel.querySelector<HTMLButtonElement>(".completed-result .inline-timestamp")!;
+    expect(stageStamp.textContent).toBe("0:09");
+    await act(async () => stageStamp.click());
+    expect(seek).toHaveBeenLastCalledWith(9, true);
+
+    // Quoted snippet and the follow-up composer box keep timestamps clickable.
+    await act(async () => useUiStore.setState({ replyQuote: "Checked 0:13.", agentDraft: "Compare with 0:14" }));
+    const quoteStamp = panel.querySelector<HTMLButtonElement>(".reply-quote .inline-timestamp")!;
+    expect(quoteStamp.textContent).toBe("0:13");
+    await act(async () => quoteStamp.click());
+    expect(seek).toHaveBeenLastCalledWith(13, true);
+
+    const draftStamp = panel.querySelector<HTMLButtonElement>(".composer-timestamp")!;
+    expect(draftStamp.textContent).toBe("0:14");
+    await act(async () => draftStamp.click());
+    expect(seek).toHaveBeenLastCalledWith(14, true);
   });
 });

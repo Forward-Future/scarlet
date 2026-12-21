@@ -4,6 +4,7 @@ import { isComposing, isInEditableElement } from "../../lib/hotkeys";
 import { SELECTABLE } from "../../lib/selection";
 import { matchesBinding, shortKeyLabel } from "../../stores/shortcuts";
 import { useUiStore } from "../../stores/ui";
+import { TimestampText } from "../ui/Linked";
 import { Icon } from "../ui/primitives";
 import "./replyQuote.css";
 
@@ -130,7 +131,7 @@ export function ReplyQuote({ input, threadId, quote }: {
         <Icon name="reply" size={15} />Quote<kbd>{shortKeyLabel(shortcut)}</kbd>
       </button>, document.body)}
     {quote && <div className="reply-quote" data-log-private>
-      <div><span>Scarlet</span><p>{quote}</p></div>
+      <div><span>Scarlet</span><p><TimestampText text={quote} /></p></div>
       <button type="button" title="Remove quote" aria-label="Remove quote" onClick={() => choose()}>
         <Icon name="x" size={14} />
       </button>

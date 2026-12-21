@@ -1,27 +1,15 @@
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
-import { clipEnd, integrateSpeed, intervalCandidates, sortedSpeedKeyframes, volumeCurve, type AudioTrackSelection, type MediaAsset, type MediaClip,
-  type Clip, type SpeedKeyframe, type Timeline, type VolumeKeyframe } from "@scarlet/timeline";
+import { clipEnd, intervalCandidates, volumeCurve, type AudioTrackSelection, type MediaAsset,
+  type Clip, type Timeline } from "@scarlet/timeline";
 import type { WaveformResponse } from "@scarlet/shared";
 import { originalClipAt } from "./thumbs";
 import { api } from "../../lib/client";
 import { useArrival, wavePhase } from "./laneLoading";
+import { applyLevelChain, bindMasterLoudness, bindSpanLoudness, buildLoudnessPlan, clipLevelEffects, clipTiming,
+  coveringWaveForSpan, hasSoundAsset, levelEffects, peaksKey, resolveLoudnessPlan, sourceTime, SPEECH_CREST,
+  trackLoudnessGroupKey, type LevelEffect, type LoudnessPlan, type PeakMap, type RecordingPeaks, type Span } from "./waveformEffects";
 
-/** `levels`: the clip's volume keyframes, in seconds from `start`, on top of `gain`, as the render plays them. */
-export type Span = { id: string; track: AudioTrackSelection; start: number; end: number; sourceIn: number; speed: number; gain: number; fadeIn: number; fadeOut: number;
-  clockStart?: number; ramp?: readonly SpeedKeyframe[]; levels?: readonly VolumeKeyframe[]; ingesting?: boolean };
-
-// Keep the clip's clock even when the original comparison shows only part of it. Reverse starts at the
-// far source edge. Sort ramp keys once per span and use the renderer's speed integral for every bar.
-function timing(clip: MediaClip) {
-  return { clockStart: clip.timelineIn, sourceIn: clip.reverse ? clip.sourceOut : clip.sourceIn,
-    speed: clip.reverse ? -clip.speed : clip.speed, ramp: clip.speedKeyframes?.length ? sortedSpeedKeyframes(clip) : undefined };
-}
-
-function sourceTime(span: Omit<Span, "track">, time: number) {
-  const elapsed = time - (span.clockStart ?? span.start);
-  const offset = span.ramp ? Math.sign(span.speed) * integrateSpeed(span.ramp, 0, elapsed) : span.speed * elapsed;
-  return Math.max(0, span.sourceIn + offset);
-}
+export type { LevelEffect, PeakMap, Span };
 
 /**
  * scaleWith: another version on the same clock, such as the other side of a Before/After comparison.
@@ -47,10 +35,9 @@ export function indexWaveformClips() {
 
 export function audioSpans({ source, timeline, media, original }: WaveformMedia, start: number, end: number,
   visible?: ReturnType<typeof indexWaveformClips>): Span[] {
-  const hasSound = (m: MediaAsset) => m.hasAudio !== false && (m.kind === "video" || m.kind === "audio") && m.status !== "failed";
-  if (source) return hasSound(source) && start < (source.duration ?? end)
+  if (source) return hasSoundAsset(source) && start < (source.duration ?? end)
     ? [{ id: source.id, track: source.audioTrack ?? 0, start: 0, end: source.duration ?? end, sourceIn: 0, speed: 1, gain: 1, fadeIn: 0, fadeOut: 0, ingesting: source.status === "ingesting" }] : [];
-  const assets = new Map(media.filter(hasSound).map(m => [m.id, m]));
+  const assets = new Map(media.filter(hasSoundAsset).map(m => [m.id, m]));
   const spans: Span[] = [];
   if (!timeline) return spans;
   if (original) {
@@ -67,21 +54,26 @@ export function audioSpans({ source, timeline, media, original }: WaveformMedia,
       if (clip?.kind !== "media" || clip.freezeFrame) continue;
       const asset = assets.get(clip.mediaId);
       if (asset) {
-        spans.push({ id: asset.id, track: clip.audioTrack ?? asset.audioTrack ?? 0, start: from, end: to, ...timing(clip), gain: 1, fadeIn: 0, fadeOut: 0, ingesting: asset.status === "ingesting" });
+        spans.push({ id: asset.id, track: clip.audioTrack ?? asset.audioTrack ?? 0, start: from, end: to, ...clipTiming(clip), gain: 1, fadeIn: 0, fadeOut: 0, ingesting: asset.status === "ingesting" });
       }
     }
     return spans;
   }
-  for (const track of timeline.tracks) {
+  for (let ti = 0; ti < timeline.tracks.length; ti++) {
+    const track = timeline.tracks[ti]!;
     if (track.kind === "caption" || track.muted) continue;
+    let trackGroup: string | undefined;
     for (const clip of visible?.(track.clips, start, end) ?? track.clips) {
       if (clip.kind !== "media" || !clip.enabled || !clip.volume || clip.freezeFrame) continue;
       const asset = assets.get(clip.mediaId);
       const out = clipEnd(clip);
       if (!asset || clip.timelineIn >= end || out <= start) continue;
-      spans.push({ id: clip.mediaId, track: clip.audioTrack ?? asset.audioTrack ?? 0, start: clip.timelineIn, end: out, ...timing(clip),
+      trackGroup ??= trackLoudnessGroupKey(track.id, ti, track.effects);
+      const effects = clipLevelEffects(clip, track.effects, trackGroup);
+      spans.push({ id: clip.mediaId, track: clip.audioTrack ?? asset.audioTrack ?? 0, start: clip.timelineIn, end: out, ...clipTiming(clip),
         gain: clip.volume, fadeIn: clip.audioFadeIn, fadeOut: clip.audioFadeOut,
-        ...(clip.volumeKeyframes?.length && { levels: clip.volumeKeyframes }), ingesting: asset.status === "ingesting" });
+        ...(clip.volumeKeyframes?.length && { levels: clip.volumeKeyframes }),
+        ...(effects && { effects }), ingesting: asset.status === "ingesting" });
     }
   }
   return spans;
@@ -89,11 +81,6 @@ export function audioSpans({ source, timeline, media, original }: WaveformMedia,
 
 type PeakWindow = { id: string; track: AudioTrackSelection; from: number; to: number };
 type PeakRead = PeakWindow & { points: number; read: Promise<WaveformResponse>; value?: WaveformResponse };
-type RecordingPeaks = { windows: WaveformResponse[] };
-export type PeakMap = Map<string, RecordingPeaks>;
-
-/** Clips can play different tracks of one recording, so its peaks are kept by both. */
-const peaksKey = ({ id, track }: { id: string; track?: AudioTrackSelection }) => track ? `${id}:t${track}` : id;
 
 // Budget the sample pairs (peak and RMS), not the source count. Eight MiB at two numbers per pair.
 // The current view also keeps its own references, so a long mix can still draw after cache eviction.
@@ -113,7 +100,9 @@ function forget(entry: PeakRead) {
 const COARSE_ENOUGH = 0.75;
 const MAX_POINTS = 8192;
 const POINTS_PER_SECOND = 100;
-const peakPoints = (from: number, to: number) => Math.min(MAX_POINTS, Math.max(128, Math.ceil((to - from) * POINTS_PER_SECOND)));
+const SCOPE_DENSITY = { maxPoints: 2048, pointsPerSecond: 10 } as const;
+const peakPoints = (from: number, to: number, maxPoints = MAX_POINTS, pointsPerSecond = POINTS_PER_SECOND) =>
+  Math.min(maxPoints, Math.max(128, Math.ceil((to - from) * pointsPerSecond)));
 
 /** The part of a window read already that covers `from`–`to`, on the read's own buckets. */
 function peaksWithin(wave: WaveformResponse, from: number, to: number): WaveformResponse {
@@ -130,8 +119,9 @@ function peaksWithin(wave: WaveformResponse, from: number, to: number): Waveform
  * new working cut of a pass, whose window is a little shorter than the last and so asks for a little finer peaks than
  * the capped read already has; on 2026-11-21 each of those took 15 s under the pass's load and the sound never drew.
  */
-export function sourcePeaks(id: string, from: number, to: number, track: AudioTrackSelection = 0) {
-  const points = peakPoints(from, to);
+export function sourcePeaks(id: string, from: number, to: number, track: AudioTrackSelection = 0,
+  densityLimit?: { maxPoints?: number; pointsPerSecond?: number }) {
+  const points = peakPoints(from, to, densityLimit?.maxPoints, densityLimit?.pointsPerSecond);
   const density = COARSE_ENOUGH * points / (to - from);
   const key = peaksKey({ id, track });
   let entry: PeakRead | undefined;
@@ -228,7 +218,8 @@ export function cachedPeaks(spans: Span[], start: number, end: number, current?:
 }
 
 /** Nearby cuts share a read, even when a dialogue edit has hundreds of cuts. */
-export async function readPeaks(spans: Span[], start: number, end: number, cancelled: () => boolean, current?: PeakMap) {
+export async function readPeaks(spans: Span[], start: number, end: number, cancelled: () => boolean, current?: PeakMap,
+  densityLimit?: { maxPoints?: number; pointsPerSecond?: number }) {
   const windows = sourceWindows(spans, start, end);
   const results: PeakMap = new Map();
   const queue = windows.values();
@@ -237,12 +228,12 @@ export async function readPeaks(spans: Span[], start: number, end: number, cance
       if (cancelled()) return;
       const { id, from, to, track } = range;
       const held = coveringWave(current, range);
-      if (held && held.peaks.length / (held.to - held.from) >= COARSE_ENOUGH * peakPoints(from, to) / (to - from)) {
+      if (held && held.peaks.length / (held.to - held.from) >= COARSE_ENOUGH * peakPoints(from, to, densityLimit?.maxPoints, densityLimit?.pointsPerSecond) / (to - from)) {
         addWindow(results, range, held);
         continue;
       }
       try {
-        addWindow(results, range, await sourcePeaks(id, from, to, track));
+        addWindow(results, range, await sourcePeaks(id, from, to, track, densityLimit));
       } catch { /* Missing audio must not block video scrubbing. */ }
     }
   }
@@ -250,25 +241,62 @@ export async function readPeaks(spans: Span[], start: number, end: number, cance
   return results;
 }
 
-function samplesForSpan(recording: RecordingPeaks | WaveformResponse | undefined, span: Omit<Span, "track">, start: number, end: number) {
-  if (!recording || "peaks" in recording) return recording;
-  if (recording.windows.length === 1) return recording.windows[0];
-  const middle = sourceTime(span, (Math.max(start, span.start) + Math.min(end, span.end)) / 2);
-  return recording.windows.find(wave => wave.from <= middle && wave.to >= middle);
+export interface ResolvedLoudness {
+  shown: Map<string, number>;
+  reference: Map<string, number>;
+  byCacheKey: Map<string, number>;
 }
 
-export function waveformBars(spans: (Omit<Span, "track"> & Partial<Pick<Span, "track">>)[], waves: ReadonlyMap<string, RecordingPeaks | WaveformResponse>, start: number, duration: number, count: number) {
+const EMPTY_LEVELS = new Map<string, number>();
+export const NO_LOUDNESS: ResolvedLoudness = { shown: EMPTY_LEVELS, reference: EMPTY_LEVELS, byCacheKey: EMPTY_LEVELS };
+
+/** Fetch coarse overviews for any unmeasured `loudnorm` scopes not yet cached, then compute their gated levels. */
+export async function readLoudness(shownPlan: LoudnessPlan | undefined, referencePlan: LoudnessPlan | undefined,
+  cancelled: () => boolean, current?: PeakMap): Promise<ResolvedLoudness> {
+  if (!shownPlan && !referencePlan) return NO_LOUDNESS;
+  const missing = [...(shownPlan?.missingSpans ?? []), ...(referencePlan?.missingSpans ?? [])];
+  const scopeWaves = missing.length ? await readPeaks(missing, -Infinity, Infinity, cancelled, current, SCOPE_DENSITY) : undefined;
+  if (cancelled()) return NO_LOUDNESS;
+  const shown = resolveLoudnessPlan(shownPlan, scopeWaves, waveformBars);
+  const reference = resolveLoudnessPlan(referencePlan, scopeWaves, waveformBars);
+  const byCacheKey = new Map<string, number>([...shown.byCacheKey, ...reference.byCacheKey]);
+  return { shown: shown.measured, reference: reference.measured, byCacheKey };
+}
+
+/** Resolve any `loudnorm` scopes synchronously from cached values or already-cached peaks during pans/zooms. */
+export function cachedLoudness(shownPlan: LoudnessPlan | undefined, referencePlan: LoudnessPlan | undefined,
+  current?: PeakMap, byCacheKey?: ReadonlyMap<string, number>, failed?: (key: string) => boolean): ResolvedLoudness | undefined {
+  if (!shownPlan && !referencePlan) return NO_LOUDNESS;
+  const missing = [...(shownPlan?.missingSpans ?? []), ...(referencePlan?.missingSpans ?? [])];
+  const scopeWaves = missing.length ? cachedPeaks(missing, -Infinity, Infinity, current) : undefined;
+  const shown = resolveLoudnessPlan(shownPlan, scopeWaves, waveformBars, byCacheKey);
+  const reference = resolveLoudnessPlan(referencePlan, scopeWaves, waveformBars, byCacheKey);
+  if (!shown.complete || !reference.complete) {
+    const unresolved = [...(shownPlan?.tasks ?? []), ...(referencePlan?.tasks ?? [])]
+      .filter(task => !shown.byCacheKey.has(task.cacheKey) && !reference.byCacheKey.has(task.cacheKey));
+    const stillPending = unresolved.some(task => task.spans.some(span => !span.ingesting && !failed?.(peaksKey(span))));
+    if (stillPending) return undefined;
+  }
+  return { shown: shown.measured, reference: reference.measured, byCacheKey: new Map([...shown.byCacheKey, ...reference.byCacheKey]) };
+}
+
+export function waveformBars(spans: (Omit<Span, "track"> & Partial<Pick<Span, "track">>)[], waves: ReadonlyMap<string, RecordingPeaks | WaveformResponse>,
+  start: number, duration: number, count: number, masterEffects?: readonly LevelEffect[]) {
+  const hasMaster = !!masterEffects?.length;
   const peaks = new Float32Array(count);
+  const maxSpanPeak = hasMaster ? new Float32Array(count) : undefined;
   const energy = new Float32Array(count);
   const bodyEnergy = new Float32Array(count);
   const clipped = new Uint8Array(count);
   const cutEdges = new Map<number, { time: number; delta: number }[]>();
   const step = duration / count;
+  const scratch = new Float64Array(3);
   for (const span of spans) {
-    const wave = samplesForSpan(waves.get(peaksKey(span)), span, start, start + duration);
+    const wave = coveringWaveForSpan(waves.get(peaksKey(span)), span, start, start + duration);
     if (!wave?.peaks.length || wave.to <= wave.from || step <= 0) continue;
     const samplesPerSecond = wave.peaks.length / (wave.to - wave.from);
     const hasRms = !!wave.rms?.length;
+    const effects = span.effects?.length ? span.effects : undefined;
     const first = Math.max(0, Math.floor((span.start - start) / step));
     const last = Math.min(count, Math.ceil((span.end - start) / step));
     const levelAt = span.levels && volumeCurve(span.levels);
@@ -284,15 +312,23 @@ export function waveformBars(spans: (Omit<Span, "track"> & Partial<Pick<Span, "t
       let sumSquares = 0;
       let bodySquares = 0;
       for (let k = lo; k < hi; k++) {
-        const samplePeak = wave.peaks[k]!;
+        let samplePeak = wave.peaks[k]!;
+        let sampleRms = hasRms ? (wave.rms![k] ?? 0) : 0;
+        let sampleBody = hasRms ? sampleRms : samplePeak / SPEECH_CREST;
+        if (effects) {
+          // Clip and track effects run before clip volume, keyframes and fades (matching `@scarlet/render`).
+          scratch[0] = samplePeak; scratch[1] = sampleRms; scratch[2] = sampleBody;
+          applyLevelChain(scratch, 3, 1, hasRms, effects);
+          samplePeak = scratch[0]!;
+          sampleRms = scratch[1]!;
+          sampleBody = scratch[2]!;
+        }
         peak = Math.max(peak, samplePeak);
         if (hasRms) {
-          const sampleRms = wave.rms![k] ?? 0;
           sumSquares += sampleRms * sampleRms;
-          bodySquares += sampleRms * sampleRms;
+          bodySquares += sampleBody * sampleBody;
         } else {
-          const fallback = samplePeak / SPEECH_CREST;
-          bodySquares += fallback * fallback;
+          bodySquares += sampleBody * sampleBody;
         }
       }
       const mid = (a + b) / 2;
@@ -300,13 +336,15 @@ export function waveformBars(spans: (Omit<Span, "track"> & Partial<Pick<Span, "t
       const keyed = levelAt ? Math.pow(10, levelAt(mid - span.start) / 20) : 1;
       const gain = span.gain * keyed * fade;
       const amplitude = peak * gain;
-      if (amplitude >= CLIP_THRESHOLD) clipped[i] = 1;
+      if (maxSpanPeak) {
+        if (amplitude > maxSpanPeak[i]!) maxSpanPeak[i] = amplitude;
+      } else if (amplitude >= CLIP_THRESHOLD) clipped[i] = 1;
       if (a > start + i * step || b < start + (i + 1) * step) {
         // Two clips meeting inside one pixel are consecutive, not twice as loud.
         const edges = cutEdges.get(i) ?? [];
         edges.push({ time: a, delta: amplitude }, { time: b, delta: -amplitude });
         cutEdges.set(i, edges);
-      } else peaks[i] = Math.min(1, peaks[i]! + amplitude);
+      } else peaks[i] = hasMaster ? peaks[i]! + amplitude : Math.min(1, peaks[i]! + amplitude);
       if (hi > lo) {
         const weight = gain ** 2 / (hi - lo) * (b - a) / step;
         if (hasRms) energy[i] = energy[i]! + sumSquares * weight;
@@ -320,19 +358,32 @@ export function waveformBars(spans: (Omit<Span, "track"> & Partial<Pick<Span, "t
       level += edge.delta;
       max = Math.max(max, level);
     }
-    peaks[i] = Math.min(1, peaks[i]! + max);
+    peaks[i] = hasMaster ? peaks[i]! + max : Math.min(1, peaks[i]! + max);
   }
-  const rms = energy.map((value, i) => Math.min(peaks[i]!, Math.sqrt(value)));
-  const body = bodyEnergy.map((value, i) => Math.min(peaks[i]!, Math.sqrt(value) * SPEECH_CREST));
+  const rms = new Float32Array(count);
+  const body = new Float32Array(count);
+  if (hasMaster && maxSpanPeak) {
+    const bus = new Float64Array(4);
+    for (let i = 0; i < count; i++) {
+      const mixRms = Math.sqrt(energy[i]!);
+      const bodyRms = Math.sqrt(bodyEnergy[i]!);
+      bus[0] = peaks[i]!; bus[1] = maxSpanPeak[i]!; bus[2] = mixRms; bus[3] = bodyRms;
+      applyLevelChain(bus, 4, 2, mixRms > 0, masterEffects);
+      const peak = Math.min(1, bus[0]!);
+      peaks[i] = peak;
+      if (bus[1]! >= CLIP_THRESHOLD) clipped[i] = 1;
+      rms[i] = Math.min(peak, bus[2]!);
+      body[i] = Math.min(peak, bus[3]! * SPEECH_CREST);
+    }
+  } else {
+    for (let i = 0; i < count; i++) {
+      const peak = peaks[i]!;
+      rms[i] = Math.min(peak, Math.sqrt(energy[i]!));
+      body[i] = Math.min(peak, Math.sqrt(bodyEnergy[i]!) * SPEECH_CREST);
+    }
+  }
   return { peaks, rms, body, clipped };
 }
-
-/**
- * How far above its RMS level speech peaks, typically: 10 dB. Each bar draws its RMS lifted by this, so two sounds that
- * play as loud draw as tall. Peaks alone don't: a mastered sponsor read peaks some 3 dB under the raw camera sound it
- * was matched to by loudness, and drew a third shorter at the join although the two sounded the same (2026-11-23).
- */
-const SPEECH_CREST = Math.pow(10, 10 / 20);
 
 /**
  * True digital clipping threshold (~−0.13 dBFS). Cleanly limited audio (−1 to −0.5 dBFS) stays neutral; samples or gain
@@ -401,17 +452,27 @@ export const TimelineWaveform = memo(function TimelineWaveform({ timeline, sourc
   hold?: boolean; onLoading?(loading: boolean): void }) {
   const lane = useRef<HTMLDivElement>(null);
   const [count, setCount] = useState(0);
+  const shownTimeline = audioFrom ?? timeline;
   const shown = useStableSpans(
-    useMemo(() => audioSpans({ timeline: audioFrom ?? timeline, source, media, original }, start, start + duration), [audioFrom, timeline, source, media, original, start, duration]),
+    useMemo(() => audioSpans({ timeline: shownTimeline, source, media, original }, start, start + duration), [shownTimeline, source, media, original, start, duration]),
     start, duration);
   const reference = useStableSpans(
     useMemo(() => scaleWith && !source ? audioSpans({ timeline: scaleWith, media }, start, start + duration) : NO_SPANS,
       [scaleWith, source, media, start, duration]),
     start, duration);
+  const masterShown = useMemo(() => !source && !original ? levelEffects(shownTimeline?.audioEffects, "m") : undefined, [source, original, shownTimeline]);
+  const masterRef = useMemo(() => !source ? levelEffects(scaleWith?.audioEffects, "m") : undefined, [source, scaleWith]);
+  const shownPlan = useMemo(() => source ? undefined : buildLoudnessPlan(shownTimeline, media, start, start + duration, original),
+    [source, shownTimeline, media, start, duration, original]);
+  const referencePlan = useMemo(() => scaleWith && !source ? buildLoudnessPlan(scaleWith, media, start, start + duration, false) : undefined,
+    [scaleWith, source, media, start, duration]);
+  const planKey = `${shownPlan?.key ?? ""}|${referencePlan?.key ?? ""}`;
+  const plans = useRef({ shownPlan, referencePlan });
+  useLayoutEffect(() => { plans.current = { shownPlan, referencePlan }; }, [shownPlan, referencePlan]);
   // One read covers both versions; the reference only sets the scale.
   const spans = useMemo(() => reference.length ? [...shown, ...reference] : shown, [shown, reference]);
   const preparing = useMemo(() => spans.some(span => span.ingesting), [spans]);
-  const [loaded, setLoaded] = useState<{ spans: Span[]; waves: PeakMap }>();
+  const [loaded, setLoaded] = useState<{ spans: Span[]; planKey: string; waves: PeakMap; levels?: ResolvedLoudness }>();
   const activeWaves = useRef<PeakMap>(undefined);
   useLayoutEffect(() => {
     const el = lane.current!;
@@ -428,16 +489,19 @@ export const TimelineWaveform = memo(function TimelineWaveform({ timeline, sourc
   }, []);
   useEffect(() => {
     let stale = false;
+    const { shownPlan: activeShown, referencePlan: activeRef } = plans.current;
     // Warm the ready sources while the rest import. Draw only once the whole mix is available.
-    if (duration > 0 && shown.length) void readPeaks(spans, start, start + duration, () => stale, activeWaves.current)
-      .then(waves => {
-        if (stale || preparing) return;
-        activeWaves.current = waves;
-        setLoaded({ spans, waves });
-      });
+    if (duration > 0 && shown.length) void (async () => {
+      const waves = await readPeaks(spans, start, start + duration, () => stale, activeWaves.current);
+      if (stale || preparing) return;
+      const levels = activeShown || activeRef ? await readLoudness(activeShown, activeRef, () => stale, waves) : NO_LOUDNESS;
+      if (stale || preparing) return;
+      activeWaves.current = waves;
+      setLoaded({ spans, planKey, waves, levels });
+    })();
     return () => { stale = true; };
-  }, [spans, shown, preparing, start, duration, mediaPaused]);
-  const settled = loaded?.spans === spans;
+  }, [spans, shown, planKey, preparing, start, duration, mediaPaused]);
+  const settled = loaded?.spans === spans && loaded?.planKey === planKey;
   // A zoom or a scroll is drawn where it is now from the peaks read so far, and so is the stretch it stops on until its
   // own are in: the bars keep their place and width while the sound moves under them, and only get finer.
   const moving = visibleStart !== start || visibleSpan !== duration;
@@ -451,29 +515,38 @@ export const TimelineWaveform = memo(function TimelineWaveform({ timeline, sourc
     const shift = moving && last?.span === visibleSpan && step > 0 ? (((visibleStart - last.from) / step) % 1 + 1) % 1 : 0;
     const from = visibleStart - shift * step;
     const across = shift ? count + 1 : count;
-    let here = shown, other = reference, waves = loaded?.waves;
+    let here = shown, other = reference, waves = loaded?.waves, levels = loaded?.levels;
     if (moving || !settled) {
       if (preparing) return;
       const until = visibleStart + visibleSpan;
+      let herePlan = shownPlan, otherPlan = referencePlan;
       if (moving) {
-        here = audioSpans({ timeline: audioFrom ?? timeline, source, media, original }, visibleStart, until, visibleClips);
+        here = audioSpans({ timeline: shownTimeline, source, media, original }, visibleStart, until, visibleClips);
         other = scaleWith && !source ? audioSpans({ timeline: scaleWith, media }, visibleStart, until, visibleClips) : NO_SPANS;
+        herePlan = source ? undefined : buildLoudnessPlan(shownTimeline, media, visibleStart, until, original);
+        otherPlan = scaleWith && !source ? buildLoudnessPlan(scaleWith, media, visibleStart, until, false) : undefined;
       }
       const heard = [...here, ...other].filter(span => Math.min(until, span.end) - Math.max(visibleStart, span.start) > 1e-6);
       const known = cachedPeaks(heard, visibleStart, until, loaded?.waves);
       // A read that failed stays silent, as it was before the move.
-      const failed = (key: string) => loaded?.spans.some(span => peaksKey(span) === key) && !loaded.waves.has(key);
+      const failed = (key: string) => !!loaded?.spans.some(span => peaksKey(span) === key) && !loaded.waves.has(key);
       if (heard.map(peaksKey).some(key => !known.has(key) && !failed(key))) return;
+      levels = cachedLoudness(herePlan, otherPlan, loaded?.waves, loaded?.levels?.byCacheKey, failed);
+      if (!levels) return;
       waves = known;
     }
     if (!waves) return;
-    const { body, clipped } = waveformBars(here, waves, from, across * step, across);
-    const against = other.length ? waveformBars(other, waves, from, across * step, across).body : undefined;
+    const resolvedHere = bindSpanLoudness(here, levels?.shown);
+    const resolvedMasterHere = bindMasterLoudness(masterShown, levels?.shown);
+    const { body, clipped } = waveformBars(resolvedHere, waves, from, across * step, across, resolvedMasterHere);
+    const resolvedOther = other.length ? bindSpanLoudness(other, levels?.reference) : other;
+    const resolvedMasterOther = other.length ? bindMasterLoudness(masterRef, levels?.reference) : undefined;
+    const against = resolvedOther.length ? waveformBars(resolvedOther, waves, from, across * step, across, resolvedMasterOther).body : undefined;
     const fit = waveformScale(body, against);
     // The height follows the loudest moment in view. On the way it eases, so one leaving the edge doesn't make the rest jump.
     const scale = moving && last ? last.scale + (fit - last.scale) * .2 : fit;
     return { ...waveformPaths(body, scale, clipped), scale, shift };
-  }, [loaded, settled, shown, reference, preparing, count, moving, visibleStart, visibleSpan, visibleClips, timeline, audioFrom, source, media, original, scaleWith]);
+  }, [loaded, settled, shown, reference, masterShown, masterRef, shownPlan, referencePlan, preparing, count, moving, visibleStart, visibleSpan, visibleClips, shownTimeline, source, media, original, scaleWith]);
   useLayoutEffect(() => {
     if (!paths) return;
     const last = drawn.current;

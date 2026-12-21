@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { EventEmitter, once } from "node:events";
-import type { Stats } from "node:fs";
+import type { BigIntStats } from "node:fs";
 import { open } from "node:fs/promises";
 import { basename, isAbsolute } from "node:path";
 import { Readable } from "node:stream";
@@ -15,7 +15,7 @@ import { hashFileSlice, RESUME_CHECK_BYTES } from "./incomingSends.js";
 import { type DeviceLinks, jsonRequest } from "./links.js";
 import { tryReuseRemoteMedia } from "./mediaReuse.js";
 import { DeviceId, readReply } from "./transport.js";
-import { transferCheck, type TransferApproval } from "./transferAccess.js";
+import { statMs, transferCheck, type TransferApproval } from "./transferAccess.js";
 import { requestedProjectVideo, type RequestedVideo } from "./videoRequests.js";
 
 const RETRY_MS = 5_000;
@@ -33,7 +33,7 @@ async function regularFile(file: string) {
   // Opened, not only looked at: a file macOS keeps from Scarlet can be listed but not read.
   const handle = await open(file).catch(() => { throw badRequest("file_path", `“${basename(file)}” can’t be read on this computer.`); });
   try {
-    const info = await handle.stat();
+    const info = await handle.stat({ bigint: true });
     if (!info.isFile()) throw badRequest("file_path", "Choose a regular file.");
     return info;
   } finally { await handle.close(); }
@@ -44,12 +44,12 @@ const fileChanged = () => conflict("file_changed", "The file changed while it wa
 
 /** A file on this computer as the upload another computer's engine takes, read only as fast as it is sent. */
 export async function fileUpload(file: string, { name = basename(file), signal, onChunk, onDone, check }: {
-  check?(info?: Stats): void;
+  check?(info?: BigIntStats): void;
   name?: string; signal?: AbortSignal; onChunk?(bytes: number, size: number): void | Promise<void>; onDone?(): void;
 } = {}): Promise<RequestInit> {
   const info = await regularFile(file);
   check?.(info);
-  const { size } = info;
+  const size = Number(info.size);
   const boundary = "Scarlet-" + randomUUID();
   const start = Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="${name.replace(/["\r\n]/g, "_")}"\r\nContent-Type: application/octet-stream\r\n\r\n`);
   const end = Buffer.from(`\r\n--${boundary}--\r\n`);
@@ -58,13 +58,13 @@ export async function fileUpload(file: string, { name = basename(file), signal, 
     let read = 0;
     const handle = await open(file, "r");
     try {
-      check?.(await handle.stat());
+      check?.(await handle.stat({ bigint: true }));
       for await (const chunk of handle.createReadStream({ signal, autoClose: false })) {
         read += chunk.length;
         // More than promised would spill past the upload into what the other computer reads next.
         if (read > size) throw fileChanged();
         await onChunk?.(chunk.length, size);
-        check?.(await handle.stat());
+        check?.(await handle.stat({ bigint: true }));
         yield chunk;
       }
     } finally { await handle.close(); }
@@ -232,7 +232,7 @@ export class FileSends {
       const info = await regularFile(source).catch(() => { unread.add(source); });
       if (!info) return { source, importId, size: 0 };
       if (approval !== "editor") transferCheck(this.links.ctx, destination, projectId, source, approval)(info);
-      return { source, approval, importId, size: info.size, mtimeMs: info.mtimeMs, sent: 0 };
+      return { source, approval, importId, size: Number(info.size), mtimeMs: statMs(info.mtimeNs), sent: 0 };
     }));
     // Nothing is queued, and a window learns of every one, so it can have the editor choose again or ask for the others alone.
     if (unread.size) {
@@ -270,7 +270,7 @@ export class FileSends {
       }
       const { path, name } = await requestedProjectVideo(this.links.ctx, video.id);
       const info = await regularFile(path);
-      items.push({ source: path, video, name, importId: video.importId, size: info.size, mtimeMs: info.mtimeMs, sent: 0 });
+      items.push({ source: path, video, name, importId: video.importId, size: Number(info.size), mtimeMs: statMs(info.mtimeNs), sent: 0 });
     }
     const pending = this.notQueued(peer, projectId, items);
     signal.throwIfAborted();
@@ -580,13 +580,14 @@ export class FileSends {
     const initial = link ? undefined : await regularFile(source);
     check?.(initial);
     if (initial) {
+      const size = Number(initial.size), modified = statMs(initial.mtimeNs);
       if (source !== item.source) {
         // The verified private copy can have a different timestamp from the shared original.
-        if (initial.size !== item.size) throw fileChanged();
+        if (size !== item.size) throw fileChanged();
       } else if (item.mtimeMs === undefined) {
-        item.size = initial.size;
-        item.mtimeMs = initial.mtimeMs;
-      } else if (initial.size !== item.size || Math.abs(initial.mtimeMs - item.mtimeMs) > 1) {
+        item.size = size;
+        item.mtimeMs = modified;
+      } else if (size !== item.size || Math.abs(modified - item.mtimeMs) > 1) {
         throw fileChanged();
       }
     }
@@ -604,7 +605,7 @@ export class FileSends {
         return "done";
       }
 
-      const mtimeMs = initial!.mtimeMs;
+      const mtimeMs = statMs(initial!.mtimeNs);
       // Fingerprint reuse reopens the path independently. Approved tool jobs use checked uploads instead.
       if (!check && !job.reuseUnsupported && !(item.sent && item.sent > 0)) {
         const reuse = await tryReuseRemoteMedia(this.links, job.destination, job.projectId, source, {
@@ -624,7 +625,7 @@ export class FileSends {
         if (reuse.unsupported) job.reuseUnsupported = true;
         await this.resumed(job, signal);
         const current = await regularFile(source);
-        if (current.size !== item.size || Math.abs(current.mtimeMs - mtimeMs) > 1) throw fileChanged();
+        if (Number(current.size) !== item.size || Math.abs(statMs(current.mtimeNs) - mtimeMs) > 1) throw fileChanged();
         job.phase = "connecting";
       }
 
@@ -694,11 +695,11 @@ export class FileSends {
     { source, mtimeMs }: { source: string; mtimeMs: number },
     signal: AbortSignal,
     maybeRefreshRoute: () => void,
-    check?: (info?: Stats) => void,
+    check?: (info?: BigIntStats) => void,
   ): Promise<"done" | "fallback"> {
     const info = await regularFile(source);
     check?.(info);
-    if (info.size !== item.size || Math.abs(info.mtimeMs - mtimeMs) > 1) throw fileChanged();
+    if (Number(info.size) !== item.size || Math.abs(statMs(info.mtimeNs) - mtimeMs) > 1) throw fileChanged();
     const headLen = Math.min(item.size, RESUME_CHECK_BYTES);
     const currentHead = await hashFileSlice(source, 0, headLen, signal, check).catch(() => { throw fileChanged(); });
     if (item.headHash !== undefined && item.headHash !== currentHead) throw fileChanged();
@@ -779,9 +780,9 @@ export class FileSends {
       try {
         while (offset < item.size) {
           signal.throwIfAborted();
-          const before = await handle.stat();
+          const before = await handle.stat({ bigint: true });
           check?.(before);
-          if (!before.isFile() || before.size !== item.size || Math.abs(before.mtimeMs - mtimeMs) > 1) {
+          if (!before.isFile() || Number(before.size) !== item.size || Math.abs(statMs(before.mtimeNs) - mtimeMs) > 1) {
             throw fileChanged();
           }
           const len = Math.min(chunkSize, item.size - offset);
@@ -793,9 +794,9 @@ export class FileSends {
             if (res.bytesRead === 0) throw fileChanged();
             read += res.bytesRead;
           }
-          const after = await handle.stat();
+          const after = await handle.stat({ bigint: true });
           check?.(after);
-          if (after.size !== item.size || Math.abs(after.mtimeMs - mtimeMs) > 1) {
+          if (Number(after.size) !== item.size || Math.abs(statMs(after.mtimeNs) - mtimeMs) > 1) {
             throw fileChanged();
           }
           const chunkHash = createHash("sha256").update(buf).digest("hex");
@@ -850,9 +851,9 @@ export class FileSends {
           chunkSize = Math.min(MAX_CHUNK_BYTES, Math.max(MIN_CHUNK_BYTES, ideal || MIN_CHUNK_BYTES));
         }
         if (!resync) {
-          const finalStat = await handle.stat();
+          const finalStat = await handle.stat({ bigint: true });
           check?.(finalStat);
-          if (finalStat.size !== item.size || Math.abs(finalStat.mtimeMs - mtimeMs) > 1) {
+          if (Number(finalStat.size) !== item.size || Math.abs(statMs(finalStat.mtimeNs) - mtimeMs) > 1) {
             throw fileChanged();
           }
         }
