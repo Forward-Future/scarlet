@@ -447,6 +447,25 @@ it("previews without taking focus, bridges the menu gap and pins on click", asyn
   expect(requests).toHaveLength(0);
 });
 
+it("labels the shared What’s new panel against this computer when linked computers are shown", async () => {
+  status.mockResolvedValue({ ready: "1.5.0", building: null, source: "release" });
+  listed = [studio, { ...mini, ready: undefined, preparingPercent: 68 }];
+  vi.mocked(desktop.updateChangelog).mockResolvedValue("# Changelog\n\n## December 20, 2026\n\n- Unique multi-computer pending change.\n");
+  await open();
+  await press(trigger());
+  const row = document.querySelector<HTMLButtonElement>(".update-whats-new-row")!;
+  expect(row.textContent).toContain("What’s new");
+  expect(row.querySelector(".update-whats-new-count")?.textContent).toBe("1");
+  await press(row);
+  const flyout = document.querySelector<HTMLElement>('[role="region"][aria-label="In this update"]')!;
+  expect(flyout.textContent).toContain("Unique multi-computer pending change.");
+  expect(flyout.textContent).toContain("Compared to this computer");
+  const studioBtn = document.querySelector<HTMLButtonElement>('[role="menu"] button[aria-label="Update Mac Studio"]')!;
+  await press(studioBtn);
+  expect(requests).toEqual([{ ids: [studio.id], offers: [offer(studio)] }]);
+  expect(desktop.restartForUpdate).not.toHaveBeenCalled();
+});
+
 // Last because an accepted local restart lasts until Scarlet closes.
 it("checks unsaved work first and restarts here only after all selected computers accept", async () => {
   listed = [studio, mini];
