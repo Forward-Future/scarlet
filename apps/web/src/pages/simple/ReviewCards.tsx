@@ -23,6 +23,8 @@ import { isRecheck, type Thread } from "../../lib/threads";
 import { useClippedExpand, useFloatingPosition, usePopoverDismiss } from "../../lib/uiHooks";
 import { dismissUndoNotice, finishUndoNotice, liveUndoError, UNDO_ERROR_MS, undoPhrases, useUndoStore } from "../../lib/undo";
 import type { AgentContext } from "../../stores/ui";
+import type { ResolvedCreatedMix } from "../../lib/createdMixes";
+import { CreatedMixLinks } from "./CreatedMixLinks";
 import { approves, checkSpan, inFullScreen, letGo, type Listening, type Side } from "./types";
 
 /** A long note opens above the card so reading it never pushes the controls or the picture away. */
@@ -496,6 +498,45 @@ export function SuggestionCard({ suggestionId, note, stripError, side, workspace
       <span className="edit-card-acts">
         {/* While another change is applied this one waits its turn: it can still be revised or closed. */}
         <ReviewActions revise={onRevise} disabled={applyingShown} approvalDisabled={deciding} approveLabel={applyingShown ? "Applying…" : "Apply"} approve={onApply} />
+      </span>
+    </div>
+  </section>;
+}
+
+/** An edit-free reply or stopped/failed request opens in the same review card above the timeline as other edits. */
+export function ReplyCard({ title, time, note, status, mixes, onOpenMix, done, onReply, onDone }: {
+  title: string;
+  time?: number;
+  note?: string;
+  status?: "interrupted" | "failed";
+  mixes?: readonly ResolvedCreatedMix[];
+  onOpenMix?(branch: string): Promise<void> | void;
+  done: boolean;
+  onReply(): void;
+  onDone?: () => void;
+}) {
+  return <section className="edit-card is-reply" role="region" aria-label={status ? "Request issue" : "Reply"}>
+    <div className="edit-card-bar">
+      <div className="edit-card-text">
+        <div className="edit-card-heading edit-card-checks">
+          <h2 className="edit-card-what" title={title}>{title}</h2>
+          {status && <span className="edit-card-reply-status">{status === "interrupted" ? "Interrupted" : "Couldn’t finish"}</span>}
+          {time !== undefined && <span className="edit-card-time">{checkSpan({ start: time, end: time })}</span>}
+        </div>
+        {note && <EditNote text={note} compact />}
+      </div>
+    </div>
+    {!!mixes?.length && <CreatedMixLinks mixes={mixes} onOpen={onOpenMix} />}
+    <div className="edit-card-controls">
+      <span className="edit-card-acts">
+        <ReviewActions
+          revise={onReply}
+          reviseLabel="Reply"
+          beside={done && <span className="edit-card-kept"><Icon name="check" size={11} />Done</span>}
+          approve={done ? undefined : onDone}
+          approveLabel="Done"
+          approveKey="D"
+        />
       </span>
     </div>
   </section>;

@@ -60,6 +60,7 @@ const RINGED_ROW = [
   ".review-rail button.conversation-row",
   ".review-rail .simple-pass-list > li > button",
   ".review-rail .edit-conversation > button",
+  ".review-rail .conversation-chat > button",
   ".review-rail button.review-sec",
 ].join(", ");
 /** Workspace controls that leave Space to playback even when focused (Enter still activates them). */

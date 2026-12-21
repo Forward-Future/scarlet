@@ -26,13 +26,38 @@ export type ConversationRow = {
   /** Quiet factual subtitle (e.g. created mix name) shown in the Edits list both before and after reading. */
   subtitle?: string;
   answer?: string;
+  /** Numeric video time in seconds when the conversation points at a specific spot on the video. */
+  at?: number;
   answerTime?: string;
   answerRun?: string;
+  /** Reply or failure note shown on the review card under the video. */
+  replyText?: string;
+  /** Resolved mixes created by an edit-free reply so its card can link straight to them. */
+  mixes?: ResolvedCreatedMix[];
+  /** Request whose context can supply a preview thumbnail (raw file, clip, or image attachment). */
+  spotTask?: Task;
+  /** Setback kind for interrupted or failed requests. */
+  setbackKind?: "interrupted" | "failed";
   /** A request that stopped and waits on nothing Scarlet can do: Done moves it out of Needs review until it changes. */
   setback?: string;
 };
 
 const typedRequest = (t: Task) => t.createdBy.type === "human" && !isAddRequest(t) && !isRejectRequest(t);
+
+function spotTimeOf(task: Task | undefined, targeted: boolean): number | undefined {
+  if (!task) return undefined;
+  return targeted ? (task.context.mediaId ? undefined : task.context.time) : taskSpotRange(task)?.start;
+}
+
+function conversationSpot(thread: Thread, preferred?: Task): { at?: number; spotTask?: Task } {
+  const runs = threadRuns(thread);
+  const run = (preferred ? runs.findLast(r => r.task.id === preferred.id || aimOf(r).id === preferred.id) : undefined)
+    ?? runs.findLast(r => r.task.state !== "cancelled" && typedRequest(aimOf(r)));
+  const request = preferred ?? (run ? aimOf(run) : thread.tasks.findLast(t => t.state !== "cancelled"));
+  const targeted = run ? aboutOne(run) : !!(request && (request.context.editIndex !== undefined || request.context.cutIndex !== undefined));
+  const at = spotTimeOf(request, targeted);
+  return { ...(at !== undefined && { at }), ...(request && { spotTask: request }) };
+}
 
 // A question about an edit shares the original request's thread. Keep the topic
 // through follow-ups without changing the original request or its ID.
@@ -52,20 +77,28 @@ export function conversationRow(
   hasReviewCall = false,
   mixCtx?: CreatedMixContext,
 ): ConversationRow | undefined {
-  if (thread.question) return { thread: editConversation(thread), section: "you", status: "Needs your answer" };
+  if (thread.question) return { thread: editConversation(thread), section: "you", status: "Needs your answer", ...conversationSpot(thread, thread.question) };
   if (thread.active && !requestTargetKey(thread.active, thread.changes)) return;
   // A request that stopped early, or an edit whose version couldn't be prepared (which has nothing to review), says so
   // until the editor retries it or moves it to Done. A retry or anything else new in the request brings it back.
   if (thread.needs === "interrupted" || thread.needs === "task_failed" || thread.needs === "failed") {
     const setback = JSON.stringify([thread.needs, thread.updatedAt]);
-    if (receipt?.answer === setback && receipt.done) return { thread, section: "done", setback };
-    return { thread, section: "you", setback, status: thread.needs === "interrupted" ? "Interrupted" : "Couldn’t finish" };
+    const setbackKind: "interrupted" | "failed" = thread.needs === "interrupted" ? "interrupted" : "failed";
+    const latestTask = thread.tasks.findLast(t => t.state !== "cancelled");
+    const replyText = latestTask?.error?.trim()
+      || (thread.needs === "failed" ? thread.latest?.error?.trim() : undefined)
+      || (thread.needs === "interrupted" ? "This request stopped before finishing."
+        : thread.needs === "failed" ? "Couldn’t prepare this edit." : "This request couldn’t finish.");
+    const spot = conversationSpot(thread);
+    const meta = { setback, setbackKind, replyText, ...spot, ...(spot.at !== undefined && { answerTime: clock(spot.at) }) };
+    if (receipt?.answer === setback && receipt.done) return { thread, section: "done", ...meta };
+    return { thread, section: "you", ...meta, status: thread.needs === "interrupted" ? "Interrupted" : "Couldn’t finish" };
   }
   // A staged cut already has a review row. The same request can also leave a
   // separate proposal that still needs its own review.
   const covered = hasReviewCall && thread.needs === "decision" && thread.latest && isDialoguePass(thread.latest)
     && !thread.changes.some(c => !isDialoguePass(c) && waitsToPlay(c, thread));
-  if (thread.needs === "decision" && !covered) return { thread, section: "you", status: "Suggested edit" };
+  if (thread.needs === "decision" && !covered) return { thread, section: "you", status: "Suggested edit", ...conversationSpot(thread) };
   // A newer request supersedes earlier ones about the same cut. Different cuts
   // can finish out of order, so use the last edit-free reply to arrive for the receipt.
   const targets = new Set<string>();
@@ -96,10 +129,16 @@ export function conversationRow(
   const request = aimOf(run);
   const answer = JSON.stringify([task.id, task.finishedAt]);
   const seen = receipt?.answer === answer;
-  const time = aboutOne(run) ? request.context.time : taskSpotRange(request)?.start;
+  const time = spotTimeOf(request, aboutOne(run));
   const subtitle = createdMixSummary(mixes);
+  const replyText = task.reply?.trim() || task.summary?.trim() || undefined;
   return { thread: editConversation(thread, aboutOne(run) ? request : undefined), answer, answerRun: run.root,
-    answerTime: time === undefined ? undefined : clock(time), section: seen && receipt.done ? "done" : "you",
+    ...(time !== undefined && { at: time }),
+    answerTime: time === undefined ? undefined : clock(time),
+    ...(replyText && { replyText }),
+    ...(mixes.length > 0 && { mixes }),
+    spotTask: request,
+    section: seen && receipt.done ? "done" : "you",
     status: seen ? undefined : "New reply", ...(subtitle && { subtitle }) };
 }
 
@@ -279,10 +318,10 @@ export function useConversations(scope: readonly [string, ...unknown[]], threads
     const row = conversationRow(thread, saved.receipts[thread.id], reviewCalls.has(thread.id), mixCtx);
     // Left without a row, Scarlet's work on it was in no list and Working read 0. An answer still to read keeps its own.
     if (thread.active && requestTargetKey(thread.active, thread.changes) && !hasRow(thread, thread.active, Object.values(sections).flat()))
-      return [...row ? [row] : [], { thread, section: "working" }];
+      return [...row ? [row] : [], { thread, section: "working", ...conversationSpot(thread, thread.active) }];
     if (row) return [row];
     if (linked.has(thread.id)) return [];
-    return [{ thread, section: thread.status === "working" ? "working" : "done" }];
+    return [{ thread, section: thread.status === "working" ? "working" : "done", ...conversationSpot(thread, thread.active) }];
   }).sort((a, b) => b.thread.updatedAt.localeCompare(a.thread.updatedAt)) : [], [key, threads, saved, sections, linked, reviewCalls, mixCtx]);
   hasOwnRow.current = thread => !!conversationRow(thread, saved.receipts[thread.id], reviewCalls.has(thread.id), mixCtx)
     || (linked.has(thread.id) && rows.some(row => row.thread.id === thread.id))
@@ -318,13 +357,18 @@ export function useConversations(scope: readonly [string, ...unknown[]], threads
   }, [key, saved]);
   const answer = current?.answer;
   const unread = current?.status && answer ? current.answerRun : undefined;
+  const read = useCallback((id: string, receiptKey: string) => {
+    save(prev => prev.key !== key || prev.receipts[id]?.answer === receiptKey
+      ? prev : { key, receipts: { ...prev.receipts, [id]: { answer: receiptKey, done: false } } });
+  }, [key]);
+  const finish = useCallback((id: string, receiptKey: string) => {
+    record(id, receiptKey, true);
+  }, [key]);
   const markRead = useCallback(() => {
-    if (current && answer && unread) record(current.thread.id, answer, false);
-  }, [current, answer, unread, key]);
+    if (current && answer && unread) read(current.thread.id, answer);
+  }, [current, answer, unread, read]);
   return {
-    active, focus, threadForRow, select, rows, workingCount, doneCount, unread, markRead,
-    finish: (answer ?? current?.setback) && current?.section === "you"
-      ? () => record(current.thread.id, (answer ?? current.setback)!, true) : undefined,
+    active, focus, threadForRow, select, rows, workingCount, doneCount, unread, markRead, read, finish,
   };
 }
 
@@ -371,9 +415,13 @@ export interface ConversationList {
   rows: ConversationRow[];
   selected?: string;
   selectedRow?: string;
+  selectedReply?: string;
   open(id: string, row?: UnifiedRailRow): void;
+  openReply?(row: ConversationRow): void;
   close(): void;
   thumbnail(time: number): string | undefined;
+  /** Preview thumbnail for a conversation tied to a raw file, clip, or image attachment (never a generic cut frame). */
+  conversationThumbnail?(task?: Task): string | undefined;
   /** Guessed thumbnail for a Working row with no single timeline time (whole video or raw file). */
   workingThumbnail?(task?: Task, inspectedMediaId?: string): string | undefined;
   threadForRow(row: UnifiedRailRow): Thread | undefined;
@@ -397,27 +445,29 @@ export function WorkingStep({ task, thread, callTime }: {
 /** Only rows that genuinely require the editor to respond or recover wear the amber attention color. */
 const NEEDS_ATTENTION = new Set(["Needs your answer", "Interrupted", "Couldn’t finish"]);
 
-export function ConversationButton({ thread, status, subtitle, answer, answerTime, work, working = false, selected, open }: {
+export function ConversationButton({ thread, status, subtitle, answer, answerTime, work, working = false, poster, selected, open }: {
   thread: Thread; status?: string; subtitle?: string; answer?: string; answerTime?: string;
   /** In Working: what Scarlet is on, under the title, as the edit rows there say it. */
   work?: ReactNode;
   /** In Working while actively running: show the subtle swirl and shimmer over the poster. */
   working?: boolean;
+  /** Optional poster element (e.g. a video frame when tied to a specific time or clip). */
+  poster?: ReactNode;
   selected?: string; open(id: string, button: HTMLButtonElement): void;
 }) {
   const expanded = selected === thread.id;
   return <button type="button" className="conversation-row"
     aria-expanded={expanded} aria-controls={expanded ? "conversation-panel" : undefined} onClick={event => open(thread.id, event.currentTarget)}>
-    <span className={working ? "review-poster is-working" : "review-poster"} aria-hidden="true">
+    {poster ?? <span className={working ? "review-poster is-working" : "review-poster"} aria-hidden="true">
       <Icon name="chat" size={19} />
       {working && <PosterShimmer />}
-    </span>
+    </span>}
     <span className="conversation-label">
       <span>{thread.title}</span>
       {work && <small className="review-work-line">{work}</small>}
       {/* A reply already read says so, with or without a time, so a row left in Needs review says why it's there. */}
       {!work && (subtitle || status || answer || answerTime) && <small className={!subtitle && status && NEEDS_ATTENTION.has(status) ? "is-need" : undefined}>
-        {answerTime && `${answerTime} · `}{subtitle ?? status ?? "Replied"}
+        {answerTime && <span className="review-poster-time">{answerTime}</span>}{answerTime && " · "}{subtitle ?? status ?? "Replied"}
       </small>}
     </span>
     <Icon name="chevron" size={12} />
@@ -440,8 +490,8 @@ function returnToList(list: HTMLElement, origin: HTMLButtonElement | null) {
   list.animate([{ opacity: .12, transform: "translateX(-5px)" }, { opacity: 1, transform: "none" }],
     { duration: 140, easing: "cubic-bezier(.25,.7,.25,1)" });
   if (!origin || !list.contains(origin)) return;
-  const row = origin.closest(".edit-conversation")?.parentElement?.querySelector(".with-poster") ?? origin;
-  row.animate([{ backgroundColor: "#363636" }, { backgroundColor: getComputedStyle(row).backgroundColor }],
+  const orig = origin.closest(".edit-conversation, .conversation-chat")?.parentElement?.querySelector(".with-poster, .conversation-row") ?? origin;
+  orig.animate([{ backgroundColor: "#363636" }, { backgroundColor: getComputedStyle(orig).backgroundColor }],
     { duration: 300, delay: 80, fill: "backwards", easing: "ease-out" });
 }
 
@@ -455,7 +505,7 @@ export function useConversationListRef(selected?: string, rows?: readonly Conver
     if (selected) {
       // Undo and timeline shortcuts can open a conversation without clicking its row.
       last.current ??= list.current?.querySelector<HTMLButtonElement>(
-        '.conversation-row[aria-expanded="true"], [data-run] > button[aria-current="true"], .edit-conversation button[aria-expanded="true"]',
+        '.conversation-row[aria-expanded="true"], [data-run] > button[aria-current="true"], :is(.edit-conversation, .conversation-chat) button[aria-expanded="true"]',
       ) ?? null;
     } else {
       if (wasOpen.current && list.current && !list.current.hidden) {
@@ -482,7 +532,7 @@ export function useConversationListRef(selected?: string, rows?: readonly Conver
       return;
     }
     const previous = positions.current;
-    const buttons = list.current.querySelectorAll<HTMLElement>(".review-rail-list > .conversation-row");
+    const buttons = list.current.querySelectorAll<HTMLElement>(".review-rail-list > :is(.conversation-row, .conversation-item)");
     const start = buttons[0]?.offsetTop ?? 0;
     const next = new Map(Array.from(buttons, button => [button, button.offsetTop - start] as const));
     positions.current = next;
@@ -503,8 +553,8 @@ export function useConversationListRef(selected?: string, rows?: readonly Conver
 
 // Keep the real turns mounted even when the panel is closed. They supply the edit
 // list, pending decisions, timeline markers and the same message history as classic chat.
-export function ConversationPanel({ thread, close, finish, cancelReword, yieldEscape, children }: {
-  thread?: Thread; close(): void; finish?: () => void; cancelReword?: () => void;
+export function ConversationPanel({ thread, close, cancelReword, yieldEscape, children }: {
+  thread?: Thread; close(): void; cancelReword?: () => void;
   /** A card on the timeline or a marked stretch is open: Esc closes that first, and the conversation on the next press. */
   yieldEscape?: boolean; children: ReactNode;
 }) {
@@ -522,18 +572,15 @@ export function ConversationPanel({ thread, close, finish, cancelReword, yieldEs
     return () => window.removeEventListener("keydown", escape, true);
   }, [ownsEscape, close, cancelReword]);
   // Skip the heading when it only repeats the thread's opening bubble; keep it for edit-specific
-  // titles (such as "0:04 · Cut"), follow-up topics, "First edit", legacy change threads, or Done.
+  // titles (such as "0:04 · Cut"), follow-up topics, "First edit", or legacy change threads.
   const firstMessage = thread?.tasks.find(t => !t.resumeRootId && typedRequest(t) && requestText(t).trim());
   const title = thread?.title.trim() ?? "";
   const showTitle = !!title && (!firstMessage || requestText(firstMessage).trim() !== title);
-  const showHeading = !!thread && (showTitle || !!finish);
+  const showHeading = !!thread && showTitle;
   return <section id="conversation-panel" aria-label="Conversation" hidden={!thread}
     data-escape-owner={ownsEscape ? "" : undefined}>
     {showHeading && <header className="conversation-heading" data-tauri-drag-region="deep">
-      {showTitle && <h2 title={thread.title}>{thread.title}</h2>}
-      {finish && <button type="button" className="conversation-done" title="Move this conversation to Done" onClick={() => { finish(); close(); }}>
-        <Icon name="check" size={14} />Done
-      </button>}
+      <h2 title={thread.title}>{thread.title}</h2>
     </header>}
     {children}
   </section>;

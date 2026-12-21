@@ -3,7 +3,7 @@ import { describe, expect, it, vi, beforeEach } from "vitest";
 import { Task, type TaskEvent } from "@scarlet/shared";
 import { createProject, makeMediaClip, makeTrack, timelineDuration, type MediaAsset, type Timeline } from "@scarlet/timeline";
 import { api } from "../../lib/client";
-import { guessWorkingThumbnail, latestVisualMediaId } from "./workingThumbnail";
+import { guessExplicitThumbnail, guessWorkingThumbnail, latestVisualMediaId } from "./workingThumbnail";
 
 const NOW = "2026-12-06T12:00:00.000Z";
 
@@ -118,6 +118,15 @@ describe("workingThumbnail", () => {
       makeTask({ clipIds: ["clip_wrap"] }),
     );
     expect(clipUrl).toContain("/projects/prj_1/versions/ver_3/frame");
+
+    // guessExplicitThumbnail stays undefined for whole-video or non-image attachment tasks, while honoring explicit targets.
+    const explicitSource = { project, timeline: tl, cutDuration: dur, media: project.media };
+    expect(guessExplicitThumbnail(explicitSource, makeTask())).toBeUndefined();
+    expect(guessExplicitThumbnail(explicitSource, makeTask({
+      attachments: [{ id: "att_pdf", name: "brief.pdf", mime: "application/pdf", size: 1200 }],
+    }))).toBeUndefined();
+    expect(guessExplicitThumbnail(explicitSource, makeTask({ clipIds: ["clip_wrap"] }))).toBe(clipUrl);
+    expect(guessExplicitThumbnail(explicitSource, makeTask({ mediaId: cam.id, time: 5 }))).toContain("/media/med_cam/frame");
     expect(clipUrl).toContain("frame=405"); // (11.5 + 2)s * 30fps
 
     // Leading gap before the first visual clip at 5s jumps into that clip instead of black at 2s.

@@ -2,7 +2,7 @@ import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, u
 import { createStore } from "zustand";
 import { useShallow } from "zustand/react/shallow";
 import { useParams, useSearchParams } from "react-router-dom";
-import { ConversationPanel, indexThreadsByRun, useAnswerVisibility, useConversations } from "./Conversations";
+import { ConversationPanel, indexThreadsByRun, useAnswerVisibility, useConversations, type ConversationRow } from "./Conversations";
 import { cutFrameUrl, timelineFrameUrl } from "../../components/review/thumbs";
 import { ProjectDeskContext } from "../../components/shell/ProjectDeskContext";
 import { ChatRail } from "../../components/shell/ChatRail";
@@ -87,10 +87,10 @@ import { TRANSCRIPT_RAIL_MIN, TranscriptRail } from "./TranscriptRail";
 import { NoteSavedNotice, NotesList, NotesModeHeader, notesByFile, type NoteNoticeState } from "./NotesMode";
 import { savedRewording, saveRewording, type Rewording } from "./rewordingStorage";
 import { savedOpenLists, saveOpenLists } from "./openListsStorage";
-import { AppliedEditCard, CallCard, RejectedEditCard, SuggestionCard, UndoError } from "./ReviewCards";
+import { AppliedEditCard, CallCard, RejectedEditCard, ReplyCard, SuggestionCard, UndoError } from "./ReviewCards";
 import { useRevisionMotion } from "./useRevisionMotion";
 import { ReviewRail } from "./ReviewRail";
-import { guessWorkingThumbnail } from "./workingThumbnail";
+import { guessExplicitThumbnail, guessWorkingThumbnail } from "./workingThumbnail";
 import { useDoneComparisons } from "./useDoneComparisons";
 import { doneInTimelineOrder, mergeReviewChecks, RailStore, ReviewRailContext, type RailRow, type RailSection, type UnifiedRailRow } from "./railStore";
 import { useHandedOffModel } from "../../lib/workingModel";
@@ -349,6 +349,13 @@ export function Workspace() {
   const [deciding, setDeciding] = useState<string>();
   const conversations = useConversations([current.id, activeBranch, current.project.branchId],
     conversationThreads, railView.display.sections, threadsByRun, questions, deciding);
+  const [openReplyId, setOpenReplyId] = useState<string>();
+  const openReplyRow = openReplyId
+    ? conversations.rows.find(r => r.thread.id === openReplyId && (r.section === "you" || r.section === "done") && !!(r.answer || r.setback))
+    : undefined;
+  useEffect(() => {
+    if (openReplyId && !openReplyRow) setOpenReplyId(undefined);
+  }, [openReplyId, openReplyRow]);
   const railWorkingCount = railView.display.working + conversations.workingCount;
   const railHasCardActionWorking = railView.display.hasCardActionWorking;
   // Remember if the editor manually folded Working during the current batch, so auto-opening doesn't fight them.
@@ -456,7 +463,7 @@ export function Workspace() {
   // The editor's presses on a suggestion's line in the chat, counted: each plays it. A card that comes back by itself,
   // after an apply the engine refused, comes back paused.
   const [reviewPlays, setReviewPlays] = useState(0);
-  const closeReview = () => { clearSpotlight(); setQuestionSpot(undefined); player.pause(); setReviewId(undefined); setListening(undefined); };
+  const closeReview = () => { clearSpotlight(); setQuestionSpot(undefined); player.pause(); setReviewId(undefined); setListening(undefined); setOpenReplyId(undefined); };
   // What the editor is on now: the change whose call or suggestion is open, or something that is no change waiting on
   // them (`other`): an applied edit's card, a clip from Media.
   const onScreen = useRef<{ other: boolean; change?: string }>({ other: false });
@@ -675,6 +682,7 @@ export function Workspace() {
     setReviewId(undefined);
     setListening(undefined);
     setSelectedPendingSpot(undefined);
+    setOpenReplyId(undefined);
     threadTimeline.clear();
     setSourceChoice({ id, play });
     setPanel(null);
@@ -1056,6 +1064,7 @@ export function Workspace() {
     setSourceChoice({ id: "", play: false });
     setReviewId(undefined);
     setSelectedPendingSpot(undefined);
+    setOpenReplyId(undefined);
     threadTimeline.clear();
     player.pause();
     const prior = revisionInput?.index === a.index && pass?.id === change.id ? revisionInput : undefined;
@@ -1076,6 +1085,7 @@ export function Workspace() {
     setReviewId(undefined);
     setListening(undefined);
     setSelectedPendingSpot(undefined);
+    setOpenReplyId(undefined);
   }
   function playChange(thread: Thread, change: Change) {
     clearSpotlight();
@@ -1189,8 +1199,65 @@ export function Workspace() {
     setListening(undefined);
     setReviewId(undefined);
     setSelectedPendingSpot(undefined);
+    setOpenReplyId(undefined);
     // The timeline goes back to every request's Needs review dots.
     setFocus(undefined);
+  }
+  function openReply(row: ConversationRow) {
+    closeConversation();
+    stopShowing();
+    setBarTarget(undefined);
+    setAutoClearWorking(undefined);
+    if (row.answer && row.status) conversations.read(row.thread.id, row.answer);
+    if (row.at !== undefined) seekOnWorkingCut(row.at);
+    else if (chosenSource) setSourceChoice({ id: "", play: false });
+    setOpenReplyId(row.thread.id);
+  }
+  const closeReply = () => { player.pause(); setOpenReplyId(undefined); };
+  const reviewableConversations = (section: "you" | "done") =>
+    conversations.rows.filter(r => r.section === section && !!(r.answer || r.setback));
+  function finishReply(row: ConversationRow) {
+    const receiptKey = row.answer ?? row.setback;
+    if (!receiptKey) return;
+    conversations.finish(row.thread.id, receiptKey);
+    if (conversation?.id === row.thread.id) closeConversation();
+    if (row.section !== "you") {
+      setOpenReplyId(undefined);
+      return;
+    }
+    const replies = reviewableConversations("you");
+    const idx = replies.findIndex(r => r.thread.id === row.thread.id);
+    const nextReply = idx >= 0
+      ? replies[idx + 1] ?? replies.slice(0, idx)[0]
+      : replies.find(r => r.thread.id !== row.thread.id);
+    if (nextReply) {
+      openReply(nextReply);
+      return;
+    }
+    setOpenReplyId(undefined);
+    const nextEdit = rail.view().sections.you.find(r => isSteppableRailRow(r) && (r.needs || r.asks));
+    nextEdit?.open?.();
+  }
+  function stepReply(delta: number) {
+    if (!openReplyRow || (openReplyRow.section !== "you" && openReplyRow.section !== "done")) return;
+    const section = openReplyRow.section;
+    const replies = reviewableConversations(section);
+    const idx = replies.findIndex(r => r.thread.id === openReplyRow.thread.id);
+    if (idx < 0) return;
+    const nextIdx = idx + (delta > 0 ? 1 : -1);
+    if (nextIdx >= 0 && nextIdx < replies.length) {
+      openReply(replies[nextIdx]!);
+      return;
+    }
+    if (nextIdx === replies.length) {
+      const view = rail.view();
+      const rows = section === "done" ? doneInTimelineOrder(view.sections) : view.sections.you;
+      const first = rows.find(isSteppableRailRow);
+      if (first?.open) {
+        setOpenReplyId(undefined);
+        first.open();
+      }
+    }
   }
   function reviewSuggestion(change: Change) {
     cardLetGo.current = true;
@@ -1201,6 +1268,7 @@ export function Workspace() {
     threadTimeline.clear();
     setListening(undefined);
     setSelectedPendingSpot(undefined);
+    setOpenReplyId(undefined);
     setReviewId(change.id);
     setReviewPlays(n => n + 1);
   }
@@ -2046,6 +2114,13 @@ export function Workspace() {
       next = delta > 0 ? list[0] : list.at(-1);
     } else {
       const idx = current ? list.findIndex(r => r.key === current.key) : -1;
+      if (idx === 0 && delta === -1 && (section === "you" || section === "done")) {
+        const lastReply = reviewableConversations(section).at(-1);
+        if (lastReply) {
+          openReply(lastReply);
+          return;
+        }
+      }
       if (idx >= 0) next = list[idx + delta];
       else next = delta > 0 ? list.find(r => r.at >= whereAt) : list.findLast(r => r.at < whereAt);
     }
@@ -2459,7 +2534,9 @@ export function Workspace() {
   const workspaceKeys = workspaceActive && !covered;
   useUndoShortcut(workspaceKeys, current.id, undoKeys);
   const undoFoot = <UndoError projectId={current.id} />;
+  const replyCardOpen = !!openReplyRow && !reviewingEdit && !listening && !suggestion;
   useEditCardShortcuts(workspaceKeys && !!reviewingEdit, stepEdit, closeEdit);
+  useEditCardShortcuts(workspaceKeys && replyCardOpen && !conversation, stepReply, closeReply);
 
   // ↑ and ↓ step through the pass's Needs review items (calls and flagged edits), one at a time.
   const stopListening = () => { clearSpotlight(); player.pause(); setListening(undefined); };
@@ -2470,21 +2547,21 @@ export function Workspace() {
   // The suggestion on the card is the one being applied: it stays up until that lands.
   const applyingShown = !!suggestion && deciding === suggestion.id;
   // Capture phase, so ↑ and ↓ step between cuts while a pass waits for a call. ← and → pass through to the player.
-  const reviewKeysOn = workspaceKeys && !!(passThread || suggestionThread) && !reviewingEdit;
+  const reviewKeysOn = workspaceKeys && !!(passThread || suggestionThread) && !reviewingEdit && !replyCardOpen;
   useCallCardShortcuts(reviewKeysOn, !!pass, { stepCut, stopListening, closeReview, listening: !!listening, suggestion: !!suggestion, applying: applyingShown,
     calls: passForYouItems.length > 0 });
 
   // Esc clears a highlighted pending spot edit before closing the Transcript.
-  const escClosesPendingSpot = workspaceKeys && !!activePendingSpot && !reviewingEdit && !(reviewKeysOn && (!!listening || !!suggestion));
+  const escClosesPendingSpot = workspaceKeys && !!activePendingSpot && !reviewingEdit && !replyCardOpen && !(reviewKeysOn && (!!listening || !!suggestion));
   useEscapeCloses(escClosesPendingSpot, () => setSelectedPendingSpot(undefined));
   // Esc closes the Transcript beside the player. A cut, an edit, a highlighted pending edit or a suggestion that's open takes Esc first.
-  const escClosesTranscript = workspaceKeys && transcript && !reviewingEdit && !activePendingSpot && !(reviewKeysOn && (!!listening || !!suggestion));
+  const escClosesTranscript = workspaceKeys && transcript && !reviewingEdit && !replyCardOpen && !activePendingSpot && !(reviewKeysOn && (!!listening || !!suggestion));
   useEscapeCloses(escClosesTranscript, () => setTranscript(false));
   // Esc with no card or transcript open clears a question timeline highlight. The zoom stays where it is, as on closing an edit.
-  const escClearsQuestionSpot = workspaceKeys && !!activeQuestionSpot && !activePendingSpot && !transcript && !reviewingEdit && !listening && !suggestion;
+  const escClearsQuestionSpot = workspaceKeys && !!activeQuestionSpot && !activePendingSpot && !transcript && !reviewingEdit && !replyCardOpen && !listening && !suggestion;
   useEscapeCloses(escClearsQuestionSpot, () => { player.pause(); setQuestionSpot(undefined); });
   // Esc with no card open clears a multi-edit chat reply spotlight.
-  const escClearsSpotlight = workspaceKeys && !!spotlight && !activeQuestionSpot && !transcript && !reviewingEdit && !listening && !suggestion;
+  const escClearsSpotlight = workspaceKeys && !!spotlight && !activeQuestionSpot && !transcript && !reviewingEdit && !replyCardOpen && !listening && !suggestion;
   useEscapeCloses(escClearsSpotlight, clearSpotlight);
   // In Notes mode, Esc goes back to the video, as the heading's button does. The Transcript beside it takes Esc first.
   useEscapeCloses(workspaceKeys && notesMode && !transcript, backToVideo);
@@ -2759,6 +2836,22 @@ export function Workspace() {
     ? <SuggestionCard suggestionId={suggestion.id} note={suggestionNote!} stripError={stripError} side={side}
         workspaceActive={workspaceActive} onToggleSide={() => setSide(side === "after" ? "before" : "after")}
         onRevise={reviseReview} applyingShown={applyingShown} deciding={!!deciding} onApply={() => void approveReview(suggestion)} /> : undefined;
+
+  const replyCard = !rejectedCard && !editCard && !callCard && !suggestCard && openReplyRow
+    ? <ReplyCard key={openReplyRow.thread.id}
+        title={openReplyRow.thread.title}
+        time={openReplyRow.at}
+        note={openReplyRow.replyText}
+        status={openReplyRow.setbackKind}
+        mixes={openReplyRow.mixes}
+        onOpenMix={actions.openMix}
+        done={openReplyRow.section === "done"}
+        onReply={() => {
+          if (useUiStore.getState().speaking) return;
+          player.pause(true);
+          openConversation(openReplyRow.thread.id);
+        }}
+        onDone={openReplyRow.section === "you" ? () => finishReply(openReplyRow) : undefined} /> : undefined;
 
   // Esc closes what opened last. A cut or an edit opened from a conversation closes it, and one left open under it comes
   // back when the conversation closes; a suggestion played from the conversation's lines closes before the conversation.
@@ -3786,6 +3879,7 @@ export function Workspace() {
     setAutoClearWorking(undefined);
     dismissedAim.current = undefined;
     setSelectedPendingSpot(undefined);
+    setOpenReplyId(undefined);
     setReplyTo(undefined);
     setReplyQuestion(undefined);
     setTargetLabel(undefined);
@@ -4081,6 +4175,7 @@ export function Workspace() {
       setFocus(undefined);
       setListening(undefined);
       setReviewId(undefined);
+      setOpenReplyId(undefined);
       const spot = task?.context ? taskSpotRange(task) : undefined;
       if (!spot || !task) {
         setSelectedPendingSpot(undefined);
@@ -4282,12 +4377,16 @@ export function Workspace() {
     sample={sampleChange && sampleDuration && cutDuration
       ? { changeId: sampleChange.id, before: sampleDuration, after: cutDuration } : undefined}
     conversations={{
-      rows: conversations.rows, selected: conversation?.id, selectedRow: conversations.focus?.row.key, open: openConversation, close: closeConversation,
+      rows: conversations.rows, selected: conversation?.id, selectedRow: conversations.focus?.row.key,
+      selectedReply: openReplyRow?.thread.id, open: openConversation, openReply, close: closeConversation,
       // Sample the full composited video frame (layers, framing, graphics, captions), clamping end-of-video edits to the last frame.
       thumbnail: time => cutDuration
         ? timelineFrameUrl(cutFrameUrl(current.project, timeline,
           Math.max(0, Math.min(time, cutDuration - 1 / (current.project.settings.fps || 30))), true))
         : undefined,
+      conversationThumbnail: task => guessExplicitThumbnail({
+        project: current.project, timeline, cutDuration, media,
+      }, task),
       workingThumbnail: (task, inspectedMediaId) => guessWorkingThumbnail({
         project: current.project, timeline, cutDuration, media,
       }, task, inspectedMediaId),
@@ -4299,7 +4398,7 @@ export function Workspace() {
       workingFoldedByUser.current = !open;
       setWorkingOpen(open);
     }}
-    selected={reviewingEdit ? editKey(reviewingEdit) : listening ? `call/${listening.index}` : activePendingSpot ? `spot/${activePendingSpot.task.id}` : undefined}
+    selected={reviewingEdit ? editKey(reviewingEdit) : listening ? `call/${listening.index}` : activePendingSpot ? `spot/${activePendingSpot.task.id}` : openReplyRow ? `reply/${openReplyRow.thread.id}` : undefined}
     spotlightRows={spotlight?.rows} quietWorking={quietWorking}
     onStopWorking={stopWorking} onHover={lightMark} />;
   // The monitors show working cuts. A new review, source or transcript needs this project's full player.
@@ -4311,13 +4410,13 @@ export function Workspace() {
     if (!expandGrid) return;
     if (entering) {
       if (chosenSource) backToVideo();
-      if (reviewingEdit || listening || suggestion || activePendingSpot || activeQuestionSpot) stopShowing();
+      if (reviewingEdit || listening || suggestion || activePendingSpot || activeQuestionSpot || openReplyRow) stopShowing();
       if (transcript) setTranscript(false);
       setReopen(undefined);
-    } else if (transcript || chosenSource || reviewingEdit || listening || suggestion || activePendingSpot || activeQuestionSpot) {
+    } else if (transcript || chosenSource || reviewingEdit || listening || suggestion || activePendingSpot || activeQuestionSpot || openReplyRow) {
       expandGrid();
     }
-  }, [inGrid, transcript, chosenSource, reviewingEdit, listening, suggestion, activePendingSpot, activeQuestionSpot]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [inGrid, transcript, chosenSource, reviewingEdit, listening, suggestion, activePendingSpot, activeQuestionSpot, openReplyRow]); // eslint-disable-line react-hooks/exhaustive-deps
   const page = <>
     <main className="min-h-0 flex flex-1 flex-col" data-workspace="">
       <div {...workspaceDropProps} className="edit-workspace simple-workspace">
@@ -4362,7 +4461,7 @@ export function Workspace() {
             {!notesMode && current.reviewStatus !== "loading" && (reviewNotice ?? (current.headError && reviewError(current.headError)))}
             {reviewList}
             <ConversationPanel thread={conversation}
-              close={closeConversation} finish={conversations.finish}
+              close={closeConversation}
               cancelReword={composerProps.rewording?.onCancel}
               yieldEscape={covered || suggestionOverConversation || hasMarkedRange || (!!activeQuestionSpot && activeQuestionSpot.threadId === conversation?.id)}>
               {chatContent}
@@ -4413,7 +4512,7 @@ export function Workspace() {
             activity: onWorkingClock && !expandedCut && !suggestion && head && timeline?.version === head && head === current.project.head
               ? timelineCues(head, railView.sections.working, hasLanding ? ordered : [], id => rail.info(id)?.projection,
                 id => justLanded(id) ? landedAt(id) : undefined) : undefined,
-            marks: source ? noteDots : beforeCut ? [] : suggestion && lineFocus ? marks : shownMarks, fit: fitTimeline, focus: lineFocus, label: onVideo, compareHost: reviewingEdit ? compareHost : undefined, above: rejectedCard ?? editCard ?? callCard ?? suggestCard, foot: undoFoot,
+            marks: source ? noteDots : beforeCut ? [] : suggestion && lineFocus ? marks : shownMarks, fit: fitTimeline, focus: lineFocus, label: onVideo, compareHost: reviewingEdit ? compareHost : undefined, above: rejectedCard ?? editCard ?? callCard ?? suggestCard ?? replyCard, foot: undoFoot,
             gaps: cutKey && !afterFallback ? [...gaps, ...stagedGaps] : callGaps ?? (stagedGaps.length ? stagedGaps : undefined),
             skippedRanges: afterFallback ? (stagedCalls.length ? stagedCalls.map(c => c.removed) : undefined)
               : cutKey || callView || !stagedCalls.length
@@ -4436,7 +4535,7 @@ export function Workspace() {
                   beforeFile: preparedCall?.before.file, afterFile: preparedCall?.after.file } : undefined,
             onGap: hearInBefore, onBand, cutAdjust, onPick: pickPoint, onRange: markRange, holdPassage: cutWaits, reviewRange: selectedPart ?? reviewRange,
             questionPassage: activeQuestionSpot ? { key: `${activeQuestionSpot.taskId}:${activeQuestionSpot.range.start}-${activeQuestionSpot.range.end}:${activeQuestionSpot.take}`, range: activeQuestionSpot.range } : undefined,
-            ...(openContinuousBroll && { editSection: { range: openContinuousBroll.range, beforeChange: openContinuousBroll.beforeChange } }), heard: heardPick, quiet: quietOpen, versions: versionsShown, onVersionSwitched: () => { setFocus(undefined); } }} threadView={playerView}
+            ...(openContinuousBroll && { editSection: { range: openContinuousBroll.range, beforeChange: openContinuousBroll.beforeChange } }), heard: heardPick, quiet: quietOpen, versions: versionsShown, onVersionSwitched: () => { setFocus(undefined); setOpenReplyId(undefined); } }} threadView={playerView}
             workingCache={workingCache} draftVersion={previewVersion} draft={previewTimeline}
             draftFile={appliedCut ? (afterFallback ? (afterSource?.version === head ? undefined : appliedCache?.url) : beforeCacheUrl) : undefined}
             openingJoin={!source && (appliedCut ? joinPending : openingJoin)} cutLoadError={cutLoadError}

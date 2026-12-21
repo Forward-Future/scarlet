@@ -71,6 +71,7 @@
   white-space: nowrap;
 }
 [data-workspace] .edit-card-heading .edit-card-time { color: var(--color-muted); }
+[data-workspace] .edit-card-heading .edit-card-reply-status { flex: none; color: var(--color-warn); font-size: 13px; font-weight: 500; white-space: nowrap; }
 [data-workspace] .edit-card-heading + div .edit-card-title {
   color: #c6c6c8;
   font-size: 15px;

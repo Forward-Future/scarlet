@@ -1,4 +1,4 @@
-import { ConversationButton, editConversation, finishListEntrances, WorkingStep, useConversationListRef, type ConversationList } from "./Conversations";
+import { ConversationButton, editConversation, finishListEntrances, WorkingStep, useConversationListRef, type ConversationList, type ConversationRow } from "./Conversations";
 import { useContext, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { Task, Thread } from "@scarlet/shared";
 import { showRequestInChat } from "../../lib/showRequestInChat";
@@ -156,13 +156,62 @@ export function ReviewRail({ conversations, projectId, queueHint, store, sample,
   const view = store.view();
   const { optional, pastHour, pastTenMinutes, display } = view;
   const sections = display.sections;
+  const maxConversationAt = conversations.rows.reduce((max, r) => r.at !== undefined && r.at > max ? r.at : max, 0);
+  const hasHours = pastHour || maxConversationAt >= 3600;
+  const hasTens = !hasHours && (pastTenMinutes || maxConversationAt >= 600);
+  const timeWidthClass = hasHours ? " has-hours" : hasTens ? " has-tens" : "";
   // A question that stands on its edit's row isn't said again by its conversation. Scarlet's work beside it is listed.
-  const conversationRows = (section: "you" | "working" | "done") => conversations.rows
-    .filter(r => r.section === section && (section === "working" || r.answer || !sections.you.some(edit => edit.threadId === r.thread.id && edit.asks)))
-    .map(r => {
-      // A request with no edit row of its own says what Scarlet is on, as every other row in Working does.
+  const filterConversationRows = (section: "you" | "working" | "done") => conversations.rows
+    .filter(r => r.section === section && (section === "working" || r.answer || !sections.you.some(edit => edit.threadId === r.thread.id && edit.asks)));
+  const renderConversationRows = (items: readonly ConversationRow[], section: "you" | "working" | "done") => {
+    const expanded = section === "you" || (section === "done" ? doneOpen : open.working);
+    return items.map(r => {
       const active = section === "working" ? r.thread.active : undefined;
       const busy = section === "working" && (!active || isWorkingTask(active.state));
+      const src = !expanded ? undefined
+        : r.at !== undefined ? conversations.thumbnail(r.at)
+        : conversations.conversationThumbnail?.(r.spotTask);
+      const poster = <ReviewPoster src={src} chat working={busy && expanded && !hidden} />;
+      if (section !== "working" && !!(r.answer || r.setback) && conversations.openReply) {
+        const isOn = !conversations.selected && conversations.selectedReply === r.thread.id;
+        const chatExpanded = !conversations.selectedRow && conversations.selected === r.thread.id;
+        const isNeed = section === "you" && !r.subtitle && (r.status === "Interrupted" || r.status === "Couldn’t finish");
+        const detail = section === "done"
+          ? r.subtitle ?? (r.setback ? "Done" : "Replied")
+          : r.subtitle ?? r.status ?? (r.answer ? "Replied" : undefined);
+        const showMeta = !!(detail || r.answerTime);
+        const rowAria = `${r.answerTime ? `${r.answerTime}: ` : ""}${r.thread.title}${detail ? `, ${detail.toLowerCase()}` : ""}`;
+        return <div key={r.thread.id} className={"conversation-item" + timeWidthClass} data-conversation-key={r.thread.id}>
+          <button type="button"
+            className={["conversation-row", "is-reviewable", isOn && "is-on", section === "done" && "is-decided"].filter(Boolean).join(" ")}
+            aria-current={isOn || undefined}
+            aria-label={rowAria}
+            onClick={letGo(() => conversations.openReply!(r))}
+            onPointerEnter={() => onHover?.(r.at)}
+            onPointerLeave={() => onHover?.()}>
+            {poster}
+            <span className="conversation-label">
+              <span>{r.thread.title}</span>
+              {showMeta && <small className="review-poster-meta">
+                {r.answerTime && <span className={isNeed ? "review-poster-time is-need" : "review-poster-time"}>{r.answerTime}</span>}
+                {r.answerTime && detail && " · "}
+                {detail && (isNeed ? <span className="is-need">{detail}</span> : detail)}
+              </small>}
+            </span>
+          </button>
+          <span className="conversation-chat">
+            <button type="button"
+              title="Open conversation"
+              aria-label={`Open conversation for ${r.thread.title}`}
+              aria-controls="conversation-panel"
+              aria-expanded={chatExpanded}
+              onClick={event => openConversation(r.thread.id, event.currentTarget)}>
+              <Icon name="chat" size={15} />
+            </button>
+          </span>
+        </div>;
+      }
+      // A request with no edit row of its own says what Scarlet is on, as every other row in Working does.
       const work = section === "working" ? <>
         <WorkingElapsed taskIds={active ? [active.id] : undefined} tasks={r.thread.tasks}
           change={active ? undefined : r.thread.latest} since={active ? undefined : (r.thread.updatedAt || r.thread.createdAt)}
@@ -171,12 +220,19 @@ export function ReviewRail({ conversations, projectId, queueHint, store, sample,
           ? <WorkingStep task={active} thread={r.thread} callTime={conversations.callTime} />
           : busy ? "Working…" : paused ? "Paused" : "Queued"}</WorkingText>
       </> : undefined;
-      return <ConversationButton key={r.thread.id} thread={r.thread} status={r.status} subtitle={r.subtitle} answer={section === "you" ? r.answer : undefined} answerTime={r.answerTime}
-        work={work} working={busy && open.working && !hidden} selected={conversations.selectedRow ? undefined : conversations.selected} open={openConversation} />;
+      return <ConversationButton key={r.thread.id} thread={r.thread} status={r.status} subtitle={r.subtitle}
+        answer={section === "you" ? r.answer : undefined} answerTime={r.answerTime}
+        work={work} working={busy && open.working && !hidden} poster={poster}
+        selected={conversations.selectedRow ? undefined : conversations.selected} open={openConversation} />;
     });
-  const reviewQuestions = conversationRows("you"), doneQuestions = conversationRows("done");
-  const workingConversations = conversationRows("working");
-  const working = display.working + workingConversations.length;
+  };
+  const youConversationRows = filterConversationRows("you");
+  const doneConversationRows = filterConversationRows("done");
+  const workingConversationRows = filterConversationRows("working");
+  const reviewQuestions = renderConversationRows(youConversationRows, "you");
+  const doneQuestions = renderConversationRows(doneConversationRows, "done");
+  const workingConversations = renderConversationRows(workingConversationRows, "working");
+  const working = display.working + workingConversationRows.length;
   // WebKit does not anchor scroll position when a new answer arrives above
   // the edit being read. Compensate only when the first edit was scrolled past.
   const previousTop = useRef<{ offset: number; count: number }>(undefined);
@@ -190,12 +246,12 @@ export function ReviewRail({ conversations, projectId, queueHint, store, sample,
       return;
     }
     const offset = first.getBoundingClientRect().top - scroll.getBoundingClientRect().top + scroll.scrollTop;
-    if (was && was.count !== reviewQuestions.length && scroll.scrollTop > 0 && scroll.scrollTop >= was.offset) {
+    if (was && was.count !== youConversationRows.length && scroll.scrollTop > 0 && scroll.scrollTop >= was.offset) {
       scroll.scrollTop += offset - was.offset;
     }
-    previousTop.current = { offset, count: reviewQuestions.length };
-  }, [reviewQuestions.length, sections.you.length, hidden]);
-  const need = view.need + reviewQuestions.length;
+    previousTop.current = { offset, count: youConversationRows.length };
+  }, [youConversationRows.length, sections.you.length, hidden]);
+  const need = view.need + youConversationRows.length;
   const { cache, reportStatus } = useContext(ProjectDeskContext) ?? {};
   useLayoutEffect(() => {
     if (!cache?.forProject(projectId).workspace) return;
@@ -209,8 +265,8 @@ export function ReviewRail({ conversations, projectId, queueHint, store, sample,
     if (!reading) reportStatus?.({ id: projectId, need, working: working > 0 && !paused });
   }, [projectId, need, working, paused, reading, reportStatus]);
   // Applied and kept edits both count once. Keeping one only changes its status.
-  const done = display.done + doneQuestions.length + sections.low.length;
-  const hasYouRows = sections.you.length > 0 || reviewQuestions.length > 0;
+  const done = display.done + doneConversationRows.length + sections.low.length;
+  const hasYouRows = sections.you.length > 0 || youConversationRows.length > 0;
   const nothing = need + sections.you.length + optional + sections.low.length + working + done === 0;
 
   // Subtle count tick when a revision moves into Working without expanding it.
@@ -254,7 +310,7 @@ export function ReviewRail({ conversations, projectId, queueHint, store, sample,
     prev.count = working;
   }, [projectId, nothing, working]);
 
-  const openRowKey = view.findOpen()?.key;
+  const openRowKey = view.findOpen()?.key ?? (conversations.selectedReply ? `reply/${conversations.selectedReply}` : undefined);
   // The row of the cut or edit that's open stays in view as Keep, ↑ ↓, or a chat reply jump reveals it.
   useEffect(() => {
     if (selected && openRowKey) host.current?.querySelector('[aria-current="true"]')?.scrollIntoView?.({ block: "nearest" });
@@ -263,7 +319,7 @@ export function ReviewRail({ conversations, projectId, queueHint, store, sample,
   const renderSectionList = (key: Exclude<RailSection, "low">) => {
     const rows = key === "done" ? doneInTimelineOrder(sections) : sections[key];
     if (!rows.length) return null;
-    const listClass = "simple-pass-list simple-edits" + (pastHour ? " has-hours" : pastTenMinutes ? " has-tens" : "");
+    const listClass = "simple-pass-list simple-edits" + timeWidthClass;
     const freshRow = (rowKey: string) => {
       const latest = store.view();
       return latest.display.findByKey(rowKey) ?? latest.findByKey(rowKey);

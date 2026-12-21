@@ -34,7 +34,7 @@ describe("conversation rows", () => {
   it("keeps a timed edit-free reply visible until Done and clears it if a whole-video follow-up saves edits", () => {
     const review = { ...task, kind: "note" as const, context: { time: 450 } };
     const row = conversationRow(thread(review))!;
-    expect(row).toMatchObject({ section: "you", status: "New reply", answerTime: "7:30", answerRun: task.id });
+    expect(row).toMatchObject({ section: "you", status: "New reply", at: 450, answerTime: "7:30", answerRun: task.id, replyText: "Using a trained model." });
     const filed = { answer: row.answer!, done: true };
     expect(conversationRow(thread(review), filed)?.section).toBe("done");
     const edited = { ...task, id: "edited", changeIds: ["saved"], summary: "Applied the fix." };
