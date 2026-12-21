@@ -1072,21 +1072,10 @@ details.all-media-project > .all-media-summary:hover { background: color-mix(in 
 .trash-row-meta .dot-list { align-items: center; }
 .trash-row-meta .dot-list > .dot-item { display: inline-flex; align-items: center; }
 .trash-row-size {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-end;
-  gap: 1px;
   flex: none;
   font-size: 12px;
-  line-height: 16px;
   color: var(--color-muted);
   font-family: var(--font-time, inherit);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
-}
-.trash-row-shared {
-  font-size: 11px;
-  line-height: 15px;
-  font-weight: 400;
-  color: var(--color-dim);
 }

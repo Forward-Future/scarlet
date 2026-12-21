@@ -784,7 +784,7 @@ it("shows a partial space total honestly when an older linked computer omits tra
   expect(remoteRow.querySelector(".empty-trash-size")?.textContent).toBe("—");
 });
 
-it("notes original files aren’t deleted in Trash and Empty Trash only when shared bytes exist", async () => {
+it("explains on hover over the row size that original files aren’t deleted in Trash, and keeps the Empty Trash summary note", async () => {
   const deletedAt = new Date().toISOString();
   const purgeAt = new Date(Date.now() + 30 * 86_400_000).toISOString();
   const GB = 1024 ** 3;
@@ -805,11 +805,16 @@ it("notes original files aren’t deleted in Trash and Empty Trash only when sha
 
   const rows = [...el.querySelectorAll(".library-trash-row")];
   const sharedRow = rows.find(r => r.textContent?.includes("Podcast interview"))!;
-  expect(sharedRow.querySelector(".trash-row-size")?.textContent).toContain("Frees 7.00 GB");
-  expect(sharedRow.querySelector(".trash-row-shared")?.textContent).toBe("Original files aren’t deleted");
+  const sharedSize = sharedRow.querySelector(".trash-row-size")!;
+  expect(sharedSize.textContent).toBe("Frees 7.00 GB");
+  expect(sharedSize.getAttribute("title")).toBe("Deletes files Scarlet created, not your original files (60.00 GB).");
+  expect(sharedRow.querySelector(".trash-row-shared")).toBeNull();
+  expect(sharedRow.textContent).not.toContain("Original files aren’t deleted");
 
   const plainRow = rows.find(r => r.textContent?.includes("Quick intro"))!;
-  expect(plainRow.querySelector(".trash-row-size")?.textContent).toBe("Frees 4.00 GB");
+  const plainSize = plainRow.querySelector(".trash-row-size")!;
+  expect(plainSize.textContent).toBe("Frees 4.00 GB");
+  expect(plainSize.getAttribute("title")).toBe("Space freed when emptied. Original files outside Scarlet aren’t deleted.");
   expect(plainRow.querySelector(".trash-row-shared")).toBeNull();
 
   await click([...el.querySelectorAll("button")].find(b => b.textContent?.trim() === "Empty Trash")!);
@@ -817,7 +822,7 @@ it("notes original files aren’t deleted in Trash and Empty Trash only when sha
   expect(dialog.querySelector(".empty-trash-shared-note")?.textContent).toBe("Deletes files Scarlet created, not your original files (60.00 GB).");
 });
 
-it("notes original files aren’t deleted on the Trash row and dialog in Storage settings", async () => {
+it("explains on hover over the Trash row size in Storage settings and keeps the dialog note", async () => {
   invalidateStorageScan();
   const deletedAt = new Date().toISOString();
   const purgeAt = new Date(Date.now() + 30 * 86_400_000).toISOString();
@@ -832,7 +837,10 @@ it("notes original files aren’t deleted on the Trash row and dialog in Storage
   });
   await mount(<SettingsPage />, "/settings#storage");
   const trashSection = el.querySelector('section[aria-label="Trash"]')!;
-  expect(trashSection.querySelector(".trash-row-shared")?.textContent).toBe("Original files aren’t deleted");
+  const size = [...trashSection.querySelectorAll(".usage-storage-row span")].find(s => s.textContent?.trim() === "7.00 GB")!;
+  expect(size.getAttribute("title")).toBe("Deletes files Scarlet created, not your original files (60.00 GB).");
+  expect(trashSection.querySelector(".trash-row-shared")).toBeNull();
+  expect(trashSection.textContent).not.toContain("Original files aren’t deleted");
   await click([...trashSection.querySelectorAll("button")].find(b => b.textContent?.trim() === "Empty Trash")!);
   expect(el.querySelector("dialog[open] .empty-trash-shared-note")?.textContent).toBe("Deletes files Scarlet created, not your original files (60.00 GB).");
   invalidateStorageScan();

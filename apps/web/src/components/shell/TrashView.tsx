@@ -8,7 +8,7 @@ import { desktop } from "../../lib/desktop";
 import { invalidateStorageScan } from "../../lib/storage";
 import { ComputerIcon } from "../ui/ComputerIcon";
 import { DotList, EmptyState, InlineError, Spinner } from "../ui/primitives";
-import { EmptyTrashDialog, ESTIMATED_HINT, formatTrashTotal, FREED_HINT, ORIGINAL_FILES_LABEL, trashSizeTitle, type EmptyTrashItem, type EmptyTrashSize } from "./EmptyTrashDialog";
+import { EmptyTrashDialog, ESTIMATED_HINT, formatTrashTotal, FREED_HINT, trashSizeTitle, type EmptyTrashItem, type EmptyTrashSize } from "./EmptyTrashDialog";
 
 /** A project in the Trash, and the computer whose Trash it is in (none: this one). */
 export type TrashItem = TrashedProject & { device?: DeviceIdentity };
@@ -257,10 +257,7 @@ export function TrashView({
               </div>
               {size !== undefined && (
                 <span className="trash-row-size" title={trashSizeTitle(size)}>
-                  <span>{size.estimated ? `Frees about ${fmtBytes(size.bytes)}` : `Frees ${fmtBytes(size.bytes)}`}</span>
-                  {!!size.sharedBytes && (
-                    <span className="trash-row-shared">{ORIGINAL_FILES_LABEL}</span>
-                  )}
+                  {size.estimated ? `Frees about ${fmtBytes(size.bytes)}` : `Frees ${fmtBytes(size.bytes)}`}
                 </span>
               )}
               <button
