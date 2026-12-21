@@ -341,7 +341,7 @@ export function taskSkills(ctx: Ctx, task: Task): Skill[] {
  * The enabled guides this request's prompt doesn't carry in full, each with the tools and steps it says to read it
  * before. A run is told of one when it starts that work (`unreadGuideNote` in packages/mcp): a guide only described is
  * read when the model chooses to open it, and none of the 51 follow-ups on one edit had (2026-12-03). A second
- * guide to the very work one in the prompt is for isn't listed: sent to one, all ten test runs of /dialogue-pass took
+ * guide to the very work one in the prompt is for isn't listed: sent to one, all ten test runs of a dialogue pass took
  * its looser pace over the pace of the guide the editor chose (2026-12-20).
  */
 export function unreadGuides(ctx: Ctx, task: Task): UnreadGuide[] {
