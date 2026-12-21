@@ -295,7 +295,7 @@ describe("offMarkNotes", () => {
       // Far apart on the page, two are read on their own, and one inside a stretch already read isn't read again.
       sizes.length = 0;
       const lines = lineReader({} as Ctx, signal);
-      await lines(join(realpathSync(folder), "page.png"), { width: 500, height: 4000 }, 0.45, 0.55);
+      await lines(join(realpathSync.native(folder), "page.png"), { width: 500, height: 4000 }, 0.45, 0.55);
       await offMarkNotes(folder, [on(0.158, 0.248), on(0.158, 0.248, 0.9)], signal, lines);
       expect(sizes).toEqual([480, 120]);
     } finally { rmSync(folder, { recursive: true, force: true }); }
