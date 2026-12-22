@@ -6319,6 +6319,8 @@ it("says when the processor or graphics chip is overloaded, whose work it is, an
   await report({ processor: {} });
   // The engine reports it only once it has lasted, so there is nothing to wait out here.
   expect(problemsButton()?.title).toBe("Processor overloaded\nThis computer\nScarlet is slowing down background tasks for now.\nClose unused apps if things feel slow.");
+  await report({ processor: { scarletPercent: 5 } });
+  expect(problemsButton()!.title).toBe("Processor overloaded\nThis computer\nOther apps are using most of the processor. Scarlet is only using about 5%.\nBackground tasks are slowed down. Close unused apps if things feel slow.");
   await report({ processor: { scarletPercent: 70 } });
   expect(problemsButton()!.title).toBe("Processor overloaded\nThis computer\nScarlet is using about 70% of the processor and slowing down background tasks.\nThis clears on its own once current work finishes.");
   // Hover previews the formatted notice card directly instead of the plain text button tooltip.
@@ -6338,7 +6340,7 @@ it("says when the processor or graphics chip is overloaded, whose work it is, an
   await report({ processor: { scarletPercent: 0 }, graphics: true });
   expect(problemsButton()!.title).toBe(
     "This computer · 2 issues\n" +
-    "Processor overloaded: Scarlet is using under 5% of it.\n" +
+    "Processor overloaded: Other apps are using most of it. Scarlet is only using under 5%.\n" +
     "Graphics chip overloaded: Running near full capacity.\n" +
     "Background tasks are slowed down. Close unused apps if things feel slow.",
   );

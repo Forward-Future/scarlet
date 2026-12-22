@@ -101,7 +101,11 @@ function ComputerPressure() {
     }
     if (processor) {
       const parts: string[] = [];
-      if (processorShare) parts.push(`Scarlet is using ${processorShare} of it.`);
+      if (processorShare) {
+        parts.push(ownWork
+          ? `Scarlet is using ${processorShare} of it.`
+          : `Other apps are using most of it. Scarlet is only using ${processorShare}.`);
+      }
       if (ownWork) parts.push("Clears on its own once current work finishes.");
       else if (!memoryActive && !sharedCloseApps) parts.push("Close unused apps if things feel slow.");
       if (!parts.length) parts.push("Running near full capacity.");
@@ -141,11 +145,17 @@ function ComputerPressure() {
     if (critical) advice.push(resumeLine);
   } else if (processor) {
     heading = "Processor overloaded";
-    advice.push(processorShare
-      ? `Scarlet is using ${processorShare} of the processor and slowing down background tasks.`
-      : "Scarlet is slowing down background tasks for now.");
-    if (memoryRecovered) advice.push("Memory is back to normal.");
-    advice.push(ownWork ? "This clears on its own once current work finishes." : "Close unused apps if things feel slow.");
+    if (processorShare && !ownWork) {
+      advice.push(`Other apps are using most of the processor. Scarlet is only using ${processorShare}.`);
+      if (memoryRecovered) advice.push("Memory is back to normal.");
+      advice.push("Background tasks are slowed down. Close unused apps if things feel slow.");
+    } else {
+      advice.push(processorShare
+        ? `Scarlet is using ${processorShare} of the processor and slowing down background tasks.`
+        : "Scarlet is slowing down background tasks for now.");
+      if (memoryRecovered) advice.push("Memory is back to normal.");
+      advice.push(ownWork ? "This clears on its own once current work finishes." : "Close unused apps if things feel slow.");
+    }
   } else if (graphics) {
     heading = "Graphics chip overloaded";
     advice.push("Scarlet is slowing down background tasks for now.");
