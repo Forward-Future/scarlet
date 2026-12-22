@@ -219,28 +219,29 @@ it.runIf(process.platform === "darwin")("keeps the Edits back arrow aligned with
         document.documentElement.style.setProperty("--interface-zoom", zoom);
         const rail = document.querySelector("#narrow .simple-rail");
         rail.style.width = width + "px";
-        rail.querySelectorAll(".extra-tool").forEach(el => el.remove());
+        rail.querySelectorAll(".extra-tool, .activity-wrap").forEach(el => el.remove());
         const tools = rail.querySelector(".simple-tools");
+        const usageWrap = tools.firstElementChild;
+        if (busy) {
+          const wrap = document.createElement("div");
+          wrap.className = "contents activity-wrap";
+          wrap.innerHTML = '<button type="button" class="activity-trigger"><svg class="activity-ring" viewBox="0 0 16 16"></svg><span class="activity-pill-text"><span class="activity-pill-label">Caching</span><span class="activity-pill-pct">42%</span></span></button>';
+          tools.insertBefore(wrap, usageWrap);
+        }
         for (let i = 0; i < extraTools; i++) {
           const d = document.createElement("div");
           d.className = "extra-tool header-notice";
           d.innerHTML = '<button class="btn-icon"></button>';
           tools.prepend(d);
         }
-        const media = rail.querySelector(".simple-media");
-        media.classList.toggle("is-busy", busy);
-        const existingAct = media.querySelector(".media-activities");
-        if (busy && !existingAct) {
-          const a = document.createElement("span");
-          a.className = "media-activities";
-          a.innerHTML = '<span class="media-activity"><span class="media-activity-percent">42%</span></span>';
-          media.append(a);
-        } else if (!busy && existingAct) existingAct.remove();
         const b = rail.querySelector(".simple-back").getBoundingClientRect();
-        const t = tools.firstElementChild.getBoundingClientRect();
+        const visibleButtons = [...tools.querySelectorAll(":scope > button, :scope > div > button")].filter(el => el.getBoundingClientRect().width > 0);
+        const firstLeft = Math.min(...visibleButtons.map(el => el.getBoundingClientRect().left));
+        const lastRight = Math.max(...visibleButtons.map(el => el.getBoundingClientRect().right));
         const h = rail.querySelector(".simple-header").getBoundingClientRect();
         const label = getComputedStyle(rail.querySelector(".simple-back-label")).display;
-        checks.push({ name, noOverlap: b.right <= t.left + 0.5, fitsHeader: tools.getBoundingClientRect().right <= h.right - 9, label });
+        const pillText = busy ? getComputedStyle(rail.querySelector(".activity-pill-text")).display : "none";
+        checks.push({ name, noOverlap: b.right <= firstLeft + 0.5, fitsHeader: lastRight <= h.right - 9, label, pillText });
       };
       checkFits("default-450", 1, 450, 0, false);
       checkFits("min-320-100", 1, 320, 0, false);
@@ -248,6 +249,9 @@ it.runIf(process.platform === "darwin")("keeps the Edits back arrow aligned with
       checkFits("min-320-5tools", 1, 320, 1, false);
       checkFits("min-320-7tools", 1, 320, 3, false);
       checkFits("min-320-busy", 1, 320, 0, true);
+      checkFits("min-320-70-busy", 0.7, 320, 0, true);
+      checkFits("min-320-busy-warn", 1, 320, 2, true);
+      checkFits("wide-450-busy", 1, 450, 0, true);
       checkFits("wide-500-busy", 1, 500, 0, true);
       return { zooms, checks };
     })()`;
@@ -261,6 +265,8 @@ it.runIf(process.platform === "darwin")("keeps the Edits back arrow aligned with
     expect(result.checks.find((r: { name: string }) => r.name === "min-320-70").label).toBe("none");
     expect(result.checks.find((r: { name: string }) => r.name === "min-320-5tools").label).toBe("none");
     expect(result.checks.find((r: { name: string }) => r.name === "min-320-busy").label).toBe("none");
+    expect(result.checks.find((r: { name: string }) => r.name === "min-320-busy").pillText).toBe("none");
+    expect(result.checks.find((r: { name: string }) => r.name === "wide-450-busy").pillText).not.toBe("none");
   } finally {
     await act(async () => root.unmount());
     vi.unstubAllGlobals();

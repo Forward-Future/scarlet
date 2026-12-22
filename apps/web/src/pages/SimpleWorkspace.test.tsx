@@ -5630,10 +5630,9 @@ const openMedia = () => click(mediaButton());
 const openExport = async () => { await openMenu(); await click(menuRow("Export")); };
 const pickQuality = (name: string) => click(container.querySelector(`#export-quality button[aria-label="${name}"]`)!);
 const pickedQuality = () => container.querySelector('#export-quality button[aria-pressed="true"]')!.getAttribute("aria-label");
-/** The thin progress line at the foot of Media or ⋯ while videos cache or export, and how much of it is filled (0–100). */
+/** The header's unified background activity pill while imports, caches, transcriptions, transfers or exports are active. */
+const activityPill = () => container.querySelector<HTMLButtonElement>('.simple-tools button.activity-trigger');
 const moreLine = () => moreButton().querySelector<HTMLElement>(".progress-line");
-const mediaLine = () => mediaButton().querySelector<HTMLElement>(".progress-line");
-const lineDrawn = (line = moreLine()) => Math.round(parseFloat(line?.querySelector<HTMLElement>("span")?.style.width || "0"));
 /** The header's model selector button. */
 const modelButton = () => container.querySelector<HTMLButtonElement>(".simple-tools .simple-model")!;
 /** What hovering the menu's button says. */
@@ -5919,8 +5918,8 @@ it("keeps Caching visible beside the update ring and shows download progress on 
   vi.spyOn(desktop, "updateChangelog").mockResolvedValue("");
   await showWithSettings();
   const shortcut = updateShortcut()!;
-  expect(mediaButton().textContent).toBe("Caching14%");
-  expect(lineDrawn(mediaLine())).toBe(14);
+  expect(activityPill()?.textContent).toBe("Caching14%");
+  expect(mediaButton().textContent).toBe("");
   expect(shortcut.textContent).toBe("");
   expect(shortcut.querySelector(".update-button-ring")).not.toBeNull();
   expect(shortcut.getAttribute("aria-description")).toBe("Downloading Scarlet v1.5.0 · 42%");
@@ -6135,7 +6134,7 @@ it("keeps editing and preview progress out of the timeline while the request and
     useProjectStore.setState({ current: { ...data, renders: [other, { ...preview, state, progress: value }] } }));
   await show();
   expect(container.querySelector(".simple-cache")).toBeNull();
-  expect(mediaLine()).toBeNull();
+  expect(activityPill()).toBeNull();
   expect(moreLine()).toBeNull();
   expect(mediaButton().title).toBe("Media");
   expect(mediaButton().getAttribute("aria-description")).toBeNull();
@@ -6151,7 +6150,7 @@ it("keeps editing and preview progress out of the timeline while the request and
   checkFooter();
   await update("done", 1);
   checkFooter();
-  expect(mediaLine()).toBeNull();
+  expect(activityPill()).toBeNull();
   expect(moreButton().getAttribute("aria-description")).toBeNull();
   await openMenu();
   expect(menuItems()).not.toContain("Pause media processing");
@@ -6167,14 +6166,14 @@ it("keeps background preview progress hidden when entering and leaving Notes mod
   await act(async () => root.render(<MemoryRouter initialEntries={[`/?resumeSource=${video.id}`]}><SimpleWorkspace /></MemoryRouter>));
   expect(container.querySelector(".notes-mode-head")).not.toBeNull();
   expect(container.querySelector('.timeline-foot [role="progressbar"]')).toBeNull();
-  expect(mediaLine()).toBeNull();
+  expect(activityPill()).toBeNull();
   await click(container.querySelector<HTMLButtonElement>(".notes-mode-head button")!);
   expect(container.querySelector(".notes-mode-head")).toBeNull();
   expect(container.querySelector('.timeline-foot [role="progressbar"]')).toBeNull();
-  expect(mediaLine()).toBeNull();
+  expect(activityPill()).toBeNull();
 });
 
-it("keeps a new video’s preparation visible in Media when a background preview is cancelled", async ({ onTestFinished }) => {
+it("keeps a new video’s preparation visible in the activity pill when a background preview is cancelled", async ({ onTestFinished }) => {
   vi.useFakeTimers();
   onTestFinished(() => { vi.useRealTimers(); });
   const video = data.media.find(m => m.kind === "video")!;
@@ -6183,13 +6182,13 @@ it("keeps a new video’s preparation visible in Media when a background preview
   vi.mocked(api.sourceCaches).mockResolvedValue({ caches: [{ mediaId: video.id, state: "caching", initial: true, progress: 0.71 }] });
   useProjectStore.setState({ current: { ...data, renders: [preview] } });
   await show();
-  expect(lineDrawn(mediaLine())).toBe(71);
-  expect(mediaButton().title).toBe("Media · Caching 71%");
+  expect(activityPill()?.textContent).toBe("Caching71%");
+  expect(activityPill()?.getAttribute("aria-description")).toBe("Caching 71%");
   vi.spyOn(api, "requestRender").mockResolvedValue({ render: { ...preview, state: "queued", progress: 0 } });
   vi.spyOn(api, "releaseRender").mockResolvedValue();
   await act(async () => useProjectStore.setState({ current: { ...data, renders: [{ ...preview, state: "cancelled" }] } }));
   expect(container.querySelector('.timeline-foot [role="progressbar"]')).toBeNull();
-  expect(lineDrawn(mediaLine())).toBe(71);
+  expect(activityPill()?.textContent).toBe("Caching71%");
 });
 
 const problemsButton = () => container.querySelector<HTMLButtonElement>('.simple-header button[aria-label="Computer problems"]');
@@ -6514,14 +6513,14 @@ it("shows cache progress on Media, leaves ⋯ quiet, and offers Pause from More"
   useProjectStore.setState({ updateProject });
   await show();
   await act(async () => {});
-  // Caching needs nothing from the editor, so nothing gets an amber dot. Media shows a thin progress line and names it on hover.
+  // Caching needs nothing from the editor, so nothing gets an amber dot. Progress lives in the single activity pill.
   expect(mediaButton().classList.contains("needs-you")).toBe(false);
   expect(moreButton().querySelector(".needs-you")).toBeNull();
   expect(moreLine()).toBeNull();
-  expect(lineDrawn(mediaLine())).toBe(30);
-  expect(mediaLine()!.classList.contains("is-unknown")).toBe(false);
-  expect(mediaButton().title).toBe("Media · Caching 30%");
-  expect(mediaButton().getAttribute("aria-description")).toBe("Caching 30%");
+  expect(activityPill()?.textContent).toBe("Caching30%");
+  expect(activityPill()?.querySelector(".activity-ring.is-spinning")).toBeNull();
+  expect(activityPill()?.getAttribute("aria-description")).toBe("Caching 30%");
+  expect(mediaButton().title).toBe("Media");
   await openMenu();
   // The menu's row says what it pauses: the chat's own Pause, on a request's band, is for editing.
   expect(menuItem("Pause")).toBeUndefined();
@@ -6601,36 +6600,34 @@ it("draws a line at the foot of Media while new videos cache, and shows its stat
   };
   await show();
   await act(async () => {});
-  // Every video cached: Media is quiet.
-  expect(mediaLine()).toBeNull();
+  // Every video cached: the header stays quiet with no activity pill.
+  expect(activityPill()).toBeNull();
   expect(mediaButton().title).toBe("Media");
   expect(mediaButton().getAttribute("aria-description")).toBeNull();
-  // A cache starts and the engine has no figure yet: a short stretch of the line, which slides.
+  // A cache starts and the engine has no figure yet: a soft spinning ring and Preparing….
   await cachesBecome({ state: "caching", initial: true });
-  expect(mediaLine()!.classList.contains("is-unknown")).toBe(true);
-  expect(lineDrawn(mediaLine())).toBe(0);
-  expect(mediaButton().title).toBe("Media · Caching");
+  expect(activityPill()?.querySelector(".activity-ring.is-spinning")).not.toBeNull();
+  expect(activityPill()?.textContent).toBe("Preparing…");
   await cachesBecome({ state: "caching", initial: true, progress: 0.71 });
-  expect(mediaLine()!.classList.contains("is-unknown")).toBe(false);
-  expect(lineDrawn(mediaLine())).toBe(71);
-  expect(mediaButton().title).toBe("Media · Caching 71%");
-  expect(mediaButton().textContent).toBe("Caching71%");
-  // A file that needs the editor marks Media, puts the warning first, and keeps the caching line.
+  expect(activityPill()?.querySelector(".activity-ring.is-spinning")).toBeNull();
+  expect(activityPill()?.textContent).toBe("Caching71%");
+  expect(mediaButton().textContent).toBe("");
+  // A file that needs the editor marks Media while the activity pill keeps showing caching progress.
   const broken = rest[0] ?? first!;
   await cachesBecome({ state: "caching", initial: true, progress: 0.71 }, { media: data.media.map(m => m.id === broken.id ? { ...m, status: "failed" as const, error: "moov atom not found" } : m) });
   expect(mediaButton().classList.contains("needs-you")).toBe(true);
-  expect(mediaLine()).not.toBeNull();
-  expect(mediaButton().getAttribute("aria-description")).toBe(`Couldn’t read ${broken.name}. Caching 71%`);
+  expect(activityPill()?.textContent).toBe("Caching71%");
+  expect(mediaButton().getAttribute("aria-description")).toBe(`Couldn’t read ${broken.name}`);
   await cachesBecome({ state: "caching", initial: true, progress: 0.71 }, { media: data.media.map(m => m.id === broken.id ? { ...m, status: "ready" as const, error: undefined } : m) });
-  // Paused, nothing is caching: the line is gone, and nothing under the header says so. The menu's Resume row does.
+  // Paused with a queued video: no banner under the header, pill settles to quiet Paused, and Resume stays available.
   await cachesBecome({ state: "uncached", queued: true }, { project: { ...data.project, mediaPaused: true } });
-  expect(mediaLine()).toBeNull();
+  expect(activityPill()?.textContent).toBe("Paused");
   expect(container.querySelector(".simple-banner")).toBeNull();
-  // Cached: the line goes.
+  // Cached: the pill disappears.
   await cachesBecome({ state: "caching", initial: true, progress: 0.9 }, { project: { ...data.project, mediaPaused: false } });
-  expect(lineDrawn(mediaLine())).toBe(90);
+  expect(activityPill()?.textContent).toBe("Caching90%");
   await cachesBecome({ state: "ready" });
-  expect(mediaLine()).toBeNull();
+  expect(activityPill()).toBeNull();
   expect(mediaButton().title).toBe("Media");
 });
 
@@ -6724,9 +6721,10 @@ it("says how an export is going on ⋯ and its Export row, and marks them for on
   // A percent while its count moves, and the word alone while it waits to start or finishes: no figure that sits still.
   await exports(running);
   expect(rowSays()).toEqual(["Exporting 42%", null]);
-  expect(mediaButton().textContent).toBe("Exporting42%");
+  expect(activityPill()?.textContent).toBe("Exporting42%");
+  expect(mediaButton().textContent).toBe("");
   expect(menuRow("Export").querySelector(".menu-value")?.textContent).toBe("Exporting 42%");
-  expect(moreButton().getAttribute("aria-description")).toBe("Exporting 42%");
+  expect(moreLine()).toBeNull();
   await exports({ ...running, waiting: true, progress: 0 });
   expect(rowSays()).toEqual(["Exporting", null]);
   await exports({ ...running, progress: 0.97 });
@@ -6864,7 +6862,7 @@ it("opens Export on the quality the editor last picked", async () => {
   expect(localStorage.getItem("scarlet.exportQuality")).toBeNull();
 });
 
-it("updates ⋯ as an export job advances without drawing the player or chat again", async () => {
+it("updates the activity pill as an export job advances without drawing the player or chat again", async () => {
   const file = { name: "Interview.mp4", format: "mp4" as const, video: { kind: "full" as const, quality: "delivery" as const } };
   const context = fullRenderContext(data.project);
   const running: ExportJob = { file, context, version: data.project.head!, phase: "rendering", progress: 0.42, cancel: () => {} };
@@ -6875,28 +6873,34 @@ it("updates ⋯ as an export job advances without drawing the player or chat aga
   preview.mockClear();
   const chat = composer.props;
   expect(chat).toBeDefined();
-  const status = () => [moreTitle(), moreButton().getAttribute("aria-description")];
+  expect(activityPill()).toBeNull();
   expect(moreLine()).toBeNull();
   await exports({ ...running, phase: "choosing" });
-  expect(moreLine()).toBeNull();
+  expect(activityPill()).toBeNull();
   await exports(running);
-  expect(moreLine()?.getAttribute("aria-hidden")).toBe("true");
-  expect(lineDrawn()).toBe(42);
-  expect(status()).toEqual(["Exporting 42%", "Exporting 42%"]);
+  expect(moreLine()).toBeNull();
+  expect(moreTitle()).toBe("More");
+  expect(activityPill()?.textContent).toBe("Exporting42%");
+  expect(activityPill()?.getAttribute("aria-description")).toBe("Exporting 42%");
   await exports({ ...running, progress: 0.5 });
-  expect(lineDrawn()).toBe(50);
-  for (const job of [{ ...running, progress: 0 }, { ...running, progress: 0, waiting: true },
-    { ...running, progress: 0.97 }, { ...running, phase: "saving" as const, progress: 1 }]) {
+  expect(activityPill()?.textContent).toBe("Exporting50%");
+  for (const [job, label] of [
+    [{ ...running, progress: 0 }, "Exporting…"],
+    [{ ...running, progress: 0, waiting: true }, "Exporting…"],
+    [{ ...running, progress: 0.97 }, "Finishing…"],
+    [{ ...running, phase: "saving" as const, progress: 1 }, "Saving…"],
+  ] as const) {
     await exports(job);
-    expect(moreLine()?.classList.contains("is-unknown")).toBe(true);
-    expect(status()).toEqual(["Exporting", "Exporting"]);
+    expect(activityPill()?.querySelector(".activity-ring.is-spinning")).not.toBeNull();
+    expect(activityPill()?.textContent).toBe(label);
+    expect(activityPill()?.getAttribute("aria-description")).toBe("Exporting");
   }
   await exports({ phase: "done", path: file.name, context });
-  expect(moreLine()).toBeNull();
+  expect(activityPill()).toBeNull();
   expect(preview).not.toHaveBeenCalled();
   expect(composer.props).toBe(chat);
   await exports({ phase: "failed", error: "Disk full", file, context });
-  expect(moreLine()).toBeNull();
+  expect(activityPill()).toBeNull();
   expect(moreButton().querySelector(".needs-you")).not.toBeNull();
   expect(moreButton().getAttribute("aria-description")).toBe("The export didn’t finish");
   expect(preview).not.toHaveBeenCalled();

@@ -19,6 +19,9 @@
 .simple-tools .update-trigger .update-button-ring-track { stroke: color-mix(in srgb, currentColor 52%, transparent); }
 .simple-tools .update-trigger:is(.is-ready, .is-warn) .update-button-ring-arc { stroke: currentColor; }
 .simple-tools .btn-quiet { font-size: 12px; padding-inline: 8px; }
+/* Match the visual weight of the four 16px header tool icons (usage, model, Media, More). */
+.simple-tools button[aria-label="Project usage"] svg path { stroke-width: 1.65; }
+.simple-tools .simple-media svg { stroke-width: 1.55; }
 
 .simple-thread { position: relative; flex: 1 1 0; min-width: 0; min-height: 0; display: flex; flex-direction: column; container-type: inline-size; }
 .simple-chat { flex: 1; min-height: 0; overflow-y: auto; padding: 16px 18px 12px; display: flex; flex-direction: column; gap: 16px; }
@@ -93,9 +96,9 @@
   .simple-back-labeled:has(~ .simple-tools > :nth-child(7)) { width: 32px; padding: 0; }
   .simple-back-labeled:has(~ .simple-tools > :nth-child(7)) .simple-back-label { display: none; }
 }
-@container workspace-header (width < 380px) {
-  .simple-back-labeled:has(~ .simple-tools .simple-media.is-busy) { width: 32px; padding: 0; }
-  .simple-back-labeled:has(~ .simple-tools .simple-media.is-busy) .simple-back-label { display: none; }
+@container workspace-header (width < 340px) {
+  .simple-back-labeled:has(~ .simple-tools .activity-trigger) { width: 32px; padding: 0; }
+  .simple-back-labeled:has(~ .simple-tools .activity-trigger) .simple-back-label { display: none; }
 }
 .simple-header-sub { font-weight: 400; color: var(--color-muted); }
 .simple-banner { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; padding: 7px 18px; border-bottom: 1px solid var(--color-line); font-size: 12px; color: var(--color-warn); }
@@ -404,70 +407,242 @@
 @keyframes timeline-land-ring { from { transform: scale(1); opacity: .8; } to { transform: scale(2.4); opacity: 0; } }
 @keyframes timeline-close { from { transform: scaleX(1); opacity: 1; } to { transform: scaleX(0); opacity: .5; } }
 
-/* The header's Media and ⋯ icon buttons carry the amber mark when something inside needs the editor, and a thin
-   progress line at the foot while videos cache or export. */
+/* The header's Media and ⋯ icon buttons carry the amber mark when something inside needs the editor. */
 :is(.simple-media, .simple-more) { position: relative; }
 :is(.simple-media, .simple-more).needs-you { color: var(--color-fg); }
-:is(.simple-media, .simple-more).needs-you::after { content: ""; position: absolute; top: 4px; right: 2px; width: 5px; height: 5px; border-radius: 50%; background: var(--color-warn);
+:is(.simple-media, .simple-more).needs-you::after { content: ""; position: absolute; top: 6px; right: 5px; width: 5px; height: 5px; border-radius: 50%; background: var(--color-warn);
   box-shadow: 0 0 0 2px var(--color-panel); z-index: 1; }
-/* On the icon's own corner. Media's wide pill, while it is busy, has its percentage there. */
-:is(.simple-media:not(.is-busy), .simple-more).needs-you::after { top: 7px; right: 6px; }
-:is(.simple-media, .simple-more) .progress-line { left: 4px; right: 4px; bottom: 2px; }
 /* Use the actual room beside the window controls. */
-.simple-header:has(.simple-back-labeled, .media-activities, .update-trigger) { container: workspace-header / inline-size; }
-/* Media keeps room for its percentage unless the back arrow and the other tools need it. */
-.simple-tools:has(> :nth-child(5)) { --beside-media: 164px; }
-.simple-tools:has(> :nth-child(6)) { --beside-media: 198px; }
-.simple-tools:has(> :nth-child(7)) { --beside-media: 232px; }
-.simple-tools > .simple-media.is-busy { flex: 0 1 auto; min-width: clamp(40px, 100cqi - var(--beside-media, 130px), 78px); width: auto;
-  --media-gap: 14px; gap: var(--media-gap); padding: 3px 8px; }
-.simple-media.is-busy > svg { flex: none; }
-.media-activities { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; container: media-activities / inline-size; width: 110px; min-width: 0; column-gap: 17px; font-size: 12px; line-height: 16px; font-weight: 500; }
-.media-activity { display: flex; align-items: center; justify-content: space-between; gap: 5px; position: relative;
-  min-width: 0; white-space: nowrap; padding-bottom: 3px; }
-.media-activity + .media-activity::before { content: ""; position: absolute; left: -9px; top: 2px;
-  width: 1px; height: 13px; background: var(--color-line); }
-.media-activity-label { overflow: hidden; text-overflow: ellipsis; }
-.media-activity > svg { display: none; }
-.media-activity-percent { color: var(--color-fg); font-variant-numeric: tabular-nums; flex: none; text-align: right; }
-.simple-media .media-activity .progress-line { inset: auto 0 0; }
-/* Two jobs share the same space as one named job, even in wide sidebars. */
-.media-activity:not(:only-child) .media-activity-label { display: none; }
-.media-activity:not(:only-child) > svg { display: block; flex: none; }
-.media-activity:not(:only-child) .media-activity-percent { font-size: 11px; }
-@container media-activities (width < 104px) {
-  .media-activity-label { display: none; }
-  .media-activity > svg { display: block; flex: none; }
-  .media-activity-percent { font-size: 11px; }
-  .media-activity { gap: 2px; }
+.simple-header:has(.simple-back-labeled, .activity-trigger, .update-trigger) { container: workspace-header / inline-size; }
+
+/* Unified background activity pill: sits ahead of the four anchored header icons with a faint vertical divider. */
+.activity-trigger {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 156px;
+  height: 26px;
+  margin-right: 9px;
+  padding: 0 9px 0 7px;
+  border: 1px solid rgb(255 255 255 / 10%);
+  border-radius: 999px;
+  background: rgb(255 255 255 / 5.5%);
+  color: #e6e6e8;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
 }
-/* Keep both percentages when only one icon and number fit across. */
-@container media-activities (43px <= width < 104px) {
-  .media-activity:not(:only-child) { grid-column: 1; line-height: 14px; padding-bottom: 2px; }
-  .media-activity + .media-activity::before { display: none; }
-  .media-activity:not(:only-child) .progress-line { height: 1px; }
+.activity-trigger::after {
+  content: "";
+  position: absolute;
+  top: 50%;
+  right: -6px;
+  width: 1px;
+  height: 14px;
+  transform: translateY(-50%);
+  background: rgb(255 255 255 / 10%);
+  pointer-events: none;
 }
-@container media-activities (width < 43px) {
-  .media-activity + .media-activity { display: none; }
+.activity-trigger:is(:hover, :focus-visible, [aria-expanded="true"]) {
+  background: var(--color-raised);
+  border-color: rgb(255 255 255 / 18%);
+  color: var(--color-fg);
 }
-.simple-tools:has(.media-activities) > div:has(> .simple-model) { min-width: 28px; }
-.simple-rail[data-narrow] .simple-header:has(.media-activities) { gap: 2px; }
-.simple-rail[data-narrow] .simple-tools:has(.media-activities) .simple-model { padding-inline: 4px; }
-.simple-rail[data-narrow] .simple-media.is-busy { --media-gap: 7px; min-width: clamp(40px, 100cqi - var(--beside-media, 130px), 70px); }
-/* Leave the model and usage controls accessible even beside an update and an active transfer. */
-@container workspace-header (width < 245px) {
-  .simple-tools:has(.media-activities):has(.update-trigger) { gap: 0; }
-  .simple-tools:has(.media-activities):has(.update-trigger) :is(.simple-more, .update-trigger, .simple-model),
-  .simple-tools:has(.media-activities):has(.update-trigger) > div > .btn-icon {
-    width: 28px; min-width: 28px; margin: 0; padding-inline: 0; justify-content: center;
+.activity-trigger.is-muted { color: var(--color-muted); }
+.activity-pill-text {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 5px;
+  min-width: 0;
+  overflow: hidden;
+}
+.activity-pill-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--color-muted);
+  font-weight: 450;
+}
+.activity-pill-label.is-strong,
+.activity-trigger:is(:hover, :focus-visible, [aria-expanded="true"]) .activity-pill-label {
+  color: var(--color-fg);
+}
+.activity-pill-label.is-strong { font-weight: 500; }
+.activity-pill-pct { flex: none; color: var(--color-fg); }
+
+.activity-ring { width: 14px; height: 14px; flex: none; transform: rotate(-90deg); }
+.activity-ring-track { fill: none; stroke: rgb(255 255 255 / 18%); stroke-width: 1.8; }
+.activity-ring-arc {
+  fill: none;
+  stroke: var(--color-fg);
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  transition: stroke-dashoffset 450ms ease-out, opacity 180ms ease;
+}
+.activity-ring-arc.is-soft { stroke: rgb(241 241 241 / 62%); }
+.activity-ring-paused { width: 12px; height: 12px; flex: none; color: var(--color-muted); }
+
+@media (prefers-reduced-motion: no-preference) {
+  .activity-ring.is-spinning { animation: req-mark-turn 1.1s linear infinite; will-change: transform; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .activity-trigger,
+  .activity-ring-arc { transition: none; }
+  .activity-ring.is-spinning { animation: media-link-breathe 2.4s ease-in-out infinite !important; }
+}
+
+/* Collapse the pill to its ring before it crowds the back arrow or other header tools. */
+@container workspace-header (width < 304px) {
+  .activity-trigger { width: 26px; min-width: 26px; padding: 0; justify-content: center; }
+  .activity-pill-text { display: none; }
+}
+@container workspace-header (width < 340px) {
+  .simple-tools:has(> :nth-child(6)) .activity-trigger { width: 26px; min-width: 26px; padding: 0; justify-content: center; }
+  .simple-tools:has(> :nth-child(6)) .activity-pill-text { display: none; }
+}
+@container workspace-header (width < 376px) {
+  .simple-tools:has(> :nth-child(7)) .activity-trigger { width: 26px; min-width: 26px; padding: 0; justify-content: center; }
+  .simple-tools:has(> :nth-child(7)) .activity-pill-text { display: none; }
+}
+@container workspace-header (width < 412px) {
+  .simple-tools:has(> :nth-child(8)) .activity-trigger { width: 26px; min-width: 26px; padding: 0; justify-content: center; }
+  .simple-tools:has(> :nth-child(8)) .activity-pill-text { display: none; }
+}
+@container workspace-header (width < 208px) {
+  .simple-header:has(.activity-trigger) { gap: 4px; }
+  .simple-tools:has(.activity-trigger) { gap: 1px; }
+  .activity-trigger { margin-right: 0; }
+  .activity-trigger::after { display: none; }
+}
+@container workspace-header (width < 238px) {
+  .simple-tools:has(.activity-trigger):has(> :nth-child(6)) { gap: 0; }
+  .simple-tools:has(.activity-trigger):has(> :nth-child(6)) .activity-trigger { margin-right: 2px; }
+  .simple-tools:has(.activity-trigger):has(> :nth-child(6)) .activity-trigger::after { display: none; }
+  .simple-tools:has(.activity-trigger):has(> :nth-child(6)) :is(.simple-more, .update-trigger, .simple-model, .simple-media),
+  .simple-tools:has(.activity-trigger):has(> :nth-child(6)) > div > .btn-icon {
+    width: 28px; min-width: 28px; padding-inline: 0; justify-content: center;
   }
 }
-@container workspace-header (width < 320px) {
-  .media-activities { font-size: 11px; column-gap: 9px; }
-  .media-activity { gap: 2px; }
-  .media-activity + .media-activity::before { left: -5px; }
-  .simple-tools > .simple-media.is-busy { padding-inline: 3px; --media-gap: 10px; }
+
+/* Hover/click card showing every background job with its progress bar and actions. */
+.activity-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 7px 9px 5px;
+  font-size: 12px;
+  line-height: 1.35;
+  color: var(--color-fg);
 }
+.activity-panel-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+.activity-panel-head strong {
+  font-size: 12.5px;
+  font-weight: 600;
+  letter-spacing: -.01em;
+  color: var(--color-fg);
+}
+.activity-panel-head span {
+  font-size: 11.5px;
+  color: var(--color-dim);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.activity-panel-list { display: flex; flex-direction: column; gap: 10px; }
+.activity-job { display: flex; flex-direction: column; gap: 5px; min-width: 0; }
+.activity-job-row { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
+.activity-job-main {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.activity-job-name { font-weight: 500; color: var(--color-fg); }
+.activity-job:is(.is-paused, .is-queued) .activity-job-name { color: var(--color-muted); }
+.activity-job-sub { margin-left: 5px; font-size: 11.5px; color: var(--color-dim); }
+.activity-row-link {
+  flex: none;
+  padding: 1px 4px;
+  border: 0;
+  border-radius: 4px;
+  background: none;
+  color: var(--color-muted);
+  font: inherit;
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+}
+.activity-row-link:is(:hover, :focus-visible) { background: var(--color-hi-dim); color: var(--color-fg); outline: none; }
+.activity-job-status {
+  flex: none;
+  font-size: 11.5px;
+  color: var(--color-muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.activity-job.is-held .activity-job-status { color: var(--color-warn); }
+.activity-bar {
+  height: 3px;
+  width: 100%;
+  border-radius: 999px;
+  background: rgb(255 255 255 / 11%);
+  overflow: hidden;
+}
+.activity-bar > span {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  background: rgb(255 255 255 / 80%);
+  transition: width 350ms ease-out;
+}
+.activity-job:is(.is-paused, .is-held) .activity-bar > span { opacity: .45; }
+.activity-bar.is-unknown > span { width: 35%; background: rgb(255 255 255 / 58%); }
+@media (prefers-reduced-motion: no-preference) {
+  .activity-bar.is-unknown > span { animation: activity-bar-slide 1.2s ease-in-out infinite alternate; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .activity-bar > span { transition: none; }
+  .activity-bar.is-unknown > span { width: 100%; animation: media-link-breathe 2.4s ease-in-out infinite !important; }
+}
+@keyframes activity-bar-slide { from { transform: translateX(0); } to { transform: translateX(186%); } }
+.activity-panel-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 7px;
+  border-top: 1px solid var(--color-seam);
+}
+.activity-foot-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px 6px;
+  margin: -2px -6px;
+  border: 0;
+  border-radius: 5px;
+  background: none;
+  color: var(--color-muted);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+}
+.activity-foot-btn.is-link { color: var(--color-fg); }
+.activity-foot-btn:is(:hover, :focus-visible):not(:disabled) { background: var(--color-hi-dim); color: var(--color-fg); outline: none; }
+.activity-foot-btn:disabled { opacity: .5; cursor: default; }
 
 .simple-menu-project { padding: 5px 10px 4px; font-size: var(--text-detail); font-weight: 500; color: var(--color-dim);
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -475,18 +650,6 @@
   white-space: nowrap; min-width: 0; }
 .simple-menu-device > .computer-icon { margin: 0; vertical-align: 0; }
 .simple-menu-device > .computer-connected { margin-inline-start: 2px; }
-.progress-line { position: absolute; left: 8px; right: 8px; bottom: 1px; height: 2px; border-radius: 1px; overflow: hidden;
-  background: var(--color-line); pointer-events: none; }
-.progress-line > span { display: block; height: 100%; border-radius: 1px; background: var(--color-muted); transition: width 1s linear; }
-.progress-line.is-unknown > span { width: 35%; }
-@media (prefers-reduced-motion: no-preference) {
-  .progress-line.is-unknown > span { animation: progress-line-slide 1.2s ease-in-out infinite alternate; }
-}
-@media (prefers-reduced-motion: reduce) {
-  .progress-line > span { transition: none; }
-  .progress-line.is-unknown > span { width: 100%; animation: media-link-breathe 2.4s ease-in-out infinite !important; }
-}
-@keyframes progress-line-slide { from { transform: translateX(0); } to { transform: translateX(186%); } }
 .menu-value { margin-left: auto; min-width: 0; padding-left: 10px; color: var(--color-dim); white-space: nowrap; font-variant-numeric: tabular-nums; }
 .menu-value.is-ok { color: var(--color-ok); }
 .menu-value.is-warn { color: var(--color-warn); }
