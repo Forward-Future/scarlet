@@ -83,10 +83,10 @@ import type { SessionErrorHelpers } from "./media-state.js";
 import type { registerPerception } from "./perception-tools.js";
 import { CAMERA_MOTION_NEXT, newCameraMotions } from "./camera-motion.js";
 import { newReturnFramings, RETURN_FRAMING_NEXT } from "./return-framing.js";
-import { NO_AREA_UNANSWERED_NEXT, NO_AREA_UNCHECKED_NEXT, showAreaFindings, showAreaRefusal, type NoAreaSet, type RecordingAreas } from "./show-area.js";
+import { lateAreaNote, NO_AREA_UNANSWERED_NEXT, NO_AREA_UNCHECKED_NEXT, showAreaFindings, showAreaRefusal, type NoAreaSet, type RecordingAreas, type ShownOutside } from "./show-area.js";
 import { refuseStopped, sent } from "./stopped-calls.js";
 import { insetStretches, presetInset, type FaceReading, type InsetPresenter, type PresetInset } from "./sync-layout.js";
-import { json, noteUnmeasured, type ToolResult } from "./tool-result.js";
+import { describeError, json, noteUnmeasured, type ToolResult } from "./tool-result.js";
 import type { Explained } from "./explained.js";
 
 /** What to do about an edit another request's change kept off the video. Its own result says what met and where. */
@@ -120,9 +120,15 @@ const SAME_MOMENT_NEXT = "Edits you listed over the same stretch of the video ar
 
 /**
  * Seconds a save waits for the cuts of a recording it shows that aren't read yet. A recording is read once and kept:
- * 60 s of a 4K screen recording takes about 1.5 s, all 25 minutes of one about 40 s (M-series, 2026-11-18).
+ * 60 s of a 4K screen recording takes about 1.5 s, all 25 minutes of one about 40 s (M-series, 2026-11-18). Long ones
+ * are read ahead when they are imported, and the first save after the reading ends reports what it found, so a save
+ * waits only for a short clip's. It was 45 s, and with the machine busy a small tweak took 90 s to save (2026-12-20).
  */
-const CUTS_WAIT_SECONDS = 45;
+const CUTS_WAIT_SECONDS = 8;
+/** Seconds a save waits for the edges of a recording whose areas depend on them. */
+const AREAS_WAIT_SECONDS = 5;
+/** Seconds the looks a save started are followed for afterwards, the longest the engine holds one answer. */
+const LOOK_SECONDS = 240;
 /** Pictures of the speaker beside framed stretches a save shows at most, and how wide: a face to read the eyes of, about 100 tokens each. */
 const EYE_LOOKS = 12, EYE_LOOK_WIDTH = 320;
 
@@ -264,30 +270,23 @@ export function createProposePipeline(deps: ProposePipelineDeps) {
     client.get<RecordingAreas & { error?: string }>(`/projects/${encodeURIComponent(projectId)}/media/${encodeURIComponent(mediaId)}/show-area?wait=${waitSeconds}`);
 
   /**
-   * Every save an agent makes goes through here: one that frames footage past the area viewers may see is refused with
-   * each place named. Footage framed on part of a picture no area was given for is looked at first, within this call's
-   * time, and saved as asked: what is still unset comes back to be reported, apart for a request whose model doesn't see
-   * pictures (nobody could look) and for looks that hadn't answered yet. The engine rechecks the applied crops
-   * when their areas arrive. A pass framed 399 screen clips in one save and showed another app beside the demo for
-   * a third of their time (2026-11-16); asked for the window on a frame, the same model boxed it to a fifth of a percent.
-   * Until 2026-12-13 a stretch whose look hadn't answered refused the save, deciding for the model (rule 5).
+   * What `laid` frames against the areas viewers may see, with a look asked for at each stretch of footage that has none:
+   * a frame of each, by short runs beside this one. `areasWait` and `looksWait` say how many seconds a reading of a
+   * recording's edges and a look may take. An area can end inside a stretch where the window moves, so what is still
+   * unset is asked about again, up to `rounds` times.
    */
-  async function insideShowAreas(before: Timeline | null, laid: Timeline, readProject: ProjectRead = getProject): Promise<{ unchecked: NoAreaSet[]; unanswered: NoAreaSet[]; pendingAreaMedia?: string[] }> {
-    const { project } = await readProject();
-    const ids = new Set<string>();
-    showAreaFindings(before, laid, project.media, project.settings, id => { ids.add(id); return undefined; });
-    if (!ids.size) return { unchecked: [], unanswered: [] };
-    const cannotLook = new Set<string>();
-    const known = new Map<string, RecordingAreas>();
-    await Promise.all([...ids].map(async id => { const areas = await recordingAreas(id).catch(withoutOnce(`failed to read the areas viewers may see in ${id}`, undefined)); if (areas) known.set(id, areas); }));
-    let found = showAreaFindings(before, laid, project.media, project.settings, id => known.get(id));
-    // Footage with no area on record is looked at now, a frame for each stretch, by short runs beside this one. An
-    // area can end inside a stretch where the window moves, so what is still unset is asked about again, within the
-    // time one tool call has.
-    const deadline = Date.now() + waitLeft(30) * 1000;
-    // A frame is asked about once per save: its answer doesn't change, and asking again cost a run each time (2026-11-18).
+  async function lookAtAreas(before: Timeline | null, laid: Timeline, project: Project, ids: Iterable<string>,
+    { rounds, areasWait, looksWait }: { rounds: number; areasWait: () => number; looksWait: () => number }) {
+    const known = new Map<string, RecordingAreas>(), cannotLook = new Set<string>();
+    const find = () => showAreaFindings(before, laid, project.media, project.settings, id => known.get(id));
+    await Promise.all([...ids].map(async id => {
+      const areas = await recordingAreas(id, areasWait()).catch(withoutOnce(`failed to read the areas viewers may see in ${id}`, undefined));
+      if (areas) known.set(id, areas);
+    }));
+    let found = find();
+    // A frame is asked about once: its answer doesn't change, and asking again cost a run each time (2026-11-18).
     const looked = new Set<string>();
-    for (let round = 0; taskId && task?.kind !== "area_check" && found.noArea.length && round < 4 && Date.now() < deadline - 20_000; round++) {
+    for (let round = 0; taskId && task?.kind !== "area_check" && found.noArea.length && round < rounds && (!round || looksWait() > 20); round++) {
       const bySource = new Map<string, number[]>();
       for (const n of found.noArea) {
         if (looked.has(`${n.mediaId}@${n.look}`)) continue;
@@ -295,7 +294,7 @@ export function createProposePipeline(deps: ProposePipelineDeps) {
         bySource.set(n.mediaId, [...(bySource.get(n.mediaId) ?? []), n.look]);
       }
       if (!bySource.size) break;
-      const wait = Math.round((deadline - Date.now()) / 1000);
+      const wait = Math.round(looksWait());
       const answers = await Promise.all([...bySource].map(async ([id, seconds]) => {
         const state = await client.post<RecordingAreas & { asked: number; answered: number; cannotLook?: true }>(
           `/projects/${encodeURIComponent(projectId)}/media/${encodeURIComponent(id)}/show-area/ask?wait=${wait}`, { seconds, taskId }).catch(withoutOnce(`failed to ask where the areas of ${id} hold`, undefined));
@@ -303,16 +302,60 @@ export function createProposePipeline(deps: ProposePipelineDeps) {
         if (state?.cannotLook) cannotLook.add(id);
         return state?.answered ?? 0;
       }));
-      found = showAreaFindings(before, laid, project.media, project.settings, id => known.get(id));
+      found = find();
       if (!answers.some(Boolean)) break;
     }
+    return { found, known, cannotLook };
+  }
+
+  /**
+   * Every save an agent makes goes through here: one that frames footage past the area viewers may see is refused with
+   * each place named. Footage framed on part of a picture no area was given for has a look started at it and is saved as
+   * asked: what is still unset is reported, apart for a request whose model doesn't see pictures (nobody could look),
+   * and `followAreas` tells the run what the look found. A pass framed 399 screen clips in one save and showed another
+   * app beside the demo for a third of their time (2026-11-16); asked for the window on a frame, the same model boxed it
+   * to a fifth of a percent. Until 2026-12-21 a save waited for the look, which is another model's run: 54 to 140 s a
+   * save, and nearly every answer was that all of the picture may show.
+   */
+  async function insideShowAreas(before: Timeline | null, laid: Timeline, readProject: ProjectRead = getProject): Promise<{ unchecked: NoAreaSet[]; unanswered: NoAreaSet[]; pendingAreaMedia?: string[] }> {
+    const { project } = await readProject();
+    const ids = new Set<string>();
+    showAreaFindings(before, laid, project.media, project.settings, id => { ids.add(id); return undefined; });
+    if (!ids.size) return { unchecked: [], unanswered: [] };
+    const { found, known, cannotLook } = await lookAtAreas(before, laid, project, ids,
+      { rounds: 1, areasWait: () => waitLeft(20, AREAS_WAIT_SECONDS), looksWait: () => 0 });
     const refusal = showAreaRefusal({ ...found, noArea: [] });
     if (refusal) throw new Error(refusal);
-    // Keep the full set, including reads that timed out. The tool reply groups and truncates stretches.
+    // Keep the full set, including edges still being read. The tool reply groups and truncates stretches.
     const pending = new Set(found.noArea.map(n => n.mediaId));
     for (const id of ids) if (!known.get(id)?.done) pending.add(id);
     return { unchecked: found.noArea.filter(n => cannotLook.has(n.mediaId)), unanswered: found.noArea.filter(n => !cannotLook.has(n.mediaId)),
       ...(pending.size && { pendingAreaMedia: [...pending] }) };
+  }
+
+  /** Crops of saved edits that a look which ended since shows go past their area, not yet told to this run. */
+  let lateAreas: ShownOutside[] = [];
+  /**
+   * Go on, once an edit is saved, with the looks at the footage it framed where no area was on record. What they show
+   * goes past its area, in the crops that still play as this edit set them, is on the run's next tool result. A run that
+   * ends sooner leaves it to the engine, which flags the edit for the editor (`screenAreaReview.ts`).
+   */
+  function followAreas(before: Timeline | null, saved: Timeline, mediaIds: string[], readProject: ProjectRead) {
+    if (!taskId || task?.kind === "area_check") return;
+    const deadline = Date.now() + LOOK_SECONDS * 1000, left = () => Math.max(0, Math.floor((deadline - Date.now()) / 1000));
+    void (async () => {
+      const { project } = await readProject();
+      const { found, known } = await lookAtAreas(before, saved, project, mediaIds, { rounds: 4, areasWait: left, looksWait: left });
+      if (!found.outside.length) return;
+      const now = await session.peekTimeline("head");
+      lateAreas.push(...[...new Set(found.outside.map(o => o.mediaId))].flatMap(mediaId =>
+        showAreaFindings(before, now, project.media, project.settings, id => known.get(id), { mediaId, applied: saved }).outside));
+    })().catch(error => console.error(`[scarlet-mcp] task ${taskId}: failed to recheck a saved crop: ${describeError(error)}`));
+  }
+  function lateAreaLine() {
+    const outside = lateAreas;
+    lateAreas = [];
+    return lateAreaNote(outside);
   }
 
   /**
@@ -664,6 +707,7 @@ export function createProposePipeline(deps: ProposePipelineDeps) {
         data: { changeId: change.id, toVersion: change.toVersion, ranges: change.ranges, state: change.state },
       }),
     );
+    if (checked && change.state !== "ready" && areas.pendingAreaMedia) followAreas(before, checked, areas.pendingAreaMedia, readProject);
     const brief = briefNow?.brief ?? [];
     const moves = briefNow?.moves ?? [];
     // A strip the boxes already name, the frame confirms: it is said once.
@@ -752,6 +796,7 @@ export function createProposePipeline(deps: ProposePipelineDeps) {
     ripplesOnFrames,
     recordingAreas,
     insideShowAreas,
+    lateAreaLine,
     framedOn,
     cutsRead,
     briefOn,
