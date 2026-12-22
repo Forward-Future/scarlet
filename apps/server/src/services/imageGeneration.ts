@@ -55,6 +55,16 @@ export function imageGeneratorFor(ctx: Ctx, task: Task): Listener | undefined {
   return mediaHelperFor(ctx, "imageGeneration");
 }
 
+/** Why a helper run failed, in the editor's words where Scarlet knows them better than the CLI's. */
+function helperError(helper: Task, fallback: string): string {
+  const error = helper.error?.trim();
+  // A Codex from before its own image generator refuses the flag the host starts an image run with.
+  if (helper.agent === "codex" && error && /unknown feature flag:?\s*image_generation/i.test(error)) {
+    return "This version of Codex can't generate images. Update Codex in Settings → Providers, or choose another image generator.";
+  }
+  return error || fallback;
+}
+
 function imageGeneratorUnavailableReason(ctx: Ctx, asker: Task): string {
   const setting = ctx.settings().imageGeneration;
   if (setting === "off") return "The editor turned image generation off.";
@@ -86,7 +96,7 @@ function unavailableFromPriorFailure(ctx: Ctx, asker: Task, helper: Listener, fa
   if (!ASSISTANT_UNAVAILABLE_REASONS.has(reason)) return undefined;
   if (reason === "model_unavailable" && latest.model && helper.model && latest.model !== helper.model) return undefined;
   if (stopped ? latest.finishedAt! < stopped.createdAt! : mayTryHelperAgain(latest)) return undefined;
-  return latest.error?.trim() || fallback;
+  return helperError(latest, fallback);
 }
 
 function jobDir(ctx: Ctx, projectId: string, jobId: string): string {
@@ -337,7 +347,7 @@ export async function generateImageFor(
     }
     if (current.state === "failed") {
       if (ASSISTANT_UNAVAILABLE_REASONS.has(taskFailureReason(current))) {
-        const reason = current.error?.trim() || "The image-generation helper isn't available right now.";
+        const reason = helperError(current, "The image-generation helper isn't available right now.");
         recordHelperUnavailable(ctx, asker, "imageGeneration", reason);
         return { state: "unavailable", reason };
       }

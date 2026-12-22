@@ -51,7 +51,7 @@ const AGENT: readonly Rule[] = [
   // The CLI started and refused the options or settings Scarlet starts it with, as an older (or much newer) release
   // does (or a Windows host whose OS build lacks Codex's native MXC sandbox). Without this it reads as a crash.
   ["agent_incompatible", new RegExp([
-    /unknown (?:option|argument|flag|command|subcommand)\b|unrecognized (?:option|argument|subcommand)|unexpected argument|too many arguments/,
+    /unknown (?:option|argument|flag|command|subcommand)\b|unknown feature flag|unrecognized (?:option|argument|subcommand)|unexpected argument|too many arguments/,
     /unknown (?:configuration )?(?:field|key|variant)\b|error loading config|invalid configuration|failed to (?:parse|load) (?:config|configuration)/,
     /native mxc is unavailable|failed to prepare (?:fs |mxc )?sandbox/,
   ].map(re => re.source).join("|"), "i")],

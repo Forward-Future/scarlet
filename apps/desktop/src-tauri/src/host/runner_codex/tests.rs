@@ -499,6 +499,26 @@ cat >/dev/null
     }
 
     #[tokio::test]
+    async fn turns_on_image_generation_only_for_an_image_run_and_tells_scarlets_tools_where_codex_saves_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().to_string_lossy();
+        let writes = &format!(r#"for a in "$@"; do printf '%s\n' "$a"; done > '{out}/args'; printf '%s' "$SCARLET_CODEX_HOME" > '{out}/home'"#);
+        let (mut opts, _) = options("codex", dir.path(), Some(fake_cli(dir.path(), &[STARTED, MESSAGE, DONE], writes)));
+        opts.image_generation = true;
+        assert!(run_codex(opts).await.ok);
+        let args = std::fs::read_to_string(dir.path().join("args")).unwrap();
+        assert!(args.contains("--enable\nimage_generation\n"), "{args}");
+        assert!(args.contains("SCARLET_CODEX_HOME"));
+        assert_eq!(std::fs::read_to_string(dir.path().join("home")).unwrap(), codex_home_dir(dir.path()).to_string_lossy());
+
+        let (opts, _) = options("codex", dir.path(), Some(fake_cli(dir.path(), &[STARTED, MESSAGE, DONE], writes)));
+        assert!(run_codex(opts).await.ok);
+        let args = std::fs::read_to_string(dir.path().join("args")).unwrap();
+        assert!(!args.contains("image_generation") && !args.contains("SCARLET_CODEX_HOME"), "{args}");
+        assert_eq!(std::fs::read_to_string(dir.path().join("home")).unwrap(), "");
+    }
+
+    #[tokio::test]
     async fn gives_the_reason_a_run_failed() {
         let dir = tempfile::tempdir().unwrap();
         // A failed turn is the reason, even with a clean exit.

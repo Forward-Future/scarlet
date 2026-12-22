@@ -904,5 +904,11 @@ export const TaskPrompt = z.object({
    * and a skill's revision, which edit no video, don't. Absent, the host offers Scarlet's tools only.
    */
   workspace: z.boolean().optional(),
+  /**
+   * The run makes an image with its harness's own generator (an `image_generate` helper on a harness that has one,
+   * `IMAGE_GENERATORS` in capabilities.ts). The host launches the CLI with that generator on, so a CLI too old to have
+   * it refuses to start and says why.
+   */
+  imageGeneration: z.boolean().optional(),
 });
 export type TaskPrompt = z.infer<typeof TaskPrompt>;

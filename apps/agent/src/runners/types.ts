@@ -72,6 +72,8 @@ export interface RunAgentOptions extends RunPrompt {
    * edit, whose runs have Scarlet's tools only.
    */
   workspace?: Workspace;
+  /** The run makes an image with its harness's own generator (`imageGeneration` in the task's prompt). */
+  imageGeneration?: boolean;
   /**
    * The engine's prompt for this run without its harness's shell, for a runner that has to relaunch it so (Codex where
    * Windows has no MXC sandbox): the prompt it was given says the run has one.

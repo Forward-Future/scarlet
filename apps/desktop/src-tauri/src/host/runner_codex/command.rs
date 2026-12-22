@@ -55,6 +55,10 @@ fn codex_tool_args(mcp: &McpSpec, executable: Option<&str>, workspace: Option<&W
     for feature in off {
         args.extend(["--disable".into(), feature.into()]);
     }
+    // A run that makes a picture is the one whose tools were told where Codex saves it (`run_codex`).
+    if mcp.env.contains_key("SCARLET_CODEX_HOME") {
+        args.extend(["--enable".into(), "image_generation".into()]);
+    }
     let filesystem = if mxc_fallback {
         r#"permissions.scarlet.filesystem={":workspace_roots"={"."="write"}}"#.to_string()
     } else {

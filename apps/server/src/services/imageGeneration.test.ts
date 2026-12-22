@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createProject } from "@scarlet/timeline";
-import { AgentId, ATTEMPT_HEADER, harnessGeneratesImages, TASK_HEADER, wellFormed, type AgentAvailability, type AgentHost, type Task } from "@scarlet/shared";
+import { ATTEMPT_HEADER, IMAGE_GENERATORS, TASK_HEADER, wellFormed, type AgentAvailability, type AgentHost, type Task } from "@scarlet/shared";
 import { createApp, type ScarletApp } from "../app.js";
 import { accessToken } from "../auth.js";
 import type { Ctx } from "../context.js";
@@ -162,7 +162,7 @@ describe("generateImageFor end-to-end lifecycle", () => {
 
   it.each(["default", "first"])("runs with the chosen options for %s and keeps polling tied to the original job", async selection => {
     const parent = editTask();
-    const id = AgentId.options.find(harnessGeneratesImages)!;
+    const id = IMAGE_GENERATORS[0].agent;
     const host = hostWith([{ id: parent.agent, installed: true }, { id, installed: true, model: "first",
       modelOptions: { first: { efforts: [{ id: "a" }], speeds: [{ id: "b" }] } } }]);
     const model = `${id}:${selection}`;
@@ -254,6 +254,8 @@ describe("generateImageFor end-to-end lifecycle", () => {
     // Helper prompt uses workspace tools and includes references + transparent guidance.
     const prompt = taskPrompt(ctx, jobTask!, { workDir: "/tmp/run" });
     expect(prompt.workspace).toBe(true);
+    // The host launches the harness with its own image generation on, where it has one.
+    expect(prompt.imageGeneration).toBe(true);
     expect(prompt.systemPrompt).toContain("image_submit");
     expect(prompt.instruction).toContain("image_prepare_references");
     expect(prompt.instruction).toContain("16:9");
@@ -392,6 +394,25 @@ describe("generateImageFor end-to-end lifecycle", () => {
     const stopped = generateImageFor(ctx, claude.id, ask, 5_000);
     cancelTask(ctx, ctx.repos.tasks.get(claude.id)!);
     expect(await stopped).toMatchObject({ state: "failed", error: "Image generation was stopped." });
+  });
+
+  it("falls back to Codex when Gemini is signed out, and says when that Codex is too old to generate images", async () => {
+    const agents: AgentAvailability[] = [
+      { id: "claude", installed: true, loggedIn: true },
+      { id: "codex", installed: true, loggedIn: true, model: "runner-a", models: ["runner-a"] },
+      { id: "gemini", installed: true, loggedIn: false },
+    ];
+    const claude = editTask("claude");
+    expect(claimTask(ctx, hostWith(agents), claude.id)?.state).toBe("claimed");
+    expect(await generateImageFor(ctx, claude.id, { prompt: "Red star icon" }, 0))
+      .toMatchObject({ state: "generating", by: { agent: "codex", model: "runner-a", label: "Codex image generation" } });
+    const job = claimTask(ctx, hostWith(agents), undefined, [], undefined, ["codex"])!;
+    expect(job).toMatchObject({ kind: "image_generate", agent: "codex", model: "runner-a" });
+    completeTask(ctx, ctx.repos.tasks.get(job.id)!, { state: "failed", error: "codex exited with code 1: Error: Unknown feature flag: image_generation" });
+    expect(await generateImageFor(ctx, claude.id, { prompt: "Red star icon" }, 0)).toEqual({
+      state: "unavailable",
+      reason: "This version of Codex can't generate images. Update Codex in Settings → Providers, or choose another image generator.",
+    });
   });
 
   it("takes a clip's last frame for a reference time past its end", async () => {

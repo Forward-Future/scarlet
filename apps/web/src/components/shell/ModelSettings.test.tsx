@@ -3,7 +3,7 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { MemoryRouter } from "react-router-dom";
 import { expect, it, vi } from "vitest";
-import { AgentId, harnessGeneratesImages, type ServerSettings } from "@scarlet/shared";
+import { IMAGE_GENERATORS, type ServerSettings } from "@scarlet/shared";
 import { buildDb } from "../../lib/mock/fixtures";
 import { useHostsStore } from "../../stores/hosts";
 import { useUiStore } from "../../stores/ui";
@@ -610,11 +610,24 @@ it("shows only image generators, including when an earlier selection named a cha
   try {
     await show([claude]);
     expect(shown("image-generation-model")).toBe("None");
-    expect(status("image-generation-heading")).toContain("Sign in to Gemini to generate images with Nano Banana");
+    expect(status("image-generation-heading")).toContain("Sign in to Gemini or Codex to generate images.");
 
     await show([claude, gemini]);
     expect(shown("image-generation-model")).toBe("Nano Banana");
     expect(status("image-generation-heading")).toBe("Makes images when needed");
+
+    // With Gemini signed out, Codex draws them; with both signed in, each is offered once and Gemini comes first.
+    const codex = { id: "codex" as const, installed: true, loggedIn: true, model: "chat-a", models: ["chat-a"] };
+    await show([claude, codex]);
+    expect(shown("image-generation-model")).toBe("Codex image generation");
+    await show([claude, gemini, codex]);
+    expect(shown("image-generation-model")).toBe("Nano Banana");
+    await act(async () => container.querySelector<HTMLButtonElement>("#image-generation-model")!.click());
+    await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Providers"] [aria-label="Codex"]')!.click());
+    const offered = [...container.querySelectorAll<HTMLElement>('[aria-label="Models"] [role="radio"]')].map(o => o.getAttribute("aria-label") ?? o.textContent);
+    expect(offered).toEqual(["OffDon’t generate images", "Codex · Codex image generation"]);
+    expect(container.textContent).not.toContain("chat-a");
+    await show([claude, gemini]);
 
     await act(async () => container.querySelector<HTMLButtonElement>("#image-generation-model")!.click());
     const dialog = container.querySelector<HTMLElement>('[role="dialog"][aria-label="Model selector"]')!;
@@ -669,7 +682,7 @@ it.each(["listening", "watching", "imageGeneration"] as const)("saves and restor
   const host = buildDb().hosts[0]!;
   const model = "example";
   const profile = { efforts: [{ id: "first" }, { id: "second" }], defaultEffort: "first", speeds: [{ id: "express" }] };
-  const provider = { id: AgentId.options.find(harnessGeneratesImages)!, installed: true, loggedIn: true, models: [model],
+  const provider = { id: IMAGE_GENERATORS[0].agent, installed: true, loggedIn: true, models: [model],
     modelOptions: { [model]: { ...profile, inputModalities: ["audio", "video"] } } };
   const original = buildDb().settings;
   let saved: ServerSettings = { ...original, [key]: "auto" };

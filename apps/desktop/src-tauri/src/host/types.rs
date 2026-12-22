@@ -171,6 +171,9 @@ pub struct TaskPrompt {
     /// Scarlet's tools (unprefixed) the run's helper agents may have, where its harness runs helpers. Empty: no helpers.
     #[serde(default)]
     pub helper_tools: Vec<String>,
+    /// Launch the CLI with its own image generation on, for a run that makes a picture on a harness that draws one.
+    #[serde(default)]
+    pub image_generation: bool,
     /// What to tell a model whose harness ended its turn on a tool Scarlet refused, `{tool}` standing for the tool.
     #[serde(default)]
     pub refused_tool: Option<String>,

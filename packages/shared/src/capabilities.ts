@@ -411,17 +411,18 @@ export function chooseWatcher(agents: ReadonlyArray<SignedInAgent>, setting: Med
   return selectedHelper(models, setting);
 }
 
-/** These generators run inside the provider. Their names aren't session model IDs. */
+/**
+ * These generators run inside the provider. Their names aren't session model IDs. Automatic picks the first one signed
+ * in. `keywords` are the words an editor may search Settings for, such as the provider's own model family.
+ */
 export const IMAGE_GENERATORS = [
-  { agent: "gemini", label: "Nano Banana" },
+  { agent: "gemini", label: "Nano Banana", keywords: "Gemini Google" },
+  { agent: "codex", label: "Codex image generation", keywords: "OpenAI ChatGPT GPT Astra" },
 ] as const;
 
-export function imageGeneratorForAgent(agent: string | undefined) {
-  return IMAGE_GENERATORS.find(g => g.agent === agent);
-}
-
-export function harnessGeneratesImages(agent: string | undefined): boolean {
-  return !!imageGeneratorForAgent(agent);
+export function imageGeneratorForAgent(agent: string | undefined): Listener | undefined {
+  const generator = IMAGE_GENERATORS.find(g => g.agent === agent);
+  return generator && { agent: generator.agent, label: generator.label };
 }
 
 /** One reference picture handed to `generateImage` from the project or the caller's folder. */
@@ -471,7 +472,8 @@ export type ImageGenerateResult =
 
 /** A generator appears once, even across several chat models or signed-in computers. */
 export function imageGenerationModels(agents: readonly SignedInAgent[]): Listener[] {
-  return IMAGE_GENERATORS.filter(g => agents.some(a => a.id === g.agent && a.installed && a.loggedIn !== false));
+  return IMAGE_GENERATORS.filter(g => agents.some(a => a.id === g.agent && a.installed && a.loggedIn !== false))
+    .map(g => ({ agent: g.agent, label: g.label }));
 }
 
 /** The session calls the built-in generator. Honor older settings that explicitly picked a session model. */

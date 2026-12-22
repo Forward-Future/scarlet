@@ -37,6 +37,7 @@ pub(super) struct Prepared {
     pub(super) extended_cache_ttl: bool,
     pub(super) plan: bool,
     pub(super) helper_tools: Vec<String>,
+    pub(super) image_generation: bool,
     pub(super) refused_tool: Option<String>,
     /// The harness's own shell, file and web tools, for a request (`workspace` on the engine's prompt).
     pub(super) workspace: Option<types::Workspace>,
@@ -411,6 +412,7 @@ impl HostRuntime {
             extended_cache_ttl: p.extended_cache_ttl,
             plan: p.plan,
             helper_tools: p.helper_tools,
+            image_generation: p.image_generation,
             refused_tool: p.refused_tool,
             workspace: p.workspace,
             prompt_without_shell: Some(p.prompt_without_shell),
@@ -561,7 +563,7 @@ impl HostRuntime {
                 }
             })
         });
-        Ok(Prepared { system_prompt: prompt.system_prompt, instruction: prompt.instruction, prompt_jpeg: prompt.prompt_jpeg, resume_session: prompt.resume_session, extended_cache_ttl: prompt.extended_cache_ttl, plan: prompt.plan, helper_tools: prompt.helper_tools, refused_tool: prompt.refused_tool, workspace, prompt_without_shell, cwd, mcp })
+        Ok(Prepared { system_prompt: prompt.system_prompt, instruction: prompt.instruction, prompt_jpeg: prompt.prompt_jpeg, resume_session: prompt.resume_session, extended_cache_ttl: prompt.extended_cache_ttl, plan: prompt.plan, helper_tools: prompt.helper_tools, image_generation: prompt.image_generation, refused_tool: prompt.refused_tool, workspace, prompt_without_shell, cwd, mcp })
     }
 
     /// A failed task may have used an old login. Check the subscription in a new Claude process before
