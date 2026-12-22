@@ -182,7 +182,7 @@ fn workspace_env(env: &HashMap<String, String>) -> HashMap<String, String> {
 pub async fn run_agent(mut opts: RunOptions) -> RunResult {
     // A task may have been claimed just before the provider was switched off.
     if opts.agent == "opencode" && super::providers::opencode_disabled(&opts.env) {
-        return RunResult::failed("OpenCode is off. Turn it on in Settings › Accounts.");
+        return RunResult::failed("OpenCode is off. Turn it on in Settings › Providers.");
     }
     let provider = super::providers::is_extra_provider(&opts.agent);
     // A provider's environment is read before Scarlet's own variables leave: a custom endpoint's address and key are
@@ -370,7 +370,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (mut opts, _) = testing::options("opencode", dir.path(), None);
         opts.env.insert("SCARLET_OPENCODE_DISABLED".into(), "1".into());
-        assert_eq!(run_agent(opts).await.error.as_deref(), Some("OpenCode is off. Turn it on in Settings › Accounts."));
+        assert_eq!(run_agent(opts).await.error.as_deref(), Some("OpenCode is off. Turn it on in Settings › Providers."));
     }
 
     #[cfg(unix)]

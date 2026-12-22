@@ -87,7 +87,7 @@ function openCodeStatus(agent: AgentAvailability) {
 }
 
 /**
- * Settings → Accounts: each provider once, with who is signed in, the models the selector shows from it, and its setup.
+ * Settings → Providers: each provider once, with who is signed in, the models the selector shows from it, and its setup.
  * The three plans come first. Ollama, LM Studio, OpenRouter, OpenCode and a custom endpoint join them once they are
  * found or set up, and wait behind Add provider until then. Claude Code runs the edit with all of those but OpenCode.
  */
@@ -348,7 +348,7 @@ export function ProviderSettings({ projectOpen = false, actions = null }: { proj
 
   return (
     <>
-    <section className="card p-5" id="hosts" aria-label="Accounts">
+    <section className="card p-5" id="hosts" aria-label="Providers">
       {actions ? createPortal(pageActions, actions) : pageActions}
       <ModelRefreshFeedback action={refresh} loadError={loadError} />
       {showSignIn && host?.error && <InlineError>{host.error}</InlineError>}
@@ -358,7 +358,7 @@ export function ProviderSettings({ projectOpen = false, actions = null }: { proj
         : !signInAgents.length && <div className="py-3 text-muted text-[12.5px]">Looking for Claude Code, Codex and Gemini on this computer…</div>
         : !plans.length && !ready.length && (status === "loading" ? <Loading label="Reading models…" />
           : !agents.length && <p className="text-[13px] text-muted">Models appear when Claude Code, Codex or Gemini is online.</p>)}
-      <ul className="-my-2.5 divide-y divide-line/60" aria-label="Accounts">
+      <ul className="-my-2.5 divide-y divide-line/60" aria-label="Providers">
         {plans.map(planRow)}
         {ready.map(extraRow)}
         {waiting.length > 0 && (

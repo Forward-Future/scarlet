@@ -591,7 +591,7 @@ it("shares provider-scoped visibility and favorites between Settings and the pic
   const button = (name: string) => container.querySelector<HTMLButtonElement>(`button[aria-label="${name}"]`)!;
   const click = (el: HTMLElement) => act(() => el.click());
   const picker = () => container.querySelector<HTMLButtonElement>('[aria-haspopup="dialog"]')!;
-  /** Open or close one account's models in Settings → Accounts. */
+  /** Open or close one account's models in Settings → Providers. */
   const models = (provider: string) => container.querySelector<HTMLButtonElement>(`[data-provider="${provider}"] [aria-expanded]`)!;
   let mount = 0;
   const render = (url: string) => act(() => root.render(

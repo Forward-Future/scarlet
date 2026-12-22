@@ -346,8 +346,8 @@ export function AgentChip({ direction = "up", threadInput, variant = "chip", mod
               <p className="text-muted">
                 {missing && choices.length > 0 ? "Choose another model for this project."
                   : issues.some(issue => issue.reason === "signed_out") || (needsSetup && !linkedIssues.length)
-                    ? `Sign in on ${remoteComputerName} in Scarlet’s Settings → Accounts.`
-                    : "Check Settings → Models and Settings → Accounts."}
+                    ? `Sign in on ${remoteComputerName} in Scarlet’s Settings → Providers.`
+                    : "Check Settings → Models and Settings → Providers."}
               </p>
             </div>
           )}

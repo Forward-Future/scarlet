@@ -575,7 +575,7 @@ const tabGroups = [
   [
     { id: "general", label: "General", to: "/settings" },
     { id: "models", label: "Models", to: "/settings#models" },
-    { id: "accounts", label: "Accounts", to: "/settings#accounts" },
+    { id: "accounts", label: "Providers", to: "/settings#accounts" },
     { id: "connections", label: "Linked computers", to: "/settings#connections" },
     { id: "connectors", label: "Connectors", to: "/settings#connectors" },
     { id: "media", label: "Media", to: "/settings#media" },
