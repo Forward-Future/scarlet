@@ -60,6 +60,36 @@ function to709([r, g, blue]: RGB): RGB {
   ];
 }
 
+// Encode iPhone HLG-to-SDR movie values for Apple's HDTV profile (gamma 1/1.96 with a linear toe).
+const IPHONE_TOE = 0.003;
+const IPHONE_SLOPE = 17.2;
+const IPHONE_GAMMA = 1.96;
+const IPHONE_TOE_CODE = Number((IPHONE_TOE * IPHONE_SLOPE).toFixed(6));
+
+// Invert Apple's HDTV movie curve back to linear light, then encode with the sRGB transfer.
+// Unnamed PNG and JPEG stills are decoded as sRGB by browsers, image viewers and colour readers.
+const IPHONE_TO_SRGB = `st(0,if(lt(val/maxval,${IPHONE_TOE_CODE}),val/(maxval*${IPHONE_SLOPE}),pow(val/maxval,${IPHONE_GAMMA})));` +
+  "maxval*if(lte(ld(0),0.0031308),ld(0)*12.92,1.055*pow(ld(0),1/2.4)-0.055)";
+
+/** RGB-plane filter that moves iPhone SDR movie codes (gamma 1/1.96) to sRGB for still images. */
+export const IPHONE_STILL_RGB_FILTER = `lutrgb=r='${IPHONE_TO_SRGB}':g='${IPHONE_TO_SRGB}':b='${IPHONE_TO_SRGB}'`;
+
+/**
+ * Convert an iPhone HLG clip's SDR movie codes (encoded for Apple's 1/1.96 HDTV video profile) to sRGB for still
+ * images (PNG/JPEG frames, thumbnails and inspection sheets), which viewers and colour readers decode as sRGB.
+ */
+export function stillLookFilters(look?: SdrLook): string[] {
+  if (look !== "iphone") return [];
+  return [
+    "scale=in_color_matrix=bt709:out_range=pc",
+    "format=gbrp16le|gbrap16le",
+    IPHONE_STILL_RGB_FILTER,
+    "scale=out_color_matrix=bt709:out_range=tv",
+    "format=yuv420p|yuva420p",
+    "setparams=range=tv:colorspace=bt709:color_primaries=bt709:color_trc=bt709",
+  ];
+}
+
 function convert(rgb: RGB, source: Transfer, target: Transfer, look?: SdrLook) {
   let [r, g, blue] = rgb;
   if (source === "hlg" && target === "sdr") {
@@ -71,7 +101,7 @@ function convert(rgb: RGB, source: Transfer, target: Transfer, look?: SdrLook) {
       // Encode for a tagged Rec.709 movie. Approximate Apple’s HDTV profile (gamma 1.96 with a linear toe).
       return to709(rgb).map(v => {
         const light = Math.min(1, Math.max(0, v * gain));
-        return light < 0.003 ? light * 17.2 : light ** (1 / 1.96);
+        return light < IPHONE_TOE ? light * IPHONE_SLOPE : light ** (1 / IPHONE_GAMMA);
       });
     }
     // Match FFmpeg zscale's approximate-gamma path, which applies the display exponent per channel.

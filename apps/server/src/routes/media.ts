@@ -821,7 +821,7 @@ export function mediaRoutes(ctx: Ctx) {
         const minimumHeight = Math.ceil(w * media.height / media.width);
         const picture = await previewPictures(ctx.paths.media(media.projectId), { signal })(media, t, t + 1 / media.fps, minimumHeight);
         if (picture) {
-          try { return await ctx.render.extractFrame(picture.file, Math.max(0, t - picture.start), { width: w, signal, indexedMp4: true, fps: media.fps, log, lut, recording: media }); }
+          try { return await ctx.render.extractFrame(picture.file, Math.max(0, t - picture.start), { width: w, signal, indexedMp4: true, fps: media.fps, sdrLook, log, lut, recording: media }); }
           catch (error) {
             signal.throwIfAborted();
             frameFallback(media.id, `[media] frame_fallback media=${logId(media.id)} project=${logId(media.projectId)} reason=cached_preview: ${clip((error as Error)?.message ?? String(error))}`);

@@ -4,6 +4,7 @@ import type { Project, Timeline, TimeRange } from "@scarlet/timeline";
 import { writeAvcMovie } from "./avcMovie.js";
 import type { VideoEncoder } from "./encoder.js";
 import { fnum, logReason, logRender, runFfmpeg, settsClock } from "./exec.js";
+import { setMp4AmbientViewing } from "./joinMovies.js";
 import { CaptionPictures } from "./nativeCaptions.js";
 import { nativeFrameBinary, readyWorker, renderFramePlan, UnsupportedPicture, type OutputPlan } from "./nativeFrames.js";
 import { nativePlan, type NativeRequest } from "./nativePlan.js";
@@ -246,6 +247,9 @@ export async function nativeMovie(project: Project, timeline: Timeline, range: T
           ffmpegPath: opts.ffmpegPath, signal: opts.signal, frames: input,
           onProgress: opts.onProgress && !opts.splits?.length ? t => opts.onProgress!(Math.min(1, t * fps / count)) : undefined,
         });
+        if (hevc && encoder.ambientViewing) {
+          await setMp4AmbientViewing(part.output, encoder.ambientViewing, opts.signal);
+        }
       }
       if (shared && !(await shared.next()).done) throw new UnsupportedPicture();
     } finally {

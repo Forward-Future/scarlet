@@ -40,7 +40,7 @@ import {
 import { fileInDirectoryAsync } from "./assetPath.js";
 import { moviePcm, planAudioSeek } from "./audioSeek.js";
 import { audioMixStreamsFilter, resolveAudioTrack, type ResolvedAudioTrack } from "./audioTrack.js";
-import { AbortError, INDEXED_MP4_INPUT, LOCAL_MEDIA_INPUT, SOURCE_AUDIO_CLOCK, agreesColor, even, failureReason, ffmpegMajor, fnum, forgetsEnds, forgetsRate, logReason, logRender, requireDrawtext, threadedAvcPreview } from "./exec.js";
+import { AbortError, INDEXED_MP4_INPUT, LOCAL_MEDIA_INPUT, SOURCE_AUDIO_CLOCK, agreesColor, canDeleteAmbientViewing, even, failureReason, ffmpegMajor, fnum, forgetsEnds, forgetsRate, logReason, logRender, requireDrawtext, threadedAvcPreview } from "./exec.js";
 import { removeTemporary } from "./heldFile.js";
 import { seekInput } from "./matroskaSeek.js";
 import { NO_INDEX, OWN_CLOCK, PICTURE_EDGE, ROUNDED, beatOf, breaksRate, counted, declaredRate, earlyEnd, exactRate, fromMoment, hair, hasSteadyRate, heldFrames, isUneven, nearsEnd, onScreenSeek, opensWithin, pictureAt, pictureEnd, pictureFrom, pictureOn, promisesRate, showsUntil, standsStill, timedHolds } from "./pictureSeek.js";
@@ -48,7 +48,7 @@ import { packedGraphicPath, restoreGraphicFile } from "./graphicRestore.js";
 import { checkedGraphicFile } from "./graphicKey.js";
 import { audioEffectDelay, effectFilters, effectKind, hasAlphaVaryingEffect, hasSdrGrade, logConversionFilters, onlyColors, playedEffects, staticOnStill } from "./effects.js";
 import { convertTransfer, transferTag } from "./hdrConversion.js";
-import { canZscale, toneMapChain, type HdrTransfer, type SdrLook } from "./hdr.js";
+import { canZscale, stillLookFilters, toneMapChain, type HdrTransfer, type SdrLook } from "./hdr.js";
 import { clipSoundContext, heardFades, isStretchedPart, masterSoundEffects, samplePlacement, sectionMixSpan, sourceSampleOverride, withSoundContext, type SectionClock } from "./masterSound.js";
 import { soundClock } from "./streamStart.js";
 import { STRETCH_JOIN, STRETCH_LOOKAHEAD, stretchedReads, usesRampAudio } from "./stretchedSound.js";
@@ -256,6 +256,8 @@ interface MediaPicture {
   /** Into the finished video's colours (`recordingColors`), before anything else is done to the picture. */
   colors: string[];
   toneMap: string[];
+  /** Applied after a clip's own effects on SDR single-frame renders (e.g. lifting iPhone 1/1.96 codes to sRGB). */
+  stillLook: string[];
   /** Drawn at half its pixels or fewer, from the recording itself: its colours are worked out on the small picture (`shrinksPicture`). */
   shrinks: boolean;
   sourceHdr?: HdrTransfer;
@@ -591,7 +593,7 @@ async function writeFilterGraph(
     return Math.max(clip.sourceIn, end - (rate ? 1 / rate : 0));
   };
 
-  const videoForMedia = async (clip: MediaClip, idx: number, p: Placement, { copyOpaque, still, tiles, cudaScale, resizes, unpaired, sharedStart, opening, clock, held, heldStatic, short, filled, trimByEnd, lag = 0, repeats, sourceYuv, colors, toneMap, shrinks, sourceHdr, tf, smooth, source, opaque, effects: clipEffects, sourceWindow, rampSlices }: MediaPicture) => {
+  const videoForMedia = async (clip: MediaClip, idx: number, p: Placement, { copyOpaque, still, tiles, cudaScale, resizes, unpaired, sharedStart, opening, clock, held, heldStatic, short, filled, trimByEnd, lag = 0, repeats, sourceYuv, colors, toneMap, stillLook, shrinks, sourceHdr, tf, smooth, source, opaque, effects: clipEffects, sourceWindow, rampSlices }: MediaPicture) => {
     const speed = clip.speed ?? 1;
     const tenBit = !!hdrOutput && !!sourceHdr;
     const freeze = Boolean(clip.freezeFrame) || Boolean(heldStatic);
@@ -611,7 +613,7 @@ async function writeFilterGraph(
         speed: freeze || still || opts.singleFrame ? 0 : reversed ? -speed : speed, ramp: rampSlices,
       },
     });
-    const dress = [...toneMap, ...pictureFilters];
+    const dress = [...toneMap, ...pictureFilters, ...stillLook];
     // On a recording that is drawn small, they wait for the small picture. See `unpairedLayout` for the layout before it.
     // One whose colours have the wrong name (`yuvInputFilters`) gets the right one first: FFmpeg 9 doesn't scale it without.
     const small = shrinks ? [...colors, ...dress] : [];
@@ -663,7 +665,7 @@ async function writeFilterGraph(
       });
       chain.push("trim=end_frame=1");
       chain.push(...colors, ...toneMap);
-      chain.push(...pictureFilters);
+      chain.push(...pictureFilters, ...stillLook);
       // A still's pixel-aspect tag is ignored as image viewers do, so the fit and the cover check agree.
       if (still) chain.push("setsar=1");
       chain.push(...stages.prepare);
@@ -710,7 +712,7 @@ async function writeFilterGraph(
       // Freeze frame without animated zoom: process frame 0 once, then repeat for the clip's visible duration.
       chain.push("trim=end_frame=1");
       chain.push(...colors, ...toneMap);
-      chain.push(...pictureFilters);
+      chain.push(...pictureFilters, ...stillLook);
       // As for a photo, fit the held frame once. Fades and transitions still run on the clip's clock below.
       const fittedOnce = (opaque || Boolean(heldStatic)) && !tf.base.shadow && !tf.base.borderWidth && !tf.mask && !isAnimatedTransform(tf);
       const fit = transformChain(tf, W, H, { tenBit, opaque, singleFrame: opts.singleFrame || fittedOnce, name: () => `round${labelN++}`, old }, frameAspect);
@@ -1448,6 +1450,7 @@ async function writeFilterGraph(
               ? await verifiedProbe(asset) : undefined, true),
             ...(proxy || (hdrOutput && !sdrGraded) ? [] : await toneMapFor(hdr, color?.sdrLook)), ...(logConversion && (old || colors.length) ? ["scale=iw:ih:in_color_matrix=auto"] : []), ...logConversionFilters(logConversion),
           ],
+          stillLook: opts.singleFrame && !hdrOutput && color?.hdr === "hlg" && color?.sdrLook === "iphone" ? stillLookFilters("iphone") : [],
           shrinks: Boolean(shrinks),
           tf,
           smooth,
@@ -1651,7 +1654,9 @@ async function writeFilterGraph(
   if (!opts.audioOnly) {
     // The canvas supplies the final stream's tags. Name them all: without the transfer and the primaries a Chromium player
     // takes a picture of fewer than 720 lines for BT.601, whatever matrix it names.
-    const output = hdrOutput ? "format=yuv420p10le," + hdrTags : inVideoColors("yuv420p");
+    const stripAmbient = hdrOutput && await canDeleteAmbientViewing(opts.ffmpegPath)
+      ? ",sidedata=mode=delete:type=AMBIENT_VIEWING_ENVIRONMENT" : "";
+    const output = hdrOutput ? "format=yuv420p10le," + hdrTags + stripAmbient : inVideoColors("yuv420p");
     lines.push(`${stack}trim=duration=${fnum(D)},setpts=PTS-STARTPTS,${output}${opts.pictureFilter ? "," + opts.pictureFilter : ""}${videoLabel}`);
   }
 

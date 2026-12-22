@@ -15,6 +15,7 @@ import type { CaptionRendererMode } from "./chromeCaptions.js";
 import { gradedCameraCut } from "./nativePlan.js";
 import { nativeMovie } from "./nativeMovie.js";
 import { hdrEncoder } from "./hdrExport.js";
+import { setMp4AmbientViewing } from "./joinMovies.js";
 import { isPlatformDecoder, platformDecoder, platformDecoderFailed } from "./platformDecode.js";
 import { directDevice, encodeDirectPicture } from "./directPicture.js";
 import type { ProbeResult } from "./probe.js";
@@ -364,6 +365,11 @@ export async function renderRange(
     if (graph.coversComplete && (retriedInput || !await graph.coversComplete())) {
       opts.signal?.throwIfAborted();
       return await retryWith({ verifyCoverEdges: false, indexedInputs: retriedInput ? false : opts.indexedInputs });
+    }
+    if (opts.videoEncoder.ambientViewing && opts.videoEncoder.name !== "libx264") {
+      for (const file of splits?.map(s => s.output) ?? [output]) {
+        await setMp4AmbientViewing(file, opts.videoEncoder.ambientViewing, opts.signal);
+      }
     }
     opts.onProgress?.(1);
   } catch (e) {

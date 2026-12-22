@@ -4,6 +4,7 @@ export * from "./exec.js";
 export { removeTemporary, removeWithRetry, renameWithRetry, renameWithRetrySync } from "./heldFile.js";
 export * from "./probe.js";
 export * from "./hdr.js";
+export { HDR_PICTURE_REVISION } from "./hdrExport.js";
 export * from "./logConversion.js";
 export * from "./lutFile.js";
 export * from "./lookLut.js";

@@ -10,7 +10,7 @@ import { removeTemporary } from "./heldFile.js";
 import { CUDA_FRAMES_INPUT, VIDEOTOOLBOX_INPUT, rangeInput } from "./mediaInput.js";
 import { heldFrames, pictureInput, sampledInput } from "./pictureSeek.js";
 import { probeMedia, withDecoderFallback, type FfprobeOutput } from "./probe.js";
-import { toneMapFilters, type HdrTransfer, type SdrLook } from "./hdr.js";
+import { stillLookFilters, toneMapFilters, type HdrTransfer, type SdrLook } from "./hdr.js";
 import { logConversionFilters } from "./effects.js";
 import { colorInputFilters, logInputFilters, type LogConversion } from "./logConversion.js";
 import { JPEG_COLOR } from "./frame.js";
@@ -161,7 +161,7 @@ async function stillSheet(file: string, range: TimeRange, opts: SheetOptions) {
   const { input, opening } = await pictureInput(file, range, { signal: opts.signal, compared: true });
   if (!opening) return;
   const shrinkFirst = inputScaler(await colorInputFilters(file, opts));
-  const picture = [opening + "showinfo=checksum=0", sheetScale, ...await toneMapFilters(opts.hdr, undefined, opts.sdrLook), ...logConversionFilters(opts.log), JPEG_COLOR, ...heldFrames(0, 0.001, 1, 1)].join(",");
+  const picture = [opening + "showinfo=checksum=0", sheetScale, ...await toneMapFilters(opts.hdr, undefined, opts.sdrLook), ...logConversionFilters(opts.log), ...stillLookFilters(opts.sdrLook), JPEG_COLOR, ...heldFrames(0, 0.001, 1, 1)].join(",");
   const { stdout, stderr } = await runCapture(resolveFfmpeg(), [...decodeInput(input, opts.decoder), "-map", "0:v:0", "-an", "-vf", shrinkFirst(opts.decoder, sheetSize, picture),
     "-frames:v", "1", "-c:v", "mjpeg", "-q:v", "2", "-f", "image2pipe", "-"], { signal: opts.signal, hardwareTimeoutMs: hardwarePictureTimeout(), maxStdout: 2 * 1024 * 1024 });
   if (!stdout.length || loggedPictureTimes(stderr, "showinfo").some(at => at >= 0)) return;
@@ -172,8 +172,8 @@ async function stillSheet(file: string, range: TimeRange, opts: SheetOptions) {
 const sheetColor = async (bin?: string) => [JPEG_COLOR, ...await agreesColor(bin) ? [] : ["format=yuvj420p|yuvj422p|yuvj444p"]];
 
 /** CUDA keeps frames on the GPU, where an HDR picture can't be tone-mapped. VideoToolbox frames come back to memory. */
-const onCpuForHdr = <O extends { hdr?: HdrTransfer; log?: LogConversion; decoder?: SheetOptions["decoder"] }>(opts: O): O =>
-  (opts.hdr || opts.log) && opts.decoder === "cuda" ? { ...opts, decoder: undefined } : opts;
+const onCpuForHdr = <O extends { hdr?: HdrTransfer; sdrLook?: SdrLook; log?: LogConversion; decoder?: SheetOptions["decoder"] }>(opts: O): O =>
+  (opts.hdr || opts.sdrLook === "iphone" || opts.log) && opts.decoder === "cuda" ? { ...opts, decoder: undefined } : opts;
 
 /**
  * A sheet of evenly spaced frames over a window longer than this goes straight to each of its frames instead of
@@ -203,6 +203,7 @@ async function readSheet(file: string, range: TimeRange, opts: SheetOptions, ret
   const toneMap = await toneMapFilters(opts.hdr, undefined, opts.sdrLook);
   // A Log picture is converted once it is sheet-sized too, whether read from the original or its preview copy.
   const fromLog = logConversionFilters(opts.log);
+  const stillLook = stillLookFilters(opts.sdrLook);
   const duration = range.end - range.start;
   const origin = opts.origin + range.start;
   const bin = resolveFfmpeg();
@@ -219,8 +220,8 @@ async function readSheet(file: string, range: TimeRange, opts: SheetOptions, ret
       ? shrinkFirst(opts.decoder, "192:108", opening + activityFilterAt(opts.activityThreshold ?? ACTIVITY_THRESHOLD) + ",metadata=print:key=lavfi.bbox.w:file='pipe\\:2'")
       : shrinkFirst(opts.decoder, "160:-2", opening + "scale=160:-2,select='gt(scene,0.22)',showinfo=checksum=0");
     const tiles = retainPictures ? ["-map", "0:v:0", "-an", "-vf",
-      shrinkFirst(opts.decoder, sheetSize, opening + [sheetScale, ...toneMap, ...fromLog, JPEG_COLOR,
-        toneMap.length || fromLog.length ? "format=yuv420p" : "format=yuv420p|yuv422p|yuv444p"].join(",")), "-fps_mode", "passthrough",
+      shrinkFirst(opts.decoder, sheetSize, opening + [sheetScale, ...toneMap, ...fromLog, ...stillLook, JPEG_COLOR,
+        toneMap.length || fromLog.length || stillLook.length ? "format=yuv420p" : "format=yuv420p|yuv422p|yuv444p"].join(",")), "-fps_mode", "passthrough",
       "-enc_time_base", "demux", "-threads", "1", "-c:v", "rawvideo", "-f", "nut", "pipe:1"] : [];
     const scan = await runCapture(bin, [...args, ...(activity ? ["-map", "0:v:0"] : []), "-an", "-vf", filter,
       "-f", "null", "-", ...tiles], { ...optsIO, maxStdout: 48 * 1024 * 1024 });
@@ -232,7 +233,7 @@ async function readSheet(file: string, range: TimeRange, opts: SheetOptions, ret
     opts.focus === undefined ? undefined : opts.focus - origin);
   const labels = await hasDrawtext(bin);
   // Kept pictures have their colour already.
-  const graph = selectedSheet(duration, times, origin, labels, pictures ? [] : [...toneMap, ...fromLog, ...await sheetColor(bin)]);
+  const graph = selectedSheet(duration, times, origin, labels, pictures ? [] : [...toneMap, ...fromLog, ...stillLook, ...await sheetColor(bin)]);
   const selectedInput = pictures
     ? [...FFMPEG_QUIET_ARGS, "-copyts", "-color_range", "pc", "-f", "nut", "-i", "pipe:0"] : args;
   const { stdout, stderr } = await runCapture(bin, [...selectedInput, "-map", "0:v:0", "-an", "-vf", pictures ? graph : shrinkFirst(opts.decoder, sheetSize, opening + graph),
@@ -247,7 +248,7 @@ async function readSheet(file: string, range: TimeRange, opts: SheetOptions, ret
 async function seekSheet(file: string, range: TimeRange, opts: SheetOptions) {
   const shrinkFirst = inputScaler(await colorInputFilters(file, opts));
   const duration = range.end - range.start, start = opts.origin + range.start;
-  const picture = [sheetScale, ...await toneMapFilters(opts.hdr, undefined, opts.sdrLook), ...logConversionFilters(opts.log), JPEG_COLOR, "showinfo=checksum=0"].join(",");
+  const picture = [sheetScale, ...await toneMapFilters(opts.hdr, undefined, opts.sdrLook), ...logConversionFilters(opts.log), ...stillLookFilters(opts.sdrLook), JPEG_COLOR, "showinfo=checksum=0"].join(",");
   const times = sampleTimes(duration, opts.fps, opts.count, [], opts.focus === undefined ? undefined : opts.focus - start);
   const frames: Buffer[] = [], timestamps: number[] = [];
   for (const time of times) {
@@ -672,7 +673,7 @@ export function loggedFrame(line: string): { index: number; microseconds: number
 
 async function framesFrom(file: string, range: TimeRange, opts: ScreenFrameOptions, onFrame: (index: number, rgb: Buffer) => void | Promise<void>) {
   const { width, height, onSecond } = opts;
-  const toneMap = (await toneMapFilters(opts.hdr, undefined, opts.sdrLook)).map(f => f + ",").join("");
+  const toneMap = [...await toneMapFilters(opts.hdr, undefined, opts.sdrLook), ...stillLookFilters(opts.sdrLook)].map(f => f + ",").join("");
   const shrinkFirst = inputScaler(await logInputFilters(file, opts));
   const args = (source: string[], pick: string) => [...decodeInput(source, opts.decoder), "-loglevel", "error", "-map", "0:v:0", "-an", "-vf",
     shrinkFirst(opts.decoder, `${width}:${height}`, `${pick},scale=${width}:${height}:flags=area,${toneMap}format=rgb24`)];

@@ -1,7 +1,9 @@
+import { randomUUID } from "node:crypto";
 import { createReadStream, createWriteStream } from "node:fs";
-import { open, readFile, stat } from "node:fs/promises";
+import { open, readFile, stat, type FileHandle } from "node:fs/promises";
 import { pipeline } from "node:stream/promises";
 import { setImmediate } from "node:timers/promises";
+import { removeTemporary, renameWithRetry } from "./heldFile.js";
 
 /** About two minutes. Nobody waits for a whole preview, and building its index here would hold up everything else the engine does. */
 const MAX_SECTIONS = 32;
@@ -173,6 +175,199 @@ function having(header: Buffer, fields: Record<number, number>) {
 
 /** A number of 64 bits as two of 32. */
 const pair = (value: number) => [Math.floor(value / 2 ** 32), value % 2 ** 32];
+
+function readBoxHeader(data: Buffer, offset: number, end: number): { size: number; headerSize: number; type: string } | undefined {
+  if (offset + 8 > end) return undefined;
+  const short = data.readUInt32BE(offset);
+  const type = data.toString("latin1", offset + 4, offset + 8);
+  if (short === 1) {
+    if (offset + 16 > end) return undefined;
+    const size = Number(data.readBigUInt64BE(offset + 8));
+    return size >= 16 && offset + size <= end ? { size, headerSize: 16, type } : undefined;
+  }
+  const size = short === 0 ? end - offset : short;
+  return size >= 8 && offset + size <= end ? { size, headerSize: 8, type } : undefined;
+}
+
+function mapChildBoxes(container: Buffer, headerLen: number, map: (child: Buffer, type: string) => Buffer): { buffer: Buffer; changed: boolean } {
+  const parts: Buffer[] = [container.subarray(4, headerLen)];
+  let changed = false;
+  for (let at = headerLen; at < container.length;) {
+    const header = readBoxHeader(container, at, container.length);
+    if (!header) return { buffer: container, changed: false };
+    const child = container.subarray(at, at + header.size);
+    const next = map(child, header.type);
+    if (next !== child) changed = true;
+    parts.push(next);
+    at += header.size;
+  }
+  if (!changed) return { buffer: container, changed: false };
+  const body = Buffer.concat(parts);
+  const size = 4 + body.length;
+  check(size <= 0xffffffff);
+  return { buffer: Buffer.concat([numbers([size]), body], size), changed: true };
+}
+
+function setHevcEntryAmbient(entry: Buffer, type: string, desired: Buffer): Buffer {
+  if ((type !== "hvc1" && type !== "hev1") || entry.length < 86) return entry;
+  const kept: Buffer[] = [];
+  let existing = 0, matches = 0;
+  for (let at = 86; at < entry.length;) {
+    const header = readBoxHeader(entry, at, entry.length);
+    if (!header) return entry;
+    const child = entry.subarray(at, at + header.size);
+    if (header.type === "amve") {
+      existing++;
+      if (child.equals(desired)) matches++;
+    } else kept.push(child);
+    at += header.size;
+  }
+  if (existing === 1 && matches === 1) return entry;
+  return box(type, entry.subarray(8, 86), ...kept, desired);
+}
+
+function shiftChunkOffsets(moov: Buffer, boundary: number, delta: number): Buffer {
+  const visit = (container: Buffer, headerLen: number): Buffer =>
+    mapChildBoxes(container, headerLen, (child, type) => {
+      if (type === "trak" || type === "mdia" || type === "minf" || type === "stbl") return visit(child, 8);
+      if (type === "stco" && child.length >= 16) {
+        const count = child.readUInt32BE(12);
+        if (child.length !== 16 + count * 4) return child;
+        let wide = false, moved = false;
+        const shifted: number[] = [];
+        for (let i = 0; i < count; i++) {
+          const value = child.readUInt32BE(16 + i * 4);
+          const next = value >= boundary ? value + delta : value;
+          check(next >= 0);
+          if (next !== value) moved = true;
+          if (next > 0xffffffff) wide = true;
+          shifted.push(next);
+        }
+        if (!moved) return child;
+        return wide ? box("co64", numbers([0, count]), numbers(shifted.flatMap(pair))) : table("stco", shifted, 1);
+      }
+      if (type === "co64" && child.length >= 16) {
+        const count = child.readUInt32BE(12);
+        if (child.length !== 16 + count * 8) return child;
+        const copy = Buffer.from(child);
+        const limit = BigInt(boundary), shift = BigInt(delta);
+        let moved = false;
+        for (let i = 0; i < count; i++) {
+          const at = 16 + i * 8;
+          const value = copy.readBigUInt64BE(at);
+          if (value >= limit) {
+            const next = value + shift;
+            check(next >= 0n);
+            copy.writeBigUInt64BE(next, at);
+            moved = true;
+          }
+        }
+        return moved ? copy : child;
+      }
+      return child;
+    }).buffer;
+  return visit(moov, 8);
+}
+
+async function writeAll(handle: FileHandle, data: Buffer, position: number) {
+  for (let written = 0; written < data.length;) {
+    const { bytesWritten } = await handle.write(data, written, data.length - written, position + written);
+    check(bytesWritten > 0);
+    written += bytesWritten;
+  }
+}
+
+/**
+ * Write or replace the 8-byte ISO/IEC 23001-8 `amve` box inside every HEVC (`hvc1`/`hev1`) sample entry in `file`.
+ * Updates `moov` in place when it sits at the end of the file (or keeps its byte length), and streams a sibling copy
+ * with shifted `stco`/`co64` chunk offsets when `moov` precedes `mdat` (e.g. `+faststart`).
+ */
+export async function setMp4AmbientViewing(file: string, hexPayload: string, signal?: AbortSignal): Promise<void> {
+  if (!/^[0-9a-f]{16}$/.test(hexPayload)) throw new Error("Invalid ambient viewing environment payload.");
+  const desired = box("amve", Buffer.from(hexPayload, "hex"));
+  let moovOffset = -1, moovSize = 0, fileSize = 0;
+  let updated: Buffer | undefined;
+  let rewriteCopy = false;
+  const handle = await open(file, "r+");
+  try {
+    fileSize = (await handle.stat()).size;
+    const head = Buffer.alloc(16);
+    for (let at = 0; at < fileSize;) {
+      const { bytesRead } = await handle.read(head, 0, Math.min(16, fileSize - at), at);
+      if (bytesRead < 8) return;
+      const short = head.readUInt32BE(0), type = head.toString("latin1", 4, 8);
+      const length = short === 1 ? (bytesRead === 16 ? Number(head.readBigUInt64BE(8)) : 0) : short === 0 ? fileSize - at : short;
+      const min = short === 1 ? 16 : 8;
+      if (length < min || at + length > fileSize) return;
+      if (type === "moov") {
+        if (short === 1 || length > MAX_BYTES || length > 0xffffffff) return;
+        moovOffset = at;
+        moovSize = length;
+        break;
+      }
+      at += length;
+    }
+    if (moovOffset < 0) return;
+    const moov = Buffer.allocUnsafe(moovSize);
+    for (let read = 0; read < moovSize;) {
+      const { bytesRead } = await handle.read(moov, read, moovSize - read, moovOffset + read);
+      if (bytesRead <= 0) return;
+      read += bytesRead;
+    }
+    let fragmented = false;
+    const mapped = mapChildBoxes(moov, 8, (child, type) => {
+      if (type === "mvex") { fragmented = true; return child; }
+      if (type !== "trak") return child;
+      return mapChildBoxes(child, 8, (c1, t1) => t1 !== "mdia" ? c1 :
+        mapChildBoxes(c1, 8, (c2, t2) => t2 !== "minf" ? c2 :
+          mapChildBoxes(c2, 8, (c3, t3) => t3 !== "stbl" ? c3 :
+            mapChildBoxes(c3, 8, (c4, t4) => t4 !== "stsd" || c4.length < 16 ? c4 :
+              mapChildBoxes(c4, 16, (entry, entryType) => setHevcEntryAmbient(entry, entryType, desired)).buffer
+            ).buffer
+          ).buffer
+        ).buffer
+      ).buffer;
+    });
+    if (fragmented || !mapped.changed) return;
+    const moovEnd = moovOffset + moovSize;
+    const delta = mapped.buffer.length - moovSize;
+    if (delta === 0 || moovEnd === fileSize) {
+      await writeAll(handle, mapped.buffer, moovOffset);
+      if (delta < 0) await handle.truncate(moovOffset + mapped.buffer.length);
+      return;
+    }
+    let candidate = mapped.buffer;
+    for (let pass = 0; pass < 8; pass++) {
+      const shifted = shiftChunkOffsets(mapped.buffer, moovEnd, candidate.length - moovSize);
+      if (shifted.length === candidate.length) { candidate = shifted; break; }
+      candidate = shifted;
+      check(pass < 7);
+    }
+    updated = candidate;
+    rewriteCopy = true;
+  } finally {
+    await handle.close();
+  }
+  if (!rewriteCopy || !updated) return;
+  const temp = `${file}.${randomUUID()}.amve.part`;
+  const moovEnd = moovOffset + moovSize;
+  const out = updated;
+  try {
+    async function* chunks() {
+      if (moovOffset > 0) {
+        for await (const chunk of createReadStream(file, { start: 0, end: moovOffset - 1, highWaterMark: PIECE })) yield chunk;
+      }
+      yield out;
+      if (moovEnd < fileSize) {
+        for await (const chunk of createReadStream(file, { start: moovEnd, end: fileSize - 1, highWaterMark: PIECE })) yield chunk;
+      }
+    }
+    await pipeline(chunks, createWriteStream(temp, { highWaterMark: PIECE }), { signal });
+    await renameWithRetry(temp, file, signal);
+  } finally {
+    await removeTemporary(temp);
+  }
+}
 
 /** The chunk tables of a track, from the packets in each chunk and where the chunk lies. `wide` for a file of over 4 GB. */
 export const chunkTables = (counts: number[], offsets: number[], from: number, wide = false) => [

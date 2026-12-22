@@ -188,7 +188,7 @@ export function inspectionRoutes(ctx: Ctx) {
         if (options.review) return lane.run(signal => reviewWindow(file, local, { ...sheetOptions, origin, tempDir: ctx.paths.tmp, audio: media && heardAudio(media), signal }), { signal: shared });
         // The copy's clock runs `start` seconds behind the source. Timestamps stay in source seconds.
         const fromCopy = picture && copy && await lane.run(signal => contactSheet(picture.file, { start: local.start - picture.start, end: local.end - picture.start },
-          { ...sheetOptions, origin: origin + picture.start, activityThreshold: PREVIEW_COPY_ACTIVITY_THRESHOLD, log, recording: media, signal }), { signal: shared }).catch((err: Error) => {
+          { ...sheetOptions, origin: origin + picture.start, activityThreshold: PREVIEW_COPY_ACTIVITY_THRESHOLD, sdrLook: media?.color?.sdrLook, log, recording: media, signal }), { signal: shared }).catch((err: Error) => {
             shared.throwIfAborted();
             ctx.log(`[inspection] Reading ${plan.id} from its original: ${err.message}`);
             return undefined;

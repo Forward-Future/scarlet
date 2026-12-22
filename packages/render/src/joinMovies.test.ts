@@ -3,7 +3,10 @@ import os from "node:os";
 import path from "node:path";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { resolveFfmpeg, resolveFfprobe, runCapture, spawnStats } from "./exec.js";
-import { joinMovies, soundLasts } from "./joinMovies.js";
+import { ambientViewingOf } from "./hdrExport.js";
+import { joinMovies, setMp4AmbientViewing, soundLasts } from "./joinMovies.js";
+import { probeMedia } from "./probe.js";
+import { makeProxy } from "./proxy.js";
 import { assembleSegments } from "./segments.js";
 
 let dir: string;
@@ -160,3 +163,58 @@ it("stops for a cancelled preview instead of starting FFmpeg", async () => {
   await expect(assembleSegments(files, path.join(dir, "cancelled-out.mp4"), { completedAudio: audio, joinHere: true, signal: AbortSignal.abort(reason) })).rejects.toBe(reason);
   expect(spawnStats.ffmpeg).toBe(before);
 });
+
+it("stamps and replaces amve on HEVC MP4s (tail and faststart), preserves it through joinMovies, and strips it from SDR proxies", async () => {
+  const amveA = "002fe9a03d134042";
+  const amveB = "0007a1203d134042";
+  const makeHevc = async (name: string, faststart: boolean, withAudio = false) => {
+    const file = path.join(dir, name);
+    await ffmpeg(
+      "-f", "lavfi", "-i", "color=c=0x808080:s=160x90:r=30000/1001",
+      ...(withAudio ? ["-f", "lavfi", "-i", "sine=f=440:r=48000"] : []),
+      "-frames:v", "15",
+      "-vf", "format=yuv420p10le,setparams=range=tv:colorspace=bt2020nc:color_primaries=bt2020:color_trc=arib-std-b67",
+      "-c:v", "libx265", "-preset", "ultrafast", "-profile:v", "main10", "-tag:v", "hvc1", "-x265-params", "log-level=error:bframes=0",
+      "-color_primaries", "bt2020", "-color_trc", "arib-std-b67", "-colorspace", "bt2020nc", "-color_range", "tv",
+      "-video_track_timescale", "48000", "-movie_timescale", "48000",
+      ...(withAudio ? ["-c:a", "aac", "-shortest"] : []),
+      ...(faststart ? ["-movflags", "+faststart"] : []),
+      file,
+    );
+    return file;
+  };
+  for (const [name, faststart, withAudio] of [["tail.mp4", false, false], ["fast.mp4", true, true]] as const) {
+    const file = await makeHevc(name, faststart, withAudio);
+    expect(ambientViewingOf(await probeMedia(file))).toBeUndefined();
+    await setMp4AmbientViewing(file, amveA);
+    expect(ambientViewingOf(await probeMedia(file))).toBe(amveA);
+    const once = await fs.readFile(file);
+    await setMp4AmbientViewing(file, amveA);
+    expect((await fs.readFile(file)).equals(once)).toBe(true);
+    // Decode every frame to confirm chunk offsets stayed valid after shifting moov.
+    const decoded = await ffmpeg("-i", file, "-f", "null", "-");
+    expect(decoded.code).toBe(0);
+    await setMp4AmbientViewing(file, amveB);
+    expect(ambientViewingOf(await probeMedia(file))).toBe(amveB);
+    expect((await fs.readFile(file)).length).toBe(once.length);
+  }
+  // Two stamped HEVC sections join directly via joinMovies and keep amve.
+  const s1 = await makeHevc("s1.mp4", false), s2 = await makeHevc("s2.mp4", false);
+  await setMp4AmbientViewing(s1, amveA);
+  await setMp4AmbientViewing(s2, amveA);
+  const audio = path.join(dir, "hevc-audio.mp4");
+  await ffmpeg("-f", "lavfi", "-i", "sine=f=440:r=48000:d=1", "-c:a", "aac", "-ar", "48000", "-ac", "2", "-movie_timescale", "48000", audio);
+  const joined = path.join(dir, "hevc-joined.mp4");
+  await joinMovies([s1, s2], { file: audio, pictureDurations: [15 / fps, 15 / fps], sampleRate }, joined);
+  expect(ambientViewingOf(await probeMedia(joined))).toBe(amveA);
+  // Non-HEVC files are left untouched.
+  const avc = path.join(dir, "avc.mp4");
+  await ffmpeg("-f", "lavfi", "-i", "color=c=black:s=64x64:r=10", "-frames:v", "5", "-c:v", "libx264", "-pix_fmt", "yuv420p", avc);
+  const avcBefore = await fs.readFile(avc);
+  await setMp4AmbientViewing(avc, amveA);
+  expect((await fs.readFile(avc)).equals(avcBefore)).toBe(true);
+  // Tone-mapping an HLG clip with amve to an SDR proxy drops amve.
+  const sdrProxy = path.join(dir, "hevc-proxy.mp4");
+  await makeProxy(s1, sdrProxy, { height: 90, hwaccel: "none" });
+  expect(ambientViewingOf(await probeMedia(sdrProxy))).toBeUndefined();
+}, 60_000);

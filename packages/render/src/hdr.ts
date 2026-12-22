@@ -4,7 +4,7 @@
  * (`logConversion.ts`). The look on top of that is taste, so it stays the model's choice.
  */
 import { convertTransfer, hlgToSdr, type SdrLook } from "./hdrConversion.js";
-export type { SdrLook } from "./hdrConversion.js";
+export { IPHONE_STILL_RGB_FILTER, stillLookFilters, type SdrLook } from "./hdrConversion.js";
 import { ffmpegFilters } from "./exec.js";
 
 /** HDR transfers: HLG (iPhone, most phones and broadcast) and PQ (HDR10, Dolby Vision's base layer). */
