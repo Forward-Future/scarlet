@@ -66,6 +66,7 @@ function frameSources(ctx: Ctx, project: Project, timeline: Timeline, paths: Map
   // The window can still hold a still with one of these drawn solid. An import can call one a video.
   const seeThrough = new Set(project.media.filter(asset => webmAlpha(asset)).map(asset => paths.get(asset.id)!));
   const stills = new Set(project.media.filter(asset => isStillAsset(asset)).map(asset => asset.id));
+  const iphoneHdr = new Set(project.media.filter(asset => asset.color?.hdr === "hlg" && asset.color?.sdrLook === "iphone").map(asset => asset.id));
   const aligned = new Map<string, AlignedSource>(project.media.filter(asset => asset.kind === "video" && asset.hasAlpha === false && asset.fps === fps &&
     asset.previewClock?.videoStart === 0 && asset.previewClock.startPts === 0 && parseRate(asset.previewClock.frameRate) === fps).map(asset => [asset.id, { asset }]));
   const tracks = timeline.tracks.filter(track => !track.hidden && (track.kind === "video" || track.kind === "caption"))
@@ -108,7 +109,24 @@ function frameSources(ctx: Ctx, project: Project, timeline: Timeline, paths: Map
         return { ...picture, original: effects.length > 0, effects: effects.filter(e => effectKind(e.type) !== "audio"), ...(ranShort && { ranShort }) };
       }),
     }));
-    return { layers, source: plainSourceFrame(visible, range, project, aligned), dependencies: [...stamps, ...luts, ...(captions ? [captions] : [])] };
+    let hasIphone = false, onlyIphone = visible.length > 0;
+    for (const track of visible) {
+      if (track.kind !== "video") { onlyIphone = false; continue; }
+      for (const clip of track.clips) {
+        if (clip.kind === "media" && iphoneHdr.has(clip.mediaId)) {
+          hasIphone = true;
+          if (clip.transform || clip.mask || clip.opacity !== 1 || clip.videoFadeIn || clip.videoFadeOut ||
+              (clip.blendMode && clip.blendMode !== "normal") || clip.keyframes?.length) onlyIphone = false;
+        } else onlyIphone = false;
+      }
+    }
+    return {
+      layers,
+      source: plainSourceFrame(visible, range, project, aligned),
+      dependencies: [...stamps, ...luts, ...(captions ? [captions] : []), ...(hasIphone ? ["iphone-srgb"] : [])],
+      hasIphone,
+      onlyIphone,
+    };
   };
 }
 
@@ -185,7 +203,7 @@ export function renderRoutes(ctx: Ctx) {
     const { read, transitionsAt } = sourcesAt;
     const moves = transitionsAt(range.start, range.end).filter(m => m.start < range.end && m.end > range.start);
     const transitions = moves.length > 0;
-    const { layers, dependencies, source } = await read(range);
+    const { layers, dependencies, source, hasIphone, onlyIphone } = await read(range);
     // The frame number fixes every animation's clock. Keep the ordered layers and
     // their full placement, style, transforms and effects, but ignore edits elsewhere
     // and sound-only changes. Transitions can depend on a neighbouring shot outside
@@ -207,12 +225,15 @@ export function renderRoutes(ctx: Ctx) {
       const targetHeight = Math.min(previewPixelHeight({ width, height }, ctx.settings().render.previewHeight), Math.ceil(size * height / Math.max(width, height)));
       const preview = await ctx.renders.coveringPreview(project, version, range, targetHeight);
       const file = preview?.path && await fileInDirectoryAsync(ctx.paths.renders(project.id), preview.path);
-      if (preview && file) {
+      // Mixed layers with an iPhone HLG clip render directly so only the iPhone clip is lifted to sRGB, leaving graphics and SDR layers untouched.
+      const reuseIphonePreview = !transitions && onlyIphone && !preview?.hdrPreview;
+      if (preview && file && (!hasIphone || reuseIphonePreview)) {
         try {
           const local = time - (preview.range?.start ?? 0);
           // The middle of the frame: its start can round either side of `local` in the preview's clock.
           return await extractFrame(file, Math.max(0, local + 0.5 / fps), {
             width: Math.round(width * Math.min(1, size / Math.max(width, height))), signal, fps,
+            ...(reuseIphonePreview && { sdrLook: "iphone" as const }),
           });
         } catch (error) {
           signal.throwIfAborted();

@@ -106,6 +106,20 @@ it("measures a recording again that was read while HD footage naming no colour c
   expect(decode).toHaveBeenCalledTimes(6);
 });
 
+it("invalidates earlier iPhone HLG readings without disturbing other clips", async () => {
+  const iphone = await recording({ ...original, color: { hdr: "hlg", sdrLook: "iphone" } });
+  const samsung = await recording({ ...original, id: "sam", path: "sam.mp4", color: { hdr: "hlg", sdrLook: "samsung" } });
+  vi.spyOn(ctx.render, "extractFrame").mockResolvedValue(await red());
+  await prepareSourceColor(ctx, id, iphone);
+  await prepareSourceColor(ctx, id, samsung);
+  const path = sourceColorPath(ctx, id, iphone.id), file = (await resolveMediaFileAsync(ctx.paths.media(id), iphone))!, info = await stat(file);
+  const legacy = sha256(JSON.stringify([2, file, info.size, info.mtimeMs, info.ctimeMs, iphone.duration, iphone.fps,
+    iphone.width, iphone.height, "hlg", 6, "iphone", undefined, undefined]));
+  await writeFile(path, JSON.stringify({ ...JSON.parse(await readFile(path, "utf8")), key: legacy }));
+  expect(await readSourceColor(ctx, id, iphone)).toBeUndefined();
+  expect(await readSourceColor(ctx, id, samsung)).toBeDefined();
+});
+
 it("ignores unsupported, offline and paused media, damaged caches and decoder failures", async () => {
   const media = await recording();
   const decode = vi.spyOn(ctx.render, "extractFrame").mockRejectedValue(new Error("unreadable"));

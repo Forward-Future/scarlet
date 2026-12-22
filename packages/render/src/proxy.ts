@@ -7,7 +7,7 @@ import { mkdir, readdir, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { previewPixelHeight, type AudioTrackSelection } from "@scarlet/timeline";
 import { audioMapArgs } from "./audioTrack.js";
-import { FfmpegError, LOCAL_MEDIA_INPUT, even, failureReason, logRender, resolveFfprobe, runCapture, runFfmpeg, threadedAvcPreview, withStreamInfoFallback, type RunFfmpegOptions } from "./exec.js";
+import { FfmpegError, LOCAL_MEDIA_INPUT, canDeleteAmbientViewing, even, failureReason, logRender, resolveFfprobe, runCapture, runFfmpeg, threadedAvcPreview, withStreamInfoFallback, type RunFfmpegOptions } from "./exec.js";
 import { removeTemporary, renameWithRetry } from "./heldFile.js";
 import { renderBatch } from "./segmentUtils.js";
 import { seekInput } from "./matroskaSeek.js";
@@ -213,6 +213,8 @@ async function encodeProxy(input: string, output: string, opts: ProxyOptions, ha
   // FFmpeg turns RGB into BT.601 by itself, and says nothing of it.
   const fromRgb = !probe.color?.hdr && /rgb|bgr|gbr|pal8/.test(probe.pixFmt ?? "")
     ? ["format=gbrp", "scale=out_color_matrix=bt709:out_range=tv", "format=yuv420p", bt709Label(probe.color)] : [];
+  const stripAmbient = !alphaProxy && hasVideo && probe.color?.hdr && await canDeleteAmbientViewing(opts.ffmpegPath)
+    ? ["sidedata=mode=delete:type=AMBIENT_VIEWING_ENVIRONMENT"] : [];
   const video = alphaProxy
     ? {
         input: probe.videoCodec === "prores" ? [...PRORES_INPUT] : await webmAlphaInput(probe, opts.ffmpegPath, warning => warnings.push(warning)),
@@ -227,7 +229,7 @@ async function encodeProxy(input: string, output: string, opts: ProxyOptions, ha
         ],
       }
     : hasVideo
-      ? videoArgs(probe, height, encoding!, opts, hardwareDecode, [...await toneMapFilters(probe.color?.hdr, opts.ffmpegPath, probe.color?.sdrLook), ...logConversionFilters(opts.log), ...fromRgb], chip)
+      ? videoArgs(probe, height, encoding!, opts, hardwareDecode, [...await toneMapFilters(probe.color?.hdr, opts.ffmpegPath, probe.color?.sdrLook), ...stripAmbient, ...logConversionFilters(opts.log), ...fromRgb], chip)
       : undefined;
 
   // A transparent copy is always decoded on the CPU, so there `hardwareDecode` is false only once this has failed.

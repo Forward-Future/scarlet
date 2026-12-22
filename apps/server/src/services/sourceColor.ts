@@ -47,7 +47,7 @@ async function source(ctx: Ctx, projectId: string, media: MediaAsset) {
   // Preparation can overlap the first fingerprint. Bind to the exact original, even if it has no hash yet.
   // Readings before 2 had HD footage that names no colour in the wrong one, and counted only 255 as white.
   const key = sha256(JSON.stringify([2, file, info.size, info.mtimeMs, info.ctimeMs, media.duration, media.fps,
-    media.width, media.height, hdr, hdr && toneMapRevision(hdr), sdrLook, log, log && LOG_CONVERSION_REVISION]));
+    media.width, media.height, hdr, hdr && toneMapRevision(hdr), sdrLook, ...(sdrLook === "iphone" ? ["srgb"] : []), log, log && LOG_CONVERSION_REVISION]));
   return { file, key, hdr, sdrLook, log, width: Math.max(2, Math.floor(media.width * Math.min(1, 480 / Math.max(media.width, media.height)))),
     duration: media.duration };
 }

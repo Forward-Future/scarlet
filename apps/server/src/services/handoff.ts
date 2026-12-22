@@ -7,7 +7,7 @@ import type { BigIntStats } from "node:fs";
 import { mkdir, stat, writeFile } from "node:fs/promises";
 import { basename, extname, join, posix, win32 } from "node:path";
 import { pathToFileURL } from "node:url";
-import { cachedMediaHeaders, extractFrame, isLinkedMedia, isStillAsset, LOCAL_MEDIA_INPUT, removeTemporary, renameWithRetry, resolveMediaFileAsync, restoredTransitionFile, type FfprobeOutput } from "@scarlet/render";
+import { cachedMediaHeaders, extractFrame, isLinkedMedia, isStillAsset, LOCAL_MEDIA_INPUT, removeTemporary, renameWithRetry, resolveMediaFileAsync, restoredTransitionFile, toneMapRevision, type FfprobeOutput } from "@scarlet/render";
 import {
   captionTracks, exactRate, handoffFileNames, handoffLosses, handoffRateWarnings, handoffReadMe, isDropFrameRate,
   styledCaptionFile, parseColor, timecodeFrames, timelineDuration, timelineToSrt, timeReferenceStart, toFcpxml, toOtio, toPremiereXml, usedMedia, type HandoffSource, type Project, type Timeline,
@@ -171,7 +171,9 @@ export async function buildHandoff(ctx: Ctx, project: Project, timeline: Timelin
     const name = names[assets.length + colors.length + packs.length + i]!;
     const info = await stat(file.source, { bigint: true });
     const asset = assets.find(a => a.id === hold.mediaId)!;
-    const key = createHash("sha256").update(JSON.stringify(["on-screen", file.source, String(info.mtimeNs), file.size, hold.sourceIn])).digest("hex");
+    const { hdr, sdrLook } = asset.color ?? {};
+    const key = createHash("sha256").update(JSON.stringify(["on-screen", file.source, String(info.mtimeNs), file.size, hold.sourceIn,
+      ...(hdr ? [hdr, toneMapRevision(hdr), sdrLook, ...(sdrLook === "iphone" ? ["srgb"] : [])] : [])])).digest("hex");
     const still = join(ctx.paths.tmp, "handoff", key + ".png");
     await mkdir(join(ctx.paths.tmp, "handoff"), { recursive: true });
     const size = await stat(still).then(s => s.size, async () => {

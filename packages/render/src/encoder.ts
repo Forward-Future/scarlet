@@ -19,6 +19,8 @@ interface VideoFormat { width: number; height: number; fps: number }
 export interface VideoEncoder {
   hdr?: HdrTransfer;
   nativeHdr?: { transfer: HdrTransfer; bitrate: number; metadata: string };
+  /** 16-char lowercase hex payload of the canonical ISO/IEC 23001-8 `amve` box to stamp onto HEVC outputs. */
+  ambientViewing?: string;
   name: string;
   args: string[];
   pixelFormat: string;

@@ -814,6 +814,28 @@ export async function agreesColor(ffmpegPath?: string): Promise<boolean> {
   catch { return true; }
 }
 
+const readStripDoviRpu = cachedPerBinary(async bin => {
+  const { stdout } = await runCapture(bin, ["-hide_banner", "-h", "bsf=dovi_rpu"], { signal: AbortSignal.timeout(ANSWER_MS) });
+  return /^\s*-strip\s/m.test(stdout.toString());
+});
+
+/** Whether this ffmpeg's `dovi_rpu` bitstream filter can strip orphan Dolby Vision metadata from HEVC packets. */
+export async function canStripDoviRpu(ffmpegPath?: string): Promise<boolean> {
+  try { return await readStripDoviRpu(ffmpegPath); }
+  catch { return false; }
+}
+
+const readDeleteAmbientViewing = cachedPerBinary(async bin => {
+  const { stdout } = await runCapture(bin, ["-hide_banner", "-h", "filter=sidedata"], { signal: AbortSignal.timeout(ANSWER_MS) });
+  return /\bAMBIENT_VIEWING_ENVIRONMENT\b/.test(stdout.toString());
+});
+
+/** Whether this ffmpeg's `sidedata` filter can remove ambient viewing environment frame side data. */
+export async function canDeleteAmbientViewing(ffmpegPath?: string): Promise<boolean> {
+  try { return await readDeleteAmbientViewing(ffmpegPath); }
+  catch { return false; }
+}
+
 /** Throw `MissingFilterError` before any work when this ffmpeg can't draw text that `need` requires. */
 export async function requireDrawtext(need: string, ffmpegPath?: string): Promise<void> {
   if (!await hasDrawtext(ffmpegPath)) throw new MissingFilterError("drawtext", missingTextFilterMessage(need));

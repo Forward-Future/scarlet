@@ -9,6 +9,7 @@ import {
   captionRendererKind,
   DELIVERY_AUDIO_REVISION,
   graphicFileStamp,
+  HDR_PICTURE_REVISION,
   hasScopedLoudness,
   hasVisibleCaptions,
   isAudibleClip,
@@ -252,7 +253,8 @@ export function renderKeyFor(
   const key = sha256(
     stableStringify({
       renderer: RENDER_REVISION,
-      ...(input.hdrPreview && { hdrPreview: true }),
+      ...(input.hdrPreview && { hdrPreview: HDR_PICTURE_REVISION }),
+      ...(input.exportOptions?.bestQuality && { hdrPicture: HDR_PICTURE_REVISION }),
       ...(input.audioOnly && { audioOnly: true }),
       ...(input.temporaryLevels && { temporaryLevels: true }),
       ...(input.kind === "full" && input.quality === "delivery" ? { programAudio: 1 } : {}),
@@ -546,6 +548,7 @@ export function computeRenderContentKey(
     webmPacks,
     previousClipSound: beforeClipSound,
     previousColors: beforeColors || input.audioOnly,
+    ...(input.hdrPreview || best ? { hdrPicture: HDR_PICTURE_REVISION } : {}),
     ...(captions && { captionRenderer: captions.renderer }),
     packs,
   };

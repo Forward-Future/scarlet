@@ -1,7 +1,8 @@
 import { createProject, timelineFromKeepRanges } from "@scarlet/timeline";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import * as exec from "./exec.js";
-import { hdrEncoder } from "./hdrExport.js";
+import { ambientViewingOf, HDR_PICTURE_REVISION, hdrEncoder } from "./hdrExport.js";
+import type { ProbeResult } from "./probe.js";
 
 const project = createProject("HDR", { width: 3840, height: 2160, fps: 60 });
 const timeline = timelineFromKeepRanges(project.id, "camera", [{ start: 0, end: 1 }]);
@@ -74,5 +75,46 @@ describe.runIf(process.platform === "darwin")("Mac HDR exports", () => {
     });
     await expect(hdrEncoder(footage("pq"), timeline, { ...opts, signal: controller.signal }, undefined, size)).rejects.toBe(failure);
     expect(size.warn).not.toHaveBeenCalled();
+  });
+});
+
+describe("ambient viewing environment and Dolby Vision RPU stripping", () => {
+  const probeWithAmbient = (illuminance: string | number, x: string | number, y: string | number): ProbeResult => ({
+    path: "camera.mp4", duration: 1, fps: 30, width: 1920, height: 1080, hasVideo: true, hasAudio: false, hasAlpha: false, isStillImage: false, rotation: 0,
+    color: { hdr: "hlg", sdrLook: "iphone" },
+    raw: { streams: [{ codec_type: "video", side_data_list: [{ side_data_type: "Ambient viewing environment", ambient_illuminance: illuminance, ambient_light_x: x, ambient_light_y: y }] }] },
+  });
+
+  it("encodes matching ISO/IEC 23001-8 amve payloads and rejects missing or out-of-range values", () => {
+    expect(ambientViewingOf(probeWithAmbient("3140000/10000", "15635/50000", "16450/50000"))).toBe("002fe9a03d134042");
+    expect(ambientViewingOf(probeWithAmbient(314, 0.3127, 0.329))).toBe("002fe9a03d134042");
+    expect(ambientViewingOf(probeWithAmbient(0, 0.3127, 0.329))).toBeUndefined();
+    expect(ambientViewingOf(probeWithAmbient(314, 1.5, 0.329))).toBeUndefined();
+    expect(ambientViewingOf(undefined)).toBeUndefined();
+  });
+
+  it("keeps ambientViewing only when all visible HLG clips share the same value, and adds dovi_rpu stripping", async () => {
+    vi.spyOn(exec, "runCapture").mockResolvedValue({ code: 0, stdout: Buffer.from("p010le yuv420p10le"), stderr: "" });
+    const p1 = probeWithAmbient("3140000/10000", "15635/50000", "16450/50000");
+    const p2 = probeWithAmbient("500000/10000", "15635/50000", "16450/50000");
+    const two = {
+      ...project,
+      media: [
+        { id: "a", kind: "video" as const, name: "A", path: "a.mov", color: { hdr: "hlg" as const, sdrLook: "iphone" as const }, duration: 1, hasAudio: false },
+        { id: "b", kind: "video" as const, name: "B", path: "b.mov", color: { hdr: "hlg" as const, sdrLook: "iphone" as const }, duration: 1, hasAudio: false },
+      ],
+    };
+    const both = timelineFromKeepRanges(project.id, "a", [{ start: 0, end: 1 }]);
+    both.tracks[0]!.clips.push({ id: "c2", kind: "media", mediaId: "b", sourceIn: 0, sourceOut: 1, timelineIn: 1, speed: 1, opacity: 1, volume: 1, muted: false, enabled: true, effects: [], videoFadeIn: 0, videoFadeOut: 0, audioFadeIn: 0, audioFadeOut: 0 });
+    const same = await hdrEncoder(two, both, { ...opts, hwaccel: "none", probes: new Map([["a", p1], ["b", p1]]) });
+    expect(same?.ambientViewing).toBe("002fe9a03d134042");
+    expect(same?.cacheKey).toContain(HDR_PICTURE_REVISION);
+    expect(same?.cacheKey).toContain("-amve-002fe9a03d134042");
+    expect(same?.args).toContain("dovi_rpu=strip=1");
+    const diff = await hdrEncoder(two, both, { ...opts, hwaccel: "none", probes: new Map([["a", p1], ["b", p2]]) });
+    expect(diff?.ambientViewing).toBeUndefined();
+    expect(diff?.cacheKey).not.toContain("-amve-");
+    const pq = await hdrEncoder(footage("pq"), timeline, { ...opts, hwaccel: "none", probes: new Map([["camera", p1]]) });
+    expect(pq?.ambientViewing).toBeUndefined();
   });
 });

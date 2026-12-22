@@ -12,7 +12,7 @@ import { seekInput } from "./matroskaSeek.js";
 import { CUDA_FRAMES_INPUT, TILES_INPUT, VIDEOTOOLBOX_INPUT } from "./mediaInput.js";
 import { NO_INDEX, OWN_CLOCK, heldFrames, onScreenSeek, type PictureRead } from "./pictureSeek.js";
 import { isImagePath, photoTiles, withDecoderFallback } from "./probe.js";
-import { toneMapFilters, type HdrTransfer, type SdrLook } from "./hdr.js";
+import { stillLookFilters, toneMapFilters, type HdrTransfer, type SdrLook } from "./hdr.js";
 import { escapeFilterPath, logConversionFilters } from "./effects.js";
 import { colorInputFilters, LOG_C3_TRANSPORT, type LogConversion } from "./logConversion.js";
 import { drawableLut } from "./lutFile.js";
@@ -131,9 +131,10 @@ async function frameFrom(file: string, tSeconds: number, opts: FrameOptions): Pr
   const native = Boolean(opts.native) && !opts.grid;
   // An area, native-size frame, lossless PNG or grid is processed on the CPU, where the picture is in memory.
   // So is an HDR picture's tone-mapping, which has no GPU filter in the bundled builds, and a Log picture's conversion.
-  const gpu = opts.decoder === "cuda" && !native && format === "jpeg" && !opts.area && !opts.grid && !opts.hdr && !opts.log && !opts.lut;
+  const gpu = opts.decoder === "cuda" && !native && format === "jpeg" && !opts.area && !opts.grid && !opts.hdr && opts.sdrLook !== "iphone" && !opts.log && !opts.lut;
   const toneFilters = [...await toneMapFilters(opts.hdr, opts.ffmpegPath, opts.sdrLook), ...logConversionFilters(opts.log),
-    ...opts.lut ? [`lut3d=file=${escapeFilterPath(drawableLut(opts.lut) ?? opts.lut)}`] : []];
+    ...opts.lut ? [`lut3d=file=${escapeFilterPath(drawableLut(opts.lut) ?? opts.lut)}`] : [],
+    ...(still ? [] : stillLookFilters(opts.sdrLook))];
   const area = opts.area ?? [0, 0, 1, 1];
   const height = opts.grid ? Math.max(2, Math.round(width * (area[3] - area[1]) * opts.grid.height / ((area[2] - area[0]) * opts.grid.width) / 2) * 2) : -2;
   const pictureFilters = still ? [] : await colorInputFilters(file, opts, native);
@@ -146,6 +147,8 @@ async function frameFrom(file: string, tSeconds: number, opts: FrameOptions): Pr
     if (opts.grid) pictureFilters.push(...percentGrid(area, width, height));
   }
   if (format === "jpeg") pictureFilters.push(JPEG_COLOR);
+  // Drop BT.709 transfer tags on video-derived PNGs so viewers decode them as sRGB, matching timeline stills.
+  else if (!still) pictureFilters.push(UNNAMED);
   const picture = pictureFilters.join(",");
   const apple = opts.decoder === "videotoolbox" && !still;
   const input = [

@@ -7,7 +7,10 @@ import { expect, it, vi } from "vitest";
 import * as exec from "./exec.js";
 import { resolveFfmpeg, runCapture, spawnStats } from "./exec.js";
 import { cropPicture, extractFilmstrip, extractFrame, percentGrid, renderTimelineFrame, renderTimelineFrameFFmpeg } from "./frame.js";
+import { stillLookFilters, toneMapChain } from "./hdr.js";
+import { makeProxy } from "./proxy.js";
 import { probeMedia, probeToAssetFields } from "./probe.js";
+import { renderRange } from "./render.js";
 
 /** A JPEG's pixels as RGB, with its size read from how many there are at the width asked for. */
 async function pixels(jpeg: Buffer, width: number) {
@@ -311,3 +314,96 @@ it.runIf(process.platform === "darwin")("gives the same JPEG, byte for byte, fro
     }
   } finally { await rm(dir, { recursive: true, force: true }); }
 });
+
+it("strips PNG colour chunks and lifts iPhone HLG stills to sRGB while leaving video renders and other looks unchanged", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "scarlet-iphone-still-"));
+  try {
+    const ffmpeg = resolveFfmpeg();
+    const pngRgb = async (png: Buffer, width: number, x: number, y: number) => {
+      const { stdout } = await runCapture(ffmpeg, ["-v", "error", "-f", "image2pipe", "-c:v", "png", "-i", "pipe:0", "-f", "rawvideo", "-pix_fmt", "rgb24", "pipe:1"], { stdin: png });
+      const at = (y * width + x) * 3;
+      return [stdout[at]!, stdout[at + 1]!, stdout[at + 2]!] as const;
+    };
+    const hlg = join(dir, "iphone.mkv");
+    // 10-bit HLG 75% reference white neutral patch (Y=721 -> ~145 in Apple 1/1.96 movie codes, ~155 in sRGB).
+    await runCapture(ffmpeg, ["-v", "error", "-f", "lavfi", "-i",
+      "nullsrc=s=64x64:r=10:d=0.5,format=yuv420p10le,geq=lum=721:cb=512:cr=512," +
+      "setparams=range=tv:colorspace=bt2020nc:color_primaries=bt2020:color_trc=arib-std-b67",
+      "-c:v", "ffv1", "-color_primaries", "bt2020", "-color_trc", "arib-std-b67", "-colorspace", "bt2020nc", hlg]);
+    const sdr = join(dir, "sdr.mp4");
+    await runCapture(ffmpeg, ["-v", "error", "-f", "lavfi", "-i",
+      "color=c=0x808080:s=64x64:r=10:d=0.5,format=rgb24,scale=out_color_matrix=bt709:out_range=tv,format=yuv420p," +
+      "setparams=range=tv:colorspace=bt709:color_primaries=bt709:color_trc=bt709",
+      "-c:v", "libx264", "-crf", "8", "-threads", "1", sdr]);
+
+    // Video-derived PNGs must not carry cICP/cHRM/gAMA/iCCP chunks that trigger gamma 2.4 decoding.
+    const sdrPng = await extractFrame(sdr, 0.2, { width: 64, format: "png", fps: 10 });
+    expect(["cICP", "cHRM", "gAMA", "iCCP"].filter(chunk => sdrPng.includes(chunk))).toEqual([]);
+    const directPng = await extractFrame(hlg, 0.2, { width: 64, format: "png", fps: 10, hdr: "hlg", sdrLook: "iphone" });
+    expect(["cICP", "cHRM", "gAMA", "iCCP"].filter(chunk => directPng.includes(chunk))).toEqual([]);
+
+    // Expected sRGB lift of the 1/1.96 movie code (~145 -> ~155).
+    const toSrgb = (code: number) => {
+      const u = code / 255;
+      const lin = u < 0.0516 ? u / 17.2 : u ** 1.96;
+      return Math.round(255 * (lin <= 0.0031308 ? lin * 12.92 : 1.055 * lin ** (1 / 2.4) - 0.055));
+    };
+    const { stdout: movieRaw } = await runCapture(ffmpeg, ["-v", "error", "-i", hlg,
+      "-vf", [...toneMapChain("hlg", false, "iphone"), "scale=in_color_matrix=bt709:out_range=pc"].join(","),
+      "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"]);
+    const movieCode = movieRaw[0]!;
+    const expectedSrgb = toSrgb(movieCode);
+    expect(expectedSrgb - movieCode).toBeGreaterThanOrEqual(7);
+
+    const directRgb = await pngRgb(directPng, 64, 32, 32);
+    for (const ch of directRgb) expect(Math.abs(ch - expectedSrgb)).toBeLessThanOrEqual(3);
+
+    const directJpeg = await extractFrame(hlg, 0.2, { width: 64, format: "jpeg", fps: 10, hdr: "hlg", sdrLook: "iphone" });
+    const directJpegRgb = (await pixels(directJpeg, 64)).at(32, 32);
+    for (const ch of directJpegRgb) expect(Math.abs(ch! - expectedSrgb)).toBeLessThanOrEqual(4);
+
+    // A tone-mapped SDR proxy stays in 1/1.96 movie codes, and extracting a still with sdrLook:"iphone" matches direct.
+    const tagged = join(dir, "iphone.mov");
+    await runCapture(ffmpeg, ["-v", "error", "-i", hlg, "-c", "copy", "-movflags", "use_metadata_tags", "-metadata", "com.apple.quicktime.model=iPhone 15 Pro", tagged]);
+    expect((await probeMedia(tagged)).color?.sdrLook).toBe("iphone");
+    const proxy = join(dir, "proxy.mp4");
+    await makeProxy(tagged, proxy, { height: 64, hwaccel: "none" });
+    const proxyPng = await extractFrame(proxy, 0.2, { width: 64, format: "png", fps: 10, sdrLook: "iphone" });
+    const proxyRgb = await pngRgb(proxyPng, 64, 32, 32);
+    for (const ch of proxyRgb) expect(Math.abs(ch - expectedSrgb)).toBeLessThanOrEqual(4);
+    const proxyJpeg = await extractFrame(proxy, 0.2, { width: 64, format: "jpeg", fps: 10, sdrLook: "iphone" });
+    const proxyJpegRgb = (await pixels(proxyJpeg, 64)).at(32, 32);
+    for (const ch of proxyJpegRgb) expect(Math.abs(ch! - expectedSrgb)).toBeLessThanOrEqual(4);
+
+    // Other looks return no still-only lift.
+    expect(stillLookFilters(undefined)).toEqual([]);
+    expect(stillLookFilters("samsung")).toEqual([]);
+
+    // Timeline still lifts only the iPhone clip; an overlaid SDR strip stays unchanged, and video renders stay in 1/1.96.
+    const project = createProject("iPhone", { width: 64, height: 64, fps: 10 });
+    project.media.push(
+      { id: "cam", name: "cam", kind: "video", path: "iphone.mkv", duration: 0.5, width: 64, height: 64, fps: 10, hasAudio: false, hasAlpha: false, color: { hdr: "hlg", sdrLook: "iphone" } } as MediaAsset,
+      { id: "sdr", name: "sdr", kind: "video", path: "sdr.mp4", duration: 0.5, width: 64, height: 64, fps: 10, hasAudio: false, hasAlpha: false } as MediaAsset,
+    );
+    const timeline = applyOps(emptyTimeline(project.id), [
+      { op: "addTrack", track: { id: "t0", kind: "video", name: "T0", clips: [] } },
+      { op: "addTrack", track: { id: "t1", kind: "video", name: "T1", clips: [] } },
+      { op: "addClip", trackId: "t0", clip: { id: "c0", kind: "media", mediaId: "cam", sourceIn: 0, sourceOut: 0.5, timelineIn: 0 } },
+      { op: "addClip", trackId: "t1", clip: { id: "c1", kind: "media", mediaId: "sdr", sourceIn: 0, sourceOut: 0.5, timelineIn: 0, transform: { scale: 0.5, x: 0.25, y: 0 } } },
+    ]);
+    const tlPng = await renderTimelineFrameFFmpeg(project, timeline, { start: 0.2, end: 0.3 }, dir, undefined, 64, { format: "png" });
+    expect(["cICP", "cHRM", "gAMA", "iCCP"].filter(chunk => tlPng.includes(chunk))).toEqual([]);
+    const leftCam = await pngRgb(tlPng, 64, 10, 32);
+    const rightSdr = await pngRgb(tlPng, 64, 48, 32);
+    for (const ch of leftCam) expect(Math.abs(ch - expectedSrgb)).toBeLessThanOrEqual(4);
+    for (const ch of rightSdr) expect(Math.abs(ch - 128)).toBeLessThanOrEqual(4);
+
+    // Video render keeps the unlifted 1/1.96 movie code.
+    const camOnly = timelineFromKeepRanges(project.id, "cam", [{ start: 0, end: 0.5 }]);
+    const rendered = join(dir, "out.mp4");
+    await renderRange(project, camOnly, { start: 0, end: 0.5 }, rendered, { mediaRoot: dir, quality: "delivery", hwaccel: "none" });
+    const renderedPngNoLift = await extractFrame(rendered, 0.2, { width: 64, format: "png", fps: 10 });
+    const renderedRgb = await pngRgb(renderedPngNoLift, 64, 32, 32);
+    for (const ch of renderedRgb) expect(Math.abs(ch - movieCode)).toBeLessThanOrEqual(4);
+  } finally { await rm(dir, { recursive: true, force: true }); }
+}, 60_000);

@@ -8,6 +8,7 @@ import type { CaptionPictures } from "./nativeCaptions.js";
 import { changesPicture, clipFilters, clipLook, nativeLooks } from "./nativeLooks.js";
 import { carried, glow, inTransition, plainPicture, turn, type LayerFrame, type StoredPicture } from "./nativeMotion.js";
 import { blurredParts, flippedBy, hasSdrGrade, isBlur, type BlurredPart } from "./effects.js";
+import { IPHONE_STILL_RGB_FILTER } from "./hdr.js";
 import { even, fnum } from "./exec.js";
 import { buildFilterGraph, type GraphOptions } from "./graph.js";
 import { overlayWindow, sectionPictureClock } from "./graphOptimize.js";
@@ -547,8 +548,11 @@ export async function nativePlan(project: Project, timeline: Timeline, opts: Nat
       const flip = all.findIndex(effect => effect.type === "flip" && changesPicture(effect));
       if (flip >= 0 && blurs.some(blur => blur.type !== "blur" && all.indexOf(blur) > flip)) return fallback("blur effect");
       const table = takesTable(asset, opts);
+      const iphoneStill = opts.format === "jpeg" && !opts.outputHdr && asset.color?.hdr === "hlg" && asset.color?.sdrLook === "iphone";
+      if (iphoneStill && !table) return fallback("HDR or log");
       const filters = effect || asset.color?.log ? table ? clipFilters(asset, effects, opts) : undefined : [];
       if (!filters) return fallback(!effect ? "HDR or log" : "picture effect");
+      if (iphoneStill) filters.push(IPHONE_STILL_RGB_FILTER);
       // The preview copy of an HDR recording is ordinary video already. One of a Log recording is as shot, as the file is.
       const hdr = !!asset.color?.hdr && asset.color.hdr !== opts.outputHdr;
       if (hdr && (opts.outputHdr || !(opts.pictureSource || (table && asset.color?.hdr === "hlg")))) return fallback("HDR or log");

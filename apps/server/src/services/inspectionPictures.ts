@@ -3,7 +3,7 @@ import {
   resolveFfmpeg, ROUNDED_TIME_SLACK, runCapture, sampleTimes, sheetScale, snapRange, type GraphOptions,
 } from "@scarlet/render";
 import type { InspectionWindow } from "@scarlet/shared";
-import { timelineDuration, type Project, type Timeline, type TimeRange } from "@scarlet/timeline";
+import { clipEnd, timelineDuration, type Project, type Timeline, type TimeRange } from "@scarlet/timeline";
 import type { Ctx } from "../context.js";
 import { clip, throttledLog } from "../logText.js";
 import { AnalysisCache } from "./analysisCache.js";
@@ -95,12 +95,29 @@ export function inspectionPictures(ctx: Ctx) {
       const signal = AbortSignal.any([projectSignal, demand]);
       const cached = await ctx.renders.coveringPreview(project, timeline.version, range, mode === "activity" ? height : Math.min(height, 180));
       const file = cached?.path && await fileInDirectoryAsync(ctx.paths.renders(project.id), cached.path);
-      if (file) {
+      const iphoneIds = new Set(project.media.filter(asset => asset.color?.hdr === "hlg" && asset.color?.sdrLook === "iphone").map(asset => asset.id));
+      let hasIphone = false, onlyIphone = false;
+      if (file && !overview && mode !== "activity" && iphoneIds.size) {
+        onlyIphone = true;
+        for (const track of timeline.tracks) {
+          if (track.hidden || (track.kind !== "video" && track.kind !== "caption")) continue;
+          for (const clip of track.clips) {
+            if (clip.enabled === false || clip.timelineIn >= range.end || clipEnd(clip) <= range.start) continue;
+            if (track.kind === "video" && clip.kind === "media" && iphoneIds.has(clip.mediaId)) {
+              hasIphone = true;
+              if (clip.transitionIn || clip.transform || clip.mask || clip.opacity !== 1 || clip.videoFadeIn || clip.videoFadeOut ||
+                  (clip.blendMode && clip.blendMode !== "normal") || clip.keyframes?.length) onlyIphone = false;
+            } else onlyIphone = false;
+          }
+        }
+        if (!hasIphone) onlyIphone = false;
+      }
+      if (file && (overview || mode === "activity" || !hasIphone || (onlyIphone && !cached.hdrPreview))) {
         try {
           const origin = cached.range?.start ?? 0;
           if (overview) return await pictureLane(ctx).run(signal => overviewSheet(first, end, fps, { file, origin }, signal), { signal });
           return await pictureLane(ctx).run(signal =>
-            contactSheet(file, { start: range.start - origin, end: range.end - origin }, { origin, fps, count, mode, focus, signal }), { signal });
+            contactSheet(file, { start: range.start - origin, end: range.end - origin }, { origin, fps, count, mode, focus, ...(onlyIphone && { sdrLook: "iphone" as const }), signal }), { signal });
         } catch (error) {
           // A missing or damaged preview can be sampled from the original cut.
           signal.throwIfAborted();
