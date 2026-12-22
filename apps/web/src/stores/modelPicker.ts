@@ -9,6 +9,8 @@ export interface ModelChoice {
   key: string;
   agent: AgentId;
   model?: string;
+  /** Distinct underlying versioned model IDs advertised by online hosts when this entry is a moving alias. */
+  resolvedModels?: string[];
   name: string;
   label: string;
   custom?: boolean;
@@ -50,16 +52,19 @@ export function modelChoices(agents: OnlineAgent[]): ModelChoice[] {
       const info = model === undefined && agent.hostNames.length > 1 ? undefined : agent.modelLabels[model ?? ""];
       const name = info?.name ?? model ?? "Provider default";
       const profiles = agent.modelOptions[model ?? ""] ?? [];
+      const cleanProfiles = profiles.filter((p): p is ModelOptions => p !== undefined);
+      const resolvedModels = [...new Set(cleanProfiles.flatMap(p => p.resolvedModel ? [p.resolvedModel] : []))];
       return {
         key: modelKey(agent.id, model),
         agent: agent.id,
         model,
+        resolvedModels: resolvedModels.length ? resolvedModels : undefined,
         name,
         label: info?.custom ? `${name} · Custom` : name,
         custom: info?.custom || undefined,
         earlyAccess: profiles.some(p => p?.earlyAccess) || undefined,
         defaultEffort: defaultEffortOf(profiles),
-        profiles: profiles.filter(p => p !== undefined),
+        profiles: cleanProfiles,
       };
     });
   });
@@ -90,8 +95,10 @@ interface ModelPreferences {
   setSettingsProvider(provider: AgentId | undefined): void;
   /** Last effort and speed per model, keyed by [project ID, model key] for a project or by model key for the app. */
   tuningByModel: Record<string, ModelTuning>;
-  setVisible(keys: string[], visible: boolean): void;
-  toggleFavorite(key: string): void;
+  setVisible(keys: string[], visible: boolean, resolved?: Readonly<Record<string, readonly string[]>>): void;
+  toggleFavorite(key: string, resolvedModels?: readonly string[]): void;
+  /** Rewrite legacy alias entries in `hidden` to their currently resolved model when unambiguous. */
+  pinHiddenVersions(resolved: Readonly<Record<string, readonly string[]>>): void;
   setModelTuning(key: string, tuning: ModelTuning): void;
 }
 
@@ -104,6 +111,39 @@ const modelOfKey = (key: string) => {
 };
 const optInProvider = (key: string) => OPT_IN_PROVIDERS.includes(agentOfKey(key));
 
+function resolvedModelKey(key: string, resolvedModel: string): string {
+  const model = modelOfKey(key);
+  if (!model) return key;
+  const suffix = /\[[^\]]+\]$/.exec(model)?.[0] ?? "";
+  const target = suffix && !resolvedModel.endsWith(suffix) ? `${resolvedModel}${suffix}` : resolvedModel;
+  return modelKey(agentOfKey(key), target);
+}
+
+function hideTargets(key: string, resolvedModels?: readonly string[]): string[] {
+  if (!modelOfKey(key) || !resolvedModels?.length) return [key];
+  return [...new Set(resolvedModels.map(id => resolvedModelKey(key, id)))];
+}
+
+function isExplicitlyHidden(hidden: readonly string[], key: string, resolvedModels?: readonly string[]): boolean {
+  if (hidden.includes(key)) return true;
+  return Boolean(modelOfKey(key) && resolvedModels?.length
+    && resolvedModels.every(id => hidden.includes(resolvedModelKey(key, id))));
+}
+
+/** Collect the current resolved model IDs for a list of choices, for version-scoped hide/show calls. */
+export function resolvedModelMap(choices: readonly Pick<ModelChoice, "key" | "resolvedModels">[]): Record<string, readonly string[]> {
+  const map: Record<string, readonly string[]> = {};
+  for (const choice of choices) {
+    if (choice.resolvedModels?.length) map[choice.key] = choice.resolvedModels;
+  }
+  return map;
+}
+
+function isNewerVersion(next: readonly [string, string | undefined], current: readonly [string, string | undefined]): boolean {
+  const major = Number(next[0]) - Number(current[0]);
+  return major > 0 || (major === 0 && Number(next[1] ?? 0) > Number(current[1] ?? 0));
+}
+
 /** Compare versions only within the same GPT family, leaving other variants opt-in. */
 function newerGptRelease(model: string, recommended: readonly string[]): boolean {
   const pattern = /^gpt-(\d+)(?:\.(\d+))?-(.+)$/;
@@ -111,9 +151,18 @@ function newerGptRelease(model: string, recommended: readonly string[]): boolean
   if (!next) return false;
   return recommended.some(id => {
     const current = pattern.exec(id);
-    if (!current || current[3] !== next[3]) return false;
-    const major = Number(next[1]) - Number(current[1]);
-    return major > 0 || (major === 0 && Number(next[2] ?? 0) > Number(current[2] ?? 0));
+    return Boolean(current && current[3] === next[3] && isNewerVersion([next[1]!, next[2]], [current[1]!, current[2]]));
+  });
+}
+
+/** Compare versioned Claude releases within a recommended family (e.g. Opus, Fable), leaving dated pins opt-in. */
+function newerClaudeRelease(model: string, recommended: readonly string[]): boolean {
+  const pattern = /^claude-([a-z]+)-(\d+)(?:-(\d+))?$/;
+  const next = pattern.exec(model);
+  if (!next) return false;
+  return recommended.some(id => {
+    const current = pattern.exec(id);
+    return Boolean(current && current[1] === next[1] && isNewerVersion([next[2]!, next[3]], [current[2]!, current[3]]));
   });
 }
 
@@ -126,7 +175,8 @@ export function isRecommendedModel(key: string): boolean {
   if (!model) return true; // Provider default when no named models are advertised.
   const base = model.replace(/\[[^\]]+\]$/, "");
   return recommended.includes(model) || recommended.includes(base)
-    || (agent === "codex" && newerGptRelease(base, recommended));
+    || (agent === "codex" && newerGptRelease(base, recommended))
+    || (agent === "claude" && newerClaudeRelease(base, recommended));
 }
 
 /** Whether a model key is disabled by default until explicitly shown or starred. */
@@ -140,10 +190,10 @@ function defaultHiddenKey(key: string): boolean {
 export function isModelHidden(
   prefs: Pick<ModelPreferences, "hidden" | "shown" | "favorites">,
   key: string,
-  opts?: { custom?: boolean; earlyAccess?: boolean; providerHasRecommended?: boolean },
+  opts?: { custom?: boolean; earlyAccess?: boolean; providerHasRecommended?: boolean; resolvedModels?: readonly string[] },
 ): boolean {
   if (prefs.favorites.includes(key)) return false;
-  if (prefs.hidden.includes(key)) return true;
+  if (isExplicitlyHidden(prefs.hidden, key, opts?.resolvedModels)) return true;
   if (prefs.shown.includes(key)) return false;
   if (opts?.custom) return false;
   if (optInProvider(key)) return true;
@@ -156,7 +206,7 @@ export function isModelHidden(
 }
 
 /** Resolve the provider defaults once per catalog, even when several task pickers use the same choices. */
-export function hiddenModelChoices<T extends Pick<ModelChoice, "agent" | "key" | "custom" | "earlyAccess">>(
+export function hiddenModelChoices<T extends Pick<ModelChoice, "agent" | "key" | "custom" | "earlyAccess" | "resolvedModels">>(
   prefs: Pick<ModelPreferences, "hidden" | "shown" | "favorites">,
   choices: readonly T[],
 ): Set<T> {
@@ -167,6 +217,7 @@ export function hiddenModelChoices<T extends Pick<ModelChoice, "agent" | "key" |
   return new Set(choices.filter(choice => isModelHidden(prefs, choice.key, {
     custom: choice.custom, earlyAccess: choice.earlyAccess,
     providerHasRecommended: recommended.has(choice.agent),
+    resolvedModels: choice.resolvedModels,
   })));
 }
 
@@ -200,21 +251,45 @@ export const useModelPreferences = create<ModelPreferences>()(persist((set) => (
   setDefaultProjectModel: (defaultProjectModel) => set({ defaultProjectModel }),
   setSettingsProvider: (settingsProvider) => set({ settingsProvider }),
   tuningByModel: {},
-  setVisible: (keys, visible) => set((state) => {
+  setVisible: (keys, visible, resolved) => set((state) => {
+    const affected = new Set(keys.flatMap(k => [k, ...hideTargets(k, resolved?.[k])]));
     // A model explicitly shown by the editor should stay visible even if a later
     // release removes it from the recommended list.
-    const shownKeys = keys.filter(k => defaultHiddenKey(k) || state.hidden.includes(k));
-    const hideableKeys = keys.filter(k => !optInProvider(k));
+    const shownKeys = keys.filter(k => defaultHiddenKey(k) || isExplicitlyHidden(state.hidden, k, resolved?.[k]));
+    // Store a moving alias's current resolved version when hiding so a newer release in the same slot still appears.
+    const hideableKeys = keys.filter(k => !optInProvider(k)).flatMap(k => hideTargets(k, resolved?.[k]));
     return {
-      hidden: visible ? state.hidden.filter((k) => !keys.includes(k)) : [...new Set([...state.hidden, ...hideableKeys])],
-      shown: visible ? [...new Set([...state.shown, ...shownKeys])] : state.shown.filter((k) => !keys.includes(k)),
-      favorites: visible ? state.favorites : state.favorites.filter((k) => !keys.includes(k)),
+      hidden: visible
+        ? state.hidden.filter((k) => !affected.has(k))
+        : [...new Set([...state.hidden.filter((k) => !keys.includes(k)), ...hideableKeys])],
+      shown: visible ? [...new Set([...state.shown, ...shownKeys])] : state.shown.filter((k) => !affected.has(k)),
+      favorites: visible ? state.favorites : state.favorites.filter((k) => !affected.has(k)),
     };
   }),
-  toggleFavorite: (key) => set((state) => ({
-    favorites: state.favorites.includes(key) ? state.favorites.filter((k) => k !== key) : [...state.favorites, key],
-    hidden: state.hidden.filter((k) => k !== key),
-  })),
+  toggleFavorite: (key, resolvedModels) => set((state) => {
+    const unhide = new Set([key, ...hideTargets(key, resolvedModels)]);
+    return {
+      favorites: state.favorites.includes(key) ? state.favorites.filter((k) => k !== key) : [...state.favorites, key],
+      hidden: state.hidden.filter((k) => !unhide.has(k)),
+    };
+  }),
+  pinHiddenVersions: (resolved) => set((state) => {
+    let changed = false;
+    const next: string[] = [];
+    for (const key of state.hidden) {
+      const ids = modelOfKey(key) ? resolved[key] : undefined;
+      if (ids?.length === 1) {
+        const target = resolvedModelKey(key, ids[0]!);
+        if (target !== key) {
+          next.push(target);
+          changed = true;
+          continue;
+        }
+      }
+      next.push(key);
+    }
+    return changed ? { hidden: [...new Set(next)] } : state;
+  }),
   setModelTuning: (key, tuning) => set((state) => {
     const clean: ModelTuning = {};
     if (tuning.effort) clean.effort = tuning.effort;
@@ -231,7 +306,7 @@ export function visibleModelChoices(
   const hidden = hiddenModelChoices(prefs, available);
   return available.filter(m => !hidden.has(m) ||
     (m.agent === pick.agent && m.model === pick.model &&
-      (scope === "project" || (!prefs.hidden.includes(m.key) && !OPT_IN_PROVIDERS.includes(m.agent)))));
+      (scope === "project" || (!isExplicitlyHidden(prefs.hidden, m.key, m.resolvedModels) && !OPT_IN_PROVIDERS.includes(m.agent)))));
 }
 
 export function selectVisibleModel(choices: ModelChoice[], pick: AgentPick, agents: OnlineAgent[], favorites: readonly string[] = []) {

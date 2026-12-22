@@ -43,7 +43,7 @@ export function harnessOf(agent: AgentId): Exclude<AgentId, ExtraProvider> {
  * catalog has none of these (an older CLI).
  */
 export const RECOMMENDED_MODELS: Partial<Record<AgentId, readonly string[]>> = {
-  claude: ["opus", "fable", "claude-fable-5-2"],
+  claude: ["opus", "claude-opus-5-6", "fable", "claude-fable-5-2"],
   codex: ["gpt-6.2-sol", "gpt-6.2-astra"],
   gemini: ["gemini-4-neon"],
 };
@@ -107,6 +107,8 @@ export function splitAgentTarget(value: string) {
 const ModelOption = z.object({ id: AgentOptionId, label: z.string().optional(), description: z.string().optional() });
 export const ModelOptions = z.object({
   earlyAccess: z.boolean().optional(),
+  /** Underlying versioned model ID when the catalog entry is a moving alias (e.g. "opus"). */
+  resolvedModel: z.string().optional(),
   inputModalities: z.array(z.string()).optional(),
   efforts: z.array(ModelOption),
   speeds: z.array(ModelOption),

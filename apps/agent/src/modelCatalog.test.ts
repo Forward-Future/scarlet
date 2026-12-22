@@ -118,14 +118,22 @@ it("keeps input types specific to the advertised alias or session choice", async
   expect(choices?.modelOptions?.second?.inputModalities).toEqual(["audio"]);
 });
 
-it("reads Claude picker aliases and lets the CLI finish saving its login", async () => {
+it("reads Claude picker aliases, keeps resolved targets for aliases only, and lets the CLI finish saving its login", async () => {
   const killed = vi.fn();
   peer((r) => ({ type: "control_response", response: { request_id: r.request_id, response: {
-    models: [{ value: "default", displayName: "Default", supportedEffortLevels: ["high"] },
-      { value: "sonnet", displayName: "Sonnet 5.5", supportsFastMode: true, supportsEffort: false, supportedEffortLevels: ["low"] }],
+    models: [{ value: "default", displayName: "Default", resolvedModel: "sample-opus-v1", supportedEffortLevels: ["high"] },
+      { value: "sonnet", displayName: "Sonnet", resolvedModel: "sample-sonnet-v1", supportsFastMode: true, supportsEffort: false, supportedEffortLevels: ["low"] },
+      { value: "sample-model[1m]", displayName: "Sample", resolvedModel: "sample-model" }],
   } } }), killed);
-  expect(await discoverModels("claude", "claude", {})).toEqual({ models: ["sonnet"], modelLabels: { "": "Default", sonnet: "Sonnet 5.5" },
-    modelOptions: { "": { efforts: [{ id: "high" }], speeds: [] }, sonnet: { efforts: [], speeds: [{ id: "standard", label: "Standard" }, { id: "fast", label: "Fast" }] } } });
+  expect(await discoverModels("claude", "claude", {})).toEqual({
+    models: ["sonnet", "sample-model[1m]"],
+    modelLabels: { "": "Default", sonnet: "Sonnet", "sample-model[1m]": "Sample" },
+    modelOptions: {
+      "": { efforts: [{ id: "high" }], speeds: [], resolvedModel: "sample-opus-v1" },
+      sonnet: { efforts: [], speeds: [{ id: "standard", label: "Standard" }, { id: "fast", label: "Fast" }], resolvedModel: "sample-sonnet-v1" },
+      "sample-model[1m]": { efforts: [], speeds: [] },
+    },
+  });
   expect(killed).not.toHaveBeenCalled();
 });
 
@@ -137,7 +145,7 @@ it("reads the effort Claude Code runs each model at, for the editor's own models
   const requests = peer(({ request_id, request }) => {
     const reply = (response: object) => ({ type: "control_response", response: { subtype: "success", request_id, response } });
     if (request.subtype === "initialize") return reply({ models: [
-      { value: "default", displayName: "Default", supportedEffortLevels: levels, inputModalities: ["text"] },
+      { value: "default", displayName: "Default", resolvedModel: "sample-default-v1", supportedEffortLevels: levels, inputModalities: ["text"] },
       { value: "opus", displayName: "Opus", supportedEffortLevels: levels },
       { value: "older", displayName: "Older", supportedEffortLevels: levels },
       { value: "plain", displayName: "Plain" },
@@ -152,6 +160,7 @@ it("reads the effort Claude Code runs each model at, for the editor's own models
   // The editor's own model is listed by the host that knows its name; only its options come from here.
   expect(catalog?.models).toEqual(["opus", "older", "plain"]);
   expect(catalog?.modelOptions?.added?.inputModalities).toBeUndefined();
+  expect(catalog?.modelOptions?.added?.resolvedModel).toBeUndefined();
   // A run starts restricted, which leaves the editor's own Claude Code settings out, so the question is asked the same way.
   expect(vi.mocked(spawnLines).mock.calls[1]![1]).toContain("--restricted");
   // `set_model` would check each model with the provider.

@@ -66,7 +66,7 @@ async fn refreshes_model_catalogs_and_keeps_only_the_catalogs_that_failed() {
     for id in ["claude", "codex"] {
         put(id, "#!/bin/sh\nif [ \"$1\" = --version ]; then echo 1.2.3; else /bin/cat \"$0.status\"; fi\n");
         std::fs::set_permissions(dir.path().join(id), std::fs::Permissions::from_mode(0o700)).unwrap();
-        put(&format!("{id}.catalog"), r#"{"models":["example"],"model":"example","modelLabels":{"example":"Example"},"modelOptions":{"example":{"efforts":[],"speeds":[],"inputModalities":["image"]}}}"#);
+        put(&format!("{id}.catalog"), r#"{"models":["example"],"model":"example","modelLabels":{"example":"Example"},"modelOptions":{"example":{"efforts":[],"speeds":[],"inputModalities":["image"],"resolvedModel":"sample-v1"}}}"#);
     }
     put("claude.status", r#"{"loggedIn":true,"authMethod":"claude.ai"}"#);
     put("codex.status", "Logged in using ChatGPT");
@@ -75,6 +75,7 @@ async fn refreshes_model_catalogs_and_keeps_only_the_catalogs_that_failed() {
     let first = rt.agents.read().await.clone();
     assert_eq!(first[0].models.as_ref().unwrap(), &["example", "first-custom"]);
     assert_eq!(first[0].model_options["example"]["inputModalities"], json!(["image"]));
+    assert_eq!(first[0].model_options["example"]["resolvedModel"], json!("sample-v1"));
     assert_eq!(first[0].model_options["first-custom"], json!({"efforts": [], "speeds": []}));
     assert_eq!(first[1].model.as_deref(), Some("example"));
     // Claude Code is asked about the editor's own models too. Codex names each model's effort itself.

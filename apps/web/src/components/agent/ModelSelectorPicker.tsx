@@ -3,7 +3,7 @@ import { usePopupState } from "../../lib/pageVisibility";
 import type { AgentEffort, AgentId, AgentOptionId } from "@scarlet/shared";
 import { isComposing } from "../../lib/hotkeys";
 import { AGENT_LABEL, useHostsStore, type OnlineAgent } from "../../stores/hosts";
-import { modelChoices, useModelPreferences, type ModelChoice } from "../../stores/modelPicker";
+import { modelChoices, resolvedModelMap, useModelPreferences, type ModelChoice } from "../../stores/modelPicker";
 import { Icon } from "../ui/primitives";
 import { BoltIcon, EffortDial, TuneDrawer, TuneSummaryButton } from "./ModelControls";
 import { describeModelOptions, normalizeSpeedTier, optionLabel, supportedOptions } from "./modelOptions";
@@ -453,7 +453,7 @@ export function ModelSelectorPanel({
             <div className="px-2.5 py-2 text-[13px] text-muted">
               <p>All Claude models are hidden.</p>
               <button type="button" className="mt-1 font-medium text-fg hover:underline"
-                onClick={() => useModelPreferences.getState().setVisible(hiddenClaude.map(m => m.key), true)}>
+                onClick={() => useModelPreferences.getState().setVisible(hiddenClaude.map(m => m.key), true, resolvedModelMap(hiddenClaude))}>
                 Show all Claude models
               </button>
             </div>
