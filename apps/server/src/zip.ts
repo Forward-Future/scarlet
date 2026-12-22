@@ -101,6 +101,8 @@ export interface OpenZip {
   /** An entry's bytes as they unpack, stopped past `max`. */
   stream(name: string, max: number): Promise<Readable>;
   read(name: string, max: number): Promise<Buffer>;
+  /** An entry's Unix mode with its file type, 0 where the archive was written without one. */
+  mode(name: string): number;
   close(): Promise<void>;
 }
 
@@ -123,13 +125,15 @@ export async function openZip(file: string): Promise<OpenZip> {
     const directoryBytes = tail.readUInt32LE(at + 12);
     checkDirectorySize(directoryBytes);
     const list = await bytes(tail.readUInt32LE(at + 16), directoryBytes);
-    const entries = new Map<string, { method: number; packed: number; offset: number }>();
+    const entries = new Map<string, { method: number; packed: number; offset: number; mode: number }>();
     for (let i = 0, p = 0; i < count; i++) {
       if (p + 46 > list.length || list.readUInt32LE(p) !== 0x02014b50) throw notKit();
       const nameEnd = p + 46 + list.readUInt16LE(p + 28);
       const next = nameEnd + list.readUInt16LE(p + 30) + list.readUInt16LE(p + 32);
       if (next > list.length) throw notKit();
-      entries.set(list.toString("utf8", p + 46, nameEnd), { method: list.readUInt16LE(p + 10), packed: list.readUInt32LE(p + 20), offset: list.readUInt32LE(p + 42) });
+      entries.set(list.toString("utf8", p + 46, nameEnd), { method: list.readUInt16LE(p + 10), packed: list.readUInt32LE(p + 20), offset: list.readUInt32LE(p + 42),
+        // The high half of the external attributes, where the archive was written on Unix.
+        mode: list[p + 5] === 3 ? list.readUInt32LE(p + 38) >>> 16 : 0 });
       p = next;
     }
     const stream = async (name: string, max: number) => {
@@ -156,6 +160,7 @@ export async function openZip(file: string): Promise<OpenZip> {
       names: [...entries.keys()],
       stream,
       read: async (name, max) => Buffer.concat(await (await stream(name, max)).toArray() as Buffer[]),
+      mode: name => entries.get(name)?.mode ?? 0,
       close: () => handle.close(),
     };
   } catch (error) {
