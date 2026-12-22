@@ -271,7 +271,7 @@ export function ModelSelectorPanel({
   resolved: Pick<ModelPickerSelection, "effort" | "serviceTier">;
   header?: React.ReactNode;
   toolbar?: React.ReactNode;
-  updates?: { title: string; rows: React.ReactNode };
+  updates?: React.ReactNode;
   leading?: React.ReactNode;
   emptyMessage?: string;
   allowReselect?: boolean;
@@ -284,7 +284,7 @@ export function ModelSelectorPanel({
   const refreshQuota = useHostsStore((s) => s.refreshQuota);
   const [search, setSearch] = useState("");
   const [searchOpen, setSearchOpen] = useState(false);
-  const [drawer, setDrawer] = useState<"none" | "tune" | "quota" | "updates">("none");
+  const [drawer, setDrawer] = useState<"none" | "tune" | "quota">("none");
   const [scope, setScope] = useState<PickerScope>(chosen?.agent ?? "all");
   const [openingKey] = useState(chosen?.key);
   const panel = useRef<HTMLDivElement>(null);
@@ -307,7 +307,6 @@ export function ModelSelectorPanel({
 
   const { subscriptionAgents, quotaProviders, activeQuotaLow, activeQuotaTitle, quotaPillText } = summarizeQuota(agents, chosen);
   const hasDock = Boolean(canTune || quotaPillText);
-  const showingUpdates = Boolean(updates && drawer === "updates");
 
   useEffect(() => {
     const now = Date.now();
@@ -336,10 +335,6 @@ export function ModelSelectorPanel({
     if (!panel.current || !trigger.current) return;
     placeModelSelector(panel.current, trigger.current, direction, besideMenu);
   }, [trigger, direction, besideMenu, drawer]);
-
-  useEffect(() => {
-    if (drawer === "updates" && !updates) setDrawer("none");
-  }, [drawer, updates]);
 
   useEffect(() => {
     if (searchOpen) searchField.current?.focus();
@@ -429,13 +424,6 @@ export function ModelSelectorPanel({
           {searchOpen
             ? <ModelSearch inputRef={searchField} value={search} onChange={setSearch} onClose={() => { setSearch(""); setSearchOpen(false); panel.current?.focus(); }} />
             : <ModelScopeBar providers={providers} agents={agents} active={active} onScope={setScope} onSearch={() => setSearchOpen(true)}>
-                {updates && (
-                  <button type="button" aria-label="Provider updates" aria-expanded={showingUpdates} title={updates.title}
-                    onClick={() => setDrawer(showingUpdates ? "none" : "updates")}
-                    className="flex size-[26px] items-center justify-center rounded-md text-muted hover:bg-raised hover:text-fg aria-expanded:bg-raised aria-expanded:text-fg">
-                    <Icon name="update" size={15} />
-                  </button>
-                )}
                 {toolbar}
               </ModelScopeBar>}
         </div>
@@ -461,18 +449,8 @@ export function ModelSelectorPanel({
           {emptyText && <p className="px-2.5 py-3 text-[13px] text-muted">{emptyText}</p>}
         </div>
       )}
-      {updates && (showingUpdates || !choices.length) && (
-        <div className="shrink-0 bg-bg/50">
-          {choices.length > 0 && (
-            <button type="button" onClick={() => setDrawer("none")} className="flex h-[38px] w-full items-center justify-between border-t border-line/60 px-3.5 text-[12px] hover:bg-raised/40">
-              <span className="text-muted">Provider updates</span>
-              <span className="inline-flex items-center gap-1.5">Done<span className="rotate-180"><Icon name="down" size={12} /></span></span>
-            </button>
-          )}
-          {updates.rows}
-        </div>
-      )}
-      {choices.length > 0 && hasDock && !showingUpdates && (
+      {updates && <div className="shrink-0 bg-bg/50">{updates}</div>}
+      {choices.length > 0 && hasDock && (
         <div className="shrink-0 border-t border-line/60 bg-bg/50">
           {drawer !== "quota" && !selectedInView && chosen && (
             <div className="flex items-center gap-2 px-3.5 pt-2 text-detail text-muted">

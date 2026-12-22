@@ -1180,12 +1180,14 @@ button.req-summary:hover > span { text-decoration: underline; text-decoration-co
 .composer-send.is-save svg { transform: none; }
 /* A pass's list sits under its line without a rule, its rows in line with the text above. */
 .req .simple-pass-list { margin: 0 -8px 4px; border-top: 0; }
-/* The header's model button carries the amber mark when no model is ready or an update waits: on the icon's corner, as
-   Media and ⋯ do, or after the words when no model can be named. */
+/* The header's model button carries an amber dot when no model is ready or a warning waits, and a green dot when a
+   provider update is available: on the icon's corner, as Media and ⋯ do, or after the words when no model can be named. */
 .simple-model.needs-you { display: inline-flex; align-items: center; gap: 6px; color: var(--color-fg); }
+.simple-model.has-update { color: var(--color-fg); }
 .simple-model .menu-dot { margin-left: 0; }
 .simple-model.btn-icon { position: relative; }
 .simple-model.btn-icon .menu-dot { position: absolute; top: 7px; right: 6px; width: 5px; height: 5px; box-shadow: 0 0 0 2px var(--color-panel); }
+.simple-model.btn-icon:is(:hover, [aria-expanded="true"]) .menu-dot { box-shadow: 0 0 0 2px var(--color-raised); }
 .simple-model { max-width: min(180px, 100%); min-width: 0; }
 @media (max-width: 767px) {
   .simple-transcript-rail { order: 2; width: 100%; max-height: 45%; border-left: 0; border-top: 1px solid var(--color-line); }

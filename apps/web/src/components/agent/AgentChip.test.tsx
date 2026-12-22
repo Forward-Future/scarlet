@@ -1312,7 +1312,6 @@ it("updates Claude Code and Codex independently from the model selector", async 
   const update = vi.spyOn(desktop, "agentUpdate").mockImplementation(id => new Promise(resolve => finish.set(id, resolve)));
   await act(async () => root.render(<MemoryRouter><AgentChip variant="header" /></MemoryRouter>));
   await act(() => container.querySelector<HTMLButtonElement>(".simple-model")!.click());
-  await act(() => container.querySelector<HTMLButtonElement>('[aria-label="Provider updates"]')!.click());
   const row = (id: string) => container.querySelector(`[data-agent-update="${id}"]`)!;
   const button = (id: string) => row(id).querySelector("button")!;
   const first = button("claude");
@@ -1328,40 +1327,48 @@ it("updates Claude Code and Codex independently from the model selector", async 
   await act(async () => finish.get("claude")!("1.1.0"));
 });
 
-it("keeps provider updates folded behind one button without marking the model as needing attention", async () => {
+it("marks provider updates with a green dot on the model button and shows an inline update row", async () => {
   const host = modelHost(["example"]);
   host.agents = [{ ...host.agents[0]!, version: "1.0.0", latestVersion: "1.1.0" }];
   const { container, root, hostStatus } = setupModelRefresh(host);
   useUiStore.setState({ agent: { agent: "codex", model: "example" } });
   const render = (key: string) => act(async () => root.render(<MemoryRouter><AgentChip key={key} variant="header" /></MemoryRouter>));
   await render("before");
-  const trigger = container.querySelector<HTMLButtonElement>(".simple-model")!;
-  expect(trigger.classList.contains("needs-you")).toBe(false);
-  expect(trigger.textContent).toBe("");
-  expect(trigger.title).toBe("Codex · example");
-  expect(trigger.getAttribute("aria-label")).toContain("Codex · example");
-  expect(trigger.querySelectorAll("svg")).toHaveLength(1);
-  expect(trigger.querySelector(".menu-dot")).toBeNull();
-  expect(trigger.hasAttribute("aria-description")).toBe(false);
+  const trigger = () => container.querySelector<HTMLButtonElement>(".simple-model")!;
+  expect(trigger().classList.contains("needs-you")).toBe(false);
+  expect(trigger().classList.contains("has-update")).toBe(true);
+  expect(trigger().textContent).toBe("");
+  expect(trigger().title).toBe("Codex · example\nUpdate available for Codex");
+  expect(trigger().getAttribute("aria-label")).toContain("Codex · example");
+  expect(trigger().querySelectorAll("svg")).toHaveLength(1);
+  const dot = trigger().querySelector(".menu-dot")!;
+  expect(dot.classList.contains("is-ok")).toBe(true);
+  expect(dot.getAttribute("aria-label")).toBe("Update available for Codex");
+  expect(trigger().getAttribute("aria-description")).toBe("Update available for Codex");
 
-  await act(async () => trigger.click());
+  await act(async () => trigger().click());
   const settings = () => container.querySelector<HTMLAnchorElement>('[aria-label="Model settings"]')!;
-  const updates = () => container.querySelector<HTMLButtonElement>('[aria-label="Provider updates"]');
-  expect(updates()?.title).toBe("Update available for Codex");
-  expect(updates()?.getAttribute("aria-expanded")).toBe("false");
+  expect(container.querySelector('[aria-label="Provider updates"]')).toBeNull();
   expect(settings().getAttribute("href")).toBe("/settings#models");
-  expect(container.querySelector("[data-agent-update]")).toBeNull();
-  expect(container.textContent).not.toMatch(/Update to|Updating…/);
-  await act(() => updates()!.click());
   expect(container.querySelector('[data-agent-update="codex"]')?.textContent).toContain("Update to 1.1.0");
-  await act(() => updates()!.click());
-  expect(container.querySelector("[data-agent-update]")).toBeNull();
+  expect(container.querySelector('[data-agent-update="codex"] .bg-ok')).not.toBeNull();
+
+  // An active warning keeps the amber dot in priority while the update row remains visible inside.
+  await act(async () => useHostsStore.getState().applyModelSettings({ ...buildDb().settings, watching: "gemini:watcher", listening: "off" }));
+  expect(trigger().classList.contains("needs-you")).toBe(true);
+  expect(trigger().classList.contains("has-update")).toBe(false);
+  expect(trigger().querySelector(".menu-dot")?.classList.contains("is-ok")).toBe(false);
+  expect(trigger().title).toContain("Update available for Codex");
+  expect(container.querySelector('[data-agent-update="codex"]')?.textContent).toContain("Update to 1.1.0");
 
   hostStatus.agents = [{ ...host.agents[0]!, version: "1.1.0", latestVersion: undefined }];
+  await act(async () => useHostsStore.getState().applyModelSettings({ ...buildDb().settings, watching: "auto", listening: "auto" }));
   await render("after");
-  await act(async () => container.querySelector<HTMLButtonElement>(".simple-model")!.click());
+  expect(trigger().classList.contains("has-update")).toBe(false);
+  expect(trigger().querySelector(".menu-dot")).toBeNull();
+  await act(async () => trigger().click());
   expect(settings().title).toBe("Model settings");
-  expect(updates()).toBeNull();
+  expect(container.querySelector("[data-agent-update]")).toBeNull();
 });
 
 it("shows a Vision warning only while the assigned helper is unavailable", async () => {
