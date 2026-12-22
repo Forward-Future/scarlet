@@ -202,7 +202,7 @@ jobs:
     name: Fedora x86_64 RPM package and native playback
     runs-on: ubuntu-24.04
     container:
-      image: fedora:41
+      image: fedora:44
     timeout-minutes: 90
     env:
       TARGET: x86_64-unknown-linux-gnu
@@ -215,8 +215,8 @@ jobs:
         run: |
           set -euo pipefail
           dnf install -y --setopt=install_weak_deps=False \
-            https://mirrors.rpmfusion.org/free/fedora/rpmfusion-free-release-41.noarch.rpm \
-            https://mirrors.rpmfusion.org/nonfree/fedora/rpmfusion-nonfree-release-41.noarch.rpm
+            https://mirrors.rpmfusion.org/free/fedora/rpmfusion-free-release-44.noarch.rpm \
+            https://mirrors.rpmfusion.org/nonfree/fedora/rpmfusion-nonfree-release-44.noarch.rpm
           dnf install -y --setopt=install_weak_deps=False \
             git gcc gcc-c++ make cmake pkg-config curl tar xz file patchelf rpm-build golang \
             webkit2gtk4.1-devel gtk3-devel libappindicator-gtk3-devel librsvg2-devel openssl-devel libxdo-devel \
@@ -238,6 +238,9 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
+      - name: Trust the container checkout for git
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+
       - name: Stamp the shared release version before building
         run: |
           node apps/desktop/scripts/release-version.mjs check
@@ -251,7 +254,7 @@ jobs:
             apps/desktop/src-tauri/binaries/whisper-cli-${{ env.TARGET }}*
             apps/desktop/src-tauri/binaries/whisper-cpu
             apps/desktop/src-tauri/binaries/whisper-vulkan
-          key: whisper-cli-${{ env.TARGET }}-fedora-41-${{ hashFiles('apps/desktop/scripts/build-whisper.mjs', 'apps/desktop/scripts/whisper-serve.h') }}
+          key: whisper-cli-${{ env.TARGET }}-fedora-44-${{ hashFiles('apps/desktop/scripts/build-whisper.mjs', 'apps/desktop/scripts/whisper-serve.h') }}
 
       - name: Restore pinned headless browser
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
