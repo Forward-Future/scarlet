@@ -774,8 +774,6 @@ input[type="range"] {
 .linked-awake-row strong { display: block; font-weight: 500; color: var(--color-fg); }
 .linked-awake-row small { display: block; margin-top: 2px; color: var(--color-muted); font-size: 12px; line-height: 1.45; }
 .linked-sync-note { padding-top: 16px; border-top: 1px solid var(--settings-line, var(--color-seam)); font-size: 12px; line-height: 1.5; color: var(--color-dim); }
-.linked-inline-link { color: var(--color-muted); font-weight: 500; text-decoration: underline; text-decoration-color: var(--color-line); text-underline-offset: 2px; }
-.linked-inline-link:hover { color: var(--color-fg); text-decoration-color: var(--color-muted); }
 .linked-server-modal-body { display: grid; gap: 14px; font-size: 13px; }
 .linked-server-candidates { border: 1px solid var(--color-line); border-radius: 9px; background: color-mix(in srgb, var(--color-bg) 52%, transparent); overflow: hidden; }
 .linked-server-candidate { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 10px; padding: 10px 12px; }

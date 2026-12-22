@@ -36,7 +36,7 @@ export function DefaultModelSettings() {
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="min-w-0 flex-1 basis-60">
             <label className="text-[13px] font-medium text-fg" htmlFor="default-project-model">Default model for new projects</label>
-            <p className="mt-0.5 text-description text-muted">Each project keeps its own model, picked above its chat</p>
+            <p className="mt-0.5 text-description text-muted">Each project keeps its own, picked above its chat</p>
           </div>
           <div className="task-model-pick w-60 max-w-full">
             <ModelSelectorPicker

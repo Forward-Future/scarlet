@@ -38,7 +38,7 @@ window.scarletPlaybackBench = {
     };
     const menu = () => shown(q('[role=menuitem]'));
     const tabs = {
-      General: "Checking with you", Models: "Task models", Providers: "Refresh models", "Linked computers": "Your other computers", Connectors: "Google Drive",
+      General: "Checking with you", Models: "Built-in", Providers: "Refresh models", "Linked computers": "Your other computers", Connectors: "Google Drive",
       Media: "All media", Skills: "Getting started", Styles: "Built-in styles", Shortcuts: "Keyboard shortcuts",
       Usage: "Cached files", Advanced: "Requests at once", Updates: "What’s new", About: "Send usage reports",
     };

@@ -88,6 +88,9 @@ interface ModelPreferences {
   /** The provider whose models are open in Settings › Providers, independent of the model used for edits. */
   settingsProvider?: AgentId;
   setSettingsProvider(provider: AgentId | undefined): void;
+  /** Last saved task-model preset chosen or matched on this computer, so edits can show it as edited and offer Update. */
+  taskModelPreset?: string;
+  setTaskModelPreset(id: string | undefined): void;
   /** Last effort and speed per model, keyed by [project ID, model key] for a project or by model key for the app. */
   tuningByModel: Record<string, ModelTuning>;
   setVisible(keys: string[], visible: boolean): void;
@@ -188,6 +191,7 @@ function restorePreferences(raw: unknown, current: ModelPreferences): ModelPrefe
     hidden: keys(saved.hidden), shown: keys(saved.shown), favorites: keys(saved.favorites),
     defaultProjectModel: model.success ? model.data : undefined,
     settingsProvider: provider.success ? provider.data : undefined,
+    taskModelPreset: typeof saved.taskModelPreset === "string" && saved.taskModelPreset ? saved.taskModelPreset : undefined,
     tuningByModel,
   };
 }
@@ -199,6 +203,7 @@ export const useModelPreferences = create<ModelPreferences>()(persist((set) => (
   favorites: [],
   setDefaultProjectModel: (defaultProjectModel) => set({ defaultProjectModel }),
   setSettingsProvider: (settingsProvider) => set({ settingsProvider }),
+  setTaskModelPreset: (taskModelPreset) => set({ taskModelPreset }),
   tuningByModel: {},
   setVisible: (keys, visible) => set((state) => {
     // A model explicitly shown by the editor should stay visible even if a later

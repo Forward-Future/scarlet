@@ -36,7 +36,7 @@ function entries(options: TranscriptionOptions, hasImportFolders: boolean, stepB
     ],
     models: [
       { label: "Default model for new projects", target: "#default-model", keywords: "model selector change effort speed" },
-      { label: "Task models", target: labelled("task-models"), keywords: "editing tasks motion graphics add task saved configurations presets" },
+      { label: "Task models", target: labelled("task-models"), keywords: "built-in custom tasks editing tasks motion graphics add task saved configurations presets" },
       { label: "Review", target: labelled("review"), keywords: "check finished edit automatically model" },
       { label: "Hearing", target: labelled("hearing"), keywords: "audio sound listening" },
       { label: "Vision", target: labelled("vision"), keywords: "watch video" },

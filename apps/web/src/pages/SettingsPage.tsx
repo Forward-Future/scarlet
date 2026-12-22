@@ -621,6 +621,7 @@ export function SettingsPage() {
   const { hash, key, state } = useLocation();
   const page = useRef<HTMLDivElement>(null);
   const [sectionActions, setSectionActions] = useState<HTMLDivElement | null>(null);
+  const [sectionStatus, setSectionStatus] = useState<HTMLSpanElement | null>(null);
   const target: string | undefined = state?.settingsTarget;
   const navigate = useNavigate();
   const skills = useMatch("/settings/skills");
@@ -757,12 +758,13 @@ export function SettingsPage() {
             <header className="page-heading" data-tauri-drag-region="deep">
               <div className="section-title-with-sync flex-wrap">
                 <h2 className="settings-section-title">{current.label}</h2>
+                {tab === "models" && <span ref={setSectionStatus} className="inline-flex empty:hidden" />}
                 {tab === "connections" && <SyncStatus query={{ devices, syncedLabel: "Library up to date" }} />}
                 {tab === "tools" && devices?.librarySync?.kinds.skill !== "out_of_sync" &&
                   <SyncStatus query={{ devices, kinds: ["skill"], subject: "Custom and edited skills" }} />}
                 {tab === "style-guides" && <SyncStatus query={{ devices, kinds: ["style"] }} />}
               </div>
-              {(tab === "accounts" || tab === "tools" || tab === "style-guides" || tab === "learn") && (
+              {(tab === "models" || tab === "accounts" || tab === "tools" || tab === "style-guides" || tab === "learn") && (
                 <div ref={setSectionActions} className="ml-auto flex flex-wrap items-center gap-2 empty:hidden" />
               )}
               <WindowActions inSettings updates={tab === "updates" ? null : <UpdateShortcut updates={updates} />} />
@@ -788,7 +790,8 @@ export function SettingsPage() {
                 <DefaultModelSettings />
                 <SettingsCards height={480}>
                   <SettingsRevision.Provider value={revision}>
-                    <TaskModelsSettings sync={devices?.librarySync?.taskModelSync} syncFailed={!!deviceError} />
+                    <TaskModelsSettings sync={devices?.librarySync?.taskModelSync} syncFailed={!!deviceError}
+                      actions={sectionActions} statusTarget={sectionStatus} />
                   </SettingsRevision.Provider>
                 </SettingsCards>
               </>

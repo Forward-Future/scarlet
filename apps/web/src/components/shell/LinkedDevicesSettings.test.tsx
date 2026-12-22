@@ -290,7 +290,7 @@ describe("LinkedDevicesSettings", () => {
     expect(el.innerHTML).toBe("");
   });
 
-  it("shows a concise sync note with Models once another computer is linked", async () => {
+  it("shows a concise sync note once another computer is linked", async () => {
     await show({ state: "on", account: "you@gmail.com", device, peers: [] });
     expect(text()).not.toContain("sync automatically");
 
@@ -300,8 +300,8 @@ describe("LinkedDevicesSettings", () => {
       device,
       peers: [{ ...studio, online: true, projects: 4 }],
     });
-    expect(text()).toContain("Styles, skills, transitions, LUTs, and task models sync automatically");
-    expect(text()).toContain("check task models in Models");
+    expect(text()).toContain("Styles, skills, transitions, LUTs, and task models sync automatically.");
+    expect(text()).not.toContain("check task models in Models");
     expect(text()).toContain("Projects, media, and sign-ins stay on each computer.");
   });
 

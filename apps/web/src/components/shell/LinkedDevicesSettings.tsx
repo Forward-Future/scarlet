@@ -1,7 +1,6 @@
 import { ManageServerModal, ServerSetupModal } from "./ScarletServer";
 import { trackSave } from "../../lib/pendingSaves";
 import { useEffect, useState } from "react";
-import { Link, useInRouterContext } from "react-router-dom";
 import { formatComputerProvidersLine, summarizeComputerProviders, type AgentHost, type LinkedComputer, type TailnetPeer } from "@scarlet/shared";
 import { peerStatus } from "../../lib/deviceScope";
 import { clientForDevice, errorMessage } from "../../lib/client";
@@ -61,7 +60,6 @@ function TailnetAccessRow({ peer, busy }: { peer: TailnetPeer; busy: boolean }) 
  * one Stay awake toggle, and a quiet sync footnote. Setting up or managing a Scarlet Server opens in a dialog.
  */
 export function LinkedDevicesSettings() {
-  const inRouter = useInRouterContext();
   const { view, error: readError, refresh } = useDeviceList();
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -324,9 +322,7 @@ export function LinkedDevicesSettings() {
 
       {view.state === "on" && view.peers.length > 0 && (
         <p className="linked-sync-note">
-          Styles, skills, transitions, LUTs, and task models sync automatically (check task models in{" "}
-          {inRouter ? <Link className="linked-inline-link" to="/settings#models">Models</Link> : "Models"}
-          ). Projects, media, and sign-ins stay on each computer.
+          Styles, skills, transitions, LUTs, and task models sync automatically. Projects, media, and sign-ins stay on each computer.
         </p>
       )}
     </>
