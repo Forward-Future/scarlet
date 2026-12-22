@@ -1,6 +1,6 @@
 //! Ollama, LM Studio, OpenRouter and a custom endpoint (any server or proxy the editor names that speaks Anthropic's
 //! API): model servers the editor's runs reach through Claude Code, pointed at each one's Anthropic-compatible address.
-//! Their settings (Settings › Accounts, kept in `providers.json`), finding them and their models, and the environment a
+//! Their settings (Settings › Providers, kept in `providers.json`), finding them and their models, and the environment a
 //! run on one of them gets. OpenCode shares the on/off setting but runs directly.
 
 use std::collections::{BTreeMap, HashMap};
@@ -40,8 +40,8 @@ const CUSTOM_KEY: &str = "SCARLET_CUSTOM_API_KEY";
 /// gets it then.
 const KEY_SAVED: &str = "SCARLET_OPENROUTER_KEY_SAVED";
 
-pub const NO_OPENROUTER_KEY: &str = "Add an OpenRouter key in Settings › Accounts to use OpenRouter.";
-pub const NO_CUSTOM_URL: &str = "Add the custom endpoint's address in Settings › Accounts to use it.";
+pub const NO_OPENROUTER_KEY: &str = "Add an OpenRouter key in Settings › Providers to use OpenRouter.";
+pub const NO_CUSTOM_URL: &str = "Add the custom endpoint's address in Settings › Providers to use it.";
 const CUSTOM_HTTPS: &str = "Use an https:// address to send a custom endpoint key to another computer.";
 
 /// A Claude Code login or cloud setting that would send a provider's run somewhere else.
@@ -93,7 +93,7 @@ pub fn label(id: &str) -> &str {
 // Settings
 // ---------------------------------------------------------------------------
 
-/// What the editor saved in Settings › Accounts (`providers.json`). The environment fills in what it leaves out.
+/// What the editor saved in Settings › Providers (`providers.json`). The environment fills in what it leaves out.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase", default)]
 pub struct ProviderSettings {

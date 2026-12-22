@@ -36,7 +36,7 @@ pub async fn host_refresh_quota(state: State<'_, AppState>, force: Option<bool>)
     Ok(state.host.refresh_quota(force.unwrap_or(false)).await)
 }
 
-/// Other providers as Settings › Accounts shows them. Whether there is a key, never the key.
+/// Other providers as Settings › Providers shows them. Whether there is a key, never the key.
 #[tauri::command]
 pub async fn provider_settings(state: State<'_, AppState>) -> Result<crate::host::providers::SettingsView, String> {
     let home = state.paths.home.clone();

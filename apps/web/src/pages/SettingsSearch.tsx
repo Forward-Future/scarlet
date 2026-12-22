@@ -43,7 +43,6 @@ function entries(options: TranscriptionOptions, hasImportFolders: boolean, stepB
       { label: "Image generation", target: labelled("image-generation"), keywords: `generate images illustrations ${IMAGE_GENERATORS.map(g => g.label).join(" ")}` },
     ],
     accounts: [
-      { label: "Providers", target: "#hosts", keywords: `sign in login switch account update all add provider API key endpoint ${Object.values(AGENT_LABEL).join(" ")}`, available: desktop },
       { label: "Models shown in the selector", target: "#hosts", keywords: "manage visible models show hide hidden favorites refresh models" },
     ],
     connections: [
@@ -103,6 +102,7 @@ function entries(options: TranscriptionOptions, hasImportFolders: boolean, stepB
 }
 
 const sectionKeywords: Partial<Record<SettingsTab["id"], string>> = {
+  accounts: `accounts sign in login switch account update all add provider API key endpoint ${Object.values(AGENT_LABEL).join(" ")}`,
   connections: "your other computers link devices tailscale network remote sync reconnect server ssh",
   tools: "new skill favorites enable disable",
   "style-guides": "default style import file new built in presets transitions graphics color LUTs",

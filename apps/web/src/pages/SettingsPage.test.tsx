@@ -312,7 +312,7 @@ it("leaves Esc to an open list, which closes without leaving Settings", async ()
   expect(el.textContent).toBe("Project library");
 });
 
-it("says who is signed in once on Accounts, and has no default to pick on Media that the selector would override", async () => {
+it("says who is signed in once on Providers, and has no default to pick on Media that the selector would override", async () => {
   const save = vi.spyOn(api, "updateSettings").mockImplementation(async patch => ({ settings: { ...settings, ...patch } as typeof settings }));
   vi.stubGlobal("__TAURI_INTERNALS__", {});
   vi.spyOn(desktop, "onHostStatus").mockResolvedValue(() => {});
@@ -322,14 +322,14 @@ it("says who is signed in once on Accounts, and has no default to pick on Media 
   });
   vi.spyOn(desktop, "providerSettings").mockRejectedValue(new Error("Still connecting"));
   await open("/settings#accounts");
-  expect(el.querySelector('nav[aria-label="Settings sections"] a[aria-current="page"]')?.textContent).toBe("Accounts");
+  expect(el.querySelector('nav[aria-label="Settings sections"] a[aria-current="page"]')?.textContent).toBe("Providers");
   expect(el.querySelector('[aria-haspopup="menu"]')).toBeNull();
   expect(el.querySelectorAll("#hosts")).toHaveLength(1);
   // A link to the sign-in card opens the section it's in.
   await act(async () => root.unmount());
   root = createRoot(el);
   await open("/settings#hosts");
-  expect(el.querySelector('nav[aria-label="Settings sections"] a[aria-current="page"]')?.textContent).toBe("Accounts");
+  expect(el.querySelector('nav[aria-label="Settings sections"] a[aria-current="page"]')?.textContent).toBe("Providers");
   expect(el.querySelectorAll("#hosts")).toHaveLength(1);
   expect(el.querySelector("#youtube-settings")).toBeNull();
   // Existing links from Export go straight to the YouTube card in Connectors.
@@ -1025,7 +1025,7 @@ it("says on Models what is true signed in or not: no models until Claude Code or
   }
 });
 
-it("shows disconnected provider sign-in and Switch account right inside Settings → Accounts on desktop", async () => {
+it("shows disconnected provider sign-in and Switch account right inside Settings → Providers on desktop", async () => {
   const prevHosts = useHostsStore.getState();
   (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {};
   const claude = { id: "claude" as const, installed: true, loggedIn: true, auth: "subscription" as const, plan: "max", models: ["opus"], modelLabels: { opus: "Opus 5.5" } };
@@ -1055,7 +1055,7 @@ it("shows disconnected provider sign-in and Switch account right inside Settings
     useHostsStore.setState({ status: "ready", error: null, hosts: [{ ...buildDb().hosts[0]!, online: true, agents: [claude, gemini] }] });
     await open("/settings#accounts");
     await act(async () => {});
-    expect(el.querySelector(".page-heading")?.textContent).toBe("AccountsRefresh models");
+    expect(el.querySelector(".page-heading")?.textContent).toBe("ProvidersRefresh models");
     expect(el.querySelector('[data-provider="claude"]')?.textContent).toContain("Switch account");
     const geminiRow = el.querySelector('[data-provider="gemini"]')!;
     expect(geminiRow.textContent).toContain("Not signed in");
@@ -1145,13 +1145,13 @@ it("lists the sections down the left in groups, with the open one named over its
   await open("/settings");
   const nav = el.querySelector('aside nav[aria-label="Settings sections"]')!;
   expect([...nav.querySelectorAll(".settings-nav-group")].map(group => [...group.querySelectorAll("a")].map(a => a.textContent)))
-    .toEqual([["General", "Models", "Accounts", "Connectors", "Media"], ["Skills", "Styles", "Shortcuts"], ["Usage", "Advanced", "Updates", "About"]]);
+    .toEqual([["General", "Models", "Providers", "Connectors", "Media"], ["Skills", "Styles", "Shortcuts"], ["Usage", "Advanced", "Updates", "About"]]);
   expect(heading()).toBe("Settings");
   expect(el.querySelector(".settings-section-title")?.textContent).toBe("General");
-  // General is how Scarlet works with the editor; models/accounts and footage have sections of their own.
+  // General is how Scarlet works with the editor; models/providers and footage have sections of their own.
   for (const card of [".check-in-preferences", ".learning-preferences", "#import-export"]) expect(el.querySelector(card)).not.toBeNull();
   for (const id of ["#hosts", "#youtube-settings", "#linked-settings", "#tr-provider", "#media-storage"]) expect(el.querySelector(id)).toBeNull();
-  for (const section of ["Models", "Accounts"]) {
+  for (const section of ["Models", "Providers"]) {
     await press(section);
     expect(el.querySelector(".settings-section-title")?.textContent).toBe(section);
     expect(nav.querySelector('a[aria-current="page"]')?.textContent).toBe(section);
@@ -1195,7 +1195,7 @@ it("gives the editor's other computers a section of their own, Linked computers,
   linked.available = true;
   linked.view = { state: "off", device: { id: "11111111-1111-4111-8111-111111111111", name: "MacBook Pro" }, peers: [] } as unknown as LinkedDevicesView;
   await open("/settings#models");
-  expect(sections().slice(0, 6)).toEqual(["General", "Models", "Accounts", "Linked computers", "Connectors", "Media"]);
+  expect(sections().slice(0, 6)).toEqual(["General", "Models", "Providers", "Linked computers", "Connectors", "Media"]);
   expect(el.querySelector("#linked-settings")).toBeNull();
   await press("Linked computers");
   expect(el.querySelector(".settings-section-title")?.textContent).toBe("Linked computers");
@@ -1412,6 +1412,29 @@ it("lists Linked computers once and finds it by service name", async () => {
     await typeInto(settingsSearch(), term);
     expect(results().filter(row => row.textContent === "Linked computers")).toHaveLength(1);
   }
+});
+
+it("lists Providers once and finds it by old name or provider name", async () => {
+  vi.stubGlobal("__TAURI_INTERNALS__", {});
+  vi.spyOn(desktop, "onHostStatus").mockResolvedValue(() => {});
+  vi.spyOn(desktop, "hostStatus").mockResolvedValue({
+    hostId: "local", agents: [], running: [], connected: true, name: "Studio",
+    error: null, mcpCommand: null, configured: true,
+  });
+  vi.spyOn(desktop, "providerSettings").mockResolvedValue({
+    opencode: { disabled: false },
+    ollama: { url: null, disabled: false },
+    lmstudio: { url: null, disabled: false },
+    openrouter: { hasKey: false, keyFromEnv: false, disabled: false },
+    custom: { url: null, urlFromEnv: false, hasKey: false, keyFromEnv: false, disabled: false },
+  });
+  await open();
+  for (const term of ["providers", "accounts", "claude"]) {
+    await typeInto(settingsSearch(), term);
+    expect(results().filter(row => row.textContent === "Providers")).toHaveLength(1);
+  }
+  await searchKey("Enter");
+  expect(el.querySelector(".settings-section-title")?.textContent).toBe("Providers");
 });
 
 it("opens the Review task model directly from search", async () => {

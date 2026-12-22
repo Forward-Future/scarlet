@@ -85,7 +85,7 @@ interface ModelPreferences {
   /** Copied into each new project when it is created. */
   defaultProjectModel?: AgentPick;
   setDefaultProjectModel(model: AgentPick): void;
-  /** The provider whose models are open in Settings › Accounts, independent of the model used for edits. */
+  /** The provider whose models are open in Settings › Providers, independent of the model used for edits. */
   settingsProvider?: AgentId;
   setSettingsProvider(provider: AgentId | undefined): void;
   /** Last effort and speed per model, keyed by [project ID, model key] for a project or by model key for the app. */

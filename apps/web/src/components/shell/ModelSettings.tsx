@@ -48,7 +48,7 @@ export function DefaultModelSettings() {
               choices={selectable}
               agents={agents}
               missing={missing}
-              emptyMessage="Show a model in Accounts to choose it here."
+              emptyMessage="Show a model in Providers to choose it here."
               onChange={({ model, effort, serviceTier }) => {
                 const picked = selectable.find(m => m.key === model);
                 if (!picked) return;
@@ -65,7 +65,7 @@ export function DefaultModelSettings() {
       )}
       {!choices.length && (status === "loading" ? <Loading label="Reading models…" />
         // Every model a signed-in agent offers is listed, so none at all means its list couldn't be read.
-        : <p className="text-[13px] text-muted [&:not(:first-child)]:mt-3">{agents.length ? "Couldn’t read the model list. Refresh models in Accounts to try again."
+        : <p className="text-[13px] text-muted [&:not(:first-child)]:mt-3">{agents.length ? "Couldn’t read the model list. Refresh models in Providers to try again."
           : "Models appear when Claude Code, Codex or Gemini is online."} <ManageSignIn /></p>)}
       <InlineError>{error}</InlineError>
     </section>
