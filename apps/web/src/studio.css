@@ -1054,7 +1054,7 @@
 @container (max-width: 570px) {
   .settings-page .transcription-header > :nth-child(2) { margin-left: var(--setting-indent); }
 }
-/* Task models: Built-in specialized models (Hearing, Vision, Image generation, Review) and editable custom tasks. */
+/* Task models: Built-in specialized models (Hearing, Vision, Image generation) and editable custom tasks. */
 .task-models-card { container-type: inline-size; padding: 20px; }
 .task-models-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin-bottom: 14px; }
 .task-models-head:empty { display: none; }
@@ -1135,6 +1135,14 @@
 .task-model-description-wrap:not(.is-editing) .task-model-description { position: absolute; inset: 0; width: calc(100% + 6px); height: 100%; opacity: 0; cursor: text; }
 .task-model-description-wrap.is-editing .task-model-description-preview { display: none; }
 .task-model-description::placeholder { color: var(--color-dim); }
+.task-model-skills {
+  margin-top: 2px;
+  padding-left: 1px;
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--color-dim);
+  overflow-wrap: anywhere;
+}
 .task-model-pick { min-width: 0; grid-column: -2; grid-row: 1; }
 .task-model-trigger {
   display: flex;

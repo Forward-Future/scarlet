@@ -4,7 +4,7 @@
  * request and outside the project's queue, whose edits join the request. The request waits for it and hears back what
  * it saved and said.
  */
-import { AgentId, type RunChoice, skillCommands, skillLeadTasks, formatSelectedModelName, inspectSelectedModels, isAgentConfiguredOnHost, isProjectEditTask, REVIEW_TASK_ID, supportedOptions, taskModelChoice, type HandOffModel, type HandOffResult, type Task, type TaskModelType } from "@scarlet/shared";
+import { AgentId, type RunChoice, skillCommands, skillLeadTasks, inspectSelectedModels, isAgentConfiguredOnHost, isProjectEditTask, REVIEW_TASK_ID, supportedOptions, taskModelChoice, type HandOffModel, type HandOffResult, type Task, type TaskModelType } from "@scarlet/shared";
 import type { Ctx } from "../context.js";
 import { badRequest } from "../errors.js";
 import { waitFor } from "../events.js";
@@ -68,18 +68,6 @@ export function continuationChoice(task: Task, choice: RunChoice): RunChoice {
   const speed = (c: RunChoice) => c.serviceTier ?? (c.fast ? "fast" : undefined);
   return prior && prior.agent === choice.agent && prior.model === choice.model
     && prior.effort === choice.effort && speed(prior) === speed(choice) ? {} : choice;
-}
-
-/** Final review runs once, after the edit. It is never a piece of work the lead can hand off. */
-export function reviewModel(ctx: Ctx): { by?: By; unavailable?: string } {
-  const type = ctx.settings().taskModels.find(t => t.id === REVIEW_TASK_ID);
-  const choice = type && taskModelChoice(type);
-  if (!choice) return {};
-  if (!signedIn(ctx, choice)) {
-    const label = formatSelectedModelName(choice.agent, choice.model, hostsWithOnline(ctx));
-    return { unavailable: `${label} is unavailable for final review. Scarlet chose the reviewer automatically.` };
-  }
-  return { by: { agent: choice.agent, ...(choice.model && { model: choice.model }), ...resolvedTuning(ctx, choice) } };
 }
 
 function handOffModels(ctx: Ctx) {

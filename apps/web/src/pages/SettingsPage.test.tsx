@@ -1437,12 +1437,10 @@ it("lists Providers once and finds it by old name or provider name", async () =>
   expect(el.querySelector(".settings-section-title")?.textContent).toBe("Providers");
 });
 
-it("opens the Review task model directly from search", async () => {
+it("no longer lists the removed Review row in Models search", async () => {
   await open();
   await typeInto(settingsSearch(), "models review");
-  expect(results()[0]?.textContent).toBe("ReviewModels");
-  await searchKey("Enter");
-  await vi.waitFor(() => expect(el.querySelector("[data-settings-match]")?.getAttribute("aria-labelledby")).toBe("review-heading"));
+  expect(results().some(row => row.textContent === "ReviewModels")).toBe(false);
 });
 
 it("searches across sections without leaving the open page, then reveals the selected setting as it loads", async () => {

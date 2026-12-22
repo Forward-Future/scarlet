@@ -17,7 +17,6 @@ import { computerNameForModelStatus, hostsWithOnline } from "./modelValidation.j
 import { HEARD_AROUND, versionJoins } from "./joinsHeard.js";
 import { cachedPictureCuts, timelineCutCandidates, warmTimelinePictureCuts } from "./pictureCuts.js";
 import { taskSkillContext } from "./skills.js";
-import { reviewModel } from "./taskModels.js";
 import { resolvePromptStyleGuides, savedShotStretches } from "./styleGuides.js";
 import { requestAnswers, runAttemptIds, runAttempts, runRoot } from "./runAttempts.js";
 import { logActivity } from "./activity.js";
@@ -495,10 +494,8 @@ function start(ctx: Ctx, task: Task, watchCheckIds: string[], again = false, on?
   const pictures = timeline && hasPictureReview(ctx.repos.projects.withMedia(project), timeline, root, changes, reviewTimelines(ctx, task.projectId, timeline));
   // A removal can leave no graphic to sample. It still has an editorial cue to verify.
   if (repair && !pictures && !repair.findings.some(f => f.picture)) return;
-  const selected = reviewModel(ctx);
-  const by = reviewerFor(ctx, task, selected);
-  if (selected.unavailable) reviewWarning(ctx, task, "task", selected.unavailable);
-  const automaticLead = !selected.by && by.agent === task.agent && by.model === task.model;
+  const by = reviewerFor(ctx, task);
+  const automaticLead = by.agent === task.agent && by.model === task.model;
   // If Vision was expected for the final review but couldn't run because the chosen Vision model or provider is signed out,
   // record a visible note on the request instead of silently falling back to a non-vision model.
   if (automaticLead && !watcherFor(ctx, task) && ctx.settings().watching !== "off") {

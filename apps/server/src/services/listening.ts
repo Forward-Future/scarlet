@@ -11,7 +11,6 @@ import { effectiveRenderLimits } from "./machine.js";
 import { WATCH_LOW_MEMORY } from "./pictureWork.js";
 import { computerNameForModelStatus, hostsWithOnline, recordHelperUnavailable } from "./modelValidation.js";
 import { runAttemptIds, runRoot } from "./runAttempts.js";
-import { reviewModel } from "./taskModels.js";
 import { ASSISTANT_UNAVAILABLE_REASONS, FINISHED_TASK, cancelTask, createTask, mayTryHelperAgain } from "./tasks.js";
 
 /** The passage a request wants heard, and what it wants to know of it: a recording's own seconds, or the edit's. */
@@ -287,11 +286,10 @@ export function watcherFor(ctx: Ctx, task: Task): Listener | undefined {
 }
 
 /**
- * The editor's selected reviewer takes precedence. Automatic review uses the lead when it can watch and hear,
- * otherwise the Vision model when available, then the lead with the tools it has.
+ * Automatic review uses the lead when it can watch and hear, otherwise the Vision model when available,
+ * then the lead with the tools it has.
  */
-export function reviewerFor(ctx: Ctx, task: Task, selected = reviewModel(ctx)): Listener {
-  if (selected.by) return selected.by;
+export function reviewerFor(ctx: Ctx, task: Task): Listener {
   const env = (ctx.options.env ?? process.env).SCARLET_AGENT_CAPS;
   const caps = workspaceCapabilities(taskCapabilities(task, env));
   // The request's own model reviews at the effort and tier the editor chose for it.
