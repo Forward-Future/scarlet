@@ -100,6 +100,18 @@
   .simple-back-labeled:has(~ .simple-tools .activity-trigger) { width: 32px; padding: 0; }
   .simple-back-labeled:has(~ .simple-tools .activity-trigger) .simple-back-label { display: none; }
 }
+@container workspace-header (width < 374px) {
+  .simple-back-labeled:has(~ .simple-tools:has(.activity-trigger) > :nth-child(6)) { width: 32px; padding: 0; }
+  .simple-back-labeled:has(~ .simple-tools:has(.activity-trigger) > :nth-child(6)) .simple-back-label { display: none; }
+}
+@container workspace-header (width < 408px) {
+  .simple-back-labeled:has(~ .simple-tools:has(.activity-trigger) > :nth-child(7)) { width: 32px; padding: 0; }
+  .simple-back-labeled:has(~ .simple-tools:has(.activity-trigger) > :nth-child(7)) .simple-back-label { display: none; }
+}
+@container workspace-header (width < 442px) {
+  .simple-back-labeled:has(~ .simple-tools:has(.activity-trigger) > :nth-child(8)) { width: 32px; padding: 0; }
+  .simple-back-labeled:has(~ .simple-tools:has(.activity-trigger) > :nth-child(8)) .simple-back-label { display: none; }
+}
 .simple-header-sub { font-weight: 400; color: var(--color-muted); }
 .simple-banner { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; padding: 7px 18px; border-bottom: 1px solid var(--color-line); font-size: 12px; color: var(--color-warn); }
 .simple-banner > span { min-width: 0; overflow-wrap: anywhere; }
@@ -433,7 +445,7 @@
   color: #e6e6e8;
   font-size: 12px;
   font-weight: 500;
-  line-height: 1;
+  line-height: 1.35;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
   cursor: pointer;
@@ -498,22 +510,37 @@
   .activity-ring.is-spinning { animation: media-link-breathe 2.4s ease-in-out infinite !important; }
 }
 
-/* Collapse the pill to its ring before it crowds the back arrow or other header tools. */
-@container workspace-header (width < 304px) {
+/* Collapse the pill to its ring before it crowds the back arrow or other header tools.
+   Four 32px icons plus the back arrow and divider take ~177px, so 268px keeps the label visible at default sidebar
+   widths (including 90% interface zoom, where WebKit evaluates container width after pageZoom). Add extra room when
+   the model button shows a text label (e.g. Connecting… or Offline) instead of its icon. */
+@container workspace-header (width < 268px) {
   .activity-trigger { width: 26px; min-width: 26px; padding: 0; justify-content: center; }
   .activity-pill-text { display: none; }
 }
-@container workspace-header (width < 340px) {
+@container workspace-header (width < 302px) {
   .simple-tools:has(> :nth-child(6)) .activity-trigger { width: 26px; min-width: 26px; padding: 0; justify-content: center; }
   .simple-tools:has(> :nth-child(6)) .activity-pill-text { display: none; }
 }
-@container workspace-header (width < 376px) {
+@container workspace-header (width < 324px) {
+  .simple-tools:has(.simple-model.btn-quiet) .activity-trigger { width: 26px; min-width: 26px; padding: 0; justify-content: center; }
+  .simple-tools:has(.simple-model.btn-quiet) .activity-pill-text { display: none; }
+}
+@container workspace-header (width < 336px) {
   .simple-tools:has(> :nth-child(7)) .activity-trigger { width: 26px; min-width: 26px; padding: 0; justify-content: center; }
   .simple-tools:has(> :nth-child(7)) .activity-pill-text { display: none; }
 }
-@container workspace-header (width < 412px) {
+@container workspace-header (width < 358px) {
+  .simple-tools:has(.simple-model.btn-quiet):has(> :nth-child(6)) .activity-trigger { width: 26px; min-width: 26px; padding: 0; justify-content: center; }
+  .simple-tools:has(.simple-model.btn-quiet):has(> :nth-child(6)) .activity-pill-text { display: none; }
+}
+@container workspace-header (width < 370px) {
   .simple-tools:has(> :nth-child(8)) .activity-trigger { width: 26px; min-width: 26px; padding: 0; justify-content: center; }
   .simple-tools:has(> :nth-child(8)) .activity-pill-text { display: none; }
+}
+@container workspace-header (width < 392px) {
+  .simple-tools:has(.simple-model.btn-quiet):has(> :nth-child(7)) .activity-trigger { width: 26px; min-width: 26px; padding: 0; justify-content: center; }
+  .simple-tools:has(.simple-model.btn-quiet):has(> :nth-child(7)) .activity-pill-text { display: none; }
 }
 @container workspace-header (width < 208px) {
   .simple-header:has(.activity-trigger) { gap: 4px; }

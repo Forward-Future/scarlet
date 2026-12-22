@@ -215,12 +215,18 @@ it.runIf(process.platform === "darwin")("keeps the Edits back arrow aligned with
         };
       });
       const checks = [];
-      const checkFits = (name, zoom, width, extraTools, busy) => {
+      const checkFits = (name, zoom, width, extraTools, busy, iconModel = false) => {
         document.documentElement.style.setProperty("--interface-zoom", zoom);
         const rail = document.querySelector("#narrow .simple-rail");
         rail.style.width = width + "px";
         rail.querySelectorAll(".extra-tool, .activity-wrap").forEach(el => el.remove());
         const tools = rail.querySelector(".simple-tools");
+        const model = tools.querySelector(".simple-model");
+        if (model) {
+          model.classList.toggle("btn-icon", iconModel);
+          model.classList.toggle("btn-quiet", !iconModel);
+          model.style.width = iconModel ? "32px" : "";
+        }
         const usageWrap = tools.firstElementChild;
         if (busy) {
           const wrap = document.createElement("div");
@@ -251,6 +257,9 @@ it.runIf(process.platform === "darwin")("keeps the Edits back arrow aligned with
       checkFits("min-320-busy", 1, 320, 0, true);
       checkFits("min-320-70-busy", 0.7, 320, 0, true);
       checkFits("min-320-busy-warn", 1, 320, 2, true);
+      checkFits("min-default-380-busy-icon", 1, 380, 0, true, true);
+      checkFits("default-409-busy-icon", 1, 409, 0, true, true);
+      checkFits("wide-450-busy-warn-icon", 1, 450, 1, true, true);
       checkFits("wide-450-busy", 1, 450, 0, true);
       checkFits("wide-500-busy", 1, 500, 0, true);
       return { zooms, checks };
@@ -266,6 +275,9 @@ it.runIf(process.platform === "darwin")("keeps the Edits back arrow aligned with
     expect(result.checks.find((r: { name: string }) => r.name === "min-320-5tools").label).toBe("none");
     expect(result.checks.find((r: { name: string }) => r.name === "min-320-busy").label).toBe("none");
     expect(result.checks.find((r: { name: string }) => r.name === "min-320-busy").pillText).toBe("none");
+    expect(result.checks.find((r: { name: string }) => r.name === "min-default-380-busy-icon").pillText).not.toBe("none");
+    expect(result.checks.find((r: { name: string }) => r.name === "default-409-busy-icon").pillText).not.toBe("none");
+    expect(result.checks.find((r: { name: string }) => r.name === "wide-450-busy-warn-icon").pillText).not.toBe("none");
     expect(result.checks.find((r: { name: string }) => r.name === "wide-450-busy").pillText).not.toBe("none");
   } finally {
     await act(async () => root.unmount());
