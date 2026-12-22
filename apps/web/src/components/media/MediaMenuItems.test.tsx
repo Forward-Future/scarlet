@@ -10,6 +10,7 @@ import { api } from "../../lib/client";
 import { useExports } from "../../lib/exportJobs";
 import { buildDb, PRJ } from "../../lib/mock/fixtures";
 import { useProjectStore } from "../../stores/project";
+import { BackgroundActivityButton } from "../../pages/simple/BackgroundActivityButton";
 import { CachingMenuItem, MediaButton, useVideoCaching } from "./MediaMenuItems";
 import { cachePercent, useSourceCaches } from "./sourceCaches";
 
@@ -39,19 +40,23 @@ afterEach(async () => {
   vi.unstubAllGlobals();
 });
 
-async function show(media: MediaAsset[], tasks: Task[] = [], onOpen = vi.fn(), mediaPaused = false, importing = 0, importProblem?: string, close = vi.fn()) {
+async function show(media: MediaAsset[], tasks: Task[] = [], onOpen = vi.fn(), mediaPaused = false, importing = 0, importProblem?: string, close = vi.fn(), onOpenExport = vi.fn()) {
   // Inside act, so a test can show the controls again with other files or tasks.
   await act(async () => useProjectStore.setState({ current: {
     id: PRJ, project: { ...project, mediaPaused }, timeline: null, media, changes: [], notes: [], renders: [], tasks, taskEvents: {}, versions: [],
   } }));
   await act(async () => root.render(<>
-    <MediaButton importing={importing} importProblem={importProblem} onOpen={onOpen} />
+    <BackgroundActivityButton importing={importing} onOpenMedia={onOpen} onOpenExport={onOpenExport} />
+    <MediaButton importProblem={importProblem} onOpen={onOpen} />
     <CachingFigure />
     <CachingMenuItem close={close} />
   </>));
   await act(async () => {});
   return container.querySelector<HTMLButtonElement>("button.simple-media")!;
 }
+const activityPill = () => container.querySelector<HTMLButtonElement>("button.activity-trigger");
+const activityMenu = () => document.querySelector<HTMLElement>('[role="menu"][aria-label="Background activity"]');
+const openActivity = async () => { await act(async () => { activityPill()!.click(); }); return activityMenu()!; };
 /** What the header's Media summary says while videos cache. */
 function CachingFigure() {
   const { label } = useVideoCaching();
@@ -97,6 +102,7 @@ it("stays quiet as an icon named Media while every file was read and has its tra
   expect(marked(btn)).toBe(false);
   expect(btn.getAttribute("aria-description")).toBeNull();
   expect(btn.querySelector(".progress-line")).toBeNull();
+  expect(activityPill()).toBeNull();
   expect(extraMenuRows()).toHaveLength(0);
 });
 
@@ -239,31 +245,37 @@ it("leaves out a video that failed or isn't to be cached, as the project list do
   expect(figure()).toBe("Caching 99%");
 });
 
-it("stays quiet when videos are idle, and says how many files are being added", async () => {
+it("stays quiet when videos are idle, and reports files being added in the activity pill", async () => {
   vi.mocked(api.sourceCaches).mockResolvedValue({ caches: [{ mediaId: "cam", state: "uncached" }] });
   expect((await show([video("cam")])).title).toBe("Media");
+  expect(activityPill()).toBeNull();
   const adding = await show([video("cam")], [], vi.fn(), false, 2);
-  expect(adding.getAttribute("aria-description")).toBe("Adding 2 files");
-  expect(adding.title).toBe("Media · Adding 2 files");
+  expect(adding.title).toBe("Media");
+  expect(activityPill()!.textContent).toBe("Adding 2 files…");
+  expect(activityPill()!.getAttribute("aria-description")).toBe("Adding 2 files");
 });
 
-it("pauses and resumes processing from the More menu during audio-only transcription", async () => {
+it("pauses and resumes processing during audio-only transcription from the menu or the activity card", async () => {
   const mic = { ...video("mic", { transcriptId: undefined }), kind: "audio" as const };
   const update = vi.spyOn(api, "updateProject").mockImplementation(async (_id, body) => ({
     project: { ...project, mediaPaused: body.mediaPaused === true },
   }));
   const btn = await show([mic], [transcription(mic.id, "running")]);
   const toggle = () => extraMenuRows()[0]!;
-  expect(btn.getAttribute("aria-description")).toBe("Transcription in progress");
-  expect(btn.title).toBe("Media · Transcribing");
-  expect(btn.querySelector(".progress-line.is-unknown")).not.toBeNull();
+  expect(btn.title).toBe("Media");
+  expect(activityPill()!.textContent).toBe("Transcribing…");
+  expect(activityPill()!.querySelector(".activity-ring.is-spinning")).not.toBeNull();
   expect(toggle().textContent).toBe("Pause media processing");
   await act(async () => toggle().click());
   expect(update).toHaveBeenNthCalledWith(1, PRJ, { mediaPaused: true });
   expect(toggle().textContent).toBe("Resume media processing");
-  expect(btn.querySelector(".media-activities")).toBeNull();
-  await act(async () => toggle().click());
+  expect(activityPill()!.textContent).toBe("Paused");
+  expect(activityPill()!.querySelector(".activity-ring-paused")).not.toBeNull();
+  const card = await openActivity();
+  const resumeBtn = [...card.querySelectorAll<HTMLButtonElement>(".activity-foot-btn")].find(b => b.textContent === "Resume")!;
+  await act(async () => resumeBtn.click());
   expect(update).toHaveBeenNthCalledWith(2, PRJ, { mediaPaused: false });
+  expect(activityPill()!.textContent).toBe("Transcribing…");
 });
 
 it("omits Pause from the More menu until media processing is working or paused", async () => {
@@ -282,28 +294,44 @@ it("omits Pause from the More menu until media processing is working or paused",
   expect(extraMenuRows().map(item => item.textContent)).toEqual(["Pause media processing"]);
 });
 
-it("shows caching progress line and transcription status on the Media button", async () => {
+it("shows caching and transcription in the activity pill and card without stray dots at 0% or averaged counts", async () => {
+  // Starting at 0% shows a spinning arc and Preparing… rather than a stray dot or 0% label.
+  vi.mocked(api.sourceCaches).mockResolvedValue({ caches: [{ mediaId: "cam", state: "caching", initial: true, progress: 0 }] });
+  const startingTx = { ...transcription("cam", "running"), progress: { stage: "transcribing" as const, fraction: 0 } };
+  await show([video("cam", { name: "Screen.mp4", transcriptId: undefined })], [startingTx]);
+  expect(activityPill()!.textContent).toBe("Preparing…");
+  expect(activityPill()!.querySelector(".activity-ring.is-spinning")).not.toBeNull();
+  const startingCard = await openActivity();
+  expect([...startingCard.querySelectorAll<HTMLElement>(".activity-bar > span")].map(el => [el.style.width, el.style.opacity]))
+    .toEqual([["0%", "0"], ["0%", "0"]]);
+  await act(async () => { activityPill()!.click(); });
+
+  // Two active jobs with progress show "2 running" (no averaged %) and list each job's real bar in the card.
   vi.mocked(api.sourceCaches).mockResolvedValue({ caches: [{ mediaId: "cam", state: "caching", initial: true, progress: 0.03 }] });
   const running = { ...transcription("cam", "running"), progress: { stage: "transcribing" as const, fraction: 0.45 } };
-  const cachingBtn = await show([video("cam", { name: "Screen 2026-11-19.mp4", transcriptId: undefined })], [running]);
-  expect([...cachingBtn.querySelectorAll<HTMLElement>(".progress-line > span")].map(el => el.style.width)).toEqual(["3%", "45%"]);
-  expect(cachingBtn.title).toBe("Media · Caching 3%. Transcribing 45%");
-  expect(cachingBtn.getAttribute("aria-description")).toBe("Caching 3%. Transcription in progress");
+  const cachingBtn = await show([video("cam", { name: "Screen.mp4", transcriptId: undefined })], [running]);
+  await act(async () => useProjectStore.setState(s => ({ current: { ...s.current!, sourcePreviewRevisions: { cam: 1 } } })));
+  await act(async () => {});
+  expect(cachingBtn.textContent).toBe("");
+  expect(activityPill()!.textContent).toBe("2 running");
+  const card = await openActivity();
+  expect([...card.querySelectorAll<HTMLElement>(".activity-bar > span")].map(el => el.style.width)).toEqual(["3%", "45%"]);
+  expect(activityPill()!.getAttribute("aria-description")).toBe("Caching 3%. Transcribing 45%");
+  await act(async () => { activityPill()!.click(); });
 
-  // Queued transcription alone shows Queued on hover.
+  // Queued transcription alone shows Queued.
   vi.mocked(api.sourceCaches).mockResolvedValue({ caches: [] });
   const queued = { ...transcription("clip", "queued"), progress: { stage: "queued" as const, fraction: 0 } };
-  const queuedBtn = await show([video("clip", { transcriptId: undefined })], [queued]);
-  expect(queuedBtn.title).toBe("Media · Queued");
-  expect(queuedBtn.querySelector(".media-activities")).toBeNull();
+  await show([video("clip", { transcriptId: undefined })], [queued]);
+  expect(activityPill()!.textContent).toBe("Queued");
 
-  // Background transcription has no edit to display its progress.
+  // Single background transcription names the job and percentage directly in the pill.
   const mic = { ...video("mic", { transcriptId: undefined }), kind: "audio" as const };
   const micRunning = { ...transcription(mic.id, "running"), progress: { stage: "transcribing" as const, fraction: 0.62 } };
-  const micBtn = await show([mic], [micRunning]);
-  expect(micBtn.title).toBe("Media · Transcribing 62%");
-  expect(micBtn.textContent).toBe("Transcribing62%");
-  expect(micBtn.querySelector<HTMLElement>(".progress-line > span")?.style.width).toBe("62%");
+  await show([mic], [micRunning]);
+  expect(activityPill()!.textContent).toBe("Transcribing62%");
+  const micCard = await openActivity();
+  expect(micCard.querySelector<HTMLElement>(".activity-bar > span")?.style.width).toBe("62%");
 });
 
 it("says what transcription is waiting for until it resumes, even with another file queued", async () => {
@@ -311,13 +339,12 @@ it("says what transcription is waiting for until it resumes, even with another f
   const other = video("other", { transcriptId: undefined });
   const queued = { ...transcription("other", "queued"), progress: { stage: "queued" as const, fraction: 0 } };
   const blocked = { ...transcription("cam", "running"), progress: { stage: "aligning" as const, fraction: 0.45, blockedBy: "memory" as const } };
-  const button = await show([cam, other], [blocked, queued]);
-  expect(button.title).toBe("Media · Waiting for memory");
-  expect(button.querySelector(".media-activities")).toBeNull();
-  expect(button.getAttribute("aria-description")).toBe("Waiting for memory");
+  await show([cam, other], [blocked, queued]);
+  expect(activityPill()!.textContent).toBe("Waiting");
+  expect(activityPill()!.getAttribute("aria-description")).toBe("Waiting for memory");
   const running = { ...blocked, progress: { ...blocked.progress, blockedBy: undefined } };
-  const resumed = await show([cam], [running]);
-  expect(resumed.title).toBe("Media · Transcribing 45%");
+  await show([cam], [running]);
+  expect(activityPill()!.textContent).toBe("Transcribing45%");
 });
 
 it("reads the caches once at a time, and once more for a change that came meanwhile", async () => {
@@ -348,32 +375,46 @@ it("reads the caches once at a time, and once more for a change that came meanwh
 const incoming: FileSend = { id: "in", projectId: PRJ, destination: "here", source: "studio", state: "sending",
   name: "interview.mov", file: 1, files: 2, sent: 170, total: 1000, rate: 1 };
 
-it("shows the whole incoming batch beside an export, opens Media and collapses as each finishes", async () => {
+it("shows the incoming batch alongside an export and caching without capping at two, and links to Media and Export", async () => {
   vi.spyOn(linkedDevices, "cachedComputer").mockReturnValue({ name: "Studio" });
   const sends = vi.spyOn(linkedDevices, "useFileSends").mockReturnValue([
     { ...incoming, projectId: "other", sent: 10 }, { ...incoming, source: undefined, destination: "studio", sent: 40 }, incoming,
   ]);
   const open = vi.fn();
-  const btn = await show([], [], open);
-  expect(btn.textContent).toBe("Receiving17%");
-  expect(btn.title).toContain("Receiving file 1 of 2 from Studio · 17%");
-  expect(btn.title).toContain("About 14 min left");
+  const openExport = vi.fn();
+  const btn = await show([], [], open, false, 0, undefined, vi.fn(), openExport);
+  expect(btn.textContent).toBe("");
+  expect(activityPill()!.textContent).toBe("Receiving17%");
+  expect(activityPill()!.getAttribute("aria-description")).toContain("Receiving file 1 of 2 from Studio · 17%");
+  expect(activityPill()!.getAttribute("aria-description")).toContain("About 14 min left");
+  vi.mocked(api.sourceCaches).mockResolvedValue({ caches: [{ mediaId: "cam", state: "caching", initial: true, progress: 0.6 }] });
+  await act(async () => useProjectStore.setState(s => ({ current: { ...s.current!, media: [video("cam")] } })));
   await act(async () => useExports.setState({ jobs: { [PRJ]: {
     file: { name: "Interview.mp4", format: "mp4", video: { kind: "full", quality: "delivery" } },
     context: fullRenderContext(project), version: project.head!, phase: "rendering", progress: .42, cancel: vi.fn(),
   } } }));
-  expect(btn.textContent).toBe("Receiving17%Exporting42%");
-  expect([...btn.querySelectorAll<HTMLElement>(".progress-line > span")].map(el => el.style.width)).toEqual(["17%", "42%"]);
-  expect(btn.getAttribute("aria-description")).toContain("Exporting 42%");
+  await act(async () => {});
+  expect(activityPill()!.textContent).toBe("3 running");
+  const card = await openActivity();
+  expect([...card.querySelectorAll<HTMLElement>(".activity-bar > span")].map(el => el.style.width)).toEqual(["17%", "42%", "60%"]);
+  expect(card.textContent).toContain("Interview.mp4");
+  expect(activityPill()!.getAttribute("aria-description")).toContain("Exporting 42%");
+  await act(async () => card.querySelector<HTMLButtonElement>(".activity-row-link")!.click());
+  expect(openExport).toHaveBeenCalledOnce();
   await act(async () => btn.click());
   expect(open).toHaveBeenCalledOnce();
   sends.mockReturnValue([]);
-  await act(async () => useProjectStore.setState(s => ({ current: { ...s.current!, media: [] } })));
-  expect(btn.textContent).toBe("Exporting42%");
+  vi.mocked(api.sourceCaches).mockResolvedValue({ caches: [{ mediaId: "cam", state: "ready" }] });
+  await act(async () => useProjectStore.setState(s => ({ current: { ...s.current!, media: [], sourcePreviewRevisions: { cam: 1 } } })));
+  await act(async () => {});
+  expect(activityPill()!.textContent).toBe("Exporting42%");
+  const exportCard = await openActivity();
+  expect(exportCard.querySelector(".activity-foot-btn.is-link")?.textContent).toBe("Open Export");
+  await act(async () => exportCard.querySelector<HTMLButtonElement>(".activity-foot-btn.is-link")!.click());
+  expect(openExport).toHaveBeenCalledTimes(2);
   await act(async () => useExports.setState({ jobs: {} }));
-  expect(btn.textContent).toBe("");
+  expect(activityPill()).toBeNull();
   expect(btn.title).toBe("Media");
-  expect(btn.querySelector(".progress-line")).toBeNull();
 });
 
 it("keeps a linked project's sending progress separate from paused caches, waits and failures", async () => {
@@ -381,20 +422,20 @@ it("keeps a linked project's sending progress separate from paused caches, waits
   const outgoing = { ...incoming, source: undefined, destination: "studio", sent: 350 };
   const sends = vi.spyOn(linkedDevices, "useFileSends").mockReturnValue([incoming, outgoing]);
   const btn = await show([], [], vi.fn(), true);
-  expect(btn.textContent).toBe("Sending35%");
+  expect(activityPill()!.textContent).toBe("Sending35%");
   for (const [state, label] of [["paused", "Paused"], ["waiting", "Waiting"]] as const) {
     sends.mockReturnValue([{ ...outgoing, state }]);
     await show([]);
-    expect(btn.textContent).toBe(label + "35%");
-    expect(btn.querySelector(".progress-line")).toBeNull();
+    expect(activityPill()!.textContent).toBe(label);
+    expect(activityPill()!.querySelector(".activity-ring.is-spinning")).toBeNull();
   }
   sends.mockReturnValue([{ ...outgoing, sent: 1000 }]);
   await show([]);
-  expect(btn.textContent).toBe("Saving");
-  expect(btn.querySelector(".progress-line.is-unknown")).not.toBeNull();
+  expect(activityPill()!.textContent).toBe("Saving…");
+  expect(activityPill()!.querySelector(".activity-ring.is-spinning")).not.toBeNull();
   sends.mockReturnValue([{ ...outgoing, state: "failed" }]);
   await show([]);
-  expect(btn.textContent).toBe("");
+  expect(activityPill()).toBeNull();
   expect(marked(btn)).toBe(true);
   expect(btn.title).toContain("Transfer failed");
 });
@@ -406,29 +447,27 @@ it("shows a new video's caching progress and goes quiet when it finishes, even w
   await act(async () => useProjectStore.setState(s => ({ current: { ...s.current!, renders: [
     render, { ...render, id: "preview", kind: "preview" }, { ...render, id: "section", kind: "playback" },
   ] } })));
-  expect(btn.textContent).toBe("Caching42%");
-  expect(btn.getAttribute("aria-description")).toBe("Caching 42%");
+  expect(activityPill()!.textContent).toBe("Caching42%");
+  expect(activityPill()!.getAttribute("aria-description")).toBe("Caching 42%");
   vi.mocked(api.sourceCaches).mockResolvedValue({ caches: [{ mediaId: "cam", state: "ready" }] });
   await act(async () => useProjectStore.setState(s => ({ current: { ...s.current!, sourcePreviewRevisions: { cam: 1 } } })));
-  expect(btn.textContent).toBe("");
-  expect(btn.querySelector(".progress-line")).toBeNull();
-  expect(btn.getAttribute("aria-description")).toBeNull();
+  await act(async () => {});
+  expect(activityPill()).toBeNull();
   expect(btn.title).toBe("Media");
 });
 
 it("shows rebuilds alongside imports and keeps progress visible until both finish", async () => {
   const existing = [{ mediaId: "old", state: "caching" as const, progress: .8 }, { mediaId: "ready", state: "ready" as const }];
   vi.mocked(api.sourceCaches).mockResolvedValue({ caches: existing });
-  const btn = await show([video("old"), video("ready")]);
-  expect(btn.title).toBe("Media · Caching 80%");
-  expect(btn.querySelector(".progress-line")).not.toBeNull();
+  await show([video("old"), video("ready")]);
+  expect(activityPill()!.textContent).toBe("Caching80%");
   expect(extraMenuRows().map(row => row.textContent)).toContain("Pause media processing");
 
   vi.mocked(api.sourceCaches).mockResolvedValue({ caches: [...existing, { mediaId: "new", state: "caching", initial: true, progress: .25 }] });
   await show([video("old"), video("ready"), video("new")]);
-  expect(btn.title).toBe("Media · Caching 52%");
+  expect(activityPill()!.textContent).toBe("Caching52%");
   vi.mocked(api.sourceCaches).mockResolvedValue({ caches: [...existing, { mediaId: "new", state: "ready" }] });
   await act(async () => useProjectStore.setState(s => ({ current: { ...s.current!, sourcePreviewRevisions: { new: 1 } } })));
-  expect(btn.title).toBe("Media · Caching 90%");
-  expect(btn.querySelector(".progress-line")).not.toBeNull();
+  await act(async () => {});
+  expect(activityPill()!.textContent).toBe("Caching90%");
 });

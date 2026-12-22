@@ -81,7 +81,7 @@
     animation: scarlet-sync-spin 1.2s linear infinite;
   }
 }
-/* Allow for both warnings, a pending update and the Mac window buttons at 70% zoom. */
+/* Allow for both warnings, background activity, a pending update and the Mac window buttons at 70% zoom. */
 @container workspace-header (width < 285px) {
   [data-workspace] .simple-tools:has(.header-notice) {
     --tool-width: min(32px, (100cqi - 40px) / 5);
@@ -91,22 +91,23 @@
     gap: 0;
   }
   [data-workspace] .simple-tools:has(.header-notice):has(> :nth-child(7)) { --tool-width: min(32px, (100cqi - 32px) / 7); }
-  [data-workspace] .simple-tools:has(.header-notice) :is(.simple-more, .update-trigger, .simple-model, .simple-media:not(.is-busy)),
+  [data-workspace] .simple-tools:has(.header-notice):has(> :nth-child(8)) { --tool-width: min(32px, (100cqi - 32px) / 8); }
+  [data-workspace] .simple-tools:has(.header-notice) :is(.simple-more, .update-trigger, .simple-model, .simple-media),
   [data-workspace] .simple-tools:has(.header-notice) > div > .btn-icon {
     width: var(--tool-width);
     min-width: var(--tool-width);
     padding-inline: 0;
     justify-content: center;
   }
-  [data-workspace] .simple-tools:has(.header-notice) > div:has(> .simple-model),
-  [data-workspace] .simple-tools:has(.header-notice) > .simple-media.is-busy { min-width: var(--tool-width); }
-}
-@container media-activities (width < 43px) {
-  .media-activity > svg, .media-activity:not(:only-child) > svg { display: none; }
-}
-@container media-activities (width < 30px) {
-  .media-activity-percent { display: none; }
-  .simple-media .media-activity .progress-line { inset: auto 0 -10px calc(-14px - var(--media-gap)); }
+  [data-workspace] .simple-tools:has(.header-notice) .activity-trigger {
+    width: min(26px, var(--tool-width));
+    min-width: min(26px, var(--tool-width));
+    margin-right: 0;
+    padding: 0;
+    justify-content: center;
+  }
+  [data-workspace] .simple-tools:has(.header-notice) .activity-trigger::after { display: none; }
+  [data-workspace] .simple-tools:has(.header-notice) > div:has(> .simple-model) { min-width: var(--tool-width); }
 }
 
 /* All rows retain their second line, including live work, while the active edit alone gets an amber edge. */

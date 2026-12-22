@@ -7,8 +7,7 @@ import { isRunningTranscriptionTask, mediaProblems, mediaWarningLabel, transcrip
 import { useProjectStore } from "../../stores/project";
 import { useExportStatus } from "../review/ExportMenuItem";
 import { MenuItem } from "../shell/WorkspaceNavigation";
-import { Icon, type IconName } from "../ui/primitives";
-import { ProgressLine } from "../ui/ProgressLine";
+import { Icon } from "../ui/primitives";
 import { cachePercent, useSourceCaches, useSourceCachesValue } from "./sourceCaches";
 import { sendStatus } from "./SendProgress";
 import { useProjectTransfers } from "./useProjectTransfers";
@@ -28,6 +27,11 @@ export function useMediaWarning(importProblem?: string): string | undefined {
     [tasks, media, paused, importProblem]);
 }
 
+function mediaBatchDetail(items: ReadonlyArray<{ name: string }>, noun: string): string | undefined {
+  if (items.length === 1) return items[0]!.name;
+  return items.length > 1 ? plural(items.length, noun) : undefined;
+}
+
 /** Media shows the current batch of playback copies, weighted by duration. */
 export function useVideoCaching() {
   const media = useProjectStore(s => s.current?.media) ?? [];
@@ -36,14 +40,23 @@ export function useVideoCaching() {
   const listed = media.flatMap(m => {
     const cache = caches.get(m.id);
     return m.kind === "video" && cache && (cache.state === "caching" || cache.queued || cache.finishedInBatch)
-      ? [{ seconds: m.duration ?? 0, cache }] : [];
+      ? [{ name: m.name, seconds: m.duration ?? 0, cache }] : [];
   });
+  const pending = listed.filter(v => v.cache.state === "caching" || v.cache.queued);
   const active = !paused && listed.some(v => v.cache.state === "caching");
+  const queued = !paused && !active && listed.some(v => v.cache.queued);
   const measured = listed.some(({ cache }) => cache.state === "ready" || (cache.state === "caching" && cache.progress != null));
   const progress = active && measured ? cachedShare(listed) : undefined;
   const percent = progress != null ? cachePercent({ progress }) : undefined;
   return {
-    paused, active, progress, percent,
+    paused,
+    active,
+    queued,
+    hasPending: pending.length > 0,
+    progress,
+    percent,
+    detail: mediaBatchDetail(listed, "video"),
+    pendingDetail: mediaBatchDetail(pending, "video"),
     label: !active ? undefined : percent ? `Caching ${percent}` : "Caching",
   };
 }
@@ -56,124 +69,287 @@ export function useVideoCachingActive(): boolean {
   return !paused && caching;
 }
 
-export function useTranscriptionStatus(): { active: boolean; queued: boolean; hold?: string; progress?: number; percent?: string } {
+export function useTranscriptionStatus(): {
+  active: boolean;
+  queued: boolean;
+  hold?: string;
+  progress?: number;
+  percent?: string;
+  detail?: string;
+} {
   const tasks = useProjectStore(s => s.current?.tasks);
   const media = useProjectStore(s => s.current?.media);
   return useMemo(() => {
     const running = (tasks ?? []).filter(isRunningTranscriptionTask);
     if (!running.length) return { active: false, queued: false };
+    const mediaById = new Map((media ?? []).map(m => [m.id, m]));
+    const activeTasks = running.filter(t => t.progress && t.progress.stage !== "queued");
+    const named = activeTasks.length ? activeTasks : running;
+    const detail = named.length === 1
+      ? (named[0]!.context.mediaId ? mediaById.get(named[0]!.context.mediaId)?.name : undefined)
+      : plural(running.length, "file");
     const held = running.find(t => t.progress?.blockedBy);
     if (held && running.every(t => t.progress?.blockedBy || t.progress?.stage === "queued" || t.state === "queued")) {
-      return { active: true, queued: false, hold: transcriptionHold(held.progress) };
+      return { active: true, queued: false, hold: transcriptionHold(held.progress), detail };
     }
-    if (running.every(t => t.state === "queued" || t.progress?.stage === "queued")) return { active: true, queued: true };
-    if (!running.some(t => t.progress && t.progress.stage !== "queued")) return { active: true, queued: false };
-    const durations = new Map((media ?? []).map(m => [m.id, m.duration || 1]));
+    if (running.every(t => t.state === "queued" || t.progress?.stage === "queued")) return { active: true, queued: true, detail };
+    if (!activeTasks.length) return { active: true, queued: false, detail };
     let total = 0;
     let done = 0;
     for (const task of running) {
-      const weight = (task.context.mediaId && durations.get(task.context.mediaId)) || 1;
+      const weight = (task.context.mediaId && mediaById.get(task.context.mediaId)?.duration) || 1;
       total += weight;
       const fraction = task.progress && task.progress.stage !== "queued" ? task.progress.fraction : 0;
       done += weight * fraction;
     }
     const progress = total > 0 ? Math.min(1, done / total) : undefined;
     const percent = progress != null ? transcriptionProgressLabel({ stage: "transcribing", fraction: progress }) : undefined;
-    return { active: true, queued: false, progress, percent };
+    return { active: true, queued: false, progress, percent, detail };
   }, [tasks, media]);
 }
 
-interface MediaActivity {
-  icon: IconName;
+export type ActivityState = "running" | "queued" | "held" | "paused";
+
+export interface BackgroundActivityItem {
+  id: string;
+  kind: "transfer" | "export" | "caching" | "transcribing" | "importing";
   label: string;
-  percent?: string;
+  detail?: string;
+  tooltip?: string;
+  statusText: string;
   progress?: number;
-  held?: boolean;
+  state: ActivityState;
+  pillLabel: string;
+  pillPercent?: string;
+  target: "media" | "export";
 }
 
-function transferActivity(send: FileSend) {
+function hasVisiblePercent(progress: number | undefined, percent: string | undefined): percent is string {
+  return progress != null && progress > 0 && percent != null && percent !== "0%";
+}
+
+function transferActivity(send: FileSend): BackgroundActivityItem {
   const computer = cachedComputer(send.source ?? send.destination).name;
   const { phase, barValue, statusParts } = sendStatus(send, computer);
   const verb = send.source ? "Receiving" : "Sending";
-  const label = send.state === "paused" ? "Paused"
+  const file = send.files > 1 ? `file ${send.file} of ${send.files}` : send.name;
+  const tooltip = [`${verb} ${file} ${send.source ? "from" : "to"} ${computer}`, ...statusParts].join(" · ");
+  const detail = send.files > 1 ? `${send.file} of ${send.files} · ${computer}` : computer;
+  const progress = send.total > 0 && barValue != null ? Math.min(barValue, .99) : undefined;
+  const percent = progress == null ? undefined : pct(progress);
+  const moving = hasVisiblePercent(progress, percent);
+  const state: ActivityState = send.state === "paused" ? "paused"
+    : send.state === "waiting" || phase === "stalled" ? "held" : "running";
+  const pillLabel = send.state === "paused" ? "Paused"
     : send.state === "waiting" || phase === "stalled" ? "Waiting"
     : phase === "checking" ? "Checking"
     : phase === "connecting" ? "Connecting"
     : phase === "finishing" ? "Saving"
     : phase === "downloading" ? "Downloading" : verb;
-  const progress = send.total > 0 && barValue != null ? Math.min(barValue, .99) : undefined;
-  const file = send.files > 1 ? `file ${send.file} of ${send.files}` : send.name;
-  const detail = [`${verb} ${file} ${send.source ? "from" : "to"} ${computer}`, ...statusParts].join(" · ");
-  const icon: IconName = send.state === "paused" ? "pause" : send.state === "waiting" || phase === "stalled" ? "clock"
-    : send.source ? "down" : "upload";
-  return { label, icon, progress, percent: progress == null ? undefined : pct(progress), detail,
-    held: send.state !== "sending" || phase === "stalled" };
+  const statusText = state === "paused" ? (percent ? `Paused · ${percent}` : "Paused")
+    : state === "held" ? (percent ? `Waiting · ${percent}` : "Waiting")
+    : moving ? percent
+    : phase === "checking" ? "Checking…"
+    : phase === "connecting" ? "Connecting…"
+    : phase === "finishing" ? "Saving…"
+    : phase === "downloading" ? "Downloading…"
+    : percent ?? "Starting…";
+  return {
+    id: `transfer:${send.id}`,
+    kind: "transfer",
+    label: verb,
+    detail,
+    tooltip,
+    statusText,
+    progress,
+    state,
+    pillLabel,
+    pillPercent: state === "running" && moving ? percent : undefined,
+    target: "media",
+  };
 }
 
-/** Shared summary for the header's Media button: active work, progress, and anything needing the editor. */
-export function useMediaSummary(importing: number, importProblem?: string) {
+/** All active, queued, held and paused background jobs shown in the header's activity pill. */
+export function useBackgroundActivity(importing: number): {
+  items: BackgroundActivityItem[];
+  description?: string;
+} {
   const { sends } = useProjectTransfers();
-  const send = sends.find(s => s.state === "sending") ?? sends.find(s => s.state !== "failed");
-  const transfer = send && transferActivity(send);
   const job = useExportStatus();
-  const warning = useMediaWarning(importProblem) ?? (sends.some(s => s.state === "failed") ? "Transfer failed" : undefined);
   const caching = useVideoCaching();
   const transcribing = useTranscriptionStatus();
-  const adding = importing > 0 ? `Adding ${plural(importing, "file")}` : undefined;
-  const showTranscription = !caching.paused && transcribing.active;
-  const transcription = showTranscription ? transcribing.hold ?? "Transcription in progress" : undefined;
-  const transcriptionValue = !showTranscription ? undefined
-    : transcribing.hold ? transcribing.hold
-    : transcribing.queued ? "Queued"
-    : transcribing.percent ? `Transcribing ${transcribing.percent}` : "Transcribing";
-  const activities: MediaActivity[] = [];
-  if (transfer) activities.push(transfer);
-  if (job.running) activities.push({ label: "Exporting", icon: "export", progress: job.progress,
-    percent: job.progress == null ? undefined : pct(job.progress) });
-  if (caching.active) activities.push({ label: "Caching", icon: "stack", percent: caching.percent, progress: caching.progress });
-  if (showTranscription && !transcribing.queued && !transcribing.hold) {
-    activities.push({ label: "Transcribing", icon: "captions", progress: transcribing.progress, percent: transcribing.percent });
+
+  const activeSends = sends.filter(s => s.state !== "failed");
+  activeSends.sort((a, b) => Number(b.state === "sending") - Number(a.state === "sending"));
+  const hasTransfer = activeSends.length > 0;
+
+  const items: BackgroundActivityItem[] = activeSends.map(transferActivity);
+
+  if (job.running) {
+    const percent = job.progress == null ? undefined : pct(job.progress);
+    const moving = hasVisiblePercent(job.progress, percent);
+    const phaseLabel = job.phase === "saving" ? "Saving" : job.phase === "finishing" ? "Finishing" : "Exporting";
+    items.push({
+      id: "export",
+      kind: "export",
+      label: "Exporting",
+      detail: job.fileName,
+      tooltip: job.description,
+      statusText: moving ? percent : `${phaseLabel === "Exporting" ? "Starting" : phaseLabel}…`,
+      progress: job.progress,
+      state: "running",
+      pillLabel: moving ? "Exporting" : phaseLabel,
+      pillPercent: moving ? percent : undefined,
+      target: "export",
+    });
   }
-  if (!transfer && adding && !caching.paused) activities.push({ label: adding, icon: "plus" });
-  const details = [warning, transfer?.detail, job.running ? job.description : undefined];
-  const description = [
-    ...details,
-    caching.paused ? "Media processing is paused" : undefined,
-    !caching.paused ? adding : undefined,
-    caching.label,
-    transcription,
-  ].filter(Boolean).join(". ") || undefined;
-  const hoverParts = [
-    ...details,
-    caching.paused ? "Paused" : undefined,
-    !caching.paused ? adding : undefined,
-    caching.label,
-    transcriptionValue,
-  ].filter(Boolean) as string[];
-  const title = hoverParts.length ? `Media · ${hoverParts.join(". ")}` : "Media";
-  return { warning, description, title, activities: activities.slice(0, 2) };
+
+  if (caching.active) {
+    const moving = hasVisiblePercent(caching.progress, caching.percent);
+    items.push({
+      id: "caching",
+      kind: "caching",
+      label: "Caching",
+      detail: caching.detail,
+      statusText: caching.percent ?? "Starting…",
+      progress: caching.progress,
+      state: "running",
+      pillLabel: moving ? "Caching" : "Preparing",
+      pillPercent: moving ? caching.percent : undefined,
+      target: "media",
+    });
+  } else if (caching.queued) {
+    items.push({
+      id: "caching",
+      kind: "caching",
+      label: "Caching",
+      detail: caching.pendingDetail ?? caching.detail,
+      statusText: "Queued",
+      state: "queued",
+      pillLabel: "Caching",
+      target: "media",
+    });
+  }
+
+  if (!caching.paused && transcribing.active) {
+    if (transcribing.hold) {
+      items.push({
+        id: "transcribing",
+        kind: "transcribing",
+        label: "Transcribing",
+        detail: transcribing.detail,
+        statusText: transcribing.hold,
+        state: "held",
+        pillLabel: "Waiting",
+        target: "media",
+      });
+    } else if (transcribing.queued) {
+      items.push({
+        id: "transcribing",
+        kind: "transcribing",
+        label: "Transcribing",
+        detail: transcribing.detail,
+        statusText: "Queued",
+        state: "queued",
+        pillLabel: "Transcribing",
+        target: "media",
+      });
+    } else {
+      const moving = hasVisiblePercent(transcribing.progress, transcribing.percent);
+      items.push({
+        id: "transcribing",
+        kind: "transcribing",
+        label: "Transcribing",
+        detail: transcribing.detail,
+        statusText: transcribing.percent ?? "Starting…",
+        progress: transcribing.progress,
+        state: "running",
+        pillLabel: "Transcribing",
+        pillPercent: moving ? transcribing.percent : undefined,
+        target: "media",
+      });
+    }
+  }
+
+  if (!hasTransfer && importing > 0 && !caching.paused) {
+    const label = `Adding ${plural(importing, "file")}`;
+    items.push({
+      id: "importing",
+      kind: "importing",
+      label,
+      statusText: "Starting…",
+      state: "running",
+      pillLabel: label,
+      target: "media",
+    });
+  }
+
+  if (caching.paused) {
+    if (caching.hasPending) {
+      items.push({
+        id: "caching-paused",
+        kind: "caching",
+        label: "Caching",
+        detail: caching.pendingDetail,
+        statusText: "Paused",
+        state: "paused",
+        pillLabel: "Paused",
+        target: "media",
+      });
+    }
+    if (transcribing.active) {
+      items.push({
+        id: "transcribing-paused",
+        kind: "transcribing",
+        label: "Transcribing",
+        detail: transcribing.detail,
+        statusText: "Paused",
+        state: "paused",
+        pillLabel: "Paused",
+        target: "media",
+      });
+    }
+    if (!hasTransfer && importing > 0) {
+      items.push({
+        id: "importing-paused",
+        kind: "importing",
+        label: `Adding ${plural(importing, "file")}`,
+        statusText: "Paused",
+        state: "paused",
+        pillLabel: "Paused",
+        target: "media",
+      });
+    }
+  }
+
+  const description = items.length ? items.map(item => {
+    if (item.kind === "transfer" && item.tooltip) return item.tooltip;
+    if (item.kind === "export" && item.tooltip) return item.tooltip;
+    if (item.kind === "transcribing" && item.state === "held") return item.statusText;
+    if (item.kind === "importing" && item.state === "running") return item.label;
+    return `${item.label} ${item.statusText}`.trim();
+  }).join(". ") : undefined;
+
+  return { items, description };
 }
 
 /**
- * Media stays one button as work starts and finishes. Progress ticks stay local to the header.
+ * Media stays a compact icon button in the header and carries the amber mark when a file or transfer needs attention.
+ * Active job progress lives in the header's BackgroundActivityButton so the icon row stays anchored in place.
  */
-export function MediaButton({ importing, importProblem, onOpen }: {
-  importing: number;
+export function MediaButton({ importProblem, onOpen }: {
   importProblem?: string;
   onOpen(): void;
 }) {
-  const { warning, description, title, activities } = useMediaSummary(importing, importProblem);
-  return <button type="button" data-media-toggle="" className={`btn-icon simple-media${activities.length ? " is-busy" : ""}${warning ? " needs-you" : ""}`}
+  const { sends } = useProjectTransfers();
+  const paused = useProjectStore(s => !!s.current?.project.mediaPaused);
+  const warning = useMediaWarning(importProblem) ?? (sends.some(s => s.state === "failed") ? "Transfer failed" : undefined);
+  const description = [warning, paused ? "Media processing is paused" : undefined].filter(Boolean).join(". ") || undefined;
+  const hoverParts = [warning, paused ? "Paused" : undefined].filter(Boolean);
+  const title = hoverParts.length ? `Media · ${hoverParts.join(". ")}` : "Media";
+  return <button type="button" data-media-toggle="" className={`btn-icon simple-media${warning ? " needs-you" : ""}`}
     aria-label="Media" aria-haspopup="dialog" aria-description={description} title={title} onClick={e => { blurOnPointerClick(e); onOpen(); }}>
-    <Icon name="film" size={14} />
-    {activities.length > 0 && <span className="media-activities" aria-hidden="true">
-      {activities.map(({ label, icon, percent, progress, held }) => <span className="media-activity" key={label}>
-        <Icon name={icon} size={12} />
-        <span className="media-activity-label">{label}</span>
-        {percent && <span className="media-activity-percent">{percent}</span>}
-        {!held && <ProgressLine progress={progress} />}
-      </span>)}
-    </span>}
+    <Icon name="film" size={16} />
   </button>;
 }
 
