@@ -173,13 +173,12 @@ export function skillSyncWarnings(devices: LinkedDevicesView | null, skills: Rea
   return { rows, general };
 }
 
-/** A saved choice may reach the card before the corresponding device status. Confirm only the visible choices. */
-export function describeModelSync(sync: TaskModelSyncView | undefined, revision: string | undefined, failed: boolean): SyncDisplay | null {
+/** Stay quiet while healthy, syncing, or when linked computers are merely offline. Surface only sync problems. */
+export function describeModelSync(sync: TaskModelSyncView | undefined, failed: boolean): SyncDisplay | null {
   if (!sync?.peers.length) return null;
   const { peers } = sync;
   const unsupported = peers.filter(p => p.state === "unsupported");
   const behind = peers.filter(p => p.state === "out_of_sync");
-  const offline = peers.filter(p => p.state === "offline");
   if (failed) return {
     state: "out_of_sync", tone: "warn", label: "Couldn’t check sync", title: "Couldn’t check task models on linked computers.",
   };
@@ -191,14 +190,5 @@ export function describeModelSync(sync: TaskModelSyncView | undefined, revision:
     state: "out_of_sync", tone: "warn", label: "Task models out of sync",
     title: `Couldn’t sync with ${peerListNames(behind)}. Scarlet will try again.`,
   };
-  if (offline.length) return {
-    state: "offline", tone: "neutral", label: `${offline.length} offline · Syncs on reconnect`,
-    title: `Changes will sync when ${peerListNames(offline)} ${offline.length === 1 ? "is" : "are"} back online.`,
-  };
-  if (revision !== sync.revision || peers.some(p => p.state === "syncing")) return {
-    state: "syncing", tone: "busy", label: "Syncing with linked computers…", title: `Syncing task models with ${peerListNames(peers)}…`,
-  };
-  return {
-    state: "synced", tone: "neutral", label: "Synced with linked computers", title: `Task models match ${peerListNames(peers)}. Sign-ins stay on each computer.`,
-  };
+  return null;
 }

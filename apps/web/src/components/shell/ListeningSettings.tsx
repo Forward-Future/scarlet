@@ -2,7 +2,7 @@ import { chooseImageGenerator, chooseListener, chooseWatcher, hearingModels, ima
 import { AGENT_LABEL, onlineAgents, useHostsStore } from "../../stores/hosts";
 import { defaultEffortOf, modelChoices, type ModelChoice } from "../../stores/modelPicker";
 import { ModelSelectorPicker, type ModelPickerSpecialOption } from "../agent/ModelSelectorPicker";
-import { Icon, InlineError, type IconName } from "../ui/primitives";
+import { InlineError } from "../ui/primitives";
 import { ManageSignIn } from "./ModelSettings";
 import { useServerSetting } from "./useServerSetting";
 
@@ -10,7 +10,6 @@ interface HelperSpec {
   setting: "listening" | "watching" | "imageGeneration";
   headingId: string;
   selectId: string;
-  icon: IconName;
   title: string;
   selectLabel: string;
   allowOff?: boolean;
@@ -27,14 +26,13 @@ const HEARING_SPEC: HelperSpec = {
   setting: "listening",
   headingId: "hearing-heading",
   selectId: "hearing-model",
-  icon: "audio",
   title: "Hearing",
   selectLabel: "Hearing model",
   listModels: hearingModels,
   chooseModel: chooseListener,
   offLine: "Off: models that can’t hear read the transcript and a picture of the sound instead.",
   missingLine: name => `${name} isn’t available, so nothing hears for now. Sign in again or choose another model.`,
-  activeLine: "Listens for models that can’t hear",
+  activeLine: "Listens when your model can’t hear",
   loadingLine: "Looking for models that can hear…",
   noneLine: "Optional. Sign in to a model that hears audio so Scarlet can listen to your edit.",
 };
@@ -43,14 +41,13 @@ const VISION_SPEC: HelperSpec = {
   setting: "watching",
   headingId: "vision-heading",
   selectId: "vision-model",
-  icon: "film",
   title: "Vision",
   selectLabel: "Vision model",
   listModels: watchingModels,
   chooseModel: chooseWatcher,
   offLine: "Off: models that can’t watch video look at still frames and the transcript instead.",
   missingLine: name => `${name} isn’t signed in, so nothing watches video for now. Sign in again or choose another model.`,
-  activeLine: "Watches for models that can’t see video",
+  activeLine: "Watches when your model can’t see video",
   loadingLine: "Looking for models that watch video…",
   noneLine: "Optional. Sign in to a model that watches video so Scarlet can watch your edit.",
 };
@@ -59,7 +56,6 @@ const IMAGE_GENERATION_SPEC: HelperSpec = {
   setting: "imageGeneration",
   headingId: "image-generation-heading",
   selectId: "image-generation-model",
-  icon: "image",
   title: "Image generation",
   selectLabel: "Image generation helper",
   allowOff: true,
@@ -67,7 +63,7 @@ const IMAGE_GENERATION_SPEC: HelperSpec = {
   chooseModel: chooseImageGenerator,
   offLine: "Off: Scarlet only uses your footage, web captures, and drawn motion graphics.",
   missingLine: name => `Sign in to Gemini to use ${name}, or choose another option.`,
-  activeLine: "Makes pictures when an edit needs one",
+  activeLine: "Makes images when needed",
   loadingLine: "Looking for image-generation helpers…",
   noneLine: "Sign in to Gemini to generate images with Nano Banana.",
 };
@@ -146,10 +142,7 @@ function HelperModelRow({ spec, state }: { spec: HelperSpec; state: HelperState 
   return (
     <li className="task-model-row task-model-helper" data-helper={spec.setting} aria-labelledby={spec.headingId}>
       <div className="task-model-text">
-        <div className="task-model-helper-head">
-          <span className="task-model-helper-icon"><Icon name={spec.icon} size={14} /></span>
-          <span id={spec.headingId} className="task-model-helper-name">{spec.title}</span>
-        </div>
+        <span id={spec.headingId} className="task-model-helper-name">{spec.title}</span>
         <p className={`task-model-helper-status${missing ? " is-warn" : ""}`}>
           {value === "off" ? spec.offLine
             : missingRunner ? "The previous selection is unavailable. Choose an image generator."

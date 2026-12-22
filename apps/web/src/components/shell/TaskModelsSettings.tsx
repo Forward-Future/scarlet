@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
+import { createPortal } from "react-dom";
 import { newId } from "@scarlet/timeline";
-import { REVIEW_TASK_ID, TASK_MODELS_MAX, taskModelChoice, taskModelRevision, type ServerSettings, type TaskModelSyncView, type AgentHost, type AgentId, type TaskModelType } from "@scarlet/shared";
+import { REVIEW_TASK_ID, TASK_MODELS_MAX, taskModelChoice, type ServerSettings, type TaskModelSyncView, type AgentHost, type AgentId, type TaskModelType } from "@scarlet/shared";
 import { AGENT_LABEL, onlineAgents, useHostsStore, type OnlineAgent } from "../../stores/hosts";
 import { hiddenModelChoices, modelChoices, useModelPreferences, type ModelChoice } from "../../stores/modelPicker";
 import { describeModelSync } from "../../lib/librarySync";
@@ -9,6 +10,7 @@ import { ModelPickerFooter } from "../agent/ModelSelectorPicker";
 import { TaskModelPicker } from "../agent/TaskModelPicker";
 import { isComposing } from "../../lib/hotkeys";
 import { ConfirmDialog, Icon, InlineError } from "../ui/primitives";
+import { Dropdown, MenuItem } from "./Dropdown";
 import { MediaModelRows } from "./ListeningSettings";
 import { sameComputer } from "../../lib/computerApi";
 import { saveSettings } from "../../lib/settingsSaves";
@@ -22,13 +24,16 @@ export function taskModelName(hosts: readonly AgentHost[], by: { agent: string; 
 }
 
 /**
- * Which models handle specialized work (Settings → Models): built-in Hearing and Vision helpers for models that can't
- * hear audio or watch video, a built-in final review, plus editable editing tasks (Motion graphics, and any the editor adds) whose work the
- * main model hands off.
+ * Built-in specialized models (Hearing, Vision, Image generation, Review) and editable custom tasks
+ * (Motion graphics, and any the editor adds) whose work the main model hands off.
  */
-export function TaskModelsSettings({ sync, syncFailed = false }: {
+export function TaskModelsSettings({ sync, syncFailed = false, actions, statusTarget }: {
   sync?: TaskModelSyncView;
   syncFailed?: boolean;
+  /** Optional Models page heading slot for the Preset menu. Omit when rendering standalone. */
+  actions?: HTMLElement | null;
+  /** Optional Models page heading slot for sync warnings. Omit when rendering standalone. */
+  statusTarget?: HTMLElement | null;
 } = {}) {
   const { hosts, customOpenaiModels, customClaudeModels, customGeminiModels, status } = useHostsStore();
   const prefs = useModelPreferences();
@@ -40,6 +45,7 @@ export function TaskModelsSettings({ sync, syncFailed = false }: {
   const configurations = useServerSetting("taskModelConfigurations");
   const [committing, setCommitting] = useState(false);
   const [focusId, setFocusId] = useState<string>();
+  const [headActions, setHeadActions] = useState<HTMLDivElement | null>(null);
   // Delete asks first, as every press that deletes does.
   const [deleting, setDeleting] = useState<TaskModelType>();
   if (!value) return error ? <InlineError>{error}</InlineError> : null;
@@ -47,8 +53,6 @@ export function TaskModelsSettings({ sync, syncFailed = false }: {
   const choices = listening.value && watching.value && imageGeneration.value
     ? { listening: listening.value, watching: watching.value, imageGeneration: imageGeneration.value, taskModels: value }
     : undefined;
-  const revision = sync && !saving && choices && configurations.value !== null
-    ? taskModelRevision({ ...choices, taskModelConfigurations: configurations.value }) : undefined;
   const commit = async (edit: (current: ServerSettings) => Partial<ServerSettings>) => {
     const current = sameComputer();
     setCommitting(true);
@@ -61,8 +65,9 @@ export function TaskModelsSettings({ sync, syncFailed = false }: {
       setCommitting(false);
     }
   };
-  const display = describeModelSync(sync, revision, syncFailed);
+  const display = describeModelSync(sync, syncFailed);
   const syncLabel = display && <SyncStatusView display={display} />;
+  const syncNode = syncLabel && <span role="status" className="inline-flex">{syncLabel}</span>;
   const editable = value.filter(type => type.id !== REVIEW_TASK_ID);
   const review: TaskModelType = value.find(type => type.id === REVIEW_TASK_ID) ?? {
     id: REVIEW_TASK_ID, name: "Review", description: "", model: "same",
@@ -93,38 +98,41 @@ export function TaskModelsSettings({ sync, syncFailed = false }: {
     const saved = type.model !== "same" && status !== "loading" && !all.some(c => c.key === type.model) ? taskModelChoice(type) : undefined;
     return saved && { ...saved, name: taskModelName(hosts, saved) };
   };
+  const standaloneStatus = statusTarget === undefined && syncNode;
+  const standaloneActions = actions === undefined;
   return (
     <ModelPickerFooter.Provider value={syncLabel}>
+    {statusTarget ? createPortal(syncNode, statusTarget) : null}
     <section className="card task-models-card" aria-labelledby="task-models-heading">
-      <div className="task-models-head">
-        <div className="section-title-with-sync flex-wrap">
-          <h2 id="task-models-heading">Task models</h2>
-          {syncLabel && <span role="status" className="inline-flex">{syncLabel}</span>}
+      <h2 id="task-models-heading" className="sr-only">Task models</h2>
+      {(standaloneStatus || standaloneActions) && (
+        <div className="task-models-head">
+          {standaloneStatus}
+          {standaloneActions && <div ref={setHeadActions} className="task-models-head-actions" />}
         </div>
-        {choices && configurations.value !== null && <TaskModelConfigurations choices={choices} configurations={configurations.value ?? []}
-          linked={!!sync?.peers.length} busy={saving} commit={commit} />}
-        {configurations.error && <InlineError>{configurations.error}</InlineError>}
-      </div>
+      )}
+      {choices && configurations.value !== null && (
+        <TaskModelConfigurations
+          choices={choices}
+          configurations={configurations.value ?? []}
+          linked={!!sync?.peers.length}
+          busy={saving}
+          commit={commit}
+          actionsTarget={actions !== undefined ? actions : headActions}
+        />
+      )}
+      {configurations.error && <div className="mb-3"><InlineError>{configurations.error}</InlineError></div>}
 
       <div className="task-models-group" inert={committing}>
-        <h3 className="eyebrow task-models-group-head">Audio, video &amp; images</h3>
-        <ul className="task-models-list" aria-label="Audio, video and image models">
+        <div className="task-models-group-head">
+          <h3 className="eyebrow">Built-in</h3>
+        </div>
+        <ul className="task-models-list" aria-label="Built-in models">
           <MediaModelRows listening={listening} watching={watching} imageGeneration={imageGeneration} />
-        </ul>
-      </div>
-
-      <div className="task-models-group" inert={committing}>
-        <h3 className="eyebrow task-models-group-head">Editing tasks</h3>
-        <ul className="task-models-list" aria-label="Task models">
-          {editable.map(type => (
-            <TaskModelRow key={type.id} type={type} choices={choicesFor(type)} agents={agents} missing={missingFor(type)} focus={focusId === type.id}
-              onFocused={() => setFocusId(undefined)} onChange={patch => update(type.id, patch)}
-              onDelete={() => setDeleting(type)} />
-          ))}
           <li className="task-model-row task-model-helper" aria-labelledby="review-heading">
             <div className="task-model-text">
               <span id="review-heading" className="task-model-helper-name">Review</span>
-              <p className="task-model-helper-status">Checks the finished edit automatically</p>
+              <p className="task-model-helper-status">Checks finished edits automatically</p>
             </div>
             <div className="task-model-pick">
               <TaskModelPicker id="automatic-review-model" label="Model for Review" value={review.model}
@@ -137,10 +145,26 @@ export function TaskModelsSettings({ sync, syncFailed = false }: {
             </div>
           </li>
         </ul>
-        {editable.length < TASK_MODELS_MAX && (
-          <div className="task-models-add">
-            <button type="button" className="btn-quiet" onClick={add}><Icon name="plus" size={12} />Add task</button>
-          </div>
+      </div>
+
+      <div className="task-models-group task-models-group-custom" inert={committing}>
+        <div className="task-models-group-head">
+          <h3 className="eyebrow">Custom tasks</h3>
+          {editable.length < TASK_MODELS_MAX && (
+            <button type="button" className="btn-quiet task-models-add-btn" onClick={add}>
+              <Icon name="plus" size={12} />Add task
+            </button>
+          )}
+        </div>
+        <ul className="task-models-list" aria-label="Custom task models">
+          {editable.map(type => (
+            <TaskModelRow key={type.id} type={type} choices={choicesFor(type)} agents={agents} missing={missingFor(type)} focus={focusId === type.id}
+              onFocused={() => setFocusId(undefined)} onChange={patch => update(type.id, patch)}
+              onDelete={() => setDeleting(type)} />
+          ))}
+        </ul>
+        {editable.length === 0 && (
+          <p className="task-models-empty">Add a task to send specific work to another model.</p>
         )}
       </div>
 
@@ -167,6 +191,7 @@ function TaskModelRow({ type, choices, agents, missing, focus, onFocused, onChan
   // A linked edit can arrive while the editor is typing. Only untouched fields follow it immediately.
   const [draftName, setName] = useState<string>();
   const [draftDescription, setDescription] = useState<string>();
+  const [editingDescription, setEditingDescription] = useState(false);
   const name = draftName ?? type.name;
   const description = draftDescription ?? type.description;
   const nameField = useRef<HTMLInputElement>(null);
@@ -181,16 +206,19 @@ function TaskModelRow({ type, choices, agents, missing, focus, onFocused, onChan
   useLayoutEffect(() => {
     const el = descriptionField.current;
     if (!el) return;
+    if (!editingDescription) { el.style.height = ""; return; }
     const fit = () => {
       el.style.height = "0px";
-      el.style.height = el.scrollHeight > 0 ? `${el.scrollHeight}px` : "";
+      // `scrollHeight` excludes the 1px top and bottom borders under border-box sizing.
+      const borders = el.offsetHeight - el.clientHeight;
+      el.style.height = el.scrollHeight > 0 ? `${el.scrollHeight + borders}px` : "";
     };
     fit();
     if (typeof ResizeObserver === "undefined") return;
     const observer = new ResizeObserver(fit);
     observer.observe(el);
     return () => observer.disconnect();
-  }, [description]);
+  }, [description, editingDescription]);
 
   const saveName = () => {
     const next = name.trim();
@@ -199,6 +227,7 @@ function TaskModelRow({ type, choices, agents, missing, focus, onFocused, onChan
     if (next && next !== type.name) onChange({ name: next });
   };
   const saveDescription = () => {
+    setEditingDescription(false);
     const next = description.replace(/\s+/g, " ").trim();
     setDescription(undefined);
     if (next !== type.description) onChange({ description: next });
@@ -223,13 +252,32 @@ function TaskModelRow({ type, choices, agents, missing, focus, onFocused, onChan
       <div className="task-model-text">
         <input ref={nameField} className="task-model-name" data-save-on-blur="" aria-label="Task name" value={name} maxLength={40}
           onChange={e => setName(e.target.value)} onBlur={saveName} onKeyDown={onFieldKeyDown} />
-        <textarea ref={descriptionField} rows={1} className="task-model-description" data-save-on-blur="" aria-label={`What counts as ${shownName}`} placeholder="What counts as this work"
-          value={description} maxLength={300}
-          onChange={e => setDescription(e.target.value)} onBlur={saveDescription} onKeyDown={onFieldKeyDown} />
+        <div className={`task-model-description-wrap${editingDescription ? " is-editing" : ""}`}>
+          <span className={`task-model-description-preview${description ? "" : " is-placeholder"}`} aria-hidden="true">
+            {description || "What counts as this work"}
+          </span>
+          <textarea ref={descriptionField} rows={1}
+            className="task-model-description" data-save-on-blur="" aria-label={`What counts as ${shownName}`}
+            placeholder="What counts as this work" value={description} maxLength={300}
+            onFocus={() => setEditingDescription(true)} onChange={e => setDescription(e.target.value)}
+            onBlur={saveDescription} onKeyDown={onFieldKeyDown} />
+        </div>
       </div>
-      <button type="button" className="btn-icon task-model-delete" aria-label={`Delete ${shownName}`} title={`Delete ${shownName}`} onClick={onDelete}>
-        <Icon name="x" size={12} />
-      </button>
+      <div className="task-model-menu-cell">
+        <Dropdown align="right" width={150} label={`Actions for ${shownName}`} triggerClass="btn-icon task-model-menu"
+          button={<Icon name="more" size={14} />}>
+          {closeMenu => (
+            <>
+              <MenuItem onClick={() => { closeMenu(); requestAnimationFrame(() => { nameField.current?.focus(); nameField.current?.select(); }); }}>
+                <Icon name="pencil" size={13} />Edit
+              </MenuItem>
+              <MenuItem danger onClick={() => { closeMenu(); onDelete(); }}>
+                <Icon name="trash" size={13} />Delete
+              </MenuItem>
+            </>
+          )}
+        </Dropdown>
+      </div>
       <div className="task-model-pick">
         <TaskModelPicker id={`task-model-${type.id}`} label={`Model for ${shownName}`} value={type.model}
           effort={type.effort} serviceTier={type.serviceTier} choices={choices} agents={agents}

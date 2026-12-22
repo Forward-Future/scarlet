@@ -1576,12 +1576,42 @@ it("finds Google Drive in Connectors without requiring linked computers", async 
   await vi.waitFor(() => expect(el.querySelector("[data-settings-match]")?.getAttribute("aria-label")).toBe("Google Drive"));
 });
 
-it.each(["save configuration", "model configurations", "task model presets"])("finds Task models by %s", async query => {
+it.each(["save configuration", "model configurations", "task model presets", "built-in", "custom tasks"])("finds Task models by %s", async query => {
   await open();
   await typeInto(settingsSearch(), query);
   expect(results().map(row => row.textContent)).toContain("Task modelsModels");
   await searchKey("Enter");
   await vi.waitFor(() => expect(el.querySelector("[data-settings-match]")?.contains(el.querySelector("#task-models-heading"))).toBe(true));
+});
+
+it("places the preset button and only sync warnings beside the Models heading", async () => {
+  const peer = { id: "22222222-2222-4222-8222-222222222222", name: "Mac Studio", state: "offline" as const };
+  linked.view = {
+    state: "on",
+    account: "you@gmail.com",
+    device: { id: "11111111-1111-4111-8111-111111111111", name: "MacBook Pro" },
+    peers: [{ id: peer.id, name: peer.name, online: false, projects: 0 }],
+    librarySync: {
+      state: "offline",
+      kinds: { style: "offline", skill: "offline", transition: "offline", lut: "offline" },
+      syncing: false,
+      peers: [],
+      taskModelSync: { revision: "r1", peers: [peer] },
+    },
+  } as unknown as LinkedDevicesView;
+  await open("/settings#models");
+  expect(el.querySelector(".page-heading .task-preset-trigger")?.textContent?.trim()).toBe("Save preset…");
+  expect(el.querySelector(".task-models-head")).toBeNull();
+  expect(el.querySelector(".page-heading .sync-status")).toBeNull();
+
+  await act(async () => root.unmount());
+  root = createRoot(el);
+  linked.view = {
+    ...linked.view,
+    librarySync: { ...linked.view.librarySync!, taskModelSync: { revision: "r1", peers: [{ ...peer, state: "out_of_sync" }] } },
+  };
+  await open("/settings#models");
+  expect(el.querySelector(".page-heading .sync-status")?.textContent).toBe("Task models out of sync");
 });
 
 it("finds the YouTube connection in Connectors and highlights its card", async () => {

@@ -23,7 +23,7 @@ async function setup(taskModels: ServerSettings["taskModels"] = DEFAULT_TASK_MOD
       modelOptions: { "gemini-3-pro": { efforts: [{ id: "medium" }, { id: "high" }], defaultEffort: "medium", speeds: [] } },
     },
   ] }] });
-  useModelPreferences.setState({ hidden: [], favorites: [] });
+  useModelPreferences.setState({ hidden: [], favorites: [], taskModelPreset: undefined });
   let saved: ServerSettings = { ...buildDb().settings, taskModels, ...initial };
   vi.spyOn(api, "settings").mockImplementation(async () => ({ settings: saved, transcriptionAvailable: true }));
   const update = vi.spyOn(api, "updateSettings").mockImplementation(async patch => ({ settings: (saved = { ...saved, ...patch }) }));
@@ -56,13 +56,22 @@ async function typeInto(input: HTMLInputElement | HTMLTextAreaElement, text: str
 }
 const leave = (input: HTMLInputElement | HTMLTextAreaElement) => act(async () => { input.focus(); input.blur(); });
 const inDialog = (c: HTMLElement, text: string) => [...c.querySelectorAll<HTMLButtonElement>("dialog button:not([data-close])")].find(b => b.textContent?.trim() === text)!;
+const menuItem = (text: string) => [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(b => b.textContent?.trim() === text)!;
+const menuItemStarting = (text: string) => [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(b =>
+  (b.querySelector("span")?.textContent ?? b.textContent)?.trim() === text)!;
+async function openTaskAction(c: HTMLElement, taskName: string, actionLabel: "Edit" | "Delete") {
+  await act(async () => c.querySelector<HTMLButtonElement>(`[aria-label="Actions for ${taskName}"]`)!.click());
+  await act(async () => menuItem(actionLabel).click());
+}
 
 it("lists Hearing, Vision and Motion graphics in one card, and saves a model picked for one", async () => {
   const { container, update, cleanup } = await setup();
   try {
-    expect(container.querySelector("h2")?.textContent).toBe("Task models");
+    expect(container.querySelector("#task-models-heading")?.textContent).toBe("Task models");
+    expect([...container.querySelectorAll("h3")].map(h => h.textContent)).toEqual(["Built-in", "Custom tasks"]);
     expect(container.querySelector("#hearing-heading")?.textContent).toBe("Hearing");
     expect(container.querySelector("#vision-heading")?.textContent).toBe("Vision");
+    expect(container.querySelector('[aria-label="Built-in models"] #review-heading')?.textContent).toBe("Review");
     expect(names(container)).toEqual(["Motion graphics"]);
     expect([...container.querySelectorAll<HTMLTextAreaElement>(".task-model-description")].map(i => i.value)).toEqual(DEFAULT_TASK_MODELS.map(t => t.description));
     const pick = container.querySelector<HTMLButtonElement>("#task-model-motion-graphics")!;
@@ -148,9 +157,12 @@ it("adds a task named New task, renames it, describes it, and deletes one", asyn
     await leave(motion);
     expect(motion.value).toBe("Motion graphics");
     expect(update.mock.calls.length).toBe(calls);
+    await openTaskAction(container, "Motion graphics", "Edit");
+    await act(async () => new Promise(resolve => requestAnimationFrame(() => resolve(undefined))));
+    expect(document.activeElement).toBe(motion);
     // Delete asks first, then takes the row out.
     const before = update.mock.calls.length;
-    await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Delete Motion graphics"]')!.click());
+    await openTaskAction(container, "Motion graphics", "Delete");
     expect([update.mock.calls.length, names(container)]).toEqual([before, ["Motion graphics", "Captions"]]);
     await act(async () => inDialog(container, "Delete").click());
     expect(container.querySelector("dialog")).toBeNull();
@@ -164,7 +176,7 @@ it("adds a task named New task, renames it, describes it, and deletes one", asyn
 it("keeps a task on Cancel", async () => {
   const { container, update, cleanup } = await setup();
   try {
-    await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Delete Motion graphics"]')!.click());
+    await openTaskAction(container, "Motion graphics", "Delete");
     await act(async () => inDialog(container, "Cancel").click());
     expect([container.querySelector("dialog"), update.mock.calls.length, names(container)]).toEqual([null, 0, ["Motion graphics"]]);
   } finally {
@@ -175,7 +187,7 @@ it("keeps a task on Cancel", async () => {
 it("asks before it deletes a task", async () => {
   const { container, update, cleanup } = await setup();
   try {
-    await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Delete Motion graphics"]')!.click());
+    await openTaskAction(container, "Motion graphics", "Delete");
     const dialog = container.querySelector("dialog")!;
     expect(update).not.toHaveBeenCalled();
     expect([dialog.open, dialog.querySelector("h2")?.textContent, dialog.querySelector(".text-muted")?.textContent,
@@ -221,7 +233,7 @@ it("keeps a task added while a rename is still being saved and commits both in o
     const name = container.querySelector<HTMLInputElement>(".task-model-name")!;
     await typeInto(name, "Dialogue");
     await leave(name);
-    await act(async () => container.querySelector<HTMLButtonElement>(".task-models-add button")!.click());
+    await act(async () => container.querySelector<HTMLButtonElement>(".task-models-add-btn")!.click());
     expect(names(container)).toEqual(["Dialogue", "New task"]);
     expect(update).toHaveBeenCalledTimes(1);
     await act(async () => answers[0]!());
@@ -261,7 +273,7 @@ it("always offers one automatic review alongside editable tasks, even with no st
   try {
     const pick = container.querySelector<HTMLButtonElement>("#automatic-review-model")!;
     expect(pick.textContent).toContain("Main model");
-    expect(container.querySelector('[aria-label="Delete Review"]')).toBeNull();
+    expect(container.querySelector('[aria-label="Actions for Review"]')).toBeNull();
     expect(names(container)).toEqual([]);
     await act(async () => pick.click());
     await act(async () => document.querySelector<HTMLElement>('[role=radio][aria-label="Gemini · Gemini 3 Pro"]')!.click());
@@ -285,37 +297,35 @@ it("keeps a custom task named Review separate from the built-in reviewer", async
   try {
     expect(names(container)).toEqual(["Review"]);
     expect(container.querySelector("#automatic-review-model")!.textContent).toContain("Opus 5.5");
-    await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Delete Review"]')!.click());
+    await openTaskAction(container, "Review", "Delete");
     await act(async () => inDialog(container, "Delete").click());
     expect(saved().taskModels.map(t => t.id)).toEqual([REVIEW_TASK_ID]);
   } finally { await cleanup(); }
 });
 
-it("shows sync in the card and open picker, and waits for confirmation of the visible choice", async () => {
+it("stays quiet when sync is healthy, syncing, or offline, and surfaces only sync problems", async () => {
   const { container, saved, render, cleanup } = await setup();
   const peer = { id: "laptop", name: "Laptop" };
   const status = () => container.querySelector<HTMLElement>(".task-models-head [data-sync-state]");
+  const picker = () => document.querySelector('[role=dialog] [data-sync-state]');
   const view = (state: TaskModelSyncView["peers"][number]["state"]): TaskModelSyncView =>
     ({ revision: taskModelRevision(saved()), peers: [{ ...peer, state }] });
   try {
     expect(status()).toBeNull();
     await render(view("synced"));
-    expect(status()?.textContent).toBe("Synced with linked computers");
-    expect(status()?.title).toContain("Laptop");
+    expect(status()).toBeNull();
     await act(async () => container.querySelector<HTMLButtonElement>("#automatic-review-model")!.click());
-    const picker = () => document.querySelector('[role=dialog] [data-sync-state]');
-    expect(picker()?.textContent).toBe("Synced with linked computers");
+    expect(picker()).toBeNull();
     await act(async () => document.querySelector<HTMLElement>('[role=radio][aria-label="Gemini · Gemini 3 Pro"]')!.click());
-    // Even an old, successful device report cannot confirm the new choice.
-    expect(picker()?.getAttribute("data-sync-state")).toBe("syncing");
+    expect(picker()).toBeNull();
     await render(view("syncing"));
-    expect(status()?.textContent).toBe("Syncing with linked computers…");
-    await render(view("synced"));
-    expect(picker()?.getAttribute("data-sync-state")).toBe("synced");
+    expect(status()).toBeNull();
     await render(view("offline"));
-    expect(status()?.textContent).toContain("Syncs on reconnect");
+    expect(status()).toBeNull();
+    expect(picker()).toBeNull();
     await render(view("unsupported"));
     expect(status()?.textContent).toBe("Update Scarlet to sync");
+    expect(picker()?.textContent).toBe("Update Scarlet to sync");
     await render(view("out_of_sync"));
     expect(status()?.getAttribute("data-sync-state")).toBe("out_of_sync");
     await render(view("synced"), true);
@@ -338,20 +348,28 @@ it("edits just the chosen task when another computer changed Review before the c
 });
 
 const click = (button: HTMLElement) => act(async () => button.click());
-const action = (c: HTMLElement, label: string) => [...c.querySelectorAll<HTMLButtonElement>(".task-configuration-actions button")]
-  .find(b => b.textContent?.trim() === label)!;
+const presetTrigger = (c: HTMLElement) => c.querySelector<HTMLButtonElement>(".task-preset-trigger")!;
+const presetText = (c: HTMLElement) => presetTrigger(c).textContent?.replace(/\s+/g, " ").trim();
 const configName = (c: HTMLElement) => c.querySelector<HTMLInputElement>("#configuration-name")!;
+async function openPresetMenu(c: HTMLElement) {
+  await click(presetTrigger(c));
+}
 async function saveAs(c: HTMLElement, name: string) {
-  await click(action(c, c.querySelector("#task-configuration") ? "Save as…" : "Save configuration"));
+  if (presetTrigger(c).getAttribute("aria-haspopup") === "menu") {
+    await openPresetMenu(c);
+    await click(menuItem("Save as new preset…"));
+  } else {
+    await click(presetTrigger(c));
+  }
   await typeInto(configName(c), name);
   await click(inDialog(c, "Save"));
 }
-async function selectConfig(c: HTMLElement, name: string) {
-  await click(c.querySelector<HTMLButtonElement>("#task-configuration")!);
-  await click([...document.querySelectorAll<HTMLElement>("#task-configuration-choices [role=option]")].find(o => o.textContent?.trim() === name)!);
+async function selectPreset(c: HTMLElement, name: string) {
+  await openPresetMenu(c);
+  await click(menuItemStarting(name));
 }
 
-it("saves the complete Task models card, waits for linked confirmation, and restores one configuration in a single change", async () => {
+it("saves presets from one menu, marks edits from the last preset, offers Update, and restores in a single change", async () => {
   const custom = {
     listening: { model: "test:audio", effort: "high", serviceTier: "fast" },
     watching: "test:video", imageGeneration: "off",
@@ -362,41 +380,82 @@ it("saves the complete Task models card, waits for linked confirmation, and rest
   };
   const { container, saved, render, update, cleanup } = await setup(custom.taskModels, custom);
   const report = () => render({ revision: taskModelRevision(saved()), peers: [{ id: "laptop", name: "Laptop", state: "synced" }] });
-  const status = () => container.querySelector("[data-sync-state]")?.getAttribute("data-sync-state");
   try {
     await report();
     const first = taskModelRevision(saved());
+    expect(presetText(container)).toBe("Save preset…");
     await saveAs(container, "  Finishing  ");
     const copy = saved().taskModelConfigurations![0]!;
     expect(copy).toEqual({ id: expect.stringMatching(/^[a-z0-9]{12}$/), name: "Finishing", settings: custom });
     expect(update).toHaveBeenLastCalledWith({ taskModelConfigurations: [copy] }, first);
-    expect(status()).toBe("syncing");
-    await report();
-    expect(status()).toBe("synced");
-    await click(container.querySelector<HTMLButtonElement>(".task-models-add button")!);
-    expect(container.querySelector("#task-configuration")?.textContent).toBe("Custom");
+    expect(container.querySelector("[data-sync-state]")).toBeNull();
+    expect(presetTrigger(container).getAttribute("aria-label")).toBe("Preset: Finishing");
+    await click(container.querySelector<HTMLButtonElement>(".task-models-add-btn")!);
+    expect(presetTrigger(container).getAttribute("aria-label")).toBe("Preset: Finishing, edited");
     expect(copy.settings).toEqual(custom);
-    await selectConfig(container, "Finishing");
+    // Picking the edited preset asks to revert.
+    await selectPreset(container, "Finishing");
+    expect(container.querySelector("dialog h2")?.textContent).toBe("Revert to “Finishing”?");
     await click(inDialog(container, "Cancel"));
     expect(names(container)).toEqual(["Credits", "New task"]);
     await saveAs(container, "Draft");
-    expect(container.querySelector("#task-configuration")?.textContent).toBe("Draft");
+    expect(presetTrigger(container).getAttribute("aria-label")).toBe("Preset: Draft");
     const revision = taskModelRevision(saved());
     update.mockClear();
-    await selectConfig(container, "Finishing");
+    await selectPreset(container, "Finishing");
     expect(update).toHaveBeenCalledExactlyOnceWith(custom, revision);
     expect(names(container)).toEqual(["Credits"]);
     expect(container.querySelector("#automatic-review-model")?.textContent).toContain("High");
     expect(saved().taskModelConfigurations).toHaveLength(2);
-    expect(container.querySelector("#task-configuration")?.textContent).toBe("Finishing");
+    expect(presetTrigger(container).getAttribute("aria-label")).toBe("Preset: Finishing");
+    // Direct Update rewrites the remembered edited preset without a separate Replace modal.
+    await click(container.querySelector<HTMLButtonElement>(".task-models-add-btn")!);
+    const updatedTasks = saved().taskModels;
+    await openPresetMenu(container);
+    await click(menuItem("Update “Finishing”"));
+    expect(saved().taskModelConfigurations?.find(c => c.id === copy.id)?.settings.taskModels).toEqual(updatedTasks);
+    expect(presetTrigger(container).getAttribute("aria-label")).toBe("Preset: Finishing");
   } finally { await cleanup(); }
 });
 
-it("keeps configuration names distinct, allows renaming and replacing, and deletes only the copy", async () => {
-  const { container, update, saved, cleanup } = await setup();
-  const manage = () => click(action(container, "Manage…"));
+it("falls back to Unsaved when current choices match no preset and none is remembered", async () => {
+  const base = { listening: "auto", watching: "auto", imageGeneration: "off", taskModels: [] };
+  const { container, cleanup } = await setup(DEFAULT_TASK_MODELS, {
+    taskModelConfigurations: [{ id: "aaaaaaaaaaaa", name: "Daily", settings: base }],
+  });
   try {
-    await click(action(container, "Save configuration"));
+    expect(presetTrigger(container).getAttribute("aria-label")).toBe("Preset: Unsaved");
+    await openPresetMenu(container);
+    expect([...document.querySelectorAll('[role="menuitem"]')].some(el => el.textContent?.startsWith("Update "))).toBe(false);
+  } finally { await cleanup(); }
+});
+
+it("remembers the edited base preset across reopen and clears it when deleted", async () => {
+  const { container, saved, cleanup } = await setup();
+  try {
+    await saveAs(container, "Daily");
+    await click(container.querySelector<HTMLButtonElement>(".task-models-add-btn")!);
+    expect(presetTrigger(container).getAttribute("aria-label")).toBe("Preset: Daily, edited");
+    const persisted = saved();
+    const remembered = useModelPreferences.getState().taskModelPreset;
+    expect(remembered).toBe(persisted.taskModelConfigurations![0]!.id);
+    // Clearing the preset removes the remembered base cleanly.
+    await openPresetMenu(container);
+    await click(menuItem("Manage presets…"));
+    await click(container.querySelector<HTMLButtonElement>('[aria-label="Delete Daily"]')!);
+    await click(inDialog(container, "Delete"));
+    expect(useModelPreferences.getState().taskModelPreset).toBeUndefined();
+  } finally { await cleanup(); }
+});
+
+it("keeps preset names distinct, allows renaming and replacing, and deletes only the copy", async () => {
+  const { container, update, saved, cleanup } = await setup();
+  const manage = async () => {
+    await openPresetMenu(container);
+    await click(menuItem("Manage presets…"));
+  };
+  try {
+    await click(presetTrigger(container));
     await typeInto(configName(container), "   ");
     expect(inDialog(container, "Save").disabled).toBe(true);
     await typeInto(configName(container), "Draft");
@@ -411,7 +470,7 @@ it("keeps configuration names distinct, allows renaming and replacing, and delet
     await typeInto(configName(container), "Quick cuts");
     await click(inDialog(container, "Rename"));
     expect(saved().taskModelConfigurations?.[0]).toMatchObject({ id, name: "Quick cuts" });
-    await click(container.querySelector<HTMLButtonElement>(".task-models-add button")!);
+    await click(container.querySelector<HTMLButtonElement>(".task-models-add-btn")!);
     const tasks = saved().taskModels;
     await manage();
     await click(inDialog(container, "Replace…"));
@@ -423,7 +482,7 @@ it("keeps configuration names distinct, allows renaming and replacing, and delet
     await click(inDialog(container, "Delete"));
     expect(saved().taskModelConfigurations).toEqual([]);
     expect(saved().taskModels).toEqual(tasks);
-    expect(action(container, "Save configuration")).toBeTruthy();
+    expect(presetText(container)).toBe("Save preset…");
   } finally { await cleanup(); }
 });
 
@@ -431,13 +490,13 @@ it("shows a failed switch and preserves the current choices until retry succeeds
   const { container, saved, update, cleanup } = await setup();
   try {
     await saveAs(container, "Interview");
-    await click(container.querySelector<HTMLButtonElement>(".task-models-add button")!);
-    await selectConfig(container, "Interview");
+    await click(container.querySelector<HTMLButtonElement>(".task-models-add-btn")!);
+    await selectPreset(container, "Interview");
     update.mockRejectedValueOnce(new Error("Couldn’t save changes."));
-    await click(inDialog(container, "Switch"));
+    await click(inDialog(container, "Revert"));
     expect(container.querySelector("dialog")?.textContent).toContain("Couldn’t save changes.");
     expect(names(container)).toEqual(["Motion graphics", "New task"]);
-    await click(inDialog(container, "Switch"));
+    await click(inDialog(container, "Revert"));
     expect(saved().taskModels).toEqual(DEFAULT_TASK_MODELS);
     expect(names(container)).toEqual(["Motion graphics"]);
   } finally { await cleanup(); }
@@ -446,7 +505,7 @@ it("shows a failed switch and preserves the current choices until retry succeeds
 it("does not silently save a different setup after a linked change while naming it", async () => {
   const { container, saved, render, update, cleanup } = await setup();
   try {
-    await click(action(container, "Save configuration"));
+    await click(presetTrigger(container));
     await typeInto(configName(container), "Draft");
     const incoming = { ...saved(), taskModels: [] };
     vi.mocked(api.settings).mockResolvedValue({ settings: incoming });
@@ -465,7 +524,7 @@ it("distinguishes same-name copies made offline and applies the chosen one", asy
     { id: "aaaaaaaaaaaa", name: "Interview", settings: base },
   ] });
   try {
-    await selectConfig(container, "Interview (2)");
+    await selectPreset(container, "Interview (2)");
     expect(saved().imageGeneration).toBe("off");
     expect(container.querySelector("#image-generation-model")?.textContent).toBe("Off");
     expect(names(container)).toEqual([]);

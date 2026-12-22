@@ -505,10 +505,10 @@ it("shows the active Hearing and Vision models and lets the editor save each cho
     await show([claude, gemini, codex]);
     expect(shown("hearing-model")).toBe("Gemini");
     expect(container.querySelector("#hearing-model")?.getAttribute("title")).not.toContain("Automatic");
-    expect(status("hearing-heading")).toBe("Listens for models that can’t hear");
+    expect(status("hearing-heading")).toBe("Listens when your model can’t hear");
     expect(shown("vision-model")).toBe("Gemini 4 Neon");
     expect(container.querySelector("#vision-model")?.getAttribute("title")).not.toContain("Automatic");
-    expect(status("vision-heading")).toBe("Watches for models that can’t see video");
+    expect(status("vision-heading")).toBe("Watches when your model can’t see video");
     // The two menus filter this catalog independently.
     await act(async () => container.querySelector<HTMLButtonElement>("#hearing-model")!.click());
     const hearingDialog = container.querySelector<HTMLElement>('[role="dialog"][aria-label="Model selector"]')!;
@@ -522,7 +522,7 @@ it("shows the active Hearing and Vision models and lets the editor save each cho
     expect(container.querySelector('[role="dialog"][aria-label="Model selector"]')).toBe(hearingDialog);
     await act(async () => container.querySelector<HTMLButtonElement>("#hearing-model")!.click());
     expect(update).toHaveBeenLastCalledWith({ listening: "gemini:gemini-3.8-flash" });
-    expect(status("hearing-heading")).toBe("Listens for models that can’t hear");
+    expect(status("hearing-heading")).toBe("Listens when your model can’t hear");
     await act(async () => container.querySelector<HTMLButtonElement>("#vision-model")!.click());
     const visionDialog = container.querySelector<HTMLElement>('[role="dialog"][aria-label="Model selector"]')!;
     expect(visionDialog).not.toBeNull();
@@ -539,14 +539,14 @@ it("shows the active Hearing and Vision models and lets the editor save each cho
     await show([claude, gemini]);
     expect(status("hearing-heading")).toBe("gpt-6-astra-audio isn’t available, so nothing hears for now. Sign in again or choose another model. Manage sign-in");
     expect(container.querySelector("#hearing-model")?.className).toContain("is-warn");
-    expect(status("vision-heading")).toBe("Watches for models that can’t see video");
+    expect(status("vision-heading")).toBe("Watches when your model can’t see video");
     saved = { ...saved, listening: "codex:example" };
     const refreshed = (inputModalities: string[]) => ({
       ...codex, models: ["example"], modelLabels: { example: "Example" },
       modelOptions: { example: { efforts: [], speeds: [], inputModalities } },
     });
     await show([refreshed(["audio"]), gemini]);
-    expect(status("hearing-heading")).toBe("Listens for models that can’t hear");
+    expect(status("hearing-heading")).toBe("Listens when your model can’t hear");
     const updateInputs = async (inputs: string[]) => {
       await act(async () => useHostsStore.setState({ hosts: [{ ...host, online: true, agents: [refreshed(inputs), gemini] }] }));
     };
@@ -614,7 +614,7 @@ it("shows only image generators, including when an earlier selection named a cha
 
     await show([claude, gemini]);
     expect(shown("image-generation-model")).toBe("Nano Banana");
-    expect(status("image-generation-heading")).toBe("Makes pictures when an edit needs one");
+    expect(status("image-generation-heading")).toBe("Makes images when needed");
 
     await act(async () => container.querySelector<HTMLButtonElement>("#image-generation-model")!.click());
     const dialog = container.querySelector<HTMLElement>('[role="dialog"][aria-label="Model selector"]')!;
@@ -627,7 +627,7 @@ it("shows only image generators, including when an earlier selection named a cha
     expect(dialog.querySelector("[data-model-abilities]")).toBeNull();
     await act(async () => dialog.querySelector<HTMLElement>('[role="radio"][aria-label="Gemini · Nano Banana"]')!.click());
     expect(update).toHaveBeenLastCalledWith({ imageGeneration: "gemini:default" });
-    expect(status("image-generation-heading")).toBe("Makes pictures when an edit needs one");
+    expect(status("image-generation-heading")).toBe("Makes images when needed");
     expect(shown("image-generation-model")).toBe("Nano Banana");
 
     saved.imageGeneration = { model: "gemini:helper-b", effort: "high" };
