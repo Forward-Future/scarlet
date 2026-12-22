@@ -59,7 +59,7 @@ async function edit(instruction: string, context: Task["context"]) {
   return (await post("tasks", { kind: "edit", ...chat, fast: true, instruction, context })).task;
 }
 
-it("runs the full selected pass on its lead, keeps the project choice and sends the result to a separate reviewer", async () => {
+it("runs the full selected pass on its lead, keeps the project choice and ignores a legacy separate reviewer", async () => {
   const { ctx } = app;
   const task = await edit("/my-pictures Add B-roll.", { skillIds: [pictures] });
   expect(task).toMatchObject({ ...lead, kind: "edit", context: { skillIds: [pictures] } });
@@ -77,7 +77,7 @@ it("runs the full selected pass on its lead, keeps the project choice and sends 
   });
   ctx.db.transaction(() => completeTask(ctx, ctx.repos.tasks.get(task.id)!, { state: "done", summary: "Added the demo." }), "immediate")();
   expect(ctx.repos.tasks.select("kind = 'watch_review_check'")).toEqual([
-    expect.objectContaining({ agent: "gemini", model: "reviewer", effort: "medium", context: expect.objectContaining({ checksTaskId: task.id }) }),
+    expect.objectContaining({ ...lead, context: expect.objectContaining({ checksTaskId: task.id }) }),
   ]);
   expect(ctx.repos.tasks.get(task.id)).toMatchObject(lead);
   expect(await edit("Make the demo a little shorter.", {})).toMatchObject(chat);

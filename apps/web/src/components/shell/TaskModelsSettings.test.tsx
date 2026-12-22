@@ -3,18 +3,38 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { MemoryRouter } from "react-router-dom";
 import { expect, it, vi } from "vitest";
-import { DEFAULT_TASK_MODELS, REVIEW_TASK_ID, TASK_MODELS_MAX, taskModelRevision, type TaskModelSyncView, type ServerSettings } from "@scarlet/shared";
+import { DEFAULT_TASK_MODELS, REVIEW_TASK_ID, TASK_MODELS_MAX, taskModelRevision, type ServerSettings, type Skill, type TaskModelSyncView } from "@scarlet/shared";
 import { buildDb } from "../../lib/mock/fixtures";
 import { api } from "../../lib/client";
 import { useHostsStore } from "../../stores/hosts";
 import { useModelPreferences } from "../../stores/modelPicker";
+import { useSkillsStore } from "../../stores/skills";
 import { SettingsRevision } from "./useServerSetting";
 import { TaskModelsSettings } from "./TaskModelsSettings";
 
-async function setup(taskModels: ServerSettings["taskModels"] = DEFAULT_TASK_MODELS, initial: Partial<ServerSettings> = {}) {
+function makeSkill(name: string, header: string, extra: Partial<Skill> = {}): Skill {
+  return {
+    id: `skl_${name}`,
+    name,
+    description: "",
+    content: `---\nname: ${name}\n${header}\n---\nSteps.\n`,
+    scope: "team",
+    ownerId: null,
+    projectId: null,
+    agents: [],
+    enabled: true,
+    version: 1,
+    createdAt: "2026-12-01T00:00:00.000Z",
+    updatedAt: "2026-12-01T00:00:00.000Z",
+    ...extra,
+  };
+}
+
+async function setup(taskModels: ServerSettings["taskModels"] = DEFAULT_TASK_MODELS, initial: Partial<ServerSettings> = {}, skills: Skill[] = []) {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   const oldHosts = useHostsStore.getState();
   const oldPrefs = useModelPreferences.getState();
+  const oldSkills = useSkillsStore.getState();
   const host = buildDb().hosts[0]!;
   useHostsStore.setState({ status: "ready", hosts: [{ ...host, online: true, agents: [
     { id: "claude", installed: true, models: ["opus"], modelLabels: { opus: "Opus 5.5" } },
@@ -24,6 +44,7 @@ async function setup(taskModels: ServerSettings["taskModels"] = DEFAULT_TASK_MOD
     },
   ] }] });
   useModelPreferences.setState({ hidden: [], favorites: [], taskModelPreset: undefined });
+  useSkillsStore.setState({ skills, status: "ready", error: null });
   let saved: ServerSettings = { ...buildDb().settings, taskModels, ...initial };
   vi.spyOn(api, "settings").mockImplementation(async () => ({ settings: saved, transcriptionAvailable: true }));
   const update = vi.spyOn(api, "updateSettings").mockImplementation(async patch => ({ settings: (saved = { ...saved, ...patch }) }));
@@ -40,6 +61,7 @@ async function setup(taskModels: ServerSettings["taskModels"] = DEFAULT_TASK_MOD
     container.remove();
     useHostsStore.setState(oldHosts, true);
     useModelPreferences.setState(oldPrefs, true);
+    useSkillsStore.setState(oldSkills, true);
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
   };
@@ -71,7 +93,9 @@ it("lists Hearing, Vision and Motion graphics in one card, and saves a model pic
     expect([...container.querySelectorAll("h3")].map(h => h.textContent)).toEqual(["Built-in", "Custom tasks"]);
     expect(container.querySelector("#hearing-heading")?.textContent).toBe("Hearing");
     expect(container.querySelector("#vision-heading")?.textContent).toBe("Vision");
-    expect(container.querySelector('[aria-label="Built-in models"] #review-heading')?.textContent).toBe("Review");
+    expect(container.querySelector("#image-generation-heading")?.textContent).toBe("Image generation");
+    expect(container.querySelector("#review-heading")).toBeNull();
+    expect(container.querySelector("#automatic-review-model")).toBeNull();
     expect(names(container)).toEqual(["Motion graphics"]);
     expect([...container.querySelectorAll<HTMLTextAreaElement>(".task-model-description")].map(i => i.value)).toEqual(DEFAULT_TASK_MODELS.map(t => t.description));
     const pick = container.querySelector<HTMLButtonElement>("#task-model-motion-graphics")!;
@@ -104,15 +128,15 @@ it("lists Hearing, Vision and Motion graphics in one card, and saves a model pic
 });
 
 it.each([
-  { id: "task-model-motion-graphics", otherVisible: true },
-  { id: "automatic-review-model", otherVisible: false },
-])("keeps Claude accessible in $id when its models are hidden", async ({ id, otherVisible }) => {
+  { otherVisible: true },
+  { otherVisible: false },
+])("keeps Claude accessible in a custom task picker when its models are hidden (otherVisible=$otherVisible)", async ({ otherVisible }) => {
   const { container, update, cleanup } = await setup([{ ...DEFAULT_TASK_MODELS[0]!, model: "gemini:gemini-3-pro" }]);
   try {
     const prefs = () => useModelPreferences.getState();
     const otherHidden = otherVisible ? [] : ["gemini:gemini-3-pro"];
     await act(async () => prefs().setVisible(["claude:opus", ...otherHidden], false));
-    await act(async () => container.querySelector<HTMLButtonElement>(`#${id}`)!.click());
+    await act(async () => container.querySelector<HTMLButtonElement>("#task-model-motion-graphics")!.click());
     const tab = () => container.querySelector<HTMLButtonElement>('[aria-label="Providers"] [aria-label="Claude Code"]');
     expect(tab()).not.toBeNull();
     await act(async () => tab()!.click());
@@ -268,38 +292,66 @@ it("leaves Enter and Esc to an input method that is composing a task's name", as
   }
 });
 
-it("always offers one automatic review alongside editable tasks, even with no starter tasks", async () => {
-  const { container, saved, cleanup } = await setup([]);
+it("shows only Hearing, Vision and Image generation under Built-in even when no custom tasks exist", async () => {
+  const { container, cleanup } = await setup([]);
   try {
-    const pick = container.querySelector<HTMLButtonElement>("#automatic-review-model")!;
-    expect(pick.textContent).toContain("Main model");
-    expect(container.querySelector('[aria-label="Actions for Review"]')).toBeNull();
+    expect([...container.querySelectorAll('[aria-label="Built-in models"] .task-model-helper-name')].map(el => el.textContent))
+      .toEqual(["Hearing", "Vision", "Image generation"]);
+    expect(container.querySelector("#automatic-review-model")).toBeNull();
+    expect(container.querySelector("#review-heading")).toBeNull();
     expect(names(container)).toEqual([]);
-    await act(async () => pick.click());
-    await act(async () => document.querySelector<HTMLElement>('[role=radio][aria-label="Gemini · Gemini 3 Pro"]')!.click());
-    await act(async () => document.querySelector<HTMLButtonElement>('[aria-label="Tune Gemini 3 Pro options"]')!.click());
-    const high = [...document.querySelectorAll<HTMLButtonElement>('[aria-label="Effort"] [role="radio"]')].find(b => b.textContent === "High")!;
-    await act(async () => high.click());
-    expect(saved().taskModels).toEqual([{ id: REVIEW_TASK_ID, name: "Review", description: "", model: "gemini:gemini-3-pro", effort: "high" }]);
-    expect(pick.textContent).toContain("High");
-    const same = [...document.querySelectorAll<HTMLButtonElement>('[aria-label="Models"] [role="radio"]')].find(r => r.textContent?.startsWith("Main model"))!;
-    await act(async () => same.click());
-    expect(saved().taskModels).toEqual([]);
-    expect(pick.textContent).toContain("Main model");
   } finally { await cleanup(); }
 });
 
-it("keeps a custom task named Review separate from the built-in reviewer", async () => {
+it("hides a legacy built-in Review entry while keeping a custom task named Review editable", async () => {
   const { container, saved, cleanup } = await setup([
     { id: "review", name: "Review", model: "same", description: "Check captions" },
     { id: REVIEW_TASK_ID, name: "Review", model: "claude:opus", description: "" },
   ]);
   try {
     expect(names(container)).toEqual(["Review"]);
-    expect(container.querySelector("#automatic-review-model")!.textContent).toContain("Opus 5.5");
+    expect(container.querySelector("#automatic-review-model")).toBeNull();
     await openTaskAction(container, "Review", "Delete");
     await act(async () => inDialog(container, "Delete").click());
     expect(saved().taskModels.map(t => t.id)).toEqual([REVIEW_TASK_ID]);
+  } finally { await cleanup(); }
+});
+
+it("lists enabled linked skills by plain display name and warns before deleting a task they use", async () => {
+  const tasks = [
+    { id: "motion-graphics", name: "Visual pass", description: "Graphics", model: "same" },
+    { id: "captions", name: "Captions", description: "Subtitles", model: "same" },
+    { id: "color", name: "Color", description: "Grading", model: "same" },
+  ];
+  const skills = [
+    makeSkill("motion-graphics", "runs: motion-graphics"),
+    makeSkill("b-roll", "label: B-roll\nlead-task: motion-graphics\nruns: motion-graphics"),
+    makeSkill("disabled-guide", "lead-task: motion-graphics", { enabled: false }),
+    makeSkill("subtitles", "label: Clean captions\nlead-task: captions"),
+    makeSkill("dialogue-pass", "runs: dialogue-pass"),
+  ];
+  const { container, cleanup } = await setup(tasks, {}, skills);
+  try {
+    const rows = [...container.querySelectorAll('[aria-label="Custom task models"] .task-model-row')];
+    expect(rows.map(r => r.querySelector(".task-model-skills")?.textContent ?? null)).toEqual([
+      "Used by B-roll and Motion graphics",
+      "Used by Clean captions",
+      null,
+    ]);
+    await openTaskAction(container, "Visual pass", "Delete");
+    expect(container.querySelector("dialog")?.textContent)
+      .toContain("Used by B-roll and Motion graphics. Scarlet stops handing this kind of work to a separate model, and those skills fall back to your main model.");
+    await act(async () => inDialog(container, "Cancel").click());
+
+    await openTaskAction(container, "Captions", "Delete");
+    expect(container.querySelector("dialog")?.textContent)
+      .toContain("Used by Clean captions. Scarlet stops handing this kind of work to a separate model, and that skill falls back to your main model.");
+    await act(async () => inDialog(container, "Cancel").click());
+
+    await openTaskAction(container, "Color", "Delete");
+    expect(container.querySelector("dialog")?.textContent)
+      .toContain("Scarlet stops handing this kind of work to a separate model. Your main model handles it instead.");
+    expect(container.querySelector("dialog")?.textContent).not.toContain("Used by");
   } finally { await cleanup(); }
 });
 
@@ -314,7 +366,7 @@ it("stays quiet when sync is healthy, syncing, or offline, and surfaces only syn
     expect(status()).toBeNull();
     await render(view("synced"));
     expect(status()).toBeNull();
-    await act(async () => container.querySelector<HTMLButtonElement>("#automatic-review-model")!.click());
+    await act(async () => container.querySelector<HTMLButtonElement>("#task-model-motion-graphics")!.click());
     expect(picker()).toBeNull();
     await act(async () => document.querySelector<HTMLElement>('[role=radio][aria-label="Gemini · Gemini 3 Pro"]')!.click());
     expect(picker()).toBeNull();
@@ -370,11 +422,17 @@ async function selectPreset(c: HTMLElement, name: string) {
 }
 
 it("saves presets from one menu, marks edits from the last preset, offers Update, and restores in a single change", async () => {
-  const custom = {
+  const visibleCustom = {
     listening: { model: "test:audio", effort: "high", serviceTier: "fast" },
     watching: "test:video", imageGeneration: "off",
     taskModels: [
       { id: "credits", name: "Credits", description: "End credits", model: "claude:opus", serviceTier: "fast" },
+    ],
+  };
+  const custom = {
+    ...visibleCustom,
+    taskModels: [
+      ...visibleCustom.taskModels,
       { id: REVIEW_TASK_ID, name: "Review", description: "", model: "gemini:gemini-3-pro", effort: "high" },
     ],
   };
@@ -386,13 +444,13 @@ it("saves presets from one menu, marks edits from the last preset, offers Update
     expect(presetText(container)).toBe("Save preset…");
     await saveAs(container, "  Finishing  ");
     const copy = saved().taskModelConfigurations![0]!;
-    expect(copy).toEqual({ id: expect.stringMatching(/^[a-z0-9]{12}$/), name: "Finishing", settings: custom });
+    expect(copy).toEqual({ id: expect.stringMatching(/^[a-z0-9]{12}$/), name: "Finishing", settings: visibleCustom });
     expect(update).toHaveBeenLastCalledWith({ taskModelConfigurations: [copy] }, first);
     expect(container.querySelector("[data-sync-state]")).toBeNull();
     expect(presetTrigger(container).getAttribute("aria-label")).toBe("Preset: Finishing");
     await click(container.querySelector<HTMLButtonElement>(".task-models-add-btn")!);
     expect(presetTrigger(container).getAttribute("aria-label")).toBe("Preset: Finishing, edited");
-    expect(copy.settings).toEqual(custom);
+    expect(copy.settings).toEqual(visibleCustom);
     // Picking the edited preset asks to revert.
     await selectPreset(container, "Finishing");
     expect(container.querySelector("dialog h2")?.textContent).toBe("Revert to “Finishing”?");
@@ -403,9 +461,8 @@ it("saves presets from one menu, marks edits from the last preset, offers Update
     const revision = taskModelRevision(saved());
     update.mockClear();
     await selectPreset(container, "Finishing");
-    expect(update).toHaveBeenCalledExactlyOnceWith(custom, revision);
+    expect(update).toHaveBeenCalledExactlyOnceWith(visibleCustom, revision);
     expect(names(container)).toEqual(["Credits"]);
-    expect(container.querySelector("#automatic-review-model")?.textContent).toContain("High");
     expect(saved().taskModelConfigurations).toHaveLength(2);
     expect(presetTrigger(container).getAttribute("aria-label")).toBe("Preset: Finishing");
     // Direct Update rewrites the remembered edited preset without a separate Replace modal.
@@ -415,6 +472,24 @@ it("saves presets from one menu, marks edits from the last preset, offers Update
     await click(menuItem("Update “Finishing”"));
     expect(saved().taskModelConfigurations?.find(c => c.id === copy.id)?.settings.taskModels).toEqual(updatedTasks);
     expect(presetTrigger(container).getAttribute("aria-label")).toBe("Preset: Finishing");
+  } finally { await cleanup(); }
+});
+
+it("matches and applies a legacy saved preset while ignoring its removed Review entry", async () => {
+  const legacyReview = { id: REVIEW_TASK_ID, name: "Review", description: "", model: "gemini:gemini-3-pro", effort: "high" };
+  const base = { listening: "auto", watching: "auto", imageGeneration: "off", taskModels: DEFAULT_TASK_MODELS };
+  const { container, saved, cleanup } = await setup(DEFAULT_TASK_MODELS, {
+    imageGeneration: "off",
+    taskModelConfigurations: [
+      { id: "aaaaaaaaaaaa", name: "Legacy", settings: { ...base, taskModels: [...DEFAULT_TASK_MODELS, legacyReview] } },
+      { id: "bbbbbbbbbbbb", name: "Quiet", settings: { ...base, listening: "off", taskModels: [legacyReview] } },
+    ],
+  });
+  try {
+    expect(presetTrigger(container).getAttribute("aria-label")).toBe("Preset: Legacy");
+    await selectPreset(container, "Quiet");
+    expect(saved().listening).toBe("off");
+    expect(saved().taskModels).toEqual([]);
   } finally { await cleanup(); }
 });
 

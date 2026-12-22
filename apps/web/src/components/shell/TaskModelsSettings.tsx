@@ -1,12 +1,14 @@
-import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { createPortal } from "react-dom";
 import { newId } from "@scarlet/timeline";
-import { REVIEW_TASK_ID, TASK_MODELS_MAX, taskModelChoice, type ServerSettings, type TaskModelSyncView, type AgentHost, type AgentId, type TaskModelType } from "@scarlet/shared";
+import { REVIEW_TASK_ID, TASK_MODELS_MAX, skillGuides, skillLeadTasks, taskModelChoice, type ServerSettings, type TaskModelSyncView, type AgentHost, type AgentId, type TaskModelType } from "@scarlet/shared";
 import { AGENT_LABEL, onlineAgents, useHostsStore, type OnlineAgent } from "../../stores/hosts";
 import { hiddenModelChoices, modelChoices, useModelPreferences, type ModelChoice } from "../../stores/modelPicker";
+import { useSkillsStore } from "../../stores/skills";
 import { describeModelSync } from "../../lib/librarySync";
 import { SyncStatusView } from "../ui/SyncStatus";
 import { ModelPickerFooter } from "../agent/ModelSelectorPicker";
+import { skillDisplayLabel } from "../agent/skillSuggestions";
 import { TaskModelPicker } from "../agent/TaskModelPicker";
 import { isComposing } from "../../lib/hotkeys";
 import { ConfirmDialog, Icon, InlineError } from "../ui/primitives";
@@ -23,8 +25,10 @@ export function taskModelName(hosts: readonly AgentHost[], by: { agent: string; 
   return label ?? by.model ?? AGENT_LABEL[by.agent as AgentId] ?? by.agent;
 }
 
+const skillList = new Intl.ListFormat("en-GB");
+
 /**
- * Built-in specialized models (Hearing, Vision, Image generation, Review) and editable custom tasks
+ * Built-in specialized models (Hearing, Vision, Image generation) and editable custom tasks
  * (Motion graphics, and any the editor adds) whose work the main model hands off.
  */
 export function TaskModelsSettings({ sync, syncFailed = false, actions, statusTarget }: {
@@ -37,6 +41,20 @@ export function TaskModelsSettings({ sync, syncFailed = false, actions, statusTa
 } = {}) {
   const { hosts, customOpenaiModels, customClaudeModels, customGeminiModels, status } = useHostsStore();
   const prefs = useModelPreferences();
+  const skills = useSkillsStore(s => s.skills);
+  const linkedByTask = useMemo(() => {
+    const byTask = new Map<string, Set<string>>();
+    for (const skill of skills) {
+      if (!skill.enabled) continue;
+      const label = skillDisplayLabel(skill);
+      for (const id of new Set([...skillLeadTasks(skill), ...skillGuides(skill)])) {
+        let names = byTask.get(id);
+        if (!names) byTask.set(id, (names = new Set()));
+        names.add(label);
+      }
+    }
+    return new Map([...byTask].map(([id, names]) => [id, [...names].sort((a, b) => a.localeCompare(b))]));
+  }, [skills]);
   const listening = useServerSetting("listening");
   const watching = useServerSetting("watching");
   const imageGeneration = useServerSetting("imageGeneration");
@@ -50,8 +68,9 @@ export function TaskModelsSettings({ sync, syncFailed = false, actions, statusTa
   const [deleting, setDeleting] = useState<TaskModelType>();
   if (!value) return error ? <InlineError>{error}</InlineError> : null;
   const saving = committing || busy || listening.busy || watching.busy || imageGeneration.busy;
+  const editable = value.filter(type => type.id !== REVIEW_TASK_ID);
   const choices = listening.value && watching.value && imageGeneration.value
-    ? { listening: listening.value, watching: watching.value, imageGeneration: imageGeneration.value, taskModels: value }
+    ? { listening: listening.value, watching: watching.value, imageGeneration: imageGeneration.value, taskModels: editable }
     : undefined;
   const commit = async (edit: (current: ServerSettings) => Partial<ServerSettings>) => {
     const current = sameComputer();
@@ -68,10 +87,6 @@ export function TaskModelsSettings({ sync, syncFailed = false, actions, statusTa
   const display = describeModelSync(sync, syncFailed);
   const syncLabel = display && <SyncStatusView display={display} />;
   const syncNode = syncLabel && <span role="status" className="inline-flex">{syncLabel}</span>;
-  const editable = value.filter(type => type.id !== REVIEW_TASK_ID);
-  const review: TaskModelType = value.find(type => type.id === REVIEW_TASK_ID) ?? {
-    id: REVIEW_TASK_ID, name: "Review", description: "", model: "same",
-  };
   const agents = onlineAgents(hosts, customOpenaiModels, customClaudeModels, customGeminiModels);
   // The selector shows the models the editor shows in the chat's, and the one already chosen for a row.
   const all = modelChoices(agents);
@@ -129,21 +144,6 @@ export function TaskModelsSettings({ sync, syncFailed = false, actions, statusTa
         </div>
         <ul className="task-models-list" aria-label="Built-in models">
           <MediaModelRows listening={listening} watching={watching} imageGeneration={imageGeneration} />
-          <li className="task-model-row task-model-helper" aria-labelledby="review-heading">
-            <div className="task-model-text">
-              <span id="review-heading" className="task-model-helper-name">Review</span>
-              <p className="task-model-helper-status">Checks finished edits automatically</p>
-            </div>
-            <div className="task-model-pick">
-              <TaskModelPicker id="automatic-review-model" label="Model for Review" value={review.model}
-                effort={review.effort} serviceTier={review.serviceTier} choices={choicesFor(review)} agents={agents}
-                missing={missingFor(review)} onChange={next => save(rows => {
-                  const tasks = rows.filter(t => t.id !== REVIEW_TASK_ID);
-                  return next.model === "same" ? tasks
-                    : [...tasks, clean({ ...review, model: next.model, effort: next.effort, serviceTier: next.serviceTier })];
-                })} />
-            </div>
-          </li>
         </ul>
       </div>
 
@@ -158,7 +158,7 @@ export function TaskModelsSettings({ sync, syncFailed = false, actions, statusTa
         </div>
         <ul className="task-models-list" aria-label="Custom task models">
           {editable.map(type => (
-            <TaskModelRow key={type.id} type={type} choices={choicesFor(type)} agents={agents} missing={missingFor(type)} focus={focusId === type.id}
+            <TaskModelRow key={type.id} type={type} linkedSkills={linkedByTask.get(type.id) ?? []} choices={choicesFor(type)} agents={agents} missing={missingFor(type)} focus={focusId === type.id}
               onFocused={() => setFocusId(undefined)} onChange={patch => update(type.id, patch)}
               onDelete={() => setDeleting(type)} />
           ))}
@@ -169,17 +169,25 @@ export function TaskModelsSettings({ sync, syncFailed = false, actions, statusTa
       </div>
 
       {error && <div className="mt-2"><InlineError>{error}</InlineError></div>}
-      {deleting && <ConfirmDialog open danger onClose={() => setDeleting(undefined)} title={`Delete “${deleting.name}”?`} confirmLabel="Delete"
-        body="Scarlet stops handing this kind of work to a separate model. Your main model handles it instead."
-        onConfirm={() => save(rows => rows.filter(t => t.id !== deleting.id))} />}
+      {deleting && (() => {
+        const usedBy = linkedByTask.get(deleting.id) ?? [];
+        const body = usedBy.length > 0
+          ? `Used by ${skillList.format(usedBy)}. Scarlet stops handing this kind of work to a separate model, and ${usedBy.length === 1 ? "that skill falls" : "those skills fall"} back to your main model.`
+          : "Scarlet stops handing this kind of work to a separate model. Your main model handles it instead.";
+        return (
+          <ConfirmDialog open danger onClose={() => setDeleting(undefined)} title={`Delete “${deleting.name}”?`} confirmLabel="Delete"
+            body={body} onConfirm={() => save(rows => rows.filter(t => t.id !== deleting.id))} />
+        );
+      })()}
     </section>
     </ModelPickerFooter.Provider>
   );
 }
 
 /** One kind of work: its name and what counts as it, saved when the editor leaves the field or presses Enter, and its model, saved when picked. */
-function TaskModelRow({ type, choices, agents, missing, focus, onFocused, onChange, onDelete }: {
+function TaskModelRow({ type, linkedSkills, choices, agents, missing, focus, onFocused, onChange, onDelete }: {
   type: TaskModelType;
+  linkedSkills: readonly string[];
   choices: ModelChoice[];
   agents: OnlineAgent[];
   missing?: { agent: string; model?: string; name: string };
@@ -262,6 +270,9 @@ function TaskModelRow({ type, choices, agents, missing, focus, onFocused, onChan
             onFocus={() => setEditingDescription(true)} onChange={e => setDescription(e.target.value)}
             onBlur={saveDescription} onKeyDown={onFieldKeyDown} />
         </div>
+        {linkedSkills.length > 0 && (
+          <p className="task-model-skills">Used by {skillList.format(linkedSkills)}</p>
+        )}
       </div>
       <div className="task-model-menu-cell">
         <Dropdown align="right" width={150} label={`Actions for ${shownName}`} triggerClass="btn-icon task-model-menu"

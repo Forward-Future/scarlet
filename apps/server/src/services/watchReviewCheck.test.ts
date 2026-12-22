@@ -203,51 +203,21 @@ it.each(["done", "failed"] as const)("reads unrelated edit history only for the 
 
 const review = { id: REVIEW_TASK_ID, name: "Review", description: "", model: "same" };
 
-it.each(["reviewer", "gemini-fixture"])("uses the selected reviewer %s even when the lead can watch and hear", model => {
+it.each([true, false])("ignores a legacy stored Review override (loggedIn=%s) and picks the reviewer automatically without warning", loggedIn => {
   const { task } = setupEditWithWatch("none");
   const { ctx } = app;
   const lead = { agent: "gemini" as const, model: "gemini-fixture", effort: "medium", fast: true };
   ctx.options.env!.SCARLET_AGENT_CAPS = JSON.stringify({ audioFiles: true, videoFiles: true });
   saveTask(ctx, { ...task, ...lead });
   ctx.repos.hosts.put({ id: "host", userId: "editor", name: "Desktop", platform: "test", online: true,
-    lastSeenAt: new Date().toISOString(), agents: [{ id: "gemini", installed: true, loggedIn: true, model,
-      modelOptions: { [model]: { efforts: [{ id: "high" }], speeds: [{ id: "standard" }] } } }] });
-  const options = { effort: "high", serviceTier: "standard" };
-  ctx.repos.settings.update({ watching: "off", taskModels: [{ ...review, model: `gemini:${model}`, ...options }] });
+    lastSeenAt: new Date().toISOString(), agents: [{ id: "gemini", installed: true, loggedIn, model: "reviewer",
+      modelLabels: { reviewer: "Legacy Reviewer" } }] });
+  ctx.repos.settings.update({ watching: "off", taskModels: [{ ...review, model: "gemini:reviewer", effort: "high" }] });
   done(task, "Done");
   checkWatchReviews(ctx, ctx.repos.tasks.get(task.id)!);
-  expect(checks()).toEqual([expect.objectContaining({ agent: "gemini", model, ...options })]);
-  expect(ctx.repos.tasks.get(task.id)).toMatchObject(lead);
-});
-
-it("drops unsupported review options without borrowing the lead's fast setting", () => {
-  const { task } = setupEditWithWatch("none");
-  const { ctx } = app;
-  saveTask(ctx, { ...task, model: "first", fast: true });
-  ctx.repos.hosts.put({ id: "host", userId: "editor", name: "Desktop", platform: "test", online: true,
-    lastSeenAt: new Date().toISOString(), agents: [{ id: task.agent, installed: true, model: "first" }] });
-  ctx.repos.settings.update({ taskModels: [{ ...review, model: `${task.agent}:first`, effort: "obsolete", serviceTier: "old" }] });
-  done(task, "Done");
-  const [check] = checks();
-  expect(check).toMatchObject({ agent: task.agent, model: "first" });
-  expect([check!.effort, check!.serviceTier, check!.fast]).toEqual([undefined, undefined, undefined]);
-});
-
-it("visibly falls back to automatic review when the selected reviewer signs out", () => {
-  const { task } = setupEditWithWatch("none");
-  const { ctx } = app;
-  ctx.repos.hosts.put({ id: "host", userId: "editor", name: "Desktop", platform: "test", online: true,
-    lastSeenAt: new Date().toISOString(), agents: [{ id: "gemini", installed: true, loggedIn: false, model: "first",
-      modelLabels: { first: "First Model" } }] });
-  ctx.repos.settings.update({ watching: "off", taskModels: [{ ...review, model: "gemini:first" }] });
-  done(task, "Done");
-  checkWatchReviews(ctx, ctx.repos.tasks.get(task.id)!);
-  expect(checks()).toEqual([expect.objectContaining({ agent: task.agent })]);
-  ctx.db.transaction(() => completeTask(ctx, checks()[0]!, { state: "failed", interrupted: true, error: "Worker lost" }), "immediate")();
-  expect(checks()[1]?.context.recheckingWatchReview).toBe(true);
-  expect(ctx.repos.tasks.get(task.id)?.state).toBe("done");
+  expect(checks()).toEqual([expect.objectContaining({ agent: lead.agent, model: lead.model, effort: lead.effort })]);
   const warnings = ctx.repos.taskEvents.list(task.id, "conversation").filter(e => e.data?.warning === "model_unavailable");
-  expect(warnings.map(e => e.text)).toEqual([expect.stringMatching(/First Model.*review.*automatically/)]);
+  expect(warnings).toEqual([]);
 });
 
 it("starts automatic review even when a Vision warning arrives after the edit has finished", () => {
