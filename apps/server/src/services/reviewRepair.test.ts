@@ -40,7 +40,7 @@ function library({ timelines, saves = [], media = [], changes = [], fps = 30 }: 
       duration: (_: string, version: string) => timelineDuration(timelines.find(t => t.version === version)!) },
     projects: { header: () => ({ settings: { fps } }), listMedia: () => media },
     changes: { get: (id: string) => ({ taskId: saves.find(s => s.changeId === id)?.taskId }), select: () => changes },
-    tasks: { get: (id: string) => id.startsWith("again") ? { id, resumeRootId: "task" } : { id } },
+    tasks: { get: (id: string) => id.startsWith("again") ? { id, resumeRootId: "task", context: {} } : { id, context: {} } },
   } } as unknown as Ctx;
 }
 

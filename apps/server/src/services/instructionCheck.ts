@@ -10,11 +10,11 @@ import { persistProposal } from "./changes/propose.js";
 import { runRoot } from "./runAttempts.js";
 import { createTask } from "./tasks.js";
 import { resolveTimeline, reviewTodosSince } from "./timeline.js";
-import { queueRepairs, type Repairs } from "./reviewRepair.js";
-import { repairsFindings, reviewLeftTodo, unchangedReviewPassage } from "./watchReviewCheck.js";
+import { queueRepairs, readAgainOn, type Repairs } from "./reviewRepair.js";
+import { repairRuns, repairsFindings, reviewLeftTodo, unchangedReviewPassage } from "./watchReviewCheck.js";
 import { taskFailureReason } from "../telemetry/failureReason.js";
 
-function start(ctx: Ctx, task: Task, instructionChanges: string[], again = false) {
+function start(ctx: Ctx, task: Task, instructionChanges: string[], again = false, on?: string) {
   if (task.agent === "api" || task.createdBy.type !== "human" || task.needsTranscripts?.length || !instructionChanges.length) return;
   const project = resolveBranchHeader(ctx, task.projectId, task.context.branch, task.context.branchId);
   if (!project.head) return;
@@ -24,7 +24,7 @@ function start(ctx: Ctx, task: Task, instructionChanges: string[], again = false
   createTask(ctx, { projectId: task.projectId, kind: "instruction_check", agent: by.agent as AgentId, model: by.model, effort: by.effort,
     serviceTier: by.serviceTier, fast: !by.serviceTier && by.agent === task.agent && by.model === task.model ? task.fast : undefined,
     instruction: "Check the spoken directions against the finished edit. Return the decisions as JSON.",
-    context: { checksTaskId: task.id, instructionChanges, branch: project.branch, branchId: project.branchId, version: project.head,
+    context: { checksTaskId: task.id, instructionChanges, branch: project.branch, branchId: project.branchId, version: on ?? project.head,
       ...(again && { recheckingInstructions: true }) }, createdBy: { type: "scarlet", name: "Scarlet" } });
 }
 
@@ -143,15 +143,17 @@ function finish(ctx: Ctx, check: Task) {
   const project = resolveBranchHeader(ctx, task.projectId, check.context.branch, check.context.branchId);
   if (!project.head || task.retryTaskId) return;
   const results = decisions(check.summary);
-  const retry = () => { if (!check.context.recheckingInstructions) start(ctx, task, check.context.instructionChanges ?? [], true); };
+  const retry = (on?: string) => { if (!check.context.recheckingInstructions) start(ctx, task, check.context.instructionChanges ?? [], true, on); };
   // A queued request or an editor decision can move the footage underneath the reviewer.
   const since = reviewTodosSince(ctx, task, check.context.version, project.head);
+  // A repair of the request, at work beside this check, moves it too. It hears of what was found where it changed something.
+  const beside = since ? undefined : reviewTodosSince(ctx, task, check.context.version, project.head, repairRuns(ctx, task));
   // No other check follows the second one. Keep what it says of each place nobody has changed, at the time it plays now.
-  if (!since && !(check.context.recheckingInstructions && check.context.version)) return retry();
+  if (!since && !beside && !(check.context.recheckingInstructions && check.context.version)) return retry();
   const head = resolveTimeline(ctx, project);
   const here: (time: number) => number | undefined = since ? time => time
     : placeOn(resolveTimeline(ctx, project, check.context.version), head, project.settings.fps);
-  const added = since ?? head.markers.filter(m => m.kind === "todo");
+  const added = since ?? beside ?? head.markers.filter(m => m.kind === "todo");
   const { cues, duration, todos, version } = instructionCheckContext(ctx, check);
   const evidence = ctx.repos.taskEvents.list(check.id).flatMap(e => e.data?.kind === "instruction_evidence" &&
     e.data.version === version ? [e.data] : []);
@@ -189,14 +191,14 @@ function finish(ctx: Ctx, check: Task) {
       continue;
     }
     const time = Math.min(said, duration), at = here(time);
-    if (at === undefined) {
+    if (at === undefined && !beside) {
       changed++;
       continue;
     }
     // Parallel reviewers can describe the same moment a few frames apart, in either completion order.
-    if (reviewLeftTodo(ctx, task, version, added, text, time, at) || todos.some(m => m.text === text && m.time === time) ||
+    if ((at !== undefined && reviewLeftTodo(ctx, task, version, added, text, time, at)) || todos.some(m => m.text === text && m.time === time) ||
         markers.some(m => m.text === text && m.time === at)) continue;
-    if (result?.status === "input") {
+    if (result?.status === "input" && at !== undefined) {
       markers.push({ id: newId("mk"), kind: "todo", text, time: at, resolved: false });
     } else {
       // Older checks called all unfinished work a "todo". Confirm it on playback before acting.
@@ -208,8 +210,12 @@ function finish(ctx: Ctx, check: Task) {
   if (changed) ctx.log(`[instructions] ${task.id}: ${changed} unfinished direction${changed === 1 ? "" : "s"} left out, as the video changed there`);
   if (repairs.length && repairsFindings(ctx, task, version, check.context.branch)) queueRepairs(ctx, task, check, repairs);
   // After a small request the check only tells the editor.
-  else markers.push(...repairs.map(({ start, check: text }) => ({ id: newId("mk"), kind: "todo" as const, text, time: here(start)!, resolved: false })));
-  if (!markers.length) return incomplete ? retry() : undefined;
+  else for (const { start, check: text } of repairs) {
+    const time = here(start);
+    if (time !== undefined) markers.push({ id: newId("mk"), kind: "todo", text, time, resolved: false });
+  }
+  const again = () => retry(readAgainOn(ctx, task, version));
+  if (!markers.length) return incomplete ? again() : undefined;
   const user = (task.createdBy.id && ctx.repos.users.get(task.createdBy.id)) || ctx.repos.users.primary() || { id: "editor", name: task.createdBy.name };
   ctx.db.savepoint(() => {
     const current = resolveBranchHeader(ctx, task.projectId, check.context.branch, check.context.branchId);
@@ -218,7 +224,7 @@ function finish(ctx: Ctx, check: Task) {
     persistProposal(ctx, user, task.projectId, { taskId: task.id, fromVersion: project.head!, intent: "requested",
       description: "Marked unfinished spoken instructions", author: { type: "agent", name: check.agent, id: check.agent, model: check.model },
       ops: markers.map(marker => ({ op: "addMarker", marker })), skipRender: true }, undefined, undefined, { fold: true });
-    if (incomplete) retry();
+    if (incomplete) again();
   });
 }
 
@@ -228,7 +234,8 @@ export function checkSpokenInstructions(ctx: Ctx, task: Task, changes: string[] 
     if (task.kind === "instruction_check" && task.state === "failed" && !task.context.recheckingInstructions) {
       const reason = taskFailureReason(task);
       if (task.interrupted || reason === "network" || reason === "provider_error") {
-        return start(ctx, request(ctx, task), task.context.instructionChanges ?? [], true);
+        const asked = request(ctx, task);
+        return start(ctx, asked, task.context.instructionChanges ?? [], true, readAgainOn(ctx, asked, task.context.version));
       }
     }
     if (task.state !== "done") return;

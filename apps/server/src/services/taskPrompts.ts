@@ -26,7 +26,7 @@ import { listLuts } from "./luts.js";
 import { listStyleGuides, resolvePromptStyleGuides, styleGuideAssetPaths, styleGuideEdits, styleGuidePreviewBackdropPath } from "./styleGuides.js";
 import { pairQuestionsAndAnswers, requestAnswers, runAttempts, runRoot } from "./runAttempts.js";
 import { handOffTypes, requestOf, unavailableHandOffTypes } from "./taskModels.js";
-import { answerHandoffInstruction, answerInstruction, endedHandOffsInstruction, recoveryInstruction, savedChanges, sinceStoppedInstruction } from "./taskRecap.js";
+import { answerHandoffInstruction, answerInstruction, endedHandOffsInstruction, moreFoundInstruction, recoveryInstruction, savedChanges, sinceStoppedInstruction } from "./taskRecap.js";
 import { activeBranchTaskStates, resolveBranchProject } from "./branches.js";
 import { rejectionContext } from "./rejection.js";
 import { resolveTimeline } from "./timeline.js";
@@ -158,20 +158,23 @@ function* promptSteps(ctx: Ctx, task: Task, opts: PromptOptions = {},
   const last = events.at(-1);
   // It stopped to wait for work it handed off, and hears once that it has ended.
   const ended = task.endedHandOffs;
-  const answered = !ended && last?.type === "answer";
+  // It is a repair, and goes on with what the other checks found while it worked.
+  const more = c.reviewRepair?.untold ? moreFoundInstruction(c.reviewRepair) : undefined;
+  const goesOn = [ended && endedHandOffsInstruction(ctx, ended), more].filter(Boolean).join("\n\n");
+  const answered = !goesOn && last?.type === "answer";
   // A run interrupted before it finished carries on in the CLI session it was working in, when its host still has it.
-  const interrupted = !ended && !last && !!task.resumeRootId;
+  const interrupted = !goesOn && !last && !!task.resumeRootId;
   const rootId = runRoot(task);
   // A reply already waiting on an older build may have inherited another request's session or its full text.
   const inheritedChat = isEditReply(c) && ((task.sessionWorkspaceId && task.sessionWorkspaceId !== rootId)
     || requestInstruction(task) !== task.instruction);
-  const resumeSession = !opts.fresh && !inheritedChat && (ended || answered || interrupted)
+  const resumeSession = !opts.fresh && !inheritedChat && (goesOn || answered || interrupted)
     && task.session?.agent === task.agent && harnessResumes(task.agent) ? task.session.id : undefined;
   // A resumed attempt is told where its run stands as it starts, not as it stood when it was put back in line: the
   // editor may have decided some of what it saved while it waited behind other requests or a pause. One that carries on
   // in its own session is told only what changed since (`sinceStoppedInstruction`): the session holds the rest, and
   // never had the edits refused after its last save, the cuts a later part replaced or what the editor decided.
-  const recap = !!task.resumeRootId && !(resumeSession && (ended || answered));
+  const recap = !!task.resumeRootId && !(resumeSession && (goesOn || answered));
   const before = recap ? ctx.repos.tasks.select("project_id = ? AND json_extract(json, '$.retryTaskId') = ?", [task.projectId, task.id])[0] : undefined;
   // Its system prompt carries the request as first asked, as the session's first prompt did, not a recap of it.
   const carriesOn = resumeSession && !answered ? ctx.repos.tasks.get(task.resumeRootId ?? task.id) : undefined;
@@ -180,8 +183,8 @@ function* promptSteps(ctx: Ctx, task: Task, opts: PromptOptions = {},
     || (isStyleGuideEdit(task) && c.attachments?.length
       ? `Use the attached ${c.attachments.length === 1 ? "file" : "files"} (${c.attachments.map(a => a.name).join(", ")}) to update this style and render its preview.`
       : ownInstruction);
-  const request = ended && !resumeSession
-    ? `${recoveryInstruction(ctx, task, rootId)}\n${endedHandOffsInstruction(ctx, ended)}`
+  const request = goesOn && !resumeSession
+    ? `${recoveryInstruction(ctx, task, rootId)}\n${goesOn}`
     : answered && !resumeSession
     ? answerHandoffInstruction(ctx, task, before)
     : before && !resumeSession ? recoveryInstruction(ctx, before, task.resumeRootId, task.id) : rawInstruction;
@@ -280,7 +283,7 @@ function* promptSteps(ctx: Ctx, task: Task, opts: PromptOptions = {},
       })()
     : undefined);
   // A new collection starts with an empty task folder. Interrupted attempts still resume their own artifacts.
-  const warm = !c.evidenceOnly && !opts.fresh && !resumeSession && !task.resumeRootId && !last && !ended
+  const warm = !c.evidenceOnly && !opts.fresh && !resumeSession && !task.resumeRootId && !last && !goesOn
     ? findWarmSession(ctx, task, cleanSystemPrompt)
     : undefined;
   const extendedCacheTtl = isProjectEditTask(task) && (
@@ -310,7 +313,7 @@ function* promptSteps(ctx: Ctx, task: Task, opts: PromptOptions = {},
     const since = before ? sinceStoppedInstruction(ctx, before, task.resumeRootId!, task.id) : "";
     return {
       systemPrompt: wellFormed(frozenSystemPrompt),
-      instruction: wellFormed(ended ? endedHandOffsInstruction(ctx, ended) : answered ? `${answerInstruction(project, last!)}\nContinue the task with that answer.`
+      instruction: wellFormed(goesOn ? goesOn : answered ? `${answerInstruction(project, last!)}\nContinue the task with that answer.`
         : `${task.resumesAfterProjectStop ? PAUSED : before?.connectionLost ? RECONNECTED : INTERRUPTED}${since ? `\n\n${since}` : ""}`),
       resumeSession,
       ...(inheritedWorkspaceId && { sessionWorkspaceId: inheritedWorkspaceId }),

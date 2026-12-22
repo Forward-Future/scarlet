@@ -16,7 +16,7 @@ import { resolvePromptStyleGuides, savedShotStretches } from "./styleGuides.js";
 import { createTask } from "./tasks.js";
 import { resolveTimeline } from "./timeline.js";
 import { linkedTranscript } from "./transcriptReader.js";
-import { finalReviews, readEdits, repairsFindings, request as requestOf, skillRead, styleRead } from "./watchReviewCheck.js";
+import { readEdits, repairsFindings, request as requestOf, skillRead, styleRead } from "./watchReviewCheck.js";
 
 type Project = ReturnType<typeof resolveBranchProject>;
 
@@ -47,44 +47,29 @@ function layoutsIn(summary: string | null | undefined, duration: number): Layout
   } catch { return undefined; }
 }
 
-/** The longest a final review waits for the text on a recording of a screen to be read. Twenty minutes of one took 104 s (2026-12-17). */
+/** The longest a layout check waits for the text on a recording of a screen to be read. Twenty minutes of one took 104 s (2026-12-17). */
 const SCREENS_WAIT = 4 * 60_000;
-
-/** The final reviews whose edit is being looked at for a layout check to come first, and those that turned out to need none (true). */
-const lookedAt = new WeakMap<Ctx, Map<string, boolean>>();
 
 const checksOf = (ctx: Ctx, requestId: string, projectId: string) =>
   ctx.repos.tasks.count("project_id = ? AND kind = 'layout_check' AND json_extract(json, '$.context.checksTaskId') = ?", [projectId, requestId]);
 
 /**
- * Whether a final review can start, or the check of the spoken directions beside it. On a full edit with a screen
- * recorded beside the speaker, a fresh run first reads one thing: whether what fills the picture is what the editor's
- * words, skills and style ask for, all the way through. A repair settles what it would lay out another way, and both
- * then read the edit with that in: a direction found carried out before a repair could be undone by it (2026-12-17).
+ * Called as a host takes up a final review. On a full edit with a screen recorded beside the speaker, a fresh run reads
+ * one thing beside it: whether what fills the picture is what the editor's words, skills and style ask for, all the way
+ * through. What it would lay out another way goes to a repair at once, which takes what the review finds as well
+ * (`queueRepairs`). Until 2026-12-21 the review waited for that repair and had one of its own after it: 44 minutes from
+ * a finished edit to a checked one, 11 of them the review's alone.
  *
  * A visual pass planned to keep a report up while the speaker went through it and took it down twice. Its own closing
  * look named both stretches, it went on to its highlights, and the final review passed them (2026-12-17). Asked nothing
  * but this, the same model put the layouts of three such edits right and left two good ones alone.
  */
-export function layoutsSettled(ctx: Ctx, check: Task): boolean {
-  const { projectId, context: { checksTaskId } } = check;
-  const request = checksTaskId ? ctx.repos.tasks.get(checksTaskId) : undefined;
-  const review = check.kind !== "instruction_check" ? check : request && finalReviews(ctx, request).find(r => r.state === "queued");
-  if (!request || !review?.context.finalReview || request.context.reviewRepair || ctx.repos.projects.listMedia(projectId).filter(m => m.kind === "video").length < 2) return true;
-  if (ctx.repos.tasks.count(`project_id = ? AND state NOT IN ('done', 'failed', 'cancelled') AND (json_extract(json, '$.context.reviewRepair.reviewedTaskId') = ?
-    OR (kind = 'layout_check' AND json_extract(json, '$.context.checksTaskId') = ?))`, [projectId, request.id, request.id])) return false;
-  if (checksOf(ctx, request.id, projectId)) return true;
-  const looked = lookedAt.get(ctx) ?? new Map<string, boolean>();
-  lookedAt.set(ctx, looked);
-  if (!looked.has(review.id)) {
-    looked.set(review.id, false);
-    // Reading the edit takes longer than a claim may.
-    void ctx.track(yieldToEditor().then(() => startFor(ctx, request, review)).catch(error => ctx.log(`[layouts] couldn't start a check for ${request.id}: ${error}`)).finally(() => {
-      looked.set(review.id, true);
-      ctx.bus.taskQueued({ taskId: review.id, projectId });
-    }), projectId);
-  }
-  return looked.get(review.id)!;
+export function startLayouts(ctx: Ctx, review: Task) {
+  const { projectId, context: { checksTaskId, finalReview } } = review;
+  const request = finalReview && checksTaskId ? ctx.repos.tasks.get(checksTaskId) : undefined;
+  if (!request || request.context.reviewRepair || checksOf(ctx, request.id, projectId) || ctx.repos.projects.listMedia(projectId).filter(m => m.kind === "video").length < 2) return;
+  // Reading the edit takes longer than a claim may.
+  void ctx.track(yieldToEditor().then(() => startFor(ctx, request, review)).catch(error => ctx.log(`[layouts] couldn't start a check for ${request.id}: ${error}`)), projectId);
 }
 
 /** Only a full edit is read: after a smaller request the rest of the video is as the editor had it. */
@@ -94,16 +79,16 @@ async function startFor(ctx: Ctx, request: Task, review: Task) {
   if (![...places.keys()].some(id => !spoken.has(id)) || !repairsFindings(ctx, request, head.version, branch, await readEdits(ctx, request, project, head))) return;
   // The pages the screen had open are what the check goes by.
   await screensRead(ctx, sources, SCREENS_WAIT, ctx.shutdown);
-  if (!ctx.shutdown.aborted) start(ctx, request, review);
+  if (!ctx.shutdown.aborted && !checksOf(ctx, request.id, request.projectId)) start(ctx, request, review);
 }
 
 /** The model that reviews the edit reads its layouts: wherever the review can run, so can this. */
 function start(ctx: Ctx, request: Task, { agent, model, effort, serviceTier, fast, context: { branch, branchId, version } }: Task) {
   createTask(ctx, { projectId: request.projectId, kind: "layout_check", agent, model, effort, serviceTier, fast, instruction: "Check what fills the picture on `version`.",
-    context: { checksTaskId: request.id, branch, branchId, version }, createdBy: { type: "scarlet", name: "Scarlet" } });
+    context: { checksTaskId: request.id, branch, branchId, version, pictureReview: true }, createdBy: { type: "scarlet", name: "Scarlet" } });
 }
 
-/** Runs once a layout check has ended. One cut short or unreadable is tried once more, and then the final review goes ahead without it. */
+/** Runs once a layout check has ended. One cut short or unreadable is tried once more. */
 export function checkLayouts(ctx: Ctx, check: Task) {
   if (check.kind !== "layout_check" || (check.state !== "done" && check.state !== "failed")) return;
   try {

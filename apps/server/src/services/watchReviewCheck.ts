@@ -9,8 +9,7 @@ import { now } from "../db.js";
 import { HttpError } from "../errors.js";
 import { resolveBranchHeader, resolveBranchProject } from "./branches.js";
 import { projectReview, projectedRows, readReview, type ReviewProjection } from "./reviewProjection.js";
-import { instructionChecks } from "./instructionCheck.js";
-import { queueRepairs, REVIEW_HANDLE, settledByEditor, type Repairs } from "./reviewRepair.js";
+import { queueRepairs, readAgainOn, repairsOf, REVIEW_HANDLE, settledByEditor, type Repairs } from "./reviewRepair.js";
 import { flagsForReview } from "./changes/editReviews.js";
 import { persistProposal } from "./changes/propose.js";
 import { helperAnswer, reviewerFor, watcherFor } from "./listening.js";
@@ -122,6 +121,9 @@ function runChanges(ctx: Ctx, task: Task) {
   const ids = runTaskIds(ctx, task);
   return ctx.repos.changes.select(`project_id = ? AND json_extract(json, '$.taskId') IN (SELECT value FROM json_each(?))`, [task.projectId, JSON.stringify(ids)]);
 }
+
+/** Every run of the request's repairs. They work beside its checks, so what they save supersedes nothing a check reports. */
+export const repairRuns = (ctx: Ctx, task: Task): ReadonlySet<string> => new Set(repairsOf(ctx, task).flatMap(r => runTaskIds(ctx, r)));
 
 /** The changes a review of the request reads as its work: the run's own, and what was put right in them since. */
 function reviewedChanges(ctx: Ctx, task: Task) {
@@ -466,13 +468,16 @@ function reviewWarning(ctx: Ctx, task: Task, role: "task" | "vision", text: stri
  * the finished video, checks it against the editor's words, skills, style and notes, and accounts for what the closing
  * check left. A pass with calls still waiting on the editor isn't finished: its review starts once it goes in.
  */
-function start(ctx: Ctx, task: Task, watchCheckIds: string[], again = false) {
+function start(ctx: Ctx, task: Task, watchCheckIds: string[], again = false, on?: string) {
   const repair = task.context.reviewRepair;
   if (task.agent === "api" || (!repair && task.createdBy.type !== "human") || task.needsTranscripts?.length) return;
   if (repair) {
     const source = ctx.repos.tasks.get(repair.reviewId);
     if (!source?.context.pictureReview || source.projectId !== task.projectId ||
-        source.kind !== "watch_review_check" || !source.context.finalReview) return;
+        (source.kind !== "layout_check" && !(source.kind === "watch_review_check" && source.context.finalReview))) return;
+    // A final review still in line reads everything this repair changed.
+    const reviewed = ctx.repos.tasks.get(repair.reviewedTaskId ?? "");
+    if (reviewed && finalReviews(ctx, reviewed).some(r => r.state === "queued")) return;
   }
   if (!again && finalReviews(ctx, task).length) return;
   const changes = runChanges(ctx, task);
@@ -480,12 +485,13 @@ function start(ctx: Ctx, task: Task, watchCheckIds: string[], again = false) {
   if (!watchCheckIds.length && !changes.some(c => c.state === "approved")) return;
   const project = resolveBranchHeader(ctx, task.projectId, task.context.branch, task.context.branchId);
   if (!project.head) return;
+  const version = on ?? project.head;
   const root = ctx.repos.tasks.get(runRoot(task)) ?? task;
   // Neither an effects-only change nor the first cut Scarlet assembles from the recordings can place a supporting
   // picture. Skip loading the full cut in the completion lock then. The independent review still watches the finished footage.
   const noPictures = !repair && changes.every(c => c.state !== "approved" || (c.ops?.length ? c.ops.every(op =>
     op.op === "updateClip" && op.patch && typeof op.patch === "object" && Object.keys(op.patch).every(k => k === "effects")) : c.firstCut));
-  const timeline = noPictures ? undefined : resolveTimeline(ctx, project);
+  const timeline = noPictures ? undefined : resolveTimeline(ctx, project, version);
   const pictures = timeline && hasPictureReview(ctx.repos.projects.withMedia(project), timeline, root, changes, reviewTimelines(ctx, task.projectId, timeline));
   // A removal can leave no graphic to sample. It still has an editorial cue to verify.
   if (repair && !pictures && !repair.findings.some(f => f.picture)) return;
@@ -521,7 +527,7 @@ function start(ctx: Ctx, task: Task, watchCheckIds: string[], again = false) {
       ...(pictures && { pictureReview: true }),
       branch: project.branch,
       branchId: project.branchId,
-      version: project.head,
+      version,
       ...(again && { recheckingWatchReview: true }),
     },
     createdBy: { type: "scarlet", name: "Scarlet" },
@@ -973,8 +979,8 @@ function finish(ctx: Ctx, check: Task, prepared?: ReviewProjection) {
   const project = resolveBranchHeader(ctx, task.projectId, branch.branch, branch.branchId);
   if (!project.head || task.retryTaskId) return;
   const final = check.context.finalReview === true;
-  const retry = () => {
-    if (!check.context.recheckingWatchReview) return start(ctx, task, check.context.watchCheckIds ?? [], true);
+  const retry = (on?: string) => {
+    if (!check.context.recheckingWatchReview) return start(ctx, task, check.context.watchCheckIds ?? [], true, on);
   };
   let scopeReviewed: ReturnType<typeof reviewScope> = [];
   let markedPicture: typeof scopeReviewed | undefined;
@@ -1001,7 +1007,12 @@ function finish(ctx: Ctx, check: Task, prepared?: ReviewProjection) {
   read?.findings.push(...carried);
   let added = project.head === version ? [] : final && reviewTodosSince(ctx, task, version, project.head);
   let locate: ReturnType<typeof unchangedReviewPassage> | undefined;
-  if (!added && version && final && read) {
+  // Only a repair of the request, at work beside this review, has changed the video since. It hears of what was found there too.
+  const beside = !added && final && reviewTodosSince(ctx, task, version, project.head, repairRuns(ctx, task));
+  if (beside) {
+    added = beside;
+    locate = passagesOn(ctx, project, version!, project.head);
+  } else if (!added && version && final && read) {
     locate = passagesOn(ctx, project, version, project.head);
     // Retry a wholly superseded report once. On the last attempt still check any surviving
     // closing measurements individually. Retrying a mixed report could duplicate repairs.
@@ -1018,12 +1029,15 @@ function finish(ctx: Ctx, check: Task, prepared?: ReviewProjection) {
       return;
     }
     if (check.context.recheckingWatchReview && final) {
-      flagLeftovers(ctx, task, branch, leftOn(version, []));
+      flagLeftovers(ctx, task, branch, leftOn(version, []).flatMap(l => {
+        const at = locate ? locate(l) : l;
+        return at ? [{ ...l, ...at }] : [];
+      }));
     }
-    return retry();
+    return retry(readAgainOn(ctx, task, version));
   }
   // Nothing of this answer is queued first: the second review would report the same problems again.
-  if (read.unread && retry()) return;
+  if (read.unread && retry(readAgainOn(ctx, task, version))) return;
   // Apply the fallback only to findings the review neither reported nor verifiably cleared.
   // A finding is cleared only once the review heard it close up: a long passage of the edit reads as the transcript does.
   // What the picture does is cleared by a close watch instead: no listen shows a picture that flashes by.
@@ -1048,8 +1062,13 @@ function finish(ctx: Ctx, check: Task, prepared?: ReviewProjection) {
   const scoped = new Set<Repairs[number]>(carried);
   for (const item of markedPicture ? inPictureScope(read.findings, scopeReviewed) : read.findings) {
     const at = locate ? locate(item) : item;
-    if (!at) continue;
+    if (!at && !beside) continue;
     if (item.left) accounted.add(item.left);
+    // The repair changed what plays there. What is left of the problem is its to settle, a question for the editor too.
+    if (!at) {
+      if (fullEdit && !settled(item)) repairs.push(item);
+      continue;
+    }
     if (hasReviewTodo(added, item.check, at.start)) continue;
     if (task.context.reviewRepair) {
       // Match by the current passage, never by an untrusted id outside the verification scope.
@@ -1062,9 +1081,9 @@ function finish(ctx: Ctx, check: Task, prepared?: ReviewProjection) {
   }
   for (const l of left) {
     const at = locate ? locate(l) : l;
-    if (accounted.has(l.id) || !at) continue;
+    if (accounted.has(l.id) || (!at && !beside)) continue;
     if (fullEdit) repairs.push({ start: l.start, end: l.end, check: l.what, unverified: true });
-    else if (inScope(l)) questions.push({ start: at.start, end: at.end, check: l.what });
+    else if (at && inScope(l)) questions.push({ start: at.start, end: at.end, check: l.what });
   }
   const { flagged, todos } = bringToEditor(ctx, task, check, branch, questions,
     final ? "Flagged what the final review found" : "Flagged unfixed watch-through findings", retry,
@@ -1117,12 +1136,12 @@ function firstFindings(ctx: Ctx, task: Task, project: Omit<Project, "media">, fi
   return carried.filter(f => !again.includes(f));
 }
 
-/** What waited for this repair, a final review or a check of the spoken directions, reads the edit as it is now. */
+/** A check of the request that no computer took up while this repair was at work reads the edit as it is now. */
 function reviewRepaired(ctx: Ctx, repair: Task) {
-  const reviewed = ctx.repos.tasks.get(repair.context.reviewRepair?.reviewedTaskId ?? "");
-  for (const check of reviewed ? [...finalReviews(ctx, reviewed), ...instructionChecks(ctx, reviewed)] : []) {
+  for (const check of ctx.repos.tasks.select(`project_id = ? AND kind IN ('layout_check', 'instruction_check', 'watch_review_check') AND state = 'queued'
+    AND json_extract(json, '$.context.checksTaskId') = ?`, [repair.projectId, repair.context.reviewRepair?.reviewedTaskId ?? ""])) {
     const { head } = resolveBranchHeader(ctx, check.projectId, check.context.branch, check.context.branchId);
-    if (check.state === "queued" && head && head !== check.context.version) saveTask(ctx, { ...check, context: { ...check.context, version: head } });
+    if (head && head !== check.context.version) saveTask(ctx, { ...check, context: { ...check.context, version: head } });
   }
 }
 
@@ -1145,7 +1164,7 @@ export function checkWatchReviews(ctx: Ctx, task: Task, prepared?: ReviewProject
       const req = request(ctx, task);
       const reason = taskFailureReason(task);
       if (!WAITS_ON_EDITOR.has(reason) && !task.context.recheckingWatchReview) {
-        start(ctx, req, task.context.watchCheckIds ?? [], true);
+        start(ctx, req, task.context.watchCheckIds ?? [], true, readAgainOn(ctx, req, task.context.version));
         return;
       }
       if (req.context.reviewRepair) {
@@ -1161,6 +1180,8 @@ export function checkWatchReviews(ctx: Ctx, task: Task, prepared?: ReviewProject
           const tl = resolveTimeline(ctx, project, same ? checked : project.head);
           const { scope, playbackScope, pictureScope } = reviewScopeOn(ctx, req, project, tl);
           if (same) reportPlayback(ctx, req, tl.version, playbackScope(), []);
+          else if (checked && reviewTodosSince(ctx, req, checked, project.head, repairRuns(ctx, req)))
+            reportPlayback(ctx, req, checked, reviewScopeOn(ctx, req, project, resolveTimeline(ctx, project, checked)).playbackScope(), []);
           flagLeftovers(ctx, req, { branch: task.context.branch, branchId: task.context.branchId },
             combinedClosingLeft(ctx, req, project, tl, scope, "fallback", pictureScope));
         }

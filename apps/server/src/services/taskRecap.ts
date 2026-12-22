@@ -1,4 +1,5 @@
 import { toolAnnotations } from "@scarlet/mcp/annotations";
+import { repairFindingNotes } from "@scarlet/mcp/prompt";
 import { cutText, DialogueScanPage, planText, taskPlan, type Task, type TaskEvent } from "@scarlet/shared";
 import { mergeRanges, type Change, type Project, type TimeRange } from "@scarlet/timeline";
 import type { Ctx } from "../context.js";
@@ -123,6 +124,14 @@ export function endedHandOffsInstruction(ctx: Ctx, ids: string[]): string {
   const runs = ids.flatMap(id => ctx.repos.tasks.get(id) ?? []);
   return `The work you handed off has ended: ${runs.map(named).join(", ")}. Call \`hand_off\` with ${runs.length > 1 ? "each" : "that"} handoffId for what it saved and said, ` +
     "read the timeline again, and do what is left of this request.";
+}
+
+/** What a repair hears as it goes on with what the other checks found while it worked. */
+export function moreFoundInstruction({ version, findings, untold = 0 }: NonNullable<Task["context"]["reviewRepair"]>): string {
+  const more = findings.slice(-untold);
+  return [`While you worked, the other checks of ${version} found more: ${JSON.stringify(more)}`,
+    `These are evidence too, in timeline seconds on ${version}, before anything you changed. Read the timeline again and look at what plays there now: what you already put right needs nothing more. Repair the rest within the same limits, then finish.`,
+    ...repairFindingNotes(more)].join("\n");
 }
 
 /** Structured recap of work already done across `attempts` (progress notes, plan, scanned ranges, refused saves, saved changes). */

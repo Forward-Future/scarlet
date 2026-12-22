@@ -126,6 +126,17 @@ export const ELEVENLABS_SIGN_IN_REQUIRED = "elevenlabs_sign_in_required";
 export const PromptSuggestion = z.string().trim().max(PROMPT_SUGGESTION_MAX).regex(/[\p{L}\p{N}]/u)
   .regex(/^(?![/@])[^\p{Cc}\p{Cs}\p{Zl}\p{Zp}\p{Bidi_Control}]+$/u);
 
+/** Something a check of a finished request found, on the version it read. */
+const RepairFinding = z.object({
+  start: Seconds, end: Seconds.optional(), check: z.string().min(1).max(600),
+  changeId: z.string().optional(), spot: z.number().int().nonnegative().optional(),
+  /** Viewer evidence and original success criterion, separate from the short card. */
+  picture: z.string().max(1800).optional(),
+  unverified: z.literal(true).optional(),
+  /** The editor's saved shot this stretch is laid from: its layout is their choice, so the fix is in what it shows. */
+  savedShot: z.string().optional(),
+});
+
 export const Task = z.object({
   id: Id,
   projectId: Id,
@@ -205,7 +216,7 @@ export const Task = z.object({
       sample: z.literal(true).optional(),
       /** A watch_review_check that is the request's final review: it watches and hears what the request changed, not only what watch-throughs found. */
       finalReview: z.literal(true).optional(),
-      /** The completed request placed supporting pictures on the reviewed timeline. */
+      /** The completed request placed supporting pictures on the reviewed timeline. A repair of what this check finds has its pictures looked at again. */
       pictureReview: z.literal(true).optional(),
       /** One editing pass for a completed final review. Observations are on the reviewed version, never cut edges. */
       reviewRepair: z.object({
@@ -222,15 +233,11 @@ export const Task = z.object({
         completedWork: z.string().max(800).optional(),
         asked: z.string(),
         answers: z.array(z.object({ question: z.string(), answer: z.string() })),
-        findings: z.array(z.object({
-          start: Seconds, end: Seconds.optional(), check: z.string().min(1).max(600),
-          changeId: z.string().optional(), spot: z.number().int().nonnegative().optional(),
-          /** Viewer evidence and original success criterion, separate from the short card. */
-          picture: z.string().max(1800).optional(),
-          unverified: z.literal(true).optional(),
-          /** The editor's saved shot this stretch is laid from: its layout is their choice, so the fix is in what it shows. */
-          savedShot: z.string().optional(),
-        })).min(1),
+        findings: z.array(RepairFinding).min(1),
+        /** What the request's other checks found while the repair was at work. It hears of them as it ends its turn. */
+        more: z.array(RepairFinding).min(1).optional(),
+        /** How many of `findings`, the last ones, it is back at work for and hasn't been told of yet. */
+        untold: z.number().int().positive().optional(),
       }).optional(),
       /**
        * The parts of the video this request changes, as its `layer_check` read its words. Two requests about the whole
@@ -358,8 +365,11 @@ export const Task = z.object({
     /** The pass had finished and the closing check an earlier engine sent it back for couldn't run: why. */
     failed: z.string().optional(),
   }).optional(),
-  /** The editor's model has finished, but these delegated edits are still saving against this request. */
-  pendingHandOffs: z.object({ ids: z.array(Id).min(1), summary: z.string().optional(), promptSuggestion: PromptSuggestion.optional() }).optional(),
+  /**
+   * The editor's model has finished, but these delegated edits are still saving against this request. With none, a
+   * repair waits for what the request's other checks find (`checksAtWork`).
+   */
+  pendingHandOffs: z.object({ ids: z.array(Id), summary: z.string().optional(), promptSuggestion: PromptSuggestion.optional() }).optional(),
   /** Those delegated edits have ended, and the editor's model hasn't heard it yet: its session carries on with that. */
   endedHandOffs: z.array(Id).min(1).optional(),
   /** This hand-off has ended, and the model that asked for it was told how. */

@@ -5,7 +5,7 @@ import { badRequest, conflict, HttpError } from "../errors.js";
 import { assertSelectedModelsAvailable } from "./modelValidation.js";
 import { requestAnswers, runRoot } from "./runAttempts.js";
 import { savedShotStretches } from "./styleGuides.js";
-import { createTask, saveTask } from "./tasks.js";
+import { createTask, FINISHED_TASK, PROJECT_EDIT_KINDS, saveTask } from "./tasks.js";
 import { now } from "../db.js";
 import { readLayers, type LayerReading, type LibraryMedia } from "./playedLayers.js";
 import { editMade, leftIn, outsideRepair, reportedPictures, stillPlays, throughLaterChanges, throughOwnSaves, withoutDecided, type Decided, type Reach } from "./repairReach.js";
@@ -26,20 +26,45 @@ function picturesIn(ctx: Ctx, projectId: string, repair: Pick<ReviewRepair, "ver
   return mergeRanges(reportedPictures(layers, reachOf(repair, layers, fps), media, fps).map(p => p.range));
 }
 
+/** The checks of a repaired request still reading the version it repairs: what they find is that repair's too. It waits
+ * for one at work, never for one no computer has taken up, and for none once a request of the editor's waits its turn. */
+export function checksAtWork(ctx: Ctx, { projectId, context: { reviewRepair: repair } }: Task): Task[] {
+  if (!repair?.reviewedTaskId || ctx.repos.tasks.count(`project_id = ? AND state = 'queued' AND kind IN ${PROJECT_EDIT_KINDS}
+    AND json_extract(json, '$.createdBy.type') = 'human'`, [projectId])) return [];
+  return ctx.repos.tasks.select(`project_id = ? AND kind IN ('layout_check', 'instruction_check', 'watch_review_check') AND state IN ('claimed', 'running')
+    AND json_extract(json, '$.context.checksTaskId') = ? AND json_extract(json, '$.context.version') = ?`, [projectId, repair.reviewedTaskId, repair.version]);
+}
+
+/** The repairs of a request, and those of them still under way. */
+export const repairsOf = (ctx: Ctx, { id, projectId }: Pick<Task, "id" | "projectId">) =>
+  ctx.repos.tasks.select("project_id = ? AND json_extract(json, '$.context.reviewRepair.reviewedTaskId') = ?", [projectId, id]);
+export const repairsUnderWay = (ctx: Ctx, request: Pick<Task, "id" | "projectId">) => repairsOf(ctx, request).filter(t => !FINISHED_TASK.has(t.state));
+
+/** The version to read again for a check that gave no answer: the one it read while a repair is at work on it, never one half repaired. */
+export const readAgainOn = (ctx: Ctx, request: Task, read?: string) => repairsUnderWay(ctx, request).length ? read : undefined;
+
+/** A repair that ended its turn, with what was found meanwhile now its own to put right. */
+export function takeMore(ctx: Ctx, task: Task): Task {
+  const { more, ...repair } = task.context.reviewRepair ?? {} as ReviewRepair;
+  if (!more) return task;
+  const next = { ...repair, findings: [...repair.findings, ...more], untold: more.length };
+  return { ...task, context: { ...task.context, reviewRepair: { ...next, pictures: picturesIn(ctx, task.projectId, next) } } };
+}
+
 /** Findings describe what played, not the exact frames to remove. Let one editing run inspect them together and
  * use the same tools, model and review settings as the request. It takes a normal turn in the project's queue. */
 export function queueRepairs(ctx: Ctx, task: Task, check: Task, findings: Repairs, pictureScope?: TimeRange[]) {
   const version = check.context.version;
   if (!version || !findings.length || task.createdBy.type !== "human" || task.agent === "api") return;
-  // The spoken-directions check can finish beside the watch-through. Add its evidence to the same queued
-  // pass while the version still matches. Never change the brief under an active worker.
+  // The layouts, the spoken directions and the watch-through are checked side by side, on one version. What they find
+  // goes to one repair: into its brief while it waits to start, and to a run already at work once it ends its turn.
   const existing = ctx.repos.tasks.select(`project_id = ? AND kind = 'edit'
     AND json_extract(json, '$.context.reviewRepair.version') = ? AND json_extract(json, '$.context.reviewRepair.reviewId')
       IN (SELECT id FROM tasks WHERE project_id = ? AND json_extract(json, '$.context.checksTaskId') = ?)`,
     [task.projectId, version, task.projectId, task.id]);
   if (existing.some(t => t.context.reviewRepair?.reviewId === check.id)) return;
   const findingKey = (f: Repairs[number]) => JSON.stringify([f.start, f.end, f.changeId, f.spot, f.check]);
-  const seen = new Set(existing.flatMap(t => t.context.reviewRepair!.findings).map(findingKey));
+  const seen = new Set(existing.flatMap(({ context: { reviewRepair: r } }) => [...r!.findings, ...r!.more ?? []]).map(findingKey));
   findings = findings.filter(f => {
     const key = findingKey(f);
     if (seen.has(key)) return false;
@@ -54,13 +79,16 @@ export function queueRepairs(ctx: Ctx, task: Task, check: Task, findings: Repair
     return shot ? { ...f, savedShot: shot.name } : f;
   });
   // A spoken direction and a marked visual review can have different permission to remove footage.
-  const waiting = existing.find(t => t.state === "queued" && !t.startedAt && !t.resumeRootId &&
-    sameJson(t.context.reviewRepair?.pictureScope, pictureScope));
-  if (waiting) {
-    const repair = { ...waiting.context.reviewRepair!, findings: [...waiting.context.reviewRepair!.findings, ...findings],
-      // Whichever check finished first, it answers to the one that looks at its pictures again.
-      ...(check.context.pictureReview && { reviewId: check.id, reviewWorkedMs: check.workedMs }) };
-    saveTask(ctx, { ...waiting, context: { ...waiting.context, reviewRepair: { ...repair, pictures: picturesIn(ctx, task.projectId, repair) } } });
+  const underWay = existing.find(t => !FINISHED_TASK.has(t.state) && sameJson(t.context.reviewRepair?.pictureScope, pictureScope));
+  if (underWay) {
+    const { context } = underWay, known = context.reviewRepair!, waiting = underWay.state === "queued" && !underWay.startedAt && !underWay.resumeRootId;
+    // Whichever check finished first, it answers to the one that looks at its pictures again.
+    const reviewId = check.context.pictureReview ? check.id : known.reviewId;
+    if (!waiting) saveTask(ctx, { ...underWay, context: { ...context, reviewRepair: { ...known, reviewId, more: [...known.more ?? [], ...findings] } } });
+    else {
+      const repair = { ...known, reviewId, findings: [...known.findings, ...findings], ...(check.context.pictureReview && { reviewWorkedMs: check.workedMs }) };
+      saveTask(ctx, { ...underWay, context: { ...context, reviewRepair: { ...repair, pictures: picturesIn(ctx, task.projectId, repair) } } });
+    }
     return;
   }
   const c = task.context;
@@ -135,7 +163,8 @@ function reachOf(repair: Pick<ReviewRepair, "pictureScope" | "findings">, review
 }
 
 /** The versions between the one the review read and this one, oldest first: a row of them saved by this repair, its
- * earlier attempts included, or by anything else reads as one. */
+ * earlier attempts included, or by anything else reads as one. An earlier repair of the same review counts as this one:
+ * it ended before another check had answered, and what that check found where it worked is still to be put right. */
 function savesSince(ctx: Ctx, task: Task, reviewed: string, before: Timeline): { timeline: Timeline; own: boolean }[] {
   const later = [{ timeline: before, own: false }];
   const links = new Map(ctx.repos.versions.links(task.projectId).map(l => [l.version, l]));
@@ -146,7 +175,8 @@ function savesSince(ctx: Ctx, task: Task, reviewed: string, before: Timeline): {
     links.delete(at);
     const by = link.changeId ? ctx.repos.changes.get(link.changeId)?.taskId : undefined;
     const maker = by === task.id ? task : by ? ctx.repos.tasks.get(by) : undefined;
-    const own = !!maker && runRoot(maker) === runRoot(task);
+    const other = maker?.context.reviewRepair, mine = task.context.reviewRepair;
+    const own = !!maker && (runRoot(maker) === runRoot(task) || (!!other && other.version === mine?.version && other.reviewedTaskId === mine.reviewedTaskId));
     if (saves.at(-1)?.own !== own) saves.push({ version: at, own });
     at = link.parent ?? "";
   }

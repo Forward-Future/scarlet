@@ -6,7 +6,7 @@ import { now } from "../db.js";
 import { conflict } from "../errors.js";
 import { logId, since, throttledLog } from "../logText.js";
 import { startLayerChecks } from "./layerCheck.js";
-import { layoutsSettled } from "./layoutCheck.js";
+import { startLayouts } from "./layoutCheck.js";
 import { effectiveRenderLimits } from "./machine.js";
 import { hostsWithOnline } from "./modelValidation.js";
 import { beingCopied } from "./storage.js";
@@ -225,11 +225,6 @@ function claimNext(ctx: Ctx, host: AgentHost, taskId?: string, freeAgents?: stri
       logBlocked(row, "low_memory");
       continue;
     }
-    // A final review reads the edit with what is being put right in it, and so does the check of its spoken directions.
-    if ((task.kind === "watch_review_check" || task.kind === "instruction_check") && !layoutsSettled(ctx, task)) {
-      logBlocked(row, "layouts");
-      continue;
-    }
     if (!isAsideTask({ kind: row.kind })) {
       if (heldForFiles({ ...task, createdAt: task.createdAt ?? row.created_at }, filesOnTheWay(ctx, row.project_id)).length) {
         logBlocked(row, "files_on_the_way");
@@ -254,6 +249,7 @@ function claimNext(ctx: Ctx, host: AgentHost, taskId?: string, freeAgents?: stri
     const waited = since(createdAt, Date.parse(seenAt));
     ctx.log(`[task] ${task.id} claimed by ${logId(host.id)}${waited ? ` after ${waited} in the queue` : ""}`);
     reportTuning(ctx, task, inputs);
+    if (task.kind === "watch_review_check") startLayouts(ctx, task);
     // Under way, it no longer waits to reconnect: an answer that puts it in line again later starts it as any answer does.
     return saveTask(ctx, { ...task, ...inputs, createdAt, state: "claimed", hostId: host.id, startedAt, workedMs: pausedWork(ctx, task) ?? 0, sessionRevokedFor: undefined, retryAfter: undefined });
   }
