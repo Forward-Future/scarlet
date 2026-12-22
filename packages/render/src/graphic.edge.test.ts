@@ -206,7 +206,8 @@ describe.skipIf(!hasChrome())("taking a page's picture", () => {
       if (req.url === "/no-face.png") { res.writeHead(404); res.end(); return; }
       if (req.url?.startsWith("/large.png")) { res.writeHead(200, { "content-type": "image/png" }); createReadStream(path.join(dir, "large.png")).pipe(res); return; }
       res.writeHead(200, { "content-type": "text/html" });
-      if (req.url === "/long") { res.end(`<!doctype html><html><body style="margin:0"><div style="height:9000px;background:#eee"></div></body></html>`); return; }
+      // Words at the top: a page of one colour all over reads as one that shows nothing yet, and is waited for twice.
+      if (req.url === "/long") { res.end(`<!doctype html><html><body style="margin:0"><div style="height:9000px;background:#eee"><h1 style="margin:0">A long page</h1></div></body></html>`); return; }
       if (req.url === "/pictures") {
         res.end(`<!doctype html><body style="margin:0">${[1, 2, 3].map(i => `<img src="/large.png?${i}" decoding="async" style="display:block;width:400px;height:1000px">`).join("")}</body>`);
         return;
