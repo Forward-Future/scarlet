@@ -155,7 +155,7 @@ function HelperModelRow({ spec, state }: { spec: HelperSpec; state: HelperState 
             : missingRunner ? "The previous selection is unavailable. Choose an image generator."
             : unavailable ? `${unavailable.name} is no longer available for ${spec.title}. Refresh models or choose another model.`
             : missing ? <>{spec.missingLine(pickedName!)} {signIn}</>
-            : chosen?.sampledVision ? `${nameOf(chosen)} reviews timestamped frames with matching sound. It can miss motion between frames.`
+            : chosen?.sampledVision ? "Reviews timestamped frames with sound; can miss motion between frames"
             : chosen ? spec.activeLine
             : status === "loading" ? spec.loadingLine
             : <>{spec.noneLine} {signIn}</>}

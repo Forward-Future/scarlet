@@ -568,7 +568,7 @@ it("shows the active Hearing and Vision models and lets the editor save each cho
     await act(async () => row!.click());
     expect(update).toHaveBeenLastCalledWith({ watching: "codex:sample-review" });
     expect(shown("vision-model")).toBe("sample-review");
-    expect(status("vision-heading")).toContain("timestamped frames");
+    expect(status("vision-heading")).toBe("Reviews timestamped frames with sound; can miss motion between frames");
     expect(saved.listening).toBe("codex:example");
     saved = { ...saved, listening: "off", watching: "off" };
     await show([claude, gemini]);
