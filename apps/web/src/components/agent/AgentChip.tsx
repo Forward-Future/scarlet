@@ -140,20 +140,25 @@ export function AgentChip({ direction = "up", threadInput, variant = "chip", mod
   // Installed on this computer but not signed in yet: offer the one-click sign-in.
   const needsSignIn = localAgents.filter((a) => a.installed && canSignIn(a.id) && a.loggedIn === false && !agents.some((x) => x.id === a.id));
 
-  // Keep the per-provider controls together, out of the way until the editor asks for updates.
+  // A newer Claude Code, Codex or Gemini the app can update in place: mark the header button in green (unless an
+  // amber warning takes priority) and show a compact row directly above the selector's bottom dock.
   const updates = localAgents.filter((a) => a.installed && a.latestVersion && canSignIn(a.id));
   const updateNote = updates.length
     ? `${updates.length === 1 ? "Update" : "Updates"} available for ${updates.map((a) => AGENT_LABEL[a.id]).join(", ")}`
     : undefined;
-  const providerUpdates = open && updateNote ? {
-    title: updateNote,
-    rows: updates.map(a => (
-      <div key={a.id} className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-2 gap-y-1 border-t border-line/60 px-3.5 py-2" data-agent-update={a.id}>
-        <span className="truncate text-[12.5px] text-muted">{AGENT_LABEL[a.id]}</span>
-        <AgentUpdate agent={a} compact />
-      </div>
-    )),
-  } : undefined;
+  const providerUpdates = open && updateNote ? (
+    <>
+      {updates.map(a => (
+        <div key={a.id} className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-2 gap-y-1 border-t border-line/60 py-1.5 pl-3 pr-2" data-agent-update={a.id}>
+          <span className="flex min-w-0 items-center gap-2 text-[12px] text-muted">
+            <span className="size-[5px] shrink-0 rounded-full bg-ok" aria-hidden />
+            <span className="truncate">{AGENT_LABEL[a.id]}</span>
+          </span>
+          <AgentUpdate agent={a} compact />
+        </div>
+      ))}
+    </>
+  ) : undefined;
   const helperNotice = open && modelSettings
     ? describeHelperModels(effective, agents, modelSettings, { hosts, computerName: remoteComputerName }) : undefined;
 
@@ -222,8 +227,12 @@ export function AgentChip({ direction = "up", threadInput, variant = "chip", mod
   const showRefresh = !choices.length || linkedWarning;
   const needsAttention = !connecting && (none || helperWarning);
   const headerAttention = warning || helperWarning;
+  const headerNotice = headerAttention || updateNote;
+  const headerUpdateOnly = !headerAttention && Boolean(updateNote);
+  const headerNoteLines = [helperWarning, updateNote].filter(Boolean);
   const triggerTip = !selected ? (iconOnly ? "Choose model" : undefined)
-    : iconOnly || inHeader ? (helperWarning ? `${modelTip}\n${helperWarning}` : modelTip)
+    : inHeader ? (headerNoteLines.length ? `${modelTip}\n${headerNoteLines.join("\n")}` : modelTip)
+    : iconOnly ? (helperWarning ? `${modelTip}\n${helperWarning}` : modelTip)
     : effortTip;
 
   return (
@@ -234,7 +243,7 @@ export function AgentChip({ direction = "up", threadInput, variant = "chip", mod
         aria-haspopup="dialog"
         aria-expanded={open}
         aria-label={iconOnly ? "Choose model" : linkedState ?? (emptyCatalog ? "Refresh models" : `Model: ${details}. Change model, effort or speed`)}
-        aria-description={warning ?? (iconOnly && selected ? details : inHeader && emptyCatalog ? effectiveUnavailableReason : inHeader ? helperWarning : undefined)}
+        aria-description={warning ?? (iconOnly && selected ? details : inHeader && emptyCatalog ? effectiveUnavailableReason : inHeader ? (helperWarning ?? updateNote) : undefined)}
         title={warning ?? (emptyCatalog && !iconOnly ? effectiveUnavailableReason : triggerTip)}
         onClick={() => {
           if (!open) {
@@ -246,7 +255,7 @@ export function AgentChip({ direction = "up", threadInput, variant = "chip", mod
         {...(inMenu && { role: "menuitem" })}
         className={inMenu ? `${MENU_ITEM_CLASS} text-fg`
           : iconOnly ? "btn-icon text-fg aria-expanded:bg-raised"
-          : inHeader ? `${selected ? "btn-icon" : "btn-quiet"} simple-model aria-expanded:bg-raised aria-expanded:text-fg${!connecting && (none || headerAttention) ? " needs-you" : ""}`
+          : inHeader ? `${selected ? "btn-icon" : "btn-quiet"} simple-model aria-expanded:bg-raised aria-expanded:text-fg${!connecting && (none || headerAttention) ? " needs-you" : !connecting && headerUpdateOnly ? " has-update" : ""}`
           : `inline-flex min-w-0 max-w-full items-center gap-1.5 rounded-full border px-3 py-1.5 text-[12px] hover:text-fg ${none && !connecting ? "border-warn/40 text-warn" : "border-line text-muted hover:border-dim"}`}
       >
         {iconOnly ? dialEffort ? <EffortDial level={effortLevel(efforts, dialEffort.id)} size={16} /> : <GaugeIcon size={16} /> : inMenu ? <>
@@ -260,7 +269,7 @@ export function AgentChip({ direction = "up", threadInput, variant = "chip", mod
             <span className="truncate">{label}</span>
             {!connecting && <span className="menu-dot" role="img" aria-label={unavailable} />}
           </>}
-          {selected && headerAttention && <span className="menu-dot" role="img" aria-label={headerAttention} />}
+          {selected && headerNotice && <span className={`menu-dot${headerUpdateOnly ? " is-ok" : ""}`} role="img" aria-label={headerNotice} />}
         </> : <>
           {none && !connecting && <span className="size-1.5 rounded-full bg-warn" aria-hidden />}
           <span className="truncate">{label}</span>

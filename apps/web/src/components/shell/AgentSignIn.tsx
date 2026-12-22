@@ -274,7 +274,7 @@ export function AgentUpdate({ agent, compact = false }: { agent: AgentAvailabili
     const control = busy
       ? <span className="flex items-center gap-1.5 text-[12px] text-muted" role="status"><Spinner className="size-3" /> Updating…</span>
       : agent.latestVersion
-        ? <button type="button" className="btn-quiet py-0.5" title={title} onClick={update}>Update to {agent.latestVersion}</button>
+        ? <button type="button" className="btn-quiet rounded-[5px] px-2 py-1 text-[12px] text-ok hover:bg-ok/12 hover:text-ok" title={title} onClick={update}>Update to {agent.latestVersion}</button>
         : <span className="text-[12px] text-muted" role="status">{done}</span>;
     return <>{control}{error && <div className="col-span-full min-w-0 wrap-anywhere"><InlineError>{error}</InlineError></div>}</>;
   }

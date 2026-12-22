@@ -4,7 +4,7 @@ import { activeDevice } from "../../lib/client";
 import { cachedComputer } from "../../lib/linkedDevices";
 import { refreshLinkedProjectCatalog, useLinkedProjectCatalog } from "../../stores/computerScope";
 import { AGENT_LABEL, onlineAgents, useHostsStore } from "../../stores/hosts";
-import { modelChoices, modelSearchText, useModelPreferences, visibleModelChoices, type ModelChoice } from "../../stores/modelPicker";
+import { modelChoices, modelSearchText, resolvedModelMap, useModelPreferences, visibleModelChoices, type ModelChoice } from "../../stores/modelPicker";
 import { useProjectStore } from "../../stores/project";
 import { useUiStore } from "../../stores/ui";
 import { FavoriteButton } from "../agent/FavoriteButton";
@@ -161,7 +161,7 @@ export function ProviderModels({ id, provider, catalog, shown }: {
             <Icon name="search" />
             <input type="search" className="min-w-0 flex-1 bg-transparent text-fg outline-none" aria-label="Filter models" placeholder={`Filter ${AGENT_LABEL[provider]} models…`} value={search} onChange={e => setSearch(e.target.value)} />
           </label>
-          <button type="button" className="btn-quiet -mr-3" aria-label={`${visible ? "Hide" : "Show"} all ${AGENT_LABEL[provider]} models`} onClick={() => setVisible(catalog.map(m => m.key), visible === 0)}>{visible ? "Hide all" : "Show all"}</button>
+          <button type="button" className="btn-quiet -mr-3" aria-label={`${visible ? "Hide" : "Show"} all ${AGENT_LABEL[provider]} models`} onClick={() => setVisible(catalog.map(m => m.key), visible === 0, resolvedModelMap(catalog))}>{visible ? "Hide all" : "Show all"}</button>
         </div>
       )}
       {!visible && !query && <p className="pb-2 text-[13px] text-muted">Turn on the models you want to see in the model selector.</p>}
@@ -183,7 +183,7 @@ export function ProviderModels({ id, provider, catalog, shown }: {
                         <li key={m.key} data-model-state={on ? "active" : "hidden"} className="flex items-center gap-2 py-1">
                           <FavoriteButton choice={m} />
                           <span className={`min-w-0 flex-1 truncate text-[13px] ${on ? "text-fg" : "text-dim"}`} title={m.model && m.model !== m.label ? m.model : undefined}>{m.label}</span>
-                          <Toggle checked={on} label={`Show ${AGENT_LABEL[m.agent]} · ${m.label} in selector`} onChange={v => setVisible([m.key], v)} />
+                          <Toggle checked={on} label={`Show ${AGENT_LABEL[m.agent]} · ${m.label} in selector`} onChange={v => setVisible([m.key], v, resolvedModelMap([m]))} />
                         </li>
                       );
                     })}

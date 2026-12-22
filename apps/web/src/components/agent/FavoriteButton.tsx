@@ -12,7 +12,7 @@ export function FavoriteButton({ choice, revealOnHover = false }: { choice: Mode
       className={revealOnHover
         ? `inline-flex size-6 shrink-0 items-center justify-center rounded opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100 hover:text-fg ${favorite ? "text-fg [&_svg]:fill-current" : "text-dim"}`
         : `inline-flex size-8 shrink-0 items-center justify-center rounded hover:bg-raised hover:text-fg ${favorite ? "text-fg [&_svg]:fill-current" : "text-dim"}`}
-      onClick={(e) => { e.stopPropagation(); toggle(choice.key); }}>
+      onClick={(e) => { e.stopPropagation(); toggle(choice.key, choice.resolvedModels); }}>
       <Icon name="star" size={revealOnHover ? 12 : 14} />
     </button>
   );

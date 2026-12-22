@@ -5,6 +5,7 @@ import { readSettings } from "../lib/settingsSaves";
 import { computerApi, sameComputer, showsThisComputer } from "../lib/computerApi";
 import { desktop, isDesktop } from "../lib/desktop";
 import { changedDuringLoad } from "./changedDuringLoad";
+import { useModelPreferences } from "./modelPicker";
 
 export type ComputerModelSettings = Partial<Pick<ServerSettings, "listening" | "watching" | "imageGeneration" | "taskModels">>;
 
@@ -50,6 +51,33 @@ function clearStartupRetry(reset = false) {
   if (reset) startupRetries = 0;
 }
 
+/** Migrate legacy hidden alias keys on this computer to the concrete version they currently resolve to. */
+function pinLocalHiddenAliases(hosts: readonly AgentHost[]) {
+  if (activeDevice && !showsThisComputer()) return;
+  const resolved = new Map<string, Set<string>>();
+  for (const host of hosts) {
+    if (!host.online) continue;
+    for (const agent of host.agents) {
+      if (!isAgentConfiguredOnHost(agent)) continue;
+      for (const id of agent.models ?? []) {
+        const target = agent.modelOptions?.[id]?.resolvedModel;
+        if (!target) continue;
+        const key = `${agent.id}:${id}`;
+        let set = resolved.get(key);
+        if (!set) {
+          set = new Set();
+          resolved.set(key, set);
+        }
+        set.add(target);
+      }
+    }
+  }
+  if (!resolved.size) return;
+  useModelPreferences.getState().pinHiddenVersions(
+    Object.fromEntries([...resolved].map(([key, ids]) => [key, [...ids]])),
+  );
+}
+
 function remoteHostStarting(
   hosts: AgentHost[],
   state: Pick<HostsState, "customOpenaiModels" | "customClaudeModels" | "customGeminiModels">,
@@ -79,6 +107,7 @@ export const useHostsStore = create<HostsState>((set, get) => {
       retries = 0;
       const merged = read.merge(hosts);
       set({ hosts: merged, status: "ready", error: null });
+      pinLocalHiddenAliases(merged);
       if (remoteHostStarting(merged, get())) {
         const wait = STARTUP_RETRY_MS[startupRetries++];
         if (wait !== undefined) {
@@ -195,6 +224,7 @@ export const useHostsStore = create<HostsState>((set, get) => {
     reports.set(host.id, host);
     const next = [...get().hosts.filter((h) => h.id !== host.id), host];
     set({ hosts: next });
+    pinLocalHiddenAliases(next);
     if (!remoteHostStarting(next, get())) clearStartupRetry(true);
   },
   applyModelSettings(settings) {

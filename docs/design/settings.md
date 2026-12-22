@@ -52,9 +52,9 @@ Providers is one section that lists each provider once (`ProviderSettings`, 2026
 
 Pressing **2 of 4 models shown** opens that provider’s models under its row, each with a star for favorites and a switch to show or hide it (`ProviderModels`). One list is open at a time, and Scarlet remembers which on this computer. A list opens by itself only when no model is showing anywhere. A list of eight or fewer keeps the provider’s order. A longer one gets a filter, Show all and Hide all, and groups its favorites and hidden models. Opening a list or hiding a model leaves **Default model for new projects** and each project’s own model alone. From a project on a linked computer, a second section, **Models on** that computer, shows and hides its models. Sign-in and setup stay local.
 
-Hiding a model keeps it selected and usable in projects that already use it. Once a project switches away, the hidden model leaves its picker (2026-12-15).
+Hiding a model keeps it selected and usable in projects that already use it. Once a project switches away, the hidden model leaves its picker (2026-12-15). Hiding a model whose slot updates in place (such as Claude Code’s Opus 5.5) hides only that version, so a newer release (such as Opus 5.6) still appears when the provider updates it (2026-12-21).
 
-When Claude Code lists Fable 5.2 by its full name, it appears by default like Fable (2026-12-14). When signed in, the Claude Code tab stays in the model pickers even if all its models are hidden. **Show all Claude models** restores them without changing the task selection.
+When Claude Code lists Opus 5.6, Fable 5.2 or a newer version of a recommended Claude model by its full name, it appears by default (updated 2026-12-21). When signed in, the Claude Code tab stays in the model pickers even if all its models are hidden. **Show all Claude models** restores them without changing the task selection.
 
 When Codex lists a newer version of a recommended GPT model, Scarlet shows it in the selector by default (2026-12-13). The editor’s choices to hide or show individual models still apply. In Providers and the model selector, spaces and hyphens match each other when searching by name.
 

@@ -208,6 +208,7 @@ export async function discoverModels(agent: CliAgent, file: string, env: NodeJS.
       modelOptions.set(id, {
         efforts, speeds,
         ...(options.earlyAccess ? { earlyAccess: true } : {}),
+        ...(options.resolvedModel ? { resolvedModel: options.resolvedModel } : {}),
         ...(options.inputModalities ? { inputModalities: options.inputModalities } : {}),
         defaultEffort: efforts.find(o => o.id === options.defaultEffort)?.id,
         defaultSpeed: speeds.find(o => o.id === options.defaultSpeed)?.id,
@@ -245,10 +246,14 @@ export async function discoverModels(agent: CliAgent, file: string, env: NodeJS.
         if (!catalog.success) return fail("invalid_response");
         for (const m of catalog.data.models) {
           if (!m.value) continue;
+          const id = m.value === "default" ? "" : m.value;
+          const base = id.replace(/\[[^\]]+\]$/, "");
           if (typeof m.resolvedModel === "string") resolvedIds.set(m.value, m.resolvedModel);
+          const resolvedModel = typeof m.resolvedModel === "string" && MODEL_ID.test(m.resolvedModel) && m.resolvedModel !== base
+            ? m.resolvedModel : undefined;
           // Claude's default alias means omitting --model, and has its own capabilities.
-          add(m.value === "default" ? "" : m.value, m.displayName, {
-            earlyAccess: earlyAccess(m), inputModalities: m.inputModalities,
+          add(id, m.displayName, {
+            earlyAccess: earlyAccess(m), resolvedModel, inputModalities: m.inputModalities,
             efforts: (m.supportsEffort === false ? [] : m.supportedEffortLevels ?? []).map(id => ({ id })),
             speeds: m.supportsFastMode ? [{ id: "standard", label: "Standard" }, { id: "fast", label: "Fast" }] : [],
           });
@@ -392,7 +397,10 @@ export async function discoverModels(agent: CliAgent, file: string, env: NodeJS.
       }
       const shared = modelOptions.get("");
       for (const id of custom) {
-        if (shared && MODEL_ID.test(id) && !modelOptions.has(id)) modelOptions.set(id, { ...shared, inputModalities: undefined, defaultEffort: undefined });
+        if (shared && MODEL_ID.test(id) && !modelOptions.has(id)) {
+          const { inputModalities: _, defaultEffort: __, resolvedModel: ___, ...base } = shared;
+          modelOptions.set(id, { ...base });
+        }
       }
       const tunable = [...modelOptions].filter(([, options]) => options.efforts.length > 0);
       const defaults = tunable.length ? await claudeDefaultEfforts(file, env, cwd, tunable.map(([id]) => id)) : undefined;

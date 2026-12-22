@@ -146,6 +146,7 @@ impl McpLauncher {
                         .cloned();
                     if let Some(Value::Object(options)) = &mut default_opts {
                         options.remove("inputModalities");
+                        options.remove("resolvedModel");
                     }
                     for m in extras.iter().filter(|m| !m.is_empty()) {
                         if catalog.models.contains(m) { continue; }

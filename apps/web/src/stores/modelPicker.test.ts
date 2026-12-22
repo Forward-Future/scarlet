@@ -1,8 +1,8 @@
 // @vitest-environment happy-dom
 import { beforeEach, expect, it } from "vitest";
 import { RECOMMENDED_MODELS } from "@scarlet/shared";
-import { isConfiguredAgent, type OnlineAgent } from "./hosts";
-import { modelChoices, visibleModelChoices, hiddenModelChoices, isModelHidden, newProjectModel, useModelPreferences } from "./modelPicker";
+import { isConfiguredAgent, useHostsStore, type OnlineAgent } from "./hosts";
+import { modelChoices, visibleModelChoices, hiddenModelChoices, isModelHidden, newProjectModel, resolvedModelMap, useModelPreferences } from "./modelPicker";
 
 beforeEach(() => useModelPreferences.setState({ hidden: [], shown: [], favorites: [] }));
 
@@ -214,4 +214,89 @@ it("remembers explicitly showing a recommended model even if a later build stops
   useModelPreferences.getState().setVisible([key], true);
   await useModelPreferences.persist.rehydrate();
   expect(useModelPreferences.getState().shown).toContain(key);
+});
+
+it("scopes hiding a moving alias to its resolved version so a newer release still shows", () => {
+  const prefs = () => useModelPreferences.getState();
+  const choicesFor = (opusResolved: string | string[], extra: string[] = []) => {
+    const opusProfiles = (Array.isArray(opusResolved) ? opusResolved : [opusResolved])
+      .map(resolvedModel => ({ efforts: [], speeds: [], resolvedModel }));
+    return modelChoices([{
+      id: "claude",
+      hostNames: opusProfiles.map((_, i) => `Host ${i + 1}`),
+      models: ["opus", "fable", "fable[1m]", ...extra],
+      modelLabels: { opus: { name: "Opus", custom: false }, fable: { name: "Fable", custom: false }, "fable[1m]": { name: "Fable 1M", custom: false } },
+      modelOptions: {
+        opus: opusProfiles,
+        fable: [{ efforts: [], speeds: [], resolvedModel: "claude-fable-5-2" }],
+        "fable[1m]": [{ efforts: [], speeds: [], resolvedModel: "claude-fable-5-2" }],
+      },
+    }]);
+  };
+  const visibleKeys = (choices: ReturnType<typeof choicesFor>) => {
+    const excluded = hiddenModelChoices(prefs(), choices);
+    return choices.filter(c => !excluded.has(c)).map(c => c.key);
+  };
+
+  // Hiding Opus while it points to 5.5 hides 5.5 (and any later standalone 5.5 entry), not 5.6.
+  const v55 = choicesFor("claude-opus-5-5");
+  prefs().setVisible(["claude:opus"], false, resolvedModelMap(v55));
+  expect(prefs().hidden).toEqual(["claude:claude-opus-5-5"]);
+  expect(visibleKeys(v55)).toEqual(["claude:fable", "claude:fable[1m]"]);
+  expect(visibleModelChoices(v55, { agent: "claude", model: "opus" }, prefs(), "app").map(c => c.key))
+    .toEqual(["claude:fable", "claude:fable[1m]"]);
+
+  const v56 = choicesFor("claude-opus-5-6", ["claude-opus-5-5"]);
+  expect(visibleKeys(v56)).toEqual(["claude:opus", "claude:fable", "claude:fable[1m]"]);
+  expect(visibleKeys(choicesFor(["claude-opus-5-5", "claude-opus-5-6"]))).toEqual(["claude:opus", "claude:fable", "claude:fable[1m]"]);
+
+  // Hiding Fable [1m] leaves standard Fable visible and keeps 5.2 hidden if it moves to overflow.
+  prefs().setVisible(["claude:fable[1m]"], false, resolvedModelMap(v56));
+  expect(visibleKeys(choicesFor("claude-opus-5-6", ["claude-fable-5-2[1m]"]))).toEqual(["claude:opus", "claude:fable"]);
+
+  // Showing or starring clears the matching resolved hide entry.
+  prefs().setVisible(["claude:opus"], true, resolvedModelMap(v55));
+  expect(prefs().hidden).toEqual(["claude:claude-fable-5-2[1m]"]);
+  expect(prefs().shown).toContain("claude:opus");
+  expect(visibleKeys(v55)).toEqual(["claude:opus", "claude:fable"]);
+
+  prefs().toggleFavorite("claude:fable[1m]", ["claude-fable-5-2"]);
+  expect(prefs().hidden).toEqual([]);
+});
+
+it("shows newer versioned Claude releases of recommended families by default and pins legacy hidden aliases on local host load", () => {
+  const original = RECOMMENDED_MODELS.claude;
+  RECOMMENDED_MODELS.claude = ["opus", "claude-opus-2-6", "fable", "claude-fable-2-2"];
+  const oldHosts = useHostsStore.getState();
+  try {
+    const models = [
+      "claude-opus-2-5", "claude-opus-2-6", "claude-opus-2-7", "claude-opus-3",
+      "claude-opus-2-6[1m]", "claude-opus-2-6-20261221",
+      "claude-fable-2-1", "claude-fable-2-2", "claude-fable-2-3",
+      "claude-sonnet-2-6",
+    ];
+    const catalog = models.map(model => ({ agent: "claude" as const, key: `claude:${model}` }));
+    const excluded = hiddenModelChoices({ hidden: [], shown: [], favorites: [] }, catalog);
+    expect(catalog.filter(c => !excluded.has(c)).map(c => c.key)).toEqual([
+      "claude:claude-opus-2-6", "claude:claude-opus-2-7", "claude:claude-opus-3",
+      "claude:claude-opus-2-6[1m]", "claude:claude-fable-2-2", "claude:claude-fable-2-3",
+    ]);
+
+    // Legacy unversioned alias entries get rewritten to the concrete version when a local host reports it.
+    useModelPreferences.setState({ hidden: ["claude:opus", "claude:fable"], shown: [], favorites: [] });
+    useModelPreferences.getState().pinHiddenVersions({ "claude:fable": ["claude-fable-2-2", "claude-fable-2-3"] });
+    expect(useModelPreferences.getState().hidden).toEqual(["claude:opus", "claude:fable"]);
+
+    useHostsStore.getState().apply({
+      id: "host_local", userId: "usr_1", name: "Laptop", platform: "macos", online: true,
+      agents: [{
+        id: "claude", installed: true, loggedIn: true, models: ["opus"],
+        modelOptions: { opus: { efforts: [], speeds: [], resolvedModel: "claude-opus-2-5" } },
+      }],
+    });
+    expect(useModelPreferences.getState().hidden).toEqual(["claude:claude-opus-2-5", "claude:fable"]);
+  } finally {
+    RECOMMENDED_MODELS.claude = original;
+    useHostsStore.setState(oldHosts, true);
+  }
 });
