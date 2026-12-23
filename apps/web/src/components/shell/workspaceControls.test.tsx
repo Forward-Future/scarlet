@@ -127,6 +127,11 @@ it("lists Settings once, with the key of the computer it is on, and the keys of 
   expect(keysFor("Select all projects")).toEqual(["Ctrl A"]);
   expect(keysFor("Clear the marked range (also Esc or Delete)")).toEqual(["Alt X"]);
   expect(keysFor("Clear the selection")).toEqual(["Esc"]);
+  // Each group is headed once, so no row repeats where its key works.
+  expect([...el.querySelectorAll("dialog h3")].map(h => h.textContent)).toEqual([
+    "Playback", "While typing in chat", "Reviewing edits", "Project & timeline", "Frame marking", "Projects & skills", "Everywhere",
+  ]);
+  expect([...el.querySelectorAll("dialog tr")].every(row => row.children.length === 2)).toBe(true);
   // The same rows name ⌘ and ⌥ on a Mac.
   computer.mockReturnValue("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15");
   await act(async () => useUiStore.setState({ shortcutsOpen: false }));

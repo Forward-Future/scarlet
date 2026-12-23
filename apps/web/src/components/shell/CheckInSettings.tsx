@@ -23,14 +23,14 @@ export function CheckInSettings() {
           <span className="transcription-glyph"><Icon name="review" size={22} /></span>
           <div>
             <h2 id="check-in-heading">Checking with you</h2>
+            {/* What Scarlet asks the editor to check at this step, and where those cuts are meanwhile. */}
+            <p>Scarlet flags {CHECK_IN_KINDS[value]}. Flagged cuts are already applied and stay in Needs review until you keep them.</p>
           </div>
         </div>
         <div className="min-w-0">
           <PreferenceSelect id="check-in" label="Checking with you" value={value} disabled={busy} options={steps} onChange={next => void choose(next)} />
         </div>
       </div>
-      {/* What Scarlet asks the editor to check at this step, and where those cuts are meanwhile. */}
-      <p className="transcription-status text-muted">Scarlet flags {CHECK_IN_KINDS[value]}. Flagged cuts are already applied and stay in Needs review until you keep them.</p>
       {error && <InlineError>{error}</InlineError>}
     </section>
   );

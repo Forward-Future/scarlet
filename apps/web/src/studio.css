@@ -1304,14 +1304,15 @@
 .about-release-day[open] > summary svg { transform: rotate(90deg); }
 .about-release-day .about-change-list { margin: 6px 0 12px; }
 .about-telemetry { color: var(--color-muted); line-height: 1.55; overflow-wrap: anywhere; }
-.about-telemetry h2 { color: var(--color-fg); margin-bottom: 12px; }
+.about-telemetry h2 { color: var(--color-fg); }
+.about-telemetry h2 + p { margin-top: 3px; line-height: 1.45; }
 .about-telemetry-toggle {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
   color: var(--color-fg);
-  margin-bottom: 8px;
+  margin-bottom: 3px;
 }
 .about-telemetry-toggle button { flex: none; }
 .about-telemetry > p + p { margin-top: 8px; }
@@ -1336,11 +1337,12 @@
 .about-disclosure[open] > summary svg { transform: rotate(90deg); }
 .about-telemetry-details { display: grid; gap: 10px; margin-top: 14px; }
 .about-telemetry-details code { font-size: 11px; }
-.about-credits { padding-inline: 2px; font-size: 12px; line-height: 1.5; color: var(--color-dim); }
+.about-credits { font-size: 12px; line-height: 1.5; color: var(--color-dim); }
 .about-credits > summary {
   display: inline-flex;
   align-items: center;
   gap: 5px;
+  margin-left: -3px;
   padding: 2px 0;
   color: var(--color-dim);
   list-style: none;
@@ -4385,7 +4387,8 @@
 .kit-said { font-size: 13px; color: var(--color-muted); overflow-wrap: anywhere; }
 .kit-said svg { display: inline; }
 .import-history-toggle, .import-entry-heading { display: flex; align-items: center; gap: 9px; width: 100%; text-align: left; font-size: 13px; }
-.import-history-toggle { padding: 13px 20px; border-top: 1px solid var(--color-line); }
+.import-history-toggle { padding: 13px 20px; border-top: 1px solid var(--color-line); color: var(--color-muted); }
+.import-history-toggle:hover, .import-history-toggle[aria-expanded="true"] { color: var(--color-fg); }
 .import-history-toggle:hover, .import-entry-heading:hover, .import-changes label:has(input:enabled):hover { background: rgb(255 255 255 / 4%); }
 .import-history { margin: 0 20px 18px; font-size: 12px; }
 .import-history > p { margin-bottom: 12px; }

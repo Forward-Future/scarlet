@@ -383,17 +383,18 @@ it("picks how much Scarlet checks with the editor on General, saved as it is cho
   // The heading names the picker: a label of its own would say the same thing twice.
   const pick = card.querySelector<HTMLElement>("#check-in")!;
   expect(pick.getAttribute("aria-label")).toBe("Checking with you");
-  expect(card.querySelectorAll("label, .transcription-heading p")).toHaveLength(0);
-  // Balanced until the editor says otherwise, and the line under it says which kinds of cut and repeat that step brings them (never a quota).
+  expect(card.querySelectorAll("label")).toHaveLength(0);
+  // Balanced until the editor says otherwise, and the one explanation, under the title as in every other row, says which kinds of cut and repeat that step brings them (never a quota).
   expect(pick.textContent).toBe("Balanced");
-  expect(card.querySelector(".transcription-status")?.textContent).toBe("Scarlet flags cuts that still sound wrong, details lost between takes and repeats that might be intentional. Flagged cuts are already applied and stay in Needs review until you keep them.");
+  expect(card.querySelectorAll("p")).toHaveLength(1);
+  expect(card.querySelector(".transcription-heading p")?.textContent).toBe("Scarlet flags cuts that still sound wrong, details lost between takes and repeats that might be intentional. Flagged cuts are already applied and stay in Needs review until you keep them.");
   expect((await openOptions(pick)).map(option => option.textContent)).toEqual(["Less", "Balanced", "More"]);
   await act(async () => pick.click());
   await selectOption(pick, "More");
   expect(save).toHaveBeenCalledExactlyOnceWith({ checkIn: "more" });
   expect(pick.textContent).toBe("More");
-  expect(card.querySelector(".transcription-status")?.textContent).toContain("close calls between takes and repeats you might want to cut");
-  expect(card.querySelector(".transcription-status")?.textContent).not.toMatch(/one in (four|ten)|about half/);
+  expect(card.querySelector(".transcription-heading p")?.textContent).toContain("close calls between takes and repeats you might want to cut");
+  expect(card.querySelector(".transcription-heading p")?.textContent).not.toMatch(/one in (four|ten)|about half/);
 });
 
 it("shows no cuts-as-it-goes switch in Checking with you, and turns off learning checks in Learnings, saved as it is switched", async () => {

@@ -180,6 +180,7 @@ export function TrashView({
     if (filterDevice !== "all" && items.length > 0 && onShowAllDevices) {
       return (
         <EmptyState
+          icon="trash"
           title="No trashed projects on this device"
           action={<button type="button" className="btn-ghost" onClick={onShowAllDevices}>Show all devices</button>}
         />
@@ -187,6 +188,7 @@ export function TrashView({
     }
     return (
       <EmptyState
+        icon="trash"
         title="Trash is empty"
         action={onEmpty && <button type="button" className="btn-ghost" onClick={onEmpty}>View active projects</button>}
       />

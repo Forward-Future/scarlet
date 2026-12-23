@@ -1046,7 +1046,7 @@ button.caught-up-notice:focus-visible { outline: 1.5px solid var(--color-focus);
   background: rgb(11 11 11 / 80%); border: 1px solid rgb(255 255 255 / 12%); color: var(--color-muted); backdrop-filter: blur(8px); cursor: default; }
 .picture-mark-item { display: inline-flex; }
 .picture-mark-tool { display: inline-grid; place-items: center; width: 28px; height: 28px; padding: 0; border: 0; border-radius: 999px; background: none; color: inherit; cursor: pointer; }
-.picture-mark-tool:hover:enabled { color: var(--color-fg); }
+.picture-mark-tool:enabled:not([aria-pressed="true"]):hover { color: var(--color-fg); }
 .picture-mark-tool[aria-pressed="true"] { background: var(--color-fg); color: var(--color-bg); }
 .picture-mark-tool:disabled { opacity: .35; pointer-events: none; }
 .picture-mark-tool:focus-visible { outline: 1px solid rgba(244, 241, 233, .6); outline-offset: 1px; }

@@ -852,7 +852,7 @@ button.learn-decision-time:focus-visible, .learn-from:focus-visible { outline: 1
 .learn-problem .learn-why { margin-left: 2px; font-size: 12px; color: var(--color-muted); }
 .learn-problem + .learn-details { margin-top: 6px; }
 .learn-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 10px; min-height: 30px; margin-top: 7px; }
-.learn-meta { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px 16px; min-width: 0; flex: 1 1 auto; padding: 3px; margin: -3px; overflow: clip; }
+.learn-meta { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px 11px; min-width: 0; flex: 1 1 auto; padding: 3px; margin: -3px; overflow: clip; }
 .learn-from-item { position: relative; display: inline-flex; align-items: center; }
 .learn-from-item > .dot-sep { position: absolute; right: calc(100% + 6px); width: 4px; text-align: center; color: var(--color-dim); opacity: .5; user-select: none; pointer-events: none; font-size: 12px; }
 /* The skill picker sits quietly borderless at rest, brightening on hover or while open; its full name stays on hover. */

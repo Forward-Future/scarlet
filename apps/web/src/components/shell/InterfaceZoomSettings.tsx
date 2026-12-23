@@ -20,7 +20,7 @@ function ZoomButton({ action, percent, menu = false }: {
   return <button type="button" role={menu ? "menuitem" : undefined}
     className={menu
       ? `h-7 rounded-md hover:bg-raised focus-visible:bg-raised ${reset ? "w-11 tabular-nums" : "w-7 text-lg aria-disabled:text-dim"}`
-      : reset ? "btn-quiet" : "btn-icon text-lg"}
+      : reset ? "btn-quiet -mr-3" : "btn-icon text-lg"}
     aria-label={menu && reset ? `${percent}%, ${label}` : label}
     title={`${title} (${shortcut})`} aria-description={shortcut}
     disabled={!menu && disabled} aria-disabled={menu && disabled || undefined}
