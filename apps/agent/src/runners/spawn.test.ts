@@ -513,6 +513,14 @@ describe("spawnLines log", { timeout: 20_000 }, () => {
     expect(all.join("\n")).not.toContain(secret);
   });
 
+  it("disables Gemini's background auto-updater even when the caller's environment sets it otherwise", async () => {
+    const { lines, done } = node("console.log(process.env.AGY_CLI_DISABLE_AUTO_UPDATE ?? '')", {
+      env: { ...process.env, AGY_CLI_DISABLE_AUTO_UPDATE: "0" },
+    });
+    expect((await done).code).toBe(0);
+    expect(lines).toEqual(["1"]);
+  });
+
   it("says when the CLI could not start", async () => {
     const log: string[] = [];
     const outcome = await spawnLines(join(tmpdir(), "scarlet-no-such-cli"), ["--resume", "ses_1"], { cwd: process.cwd(), env: process.env, onLine: () => undefined, log: (line) => log.push(line) }).done;
