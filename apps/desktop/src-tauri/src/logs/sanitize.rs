@@ -356,6 +356,8 @@ pub(crate) fn safe_error_code(detail: &str) -> Option<String> {
         ("NO SUCH FILTER", "missing-filter"),
         ("DEVICE LOST", "device-lost"),
         ("ERROR REINITIALIZING FILTERS", "filter-failed"),
+        ("UPDATE ALREADY IN PROGRESS", "update-in-progress"),
+        ("UPDATE IS ALREADY IN PROGRESS", "update-in-progress"),
         ("SYNTAXERROR", "SyntaxError"),
         ("REFERENCEERROR", "ReferenceError"),
         ("TYPEERROR", "TypeError"),
@@ -1042,6 +1044,8 @@ mod tests {
             "[update] cli-start provider=codex via=standalone",
             "[update] cli-finished provider=codex via=standalone",
             "[update] cli-failed provider=codex via=standalone exitCode=1 binary=/Users/ana/.codex/codex",
+            "[update] cli-failed provider=gemini via=self exitCode=1 code=update-in-progress",
+            "gemini update stderr: Error: update already in progress at /Users/ana/secret",
             "updating codex at /Users/ana/.local/bin/codex (Standalone { codex_home: \"/Users/ana/.codex\" })",
         ].map(|line| format!("{RECORD} {line}\n")).concat();
         let safe = support_log(&raw);
@@ -1054,6 +1058,8 @@ mod tests {
             "[update] cli-start provider=codex via=standalone",
             "[update] cli-finished provider=codex via=standalone",
             "[update] cli-failed provider=codex via=standalone exitCode=1",
+            "[update] cli-failed provider=gemini via=self exitCode=1 code=update-in-progress",
+            "[desktop]",
             "[desktop]",
         ]);
         for private in ["ana", "bogus", "sk-secret", "binary=", "/Users"] {

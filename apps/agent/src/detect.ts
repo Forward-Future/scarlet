@@ -10,7 +10,7 @@ import { discoverModels, MODEL_ID, ModelCatalogError, type CliAgent } from "./mo
 import { detectProviders, resolveProviders, type FetchFn } from "./providers.js";
 import { stopCliTree } from "./processTree.js";
 import { agyLogShowsAuthenticated, agyLogShowsNetworkError, captureLogSnapshot, isNetworkError } from "./runners/geminiOffline.js";
-import { CLI_TELEMETRY_OFF, errMsg, resolveCli } from "./runners/spawn.js";
+import { CLI_AUTO_UPDATE_OFF, CLI_TELEMETRY_OFF, errMsg, resolveCli } from "./runners/spawn.js";
 import { isAuthError } from "./runners/types.js";
 import { spawn } from "node:child_process";
 import { constants } from "node:fs";
@@ -79,7 +79,7 @@ export const defaultExec: ExecFn = (file, args, opts = {}) =>
       stdio: ["ignore", "pipe", "pipe"],
       windowsHide: true,
       detached: process.platform !== "win32",
-      env: { ...(opts.env ?? process.env), ...CLI_TELEMETRY_OFF },
+      env: { ...(opts.env ?? process.env), ...CLI_TELEMETRY_OFF, ...CLI_AUTO_UPDATE_OFF },
       windowsVerbatimArguments: useShell,
     });
     let stdout = "";

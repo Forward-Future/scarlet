@@ -172,11 +172,17 @@ const DRAIN_AFTER_MS = 5000;
  */
 export const CLI_TELEMETRY_OFF: Readonly<Record<string, string>> = { DISABLE_TELEMETRY: "1", DISABLE_ERROR_REPORTING: "1" };
 
+/**
+ * Switches that turn off the Antigravity CLI's silent background auto-updater while Scarlet runs it (such as during
+ * subscription quota checks), so a background update cannot race with Scarlet's explicit Update action.
+ */
+export const CLI_AUTO_UPDATE_OFF: Readonly<Record<string, string>> = { AGY_CLI_DISABLE_AUTO_UPDATE: "1" };
+
 export function spawnLines(file: string, args: string[], opts: SpawnLinesOptions): SpawnHandle {
   const spec = runnerSpec(file, args, opts.env);
   const child = spawn(spec.file, spec.args, {
     cwd: opts.cwd,
-    env: { ...opts.env, ...CLI_TELEMETRY_OFF },
+    env: { ...opts.env, ...CLI_TELEMETRY_OFF, ...CLI_AUTO_UPDATE_OFF },
     stdio: ["pipe", "pipe", "pipe"],
     windowsHide: true,
     detached: process.platform !== "win32", // own process group, including tool subprocesses
