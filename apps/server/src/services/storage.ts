@@ -26,6 +26,8 @@ const PLAYBACK_BUDGET = 20 * GB;
 // Keep one prior completed full preview beside the current head so a quick undo stays warm without piling up dozens during long edits.
 const KEEP_SUPERSEDED_FULL_PREVIEWS = 1;
 const SUPERSEDED_PREVIEW_GRACE_MS = 10 * MINUTE;
+// Leave freshly written previews untouched briefly so callers inspecting or comparing a render right after it finishes still find it.
+const SUPERSEDED_PREVIEW_FRESH_MS = 2 * MINUTE;
 const CACHE_BATCH = 64;
 const PREVIEW_PAGE = 2_000;
 
@@ -683,12 +685,14 @@ export async function trimSupersededFullPreviews(ctx: Ctx, id: string, nowMs = D
   if (!names.length) return empty;
   const played = lastPlayed(ctx, nowMs);
   const recentCutoff = nowMs - SUPERSEDED_PREVIEW_GRACE_MS;
+  const freshCutoff = nowMs - SUPERSEDED_PREVIEW_FRESH_MS;
+  const isRecent = (info: Parameters<typeof played>[0]) => played(info) > recentCutoff || Number(info.mtimeMs) > freshCutoff;
   const existing: Array<{ name: string; bytes: number }> = [];
   for (let i = 0; i < names.length; i += CACHE_BATCH) {
     if (pauseBudgetScan(ctx)) return empty;
     await Promise.all(names.slice(i, i + CACHE_BATCH).map(async name => {
       const info = await lstat(join(dir, name), { bigint: true }).catch(unlessGone);
-      if (!info?.isFile() || played(info) > recentCutoff) return;
+      if (!info?.isFile() || isRecent(info)) return;
       existing.push({ name, bytes: Number(info.size) });
     }));
   }
@@ -706,7 +710,7 @@ export async function trimSupersededFullPreviews(ctx: Ctx, id: string, nowMs = D
       const dst = join(currentDir, CLAIMED + file.name);
       try {
         const info = lstatSync(src, { bigint: true });
-        if (!info.isFile() || Number(info.size) !== file.bytes || played(info) > recentCutoff) continue;
+        if (!info.isFile() || Number(info.size) !== file.bytes || isRecent(info)) continue;
         renameSync(src, dst);
         paths.push(dst);
       } catch { /* Open on Windows, gone, or changed since the scan. */ }

@@ -880,17 +880,20 @@ it("trims superseded full previews during an active edit while keeping head, HDR
   const add = (renderId: string, version: string, minsAgo: number, extra: Record<string, unknown> = {}, bytes = 100) => {
     const file = join(ctx.paths.renders(id), `${renderId}.mp4`);
     writeFileSync(file, Buffer.alloc(bytes, 1));
+    const at = new Date(nowMs - minsAgo * 60_000);
+    utimesSync(file, at, at);
     ctx.db.prepare("INSERT INTO renders VALUES (?,?,?,?,?,?,?,?)")
       .run(renderId, id, `k_${renderId}`, version, extra.kind ?? "full", extra.state ?? "done",
         JSON.stringify({ id: renderId, path: `${renderId}.mp4`, quality: "preview", ...extra }),
-        new Date(nowMs - minsAgo * 60_000).toISOString());
+        at.toISOString());
     return file;
   };
   const v1 = add("rnd_v1", "v1", 40, {}, 120);
   const v2 = add("rnd_v2", "v2", 30, {}, 130);
-  const v3 = add("rnd_v3", "v3", 20); // Newest superseded preview stays warm for quick undo.
-  const v4Sdr = add("rnd_v4sdr", "v4", 10);
-  const v4Hdr = add("rnd_v4hdr", "v4", 5, { hdrPreview: true });
+  const vFresh = add("rnd_vfresh", "v2b", 1, {}, 110); // Freshly written superseded preview stays during grace window.
+  const v3 = add("rnd_v3", "v3", 0.5); // Newest superseded preview stays warm for quick undo.
+  const v4Sdr = add("rnd_v4sdr", "v4", 0.2);
+  const v4Hdr = add("rnd_v4hdr", "v4", 0.1, { hdrPreview: true });
   const exp = add("rnd_exp", "v1", 50, { kind: "export", quality: "delivery" });
 
   // While a backup is pending, nothing is removed.
@@ -901,7 +904,7 @@ it("trims superseded full previews during an active edit while keeping head, HDR
 
   expect(await trimSupersededFullPreviews(ctx, id, nowMs)).toEqual({ removed: 2, reclaimedBytes: 250 });
   expect([v1, v2].some(existsSync)).toBe(false);
-  expect([v3, v4Sdr, v4Hdr, exp].every(existsSync)).toBe(true);
+  expect([vFresh, v3, v4Sdr, v4Hdr, exp].every(existsSync)).toBe(true);
 
   // trimAfterEdit skips while busy, then runs once idle and throttles repeated calls within 30 minutes.
   const oldSeg = agedFile(ctx.paths.segments(id), "e".repeat(64) + ".mp4", 3, 20);
