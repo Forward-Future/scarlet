@@ -526,6 +526,50 @@ pub async fn restart_for_update(app: AppHandle, revision: String) -> Result<(), 
     restart_into(app, revision, true).await
 }
 
+#[cfg(all(target_os = "macos", any(not(debug_assertions), test)))]
+const SIGNING_REQUIREMENT: &str = "identifier \"com.forwardfuture.scarlet\" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] exists and certificate leaf[field.1.2.840.113635.100.6.1.13] exists and certificate leaf[subject.OU] = \"7QD2M4T98P\"";
+
+/// Guard against older local `update-macos.py` helpers that still stage ad-hoc-signed builds.
+/// Replacing Scarlet with a build lacking its Developer ID identity breaks macOS TCC permissions on every update.
+#[cfg(all(target_os = "macos", any(not(debug_assertions), test)))]
+async fn verify_local_pending_signature(pending: &Path) -> Result<(), String> {
+    use std::process::Stdio;
+    let meta = match std::fs::symlink_metadata(pending) {
+        Ok(meta) => meta,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => {
+            log::warn!("restart for an update refused: couldn't inspect pending bundle: {error}");
+            return Err("Couldn’t verify the pending update’s Mac signature. Try again or switch this Mac to the signed Scarlet release.".into());
+        }
+    };
+    if meta.file_type().is_symlink() {
+        log::warn!("restart for an update refused: pending bundle is a symlink");
+        return Err("This update isn’t a valid signed Scarlet app. Switch this Mac to the signed Scarlet release instead.".into());
+    }
+    let mut cmd = tokio::process::Command::new("/usr/bin/codesign");
+    cmd.arg("--verify")
+        .arg(format!("-R={SIGNING_REQUIREMENT}"))
+        .arg(pending)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .kill_on_drop(true);
+    let status = tokio::time::timeout(Duration::from_secs(10), cmd.status()).await
+        .map_err(|_| {
+            log::warn!("restart for an update refused: verifying pending signature timed out");
+            "Couldn’t verify the pending update’s Mac signature. Try again or switch this Mac to the signed Scarlet release.".to_owned()
+        })?
+        .map_err(|error| {
+            log::warn!("restart for an update refused: couldn't run codesign: {error}");
+            "Couldn’t verify the pending update’s Mac signature. Try again or switch this Mac to the signed Scarlet release.".to_owned()
+        })?;
+    if !status.success() {
+        log::warn!("restart for an update refused: pending bundle does not match Scarlet's Developer ID requirement");
+        return Err("This update isn’t signed with Scarlet’s Mac developer certificate, so installing it would reset folder permissions. Switch this Mac to the signed Scarlet release instead.".into());
+    }
+    Ok(())
+}
+
 /// Install `revision` and restart into it. Pressed here (`ask`), work under way is named first and the editor can
 /// cancel; asked from another of the editor's computers, nobody is here to answer, and that work carries on once
 /// Scarlet reopens, as after any restart.
@@ -546,6 +590,12 @@ pub async fn restart_into(app: AppHandle, revision: String, ask: bool) -> Result
     if !valid_revision(&revision) {
         log::warn!("restart for an update refused: not a revision");
         return Err("Invalid update revision.".into());
+    }
+    #[cfg(all(target_os = "macos", not(debug_assertions), not(test)))]
+    if app.config().identifier == "com.forwardfuture.scarlet" {
+        if let Some(socket) = socket_path(&app) {
+            verify_local_pending_signature(&socket.with_file_name("pending")).await?;
+        }
     }
     if ask { crate::quit::flush_saves(&app).await?; }
     match exchange(&app, "restart", format!("restart {revision}\n")).await.as_deref() {
@@ -690,5 +740,26 @@ mod tests {
         assert!(!text.contains("Ignored."));
 
         assert_eq!(read_changelog_at_commit(repo, REVISION).await.unwrap(), "");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn rejects_unsigned_or_ad_hoc_pending_local_updates() {
+        use std::os::unix::fs::symlink;
+        let dir = tempfile::tempdir().unwrap();
+        // Missing pending bundle leaves the handshake to answer "stale".
+        assert!(verify_local_pending_signature(&dir.path().join("missing.app")).await.is_ok());
+
+        // Unsigned or ad-hoc-signed directories must be rejected so TCC permissions stay intact.
+        let unsigned = dir.path().join("Unsigned.app");
+        std::fs::create_dir(&unsigned).unwrap();
+        let err = verify_local_pending_signature(&unsigned).await.unwrap_err();
+        assert!(err.contains("folder permissions"), "{err}");
+
+        // Symlinks are rejected without following them.
+        let link = dir.path().join("Link.app");
+        symlink(&unsigned, &link).unwrap();
+        let err = verify_local_pending_signature(&link).await.unwrap_err();
+        assert!(err.contains("signed Scarlet app"), "{err}");
     }
 }

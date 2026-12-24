@@ -145,10 +145,18 @@ function videoProblem(error: unknown) {
   }
 }
 
-export function remoteLibraryError(error: unknown, deviceName: string): string {
+function mayNeedPermission(error: unknown) {
+  return error instanceof ScarletApiError && error.code === "video_folder_unavailable" &&
+    Boolean(error.details && typeof error.details === "object" && "mayNeedPermission" in error.details && error.details.mayNeedPermission === true);
+}
+
+export function remoteLibraryError(error: unknown, deviceName: string, browsing = false): string {
+  const folder = browsing ? "This folder" : "The video folder";
   switch (videoProblem(error)) {
-    case "timeout": return `The video folder on ${deviceName} didn’t respond in time.`;
-    case "permission": return `Scarlet needs permission to read the video folder on ${deviceName}. Check folder access there.`;
+    case "timeout": return mayNeedPermission(error)
+      ? `${folder} on ${deviceName} didn’t respond in time. Check ${deviceName} in case macOS is waiting for permission to open it.`
+      : `${folder} on ${deviceName} didn’t respond in time.`;
+    case "permission": return `Scarlet needs permission to read ${folder.toLowerCase()} on ${deviceName}. Check folder access there.`;
     case "offline": return `Scarlet can’t reach ${deviceName}. Check its connection.`;
     case "slow": return `${deviceName} didn’t respond in time. Check its connection.`;
   }
@@ -356,7 +364,7 @@ function VideoPicker({
         setData(res);
       })
       .catch(err => { if (live) setError(directory && err instanceof ScarletApiError && err.code === "not_found"
-        ? "This folder is no longer available. Go back to Folders and refresh." : remoteLibraryError(err, device.name)); });
+        ? "This folder is no longer available. Go back to Folders and refresh." : remoteLibraryError(err, device.name, Boolean(directory))); });
     return () => { live = false; };
   }, [client, device.id, device.name, reload, copyToThisDevice, directory, offset]);
 
