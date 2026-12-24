@@ -17,7 +17,8 @@ import { EffortDial, GaugeIcon } from "./ModelControls";
 import { describeModelOptions, effortLevel } from "./modelOptions";
 import { providerShortName } from "./subscriptionQuota";
 import { useUiStore } from "../../stores/ui";
-import { AgentSignIn, AgentUpdate, canSignIn, useLocalHost } from "../shell/AgentSignIn";
+import { AgentSignIn, AgentUpdate, canSignIn, providerUpdateOffer, SIGN_IN_ORDER, useActiveProviderUpdates, useLocalHost } from "../shell/AgentSignIn";
+import { linkedProviderOffers, linkedProviderUpdating, useOtherComputersProviderUpdates } from "../../lib/otherComputersProviderUpdates";
 import { Icon } from "../ui/primitives";
 import { MENU_ITEM_CLASS } from "../shell/WorkspaceNavigation";
 
@@ -102,6 +103,8 @@ export function AgentChip({ direction = "up", threadInput, variant = "chip", mod
   const hosts = useHostsStore((s) => s.hosts);
   const hostsReady = useHostsStore(s => s.status === "ready");
   const localHost = useLocalHost();
+  const linkedProviderComputers = useOtherComputersProviderUpdates();
+  const activeProviderUpdates = useActiveProviderUpdates();
   const modelRefresh = useModelRefresh();
   const activeComputer = useActiveComputer();
   const modelSettings = useHostsStore((s) => s.modelSettings);
@@ -140,15 +143,30 @@ export function AgentChip({ direction = "up", threadInput, variant = "chip", mod
   // Installed on this computer but not signed in yet: offer the one-click sign-in.
   const needsSignIn = localAgents.filter((a) => a.installed && canSignIn(a.id) && a.loggedIn === false && !agents.some((x) => x.id === a.id));
 
-  // A newer Claude Code, Codex or Gemini the app can update in place: mark the header button in green (unless an
-  // amber warning takes priority) and show a compact row directly above the selector's bottom dock.
-  const updates = localAgents.filter((a) => a.installed && a.latestVersion && canSignIn(a.id));
+  // A newer Claude Code, Codex or Gemini that Scarlet can update in place: mark the header button in green (unless an
+  // amber warning takes priority) and show a compact row directly above the selector's bottom dock. On a remote
+  // project, only that computer's pending updates mark its button; starting an update still updates every linked copy.
+  const updates = SIGN_IN_ORDER.flatMap((id) => {
+    const local = (localHost?.agents ?? []).find((a) => a.id === id) ?? { id, installed: false };
+    if (remote) {
+      const target = linkedProviderComputers.filter((c) => c.id === activeDevice);
+      return linkedProviderOffers(target, id).length > 0 ? [local] : [];
+    }
+    return providerUpdateOffer(local, linkedProviderComputers) ? [local] : [];
+  });
+  // Keep a row mounted while an update is still finishing on a linked computer after this one finishes.
+  const updateRows = SIGN_IN_ORDER.flatMap((id) => {
+    if (updates.some((a) => a.id === id)) return [updates.find((a) => a.id === id)!];
+    const local = (localHost?.agents ?? []).find((a) => a.id === id) ?? { id, installed: false };
+    const scope = remote ? linkedProviderComputers.filter((c) => c.id === activeDevice) : linkedProviderComputers;
+    return activeProviderUpdates.has(id) || linkedProviderUpdating(scope, id).length > 0 ? [local] : [];
+  });
   const updateNote = updates.length
     ? `${updates.length === 1 ? "Update" : "Updates"} available for ${updates.map((a) => AGENT_LABEL[a.id]).join(", ")}`
     : undefined;
-  const providerUpdates = open && updateNote ? (
+  const providerUpdates = open && updateRows.length ? (
     <>
-      {updates.map(a => (
+      {updateRows.map(a => (
         <div key={a.id} className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-2 gap-y-1 border-t border-line/60 py-1.5 pl-3 pr-2" data-agent-update={a.id}>
           <span className="flex min-w-0 items-center gap-2 text-[12px] text-muted">
             <span className="size-[5px] shrink-0 rounded-full bg-ok" aria-hidden />

@@ -6,6 +6,7 @@ import { activeDevice, IS_MOCK } from "../../lib/client";
 import { showsThisComputer } from "../../lib/computerApi";
 import { desktop, isDesktop, type ProviderSettingsView } from "../../lib/desktop";
 import { isComposing } from "../../lib/hotkeys";
+import { refreshLinkedProviderUpdates } from "../../lib/otherComputersProviderUpdates";
 import { refreshLinkedProjectCatalog } from "../../stores/computerScope";
 import { isConfiguredAgent, onlineAgents, useHostsStore } from "../../stores/hosts";
 import { hiddenModelChoices, modelChoices, useModelPreferences, visibleModelChoices } from "../../stores/modelPicker";
@@ -94,8 +95,11 @@ function openCodeStatus(agent: AgentAvailability) {
 export function ProviderSettings({ projectOpen = false, actions = null }: { projectOpen?: boolean; actions?: HTMLElement | null } = {}) {
   const liveHost = useLocalHost();
   const localRefresh = useModelRefresh();
-  // The linked computer's list is its own, so one press reads both.
-  const refresh = { ...localRefresh, refresh: async () => { await Promise.all([localRefresh.refresh(), refreshLinkedProjectCatalog()]); } };
+  // The linked computer's list and provider update status are read alongside this computer's.
+  const refresh = {
+    ...localRefresh,
+    refresh: async () => { await Promise.all([localRefresh.refresh(), refreshLinkedProjectCatalog(), refreshLinkedProviderUpdates(true)]); },
+  };
   const [savedHost, setSavedHost] = useState<typeof liveHost>(null);
   const host = savedHost ?? liveHost;
   const [settings, setSettings] = useState<ProviderSettingsView | null>(null);

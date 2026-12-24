@@ -6,6 +6,7 @@ import { z } from "zod/v3";
 import type { AppEnv } from "../auth.js";
 import type { Ctx } from "../context.js";
 import { AppUpdateReport } from "../devices/appUpdates.js";
+import { ProviderUpdateReport, UpdatableProviderSchema } from "../devices/providerUpdates.js";
 import { devices, jsonRequest } from "../devices/links.js";
 import { tryReuseRemoteMedia } from "../devices/mediaReuse.js";
 import { approveTransfers, transferCheck } from "../devices/transferAccess.js";
@@ -93,8 +94,31 @@ export function deviceRoutes(ctx: Ctx, access: MediaAccess) {
   // Stay awake while linked (Settings): the editor's choice, and what the desktop app polls to hold off idle sleep.
   r.put("/stay-awake", async c => view(c, await devices(ctx).setStayAwake((await jsonBody(c, z.object({ on: z.boolean() }))).on)));
   r.get("/keep-awake", c => c.json({ awake: devices(ctx).keepAwake() }));
-  // This computer's desktop app says how its own update stands, and hears of a restart another computer asked for.
-  r.put("/app-update", async c => c.json(devices(ctx).updates.report(await jsonBody(c, AppUpdateReport))));
+  // This computer's desktop app says how its own update stands, and hears of a restart or provider update another computer asked for.
+  r.put("/app-update", async c => {
+    const { providers, ...appUpdate } = await jsonBody(c, AppUpdateReport.extend({ providers: ProviderUpdateReport.optional() }));
+    const links = devices(ctx);
+    const reply: Record<string, unknown> = links.updates.report(appUpdate);
+    if (c.var.editor && providers !== undefined) {
+      const due = links.providerUpdates.report(providers);
+      if (due.length) reply.providerUpdates = due;
+    }
+    return c.json(reply);
+  });
+  // Provider CLI updates across the editor's other same-account linked computers.
+  r.get("/provider-updates", async c => {
+    if (!c.var.editor) throw forbidden("Only the local editor can check provider updates.");
+    return c.json({ computers: await devices(ctx).providerUpdates.others({ fresh: c.req.query("fresh") === "1" }) });
+  });
+  r.post("/provider-updates/start", async c => {
+    if (!c.var.editor) throw forbidden("Only the local editor can update providers.");
+    const { provider, targetVersion, ids } = await jsonBody(c, z.object({
+      provider: UpdatableProviderSchema,
+      targetVersion: z.string().min(1).max(64).optional(),
+      ids: z.array(DeviceId).max(64).optional(),
+    }));
+    return c.json(await devices(ctx).providerUpdates.start(provider, targetVersion, ids));
+  });
   // The editor's other computers, their installed versions, and any updates ready to install.
   r.get("/updates", async c => {
     const links = devices(ctx);

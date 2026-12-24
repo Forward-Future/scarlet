@@ -7,9 +7,19 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { create } from "zustand";
 import type { OnboardingStep } from "../../lib/onboarding";
-import type { AgentAvailability } from "@scarlet/shared";
+import { highestVersion, isVersionAtLeast, type AgentAvailability, type ComputerProviderUpdates } from "@scarlet/shared";
 import { desktop, isDesktop, type AgentLoginStatus, type HostStatus } from "../../lib/desktop";
 import { errorMessage, IS_MOCK } from "../../lib/client";
+import { devicesAvailable } from "../../lib/linkedDevices";
+import {
+  formatComputerNames,
+  linkedProviderOffers,
+  linkedProviderUpdating,
+  runRemoteProviderUpdate,
+  useOtherComputersProviderUpdates,
+  type LinkedProviderOffer,
+  type RemoteProviderUpdateSummary,
+} from "../../lib/otherComputersProviderUpdates";
 import { AGENT_LABEL, isConfiguredAgent, useHostsStore } from "../../stores/hosts";
 import { InlineError, Spinner } from "../ui/primitives";
 import { followDesktop } from "./followDesktop";
@@ -196,24 +206,79 @@ function InstallAgent({ agent }: { agent: SignInAgent }) {
   );
 }
 
-type UpdateCandidate = AgentAvailability & { id: SignInAgent };
+export interface ProviderUpdateOffer {
+  id: SignInAgent;
+  agent: AgentAvailability;
+  localVersion?: string;
+  linked: LinkedProviderOffer[];
+  targetVersion: string;
+  updateLocal: boolean;
+}
+
 type UpdateResult = { done?: string; error?: string };
 type UpdateQueue = {
   individual: SignInAgent[];
   pending: SignInAgent[];
   total: number;
+  localBusy: Partial<Record<SignInAgent, boolean>>;
+  waitingRemote: Partial<Record<SignInAgent, string[]>>;
   results: Partial<Record<SignInAgent, UpdateResult>>;
 };
 
 // Individual updates run independently. Only “Update all” queues its offers in order.
 // Keep both across the picker and Settings, even when the editor closes either one.
-const useUpdateQueue = create<UpdateQueue>(() => ({ individual: [], pending: [], total: 0, results: {} }));
+const useUpdateQueue = create<UpdateQueue>(() => ({ individual: [], pending: [], total: 0, localBusy: {}, waitingRemote: {}, results: {} }));
 
-function hasUpdate(agent: AgentAvailability): agent is UpdateCandidate {
-  return agent.installed && !!agent.latestVersion && canSignIn(agent.id);
+/** Whether a provider currently has an update running or queued from this window. */
+export function useActiveProviderUpdates(): ReadonlySet<SignInAgent> {
+  const individual = useUpdateQueue(s => s.individual);
+  const pending = useUpdateQueue(s => s.pending);
+  return new Set([...individual, ...pending]);
 }
 
-async function updateProviders(agents: UpdateCandidate[]) {
+/** Combined update offer for `agent` across this computer and same-account linked computers. */
+export function providerUpdateOffer(agent: AgentAvailability, computers: readonly ComputerProviderUpdates[]): ProviderUpdateOffer | null {
+  if (!canSignIn(agent.id)) return null;
+  const id = agent.id;
+  const localVersion = agent.installed ? agent.latestVersion : undefined;
+  const linked = linkedProviderOffers(computers, id);
+  const versions = [localVersion, ...linked.map(c => c.latestVersion)].filter((v): v is string => !!v);
+  const targetVersion = highestVersion(versions);
+  if (!targetVersion) return null;
+  const updateLocal = Boolean(localVersion) || (agent.installed && !!agent.version && !isVersionAtLeast(agent.version, targetVersion));
+  return { id, agent, localVersion, linked, targetVersion, updateLocal };
+}
+
+function summarizeProviderUpdate(
+  versionBefore: string | undefined,
+  local: { ran: false } | { ran: true; after: string | null } | { ran: true; error: string },
+  remote: RemoteProviderUpdateSummary,
+): UpdateResult {
+  const hasRemote = remote.updated.length > 0 || remote.current.length > 0 || remote.issues.length > 0;
+  const localUpdated = local.ran && !("error" in local) && Boolean(local.after && local.after !== versionBefore);
+  const localCurrent = local.ran && !("error" in local) && !localUpdated;
+  const localError = local.ran && "error" in local ? local.error : undefined;
+
+  let done: string | undefined;
+  if (localUpdated && remote.updated.length > 0) {
+    done = `Updated to ${(local as { after: string }).after} on ${1 + remote.updated.length} computers`;
+  } else if (localUpdated) {
+    done = `Updated to ${(local as { after: string }).after}`;
+  } else if (remote.updated.length > 0) {
+    done = `Updated on ${formatComputerNames(remote.updated)}`;
+  } else if (localCurrent || remote.current.length > 0) {
+    done = "Already up to date";
+  }
+
+  const errors: string[] = [];
+  if (localError) errors.push(hasRemote ? `This computer: ${localError}` : localError);
+  for (const issue of remote.issues) errors.push(`${issue.name}: ${issue.error}`);
+  return { ...(done && { done }), ...(errors.length > 0 && { error: errors.join(" ") }) };
+}
+
+const NO_REMOTE: RemoteProviderUpdateSummary = { updated: [], current: [], issues: [] };
+
+async function updateProviders(agents: ProviderUpdateOffer[]) {
   const { individual, pending } = useUpdateQueue.getState();
   // Reserve the offers synchronously so a double click or another view can't start the same update.
   const offers = agents.filter(a => !individual.includes(a.id) && !pending.includes(a.id));
@@ -225,25 +290,54 @@ async function updateProviders(agents: UpdateCandidate[]) {
   } else {
     useUpdateQueue.setState({ individual: [...individual, offers[0]!.id] });
   }
-  for (const { id, version } of offers) {
-    let result: UpdateResult;
-    try {
-      const after = await desktop.agentUpdate(id);
-      result = { done: after && after !== version ? `Updated to ${after}` : "Already up to date" };
-    } catch (e) {
-      result = { error: errorMessage(e) };
-    }
-    useUpdateQueue.setState(({ individual, pending, results }) => ({
-      individual: individual.filter(other => other !== id),
-      pending: pending.filter(other => other !== id),
-      results: { ...results, [id]: result },
+  for (const { id, agent, targetVersion, updateLocal } of offers) {
+    useUpdateQueue.setState(state => ({
+      localBusy: { ...state.localBusy, [id]: updateLocal },
+      waitingRemote: { ...state.waitingRemote, [id]: [] },
     }));
+    const runLocal = async (): Promise<{ ran: false } | { ran: true; after: string | null } | { ran: true; error: string }> => {
+      if (!updateLocal) return { ran: false };
+      try {
+        return { ran: true, after: await desktop.agentUpdate(id) };
+      } catch (e) {
+        return { ran: true, error: errorMessage(e) };
+      } finally {
+        useUpdateQueue.setState(state => ({ localBusy: { ...state.localBusy, [id]: false } }));
+      }
+    };
+    const [local, remote] = devicesAvailable
+      ? await Promise.all([
+          runLocal(),
+          runRemoteProviderUpdate(id, targetVersion, names => {
+            useUpdateQueue.setState(state => ({ waitingRemote: { ...state.waitingRemote, [id]: names } }));
+          }),
+        ])
+      : [await runLocal(), NO_REMOTE];
+    const result = summarizeProviderUpdate(agent.version, local, remote);
+    useUpdateQueue.setState(({ individual, pending, localBusy, waitingRemote, results }) => {
+      const nextLocal = { ...localBusy };
+      const nextWaiting = { ...waitingRemote };
+      delete nextLocal[id];
+      delete nextWaiting[id];
+      return {
+        individual: individual.filter(other => other !== id),
+        pending: pending.filter(other => other !== id),
+        localBusy: nextLocal,
+        waitingRemote: nextWaiting,
+        results: { ...results, [id]: result },
+      };
+    });
   }
 }
 
 export function UpdateAllProviders({ agents }: { agents: AgentAvailability[] }) {
   const { individual, pending, total } = useUpdateQueue();
-  const available = agents.filter(hasUpdate).filter(a => !individual.includes(a.id));
+  const computers = useOtherComputersProviderUpdates();
+  const available = agents
+    .map(agent => providerUpdateOffer(agent, computers))
+    .filter((offer): offer is ProviderUpdateOffer =>
+      offer !== null && !individual.includes(offer.id) && linkedProviderUpdating(computers, offer.id).length === 0,
+    );
   if (pending.length) {
     return <span className="px-3 text-[12px] text-muted" role="status">Updating {total - pending.length + 1} of {total}…</span>;
   }
@@ -256,38 +350,60 @@ export function UpdateAllProviders({ agents }: { agents: AgentAvailability[] }) 
 
 /** Show the result on the row that received it, without replaying old messages when Settings reopens. */
 export function AgentUpdate({ agent, compact = false }: { agent: AgentAvailability; compact?: boolean }) {
-  const { individual, pending, results } = useUpdateQueue();
+  const { individual, pending, localBusy, waitingRemote, results } = useUpdateQueue();
   const [previous] = useState(results);
-  if (!isDesktop() || IS_MOCK || !agent.installed || !canSignIn(agent.id)) return null;
+  const computers = useOtherComputersProviderUpdates();
+  if (!isDesktop() || IS_MOCK || !canSignIn(agent.id)) return null;
   const id = agent.id;
+  const offer = providerUpdateOffer(agent, computers);
+  const remoteBusy = linkedProviderUpdating(computers, id);
   const position = pending.indexOf(id);
   if (position > 0) return <span className="text-[12px] text-muted" role="status">Queued</span>;
   const busy = position === 0 || individual.includes(id);
+  const waiting = waitingRemote[id]?.length ? waitingRemote[id]! : remoteBusy;
+  const isLocalBusy = Boolean(localBusy[id]);
+  const active = busy || waiting.length > 0;
   const result = results[id];
-  const { done, error } = !busy && result && result !== previous[id] ? result : {};
+  const { done, error } = !active && result && result !== previous[id] ? result : {};
+  if (!agent.installed && !offer && !active && !done && !error) return null;
   const update = () => {
-    if (hasUpdate(agent)) void updateProviders([agent]);
+    if (offer) void updateProviders([offer]);
   };
 
-  const title = agent.version && `${AGENT_LABEL[id]} ${agent.version} is installed`;
+  const where = offer?.linked.length ? formatComputerNames(offer.linked.map(c => c.name)) : "";
+  const title = offer?.localVersion
+    ? [agent.version && `${AGENT_LABEL[id]} ${agent.version} is installed`, where && `also available on ${where}`].filter(Boolean).join("; ") || undefined
+    : where ? `Available on ${where}` : agent.version && `${AGENT_LABEL[id]} ${agent.version} is installed`;
+  const note = offer?.localVersion
+    ? where ? `Version ${offer.targetVersion} is available · also on ${where}` : `Version ${offer.targetVersion} is available`
+    : offer ? `Version ${offer.targetVersion} is available on ${where}` : "";
+
   if (compact) {
-    const control = busy
-      ? <span className="flex items-center gap-1.5 text-[12px] text-muted" role="status"><Spinner className="size-3" /> Updating…</span>
-      : agent.latestVersion
-        ? <button type="button" className="btn-quiet rounded-[5px] px-2 py-1 text-[12px] text-ok hover:bg-ok/12 hover:text-ok" title={title} onClick={update}>Update to {agent.latestVersion}</button>
+    const busyLabel = isLocalBusy || !waiting.length ? "Updating…" : `Updating ${formatComputerNames(waiting)}…`;
+    const control = active
+      ? <span className="flex items-center gap-1.5 text-[12px] text-muted" role="status"><Spinner className="size-3" /> {busyLabel}</span>
+      : offer
+        ? <button type="button" className="btn-quiet rounded-[5px] px-2 py-1 text-[12px] text-ok hover:bg-ok/12 hover:text-ok" title={title} onClick={update}>Update to {offer.targetVersion}</button>
         : <span className="text-[12px] text-muted" role="status">{done}</span>;
-    return <>{control}{error && <div className="col-span-full min-w-0 wrap-anywhere"><InlineError>{error}</InlineError></div>}</>;
+    const message = offer && done && error ? `${done}. ${error}` : error;
+    return <>{control}{message && <div className="col-span-full min-w-0 wrap-anywhere"><InlineError>{message}</InlineError></div>}</>;
   }
-  if (busy) return <div className="flex items-center gap-2 text-[12px] text-muted" role="status"><Spinner className="size-3" /> Updating {AGENT_LABEL[id]}…</div>;
+  if (active) {
+    const busyLabel = isLocalBusy || !waiting.length ? `Updating ${AGENT_LABEL[id]}…` : `Updating on ${formatComputerNames(waiting)}…`;
+    return <div className="flex items-center gap-2 text-[12px] text-muted" role="status"><Spinner className="size-3" /> {busyLabel}</div>;
+  }
   return (
     <div className="space-y-1 text-[12px]">
-      {agent.latestVersion ? (
-        <div className="flex items-center gap-2">
-          <span className="text-muted">Version {agent.latestVersion} is available</span>
-          <button type="button" className="btn-quiet py-0.5" title={title} onClick={update}>
-            Update
-          </button>
-        </div>
+      {offer ? (
+        <>
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+            <span className="text-muted">{note}</span>
+            <button type="button" className="btn-quiet py-0.5" title={title} onClick={update}>
+              Update
+            </button>
+          </div>
+          {done && error && <div className="text-muted" role="status">{done}</div>}
+        </>
       ) : done && <div className="text-muted" role="status">{done}</div>}
       <InlineError>{error}</InlineError>
     </div>
