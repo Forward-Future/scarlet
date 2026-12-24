@@ -1,18 +1,38 @@
 import { createHash } from "node:crypto";
-import { readdir, realpath, stat } from "node:fs/promises";
+import type { Dirent } from "node:fs";
+import { readdir, readlink, realpath, stat } from "node:fs/promises";
 import { basename, dirname, extname, join } from "node:path";
-import type { LibraryMediaResponse } from "@scarlet/shared";
+import type { LibraryMediaResponse, VideoDirectoryGroup, VideoDirectoryIcon } from "@scarlet/shared";
 import type { Ctx } from "../context.js";
 import { forbidden, HttpError, notFound } from "../errors.js";
 import { isVideoFile, VIDEO_EXTENSIONS } from "./folderMedia.js";
 import { boundedVideoAccess, statInTime } from "./videoFolderAccess.js";
-import { isInsideDir, oneSpelling, visibleVideoDirectory } from "./videoFolderScan.js";
+import { isInsideDir, oneSpelling, samePathKey, visibleVideoDirectory } from "./videoFolderScan.js";
 
-type Location = { name: string; path: string };
+export interface StandardVideoFolder {
+  name: string;
+  path: string;
+}
+
+type Location = { name: string; path: string; icon?: VideoDirectoryIcon; group?: VideoDirectoryGroup; detail?: string };
 type Clip = Location & { id: string; size: number; mtimeMs: number; ctimeMs: number; folderName: string; isDefaultFolder: false };
-const locations = new WeakMap<Ctx, Map<string, Location>>();
+const locations = new WeakMap<Ctx, Map<string, { name: string; path: string }>>();
 const clips = new WeakMap<Ctx, Map<string, Clip>>();
 const pageSize = 100;
+const directoryOrder = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
+
+function inTime<T>(work: Promise<T>, timeoutMs: number): Promise<T | undefined> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<undefined>(resolve => { timer = setTimeout(() => resolve(undefined), timeoutMs); });
+  return Promise.race([work.catch(() => undefined), late]).finally(() => clearTimeout(timer));
+}
+
+function standardFolderIcon(name: string): VideoDirectoryIcon {
+  if (name === "Movies" || name === "Videos") return "film";
+  if (name === "Downloads") return "download";
+  if (name === "Desktop") return "monitor";
+  return "folder";
+}
 
 function remember<T>(cache: WeakMap<Ctx, Map<string, T>>, ctx: Ctx, id: string, value: T) {
   let map = cache.get(ctx);
@@ -35,7 +55,12 @@ export function browsingEnabled(ctx: Ctx) {
   return mode === "folders" || mode === "computer";
 }
 
-async function startingPlaces(ctx: Ctx, home: string, defaultFolders: string[]): Promise<Location[]> {
+async function startingPlaces(
+  ctx: Ctx,
+  home: string,
+  defaultFolders: string[],
+  standardFolders: readonly StandardVideoFolder[] = [],
+): Promise<Location[]> {
   if (videoBrowsingMode(ctx) === "folders") {
     // Scarlet makes a folder of its own when the first video is saved there. Until then there is nothing to open.
     const made = await Promise.all(defaultFolders.map(path => statInTime(path, 1_000).then(() => realpath(path))
@@ -44,19 +69,102 @@ async function startingPlaces(ctx: Ctx, home: string, defaultFolders: string[]):
     const own = defaultFolders.filter((_, i) => made[i] && made.indexOf(made[i]) === i);
     return [...own, ...ctx.settings().remoteVideoFolders].map(path => ({ name: basename(path), path }));
   }
-  const places = [{ name: "Home", path: home }];
-  if (process.platform === "win32") {
-    const drives = await Promise.all(Array.from("ABCDEFGHIJKLMNOPQRSTUVWXYZ", async letter => {
-      const path = letter + ":\\";
-      return (await stat(path).catch(() => null))?.isDirectory() ? { name: letter + ":", path } : null;
-    }));
-    for (const drive of drives) if (drive) places.push(drive);
-  } else {
-    places.push({ name: "File system", path: "/" });
-    if (process.platform === "darwin") places.push({ name: "Volumes", path: "/Volumes" });
-    else places.push({ name: "Media", path: "/media" }, { name: "Mounts", path: "/mnt" });
+
+  const platform = process.platform;
+  const env = ctx.options.env ?? process.env;
+  const keyOf = (path: string) => samePathKey(oneSpelling(path), platform);
+  const [library, homeReal] = await Promise.all([
+    realpath(ctx.paths.root).catch(() => undefined),
+    statInTime(home, 500).then(() => realpath(home)).catch(() => undefined),
+  ]);
+  const inLibrary = (path: string) => Boolean(library && isInsideDir(oneSpelling(library), oneSpelling(path)));
+  const homeKeys = new Set([keyOf(home), ...(homeReal ? [keyOf(homeReal)] : [])]);
+  const seen = new Set<string>(homeKeys);
+
+  const checked = await Promise.all(standardFolders.map(async folder => {
+    try {
+      const info = await statInTime(folder.path, 500);
+      if (!info.isDirectory()) return;
+      const real = await realpath(folder.path).catch(() => undefined);
+      if (real && inLibrary(real)) return;
+      return { folder, key: keyOf(real ?? folder.path) };
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException | undefined)?.code;
+      // Keep a folder macOS/Windows gates behind a permission error so opening it reports the real reason.
+      if (code === "EACCES" || code === "EPERM") return { folder, key: keyOf(folder.path) };
+      return;
+    }
+  }));
+
+  const primary: Location[] = [];
+  for (const item of checked) {
+    if (!item || seen.has(item.key)) continue;
+    seen.add(item.key);
+    primary.push({ name: item.folder.name, path: item.folder.path, icon: standardFolderIcon(item.folder.name) });
   }
-  return places;
+  primary.push({ name: "Home", path: home, icon: "home" });
+
+  const drives: Location[] = [];
+  const more: Location[] = [];
+  if (platform === "win32") {
+    const systemDrive = (env.SystemDrive ?? "C:").replace(/\\+$/, "").toUpperCase();
+    const found = await Promise.all(Array.from("ABCDEFGHIJKLMNOPQRSTUVWXYZ", async letter => {
+      const path = letter + ":\\";
+      const info = await statInTime(path, 500).catch(() => undefined);
+      return info?.isDirectory() ? { name: letter + ":", path } : undefined;
+    }));
+    for (const drive of found) {
+      if (!drive) continue;
+      if (drive.name === systemDrive) {
+        more.push({ ...drive, icon: "drive", group: "more", detail: "Entire drive" });
+      } else {
+        const key = keyOf(drive.path);
+        if (seen.has(key) || inLibrary(drive.path)) continue;
+        seen.add(key);
+        drives.push({ ...drive, icon: "drive", group: "drives" });
+      }
+    }
+  } else if (platform === "darwin") {
+    const entries = await inTime(readdir("/Volumes", { withFileTypes: true }) as Promise<Dirent[]>, 500) ?? [];
+    entries.sort((a, b) => directoryOrder.compare(a.name, b.name));
+    let startupDisk = "Macintosh HD";
+    for (const entry of entries) {
+      if (entry.name.startsWith(".")) continue;
+      const full = join("/Volumes", entry.name);
+      if (entry.isSymbolicLink()) {
+        if (await inTime(readlink(full), 250) === "/") startupDisk = entry.name;
+        continue;
+      }
+      if (!entry.isDirectory() || !visibleVideoDirectory(entry.name)) continue;
+      const key = keyOf(full);
+      if (seen.has(key) || inLibrary(full)) continue;
+      seen.add(key);
+      drives.push({ name: entry.name, path: full, icon: "drive", group: "drives" });
+    }
+    more.push({ name: startupDisk, path: "/", icon: "drive", group: "more", detail: "Entire drive" });
+  } else {
+    const user = env.USER || env.LOGNAME;
+    const validUser = Boolean(user && !user.includes("/") && !user.includes("\\") && user !== "." && user !== "..");
+    const mountRoots = [...(validUser ? [`/media/${user}`, `/run/media/${user}`] : []), "/mnt"];
+    const listings = await Promise.all(mountRoots.map(async mountRoot => ({
+      mountRoot,
+      entries: await inTime(readdir(mountRoot, { withFileTypes: true }) as Promise<Dirent[]>, 500) ?? [],
+    })));
+    for (const { mountRoot, entries } of listings) {
+      for (const entry of entries) {
+        if (entry.name.startsWith(".") || entry.isSymbolicLink() || !entry.isDirectory() || !visibleVideoDirectory(entry.name)) continue;
+        const full = join(mountRoot, entry.name);
+        const key = keyOf(full);
+        if (seen.has(key) || inLibrary(full)) continue;
+        seen.add(key);
+        drives.push({ name: entry.name, path: full, icon: "drive", group: "drives" });
+      }
+    }
+    drives.sort((a, b) => directoryOrder.compare(a.name, b.name));
+    more.push({ name: "File system", path: "/", icon: "drive", group: "more", detail: "Entire drive" });
+  }
+
+  return [...primary, ...drives, ...more];
 }
 
 function scope(ctx: Ctx) {
@@ -87,19 +195,26 @@ async function clipAt(path: string, folderName: string): Promise<Clip | undefine
     folderName, isDefaultFolder: false, size, mtimeMs, ctimeMs };
 }
 
-export async function browseVideos(ctx: Ctx, home: string, defaultFolders: string[], id: string, offset: number,
-  signal: AbortSignal): Promise<LibraryMediaResponse> {
+export async function browseVideos(
+  ctx: Ctx,
+  home: string,
+  defaultFolders: string[],
+  id: string,
+  offset: number,
+  signal: AbortSignal,
+  standardFolders: readonly StandardVideoFolder[] = [],
+): Promise<LibraryMediaResponse> {
   if (!browsingEnabled(ctx)) throw forbidden("Folder browsing is off on this computer.");
   const grant = scope(ctx);
   const result = await boundedVideoAccess(ctx, "browse:" + digest(grant, id, offset), async stop => {
-    const directory = ({ path, name }: Location) => {
+    const directory = ({ path, name, icon, group, detail }: Location) => {
       const key = digest(grant, path);
       remember(locations, ctx, key, { path, name });
-      return { id: key, name };
+      return { id: key, name, ...(icon && { icon }), ...(group && { group }), ...(detail && { detail }) };
     };
     const base = { projects: [], canBrowseFolders: true, canSendVideos: true, canCheckFolderVideos: true };
     if (id === "root") {
-      const places = await startingPlaces(ctx, home, defaultFolders);
+      const places = await startingPlaces(ctx, home, defaultFolders, standardFolders);
       return { ...base, directories: places.map(directory) };
     }
     const listed = locations.get(ctx)?.get(id);
@@ -118,8 +233,7 @@ export async function browseVideos(ctx: Ctx, home: string, defaultFolders: strin
       const ext = extname(entry.name).toLowerCase();
       return entry.isFile() && (VIDEO_EXTENSIONS.has(ext) || ext === ".ts");
     });
-    const order = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
-    entries.sort((a, b) => Number(b.isDirectory()) - Number(a.isDirectory()) || order.compare(a.name, b.name));
+    entries.sort((a, b) => Number(b.isDirectory()) - Number(a.isDirectory()) || directoryOrder.compare(a.name, b.name));
     const directories = [];
     const folderVideos = [];
     for (const entry of entries.slice(offset, offset + pageSize)) {

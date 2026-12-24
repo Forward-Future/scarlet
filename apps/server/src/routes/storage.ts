@@ -9,7 +9,7 @@ import { ALL_CACHE_SCOPES, claimProjectCache, clearClaimedCache, libraryDisk, mi
 import { libraryMedia } from "../services/libraryMedia.js";
 import { purgeDate, removeTrashed } from "../services/trash.js";
 import { browseVideos, browsingEnabled } from "../services/videoBrowser.js";
-import { defaultVideoFolders, resolveHomeDir, listFolderVideos, selectedFolderVideo, withFolderVideo } from "../services/videoFolders.js";
+import { defaultVideoFolders, resolveHomeDir, listFolderVideos, selectedFolderVideo, standardVideoFoldersFor, withFolderVideo } from "../services/videoFolders.js";
 import { EXTERNAL_PEER_HEADER } from "../devices/origin.js";
 import { canBrowseVideoFolders } from "./libraryAccess.js";
 import { jsonBody, optionalNumberParam } from "./util.js";
@@ -38,7 +38,16 @@ export function storageRoutes(ctx: Ctx) {
       const offset = z.coerce.number().int().min(0).max(Number.MAX_SAFE_INTEGER).safeParse(c.req.query("offset") ?? 0);
       if (!offset.success) throw badRequest("offset", "Invalid directory page.");
       c.header("Cache-Control", "no-store");
-      return c.json(await browseVideos(ctx, resolveHomeDir(ctx), defaultVideoFolders(ctx), directory, offset.data, c.req.raw.signal));
+      const home = resolveHomeDir(ctx);
+      return c.json(await browseVideos(
+        ctx,
+        home,
+        defaultVideoFolders(ctx),
+        directory,
+        offset.data,
+        c.req.raw.signal,
+        standardVideoFoldersFor(home, process.platform, ctx.options.env),
+      ));
     }
     let unavailable: HttpError | undefined;
     const [projects, folderVideos] = await Promise.all([
