@@ -175,3 +175,44 @@ it("waits once for a folder whose drive doesn't answer, however many ask, and us
   expect(await foldersInReach(folders, 1_000)).toEqual(folders);
   expect(stat).toHaveBeenCalledTimes(2);
 });
+
+it("isolates directory browsing from stalled reads and keeps an extra slot free after five stalled folders on desktop", async () => {
+  vi.stubEnv("UV_THREADPOOL_SIZE", "16");
+  const ctx = {} as Ctx;
+  const gate = Promise.withResolvers<void>();
+  // Fill all 4 read slots with stalled reads; browsing still runs immediately.
+  const stuckReads = Array.from({ length: 4 }, (_, i) =>
+    boundedVideoAccess(ctx, "read:" + i, () => gate.promise, { timeoutMs: 10 }));
+  await vi.advanceTimersByTimeAsync(10);
+  await Promise.all(stuckReads);
+  expect(await boundedVideoAccess(ctx, "browse:home", async () => "ok", { pool: "browse" })).toBe("ok");
+
+  // Fill 5 of 6 desktop browse slots; a 6th browse and metadata still run, then a 7th fails fast.
+  const stuckBrowses = Array.from({ length: 5 }, (_, i) =>
+    boundedVideoAccess(ctx, "browse:" + i, () => gate.promise, { pool: "browse", timeoutMs: 10 }));
+  await vi.advanceTimersByTimeAsync(10);
+  await Promise.all(stuckBrowses);
+  expect(await boundedVideoAccess(ctx, "browse:sixth-ok", async () => "ok", { pool: "browse" })).toBe("ok");
+  expect(await boundedVideoAccess(ctx, "meta:root", async () => "root", { pool: "metadata" })).toBe("root");
+  const sixthStuck = boundedVideoAccess(ctx, "browse:5", () => gate.promise, { pool: "browse", timeoutMs: 10 });
+  await vi.advanceTimersByTimeAsync(10);
+  expect(await sixthStuck).toBeUndefined();
+  const extra = vi.fn(async () => "unexpected");
+  expect(await boundedVideoAccess(ctx, "browse:overflow", extra, { pool: "browse" })).toBeUndefined();
+  expect(extra).not.toHaveBeenCalled();
+  gate.resolve();
+});
+
+it("fails queued callers immediately when the last active slot aborts past its deadline", async () => {
+  vi.stubEnv("UV_THREADPOOL_SIZE", "2");
+  const ctx = {} as Ctx;
+  const gate = Promise.withResolvers<void>();
+  const first = boundedVideoAccess(ctx, "A", () => gate.promise, { timeoutMs: 100 });
+  const queuedWork = vi.fn(async () => "clip");
+  const queued = boundedVideoAccess(ctx, "B", queuedWork, { slotWaitMs: 1_500 });
+  await vi.advanceTimersByTimeAsync(100);
+  expect(await Promise.all([first, queued])).toEqual([undefined, undefined]);
+  expect(queuedWork).not.toHaveBeenCalled();
+  expect(vi.getTimerCount()).toBe(0);
+  gate.resolve();
+});
