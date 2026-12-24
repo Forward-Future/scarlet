@@ -10,7 +10,7 @@ import { ffmpeg } from "../render/ffmpeg.js";
 import { requestedMedia } from "../services/requestedMedia.js";
 import { browseVideos } from "../services/videoBrowser.js";
 import { statInTime } from "../services/videoFolderAccess.js";
-import { defaultVideoFolders, listFolderVideos, saveTransferredVideoToDefaultFolder, selectedFolderVideo, videoFoldersInfo } from "../services/videoFolders.js";
+import { defaultVideoFolders, listFolderVideos, saveTransferredVideoToDefaultFolder, selectedFolderVideo, standardVideoFoldersFor, videoFoldersInfo } from "../services/videoFolders.js";
 import { findLocalMatches } from "./existingMedia.js";
 import { downloadHostExport, saveOnDevice } from "./export.js";
 import { quickFingerprint } from "./fileFingerprints.js";
@@ -107,6 +107,21 @@ it("lets another computer open the other shared folders while the drive with the
   const [{ directories }] = await Promise.all([open("root"), vi.advanceTimersByTimeAsync(1_000)]);
   expect(directories!.map(folder => folder.name)).toEqual(["Scarlet", "Scarlet", "A roll", "B roll", "Drone", "Stills", "Shared"]);
   expect((await open(directories!.at(-1)!.id)).folderVideos!.map(video => video.name)).toEqual(["Take 1.mp4"]);
+});
+
+it("still opens whole-computer starting places while a standard folder's drive doesn't answer", async () => {
+  const { ctx } = workspace;
+  const userHome = join(root, "home");
+  mkdirSync(join(userHome, "Downloads"), { recursive: true });
+  ctx.repos.settings.update({ videoBrowsing: "computer" });
+  stopsAnswering();
+  const standards = standardVideoFoldersFor(userHome, process.platform, ctx.options.env);
+  const request = browseVideos(ctx, userHome, defaultVideoFolders(ctx), "root", 0, new AbortController().signal, standards);
+  const [{ directories }] = await Promise.all([request, vi.advanceTimersByTimeAsync(1_000)]);
+  const names = directories!.map(folder => folder.name);
+  expect(names).not.toContain(videos);
+  expect(names).toContain("Downloads");
+  expect(names).toContain("Home");
 });
 
 it("says that a folder the editor named can't be opened while its drive doesn't answer", async () => {

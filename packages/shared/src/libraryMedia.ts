@@ -53,7 +53,16 @@ export interface FolderVideoItem {
   hash?: string;
 }
 
-export interface VideoDirectory { id: string; name: string }
+export type VideoDirectoryIcon = "folder" | "film" | "download" | "monitor" | "home" | "drive";
+export type VideoDirectoryGroup = "drives" | "more";
+
+export interface VideoDirectory {
+  id: string;
+  name: string;
+  icon?: VideoDirectoryIcon;
+  group?: VideoDirectoryGroup;
+  detail?: string;
+}
 
 export interface LibraryMediaResponse {
   canBrowseFolders?: boolean;

@@ -13,16 +13,49 @@ import { PEER_HEADER } from "../devices/origin.js";
 import { defaultVideoFolder, withFolderVideo } from "./videoFolders.js";
 
 // macOS lists the names on an exFAT or FAT drive, such as a camera card, with their accents apart. The real path has them joined.
+type FakeDirent = { name: string; isDirectory(): boolean; isSymbolicLink(): boolean; isFile(): boolean };
 const card = vi.hoisted(() => ({ path: "" }));
+const fakeFs = vi.hoisted(() => ({
+  dirs: null as Record<string, FakeDirent[]> | null,
+  links: null as Record<string, string> | null,
+  stats: null as Record<string, { dir: boolean } | NodeJS.ErrnoException> | null,
+}));
+const fakeDir = (name: string): FakeDirent => ({ name, isDirectory: () => true, isSymbolicLink: () => false, isFile: () => false });
+const fakeLink = (name: string): FakeDirent => ({ name, isDirectory: () => false, isSymbolicLink: () => true, isFile: () => false });
+const lookupFake = <T,>(map: Record<string, T> | null, key: string): [boolean, T | undefined] => {
+  if (!map) return [false, undefined];
+  if (key in map) return [true, map[key]];
+  const slash = key.replaceAll("\\", "/");
+  return slash in map ? [true, map[slash]] : [false, undefined];
+};
 vi.mock("node:fs/promises", async real => {
   const fs = await real<typeof import("node:fs/promises")>();
-  return { ...fs, async readdir(...args: Parameters<typeof fs.readdir>) {
-    const entries = await fs.readdir(...args);
-    if (card.path && String(args[0]).startsWith(card.path)) {
-      for (const entry of entries as unknown as { name: string }[]) entry.name = entry.name.normalize("NFD");
-    }
-    return entries;
-  } };
+  return {
+    ...fs,
+    async readdir(...args: Parameters<typeof fs.readdir>) {
+      const key = String(args[0]);
+      const [hit, mocked] = lookupFake(fakeFs.dirs, key);
+      if (hit) return mocked!.slice() as unknown as Awaited<ReturnType<typeof fs.readdir>>;
+      const entries = await fs.readdir(...args);
+      if (card.path && key.startsWith(card.path)) {
+        for (const entry of entries as unknown as { name: string }[]) entry.name = entry.name.normalize("NFD");
+      }
+      return entries;
+    },
+    async readlink(...args: Parameters<typeof fs.readlink>) {
+      const [hit, mocked] = lookupFake(fakeFs.links, String(args[0]));
+      if (hit) return mocked!;
+      return fs.readlink(...args);
+    },
+    async stat(...args: Parameters<typeof fs.stat>) {
+      const [hit, entry] = lookupFake(fakeFs.stats, String(args[0]));
+      if (hit) {
+        if (entry instanceof Error) throw entry;
+        return { isDirectory: () => entry!.dir, isFile: () => !entry!.dir } as Awaited<ReturnType<typeof fs.stat>>;
+      }
+      return fs.stat(...args);
+    },
+  };
 });
 
 let root: string, home: string, workspace: ScarletApp;
@@ -33,6 +66,10 @@ beforeEach(() => {
 });
 afterEach(async () => {
   card.path = "";
+  fakeFs.dirs = null;
+  fakeFs.links = null;
+  fakeFs.stats = null;
+  vi.restoreAllMocks();
   await workspace.ctx.close();
   rmSync(root, { recursive: true, force: true });
 });
@@ -187,4 +224,92 @@ it("carries on with a copy an earlier Scarlet queued, whose id also held the cha
   expect(await resume()).toMatchObject({ id, path: take });
   writeFileSync(take, "Another take");
   await expect(resume()).rejects.toMatchObject({ status: 404 });
+});
+
+it("lists Mac standard places, connected drives by name and the startup disk under more locations", async () => {
+  accessToken(workspace.ctx);
+  vi.spyOn(process, "platform", "get").mockReturnValue("darwin");
+  mkdirSync(join(home, "Movies"), { recursive: true });
+  mkdirSync(join(home, "Desktop"), { recursive: true });
+  video("home", "Movies", "Intro.mp4");
+  fakeFs.stats = { [join(home, "Downloads")]: Object.assign(new Error("denied"), { code: "EACCES" }) };
+  fakeFs.dirs = {
+    "/Volumes": [
+      fakeDir("Samsung T7"),
+      fakeDir(".timemachine"),
+      fakeLink("Studio SSD"),
+      fakeLink("Alias"),
+      fakeDir("EOS_DIGITAL"),
+    ],
+  };
+  fakeFs.links = { "/Volumes/Studio SSD": "/", "/Volumes/Alias": "/tmp" };
+  share("computer");
+
+  const listed = await open("root");
+  expect(JSON.stringify(listed)).not.toContain(home);
+  expect(listed.directories?.map(({ name, icon, group, detail }) => ({ name, icon, group, detail }))).toEqual([
+    { name: "Movies", icon: "film", group: undefined, detail: undefined },
+    { name: "Downloads", icon: "download", group: undefined, detail: undefined },
+    { name: "Desktop", icon: "monitor", group: undefined, detail: undefined },
+    { name: "Home", icon: "home", group: undefined, detail: undefined },
+    { name: "EOS_DIGITAL", icon: "drive", group: "drives", detail: undefined },
+    { name: "Samsung T7", icon: "drive", group: "drives", detail: undefined },
+    { name: "Studio SSD", icon: "drive", group: "more", detail: "Entire drive" },
+  ]);
+  expect(names((await openIn(listed, "Movies")).folderVideos)).toEqual(["Intro.mp4"]);
+
+  // Omit the Drives group when only the startup disk is present, and fall back to Macintosh HD if no link points to /.
+  fakeFs.dirs = { "/Volumes": [] };
+  fakeFs.links = {};
+  const withoutDrives = await open("root");
+  expect(withoutDrives.directories?.some(d => d.group === "drives")).toBe(false);
+  expect(withoutDrives.directories?.filter(d => d.group === "more").map(d => d.name)).toEqual(["Macintosh HD"]);
+});
+
+it("lists only existing Linux standard folders, mounted drives and the file system under more locations", async () => {
+  accessToken(workspace.ctx);
+  vi.spyOn(process, "platform", "get").mockReturnValue("linux");
+  workspace.ctx.options.env = { HOME: home, USER: "alex" };
+  mkdirSync(join(home, "Videos"), { recursive: true });
+  mkdirSync(join(workspace.ctx.paths.root, "Inside"), { recursive: true });
+  workspace.ctx.options.env.SCARLET_FOLDER_DOWNLOADS = join(workspace.ctx.paths.root, "Inside");
+  fakeFs.dirs = {
+    "/media/alex": [fakeDir("USB Drive"), fakeLink("Link")],
+    "/run/media/alex": [fakeDir("Camera Card")],
+    "/mnt": [fakeDir("NAS"), fakeDir(".hidden")],
+  };
+  share("computer");
+
+  const listed = await open("root");
+  expect(listed.directories?.map(({ name, icon, group, detail }) => ({ name, icon, group, detail }))).toEqual([
+    { name: "Videos", icon: "film", group: undefined, detail: undefined },
+    { name: "Home", icon: "home", group: undefined, detail: undefined },
+    { name: "Camera Card", icon: "drive", group: "drives", detail: undefined },
+    { name: "NAS", icon: "drive", group: "drives", detail: undefined },
+    { name: "USB Drive", icon: "drive", group: "drives", detail: undefined },
+    { name: "File system", icon: "drive", group: "more", detail: "Entire drive" },
+  ]);
+});
+
+it("groups extra Windows drives separately from the system drive", async () => {
+  accessToken(workspace.ctx);
+  vi.spyOn(process, "platform", "get").mockReturnValue("win32");
+  workspace.ctx.options.env = { HOME: home, SystemDrive: "C:" };
+  mkdirSync(join(home, "Videos"), { recursive: true });
+  const stats: Record<string, { dir: boolean } | NodeJS.ErrnoException> = {};
+  for (const letter of "ABCDEFGHIJKLMNOPQRSTUVWXYZ") {
+    stats[letter + ":\\"] = letter === "C" || letter === "D"
+      ? { dir: true }
+      : Object.assign(new Error("missing"), { code: "ENOENT" });
+  }
+  fakeFs.stats = stats;
+  share("computer");
+
+  const listed = await open("root");
+  expect(listed.directories?.map(({ name, icon, group, detail }) => ({ name, icon, group, detail }))).toEqual([
+    { name: "Videos", icon: "film", group: undefined, detail: undefined },
+    { name: "Home", icon: "home", group: undefined, detail: undefined },
+    { name: "D:", icon: "drive", group: "drives", detail: undefined },
+    { name: "C:", icon: "drive", group: "more", detail: "Entire drive" },
+  ]);
 });

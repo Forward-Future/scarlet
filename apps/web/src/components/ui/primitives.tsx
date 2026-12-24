@@ -405,7 +405,7 @@ function CloseIcon() {
 }
 
 export type IconName = "fullscreen" | "fullscreen-exit" | "more" | "undo" | "reply" | "refresh" | "sync" | "update" | "play" | "pause" | "mic" | "stop" | "plus" | "chevron" | "check" | "checks" | "x" | "note" | "chat" | "diff" | "down" | "upload" | "export" | "link" | "trash" | "search" | "zoom" | "settings" | "help" | "warning" | "compare" | "film" | "folder" | "library" | "history" | "clock" | "stack" | "audio" | "sound" | "sound-off" | "image" | "arrow" | "monitor" | "review" | "star" | "star-filled" | "trim" | "captions" | "scissors" | "bulb" | "pencil" | "archive" | "box" | "point" | "file" | "paperclip" | "transitions"
-  | "range" | "playhead" | "usage" | "folder-plus" | "watch-folder" | "laptop" | "desktop-pc" | "all-in-one" | "mac-mini" | "mac-studio" | "mac-pro" | "server" | "computer-chip";
+  | "range" | "playhead" | "usage" | "folder-plus" | "watch-folder" | "download" | "home" | "drive" | "laptop" | "desktop-pc" | "all-in-one" | "mac-mini" | "mac-studio" | "mac-pro" | "server" | "computer-chip";
 
 export const iconPaths: Record<IconName, ReactNode> = {
   usage: <path d="M3 13V9.5M8 13V3M13 13V6.5" strokeWidth="1.8" />,
@@ -443,6 +443,9 @@ export const iconPaths: Record<IconName, ReactNode> = {
   down: <path d="M3 6l5 5 5-5" />,
   export: <path d="M2.5 8v5.5h11V8M8 10V2M4.8 5.2 8 2l3.2 3.2" />,
   upload: <path d="M8 11V3M4.5 6.5L8 3l3.5 3.5M3 13h10" />,
+  download: <path d="M2.5 10.5v2a1 1 0 0 0 1 1h9a1 1 0 0 0 1-1v-2M8 2.5v7.5M5 7l3 3 3-3" />,
+  home: <><path d="M2 7.2 8 2.2l6 5" /><path d="M3.5 6.4V13a1 1 0 0 0 1 1h7a1 1 0 0 0 1-1V6.4" /></>,
+  drive: <><path d="M2 8.5h12M3.8 4.2 2 8.5V12a1 1 0 0 0 1 1h10a1 1 0 0 0 1-1V8.5l-1.8-4.3a1 1 0 0 0-.92-.6H4.72a1 1 0 0 0-.92.6Z" /><circle cx="4.8" cy="10.75" r=".7" fill="currentColor" stroke="none" /></>,
   link: <path d="M6.5 9.5l3-3M5 11a2.5 2.5 0 0 1 0-3.5l1.5-1.5M11 5a2.5 2.5 0 0 1 0 3.5L9.5 10" />,
   trash: <path d="M3 4.5h10M6 4.5V3h4v1.5M5 4.5l.5 8.5h5l.5-8.5" />,
   zoom: <><circle cx="6.7" cy="6.7" r="4.6" /><path d="m10.2 10.2 3.8 3.8M4.7 6.7h4m-2-2v4" /></>,

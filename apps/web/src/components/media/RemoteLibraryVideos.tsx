@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import type { DeviceIdentity, FolderVideoItem, LibraryMediaProject, LibraryMediaResponse, VideoDirectory } from "@scarlet/shared";
 import { isMissingRouteError, ScarletApiError } from "@scarlet/shared/clientTransport";
 import type { MediaAsset, Project } from "@scarlet/timeline";
@@ -8,7 +8,16 @@ import { matchAddedClip } from "../../lib/firstClipFormat";
 import { clock, fmtBytes, plural } from "../../lib/format";
 import { useProjectStore } from "../../stores/project";
 import { ComputerIcon } from "../ui/ComputerIcon";
-import { Icon, InlineError, Modal, Spinner } from "../ui/primitives";
+import { Icon, InlineError, Modal, Spinner, type IconName } from "../ui/primitives";
+
+const DIRECTORY_ICONS: Readonly<Record<string, IconName>> = {
+  folder: "folder",
+  film: "film",
+  download: "download",
+  monitor: "monitor",
+  home: "home",
+  drive: "drive",
+};
 
 export interface RemoteVideoItem {
   id: string;
@@ -309,6 +318,8 @@ function VideoPicker({
   const [trail, setTrail] = useState<VideoDirectory[]>([]);
   const [offset, setOffset] = useState(0);
   const [preview, setPreview] = useState<string>();
+  const [showMore, setShowMore] = useState(false);
+  const moreId = useId();
   const directory = trail.at(-1)?.id;
   function navigate(next: VideoDirectory[], start = 0) {
     setData(null);
@@ -317,6 +328,7 @@ function VideoPicker({
     setTrail(next);
     setOffset(start);
     setPreview(undefined);
+    setShowMore(false);
     setQuery("");
   }
   const [data, setData] = useState<LibraryMediaResponse | null>(null);
@@ -358,7 +370,13 @@ function VideoPicker({
     return videos.filter(v => v.name.toLowerCase().includes(q) || v.projectName.toLowerCase().includes(q));
   }, [videos, query]);
 
+  const filtering = query.trim().length > 0;
   const folders = (data?.directories ?? []).filter(folder => folder.name.toLowerCase().includes(query.trim().toLowerCase()));
+  const primaryFolders = folders.filter(folder => folder.group !== "drives" && folder.group !== "more");
+  const driveFolders = folders.filter(folder => folder.group === "drives");
+  const moreFolders = folders.filter(folder => folder.group === "more");
+  const hasGroups = (data?.directories ?? []).some(folder => folder.group === "drives" || folder.group === "more");
+  const listedDirCount = (data?.directories ?? []).filter(folder => folder.group !== "more").length;
   const navigation = useRef<HTMLElement>(null);
   useEffect(() => {
     if (navigation.current) navigation.current.scrollLeft = navigation.current.scrollWidth;
@@ -434,7 +452,7 @@ function VideoPicker({
             disabled={disabled} onClick={() => onRemove(video.importId)}><Icon name="x" size={11} /></button>
         </li>)}
       </ul>}
-      {((data?.directories?.length ?? 0) + videos.length > 5 || query) && (
+      {(listedDirCount + videos.length > 5 || query) && (
         <div className="remote-library-search">
           <Icon name="search" size={12} />
           <input
@@ -477,14 +495,52 @@ function VideoPicker({
       ) : filtered.length + folders.length === 0 ? (
         <p className="remote-library-state">{directory ? (query ? "No matches on this page." : "No folders or videos here.") : "No matching videos."}</p>
       ) : (
-        <ul key={directory + ":" + offset} className="remote-video-list" aria-label={`Videos on ${device.name}`}>
-          {folders.map(folder => (
-            <li key={folder.id} className="remote-video-row">
-              <button type="button" className="remote-folder" disabled={disabled} onClick={() => navigate([...trail, folder])}>
-                <Icon name="folder" size={16} /><span className="truncate">{folder.name}</span><span className="ml-auto">›</span>
-              </button>
-            </li>
-          ))}
+        <ul key={directory + ":" + offset} className={`remote-video-list${hasGroups ? " is-places" : ""}`} aria-label={`Videos on ${device.name}`}>
+          {(() => {
+            const renderFolder = (folder: VideoDirectory) => (
+              <li key={`${folder.group ?? "primary"}:${folder.id}`} className="remote-video-row">
+                <button type="button" className="remote-folder" disabled={disabled} onClick={() => navigate([...trail, folder])}>
+                  <Icon name={(folder.icon && DIRECTORY_ICONS[folder.icon]) || "folder"} size={15} />
+                  <span className="truncate">{folder.name}</span>
+                  {folder.detail && <span className="remote-folder-detail">{folder.detail}</span>}
+                  <span className="remote-folder-chev" aria-hidden="true"><Icon name="chevron" size={12} /></span>
+                </button>
+              </li>
+            );
+            return (
+              <>
+                {primaryFolders.map(renderFolder)}
+                {driveFolders.length > 0 && (
+                  <>
+                    {primaryFolders.length > 0 && <li className="remote-folder-sep" role="separator" />}
+                    <li className="remote-folder-heading" role="presentation">Drives</li>
+                    {driveFolders.map(renderFolder)}
+                  </>
+                )}
+                {moreFolders.length > 0 && (
+                  <>
+                    {(primaryFolders.length > 0 || driveFolders.length > 0) && <li className="remote-folder-sep" role="separator" />}
+                    {filtering ? moreFolders.map(renderFolder) : (
+                      <li role="presentation">
+                        <button
+                          type="button"
+                          className="remote-more"
+                          aria-expanded={showMore}
+                          aria-controls={moreId}
+                          disabled={disabled}
+                          onClick={() => setShowMore(open => !open)}
+                        >
+                          <span className="remote-more-arrow" aria-hidden="true"><Icon name="chevron" size={11} /></span>
+                          <span>More locations</span>
+                        </button>
+                        {showMore && <ul id={moreId} className="remote-more-list">{moreFolders.map(renderFolder)}</ul>}
+                      </li>
+                    )}
+                  </>
+                )}
+              </>
+            );
+          })()}
           {filtered.map((video, index) => {
             const checked = selectedIds.has(video.id);
             const failure = issue?.video.id === video.id ? issue : undefined;
