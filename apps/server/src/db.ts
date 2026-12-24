@@ -275,6 +275,7 @@ function initializeDb(db: Db, log: (line: string) => void) {
   );
   CREATE INDEX IF NOT EXISTS connector_imports_state ON connector_imports(state);`);
   ensureColumn(db, "connector_imports", "cloud_consent", "ALTER TABLE connector_imports ADD COLUMN cloud_consent TEXT;");
+  ensureColumn(db, "connector_imports", "transcoded", "ALTER TABLE connector_imports ADD COLUMN transcoded INTEGER NOT NULL DEFAULT 0;");
   // YouTube publish jobs persisted across restarts so rendering and resumable uploads continue automatically (services/youtubePublish.ts).
   db.exec(`CREATE TABLE IF NOT EXISTS youtube_uploads (
     id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,

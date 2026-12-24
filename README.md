@@ -32,7 +32,7 @@ At **1:30**, Matt starts with “and all of this makes” twice. Scarlet cuts bo
 ## How it works
 
 1. **Try a sample.** Choose **Try a sample project** to compare four cuts in a 44-second NASA clip without signing in. Choose **Edit my own footage** to start a separate project.
-2. **Add footage.** Drop in videos, audio, images, or folders, or import from Google Drive or a linked computer. Scarlet leaves your originals untouched.
+2. **Add footage.** Drop in videos, audio, images, or folders, or import from Google Drive, Google Photos or a linked computer. Scarlet leaves your originals untouched.
 3. **Describe what you want.** Connect a [model](#models--accounts). Write a request, hold **V** to dictate, or type `/` to pick a [skill](#editing-skills--learnings). Try `/dialogue-pass` to cut retakes. If files are still transferring, Scarlet queues your request until they arrive.
 4. **Review and export.** Play a change against the original. Keep it, reject it, or ask for a revision. Then [export](#export-nle-handoff--youtube) a video, captions, or a timeline for another editor.
 
@@ -51,10 +51,11 @@ The shot at **6:04** in the camera recording appears at **1:28** in the edit abo
 </p>
 
 <details>
-<summary>Import from a watched folder, Google Drive, or local files</summary>
+<summary>Import from a watched folder, Google Drive, Google Photos or local files</summary>
 
 - **Watch folder** · In a local project, choose a folder in Media. Scarlet adds new files once they finish copying and catches up when you reopen the app. It skips subfolders.
 - **Google Drive** · Connect in **Settings → Connectors** and choose files in Google’s picker. Search the files you’ve shared or paste a link in **New project** or **Media**. Scarlet [reads and downloads the selected media](docs/privacy.md#google-drive) on the project computer. [Set up Google sign-in for source builds](docs/development.md#google-drive-connector).
+- **Google Photos** · Connect in **Settings → Connectors**. Choose photos and videos in Google’s picker, then confirm what to add in Scarlet. Videos arrive as [Google Photos transcodes](docs/privacy.md#google-photos).
 - **Preparation** · Pick an audio track or mix them all. Pause preparation or re-transcribe a clip. Media shows new-file caching and transfers. Background renders appear below the timeline.
 
 </details>

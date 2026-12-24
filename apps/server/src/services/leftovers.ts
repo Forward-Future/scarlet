@@ -149,7 +149,7 @@ export async function sweepLeftovers(ctx: Ctx, now = Date.now()): Promise<number
       }
     } catch { /* Another engine removed it, or it can't be read. Leave it. */ }
     await sweep(ctx.paths.media(id), name => {
-      const drive = /^\.drive-([a-f0-9-]{36})\.part$/i.exec(name);
+      const drive = /^\.(?:drive|photos)-([a-f0-9-]{36})\.part$/i.exec(name);
       if (drive && ctx.db.prepare("SELECT 1 FROM connector_imports WHERE project_id = ? AND id = ?").get(id, drive[1])) return false;
       const url = /^\.url-([a-f0-9-]{36})\.part$/i.exec(name);
       if (url && ctx.db.prepare("SELECT 1 FROM url_imports WHERE project_id = ? AND id = ?").get(id, url[1])) return false;

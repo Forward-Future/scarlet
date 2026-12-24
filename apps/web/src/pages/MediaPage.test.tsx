@@ -1076,8 +1076,8 @@ it("keeps Add files visible and names the folder and import shortcuts when all s
     const actions = container.querySelector(".drawer-head-actions")!;
     expect(actions.textContent?.trim()).toBe("Add files");
     const icons = [...actions.querySelectorAll<HTMLButtonElement>("button[aria-label]")];
-    expect(icons.map(button => button.getAttribute("aria-label"))).toEqual(["New folder", "Watch folder", "From another computer…", "Add files from Google Drive"]);
-    const tips = ["New folder", "Watch a folder for new media", "Add videos from another computer", "Add files from Google Drive"];
+    expect(icons.map(button => button.getAttribute("aria-label"))).toEqual(["New folder", "Watch folder", "From another computer…", "Add files from Google Drive", "Choose from Google Photos"]);
+    const tips = ["New folder", "Watch a folder for new media", "Add videos from another computer", "Add files from Google Drive", "Choose from Google Photos"];
     for (const [index, button] of icons.entries()) {
       expect(button.querySelector("svg")).not.toBeNull();
       await act(() => { button.dispatchEvent(new FocusEvent("focusin", { bubbles: true })); });
@@ -1418,6 +1418,53 @@ const driveButton = (container: Element) => container.querySelector<HTMLButtonEl
   'button[title="Add files from Google Drive"], button[aria-label="Add files from Google Drive"]',
 );
 
+const photosButton = (container: Element) => container.querySelector<HTMLButtonElement>(
+  'button[title="Choose from Google Photos"], button[aria-label="Choose from Google Photos"]',
+);
+
+it.each(["empty", "populated"])("lets the editor review an agent's Google Photos selection in %s local Media", async state => {
+  const session = { sessionId: "one", pickerUri: "https://photos.google.com/picker/one", pollAfterMs: 1000 };
+  const file = { id: "chosen", name: "Painting.jpg", createdAt: "2026-06-18T14:23:00Z", kind: "image", ready: true, alreadyImported: false };
+  const requests: string[] = [];
+  let picked = false;
+  vi.spyOn(client, "loggedFetch").mockImplementation(async (url) => {
+    const path = new URL(String(url), "https://local.test").pathname;
+    requests.push(path);
+    const data = path.endsWith("/status") ? { configured: true, connected: true }
+      : path.endsWith("/picker") ? { session: picked ? session : null }
+      : path.endsWith("/one") ? { pending: false, files: [file] }
+      : path.endsWith("/import") ? { imports: [] } : [];
+    if (path.endsWith("/import")) picked = false;
+    return new Response(JSON.stringify(data));
+  });
+  vi.spyOn(desktop, "openUrl").mockResolvedValue(undefined);
+  vi.useFakeTimers();
+  try {
+    await showMedia({ media: state === "empty" ? [] : [fixtureVideo({})] }, async container => {
+      const button = (label: string) => [...container.querySelectorAll("button")].find(b => b.textContent?.trim() === label);
+      expect(!!photosButton(container)!.closest(".media-empty")).toBe(state === "empty");
+      expect(button("Review selection")).toBeUndefined();
+      picked = true;
+      await act(async () => { window.dispatchEvent(new Event("focus")); });
+      await act(async () => button("Review selection")!.click());
+      await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+      expect(container.textContent).toContain(file.name);
+      expect(desktop.openUrl).not.toHaveBeenCalled();
+      expect(requests.some(path => path.endsWith("/import"))).toBe(false);
+      await act(async () => button("Add 1 file")!.click());
+      expect(requests.filter(path => path.endsWith("/import"))).toEqual([expect.stringContaining(`/google-photos/projects/${PRJ}/picker/one/import`)]);
+      expect(button("Review selection")).toBeUndefined();
+    });
+  } finally { vi.useRealTimers(); }
+});
+
+it("keeps a Google Photos transcode labelled after import", async () => {
+  const video = fixtureVideo({ googlePhotos: { id: "original", createdAt: "2026-06-18T14:23:00Z", transcoded: true } });
+  await showMedia({ media: [video] }, async container => {
+    expect(container.querySelector(".media-card-body")?.textContent).toContain("Google Photos transcode");
+  });
+});
+
 it.each(["empty", "populated"])("hides Google Drive in the %s Media drawer when linked imports are off", async state => {
   vi.spyOn(client, "activeDevice", "get").mockReturnValue("studio");
   vi.spyOn(drive, "connectors").mockReturnValue({
@@ -1427,6 +1474,7 @@ it.each(["empty", "populated"])("hides Google Drive in the %s Media drawer when 
   });
   await showMedia({ media: state === "empty" ? [] : [fixtureVideo({})] }, async container => {
     expect(driveButton(container)).toBeNull();
+    expect(photosButton(container)).toBeNull();
     expect(container.textContent).toContain(state === "empty" ? "Choose files" : "Add files");
   });
 });
@@ -1447,6 +1495,7 @@ it.each(["empty", "populated"])("adds Drive files from the %s Media drawer on th
   await showMedia({ media: state === "empty" ? [] : [fixtureVideo({})] }, async container => {
     const button = (label: string) => [...container.querySelectorAll("button")].find(b => b.textContent?.trim() === label)!;
     const open = driveButton(container)!;
+    expect(photosButton(container)).toBeNull();
     expect(!!open.closest(".media-empty")).toBe(state === "empty");
     await act(async () => open.click());
     expect(container.textContent).toContain("Files download directly to Mac Studio");
@@ -1454,6 +1503,7 @@ it.each(["empty", "populated"])("adds Drive files from the %s Media drawer on th
     await act(async () => button("Add 1 file").click());
     expect(source).toHaveBeenLastCalledWith(host);
     expect(importFiles).toHaveBeenCalledExactlyOnceWith(PRJ, [file]);
+    expect(source.mock.calls.every(([, provider]) => provider !== "google-photos")).toBe(true);
     expect(container.querySelector("dialog[open]")).toBeNull();
   });
 });
@@ -1478,7 +1528,9 @@ it("checks Drive imports once however often the project updates, and stops when 
   vi.spyOn(client, "localRequest").mockResolvedValue({ folders: [] });
   vi.spyOn(api, "removedMedia").mockResolvedValue({ files: [] });
   const list = vi.fn().mockResolvedValue([]);
-  vi.spyOn(drive, "connectors").mockReturnValue({ ...drive.connectors(), list });
+  const original = drive.connectors;
+  vi.spyOn(drive, "connectors").mockImplementation((device, provider) => provider === "google-photos"
+    ? original(device, provider) : { ...original(device, provider), list });
   const video = fixtureVideo({ status: "ingesting" });
   try {
     await showMedia({ drawer: true, media: [video] }, async () => {

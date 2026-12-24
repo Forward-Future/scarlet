@@ -62,7 +62,7 @@ export function projectRows(ctx: Ctx, id: string, purpose: "move" | "backup" = "
   if (!ctx.repos.projects.header(id)) throw notFound("Project");
   // The destination cannot resume a download using the source computer's private sign-in.
   if (ctx.db.prepare("SELECT 1 FROM connector_imports WHERE project_id=?").get(id))
-    throw conflict("project_busy", "Finish or cancel the Google Drive imports in Media before moving this project.");
+    throw conflict("project_busy", "Finish or cancel the downloads in Media before moving this project.");
   // A resumable URL job and its credentials stay on the source. Check again
   // in the move's final transaction, including jobs waiting for a restart.
   if (ctx.db.prepare("SELECT 1 FROM url_imports WHERE project_id=?").get(id))

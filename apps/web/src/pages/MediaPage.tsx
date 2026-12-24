@@ -10,6 +10,7 @@ import { desktop } from "../lib/desktop";
 import { connectors } from "../lib/connectors";
 import { DrivePicker, useDriveImportAvailable } from "../components/connectors/DrivePicker";
 import { GoogleDriveMark } from "../components/connectors/DriveConnection";
+import { GooglePhotosPicker, useGooglePhotosPicker } from "../components/connectors/GooglePhotosPicker";
 import { ConnectorProgress } from "../components/connectors/ConnectorProgress";
 import { canPreviewMedia, isPreparingMedia, MEDIA_FORMAT_HINT, MEDIA_FORMATS } from "../lib/upload";
 import { clock, plural } from "../lib/format";
@@ -204,6 +205,10 @@ export function MediaPage({ uploads, openId, headerSlot, folderSlot, inDrawer = 
   const [driveProject, setDriveProject] = useState<string>();
   const driveActive = !!current && driveProject === current.id;
   const reportDriveActivity = useCallback((active: boolean) => setDriveProject(active ? current?.id : undefined), [current?.id]);
+  const photos = useGooglePhotosPicker(activeDevice ? undefined : current?.id);
+  const [photosProject, setPhotosProject] = useState<string>();
+  const reportPhotosActivity = useCallback((active: boolean) => setPhotosProject(active ? current?.id : undefined), [current?.id]);
+  const connectorActive = driveActive || (!activeDevice && photosProject === current?.id);
   // A file being copied in holds the picker until it is in. A link can download for minutes, and more files can wait behind it.
   const adding = picking || (!!localImport && !isLink(localImport.path));
   const remoteComputer = activeDevice ? { id: activeDevice, ...cachedComputer(activeDevice) } : undefined;
@@ -295,7 +300,7 @@ export function MediaPage({ uploads, openId, headerSlot, folderSlot, inDrawer = 
   const hasOtherPeers = !!remoteComputer && remoteSources.length > 1;
   const canBrowse = remoteSources.length > 0;
   const browseLabel = remoteComputer && !hasOtherPeers ? `From ${remoteComputer.name}` : "From another computer…";
-  const showHeaderAdd = hasContents || !!localImport || sends.length > 0 || driveActive;
+  const showHeaderAdd = hasContents || !!localImport || sends.length > 0 || connectorActive;
   const browseSize = showHeaderAdd ? 16 : 12;
   const browseIcon = remoteComputer && !hasOtherPeers ? <ComputerIcon device={remoteComputer} size={browseSize} /> : <Icon name="desktop-pc" size={browseSize} />;
   const openDrive = () => setDrivePickerProject(current.id);
@@ -318,7 +323,12 @@ export function MediaPage({ uploads, openId, headerSlot, folderSlot, inDrawer = 
           <GoogleDriveMark size={16} />
         </TipButton>
       )}
-      {(hasContents || driveActive) && <button type="button" className="btn-ghost ml-1" aria-describedby="media-file-types" disabled={adding} onClick={addFiles}>
+      {showHeaderAdd && photos.available && (
+        <TipButton className="btn-icon" disabled={adding} tip="Choose from Google Photos" onClick={photos.show}>
+          <Icon name="image" size={16} />
+        </TipButton>
+      )}
+      {(hasContents || connectorActive) && <button type="button" className="btn-ghost ml-1" aria-describedby="media-file-types" disabled={adding} onClick={addFiles}>
         <Icon name="plus" size={14} /> Add files
       </button>}
     </>
@@ -388,6 +398,7 @@ export function MediaPage({ uploads, openId, headerSlot, folderSlot, inDrawer = 
         <div className="media-file media-card-body">
           {editable && <MediaFileActions projectId={current.id} file={m} folders={folders} />}
           <div className="media-name font-medium truncate" title={m.name}>{m.name}</div>
+          {m.googlePhotos?.transcoded && <div className="text-xs text-muted">Google Photos transcode</div>}
           {m.missing ? (
             <div className="media-card-foot">
               <span className="media-meta text-warn" title={m.path}>File missing</span>
@@ -511,6 +522,11 @@ export function MediaPage({ uploads, openId, headerSlot, folderSlot, inDrawer = 
       )}
       {sends.map(send => <div key={`${send.source ?? ""}/${send.destination}/${send.id}`} className="card mb-3 px-3 py-2.5"><SendProgress send={send} detailed /></div>)}
       <ConnectorProgress key={current.id} projectId={current.id} device={activeDevice} onActiveChange={reportDriveActivity} />
+      {!activeDevice && <ConnectorProgress key={`photos/${current.id}`} projectId={current.id} provider="google-photos" onActiveChange={reportPhotosActivity} />}
+      {photos.session && !photos.open && <div className="card mb-3 px-3 py-2.5 flex items-center justify-between gap-2 text-[13px]">
+        <span>Google Photos selection</span>
+        <button type="button" className="btn-ghost" disabled={adding} onClick={photos.show}>Review selection</button>
+      </div>}
       <div ref={errorLine} className="scroll-mt-4"><InlineError>{processing.error || pickerError || cacheError || fileError?.reason}</InlineError></div>
       <UploadList items={items} onDismiss={dismiss} />
       {!hasContents ? (
@@ -521,6 +537,9 @@ export function MediaPage({ uploads, openId, headerSlot, folderSlot, inDrawer = 
             </button>
             {showDrive && <button type="button" className="btn-ghost" disabled={adding} title="Add files from Google Drive" onClick={openDrive}>
               <GoogleDriveMark size={13} /> Google Drive
+            </button>}
+            {photos.available && <button type="button" className="btn-ghost" disabled={adding} title="Choose from Google Photos" onClick={photos.show}>
+              <Icon name="image" size={13} /> Choose from Google Photos
             </button>}
             {canBrowse && <button type="button" className="btn-ghost" disabled={adding} onClick={() => setRemotePickerOpen(true)}>
               {browseIcon} {browseLabel}
@@ -558,6 +577,7 @@ export function MediaPage({ uploads, openId, headerSlot, folderSlot, inDrawer = 
           if (!activeDevice && !await requireVideoTools()) return false;
           await connectors(activeDevice).importFiles(current.id, files);
         }} onClose={() => setDrivePickerProject(undefined)} />}
+      {photos.open && <GooglePhotosPicker key={current.id} projectId={current.id} session={photos.session} startOnOpen={photos.connected} onClose={photos.close} />}
       {remotePickerOpen && remoteComputer && !hasOtherPeers && (
         <RemoteLibraryModal
           device={remoteComputer}

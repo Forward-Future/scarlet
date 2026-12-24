@@ -7,6 +7,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { createMemoryRouter, createRoutesFromElements, Route, RouterProvider } from "react-router-dom";
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { api } from "../lib/client";
+import * as client from "../lib/client";
 import { flushSaves } from "../lib/pendingSaves";
 import { desktop } from "../lib/desktop";
 import { buildDb } from "../lib/mock/fixtures";
@@ -1572,6 +1573,44 @@ it("finds Google Drive in Connectors without requiring linked computers", async 
   await searchKey("Enter");
   expect(el.querySelector('a[aria-current="page"]')?.textContent).toBe("Connectors");
   await vi.waitFor(() => expect(el.querySelector("[data-settings-match]")?.getAttribute("aria-label")).toBe("Google Drive"));
+  await typeInto(settingsSearch(), "google photos");
+  expect(results().map(row => row.textContent)).toEqual(["Google PhotosConnectors"]);
+  await act(async () => results()[0]!.click());
+  await vi.waitFor(() => expect(el.querySelector("[data-settings-match]")?.getAttribute("aria-label")).toBe("Google Photos"));
+});
+
+it.each(["current", "library", "linked"])("opens Google Photos once for the selected local project from %s Settings", async place => {
+  const pickerUri = "https://photos.google.com/picker/one";
+  const projects = Object.values(buildDb().summaries).slice(0, 2);
+  const [first, second] = projects;
+  const chosen = place === "current" ? first! : second!;
+  const requests: string[] = [];
+  vi.spyOn(client, "loggedFetch").mockImplementation(async (url) => {
+    const path = new URL(String(url), "https://local.test").pathname;
+    requests.push(path);
+    const data = path.endsWith("/status") ? { configured: true, connected: path.includes("/google-photos/") }
+      : { sessionId: "one", pickerUri, pollAfterMs: 1000 };
+    return new Response(JSON.stringify(data));
+  });
+  vi.spyOn(client.localApi(), "projects").mockResolvedValue({ projects });
+  vi.spyOn(desktop, "openUrl").mockResolvedValue(undefined);
+  if (place !== "library") useUiStore.setState({ settingsReturnTo: `/p/${first!.id}${place === "linked" ? "?device=11111111-1111-4111-8111-111111111111" : ""}` });
+  await open("/settings#connectors");
+  const card = el.querySelector('[aria-label="Google Photos"]')!;
+  const choose = [...card.querySelectorAll("button")].find(button => button.textContent === "Choose from Google Photos")!;
+  const selector = card.querySelector<HTMLElement>('[role="combobox"]');
+  if (place === "current") {
+    expect(selector).toBeNull();
+    expect(card.textContent).toContain(chosen.name);
+  } else {
+    expect(choose.disabled).toBe(true);
+    await selectOption(selector!, chosen.name);
+  }
+  expect(desktop.openUrl).not.toHaveBeenCalled();
+  await act(async () => choose.click());
+  expect(desktop.openUrl).toHaveBeenCalledExactlyOnceWith(pickerUri);
+  expect(requests.filter(path => path.endsWith("/picker"))).toEqual([expect.stringContaining(`/google-photos/projects/${chosen.id}/picker`)]);
+  expect(requests.some(path => path.endsWith("/import"))).toBe(false);
 });
 
 it.each(["save configuration", "model configurations", "task model presets", "built-in", "custom tasks"])("finds Task models by %s", async query => {

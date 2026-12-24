@@ -4,6 +4,7 @@ import type { ImportedMediaSummary, ScarletClient, Task } from "@scarlet/shared"
 import type { MediaAsset } from "@scarlet/timeline";
 import { z } from "zod/v3";
 import { transcriptionNote } from "./media-state.js";
+import { registerGooglePhotosTools } from "./google-photos-tools.js";
 import { describeError, json, type ToolRegistrar } from "./tool-result.js";
 
 type Wait = "none" | "ready" | "transcribed";
@@ -228,6 +229,7 @@ export function registerMediaImportTools(tool: ToolRegistrar, client: ScarletCli
       },
       ({ matchIds, wait = "ready", timeoutSeconds }, call) => importBatch(matchIds, wait, deadline(timeoutSeconds, call)));
   } else {
+    if (client.canUseGooglePhotosPicker()) registerGooglePhotosTools(tool, client, projectId, deadline);
     tool("media_import",
       "Add local audio, video or image files to the selected project. Scarlet checks folder access and may ask the editor for permission. Returns one result per path in order, including mediaId, duration in seconds when known, status, deduplicatedFrom for existing files and reasons for failures. Use media_wait to continue after a timeout.",
       {

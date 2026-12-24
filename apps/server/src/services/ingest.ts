@@ -25,6 +25,7 @@ import { editorFirst } from "./editorFirst.js";
 import { awaitingVideoFormat, chosenAt } from "./filesOnTheWay.js";
 import { fingerprintInTurn } from "./fingerprintQueue.js";
 import { downloadGoogleDrive, type ResolvedGoogleDriveFile } from "./googleDrive.js";
+import { downloadPhoto, type PickedPhoto } from "./googlePhotos.js";
 import { downloadImport } from "./importUrl.js";
 import { checkLibraryVideo } from "./libraryMedia.js";
 import { hasDependentMediaLinks, isProjectFile, readsAsPattern, syncLinkedMediaAllowlist } from "./mediaPath.js";
@@ -392,6 +393,7 @@ export type IngestSource =
     checkedCopy?: { size: number; copyTo: (destination: string, signal: AbortSignal, checkSpace: (remaining: number) => Promise<void>) => Promise<void> };
   }
   | { type: "url"; url: string; signal?: AbortSignal; importId?: string; revision?: DownloadRevision }
+  | { type: "google-photos"; file: PickedPhoto & { size: number }; importId: string; signal: AbortSignal; onProgress: (received: number) => void }
   | { type: "google-drive"; file: ResolvedGoogleDriveFile; importId: string; signal: AbortSignal; onProgress: (received: number) => void };
 
 /** Google Drive share links → direct download; other URLs unchanged. */
@@ -448,7 +450,7 @@ export async function guardMediaUpload(directory: string, declared: number, env?
 type DownloadSpace = { available: number; written: number; pending: number; users: number; refresh?: Promise<void> };
 const downloadSpace = new Map<number, DownloadSpace>();
 
-type DownloadResponse = Awaited<ReturnType<typeof downloadImport>> | Awaited<ReturnType<typeof downloadGoogleDrive>>;
+type DownloadResponse = Awaited<ReturnType<typeof downloadImport>> | Awaited<ReturnType<typeof downloadGoogleDrive>> | Awaited<ReturnType<typeof downloadPhoto>>;
 
 async function* downloadChunks(directory: string, response: DownloadResponse, env: NodeJS.ProcessEnv, initialReceived = 0, total?: number) {
   const maxBytes = configuredBytes(env.SCARLET_URL_IMPORT_MAX_BYTES, URL_IMPORT_BYTES);
@@ -545,7 +547,35 @@ export async function ingestMedia(
   let linked = false;
   let linkedPath: string | undefined;
 
-  if (source.type === "url" || source.type === "google-drive") {
+  if (source.type === "google-photos") {
+    name = source.file.name;
+    const destination = join(mediaDir, mediaId + safeExt(name));
+    const partial = join(mediaDir, `.photos-${source.importId}.part`);
+    const stream = await downloadPhoto(ctx, source.file, signal);
+    let received = 0;
+    try {
+      source.file.size = stream.size;
+      source.onProgress(0);
+      const chunks = downloadChunks(mediaDir, stream, ctx.options.env ?? process.env);
+      hash = await writeHashedFile(partial, (async function* () {
+        for await (const chunk of chunks) {
+          received += chunk.byteLength;
+          source.onProgress(received);
+          yield chunk;
+        }
+      })(), signal, "w");
+      if (!received || (stream.size && received !== stream.size)) {
+        throw new HttpError(502, "photos_incomplete", "The Google Photos download stopped early. Choose the file again.");
+      }
+      signal.throwIfAborted();
+      await renameWithRetry(partial, destination, signal);
+    } catch (error) {
+      await rm(partial, { force: true });
+      throw error;
+    } finally {
+      stream.destroy();
+    }
+  } else if (source.type === "url" || source.type === "google-drive") {
     const drive = source.type === "google-drive" ? source : undefined;
     const url = source.type === "url" ? normalizeImportUrl(source.url) : "";
     if (drive) name = drive.file.name;
@@ -799,6 +829,9 @@ export async function ingestMedia(
     const probe = await ctx.render.probeMedia(dest, signal);
     // What the file is, as a decoder sees it: a camera's 4:2:2 10-bit recording decodes far slower than a phone's.
     if (probe.formatFields) ctx.log(`[media] format media=${logId(mediaId)} project=${logId(project.id)} ${probe.formatFields}`);
+    if (source.type === "google-photos" && probe.kind !== source.file.kind) {
+      throw badRequest("photos_wrong_kind", "Google Photos didn’t return a readable copy of this file.");
+    }
     const kind = opts.kind ?? probe.kind;
     // Native playable media starts quickly; its identifier isolates it from other assets until the background fingerprint is known.
     const deferHash = !hash && (kind === "video" || kind === "audio") && probe.duration > 0;
@@ -835,6 +868,9 @@ export async function ingestMedia(
     asset = {
       id: mediaId,
       importId: source.importId,
+      ...(source.type === "google-photos" && { googlePhotos: {
+        id: source.file.id, createdAt: source.file.createdAt, transcoded: source.file.kind === "video",
+      } }),
       ...(opts.folder && { folder: opts.folder }),
       chosenAt: chosenAt(ctx, project.id, source.importId),
       kind,
