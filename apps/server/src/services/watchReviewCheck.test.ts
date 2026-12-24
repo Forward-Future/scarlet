@@ -10,7 +10,7 @@ import { accessToken, localUser } from "../auth.js";
 import { flagEdit, keepEdits, proposeChange, rejectChange, submitDialogueCuts } from "./changes.js";
 import * as pictureCuts from "./pictureCuts.js";
 import { hostTaskPrompt, taskPrompt } from "./taskPrompts.js";
-import { appendTaskEvent, completeTask, createTask, saveTask } from "./tasks.js";
+import { appendTaskEvent, cancelTask, completeTask, createTask, saveTask } from "./tasks.js";
 import { resolveTimeline } from "./timeline.js";
 import { reviewScope, pictureOverview, visualReviewContext } from "./betweenVisuals.js";
 import { createSkill, taskSkillContext } from "./skills.js";
@@ -1230,4 +1230,25 @@ it("respects explicitly kept brief-picture ids during final review", () => {
   reviewOf(task);
   const [check] = checks();
   expect(watchReviewCheckContext(ctx, check!).final!.closingCheckLeft).toEqual([]);
+});
+
+it("lists active watch_review_check runs in handOffs and lets skipping cancel only the review", async () => {
+  const { ctx } = app;
+  const { task } = setupEditWithWatch("none");
+  const check = reviewOf(task);
+  const list = async () => {
+    const res = await app.app.request(`/api/projects/${projectId}/tasks`, { headers: { Authorization: `Bearer ${accessToken(ctx)}` } });
+    expect(res.status).toBe(200);
+    return await res.json() as { tasks: Task[]; handOffs: Task[] };
+  };
+  const active = await list();
+  expect(active.tasks.some(t => t.id === check.id)).toBe(false);
+  expect(active.handOffs.some(t => t.id === check.id)).toBe(true);
+
+  cancelTask(ctx, check);
+  expect(ctx.repos.tasks.get(task.id)?.state).toBe("running");
+  await expect(independentReview(ctx, task, { reviewId: check.id }, 0, new AbortController().signal))
+    .resolves.toMatchObject({ state: "failed", error: "The editor skipped this review. Finish up without waiting for it." });
+  const after = await list();
+  expect(after.handOffs.some(t => t.id === check.id)).toBe(false);
 });

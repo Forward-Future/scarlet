@@ -7,7 +7,7 @@ import { cutFrameUrl, timelineFrameUrl } from "../../components/review/thumbs";
 import { ProjectDeskContext } from "../../components/shell/ProjectDeskContext";
 import { ChatRail } from "../../components/shell/ChatRail";
 import { appliedReviewChange, makeTimeMap, planPlaybackSegments, timelineDuration, type Change, type CutAssessment, type Note, type TimeRange } from "@scarlet/timeline";
-import { filterBranchReview, editRevisionCount, isAddRequest, isAsideTask, fullRenderContext, isProjectEditTask, isRejectRequest, mapSpotAcrossTimelines, matchesEdit, locatedSpot, requestText, taskSpotRange, threadEditList, type EditRef, type LearningDecision, type Task, type ThreadEdit } from "@scarlet/shared";
+import { filterBranchReview, editRevisionCount, isAddRequest, isAsideTask, fullRenderContext, isProjectEditTask, isRejectRequest, isWatchReviewCheck, mapSpotAcrossTimelines, matchesEdit, locatedSpot, requestText, taskSpotRange, threadEditList, type EditRef, type LearningDecision, type Task, type ThreadEdit } from "@scarlet/shared";
 import { timelineCues } from "./timelineCues";
 import { reviewBarMarks } from "../../components/review/reviewBarMarks";
 import { useReviewed, useRevising, useThreadEdits } from "../../components/review/threadEditState";
@@ -318,6 +318,11 @@ export function Workspace() {
   // Newly submitted localized spot/range request highlighted in Working and on the timeline without shifting the view.
   const [selectedPendingSpot, setSelectedPendingSpot] = useState<{ taskId: string; keepView: boolean; openCount: number }>();
   const closedForPendingSpot = useRef(false);
+  const activeReviews = useProjectStore(useShallow(s => (s.current?.handOffs ?? []).filter(t =>
+    isWatchReviewCheck(t)
+    && (t.context.branch ?? "main") === activeBranch
+    && (!current.project.branchId || !t.context.branchId || t.context.branchId === current.project.branchId)
+    && (t.state === "queued" || isWorking(t.state)))));
   // Final review fixes continue the editor’s request. Give them their own Working row even
   // after the saved edits load and take the place of the thread’s conversation row.
   const workingRequests = useMemo(() => requestTasks.filter(t => isProjectEditTask(t)
@@ -3467,7 +3472,7 @@ export function Workspace() {
       .sort((a, b) => place(a) - place(b));
   }, [workingRequests, pendingSpotTasks, queued]);
   useLayoutEffect(() => {
-    if (!pendingSpotTasks.length && !otherWork.length) {
+    if (!pendingSpotTasks.length && !otherWork.length && !activeReviews.length) {
       rail.report("__pending_spots__");
       return;
     }
@@ -3477,13 +3482,17 @@ export function Workspace() {
       const display = range ?? original ?? { start: 0, end: 0 };
       const noTime = original ? undefined : requestPlace(task);
       const busy = isWorking(task.state);
+      const isFinalCheck = task.context.finalReview === true && !original;
       const held = busy ? undefined : queue.get(task.id)?.status;
-      const status = busy
-        ? (handedOffAt(task) ?? "Working…")
-        : editingPaused ? undefined : held?.word ?? (nextQueuedId === task.id ? "Up next" : "Queued");
+      const status = isFinalCheck
+        ? (editingPaused ? undefined : busy ? "Ready to watch now" : held?.word ? `${held.word} · ready to watch now` : "Ready to watch now")
+        : busy
+          ? (handedOffAt(task) ?? "Working…")
+          : editingPaused ? undefined : held?.word ?? (nextQueuedId === task.id ? "Up next" : "Queued");
       const fullText = requestText(task).trim();
       // A time the editor wrote stays in the words of a row that doesn't lead with one.
-      const label = noTime && fullText ? `${fullText.charAt(0).toUpperCase()}${fullText.slice(1)}` : pendingSpotLabel(task);
+      const label = isFinalCheck ? "Double-checking your video"
+        : noTime && fullText ? `${fullText.charAt(0).toUpperCase()}${fullText.slice(1)}` : pendingSpotLabel(task);
       return {
         key: `spot/${task.id}`,
         threadId: "__pending_spots__",
@@ -3501,6 +3510,7 @@ export function Workspace() {
         workingStatus: status,
         workingTaskIds: [task.id],
         workingRunId: rootOf(task),
+        ...(isFinalCheck && { optionalCheck: true }),
         needs: false,
         asks: false,
         isAskingCurrent: false,
@@ -3515,21 +3525,64 @@ export function Workspace() {
         isMarker: false,
         on: activePendingSpot?.task.id === task.id,
         version: 0,
-        tipMeta: noTime?.full ?? (display.end > display.start ? `${preciseRange(display.start, display.end)} · ${lengthLabel(display.end - display.start)}` : clockLabel(display.start)),
+        tipMeta: isFinalCheck ? "Checking the saved video — safe to watch or skip"
+          : noTime?.full ?? (display.end > display.start ? `${preciseRange(display.start, display.end)} · ${lengthLabel(display.end - display.start)}` : clockLabel(display.start)),
         logControl: "open-edit",
-        logLabel: "Working edit",
+        logLabel: isFinalCheck ? "Final check" : "Working edit",
         open: range ? () => openPendingSpotRef.current(task.id, range) : undefined,
         showInChat: () => showRequestInChat(rootOf(task)),
         members: [],
         nests: [],
       };
     });
+    for (const check of activeReviews) {
+      const parent = check.context.checksTaskId ? tasks.find(t => t.id === check.context.checksTaskId) : undefined;
+      const busy = isWorking(check.state);
+      const status = editingPaused ? undefined : "Ready to watch now";
+      rows.push({
+        key: `review/${check.id}`,
+        threadId: "__pending_spots__",
+        threadOrder: ordered.length + 1,
+        at: 0,
+        displayAt: 0,
+        placeLabel: "All",
+        place: "working",
+        label: "Double-checking your video",
+        rawLabel: "Double-checking your video",
+        combinable: false,
+        word: status,
+        workingStatus: status,
+        workingTaskIds: [check.id],
+        ...(parent && { workingRunId: rootOf(parent) }),
+        optionalCheck: true,
+        needs: false,
+        asks: false,
+        isAskingCurrent: false,
+        pending: true,
+        busy,
+        revised: false,
+        decided: false,
+        rejected: false,
+        skipped: false,
+        countsAsNeed: false,
+        hasNeedNest: false,
+        isMarker: false,
+        on: false,
+        version: 0,
+        tipMeta: "Second-opinion check on the saved video — safe to watch or skip",
+        logControl: "open-edit",
+        logLabel: "Final check",
+        showInChat: parent ? () => showRequestInChat(rootOf(parent)) : undefined,
+        members: [],
+        nests: [],
+      });
+    }
     rail.report("__pending_spots__", {
       threadOrder: ordered.length + 1,
       rows,
       listLoaded: true,
     });
-  }, [rail, pendingSpotTasks, mappedSpotTasks, otherWork, editingPaused, nextQueuedId, queueStatusKey, handedOffAt, ordered.length, rootOf, activePendingSpot?.task.id]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [rail, pendingSpotTasks, mappedSpotTasks, otherWork, activeReviews, tasks, editingPaused, nextQueuedId, queueStatusKey, handedOffAt, ordered.length, rootOf, activePendingSpot?.task.id]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => () => rail.report("__pending_spots__"), [rail]);
   // Exporting is the next step once the video has edits and nothing waits: no question, no pass, no flagged edit the
   // editor hasn't decided, and no request Scarlet is on or has waiting its turn. The header's Export is white until

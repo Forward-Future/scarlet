@@ -60,6 +60,8 @@ const WARM_SESSION_TTL_MS = 10 * 60_000;
 const WARM_SESSION_MAX_CONTEXT = 120_000;
 /** How long a re-queued task with a live CLI session waits for the computer holding that session when it is online and idle. */
 export const SESSION_HOST_HOLD_MS = 15_000;
+const DOUBLE_CHECK_INSTRUCTION =
+  "Run a thorough final check on the current video. Watch and listen where needed, and check pacing, cuts, audio, captions, framing, graphics, and any spoken directions or notes against what was asked and the project’s skills and style guides. Fix clear mistakes, flag anything that needs the editor’s call, and leave what already works alone.";
 
 /** Expiry timestamp holding a re-queued task for the host that owns its CLI session, or undefined when none is recorded. */
 export function holdForSessionHost(task: Pick<Task, "session" | "sessionHostId">): string | undefined {
@@ -751,11 +753,73 @@ export function completeTask(ctx: Ctx, task: Task, body: CompleteTaskRequest, de
     link: reviewItemPath(saved.projectId, saved.id),
   });
   finishHandOffParent(ctx, saved);
+  queueRequestedDoubleCheck(ctx, saved, changeIds);
   if (saved.state === "done" && isProjectEditTask(saved) && changeIds.length) {
     ctx.db.afterCommit(() => trimAfterEdit(ctx, saved.projectId));
   }
   // Its request may have been told of it just now.
   return isHandOff(saved) ? ctx.repos.tasks.get(saved.id)! : saved;
+}
+
+/**
+ * When the editor enabled Double-check on a new whole-video edit, queue one final check pass right after it finishes
+ * and saves at least one edit. Skips unchanged, stopped, failed, or transcript-deferred runs.
+ */
+function queueRequestedDoubleCheck(ctx: Ctx, saved: Task, changeIds: readonly string[]): void {
+  if (saved.state !== "done" || !isProjectEditTask(saved) || saved.createdBy.type !== "human") return;
+  if (saved.context.doubleCheck !== true || saved.context.finalReview || saved.needsTranscripts?.length) return;
+  if (saved.context.time !== undefined || saved.context.changeId || saved.context.mediaId) return;
+  const attempts = runAttemptIds(saved.projectId, runRoot(saved));
+  const savedAny = changeIds.length > 0 || !!ctx.db.prepare(
+    `SELECT 1 FROM changes WHERE project_id = ? AND state = 'approved'
+       AND json_extract(json, '$.taskId') IN (${attempts.sql}) LIMIT 1`,
+  ).get(saved.projectId, ...attempts.params);
+  if (!savedAny) return;
+  const existing = ctx.db.prepare(
+    `SELECT 1 FROM tasks WHERE project_id = ? AND kind = 'edit'
+       AND json_extract(json, '$.context.finalReview') = 1
+       AND json_extract(json, '$.context.checksTaskId') IN (${attempts.sql}) LIMIT 1`,
+  ).get(saved.projectId, ...attempts.params);
+  if (existing) return;
+  const header = ctx.repos.projects.header(saved.projectId);
+  if (!header) return;
+  let branch = header.branch;
+  let branchId = header.branchId;
+  let head = header.head;
+  if (saved.context.branch && saved.context.branch !== header.branch) {
+    const row = ctx.db.prepare("SELECT name, head, branch_id FROM cut_branches WHERE project_id = ? AND name = ?")
+      .get(saved.projectId, saved.context.branch) as { name: string; head: string | null; branch_id: string } | undefined;
+    if (!row) return;
+    branch = row.name;
+    branchId = row.branch_id;
+    head = row.head;
+  }
+  if (saved.context.branchId && saved.context.branchId !== branchId) return;
+  if (!head) return;
+  const choice = saved.context.projectChoiceAtDispatch;
+  createTask(ctx, {
+    projectId: saved.projectId,
+    kind: "edit",
+    agent: choice?.agent ?? saved.agent,
+    model: choice?.agent ? choice.model : saved.model,
+    effort: choice?.agent ? choice.effort : saved.effort,
+    fast: choice?.agent ? choice.fast : saved.fast,
+    serviceTier: choice?.agent ? choice.serviceTier : saved.serviceTier,
+    instruction: DOUBLE_CHECK_INSTRUCTION,
+    context: {
+      finalReview: true,
+      message: "Final check",
+      checksTaskId: saved.id,
+      branch,
+      branchId,
+      version: head,
+      threadId: saved.context.threadId ?? runRoot(saved),
+      ...(saved.context.skillIds?.length && { skillIds: saved.context.skillIds }),
+      ...(saved.context.styleGuideIds?.length && { styleGuideIds: saved.context.styleGuideIds }),
+    },
+    createdBy: saved.createdBy,
+    wordsRead: true,
+  });
 }
 
 /**

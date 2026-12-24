@@ -3423,3 +3423,35 @@ it("clears a late model refusal after the project switches without hiding a diff
   await choose("opus");
   expect(container.querySelector('[role="alert"]')?.textContent).toContain("Connection lost.");
 });
+
+it("offers an optional Double-check switch on whole-video edits, shows the trade-off note when on, and resets on send or retarget", async () => {
+  const create = vi.mocked(useProjectStore.getState().createTask);
+  create.mockClear();
+  await show({ modelPicker: false });
+  const toggle = () => container.querySelector<HTMLButtonElement>('button[data-log-control="toggle-double-check"]');
+  const note = () => container.querySelector(".composer-double-check-note");
+  expect(toggle()).not.toBeNull();
+  expect(toggle()!.getAttribute("aria-checked")).toBe("false");
+  expect(toggle()!.title).toContain("takes more time and tokens");
+  expect(note()).toBeNull();
+
+  await act(async () => toggle()!.click());
+  expect(toggle()!.getAttribute("aria-checked")).toBe("true");
+  expect(note()?.textContent).toContain("takes more time and tokens, but usually catches issues");
+
+  await type("Tighten the whole video");
+  await submit();
+  expect(create).toHaveBeenCalledTimes(1);
+  expect(create.mock.calls[0]![1].context?.doubleCheck).toBe(true);
+  expect(toggle()!.getAttribute("aria-checked")).toBe("false");
+  expect(note()).toBeNull();
+
+  // Turning it on then aiming at a moment hides and clears it.
+  await act(async () => toggle()!.click());
+  expect(toggle()!.getAttribute("aria-checked")).toBe("true");
+  await act(async () => useUiStore.getState().setAgentContext({ time: 4, clipIds: [], version: project.head! }));
+  expect(toggle()).toBeNull();
+  expect(note()).toBeNull();
+  await act(async () => useUiStore.getState().setAgentContext("whole"));
+  expect(toggle()!.getAttribute("aria-checked")).toBe("false");
+});

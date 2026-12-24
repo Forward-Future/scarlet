@@ -2234,3 +2234,67 @@ it("holds a re-queued session for its linked computer when online and idle, and 
   const afterExpiry = claimEdit(local)!;
   expect(afterExpiry.id).toBe(parent.id);
 });
+
+it("queues one follow-up final check when a whole-video edit with doubleCheck finishes with saved edits", () => {
+  const { ctx } = app;
+  const owner = localUser(ctx);
+  ctx.repos.projects.putMedia(project.id, { id: "cam", name: "Camera", kind: "video", path: "cam.mov", duration: 30 }, "ready");
+  const { version: head } = storeVersion(ctx, project.id, timelineFromKeepRanges(project.id, "cam", [{ start: 0, end: 30 }]), { parent: null });
+  ctx.repos.projects.update(project.id, { head });
+  const finalChecks = () => ctx.repos.tasks.select(
+    "project_id = ? AND kind = 'edit' AND json_extract(json, '$.context.finalReview') = 1",
+    [project.id],
+    "rowid",
+  );
+
+  // Completed with no changes -> skipped.
+  const noChange = createTask(ctx, {
+    projectId: project.id, kind: "edit", agent: "codex", model: "sample-model",
+    instruction: "Check if anything needs cutting", context: { doubleCheck: true },
+    createdBy: { type: "human", name: owner.name }, wordsRead: true,
+  });
+  saveTask(ctx, { ...noChange, state: "running" });
+  completeTask(ctx, ctx.repos.tasks.get(noChange.id)!, { state: "done" });
+  expect(finalChecks()).toEqual([]);
+
+  // Failed -> skipped.
+  const failed = createTask(ctx, {
+    projectId: project.id, kind: "edit", agent: "codex", model: "sample-model",
+    instruction: "Edit whole video", context: { doubleCheck: true },
+    createdBy: { type: "human", name: owner.name }, wordsRead: true,
+  });
+  saveTask(ctx, { ...failed, state: "running", changeIds: ["chg_1"] });
+  completeTask(ctx, ctx.repos.tasks.get(failed.id)!, { state: "failed", error: "stopped" });
+  expect(finalChecks()).toEqual([]);
+
+  // Spotted edit -> skipped even if doubleCheck flag is passed directly.
+  const spotted = createTask(ctx, {
+    projectId: project.id, kind: "edit", agent: "codex", model: "sample-model",
+    instruction: "Trim here", context: { doubleCheck: true, time: 12 },
+    createdBy: { type: "human", name: owner.name }, wordsRead: true,
+  });
+  saveTask(ctx, { ...spotted, state: "running", changeIds: ["chg_2"] });
+  completeTask(ctx, ctx.repos.tasks.get(spotted.id)!, { state: "done" });
+  expect(finalChecks()).toEqual([]);
+
+  // Whole-video edit with saved change -> queues exactly one final check inheriting thread, version, and model.
+  const big = createTask(ctx, {
+    projectId: project.id, kind: "edit", agent: "codex", model: "sample-model", effort: "medium",
+    instruction: "Edit the whole interview", context: { doubleCheck: true, skillIds: ["sk_1"] },
+    createdBy: { type: "human", name: owner.name }, wordsRead: true,
+  });
+  saveTask(ctx, { ...big, state: "running", changeIds: ["chg_3"] });
+  completeTask(ctx, ctx.repos.tasks.get(big.id)!, { state: "done" });
+  const queued = finalChecks();
+  expect(queued).toHaveLength(1);
+  expect(queued[0]).toMatchObject({
+    kind: "edit", state: "queued", agent: "codex", model: "sample-model", effort: "medium",
+    createdBy: { type: "human", name: owner.name },
+    context: { finalReview: true, message: "Final check", checksTaskId: big.id, threadId: big.id, version: head, skillIds: ["sk_1"] },
+  });
+
+  // Completing the final check itself does not chain another check.
+  saveTask(ctx, { ...queued[0]!, state: "running", changeIds: ["chg_4"] });
+  completeTask(ctx, ctx.repos.tasks.get(queued[0]!.id)!, { state: "done" });
+  expect(finalChecks()).toHaveLength(1);
+});

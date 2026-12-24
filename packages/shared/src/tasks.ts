@@ -216,6 +216,8 @@ export const Task = z.object({
       sample: z.literal(true).optional(),
       /** Include context for the saved edit, even without prior watch-throughs. */
       finalReview: z.literal(true).optional(),
+      /** Editor toggled double-check on before sending this whole-video edit so Scarlet queues a final check once it finishes. */
+      doubleCheck: z.literal(true).optional(),
       /** The completed request placed supporting pictures on the reviewed timeline. A repair of what this check finds has its pictures looked at again. */
       pictureReview: z.literal(true).optional(),
       /** One editing pass for a completed final review. Observations are on the reviewed version, never cut edges. */
@@ -624,6 +626,11 @@ export function isAreaCheck(task: Pick<Task, "kind">): boolean {
 /** A run that hears one passage for a request whose own model can't hear, and says what it heard. */
 export function isListenCheck(task: Pick<Task, "kind">): boolean {
   return task.kind === "listen_check";
+}
+
+/** A read-only second-opinion check watching and listening to the saved video for a request. */
+export function isWatchReviewCheck(task: Pick<Task, "kind">): boolean {
+  return task.kind === "watch_review_check";
 }
 
 /** A run that generates or edits an image for a request through the configured image-generation harness. */
