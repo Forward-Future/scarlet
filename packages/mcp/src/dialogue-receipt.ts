@@ -3,6 +3,7 @@
  * receipt stays in the model's context for the rest of the pass and is read again on each later step, so a sentence it
  * already wrote, or the same explanation on every save, costs it again each time.
  */
+import { REPEAT_AUDIT_LISTS } from "@scarlet/shared";
 import type { Change } from "@scarlet/timeline";
 
 type SavedEdit = NonNullable<Change["timelineEdits"]>[number];
@@ -62,44 +63,16 @@ export function thousandthsText(text: string) {
   }
 }
 
-/** The lists dialogue_check_repeats pages together with one offset; the others are listed from the first each time. */
-const PAGED_TOGETHER = ["repeats", "fragments", "readBack", "pictures"] as const;
-/** Listed from the first each time, until they leave little or no room for those. */
-const FROM_THE_FIRST = ["silences", "shortPieces", "quietPhrases", "joins", "unrecommended"] as const;
-type RepeatList = (typeof PAGED_TOGETHER)[number] | (typeof FROM_THE_FIRST)[number] | "openFlags";
+type RepeatPage = { nextOffset?: number } & Partial<Record<(typeof REPEAT_AUDIT_LISTS)[number], unknown[]>>;
 
-/**
- * A dialogue_check_repeats page that fits one result: when the 25 the engine pages at once don't, fewer of each paged
- * list, with nextOffset where the next page starts. The model reads the rest from there; a longer result is cut in its
- * middle by a harness with a size limit.
- */
-export function fitRepeatPage<R extends { nextOffset?: number } & Partial<Record<RepeatList, unknown[]>>>(result: R, offset: number, maxChars: number): R {
+export function fitRepeatPage<R extends RepeatPage>(result: R, offset: number, maxChars: number): R {
   if (JSON.stringify(result).length <= maxChars) return result;
-  const longest = Math.max(0, ...PAGED_TOGETHER.map(name => result[name]?.length ?? 0));
-  let page = result, beside = 0;
-  for (let shown = longest - 1; shown >= 1 && !beside; shown--) {
+  const longest = Math.max(0, ...REPEAT_AUDIT_LISTS.map(name => result[name]?.length ?? 0));
+  let page = result;
+  for (let shown = longest - 1; shown >= 1; shown--) {
     page = { ...result, nextOffset: offset + shown };
-    for (const name of PAGED_TOGETHER) if (result[name]) page[name] = result[name]!.slice(0, shown) as R[typeof name];
-    if (JSON.stringify(page).length <= maxChars) beside = shown;
-  }
-  // With half of them shown, the next answer has the rest.
-  if (beside && beside * 2 >= longest) return page;
-  // The lists given from the first fill the result by themselves, or so much of it that they would be read again beside
-  // every few of the others. The offset then pages every list, where that shows at least twice as many of the others, and
-  // what is left out is counted. A page never runs past the engine's own, whose next one starts where it ended.
-  const lists = [...PAGED_TOGETHER, "openFlags" as const, ...FROM_THE_FIRST].flatMap(name => {
-    const all = result[name];
-    return all ? [{ name, all, items: (FROM_THE_FIRST as readonly string[]).includes(name) ? all.slice(offset) : all }] : [];
-  });
-  const most = Math.min(Math.max(1, ...lists.map(l => l.items.length)), (result.nextOffset ?? Infinity) - offset);
-  for (let shown = most; shown >= Math.max(1, beside * 2); shown--) {
-    const leftOut = lists.flatMap(({ name, items }) => items.length > shown ? [[name, items.length - shown] as const] : []);
-    const every: R = { ...result, nextOffset: leftOut.length || result.nextOffset !== undefined ? offset + shown : undefined,
-      ...(leftOut.length && { leftOut: Object.fromEntries(leftOut), leftOutNext: `Too much for one result, so the offset pages every list here. Check again with offset ${offset + shown} for what is left out.` }) };
-    // A list the offset has gone past isn't given as an empty one, which would read as nothing found.
-    for (const { name, all, items } of lists) every[name] = (items.length || !all.length ? items.slice(0, shown) : undefined) as R[typeof name];
-    if (JSON.stringify(every).length <= maxChars) return every;
-    if (!beside) page = every;
+    for (const name of REPEAT_AUDIT_LISTS) if (result[name]) page[name] = result[name]!.slice(0, shown) as R[typeof name];
+    if (JSON.stringify(page).length <= maxChars) break;
   }
   return page;
 }

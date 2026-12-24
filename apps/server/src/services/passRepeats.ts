@@ -1,5 +1,5 @@
-import { CLOSING_LEFTOVERS_MOST, isHandOff, taskDialogueOperation, RepeatAuditRequest, type ClosingLeftover, type JoinFragment, type JoinHearing, type PictureCheckFinding,
-  type HeardSlip, type QuietDialogue, type ReadBackJoin, type RepeatEvidence, type ShortPiece, type SilenceLeft, type Task } from "@scarlet/shared";
+import { CLOSING_LEFTOVERS_MOST, REPEAT_AUDIT_LISTS, isHandOff, taskDialogueOperation, RepeatAuditRequest, type ClosingLeftover, type JoinFragment, type JoinHearing, type PictureCheckFinding,
+  type HeardSlip, type QuietDialogue, type ReadBackJoin, type RepeatAuditList, type RepeatEvidence, type ShortPiece, type SilenceLeft, type Task } from "@scarlet/shared";
 import { makeTimeMap, mergeRanges, timelineDuration, TimeRange, type Change } from "@scarlet/timeline";
 import type { z } from "zod/v3";
 import { now } from "../db.js";
@@ -58,12 +58,7 @@ const QUOTE = 90;
 const quoted = (text: string) => `“${text.length > QUOTE ? `${text.slice(0, QUOTE - 1).trimEnd()}…` : text}”`;
 const at3 = (n: number) => +Math.max(0, n).toFixed(3);
 
-/**
- * What the closing check found that the pass neither changed nor kept, each where it plays and said in a line, kept with
- * the request for final review (`repeatAudit.left`), and the slips it kept without hearing them, marked `kept`. The
- * editor's check-in setting governs what to flag if the review leaves any of the first unresolved. A pass that finished with 17 of them unsaid left every one in the video
- * (2026-12-05).
- */
+/** Measurements left on the request as evidence for the editing model and any reviewer it asks. */
 export function leftovers(found: {
   repeats: Array<Pick<RepeatEvidence, "id" | "phrase" | "first" | "second">>;
   silences: Array<Pick<SilenceLeft, "id" | "start" | "end" | "seconds">>;
@@ -121,7 +116,7 @@ export async function readPassRepeats(ctx: Ctx, task: Task, request: z.output<ty
   // The listening goes on beside the check's own readings: together they take as long as the slower.
   const [check, written] = await ctx.track(Promise.all([
     auditDialogueAudio(ctx, project, tl, task, stopped, request.silencesFrom, request.piecesUnder),
-    heardSlips(ctx, task, project, tl, request.hearSeconds, stopped),
+    heardSlips(ctx, task, project, tl, request.includeListening && !request.offset ? request.hearSeconds ?? 0 : undefined, stopped),
   ]), projectId);
   return ctx.db.transaction(() => {
     const owner = current();
@@ -296,22 +291,25 @@ export async function readPassRepeats(ctx: Ctx, task: Task, request: z.output<ty
     saveTask(ctx, { ...owner, state: "running", repeatAudit: { version: tl.version, checkedAt: now(), remaining, unavailable, noFindings, returns: last?.returns ?? 0,
       ...(left.length && { left }), ...(wasHeard && { notHeard: notHeardAt.length }),
       ...(last?.totalReturns !== undefined && { totalReturns: last.totalReturns }), ...(last?.queuedAt && { queuedAt: last.queuedAt }) } });
+    const lengths: Record<RepeatAuditList, number> = {
+      shortPieces: shortPieces.length, repeats: repeats.length, silences: silences.length, quietPhrases: quietPhrases.length,
+      fragments: fragments.length, readBack: readBack.length, slips: slips.length, pictures: pictures.length,
+      joins: joins.length, unrecommended: unrecommended.length, openFlags: openFlags.length,
+    };
+    const nonEmpty = REPEAT_AUDIT_LISTS.flatMap(name => lengths[name] ? [[name, lengths[name]] as const] : []);
+    const counts = nonEmpty.length ? Object.fromEntries(nonEmpty) as Partial<Record<RepeatAuditList, number>> : undefined;
+    const only = request.only;
+    const start = request.offset, end = start + 25;
+    const page = <T>(name: RepeatAuditList, list: T[]) => (!only || only === name) && start < list.length ? list.slice(start, end) : undefined;
+    const more = (only ? [only] : REPEAT_AUDIT_LISTS).some(name => lengths[name] > end);
+    const overview = !start && !only;
     return { version: tl.version, ...(named !== tl.version && { readInsteadOf: named }), heard: check.repeats.length, staged: staged.length, remaining,
-      // One offset pages the repeats, divided sentences, joins read back and picture findings together.
-      repeats: repeats.slice(request.offset, request.offset + 25),
-      ...(request.offset + 25 < Math.max(repeats.length, fragments.length, readBack.length, pictures.length, openFlags.length) && { nextOffset: request.offset + 25 }),
-      ...(silences.length && { silences: silences.slice(0, 25) }),
-      ...(shortPieces.length && { shortPieces: shortPieces.slice(0, 25) }),
-      ...(quietPhrases.length && { quietPhrases: quietPhrases.slice(0, 25) }),
-      ...(fragments.length && { fragments: fragments.slice(request.offset, request.offset + 25) }),
-      ...(readBack.length && request.offset < readBack.length && { readBack: readBack.slice(request.offset, request.offset + 25) }),
-      ...(readBackUnread && { readBackUnread }),
-      ...(slips.length && { slips: slips.slice(0, 25).map(({ end: _, token: _token, ...slip }) => slip) }), ...(written.unheard && { slipsUnheard: written.unheard }),
+      ...(counts && { counts }), ...(more && { nextOffset: end }), shortPieces: page("shortPieces", shortPieces), repeats: page("repeats", repeats) ?? [], silences: page("silences", silences),
+      quietPhrases: page("quietPhrases", quietPhrases), fragments: page("fragments", fragments), readBack: page("readBack", readBack), pictures: page("pictures", pictures),
+      slips: page("slips", slips)?.map(({ end: _, token: _token, ...slip }) => slip), ...(written.unheard && { slipsUnheard: written.unheard }),
       ...(keptUnheardNow.length && { keptUnheard: keptUnheardNow.map(({ id, at, heard }) => ({ id, at, heard })) }),
-      ...(pictures.length && request.offset < pictures.length && { pictures: pictures.slice(request.offset, request.offset + 25) }),
-      ...(check.unavailable.length && { unavailable: check.unavailable }),
-      ...(check.joins.length && { joins }), ...(unheardJoins.length && { unheardJoins }), ...(notHeard && { notHeard }),
-      ...(unrecommended.length && { unrecommended: unrecommended.slice(0, 25) }),
-      ...(request.offset < openFlags.length && { openFlags: openFlags.slice(request.offset, request.offset + 25) }) };
+      joins: page("joins", joins), unrecommended: page("unrecommended", unrecommended), openFlags: page("openFlags", openFlags),
+      ...(readBackUnread && { readBackUnread }), ...(check.unavailable.length && { unavailable: check.unavailable }),
+      ...(overview && unheardJoins.length && { unheardJoins }), ...(overview && notHeard && { notHeard }) };
   }, "immediate")();
 }

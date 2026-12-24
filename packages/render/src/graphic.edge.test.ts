@@ -201,6 +201,11 @@ describe.skipIf(!hasChrome())("taking a page's picture", () => {
 
   beforeAll(async () => {
     server = http.createServer((req, res) => {
+      if (req.url === "/error") {
+        res.writeHead(404, { "content-type": "text/html" });
+        res.end("<h1>Missing</h1>");
+        return;
+      }
       if (req.url === "/moved") { res.writeHead(302, { location: "/article" }); res.end(); return; }
       if (req.url === "/late-face.png") { setTimeout(() => { res.writeHead(200, { "content-type": "image/svg+xml" }); res.end(`<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48"><rect width="48" height="48" fill="red"/></svg>`); }, 2500); return; }
       if (req.url === "/no-face.png") { res.writeHead(404); res.end(); return; }
@@ -208,6 +213,11 @@ describe.skipIf(!hasChrome())("taking a page's picture", () => {
       res.writeHead(200, { "content-type": "text/html" });
       // Words at the top: a page of one colour all over reads as one that shows nothing yet, and is waited for twice.
       if (req.url === "/long") { res.end(`<!doctype html><html><body style="margin:0"><div style="height:9000px;background:#eee"><h1 style="margin:0">A long page</h1></div></body></html>`); return; }
+      if (req.url === "/solid") { res.end('<!doctype html><body style="background:#111">'); return; }
+      if (req.url === "/below") {
+        res.end(`<!doctype html><body style="margin:0"><div style="margin-top:400px;width:2px;height:2px;background:#fefefe"></div>`);
+        return;
+      }
       if (req.url === "/pictures") {
         res.end(`<!doctype html><body style="margin:0">${[1, 2, 3].map(i => `<img src="/large.png?${i}" decoding="async" style="display:block;width:400px;height:1000px">`).join("")}</body>`);
         return;
@@ -275,7 +285,7 @@ describe.skipIf(!hasChrome())("taking a page's picture", () => {
       }
       // A post builds itself once its page has loaded, some seconds later on a busy computer.
       if (req.url === "/builds-late" || (req.url === "/second-time" && ++opened > 1)) {
-        res.end(`<!doctype html><title>Embed</title><body style="margin:0"><script>setTimeout(() => {
+        res.end(`<!doctype html><title>Embed</title><body style="margin:0"><canvas></canvas><script>setTimeout(() => {
           document.body.innerHTML = '<img src="/late-face.png" width="48" height="48"><img src="/no-face.png" width="50" height="60" style="position:absolute;left:100px;top:30px"><p>Built late</p>';
         }, ${req.url === "/builds-late" ? 3000 : 0});</script>`);
         return;
@@ -331,9 +341,23 @@ describe.skipIf(!hasChrome())("taking a page's picture", () => {
     expect(capture.headings).toEqual([{ text: "Opening", box: { left: 0, top: 0, right: 1, bottom: 0.1 } }]);
   }, process.platform === "win32" ? 180_000 : 30_000);
 
+  it("distinguishes a failed address from an intentionally solid picture", async () => {
+    const shoot = (page: string) => capturePage({ url: base + page, width: 400, height: 300, showsMs: 100 });
+    await expect(shoot("/error")).rejects.toThrow(/HTTP 404/);
+    expect((await shoot("/solid")).uniform).toBe(true);
+  }, 30_000);
+
+  it("keeps a nearly white design with no text and detail only below the first window", async () => {
+    const shot = await capturePage({ url: base + "/below", width: 400, height: 300, fullPage: true });
+    expect(shot.height).toBeGreaterThan(400);
+    expect(shot.uniform).toBeUndefined();
+  }, 30_000);
+
   it("emulates light or dark prefers-color-scheme before loading the page when colorScheme is set", async () => {
-    const light = await capturePage({ url: `${base}/scheme`, width: 200, height: 120, colorScheme: "light" });
-    const dark = await capturePage({ url: `${base}/scheme`, width: 200, height: 120, colorScheme: "dark" });
+    const light = await capturePage({ url: `${base}/scheme`, width: 200, height: 120, showsMs: 100, colorScheme: "light" });
+    const dark = await capturePage({ url: `${base}/scheme`, width: 200, height: 120, showsMs: 100, colorScheme: "dark" });
+    expect(light.uniform).toBeUndefined();
+    expect(dark.uniform).toBeUndefined();
     expect(light.title).toBe("light");
     expect(dark.title).toBe("dark");
     expect(light.png.equals(dark.png)).toBe(false);
@@ -454,7 +478,7 @@ describe.skipIf(!hasChrome())("taking a page's picture", () => {
   it("waits for a page that builds itself late and for its pictures, and names the ones that never come", async () => {
     const shot = await capturePage({ url: `${base}/builds-late`, width: 400, height: 300 });
     expect(shot.text).toContain("Built late");
-    expect(shot.blank).toBeUndefined();
+    expect(shot.uniform).toBeUndefined();
     expect(shot.missingPictures).toEqual([{ left: 0.25, top: 0.1, right: 0.375, bottom: 0.3 }]);
     const file = path.join(dir, "face.png");
     await fs.writeFile(file, shot.png);
@@ -463,7 +487,8 @@ describe.skipIf(!hasChrome())("taking a page's picture", () => {
 
   it("opens a page that shows nothing once more, and says so when it still doesn't", async () => {
     expect(await capturePage({ url: `${base}/second-time`, width: 400, height: 300, showsMs: 500 })).toMatchObject({ text: expect.stringContaining("Built late") });
-    expect(await capturePage({ url: `${base}/nothing`, width: 400, height: 300, showsMs: 500 })).toMatchObject({ blank: true, text: "" });
+    expect(opened).toBe(2);
+    await expect(capturePage({ url: `${base}/nothing`, width: 400, height: 300, showsMs: 500 })).rejects.toThrow(/stayed blank/);
   }, 60_000);
 
   it("closes a message box a page opens, and gives up on a page whose script never ends", async () => {

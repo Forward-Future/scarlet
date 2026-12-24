@@ -1,7 +1,4 @@
-/**
- * dialogue_scan's reading: each page's detections, levels, silences and the pictures through them, the pages the
- * background scan saved, and the first-cut batch that holds a read until the section before it is saved.
- */
+/** Dialogue pages with measured audio, picture activity and cached source analysis. */
 import {
   DEFAULT_RESULT_CHARS,
   ScarletApiError,
@@ -9,16 +6,12 @@ import {
   type DialogueDetections,
   type DialogueScanPage,
   type ScarletClient,
-  type ScarletToolName,
-  type Task,
   type TaskEvent,
 } from "@scarlet/shared";
 import {
   carriesAudio,
   mergeRanges,
   type MediaAsset,
-  type TimeRange,
-  type Timeline,
   type TranscriptWord,
 } from "@scarlet/timeline";
 import { dbfs, firstCutEvidence, firstCutPauses } from "./analysis.js";
@@ -27,7 +20,6 @@ import { audioTrackOf, dialogueAudioStream } from "./dialogue-join.js";
 import { dialogueScanPage } from "./dialogue-plan.js";
 import { acousticRetakeContinuations, type AcousticRetakePage } from "./dialogue-retake-join.js";
 import { acousticRepeatedTakes, findRepeatedTakes } from "./dialogue-retakes.js";
-import { DialogueScanBatch } from "./dialogue-scan-batch.js";
 import { compactScanPage } from "./dialogue-scan-page.js";
 import { QUIET_PHRASE_CONTEXT } from "./gap-sound.js";
 import type { MediaSession } from "./media-session.js";
@@ -44,8 +36,6 @@ import {
   raceTimeout,
 } from "./tool-result.js";
 
-/** Source seconds read without saving a part before dialogue_scan reminds the agent that the editor is waiting. */
-const SAVE_REMINDER_SECONDS = 300;
 /**
  * Dialogue analysis takes its turn in the engine's audio lane behind transcription, so on a long recording a page
  * request can time out again and again while the transcript is made. After this many failures in a row, a page waits
@@ -60,22 +50,19 @@ export interface DialogueScanReaderDeps {
   projectId: string;
   taskId?: string;
   taskStartedAt?: string;
-  task?: Task;
   caps: AgentCapabilities;
   evidence: DialogueEvidence;
   session: MediaSession;
   errors: SessionErrorHelpers;
   scanScopes: Map<string, number>;
   stagedState: StagedReviewState;
-  dialogueOperation(): Promise<string> | string;
   waitLeft(margin: number, most?: number): number;
-  finished(names: readonly ScarletToolName[]): Promise<void>;
   postEvent(ev: Omit<TaskEvent, "taskId">): Promise<{ posted: boolean; error?: string }>;
 }
 
 export function createDialogueScanReader(deps: DialogueScanReaderDeps) {
-  const { client, projectId, taskId, taskStartedAt, task, caps, evidence, session, errors, scanScopes, stagedState,
-    dialogueOperation, waitLeft, finished, postEvent } = deps;
+  const { client, projectId, taskId, taskStartedAt, caps, evidence, session, errors, scanScopes, stagedState,
+    waitLeft, postEvent } = deps;
   const { waitingOn, ensureTranscriptWait, transcriptState, readPrepared, getTranscript, transcriptWords, showWords, readQuietPhrases } = session;
   const { unavailableOnce, withoutOnce } = errors;
 
@@ -245,13 +232,8 @@ export function createDialogueScanReader(deps: DialogueScanReaderDeps) {
       silences: await pictured.then(read => quiet.map((s, i) => ({ ...s, ...(read[i] && { picture: read[i] }) }))) };
   }
 
-  // How far the agent has read in each recording, and where it stood at its last save. The editor reviews saved parts
-  // while the run continues, so a long read without saving keeps them waiting.
   const readTo = new Map<string, number>();
-  const savedAt = new Map<string, number>();
-
-  const scanBatches = new Map<string, DialogueScanBatch>();
-  async function scan({ mediaId, from, until, noCutsReadyThrough }: { mediaId: string; from: number; until?: number; noCutsReadyThrough?: number }) {
+  async function scan({ mediaId, from, until }: { mediaId: string; from: number; until?: number }) {
     const { media } = await client.media(projectId);
     session.dropOtherTracks(media);
     const asset = media.find(m => m.id === mediaId);
@@ -260,36 +242,11 @@ export function createDialogueScanReader(deps: DialogueScanReaderDeps) {
     if (!asset.duration) throw new Error("Source duration is unavailable. Check import status before scanning.");
     const end = Math.min(until ?? asset.duration, asset.duration);
     if (from >= end) throw new Error("Choose a nonempty range inside the source.");
-    // Saving in sections gets the first cuts to the editor while the pass reads on. A session that opens on a pass
-    // with saved work is checking it (the repeat check that finishes a pass, a resumed run): it re-reads what it
-    // cut, and the gate, new to that session, refused 27 such reads on one pass (2026-11-15).
-    if (!taskId || await dialogueOperation() !== "first-cut" || (task?.changeIds.length ?? 0) > 0) return scanDialogue(asset, from, end);
-    let batch = scanBatches.get(mediaId);
-    if (!batch) {
-      batch = new DialogueScanBatch();
-      scanBatches.set(mediaId, batch);
-    }
-    return batch.reads.run(() => 0, () => scanDialogue(asset, from, end, batch, noCutsReadyThrough));
-  }
-
-  async function scanDialogue(asset: MediaAsset, from: number, end: number, batch?: DialogueScanBatch, noCutsReadyThrough?: number) {
-    const mediaId = asset.id;
-    const firstEnd = Math.min(from + 60, end);
-    // A harness can send a save and the next read at once. The read waits for a save or a review under way, so what it
-    // asks for first is what they left: sent together, the read was refused for the cuts its save was saving, and
-    // after a few refusals the model passed noCutsReadyThrough with every read, cuts or none (2026-11-15).
-    if (batch?.isNewPage(from, firstEnd)) {
-      // Within this call's time: a save that runs on past it is waited for again on the next read.
-      const saved = await raceTimeout(finished(["dialogue_apply_cuts", "dialogue_review_save"]).then(() => true), waitLeft(20) * 1000, false);
-      if (!saved) throw new MediaPreparing(`A save you sent is still being made, and this page is read after it. Call dialogue_scan again with from ${from} once it has answered.`);
-    }
-    batch?.startRead(from, firstEnd, noCutsReadyThrough);
     const awaited = pictures.waiting(mediaId), began = Date.now();
     const { saved, background } = await scanPages(asset, from, end);
     const first = await readDialoguePage(asset, from, end, saved, background);
-    batch?.delivered(first.from, first.to);
     const shown = compactScanPage(first);
-    // Leave room for wrapper fields (nextFrom, saveCheckpoint, reminders) so bundled pages stay inline.
+    // Leave room for wrapper fields (nextFrom, reminders) so bundled pages stay inline.
     const scanBudget = Math.min(16_000, Math.max(2_000, (caps.resultChars ?? DEFAULT_RESULT_CHARS) - 600));
     const earlier = await pictures.arrived(awaited, { room: scanBudget / 3 });
     const restoredPages = [];
@@ -297,8 +254,6 @@ export function createDialogueScanReader(deps: DialogueScanReaderDeps) {
     let nextFrom = first.to < end ? first.to - 2 : null;
     let responseSize = JSON.stringify(shown).length + JSON.stringify(earlier).length;
     while (nextFrom !== null && saved.has(nextFrom) && restoredPages.length < 2 && responseSize < scanBudget) {
-      const pageEnd = saved.get(nextFrom)!;
-      if (batch?.needsSave(nextFrom, pageEnd)) break;
       // A page still being read is left for the next call to collect: what this call has read is answered now.
       const page = await readDialoguePage(asset, nextFrom, end, saved, background).catch((err: unknown) => {
         if (err instanceof MediaPreparing) return undefined;
@@ -309,7 +264,6 @@ export function createDialogueScanReader(deps: DialogueScanReaderDeps) {
       responseSize += JSON.stringify(pageShown).length;
       if (responseSize > scanBudget) break;
       restoredPages.push(pageShown);
-      batch?.delivered(page.from, page.to);
       readEnd = page.to;
       nextFrom = page.to < end ? page.to - 2 : null;
     }
@@ -320,33 +274,18 @@ export function createDialogueScanReader(deps: DialogueScanReaderDeps) {
     const waiting = nextFrom === null ? pictures.waiting(mediaId).length : 0;
     const reached = Math.max(readTo.get(mediaId) ?? 0, readEnd);
     readTo.set(mediaId, reached);
-    if (!savedAt.has(mediaId)) savedAt.set(mediaId, from);
-    const unsaved = reached - savedAt.get(mediaId)!;
-    const saveReminder = !batch && taskId && unsaved >= SAVE_REMINDER_SECONDS
-      ? `You have read ${Math.round(unsaved / 60)} minutes since your last save. Save the passages you have decided with dialogue_apply_cuts so the editor can review them while you continue. Leave the last moments open until you have read what follows.`
-      : undefined;
     const pending = taskId ? await stagedState.stagedReview : undefined;
     const reviewReminder = pending?.unchecked ? reviewReminderText(pending) : undefined;
-    const saveCheckpoint = batch?.checkpointShown();
-    // One call can deliver both pages. Show the checkpoint and the cursor past all returned pages first.
-    return json({ ...(saveCheckpoint && { saveCheckpoint }), nextFrom, ...shown, ...(restoredPages.length ? { restoredPages } : {}),
+    return json({ nextFrom, ...shown, ...(restoredPages.length ? { restoredPages } : {}),
       ...(earlier.length && { earlierSilences: compactScanPage({ mediaId, silences: earlier }).silences }),
       ...(waiting && { earlierSilencesLeft: `${waiting} more ${waiting === 1 ? "silence is" : "silences are"} still to come with what the picture does through ${waiting === 1 ? "it" : "them"}: read this page again for ${waiting === 1 ? "it" : "them"}.` }),
-      ...(saveReminder && { saveReminder }), ...(reviewReminder && { reviewReminder }) });
+      ...(reviewReminder && { reviewReminder }) });
   }
 
   return {
     scan,
     /** Restarts the scan measured, which dialogue_check_join reads for the retake a range removes. */
     acousticRetakePages,
-    /** Tells each recording's first-cut batch what a save decided. */
-    batchesSaved(tl: Timeline, ranges: TimeRange[]) {
-      for (const [mediaId, batch] of scanBatches) batch.saved(tl, mediaId, ranges);
-    },
-    /** A save decided what the agent had read so far. */
-    readSaved() {
-      for (const [mediaId, reached] of readTo) savedAt.set(mediaId, reached);
-    },
     /** How far the agent has read in this recording. */
     readThrough: (mediaId: string) => readTo.get(mediaId) ?? 0,
   };

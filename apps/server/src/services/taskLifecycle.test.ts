@@ -332,7 +332,7 @@ it("holds no backup or cleanup for the checks of a finished edit while editing i
     await refused("backup");
     await refused("move");
   };
-  // They can start at any moment.
+  // Pending checks keep the project busy until cleanup or a pause.
   await held();
   await api("POST", `/projects/${project.id}/stop-editing`);
   expect(await Promise.all(checks.map(check => claim(check.id)))).toEqual([null, null]);
@@ -341,7 +341,8 @@ it("holds no backup or cleanup for the checks of a finished edit while editing i
   // The project would leave without them.
   await refused("move");
   await api("POST", `/projects/${project.id}/resume-editing`);
-  expect((await claim(checks[0]!.id))?.state).toBe("claimed");
+  // Obsolete checks whose parent has finished cannot start again.
+  expect(await Promise.all(checks.map(check => claim(check.id)))).toEqual([null, null]);
   await held();
 });
 

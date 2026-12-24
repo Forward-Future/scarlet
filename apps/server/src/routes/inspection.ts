@@ -484,14 +484,16 @@ export function inspectionRoutes(ctx: Ctx) {
   // to `wait` seconds (default none) for them.
   r.post("/projects/:id/edit-audio", async c => {
     const body = await jsonBody(c, EditAudioRequest);
-    const project = requireProjectHeader(ctx, c.req.param("id"));
+    const id = c.req.param("id");
+    const project = resolveBranchHeader(ctx, id, branchForAttempt(ctx, id, requestAttempt(c.req.raw)));
     const timeline = resolveTimeline(ctx, project, body.version === "head" ? undefined : body.version);
     const duration = timelineDuration(timeline);
     if (body.from >= duration - 0.01) throw badRequest("outside_timeline", `The edit is ${+duration.toFixed(2)} s long: choose a stretch that starts before it ends.`);
     const asked = { start: body.from, end: Math.min(body.to, duration) };
     const range = auditionRange(asked, project.settings.fps);
     const requested = await ctx.renders.withSources(project.id, timeline.version, () =>
-      ctx.renders.request({ projectId: project.id, version: timeline.version, range, kind: "segment", quality: "preview", audioOnly: true }));
+      ctx.renders.request({ projectId: project.id, version: timeline.version, range, kind: "segment", quality: "preview", audioOnly: true,
+        projectSettings: project.settings }), { ranges: [range], settings: project.settings });
     const waitMs = Math.round(Math.max(0, Math.min(20, optionalNumberParam(c.req.query("wait"), "wait") ?? 0)) * 1000);
     const render = waitMs > 0 ? await waitForRender(ctx, requested, AbortSignal.any([c.req.raw.signal, ctx.projectSignal(project.id), AbortSignal.timeout(waitMs)])) : requested;
     if (render.state !== "done" || !render.path) return c.json({ state: "preparing", renderIds: [render.id], version: timeline.version } satisfies EditAudioResult);
@@ -598,9 +600,9 @@ export function inspectionRoutes(ctx: Ctx) {
       { ranges: [], settings: project.settings, checkFullPreview: true });
     const fullFile = full?.state === "done" && full.path ? await fileInDirectoryAsync(ctx.paths.renders(project.id), full.path) : undefined;
     const shown = { clock: "edit" as const, id: timeline.version, sound: slow === 1 };
-    // A timeline version survives source changes. Its watch clip and the minute-long pieces
-    // that feed it must follow the same source fingerprint as ordinary playback.
-    const editCacheKey = (key: string) => `edit:${timeline.version}:${key}`;
+    // A version can survive a relink, and unchanged playback can survive a save. The
+    // underlying movie identifies the bytes. The answer always names the requested cut.
+    const editCacheKey = (key: string) => `edit:${key}`;
     const fromFile = (file: string, starts: number) => (signal: AbortSignal) =>
       encode(file, { start: range.start - starts, end: range.end - starts }, { origin: body.from, clock: "edit", slow, tempDir, signal });
     if (fullFile && full) return answer(editCacheKey(full.previewContentKey ?? full.id), range, shown, fromFile(fullFile, full.range?.start ?? 0));
@@ -646,7 +648,12 @@ export function inspectionRoutes(ctx: Ctx) {
     const length = timelineDuration(timeline);
     const count = Math.ceil(length / WATCH_EDIT_PIECE - 1e-6);
     const pieceOf = (i: number) => snapRange({ start: i * WATCH_EDIT_PIECE, end: Math.min(length, (i + 1) * WATCH_EDIT_PIECE) }, fps);
-    const identity = await ctx.renders.withSources(project.id, timeline.version, () => ctx.renders.inspectionKey(inputs, timeline.version));
+    // Keep minute-long pieces tied to their whole cut. Only the finished clip for this
+    // exact interval can be shared when an edit elsewhere leaves the passage intact.
+    const { identity, passage } = await ctx.renders.withSources(project.id, timeline.version, () => ({
+      identity: ctx.renders.inspectionKey(inputs, timeline.version),
+      passage: ctx.renders.inspectionKey(inputs, timeline.version, auditionRange(range, fps)),
+    }));
     if (!hasRoom()) return preparing();
     if (!identity) throw badRequest("outside", "Choose at least one frame within the edit.");
     const group = `${project.id}-${timeline.version}-${identity}`;
@@ -675,7 +682,7 @@ export function inspectionRoutes(ctx: Ctx) {
     const asked = range.end - range.start;
     const short = asked < Math.min(WATCH_EDIT_PIECE, (pieceOf(last).end - pieceOf(first).start) / 2);
     // The pieces stay while they are read into the clip, whatever other versions are watched meanwhile.
-    return answer(editCacheKey(group), range, shown, () => editPieces.use(group, async () => {
+    return answer(editCacheKey(`copy:${passage ?? group}`), range, shown, () => editPieces.use(group, async () => {
       if (short && !needed.every(i => editPieces.begun(group, i))) {
         const alone = snapRange({ start: Math.floor(range.start * fps + 1e-6) / fps, end: Math.min(length, Math.ceil(range.end * fps - 1e-6) / fps) }, fps);
         const file = await editPieces.get(group, `${alone.start}-${alone.end}`, drawPiece(alone));

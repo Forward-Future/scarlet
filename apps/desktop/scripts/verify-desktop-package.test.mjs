@@ -144,6 +144,12 @@ test("checks Windows app and both installer resources before staging either inst
 
 const config = name => JSON.parse(readFileSync(new URL("../src-tauri/tauri." + name, import.meta.url))).bundle;
 
+test("a hidden Mac window can still receive saved edits without running at full speed", () => {
+  const app = name => JSON.parse(readFileSync(new URL(`../src-tauri/tauri.${name}.json`, import.meta.url))).app;
+  const windows = app("macos.conf")?.windows ?? app("conf").windows;
+  assert.equal(windows.find(window => window.label === "main")?.backgroundThrottling, "throttle");
+});
+
 test("only the Mac package puts the browser in a folder distinct from its executable for signing", () => {
   const source = "binaries/chrome-headless-shell/";
   const shared = config("conf.json").resources;

@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -163,6 +163,22 @@ it("has the listener hear the passage beside the request, while it works, and gi
   // A different question is a listen of its own.
   await listenFor(ctx, claude.id, { ...ask, question: "Is “which” said whole?" }, 0);
   expect(ctx.repos.tasks.select("kind = 'listen_check'")).toHaveLength(2);
+});
+
+it("keeps a verbatim listen separate from an ordinary question about the same passage", async () => {
+  const host = hostWith([{ id: "claude", installed: true }, { id: "gemini", installed: true }]);
+  const task = claimTask(ctx, host, request().id)!;
+  await listenFor(ctx, task.id, ask, 0);
+  const [first] = ctx.repos.tasks.select("kind = 'listen_check'");
+  deliver(first!, { ...ask, audio: true });
+  completeTask(ctx, ctx.repos.tasks.get(first!.id)!, { state: "done", summary: "HEARD\nAt the end." });
+  const verbatim = { ...ask, verbatim: true as const };
+  expect(await listenFor(ctx, task.id, verbatim, 0)).toMatchObject({ state: "listening" });
+  await listenFor(ctx, task.id, verbatim, 0);
+  const checks = ctx.repos.tasks.select("kind = 'listen_check'", [], "rowid");
+  expect(checks).toHaveLength(2);
+  expect(checks[1]!.context.listenCheck).toMatchObject(verbatim);
+  expect(await listenFor(ctx, task.id, ask, 0)).toMatchObject({ state: "heard", answer: "At the end." });
 });
 
 it("starts a listen only while its request works, and stops it with the request", async () => {
@@ -412,6 +428,57 @@ describe("watching", () => {
     expect(taskPrompt(ctx, slowed, { workDir: "/tmp/run" }).instruction).toMatch(/`slow` 4/);
     await expect(watchFor(ctx, claude.id, { ...watchAsk, mediaId: "mic" }, 0)).rejects.toThrow(/no picture/);
   });
+});
+
+it.each(["watch", "listen"] as const)("reuses a confirmed %s only while the requested pictures and sound are unchanged", async how => {
+  const task = request();
+  const host = hostWith([{ id: "claude", installed: true }, { id: "gemini", installed: true }]);
+  claimTask(ctx, host, task.id);
+  const { projectId } = task;
+  ctx.paths.ensureProject(projectId);
+  const recording = join(ctx.paths.media(projectId), "take.mp4");
+  await writeFile(recording, "first recording");
+  ctx.repos.projects.putMedia(projectId, { id: "take", name: "take", path: "take.mp4", kind: "video", duration: 60, hasAudio: true }, "ready");
+  const cut = timelineFromKeepRanges(projectId, "take", [{ start: 0, end: 12 }, { start: 16, end: 25 }]);
+  const original = storeVersion(ctx, projectId, cut, { parent: null }).version;
+  const passage = { from: 1, to: 4, question: "What happens here?" };
+  const run = (version: string, again = false, part = passage) =>
+    (how === "watch" ? watchFor : listenFor)(ctx, task.id, { version, ...part }, 0, again);
+  const checks = () => ctx.repos.tasks.select("kind = 'listen_check'");
+  const pending = how === "watch" ? "watching" : "listening";
+  expect((await run(original)).state).toBe(pending);
+  const [check] = checks();
+  deliver(check!, { ...passage, version: original, audio: true, video: how === "watch" });
+  completeTask(ctx, ctx.repos.tasks.get(check!.id)!, { state: "done", summary: (how === "watch" ? "SEEN AND HEARD" : "HEARD") + "\nThe introduction." });
+  const save = (index: number, patch: { volume?: number; opacity?: number; sourceIn?: number }) => {
+    const next = structuredClone(cut);
+    Object.assign(next.tracks[0]!.clips[index]!, patch);
+    return storeVersion(ctx, projectId, next, { parent: original }).version;
+  };
+  const later = save(1, { sourceIn: 20 });
+  expect(later).not.toBe(original);
+  expect(await run(later)).toMatchObject({ answer: "The introduction.", ...(how === "watch" && { heard: true }) });
+  expect(checks()).toHaveLength(1);
+  expect((await run(save(0, { volume: 0.5 }))).state).toBe(pending);
+  expect((await run(save(0, { opacity: 0.5 }))).state).toBe(pending);
+  expect((await run(save(0, { sourceIn: 0.003 }))).state).toBe(pending);
+  expect((await run(later, false, { ...passage, from: 1.0001 })).state).toBe(pending);
+  expect((await run(later, false, { ...passage, question: "What happens next?" })).state).toBe(pending);
+  expect((await run(later, true)).state).toBe(pending);
+  // A change outside the question can still affect every word through the master gain.
+  const normalized = structuredClone(cut);
+  normalized.audioEffects = [{ type: "loudnorm", enabled: true, params: { i: -16 } }];
+  const firstMix = storeVersion(ctx, projectId, normalized, { parent: original }).version;
+  expect((await run(firstMix)).state).toBe(pending);
+  const mix = checks().find(t => (t.context.listenCheck ?? t.context.watchCheck)?.version === firstMix)!;
+  deliver(mix, { ...passage, version: firstMix, audio: true, video: how === "watch" });
+  completeTask(ctx, ctx.repos.tasks.get(mix.id)!, { state: "done", summary: (how === "watch" ? "SEEN AND HEARD" : "HEARD") + "\nThe level is even." });
+  Object.assign(normalized.tracks[0]!.clips[1]!, { volume: 0.25 });
+  const secondMix = storeVersion(ctx, projectId, normalized, { parent: firstMix }).version;
+  expect((await run(secondMix)).state).toBe(pending);
+  await writeFile(recording, "different footage under the same name");
+  expect((await run(original)).state).toBe(pending);
+  expect(checks()).toHaveLength(10);
 });
 
 // A length read off a rounded figure overshoots by a hair, and the clip made of such a stretch stops where the footage does.

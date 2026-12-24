@@ -24,17 +24,7 @@ export interface ReviewProjection {
   branch: string;
   version: string;
   fps: number;
-  revision: number;
   rows: Map<string, ThreadEdit[]>;
-}
-
-function revision(ctx: Ctx, id: string) {
-  return (ctx.db.prepare("SELECT review_revision AS revision FROM projects WHERE id = ?").get(id) as { revision: number }).revision;
-}
-
-/** Check before the host's own completion writes change the project's revision. Even flags can change the grouping. */
-export function currentProjection(ctx: Ctx, projection?: ReviewProjection) {
-  return projection && revision(ctx, projection.projectId) === projection.revision ? projection : undefined;
 }
 
 export function projectedRows(projection: ReviewProjection | undefined, project: Project, version: string) {
@@ -47,7 +37,7 @@ export function* projectReview(ctx: Ctx, project: Project, head: Timeline, chang
   const branch = project.branch ?? "main";
   const projectId = project.id;
   const rows = new Map<string, ThreadEdit[]>();
-  const snapshot = { projectId, branch, version: head.version, fps: project.settings.fps, revision: revision(ctx, projectId), rows };
+  const snapshot = { projectId, branch, version: head.version, fps: project.settings.fps, rows };
   const threads = ctx.repos.projects.threads(projectId, branch);
   const all = threads.flatMap(t => t.changes);
   const links = ctx.repos.versions.links(projectId);

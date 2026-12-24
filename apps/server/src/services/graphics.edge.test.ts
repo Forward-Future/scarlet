@@ -636,26 +636,28 @@ describe("drawing a graphic", () => {
       expect(media.graphic?.page).toEqual({ width: 1920, height: 1080 });
       expect(await graphicSource(ctx, project.id, media.id)).toMatchObject({ width: 1920, height: 1080 });
 
-      // Revised without a size, it is laid out as before, and drawn at 4K again.
-      await draw({ options: { basedOn: media.id } }, fourK);
-      expect(drawing.renderGraphic.mock.calls[1]![0]).toMatchObject({ width: 1920, height: 1080, scale: 2, duration: 3 });
+      // A revision with no changed inputs keeps the same layout and reuses the finished 4K picture.
+      expect(await draw({ html: undefined, options: { basedOn: media.id } }, fourK)).toMatchObject({
+        reused: true, media: { id: media.id }, width: 1920, height: 1080, duration: 3,
+      });
+      expect(drawing.renderGraphic).toHaveBeenCalledTimes(1);
 
       // A page laid out at the video's size, or a graphic drawn before pages kept their size, is drawn as it is laid out.
       await draw({ options: { duration: 3 } }, fourK);
-      expect(drawing.renderGraphic.mock.calls[2]![0]).toMatchObject({ width: 3840, height: 2160, scale: 1 });
+      expect(drawing.renderGraphic.mock.calls[1]![0]).toMatchObject({ width: 3840, height: 2160, scale: 1 });
       ctx.repos.projects.putMedia(project.id, { id: "old", name: "Old.mov", path: "old.mov", kind: "graphic", duration: 2, width: 1280, height: 720,
         graphic: { source: "graphics/gfx_old/index.html" } }, "ready");
       mkdirSync(join(ctx.paths.graphics(project.id), "gfx_old"), { recursive: true });
       await draw({ options: { basedOn: "old" } }, fourK);
-      expect(drawing.renderGraphic.mock.calls[3]![0]).toMatchObject({ width: 1280, height: 720, scale: 3 });
+      expect(drawing.renderGraphic.mock.calls[2]![0]).toMatchObject({ width: 1280, height: 720, scale: 3 });
 
       // A page that sets out its own size is drawn at it when no size comes with it, and says so. A size asked for wins.
       const html = "<style>\n  * { margin: 0 }\n  html, body { width: 1920px; height: 1080px; overflow: hidden }\n  .hl { width: 300px; height: 20px }\n</style><div class=hl></div>";
       const own = await draw({ html, options: { duration: 3 } }, fourK);
-      expect(drawing.renderGraphic.mock.calls[4]![0]).toMatchObject({ width: 1920, height: 1080, scale: 2 });
+      expect(drawing.renderGraphic.mock.calls[3]![0]).toMatchObject({ width: 1920, height: 1080, scale: 2 });
       expect(own.problems).toContain("Drew the page at the 1920×1080 it sets out for itself, filling the video.");
       await draw({ html, options: { duration: 3, width: 3840, height: 2160 } }, fourK);
-      expect(drawing.renderGraphic.mock.calls[5]![0]).toMatchObject({ width: 3840, height: 2160, scale: 1 });
+      expect(drawing.renderGraphic.mock.calls[4]![0]).toMatchObject({ width: 3840, height: 2160, scale: 1 });
     } finally {
       ctx.render.hashFile = origHash;
       ctx.render.probeMedia = origProbe;
@@ -715,6 +717,63 @@ describe("drawing a graphic", () => {
     expect((await draw({ html: undefined, options: { basedOn: "long", duration: 12 } })).stillFitted).toEqual({ made: 8 });
   });
 
+  it("reuses only the same graphic, rechecks its placement and invalidates damaged or changed inputs locally", async () => {
+    const { ctx } = workspace;
+    const { width, height } = project.settings;
+    vi.spyOn(ctx.render, "probeMedia").mockResolvedValue({ kind: "image", duration: 0, width, height, hasAudio: false } as never);
+    drawing.renderGraphic.mockImplementation(async ({ output, checkLegibility }) => {
+      const png = output.replace(/\.mov$/, ".png");
+      writeFileSync(png, "drawing");
+      checkLegibility({ invisibleHighlights: [{ reason: "low-contrast", surfaceLum: 80, blendMode: "normal" }],
+        unbackedText: [], unbackedImageStrips: [] }, 0);
+      return { format: "png", output: png, frames: 30, missingFonts: [], installedFonts: [], problems: [], elapsedMs: 5 };
+    });
+    drawing.graphicCoverage.mockImplementation(async (_file: string, times: number[]) => times.map(time => ({ time, box: null })));
+    const html = '<img src="ink.png">';
+    const options = { duration: 1 };
+    const card = (ink = "blue", extra = {}) => draw({ html, options: { ...options, ...extra }, assets: new Map([["ink.png", Buffer.from(ink)]]) });
+    const calls = await Promise.all([card(), card()]);
+    const first = calls.find(result => !result.reused)!;
+    const media = first.media as { id: string; path: string };
+    expect(calls.find(result => result.reused)).toMatchObject({ media: { id: media.id } });
+    expect(first.problems).toEqual([expect.stringMatching(/low contrast.*80\/255/)]);
+    expect(await card("blue", { checkTimes: [0.2, 0.6] })).toMatchObject({
+      reused: true, renderMs: 0, problems: first.problems, media: { id: media.id }, checks: [{ time: 0.2 }, { time: 0.6 }],
+    });
+    expect(drawing.renderGraphic).toHaveBeenCalledTimes(1);
+
+    const other = await card("pink");
+    expect(other.reused).toBeUndefined();
+    expect(await card()).toMatchObject({ reused: true, media: { id: media.id } });
+    expect((await card("blue", { duration: 2 })).reused).toBeUndefined();
+    expect((await card("blue", { fps: 12 })).reused).toBeUndefined();
+    expect((await card("blue", { shownAt: 0.5 })).reused).toBeUndefined();
+    expect((await card("blue", { shownAt: 0.5, checkTimes: [0.3] })).reused).toBe(true);
+    const revise = (retime?: "stretch") => draw({ html: undefined, options: { basedOn: media.id, duration: 2, retime } });
+    expect((await revise("stretch")).reused).toBeUndefined();
+    expect((await revise("stretch")).reused).toBe(true);
+    expect((await revise()).reused).toBe(true);
+
+    writeFileSync(join(ctx.paths.media(project.id), media.path), "damaged");
+    const repaired = await card();
+    expect(repaired.reused).toBeUndefined();
+    writeFileSync(join(dirname(repaired.source!), "ink.png"), "grey");
+    const restored = await card();
+    expect(restored.reused).toBeUndefined();
+    rmSync(restored.source!);
+    expect((await card()).reused).toBeUndefined();
+    expect(await card("pink")).toMatchObject({ reused: true, media: { id: (other.media as { id: string }).id } });
+
+    drawing.renderGraphic.mockImplementationOnce(async ({ output }) => {
+      const png = output.replace(/\.mov$/, ".png");
+      writeFileSync(png, "missing picture");
+      return { format: "png", output: png, frames: 30, missingFonts: [], installedFonts: [], problems: ["File failed to load"], elapsedMs: 5 };
+    });
+    expect((await card("red")).problems).toContain("File failed to load");
+    expect((await card("red")).reused).toBeUndefined();
+    expect((await card("red")).reused).toBe(true);
+  });
+
   it("measures the opaque area and both animated edges of full-screen graphics and overlays", async () => {
     const mockMovie = async (opts: { output: string }) => {
       writeFileSync(opts.output, "fake-mov");
@@ -734,6 +793,7 @@ describe("drawing a graphic", () => {
       const full = await draw({ options: { duration: 3, name: "Explainer" } });
       expect((full.media as { graphic?: unknown })?.graphic).toEqual({
         source: expect.stringMatching(/^graphics\/gfx_.*\/index\.html$/),
+        renderHash: expect.stringMatching(/^[a-f0-9]{64}$/),
         fullFrame: true,
         fadesIn: true,
         fadesOut: true,
@@ -745,6 +805,7 @@ describe("drawing a graphic", () => {
       const overlay = await draw({ options: { duration: 3, name: "Lower third" } });
       expect((overlay.media as { graphic?: unknown })?.graphic).toEqual({
         source: expect.stringMatching(/^graphics\/gfx_.*\/index\.html$/),
+        renderHash: expect.stringMatching(/^[a-f0-9]{64}$/),
         opaqueShare: 0.1,
         // Where it sits once settled, for a shot saved with it to be described and laid out by.
         box: [0.05, 0.75, 0.55, 0.92],
@@ -765,6 +826,7 @@ describe("drawing a graphic", () => {
       const entering = await draw({ options: { duration: 3, name: "Report", checkTimes: [1.5] } });
       expect((entering.media as { graphic?: unknown })?.graphic).toEqual({
         source: expect.stringMatching(/^graphics\/gfx_.*\/index\.html$/),
+        renderHash: expect.stringMatching(/^[a-f0-9]{64}$/),
         opaqueShare: 0.47,
         box: [0, 0, 0.5, 1],
         fadesIn: true,
@@ -778,6 +840,7 @@ describe("drawing a graphic", () => {
       const fadingOverlay = await draw({ options: { duration: 3, name: "Fading lower third" } });
       expect((fadingOverlay.media as { graphic?: unknown })?.graphic).toEqual({
         source: expect.stringMatching(/^graphics\/gfx_.*\/index\.html$/),
+        renderHash: expect.stringMatching(/^[a-f0-9]{64}$/),
         opaqueShare: 0.1,
         box: [0.05, 0.75, 0.55, 0.92],
         fadesOut: true,
@@ -791,6 +854,7 @@ describe("drawing a graphic", () => {
       const multiBeat = await draw({ options: { duration: 3, name: "Multi-beat" } });
       expect((multiBeat.media as { graphic?: unknown })?.graphic).toEqual({
         source: expect.stringMatching(/^graphics\/gfx_.*\/index\.html$/),
+        renderHash: expect.stringMatching(/^[a-f0-9]{64}$/),
         opaqueShare: 0.35,
         box: [0.1, 0.2, 0.9, 0.8],
       });
@@ -816,6 +880,7 @@ describe("drawing a graphic", () => {
       const backdropOnlyFade = await draw({ options: { duration: 3, name: "Staggered side card" } });
       expect((backdropOnlyFade.media as { graphic?: unknown })?.graphic).toEqual({
         source: expect.stringMatching(/^graphics\/gfx_.*\/index\.html$/),
+        renderHash: expect.stringMatching(/^[a-f0-9]{64}$/),
         opaqueShare: 0.15,
         box: [0.5, 0, 1, 1],
       });
@@ -828,6 +893,7 @@ describe("drawing a graphic", () => {
       const translucent = await draw({ options: { duration: 3, name: "Translucent chart" } });
       expect((translucent.media as { graphic?: unknown })?.graphic).toEqual({
         source: expect.stringMatching(/^graphics\/gfx_.*\/index\.html$/),
+        renderHash: expect.stringMatching(/^[a-f0-9]{64}$/),
         opaqueShare: 0,
         box: [0, 0, 0.5, 1],
         fadesIn: true,
@@ -849,6 +915,7 @@ describe("drawing a graphic", () => {
       });
       expect((legacyMp4.media as { graphic?: unknown })?.graphic).toEqual({
         source: expect.stringMatching(/^graphics\/gfx_.*\/index\.html$/),
+        renderHash: expect.stringMatching(/^[a-f0-9]{64}$/),
         fullFrame: true,
         fadesOut: true,
       });
@@ -858,6 +925,7 @@ describe("drawing a graphic", () => {
       });
       expect((heldMp4.media as { graphic?: unknown })?.graphic).toEqual({
         source: expect.stringMatching(/^graphics\/gfx_.*\/index\.html$/),
+        renderHash: expect.stringMatching(/^[a-f0-9]{64}$/),
         fullFrame: true,
       });
       drawing.graphicCoverage.mockImplementation(async (_movie: string, times: number[]) =>
@@ -1041,9 +1109,11 @@ describe("drawing a graphic", () => {
     });
     const startedAt = new Date().toISOString();
     const runningTask = workspace.ctx.repos.tasks.put({ ...task, state: "running", startedAt });
+    const taskDrawing = deferred();
     let taskRenderAborted = false;
     drawing.renderGraphic.mockImplementationOnce(async (opts: { signal?: AbortSignal }) => {
       await new Promise<void>((_resolve, reject) => {
+        taskDrawing.resolve();
         const onAbort = () => { taskRenderAborted = true; reject(opts.signal?.reason ?? new Error("aborted")); };
         if (opts.signal?.aborted) onAbort();
         else opts.signal?.addEventListener("abort", onAbort, { once: true });
@@ -1061,6 +1131,7 @@ describe("drawing a graphic", () => {
       { taskId: runningTask.id, startedAt },
     );
     expect(taskStart.done).toBe(false);
+    await taskDrawing.promise;
     cancelTask(workspace.ctx, runningTask);
     const taskJobId = taskStart.done ? "" : taskStart.pending.jobId;
     await expect(waitGraphicRenderJob(workspace.ctx, project.id, taskJobId, 5_000, new AbortController().signal))

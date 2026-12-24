@@ -630,7 +630,7 @@ function movesBeforeSwitch({ changes, picture, filling, blended, assets }: Pictu
 
 export const MOVE_BEFORE_SWITCH_NEXT =
   "In moveBeforeSwitch, `clip` changes framing from `moveFrom` to `moveTo`, then `nextClip` fills the frame at `switchAt`. " +
-  "`gap` is the hold in seconds (0 means the move lands on the switch). `inset` is the same recording still visible over the new shot. Check the two moves together against the brief and skills.";
+  "`gap` is the hold in seconds (0 means the move lands on the switch). `inset` is the same recording still visible over the new shot.";
 
 /**
  * The brief pictures an edit makes: those it leaves as they were (the same recordings for the same time) aren't news.
@@ -673,39 +673,26 @@ export function newPictureWarnings(...args: Parameters<typeof comparePictures>) 
   return { brief, moves };
 }
 
-export const BRIEF_PICTURES_NEXT = `Each stretch in briefPictures without a fade shows that picture for under ${BRIEF_PICTURE_SECONDS} s between two others (or at the start or end of the edit), from \`from\` to \`to\` in seconds of the edit. ` +
-  "If it shouldn't play that briefly, run the shot before or after over it, or move the change onto the same cut. " +
-  "An end listed in recordingCuts is a cut in the recording itself, at `source` seconds of it, such as a switch to another window or page, " +
-  "and `changed` is how much of what the clip shows changed there, in percent: to keep it off screen, end or start the clip on that cut, " +
-  "or take the picture from a stretch of the recording that holds.";
+export const BRIEF_PICTURES_NEXT = `A picture visible for under ${BRIEF_PICTURE_SECONDS} s. Times are timeline seconds. recordingCuts gives the source time and the percentage of the visible picture that changed.`;
 
-export const BRIEF_FADE_NEXT = "In briefPictures, `throughFade` means a fade at the end of `before` or the start of `after` reveals the picture beneath. " +
-  "`from` and `to` are the clip edges in timeline seconds. Even at zero gap, check for a fade built into either graphic and a camera move between them. " +
-  "For a direct switch, hold the outgoing picture until the incoming one is visible. Remove clip fades and trim or redraw any built-in fades at the join.";
+export const BRIEF_FADE_NEXT = "A fade on the outgoing or incoming clip reveals the picture beneath. The clip edges can have zero gap even while the underlying image is visible.";
 
 export const briefPicturesNext = (brief: readonly BriefPicture[]) =>
   !brief.some(b => b.throughFade) ? BRIEF_PICTURES_NEXT
     : brief.every(b => b.throughFade) ? BRIEF_FADE_NEXT : `${BRIEF_PICTURES_NEXT} ${BRIEF_FADE_NEXT}`;
 
-/** A picture this short between two others is a flash: its edge goes onto the cut beside it unless the save says `briefPictures: "keep"`. */
+/** Maximum length of a flash to close when asked. */
 export const FLASH_SECONDS = 0.1;
 
-/**
- * Whether a save moves the edges of the pictures it would show for a moment (`flashesOntoCuts`, `edgesOntoRecordingCuts`)
- * or keeps them where the model placed them. The editor said of a picture shown under a second "it should never do that"
- * (2026-11-18), so moving them is the default, as the stock skills ask in words; an editor whose skill wants such a
- * picture gets it with `keep`, and a run that finds a move wrong puts the edge back with it.
- */
-export const BriefPicturesInput = z.enum(["move", "keep"]).optional().describe(
-  `A picture this save would show for a moment between two others: \`move\` (the default) puts its edge on the cut beside it, one of ${FLASH_SECONDS} s or less laid over the edit onto the edit's cut (metCut) and an insert that runs under ${BRIEF_PICTURE_SECONDS} s past a cut in its own recording onto that cut (metRecordingCut); \`keep\` saves every edge where you placed it and lists such pictures in briefPictures. Your skill says which.`);
+export const BriefPicturesInput = z.enum(["keep", "move"]).optional().describe(
+  `Keep picture timing as placed (default). "move" aligns silent overlays across flashes of up to ${FLASH_SECONDS} s to the adjacent cut and trims brief insert edges (under ${BRIEF_PICTURE_SECONDS} s per shot) to cuts in the recording. metCut and metRecordingCut list changes.`);
 export type BriefPicturesChoice = z.infer<typeof BriefPicturesInput>;
 
 /** A flash an edit made that Scarlet closed: `clips` had their edges at `from` and now meet the cut at `to`. */
 export interface MetCut { from: number; to: number; seconds: number; clips: string[]; /** The clips were a silent sliver of a few frames and were taken out. */ removed?: true }
 
 /**
- * The ops that move each flash the edit makes onto the cut beside it, unless the save keeps its edges
- * (`briefPictures: "keep"`). At 0:55 of one pass the screen insert ended two
+ * The ops that move each flash the edit makes onto the cut beside it with `briefPictures: "move"`. At 0:55 of one pass the screen insert ended two
  * frames before the camera cut to the next take, so the camera showed full frame, still looking at the screen, then cut
  * again (2026-11-17); briefPictures reported it and the run left it. The edges that move are those of pictures laid
  * over the edit, when the cut is in the bottom picture and they are silent: the bottom track holds the dialogue's cut
@@ -925,11 +912,7 @@ export function flashesOntoCuts(
   return { ops, met };
 }
 
-/** How to put a moved edge back: saved again without `keep`, it is moved again. */
-const KEEP_EDGES = "If it cut into the wrong moment or looks abrupt, place the edge where you want it and save with briefPictures: \"keep\", which leaves every edge of that save as placed: saved without it, the edge is moved onto the cut again.";
-
-export const MET_CUT_NEXT = `Each stretch in metCut showed a picture for a few frames between two others: Scarlet moved the listed ` +
-  "clips' edges onto the cut beside it, so the shot over it now changes on that cut (one marked `removed` was a silent sliver of a few frames on its own, and was taken out). Check the before/at-cut pictures below and watch a short stretch across the snapped cut (with watch_video or watch, using slow up to 30 for frame-by-frame playback) to confirm the moved cut plays cleanly and makes sense. " + KEEP_EDGES;
+export const MET_CUT_NEXT = "The listed silent clips moved from `from` onto the cut beside it at `to` (timeline seconds). A clip marked `removed` was taken out.";
 
 /** An insert's edge Scarlet moved onto a cut in its recording: it was at `from` and is now at `to`, on `source` seconds of the recording. */
 export interface MetRecordingCut { from: number; to: number; seconds: number; clips: string[]; source: number }
@@ -939,8 +922,8 @@ export interface MetRecordingCut { from: number; to: number; seconds: number; cl
  * screen insert that started on the game's menu and switched to the game 0.45 s later, and others that ended a moment
  * after the recording switched to a search page or scrolled, so the viewer saw a picture for a moment between two
  * others (2026-11-18). briefPictures told the run with the cut's time, and its next pass left five of them: it frames
- * from a few frames and never sees the switch. The editor: "it should never do that". So unless the save keeps its edges
- * (`briefPictures: "keep"`, for an editor whose skill wants such a picture), the edge goes onto the cut, and every picture's edge at
+ * from a few frames and never sees the switch. The editor: "it should never do that". With `briefPictures: "move"`,
+ * the edge goes onto the cut, and every picture's edge at
  * that time goes with it (the camera inset beside the screen, the next insert, the camera's change of framing), so the
  * change of picture is then the recording's own cut. A run of brief pictures at the edge goes with it, as at 1:20 of
  * that pass, where the reply showed, then another window for 0.87 s, then the reply for 0.33 s: the insert ends where
@@ -1069,9 +1052,7 @@ function uncoversJump(before: Timeline, after: Timeline, media: readonly MediaAs
     Math.abs(t - to) < BRIEF_PICTURE_SECONDS - 1e-6 && is(t) && !was(t)));
 }
 
-export const MET_RECORDING_CUT_NEXT = "Each edge in metRecordingCut ran past a cut in its recording by pictures that each played under a second, " +
-  "so the viewer saw them for a moment before the picture changed again: Scarlet moved the listed clips' edges from `from` to `to`, onto the recording's cut " +
-  "at `source` seconds of it, so the picture now changes there. Check the before/at-cut pictures below and watch a short stretch across the snapped cut (with watch_video or watch, using slow up to 30 for frame-by-frame playback) to confirm the moved cut plays cleanly and makes sense. " + KEEP_EDGES;
+export const MET_RECORDING_CUT_NEXT = "The listed clips moved from `from` to `to` (timeline seconds), onto the cut at `source` seconds of the recording.";
 
 /** Graphics that fade out or drop off within this window before a visible cut are reported so they survive until the cut. */
 export const GRAPHIC_CUT_GAP_SECONDS = 1;
@@ -1465,12 +1446,7 @@ export function newGraphicHoldsDuringReturn(
 }
 
 export const GRAPHIC_ENDS_BEFORE_CUT_NEXT =
-  "Each entry in graphicEndsBeforeCut is a graphic or image that fades out or ends right before a visible hard cut (`cutAt` in seconds of the edit) with no smooth camera return beneath it. " +
-  "A graphic should survive at full presence right up to the cut so the cut itself takes it off: set `videoFadeOut: 0` when `fade` is \"clip\" or \"both\", " +
-  "re-render without an exit fade when `fade` is \"graphic\" or \"both\" (pass `fields: { exitDuration: 0 }` on a style template or remove the exit fade in HTML with `basedOn`), " +
-  "and extend the clip to `cutAt` when `gap > 0` (re-rendering longer if needed) unless the editor specifically asked for it to exit early.";
+  "graphicEnd and cutAt are timeline seconds. gap is the interval between them. fade identifies a clip fade, a fade in the graphic, or both.";
 
 export const GRAPHIC_HOLDS_DURING_RETURN_NEXT =
-  "Each entry in graphicHoldsDuringReturn is an overlay graphic or image (`clip`, ending at `graphicEnd`) that either stays frozen at full opacity until its final frame or lingers past the end of the underlying camera's smooth return to full screen (`underClip`, `moveFrom`–`moveTo` s). " +
-  "If another graphic takes over right away, check whether the camera should stay framed for the switch instead of moving back. " +
-  "For a return to camera alone, everything in that layout — the camera return, any backdrop/edge fade or surrounding graphics, and the screenshot/image itself — should exit seamlessly together all at once (never fading out the graphics first and waiting to fade out the image): align `graphicEnd` with `moveTo`. For a sliding panel use matching position keyframes on the whole graphic (see slideExitOption when available). For a fade, match `fields: { exitDuration }` or a static image’s `videoFadeOut` to `moveTo - moveFrom`.";
+  "The overlay holds at full opacity or extends past the camera return. graphicEnd is its end time. moveFrom and moveTo are the underlying camera move in timeline seconds.";

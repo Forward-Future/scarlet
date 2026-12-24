@@ -750,6 +750,8 @@ export function createMediaSession(deps: MediaSessionDeps) {
     const asset = media.get(mediaId);
     // A source with no sound has no levels to read: the engine refuses it, and the join check leaves it out anyway.
     if (!asset?.duration || asset.hasAudio === false || asset.kind === "image" || (dialogueAudioStream(asset) ?? 0) !== 0) return;
+    // The waveform read can use this duration instead of asking for the entire project again.
+    recordingEnds.set(mediaId, Promise.resolve(asset.duration));
     // A second either side, as far as the recording goes: a window can't reach before its start or past its end.
     const covered = (p: Reach) => p.mediaId === mediaId && (p.audioStream ?? 0) === 0 && p.edges && p.start <= Math.max(0, t - 1) && p.end >= Math.min(asset.duration!, t + 1);
     if (pages.some(covered)) return;
@@ -822,7 +824,9 @@ export function createMediaSession(deps: MediaSessionDeps) {
    * check stays out of the pages given to an earlier one, since a page better centred on an edge would change what that
    * check reads there. Ahead, each window is assumed to give a page; one that doesn't is read again when its turn needs it.
    */
-  function measureTimelinesInOrder(steps: ReadonlyArray<{ tl: Timeline; times: number[] }>) {
+  function measureTimelinesInOrder(steps: ReadonlyArray<{ tl: Timeline; times: number[] }>, inventory: Inventory) {
+    // A single save plans and checks every cut against the same project. Re-read on the next save.
+    const media = indexMedia(inventory);
     const points = steps.map(({ tl, times }) => audibleSourcePoints(tl, times));
     /** Pages read ahead whose turn hasn't come. */
     const early = new Set<JoinPage>();
@@ -830,7 +834,7 @@ export function createMediaSession(deps: MediaSessionDeps) {
     const ahead = new Map<string, Promise<JoinPage | undefined>>();
     const visible = () => joinPages().filter(page => !early.has(page));
     const planned = (async () => {
-      const [media] = await Promise.all([mediaIndex(), dropChangedPages(points.flat())]);
+      await dropChangedPages(points.flat());
       const assumed: Reach[] = [];
       for (const wanted of points) {
         const pages = [...joinPages(), ...assumed];
@@ -843,14 +847,13 @@ export function createMediaSession(deps: MediaSessionDeps) {
           assumed.push({ mediaId: window.mediaId, audioStream: 0, start: window.from, end: window.to, edges: true });
         }
       }
-    })().catch(() => {}); // Without the media list nothing is read ahead, and each check measures in its turn.
+    })();
     let turn = 0;
     return {
       async next(): Promise<JoinPage[]> {
         const wanted = points[turn++] ?? [];
         await planned;
         if (!wanted.length) return visible();
-        const media = await mediaIndex();
         const pages = visible();
         const windows = [...new Map(wanted.flatMap(point => {
           const window = windowFor(point, media, pages);
@@ -910,11 +913,11 @@ export function createMediaSession(deps: MediaSessionDeps) {
    * The new clip edges of a save that cut through sound (clipEdgeSound), each measured on its own recording. A
    * recording that can't be measured refuses nothing: the edit goes ahead as asked.
    */
-  async function edgesInSound(before: Timeline | null, next: Timeline) {
-    const { project } = await getProject();
-    const edges = newClipEdges(before, next, project.media);
+  async function edgesInSound(before: Timeline | null, next: Timeline, inventory?: Inventory) {
+    const media = inventory ?? (await getProject()).project.media;
+    const edges = newClipEdges(before, next, media);
     if (!edges.length) return [];
-    await measureAround(edges.map(e => ({ mediaId: e.mediaId, t: e.source })));
+    await measureAround(edges.map(e => ({ mediaId: e.mediaId, t: e.source })), media);
     const pages = joinPages();
     return edges.flatMap(e => {
       const found = e.stream !== undefined && clipEdgeSound(pages, e.mediaId, e.stream, e.source, e.side);

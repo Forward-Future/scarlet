@@ -34,11 +34,6 @@ import type { Ctx } from "../context.js";
 import { fromLinkedComputer } from "../devices/origin.js";
 import { latestAttempt } from "./changes/common.js";
 import { requireWritableTask } from "./taskAttempt.js";
-import { checkSpokenInstructions } from "./instructionCheck.js";
-import type { ReviewProjection } from "./reviewProjection.js";
-import { checkWatchReviews } from "./watchReviewCheck.js";
-import { checkLayouts } from "./layoutCheck.js";
-import { checksAtWork, repairsUnderWay, takeMore } from "./reviewRepair.js";
 import { now } from "../db.js";
 import { badRequest, conflict } from "../errors.js";
 import { clip, logId, since } from "../logText.js";
@@ -283,9 +278,6 @@ export function createTask(
   // What the editor said is read for a standing rule now, beside the request, so a rule reaches Learnings in seconds
   // and whether or not the request finishes.
   if (!input.wordsRead && !task.context.evidenceOnly) startLearningCheck(ctx, task);
-  // A repair that only waits to hear of more gives way to what the editor asks for.
-  if (task.createdBy.type === "human" && isProjectEditTask(task)) for (const repair of ctx.repos.tasks.select(`project_id = ? AND state = 'running' AND host_id IS NULL
-    AND json_extract(json, '$.pendingHandOffs') IS NOT NULL AND json_extract(json, '$.context.reviewRepair') IS NOT NULL`, [task.projectId])) settleHandOffs(ctx, repair);
   return task;
 }
 
@@ -519,7 +511,7 @@ function holdFailingQueue(ctx: Ctx, task: Task) {
   ctx.db.afterCommit(() => ctx.log(`[task] queue_paused project=${logId(task.projectId)} reason=${reason} count=${waiting.length}`));
 }
 
-export function completeTask(ctx: Ctx, task: Task, body: CompleteTaskRequest, deferredSuggestion?: string, prepared?: ReviewProjection): Task {
+export function completeTask(ctx: Ctx, task: Task, body: CompleteTaskRequest, deferredSuggestion?: string): Task {
   if (FINISHED_TASK.has(task.state)) {
     throw conflict("task_finished", `task is already ${task.state}`);
   }
@@ -531,7 +523,7 @@ export function completeTask(ctx: Ctx, task: Task, body: CompleteTaskRequest, de
   const draft = closing?.promptSuggestion ?? deferredSuggestion;
   const promptSuggestion = draft && wantsPromptSuggestion(ctx, task) ? draft : undefined;
   // Keep ownership of the timeline and let the host go. A hand-off may still be waiting for a slot or
-  // saving edits. Finishing now would cancel it and run final review against an incomplete version.
+  // saving edits. Finishing now would cancel it before the requested changes land.
   if (body.state === "done" && isProjectEditTask(task)) {
     const active = openChecks(ctx, task, "hand_off");
     // The host keeps the CLI session: the model that asked for the work hears how it ended there (`settleHandOffs`).
@@ -539,7 +531,7 @@ export function completeTask(ctx: Ctx, task: Task, body: CompleteTaskRequest, de
       : task.session ?? (body.sessionId ? { agent: task.agent, id: body.sessionId } : undefined);
     // One can end, or fail, while the model is busy with the rest. Told not to ask after it, the model hasn't heard.
     const unheard = session ? unheardHandOffs(ctx, task) : [];
-    if (active.length || unheard.length || task.context.reviewRepair?.more || checksAtWork(ctx, task).length) {
+    if (active.length || unheard.length) {
       const pendingHandOffs = { ids: [...unheard, ...active].map(run => run.id), summary: body.summary, promptSuggestion };
       const parked = saveTask(ctx, { ...task, state: "running", hostId: null, pendingHandOffs, session, sessionCarriesOn: !!session || undefined,
         ...(!session && { sessionWorkspaceId: undefined }),
@@ -567,7 +559,6 @@ export function completeTask(ctx: Ctx, task: Task, body: CompleteTaskRequest, de
     const change = ctx.repos.changes.get(id);
     return change?.taskId === task.id && change.projectId === task.projectId ? [change] : [];
   });
-  let instructionChanges: string[] = [];
   // The editor asked for their calls to apply as soon as the pass finished. Do it before a queued follow-up starts on the edit.
   if (body.state === "done" && !task.context.evidenceOnly) {
     const finished = { ...task, state: "done" as const };
@@ -577,8 +568,7 @@ export function completeTask(ctx: Ctx, task: Task, body: CompleteTaskRequest, de
     for (const change of own()) applySettledCuts(ctx, change);
     // Those cuts, and the review they leave, are new changes of this request. They joined its row, which is written again below.
     changeIds = [...new Set([...changeIds, ...(ctx.repos.tasks.get(task.id)?.changeIds ?? [])])];
-    const applied = retireStaleSaves(ctx, task);
-    instructionChanges = applied.filter(c => c.cutReasons?.some(cut => cut.kind === "coaching")).map(c => c.id);
+    retireStaleSaves(ctx, task);
     // A run resumed after a quit may finish without saving another part. Its earlier attempts' pass still applies.
     const attempts = task.resumeRootId && runAttemptIds(task.projectId, task.resumeRootId);
     if (attempts) for (const change of ctx.repos.changes.select(`project_id = ? AND state = 'ready' AND json_extract(json, '$.taskId') IN (${attempts.sql})`,
@@ -704,11 +694,6 @@ export function completeTask(ctx: Ctx, task: Task, body: CompleteTaskRequest, de
   // A rule the editor approved is saved now, or goes back to them, and the skill's next one starts.
   skillEditEnded(ctx, saved);
   if (isLayerCheck(saved)) saveLayers(ctx, saved);
-  if (!saved.context.evidenceOnly) {
-    checkSpokenInstructions(ctx, saved, instructionChanges);
-    checkWatchReviews(ctx, saved, prepared);
-    checkLayouts(ctx, saved);
-  }
   // A follow-up queued behind this task in its thread can start now.
   ctx.bus.taskQueued({ taskId: saved.id, projectId: saved.projectId });
   // A skill's page says how its own request went, and a learning check says nothing.
@@ -736,16 +721,13 @@ export function settleHandOffs(ctx: Ctx, parent: Task): void {
   });
   // A queued run may be waiting for a slot or a reconnect. Its normal recovery and cancellation rules still apply.
   if (children.some(c => c && !FINISHED_TASK.has(c.state))) return;
-  // A request that paused editing itself goes on through the pause, but wouldn't start again until the editor resumes.
-  const hears = children.length > 0 && !!parent.session && !ctx.repos.projects.header(parent.projectId)?.editingPaused;
-  const more = parent.context.reviewRepair?.more;
-  if (!hears && !more && checksAtWork(ctx, parent).length) return;
   for (const child of children) if (child) handOffHeard(ctx, child);
-  if (hears || more) {
-    const queued = saveTask(ctx, { ...takeMore(ctx, recordWorkThrough(parent, now())), state: "queued", hostId: null, pendingHandOffs: undefined,
-      endedHandOffs: children.length ? pending.ids : undefined, summary: pending.summary ?? parent.summary });
-    if (children.length) ctx.log(`[hand-off] ${parent.id} carries on: ${children.map((c, i) => `${c?.id ?? pending.ids[i]} ${c?.state ?? "gone"}`).join(", ")}`);
-    if (more) ctx.log(`[repair] ${parent.id} carries on with ${more.length} more found while it worked`);
+  // A request that paused editing itself goes on through the pause, but wouldn't start again until the editor resumes.
+  // Older releases could wait for a review with no delegated work to resume.
+  if (children.length && parent.session && !ctx.repos.projects.header(parent.projectId)?.editingPaused) {
+    const queued = saveTask(ctx, { ...recordWorkThrough(parent, now()), state: "queued", hostId: null, pendingHandOffs: undefined,
+      endedHandOffs: pending.ids, summary: pending.summary ?? parent.summary });
+    ctx.log(`[hand-off] ${parent.id} carries on: ${children.map((c, i) => `${c?.id ?? pending.ids[i]} ${c?.state ?? "gone"}`).join(", ")}`);
     ctx.bus.taskQueued({ taskId: queued.id, projectId: queued.projectId });
     return;
   }
@@ -766,19 +748,14 @@ export function handOffHeard(ctx: Ctx, run: Task): void {
   if (!run.resultHeard) saveTask(ctx, { ...run, resultHeard: true });
 }
 
-/** The run that waits for this work goes on: the request that handed it off, or the repair beside a check. */
 function finishHandOffParent(ctx: Ctx, task: Task) {
-  if (!task.context.checksTaskId) return;
-  if (!isHandOff(task)) {
-    for (const repair of repairsUnderWay(ctx, { id: task.context.checksTaskId, projectId: task.projectId })) settleHandOffs(ctx, repair);
-    return;
-  }
+  if (!isHandOff(task) || !task.context.checksTaskId) return;
   const parent = ctx.repos.tasks.get(task.context.checksTaskId);
   if (parent?.projectId === task.projectId) settleHandOffs(ctx, parent);
 }
 
 /** The side checks of one kind a request started that haven't finished. */
-function openChecks(ctx: Ctx, task: Task, kind: "learning_check" | "area_check" | "listen_check" | "image_generate" | "layer_check" | "hand_off"): Task[] {
+function openChecks(ctx: Ctx, task: Task, kind: "learning_check" | "area_check" | "watch_review_check" | "listen_check" | "image_generate" | "layer_check" | "hand_off"): Task[] {
   // A hand-off's saves ask for looks at frames as a request's do, and learn_from_video can spawn listen/watch checks.
   if (!editsDialogue(task.kind) && !isHandOff(task) && task.kind !== "learn_from_video") return [];
   return ctx.repos.tasks.select("project_id = ? AND kind = ? AND json_extract(json, '$.context.checksTaskId') = ?", [task.projectId, kind, task.id])
@@ -795,6 +772,7 @@ export function dropWaitingLooks(ctx: Ctx, task: Task, opts: { keepHandOffs?: bo
   // What a listen hears or image_generate produces serves only the run that asked, so one under way stops as well. A hand-off works for the
   // run that handed it the work, which is over.
   for (const check of openChecks(ctx, task, "listen_check")) cancelTask(ctx, check);
+  for (const check of openChecks(ctx, task, "watch_review_check")) cancelTask(ctx, check);
   for (const check of openChecks(ctx, task, "image_generate")) cancelTask(ctx, check);
   if (!opts.keepHandOffs) dropHandOffs(ctx, task);
   for (const check of openChecks(ctx, task, "layer_check")) cancelTask(ctx, check);
@@ -820,7 +798,7 @@ export function moveHandOffs(ctx: Ctx, from: Task, to: Task): void {
  */
 export function dropOrphanedChecks(ctx: Ctx): void {
   const orphans = ctx.db.prepare(`SELECT q.id FROM tasks q LEFT JOIN tasks asker ON asker.id = json_extract(q.json, '$.context.checksTaskId')
-    WHERE q.state = 'queued' AND q.kind IN ('area_check', 'listen_check', 'image_generate', 'hand_off')
+    WHERE q.state = 'queued' AND q.kind IN ('area_check', 'listen_check', 'watch_review_check', 'instruction_check', 'layout_check', 'image_generate', 'hand_off')
     AND (asker.id IS NULL OR asker.state IN ('done', 'failed', 'cancelled'))`).all() as Array<{ id: string }>;
   for (const { id } of orphans) {
     const check = ctx.repos.tasks.get(id);
@@ -850,6 +828,7 @@ export function cancelTask(ctx: Ctx, task: Task, opts: { withdrawn?: boolean } =
   // put back in line by a pause, where the attempt that resumes it asks again.
   for (const check of openChecks(ctx, task, "area_check")) cancelTask(ctx, check);
   for (const check of openChecks(ctx, task, "listen_check")) cancelTask(ctx, check);
+  for (const check of openChecks(ctx, task, "watch_review_check")) cancelTask(ctx, check);
   for (const check of openChecks(ctx, task, "image_generate")) cancelTask(ctx, check);
   for (const check of openChecks(ctx, task, "hand_off")) cancelTask(ctx, check);
   for (const check of openChecks(ctx, task, "layer_check")) cancelTask(ctx, check);

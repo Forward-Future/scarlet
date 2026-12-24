@@ -319,3 +319,9 @@ it("doesn't count a cut as inspected while the comparison that plays its join is
   expect(JSON.parse(said.at(-1)!)).toMatchObject({ complete: false });
   expect(await savedAsInspected()).toBe(false);
 });
+
+it("notes when a hearing session skips audio with includeAudio false", async ({ onTestFinished }) => {
+  const { call } = await hearingSession(onTestFinished, { moved: false, sound: neverReady(onTestFinished) });
+  const footer = texts(await call("dialogue_review_inspect", { index: 3, includeAudio: false })).at(-1);
+  expect(footer).toMatchObject({ complete: true, audioSkipped: expect.stringContaining("includeAudio was false") });
+});

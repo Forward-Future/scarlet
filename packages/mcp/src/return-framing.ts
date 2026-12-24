@@ -342,5 +342,4 @@ export function newReturnFramings(
 }
 
 export const RETURN_FRAMING_NEXT =
-  `Each item in returnFraming has either the opening shot (\`opening: true\`) or a full-screen overlay (\`overlay\`) ending at \`from\` onto \`shows\`, which then changes framing (\`framingCut\` or smooth \`zoomMove\`) or hits a jump cut (\`jumpCut\`) \`seconds\` later at \`to\`. ` +
-  "Check whether the shift is intentional. Keep a smooth move that makes room as a graphic enters, including at 0:00. For an unwanted jump, land already in the target framing, hold the shot through the next beat, or extend the overlay onto the cut.";
+  "The opening or end of an overlay reveals a shot at `from`. Its framing changes (framingCut or zoomMove) or its footage jumps (jumpCut) at `to`, in timeline seconds.";

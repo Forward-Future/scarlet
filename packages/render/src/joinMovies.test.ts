@@ -67,8 +67,8 @@ it.each([[false, "stco"], [true, "co64"]])("joins an export of many sections fro
   await expect(joinMovies(files, audio, here)).rejects.toThrow("without FFmpeg");
   await assembleSegments(files, there, { deliveryFps: fps, completedAudio: audio });
   const before = spawnStats.ffmpeg;
-  if (wide) await joinMovies(files, audio, here, { large: true, wide });
-  else await assembleSegments(files, here, { deliveryFps: fps, completedAudio: audio, joinHere: "export" });
+  if (wide) await joinMovies(files, audio, here, { large: true, wide, checkAvc: true });
+  else await assembleSegments(files, here, { deliveryFps: fps, completedAudio: audio, joinHere: "export", checkAvc: true });
   expect(spawnStats.ffmpeg).toBe(before);
   expect(await described(here)).toEqual(await described(there));
   expect(await packets(here)).toEqual(await packets(there));
@@ -152,7 +152,7 @@ it("leaves what it can't join to FFmpeg", async () => {
   const recording = path.join(dir, "recording.mp4");
   await ffmpeg("-i", small.files[0]!, "-i", small.audio.file, "-map", "0:v", "-map", "1:a", "-c", "copy", recording);
   const before = spawnStats.ffmpeg;
-  await assembleSegments([recording, small.files[1]!], output, { completedAudio: small.audio, joinHere: true });
+  await assembleSegments([recording, small.files[1]!], output, { completedAudio: small.audio, joinHere: "export", checkAvc: true });
   expect(spawnStats.ffmpeg).toBe(before + 1);
   expect((await packets(output)).filter(packet => packet.stream_index === 0)).toHaveLength(60);
 }, 120_000);

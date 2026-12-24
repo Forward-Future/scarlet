@@ -25,6 +25,7 @@
         "resizable": true,
         "theme": "Dark",
         "backgroundColor": "#101010",
+        "backgroundThrottling": "throttle",
         "visible": true,
         "dragDropEnabled": true,
         "titleBarStyle": "Overlay",

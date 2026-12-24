@@ -6,21 +6,8 @@ category: Story and pacing
 
 # Hook
 
-A hook, or cold open, puts a moment from later in the video at the very start, so the viewer knows within seconds why to keep watching. Which moment opens the video is the editor's call. Suggest the strongest one and let them decide.
+Propose one cold open for the editor’s approval. Use their chosen moment or the strongest one from later in the video. A surprising result, a reaction, a question or the instant something breaks can promise what’s coming without giving the payoff away.
 
-## What makes a good one
+Aim for one line or a few seconds of action that work without setup. Begin on the first telling word or frame. Include any picture the moment needs and end on a complete line, reaction or unresolved beat.
 
-- It works with no setup. A viewer who has seen nothing yet understands it, or is curious about exactly the part they don't understand.
-- It promises something the video delivers, without giving the payoff away: a surprising result, a strong claim, a reaction, a question, the moment something works or breaks.
-- It is short, usually a single line or a few seconds of action. It starts on the first word or frame of the moment and ends on a button: the end of a sentence, a reaction, a beat that leaves the question open.
-- When the moment needs the picture to land, such as a result appearing on screen, the picture is there in the hook too.
-
-## Suggesting it
-
-Make one suggestion: the moment copied to the very start of the edit, followed by the video as it was. Save it as a suggestion with a `check` on its edit, so it waits for them to play it and keep it. Its one sentence says what the moment is and why it pulls the viewer in. When another moment came close, name it in a few words in the suggestion's reason, so the editor can send it back for that one instead.
-
-When the editor names the moment, make that one. When they send a suggestion back, make the one they ask for, or the next strongest.
-
-Leave the moment in its place later in the video as well, unless the editor asks to move it. The viewer recognizes it when they get there. Add no title, music or effect to the hook unless asked.
-
-`timeline_transcript`, `transcript_search`, `frame_contact_sheet`, `timeline_propose` and `timeline_join_audit` cover what this needs.
+The suggestion copies the moment to the front and leaves the rest of the video intact, including the original occurrence. Say why it draws the viewer in and mention a close alternative if there is one. A revision can use the editor’s choice or the next strongest moment. No added title, music or effect unless requested.

@@ -160,12 +160,12 @@ describe.skipIf(!hasChrome())("graphics", () => {
     expect(placed.isError, textOf(placed)).toBeFalsy();
 
     const stretched = await call("timeline_propose", { intent: "requested", description: "Stretch Daniel lower third",
-      reason: "Test refusing graphic time-stretch.", ops: [
+      reason: "Keep the requested graphic speed and report its effect.", ops: [
       { op: "addTrack", track: { id: "v10", kind: "video", name: "Graphics", clips: [] } },
-      { op: "addClip", trackId: "v10", clip: { id: "lt_bad", kind: "media", mediaId: result.mediaId, sourceIn: 0, sourceOut: 1, timelineIn: 2, speed: 0.7 } },
+      { op: "addClip", trackId: "v10", clip: { id: "lt_slow", kind: "media", mediaId: result.mediaId, sourceIn: 0, sourceOut: 1, timelineIn: 2, speed: 0.7 } },
     ] });
-    expect(stretched.isError).toBe(true);
-    expect(textOf(stretched)).toContain("rendered graphic");
+    expect(stretched.isError, textOf(stretched)).toBeFalsy();
+    expect(stretched.content).toContainEqual({ type: "text", text: expect.stringContaining("speed 0.7× on a rendered graphic") });
 
     const lowFps = await call("graphic_render", { html: PAGE.replace("{{Name}}", "Smooth"), duration: 0.5, fps: 2, name: "Stepped" });
     expect(lowFps.isError, textOf(lowFps)).toBeFalsy();
@@ -390,6 +390,12 @@ describe.skipIf(!hasChrome())("graphics", () => {
     const soft = await call("graphic_render", { ...request, fields });
     expect(soft.isError, textOf(soft)).toBeFalsy();
     expect(JSON.parse(textOf(soft)).problems).toContainEqual(expect.stringMatching(/60×30 source pixels in view for 240×120 video pixels, so it looks blurred there\..*web_capture/));
+    const original = JSON.parse(textOf(soft));
+    expect(original.mediaId).toMatch(/^med_/);
+    const reused = await call("graphic_render", { ...request, fields, checkTimes: [0] });
+    expect(JSON.parse(textOf(reused))).toMatchObject({
+      mediaId: original.mediaId, reused: true, problems: original.problems, checks: [{ time: 0 }],
+    });
 
     const good = await call("graphic_render", { ...request, fields: { ...fields, size: 640 } });
     expect(good.isError, textOf(good)).toBeFalsy();
@@ -425,6 +431,7 @@ describe.skipIf(!hasChrome())("graphics", () => {
     expect(result.isError, textOf(result)).toBeFalsy();
     const { problems } = JSON.parse(textOf(result));
     expect(problems.filter((p: string) => p.includes("source pixels in view"))).toEqual([expect.stringContaining("80×53 source pixels in view for 240×160 video pixels")]);
+    expect(textOf(result)).not.toContain("logo.png has");
   });
 
   it("checks an uploaded picture whose name a web address spells another way", async () => {
@@ -467,10 +474,12 @@ describe.skipIf(!hasChrome())("graphics", () => {
       <img src="866.png" style="position:absolute;inset:0;width:320px;height:180px;opacity:0.1">
     </body>`);
     const call = await session({ ...agentCapabilities("claude"), files: true }, undefined, work);
+    const before = workspace.ctx.repos.projects.listMedia(projectId).length;
     const blurry = await call("graphic_render", { path: "blurry.html", width: 320, height: 180, duration: 0.4, fps: 2 });
     expect(blurry.isError, textOf(blurry)).toBeFalsy();
     expect(textOf(blurry)).toContain("866.png has 60×30 source pixels in view for 240×120 video pixels, so it looks blurred there.");
     expect(textOf(blurry)).toContain("media_frame");
+    expect(workspace.ctx.repos.projects.listMedia(projectId)).toHaveLength(before + 1);
 
     const good = await call("graphic_render", { path: "good.html", width: 320, height: 180, duration: 0.4, fps: 2 });
     expect(good.isError, textOf(good)).toBeFalsy();
@@ -763,7 +772,7 @@ describe.skipIf(!hasChrome())("graphics", () => {
     expect(await draw()).toEqual({ ...second, reused: true });
   });
 
-  it("reports how a graphic sits on the footage, and refuses only a highlight that can't be seen", async () => {
+  it("reports layout, faint highlights and animation without visible motion, and saves the graphic", async () => {
     const work = await mkdtemp(join(dir, "legibility-"));
     const darkShot = join(work, "dark-article.png");
     await runCapture(resolveFfmpeg(), ["-v", "error", "-y", "-f", "lavfi", "-i", "color=c=0x181818:s=320x180:d=1", "-frames:v", "1", darkShot]);
@@ -809,9 +818,11 @@ describe.skipIf(!hasChrome())("graphics", () => {
     </body></html>`);
     const before = workspace.ctx.repos.projects.listMedia(projectId).length;
     const invisibleHl = await call("graphic_render", { path: "multiply-dark.html", width: 320, height: 180, duration: 0.4, fps: 5 });
-    expect(invisibleHl.isError, textOf(invisibleHl)).toBe(true);
-    expect(textOf(invisibleHl)).toContain("multiply/darken blending over a dark surface");
-    expect(workspace.ctx.repos.projects.listMedia(projectId)).toHaveLength(before);
+    expect(invisibleHl.isError, textOf(invisibleHl)).toBeFalsy();
+    expect(textOf(invisibleHl)).toMatch(/multiply blend, background brightness \d+\/255/);
+    expect(workspace.ctx.repos.projects.listMedia(projectId)).toHaveLength(before + 1);
+    const again = await call("graphic_render", { path: "multiply-dark.html", width: 320, height: 180, duration: 0.4, fps: 5 });
+    expect(JSON.parse(textOf(again))).toMatchObject({ reused: true, problems: JSON.parse(textOf(invisibleHl)).problems });
 
     // Styled plain text-only floating cards are saved, with what Scarlet noticed in problems.
     const plainQuoteBox = await call("graphic_render", {
@@ -910,7 +921,7 @@ describe.skipIf(!hasChrome())("graphics", () => {
     expect(flatDark.isError, textOf(flatDark)).toBeFalsy();
     expect(JSON.parse(textOf(flatDark)).problems).toEqual(expect.arrayContaining([expect.stringContaining("no edge, shadow, blur or fade")]));
 
-    // Custom graphic with a broken scarletSeek hook whose frames render identically is rejected.
+    // A hook that draws identical frames can be deliberate. A script exception still fails the draw.
     const deadAnim = await call("graphic_render", {
       html: `<!doctype html><html><head><style>
         body{margin:0;width:320px;height:180px;background:transparent}
@@ -923,8 +934,10 @@ describe.skipIf(!hasChrome())("graphics", () => {
       duration: 0.6,
       fps: 5,
     });
-    expect(deadAnim.isError, textOf(deadAnim)).toBe(true);
-    expect(textOf(deadAnim)).toContain("graphic_static_animation");
+    expect(deadAnim.isError, textOf(deadAnim)).toBeFalsy();
+    expect(JSON.parse(textOf(deadAnim))).toMatchObject({
+      mediaId: expect.stringMatching(/^med_/), problems: expect.arrayContaining([expect.stringContaining("Every rendered frame was identical over 0.6 s")]),
+    });
 
     // Crafted custom graphic with inline SVG sparklines, 1px rim, soft shadow, edge scrim, and working animation passes!
     const crafted = await call("graphic_render", {

@@ -12,10 +12,6 @@ import { getTranscriptionProvider, presetLabel } from "../transcribe/index.js";
 import { errorMessage } from "../util.js";
 import { latestTranscription, startTranscription, transcribeForDialogue } from "./transcription.js";
 import { transcriptionInterruption } from "./transcriptionWork.js";
-import { checkSpokenInstructions } from "./instructionCheck.js";
-import type { ReviewProjection } from "./reviewProjection.js";
-import { checkWatchReviews } from "./watchReviewCheck.js";
-import { checkLayouts } from "./layoutCheck.js";
 import { saveLayers } from "./layerCheck.js";
 import { recoverOrphanedLearnings, skillEditEnded, startLearningCheck } from "./learnings.js";
 import { runAttempts, runRoot } from "./runAttempts.js";
@@ -191,9 +187,6 @@ function reconcileTask(ctx: Ctx, task: Task, unstarted: boolean, quit: boolean, 
     }
   }
   // After a quit the request is read again. A check that lost its worker with Scarlet open could go on losing it.
-  if (saved.kind === "instruction_check") checkSpokenInstructions(ctx, saved);
-  if (saved.kind === "watch_review_check") checkWatchReviews(ctx, saved);
-  if (saved.kind === "layout_check") checkLayouts(ctx, saved);
   if (!quit && isLayerCheck(saved)) saveLayers(ctx, saved);
   // A rule the editor approved was being saved by this run. An attempt that carries on is still saving it, so the
   // rule stays with that attempt and the skill's next rule waits for it: a skill's edits run one at a time.
@@ -215,7 +208,7 @@ function keepSession(ctx: Ctx, task: Task, sessionId?: string): Task {
  * carries on by itself in its CLI session after a wait, so the editor isn't left to notice and ask again. One whose
  * conversation can hold no more sound and video, or was refused partway, carries on in a new one.
  */
-export function finishRun(ctx: Ctx, task: Task, body: CompleteTaskRequest, prepared?: ReviewProjection): Task {
+export function finishRun(ctx: Ctx, task: Task, body: CompleteTaskRequest): Task {
   if (task.pendingHandOffs) return task;
   task = keepSession(ctx, task, body.sessionId);
   const notice = agyDropped(task, body);
@@ -227,7 +220,7 @@ export function finishRun(ctx: Ctx, task: Task, body: CompleteTaskRequest, prepa
     && (!!notice || DROPPED_REASONS.has(taskFailureReason({ kind: task.kind, error: body.error }))))
     || stalled || afresh;
   const autoRetryable = AUTO_RETRY_DROP_KINDS.has(task.kind) || handOffParentActive(ctx, task);
-  if (!dropped || !autoRetryable || FINISHED_TASK.has(task.state)) return completeTask(ctx, task, body, undefined, prepared);
+  if (!dropped || !autoRetryable || FINISHED_TASK.has(task.state)) return completeTask(ctx, task, body);
   // The tries made by itself since the editor last started the run: their own Retry or Resume gets the waits afresh.
   const drops = task.reconnects ?? 0;
   const wait = CONNECTION_RETRY_MS[drops];

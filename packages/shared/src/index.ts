@@ -37,6 +37,7 @@ export {
 } from "./clientTransport.js";
 export * from "./client.js";
 export * from "./inspection.js";
+export * from "./shortPieces.js";
 export * from "./showArea.js";
 export * from "./editingTools.js";
 export * from "./threads.js";

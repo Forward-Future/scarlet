@@ -142,7 +142,7 @@ beforeEach(() => {
                 mime: "application/pdf",
               }],
             },
-            // Tiny icon — must be filtered out!
+            // Small pictures still have a use when the editor wants an icon.
             {
               index: 3,
               title: "File:Tiny_icon.png",
@@ -232,8 +232,9 @@ describe("web image search and download routes", () => {
     expect(body.results.map(r => [r.index, r.source, r.title, r.license])).toEqual([
       [1, "wikipedia", "Bernhard Riemann", "Public domain"],
       [2, "wikipedia", "Riemann zeta function", "CC BY-SA 4.0"],
-      [3, "commons", "Riemann manuscript 1859", "Public domain"],
-      [4, "commons", "Math society mark", "CC0"],
+      [3, "commons", "Tiny icon", undefined],
+      [4, "commons", "Riemann manuscript 1859", "Public domain"],
+      [5, "commons", "Math society mark", "CC0"],
     ]);
     expect(body.results[0]).toMatchObject({
       imageUrl: "https://upload.wikimedia.org/wikipedia/commons/8/82/Georg_Friedrich_Bernhard_Riemann.jpeg",
@@ -243,9 +244,11 @@ describe("web image search and download routes", () => {
       thumbnail: { mimeType: "image/jpeg", data: TINY_JPEG.toString("base64") },
     });
     expect(body.results[1]).toMatchObject({ artist: "Plotter", attributionRequired: true });
-    expect(body.results[2]).toMatchObject({ description: "Original 1859 manuscript & notes" });
+    expect(body.results[2]).toMatchObject({ sizeWarning: expect.stringContaining("48×48") });
+    expect(body.results[3]).toMatchObject({ description: "Original 1859 manuscript & notes" });
     // SVG result gets its raster PNG preview thumbnail cleanly.
-    expect(body.results[3]).toMatchObject({
+    expect(body.results[4]).not.toHaveProperty("sizeWarning");
+    expect(body.results[4]).toMatchObject({
       mimeType: "image/svg+xml",
       thumbnail: { mimeType: "image/png", data: TINY_PNG.toString("base64") },
     });
@@ -260,8 +263,21 @@ describe("web image search and download routes", () => {
     const res = await api("POST", `/projects/${project.id}/web-images/search`, { query: "Bernhard Riemann", thumbnails: false });
     expect(res.status).toBe(200);
     const body = await res.json() as { results: Array<Record<string, unknown>> };
-    expect(body.results.length).toBe(3);
+    expect(body).toHaveProperty("unavailable", ["wikipedia"]);
+    expect(body.results.length).toBe(4);
     expect(body.results.every(r => r.source === "commons" && r.thumbnail === undefined)).toBe(true);
+  });
+
+  it("distinguishes a search provider's error response from a successful search without matches", async () => {
+    const search = () => api("POST", `/projects/${project.id}/web-images/search`, { query: "icon" });
+    fetchImpl = async url => jsonRes(url, { error: { code: "maxlag" } });
+    expect((await search()).status).toBe(502);
+    fetchImpl = async url => jsonRes(url, {});
+    expect((await search()).status).toBe(502);
+    fetchImpl = async url => jsonRes(url, { batchcomplete: true });
+    expect(await (await search()).json()).toEqual({ query: "icon", results: [] });
+    fetchImpl = async url => jsonRes(url, { query: { pages: [] } });
+    expect(await (await search()).json()).toEqual({ query: "icon", results: [] });
   });
 
   it("downloads verified public images and rejects HTML pages", async () => {

@@ -1,6 +1,6 @@
 # Scarlet editing workflows
 
-Every project uses the same library. A skill command pins its guide to the task. The default dialogue workflow is `/dialogue-pass`. Scarlet records a built-in dialogue shortcut as an editing operation. The agent can consult any enabled guide and choose tools based on the request and footage.
+Every project uses the same library. A skill describes the result an editor wants, with preferences and examples that guide judgment. A skill command pins its guide to the task. The model chooses how to work from the request and footage. The order guides appear in the prompt sets no order for the work.
 
 | Stage | Workflow | Use it when |
 |---|---|---|
@@ -28,14 +28,14 @@ Every project uses the same library. A skill command pins its guide to the task.
 | Picture and graphics | [Punch-ins on a talking head](punch-in/SKILL.md) | Cut between the wide framing and a tighter one across jump cuts and on lines that deserve weight, with the face placed from where it actually is. |
 | Picture and graphics | [Add captions](add-captions/SKILL.md) | Caption retained speech in short, readable lines. |
 | Picture and graphics | [Motion graphics](motion-graphics/SKILL.md) | Full-screen animated explainers, split-screen graphics beside the speaker, floating props beside a shifted camera, and overlays on A-cam that move in sync with speech and read well on the footage, cohesive with the project's style. |
-| Picture and graphics | [B-roll and graphics](b-roll/SKILL.md) | Plan B-roll and motion graphics across full beats and analogies as ranged To dos first, then build simple, constantly moving visuals mixing split-screens beside the speaker, camera side-shifts with floating cards or props, overlays, and full-screen cutaways only for the ones you ask for. |
+| Picture and graphics | [B-roll and graphics](b-roll/SKILL.md) | Suggest useful cutaways across complete thoughts as ranged To dos, or make the visuals an editor or their style requests directly. |
 | Picture and graphics | [Find cited sources](find-sources/SKILL.md) | Opt-in pass that finds and places the actual posts, tweets, articles, papers, or charts behind specific claims the speaker cites — using supplied links first without searching, only searching the live web for unlinked attributed claims, and verifying each source before placing it. |
 | Picture and graphics | [Color and light](color-match/SKILL.md) | Grade footage, fix casts or exposure, match shots and references, work with Log, or give a scene the editor’s look. |
 | Picture and graphics | [Transitions](transitions/SKILL.md) | Use a dissolve, dip or push only where something changes, such as time, place or chapter, and keep the style consistent. |
 | Examples | [Brian’s edit style](brian-edit-style/SKILL.md) | Example end-to-end style for reaction and story videos: a fast teaser, a hard trim that keeps clips and reactions, camera sizes that change on cuts, footage and posts shown big, the speaker live in the corner of every clip, and a light music bed. Installed switched off: an example style to read or copy. |
-| Examples | [Matt’s talking-head edit](matt-talking-head/SKILL.md) | Example end-to-end talking-head workflow chaining the dialogue pass, automatic sponsor segue placement, audio cleanup and leveling, screen framing, direct B-roll, cited-source lookup, and active-style motion graphics, split edits, camera punch-ins, stepped wipe transitions, and color matching. Installed switched off: an example style to read or copy. |
+| Examples | [Matt’s talking-head edit](matt-talking-head/SKILL.md) | Matt’s tight dialogue, recorded notes, clear sound, framed demos, finished B-roll, original sources, graphics and stepped wipe on the return from a sponsor. Installed switched off to read or copy. |
 
-The built-in `/tighten-pauses-here` command limits the request to local pauses. The dialogue guide sets the defaults for what to cut, what to review and how much space to leave around speech. It uses straight cuts. Editors can request audio smoothing separately. Project context, permissions and scope belong to Scarlet. [Skill and tool ownership](../docs/skills-and-tools.md)
+The built-in `/dialogue-pass` command requests a first dialogue cut. The built-in `/tighten-pauses-here` command limits the request to local pauses. The dialogue guide sets defaults for what to cut and how much space to leave around speech. It uses straight cuts. Editors can request audio smoothing separately. Project context, permissions and scope belong to Scarlet. [Skill and tool ownership](../docs/skills-and-tools.md)
 
 Scarlet includes workflows adapted from Alex’s editing skills. [Upstream snapshot](https://github.com/Forward-Future/alexs-davinci-editing-skills/tree/984c321a45debcd7c207953dc3169d6992d14b15/skills) · [MIT license](../apps/desktop/src-tauri/licenses/alex-editing-skills.txt)
 

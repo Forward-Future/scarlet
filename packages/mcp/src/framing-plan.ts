@@ -1,5 +1,5 @@
 /**
- * Shared framing schema, planning helper, and empty-side-shift guard used by
+ * Shared framing schema, planning helper, and side-shift measurements used by
  * `timeline_framing`, `timeline_propose`, and `graphic_render` (in-memory preview).
  */
 import { z } from "zod/v3";
@@ -34,9 +34,9 @@ export const FramingEntrySchema = z.object({
   show: percentBox.describe("[left, top, right, bottom] in percent of the source. The frame fits this area tightly. Include the surroundings you want visible. Under a camera inset, give only what has to stay clear of it, such as a page's text column for the height you want seen: the frame puts that beside or above the inset, wide enough to keep the lines above and below it clear too. For a specific crop, give the entire viewport in the target aspect ratio and omit align: it is used as given, with the inset over it."),
   within: percentBox.optional().describe("The area the frame may show, in the same units"),
   region: percentBox.optional().describe("Optional canvas region [left, top, right, bottom] in percent of the video this picture fills (e.g. [66.7, 0, 100, 100] for a right 1/3 column or [0, 0, 66.7, 100] for a left 2/3 panel). Whole video [0, 0, 100, 100] when omitted."),
-  align: z.enum(ALIGNMENTS).optional().describe("Place `show` in the left or right half, or center it (default). Side alignment can increase the zoom and crop the bottom of `show` to fill the frame. Compare the graphic’s solid pixels against the framed subject with graphic_render keepClear."),
-  over: z.number().finite().min(0).max(30).optional().describe("Seconds to move from the current framing. At the video opening, give a positive duration to move from the existing first frame. At 0:00 the default is 0.75 for left or right alignment and 0 otherwise. Elsewhere it is 1. Zero cuts straight to the frame. Your skill says which."),
-  ease: FramingEaseSchema.optional().describe("How the move speeds up and settles: easeInOut, easeOut, easeIn, linear, expoOut (snappy), expoIn, expoInOut, cubicOut, cubicIn, cubicInOut, or cubic-bezier [x1, y1, x2, y2]. easeInOut when omitted; your skill says which"),
+  align: z.enum(ALIGNMENTS).optional().describe("Place `show` in the left or right half, or center it (default). Side alignment can increase the zoom and crop the bottom of `show` to fill the frame."),
+  over: z.number().finite().min(0).max(30).optional().describe("Seconds to move from the current framing. At the video opening, give a positive duration to move from the existing first frame. At 0:00 the default is 0.75 for left or right alignment and 0 otherwise. Elsewhere it is 1. Zero cuts straight to the frame."),
+  ease: FramingEaseSchema.optional().describe("How the move speeds up and settles: easeInOut, easeOut, easeIn, linear, expoOut (snappy), expoIn, expoInOut, cubicOut, cubicIn, cubicInOut, or cubic-bezier [x1, y1, x2, y2]. easeInOut when omitted"),
   inset: z.enum([...CORNERS, "clear"]).optional().describe("To hold one corner across cuts, name it once with `over: 0` at the start of the stretch. This replaces earlier position moves through `to` and leaves clips with animated size, crop, rotation or mask alone. Use `clear` to choose a corner clear of this frame's text."),
 });
 
@@ -45,6 +45,7 @@ export type FramingEntryInput = z.infer<typeof FramingEntrySchema>;
 export const FramingSpecSchema = z.object({
   mediaId: z.string().describe("The recording whose picture to frame"),
   trackId: z.string().optional().describe("Only its clips on this track"),
+  snapToCuts: z.boolean().optional().describe("Align framing times and to with nearby clip or cover cuts (within 1.5 frames or 0.05 s, whichever is greater). Omit to use the supplied times."),
   framings: z.array(FramingEntrySchema).min(1).max(300).describe("In time order"),
   to: z.number().finite().positive().optional().describe("Timeline seconds where the last frame stops holding. Defaults to the end of the recording's last clip."),
 });
@@ -62,12 +63,7 @@ export function framingsThatHold<Spec extends FramingSpecInput>(spec: Spec, fps:
     leftOut: `framings[${i}] starts at ${last.at} s, where to ends the stretch, so it was left out: the picture goes back to how it was framed before.` };
 }
 
-/**
- * How long (seconds) nothing may sit beside the speaker inside a side-shifted (`align: "left" | "right"`) camera hold
- * before a save says so and asks for `withoutVisual`. Brief breaths between back-to-back graphics pass; a shift
- * saved ahead of its graphic, or held past it, comes back with where it is empty. Whether an off-center framing
- * over empty space is wanted is the skill's and the editor's to say, so the model answers with `withoutVisual`.
- */
+/** Minimum gap in seconds to mention between visuals beside a side-shifted camera. */
 export const MAX_EMPTY_SIDE_SHIFT_GAP = 2.0;
 
 export interface EmptySideShift {
@@ -169,19 +165,11 @@ export function findEmptySideShifts(
   return issues;
 }
 
-export function emptySideShiftError(issues: readonly EmptySideShift[], tool: "timeline_framing" | "timeline_propose"): string {
+export function emptySideShiftNote(mediaId: string, issues: readonly EmptySideShift[]): string {
   const stretches = issues.slice(0, 6).map(issue =>
     `${issue.from.toFixed(2)}–${issue.to.toFixed(2)} s (framings[${issue.index}] align "${issue.align}")`).join(", ");
   const extra = issues.length > 6 ? `, and ${issues.length - 6} more` : "";
-  const meant = `Where an off-center framing over empty space is what you mean (your skill or the editor's words say when), pass withoutVisual: true.`;
-  if (tool === "timeline_propose") {
-    return `Nothing sits beside the speaker at ${stretches}${extra}, so this side-shift would hold the camera off-center over empty space. ` +
-      `A shift made for a graphic is saved with it: include a stretch once its graphic is placed in this save or already on the timeline. ${meant}`;
-  }
-  return `Nothing sits beside the speaker on the timeline at ${stretches}${extra}. ` +
-    `A shift made for a graphic is saved with it: pass this framing to graphic_render to preview the graphic over the shifted camera without changing the video, ` +
-    `and as \`framing\` to timeline_propose when placing the graphic, so the move and the graphic are one edit and rejecting the graphic undoes its zoom. ` +
-    `timeline_framing with preview: true inspects a framing alone. ${meant}`;
+  return `No other visual beside ${mediaId} at ${stretches}${extra}.`;
 }
 
 export interface PlanFramingDeps {
@@ -230,7 +218,7 @@ export async function computeFramingPlan(
       inset: corners[i],
       ...(lines[i] && { lines: lines[i] }),
     })),
-    { mediaId, trackId, to },
+    { mediaId, trackId, to, snapToCuts: spec.snapToCuts },
   );
   let plan = place();
   if (framings.some(f => !f.within)) {
@@ -251,7 +239,10 @@ export async function computeFramingPlan(
   // read, the same framing would come out another way the next time.
   const wantsClear = framings.some(f => f.inset === "clear");
   lines = await Promise.all(plan.frames.map(async (f, i) => {
-    if (f.notOnPicture || !(opts.readText || f.covers.length || framings[i]!.inset === "clear")) return undefined;
+    // An explicit viewport already placed as given cannot move to clear text.
+    const entry = framings[i]!;
+    const fixed = !entry.align && f.frame.every((edge, j) => Math.abs(edge * 100 - entry.show[j]!) < 1e-6);
+    if (f.notOnPicture || !(opts.readText || (f.covers.length && !fixed) || entry.inset === "clear")) return undefined;
     try {
       const read = await deps.client.get<{ done: boolean; spans: Array<{ text: string; box: [number, number, number, number] }> }>(
         `/projects/${encodeURIComponent(deps.projectId)}/media/${encodeURIComponent(mediaId)}/screen-text?from=${f.sourceTime}&to=${f.sourceTime + 1}&wait=${framings[i]!.inset === "clear" || f.covers.length ? 20 : 2}`);

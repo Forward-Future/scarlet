@@ -1,11 +1,70 @@
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { afterAll, expect, it } from "vitest";
+import { afterAll, expect, it, vi } from "vitest";
 import { applyOps, createProject, emptyTimeline, makeMediaClip, type Timeline, type TimeRange } from "@scarlet/timeline";
 import { closeCaptionBrowsers, hasChrome, renderFullCached, resolveFfmpeg, resolveFfprobe, runCapture } from "./index.js";
+import * as render from "./render.js";
+import { assembleSegments } from "./segments.js";
 
 afterAll(() => closeCaptionBrowsers());
+
+it("repairs only H.264 sections with a missing picture and refuses a second bad copy", async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "scarlet-missing-picture-"));
+  const output = path.join(dir, "export.mp4"), source = path.join(dir, "picture.mp4");
+  const project = createProject("Missing picture", { width: 160, height: 90, fps: 30 });
+  project.media.push({ id: "cam", kind: "video", name: "Camera", path: source, hash: "camera", hasAudio: false,
+    hasAlpha: false, duration: 3, fps: 30, width: 160, height: 90 });
+  const timeline = emptyTimeline(project.id);
+  timeline.tracks[0]!.clips = [makeMediaClip("cam", 0, 3, 0)];
+  const encode = vi.spyOn(render, "renderRange");
+  try {
+    await runCapture(resolveFfmpeg(), ["-v", "error", "-f", "lavfi", "-i", "testsrc2=s=160x90:r=30:d=1",
+      "-c:v", "libx264", "-bf", "0", "-g", "28", "-movflags", "+faststart", source]);
+    // Keep all 30 samples and their times. Replace the last one, just after a keyframe, with one 26-byte SEI.
+    const good = await fs.readFile(source), bad = Buffer.from(good);
+    const last = bad.indexOf("stsz") + 16 + 29 * 4;
+    const at = bad.length - bad.readUInt32BE(last);
+    expect(bad.readUInt32BE(last)).toBeGreaterThan(30);
+    bad.writeUInt32BE(30, last);
+    Buffer.concat([Buffer.from([0, 0, 0, 26, 6, 5, 22]), Buffer.alloc(22, 42), Buffer.from([128])]).copy(bad, at);
+    const attempts: number[] = [];
+    let alwaysBad = false;
+    encode.mockImplementation(async (_project, _timeline, range, file) => {
+      attempts.push(range.start);
+      await fs.writeFile(file, alwaysBad || attempts.length === 2 ? bad : good);
+      return { warnings: [] } as render.RenderResult;
+    });
+    const run = () => renderFullCached(project, timeline, path.join(dir, "cache"), output, {
+      quality: "delivery", mediaRoot: dir, segmentSeconds: 1, exportRange: { start: 0, end: 3 },
+      videoEncoder: { name: "h264_videotoolbox", cacheKey: "test", args: [], pixelFormat: "yuv420p" },
+    });
+    const fresh = await run();
+    expect(attempts).toEqual([0, 1, 2, 1]);
+    expect(fresh.warnings).toContainEqual(expect.stringContaining("frames were missing"));
+    const [first, middle, third] = fresh.segments.map(s => s.file);
+    await fs.writeFile(middle!, bad);
+    // The FFmpeg assembly path must reject the same damaged section before remuxing.
+    await expect(assembleSegments([middle!], output, { checkAvc: true })).rejects.toThrow("missing a picture");
+    attempts.length = 0;
+    const repaired = await run();
+    expect(attempts).toEqual([1]);
+    expect(repaired.segments.map(s => s.cached)).toEqual([true, false, true]);
+    expect((await decoded(output)).video).toHaveLength(90);
+    await runCapture(resolveFfmpeg(), ["-v", "error", "-xerror", "-i", output, "-f", "null", "-"]);
+    const previous = await fs.readFile(output);
+    await fs.writeFile(middle!, bad);
+    alwaysBad = true;
+    await expect(run()).rejects.toThrow("missing a picture");
+    expect(attempts).toEqual([1, 1]);
+    await expect(fs.stat(middle!)).rejects.toMatchObject({ code: "ENOENT" });
+    for (const file of [first!, third!]) expect(await fs.readFile(file)).toEqual(good);
+    expect(await fs.readFile(output)).toEqual(previous);
+  } finally {
+    encode.mockRestore();
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+}, 60_000);
 
 /** Hash every decoded frame and block of samples, including their presentation times. */
 async function decoded(file: string) {

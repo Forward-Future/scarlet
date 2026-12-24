@@ -69,12 +69,8 @@ function graphicSpeedSignature(clip: MediaClip): string | null {
 }
 
 /**
- * Rendered motion graphics whose playback speed was newly altered (`speed !== 1` or `speedKeyframes`) compared to
- * `before`. Time-stretching a rendered graphic skips or repeats its frames and makes its animation stutter; re-render
- * at the target duration or trim `sourceIn`/`sourceOut` instead. Reversing at 1× speed plays every frame cleanly and
- * is allowed, and splitting or trimming an already-stretched graphic from `before` does not trigger a refusal, nor does
- * giving a clip that keeps its speed another graphic: a saved shot's card can be slowed by a frame to fill its place, and
- * the card drawn again for it was refused (found in review, 2026-12-15).
+ * Rendered graphics whose speed changed. Exclude cuts through previously retimed material
+ * and a replacement graphic that keeps the clip’s existing playback speed.
  */
 export function introducedStretchedGraphics(
   before: Timeline | null,
@@ -83,7 +79,8 @@ export function introducedStretchedGraphics(
 ): StretchedGraphic[] {
   const graphics = new Map(media.filter(m => m.kind === "graphic").map(m => [m.id, m] as const));
   if (!graphics.size) return [];
-  const priorByMedia = new Map<string, Array<{ start: number; end: number; sig: string }>>(), priorByClip = new Map<string, string>();
+  const priorByClip = new Map<string, string>();
+  const priorByMedia = new Map<string, Array<{ start: number; end: number; sig: string }>>();
   if (before) {
     for (const track of before.tracks) {
       for (const clip of track.clips) {
@@ -128,7 +125,7 @@ export function stretchedGraphicText(g: StretchedGraphic): string {
   return `clip ${g.clipId} (${g.name ?? g.mediaId}) sets ${parts.join(" and ")} on a rendered graphic`;
 }
 
-export const STRETCHED_GRAPHIC = "Nothing was saved. Time-stretching a rendered motion graphic skips or repeats its frames and makes its animation stutter. Re-render the graphic with graphic_render at the exact target duration (or trim sourceIn/sourceOut to shorten a steady hold) and place it at speed 1 instead.";
+export const STRETCHED_GRAPHIC = "Changing playback speed can skip or repeat rendered frames.";
 
 /** The louder stretches a save keeps because the model meant the layering (`layeredSound`), for its result. */
 export function layeredSoundFound(doubled: readonly LouderDoubledSound[]) {
@@ -179,7 +176,7 @@ export const OPS_DOC = `Op types (times in seconds; timeline times are positions
 - restoreCut: {"op":"restoreCut","at":30.0} — restore the cut at \`at\` (fromVersion) across synced tracks.
 - adjustCut: {"op":"adjustCut","at":30.0,"deltaStart":0.15,"deltaEnd":-0.1} — move cut edges at \`at\` (or sourceOut/sourceIn); +deltaStart/-deltaEnd restores.
 - rippleInsertGap: {"op":"rippleInsertGap","at":30.0,"duration":2.0} — push everything after \`at\` later.
-- splitJoin: {"op":"splitJoin","leftClipId":"clip_a","rightClipId":"clip_b","leads":0.25} — J cut (sound leads picture; "trails": L cut; 0: straight). Picture and runtime stay; sound moves to the dialogue track. \`Split joins\` returns voiceIn/voiceOut and words gained/lost.
+- splitJoin: {"op":"splitJoin","leftClipId":"clip_a","rightClipId":"clip_b","leads":0.25} — J cut (sound leads picture; "trails": L cut; 0: straight). Picture and runtime stay; sound moves to the dialogue track. With \`includeEvidence\`, \`Split joins\` returns voiceIn/voiceOut and words gained/lost.
 - addTrack: {"op":"addTrack","track":{"id":"v2","kind":"video","name":"B-roll","clips":[]}} — kinds: video | audio | caption.
 - removeTrack: {"op":"removeTrack","trackId":"v2"}
 - updateTrack: {"op":"updateTrack","trackId":"a1","patch":{"muted":true,"effects":[...]}} — mute, hide, rename, or track effects.
@@ -191,7 +188,7 @@ export const OPS_DOC = `Op types (times in seconds; timeline times are positions
 
 Clip fields:
 - volume is linear gain (1 = unchanged, 0 = mute). Fades (audioFadeIn/Out, videoFadeIn/Out) are seconds. volumeKeyframes: [{time, db, ease}] move a media clip's level over time, db on top of volume, with time in seconds from the clip's start and ease as for keyframes; the level holds the first key's db before it and the last's after it.
-- speed plays a video or audio clip faster/slower at pitch (keeps sourceIn/Out, clips after don't move); rendered motion graphics must stay at speed 1 (re-render with graphic_render at the target duration instead). speedKeyframes: [{time, speed (0.1–32), ease}] ramp smoothly; reverse: true plays backward; freezeFrame: true holds sourceIn silently. To speed up a stretch in sync: splitClip each track at both ends, set speed/speedKeyframes on the middle, then rippleDelete from start + new length to old end.
+- speed plays a video or audio clip faster/slower at pitch (keeps sourceIn/Out, clips after don't move); a speed change on a rendered graphic can skip or repeat frames. speedKeyframes: [{time, speed (0.1–32), ease}] ramp smoothly; reverse: true plays backward; freezeFrame: true holds sourceIn silently. To speed up a stretch in sync: splitClip each track at both ends, set speed/speedKeyframes on the middle, then rippleDelete from start + new length to old end.
 - blendMode (media/color): normal | screen | multiply | overlay | add.
 - transform: replaces whole transform. x/y canvas fractions from center, scale 1 fits cropped source, rotation deg CW, cropLeft/Right/Top/Bottom source fractions, cornerRadius 0–0.5, flipX/flipY mirror, borderWidth (0–40) + borderColor, shadow (true or {blur, offsetX, offsetY, opacity, color}). keyframes: [{time, transform?, mask?, ease}] animate x/y/scale/rotation/crops & mask (ease: linear | easeIn/Out/InOut | hold | cubicIn/Out/InOut | expoIn/Out/InOut | [x1,y1,x2,y2]). Animated crop trims edges in place; for full-frame zooms/pans use timeline_framing.
 - mask: alpha mask across stacked video tracks (mask:null removes). Shapes: linear {progress 0..1, angle deg}, circle {centerX, centerY, radius 0..2}, rect {x, y, width, height, cornerRadius 0..0.5}; plus feather 0..0.5, invert bool.

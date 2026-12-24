@@ -5,7 +5,7 @@ import { TRANSITION_RENDER_REVISION, effectKind, extractFrame, extractFilmstrip,
 import { clipEnd, intervalCandidates, isPlaybackWindow, previewPixelHeight, FILMSTRIP_SEEK_BATCH, MAX_CUT_PLAYBACK_SECONDS, planTransitions, snapToFrame, timelineDuration, type MediaAsset, type Project, type Timeline, type TimeRange, type TransitionMotion } from "@scarlet/timeline";
 import { Hono } from "hono";
 import { z } from "zod/v3";
-import { fullRenderContext, RenderKind, RenderRequest, type Render } from "@scarlet/shared";
+import { fullRenderContext, RenderKind, RenderRequest, type Render, type WsEvent } from "@scarlet/shared";
 import type { AppEnv } from "../auth.js";
 import type { Ctx } from "../context.js";
 import { requestAttempt, requireProjectEditAttempt } from "../services/taskAttempt.js";
@@ -282,15 +282,29 @@ export function renderRoutes(ctx: Ctx) {
     });
   }
 
-  // A linked drive can still be answering a file lookup when preparation stops. Free the
-  // connection immediately. The tracked work checks the same signal before claiming a render.
-  async function prepareWhileNeeded<T>(projectId: string, signal: AbortSignal, work: () => Promise<T>) {
-    if (signal.aborted) return;
+  // The window only has a few connections. Once a new working cut is saved, let its timeline through
+  // even while a guess on the previous cut is looking up a linked file or waiting for an encoder.
+  // Open cards, the player and explicitly requested older versions keep their own tickets.
+  const superseded = Symbol("working cut changed");
+  async function prepareWhileNeeded<T>(projectId: string, current: string | undefined, lifetime: AbortSignal,
+    work: (signal: AbortSignal) => Promise<T>): Promise<T | typeof superseded | undefined> {
+    if (lifetime.aborted) return;
+    const moved = new AbortController();
+    const changed = (event: WsEvent) => {
+      if (event.type === "project.updated" && event.projectId === projectId && event.project.head !== current) moved.abort();
+    };
+    if (current) ctx.bus.on("ws", changed);
+    const signal = AbortSignal.any([lifetime, moved.signal]);
     let stop!: () => void;
     const stopped = new Promise<undefined>(resolve => { stop = () => resolve(undefined); });
     signal.addEventListener("abort", stop, { once: true });
-    try { return await Promise.race([ctx.track(work(), projectId), stopped]); }
-    finally { signal.removeEventListener("abort", stop); }
+    try {
+      const result = await Promise.race([ctx.track(work(signal), projectId), stopped]);
+      return moved.signal.aborted ? superseded : result;
+    } finally {
+      signal.removeEventListener("abort", stop);
+      if (current) ctx.bus.off("ws", changed);
+    }
   }
 
   r.post("/projects/:id/versions/:version/prepare-playback", async c => {
@@ -307,9 +321,9 @@ export function renderRoutes(ctx: Ctx) {
     // Warming is optional. A resource stop releases this request and its tickets
     // without cancelling another reader already playing the same section.
     const pressure = urgent ? ctx.renders.pressureSignal : ctx.renders.preparationSignal;
-    const signal = AbortSignal.any([c.req.raw.signal, ctx.mediaSignal(project.id), pressure]);
+    const lifetime = AbortSignal.any([c.req.raw.signal, ctx.mediaSignal(project.id), pressure]);
     const owner = randomUUID();
-    await prepareWhileNeeded(project.id, signal, async () => {
+    const result = await prepareWhileNeeded(project.id, !urgent && project.head === version ? version : undefined, lifetime, async signal => {
       const temporaryLevels = await ctx.renders.playbackLevels(project, version);
       if (signal.aborted) return;
       const renders = await ctx.renders.withSources(project.id, version, () => {
@@ -325,7 +339,7 @@ export function renderRoutes(ctx: Ctx) {
       finally { for (const render of renders) ctx.renders.release(render.id, owner); }
     });
     if (ctx.shutdown.aborted || c.req.raw.signal.aborted) return new Response(null, { status: ctx.shutdown.aborted ? 503 : 499 });
-    if (pressure.aborted) c.header("X-Scarlet-Playback-Deferred", "1");
+    if (pressure.aborted || result === superseded) c.header("X-Scarlet-Playback-Deferred", "1");
     return c.body(null, 204);
   });
 
@@ -346,8 +360,8 @@ export function renderRoutes(ctx: Ctx) {
       end: Math.min(duration, Math.ceil(desired.end * fps - 1e-6) / fps) };
     // An open card needs its movie. A guess can relinquish its own ticket even when both share an encoder.
     const pressure = desired.urgent ? undefined : ctx.renders.preparationSignal;
-    const signal = AbortSignal.any([c.req.raw.signal, ctx.mediaSignal(project.id), ...(pressure ? [pressure] : [])]);
-    const render = await prepareWhileNeeded(project.id, signal, async () => {
+    const lifetime = AbortSignal.any([c.req.raw.signal, ctx.mediaSignal(project.id), ...(pressure ? [pressure] : [])]);
+    const render = await prepareWhileNeeded(project.id, !desired.urgent && project.head === version ? version : undefined, lifetime, async signal => {
       const owner = randomUUID();
       const temporaryLevels = await ctx.renders.playbackLevels(project, version);
       if (signal.aborted) return;
@@ -358,6 +372,10 @@ export function renderRoutes(ctx: Ctx) {
       try { if (await waitForPlayback(ctx, movie, signal)) return movie; }
       finally { ctx.renders.release(movie.id, owner); }
     });
+    if (render === superseded) {
+      c.header("X-Scarlet-Playback-Deferred", "1");
+      throw conflict("playback_unavailable", "The video changed during preparation.");
+    }
     if (!render) {
       if (pressure?.aborted && !ctx.shutdown.aborted && !c.req.raw.signal.aborted) {
         c.header("X-Scarlet-Playback-Deferred", "1");

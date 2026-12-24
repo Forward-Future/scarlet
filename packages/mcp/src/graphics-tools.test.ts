@@ -928,6 +928,55 @@ describe("web_capture", () => {
     expect(faceless.missingPictures.boxes).toEqual([box]);
   });
 
+  it("puts flat colour and unfinished image warnings before the path and never writes a failed capture", async () => {
+    const c = await connect();
+    const url = "https://example.com/sparse";
+    const box = { left: 0.25, top: 0.1, right: 0.375, bottom: 0.3 };
+    const path = "current.png";
+    routes["POST /projects/prj_1/web-captures"] = () => ({ ...shot(url), uniform: true, missingPictures: [box] });
+    const plain = await call(c, "web_capture", { url, path });
+    expect(plain.isError).toBeFalsy();
+    const out = firstJson(plain);
+    expect(Object.keys(out).slice(0, 3)).toEqual(["warning", "missingPictures", "path"]);
+    expect(out.warning).toContain("same colour");
+    expect(out.missingPictures.boxes).toEqual([box]);
+    routes["POST /projects/prj_1/web-captures"] = () => ({ ...shot(url), png: "" });
+    expect((await call(c, "web_capture", { url, path })).isError).toBe(true);
+    routes["POST /projects/prj_1/web-captures"] = () => new Response(JSON.stringify({
+      error: { code: "capture_failed", message: "The page stayed blank after waiting and opening it twice." },
+    }), { status: 502, headers: { "Content-Type": "application/json" } });
+    const empty = await call(c, "web_capture", { url, path });
+    expect(empty.isError).toBe(true);
+    expect(texts(empty)[0]).toContain("stayed blank");
+    expect(readFileSync(out.path, "utf8")).toBe("PNGDATA");
+  });
+
+  it("keeps a small search result and reports a missing provider", async () => {
+    const c = await connect();
+    routes["POST /projects/prj_1/web-images/search"] = () => ({
+      query: "mark", unavailable: ["wikipedia"], results: [{ index: 1, sizeWarning: "48×48", title: "Mark" }],
+    });
+    expect(firstJson(await call(c, "web_image", { query: "mark" }))).toMatchObject({
+      unavailable: ["wikipedia"], results: [{ sizeWarning: "48×48" }],
+    });
+  });
+
+  it("does not write partial image, sound or video downloads or claim metadata is a clip", async () => {
+    const c = await connect();
+    const url = "https://example.com/asset";
+    const incomplete = () => ({ url, size: 12, data: Buffer.from("part").toString("base64") });
+    routes["POST /projects/prj_1/web-images/download"] = incomplete;
+    routes["POST /projects/prj_1/web-sounds"] = incomplete;
+    for (const tool of ["web_image", "web_sound"]) expect((await call(c, tool, { url })).isError).toBe(true);
+    const clip = () => call(c, "web_video", { url, from: 1, to: 2 });
+    routes["POST /projects/prj_1/web-videos"] = () => ({ video: { url } });
+    expect((await clip()).isError).toBe(true);
+    routes["POST /projects/prj_1/web-videos"] = () => ({ video: { url }, part: { id: "clip", size: 12 } });
+    routes["GET /projects/prj_1/web-videos/clip"] = () => new Response("part");
+    expect((await clip()).isError).toBe(true);
+    expect(readdirSync(workDir)).toEqual([]);
+  });
+
   it("saves the picture under a name from the page's host and rounds heading boxes", async () => {
     routes["POST /projects/prj_1/web-captures"] = () => shot("https://www.example.com/post");
     const c = await connect();
@@ -1050,6 +1099,13 @@ describe("web_video", () => {
     expect(texts(r)).toEqual([JSON.stringify({ ...video, captions: "This video has no captions." })]);
   });
 
+  it("distinguishes an unavailable caption file from a video with no captions", async () => {
+    const warning = "The site listed captions but returned no readable lines.";
+    routes["POST /projects/prj_1/web-videos"] = () => ({ video, captions: { language: "en", automatic: true, text: "", warning } });
+    const c = await connect();
+    expect(firstJson(await call(c, "web_video", { url: video.url })).captions).toMatchObject({ warning });
+  });
+
   it("keeps captions' last page without a next marker and without an empty text block", async () => {
     routes["POST /projects/prj_1/web-videos"] = () => ({ video, captions: { language: "de", automatic: false, text: "" } });
     const c = await connect();
@@ -1059,7 +1115,7 @@ describe("web_video", () => {
 
   it("downloads the part asked for with its poster and says where it came from", async () => {
     routes["POST /projects/prj_1/web-videos"] = () => ({
-      video, part: { id: "part 1", from: 10, to: 20, duration: 10, width: 1920, height: 1080, size: 9, poster: Buffer.from("JPG").toString("base64") },
+      video, part: { id: "part 1", from: 10, to: 20, duration: 10, width: 1920, height: 1080, size: 8, poster: Buffer.from("JPG").toString("base64") },
     });
     routes["GET /projects/prj_1/web-videos/part%201"] = () => new Response(Buffer.from("MP4BYTES"), { status: 200, headers: { "Content-Type": "application/octet-stream" } });
     const c = await connect();
@@ -1081,6 +1137,7 @@ describe("web_video", () => {
     const out = firstJson(await call(c, "web_video", { url: "x", from: 0, to: 5 }));
     expect(out.path).toMatch(/video-web-\d+\.mp4$/);
     expect(out.picture).toBeUndefined();
+    expect(out.warning).toContain("preview picture");
     expect(out.source).toEqual({ url: "::", clip: { start: 0, end: 5 } });
     expect(readdirSync(workDir).filter(n => n.endsWith(".jpg"))).toEqual([]);
   });

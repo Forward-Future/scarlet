@@ -477,7 +477,10 @@ export class RenderQueue {
     return this.withStats(files.length ? await statSourceFiles(files) : undefined, fn);
   }
 
-  inspectionKey(project: Project, version: string) {
+  inspectionKey(project: Project, version: string, range?: TimeRange) {
+    // A local inspection can survive an edit elsewhere. Use the same source stamps, mix
+    // context and picture inputs as a preview of the entire requested frame interval.
+    if (range) return this.renderContentKey(project, { projectId: project.id, version, kind: "segment", quality: "preview", range });
     return this.renderContentKey(project, { projectId: project.id, version, kind: "full", quality: "preview", range: null }, undefined, "local");
   }
 

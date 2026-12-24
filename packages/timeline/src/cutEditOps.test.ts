@@ -180,6 +180,14 @@ describe("expandCutEdits", () => {
     expect(expandCutEdits(before, undefined, FPS, [{ op: "adjustCut", at: 10, deltaStart: 0.01, deltaEnd: -0.5 }]).edits[0]!.shift).toBeCloseTo(0.5, 5);
   });
 
+  it("reports a retry time on the saved version even when a previous instruction moved the next join", () => {
+    const before = multiTrackFixture();
+    const first = { op: "restoreCut" as const, at: 10 };
+    expect(() => expandCutEdits(before, undefined, FPS, [first, { op: "restoreCut", at: 18 }]))
+      .toThrow(/moved 18\.000 s to 20\.000 s.*nearest cut join on the saved version is at 16\.000 s/);
+    expect(expandCutEdits(before, undefined, FPS, [first, { op: "restoreCut", at: 16 }]).edits[1]!.at).toBeCloseTo(18);
+  });
+
   it("snaps slight rounding on `at` and reports the nearest join when no cut is at `at`", () => {
     const before = multiTrackFixture();
     // 10.01 is within tolerance of the join at 10.0.

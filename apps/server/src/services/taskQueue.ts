@@ -6,7 +6,6 @@ import { now } from "../db.js";
 import { conflict } from "../errors.js";
 import { logId, since, throttledLog } from "../logText.js";
 import { startLayerChecks } from "./layerCheck.js";
-import { startLayouts } from "./layoutCheck.js";
 import { effectiveRenderLimits } from "./machine.js";
 import { hostsWithOnline } from "./modelValidation.js";
 import { beingCopied } from "./storage.js";
@@ -158,12 +157,12 @@ function claimNext(ctx: Ctx, host: AgentHost, taskId?: string, freeAgents?: stri
     coalesce(json_extract(q.json, '$.rewordingUntil') > ?, 0) AS rewording,
     coalesce(json_extract(q.json, '$.retryAfter') > ?, 0) AS reconnecting FROM tasks q JOIN projects p ON p.id = q.project_id
     LEFT JOIN tasks root ON root.id = json_extract(q.json, '$.resumeRootId')
-    LEFT JOIN tasks asker ON q.kind IN ('area_check', 'listen_check', 'image_generate', 'hand_off', 'layer_check', 'learning_check') AND asker.id = json_extract(q.json, '$.context.checksTaskId')
+    LEFT JOIN tasks asker ON q.kind IN ('area_check', 'listen_check', 'watch_review_check', 'instruction_check', 'layout_check', 'image_generate', 'hand_off', 'layer_check', 'learning_check') AND asker.id = json_extract(q.json, '$.context.checksTaskId')
     WHERE p.deleted_at IS NULL AND q.state = 'queued' AND ${filter}
     AND (p.editing_paused = 0 OR q.kind NOT IN ${HELD_WHILE_PAUSED})
     AND coalesce(json_extract(q.json, '$.heldAfterFailures'), 0) = 0
     AND coalesce(json_extract(asker.json, '$.heldAfterFailures'), 0) = 0
-    AND (q.kind NOT IN ('area_check', 'listen_check', 'image_generate', 'hand_off') OR asker.state IN ('claimed', 'running')) AND q.kind NOT IN ('broll_make', 'batch_summary')
+    AND (q.kind NOT IN ('area_check', 'listen_check', 'watch_review_check', 'instruction_check', 'layout_check', 'image_generate', 'hand_off') OR asker.state IN ('claimed', 'running')) AND q.kind NOT IN ('broll_make', 'batch_summary')
     ORDER BY coalesce(q.kind NOT IN ('layer_check', 'learning_check') AND asker.state IN ('claimed', 'running'), 0) DESC,
       coalesce(root.created_at, q.created_at), coalesce(root.rowid, q.rowid), q.rowid`)
     .iterate(checkedAt, checkedAt, ...filterArgs) as Iterable<{
@@ -249,7 +248,6 @@ function claimNext(ctx: Ctx, host: AgentHost, taskId?: string, freeAgents?: stri
     const waited = since(createdAt, Date.parse(seenAt));
     ctx.log(`[task] ${task.id} claimed by ${logId(host.id)}${waited ? ` after ${waited} in the queue` : ""}`);
     reportTuning(ctx, task, inputs);
-    if (task.kind === "watch_review_check") startLayouts(ctx, task);
     // Under way, it no longer waits to reconnect: an answer that puts it in line again later starts it as any answer does.
     return saveTask(ctx, { ...task, ...inputs, createdAt, state: "claimed", hostId: host.id, startedAt, workedMs: pausedWork(ctx, task) ?? 0, sessionRevokedFor: undefined, retryAfter: undefined });
   }

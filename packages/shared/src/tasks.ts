@@ -64,7 +64,7 @@ export const TaskKind = z.enum([
   "listen_check", // hear one passage of a recording and say what it heard, for a request whose model can't hear; started by its `listen` call
   "image_generate", // generate or edit an image through the harness's built-in image generator for a request; started by its `image_generate` call
   "instruction_check", // verify spoken editing directions against the finished playback
-  "watch_review_check", // verify issues spotted during edit watch-throughs were either fixed on head or surfaced in Needs review
+  "watch_review_check", // a read-only second opinion on a saved version
   "layer_check", // say which parts of the video a request changes, so requests that change different ones run at once
   "layout_check", // say where a finished edit should have something else on picture, by the editor's words, skills and style; started before a full edit's final review
   "hand_off", // do one kind of work for a request with the model the editor chose for it in Task models; started by its `hand_off` call, its edits join that request
@@ -101,7 +101,7 @@ export const TaskAttachment = z.object({
 });
 export type TaskAttachment = z.infer<typeof TaskAttachment>;
 
-/** The most closing-check findings a request keeps for its final review. */
+/** The most outstanding measurements kept for a requested review. */
 export const CLOSING_LEFTOVERS_MOST = 80;
 /**
  * One thing a pass's closing check found that the pass neither changed nor kept, where it plays on the version the
@@ -214,7 +214,7 @@ export const Task = z.object({
       recheckingWatchReview: z.literal(true).optional(),
       /** Pre-seeded demo request in the built-in sample project, not sent by the editor. */
       sample: z.literal(true).optional(),
-      /** A watch_review_check that is the request's final review: it watches and hears what the request changed, not only what watch-throughs found. */
+      /** Include context for the saved edit, even without prior watch-throughs. */
       finalReview: z.literal(true).optional(),
       /** The completed request placed supporting pictures on the reviewed timeline. A repair of what this check finds has its pictures looked at again. */
       pictureReview: z.literal(true).optional(),
@@ -246,6 +246,8 @@ export const Task = z.object({
       layers: z.array(EditLayer).max(5).optional(),
       /** The frame an area_check task looks at: a recording and a source second. */
       areaCheck: z.object({ mediaId: Id, at: Seconds }).optional(),
+      /** Picture and sound inputs of the requested passage when the helper was asked about an edit. */
+      playbackKey: z.string().optional(),
       /**
        * The passage a listen_check task hears, and what the request that asked wants to know of it: a recording in its own
        * seconds (`mediaId`), the edit as the viewer hears it in timeline seconds (`version`), or a Learn reference video.
@@ -350,7 +352,7 @@ export const Task = z.object({
     remaining: z.number().int().nonnegative().optional(),
     /** Every audible passage in scope was checked and there were no repeats or joins to review. */
     noFindings: z.boolean().optional(),
-    /** What the check found that the pass neither changed nor kept, each where it plays on `version`: the final review hears each one. */
+    /** What the check found that the pass neither changed nor kept, each where it plays on `version`: available to a reviewer on request. */
     left: z.array(ClosingLeftover).max(CLOSING_LEFTOVERS_MOST).optional(),
     /** For a run that hears: the joins the check read that the run never heard the edit play. */
     notHeard: z.number().int().nonnegative().optional(),
@@ -712,7 +714,7 @@ export const CreateTaskRequest = z.object({
   serviceTier: AgentOptionId.optional(),
   instruction: z.string().min(1),
   voiceTranscript: z.string().optional(),
-  context: Task.shape.context.removeDefault().omit({ dialogueOperation: true, dialogueRange: true, layers: true, pictureReview: true, reviewRepair: true, projectChoiceAtDispatch: true }).optional(),
+  context: Task.shape.context.removeDefault().omit({ dialogueOperation: true, dialogueRange: true, layers: true, pictureReview: true, reviewRepair: true, projectChoiceAtDispatch: true, playbackKey: true }).optional(),
 });
 export type CreateTaskRequest = z.infer<typeof CreateTaskRequest>;
 

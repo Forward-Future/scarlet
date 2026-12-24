@@ -4473,7 +4473,14 @@ it.each(["a1", "alternate"])("checks the version that plays for repeats, includi
   ] }).change.toVersion;
   const found = await (await check(version)).json();
   expect(found.unavailable).toBeUndefined();
-  expect(found).toMatchObject({ heard: 2, remaining: 2, repeats: [{ phrase: "go", atJoin: true }, { phrase: "very", atJoin: false }] });
+  expect(found).toMatchObject({ heard: 2, remaining: 2, counts: { repeats: 2 }, repeats: [{ phrase: "go", atJoin: true }, { phrase: "very", atJoin: false }] });
+  const onlySilences = await (await api("POST", projectsPath() + `/tasks/${pass.id}/repeat-audit`, { version, only: "silences" })).json();
+  expect(onlySilences).toMatchObject({ remaining: 2, counts: { repeats: 2 }, repeats: [] });
+  expect(onlySilences.silences).toBeUndefined();
+  expect(onlySilences.nextOffset).toBeUndefined();
+  expect(onlySilences.unheardJoins).toBeUndefined();
+  const onlyRepeats = await (await api("POST", projectsPath() + `/tasks/${pass.id}/repeat-audit`, { version, only: "repeats" })).json();
+  expect(onlyRepeats).toMatchObject({ remaining: 2, counts: { repeats: 2 }, repeats: [{ phrase: "go" }, { phrase: "very" }] });
   const keep = [{ id: found.repeats[1].id, reason: "Spoken emphasis" }];
   expect(await (await check(version, keep)).json()).toMatchObject({ heard: 2, remaining: 1 });
   const repaired = proposeChange(ctx, localUser(ctx), project.id, { intent: "requested", taskId: pass.id, description: "Keep the second go",
@@ -4617,6 +4624,9 @@ it("lists a piece under a second left between two cuts until the pass changes it
   expect(found.shortPieces).toEqual([{ id: expect.any(String), from: 5, to: 5.6, seconds: .6, mediaId: "mic", source: { start: 6, end: 6.6 }, plays: "Wow.",
     before: "runs right inside the browser today.", after: "Next we add sound effects and", cutBefore: 1, cutAfter: 1.4,
     removedBefore: "Um.", removedAfter: "Okay.", silenceBefore: .5, silenceAfter: .3 }]);
+  const later = await check({ offset: 1 });
+  expect(later.shortPieces).toBeUndefined();
+  expect(later.remaining).toBe(found.remaining);
   // How short a piece plays as a stutter is the skill's pace: asked from half a second, it isn't counted.
   const shorter = await check({ piecesUnder: .5 });
   expect(shorter.shortPieces).toBeUndefined();
@@ -4706,7 +4716,10 @@ it("lists a word a listener heard break off in the finished edit until it is cut
     { op: "addClip", trackId: "a1", clip: { id: "take", kind: "media", mediaId: "mic", sourceIn: .5, sourceOut: 9.5, timelineIn: 0 } }] }).change.toVersion;
   const check = async (body: Record<string, unknown>) => (await api("POST", projectsPath() + `/tasks/${pass.id}/repeat-audit`, { version, ...body })).json();
   // The model asks for the check: the edit is listened to beside it, and what isn't back yet is said.
-  const first = await check({ hearSeconds: 0 });
+  await check({ hearSeconds: 0 }); // A wait time from an older host isn't a listening request.
+  await check({ includeListening: true, offset: 25 });
+  expect(ctx.repos.tasks.select("kind = 'listen_check'")).toHaveLength(0);
+  const first = await check({ includeListening: true, hearSeconds: 0 });
   expect(first.slips).toBeUndefined();
   expect(first.slipsUnheard).toEqual({ passages: 1, reason: expect.any(String) });
   const [listen] = ctx.repos.tasks.select("kind = 'listen_check'");
@@ -4930,20 +4943,17 @@ it("tells a dialogue pass which kinds of its cuts and kept repeats the editor's 
   const { ctx } = workspace;
   const pass = (await (await api("POST", projectsPath() + "/tasks", { agent: "codex", instruction: "/dialogue-pass" })).json()).task as Task;
   const prompt = async () => (await (await api("GET", `/tasks/${pass.id}/prompt`)).json()).instruction as string;
-  const asked = async () => (await prompt())
-    .match(/the kinds of cut the editor asked to check, and no others: (.*?)\. They asked for kinds of cut, not a number of them/)?.[1];
-  const repeats = async () => (await prompt())
-    .match(/For repeats dialogue_check_repeats lists that you would keep, stage only (.*?)\. Never stage a quota or share of repeats/)?.[1];
-  // Balanced until the editor says otherwise in Settings. The setting is the same for every project (kinds, never a quota or share).
+  const preference = async (mode: keyof typeof CHECK_IN_REASONS) => {
+    const context = await prompt();
+    expect(context).toContain(CHECK_IN_REASONS[mode]);
+    expect(context).toContain(CHECK_IN_REPEAT_REASONS[mode]);
+  };
   expect(ctx.settings().checkIn).toBe("balanced");
-  expect(await asked()).toBe(CHECK_IN_REASONS.balanced);
-  expect(await repeats()).toBe(CHECK_IN_REPEAT_REASONS.balanced);
-  expect((await api("PATCH", "/settings", { checkIn: "more" })).status).toBe(200);
-  expect(await asked()).toBe(CHECK_IN_REASONS.more);
-  expect(await repeats()).toBe(CHECK_IN_REPEAT_REASONS.more);
-  expect((await api("PATCH", "/settings", { checkIn: "less" })).status).toBe(200);
-  expect(await asked()).toBe(CHECK_IN_REASONS.less);
-  expect(await repeats()).toBe(CHECK_IN_REPEAT_REASONS.less);
+  await preference("balanced");
+  for (const checkIn of ["more", "less"] as const) {
+    expect((await api("PATCH", "/settings", { checkIn })).status).toBe(200);
+    await preference(checkIn);
+  }
   ctx.repos.settings.update({ checkIn: "balanced" });
 });
 

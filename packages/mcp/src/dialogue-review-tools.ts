@@ -269,6 +269,7 @@ export function registerDialogueReviewTools(deps: DialogueReviewToolsDeps) {
         const windows = result.receipt.picture;
         const whole = result.wholeSheets <= MAX_WHOLE_PICTURE_SHEETS;
         const footer: ToolResult["content"][number] = { type: "text", text: JSON.stringify({ complete: inspected, additionalActivityWindows: windows,
+          ...(listen && includeAudio === false && { audioSkipped: "Audio was omitted because includeAudio was false; omit it or pass includeAudio: true to hear how a tight join sounds." }),
           ...(windows.length ? { closerLook: whole ? `dialogue_review_inspect with index ${i} and wholePicture true returns them in one result.`
             : `This removal needs ${result.wholeSheets} activity sheets. Use frame_contact_sheet_batch for a closer look.` } : {}) }) };
         // Times to the millisecond: read to 17 digits they made one cut's inspection over 13K characters (2026-11-26).

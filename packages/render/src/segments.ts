@@ -11,7 +11,7 @@ import path from "node:path";
 import { isPlaybackWindow, mergeRanges, planPlaybackSegments, planSegments, sourceClockAnchors, timelineDuration, TimelinePlanningError } from "@scarlet/timeline";
 import type { Clip, Project, Timeline, TimeRange } from "@scarlet/timeline";
 import { hdrEncoder } from "./hdrExport.js";
-import { joinMovies } from "./joinMovies.js";
+import { checkAvcSections, joinMovies, MissingAvcPictures } from "./joinMovies.js";
 import { hardwareEncoderGaveUp, withRenderEncoder, type VideoEncoder } from "./encoder.js";
 import { hasVisibleCaptions } from "./captionCues.js";
 import { captionRendererKind } from "./chromeCaptions.js";
@@ -80,7 +80,10 @@ export interface AssembleOptions {
   completedAudio?: { file: string; pictureDurations: number[]; sampleRate: number };
   /** Copy a short preview's packets here, or a whole export's, and start FFmpeg only for movies this can't join (`joinMovies`). */
   joinHere?: boolean | "export";
+  /** Each hardware H.264 sample in an export must contain a picture, even on a cache hit. */
+  checkAvc?: boolean;
   ffmpegPath?: string;
+  ffprobePath?: string;
   signal?: AbortSignal;
   tempDir?: string;
 }
@@ -93,10 +96,17 @@ export async function assembleSegments(files: string[], output: string, opts: As
   if (durations && durations.length !== files.length) throw new Error("Picture duration count differs.");
   if (audio && opts.joinHere) {
     await fs.mkdir(path.dirname(path.resolve(output)), { recursive: true });
-    const joined = await joinMovies(files, audio, output, { large: opts.joinHere === "export", signal: opts.signal }).then(() => true, () => false);
+    const joined = await joinMovies(files, audio, output, {
+      large: opts.joinHere === "export" || opts.checkAvc, checkAvc: opts.checkAvc, signal: opts.signal,
+    }).then(() => true, error => {
+      // Copying the same packets with FFmpeg can't restore a missing picture.
+      if (error instanceof MissingAvcPictures) throw error;
+      return false;
+    });
     opts.signal?.throwIfAborted();
     if (joined) return;
   }
+  if (opts.checkAvc) await checkAvcSections(files, opts);
   await withTempDir(opts.tempDir, "scarlet-concat-", async tmp => {
     const list = files.map((file, i) => {
       const entry = concatFile(file);
@@ -697,10 +707,10 @@ async function renderSections(project: Project, timeline: Timeline, cacheDir: st
     report(i, 1);
     messages.forEach(warn);
   };
-  const encodePictures = async (signal: AbortSignal) => {
+  const encodePictures = async (signal: AbortSignal | undefined, batches = runs) => {
     const stop = opts.stopBeforeBatch;
-    await renderBatch(runs.length, concurrency, signal, async (index, workerSignal) => {
-      const run = runs[index]!;
+    await renderBatch(batches.length, concurrency, signal, async (index, workerSignal) => {
+      const run = batches[index]!;
       const partOpts = { ...opts, transitions, signal: workerSignal, probes, quality, pictureOnly: true };
       if (run.length > 1) {
         const onProgress = batchDelivery ? (fraction: number) => {
@@ -790,17 +800,43 @@ async function renderSections(project: Project, timeline: Timeline, cacheDir: st
   opts.stopBeforeBatch?.throwIfAborted();
   opts.onAssembling?.();
   const assembling = Date.now();
-  await withStagedFile(output, "assembly.mp4", async assembled => {
+  const assemble = () => withStagedFile(output, "assembly.mp4", async assembled => {
     const pictureDurations = ranges.map(r => r.end - r.start);
     await assembleSegments(segments.map(s => s.file), assembled, {
-      ffmpegPath: opts.ffmpegPath, signal: opts.signal, tempDir: opts.tempDir,
+      ffmpegPath: opts.ffmpegPath, ffprobePath: opts.ffprobePath, signal: opts.signal, tempDir: opts.tempDir,
       // Use the standard two-pass index layout on recovery instead of reserving space up front.
       deliveryFps: recovering ? undefined : project.settings.fps,
       joinHere: exporting ? !recovering && "export" : true,
+      checkAvc: exporting && encoder.startsWith("h264_"),
       completedAudio: { file: sound, pictureDurations, sampleRate: project.settings.sampleRate },
     });
     await publishRenderFile(assembled, output, "output", opts.signal);
   });
+  for (let attempt = 0; ; attempt++) {
+    try {
+      await assemble();
+      break;
+    } catch (error) {
+      if (!(error instanceof MissingAvcPictures)) throw error;
+      // Another export may already have replaced the damaged entry while we were copying later sections.
+      for (const [file, stamp] of error.files) {
+        const now = await fs.stat(file).catch(() => undefined);
+        if (now && now.ino === stamp.ino && now.mtimeMs === stamp.mtimeMs && now.size === stamp.size)
+          await fs.rm(file, { force: true });
+      }
+      opts.signal?.throwIfAborted();
+      opts.stopBeforeBatch?.throwIfAborted();
+      if (attempt) throw error;
+      const retry: PendingSegment[][] = [];
+      for (const [i, segment] of segments.entries()) {
+        if (!error.files.has(segment.file)) continue;
+        segment.cached = false;
+        retry.push([[segment, i]]);
+      }
+      await encodePictures(opts.signal, retry);
+      warn("Some video frames were missing. Scarlet rendered the affected sections again.");
+    }
+  }
   opts.onProgress?.(1);
 
   const reused = segments.filter(segment => segment.cached).length;

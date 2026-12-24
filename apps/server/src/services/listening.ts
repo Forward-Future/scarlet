@@ -1,3 +1,4 @@
+import { auditionRange } from "@scarlet/render";
 import { taskCapabilities, canHear, inspectSelectedModels, isHandOff, isLearnFromVideo, isProjectEditTask, mediaModelKey, parseModelSetting, workspaceCapabilities, WATCH_SECONDS, WATCH_SLOWEST, watchPlays, type AgentId, type Listener, type ListenResult, type Task, type WatchResult } from "@scarlet/shared";
 import { mergeRanges, timelineDuration } from "@scarlet/timeline";
 import type { Ctx } from "../context.js";
@@ -11,6 +12,7 @@ import { effectiveRenderLimits } from "./machine.js";
 import { WATCH_LOW_MEMORY } from "./pictureWork.js";
 import { computerNameForModelStatus, hostsWithOnline, recordHelperUnavailable } from "./modelValidation.js";
 import { runAttemptIds, runRoot } from "./runAttempts.js";
+import { requireActiveAttempt } from "./taskAttempt.js";
 import { ASSISTANT_UNAVAILABLE_REASONS, FINISHED_TASK, cancelTask, createTask, mayTryHelperAgain } from "./tasks.js";
 
 /** The passage a request wants heard, and what it wants to know of it: a recording's own seconds, or the edit's. */
@@ -99,12 +101,40 @@ function helperUnavailableReason(ctx: Ctx, asker: Task, role: "vision" | "hearin
     : "No model that can hear is signed in on this computer.";
 }
 
-const sameAsk = (a: ListenAsk, b: ListenAsk) => a.mediaId === b.mediaId && a.version === b.version
-  && a.learnSessionId === b.learnSessionId && a.learnVideoId === b.learnVideoId
-  && Math.abs(a.from - b.from) < 0.0005 && Math.abs(a.to - b.to) < 0.0005
-  && a.voice === b.voice && a.verbatim === b.verbatim && a.question.trim() === b.question.trim();
-/** A finished check whose reply was no answer is asked again, as a failed one is. */
-const answered = (ctx: Ctx, task: Task) => task.state !== "done" || "answer" in helperAnswer(ctx, task);
+// Capture the input identity at the time of the request. Looking up an earlier version
+// with today's files would let a replacement recording pass for the one actually played.
+function editPlaybackKey(ctx: Ctx, asker: Task, version: string, ask: ListenAsk | WatchAsk) {
+  if (!ctx.repos.versions.exists(asker.projectId, version)) return;
+  const project = askersMix(ctx, asker);
+  const range = auditionRange({ start: ask.from, end: ask.to }, project.settings.fps);
+  return ctx.renders.withSources(project.id, version, () =>
+    ctx.renders.inspectionKey(ctx.repos.projects.withMedia(project), version, range), { ranges: [range], settings: project.settings });
+}
+
+function previousCheck(ctx: Ctx, asker: Task, helper: Listener, kind: "listenCheck" | "watchCheck",
+  ask: ListenAsk & WatchAsk, playbackKey: string | undefined, again: boolean) {
+  // A lookup on a linked drive can outlive the request that asked for it.
+  if (ask.version && asker.startedAt) requireActiveAttempt(ctx, { taskId: asker.id, startedAt: asker.startedAt }, asker.projectId);
+  const attempts = runAttemptIds(asker.projectId, runRoot(asker));
+  return ctx.repos.tasks.select(
+    `project_id = ? AND kind = 'listen_check' AND json_extract(json, '$.context.checksTaskId') IN (${attempts.sql})`,
+    [asker.projectId, ...attempts.params],
+    "created_at DESC, rowid DESC",
+  ).find(task => {
+    const prior: (ListenAsk & WatchAsk) | undefined = task.context[kind];
+    if (!prior || !sameHelper(task, helper) || task.state === "cancelled" || task.state === "failed" ||
+        prior.mediaId !== ask.mediaId || prior.learnSessionId !== ask.learnSessionId || prior.learnVideoId !== ask.learnVideoId ||
+        prior.voice !== ask.voice || prior.verbatim !== ask.verbatim || (prior.slow ?? 1) !== (ask.slow ?? 1) || prior.question.trim() !== ask.question.trim()) return false;
+    if (prior.version || ask.version) {
+      // An unfinished helper remains pinned to its own cut. Only a confirmed answer to
+      // exactly this question about exactly this interval can carry across a save.
+      if (!prior.version || !ask.version || prior.from !== ask.from || prior.to !== ask.to ||
+          task.context.playbackKey !== playbackKey) return false;
+      if (prior.version !== ask.version && (!playbackKey || task.state !== "done")) return false;
+    } else if (Math.abs(prior.from - ask.from) >= 0.0005 || Math.abs(prior.to - ask.to) >= 0.0005) return false;
+    return !FINISHED_TASK.has(task.state) || (!again && task.state === "done" && "answer" in helperAnswer(ctx, task));
+  });
+}
 
 /**
  * If this request's most recent finished listen/watch check on `helper` already failed because the assistant itself is
@@ -188,15 +218,8 @@ export async function listenFor(ctx: Ctx, askerId: string, ask: ListenAsk, waitM
     if (parseModelSetting(mediaModelKey(ctx.settings().listening ?? "auto"))) recordHelperUnavailable(ctx, asker, "hearing", reason);
     return { state: "unavailable", reason };
   }
-  const attempts = runAttemptIds(asker.projectId, runRoot(asker));
-  const earlier = ctx.repos.tasks.select(
-    `project_id = ? AND kind = 'listen_check' AND json_extract(json, '$.context.checksTaskId') IN (${attempts.sql})`,
-    [asker.projectId, ...attempts.params],
-    "created_at DESC, rowid DESC",
-  ).filter(task => task.context.listenCheck && sameHelper(task, listener) && sameAsk(task.context.listenCheck as ListenAsk, ask) && task.state !== "cancelled");
-  // A listen that failed, or finished with no answer, is asked again; one heard or under way serves this call, unless
-  // the request asks `again` because what came back doesn't hold up.
-  let check = again ? earlier.find(task => !FINISHED_TASK.has(task.state)) : earlier.find(task => task.state !== "failed" && answered(ctx, task));
+  const playbackKey = ask.version ? await editPlaybackKey(ctx, asker, ask.version, ask) : undefined;
+  let check = previousCheck(ctx, asker, listener, "listenCheck", ask, playbackKey, again);
   if (!check) {
     const blocked = unavailableFromPriorFailure(ctx, asker, listener, "The model that listens isn't available right now.", { automaticListen: !again });
     if (blocked) {
@@ -207,7 +230,7 @@ export async function listenFor(ctx: Ctx, askerId: string, ask: ListenAsk, waitM
       projectId: asker.projectId, kind: "listen_check", agent: listener.agent as AgentId, model: listener.model,
       effort: listener.effort, serviceTier: listener.serviceTier,
       instruction: `Hear ${what} from ${ask.from} s to ${ask.to} s`,
-      context: { checksTaskId: asker.id, ...mixOf(asker), listenCheck: { ...(ask.mediaId && { mediaId: ask.mediaId }), ...(ask.version && { version: ask.version }), ...(ask.learnSessionId && { learnSessionId: ask.learnSessionId }), ...(ask.learnVideoId && { learnVideoId: ask.learnVideoId }), from: ask.from, to: ask.to, ...(ask.voice && { voice: ask.voice }), question: ask.question.trim(), ...(ask.verbatim && { verbatim: true as const }) } },
+      context: { checksTaskId: asker.id, ...mixOf(asker), playbackKey, listenCheck: { ...(ask.mediaId && { mediaId: ask.mediaId }), ...(ask.version && { version: ask.version }), ...(ask.learnSessionId && { learnSessionId: ask.learnSessionId }), ...(ask.learnVideoId && { learnVideoId: ask.learnVideoId }), from: ask.from, to: ask.to, ...(ask.voice && { voice: ask.voice }), question: ask.question.trim(), ...(ask.verbatim && { verbatim: true as const }) } },
       createdBy: asker.createdBy,
     });
     ctx.log(`[listen] ${asker.id} requested audio from ${ask.learnVideoId ?? ask.mediaId ?? ask.version} ${ask.from}–${ask.to} s as ${check.id}`);
@@ -299,11 +322,6 @@ export function reviewerFor(ctx: Ctx, task: Task): Listener {
   return mediaHelperFor(ctx, "watching") ?? own;
 }
 
-const sameWatch = (a: WatchAsk, b: WatchAsk) => a.mediaId === b.mediaId && a.version === b.version
-  && a.learnSessionId === b.learnSessionId && a.learnVideoId === b.learnVideoId
-  && (a.slow ?? 1) === (b.slow ?? 1) && Math.abs(a.from - b.from) < 0.0005
-  && Math.abs(a.to - b.to) < 0.0005 && a.question.trim() === b.question.trim();
-
 /**
  * Have a model that watches video watch a stretch for a request whose own model can't, and wait up to `waitMs` for what
  * it saw. It is a listen_check run with `watchCheck`, beside the request and outside the project's queue, that opens a
@@ -343,15 +361,8 @@ export async function watchFor(ctx: Ctx, askerId: string, ask: WatchAsk, waitMs:
     if (parseModelSetting(mediaModelKey(ctx.settings().watching ?? "auto"))) recordHelperUnavailable(ctx, asker, "vision", reason);
     return { state: "unavailable", reason };
   }
-  const attempts = runAttemptIds(asker.projectId, runRoot(asker));
-  const earlier = ctx.repos.tasks.select(
-    `project_id = ? AND kind = 'listen_check' AND json_extract(json, '$.context.checksTaskId') IN (${attempts.sql})`,
-    [asker.projectId, ...attempts.params],
-    "created_at DESC, rowid DESC",
-  ).filter(task => task.context.watchCheck && sameHelper(task, watcher) && sameWatch(task.context.watchCheck, ask) && task.state !== "cancelled");
-  // A watch that failed, or finished with no answer, is asked again; one seen or under way serves this call, unless the
-  // request asks `again`.
-  let check = again ? earlier.find(task => !FINISHED_TASK.has(task.state)) : earlier.find(task => task.state !== "failed" && answered(ctx, task));
+  const playbackKey = ask.version ? await editPlaybackKey(ctx, asker, ask.version, ask) : undefined;
+  let check = previousCheck(ctx, asker, watcher, "watchCheck", { ...ask, slow }, playbackKey, again);
   // Learn plays its own reference files. Project checks need the same headroom as the
   // picture reader. A completed answer or a model already viewing a clip needs no new read.
   const lowMemory = () => !isLearnTarget && effectiveRenderLimits(ctx.settings()).lowMemory;
@@ -373,7 +384,7 @@ export async function watchFor(ctx: Ctx, askerId: string, ask: WatchAsk, waitMs:
       projectId: asker.projectId, kind: "listen_check", agent: watcher.agent as AgentId, model: watcher.model,
       effort: watcher.effort, serviceTier: watcher.serviceTier,
       instruction: `Watch ${what} from ${ask.from} s to ${ask.to} s${slow > 1 ? `, ${slow} times slower` : ""}`,
-      context: { checksTaskId: asker.id, ...mixOf(asker), watchCheck: { ...(ask.mediaId && { mediaId: ask.mediaId }), ...(ask.version && { version: ask.version }), ...(ask.learnSessionId && { learnSessionId: ask.learnSessionId }), ...(ask.learnVideoId && { learnVideoId: ask.learnVideoId }), from: ask.from, to: ask.to, ...(slow > 1 && { slow }), question: ask.question.trim() } },
+      context: { checksTaskId: asker.id, ...mixOf(asker), playbackKey, watchCheck: { ...(ask.mediaId && { mediaId: ask.mediaId }), ...(ask.version && { version: ask.version }), ...(ask.learnSessionId && { learnSessionId: ask.learnSessionId }), ...(ask.learnVideoId && { learnVideoId: ask.learnVideoId }), from: ask.from, to: ask.to, ...(slow > 1 && { slow }), question: ask.question.trim() } },
       createdBy: asker.createdBy,
     });
     ctx.log(`[watch] ${asker.id} requested pictures from ${ask.mediaId ?? ask.version} ${ask.from}–${ask.to} s as ${check.id}`);

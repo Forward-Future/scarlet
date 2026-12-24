@@ -8,7 +8,7 @@ import { createApp, type ScarletApp } from "../app.js";
 import { accessToken, localUser } from "../auth.js";
 import { proposeChange } from "./changes.js";
 import { PLAN_STEPS } from "@scarlet/mcp/prompt";
-import { appendTaskEvent, completeTask, createTask, saveTask } from "./tasks.js";
+import { appendTaskEvent, completeTask, createTask, saveTask, settleHandOffs } from "./tasks.js";
 import { splitPromptSuggestion } from "./promptSuggestion.js";
 import { pairQuestionsAndAnswers } from "./runAttempts.js";
 import { earlierRequests, taskPrompt } from "./taskPrompts.js";
@@ -230,6 +230,15 @@ it("drops the draft when switched off during a request or when the request stops
   const stopped = completeTask(ctx, await claimed(), { state: "cancelled", summary });
   expect(stopped.summary).toBe("Done.");
   expect(stopped.promptSuggestion).toBeUndefined();
+});
+
+it("finishes a previous version’s empty review wait without reopening the editing session", async () => {
+  const { ctx } = app;
+  const task = await claimed();
+  const parked = saveTask(ctx, { ...task, state: "running", hostId: null, session: { agent: task.agent, id: "review-wait" },
+    pendingHandOffs: { ids: [], summary: "Finished the edit." } });
+  settleHandOffs(ctx, parked);
+  expect(ctx.repos.tasks.get(task.id)).toMatchObject({ state: "done", summary: "Finished the edit." });
 });
 
 it.each([true, false])("waits for delegated work and rechecks the setting before offering a draft (enabled %s)", async enabled => {
@@ -565,11 +574,11 @@ it("pairs questions with the answers that followed", () => {
   ])).toEqual([{ question: "q1", answer: "a1" }]);
 });
 
-it("asks for stages on project edit tasks and keeps their results when a request reopens", async () => {
+it("allows optional stages on project edit tasks and keeps their results when a request reopens", async () => {
   const task = await claimed("codex", "Show the score after each goal.");
   const { systemPrompt, instruction } = taskPrompt(app.ctx, task);
   expect(instruction).toContain(`## Instruction\n${task.instruction}`);
-  expect(systemPrompt).toContain("Choose the stages yourself");
+  expect(systemPrompt).toContain("can group updates under a stage");
   expect(systemPrompt).toContain("stageResult");
   expect(systemPrompt).not.toContain("shows your latest update whole");
   const data = { kind: "editor_progress", stage: "Opening goal", stageResult: "Added the score as the ball crossed the line." };
@@ -993,10 +1002,10 @@ it("finds a run's attempts among its own project's tasks, not by reading every p
   const { body: { task: resumed } } = await api<{ task: Task }>("POST", `/hosts/${host.id}/claim`, { taskId: queued.id });
   await save(resumed, "again");
   expect((await api<{ task: Task }>("POST", `/tasks/${resumed.id}/complete`, { state: "done", ifStartedAt: resumed.startedAt })).body.task.state).toBe("done");
-  // The staged-call check on each save, putting away a stale save, the watch-review hand-off check, and the resumed run's earlier passes on finishing.
+  // The staged-call check on each save, putting away a stale save, hand-offs on resume, and earlier passes on finishing.
   const attempts = runAttemptIds(project.id, run.id).sql;
   const lookups = [...new Set(prepare.mock.calls.map(([sql]) => sql))].filter(sql => sql.includes(attempts));
-  expect(lookups).toHaveLength(5);
+  expect(lookups).toHaveLength(4);
   const scans = lookups.filter(sql => (app.ctx.db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all() as { detail: string }[])
     .some(({ detail }) => /^SCAN tasks\b/.test(detail)));
   expect(scans).toEqual([]);

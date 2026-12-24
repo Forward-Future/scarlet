@@ -2,6 +2,15 @@
 
 An editor can ask Scarlet to cut a repeated line with an empty skill library. Scarlet can find both takes, show what follows each, place a cut and play the result. A skill can express the editor’s preference for the uninterrupted delivery. The model decides whether that preference fits this line and this brief. Editing or deleting the guide should change the advice the model receives. The same operation on the same project, with the same arguments, settings, task scope and evidence, should still have the same meaning.
 
+## Saving and checking a cut
+
+The editing model chooses what to show first, when to save and how to check its work. A saved passage lets the editor judge picture and pacing together. The harness can keep reading source material while a save finishes.
+
+- Save on the version you inspected. The result identifies the saved version and any safety changes. Ask for `includeEvidence` for deeper analysis. Picture times stay where placed unless the model requests alignment. The editor’s protected areas, recorded choices and scope apply to either mode.
+- Correct a refused assembly with `fix` on the same version and recordings. The other keeps stand. Send the whole assembly for new recordings, different sync or a different version.
+- Use `independent_review` for a second opinion on a named saved version. The answer and confirmed playback go back to the lead. The reviewer cannot edit the project. A changed version needs a new question if review still matters.
+- Keep decisions about taste in skills. Revisit rules when models change and compare blind edits of the same material before adopting a new default.
+
 ## The short test
 
 A skill, a guide and a workflow are the same thing: an editable file of editorial direction. Ask these in order and stop at the first yes.
@@ -83,7 +92,7 @@ A house guide that says “always protect the sponsor read” can drop out of th
 
 For contributors editing a guide, put its trigger in the frontmatter description and the desired editorial result in the body. Explain how the footage or the brief can change that judgment. Keep field definitions, numerical limits imposed by the API, retry instructions and permission rules with the tool. A pacing guideline may contain a number an editor can change. A frame boundary or an enforced limit needs an implementation and a test. [All shipped workflows](../skills/README.md)
 
-A workflow may put `lead-task: motion-graphics` in its header to give the entire request to the model selected for that editing task ID. This only applies when the editor directly selects that skill on a new edit or a marked passage. A linked guide, a skill used earlier in the video, a reply or a dialogue command keeps the original model. A `runs:` header alone still supplies guidance for a hand-off. Review is automatic and cannot be assigned as a hand-off.
+A workflow may put `lead-task: motion-graphics` in its header to give the entire request to the model selected for that editing task ID. This only applies when the editor directly selects that skill on a new edit or a marked passage. A linked guide, a skill used earlier in the video, a reply or a dialogue command keeps the original model. A `runs:` header alone still supplies guidance for a hand-off. A review runs when requested and gives the editing model a second opinion on a saved version.
 
 ## How to verify a change
 

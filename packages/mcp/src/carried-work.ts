@@ -34,11 +34,6 @@ export class CarriedWork<T> {
     for (const key of this.jobs.keys()) if (key !== but) this.jobs.delete(key);
   }
 
-  /** Until the work with that key, if any, has ended either way. */
-  async ended(key: string): Promise<void> {
-    await this.jobs.get(key)?.done.catch(() => undefined);
-  }
-
   /** What `run` gives, or undefined when it is still going after `waitMs`. */
   async collect(key: string, run: () => Promise<T>, waitMs: number): Promise<T | undefined> {
     for (const [id, job] of this.jobs) if (job.finished !== undefined && Date.now() - job.finished > KEPT_MS) this.jobs.delete(id);
