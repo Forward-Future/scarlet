@@ -241,7 +241,10 @@ function keepSplitLayer(track: Track, index: number, at: number) {
 }
 
 /** How a clip is framed, whenever its moves fall: a trim that times them again frames it the same. */
-const framedAs = (clip: Clip) => clip.kind === "media" && [clip.transform, clip.mask, clip.keyframes?.map(k => [k.transform, k.mask])];
+const framedAs = (clip: Clip) => clip.kind === "media" && [
+  clip.transform, clip.mask, clip.keyframes?.map(k => [k.transform, k.mask]),
+  clip.sphericalCamera && { ...clip.sphericalCamera, keyframes: clip.sphericalCamera.keyframes?.map(({ time: _time, ...pose }) => pose) },
+];
 
 // Adds and property edits address clips by id. With fixed start times, sorting each touched
 // track once preserves the same stacking order at ties as sorting it after every operation.

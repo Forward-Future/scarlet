@@ -2653,6 +2653,12 @@ describe("media_frame", () => {
     const q = mock.requests.find((x) => x.path === "/projects/prj_test/media/m1/frame")!;
     expect(q.query.get("sphericalCamera")).toBe("45,-12,0,75");
     expect(q.query.has("preview")).toBe(false);
+
+    const batch = await client.callTool({ name: "media_frame", arguments: { mediaId: "m1", times: [0, 0.5],
+      sphericalCamera: { yaw: 45, pitch: -12, fov: 75 } } }) as CallToolResult;
+    expect(batch.content.map(block => block.type)).toEqual(["text", "image", "image"]);
+    expect(mock.requests.filter(x => x.query.get("sphericalCamera") === "45,-12,0,75").map(x => x.query.get("t")))
+      .toEqual(["1.5", "0", "0.5"]);
   });
 });
 

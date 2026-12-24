@@ -683,6 +683,7 @@ async function writeFilterGraph(
       if (!opts.singleFrame || clock) {
         chain.push(`${onFrames}:start_time=${fnum(firstFrame / fps, 12)}`, `trim=end_pts=${endFrame}`);
       }
+      chain.push(...colors);
       const name = `camera${labelN++}`;
       chain.push(...await sphericalLayerFilters(clip.sphericalCamera, W, H, name, path.join(tmp, `${name}.txt`),
         fps, opts.singleFrame ? 0 : firstFrame, opts.singleFrame ? 0 : endFrame,
@@ -692,7 +693,7 @@ async function writeFilterGraph(
       chain.push("settb=AVTB");
       if (opts.singleFrame) chain.push(`setpts=round(${fnum(localStart)}/TB)`);
       else if (shift) chain.push(`setpts=PTS-round(${fnum(shift)}/TB)`);
-      chain.push(...toneMap, ...pictureFilters);
+      chain.push(...toneMap, ...pictureFilters, ...stillLook);
       if (smooth) {
         const stages = smoothTransformStages(tf, W, H, {
           tenBit, fps, startTime: opts.singleFrame ? localStart : firstFrame / fps - shift,
@@ -1224,7 +1225,10 @@ async function writeFilterGraph(
       const srcStart = freeze ? clip.sourceIn : win.start;
       const moving = wantVideo && asset.kind === "video" && !still, steady = hasSteadyRate(asset);
       const unsteady = moving && !steady ? await verifiedProbe(asset) : undefined;
-      const { asset: timed, own: fileRate, end: lastTurn = Infinity } = await counted(asset, unsteady, fps, opts), rate = timed.fps || fps;
+      // Older imports may lack the clock. A 360° view needs the same source frame in a pause as in the whole pan.
+      const cameraSource = clip.sphericalCamera && !asset.previewClock && unsteady?.previewClock
+        ? { ...asset, previewClock: unsteady.previewClock } : asset;
+      const { asset: timed, own: fileRate, end: lastTurn = Infinity } = await counted(cameraSource, unsteady, fps, opts), rate = timed.fps || fps;
       counts.set(asset.id, timed);
       const firstPicture = still || asset.kind === "audio" ? 0 :
         timed.previewClock?.videoStart ?? (await verifiedProbe(asset))?.videoStart ?? 0;
@@ -1447,7 +1451,7 @@ async function writeFilterGraph(
         // What is read says how its pictures are stored: a preview copy isn't always in its recording's colours. One of an HDR
         // recording is in the video's. A Log picture gets there with its curve, and needs only the name of its matrix.
         // A preview copy is small already, and so is what `cudaScale` leaves. A palette has to be read before anything else is done.
-        const shrinks = asset.kind === "video" && !still && !freeze && !heldStatic && !proxy && !cudaScale && read?.pixFmt !== "pal8" && onlyColors(pictureEffects)
+        const shrinks = !clip.sphericalCamera && asset.kind === "video" && !still && !freeze && !heldStatic && !proxy && !cudaScale && read?.pixFmt !== "pal8" && onlyColors(pictureEffects)
           ? shrinksPicture(tf, W, H, asset, smooth, frameAspect) : undefined;
         const colors = hdr ? [] : [
           // FFmpeg 8 takes a palette to BT.601 whatever it is asked for. From RGB it does as it is asked.

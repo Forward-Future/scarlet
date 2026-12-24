@@ -36,6 +36,16 @@ it.each([
   expect(explicit).toEqual(trimmed);
 });
 
+it("retains a saved shot when trimming the camera move and clears it when the view changes", () => {
+  const timeline = emptyTimeline("project");
+  const shot = { id: "shot", layer: 0, recording: true as const };
+  timeline.tracks[0]!.clips = [makeMediaClip("source", 0, 10, 0, { id: "clip", sphericalCamera: pan, shot })];
+  const trimmed = applyOp(timeline, { op: "updateClip", clipId: "clip", patch: { sourceIn: 3, timelineIn: 3 } });
+  expect(trimmed.tracks[0]!.clips[0]).toMatchObject({ shot });
+  const reframed = applyOp(trimmed, { op: "updateClip", clipId: "clip", patch: { sphericalCamera: camera } });
+  expect(reframed.tracks[0]!.clips[0]).not.toHaveProperty("shot");
+});
+
 it("matches a split when trimming a frozen 360° shot and keeps an explicit camera", () => {
   const timeline = emptyTimeline("project");
   const clip = makeMediaClip("source", 0, 10, 0, { id: "clip", freezeFrame: true, sphericalCamera: pan });

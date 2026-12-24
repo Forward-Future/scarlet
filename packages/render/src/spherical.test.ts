@@ -2,7 +2,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterAll, beforeAll, expect, it } from "vitest";
-import { createProject, emptyTimeline, makeMediaClip } from "@scarlet/timeline";
+import { createProject, emptyTimeline, makeMediaClip, type Project, type Timeline } from "@scarlet/timeline";
 import { resolveFfmpeg, resolveFfprobe, runCapture } from "./exec.js";
 import { buildFilterGraph } from "./graph.js";
 import { nativePlan } from "./nativePlan.js";
@@ -19,6 +19,20 @@ async function ff(...args: string[]) {
 
 beforeAll(async () => { dir = await fs.mkdtemp(path.join(os.tmpdir(), "scarlet-sphere-")); });
 afterAll(async () => { if (dir) await fs.rm(dir, { recursive: true, force: true }); });
+
+async function render(project: Project, timeline: Timeline, first: number, end: number, singleFrame = false) {
+  const graph = await buildFilterGraph(project, timeline, { start: first / fps, end: end / fps }, {
+    mediaRoot: dir, pictureOnly: true, singleFrame,
+    directPicture: true, pictureSource: async () => { throw new Error("must read the panorama original"); },
+  });
+  try {
+    expect(graph.directPicture).toBeUndefined();
+    expect(graph.warnings).toEqual([]);
+    const pixels = await ff(...graph.args, "-fps_mode", "passthrough", "-pix_fmt", "yuv420p", "-f", "rawvideo", "-");
+    expect(pixels.length).toBe((end - first) * frameBytes);
+    return pixels;
+  } finally { await graph.cleanup(); }
+}
 
 it.each([30, 24])("matches a whole 360° pan across independent sections at %i source fps", async sourceFps => {
   const file = `sphere-${sourceFps}.mp4`;
@@ -40,36 +54,53 @@ it.each([30, 24])("matches a whole 360° pan across independent sections at %i s
     ] },
   });
   timeline.tracks[0]!.clips = [clip];
-  const render = async (first: number, end: number, singleFrame = false) => {
-    const graph = await buildFilterGraph(project, timeline, { start: first / fps, end: end / fps }, {
-      mediaRoot: dir, pictureOnly: true, singleFrame,
-      directPicture: true, pictureSource: async () => { throw new Error("must read the panorama original"); },
-    });
-    try {
-      expect(graph.directPicture).toBeUndefined();
-      expect(graph.warnings).toEqual([]);
-      const pixels = await ff(...graph.args, "-fps_mode", "passthrough", "-pix_fmt", "yuv420p", "-f", "rawvideo", "-");
-      expect(pixels.length).toBe((end - first) * frameBytes);
-      return pixels;
-    } finally { await graph.cleanup(); }
-  };
-  const whole = await render(0, 48);
-  const first = await render(0, 19);
-  const middle = await render(19, 37);
-  const last = await render(37, 48);
+  const whole = await render(project, timeline, 0, 48);
+  const first = await render(project, timeline, 0, 19);
+  const middle = await render(project, timeline, 19, 37);
+  const last = await render(project, timeline, 37, 48);
   expect(Buffer.concat([first, middle, last]).equals(whole)).toBe(true);
   for (const frame of [19, 20, 21, 22, 37]) {
-    const single = await render(frame, frame + 1, true);
+    const single = await render(project, timeline, frame, frame + 1, true);
     expect(single.equals(whole.subarray(frame * frameBytes, (frame + 1) * frameBytes)), `frame ${frame}`).toBe(true);
   }
   const preset = { ...clip.sphericalCamera!, ...start, keyframes: undefined };
   clip.sphericalCamera = preset;
-  const unmoving = await render(0, 48);
+  const unmoving = await render(project, timeline, 0, 48);
   expect(unmoving.subarray(3 * frameBytes, 4 * frameBytes).equals(whole.subarray(3 * frameBytes, 4 * frameBytes))).toBe(true);
   expect(unmoving.subarray(37 * frameBytes).equals(whole.subarray(37 * frameBytes))).toBe(false);
   expect(await nativePlan(project, timeline, {
     mediaRoot: dir, start: 0, count: 48, width, height, format: "jpeg",
   })).toBeUndefined();
+});
+
+it("shows the same 360° frame on pause and export, with or without a grade, on an older 24 fps import", async () => {
+  const file = "old-panorama.mp4";
+  await ff("-f", "lavfi", "-i", "testsrc2=s=256x128:r=24:d=1",
+    "-c:v", "libx264", "-qp", "0", "-bf", "0", path.join(dir, file));
+  const project = createProject("Sphere", { width, height, fps });
+  project.media = [{
+    id: "sphere", kind: "video", name: "Panorama", path: file, width: 256, height: 128,
+    projection: "equirectangular", fps: 24, duration: 1, hasAudio: false, hasAlpha: false,
+  }];
+  const timeline = emptyTimeline(project.id);
+  const pose = { yaw: 15, pitch: 10, roll: 0, fov: 90 };
+  const clip = makeMediaClip("sphere", 0, 1, 0, {
+    sphericalCamera: { ...pose, keyframes: [
+      { ...pose, time: 0, ease: "linear" }, { ...pose, yaw: 40, time: 1, ease: "linear" },
+    ] },
+  });
+  timeline.tracks[0]!.clips = [clip];
+  const plain = await render(project, timeline, 0, fps);
+  clip.effects = [{ type: "brightness", enabled: true, params: { value: 0.1 } }];
+  const graded = await render(project, timeline, 0, fps);
+  expect(graded.equals(plain)).toBe(false);
+  for (const [name, whole] of [["graded", graded], ["plain", plain]] as const) {
+    if (name === "plain") clip.effects = [];
+    for (let frame = 0; frame < fps; frame++) {
+      const single = await render(project, timeline, frame, frame + 1, true);
+      expect(single.equals(whole.subarray(frame * frameBytes, (frame + 1) * frameBytes)), `${name} frame ${frame}`).toBe(true);
+    }
+  }
 });
 
 it("exports all 60 frames of a 360° pan with a speed ramp", async () => {
