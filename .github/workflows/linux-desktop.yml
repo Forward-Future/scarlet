@@ -32,7 +32,7 @@ jobs:
             https://mirrors.rpmfusion.org/free/fedora/rpmfusion-free-release-44.noarch.rpm \
             https://mirrors.rpmfusion.org/nonfree/fedora/rpmfusion-nonfree-release-44.noarch.rpm
           dnf install -y --setopt=install_weak_deps=False \
-            git findutils procps-ng shadow-utils gcc gcc-c++ make cmake pkg-config curl tar xz file patchelf rpm-build golang \
+            git findutils procps-ng shadow-utils util-linux gcc gcc-c++ make cmake pkg-config curl tar xz file patchelf rpm-build golang \
             webkit2gtk4.1-devel webkit2gtk4.1 gtk3-devel libappindicator-gtk3-devel librsvg2-devel openssl-devel libxdo-devel \
             vulkan-headers vulkan-loader-devel spirv-headers-devel glslc \
             ffmpeg gstreamer1-plugins-base gstreamer1-plugins-good gstreamer1-plugins-bad-free gstreamer1-libav \
@@ -85,7 +85,7 @@ jobs:
           # The read-only directory test requires an ordinary account.
           useradd --create-home scarlet-test
           chown -R scarlet-test "$HOME/.cargo" "$HOME/.rustup" "$GITHUB_WORKSPACE"
-          runuser -u scarlet-test -- env CARGO_HOME="$HOME/.cargo" RUSTUP_HOME="$HOME/.rustup" \
+          runuser -u scarlet-test -- env PATH="$PATH" CARGO_HOME="$HOME/.cargo" RUSTUP_HOME="$HOME/.rustup" \
             "$HOME/.cargo/bin/cargo" test --locked --target "$TARGET"
 
       - name: Select the public app's update feed
