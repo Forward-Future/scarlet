@@ -6222,6 +6222,8 @@ it("filters short memory dips and keeps a separate problems button steady throug
   expect(panel.textContent).toContain("Close unused apps");
   await report();
   expect(panel.textContent).toContain("Memory is back to normal");
+  expect(panel.textContent).toContain("Memory ran low, so Scarlet slowed down background tasks.");
+  expect(panel.textContent).toContain("This warning will clear shortly.");
   expect(panel.textContent).not.toContain("Close unused apps");
   await wait(10_000);
   await report("low");
@@ -6232,6 +6234,66 @@ it("filters short memory dips and keeps a separate problems button steady throug
   await wait(15_000);
   expect(problemsButton()).toBeNull();
   expect(problemsPanel()).toBeNull();
+});
+
+it("explains what happened to memory after it returns to normal and clears it once the warning expires", async ({ onTestFinished }) => {
+  vi.useFakeTimers();
+  onTestFinished(() => { vi.useRealTimers(); });
+  await show();
+  const gb = 1024 ** 3;
+  const report = (resources: ResourcePressure) => act(async () =>
+    useProjectStore.getState().applyEvent({ type: "project.resources", projectId: PRJ, resources }));
+  const wait = (ms: number) => act(async () => vi.advanceTimersByTimeAsync(ms));
+
+  // A short dip that never stayed long enough to warn must not leak into a later recovery.
+  await report({ memory: "low", memoryUsage: { scarletBytes: 12 * gb, totalBytes: 32 * gb }, releasedIdleHelpers: true });
+  await wait(6_000);
+  expect(problemsButton()).toBeNull();
+  await report({});
+
+  // A warning without a measurement still says memory ran low and how Scarlet responded.
+  await report({ memory: "low" });
+  await wait(8_000);
+  await report({});
+  expect(problemsButton()!.title).toBe(
+    "Memory is back to normal\nThis computer\nMemory ran low, so Scarlet slowed down background tasks.\nThis warning will clear shortly.",
+  );
+  await wait(15_000);
+  expect(problemsButton()).toBeNull();
+
+  // Recovery preserves peak severity, peak share, and helper cleanup across the shortage.
+  await report({ memory: "critical", memoryUsage: { scarletBytes: 12 * gb, totalBytes: 32 * gb } });
+  await report({ memory: "low", memoryUsage: { scarletBytes: gb / 2, totalBytes: 32 * gb }, releasedIdleHelpers: true });
+  await report({});
+  expect(problemsButton()!.title).toBe(
+    "Memory is back to normal\nThis computer\nMemory ran critically low. Scarlet was using about 12 GB (38% of 32 GB) and closed idle helpers to free memory.\nThis warning will clear shortly.",
+  );
+
+  // When another issue is active, the recovery note keeps the same context in single and stacked cards.
+  await report({ processor: { scarletPercent: 5 } });
+  expect(problemsButton()!.title).toContain(
+    "Memory is back to normal after running critically low. Scarlet was using about 12 GB (38% of 32 GB) and closed idle helpers.",
+  );
+  await report({ processor: { scarletPercent: 5 }, graphics: true });
+  expect(problemsButton()!.title).toContain(
+    "Memory is back to normal after running critically low. Scarlet was using about 12 GB (38% of 32 GB) and closed idle helpers. Background tasks are slowed down. Close unused apps if things feel slow.",
+  );
+
+  // After the 15-second cooldown expires, the next shortage starts with fresh details.
+  await wait(15_000);
+  expect(problemsButton()!.title).not.toContain("Memory is back to normal");
+  await report({ memory: "low", memoryUsage: { scarletBytes: 2 * gb, totalBytes: 32 * gb } });
+  await wait(8_000);
+  await report({ processor: { scarletPercent: 5 } });
+  expect(problemsButton()!.title).toContain(
+    "Memory is back to normal after running low. Scarlet was using about 2 GB (6% of 32 GB).",
+  );
+  await report({});
+  expect(problemsButton()!.title).toBe(
+    "Memory is back to normal\nThis computer\nMemory ran low. Scarlet was using about 2 GB (6% of 32 GB) and slowed down background tasks.\nThis warning will clear shortly.",
+  );
+  await wait(15_000);
+  expect(problemsButton()).toBeNull();
 });
 
 it("shows the project's memory share and reports only cleanup the engine performed", async () => {
