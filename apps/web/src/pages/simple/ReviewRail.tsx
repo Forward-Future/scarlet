@@ -370,13 +370,14 @@ export function ReviewRail({ conversations, projectId, queueHint, store, sample,
           : undefined;
         const posterTask = hasThumbnailContext(matchedTask) ? matchedTask : rootTask ?? matchedTask;
         const posterWorking = expanded && !hidden && (inlineWork ? row.busy : workingState === "busy");
+        const skipCheck = inlineWork && !!row.optionalCheck;
         const poster = expanded && row.placeLabel && conversations.workingThumbnail
-          ? <WorkingRowPoster task={posterTask} activeTaskId={activeTask ? activeTask.id : undefined}
-              chat={request && request.tasks.length > 1} outcome={posterOutcome} working={posterWorking}
+          ? <WorkingRowPoster task={skipCheck ? undefined : posterTask} activeTaskId={!skipCheck && activeTask ? activeTask.id : undefined}
+              chat={!skipCheck && !!request && request.tasks.length > 1} outcome={posterOutcome} working={posterWorking}
               resolve={conversations.workingThumbnail} />
           : <ReviewPoster src={expanded && !row.placeLabel ? conversations.thumbnail(row.displayAt) : undefined}
-              chat={request && request.tasks.length > 1} outcome={posterOutcome} working={posterWorking} />;
-        const itemClass = [leaving && "is-leaving", arriving && "is-arriving", canStopRow && "has-stop"].filter(Boolean).join(" ") || undefined;
+              chat={!skipCheck && !!request && request.tasks.length > 1} outcome={posterOutcome} working={posterWorking} />;
+        const itemClass = [leaving && "is-leaving", arriving && "is-arriving", canStopRow && "has-stop", skipCheck && "is-optional-check"].filter(Boolean).join(" ") || undefined;
         const spotlight = !spotlightRows ? undefined : spotlightRows.has(row.key) ? "match" : "dim";
         return <li key={row.key} className={itemClass}
             data-revision-key={row.key}
@@ -403,15 +404,15 @@ export function ReviewRail({ conversations, projectId, queueHint, store, sample,
             onPointerLeave={() => onHover?.()}>
             {poster}
             <span className="simple-pass-label">
-              <span className="simple-pass-words simple-edit-words">{request ? editConversation(request).title : row.label}
+              <span className="simple-pass-words simple-edit-words">{request && !skipCheck ? editConversation(request).title : row.label}
                 {inlineWork ? <small className="review-work-line">
-                  {!request && <>
+                  {!request && !skipCheck && <>
                     <span className="review-poster-time">{rowTime}</span>
                     <span className="review-work-dot" aria-hidden="true">·</span>
                   </>}
-                  {!row.sendingRevision && <WorkingElapsed taskIds={row.workingTaskIds} runId={row.workingRunId} tasks={thread?.tasks}
+                  {!row.sendingRevision && <WorkingElapsed taskIds={row.workingTaskIds} runId={skipCheck ? undefined : row.workingRunId} tasks={thread?.tasks}
                     change={!row.workingTaskIds?.length ? thread?.latest : undefined} active={expanded && !hidden} trailingDot />}
-                  <WorkingText active={row.busy && !row.asks} className="review-work-step" title={waitHint}>{activeTask && thread
+                  <WorkingText active={row.busy && !row.asks} className="review-work-step" title={waitHint}>{!skipCheck && activeTask && thread
                     ? <WorkingStep task={activeTask} thread={thread} callTime={conversations.callTime} />
                     : row.decision ?? statusWord ?? (row.busy ? "Working…" : paused ? "Paused" : "Queued")}</WorkingText>
                 </small> : <small className="review-poster-meta">
@@ -440,15 +441,15 @@ export function ReviewRail({ conversations, projectId, queueHint, store, sample,
           </span>}
           {canStopRow && <span className="simple-row-stop"
             onPointerEnter={() => onHover?.(row.mark, row.hover)} onPointerLeave={() => onHover?.()}>
-            <button type="button" className="simple-stop" data-log-control="stop-working-edit"
-              aria-label={row.busy ? `Stop ${row.label}` : `Remove ${row.label} from queue`}
-              title={row.busy ? "Stop this edit" : "Remove from queue"}
+            <button type="button" className="simple-stop" data-log-control={skipCheck ? "skip-final-check" : "stop-working-edit"}
+              aria-label={skipCheck ? "Skip final check" : row.busy ? `Stop ${row.label}` : `Remove ${row.label} from queue`}
+              title={skipCheck ? "Skip this check — your edit stays ready to watch" : row.busy ? "Stop this edit" : "Remove from queue"}
               onClick={letGo(() => {
                 onHover?.();
                 const fresh = freshRow(row.key);
                 const ids = fresh?.workingTaskIds ?? row.workingTaskIds;
-                if (ids?.length) onStopWorking!(ids, !row.busy);
-              })}>{row.busy ? "Stop" : "Remove"}</button>
+                if (ids?.length) onStopWorking!(ids, skipCheck ? false : !row.busy);
+              })}>{skipCheck ? "Skip" : row.busy ? "Stop" : "Remove"}</button>
           </span>}
           <AimRow on={row.on}>{lead}<AimWords text={row.label} />{row.version > 0 && <EditVersion n={row.version} />}</AimRow>
           {moment?.unfolded && <ol className="simple-pass-list is-moment" aria-label="Edits in this moment">

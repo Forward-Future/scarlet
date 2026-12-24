@@ -123,8 +123,10 @@ const INSTRUCTION_CHECK_TOOLS = new Set(["timeline_get", "timeline_at", "timelin
 /** The independent reviewer can inspect a saved version and answer in words. */
 const WATCH_REVIEW_CHECK_TOOLS = new Set(["color_analyze", "timeline_get", "timeline_at", "timeline_transcript", "timeline_frame", "timeline_join_audit", "source_audio", "watch_video",
   "media_frame", "frame_contact_sheet", "frame_contact_sheet_batch", "playback_confirm", "screen_text", "screen_reading", "transcript_search", "style_guide_get", "skills_list"]);
-/** A layer check reads one request and the skills it names, a layout check what fills a finished edit's picture: each answers in words. */
+/** A layer check reads one request and the skills it names. */
 const SKILL_READING_TOOLS: ReadonlySet<string> = new Set(["skills_list"]);
+/** A layout check reads what fills a finished edit's picture, along with the editor's skills and style guides. */
+const LAYOUT_CHECK_TOOLS: ReadonlySet<string> = new Set(["skills_list", "style_guide_get"]);
 /** An area check looks at one frame and says what of it viewers may see, and nothing else. */
 const AREA_CHECK_TOOLS: ReadonlySet<string> = new Set(["media_frame", "screen_area"]);
 /**
@@ -281,8 +283,10 @@ export function createScarletMcpServer(workspace: ScarletClient, ctx: ScarletMcp
         ? "Scarlet exposes read-only tools for checking the finished edit against the recording."
         : ctx.task?.kind === "watch_review_check"
         ? "Scarlet exposes read-only tools for watching, hearing and checking the finished edit."
-        : ctx.task?.kind === "layer_check" || ctx.task?.kind === "layout_check"
+        : ctx.task?.kind === "layer_check"
         ? "Scarlet exposes the tool for reading the editor’s skills; an empty MCP resource list is normal."
+        : ctx.task?.kind === "layout_check"
+        ? "Scarlet exposes the tools for reading the editor’s skills and style guides; an empty MCP resource list is normal."
         : ctx.task?.kind === "area_check"
         ? "Scarlet exposes the tools for looking at one frame of a recording and saving its area; an empty MCP resource list is normal."
         : ctx.task?.kind === "listen_check"
@@ -346,7 +350,8 @@ export function createScarletMcpServer(workspace: ScarletClient, ctx: ScarletMcp
     if (ctx.task?.kind === "learning_check" ? !LEARNING_CHECK_TOOLS.has(name) : name === "learning_suggest") return false;
     if (ctx.task?.kind === "instruction_check" && !INSTRUCTION_CHECK_TOOLS.has(name)) return false;
     if (ctx.task?.kind === "watch_review_check" && !WATCH_REVIEW_CHECK_TOOLS.has(name)) return false;
-    if ((ctx.task?.kind === "layer_check" || ctx.task?.kind === "layout_check") && !SKILL_READING_TOOLS.has(name)) return false;
+    if (ctx.task?.kind === "layer_check" && !SKILL_READING_TOOLS.has(name)) return false;
+    if (ctx.task?.kind === "layout_check" && !LAYOUT_CHECK_TOOLS.has(name)) return false;
     if (ctx.task?.kind === "area_check" && !AREA_CHECK_TOOLS.has(name)) return false;
     if (ctx.task?.kind === "listen_check") {
       if (ctx.task.context.watchCheck?.learnSessionId) return name === "learn_video_clip";

@@ -36,15 +36,22 @@ export function WorkingElapsed({
   trailingDot?: boolean;
 }) {
   const storeTasks = useProjectStore(s => s.current?.tasks);
+  const storeHandOffs = useProjectStore(s => s.current?.handOffs);
   const taskEvents = useProjectStore(s => s.current?.taskEvents);
 
   const pool = useMemo(() => {
-    if (!threadTasks?.length) return storeTasks ?? [];
-    if (!storeTasks?.length) return threadTasks;
-    const seen = new Set(storeTasks.map(t => t.id));
-    const extra = threadTasks.filter(t => !seen.has(t.id));
-    return extra.length ? [...storeTasks, ...extra] : storeTasks;
-  }, [storeTasks, threadTasks]);
+    const out: Task[] = [];
+    const seen = new Set<string>();
+    for (const list of [storeTasks, storeHandOffs, threadTasks]) {
+      if (!list?.length) continue;
+      for (const task of list) {
+        if (seen.has(task.id)) continue;
+        seen.add(task.id);
+        out.push(task);
+      }
+    }
+    return out;
+  }, [storeTasks, storeHandOffs, threadTasks]);
 
   const { attempts, reviewMs } = useMemo(() => {
     const empty = { attempts: [], reviewMs: 0 };

@@ -24,6 +24,8 @@ export function workingModel(
       ? handedTo.context.watchCheck ? "Vision" : "Hearing"
       : handedTo.kind === "image_generate"
       ? "Image generation"
+      : handedTo.kind === "watch_review_check"
+      ? "Final review"
       : handedTo.context.handOff?.name ?? "Handed off";
     const generator = handedTo.kind === "image_generate" ? imageGeneratorForAgent(handedTo.agent) : undefined;
     return `${role} · ${generator?.label ?? taskModelName(hosts, handedTo)}`;

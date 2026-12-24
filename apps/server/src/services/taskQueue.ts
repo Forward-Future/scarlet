@@ -9,7 +9,7 @@ import { startLayerChecks } from "./layerCheck.js";
 import { effectiveRenderLimits } from "./machine.js";
 import { hostsWithOnline } from "./modelValidation.js";
 import { beingCopied } from "./storage.js";
-import { appendTaskEvent, editsDialogue, FINISHED_TASK, pausedWork, saveTask } from "./tasks.js";
+import { appendTaskEvent, editsDialogue, FINISHED_TASK, pausedWork, saveTask, scheduleTaskWakeup } from "./tasks.js";
 
 const queueLogs = new WeakMap<Ctx, ReturnType<typeof throttledLog>>();
 const SIDE_CHECKS = `(${SIDE_CHECK_KINDS.map(kind => `'${kind}'`).join(",")})`;
@@ -209,8 +209,22 @@ function claimNext(ctx: Ctx, host: AgentHost, taskId?: string, freeAgents?: stri
     }
     // A host that can't run the request never reads the project's queue for it.
     const task = ctx.repos.tasks.parse(row.json);
-    // A signed-in provider here has first refusal, even if another computer asks first.
-    if (host.id.startsWith("linked_") && hostsWithOnline(ctx).some(h => h.online &&
+    const sessionHostId = !taskId && task.session ? task.sessionHostId : undefined;
+    const sessionOwner = !!sessionHostId && host.id === sessionHostId;
+    const held = !!sessionHostId && !!task.sessionHoldUntil && task.sessionHoldUntil > checkedAt;
+    const onlineHosts = !taskId ? hostsWithOnline(ctx) : undefined;
+    const ownerOnline = held && !sessionOwner && onlineHosts!.some(h => h.online && h.id === sessionHostId && claimInputs(ctx, h, task));
+    const ownerBusy = ownerOnline && !!ctx.db.prepare(
+      `SELECT 1 FROM tasks WHERE host_id = ? AND agent = ? AND state IN ('claimed', 'running') AND id != ? AND kind ${isAsideTask({ kind: row.kind }) ? "" : "NOT "}IN ${SIDE_CHECKS} LIMIT 1`,
+    ).get(sessionHostId, task.agent, task.id);
+    if (ownerOnline && !ownerBusy) {
+      const holdUntil = task.sessionHoldUntil!;
+      ctx.db.afterCommit(() => scheduleTaskWakeup(ctx, task.id, task.projectId, holdUntil));
+      logBlocked(row, "session_host");
+      continue;
+    }
+    // A signed-in provider here has first refusal, even if another computer asks first, unless a linked host holds the live CLI session.
+    if (!sessionOwner && host.id.startsWith("linked_") && (onlineHosts ?? hostsWithOnline(ctx)).some(h => h.online &&
         !h.id.startsWith("linked_") && claimInputs(ctx, h, task))) continue;
     const inputs = claimInputs(ctx, host, task);
     if (!inputs) {
@@ -249,7 +263,7 @@ function claimNext(ctx: Ctx, host: AgentHost, taskId?: string, freeAgents?: stri
     ctx.log(`[task] ${task.id} claimed by ${logId(host.id)}${waited ? ` after ${waited} in the queue` : ""}`);
     reportTuning(ctx, task, inputs);
     // Under way, it no longer waits to reconnect: an answer that puts it in line again later starts it as any answer does.
-    return saveTask(ctx, { ...task, ...inputs, createdAt, state: "claimed", hostId: host.id, startedAt, workedMs: pausedWork(ctx, task) ?? 0, sessionRevokedFor: undefined, retryAfter: undefined });
+    return saveTask(ctx, { ...task, ...inputs, createdAt, state: "claimed", hostId: host.id, startedAt, workedMs: pausedWork(ctx, task) ?? 0, sessionRevokedFor: undefined, sessionHoldUntil: undefined, retryAfter: undefined });
   }
   // An agent is free and only another request's turn holds these: they could start now if they change other parts of the video.
   const started = !taskId && checkers ? [...takingTurns].filter(queue => startLayerChecks(ctx, [...queue.byId.values()])) : [];

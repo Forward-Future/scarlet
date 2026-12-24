@@ -18,10 +18,16 @@ import { requestOf } from "./taskModels.js";
 import { activeProjectUpload } from "./youtubePublish.js";
 
 const GB = 1024 ** 3;
-const HOUR = 60 * 60 * 1000;
+const MINUTE = 60 * 1000;
+const HOUR = 60 * MINUTE;
 const DAY = 24 * HOUR;
 // Keep room for a new editing session between scheduled passes.
 const PLAYBACK_BUDGET = 20 * GB;
+// Keep one prior completed full preview beside the current head so a quick undo stays warm without piling up dozens during long edits.
+const KEEP_SUPERSEDED_FULL_PREVIEWS = 1;
+const SUPERSEDED_PREVIEW_GRACE_MS = 10 * MINUTE;
+// Leave freshly written previews untouched briefly so callers inspecting or comparing a render right after it finishes still find it.
+const SUPERSEDED_PREVIEW_FRESH_MS = 2 * MINUTE;
 const CACHE_BATCH = 64;
 const PREVIEW_PAGE = 2_000;
 
@@ -619,19 +625,119 @@ export interface PruneResult {
 }
 
 function keepCurrentPreview(ctx: Ctx, projectId: string, head: string | null, keep: Set<string>) {
-  // Keep the latest completed full preview of the project's current head so reopening the project stays instant.
+  // Keep the latest completed full preview of the project's current head (for SDR and HDR) so reopening stays instant.
   if (head) {
-    const latestHead = ctx.db.prepare(`SELECT id, key, json_extract(json, '$.path') AS path
+    const rows = ctx.db.prepare(`SELECT id, key, json_extract(json, '$.path') AS path,
+        COALESCE(json_extract(json, '$.hdrPreview'), 0) AS hdr
       FROM renders
       WHERE project_id = ? AND version = ? AND kind = 'full' AND state = 'done'
         AND COALESCE(json_extract(json, '$.quality'), 'preview') = 'preview'
-      ORDER BY created_at DESC LIMIT 1`).get(projectId, head) as { id: string; key: string; path: string | null } | undefined;
-    if (latestHead) {
-      keep.add(`${latestHead.id}.mp4`);
-      keep.add(`${latestHead.key}.mp4`);
-      if (latestHead.path) keep.add(basename(latestHead.path));
+      ORDER BY created_at DESC`).all(projectId, head) as Array<{ id: string; key: string; path: string | null; hdr: number }>;
+    const seen = new Set<number>();
+    for (const row of rows) {
+      if (seen.has(row.hdr)) continue;
+      seen.add(row.hdr);
+      keep.add(`${row.id}.mp4`);
+      keep.add(`${row.key}.mp4`);
+      if (row.path) keep.add(basename(row.path));
     }
   }
+}
+
+function supersededFullPreviewNames(ctx: Ctx, projectId: string, head: string | null): string[] {
+  const keep = protectedRenderNames(ctx, projectId, true);
+  keepCurrentPreview(ctx, projectId, head, keep);
+  const rows = ctx.db.prepare(`SELECT id, key, json_extract(json, '$.path') AS path
+    FROM renders
+    WHERE project_id = ? AND kind = 'full' AND state = 'done'
+      AND COALESCE(json_extract(json, '$.quality'), 'preview') = 'preview'
+    ORDER BY created_at DESC, rowid DESC`).all(projectId) as Array<{ id: string; key: string; path: string | null }>;
+  const keptSuperseded = new Set<string>();
+  const candidates = new Set<string>();
+  for (const row of rows) {
+    const names = [`${row.id}.mp4`, `${row.key}.mp4`, ...(row.path ? [basename(row.path)] : [])];
+    if (names.some(name => keep.has(name))) continue;
+    const file = row.path ? basename(row.path) : `${row.id}.mp4`;
+    if (!renderFileName.test(file) || keptSuperseded.has(file)) continue;
+    if (keptSuperseded.size < KEEP_SUPERSEDED_FULL_PREVIEWS) {
+      keptSuperseded.add(file);
+      for (const name of names) keep.add(name);
+      continue;
+    }
+    candidates.add(file);
+  }
+  return [...candidates];
+}
+
+/**
+ * Remove completed full-timeline preview files superseded by newer versions during a long edit, even while an edit
+ * task is active. Keeps the current head preview (SDR and HDR), the newest superseded preview for quick undo, any
+ * preview the editor played recently, and every protected/export/upload output.
+ */
+export async function trimSupersededFullPreviews(ctx: Ctx, id: string, nowMs = Date.now()): Promise<PruneResult> {
+  const empty: PruneResult = { removed: 0, reclaimedBytes: 0 };
+  if (pauseBudgetScan(ctx) || beingCopied(ctx, id) || activeProjectUpload(ctx, id)) return empty;
+  const project = ctx.db.prepare("SELECT head FROM projects WHERE id = ? AND deleted_at IS NULL").get(id) as { head: string | null } | undefined;
+  if (!project) return empty;
+  const dir = checkedSubdir(ctx, id, "renders");
+  if (!dir) return empty;
+  const names = supersededFullPreviewNames(ctx, id, project.head);
+  if (!names.length) return empty;
+  const played = lastPlayed(ctx, nowMs);
+  const recentCutoff = nowMs - SUPERSEDED_PREVIEW_GRACE_MS;
+  const freshCutoff = nowMs - SUPERSEDED_PREVIEW_FRESH_MS;
+  const isRecent = (info: Parameters<typeof played>[0]) => played(info) > recentCutoff || Number(info.mtimeMs) > freshCutoff;
+  const existing: Array<{ name: string; bytes: number }> = [];
+  for (let i = 0; i < names.length; i += CACHE_BATCH) {
+    if (pauseBudgetScan(ctx)) return empty;
+    await Promise.all(names.slice(i, i + CACHE_BATCH).map(async name => {
+      const info = await lstat(join(dir, name), { bigint: true }).catch(unlessGone);
+      if (!info?.isFile() || isRecent(info)) return;
+      existing.push({ name, bytes: Number(info.size) });
+    }));
+  }
+  if (!existing.length || !await sourcesAvailableForPruning(ctx, id)) return empty;
+  const claimed = ctx.db.transaction(() => {
+    const live = ctx.db.prepare("SELECT head FROM projects WHERE id = ? AND deleted_at IS NULL").get(id) as { head: string | null } | undefined;
+    if (!live || beingCopied(ctx, id) || activeProjectUpload(ctx, id)) return [];
+    const currentDir = checkedSubdir(ctx, id, "renders");
+    if (!currentDir) return [];
+    const eligible = new Set(supersededFullPreviewNames(ctx, id, live.head));
+    const paths: string[] = [];
+    for (const file of existing) {
+      if (!eligible.has(file.name)) continue;
+      const src = join(currentDir, file.name);
+      const dst = join(currentDir, CLAIMED + file.name);
+      try {
+        const info = lstatSync(src, { bigint: true });
+        if (!info.isFile() || Number(info.size) !== file.bytes || isRecent(info)) continue;
+        renameSync(src, dst);
+        paths.push(dst);
+      } catch { /* Open on Windows, gone, or changed since the scan. */ }
+    }
+    return paths;
+  }, "immediate")();
+  if (!claimed.length) return empty;
+  const cleared = await clearClaimedCache(ctx, id, claimed);
+  if (cleared.removed > 0) {
+    ctx.log(`[storage] trimmed superseded previews project=${id} files=${cleared.removed} reclaimed_mb=${(cleared.bytes / (1024 * 1024)).toFixed(1)}`);
+  }
+  return { removed: cleared.removed, reclaimedBytes: cleared.bytes };
+}
+
+const fullPreviewTrims = new WeakMap<Ctx, Set<string>>();
+/** Background-trim older full previews after a new full preview finishes, without blocking the render queue. */
+export function scheduleFullPreviewTrim(ctx: Ctx, projectId: string): void {
+  if (pauseBudgetScan(ctx)) return;
+  let pending = fullPreviewTrims.get(ctx);
+  if (!pending) fullPreviewTrims.set(ctx, pending = new Set());
+  if (pending.has(projectId)) return;
+  pending.add(projectId);
+  void ctx.track(trimSupersededFullPreviews(ctx, projectId).catch(error => {
+    ctx.log(`[storage] trimming old previews of ${projectId} will retry: ${(error as Error).message}`);
+  }).finally(() => {
+    pending!.delete(projectId);
+  }));
 }
 
 function renderRetention(ctx: Ctx, projectId: string, head: string | null) {
@@ -1070,6 +1176,19 @@ export function trimForLowDisk(ctx: Ctx, freeBytes: number, nowMs = Date.now()) 
   lowDiskTrims.set(ctx, nowMs);
   void ctx.track(pruneCaches(ctx, { reason: "schedule", freeBytes }).catch(error => {
     ctx.log(`[storage] trimming caches for a low drive will retry: ${(error as Error).message}`);
+  }));
+}
+
+/**
+ * After an edit finishes changing a project, run a throttled scheduled cleanup once the project is idle so long
+ * edits trim excess playback cache promptly instead of waiting up to six hours.
+ */
+const postEditTrims = new WeakMap<Ctx, number>();
+export function trimAfterEdit(ctx: Ctx, projectId: string, nowMs = Date.now()) {
+  if (nowMs - (postEditTrims.get(ctx) ?? -Infinity) < HOUR / 2 || pauseBudgetScan(ctx) || activePrunes.has(ctx) || projectBusy(ctx, projectId)) return;
+  postEditTrims.set(ctx, nowMs);
+  void ctx.track(pruneCaches(ctx, { reason: "schedule" }).catch(error => {
+    ctx.log(`[storage] automatic cache cleanup after edit will retry: ${(error as Error).message}`);
   }));
 }
 

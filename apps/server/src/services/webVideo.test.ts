@@ -8,7 +8,7 @@ import { createProject, type Project } from "@scarlet/timeline";
 import { createApp, type ScarletApp } from "../app.js";
 import { accessToken } from "../auth.js";
 import { DOWNLOADERS } from "./videoDownloader.js";
-import { aboutWebVideo, captionLines, captionTrack, searchWebVideos, webVideoCaptions } from "./webVideo.js";
+import { aboutWebVideo, captionLines, captionTrack, partTimeoutMs, saveWebVideoPart, searchWebVideos, webVideoCaptions } from "./webVideo.js";
 
 let directory: string;
 let workspace: ScarletApp;
@@ -61,6 +61,25 @@ if (args.includes("--flat-playlist") && args.includes("-J")) {
   if (from === "75") {
     execFileSync(process.env.FFMPEG, ["-v", "error", "-f", "lavfi", "-i", "anullsrc", "-t", "1", after("-o").replace("%(ext)s", "wav")]);
     process.exit(0);
+  }
+  if (from === "70") {
+    const info = JSON.parse(readFileSync(after("--load-info-json"), "utf8"));
+    const prior = readFileSync(process.env.CALLS, "utf8").trim().split("\\n").filter(l => l.includes("\\"*70-")).length;
+    if (prior === 1) {
+      console.error("[https @ 0x1] HTTP error 403 Forbidden\\nError opening input files: Server returned 403 Forbidden (access denied)\\nERROR: ffmpeg exited with code 8");
+      process.exit(1);
+    }
+    execFileSync(process.env.FFMPEG, ["-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc=size=320x180:rate=10", "-t", String(to - from), "-pix_fmt", "yuv420p",
+      after("-o").replace("%(ext)s", "mp4")]);
+    process.exit(0);
+  }
+  if (from === "71") {
+    console.error("Error opening input files: Server returned 403 Forbidden (access denied)\\nERROR: ffmpeg exited with code 8");
+    process.exit(1);
+  }
+  if (from === "72") {
+    setInterval(() => {}, 1000);
+    return;
   }
   if (from === "80") {
     writeFileSync(after("-o").replace("%(ext)s", "mp4.part"), "");
@@ -207,7 +226,7 @@ describe("videos from the web", () => {
     expect([video.title, part.from, part.to, part.duration, part.width, part.height]).toEqual(["Agents at work", 30.5, 33, 2.5, 320, 180]);
     expect(Buffer.from(part.poster!, "base64").subarray(0, 2)).toEqual(Buffer.from([0xff, 0xd8]));
     const cut = calls().find(args => args.includes("--download-sections"))!;
-    expect(cut).toEqual(expect.arrayContaining(["--download-sections", "*30.5-33", "--force-keyframes-at-cuts", "--merge-output-format", "mp4", "-S", "res:1080,vcodec:h264,acodec:aac"]));
+    expect(cut).toEqual(expect.arrayContaining(["--socket-timeout", "15", "--downloader-args", "ffmpeg_i:-rw_timeout 20000000 -reconnect 1 -reconnect_streamed 1 -reconnect_delay_max 5", "--download-sections", "*30.5-33", "--force-keyframes-at-cuts", "--merge-output-format", "mp4", "-S", "res:1080,vcodec:h264,acodec:aac"]));
 
     expect((await api("GET", `/projects/${workspace.ctx.repos.projects.insert(createProject("Other")).id}/web-videos/${part.id}`)).status).toBe(404);
     const file = await api("GET", `/projects/${project.id}/web-videos/${part.id}`);
@@ -222,6 +241,30 @@ describe("videos from the web", () => {
     writeFileSync(poster, Buffer.from(part.poster, "base64"));
     const pixel = [...execFileSync(resolveFfmpeg(), ["-v", "error", "-i", poster, "-vf", "crop=16:16,scale=1:1:flags=area,format=rgb24", "-f", "rawvideo", "-"])];
     expect(Math.max(...[0x45, 0xcc, 0x2b].map((v, i) => Math.abs(v - pixel[i]!))), pixel.join()).toBeLessThanOrEqual(6);
+  });
+
+  it.skipIf(process.platform === "win32" || !!process.env.SCARLET_TEST_WEB_VIDEO)("retries once with a fresh reading after ffmpeg code 8 / 403, reports the underlying cause, and times out stalled downloads", async () => {
+    expect(partTimeoutMs(14)).toBe(60_000);
+    expect(partTimeoutMs(40)).toBe(85_000);
+    expect(partTimeoutMs(600)).toBe(150_000);
+
+    // Transient ffmpeg exit code 8 (403) recovers on a fresh reading.
+    const url = "https://example.com/watch?v=flaky";
+    const ok = await saveWebVideoPart(workspace.ctx, project.id, url, { from: 70, to: 71, height: 720 }, new AbortController().signal);
+    expect([ok.part.width, ok.part.height]).toEqual([320, 180]);
+    expect(calls().filter(args => args.includes("-J"))).toHaveLength(2);
+    expect(calls().filter(args => args.includes("*70-71"))).toHaveLength(2);
+
+    // Persistent ffmpeg exit code 8 includes the underlying 403 reason instead of a bare code.
+    const fail = await api("POST", `/projects/${project.id}/web-videos`, { url: "https://example.com/watch?v=forbidden", from: 71, to: 72 });
+    expect(fail.status).toBe(502);
+    expect((await fail.json() as { error: { message: string } }).error.message).toContain("ffmpeg exited with code 8 (Server returned 403 Forbidden (access denied))");
+
+    // A stalled download is cancelled and returns 504 video_timeout.
+    const before = readdirSync(tmpdir()).filter(name => name.startsWith("scarlet-web-video-part-")).length;
+    await expect(saveWebVideoPart(workspace.ctx, project.id, "https://example.com/watch?v=stalled", { from: 72, to: 73, height: 720 }, new AbortController().signal, { timeoutMs: 250 }))
+      .rejects.toMatchObject({ status: 504, code: "video_timeout" });
+    expect(readdirSync(tmpdir()).filter(name => name.startsWith("scarlet-web-video-part-")).length).toBe(before);
   });
 
   it.skipIf(process.platform === "win32" || !!process.env.SCARLET_TEST_WEB_VIDEO)("says why a part failed, and carries on, when its folders can't be removed", async () => {

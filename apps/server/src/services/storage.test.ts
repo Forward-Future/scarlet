@@ -16,7 +16,7 @@ import { pictureReader, type VideoMedia } from "./pictureReading.js";
 import { fullProxyVariants, previewIdentity } from "./previewPictures.js";
 import { recordingWav } from "./recordingAudio.js";
 import { removeTrashed } from "./trash.js";
-import { claimProjectCache, clearClaimedCache, missingSource, projectBusy, pruneCaches, segmentFiles, storageProjects, trimForLowDisk } from "./storage.js";
+import { claimProjectCache, clearClaimedCache, missingSource, projectBusy, pruneCaches, segmentFiles, storageProjects, trimAfterEdit, trimForLowDisk, trimSupersededFullPreviews } from "./storage.js";
 
 let workspace: ScarletApp;
 let root: string;
@@ -867,4 +867,58 @@ it("leaves drafts in place if another edit landed after checking history", async
     expect((await pruneCaches(ctx, { freeBytes: 10 * 1024 ** 3 })).removed).toBe(0);
     expect(readdirSync(ctx.paths.media(id)).sort()).toEqual(["med_g0.mov", "med_g1.mov"]);
   } finally { pending.mockRestore(); }
+});
+
+it("trims superseded full previews during an active edit while keeping head, HDR, one prior preview, and exports", async () => {
+  const { ctx } = workspace;
+  const nowMs = Date.now();
+  ctx.db.prepare("UPDATE projects SET head = 'v4' WHERE id = ?").run(id);
+  // Active edit task makes projectBusy true; superseded full previews still get trimmed safely.
+  ctx.db.prepare("INSERT INTO tasks (id, project_id, kind, agent, state, json, created_at) VALUES (?,?,?,?,?,?,?)")
+    .run("tsk_active", id, "edit", "codex", "running", JSON.stringify({ id: "tsk_active", projectId: id, kind: "edit", agent: "codex", state: "running", instruction: "Edit", context: {}, hostId: null, changeIds: [], question: null, summary: null, createdBy: { type: "human", name: "Editor" }, createdAt: new Date(nowMs).toISOString() }), new Date(nowMs).toISOString());
+  expect(projectBusy(ctx, id)).toBe(true);
+  const add = (renderId: string, version: string, minsAgo: number, extra: Record<string, unknown> = {}, bytes = 100) => {
+    const file = join(ctx.paths.renders(id), `${renderId}.mp4`);
+    writeFileSync(file, Buffer.alloc(bytes, 1));
+    const at = new Date(nowMs - minsAgo * 60_000);
+    utimesSync(file, at, at);
+    ctx.db.prepare("INSERT INTO renders VALUES (?,?,?,?,?,?,?,?)")
+      .run(renderId, id, `k_${renderId}`, version, extra.kind ?? "full", extra.state ?? "done",
+        JSON.stringify({ id: renderId, path: `${renderId}.mp4`, quality: "preview", ...extra }),
+        at.toISOString());
+    return file;
+  };
+  const v1 = add("rnd_v1", "v1", 40, {}, 120);
+  const v2 = add("rnd_v2", "v2", 30, {}, 130);
+  const vFresh = add("rnd_vfresh", "v2b", 1, {}, 110); // Freshly written superseded preview stays during grace window.
+  const v3 = add("rnd_v3", "v3", 0.5); // Newest superseded preview stays warm for quick undo.
+  const v4Sdr = add("rnd_v4sdr", "v4", 0.2);
+  const v4Hdr = add("rnd_v4hdr", "v4", 0.1, { hdrPreview: true });
+  const exp = add("rnd_exp", "v1", 50, { kind: "export", quality: "delivery" });
+
+  // While a backup is pending, nothing is removed.
+  const backup = vi.spyOn(ctx, "projectWorkPending").mockReturnValue(true);
+  try {
+    expect(await trimSupersededFullPreviews(ctx, id, nowMs)).toEqual({ removed: 0, reclaimedBytes: 0 });
+  } finally { backup.mockRestore(); }
+
+  expect(await trimSupersededFullPreviews(ctx, id, nowMs)).toEqual({ removed: 2, reclaimedBytes: 250 });
+  expect([v1, v2].some(existsSync)).toBe(false);
+  expect([vFresh, v3, v4Sdr, v4Hdr, exp].every(existsSync)).toBe(true);
+
+  // trimAfterEdit skips while busy, then runs once idle and throttles repeated calls within 30 minutes.
+  const oldSeg = agedFile(ctx.paths.segments(id), "e".repeat(64) + ".mp4", 3, 20);
+  const stale = agedFile(ctx.paths.renders(id), "rnd_stale.mp4", 240, 15);
+  trimAfterEdit(ctx, id, nowMs);
+  await Promise.allSettled([...ctx.pending]);
+  expect(existsSync(stale)).toBe(true);
+  ctx.db.prepare("UPDATE tasks SET state = 'done' WHERE id = 'tsk_active'").run();
+  trimAfterEdit(ctx, id, nowMs);
+  await Promise.allSettled([...ctx.pending]);
+  expect(existsSync(stale)).toBe(false);
+  expect(existsSync(oldSeg)).toBe(true); // Still under the 20 GB playback budget.
+  const stale2 = agedFile(ctx.paths.renders(id), "rnd_stale2.mp4", 240, 15);
+  trimAfterEdit(ctx, id, nowMs + 10 * 60_000);
+  await Promise.allSettled([...ctx.pending]);
+  expect(existsSync(stale2)).toBe(true);
 });

@@ -387,7 +387,7 @@ export async function independentReview(ctx: Ctx, task: Task, ask: { version: st
   for (;;) {
     const current = ctx.repos.tasks.get(reviewId);
     if (!current || current.state === "failed" || current.state === "cancelled")
-      return { state: "failed" as const, reviewId, version, error: current?.error || "Review stopped." };
+      return { state: "failed" as const, reviewId, version, error: current?.error || (current?.state === "cancelled" ? "The editor skipped this review. Finish up without waiting for it." : "Review stopped.") };
     const head = resolveBranchHeader(ctx, task.projectId, check.context.branch, check.context.branchId).head;
     if (head !== version) {
       if (current.state !== "done") cancelTask(ctx, current);

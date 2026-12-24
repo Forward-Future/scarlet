@@ -87,7 +87,7 @@ describe("agentCapabilities", () => {
   });
 
   it("treats only Gemini models on agy as hearing WAV files, not third-party models hosted there", () => {
-    for (const model of [undefined, "gemini-4-neon", "gemini-3.8-flash", "models/gemini-2.5-pro"]) {
+    for (const model of [undefined, "gemini-4-neon", "gemini-3.8-flash", "models/gemini-2.5-pro", "agy-cobalt", "agy-cobalt-medium"]) {
       const caps = agentCapabilities("gemini", undefined, model);
       expect(caps.audioFiles, String(model)).toBe(true);
       expect(canHear(caps), String(model)).toBe(true);
@@ -145,7 +145,7 @@ describe("video and what each model can take in", () => {
   it("counts only the Gemini models that watched a test clip, picture and sound, as watching video", () => {
     // The same models at another thinking effort watch the same way: `pnpm hear` runs gemini-4-neon-medium.
     for (const model of [undefined, "gemini-4-neon", "gemini-4-carbon", "gemini-4-argon", "gemini-pro-orchestrator", "gemini-pro-orchestrator-neon",
-      "gemini-4-neon-medium", "gemini-4-neon-xhigh", "models/gemini-4-carbon"]) {
+      "gemini-4-neon-medium", "gemini-4-neon-xhigh", "models/gemini-4-carbon", "agy-cobalt", "agy-cobalt-medium", "agy-cobalt-xhigh"]) {
       expect(modelWatchesVideoFiles("gemini", model), String(model)).toBe(true);
       expect(agentCapabilities("gemini", undefined, model).videoFiles, String(model)).toBe(true);
     }

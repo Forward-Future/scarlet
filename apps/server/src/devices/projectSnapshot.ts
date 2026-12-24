@@ -360,7 +360,7 @@ function transferredTask(ctx: Ctx, row: Row, tasks: ReadonlySet<string>) {
   // restart a job unattended travels with it, even if the sender says the request was local.
   row.json = JSON.stringify({
     ...task, context: { ...task.context, fromLinkedComputer: true, transcriptionWorkspace: undefined }, hostId: null,
-    session: undefined, sessionCarriesOn: undefined, sessionWarmUntil: undefined, sessionWorkspaceId: undefined, sessionRevokedFor: undefined,
+    session: undefined, sessionHostId: undefined, sessionHoldUntil: undefined, sessionCarriesOn: undefined, sessionWarmUntil: undefined, sessionWorkspaceId: undefined, sessionRevokedFor: undefined,
     continueWhenReady: undefined, retryAfter: undefined, interrupted: task.kind === "transcribe" ? undefined : task.interrupted,
   });
 }

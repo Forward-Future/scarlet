@@ -4340,7 +4340,7 @@ describe("tool annotations", () => {
     } finally { await client.close(); }
     const layouts = Task.parse({ ...check, id: "layout-task", kind: "layout_check", instruction: "Check what fills the picture" }), reader = await connect({ taskId: layouts.id, task: layouts });
     try {
-      expect((await reader.listTools()).tools.map(t => t.name)).toEqual(["skills_list"]);
+      expect((await reader.listTools()).tools.map(t => t.name).sort()).toEqual(["skills_list", "style_guide_get"]);
     } finally { await reader.close(); }
   });
 

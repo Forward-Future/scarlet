@@ -50,7 +50,7 @@ import { notify } from "./notify.js";
 import { splitPromptSuggestion, wantsPromptSuggestion } from "./promptSuggestion.js";
 import { restoreUnreplacedProposal } from "./revisionState.js";
 import { runAttemptIds, runRoot } from "./runAttempts.js";
-import { beingCopied } from "./storage.js";
+import { beingCopied, trimAfterEdit } from "./storage.js";
 import { isEditReply } from "./editConversation.js";
 import { followUpInstruction, loadPromptSnapshot } from "./taskPrompts.js";
 
@@ -58,6 +58,44 @@ import { followUpInstruction, loadPromptSnapshot } from "./taskPrompts.js";
 const WARM_SESSION_TTL_MS = 10 * 60_000;
 /** Don't reuse a warm session whose peak context already grew large; start fresh so reasoning stays sharp. */
 const WARM_SESSION_MAX_CONTEXT = 120_000;
+/** How long a re-queued task with a live CLI session waits for the computer holding that session when it is online and idle. */
+export const SESSION_HOST_HOLD_MS = 15_000;
+const DOUBLE_CHECK_INSTRUCTION =
+  "Run a thorough final check on the current video. Watch and listen where needed, and check pacing, cuts, audio, captions, framing, graphics, and any spoken directions or notes against what was asked and the project’s skills and style guides. Fix clear mistakes, flag anything that needs the editor’s call, and leave what already works alone.";
+
+/** Expiry timestamp holding a re-queued task for the host that owns its CLI session, or undefined when none is recorded. */
+export function holdForSessionHost(task: Pick<Task, "session" | "sessionHostId">): string | undefined {
+  return task.session && task.sessionHostId ? new Date(Date.now() + SESSION_HOST_HOLD_MS).toISOString() : undefined;
+}
+
+const wakeupTimers = new WeakMap<Ctx, Map<string, { at: number; timer: ReturnType<typeof setTimeout> }>>();
+
+/** Wake waiting claim polls right when a queued task's `retryAfter`, `rewordingUntil` or `sessionHoldUntil` window expires. */
+export function scheduleTaskWakeup(ctx: Ctx, taskId: string, projectId: string, untilIso: string): void {
+  if (ctx.shutdown.aborted) return;
+  const at = Date.parse(untilIso);
+  if (!Number.isFinite(at)) return;
+  const delay = at - Date.now();
+  if (delay <= 0) return;
+  let map = wakeupTimers.get(ctx);
+  if (!map) {
+    map = new Map();
+    wakeupTimers.set(ctx, map);
+    ctx.shutdown.addEventListener("abort", () => {
+      for (const entry of map!.values()) clearTimeout(entry.timer);
+      map!.clear();
+    }, { once: true });
+  }
+  const existing = map.get(taskId);
+  if (existing && existing.at === at) return;
+  if (existing) clearTimeout(existing.timer);
+  const timer = setTimeout(() => {
+    map!.delete(taskId);
+    if (!ctx.shutdown.aborted) ctx.bus.taskQueued({ taskId, projectId });
+  }, Math.min(delay + 25, 2_147_483_647));
+  timer.unref();
+  map.set(taskId, { at, timer });
+}
 
 /**
  * Whether a completed project-edit task's CLI session is safe and worthwhile to keep warm on its host for an
@@ -360,7 +398,9 @@ export function appendTaskEvent(ctx: Ctx, task: Task, ev: TaskEvent): { task: Ta
     });
   } else if (ev.type === "answer") {
     const operation = editsDialogue(task.kind) && requestedDialogue(ctx, ev.text);
-    next = { ...next, workedMs: pausedWork(ctx, task), state: "queued", hostId: null, question: null, questionAt: undefined, questionChoices: undefined, endedHandOffs: undefined,
+    const sessionHostId = next.session ? (next.sessionHostId ?? next.hostId ?? undefined) : undefined;
+    const sessionHoldUntil = holdForSessionHost({ session: next.session, sessionHostId });
+    next = { ...next, workedMs: pausedWork(ctx, task), state: "queued", hostId: null, sessionHostId, sessionHoldUntil, question: null, questionAt: undefined, questionChoices: undefined, endedHandOffs: undefined,
       ...(operation && operation !== taskDialogueOperation(task) && { context: { ...task.context, dialogueOperation: operation, dialogueRange: undefined }, repeatAudit: undefined }),
       ...(task.cutConflict && { cutConflict: { ...task.cutConflict, answered: true, retried: undefined } }) };
     // A layer check sees only the original request. An answer can broaden it, so those words alone can no
@@ -376,7 +416,9 @@ export function appendTaskEvent(ctx: Ctx, task: Task, ev: TaskEvent): { task: Ta
     if (!next.changeIds.includes(id)) next = { ...next, changeIds: [...next.changeIds, id] };
   } else if (ev.type === "log" && ev.data?.kind === "init" && typeof ev.data.sessionId === "string" && ev.data.sessionId && harnessResumes(task.agent)) {
     // The CLI session this run works in. A run cut short when Scarlet quits carries on in it.
-    if (next.session?.id !== ev.data.sessionId) next = { ...next, session: { agent: task.agent, id: ev.data.sessionId } };
+    const sessionHostId = next.hostId ?? next.sessionHostId ?? undefined;
+    if (next.session?.id !== ev.data.sessionId) next = { ...next, session: { agent: task.agent, id: ev.data.sessionId }, sessionHostId };
+    else if (sessionHostId && !next.sessionHostId) next = { ...next, sessionHostId };
     // It opened with the word that its hand-offs had ended. Until then the host that stopped keeps the session's files.
     if (next.endedHandOffs || next.context.reviewRepair?.untold) next = { ...next, endedHandOffs: undefined, sessionCarriesOn: undefined,
       context: { ...next.context, ...(next.context.reviewRepair && { reviewRepair: { ...next.context.reviewRepair, untold: undefined } }) } };
@@ -385,7 +427,11 @@ export function appendTaskEvent(ctx: Ctx, task: Task, ev: TaskEvent): { task: Ta
   // and what was answered stay out of the log.
   if (next !== task) next = saveTask(ctx, next);
   ctx.bus.publish({ type: "task.event", projectId: task.projectId, taskId: task.id, event });
-  if (ev.type === "answer") ctx.bus.taskQueued({ taskId: task.id, projectId: task.projectId });
+  if (ev.type === "answer") {
+    ctx.bus.taskQueued({ taskId: task.id, projectId: task.projectId });
+    const holdUntil = next.sessionHoldUntil;
+    if (holdUntil) ctx.db.afterCommit(() => scheduleTaskWakeup(ctx, next.id, next.projectId, holdUntil));
+  }
   return { task: next, event };
 }
 
@@ -423,7 +469,7 @@ export function settleClosingChecks(ctx: Ctx): void {
 function resolveCutConflictOnDone(ctx: Ctx, task: Task): { done: Task } | { fail: CompleteTaskRequest } {
   if (task.state === "waiting_for_user") return { done: task };
   if (!task.cutConflict!.retried) {
-    const queued = saveTask(ctx, { ...recordWorkThrough(task, now()), state: "queued", hostId: null, session: undefined,
+    const queued = saveTask(ctx, { ...recordWorkThrough(task, now()), state: "queued", hostId: null, session: undefined, sessionHostId: undefined, sessionHoldUntil: undefined,
       cutConflict: { ...task.cutConflict!, retried: true } });
     ctx.db.afterCommit(() => ctx.log(`[task] completion_deferred task=${logId(task.id)} project=${logId(task.projectId)} outcome=queued reason=cut_changed`));
     ctx.bus.taskQueued({ taskId: queued.id, projectId: queued.projectId });
@@ -533,7 +579,8 @@ export function completeTask(ctx: Ctx, task: Task, body: CompleteTaskRequest, de
     const unheard = session ? unheardHandOffs(ctx, task) : [];
     if (active.length || unheard.length) {
       const pendingHandOffs = { ids: [...unheard, ...active].map(run => run.id), summary: body.summary, promptSuggestion };
-      const parked = saveTask(ctx, { ...task, state: "running", hostId: null, pendingHandOffs, session, sessionCarriesOn: !!session || undefined,
+      const sessionHostId = session ? (task.session ? (task.sessionHostId ?? task.hostId ?? undefined) : (task.hostId ?? undefined)) : undefined;
+      const parked = saveTask(ctx, { ...task, state: "running", hostId: null, pendingHandOffs, session, sessionHostId, sessionHoldUntil: undefined, sessionCarriesOn: !!session || undefined,
         ...(!session && { sessionWorkspaceId: undefined }),
         changeIds: [...new Set([...task.changeIds, ...(body.changeIds ?? [])])] });
       if (active.length) return parked;
@@ -597,11 +644,14 @@ export function completeTask(ctx: Ctx, task: Task, body: CompleteTaskRequest, de
   const finishedAt = now();
   const closed = recordWorkThrough(task, finishedAt);
   const withSession: Task = body.sessionId && !closed.session && harnessResumes(closed.agent)
-    ? { ...closed, session: { agent: closed.agent, id: body.sessionId } }
-    : closed;
+    ? { ...closed, session: { agent: closed.agent, id: body.sessionId }, sessionHostId: closed.hostId ?? closed.sessionHostId ?? undefined }
+    : closed.session && !closed.sessionHostId && closed.hostId
+      ? { ...closed, sessionHostId: closed.hostId }
+      : closed;
   const keepWarm = body.state === "done" && !needsTranscripts.length && canKeepSessionWarm(ctx, withSession);
   const saved = saveTask(ctx, {
     ...withSession,
+    sessionHoldUntil: undefined,
     workedMs: withSession.workedMs ?? pausedWork(ctx, task),
     state: body.state,
     summary,
@@ -703,8 +753,73 @@ export function completeTask(ctx: Ctx, task: Task, body: CompleteTaskRequest, de
     link: reviewItemPath(saved.projectId, saved.id),
   });
   finishHandOffParent(ctx, saved);
+  queueRequestedDoubleCheck(ctx, saved, changeIds);
+  if (saved.state === "done" && isProjectEditTask(saved) && changeIds.length) {
+    ctx.db.afterCommit(() => trimAfterEdit(ctx, saved.projectId));
+  }
   // Its request may have been told of it just now.
   return isHandOff(saved) ? ctx.repos.tasks.get(saved.id)! : saved;
+}
+
+/**
+ * When the editor enabled Double-check on a new whole-video edit, queue one final check pass right after it finishes
+ * and saves at least one edit. Skips unchanged, stopped, failed, or transcript-deferred runs.
+ */
+function queueRequestedDoubleCheck(ctx: Ctx, saved: Task, changeIds: readonly string[]): void {
+  if (saved.state !== "done" || !isProjectEditTask(saved) || saved.createdBy.type !== "human") return;
+  if (saved.context.doubleCheck !== true || saved.context.finalReview || saved.needsTranscripts?.length) return;
+  if (saved.context.time !== undefined || saved.context.changeId || saved.context.mediaId) return;
+  const attempts = runAttemptIds(saved.projectId, runRoot(saved));
+  const savedAny = changeIds.length > 0 || !!ctx.db.prepare(
+    `SELECT 1 FROM changes WHERE project_id = ? AND state = 'approved'
+       AND json_extract(json, '$.taskId') IN (${attempts.sql}) LIMIT 1`,
+  ).get(saved.projectId, ...attempts.params);
+  if (!savedAny) return;
+  const existing = ctx.db.prepare(
+    `SELECT 1 FROM tasks WHERE project_id = ? AND kind = 'edit'
+       AND json_extract(json, '$.context.finalReview') = 1
+       AND json_extract(json, '$.context.checksTaskId') IN (${attempts.sql}) LIMIT 1`,
+  ).get(saved.projectId, ...attempts.params);
+  if (existing) return;
+  const header = ctx.repos.projects.header(saved.projectId);
+  if (!header) return;
+  let branch = header.branch;
+  let branchId = header.branchId;
+  let head = header.head;
+  if (saved.context.branch && saved.context.branch !== header.branch) {
+    const row = ctx.db.prepare("SELECT name, head, branch_id FROM cut_branches WHERE project_id = ? AND name = ?")
+      .get(saved.projectId, saved.context.branch) as { name: string; head: string | null; branch_id: string } | undefined;
+    if (!row) return;
+    branch = row.name;
+    branchId = row.branch_id;
+    head = row.head;
+  }
+  if (saved.context.branchId && saved.context.branchId !== branchId) return;
+  if (!head) return;
+  const choice = saved.context.projectChoiceAtDispatch;
+  createTask(ctx, {
+    projectId: saved.projectId,
+    kind: "edit",
+    agent: choice?.agent ?? saved.agent,
+    model: choice?.agent ? choice.model : saved.model,
+    effort: choice?.agent ? choice.effort : saved.effort,
+    fast: choice?.agent ? choice.fast : saved.fast,
+    serviceTier: choice?.agent ? choice.serviceTier : saved.serviceTier,
+    instruction: DOUBLE_CHECK_INSTRUCTION,
+    context: {
+      finalReview: true,
+      message: "Final check",
+      checksTaskId: saved.id,
+      branch,
+      branchId,
+      version: head,
+      threadId: saved.context.threadId ?? runRoot(saved),
+      ...(saved.context.skillIds?.length && { skillIds: saved.context.skillIds }),
+      ...(saved.context.styleGuideIds?.length && { styleGuideIds: saved.context.styleGuideIds }),
+    },
+    createdBy: saved.createdBy,
+    wordsRead: true,
+  });
 }
 
 /**
@@ -725,10 +840,12 @@ export function settleHandOffs(ctx: Ctx, parent: Task): void {
   // A request that paused editing itself goes on through the pause, but wouldn't start again until the editor resumes.
   // Older releases could wait for a review with no delegated work to resume.
   if (children.length && parent.session && !ctx.repos.projects.header(parent.projectId)?.editingPaused) {
+    const sessionHoldUntil = holdForSessionHost(parent);
     const queued = saveTask(ctx, { ...recordWorkThrough(parent, now()), state: "queued", hostId: null, pendingHandOffs: undefined,
-      endedHandOffs: pending.ids, summary: pending.summary ?? parent.summary });
+      endedHandOffs: pending.ids, sessionHoldUntil, summary: pending.summary ?? parent.summary });
     ctx.log(`[hand-off] ${parent.id} carries on: ${children.map((c, i) => `${c?.id ?? pending.ids[i]} ${c?.state ?? "gone"}`).join(", ")}`);
     ctx.bus.taskQueued({ taskId: queued.id, projectId: queued.projectId });
+    if (sessionHoldUntil) ctx.db.afterCommit(() => scheduleTaskWakeup(ctx, queued.id, queued.projectId, sessionHoldUntil));
     return;
   }
   const incomplete = children.some(c => c?.state !== "done");

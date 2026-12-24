@@ -94,6 +94,8 @@ export interface RailRow {
   sendingRevision?: boolean;
   /** True when the row's pending work came from a card button (Add / Reject) rather than a typed chat message. */
   isCardAction?: boolean;
+  /** True for an optional second-opinion or final check row in Working, which shows its own label and Skip action. */
+  optionalCheck?: boolean;
   /** Decision label shown in Done ("Kept", "Done", "Rejected"). */
   decision?: string;
   needs: boolean;
@@ -391,6 +393,7 @@ function synthesizeRow(group: readonly (RailRow & { sourceOrder: number })[]): U
   const workingTaskIds = [...new Set(group.flatMap(r => r.workingTaskIds ?? []))];
   const workingRunId = busyRow?.workingRunId ?? pendingRow?.workingRunId ?? lead.workingRunId;
   const isCardAction = group.some(r => r.pending && !!r.isCardAction);
+  const optionalCheck = group.some(r => r.pending && !!r.optionalCheck);
   const isSpecificValue = (v?: string) => !!v && !isDecisionWord(v) && v !== "Edit";
   const isSpecificKind = (k?: EditKind) => !!k && k !== "other";
   const editKind = continuousBroll
@@ -451,6 +454,7 @@ function synthesizeRow(group: readonly (RailRow & { sourceOrder: number })[]): U
     ...(workingTaskIds.length > 0 && { workingTaskIds }),
     ...(workingRunId && { workingRunId }),
     ...(isCardAction && { isCardAction: true }),
+    ...(optionalCheck && { optionalCheck: true }),
     decision,
     needs: group.some(effectiveNeeds),
     asks: group.some(r => r.asks),
@@ -743,7 +747,7 @@ function rowSignature(row: RailRow): string {
     row.clipIds ?? null, row.overlayClipIds ?? null, row.brollSectionId ?? null,
     row.brollSectionRange ? [row.brollSectionRange.start, row.brollSectionRange.end] : null,
     !!row.continuousBroll, !!row.combinable,
-    row.value ?? null, row.word ?? null, row.workingStatus ?? null, row.workingTaskIds ?? null, row.workingRunId ?? null, !!row.isCardAction, row.decision ?? null,
+    row.value ?? null, row.word ?? null, row.workingStatus ?? null, row.workingTaskIds ?? null, row.workingRunId ?? null, !!row.isCardAction, !!row.optionalCheck, row.decision ?? null,
     row.needs, row.asks, row.isAskingCurrent, row.pending, row.busy, row.revised,
     row.decided, row.rejected, row.skipped, row.countsAsNeed, row.hasNeedNest,
     !!row.isCall, !!row.isMarker, row.on, row.version, !!row.fresh,

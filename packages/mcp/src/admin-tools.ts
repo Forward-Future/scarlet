@@ -541,7 +541,11 @@ export function registerExportAndTaskTools(deps: ExportAndTaskToolsDeps) {
       const applicable = skills.filter((s: Skill) => s.enabled);
       if (skillId) {
         const skill = applicable.find(s => s.id === skillId) ?? calledSkill(skillId, applicable);
-        if (!skill) throw new Error("This skill is unavailable for this request. Use skills_list to find an available workflow.");
+        if (!skill) throw new Error(
+          !task || isProjectEditTask(task) || task.kind === "hand_off" || task.kind === "layout_check" || task.kind === "watch_review_check"
+            ? "This skill is unavailable for this request. Use skills_list to find an available workflow, or style_guide_get if you meant a style guide (@name)."
+            : "This skill is unavailable for this request. Use skills_list to find an available workflow.",
+        );
         // A run that writes a skill reads others as they are written.
         const working = !task || isProjectEditTask(task) || task.kind === "hand_off";
         const under = includeVersion || !working ? undefined : guidesUnder(skill, applicable);

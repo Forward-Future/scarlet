@@ -9,6 +9,7 @@ import { accessToken, localUser } from "../auth.js";
 import { proposeChange } from "./changes.js";
 import { PLAN_STEPS } from "@scarlet/mcp/prompt";
 import { appendTaskEvent, completeTask, createTask, saveTask, settleHandOffs } from "./tasks.js";
+import { claimTask } from "./taskQueue.js";
 import { splitPromptSuggestion } from "./promptSuggestion.js";
 import { pairQuestionsAndAnswers } from "./runAttempts.js";
 import { earlierRequests, taskPrompt } from "./taskPrompts.js";
@@ -2153,4 +2154,147 @@ it("preserves warm sessionWorkspaceId across resumes, avoids leaking it after fr
   const done5 = (await api<{ task: Task }>("POST", `/tasks/${t5.id}/complete`, { state: "done", summary: "Done.", sessionId: "sess_r5_fresh" })).body.task;
   expect(done5.sessionWarmUntil).toBeUndefined();
   app.ctx.repos.settings.update({ talkingToYou: "" });
+});
+
+it("holds a re-queued session for its linked computer when online and idle, and falls back when offline, busy, or expired", async () => {
+  const { ctx } = app;
+  const nowIso = new Date().toISOString();
+  const staleIso = new Date(Date.now() - 10 * 60_000).toISOString();
+  const agents = [{ id: "codex" as const, installed: true, loggedIn: true }];
+  const owner = localUser(ctx);
+  const putHost = (id: string, lastSeenAt = nowIso) =>
+    ctx.repos.hosts.put({ id, name: id, userId: owner.id, platform: "darwin", agents, online: lastSeenAt === nowIso, lastSeenAt });
+  const local = putHost("local_host");
+  const linked = putHost("linked_peer1");
+
+  const claimEdit = (host: typeof local) => claimTask(ctx, host, undefined, ["codex"], undefined, []);
+  const makeEdit = (instruction: string) =>
+    createTask(ctx, { projectId: project.id, kind: "edit", agent: "codex", instruction, createdBy: { type: "human", name: owner.name } });
+
+  // A brand-new edit with no session still gives the local host first refusal.
+  const fresh = makeEdit("Start fresh");
+  expect(claimEdit(linked)).toBeNull();
+  const claimedFresh = claimEdit(local);
+  expect(claimedFresh?.id).toBe(fresh.id);
+  completeTask(ctx, claimedFresh!, { state: "cancelled" });
+
+  // A task with a live session started on the linked computer (while local is offline) parks on a hand-off and wakes up via settleHandOffs.
+  const parent = makeEdit("Edit video");
+  putHost(local.id, staleIso);
+  const onLinked = claimEdit(linked)!;
+  expect(onLinked.id).toBe(parent.id);
+  putHost(local.id, nowIso);
+  const initialized = appendTaskEvent(ctx, onLinked, { type: "log", text: "init", data: { kind: "init", sessionId: "sess_linked_1" } }).task;
+  expect(initialized.sessionHostId).toBe(linked.id);
+  const child = createTask(ctx, { projectId: project.id, kind: "hand_off", agent: "codex", context: { checksTaskId: parent.id }, instruction: "Draw title", createdBy: { type: "scarlet", name: "Scarlet" } });
+  const parked = completeTask(ctx, initialized, { state: "done", summary: "Waiting on title." });
+  expect(parked.sessionHostId).toBe(linked.id);
+  completeTask(ctx, child, { state: "done", summary: "Title ready." });
+  const queued = ctx.repos.tasks.get(parent.id)!;
+  expect(queued.state).toBe("queued");
+  expect(queued.sessionHostId).toBe(linked.id);
+  expect(queued.sessionHoldUntil).toBeDefined();
+
+  // While the linked computer is online and idle, local waits and linked reclaims despite local being online.
+  expect(claimEdit(local)).toBeNull();
+  const reclaimed = claimEdit(linked)!;
+  expect(reclaimed.id).toBe(parent.id);
+  expect(reclaimed.hostId).toBe(linked.id);
+  expect(reclaimed.sessionHoldUntil).toBeUndefined();
+
+  // Re-park via a question + answer and test the three fallback paths.
+  const asked = appendTaskEvent(ctx, reclaimed, { type: "question", text: "Keep intro?" }).task;
+  const answered = appendTaskEvent(ctx, asked, { type: "answer", text: "Yes" }).task;
+  expect(answered.sessionHostId).toBe(linked.id);
+  expect(answered.sessionHoldUntil).toBeDefined();
+
+  // 1. Offline linked host -> local claims immediately.
+  putHost(linked.id, staleIso);
+  const afterOffline = claimEdit(local)!;
+  expect(afterOffline.id).toBe(parent.id);
+  expect(afterOffline.hostId).toBe(local.id);
+
+  // Restore queued state held for linked.
+  const holdFuture = new Date(Date.now() + 60_000).toISOString();
+  const restoreHeld = (sessionHoldUntil = holdFuture) =>
+    saveTask(ctx, { ...afterOffline, state: "queued", hostId: null, session: { agent: "codex", id: "sess_linked_1" }, sessionHostId: linked.id, sessionHoldUntil });
+
+  // 2. Busy linked host (running another non-aside codex task) -> local claims immediately.
+  putHost(linked.id, nowIso);
+  restoreHeld();
+  const otherProject = ctx.repos.projects.insert(createProject("Other"));
+  const blocker = createTask(ctx, { projectId: otherProject.id, kind: "edit", agent: "codex", instruction: "Busy", createdBy: { type: "human", name: owner.name } });
+  saveTask(ctx, { ...blocker, state: "running", hostId: linked.id });
+  const afterBusy = claimEdit(local)!;
+  expect(afterBusy.id).toBe(parent.id);
+  completeTask(ctx, ctx.repos.tasks.get(blocker.id)!, { state: "done" });
+
+  // 3. Expired hold -> local claims immediately.
+  restoreHeld(new Date(Date.now() - 1_000).toISOString());
+  const afterExpiry = claimEdit(local)!;
+  expect(afterExpiry.id).toBe(parent.id);
+});
+
+it("queues one follow-up final check when a whole-video edit with doubleCheck finishes with saved edits", () => {
+  const { ctx } = app;
+  const owner = localUser(ctx);
+  ctx.repos.projects.putMedia(project.id, { id: "cam", name: "Camera", kind: "video", path: "cam.mov", duration: 30 }, "ready");
+  const { version: head } = storeVersion(ctx, project.id, timelineFromKeepRanges(project.id, "cam", [{ start: 0, end: 30 }]), { parent: null });
+  ctx.repos.projects.update(project.id, { head });
+  const finalChecks = () => ctx.repos.tasks.select(
+    "project_id = ? AND kind = 'edit' AND json_extract(json, '$.context.finalReview') = 1",
+    [project.id],
+    "rowid",
+  );
+
+  // Completed with no changes -> skipped.
+  const noChange = createTask(ctx, {
+    projectId: project.id, kind: "edit", agent: "codex", model: "sample-model",
+    instruction: "Check if anything needs cutting", context: { doubleCheck: true },
+    createdBy: { type: "human", name: owner.name }, wordsRead: true,
+  });
+  saveTask(ctx, { ...noChange, state: "running" });
+  completeTask(ctx, ctx.repos.tasks.get(noChange.id)!, { state: "done" });
+  expect(finalChecks()).toEqual([]);
+
+  // Failed -> skipped.
+  const failed = createTask(ctx, {
+    projectId: project.id, kind: "edit", agent: "codex", model: "sample-model",
+    instruction: "Edit whole video", context: { doubleCheck: true },
+    createdBy: { type: "human", name: owner.name }, wordsRead: true,
+  });
+  saveTask(ctx, { ...failed, state: "running", changeIds: ["chg_1"] });
+  completeTask(ctx, ctx.repos.tasks.get(failed.id)!, { state: "failed", error: "stopped" });
+  expect(finalChecks()).toEqual([]);
+
+  // Spotted edit -> skipped even if doubleCheck flag is passed directly.
+  const spotted = createTask(ctx, {
+    projectId: project.id, kind: "edit", agent: "codex", model: "sample-model",
+    instruction: "Trim here", context: { doubleCheck: true, time: 12 },
+    createdBy: { type: "human", name: owner.name }, wordsRead: true,
+  });
+  saveTask(ctx, { ...spotted, state: "running", changeIds: ["chg_2"] });
+  completeTask(ctx, ctx.repos.tasks.get(spotted.id)!, { state: "done" });
+  expect(finalChecks()).toEqual([]);
+
+  // Whole-video edit with saved change -> queues exactly one final check inheriting thread, version, and model.
+  const big = createTask(ctx, {
+    projectId: project.id, kind: "edit", agent: "codex", model: "sample-model", effort: "medium",
+    instruction: "Edit the whole interview", context: { doubleCheck: true, skillIds: ["sk_1"] },
+    createdBy: { type: "human", name: owner.name }, wordsRead: true,
+  });
+  saveTask(ctx, { ...big, state: "running", changeIds: ["chg_3"] });
+  completeTask(ctx, ctx.repos.tasks.get(big.id)!, { state: "done" });
+  const queued = finalChecks();
+  expect(queued).toHaveLength(1);
+  expect(queued[0]).toMatchObject({
+    kind: "edit", state: "queued", agent: "codex", model: "sample-model", effort: "medium",
+    createdBy: { type: "human", name: owner.name },
+    context: { finalReview: true, message: "Final check", checksTaskId: big.id, threadId: big.id, version: head, skillIds: ["sk_1"] },
+  });
+
+  // Completing the final check itself does not chain another check.
+  saveTask(ctx, { ...queued[0]!, state: "running", changeIds: ["chg_4"] });
+  completeTask(ctx, ctx.repos.tasks.get(queued[0]!.id)!, { state: "done" });
+  expect(finalChecks()).toHaveLength(1);
 });

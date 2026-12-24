@@ -95,6 +95,46 @@
   border: 1px solid var(--composer-border, #2c2c2e); border-bottom: 0; transition: border-color .14s ease;
   border-radius: 12px 12px 0 0; background: color-mix(in srgb, var(--color-warn) 3%, var(--color-panel)); }
 [data-workspace] .composer-ask + :is(.composer-aim-line, .composer-files) { border-radius: 0; }
+/* Subtle optional double-check switch beside "Whole video" for new whole-video edits. */
+[data-workspace] .composer-double-check-sep {
+  flex: none; width: 1px; height: 11px; margin: 0; background: rgb(255 255 255 / 9%);
+}
+[data-workspace] .composer-double-check {
+  display: inline-flex; align-items: center; gap: 5px; flex: 0 0 auto;
+  height: 24px; padding: 0 5px; border: 0; border-radius: 6px;
+  background: transparent; color: var(--color-dim); opacity: .8;
+  font: inherit; font-size: 11.5px; font-weight: 400; line-height: 1; white-space: nowrap; cursor: pointer;
+  transition: background-color .12s ease, color .12s ease, opacity .12s ease;
+}
+[data-workspace] .composer-double-check:is(:hover, :focus-visible):not(:disabled) {
+  color: var(--color-muted); opacity: 1;
+}
+[data-workspace] .composer-double-check:focus-visible { outline: 1px solid var(--color-focus); outline-offset: 2px; }
+[data-workspace] .composer-double-check.is-on {
+  color: var(--color-fg); font-weight: 450; opacity: 1;
+}
+[data-workspace] .composer-double-check:disabled { opacity: .45; cursor: default; }
+[data-workspace] .composer-double-check-short { display: none; }
+[data-workspace] .composer-double-check-sw {
+  position: relative; flex: none; width: 18px; height: 10px; border-radius: 999px;
+  background: rgb(255 255 255 / 13%); transition: background-color .14s ease;
+}
+[data-workspace] .composer-double-check-sw::after {
+  content: ""; position: absolute; top: 2px; left: 2px; width: 6px; height: 6px; border-radius: 50%;
+  background: rgb(255 255 255 / 52%); transition: transform .14s ease, background-color .14s ease;
+}
+[data-workspace] .composer-double-check.is-on .composer-double-check-sw { background: rgb(255 255 255 / 76%); }
+[data-workspace] .composer-double-check.is-on .composer-double-check-sw::after {
+  transform: translateX(8px); background: #181818;
+}
+[data-workspace] .composer-double-check-note {
+  margin-top: 5px; padding: 5px 5px 0 6px; border-top: 1px solid var(--color-seam);
+  font-size: 11px; line-height: 1.35; color: var(--color-dim);
+}
+@container (max-width: 365px) {
+  [data-workspace] .composer-double-check-full { display: none; }
+  [data-workspace] .composer-double-check-short { display: inline; }
+}
 [data-workspace] .request-limit-hint { display: flex; align-items: center; gap: 7px; margin-top: 4px; padding: 6px 5px 2px 0;
   border-top: 1px solid var(--color-seam); font-size: 11.5px; line-height: 1.35; color: var(--color-muted); }
 [data-workspace] .request-limit-hint .simple-link { margin-left: auto; font-size: inherit; color: var(--color-fg); }
@@ -302,7 +342,10 @@
 [data-workspace] .said-trail { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 10px; }
 [data-workspace] .req-said > .said-trail { margin-top: 4px; }
 @media (prefers-reduced-motion: reduce) {
-  [data-workspace] .reply-jump-pill { transition: none; }
+  [data-workspace] .reply-jump-pill,
+  [data-workspace] .composer-double-check,
+  [data-workspace] .composer-double-check-sw,
+  [data-workspace] .composer-double-check-sw::after { transition: none; }
 }
 
 /* Created mix link card inside a thread: explicitly states a new mix was made and links straight to it. */
@@ -570,6 +613,9 @@
   margin-right: 6px; z-index: 2;
   display: inline-flex; align-items: center;
   opacity: 0; pointer-events: none; transition: opacity .12s ease;
+}
+[data-workspace] .review-rail :is(.simple-pass-list, .simple-edits) > li.has-stop.is-optional-check:not(.is-leaving) > .simple-row-stop {
+  opacity: .88; pointer-events: auto;
 }
 [data-workspace] .review-rail :is(.simple-pass-list, .simple-edits) > li.has-stop:not(.is-leaving):is(:hover, :focus-within) > .simple-row-stop {
   opacity: 1; pointer-events: auto;

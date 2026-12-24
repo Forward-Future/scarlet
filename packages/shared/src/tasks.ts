@@ -216,6 +216,8 @@ export const Task = z.object({
       sample: z.literal(true).optional(),
       /** Include context for the saved edit, even without prior watch-throughs. */
       finalReview: z.literal(true).optional(),
+      /** Editor toggled double-check on before sending this whole-video edit so Scarlet queues a final check once it finishes. */
+      doubleCheck: z.literal(true).optional(),
       /** The completed request placed supporting pictures on the reviewed timeline. A repair of what this check finds has its pictures looked at again. */
       pictureReview: z.literal(true).optional(),
       /** One editing pass for a completed final review. Observations are on the reviewed version, never cut edges. */
@@ -450,6 +452,10 @@ export const Task = z.object({
   steers: z.array(z.object({ taskId: Id, text: z.string(), at: z.string().datetime() })).optional(),
   /** The CLI session that asked the pending question; the host resumes it with the answer. */
   session: z.object({ agent: AgentId, id: z.string().min(1) }).optional(),
+  /** The host whose local files hold `session`; while online and idle, it gets first refusal when resuming. */
+  sessionHostId: z.string().min(1).optional(),
+  /** While before this timestamp, other hosts hold off claiming a queued task so `sessionHostId` can reclaim its session. */
+  sessionHoldUntil: z.string().datetime().optional(),
   /**
    * This attempt's CLI session carries on in the attempt that resumes it (`retryTaskId`), as after a quit or a pause of
    * the project's editing. The host keeps the session's files when the run ends; a run the editor stopped has none.
@@ -620,6 +626,11 @@ export function isAreaCheck(task: Pick<Task, "kind">): boolean {
 /** A run that hears one passage for a request whose own model can't hear, and says what it heard. */
 export function isListenCheck(task: Pick<Task, "kind">): boolean {
   return task.kind === "listen_check";
+}
+
+/** A read-only second-opinion check watching and listening to the saved video for a request. */
+export function isWatchReviewCheck(task: Pick<Task, "kind">): boolean {
+  return task.kind === "watch_review_check";
 }
 
 /** A run that generates or edits an image for a request through the configured image-generation harness. */

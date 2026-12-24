@@ -392,7 +392,9 @@ function ComposerBox({ project, conversation, transfer, newRequestHint, thread, 
   });
   /** Continue the focused thread, start a note at a moment, or start a new request. */
   /** Sends the message, and says whether the files and project media attached to it went with it. An answer to Scarlet's question carries them as any other message does. */
-  const send = async (text: string, anchor = displayAnchor, skillIds?: string[], files?: TaskAttachment[], drawn?: PictureMarks, styleGuideIds?: string[], mediaIds?: string[], opts?: { allowUnavailableHelpers?: boolean }): Promise<boolean> => {
+  const [doubleCheck, setDoubleCheck] = useState(false);
+  const canDoubleCheckRef = useRef(false);
+  const send = async (text: string, anchor = displayAnchor, skillIds?: string[], files?: TaskAttachment[], drawn?: PictureMarks, styleGuideIds?: string[], mediaIds?: string[], opts?: { allowUnavailableHelpers?: boolean; doubleCheck?: boolean }): Promise<boolean> => {
     const attachments = files?.length ? files : undefined;
     const refs = mediaIds?.length ? mediaIds : undefined;
     const allowUnavailableHelpers = opts?.allowUnavailableHelpers ? true : undefined;
@@ -434,7 +436,7 @@ function ComposerBox({ project, conversation, transfer, newRequestHint, thread, 
       if (task) onCreated?.(task);
       return true;
     } else {
-      context = { skillIds, ...guides, version: head, ...carried };
+      context = { skillIds, ...guides, version: head, ...carried, ...(opts?.doubleCheck && { doubleCheck: true }) };
     }
     const task = await createTask(project.id, { kind: "edit", ...effective, ...(fromNote && { fromNoteId: fromNote.id }), instruction: text, context: { ...context, ...mix, ...(allowUnavailableHelpers && { allowUnavailableHelpers }) } });
     // A reply stays in its thread; anything else is a new request the page goes to.
@@ -544,7 +546,10 @@ function ComposerBox({ project, conversation, transfer, newRequestHint, thread, 
           commandSkillIds(draft), commandStyleGuideIds(draft), filesFor(),
         ]);
         // Only the editor’s words choose skills, styles and timestamps. Quoted words are context.
-        done(await send(withReplyQuote([text, ...named].join(" "), replyQuote), displayAnchor, skillIds, files, drawn, styleGuideIds, mediaIds, opts));
+        const requestDoubleCheck = canDoubleCheckRef.current && doubleCheck && !displayAnchor && !noteMode && !question && !replying && !fromNote;
+        done(await send(withReplyQuote([text, ...named].join(" "), replyQuote), displayAnchor, skillIds, files, drawn, styleGuideIds, mediaIds,
+          requestDoubleCheck ? { ...opts, doubleCheck: true } : opts));
+        if (requestDoubleCheck) setDoubleCheck(false);
       }
       clearSentDraft(owner, { agentDraft: draft, agentContext: context, replyQuote });
       if (boxIsFree()) onSent?.();
@@ -983,6 +988,17 @@ function ComposerBox({ project, conversation, transfer, newRequestHint, thread, 
         inputRef.current?.focus();
       } else pickTarget("whole");
     }} />;
+  const supportsDoubleCheck = !rewording && !noteMode && !fromNote && !replying && !question
+    && !conversation && !tag && !marked && !aimItem && !displayAnchor;
+  canDoubleCheckRef.current = supportsDoubleCheck;
+  const showDoubleCheck = supportsDoubleCheck && !offerSignIn && !voiceBar
+    && !!(targetPicker || timelineLabel === "Whole video");
+  useEffect(() => {
+    if (!supportsDoubleCheck && doubleCheck) setDoubleCheck(false);
+  }, [supportsDoubleCheck, doubleCheck]);
+  useEffect(() => {
+    setDoubleCheck(false);
+  }, [project.id, owner]);
   const editor = (
     <div className="composer-input">
       <div className="composer-context-row">
@@ -1107,6 +1123,19 @@ function ComposerBox({ project, conversation, transfer, newRequestHint, thread, 
               attach(project.id, files);
             }} />}
           {targetPicker || (footerAim ? aimLine : timelineLabel && <span className="composer-timeline-label">{timelineLabel}</span>)}
+          {showDoubleCheck && <>
+            <span className="composer-double-check-sep" aria-hidden="true" />
+            <button type="button" className={doubleCheck ? "composer-double-check is-on" : "composer-double-check"}
+              role="switch" aria-checked={doubleCheck} aria-label="Double-check when done"
+              data-log-control="toggle-double-check"
+              title="Double-check the video when done — takes more time and tokens, but usually catches issues."
+              disabled={busy || pickingRange}
+              onClick={e => { blurOnPointerClick(e); setDoubleCheck(on => !on); if (e.detail > 0) inputRef.current?.focus(); }}>
+              <span className="composer-double-check-full">Double-check</span>
+              <span className="composer-double-check-short" aria-hidden="true">Check</span>
+              <span className="composer-double-check-sw" aria-hidden="true" />
+            </button>
+          </>}
           {wordTag && <span className="composer-tag" title={tagAct}>
             <span className="composer-tag-name">{wordTag}</span>
             {wordTag === "Answer" && answerNote && <span className="composer-tag-note">{answerNote}</span>}
@@ -1151,6 +1180,9 @@ function ComposerBox({ project, conversation, transfer, newRequestHint, thread, 
             <Icon name={showCheck ? "check" : "arrow"} size={19} />
           </button>}
         </div>
+        {showDoubleCheck && doubleCheck && <div className="composer-double-check-note" role="status">
+          Double-checking takes more time and tokens, but usually catches issues.
+        </div>}
         {payingByKey && !voiceBar && <div className="request-limit-hint" role="status">
           <span>{payingByKey} API key (pay per use)</span>
           <button type="button" className="simple-link" aria-haspopup="dialog" title="Sign in with a subscription"

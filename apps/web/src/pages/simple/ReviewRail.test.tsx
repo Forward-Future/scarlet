@@ -1462,3 +1462,44 @@ it("renders timed reply thumbnails with aligned time width, skips folded Done th
     store.dispose();
   }
 });
+
+it("shows an optional final check row with Skip in Working without altering headings or empty text", async () => {
+  const store = new RailStore();
+  const base = buildDb().tasks[0]!;
+  const now = Date.now();
+  const parent = Task.parse({ ...base, id: "tsk_parent", state: "running", instruction: "Edit the whole interview", startedAt: new Date(now - 300_000).toISOString(), changeIds: [] });
+  const check = Task.parse({ ...base, id: "tsk_rev", kind: "watch_review_check", state: "running", instruction: "Double-check pacing", context: { checksTaskId: parent.id, finalReview: true }, startedAt: new Date(now - 12_000).toISOString(), changeIds: [] });
+  const parentThread = buildThreads({ changes: [], tasks: [parent], notes: [] })[0]!;
+  const current = useProjectStore.getState().current!;
+  useProjectStore.setState({ current: { ...current, tasks: [parent], handOffs: [check] } });
+  const onStopWorking = vi.fn();
+  try {
+    store.report("__pending_spots__", {
+      threadOrder: 1,
+      listLoaded: true,
+      rows: [{
+        ...graphic(0, 0, "Double-checking your video", {
+          key: `review/${check.id}`, threadId: "__pending_spots__", place: "working", placeLabel: "All",
+          pending: true, busy: true, optionalCheck: true, workingStatus: "Ready to watch now",
+          workingTaskIds: [check.id], workingRunId: parent.id, open: undefined, members: [],
+        }),
+      }],
+    });
+    await act(async () => root.render(
+      <ReviewRail projectId={PRJ} store={store} open={{ working: true, done: false }} onOpen={vi.fn()}
+        conversations={emptyConversations({ threadForRow: () => parentThread })}
+        onStopWorking={onStopWorking} />,
+    ));
+    const working = container.querySelector('.review-sec-body[aria-label="Working"]')!;
+    const row = working.querySelector<HTMLLIElement>("li.is-optional-check")!;
+    expect(row.querySelector(".simple-edit-words")?.firstChild?.textContent).toBe("Double-checking your video");
+    expect(row.querySelector(".review-work-step")?.textContent).toBe("Ready to watch now");
+    expect(row.querySelector(".review-work-elapsed-time")?.textContent).toBe("12s");
+    const skip = row.querySelector<HTMLButtonElement>('button[data-log-control="skip-final-check"]')!;
+    expect(skip.textContent).toBe("Skip");
+    await act(async () => skip.click());
+    expect(onStopWorking).toHaveBeenCalledExactlyOnceWith([check.id], false);
+  } finally {
+    store.dispose();
+  }
+});

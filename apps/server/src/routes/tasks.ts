@@ -10,7 +10,7 @@ import { linkedDevices } from "../devices/links.js";
 import { fromLinkedComputer } from "../devices/origin.js";
 import { badRequest, conflict } from "../errors.js";
 import { waitFor } from "../events.js";
-import { appendTaskEvent, cancelTask, createTask, FINISHED_TASK, holdForRewording, PROJECT_EDIT_KINDS, rewordTask, saveTask, startBeforeCalls } from "../services/tasks.js";
+import { appendTaskEvent, cancelTask, createTask, FINISHED_TASK, holdForRewording, holdForSessionHost, PROJECT_EDIT_KINDS, rewordTask, saveTask, scheduleTaskWakeup, startBeforeCalls } from "../services/tasks.js";
 import { projectSpotMapper } from "../services/taskQueue.js";
 import { resolveBranchHeader } from "../services/branches.js";
 import { now } from "../db.js";
@@ -189,10 +189,10 @@ export function taskRoutes(ctx: Ctx) {
     const tasks = ctx.repos.tasks.select("project_id = ? AND kind NOT IN ('skill_edit', 'style_guide_edit', 'learn_from_video', 'learning_check', 'area_check', 'listen_check', 'image_generate', 'instruction_check', 'watch_review_check', 'layer_check', 'layout_check', 'batch_summary', 'hand_off', 'broll_make')" + (state ? " AND state = ?" : ""),
       state ? [project.id, TaskState.parse(state)] : [project.id], "created_at DESC");
     // Keep hand-offs with the project so active models show live steps and finished hand-offs stay in progress history.
-    // Brief helper checks (listen/watch/image generation) are only needed while running.
+    // Brief helper checks (listen/watch/image generation/second-opinion review) are only needed while active.
     const handOffs = state ? undefined
       : ctx.repos.tasks.select(`project_id = ? AND (kind = 'hand_off' OR
-        (kind IN ('listen_check', 'image_generate') AND state IN ('queued', 'claimed', 'running', 'waiting_for_user')))`, [project.id], "created_at");
+        (kind IN ('listen_check', 'image_generate', 'watch_review_check') AND state IN ('queued', 'claimed', 'running', 'waiting_for_user')))`, [project.id], "created_at");
     const conversation = c.req.query("events") === "conversation"
       ? ctx.repos.taskEvents.conversations([
           ...tasks.filter(t => t.kind !== "transcribe").map(t => t.id),
@@ -358,6 +358,8 @@ export function taskRoutes(ctx: Ctx) {
       if (switched || attached?.length || body.skillIds?.some(id => !task.context.skillIds?.includes(id))
         || body.styleGuideIds?.some(id => !task.context.styleGuideIds?.includes(id))) {
         prepared.session = undefined;
+        prepared.sessionHostId = undefined;
+        prepared.sessionHoldUntil = undefined;
         prepared.sessionWorkspaceId = undefined;
         prepared.sessionRevokedFor = task.startedAt;
       }
@@ -409,7 +411,11 @@ export function taskRoutes(ctx: Ctx) {
       // Only the host knows the CLI session that asked; the MCP server's copy leaves it alone.
       // An answer may already have re-queued this claim, and may have switched models: that attempt's session is not kept.
       if (sessionId !== undefined && (waiting || task.state === "queued") && (!startedAt || task.sessionRevokedFor !== startedAt) && task.session?.id !== (sessionId ?? undefined)) {
-        saveTask(ctx, { ...task, session: sessionId ? { agent: task.agent, id: sessionId } : undefined });
+        const sessionHostId = sessionId ? (task.hostId ?? task.sessionHostId ?? undefined) : undefined;
+        const session = sessionId ? { agent: task.agent, id: sessionId } : undefined;
+        const sessionHoldUntil = task.state === "queued" && session ? holdForSessionHost({ session, sessionHostId }) : undefined;
+        saveTask(ctx, { ...task, session, sessionHostId, sessionHoldUntil });
+        if (sessionHoldUntil) ctx.db.afterCommit(() => scheduleTaskWakeup(ctx, task.id, task.projectId, sessionHoldUntil));
       }
       return waiting;
     }, "immediate")();
