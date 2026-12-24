@@ -247,8 +247,33 @@ export function wordCutRange(words: Word[], from: number, to: number, pageAt: (t
   const air = leave === undefined ? { after: pace.after, before: voiceIn ?? pace.before } : splitLeave(leave, pace, voiceIn);
   const problems: string[] = [], dips: string[] = [], retimed: string[] = [];
   const breathNotes: { start?: string; end?: string } = {};
-  const before = heardKeptWord(words[from - 1], words[from - 2], "start", first, pageAt, retimed);
-  const after = heardKeptWord(words[to + 1], words[to + 2], "end", last, pageAt, retimed);
+  // A word the aligner couldn't place takes no time (end === start), right after the word before it, and is meant to
+  // hold up no pause (ctcAlign.ts). Skip zero-duration kept neighbors when one measured quiet run spans to the next
+  // sounding word, so removing a filler beside one doesn't strand its tail; if a separate speech island sits inside the
+  // gap, keep the original neighbor so unlabelled speech is never swallowed.
+  const sounds = (w: Word) => w.end > w.start;
+  const keptNeighbor = (index: number, step: -1 | 1, boundary: Word): [Word | undefined, Word | undefined] => {
+    let i = index;
+    while (i >= 0 && i < words.length && !sounds(words[i]!)) i += step;
+    const next = words[i];
+    if (i !== index) {
+      if (!next) return [words[index], undefined];
+      const lo = step > 0 ? boundary.end : next.end, hi = step > 0 ? next.start : boundary.start;
+      const page = pageAt((lo + hi) / 2);
+      if (!page || !pageReaches(page, lo) || !pageReaches(page, hi)) return [words[index], words[index + step]];
+      const runs = gaps(page).filter(q => q.end - q.start >= 2 * quietMargin - 1e-6);
+      if (!runs.some(q => q.start <= lo + removedSlack && q.end >= hi - removedSlack)) {
+        return [words[index], words[index + step]];
+      }
+    }
+    let j = i + step;
+    while (j >= 0 && j < words.length && !sounds(words[j]!)) j += step;
+    return [next, words[j]];
+  };
+  const [rawBefore, prevBefore] = keptNeighbor(from - 1, -1, first);
+  const [rawAfter, nextAfter] = keptNeighbor(to + 1, 1, last);
+  const before = heardKeptWord(rawBefore, prevBefore, "start", first, pageAt, retimed);
+  const after = heardKeptWord(rawAfter, nextAfter, "end", last, pageAt, retimed);
   const used: { start?: TimeRange; end?: TimeRange } = {}, room: WordCut["room"] = {};
   const edge = (kept: Word | undefined, removed: Word, side: "start" | "end", timed = false) => {
     room[side] = undefined;
@@ -346,7 +371,6 @@ export function wordCutRange(words: Word[], from: number, to: number, pageAt: (t
   // word Whisper invented over a silence there). The removal's sound starts at its first word that has some: measured
   // from the soundless one, "period." and a "Thank" nobody said had no pause between them, and the edge went to a dip
   // in the kept word's tail with half a second of silence just after it (2026-11-15).
-  const sounds = (w: Word) => w.end > w.start;
   const removed = words.slice(from, to + 1).map(w => {
     const moved = onSound(w, pageAt((w.start + w.end) / 2));
     if (moved) retimed.push(movedNote(w, moved, "removed"));

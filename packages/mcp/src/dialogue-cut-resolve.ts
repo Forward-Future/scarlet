@@ -191,7 +191,20 @@ async function placeWordCut(tl: Timeline, words: TranscriptWord[], ref: { mediaI
   const reads = ref.keep ? clips : clips.filter(measured);
   const plays = (w: TranscriptWord | undefined) =>
     w && reads.some(c => playsWord(c, w) || (Math.min(w.end, c.sourceOut) - Math.max(w.start, c.sourceIn)) / c.speed > sliver) ? w : undefined;
-  const before = plays(words[fromWord - 1]), after = plays(words[toWord + 1]);
+  const playing = clips.find(c => words[fromWord]!.start < c.sourceOut && words[toWord]!.end > c.sourceIn) ?? clips[0];
+  const span = playing ? unbroken(playing, reads.length ? reads : clips) : undefined;
+  // Walk past zero-duration (aligner-unplaced) kept neighbors inside the same unbroken stretch so `sides` measures the
+  // pause out to the next sounding word instead of stopping at a collapsed point beside the removed word.
+  const keptNeighbor = (index: number, step: -1 | 1) => {
+    for (let i = index; i >= 0 && i < words.length; i += step) {
+      const w = plays(words[i]);
+      if (!w) return undefined;
+      if (i !== index && span && (w.start + w.end < 2 * span.start || w.start + w.end >= 2 * span.end)) return undefined;
+      if (w.end > w.start) return w;
+    }
+    return undefined;
+  };
+  const before = keptNeighbor(fromWord - 1, -1), after = keptNeighbor(toWord + 1, 1);
   // The gap either side of the removed words: its middle, and the edge of the kept word beside it.
   const sides = [...(before ? [{ kept: before.end, middle: (before.end + words[fromWord]!.start) / 2 }] : []),
     ...(after ? [{ kept: after.start, middle: (words[toWord]!.end + after.start) / 2 }] : [])];
@@ -201,7 +214,6 @@ async function placeWordCut(tl: Timeline, words: TranscriptWord[], ref: { mediaI
   // so the recording is measured there as well. Every other gap is read once, at its middle.
   const beyond = sides.filter(s => { const page = pageAt(s.middle); return page && !pageReaches(page, s.kept); });
   if (beyond.length) await sources.measure(beyond.map(s => ({ mediaId: ref.mediaId, t: s.kept })));
-  const playing = clips.find(c => words[fromWord]!.start < c.sourceOut && words[toWord]!.end > c.sourceIn) ?? clips[0];
   // The pace, `leave` and `voiceIn` are what the editor hears; the quiet is measured in the recording, which the clip plays at its speed.
   const speed = playing?.speed ?? 1, asked = sources.pace ?? DEFAULT_PACE;
   const pace = { after: asked.after * speed, before: asked.before * speed };
