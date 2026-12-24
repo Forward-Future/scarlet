@@ -37,6 +37,7 @@ export interface WebImageResult {
   artist?: string;
   attributionRequired?: boolean;
   thumbnail?: { mimeType: string; data: string };
+  sizeWarning?: string;
 }
 
 export interface WebImageDownload {
@@ -246,7 +247,7 @@ export async function fetchPreviewThumbnail(
   }
 }
 
-async function fetchJson<T>(fetcher: PublicFetch, url: string, signal: AbortSignal): Promise<T> {
+async function wikiResponse(fetcher: PublicFetch, url: string, signal: AbortSignal): Promise<WikiApiResponse> {
   const res = await fetcher(url, {
     headers: { Accept: "application/json" },
     timeoutMs: API_TIMEOUT_MS,
@@ -257,7 +258,11 @@ async function fetchJson<T>(fetcher: PublicFetch, url: string, signal: AbortSign
     throw new HttpError(502, "image_search_failed", `Image search returned HTTP ${res.status}.`);
   }
   try {
-    return JSON.parse(res.body.toString("utf8")) as T;
+    const data = JSON.parse(res.body.toString("utf8"));
+    // A query without matches may return only batchcomplete. An error can arrive with HTTP 200.
+    if (data && !data.error && !data.errors && (Array.isArray(data.query?.pages) ||
+        (data.batchcomplete === true && data.query?.pages === undefined))) return data as WikiApiResponse;
+    throw new Error("Missing image search results.");
   } catch {
     throw new HttpError(502, "image_search_failed", "Image search returned an unreadable response.");
   }
@@ -297,8 +302,6 @@ function isUsableImage(info: { mimeType?: string; width?: number; height?: numbe
   const mime = info.mimeType?.toLowerCase();
   if (mime && !IMAGE_MIMES.has(mime)) return false;
   if (!mime && /\.(pdf|djvu|ogg|ogv|oga|webm|mp4|wav|mp3|flac|tif|tiff)(?:$|\?)/i.test(info.imageUrl)) return false;
-  // Skip tiny UI icons (but allow SVGs regardless of nominal pixel dimensions).
-  if (mime !== "image/svg+xml" && info.width && info.height && info.width < 160 && info.height < 160) return false;
   return true;
 }
 
@@ -318,7 +321,7 @@ async function searchWikipedia(fetcher: PublicFetch, query: string, limit: numbe
     explaintext: "1",
     exsentences: "1",
   });
-  const data = await fetchJson<WikiApiResponse>(fetcher, `${WIKIPEDIA_API}?${searchParams.toString()}`, signal);
+  const data = await wikiResponse(fetcher, `${WIKIPEDIA_API}?${searchParams.toString()}`, signal);
   const pages = [...(data.query?.pages ?? [])]
     .filter(p => p.original?.source || p.pageimage)
     .sort((a, b) => (a.index ?? 999) - (b.index ?? 999));
@@ -337,7 +340,7 @@ async function searchWikipedia(fetcher: PublicFetch, query: string, limit: numbe
       iiprop: "url|size|mime|extmetadata",
       iiurlwidth: String(THUMB_WIDTH),
     });
-    const infoData = await fetchJson<WikiApiResponse>(fetcher, `${WIKIPEDIA_API}?${infoParams.toString()}`, signal).catch(() => undefined);
+    const infoData = await wikiResponse(fetcher, `${WIKIPEDIA_API}?${infoParams.toString()}`, signal).catch(() => undefined);
     for (const p of infoData?.query?.pages ?? []) {
       const key = normalizeFileKey(p.title);
       const ii = p.imageinfo?.[0];
@@ -392,7 +395,7 @@ async function searchCommons(fetcher: PublicFetch, query: string, limit: number,
     iiprop: "url|size|mime|extmetadata",
     iiurlwidth: String(THUMB_WIDTH),
   });
-  const data = await fetchJson<WikiApiResponse>(fetcher, `${COMMONS_API}?${params.toString()}`, signal);
+  const data = await wikiResponse(fetcher, `${COMMONS_API}?${params.toString()}`, signal);
   const pages = [...(data.query?.pages ?? [])].sort((a, b) => (a.index ?? 999) - (b.index ?? 999));
   const out: Candidate[] = [];
   for (const page of pages) {
@@ -442,18 +445,17 @@ export async function searchWebImages(
   ctx: Ctx,
   opts: { query: string; limit?: number; source?: WebImageSource; thumbnails?: boolean },
   signal: AbortSignal,
-): Promise<{ query: string; results: WebImageResult[] }> {
+): Promise<{ query: string; results: WebImageResult[]; unavailable?: WebImageSource[] }> {
   const query = sanitizeSearchQuery(opts.query);
   const limit = Math.max(1, Math.min(MAX_IMAGE_RESULTS, Math.round(opts.limit ?? DEFAULT_IMAGE_RESULTS)));
   const source: WebImageSource = opts.source ?? "all";
   const fetcher = ctx.options.webSearch?.fetchPublic ?? fetchPublic;
   const began = performance.now();
 
-  const tasks: Array<Promise<Candidate[]>> = [];
-  if (source === "all" || source === "wikipedia") tasks.push(searchWikipedia(fetcher, query, limit, signal));
-  if (source === "all" || source === "commons") tasks.push(searchCommons(fetcher, query, limit, signal));
-
-  const settled = await Promise.allSettled(tasks);
+  const sources = source === "all" ? ["wikipedia", "commons"] as const : [source];
+  const settled = await Promise.allSettled(sources.map(name =>
+    (name === "wikipedia" ? searchWikipedia : searchCommons)(fetcher, query, limit, signal)));
+  const unavailable = sources.filter((_, i) => settled[i]!.status === "rejected");
   if (signal.aborted) throw signal.reason;
   const fulfilled = settled.filter((r): r is PromiseFulfilledResult<Candidate[]> => r.status === "fulfilled");
   if (!fulfilled.length) {
@@ -483,18 +485,22 @@ export async function searchWebImages(
     ? await Promise.all(merged.map(item => fetchPreviewThumbnail(fetcher, item.thumbUrl ?? item.imageUrl, signal)))
     : merged.map(() => undefined);
 
+  signal.throwIfAborted();
   const results: WebImageResult[] = merged.map((item, idx) => {
     const { fileKey: _fileKey, ...rest } = item;
     const thumb = thumbnails[idx];
     return {
       index: idx + 1,
       ...rest,
+      ...(item.mimeType !== "image/svg+xml" && item.width && item.height && item.width < 160 && item.height < 160 && {
+        sizeWarning: `This image has ${item.width}×${item.height} pixels. Enlarging it may soften detail.`,
+      }),
       ...(thumb && { thumbnail: thumb }),
     };
   });
 
   ctx.log(`[web-image] found ${results.length} image(s) for ${JSON.stringify(clip(query, 60))} in ${humanDuration(performance.now() - began)}`);
-  return { query, results };
+  return { query, results, ...(unavailable.length && { unavailable }) };
 }
 
 /** Download one public image URL through Scarlet's SSRF-safe fetcher and verify it is a valid image file. */

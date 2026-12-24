@@ -1,45 +1,17 @@
 ---
 name: find-sources
-description: "Opt-in pass: find and place the actual posts, tweets, articles, papers, or charts behind specific claims the speaker cites — using supplied links first without searching, only searching the live web for unlinked attributed claims, and verifying each source before placing it."
+description: Find and place the original sources behind specific attributed claims only when the editor or their skill asks. Use supplied material directly and search only for missing citations.
 category: Picture and graphics
 ---
 
 # Find cited sources
 
-Opt-in pass for backing up attributed claims with the real source on screen — the actual tweet, post, article, paper, announcement, or chart the speaker cites. Run this only when the editor invokes `/find-sources`, asks to look up cited sources or receipts, or chains it in a skill of their own; never run it unprompted during a routine edit.
+Show the actual post, article, announcement, paper or chart the speaker cites. Use /b-roll and /motion-graphics in the active style for the finished placements. If the editor asks for a plan or list, the result is ranged To dos naming the claims, without searches or new visuals.
 
-Builds on /b-roll and /motion-graphics in the active style, overriding /b-roll's "First, describe / make nothing" step unless the editor asks to plan or list sources first. If the editor points to a specific moment, selection, or existing edit card, work only on that spot; otherwise scan the current edit.
+A supplied link, usable recording or imported image takes precedence. That includes links in earlier messages, file notes, attachments and on screen. Use the exact source and skip web searching for it.
 
-## Check supplied links and footage first — skip searching
+An unlinked claim warrants a search when the speaker attributes specific words, a finding or a figure to an identifiable person, account, organization or publication. “The joint statement says…” qualifies. A passing mention, opinion or general concept doesn’t.
 
-Before touching live web search, gather every source the editor already gave you:
+Match author, publication, date, wording and context to the primary source. Keep that attribution and the source URL. A parody, related post, commentary, portrait, typed quote or imitation screenshot cannot stand in for a missing original. Stay on the speaker when a match is uncertain, private, deleted or inaccessible. Mark a promised source that needs the editor’s link.
 
-- Links in the current message, earlier chat messages, raw-file notes, or attached files.
-- Posts, tweets, URLs, articles, charts, or announcements already visible in the project's screen recordings (search them with `screen_text` first — tweet URLs, handles, and articles often appear later in the screen recording) or imported images.
-
-When a claim is already covered by a supplied link or a URL found in a screen recording, capture that exact URL directly (`web_capture`, or `web_video` for a video link) and **skip web searching completely**. When it is already clear and cursor-free in a project screen recording, pull a full-resolution frame (`media_frame` with `path`, or `{ mediaId, t, area }` in `graphic_render`) without searching. Only search the live web for claims that have no supplied link or usable recording.
-
-## Search narrowly — attributed claims only
-
-Do not search the web for every person, company, or topic mentioned. Only look up an unlinked source when the speaker attributes a **specific claim, quote, post, tweet, announcement, paper, report, or figure** to a named person, account, organization, or publication (for example, *"Elon Musk claimed older protocols are no longer secure"*, *"the joint statement says…"*, *"the study found…"*).
-
-- Skip casual name-drops, general opinions without a specific source, and concepts better shown as a drawn graphic.
-- **Stop quickly if you can’t verify the exact source.** Look for the named author or organization and the specific claim. If the original is deleted, private, paywalled or unconfirmed, stay on the speaker. Leave a To do asking for the link when the editor promised the source. Never substitute a portrait, related post, recreated screenshot or typed quote for the missing evidence.
-
-## Verify the primary source before placing it
-
-- Confirm the author or publication, the date, and the actual wording match what the speaker is attributing. Use the primary post, announcement, or paper rather than third-party commentary or a parody account.
-- Capture and frame the source cleanly using /b-roll and /motion-graphics in the active style:
-  - Keep the speaker visible beside the post by default (floating over the shoulder over natural live camera, side-rail, or split-screen) and reserve full-screen for dense passages that genuinely need the width.
-  - Capture at full sharpness (`web_capture` with a narrow `width` of about 480–560 px for beside-camera layouts, choosing `colorScheme: "light"` over dark footage or `"dark"` over very bright footage so the card contrasts naturally), crop clutter, keep attribution visible, and highlight the quoted words in place in sync with speech.
-  - On tweets and X posts, keep the native X UI and verified engagement counters (`platform.twitter.com/embed/Tweet.html?id=<id>&theme=light` over dark footage, paired with verified counts from `api.fxtwitter.com/status/<id>` via `web_capture`) — never invent counts.
-  - When a generic placeholder or portrait already sits on that exact beat, replace it cleanly with the verified source instead of stacking two visuals over the same moment.
-
-## Let the editor decide
-
-- **If the editor asked to plan or list first**, leave ranged To dos naming each unlinked attributed claim (and the beat it covers) without searching or building yet, so the editor picks which ones to fetch.
-- **Follow the editor’s preference for web source review.** Keep the author or publication, date and source URL with the material you found. If you can’t verify the match, tell the editor exactly what remains uncertain.
-- A link the editor supplied needs no source check. Fix tight framing or unreadable text and follow the editor’s check-in preference for any unresolved problem.
-- Inspect placed frames (`timeline_frame`) at normal viewing size across the opening, highlight cue, and hold to confirm legibility, visible highlights, and clean timing with the spoken words.
-
-`timeline_transcript`, `transcript_search`, `screen_text`, `notes_list`, `faces`, `timeline_framing`, `media_frame`, `web_image`, `web_capture`, `web_video`, `graphic_render`, `style_guide_get`, `asset_add`, `timeline_propose`, `timeline_frame` and `edit_flag` cover what this needs.
+Replace any placeholder with the verified original. Favor a sharp, readable capture beside the speaker, with the quoted words highlighted in time and the original context visible. Dense passages can take the full frame. Keep the native X interface and only verified engagement counts. Respect the editor’s preference for web source review.

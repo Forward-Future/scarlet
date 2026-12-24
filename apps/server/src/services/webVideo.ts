@@ -345,7 +345,10 @@ async function readCaptions(ctx: Ctx, reading: Reading, signal: AbortSignal): Pr
   });
   const file = (await readdir(reading.folder)).find(name => name.startsWith("captions.") && /\.(json3|vtt)$/.test(name));
   const kind = `${clip(track.language, 20)}${track.automatic ? ", automatic" : ""}`;
-  if (!file) { ctx.log(`[web-video] the site gave no caption file (${kind}) after ${took(began)}`); return; }
+  if (!file) {
+    ctx.log(`[web-video] the site gave no caption file (${kind}) after ${took(began)}`);
+    return { ...track, lines: [] };
+  }
   const lines = captionLines(file, await readFile(join(reading.folder, file), "utf8"));
   ctx.log(`[web-video] read ${lines.length} caption lines (${kind}) in ${took(began)}`);
   return { ...track, lines };
@@ -363,7 +366,9 @@ async function captionsOf(ctx: Ctx, reading: Reading, signal: AbortSignal): Prom
       shared.read.catch(() => { if (reading.captions === shared) reading.captions = undefined; });
     }
     try {
-      return await shared.read;
+      const captions = await shared.read;
+      if (captions && !captions.lines.length && reading.captions === shared) reading.captions = undefined;
+      return captions;
     } catch (error) {
       if (shared.signal === signal || signal.aborted || !shared.signal.aborted) throw error;
       if (reading.captions === shared) reading.captions = undefined;
@@ -384,6 +389,7 @@ export async function webVideoCaptions(ctx: Ctx, raw: string, from: number, sign
   const shown = rest.findIndex(line => (size += String(line.start).length + line.text.length + 2) > CAPTION_CHARS);
   const lines = shown < 0 ? rest : rest.slice(0, Math.max(1, shown));
   return { language: captions.language, automatic: captions.automatic, text: lines.map(line => `${line.start} ${line.text}`).join("\n"),
+    ...(!captions.lines.length && { warning: "The site listed captions but returned no readable lines. A later request can try again." }),
     ...(lines.length < rest.length && { next: rest[lines.length]!.start }) };
 }
 
@@ -420,6 +426,9 @@ export async function saveWebVideoPart(ctx: Ctx, projectId: string, raw: string,
     const file = join(folder, name);
     const probed = JSON.parse((await run(resolveFfprobe(), ["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height:format=duration",
       "-of", "json", file], { signal })).toString("utf8")) as { streams?: Array<{ width?: number; height?: number }>; format?: { duration?: string } };
+    if (!probed.streams?.[0]?.width || !probed.streams[0].height) {
+      throw new HttpError(502, "video_failed", "The downloaded part contained no readable video track.");
+    }
     const duration = Number(probed.format?.duration) || to - range.from;
     const filters = [...await colorInputFilters(file, { signal }), "scale=960:-2:force_original_aspect_ratio=decrease", JPEG_COLOR];
     // The part is still usable without its picture: the call returns it with none.
@@ -430,11 +439,12 @@ export async function saveWebVideoPart(ctx: Ctx, projectId: string, raw: string,
       if (!signal.aborted) ctx.log(`[web-video] couldn't take a picture from a part for ${logId(projectId)}: ${clip(text.split(folder).join("<part>"))}`);
       return undefined;
     });
+    signal.throwIfAborted();
+    const size = (await stat(file)).size;
     const id = randomUUID();
     parts.set(id, { folder, file, projectId });
     // A part nobody came for doesn't stay on the disk.
     setTimeout(() => { if (parts.delete(id)) void letGo(folder); }, KEEP_MS).unref();
-    const size = (await stat(file)).size;
     ctx.log(`[web-video] saved a ${Math.round(duration)} s part for ${logId(projectId)} (${size} bytes, ${probed.streams?.[0]?.height ?? "?"}p) in ${took(began)}`);
     return { about: reading.about, part: { id, from: range.from, to, duration: Math.round(duration * 1000) / 1000, width: probed.streams?.[0]?.width, height: probed.streams?.[0]?.height,
       size, ...(poster?.length && { poster: poster.toString("base64") }) } };
@@ -515,7 +525,8 @@ export async function searchWebVideos(
     throw new HttpError(502, "video_failed", "Video search returned an unreadable response.");
   }
 
-  const entries = Array.isArray(raw.entries) ? (raw.entries as Array<Record<string, unknown>>) : [];
+  if (!Array.isArray(raw?.entries)) throw new HttpError(502, "video_failed", "Video search returned no results list.");
+  const entries = raw.entries as Array<Record<string, unknown>>;
   const items: Array<Omit<WebVideoSearchResult, "index" | "thumbnail">> = [];
   for (const entry of entries) {
     if (!entry || typeof entry !== "object") continue;
@@ -552,6 +563,7 @@ export async function searchWebVideos(
     ? await Promise.all(items.map(item => fetchPreviewThumbnail(fetcher, item.thumbnailUrl, signal)))
     : items.map(() => undefined);
 
+  signal.throwIfAborted();
   const results: WebVideoSearchResult[] = items.map((item, idx) => ({
     index: idx + 1,
     ...item,

@@ -27,6 +27,7 @@ appendFileSync(process.env.CALLS, JSON.stringify(args) + "\\n");
 const after = name => args[args.indexOf(name) + 1];
 const url = args.at(-1);
 if (args.includes("--flat-playlist") && args.includes("-J")) {
+  if (url.includes("badsearch")) { console.log("{}"); process.exit(0); }
   if (url.includes("failsearch")) { console.error("ERROR: search temporarily unavailable"); process.exit(1); }
   console.log(JSON.stringify({
     _type: "playlist",
@@ -46,16 +47,21 @@ if (args.includes("--flat-playlist") && args.includes("-J")) {
   if (url.includes("inside-sub")) { console.log(JSON.stringify({ title: "Inside sub", webpage_url: url, formats: [{ url: "https://example.com/video.mp4" }], subtitles: { en: [{ url: "http://127.0.0.1:4317/sub.vtt" }] } })); process.exit(0); }
   if (url.includes("inside")) { console.log(JSON.stringify({ title: "Inside", webpage_url: url, formats: [{ url: "http://192.168.1.20/video.mp4" }] })); process.exit(0); }
   console.log(JSON.stringify({ title: "Agents at work", channel: "The Ledger", duration: url.includes("long") ? 7200 : 90, upload_date: "20261102", license: "Creative Commons Attribution license (reuse allowed)",
-    webpage_url: url.includes("slow") ? url : "https://example.com/watch?v=agents", width: 1920, height: 1080, language: "en", is_live: url.includes("live"),
+    webpage_url: url.includes("slow") || url.includes("missing-track") ? url : "https://example.com/watch?v=agents", width: 1920, height: 1080, language: "en", is_live: url.includes("live"),
     chapters: [{ start_time: 0, end_time: 30, title: "Intro" }, { start_time: 30, end_time: 90, title: "The demo" }], description: "A demo of agents.",
     subtitles: url.includes("silent") ? {} : { en: [{ ext: "json3", url: "https://example.com/captions" }] }, formats: [{ url: "https://example.com/video.mp4" }] }));
 } else if (args.includes("--skip-download")) {
   const info = JSON.parse(readFileSync(after("--load-info-json"), "utf8"));
+  if (info.webpage_url.includes("missing-track")) process.exit(0);
   if (info.webpage_url.includes("slow")) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1000);
   writeFileSync(after("-o") + ".en.json3", JSON.stringify({ events: [{ tStartMs: 1200, segs: [{ utf8: "Here is the agent" }] }, { tStartMs: 1300, segs: [{ utf8: "\\n" }] },
     ...Array.from({ length: 2000 }, (_, i) => ({ tStartMs: 5000 + i * 1000, segs: [{ utf8: "running a task, line " + i }] }))] }));
 } else if (args.includes("--download-sections")) {
   const [, from, to] = /^\\*([\\d.]+)-([\\d.]+)$/.exec(after("--download-sections"));
+  if (from === "75") {
+    execFileSync(process.env.FFMPEG, ["-v", "error", "-f", "lavfi", "-i", "anullsrc", "-t", "1", after("-o").replace("%(ext)s", "wav")]);
+    process.exit(0);
+  }
   if (from === "80") {
     writeFileSync(after("-o").replace("%(ext)s", "mp4.part"), "");
     for (const file of [after("-o"), after("--load-info-json")]) chmodSync(dirname(file), 0o555);
@@ -175,6 +181,20 @@ describe("videos from the web", () => {
 
     const silent = await (await api("POST", `/projects/${project.id}/web-videos`, { url: "https://example.com/watch?v=silent" })).json() as { video: { title: string }; captions?: unknown };
     expect([silent.video.title, silent.captions]).toEqual(["Agents at work", undefined]);
+  });
+
+  it.skipIf(process.platform === "win32" || !!process.env.SCARLET_TEST_WEB_VIDEO)("distinguishes failed web video results from missing captions and empty searches", async () => {
+    const route = `/projects/${project.id}/web-videos`;
+    const url = "https://example.com/watch?v=missing-track";
+    for (let i = 0; i < 2; i++) {
+      const read = await api("POST", route, { url });
+      expect(await read.json()).toMatchObject({ captions: { warning: expect.stringContaining("no readable lines") } });
+    }
+    expect(calls().filter(args => args.includes("--skip-download"))).toHaveLength(2);
+    const audio = await api("POST", route, { url, from: 75, to: 76 });
+    expect(audio.status).toBe(502);
+    expect(await audio.json()).toMatchObject({ error: { message: expect.stringContaining("no readable video track") } });
+    expect((await api("POST", route + "/search", { query: "badsearch" })).status).toBe(502);
   });
 
   it.skipIf(process.platform === "win32" || !!process.env.SCARLET_TEST_WEB_VIDEO)("saves one part, cut on the seconds asked, and hands it over once", async () => {

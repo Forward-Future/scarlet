@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { heardAudio, resolveMediaFileAsync } from "@scarlet/render";
 import { carriesAudio, clipEnd, mergeRanges, sourceToTimeline, timelineToSource, type MediaClip, type Project, type Timeline, type TimeRange } from "@scarlet/timeline";
 import { adjacentRepeatCandidates, closesSentence, cutAnchorOn, findRestarts, flattenWords, isJoinWordOverlap, isVocalFiller, joinFragment, joinsPlacedByCuts, movedJoinFragment, normalizeTranscriptToken,
-  QUIET_PHRASE_DROP_DB, sameJoin, SHORT_PIECE_SECONDS, SILENCE_LEFT_SECONDS, versionJoins, type JoinEdges, type JoinFragment, type JoinHearing,
+  pieceMargins, shortPiecesBetweenCuts, QUIET_PHRASE_DROP_DB, sameJoin, SHORT_PIECE_SECONDS, SILENCE_LEFT_SECONDS, versionJoins, type JoinEdges, type JoinFragment, type JoinHearing,
   type QuietDialogue, type SaidWord, type ShortPiece, type SilenceLeft, type Task } from "@scarlet/shared";
 import type { Ctx } from "../context.js";
 import { clip as clipText } from "../logText.js";
@@ -326,12 +326,6 @@ export function silencesLeft(spoken: readonly Heard[], from: number, acoustic?: 
   return found;
 }
 
-function summarizeRemovedWords(words: readonly string[]): string | undefined {
-  if (!words.length) return undefined;
-  if (words.length <= 12) return words.join(" ");
-  return `${words.slice(0, 6).join(" ")} … ${words.slice(-6).join(" ")}`;
-}
-
 /**
  * Stretches of one recording the edit plays for under `under` seconds between two cuts in it: on one track, the
  * footage before and after it is the same recording, with some of it taken out at each end. Two cuts made apart, a
@@ -347,52 +341,16 @@ export function piecesLeft(
 ): ShortPiece[] {
   const found: ShortPiece[] = [];
   const said = (clips: readonly MediaClip[]) => spoken.filter(w => clips.some(c => c.id === w.clip)).sort((a, b) => a.start - b.start).map(w => w.said);
-  const cutDetails = (mediaId: string, start: number, end: number, side: "before" | "after", speed: number) => {
-    const words = recordingWords?.get(mediaId);
-    if (!words?.length || end <= start) return {};
-    const hit: Word[] = [];
-    for (const w of words) {
-      if (w.end <= w.start || names(w.text) || !w.text.trim()) continue;
-      const mid = (w.start + w.end) / 2;
-      if (mid >= start && mid < end) hit.push(w);
-    }
-    const removed = summarizeRemovedWords(hit.map(w => w.text.trim()));
-    const silentSrc = !hit.length
-      ? end - start
-      : side === "before"
-        ? Math.max(0, end - Math.max(...hit.map(w => w.end)))
-        : Math.max(0, Math.min(...hit.map(w => w.start)) - start);
-    const silence = silentSrc / speed >= 0.1 - 1e-6 ? round3(silentSrc / speed) : undefined;
-    return { removed, silence };
-  };
   for (const track of new Set(current.map(p => p.track))) {
-    const clips = current.filter(p => p.track === track).map(p => p.clip).sort((a, b) => a.timelineIn - b.timelineIn);
-    // Runs of clips that play one stretch of a recording on: split clips with nothing taken out between them are one piece.
-    const runs: MediaClip[][] = [];
-    for (const clip of clips) {
-      const run = runs.at(-1), last = run?.at(-1);
-      if (run && last && last.mediaId === clip.mediaId && (last.speed ?? 1) === (clip.speed ?? 1) &&
-          Math.abs(clip.timelineIn - clipEnd(last)) < 1e-3 && Math.abs(clip.sourceIn - last.sourceOut) < 1e-3) run.push(clip);
-      else runs.push([clip]);
-    }
-    // Where the run before ends straight into this one, in the same recording, with some of it taken out between.
-    const cutBetween = (a: MediaClip[] | undefined, b: MediaClip[] | undefined) => !!a && !!b && a.at(-1)!.mediaId === b[0]!.mediaId &&
-      b[0]!.timelineIn <= clipEnd(a.at(-1)!) + 1e-3 && Math.abs(b[0]!.sourceIn - a.at(-1)!.sourceOut) >= 1e-3;
-    runs.forEach((run, i) => {
-      const before = runs[i - 1], after = runs[i + 1];
-      const from = run[0]!.timelineIn, to = clipEnd(run.at(-1)!);
-      if (to - from >= under - 1e-6 || !run.some(c => scope.has(c.id)) || !cutBetween(before, run) || !cutBetween(run, after)) return;
-      const mediaId = run[0]!.mediaId, source = { start: round3(run[0]!.sourceIn), end: round3(run.at(-1)!.sourceOut) };
-      const speed = run[0]!.speed || 1;
+    const clips = current.filter(p => p.track === track).map(p => p.clip);
+    for (const piece of shortPiecesBetweenCuts(clips, under)) {
+      const { before, run, after, from, to, mediaId, source } = piece;
+      if (!run.some(c => scope.has(c.id))) continue;
       const id = createHash("sha256").update(JSON.stringify(["piece", mediaId, source.start, source.end])).digest("hex").slice(0, 20);
-      const beforeCut = cutDetails(mediaId, before!.at(-1)!.sourceOut, run[0]!.sourceIn, "before", speed);
-      const afterCut = cutDetails(mediaId, run.at(-1)!.sourceOut, after![0]!.sourceIn, "after", speed);
       found.push({ id, from: round3(from), to: round3(to), seconds: round3(to - from), mediaId, source, plays: said(run).join(" "),
-        before: said(before!).slice(-6).join(" "), after: said(after!).slice(0, 6).join(" "),
-        cutBefore: round3(run[0]!.sourceIn - before!.at(-1)!.sourceOut), cutAfter: round3(after![0]!.sourceIn - run.at(-1)!.sourceOut),
-        ...(beforeCut.removed && { removedBefore: beforeCut.removed }), ...(afterCut.removed && { removedAfter: afterCut.removed }),
-        ...(beforeCut.silence !== undefined && { silenceBefore: beforeCut.silence }), ...(afterCut.silence !== undefined && { silenceAfter: afterCut.silence }) });
-    });
+        before: said(before).slice(-6).join(" "), after: said(after).slice(0, 6).join(" "),
+        ...pieceMargins(piece, recordingWords?.get(mediaId), names, round3) });
+    }
   }
   return found.sort((a, b) => a.from - b.from);
 }

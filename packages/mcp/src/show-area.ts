@@ -17,6 +17,11 @@ export interface ShownOutside {
   /** How far past the area the clip shows, by side, in percent of the source. */
   beyond: Partial<Record<AreaSide, number>>;
 }
+/** A refused save, with the actual areas that rejected the proposed crops. */
+export class ShowAreaError extends Error {
+  constructor(message: string, readonly outside: ShownOutside[]) { super(message); }
+}
+
 /** Footage this edit framed on part of its picture where no area says what may show. */
 export interface NoAreaSet {
   mediaId: string;

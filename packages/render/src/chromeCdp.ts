@@ -339,8 +339,10 @@ export async function openPage(
   // The load of the navigation started below, by its loader: the first page, about:blank, may still report its own.
   const loads = new Set<string>(), reads = new Set<string>();
   let loaderId: string | undefined;
-  /** What the address answered with, where the network is listened to. */
-  let answer: string | undefined;
+  // A missing thumbnail or a blocked embed is not the HTTP status of the page itself.
+  type DocumentResponse = { status: number; mimeType?: string };
+  const documents = new Map<string, DocumentResponse>();
+  let firstDocument: DocumentResponse | undefined;
   let loaded: () => void = () => undefined, read: () => void = () => undefined;
   // What the page itself is made of. A script that asks its server for news again and again would never be done.
   const parts = new Set<unknown>();
@@ -377,9 +379,11 @@ export async function openPage(
       readable();
     }
     else if (m.method === "Network.responseReceived" || m.method === "Network.dataReceived") {
-      const response = m.params?.response as { mimeType?: string; status?: number } | undefined;
-      // 204 and 205 stop the loading too: there is nothing to show.
-      if (m.params?.type === "Document" && response?.status !== 204 && response?.status !== 205) answer ??= response?.mimeType;
+      if (opts?.loadGraceMs !== undefined && m.params?.type === "Document" && m.params.response) {
+        const { status, mimeType } = m.params.response as DocumentResponse;
+        firstDocument ??= { status, mimeType };
+        if (typeof m.params.loaderId === "string") documents.set(m.params.loaderId, { status, mimeType });
+      }
       if (PAGE_PARTS.has(m.params?.type)) parts.add(m.params?.requestId);
       if (parts.has(m.params?.requestId)) heardAt = performance.now();
     }
@@ -422,10 +426,19 @@ export async function openPage(
     signal?.throwIfAborted();
     const asked = performance.now();
     const navigated = await within(browser.send("Page.navigate", { url }, sessionId), PAGE_LOAD_MS,
-      "The graphic's page didn't finish loading within 30 s.", signal) as { errorText?: string; loaderId?: string };
-    // Chrome stops loading an address that turns out to be a download.
-    if (navigated.errorText === "net::ERR_ABORTED" && answer) {
-      throw new Error(`Chrome couldn't open the graphic's page: that address is ${/pdf/i.test(answer) ? "a PDF" : `a file (${answer})`} to download, not a web page. Download it and turn the part you need into a picture, or open a page that shows it.`);
+      "The graphic's page didn't finish loading within 30 s.", signal) as { errorText?: string; loaderId?: string; isDownload?: boolean };
+    // Downloads and no-content responses can abort navigation before Chrome supplies a loader id.
+    const checkResponse = (reply?: DocumentResponse) => {
+      if (reply && (reply.status >= 400 || reply.status === 204 || reply.status === 205)) {
+        throw new Error(`The page returned HTTP ${reply.status}. Check the public address or try another source.`);
+      }
+    };
+    const reply = documents.get(navigated.loaderId ?? "") ?? firstDocument;
+    checkResponse(reply);
+    const answer = reply?.mimeType;
+    if (navigated.isDownload || (navigated.errorText === "net::ERR_ABORTED" && answer)) {
+      const file = !answer ? "a file" : /pdf/i.test(answer) ? "a PDF" : `a file (${answer})`;
+      throw new Error(`Chrome couldn't open the graphic's page: that address is ${file} to download, not a web page. Download it and turn the part you need into a picture, or open a page that shows it.`);
     }
     if (navigated.errorText) throw new Error(`Chrome couldn't open the graphic's page: ${navigated.errorText}`);
     loaderId = navigated.loaderId;
@@ -447,6 +460,7 @@ export async function openPage(
       try { stillLoading = await wait(Promise.race([load.then(() => false), quiet]), PAGE_LOAD_MS + 2 * graceMs); }
       finally { clearInterval(look); }
     }
+    checkResponse(documents.get(loaderId ?? ""));
     const page: CdpPage = { targetId, sessionId, problems, limit: opts?.limit, loading, ...(stillLoading && { stillLoading }), dispose: () => { unlisten(); } };
     // While a stylesheet in its head is on its way, Chrome draws nothing of a page, so then loading is given up on. Only
     // then: a page that hears its requests have failed may say so in place of what it shows, and lose a late picture.

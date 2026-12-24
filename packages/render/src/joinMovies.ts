@@ -1,8 +1,9 @@
 import { randomUUID } from "node:crypto";
-import { createReadStream, createWriteStream } from "node:fs";
+import { createReadStream, createWriteStream, type Stats } from "node:fs";
 import { open, readFile, stat, type FileHandle } from "node:fs/promises";
 import { pipeline } from "node:stream/promises";
 import { setImmediate } from "node:timers/promises";
+import { LOCAL_MEDIA_INPUT, resolveFfprobe, runCapture } from "./exec.js";
 import { removeTemporary, renameWithRetry } from "./heldFile.js";
 
 /** About two minutes. Nobody waits for a whole preview, and building its index here would hold up everything else the engine does. */
@@ -68,7 +69,7 @@ function perPacket(table: Buffer, count: number) {
 async function readIndex(path: string) {
   const file = await open(path);
   try {
-    const { size } = await file.stat(), head = Buffer.alloc(16), kept: Buffer[] = [];
+    const stamp = await file.stat(), { size } = stamp, head = Buffer.alloc(16), kept: Buffer[] = [];
     for (let at = 0; at < size;) {
       check((await file.read(head, 0, 16, at)).bytesRead >= 8);
       const type = head.toString("latin1", 4, 8), short = head.readUInt32BE(0), length = short === 1 ? Number(head.readBigUInt64BE(8)) : short;
@@ -81,7 +82,7 @@ async function readIndex(path: string) {
       }
       at += length;
     }
-    return { data: Buffer.concat(kept), size };
+    return { data: Buffer.concat(kept), size, stamp };
   } finally {
     await file.close();
   }
@@ -89,7 +90,7 @@ async function readIndex(path: string) {
 
 /** One movie of a single track whose packets lie one after another, as FFmpeg writes a file with nothing to interleave. */
 async function readMovie(file: string, large = false) {
-  const { data, size } = large ? await readIndex(file) : await readFile(file).then(data => ({ data, size: data.length }));
+  const { data, size, stamp } = large ? await readIndex(file) : await readFile(file).then(data => ({ data, size: data.length, stamp: undefined }));
   const movie = boxes(data), moov = inside(movie("moov")), trak = inside(moov("trak"));
   const mdia = inside(trak("mdia")), minf = inside(mdia("minf")), stbl = inside(minf("stbl"));
   const mvhd = moov("mvhd", 108), tkhd = trak("tkhd", 92), mdhd = mdia("mdhd", 32), edit = inside(trak("edts"))("elst", 28);
@@ -111,7 +112,7 @@ async function readMovie(file: string, large = false) {
   }
   check(packet === count && end <= size);
   return {
-    ftyp: movie("ftyp"), mvhd, tkhd, trak, mdia, minf, stbl, sizes,
+    file, stamp, ftyp: movie("ftyp"), mvhd, tkhd, trak, mdia, minf, stbl, sizes,
     scale: mdhd.readUInt32BE(20), movieScale: mvhd.readUInt32BE(20), skip: edit.readInt32BE(20),
     ticks: perPacket(stbl("stts", 16), count),
     packets: () => large ? createReadStream(file, { start, end: end - 1, highWaterMark: PIECE }) : [data.subarray(start, end)],
@@ -119,6 +120,62 @@ async function readMovie(file: string, large = false) {
 }
 
 type Movie = Awaited<ReturnType<typeof readMovie>>;
+
+export class MissingAvcPictures extends Error {
+  constructor(readonly files: Map<string, Stats>) { super("A video section is missing a picture."); }
+}
+
+/** Each MP4 sample must include a coded slice. Read only NAL lengths and types, even across disk reads.
+ * VideoToolbox can supply a whole sample of SEI metadata, with the right time and no picture. */
+async function* avcPackets(movie: Movie, missing: Map<string, Stats>) {
+  const config = boxes(movie.stbl("stsd", 102).subarray(102))("avcC", 13);
+  const width = (config[12]! & 3) + 1;
+  let index = 0, left = movie.sizes[0]!, skip = 0, prefix = 0, length = 0;
+  for await (const data of movie.packets()) {
+    if (missing.has(movie.file)) { yield data; continue; }
+    let at = skip;
+    while (at < data.length && left > width) {
+      if (prefix < width) {
+        length = length * 256 + data[at++]!;
+        prefix++;
+        continue;
+      }
+      if (!length || length > left - width) break;
+      const kind = data[at]! & 31;
+      if (kind >= 1 && kind <= 5 && length > 1) {
+        at += left - width; // Skip the rest of this picture.
+        left = movie.sizes[++index] ?? 0;
+      } else {
+        at += length; // Skip a header or metadata and look for the slice in this same sample.
+        left -= width + length;
+      }
+      prefix = length = 0;
+    }
+    if (index < movie.sizes.length && (left <= width || at < data.length)) missing.set(movie.file, movie.stamp!);
+    skip = at - data.length;
+    yield data;
+  }
+}
+
+/** When FFmpeg has to do the copy, check the same picture sections separately. */
+export async function checkAvcSections(files: string[], { signal, ffprobePath }: { signal?: AbortSignal; ffprobePath?: string }) {
+  const missing = new Map<string, Stats>();
+  for (const file of new Set(files)) {
+    signal?.throwIfAborted();
+    try {
+      const movie = await readMovie(file, true);
+      for await (const _ of avcPackets(movie, missing)) signal?.throwIfAborted();
+    } catch (error) {
+      if (!(error instanceof UnsupportedMovie)) throw error;
+      // Keep FFmpeg's support for other MP4 layouts. Its packet parser reports the same fault without decoding.
+      const stamp = await stat(file);
+      const { stderr } = await runCapture(resolveFfprobe(ffprobePath), ["-v", "error", "-select_streams", "v:0",
+        "-count_packets", "-show_entries", "stream=nb_read_packets", ...LOCAL_MEDIA_INPUT, file], { signal });
+      if (/missing picture in access unit/i.test(stderr)) missing.set(file, stamp);
+    }
+  }
+  if (missing.size) throw new MissingAvcPictures(missing);
+}
 
 /**
  * Whether the soundtrack in `file` starts at zero and plays exactly `samples` at `rate`, which is what ffprobe is asked
@@ -379,6 +436,8 @@ export const chunkTables = (counts: number[], offsets: number[], from: number, w
 export interface JoinOptions {
   /** An export: any number of sections of any size, copied from disk to disk. */
   large?: boolean;
+  /** Verify hardware H.264 sections as they are copied into an export. */
+  checkAvc?: boolean;
   /** Name every place in 64 bits. A file of over 4 GB always does. */
   wide?: boolean;
   signal?: AbortSignal;
@@ -394,7 +453,7 @@ export interface JoinOptions {
  * Takes the plain movies Scarlet's own encoders write, all in one format. Throws for anything else.
  */
 export async function joinMovies(files: string[], audio: { file: string; pictureDurations: number[]; sampleRate: number }, output: string,
-  { large = false, wide = false, signal }: JoinOptions = {}) {
+  { large = false, wide = false, checkAvc = false, signal }: JoinOptions = {}) {
   const parts = [audio.file, ...files];
   if (!large) {
     check(files.length <= MAX_SECTIONS);
@@ -470,9 +529,12 @@ export async function joinMovies(files: string[], audio: { file: string; picture
   wide ||= position + 2 ** 20 + 40 * (sizes.length + sound.sizes.length) > 0xffffffff;
   const start = first.ftyp.length + index(0).length + (wide ? 16 : 8), mdat = Buffer.from("mdat", "latin1");
   const head = [first.ftyp, index(start), ...wide ? [numbers([1]), mdat, numbers(pair(position + 16))] : [numbers([position + 8]), mdat]];
+  const missing = new Map<string, Stats>();
   async function* whole() {
     yield* head;
-    const sources = [movies, [sound!]].map(async function* (movies) { for (const { packets } of movies) yield* packets(); }), rest: Buffer[] = [];
+    const sources = [movies, [sound!]].map(async function* (tracks, i) {
+      for (const movie of tracks) yield* (large && checkAvc && i === 0 ? avcPackets(movie, missing) : movie.packets());
+    }), rest: Buffer[] = [];
     try {
       for (const { of, size } of pieces) for (let part, wanted = size; wanted; wanted -= part.length) {
         if (!rest[of]?.length) {
@@ -492,6 +554,7 @@ export async function joinMovies(files: string[], audio: { file: string; picture
     const copy = createWriteStream(output, { highWaterMark: 2 * PIECE });
     await pipeline(whole, copy, { signal });
     check(copy.bytesWritten === start + position);
+    if (missing.size) throw new MissingAvcPictures(missing);
     return;
   }
   const movie: Buffer[] = [];

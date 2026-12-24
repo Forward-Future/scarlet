@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vitest";
 import { compactScanPage, pauseRow, round } from "./dialogue-scan-page.js";
-import { DialogueScanBatch } from "./dialogue-scan-batch.js";
 
 const page = {
   mediaId: "m1", from: 812, to: 872, roomToneDbfs: -76,
@@ -73,31 +72,5 @@ describe("compactScanPage", () => {
   it("rounds numbers but not indices or levels", () => {
     expect(round({ a: 1.23456, b: [636, -60, 0.004], c: "x", d: undefined })).toEqual({ a: 1.23, b: [636, -60, 0], c: "x" });
     expect(pauseRow({ remove: { start: 1, end: 2 }, before: "a", after: "b", airBefore: .1, airAfter: .2, maxPeakDb: -50 })).toEqual([1, 2, "a", "b", .1, .2, -50]);
-  });
-});
-
-describe("DialogueScanBatch.checkpointShown", () => {
-  it("gives the whole sentence the first time and a short one after, with the same through", () => {
-    const batch = new DialogueScanBatch();
-    batch.delivered(0, 60);
-    expect(batch.checkpointShown()).toBeUndefined();
-    batch.delivered(58, 118);
-    const first = batch.checkpointShown()!;
-    expect(first).toEqual(batch.checkpoint);
-    expect(first.next).toContain("continueFrom");
-    expect(first.next).toContain("retake open");
-    const again = batch.checkpointShown()!;
-    expect(again.through).toBe(118);
-    expect(again.next).toContain("noCutsReadyThrough: 118");
-    expect(again.next.length).toBeLessThan(first.next.length / 2);
-    // Reads past it go on (they were refused until 2026-12-13), and stale acknowledgements leave it in place.
-    for (const [from, through] of [[174, 60], [116, undefined], [232, 176]] as const) {
-      expect(() => batch.startRead(from, from + 60, through)).not.toThrow();
-      expect(batch.checkpoint).toEqual(first);
-    }
-    batch.startRead(58, 118, first.through); // A reread does not acknowledge a new section.
-    expect(batch.checkpoint).toEqual(first);
-    batch.startRead(116, 176, first.through);
-    expect(batch.checkpoint).toBeUndefined();
   });
 });

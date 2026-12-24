@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { z } from "zod/v3";
 import { readArguments, toolsTaking } from "./argument-names.js";
 import { callAsMeant } from "./brief-tools.js";
-import { timelineEditsInput } from "./mcp-schema.js";
+import { clipEditsInput, timelineEditsInput } from "./mcp-schema.js";
 
 const frame = z.object({ version: z.string().optional(), times: z.array(z.number()).min(1), width: z.number().int().positive().optional() });
 const transcript = z.object({ version: z.string().optional(), from: z.number().optional(), to: z.number().optional(), detail: z.enum(["lines", "words"]).default("lines") });
@@ -93,6 +93,15 @@ describe("arguments named another way", () => {
 
   it("says nothing of a switch a tool doesn't have when it is turned off", () => {
     expect(readArguments("timeline_transcript", transcript, { from: 1, includeAudio: false })).not.toHaveProperty("note");
+  });
+
+  it("accepts a review title and placement without a category", () => {
+    const marker = { label: "Show the example", range: { start: 7, end: 8 } };
+    for (const entries of [timelineEditsInput, clipEditsInput]) {
+      expect(entries.parse([marker])).toEqual([marker]);
+      expect(entries.safeParse([{ ...marker, kind: "unknown" }]).success).toBe(false);
+    }
+    expect(clipEditsInput.parse([{ label: "Chart", clipIds: ["chart"] }])).toEqual([{ label: "Chart", clipIds: ["chart"] }]);
   });
 
   it("reads a kind said another way and says so, and never a decision", () => {

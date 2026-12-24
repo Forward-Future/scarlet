@@ -500,6 +500,8 @@ export interface SnappedEdge {
 
 export interface FramingResult {
   ops: TimelineOp[];
+  /** Exact bounds for saving and reviewing. The displayed frame times are rounded. */
+  range: { start: number; end: number };
   /** One per framing, in order. */
   frames: Array<PlacedFrame & {
     at: number;
@@ -543,7 +545,7 @@ function videoLayers(timeline: Timeline): VideoLayer[] {
  * framing or `to` falls inside is split there, so footage outside the stretch keeps the framing it had.
  */
 export function framingOps(timeline: Timeline, media: readonly MediaAsset[], canvas: Size, framings: readonly Framing[],
-  opts: { mediaId: string; trackId?: string; to?: number }): FramingResult {
+  opts: { mediaId: string; trackId?: string; to?: number; snapToCuts?: boolean }): FramingResult {
   const asset = media.find(m => m.id === opts.mediaId);
   if (!asset || (asset.kind !== "video" && asset.kind !== "image" && asset.kind !== "graphic"))
     throw new Error(`Media ${opts.mediaId} is not a picture in this project. project_get lists media ids.`);
@@ -565,15 +567,16 @@ export function framingOps(timeline: Timeline, media: readonly MediaAsset[], can
   const playing = (on: Timeline, time: number) => videoLayers(on).find(l => mine(l, on) && l.clip.timelineIn <= time + 1e-6 && time < clipEnd(l.clip) - 1e-6);
   const fps = canvas.fps && canvas.fps > 0 ? canvas.fps : 30;
   const frameSec = 1 / fps;
-  // Rounded timestamps (2-decimal seconds or frame timecodes) within this of a clip boundary snap onto it
-  // instead of flashing 1 frame of the previous framing or splitting off a sub-frame sliver clip.
+  // The same tolerance must govern splits and hold keys. Otherwise an intentional one-frame
+  // offset would be silently lost even with snapping off.
+  const tolerance = opts.snapToCuts ? frameSec : 0;
   const edgeSnap = Math.max(frameSec * 1.5, 0.05);
   // A transparent canvas is not a rectangular obstruction. Compare the rendered overlay's
   // solid pixels and the underlying picture separately from the rectangular inset calculation.
   const seeThrough = new Set(media.filter(m => m.kind === "graphic" || m.hasAlpha).map(m => m.id));
   const allVideo = videoLayers(timeline);
-  const ownEdges = [...new Set(allVideo.filter(l => mine(l, timeline)).flatMap(l => [l.clip.timelineIn, clipEnd(l.clip)]))];
-  const coverEdges = [...new Set(allVideo.filter(l => !seeThrough.has(l.clip.mediaId) && !mine(l, timeline)).flatMap(l => [l.clip.timelineIn, clipEnd(l.clip)]))];
+  const ownEdges = opts.snapToCuts ? [...new Set(allVideo.filter(l => mine(l, timeline)).flatMap(l => [l.clip.timelineIn, clipEnd(l.clip)]))] : [];
+  const coverEdges = opts.snapToCuts ? [...new Set(allVideo.filter(l => !seeThrough.has(l.clip.mediaId) && !mine(l, timeline)).flatMap(l => [l.clip.timelineIn, clipEnd(l.clip)]))] : [];
   const snapTo = (t: number, allow: (e: number) => boolean): { at: number; edge?: "clip" | "cover" } => {
     const pick = (edges: readonly number[]) => {
       let best: number | undefined, bestDist = edgeSnap + 1e-9;
@@ -621,7 +624,7 @@ export function framingOps(timeline: Timeline, media: readonly MediaAsset[], can
   // Use the shot already in view. A continuous split keeps the outgoing pose, while
   // a side shift on a new shot starts from that shot's own framing.
   const startsIn = playing(timeline, from)!;
-  const startsInside = from > startsIn.clip.timelineIn + frameSec;
+  const startsInside = from > startsIn.clip.timelineIn + tolerance + 1e-6;
   const continuousPrev = !startsInside
     ? allVideo.find(l => {
       if (l.track !== startsIn.track || l.clip.id === startsIn.clip.id || l.clip.mediaId !== startsIn.clip.mediaId) return false;
@@ -688,14 +691,14 @@ export function framingOps(timeline: Timeline, media: readonly MediaAsset[], can
       ...(insetFrom !== undefined ? videoLayers(made).filter(l => movableInset(l) &&
         (at === insetStart(l.clip) || at === to) && l.clip.timelineIn <= at && at < clipEnd(l.clip)) : [])];
     for (const layer of under) {
-      if (!layer || at <= layer.clip.timelineIn + frameSec || at >= clipEnd(layer.clip) - frameSec) continue;
+      if (!layer || at <= layer.clip.timelineIn + tolerance + 1e-6 || at >= clipEnd(layer.clip) - tolerance - 1e-6) continue;
       const op: TimelineOp = { op: "splitClip", clipId: layer.clip.id, at, newClipId: newId("clip") };
       splits.push(op);
       made = applyOps(made, [op]);
     }
   }
 
-  const inRange = videoLayers(made).filter(l => mine(l, made) && l.clip.timelineIn >= from - frameSec - 1e-6 && clipEnd(l.clip) <= to + frameSec + 1e-6 && clipEnd(l.clip) > from + 1e-3 && l.clip.timelineIn < to - 1e-3)
+  const inRange = videoLayers(made).filter(l => mine(l, made) && l.clip.timelineIn >= from - tolerance - 1e-6 && clipEnd(l.clip) <= to + tolerance + 1e-6 && clipEnd(l.clip) > from + 1e-3 && l.clip.timelineIn < to - 1e-3)
     .sort((a, b) => a.clip.timelineIn - b.clip.timelineIn);
   const layers = videoLayers(made).filter(l => !seeThrough.has(l.clip.mediaId));
   const coversOver = (track: number, start: number, end: number, corner?: Corner) => layers
@@ -763,7 +766,7 @@ export function framingOps(timeline: Timeline, media: readonly MediaAsset[], can
     if (clip.transform?.rotation || clip.keyframes?.some(k => k.transform?.rotation)) {
       throw new Error(`Clip ${clip.id} is turned. Reframing this passage would set it upright. Nothing was saved. updateClip in timeline_propose can zoom it and keep the turn.`);
     }
-    const motion = clipMotion(path, clip.timelineIn, clipEnd(clip), source, canvas, Transform.parse(clip.transform ?? {}), frameSec);
+    const motion = clipMotion(path, clip.timelineIn, clipEnd(clip), source, canvas, Transform.parse(clip.transform ?? {}), tolerance);
     const mask = clip.mask;
     const maskKeys = clip.keyframes?.flatMap(k => k.mask ? [k.mask] : []) ?? [];
     const creativeMask = mask?.shape !== "rect" ? !!mask || maskKeys.length > 0
@@ -783,12 +786,12 @@ export function framingOps(timeline: Timeline, media: readonly MediaAsset[], can
   });
   // The inset's clips through the stretch follow it from corner to corner, each from where it already sits.
   const insets = insetFrom === undefined ? [] : videoLayers(made).filter(l => movableInset(l) &&
-    l.clip.timelineIn >= insetStart(l.clip) - frameSec - 1e-6 && clipEnd(l.clip) <= to + frameSec + 1e-6 &&
+    l.clip.timelineIn >= insetStart(l.clip) - tolerance - 1e-6 && clipEnd(l.clip) <= to + tolerance + 1e-6 &&
     clipEnd(l.clip) > insetFrom + 1e-3 && l.clip.timelineIn < to - 1e-3)
     .sort((a, b) => a.clip.timelineIn - b.clip.timelineIn);
   const starts = new Map<string, { x: number; y: number }>();
   const moved: TimelineOp[] = insets.flatMap(({ clip, track }) => {
-    const points = pointsOver(insetPath, clip.timelineIn, clipEnd(clip), (a, b) => a.corner === b.corner, frameSec);
+    const points = pointsOver(insetPath, clip.timelineIn, clipEnd(clip), (a, b) => a.corner === b.corner, tolerance);
     if (points.every(p => p.corner === null)) return [];
     const own = Transform.parse(clip.transform ?? {}), placed = insetHome(clip);
     // A glide spanning several cuts has one starting position. The clip under
@@ -813,7 +816,7 @@ export function framingOps(timeline: Timeline, media: readonly MediaAsset[], can
     const transform = keyframes.length ? own : { ...own, ...at(points[0]!.corner) };
     return [{ op: "updateClip" as const, clipId: clip.id, patch: { transform, keyframes } }];
   });
-  return { ops: [...splits, ...holdCropsAcrossCuts(inRange, updates, source, canvas), ...moved], frames, clips: inRange.length, insetClips: moved.length, snappedEdges };
+  return { ops: [...splits, ...holdCropsAcrossCuts(inRange, updates, source, canvas), ...moved], range: { start: from, end: to }, frames, clips: inRange.length, insetClips: moved.length, snappedEdges };
 }
 
 /**

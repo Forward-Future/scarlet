@@ -217,6 +217,13 @@ it("draws a short stretch of the edit by itself before the minute round it, and 
   near(await firstShade({ from: 78.01, to: 86.99 }), 78);
   expect(drawn[0]).toBe("78-87");
   await vi.waitFor(() => expect(drawn).toEqual(["78-87", "60-120"]), 20_000);
+  // Appending to the end leaves the requested clip intact. Report the new version
+  // without drawing either that short clip or its surrounding minute a second time.
+  const longer = structuredClone(ctx.repos.versions.get(project.id, version)!.timeline);
+  longer.tracks[0]!.clips.push(makeMediaClip("still", 0, 5, 480));
+  const saved = storeVersion(ctx, project.id, longer, { parent: version });
+  expect(await clipOf({ version: saved.version, from: 78.01, to: 86.99 })).toMatchObject({ id: saved.version, clock: "edit" });
+  expect(drawn).toEqual(["78-87", "60-120"]);
   // The next stretch reads the minute, and the minute after it is drawn ahead.
   near(await firstShade({ from: 90, to: 99 }), 90);
   await vi.waitFor(() => expect(drawn.slice(2)).toEqual(["120-180"]), 20_000);

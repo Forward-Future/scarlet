@@ -245,6 +245,13 @@ export class ScarletClient extends ClientTransport {
   listen(projectId: string, request: { taskId: string; mediaId?: string; version?: string; from: number; to: number; voice?: "me" | "other voices"; question: string; again?: boolean }, wait: number) {
     return this.post<ListenResult>(`/projects/${encodeURIComponent(projectId)}/listen?wait=${Math.max(0, Math.round(wait))}`, request);
   }
+  /** Ask a read-only reviewer about a saved version or collect its answer. */
+  independentReview(projectId: string, request: { taskId: string } & ({ version: string; question: string } | { reviewId: string }), wait: number) {
+    return this.post<{ version: string; reviewId: string } & (
+      | { state: "working" } | { state: "stale"; head?: string | null } | { state: "failed"; error: string }
+      | { state: "done"; answer: string; playback: Array<{ from: number; to: number; heard: boolean; watched: boolean }> }
+    )>(`/projects/${encodeURIComponent(projectId)}/independent-review?wait=${Math.max(0, Math.round(wait))}`, request);
+  }
   /** Hand one kind of work to the model the editor chose for it in Task models, and wait up to `wait` seconds for it. */
   handOff(projectId: string, request: { taskId: string; type?: string; brief?: string; handoffId?: string }, wait: number) {
     return this.post<HandOffResult>(`/projects/${encodeURIComponent(projectId)}/hand-off?wait=${Math.max(0, Math.round(wait))}`, request);

@@ -2,7 +2,7 @@
  * dialogue_check_repeats' reading of a version: the engine's repeat check, with whether recordings of the same event
  * stay in line and what the picture does, and the pairs it heard, which dialogue_apply_cuts removes by id.
  */
-import { ScarletApiError, type RepeatEvidence, type ScarletClient, type Task } from "@scarlet/shared";
+import { ScarletApiError, type RepeatAuditList, type RepeatEvidence, type ScarletClient, type Task } from "@scarlet/shared";
 import { BRIEF_PICTURE_SECONDS, briefPictures, graphicEndsBeforeCut, graphicHoldsDuringReturn } from "./brief-pictures.js";
 import { cameraMotions } from "./camera-motion.js";
 import { askThrough, CarriedWork } from "./carried-work.js";
@@ -36,7 +36,7 @@ export interface StillReading { version: string | undefined; status: "reading"; 
 /** Said with the first slips, and now and then after (`createExplained`). */
 const SLIPS_NEXT = "slips: a listener that hasn't read the transcript wrote down the finished edit word for word, and heard each of these words break off: a false start left in, a word cut short, or someone breaking off as people do when they talk. `at` is in timeline seconds; `source` is the word in its recording, or the space between the words either side when the transcript lacks it, and `word` its index there. The transcript joins a false start to the line said after it (“All— the major labs” reads “All the major labs”), so its words can't settle one: hear each as the edit plays it, then cut it, or keep it by its id with why.";
 /** Said with slips kept unheard, the same way. */
-const KEPT_UNHEARD_NEXT = "keptUnheard: you kept these without having heard the edit play them, and a listener heard each one break off. They stay kept. Hearing one as the edit plays it (source_audio over it, then playback_confirm) settles it, and the final review is shown any left unheard.";
+const KEPT_UNHEARD_NEXT = "keptUnheard: you kept these without having heard the edit play them, and a listener heard each one break off. They stay kept. Hearing one as the edit plays it (source_audio over it, then playback_confirm) settles it, and they remain available to a reviewer.";
 
 export function createDialogueRepeatCheck(deps: DialogueRepeatCheckDeps) {
   const { client, projectId, taskId, task, session, errors, proposePipeline, getPerception, waitLeft } = deps;
@@ -80,7 +80,7 @@ export function createDialogueRepeatCheck(deps: DialogueRepeatCheckDeps) {
     return job.catch(without("the sync check", undefined));
   }
 
-  // The silence, piece, text-size, return-framing and shortest-hold bars the model last asked the check for: the checks Scarlet runs after a save count by them too.
+  // The silence, piece, text-size, return-framing and shortest-hold bars the model last asked the check for: keep measurements consistent across pages.
   let silencesAsked: number | undefined, piecesAsked: number | undefined, smallTextAsked: number | undefined, returnFramingAsked: number | undefined, holdsAsked: number | undefined;
   /**
    * What the picture does on a version, for the closing check: brief pictures, quick framing shifts or jump cuts after
@@ -116,7 +116,7 @@ export function createDialogueRepeatCheck(deps: DialogueRepeatCheckDeps) {
     return job.catch(without("what the picture does", undefined));
   }
 
-  async function checkRepeats(version: string | undefined, keep?: Array<{ id: string; reason: string }>, offset?: number, asked?: number, piecesUnderAsked?: number, smallTextUnderAsked?: number, returnFramingUnderAsked?: number, holdsUnderAsked?: number, hear = false) {
+  async function checkRepeats(version: string | undefined, keep?: Array<{ id: string; reason: string }>, offset?: number, asked?: number, piecesUnderAsked?: number, smallTextUnderAsked?: number, returnFramingUnderAsked?: number, holdsUnderAsked?: number, includePictures?: boolean, includeListening = false, only?: RepeatAuditList) {
     if (asked !== undefined) silencesAsked = asked;
     if (piecesUnderAsked !== undefined) piecesAsked = piecesUnderAsked;
     if (smallTextUnderAsked !== undefined) smallTextAsked = smallTextUnderAsked;
@@ -127,16 +127,17 @@ export function createDialogueRepeatCheck(deps: DialogueRepeatCheckDeps) {
     if (keep?.length && !version) throw new Error("Give the version these were heard on: what you keep is what plays there.");
     // Only a check the model asks for has the edit listened to, on its first page. The call as a whole keeps to its wait.
     // One that keeps something starts the listening and goes on: a save beside it would lose what it keeps.
-    const hearUntil = hear && !offset ? Date.now() + (keep?.length ? 0 : waitLeft(20) * 1000) : undefined;
+    const hearUntil = includeListening && !offset ? Date.now() + (keep?.length ? 0 : waitLeft(20) * 1000) : undefined;
     // The check reads the edit as it is now unless it keeps something heard on the version named: the picture too.
+    const withPictures = includePictures ?? (only === "pictures" || smallTextUnderAsked !== undefined || returnFramingUnderAsked !== undefined || holdsUnderAsked !== undefined);
     const read = async (again = false): Promise<{ found: Awaited<ReturnType<typeof client.checkDialogueRepeats>>; pictures: Awaited<ReturnType<typeof checkPictures>> }> => {
-      const pictures = await checkPictures(keep?.length ? version! : "head", smallTextUnder, returnFramingUnder, holdsUnder);
+      const pictures = withPictures ? await checkPictures(keep?.length ? version! : "head", smallTextUnder, returnFramingUnder, holdsUnder) : undefined;
       const now = keep?.length ? version : pictures?.version ?? version ?? (await getHeader()).project.head;
       if (!now) throw new Error("The timeline has no footage yet.");
       try {
         return { pictures, found: await askThrough(() => client.checkDialogueRepeats(projectId, taskId!, { version: now,
-          keep, offset, silencesFrom, piecesUnder, startedAt: task?.startedAt, ...(deps.listenSeconds && { listenSeconds: deps.listenSeconds }),
-          ...(hearUntil && { hearSeconds: Math.max(0, (hearUntil - Date.now()) / 1000) }), ...(pictures && { pictures: { version: pictures.version, findings: pictures.findings } }) })) };
+          keep, offset, ...(only && { only }), silencesFrom, piecesUnder, startedAt: task?.startedAt, ...(deps.listenSeconds && { listenSeconds: deps.listenSeconds }),
+          ...(hearUntil && { includeListening: true, hearSeconds: Math.max(0, (hearUntil - Date.now()) / 1000) }), ...(pictures && { pictures: { version: pictures.version, findings: pictures.findings } }) })) };
       } catch (err) {
         // A save sent beside the check moved the video on while it read: it reads the video as that save left it (26 checks
         // in 16 runs came back empty-handed for this, to 2026-12-14). A reading its call no longer waits for stops here.
@@ -145,7 +146,7 @@ export function createDialogueRepeatCheck(deps: DialogueRepeatCheckDeps) {
       }
     };
     const { found, pictures } = await read();
-    const sync = offset ? undefined : await checkSync(found.version);
+    const sync = offset || only ? undefined : await checkSync(found.version);
     const result = { ...found, ...(sync && { sync }), ...(pictures?.unread?.length && { pictureUnread: pictures.unread }),
       ...(found.pictures?.some(p => p.kind === "offPicture") && { offPictureNext: OFF_PICTURE_NEXT }),
       ...(found.slips?.length && proposePipeline.explained({ slipsNext: SLIPS_NEXT })),
@@ -162,7 +163,6 @@ export function createDialogueRepeatCheck(deps: DialogueRepeatCheckDeps) {
 
   type Checked = Awaited<ReturnType<typeof checkRepeats>>;
   const checks = new CarriedWork<Checked>();
-  const afterSave = (version: string | undefined) => JSON.stringify(["saved", version]);
 
   /** The check the model asks for. */
   async function askRepeats(...asked: Parameters<typeof checkRepeats>): Promise<Checked | StillReading> {
@@ -172,23 +172,12 @@ export function createDialogueRepeatCheck(deps: DialogueRepeatCheckDeps) {
     const key = JSON.stringify(["asked", now, ...asked]);
     // What it keeps is no longer to be listed, by this check or by one still under way. Asked again for its answer, it is that check.
     if (keep?.length) checks.forget(key);
-    return await checks.collect(key, async () => {
-      // The check a save's receipt left running reads the same sound: this one goes on from what it read, not beside it.
-      await checks.ended(afterSave(now));
-      return checkRepeats(...asked);
-    }, waitLeft(5) * 1000)
+    return await checks.collect(key, () => checkRepeats(...asked), waitLeft(5) * 1000)
       ?? { version: now, status: "reading", next: "Scarlet is still reading the finished edit and goes on. Call again with the same arguments, keep included, for what it finds." };
-  }
-
-  /** The check Scarlet runs after a save. The save's receipt doesn't wait past its own call for it. */
-  async function recheckRepeats(version: string): Promise<Checked | StillReading> {
-    return await checks.collect(afterSave(version), () => checkRepeats(version), waitLeft(10) * 1000)
-      ?? { version, status: "reading", next: "The edit was saved. Its sound is still being read: call dialogue_check_repeats for what plays on it." };
   }
 
   return {
     askRepeats,
-    recheckRepeats,
     /** The pairs the last check heard, by id, on `checkedVersion()`. */
     checkedRepeats,
     checkedVersion: () => checkedVersion,

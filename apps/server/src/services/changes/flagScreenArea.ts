@@ -12,7 +12,7 @@ export function flagScreenAreas(ctx: Ctx, project: Project, change: Change, task
   outside: readonly { clipId: string; from: number; to: number }[]): boolean {
   if (!outside.length) return true;
   const projection = finishReview(projectReview(ctx, project, head, new Set([change.id])));
-  const flag = flagsForReview(ctx, change.projectId, task, undefined, projection);
+  const flag = flagsForReview(ctx, change.projectId, task, projection);
   const clips = new Map(head.tracks.flatMap(t => t.clips.map(c => [c.id, c] as const)));
   const rows = [...projection.rows.values()].flat().filter(edit =>
     edit.changeId === change.id && !edit.rejected && !edit.marker && !edit.onlyCheck && edit.at === undefined);

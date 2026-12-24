@@ -154,6 +154,8 @@ class AvcTrack {
     const number = lead === undefined ? index : record.readUInt32LE(0) - this.first;
     const { parts, units } = sample(named(lead === undefined ? record : record.subarray(4), this.format));
     const kinds = units.map(unit => unit[0]! & 31), key = kinds.includes(5);
+    // The hardware can return just metadata for a frame. Let the normal FFmpeg fallback draw it again.
+    check(kinds.some((kind, i) => kind >= 1 && kind <= 5 && units[i]!.length > 1));
     if (!this.headers) {
       const [sequence, picture] = [7, 8].map(kind => units.filter((_, i) => kinds[i] === kind));
       check(key && sequence!.length === 1 && picture!.length === 1);

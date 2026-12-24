@@ -45,7 +45,7 @@ import { pdfPageCount, pdfPages, renderPdfDocument } from "./pdf.js";
 import { measureText, textContrast, type TextSample } from "./graphicText.js";
 import { pngIsFullyOpaque, pngIsPlain, pngsLookAlike } from "./png.js";
 import { embedCaptureMeta, type CaptureTextBlock } from "./pngMeta.js";
-import { stackPngs } from "./pngStack.js";
+import { plainCapture, stackPngs } from "./pngStack.js";
 import { isImagePath } from "./probe.js";
 import { isAllowedPublicRequestUrl, startPublicWebProxy } from "./publicWebProxy.js";
 
@@ -2617,9 +2617,9 @@ export interface PageCapture {
   postLinks?: string[];
   /** Something the page asked for hadn't come, and nothing had for `PAGE_LOAD_GRACE_MS`. */
   stillLoading?: true;
-  /** The picture is one plain colour: the page showed nothing, opened twice and waited for each time. */
-  blank?: true;
-  /** Where in the picture the page keeps room for pictures that never came, in fractions of it. */
+  /** The entire saved picture is one colour, which can be deliberate. */
+  uniform?: true;
+  /** Missing or unfinished visible images, in fractions of the captured picture. */
   missingPictures?: Array<{ left: number; top: number; right: number; bottom: number }>;
   /** The page's headings and the part of the picture each sits in, as fractions of it. */
   headings: Array<{ text: string; box: { left: number; top: number; right: number; bottom: number } }>;
@@ -2906,6 +2906,20 @@ export const PAGE_LOAD_GRACE_MS = 8_000;
  * page, each given as a good one (2026-12-19).
  */
 export const PAGE_SHOWS_MS = 10_000;
+const PAGE_HAS_CONTENT = String.raw`(() => {
+  if (document.body?.innerText.trim()) return true;
+  for (const el of document.querySelectorAll(":root, body, body *")) {
+    if (!el.checkVisibility({ opacityProperty: true, visibilityProperty: true })) continue;
+    if (el.matches("canvas, svg, video, iframe") || (el.matches("img") && el.naturalWidth)) return true;
+    for (const pseudo of [null, "::before", "::after"]) {
+      const style = getComputedStyle(el, pseudo);
+      if (pseudo && style.content === "none") continue;
+      if (style.backgroundColor !== "rgba(0, 0, 0, 0)" || style.backgroundImage !== "none") return true;
+    }
+  }
+  return false;
+})()`;
+
 /** How long the pictures of a page that shows are waited for. */
 const PAGE_PICTURES_MS = 5_000;
 /** The pictures a page keeps room for within `height`: how many are on their way, and where those are that didn't come. */
@@ -2915,7 +2929,7 @@ const PAGE_PICTURES = String.raw`(height => {
     const box = img.getBoundingClientRect(), top = box.top + scrollY;
     if (box.width < 12 || box.height < 12 || top >= height || top + box.height <= 0 || box.right <= 0 || box.left >= innerWidth || !(img.currentSrc || img.src)) continue;
     if (!img.checkVisibility({ opacityProperty: true, visibilityProperty: true })) continue;
-    img.loading = "eager";
+    if (img.loading === "lazy") img.loading = "eager";
     if (img.complete && img.naturalWidth) continue;
     (img.complete ? missing : coming).push({ left: box.left, top, right: box.right, bottom: top + box.height });
   }
@@ -2951,22 +2965,31 @@ export async function capturePage(opts: PageCaptureOptions): Promise<PageCapture
           { allowRequest, loadGraceMs: PAGE_LOAD_GRACE_MS, ...(opts.colorScheme && { colorScheme: opts.colorScheme }) });
         await step(browser.send("Emulation.setDefaultBackgroundColorOverride", {}, page.sessionId));
         await pause(1500);
-        // A small picture of the window says whether anything shows, whatever draws it: words, a canvas, a frame.
-        const plain = async () => pngIsPlain(Buffer.from((await step(browser.send("Page.captureScreenshot", { format: "png",
-          clip: { x: 0, y: 0, width: opts.width, height: opts.height, scale: Math.min(1, 480 / (opts.width * scale)) } }, page.sessionId)) as { data: string }).data, "base64"));
-        const until = performance.now() + (opts.showsMs ?? PAGE_SHOWS_MS);
+        // Look at a small picture during loading. An empty canvas or frame can already be in the document.
+        const plain = async () => {
+          const clip = { x: 0, y: 0, width: opts.width, height: opts.height, scale: Math.min(1, 480 / (Math.max(opts.width, opts.height) * scale)) };
+          const { data } = await step(browser.send("Page.captureScreenshot", { format: "png", clip }, page.sessionId)) as { data: string };
+          return pngIsPlain(Buffer.from(data, "base64"));
+        };
         let blank = await plain();
-        if (blank) {
-          while (blank && performance.now() < until) { await pause(300); blank = await plain(); }
-          // What came first is rarely all of it.
+        // Posts can animate inside a frame even if the enclosing document has no scripts.
+        if (blank && await step(evaluate<boolean>(browser, page, "!!document.querySelector('script,iframe,video') || document.getAnimations().length > 0"))) {
+          const until = performance.now() + (opts.showsMs ?? PAGE_SHOWS_MS);
+          while (blank && performance.now() < until) {
+            await pause(300);
+            blank = await plain();
+          }
           if (!blank) await pause(1500);
+        } else if (blank) {
+          blank = !await step(evaluate<boolean>(browser, page, PAGE_HAS_CONTENT));
         }
         return { page, blank };
       };
-      let { page, blank } = await open();
-      if (blank) {
-        await closePage(browser, page);
-        ({ page, blank } = await open());
+      const first = await open();
+      let page = first.page;
+      if (first.blank) {
+        await step(closePage(browser, page));
+        page = (await open()).page;
       }
       const picturesUntil = performance.now() + PAGE_PICTURES_MS;
       const reach = opts.fullPage ? opts.maxHeight ?? 12_000 : opts.height;
@@ -3009,11 +3032,17 @@ export async function capturePage(opts: PageCaptureOptions): Promise<PageCapture
         }
         png = await stackPngs(pieces);
       }
+      const uniform = await plainCapture(png, opts.signal);
+      if (uniform && !await step(evaluate<boolean>(browser, page, PAGE_HAS_CONTENT))) {
+        throw new Error("The page stayed blank after loading. No picture was captured. Check the public address or try another source.");
+      }
       const headings = facts.headings.filter(h => h.top < height).map(h => ({ text: h.text, box: {
         left: Math.max(0, h.left / opts.width), top: Math.max(0, h.top / height), right: Math.min(1, h.right / opts.width), bottom: Math.min(1, h.bottom / height) } }));
       const round4 = (n: number) => Math.round(n * 10000) / 10000;
-      const missingPictures = shown.missing.filter(m => m.top < height).map(m => ({ left: round4(Math.max(0, m.left / opts.width)), top: round4(Math.max(0, m.top / height)),
-        right: round4(Math.min(1, m.right / opts.width)), bottom: round4(Math.min(1, m.bottom / height)) }));
+      const missingPictures = shown.missing.filter(m => m.top < height).map(m => ({
+        left: round4(Math.max(0, m.left / opts.width)), top: round4(Math.max(0, m.top / height)),
+        right: round4(Math.min(1, m.right / opts.width)), bottom: round4(Math.min(1, m.bottom / height)),
+      }));
       const blocks: CaptureTextBlock[] = (facts.blocks ?? [])
         .filter(b => b.bottom > 0 && b.top < height && b.right > 0 && b.left < opts.width && b.fs > 0)
         .map(b => ({
@@ -3040,7 +3069,7 @@ export async function capturePage(opts: PageCaptureOptions): Promise<PageCapture
       return { png, title: facts.title, url: facts.url, text: facts.text, ...(quotes && { quotes }),
         ...(facts.background && { background: facts.background }),
         ...(facts.postLinks.length && { postLinks: facts.postLinks }), ...(page.stillLoading && { stillLoading: page.stillLoading }),
-        ...(blank && { blank }), ...(missingPictures.length && { missingPictures }),
+        ...(uniform && { uniform }), ...(missingPictures.length && { missingPictures }),
         width: drawn?.width ?? Math.round(opts.width * used), height: drawn?.height ?? Math.round(height * used),
         cssWidth: opts.width, scale: used, ...(facts.typography && { typography: facts.typography }), headings };
     }).catch((error: Error) => { throw /the graphic's page/i.test(error.message) ? new Error(error.message.replace(/(the) graphic's page/gi, "$1 page")) : error; });

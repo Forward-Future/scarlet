@@ -148,6 +148,7 @@ export function timelineDiffToOps(before: Timeline, after: Timeline): TimelineOp
 }
 
 function expandOneCutEdit(
+  before: Timeline,
   current: Timeline,
   op: RestoreCutOp | AdjustCutOp,
   atOnCurrent: number,
@@ -156,6 +157,13 @@ function expandOneCutEdit(
 ): { next: Timeline; placed: CutEditPlaced } {
   const { join, nearest } = locateCutJoin(current, atOnCurrent, fps, media);
   if (!join) {
+    // A time after the first ripple isn't a valid suggestion for a request on the original timeline.
+    if (Math.abs(atOnCurrent - op.at) > 1e-4) {
+      const original = locateCutJoin(before, op.at, fps, media);
+      const closest = original.join?.at ?? original.nearest;
+      throw new Error(`Use times on the saved version for all cuts. Earlier changes moved ${op.at.toFixed(3)} s to ${atOnCurrent.toFixed(3)} s, where there is no cut join.` +
+        (closest === undefined ? "" : ` The nearest cut join on the saved version is at ${closest.toFixed(3)} s.`));
+    }
     throw new Error(`No cut join at ${op.at.toFixed(2)} s.${nearest !== undefined ? ` The nearest cut join is at ${nearest.toFixed(3)} s.` : ""}`);
   }
   if (op.op === "restoreCut") {
@@ -274,7 +282,7 @@ export function expandCutEdits(
   for (const [step, op] of ops.entries()) {
     if (op.op === "restoreCut" || op.op === "adjustCut") {
       const atOnCurrent = mapFromBase(op.at);
-      const { next, placed } = expandOneCutEdit(current, op, atOnCurrent, fps, media);
+      const { next, placed } = expandOneCutEdit(before, current, op, atOnCurrent, fps, media);
       const stepOps = timelineDiffToOps(current, next);
       expanded.push(...stepOps);
       edits.push(placed);

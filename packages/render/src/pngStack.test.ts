@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import { pngIsFullyOpaque } from "./graphic.js";
 import { embedPngText, readPngText } from "./pngMeta.js";
 import { pngsLookAlike } from "./png.js";
-import { stackPngs } from "./pngStack.js";
+import { plainCapture, stackPngs } from "./pngStack.js";
 
 type Picture = { width: number; height: number; channels: 3 | 4; pixels: Uint8Array };
 
@@ -109,6 +109,16 @@ describe("joining pictures top to bottom", () => {
 });
 
 describe("PNG graphics and captures", () => {
+  it.each([3, 4] as const)("checks each pixel of a %i-channel capture without mistaking faint or sparse detail for blank", async channels => {
+    const pixels = new Uint8Array(25 * 30 * channels).fill(255);
+    const picture = () => encode({ width: 25, height: 30, channels, pixels }, y => y % 5, { idatBytes: 4 });
+    const plain = picture();
+    expect(await plainCapture(plain)).toBe(true);
+    pixels[pixels.length - channels] = 254;
+    expect(await plainCapture(await stackPngs([plain, picture()]))).toBe(false);
+    await expect(plainCapture(Buffer.alloc(0))).rejects.toThrow(/PNG/);
+  });
+
   it("takes two pictures for the same when no pixel, as bright as its alpha shows it, is further apart than asked", async () => {
     const image = noise(70, 130, 4, 21), last = image.pixels.length - 4;
     image.pixels.set([100, 100, 100, 255], last);

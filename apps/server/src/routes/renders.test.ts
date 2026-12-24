@@ -405,6 +405,45 @@ it("prioritizes an owned Before segment over queued inspections and releases it 
   ctx.renders.cancel(inspection.render.id);
 });
 
+function saveNextCut() {
+  const { ctx } = workspace;
+  const next = storeVersion(ctx, project.id, timelineFromKeepRanges(project.id, "camera", [{ start: 2, end: 12 }]), { parent: version });
+  const saved = ctx.repos.projects.update(project.id, { head: next.version });
+  ctx.bus.publish({ type: "project.updated", projectId: project.id, project: saved });
+  return next.version;
+}
+
+it("returns the new working cut while old guesses are still looking up linked files", async () => {
+  const { ctx } = workspace;
+  vi.spyOn(machine, "effectiveRenderLimits").mockReturnValue({ concurrency: 2, burst: 0, lowMemory: false });
+  ctx.renders.onMemoryChange();
+  const current = ctx.repos.projects.update(project.id, { head: version });
+  const lookup = Promise.withResolvers<undefined>();
+  const levels = vi.spyOn(ctx.renders, "playbackLevels").mockReturnValue(lookup.promise);
+  const timeout = AbortSignal.timeout(5000);
+  const warm = prepare([0], timeout);
+  const cut = cutPlayback(1, 3, version, false, timeout);
+  const released = vi.fn();
+  void Promise.race([warm, cut]).then(released);
+  try {
+    await vi.waitFor(() => expect(levels).toHaveBeenCalledTimes(2));
+    ctx.bus.publish({ type: "project.updated", projectId: project.id, project: current });
+    const other = ctx.repos.projects.insert(createProject("Other"));
+    ctx.bus.publish({ type: "project.updated", projectId: other.id, project: other });
+    await new Promise<void>(resolve => setImmediate(resolve));
+    expect(released).not.toHaveBeenCalled();
+    const next = saveNextCut();
+    const [sections, movie] = await Promise.all([warm, cut]);
+    expect([sections.status, movie.status]).toEqual([204, 409]);
+    for (const reply of [sections, movie]) expect(reply.headers.get("X-Scarlet-Playback-Deferred")).toBe("1");
+    expect((await read(`/projects/${project.id}?view=workspace`)).body).toMatchObject({ project: { head: next }, timeline: { version: next } });
+  } finally {
+    lookup.resolve(undefined);
+    await settle();
+  }
+  expect(ctx.repos.renders.select()).toEqual([]);
+});
+
 it("frees connections for health and Stop even if all six warm-ups are still looking up linked files", async () => {
   const { ctx, app } = workspace;
   const lookup = Promise.withResolvers<undefined>();
@@ -448,8 +487,9 @@ it("frees connections for health and Stop even if all six warm-ups are still loo
   expect(ctx.repos.renders.select().map(r => r.state)).toEqual(["cancelled"]);
 });
 
-it("releases only the speculative reader when the open cut shares its movie at critical pressure", async () => {
+it.each(["critical pressure", "a new save"])("releases only the speculative reader when the open cut shares its movie during %s", async reason => {
   const { ctx } = workspace;
+  ctx.repos.projects.update(project.id, { head: version });
   const limits = vi.spyOn(machine, "effectiveRenderLimits").mockReturnValue({ concurrency: 2, burst: 0, lowMemory: false });
   const started = Promise.withResolvers<void>();
   const shared = Promise.withResolvers<void>();
@@ -473,8 +513,11 @@ it("releases only the speculative reader when the open cut shares its movie at c
     await shared.promise;
     expect(request).toHaveBeenCalledTimes(2);
     expect(ctx.repos.renders.select()).toHaveLength(1);
-    limits.mockReturnValue({ concurrency: 1, burst: 0, lowMemory: true, criticalMemory: true });
-    ctx.renders.onMemoryChange();
+    if (reason === "a new save") saveNextCut();
+    else {
+      limits.mockReturnValue({ concurrency: 1, burst: 0, lowMemory: true, criticalMemory: true });
+      ctx.renders.onMemoryChange();
+    }
     expect((await guess).status).toBe(409);
     expect(encode.mock.calls[0]![4].signal!.aborted).toBe(false);
     held.resolve();

@@ -26,7 +26,6 @@ import {
   type AgentId,
   type ProjectSummary,
   type ScarletClient,
-  type ScarletToolName,
   type Task,
   type TaskEvent,
   type UnreadGuide,
@@ -118,14 +117,10 @@ const EVIDENCE_TOOLS: ReadonlySet<string> = new Set([
 ]);
 /** A learning check reads one request for a standing rule. It can read the editor's skills and offer a rule, and nothing else. */
 const LEARNING_CHECK_TOOLS: ReadonlySet<string> = new Set(["skills_list", "learning_suggest"]);
-/** Only read the recording and playback. The engine saves any resulting To dos. */
+/** Only read the recording and playback. Legacy checks cannot write to the edit. */
 const INSTRUCTION_CHECK_TOOLS = new Set(["timeline_get", "timeline_at", "timeline_transcript", "timeline_frame",
   "source_audio", "watch_video", "playback_confirm", "transcript_get"]);
-/** Only read the finished edit. The engine flags unfixed watch findings or leaves To dos. */
-/**
- * The final review watches and hears the finished edit, reads what the recordings show and what the editor's style and
- * skills ask, and answers in words: it changes nothing.
- */
+/** The independent reviewer can inspect a saved version and answer in words. */
 const WATCH_REVIEW_CHECK_TOOLS = new Set(["color_analyze", "timeline_get", "timeline_at", "timeline_transcript", "timeline_frame", "timeline_join_audit", "source_audio", "watch_video",
   "media_frame", "frame_contact_sheet", "frame_contact_sheet_batch", "playback_confirm", "screen_text", "screen_reading", "transcript_search", "style_guide_get", "skills_list"]);
 /** A layer check reads one request and the skills it names, a layout check what fills a finished edit's picture: each answers in words. */
@@ -481,8 +476,6 @@ export function createScarletMcpServer(workspace: ScarletClient, ctx: ScarletMcp
     /** What the looks an earlier save didn't wait for found, once. Set with the save pipeline below. */
     let lateAreaLine = (): string | undefined => undefined;
 
-    // The calls of each tool under way. A harness can send several calls at once, as a save and the next read.
-    const running = new Map<McpToolName, Set<Promise<unknown>>>();
     const handlers = new Map<McpToolName, ToolHandler>();
 
     const tool: ToolRegistrar = <Shape extends z.ZodRawShape>(
@@ -497,12 +490,9 @@ export function createScarletMcpServer(workspace: ScarletClient, ctx: ScarletMcp
         branch: z.string().trim().min(1).max(80).optional().describe("Use the named mix’s head without switching the open mix. Omit version or use head."),
       } : shape });
       handlers.set(name, async (args, signal) => {
-        const calls = running.get(name) ?? new Set<Promise<unknown>>();
-        running.set(name, calls);
         let result: ToolResult | undefined;
         let finish!: () => void;
         const call: ToolCall = { stop: signal, answer: new Promise(resolve => { finish = () => resolve(result); }) };
-        calls.add(call.answer);
         stoppedCalls.watch(name, args, call);
         const began = performance.now();
         const deadline = Date.now() + toolWait(caps, 0) * 1000;
@@ -553,16 +543,10 @@ export function createScarletMcpServer(workspace: ScarletClient, ctx: ScarletMcp
           await reportResult(name, outcome, began, misses, result);
           return result;
         } finally {
-          calls.delete(call.answer);
           finish();
         }
       });
     };
-
-    /** The calls of these tools under way now, finished. */
-    async function finished(names: readonly ScarletToolName[]) {
-      await Promise.all(names.flatMap(name => [...(running.get(name) ?? [])]));
-    }
 
     async function readApprovedExample(changeId: string) {
       if (!authoring?.version || changeId !== authoring.changeId) throw new Error("This skill reads only the change the editor selected.");
@@ -604,7 +588,7 @@ export function createScarletMcpServer(workspace: ScarletClient, ctx: ScarletMcp
       listenSeconds,
       tool, client, projectId, taskId: ctx.taskId, taskStartedAt: ctx.taskStartedAt,
       task: ctx.task, author: ctx.author, caps, joinWaitMs: ctx.joinWaitMs, evidence, session,
-      errors, proposePipeline, scanScopes, stagedState, dialogueOperation, waitLeft, finished,
+      errors, proposePipeline, scanScopes, stagedState, dialogueOperation, waitLeft,
       readPassage: revision.readPassage, postEvent, prepareReview: id => reviewTools.prepareReview(id),
       writeArtifact: writeFile, getPerception: () => perception,
     });

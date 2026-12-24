@@ -16,8 +16,7 @@ import { resolveBranchHeader } from "../services/branches.js";
 import { now } from "../db.js";
 import { isEditReply } from "../services/editConversation.js";
 import { followUpInstruction, hostTaskPrompt } from "../services/taskPrompts.js";
-import { currentProjection } from "../services/reviewProjection.js";
-import { prepareWatchCompletion, reviewPictures, warmWatchReviewChecks } from "../services/watchReviewCheck.js";
+import { reviewPictures, warmWatchReviewChecks } from "../services/watchReviewCheck.js";
 import { layoutCheckContext } from "../services/layoutCheck.js";
 import { readPassRepeats } from "../services/passRepeats.js";
 import { callSentBack, prepareNextDecision } from "../services/changes.js";
@@ -87,10 +86,10 @@ export function taskRoutes(ctx: Ctx) {
     if (body.kind === "area_check") throw badRequest("not_a_request", "Scarlet starts this check itself, when a save needs it.");
     if (body.kind === "listen_check") throw badRequest("not_a_request", "Scarlet starts this itself, when a request asks to hear a passage.");
     if (body.kind === "image_generate") throw badRequest("not_a_request", "Scarlet starts this itself, when a request generates an image.");
-    if (body.kind === "instruction_check") throw badRequest("not_a_request", "Scarlet checks spoken instructions after editing.");
-    if (body.kind === "watch_review_check") throw badRequest("not_a_request", "Scarlet checks watch-through findings after editing.");
+    if (body.kind === "instruction_check" || body.kind === "watch_review_check" || body.kind === "layout_check") {
+      throw badRequest("not_a_request", "Only a running edit can request a review.");
+    }
     if (body.kind === "layer_check") throw badRequest("not_a_request", "Scarlet starts this check itself, when requests could run at once.");
-    if (body.kind === "layout_check") throw badRequest("not_a_request", "Scarlet starts this check itself, before a full edit's final review.");
     if (body.kind === "hand_off") throw badRequest("not_a_request", "Scarlet starts this itself, when a request hands work to the model chosen for it.");
     if (body.kind === "broll_make" || body.kind === "batch_summary") throw badRequest("not_a_request", "This kind of run is retired.");
     const { mediaId, version } = body.context ?? {};
@@ -525,14 +524,10 @@ export function taskRoutes(ctx: Ctx) {
     const body = await jsonBody(c, CompleteTaskRequest);
     const id = c.req.param("taskId");
     if (body.state === "cancelled" && body.interrupted) return c.json({ task: interruptTask(ctx, id, body.ifStartedAt, !body.engineLost, body.sessionId) });
-    const candidate = body.state === "done" ? requireTask(id) : undefined;
-    const prepared = candidate?.kind === "watch_review_check" && !FINISHED_TASK.has(candidate.state)
-      && (!body.ifStartedAt || candidate.startedAt === body.ifStartedAt)
-      ? await prepareWatchCompletion(ctx, candidate, body.summary) : undefined;
     const updated = ctx.db.transaction(() => {
       const task = requireTask(id);
       if (body.ifStartedAt && (task.startedAt !== body.ifStartedAt || !["claimed", "running"].includes(task.state))) return task;
-      return finishRun(ctx, task, body, currentProjection(ctx, prepared));
+      return finishRun(ctx, task, body);
     }, "immediate")();
     return c.json({ task: updated });
   });

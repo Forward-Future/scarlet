@@ -7,7 +7,7 @@ import { AIR_AFTER_SPEECH, AIR_BEFORE_SPEECH, checkDialogueJoin, checkResumeQuot
 // default moved to 0.20 s and 0.05 s the guide still said 0.15 s and 0.1 s, the wait before the voice the change took out.
 it("states the engine's default pace in the stock dialogue guide", () => {
   const guide = readFileSync(new URL("../../../skills/dialogue-pass/SKILL.md", import.meta.url), "utf8");
-  expect(guide).toContain(`leave about ${AIR_AFTER_SPEECH} s of room tone after the last kept word, for its decay, and ${AIR_BEFORE_SPEECH} s before speech resumes`);
+  expect(guide).toContain(`roughly ${AIR_AFTER_SPEECH} s after the last word dies away and ${AIR_BEFORE_SPEECH} s before the next`);
 });
 
 const words = [
