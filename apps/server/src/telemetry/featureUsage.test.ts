@@ -189,7 +189,7 @@ const NOT_FEATURES = new Set([
   "POST /receive", "PUT /receive/:x/:x", "DELETE /receive/:x/:x",
   "POST /install-server",
   // Updating your other computers: each app reporting its ready update, and asking the others to restart into theirs.
-  "PUT /app-update", "POST /updates/check", "POST /updates/restart",
+  "PUT /app-update", "POST /updates/check", "POST /updates/restart", "POST /provider-updates/start",
 ]);
 
 it("classifies every request that changes something", () => {

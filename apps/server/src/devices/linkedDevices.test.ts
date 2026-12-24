@@ -7098,6 +7098,44 @@ it("keeps server management private even after allowing another owner to edit pr
   expect((await fromOther("/app-update/restart", { ready: "1.2.3" })).status).toBe(403);
   expect((await fromOther("/app-update/check", {})).status).toBe(403);
   expect((await fromOther("/api/devices/install-server", { host: "server" })).status).toBe(403);
+  local.ctx.options.managedServer = false;
+  expect((await other.links.request(local.links.id, "/provider-updates")).status).toBe(403);
+  expect((await fromOther("/provider-updates/start", { provider: "claude", requestId: crypto.randomUUID() })).status).toBe(403);
+  expect((await fromOther("/api/devices/provider-updates/start", { provider: "claude" })).status).toBe(403);
+});
+
+it("coordinates provider updates end-to-end across same-account linked computers", async () => {
+  const { studio, laptop } = await paired();
+  const studioEditor = editorToken(studio.ctx);
+  const laptopEditor = editorToken(laptop.ctx);
+  const reportStudio = (providers: object) => fetch(studio.baseUrl + "/api/devices/app-update", {
+    method: "PUT",
+    headers: { authorization: "Bearer " + studioEditor, "content-type": "application/json" },
+    body: JSON.stringify({ version: "0.1.0", release: true, providers }),
+  }).then(r => r.json() as Promise<{ restart: string | null; providerUpdates?: { id: string; provider: string; targetVersion?: string }[] }>);
+
+  await reportStudio({ claude: { installed: true, version: "2.0.0", latestVersion: "2.1.0", updatable: true } });
+  const initial = await fetch(laptop.baseUrl + "/api/devices/provider-updates", {
+    headers: { authorization: "Bearer " + laptopEditor },
+  }).then(r => r.json() as Promise<{ computers: { id: string; providers: { claude?: { latestVersion?: string } } }[] }>);
+  expect(initial.computers[0]).toMatchObject({ id: studio.links.id, providers: { claude: { latestVersion: "2.1.0" } } });
+
+  const started = await fetch(laptop.baseUrl + "/api/devices/provider-updates/start", {
+    method: "POST",
+    headers: { authorization: "Bearer " + laptopEditor, "content-type": "application/json" },
+    body: JSON.stringify({ provider: "claude", targetVersion: "2.1.0" }),
+  }).then(r => r.json() as Promise<{ results: { id: string; status: string; requestId?: string }[] }>);
+  expect(started.results).toEqual([expect.objectContaining({ id: studio.links.id, status: "started", requestId: expect.any(String) })]);
+  const requestId = started.results[0]!.requestId!;
+
+  const ask = await reportStudio({ claude: { installed: true, version: "2.0.0", latestVersion: "2.1.0", updatable: true } });
+  expect(ask.providerUpdates).toEqual([{ id: requestId, provider: "claude", targetVersion: "2.1.0" }]);
+  await reportStudio({ claude: { installed: true, version: "2.1.0", updatable: true, requestId, outcome: "updated" } });
+
+  const after = await fetch(laptop.baseUrl + "/api/devices/provider-updates?fresh=1", {
+    headers: { authorization: "Bearer " + laptopEditor },
+  }).then(r => r.json() as Promise<{ computers: { providers: { claude?: { version?: string; outcome?: string; requestId?: string } } }[] }>);
+  expect(after.computers[0]?.providers.claude).toMatchObject({ version: "2.1.0", outcome: "updated", requestId });
 });
 
 const sharedAgent = { id: "gemini" as const, installed: true, loggedIn: true, models: ["sample-model"] };

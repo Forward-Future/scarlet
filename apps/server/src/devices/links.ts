@@ -29,6 +29,7 @@ import { downloadHostExport, saveOnDevice } from "./export.js";
 import { SharedLibrary } from "./library.js";
 import { serverControl, ServerAction } from "./scarletServer.js";
 import { AppUpdates, RestartAsk } from "./appUpdates.js";
+import { ProviderUpdates, ProviderUpdateStartAsk } from "./providerUpdates.js";
 
 // Why a computer met before isn't linked now (`removed` in device_peers, 0 while it is). Its Scarlet ID stays reserved.
 /** The editor removed it here. It stays out, over signing out here too, until somebody signs in to the account there again. */
@@ -195,6 +196,8 @@ export class DeviceLinks {
   readonly handoffs: DeviceHandoffs;
   /** Scarlet's own update here, and restarting the editor's other computers into theirs. */
   readonly updates: AppUpdates;
+  /** Provider CLI updates here, and coordinating them across the editor's same-account computers. */
+  readonly providerUpdates: ProviderUpdates;
   private readonly factory?: NetFactory;
   private readonly token = randomBytes(32).toString("hex");
   private net?: LinkNet;
@@ -246,6 +249,7 @@ export class DeviceLinks {
     ensureColumn(db, "device_peers", "kind", "ALTER TABLE device_peers ADD COLUMN kind TEXT");
     ensureColumn(db, "device_peers", "installed_version", "ALTER TABLE device_peers ADD COLUMN installed_version TEXT");
     ensureColumn(db, "device_peers", "update_request", "ALTER TABLE device_peers ADD COLUMN update_request TEXT");
+    ensureColumn(db, "device_peers", "installed_providers", "ALTER TABLE device_peers ADD COLUMN installed_providers TEXT");
     ensureColumn(db, "device_peers", "node_key", "ALTER TABLE device_peers ADD COLUMN node_key TEXT");
     db.prepare("INSERT OR IGNORE INTO device_link(singleton,id) VALUES(1,?)").run(randomUUID());
     const saved = db.prepare("SELECT id, kind FROM device_link").get() as { id: string; kind: string | null };
@@ -268,6 +272,7 @@ export class DeviceLinks {
     this.arrivals = new FileArrivals(this);
     this.library = new SharedLibrary(this);
     this.updates = new AppUpdates(this);
+    this.providerUpdates = new ProviderUpdates(this);
     this.models = new SharedModels(this);
     instances.set(ctx, this);
     // An earlier version left these behind, and so does one stopped halfway.
@@ -1467,6 +1472,19 @@ export class DeviceLinks {
     if (url.pathname === "/app-update/check" && req.method === "POST") return peerJson({ update: this.updates.askCheck() });
     if (url.pathname === "/app-update/restart" && req.method === "POST") {
       return Response.json(this.updates.ask(RestartAsk.parse(await smallJson(req)).ready), { status: 202 });
+    }
+    if (url.pathname === "/provider-updates" && req.method === "GET") {
+      if (!this.sameAccount(peerId)) throw forbidden();
+      return peerJson(this.providerUpdates.peerView());
+    }
+    if (url.pathname === "/provider-updates/start" && req.method === "POST") {
+      if (!this.sameAccount(peerId)) throw forbidden();
+      if (this.ctx.options.managedServer) {
+        return Response.json({ accepted: false, outcome: "unsupported", error: "Update it directly on that server." });
+      }
+      const ask = ProviderUpdateStartAsk.parse(await smallJson(req));
+      const result = this.providerUpdates.ask(ask.provider, ask.requestId, ask.targetVersion);
+      return Response.json(result, { status: result.accepted ? 202 : 200 });
     }
     const connector = linkedConnectorRoute(url.pathname, req.method) && !row.requires_approval;
     if (!connector && !workspaceRoute(url.pathname, req.method)) throw forbidden(`Do this on ${this.name}.`);

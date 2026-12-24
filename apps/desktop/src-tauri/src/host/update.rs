@@ -199,6 +199,17 @@ pub fn is_newer(latest: &str, installed: &str) -> bool {
     }
 }
 
+/// Whether `installed` is at least `target`. Unparseable versions match only when identical.
+pub fn is_at_least(installed: &str, target: &str) -> bool {
+    if installed == target {
+        return true;
+    }
+    match (semver::Version::parse(installed), semver::Version::parse(target)) {
+        (Ok(i), Ok(t)) => i >= t,
+        _ => false,
+    }
+}
+
 struct Lookup {
     at: Instant,
     latest: Option<String>,
@@ -282,6 +293,14 @@ fn installed_cli(agent: &str, env: &HashMap<String, String>) -> Option<String> {
     resolve_cli(cli_binary(agent), env).ok()
 }
 
+/// Whether Scarlet can update the installed copy of `agent` in place.
+pub fn is_updatable(agent: &str, home: &Path) -> bool {
+    if matches!(agent, "claude" | "gemini") {
+        return true;
+    }
+    installed_cli(agent, &child_env(home)).is_some_and(|binary| updater_for(agent, Path::new(&binary)).is_some())
+}
+
 /// The update to offer for each installed agent in `agents`, by id, looked up as needed.
 pub async fn offers(agents: &[AgentAvailability], env: &HashMap<String, String>) -> Vec<(String, Option<String>)> {
     let mut out = Vec::new();
@@ -308,6 +327,8 @@ pub fn note_unchanged(agent: &str, installed: Option<&str>) {
     }
 }
 
+/// Held while an update of `CLI_AGENTS[i]` is running, so two callers never update the same CLI at once.
+static UPDATING: [Mutex<()>; CLI_AGENTS.len()] = [const { Mutex::const_new(()) }; CLI_AGENTS.len()];
 /// Held for a CLI while npm or Homebrew replaces it. npm takes the old copy away before it downloads the new one.
 static REPLACING: [Mutex<()>; CLI_AGENTS.len()] = [const { Mutex::const_new(()) }; CLI_AGENTS.len()];
 
@@ -327,7 +348,6 @@ pub async fn update(agent: &str, home: &Path, is_running: impl Future<Output = b
 }
 
 pub(super) async fn update_in(agent: &str, home: &Path, env: HashMap<String, String>, is_running: impl Future<Output = bool>) -> Result<(), String> {
-    static UPDATING: [Mutex<()>; CLI_AGENTS.len()] = [const { Mutex::const_new(()) }; CLI_AGENTS.len()];
     let Some(index) = CLI_AGENTS.iter().position(|id| *id == agent) else {
         return Err("Scarlet can't update this assistant.".into());
     };
@@ -464,6 +484,13 @@ mod tests {
         assert!(is_newer("1.0.0", "1.0.0-beta.2"));
         assert!(!is_newer("not a version", "1.0.0"));
         assert!(!is_newer("1.0.1", "unknown"));
+        assert!(is_at_least("2.1.330", "2.1.329"));
+        assert!(is_at_least("2.1.329", "2.1.329"));
+        assert!(!is_at_least("2.1.328", "2.1.329"));
+        assert!(is_at_least("1.0.0", "1.0.0-beta.2"));
+        assert!(!is_at_least("1.0.0-beta.2", "1.0.0"));
+        assert!(is_at_least("custom-build", "custom-build"));
+        assert!(!is_at_least("custom-a", "custom-b"));
     }
 
     #[test]

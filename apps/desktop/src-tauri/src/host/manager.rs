@@ -1,6 +1,6 @@
 //! The host the app runs: started for the engine it connects to, and swapped when the engine or its token changes.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
@@ -31,6 +31,28 @@ pub struct HostManager {
     next_generation: AtomicU64,
     runtime: Mutex<Option<(u64, Arc<HostRuntime>)>>,
     undelivered: Arc<Undelivered>,
+    /// Provider CLIs currently being updated through `update_agent` (including the post-update re-detect).
+    updating_agents: StdMutex<HashSet<String>>,
+}
+
+/// Outcome of a provider CLI update asked for by another of the editor's linked computers.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ProviderUpdateOutcome {
+    Updated(Option<String>),
+    Current(Option<String>),
+    NotInstalled,
+    Failed(String),
+}
+
+struct UpdatingGuard<'a> {
+    set: &'a StdMutex<HashSet<String>>,
+    agent: String,
+}
+
+impl Drop for UpdatingGuard<'_> {
+    fn drop(&mut self) {
+        self.set.lock().unwrap_or_else(|e| e.into_inner()).remove(&self.agent);
+    }
 }
 
 impl HostManager {
@@ -44,6 +66,7 @@ impl HostManager {
             next_generation: AtomicU64::new(1),
             runtime: Mutex::new(None),
             undelivered: Arc::default(),
+            updating_agents: StdMutex::default(),
         }
     }
 
@@ -245,6 +268,72 @@ impl HostManager {
     pub async fn has_running(&self) -> bool {
         let rt = self.runtime.lock().await.as_ref().map(|(_, rt)| rt.clone());
         rt.is_some_and(|rt| !rt.running.lock().unwrap().is_empty())
+    }
+
+    /// Home directory used when locating and updating installed agent CLIs.
+    pub fn home(&self) -> &std::path::Path {
+        &self.paths.home
+    }
+
+    /// Whether Scarlet is currently updating `agent`'s CLI (locally or for a linked computer).
+    pub fn is_updating(&self, agent: &str) -> bool {
+        self.updating_agents.lock().unwrap_or_else(|e| e.into_inner()).contains(agent)
+    }
+
+    /// Update an installed agent CLI ("claude", "codex" or "gemini") the way it was installed, then detect it again.
+    /// Returns the version it is at afterwards.
+    pub async fn update_agent(&self, agent: &str) -> Result<Option<String>, String> {
+        {
+            let mut active = self.updating_agents.lock().unwrap_or_else(|e| e.into_inner());
+            if !active.insert(agent.to_string()) {
+                return Err("Scarlet is already updating it.".into());
+            }
+        }
+        let _guard = UpdatingGuard { set: &self.updating_agents, agent: agent.to_string() };
+        let version_of = |status: &HostStatus| status.agents.iter().find(|a| a.id == agent).and_then(|a| a.version.clone());
+        let before = version_of(&self.status().await);
+        super::update::update(agent, &self.paths.home, self.is_running(agent)).await?;
+        let after = version_of(&self.refresh_agents().await);
+        if after == before {
+            let _ = super::update::latest_version(agent).await;
+            super::update::note_unchanged(agent, after.as_deref());
+        }
+        self.check_updates().await;
+        Ok(after)
+    }
+
+    /// Update `agent` on behalf of another of the editor's linked computers, skipping when it isn't installed or is
+    /// already at least `target_version` with no newer version offered here.
+    pub async fn update_agent_remote(&self, agent: &str, target_version: Option<&str>) -> ProviderUpdateOutcome {
+        if !matches!(agent, "claude" | "codex" | "gemini") {
+            return ProviderUpdateOutcome::Failed("Scarlet can't update this assistant.".into());
+        }
+        let status = self.status().await;
+        let found = status.agents.iter().find(|a| a.id == agent);
+        if let Some(existing) = found {
+            if !existing.installed {
+                return ProviderUpdateOutcome::NotInstalled;
+            }
+            if existing.latest_version.is_none() {
+                if let (Some(installed), Some(target)) = (existing.version.as_deref(), target_version) {
+                    if super::update::is_at_least(installed, target) {
+                        return ProviderUpdateOutcome::Current(existing.version.clone());
+                    }
+                }
+            }
+        }
+        let before = found.and_then(|a| a.version.clone());
+        let had_offer = found.is_some_and(|a| a.latest_version.is_some());
+        match self.update_agent(agent).await {
+            Ok(after) if after.is_some() && after != before => ProviderUpdateOutcome::Updated(after),
+            Ok(after) => ProviderUpdateOutcome::Current(after),
+            Err(error) => {
+                if target_version.is_some() && !had_offer {
+                    self.check_updates().await;
+                }
+                ProviderUpdateOutcome::Failed(error)
+            }
+        }
     }
 
     /// Look again for newer CLIs now, as after an update.
