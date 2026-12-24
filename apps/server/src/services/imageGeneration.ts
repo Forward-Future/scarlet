@@ -21,7 +21,7 @@ import { newId } from "@scarlet/timeline";
 import type { Ctx } from "../context.js";
 import { badRequest, notFound } from "../errors.js";
 import { waitFor } from "../events.js";
-import { taskFailureReason } from "../telemetry/failureReason.js";
+import { imageGeneratorIncompatible, taskFailureReason } from "../telemetry/failureReason.js";
 import { findAttachment } from "./graphics.js";
 import { inspectImageBytes } from "./imageInspect.js";
 import { helperUsed, mediaHelperFor, sameHelper } from "./helperModels.js";
@@ -58,8 +58,7 @@ export function imageGeneratorFor(ctx: Ctx, task: Task): Listener | undefined {
 /** Why a helper run failed, in the editor's words where Scarlet knows them better than the CLI's. */
 function helperError(helper: Task, fallback: string): string {
   const error = helper.error?.trim();
-  // A Codex from before its own image generator refuses the flag the host starts an image run with.
-  if (helper.agent === "codex" && error && /unknown feature flag:?\s*image_generation/i.test(error)) {
+  if (imageGeneratorIncompatible(helper)) {
     return "This version of Codex can't generate images. Update Codex in Settings → Providers, or choose another image generator.";
   }
   return error || fallback;

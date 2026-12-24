@@ -17,6 +17,7 @@ import {
   readGeneratedImageReference,
   submitGeneratedImage,
 } from "./imageGeneration.js";
+import { listenFor } from "./listening.js";
 import { taskPrompt } from "./taskPrompts.js";
 import { cancelTask, completeTask, createTask } from "./tasks.js";
 import { claimTask } from "./taskQueue.js";
@@ -413,6 +414,38 @@ describe("generateImageFor end-to-end lifecycle", () => {
       state: "unavailable",
       reason: "This version of Codex can't generate images. Update Codex in Settings → Providers, or choose another image generator.",
     });
+  });
+
+  it("keeps hearing and learning available when Codex only lacks image generation", async () => {
+    const host = hostWith([
+      { id: "claude", installed: true, loggedIn: true },
+      { id: "codex", installed: true, loggedIn: true, model: "runner-a", models: ["runner-a"],
+        modelOptions: { "runner-a": { efforts: [], speeds: [], inputModalities: ["text", "audio"] } } },
+    ]);
+    const picture = editTask("claude");
+    const audio = editTask("claude");
+    ctx.repos.projects.putMedia(audio.projectId, {
+      id: "mic", name: "mic", path: "mic.wav", kind: "audio", duration: 30, hasAudio: true,
+    }, "ready");
+    expect(claimTask(ctx, host, picture.id)?.state).toBe("claimed");
+    expect(claimTask(ctx, host, audio.id)?.state).toBe("claimed");
+    const claimCheck = () => claimTask(ctx, host, undefined, [], undefined, ["codex"]);
+    const ask = { prompt: "An icon" };
+    expect(await generateImageFor(ctx, picture.id, ask, 0)).toMatchObject({ state: "generating" });
+    const job = claimCheck()!;
+    expect(job).toMatchObject({ kind: "image_generate", agent: "codex" });
+    expect(await listenFor(ctx, audio.id, { mediaId: "mic", from: 0, to: 8, question: "Is there a pause?" }, 0))
+      .toMatchObject({ state: "listening" });
+    const earlier = editTask("codex");
+
+    completeTask(ctx, job, { state: "failed", error: "codex exited with code 1: Error: Unknown feature flag: image_generation" });
+    expect(await generateImageFor(ctx, picture.id, ask, 0)).toMatchObject({ state: "unavailable" });
+    const later = editTask("codex");
+    expect(claimCheck()).toMatchObject({ kind: "listen_check", projectId: audio.projectId });
+    const learning = claimCheck()!;
+    expect(learning).toMatchObject({ kind: "learning_check", projectId: earlier.projectId });
+    completeTask(ctx, learning, { state: "done", summary: "No new rule." });
+    expect(claimCheck()).toMatchObject({ kind: "learning_check", projectId: later.projectId });
   });
 
   it("takes a clip's last frame for a reference time past its end", async () => {

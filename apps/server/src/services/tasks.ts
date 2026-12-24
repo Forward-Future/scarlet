@@ -43,7 +43,7 @@ import { now } from "../db.js";
 import { badRequest, conflict } from "../errors.js";
 import { clip, logId, since } from "../logText.js";
 import { recordTaskFinished, recordTaskRequested } from "../telemetry/events.js";
-import { MISSING_AREA_RESULT, taskFailureReason } from "../telemetry/failureReason.js";
+import { imageGeneratorIncompatible, MISSING_AREA_RESULT, taskFailureReason } from "../telemetry/failureReason.js";
 import { actorFor, agentName, logActivity, quote } from "./activity.js";
 import { applyChoicesWhenDone, applySettledCuts, retireStaleSaves } from "./changes.js";
 import { saveLayers } from "./layerCheck.js";
@@ -655,7 +655,8 @@ export function completeTask(ctx: Ctx, task: Task, body: CompleteTaskRequest, de
         ctx.bus.publish({ type: "host.updated", host: { ...updated, online } });
       }
     }
-    if (ASSISTANT_FAILURE_CANCEL_LEARNING.has(reason)) {
+    const imageOnly = imageGeneratorIncompatible(saved);
+    if (!imageOnly && ASSISTANT_FAILURE_CANCEL_LEARNING.has(reason)) {
       for (const check of openChecks(ctx, saved, "learning_check")) cancelTask(ctx, check);
       const queuedChecks = ctx.repos.tasks.select("kind = 'learning_check' AND state = 'queued' AND agent = ?", [saved.agent]);
       for (const check of queuedChecks) {
@@ -669,6 +670,7 @@ export function completeTask(ctx: Ctx, task: Task, body: CompleteTaskRequest, de
     if (ASSISTANT_UNAVAILABLE_REASONS.has(reason)) {
       const queuedListens = ctx.repos.tasks.select("kind IN ('listen_check', 'image_generate') AND state = 'queued' AND agent = ?", [saved.agent]);
       for (const check of queuedListens) {
+        if (imageOnly && !isImageGenerate(check)) continue;
         if (reason === "model_unavailable" && saved.model && check.model && check.model !== saved.model) continue;
         cancelTask(ctx, check);
       }

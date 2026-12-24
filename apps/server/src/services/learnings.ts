@@ -13,7 +13,7 @@ import { flaggedCheckOf } from "./changes/editReviews.js";
 import { latestSkillEdit } from "./skills.js";
 import { projectSpotMapper } from "./taskQueue.js";
 import { createTask, editsDialogue, FINISHED_TASK } from "./tasks.js";
-import { taskFailureReason } from "../telemetry/failureReason.js";
+import { imageGeneratorIncompatible, taskFailureReason } from "../telemetry/failureReason.js";
 
 /**
  * Learnings: standing rules Scarlet picked up from the editor's requests and decisions. Every request is read for one
@@ -67,14 +67,14 @@ function assistantUnavailableForLearning(ctx: Ctx, agent: string, model?: string
     const ready = hosts.some(h => h.agents.some(a => a.id === agent && a.installed && a.loggedIn !== false));
     if (!ready) return true;
   }
+  // An image-only failure says nothing about whether the assistant can still read a request.
+  const since = new Date(Date.now() - RECENT_ASSISTANT_FAILURE_MS).toISOString();
   const latest = ctx.repos.tasks.select(
-    "agent = ? AND state IN ('done', 'failed') AND kind != 'transcribe'",
-    [agent],
-    "json_extract(json, '$.finishedAt') DESC, rowid DESC LIMIT 1",
-  )[0];
+    "agent = ? AND state IN ('done', 'failed') AND kind != 'transcribe' AND json_extract(json, '$.finishedAt') >= ?",
+    [agent, since],
+    "json_extract(json, '$.finishedAt') DESC, rowid DESC",
+  ).find(task => !imageGeneratorIncompatible(task));
   if (!latest || latest.state !== "failed") return false;
-  const finishedAt = Date.parse(latest.finishedAt ?? "");
-  if (!Number.isFinite(finishedAt) || Date.now() - finishedAt > RECENT_ASSISTANT_FAILURE_MS) return false;
   const reason = taskFailureReason(latest);
   if (!PERSISTENT_ASSISTANT_FAILURES.has(reason)) return false;
   if (reason === "model_unavailable" && model && latest.model && latest.model !== model) return false;

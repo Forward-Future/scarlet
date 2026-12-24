@@ -42,6 +42,11 @@ const TRANSCRIPTION: readonly Rule[] = [
   ["rate_limited", MODEL_RATE_LIMIT],
 ];
 
+/** The host only passes this flag for image jobs. Older Codex versions can still run other checks. */
+export function imageGeneratorIncompatible(task: Pick<Task, "kind" | "agent" | "error">): boolean {
+  return task.kind === "image_generate" && task.agent === "codex" && /unknown feature flag:?\s*image_generation\b/i.test(task.error ?? "");
+}
+
 const AGENT: readonly Rule[] = [
   ["model_unavailable", new RegExp([
     /model.{0,100}?(?:not (?:found|supported|available)|does ?n[o’']t exist|may not exist|isn['’]t (?:supported|available)|unavailable|not have access)/,
