@@ -295,4 +295,13 @@ describe("expandCutEdits", () => {
     expect(timelineDuration(longer)).toBeCloseTo(28, 5);
     expect(playing(longer).every(([frame]) => frame === 20)).toBe(true);
   });
+
+  it("emits only changed marker fields when a cut edit ripples a downstream to-do marker", () => {
+    const before = emptyTimeline("prj_cut_ops");
+    before.tracks[0]!.clips = [makeMediaClip("cam", 0, 10, 0), makeMediaClip("cam", 12, 30, 10)];
+    before.markers = [{ id: "mk_todo", time: 20, end: 24, kind: "todo", text: "Insert clip here", resolved: false }];
+    const { ops } = expandCutEdits(before, media, FPS, [{ op: "adjustCut", at: 10, deltaEnd: 1 }]);
+    const markerOps = ops.filter(op => op.op === "updateMarker");
+    expect(markerOps).toEqual([{ op: "updateMarker", markerId: "mk_todo", patch: { time: 19, end: 23 } }]);
+  });
 });

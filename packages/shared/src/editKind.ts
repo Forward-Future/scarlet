@@ -1142,19 +1142,6 @@ function placeEdits(change: Change, ranges: TimeRange[], clocks: Clocks = {},
   return found;
 }
 
-/** Marker IDs added, updated, or removed by a change's ops. */
-export function touchedMarkerIds(change: Change): string[] {
-  const ids = new Set<string>();
-  for (const op of (change.ops ?? []) as Op[]) {
-    if (op.op === "addMarker" && op.marker && typeof op.marker === "object" && typeof (op.marker as { id?: unknown }).id === "string") {
-      ids.add((op.marker as { id: string }).id);
-    } else if ((op.op === "updateMarker" || op.op === "removeMarker") && typeof op.markerId === "string") {
-      ids.add(op.markerId);
-    }
-  }
-  return [...ids];
-}
-
 /** Whether the video had moved by the time a save went in. Its steps are timed on the version it was made on. */
 export const landedElsewhere = (change: Change) => change.appliedOnto !== undefined && change.appliedOnto !== change.fromVersion;
 
