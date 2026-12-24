@@ -105,8 +105,9 @@ it("identifies an incompatible system FFmpeg in Settings without offering a desk
   const root = createRoot(container);
   try {
     await act(async () => root.render(<FfmpegSetupCard />));
-    expect(container.textContent).toContain("Install FFmpeg 5.1 or later for preview and export.");
+    expect(container.textContent).toContain("Install FFmpeg 5.1 or later with H.264 and AAC support for preview and export.");
     expect(container.textContent).toContain("Ubuntu 24.04");
+    expect(container.textContent).toContain("Fedora");
     expect(container.textContent).not.toContain("✓ Installed");
     expect(container.querySelector("button")).toBeNull();
   } finally {

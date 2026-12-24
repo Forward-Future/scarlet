@@ -184,7 +184,7 @@ In Settings, press **⌘F** on Mac or **Ctrl+F** on Windows and Linux to find a 
 <summary>Connect tagged computers or other accounts on the same Tailscale network</summary>
 
 - **Tagged computers or other Tailscale accounts** can connect with your approval on the same Tailscale network. Quit Scarlet and restart it on both computers with `SCARLET_NET_ALLOW_TAILNET_PEERS=1` in the environment. Only the exact value `1` turns on discovery. In **Settings → Linked computers**, compare the other computer’s Tailscale ID with the ID shown on that computer, then approve it. Repeat on the other computer. Approving a computer lets it open and edit your projects. A computer name alone is not proof of identity. You can revoke access there at any time.
-  - On macOS, run `open --env SCARLET_NET_ALLOW_TAILNET_PEERS=1 -a Scarlet` after quitting. On Linux, run `SCARLET_NET_ALLOW_TAILNET_PEERS=1 scarlet`. On Windows, set the variable before launching Scarlet.
+  - On macOS, run `open --env SCARLET_NET_ALLOW_TAILNET_PEERS=1 -a Scarlet` after quitting. On Linux, run `SCARLET_NET_ALLOW_TAILNET_PEERS=1 scarlet-desktop`. On Windows, set the variable before launching Scarlet.
   - Restrict Tailscale grants for TCP port `43872` to the participating Scarlet devices. Each app uses its own `scarlet-*` identity in Tailscale. Apply tags and grants to that identity. Computers shared from another network are excluded.
 
 </details>

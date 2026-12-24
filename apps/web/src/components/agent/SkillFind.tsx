@@ -1,6 +1,7 @@
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import { isComposing } from "../../lib/hotkeys";
 import { pressesLetter } from "../../lib/keyLayout";
+import { isMacPlatform } from "../../lib/shortcutLabels";
 import { Icon } from "../ui/primitives";
 
 interface SkillMatch { start: number; end: number }
@@ -204,7 +205,7 @@ export function useSkillFind({ text, readOnly, onChange, scope, editor }: {
       </div>}
     </div>}
   </div> : <button ref={openButton} type="button" className="btn-quiet skill-find-trigger" aria-label="Find in skill"
-    title="Find in skill (⌘F / Ctrl+F)" aria-keyshortcuts="Meta+F Control+F" onClick={() => setOpen(true)}>
+    title={isMacPlatform() ? "Find in skill (⌘F)" : "Find in skill (Ctrl+F)"} aria-keyshortcuts="Meta+F Control+F" onClick={() => setOpen(true)}>
     <Icon name="search" size={14} />Find
   </button>;
 

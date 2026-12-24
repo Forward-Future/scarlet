@@ -6,7 +6,7 @@ import { useBeforeUnloadGuard } from "../../lib/uiHooks";
 import { checkVideoTools, finishVideoSetup, installVideoTools, useVideoTools } from "../../lib/videoTools";
 import { InlineError, Modal, Spinner } from "../ui/primitives";
 
-const updateFfmpeg = "Install FFmpeg 5.1 or later for preview and export. Ubuntu 24.04 includes a compatible version in the ffmpeg package.";
+const updateFfmpeg = "Install FFmpeg 5.1 or later with H.264 and AAC support for preview and export. Ubuntu 24.04 includes a compatible ffmpeg package; on Fedora, install full ffmpeg from RPM Fusion (not ffmpeg-free).";
 
 /** No warning before the desktop check or when both tools are ready. */
 export function useFfmpegIssue(): string | undefined {
@@ -75,7 +75,7 @@ export function FfmpegSetupBanner({ onboarding = false }: { onboarding?: boolean
         <p className="text-[12.5px] text-muted">
           {status.incompatible ? `${updateFfmpeg} Then reopen Scarlet.` : status.canInstall
             ? "Scarlet downloads a verified copy of FFmpeg automatically — no terminal needed."
-            : "Install FFmpeg from your system’s package manager (for example, sudo apt install ffmpeg), then reopen Scarlet."}
+            : "Install FFmpeg from your system’s package manager (for example, sudo apt install ffmpeg on Ubuntu or sudo dnf install ffmpeg --allowerasing with RPM Fusion on Fedora), then reopen Scarlet."}
         </p>
         {error && <InlineError>{error}</InlineError>}
       </div>

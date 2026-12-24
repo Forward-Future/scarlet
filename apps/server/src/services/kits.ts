@@ -83,8 +83,11 @@ function fontsNeeded(ctx: Ctx, style: StyleGuideRecord): string[] {
   const own = { fontDirs: [ctx.paths.styleGuideAssets(style.id)] };
   return [...new Set(named)].filter(font => font && !/[\\/]/.test(font) && !resolveWebFontFile(font, own) && resolveFontFile(font)?.exact);
 }
-/** Fonts that come with macOS are on every Mac, so saving a kit doesn't mention them. Opening one checks them all. */
-const comesWithSystem = (font: string) => !!resolveFontFile(font)?.file.startsWith("/System/");
+/** Fonts that come with the OS are already installed on matching computers, so saving a kit doesn't mention them. Opening one checks them all. */
+const comesWithSystem = (font: string) => {
+  const file = resolveFontFile(font)?.file;
+  return !!file && (file.startsWith("/System/") || file.startsWith("/usr/share/fonts/"));
+};
 
 // ---------------------------------------------------------------------------
 // Preferences

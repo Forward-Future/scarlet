@@ -111,6 +111,49 @@ Install the verification tools with `sudo apt install minisign jq`. Open a Bash 
 
 If a check fails, stop and download both files again from the same release. After installation, open **Scarlet** from the applications menu. Scarlet verifies subsequent updates automatically.
 
+### Fedora x86-64
+
+Stock Fedora ships `ffmpeg-free` without H.264/AAC encoders and omits `gstreamer1-libav`. Enable RPM Fusion (free and nonfree) first so Scarlet can play, preview, and export H.264/AAC video:
+
+```sh
+sudo dnf install \
+  "https://mirrors.rpmfusion.org/free/fedora/rpmfusion-free-release-$(rpm -E %fedora).noarch.rpm" \
+  "https://mirrors.rpmfusion.org/nonfree/fedora/rpmfusion-nonfree-release-$(rpm -E %fedora).noarch.rpm"
+sudo dnf install --allowerasing \
+  gcc gcc-c++ make cmake curl file openssl-devel webkit2gtk4.1-devel gtk3-devel \
+  libappindicator-gtk3-devel librsvg2-devel libxdo-devel rpm-build ffmpeg bubblewrap socat \
+  gstreamer1-plugins-base gstreamer1-plugins-good gstreamer1-plugins-bad-free gstreamer1-libav
+```
+
+Then follow [Run from source](../README.md#run-from-source). For packaging a release `.rpm` locally, use an upstream Node.js 24 tarball (Fedora's dynamically linked system `node` can fail Node SEA injection) and run `pnpm --filter @scarlet/desktop exec tauri build --target x86_64-unknown-linux-gnu --bundles rpm`.
+
+#### Verify and install Scarlet on Fedora
+
+For a first install, enable RPM Fusion above, then open the [stable releases](https://github.com/Forward-Future/scarlet/releases) and download the Fedora `.rpm` and `latest.json` into the same empty folder. Keep both filenames unchanged.
+
+Install the verification tools with `sudo dnf install minisign jq`. Open a Bash terminal in the download folder, paste this block and enter the version shown on the release page without the leading `v`.
+
+```bash
+(
+  set -euo pipefail
+  read -rp 'Scarlet version (without v): ' version
+  [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+  rpm="Scarlet-$version-Fedora-x86_64.rpm"
+  key='RWQ43lfPxiy22w8s+3qyaYL09V7X53892/Bw9LCwdM54ZWRR/NUKNsMW'
+  work=$(mktemp -d)
+  trap 'rm -rf "$work"' EXIT
+  cp "$rpm" "$work/$rpm"
+  jq -er --arg v "$version" 'select(.version == $v) | .platforms["linux-x86_64-rpm"].signature' latest.json \
+    | base64 -d > "$work/signature"
+  signed=$(minisign -V -Q -P "$key" -m "$work/$rpm" -x "$work/signature")
+  printf '%s\n' "$signed" | tr '\t' '\n' | grep -Fx "file:$rpm"
+  printf '%s\n' "$signed" | tr '\t' '\n' | grep -Fx "version:$version"
+  sudo dnf install "$work/$rpm"
+)
+```
+
+If a check fails, stop and download both files again from the same release. After installation, open **Scarlet** from the applications menu. Scarlet verifies subsequent updates automatically and installs them with `dnf`.
+
 ### Arch Linux (x86-64 and aarch64)
 
 Arch and ARM64 Linux builds are community supported. Ubuntu 24.04 x86-64 remains the only official Linux installer. On Arch and Arch-based systems such as Omarchy, build Scarlet from source with the PKGBUILD in `apps/desktop/src-tauri/linux/arch`. It runs the same scripts as the Ubuntu package and installs that package's files, so pacman installs, updates and removes Scarlet. The app's own updater installs only `.deb` packages and stays off on systems without apt.

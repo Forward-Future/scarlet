@@ -10,7 +10,7 @@ const sha = "f2e8c84ce4d58ee9d8ee1f1d21b2c46ebee30d82";
 const otherSha = "2".repeat(40);
 const version = "0.1.20";
 const tag = "v" + version;
-const names = ["macOS-Apple-Silicon.dmg", "macOS-Intel.dmg", "Windows-x64-Setup.exe", "Windows-x64.msi", "Ubuntu-24.04-amd64.deb"]
+const names = ["macOS-Apple-Silicon.dmg", "macOS-Intel.dmg", "Windows-x64-Setup.exe", "Windows-x64.msi", "Ubuntu-24.04-amd64.deb", "Fedora-x86_64.rpm"]
   .map(suffix => `Scarlet-${version}-${suffix}`);
 const updateFiles = [`Scarlet-${version}-macOS-Apple-Silicon.app.tar.gz`, `Scarlet-${version}-macOS-Intel.app.tar.gz`, "latest.json"];
 const stableAssets = [...names, ...updateFiles];
@@ -92,14 +92,17 @@ test("publishes one verified stable release and leaves a subsequent rerun read-o
   assert.equal(await remote.publish(), remote.draft.html_url);
   assert.equal(remote.release.draft, false);
   assert.deepEqual(remote.publication, { draft: false, make_latest: "true" });
-  assert.equal(remote.writes.filter(write => write === "POST /releases/17/assets").length, 8);
+  assert.equal(remote.writes.filter(write => write === "POST /releases/17/assets").length, 9);
   assert.doesNotMatch(remote.release.body, /are unsigned|ad hoc signed/);
   assert.match(remote.release.body, /DEB for Ubuntu 24\.04/);
+  assert.match(remote.release.body, /RPM for Fedora x86-64/);
   assert.match(remote.release.body, /Ubuntu Preview, install this DEB over it once/);
   const downloads = "https://github.com/Forward-Future/scarlet/releases/download/" + tag;
   assert.ok(remote.release.body.includes(`${downloads}/Scarlet-${version}-Ubuntu-24.04-amd64.deb`));
+  assert.ok(remote.release.body.includes(`${downloads}/Scarlet-${version}-Fedora-x86_64.rpm`));
   assert.ok(remote.release.body.includes(`${downloads}/latest.json`));
   assert.ok(remote.release.body.includes(`/blob/${sha}/docs/development.md#verify-and-install-scarlet-on-ubuntu`));
+  assert.ok(remote.release.body.includes(`/blob/${sha}/docs/development.md#verify-and-install-scarlet-on-fedora`));
   assert.ok(!remote.release.body.includes("Scarlet-*-Ubuntu"));
   remote.writes.length = 0;
   await remote.publish();
@@ -152,7 +155,7 @@ test("resumes a partial draft and recovers an empty interrupted upload", async t
   remote.rejectUpload = null;
   await remote.publish();
   assert.ok(remote.writes.includes("DELETE /releases/assets/42"));
-  assert.equal(remote.writes.filter(write => write === "POST /releases/17/assets").length, 7);
+  assert.equal(remote.writes.filter(write => write === "POST /releases/17/assets").length, stableAssets.length - 1);
 });
 
 test("accepts a preexisting annotated tag for the exact release revision", async t => {

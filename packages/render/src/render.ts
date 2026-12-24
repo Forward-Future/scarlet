@@ -108,12 +108,13 @@ export interface RenderOptions extends FontOptions {
 }
 
 /** Filter lines cutting [vout]/[aout] into separately encoded, zero-based parts. */
-function splitLines(splits: NonNullable<RenderOptions["splits"]>, range: TimeRange, fps: number, sampleRate: number, audio: boolean): string {
+function splitLines(splits: NonNullable<RenderOptions["splits"]>, range: TimeRange, fps: number, sampleRate: number, audio: boolean, vaapi = false): string {
   const n = splits.length;
   const frame = (t: number) => Math.round((t - range.start) * fps);
   const sample = (t: number) => sampleCount(range.start, t, sampleRate);
+  const upload = vaapi ? ",format=nv12,hwupload" : "";
   const lines = [`[vout]split=${n}${splits.map((_, k) => `[sv_in${k}]`).join("")}`];
-  splits.forEach((s, k) => lines.push(`[sv_in${k}]trim=start_frame=${frame(s.range.start)}:end_frame=${frame(s.range.end)},setpts=PTS-STARTPTS[sv${k}]`));
+  splits.forEach((s, k) => lines.push(`[sv_in${k}]trim=start_frame=${frame(s.range.start)}:end_frame=${frame(s.range.end)},setpts=PTS-STARTPTS${upload}[sv${k}]`));
   if (audio) {
     lines.push(`[aout]asplit=${n}${splits.map((_, k) => `[sa_in${k}]`).join("")}`);
     splits.forEach((s, k) => lines.push(`[sa_in${k}]atrim=start_sample=${sample(s.range.start)}:end_sample=${sample(s.range.end)},asetpts=NB_CONSUMED_SAMPLES/SR/TB[sa${k}]`));
@@ -211,7 +212,7 @@ export async function renderRange(
     return renderRange(project, timeline, range, output, { ...opts, softwareDecode: true });
   }
   const notes: string[] = [];
-  const { name: encoder, args: encodingArgs, pixelFormat } = opts.videoEncoder;
+  const { name: encoder, args: encodingArgs, pixelFormat, vaapiDevice } = opts.videoEncoder;
 
   let proxyUsed = false;
   const resolver = quality === "preview" ? opts.pictureSource : undefined;
@@ -246,7 +247,7 @@ export async function renderRange(
     ...splitSoftwareThreads,
     // Bound the amount of video a random seek must decode in an editor preview.
     ...(quality === "preview" ? ["-g", String(Math.max(1, Math.round(settings.fps / 2)))] : []),
-    "-pix_fmt", pixelFormat,
+    ...(pixelFormat === "vaapi" ? [] : ["-pix_fmt", pixelFormat]),
     "-r", fnum(settings.fps),
     ...(opts.pictureOnly ? [] : audioEncoding(settings, quality === "preview" && opts.exportHeight !== undefined)),
     ...(quality === "preview" && !opts.pictureOnly && !opts.splits?.length ? previewClock(settings) : []),
@@ -295,16 +296,24 @@ export async function renderRange(
   });
 
   let args: string[];
+  const vaapiPrefix = vaapiDevice ? ["-vaapi_device", vaapiDevice] : [];
   if (splits?.length) {
-    const lines = splitLines(splits, section, settings.fps, settings.sampleRate, !opts.pictureOnly);
+    const lines = splitLines(splits, section, settings.fps, settings.sampleRate, !opts.pictureOnly, !!vaapiDevice);
     await fs.appendFile(graph.scriptPath, lines, "utf8");
     graph.graph += lines;
     const inputs = graph.args.slice(0, graph.args.indexOf(graph.scriptPath) + 1);
-    args = ["-y", ...inputs, ...splits.flatMap((s, k) => [
+    args = ["-y", ...vaapiPrefix, ...inputs, ...splits.flatMap((s, k) => [
       "-map", `[sv${k}]`, ...(opts.pictureOnly ? [] : ["-map", `[sa${k}]`]), ...outputArgs, s.output,
     ])];
   } else {
-    args = ["-y", ...graph.args, ...outputArgs, output];
+    let graphArgs = graph.args;
+    if (vaapiDevice) {
+      const upload = ";\n[vout]format=nv12,hwupload[vout_vaapi]\n";
+      await fs.appendFile(graph.scriptPath, upload, "utf8");
+      graph.graph += upload;
+      graphArgs = graph.args.map((arg, i) => arg === "[vout]" && graph.args[i - 1] === "-map" ? "[vout_vaapi]" : arg);
+    }
+    args = ["-y", ...vaapiPrefix, ...graphArgs, ...outputArgs, output];
   }
 
   /** Render the range again with `changes`, keeping this attempt's notes, and say why. */

@@ -31,7 +31,7 @@ struct Reply {
 /// Why this copy can't restart into its update by itself, when it can't.
 fn blocked(source: Source) -> Option<&'static str> {
     (source == Source::Release && cfg!(target_os = "linux"))
-        .then_some("Ubuntu asks for your password there to install it. Restart Scarlet on that computer to update it.")
+        .then_some("Linux asks for your password there to install it. Restart Scarlet on that computer to update it.")
 }
 
 /// Never interrupt a dirty or unresponsive window. Both update paths use the editor's same beforeunload guard.
