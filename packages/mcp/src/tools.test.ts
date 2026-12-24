@@ -1869,13 +1869,50 @@ describe("timeline_framing", () => {
       expect(saved.noAreaUnansweredNext).toContain("what the framing shows there is unchecked");
       expect(waited.map(([what]) => what)).toEqual(expect.arrayContaining(["scr/picture-cuts", "scr/show-area"]));
       // The recording's cuts are waited for once, however many times the save looks for them.
-      expect(waited.filter(([what]) => what === "scr/picture-cuts").map(([, wait]) => wait)).toEqual([45, 0]);
+      expect(waited.filter(([what]) => what === "scr/picture-cuts").map(([, wait]) => wait)).toEqual([8, 0]);
+      // The look is another model's run: the save asks for it and goes in, and what follows it runs beside the next calls.
+      expect(waited.find(([what]) => what === "show-area/ask")?.[1]).toBe(0);
       // Claude Code's calls wait 240 s at most: each wait has what the ones before it left.
       expect(waited.reduce((sum, [, wait]) => sum + wait, 0)).toBeLessThanOrEqual(240);
     } finally {
       vi.useRealTimers();
       await c.close();
     }
+  });
+
+  it("tells the run on a later call when a look its save didn't wait for shows a crop past its area, unless it is put right", async () => {
+    const others = mock.state.extra!;
+    const window = { at: 5, area: [0.3, 0.1, 0.7, 0.9], noLine: [], holds: [[0, 120]] };
+    let answer = () => {};
+    const looked = new Promise<void>(done => { answer = done; });
+    mock.state.extra = (req, res) => {
+      if (req.path.endsWith("/picture-cuts")) return reply(res, { from: 0, to: 120, readSeconds: 1, done: true, cuts: [] });
+      if (req.path.endsWith("/show-area")) return reply(res, { mediaId: "scr", step: 5, done: true, areas: [], unset: [[0, 120]] });
+      if (req.path.endsWith("/show-area/ask")) {
+        if (req.query.get("wait") === "0") return reply(res, { mediaId: "scr", step: 5, done: true, areas: [], unset: [[0, 120]], asked: 1, answered: 0 });
+        void looked.then(() => reply(res, { mediaId: "scr", step: 5, done: true, areas: [window], unset: [], asked: 1, answered: 1 }));
+        return true;
+      }
+      return others(req, res);
+    };
+    const c = await connect({ taskId: "task-late" });
+    const crop = (cropLeft: number) => ok(c, "timeline_propose", { ops: [{ op: "updateClip", clipId: "s0", patch: { transform: { cropLeft, cropTop: 0.1, cropRight: 0.3, cropBottom: 0.1 } } }],
+      intent: "requested", description: "Cropped the demo.", reason: "The window is the subject." });
+    try {
+      await ok(c, "timeline_get");
+      const saved = JSON.parse(textOf(await crop(0.1)).split("\n")[0]!);
+      expect(saved.noAreaUnanswered).toEqual([expect.objectContaining({ mediaId: "scr" })]);
+      expect(textOf(await ok(c, "project_get"))).not.toContain("show past the area");
+      answer();
+      const told = await vi.waitFor(async () => {
+        const said = textOf(await ok(c, "project_get"));
+        expect(said).toContain("show past the area viewers may see");
+        return said;
+      });
+      expect(told).toContain("area [30, 10, 70, 90], past it left 20%");
+      // Said once.
+      expect(textOf(await ok(c, "project_get"))).not.toContain("show past the area");
+    } finally { await c.close(); }
   });
 
   it("saves a framing with no area on record as asked, and says so, when the request's model can't see pictures", async () => {

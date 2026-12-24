@@ -9,28 +9,36 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { textEntry, writeZip } from "../zip.js";
 import { type DownloaderBuild, DOWNLOADERS, stopDownloader, VideoDownloader } from "./videoDownloader.js";
 
 // Two stand-ins for yt-dlp: the build the engine shipped with, which a site has stopped answering, and the release after it.
 const OLD = "#!/bin/sh\necho 'ERROR: [youtube] agents: Sign in to confirm you are not a bot' >&2\nexit 1\n";
 const NEW = "#!/bin/sh\necho \"read $1\"\n";
-const sha256 = (body: string) => createHash("sha256").update(body).digest("hex");
+/** A build as its release page has it: a folder in an archive, with the program and what it runs on. */
+const packed = async (program: string, ...others: Array<[name: string, text: string]>) => {
+  const chunks: Buffer[] = [];
+  for await (const chunk of writeZip([textEntry("yt-dlp_test", program), textEntry("_internal/yt-dlp", "not the program"), ...others.map(([name, text]) => textEntry(name, text))])) chunks.push(chunk);
+  return Buffer.concat(chunks);
+};
+const OLD_ZIP = await packed(OLD), NEW_ZIP = await packed(NEW);
+const sha256 = (body: string | Buffer) => createHash("sha256").update(body).digest("hex");
 
 let folder: string;
 let server: Server;
 let base: string;
 let asked: string[];
 let latest: Record<string, unknown>;
-let files: Record<string, string>;
+let files: Record<string, Buffer>;
 let clock: number;
 let logged: string[];
 /** Set, the new build arrives half at first and the rest when the test lets it. */
 let slow: { half: PromiseWithResolvers<void>; rest: PromiseWithResolvers<void> } | undefined;
 
-const pinned = (): DownloaderBuild => ({ version: "2026.10.26", asset: "yt-dlp_test", name: "yt-dlp-2026.10.26", url: `${base}/files/old`, size: OLD.length, sha256: sha256(OLD) });
+const pinned = (): DownloaderBuild => ({ version: "2026.10.26", asset: "yt-dlp_test", name: "yt-dlp-2026.10.26.zip", url: `${base}/files/old`, size: OLD_ZIP.length, sha256: sha256(OLD_ZIP) });
 const release = (version: string, about: Record<string, unknown> = {}) =>
   ({ tag_name: version, assets: [{ name: "yt-dlp_other", size: 4, digest: `sha256:${sha256("else")}`, browser_download_url: `${base}/files/other` },
-    { name: "yt-dlp_test", size: NEW.length, digest: `sha256:${sha256(NEW)}`, browser_download_url: `${base}/files/new`, ...about }] });
+    { name: "yt-dlp_test", size: NEW_ZIP.length, digest: `sha256:${sha256(NEW_ZIP)}`, browser_download_url: `${base}/files/new`, ...about }] });
 const tool = (options: Partial<ConstructorParameters<typeof VideoDownloader>[0]> = {}) =>
   new VideoDownloader({ folder, pinned: pinned(), log: line => logged.push(line), releases: `${base}/latest`, origin: `${base}/files/`, now: () => clock, ...options });
 const failure = (running: Promise<unknown>) => running.then(() => "ran", (error: Error) => error.message);
@@ -39,17 +47,17 @@ const kept = () => readdirSync(folder).sort();
 beforeEach(async () => {
   folder = mkdtempSync(join(tmpdir(), "scarlet-downloader-test-"));
   asked = [], logged = [], clock = 1_000_000, slow = undefined;
-  files = { old: OLD, new: NEW };
+  files = { old: OLD_ZIP, new: NEW_ZIP };
   server = createServer((req, res) => {
     asked.push(req.url!);
     if (req.url === "/latest") return void res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(latest));
     const body = files[req.url!.replace("/files/", "")];
     if (body === undefined) return void res.writeHead(404).end();
-    res.writeHead(200, { "content-length": Buffer.byteLength(body) });
+    res.writeHead(200, { "content-length": body.length });
     if (!slow || req.url !== "/files/new") return void res.end(body);
-    res.write(body.slice(0, 5));
+    res.write(body.subarray(0, 5));
     slow.half.resolve();
-    void slow.rest.promise.then(() => res.end(body.slice(5)));
+    void slow.rest.promise.then(() => res.end(body.subarray(5)));
   });
   await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
   base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
@@ -90,7 +98,37 @@ describe.skipIf(process.platform === "win32")("Scarlet's video downloader", () =
     asked = [];
     const restarted = tool();
     expect((await restarted.run(["again"])).toString()).toBe("read again\n");
-    expect([await restarted.path(new AbortController().signal), asked]).toEqual([join(folder, "yt-dlp-2026.11.20"), []]);
+    expect([await restarted.path(new AbortController().signal), asked]).toEqual([join(folder, "yt-dlp-2026.11.20", "yt-dlp_test"), []]);
+  });
+
+  it("unpacks a build once for calls that begin together, removes the single files of before, and drops a record of one", async () => {
+    const mine = { ...pinned(), url: `${base}/files/new`, size: NEW_ZIP.length, sha256: sha256(NEW_ZIP) };
+    for (const name of ["yt-dlp-2026.09.01", "yt-dlp-2026.10.26", "yt-dlp-2026.10.20.exe"]) writeFileSync(join(folder, name), OLD, { mode: 0o755 });
+    writeFileSync(join(folder, "yt-dlp-newer.json"), JSON.stringify({ ...mine, version: "2026.11.01", asset: "yt-dlp_single", name: "yt-dlp-2026.11.01" }));
+    const using = tool({ pinned: mine });
+    expect((await Promise.all([using.run(["a"]), using.run(["b"])])).map(String)).toEqual(["read a\n", "read b\n"]);
+    expect(asked).toEqual(["/files/new"]);
+    expect(kept()).toEqual(["yt-dlp-2026.10.26", "yt-dlp-newer.json"]);
+    // The next engine finds it unpacked.
+    expect((await tool({ pinned: mine }).run(["c"])).toString()).toBe("read c\n");
+    expect(asked).toEqual(["/files/new"]);
+  });
+
+  it("unpacks a build again when a file it runs on is gone", async () => {
+    const needs = await packed('#!/bin/sh\n[ -f "$(dirname "$0")/_internal/base" ] || { echo "[PYI-12:ERROR] Failed to load Python" >&2; exit 255; }\necho "read $1"\n', ["_internal/base", "x"]);
+    files.old = needs;
+    const using = tool({ pinned: { ...pinned(), size: needs.length, sha256: sha256(needs) } });
+    expect((await using.run(["a"])).toString()).toBe("read a\n");
+    rmSync(join(folder, "yt-dlp-2026.10.26", "_internal"), { recursive: true });
+    expect((await using.run(["b"])).toString()).toBe("read b\n");
+    expect(asked).toEqual(["/files/old", "/files/old"]);
+  });
+
+  it("refuses a build with a file outside its folder", async () => {
+    const bad = await packed(NEW, ["../escape", "x"]);
+    files.old = bad;
+    expect(await failure(tool({ pinned: { ...pinned(), size: bad.length, sha256: sha256(bad) } }).run(["a"]))).toContain("outside its folder");
+    expect([existsSync(join(folder, "..", "escape")), kept().filter(name => !name.endsWith(".zip"))]).toEqual([false, []]);
   });
 
   it("reports the failure as it is when no newer release is out, and asks again only after an hour", async () => {
@@ -146,14 +184,14 @@ describe.skipIf(process.platform === "win32")("Scarlet's video downloader", () =
     }
     expect(asked).not.toContain("/files/new");
     latest = release("2026.11.20");
-    files.new = NEW.replace("read", "REad");
+    files.new = Buffer.from(NEW_ZIP).fill(0, 40, 44);
     expect(await failure(tool().run(["page"]))).toContain("Sign in");
     expect(kept()).toEqual(["yt-dlp-2026.10.26"]);
     expect(logged.at(-1)).toMatch(/^\[tools\] yt-dlp: couldn't move to a newer release: /);
     // An older or malformed "newest" is no reason to move either.
     for (const version of ["2026.09.01", "nightly", "v2026.11.20"]) {
       latest = release(version);
-      files.new = NEW;
+      files.new = NEW_ZIP;
       expect(await failure(tool().run(["page"])), version).toContain("Sign in");
     }
     expect(kept()).toEqual(["yt-dlp-2026.10.26"]);

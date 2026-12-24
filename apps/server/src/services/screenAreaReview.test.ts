@@ -77,6 +77,21 @@ async function answer(attempt?: TaskAttempt) {
   expect(measured.areas[0]?.holds.some(([from, to]) => from <= 3 && to > 3)).toBe(true);
 }
 
+/** The request ends, and what it left is checked. */
+async function finish() {
+  completeTask(app.ctx, app.ctx.repos.tasks.get(task.id)!, { state: "done", summary: "Placed the demo." });
+  await settle();
+}
+
+it("leaves the crop to the run that made it while it is at work, and flags what it leaves once it ends", async () => {
+  const change = placeDemo();
+  await answer();
+  expect(flagged()).toEqual([]);
+  await finish();
+  expect(flagged()).toEqual([change.id]);
+  expect(app.ctx.repos.changes.get(change.id)?.pendingAreaMedia).toBeUndefined();
+});
+
 it("flags only the original edit when the area arrives after the last save, without changing the video", async () => {
   const { ctx } = app;
   const look = createTask(ctx, { projectId, kind: "area_check", agent: task.agent, instruction: "Locate the window",
@@ -111,6 +126,7 @@ it("checks an area that arrived while the edit was still waiting for approval", 
   const applied = approveChange(ctx, localUser(ctx), ctx.repos.changes.get(change.id)!, {});
   expect(applied.change.state).toBe("approved");
   await settle();
+  await finish();
   expect(flagged()).toEqual([change.id]);
 });
 
@@ -127,6 +143,7 @@ it.each(["safe", "corrected"] as const)("leaves a %s crop alone when the answer 
   }
   const before = head();
   await answer();
+  await finish();
   expect(app.ctx.repos.changes.get(original.id)?.pendingAreaMedia).toBeUndefined();
   expect(flagged()).toEqual([]);
   expect(head()).toEqual(before);
@@ -143,6 +160,7 @@ it("keeps the warning on the original framing after moving the clip and renaming
   expect(moved.change.state).toBe("approved");
   screen = { ...ctx.repos.projects.putMedia(projectId, { ...screen, name: "Renamed demo" }, "ready"), projectId };
   await answer();
+  await finish();
   expect(flagged()).toEqual([change.id]);
   expect(flags(change)[0]?.location).toMatchObject({ version: head().version, range: { start: 5, end: 9 } });
 });
@@ -166,6 +184,7 @@ it("rechecks the remaining area if another box is removed during the reading", a
   await editShowAreas(ctx, screen, { set: [{ at: 3, area: [0.25, 0, 0.75, 1] }, { at: 9, area: [0, 0, 1, 1] }] });
   await editShowAreas(ctx, screen, { remove: [9] });
   await settle();
+  await finish();
   expect(flagged()).toEqual([change.id]);
   expect(flags(change)).toHaveLength(1);
 });

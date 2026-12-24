@@ -132,18 +132,28 @@ export function showAreaFindings(before: Timeline | null, after: Timeline, media
 export const NO_AREA_UNCHECKED_NEXT = "Saved as asked. No area is on record for what viewers may see of these stretches (source seconds), " +
   "and none could be looked for, since this request's model doesn't see pictures. What the framing shows there is unchecked.";
 
-/** Said with the stretches a save framed with no area on record and none given within the call (a look asked for carries on). */
+/** Said with the stretches a save framed with no area on record: the look it starts goes on after it. */
 export const NO_AREA_UNANSWERED_NEXT = "Saved as asked. No area was on record for what viewers may see of these stretches (source seconds), " +
-  "and none was given within this call: what the framing shows there is unchecked. A look already asked for carries on; " +
-  "screen_area lists an area once given (or ask and set one). Scarlet rechecks the applied crops when the area arrives.";
+  "so what the framing shows there is unchecked for now. Scarlet is having a frame of each looked at and rechecks these crops when it is done: " +
+  "go on with your work, and a later tool result says so if one shows past its area. screen_area lists an area once given (or set one).";
+
+const outsideRows = (outside: readonly ShownOutside[]) => outside.slice(0, 20).map(o => `${o.from}-${o.to} s (${o.clips} clip${o.clips === 1 ? "" : "s"} from ${o.clipId}, ${o.mediaId} at source ${o.source} s): shows [${o.shows.join(", ")}], area [${o.area.join(", ")}], past it ${Object.entries(o.beyond).map(([side, n]) => `${side} ${n}%`).join(", ")}`).join("\n") +
+  (outside.length > 20 ? `\n…and ${outside.length - 20} more stretches.` : "");
+const KEEP_INSIDE = "Frame each inside its area: timeline_framing keeps a frame inside it when it can. If the area is wrong for that footage, have its frame looked at again with screen_area `ask` at the source second above, or give it with `set` from that frame";
+
+/** Said on a run's next tool result when a look that a save didn't wait for shows a crop of that save goes past its area. */
+export function lateAreaNote(outside: readonly ShownOutside[]): string | undefined {
+  if (!outside.length) return undefined;
+  return "Scarlet has finished looking at footage you framed in an earlier save, where no area was on record yet. These crops, as the video is now, show past the area viewers may see, " +
+    `in percent of the source as [left, top, right, bottom]:\n${outsideRows(outside)}\n${KEEP_INSIDE}.`;
+}
 
 /** The refusal an edit gets when it shows past an area or frames footage with none. Names everything at once. */
 export function showAreaRefusal(found: ShowAreaFindings): string | undefined {
   if (!found.outside.length && !found.noArea.length) return undefined;
   const parts: string[] = ["Not saved."];
   if (found.outside.length) {
-    const rows = found.outside.slice(0, 20).map(o => `${o.from}-${o.to} s (${o.clips} clip${o.clips === 1 ? "" : "s"} from ${o.clipId}, ${o.mediaId} at source ${o.source} s): shows [${o.shows.join(", ")}], area [${o.area.join(", ")}], past it ${Object.entries(o.beyond).map(([side, n]) => `${side} ${n}%`).join(", ")}`);
-    parts.push(`This edit frames footage so it shows past the area of the recording viewers may see (screen_area), in percent of the source as [left, top, right, bottom]:\n${rows.join("\n")}${found.outside.length > 20 ? `\n…and ${found.outside.length - 20} more stretches.` : ""}\nFrame each inside its area: timeline_framing keeps a frame inside it when it can. If the area is wrong for that footage, have its frame looked at again with screen_area \`ask\` at the source second above, or give it with \`set\` from that frame, then save again.`);
+    parts.push(`This edit frames footage so it shows past the area of the recording viewers may see (screen_area), in percent of the source as [left, top, right, bottom]:\n${outsideRows(found.outside)}\n${KEEP_INSIDE}, then save again.`);
   }
   if (found.noArea.length) {
     const rows = found.noArea.slice(0, 20).map(n => `${n.mediaId} source ${n.from}-${n.to} s (plays from ${n.at} s; look at source ${n.look} s)`);

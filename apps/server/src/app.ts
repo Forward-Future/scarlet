@@ -48,6 +48,7 @@ import { scheduleCachePrune } from "./services/storage.js";
 import { scheduleGraphicCompaction } from "./services/graphicStorage.js";
 import { scanAheadOfPasses } from "./services/dialoguePrefetch.js";
 import { readPicturesAhead, wirePicturesAhead } from "./services/pictureAhead.js";
+import { wireAreaReview } from "./services/screenAreaReview.js";
 import { migrateDialogueOperations, settleClosingChecks } from "./services/tasks.js";
 import { taskRoutes } from "./routes/tasks.js";
 import { continueReadyRuns, recoverTasks, wireContinueWhenReady } from "./services/taskRecovery.js";
@@ -110,6 +111,7 @@ export function createApp(options: ServerOptions): ScarletApp {
   wireChangeRenderCompletion(ctx);
   wireHostExportCompletion(ctx);
   wirePicturesAhead(ctx);
+  wireAreaReview(ctx);
   // Before anything is recovered or claimed: an engine that was killed may have had the process id this one was given.
   const inheritedPid = noteEngineStart(ctx);
   const downloads = new ConnectorImports(ctx);

@@ -1,5 +1,5 @@
 import { fullRenderContext } from "@scarlet/shared";
-import { exportCounting, exportJobKey, useExports, videoExports } from "../../lib/exportJobs";
+import { exportCounting, exportJobKey, PICTURE_DONE, useExports, videoExports } from "../../lib/exportJobs";
 import { fileBaseName, pct, remainingTimeLabel } from "../../lib/format";
 import { useProjectStore } from "../../stores/project";
 import { MenuItem } from "../shell/WorkspaceNavigation";
@@ -24,7 +24,16 @@ const NOT_EXPORTED = "Not exported since your last edit";
  * What the project's export is doing when the editor closes the export sheet. `busy` is any export under way, also
  * while its file is being chosen.
  */
-export function useExportStatus(): { status?: string; description?: string; file?: string; running?: boolean; busy?: boolean; progress?: number } {
+export function useExportStatus(): {
+  status?: string;
+  description?: string;
+  file?: string;
+  fileName?: string;
+  running?: boolean;
+  busy?: boolean;
+  progress?: number;
+  phase?: "waiting" | "rendering" | "finishing" | "saving";
+} {
   const projectId = useProjectStore(s => s.current?.id);
   const context = useProjectStore(s => s.current && fullRenderContext(s.current.project));
   const job = useExports(s => projectId ? s.jobs[exportJobKey(projectId)] : undefined);
@@ -35,7 +44,11 @@ export function useExportStatus(): { status?: string; description?: string; file
     const progress = exportCounting(job) ? job.progress : undefined;
     const status = progress === undefined ? "Exporting" : `Exporting ${pct(progress)}`;
     const remaining = progress !== undefined && job.remainingSeconds !== undefined ? remainingTimeLabel(job.remainingSeconds) : "";
-    return { status, description: remaining ? `${status} · ${remaining}` : status, running: true, busy: true, progress };
+    const rounded = Math.round(job.progress * 100);
+    const phase = job.phase === "saving" ? "saving"
+      : job.waiting || rounded <= 0 ? "waiting"
+      : rounded >= PICTURE_DONE ? "finishing" : "rendering";
+    return { status, description: remaining ? `${status} · ${remaining}` : status, fileName: job.file.name, running: true, busy: true, progress, phase };
   }
   const video = videoExports(job).find(file => file.context === context && !file.part);
   return video ? { status: "Exported", file: fileBaseName(video.path) } : {};

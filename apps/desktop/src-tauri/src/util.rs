@@ -324,11 +324,20 @@ fn child_env_with(home: &Path, wait_for_login_path: bool) -> HashMap<String, Str
     for (name, value) in CLI_TELEMETRY_OFF {
         env.insert(name.into(), value.into());
     }
+    // Keep the Antigravity CLI from spawning a silent background update during Scarlet runs and quota checks;
+    // explicit in-app updates drop this flag so `agy update` still runs normally.
+    for (name, value) in CLI_AUTO_UPDATE_OFF {
+        env_remove_ci(&mut env, &[name]);
+        env.insert(name.into(), value.into());
+    }
     env
 }
 
 /// Environment that turns off the agent CLIs' own usage metrics and error reports. See docs/telemetry.md.
 pub const CLI_TELEMETRY_OFF: [(&str, &str); 2] = [("DISABLE_TELEMETRY", "1"), ("DISABLE_ERROR_REPORTING", "1")];
+
+/// Environment that turns off the Antigravity CLI's silent background auto-updater while Scarlet runs it.
+pub const CLI_AUTO_UPDATE_OFF: [(&str, &str); 1] = [("AGY_CLI_DISABLE_AUTO_UPDATE", "1")];
 
 /// An answer worth asking for again when the first try gave none: kept once found, and until then asked for at most
 /// once per `rest`, so a caller never waits on a try another caller just lost.
@@ -997,6 +1006,10 @@ mod tests {
         assert!(!env.contains_key("CLAUDECODE") && !env.contains_key("CLAUDE_CODE_ENTRYPOINT"));
         // The agent CLIs never report usage or errors to their makers from inside Scarlet.
         for (name, value) in CLI_TELEMETRY_OFF {
+            assert_eq!(env.get(name).map(String::as_str), Some(value), "{name}");
+        }
+        // Scarlet's own runs and probes don't kick off Gemini's silent background updater.
+        for (name, value) in CLI_AUTO_UPDATE_OFF {
             assert_eq!(env.get(name).map(String::as_str), Some(value), "{name}");
         }
         // One PATH, under the name the system used, holding what was inherited and the install folders.

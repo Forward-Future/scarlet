@@ -13,13 +13,13 @@ import { Dropdown, MenuItem } from "../../components/shell/WorkspaceNavigation";
 import { InterfaceZoomMenu } from "../../components/shell/InterfaceZoomSettings";
 import { AgentChip } from "../../components/agent/AgentChip";
 import { CachingMenuItem, MediaButton } from "../../components/media/MediaMenuItems";
-import { ExportMenuItem, useExportStatus, useExportWarning } from "../../components/review/ExportMenuItem";
+import { ExportMenuItem, useExportWarning } from "../../components/review/ExportMenuItem";
 import { Icon } from "../../components/ui/primitives";
-import { ProgressLine } from "../../components/ui/ProgressLine";
 import { player } from "../../lib/player";
 import { plural } from "../../lib/format";
 import { useSkillConflict } from "../../stores/skills";
 import { useUiStore } from "../../stores/ui";
+import { BackgroundActivityButton } from "./BackgroundActivityButton";
 import { HeaderNotice } from "./HeaderNotice";
 import { ComputerProblems } from "./ComputerProblems";
 import { ProjectUsageButton } from "./ProjectUsageButton";
@@ -63,9 +63,12 @@ export function SimpleHeader(props: SimpleHeaderProps) {
     <div className="simple-tools">
       <ConnectionTool />
       <ComputerProblems />
+      <BackgroundActivityButton importing={props.importing}
+        onOpenMedia={() => props.setPanel("media")}
+        onOpenExport={() => props.setPanel("export")} />
       <ProjectUsageButton onOpenRequest={props.onOpenUsageRequest} />
       <AgentChip modelScope="project" variant="header" direction="down" threadInput={props.threadInput} />
-      <MediaButton importing={props.importing} importProblem={props.importProblem} onOpen={() => props.setPanel(p => p === "media" ? null : "media")} />
+      <MediaButton importProblem={props.importProblem} onOpen={() => props.setPanel(p => p === "media" ? null : "media")} />
       <MoreMenu {...props} />
     </div>
   </header>;
@@ -86,11 +89,10 @@ function MenuShortcut({ label }: { label: string }) {
 }
 
 /**
- * Isolated so ticking export progress only re-renders the ⋯ button (and menu rows when open), never the chat, Media
- * button, or video player.
+ * Keeps the More button isolated from unrelated workspace updates; active export progress lives in
+ * BackgroundActivityButton while ⋯ carries warnings and opens the Export row.
  */
 function MoreMenu({ projectName, menuSays, toLearn, transcript, escClosesTranscript, setTranscript, setPanel, openLearnings, exportReady }: SimpleHeaderProps) {
-  const exportStatus = useExportStatus();
   const exportWarning = useExportWarning();
 
   const skillConflict = useSkillConflict();
@@ -100,20 +102,16 @@ function MoreMenu({ projectName, menuSays, toLearn, transcript, escClosesTranscr
   const updateWarning = updates.tone === "warn" ? updates.error : undefined;
   const warnings = [menuSays, exportWarning, skillConflict, updateWarning].filter(Boolean) as string[];
   const needsYou = warnings.length > 0;
-  const activity = [exportStatus.running ? exportStatus.description ?? exportStatus.status : undefined].filter(Boolean) as string[];
-  const summary = [...warnings, ...activity].join(". ") || undefined;
-  const showLine = exportStatus.running;
+  const summary = warnings.join(". ") || undefined;
   const computer = activeDevice && cachedComputer(activeDevice);
   const connected = useUiStore(s => s.wsStatus === "open");
-  const lineProgress = exportStatus.progress;
   const transcriptShortcut = escClosesTranscript ? shortKeyLabel("Escape") : undefined;
   const settingsShortcut = shortKeyLabel(OPEN_SETTINGS_BINDING);
   const reportShortcut = isDesktop() ? shortKeyLabel(REPORT_PROBLEM_BINDING) : undefined;
 
   const menu = <Dropdown label="More" align="right" width={240} description={summary}
     button={<span className={`btn-icon simple-more${needsYou ? " needs-you" : ""}`} title={summary || "More"}>
-      <Icon name="more" />
-      {showLine && <ProgressLine progress={lineProgress} />}
+      <Icon name="more" size={16} />
     </span>}>
     {close => <>
       {projectName && <>

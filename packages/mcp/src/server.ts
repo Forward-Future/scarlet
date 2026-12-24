@@ -480,6 +480,8 @@ export function createScarletMcpServer(workspace: ScarletClient, ctx: ScarletMcp
     }
 
     const stoppedCalls = createStoppedCalls({ client, projectId, session });
+    /** What the looks an earlier save didn't wait for found, once. Set with the save pipeline below. */
+    let lateAreaLine = (): string | undefined => undefined;
 
     // The calls of each tool under way. A harness can send several calls at once, as a save and the next read.
     const running = new Map<McpToolName, Set<Promise<unknown>>>();
@@ -541,6 +543,8 @@ export function createScarletMcpServer(workspace: ScarletClient, ctx: ScarletMcp
           if (full) result = { ...result, content: [...result.content, { type: "text", text: full }] };
           const kept = await keeps;
           if (kept) result = { ...result, content: [...result.content, { type: "text", text: kept }] };
+          const cropped = lateAreaLine();
+          if (cropped) result = { ...result, content: [...result.content, { type: "text", text: cropped }] };
           if (unread) {
             const all = await unread;
             // Read on purpose, a guide needs no pointing to. A refused call has its own problem to say.
@@ -585,6 +589,7 @@ export function createScarletMcpServer(workspace: ScarletClient, ctx: ScarletMcp
       caps, session, errors, waitLeft, postEvent, sourceFrame: inspection.sourceFrame,
       getPerception: () => perception, explained: createExplained(),
     });
+    lateAreaLine = proposePipeline.lateAreaLine;
 
     // One reading of the presenter's place and of the saved shots, for every use in this run.
     const shots = createShots({ client, projectId, taskId: ctx.taskId, author: ctx.author, waitLeft, recordingAreas: proposePipeline.recordingAreas, unavailableOnce: errors.unavailableOnce });
