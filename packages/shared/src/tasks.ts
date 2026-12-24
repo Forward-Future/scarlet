@@ -450,6 +450,10 @@ export const Task = z.object({
   steers: z.array(z.object({ taskId: Id, text: z.string(), at: z.string().datetime() })).optional(),
   /** The CLI session that asked the pending question; the host resumes it with the answer. */
   session: z.object({ agent: AgentId, id: z.string().min(1) }).optional(),
+  /** The host whose local files hold `session`; while online and idle, it gets first refusal when resuming. */
+  sessionHostId: z.string().min(1).optional(),
+  /** While before this timestamp, other hosts hold off claiming a queued task so `sessionHostId` can reclaim its session. */
+  sessionHoldUntil: z.string().datetime().optional(),
   /**
    * This attempt's CLI session carries on in the attempt that resumes it (`retryTaskId`), as after a quit or a pause of
    * the project's editing. The host keeps the session's files when the run ends; a run the editor stopped has none.

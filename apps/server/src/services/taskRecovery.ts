@@ -19,7 +19,9 @@ import { recoveryInstruction, savedChanges } from "./taskRecap.js";
 import { claimInputs } from "./taskQueue.js";
 import { latestAttempt } from "./changes/common.js";
 import { assertSelectedModelsAvailable, hostsWithOnline } from "./modelValidation.js";
-import { appendTaskEvent, cancelTask, completeTask, createTask, dropOrphanedChecks, dropHandOffs, dropWaitingLooks, FINISHED_TASK, hasTranscript, moveHandOffs, PROJECT_EDIT_KINDS, recordWorkThrough, returnRulesLeftWithQuestions, saveTask, settleHandOffs } from "./tasks.js";
+import { appendTaskEvent, cancelTask, completeTask, createTask, dropOrphanedChecks, dropHandOffs, dropWaitingLooks, FINISHED_TASK, hasTranscript, holdForSessionHost, moveHandOffs, PROJECT_EDIT_KINDS, recordWorkThrough, returnRulesLeftWithQuestions, saveTask, scheduleTaskWakeup, SESSION_HOST_HOLD_MS, settleHandOffs } from "./tasks.js";
+
+export { scheduleTaskWakeup };
 
 /** A run that keeps losing its worker stops carrying on by itself after this many attempts, and waits for the editor. */
 const LOST_WORKER_ATTEMPTS = 3;
@@ -29,46 +31,22 @@ const LOST_WORKER_ATTEMPTS = 3;
  */
 const READY_RESUME_ATTEMPTS = 3;
 const readyResumeFailures = new WeakMap<Ctx, Map<string, number>>();
-const wakeupTimers = new WeakMap<Ctx, Map<string, { at: number; timer: ReturnType<typeof setTimeout> }>>();
-
-/** Wake waiting claim polls right when a queued task's `retryAfter` or `rewordingUntil` window expires. */
-export function scheduleTaskWakeup(ctx: Ctx, taskId: string, projectId: string, untilIso: string): void {
-  if (ctx.shutdown.aborted) return;
-  const at = Date.parse(untilIso);
-  if (!Number.isFinite(at)) return;
-  const delay = at - Date.now();
-  if (delay <= 0) return;
-  let map = wakeupTimers.get(ctx);
-  if (!map) {
-    map = new Map();
-    wakeupTimers.set(ctx, map);
-    ctx.shutdown.addEventListener("abort", () => {
-      for (const entry of map!.values()) clearTimeout(entry.timer);
-      map!.clear();
-    }, { once: true });
-  }
-  const existing = map.get(taskId);
-  if (existing && existing.at === at) return;
-  if (existing) clearTimeout(existing.timer);
-  const timer = setTimeout(() => {
-    map!.delete(taskId);
-    if (!ctx.shutdown.aborted) ctx.bus.taskQueued({ taskId, projectId });
-  }, Math.min(delay + 25, 2_147_483_647));
-  timer.unref();
-  map.set(taskId, { at, timer });
-}
 
 function schedulePendingTaskWakeups(ctx: Ctx): void {
   const current = now();
   const delayed = ctx.db.prepare(`SELECT id, project_id,
       json_extract(json, '$.retryAfter') AS retryAfter,
-      json_extract(json, '$.rewordingUntil') AS rewordingUntil
+      json_extract(json, '$.rewordingUntil') AS rewordingUntil,
+      json_extract(json, '$.sessionHoldUntil') AS sessionHoldUntil
     FROM tasks
     WHERE state = 'queued'
-      AND (json_extract(json, '$.retryAfter') > ? OR json_extract(json, '$.rewordingUntil') > ?)`)
-    .all(current, current) as Array<{ id: string; project_id: string; retryAfter: string | null; rewordingUntil: string | null }>;
+      AND (json_extract(json, '$.retryAfter') > ? OR json_extract(json, '$.rewordingUntil') > ? OR json_extract(json, '$.sessionHoldUntil') > ?)`)
+    .all(current, current, current) as Array<{ id: string; project_id: string; retryAfter: string | null; rewordingUntil: string | null; sessionHoldUntil: string | null }>;
   for (const row of delayed) {
-    const target = [row.retryAfter, row.rewordingUntil].filter((v): v is string => !!v && v > current).sort().at(-1);
+    // Wake at the retry/rewording gate first so the session owner can reclaim immediately; if another host is held past it, claimNext schedules sessionHoldUntil.
+    const gate = [row.retryAfter, row.rewordingUntil].filter((v): v is string => !!v && v > current).sort().at(-1);
+    const hold = row.sessionHoldUntil && row.sessionHoldUntil > current ? row.sessionHoldUntil : undefined;
+    const target = gate ?? hold;
     if (target) scheduleTaskWakeup(ctx, row.id, row.project_id, target);
   }
 }
@@ -200,7 +178,7 @@ function reconcileTask(ctx: Ctx, task: Task, unstarted: boolean, quit: boolean, 
 /** The CLI session a run's closing report names, for an attempt whose report of its start never arrived. */
 function keepSession(ctx: Ctx, task: Task, sessionId?: string): Task {
   return sessionId && !task.session && harnessResumes(task.agent)
-    ? saveTask(ctx, { ...task, session: { agent: task.agent, id: sessionId } }) : task;
+    ? saveTask(ctx, { ...task, session: { agent: task.agent, id: sessionId }, sessionHostId: task.hostId ?? task.sessionHostId ?? undefined }) : task;
 }
 
 /**
@@ -235,10 +213,12 @@ export function finishRun(ctx: Ctx, task: Task, body: CompleteTaskRequest): Task
         }
         dropWaitingLooks(ctx, settled, { keepHandOffs: true });
         // The same conversation would be refused again: the next attempt starts its own, from what this one saved.
-        const next = resumeTask(ctx, saveTask(ctx, { ...settled, ...(afresh ? { session: undefined } : !stalled && { connectionLost: true }), error: body.error }), {});
+        const next = resumeTask(ctx, saveTask(ctx, { ...settled, ...(afresh ? { session: undefined, sessionHostId: undefined, sessionHoldUntil: undefined } : !stalled && { connectionLost: true }), error: body.error }), {});
         moveHandOffs(ctx, settled, next);
-        const retryAfter = new Date(Date.now() + wait).toISOString();
-        saveTask(ctx, { ...next, retryAfter, reconnects: drops + 1 });
+        const retryAt = Date.now() + wait;
+        const retryAfter = new Date(retryAt).toISOString();
+        const sessionHoldUntil = next.session && next.sessionHostId ? new Date(retryAt + SESSION_HOST_HOLD_MS).toISOString() : undefined;
+        saveTask(ctx, { ...next, retryAfter, sessionHoldUntil, reconnects: drops + 1 });
         ctx.db.afterCommit(() => scheduleTaskWakeup(ctx, next.id, next.projectId, retryAfter));
         ctx.log(`[task] ${task.id} ${full ? "filled its conversation with sound and video" : afresh ? "was refused partway by its model's provider" : stalled ? "stalled" : "lost its connection"}; trying again as ${next.id} in ${wait / 1000} s (${drops + 1} of ${CONNECTION_RETRY_MS.length})`);
         // As saved with the next attempt: the host keeps the CLI session it carries on in.
@@ -318,7 +298,9 @@ export function resumeProjectEditing(ctx: Ctx, projectId: string, requested: Run
         const choice = continuationChoice(task, requested);
         const switched = choice.agent && (choice.agent !== task.agent || choice.model !== task.model);
         const tuned = choice.agent && (switched || choice.effort !== task.effort || choice.fast !== task.fast || choice.serviceTier !== task.serviceTier);
-        if (!tuned && !task.heldAfterFailures) return task;
+        const sessionHoldUntil = !switched && previous.editingPaused && task.resumesAfterProjectStop && !task.startedAt
+          ? holdForSessionHost(task) : undefined;
+        if (!tuned && !task.heldAfterFailures && !sessionHoldUntil) return task;
         // A check queued before a failure hold still names the old model. Resume can choose a new one.
         if (switched && task.heldAfterFailures) {
           for (const check of ctx.repos.tasks.select("project_id = ? AND kind = 'layer_check' AND state = 'queued' AND json_extract(json, '$.context.checksTaskId') = ?", [projectId, task.id])) cancelTask(ctx, check);
@@ -328,8 +310,9 @@ export function resumeProjectEditing(ctx: Ctx, projectId: string, requested: Run
           heldAfterFailures: undefined,
           ...runChoiceOverride(choice),
           ...(choice.agent && { context: { ...task.context, projectChoiceAtDispatch: undefined } }),
-          ...(switched && { session: undefined, sessionWorkspaceId: undefined }),
+          ...(switched ? { session: undefined, sessionWorkspaceId: undefined, sessionHostId: undefined, sessionHoldUntil: undefined } : sessionHoldUntil ? { sessionHoldUntil } : {}),
         });
+        if (sessionHoldUntil) ctx.db.afterCommit(() => scheduleTaskWakeup(ctx, updated.id, updated.projectId, sessionHoldUntil));
         if (switched && task.resumeRootId) {
           // The prior attempt's CLI session belonged to the old model and won't be resumed.
           const prior = ctx.repos.tasks.select("project_id = ? AND json_extract(json, '$.retryTaskId') = ?", [projectId, task.id])[0];
@@ -345,10 +328,11 @@ export function resumeProjectEditing(ctx: Ctx, projectId: string, requested: Run
 
 function settleTask(ctx: Ctx, task: Task, unstarted: boolean, quit: boolean, lastSeen?: string | null): Task {
   const finishedAt = now();
+  const sessionHostId = task.session ? (task.sessionHostId ?? task.hostId ?? undefined) : undefined;
   const finish = (saved: Partial<Task>) => {
     // A run cut short while Scarlet stayed open lost its worker. It's marked before it's reported, so it's reported as a crash.
     const lostWorker = !quit && saved.state === "failed" && saved.interrupted;
-    const finished = saveTask(ctx, { ...task, hostId: null, finishedAt, ...saved, ...(lostWorker && { lostWorker: true }) });
+    const finished = saveTask(ctx, { ...task, hostId: null, sessionHostId, sessionHoldUntil: undefined, finishedAt, ...saved, ...(lostWorker && { lostWorker: true }) });
     recordTaskFinished(ctx, finished);
     return finished;
   };
@@ -381,11 +365,14 @@ function settleTask(ctx: Ctx, task: Task, unstarted: boolean, quit: boolean, las
   if (task.resultSkillId) return finish({ state: "done", changeIds, workedMs, summary: "The skill was saved before the interruption." });
   if (task.resultStyleGuideId) return finish({ state: "done", changeIds, workedMs, summary: "The style was updated before the interruption." });
   if (lastEvent?.type === "question") return saveTask(ctx, { ...recordWorkThrough(task, lastEvent.at),
-    changeIds, state: "waiting_for_user", question: lastEvent.text, questionAt: lastEvent.at, questionChoices: lastEvent.choices ? questionChoicesOf({ choices: JSON.parse(lastEvent.choices) }) : undefined, hostId: null });
+    changeIds, state: "waiting_for_user", question: lastEvent.text, questionAt: lastEvent.at, questionChoices: lastEvent.choices ? questionChoicesOf({ choices: JSON.parse(lastEvent.choices) }) : undefined, hostId: null, sessionHostId, sessionHoldUntil: undefined });
   // Preserve the answer and task workspace of requests stranded by the old host protocol.
   const pendingAnswer = task.state === "running" && lastEvent?.type === "answer" && lastEvent.at >= (task.startedAt ?? "");
   if ((unstarted && !changeIds.length) || pendingAnswer) {
-    return saveTask(ctx, { ...task, workedMs: pendingAnswer ? task.workedMs : workedMs, changeIds, state: "queued", hostId: null, question: null, questionAt: undefined, questionChoices: undefined });
+    const sessionHoldUntil = pendingAnswer ? holdForSessionHost({ session: task.session, sessionHostId }) : undefined;
+    const queued = saveTask(ctx, { ...task, workedMs: pendingAnswer ? task.workedMs : workedMs, changeIds, state: "queued", hostId: null, sessionHostId, sessionHoldUntil, question: null, questionAt: undefined, questionChoices: undefined });
+    if (sessionHoldUntil) ctx.db.afterCommit(() => scheduleTaskWakeup(ctx, queued.id, queued.projectId, sessionHoldUntil));
+    return queued;
   }
   return finish({ state: "failed", interrupted: true, changeIds, workedMs, error: changeIds.length
     ? "The agent was interrupted after saving changes." : "The editing request was interrupted before a result was saved." });
@@ -676,11 +663,16 @@ function resumeTask(ctx: Ctx, task: Task, opts: { choice?: RunChoice; afterProje
   else saveTask(ctx, prior);
   ctx.log(`[task] ${id} ${action === "resume" ? "resumed" : "retried"} as ${retry.id}${carriesOn ? " in its CLI session" : ""}`);
   if (carriesOn) {
+    const sessionHostId = task.sessionHostId ?? task.hostId ?? undefined;
+    const sessionHoldUntil = holdForSessionHost({ session: task.session, sessionHostId });
     const resumed = saveTask(ctx, {
       ...retry,
       session: task.session,
+      sessionHostId,
+      sessionHoldUntil,
       ...(task.sessionWorkspaceId && { sessionWorkspaceId: task.sessionWorkspaceId }),
     });
+    if (sessionHoldUntil) ctx.db.afterCommit(() => scheduleTaskWakeup(ctx, resumed.id, resumed.projectId, sessionHoldUntil));
     // The session still holds the plan it was working to, and reports it again only when a step changes. Until then
     // the plan stands as it was left, so the editor sees it where it stopped (2026-11-09: a plan of four steps was
     // gone after a restart while the run carried on).

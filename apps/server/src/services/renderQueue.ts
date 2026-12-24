@@ -48,7 +48,7 @@ import {
 import { releaseIdleHelpers, scarletMemory } from "./scarletMemory.js";
 import { prepareSourceProxies, sourcePreviewMemoryChanged, wantSourceProxy } from "./sourcePreviews.js";
 import { previewPictures } from "./previewPictures.js";
-import { CRITICAL_DISK_BYTES, isLibraryDiskCritical, libraryDisk, libraryDiskSync, relieveDiskSpaceIfLow, trimForLowDisk } from "./storage.js";
+import { CRITICAL_DISK_BYTES, isLibraryDiskCritical, libraryDisk, libraryDiskSync, relieveDiskSpaceIfLow, scheduleFullPreviewTrim, trimForLowDisk } from "./storage.js";
 import { activeProjectUpload } from "./youtubePublish.js";
 
 type MediaHold = "memory" | "disk";
@@ -1626,6 +1626,7 @@ export class RenderQueue {
       const fallback = captionFallback ? { key: render.key + "-fallback", previewContentKey: render.previewContentKey && render.previewContentKey + "-fallback" } : {};
       this.finish(id, { state: "done", progress: 1, path: file, durationSeconds: duration, finishedAt: now(), ...fallback });
       unpublished = undefined;
+      if (isFullPreview(render) && !render.export) scheduleFullPreviewTrim(this.ctx, render.projectId);
       if (encoding && isVideoExport(render)) {
         let mode: string;
         if (encoding.encoder === "copy") mode = "copied original video";

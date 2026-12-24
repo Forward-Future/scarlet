@@ -202,18 +202,19 @@ function validResultChars(value: unknown): value is number {
  * models that don't. `agy` (`agent: "gemini"`) offers Claude and GPT models alongside Gemini; only Gemini models hear
  * WAV files opened there (2026-11-23: `agy` + `claude-opus-5-5` received `source_audio` WAVs it couldn't hear).
  */
-const AUDIO_FILE_MODELS: Record<string, RegExp> = { gemini: /(?:^|\/)gemini\b/i };
+const AUDIO_FILE_MODELS: Record<string, RegExp> = { gemini: /(?:^|\/)(?:gemini|agy-cobalt)\b/i };
 
 /**
  * Models that watch a video file opened through their harness's file viewer, picture and sound together. Checked
  * through `agy acp` on 2026-11-29: Gemini 4 Neon, Carbon and Argon and Gemini Pro Orchestrator (and its Neon) said the
  * spoken sentence and the on-screen word of a test clip; Claude Opus 5.5 there was refused the file ("video/mp4 is not
  * supported by the current model"); Gemini 3.8 Flash and Gemini 4 Hydrogen got the frames without the sound and read
- * the spoken sentence as text on screen, which it never was, so they aren't counted.
+ * the spoken sentence as text on screen, which it never was, so they aren't counted. Checked on 2026-12-24: Gemini
+ * Cobalt (`agy-cobalt-medium`) passed both the spoken-sentence audio check and the spoken + on-screen MP4 check.
  */
 const VIDEO_FILE_MODELS: Record<string, RegExp> = {
   // The same models at another thinking effort (`gemini-4-neon-medium`, as `pnpm hear` runs it) watch the same way.
-  gemini: /^(?:models\/)?gemini-(?:4-(?:neon|carbon|argon)|pro-orchestrator(?:-neon)?)(?:-(?:minimal|low|medium|high|xhigh|max))?$/i,
+  gemini: /^(?:models\/)?(?:gemini-(?:4-(?:neon|carbon|argon)|pro-orchestrator(?:-neon)?)|agy-cobalt)(?:-(?:minimal|low|medium|high|xhigh|max))?$/i,
 };
 
 /** Deliver reported audio inline unless the client uses files for sound. */

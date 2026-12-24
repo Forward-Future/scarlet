@@ -10,7 +10,7 @@ import { linkedDevices } from "../devices/links.js";
 import { fromLinkedComputer } from "../devices/origin.js";
 import { badRequest, conflict } from "../errors.js";
 import { waitFor } from "../events.js";
-import { appendTaskEvent, cancelTask, createTask, FINISHED_TASK, holdForRewording, PROJECT_EDIT_KINDS, rewordTask, saveTask, startBeforeCalls } from "../services/tasks.js";
+import { appendTaskEvent, cancelTask, createTask, FINISHED_TASK, holdForRewording, holdForSessionHost, PROJECT_EDIT_KINDS, rewordTask, saveTask, scheduleTaskWakeup, startBeforeCalls } from "../services/tasks.js";
 import { projectSpotMapper } from "../services/taskQueue.js";
 import { resolveBranchHeader } from "../services/branches.js";
 import { now } from "../db.js";
@@ -358,6 +358,8 @@ export function taskRoutes(ctx: Ctx) {
       if (switched || attached?.length || body.skillIds?.some(id => !task.context.skillIds?.includes(id))
         || body.styleGuideIds?.some(id => !task.context.styleGuideIds?.includes(id))) {
         prepared.session = undefined;
+        prepared.sessionHostId = undefined;
+        prepared.sessionHoldUntil = undefined;
         prepared.sessionWorkspaceId = undefined;
         prepared.sessionRevokedFor = task.startedAt;
       }
@@ -409,7 +411,11 @@ export function taskRoutes(ctx: Ctx) {
       // Only the host knows the CLI session that asked; the MCP server's copy leaves it alone.
       // An answer may already have re-queued this claim, and may have switched models: that attempt's session is not kept.
       if (sessionId !== undefined && (waiting || task.state === "queued") && (!startedAt || task.sessionRevokedFor !== startedAt) && task.session?.id !== (sessionId ?? undefined)) {
-        saveTask(ctx, { ...task, session: sessionId ? { agent: task.agent, id: sessionId } : undefined });
+        const sessionHostId = sessionId ? (task.hostId ?? task.sessionHostId ?? undefined) : undefined;
+        const session = sessionId ? { agent: task.agent, id: sessionId } : undefined;
+        const sessionHoldUntil = task.state === "queued" && session ? holdForSessionHost({ session, sessionHostId }) : undefined;
+        saveTask(ctx, { ...task, session, sessionHostId, sessionHoldUntil });
+        if (sessionHoldUntil) ctx.db.afterCommit(() => scheduleTaskWakeup(ctx, task.id, task.projectId, sessionHoldUntil));
       }
       return waiting;
     }, "immediate")();
