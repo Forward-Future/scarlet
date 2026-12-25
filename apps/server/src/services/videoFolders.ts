@@ -49,6 +49,7 @@ export interface AllowedVideoFolderRoot {
 
 const registries = new WeakMap<Ctx, Map<string, FolderVideoRecord>>();
 const metaTablesReady = new WeakSet<Ctx>();
+const metaTableExists = new WeakSet<Ctx>();
 
 function registryFor(ctx: Ctx): Map<string, FolderVideoRecord> {
   let map = registries.get(ctx);
@@ -57,7 +58,12 @@ function registryFor(ctx: Ctx): Map<string, FolderVideoRecord> {
 }
 
 export function hasFolderMetaTable(ctx: Ctx): boolean {
-  return Boolean(ctx.db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'folder_video_meta'").get());
+  if (metaTablesReady.has(ctx) || metaTableExists.has(ctx)) return true;
+  const exists = Boolean(ctx.db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'folder_video_meta'").get());
+  // Only cache presence so a table created later on the same context is still seen, and keep
+  // `metaTablesReady` separate so `ensureMetaTable` still runs legacy column migrations.
+  if (exists) metaTableExists.add(ctx);
+  return exists;
 }
 
 function ensureMetaTable(ctx: Ctx) {
