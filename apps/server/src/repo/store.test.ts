@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { Change, createProject, isSettled } from "@scarlet/timeline";
+import { Skill } from "@scarlet/shared";
 import { openDb, type Db } from "../db.js";
 import { createRepos, type Repos } from "./index.js";
 
@@ -113,6 +114,22 @@ it("leaves old cut readings and pending spot checks in the decoded history on ev
   expect(history()).toContain(JSON.stringify(saved));
   db.prepare("UPDATE changes SET json = json_remove(json, '$.author') WHERE id = ?").run(saved.id);
   expect(history).toThrow("Saved changes record is invalid");
+});
+
+// 2026-12-25: one skill with an empty `bundledName` kept a Windows library from opening any of its skills.
+it("reads a saved skill whose optional details are empty, and leaves them out when it's saved again", () => {
+  const skill = Skill.parse({ id: "skl_1", name: "my-style", description: "", content: "# My style", scope: "team" });
+  repos.skills.put(skill);
+  repos.skills.put({ ...skill, id: "skl_2", name: "other" });
+  db.prepare("UPDATE skills SET json = json_set(json, '$.bundledName', NULL, '$.source', NULL, '$.favorite', NULL, '$.conflicts', NULL) WHERE id = ?").run(skill.id);
+  expect(repos.skills.get(skill.id)).toEqual(skill);
+  expect(repos.skills.select().map(s => s.name).sort()).toEqual(["my-style", "other"]);
+
+  repos.skills.put(repos.skills.get(skill.id)!);
+  expect(db.prepare("SELECT json_type(json, '$.bundledName') AS type FROM skills WHERE id = ?").get(skill.id)).toEqual({ type: null });
+  // Anything a skill can't do without still says what is wrong.
+  db.prepare("UPDATE skills SET json = json_set(json, '$.content', NULL) WHERE id = ?").run(skill.id);
+  expect(() => repos.skills.get(skill.id)).toThrow("Saved skills record is invalid at content");
 });
 
 it("bounds reusable edit text and never exposes a mutable cached record", () => {
