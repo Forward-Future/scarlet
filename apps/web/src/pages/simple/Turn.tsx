@@ -401,7 +401,11 @@ export const Turn = memo(function Turn({ projectId, history, thread, threadOrder
   // the request that asked for it, still checking its joins, stays under that row rather than in a block of its own.
   const everyEdit = useMemo(() => rejected.length ? [...listed, ...rejected] : listed, [listed, rejected]);
   // Fallback saved edit list so revision bubbles still name their target edit before threadEdits resolves or after removal.
-  const savedEdits = useMemo(() => threadEditList(thread, media, projectChanges), [thread, media, projectChanges]);
+  // Worked out only for a bubble that needs it: it compares the request with every change in the project.
+  const savedEdits = useMemo(() => {
+    let list: ReturnType<typeof threadEditList> | undefined;
+    return () => list ??= threadEditList(thread, media, projectChanges);
+  }, [thread, media, projectChanges]);
   // The one cut or edit each request was about.
   const targets = new Map(runs.map(run => [run.root, run !== owner ? requestTarget(aimOf(run), finalOf(run), thread.changes, everyEdit, thread.tasks) : undefined] as const));
   // Card-triggered button clicks (Add on a to-do, Reject on an edit card) carry no typed words of the editor's.
@@ -542,7 +546,7 @@ export const Turn = memo(function Turn({ projectId, history, thread, threadOrder
       : undefined;
     const aimed = target?.edit;
     const savedEdit = isRevision && !aimed && aimTask.context.changeId && aimTask.context.editIndex !== undefined
-      ? savedEdits.find(e => matchesEdit(e, { changeId: aimTask.context.changeId!, spot: aimTask.context.editIndex! }))
+      ? savedEdits().find(e => matchesEdit(e, { changeId: aimTask.context.changeId!, spot: aimTask.context.editIndex! }))
       : undefined;
     // The same edit can be open from the list on the request that made it. Then this card isn't the one that's open.
     const showingIt = aimed ? actions.showingFrom === run.root && !!actions.showing && matchesEdit(actions.showing, aimed)

@@ -45,13 +45,27 @@ export function handedOffModel(
   return handedTo ? taskModelName(hosts, handedTo) : undefined;
 }
 
+type WorkingTask = Pick<Task, "id" | "agent" | "model">;
+let read: readonly Task[] | undefined;
+let working: readonly WorkingTask[] = [];
+
+/** The requests at work and their models: the same list until one of those changes, whatever else in the task list does. */
+function workingTasks(tasks: readonly Task[] | undefined) {
+  if (tasks === read) return working;
+  read = tasks;
+  const next = (tasks ?? []).filter(t => isWorkingTask(t.state));
+  if (next.length !== working.length || next.some((t, i) => t.id !== working[i]!.id || t.agent !== working[i]!.agent || t.model !== working[i]!.model)) working = next;
+  return working;
+}
+
 /** `workingModel`, read from the open project and the models signed in. */
 export function useWorkingModel() {
-  const tasks = useProjectStore(s => s.current?.tasks);
+  // Every request in the chat reads this, and a transcription's progress replaces the task list several times a second.
+  const tasks = useProjectStore(s => workingTasks(s.current?.tasks));
   const handOffs = useProjectStore(s => s.current?.handOffs);
   const hosts = useHostsStore(s => s.hosts);
   return useCallback((request: Pick<Task, "id" | "state"> | undefined) =>
-    workingModel(request, tasks ?? [], handOffs ?? [], hosts), [tasks, handOffs, hosts]);
+    workingModel(request, tasks, handOffs ?? [], hosts), [tasks, handOffs, hosts]);
 }
 
 /** `handedOffModel`, read from the open project and the models signed in. */

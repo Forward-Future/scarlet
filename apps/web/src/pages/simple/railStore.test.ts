@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { REVISED_CHECK, type ThreadEdit } from "@scarlet/shared";
-import { LINGER_FADE_MS, LINGER_MS } from "../../lib/reviewTabs";
+import { LINGER_FADE_MS, LINGER_MS, ReviewLinger } from "../../lib/reviewTabs";
 import { ARRIVE_MS, mergeReviewChecks, RailStore, type RailRow } from "./railStore";
 
 function makeEdit(changeId: string, spot: number, label: string, start: number, end: number, extra: Partial<Omit<ThreadEdit, "at">> = {}): Omit<ThreadEdit, "at"> {
@@ -431,6 +431,74 @@ describe("RailStore", () => {
       expect(store.view().display.sections.you).toHaveLength(0);
       expect(store.view().display.sections.low).toHaveLength(0);
       expect(store.view().display.done).toBe(3);
+      store.dispose();
+    });
+  });
+
+  describe("many requests reporting in one draw", () => {
+    afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); });
+
+    const PLACES = ["you", "optional", "working", "done"] as const;
+    const report = (store: RailStore, thread: number, place: (row: number) => RailRow["place"], was = false) => store.report(`t${thread}`, {
+      threadOrder: thread, listLoaded: true,
+      rows: [0, 1, 2].map(i => makeRow({
+        // The third row is over the same moment in every pair of requests, so theirs can be one combined row.
+        key: `c${thread}/${i}${was ? "b" : ""}`, was: was ? [`c${thread}/${i}`] : undefined, threadId: `t${thread}`, threadOrder: thread,
+        at: i === 2 ? Math.floor(thread / 2) * 100 + 90 : thread * 100 + i * 10, label: i === 2 ? "Shared title" : `Title ${thread}.${i}`,
+        editKind: "graphic", place: place(i),
+      })),
+    });
+    const column = (store: RailStore) => {
+      const { need, optional, working, done, display } = store.view();
+      return { counts: [need, optional, working, done, display.working, display.done],
+        rows: PLACES.map(p => display.sections[p === "optional" ? "low" : p].map(r => [r.key, r.label, r.place, !!r.lingering, !!r.leaving, !!r.arriving])) };
+    };
+
+    it("brings the holds up to date once, not once for each request", () => {
+      const track = vi.spyOn(ReviewLinger.prototype, "track");
+      const store = new RailStore();
+      for (let t = 0; t < 40; t++) report(store, t, () => "you");
+      store.view();
+      expect(track).toHaveBeenCalledTimes(1);
+      for (let t = 0; t < 40; t++) report(store, t, i => i ? "you" : "done");
+      expect(store.view().display.sections.you.filter(r => r.lingering)).toHaveLength(40);
+      expect(track).toHaveBeenCalledTimes(2);
+      store.view();
+      expect(track).toHaveBeenCalledTimes(2);
+      store.dispose();
+    });
+
+    it("shows what it would if it were read after every report", () => {
+      vi.useFakeTimers();
+      let seed = 7;
+      const random = (n: number) => (seed = (seed * 48271) % 2147483647) % n;
+      for (let project = 0; project < 40; project++) {
+        const eager = new RailStore(), once = new RailStore();
+        for (let draw = 0; draw < 12; draw++) {
+          for (let n = 1 + random(8); n; n--) {
+            const thread = random(6), leaves = random(10) === 0, was = random(5) === 0;
+            const places = [0, 1, 2].map(() => PLACES[random(4)]!);
+            for (const store of [eager, once]) {
+              if (leaves) store.report(`t${thread}`);
+              else report(store, thread, i => places[i]!, was);
+            }
+            eager.view();
+          }
+          expect(column(once)).toEqual(column(eager));
+          vi.advanceTimersByTime([0, 200, LINGER_FADE_MS, LINGER_MS][random(4)]!);
+          expect(column(once)).toEqual(column(eager));
+        }
+        eager.dispose();
+        once.dispose();
+      }
+    });
+
+    it("holds nothing over from before a switch of version", () => {
+      const store = new RailStore();
+      report(store, 0, () => "you");
+      store.resetLinger();
+      report(store, 0, () => "done");
+      expect(store.view().display.sections.you).toHaveLength(0);
       store.dispose();
     });
   });
