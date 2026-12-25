@@ -655,6 +655,14 @@ const LOOKUP_INDEXES: Record<string, string> = {
   [`changes_left_out_reread_v${LEFT_OUT_READING}`]: `ON changes(created_at) WHERE state = 'approved' AND json_array_length(json_extract(json, '$.leftOut.joins')) > 0
     AND coalesce(json_extract(json, '$.leftOut.reading'), 1) < ${LEFT_OUT_READING}`,
   tasks_dialogue_unset: "ON tasks(created_at) WHERE kind IN ('edit','revise','note') AND json_type(json, '$.context.dialogueOperation') IS NULL",
+  // A run asked to finish once its transcripts are ready is looked for at every start and every half minute. These lead
+  // with the state so SQLite prefers them to `tasks_state`, which holds every finished request.
+  tasks_continue_when_ready: "ON tasks(state, created_at) WHERE json_extract(json, '$.continueWhenReady') = 1",
+  tasks_closing_check_failed: "ON tasks(state, created_at) WHERE json_extract(json, '$.repeatAudit.failed') IS NOT NULL",
+  // The work a request handed to other models, counted with its tokens each time it reports them.
+  tasks_handed_off: "ON tasks(json_extract(json, '$.context.checksTaskId')) WHERE kind = 'hand_off'",
+  // The stock skills the editor deleted, read before a missing one is added.
+  activity_skill_deleted: "ON activity(created_at) WHERE type = 'skill.deleted'",
   // A saved version's small fields, read without its timeline: the timeline is stored before them in the row, so a
   // read of the row walks every page of it. The library's lengths, a project's history and its links read this.
   timeline_versions_meta: "ON timeline_versions(project_id, version, parent, change_id, created_at, duration, timeline_name, author, description)",
