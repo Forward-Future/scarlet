@@ -1,8 +1,8 @@
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createApp } from "./app.js";
 import { openDb } from "./db.js";
 import { backUpLibrary, libraryDamaged, recoverInterruptedRenders } from "./libraryRecovery.js";
@@ -127,4 +127,107 @@ it("does not bypass unreadable pages or reinterpret locks and other startup erro
     expect(libraryDamaged(busy)).toBe(false);
     expect(libraryDamaged({ code: "ERR_SQLITE_ERROR", errcode: 779 })).toBe(true);
   } finally { db.close(); }
+});
+
+describe("a library that is mostly free space", () => {
+  const backups = () => join(directory, "backups");
+  const saved = () => join(backups(), "scarlet-auto-2026-01-01.db");
+  const save = (log = vi.fn()) => backUpLibrary(file, log, new Date(Date.UTC(2026, 0, 1)));
+
+  /** Rows with gaps in their row numbers, as deleted projects leave them, and mostly free pages. */
+  function mostlyFree() {
+    const db = openDb(file);
+    db.exec("CREATE TABLE unindexed(message TEXT)");
+    const task = db.prepare("INSERT INTO tasks (id, project_id, kind, agent, state, json, created_at) VALUES (?, 'prj_1', 'edit', 'codex', 'queued', ?, '2026-01-01T00:00:00.000Z')");
+    const other = db.prepare("INSERT INTO unindexed VALUES (?)");
+    db.transaction(() => {
+      // Ids run against the row order, so an order taken from the ids shows.
+      for (let i = 0; i < 400; i++) {
+        task.run(`tsk_${String(999 - i)}`, JSON.stringify({ id: `tsk_${999 - i}`, text: "deleted words ".repeat(600) }));
+        other.run(`row ${i}`);
+      }
+      db.exec("DELETE FROM tasks WHERE rowid % 40 != 0; DELETE FROM unindexed WHERE rowid % 40 != 0; UPDATE tasks SET json = json_set(json, '$.text', 'kept')");
+    })();
+    db.close();
+  }
+
+  /** Every row with its row number, and what the engine reads from the file's header. */
+  function contents(path: string) {
+    const db = new DatabaseSync(path, { readOnly: true });
+    try {
+      const tables = db.prepare("PRAGMA main.table_list").all().filter(t => t.type === "table" && t.name !== "sqlite_schema");
+      return {
+        version: db.prepare("PRAGMA user_version").get(),
+        schema: db.prepare("SELECT type, name, tbl_name, sql FROM sqlite_schema ORDER BY type, name").all(),
+        rows: tables.map(t => [t.name, db.prepare(`SELECT ${t.wr ? "" : "rowid AS place, "}* FROM "${t.name}"`).all()]).sort(([a], [b]) => String(a).localeCompare(String(b))),
+      };
+    } finally { db.close(); }
+  }
+  const pages = (path: string) => {
+    const db = new DatabaseSync(path, { readOnly: true });
+    try {
+      return { all: Number(db.prepare("PRAGMA page_count").get()!.page_count), free: Number(db.prepare("PRAGMA freelist_count").get()!.freelist_count) };
+    } finally { db.close(); }
+  };
+
+  it("saves a backup without the free space or deleted words, and leaves the library as it was", async () => {
+    mostlyFree();
+    const before = readFileSync(file);
+    expect(before.includes("deleted words")).toBe(true);
+    const log = vi.fn();
+    await save(log);
+    expect(log).not.toHaveBeenCalled();
+    expect(readFileSync(file).equals(before)).toBe(true);
+    expect(pages(saved()).free).toBe(0);
+    expect(statSync(saved()).size).toBeLessThan(before.length / 2);
+    expect(readFileSync(saved()).includes("deleted words")).toBe(false);
+    if (process.platform !== "win32") expect(statSync(saved()).mode & 0o777).toBe(0o600);
+    expect(readdirSync(backups()).sort()).toEqual([".scarlet-backup-lock", "scarlet-auto-2026-01-01.db"]);
+    // Row numbers decide the order of requests saved in the same millisecond.
+    expect(contents(saved())).toEqual(contents(file));
+  });
+
+  it("restores with the same requests in the same order", async () => {
+    mostlyFree();
+    const queue = (path: string) => {
+      const db = openDb(path);
+      try { return db.prepare("SELECT id, rowid FROM tasks ORDER BY created_at, rowid").all(); } finally { db.close(); }
+    };
+    await save();
+    const restored = join(directory, "restored", "scarlet.db");
+    mkdirSync(join(directory, "restored"));
+    copyFileSync(saved(), restored);
+    expect(queue(restored)).toEqual(queue(file));
+    expect(queue(restored)).toHaveLength(10);
+  });
+
+  it("keeps the full checked copy when the smaller one cannot be written", async () => {
+    mostlyFree();
+    // A folder in the way fails the smaller copy alone, as a full disk would.
+    mkdirSync(join(backups(), ".scarlet-backup-small.tmp", "in the way"), { recursive: true });
+    const log = vi.fn();
+    await save(log);
+    expect(log).toHaveBeenCalledExactlyOnceWith(expect.stringContaining("Keeping the full copy"));
+    expect(contents(saved())).toEqual(contents(file));
+    expect(statSync(saved()).size).toBe(statSync(file).size);
+  });
+
+  it("discards what a killed launch left of the smaller copy", async () => {
+    mostlyFree();
+    mkdirSync(backups());
+    for (const name of [".scarlet-backup.tmp", ".scarlet-backup-small.tmp", ".scarlet-backup-small.tmp-journal"]) writeFileSync(join(backups(), name), "half a copy");
+    await save();
+    expect(readdirSync(backups()).sort()).toEqual([".scarlet-backup-lock", "scarlet-auto-2026-01-01.db"]);
+    expect(contents(saved())).toEqual(contents(file));
+  });
+
+  it("copies a library with little free space as it is", async () => {
+    interruptedRender();
+    // A launch killed partway may have left its smaller copy, and this one doesn't need to make its own.
+    mkdirSync(backups());
+    writeFileSync(join(backups(), ".scarlet-backup-small.tmp"), "half a copy");
+    await save();
+    expect(pages(saved())).toEqual(pages(file));
+    expect(readdirSync(backups()).sort()).toEqual([".scarlet-backup-lock", "scarlet-auto-2026-01-01.db"]);
+  });
 });
