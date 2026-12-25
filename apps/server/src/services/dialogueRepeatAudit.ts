@@ -709,7 +709,8 @@ const joinsOfVersion = new Map<string, JoinEdges[]>();
  */
 function cutToolJoins(ctx: Ctx, project: Project, tl: Timeline): JoinEdges[] {
   const links = new Map(ctx.repos.versions.links(project.id).map(link => [link.version, link]));
-  const history: Array<{ joins: JoinEdges[]; byCutTool: boolean }> = [];
+  const entries: Array<{ joins: JoinEdges[]; changeId: string | null }> = [];
+  const changeIds = new Set<string>();
   const seen = new Set<string>();
   for (let version: string | null = tl.version; version && links.has(version) && !seen.has(version); version = links.get(version)!.parent) {
     seen.add(version);
@@ -723,9 +724,19 @@ function cutToolJoins(ctx: Ctx, project: Project, tl: Timeline): JoinEdges[] {
       joinsOfVersion.set(key, joins);
     }
     const changeId = links.get(version)!.changeId;
-    history.unshift({ joins, byCutTool: !!changeId && !!ctx.repos.changes.get(changeId)?.cutReasons?.length });
+    if (changeId) changeIds.add(changeId);
+    entries.unshift({ joins, changeId });
   }
-  return joinsPlacedByCuts(history);
+  const cutToolChanges = new Set<string>();
+  if (changeIds.size > 0) {
+    // Match ChangesRepo.get (PK lookup, no project_id filter); 2-arg json_array_length ignores non-arrays without reparsing strings.
+    const rows = ctx.db.prepare(
+      `SELECT c.id FROM json_each(?) AS wanted CROSS JOIN changes c
+       WHERE c.id = wanted.value AND json_array_length(c.json, '$.cutReasons') > 0`,
+    ).all(JSON.stringify([...changeIds])) as Array<{ id: string }>;
+    for (const row of rows) cutToolChanges.add(row.id);
+  }
+  return joinsPlacedByCuts(entries.map(({ joins, changeId }) => ({ joins, byCutTool: !!changeId && cutToolChanges.has(changeId) })));
 }
 
 function clipById(tl: Timeline, id: string) {
