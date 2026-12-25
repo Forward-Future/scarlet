@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it, vi } from "vitest";
 import { ScarletClient } from "@scarlet/shared";
-import { createProject } from "@scarlet/timeline";
+import { createProject, Transcript } from "@scarlet/timeline";
 import { createApp } from "../app.js";
 import { accessToken } from "../auth.js";
 import { Db, migrate, openDb } from "../db.js";
@@ -149,4 +149,86 @@ it("reads the words as they are now for a check that holds its recording as it w
     expect(linkedTranscript(ctx, project.id, "mic", began.transcriptId)?.segments[0]?.text).toBe("Scarlet");
     expect(transcriptLanguage(ctx, project.id, began)).toBe("de");
   } finally { await ctx.close(); await rm(dir, { recursive: true, force: true }); }
+});
+
+it("shares one cached reader per engine across linkedTranscript and read, without thrashing voice-role projections", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "scarlet-shared-transcript-reader-"));
+  const { ctx } = createApp({ dataDir: dir, env: {}, log() {} });
+  const peer = openDb(ctx.paths.db);
+  try {
+    const project = ctx.repos.projects.insert(createProject("Shared"));
+    const media = ctx.repos.projects.putMedia(project.id, {
+      id: "mic", path: "mic.wav", kind: "audio", name: "Mic", transcriptId: "t", voiceRoles: { me: 2, other: 3 },
+    }, "ready");
+    const mediaWithRoles = { ...media, projectId: project.id };
+
+    // Missing or unlinked transcripts still return undefined.
+    expect(linkedTranscript(ctx, project.id, media.id, media.transcriptId)).toBeUndefined();
+    expect(linkedTranscript(ctx, project.id, media.id)).toBeUndefined();
+
+    ctx.repos.transcripts.put({
+      id: "t", mediaId: media.id, projectId: project.id, segments: [
+        { id: "s", start: 0, end: 2, text: "hello world", words: [
+          { text: "hello", start: 0, end: 1, voiceRoleInput: 2, detectedSpeaker: 1 },
+          { text: "world", start: 1, end: 2, voiceRoleInput: 3, detectedSpeaker: 2 },
+        ] },
+      ],
+    });
+
+    const readerA = transcriptReader(ctx);
+    const readerB = transcriptReader(ctx);
+    expect(readerB).toBe(readerA);
+
+    const repoGet = vi.spyOn(ctx.repos.transcripts, "get");
+    const schemaParse = vi.spyOn(Transcript, "parse");
+    const jsonParse = vi.spyOn(JSON, "parse");
+    try {
+      // (a) Repeated linkedTranscript calls reuse the cached Transcript with one parse.
+      const first = linkedTranscript(ctx, project.id, media.id, media.transcriptId);
+      const second = linkedTranscript(ctx, project.id, media.id, media.transcriptId);
+      expect(first).toBeDefined();
+      expect(second).toBe(first);
+      expect(repoGet).not.toHaveBeenCalled();
+      expect(jsonParse).toHaveBeenCalledTimes(1);
+      expect(schemaParse).toHaveBeenCalledTimes(1);
+
+      // (d) transcriptReader(ctx) shares the exact cached document loaded by linkedTranscript.
+      const unlabelled = readerA.read({ id: media.id, projectId: project.id, transcriptId: media.transcriptId }, null, null, false);
+      expect(unlabelled).toBe(first);
+      expect(jsonParse).toHaveBeenCalledTimes(1);
+      expect(schemaParse).toHaveBeenCalledTimes(1);
+
+      // (c) Alternating read() with voiceRoles and linkedTranscript() does not overwrite the role-labelled full view or search snapshot.
+      const labelled1 = readerB.read(mediaWithRoles, null, null, false)!;
+      expect(labelled1).not.toBe(first);
+      expect(labelled1.segments[0]!.words[0]!.speaker).toBe("me");
+      expect(first!.segments[0]!.words[0]!.speaker).toBeUndefined();
+      const snap1 = readerA.search(labelled1, "hello", 1, "").wordSnapshot!.id;
+
+      expect(linkedTranscript(ctx, project.id, media.id, media.transcriptId)).toBe(first);
+      const labelled2 = readerA.read(mediaWithRoles, null, null, false)!;
+      expect(labelled2).toBe(labelled1);
+      expect(readerB.search(labelled2, "hello", 1, snap1).wordSnapshot).toEqual({ id: snap1 });
+      expect(jsonParse).toHaveBeenCalledTimes(1);
+      expect(schemaParse).toHaveBeenCalledTimes(1);
+
+      // (b) Updating the transcript in SQLite bumps transcript_revisions and immediately invalidates the cache.
+      peer.prepare("UPDATE transcripts SET json = json_set(json, '$.segments[0].text', 'updated line', '$.segments[0].words[0].text', 'updated') WHERE id = ?").run("t");
+      const refreshed = linkedTranscript(ctx, project.id, media.id, media.transcriptId)!;
+      expect(refreshed).not.toBe(first);
+      expect(refreshed.segments[0]!.text).toBe("updated line");
+      expect(jsonParse).toHaveBeenCalledTimes(2);
+      expect(schemaParse).toHaveBeenCalledTimes(2);
+      expect(linkedTranscript(ctx, project.id, media.id, media.transcriptId)).toBe(refreshed);
+      const refreshedLabelled = readerA.read(mediaWithRoles, null, null, false)!;
+      expect(refreshedLabelled).not.toBe(labelled1);
+      expect(readerA.search(refreshedLabelled, "updated", 1, snap1).wordSnapshot!.id).not.toBe(snap1);
+      expect(jsonParse).toHaveBeenCalledTimes(2);
+      expect(schemaParse).toHaveBeenCalledTimes(2);
+    } finally {
+      repoGet.mockRestore();
+      schemaParse.mockRestore();
+      jsonParse.mockRestore();
+    }
+  } finally { peer.close(); await ctx.close(); await rm(dir, { recursive: true, force: true }); }
 });
