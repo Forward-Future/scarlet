@@ -333,12 +333,22 @@ impl EngineManager {
 
     /// Stopped, or started again since `generation`: whatever belongs to that start has nothing left to do.
     fn superseded(&self, generation: u64) -> bool {
-        self.stopped.load(Ordering::SeqCst) || self.generation.load(Ordering::SeqCst) != generation
+        is_superseded(self.stopped.load(Ordering::SeqCst), self.generation.load(Ordering::SeqCst), generation)
     }
 
     fn update(&self, f: impl FnOnce(&mut EngineStatus)) {
         let snapshot = {
             let mut s = self.status.lock().unwrap();
+            f(&mut s);
+            s.clone()
+        };
+        crate::util::note_emit("engine://status", self.app.emit("engine://status", &snapshot));
+    }
+
+    fn update_if_current(&self, generation: u64, f: impl FnOnce(&mut EngineStatus)) {
+        let snapshot = {
+            let mut s = self.status.lock().unwrap();
+            if self.superseded(generation) { return; }
             f(&mut s);
             s.clone()
         };
@@ -438,6 +448,9 @@ impl EngineManager {
                 settled = next;
             }
             seen = settled;
+            if self.superseded(generation) {
+                return;
+            }
             log::info!("engine: build changed; restarting engine");
             self.reload.store(true, Ordering::SeqCst);
             self.reload_now.notify_one();
@@ -456,13 +469,18 @@ impl EngineManager {
             match self.run_once(&launch, generation, failed_starts + 1).await {
                 Ok(RunOutcome::Continue) => failed_starts = 0,
                 Ok(RunOutcome::Fatal) => {
-                    self.stopped.store(true, Ordering::SeqCst);
+                    if !self.superseded(generation) {
+                        self.stopped.store(true, Ordering::SeqCst);
+                    }
                     return;
                 }
                 Err(e) => {
+                    if self.superseded(generation) {
+                        return;
+                    }
                     failed_starts += 1;
                     log::error!("engine: {e}");
-                    self.update(|s| {
+                    self.update_if_current(generation, |s| {
                         s.state = "error".into();
                         s.error = Some(e.to_string());
                         s.pid = None;
@@ -470,12 +488,14 @@ impl EngineManager {
                 }
             }
             if self.superseded(generation) {
-                self.update(stopped);
+                if should_mark_stopped(self.stopped.load(Ordering::SeqCst), self.generation.load(Ordering::SeqCst), generation) {
+                    self.update(stopped);
+                }
                 return;
             }
             // Code changed (dev): restart right away, same port.
             if self.reload.swap(false, Ordering::SeqCst) {
-                self.update(|s| {
+                self.update_if_current(generation, |s| {
                     s.state = "starting".into();
                     s.url = None;
                     s.token = None;
@@ -489,7 +509,7 @@ impl EngineManager {
             attempt += 1;
             let delay = Duration::from_millis((1000u64 * 2u64.pow(attempt.min(5))).min(30_000));
             log::warn!("[desktop] engine-restart attempt={attempt} delayMs={} failedStarts={failed_starts}", delay.as_millis());
-            self.update(|s| restarting(s, failed_starts));
+            self.update_if_current(generation, |s| restarting(s, failed_starts));
             backoff(&self.reload, &self.reload_now, delay).await;
         }
     }
@@ -577,7 +597,7 @@ impl EngineManager {
         let exit = tracked.exit.clone();
         *running = Some(tracked);
         drop(running);
-        self.update(|s| s.pid = Some(pid));
+        self.update_if_current(generation, |s| s.pid = Some(pid));
 
         // Wait for the ready line (other log lines may precede it).
         let (ready_tx, ready_rx) = tokio::sync::oneshot::channel::<ReadyInfo>();
@@ -586,7 +606,7 @@ impl EngineManager {
         let ready = tokio::time::timeout(Duration::from_secs(60), ready_before_exit(ready_rx, exit.clone())).await;
         match ready {
             Ok(Some(info)) => {
-                if self.generation.load(Ordering::SeqCst) != generation {
+                if self.superseded(generation) {
                     // stop() owns the child. A late ready line must not restart the host.
                     return Ok(RunOutcome::Continue);
                 }
@@ -596,9 +616,9 @@ impl EngineManager {
                         env!("CARGO_PKG_VERSION"),
                         info.version.as_deref().unwrap_or("unknown"),
                     );
-                    self.shutdown_child().await;
+                    self.shutdown_child_pid(pid).await;
                     let _ = reader.await;
-                    self.update(|s| {
+                    self.update_if_current(generation, |s| {
                         s.state = "error".into();
                         s.error = Some(message);
                         s.engine_version = info.version.clone();
@@ -611,7 +631,7 @@ impl EngineManager {
                 let reported_version = info.version.as_deref().unwrap_or("unknown");
                 log::info!("[desktop] engine-ready pid={pid} stage=startup kind={} version={reported_version} elapsedMs={}", launch.kind, spawned.elapsed().as_millis());
                 self.port.store(info.port, Ordering::SeqCst);
-                self.update(|s| {
+                self.update_if_current(generation, |s| {
                     s.state = "ready".into();
                     s.url = Some(info.url.clone());
                     // Older dev engines only supply one token. The agent host below always gets the workspace token.
@@ -620,28 +640,33 @@ impl EngineManager {
                     s.error = None;
                 });
                 // Hand the solo session to the agent host.
-                if let Some(state) = self.app.try_state::<crate::AppState>() {
-                    let host = state.host.clone();
-                    let (url, token) = (info.url, info.token);
-                    tauri::async_runtime::spawn(async move { host.configure(&url, &token).await });
+                if !self.superseded(generation) {
+                    if let Some(state) = self.app.try_state::<crate::AppState>() {
+                        let host = state.host.clone();
+                        let (url, token) = (info.url, info.token);
+                        tauri::async_runtime::spawn(async move { host.configure(&url, &token).await });
+                    }
                 }
             }
             Ok(None) => {
-                self.shutdown_child().await;
+                if self.superseded(generation) {
+                    return Ok(RunOutcome::Continue);
+                }
+                self.shutdown_child_pid(pid).await;
                 let _ = reader.await;
-                if self.reload.load(Ordering::SeqCst) {
-                    return Ok(RunOutcome::Continue); // the dev watcher stopped it mid-start
+                if self.superseded(generation) || self.reload.load(Ordering::SeqCst) {
+                    return Ok(RunOutcome::Continue); // stopped or the dev watcher stopped it mid-start
                 }
                 let status = exit.await;
                 let reason = *startup_reason.lock().unwrap();
                 log_engine_exit(status, pid, "startup", "early_exit", reason, log::Level::Warn);
                 if status.and_then(|s| s.code()) == Some(DAMAGED_LIBRARY) {
-                    self.update(library_needs_recovery);
+                    self.update_if_current(generation, library_needs_recovery);
                     return Ok(RunOutcome::Fatal);
                 }
                 if cfg!(windows) {
                     if let Some(message) = status.and_then(|s| s.code()).and_then(|code| access_recovery(code, starts, self.paths.is_custom_data_dir())) {
-                        self.update(|s| {
+                        self.update_if_current(generation, |s| {
                             stopped(s);
                             s.state = "error".into();
                             s.error = Some(message);
@@ -651,7 +676,7 @@ impl EngineManager {
                 }
                 // stdout closed before ready: the process died. Maybe the port
                 // was taken; let the next attempt pick a fresh one.
-                self.port.store(0, Ordering::SeqCst);
+                if !self.superseded(generation) { self.port.store(0, Ordering::SeqCst); }
                 let detail = match (status.and_then(|s| s.code()), reason) {
                     (Some(code), Some(r)) => format!("exit code {code}, {r}"),
                     (Some(code), None) => format!("exit code {code}"),
@@ -661,7 +686,10 @@ impl EngineManager {
                 return Err(anyhow!("engine exited before reporting ready ({detail})"));
             }
             Err(_) => {
-                self.shutdown_child().await;
+                if self.superseded(generation) {
+                    return Ok(RunOutcome::Continue);
+                }
+                self.shutdown_child_pid(pid).await;
                 let _ = reader.await;
                 let reason = *startup_reason.lock().unwrap();
                 log_engine_exit(exit.await, pid, "startup", "timeout", reason, log::Level::Warn);
@@ -677,16 +705,19 @@ impl EngineManager {
         }
         drop(guard);
         let code = status.and_then(|s| s.code());
-        // Quitting and a dev reload stop the engine on purpose.
-        let quitting = self.stopped.load(Ordering::SeqCst);
-        let asked = quitting || self.reload.load(Ordering::SeqCst);
+        if self.superseded(generation) {
+            log_engine_exit(status, pid, "running", "quit", None, log::Level::Info);
+            return Ok(RunOutcome::Continue);
+        }
+        // A dev reload stops the engine on purpose.
+        let asked = self.reload.load(Ordering::SeqCst);
         if asked {
-            log_engine_exit(status, pid, "running", if quitting { "quit" } else { "reload" }, None, log::Level::Info);
+            log_engine_exit(status, pid, "running", "reload", None, log::Level::Info);
         } else {
             log_engine_exit(status, pid, "running", "unexpected", None, log::Level::Warn);
         }
-        self.update(|s| ended(s, quitting, asked, code));
-        if !self.stopped.load(Ordering::SeqCst) {
+        self.update_if_current(generation, |s| ended(s, false, asked, code));
+        if !self.superseded(generation) {
             if let Some(state) = self.app.try_state::<crate::AppState>() {
                 let host = state.host.clone();
                 let engine_lost = !asked;
@@ -695,6 +726,14 @@ impl EngineManager {
             }
         }
         Ok(RunOutcome::Continue)
+    }
+
+    async fn shutdown_child_pid(&self, pid: u32) {
+        let mut guard = self.running.lock().await;
+        if guard.as_ref().is_some_and(|r| r.pid == pid) {
+            if let Some(r) = guard.as_mut() { r.shutdown(Duration::from_secs(3)).await; }
+            *guard = None;
+        }
     }
 
     /// Both the supervisor and shutdown await the same real child.
@@ -745,6 +784,16 @@ impl EngineManager {
             }
         });
     }
+}
+
+/// Whether `generation` has been replaced by a stop or a newer start.
+fn is_superseded(stopped: bool, current_generation: u64, generation: u64) -> bool {
+    stopped || current_generation != generation
+}
+
+/// Only emit `stopped` from a retiring supervisor when no newer `stop()`/`start_solo()` has advanced `generation`.
+fn should_mark_stopped(stopped: bool, current_generation: u64, generation: u64) -> bool {
+    stopped && current_generation == generation
 }
 
 /// Set or strip `SCARLET_RELEASE_CHANNEL` case-insensitively so Windows environment maps cannot keep a differently
@@ -1100,5 +1149,21 @@ mod tests {
         let mut dev_env = HashMap::from([("Scarlet_Release_Channel".to_string(), "stable".to_string())]);
         apply_release_channel(&mut dev_env, None);
         assert!(dev_env.is_empty());
+    }
+
+    #[test]
+    fn superseded_generation_never_marks_restarted_engine_stopped() {
+        // Active generation.
+        assert!(!is_superseded(false, 1, 1));
+        assert!(!should_mark_stopped(false, 1, 1));
+        // Stopped in place without advancing generation: safe to emit stopped.
+        assert!(is_superseded(true, 1, 1));
+        assert!(should_mark_stopped(true, 1, 1));
+        // stop() incremented generation and already emitted stopped.
+        assert!(is_superseded(true, 2, 1));
+        assert!(!should_mark_stopped(true, 2, 1));
+        // restart_with_data_dir() reset stopped=false and advanced generation again.
+        assert!(is_superseded(false, 3, 1));
+        assert!(!should_mark_stopped(false, 3, 1));
     }
 }
