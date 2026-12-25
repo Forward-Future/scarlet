@@ -563,6 +563,23 @@ describe("graphic_render", () => {
     expect(firstJson(reply)).toMatchObject({ mediaId: "med_gfx", cameraMotion: [{ issue: "quickReversal" }], cameraMotionNext: expect.stringContaining("quickReversal") });
   });
 
+  it("says which graphics drawn earlier in the task the editor still can't see, until each is on the saved timeline or drawn again", async () => {
+    const tl = emptyTimeline("prj_1");
+    tl.version = "v_head";
+    let n = 0;
+    routes["GET /projects/prj_1"] = () => ({ project: { id: "prj_1", head: tl.version, settings: { width: 1920, height: 1080, fps: 30 }, media: [] } });
+    routes["GET /projects/prj_1/timeline"] = () => ({ timeline: tl });
+    routes["POST /projects/prj_1/graphics"] = () => { const r = renderResult(); return { ...r, media: { ...r.media, id: `med_${++n}` } }; };
+    const c = await connect();
+    const draw = async (more: Record<string, unknown> = {}) => firstJson(await call(c, "graphic_render", { html: "<p>Card</p>", duration: 4, ...more })).notOnTimeline;
+    expect(await draw()).toBeUndefined();
+    expect(await draw()).toMatchObject({ mediaIds: ["med_1"], longestWaitMinutes: 0 });
+    tl.tracks[0]!.clips.push(makeMediaClip("med_1", 0, 4, 0));
+    tl.version = "v_next";
+    expect(await draw()).toMatchObject({ mediaIds: ["med_2"] });
+    expect(await draw({ basedOn: "med_2" })).toMatchObject({ mediaIds: ["med_3"] });
+  });
+
   it("draws for a saved shot: its own design with the style named or not, another one in its place, and a page in the shape of the screen recording's", async () => {
     const tl = emptyTimeline("prj_1"), move = { scale: 1.003, rotation: 0, x: 0, y: 0, cropLeft: 0, cropRight: 0, cropTop: 0, cropBottom: 0 };
     tl.version = "v_head";

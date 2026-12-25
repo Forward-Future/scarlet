@@ -667,7 +667,8 @@ describe("saying each thing once", () => {
   it("asks both the main editor and a hand-off to show finished work early, without a save schedule", () => {
     const handOff = buildSystemPrompt({ project: "", skills: [], task, handOff: { name: "Motion graphics", request: "Add a lower third" } });
     for (const prompt of [SCARLET_INTRO, handOff]) {
-      expect(prompt).toContain("Get a finished stretch in front of them early");
+      expect(prompt).toContain("Take one stretch of the video all the way");
+      expect(prompt).toContain("You choose which stretch and how much");
       expect(prompt).toContain("You choose which stretch and how much");
       expect(prompt).not.toMatch(/every \d+ (?:pages|cuts|minutes)|checkpoint|batch size/i);
     }
