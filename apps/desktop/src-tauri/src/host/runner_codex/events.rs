@@ -4,7 +4,7 @@ use serde_json::{json, Value};
 
 use super::CodexState;
 use crate::host::runner::parse_json_object;
-use crate::host::types::{brief, brief_input, compacted_event, compacting_event, is_question_tool, prune_nulls, question_words, record_plan, tool_call_target, trimmed_str, truthy, value_text, PlanStep, RunnerEvent};
+use crate::host::types::{brief, brief_input, compacted_event, compacting_event, is_question_tool, prune_nulls, question_words, record_plan, tool_call_target, tool_failed_text, trimmed_str, truthy, value_text, PlanStep, RunnerEvent};
 use crate::host::usage::{add_usage, codex_app_server_usage, codex_usage};
 use crate::host::usage_steps::{cache_miss, StepTokens};
 
@@ -132,7 +132,7 @@ fn codex_events(kind: &str, msg: &Value, st: &mut CodexState) -> Vec<RunnerEvent
                     let has_error = truthy(item.get("error"));
                     let failure = |name: &str| {
                         let detail = if has_error { item.get("error") } else { item.get("result") };
-                        RunnerEvent::new("error", format!("{name} failed: {}", brief_input(detail, 400)))
+                        RunnerEvent::new("error", tool_failed_text(name, detail))
                     };
                     if is_question_tool(tool.as_deref()) {
                         // Only a call with words to ask is a question. App Server may withhold the arguments until the

@@ -403,7 +403,7 @@ export function registerGraphics(deps: GraphicsDeps) {
           }
           if (checkAt !== undefined || duration !== undefined) {
             const last = round3(card.start + card.seconds);
-            if (from >= last || from < card.start - 0.05) return errorText(`checkAt must fall in that picture's place in the shot, ${card.start}–${last} s.`);
+            if (from >= last || from < card.start - 0.05) return errorText(`checkAt must fall in that picture's place in the shot, ${round3(card.start)}–${last} s.`);
             shotCheck = { use: shot, card, version: base.version, alone: { from, to: Math.min(last, from + (duration ?? last - from)) } };
             duration ??= round3(last - from);
           } else shotCheck = { use: shot, card, version: base.version };

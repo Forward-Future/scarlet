@@ -54,11 +54,11 @@ export function buildCodexCommand(
 }
 
 function codexExecutable(bin: string): string | undefined {
-  // Seatbelt must be able to re-execute Codex while loading AGENTS.md. Launch the
-  // real file: granting its target alone does not permit a Homebrew symlink.
+  // Seatbelt (macOS) and bubblewrap (Linux) re-execute Codex under a denied-root sandbox.
+  // Launch the real file and grant it read access: granting the target alone does not cover a symlink.
   // A link from mise or Volta leads to that program itself, which runs the tool it is started under the name of.
   let executable: string | undefined;
-  if (process.platform === "darwin") {
+  if (process.platform === "darwin" || process.platform === "linux") {
     try { executable = realpathSync(bin); } catch { /* Keep normal missing-CLI reporting. */ }
   }
   return executable && /^codex/i.test(basename(executable)) ? executable : undefined;

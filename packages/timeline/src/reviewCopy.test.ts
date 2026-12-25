@@ -505,3 +505,39 @@ it("leaves what lay over a cut's footage as it is now where it was moved out of 
   for (const copy of read(applyOps(cut, [{ op: "addClip", trackId: "roll", clip: card }])))
     expect(copy.tracks.find(t => t.id === "roll")!.clips.every(c => c.kind === "media" && c.mediaId === "card")).toBe(true);
 });
+
+it("does not stretch a short graphic past its duration or across a cut it ended at when media info is given", () => {
+  const first = take();
+  first.tracks.push({ ...makeTrack("video", "Screen", "screen"), clips: [makeMediaClip("screen", 0, 30, 0, { volume: 0 })] });
+  // Cut 10–22 s out (12 s removed).
+  const head = { ...applyOps(first, [{ op: "rippleDelete", start: 10, end: 22 }]), version: "cut" };
+  // A 5 s animated graphic replaces the screen clip from 5.1–10 s (ending right at the cut).
+  head.tracks.find(t => t.id === "screen")!.clips = [
+    makeMediaClip("screen", 0, 5.1, 0, { volume: 0 }),
+    makeMediaClip("gfx_end", 0, 4.9, 5.1, { id: "g_end", volume: 0 }),
+    makeMediaClip("screen", 22, 30, 10, { volume: 0 }),
+  ];
+  // A 6 s animated graphic crosses the join from 8–14 s.
+  head.tracks.push({ ...makeTrack("video", "Overlay", "ov"), clips: [makeMediaClip("gfx_cross", 0, 6, 8, { id: "g_cross", volume: 0 })] });
+  const media = new Map([
+    ["camera", { kind: "video" as const, duration: 30 }],
+    ["screen", { kind: "video" as const, duration: 30 }],
+    ["gfx_end", { kind: "graphic" as const, duration: 5 }],
+    ["gfx_cross", { kind: "graphic" as const, duration: 6 }],
+  ]);
+  for (const copy of [
+    reviewCopy(first, head, FPS, undefined, media)!,
+    putBackPassages(head, [{ base: first, removed: { start: 10, end: 22 }, at: 10 }], FPS, media).timeline,
+  ]) {
+    const endClip = copy.tracks.find(t => t.id === "screen")!.clips.find(c => c.kind === "media" && c.mediaId === "gfx_end")!;
+    expect(endClip.kind === "media" && endClip.sourceOut).toBeCloseTo(4.9);
+    // Original screen footage fills the restored 10–22 s stretch instead of stretching the graphic.
+    const screenClips = copy.tracks.find(t => t.id === "screen")!.clips.filter(c => c.kind === "media" && c.mediaId === "screen");
+    expect(screenClips.some(c => c.kind === "media" && c.timelineIn <= 10.05 && clipEnd(c) >= 21.95)).toBe(true);
+    // The crossing graphic is capped at its 6 s file duration, never extended to 14 s.
+    const crossClips = copy.tracks.find(t => t.id === "ov")!.clips.filter(c => c.kind === "media" && c.mediaId === "gfx_cross");
+    for (const c of crossClips) {
+      if (c.kind === "media") expect(c.sourceOut).toBeLessThanOrEqual(6 + 1e-6);
+    }
+  }
+});

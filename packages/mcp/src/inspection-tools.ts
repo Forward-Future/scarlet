@@ -2,7 +2,7 @@ import { imageDimensions } from "./image-dimensions.js";
 import { sampleFrames, sampleOptions, sampleSpeed, samplesDescription, visionSamples } from "./vision-samples.js";
 import { randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
-import { z } from "zod/v3";
+import { z, ZodError } from "zod/v3";
 import {
   CutReviewOptions,
   DEFAULT_RESULT_CHARS,
@@ -377,7 +377,15 @@ export function registerInspectionTools(deps: InspectionToolsDeps) {
       const rows = plan?.rows.slice(offset, offset + pageSize) ?? [];
       const id = batchId ?? batches.start(await pinPictures(plan ? rows.map<PictureRequest>(({ start, end }) => ({
         version: plan.version, from: start, to: end, mode: "uniform", count: 4, overview: true,
-      })) : windows!.map(sheetRequest)));
+      })) : windows!.map((w, i) => {
+        try { return sheetRequest(w); }
+        catch (err) {
+          if (err instanceof ZodError) {
+            throw new ZodError(err.issues.map(issue => ({ ...issue, path: ["windows", i, ...issue.path] })));
+          }
+          throw err;
+        }
+      })));
       if (overviewPage) overviewPages.set(id, overviewPage);
       const page = await batches.collect(id, cursor);
       const content: ToolResult["content"] = [{ type: "text", text: JSON.stringify({

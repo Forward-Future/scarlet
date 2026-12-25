@@ -144,3 +144,17 @@ it("names a misspelled parameter beside the refusal its absence led to", async (
     expect(texts(refused).at(-1)).toMatch(/^timeline_propose has no summary, so that was left out\. It takes ops, /);
   } finally { await c.close(); }
 });
+
+it("includes the failing window index when frame_contact_sheet_batch rejects an activity window over 12 s", async () => {
+  const c = await connect();
+  try {
+    const refused = await call(c, "frame_contact_sheet_batch", {
+      windows: [
+        { mediaId: "m1", from: 0, to: 5, mode: "activity" },
+        { mediaId: "m1", from: 10, to: 30, mode: "activity" },
+      ],
+    });
+    expect(refused.isError).toBe(true);
+    expect(texts(refused).join("\n")).toContain("windows.1");
+  } finally { await c.close(); }
+});

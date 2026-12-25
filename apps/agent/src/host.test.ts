@@ -805,6 +805,18 @@ describe("AgentHost", { timeout: 30_000 }, () => {
     expect(srv.completes).toMatchObject([{ state: "failed", error: "claude exited with code 1" }]);
     expect(srv.taskEvents.at(-1)).toMatchObject({ type: "error", text: "claude exited with code 1" });
   });
+
+  it("does not post a duplicate error event when the runner already emitted the same fatal error", async ({ signal }) => {
+    const srv = await startServer();
+    const { host } = makeHost(srv, async (opts) => {
+      opts.onEvent({ type: "error", text: "INVALID_ARGUMENT (code 400): Request contains an invalid argument." });
+      return { ok: false, summary: "", error: "INVALID_ARGUMENT (code 400): Request contains an invalid argument." };
+    });
+    await startHostAndWait(host, once(srv.events, "complete", { signal }));
+    const errs = srv.taskEvents.filter(e => e.type === "error");
+    expect(errs).toHaveLength(1);
+    expect(errs[0]!.text).toBe("INVALID_ARGUMENT (code 400): Request contains an invalid argument.");
+  });
 });
 
 describe("AgentHost when a run or the engine misbehaves", { timeout: 30_000 }, () => {

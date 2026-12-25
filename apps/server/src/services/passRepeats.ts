@@ -1,5 +1,5 @@
 import { CLOSING_LEFTOVERS_MOST, REPEAT_AUDIT_LISTS, isHandOff, taskDialogueOperation, RepeatAuditRequest, type ClosingLeftover, type JoinFragment, type JoinHearing, type PictureCheckFinding,
-  type HeardSlip, type QuietDialogue, type ReadBackJoin, type RepeatAuditList, type RepeatEvidence, type ShortPiece, type SilenceLeft, type Task } from "@scarlet/shared";
+  type HeardSlip, type QuietDialogue, type ReadBackJoin, type RepeatAuditList, type RepeatEvidence, type ShortPiece, type SilenceLeft, type Task, type WsEvent } from "@scarlet/shared";
 import { makeTimeMap, mergeRanges, timelineDuration, TimeRange, type Change } from "@scarlet/timeline";
 import type { z } from "zod/v3";
 import { now } from "../db.js";
@@ -112,12 +112,34 @@ export async function readPassRepeats(ctx: Ctx, task: Task, request: z.output<ty
   // findings this playback doesn't have.
   if (request.pictures && request.pictures.version !== tl.version) throw conflict("cut_changed", "Read the current edit and check its audio again.");
   const pictureFindings = request.pictures?.findings ?? [];
-  const stopped = AbortSignal.any([signal, ctx.projectSignal(projectId)]);
-  // The listening goes on beside the check's own readings: together they take as long as the slower.
-  const [check, written] = await ctx.track(Promise.all([
-    auditDialogueAudio(ctx, project, tl, task, stopped, request.silencesFrom, request.piecesUnder),
-    heardSlips(ctx, task, project, tl, request.includeListening && !request.offset ? request.hearSeconds ?? 0 : undefined, stopped),
-  ]), projectId);
+  const moved = new AbortController();
+  const branch = task.context.branch;
+  const changed = (event: WsEvent) => {
+    if (event.type !== "project.updated" && event.type !== "branches.updated") return;
+    if (event.projectId !== projectId) return;
+    try {
+      if (resolveBranchHeader(ctx, projectId, branch).head !== request.version) moved.abort();
+    } catch {
+      moved.abort();
+    }
+  };
+  ctx.bus.on("ws", changed);
+  let check: Awaited<ReturnType<typeof auditDialogueAudio>>;
+  let written: Awaited<ReturnType<typeof heardSlips>>;
+  try {
+    current();
+    const stopped = AbortSignal.any([signal, ctx.projectSignal(projectId), moved.signal]);
+    // The listening goes on beside the check's own readings: together they take as long as the slower.
+    [check, written] = await ctx.track(Promise.all([
+      auditDialogueAudio(ctx, project, tl, task, stopped, request.silencesFrom, request.piecesUnder),
+      heardSlips(ctx, task, project, tl, request.includeListening && !request.offset ? request.hearSeconds ?? 0 : undefined, stopped),
+    ]), projectId);
+  } catch (err) {
+    if (moved.signal.aborted) current();
+    throw err;
+  } finally {
+    ctx.bus.off("ws", changed);
+  }
   return ctx.db.transaction(() => {
     const owner = current();
     const root = runRoot(owner);

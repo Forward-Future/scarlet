@@ -1,4 +1,5 @@
 import { timelineFromKeepRanges, type MediaAsset } from "@scarlet/timeline";
+import { round3 } from "./analysis.js";
 import { DEFAULT_PACE, dialogueAudioStream } from "./dialogue-join.js";
 import { NoPauseToTrim, planDialogueCuts, SETTLED_MARGIN, type DialoguePlanSources } from "./dialogue-plan.js";
 import { measureQuietKeptWords } from "./quiet-kept-word.js";
@@ -46,11 +47,11 @@ export async function firstCutRanges(keep: FirstCutKeep[], projectId: string, au
   for (const [i, r] of rows.entries()) {
     if (r.fromWord === undefined && r.toWord !== undefined) {
       const first = ref.findIndex(w => (w.start + w.end) / 2 >= r.start!);
-      if (first < 0 || first > r.toWord) throw new Error(`keep[${i}] starts at ${r.start} s, after word #${r.toWord} of ${audio.id} is said.`);
+      if (first < 0 || first > r.toWord) throw new Error(`keep[${i}] starts at ${round3(r.start!)} s, after word #${r.toWord} of ${audio.id} is said.`);
       r.fromWord = first;
     } else if (r.toWord === undefined && r.fromWord !== undefined) {
       const last = ref.findLastIndex(w => (w.start + w.end) / 2 < r.end!);
-      if (last < r.fromWord) throw new Error(`keep[${i}] ends at ${r.end} s, before word #${r.fromWord} of ${audio.id} is said.`);
+      if (last < r.fromWord) throw new Error(`keep[${i}] ends at ${round3(r.end!)} s, before word #${r.fromWord} of ${audio.id} is said.`);
       r.toWord = last;
     } else continue;
     evidence.push(`keep[${i}] plays #${r.fromWord}–#${r.toWord}.`);
@@ -147,7 +148,7 @@ export async function firstCutRanges(keep: FirstCutKeep[], projectId: string, au
     if (invalid || midpoint.some((t, n) => (t >= start && t < end) !== (n >= r.fromWord! && n <= r.toWord!))) {
       if (invalid) buildable = false;
       inexact.add(i);
-      unplayed.push(`keep[${i}] at ${start}–${end} s does not play exactly #${r.fromWord}–#${r.toWord} of ${audio.id}.`);
+      unplayed.push(`keep[${i}] at ${round3(start)}–${round3(end)} s does not play exactly #${r.fromWord}–#${r.toWord} of ${audio.id}.`);
     }
   }
   // A word-indexed keep promises that the word plays. A seconds-only keep can deliberately hold on the picture.

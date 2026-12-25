@@ -407,4 +407,11 @@ describe("timeline bugs found in review (2026-12-04)", () => {
     expect(texts.join(" | ")).not.toMatch(/\bum\b/);
     for (const c of removed.tracks[2]!.clips) if (c.kind === "caption") for (const w of c.words ?? []) expect(w.end - w.start).toBeGreaterThan(1e-6);
   });
+
+  it("drops a sub-millisecond sliver when rippleDelete lands just past a clip edge", () => {
+    const base = cut();
+    const removed = applyOps(base, [{ op: "rippleDelete", start: 0.000101, end: 0.3 }]);
+    const v1 = removed.tracks[0]!.clips.filter(c => c.kind === "media");
+    expect(v1.every(c => (c.sourceOut - c.sourceIn) / (c.speed ?? 1) > 0.001)).toBe(true);
+  });
 });

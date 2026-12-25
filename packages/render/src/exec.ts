@@ -187,6 +187,27 @@ export function outdatedMediaToolMessage(bin: string, stderr: string, platform: 
   return `The copy of ${tool} Scarlet found is too old to open videos (it’s from before 2016). ${installFfmpeg(platform)} Then restart Scarlet and try again.`;
 }
 
+const workingFfprobes = new Set<string>();
+
+/** Whether FFprobe can be started right now. Caches only a working path so installing FFmpeg works on the next try. */
+export function ffprobeAvailable(explicit?: string): boolean {
+  const bin = resolveFfprobe(explicit);
+  if (workingFfprobes.has(bin)) return true;
+  try {
+    const { error, status } = spawnSync(bin, ["-version"], { stdio: "ignore", timeout: 5_000, windowsHide: true });
+    if (!error && status === 0) {
+      workingFfprobes.add(bin);
+      return true;
+    }
+  } catch { /* fall through */ }
+  return false;
+}
+
+/** Plain message when FFprobe is missing, matching `outdatedMediaToolMessage` without exposing filesystem paths. */
+export function missingFfprobeMessage(platform: NodeJS.Platform = process.platform): string {
+  return `FFprobe is not installed, so Scarlet can’t read uploaded media. ${installFfmpeg(platform)} Then restart Scarlet and try again.`;
+}
+
 /** How to install the FFmpeg Scarlet supports on this platform, as one sentence. */
 function installFfmpeg(platform: NodeJS.Platform = process.platform): string {
   return platform === "win32" || platform === "darwin"

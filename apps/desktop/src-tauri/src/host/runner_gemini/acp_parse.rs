@@ -9,7 +9,7 @@ use serde_json::{json, Value};
 
 use super::super::runner::RunnerCommand;
 use super::super::types::{
-    brief, brief_input, is_question_tool, non_empty_str, pretty_tool_name, question_words, record_plan, tool_call_target,
+    brief, brief_input, is_question_tool, non_empty_str, pretty_tool_name, question_words, record_plan, tool_call_target, tool_failed_text,
     trimmed_str, McpSpec, PlanStep, RunnerEvent,
 };
 use super::super::usage::{add_usage, gemini_usage, AgentUsage};
@@ -550,7 +550,7 @@ fn settle_question(st: &mut GeminiState, id: &Option<String>, name: &str, update
     }
     if refused {
         let detail = first(update, &["rawOutput", "content", "error"]);
-        events.push(RunnerEvent::with("error", format!("{name} failed: {}", brief_input(detail, 400)).trim().to_string(), Value::Object(data)));
+        events.push(RunnerEvent::with("error", tool_failed_text(name, detail), Value::Object(data)));
     }
 }
 
@@ -642,7 +642,7 @@ pub fn parse_gemini_acp_update(update: &Value, st: &mut GeminiState) -> Vec<Runn
                 }
             } else if matches!(status, Some("failed" | "error")) {
                 let detail = first(update, &["rawOutput", "content", "error"]);
-                let text = format!("{name} failed: {}", brief_input(detail, 400)).trim().to_string();
+                let text = tool_failed_text(&name, detail);
                 if let Some(call_id) = id {
                     events.push(RunnerEvent::with("error", text, json!({ "toolId": call_id })));
                 } else {
