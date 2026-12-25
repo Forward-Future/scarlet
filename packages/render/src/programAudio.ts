@@ -11,7 +11,7 @@ import type { Clip, Effect, MediaAsset, MediaClip, Project, Timeline, TimeRange,
 import { openedOnGap } from "./audioSeek.js";
 import { audioEffectDelay, effectFilters, hasRevisedSound } from "./effects.js";
 import { BEST_AUDIO_BITRATE, COMPRESSED_AUDIO_BITRATE, PROGRAM_AUDIO_BITRATE } from "./encoder.js";
-import { fnum, logRender, resolveFfprobe, runCapture, runFfmpeg, sampleCount, withStreamInfoFallback } from "./exec.js";
+import { fnum, logElapsed, logReason, logRender, machineBusy, resolveFfprobe, runCapture, runFfmpeg, sampleCount, withStreamInfoFallback } from "./exec.js";
 import { buildFilterGraph } from "./graph.js";
 import { clipPlacement } from "./graphTransform.js";
 import {
@@ -30,6 +30,7 @@ import {
 } from "./masterSound.js";
 import type { RenderOptions } from "./render.js";
 import { soundLasts } from "./joinMovies.js";
+import { encodeInParts, MIN_PARTS_SECONDS, type SoundPart } from "./soundParts.js";
 import { shareAudio, type SharedAudio } from "./sharedAudio.js";
 import { DELIVERY_AUDIO_REVISION } from "./segmentKey.js";
 import { isStretched } from "./stretchedSound.js";
@@ -200,6 +201,75 @@ async function mixSections(project: Project, mixes: ReturnType<typeof sectionMix
   } finally { mixers -= workers; }
 }
 
+/**
+ * How many parts of finished soundtracks are encoded side by side, across every one under way. Each takes one core and
+ * less memory than a section, so they may have a quarter of the cores up to eight, less what is being mixed. Like
+ * every FFmpeg of background work, they step back while the editor plays (`spawnObserver`). A busy computer has two at
+ * most: one core more than the single encoder took.
+ */
+export const SOUND_ENCODERS = Math.max(1, Math.min(8, Math.floor(availableParallelism() / 4)));
+let encoders = 0;
+
+/** The most of a soundtrack that is kept uncompressed while its parts are encoded, in bytes: about three hours of stereo. */
+const MOST_UNCOMPRESSED = 4 * 1024 ** 3;
+
+/**
+ * The finished soundtrack encoded in parts side by side, or false when one encoder has to do it, as for a short one, on
+ * a small computer or one with others under way, or when anything at all goes wrong here. What it writes plays as one
+ * continuous encode.
+ */
+async function encodeSideBySide(mixes: ReturnType<typeof sectionMixes>, chain: string | undefined, samples: number, project: Project,
+  bitrate: string, temp: string, output: string, opts: ProgramAudioOptions): Promise<boolean> {
+  const { sampleRate, audioChannels: channels } = project.settings, { ffmpegPath, signal } = opts;
+  // The smaller export keeps to one encoder, since too few packets come out the same at 128k. So does the best one, for
+  // now: this is the sound of previews, and of the exports that share it.
+  if (bitrate !== PROGRAM_AUDIO_BITRATE || output.endsWith(".wav") || samples < MIN_PARTS_SECONDS * sampleRate) return false;
+  const workers = Math.min((machineBusy() ? Math.min(2, SOUND_ENCODERS) : SOUND_ENCODERS) - mixers - encoders, opts.concurrency ?? Infinity);
+  if (workers < 2) return false;
+  encoders += workers;
+  const began = Date.now();
+  try {
+    return await withTempDir(temp, "parts-", async dir => {
+      let part: SoundPart;
+      if (chain) {
+        // A limiter or compressor hears all that came before, so the effects play once over the whole video. Their
+        // output is kept in the encoder's own format, floating point, which changes no sample.
+        const size = samples * channels * 4, { bavail, bsize } = await fs.statfs(dir);
+        if (size > MOST_UNCOMPRESSED || size > bavail * bsize / 4) return false;
+        const whole = path.join(dir, "whole.f32"), format = ["-f", "f32le", "-ar", String(sampleRate), "-ac", String(channels)];
+        await runFfmpeg(["-y", "-xerror", "-f", "concat", "-safe", "0", "-i", path.join(temp, "sound.txt"), "-map", "0:a:0",
+          "-af", chain, ...format, whole], { ffmpegPath, signal });
+        if ((await fs.stat(whole)).size !== size) return false;
+        part = async (from, to) => ({
+          input: [...format, "-skip_initial_bytes", String(from * channels * 4), "-i", whole],
+          filter: `atrim=end_sample=${to - from},${sampleClock}`,
+        });
+      } else {
+        const ends: number[] = [];
+        for (const mix of mixes) ends.push((ends.at(-1) ?? 0) + mix.samples);
+        part = async (from, to, name) => {
+          const first = firstIndex(ends, end => end > from), last = firstIndex(ends, end => end >= to);
+          const list = path.join(dir, `${name}.txt`), before = first ? ends[first - 1]! : 0;
+          await fs.writeFile(list, mixes.slice(first, last + 1).map(mix => concatFile(mix.file)).join("\n") + "\n");
+          return {
+            input: ["-f", "concat", "-safe", "0", "-i", list],
+            filter: `atrim=start_sample=${from - before}:end_sample=${to - before},${sampleClock}`,
+          };
+        };
+      }
+      const joined = await encodeInParts({ part, samples, sampleRate, channels, bitrate, workers, dir, output, ffmpegPath, signal });
+      if (joined) await checkProgramLength(output, sampleRate, samples, opts);
+      logRender(() => joined ? `[render] sound encoded parts=${joined} workers=${workers} ms=${Date.now() - began}`
+        : `[render] The sound's parts found no safe place to join in ${logElapsed(Date.now() - began)}, so it is encoded in one go.`);
+      return joined > 0;
+    });
+  } catch (error) {
+    signal?.throwIfAborted();
+    logRender(() => `[render] Encoding the sound in one go after its parts failed: ${logReason(error)}`);
+    return false;
+  } finally { encoders -= workers; }
+}
+
 /** The effects on the whole mix as filters over the joined sections, back at the project's rate. None when they do nothing. */
 function masterChain(effects: Effect[], project: Project, opts: RenderOptions): string[] {
   const { sampleRate } = project.settings;
@@ -302,10 +372,12 @@ async function mixProgram(project: Project, timeline: Timeline, cacheDir: string
             `apad,atrim=end_sample=${trim?.samples ?? totalSamples},${sampleClock}`,
           ].join(",")
         : sampleClock;
-      await runFfmpeg(["-y", "-xerror", "-f", "concat", "-safe", "0", "-i", list, "-map", "0:a:0", "-map_chapters", "-1",
+      const samples = trim?.samples ?? totalSamples;
+      const inParts = await encodeSideBySide(mixes, chain.length || trim ? afChain : undefined, samples, project, bitrate, temp, staged, { ...opts, signal });
+      if (!inParts) await runFfmpeg(["-y", "-xerror", "-f", "concat", "-safe", "0", "-i", list, "-map", "0:a:0", "-map_chapters", "-1",
         "-af", afChain, ...soundOutput(project, staged, ["-c:a", "aac", "-b:a", bitrate])],
         { ffmpegPath: opts.ffmpegPath, signal });
-      await checkProgramLength(staged, sampleRate, trim?.samples ?? totalSamples, { ...opts, signal });
+      if (!inParts) await checkProgramLength(staged, sampleRate, samples, { ...opts, signal });
       await publishRenderFile(staged, file, "cache", signal);
     }));
     return warnings;

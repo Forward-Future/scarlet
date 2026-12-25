@@ -766,13 +766,13 @@ Tried and left out:
 - A second lane of the media engine for preview copies made one about 1.35 times as fast, for more memory, and what the chip encodes can't be shown to be the same.
 - The closing check's joins read before it is asked for would be grouped otherwise, and Whisper can then hear other words.
 - Shorter slices when a project's edits are first listed, with the files a window waits for ahead of them, gained nothing measurable once each clip is checked once.
-- The last sound encode of a finished preview started early: 1.08 times. It is one stream whose every frame depends on the one before.
+- The last sound encode of a finished preview started early: 1.08 times. It is one stream whose every frame depends on the one before. Encoded in parts side by side since (`soundParts.ts`, below).
 
 Seen and left:
 
 - The program that fetches web video unpacks itself at every start, 8 s each time. Kept unpacked it starts in 0.3 s. Scarlet would have to fetch its other package.
 - **Restart to update** unpacks 487 MB while the editor waits: 390 s over 47 presses, up to 102 s. It could be done in the background, with the files checked again before the swap.
-- A finished preview's sound is encoded to AAC after its exact mix is ready, most of a 46 s median wait on long edits. Carrying the exact mix instead would change what the preview file holds.
+- A finished preview's sound is encoded to AAC after its exact mix is ready, most of a 46 s median wait on long edits. Carrying the exact mix instead would change what the preview file holds. It is encoded in parts since.
 - The first picture of a video on another computer: a prototype that read the file's index in fewer trips took 517 ms instead of 808 on a fast network, and was slower in one round on a slow one.
 - Codex and the other harnesses with a single tool call run even reads one at a time, so briefs handed off in one message still start one after another there.
 

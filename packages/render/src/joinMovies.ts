@@ -16,7 +16,7 @@ const PIECE = 8 * 1024 * 1024;
 const PICTURES = 1024 * 1024;
 
 class UnsupportedMovie extends Error {}
-function check(ok: unknown): asserts ok {
+export function check(ok: unknown): asserts ok {
   if (!ok) throw new UnsupportedMovie("Not a movie that can be joined without FFmpeg.");
 }
 
@@ -42,7 +42,7 @@ function boxes(data: Buffer) {
 
 type Boxes = ReturnType<typeof boxes>;
 const inside = (box: Buffer) => boxes(box.subarray(8));
-const has = (parent: Boxes, type: string) => {
+export const has = (parent: Boxes, type: string) => {
   try { return parent(type); } catch { return undefined; }
 };
 
@@ -89,7 +89,7 @@ async function readIndex(path: string) {
 }
 
 /** One movie of a single track whose packets lie one after another, as FFmpeg writes a file with nothing to interleave. */
-async function readMovie(file: string, large = false) {
+export async function readMovie(file: string, large = false) {
   const { data, size, stamp } = large ? await readIndex(file) : await readFile(file).then(data => ({ data, size: data.length, stamp: undefined }));
   const movie = boxes(data), moov = inside(movie("moov")), trak = inside(moov("trak"));
   const mdia = inside(trak("mdia")), minf = inside(mdia("minf")), stbl = inside(minf("stbl"));
@@ -112,14 +112,14 @@ async function readMovie(file: string, large = false) {
   }
   check(packet === count && end <= size);
   return {
-    file, stamp, ftyp: movie("ftyp"), mvhd, tkhd, trak, mdia, minf, stbl, sizes,
+    file, stamp, start, ftyp: movie("ftyp"), mvhd, tkhd, trak, mdia, minf, stbl, sizes,
     scale: mdhd.readUInt32BE(20), movieScale: mvhd.readUInt32BE(20), skip: edit.readInt32BE(20),
     ticks: perPacket(stbl("stts", 16), count),
     packets: () => large ? createReadStream(file, { start, end: end - 1, highWaterMark: PIECE }) : [data.subarray(start, end)],
   };
 }
 
-type Movie = Awaited<ReturnType<typeof readMovie>>;
+export type Movie = Awaited<ReturnType<typeof readMovie>>;
 
 export class MissingAvcPictures extends Error {
   constructor(readonly files: Map<string, Stats>) { super("A video section is missing a picture."); }
@@ -224,7 +224,7 @@ export function runLengths(values: ArrayLike<number>) {
 }
 
 /** A header box with some of its 32-bit fields set. */
-function having(header: Buffer, fields: Record<number, number>) {
+export function having(header: Buffer, fields: Record<number, number>) {
   const copy = Buffer.from(header);
   for (const [at, value] of Object.entries(fields)) copy.writeUInt32BE(value, Number(at));
   return copy;
