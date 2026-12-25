@@ -115,7 +115,7 @@ class DesktopPermissionsTest < Minitest::Test
   end
 
   def test_reusable_ci_does_not_leave_checkout_credentials_for_builds_or_tests
-    %w[linux-render linux-web linux-server linux-other macos macos-engine
+    %w[changes linux-render linux-web linux-server linux-other macos-run macos-engine
        windows-render windows-web windows-other windows-rust windows-engine-shard].each do |name|
       steps = @ci.fetch(name).fetch("steps")
       checkouts = steps.select { |step| step["uses"].to_s.start_with?("actions/checkout@") }
@@ -125,14 +125,18 @@ class DesktopPermissionsTest < Minitest::Test
   end
 
   def test_prs_compile_and_test_the_desktop_shell
-    macos = @ci.fetch("macos")
-    assert_equal "Build and test (macOS)", macos.fetch("name")
-    assert_equal "macos-26", macos.fetch("runs-on")
-    assert_equal true, macos.fetch("steps").find { |s| s["uses"] == "./.github/actions/setup" }.dig("with", "rust")
-    assert_includes macos.fetch("steps").find { |s| s["name"] == "Rust tests" }.fetch("run"), "cargo test --locked"
-    mac_pr = macos.fetch("steps").select { |step| step["if"] == "github.event_name == 'pull_request'" }.map { |step| step["run"] }
+    changes = @ci.fetch("changes")
+    assert_equal "ubuntu-latest", changes.fetch("runs-on")
+    assert_equal %w[macos other python render rust server web], changes.fetch("outputs").keys.sort
+
+    macos_run = @ci.fetch("macos-run")
+    assert_equal "macos-26", macos_run.fetch("runs-on")
+    assert_equal "${{ needs.changes.outputs.rust == 'true' }}", macos_run.dig("env", "RUST_TESTS")
+    assert_equal "${{ env.RUST_TESTS }}", macos_run.fetch("steps").find { |s| s["uses"] == "./.github/actions/setup" }.dig("with", "rust")
+    assert_includes macos_run.fetch("steps").find { |s| s["name"] == "Rust tests" }.fetch("run"), "cargo test --locked"
+    mac_pr = macos_run.fetch("steps").select { |step| step["if"] == "github.event_name == 'pull_request'" }.map { |step| step["run"] }
     assert_includes mac_pr, "node scripts/run-macos-pr-tests.mjs"
-    mac_full = macos.fetch("steps").select { |step| step["if"] == "github.event_name != 'pull_request'" }.map { |step| step["run"] }
+    mac_full = macos_run.fetch("steps").select { |step| step["if"] == "github.event_name != 'pull_request'" }.map { |step| step["run"] }
     assert_includes mac_full, "pnpm --filter @scarlet/web test"
     assert_includes mac_full, "pnpm -r --filter '!@scarlet/web' --filter '!@scarlet/server' test"
 
@@ -151,17 +155,19 @@ class DesktopPermissionsTest < Minitest::Test
       assert_equal 1, job.fetch("steps").count { |s| s["run"].to_s.include?("--shard=${{ matrix.shard }}/#{count}") }, name
     end
 
-    # Required branch-protection summary context names stay intact.
+    # Required branch-protection summary context names stay intact even when unaffected scopes are skipped.
     assert_equal "Build and test (Linux)", @ci.fetch("linux").fetch("name")
-    assert_equal %w[linux-render linux-web linux-server linux-other], @ci.fetch("linux").fetch("needs")
+    assert_equal %w[changes linux-render linux-web linux-server linux-other], @ci.fetch("linux").fetch("needs")
+    assert_equal "Build and test (macOS)", @ci.fetch("macos").fetch("name")
+    assert_equal %w[changes macos-run], @ci.fetch("macos").fetch("needs")
     assert_equal "Build and test (Windows)", @ci.fetch("windows").fetch("name")
-    assert_equal %w[windows-render windows-web windows-other windows-rust], @ci.fetch("windows").fetch("needs")
+    assert_equal %w[changes windows-render windows-web windows-other windows-rust], @ci.fetch("windows").fetch("needs")
     assert_equal "Build and test (Windows engine)", @ci.fetch("windows-engine").fetch("name")
-    assert_equal ["windows-engine-shard"], @ci.fetch("windows-engine").fetch("needs")
+    assert_equal %w[changes windows-engine-shard], @ci.fetch("windows-engine").fetch("needs")
   end
 
   def test_full_mac_engine_suite_runs_in_parallel_only_on_main
-    macos = @ci.fetch("macos")
+    macos = @ci.fetch("macos-run")
     engine = @ci.fetch("macos-engine")
     assert_equal "#{MAIN} && github.event_name == 'repository_dispatch'", engine.fetch("if")
     refute engine.key?("needs")
