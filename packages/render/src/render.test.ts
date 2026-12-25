@@ -3,7 +3,8 @@ import fs from "node:fs/promises";
 import syncFs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, describe, expect, it as vitestIt, vi } from "vitest";
+import { partedIt } from "../../../test/parts";
 import { applyOps, createProject, EFFECT_NAMES, makeMediaClip, mediaSourceWindow, planPlaybackSegments, planSegments, planTransitions, SOUND_EFFECTS, spanningSections, timelineFromKeepRanges } from "@scarlet/timeline";
 import type { MediaClip, Project, Timeline } from "@scarlet/timeline";
 import { effectKind } from "./effects.js";
@@ -16,6 +17,9 @@ import { STILL_COLORS, VIDEO_COLORS } from "./videoColors.js";
 import { nativePictureKey } from "./nativeMovie.js";
 import { publishRenderFile, withStagedFile } from "./segmentUtils.js";
 import { resolveFfmpeg, resolveFfprobe } from "./exec.js";
+
+/** A full run spreads this file's tests over render.part*.test.ts. */
+const it = partedIt(vitestIt);
 import {
   atempoFactors,
   assembleSegments,

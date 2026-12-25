@@ -2,7 +2,8 @@ import fs from "node:fs/promises";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
-import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, describe, expect, it as vitestIt, vi } from "vitest";
+import { partedIt } from "../../../test/parts";
 import { createProject, makeMediaClip, type Project, type Timeline } from "@scarlet/timeline";
 import { capturePage, ChromeNotFound, chromeCandidates, findChrome, graphicCoverage, graphicOver, hasChrome, pdfPageCount, pdfPages, pngIsFullyOpaque, renderPdfDocument, probeMedia, renderGraphic, renderGraphicStill, renderTimelineFrame, runCapture, type GraphicImageSample, type GraphicLegibilitySample } from "./index.js";
 import { renderLog, resolveFfmpeg, resolveFfprobe } from "./exec.js";
@@ -10,6 +11,9 @@ import { drawingBrowsers, frameRuns, GRAPHIC_CODEC_ARGS, leaveRun, takeRun } fro
 import { FrameEncoder, PictureMovie } from "./graphicEncoder.js";
 import { PNG_SIGNATURE } from "./png.js";
 import * as cdp from "./chromeCdp.js";
+
+/** A full run spreads this file's tests over graphic.part*.test.ts. */
+const it = partedIt(vitestIt);
 
 const closed = cdp.Browser.prototype.close;
 let dir: string;

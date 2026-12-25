@@ -2,7 +2,8 @@
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { MemoryRouter } from "react-router-dom";
-import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it as vitestIt, onTestFinished, vi } from "vitest";
+import { partedIt } from "../../../../../test/parts";
 import { ADD_MESSAGE, CREATED_MIX_OFFER, fullRenderContext, REVISED_CHECK, ScarletApiError, Task } from "@scarlet/shared";
 import { applyOps, makeMediaClip, makeTrack, timelineDuration } from "@scarlet/timeline";
 import { ProjectDeskContext } from "../../components/shell/ProjectDeskContext";
@@ -16,6 +17,8 @@ import { recordUndo, undoLast, useUndoStore } from "../../lib/undo";
 import { captureProjectPlace } from "../../lib/updatePlace";
 import { startSelectionRelease } from "../../lib/selection";
 import { startFocusRing } from "../../lib/focusRing";
+/** A full run spreads this file's tests over Workspace.rail.part*.test.tsx. */
+const it = partedIt(vitestIt);
 import { PageCovered } from "../../lib/pageVisibility";
 import { player } from "../../lib/player";
 import { setMicWarmMs } from "../../lib/recorder";
@@ -70,6 +73,7 @@ describe("the workspace and its column of edits", () => {
   });
 
   afterEach(async () => {
+    window.getSelection()?.removeAllRanges();
     await act(async () => root.unmount());
     container.remove();
     localStorage.clear();
