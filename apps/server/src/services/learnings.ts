@@ -44,6 +44,10 @@ function wordsOf(task: Task): string {
 
 const enabledSkills = (ctx: Ctx) => ctx.repos.skills.select("1=1", [], "name ASC").filter(s => s.enabled);
 
+/** Whether at least one skill is enabled without parsing full SKILL.md rows (`enabled` defaults to true). */
+export const hasEnabledSkill = (ctx: Ctx) =>
+  Boolean(ctx.db.prepare("SELECT 1 FROM skills WHERE coalesce(json_extract(json, '$.enabled'), 1) = 1 LIMIT 1").get());
+
 /** A message that only names a skill to run ("/name") says nothing about how the editor wants it done. */
 const ONLY_A_SKILL = /^\/[\w-]+$/;
 
@@ -95,7 +99,7 @@ export function startLearningCheck(ctx: Ctx, task: Task): Task | undefined {
   try {
     const words = wordsOf(task);
     // Built-in action labels ("Reject edit", "Add it") carry no words of the editor's; decision patterns are read separately.
-    if (!words || words === REJECT_MESSAGE || words === ADD_MESSAGE || ONLY_A_SKILL.test(words) || !enabledSkills(ctx).length) return;
+    if (!words || words === REJECT_MESSAGE || words === ADD_MESSAGE || ONLY_A_SKILL.test(words) || !hasEnabledSkill(ctx)) return;
     if (assistantUnavailableForLearning(ctx, task.agent, task.model)) return;
     return createTask(ctx, {
       projectId: task.projectId, kind: "learning_check", agent: task.agent, model: task.model, effort: task.effort, fast: task.fast, serviceTier: task.serviceTier,
@@ -122,6 +126,16 @@ interface Decided extends LearningDecision { at: string; details: string[]; chan
 
 const seconds = (s: number) => `${s < 10 ? s.toFixed(2) : s.toFixed(1)} s`;
 const LIVE_PROJECT = "project_id IN (SELECT id FROM projects WHERE deleted_at IS NULL)";
+const IS_REJECT = "json_extract(json, '$.rejects') = 1";
+const IS_CUT_CHOICES = "state = 'approved' AND json_extract(json, '$.cutChoices') IS NOT NULL";
+
+/** Per-call lookup memoizer that retains `null` misses. */
+function cached<T>(cache: Map<string, T>, key: string, load: (key: string) => T): T {
+  if (cache.has(key)) return cache.get(key) as T;
+  const value = load(key);
+  cache.set(key, value);
+  return value;
+}
 
 /** What Scarlet said of an edit it made: why, and what it asked the editor to check. */
 function editDetails(edit: { reason?: string; check?: string } | undefined): string[] {
@@ -134,16 +148,26 @@ function editDetails(edit: { reason?: string; check?: string } | undefined): str
  * ones they rejected, their calls on a pass's cuts once it went in, and the revisions they asked of one. Each has an id
  * a rule cites it by, and what Scarlet measured and said of it, so a check can tell a pattern from a coincidence.
  */
-function recentDecisions(ctx: Ctx, limit: number): Decided[] {
+function recentDecisions(
+  ctx: Ctx,
+  limit: number,
+  changes = new Map<string, Change | null>(),
+  tasks?: Map<string, Task | null>,
+): Decided[] {
   const out: Decided[] = [];
-  const recent = (where: string) => ctx.repos.changes.select(`${LIVE_PROJECT} AND ${where}`, [],
-    `json_extract(json, '$.updatedAt') DESC, rowid DESC LIMIT ${DECISION_CHANGES}`);
+  const changeOf = (id: string) => cached(changes, id, key => ctx.repos.changes.get(key));
   const named = new Map<string, Change["timelineEdits"]>();
   const edits = (change: Change) => {
     if (!named.has(change.id)) named.set(change.id, namedTimelineEdits(change));
     return named.get(change.id);
   };
-  for (const change of recent("json_extract(json, '$.kept') IS NOT NULL")) {
+  const kept = ctx.repos.changes.select(
+    `${LIVE_PROJECT} AND json_extract(json, '$.kept') IS NOT NULL`,
+    [],
+    `json_extract(json, '$.updatedAt') DESC, rowid DESC LIMIT ${DECISION_CHANGES}`,
+  );
+  for (const change of kept) changes.set(change.id, change);
+  for (const change of kept) {
     for (const k of change.kept ?? []) {
       const edit = edits(change)?.[k.spot];
       const check = flaggedCheckOf(change, k.spot, k.check);
@@ -154,17 +178,43 @@ function recentDecisions(ctx: Ctx, limit: number): Decided[] {
         details: editDetails({ reason: edit?.reason, check }) });
     }
   }
-  for (const rejection of recent("json_extract(json, '$.rejects') = 1")) {
+  // Scan only ids and flags so SQLite's sorter skips copying discarded JSON blobs; a row matching both belongs in both.
+  const rejectIds: string[] = [];
+  const cutChoiceIds: string[] = [];
+  const neededIds = new Set<string>();
+  const scan = ctx.db.prepare(
+    `SELECT id, (${IS_REJECT}) AS is_rej, (${IS_CUT_CHOICES}) AS is_cc FROM changes
+     WHERE ${LIVE_PROJECT} AND ((${IS_REJECT}) OR (${IS_CUT_CHOICES}))
+     ORDER BY json_extract(json, '$.updatedAt') DESC, rowid DESC`,
+  ).iterate() as IterableIterator<{ id: string; is_rej: number | null; is_cc: number | null }>;
+  for (const row of scan) {
+    if (row.is_rej === 1 && rejectIds.length < DECISION_CHANGES) {
+      rejectIds.push(row.id);
+      neededIds.add(row.id);
+    }
+    if (row.is_cc === 1 && cutChoiceIds.length < DECISION_CHANGES) {
+      cutChoiceIds.push(row.id);
+      neededIds.add(row.id);
+    }
+    if (rejectIds.length >= DECISION_CHANGES && cutChoiceIds.length >= DECISION_CHANGES) break;
+  }
+  const missingIds = [...neededIds].filter(id => !changes.has(id));
+  if (missingIds.length) {
+    for (const change of ctx.repos.changes.select("id IN (SELECT value FROM json_each(?))", [JSON.stringify(missingIds)]))
+      changes.set(change.id, change);
+  }
+  const ordered = (ids: string[]) => ids.map(id => changes.get(id)).filter((c): c is Change => c != null);
+  for (const rejection of ordered(rejectIds)) {
     for (const edit of rejection.timelineEdits ?? []) {
       if (!edit.replaces) continue;
-      const made = ctx.repos.changes.get(edit.replaces.changeId);
+      const made = changeOf(edit.replaces.changeId);
       const was = made && edits(made)?.[edit.replaces.spot];
       out.push({ id: `rejected:${edit.replaces.changeId}:${edit.replaces.spot}`, decision: "rejected", label: was?.label ?? edit.label,
         projectId: rejection.projectId, threadId: rejection.threadId ?? made?.threadId, ref: edit.replaces, time: edit.range.start,
         at: rejection.createdAt ?? rejection.updatedAt ?? "", changeId: edit.replaces.changeId, details: editDetails(was || undefined) });
     }
   }
-  for (const pass of recent("state = 'approved' AND json_extract(json, '$.cutChoices') IS NOT NULL")) {
+  for (const pass of ordered(cutChoiceIds)) {
     const joins = pass.appliedReview?.joins ?? [];
     // Its calls are in the times of the version it was staged on. Its cuts, and any edit made while it waited, moved them.
     const stagedOn = pass.appliedOnto && pass.appliedOnto !== pass.fromVersion ? pass.fromVersion : pass.appliedReview?.originalVersion ?? pass.fromVersion;
@@ -188,10 +238,11 @@ function recentDecisions(ctx: Ctx, limit: number): Decided[] {
   // that asks Scarlet to put an edit back is sent the same way, and is a rejection, not a revision.
   const revisions = ctx.repos.tasks.select(`${LIVE_PROJECT} AND kind IN ('edit', 'revise') AND json_extract(json, '$.createdBy.type') = 'human' AND json_extract(json, '$.resumeRootId') IS NULL
     AND json_extract(json, '$.context.changeId') IS NOT NULL AND json_extract(json, '$.context.message') IS NOT ?`, [REJECT_MESSAGE], `created_at DESC, rowid DESC LIMIT ${DECISION_CHANGES}`);
+  if (tasks) for (const task of revisions) tasks.set(task.id, task);
   for (const task of revisions) {
     const c = task.context;
     const spot = c.editIndex ?? c.cutIndex;
-    const made = ctx.repos.changes.get(c.changeId!);
+    const made = changeOf(c.changeId!);
     const edit = made && spot !== undefined ? edits(made)?.[spot] : undefined;
     out.push({ id: `revised:${task.id}`, decision: "revised", label: edit?.label ?? made?.description ?? "an edit", projectId: task.projectId,
       threadId: c.threadId, ...(spot !== undefined && c.editIndex !== undefined && { ref: { changeId: c.changeId!, spot } }), time: c.time,
@@ -213,29 +264,43 @@ function rulesFromDecisions(ctx: Ctx): Map<string, string> {
  * The skills that made the change a request is about. A revision names none of its own, but a correction to a cut is a
  * correction to the skill that cut it, so the rule belongs there.
  */
-function skillsBehind(ctx: Ctx, changeId: string | undefined): string[] {
-  const change = changeId ? ctx.repos.changes.get(changeId) : null;
-  let maker = change?.taskId ? ctx.repos.tasks.get(change.taskId) : null;
+function skillsBehind(changeId: string, changeOf: (id: string) => Change | null, taskOf: (id: string) => Task | null): string[] {
+  const change = changeOf(changeId);
+  let maker = change?.taskId ? taskOf(change.taskId) : null;
   // A pass resumed or continued keeps the skills of the request that started it.
   for (let hops = 0; maker && !maker.context.skillIds?.length && hops < 5; hops++) {
     const root = maker.resumeRootId ?? maker.context.threadId;
-    maker = root && root !== maker.id ? ctx.repos.tasks.get(root) : null;
+    maker = root && root !== maker.id ? taskOf(root) : null;
   }
   return maker?.context.skillIds ?? [];
 }
 
 /** What a learning check is shown: the request, what it was about, the editor's skills and the rules already offered. */
 export function learningCheckContext(ctx: Ctx, check: Task): LearningCheckContext {
-  const asked = check.context.checksTaskId ? ctx.repos.tasks.get(check.context.checksTaskId) : null;
+  const changes = new Map<string, Change | null>();
+  const tasks = new Map<string, Task | null>();
+  const behind = new Map<string, string[]>();
+  const changeOf = (id: string) => cached(changes, id, key => ctx.repos.changes.get(key));
+  const taskOf = (id: string) => cached(tasks, id, key => ctx.repos.tasks.get(key));
+  const skillsFor = (changeId: string | undefined) =>
+    changeId ? cached(behind, changeId, id => skillsBehind(id, changeOf, taskOf)) : [];
+
+  const asked = check.context.checksTaskId ? taskOf(check.context.checksTaskId) : null;
   if (!asked || asked.projectId !== check.projectId) throw notFound("the request this check reads");
-  const skills = enabledSkills(ctx);
-  const named = (id: string) => ctx.repos.skills.get(id)?.name ?? "a skill since deleted";
+  const allSkills = ctx.repos.skills.select("1=1", [], "name ASC");
+  const skillNames = new Map(allSkills.map(s => [s.id, s.name]));
+  const skills = allSkills.filter(s => s.enabled);
+  const named = (id: string) => skillNames.get(id) ?? "a skill since deleted";
   const aimedAt = (task: Task) => {
     const c = task.context;
     const kind = c.cutIndex !== undefined ? "cut" : c.editIndex !== undefined ? "edit" : c.changeId ? "edit" : undefined;
-    const makers = kind ? skillsBehind(ctx, c.changeId).map(named) : [];
+    const makers = kind ? skillsFor(c.changeId).map(named) : [];
     return { kind, makers };
   };
+  const earlierTasks = ctx.repos.tasks.select("kind IN ('edit', 'note', 'revise') AND json_extract(json, '$.createdBy.type') = 'human' AND json_extract(json, '$.resumeRootId') IS NULL AND rowid < (SELECT rowid FROM tasks WHERE id = ?)",
+    [asked.id], `created_at DESC, rowid DESC LIMIT ${RECENT_REQUESTS * 3}`);
+  for (const t of earlierTasks) tasks.set(t.id, t);
+  const decisions = recentDecisions(ctx, RECENT_DECISIONS, changes, tasks);
   const c = asked.context;
   const at = c.time !== undefined ? ` at ${clock(Math.floor(c.time))}` : "";
   const target = aimedAt(asked);
@@ -246,8 +311,7 @@ export function learningCheckContext(ctx: Ctx, check: Task): LearningCheckContex
     : at ? `They said it about the moment${at} in the video.` : undefined;
   // A correction that keeps coming back is the rule, and it comes back across videos, so the list isn't this project's
   // alone. Each line says what it was about and which skill made that, as the request above does.
-  const earlier = ctx.repos.tasks.select("kind IN ('edit', 'note', 'revise') AND json_extract(json, '$.createdBy.type') = 'human' AND json_extract(json, '$.resumeRootId') IS NULL AND rowid < (SELECT rowid FROM tasks WHERE id = ?)",
-    [asked.id], `created_at DESC, rowid DESC LIMIT ${RECENT_REQUESTS * 3}`)
+  const earlier = earlierTasks
     .filter(t => !ONLY_A_SKILL.test(wordsOf(t))).slice(0, RECENT_REQUESTS).reverse()
     .map(t => {
       const { kind, makers } = aimedAt(t);
@@ -260,8 +324,8 @@ export function learningCheckContext(ctx: Ctx, check: Task): LearningCheckContex
     .filter(l => !(l.state === "declined" && l.approvedBy))
     .map(l => ({ rule: l.rule, skill: named(l.skillId), state: l.state === "saved" ? "saved" as const : l.state === "declined" ? "declined" as const : "offered" as const }));
   const offered = rulesFromDecisions(ctx);
-  const decided = recentDecisions(ctx, RECENT_DECISIONS).reverse().map(d => {
-    const madeBy = d.changeId ? skillsBehind(ctx, d.changeId).map(named) : [];
+  const decided = decisions.reverse().map(d => {
+    const madeBy = skillsFor(d.changeId).map(named);
     return { id: d.id, decision: d.decision, label: clip(d.label, 180), ...(d.details.length && { details: d.details }), ...(d.note && { note: d.note }),
       ...(madeBy.length && { madeBy }), ...(d.projectId !== asked.projectId && { elsewhere: true }), ...(offered.has(d.id) && { ruleFrom: offered.get(d.id) }) };
   });
@@ -510,7 +574,7 @@ export function startDecisionCheck(ctx: Ctx, projectId: string, threadId: string
   if (!threadId) return;
   try {
     const project = ctx.repos.projects.header(projectId);
-    if (!project || project.editingPaused || !ctx.settings().learningChecks || !enabledSkills(ctx).length) return;
+    if (!project || project.editingPaused || !ctx.settings().learningChecks || !hasEnabledSkill(ctx)) return;
     const asked = ctx.repos.tasks.get(threadId);
     if (!asked || asked.projectId !== projectId || !editsDialogue(asked.kind) || asked.createdBy.type !== "human") return;
     // The editor's own requests: a hand-off shares the thread, and runs on the model a kind of work was given to, not the chat's.
