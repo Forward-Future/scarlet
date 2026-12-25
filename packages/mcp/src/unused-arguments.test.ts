@@ -158,3 +158,18 @@ it("includes the failing window index when frame_contact_sheet_batch rejects an 
     expect(texts(refused).join("\n")).toContain("windows.1");
   } finally { await c.close(); }
 });
+
+it("explains that leave and voiceIn belong inside each entry of cuts in dialogue_check_join", async () => {
+  const c = await connect();
+  try {
+    const withVoiceIn = await call(c, "dialogue_check_join", { version: "v1", cuts: [{ start: 1, end: 2 }], voiceIn: 0.04 });
+    expect(withVoiceIn.isError).toBe(true);
+    expect(texts(withVoiceIn).join("\n")).toContain("Put voiceIn inside each entry of cuts, not at the top level");
+    const withBoth = await call(c, "dialogue_check_join", { version: "v1", cuts: [{ start: 1, end: 2 }], leave: 0.15, voiceIn: 0.04 });
+    expect(withBoth.isError).toBe(true);
+    expect(texts(withBoth).join("\n")).toContain("Put leave and voiceIn inside each entry of cuts, not at the top level");
+    const withRange = await call(c, "dialogue_check_join", { version: "v1", cuts: [{ start: 1, end: 2 }], start: 1, end: 2 });
+    expect(withRange.isError).toBe(true);
+    expect(texts(withRange).join("\n")).toContain("Give either one range or a cuts list, not both.");
+  } finally { await c.close(); }
+});

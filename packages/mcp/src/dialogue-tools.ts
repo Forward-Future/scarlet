@@ -196,18 +196,19 @@ Each join returns status (unchanged = both edges quiet; snapped = an edge moved 
 With \`cuts\`, \`joins\` come back in order, and a range that can't be checked carries its own \`error\`. A list too long to return whole leaves out nearbyWords, \`audio\` and alternativeWordRanges, unchanged joins first, then the others from the end of the list, and then acousticRetakeContinuity and partialWordRepeat details. Every join keeps its status and range, and \`evidenceLeftOut\` lists those missing some: check them again in a shorter list.`,
     { version: z.string(), crossfadeFrames, pace: paceInput, breath: breathInput("fromWord/toWord or afterWord", "The result's breath names any found, either way."), ...WordRef, ...PauseRef, start: z.number().finite().nonnegative().optional(), end: z.number().finite().positive().optional(), resumeWith,
       cuts: z.array(z.object(undescribed({ ...WordRef, ...PauseRef, start: z.number().finite().nonnegative().optional(), end: z.number().finite().positive().optional(), resumeWith })))
-        .min(1).max(100).optional().describe("Several removals to check in one call, each with the fields a single range takes (described above)"),
+        .min(1).max(100).optional().describe("Several removals to check in one call, each with the fields a single range takes (described above, including leave and voiceIn)"),
       ...audioOption(listen?.by === "file"
         ? "Write WAV files of about two seconds of the original recording around each edge to your task folder to open with your file viewer, for a single range"
         : "Attach about two seconds of the original recording around each edge as WAV, for a single range") },
-    async ({ version, includeAudio, resumeWith, cuts, crossfadeFrames = 0, pace, breath, ...cut }) => {
+    async ({ version, includeAudio, resumeWith, cuts, crossfadeFrames = 0, pace, breath, leave, voiceIn, ...cut }) => {
       const tl = await peekTimeline(version);
       const snapshot = tl.version === "draft" ? createHash("sha256").update(JSON.stringify(tl)).digest("hex") : tl.version;
       const wantAudio = !!listen && (includeAudio ?? defaultAudio);
-      const key = JSON.stringify([snapshot, cuts, cut, resumeWith, crossfadeFrames, pace, breath, wantAudio]);
+      const single = { ...cut, ...(leave !== undefined && { leave }), ...(voiceIn !== undefined && { voiceIn }) };
+      const key = JSON.stringify([snapshot, cuts, single, resumeWith, crossfadeFrames, pace, breath, wantAudio]);
       return joinChecks.collect(key, tl.version, cuts?.length ?? 1, async publish => {
         const { project } = await getProject();
-        const resolve = async (c: typeof cut, label: string) => {
+        const resolve = async (c: typeof single, label: string) => {
           const resolved = await resolveCutRange(tl, c, label, { ...planSources, pace, breath }, true);
           if (resolved.start >= resolved.end || resolved.end > timelineDuration(tl)) {
             throw new Error(`${label} ${resolved.start}–${resolved.end} s is not a nonempty range inside version ${tl.version} (0–${timelineDuration(tl).toFixed(2)} s).`);
@@ -245,6 +246,10 @@ With \`cuts\`, \`joins\` come back in order, and a range that can't be checked c
           if (Object.values(cut).some(value => value !== undefined) || resumeWith) {
             throw new Error("Give either one range or a cuts list, not both.");
           }
+          const perCut = [leave !== undefined && "leave", voiceIn !== undefined && "voiceIn"].filter(Boolean).join(" and ");
+          if (perCut) {
+            throw new Error(`Put ${perCut} inside each entry of cuts, not at the top level (use pace for batch-wide room tone).`);
+          }
           const checkedRanges = await Promise.all(cuts.map(async ({ resumeWith: quote, ...c }, i) => {
             try {
               const resolved = await resolve(c, `cuts[${i}]`);
@@ -260,7 +265,7 @@ With \`cuts\`, \`joins\` come back in order, and a range that can't be checked c
           await reportChecked(tl, checkedRanges.flat());
           return;
         }
-        const resolved = await resolve(cut, "Range");
+        const resolved = await resolve(single, "Range");
         await measureTimeline(tl, [resolved.start, resolved.end]);
         await reportChecked(tl, [resolved]);
         const { reading: checked, inspected } = await report(resolved, resumeWith);
