@@ -110,9 +110,11 @@ function persistUpload(ctx: Ctx, entry: StoredYouTubeUpload, workerPid: number |
  * Save how far an upload that runs here has got. Another open copy of Scarlet on this library can cancel it, and has
  * only the row to say so in: that cancel stands, and stops the upload here as the editor's own does.
  */
-function persistRunning(ctx: Ctx, entry: ActiveUpload): void {
-  const { changes } = ctx.db.prepare("UPDATE youtube_uploads SET state = ?, worker_pid = ?, json = ? WHERE id = ? AND state <> 'cancelled'")
-    .run(entry.job.phase, process.pid, JSON.stringify(toStored(entry)), entry.job.id);
+function persistRunning(ctx: Ctx, entry: ActiveUpload, { unsynced = false }: { unsynced?: boolean } = {}): void {
+  const statement = ctx.db.prepare("UPDATE youtube_uploads SET state = ?, worker_pid = ?, json = ? WHERE id = ? AND state <> 'cancelled'");
+  const payload = JSON.stringify(toStored(entry));
+  const write = () => statement.run(entry.job.phase, process.pid, payload, entry.job.id).changes;
+  const changes = unsynced ? ctx.db.unsynced(write) : write();
   if (!changes) cancelYouTubeUpload(ctx, entry.job.id);
 }
 
@@ -520,11 +522,11 @@ async function runPublishPipeline(
   req: YouTubePublishRequest,
   signal: AbortSignal,
 ): Promise<void> {
-  const update = (patch: Partial<YouTubeUploadJob>) => {
+  const update = (patch: Partial<YouTubeUploadJob>, opts?: { unsynced?: boolean }) => {
     // A video YouTube has made is on the channel, however the upload was stopped: it ends done, with its link.
     if (entry.job.phase === "done" || (entry.job.phase === "cancelled" && patch.phase !== "done")) return;
     entry.job = { ...entry.job, ...patch };
-    if (isUploadActive(entry.job.phase)) persistRunning(ctx, entry);
+    if (isUploadActive(entry.job.phase)) persistRunning(ctx, entry, opts);
     else persistUpload(ctx, entry, null);
     emitUpload(ctx, entry.job);
   };
@@ -539,7 +541,7 @@ async function runPublishPipeline(
       const cleared = entry.job.remainingSeconds !== undefined && remainingSeconds === undefined;
       if (!cleared && t - lastProgressAt < PROGRESS_THROTTLE_MS && progress < 1) return;
       lastProgressAt = t;
-      quietProgress(ctx, `YouTube export progress (${entry.job.id})`, () => update({ phase: "rendering", progress, remainingSeconds }));
+      quietProgress(ctx, `YouTube export progress (${entry.job.id})`, () => update({ phase: "rendering", progress, remainingSeconds }, { unsynced: true }));
     }, signal);
     signal.throwIfAborted();
 
@@ -645,7 +647,7 @@ async function runPublishPipeline(
           bytesUploaded: uploaded,
           bytesTotal: total,
           progress: total > 0 ? Math.min(1, uploaded / total) : 1,
-        }));
+        }, { unsynced: true }));
       },
     });
 
