@@ -1,5 +1,5 @@
 import { rm } from "node:fs/promises";
-import { setTimeout as delay } from "node:timers/promises";
+import { setImmediate as yieldToEditor, setTimeout as delay } from "node:timers/promises";
 import { removeWithRetry } from "@scarlet/render";
 import type { StorageSelection } from "@scarlet/shared";
 import type { Ctx } from "../context.js";
@@ -11,6 +11,10 @@ const TRASH_DAYS = 30;
 const DAY = 24 * 60 * 60 * 1000;
 const FORCE_WORK_SETTLE_MS = 1000;
 const FORCE_PURGE_RETRY_MS = 5000;
+/** The window has opened and read its project by then, and startup's own recovery has had its turn. */
+const LEFTOVER_EVENTS_AFTER_MS = 45_000;
+const LEFTOVER_EVENTS_AT_ONCE = 100;
+const LEFTOVER_EVENTS_TURN_MS = 8;
 
 /** When a project moved to the Trash at `deletedAt` is removed for good. */
 export const purgeDate = (deletedAt: string) => new Date(Date.parse(deletedAt) + TRASH_DAYS * DAY).toISOString();
@@ -137,15 +141,70 @@ export function purgeTrash(ctx: Ctx, nowMs = Date.now()): number {
   return expired.length;
 }
 
+/**
+ * Remove what was said in requests that are no longer in the library, a little at a time so the engine keeps serving
+ * the window. It usually finds none. Each request is looked up through the index on task_id, without reading its events
+ * or holding the library's write lock. Every delete checks again that the request is missing, so one saved meanwhile
+ * keeps its events. A quit part way loses nothing: the next start looks again. Returns how many events went.
+ */
+export async function removeLeftoverEvents(ctx: Ctx): Promise<number> {
+  const next = ctx.db.prepare(`SELECT task_id AS id, EXISTS (SELECT 1 FROM tasks WHERE id = event.task_id) AS kept
+    FROM task_events event WHERE task_id > ? ORDER BY task_id LIMIT 1`);
+  const remove = ctx.db.prepare(`DELETE FROM task_events WHERE rowid IN (SELECT rowid FROM task_events
+    WHERE task_id IN (SELECT value FROM json_each(?)) AND NOT EXISTS (SELECT 1 FROM tasks WHERE id = task_events.task_id) LIMIT ?)`);
+  let removed = 0;
+  let after = "";
+  let missing: string[] = [];
+  let deadline = performance.now() + LEFTOVER_EVENTS_TURN_MS;
+  const rest = async () => {
+    await yieldToEditor();
+    deadline = performance.now() + LEFTOVER_EVENTS_TURN_MS;
+  };
+  while (!ctx.shutdown.aborted) {
+    const request = next.get(after) as { id: string; kept: number } | undefined;
+    if (request) {
+      after = request.id;
+      if (!request.kept) missing.push(request.id);
+    }
+    // Missing requests are gathered, since each save can wait for the drive.
+    if (missing.length >= LEFTOVER_EVENTS_AT_ONCE || !request) {
+      const ids = JSON.stringify(missing);
+      while (missing.length && !ctx.shutdown.aborted) {
+        const changes = Number(withoutWaiting(ctx, () => remove.run(ids, LEFTOVER_EVENTS_AT_ONCE)).changes);
+        removed += changes;
+        await rest();
+        if (changes < LEFTOVER_EVENTS_AT_ONCE) missing = [];
+      }
+    }
+    if (!request) break;
+    if (performance.now() >= deadline) await rest();
+  }
+  if (removed) ctx.log(`[trash] removed ${removed} ${removed === 1 ? "event" : "events"} of requests no longer in the library`);
+  return removed;
+}
+
+/** A write that can be left for later: it fails at once while another engine is saving, and doesn't wait for the drive. */
+function withoutWaiting<T>(ctx: Ctx, write: () => T): T {
+  const wait = ctx.db.pragma("busy_timeout", { simple: true });
+  ctx.db.pragma("busy_timeout = 0");
+  try { return ctx.db.unsynced(write); }
+  finally { ctx.db.pragma(`busy_timeout = ${wait}`); }
+}
+
 export function scheduleTrashPurge(ctx: Ctx): () => void {
-  // Found through the index on task_id: Scarlet starts without reading what every request ever said.
-  ctx.db.exec(`DELETE FROM task_events WHERE rowid IN (SELECT event.rowid FROM task_events event
-    WHERE NOT EXISTS (SELECT 1 FROM tasks WHERE tasks.id = event.task_id))`);
+  const leftovers = setTimeout(() => {
+    void ctx.track(removeLeftoverEvents(ctx)).catch(error =>
+      ctx.log(`[trash] couldn’t remove events of missing requests and will try at the next start: ${(error as Error).message}`));
+  }, LEFTOVER_EVENTS_AFTER_MS);
+  leftovers.unref();
   const run = () => {
     try { purgeTrash(ctx); } catch (error) { ctx.log(`[trash] cleanup will retry: ${error}`); }
   };
   run();
   const timer = setInterval(run, 6 * 60 * 60 * 1000);
   timer.unref();
-  return () => clearInterval(timer);
+  return () => {
+    clearTimeout(leftovers);
+    clearInterval(timer);
+  };
 }

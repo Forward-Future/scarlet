@@ -12,7 +12,9 @@ import { wireHostExportCompletion } from "./devices/export.js";
 import { startWalCheckpointer } from "./walCheckpointer.js";
 import { foldStrandedPasses, recordLeftOutFootage, retireLeftoverPasses } from "./services/changes.js";
 import { migrateGlobalSkills } from "./services/skills.js";
-import { migrateDialogueOperations } from "./services/tasks.js";
+import { seedSkillList } from "./services/skillSeed.js";
+import { continueReadyRuns } from "./services/taskRecovery.js";
+import { migrateDialogueOperations, settleClosingChecks } from "./services/tasks.js";
 import { scheduleTrashPurge } from "./services/trash.js";
 
 let directory: string;
@@ -514,10 +516,17 @@ it("finds what the start-up repairs and the export list look for without reading
     migrateDialogueOperations(ctx);
     ctx.renders.exports();
     wireHostExportCompletion(ctx);
-    const queries = [...new Set(prepare.mock.calls.map(([sql]) => sql))].filter(sql => /^SELECT json\b.*FROM (changes|tasks|renders)\b/s.test(sql));
+    continueReadyRuns(ctx);
+    settleClosingChecks(ctx);
+    seedSkillList(ctx, [{ folder: "sample-style", content: "---\nname: sample-style\ndescription: A sample\n---\nCut on the beat." }]);
+    ctx.repos.usage.taskTotals("tsk_sample");
+    const queries = [...new Set(prepare.mock.calls.map(([sql]) => sql))].filter(sql =>
+      /^SELECT json\b.*FROM (changes|tasks|renders|activity)\b/s.test(sql) || /FROM tasks WHERE kind = 'hand_off'/.test(sql));
     prepare.mockRestore();
     // Each begins with an index that holds only the rows of projects with a proposal waiting, or the rows it looks for.
-    expect(queries.map(sql => (ctx.db.prepare("EXPLAIN QUERY PLAN " + sql).all() as { detail: string }[])[0]!.detail)).toEqual([
+    const plans = queries.map(sql => (ctx.db.prepare("EXPLAIN QUERY PLAN " + sql).all() as { detail: string }[]).map(row => row.detail));
+    expect(plans.pop()).toContain("SEARCH tasks USING INDEX tasks_handed_off (<expr>=?)");
+    expect(plans.map(([first]) => first)).toEqual([
       "SEARCH changes USING INDEX changes_project_state (project_id=? AND state=?)",
       "SEARCH changes USING INDEX changes_state (state=?)",
       `SCAN changes USING INDEX changes_left_out_reread_v${LEFT_OUT_READING}`,
@@ -526,6 +535,10 @@ it("finds what the start-up repairs and the export list look for without reading
       "SCAN tasks USING INDEX tasks_dialogue_unset",
       "SCAN renders USING INDEX renders_export",
       "SCAN renders USING INDEX renders_export",
+      "SEARCH tasks USING INDEX tasks_continue_when_ready (state=?)",
+      "SEARCH tasks USING INDEX tasks_state (state=?)",
+      "SEARCH tasks USING INDEX tasks_closing_check_failed (state=?)",
+      "SCAN activity USING INDEX activity_skill_deleted",
     ]);
   } finally { await ctx.close(); }
 });
@@ -536,12 +549,11 @@ it("starts without reading every saved skill version or everything a request sai
     const run = [vi.spyOn(ctx.db, "prepare"), vi.spyOn(ctx.db, "exec")];
     migrateGlobalSkills(ctx);
     scheduleTrashPurge(ctx)();
-    const queries = run.flatMap(spy => spy.mock.calls.map(([sql]) => sql)).filter(sql => /JOIN skill_versions|FROM task_events/.test(sql));
+    const queries = run.flatMap(spy => spy.mock.calls.map(([sql]) => sql)).filter(sql => /JOIN skill_versions|task_events/.test(sql));
     run.forEach(spy => spy.mockRestore());
     const plans = queries.map(sql => (ctx.db.prepare("EXPLAIN QUERY PLAN " + sql).all() as { detail: string }[]).map(row => row.detail).join("; "));
     expect(plans).toEqual([
       expect.stringMatching(/^SCAN skills; SEARCH v USING INDEX \S+ \(skill_id=\? AND version=\?\)$/),
-      expect.stringMatching(/^SEARCH task_events USING INTEGER PRIMARY KEY \(rowid=\?\); .*SCAN event USING COVERING INDEX task_events_task; /),
     ]);
   } finally { await ctx.close(); }
 });
