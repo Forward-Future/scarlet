@@ -766,16 +766,36 @@ Tried and left out:
 - A second lane of the media engine for preview copies made one about 1.35 times as fast, for more memory, and what the chip encodes can't be shown to be the same.
 - The closing check's joins read before it is asked for would be grouped otherwise, and Whisper can then hear other words.
 - Shorter slices when a project's edits are first listed, with the files a window waits for ahead of them, gained nothing measurable once each clip is checked once.
-- The last sound encode of a finished preview started early: 1.08 times. It is one stream whose every frame depends on the one before.
+- The last sound encode of a finished preview started early: 1.08 times. It is one stream whose every frame depends on the one before. Encoded in parts side by side since (`soundParts.ts`, below).
 
 Seen and left:
 
 - The program that fetches web video unpacks itself at every start, 8 s each time. Kept unpacked it starts in 0.3 s. Scarlet would have to fetch its other package.
 - **Restart to update** unpacks 487 MB while the editor waits: 390 s over 47 presses, up to 102 s. It could be done in the background, with the files checked again before the swap.
-- A finished preview's sound is encoded to AAC after its exact mix is ready, most of a 46 s median wait on long edits. Carrying the exact mix instead would change what the preview file holds.
+- A finished preview's sound is encoded to AAC after its exact mix is ready, most of a 46 s median wait on long edits. Carrying the exact mix instead would change what the preview file holds. It is encoded in parts since.
 - The first picture of a video on another computer: a prototype that read the file's index in fewer trips took 517 ms instead of 808 on a fast network, and was slower in one round on a slow one.
 - Codex and the other harnesses with a single tool call run even reads one at a time, so briefs handed off in one message still start one after another there.
 
 ```sh
 MODELS="/path/to/local/models" SCARLET_BIN_DIR="/Applications/Scarlet.app/Contents/MacOS" node apps/server/scripts/bench-pass-prep.mjs <recording>...
 ```
+
+## The sound of a long edit, encoded side by side
+
+The app's log of 2026-12-17 to 12-25 held 39 finished previews of 238–561 sections. In 19 of them the last thing the preview waited for was one FFmpeg encoding the whole soundtrack to AAC on one core. Now a soundtrack of two minutes or more is encoded in parts of 30 s, on up to a quarter of the cores and at most eight (two on a computer with twice as much work as cores), and the parts are written as one file (`packages/render/src/soundParts.ts`).
+
+Each part starts four to six seconds before the one ahead of it ends. It takes over right after a packet that both encoders made alike, byte for byte, so every packet is still decoded after the one its encoder made before it. Where two parts have no such packet they are encoded again as one, and with more than one in eight joins like that, as in a steady tone, one encoder does the whole, as it does whenever anything fails.
+
+Measured on December 25, 2026 (M3 Ultra, 28 cores, shared with other work at a load of 19–49), main `597e88c9` and this branch in turn, with the sections already mixed:
+
+| The finished soundtrack | Before | After |
+| --- | ---: | ---: |
+| 23 min, 250 clips, median of 5 | 41.7 s (39.3–48.9) | 10.3 s (7.4–13.0) |
+| The same once at a load over 56, with two encoders | 62.6 s | 35.7 s |
+| 23 min with loudness and a true-peak limiter on the whole mix, median of 3 | 44.9 s (43.3–49.2) | 27.3 s (23.3–27.3) |
+
+With such a limiter, the limiter itself is what takes the time: it hears all that came before and runs on one core. The parts are encoded while it plays, from a temporary file of 1.4 GB an hour. An edit under two minutes is encoded as before.
+
+At 252 joins, in speech, music, percussion, clipped and mastered sound, a sweep and speech with silences, the error at a join and in the two seconds after it was like that of another ordinary encode at the same moments. Against the single encode it was 2.2 dB larger at worst at a join and 4.0 dB in the two seconds after one, and the other ordinary encodes' 3.3 and 4.3 dB. Packet counts, times, priming and length were the same as the single encode's. These are measurements: nobody had listened to it when this was written.
+
+A soundtrack keeps its name in the cache, so none that is finished is made again. The 128k sound of the smaller export and the 320k of the best one are still encoded in one go. So is an edit of 16 clips or fewer, whose sound is mixed and encoded by one FFmpeg.
