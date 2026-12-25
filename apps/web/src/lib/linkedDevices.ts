@@ -7,6 +7,10 @@ import { clearRememberedLocalDevice, rememberDevice, rememberedDevice, remembere
 
 const CACHE_KEY = "scarlet.devices.cache.v1";
 const CACHE_TTL_MS = 5 * 60_000;
+const CACHE_PERSIST_MS = 60_000;
+const VIEW_INTERVAL_MS = 5_000;
+const CATALOG_INTERVAL_MS = 10_000;
+const FAST_INTERVAL_MS = 1_500;
 
 interface CachedDevices {
   view: LinkedDevicesView | null;
@@ -15,6 +19,7 @@ interface CachedDevices {
 }
 
 let memoryCache: CachedDevices | null = null;
+let storedAt = 0;
 let localDevice: DeviceIdentity | null = null;
 let localDeviceLoaded = false;
 let localDeviceRequest: Promise<void> | null = null;
@@ -37,10 +42,12 @@ function readCache(): CachedDevices {
           peers: Array.isArray(parsed.peers) ? parsed.peers : [],
           at: parsed.at,
         };
+        storedAt = parsed.at;
         return memoryCache;
       }
     }
   } catch { /* sessionStorage is optional. */ }
+  storedAt = 0;
   return { view: null, peers: [], at: 0 };
 }
 
@@ -85,16 +92,21 @@ function writeCache({ view, peers }: { view?: LinkedDevicesView; peers?: DeviceP
         return catalog.filter(group => linked.has(group.id));
       })()
     : catalog;
+  const now = Date.now();
   const next: CachedDevices = {
     view: unchanged(prev.view, nextView ?? undefined),
     peers: unchanged(prev.peers, visible.length === catalog.length ? catalog : visible),
-    at: Date.now(),
+    at: now,
   };
   memoryCache = next;
-  try { sessionStorage.setItem(CACHE_KEY, JSON.stringify(next)); } catch { /* sessionStorage is optional. */ }
-  if (localChanged || next.view !== prev.view || next.peers !== prev.peers) {
-    notifyCacheListeners();
+  const changed = localChanged || next.view !== prev.view || next.peers !== prev.peers;
+  if (changed || !storedAt || now - storedAt >= CACHE_PERSIST_MS) {
+    try {
+      sessionStorage.setItem(CACHE_KEY, JSON.stringify(next));
+      storedAt = now;
+    } catch { /* sessionStorage is optional. */ }
   }
+  if (changed) notifyCacheListeners();
 }
 
 // A confirmed Trash supersedes any catalog read started before the other computer replied.
@@ -111,6 +123,7 @@ export function removeCachedProject(device: string, project: string) {
 
 export function clearDeviceCache() {
   memoryCache = null;
+  storedAt = 0;
   localDevice = null;
   localDeviceLoaded = false;
   localDeviceRequest = null;
@@ -166,26 +179,64 @@ function pollDelay(interval: number, failures: number) {
   return Math.min(60_000, interval * 2 ** Math.max(0, failures - 1));
 }
 
+type PendingRefresh = "automatic" | "manual";
+
+function isHidden(): boolean {
+  return typeof document !== "undefined" && document.hidden;
+}
+
+function onVisibilityChange(listener: () => void): () => void {
+  if (typeof document === "undefined") return () => {};
+  document.addEventListener("visibilitychange", listener);
+  return () => document.removeEventListener("visibilitychange", listener);
+}
+
+function mergePendingRefresh(current: PendingRefresh | undefined, automatic: boolean): PendingRefresh {
+  return !automatic || current === "manual" ? "manual" : "automatic";
+}
+
 // A page and its open panels follow the same computers. Share the timer and request
 // until the last reader leaves. Only catalog readers also ask for projects.
 type ReportError = (message: string) => void;
-const polls = new Map<boolean, ReturnType<typeof pollDevices>>();
+type CatalogMode = "none" | "poll" | "refresh" | "force";
+interface DevicePoll {
+  load(force?: boolean, catalogMode?: CatalogMode): void;
+  subscribe(report: ReportError, catalog: boolean): () => void;
+}
+let devicePoll: DevicePoll | undefined;
 
-function pollDevices(catalog: boolean) {
+function pollDevices(): DevicePoll {
   const readers = new Set<ReportError>();
+  let catalogReaders = 0;
   let timer: number | undefined;
   let viewBusy = false, viewQueued = false, viewQueuedForce = false;
   let catalogBusy = false, catalogQueued = false, catalogQueuedForce = false;
   let error = "";
-  let failures = 0, catalogFailures = 0, retryCatalogAt = 0;
+  let failures = 0, retryViewAt = 0;
+  let catalogFailures = 0, retryCatalogAt = 0, nextCatalogAt = 0;
+  let pendingRefresh: PendingRefresh | undefined;
   let unsubscribe: (() => void) | undefined;
+  let stopVisibility: (() => void) | undefined;
+
+  const hasStatusReader = () => readers.size > catalogReaders;
+  const isFast = () => {
+    const { view, peers } = readCache();
+    return isReconnecting(view, catalogReaders ? peers : []);
+  };
+  const viewInterval = (fast: boolean) => fast ? FAST_INTERVAL_MS : hasStatusReader() ? VIEW_INTERVAL_MS : CATALOG_INTERVAL_MS;
+  const catalogInterval = (fast: boolean) => fast ? FAST_INTERVAL_MS : CATALOG_INTERVAL_MS;
 
   function schedule() {
-    if (!readers.size || viewBusy) return;
     window.clearTimeout(timer);
-    const { view, peers } = readCache();
-    const fast = isReconnecting(view, catalog ? peers : []);
-    timer = window.setTimeout(() => void load(false), pollDelay(fast ? 1500 : catalog ? 10000 : 5000, failures));
+    timer = undefined;
+    if (!readers.size || viewBusy || isHidden()) return;
+    const fast = isFast();
+    const now = Date.now();
+    if (fast && nextCatalogAt > now + FAST_INTERVAL_MS) {
+      nextCatalogAt = now + FAST_INTERVAL_MS;
+    }
+    const delay = failures ? Math.max(0, retryViewAt - now) : pollDelay(viewInterval(fast), 0);
+    timer = window.setTimeout(() => void load(false, "poll"), delay);
   }
 
   async function loadView() {
@@ -194,6 +245,7 @@ function pollDevices(catalog: boolean) {
     viewBusy = true;
     const previousError = error;
     window.clearTimeout(timer);
+    timer = undefined;
     try {
       const view = await deviceCall<LinkedDevicesView>("");
       view.peers.forEach(rememberDevice);
@@ -204,10 +256,12 @@ function pollDevices(catalog: boolean) {
       }
       writeCache({ view });
       failures = 0;
+      retryViewAt = 0;
       error = "";
     } catch (e) {
       if (!viewQueued) {
         failures++;
+        retryViewAt = Date.now() + pollDelay(viewInterval(isFast()), failures);
         error = errorMessage(e);
       }
     } finally {
@@ -215,12 +269,17 @@ function pollDevices(catalog: boolean) {
       if (error !== previousError) for (const report of readers) report(error);
       if (readers.size) {
         if (viewQueued) {
-          const force = viewQueuedForce;
+          const queuedForce = viewQueuedForce;
+          const queuedCatalog: CatalogMode = catalogQueued ? (catalogQueuedForce ? "force" : "refresh") : "none";
           viewQueued = false;
           viewQueuedForce = false;
           catalogQueued = false;
           catalogQueuedForce = false;
-          void load(force);
+          if (isHidden()) {
+            pendingRefresh = mergePendingRefresh(pendingRefresh, !(queuedForce || queuedCatalog === "force"));
+          } else {
+            void load(queuedForce, queuedCatalog);
+          }
         } else {
           schedule();
         }
@@ -228,11 +287,15 @@ function pollDevices(catalog: boolean) {
     }
   }
 
-  async function loadCatalog(force: boolean) {
-    if (!catalog || !readers.size) return;
+  async function loadCatalog(mode: Exclude<CatalogMode, "none">) {
+    if (!readers.size || !catalogReaders) return;
+    const force = mode === "force";
+    const now = Date.now();
     // A failed catalog alone should not slow down healthy device status checks.
-    if (!force && Date.now() < retryCatalogAt) return;
+    if (!force && now < retryCatalogAt) return;
+    if (mode === "poll" && now < nextCatalogAt) return;
     if (catalogBusy) {
+      if (mode === "poll") return;
       catalogQueued = true;
       if (force) catalogQueuedForce = true;
       return;
@@ -241,60 +304,121 @@ function pollDevices(catalog: boolean) {
     const revision = catalogRevision;
     try {
       const projects = await deviceCall<{ devices: DeviceProjects[] }>("/projects?cached=1").catch(() => null);
-      if (!readers.size || catalogQueued || revision !== catalogRevision) return;
+      if (!readers.size || !catalogReaders || catalogQueued || revision !== catalogRevision) return;
       const peers = Array.isArray(projects?.devices) ? projects.devices : undefined;
       if (peers) writeCache({ peers });
+      const doneAt = Date.now();
       catalogFailures = peers ? 0 : catalogFailures + 1;
-      retryCatalogAt = catalogFailures ? Date.now() + pollDelay(10_000, catalogFailures) : 0;
+      retryCatalogAt = catalogFailures ? doneAt + pollDelay(CATALOG_INTERVAL_MS, catalogFailures) : 0;
+      nextCatalogAt = doneAt + catalogInterval(isFast());
     } finally {
       catalogBusy = false;
-      if (readers.size && catalogQueued) {
+      if (readers.size && catalogReaders && catalogQueued) {
         const queuedForce = catalogQueuedForce;
         catalogQueued = false;
         catalogQueuedForce = false;
-        void loadCatalog(queuedForce);
+        if (isHidden()) pendingRefresh = mergePendingRefresh(pendingRefresh, !queuedForce);
+        else void loadCatalog(queuedForce ? "force" : "refresh");
       } else if (readers.size) {
+        if (!catalogReaders) {
+          catalogQueued = false;
+          catalogQueuedForce = false;
+        }
         schedule();
       }
     }
   }
 
-  function load(force = true) {
+  function load(force = true, catalogMode: CatalogMode = force ? "force" : "refresh") {
     if (!readers.size) return;
     // Let a slow catalog fetch keep running without blocking fresh `/devices` updates on device-change.
     if (viewBusy) {
       viewQueued = true;
       if (force) viewQueuedForce = true;
-      if (catalog) {
+      if (catalogReaders && catalogMode !== "none" && (catalogMode !== "poll" || !catalogBusy)) {
         catalogQueued = true;
-        if (force) catalogQueuedForce = true;
+        if (catalogMode === "force") catalogQueuedForce = true;
       }
       return;
     }
     void loadView();
-    if (catalog) void loadCatalog(force);
+    if (catalogReaders && catalogMode !== "none") void loadCatalog(catalogMode);
   }
 
-  return {
+  function onVisibility() {
+    if (!readers.size) return;
+    if (isHidden()) {
+      window.clearTimeout(timer);
+      timer = undefined;
+      return;
+    }
+    const pending = pendingRefresh;
+    pendingRefresh = undefined;
+    if (pending === "manual") {
+      void load(true, "force");
+      return;
+    }
+    const now = Date.now();
+    if (pending === "automatic" && !failures && !viewBusy) {
+      void load(false, "refresh");
+      return;
+    }
+    if (!viewBusy) {
+      if (!failures || now >= retryViewAt) void loadView();
+      else schedule();
+    }
+    if (catalogReaders && !catalogBusy) void loadCatalog("refresh");
+  }
+
+  const poll: DevicePoll = {
     load,
-    subscribe(report: ReportError) {
+    subscribe(report: ReportError, catalog: boolean) {
+      const hadStatus = hasStatusReader();
+      const hadCatalog = catalogReaders > 0;
       readers.add(report);
+      if (catalog) catalogReaders++;
       report(error);
       if (readers.size === 1) {
         unsubscribe = onDeviceRefresh(automatic => {
+          if (isHidden()) {
+            pendingRefresh = mergePendingRefresh(pendingRefresh, automatic);
+            return;
+          }
           if (!automatic || (!failures && !viewBusy)) void load(!automatic);
         });
-        void load();
+        stopVisibility = onVisibilityChange(onVisibility);
+        if (!isHidden()) void load(true, "force");
+      } else {
+        const addedCatalog = catalog && !hadCatalog;
+        if (addedCatalog && !isHidden()) void loadCatalog("force");
+        if (addedCatalog || hasStatusReader() !== hadStatus) schedule();
       }
+      let active = true;
       return () => {
+        if (!active) return;
+        active = false;
+        const wasStatus = hasStatusReader();
+        const wasFast = isFast();
         readers.delete(report);
-        if (readers.size) return;
-        window.clearTimeout(timer);
-        unsubscribe?.();
-        polls.delete(catalog);
+        if (catalog) catalogReaders--;
+        if (!readers.size) {
+          window.clearTimeout(timer);
+          timer = undefined;
+          unsubscribe?.();
+          stopVisibility?.();
+          if (devicePoll === poll) devicePoll = undefined;
+          return;
+        }
+        if (catalog && !catalogReaders) {
+          catalogQueued = false;
+          catalogQueuedForce = false;
+          nextCatalogAt = 0;
+        }
+        if (hasStatusReader() !== wasStatus || isFast() !== wasFast) schedule();
       };
     },
   };
+  return poll;
 }
 
 export function useDeviceList(catalog = false) {
@@ -302,7 +426,7 @@ export function useDeviceList(catalog = false) {
   const [view, setView] = useState(initial.view);
   const [peers, setPeers] = useState<DeviceProjects[]>(catalog ? initial.peers : []);
   const [error, setError] = useState("");
-  const refresh = useCallback(() => { void polls.get(catalog)?.load(); }, [catalog]);
+  const refresh = useCallback(() => { devicePoll?.load(true, catalog ? "force" : "none"); }, [catalog]);
 
   useEffect(() => {
     if (!devicesAvailable) return;
@@ -314,9 +438,8 @@ export function useDeviceList(catalog = false) {
     cacheListeners.add(sync);
     // Another reader may have published a snapshot between render and subscription.
     sync();
-    let poll = polls.get(catalog);
-    if (!poll) polls.set(catalog, poll = pollDevices(catalog));
-    const unsubscribe = poll.subscribe(setError);
+    devicePoll ??= pollDevices();
+    const unsubscribe = devicePoll.subscribe(setError, catalog);
     return () => { cacheListeners.delete(sync); unsubscribe(); };
   }, [catalog]);
   return { view, peers, refresh, error };
@@ -346,24 +469,36 @@ const sendReaders = new Set<SendReader>();
 let sendPoll: ReturnType<typeof pollFileSends> | undefined;
 
 function pollFileSends() {
-  let live = true, timer = 0, seq = 0, failures = 0, current: FileSend[] = [];
+  let live = true, timer: number | undefined, seq = 0, failures = 0, retryAt = 0, inFlight = false;
+  let current: FileSend[] = [];
+  let pendingRefresh: PendingRefresh | undefined;
   const apply = (next: FileSend[]) => {
     failures = 0;
+    retryAt = 0;
     const ended = current.some(prev => !next.some(s => s.id === prev.id && s.source === prev.source));
     current = unchanged(current, next);
     for (const reader of sendReaders) reader(current, ended);
   };
   const schedule = () => {
-    clearTimeout(timer);
-    timer = window.setTimeout(() => void read(), pollDelay(current.length ? 600 : 5000, failures));
+    window.clearTimeout(timer);
+    timer = undefined;
+    if (!live || isHidden()) return;
+    const delay = failures ? Math.max(0, retryAt - Date.now()) : (current.length ? 600 : VIEW_INTERVAL_MS);
+    timer = window.setTimeout(() => void read(), delay);
   };
   const read = async () => {
-    clearTimeout(timer);
+    window.clearTimeout(timer);
+    timer = undefined;
     const req = ++seq;
+    inFlight = true;
     const next = await deviceCall<{ sends: FileSend[] }>("/sends").then(r => r?.sends, () => undefined);
+    if (req === seq) inFlight = false;
     if (!live || req !== seq) return;
     if (Array.isArray(next)) apply(next);
-    else failures++;
+    else {
+      failures++;
+      retryAt = Date.now() + pollDelay(current.length ? 600 : VIEW_INTERVAL_MS, failures);
+    }
     schedule();
   };
   const onChange = (event: Event) => {
@@ -371,22 +506,47 @@ function pollFileSends() {
     if (detail) {
       // Supersede any older poll in flight so it cannot overwrite the fresher list returned by POST/PUT/DELETE.
       ++seq;
+      inFlight = false;
       // Send mutations can return just outbound jobs. Keep the incoming jobs from the latest poll.
       apply(detail.some(send => send.source) ? detail : [...detail, ...current.filter(send => send.source)]);
       schedule();
+    } else if (isHidden()) {
+      pendingRefresh = "manual";
     } else {
       void read();
     }
   };
-  void read();
-  const unsubscribe = onDeviceRefresh(automatic => automatic && failures ? undefined : read());
+  const stopVisibility = onVisibilityChange(() => {
+    if (!live) return;
+    if (isHidden()) {
+      window.clearTimeout(timer);
+      timer = undefined;
+      return;
+    }
+    const pending = pendingRefresh;
+    pendingRefresh = undefined;
+    if (pending === "manual" || (pending === "automatic" && !failures) || (!inFlight && (!failures || Date.now() >= retryAt))) {
+      void read();
+    } else if (!inFlight) {
+      schedule();
+    }
+  });
+  if (!isHidden()) void read();
+  const unsubscribe = onDeviceRefresh(automatic => {
+    if (isHidden()) {
+      pendingRefresh = mergePendingRefresh(pendingRefresh, automatic);
+      return;
+    }
+    return automatic && failures ? undefined : read();
+  });
   window.addEventListener("scarlet:file-sends", onChange);
   return {
     snapshot: () => current,
     stop() {
       live = false;
-      clearTimeout(timer);
+      window.clearTimeout(timer);
       window.removeEventListener("scarlet:file-sends", onChange);
+      stopVisibility();
       unsubscribe();
     },
   };
@@ -432,6 +592,7 @@ export async function changeFileSend(method: "POST" | "PUT" | "DELETE", id = "",
 }
 export function useProjectMoves(sources: string[], completed:()=>void) {
   const [moves,setMoves]=useState<(ProjectMove & {source:string})[]>([]);
+  const movesRef = useRef(moves);
   const [refresh,setRefresh]=useState(0);
   const sourcesKey=sources.join(",");
   useEffect(()=>{
@@ -441,27 +602,65 @@ export function useProjectMoves(sources: string[], completed:()=>void) {
     const bySource = new Map<string, (ProjectMove & {source:string})[]>();
     // One unreachable computer must not slow progress on another, or retry on its faster timer.
     const checks = list.map(source => {
-      let timer = 0, seq = 0, failures = 0;
+      let timer: number | undefined, seq = 0, failures = 0, retryAt = 0, inFlight = false;
+      let pendingRefresh: PendingRefresh | undefined;
+      const interval = () => bySource.get(source)?.some(m => m.state === "copying" || m.state === "finishing") ? 600 : VIEW_INTERVAL_MS;
+      const schedule = () => {
+        window.clearTimeout(timer);
+        timer = undefined;
+        if (!live || isHidden()) return;
+        const delay = failures ? Math.max(0, retryAt - Date.now()) : interval();
+        timer = window.setTimeout(() => void read(), delay);
+      };
       const read = async (automatic = false) => {
         if (automatic && failures) return;
-        clearTimeout(timer);
+        window.clearTimeout(timer);
+        timer = undefined;
         const req = ++seq;
+        inFlight = true;
         const next = await deviceCall<{ moves: ProjectMove[] }>("/moves/" + source).then(r => r?.moves, () => undefined);
+        if (req === seq) inFlight = false;
         if (!live || req !== seq) return;
         if (Array.isArray(next)) {
           failures = 0;
+          retryAt = 0;
           bySource.set(source, next.map(m => ({ ...m, source })));
-          setMoves(list.flatMap(id => bySource.get(id) ?? []));
+          const merged = unchanged(movesRef.current, list.flatMap(id => bySource.get(id) ?? []));
+          if (merged !== movesRef.current) {
+            movesRef.current = merged;
+            setMoves(merged);
+          }
         } else {
           // Preserve the last known moves across transient disconnects.
           failures++;
+          retryAt = Date.now() + pollDelay(interval(), failures);
         }
-        const active = bySource.get(source)?.some(m => m.state === "copying" || m.state === "finishing");
-        timer = window.setTimeout(read, pollDelay(active ? 600 : 5000, failures));
+        schedule();
       };
-      void read();
-      const unsubscribe = onDeviceRefresh(read);
-      return () => { clearTimeout(timer); unsubscribe(); };
+      if (!isHidden()) void read();
+      const unsubscribe = onDeviceRefresh(automatic => {
+        if (isHidden()) {
+          pendingRefresh = mergePendingRefresh(pendingRefresh, automatic);
+          return;
+        }
+        return read(automatic);
+      });
+      const stopVisibility = onVisibilityChange(() => {
+        if (!live) return;
+        if (isHidden()) {
+          window.clearTimeout(timer);
+          timer = undefined;
+          return;
+        }
+        const pending = pendingRefresh;
+        pendingRefresh = undefined;
+        if (pending === "manual" || (pending === "automatic" && !failures) || (!inFlight && (!failures || Date.now() >= retryAt))) {
+          void read(false);
+        } else if (!inFlight) {
+          schedule();
+        }
+      });
+      return () => { window.clearTimeout(timer); stopVisibility(); unsubscribe(); };
     });
     return () => {
       live = false;
