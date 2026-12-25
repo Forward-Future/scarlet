@@ -11,7 +11,6 @@ import {
   formatTimecode,
   frameAligned,
   makeMediaClip,
-  mergeRanges,
   sizeForShortSide,
   timelineDuration,
   timelineFromKeepRanges,
@@ -220,13 +219,6 @@ describe("diff", () => {
     // Only the trimmed second (9–10 s, now a gap before take 3) looks different.
     expect(d.ranges[0]!.start).toBe(9);
     expect(d.ranges[0]!.end).toBe(10);
-  });
-
-  it("merges ranges", () => {
-    expect(mergeRanges([{ start: 0, end: 2 }, { start: 1, end: 3 }, { start: 5, end: 6 }])).toEqual([
-      { start: 0, end: 3 },
-      { start: 5, end: 6 },
-    ]);
   });
 });
 

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { applyOps, clipEnd, createProject, emptyTimeline, makeMediaClip, makeTrack, Transform, type MediaAsset, type MediaClip, type Timeline } from "@scarlet/timeline";
+import { applyOps, clipEnd, Transform, type MediaAsset, type MediaClip, type Timeline } from "@scarlet/timeline";
 import { frameShown, framingOps, type Box } from "./framing.js";
+import { clip, demo } from "./framing.testkit.js";
 
 const canvas = { width: 1920, height: 1080 };
 const source = { width: 3840, height: 2160 };
@@ -8,23 +9,7 @@ const media: MediaAsset[] = [
   { id: "screen", kind: "video", name: "screen", path: "screen.mp4", ...source },
   { id: "camera", kind: "video", name: "camera", path: "camera.mp4", ...source },
 ];
-const inset = Transform.parse({ scale: 0.3, x: 0.326, y: 0.315, cropLeft: 0.105, cropRight: 0.05, cornerRadius: 0.095 });
 const close = (a: Box, b: Box, slack = 1e-3) => a.every((n, i) => Math.abs(n - b[i]!) <= slack);
-
-/** A screen recording cut into clips at `cuts`, each jumping a second ahead in its source, with the camera inset over it. */
-function demo(cuts: number[], end: number): Timeline {
-  const tl = emptyTimeline(createProject("Demo").id);
-  const upper = makeTrack("video", "Camera", "v2");
-  const edges = [0, ...cuts, end];
-  edges.slice(0, -1).forEach((start, i) => {
-    const length = edges[i + 1]! - start, from = start + i;
-    tl.tracks[0]!.clips.push(makeMediaClip("screen", from, from + length, start, { id: `screen_${i}`, volume: 0 }));
-    upper.clips.push(makeMediaClip("camera", from, from + length, start, { id: `camera_${i}`, transform: inset }));
-  });
-  tl.tracks.splice(1, 0, upper);
-  return tl;
-}
-const clip = (tl: Timeline, id: string) => tl.tracks.flatMap(t => t.clips).find(c => c.id === id) as MediaClip;
 const crop = (c: MediaClip) => { const t = Transform.parse(c.transform ?? {}); return [t.cropLeft, t.cropTop, t.cropRight, t.cropBottom]; };
 function shownAt(tl: Timeline, time: number) {
   const playing = tl.tracks[0]!.clips.find(c => c.timelineIn <= time && time < clipEnd(c)) as MediaClip;

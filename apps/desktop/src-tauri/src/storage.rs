@@ -2668,16 +2668,18 @@ mod tests {
 
     #[test]
     fn an_interrupted_move_that_can_never_finish_is_given_up_once() {
-        // Opening either library changes its database. The rest are other work done in one of them since.
+        // Opening either library changes its database (even at the same byte length). The rest are other work done in one of them since.
+        let (old_db, new_db) = ([SQLITE_HEADER.as_slice(), b"before"].concat(), [SQLITE_HEADER.as_slice(), b"after!"].concat());
         for (phase, differs) in [("copying", "scarlet.db"), ("cleaning_source", "scarlet.db"), ("copying", "scarlet.db-wal"),
             ("copying", "skills/story/SKILL.md"), ("cleaning_source", "skills/story/SKILL.md")] {
             let tmp = tempfile::tempdir().unwrap();
             let (src, dst, paths, mut config) = half_made_move(tmp.path());
             write_synced(&dst.join("projects/p/media/long.mp4"), b"a long recording");
-            write_synced(&dst.join("scarlet.db"), SQLITE_HEADER);
+            write_synced(&src.join("scarlet.db"), &old_db);
+            write_synced(&dst.join("scarlet.db"), &old_db);
             for dir in ["tmp", "skills"] { fs::create_dir_all(dst.join(dir)).unwrap(); }
             if differs.starts_with("skills") { write_synced(&src.join(differs), b"first version"); }
-            write_synced(&dst.join(differs), b"SQLite format 3\0changed since it was copied");
+            write_synced(&dst.join(differs), &new_db);
             let mut journal = read_move_journal(&paths.config_file).unwrap();
             journal.phase = phase.into();
             write_move_journal(&paths.config_file, &journal).unwrap();
@@ -2695,8 +2697,10 @@ mod tests {
             assert!(settle_library(&LibraryHold::take(&paths.config_file), &paths, &config).is_none());
             assert!(!move_journal_path(&paths.config_file).exists(), "{phase}, {differs}: every launch compares all the recordings again");
             assert_eq!(&paths.data_dir(), opened);
+            assert_eq!(fs::read(src.join("scarlet.db")).unwrap(), old_db);
+            assert_eq!(&fs::read(dst.join("scarlet.db")).unwrap(), if differs == "scarlet.db" { &new_db } else { &old_db });
             for dir in [&src, &dst] {
-                for file in ["scarlet.db", "projects/p/media/first.mp4", "projects/p/media/long.mp4"] { assert!(dir.join(file).is_file(), "{file}"); }
+                for file in ["projects/p/media/first.mp4", "projects/p/media/long.mp4"] { assert!(dir.join(file).is_file(), "{file}"); }
             }
         }
     }
@@ -2867,46 +2871,6 @@ mod tests {
         assert!(!src2.join("projects/p1/media/clip1.mp4").exists());
         assert_eq!(fs::read(src2.join("projects/p1/media/extra-only-in-src.mp4")).unwrap(), b"keep-me");
         assert!(!move_journal_path(&config_file).exists());
-    }
-
-    #[test]
-    fn clears_move_journal_when_libraries_diverge_while_preserving_both_copies() {
-        use crate::config::{AppConfig, Paths};
-        let tmp = tempfile::tempdir().unwrap();
-        let config_file = tmp.path().join("desktop.json");
-        let library = LibraryHold::take(&config_file);
-        let src = tmp.path().join("old");
-        let dst = tmp.path().join("new");
-        let mut old_db = SQLITE_HEADER.to_vec();
-        old_db.extend_from_slice(b"before");
-        let mut new_db = SQLITE_HEADER.to_vec();
-        new_db.extend_from_slice(b"after!");
-        write_synced(&src.join("scarlet.db"), &old_db);
-        write_synced(&dst.join("scarlet.db"), &new_db);
-        fs::create_dir_all(dst.join("tmp")).unwrap();
-        fs::create_dir_all(dst.join("skills")).unwrap();
-
-        // Switched (`cleaning_source`) phase: destination database already changed -> keep original and clear journal.
-        write_move_journal(&config_file, &PendingLibraryMove {
-            source: src.clone(), destination: dst.clone(), is_default: false, phase: "cleaning_source".into(),
-        }).unwrap();
-        let paths_switched = Paths::new(config_file.clone(), src.clone(), dst.clone(), tmp.path().join("work"), tmp.path().join("logs"), None, tmp.path().to_path_buf());
-        let mut cfg_switched = AppConfig { data_dir: Some(dst.to_string_lossy().into_owned()), ..Default::default() };
-        assert!(resume_pending_library_move(&paths_switched, &mut cfg_switched, library.alone().unwrap()).is_none());
-        assert!(!move_journal_path(&config_file).exists());
-        assert_eq!(fs::read(src.join("scarlet.db")).unwrap(), old_db);
-        assert_eq!(fs::read(dst.join("scarlet.db")).unwrap(), new_db);
-
-        // Copying phase: differing file on destination -> keep both copies and clear journal.
-        write_move_journal(&config_file, &PendingLibraryMove {
-            source: src.clone(), destination: dst.clone(), is_default: false, phase: "copying".into(),
-        }).unwrap();
-        let paths_copying = Paths::new(config_file.clone(), src.clone(), src.clone(), tmp.path().join("work"), tmp.path().join("logs"), None, tmp.path().to_path_buf());
-        let mut cfg_copying = AppConfig { data_dir: Some(src.to_string_lossy().into_owned()), ..Default::default() };
-        assert!(resume_pending_library_move(&paths_copying, &mut cfg_copying, library.alone().unwrap()).is_none());
-        assert!(!move_journal_path(&config_file).exists());
-        assert_eq!(fs::read(src.join("scarlet.db")).unwrap(), old_db);
-        assert_eq!(fs::read(dst.join("scarlet.db")).unwrap(), new_db);
     }
 
     #[test]

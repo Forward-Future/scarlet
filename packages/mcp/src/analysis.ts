@@ -232,6 +232,20 @@ function compactClip(clip: Clip): Record<string, unknown> {
   return out;
 }
 
+function paginateByCutoff(render: (cutoff?: number) => string, maxChars: number | undefined, cutoffs: () => number[]): string {
+  const whole = render();
+  if (!maxChars || whole.length <= maxChars) return whole;
+  const starts = [...new Set(cutoffs())].sort((a, b) => a - b);
+  if (!starts.length) return whole;
+  let lo = 0, hi = starts.length - 1, best = 0;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    if (render(starts[mid]!).length <= maxChars) { best = mid; lo = mid + 1; }
+    else hi = mid - 1;
+  }
+  return render(starts[best]!);
+}
+
 /**
  * The complete timeline for `timeline_get` format full, without fields at their default, optionally scoped to
  * `[from, to]` in timeline seconds and paged by clip start when it would exceed `maxChars`. Codex read the whole
@@ -264,17 +278,7 @@ export function fullTimelinePage(timeline: Timeline, opts: { from?: number; to?:
       : scoped ? { page: `Clips in ${round3(windowFrom)}–${to !== undefined ? round3(to) : "end"} s: ${shown} of ${total}.` } : {};
     return JSON.stringify({ ...timeline, tracks, markers, ...page });
   };
-  const whole = render();
-  if (!maxChars || whole.length <= maxChars) return whole;
-  const starts = [...new Set(timeline.tracks.flatMap(t => t.clips.filter(inWindow).map(c => ms(c.timelineIn))).filter(t => t > first))].sort((a, b) => a - b);
-  if (!starts.length) return whole;
-  let lo = 0, hi = starts.length - 1, best = 0;
-  while (lo <= hi) {
-    const mid = (lo + hi) >> 1;
-    if (render(starts[mid]!).length <= maxChars) { best = mid; lo = mid + 1; }
-    else hi = mid - 1;
-  }
-  return render(starts[best]!);
+  return paginateByCutoff(render, maxChars, () => timeline.tracks.flatMap(t => t.clips.filter(inWindow).map(c => ms(c.timelineIn))).filter(t => t > first));
 }
 
 /** Tool inputs use seconds. Keep those independent of the frame counter, including at fractional frame rates. */
@@ -403,17 +407,7 @@ export function summarizeTimelinePage(
     }
     return lines.join("\n");
   };
-  const whole = render();
-  if (!maxChars || whole.length <= maxChars) return whole;
-  const starts = [...new Set(trackClips.flatMap(t => t.clips.map(c => c.timelineIn)).filter(t => t > windowFrom))].sort((a, b) => a - b);
-  if (!starts.length) return whole;
-  let lo = 0, hi = starts.length - 1, best = 0;
-  while (lo <= hi) {
-    const mid = (lo + hi) >> 1;
-    if (render(starts[mid]!).length <= maxChars) { best = mid; lo = mid + 1; }
-    else hi = mid - 1;
-  }
-  return render(starts[best]!);
+  return paginateByCutoff(render, maxChars, () => trackClips.flatMap(t => t.clips.map(c => c.timelineIn)).filter(t => t > windowFrom));
 }
 
 export function summarizeProject(project: Project, timeline: Timeline | null, brief?: { most: number; near?: TimeRange; requestedAt?: string; taskId?: string }): string {

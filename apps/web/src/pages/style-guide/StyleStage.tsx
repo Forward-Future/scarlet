@@ -3,6 +3,7 @@ import type { StyleGuideGraphic, StyleGuideRecord, StyleGuideSound, StyleGuideTr
 import { ConfirmDialog, Icon, InlineError, type IconName } from "../../components/ui/primitives";
 import { errorMessage } from "../../lib/client";
 import { computerApi } from "../../lib/computerApi";
+import { levelDb } from "../../lib/format";
 import { isComposing } from "../../lib/hotkeys";
 import { ColorLookPreview, colorLookReadouts } from "./ColorLookPreview";
 import { GRAPHIC_KIND_LABEL, GraphicPreview, isVideoGraphic } from "./GraphicPreview";
@@ -10,11 +11,6 @@ import { PreviewBackdropBar } from "./PreviewBackdropBar";
 import { SOUND_WAVEFORM_BARS, useStyleSoundWaveforms } from "./soundWaveform";
 import type { StyleSoundPlayer } from "./stageAudio";
 import { soundLabelFor, TransitionPreview, transitionKind, useTransitionPlayback } from "./TransitionPreview";
-
-/** A level as the mixer writes it: "−14 dB". */
-function level(db: number): string {
-  return `${String(db).replace("-", "−")} dB`;
-}
 
 /** A list longer than this gets a little search box over it. */
 const SEARCH_FROM = 8;
@@ -580,7 +576,7 @@ export function StyleStage({
             {item.editableText && <span className="sg-meta-chip">Words change each time</span>}
             {item.hasAudio && (
               <span className="sg-meta-chip tnum">
-                <Icon name="audio" size={10} /> {item.volumeDb !== undefined ? level(item.volumeDb) : "Audio"}
+                <Icon name="audio" size={10} /> {item.volumeDb !== undefined ? levelDb(item.volumeDb) : "Audio"}
               </span>
             )}
           </>
@@ -603,7 +599,7 @@ export function StyleStage({
         hint="Play this sound"
         chips={
           <span className="sg-meta-chip tnum">
-            {sound.duration !== undefined ? `${sound.duration.toFixed(2)}s · ` : ""}{level(sound.volumeDb)}
+            {sound.duration !== undefined ? `${sound.duration.toFixed(2)}s · ` : ""}{levelDb(sound.volumeDb)}
           </span>
         }
         rule={sound.usageRule}

@@ -27,7 +27,7 @@ const waveformFailures = throttledPerCtx();
  */
 const WAVEFORM_POINTS_PER_SECOND = 100;
 
-function waveformKey(mediaId: string, audioTrack?: AudioTrackSelection) {
+export function waveformKey(mediaId: string, audioTrack?: AudioTrackSelection) {
   return audioTrack === undefined || audioTrack === 0 ? mediaId : `${mediaId}:t${audioTrack}`;
 }
 

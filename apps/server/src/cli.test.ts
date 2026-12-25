@@ -351,7 +351,6 @@ it("checks a worker's arguments before starting it", async () => {
   vi.doMock("./transcribe/speakerWorker.js", () => ({ runSpeakerWorker: workers.runSpeakerWorker.mockResolvedValue([]) }));
   vi.spyOn(process.stdout, "write").mockReturnValue(true);
   await engine("diarize-audio", "a.wav", "segmentation.onnx");
-  await engine("diarize-audio", "a.wav", "segmentation.onnx", "embedding.onnx", "gpu");
   vi.resetModules();
   await engine("diarize-audio", "a.wav", "segmentation.onnx", "embedding.onnx", "gpu");
   expect(exits).toEqual([2, 2]);

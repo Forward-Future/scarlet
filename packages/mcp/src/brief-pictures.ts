@@ -166,6 +166,60 @@ type Canvas = { width: number; height: number; fps?: number };
 
 type Cut = NonNullable<BriefPicture["recordingCuts"]>[number];
 
+function indexLayers<L extends SceneLayer>(
+  layers: L[],
+  canvas: { width: number; height: number },
+  totalEnd?: number,
+) {
+  layers.sort((a, b) => b.order - a.order);
+  const ends = layers.map(l => clipEnd(l.clip));
+  const end = Math.max(0, ...ends);
+  // Each stretch of the timeline lists the layers that reach into it, top first, so a moment's picture reads only
+  // those: reading every layer for every clip edge took seconds on a long edit.
+  const slots = Math.max(1, layers.length), span = Math.max(totalEnd ?? end, 1e-3) / slots;
+  const slotOf = (t: number) => Math.min(slots - 1, Math.max(0, Math.floor(t / span) || 0));
+  const bySlot: number[][] = Array.from({ length: slots }, () => []);
+  layers.forEach((l, i) => { for (let s = slotOf(l.clip.timelineIn), last = slotOf(ends[i]!); s <= last; s++) bySlot[s]!.push(i); });
+  function visit<R>(t: number, maxOrder: number, make: (layer: L, box: Box, hides: Box | null) => R): R[] {
+    const shown: R[] = [], hidden: Box[] = [];
+    for (const i of bySlot[slotOf(t)]!) {
+      const layer = layers[i]!;
+      if (layer.order >= maxOrder || !(layer.clip.timelineIn <= t && t < ends[i]!)) continue;
+      const local = t - layer.clip.timelineIn;
+      const box = clipBox(layer.clip, local, layer.source, canvas);
+      if (box[2] <= 0 || box[3] <= 0 || box[0] >= 1 || box[1] >= 1) continue;
+      const hides = hiddenCanvasBox(layer.clip, local, layer.source, canvas, box);
+      shown.push(make(layer, box, hides));
+      if (hides) hidden.push(hides);
+      if (hides && coverCanvas(hidden)) break;
+    }
+    return shown;
+  }
+  return { ends, end, visit };
+}
+
+function holdStepTimes(clip: MediaClip, cEnd = clipEnd(clip)): number[] {
+  const kfs = (clip.keyframes ?? []).filter(k => !k.mask || Object.keys(k.transform ?? {}).length > 0).sort((a, b) => a.time - b.time);
+  const dur = cEnd - clip.timelineIn, out: number[] = [];
+  for (let i = 1; i < kfs.length; i++) {
+    if ((kfs[i - 1]!.ease ?? "linear") !== "hold") continue;
+    const local = kfs[i]!.time;
+    if (local > 1e-6 && local < dur - 1e-6) out.push(clip.timelineIn + local);
+  }
+  return out;
+}
+
+function clusterTimes(times: number[]): Array<[number, number]> {
+  times.sort((a, b) => a - b);
+  const clusters: Array<[number, number]> = [];
+  for (const t of times) {
+    const last = clusters.at(-1);
+    if (last && t - last[1] < 1e-3) last[1] = t;
+    else clusters.push([t, t]);
+  }
+  return clusters;
+}
+
 /** The pictures of a version as layers, and what shows of them at a moment: each opaque one from the top track down to the first that fills the video. */
 function pictureLayers(timeline: Timeline, assets: ReadonlyMap<string, MediaAsset>, canvas: { width: number; height: number }) {
   // A transparent graphic can reveal the camera as it clears without ever hiding the entire shot.
@@ -184,31 +238,10 @@ function pictureLayers(timeline: Timeline, assets: ReadonlyMap<string, MediaAsse
       if (!isOpaqueAsset(asset)) return [];
       return [{ clip, order, source: { width: asset.width || canvas.width, height: asset.height || canvas.height } }];
     }));
-  layers.sort((a, b) => b.order - a.order);
-  const ends = layers.map(l => clipEnd(l.clip));
+  const { end, visit } = indexLayers(layers, canvas);
   const start = layers.length ? Math.min(...layers.map(l => l.clip.timelineIn)) : 0;
-  const end = Math.max(0, ...ends);
-  // Each stretch of the timeline lists the layers that reach into it, top first, so a moment's picture reads only
-  // those: reading every layer for every clip edge took seconds on a long edit.
-  const span = Math.max(end, 1e-3) / Math.max(1, layers.length), slots = Math.max(1, layers.length);
-  const slotOf = (t: number) => Math.min(slots - 1, Math.max(0, Math.floor(t / span) || 0));
-  const bySlot: number[][] = Array.from({ length: slots }, () => []);
-  layers.forEach((l, i) => { for (let s = slotOf(l.clip.timelineIn), last = slotOf(ends[i]!); s <= last; s++) bySlot[s]!.push(i); });
-
-  function picture(t: number, maxOrder = Infinity): SceneShown[] {
-    const shown: SceneShown[] = [], hidden: Box[] = [];
-    for (const i of bySlot[slotOf(t)]!) {
-      const { clip, order, source } = layers[i]!;
-      if (order >= maxOrder || !(clip.timelineIn <= t && t < ends[i]!)) continue;
-      const box = clipBox(clip, t - clip.timelineIn, source, canvas);
-      if (box[2] <= 0 || box[3] <= 0 || box[0] >= 1 || box[1] >= 1) continue;
-      const hides = hiddenCanvasBox(clip, t - clip.timelineIn, source, canvas, box);
-      shown.push({ clip, order, source, box, fills: !!hides && coverCanvas([hides]) });
-      if (hides) hidden.push(hides);
-      if (hides && coverCanvas(hidden)) break;
-    }
-    return shown;
-  }
+  const picture = (t: number, maxOrder = Infinity): SceneShown[] =>
+    visit(t, maxOrder, ({ clip, order, source }, box, hides) => ({ clip, order, source, box, fills: !!hides && coverCanvas([hides]) }));
   return { layers, graphics, start, end, picture };
 }
 
@@ -282,13 +315,7 @@ function pictureChanges(timeline: Timeline, media: readonly MediaAsset[], canvas
   });
 
   // Clip edges within a millisecond of each other are one change, read just before the first and just after the last.
-  const times = layers.flatMap(l => [l.clip.timelineIn, clipEnd(l.clip)]).filter(t => t > 0 && t < end).sort((a, b) => a - b);
-  const edges: [number, number][] = [];
-  for (const t of times) {
-    const last = edges.at(-1);
-    if (last && t - last[1] < 1e-3) last[1] = t;
-    else edges.push([t, t]);
-  }
+  const edges = clusterTimes(layers.flatMap(l => [l.clip.timelineIn, clipEnd(l.clip)]).filter(t => t > 0 && t < end));
   const changes: { at: number; exactAt: number; before: SceneShown[]; after: SceneShown[]; cut?: Cut }[] = [];
   for (const [first, last] of edges) {
     const tBefore = first - 1e-6, tAfter = last + 1e-6;
@@ -300,13 +327,7 @@ function pictureChanges(timeline: Timeline, media: readonly MediaAsset[], canvas
   const holdTimes: Array<{ at: number; clip: MediaClip; trackOrder: number }> = [];
   for (const { clip, order } of layers) {
     if (clip.kind !== "media") continue;
-    const kfs = (clip.keyframes ?? []).filter(k => !k.mask || Object.keys(k.transform ?? {}).length > 0).sort((a, b) => a.time - b.time);
-    const dur = clipEnd(clip) - clip.timelineIn;
-    for (let i = 1; i < kfs.length; i++) {
-      if ((kfs[i - 1]!.ease ?? "linear") !== "hold") continue;
-      const local = kfs[i]!.time;
-      if (local <= 1e-6 || local >= dur - 1e-6) continue;
-      const at = clip.timelineIn + local;
+    for (const at of holdStepTimes(clip)) {
       if (at <= 0 || at >= end) continue;
       if (edges.some(([first, last]) => at >= first - 1e-5 && at <= last + 1e-5)) continue;
       holdTimes.push({ at, clip, trackOrder: order });
@@ -1127,31 +1148,9 @@ function collectGraphicExitContext(
     }
   }
 
-  opaqueLayers.sort((a, b) => b.order - a.order);
-  const opaqueEnds = opaqueLayers.map(l => clipEnd(l.clip));
-  const span = Math.max(timelineEnd, 1e-3) / Math.max(1, opaqueLayers.length);
-  const slots = Math.max(1, opaqueLayers.length);
-  const slotOf = (t: number) => Math.min(slots - 1, Math.max(0, Math.floor(t / span) || 0));
-  const bySlot: number[][] = Array.from({ length: slots }, () => []);
-  opaqueLayers.forEach((l, i) => {
-    for (let s = slotOf(l.clip.timelineIn), last = slotOf(opaqueEnds[i]!); s <= last; s++) bySlot[s]!.push(i);
-  });
-
-  function pictureBelow(t: number, maxOrder: number): Shown[] {
-    if (t < 0 || t >= timelineEnd) return [];
-    const shown: Shown[] = [], hidden: Box[] = [];
-    for (const i of bySlot[slotOf(t)]!) {
-      const { clip, order, source } = opaqueLayers[i]!;
-      if (order >= maxOrder || !(clip.timelineIn <= t && t < opaqueEnds[i]!)) continue;
-      const box = pictureBox(clip, t - clip.timelineIn, source, canvas);
-      if (box[2] <= 0 || box[3] <= 0 || box[0] >= 1 || box[1] >= 1) continue;
-      shown.push({ clip, order, box });
-      const hides = hiddenCanvasBox(clip, t - clip.timelineIn, source, canvas, box);
-      if (hides) hidden.push(hides);
-      if (hides && coverCanvas(hidden)) break;
-    }
-    return shown;
-  }
+  const { ends: opaqueEnds, visit } = indexLayers(opaqueLayers, canvas, timelineEnd);
+  const pictureBelow = (t: number, maxOrder: number): Shown[] =>
+    t < 0 || t >= timelineEnd ? [] : visit(t, maxOrder, ({ clip, order }, box) => ({ clip, order, box }));
 
   const isHardCutToIncomingOpaque = (first: number, clip: MediaClip, gOrder: number): boolean =>
     opaqueLayers.some(l =>
@@ -1265,23 +1264,11 @@ export function graphicEndsBeforeCut(
     const cEnd = clipEnd(clip);
     if (clip.timelineIn > 0.05 && clip.timelineIn < timelineEnd - 0.05) candidateTimes.push(clip.timelineIn);
     if (cEnd > 0.05 && cEnd < timelineEnd - 0.05) candidateTimes.push(cEnd);
-    const kfs = (clip.keyframes ?? []).filter(k => !k.mask || Object.keys(k.transform ?? {}).length > 0).sort((a, b) => a.time - b.time);
-    const dur = cEnd - clip.timelineIn;
-    for (let i = 1; i < kfs.length; i++) {
-      if ((kfs[i - 1]!.ease ?? "linear") !== "hold") continue;
-      const local = kfs[i]!.time;
-      if (local <= 1e-6 || local >= dur - 1e-6) continue;
-      const at = clip.timelineIn + local;
+    for (const at of holdStepTimes(clip, cEnd)) {
       if (at > 0.05 && at < timelineEnd - 0.05) candidateTimes.push(at);
     }
   }
-  candidateTimes.sort((a, b) => a - b);
-  const cutClusters: Array<[number, number]> = [];
-  for (const t of candidateTimes) {
-    const last = cutClusters.at(-1);
-    if (last && t - last[1] < 1e-3) last[1] = t;
-    else cutClusters.push([t, t]);
-  }
+  const cutClusters = clusterTimes(candidateTimes);
   if (!cutClusters.length) return [];
 
   const isUnderlyingCut = (first: number, last: number, maxOrder: number): boolean => {
@@ -1401,6 +1388,14 @@ export function graphicHoldsDuringReturn(
   return found.sort((a, b) => a.moveFrom - b.moveFrom || a.graphicEnd - b.graphicEnd);
 }
 
+function hasVisibleGraphics(tl: Timeline, assets: ReadonlyMap<string, MediaAsset>): boolean {
+  return tl.tracks.some(t => t.kind === "video" && !t.hidden && t.clips.some(c => {
+    if (c.kind !== "media" || c.enabled === false || c.opacity <= 0) return false;
+    const kind = assets.get(c.mediaId)?.kind;
+    return kind === "graphic" || kind === "image";
+  }));
+}
+
 /** Graphic fade-outs or early drops before a cut introduced or changed by this save. */
 export function newGraphicEndsBeforeCut(
   before: Timeline | null,
@@ -1409,17 +1404,11 @@ export function newGraphicEndsBeforeCut(
   canvas: { width: number; height: number },
 ): GraphicEndBeforeCut[] {
   const sig = (f: GraphicEndBeforeCut) => `${f.clip}|${f.mediaId}|${f.gap}|${f.fade ?? ""}|${f.videoFadeOut ?? 0}`;
-  const hasGraphics = (tl: Timeline) => {
-    const assets = new Map(media.map(m => [m.id, m]));
-    return tl.tracks.some(t => t.kind === "video" && !t.hidden && t.clips.some(c => {
-      if (c.kind !== "media" || c.enabled === false || c.opacity <= 0) return false;
-      const kind = assets.get(c.mediaId)?.kind;
-      return kind === "graphic" || kind === "image";
-    }));
-  };
-  if (!hasGraphics(after)) return [];
-  const beforeBrief = before && hasGraphics(before) ? briefPictures(before, media, canvas, undefined, undefined, true) : undefined;
-  const had = new Set(before && hasGraphics(before) ? graphicEndsBeforeCut(before, media, canvas, beforeBrief).map(sig) : []);
+  const assets = new Map(media.map(m => [m.id, m]));
+  if (!hasVisibleGraphics(after, assets)) return [];
+  const hadBefore = !!before && hasVisibleGraphics(before, assets);
+  const beforeBrief = hadBefore ? briefPictures(before, media, canvas, undefined, undefined, true) : undefined;
+  const had = new Set(hadBefore ? graphicEndsBeforeCut(before, media, canvas, beforeBrief).map(sig) : []);
   const afterBrief = briefPictures(after, media, canvas, undefined, undefined, true);
   return graphicEndsBeforeCut(after, media, canvas, afterBrief).filter(f => !had.has(sig(f)));
 }
@@ -1432,16 +1421,9 @@ export function newGraphicHoldsDuringReturn(
   canvas: { width: number; height: number },
 ): GraphicHoldsDuringReturn[] {
   const sig = (f: GraphicHoldsDuringReturn) => `${f.clip}|${f.mediaId}|${f.underClip}|${round3(f.moveTo - f.moveFrom)}`;
-  const hasGraphics = (tl: Timeline) => {
-    const assets = new Map(media.map(m => [m.id, m]));
-    return tl.tracks.some(t => t.kind === "video" && !t.hidden && t.clips.some(c => {
-      if (c.kind !== "media" || c.enabled === false || c.opacity <= 0) return false;
-      const kind = assets.get(c.mediaId)?.kind;
-      return kind === "graphic" || kind === "image";
-    }));
-  };
-  if (!hasGraphics(after)) return [];
-  const had = new Set(before && hasGraphics(before) ? graphicHoldsDuringReturn(before, media, canvas).map(sig) : []);
+  const assets = new Map(media.map(m => [m.id, m]));
+  if (!hasVisibleGraphics(after, assets)) return [];
+  const had = new Set(before && hasVisibleGraphics(before, assets) ? graphicHoldsDuringReturn(before, media, canvas).map(sig) : []);
   return graphicHoldsDuringReturn(after, media, canvas).filter(f => !had.has(sig(f)));
 }
 

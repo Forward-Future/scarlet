@@ -113,13 +113,12 @@ class FakeAudio extends EventTarget {
   pause() { this.paused = true; }
 }
 
-describe("useStyleSoundPlayer", () => {
-  let root: Root;
-  let container: HTMLDivElement;
-  let current: StyleSoundPlayer;
-  let frames: Map<number, FrameRequestCallback>;
-  let nextFrame: number;
+let root: Root;
+let container: HTMLDivElement;
+let current: StyleSoundPlayer;
+let frames: Map<number, FrameRequestCallback>;
 
+function setupSoundPlayer(extra?: () => void) {
   function Probe({ of }: { of: StyleGuideRecord | null }) {
     current = useStyleSoundPlayer(of);
     return null;
@@ -131,14 +130,14 @@ describe("useStyleSoundPlayer", () => {
     frames.clear();
     waiting.forEach(cb => cb(performance.now()));
   });
-
   beforeEach(() => {
     vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
     FakeAudio.made = [];
     FakeAudio.refuse = false;
+    extra?.();
     vi.stubGlobal("Audio", FakeAudio);
     frames = new Map();
-    nextFrame = 1;
+    let nextFrame = 1;
     vi.stubGlobal("requestAnimationFrame", (cb: FrameRequestCallback) => { frames.set(nextFrame, cb); return nextFrame++; });
     vi.stubGlobal("cancelAnimationFrame", (id: number) => { frames.delete(id); });
     vi.spyOn(api, "builtInStyleSoundUrl").mockImplementation(id => `/sounds/${id}`);
@@ -147,13 +146,17 @@ describe("useStyleSoundPlayer", () => {
     document.body.append(container);
     root = createRoot(container);
   });
-
   afterEach(async () => {
     await act(async () => root.unmount());
     container.remove();
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
   });
+  return { mount, frame };
+}
+
+describe("useStyleSoundPlayer", () => {
+  const { mount, frame } = setupSoundPlayer();
 
   it("plays a sound at an audible preview level and follows its progress until it ends", async () => {
     await mount();
@@ -379,50 +382,13 @@ describe("useStyleSoundPlayer with Web Audio", () => {
     }
   }
 
-  let root: Root;
-  let container: HTMLDivElement;
-  let current: StyleSoundPlayer;
-  let frames: Map<number, FrameRequestCallback>;
-  let nextFrame: number;
-
-  function Probe({ of }: { of: StyleGuideRecord | null }) {
-    current = useStyleSoundPlayer(of);
-    return null;
-  }
-  const mount = (of: StyleGuideRecord | null = guide) => act(async () => root.render(<Probe of={of} />));
-  const flush = () => act(async () => { await Promise.resolve(); await Promise.resolve(); });
-  const frame = () => act(async () => {
-    const waiting = [...frames.values()];
-    frames.clear();
-    waiting.forEach(cb => cb(performance.now()));
-  });
-
-  beforeEach(() => {
-    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
-    FakeAudio.made = [];
-    FakeAudio.refuse = false;
+  const { mount, frame } = setupSoundPlayer(() => {
     MockAudioContext.made = [];
     MockAudioContext.initialState = "suspended";
     MockAudioContext.decodeFailure = null;
-    vi.stubGlobal("Audio", FakeAudio);
     vi.stubGlobal("AudioContext", MockAudioContext);
-    frames = new Map();
-    nextFrame = 1;
-    vi.stubGlobal("requestAnimationFrame", (cb: FrameRequestCallback) => { frames.set(nextFrame, cb); return nextFrame++; });
-    vi.stubGlobal("cancelAnimationFrame", (id: number) => { frames.delete(id); });
-    vi.spyOn(api, "builtInStyleSoundUrl").mockImplementation(id => `/sounds/${id}`);
-    vi.spyOn(api, "styleGuideAssetUrl").mockImplementation((g, a) => `/guides/${g}/assets/${a}`);
-    container = document.createElement("div");
-    document.body.append(container);
-    root = createRoot(container);
   });
-
-  afterEach(async () => {
-    await act(async () => root.unmount());
-    container.remove();
-    vi.restoreAllMocks();
-    vi.unstubAllGlobals();
-  });
+  const flush = () => act(async () => { await Promise.resolve(); await Promise.resolve(); });
 
   it("synthesizes and decodes built-in sounds in memory, caches them, and tracks progress until ended", async () => {
     const fetchSpy = vi.spyOn(globalThis, "fetch");

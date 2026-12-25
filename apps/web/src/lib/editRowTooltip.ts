@@ -1,5 +1,5 @@
 import { clipRange, splitEditWords, transitionDetailLabel, type Change, type Clip, type MediaAsset, type Timeline, type TimeRange, type Transition } from "@scarlet/timeline";
-import { REVISED_CHECK, type Thread, type ThreadEdit } from "@scarlet/shared";
+import { REVISED_CHECK, settled, type Thread, type ThreadEdit } from "@scarlet/shared";
 import { editDetail } from "./editDetail";
 import { editKindWord, editRowTitle } from "./editKind";
 import { clockRange, lengthLabel, preciseRange } from "./format";
@@ -181,19 +181,6 @@ function humanizeDetail(kind: EditLike["kind"], raw: string): string | undefined
   }
 
   return first;
-}
-
-/** Same settled-time rule as `editKind.ts`: where an op's start lands after later global ripple ops. */
-function settled(time: number, later: Op[]): number {
-  for (const op of later) {
-    if (op.trackIds !== undefined) continue;
-    if (op.op === "rippleDelete" && typeof op.start === "number" && typeof op.end === "number") {
-      if (time > op.start) time -= Math.min(time, op.end) - op.start;
-    } else if (op.op === "rippleInsertGap" && typeof op.at === "number" && typeof op.duration === "number") {
-      if (time >= op.at) time += op.duration;
-    }
-  }
-  return time;
 }
 
 interface CutRemoval {

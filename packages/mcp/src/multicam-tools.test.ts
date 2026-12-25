@@ -1,20 +1,14 @@
 import "./cutSummaries.testkit.js";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import type { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
-import { ScarletClient, Task } from "@scarlet/shared";
+import { Task } from "@scarlet/shared";
 import { applyOps, clipEnd, emptyTimeline, makeMediaClip, sourceAt, type MediaClip, type Timeline, type Transcript } from "@scarlet/timeline";
 import { syncRate } from "./audio-sync.js";
-import { createScarletMcpServer, type ScarletMcpContext } from "./server.js";
+import { envelope } from "./audio-sync.testkit.js";
+import { connectTestClient } from "./mcp-client.testkit.js";
+import type { ScarletMcpContext } from "./server.js";
 import { makeState, startMockServer, type MockServer } from "./mock-server.js";
-
-function envelope(seed: number, length: number) {
-  return Array.from({ length }, () => {
-    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
-    return seed / 2 ** 32;
-  });
-}
 
 const textOf = (r: CallToolResult) => r.content.filter(c => c.type === "text").map(c => (c as { text: string }).text).join("\n");
 const jsonPart = (r: CallToolResult, key: string) => {
@@ -30,16 +24,7 @@ const reply = (res: Parameters<NonNullable<MockServer["state"]["extra"]>>[1], bo
 describe("multi-cam MCP tools (timeline_sync_multicam, multicam_analyze, timeline_switch_cameras)", () => {
   let mock: MockServer;
 
-  async function connect(ctx: Partial<ScarletMcpContext> = {}) {
-    const server = createScarletMcpServer(new ScarletClient({ baseUrl: mock.url, token: "tok" }), {
-      projectId: "prj_test", agent: "claude", author: { type: "agent", id: "claude", name: "claude", model: "opus" }, ...ctx,
-    });
-    const [a, b] = InMemoryTransport.createLinkedPair();
-    await server.connect(a);
-    const c = new Client({ name: "test", version: "0" });
-    await c.connect(b);
-    return c;
-  }
+  const connect = (ctx: Partial<ScarletMcpContext> = {}) => connectTestClient(mock.url, ctx);
 
   const call = async (c: Client, name: string, args: Record<string, unknown> = {}) =>
     await c.callTool({ name, arguments: args }) as CallToolResult;

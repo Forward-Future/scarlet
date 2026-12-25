@@ -30,7 +30,7 @@ import type {
 } from "@scarlet/timeline";
 import { repeatCoverageAlpha, roundedCornersFilter } from "./alpha.js";
 import { hasPixelSizedEffect } from "./effects.js";
-import { even, ffmpegFilters, fnum } from "./exec.js";
+import { even, fnum, hasFilter } from "./exec.js";
 import { segments } from "./grade.js";
 import { isMovingAsset, parseRate } from "./probe.js";
 
@@ -633,12 +633,7 @@ export function hasAnimatedTransform(clip: { transform?: Transform; mask?: ClipM
 }
 
 /** Whether this ffmpeg build has the `perspective` filter used for subpixel-smooth animated transforms. */
-export async function canPerspective(ffmpegPath?: string): Promise<boolean> {
-  try {
-    const filters = await ffmpegFilters(ffmpegPath);
-    return filters.size === 0 || filters.has("perspective");
-  } catch { return true; }
-}
+export function canPerspective(ffmpegPath?: string): Promise<boolean> { return hasFilter("perspective", ffmpegPath); }
 
 function gcd(a: number, b: number): number {
   let x = Math.abs(Math.round(a)), y = Math.abs(Math.round(b));

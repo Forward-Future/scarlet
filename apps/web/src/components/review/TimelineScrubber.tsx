@@ -357,8 +357,6 @@ function Scrubber({ duration, start = 0, playhead, waveform, activeShortcuts, su
     const at = rect.width > 0 ? from + span * (clientX - rect.left) / rect.width : within.start;
     return Math.max(within.start, Math.min(within.end, at));
   };
-  const bandText = highlight?.band && highlight.bandLabel
-    ? bandLabel(highlight.bandLabel, (Math.min(100, percent(highlight.band.end)) - Math.max(0, percent(highlight.band.start))) * width / 100) : undefined;
   // A zoom on its way works out its runs for where it is going, so its pills don't change on the way there.
   const markLayout = useMemo(() => marks ? layoutMarks(marks, from, span, width, shownSpan) : [], [marks, from, span, width, shownSpan]);
   const markLayer = useRef<HTMLDivElement>(null);
@@ -740,7 +738,7 @@ function Scrubber({ duration, start = 0, playhead, waveform, activeShortcuts, su
               e.stopPropagation();
               onBand(pressedTimeIn(e.clientX, activeBand));
             } : undefined}>
-            {(shownBandText ?? bandText) && <span>{shownBandText ?? bandText}</span>}</span>
+            {shownBandText && <span>{shownBandText}</span>}</span>
         : activeBand.start >= from && activeBand.start <= to &&
           <span aria-hidden="true" className={`simple-timeline-cut${highlight?.tone ? ` is-${highlight.tone}` : ""}${highlight?.undecided ? " is-proposed" : ""}${highlight?.leaving ? " is-leaving" : ""}`} style={{ left: `${percent(activeBand.start)}%` }}>
             {liveBandLabel && <span>{liveBandLabel}</span>}</span>)}

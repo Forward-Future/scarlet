@@ -2,10 +2,11 @@
 // Also checks images that come with the request instead of in a file.
 // node packages/render/native/shared/test-blur.mjs <worker> [ffmpeg]
 import assert from "node:assert/strict";
-import { execFileSync, spawn } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { startWorker } from "./test-worker.mjs";
 
 const worker = resolve(process.argv[2] ?? ""), ffmpeg = process.argv[3] ?? process.env.SCARLET_FFMPEG ?? "ffmpeg";
 const folder = mkdtempSync(join(tmpdir(), "scarlet-blur-test-"));
@@ -21,20 +22,7 @@ const source = recorded("detail.mp4", "-f", "lavfi", "-i", `testsrc2=s=${width}x
 const filtered = filters => ff("-i", source, "-filter_complex", filters + ",format=nv12", "-f", "rawvideo", "-");
 
 // ---- The worker.
-const child = spawn(worker, [], { stdio: ["pipe", "pipe", "pipe"] });
-let waiting = Buffer.alloc(0), errors = "";
-child.stderr.on("data", text => { errors += text; });
-const stream = child.stdout[Symbol.asyncIterator]();
-async function read(length) {
-  while (waiting.length < length) {
-    const { value, done } = await stream.next();
-    if (done) throw new Error("the worker stopped: " + errors);
-    waiting = Buffer.concat([waiting, value]);
-  }
-  const out = waiting.subarray(0, length);
-  waiting = waiting.subarray(length);
-  return out;
-}
+const { child, read, errors } = startWorker(worker, { captureStderr: true });
 /** NV12 pictures, or nothing when the worker refuses. */
 async function draw(frames) {
   child.stdin.write(JSON.stringify({ width, height, fps: 30, format: "bgra", packing: "nv12", frames }) + "\n");
@@ -53,7 +41,7 @@ const every = extra => Array.from({ length: count }, (_, i) => [layer(i, extra)]
 const same = (a, b, what) => assert(a && b && a.equals(b), what), refused = async (frames, what) => assert(!await draw(frames), what + " was drawn");
 
 function compare(name, got, wanted, most, mean) {
-  assert(got, name + ": " + errors);
+  assert(got, name + ": " + errors());
   assert.equal(got.length, wanted.length);
   let worst = 0, sum = 0, at = 0;
   for (let i = 0; i < got.length; i++) { const e = Math.abs(got[i] - wanted[i]); sum += e; if (e > worst) { worst = e; at = i % size; } }

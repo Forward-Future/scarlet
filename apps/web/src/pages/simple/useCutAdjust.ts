@@ -392,6 +392,27 @@ export function useCutAdjust({
     return { bounds, stops };
   }, [activeMode, pass, openCall, heard, displayedTimeline, displayedBand, passRemovals, callView, fps]);
 
+  const finishRevision = useCallback((undo: ReturnType<typeof beginEdgeUndo>, res: { rejected?: boolean; version: string },
+    threadId: string, edit: Pick<ThreadEdit, "changeId" | "spot">, origin: number, onAdjusted: () => void): boolean => {
+    undo.record({
+      kind: "revision",
+      word: res.rejected ? "Reject" : "Adjust",
+      projectId, branch, branchId,
+      version: res.version,
+      threadId,
+      edit: { changeId: edit.changeId, spot: edit.spot, ...(singleEdit && { single: true }) },
+      ...(reviewBar && { reviewBar }),
+      ...(cutName && { name: cutName }),
+    });
+    if (res.rejected) {
+      if (selection.current === origin) onAppliedRejected(res.version);
+    } else {
+      if (selection.current !== origin || undo.claimed) return false;
+      onAdjusted();
+    }
+    return true;
+  }, [projectId, branch, branchId, singleEdit, reviewBar, cutName, onAppliedRejected]);
+
   const commitApplied = useCallback(async (next: TimeRange) => {
     if (busy.current || undoBusy() || !head || !focusThread || !reviewingEdit?.beforeCut || reviewingEdit.at === undefined || !appliedCut || !cutKey) return;
     busy.current = true;
@@ -427,23 +448,10 @@ export function useCutAdjust({
         return save(fresh.version, target.range, target.at!, (target.savedCut ?? target.beforeCut)!)
           .catch(again => { throw refusedAgain(error, again); });
       });
-      undo.record({
-        kind: "revision",
-        word: res.rejected ? "Reject" : "Adjust",
-        projectId, branch, branchId,
-        version: res.version,
-        threadId: focusThread.id,
-        edit: { changeId: reviewingEdit.changeId, spot: reviewingEdit.spot, ...(singleEdit && { single: true }) },
-        ...(reviewBar && { reviewBar }),
-        ...(cutName && { name: cutName }),
-      });
-      if (res.rejected) {
-        if (selection.current === origin) onAppliedRejected(res.version);
-      } else {
-        if (selection.current !== origin || undo.claimed) return;
+      if (!finishRevision(undo, res, focusThread.id, reviewingEdit, origin, () => {
         player.pause();
         setCutSide(prev => ({ key: cutKey, side: prev?.key === cutKey ? prev.side : "after", take: (prev?.key === cutKey ? prev.take : 0) + 1 }));
-      }
+      })) return;
       appLog("action", "adjust-cut", { change: reviewingEdit.changeId, spot: reviewingEdit.spot, rejected: res.rejected });
     } catch (e) {
       appLog("action", "adjust-cut-failed", { change: reviewingEdit.changeId, spot: reviewingEdit.spot, name: errorName(e) }, { level: "warn" });
@@ -455,7 +463,7 @@ export function useCutAdjust({
       undo.settled();
       busy.current = false;
     }
-  }, [head, focusThread, reviewingEdit, appliedCut, cutKey, fps, projectId, branch, branchId, singleEdit, reviewBar, cutName, onEngineLeave, onAppliedRejected, setCutSide]);
+  }, [head, focusThread, reviewingEdit, appliedCut, cutKey, fps, projectId, branch, branchId, cutName, onEngineLeave, setCutSide, finishRevision]);
 
   const commitEdit = useCallback(async (next: TimeRange) => {
     if (busy.current || undoBusy() || !head || !focusThread || !reviewingEdit) return;
@@ -485,23 +493,10 @@ export function useCutAdjust({
         if (!fresh.version || fresh.version === head || !target) throw error;
         return save(fresh.version, target.range).catch(again => { throw refusedAgain(error, again); });
       });
-      undo.record({
-        kind: "revision",
-        word: res.rejected ? "Reject" : "Adjust",
-        projectId, branch, branchId,
-        version: res.version,
-        threadId: focusThread.id,
-        edit: { changeId: reviewingEdit.changeId, spot: reviewingEdit.spot, ...(singleEdit && { single: true }) },
-        ...(reviewBar && { reviewBar }),
-        ...(cutName && { name: cutName }),
-      });
-      if (res.rejected) {
-        if (selection.current === origin) onAppliedRejected(res.version);
-      } else {
-        if (selection.current !== origin || undo.claimed) return;
+      if (!finishRevision(undo, res, focusThread.id, reviewingEdit, origin, () => {
         player.seek(Math.max(0, movedEdge - 1), true);
         if (wasPlaying) player.play();
-      }
+      })) return;
       appLog("action", "adjust-edit", { change: reviewingEdit.changeId, spot: reviewingEdit.spot, kind: reviewingEdit.kind, rejected: res.rejected });
     } catch (e) {
       appLog("action", "adjust-edit-failed", { change: reviewingEdit.changeId, spot: reviewingEdit.spot, kind: reviewingEdit.kind, name: errorName(e) }, { level: "warn" });
@@ -513,7 +508,7 @@ export function useCutAdjust({
       undo.settled();
       busy.current = false;
     }
-  }, [head, focusThread, reviewingEdit, fps, projectId, branch, branchId, singleEdit, reviewBar, cutName, onEngineLeave, onAppliedRejected]);
+  }, [head, focusThread, reviewingEdit, fps, projectId, branch, branchId, cutName, onEngineLeave, finishRevision]);
 
   const commitCall = useCallback(async (next: TimeRange) => {
     if (busy.current || undoBusy() || !pass || !openCall || !listening || !heard) return;

@@ -79,42 +79,47 @@ export async function programLoudness(file: string, start: number, end: number, 
     loudest: silent ? null : loudest };
 }
 
-// The cache also charges for each key, and this one carries the file's path and fingerprint:
-// about 600 bytes a result. Keep a few hundred; a budget under one entry keeps none.
-const caches = new WeakMap<Ctx, AnalysisCache<Loudness>>();
+type AudioMeasureOpts = { projectId?: string; from?: number; to?: number; audio?: HeardAudio; stop?: AbortSignal; signal?: AbortSignal };
+
+function cachedAudioMeasure<T>(kind: string, prefix: string, valid: (kept: T) => boolean,
+  measure: (file: string, from: number | undefined, to: number | undefined, signal: AbortSignal, audio?: HeardAudio) => Promise<T>) {
+  // The cache also charges for each key, and this one carries the file's path and fingerprint:
+  // about 600 bytes a result. Keep a few hundred; a budget under one entry keeps none.
+  const caches = new WeakMap<Ctx, AnalysisCache<T>>();
+  return (ctx: Ctx, file: string, identity: unknown[], opts: AudioMeasureOpts = {}): Promise<T> => {
+    let cache = caches.get(ctx);
+    // A pass asks for each recording's loudness at once, so measure a few files side by side rather than in turn.
+    if (!cache) caches.set(ctx, cache = new AnalysisCache<T>(() => 24, 256 * 1024, 3));
+    const { projectId, from, to, audio, stop, signal } = opts;
+    // The first track keeps the name its measurement always had.
+    const heard = heardAudioKey(audio);
+    const key = JSON.stringify([kind, file, ...identity, from, to, ...heard === null ? [] : [heard]]);
+    // A file's measurement doesn't change while its identity holds, so keep it beside the project's waveforms across restarts.
+    const saved = projectId ? join(ctx.paths.waveforms(projectId), `${prefix}-${createHash("sha256").update(key).digest("hex").slice(0, 32)}.json`) : undefined;
+    return cache.get(key, async work => {
+      if (saved) {
+        // A kept figure cut short or damaged (a crash mid-write, a full disk) is measured again, as a missing one is.
+        const kept = await readFile(saved, "utf8").then(text => JSON.parse(text) as T | null).catch(() => undefined);
+        if (kept && typeof kept === "object" && valid(kept)) return kept;
+      }
+      const measured = await ctx.track(measure(file, from, to, stop ? AbortSignal.any([work, stop]) : work, audio), projectId);
+      if (saved) {
+        const temp = `${saved}.${process.pid}.tmp`;
+        // Measured again next time instead; the figure in hand is still right.
+        await writeFile(temp, JSON.stringify(measured)).then(() => rename(temp, saved))
+          .catch(error => ctx.log(`[render] ${prefix}-cache-write-failed project=${logId(projectId!)} ${error instanceof Error ? error.message : String(error)}`));
+      }
+      return measured;
+    }, signal ? { signal } : {});
+  };
+}
 
 /**
  * EBU R128 loudness of a file's heard audio (`audio`: its chosen track or every track mixed, else its first), optionally over a range, measured once for the file as it is now
  * (`identity` is what changes when the file does: its size and times, its hash). `stop` ends the measurement for
  * everyone waiting on it; `signal` stops only this caller's wait.
  */
-export function measuredLoudness(ctx: Ctx, file: string, identity: unknown[],
-  opts: { projectId?: string; from?: number; to?: number; audio?: HeardAudio; stop?: AbortSignal; signal?: AbortSignal } = {}): Promise<Loudness> {
-  let cache = caches.get(ctx);
-  // A pass asks for each recording's loudness at once, so measure a few files side by side rather than in turn.
-  if (!cache) caches.set(ctx, cache = new AnalysisCache<Loudness>(() => 24, 256 * 1024, 3));
-  const { projectId, from, to, audio, stop, signal } = opts;
-  // The first track keeps the name its measurement always had.
-  const heard = heardAudioKey(audio);
-  const key = JSON.stringify(["ebur128", file, ...identity, from, to, ...heard === null ? [] : [heard]]);
-  // A file's loudness doesn't change while its identity holds, so keep it beside the project's waveforms across restarts.
-  const saved = projectId ? join(ctx.paths.waveforms(projectId), `loudness-${createHash("sha256").update(key).digest("hex").slice(0, 32)}.json`) : undefined;
-  return cache.get(key, async work => {
-    if (saved) {
-      // A kept figure cut short or damaged (a crash mid-write, a full disk) is measured again, as a missing one is.
-      const kept = await readFile(saved, "utf8").then(text => JSON.parse(text) as Loudness | null).catch(() => undefined);
-      if (kept && typeof kept === "object" && "integratedLufs" in kept) return kept;
-    }
-    const measured = await ctx.track(measureLoudness(file, from, to, stop ? AbortSignal.any([work, stop]) : work, audio), projectId);
-    if (saved) {
-      const temp = `${saved}.${process.pid}.tmp`;
-      // Measured again next time instead; the figure in hand is still right.
-      await writeFile(temp, JSON.stringify(measured)).then(() => rename(temp, saved))
-        .catch(error => ctx.log(`[render] loudness-cache-write-failed project=${logId(projectId!)} ${error instanceof Error ? error.message : String(error)}`));
-    }
-    return measured;
-  }, signal ? { signal } : {});
-}
+export const measuredLoudness = cachedAudioMeasure<Loudness>("ebur128", "loudness", kept => "integratedLufs" in kept, measureLoudness);
 
 const SOUND_LEVEL_RATE = 24_000;
 const SOUND_LEVEL_BLOCK_SAMPLES = Math.round(SOUND_LEVEL_RATE * 0.05); // 50 ms catches brief pauses between tight cuts
@@ -195,30 +200,7 @@ function measureSoundLevels(file: string, from: number | undefined, to: number |
   });
 }
 
-const levelCaches = new WeakMap<Ctx, AnalysisCache<SoundLevels>>();
-
 /**
  * Post-processing room floor, >2 kHz hiss floor, speech level and SNR of a file's heard audio, cached beside loudness.
  */
-export function measuredSoundLevels(ctx: Ctx, file: string, identity: unknown[],
-  opts: { projectId?: string; from?: number; to?: number; audio?: HeardAudio; stop?: AbortSignal; signal?: AbortSignal } = {}): Promise<SoundLevels> {
-  let cache = levelCaches.get(ctx);
-  if (!cache) levelCaches.set(ctx, cache = new AnalysisCache<SoundLevels>(() => 24, 256 * 1024, 3));
-  const { projectId, from, to, audio, stop, signal } = opts;
-  const heard = heardAudioKey(audio);
-  const key = JSON.stringify(["sound-levels-v1", file, ...identity, from, to, ...heard === null ? [] : [heard]]);
-  const saved = projectId ? join(ctx.paths.waveforms(projectId), `sound-levels-${createHash("sha256").update(key).digest("hex").slice(0, 32)}.json`) : undefined;
-  return cache.get(key, async work => {
-    if (saved) {
-      const kept = await readFile(saved, "utf8").then(text => JSON.parse(text) as SoundLevels | null).catch(() => undefined);
-      if (kept && typeof kept === "object" && "roomToneDbfs" in kept && "hissDbfs" in kept) return kept;
-    }
-    const measured = await ctx.track(measureSoundLevels(file, from, to, stop ? AbortSignal.any([work, stop]) : work, audio), projectId);
-    if (saved) {
-      const temp = `${saved}.${process.pid}.tmp`;
-      await writeFile(temp, JSON.stringify(measured)).then(() => rename(temp, saved))
-        .catch(error => ctx.log(`[render] sound-levels-cache-write-failed project=${logId(projectId!)} ${error instanceof Error ? error.message : String(error)}`));
-    }
-    return measured;
-  }, signal ? { signal } : {});
-}
+export const measuredSoundLevels = cachedAudioMeasure<SoundLevels>("sound-levels-v1", "sound-levels", kept => "roomToneDbfs" in kept && "hissDbfs" in kept, measureSoundLevels);

@@ -363,11 +363,11 @@ export function turnsFromIsolatedMics(
     const active = activePerMic[m]!;
     let runStart = -1;
     let lastOn = -1;
-    for (let i = 0; i < count; i++) {
-      if (active[i]) {
+    for (let i = 0; i <= count; i++) {
+      if (i < count && active[i]) {
         if (runStart < 0) runStart = i;
         lastOn = i;
-      } else if (runStart >= 0 && i - lastOn > bridgeBins) {
+      } else if (runStart >= 0 && (i === count || i - lastOn > bridgeBins)) {
         const from = start + runStart * step;
         const to = start + (lastOn + 1) * step;
         if (to - from >= minTurn) {
@@ -380,19 +380,6 @@ export function turnsFromIsolatedMics(
           });
         }
         runStart = -1;
-      }
-    }
-    if (runStart >= 0) {
-      const from = start + runStart * step;
-      const to = start + (lastOn + 1) * step;
-      if (to - from >= minTurn) {
-        rawTurns.push({
-          from: round3(from),
-          to: round3(to),
-          duration: round3(to - from),
-          speaker: series[m]!.speaker,
-          sourceMediaId: series[m]!.src.mediaId,
-        });
       }
     }
   }

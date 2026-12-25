@@ -713,21 +713,12 @@ export class RenderQueue {
     const hadExportOwner = current?.export?.owner === owner;
     const hadYouTubeOwner = current?.youtubeUploadId === owner;
     // Cancel before clearing `export` when the last owner leaves so cancellation telemetry knows this was an export.
-    if (owners?.delete(owner)) {
-      if (!owners.size) {
-        // Another version waiting on these exact bytes still needs the running encoder.
-        const active = this.running.get(id);
-        if (active?.job.playback && !active.controller.signal.aborted && this.queue.some(job => job.key === active.job.key)) this.pump();
-        else if (!this.drain(id)) this.cancel(id);
-        return;
-      }
-      if (hadExportOwner || hadYouTubeOwner) {
-        this.update(id, r => ({
-          ...(r.export?.owner === owner ? { export: undefined } : {}),
-          ...(r.youtubeUploadId === owner ? { youtubeUploadId: undefined } : {}),
-        }));
-      }
-      this.pump();
+    const removed = Boolean(owners?.delete(owner));
+    if (removed && !owners!.size) {
+      // Another version waiting on these exact bytes still needs the running encoder.
+      const active = this.running.get(id);
+      if (active?.job.playback && !active.controller.signal.aborted && this.queue.some(job => job.key === active.job.key)) this.pump();
+      else if (!this.drain(id)) this.cancel(id);
       return;
     }
     if (hadExportOwner || hadYouTubeOwner) {
@@ -736,6 +727,7 @@ export class RenderQueue {
         ...(r.youtubeUploadId === owner ? { youtubeUploadId: undefined } : {}),
       }));
     }
+    if (removed) this.pump();
   }
 
   /**

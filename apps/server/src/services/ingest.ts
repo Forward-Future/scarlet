@@ -16,7 +16,7 @@ import { clip, humanDuration, logId } from "../logText.js";
 import type { ProbeResult } from "../render/adapter.js";
 import type { MediaWithStatus } from "../repo/projects.js";
 import { importTranscriptionPolicy } from "../transcribe/index.js";
-import { errorMessage, sameStamp } from "../util.js";
+import { errorMessage, mapPer, sameStamp } from "../util.js";
 import { actorFor, logActivity, quote } from "./activity.js";
 import { audioLane } from "./audioWork.js";
 import { hearsSameTrack, publishMediaSelection, remakeTrackPreview } from "./audioTrackChange.js";
@@ -49,16 +49,7 @@ const URL_IMPORT_TIMEOUT_MS = 6 * 60 * 60 * 1000;
 const URL_IMPORT_RETRY_MS = [1_000, 3_000, 8_000];
 const URL_IMPORT_MAX_ATTEMPTS = URL_IMPORT_RETRY_MS.length + 1;
 
-const activeImports = new WeakMap<Ctx, Map<string, Promise<MediaWithStatus>>>();
-
-export function activeImportMap(ctx: Ctx): Map<string, Promise<MediaWithStatus>> {
-  let map = activeImports.get(ctx);
-  if (!map) {
-    map = new Map();
-    activeImports.set(ctx, map);
-  }
-  return map;
-}
+export const activeImportMap = mapPer<Ctx, string, Promise<MediaWithStatus>>();
 
 type DownloadRevision = { etag: string; total?: number };
 
@@ -543,6 +534,17 @@ export async function ingestMedia(
   const mediaDir = ctx.paths.media(project.id);
   let hash = source.type === "upload" || source.type === "path" ? source.hash : undefined;
   let onBytesRead: ((bytes: number) => void) | undefined;
+  const startChecking = (importId: string | undefined, total: number) => {
+    if (!importId || total <= 0) return;
+    let lastReport = -Infinity;
+    onBytesRead = (bytes) => {
+      const time = performance.now();
+      if (time - lastReport < 250 && bytes < total) return;
+      lastReport = time;
+      ctx.bus.publish({ type: "media.import.checking", projectId: project.id, importId, fraction: Math.min(1, bytes / total) });
+    };
+    onBytesRead(0);
+  };
   let linked = false;
   let linkedPath: string | undefined;
 
@@ -722,17 +724,7 @@ export async function ingestMedia(
       signal,
       remaining => assertDiskSpace(mediaDir, remaining + IMPORT_RESERVE_BYTES, "copy this recording", ctx.options.env),
     ));
-    const { importId } = source;
-    if (importId && size > 0) {
-      let lastReport = -Infinity;
-      onBytesRead = (bytes) => {
-        const time = performance.now();
-        if (time - lastReport < 250 && bytes < size) return;
-        lastReport = time;
-        ctx.bus.publish({ type: "media.import.checking", projectId: project.id, importId, fraction: Math.min(1, bytes / size) });
-      };
-      onBytesRead(0);
-    }
+    startChecking(source.importId, size);
   } else if (source.type === "path") {
     const info = await stat(source.path).catch((error: NodeJS.ErrnoException) => {
       if (error.code === "ENOENT" || error.code === "ENOTDIR") return null;
@@ -769,17 +761,7 @@ export async function ingestMedia(
         log: line => ctx.log(`[ingest] file import ${tag}: ${line}`),
       }));
     }
-    const { importId } = source;
-    if (importId && info.size > 0) {
-      let lastReport = -Infinity;
-      onBytesRead = (bytes) => {
-        const time = performance.now();
-        if (time - lastReport < 250 && bytes < info.size) return;
-        lastReport = time;
-        ctx.bus.publish({ type: "media.import.checking", projectId: project.id, importId, fraction: Math.min(1, bytes / info.size) });
-      };
-      onBytesRead(0);
-    }
+    startChecking(source.importId, info.size);
   }
 
   const ext = safeExt(name);

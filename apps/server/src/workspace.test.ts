@@ -5616,8 +5616,8 @@ function dialoguePassInParts(length = 20) {
   return {
     task, base,
     staged: (start: number, end: number) => ({ start, end, review: true, reason: `Retake at ${start} s.` }),
-    async submit(fromVersion: string, cuts: object[]) {
-      const res = await api("POST", projectsPath() + "/dialogue-cuts", { taskId: task.id, fromVersion, description: "Part", cuts });
+    async submit(fromVersion: string, cuts: object[], description = "Part") {
+      const res = await api("POST", projectsPath() + "/dialogue-cuts", { taskId: task.id, fromVersion, description, cuts });
       expect(res.status).toBe(201);
       const part = await res.json() as { changes: Change[]; editorDecided?: unknown; alreadyRemoved?: unknown; heldForReview?: unknown };
       return { ...part, review: ctx.repos.changes.get(part.changes.find(c => c.intent === "suggestion")!.id)! };
@@ -7338,19 +7338,24 @@ it("carries a run's CLI session to the attempt that resumes it after a quit, and
   expect(again.session).toBeUndefined();
 });
 
-it("holds a pass's apply-when-done through the run that resumes it after a quit, and applies it when that run finishes", async () => {
+async function claimedDialoguePass() {
   const { ctx } = workspace;
   vi.spyOn(ctx.render, "renderRange").mockImplementation(async (_project, _timeline, _range, file) => { writeFileSync(file, "preview"); });
   const host = (await (await api("POST", "/hosts/register", { name: "Test", platform: "test", agents: [{ id: "codex", installed: true }] })).json()).host;
   const claim = async () => (await (await api("POST", `/hosts/${host.id}/claim`, {})).json()).task as Task | null;
   const pass = createTask(ctx, { projectId: project.id, kind: "edit", agent: "codex", instruction: "/first-cut-dialogue", createdBy: { type: "human", name: "Editor" } });
-  await claim();
+  expect((await claim())?.id).toBe(pass.id);
   ctx.repos.projects.putMedia(project.id, { id: "mic", name: "mic", path: "mic.wav", kind: "audio", duration: 20, hasAudio: true }, "ready");
   const base = proposeChange(ctx, localUser(ctx), project.id, { intent: "requested", taskId: pass.id, description: "Assemble",
     ops: [{ op: "addClip", trackId: "a1", clip: { id: "raw", kind: "media", mediaId: "mic", timelineIn: 0, sourceIn: 0, sourceOut: 20 } }] }).change.toVersion;
   const submitted = await api("POST", projectsPath() + "/dialogue-cuts", { taskId: pass.id, fromVersion: base, description: "Part",
     cuts: [{ start: 12, end: 13, review: true, reason: "First retake." }, { start: 15, end: 16, review: true, reason: "Second retake." }] });
   const [staged] = (await submitted.json()).changes as Change[];
+  return { ctx, claim, pass, base, staged: staged! };
+}
+
+it("holds a pass's apply-when-done through the run that resumes it after a quit, and applies it when that run finishes", async () => {
+  const { ctx, claim, pass, staged } = await claimedDialoguePass();
   const choose = (body: object) => api("PUT", `/changes/${staged!.id}/cut-choices`, { fromVersion: staged!.fromVersion, toVersion: staged!.toVersion, ...body });
   expect((await choose({ choices: [{ index: 0, choice: "cut" }], applyWhenDone: true })).status).toBe(200);
   // Scarlet quits. The pass carries on under a new task, and the calls keep waiting for it.
@@ -7367,17 +7372,7 @@ it("holds a pass's apply-when-done through the run that resumes it after a quit,
 });
 
 it("takes a pass off apply-when-done when Scarlet then asks about a cut the editor hasn't called", async () => {
-  const { ctx } = workspace;
-  vi.spyOn(ctx.render, "renderRange").mockImplementation(async (_project, _timeline, _range, file) => { writeFileSync(file, "preview"); });
-  const host = (await (await api("POST", "/hosts/register", { name: "Test", platform: "test", agents: [{ id: "codex", installed: true }] })).json()).host;
-  const pass = createTask(ctx, { projectId: project.id, kind: "edit", agent: "codex", instruction: "/first-cut-dialogue", createdBy: { type: "human", name: "Editor" } });
-  await api("POST", `/hosts/${host.id}/claim`, {});
-  ctx.repos.projects.putMedia(project.id, { id: "mic", name: "mic", path: "mic.wav", kind: "audio", duration: 20, hasAudio: true }, "ready");
-  const base = proposeChange(ctx, localUser(ctx), project.id, { intent: "requested", taskId: pass.id, description: "Assemble",
-    ops: [{ op: "addClip", trackId: "a1", clip: { id: "raw", kind: "media", mediaId: "mic", timelineIn: 0, sourceIn: 0, sourceOut: 20 } }] }).change.toVersion;
-  const submitted = await api("POST", projectsPath() + "/dialogue-cuts", { taskId: pass.id, fromVersion: base, description: "Part",
-    cuts: [{ start: 12, end: 13, review: true, reason: "First retake." }, { start: 15, end: 16, review: true, reason: "Second retake." }] });
-  const [staged] = (await submitted.json()).changes as Change[];
+  const { ctx, pass, staged } = await claimedDialoguePass();
   const versions = { fromVersion: staged!.fromVersion, toVersion: staged!.toVersion };
   const assess = (index: number, start: number, reason: string) => api("POST", `/changes/${staged!.id}/cut-assessments`,
     { ...versions, assessments: [{ index, start, end: start + 1, verdict: "ask", reason }] });
@@ -7395,18 +7390,7 @@ it("takes a pass off apply-when-done when Scarlet then asks about a cut the edit
 });
 
 it("takes a pass off apply-when-done when the editor sends one of its calls back, so it waits for the revised cut", async () => {
-  const { ctx } = workspace;
-  vi.spyOn(ctx.render, "renderRange").mockImplementation(async (_project, _timeline, _range, file) => { writeFileSync(file, "preview"); });
-  const host = (await (await api("POST", "/hosts/register", { name: "Test", platform: "test", agents: [{ id: "codex", installed: true }] })).json()).host;
-  const claim = async () => (await (await api("POST", `/hosts/${host.id}/claim`, {})).json()).task as Task | null;
-  const pass = createTask(ctx, { projectId: project.id, kind: "edit", agent: "codex", instruction: "/first-cut-dialogue", createdBy: { type: "human", name: "Editor" } });
-  expect((await claim())?.id).toBe(pass.id);
-  ctx.repos.projects.putMedia(project.id, { id: "mic", name: "mic", path: "mic.wav", kind: "audio", duration: 20, hasAudio: true }, "ready");
-  const base = proposeChange(ctx, localUser(ctx), project.id, { intent: "requested", taskId: pass.id, description: "Assemble",
-    ops: [{ op: "addClip", trackId: "a1", clip: { id: "raw", kind: "media", mediaId: "mic", timelineIn: 0, sourceIn: 0, sourceOut: 20 } }] }).change.toVersion;
-  const submitted = await api("POST", projectsPath() + "/dialogue-cuts", { taskId: pass.id, fromVersion: base, description: "Part",
-    cuts: [{ start: 12, end: 13, review: true, reason: "First retake." }, { start: 15, end: 16, review: true, reason: "Second retake." }] });
-  const [staged] = (await submitted.json()).changes as Change[];
+  const { ctx, claim, pass, base, staged } = await claimedDialoguePass();
   /** The editor's last call on a pass Scarlet still works on, which sets it to apply when Scarlet finishes. */
   const schedule = (change: Change) => api("PUT", `/changes/${change.id}/cut-choices`, { fromVersion: change.fromVersion, toVersion: change.toVersion,
     choices: [{ index: 0, choice: "cut" }, { index: 1, choice: "cut" }], applyWhenDone: true });
@@ -7712,18 +7696,23 @@ it("reads an agent's time within a millisecond of a frame as that frame, so late
   expect(put.change.ops![0]).toEqual({ op: "rippleInsertGap", at: 263 / 30, duration: 167 / 30 });
 });
 
-it("approves a fully assessed pass by the editor's calls first, then Scarlet's verdicts, as applying it when done does", async () => {
+async function threeCutDialoguePass(askAll = false) {
   const { ctx } = workspace;
-  vi.spyOn(ctx.render, "renderRange").mockImplementation(async (_project, _timeline, _range, file) => { writeFileSync(file, "preview"); });
   const author = { type: "human" as const, name: "Editor" };
-  const task = createTask(ctx, { projectId: project.id, kind: "edit", agent: "codex", instruction: "/first-cut-dialogue", createdBy: author });
-  ctx.repos.projects.putMedia(project.id, { id: "mic", name: "mic", path: "mic.wav", kind: "audio", duration: 20, hasAudio: true }, "ready");
-  const base = proposeChange(ctx, localUser(ctx), project.id, { intent: "requested", taskId: task.id, description: "Assemble",
-    ops: [{ op: "addClip", trackId: "a1", clip: { id: "raw", kind: "media", mediaId: "mic", timelineIn: 0, sourceIn: 0, sourceOut: 20 } }] }).change.toVersion;
-  const submitted = await api("POST", projectsPath() + "/dialogue-cuts", { taskId: task.id, fromVersion: base, description: "Pass", cuts: [
+  const part = dialoguePassInParts();
+  const { review: pass } = await part.submit(part.base, [
     { start: 2, end: 3, review: true, reason: "First retake." }, { start: 6, end: 8, review: true, reason: "Second retake." },
-    { start: 12, end: 13, review: true, reason: "Third retake." }] });
-  const pass = ((await submitted.json()).changes as Change[]).find(c => c.intent === "suggestion")!;
+    { start: 12, end: 13, review: true, reason: "Third retake." }], "Pass");
+  if (askAll) {
+    const calls = [{ index: 0, start: 2, end: 3, verdict: "ask", reason: "Check it." }, { index: 1, start: 6, end: 8, verdict: "ask", reason: "Check the “I”." },
+      { index: 2, start: 12, end: 13, verdict: "ask", reason: "Check the end." }].map(a => ({ ...a, inspected: true }));
+    expect((await part.assess(pass, calls)).status).toBe(200);
+  }
+  return { ctx, author, task: part.task, pass };
+}
+
+it("approves a fully assessed pass by the editor's calls first, then Scarlet's verdicts, as applying it when done does", async () => {
+  const { pass } = await threeCutDialoguePass();
   const versions = { fromVersion: pass.fromVersion, toVersion: pass.toVersion };
   // The editor keeps the second cut before Scarlet checks it. Scarlet then checks every cut and asks about none.
   expect((await api("PUT", `/changes/${pass.id}/cut-choices`, { ...versions, choices: [{ index: 1, choice: "keep" }] })).status).toBe(200);
@@ -7736,17 +7725,7 @@ it("approves a fully assessed pass by the editor's calls first, then Scarlet's v
 });
 
 it("moves one staged cut of a pending pass past its old edges and keeps the other cuts and their calls", async () => {
-  const { ctx } = workspace;
-  vi.spyOn(ctx.render, "renderRange").mockImplementation(async (_project, _timeline, _range, file) => { writeFileSync(file, "preview"); });
-  const author = { type: "human" as const, name: "Editor" };
-  const task = createTask(ctx, { projectId: project.id, kind: "edit", agent: "codex", instruction: "/first-cut-dialogue", createdBy: author });
-  ctx.repos.projects.putMedia(project.id, { id: "mic", name: "mic", path: "mic.wav", kind: "audio", duration: 20, hasAudio: true }, "ready");
-  const base = proposeChange(ctx, localUser(ctx), project.id, { intent: "requested", taskId: task.id, description: "Assemble",
-    ops: [{ op: "addClip", trackId: "a1", clip: { id: "raw", kind: "media", mediaId: "mic", timelineIn: 0, sourceIn: 0, sourceOut: 20 } }] }).change.toVersion;
-  const submitted = await api("POST", projectsPath() + "/dialogue-cuts", { taskId: task.id, fromVersion: base, description: "Pass", cuts: [
-    { start: 2, end: 3, review: true, reason: "First retake." }, { start: 6, end: 8, review: true, reason: "Second retake." },
-    { start: 12, end: 13, review: true, reason: "Third retake." }] });
-  const pass = ((await submitted.json()).changes as Change[]).find(c => c.intent === "suggestion")!;
+  const { ctx, task, pass } = await threeCutDialoguePass();
   // The whole plan is staged, so the agent's own sentence describes it.
   expect(pass.description).toBe("Pass");
   const calls = [{ index: 0, start: 2, end: 3, verdict: "keep", reason: "Keep it." }, { index: 1, start: 6, end: 8, verdict: "ask", reason: "Check the “I”." },
@@ -7981,20 +7960,7 @@ it("keeps a revision's earlier move when its next move names the pass it was ask
 });
 
 it("revises the pass that waits now when a queued request names one a revision replaced, and puts away a leftover version once the pass is applied", async () => {
-  const { ctx } = workspace;
-  vi.spyOn(ctx.render, "renderRange").mockImplementation(async (_project, _timeline, _range, file) => { writeFileSync(file, "preview"); });
-  const author = { type: "human" as const, name: "Editor" };
-  const task = createTask(ctx, { projectId: project.id, kind: "edit", agent: "codex", instruction: "/first-cut-dialogue", createdBy: author });
-  ctx.repos.projects.putMedia(project.id, { id: "mic", name: "mic", path: "mic.wav", kind: "audio", duration: 20, hasAudio: true }, "ready");
-  const base = proposeChange(ctx, localUser(ctx), project.id, { intent: "requested", taskId: task.id, description: "Assemble",
-    ops: [{ op: "addClip", trackId: "a1", clip: { id: "raw", kind: "media", mediaId: "mic", timelineIn: 0, sourceIn: 0, sourceOut: 20 } }] }).change.toVersion;
-  const submitted = await api("POST", projectsPath() + "/dialogue-cuts", { taskId: task.id, fromVersion: base, description: "Pass", cuts: [
-    { start: 2, end: 3, review: true, reason: "First retake." }, { start: 6, end: 8, review: true, reason: "Second retake." },
-    { start: 12, end: 13, review: true, reason: "Third retake." }] });
-  const pass = ((await submitted.json()).changes as Change[]).find(c => c.intent === "suggestion")!;
-  const calls = [{ index: 0, start: 2, end: 3, verdict: "ask", reason: "Check it." }, { index: 1, start: 6, end: 8, verdict: "ask", reason: "Check the “I”." },
-    { index: 2, start: 12, end: 13, verdict: "ask", reason: "Check the end." }].map(a => ({ ...a, inspected: true }));
-  expect((await api("POST", `/changes/${pass.id}/cut-assessments`, { fromVersion: pass.fromVersion, toVersion: pass.toVersion, assessments: calls })).status).toBe(200);
+  const { ctx, author, task, pass } = await threeCutDialoguePass(true);
   // The editor sends the second cut back from its card, and the third while that revision runs: it names the pass in front of them.
   const { task: first } = await (await api("POST", `/changes/${pass.id}/revise`, { text: "Remove the “I” before the cut.",
     position: { version: pass.fromVersion, time: 6, end: 8, clipIds: [], cutIndex: 1 } })).json();
@@ -8082,20 +8048,7 @@ it.each(["first", "current"] as const)("shows a queued request its current call 
 });
 
 it("resumes a stopped revision of one cut on the pass that waits now, and leaves the pass it names put away once another cut's revision replaced it", async () => {
-  const { ctx } = workspace;
-  vi.spyOn(ctx.render, "renderRange").mockImplementation(async (_project, _timeline, _range, file) => { writeFileSync(file, "preview"); });
-  const author = { type: "human" as const, name: "Editor" };
-  const task = createTask(ctx, { projectId: project.id, kind: "edit", agent: "codex", instruction: "/first-cut-dialogue", createdBy: author });
-  ctx.repos.projects.putMedia(project.id, { id: "mic", name: "mic", path: "mic.wav", kind: "audio", duration: 20, hasAudio: true }, "ready");
-  const base = proposeChange(ctx, localUser(ctx), project.id, { intent: "requested", taskId: task.id, description: "Assemble",
-    ops: [{ op: "addClip", trackId: "a1", clip: { id: "raw", kind: "media", mediaId: "mic", timelineIn: 0, sourceIn: 0, sourceOut: 20 } }] }).change.toVersion;
-  const submitted = await api("POST", projectsPath() + "/dialogue-cuts", { taskId: task.id, fromVersion: base, description: "Pass", cuts: [
-    { start: 2, end: 3, review: true, reason: "First retake." }, { start: 6, end: 8, review: true, reason: "Second retake." },
-    { start: 12, end: 13, review: true, reason: "Third retake." }] });
-  const pass = ((await submitted.json()).changes as Change[]).find(c => c.intent === "suggestion")!;
-  const calls = [{ index: 0, start: 2, end: 3, verdict: "ask", reason: "Check it." }, { index: 1, start: 6, end: 8, verdict: "ask", reason: "Check the “I”." },
-    { index: 2, start: 12, end: 13, verdict: "ask", reason: "Check the end." }].map(a => ({ ...a, inspected: true }));
-  expect((await api("POST", `/changes/${pass.id}/cut-assessments`, { fromVersion: pass.fromVersion, toVersion: pass.toVersion, assessments: calls })).status).toBe(200);
+  const { ctx, author, task, pass } = await threeCutDialoguePass(true);
   // The editor sends the first cut back from its card, and a note on the third while that revision is theirs to wait
   // for. Then they stop the first: the pass waits again, and the note runs.
   const { task: stopped } = await (await api("POST", `/changes/${pass.id}/revise`, { text: "Start it later.",
@@ -8121,19 +8074,7 @@ it("resumes a stopped revision of one cut on the pass that waits now, and leaves
 });
 
 it("resumes a stopped revision of one cut on the pass a later card revision of another cut made", async () => {
-  const { ctx } = workspace;
-  vi.spyOn(ctx.render, "renderRange").mockImplementation(async (_project, _timeline, _range, file) => { writeFileSync(file, "preview"); });
-  const task = createTask(ctx, { projectId: project.id, kind: "edit", agent: "codex", instruction: "/first-cut-dialogue", createdBy: { type: "human", name: "Editor" } });
-  ctx.repos.projects.putMedia(project.id, { id: "mic", name: "mic", path: "mic.wav", kind: "audio", duration: 20, hasAudio: true }, "ready");
-  const base = proposeChange(ctx, localUser(ctx), project.id, { intent: "requested", taskId: task.id, description: "Assemble",
-    ops: [{ op: "addClip", trackId: "a1", clip: { id: "raw", kind: "media", mediaId: "mic", timelineIn: 0, sourceIn: 0, sourceOut: 20 } }] }).change.toVersion;
-  const submitted = await api("POST", projectsPath() + "/dialogue-cuts", { taskId: task.id, fromVersion: base, description: "Pass", cuts: [
-    { start: 2, end: 3, review: true, reason: "First retake." }, { start: 6, end: 8, review: true, reason: "Second retake." },
-    { start: 12, end: 13, review: true, reason: "Third retake." }] });
-  const pass = ((await submitted.json()).changes as Change[]).find(c => c.intent === "suggestion")!;
-  const calls = [{ index: 0, start: 2, end: 3, verdict: "ask", reason: "Check it." }, { index: 1, start: 6, end: 8, verdict: "ask", reason: "Check the “I”." },
-    { index: 2, start: 12, end: 13, verdict: "ask", reason: "Check the end." }].map(a => ({ ...a, inspected: true }));
-  expect((await api("POST", `/changes/${pass.id}/cut-assessments`, { fromVersion: pass.fromVersion, toVersion: pass.toVersion, assessments: calls })).status).toBe(200);
+  const { ctx, pass } = await threeCutDialoguePass(true);
   const sendBack = async (cutIndex: number, time: number, end: number, text: string) => (await (await api("POST", `/changes/${pass.id}/revise`, { text,
     position: { version: pass.fromVersion, time, end, clipIds: [], cutIndex } })).json()).task as Task;
   // The first cut is sent back from its card and stopped. Then the third is sent back from its card, and that revision lands.

@@ -582,17 +582,11 @@ pub fn run_env(agent: &str, model: Option<&str>, env: &HashMap<String, String>) 
     Ok(out)
 }
 
-/// What a provider's run also puts in Claude Code's `--settings`, so an `env` block in the editor's own
-/// ~/.claude/settings.json can't send it elsewhere. Never a key: the command line can be read by other programs.
-const SETTINGS_VARS: [&str; 10] = [
+/// What a provider's run also puts in Claude Code's `--settings` (alongside `MODEL_VARS`), so an `env` block in the
+/// editor's own ~/.claude/settings.json can't send it elsewhere. Never a key: the command line can be read by other programs.
+const SETTINGS_VARS: [&str; 4] = [
     "ANTHROPIC_BASE_URL",
     "ANTHROPIC_API_KEY",
-    "ANTHROPIC_MODEL",
-    "ANTHROPIC_DEFAULT_OPUS_MODEL",
-    "ANTHROPIC_DEFAULT_SONNET_MODEL",
-    "ANTHROPIC_DEFAULT_HAIKU_MODEL",
-    "ANTHROPIC_SMALL_FAST_MODEL",
-    "CLAUDE_CODE_SUBAGENT_MODEL",
     "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC",
     "CLAUDE_CODE_ATTRIBUTION_HEADER",
 ];
@@ -602,7 +596,7 @@ pub fn settings_env(agent: &str, env: &HashMap<String, String>) -> Option<BTreeM
     if !is_extra_provider(agent) {
         return None;
     }
-    let mut settings: BTreeMap<_, _> = SETTINGS_VARS.iter().filter_map(|k| env.get(*k).map(|v| (k.to_string(), v.clone()))).collect();
+    let mut settings: BTreeMap<_, _> = SETTINGS_VARS.iter().chain(MODEL_VARS.iter()).filter_map(|k| env.get(*k).map(|v| (k.to_string(), v.clone()))).collect();
     // Override headers in the user's Claude settings too, without ever copying a header from the environment.
     settings.insert("ANTHROPIC_CUSTOM_HEADERS".into(), provider_headers(agent).unwrap_or_default());
     Some(settings)
@@ -706,38 +700,33 @@ pub fn lmstudio_models(v0: &Value) -> Option<Vec<String>> {
         .collect())
 }
 
+fn data_models(v: &Value, name_keys: &[&str], skip_embed: bool) -> Vec<(String, String)> {
+    v.get("data").and_then(Value::as_array).into_iter().flatten()
+        .filter_map(|m| {
+            let id = m.get("id").and_then(Value::as_str)?;
+            if skip_embed && id.to_ascii_lowercase().contains("embed") {
+                return None;
+            }
+            let name = name_keys.iter().find_map(|k| m.get(*k).and_then(Value::as_str).filter(|n| !n.trim().is_empty())).unwrap_or(id);
+            Some((id.to_string(), name.to_string()))
+        })
+        .collect()
+}
+
 /// An OpenAI-style `/v1/models`, without embedding models.
 pub fn openai_models(v1: &Value) -> Vec<String> {
-    let list = v1.get("data").and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default();
-    list.iter().filter_map(|m| m.get("id").and_then(Value::as_str)).filter(|id| !id.to_ascii_lowercase().contains("embed")).map(str::to_string).collect()
+    data_models(v1, &[], true).into_iter().map(|(id, _)| id).collect()
 }
 
 /// A custom endpoint's `/v1/models`, Anthropic's shape or OpenAI's: each model's id and name (`display_name` or
 /// `name`), without embedding models.
 pub fn custom_models(v: &Value) -> Vec<(String, String)> {
-    let list = v.get("data").and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default();
-    list.iter()
-        .filter_map(|m| {
-            let id = m.get("id").and_then(Value::as_str)?;
-            if id.to_ascii_lowercase().contains("embed") {
-                return None;
-            }
-            let name = ["display_name", "name"].iter().find_map(|k| m.get(*k).and_then(Value::as_str).filter(|n| !n.trim().is_empty())).unwrap_or(id);
-            Some((id.to_string(), name.to_string()))
-        })
-        .collect()
+    data_models(v, &["display_name", "name"], true)
 }
 
 /// OpenRouter's `/v1/models`: each model's id and name.
 pub fn openrouter_models(v: &Value) -> Vec<(String, String)> {
-    let list = v.get("data").and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default();
-    list.iter()
-        .filter_map(|m| {
-            let id = m.get("id").and_then(Value::as_str)?;
-            let name = m.get("name").and_then(Value::as_str).filter(|n| !n.trim().is_empty()).unwrap_or(id);
-            Some((id.to_string(), name.to_string()))
-        })
-        .collect()
+    data_models(v, &["name"], false)
 }
 
 /// The assistant entry for what a provider answered. One that didn't answer is not installed.
@@ -1317,8 +1306,9 @@ mod tests {
         assert!(started.elapsed() < Duration::from_secs(5));
     }
 
-    /// A stand-in Ollama that hangs up without a word when `answer` gives None, as one too busy to answer in time does.
-    async fn ollama_that_may_not_answer(answer: impl Fn(&str, &str) -> Option<(u16, String)> + Send + Sync + 'static) -> String {
+    /// A stand-in HTTP/1.1 server that passes `(route, head, body)` and hangs up without a word when `answer` gives
+    /// None, as one too busy to answer in time does.
+    async fn fake_http_server(answer: impl Fn(&str, &str, &str) -> Option<(u16, String)> + Send + Sync + 'static) -> String {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
@@ -1343,7 +1333,7 @@ mod tests {
                         }
                     };
                     let route = head.lines().next().and_then(|l| l.rsplit_once(' ')).map(|(route, _)| route.to_string()).unwrap_or_default();
-                    let Some((status, reply)) = answer(&route, &body) else { return };
+                    let Some((status, reply)) = answer(&route, &head, &body) else { return };
                     let head = format!("HTTP/1.1 {status} -\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", reply.len());
                     let _ = stream.write_all(format!("{head}{reply}").as_bytes()).await;
                     let _ = stream.shutdown().await;
@@ -1359,7 +1349,7 @@ mod tests {
         use std::sync::atomic::{AtomicU8, Ordering};
         let round = std::sync::Arc::new(AtomicU8::new(0));
         let at = round.clone();
-        let url = ollama_that_may_not_answer(move |route, body| match (route, at.load(Ordering::SeqCst)) {
+        let url = fake_http_server(move |route, _, body| match (route, at.load(Ordering::SeqCst)) {
             ("GET /api/tags", _) => Some((200, json!({ "models": [{ "name": "qwen3:8b" }, { "name": "gemma3:4b" }, { "name": "llama3.1:8b" }, { "name": "busy:70b" }] }).to_string())),
             ("GET /api/version", _) => Some((200, r#"{"version":"0.12.3"}"#.into())),
             // Each answer decides: tools, no tools, an older Ollama's refusal of the question, and still nothing for one.
@@ -1384,7 +1374,7 @@ mod tests {
         assert_eq!(models(3).await, ["llama3.1:8b", "busy:70b"]);
         assert_eq!(models(4).await, ["llama3.1:8b", "busy:70b"]);
         // The same names at another address were never asked there.
-        let other = ollama_that_may_not_answer(|route, _| match route {
+        let other = fake_http_server(|route, _, _| match route {
             "GET /api/tags" => Some((200, json!({ "models": [{ "name": "qwen3:8b" }, { "name": "llama3.1:8b" }] }).to_string())),
             _ => None,
         }).await;
@@ -1419,7 +1409,7 @@ mod tests {
     #[tokio::test]
     async fn a_local_timeout_keeps_the_last_inputs_until_a_fresh_answer() {
         let count = std::sync::atomic::AtomicUsize::new(0);
-        let url = ollama_that_may_not_answer(move |route, _| match route {
+        let url = fake_http_server(move |route, _, _| match route {
             "GET /api/tags" => Some((200, json!({ "models": [{ "name": "sample" }] }).to_string())),
             "POST /api/show" => match count.fetch_add(1, std::sync::atomic::Ordering::Relaxed) {
                 0 => Some((200, r#"{"capabilities":["tools","completion","vision"]}"#.into())),
@@ -1461,40 +1451,18 @@ mod tests {
 
     #[tokio::test]
     async fn openrouter_probe_sends_attribution_headers() {
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let url = format!("http://{}", listener.local_addr().unwrap());
         let seen_heads = std::sync::Arc::new(StdMutex::new(Vec::<String>::new()));
         let captured = seen_heads.clone();
-        let serve = tokio::spawn(async move {
-            for _ in 0..2 {
-                let (mut socket, _) = listener.accept().await.unwrap();
-                let mut raw = Vec::new();
-                let mut chunk = [0u8; 4096];
-                let head = loop {
-                    let n = socket.read(&mut chunk).await.unwrap();
-                    if n == 0 {
-                        break String::from_utf8_lossy(&raw).into_owned();
-                    }
-                    raw.extend_from_slice(&chunk[..n]);
-                    let text = String::from_utf8_lossy(&raw);
-                    if let Some((h, _)) = text.split_once("\r\n\r\n") {
-                        break h.to_string();
-                    }
-                };
-                let body = if head.contains("/v1/key") {
-                    "{}".to_string()
-                } else {
-                    json!({ "data": [{ "id": "vendor/model", "name": "Vendor Model" }] }).to_string()
-                };
-                captured.lock().unwrap().push(head);
-                let reply = format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", body.len(), body);
-                socket.write_all(reply.as_bytes()).await.unwrap();
-                let _ = socket.shutdown().await;
-            }
-        });
+        let url = fake_http_server(move |_, head, _| {
+            captured.lock().unwrap().push(head.to_string());
+            let body = if head.contains("/v1/key") {
+                "{}".to_string()
+            } else {
+                json!({ "data": [{ "id": "vendor/model", "name": "Vendor Model" }] }).to_string()
+            };
+            Some((200, body))
+        }).await;
         let found = probe_openrouter(&url, "sk-or-test").await.unwrap();
-        serve.await.unwrap();
         assert_eq!(found.models, vec![("vendor/model".to_string(), "Vendor Model".to_string())]);
         let heads = seen_heads.lock().unwrap();
         assert_eq!(heads.len(), 2);

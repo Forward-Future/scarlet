@@ -2,13 +2,14 @@
 // same edit: each transition from before its first picture to after its last, the blur effects, plain colors and backgrounds.
 // Needs a build of the package: tsc -p packages/render && node packages/render/native/shared/test-plan.mjs <worker> [ffmpeg]
 import assert from "node:assert/strict";
-import { execFileSync, spawn } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { createProject, emptyTimeline, makeMediaClip, makeTrack, Transform, TransformKeyframe } from "@scarlet/timeline";
 import { buildFilterGraph } from "../../dist/graph.js";
 import { nativePlan } from "../../dist/nativePlan.js";
+import { startWorker } from "./test-worker.mjs";
 
 const worker = resolve(process.argv[2] ?? ""), ffmpeg = process.argv[3] ?? process.env.SCARLET_FFMPEG ?? "ffmpeg";
 const mediaRoot = mkdtempSync(join(tmpdir(), "scarlet-plan-test-"));
@@ -25,26 +26,13 @@ ff("-display_rotation", "-90", "-i", join(mediaRoot, "weave.mp4"), "-c", "copy",
 ff("-i", join(mediaRoot, "weave.mp4"), "-frames:v", "1", join(mediaRoot, "photo.png"));
 
 // ---- The worker.
-const child = spawn(worker, [], { stdio: ["pipe", "pipe", "pipe"] });
-let waiting = Buffer.alloc(0), errors = "";
-child.stderr.on("data", text => { errors += text; });
-const stream = child.stdout[Symbol.asyncIterator]();
-async function read(length) {
-  while (waiting.length < length) {
-    const { value, done } = await stream.next();
-    if (done) throw new Error("the worker stopped: " + errors);
-    waiting = Buffer.concat([waiting, value]);
-  }
-  const out = waiting.subarray(0, length);
-  waiting = waiting.subarray(length);
-  return out;
-}
+const { child, read, errors } = startWorker(worker, { captureStderr: true });
 async function draw(request) {
   child.stdin.write(JSON.stringify({ ...request, packing: "nv12" }) + "\n");
   const pictures = [];
   for (const _ of request.frames) {
     const length = (await read(4)).readUInt32LE();
-    assert(length, errors);
+    assert(length, errors());
     pictures.push(Buffer.from(await read(length)));
   }
   return pictures;

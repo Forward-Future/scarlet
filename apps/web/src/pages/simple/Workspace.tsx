@@ -118,6 +118,22 @@ function wholeEdit(change: Change): AgentContext {
   return { changeId: change.id, version: change.appliedVersion ?? change.toVersion, time: range?.start ?? 0, end: range?.end,
     clipIds: [], label: "Revision" };
 }
+function continuousBrollTarget<T extends AgentContext>(
+  base: T,
+  edit: EditRef,
+  section: { range: TimeRange; label: string; members: readonly { edit: ThreadEdit }[] },
+): T {
+  const others = section.members
+    .filter(m => !matchesEdit(m.edit, edit))
+    .map(m => ({ changeId: m.edit.changeId, spot: m.edit.spot, label: m.edit.label }));
+  return {
+    ...base,
+    time: section.range.start,
+    end: section.range.end,
+    label: section.label,
+    ...(others.length > 0 && { momentEdits: others }),
+  };
+}
 /** Said where a row's time goes, for a request with no one time in the video, and in full on hover. */
 const requestPlace = ({ context }: Task) => context.mediaId || context.markedRange?.mediaId
   ? { label: "File", full: "Raw file" } : { label: "All", full: "Whole video" };
@@ -2545,15 +2561,11 @@ export function Workspace() {
 
   // ↑ and ↓ step through the pass's Needs review items (calls and flagged edits), one at a time.
   const stopListening = () => { clearSpotlight(); player.pause(); setListening(undefined); };
-  function stepCut(delta: number) {
-    // ↑ and ↓ step through the column of edits, one row at a time.
-    return stepInRail(delta > 0 ? 1 : -1);
-  }
   // The suggestion on the card is the one being applied: it stays up until that lands.
   const applyingShown = !!suggestion && deciding === suggestion.id;
   // Capture phase, so ↑ and ↓ step between cuts while a pass waits for a call. ← and → pass through to the player.
   const reviewKeysOn = workspaceKeys && !!(passThread || suggestionThread) && !reviewingEdit && !replyCardOpen;
-  useCallCardShortcuts(reviewKeysOn, !!pass, { stepCut, stopListening, closeReview, listening: !!listening, suggestion: !!suggestion, applying: applyingShown,
+  useCallCardShortcuts(reviewKeysOn, !!pass, { stepCut: stepEdit, stopListening, closeReview, listening: !!listening, suggestion: !!suggestion, applying: applyingShown,
     calls: passForYouItems.length > 0 });
 
   // Esc clears a highlighted pending spot edit before closing the Transcript.
@@ -2664,16 +2676,7 @@ export function Workspace() {
   const rejectTarget = useMemo(() => {
     const base = appliedTarget && threadTimeline.selectedAlone;
     if (!base || !reviewingEdit || !openContinuousBroll || openContinuousBroll.members.length <= 1) return base;
-    const others = openContinuousBroll.members
-      .filter(m => !matchesEdit(m.edit, reviewingEdit))
-      .map(m => ({ changeId: m.edit.changeId, spot: m.edit.spot, label: m.edit.label }));
-    return {
-      ...base,
-      time: openContinuousBroll.range.start,
-      end: openContinuousBroll.range.end,
-      label: openContinuousBroll.label,
-      ...(others.length > 0 && { momentEdits: others }),
-    };
+    return continuousBrollTarget(base, reviewingEdit, openContinuousBroll);
   }, [appliedTarget, threadTimeline.selectedAlone, reviewingEdit, openContinuousBroll]);
   // The engine puts back what it can with no request to Scarlet: the open edit (or every edit of a continuous B-roll section),
   // placed on the video as it runs now. A cut says where its join is and what it took out.
@@ -2907,17 +2910,8 @@ export function Workspace() {
     const target = threadTimeline.selectedTarget;
     const moment = threadTimeline.selectedMoment;
     if (target && openContinuousBroll) {
-      const others = openContinuousBroll.members
-        .filter(m => !matchesEdit(m.edit, edit))
-        .map(m => ({ changeId: m.edit.changeId, spot: m.edit.spot, label: m.edit.label }));
       return {
-        target: {
-          ...target,
-          time: openContinuousBroll.range.start,
-          end: openContinuousBroll.range.end,
-          label: openContinuousBroll.label,
-          ...(others.length > 0 && { momentEdits: others }),
-        },
+        target: continuousBrollTarget(target, edit, openContinuousBroll),
         label: `“${openContinuousBroll.label}” at ${clockLabel(openContinuousBroll.range.start)}`,
       };
     }
@@ -3224,6 +3218,19 @@ export function Workspace() {
   const boxTag = aimedAt ? (aimed && cutName(aimed)) ?? tagOf(aimedAt) : replyThread ? activeAskedTask ? "Answer" : "Reply" : undefined;
   const answerIndex = activeAskedTask ? questions.findIndex(t => t.id === activeAskedTask.id) : -1;
   const answerNote = answerIndex >= 0 && questions.length > 1 ? `${answerIndex + 1} of ${questions.length}` : undefined;
+  const findThreadEdit = (thread: Thread | undefined, changeId: string, spot: number) => {
+    const ownPool = thread && focusThread?.id === thread.id && threadEdits.length ? threadEdits
+      : thread && rail.info(thread.id)?.edits?.length ? rail.info(thread.id)!.edits!
+      : thread ? threadEditList(thread, media, changes) : [];
+    const match = (e: ThreadEdit) => matchesEdit(e, { changeId, spot });
+    const own = ownPool.find(match);
+    if (own && thread) return { edit: own, owner: thread };
+    for (const candidate of threads) {
+      const found = rail.info(candidate.id)?.edits?.find(match);
+      if (found) return { edit: found, owner: candidate };
+    }
+    return undefined;
+  };
   /** What a waiting question is about: the call or the edit it names, with its time. */
   const askedInfoOf = (asked: Task | undefined, thread: Thread | undefined) => {
     if (!asked || !thread) return undefined;
@@ -3244,18 +3251,9 @@ export function Workspace() {
       }
     }
     if (changeId && editIndex !== undefined) {
-      const ownPool = focusThread?.id === thread.id && threadEdits.length ? threadEdits
-        : rail.info(thread.id)?.edits?.length ? rail.info(thread.id)!.edits!
-        : threadEditList(thread, media, changes);
-      let edit = ownPool.find(e => matchesEdit(e, { changeId, spot: editIndex }));
-      let owner: Thread = thread;
-      if (!edit) {
-        for (const t of threads) {
-          const found = rail.info(t.id)?.edits?.find(e => matchesEdit(e, { changeId, spot: editIndex }));
-          if (found) { edit = found; owner = t; break; }
-        }
-      }
-      if (edit) {
+      const found = findThreadEdit(thread, changeId, editIndex);
+      if (found) {
+        const { edit, owner } = found;
         const key = editKey(edit);
         const at = (edit as ThreadEdit).at ?? edit.range.start;
         return {
@@ -3407,18 +3405,9 @@ export function Workspace() {
         }
       }
       if (changeId && editIndex !== undefined) {
-        const ownPool = tThread && focusThread?.id === tThread.id && threadEdits.length ? threadEdits
-          : tThread && rail.info(tThread.id)?.edits?.length ? rail.info(tThread.id)!.edits!
-          : tThread ? threadEditList(tThread, media, changes) : [];
-        let edit = ownPool.find(e => matchesEdit(e, { changeId, spot: editIndex }));
-        let ownerThread = tThread;
-        if (!edit) {
-          for (const th of threads) {
-            const found = rail.info(th.id)?.edits?.find(e => matchesEdit(e, { changeId, spot: editIndex }));
-            if (found) { edit = found; ownerThread = th; break; }
-          }
-        }
-        if (edit && ownerThread) {
+        const found = findThreadEdit(tThread, changeId, editIndex);
+        if (found) {
+          const { edit, owner: ownerThread } = found;
           const at = (edit as ThreadEdit).at ?? edit.range.start;
           const active = !!reviewingEdit && matchesEdit(reviewingEdit, edit);
           return {
@@ -3476,6 +3465,19 @@ export function Workspace() {
       rail.report("__pending_spots__");
       return;
     }
+    const pendingFlags = {
+      needs: false,
+      asks: false,
+      isAskingCurrent: false,
+      pending: true,
+      revised: false,
+      decided: false,
+      rejected: false,
+      skipped: false,
+      countsAsNeed: false,
+      hasNeedNest: false,
+      isMarker: false,
+    };
     const stretches = new Map(mappedSpotTasks.map(({ task, range }) => [task.id, range]));
     const work: { task: Task; original?: TimeRange; range?: TimeRange }[] = [...pendingSpotTasks, ...otherWork.map(task => ({ task, original: taskSpotRange(task) }))];
     const rows: RailRow[] = work.map(({ task, original, range }) => {
@@ -3511,18 +3513,8 @@ export function Workspace() {
         workingTaskIds: [task.id],
         workingRunId: rootOf(task),
         ...(isFinalCheck && { optionalCheck: true }),
-        needs: false,
-        asks: false,
-        isAskingCurrent: false,
-        pending: true,
+        ...pendingFlags,
         busy,
-        revised: false,
-        decided: false,
-        rejected: false,
-        skipped: false,
-        countsAsNeed: false,
-        hasNeedNest: false,
-        isMarker: false,
         on: activePendingSpot?.task.id === task.id,
         version: 0,
         tipMeta: isFinalCheck ? "Checking the saved video — safe to watch or skip"
@@ -3555,18 +3547,8 @@ export function Workspace() {
         workingTaskIds: [check.id],
         ...(parent && { workingRunId: rootOf(parent) }),
         optionalCheck: true,
-        needs: false,
-        asks: false,
-        isAskingCurrent: false,
-        pending: true,
+        ...pendingFlags,
         busy,
-        revised: false,
-        decided: false,
-        rejected: false,
-        skipped: false,
-        countsAsNeed: false,
-        hasNeedNest: false,
-        isMarker: false,
         on: false,
         version: 0,
         tipMeta: "Second-opinion check on the saved video — safe to watch or skip",

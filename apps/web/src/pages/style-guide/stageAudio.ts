@@ -42,12 +42,16 @@ const mockBlobUrls = new Map<string, string>();
 
 type WebAudioCtor = new () => AudioContext;
 
-function audioContextCtor(): WebAudioCtor | undefined {
+export function globalAudioCtor<T>(name: string, webkitName: string, fallback: T | undefined): T | undefined {
   if (typeof window !== "undefined") {
-    const w = window as unknown as { AudioContext?: WebAudioCtor; webkitAudioContext?: WebAudioCtor };
-    return w.AudioContext ?? w.webkitAudioContext;
+    const w = window as unknown as Record<string, T | undefined>;
+    return w[name] ?? w[webkitName];
   }
-  return typeof AudioContext !== "undefined" ? AudioContext : undefined;
+  return fallback;
+}
+
+export function audioContextCtor(): WebAudioCtor | undefined {
+  return globalAudioCtor<WebAudioCtor>("AudioContext", "webkitAudioContext", typeof AudioContext !== "undefined" ? AudioContext : undefined);
 }
 
 /** Linear gain (0..1) for previewing a style sound; explicit overrides play at the exact requested dB. */
@@ -111,7 +115,7 @@ export function resolveStyleSound(
   return undefined;
 }
 
-function decodeAudioBytes(ctx: AudioContext, raw: ArrayBuffer): Promise<AudioBuffer> {
+export function decodeAudioBytes(ctx: BaseAudioContext, raw: ArrayBuffer): Promise<AudioBuffer> {
   return new Promise((resolve, reject) => {
     let settled = false;
     const ok = (buf: AudioBuffer) => { if (!settled) { settled = true; resolve(buf); } };

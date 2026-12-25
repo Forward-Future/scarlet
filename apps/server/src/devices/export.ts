@@ -10,6 +10,7 @@ import { z } from "zod/v3";
 import type { Ctx } from "../context.js";
 import { HttpError, notFound } from "../errors.js";
 import { serveOpenVideo } from "../files.js";
+import { mapPer } from "../util.js";
 import { isOutOfDiskError } from "../services/diskSpace.js";
 import { shortFileName } from "../services/fileName.js";
 import { foldersInReach, makeFolder, takeName } from "../services/videoFolderAccess.js";
@@ -17,7 +18,7 @@ import { userFoldersFor } from "../services/videoFolders.js";
 import { Id } from "./files.js";
 
 type Saved = { path: string; downloadId?: string };
-const savingHostExports = new WeakMap<Ctx, Map<string, Promise<Saved>>>();
+const hostExportMap = mapPer<Ctx, string, Promise<Saved>>();
 const readFlags = constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0);
 
 /** The folders exports go in: the system's own Movies or Videos folder, then the one in the home folder used before it was known. */
@@ -27,15 +28,6 @@ async function exportFolders(ctx: Ctx): Promise<string[]> {
   const movies = env.SCARLET_EXPORTS_DIR ? [env.SCARLET_EXPORTS_DIR]
     : await foldersInReach(userFoldersFor(process.platform === "darwin" ? "Movies" : "Videos", env.HOME || env.USERPROFILE || homedir(), env), 10_000);
   return movies.map(folder => join(folder, "Scarlet Exports"));
-}
-
-function hostExportMap(ctx: Ctx): Map<string, Promise<Saved>> {
-  let map = savingHostExports.get(ctx);
-  if (!map) {
-    map = new Map();
-    savingHostExports.set(ctx, map);
-  }
-  return map;
 }
 
 /** What a saved video is known by, in the five parts earlier versions of Scarlet compare. Linux gives the files on a FAT or

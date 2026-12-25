@@ -6,12 +6,12 @@ import "./cutSummaries.testkit.js";
 import { readFile } from "node:fs/promises";
 import { setTimeout as delay } from "node:timers/promises";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import type { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
-import { ScarletClient, Task } from "@scarlet/shared";
+import { Task } from "@scarlet/shared";
 import { emptyTimeline, makeMediaClip, type MediaClip, type Timeline, type Transcript } from "@scarlet/timeline";
-import { createScarletMcpServer, type ScarletMcpContext } from "./server.js";
+import { connectTestClient } from "./mcp-client.testkit.js";
+import type { ScarletMcpContext } from "./server.js";
 import { makeState, startMockServer, type MockServer, type RecordedRequest } from "./mock-server.js";
 
 /** A minute of speech: word k from k·0.6 + 0.2 s to k·0.6 + 0.5 s, with room tone between. All on whole frames at 30 fps. */
@@ -32,15 +32,7 @@ let mock: MockServer;
 let latency: (rec: RecordedRequest) => number = () => 0;
 let routes: ((rec: RecordedRequest, res: Parameters<NonNullable<MockServer["state"]["extra"]>>[1]) => boolean) | undefined;
 
-async function connect(ctx: Partial<ScarletMcpContext> = {}) {
-  const server = createScarletMcpServer(new ScarletClient({ baseUrl: mock.url, token: "tok" }), {
-    projectId: "prj_test", agent: "claude", author: { type: "agent", id: "claude", name: "claude", model: "opus" }, ...ctx });
-  const [a, b] = InMemoryTransport.createLinkedPair();
-  await server.connect(a);
-  const c = new Client({ name: "test", version: "0" });
-  await c.connect(b);
-  return c;
-}
+const connect = (ctx: Partial<ScarletMcpContext> = {}) => connectTestClient(mock.url, ctx);
 const call = async (c: Client, name: string, args: Record<string, unknown> = {}) => await c.callTool({ name, arguments: args }) as CallToolResult;
 const reply = (res: Parameters<NonNullable<MockServer["state"]["extra"]>>[1], body: unknown, status = 200) => {
   res.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(body));

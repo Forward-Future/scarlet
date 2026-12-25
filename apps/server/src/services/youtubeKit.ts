@@ -20,6 +20,7 @@ import {
   type TranscriptWord,
 } from "@scarlet/timeline";
 import type { Ctx } from "../context.js";
+import { round3 } from "../util.js";
 import { linkedTranscript } from "./transcriptReader.js";
 
 export interface FinalTimelineWord {
@@ -135,10 +136,6 @@ function segmentToPseudoWords(
     end: start + (i + 1) * step,
     ...(speaker && { speaker }),
   }));
-}
-
-function round3(n: number): number {
-  return Math.round(n * 1000) / 1000;
 }
 
 const LEADING_FILLERS = new Set([

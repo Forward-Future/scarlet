@@ -185,7 +185,7 @@ function resolveClientConfig(ctx: Ctx, store = readStore(ctx)): {
   return { source: "none" };
 }
 
-function fetchImpl(ctx: Ctx): typeof fetch {
+export function fetchImpl(ctx: Ctx): typeof fetch {
   return ctx.options.youtube?.fetch ?? globalThis.fetch;
 }
 

@@ -28,6 +28,12 @@ export interface SavedList<T extends Item> {
   describe(ctx: Ctx, file: string): Promise<Partial<T> & { name: string }>;
 }
 
+/** Friendly display name from a filename ("35mm-film_burn.mp4" → "35mm film burn"), or `fallback` when empty. */
+export function friendlySavedName(filename: string, fallback: string): string {
+  const stem = basename(filename, extname(filename)).replace(/[_-]+/g, " ").replace(/\s+/g, " ").trim();
+  return stem ? stem.charAt(0).toUpperCase() + stem.slice(1) : fallback;
+}
+
 const indexFile = (ctx: Paths, list: Pick<SavedList<Item>, "folder">) => join(list.folder(ctx), "index.json");
 const missing = (error: unknown) => (error as NodeJS.ErrnoException).code === "ENOENT";
 /** How a program ends when something else stops it: the system short of memory or shutting down, or somebody. */

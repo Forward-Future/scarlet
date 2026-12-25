@@ -355,19 +355,11 @@ it("reads the voice's level from the microphone, from silence to clear speech", 
   expect(voiceLevel(new Float32Array(512).fill(0.2))).toBe(1);
 });
 
-it("rings the mic with the voice while it records, and lets it go when it stops", async () => {
+async function startMicRing(initialLevel = 0.2) {
   const frames: FrameRequestCallback[] = [];
   vi.stubGlobal("requestAnimationFrame", (cb: FrameRequestCallback) => frames.push(cb));
   vi.stubGlobal("cancelAnimationFrame", () => {});
-  const close = vi.fn(async () => {});
-  let loud = 0.2;
-  class TestAudio {
-    resume = async () => {};
-    close = close;
-    createAnalyser() { return { fftSize: 0, getFloatTimeDomainData: (out: Float32Array) => out.fill(loud) }; }
-    createMediaStreamSource() { return { connect() {} }; }
-  }
-  vi.stubGlobal("AudioContext", TestAudio);
+  const audio = audioThatHears(initialLevel);
   const button = () => document.querySelector<HTMLButtonElement>("button[aria-pressed]")!;
   const host = document.createElement("div");
   document.body.append(host);
@@ -376,44 +368,31 @@ it("rings the mic with the voice while it records, and lets it go when it stops"
   await act(async () => root!.render(<MemoryRouter><MicButton onResult={result} /></MemoryRouter>));
   await act(async () => { button().click(); });
   await act(async () => { grant(stream); });
+  const draw = () => act(async () => { frames.splice(0).forEach(cb => cb(0)); });
+  return { audio, button, draw, cleanup: () => host.remove() };
+}
+
+it("rings the mic with the voice while it records, and lets it go when it stops", async () => {
+  const { audio, button, draw, cleanup } = await startMicRing(0.2);
   expect(button().className).toContain("mic-voice");
-  const draw = async () => act(async () => { frames.splice(0).forEach(cb => cb(0)); });
   await draw();
   expect(button().style.getPropertyValue("--voice")).toBe("1.000");
   // Between words it falls back gently, not at once.
-  loud = 0;
+  audio.state.level = 0;
   await draw();
   expect(button().style.getPropertyValue("--voice")).toBe("0.860");
   await act(async () => { button().click(); });
   expect(button().style.getPropertyValue("--voice")).toBe("");
   expect(button().className).not.toContain("mic-voice");
-  expect(close).toHaveBeenCalled();
-  host.remove();
+  expect(audio.close).toHaveBeenCalled();
+  cleanup();
 });
 
 it("holds the mic's ring still while it records with motion reduced, and follows the voice again when motion is let back", async () => {
-  const frames: FrameRequestCallback[] = [];
-  vi.stubGlobal("requestAnimationFrame", (cb: FrameRequestCallback) => frames.push(cb));
-  vi.stubGlobal("cancelAnimationFrame", () => {});
   let reduced = true;
   const query = window.matchMedia("(prefers-reduced-motion: reduce)");
   vi.spyOn(window, "matchMedia").mockReturnValue(Object.create(query, { matches: { get: () => reduced } }));
-  class TestAudio {
-    resume = async () => {};
-    close = async () => {};
-    createAnalyser() { return { fftSize: 0, getFloatTimeDomainData: (out: Float32Array) => out.fill(0.2) }; }
-    createMediaStreamSource() { return { connect() {} }; }
-  }
-  vi.stubGlobal("AudioContext", TestAudio);
-  const button = () => document.querySelector<HTMLButtonElement>("button[aria-pressed]")!;
-  const host = document.createElement("div");
-  document.body.append(host);
-  await act(async () => root!.unmount());
-  root = createRoot(host);
-  await act(async () => root!.render(<MemoryRouter><MicButton onResult={result} /></MemoryRouter>));
-  await act(async () => { button().click(); });
-  await act(async () => { grant(stream); });
-  const draw = async () => act(async () => { frames.splice(0).forEach(cb => cb(0)); });
+  const { button, draw, cleanup } = await startMicRing(0.2);
   // The ring rests at its width, so it still says it records, and doesn't move with the voice.
   await draw();
   expect(button().className).toContain("mic-voice");
@@ -426,7 +405,7 @@ it("holds the mic's ring still while it records with motion reduced, and follows
   await draw();
   expect(button().style.getPropertyValue("--voice")).toBe("");
   await act(async () => { button().click(); });
-  host.remove();
+  cleanup();
 });
 
 it("names the V key only on the mic that follows it", async () => {

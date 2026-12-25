@@ -1,8 +1,9 @@
 import { CAMERA_MOTION_GAP_SECONDS } from "@scarlet/shared";
 import { clipEnd, sameJson, type MediaAsset, type MediaClip, type Timeline } from "@scarlet/timeline";
 import { round2, round3 } from "./analysis.js";
-import { BRIEF_PICTURE_SECONDS, isOpaqueAsset, sourceOnScreen } from "./brief-pictures.js";
-import { boxArea, fillsCanvas, frameInRegionShown, visibleCanvasBox, type Box } from "./framing.js";
+import { BRIEF_PICTURE_SECONDS, sourceOnScreen } from "./brief-pictures.js";
+import { boxArea, fillsCanvas, frameInRegionShown, visibleCanvasBox } from "./framing.js";
+import { framingChanged, mediaClipIndex, MIN_VISIBLE_SHARE, SEAM_SLACK, sourceClockAnchor, visibleOpaqueLayers, ZOOM_CHANGE, type FramingState, type Layer } from "./framing-state.js";
 
 export type CameraMotionKind = "doubleMove" | "snapMove" | "quickReversal" | "shortHold";
 
@@ -46,18 +47,6 @@ export interface CameraMotionOptions {
   holdUnder?: number;
 }
 
-interface Layer {
-  clip: MediaClip;
-  order: number;
-  source: { width: number; height: number };
-}
-
-interface FramingState {
-  zoom: number;
-  frame: Box;
-  region: Box;
-}
-
 type MoveDir = "in" | "out" | "pan";
 
 interface MoveEvent {
@@ -83,13 +72,6 @@ interface CutEvent {
 
 type FramingEvent = MoveEvent | CutEvent;
 
-/** Relative zoom change (4%) or framing/region edge shift (3%) required to count as a noticeable framing change. */
-const ZOOM_CHANGE = 0.04;
-const BOX_CHANGE = 0.03;
-/** Minimum visible canvas share so small corner PiP insets aren't checked as main camera/screen framing. */
-const MIN_VISIBLE_SHARE = 0.25;
-/** Sub-half-frame rounding tolerance (at 30 fps) for abutting clip boundaries. */
-const SEAM_SLACK = 0.017;
 /** Distance from a clip seam or hold step within which a framing snap counts as directly touching a smooth move. */
 const SNAP_MARGIN = 0.15;
 /** Max gap between a smooth move and a snapped repeat of that same move to combine them as `doubleMove`. */
@@ -112,14 +94,6 @@ function framingStateAt(clip: MediaClip, local: number, source: { width: number;
   const fw = Math.max(1e-4, frame[2] - frame[0]);
   const rw = Math.max(1e-4, region[2] - region[0]);
   return { zoom: rw / fw, frame, region };
-}
-
-function framingChanged(a: FramingState | null, b: FramingState | null): boolean {
-  if (!a || !b) return false;
-  if (Math.abs(b.zoom / a.zoom - 1) >= ZOOM_CHANGE) return true;
-  if (a.frame.some((v, i) => Math.abs(v - b.frame[i]!) >= BOX_CHANGE)) return true;
-  if (a.region.some((v, i) => Math.abs(v - b.region[i]!) >= BOX_CHANGE)) return true;
-  return false;
 }
 
 function framingMovedSlightly(a: FramingState | null, b: FramingState | null): boolean {
@@ -200,25 +174,8 @@ export function cameraMotions(
   opts: CameraMotionOptions = {},
 ): CameraMotionIssue[] {
   const gapSeconds = opts.gapSeconds ?? CAMERA_MOTION_GAP_SECONDS, holdUnder = opts.holdUnder ?? 0;
-  const assets = new Map(media.map(m => [m.id, m]));
-  const layers: Layer[] = timeline.tracks.flatMap((track, order) => track.kind !== "video" || track.hidden ? [] :
-    track.clips.flatMap(clip => {
-      if (clip.kind !== "media" || clip.enabled === false || clip.opacity <= 0) return [];
-      const asset = assets.get(clip.mediaId);
-      if (!isOpaqueAsset(asset)) return [];
-      return [{ clip, order, source: { width: asset.width || canvas.width, height: asset.height || canvas.height } }];
-    }));
+  const { layers, byTrack, layersDesc } = visibleOpaqueLayers(timeline, media, canvas);
   if (!layers.length) return [];
-
-  const byTrack = new Map<number, Layer[]>();
-  for (const layer of layers) {
-    const track = byTrack.get(layer.order);
-    if (track) track.push(layer);
-    else byTrack.set(layer.order, [layer]);
-  }
-  for (const list of byTrack.values()) list.sort((a, b) => a.clip.timelineIn - b.clip.timelineIn);
-
-  const layersDesc = [...layers].sort((a, b) => b.order - a.order || a.clip.timelineIn - b.clip.timelineIn);
   // All three coverage checks stop at this track. Only tracks above it can hide its picture.
   const coveredAt = (order: number, t: number) => {
     for (const l of layersDesc) {
@@ -366,6 +323,21 @@ export function cameraMotions(
         a.from - b.from || (a.kind === "cut" ? -1 : 1) - (b.kind === "cut" ? -1 : 1),
       );
       const consumedCuts = new Set<number>();
+      const recordIssue = (
+        issue: CameraMotionKind,
+        first: FramingEvent,
+        second: FramingEvent,
+        extra: ({ snapAt: number } | { gap: number }) & { clip?: string; nextClip?: string; from?: number; to?: number },
+      ) => {
+        const clip = extra.clip ?? first.endClipId, nextClip = extra.nextClip ?? second.startClipId;
+        found.push({
+          issue, from: round3(extra.from ?? first.from), to: round3(extra.to ?? second.to), mediaId, clip,
+          ...(nextClip !== clip && { nextClip }),
+          ...("snapAt" in extra ? { snapAt: round3(extra.snapAt) } : { gap: round3(Math.max(0, extra.gap)) }),
+          fromZoom: round2(first.fromState.zoom), toZoom: round2(first.toState.zoom),
+          nextFromZoom: round2(second.fromState.zoom), nextToZoom: round2(second.toState.zoom),
+        });
+      };
 
       // Pass 1: Framing snaps directly into or out of smooth moves, including snapped double moves (e.g. double zoom-out).
       for (let i = 0; i < events.length; i++) {
@@ -389,36 +361,12 @@ export function cameraMotions(
             ? prev : undefined;
           if (prevMove && sameDirection(prevMove, next)) {
             consumedCuts.add(i);
-            found.push({
-              issue: "doubleMove",
-              from: round3(prevMove.from),
-              to: round3(next.to),
-              mediaId,
-              clip: prevMove.endClipId,
-              ...(next.startClipId !== prevMove.endClipId && { nextClip: next.startClipId }),
-              snapAt: round3(ev.from),
-              fromZoom: round2(prevMove.fromState.zoom),
-              toZoom: round2(prevMove.toState.zoom),
-              nextFromZoom: round2(next.fromState.zoom),
-              nextToZoom: round2(next.toState.zoom),
-            });
+            recordIssue("doubleMove", prevMove, next, { snapAt: ev.from });
             continue;
           }
           if (ev.seamless || opposesMove(ev, next)) {
             consumedCuts.add(i);
-            found.push({
-              issue: "snapMove",
-              from: round3(ev.from),
-              to: round3(next.to),
-              mediaId,
-              clip: ev.startClipId,
-              ...(next.startClipId !== ev.startClipId && { nextClip: next.startClipId }),
-              snapAt: round3(ev.from),
-              fromZoom: round2(ev.fromState.zoom),
-              toZoom: round2(ev.toState.zoom),
-              nextFromZoom: round2(next.fromState.zoom),
-              nextToZoom: round2(next.toState.zoom),
-            });
+            recordIssue("snapMove", ev, next, { snapAt: ev.from, clip: ev.startClipId });
             continue;
           }
         }
@@ -426,19 +374,7 @@ export function cameraMotions(
         // Snap immediately after a smooth move (e.g. orphaned zoom-in that hard-cuts straight back to wide).
         if (prevTouches && (ev.seamless || opposesMove(prev, ev))) {
           consumedCuts.add(i);
-          found.push({
-            issue: "snapMove",
-            from: round3(prev.from),
-            to: round3(ev.to),
-            mediaId,
-            clip: prev.endClipId,
-            ...(ev.endClipId !== prev.endClipId && { nextClip: ev.endClipId }),
-            snapAt: round3(ev.from),
-            fromZoom: round2(prev.fromState.zoom),
-            toZoom: round2(prev.toState.zoom),
-            nextFromZoom: round2(ev.fromState.zoom),
-            nextToZoom: round2(ev.toState.zoom),
-          });
+          recordIssue("snapMove", prev, ev, { snapAt: ev.from, nextClip: ev.endClipId });
         }
       }
 
@@ -452,11 +388,7 @@ export function cameraMotions(
         // A cut right at the end of a move is one change of framing, told above where it snaps.
         const short = gap < holdUnder - 1e-4 && (gap > SNAP_MARGIN || (a.kind === "move" && b.kind === "move"));
         const next = b.kind === "cut" ? b.endClipId : b.startClipId;
-        const held = () => found.push({
-          issue: "shortHold", from: round3(a.to), to: round3(b.from), mediaId, clip: a.endClipId,
-          ...(next !== a.endClipId && { nextClip: next }), gap: round3(Math.max(0, gap)),
-          fromZoom: round2(a.fromState.zoom), toZoom: round2(a.toState.zoom), nextFromZoom: round2(b.fromState.zoom), nextToZoom: round2(b.toState.zoom),
-        });
+        const held = () => recordIssue("shortHold", a, b, { gap, nextClip: next, from: a.to, to: b.from });
         if (a.kind === "cut" && b.kind === "cut") { if (short) held(); continue; }
 
         const dirA = zoomDir(a.fromState, a.toState);
@@ -465,37 +397,13 @@ export function cameraMotions(
         // Zoom out and quickly back in (or fleeting zoom-in immediately pulled back out).
         if ((dirA === "out" && dirB === "in" && gapSeconds > 0 && gap < gapSeconds - 1e-4) ||
             (dirA === "in" && dirB === "out" && gapSeconds > 0 && gap < Math.min(STUTTER_GAP, gapSeconds) - 1e-4)) {
-          found.push({
-            issue: "quickReversal",
-            from: round3(a.from),
-            to: round3(b.to),
-            mediaId,
-            clip: a.endClipId,
-            ...(b.startClipId !== a.endClipId && { nextClip: b.startClipId }),
-            gap: round3(Math.max(0, gap)),
-            fromZoom: round2(a.fromState.zoom),
-            toZoom: round2(a.toState.zoom),
-            nextFromZoom: round2(b.fromState.zoom),
-            nextToZoom: round2(b.toState.zoom),
-          });
+          recordIssue("quickReversal", a, b, { gap });
           continue;
         }
 
         // Two smooth moves in the same zoom direction separated by a brief stutter pause (< 1 s).
         if (a.kind === "move" && b.kind === "move" && dirA === dirB && dirA !== "pan" && gap < STUTTER_GAP - 1e-4) {
-          found.push({
-            issue: "doubleMove",
-            from: round3(a.from),
-            to: round3(b.to),
-            mediaId,
-            clip: a.endClipId,
-            ...(b.startClipId !== a.endClipId && { nextClip: b.startClipId }),
-            gap: round3(Math.max(0, gap)),
-            fromZoom: round2(a.fromState.zoom),
-            toZoom: round2(a.toState.zoom),
-            nextFromZoom: round2(b.fromState.zoom),
-            nextToZoom: round2(b.toState.zoom),
-          });
+          recordIssue("doubleMove", a, b, { gap });
         } else if (short) held();
       }
     }
@@ -525,22 +433,15 @@ export function newCameraMotions(
   const previous = cameraMotions(before, media, canvas, opts);
   if (!previous.length) return current;
 
-  const clipIndex = (tl: Timeline) => {
-    const clips = new Map<string, MediaClip>();
-    for (const track of tl.tracks) for (const clip of track.clips) if (clip.kind === "media") clips.set(clip.id, clip);
-    return clips;
-  };
   const sigOf = (clips: Map<string, MediaClip>, item: CameraMotionIssue) => {
     const anchor = item.snapAt ?? item.from;
     const primary = item.snapAt !== undefined && item.nextClip ? clips.get(item.nextClip) : clips.get(item.clip);
     const fallback = clips.get(item.clip) ?? (item.nextClip ? clips.get(item.nextClip) : undefined);
     const c = primary && anchor >= primary.timelineIn - 0.05 && anchor <= clipEnd(primary) + 0.05 ? primary : fallback;
-    const src = c && anchor >= c.timelineIn - 0.05 && anchor <= clipEnd(c) + 0.05
-      ? (c.sourceIn + Math.max(0, anchor - c.timelineIn) * (c.speed ?? 1)).toFixed(1)
-      : anchor.toFixed(1);
+    const src = sourceClockAnchor(c, anchor);
     return `${item.issue}|${item.mediaId}@${src}|${item.fromZoom}>${item.toZoom}|${item.nextFromZoom ?? ""}>${item.nextToZoom ?? ""}`;
   };
-  const priorClips = clipIndex(before), currentClips = clipIndex(after);
+  const priorClips = mediaClipIndex(before), currentClips = mediaClipIndex(after);
   const had = new Set(previous.map(r => sigOf(priorClips, r)));
   return current.filter(r => !had.has(sigOf(currentClips, r)));
 }

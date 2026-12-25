@@ -1,4 +1,5 @@
-import { styleNavigation } from "./settingsEditorNavigation";
+import { styleNavigation, useLatestEditorRecord } from "./settingsEditorNavigation";
+import { EditorLoadState, QuestionChoices } from "./SettingsEditorShell";
 import { trackSave } from "../lib/pendingSaves";
 import { clearSentDraft, draftText, moveMessageDraft, useMessageDraft } from "../lib/localChoice";
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
@@ -16,7 +17,7 @@ import { AgentChip, useAgentAvailability } from "../components/agent/AgentChip";
 import { SkillCommandInput } from "../components/agent/SkillCommandInput";
 import { Said } from "../components/review/RunBundle";
 import { WindowActions } from "../components/shell/WorkspaceNavigation";
-import { ConfirmDialog, ErrorState, Icon, InlineError, Loading, Modal, Spinner, Toggle } from "../components/ui/primitives";
+import { ConfirmDialog, Icon, InlineError, Loading, Modal, Spinner, Toggle } from "../components/ui/primitives";
 import { SyncStatus } from "../components/ui/SyncStatus";
 import { errorMessage } from "../lib/client";
 import { computerApi } from "../lib/computerApi";
@@ -29,7 +30,7 @@ import { isComposing } from "../lib/hotkeys";
 import { useDeviceList } from "../lib/linkedDevices";
 import { taskActivityLabel } from "../lib/taskActivity";
 import { isActiveTask } from "../lib/taskRun";
-import { useBeforeUnloadGuard, useEscapeToLeave, useFileDropTarget, useStillOpen } from "../lib/uiHooks";
+import { focusFromEscape, useBeforeUnloadGuard, useEscapeToLeave, useFileDropTarget, useOnReconnect, useStillOpen } from "../lib/uiHooks";
 import { useStyleGuidesStore } from "../stores/styleGuides";
 import { PreviewBackdropMedia } from "./style-guide/PreviewBackdropMedia";
 import { StyleRulesPreview } from "./style-guide/StyleRulesPreview";
@@ -85,13 +86,7 @@ export function StyleGuideEditorPage() {
   const stillOpen = useStillOpen();
 
   // Merge live store updates (e.g. preview updated via WebSocket) with loaded record.
-  const guide = useMemo(() => {
-    if (isNew) return loaded && loaded.id === createdHere.current ? loaded : null;
-    if (storeGuide && loaded) {
-      return (storeGuide.updatedAt ?? "") >= (loaded.updatedAt ?? "") ? storeGuide : loaded;
-    }
-    return storeGuide ?? loaded;
-  }, [isNew, storeGuide, loaded]);
+  const guide = useLatestEditorRecord(isNew, storeGuide, loaded, createdHere);
 
   const [name, setName] = useState(() => storeGuide?.name ?? "");
   const [nameErr, setNameErr] = useState<string | null>(null);
@@ -222,29 +217,17 @@ export function StyleGuideEditorPage() {
     return () => { gone = true; window.clearInterval(timer); };
   }, [working, editId, styleGuideId]);
 
-  useEffect(() => {
-    if (!loadError || isNew) return;
-    const onReconnected = () => setLoadAttempt(n => n + 1);
-    window.addEventListener("scarlet:reconnected", onReconnected);
-    return () => window.removeEventListener("scarlet:reconnected", onReconnected);
-  }, [loadError, isNew]);
+  useOnReconnect(Boolean(loadError) && !isNew, () => setLoadAttempt(n => n + 1));
 
   // Keep chat scrolled to the newest message.
   useLayoutEffect(() => {
     if (threadRef.current) threadRef.current.scrollTop = threadRef.current.scrollHeight;
   }, [edits.length, edit?.state, activeEvents.length]);
 
-  const land = (el: HTMLElement | null) => {
-    if (!el) return;
-    el.dataset.escFocus = "";
-    el.addEventListener("blur", () => { delete el.dataset.escFocus; }, { once: true });
-    el.focus();
-    if (document.activeElement !== el) delete el.dataset.escFocus;
-  };
   useEscapeToLeave(() => {
     if (lightboxOpen) { setLightboxOpen(false); return; }
     if (rulesOpen) { setRulesOpen(false); return; }
-    if (ask.trim() || stagedFiles.length > 0) { land(sendButton.current ?? boxRef.current); return; }
+    if (ask.trim() || stagedFiles.length > 0) { focusFromEscape(sendButton.current ?? boxRef.current); return; }
     navigate("/settings/styles");
   }, 'dialog[open], [role="menu"], [data-shortcut-overlay]');
 
@@ -502,21 +485,8 @@ export function StyleGuideEditorPage() {
     </button>
   );
   // A style that can't be read, or is still being read, has the way back, and its top row still moves the window.
-  if (!isNew && loadError) {
-    return (
-      <div className="flex-1 min-h-0 flex flex-col">
-        <div className="skill-editor-toolbar" data-tauri-drag-region="deep">{back}</div>
-        <ErrorState title="Couldn’t load style" body={loadError} onRetry={() => setLoadAttempt(n => n + 1)} />
-      </div>
-    );
-  }
-  if (!isNew && !guide) {
-    return (
-      <div className="flex-1 min-h-0 flex flex-col">
-        <div className="skill-editor-toolbar" data-tauri-drag-region="deep">{back}</div>
-        <Loading label="Loading style…" />
-      </div>
-    );
+  if (!isNew && (loadError || !guide)) {
+    return <EditorLoadState back={back} drag="deep" error={loadError} errorTitle="Couldn’t load style" loadingLabel="Loading style…" onRetry={() => setLoadAttempt(n => n + 1)} />;
   }
 
   const previewUrl = guide?.preview ? computerApi().styleGuidePreviewUrl(guide.id, guide.preview.updatedAt) : undefined;
@@ -648,15 +618,7 @@ export function StyleGuideEditorPage() {
                           {e.question}
                           <button type="button" className="simple-link is-warn" onClick={() => boxRef.current?.focus()}>Answer</button>
                         </p>
-                        {e.questionChoices && e.questionChoices.length > 0 && (
-                          <div className="flex flex-wrap gap-1.5 mt-2">
-                            {e.questionChoices.map(choice => (
-                              <button key={choice} type="button" className="btn-ghost max-w-full whitespace-normal text-left leading-snug text-[12px] py-1 px-2.5" onClick={() => void send(choice)}>
-                                {choice}
-                              </button>
-                            ))}
-                          </div>
-                        )}
+                        <QuestionChoices choices={e.questionChoices} onChoose={choice => void send(choice)} />
                       </div>
                     </div>
                   ) : active ? (

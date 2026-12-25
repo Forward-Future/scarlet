@@ -173,7 +173,7 @@ function inspectJpeg(buf: Buffer): InspectedImage | undefined {
   return undefined;
 }
 
-function inspectWebp(buf: Buffer): InspectedImage | undefined {
+export function inspectWebp(buf: Buffer): InspectedImage | undefined {
   if (
     buf.length < 25 ||
     buf.subarray(0, 4).toString("ascii") !== "RIFF" ||

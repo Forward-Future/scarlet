@@ -267,22 +267,24 @@ function baseTransform(transform: MediaClip["transform"]): Transform {
   return parsed;
 }
 
+function interpolateKeyframes(keys: readonly TransformKeyframe[], local: number, fallback: number, read: (k: TransformKeyframe) => number | undefined): number {
+  if (!keys.length) return fallback;
+  const points = keys.map(k => ({ time: k.time, value: read(k) ?? fallback, ease: k.ease ?? "linear" }));
+  for (let i = 0; i < points.length - 1; i++) {
+    const a = points[i]!, b = points[i + 1]!;
+    if (local >= b.time) continue;
+    const dt = b.time - a.time;
+    if (dt <= 0 || a.ease === "hold") return a.value;
+    return a.value + (b.value - a.value) * eased(a.ease, clamp((local - a.time) / dt, 0, 1));
+  }
+  return points.at(-1)!.value;
+}
+
 /** Interpolated transform at clip-local timeline seconds, including keys retained across a trim. */
 export function motionAt(clip: Pick<MediaClip, "transform" | "keyframes">, local: number) {
   const base = baseTransform(clip.transform);
   const keys = (clip.keyframes ?? []).filter(k => !k.mask || Object.keys(k.transform ?? {}).length > 0).sort((a, b) => a.time - b.time);
-  const value = (prop: "x" | "y" | "scale" | "rotation") => {
-    if (!keys.length) return base[prop];
-    const points = keys.map(k => ({ time: k.time, value: k.transform[prop] ?? base[prop], ease: k.ease ?? "linear" }));
-    for (let i = 0; i < points.length - 1; i++) {
-      const a = points[i]!, b = points[i + 1]!;
-      if (local >= b.time) continue;
-      const dt = b.time - a.time;
-      if (dt <= 0 || a.ease === "hold") return a.value;
-      return a.value + (b.value - a.value) * eased(a.ease, clamp((local - a.time) / dt, 0, 1));
-    }
-    return points.at(-1)!.value;
-  };
+  const value = (prop: "x" | "y" | "scale" | "rotation") => interpolateKeyframes(keys, local, base[prop], k => k.transform[prop]);
   return { base, x: value("x"), y: value("y"), scale: value("scale"), rotation: value("rotation") };
 }
 
@@ -306,18 +308,7 @@ export function maskRectAt(clip: Pick<MediaClip, "mask" | "keyframes">, local: n
     width: clip.mask?.width ?? 1,
     height: clip.mask?.height ?? 1,
   };
-  const value = (prop: keyof typeof base) => {
-    if (!maskKfs.length) return base[prop];
-    const points = maskKfs.map(k => ({ time: k.time, value: k.mask![prop] ?? base[prop], ease: k.ease ?? "linear" }));
-    for (let i = 0; i < points.length - 1; i++) {
-      const a = points[i]!, b = points[i + 1]!;
-      if (local >= b.time) continue;
-      const dt = b.time - a.time;
-      if (dt <= 0 || a.ease === "hold") return a.value;
-      return a.value + (b.value - a.value) * eased(a.ease, clamp((local - a.time) / dt, 0, 1));
-    }
-    return points.at(-1)!.value;
-  };
+  const value = (prop: keyof typeof base) => interpolateKeyframes(maskKfs, local, base[prop], k => k.mask![prop]);
   const x = value("x"), y = value("y"), mw = value("width"), mh = value("height");
   const rect: Box = [clamp(x - mw / 2, 0, 1), clamp(y - mh / 2, 0, 1), clamp(x + mw / 2, 0, 1), clamp(y + mh / 2, 0, 1)];
   return w(rect) > 1e-4 && h(rect) > 1e-4 ? rect : null;

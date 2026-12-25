@@ -11,8 +11,8 @@ import { speakerAnalysisVersion } from "../transcribe/speakerLabels.js";
 import * as speakerWorker from "../transcribe/speakerWorker.js";
 import { speakerRetryDelayMs, speakersAtOnce, speakersRunBeside } from "./recordingSpeakers.js";
 
-/** An engine that finds a GPU speaker runtime bundled. The decode, the model downloads and the worker program are faked. */
-async function speakerFixture() {
+/** An engine whose decode, model downloads and worker program are faked; mocks a bundled GPU runtime unless `gpu: false`. */
+async function speakerFixture(opts: { gpu?: boolean; beside?: boolean; projectName?: string } = {}) {
   const dir = await mkdtemp(join(tmpdir(), "scarlet-speakers-"));
   const logs: string[] = [];
   const { ctx } = createApp({ dataDir: dir, skillsSeedDir: dir, env: {}, log: message => logs.push(message) });
@@ -21,11 +21,14 @@ async function speakerFixture() {
     vi.restoreAllMocks();
     await rm(dir, { recursive: true, force: true });
   });
-  const project = ctx.repos.projects.insert(createProject("Speakers"));
+  const project = ctx.repos.projects.insert(createProject(opts.projectName ?? "Speakers"));
   ctx.paths.ensureProject(project.id);
-  vi.spyOn(speakerWorker, "speakerGpuRuntime").mockReturnValue(join(dir, "speaker-gpu"));
-  // With a GPU runtime the analysis takes its turn in the audio lane, whatever the machine running the test.
-  ctx.speakers.beside = false;
+  if (opts.gpu !== false) {
+    vi.spyOn(speakerWorker, "speakerGpuRuntime").mockReturnValue(join(dir, "speaker-gpu"));
+    // With a GPU runtime the analysis takes its turn in the audio lane, whatever the machine running the test.
+    ctx.speakers.beside = false;
+  }
+  if (opts.beside !== undefined) ctx.speakers.beside = opts.beside;
   vi.spyOn(LocalWhisperModel.prototype, "get").mockResolvedValue("model");
   vi.spyOn(ffmpeg, "extractWav").mockImplementation(async (_file, wav) => { await writeFile(wav, "pcm"); });
   // The runtimes whose worker fails, and the runtime of each worker the engine started.
@@ -38,16 +41,29 @@ async function speakerFixture() {
     if (failing.has(runtime)) throw new Error(`the ${runtime} worker failed`);
     return Buffer.from("[]");
   });
+  const recording = async (name: string) => {
+    const media = ctx.repos.projects.putMedia(project.id, { id: name, name, path: name + ".wav", kind: "audio" }, "ready");
+    await writeFile(join(ctx.paths.media(project.id), media.path), name);
+    return media;
+  };
   return {
-    ctx, project, failing, workers,
+    ctx, project, logs, failing, workers, recording,
     said: () => logs.filter(line => line.startsWith("[speakers]")),
     /** Speaker turns for a new recording. */
     async analyse(name: string) {
-      const media = ctx.repos.projects.putMedia(project.id, { id: name, name, path: name + ".wav", kind: "audio" }, "ready");
-      await writeFile(join(ctx.paths.media(project.id), media.path), name);
-      return ctx.speakers.turns(ctx, project.id, media);
+      return ctx.speakers.turns(ctx, project.id, await recording(name));
     },
   };
+}
+
+/** Each worker runs until the test lets it finish and, like the real program, stops when its signal does. */
+function abortableWorkers() {
+  const workers: Array<() => void> = [];
+  vi.spyOn(ffmpeg, "run").mockImplementation((_bin, _args, opts) => new Promise((resolve, reject) => {
+    opts?.signal?.addEventListener("abort", () => reject(opts.signal!.reason), { once: true });
+    workers.push(() => resolve(Buffer.from("[]")));
+  }));
+  return workers;
 }
 
 it("analyses speakers on the GPU runtime first, and on the CPU once it has finished an analysis the GPU runtime failed", async () => {
@@ -105,27 +121,12 @@ it("runs speaker analysis beside the audio lane only on the CPU with cores to sp
 });
 
 it("lets a pass's other audio work wait for every analysis a pass is waiting for, and for no other", async () => {
-  const dir = await mkdtemp(join(tmpdir(), "scarlet-speakers-wait-"));
-  const { ctx } = createApp({ dataDir: dir, skillsSeedDir: dir, env: {}, log: () => {} });
-  onTestFinished(async () => {
-    await ctx.close();
-    vi.restoreAllMocks();
-    await rm(dir, { recursive: true, force: true });
-  });
-  const project = ctx.repos.projects.insert(createProject("Speakers"));
-  ctx.paths.ensureProject(project.id);
-  vi.spyOn(LocalWhisperModel.prototype, "get").mockResolvedValue("model");
-  vi.spyOn(ffmpeg, "extractWav").mockImplementation(async (_file, wav) => { await writeFile(wav, "pcm"); });
+  const { ctx, project, recording } = await speakerFixture({ gpu: false });
   // Each worker runs until the test lets it finish, and the second one fails.
   const finish: Array<(error?: Error) => void> = [];
   vi.spyOn(ffmpeg, "run").mockImplementation(() => new Promise((resolve, reject) => {
     finish.push(error => error ? reject(error) : resolve(Buffer.from("[]")));
   }));
-  const recording = async (name: string) => {
-    const media = ctx.repos.projects.putMedia(project.id, { id: name, name, path: name + ".wav", kind: "audio" }, "ready");
-    await writeFile(join(ctx.paths.media(project.id), media.path), name);
-    return media;
-  };
   // Nobody waits for an import's analysis in another project, so a pass's work doesn't either.
   const imported = ctx.speakers.turns(ctx, project.id, await recording("imported"));
   await vi.waitFor(() => expect(finish).toHaveLength(1), { timeout: 10_000 });
@@ -156,25 +157,13 @@ it("lets a pass's other audio work wait for every analysis a pass is waiting for
 });
 
 it("lets a pass's work wait for an analysis already running in its project, before the pass has asked for that recording", async () => {
-  const dir = await mkdtemp(join(tmpdir(), "scarlet-speakers-project-"));
-  const { ctx } = createApp({ dataDir: dir, skillsSeedDir: dir, env: {}, log: () => {} });
-  onTestFinished(async () => {
-    await ctx.close();
-    vi.restoreAllMocks();
-    await rm(dir, { recursive: true, force: true });
-  });
-  const project = ctx.repos.projects.insert(createProject("Camera and screen"));
-  ctx.paths.ensureProject(project.id);
-  vi.spyOn(LocalWhisperModel.prototype, "get").mockResolvedValue("model");
-  vi.spyOn(ffmpeg, "extractWav").mockImplementation(async (_file, wav) => { await writeFile(wav, "pcm"); });
+  const { ctx, project, recording } = await speakerFixture({ gpu: false, projectName: "Camera and screen" });
   let finish!: () => void;
   const started = new Promise<void>(begun => {
     vi.spyOn(ffmpeg, "run").mockImplementation(() => new Promise(resolve => { finish = () => resolve(Buffer.from("[]")); begun(); }));
   });
   // The camera recording's analysis began at import. The pass has only asked for the screen recording so far.
-  const media = ctx.repos.projects.putMedia(project.id, { id: "camera", name: "camera", path: "camera.wav", kind: "audio" }, "ready");
-  await writeFile(join(ctx.paths.media(project.id), media.path), "camera");
-  const camera = ctx.speakers.turns(ctx, project.id, media);
+  const camera = ctx.speakers.turns(ctx, project.id, await recording("camera"));
   await started;
   let waited = false;
   const wait = ctx.speakers.awaitedByPass(project.id).then(() => { waited = true; });
@@ -187,32 +176,11 @@ it("lets a pass's work wait for an analysis already running in its project, befo
 });
 
 it("goes on with an analysis a pass waits for while the project's media work is paused, and stops one nobody waits for", async () => {
-  const dir = await mkdtemp(join(tmpdir(), "scarlet-speakers-pause-"));
-  const { ctx } = createApp({ dataDir: dir, skillsSeedDir: dir, env: {}, log: () => {} });
-  onTestFinished(async () => {
-    await ctx.close();
-    vi.restoreAllMocks();
-    await rm(dir, { recursive: true, force: true });
-  });
-  const project = ctx.repos.projects.insert(createProject("Speakers"));
-  ctx.paths.ensureProject(project.id);
-  ctx.speakers.beside = true;
-  vi.spyOn(LocalWhisperModel.prototype, "get").mockResolvedValue("model");
-  vi.spyOn(ffmpeg, "extractWav").mockImplementation(async (_file, wav) => { await writeFile(wav, "pcm"); });
-  // Each worker runs until the test lets it finish and, like the real program, stops when its signal does.
-  const workers: Array<() => void> = [];
-  vi.spyOn(ffmpeg, "run").mockImplementation((_bin, _args, opts) => new Promise((resolve, reject) => {
-    opts?.signal?.addEventListener("abort", () => reject(opts.signal!.reason), { once: true });
-    workers.push(() => resolve(Buffer.from("[]")));
-  }));
+  const { ctx, project, recording } = await speakerFixture({ gpu: false, beside: true });
+  const workers = abortableWorkers();
   const started = (count: number) => vi.waitFor(() => expect(workers).toHaveLength(count), { timeout: 10_000 });
   /** Lets every worker still running finish. One that was stopped has ended already. */
   const finish = () => { for (const done of workers) done(); };
-  const recording = async (name: string) => {
-    const media = ctx.repos.projects.putMedia(project.id, { id: name, name, path: name + ".wav", kind: "audio" }, "ready");
-    await writeFile(join(ctx.paths.media(project.id), media.path), name);
-    return media;
-  };
   const outcome = (analysis: Promise<unknown>) => analysis.then(() => "analysed", () => "stopped");
   // What the editor's Pause caching and Resume caching do in the engine.
   const pause = (on: boolean) => {
@@ -254,18 +222,7 @@ it("goes on with an analysis a pass waits for while the project's media work is 
 });
 
 it("labels a transcript while the project's media work is paused only when the pause doesn't hold it", async () => {
-  const dir = await mkdtemp(join(tmpdir(), "scarlet-speakers-labels-"));
-  const { ctx } = createApp({ dataDir: dir, skillsSeedDir: dir, env: {}, log: () => {} });
-  onTestFinished(async () => {
-    await ctx.close();
-    vi.restoreAllMocks();
-    await rm(dir, { recursive: true, force: true });
-  });
-  const project = ctx.repos.projects.insert(createProject("Speakers"));
-  ctx.paths.ensureProject(project.id);
-  ctx.speakers.beside = true;
-  vi.spyOn(LocalWhisperModel.prototype, "get").mockResolvedValue("model");
-  vi.spyOn(ffmpeg, "extractWav").mockImplementation(async (_file, wav) => { await writeFile(wav, "pcm"); });
+  const { ctx, project } = await speakerFixture({ gpu: false, beside: true });
   const worker = vi.spyOn(ffmpeg, "run").mockResolvedValue(Buffer.from("[]"));
   ctx.repos.settings.update({ transcription: { provider: "whispercpp", whisperCppPath: process.execPath } });
   const media = ctx.repos.projects.putMedia(project.id, { id: "camera", name: "camera", path: "camera.wav", kind: "audio", transcriptId: "trs_camera" }, "ready");
@@ -337,26 +294,9 @@ it("starts the next analysis when one stops before its recording is looked up", 
 });
 
 it("cancels a queued speaker analysis on pause without backing off after resume", async () => {
-  const dir = await mkdtemp(join(tmpdir(), "scarlet-speakers-queue-pause-"));
-  const { ctx } = createApp({ dataDir: dir, skillsSeedDir: dir, env: {}, log: () => {} });
-  onTestFinished(async () => {
-    await ctx.close();
-    vi.restoreAllMocks();
-    await rm(dir, { recursive: true, force: true });
-  });
-  const project = ctx.repos.projects.insert(createProject("Speakers"));
-  ctx.paths.ensureProject(project.id);
-  ctx.speakers.beside = true;
-  vi.spyOn(LocalWhisperModel.prototype, "get").mockResolvedValue("model");
-  vi.spyOn(ffmpeg, "extractWav").mockImplementation(async (_file, wav) => { await writeFile(wav, "pcm"); });
-  const workers: Array<() => void> = [];
-  vi.spyOn(ffmpeg, "run").mockImplementation((_bin, _args, opts) => new Promise((resolve, reject) => {
-    opts?.signal?.addEventListener("abort", () => reject(opts.signal!.reason), { once: true });
-    workers.push(() => resolve(Buffer.from("[]")));
-  }));
+  const { ctx, project, logs } = await speakerFixture({ gpu: false, beside: true });
+  const workers = abortableWorkers();
   ctx.repos.settings.update({ transcription: { provider: "whispercpp", whisperCppPath: process.execPath } });
-  const logs: string[] = [];
-  ctx.log = line => logs.push(line);
   const addMedia = async (id: string) => {
     const media = ctx.repos.projects.putMedia(project.id, { id, name: id, path: id + ".wav", kind: "audio", transcriptId: "trs_" + id }, "ready");
     await writeFile(join(ctx.paths.media(project.id), media.path), id);
@@ -389,20 +329,7 @@ it("cancels a queued speaker analysis on pause without backing off after resume"
 });
 
 it("retries short-segment sherpa-onnx crashes with higher minDurationOn without disabling the GPU runtime", async () => {
-  const dir = await mkdtemp(join(tmpdir(), "scarlet-speakers-short-"));
-  const logs: string[] = [];
-  const { ctx } = createApp({ dataDir: dir, skillsSeedDir: dir, env: {}, log: line => logs.push(line) });
-  onTestFinished(async () => {
-    await ctx.close();
-    vi.restoreAllMocks();
-    await rm(dir, { recursive: true, force: true });
-  });
-  const project = ctx.repos.projects.insert(createProject("ShortSegment"));
-  ctx.paths.ensureProject(project.id);
-  vi.spyOn(speakerWorker, "speakerGpuRuntime").mockReturnValue(join(dir, "speaker-gpu"));
-  ctx.speakers.beside = false;
-  vi.spyOn(LocalWhisperModel.prototype, "get").mockResolvedValue("model");
-  vi.spyOn(ffmpeg, "extractWav").mockImplementation(async (_file, wav) => { await writeFile(wav, "pcm"); });
+  const { ctx, project, logs } = await speakerFixture({ projectName: "ShortSegment" });
   const seenArgs: string[][] = [];
   vi.spyOn(ffmpeg, "run").mockImplementation(async (_bin, args) => {
     seenArgs.push([...args]);

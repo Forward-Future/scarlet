@@ -1,8 +1,9 @@
 // @vitest-environment happy-dom
+import { mockUpdateStyleGuide } from "../../test/styleGuide";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { createMemoryRouter, RouterProvider } from "react-router-dom";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import type { StyleGuideRecord, TaskState } from "@scarlet/shared";
 import { api } from "../lib/client";
 import { desktop } from "../lib/desktop";
@@ -22,30 +23,12 @@ async function attachFile(el: HTMLElement, name: string) {
 }
 
 it("leaves Enter to an input method that is composing the style guide's name", async () => {
-  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   const now = "2026-11-24T12:00:00.000Z";
   let guide: StyleGuideRecord = { id: "sg_main", name: "channel-brand", description: "", instructions: "", isDefault: false, assets: [], transitions: [], graphics: [], sounds: [], createdAt: now, updatedAt: now };
-  useHostsStore.setState({ hosts: [buildDb().hosts.find(h => h.online)!] });
-  useUiStore.setState({ agent: { agent: "claude", model: "claude-opus-4-6" } });
   useStyleGuidesStore.setState({ styleGuides: [guide], status: "ready", error: null });
   vi.spyOn(api, "styleGuide").mockImplementation(async () => ({ styleGuide: guide, edits: [] }));
-  const update = vi.spyOn(api, "updateStyleGuide").mockImplementation(async (_id, patch) => {
-    const { captionStyle, colorLook, ...rest } = patch;
-    guide = {
-      ...guide,
-      ...rest,
-      ...(captionStyle ? { captionStyle } : captionStyle === null ? { captionStyle: undefined } : {}),
-      ...(colorLook ? { colorLook } : colorLook === null ? { colorLook: undefined } : {}),
-    };
-    return { styleGuide: guide };
-  });
-  const el = document.createElement("div");
-  document.body.append(el);
-  const root = createRoot(el);
-  const router = createMemoryRouter([{ path: "/settings/style-guides/:styleGuideId", element: <StyleGuideEditorPage /> }],
-    { initialEntries: [`/settings/style-guides/${guide.id}`] });
-  try {
-    await act(async () => root.render(<RouterProvider router={router} />));
+  const update = mockUpdateStyleGuide(() => guide, next => { guide = next; });
+  await showEditor(`/settings/style-guides/${guide.id}`, async el => {
     const name = el.querySelector<HTMLInputElement>("#sg-name")!;
     const key = (init: KeyboardEventInit) => act(async () => { name.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, cancelable: true, ...init })); });
     await act(async () => name.focus());
@@ -60,27 +43,15 @@ it("leaves Enter to an input method that is composing the style guide's name", a
     expect(update).not.toHaveBeenCalled();
     await key({ key: "Enter" });
     expect(update).toHaveBeenCalledWith(guide.id, { name: "show" });
-  } finally {
-    await act(async () => root.unmount());
-    el.remove();
-    router.dispose();
-    useStyleGuidesStore.setState(useStyleGuidesStore.getInitialState());
-    useHostsStore.setState(useHostsStore.getInitialState());
-    useUiStore.setState(useUiStore.getInitialState());
-    vi.restoreAllMocks();
-    vi.unstubAllGlobals();
-  }
+  });
 });
 
 it("reuses the created style guide and uploaded asset when retrying a failed send, and moves Esc to Send while typed", async () => {
-  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   const now = "2026-11-24T12:00:00.000Z";
   const created: StyleGuideRecord = {
     id: "sg_new", name: "bold-editorial", description: "", instructions: "", isDefault: false, assets: [], transitions: [], graphics: [], sounds: [], createdAt: now, updatedAt: now,
   };
   const asset = { id: "ast_logo", name: "logo.png", path: "assets/logo.png", size: 128, mime: "image/png", createdAt: now };
-  useHostsStore.setState({ hosts: [buildDb().hosts.find(h => h.online)!] });
-  useUiStore.setState({ agent: { agent: "claude", model: "claude-opus-4-6" } });
   useStyleGuidesStore.setState({ styleGuides: [], status: "ready", error: null });
   const create = vi.spyOn(api, "createStyleGuide").mockResolvedValue({ styleGuide: created });
   const upload = vi.spyOn(api, "uploadStyleGuideAsset").mockResolvedValue({
@@ -92,17 +63,7 @@ it("reuses the created style guide and uploaded asset when retrying a failed sen
     .mockRejectedValueOnce(new Error("Temporary network error"))
     .mockResolvedValueOnce({ task });
 
-  const el = document.createElement("div");
-  document.body.append(el);
-  const root = createRoot(el);
-  const router = createMemoryRouter([
-    { path: "/settings/styles", element: <div>Library</div> },
-    { path: "/settings/styles/new", element: <StyleGuideEditorPage /> },
-    { path: "/settings/styles/:styleGuideId", element: <StyleGuideEditorPage /> },
-  ], { initialEntries: ["/settings/styles/new"] });
-
-  try {
-    await act(async () => root.render(<RouterProvider router={router} />));
+  await showEditor("/settings/styles/new", async (el, router) => {
     await attachFile(el, "logo.png");
     const box = el.querySelector<HTMLTextAreaElement>("textarea")!;
     await act(async () => {
@@ -135,21 +96,12 @@ it("reuses the created style guide and uploaded asset when retrying a failed sen
       attachments: [{ id: "ast_logo", name: "logo.png", size: 128, mime: "image/png" }],
     });
     expect(router.state.location.pathname).toBe("/settings/styles/sg_new");
-  } finally {
-    await act(async () => root.unmount());
-    el.remove();
-    router.dispose();
-    useStyleGuidesStore.setState(useStyleGuidesStore.getInitialState());
-    useHostsStore.setState(useHostsStore.getInitialState());
-    useUiStore.setState(useUiStore.getInitialState());
-    vi.restoreAllMocks();
-    vi.unstubAllGlobals();
-  }
+  });
 });
 
 it("sends attached files without requiring a typed message, derives a slug from the file, and renders only one working status in chat", async () => {
-  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.useFakeTimers();
+  onTestFinished(() => { vi.useRealTimers(); });
   const now = "2026-11-25T08:00:00.000Z";
   const created: StyleGuideRecord = {
     id: "sg_brand", name: "forward-future-brand-guide", description: "", instructions: "", isDefault: false, assets: [], transitions: [], graphics: [], sounds: [], createdAt: now, updatedAt: now,
@@ -168,8 +120,6 @@ it("sends attached files without requiring a typed message, derives a slug from 
     question: null,
     summary: null,
   };
-  useHostsStore.setState({ hosts: [buildDb().hosts.find(h => h.online)!] });
-  useUiStore.setState({ agent: { agent: "claude", model: "claude-opus-4-6" } });
   useStyleGuidesStore.setState({ styleGuides: [], status: "ready", error: null });
 
   const create = vi.spyOn(api, "createStyleGuide").mockResolvedValue({ styleGuide: created });
@@ -183,17 +133,7 @@ it("sends attached files without requiring a typed message, derives a slug from 
     events: [{ id: "ev_1", taskId: runningTask.id, at: now, type: "tool", text: "attachment_read", data: { tool: "attachment_read" } }],
   });
 
-  const el = document.createElement("div");
-  document.body.append(el);
-  const root = createRoot(el);
-  const router = createMemoryRouter([
-    { path: "/settings/styles", element: <div>Library</div> },
-    { path: "/settings/styles/new", element: <StyleGuideEditorPage /> },
-    { path: "/settings/styles/:styleGuideId", element: <StyleGuideEditorPage /> },
-  ], { initialEntries: ["/settings/styles/new"] });
-
-  try {
-    await act(async () => root.render(<RouterProvider router={router} />));
+  await showEditor("/settings/styles/new", async (el, router) => {
     expect(el.querySelector('button[aria-label="Send"]')).toBeNull();
 
     // Stage a file without typing any message.
@@ -228,21 +168,10 @@ it("sends attached files without requiring a typed message, derives a slug from 
     expect(statuses[0]!.textContent).toBe("Reading an attached file…");
     expect(el.querySelector(".style-guide-preview-pane [role='status']")).toBeNull();
     expect(el.querySelector(".style-guide-preview-status")).toBeNull();
-  } finally {
-    vi.useRealTimers();
-    await act(async () => root.unmount());
-    el.remove();
-    router.dispose();
-    useStyleGuidesStore.setState(useStyleGuidesStore.getInitialState());
-    useHostsStore.setState(useHostsStore.getInitialState());
-    useUiStore.setState(useUiStore.getInitialState());
-    vi.restoreAllMocks();
-    vi.unstubAllGlobals();
-  }
+  });
 });
 
 it("shows the graphics over one list of the style's transitions, sounds and color look, with no tabs, and saves what a × takes out", async () => {
-  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   const now = "2026-11-26T10:00:00.000Z";
   let guide: StyleGuideRecord = {
     id: "sg_tabbed",
@@ -268,30 +197,10 @@ it("shows the graphics over one list of the style's transitions, sounds and colo
     createdAt: now,
     updatedAt: now,
   };
-  useHostsStore.setState({ hosts: [buildDb().hosts.find(h => h.online)!] });
-  useUiStore.setState({ agent: { agent: "claude", model: "claude-opus-4-6" } });
   useStyleGuidesStore.setState({ styleGuides: [guide], status: "ready", error: null });
   vi.spyOn(api, "styleGuide").mockImplementation(async () => ({ styleGuide: guide, edits: [] }));
-  const update = vi.spyOn(api, "updateStyleGuide").mockImplementation(async (_id, patch) => {
-    const { captionStyle, colorLook, ...rest } = patch;
-    guide = {
-      ...guide,
-      ...rest,
-      ...(captionStyle ? { captionStyle } : captionStyle === null ? { captionStyle: undefined } : {}),
-      ...(colorLook ? { colorLook } : colorLook === null ? { colorLook: undefined } : {}),
-    };
-    return { styleGuide: guide };
-  });
-
-  const el = document.createElement("div");
-  document.body.append(el);
-  const root = createRoot(el);
-  const router = createMemoryRouter([{ path: "/settings/style-guides/:styleGuideId", element: <StyleGuideEditorPage /> }], {
-    initialEntries: [`/settings/style-guides/${guide.id}`],
-  });
-
-  try {
-    await act(async () => root.render(<RouterProvider router={router} />));
+  const update = mockUpdateStyleGuide(() => guide, next => { guide = next; });
+  await showEditor(`/settings/style-guides/${guide.id}`, async el => {
     expect(el.querySelectorAll('[role="tab"]')).toHaveLength(0);
     const stage = el.querySelector(".style-guide-preview-pane")!;
     expect(stage.querySelector(".style-guide-preview-frame")).not.toBeNull();
@@ -324,20 +233,10 @@ it("shows the graphics over one list of the style's transitions, sounds and colo
     await act(async () => stage.querySelector<HTMLButtonElement>('[aria-label="Remove Warm Studio"]')!.click());
     expect(update).toHaveBeenLastCalledWith(guide.id, { colorLook: null });
     expect([...stage.querySelectorAll(".sg-item-name")].map(n => n.textContent)).toEqual(["Section push", "Soft whoosh"]);
-  } finally {
-    await act(async () => root.unmount());
-    el.remove();
-    router.dispose();
-    useStyleGuidesStore.setState(useStyleGuidesStore.getInitialState());
-    useHostsStore.setState(useHostsStore.getInitialState());
-    useUiStore.setState(useUiStore.getInitialState());
-    vi.restoreAllMocks();
-    vi.unstubAllGlobals();
-  }
+  });
 });
 
 it("imports a dropped structured .style.json file defining all settings directly, and stages freeform docs to chat", async () => {
-  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   const now = "2026-11-26T11:00:00.000Z";
   const initial: StyleGuideRecord = {
     id: "sg_drop",
@@ -369,21 +268,10 @@ it("imports a dropped structured .style.json file defining all settings directly
       adjustments: { exposure: 0.1, contrast: 1.05, saturation: 1.04, warmth: 0.2, tint: 0, shadows: 0.1, highlights: -0.15, blacks: 0, whites: 0, gamma: 1 },
     },
   };
-  useHostsStore.setState({ hosts: [buildDb().hosts.find(h => h.online)!] });
-  useUiStore.setState({ agent: { agent: "claude", model: "claude-opus-4-6" } });
   useStyleGuidesStore.setState({ styleGuides: [initial], status: "ready", error: null });
   vi.spyOn(api, "styleGuide").mockResolvedValue({ styleGuide: initial, edits: [] });
   const importFile = vi.spyOn(api, "importStyleGuideFile").mockResolvedValue({ imported: true, styleGuide: importedGuide });
-
-  const el = document.createElement("div");
-  document.body.append(el);
-  const root = createRoot(el);
-  const router = createMemoryRouter([{ path: "/settings/style-guides/:styleGuideId", element: <StyleGuideEditorPage /> }], {
-    initialEntries: [`/settings/style-guides/${initial.id}`],
-  });
-
-  try {
-    await act(async () => root.render(<RouterProvider router={router} />));
+  await showEditor(`/settings/style-guides/${initial.id}`, async el => {
     const zone = el.querySelector<HTMLElement>(".skill-editor-body[data-file-drop]")!;
     const path = "/styles/studio.style.json";
     await act(async () => dropTargets.get(zone)!.drop([path]));
@@ -391,16 +279,7 @@ it("imports a dropped structured .style.json file defining all settings directly
     expect(el.textContent).toContain("Imported settings from studio.style.json.");
     // The list fills at once with the imported transitions, sounds, and color look
     expect([...el.querySelectorAll(".sg-item-list .sg-item-name")].map(n => n.textContent)).toEqual(["Section push", "Soft whoosh", "Warm Studio"]);
-  } finally {
-    await act(async () => root.unmount());
-    el.remove();
-    router.dispose();
-    useStyleGuidesStore.setState(useStyleGuidesStore.getInitialState());
-    useHostsStore.setState(useHostsStore.getInitialState());
-    useUiStore.setState(useUiStore.getInitialState());
-    vi.restoreAllMocks();
-    vi.unstubAllGlobals();
-  }
+  });
 });
 
 const sampleStyle: StyleGuideRecord = { id: "sg_main", name: "studio-kit", description: "", instructions: "", isDefault: false, assets: [], transitions: [], graphics: [], sounds: [], createdAt: "2026-12-14T10:00:00.000Z", updatedAt: "2026-12-14T10:00:00.000Z" };
@@ -416,6 +295,7 @@ async function showEditor(path: string, check: (el: HTMLDivElement, router: Retu
   const router = createMemoryRouter([
     { path: "/settings/style-guides/new", element: <StyleGuideEditorPage /> },
     { path: "/settings/style-guides/:styleGuideId", element: <StyleGuideEditorPage /> },
+    { path: "/settings/styles", element: <StyleGuidesPage /> },
     { path: "/settings/styles/new", element: <StyleGuideEditorPage /> },
     { path: "/settings/styles/:styleGuideId", element: <StyleGuideEditorPage /> },
     { path: "/p/:id", element: <p>Project</p> },
@@ -635,7 +515,6 @@ it("fetches the full server export (with preview and assets) when exporting a st
 });
 
 it("shows import confirmation, parsed rules preview, full rules modal, and Render preview when importing a preview-less .style.json from Style guides", async () => {
-  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   const now = "2026-11-30T16:00:00.000Z";
   const imported: StyleGuideRecord = {
     id: "sg_ff",
@@ -671,23 +550,11 @@ it("shows import confirmation, parsed rules preview, full rules modal, and Rende
     summary: null,
     question: null,
   };
-  useHostsStore.setState({ hosts: [buildDb().hosts.find(h => h.online)!] });
-  useUiStore.setState({ agent: { agent: "claude", model: "claude-opus-4-6" } });
   useStyleGuidesStore.setState({ styleGuides: [], status: "ready", error: null });
   vi.spyOn(api, "importStyleGuideFile").mockResolvedValue({ imported: true, styleGuide: imported });
   vi.spyOn(api, "styleGuide").mockResolvedValue({ styleGuide: imported, edits: [] });
   const editGuide = vi.spyOn(api, "editStyleGuide").mockResolvedValue({ task });
-
-  const el = document.createElement("div");
-  document.body.append(el);
-  const root = createRoot(el);
-  const router = createMemoryRouter([
-    { path: "/settings/styles", element: <StyleGuidesPage /> },
-    { path: "/settings/styles/:styleGuideId", element: <StyleGuideEditorPage /> },
-  ], { initialEntries: ["/settings/styles"] });
-
-  try {
-    await act(async () => root.render(<RouterProvider router={router} />));
+  await showEditor("/settings/styles", async (el, router) => {
     vi.spyOn(desktop, "pickFile").mockResolvedValue("/styles/ff-style.style.json");
     const pick = [...el.querySelectorAll("button")].find(b => b.textContent?.trim() === "Import file")!;
     await act(async () => pick.click());
@@ -721,16 +588,7 @@ it("shows import confirmation, parsed rules preview, full rules modal, and Rende
     expect(editGuide).toHaveBeenCalledWith("sg_ff", expect.objectContaining({
       prompt: "Render a 16:9 visual preview sheet from this style's rules.",
     }));
-  } finally {
-    await act(async () => root.unmount());
-    el.remove();
-    router.dispose();
-    useStyleGuidesStore.setState(useStyleGuidesStore.getInitialState());
-    useHostsStore.setState(useHostsStore.getInitialState());
-    useUiStore.setState(useUiStore.getInitialState());
-    vi.restoreAllMocks();
-    vi.unstubAllGlobals();
-  }
+  });
 });
 
 it("keeps an unsent style request when the editor closes and forgets it when cleared", async () => {

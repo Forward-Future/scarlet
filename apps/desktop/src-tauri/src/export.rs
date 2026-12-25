@@ -593,19 +593,12 @@ pub(crate) async fn finish_video_export(app: &AppHandle, state: &AppState, desti
         let parent = path.parent().ok_or("Unsupported save destination")?;
         let resumed = destinations.take_resumable(ticket, &source_key)
             .filter(|p| p.parent() == Some(parent) && p.file_name().is_some_and(|n| n.to_string_lossy().starts_with(".tmp")));
-        let (std_file, partial, existing_bytes) = if let Some(resumed_path) = resumed {
-            match OpenOptions::new().read(true).write(true).open(&resumed_path) {
-                Ok(f) => {
-                    let len = f.metadata().map(|m| m.len()).unwrap_or(0);
-                    (f, resumed_path, len)
-                }
-                Err(_) => {
-                    let temp = export_temp_in(parent).map_err(|e| format!("Could not write to the chosen folder ({})", e.kind()))?;
-                    let (f, temp_path) = temp.into_parts();
-                    let kept_path = temp_path.keep().map_err(|e| format!("Could not write to the chosen folder ({})", e.error.kind()))?;
-                    (f, kept_path, 0)
-                }
-            }
+        let (std_file, partial, existing_bytes) = if let Some(existing) = resumed.and_then(|resumed_path| {
+            let f = OpenOptions::new().read(true).write(true).open(&resumed_path).ok()?;
+            let len = f.metadata().map(|m| m.len()).unwrap_or(0);
+            Some((f, resumed_path, len))
+        }) {
+            existing
         } else {
             let temp = export_temp_in(parent).map_err(|e| format!("Could not write to the chosen folder ({})", e.kind()))?;
             let (f, temp_path) = temp.into_parts();

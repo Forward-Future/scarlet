@@ -132,6 +132,30 @@ export function useReleaseFieldOnOutsidePress() {
   }, []);
 }
 
+/** Run `onReconnect` whenever the engine reconnects while `active` is true. */
+export function useOnReconnect(active: boolean, onReconnect: () => void) {
+  const ref = useRef(onReconnect);
+  ref.current = onReconnect;
+  useEffect(() => {
+    if (!active) return;
+    const run = () => ref.current();
+    window.addEventListener("scarlet:reconnected", run);
+    return () => window.removeEventListener("scarlet:reconnected", run);
+  }, [active]);
+}
+
+/**
+ * Move focus to `el` from an Escape handler and mark it until blur so a focus ring shows even when scripted focus
+ * isn't treated as `:focus-visible`. A click on the control shows no outline.
+ */
+export function focusFromEscape(el: HTMLElement | null) {
+  if (!el) return;
+  el.dataset.escFocus = "";
+  el.addEventListener("blur", () => { delete el.dataset.escFocus; }, { once: true });
+  el.focus();
+  if (document.activeElement !== el) delete el.dataset.escFocus;
+}
+
 /** Prevents window unload / update restart while `active` is true. */
 export function useBeforeUnloadGuard(active: boolean) {
   useEffect(() => {

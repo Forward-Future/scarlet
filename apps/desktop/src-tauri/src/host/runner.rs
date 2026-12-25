@@ -194,8 +194,7 @@ pub async fn run_agent(mut opts: RunOptions) -> RunResult {
     }
     // Scarlet's own variables stay out of every CLI, so its shell never holds the token.
     opts.env = workspace_env(&opts.env);
-    let invalid_model = opts.model.as_deref().is_some_and(|m|
-        !m.starts_with(|c: char| c.is_ascii_alphanumeric()) || !m.chars().all(|c| c.is_ascii_alphanumeric() || "._:/@+[]-".contains(c)));
+    let invalid_model = opts.model.as_deref().is_some_and(|m| !super::providers::valid_model_id(m));
     let invalid_option = [opts.effort.as_deref(), opts.service_tier.as_deref()].into_iter().flatten().any(|id|
         !id.starts_with(|c: char| c.is_ascii_alphanumeric()) || !id.chars().all(|c| c.is_ascii_alphanumeric() || "._-".contains(c)));
     if invalid_model || invalid_option {

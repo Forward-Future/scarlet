@@ -54,6 +54,10 @@ const open = (path = "/settings") => act(async () => root.render(<RouterProvider
 const esc = () => act(async () => {
   (document.activeElement ?? document.body).dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
 });
+const typeInto = (field: HTMLInputElement | HTMLTextAreaElement, value: string) => act(async () => {
+  Object.getOwnPropertyDescriptor(Object.getPrototypeOf(field), "value")!.set!.call(field, value);
+  field.dispatchEvent(new Event("input", { bubbles: true }));
+});
 const heading = () => el.querySelector("h1")?.textContent;
 const saveButton = () => el.querySelector<HTMLButtonElement>('button[type="submit"]')!;
 const transcribeWith = () => el.querySelector<HTMLButtonElement>("#tr-provider")!;
@@ -108,11 +112,7 @@ it("saves how Scarlet talks to the editor when they leave the field, in their ow
   const field = el.querySelector<HTMLTextAreaElement>(".talking-to-you-field")!;
   expect(el.querySelector("#talking-to-you-heading")?.textContent).toBe("Talking to you");
   expect(field.value).toBe("");
-  const type = (text: string) => act(async () => {
-    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(field, text);
-    field.dispatchEvent(new Event("input", { bubbles: true }));
-  });
-  await type("  Say times as 1:05, not 65 seconds.\n");
+  await typeInto(field, "  Say times as 1:05, not 65 seconds.\n");
   expect(save).not.toHaveBeenCalled();
   await act(async () => { field.focus(); field.blur(); });
   expect(save).toHaveBeenCalledExactlyOnceWith({ talkingToYou: "Say times as 1:05, not 65 seconds." });
@@ -127,10 +127,7 @@ it("keeps what the editor wrote about how Scarlet talks when the save fails, to 
     .mockImplementation(async patch => ({ settings: { ...settings, ...patch } }));
   await open("/settings");
   const field = el.querySelector<HTMLTextAreaElement>(".talking-to-you-field")!;
-  await act(async () => {
-    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(field, "Keep notes short.");
-    field.dispatchEvent(new Event("input", { bubbles: true }));
-  });
+  await typeInto(field, "Keep notes short.");
   await act(async () => { field.focus(); field.blur(); });
   expect(el.querySelector(".talking-to-you")?.textContent).toContain("The engine is offline.");
   expect(field.value).toBe("Keep notes short.");
@@ -270,11 +267,8 @@ it("keeps Settings open on Esc while custom local model paths are unsaved and mo
   }));
   await open("/settings#advanced");
   const model = el.querySelector<HTMLInputElement>("#tr-modelpath")!;
-  await act(async () => {
-    model.focus();
-    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(model, "/models/new.bin");
-    model.dispatchEvent(new Event("input", { bubbles: true }));
-  });
+  await act(async () => { model.focus(); });
+  await typeInto(model, "/models/new.bin");
   expect(saveButton().disabled).toBe(false);
   // First Esc blurs the text field, second moves focus to Save.
   await esc();
@@ -411,11 +405,6 @@ it("shows no cuts-as-it-goes switch in Checking with you, and turns off learning
   await act(async () => offer.click());
   expect(save).toHaveBeenLastCalledWith({ learningChecks: false });
   expect(learnings.querySelector("p")?.textContent).toBe("Scarlet offers no new rules for your skills. Any already waiting stay in Learnings.");
-});
-
-const typeInto = (field: HTMLInputElement | HTMLTextAreaElement, value: string) => act(async () => {
-  Object.getOwnPropertyDescriptor(Object.getPrototypeOf(field), "value")!.set!.call(field, value);
-  field.dispatchEvent(new Event("input", { bubbles: true }));
 });
 
 it("shows the settings once Retry gets through after a failed load", async () => {
@@ -701,10 +690,7 @@ it("searches for languages by name and saves the selections alongside legacy lan
   await open("/settings#media");
   const field = extraLanguages();
   const matches = () => Array.from(document.querySelectorAll('[role="option"]'), el => el.textContent);
-  const search = (text: string) => act(async () => {
-    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(field, text);
-    field.dispatchEvent(new Event("input", { bubbles: true }));
-  });
+  const search = (text: string) => typeInto(field, text);
   const key = (key: string) => act(async () => field.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true })));
   expect(field.labels?.[0]?.textContent).toBe("Other languages in this recording");
   expect(languageChip("Spanish")).toBeTruthy();

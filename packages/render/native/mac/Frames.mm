@@ -1516,19 +1516,25 @@ static int cloneVideo(const char *source, const char *destination) {
     return cloned ? 0 : 1;
 }
 
+template <typename Usage, int flavor, typename Pick>
+static bool sumRusage(int count, char **pids, uint64_t &total, Pick pick) {
+    for (int i = 0; i < count; ++i) {
+        char *end = nullptr;
+        const long pid = strtol(pids[i], &end, 10);
+        if (*end || pid <= 0 || pid > INT_MAX) return false;
+        Usage usage = {};
+        if (proc_pid_rusage((int)pid, flavor, (rusage_info_t *)&usage) == 0)
+            total += pick(usage);
+        else if (i == 0) return false; // The engine must be readable. A helper may already have exited.
+    }
+    return true;
+}
+
 // Resident size misses compressed model weights precisely when memory runs short.
 // Read only the processes selected by the engine, without starting a renderer.
 static int memoryFootprint(int count, char **pids) {
     uint64_t bytes = 0;
-    for (int i = 0; i < count; ++i) {
-        char *end = nullptr;
-        const long pid = strtol(pids[i], &end, 10);
-        if (*end || pid <= 0 || pid > INT_MAX) return 1;
-        rusage_info_v0 usage = {};
-        if (proc_pid_rusage((int)pid, RUSAGE_INFO_V0, (rusage_info_t *)&usage) == 0)
-            bytes += usage.ri_phys_footprint;
-        else if (i == 0) return 1; // The engine must be readable. A helper may already have exited.
-    }
+    if (!sumRusage<rusage_info_v0, RUSAGE_INFO_V0>(count, pids, bytes, [](const auto &u) { return u.ri_phys_footprint; })) return 1;
     std::cout << bytes << std::endl;
     return 0;
 }
@@ -1539,15 +1545,7 @@ static int processorSeconds(int count, char **pids) {
     mach_timebase_info_data_t tick = {};
     if (mach_timebase_info(&tick) != KERN_SUCCESS || !tick.denom) return 1;
     uint64_t ticks = 0;
-    for (int i = 0; i < count; ++i) {
-        char *end = nullptr;
-        const long pid = strtol(pids[i], &end, 10);
-        if (*end || pid <= 0 || pid > INT_MAX) return 1;
-        rusage_info_v1 usage = {};
-        if (proc_pid_rusage((int)pid, RUSAGE_INFO_V1, (rusage_info_t *)&usage) == 0)
-            ticks += usage.ri_user_time + usage.ri_system_time + usage.ri_child_user_time + usage.ri_child_system_time;
-        else if (i == 0) return 1; // The engine must be readable. A helper may already have exited.
-    }
+    if (!sumRusage<rusage_info_v1, RUSAGE_INFO_V1>(count, pids, ticks, [](const auto &u) { return u.ri_user_time + u.ri_system_time + u.ri_child_user_time + u.ri_child_system_time; })) return 1;
     std::cout << std::fixed << (double)ticks * tick.numer / tick.denom / 1e9 << std::endl;
     return 0;
 }

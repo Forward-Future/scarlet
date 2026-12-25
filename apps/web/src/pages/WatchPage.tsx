@@ -918,17 +918,7 @@ export function CutPreview({ threadView, workingCache, draftVersion, draft, draf
 
   const eligibleForLiveFile = cut && !paired && !draftVersion && !source && !!fullVideoUrl
     && !playingBefore && !framing && !selectedEdit && !simple.questionPassage && !change;
-  const liveFileStateRef = useRef({
-    projectId: current.id,
-    branchKey,
-    formatKey,
-    settings,
-    settingsRevision: current.renderSettingsRevision,
-    fullVideoUrl,
-    readyUrl,
-    showingHdr,
-  });
-  liveFileStateRef.current = {
+  const liveFileState = {
     projectId: current.id,
     branchKey,
     formatKey,
@@ -938,6 +928,8 @@ export function CutPreview({ threadView, workingCache, draftVersion, draft, draf
     readyUrl,
     showingHdr,
   };
+  const liveFileStateRef = useRef(liveFileState);
+  liveFileStateRef.current = liveFileState;
 
   const unlockLockedFile = useCallback((captureFrame: boolean) => {
     const activeLock = lockedFileRef.current;

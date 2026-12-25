@@ -105,48 +105,35 @@ it("highlights explicitly selected or signed-out Hearing and Vision helpers in a
   const agents: Parameters<typeof describeHelperModels>[1] = [
     { id: "claude", models: ["opus"], modelLabels: {} },
   ];
-  const explicit = describeHelperModels(
-    { agent: "claude", model: "opus" },
-    agents,
+  const claude = { id: "claude" as const, installed: true, loggedIn: true, models: ["opus"] };
+  const describeWith = (
+    prefs: Parameters<typeof describeHelperModels>[2],
+    hostAgents: NonNullable<NonNullable<Parameters<typeof describeHelperModels>[3]>["hosts"]>[number]["agents"],
+    computerName?: string,
+  ) => describeHelperModels({ agent: "claude", model: "opus" }, agents, prefs, {
+    ...(computerName ? { computerName } : {}),
+    hosts: [{
+      id: computerName ? "hst_studio" : "hst_local",
+      userId: "usr_local",
+      name: computerName ?? "Local",
+      platform: "darwin",
+      lastSeenAt: "2026-12-06T00:00:00Z",
+      online: true,
+      agents: hostAgents,
+    }],
+  });
+  const explicit = describeWith(
     { watching: "gemini:gemini-4-neon", listening: "auto" },
-    {
-      computerName: "Mac Studio",
-      hosts: [{
-        id: "hst_studio",
-        userId: "usr_local",
-        name: "Mac Studio",
-        platform: "darwin",
-        lastSeenAt: "2026-12-06T00:00:00Z",
-        online: true,
-        agents: [
-          { id: "claude", installed: true, loggedIn: true, models: ["opus"] },
-          { id: "gemini", installed: true, loggedIn: false, models: [] },
-        ],
-      }],
-    },
+    [claude, { id: "gemini", installed: true, loggedIn: false, models: [] }],
+    "Mac Studio",
   );
   expect(explicit?.warn).toBe(true);
   expect(explicit?.text).toBe("Vision · gemini-4-neon (signed out on Mac Studio)");
   expect(explicit?.title).toContain("Gemini is signed out on Mac Studio");
 
-  const automaticSignedOut = describeHelperModels(
-    { agent: "claude", model: "opus" },
-    agents,
+  const automaticSignedOut = describeWith(
     { watching: "auto", listening: "auto" },
-    {
-      hosts: [{
-        id: "hst_local",
-        userId: "usr_local",
-        name: "Local",
-        platform: "darwin",
-        lastSeenAt: "2026-12-06T00:00:00Z",
-        online: true,
-        agents: [
-          { id: "claude", installed: true, loggedIn: true, models: ["opus"] },
-          { id: "gemini", installed: true, loggedIn: false, models: [] },
-        ],
-      }],
-    },
+    [claude, { id: "gemini", installed: true, loggedIn: false, models: [] }],
   );
   expect(automaticSignedOut).toEqual({
     text: "Optional · Add Vision & hearing",
@@ -155,44 +142,14 @@ it("highlights explicitly selected or signed-out Hearing and Vision helpers in a
     title: "Sign in to Gemini so Scarlet can also watch video and hear audio.",
   });
 
-  const automaticNotInstalled = describeHelperModels(
-    { agent: "claude", model: "opus" },
-    agents,
+  const automaticNotInstalled = describeWith(
     { watching: "auto", listening: "auto" },
-    {
-      hosts: [{
-        id: "hst_local",
-        userId: "usr_local",
-        name: "Local",
-        platform: "darwin",
-        lastSeenAt: "2026-12-06T00:00:00Z",
-        online: true,
-        agents: [
-          { id: "claude", installed: true, loggedIn: true, models: ["opus"] },
-          { id: "gemini", installed: false, models: [] },
-        ],
-      }],
-    },
+    [claude, { id: "gemini", installed: false, models: [] }],
   );
   expect(automaticNotInstalled?.warn).toBe(false);
   expect(automaticNotInstalled?.optional).toBe(true);
   expect(automaticNotInstalled?.text).toBe("Optional · Add Vision & hearing");
 
-  const turnedOff = describeHelperModels(
-    { agent: "claude", model: "opus" },
-    agents,
-    { watching: "off", listening: "off" },
-    {
-      hosts: [{
-        id: "hst_local",
-        userId: "usr_local",
-        name: "Local",
-        platform: "darwin",
-        lastSeenAt: "2026-12-06T00:00:00Z",
-        online: true,
-        agents: [{ id: "claude", installed: true, loggedIn: true, models: ["opus"] }],
-      }],
-    },
-  );
+  const turnedOff = describeWith({ watching: "off", listening: "off" }, [claude]);
   expect(turnedOff).toEqual({ text: "Hearing & vision off", warn: false });
 });
