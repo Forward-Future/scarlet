@@ -1336,6 +1336,67 @@ describe("a doubt a later request raises about an edit already in the video", ()
     ]);
   });
 
+  it("keeps open to-do markers when a later cut only shifts them with updateMarker ops without replacing them", () => {
+    const sponsor = { id: "mk_sponsor", time: 20, end: 24, kind: "todo" as const, text: "Pick sponsor take", resolved: false };
+    const shot = { id: "mk_shot", time: 25, kind: "todo" as const, text: "Add warning screenshot", resolved: false };
+    const v1 = { ...earlier, tracks: [{ ...makeTrack("video", "V1", "v1"), clips: [makeMediaClip("cam", 0, 10, 0), makeMediaClip("cam", 12, 30, 10)] }], markers: [] };
+    const v2 = { ...v1, version: "v2", markers: [sponsor, shot] };
+    const v3 = {
+      ...v2,
+      version: "v3",
+      tracks: [{ ...makeTrack("video", "V1", "v1"), clips: [makeMediaClip("cam", 0, 10, 0), makeMediaClip("cam", 13, 30, 10)] }],
+      markers: [{ ...sponsor, time: 19, end: 23 }, { ...shot, time: 24 }],
+    };
+    const versions: Record<string, typeof head> = { v1, v2, v3 };
+    const read = (v: string) => versions[v];
+    const marks = {
+      ...change, id: "chg_marks", threadId: "thr_main", taskId: "tsk_main", fromVersion: "v1", toVersion: "v2",
+      createdAt: "2026-01-01T00:00:00Z",
+      ops: [{ op: "addMarker", marker: sponsor }, { op: "addMarker", marker: shot }],
+      timelineEdits: [
+        { label: "Pick sponsor", range: { start: 20, end: 24 } },
+        { label: "Add screenshot", range: { start: 25, end: 25 } },
+      ],
+    };
+    // Both a legacy full-field patch (with resolved: false and unchanged text) and a time-only patch.
+    const trim = {
+      ...change, id: "chg_trim", threadId: "thr_repair", taskId: "tsk_repair", fromVersion: "v2", toVersion: "v3",
+      createdAt: "2026-01-02T00:00:00Z",
+      ops: [
+        { op: "updateClip", clipId: v1.tracks[0]!.clips[1]!.id, patch: { sourceIn: 13 } },
+        { op: "updateMarker", markerId: "mk_sponsor", patch: { time: 19, end: 23, kind: "todo", text: sponsor.text, resolved: false } },
+        { op: "updateMarker", markerId: "mk_shot", patch: { time: 24 } },
+      ],
+      timelineEdits: [{ label: "Tighten cut", range: { start: 10, end: 10 }, kind: "cut" as const }],
+    };
+    const tree = [{ version: "v1", parent: null }, { version: "v2", parent: "v1" }, { version: "v3", parent: "v2" }];
+    const mainThread = { ...thread([marks]), id: "thr_main" };
+    const allChanges = [marks, trim];
+
+    // Cross-thread: both open to-dos stay listed at their shifted times.
+    expect(threadTimeline(mainThread, v3, tree, read, 30, undefined, allChanges)).toMatchObject([
+      { changeId: "chg_marks", label: "Pick sponsor", marker: true, range: { start: 19, end: 23 } },
+      { changeId: "chg_marks", label: "Add screenshot", marker: true, at: 24 },
+    ]);
+    // Same-thread and client-side fallback without timeline read also keep both.
+    const sameThreadTrim = { ...trim, threadId: "thr_main", taskId: "tsk_main" };
+    expect(threadTimeline({ ...thread([marks, sameThreadTrim]), id: "thr_main" }, v3, tree, read, 30).filter(e => e.marker).map(e => e.label))
+      .toEqual(["Pick sponsor", "Add screenshot"]);
+    expect(threadEditList(mainThread, undefined, allChanges).map(e => e.label))
+      .toEqual(["Pick sponsor", "Add screenshot"]);
+
+    // Explicitly resolving one still clears only that one.
+    const resolve = {
+      ...change, id: "chg_resolve", threadId: "thr_repair", taskId: "tsk_repair", fromVersion: "v3", toVersion: "v4",
+      createdAt: "2026-01-03T00:00:00Z",
+      ops: [{ op: "updateMarker", markerId: "mk_shot", patch: { resolved: true } }],
+      timelineEdits: [{ label: "Resolved screenshot", range: { start: 24, end: 24 } }],
+    };
+    const v4 = { ...v3, version: "v4", markers: [{ ...sponsor, time: 19, end: 23 }, { ...shot, time: 24, resolved: true }] };
+    expect(threadTimeline(mainThread, v4, [...tree, { version: "v4", parent: "v3" }], v => v === "v4" ? v4 : read(v), 30, undefined, [...allChanges, resolve]).map(e => e.label))
+      .toEqual(["Pick sponsor"]);
+  });
+
   it("drops a graphic edit whose clip media is replaced by a later request without replaces, and restores it on undo", () => {
     const media = [
       { id: "med_long", kind: "graphic" as const },

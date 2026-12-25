@@ -140,8 +140,16 @@ export function timelineDiffToOps(before: Timeline, after: Timeline): TimelineOp
       continue;
     }
     if (!sameJson(prev, next)) {
-      const { id: _id, ...rest } = next;
-      ops.push({ op: "updateMarker", markerId, patch: structuredClone(rest) });
+      const patch: Record<string, unknown> = {};
+      const prevRec = prev as unknown as Record<string, unknown>;
+      const nextRec = next as unknown as Record<string, unknown>;
+      for (const key of new Set([...Object.keys(prevRec), ...Object.keys(nextRec)])) {
+        if (key === "id") continue;
+        if (!sameJson(prevRec[key], nextRec[key]) && nextRec[key] !== undefined) {
+          patch[key] = structuredClone(nextRec[key]);
+        }
+      }
+      if (Object.keys(patch).length) ops.push({ op: "updateMarker", markerId, patch });
     }
   }
   return ops;
