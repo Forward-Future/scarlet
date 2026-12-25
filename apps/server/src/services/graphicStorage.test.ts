@@ -5,12 +5,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import { createProject, emptyTimeline, makeMediaClip } from "@scarlet/timeline";
-import { resolveFfmpeg } from "@scarlet/render";
+import { resolveFfmpeg, seekableGraphicsSupported } from "@scarlet/render";
 import { createApp, type ScarletApp } from "../app.js";
 import { Db } from "../db.js";
 import { DeviceHandoffs } from "../devices/handoff.js";
 import { editorFirst } from "./editorFirst.js";
-import { compactStoredGraphics, prepareGraphicMovie, scheduleGraphicCompaction } from "./graphicStorage.js";
+import { archiveStoredGraphics, compactStoredGraphics, prepareGraphicMovie, scheduleGraphicCompaction } from "./graphicStorage.js";
 import { storeVersion } from "./timeline.js";
 import * as disk from "./diskSpace.js";
 
@@ -266,4 +266,184 @@ it("protects the advertised bytes of a linked hand-off from another engine until
     expect(size).toBeLessThan(movie.length);
     expect(await offer(movie.length)).toMatchObject({ files: [{ size }], mediaBytes: size });
   } finally { db.close(); }
+});
+
+function countStorageQueries(db: Db) {
+  let mediaPathScans = 0;
+  let sqliteMaster = 0;
+  const prepare = db.prepare.bind(db);
+  vi.spyOn(db, "prepare").mockImplementation((sql: string) => {
+    if (/FROM media\b/i.test(sql) && /json_extract\s*\(\s*json\s*,\s*'\$\.path'\s*\)/i.test(sql) && !/JOIN projects\b/i.test(sql)) {
+      mediaPathScans++;
+    }
+    if (/\bsqlite_master\b/i.test(sql)) sqliteMaster++;
+    return prepare(sql);
+  });
+  return {
+    reset() { mediaPathScans = 0; sqliteMaster = 0; },
+    get mediaPathScans() { return mediaPathScans; },
+    get sqliteMaster() { return sqliteMaster; },
+  };
+}
+
+it("scans media paths once per pass across multiple live graphics and caches present tables", async () => {
+  const { ctx } = app;
+  const base = ctx.repos.projects.getMedia(id)!;
+  for (const extra of ["med_second", "med_third"]) {
+    writeFileSync(join(ctx.paths.media(project), extra + ".mov"), movie);
+    ctx.repos.projects.putMedia(project, { ...base, id: extra, path: extra + ".mov" }, "ready");
+  }
+  ctx.db.prepare("UPDATE projects SET updated_at='2025-01-01T00:00:00.000Z' WHERE id=?").run(project);
+  ctx.db.exec(`
+    CREATE TABLE IF NOT EXISTS linked_outgoing (id TEXT PRIMARY KEY, project TEXT NOT NULL, peer TEXT NOT NULL, state TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS linked_sends (id TEXT PRIMARY KEY, job TEXT NOT NULL, worker INTEGER);
+    CREATE TABLE IF NOT EXISTS linked_handoff_graphics (media_id TEXT PRIMARY KEY, until_ms INTEGER NOT NULL);
+  `);
+  vi.spyOn(editorFirst, "editorActive").mockReturnValue(false);
+  vi.mocked(disk.freeDiskBytes).mockResolvedValue(0);
+  const counts = countStorageQueries(ctx.db);
+
+  expect(await compactStoredGraphics(ctx)).toBe(0);
+  expect(disk.freeDiskBytes).toHaveBeenCalledTimes(3);
+  expect(counts.mediaPathScans).toBe(1);
+  expect(counts.sqliteMaster).toBe(3);
+
+  if (seekableGraphicsSupported()) {
+    counts.reset();
+    expect(await archiveStoredGraphics(ctx)).toBe(0);
+    expect(counts.mediaPathScans).toBe(1);
+    expect(counts.sqliteMaster).toBe(3);
+  }
+});
+
+it("skips the media path scan lazily when no live movie files exist on disk", async () => {
+  const { ctx } = app;
+  const base = ctx.repos.projects.getMedia(id)!;
+  unlinkSync(path);
+  writeFileSync(path + ".zst", movie);
+  ctx.repos.projects.putMedia(project, { ...base, id: "med_archived", path: "med_archived.mov" }, "ready");
+  writeFileSync(join(ctx.paths.media(project), "med_archived.mov.zst"), movie);
+  ctx.db.prepare("UPDATE projects SET updated_at='2025-01-01T00:00:00.000Z' WHERE id=?").run(project);
+  vi.spyOn(editorFirst, "editorActive").mockReturnValue(false);
+  const counts = countStorageQueries(ctx.db);
+
+  expect(await compactStoredGraphics(ctx)).toBe(0);
+  expect(counts.mediaPathScans).toBe(0);
+
+  if (seekableGraphicsSupported()) {
+    counts.reset();
+    expect(await archiveStoredGraphics(ctx)).toBe(0);
+    expect(counts.mediaPathScans).toBe(0);
+  }
+});
+
+it("matches SQLite id, ASCII COLLATE NOCASE, project scope, .zst, and all-row collision rules", async () => {
+  const unicodeRoot = mkdtempSync(join(tmpdir(), "scarlet-Caf\u00C9-"));
+  const unicodeApp = createApp({ dataDir: unicodeRoot, skillsSeedDir: join(unicodeRoot, "empty-seed"), env: {}, log() {} });
+  try {
+    const { ctx } = unicodeApp;
+    vi.spyOn(editorFirst, "editorActive").mockReturnValue(false);
+    vi.mocked(disk.freeDiskBytes).mockResolvedValue(0);
+    const p1 = ctx.repos.projects.insert(createProject("One")).id;
+    const p2 = ctx.repos.projects.insert(createProject("Two")).id;
+    ctx.paths.ensureProject(p1);
+    ctx.paths.ensureProject(p2);
+    const targetId = "med_kit";
+    const absPath = join(ctx.paths.media(p1), targetId + ".mov");
+    writeFileSync(absPath, movie);
+    ctx.repos.projects.putMedia(p1, {
+      id: targetId, name: "Kit", path: targetId + ".mov", kind: "graphic", duration: 1,
+      hash: hash(movie), provenance: { by: "agent" }, graphic,
+    }, "ready");
+
+    const allowed = async () => {
+      vi.mocked(disk.freeDiskBytes).mockClear();
+      await compactStoredGraphics(ctx);
+      return vi.mocked(disk.freeDiskBytes).mock.calls.length === 1;
+    };
+    const setOther = (proj: string, otherId: string, otherPath: string, status: "ready" | "ingesting" = "ready") => {
+      ctx.db.prepare("DELETE FROM media WHERE id<>?").run(targetId);
+      ctx.db.prepare("UPDATE projects SET deleted_at=NULL WHERE id=?").run(p2);
+      ctx.repos.projects.putMedia(proj, { id: otherId, name: "Other", path: otherPath, kind: "video", storage: "linked" }, status);
+    };
+
+    // Self row never collides, even alongside a row with a non-string path.
+    ctx.db.prepare("INSERT INTO media (id, project_id, status, json, created_at) VALUES ('med_null', ?, 'ready', '{\"id\":\"med_null\",\"path\":null}', '2025-01-01T00:00:00.000Z')").run(p1);
+    expect(await allowed()).toBe(true);
+
+    // Same-project ASCII case folding, .zst suffix, and literal "many" ID sentinel safety.
+    setOther(p1, "med_other", "MED_KIT.MOV");
+    expect(await allowed()).toBe(false);
+    setOther(p1, "med_other", "med_kit.mov.zst");
+    expect(await allowed()).toBe(false);
+    setOther(p1, "many", "MED_KIT.MOV.ZST");
+    expect(await allowed()).toBe(false);
+
+    // Relative paths in another project do not collide, while absolute paths (and .zst) do globally.
+    setOther(p2, "many", "med_kit.mov");
+    expect(await allowed()).toBe(true);
+    setOther(p2, "med_other", "MED_KIT.MOV");
+    expect(await allowed()).toBe(true);
+    setOther(p2, "med_other", "med_kit.mov.zst");
+    expect(await allowed()).toBe(true);
+    setOther(p2, "med_other", absPath.replace(/[a-z]/g, c => c.toUpperCase()));
+    expect(await allowed()).toBe(false);
+    setOther(p2, "med_other", absPath + ".ZST");
+    expect(await allowed()).toBe(false);
+
+    // Non-ASCII Unicode letters must not fold under SQLite COLLATE NOCASE.
+    setOther(p2, "med_other", absPath.replace("Caf\u00C9", "Caf\u00E9"));
+    expect(await allowed()).toBe(true);
+    setOther(p1, "med_other", "med_k\u0130t.mov");
+    expect(await allowed()).toBe(true);
+    setOther(p1, "med_other", "med_\u212Ait.mov");
+    expect(await allowed()).toBe(true);
+
+    // Non-ready, soft-removed, and deleted-project rows still prevent compaction.
+    setOther(p1, "med_other", "med_kit.mov", "ingesting");
+    expect(await allowed()).toBe(false);
+    setOther(p1, "med_other", "med_kit.mov", "ready");
+    ctx.db.prepare("UPDATE media SET removed_at='2025-01-02T00:00:00.000Z' WHERE id='med_other'").run();
+    expect(await allowed()).toBe(false);
+    setOther(p2, "med_other", absPath);
+    ctx.db.prepare("UPDATE projects SET deleted_at='2025-01-02T00:00:00.000Z' WHERE id=?").run(p2);
+    expect(await allowed()).toBe(false);
+  } finally {
+    await unicodeApp.ctx.close();
+    rmSync(unicodeRoot, { recursive: true, force: true });
+  }
+});
+
+it("still catches a colliding media row inserted mid-pass when rechecking in unchanged()", async () => {
+  const { ctx } = app;
+  const second = "med_second";
+  const secondPath = join(ctx.paths.media(project), second + ".mov");
+  writeFileSync(secondPath, movie);
+  ctx.repos.projects.putMedia(project, { ...ctx.repos.projects.getMedia(id)!, id: second, path: second + ".mov" }, "ready");
+  vi.mocked(disk.freeDiskBytes).mockImplementationOnce(async () => {
+    ctx.repos.projects.putMedia(project, { id: "med_late1", name: "Late 1", path: id.toUpperCase() + ".MOV", kind: "video" }, "ready");
+    ctx.repos.projects.putMedia(project, { id: "med_late2", name: "Late 2", path: secondPath + ".zst", kind: "video", storage: "linked" }, "ready");
+    return 100 * 1024 ** 3;
+  });
+  expect(await compactStoredGraphics(ctx)).toBe(0);
+  expect(readFileSync(path)).toEqual(movie);
+  expect(readFileSync(secondPath)).toEqual(movie);
+});
+
+it("notices a linked_sends table created mid-pass because sqlite_master never caches absence", async () => {
+  const { ctx } = app;
+  const second = "med_second";
+  const secondPath = join(ctx.paths.media(project), second + ".mov");
+  writeFileSync(secondPath, movie);
+  ctx.repos.projects.putMedia(project, { ...ctx.repos.projects.getMedia(id)!, id: second, path: second + ".mov" }, "ready");
+  ctx.db.prepare("UPDATE media SET created_at='2025-01-01T00:00:00.000Z' WHERE id=?").run(id);
+  ctx.db.prepare("UPDATE media SET created_at='2025-01-01T00:00:01.000Z' WHERE id=?").run(second);
+  vi.mocked(disk.freeDiskBytes).mockImplementation(async () => {
+    ctx.db.exec("CREATE TABLE IF NOT EXISTS linked_sends (id TEXT PRIMARY KEY, job TEXT NOT NULL, worker INTEGER)");
+    ctx.db.prepare("INSERT OR REPLACE INTO linked_sends(id, job, worker) VALUES ('send_1', ?, NULL)")
+      .run(JSON.stringify({ items: [{ source: secondPath }] }));
+    return 0;
+  });
+  expect(await compactStoredGraphics(ctx)).toBe(0);
+  expect(disk.freeDiskBytes).toHaveBeenCalledTimes(1);
 });
