@@ -1016,6 +1016,8 @@ function embeddedFont(file: string): EmbeddedFont | undefined {
 export function collectVisibleCaptions(opts: Pick<ChromeCaptionOptions, "timeline" | "range" | "width" | "height" | "fps" | "sampleRate" | "fontOpts" | "singleFrame">): VisibleCaption[] {
   const { range, fps, fontOpts, singleFrame } = opts;
   const out: VisibleCaption[] = [];
+  const resolvedFonts = new Map<string, string | undefined>();
+  const embeddedFonts = new Map<string, EmbeddedFont | undefined>();
   for (const { trackIndex, clip, placement, style } of captionCues(opts)) {
     const color = cssColor(style.color);
     const bg = style.backgroundColor ? cssColor(style.backgroundColor) : undefined;
@@ -1023,7 +1025,23 @@ export function collectVisibleCaptions(opts: Pick<ChromeCaptionOptions, "timelin
     const highlight = style.highlightColor ? cssColor(style.highlightColor) : undefined;
     const states = planCaptionCueStates(clip, style, placement, range, fps, !!singleFrame);
     const tokens = alignCaptionWords(clip.text, style.highlightColor ? clip.words : undefined);
-    const customFont = resolveWebFontFile(style.fontFamily, fontOpts, style.fontWeight);
+    const fontKey = JSON.stringify([style.fontFamily, style.fontWeight ?? null]);
+    let customFont: string | undefined;
+    if (resolvedFonts.has(fontKey)) {
+      customFont = resolvedFonts.get(fontKey);
+    } else {
+      customFont = resolveWebFontFile(style.fontFamily, fontOpts, style.fontWeight);
+      resolvedFonts.set(fontKey, customFont);
+    }
+    let font: EmbeddedFont | undefined;
+    if (customFont) {
+      if (embeddedFonts.has(customFont)) {
+        font = embeddedFonts.get(customFont);
+      } else {
+        font = embeddedFont(customFont);
+        embeddedFonts.set(customFont, font);
+      }
+    }
     out.push({
       trackIndex,
       clip,
@@ -1031,7 +1049,7 @@ export function collectVisibleCaptions(opts: Pick<ChromeCaptionOptions, "timelin
       style,
       states,
       tokens,
-      font: customFont ? embeddedFont(customFont) : undefined,
+      font,
       color,
       bg,
       outline,

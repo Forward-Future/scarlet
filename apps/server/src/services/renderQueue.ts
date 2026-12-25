@@ -1,7 +1,7 @@
 import { mkdirSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import { isLinkedMedia, mediaFilePath } from "@scarlet/render";
+import { isLinkedMedia, mediaFilePath, type CaptionFonts } from "@scarlet/render";
 import type { Render, ResourcePressure, StorageDisk } from "@scarlet/shared";
 import { newId, spanningSections, stableStringify, timelineDuration, type MediaAsset, type Project, type TimeRange } from "@scarlet/timeline";
 import type { Ctx } from "../context.js";
@@ -29,6 +29,7 @@ import {
   NO_ROOM_TO_RENDER,
   playbackCoverage,
   playbackRangeAt,
+  projectCaptionFonts,
   renderFailure,
   renderKeyFor,
   renderOutputFormat,
@@ -216,13 +217,15 @@ export class RenderQueue {
     });
   }
 
-  private assertQueuedSourceUnchanged(render: Render, project: Project, currentKey = this.contentKeyOf(render, project), unread?: RenderJob["unread"]): void {
+  private assertQueuedSourceUnchanged(render: Render, project: Project, currentKey?: string, unread?: RenderJob["unread"]): void {
+    const fonts = projectCaptionFonts(this.ctx, project);
+    currentKey ??= this.contentKeyOf(render, project, false, fonts);
     const previousKey = render.previewContentKey;
     // A corrected placement or overlay window retires the old pictures, but an interrupted export can
     // still finish if the same inputs reproduce its original fingerprint.
     const priorRevision = (rev: PreviousRenderRevision) => computeRenderContentKey(
       this.ctx, this.versions, project, { ...render, quality: render.quality ?? "preview" }, render,
-      previousKey?.startsWith("local-v1-") ? "local" : undefined, false, this.sources, rev);
+      previousKey?.startsWith("local-v1-") ? "local" : undefined, false, this.sources, rev, fonts);
     // Mix 6 used the same source fingerprint, including the optional proxy clock.
     // Only the assembled sound changed. Require an exact match before resuming,
     // even if corrected bytes for the new key are already cached. Older request
@@ -246,7 +249,7 @@ export class RenderQueue {
       // A different app build can gain or lose its native helper mid-export. Check the same
       // sources and picture clock, then rekey the queued work before looking up completed files.
       if (sameQueuedSource(previousKey, currentKey) ||
-          (unread?.length && sameQueuedSource(previousKey, this.contentKeyOf(render, beforeRead(project, unread)))) ||
+          (unread?.length && sameQueuedSource(previousKey, this.contentKeyOf(render, beforeRead(project, unread), false, fonts))) ||
           sameQueuedSource(previousKey, priorRevision("other-renderer")) ||
           sameQueuedSource(previousKey, priorRevision("before-edge-room")) ||
           sameQueuedSource(previousKey, priorRevision("before-edge-room-other-renderer")) ||
@@ -269,7 +272,7 @@ export class RenderQueue {
           sameQueuedSource(previousKey, priorRevision("before-ramp-audio-other-renderer")) ||
           sameQueuedSource(previousKey, priorRevision("before-overlay-end")) ||
           sameQueuedSource(previousKey, priorRevision("before-frame-placement")) ||
-          sameQueuedSource(previousKey, this.contentKeyOf(render, project, true))) return;
+          sameQueuedSource(previousKey, this.contentKeyOf(render, project, true, fonts))) return;
     }
     if (!render.key.endsWith(ASSEMBLY_REVISION)) {
       // Both mix5 engines used the same suffix. Check their actual fingerprints, including the
@@ -278,7 +281,7 @@ export class RenderQueue {
       const mode = previousKey.startsWith("local-v1-") ? "local" : undefined;
       const formats = mix5 ? [[5, false], ["5-before-clock", false]] as const : [[4, false], [4, true]] as const;
       for (const [mix, legacyTransitions] of formats) {
-        const previous = computeRenderContentKey(this.ctx, this.versions, project, input, render, mode, legacyTransitions, this.sources, mix);
+        const previous = computeRenderContentKey(this.ctx, this.versions, project, input, render, mode, legacyTransitions, this.sources, mix, fonts);
         if (sameQueuedSource(previousKey, previous)) return;
       }
     }
@@ -421,8 +424,8 @@ export class RenderQueue {
     return { ...effective, media: this.ctx.repos.projects.assets(effective.id, sourceIds) };
   }
 
-  private renderContentKey(project: Project, input: RenderInput, output?: Partial<RenderFormat>, mode?: "local" | "export", legacyTransitions = false): string | undefined {
-    return computeRenderContentKey(this.ctx, this.versions, project, input, output, mode, legacyTransitions, this.sources);
+  private renderContentKey(project: Project, input: RenderInput, output?: Partial<RenderFormat>, mode?: "local" | "export", legacyTransitions = false, fonts?: CaptionFonts): string | undefined {
+    return computeRenderContentKey(this.ctx, this.versions, project, input, output, mode, legacyTransitions, this.sources, undefined, fonts);
   }
 
   /**
@@ -516,9 +519,9 @@ export class RenderQueue {
   }
 
   /** The content key a saved render has now, in the format and project settings it was queued with. */
-  private contentKeyOf(render: Render, project: Project, legacyTransitions = false): string | undefined {
+  private contentKeyOf(render: Render, project: Project, legacyTransitions = false, fonts?: CaptionFonts): string | undefined {
     return this.renderContentKey({ ...project, settings: render.projectSettings ?? project.settings },
-      { ...render, quality: render.quality ?? "preview" }, render, render.previewContentKey?.startsWith("local-v1-") ? "local" : undefined, legacyTransitions);
+      { ...render, quality: render.quality ?? "preview" }, render, render.previewContentKey?.startsWith("local-v1-") ? "local" : undefined, legacyTransitions, fonts);
   }
 
   isCurrent(render: Render, project: Project): boolean {

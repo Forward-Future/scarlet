@@ -38,6 +38,7 @@ import {
   segmentInfo,
   segmentKey,
   usesRevisedProxyClock,
+  type LutStampCache,
   type SegmentInfo,
   type SegmentKeyOptions,
 } from "./segmentKey.js";
@@ -67,6 +68,7 @@ export {
   lutFileStamps,
   segmentKey,
   usesRevisedProxyClock,
+  type LutStampCache,
   type SegmentInfo,
   type SegmentKeyOptions,
 };
@@ -629,7 +631,8 @@ async function renderSections(project: Project, timeline: Timeline, cacheDir: st
   const format = { quality, height: size.height, encoder: nativePictureKey(opts.videoEncoder.cacheKey, opts), pictureOnly: true, allowProxy: !exporting && !!opts.pictureSource, captionRenderer, webmPacks, packs };
   const parts = segmentTimelines(transitions.timeline, ranges);
   const fonts = captionFonts(opts);
-  const segments = ranges.map((range, i) => segmentInfo(project, parts[i]!, range, cacheDir, format, opts.mediaRoot, media, transitions, opts.lutRoots, fonts));
+  const lutStamps: LutStampCache = new Map();
+  const segments = ranges.map((range, i) => segmentInfo(project, parts[i]!, range, cacheDir, format, opts.mediaRoot, media, transitions, opts.lutRoots, fonts, lutStamps));
   for (let i = 0; i < segments.length; i += 32) {
     await Promise.all(segments.slice(i, i + 32).map(async seg => { seg.cached = await fileHasContent(seg.file); }));
   }

@@ -485,8 +485,10 @@ export function pictureTimeline(project: Project, timeline: Timeline): Timeline 
   return { ...timeline, audioEffects: undefined, tracks };
 }
 
+export type LutStampCache = Map<string, ReturnType<typeof lutStamp> | null>;
+
 /** A LUT is an external file rather than an immutable media row. Include its current identity in cached pictures. */
-export function lutFileStamps(timeline: Timeline, mediaRoot: string, lutRoots?: readonly string[]) {
+export function lutFileStamps(timeline: Timeline, mediaRoot: string, lutRoots?: readonly string[], stamps?: LutStampCache) {
   const names = new Set<string>();
   const collect = (effects: readonly { type: string; enabled?: boolean; params: Record<string, unknown> }[] | undefined) => {
     for (const effect of effects ?? []) {
@@ -502,7 +504,12 @@ export function lutFileStamps(timeline: Timeline, mediaRoot: string, lutRoots?: 
       collect(clip.effects);
     }
   }
-  return [...names].sort().map(name => [name, lutStamp(name, { mediaRoot, lutRoots }) ?? null]);
+  return [...names].sort().map(name => {
+    if (stamps?.has(name)) return [name, stamps.get(name)!];
+    const stamp = lutStamp(name, { mediaRoot, lutRoots }) ?? null;
+    stamps?.set(name, stamp);
+    return [name, stamp];
+  });
 }
 
 /** The font file a caption's style finds for each renderer, and its identity, looked up once for a plan's sections. */
@@ -563,8 +570,9 @@ const helperLayers = ({ tracks, background }: Timeline, range: TimeRange, media:
       (ramps(clip) || nativeBlend(clip) || nativeShape(clip, media.get(clip.mediaId), motions.get(clip.id)) || usesLook([...clip.effects, ...track.effects ?? []], media.get(clip.mediaId)))))));
 
 export function segmentInfo(project: Project, timeline: Timeline, range: TimeRange, cacheDir: string, format: SegmentKeyOptions,
-  mediaRoot: string, media: Map<string, MediaAsset>, transitions: TransitionPlan, lutRoots?: readonly string[], fonts = captionFonts()): SegmentInfo {
-  const luts = lutFileStamps(timeline, mediaRoot, lutRoots);
+  mediaRoot: string, media: Map<string, MediaAsset>, transitions: TransitionPlan, lutRoots?: readonly string[], fonts = captionFonts(),
+  lutStamps?: LutStampCache): SegmentInfo {
+  const luts = lutFileStamps(timeline, mediaRoot, lutRoots, lutStamps);
   const renderer = format.captionRenderer ?? captionRendererKind();
   const faces = captionFaces(timeline, range, project.settings);
   const place = (captionRenderer: "chrome" | "drawtext") => {

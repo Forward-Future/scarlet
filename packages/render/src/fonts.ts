@@ -89,8 +89,18 @@ const indexCache = new Map<string, { index: Map<string, string>; changed: number
 const LIST_AGAIN_MS = 5_000;
 
 /** Lower-cased basename → full path for every font file under `dir` (4 levels deep, covering style guide asset dirs). */
-function indexDir(dir: string, changed?: number, exts: ReadonlySet<string> = FONT_EXTS, missing = false): Map<string, string> {
+function indexDir(
+  dir: string,
+  changed?: number,
+  exts: ReadonlySet<string> = FONT_EXTS,
+  missing = false,
+  customIndexes?: Map<string, Map<string, string>>,
+): Map<string, string> {
   const cacheKey = exts === FONT_EXTS ? dir : `${dir}\0web`;
+  if (changed === undefined && customIndexes) {
+    const local = customIndexes.get(cacheKey);
+    if (local) return local;
+  }
   const cached = indexCache.get(cacheKey);
   if (cached && cached.changed === changed && !(missing && performance.now() - cached.listed >= LIST_AGAIN_MS)) return cached.index;
   const index = new Map<string, string>();
@@ -113,12 +123,19 @@ function indexDir(dir: string, changed?: number, exts: ReadonlySet<string> = FON
   };
   walk(dir, 0);
   if (changed !== undefined) indexCache.set(cacheKey, { index, changed, listed: performance.now() });
+  else customIndexes?.set(cacheKey, index);
   return index;
 }
 
-function lookup(dirs: FontDir[], names: string[], exts: ReadonlySet<string> = FONT_EXTS, missing = false): string | undefined {
+function lookup(
+  dirs: FontDir[],
+  names: string[],
+  exts: ReadonlySet<string> = FONT_EXTS,
+  customIndexes?: Map<string, Map<string, string>>,
+  missing = false,
+): string | undefined {
   for (const { dir, changed } of dirs) {
-    const index = indexDir(dir, changed, exts, missing);
+    const index = indexDir(dir, changed, exts, missing, customIndexes);
     for (const n of names) {
       const hit = index.get(n);
       if (hit) {
@@ -127,7 +144,7 @@ function lookup(dirs: FontDir[], names: string[], exts: ReadonlySet<string> = FO
       }
     }
   }
-  return missing ? undefined : lookup(dirs.filter(d => d.changed !== undefined), names, exts, true);
+  return missing ? undefined : lookup(dirs.filter(d => d.changed !== undefined), names, exts, customIndexes, true);
 }
 
 export type CaptionFontWeight = "normal" | "medium" | "semibold" | "bold" | "black";
@@ -199,6 +216,9 @@ export function resolveFontFile(
   // Custom directories (style guide assets, project attachments) can gain new fonts at runtime, so scan them fresh.
   const customDirs: FontDir[] = (opts.fontDirs ?? []).map(dir => ({ dir: path.resolve(dir) }));
   const dirs = [...customDirs, ...defaultFontDirs()];
+  // Reuse each custom dir's walk only within this single call so newly added nested fonts are seen immediately.
+  const customIndexes = new Map<string, Map<string, string>>();
+  const find = (names: string[]) => lookup(dirs, names, FONT_EXTS, customIndexes);
   // Timeline font paths may only select files in configured font directories.
   if (FONT_EXTS.has(path.extname(family).toLowerCase())) {
     for (const { dir } of dirs) {
@@ -207,13 +227,13 @@ export function resolveFontFile(
     }
     // Allow matching a bare filename (e.g. "Montserrat-Bold.ttf") inside configured font dirs. A style's font can be
     // named by its path on another computer, with either slash.
-    const byName = lookup(dirs, [path.win32.basename(family).toLowerCase()]);
+    const byName = find([path.win32.basename(family).toLowerCase()]);
     if (byName) return { file: byName, exact: true };
   }
-  const exact = lookup(dirs, candidates(family, weight));
+  const exact = find(candidates(family, weight));
   if (exact) return { file: exact, exact: true };
   // A Latin fallback has no CJK or Thai glyphs, and drawtext can't borrow them from another font: they'd be boxes.
-  const fallback = (wideScript && lookup(dirs, WIDE_FALLBACKS)) || lookup(dirs, FALLBACKS);
+  const fallback = (wideScript && find(WIDE_FALLBACKS)) || find(FALLBACKS);
   return fallback ? { file: fallback, exact: false } : undefined;
 }
 
@@ -243,16 +263,18 @@ export function resolveWebFontFile(
   if (opts.fontFile) return opts.fontFile;
   const customDirs = (opts.fontDirs ?? []).map(dir => ({ dir: path.resolve(dir) }));
   if (!customDirs.length) return undefined;
+  const customIndexes = new Map<string, Map<string, string>>();
+  const find = (names: string[]) => lookup(customDirs, names, WEB_FONT_EXTS, customIndexes);
   const ext = path.extname(family).toLowerCase();
   if (WEB_FONT_EXTS.has(ext)) {
     for (const { dir } of customDirs) {
       const file = fileInDirectory(dir, family);
       if (file) return file;
     }
-    const byName = lookup(customDirs, [path.win32.basename(family).toLowerCase()], WEB_FONT_EXTS);
+    const byName = find([path.win32.basename(family).toLowerCase()]);
     if (byName) return byName;
   }
-  return lookup(customDirs, candidates(family, weight, WEB_CANDIDATE_EXTS), WEB_FONT_EXTS);
+  return find(candidates(family, weight, WEB_CANDIDATE_EXTS));
 }
 
 /** Font argument for FFmpeg's `drawtext` filter (`fontfile=...` or fallback `font=sans`). */
