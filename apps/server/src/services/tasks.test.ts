@@ -8,7 +8,7 @@ import { createApp, type ScarletApp } from "../app.js";
 import { accessToken, localUser } from "../auth.js";
 import { proposeChange } from "./changes.js";
 import { PLAN_STEPS } from "@scarlet/mcp/prompt";
-import { appendTaskEvent, completeTask, createTask, saveTask, settleHandOffs } from "./tasks.js";
+import { appendTaskEvent, cancelTask, completeTask, createTask, dropWaitingLooks, saveTask, settleHandOffs } from "./tasks.js";
 import { claimTask } from "./taskQueue.js";
 import { splitPromptSuggestion } from "./promptSuggestion.js";
 import { pairQuestionsAndAnswers } from "./runAttempts.js";
@@ -2297,4 +2297,164 @@ it("queues one follow-up final check when a whole-video edit with doubleCheck fi
   saveTask(ctx, { ...queued[0]!, state: "running", changeIds: ["chg_4"] });
   completeTask(ctx, ctx.repos.tasks.get(queued[0]!.id)!, { state: "done" });
   expect(finalChecks()).toHaveLength(1);
+});
+
+it("batches open side-check lookups with an indexed state filter while preserving cancellation rules and order", () => {
+  const { ctx } = app;
+  const scarlet = { type: "scarlet", name: "Scarlet" } as const;
+  const editor = { type: "human", name: "Editor" } as const;
+  const base = Date.parse("2026-06-01T00:00:00.000Z");
+  const put = (id: string, kind: Task["kind"], state: Task["state"], offsetSec: number, checksTaskId?: string) => ctx.repos.tasks.put({
+    id,
+    projectId: project.id,
+    kind,
+    agent: kind === "edit" || kind === "hand_off" ? "codex" : "gemini",
+    model: "sample-model",
+    state,
+    instruction: id,
+    context: { branch: "main", ...(checksTaskId ? { checksTaskId } : {}) },
+    createdAt: new Date(base + offsetSec * 1000).toISOString(),
+    ...(state === "running" || state === "claimed" ? { startedAt: new Date(base + offsetSec * 1000).toISOString() } : {}),
+    createdBy: kind === "edit" ? editor : scarlet,
+    hostId: null,
+    changeIds: [],
+    question: null,
+    summary: null,
+  });
+
+  const recordCheckQueries = (fn: () => void) => {
+    const sqls: string[] = [];
+    const orig = ctx.db.prepare.bind(ctx.db);
+    const spy = vi.spyOn(ctx.db, "prepare").mockImplementation((sql: string) => {
+      if (sql.includes("checksTaskId")) sqls.push(sql);
+      return orig(sql);
+    });
+    const updated: string[] = [];
+    const queued: string[] = [];
+    const pub = vi.spyOn(ctx.bus, "publish").mockImplementation((event: WsEvent) => {
+      if (event.type === "task.updated" && event.task.state === "cancelled") updated.push(event.task.id);
+    });
+    const tq = vi.spyOn(ctx.bus, "taskQueued").mockImplementation((ev: { taskId: string }) => {
+      queued.push(ev.taskId);
+    });
+    try { fn(); } finally { spy.mockRestore(); pub.mockRestore(); tq.mockRestore(); }
+    return { sqls, updated, queued };
+  };
+
+  // (a) & (c): dropWaitingLooks uses 1 query on tasks_project_state (project_id=? AND state=?) and spares running area_check.
+  const finished = put("tsk_done", "edit", "done", 0);
+  // Seed timestamps in reverse kind order to prove per-kind grouping overrides created_at across kinds.
+  put("tsk_drop_layer_late", "layer_check", "queued", 2, finished.id);
+  put("tsk_drop_layer_early", "layer_check", "queued", 1, finished.id);
+  put("tsk_drop_handoff", "hand_off", "running", 3, finished.id);
+  put("tsk_drop_img", "image_generate", "waiting_for_user", 4, finished.id);
+  put("tsk_drop_watch", "watch_review_check", "claimed", 5, finished.id);
+  put("tsk_drop_listen", "listen_check", "running", 6, finished.id);
+  put("tsk_drop_area_run", "area_check", "running", 7, finished.id);
+  put("tsk_drop_area_q", "area_check", "queued", 8, finished.id);
+  put("tsk_drop_learn", "learning_check", "queued", 9, finished.id);
+  put("tsk_drop_instr", "instruction_check", "queued", 10, finished.id);
+  put("tsk_drop_layout", "layout_check", "queued", 11, finished.id);
+  put("tsk_drop_already_done", "listen_check", "done", 12, finished.id);
+
+  const keepRun = recordCheckQueries(() => dropWaitingLooks(ctx, finished, { keepHandOffs: true }));
+  expect(keepRun.sqls).toHaveLength(1);
+  expect(keepRun.sqls[0]).toContain("state IN ('queued', 'claimed', 'running', 'waiting_for_user')");
+  const keepPlan = (ctx.db.prepare(`EXPLAIN QUERY PLAN ${keepRun.sqls[0]}`).all() as { detail: string }[]).map(r => r.detail);
+  expect(keepPlan).toContain("SEARCH tasks USING INDEX tasks_project_state (project_id=? AND state=?)");
+  expect(keepRun.updated).toEqual([
+    "tsk_drop_area_q",
+    "tsk_drop_listen",
+    "tsk_drop_watch",
+    "tsk_drop_img",
+    "tsk_drop_layer_early",
+    "tsk_drop_layer_late",
+  ]);
+  expect(keepRun.queued).toEqual(keepRun.updated);
+  expect(ctx.repos.tasks.get("tsk_drop_area_run")?.state).toBe("running");
+  expect(ctx.repos.tasks.get("tsk_drop_handoff")?.state).toBe("running");
+  expect(ctx.repos.tasks.get("tsk_drop_learn")?.state).toBe("queued");
+  expect(ctx.repos.tasks.get("tsk_drop_instr")?.state).toBe("queued");
+  expect(ctx.repos.tasks.get("tsk_drop_layout")?.state).toBe("queued");
+  expect(ctx.repos.tasks.get("tsk_drop_already_done")?.state).toBe("done");
+
+  // Default dropWaitingLooks cancels hand_off between image_generate and layer_check in 1 query for parent (+1 when recursing into hand_off).
+  put("tsk_drop_img_2", "image_generate", "queued", 14, finished.id);
+  put("tsk_drop_layer_2", "layer_check", "queued", 13, finished.id);
+  const dropRun = recordCheckQueries(() => dropWaitingLooks(ctx, finished));
+  expect(dropRun.sqls).toHaveLength(2);
+  expect(dropRun.updated).toEqual(["tsk_drop_img_2", "tsk_drop_handoff", "tsk_drop_layer_2"]);
+  expect(ctx.repos.tasks.get("tsk_drop_area_run")?.state).toBe("running");
+
+  // (b): cancelTask preserves exact per-kind order (and created_at ASC within each kind) and handles nested hand_off in 1 query per parent.
+  const withdrawn = put("tsk_w", "edit", "running", 20);
+  put("tsk_w_layer", "layer_check", "queued", 21, withdrawn.id);
+  const handOff = put("tsk_w_handoff", "hand_off", "running", 22, withdrawn.id);
+  put("tsk_w_ho_area", "area_check", "queued", 23, handOff.id);
+  put("tsk_w_img", "image_generate", "queued", 24, withdrawn.id);
+  put("tsk_w_watch", "watch_review_check", "queued", 25, withdrawn.id);
+  put("tsk_w_listen_2", "listen_check", "running", 27, withdrawn.id);
+  put("tsk_w_listen_1", "listen_check", "queued", 26, withdrawn.id);
+  put("tsk_w_area_run", "area_check", "running", 29, withdrawn.id);
+  put("tsk_w_area_q", "area_check", "queued", 28, withdrawn.id);
+  put("tsk_w_learn", "learning_check", "running", 30, withdrawn.id);
+
+  const cancelWithdrawn = recordCheckQueries(() => cancelTask(ctx, withdrawn, { withdrawn: true }));
+  expect(cancelWithdrawn.sqls).toHaveLength(2);
+  for (const sql of cancelWithdrawn.sqls) {
+    const plan = (ctx.db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all() as { detail: string }[]).map(r => r.detail);
+    expect(plan).toContain("SEARCH tasks USING INDEX tasks_project_state (project_id=? AND state=?)");
+  }
+  expect(cancelWithdrawn.updated).toEqual([
+    "tsk_w",
+    "tsk_w_learn",
+    "tsk_w_area_q",
+    "tsk_w_area_run",
+    "tsk_w_listen_1",
+    "tsk_w_listen_2",
+    "tsk_w_watch",
+    "tsk_w_img",
+    "tsk_w_handoff",
+    "tsk_w_ho_area",
+    "tsk_w_layer",
+  ]);
+  expect(cancelWithdrawn.queued).toEqual([
+    "tsk_w_learn",
+    "tsk_w_area_q",
+    "tsk_w_area_run",
+    "tsk_w_listen_1",
+    "tsk_w_listen_2",
+    "tsk_w_watch",
+    "tsk_w_img",
+    "tsk_w_ho_area",
+    "tsk_w_handoff",
+    "tsk_w_layer",
+    "tsk_w",
+  ]);
+
+  // (d): learning_check is cancelled only when withdrawn or pre-cancel state is queued.
+  for (const state of ["claimed", "running", "waiting_for_user"] as const) {
+    const stopped = put(`tsk_${state}_stop`, "edit", state, 40);
+    put(`tsk_${state}_learn`, "learning_check", "queued", 41, stopped.id);
+    put(`tsk_${state}_area`, "area_check", "running", 42, stopped.id);
+    const res = recordCheckQueries(() => cancelTask(ctx, stopped));
+    expect(res.sqls).toHaveLength(1);
+    expect(ctx.repos.tasks.get(`tsk_${state}_learn`)?.state).toBe("queued");
+    expect(ctx.repos.tasks.get(`tsk_${state}_area`)?.state).toBe("cancelled");
+  }
+
+  const stoppedQueued = put("tsk_q_stop", "edit", "queued", 50);
+  put("tsk_q_stop_learn", "learning_check", "running", 51, stoppedQueued.id);
+  put("tsk_q_stop_area", "area_check", "queued", 52, stoppedQueued.id);
+  const stopQueued = recordCheckQueries(() => cancelTask(ctx, stoppedQueued));
+  expect(stopQueued.sqls).toHaveLength(1);
+  expect(stopQueued.updated).toEqual(["tsk_q_stop", "tsk_q_stop_learn", "tsk_q_stop_area"]);
+  expect(ctx.repos.tasks.get("tsk_q_stop_learn")?.state).toBe("cancelled");
+
+  // Guard against corrupt self-referential checksTaskId on a hand_off.
+  const selfRef = put("tsk_self_ho", "hand_off", "running", 60, "tsk_self_ho");
+  const selfRun = recordCheckQueries(() => dropWaitingLooks(ctx, selfRef));
+  expect(selfRun.sqls).toHaveLength(1);
+  expect(selfRun.updated).toEqual([]);
+  expect(ctx.repos.tasks.get("tsk_self_ho")?.state).toBe("running");
 });

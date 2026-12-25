@@ -23,6 +23,7 @@ import {
   splitAgentTarget,
   taskDialogueOperation,
   TaskPlan,
+  TaskState,
   type CompleteTaskRequest,
   type Task,
   type TaskEvent,
@@ -125,6 +126,8 @@ function canKeepSessionWarm(ctx: Ctx, task: Task): boolean {
 
 /** States a task never leaves. */
 export const FINISHED_TASK: ReadonlySet<string> = new Set(["done", "failed", "cancelled"]);
+/** SQL tuple of states a task can still leave: the exact complement of `FINISHED_TASK`. */
+const OPEN_TASK_STATES = `(${TaskState.options.filter(state => !FINISHED_TASK.has(state)).map(state => `'${state}'`).join(", ")})`;
 
 /** Failure categories where a sibling learning_check on the same assistant would only repeat the failure. */
 const ASSISTANT_FAILURE_CANCEL_LEARNING: ReadonlySet<string> = new Set([
@@ -871,12 +874,39 @@ function finishHandOffParent(ctx: Ctx, task: Task) {
   if (parent?.projectId === task.projectId) settleHandOffs(ctx, parent);
 }
 
+type OpenCheckKind = "learning_check" | "area_check" | "watch_review_check" | "listen_check" | "image_generate" | "layer_check" | "hand_off";
+type OpenCheckKinds = { readonly order: readonly OpenCheckKind[]; readonly sql: string };
+const checkKinds = (order: readonly OpenCheckKind[]): OpenCheckKinds => ({
+  order,
+  sql: `(${order.map(kind => `'${kind}'`).join(", ")})`,
+});
+// Fixed IN lists keep `Db.prepare`'s statement cache bounded without `json_each` virtual-table overhead.
+const LOOK_CHECKS = checkKinds(["area_check", "listen_check", "watch_review_check", "image_generate", "hand_off", "layer_check"]);
+const LOOK_CHECKS_KEEP_HAND_OFFS = checkKinds(["area_check", "listen_check", "watch_review_check", "image_generate", "layer_check"]);
+const CANCEL_CHECKS_WITH_LEARNING = checkKinds(["learning_check", ...LOOK_CHECKS.order]);
+
+// A hand-off's saves ask for looks at frames as a request's do, and learn_from_video can spawn listen/watch checks.
+const canHaveOpenChecks = (task: Task): boolean =>
+  editsDialogue(task.kind) || isHandOff(task) || task.kind === "learn_from_video";
+
 /** The side checks of one kind a request started that haven't finished. */
-function openChecks(ctx: Ctx, task: Task, kind: "learning_check" | "area_check" | "watch_review_check" | "listen_check" | "image_generate" | "layer_check" | "hand_off"): Task[] {
-  // A hand-off's saves ask for looks at frames as a request's do, and learn_from_video can spawn listen/watch checks.
-  if (!editsDialogue(task.kind) && !isHandOff(task) && task.kind !== "learn_from_video") return [];
-  return ctx.repos.tasks.select("project_id = ? AND kind = ? AND json_extract(json, '$.context.checksTaskId') = ?", [task.projectId, kind, task.id])
-    .filter(check => !FINISHED_TASK.has(check.state));
+function openChecks(ctx: Ctx, task: Task, kind: OpenCheckKind): Task[] {
+  if (!canHaveOpenChecks(task)) return [];
+  return ctx.repos.tasks.select(
+    `project_id = ? AND state IN ${OPEN_TASK_STATES} AND kind = ? AND id != ? AND json_extract(json, '$.context.checksTaskId') = ?`,
+    [task.projectId, kind, task.id, task.id],
+  );
+}
+
+/** Unfinished side checks across a fixed set of kinds, returned in `kinds.order` and `created_at ASC` within each kind. */
+function openChecksByKinds(ctx: Ctx, task: Task, kinds: OpenCheckKinds): Task[] {
+  if (!canHaveOpenChecks(task)) return [];
+  const checks = ctx.repos.tasks.select(
+    `project_id = ? AND state IN ${OPEN_TASK_STATES} AND kind IN ${kinds.sql} AND id != ? AND json_extract(json, '$.context.checksTaskId') = ?`,
+    [task.projectId, task.id, task.id],
+  );
+  if (checks.length <= 1) return checks;
+  return checks.sort((a, b) => kinds.order.indexOf(a.kind as OpenCheckKind) - kinds.order.indexOf(b.kind as OpenCheckKind));
 }
 
 /**
@@ -885,14 +915,13 @@ function openChecks(ctx: Ctx, task: Task, kind: "learning_check" | "area_check" 
  * is kept for the recording.
  */
 export function dropWaitingLooks(ctx: Ctx, task: Task, opts: { keepHandOffs?: boolean } = {}): void {
-  for (const check of openChecks(ctx, task, "area_check")) if (check.state === "queued") cancelTask(ctx, check);
   // What a listen hears or image_generate produces serves only the run that asked, so one under way stops as well. A hand-off works for the
   // run that handed it the work, which is over.
-  for (const check of openChecks(ctx, task, "listen_check")) cancelTask(ctx, check);
-  for (const check of openChecks(ctx, task, "watch_review_check")) cancelTask(ctx, check);
-  for (const check of openChecks(ctx, task, "image_generate")) cancelTask(ctx, check);
-  if (!opts.keepHandOffs) dropHandOffs(ctx, task);
-  for (const check of openChecks(ctx, task, "layer_check")) cancelTask(ctx, check);
+  const kinds = opts.keepHandOffs ? LOOK_CHECKS_KEEP_HAND_OFFS : LOOK_CHECKS;
+  for (const check of openChecksByKinds(ctx, task, kinds)) {
+    if (check.kind === "area_check" && check.state !== "queued") continue;
+    cancelTask(ctx, check);
+  }
 }
 
 /** Stop the hand-offs of a run that is over and doesn't carry on. */
@@ -940,15 +969,11 @@ export function cancelTask(ctx: Ctx, task: Task, opts: { withdrawn?: boolean } =
   // Words taken back, as reworded ones are, teach nothing: the check reading them stops, whatever it is doing. That is
   // a request taken back before it started, or one ⌘Z took back while it ran. A request stopped with Stop this edit
   // keeps its check: a rule in what the editor said reaches Learnings whether or not the request finishes.
-  if (opts.withdrawn || task.state === "queued") for (const check of openChecks(ctx, task, "learning_check")) cancelTask(ctx, check);
   // The frames a request asked to have looked at serve its own run alone, and that run is over: stopped, taken back or
   // put back in line by a pause, where the attempt that resumes it asks again.
-  for (const check of openChecks(ctx, task, "area_check")) cancelTask(ctx, check);
-  for (const check of openChecks(ctx, task, "listen_check")) cancelTask(ctx, check);
-  for (const check of openChecks(ctx, task, "watch_review_check")) cancelTask(ctx, check);
-  for (const check of openChecks(ctx, task, "image_generate")) cancelTask(ctx, check);
-  for (const check of openChecks(ctx, task, "hand_off")) cancelTask(ctx, check);
-  for (const check of openChecks(ctx, task, "layer_check")) cancelTask(ctx, check);
+  // Use the pre-cancel `task.state`, not `saved.state`, so queued requests still cancel their `learning_check`.
+  const kinds = opts.withdrawn || task.state === "queued" ? CANCEL_CHECKS_WITH_LEARNING : LOOK_CHECKS;
+  for (const check of openChecksByKinds(ctx, task, kinds)) cancelTask(ctx, check);
   ctx.bus.taskQueued({ taskId: saved.id, projectId: saved.projectId });
   finishHandOffParent(ctx, saved);
   return saved;
