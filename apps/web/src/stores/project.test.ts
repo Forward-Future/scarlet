@@ -2257,3 +2257,181 @@ it("doesn't apply a late movie check to the next project", async () => {
   expect(store().renders).toEqual([]);
   expect(store().fullRenderKeys).toBeUndefined();
 });
+
+it.each(["approve", "showEdit", "showBranch"] as const)("shares an in-flight workspace read when %s returns the same head as the socket event", async action => {
+  const { db, project, current } = open();
+  const change = { ...db.changes.find(c => c.state === "ready")!, projectId: PRJ };
+  useProjectStore.setState({ current: { ...current, changes: [change] } });
+  const moved = { ...project, head: "h2", ...(action === "showBranch" && { branch: "Alt" }) };
+  const timeline = { ...current.timeline!, version: "h2" };
+  let finish!: (detail: Pick<ProjectDetail, "project" | "timeline">) => void;
+  const read = vi.spyOn(api, "workspace").mockImplementation(() => new Promise(resolve => { finish = resolve; }));
+  vi.spyOn(api, "branches").mockResolvedValue({ branches: [] });
+  const notify = () => initial.applyEvent({ type: "project.updated", projectId: PRJ, project: moved });
+  vi.spyOn(api, "approveChange").mockImplementation(async () => { notify(); return { change: { ...change, state: "approved" }, project: moved, outcome: "applied" }; });
+  vi.spyOn(api, "historyEdit").mockImplementation(async () => { notify(); return { project: moved, change: { ...change, toVersion: "h2" } }; });
+  vi.spyOn(api, "switchBranch").mockImplementation(async () => { notify(); return { project: moved }; });
+
+  const pending = action === "approve" ? initial.approve(change.id)
+    : action === "showEdit" ? initial.historyEdit("v_old", "revert")
+      : initial.switchBranch("Alt");
+  await Promise.resolve();
+  await Promise.resolve();
+  expect(read).toHaveBeenCalledTimes(1);
+  finish({ project: moved, timeline });
+  await pending;
+  expect(read).toHaveBeenCalledTimes(1);
+  expect(store().timeline).toBe(timeline);
+});
+
+it("skips timeline-only workspace reads when the target version is already loaded, except for draft", async () => {
+  const { db, project, current } = open();
+  const change = { ...db.changes.find(c => c.state === "ready")!, projectId: PRJ };
+  const atH2 = { ...project, head: "h2" };
+  const h2 = { ...current.timeline!, version: "h2" };
+  useProjectStore.setState({ current: { ...current, project: atH2, timeline: h2, changes: [change] } });
+  const read = vi.spyOn(api, "workspace").mockImplementation(async () => ({ project: store().project, timeline: store().timeline }));
+  vi.spyOn(api, "approveChange").mockResolvedValue({ change, project: atH2, outcome: "sent_back" });
+
+  await initial.approve(change.id);
+  expect(read).not.toHaveBeenCalled();
+
+  useProjectStore.setState({ current: { ...store(), project: { ...project, head: "h1" }, timeline: h2 } });
+  initial.applyEvent({ type: "project.updated", projectId: PRJ, project: atH2 });
+  expect(read).not.toHaveBeenCalled();
+
+  const draft = { ...current.timeline!, version: "draft" };
+  const atDraft = { ...project, head: "draft" };
+  useProjectStore.setState({ current: { ...store(), project: atDraft, timeline: draft } });
+  vi.mocked(api.approveChange).mockResolvedValue({ change, project: atDraft, outcome: "applied" });
+  await initial.approve(change.id);
+  expect(read).toHaveBeenCalledTimes(1);
+});
+
+it("handles a head burst without a direct refresh, fetching h3 unless the first read already returned it", async () => {
+  for (const firstHead of ["h1", "h3"] as const) {
+    const { current, project } = open();
+    const release: Array<(detail: Pick<ProjectDetail, "project" | "timeline">) => void> = [];
+    const read = vi.spyOn(api, "workspace").mockImplementation(() => new Promise(resolve => release.push(resolve)));
+    for (const head of ["h1", "h2", "h3"]) initial.applyEvent({ type: "project.updated", projectId: PRJ, project: { ...project, head } });
+    expect(read).toHaveBeenCalledTimes(1);
+    const first = { ...current.timeline!, version: firstHead };
+    release[0]!({ project: { ...project, head: firstHead }, timeline: first });
+    if (firstHead === "h1") {
+      await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(2));
+      const last = { ...current.timeline!, version: "h3" };
+      release[1]!({ project: { ...project, head: "h3" }, timeline: last });
+      await vi.waitFor(() => expect(store().timeline).toBe(last));
+    } else {
+      await vi.waitFor(() => expect(store().timeline).toBe(first));
+      await Promise.resolve();
+      expect(read).toHaveBeenCalledTimes(1);
+    }
+    useProjectStore.setState(initial, true);
+    vi.restoreAllMocks();
+  }
+  // With rowRevision present, an in-flight read that already returns a newer revision skips the trailing read.
+  const { current, project } = open();
+  open({ project: { ...project, head: "h0", rowRevision: 0 } });
+  let finish!: (detail: Pick<ProjectDetail, "project" | "timeline">) => void;
+  const read = vi.spyOn(api, "workspace").mockImplementation(() => new Promise(resolve => { finish = resolve; }));
+  initial.applyEvent({ type: "project.updated", projectId: PRJ, project: { ...project, head: "h1", rowRevision: 1 } });
+  initial.applyEvent({ type: "project.updated", projectId: PRJ, project: { ...project, head: "h2", rowRevision: 2 } });
+  const h4 = { ...current.timeline!, version: "h4" };
+  finish({ project: { ...project, head: "h4", rowRevision: 4 }, timeline: h4 });
+  await vi.waitFor(() => expect(store().timeline).toBe(h4));
+  await Promise.resolve();
+  expect(read).toHaveBeenCalledTimes(1);
+});
+
+it("still runs a direct refreshHead for unchanged head even while a same-head read is in flight", async () => {
+  const { project, current } = open();
+  const clip = { ...project.media[0]!, storage: "linked" as const, path: "camera.mov", missing: true };
+  const base = { ...project, head: "h2", rowRevision: 1, media: [clip] };
+  const h2 = { ...current.timeline!, version: "h2" };
+  open({ project: { ...base, head: "h1" }, timeline: { ...h2, version: "h1" }, media: [clip] });
+  const release: Array<(detail: Pick<ProjectDetail, "project" | "timeline">) => void> = [];
+  const read = vi.spyOn(api, "workspace").mockImplementation(() => new Promise(resolve => release.push(resolve)));
+
+  initial.applyEvent({ type: "project.updated", projectId: PRJ, project: base });
+  const direct = initial.refreshHead(PRJ);
+  expect(read).toHaveBeenCalledTimes(1);
+  release[0]!({ project: base, timeline: h2 });
+  await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(2));
+  const recovered = { ...base, rowRevision: 2, media: [{ ...clip, missing: undefined }] };
+  release[1]!({ project: recovered, timeline: h2 });
+  await direct;
+  expect(store().project.rowRevision).toBe(2);
+  expect(store().media[0]?.missing).toBeUndefined();
+});
+
+it("coalesces concurrent branch reads for matching state, retries once on change, and leaves sequential reads uncached", async () => {
+  const { project, current } = open();
+  const release: Array<(res: { branches: Array<{ name: string; head: string | null }> }) => void> = [];
+  const branches = vi.spyOn(api, "branches").mockImplementation(() => new Promise(resolve => release.push(resolve)));
+  const alt = { ...project, branch: "Alt", head: "h2" };
+  vi.spyOn(api, "workspace").mockResolvedValue({ project: alt, timeline: { ...current.timeline!, version: "h2" } });
+  vi.spyOn(api, "switchBranch").mockImplementation(async () => {
+    initial.applyEvent({ type: "project.updated", projectId: PRJ, project: alt });
+    return { project: alt };
+  });
+
+  await initial.switchBranch("Alt");
+  expect(branches).toHaveBeenCalledTimes(1);
+  release.shift()!({ branches: [{ name: "Alt", head: "h2" }] });
+  await vi.waitFor(() => expect(store().branches).toEqual([{ name: "Alt", head: "h2" }]));
+
+  // Sequential call with the same state still fetches again.
+  const second = initial.loadBranches();
+  expect(branches).toHaveBeenCalledTimes(2);
+  release.shift()!({ branches: [{ name: "Alt", head: "h2" }] });
+  await second;
+
+  // Concurrent calls after mix state changes coalesce into one trailing read without flashing the older list.
+  const first = initial.loadBranches();
+  useProjectStore.setState({ current: { ...store(), project: { ...alt, branch: "Beta" } } });
+  const beta = initial.loadBranches();
+  useProjectStore.setState({ current: { ...store(), project: { ...alt, branch: "Gamma" } } });
+  const gamma = initial.loadBranches();
+  expect(branches).toHaveBeenCalledTimes(3);
+  release.shift()!({ branches: [{ name: "StaleAlt", head: "h2" }] });
+  await first;
+  expect(store().branches).toEqual([{ name: "Alt", head: "h2" }]);
+  await vi.waitFor(() => expect(branches).toHaveBeenCalledTimes(4));
+  release.shift()!({ branches: [{ name: "Gamma", head: "h2" }] });
+  await Promise.all([beta, gamma]);
+  expect(store().branches).toEqual([{ name: "Gamma", head: "h2" }]);
+});
+
+it("drops stale branch reads after branches.updated, a project switch, or a client switch", async () => {
+  const { project } = open();
+  let finish!: (res: { branches: Array<{ name: string; head: string | null }> }) => void;
+  const read = vi.spyOn(api, "branches").mockImplementation(() => new Promise(resolve => { finish = resolve; }));
+
+  // branches.updated supersedes both the in-flight read and any queued trailing retry.
+  const pending = initial.loadBranches();
+  useProjectStore.setState({ current: { ...store(), project: { ...project, branch: "Other" } } });
+  const queued = initial.loadBranches();
+  const fresh = [{ name: "Other", head: "h_fresh" }];
+  initial.applyEvent({ type: "branches.updated", projectId: PRJ, branches: fresh });
+  finish({ branches: [{ name: "main", head: "h_stale" }] });
+  await Promise.all([pending, queued]);
+  expect(store().branches).toEqual(fresh);
+  expect(read).toHaveBeenCalledTimes(1);
+
+  // Switching to another project (even back to the first) discards the earlier read.
+  const saved = store();
+  const beforeSwitch = initial.loadBranches();
+  useProjectStore.setState({ current: { ...saved, id: "prj_other", branches: [] } });
+  useProjectStore.setState({ current: saved });
+  finish({ branches: [{ name: "stale", head: "h_old" }] });
+  await beforeSwitch;
+  expect(store().branches).toEqual(fresh);
+
+  // Switching the active API client discards the earlier read.
+  const beforeClient = initial.loadBranches();
+  vi.spyOn(client, "api", "get").mockReturnValue(Object.create(api) as typeof api);
+  finish({ branches: [{ name: "wrong-host", head: "h_old" }] });
+  await beforeClient;
+  expect(store().branches).toEqual(fresh);
+});
