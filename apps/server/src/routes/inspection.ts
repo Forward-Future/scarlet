@@ -3,7 +3,7 @@ import { mkdir, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { Hono } from "hono";
-import { audition, auditionEdit, auditionRange, soundPicture, contactSheet, cropPicture, renderTimelineFrame, renderTimelineFrameFFmpeg, renderTimelineFramesFFmpeg, timelineEdgeStrips, fileInDirectoryAsync, hasLoudnessEffects, heardAudio, heardAudioKey, LOG_CONVERSION_REVISION, logConversionOf, mediaFilePath, pictureActivity, PREVIEW_COPY_ACTIVITY_THRESHOLD, removeTemporary, resolveLoudness, resolveMediaFileAsync, reviewWindow, screenFrameSize, segmentKey, snapRange, watchClip, WatchClipTooLargeError, type WatchClipOptions, type HeardAudio, type PictureActivity, type EdgeSide } from "@scarlet/render";
+import { audition, auditionEdit, auditionRange, soundPicture, consecutiveFrameRuns, contactSheet, cropPicture, renderConsecutiveFramesFFmpeg, renderTimelineFrame, renderTimelineFrameFFmpeg, renderTimelineFramesFFmpeg, timelineEdgeStrips, fileInDirectoryAsync, hasLoudnessEffects, heardAudio, heardAudioKey, LOG_CONVERSION_REVISION, logConversionOf, mediaFilePath, pictureActivity, PREVIEW_COPY_ACTIVITY_THRESHOLD, removeTemporary, resolveLoudness, resolveMediaFileAsync, reviewWindow, screenFrameSize, segmentKey, snapRange, watchClip, WatchClipTooLargeError, type WatchClipOptions, type HeardAudio, type PictureActivity, type EdgeSide } from "@scarlet/render";
 import { AcousticWordsRequest, EditAudioRequest, InspectionReviewRequest, PictureActivityRequest, SheetRequest, PictureInspectionRequest, TimelineEdgesRequest, TimelineTextRequest, SourceAudioRequest, WatchClipRequest, SoundPictureRequest, DialogueRangeRequest, DialogueScanRequest, DialogueWindowRequest, SCENE_SHEET_SECONDS, type CutEvent, type EditAudioResult, type WatchClipResult, type InspectionResult, type InspectionWindow, type PictureActivityWindow, type TimelineEdgesResult, type TimelineTextLine, type TimelineTextResult } from "@scarlet/shared";
 import { applyOps, clipEnd, diffTimelines, timelineDuration, TimelineOp, type MediaAsset, type Project, type Timeline, type TimeRange } from "@scarlet/timeline";
 import { pictureAlone } from "@scarlet/mcp";
@@ -244,17 +244,35 @@ export function inspectionRoutes(ctx: Ctx) {
   // Color comparisons revisit the same original frames across references, crops and candidate
   // looks. Coalesce pending reads too. The picture lane alone owns the per-machine concurrency limit.
   const colorFrames = new AnalysisCache<Buffer>(png => png.length, 24 * 1024 * 1024, Infinity);
+  const drawing = (project: Project) => ({ lutRoots: ctx.paths.lutRoots, fontDirs: [ctx.paths.styleGuidesLibrary, ctx.paths.attachments(project.id)], chromePath: ctx.options.env?.SCARLET_CHROME || undefined });
   /** One frame of an edit as a JPEG up to `across` pixels on its longer side: from the recordings' preview copies, else their originals. */
   const editFrame = (project: Project, timeline: Timeline, range: TimeRange, across: number, signal: AbortSignal, finish = async (whole: Buffer, _: AbortSignal) => whole) =>
     ctx.track(pictureLane(ctx).run(async signal => {
       const root = ctx.paths.media(project.id);
-      const inputs = { lutRoots: ctx.paths.lutRoots, fontDirs: [ctx.paths.styleGuidesLibrary, ctx.paths.attachments(project.id)], chromePath: ctx.options.env?.SCARLET_CHROME || undefined };
+      const inputs = drawing(project);
       const nativeFrames = drawsWithScarlet(ctx.settings().render) && "check";
       const whole = await renderTimelineFrame(project, timeline, range, root, signal, across, { ...inputs, nativeFrames, pictureSource: previewPictures(root, { signal }) })
         .catch(error => { signal.throwIfAborted(); ctx.log(`[inspection] drawing ${range.start.toFixed(2)} s from the originals: ${(error as Error).message}`);
           return renderTimelineFrame(project, timeline, range, root, signal, across, inputs); });
       return finish(whole, signal);
     }, { signal, composite: project.settings }), project.id);
+  /**
+   * The asked frames that lie in a row in one recording, drawn from one read of it: the pictures `editFrame` gives, byte
+   * for byte. A page of 12 in a 4K original decoded the seconds from its last key picture 12 times over (2026-12-25).
+   * Each run takes one turn, behind the editor's own frames. What it leaves out or fails to draw is drawn by itself, as
+   * is every frame when Scarlet's own engine draws.
+   */
+  const framesInRows = (project: Project, timeline: Timeline, ranges: TimeRange[], across: number, signal: AbortSignal) => {
+    const drawn = new Map<number, Promise<Buffer | undefined>>();
+    if (drawsWithScarlet(ctx.settings().render)) return drawn;
+    for (const [first, last] of consecutiveFrameRuns(project, timeline, ranges)) {
+      const root = ctx.paths.media(project.id);
+      const run = ctx.track(pictureLane(ctx).run(signal => renderConsecutiveFramesFFmpeg(project, timeline, ranges.slice(first, last + 1), root, signal, across,
+        { ...drawing(project), pictureSource: previewPictures(root, { signal }) }), { signal, composite: project.settings }), project.id);
+      for (let i = first; i <= last; i++) drawn.set(i, run.then(pictures => pictures[i - first]));
+    }
+    return drawn;
+  };
   const frameAt = (timeline: Timeline, fps: number, time: number): TimeRange => {
     const frame = Math.min(Math.max(0, Math.ceil(timelineDuration(timeline) * fps - 1e-6) - 1), Math.floor(time * fps + 1e-6));
     return { start: frame / fps, end: (frame + 1) / fps };
@@ -296,8 +314,10 @@ export function inspectionRoutes(ctx: Ctx) {
     const identity = reusable ? await ctx.renders.withSources(project.id, savedVersion,
       () => ctx.renders.inspectionKey(project, savedVersion)) : undefined;
     const last = Math.max(0, Math.ceil(duration * fps - 1e-6) - 1);
-    const pictures = await Promise.all(body.times.map(async asked => {
-      const wanted = Math.floor(asked * fps + 1e-6), range = frameAt(timeline, fps, asked);
+    const ranges = body.times.map(time => frameAt(timeline, fps, time));
+    const inRows = body.colorSamples || area ? undefined : framesInRows(project, timeline, ranges, drawn, signal);
+    const pictures = await Promise.all(body.times.map(async (asked, i) => {
+      const wanted = Math.floor(asked * fps + 1e-6), range = ranges[i]!;
       if (body.colorSamples) {
         const lutRoots = ctx.paths.lutRoots;
         const items = looks.map(cut => ({ timeline: cut, key: identity && JSON.stringify([identity, Math.round(range.start * fps), drawn,
@@ -310,7 +330,7 @@ export function inspectionRoutes(ctx: Ctx) {
         const [png, ...variants] = images.map(buffer => buffer.toString("base64"));
         return { time: range.start, png, ...(variants.length && { variants }) };
       }
-      const picture = await editFrame(project, timeline, range, drawn, signal, area && ((whole, stop) => cropPicture(whole, area, body.width, stop)));
+      const picture = await inRows?.get(i) ?? await editFrame(project, timeline, range, drawn, signal, area && ((whole, stop) => cropPicture(whole, area, body.width, stop)));
       return { time: asked, ...(wanted > last && { ends: duration }), jpeg: picture.toString("base64") };
     }));
     return c.json({ pictures });

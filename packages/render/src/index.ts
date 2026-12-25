@@ -10,6 +10,7 @@ export * from "./lutFile.js";
 export * from "./lookLut.js";
 export { cameraColor, cameraXmlColor } from "./cameraMeta.js";
 export * from "./waveform.js";
+export { consecutiveFrameRuns, renderConsecutiveFramesFFmpeg } from "./consecutiveFrames.js";
 export * from "./frame.js";
 export { nativeFrameBinary, renderNativeFrames, closeNativeFrames, releaseIdleFrames, UnsupportedPicture } from "./nativeFrames.js";
 export { nativePictureKey } from "./nativeMovie.js";
