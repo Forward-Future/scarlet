@@ -197,3 +197,181 @@ jobs:
           path: ${{ runner.temp }}/linux-installer/*.deb
           if-no-files-found: error
           overwrite: true
+
+  fedora:
+    name: Fedora x86_64 RPM package and native playback
+    runs-on: ubuntu-24.04
+    container:
+      image: fedora:44
+    timeout-minutes: 90
+    env:
+      TARGET: x86_64-unknown-linux-gnu
+      RELEASE_VERSION: ${{ inputs.version }}
+      SCARLET_RELEASE_CHANNEL: stable
+      CARGO_INCREMENTAL: 0
+      CARGO_PROFILE_TEST_DEBUG: 0
+    steps:
+      - name: Install Fedora native build, multimedia and headless test tools
+        run: |
+          set -euo pipefail
+          dnf install -y --setopt=install_weak_deps=False \
+            https://mirrors.rpmfusion.org/free/fedora/rpmfusion-free-release-44.noarch.rpm \
+            https://mirrors.rpmfusion.org/nonfree/fedora/rpmfusion-nonfree-release-44.noarch.rpm
+          dnf install -y --setopt=install_weak_deps=False \
+            git gcc gcc-c++ make cmake pkg-config curl tar xz file patchelf rpm-build golang \
+            webkit2gtk4.1-devel gtk3-devel libappindicator-gtk3-devel librsvg2-devel openssl-devel libxdo-devel \
+            vulkan-headers vulkan-loader-devel spirv-headers-devel glslc \
+            ffmpeg gstreamer1-plugins-base gstreamer1-plugins-good gstreamer1-plugins-bad-free gstreamer1-libav \
+            bubblewrap socat polkit xdg-utils liberation-sans-fonts dejavu-sans-fonts \
+            xorg-x11-server-Xvfb xorg-x11-xauth dbus-x11 espeak-ng \
+            nss nspr mesa-libgbm alsa-lib at-spi2-atk at-spi2-core atk dbus-libs expat systemd-libs \
+            libX11 libxcb libXcomposite libXdamage libXext libXfixes libxkbcommon libXrandr
+          # Use an upstream Node.js 24 binary for Node SEA stability (Fedora's system Node is dynamically linked).
+          node_ver=24.14.0
+          curl -fsSL "https://nodejs.org/dist/v${node_ver}/node-v${node_ver}-linux-x64.tar.xz" | tar -xJ -C /usr/local --strip-components=1
+          npm install -g pnpm@12.16.1
+          curl -fsSL https://sh.rustup.rs | sh -s -- -y --default-toolchain stable --component rust-docs
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Trust the container checkout for git
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+
+      - name: Stamp the shared release version before building
+        run: |
+          node apps/desktop/scripts/release-version.mjs check
+          version=${RELEASE_VERSION:-$(node apps/desktop/scripts/release-version.mjs for-commit)}
+          node apps/desktop/scripts/release-version.mjs set "$version" --tag "v$version"
+
+      - name: Restore whisper-cli built by this recipe
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            apps/desktop/src-tauri/binaries/whisper-cli-${{ env.TARGET }}*
+            apps/desktop/src-tauri/binaries/whisper-cpu
+            apps/desktop/src-tauri/binaries/whisper-vulkan
+          key: whisper-cli-${{ env.TARGET }}-fedora-44-${{ hashFiles('apps/desktop/scripts/build-whisper.mjs', 'apps/desktop/scripts/whisper-serve.h') }}
+
+      - name: Restore pinned headless browser
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            apps/desktop/src-tauri/binaries/chrome-headless-shell
+            apps/desktop/src-tauri/binaries/.pinned-chrome.json
+          key: pinned-chrome-${{ env.TARGET }}-${{ hashFiles('apps/desktop/scripts/fetch-chrome.mjs') }}
+
+      - name: Build packages
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm -r build
+
+      - name: Build the engine sidecar (Node SEA)
+        env:
+          SCARLET_YOUTUBE_CLIENT_SECRET: ${{ secrets.SCARLET_YOUTUBE_CLIENT_SECRET }}
+        run: pnpm --filter @scarlet/server build:sea -- --out "$PWD/apps/desktop/src-tauri/binaries/scarlet-engine-$TARGET"
+
+      - name: Build bundled whisper.cpp runtime
+        run: node apps/desktop/scripts/build-whisper.mjs
+
+      - name: Build the linking helper
+        run: node apps/desktop/scripts/build-net.mjs --target "$TARGET"
+
+      - name: Stage the ElevenLabs sign-in helper
+        run: node apps/desktop/scripts/stage-elevenlabs-cli.mjs --target "$TARGET"
+
+      - name: Test the native shell
+        working-directory: apps/desktop/src-tauri
+        run: cargo test --locked --target "$TARGET"
+
+      - name: Select the public app's update feed
+        run: node .github/scripts/prepare-desktop-build.mjs
+
+      - name: Build the Fedora RPM package
+        run: pnpm --filter @scarlet/desktop exec tauri build --target "$TARGET" --bundles rpm
+
+      - name: Install and check the RPM payload
+        id: package
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          rpms=(apps/desktop/src-tauri/target/"$TARGET"/release/bundle/rpm/*.rpm)
+          [[ ${#rpms[@]} -eq 1 ]]
+          version=$(node -p 'require("./apps/desktop/src-tauri/tauri.conf.json").version')
+          [[ $(rpm -qp --qf '%{VERSION}' "${rpms[0]}") == "$version" ]]
+          [[ $(rpm -qp --qf '%{ARCH}' "${rpms[0]}") == x86_64 ]]
+          rpm -qp --requires "${rpms[0]}" | grep -Fxq 'ffmpeg'
+          dnf install -y "${rpms[0]}"
+          package=$(rpm -qp --qf '%{NAME}' "${rpms[0]}")
+          payload=$(rpm -ql "$package")
+          engine=$(grep -E '/scarlet-engine$' <<< "$payload")
+          resources=$(dirname "$engine")
+          [[ "$resources" == /usr/lib/* ]]
+          for executable in "$engine" "$resources/whisper-cli" "$resources/whisper-cpu/whisper-cli" "$resources/whisper-vulkan/whisper-cli" "$resources/scarlet-net" \
+              "$resources/scarlet-elevenlabs" "$resources/chrome-headless-shell/chrome-headless-shell" /usr/bin/scarlet-desktop; do
+            test -s "$executable" && test -x "$executable"
+          done
+          "$resources/scarlet-elevenlabs" onboard init --help
+          if grep -Eq '/(ffmpeg|ffprobe)$' <<< "$payload"; then exit 1; fi
+          echo "engine_dir=$resources" >> "$GITHUB_OUTPUT"
+          mkdir -p "$RUNNER_TEMP/linux-installer"
+          cp "${rpms[0]}" "$RUNNER_TEMP/linux-installer/Scarlet-$version-Fedora-x86_64.rpm"
+          echo "rpm=$RUNNER_TEMP/linux-installer/Scarlet-$version-Fedora-x86_64.rpm" >> "$GITHUB_OUTPUT"
+
+      - name: Smoke test the installed engine and inference runtimes
+        env:
+          ENGINE_DIR: ${{ steps.package.outputs.engine_dir }}
+        run: node apps/desktop/scripts/smoke-engine.mjs "$ENGINE_DIR" /usr/bin
+
+      - name: Update an older RPM package the way Scarlet does
+        env:
+          RPM: ${{ steps.package.outputs.rpm }}
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/update-test"
+          mkdir -p "$work"/{BUILD,RPMS,SOURCES,SPECS,SRPMS}
+          package=$(rpm -qp --qf '%{NAME}' "$RPM")
+          version=$(rpm -qp --qf '%{VERSION}' "$RPM")
+          cat > "$work/SPECS/old.spec" <<EOF
+          Name: $package
+          Version: 0.0.1
+          Release: 1
+          Summary: Older Scarlet placeholder for upgrade testing
+          License: Proprietary
+          BuildArch: x86_64
+          %description
+          Older placeholder package for upgrade testing.
+          %install
+          mkdir -p %{buildroot}/usr/bin
+          printf '#!/bin/sh\nexit 0\n' > %{buildroot}/usr/bin/scarlet-desktop
+          chmod 0755 %{buildroot}/usr/bin/scarlet-desktop
+          %files
+          /usr/bin/scarlet-desktop
+          EOF
+          rpmbuild --define "_topdir $work" -bb "$work/SPECS/old.spec"
+          old_rpm=("$work/RPMS/x86_64/${package}-0.0.1-1.x86_64.rpm")
+          [[ -s "${old_rpm[0]}" ]]
+          dnf remove -y "$package" socat
+          dnf install -y "${old_rpm[0]}"
+          [[ $(rpm -q --qf '%{VERSION}' "$package") == "0.0.1" ]]
+          if rpm -q socat > /dev/null 2>&1; then exit 1; fi
+          script=$(cat apps/desktop/src-tauri/linux/install-update.sh)
+          sha256=$(sha256sum "$RPM" | cut -d ' ' -f 1)
+          if /bin/sh -c "$script" scarlet-update "$sha256" rpm < "${old_rpm[0]}"; then exit 1; fi
+          [[ $(rpm -q --qf '%{VERSION}' "$package") == "0.0.1" ]]
+          /bin/sh -c "$script" scarlet-update "$sha256" rpm < "$RPM"
+          [[ $(rpm -q --qf '%{VERSION}' "$package") == "$version" ]]
+          rpm -q socat > /dev/null
+          test -x /usr/bin/scarlet-desktop
+
+      - name: Upload the verified Fedora candidate
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: scarlet-desktop-x86_64-unknown-linux-gnu-fedora
+          path: ${{ runner.temp }}/linux-installer/*.rpm
+          if-no-files-found: error
+          overwrite: true

@@ -61,7 +61,7 @@ A push racing a dispatch cannot silently change its revision.
 
 Publication holds the locks through verification. The Studio matches the exact Desktop run,
 resolves the public tag, confirms the released commit is still on main, checks the feed,
-all seven package digests and five updater signatures, and verifies the revision in both
+all eight package digests and six updater signatures, and verifies the revision in both
 Mac bundles. Newer main commits never delay an earlier release confirmation. The watchdog
 retries a failed build once, then alerts on persistent failures. A newer fix can still land
 and ship. A failed verification never marks a request released.

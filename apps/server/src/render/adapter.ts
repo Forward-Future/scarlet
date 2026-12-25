@@ -83,7 +83,7 @@ export interface RenderOptions {
   chromePath?: string;
   /** Caption renderer mode: "auto" (Chrome with drawtext fallback), "chrome", or "drawtext". */
   captionRenderer?: "auto" | "chrome" | "drawtext";
-  hwaccel?: "none" | "auto" | "nvenc" | "qsv" | "videotoolbox";
+  hwaccel?: "none" | "auto" | "nvenc" | "qsv" | "vaapi" | "videotoolbox";
   /** What draws the picture. FFmpeg when left out. */
   engine?: RenderEngine;
   onProgress?: (p: number) => void;

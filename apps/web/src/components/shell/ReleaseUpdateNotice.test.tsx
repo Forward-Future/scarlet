@@ -12,6 +12,7 @@ function release(version: string, channel: ReleaseChannel = "stable") {
   const suffix = { stable: "", "early-access": "-early-access.1" }[channel];
   const prefix = channel === "early-access" ? "Scarlet-Early-Access-" : "Scarlet-";
   const files = ["macOS-Apple-Silicon.dmg", "macOS-Intel.dmg", "Windows-x64-Setup.exe", "Windows-x64.msi"];
+  if (channel === "stable") files.push("Ubuntu-24.04-amd64.deb", "Fedora-x86_64.rpm");
   return { tag_name: "v" + version + suffix, draft: false, prerelease: !!suffix,
     assets: files.map(file => ({ name: prefix + version + "-" + file, state: "uploaded", size: 1024 })) };
 }
