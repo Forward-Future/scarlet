@@ -16,6 +16,13 @@ import { UsageRepo } from "./usage.js";
 const StoredTranscript = Transcript.extend({ projectId: z.string() });
 type StoredTranscript = z.infer<typeof StoredTranscript>;
 
+/**
+ * An empty detail reads as one that was never set. Scarlet leaves those out, but a library another program has written
+ * to can hold them, and one such skill kept the editor from opening any of theirs (2026-12-25).
+ */
+const StoredSkill = z.preprocess(
+  doc => doc && typeof doc === "object" ? Object.fromEntries(Object.entries(doc).filter(([, value]) => value !== null)) : doc, Skill);
+
 const StoredTaskEvent = TaskEvent.extend({ id: z.string(), taskId: z.string(), at: z.string() });
 type StoredTaskEvent = z.infer<typeof StoredTaskEvent>;
 
@@ -202,7 +209,7 @@ export function createRepos(db: Db, defaultProvider: DefaultProvider = "none", p
     taskEvents: new TaskEventsRepo(db),
     usage: new UsageRepo(db, prices),
     hosts: new HostsRepo(db),
-    skills: new JsonStore<Skill>(db, "skills", Skill, (s) => ({
+    skills: new JsonStore<Skill>(db, "skills", StoredSkill, (s) => ({
       name: s.name,
       scope: s.scope,
       owner_id: s.ownerId,
