@@ -3424,14 +3424,21 @@ it("clears a late model refusal after the project switches without hiding a diff
   expect(container.querySelector('[role="alert"]')?.textContent).toContain("Connection lost.");
 });
 
-it("offers an optional Double-check switch on whole-video edits, shows the trade-off note when on, and resets on send or retarget", async () => {
+it("offers an optional Double-check switch for whole-video, timestamped, and revision edits, keeping it while aiming and hiding it for notes, questions, and rewording", async () => {
   const create = vi.mocked(useProjectStore.getState().createTask);
+  const createNote = vi.mocked(useProjectStore.getState().createNote);
+  const revise = vi.mocked(useProjectStore.getState().revise);
   create.mockClear();
+  createNote.mockClear();
+  revise.mockClear();
   await show({ modelPicker: false });
   const toggle = () => container.querySelector<HTMLButtonElement>('button[data-log-control="toggle-double-check"]');
+  const sep = () => container.querySelector(".composer-double-check-sep");
   const note = () => container.querySelector(".composer-double-check-note");
   expect(toggle()).not.toBeNull();
+  expect(sep()).not.toBeNull();
   expect(toggle()!.getAttribute("aria-checked")).toBe("false");
+  expect(toggle()!.title).toContain("Double-check the video when done");
   expect(toggle()!.title).toContain("takes more time and tokens");
   expect(note()).toBeNull();
 
@@ -3446,12 +3453,50 @@ it("offers an optional Double-check switch on whole-video edits, shows the trade
   expect(toggle()!.getAttribute("aria-checked")).toBe("false");
   expect(note()).toBeNull();
 
-  // Turning it on then aiming at a moment hides and clears it.
+  // Turning it on then aiming at a timestamp keeps it visible and enabled, and sends doubleCheck via createNote.
   await act(async () => toggle()!.click());
-  expect(toggle()!.getAttribute("aria-checked")).toBe("true");
   await act(async () => useUiStore.getState().setAgentContext({ time: 4, clipIds: [], version: project.head! }));
-  expect(toggle()).toBeNull();
-  expect(note()).toBeNull();
-  await act(async () => useUiStore.getState().setAgentContext("whole"));
+  expect(toggle()).not.toBeNull();
+  expect(toggle()!.getAttribute("aria-checked")).toBe("true");
+  expect(toggle()!.title).toContain("Double-check this edit when done");
+  await type("Zoom in here");
+  await submit();
+  expect(createNote).toHaveBeenCalledWith(PRJ, expect.objectContaining({ time: 4, text: "Zoom in here", doubleCheck: true }));
   expect(toggle()!.getAttribute("aria-checked")).toBe("false");
+
+  // Revising a staged change shows Double-check without a leading separator and sends doubleCheck via revise.
+  const threads = buildThreads(current);
+  const ready = threads.find(t => t.needs === "decision")!;
+  await show({ modelPicker: false, thread: ready });
+  expect(toggle()).not.toBeNull();
+  expect(sep()).toBeNull();
+  await act(async () => toggle()!.click());
+  await type("Keep the pause");
+  await submit();
+  expect(revise).toHaveBeenCalledWith(ready.latest!.id, expect.objectContaining({ text: "Keep the pause", doubleCheck: true }));
+  expect(toggle()!.getAttribute("aria-checked")).toBe("false");
+
+  // Revising an applied edit sends doubleCheck via createTask with the edit target, and resets when switching to another edit.
+  const approvedThread = threads.find(t => t.changes.some(c => c.state === "approved"))!;
+  const approvedChange = approvedThread.changes.find(c => c.state === "approved")!;
+  await show({ modelPicker: false, thread: approvedThread, selectedEdit: { changeId: approvedChange.id, editIndex: 0, time: 2, clipIds: [], version: approvedChange.toVersion } });
+  await act(async () => toggle()!.click());
+  await show({ modelPicker: false, thread: approvedThread, selectedEdit: { changeId: approvedChange.id, editIndex: 1, time: 8, clipIds: [], version: approvedChange.toVersion } });
+  expect(toggle()!.getAttribute("aria-checked")).toBe("false");
+  await act(async () => toggle()!.click());
+  create.mockClear();
+  await type("Make this subtler");
+  await submit();
+  expect(create).toHaveBeenCalledWith(PRJ, expect.objectContaining({
+    context: expect.objectContaining({ changeId: approvedChange.id, editIndex: 1, doubleCheck: true }),
+  }));
+
+  // Hidden when saving a raw-file note, answering Scarlet's question, or rewording a queued request.
+  await show({ modelPicker: false, notes: { mediaId: project.media[0]!.id, name: project.media[0]!.name, onEditInstead: vi.fn() } });
+  expect(toggle()).toBeNull();
+  const asking = threads.find(t => t.question)!;
+  await show({ modelPicker: false, thread: asking });
+  expect(toggle()).toBeNull();
+  await show({ modelPicker: false, rewording: { id: "tsk_q", text: "Old words", onChange: vi.fn(), onSave: vi.fn(), onCancel: vi.fn() } });
+  expect(toggle()).toBeNull();
 });

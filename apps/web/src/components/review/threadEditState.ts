@@ -148,7 +148,7 @@ function usePressedAddsOf(thread: Thread | undefined) {
 
 /** The requests about one edit each that are queued or running, `only` the ones it picks. */
 function editRequestsOnTheirWay(thread: Thread | undefined, only?: (task: Thread["tasks"][number]) => boolean) {
-  return (thread?.tasks ?? []).flatMap(t => isActiveTask(t.state) && (!only || only(t)) && t.context.changeId && t.context.editIndex !== undefined
+  return (thread?.tasks ?? []).flatMap(t => isActiveTask(t.state) && !t.context.finalReview && (!only || only(t)) && t.context.changeId && t.context.editIndex !== undefined
     ? [{ id: t.id, changeId: t.context.changeId, spot: t.context.editIndex, state: t.state }] : []);
 }
 

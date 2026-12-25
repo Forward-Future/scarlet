@@ -62,6 +62,8 @@ const WARM_SESSION_MAX_CONTEXT = 120_000;
 export const SESSION_HOST_HOLD_MS = 15_000;
 const DOUBLE_CHECK_INSTRUCTION =
   "Run a thorough final check on the current video. Watch and listen where needed, and check pacing, cuts, audio, captions, framing, graphics, and any spoken directions or notes against what was asked and the project’s skills and style guides. Fix clear mistakes, flag anything that needs the editor’s call, and leave what already works alone.";
+const SCOPED_DOUBLE_CHECK_INSTRUCTION =
+  "Double-check the edit just made against what was asked and the project’s skills and style guides. Watch and listen to the affected passage where needed, verify pacing, cuts, audio, captions, framing, graphics, and surrounding joins, fix clear mistakes, flag anything that needs the editor’s call, and leave unrelated parts of the video alone.";
 
 /** Expiry timestamp holding a re-queued task for the host that owns its CLI session, or undefined when none is recorded. */
 export function holdForSessionHost(task: Pick<Task, "session" | "sessionHostId">): string | undefined {
@@ -762,16 +764,16 @@ export function completeTask(ctx: Ctx, task: Task, body: CompleteTaskRequest, de
 }
 
 /**
- * When the editor enabled Double-check on a new whole-video edit, queue one final check pass right after it finishes
- * and saves at least one edit. Skips unchanged, stopped, failed, or transcript-deferred runs.
+ * When the editor enabled Double-check on an edit, queue one final check pass right after it finishes and saves at
+ * least one change. Keeps the check scoped for timestamped edits and revisions, and skips unchanged, stopped, failed,
+ * or transcript-deferred runs.
  */
 function queueRequestedDoubleCheck(ctx: Ctx, saved: Task, changeIds: readonly string[]): void {
   if (saved.state !== "done" || !isProjectEditTask(saved) || saved.createdBy.type !== "human") return;
   if (saved.context.doubleCheck !== true || saved.context.finalReview || saved.needsTranscripts?.length) return;
-  if (saved.context.time !== undefined || saved.context.changeId || saved.context.mediaId) return;
   const attempts = runAttemptIds(saved.projectId, runRoot(saved));
   const savedAny = changeIds.length > 0 || !!ctx.db.prepare(
-    `SELECT 1 FROM changes WHERE project_id = ? AND state = 'approved'
+    `SELECT 1 FROM changes WHERE project_id = ? AND state IN ('approved', 'ready')
        AND json_extract(json, '$.taskId') IN (${attempts.sql}) LIMIT 1`,
   ).get(saved.projectId, ...attempts.params);
   if (!savedAny) return;
@@ -796,7 +798,10 @@ function queueRequestedDoubleCheck(ctx: Ctx, saved: Task, changeIds: readonly st
   }
   if (saved.context.branchId && saved.context.branchId !== branchId) return;
   if (!head) return;
-  const choice = saved.context.projectChoiceAtDispatch;
+  const c = saved.context;
+  const scoped = c.time !== undefined || c.changeId !== undefined || c.mediaId !== undefined || c.markedRange !== undefined;
+  const version = c.time !== undefined && !c.mediaId && c.version && c.version !== "head" ? c.version : head;
+  const choice = c.projectChoiceAtDispatch;
   createTask(ctx, {
     projectId: saved.projectId,
     kind: "edit",
@@ -805,17 +810,27 @@ function queueRequestedDoubleCheck(ctx: Ctx, saved: Task, changeIds: readonly st
     effort: choice?.agent ? choice.effort : saved.effort,
     fast: choice?.agent ? choice.fast : saved.fast,
     serviceTier: choice?.agent ? choice.serviceTier : saved.serviceTier,
-    instruction: DOUBLE_CHECK_INSTRUCTION,
+    instruction: scoped ? SCOPED_DOUBLE_CHECK_INSTRUCTION : DOUBLE_CHECK_INSTRUCTION,
     context: {
       finalReview: true,
       message: "Final check",
       checksTaskId: saved.id,
       branch,
       branchId,
-      version: head,
-      threadId: saved.context.threadId ?? runRoot(saved),
-      ...(saved.context.skillIds?.length && { skillIds: saved.context.skillIds }),
-      ...(saved.context.styleGuideIds?.length && { styleGuideIds: saved.context.styleGuideIds }),
+      version,
+      threadId: c.threadId ?? runRoot(saved),
+      ...(c.mediaId !== undefined && { mediaId: c.mediaId }),
+      ...(c.time !== undefined && { time: c.time }),
+      ...(c.end !== undefined && { end: c.end }),
+      ...(c.clipIds?.length && { clipIds: c.clipIds }),
+      ...(c.markedRange && { markedRange: c.markedRange }),
+      ...(c.messageTime && { messageTime: c.messageTime }),
+      ...(c.changeId !== undefined && { changeId: c.changeId }),
+      ...(c.editIndex !== undefined && { editIndex: c.editIndex }),
+      ...(c.cutIndex !== undefined && { cutIndex: c.cutIndex }),
+      ...(c.momentEdits?.length && { momentEdits: c.momentEdits }),
+      ...(c.skillIds?.length && { skillIds: c.skillIds }),
+      ...(c.styleGuideIds?.length && { styleGuideIds: c.styleGuideIds }),
     },
     createdBy: saved.createdBy,
     wordsRead: true,

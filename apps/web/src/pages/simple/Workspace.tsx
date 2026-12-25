@@ -604,7 +604,7 @@ export function Workspace() {
   // For each such cut, the request on it: the one Scarlet has started, else the first one waiting.
   const cutRuns = new Map<number, Task>();
   if (pass) for (const t of tasks) {
-    if (!runIsActive(t) || (!t.cutConflict && (t.id === pass.taskId || t.id === passTask?.id))) continue;
+    if (!runIsActive(t) || t.context.finalReview || (!t.cutConflict && (t.id === pass.taskId || t.id === passTask?.id))) continue;
     const index = passIndex(t);
     if (index === undefined) continue;
     const had = cutRuns.get(index);
@@ -1442,7 +1442,7 @@ export function Workspace() {
       setSourceChoice({ id: "", play: false });
       setPanel(null);
     },
-    atOnce: tasks.filter(t => isWorking(t.state) && t.kind !== "transcribe" && !isAsideTask(t)
+    atOnce: tasks.filter(t => isWorking(t.state) && t.kind !== "transcribe" && !isAsideTask(t) && !t.context.finalReview
       && !!t.context.changeId && (t.context.cutIndex !== undefined || t.context.editIndex !== undefined)).length,
     pass: openPassState,
     showing,
@@ -3435,7 +3435,7 @@ export function Workspace() {
       ...(t.context.mediaIds?.length && { mediaIds: t.context.mediaIds }),
       // An Add or a Reject edit came from a press on the card: "Add it" and "Reject edit" are no words of the editor's
       // to change or to hand back to the message box.
-      fixed: t.createdBy.type !== "human" || isAddRequest(t) || isRejectRequest(t) };
+      fixed: t.createdBy.type !== "human" || isAddRequest(t) || isRejectRequest(t) || !!t.context.finalReview };
   }), [queued, tasks, changes, threadEdits, threadTimeline.rejected, threads, pass, passThread, allCalls, passEditNo, callNo, footage, focusThread?.id, rail, railVersion, media, listening, reviewingEdit]); // eslint-disable-line react-hooks/exhaustive-deps
   // Newly submitted localized spot/range requests appear in Working in the Edits column while queued or running,
   // so the editor sees and can highlight or stop them without leaving an older edit selected.
@@ -3457,7 +3457,7 @@ export function Workspace() {
     const turn = new Map(queued.map((task, i) => [task.id, i]));
     const place = (task: Task) => task.state === "queued" ? turn.get(task.id) ?? queued.length : -1;
     return workingRequests.filter(task => !listed.has(task.id)
-      && task.context.editIndex === undefined && task.context.cutIndex === undefined)
+      && (task.context.finalReview === true || (task.context.editIndex === undefined && task.context.cutIndex === undefined)))
       .sort((a, b) => place(a) - place(b));
   }, [workingRequests, pendingSpotTasks, queued]);
   useLayoutEffect(() => {
@@ -3484,7 +3484,8 @@ export function Workspace() {
       const display = range ?? original ?? { start: 0, end: 0 };
       const noTime = original ? undefined : requestPlace(task);
       const busy = isWorking(task.state);
-      const isFinalCheck = task.context.finalReview === true && !original;
+      const isFinalCheck = task.context.finalReview === true;
+      const scopedCheck = isFinalCheck && !!(original || task.context.changeId !== undefined || task.context.mediaId !== undefined);
       const held = busy ? undefined : queue.get(task.id)?.status;
       const status = isFinalCheck
         ? (editingPaused ? undefined : busy ? "Ready to watch now" : held?.word ? `${held.word} · ready to watch now` : "Ready to watch now")
@@ -3493,7 +3494,7 @@ export function Workspace() {
           : editingPaused ? undefined : held?.word ?? (nextQueuedId === task.id ? "Up next" : "Queued");
       const fullText = requestText(task).trim();
       // A time the editor wrote stays in the words of a row that doesn't lead with one.
-      const label = isFinalCheck ? "Double-checking your video"
+      const label = isFinalCheck ? (scopedCheck ? "Double-checking your edit" : "Double-checking your video")
         : noTime && fullText ? `${fullText.charAt(0).toUpperCase()}${fullText.slice(1)}` : pendingSpotLabel(task);
       return {
         key: `spot/${task.id}`,
@@ -3517,7 +3518,7 @@ export function Workspace() {
         busy,
         on: activePendingSpot?.task.id === task.id,
         version: 0,
-        tipMeta: isFinalCheck ? "Checking the saved video — safe to watch or skip"
+        tipMeta: isFinalCheck ? (scopedCheck ? "Checking the saved edit — safe to watch or skip" : "Checking the saved video — safe to watch or skip")
           : noTime?.full ?? (display.end > display.start ? `${preciseRange(display.start, display.end)} · ${lengthLabel(display.end - display.start)}` : clockLabel(display.start)),
         logControl: "open-edit",
         logLabel: isFinalCheck ? "Final check" : "Working edit",

@@ -95,7 +95,7 @@
   border: 1px solid var(--composer-border, #2c2c2e); border-bottom: 0; transition: border-color .14s ease;
   border-radius: 12px 12px 0 0; background: color-mix(in srgb, var(--color-warn) 3%, var(--color-panel)); }
 [data-workspace] .composer-ask + :is(.composer-aim-line, .composer-files) { border-radius: 0; }
-/* Subtle optional double-check switch beside "Whole video" for new whole-video edits. */
+/* Subtle optional double-check switch in the message box for edits, timestamped requests, and revisions. */
 [data-workspace] .composer-double-check-sep {
   flex: none; width: 1px; height: 11px; margin: 0; background: rgb(255 255 255 / 9%);
 }
@@ -131,9 +131,31 @@
   margin-top: 5px; padding: 5px 5px 0 6px; border-top: 1px solid var(--color-seam);
   font-size: 11px; line-height: 1.35; color: var(--color-dim);
 }
-@container (max-width: 365px) {
-  [data-workspace] .composer-double-check-full { display: none; }
-  [data-workspace] .composer-double-check-short { display: inline; }
+@container (min-width: 395px) and (max-width: 440px) {
+  [data-workspace] .composer-actions:has(.composer-picked-target, .composer-aim-line, .composer-timeline-label .composer-aim-time) .composer-double-check-full { display: none; }
+  [data-workspace] .composer-actions:has(.composer-picked-target, .composer-aim-line, .composer-timeline-label .composer-aim-time) .composer-double-check-short { display: inline; }
+}
+/* At narrow widths, keep Double-check on its own row for every edit target so long ranges never wrap the send buttons
+   or shift the typing line and controls when switching between Whole video, a frame, a range, and a revision. */
+@container (max-width: 394px) {
+  [data-workspace] .composer-actions:has(.composer-double-check) {
+    flex-wrap: wrap; row-gap: 0;
+  }
+  [data-workspace] .composer-actions:has(.composer-double-check)::after {
+    content: ""; order: 1; flex-basis: 100%; height: 0;
+  }
+  [data-workspace] .composer-actions:has(.composer-double-check) > :is(.composer-picked-target, .composer-aim-line, .composer-timeline-label) {
+    max-width: calc(100% - 112px);
+  }
+  [data-workspace] .composer-actions:has(.composer-double-check):has(> svg) > :is(.composer-picked-target, .composer-aim-line, .composer-timeline-label) {
+    max-width: calc(100% - 132px);
+  }
+  [data-workspace] .composer-double-check-sep { display: none; }
+  [data-workspace] .composer-double-check {
+    order: 2; margin: 2px 0 0 2px;
+  }
+  [data-workspace] .composer-double-check .composer-double-check-full { display: inline; }
+  [data-workspace] .composer-double-check .composer-double-check-short { display: none; }
 }
 [data-workspace] .request-limit-hint { display: flex; align-items: center; gap: 7px; margin-top: 4px; padding: 6px 5px 2px 0;
   border-top: 1px solid var(--color-seam); font-size: 11.5px; line-height: 1.35; color: var(--color-muted); }
