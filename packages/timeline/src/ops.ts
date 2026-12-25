@@ -9,7 +9,7 @@ import type { CaptionClip, CaptionWord } from "./timelineSchema.js";
 import { captionTextFor, isBlankCaption } from "./captions.js";
 import { newId, sameJson } from "./ids.js";
 import { firstIndexBy } from "./intervals.js";
-import { clipDuration, clipEnd, descendingCuts, findClipLocation, pictureOrder, sourceAt } from "./time.js";
+import { clipEnd, descendingCuts, findClipLocation, pictureOrder, sourceAt } from "./time.js";
 
 /** Two times this close are the same instant: far under a sample, far over floating-point error. */
 const MEET = 1e-9;
@@ -298,7 +298,7 @@ function cutPieces(clip: Clip, op: Removal, splitId = freshClipId): [Clip?, Clip
   const a = clip.timelineIn, b = clipEnd(clip);
   if (b <= start + MEET) return [clip];
   if (a >= end - MEET) return [undefined, clip];
-  const kept = (piece: Clip) => isBlankCaption(piece) || (clipDuration(clip) > SLIVER && clipDuration(piece) <= SLIVER) ? undefined : piece;
+  const kept = (piece: Clip) => isBlankCaption(piece) ? undefined : piece;
   if (a < start - MEET && b > end + MEET) {
     const [left, right] = splitClip(clip, start, splitId(clip, op));
     return [kept(left), kept(trimHead(right, end))];
