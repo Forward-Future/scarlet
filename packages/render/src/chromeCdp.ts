@@ -77,7 +77,7 @@ export function chromeCandidates(platform = process.platform, env: NodeJS.Proces
 
 export class ChromeNotFound extends Error {
   constructor(readonly tried: string[]) {
-    super(`No Chrome, Chromium or Edge was found to draw graphics. Tried SCARLET_CHROME and ${tried.join(", ")}. Install Google Chrome, or set SCARLET_CHROME to a Chrome or chrome-headless-shell executable.`);
+    super(`No Chrome, Chromium or Edge was found to draw graphics. Tried SCARLET_CHROME and ${tried.join(", ")}. Install Google Chrome, or set SCARLET_CHROME to a Chrome or chrome-headless-shell executable. Do not retry graphic rendering in this run until a browser is installed.`);
     this.name = "ChromeNotFound";
   }
 }

@@ -11,7 +11,7 @@ For a finished segment, give each big claim a picture that makes it click. A vie
 
 ## Reading and comparing
 
-I like composed graphics made from my actual screen. For a static reading, use motion graphics to turn a clean frame into a legible card with space around it. Crop away stray cursors, menus and widgets. Keep original words, authors and numbers intact. A quiet highlight on the exact phrase as I read it, while the source holds still, can make a busy page effortless to follow. Follow the passage down the page as I read. Keep the live recording when a reply, pointer or other action matters. Carry the look across the story.
+I like composed graphics made from my actual screen. For a static reading, use motion graphics to turn a clean frame into a legible card with space around it. Crop away stray cursors, menus and widgets. Keep original words, authors and numbers intact. A quiet highlight on the exact phrase as I read it, while the source holds still, can make a busy page effortless to follow. Highlight only text that matches the words spoken (or the exact same fact, such as “50%” for “in half”) — never highlight a loosely related or differently worded line for a vague callback (leave it visible unhighlighted). Skip a standalone reading card for a brief label already visible on a live demo or game, and always show the original source rather than a private prep-note summary. Follow the passage down the page as I read. Keep the live recording when a reply, pointer or other action matters. Carry the look across the story.
 
 Give the evidence room. When I name a price, show that price. When I interpret results, let the chart fill the screen and emphasize the relevant row or point. Keep labels, units and values together. Aim for readable text on a phone, about 27 px high at 1080p. Leave space past both ends of the line even at the closest zoom.
 
@@ -19,7 +19,7 @@ Give the evidence room. When I name a price, show that price. When I interpret r
 
 Let the real demo move. Show the control before the click, the action itself and the result it causes. A close-up can explain the action, a full view can show off the result and my face can carry the verdict. Keep the active pane, canvas or game and its relevant labels and controls in view. Let recorded video fill the frame without its player controls. Skip empty waits. If the time taken matters, show enough progress to tell the truth about it.
 
-Keep unrelated windows, sidebars, calls, project names, tabs and notifications out of sight, even for a frame at a cut, switch or resize. For an error, isolate the useful message from file paths, commands and request IDs. A clean camera shot can carry the line if the screen would disclose something private.
+Keep unrelated windows, sidebars, calls, project names, tabs and notifications out of sight, even for a frame at a cut, switch or resize. Read the recording's saved viewable area with screen_area before framing it, and never widen an existing area without confirming with the editor. For an error, isolate the useful message from file paths, commands and request IDs. A clean camera shot can carry the line if the screen would disclose something private.
 
 ## Sharing the frame
 
