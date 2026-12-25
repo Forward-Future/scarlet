@@ -809,16 +809,19 @@ export const ffmpegFilters = cachedPerBinary((bin) =>
 );
 
 /**
- * Whether this ffmpeg build can draw text. A build that can't be asked counts as able, so whatever stops it from
+ * Whether this ffmpeg build has a filter. A build that can't be asked counts as able, so whatever stops it from
  * running is the error the render reports. So does a list Scarlet couldn't read a filter from, so a change in how a
- * later FFmpeg prints it never blocks captions on a build that has them.
+ * later FFmpeg prints it never blocks a feature on a build that has it.
  */
-export async function hasDrawtext(ffmpegPath?: string): Promise<boolean> {
+export async function hasFilter(name: string, ffmpegPath?: string): Promise<boolean> {
   try {
     const filters = await ffmpegFilters(ffmpegPath);
-    return filters.size === 0 || filters.has("drawtext");
+    return filters.size === 0 || filters.has(name);
   } catch { return true; }
 }
+
+/** Whether this ffmpeg build can draw text. */
+export function hasDrawtext(ffmpegPath?: string): Promise<boolean> { return hasFilter("drawtext", ffmpegPath); }
 
 const readColorAgreement = cachedPerBinary(async bin => {
   const { stdout } = await runCapture(bin, ["-hide_banner", "-h", "filter=format"], { signal: AbortSignal.timeout(ANSWER_MS) });

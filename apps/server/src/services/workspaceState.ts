@@ -284,30 +284,14 @@ function* branchSteps(
     }
 
     // 2. Non-pass ready suggestions / alternatives waiting for approval
-    const readyNonPass = !pass
+    const canShowPending = !pass && !thread.active && !isThreadDone(thread, project.completedThreads);
+    const readyNonPass = canShowPending
       ? thread.changes.filter(c => c.state === "ready" && (c.intent === "suggestion" || c.intent === "alternative") && !c.cutReasons?.length)
       : [];
-    const showReady = readyNonPass.length > 0 && !thread.active && !isThreadDone(thread, project.completedThreads);
-    if (showReady) {
-      for (const change of readyNonPass) {
-        emit({
-          section: "needs_review",
-          itemType: "pending_change",
-          branch: branchInfo.name,
-          threadId: thread.id,
-          threadTitle: thread.title,
-          changeId: change.id,
-          label: change.description,
-          kind: change.intent ?? "suggestion",
-          ...(change.ranges[0] && { range: change.ranges[0], at: change.ranges[0].start }),
-          ...(change.reason && { reason: change.reason }),
-          status: "pending_approval",
-          createdAt: change.createdAt,
-          updatedAt: change.updatedAt,
-        });
-      }
-    } else if (!pass && !thread.active && thread.needs === "decision" && thread.latest?.state === "ready" && !isThreadDone(thread, project.completedThreads)) {
-      const change = thread.latest;
+    const pendingChanges = readyNonPass.length > 0
+      ? readyNonPass
+      : canShowPending && thread.needs === "decision" && thread.latest?.state === "ready" ? [thread.latest] : [];
+    for (const change of pendingChanges) {
       emit({
         section: "needs_review",
         itemType: "pending_change",

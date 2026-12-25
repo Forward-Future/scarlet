@@ -997,8 +997,7 @@ it("uses the latest closing check even when a resumed run cleared every finding"
   expect(watchReviewCheckContext(ctx, checks()[0]!).final!.closingCheckLeft).toEqual([]);
 });
 
-it.each(["balanced", "less"] as const)("preserves a measured quick scene switch on %s", checkIn => {
-  app.ctx.repos.settings.update({ checkIn });
+function setupBrollFlash() {
   const { ctx } = app;
   const { task } = setupEditWithWatch("none");
   const user = localUser(ctx);
@@ -1014,6 +1013,12 @@ it.each(["balanced", "less"] as const)("preserves a measured quick scene switch 
     ],
     timelineEdits: [{ label: "B-roll sequence", range: { start: 25, end: 35.25 } }],
   });
+  return { ctx, task };
+}
+
+it.each(["balanced", "less"] as const)("preserves a measured quick scene switch on %s", checkIn => {
+  app.ctx.repos.settings.update({ checkIn });
+  const { ctx, task } = setupBrollFlash();
   if (checkIn === "less") {
     // A full page of earlier leads must never push a flash out of the review or its fallback.
     leaveFindings(task, Array.from({ length: CLOSING_LEFTOVERS_MOST }, (_, i) =>
@@ -1210,20 +1215,7 @@ it("on Less, keeping a flash in one use of the footage leaves another use open",
 });
 
 it("respects explicitly kept brief-picture ids during final review", () => {
-  const { ctx } = app;
-  const { task } = setupEditWithWatch("none");
-  const user = localUser(ctx);
-  ctx.repos.projects.putMedia(projectId, { id: "b1", name: "b1.mp4", path: "b1.mp4", kind: "video", width: 1920, height: 1080, duration: 10, hasAudio: false, hasAlpha: false }, "ready");
-  ctx.repos.projects.putMedia(projectId, { id: "b2", name: "b2.mp4", path: "b2.mp4", kind: "video", width: 1920, height: 1080, duration: 10, hasAudio: false, hasAlpha: false }, "ready");
-  proposeChange(ctx, user, projectId, {
-    taskId: task.id, intent: "requested", description: "Add B-roll", skipRender: true,
-    ops: [
-      { op: "addTrack", track: { id: "v_broll", kind: "video", name: "B-roll", clips: [] } },
-      { op: "addClip", trackId: "v_broll", clip: { id: "clip1", kind: "media", mediaId: "b1", sourceIn: 0, sourceOut: 5, timelineIn: 25, volume: 0 } },
-      { op: "addClip", trackId: "v_broll", clip: { id: "clip2", kind: "media", mediaId: "b2", sourceIn: 0, sourceOut: 5, timelineIn: 30.25, volume: 0 } },
-    ],
-    timelineEdits: [{ label: "B-roll sequence", range: { start: 25, end: 35.25 } }],
-  });
+  const { ctx, task } = setupBrollFlash();
   appendTaskEvent(ctx, ctx.repos.tasks.get(task.id)!, {
     type: "log", text: "", data: { kind: "repeat_kept", version: head().version, ids: ["picture-brief:cam@30.1"] },
   });

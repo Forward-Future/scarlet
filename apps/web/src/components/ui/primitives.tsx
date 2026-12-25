@@ -200,33 +200,26 @@ export function Modal({ open, onClose, title, children, width = 440, footer, foc
 }) {
   const id = useId();
   if (!open) return null;
+  const headerRow = (
+    <>
+      <h2 id={id} className="font-semibold text-[14px] min-w-0 [overflow-wrap:anywhere]">
+        {title}
+      </h2>
+      {headerAction && <div className="ml-auto shrink-0">{headerAction}</div>}
+      <button data-close className="btn-icon shrink-0" aria-label="Close" title="Close (Esc)" onClick={onClose}>
+        <CloseIcon />
+      </button>
+    </>
+  );
   return (
     <DialogSurface onDismiss={onClose} focusSelf={focusSelf} aria-labelledby={id} className="studio-dialog fixed inset-0 m-auto card text-fg shadow-2xl w-[calc(100%-2rem)] max-h-[90dvh] flex flex-col backdrop:bg-black/60" style={{ maxWidth: width }}>
         <div className={headerBottom ? "border-b border-line" : "flex items-center justify-between gap-3 px-4 py-3 border-b border-line"}>
           {headerBottom ? (
             <>
-              <div className="flex items-center justify-between gap-3 pt-3 pb-1.5">
-                <h2 id={id} className="font-semibold text-[14px] min-w-0 [overflow-wrap:anywhere]">
-                  {title}
-                </h2>
-                {headerAction && <div className="ml-auto shrink-0">{headerAction}</div>}
-                <button data-close className="btn-icon shrink-0" aria-label="Close" title="Close (Esc)" onClick={onClose}>
-                  <CloseIcon />
-                </button>
-              </div>
+              <div className="flex items-center justify-between gap-3 pt-3 pb-1.5">{headerRow}</div>
               {headerBottom}
             </>
-          ) : (
-            <>
-              <h2 id={id} className="font-semibold text-[14px] min-w-0 [overflow-wrap:anywhere]">
-                {title}
-              </h2>
-              {headerAction && <div className="ml-auto shrink-0">{headerAction}</div>}
-              <button data-close className="btn-icon shrink-0" aria-label="Close" title="Close (Esc)" onClick={onClose}>
-                <CloseIcon />
-              </button>
-            </>
-          )}
+          ) : headerRow}
         </div>
         <div className="p-4 overflow-y-auto">{children}</div>
         {footer && <div className="px-4 py-3 border-t border-line flex items-center justify-end gap-2">{footer}</div>}

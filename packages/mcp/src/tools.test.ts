@@ -5,17 +5,18 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as pause } from "node:timers/promises";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import type { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { agentCapabilities, EDITING_TOOL_GROUPS, ScarletApiError, ScarletClient, Task } from "@scarlet/shared";
 import { applyOps, clipEnd, clipGainAt, emptyTimeline, makeMediaClip, OpError, replayOps, timelineDuration, type MediaClip, type Note, type Timeline, type TimelineOp, type Transcript } from "@scarlet/timeline";
 import { z } from "zod/v3";
 import { toolAnnotations } from "./annotations.js";
 import { syncRate } from "./audio-sync.js";
+import { envelope } from "./audio-sync.testkit.js";
 import { frameShown } from "./framing.js";
+import { connectTestClient } from "./mcp-client.testkit.js";
 import { relativeLinks } from "./page-files.js";
-import { ALWAYS_LOADED_TOOLS, createScarletMcpServer, transcriptionNote, validateOps, type ScarletMcpContext } from "./server.js";
+import { ALWAYS_LOADED_TOOLS, transcriptionNote, validateOps, type ScarletMcpContext } from "./server.js";
 import { describeError, formatZodError } from "./tool-result.js";
 import { makeState, startMockServer, type MockServer, type RecordedRequest } from "./mock-server.js";
 import { reachableTools } from "./reachable-tools.testkit.js";
@@ -35,15 +36,7 @@ const textOf = (r: CallToolResult) => r.content.filter(c => c.type === "text").m
 /** What the server wrote to stderr, one line each. */
 const logged = () => stderr.mock.calls.map(args => args.join(" "));
 
-async function connect(ctx: Partial<ScarletMcpContext> = {}) {
-  const server = createScarletMcpServer(new ScarletClient({ baseUrl: mock.url, token: "tok" }), {
-    projectId: "prj_test", agent: "claude", author: { type: "agent", id: "claude", name: "claude", model: "opus" }, ...ctx });
-  const [a, b] = InMemoryTransport.createLinkedPair();
-  await server.connect(a);
-  const c = new Client({ name: "test", version: "0" });
-  await c.connect(b);
-  return c;
-}
+const connect = (ctx: Partial<ScarletMcpContext> = {}) => connectTestClient(mock.url, ctx);
 /** A harness that delivers audio to its model. */
 const hearing = () => connect({ agent: "codex", capabilities: { images: true, audio: true, files: true }, author: { type: "agent", name: "codex" } });
 const call = async (c: Client, name: string, args: Record<string, unknown> = {}) => await c.callTool({ name, arguments: args }) as CallToolResult;
@@ -219,12 +212,6 @@ describe("timeline_get to a file", () => {
 });
 
 describe("audio_sync", () => {
-  function envelope(seed: number, length: number) {
-    return Array.from({ length }, () => {
-      seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
-      return seed / 2 ** 32;
-    });
-  }
   // A 210 s session recording; a camera that rolled for its last 30 s; a microphone started 2.5 s after the camera.
   const session = envelope(41, 210 * syncRate);
   const camera = session.slice(180 * syncRate);

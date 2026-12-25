@@ -5,6 +5,7 @@
 import type { Ctx } from "../context.js";
 import { badRequest, HttpError } from "../errors.js";
 import { clip, humanDuration } from "../logText.js";
+import { inspectWebp } from "./imageInspect.js";
 import { fetchPublic, type PublicFetch } from "./publicWeb.js";
 
 const WIKIPEDIA_API = "https://en.wikipedia.org/w/api.php";
@@ -189,21 +190,8 @@ export function inspectImageBytes(
     buf.subarray(0, 4).toString("ascii") === "RIFF" &&
     buf.subarray(8, 12).toString("ascii") === "WEBP"
   ) {
-    const chunk = buf.subarray(12, 16).toString("ascii");
-    let width: number | undefined;
-    let height: number | undefined;
-    if (chunk === "VP8X" && buf.length >= 30) {
-      width = 1 + (buf[24]! | (buf[25]! << 8) | (buf[26]! << 16));
-      height = 1 + (buf[27]! | (buf[28]! << 8) | (buf[29]! << 16));
-    } else if (chunk === "VP8 " && buf.length >= 30 && buf[23] === 0x9d && buf[24] === 0x01 && buf[25] === 0x2a) {
-      width = buf.readUInt16LE(26) & 0x3fff;
-      height = buf.readUInt16LE(28) & 0x3fff;
-    } else if (chunk === "VP8L" && buf.length >= 25 && buf[20] === 0x2f) {
-      const bits = buf.readUInt32LE(21);
-      width = (bits & 0x3fff) + 1;
-      height = ((bits >> 14) & 0x3fff) + 1;
-    }
-    return { mimeType: "image/webp", ext: ".webp", ...(width && height ? { width, height } : {}) };
+    const webp = inspectWebp(buf);
+    return { mimeType: "image/webp", ext: ".webp", ...(webp ? { width: webp.width, height: webp.height } : {}) };
   }
   // AVIF (ISO BMFF ftyp box)
   if (
@@ -268,21 +256,7 @@ async function wikiResponse(fetcher: PublicFetch, url: string, signal: AbortSign
   }
 }
 
-interface Candidate {
-  source: "wikipedia" | "commons";
-  fileKey?: string;
-  title: string;
-  description?: string;
-  pageUrl: string;
-  imageUrl: string;
-  thumbUrl?: string;
-  width?: number;
-  height?: number;
-  mimeType?: string;
-  license?: string;
-  artist?: string;
-  attributionRequired?: boolean;
-}
+type Candidate = Omit<WebImageResult, "index" | "thumbnail" | "sizeWarning"> & { fileKey?: string };
 
 function parseExtMeta(meta: ImageInfoRaw["extmetadata"]) {
   const license = cleanWikiText(meta?.LicenseShortName?.value ?? meta?.UsageTerms?.value, 80);

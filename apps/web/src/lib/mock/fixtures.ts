@@ -31,7 +31,7 @@ import type {
   Transcript,
   TranscriptSegment,
 } from "@scarlet/timeline";
-import { DEFAULT_PREVIEW_HEIGHT, applyOps, diffTimelines, timelineDuration, type TimelineOp } from "@scarlet/timeline";
+import { DEFAULT_PREVIEW_HEIGHT, applyOps, diffTimelines, makeMediaClip, timelineDuration, type TimelineOp } from "@scarlet/timeline";
 import { splitFrontmatter } from "../frontmatter";
 
 const bundledSkillFiles = import.meta.glob<string>("../../../../../skills/*/SKILL.md", { eager: true, query: "?raw", import: "default" });
@@ -71,24 +71,7 @@ const MED_LOGO = "med_logo";
 export const SAMPLE_TRANSCRIPTION_MODEL = "Whisper large-v3";
 
 export function mc(id: string, mediaId: string, sourceIn: number, sourceOut: number, timelineIn: number, extra: Partial<MediaClip> = {}): MediaClip {
-  return {
-    id,
-    kind: "media",
-    mediaId,
-    sourceIn,
-    sourceOut,
-    timelineIn,
-    speed: 1,
-    opacity: 1,
-    volume: 1,
-    audioFadeIn: 0,
-    audioFadeOut: 0,
-    videoFadeIn: 0,
-    videoFadeOut: 0,
-    effects: [],
-    enabled: true,
-    ...extra,
-  };
+  return makeMediaClip(mediaId, sourceIn, sourceOut, timelineIn, { id, ...extra });
 }
 
 function cap(id: string, timelineIn: number, timelineOut: number, text: string): CaptionClip {

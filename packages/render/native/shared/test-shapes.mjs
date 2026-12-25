@@ -1,10 +1,11 @@
 // Draws turned, mirrored and masked layers with a worker, and checks every pixel against the same
 // geometry worked out here. node packages/render/native/shared/test-shapes.mjs <worker> [ffmpeg]
 import assert from "node:assert/strict";
-import { execFileSync, spawn } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { startWorker } from "./test-worker.mjs";
 
 const worker = resolve(process.argv[2] ?? ""), ffmpeg = process.argv[3] ?? process.env.SCARLET_FFMPEG ?? "ffmpeg";
 const folder = mkdtempSync(join(tmpdir(), "scarlet-shape-test-"));
@@ -68,19 +69,7 @@ const drawing = layers => Array.from({ length: width * height }, (_, i) => {
 });
 
 // ---- The worker.
-const child = spawn(worker, [], { stdio: ["pipe", "pipe", "inherit"] });
-let waiting = Buffer.alloc(0);
-const stream = child.stdout[Symbol.asyncIterator]();
-async function read(length) {
-  while (waiting.length < length) {
-    const { done, value } = await stream.next();
-    assert(!done, "the worker stopped");
-    waiting = Buffer.concat([waiting, value]);
-  }
-  const part = waiting.subarray(0, length);
-  waiting = waiting.subarray(length);
-  return part;
-}
+const { child, read } = startWorker(worker);
 async function draw(frame, extra = {}) {
   child.stdin.write(JSON.stringify({ width, height, fps: 30, format: "bgra", frames: [frame], ...extra }) + "\n");
   const length = (await read(4)).readUInt32LE();

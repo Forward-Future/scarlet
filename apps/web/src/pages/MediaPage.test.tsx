@@ -163,29 +163,18 @@ it("tracks the native selection from the first pending import through media prep
 });
 
 it("shows a video's cache and its transcription the same way, at the right of its row: a word, then a bar and a percent while the job runs", async () => {
-  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
-  const previous = useProjectStore.getState();
   const db = buildDb();
-  const project = db.projects.find(p => p.id === PRJ)!;
   const base = { ...db.media[PRJ]!.find(m => m.kind === "video")!, transcriptId: undefined };
   const media = [{ ...base, id: "first", name: "first.mov" }, { ...base, id: "second", name: "second.mov" }];
   const task = (mediaId: string, progress: Task["progress"]): Task => ({
     ...db.tasks[0]!, id: `transcribe-${mediaId}`, projectId: PRJ, kind: "transcribe", agent: "api", context: { mediaId },
     state: "running", instruction: `Transcribe ${mediaId}`, progress,
   });
-  useProjectStore.setState({ current: {
-    id: PRJ, project, timeline: null, media, changes: [], notes: [], renders: [], taskEvents: {}, versions: [],
+  await showMedia({
+    media,
     tasks: [task("first", { stage: "transcribing", fraction: 0.1, remainingSeconds: 88 }), task("second", { stage: "queued", fraction: 0 })],
-  } });
-  vi.spyOn(api, "settings").mockResolvedValue({ settings: db.settings, transcriptionAvailable: true });
-  vi.spyOn(api, "sourceCaches").mockResolvedValue({ caches: [
-    { mediaId: "first", state: "caching", progress: 0.04, remainingSeconds: 312 }, { mediaId: "second", state: "uncached", queued: true },
-  ] });
-  const container = document.createElement("div");
-  const root = createRoot(container);
-  try {
-    await act(async () => root.render(<MemoryRouter><MediaPage onPlay={vi.fn()} uploads={{ items: [], dismiss: vi.fn(), localImport: null, startPaths: vi.fn() }} /></MemoryRouter>));
-    await act(async () => {});
+    caches: [{ mediaId: "first", state: "caching", progress: 0.04, remainingSeconds: 312 }, { mediaId: "second", state: "uncached", queued: true }],
+  }, async container => {
     const [first, second] = [...container.querySelectorAll(".media-row")];
     // A job's line is its word, then its bar, then its percent, drawn by the same element for both jobs.
     const lines = (row: Element) => [...row.querySelectorAll(".media-jobs .media-status")].map(line => {
@@ -229,12 +218,7 @@ it("shows a video's cache and its transcription the same way, at the right of it
     expect(marks[0]?.getAttribute("title")).toBe("Transcribed");
     expect(marks[0]?.getAttribute("aria-label")).toBe("Transcribed");
     expect(marks[1]).toBeNull();
-  } finally {
-    await act(() => root.unmount());
-    useProjectStore.setState(previous, true);
-    vi.restoreAllMocks();
-    vi.unstubAllGlobals();
-  }
+  });
 });
 
 it("lets the editor cancel an in-progress or queued file transcription without marking it as failed", async () => {
@@ -270,29 +254,18 @@ it("lets the editor cancel an in-progress or queued file transcription without m
 });
 
 it("shows each video's playback cache and starts one on request", async () => {
-  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
-  const previous = useProjectStore.getState();
-  const db = buildDb();
-  const project = db.projects.find(p => p.id === PRJ)!;
-  const base = db.media[PRJ]!.find(m => m.kind === "video")!;
+  const base = buildDb().media[PRJ]!.find(m => m.kind === "video")!;
   const media = [
     { ...base, id: "cached", name: "cached.mov" },
     { ...base, id: "caching", name: "caching.mov" },
     { ...base, id: "cold", name: "cold.mov" },
   ];
-  useProjectStore.setState({ current: {
-    id: PRJ, project, timeline: null, media, changes: [], notes: [], renders: [], tasks: [], taskEvents: {}, versions: [],
-  } });
-  vi.spyOn(api, "settings").mockResolvedValue({ settings: db.settings, transcriptionAvailable: true });
-  const list = vi.spyOn(api, "sourceCaches").mockResolvedValue({ caches: [
-    { mediaId: "cached", state: "ready" }, { mediaId: "caching", state: "caching", progress: 0.5 }, { mediaId: "cold", state: "uncached" },
-  ] });
   const prepare = vi.spyOn(api, "sourceCache").mockResolvedValue({ state: "caching" });
-  const container = document.createElement("div");
-  const root = createRoot(container);
-  try {
-    await act(async () => root.render(<MemoryRouter><MediaPage onPlay={vi.fn()} uploads={{ items: [], dismiss: vi.fn(), localImport: null, startPaths: vi.fn() }} /></MemoryRouter>));
-    await act(async () => {});
+  await showMedia({
+    media,
+    caches: [{ mediaId: "cached", state: "ready" }, { mediaId: "caching", state: "caching", progress: 0.5 }, { mediaId: "cold", state: "uncached" }],
+  }, async container => {
+    const list = vi.mocked(api.sourceCaches);
     const status = (name: string) => container.querySelector(`[aria-label^="${name}:"]`)?.textContent;
     // Finished jobs stay on the row, each a gray tick and its word.
     const cached = [...container.querySelectorAll('[aria-label^="cached.mov:"]')];
@@ -310,12 +283,7 @@ it("shows each video's playback cache and starts one on request", async () => {
     await act(async () => [...container.querySelectorAll("button")].find(b => b.textContent === "Cache now")!.click());
     expect(prepare).toHaveBeenCalledWith("cold", true);
     expect(list.mock.calls.length).toBeGreaterThan(reads);
-  } finally {
-    await act(() => root.unmount());
-    useProjectStore.setState(previous, true);
-    vi.restoreAllMocks();
-    vi.unstubAllGlobals();
-  }
+  });
 });
 
 /** Media open on a project with these files, with every cache and setting answered. */
@@ -779,30 +747,11 @@ it("says why imports won't be transcribed and offers the one fix", async () => {
 });
 
 it("offers Choose files in an empty Media drawer, with no Skip for now", async () => {
-  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
-  const previous = useProjectStore.getState();
-  const db = buildDb();
-  const project = db.projects.find(p => p.id === PRJ)!;
-  useProjectStore.setState({ current: { id: PRJ, project: { ...project, media: [] }, timeline: null, media: [], changes: [], notes: [], renders: [], tasks: [], taskEvents: {} } });
-  vi.spyOn(api, "settings").mockResolvedValue({ settings: db.settings, transcriptionAvailable: true });
-  vi.spyOn(api, "sourceCaches").mockResolvedValue({ caches: [] });
-  const container = document.createElement("div");
-  document.body.append(container);
-  const root = createRoot(container);
-  try {
-    await act(async () => root.render(<MemoryRouter>
-      <MediaPage uploads={{ items: [], dismiss: vi.fn(), localImport: null, startPaths: vi.fn() }} onPlay={vi.fn()} />
-    </MemoryRouter>));
+  await showMedia({ media: [] }, async container => {
     const labels = [...container.querySelectorAll("button")].map(b => b.textContent?.trim());
     expect(labels).toContain("Choose files");
     expect(labels).not.toContain("Skip for now");
-  } finally {
-    await act(() => root.unmount());
-    container.remove();
-    useProjectStore.setState(previous, true);
-    vi.restoreAllMocks();
-    vi.unstubAllGlobals();
-  }
+  });
 });
 
 it("rechecks missing links on opening Media and returning to Scarlet, without relinking or polling", async () => {

@@ -327,7 +327,7 @@ it("reads a new tab's history alongside the cut without losing updates received 
   expect(useProjectStore.getState().current).toMatchObject({ id, tasks: [{ id: task.id, state: "done" }] });
 });
 
-it("resnapshots after subscribing when the socket connects during a first project read made without one", async () => {
+function stubWebSocket() {
   let socket!: TestSocket;
   class TestSocket {
     static OPEN = 1;
@@ -339,6 +339,11 @@ it("resnapshots after subscribing when the socket connects during a first projec
     constructor() { socket = this; }
   }
   vi.stubGlobal("WebSocket", TestSocket);
+  return { get socket() { return socket; }, OPEN: TestSocket.OPEN };
+}
+
+it("resnapshots after subscribing when the socket connects during a first project read made without one", async () => {
+  const ws = stubWebSocket();
   const db = buildDb();
   const project = db.projects.find(p => p.id === PRJ)!;
   let finishOld!: (value: { project: typeof project; timeline: null }) => void;
@@ -351,13 +356,13 @@ it("resnapshots after subscribing when the socket connects during a first projec
   const first = initial.load(PRJ);
   const stop = startRealtime();
   try {
-    socket.readyState = TestSocket.OPEN;
-    socket.onopen!();
+    ws.socket.readyState = ws.OPEN;
+    ws.socket.onopen!();
     finishOld({ project, timeline: null });
     await first;
     expect(useProjectStore.getState().current).toBeNull();
     expect(read).toHaveBeenCalledTimes(1);
-    socket.onmessage!({ data: JSON.stringify({ type: "project.subscribed", projectId: PRJ, found: true }) });
+    ws.socket.onmessage!({ data: JSON.stringify({ type: "project.subscribed", projectId: PRJ, found: true }) });
     await vi.waitFor(() => expect(useProjectStore.getState().current?.project.name).toBe("After reconnect"));
     expect(read).toHaveBeenCalledTimes(2);
   } finally {
@@ -368,17 +373,7 @@ it("resnapshots after subscribing when the socket connects during a first projec
 });
 
 it("reads a project opened while the socket connects once, after the engine confirms it is listening", async () => {
-  let socket!: TestSocket;
-  class TestSocket {
-    static OPEN = 1;
-    readyState = 0;
-    onopen?: () => void;
-    onmessage?: (event: { data: string }) => void;
-    send = vi.fn();
-    close = vi.fn();
-    constructor() { socket = this; }
-  }
-  vi.stubGlobal("WebSocket", TestSocket);
+  const ws = stubWebSocket();
   const db = buildDb();
   const project = db.projects.find(p => p.id === PRJ)!;
   const read = vi.spyOn(api, "workspace").mockResolvedValue({ project, timeline: null });
@@ -391,13 +386,13 @@ it("reads a project opened while the socket connects once, after the engine conf
     await Promise.resolve();
     // Nothing is read until the connection opens and the engine says it is listening.
     expect(read).not.toHaveBeenCalled();
-    socket.readyState = TestSocket.OPEN;
-    socket.onopen!();
-    expect(socket.send).toHaveBeenCalledExactlyOnceWith(JSON.stringify({ type: "subscribe", projectId: PRJ }));
+    ws.socket.readyState = ws.OPEN;
+    ws.socket.onopen!();
+    expect(ws.socket.send).toHaveBeenCalledExactlyOnceWith(JSON.stringify({ type: "subscribe", projectId: PRJ }));
     expect(read).not.toHaveBeenCalled();
-    socket.onmessage!({ data: JSON.stringify({ type: "project.subscribed", projectId: PRJ, found: true }) });
+    ws.socket.onmessage!({ data: JSON.stringify({ type: "project.subscribed", projectId: PRJ, found: true }) });
     // The initial pressure snapshot can follow the subscription before the workspace arrives.
-    socket.onmessage!({ data: JSON.stringify({ type: "project.resources", projectId: PRJ, resources: { memory: "critical" } }) });
+    ws.socket.onmessage!({ data: JSON.stringify({ type: "project.resources", projectId: PRJ, resources: { memory: "critical" } }) });
     await first;
     expect(useProjectStore.getState().current?.resources).toEqual({ memory: "critical" });
     expect(useProjectStore.getState().current?.project).toEqual(project);
@@ -1993,34 +1988,24 @@ it("keeps one try at reading the project again waiting at most, and drops it whe
 
 it("doesn't follow a project again by reading it again, so one the editor has left stays left", async () => {
   vi.useFakeTimers();
-  let socket!: TestSocket;
-  class TestSocket {
-    static OPEN = 1;
-    readyState = 0;
-    onopen?: () => void;
-    onmessage?: (event: { data: string }) => void;
-    send = vi.fn();
-    close = vi.fn();
-    constructor() { socket = this; }
-  }
-  vi.stubGlobal("WebSocket", TestSocket);
+  const ws = stubWebSocket();
   const { project } = open();
   const { snapshot, requests } = answering(project);
   requests.mockRejectedValue(new Error("engine away"));
   const stop = startRealtime();
   try {
-    socket.readyState = TestSocket.OPEN;
-    socket.onopen!();
+    ws.socket.readyState = ws.OPEN;
+    ws.socket.onopen!();
     const reading = initial.load(PRJ);
-    socket.onmessage!({ data: JSON.stringify({ type: "project.subscribed", projectId: PRJ, found: true }) });
+    ws.socket.onmessage!({ data: JSON.stringify({ type: "project.subscribed", projectId: PRJ, found: true }) });
     await reading;
-    expect(socket.send).toHaveBeenCalledExactlyOnceWith(JSON.stringify({ type: "subscribe", projectId: PRJ }));
+    expect(ws.socket.send).toHaveBeenCalledExactlyOnceWith(JSON.stringify({ type: "subscribe", projectId: PRJ }));
     // The editor goes back to the library while a try is waiting. The store isn't told, so the tries go on,
     // and none of them asks the engine for the project's events again.
     leaveProject(PRJ);
-    socket.send.mockClear();
+    ws.socket.send.mockClear();
     await vi.advanceTimersByTimeAsync(15_000);
-    expect(socket.send).not.toHaveBeenCalled();
+    expect(ws.socket.send).not.toHaveBeenCalled();
     expect(snapshot).toHaveBeenCalledTimes(5);
   } finally {
     leaveProject(PRJ);

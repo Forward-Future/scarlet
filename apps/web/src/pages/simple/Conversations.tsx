@@ -8,6 +8,7 @@ import { Icon } from "../../components/ui/primitives";
 import { createdMixesForRun, createdMixKey, createdMixSummary, type CreatedMixContext, type ResolvedCreatedMix } from "../../lib/createdMixes";
 import { clock, parseTimestamp } from "../../lib/format";
 import { isComposing } from "../../lib/hotkeys";
+import { readStoredObject } from "../../lib/localJson";
 import { isDialoguePass, waitsToPlay } from "../../lib/passCalls";
 import { aboutOne, aimOf, requestRoots, threadRuns, type Run } from "../../lib/requestRuns";
 import { originalReviewRef } from "../../lib/editReviews";
@@ -142,13 +143,6 @@ export function conversationRow(
     status: seen ? undefined : "New reply", ...(subtitle && { subtitle }) };
 }
 
-function loadReceipts(key: string): Receipts {
-  try {
-    const saved = JSON.parse(localStorage.getItem(key) ?? "{}");
-    return saved && typeof saved === "object" && !Array.isArray(saved) ? saved : {};
-  } catch { return {}; }
-}
-
 function rowEdits(thread: Thread, row: UnifiedRailRow) {
   const edits = row.members.filter(m => m.threadId === thread.id).map(m => m.edit);
   if (!edits.length && row.editRef) edits.push(row.editRef);
@@ -263,11 +257,11 @@ export function useConversations(scope: readonly [string, ...unknown[]], threads
   /** The proposal being applied, by id. */
   applying?: string) {
   const key = draftStorageKey("scarlet.conversations." + JSON.stringify(scope));
-  const [saved, save] = useState<{ key: string; receipts: Receipts }>(() => ({ key, receipts: loadReceipts(key) }));
+  const [saved, save] = useState<{ key: string; receipts: Receipts }>(() => ({ key, receipts: readStoredObject<Receipts>(key) }));
   const [selection, setSelection] = useState<{ id: string; row?: UnifiedRailRow; draft?: string; original?: boolean }>();
   useLayoutEffect(() => {
     setSelection(undefined);
-    save({ key, receipts: loadReceipts(key) });
+    save({ key, receipts: readStoredObject<Receipts>(key) });
   }, [key]);
   const byId = useMemo(() => new Map(threads.map(t => [t.id, t])), [threads]);
   const threadForRow = useCallback((row: UnifiedRailRow) =>

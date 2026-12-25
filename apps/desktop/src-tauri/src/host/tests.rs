@@ -1723,49 +1723,6 @@ async fn model_lists_read_while_the_registration_is_on_its_way_follow_it_once() 
     tokio::time::timeout(Duration::from_secs(10), running).await.expect("the host did not stop").unwrap();
 }
 
-/// How long a launch takes to register and to take work with model lists that take 1.5 s to read, the way the host
-/// launched before (every list read, then the registration) and as it does now. `cargo test launch_timings --
-/// --ignored --nocapture` prints them.
-#[cfg(unix)]
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore]
-async fn launch_timings() {
-    const RUNS: usize = 5;
-    let mut before = Vec::new();
-    let mut now = Vec::new();
-    for _ in 0..RUNS {
-        // Before: detect everything, then register.
-        let engine = launch_engine(|| {}).await;
-        let dir = tempfile::tempdir().unwrap();
-        let (mut rt, _) = runtime(&engine.url, dir.path());
-        let (env, script) = launch_clis(&mut rt, dir.path());
-        std::fs::write(format!("{}.delay", script.display()), "1.5").unwrap();
-        let started = std::time::Instant::now();
-        let _ = rt.detect_agents(&env).await;
-        rt.register().await.unwrap();
-        before.push(started.elapsed());
-
-        // Now: register once the CLIs have answered; the lists follow.
-        let engine = launch_engine(|| {}).await;
-        let dir = tempfile::tempdir().unwrap();
-        let (mut rt, _) = runtime(&engine.url, dir.path());
-        let (env, script) = launch_clis(&mut rt, dir.path());
-        std::fs::write(format!("{}.delay", script.display()), "1.5").unwrap();
-        let started = std::time::Instant::now();
-        let running = tokio::spawn(rt.clone().run_with(env));
-        until("the host to register", || rt.host_id.lock().unwrap().is_some()).await;
-        let registered = started.elapsed();
-        until("a claim for both assistants", || engine.bodies("POST /api/hosts/host_2/claim?wait=25").iter().any(offers_both)).await;
-        now.push((registered, started.elapsed()));
-        rt.cancel.cancel();
-        let _ = tokio::time::timeout(Duration::from_secs(10), running).await;
-    }
-    let ms = |d: &Duration| d.as_millis();
-    println!("before: registered (and could claim) after {:?} ms", before.iter().map(ms).collect::<Vec<_>>());
-    println!("now:    registered after {:?} ms", now.iter().map(|(r, _)| ms(r)).collect::<Vec<_>>());
-    println!("now:    first claim with both assistants after {:?} ms", now.iter().map(|(_, c)| ms(c)).collect::<Vec<_>>());
-}
-
 fn codex_quota(remaining: f64, fetched_at: &str) -> SubscriptionQuota {
     SubscriptionQuota {
         plan: Some("Plus".into()),

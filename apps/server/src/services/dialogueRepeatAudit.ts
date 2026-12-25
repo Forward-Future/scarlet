@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { dbfs } from "@scarlet/mcp";
 import { heardAudio, resolveMediaFileAsync } from "@scarlet/render";
 import { carriesAudio, clipEnd, mergeRanges, sourceToTimeline, timelineToSource, type MediaClip, type Project, type Timeline, type TimeRange } from "@scarlet/timeline";
 import { adjacentRepeatCandidates, closesSentence, cutAnchorOn, findRestarts, flattenWords, isJoinWordOverlap, isVocalFiller, joinFragment, joinsPlacedByCuts, movedJoinFragment, normalizeTranscriptToken,
@@ -16,7 +17,7 @@ import { sharedDialogueDetector, wordsFromPages } from "./dialogueDetections.js"
 import { emissionStore, recordingWav, type RecordingAudio } from "./recordingAudio.js";
 import { readBackJoins } from "./editReadBack.js";
 import { joinOf } from "./joinsHeard.js";
-import { getWaveform } from "./waveforms.js";
+import { getWaveform, waveformKey } from "./waveforms.js";
 
 interface Word extends TimeRange { text: string }
 export interface Placement { track: string; clip: MediaClip; source: TimeRange }
@@ -412,14 +413,6 @@ export interface WaveformLevelSource {
   rms?: ArrayLike<number>;
 }
 
-function quietWaveformKey(mediaId: string, audioTrack?: MediaClip["audioTrack"]) {
-  return audioTrack === undefined || audioTrack === 0 ? mediaId : `${mediaId}:t${audioTrack}`;
-}
-
-function dbfs(v: number): number {
-  return Math.max(-99, Math.round(20 * Math.log10(v + 1e-7)));
-}
-
 function p85Dbfs(samples: readonly number[]): number {
   const sorted = samples.slice().sort((a, b) => a - b);
   return dbfs(sorted[Math.floor(sorted.length * 0.85)] ?? 0);
@@ -495,7 +488,7 @@ export function quietPhrasesLeft(
     for (let wi = 0; wi < words.length; wi++) {
       const w = words[wi]!;
       const clip = clipById.get(w.clip);
-      const wfKey = clip ? quietWaveformKey(w.mediaId, audioTrackOf(clip)) : w.mediaId;
+      const wfKey = clip ? waveformKey(w.mediaId, audioTrackOf(clip)) : w.mediaId;
       const prev = phrases.at(-1);
       const canMerge = prev &&
         w.start - prev.end < QUIET_PHRASE_GAP - 1e-6 &&
@@ -910,7 +903,7 @@ export async function auditDialogueAudio(ctx: Ctx, project: Project, tl: Timelin
     const media = project.media.find(m => m.id === p.clip.mediaId);
     if (!media) continue;
     const audioTrack = p.clip.audioTrack ?? media.audioTrack;
-    const key = quietWaveformKey(p.clip.mediaId, audioTrack);
+    const key = waveformKey(p.clip.mediaId, audioTrack);
     if (!waveformJobs.has(key)) waveformJobs.set(key, { mediaId: p.clip.mediaId, audioTrack });
   }
   await Promise.all([...waveformJobs.entries()].map(async ([key, { mediaId, audioTrack }]) => {

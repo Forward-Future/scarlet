@@ -74,6 +74,13 @@ export function parseTimestamp(iso?: string | null): number {
   return Date.parse(iso ?? "") || 0;
 }
 
+/** Parse an ISO timestamp to epoch ms, returning undefined when absent or invalid. */
+export function parseIsoMs(iso?: string): number | undefined {
+  if (!iso) return undefined;
+  const ms = Date.parse(iso);
+  return Number.isFinite(ms) ? ms : undefined;
+}
+
 export function initials(name: string): string {
   const parts = name.trim().split(/\s+/).filter(Boolean);
   const first = parts[0];
@@ -153,6 +160,11 @@ export function cacheHitDescription(u: { inputTokens: number; cacheReadTokens: n
 
 export function pct(p: number): string {
   return `${Math.round(Math.max(0, Math.min(1, p)) * 100)}%`;
+}
+
+/** A level as the mixer writes it: "−14 dB". */
+export function levelDb(db: number): string {
+  return `${String(db).replace("-", "−")} dB`;
 }
 
 export function plural(n: number, word: string, pluralWord = `${word}s`): string {

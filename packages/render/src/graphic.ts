@@ -980,6 +980,27 @@ const LEGIBILITY_SAMPLES = String.raw`(() => {
     return b.z < tz || (b.z === tz && b.order < to);
   };
 
+  const visibleTextNode = (node, minOp = 0.15) => {
+    const el = node.parentElement;
+    if (!el) return null;
+    const tag = el.tagName.toUpperCase();
+    if (tag === "SCRIPT" || tag === "STYLE" || tag === "NOSCRIPT" || tag === "TEMPLATE" || tag === "TITLE") return null;
+    const s = getStyle(el);
+    if (s.visibility !== "visible") return null;
+    const effOp = getEffOp(el);
+    if (effOp < minOp) return null;
+    const ink = el instanceof SVGElement ? parseColor(s.fill) : parseColor(s.color);
+    return ink.a < 0.05 ? null : { el, s, effOp };
+  };
+  const visibleTextBox = (node, range) => {
+    const hit = visibleTextNode(node, 0.15);
+    if (!hit) return null;
+    const { el, effOp } = hit;
+    const rect = el instanceof SVGElement ? el.getBoundingClientRect() : (range.selectNodeContents(node), range.getBoundingClientRect());
+    const box = clippedBox(el, rect);
+    return !box || box.width < 2 || box.height < 2 || box.inView < 0.5 ? null : { el, effOp, box };
+  };
+
   // 1. Bare / transparent text with no backing card, pill, or panel behind it.
   if (!rootBacked && document.body) {
     const seen = new Set();
@@ -989,21 +1010,9 @@ const LEGIBILITY_SAMPLES = String.raw`(() => {
       if (unbackedText.length >= 5) break;
       const text = (node.textContent || "").trim();
       if (!text) continue;
-      const el = node.parentElement;
-      if (!el) continue;
-      const tag = el.tagName.toUpperCase();
-      if (tag === "SCRIPT" || tag === "STYLE" || tag === "NOSCRIPT" || tag === "TEMPLATE" || tag === "TITLE") continue;
-      const s = getStyle(el);
-      if (s.visibility !== "visible") continue;
-      const effOp = getEffOp(el);
-      if (effOp < 0.15) continue;
-      const ink = el instanceof SVGElement ? parseColor(s.fill) : parseColor(s.color);
-      if (ink.a < 0.05) continue;
-      let rect;
-      if (el instanceof SVGElement) rect = el.getBoundingClientRect();
-      else { range.selectNodeContents(node); rect = range.getBoundingClientRect(); }
-      const box = clippedBox(el, rect);
-      if (!box || box.width < 2 || box.height < 2 || box.inView < 0.5) continue;
+      const hit = visibleTextBox(node, range);
+      if (!hit) continue;
+      const { el, effOp, box } = hit;
       const backed = backers.some(b => b.effOp >= effOp * 0.5 && isBehind(b, el) && overlapRatio(box, b.box) >= 0.7);
       if (!backed) {
         const snippet = text.slice(0, 60);
@@ -1423,22 +1432,7 @@ const LEGIBILITY_SAMPLES = String.raw`(() => {
     for (let node = walker.nextNode(); node; node = walker.nextNode()) {
       if (bareArrowTextCards.length >= 3) break;
       const text = (node.textContent || "").trim();
-      if (!text || !trendArrowRe.test(text)) continue;
-      const el = node.parentElement;
-      if (!el) continue;
-      const tag = el.tagName.toUpperCase();
-      if (tag === "SCRIPT" || tag === "STYLE" || tag === "NOSCRIPT" || tag === "TEMPLATE" || tag === "TITLE") continue;
-      const s = getStyle(el);
-      if (s.visibility !== "visible") continue;
-      const effOp = getEffOp(el);
-      if (effOp < 0.15) continue;
-      const ink = el instanceof SVGElement ? parseColor(s.fill) : parseColor(s.color);
-      if (ink.a < 0.05) continue;
-      let rect;
-      if (el instanceof SVGElement) rect = el.getBoundingClientRect();
-      else { range.selectNodeContents(node); rect = range.getBoundingClientRect(); }
-      const box = clippedBox(el, rect);
-      if (!box || box.width < 2 || box.height < 2 || box.inView < 0.5) continue;
+      if (!text || !trendArrowRe.test(text) || !visibleTextBox(node, range)) continue;
       const snippet = text.replace(/\s+/g, " ").slice(0, 80);
       if (!seen.has(snippet)) { seen.add(snippet); bareArrowTextCards.push({ text: snippet }); }
     }
@@ -1572,16 +1566,9 @@ const LEGIBILITY_SAMPLES = String.raw`(() => {
       for (let node = walker.nextNode(); node; node = walker.nextNode()) {
         const text = (node.textContent || "").trim();
         if (!text) continue;
-        const el = node.parentElement;
-        if (!el) continue;
-        const tag = el.tagName.toUpperCase();
-        if (tag === "SCRIPT" || tag === "STYLE" || tag === "NOSCRIPT" || tag === "TEMPLATE" || tag === "TITLE") continue;
-        const s = getStyle(el);
-        if (s.visibility !== "visible") continue;
-        const effOp = getEffOp(el);
-        if (effOp < 0.25) continue;
-        const ink = el instanceof SVGElement ? parseColor(s.fill) : parseColor(s.color);
-        if (ink.a < 0.05) continue;
+        const hit = visibleTextNode(node, 0.25);
+        if (!hit) continue;
+        const { el, s, effOp } = hit;
         let rects;
         if (el instanceof SVGElement) {
           rects = [el.getBoundingClientRect()];

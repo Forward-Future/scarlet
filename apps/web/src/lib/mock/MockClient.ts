@@ -451,13 +451,16 @@ export class MockClient implements ScarletApi {
       ...(!rejects && { leftOut: { version: body.cut.before.version, joins: [{ at: newJoinAt, removed: target }] } }),
       noteIds: [], renders: [], ranges: diffTimelines(head, saved, fps).ranges, createdAt, updatedAt: createdAt,
     };
+    return this.commitAdjusted(projectId, project, saved, change);
+  }
+  private commitAdjusted(projectId: string, project: Project, saved: Timeline, change: Change): { project: Project; change: Change } {
     this.store.db.changes.unshift(change);
-    project.head = version;
-    project.updatedAt = createdAt;
-    this.store.summary(projectId).head = version;
+    project.head = saved.version;
+    project.updatedAt = change.createdAt;
+    this.store.summary(projectId).head = saved.version;
     const versions = this.store.db.versions[projectId] ?? [];
     for (const v of versions) v.isHead = false;
-    versions.push({ version, parent: change.fromVersion, name: saved.name, author: change.author, changeId: id, description, duration: timelineDuration(saved), isHead: true, createdAt });
+    versions.push({ version: saved.version, parent: change.fromVersion, name: saved.name, author: change.author, changeId: change.id, description: change.description, duration: timelineDuration(saved), isHead: true, createdAt: change.createdAt });
     this.store.db.versions[projectId] = versions;
     this.store.emitChange(change);
     this.store.emitProject(projectId);
@@ -514,17 +517,7 @@ export class MockClient implements ScarletApi {
       }],
       noteIds: [], renders: [], ranges: diffTimelines(head, saved, fps).ranges, createdAt, updatedAt: createdAt,
     };
-    this.store.db.changes.unshift(change);
-    project.head = version;
-    project.updatedAt = createdAt;
-    this.store.summary(projectId).head = version;
-    const versions = this.store.db.versions[projectId] ?? [];
-    for (const v of versions) v.isHead = false;
-    versions.push({ version, parent: change.fromVersion, name: saved.name, author: change.author, changeId: id, description, duration: timelineDuration(saved), isHead: true, createdAt });
-    this.store.db.versions[projectId] = versions;
-    this.store.emitChange(change);
-    this.store.emitProject(projectId);
-    return { project: { ...project }, change };
+    return this.commitAdjusted(projectId, project, saved, change);
   }
   async branches(projectId: string) {
     this.requireAuth();

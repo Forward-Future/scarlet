@@ -767,43 +767,29 @@ function besideWalk(tl: Timeline, run: readonly MediaClip[], side: "after" | "be
  * there, and of each recording whose sound plays beside them, to read where the speaker looks (`clocks`).
  */
 export function besideReach(tl: Timeline, framed: readonly FramedStretch[]) {
+  const sources = new Map<string, { from: number; to: number }>();
   const clocks = new Map<string, { from: number; to: number }>();
-  for (const f of framed) {
-    const run = (tl.tracks.find(t => t.id === f.trackId)?.clips ?? [])
-      .filter((c): c is MediaClip => c.kind === "media" && c.mediaId === f.mediaId && c.enabled !== false && c.timelineIn >= f.from - 0.01 && clipEnd(c) <= f.to + 0.01)
-      .sort((a, b) => a.timelineIn - b.timelineIn);
-    if (!run.length) continue;
-    for (const side of ["after", "before"] as const) {
-      const walk = besideWalk(tl, run, side);
-      if (!walk?.steps.length) continue;
-      const seconds = walk.steps.map(s => s.clockSource), was = clocks.get(walk.clock.mediaId);
-      clocks.set(walk.clock.mediaId, { from: Math.min(was?.from ?? Infinity, ...seconds), to: Math.max(was?.to ?? -Infinity, ...seconds) });
-    }
-  }
-  return { sources: besideSources(tl, framed),
-    clocks: [...clocks].map(([id, r]) => ({ id, from: Math.max(0, Math.floor(r.from) - 1), to: Math.ceil(r.to) + 1 })) };
-}
-
-/** The source seconds of each recording that the framed stretches and the video beside them reach, to read what it shows there. */
-function besideSources(tl: Timeline, framed: readonly FramedStretch[]): Array<{ id: string; from: number; to: number }> {
-  const reach = new Map<string, { from: number; to: number }>();
-  const add = (id: string, seconds: number[]) => {
-    const was = reach.get(id);
-    reach.set(id, { from: Math.min(was?.from ?? Infinity, ...seconds), to: Math.max(was?.to ?? -Infinity, ...seconds) });
+  const add = (map: Map<string, { from: number; to: number }>, id: string, seconds: number[]) => {
+    const was = map.get(id);
+    map.set(id, { from: Math.min(was?.from ?? Infinity, ...seconds), to: Math.max(was?.to ?? -Infinity, ...seconds) });
   };
+  const format = (map: Map<string, { from: number; to: number }>) =>
+    [...map].map(([id, r]) => ({ id, from: Math.max(0, Math.floor(r.from) - 1), to: Math.ceil(r.to) + 1 }));
   for (const f of framed) {
     const run = (tl.tracks.find(t => t.id === f.trackId)?.clips ?? [])
       .filter((c): c is MediaClip => c.kind === "media" && c.mediaId === f.mediaId && c.enabled !== false && c.timelineIn >= f.from - 0.01 && clipEnd(c) <= f.to + 0.01)
       .sort((a, b) => a.timelineIn - b.timelineIn);
     if (!run.length) continue;
     // The stretch's own text: what a picture over it sits on.
-    add(f.mediaId, run.flatMap(c => [c.sourceIn, c.sourceOut]));
+    add(sources, f.mediaId, run.flatMap(c => [c.sourceIn, c.sourceOut]));
     for (const side of ["after", "before"] as const) {
       const walk = besideWalk(tl, run, side);
-      if (walk?.steps.length) add(f.mediaId, [walk.edge, ...walk.steps.map(s => s.source)]);
+      if (!walk?.steps.length) continue;
+      add(sources, f.mediaId, [walk.edge, ...walk.steps.map(s => s.source)]);
+      add(clocks, walk.clock.mediaId, walk.steps.map(s => s.clockSource));
     }
   }
-  return [...reach].map(([id, r]) => ({ id, from: Math.max(0, Math.floor(r.from) - 1), to: Math.ceil(r.to) + 1 }));
+  return { sources: format(sources), clocks: format(clocks) };
 }
 
 /** How much a move changes what fills the video: the picture's growth in percent, and how far the centre goes in percent of the frame it leaves. */

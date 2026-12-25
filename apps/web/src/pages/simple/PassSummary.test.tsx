@@ -30,6 +30,20 @@ const actions: ChatActions = {
   lightMark: vi.fn(), reply: vi.fn(), revise: vi.fn(),
 };
 
+async function renderPassSummary(thread: ReturnType<typeof buildThreads>[number], edits: Omit<ThreadEdit, "at">[]) {
+  const store = new RailStore();
+  function Block() {
+    const list = useState<OpenList>(undefined);
+    const listedNeed = useRef(new Set<string>());
+    return <ReviewRailContext.Provider value={store}>
+      <PassSummary projectId={PRJ} thread={thread} edits={edits} actions={actions} list={list} listedNeed={listedNeed} listLoaded />
+    </ReviewRailContext.Provider>;
+  }
+  await act(async () => root.render(<Block />));
+  await act(async () => {});
+  return store;
+}
+
 it("counts on Needs review a pass's edit Scarlet didn't flag while the request about it has stopped to ask the editor", async () => {
   const db = buildDb();
   const base = db.changes.find(c => c.state === "approved") ?? db.changes[0]!;
@@ -52,16 +66,7 @@ it("counts on Needs review a pass's edit Scarlet didn't flag while the request a
     { changeId: change.id, spot: 1, label: "Cut the long pause", range: { start: 20, end: 22 }, previous: [] },
     { changeId: change.id, spot: 2, label: "Cut the repeat", range: { start: 30, end: 32 }, previous: [] },
   ];
-  const store = new RailStore();
-  function Block() {
-    const list = useState<OpenList>(undefined);
-    const listedNeed = useRef(new Set<string>());
-    return <ReviewRailContext.Provider value={store}>
-      <PassSummary projectId={PRJ} thread={thread} edits={edits} actions={actions} list={list} listedNeed={listedNeed} listLoaded />
-    </ReviewRailContext.Provider>;
-  }
-  await act(async () => root.render(<Block />));
-  await act(async () => {});
+  const store = await renderPassSummary(thread, edits);
 
   const view = store.view();
   // Both rows are Needs review's: the flagged cut, and the one that says Needs your answer.
@@ -90,16 +95,7 @@ it("does not mark a first-version B-roll or graphic fulfilled from a to-do as v2
     { changeId: "chg_gfx_rev", spot: 0, label: "A completed Sudoku beside an unfinished one", range: { start: 246, end: 251 }, kind: "graphic",
       previous: [{ changeId: "chg_todos", spot: 2 }, { changeId: "chg_gfx_1", spot: 0 }], priorMarkers: 1, check: REVISED_CHECK },
   ];
-  const store = new RailStore();
-  function Block() {
-    const list = useState<OpenList>(undefined);
-    const listedNeed = useRef(new Set<string>());
-    return <ReviewRailContext.Provider value={store}>
-      <PassSummary projectId={PRJ} thread={thread} edits={edits} actions={actions} list={list} listedNeed={listedNeed} listLoaded />
-    </ReviewRailContext.Provider>;
-  }
-  await act(async () => root.render(<Block />));
-  await act(async () => {});
+  const store = await renderPassSummary(thread, edits);
 
   const view = store.view();
   expect(view.sections.you.map(r => [r.label, r.version, r.value])).toEqual([

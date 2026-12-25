@@ -269,7 +269,8 @@ input[type="range"] {
     @apply block text-[12px] font-medium text-muted mb-1.5;
   }
   /* Inline dot-separated lists: each dot lives in the gap before its item and clips cleanly when that item wraps to a new line. */
-  .dot-list {
+  .dot-list,
+  .report-status {
     display: inline-flex;
     flex-wrap: wrap;
     align-items: baseline;
@@ -279,11 +280,13 @@ input[type="range"] {
     margin: -3px;
     overflow: clip;
   }
-  .dot-list > .dot-item {
+  .dot-list > .dot-item,
+  .report-status > .dot-item {
     position: relative;
     white-space: nowrap;
   }
-  .dot-list > .dot-item > .dot-sep {
+  .dot-list > .dot-item > .dot-sep,
+  .report-status > .dot-item > .dot-sep {
     position: absolute;
     right: calc(100% + 6px);
     width: 4px;
@@ -294,17 +297,10 @@ input[type="range"] {
   }
   /* What a Report beside an error says once pressed: sent, with Add details, or why it couldn't be. */
   .report-status {
-    @apply inline-flex flex-wrap items-baseline text-[12px] text-muted min-w-0;
-    column-gap: 16px;
-    row-gap: 2px;
-    padding: 3px;
-    margin: -3px;
-    overflow: clip;
+    @apply text-[12px] text-muted min-w-0;
   }
   .report-status > span { white-space: nowrap; }
   .report-status.is-saved { display: inline; padding: 0; margin: 0; overflow: visible; overflow-wrap: anywhere; }
-  .report-status > .dot-item { position: relative; white-space: nowrap; }
-  .report-status > .dot-item > .dot-sep { position: absolute; right: calc(100% + 6px); width: 4px; text-align: center; color: var(--color-dim); pointer-events: none; }
   .report-status.is-bad { @apply text-bad; }
   /* Its follow-up links rest as the chat's quiet links do (`.simple-link`): muted, medium, Retry's size, no rule until pointed at. */
   .report-status button { color: var(--color-muted); font-size: 12.5px; font-weight: 500; white-space: nowrap; cursor: pointer; text-decoration: underline;

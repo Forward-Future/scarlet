@@ -5050,7 +5050,7 @@ it("checks each surviving side independently before preview and save, and report
   } finally { Object.assign(mock.state, original); await editor.close(); }
 });
 
-it("reports a repeated onset that only plays in the fade, then clears it when the outgoing edge moves", async () => {
+async function setupStepOver() {
   const original = { timeline: mock.state.timeline, transcripts: mock.state.transcripts, waveform: mock.state.waveform, extra: mock.state.extra };
   const editor = await connect();
   const tl = emptyTimeline(mock.state.project.id);
@@ -5061,6 +5061,11 @@ it("reports a repeated onset that only plays in the fade, then clears it when th
   mock.state.transcripts = { m1: { ...transcript, segments: [{ id: "s", start: 0, end: 8, text: "Step over, over here.", words }] } };
   mock.state.waveform = (mediaId, from, to, points) => ({ mediaId, from, to, peaks: Array(points).fill(.2), rms: Array(points).fill(.2),
     speechActivity: [{ start: from, end: to }] });
+  return { original, editor, tl, words };
+}
+
+it("reports a repeated onset that only plays in the fade, then clears it when the outgoing edge moves", async () => {
+  const { original, editor, tl, words } = await setupStepOver();
   // The first vowel falls entirely after the picture cut, within the one-frame outgoing audio handle.
   const acoustic = [words[0]!, { text: "o", start: 2.011, end: 2.04 }, ...words.slice(2)];
   mock.state.extra = (req, res) => {
@@ -5088,16 +5093,7 @@ it("reports a repeated onset that only plays in the fade, then clears it when th
 });
 
 it("skips the partial-word check quietly where no speech reading is cached, and still reports a read that failed", async () => {
-  const original = { timeline: mock.state.timeline, transcripts: mock.state.transcripts, waveform: mock.state.waveform, extra: mock.state.extra };
-  const editor = await connect();
-  const tl = emptyTimeline(mock.state.project.id);
-  tl.tracks[1]!.clips.push(makeMediaClip("m1", 0, 8, 0));
-  mock.state.timeline = tl;
-  const words = [{ text: "step", start: 1.4, end: 1.8 }, { text: "over", start: 2.005, end: 2.25 },
-    { text: "over", start: 5.1, end: 5.35 }, { text: "here", start: 5.4, end: 5.7 }];
-  mock.state.transcripts = { m1: { ...transcript, segments: [{ id: "s", start: 0, end: 8, text: "Step over, over here.", words }] } };
-  mock.state.waveform = (mediaId, from, to, points) => ({ mediaId, from, to, peaks: Array(points).fill(.2), rms: Array(points).fill(.2),
-    speechActivity: [{ start: from, end: to }] });
+  const { original, editor, tl, words } = await setupStepOver();
   let failing = false;
   mock.state.extra = (req, res) => {
     if (!req.path.endsWith("/dialogue-detections")) return false;
@@ -5432,32 +5428,36 @@ describe("checking a short piece of dialogue kept between cuts", () => {
   });
 });
 
-it("reports the pauses and doubled words a saved part still plays, and trims a pause named by the word it follows", async () => {
+const emptyDialogueCuts: NonNullable<MockServer["state"]["extra"]> = (req, res) => {
+  if (!req.path.endsWith("/dialogue-cuts")) return false;
+  res.setHeader("Content-Type", "application/json");
+  res.end(JSON.stringify({ changes: [] }));
+  return true;
+};
+
+async function setupDialoguePart(version: string, clips: MediaClip[], words: Array<{ text: string; start: number; end: number }>, end = 10) {
   const original = { extra: mock.state.extra, waveform: mock.state.waveform, timeline: mock.state.timeline, transcripts: mock.state.transcripts };
   const editor = await connect();
   const tl = emptyTimeline(mock.state.project.id);
-  tl.version = "typing";
-  tl.tracks[0]!.clips = [makeMediaClip("m1", 0, 10, 0)];
+  tl.version = version;
+  tl.tracks[0]!.clips = clips;
   mock.state.timeline = tl;
-  // “have” is said twice, and 0.9 s pass before “signatures.”: under the second the editor's setting trims by itself.
-  const words = [{ text: "a", start: .5, end: .9 }, { text: "note.", start: 1, end: 1.4 }, { text: "You", start: 2, end: 2.4 },
-    { text: "have", start: 2.5, end: 2.9 }, { text: "have", start: 3, end: 3.4 }, { text: "signatures.", start: 4.3, end: 5.2 }, { text: "too", start: 5.3, end: 5.7 }];
-  mock.state.transcripts = { m1: { id: "t1", mediaId: "m1", segments: [{ id: "s", text: words.map(w => w.text).join(" "), words, start: .5, end: 5.7 }] } };
-  mock.state.waveform = (mediaId, from, to, points) => {
-    const levels = Array.from({ length: points }, (_, i) => words.some(w => w.start <= from + (i + .5) * (to - from) / points && from + (i + .5) * (to - from) / points < w.end) ? .2 : .001);
-    return { mediaId, from, to, peaks: levels, rms: levels, speechActivity: words.map(w => ({ start: w.start, end: w.end })) };
-  };
-  mock.state.extra = (req, res) => {
-    if (!req.path.endsWith("/dialogue-cuts")) return false;
-    res.setHeader("Content-Type", "application/json");
-    res.end(JSON.stringify({ changes: [] }));
-    return true;
-  };
+  mock.state.transcripts = { m1: { id: "t1", mediaId: "m1", segments: [{ id: "s", text: words.map(w => w.text).join(" "), words, start: words[0]!.start, end: words.at(-1)!.end }] } };
+  mock.state.waveform = (mediaId, from, to, points) => spokenWaveform(mediaId, from, to, points, words);
+  mock.state.extra = emptyDialogueCuts;
   const apply = async (...cuts: object[]) => {
-    const r = await editor.callTool({ name: "dialogue_apply_cuts", arguments: { includeEvidence: true, version: tl.version, description: "Tightened the tour", range: { start: 0, end: 10 }, cuts } }) as CallToolResult;
+    const r = await editor.callTool({ name: "dialogue_apply_cuts", arguments: { includeEvidence: true, version: tl.version, description: "Tightened the tour", range: { start: 0, end }, cuts } }) as CallToolResult;
     expect(r.isError, textOf(r)).toBeFalsy();
     return JSON.parse(textOf(r));
   };
+  return { original, editor, tl, apply };
+}
+
+it("reports the pauses and doubled words a saved part still plays, and trims a pause named by the word it follows", async () => {
+  // “have” is said twice, and 0.9 s pass before “signatures.”: under the second the editor's setting trims by itself.
+  const words = [{ text: "a", start: .5, end: .9 }, { text: "note.", start: 1, end: 1.4 }, { text: "You", start: 2, end: 2.4 },
+    { text: "have", start: 2.5, end: 2.9 }, { text: "have", start: 3, end: 3.4 }, { text: "signatures.", start: 4.3, end: 5.2 }, { text: "too", start: 5.3, end: 5.7 }];
+  const { original, editor, apply } = await setupDialoguePart("typing", [makeMediaClip("m1", 0, 10, 0)], words);
   const tail = { kind: "pause", reason: "Room tone after the last word.", start: 6.2, end: 9.4, decision: "cut" };
   try {
     const first = await apply(tail);
@@ -5483,25 +5483,9 @@ it("reports the pauses and doubled words a saved part still plays, and trims a p
 });
 
 it("places a part's pauses and silences in the part when an opening plays the same words first", async () => {
-  const original = { extra: mock.state.extra, waveform: mock.state.waveform, timeline: mock.state.timeline, transcripts: mock.state.transcripts };
-  const editor = await connect();
-  const tl = emptyTimeline(mock.state.project.id);
-  tl.version = "opening";
   // The opening is the talk's first 7 s, copied to the start. The part is over the talk, from 7 s.
-  tl.tracks[0]!.clips = [makeMediaClip("m1", 0, 7, 0), makeMediaClip("m1", 0, 10, 7)];
-  mock.state.timeline = tl;
   const words = [{ text: "note.", start: 1, end: 1.4 }, { text: "You", start: 2, end: 2.4 }, { text: "have", start: 2.5, end: 2.9 }, { text: "signatures.", start: 5.4, end: 6 }];
-  mock.state.transcripts = { m1: { id: "t1", mediaId: "m1", segments: [{ id: "s", text: words.map(w => w.text).join(" "), words, start: 1, end: 6 }] } };
-  mock.state.waveform = (mediaId, from, to, points) => {
-    const levels = Array.from({ length: points }, (_, i) => words.some(w => w.start <= from + (i + .5) * (to - from) / points && from + (i + .5) * (to - from) / points < w.end) ? .2 : .001);
-    return { mediaId, from, to, peaks: levels, rms: levels, speechActivity: words.map(w => ({ start: w.start, end: w.end })) };
-  };
-  mock.state.extra = (req, res) => {
-    if (!req.path.endsWith("/dialogue-cuts")) return false;
-    res.setHeader("Content-Type", "application/json");
-    res.end(JSON.stringify({ changes: [] }));
-    return true;
-  };
+  const { original, editor, tl } = await setupDialoguePart("opening", [makeMediaClip("m1", 0, 7, 0), makeMediaClip("m1", 0, 10, 7)], words);
   try {
     const r = await editor.callTool({ name: "dialogue_apply_cuts", arguments: { includeEvidence: true, version: tl.version, description: "Tightened the talk", range: { start: 7, end: 17 },
       cuts: [{ kind: "pause", reason: "Room tone after the last word.", start: 13.5, end: 16.5, decision: "cut" }] } }) as CallToolResult;
@@ -5569,29 +5553,8 @@ it("places each copy of what a part still plays where that copy plays, in a part
 });
 
 it("lists a silence once per pass, and again once a cut leaves it another length", async () => {
-  const original = { extra: mock.state.extra, waveform: mock.state.waveform, timeline: mock.state.timeline, transcripts: mock.state.transcripts };
-  const editor = await connect();
-  const tl = emptyTimeline(mock.state.project.id);
-  tl.version = "waits";
-  tl.tracks[0]!.clips = [makeMediaClip("m1", 0, 7, 0)];
-  mock.state.timeline = tl;
   const words = [{ text: "a", start: .5, end: .9 }, { text: "note.", start: 1, end: 1.4 }, { text: "You", start: 3, end: 3.4 }, { text: "have", start: 3.5, end: 3.9 }];
-  mock.state.transcripts = { m1: { id: "t1", mediaId: "m1", segments: [{ id: "s", text: words.map(w => w.text).join(" "), words, start: .5, end: 3.9 }] } };
-  mock.state.waveform = (mediaId, from, to, points) => {
-    const levels = Array.from({ length: points }, (_, i) => words.some(w => w.start <= from + (i + .5) * (to - from) / points && from + (i + .5) * (to - from) / points < w.end) ? .2 : .001);
-    return { mediaId, from, to, peaks: levels, rms: levels, speechActivity: words.map(w => ({ start: w.start, end: w.end })) };
-  };
-  mock.state.extra = (req, res) => {
-    if (!req.path.endsWith("/dialogue-cuts")) return false;
-    res.setHeader("Content-Type", "application/json");
-    res.end(JSON.stringify({ changes: [] }));
-    return true;
-  };
-  const apply = async (...cuts: object[]) => {
-    const r = await editor.callTool({ name: "dialogue_apply_cuts", arguments: { includeEvidence: true, version: tl.version, description: "Tightened the tour", range: { start: 0, end: 7 }, cuts } }) as CallToolResult;
-    expect(r.isError, textOf(r)).toBeFalsy();
-    return JSON.parse(textOf(r));
-  };
+  const { original, editor, apply } = await setupDialoguePart("waits", [makeMediaClip("m1", 0, 7, 0)], words, 7);
   const tail = { kind: "pause", reason: "Room tone after the last word.", start: 4.4, end: 6.6, decision: "cut" };
   try {
     expect((await apply(tail)).keptSilences).toEqual([{ at: 1.4, seconds: 1.6, after: "note.", before: "You", afterWord: 1 }]);
@@ -5965,31 +5928,10 @@ it("saves a pause trim that takes only the quiet between takes the transcript ti
 });
 
 it("counts a silence as decided when its keep names words or its range is protected for the picture", async () => {
-  const original = { extra: mock.state.extra, waveform: mock.state.waveform, timeline: mock.state.timeline, transcripts: mock.state.transcripts };
-  const editor = await connect();
-  const tl = emptyTimeline(mock.state.project.id);
-  tl.version = "typing";
-  tl.tracks[0]!.clips = [makeMediaClip("m1", 0, 10, 0)];
-  mock.state.timeline = tl;
   // 3.6 s without a word between “note.” and “You”, and a shorter pause before “signatures.”.
   const words = [{ text: "a", start: .5, end: .9 }, { text: "note.", start: 1, end: 1.4 }, { text: "You", start: 5, end: 5.4 },
     { text: "have", start: 5.5, end: 5.9 }, { text: "signatures.", start: 7, end: 7.6 }];
-  mock.state.transcripts = { m1: { id: "t1", mediaId: "m1", segments: [{ id: "s", text: words.map(w => w.text).join(" "), words, start: .5, end: 7.6 }] } };
-  mock.state.waveform = (mediaId, from, to, points) => {
-    const levels = Array.from({ length: points }, (_, i) => words.some(w => w.start <= from + (i + .5) * (to - from) / points && from + (i + .5) * (to - from) / points < w.end) ? .2 : .001);
-    return { mediaId, from, to, peaks: levels, rms: levels, speechActivity: words.map(w => ({ start: w.start, end: w.end })) };
-  };
-  mock.state.extra = (req, res) => {
-    if (!req.path.endsWith("/dialogue-cuts")) return false;
-    res.setHeader("Content-Type", "application/json");
-    res.end(JSON.stringify({ changes: [] }));
-    return true;
-  };
-  const apply = async (...cuts: object[]) => {
-    const r = await editor.callTool({ name: "dialogue_apply_cuts", arguments: { includeEvidence: true, version: tl.version, description: "Tightened the tour", range: { start: 0, end: 10 }, cuts } }) as CallToolResult;
-    expect(r.isError, textOf(r)).toBeFalsy();
-    return JSON.parse(textOf(r));
-  };
+  const { original, editor, tl, apply } = await setupDialoguePart("typing", [makeMediaClip("m1", 0, 10, 0)], words);
   const pause = { kind: "pause", reason: "He is typing the note." };
   const cut = { ...pause, start: 6.1, end: 6.8, decision: "cut", summary: "Shorten the pause before signatures." };
   try {
@@ -7025,21 +6967,20 @@ it("moves a first cut's edge off a piece of sound and reports it, and refuses a 
 const estimated = { ...transcript, aligning: { through: 1 }, segments: transcript.segments.map(s => ({ ...s,
   words: s.words.map(w => w.end <= 1 ? w : { ...w, start: w.start - 0.3, end: w.end - 0.3 }) })) };
 
-it("reads a transcript whose words are still being placed on the audio, and holds a cut until its words are", async () => {
+async function setupTranscriptVersion(version: string, m1: Transcript) {
   const original = { extra: mock.state.extra, timeline: mock.state.timeline, waveform: mock.state.waveform, transcripts: mock.state.transcripts };
   const tl = emptyTimeline(mock.state.project.id);
-  tl.version = "aligning";
+  tl.version = version;
   tl.tracks[0]!.clips = [makeMediaClip("m1", 0, 6, 0)];
   mock.state.timeline = tl;
   mock.state.waveform = spokenWaveform;
-  mock.state.extra = (req, res) => {
-    if (!req.path.endsWith("/dialogue-cuts")) return false;
-    res.setHeader("Content-Type", "application/json");
-    res.end(JSON.stringify({ changes: [] }));
-    return true;
-  };
-  mock.state.transcripts = { m1: estimated };
-  const editor = await connect(undefined, undefined, undefined, 0);
+  mock.state.extra = emptyDialogueCuts;
+  mock.state.transcripts = { m1 };
+  return { original, tl, editor: await connect(undefined, undefined, undefined, 0) };
+}
+
+it("reads a transcript whose words are still being placed on the audio, and holds a cut until its words are", async () => {
+  const { original, tl, editor } = await setupTranscriptVersion("aligning", estimated);
   try {
     // The words and their indices can be read at once. The result says how far their times are final.
     const read = textOf(await editor.callTool({ name: "transcript_get", arguments: { mediaId: "m1", fromWord: 4, toWord: 4 } }) as CallToolResult);
@@ -7171,20 +7112,7 @@ it.each(["transcript_get", "transcript_search"])("refuses a word reference %s sh
 });
 
 it("holds word references against the words from before the model's own transcript_fix only until it reads them again", async () => {
-  const original = { extra: mock.state.extra, timeline: mock.state.timeline, waveform: mock.state.waveform, transcripts: mock.state.transcripts };
-  const tl = emptyTimeline(mock.state.project.id);
-  tl.version = "fixed";
-  tl.tracks[0]!.clips = [makeMediaClip("m1", 0, 6, 0)];
-  mock.state.timeline = tl;
-  mock.state.waveform = spokenWaveform;
-  mock.state.extra = (req, res) => {
-    if (!req.path.endsWith("/dialogue-cuts")) return false;
-    res.setHeader("Content-Type", "application/json");
-    res.end(JSON.stringify({ changes: [] }));
-    return true;
-  };
-  mock.state.transcripts = { m1: structuredClone(transcript) };
-  const editor = await connect(undefined, undefined, undefined, 0);
+  const { original, tl, editor } = await setupTranscriptVersion("fixed", structuredClone(transcript));
   try {
     const read = async (fromWord: number, toWord: number) => textOf(await editor.callTool({ name: "transcript_get", arguments: { mediaId: "m1", fromWord, toWord } }) as CallToolResult);
     const fix = async (args: object) => firstJson(await editor.callTool({ name: "transcript_fix", arguments: { mediaIds: ["m1"], ...args } }) as CallToolResult);
@@ -7224,20 +7152,7 @@ it("holds word references against the words from before the model's own transcri
 });
 
 it("refuses a word reference from an earlier read even after a later read showed the new list", async () => {
-  const original = { extra: mock.state.extra, timeline: mock.state.timeline, waveform: mock.state.waveform, transcripts: mock.state.transcripts };
-  const tl = emptyTimeline(mock.state.project.id);
-  tl.version = "reread-twice";
-  tl.tracks[0]!.clips = [makeMediaClip("m1", 0, 6, 0)];
-  mock.state.timeline = tl;
-  mock.state.waveform = spokenWaveform;
-  mock.state.extra = (req, res) => {
-    if (!req.path.endsWith("/dialogue-cuts")) return false;
-    res.setHeader("Content-Type", "application/json");
-    res.end(JSON.stringify({ changes: [] }));
-    return true;
-  };
-  mock.state.transcripts = { m1: estimated };
-  const editor = await connect(undefined, undefined, undefined, 0);
+  const { original, tl, editor } = await setupTranscriptVersion("reread-twice", estimated);
   try {
     expect(textOf(await editor.callTool({ name: "transcript_get", arguments: { mediaId: "m1" } }) as CallToolResult)).toContain("#4 2.20-2.40 Um,");
     const [segment] = transcript.segments;

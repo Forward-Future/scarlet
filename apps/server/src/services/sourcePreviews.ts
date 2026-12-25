@@ -224,6 +224,21 @@ class SourcePreviews {
       ...fullProxyVariants(root, [local], media.height, media.width, proxyExtOf(media)).flatMap(v => [v.file, sourceCheckpointDir(root, local, v.suffix)])];
   }
 
+  private async encodeOnce(ctx: Ctx, projectId: string, file: string, signal: AbortSignal, lifetime: AbortSignal, run: () => Promise<void>): Promise<string> {
+    while (true) {
+      signal.throwIfAborted();
+      lifetime.throwIfAborted();
+      const same = this.encoding.get(file);
+      if (same) { await same; return file; }
+      if (this.encoding.size < 2) break;
+      await Promise.race([...this.encoding.values()].map(job => job.catch(() => {})));
+    }
+    const job = ctx.track(run().finally(() => this.encoding.delete(file)), projectId);
+    this.encoding.set(file, job);
+    await job;
+    return file;
+  }
+
   /**
    * A single-track AAC preview for a sound-only recording with several audio tracks, keyed by the track Scarlet hears
    * (or all of them mixed) so playback hears the editor's choice instead of whichever track the player picks.
@@ -235,15 +250,7 @@ class SourcePreviews {
     const file = join(root, `audio-${identity.shared ?? identity.local}.mp4`);
     if ((await stat(file).catch(() => null))?.size) return file;
 
-    while (true) {
-      signal.throwIfAborted();
-      lifetime.throwIfAborted();
-      const same = this.encoding.get(file);
-      if (same) { await same; return file; }
-      if (this.encoding.size < 2) break;
-      await Promise.race([...this.encoding.values()].map(job => job.catch(() => {})));
-    }
-    const job = ctx.track((async () => {
+    return this.encodeOnce(ctx, media.projectId, file, signal, lifetime, async () => {
       await mkdir(root, { recursive: true });
       if ((await stat(file).catch(() => null))?.size) return;
       const temp = file + "." + randomUUID() + ".part.mp4";
@@ -261,10 +268,7 @@ class SourcePreviews {
       } finally {
         await rm(temp, { force: true }).catch(() => {});
       }
-    })().finally(() => this.encoding.delete(file)), media.projectId);
-    this.encoding.set(file, job);
-    await job;
-    return file;
+    });
   }
 
   async get(ctx: Ctx, media: MediaWithStatus & { projectId: string }, index: number, signal: AbortSignal): Promise<string> {
@@ -286,15 +290,7 @@ class SourcePreviews {
     if (await utimes(file, now, now).then(() => true, () => false)) return file;
 
     // Coalesce range requests from the media element and avoid encoding stale queued seeks.
-    while (true) {
-      signal.throwIfAborted();
-      lifetime.throwIfAborted();
-      const same = this.encoding.get(file);
-      if (same) { await same; return file; }
-      if (this.encoding.size < 2) break;
-      await Promise.race([...this.encoding.values()].map(job => job.catch(() => {})));
-    }
-    const job = ctx.track((async () => {
+    return this.encodeOnce(ctx, media.projectId, file, signal, lifetime, async () => {
       await mkdir(dir, { recursive: true });
       if ((await stat(file).catch(() => null))?.size) return;
       const temp = file + "." + randomUUID() + ".part.mp4";
@@ -324,10 +320,7 @@ class SourcePreviews {
         await Promise.all(files.filter(entry => entry.path !== file).slice(0, names.length - 32)
           .map(entry => rm(entry.path, { force: true }).catch(() => {})));
       }
-    })().finally(() => this.encoding.delete(file)), media.projectId);
-    this.encoding.set(file, job);
-    await job;
-    return file;
+    });
   }
 }
 

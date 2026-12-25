@@ -97,22 +97,12 @@ const OVERLAY_MOTION = `
  * - Seamless infinite slow-scrolling background ticker text driven deterministically by `window.scarletSeek(seconds)`
  * - Generic system font stacks first so headless Chrome renders cleanly on macOS, Windows, and Linux with zero missing fonts.
  */
-function buildEditorialCardHtml(opts: EditorialCardPageOptions): string {
-  const duration = opts.duration;
-  const enterX = opts.enterX ?? 68;
-  const enterY = opts.enterY ?? 0;
-  const centerX = Boolean(opts.centerX);
-  const centerY = Boolean(opts.centerY);
-  const hlStart = opts.highlightStart ?? 0.72;
-  const hlEnd = opts.highlightEnd ?? 1.42;
-  const opaque = opts.backdrop?.mode === "full";
-  const exitDuration = opts.exitDuration ?? (opaque ? 0 : 0.75);
-
+function cardHtmlHead(title: string, opaque = false): string {
   return `<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8" />
-<title>${escapeHtml(opts.title)}</title>
+<title>${escapeHtml(title)}</title>
 <style>
   :root {
     --ff-orange: #FF5033;
@@ -143,7 +133,21 @@ function buildEditorialCardHtml(opts: EditorialCardPageOptions): string {
     width: 1920px;
     height: 1080px;
     overflow: hidden;
-  }
+  }`;
+}
+
+function buildEditorialCardHtml(opts: EditorialCardPageOptions): string {
+  const duration = opts.duration;
+  const enterX = opts.enterX ?? 68;
+  const enterY = opts.enterY ?? 0;
+  const centerX = Boolean(opts.centerX);
+  const centerY = Boolean(opts.centerY);
+  const hlStart = opts.highlightStart ?? 0.72;
+  const hlEnd = opts.highlightEnd ?? 1.42;
+  const opaque = opts.backdrop?.mode === "full";
+  const exitDuration = opts.exitDuration ?? (opaque ? 0 : 0.75);
+
+  return `${cardHtmlHead(opts.title, opaque)}
 
   /* Soft dark edge fade for side-by-side cards and clean matte Charcoal for full-screen stages */
   .ff-scrim {
@@ -688,38 +692,7 @@ function buildFloatingPhotoCardHtml(opts: {
   const duration = opts.duration;
   const exitDuration = opts.exitDuration ?? 0.75;
 
-  return `<!doctype html>
-<html lang="en">
-<head>
-<meta charset="utf-8" />
-<title>${escapeHtml(opts.title)}</title>
-<style>
-  :root {
-    --ff-orange: #FF5033;
-    --ff-charcoal: #101010;
-    --ff-charcoal-90: #181817;
-    --ff-light: #FAF8F7;
-    --ff-violet: #CCA5FF;
-    --ff-butter: #FDF3BA;
-    --ff-sans: system-ui, -apple-system, "Inter", "Arial", Helvetica, sans-serif;
-    --ff-mono: ui-monospace, "IBM Plex Mono", "Menlo", Consolas, monospace;
-  }
-  * { box-sizing: border-box; margin: 0; padding: 0; }
-  html, body {
-    width: 1920px;
-    height: 1080px;
-    overflow: hidden;
-    background: transparent;
-    font-family: var(--ff-sans);
-    -webkit-font-smoothing: antialiased;
-    text-rendering: optimizeLegibility;
-  }
-  .ff-stage {
-    position: relative;
-    width: 1920px;
-    height: 1080px;
-    overflow: hidden;
-  }
+  return `${cardHtmlHead(opts.title)}
   /* Crisp off-white editorial frame around the floating portrait so dark edges pop cleanly without dimming the room */
   .ff-photo-frame {
     position: absolute;

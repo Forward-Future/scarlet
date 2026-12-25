@@ -704,7 +704,7 @@ function opFacets(change: Change, { before, after, media }: Clocks, fallbackPlac
 
 type MediaClip = Extract<Clip, { kind: "media" }>;
 
-const sameJson = (a: unknown, b: unknown) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
+const sameJson = (a: unknown, b: unknown) => equal(a ?? null, b ?? null);
 
 function normTransform(t: MediaClip["transform"] | undefined) {
   return {

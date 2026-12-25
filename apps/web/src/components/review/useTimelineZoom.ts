@@ -308,6 +308,16 @@ export function useTimelineZoom(track: RefObject<HTMLDivElement | null>, start: 
       zoomBy(Math.exp(clamp(-deltaPx * sensitivity, -1, 1)), fraction(clientX), true);
     }
 
+    function breakOutToPinch(deltaPx: number, clientX: number, now: number) {
+      pendingPinchWheel += deltaPx;
+      if (Math.abs(pendingPinchWheel) < CTRL_WHEEL_BREAKOUT_PX) return;
+      const excess = pendingPinchWheel - Math.sign(pendingPinchWheel) * CTRL_WHEEL_BREAKOUT_PX;
+      mode = "pinch";
+      pendingPinchWheel = 0;
+      gestureAt = now;
+      zoomWheel(excess, clientX, true);
+    }
+
     function wheel(event: WheelEvent) {
       if (!total || dragging.current) return;
       event.preventDefault();
@@ -327,13 +337,7 @@ export function useTimelineZoom(track: RefObject<HTMLDivElement | null>, start: 
         if (!delta) return;
         // On Windows/Linux, Ctrl+wheel is also WebView2 pinch, so preserve pan breakout when zoom is on Mod (Ctrl).
         if (wheelZoom === "mod" && !mac && mode === "pan") {
-          pendingPinchWheel += delta;
-          if (Math.abs(pendingPinchWheel) < CTRL_WHEEL_BREAKOUT_PX) return;
-          const excess = pendingPinchWheel - Math.sign(pendingPinchWheel) * CTRL_WHEEL_BREAKOUT_PX;
-          mode = "pinch";
-          pendingPinchWheel = 0;
-          gestureAt = now;
-          zoomWheel(excess, event.clientX, true);
+          breakOutToPinch(delta, event.clientX, now);
           return;
         }
         mode = "zoom";
@@ -363,13 +367,7 @@ export function useTimelineZoom(track: RefObject<HTMLDivElement | null>, start: 
       // Trackpad pinch on WebView2/Chromium arrives as Ctrl + wheel (and stays active unless Ctrl was explicitly mapped to pan).
       if (event.ctrlKey) {
         if (mode === "pan") {
-          pendingPinchWheel += dy;
-          if (Math.abs(pendingPinchWheel) < CTRL_WHEEL_BREAKOUT_PX) return;
-          const excess = pendingPinchWheel - Math.sign(pendingPinchWheel) * CTRL_WHEEL_BREAKOUT_PX;
-          mode = "pinch";
-          pendingPinchWheel = 0;
-          gestureAt = now;
-          zoomWheel(excess, event.clientX, true);
+          breakOutToPinch(dy, event.clientX, now);
           return;
         }
         mode = "pinch";

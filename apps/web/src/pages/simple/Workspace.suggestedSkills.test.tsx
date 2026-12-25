@@ -10,12 +10,7 @@ import { useProjectStore, type ProjectData } from "../../stores/project";
 import { useSkillsStore } from "../../stores/skills";
 import { useUiStore } from "../../stores/ui";
 import { SimpleWorkspace } from "../SimpleWorkspace";
-
-function stubMedia() {
-  Object.defineProperty(HTMLMediaElement.prototype, "pause", { configurable: true, value: vi.fn() });
-  Object.defineProperty(HTMLMediaElement.prototype, "play", { configurable: true, value: vi.fn(() => Promise.resolve()) });
-  Object.defineProperty(HTMLMediaElement.prototype, "load", { configurable: true, value: vi.fn() });
-}
+import { stubMedia } from "./simpleWorkspace.testkit";
 
 describe("starter skill suggestions in the workspace", () => {
   let container: HTMLDivElement;

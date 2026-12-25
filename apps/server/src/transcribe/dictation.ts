@@ -228,17 +228,9 @@ export async function filterDictationText(input: {
         return initial;
       }
     }
-    if (!levels.rms.length) {
-      log("[transcribe] dictation: the recording held no audio, so it is left empty");
-      return "";
-    }
-
-    const peakDb = peakDbfsOf(levels);
-    const loudest = `loudest ${peakDb.toFixed(0)} dBFS`;
-    if (peakDb < UNHEARD_DBFS) {
-      log(`[transcribe] dictation: heard nothing (${loudest}), so it is left empty`);
-      return "";
-    }
+    const audible = checkAudiblePeak(levels, log);
+    if (!audible) return "";
+    const { peakDb, loudest } = audible;
 
     const { segments, dropped } = withoutUnheardSegments(input.segments, levels);
     const text = spokenText(segments);
@@ -250,17 +242,36 @@ export async function filterDictationText(input: {
 
     // Only run WebRTC VAD when the recording is quiet room tone or the transcript matches a known Whisper
     // silence hallucination — for clear spoken commands the VAD result is never needed.
-    if ((peakDb < QUIET_ROOM_DBFS || isSilenceHallucination(text)) && wav) {
-      const voiceSeconds = await totalVoiceSeconds(wav, input.signal, log);
-      if (voiceSeconds !== undefined && voiceSeconds < MIN_VOICE_SECONDS) {
-        log(`[transcribe] dictation: no voice detected (${loudest}), so it is left empty`);
-        return "";
-      }
+    if ((peakDb < QUIET_ROOM_DBFS || isSilenceHallucination(text)) && wav && await hasNoVoice(wav, loudest, input.signal, log)) {
+      return "";
     }
     return text;
   } finally {
     if (ownedWav && wav) await removeTemporary(wav);
   }
+}
+
+function checkAudiblePeak(levels: DictationLevels, log: (message: string) => void): { peakDb: number; loudest: string } | undefined {
+  if (!levels.rms.length) {
+    log("[transcribe] dictation: the recording held no audio, so it is left empty");
+    return undefined;
+  }
+  const peakDb = peakDbfsOf(levels);
+  const loudest = `loudest ${peakDb.toFixed(0)} dBFS`;
+  if (peakDb < UNHEARD_DBFS) {
+    log(`[transcribe] dictation: heard nothing (${loudest}), so it is left empty`);
+    return undefined;
+  }
+  return { peakDb, loudest };
+}
+
+async function hasNoVoice(wav: string, loudest: string, signal: AbortSignal | undefined, log: (message: string) => void): Promise<boolean> {
+  const voiceSeconds = await totalVoiceSeconds(wav, signal, log);
+  if (voiceSeconds !== undefined && voiceSeconds < MIN_VOICE_SECONDS) {
+    log(`[transcribe] dictation: no voice detected (${loudest}), so it is left empty`);
+    return true;
+  }
+  return false;
 }
 
 /** A dictation that took this long gets a second line on how busy the graphics chip was, where the computer can say. */
@@ -310,26 +321,13 @@ export async function readDictation(ctx: { paths: { tmp: string }; log(message: 
         recording.signal?.throwIfAborted();
       }
       if (levels) {
-        if (!levels.rms.length) {
-          ctx.log("[transcribe] dictation: the recording held no audio, so it is left empty");
+        const log = (message: string) => ctx.log(message);
+        const audible = checkAudiblePeak(levels, log);
+        if (!audible || (audible.peakDb < QUIET_ROOM_DBFS && await hasNoVoice(preparedWav, audible.loudest, recording.signal, log))) {
           outcome = "empty";
           return "";
         }
-        const peakDb = peakDbfsOf(levels);
-        const loudest = `loudest ${peakDb.toFixed(0)} dBFS`;
-        if (peakDb < UNHEARD_DBFS) {
-          ctx.log(`[transcribe] dictation: heard nothing (${loudest}), so it is left empty`);
-          outcome = "empty";
-          return "";
-        }
-        if (peakDb < QUIET_ROOM_DBFS) {
-          const voiceSeconds = await totalVoiceSeconds(preparedWav, recording.signal, message => ctx.log(message));
-          if (voiceSeconds !== undefined && voiceSeconds < MIN_VOICE_SECONDS) {
-            ctx.log(`[transcribe] dictation: no voice detected (${loudest}), so it is left empty`);
-            outcome = "empty";
-            return "";
-          }
-        }
+        const { peakDb } = audible;
         const trim = trimSilenceBounds(levels, peakDb);
         if (trim) {
           const candidate = join(ctx.paths.tmp, `${newId("trim")}.wav`);

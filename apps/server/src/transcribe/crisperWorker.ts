@@ -105,7 +105,7 @@ let aside: ReturnType<typeof setTimeout> | undefined;
 /** How many times running it couldn't. */
 let givenBack = 0;
 
-function lines(stream: Readable, each: (line: string) => void) {
+export function lines(stream: Readable, each: (line: string) => void) {
   let rest = "";
   stream.on("data", (data: Buffer) => {
     rest += data.toString("utf8");
@@ -122,7 +122,7 @@ function lines(stream: Readable, each: (line: string) => void) {
   });
 }
 
-const tail = (errors: string) => errors.trim().split("\n").slice(-6).join("\n");
+export const tail = (errors: string) => errors.trim().split("\n").slice(-6).join("\n");
 
 function start(seat: Seat, request: CrisperRequest, key: string): Worker {
   const { binary, args } = request;

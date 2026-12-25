@@ -1,15 +1,10 @@
 import { useEffect, useMemo, useState } from "react";
 import type { Task } from "@scarlet/shared";
 import type { Change } from "@scarlet/timeline";
+import { parseIsoMs } from "../../lib/format";
 import { requestRoots } from "../../lib/requestRuns";
 import { isWorkingTask, workTime, workTimeLabel } from "../../lib/taskRun";
 import { useProjectStore } from "../../stores/project";
-
-function parseMs(iso?: string): number | undefined {
-  if (!iso) return undefined;
-  const ms = Date.parse(iso);
-  return Number.isFinite(ms) ? ms : undefined;
-}
 
 /**
  * Elapsed work in the Working section:
@@ -113,11 +108,11 @@ export function WorkingElapsed({
   } else if (hasWorkingChange) {
     const finishedAnchor = durations.length
       ? attempts.flatMap(task => {
-        const finished = parseMs(task.finishedAt);
+        const finished = parseIsoMs(task.finishedAt);
         return finished !== undefined ? [finished] : [];
       }).sort((a, b) => a - b).at(-1)
       : undefined;
-    const startMs = finishedAnchor ?? parseMs(change?.updatedAt) ?? parseMs(change?.createdAt) ?? parseMs(since);
+    const startMs = finishedAnchor ?? parseIsoMs(change?.updatedAt) ?? parseIsoMs(change?.createdAt) ?? parseIsoMs(since);
     if (startMs !== undefined) {
       totalMs = workedMs + Math.max(0, now - startMs);
       live = true;

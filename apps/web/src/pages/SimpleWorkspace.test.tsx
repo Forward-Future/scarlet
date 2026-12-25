@@ -8078,9 +8078,7 @@ it("names a cut another request made round the open cut, and opens it when its m
   expect(container.querySelector(".edit-card")?.textContent).toContain("Cut the repeated false start");
 });
 
-it("opens a cut on the version before an earlier batch's cut beside it, so that cut shows as a gap too", async () => {
-  // The pass's first batch took out 14–16 s; its next batch took out 8.5–9.5 s, a few seconds before it.
-  const first = { op: "rippleDelete" as const, start: 14, end: 16 };
+function setupTwoBatches(first: { op: "rippleDelete"; start: number; end: number }) {
   const next = { op: "rippleDelete" as const, start: 8.5, end: 9.5 };
   const before = { ...data.timeline!, version: "v_before" };
   const batch = { ...applyOps(before, [first]), version: "v_batch" };
@@ -8094,13 +8092,19 @@ it("opens a cut on the version before an earlier batch's cut beside it, so that 
     createdAt: new Date(Date.parse(approved.createdAt!) + 60_000).toISOString(),
     timelineEdits: undefined, approvedSpots: undefined, appliedReview: undefined, cutReasons: [{ ...next, reason: "Drop the long pause" }] }] };
   useProjectStore.setState({ current: data });
+  vi.spyOn(api, "timeline").mockImplementation(async (_, version) => ({ timeline: version === "v_before" ? before : version === "v_batch" ? batch : working }));
+  return { working };
+}
+
+it("opens a cut on the version before an earlier batch's cut beside it, so that cut shows as a gap too", async () => {
+  // The pass's first batch took out 14–16 s; its next batch took out 8.5–9.5 s, a few seconds before it.
+  const { working } = setupTwoBatches({ op: "rippleDelete", start: 14, end: 16 });
   vi.spyOn(api, "threadEdits").mockResolvedValue({ version: working.version, edits: [
     { changeId: "chg_approved_2b", spot: 0, label: "Drop the long pause", range: { start: 8.5, end: 8.5 }, at: 8.5,
       beforeCut: { version: "v_batch", removed: { start: 8.5, end: 9.5 } }, previous: [] },
     { changeId: "chg_approved_2", spot: 0, label: "Drop the retake", range: { start: 13, end: 13 }, at: 13,
       beforeCut: { version: "v_before", removed: { start: 14, end: 16 } }, previous: [] },
   ] });
-  vi.spyOn(api, "timeline").mockImplementation(async (_, version) => ({ timeline: version === "v_before" ? before : version === "v_batch" ? batch : working }));
   await show();
   const row = [...editRows()].find(r => r.textContent?.includes("Drop the long pause"))!;
   await click(row);
@@ -8113,25 +8117,12 @@ it("opens a cut on the version before an earlier batch's cut beside it, so that 
 it("keeps an open cut's listen on the same footage, and its band in view, when it moves onto another version (#686)", async () => {
   // The pass's first batch took out 2–4 s; its next took out 8.5–9.5 s of what was left, which is 10.5–11.5 s before
   // the first batch. The open cut is the second, shown on the version before both, where the first is a gap beside it.
-  const first = { op: "rippleDelete" as const, start: 2, end: 4 };
-  const next = { op: "rippleDelete" as const, start: 8.5, end: 9.5 };
-  const before = { ...data.timeline!, version: "v_before" };
-  const batch = { ...applyOps(before, [first]), version: "v_batch" };
-  const working = { ...applyOps(batch, [next]), version: data.project.head! };
-  const approved = data.changes.find(c => c.id === "chg_approved_2")!;
-  data = { ...data, timeline: working, changes: [...data.changes.map(c => c.id === "chg_approved_2"
-    ? { ...c, threadId: "thr_batches", ops: [first], fromVersion: "v_before", toVersion: batch.version, appliedVersion: batch.version,
-      timelineEdits: undefined, approvedSpots: undefined, appliedReview: undefined, cutReasons: [{ ...first, reason: "Drop the retake" }] } : c),
-  { ...approved, id: "chg_approved_2b", threadId: "thr_batches", ops: [next], fromVersion: batch.version, toVersion: working.version, appliedVersion: working.version,
-    createdAt: new Date(Date.parse(approved.createdAt!) + 60_000).toISOString(),
-    timelineEdits: undefined, approvedSpots: undefined, appliedReview: undefined, cutReasons: [{ ...next, reason: "Drop the long pause" }] }] };
-  useProjectStore.setState({ current: data });
+  const { working } = setupTwoBatches({ op: "rippleDelete", start: 2, end: 4 });
   const retake = { changeId: "chg_approved_2", spot: 0, label: "Drop the retake", range: { start: 2, end: 2 }, at: 2,
     beforeCut: { version: "v_before", removed: { start: 2, end: 4 } }, previous: [] };
   const pause = { changeId: "chg_approved_2b", spot: 0, label: "Drop the long pause", range: { start: 8.5, end: 8.5 }, at: 8.5,
     beforeCut: { version: "v_batch", removed: { start: 8.5, end: 9.5 } }, previous: [] };
   vi.spyOn(api, "threadEdits").mockResolvedValue({ version: working.version, edits: [pause, retake] });
-  vi.spyOn(api, "timeline").mockImplementation(async (_, version) => ({ timeline: version === "v_before" ? before : version === "v_batch" ? batch : working }));
   const audition = vi.spyOn(player, "audition");
   await show();
   await click([...editRows()].find(r => r.textContent?.includes("Drop the long pause"))!);
@@ -8927,21 +8918,15 @@ const scrolledIntoView = async (during: (scrolled: Element[]) => Promise<void>) 
 it("keeps the open cut's row in view while the arrows step through a pass's list", async () => {
   flagged();
   useProjectStore.setState({ current: data });
-  const scrolled: string[] = [];
-  const scroll = Object.getOwnPropertyDescriptor(Element.prototype, "scrollIntoView");
-  Element.prototype.scrollIntoView = function (this: Element) { scrolled.push(rowTime(this) ?? ""); };
-  try {
+  await scrolledIntoView(async scrolled => {
     await show();
     await act(async () => {});
     await openWaiting();
-    expect(scrolled.at(-1)).toBe("3:50");
+    expect(rowTime(scrolled.at(-1)!)).toBe("3:50");
     await press("ArrowDown");
     expect(passRows().map(r => r.getAttribute("aria-current"))).toEqual([null, "true"]);
-    expect(scrolled.at(-1)).toBe("9:58");
-  } finally {
-    if (scroll) Object.defineProperty(Element.prototype, "scrollIntoView", scroll);
-    else delete (Element.prototype as { scrollIntoView?: unknown }).scrollIntoView;
-  }
+    expect(rowTime(scrolled.at(-1)!)).toBe("9:58");
+  });
 });
 
 it("keeps the selected edit row in view when stepping with Keep and doesn't let change.updated yank the chat to the bottom", async () => {
@@ -9534,7 +9519,7 @@ it.each(["another window applies the pass", "the pass comes back without that ca
   expect(useUiStore.getState().agentDraft).toBe("And the next o");
 });
 
-it("keeps an applied cut aimed when asking about transcript words in its passage, and shows its cut on every queued request", async () => {
+async function openTwoAppliedCuts() {
   idle();
   const before = { ...data.timeline!, version: "v_before" };
   const cut = { op: "rippleDelete" as const, start: 10, end: 12.4 };
@@ -9557,6 +9542,11 @@ it("keeps an applied cut aimed when asking about transcript words in its passage
   ] });
   vi.spyOn(api, "timeline").mockImplementation(async (_, version) => ({ timeline: version === "v_before" ? before : working }));
   await show();
+  return { working };
+}
+
+it("keeps an applied cut aimed when asking about transcript words in its passage, and shows its cut on every queued request", async () => {
+  const { working } = await openTwoAppliedCuts();
   const cutRow = () => [...editsColumn().querySelectorAll<HTMLButtonElement>(".simple-pass-list button, .simple-pass-list > li > button")]
     .find(b => b.textContent?.includes("Trim the stumble"))!;
   await click(cutRow());
@@ -9605,28 +9595,7 @@ it("keeps an applied cut aimed when asking about transcript words in its passage
 
 it("re-aims an empty box at the open applied cut or call when its row is pressed again after clearing the tag", async () => {
   runningPass();
-  idle();
-  const before = { ...data.timeline!, version: "v_before" };
-  const cut = { op: "rippleDelete" as const, start: 10, end: 12.4 };
-  const other = { op: "rippleDelete" as const, start: 6, end: 7 };
-  const working = { ...applyOps(before, [cut, other]), version: data.project.head! };
-  data = { ...data, timeline: working, changes: data.changes.map(c => c.id === "chg_approved_2"
-    ? { ...c, ops: [cut, other], fromVersion: "v_before", toVersion: working.version, appliedVersion: working.version,
-      approvedSpots: undefined, appliedReview: undefined,
-      timelineEdits: [
-        { label: "Trim the stumble", range: { start: 8.5, end: 11.5 }, kind: "cut" as const },
-        { label: "Earlier pause", range: { start: 5.5, end: 6.5 }, kind: "cut" as const },
-      ],
-      cutReasons: [{ ...cut, reason: "Trim the stumble" }, { ...other, reason: "Earlier pause" }] } : c) };
-  useProjectStore.setState({ current: data });
-  vi.spyOn(api, "threadEdits").mockResolvedValue({ version: working.version, edits: [
-    { changeId: "chg_approved_2", spot: 0, label: "Trim the stumble", range: { start: 8.5, end: 11.5 }, at: 10,
-      beforeCut: { version: "v_before", removed: { start: 10, end: 12.4 } }, previous: [] },
-    { changeId: "chg_approved_2", spot: 1, label: "Earlier pause", range: { start: 5.5, end: 6.5 }, at: 6,
-      beforeCut: { version: "v_before", removed: { start: 6, end: 7 } }, previous: [] },
-  ] });
-  vi.spyOn(api, "timeline").mockImplementation(async (_, version) => ({ timeline: version === "v_before" ? before : working }));
-  await show();
+  await openTwoAppliedCuts();
   // Staged call row pressed again after clearing the tag re-aims the empty box at that call.
   const firstCall = passRows()[0]!;
   await click(firstCall);

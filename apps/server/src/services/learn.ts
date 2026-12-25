@@ -38,7 +38,7 @@ import { now } from "../db.js";
 import { badRequest, conflict, HttpError, notFound } from "../errors.js";
 import { clip, humanDuration } from "../logText.js";
 import { extractWav, run } from "../render/ffmpeg.js";
-import { errorMessage } from "../util.js";
+import { errorMessage, mapPer } from "../util.js";
 import { actorFor, logActivity, quote } from "./activity.js";
 import { assertDiskSpace } from "./diskSpace.js";
 import { editorFirst } from "./editorFirst.js";
@@ -62,16 +62,7 @@ export const MAX_LEARN_VIDEO_BYTES = 1500 * 1024 * 1024;
 
 const chrome = (ctx: Ctx) => findChrome(undefined, ctx.options.env ?? process.env);
 
-const inFlightPrep = new WeakMap<Ctx, Map<string, Promise<void>>>();
-
-function prepMap(ctx: Ctx): Map<string, Promise<void>> {
-  let map = inFlightPrep.get(ctx);
-  if (!map) {
-    map = new Map();
-    inFlightPrep.set(ctx, map);
-  }
-  return map;
-}
+const prepMap = mapPer<Ctx, string, Promise<void>>();
 
 function trackPrep(ctx: Ctx, learnId: string, videoId: string, job: Promise<void>) {
   const key = `${learnId}:${videoId}`;
@@ -591,6 +582,52 @@ async function prepareLearnVideo(ctx: Ctx, learnId: string, videoId: string, fil
   }
 }
 
+async function saveLearnVideo(
+  ctx: Ctx,
+  learnId: string,
+  fileName: string,
+  writeSource: (dest: string) => Promise<number>,
+  startPrep = () => true,
+): Promise<{ video: LearnVideo; learnSession: LearnSession }> {
+  const safeName = attachmentName(fileName || "reference.mp4");
+  const rawExt = extname(safeName).toLowerCase();
+  const ext = [".mp4", ".mov", ".mkv", ".webm", ".m4v", ".avi", ".mpg", ".mpeg"].includes(rawExt) ? rawExt : ".mp4";
+  const videoId = newId("lv");
+  const dir = learnVideoDir(ctx, learnId, videoId);
+  await mkdir(dir, { recursive: true, mode: 0o700 });
+  const dest = join(dir, `source${ext}`);
+
+  try {
+    const size = await writeSource(dest);
+    const video: LearnVideo = {
+      id: videoId,
+      name: safeName,
+      source: "upload",
+      size,
+      status: "preparing",
+      keyFrames: [],
+      createdAt: now(),
+    };
+    const learnSession = ctx.db.transaction(() => {
+      const current = ctx.repos.learnSessions.get(learnId);
+      if (!current) throw notFound(`learn session ${learnId}`);
+      const updated = ctx.repos.learnSessions.put({
+        ...current,
+        videos: [...current.videos, video],
+        updatedAt: now(),
+      });
+      ctx.bus.publish({ type: "learn_session.updated", learnSession: updated });
+      return updated;
+    }, "immediate")();
+
+    if (startPrep()) trackPrep(ctx, learnId, videoId, prepareLearnVideo(ctx, learnId, videoId, dest));
+    return { video, learnSession };
+  } catch (error) {
+    await rm(dir, { recursive: true, force: true }).catch(() => undefined);
+    throw error;
+  }
+}
+
 export async function addLearnVideoFromStream(
   ctx: Ctx,
   learnId: string,
@@ -605,15 +642,7 @@ export async function addLearnVideoFromStream(
   }
   await assertDiskSpace(ctx.paths.learnLibrary, MIN_FREE_BYTES, "add this reference video", ctx.options.env);
 
-  const safeName = attachmentName(fileName || "reference.mp4");
-  const rawExt = extname(safeName).toLowerCase();
-  const ext = [".mp4", ".mov", ".mkv", ".webm", ".m4v", ".avi", ".mpg", ".mpeg"].includes(rawExt) ? rawExt : ".mp4";
-  const videoId = newId("lv");
-  const dir = learnVideoDir(ctx, learnId, videoId);
-  await mkdir(dir, { recursive: true, mode: 0o700 });
-  const dest = join(dir, `source${ext}`);
-
-  try {
+  return saveLearnVideo(ctx, learnId, fileName, async dest => {
     if (Buffer.isBuffer(stream)) {
       if (stream.byteLength > MAX_LEARN_VIDEO_BYTES) throw new HttpError(413, "video_too_large", "Reference videos can be up to 1.5 GB.");
       await writeFile(dest, stream, { mode: 0o600, signal });
@@ -641,36 +670,8 @@ export async function addLearnVideoFromStream(
       });
       await pipeline(nodeReadable, createWriteStream(dest, { mode: 0o600 }), { signal });
     }
-
-    const info = await stat(dest);
-    const video: LearnVideo = {
-      id: videoId,
-      name: safeName,
-      source: "upload",
-      size: info.size,
-      status: "preparing",
-      keyFrames: [],
-      createdAt: now(),
-    };
-
-    const learnSession = ctx.db.transaction(() => {
-      const current = ctx.repos.learnSessions.get(learnId);
-      if (!current) throw notFound(`learn session ${learnId}`);
-      const updated = ctx.repos.learnSessions.put({
-        ...current,
-        videos: [...current.videos, video],
-        updatedAt: now(),
-      });
-      ctx.bus.publish({ type: "learn_session.updated", learnSession: updated });
-      return updated;
-    }, "immediate")();
-
-    trackPrep(ctx, learnId, videoId, prepareLearnVideo(ctx, learnId, videoId, dest));
-    return { video, learnSession };
-  } catch (error) {
-    await rm(dir, { recursive: true, force: true }).catch(() => undefined);
-    throw error;
-  }
+    return (await stat(dest)).size;
+  });
 }
 
 export async function addLearnVideoFromPath(
@@ -689,43 +690,10 @@ export async function addLearnVideoFromPath(
   if (info.size > MAX_LEARN_VIDEO_BYTES) throw new HttpError(413, "video_too_large", "Reference videos can be up to 1.5 GB.");
   await assertDiskSpace(ctx.paths.learnLibrary, MIN_FREE_BYTES, "add this reference video", ctx.options.env);
 
-  const safeName = attachmentName(basename(localPath) || "reference.mp4");
-  const rawExt = extname(safeName).toLowerCase();
-  const ext = [".mp4", ".mov", ".mkv", ".webm", ".m4v", ".avi", ".mpg", ".mpeg"].includes(rawExt) ? rawExt : ".mp4";
-  const videoId = newId("lv");
-  const dir = learnVideoDir(ctx, learnId, videoId);
-  await mkdir(dir, { recursive: true, mode: 0o700 });
-  const dest = join(dir, `source${ext}`);
-
-  try {
+  return saveLearnVideo(ctx, learnId, basename(localPath), async dest => {
     await cp(localPath, dest);
-    const video: LearnVideo = {
-      id: videoId,
-      name: safeName,
-      source: "upload",
-      size: info.size,
-      status: "preparing",
-      keyFrames: [],
-      createdAt: now(),
-    };
-    const learnSession = ctx.db.transaction(() => {
-      const current = ctx.repos.learnSessions.get(learnId);
-      if (!current) throw notFound(`learn session ${learnId}`);
-      const updated = ctx.repos.learnSessions.put({
-        ...current,
-        videos: [...current.videos, video],
-        updatedAt: now(),
-      });
-      ctx.bus.publish({ type: "learn_session.updated", learnSession: updated });
-      return updated;
-    }, "immediate")();
-
-    if (!signal?.aborted) trackPrep(ctx, learnId, videoId, prepareLearnVideo(ctx, learnId, videoId, dest));
-    return { video, learnSession };
-  } catch (error) {
-    await rm(dir, { recursive: true, force: true }).catch(() => undefined);
-    throw error;
-  }
+    return info.size;
+  }, () => !signal?.aborted);
 }
 
 function downloadAndPrepareLearnUrl(ctx: Ctx, learnId: string, videoId: string, url: string, durationHint?: number): Promise<void> {

@@ -1235,16 +1235,12 @@ fn detects_agy_auth_network_errors_in_fresh_logs_only() {
     assert!(!agy_log_shows_network_error(Some(dir.path()), &after));
 }
 
+/// Write an executable fake `agy acp` script that parses `--gemini-dir`, runs `setup`,
+/// answers `initialize` with appended system-prompt support, and dispatches `cases` on each line.
 #[cfg(unix)]
-#[tokio::test]
-async fn retries_after_offline_agy_auth_error_and_succeeds_when_connection_returns() {
+fn write_fake_agy(dir: &std::path::Path, name: &str, setup: &str, cases: &str) -> std::path::PathBuf {
     use std::os::unix::fs::PermissionsExt;
-    use std::sync::atomic::{AtomicUsize, Ordering};
-
-    let dir = tempfile::tempdir().unwrap();
-    let cwd = task_dir(&dir);
-    let attempts_file = dir.path().join("attempts");
-    let script = dir.path().join("fake-agy-offline-then-ok");
+    let script = dir.join(name);
     std::fs::write(
         &script,
         format!(
@@ -1258,55 +1254,73 @@ while [ $# -gt 0 ]; do
     shift
   fi
 done
-count=0
-if [ -f '{attempts}' ]; then count=$(cat '{attempts}'); fi
-count=$((count + 1))
-printf '%s' "$count" > '{attempts}'
+{setup}
 while IFS= read -r line; do
   id=$(printf '%s' "$line" | grep -o '"id":[0-9]*' | head -1 | cut -d: -f2)
   case "$line" in
     *'"method":"initialize"'*)
       echo '{{"jsonrpc":"2.0","id":1,"result":{{"protocolVersion":1,"agentCapabilities":{{"_meta":{{"antigravity":{{"systemPrompt":{{"append":true}}}}}}}}}}}}'
       ;;
-    *'"method":"session/new"'*)
-      if [ "$count" -eq 1 ]; then
-        mkdir -p "$gemini_dir/antigravity-cli/log"
-        printf 'W1201 browser.go:256] token refresh failed due to network error: Post "https://oauth2.googleapis.com/token": dial tcp: lookup oauth2.googleapis.com: no such host\n' > "$gemini_dir/antigravity-cli/log/acp-server-1.log"
-        echo '{{"jsonrpc":"2.0","id":2,"error":{{"code":-32000,"message":"Authentication required"}}}}'
-      else
-        echo '{{"jsonrpc":"2.0","id":2,"result":{{"sessionId":"s-recovered","configOptions":[]}}}}'
-      fi
-      ;;
-    *'"method":"session/prompt"'*)
-      echo '{{"jsonrpc":"2.0","method":"session/update","params":{{"sessionId":"s-recovered","update":{{"sessionUpdate":"agent_message_chunk","content":{{"type":"text","text":"All done."}}}}}}}}'
-      echo "{{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{{\"stopReason\":\"end_turn\"}}}}"
-      ;;
+{cases}
   esac
 done
-"#,
-            attempts = attempts_file.display()
+"#
         ),
     )
     .unwrap();
     std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    script
+}
 
-    // Probe stays offline once, then comes back online on the second check.
+/// Retry policy whose connectivity probe stays offline once, then succeeds.
+#[cfg(unix)]
+fn offline_once_retry_policy() -> StartupRetryPolicy {
+    use std::sync::atomic::{AtomicUsize, Ordering};
     let probes = Arc::new(AtomicUsize::new(0));
-    let probes_clone = probes.clone();
-    let policy = StartupRetryPolicy {
+    StartupRetryPolicy {
         budget: Duration::from_secs(2),
         poll_interval: Duration::from_millis(10),
         settle_delay: Duration::from_millis(0),
         max_retries: 2,
         probe: Arc::new(move || {
-            let n = probes_clone.fetch_add(1, Ordering::SeqCst);
+            let n = probes.fetch_add(1, Ordering::SeqCst);
             Box::pin(async move { n >= 1 })
         }),
         ..Default::default()
-    };
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn retries_after_offline_agy_auth_error_and_succeeds_when_connection_returns() {
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = task_dir(&dir);
+    let attempts_file = dir.path().join("attempts");
+    let setup = format!(
+        "count=0\nif [ -f '{attempts}' ]; then count=$(cat '{attempts}'); fi\ncount=$((count + 1))\nprintf '%s' \"$count\" > '{attempts}'",
+        attempts = attempts_file.display()
+    );
+    let script = write_fake_agy(
+        dir.path(),
+        "fake-agy-offline-then-ok",
+        &setup,
+        r#"    *'"method":"session/new"'*)
+      if [ "$count" -eq 1 ]; then
+        mkdir -p "$gemini_dir/antigravity-cli/log"
+        printf 'W1201 browser.go:256] token refresh failed due to network error: Post "https://oauth2.googleapis.com/token": dial tcp: lookup oauth2.googleapis.com: no such host\n' > "$gemini_dir/antigravity-cli/log/acp-server-1.log"
+        echo '{"jsonrpc":"2.0","id":2,"error":{"code":-32000,"message":"Authentication required"}}'
+      else
+        echo '{"jsonrpc":"2.0","id":2,"result":{"sessionId":"s-recovered","configOptions":[]}}'
+      fi
+      ;;
+    *'"method":"session/prompt"'*)
+      echo '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s-recovered","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"All done."}}}}'
+      echo "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"stopReason\":\"end_turn\"}}"
+      ;;"#,
+    );
 
     let (opts, events) = crate::host::runner::testing::options("gemini", &cwd, Some(script.to_string_lossy().into_owned()));
-    let res = run_gemini_with(opts, policy).await;
+    let res = run_gemini_with(opts, offline_once_retry_policy()).await;
     assert!(res.ok, "expected retry to succeed, got {:?}", res.error);
     assert_eq!(res.summary, "All done.");
     assert_eq!(std::fs::read_to_string(&attempts_file).unwrap(), "2");
@@ -1407,7 +1421,6 @@ done
 #[tokio::test]
 async fn preserves_resumed_session_across_transient_offline_drop() {
     use std::os::unix::fs::PermissionsExt;
-    use std::sync::atomic::{AtomicUsize, Ordering};
 
     let dir = tempfile::tempdir().unwrap();
     let cwd = task_dir(&dir);
@@ -1447,22 +1460,9 @@ done
     .unwrap();
     std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
 
-    let probes = Arc::new(AtomicUsize::new(0));
-    let probes_clone = probes.clone();
-    let policy = StartupRetryPolicy {
-        budget: Duration::from_secs(2),
-        poll_interval: Duration::from_millis(10),
-        settle_delay: Duration::from_millis(0),
-        max_retries: 2,
-        probe: Arc::new(move || {
-            let n = probes_clone.fetch_add(1, Ordering::SeqCst);
-            Box::pin(async move { n >= 1 })
-        }),
-        ..Default::default()
-    };
     let (mut opts, _) = crate::host::runner::testing::options("gemini", &cwd, Some(script.to_string_lossy().into_owned()));
     opts.resume_session = Some("s-prev".into());
-    let res = run_gemini_with(opts, policy).await;
+    let res = run_gemini_with(opts, offline_once_retry_policy()).await;
     assert!(res.ok, "expected resumed session to recover after offline drop, got {:?}", res.error);
     assert!(!res.resume_failed);
     assert_eq!(res.session_id.as_deref(), Some("s-prev"));
@@ -1547,8 +1547,6 @@ fn preserves_fallback_oauth_token_from_run_folder_without_blanking_or_clobbering
 #[cfg(unix)]
 #[tokio::test]
 async fn serializes_gemini_startup_across_concurrent_runs_while_allowing_parallel_prompts_and_rescuing_fallback_tokens() {
-    use std::os::unix::fs::PermissionsExt;
-
     let dir = tempfile::tempdir().unwrap();
     let home = dir.path().join("home");
     let task1 = dir.path().join("task1");
@@ -1561,29 +1559,14 @@ async fn serializes_gemini_startup_across_concurrent_runs_while_allowing_paralle
     let seen_token = dir.path().join("run2-seen-token");
     let ready1 = dir.path().join("prompt1.ready");
     let ready2 = dir.path().join("prompt2.ready");
-    let script = dir.path().join("fake-agy-concurrent");
     let rescued_json = r#"{"access_token":"ya29.rescued","refresh_token":"1//rescued"}"#;
 
-    std::fs::write(
-        &script,
-        format!(
-            r#"#!/bin/sh
-gemini_dir=""
-while [ $# -gt 0 ]; do
-  if [ "$1" = "--gemini-dir" ]; then
-    gemini_dir="$2"
-    shift 2
-  else
-    shift
-  fi
-done
-while IFS= read -r line; do
-  id=$(printf '%s' "$line" | grep -o '"id":[0-9]*' | head -1 | cut -d: -f2)
-  case "$line" in
-    *'"method":"initialize"'*)
-      echo '{{"jsonrpc":"2.0","id":1,"result":{{"protocolVersion":1,"agentCapabilities":{{"_meta":{{"antigravity":{{"systemPrompt":{{"append":true}}}}}}}}}}}}'
-      ;;
-    *'"method":"session/new"'*)
+    let script = write_fake_agy(
+        dir.path(),
+        "fake-agy-concurrent",
+        "",
+        &format!(
+            r#"    *'"method":"session/new"'*)
       printf 'start:%s\n' "$TEST_RUN_ID" >> '{startup_log}'
       if [ "$TEST_RUN_ID" = "1" ]; then
         sleep 0.15
@@ -1617,19 +1600,14 @@ while IFS= read -r line; do
       else
         echo "{{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{{\"stopReason\":\"end_turn\"}}}}"
       fi
-      ;;
-  esac
-done
-"#,
+      ;;"#,
             startup_log = startup_log.display(),
             rescued_json = rescued_json,
             seen_token = seen_token.display(),
             ready1 = ready1.display(),
             ready2 = ready2.display(),
         ),
-    )
-    .unwrap();
-    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    );
 
     let (mut opts1, _) = crate::host::runner::testing::options("gemini", &task1, Some(script.to_string_lossy().into_owned()));
     opts1.env.insert("HOME".into(), home.to_string_lossy().into_owned());
@@ -1808,8 +1786,6 @@ done
 #[cfg(unix)]
 #[tokio::test]
 async fn rescues_mid_run_fallback_token_written_during_prompt() {
-    use std::os::unix::fs::PermissionsExt;
-
     let dir = tempfile::tempdir().unwrap();
     let home = dir.path().join("home");
     let task = dir.path().join("task");
@@ -1817,42 +1793,22 @@ async fn rescues_mid_run_fallback_token_written_during_prompt() {
     std::fs::create_dir_all(&task).unwrap();
 
     let mid_run_json = r#"{"access_token":"ya29.midrun","refresh_token":"1//midrun"}"#;
-    let script = dir.path().join("fake-agy-midrun-token");
-    std::fs::write(
-        &script,
-        format!(
-            r#"#!/bin/sh
-gemini_dir=""
-while [ $# -gt 0 ]; do
-  if [ "$1" = "--gemini-dir" ]; then
-    gemini_dir="$2"
-    shift 2
-  else
-    shift
-  fi
-done
-while IFS= read -r line; do
-  id=$(printf '%s' "$line" | grep -o '"id":[0-9]*' | head -1 | cut -d: -f2)
-  case "$line" in
-    *'"method":"initialize"'*)
-      echo '{{"jsonrpc":"2.0","id":1,"result":{{"protocolVersion":1,"agentCapabilities":{{"_meta":{{"antigravity":{{"systemPrompt":{{"append":true}}}}}}}}}}}}'
-      ;;
-    *'"method":"session/new"'*)
+    let script = write_fake_agy(
+        dir.path(),
+        "fake-agy-midrun-token",
+        "",
+        &format!(
+            r#"    *'"method":"session/new"'*)
       echo '{{"jsonrpc":"2.0","id":2,"result":{{"sessionId":"s-mid","configOptions":[]}}}}'
       ;;
     *'"method":"session/prompt"'*)
       mkdir -p "$gemini_dir/antigravity-cli"
       printf '%s' '{mid_run_json}' > "$gemini_dir/antigravity-cli/antigravity-oauth-token"
       echo "{{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{{\"stopReason\":\"end_turn\"}}}}"
-      ;;
-  esac
-done
-"#,
+      ;;"#,
             mid_run_json = mid_run_json,
         ),
-    )
-    .unwrap();
-    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    );
 
     let (mut opts, _) = crate::host::runner::testing::options("gemini", &task, Some(script.to_string_lossy().into_owned()));
     opts.env.insert("HOME".into(), home.to_string_lossy().into_owned());
@@ -1866,8 +1822,6 @@ done
 #[cfg(unix)]
 #[tokio::test]
 async fn passes_scarlet_gemini_dir_to_mcp_and_allows_read_only_brain_access() {
-    use std::os::unix::fs::PermissionsExt;
-
     let dir = tempfile::tempdir().unwrap();
     let home = dir.path().join("home");
     let task = dir.path().join("task");
@@ -1875,27 +1829,12 @@ async fn passes_scarlet_gemini_dir_to_mcp_and_allows_read_only_brain_access() {
     std::fs::create_dir_all(&home).unwrap();
     std::fs::create_dir_all(&task).unwrap();
 
-    let script = dir.path().join("fake-agy-brain");
-    std::fs::write(
-        &script,
-        format!(
-            r#"#!/bin/sh
-gemini_dir=""
-while [ $# -gt 0 ]; do
-  if [ "$1" = "--gemini-dir" ]; then
-    gemini_dir="$2"
-    shift 2
-  else
-    shift
-  fi
-done
-while IFS= read -r line; do
-  id=$(printf '%s' "$line" | grep -o '"id":[0-9]*' | head -1 | cut -d: -f2)
-  case "$line" in
-    *'"method":"initialize"'*)
-      echo '{{"jsonrpc":"2.0","id":1,"result":{{"protocolVersion":1,"agentCapabilities":{{"_meta":{{"antigravity":{{"systemPrompt":{{"append":true}}}}}}}}}}}}'
-      ;;
-    *'"method":"session/new"'*)
+    let script = write_fake_agy(
+        dir.path(),
+        "fake-agy-brain",
+        "",
+        &format!(
+            r#"    *'"method":"session/new"'*)
       printf '%s\n' "$line" >> '{recorded}'
       echo '{{"jsonrpc":"2.0","id":2,"result":{{"sessionId":"s-brain","configOptions":[]}}}}'
       ;;
@@ -1912,15 +1851,10 @@ while IFS= read -r line; do
         printf 'WRITE=%s\n' "$perm2" >> '{recorded}'
       fi
       echo "{{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{{\"stopReason\":\"end_turn\"}}}}"
-      ;;
-  esac
-done
-"#,
+      ;;"#,
             recorded = recorded.display(),
         ),
-    )
-    .unwrap();
-    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    );
 
     let (mut opts, _) = crate::host::runner::testing::options("gemini", &task, Some(script.to_string_lossy().into_owned()));
     opts.workspace = Some(crate::host::types::Workspace { bin_dir: None, read_dirs: Vec::new() });

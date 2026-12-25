@@ -1846,24 +1846,28 @@ describe("render", () => {
       expect(centres(await pictures(stills, timeline, { start: 3, end: 106 / 30 }))).toBe(".".repeat(7) + "r".repeat(9));
     });
 
+    /** Peak amplitude for each full millisecond of a range's mixed sound. */
+    const msPeaks = async (project: Project, timeline: Timeline, range: { start: number; end: number }) => {
+      const graph = await buildFilterGraph(project, timeline, range, { mediaRoot: dir });
+      try {
+        const { stdout } = await runCapture(resolveFfmpeg(), ["-v", "error", ...graph.args.slice(0, graph.args.indexOf("-map")),
+          "-map", "[vout]", "-f", "null", "-", "-map", "[aout]", "-ac", "1", "-f", "s16le", "pipe:1"]);
+        expect(stdout.length).toBe(Math.round((range.end - range.start) * 48000) * 2);
+        const peaks: number[] = [];
+        for (let ms = 0; (ms + 1) * 96 <= stdout.length; ms++) {
+          let peak = 0;
+          for (let i = ms * 96; i < (ms + 1) * 96; i += 2) peak = Math.max(peak, Math.abs(stdout.readInt16LE(i)));
+          peaks.push(peak);
+        }
+        return peaks;
+      } finally { await graph.cleanup(); }
+    };
+
     it("keeps each take's sound up to a cut between two frames, on both sides of a section's edge", async () => {
       const { project } = fixture();
       /** The milliseconds of a range's mixed sound that are silent. The source is a steady tone. */
-      const silent = async (timeline: Timeline, range: { start: number; end: number }) => {
-        const graph = await buildFilterGraph(project, timeline, range, { mediaRoot: dir });
-        try {
-          const { stdout } = await runCapture(resolveFfmpeg(), ["-v", "error", ...graph.args.slice(0, graph.args.indexOf("-map")),
-            "-map", "[vout]", "-f", "null", "-", "-map", "[aout]", "-ac", "1", "-f", "s16le", "pipe:1"]);
-          expect(stdout.length).toBe(Math.round((range.end - range.start) * 48000) * 2);
-          const quiet: number[] = [];
-          for (let ms = 0; (ms + 1) * 96 <= stdout.length; ms++) {
-            let peak = 0;
-            for (let i = ms * 96; i < (ms + 1) * 96; i += 2) peak = Math.max(peak, Math.abs(stdout.readInt16LE(i)));
-            if (peak < 500) quiet.push(ms);
-          }
-          return quiet;
-        } finally { await graph.cleanup(); }
-      };
+      const silent = async (timeline: Timeline, range: { start: number; end: number }) =>
+        (await msPeaks(project, timeline, range)).flatMap((peak, ms) => peak < 500 ? [ms] : []);
       // Frame 105.35 leaves the first take's last 12 ms at the start of the second section, and 104.65 the second take's first 12 ms at the end of the first.
       for (const frame of [105.35, 104.65]) {
         const join = frame / 30;
@@ -1878,21 +1882,8 @@ describe("render", () => {
     it("plays none of a take in the next section when less than a sample of its sound falls there", async () => {
       const { project } = fixture();
       /** How many milliseconds of a range's mixed sound are not silent. The source is a steady tone. */
-      const heard = async (timeline: Timeline, range: { start: number; end: number }) => {
-        const graph = await buildFilterGraph(project, timeline, range, { mediaRoot: dir });
-        try {
-          const { stdout } = await runCapture(resolveFfmpeg(), ["-v", "error", ...graph.args.slice(0, graph.args.indexOf("-map")),
-            "-map", "[vout]", "-f", "null", "-", "-map", "[aout]", "-ac", "1", "-f", "s16le", "pipe:1"]);
-          expect(stdout.length).toBe(Math.round((range.end - range.start) * 48000) * 2);
-          let loud = 0;
-          for (let ms = 0; (ms + 1) * 96 <= stdout.length; ms++) {
-            let peak = 0;
-            for (let i = ms * 96; i < (ms + 1) * 96; i += 2) peak = Math.max(peak, Math.abs(stdout.readInt16LE(i)));
-            if (peak >= 500) loud++;
-          }
-          return loud;
-        } finally { await graph.cleanup(); }
-      };
+      const heard = async (timeline: Timeline, range: { start: number; end: number }) =>
+        (await msPeaks(project, timeline, range)).filter(peak => peak >= 500).length;
       // 10.45 µs is over half a sample and is written as 0.00001 s, under one. A quarter-speed take 25 µs past the edge reads 6 µs of its file.
       for (const [kind, speed, past] of [["video", 1, 0.00001045], ["video", 0.25, 0.000025], ["audio", 1, 0.00001045]] as const) {
         const timeline = edit({ ...track([makeMediaClip("m1", 1, 1 + (3.5 + past) * speed, 0, { speed })]), kind });

@@ -1633,6 +1633,27 @@ describe("runGemini", { timeout: 20_000 }, () => {
     }
   });
 
+  const fakeAgyScript = (cases: string) => `#!/bin/sh
+gemini_dir=""
+while [ $# -gt 0 ]; do
+  if [ "$1" = "--gemini-dir" ]; then
+    gemini_dir="$2"
+    shift 2
+  else
+    shift
+  fi
+done
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | grep -o '"id":[0-9]*' | head -1 | cut -d: -f2)
+  case "$line" in
+    *'"method":"initialize"'*)
+      echo '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentCapabilities":{"_meta":{"antigravity":{"systemPrompt":{"append":true}}}}}}'
+      ;;
+${cases}
+  esac
+done
+`;
+
   it.runIf(process.platform !== "win32")("serializes Gemini startup across concurrent runs while allowing parallel prompts and rescuing fallback tokens", async () => {
     const dir = await mkdtemp(join(tmpdir(), "scarlet-agy-concurrent-"));
     try {
@@ -1649,23 +1670,7 @@ describe("runGemini", { timeout: 20_000 }, () => {
       const ready2 = join(dir, "prompt2.ready");
       const rescuedJson = '{"access_token":"ya29.rescued","refresh_token":"1//rescued"}';
       const script = join(dir, "fake-agy-concurrent");
-      await writeFile(script, `#!/bin/sh
-gemini_dir=""
-while [ $# -gt 0 ]; do
-  if [ "$1" = "--gemini-dir" ]; then
-    gemini_dir="$2"
-    shift 2
-  else
-    shift
-  fi
-done
-while IFS= read -r line; do
-  id=$(printf '%s' "$line" | grep -o '"id":[0-9]*' | head -1 | cut -d: -f2)
-  case "$line" in
-    *'"method":"initialize"'*)
-      echo '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentCapabilities":{"_meta":{"antigravity":{"systemPrompt":{"append":true}}}}}}'
-      ;;
-    *'"method":"session/new"'*)
+      await writeFile(script, fakeAgyScript(`    *'"method":"session/new"'*)
       printf 'start:%s\\n' "$TEST_RUN_ID" >> '${startupLog}'
       if [ "$TEST_RUN_ID" = "1" ]; then
         sleep 0.15
@@ -1698,10 +1703,7 @@ while IFS= read -r line; do
       else
         echo "{\\"jsonrpc\\":\\"2.0\\",\\"id\\":$id,\\"result\\":{\\"stopReason\\":\\"end_turn\\"}}"
       fi
-      ;;
-  esac
-done
-`);
+      ;;`));
       await chmod(script, 0o755);
 
       const mkOpts = (cwd: string, runId: string): RunAgentOptions => ({
@@ -1891,23 +1893,7 @@ done
     await mkdir(task, { recursive: true });
     try {
       const script = join(dir, "fake-agy-brain");
-      await writeFile(script, `#!/bin/sh
-gemini_dir=""
-while [ $# -gt 0 ]; do
-  if [ "$1" = "--gemini-dir" ]; then
-    gemini_dir="$2"
-    shift 2
-  else
-    shift
-  fi
-done
-while IFS= read -r line; do
-  id=$(printf '%s' "$line" | grep -o '"id":[0-9]*' | head -1 | cut -d: -f2)
-  case "$line" in
-    *'"method":"initialize"'*)
-      echo '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentCapabilities":{"_meta":{"antigravity":{"systemPrompt":{"append":true}}}}}}'
-      ;;
-    *'"method":"session/new"'*)
+      await writeFile(script, fakeAgyScript(`    *'"method":"session/new"'*)
       printf '%s\n' "$line" >> '${recorded}'
       echo '{"jsonrpc":"2.0","id":2,"result":{"sessionId":"s-brain","configOptions":[]}}'
       ;;
@@ -1924,10 +1910,7 @@ while IFS= read -r line; do
         printf 'WRITE=%s\n' "$perm2" >> '${recorded}'
       fi
       echo "{\\"jsonrpc\\":\\"2.0\\",\\"id\\":$id,\\"result\\":{\\"stopReason\\":\\"end_turn\\"}}"
-      ;;
-  esac
-done
-`);
+      ;;`));
       await chmod(script, 0o755);
       const res = await runGemini({
         agent: "gemini",

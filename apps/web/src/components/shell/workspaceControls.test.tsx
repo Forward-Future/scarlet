@@ -305,15 +305,25 @@ it("previews an older skill version, restores it into the draft, and protects un
   router.dispose();
 });
 
-it("sends only the name for a rename and includes format for a frame rate or aspect change", async () => {
+function seedProject(
+  settings?: Partial<ReturnType<typeof buildDb>["projects"][number]["settings"]>,
+  store?: Partial<ReturnType<typeof useProjectStore.getState>>,
+) {
   const db = buildDb();
-  const project = db.projects.find(p => p.id === PRJ)!;
-  const updateProject = vi.fn().mockResolvedValue(undefined);
-  useProjectStore.setState({ current: {
+  const base = db.projects.find(p => p.id === PRJ)!;
+  const project = settings ? { ...base, settings: { ...base.settings, ...settings } } : base;
+  const current = {
     id: PRJ, project, timeline: db.timelines[project.head!]!,
     media: project.media, changes: db.changes, notes: db.notes, renders: db.renders,
     tasks: db.tasks, taskEvents: db.taskEvents, versions: db.versions[PRJ]!,
-  }, updateProject });
+  };
+  useProjectStore.setState({ current, ...store });
+  return { project, current };
+}
+
+it("sends only the name for a rename and includes format for a frame rate or aspect change", async () => {
+  const updateProject = vi.fn().mockResolvedValue(undefined);
+  const { project } = seedProject(undefined, { updateProject });
   useUiStore.setState({ projectSettingsOpen: true });
   await mount(<ProjectSettingsDrawer />);
   // The project's model is picked in the chat header.
@@ -350,14 +360,8 @@ it("sends only the name for a rename and includes format for a frame rate or asp
 });
 
 it("keeps the name a project was given elsewhere while its settings are open, until the editor types one", async () => {
-  const db = buildDb();
-  const project = db.projects.find(p => p.id === PRJ)!;
   const updateProject = vi.fn().mockResolvedValue(undefined);
-  useProjectStore.setState({ current: {
-    id: PRJ, project, timeline: db.timelines[project.head!]!,
-    media: project.media, changes: db.changes, notes: db.notes, renders: db.renders,
-    tasks: db.tasks, taskEvents: db.taskEvents, versions: db.versions[PRJ]!,
-  }, updateProject });
+  const { project } = seedProject(undefined, { updateProject });
   const renamed = (name: string) => act(async () => {
     useProjectStore.setState(s => ({ current: { ...s.current!, project: { ...project, name } } }));
   });
@@ -387,15 +391,8 @@ it("keeps the name a project was given elsewhere while its settings are open, un
 });
 
 it("keeps a 4K project's resolution class when switching aspect and lets you choose resolution tiers", async () => {
-  const db = buildDb();
-  const base = db.projects.find(p => p.id === PRJ)!;
-  const project = { ...base, settings: { ...base.settings, aspect: "16:9" as const, width: 3840, height: 2160 } };
   const updateProject = vi.fn().mockResolvedValue(undefined);
-  useProjectStore.setState({ current: {
-    id: PRJ, project, timeline: db.timelines[project.head!]!,
-    media: project.media, changes: db.changes, notes: db.notes, renders: db.renders,
-    tasks: db.tasks, taskEvents: db.taskEvents, versions: db.versions[PRJ]!,
-  }, updateProject });
+  seedProject({ aspect: "16:9", width: 3840, height: 2160 }, { updateProject });
   useUiStore.setState({ projectSettingsOpen: true });
   await mount(<ProjectSettingsDrawer />);
 
@@ -430,15 +427,8 @@ it("keeps a 4K project's resolution class when switching aspect and lets you cho
 });
 
 it("lets a 1080p project switch up to 4K or down to 720p via the Resolution picker", async () => {
-  const db = buildDb();
-  const base = db.projects.find(p => p.id === PRJ)!;
-  const project = { ...base, settings: { ...base.settings, aspect: "16:9" as const, width: 1920, height: 1080 } };
   const updateProject = vi.fn().mockResolvedValue(undefined);
-  useProjectStore.setState({ current: {
-    id: PRJ, project, timeline: db.timelines[project.head!]!,
-    media: project.media, changes: db.changes, notes: db.notes, renders: db.renders,
-    tasks: db.tasks, taskEvents: db.taskEvents, versions: db.versions[PRJ]!,
-  }, updateProject });
+  seedProject({ aspect: "16:9", width: 1920, height: 1080 }, { updateProject });
   useUiStore.setState({ projectSettingsOpen: true });
   await mount(<ProjectSettingsDrawer />);
 
@@ -458,15 +448,8 @@ it("lets a 1080p project switch up to 4K or down to 720p via the Resolution pick
 });
 
 it("keeps an existing custom-aspect project as-is without showing Resolution until a preset aspect is picked", async () => {
-  const db = buildDb();
-  const base = db.projects.find(p => p.id === PRJ)!;
-  const project = { ...base, settings: { ...base.settings, aspect: "custom" as const, width: 2560, height: 1080 } };
   const updateProject = vi.fn().mockResolvedValue(undefined);
-  useProjectStore.setState({ current: {
-    id: PRJ, project, timeline: db.timelines[project.head!]!,
-    media: project.media, changes: db.changes, notes: db.notes, renders: db.renders,
-    tasks: db.tasks, taskEvents: db.taskEvents, versions: db.versions[PRJ]!,
-  }, updateProject });
+  const { project } = seedProject({ aspect: "custom", width: 2560, height: 1080 }, { updateProject });
   useUiStore.setState({ projectSettingsOpen: true });
   await mount(<ProjectSettingsDrawer />);
 
@@ -479,14 +462,7 @@ it("keeps an existing custom-aspect project as-is without showing Resolution unt
 });
 
 it("lists a project matched to NTSC footage at its own rate once, in place of the preset that reads the same", async () => {
-  const db = buildDb();
-  const project = db.projects.find(p => p.id === PRJ)!;
-  const ntsc = { ...project, settings: { ...project.settings, fps: 30000 / 1001 } };
-  useProjectStore.setState({ current: {
-    id: PRJ, project: ntsc, timeline: db.timelines[project.head!]!,
-    media: project.media, changes: db.changes, notes: db.notes, renders: db.renders,
-    tasks: db.tasks, taskEvents: db.taskEvents, versions: db.versions[PRJ]!,
-  } });
+  seedProject({ fps: 30000 / 1001 });
   useUiStore.setState({ projectSettingsOpen: true });
   await mount(<ProjectSettingsDrawer />);
   const trigger = el.querySelector<HTMLElement>("#ps-fps")!;
@@ -499,14 +475,7 @@ it("lists a project matched to NTSC footage at its own rate once, in place of th
 });
 
 it("takes a rate picked while the first clip's format lands as the footage's rate when they read the same", async () => {
-  const db = buildDb();
-  const project = db.projects.find(p => p.id === PRJ)!;
-  const data = {
-    id: PRJ, project: { ...project, settings: { ...project.settings, fps: 30 } }, timeline: db.timelines[project.head!]!,
-    media: project.media, changes: db.changes, notes: db.notes, renders: db.renders,
-    tasks: db.tasks, taskEvents: db.taskEvents, versions: db.versions[PRJ]!,
-  };
-  useProjectStore.setState({ current: data });
+  const { current: data } = seedProject({ fps: 30 });
   useUiStore.setState({ projectSettingsOpen: true });
   await mount(<ProjectSettingsDrawer />);
   const trigger = el.querySelector<HTMLElement>("#ps-fps")!;
@@ -517,13 +486,7 @@ it("takes a rate picked while the first clip's format lands as the footage's rat
 });
 
 it("keeps what was typed in Project settings, with the reason, when the save fails", async () => {
-  const db = buildDb();
-  const project = db.projects.find(p => p.id === PRJ)!;
-  useProjectStore.setState({ current: {
-    id: PRJ, project, timeline: db.timelines[project.head!]!,
-    media: project.media, changes: db.changes, notes: db.notes, renders: db.renders,
-    tasks: db.tasks, taskEvents: db.taskEvents, versions: db.versions[PRJ]!,
-  } });
+  const { project } = seedProject();
   vi.spyOn(api, "updateProject").mockRejectedValue(new Error("Engine disconnected"));
   useUiStore.setState({ projectSettingsOpen: true });
   await mount(<ProjectSettingsDrawer />);
@@ -543,13 +506,7 @@ it("keeps what was typed in Project settings, with the reason, when the save fai
 });
 
 it("keeps Project settings open until its save settles, so a failed save is said", async () => {
-  const db = buildDb();
-  const project = db.projects.find(p => p.id === PRJ)!;
-  useProjectStore.setState({ current: {
-    id: PRJ, project, timeline: db.timelines[project.head!]!,
-    media: project.media, changes: db.changes, notes: db.notes, renders: db.renders,
-    tasks: db.tasks, taskEvents: db.taskEvents, versions: db.versions[PRJ]!,
-  } });
+  seedProject();
   let fail!: (error: Error) => void;
   vi.spyOn(api, "updateProject").mockReturnValue(new Promise((_, reject) => { fail = reject; }));
   useUiStore.setState({ projectSettingsOpen: true });

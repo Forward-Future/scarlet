@@ -16,6 +16,7 @@ import { useUiStore } from "../../stores/ui";
 import { usePlayerStore } from "../../stores/player";
 import { SimpleWorkspace } from "../SimpleWorkspace";
 import { RailStore } from "./railStore";
+import { readyProjectState, stubMatchMedia, stubMedia, stubWorkspaceApi } from "./simpleWorkspace.testkit";
 
 /** How many times a request's turn was drawn, by its thread. */
 const drawn = vi.hoisted(() => ({ turns: 0 }));
@@ -28,12 +29,6 @@ vi.mock("./Turn", async importOriginal => {
 
 const REQUESTS = 12;
 const EDITS_EACH = 11;
-
-function stubMedia() {
-  Object.defineProperty(HTMLMediaElement.prototype, "pause", { configurable: true, value: vi.fn() });
-  Object.defineProperty(HTMLMediaElement.prototype, "play", { configurable: true, value: vi.fn(() => Promise.resolve()) });
-  Object.defineProperty(HTMLMediaElement.prototype, "load", { configurable: true, value: vi.fn() });
-}
 
 /**
  * A long project: a dozen requests with eleven edits each (132 rows in the column), most of them confident graphics that
@@ -102,22 +97,10 @@ describe("a redraw of the workspace that has nothing to do with the requests", (
       tasks: [...tasks, transcribe(0.1)], taskEvents: {}, versions: db.versions[PRJ]!,
       fullRenderKeys: { context: fullRenderContext(project), preview: db.renders.find(r => r.kind === "full")!.key, delivery: "current-delivery" },
     };
-    vi.spyOn(window, "matchMedia").mockImplementation(query => ({
-      matches: false, media: query, onchange: null,
-      addListener: vi.fn(), removeListener: vi.fn(), addEventListener: vi.fn(), removeEventListener: vi.fn(), dispatchEvent: vi.fn(),
-    } as unknown as MediaQueryList));
+    stubMatchMedia();
     useHostsStore.setState({ hosts: db.hosts });
-    useProjectStore.setState({ current: data, status: "ready", load: vi.fn(), refreshHead: vi.fn(), loadTaskEvents: vi.fn().mockResolvedValue(undefined) });
-    vi.spyOn(api, "renders").mockResolvedValue({ renders: [] });
-    vi.spyOn(api, "preparePlayback").mockResolvedValue(undefined);
-    vi.spyOn(api, "cutPlaybackFile").mockRejectedValue(new Error("Still streaming"));
-    vi.spyOn(api, "sourceCaches").mockResolvedValue({ caches: [] });
-    vi.spyOn(api, "recordEditReview").mockResolvedValue(undefined);
-    vi.spyOn(api, "settings").mockResolvedValue({ settings: db.settings, transcriptionAvailable: true });
-    vi.spyOn(api, "skills").mockResolvedValue({ skills: [] });
-    vi.spyOn(api, "waveform").mockImplementation(async (mediaId, from, to) => ({ mediaId, from, to, peaks: [0.2, 0.8] }));
-    vi.spyOn(api, "cutReview").mockResolvedValue({ review: null });
-    vi.spyOn(api, "retakes").mockResolvedValue({ groups: [] } as never);
+    useProjectStore.setState(readyProjectState(data));
+    stubWorkspaceApi(db);
     vi.spyOn(api, "threadEdits").mockImplementation(async (_projectId, threadId) => ({
       version: project.head!,
       edits: editsOf.get(threads.find(t => t.id === threadId)?.changes[0]?.id ?? "") ?? [],

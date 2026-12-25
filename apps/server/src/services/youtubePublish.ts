@@ -201,50 +201,33 @@ export function listProjectYouTubeUploads(ctx: Ctx, projectId: string): YouTubeU
 }
 
 export function cancelYouTubeUpload(ctx: Ctx, uploadId: string): YouTubeUploadJob {
-  const store = uploadStore(ctx);
-  const entry = store.byId.get(uploadId);
-  if (!entry) {
-    const stored = readStoredUpload(ctx, uploadId);
-    if (!stored) throw notFound(`YouTube upload ${uploadId}`);
-    if (!isUploadActive(stored.job.phase)) return { ...stored.job };
-    const { worker } = ctx.db.prepare("SELECT worker_pid AS worker FROM youtube_uploads WHERE id = ?").get(uploadId) as { worker: number | null };
-    const wasRendering = stored.job.phase === "rendering";
-    if (stored.job.renderId && stored.renderOwner) {
-      ctx.renders.release(stored.job.renderId, stored.renderOwner);
-    }
-    stored.job = { ...stored.job, phase: "cancelled", finishedAt: now() };
-    persistUpload(ctx, stored, null);
-    if (wasRendering && ctx.repos.projects.header(stored.job.projectId)?.mediaPaused) {
-      ctx.renders.stopProject(stored.job.projectId, true);
-    }
-    emitUpload(ctx, stored.job);
-    // Another open copy of Scarlet that is sending it follows the cancel, and reports how it ended.
-    if (worker === null || !engineIsAlive(ctx, worker)) {
-      recordYouTubeUploadFinished(ctx, { state: "cancelled", visibility: stored.req.visibility, reusedRender: !!stored.job.reusedRender });
-    }
-    ctx.log(`[youtube] upload cancelled id=${uploadId}`);
-    return { ...stored.job };
+  const entry = uploadStore(ctx).byId.get(uploadId);
+  const record: StoredYouTubeUpload | null = entry ?? readStoredUpload(ctx, uploadId);
+  if (!record) throw notFound(`YouTube upload ${uploadId}`);
+  if (!isUploadActive(record.job.phase)) return { ...record.job };
+  const worker = entry
+    ? null
+    : (ctx.db.prepare("SELECT worker_pid AS worker FROM youtube_uploads WHERE id = ?").get(uploadId) as { worker: number | null }).worker;
+  const wasRendering = record.job.phase === "rendering";
+  if (entry) {
+    entry.explicitCancel = true;
+    entry.controller.abort();
   }
-  if (!isUploadActive(entry.job.phase)) return { ...entry.job };
-
-  const wasRendering = entry.job.phase === "rendering";
-  entry.explicitCancel = true;
-  entry.controller.abort();
-  if (entry.job.renderId && entry.renderOwner) {
-    ctx.renders.release(entry.job.renderId, entry.renderOwner);
+  if (record.job.renderId && record.renderOwner) {
+    ctx.renders.release(record.job.renderId, record.renderOwner);
   }
-  entry.job = {
-    ...entry.job,
-    phase: "cancelled",
-    finishedAt: now(),
-  };
-  persistUpload(ctx, entry, null);
-  if (wasRendering && ctx.repos.projects.header(entry.job.projectId)?.mediaPaused) {
-    ctx.renders.stopProject(entry.job.projectId, true);
+  record.job = { ...record.job, phase: "cancelled", finishedAt: now() };
+  persistUpload(ctx, record, null);
+  if (wasRendering && ctx.repos.projects.header(record.job.projectId)?.mediaPaused) {
+    ctx.renders.stopProject(record.job.projectId, true);
   }
-  emitUpload(ctx, entry.job);
+  emitUpload(ctx, record.job);
+  // Another open copy of Scarlet that is sending it follows the cancel, and reports how it ended.
+  if (!entry && (worker === null || !engineIsAlive(ctx, worker))) {
+    recordYouTubeUploadFinished(ctx, { state: "cancelled", visibility: record.req.visibility, reusedRender: !!record.job.reusedRender });
+  }
   ctx.log(`[youtube] upload cancelled id=${uploadId}`);
-  return { ...entry.job };
+  return { ...record.job };
 }
 
 function requestUploadRender(

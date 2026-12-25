@@ -1,8 +1,9 @@
 import { RETURN_FRAMING_SECONDS } from "@scarlet/shared";
 import { clipEnd, type MediaAsset, type MediaClip, type Timeline } from "@scarlet/timeline";
 import { round2, round3 } from "./analysis.js";
-import { BRIEF_PICTURE_SECONDS, briefPictures, isOpaqueAsset, sourceOnScreen, type BriefPicture } from "./brief-pictures.js";
-import { boxArea, fillsCanvas, frameInRegionShown, visibleCanvasBox, type Box } from "./framing.js";
+import { BRIEF_PICTURE_SECONDS, briefPictures, sourceOnScreen, type BriefPicture } from "./brief-pictures.js";
+import { boxArea, fillsCanvas, frameInRegionShown, visibleCanvasBox } from "./framing.js";
+import { framingChanged, mediaClipIndex, MIN_VISIBLE_SHARE as MIN_REVEALED_SHARE, SEAM_SLACK, sourceClockAnchor, visibleOpaqueLayers, type FramingState, type Layer } from "./framing-state.js";
 
 /** A same-framing source-jump cut this soon after returning from full-screen B-roll reads as a flash before a jump. */
 export const RETURN_JUMP_CUT_SECONDS = BRIEF_PICTURE_SECONDS;
@@ -51,26 +52,6 @@ export interface ReturnFramingOptions {
   existingBrief?: readonly BriefPicture[];
 }
 
-interface Layer {
-  clip: MediaClip;
-  order: number;
-  source: { width: number; height: number };
-}
-
-interface FramingState {
-  zoom: number;
-  frame: Box;
-  region: Box;
-}
-
-/** Relative zoom change (4%) or framing/region edge shift (3%) required to count as a noticeable framing change. */
-const ZOOM_CHANGE = 0.04;
-const BOX_CHANGE = 0.03;
-/** Minimum visible canvas share for a revealed lower-track clip (skips small corner PiP insets). */
-const MIN_REVEALED_SHARE = 0.25;
-/** Sub-half-frame rounding tolerance (at 30 fps) below which a clip boundary isn't treated as a separate visible jump cut. */
-const SEAM_SLACK = 0.017;
-
 function framingStateAt(clip: MediaClip, local: number, source: { width: number; height: number }, canvas: { width: number; height: number }): FramingState | null {
   const clamped = Math.max(0, Math.min(local, Math.max(0, clipEnd(clip) - clip.timelineIn - 1e-4)));
   const inRegion = frameInRegionShown(clip, clamped, source, canvas);
@@ -85,14 +66,6 @@ function framingStateAt(clip: MediaClip, local: number, source: { width: number;
   const fw = Math.max(1e-4, frame[2] - frame[0]);
   const rw = Math.max(1e-4, region[2] - region[0]);
   return { zoom: rw / fw, frame, region };
-}
-
-function framingChanged(a: FramingState | null, b: FramingState | null): boolean {
-  if (!a || !b) return false;
-  if (Math.abs(b.zoom / a.zoom - 1) >= ZOOM_CHANGE) return true;
-  if (a.frame.some((v, i) => Math.abs(v - b.frame[i]!) >= BOX_CHANGE)) return true;
-  if (a.region.some((v, i) => Math.abs(v - b.region[i]!) >= BOX_CHANGE)) return true;
-  return false;
 }
 
 /**
@@ -116,24 +89,12 @@ export function returnFramings(
   const jumpCutSeconds = Math.min(opts.jumpCutSeconds ?? RETURN_JUMP_CUT_SECONDS, windowSeconds);
   const existingBrief = opts.existingBrief ?? [];
 
-  const assets = new Map(media.map(m => [m.id, m]));
-  const layers: Layer[] = timeline.tracks.flatMap((track, order) => track.kind !== "video" || track.hidden ? [] :
-    track.clips.flatMap(clip => {
-      if (clip.kind !== "media" || clip.enabled === false || clip.opacity <= 0) return [];
-      const asset = assets.get(clip.mediaId);
-      if (!isOpaqueAsset(asset)) return [];
-      return [{ clip, order, source: { width: asset.width || canvas.width, height: asset.height || canvas.height } }];
-    }));
+  const { layers, byTrack, layersDesc } = visibleOpaqueLayers(timeline, media, canvas);
   if (!layers.length) return [];
 
   const lowestOrder = Math.min(...layers.map(l => l.order));
   const start = Math.min(...layers.map(l => l.clip.timelineIn));
   const end = Math.max(0, ...layers.map(l => clipEnd(l.clip)));
-  const byTrack = new Map<number, Layer[]>();
-  for (const l of layers) byTrack.set(l.order, [...byTrack.get(l.order) ?? [], l]);
-  for (const list of byTrack.values()) list.sort((a, b) => a.clip.timelineIn - b.clip.timelineIn);
-
-  const layersDesc = [...layers].sort((a, b) => b.order - a.order || a.clip.timelineIn - b.clip.timelineIn);
   const fullScreenCovering = (t: number, minOrder: number, excludeClipId?: string) =>
     layersDesc.find(l => l.order >= minOrder && l.clip.id !== excludeClipId &&
       l.clip.timelineIn <= t + 1e-6 && t < clipEnd(l.clip) - 1e-6 &&
@@ -317,13 +278,9 @@ export function newReturnFramings(
   canvas: { width: number; height: number },
   opts: ReturnFramingOptions = {},
 ): ReturnFraming[] {
-  const sigOf = (tl: Timeline, item: ReturnFraming) => {
-    const clips = new Map(tl.tracks.flatMap(t => t.clips.filter((c): c is MediaClip => c.kind === "media").map(c => [c.id, c] as const)));
+  const sigOf = (clips: Map<string, MediaClip>, item: ReturnFraming) => {
     const ov = item.overlay ? clips.get(item.overlay) : undefined;
-    const sh = clips.get(item.shows);
-    const src = sh && item.from >= sh.timelineIn - 0.05 && item.from <= clipEnd(sh) + 0.05
-      ? (sh.sourceIn + Math.max(0, item.from - sh.timelineIn) * (sh.speed ?? 1)).toFixed(1)
-      : item.from.toFixed(1);
+    const src = sourceClockAnchor(clips.get(item.shows), item.from);
     const originKey = item.opening ? "opening" : (ov?.mediaId ?? item.overlay ?? "");
     return `${item.change}|${originKey}|${item.mediaId}@${src}|${item.seconds.toFixed(1)}|${item.fromZoom ?? ""}>${item.toZoom ?? ""}`;
   };
@@ -337,8 +294,10 @@ export function newReturnFramings(
     jumpCutSeconds: opts.jumpCutSeconds,
     existingBrief: opts.existingBrief ?? briefPictures(after, media, canvas, undefined, undefined, true),
   };
-  const had = new Set(before ? returnFramings(before, media, canvas, beforeOpts).map(r => sigOf(before, r)) : []);
-  return returnFramings(after, media, canvas, afterOpts).filter(r => !had.has(sigOf(after, r)));
+  const priorClips = before ? mediaClipIndex(before) : undefined;
+  const had = new Set(before && priorClips ? returnFramings(before, media, canvas, beforeOpts).map(r => sigOf(priorClips, r)) : []);
+  const currentClips = mediaClipIndex(after);
+  return returnFramings(after, media, canvas, afterOpts).filter(r => !had.has(sigOf(currentClips, r)));
 }
 
 export const RETURN_FRAMING_NEXT =

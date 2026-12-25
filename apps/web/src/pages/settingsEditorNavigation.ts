@@ -1,3 +1,4 @@
+import { useMemo, type RefObject } from "react";
 import { useLoaderData, type LoaderFunctionArgs, type ShouldRevalidateFunctionArgs } from "react-router-dom";
 import type { ScarletApi } from "../lib/api";
 import { localApi } from "../lib/client";
@@ -49,3 +50,17 @@ function editorNavigation<T>(param: string, read: (client: ScarletApi, id: strin
 export const skillNavigation = editorNavigation("skillId", (client, id) => client.skill(id));
 export const styleNavigation = editorNavigation("styleGuideId", (client, id) => client.styleGuide(id));
 export const learnNavigation = editorNavigation("learnId", (client, id) => client.learnSession(id));
+
+/** Pick the record an editor page shows: on a new page only the one created here, else whichever of store or fetch is newer. */
+export function useLatestEditorRecord<T extends { id: string; updatedAt?: string }>(
+  isNew: boolean,
+  stored: T | undefined,
+  loaded: T | null,
+  createdHere: RefObject<string | undefined>,
+): T | null {
+  return useMemo(() => {
+    if (isNew) return loaded && loaded.id === createdHere.current ? loaded : null;
+    if (stored && loaded) return (stored.updatedAt ?? "") >= (loaded.updatedAt ?? "") ? stored : loaded;
+    return stored ?? loaded;
+  }, [isNew, stored, loaded, createdHere]);
+}

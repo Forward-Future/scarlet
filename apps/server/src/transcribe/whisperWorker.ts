@@ -14,12 +14,12 @@
  * A request that fails ends its helper, and the caller reads it with a run of its own (whispercpp.ts).
  */
 import { spawn, type ChildProcess } from "node:child_process";
-import type { Readable } from "node:stream";
 import { mediaToolLaunchError } from "@scarlet/render";
 import { clip, humanDuration } from "../logText.js";
 import { FfmpegError } from "../render/ffmpeg.js";
 import { editorFirst, type StillBackground } from "../services/editorFirst.js";
 import { audioWorker } from "./audioWorker.js";
+import { lines, tail } from "./crisperWorker.js";
 
 export interface WhisperRequest {
   /** How the helper is started (`--serve` and the options every reading shares): one serves only requests that would start it the same way. */
@@ -60,24 +60,8 @@ const STDERR_END = /^scarlet-whisper-end (-?\d+)$/;
 const helpers = new Set<Helper>();
 let next = 0;
 
-function lines(stream: Readable, each: (line: string) => void) {
-  let rest = "";
-  stream.on("data", (data: Buffer) => {
-    rest += data.toString("utf8");
-    let nl: number;
-    while ((nl = rest.indexOf("\n")) >= 0) {
-      each(rest.slice(0, nl).trim());
-      rest = rest.slice(nl + 1);
-    }
-  });
-  stream.on("end", () => {
-    const final = rest.trim();
-    rest = "";
-    if (final) each(final);
-  });
-}
-
-const tail = (errors: string) => errors.trim().split("\n").slice(-6).join("\n");
+const helperKey = (request: Pick<WhisperRequest, "binary" | "args" | "cudaDevice">, background: boolean) =>
+  `${background ? "background" : "editor"}\0${[request.binary, request.cudaDevice ?? "", ...request.args].join("\0")}`;
 
 /** An idle helper never keeps the engine from exiting, and it exits itself when the engine goes. One at work is waited for. */
 function hold(helper: Helper, working: boolean) {
@@ -128,6 +112,9 @@ function finish(helper: Helper, job: Job, settle: () => void) {
 }
 
 function start(request: Pick<WhisperRequest, "binary" | "args" | "log" | "cudaDevice">, key: string, background: boolean): Helper {
+  const started = key.slice(key.indexOf("\0"));
+  // Idle helpers started another way (another model, a build given up) only hold memory now.
+  for (const idle of [...helpers]) if (!idle.job && !idle.key.endsWith(started)) stop(idle, "replaced by one started another way");
   const { binary, args } = request;
   const child = spawn(binary, args, {
     env: request.cudaDevice ? { ...process.env, CUDA_VISIBLE_DEVICES: request.cudaDevice } : undefined,
@@ -206,15 +193,8 @@ function start(request: Pick<WhisperRequest, "binary" | "args" | "log" | "cudaDe
 function send(job: Job) {
   const { request } = job;
   const background = !!job.background;
-  const started = [request.binary, request.cudaDevice ?? "", ...request.args].join("\0");
-  const key = `${background ? "background" : "editor"}\0${started}`;
-  let helper = [...helpers].find(each => each.key === key && !each.job && !each.gone);
-  if (!helper) {
-    // Idle helpers started another way (another model, a build given up) only hold memory now.
-    for (const idle of [...helpers]) if (!idle.job && !idle.key.endsWith(`\0${started}`)) stop(idle, "replaced by one started another way");
-    helper = start(request, key, background);
-  }
-  const target = helper;
+  const key = helperKey(request, background);
+  const target = [...helpers].find(each => each.key === key && !each.job && !each.gone) ?? start(request, key, background);
   clearTimeout(target.idle);
   target.job = job;
   hold(target, true);
@@ -235,16 +215,13 @@ export const whisperWorker = {
    * Refreshes an existing idle helper's timer so it stays warm while the editor speaks.
    */
   warm(request: Pick<WhisperRequest, "binary" | "args" | "log" | "cudaDevice">): boolean {
-    const started = [request.binary, request.cudaDevice ?? "", ...request.args].join("\0");
-    const key = `editor\0${started}`;
+    const key = helperKey(request, false);
     const existing = [...helpers].find(each => each.key === key && !each.gone);
     if (existing) {
       if (!existing.job) armIdle(existing);
       return true;
     }
-    for (const idle of [...helpers]) if (!idle.job && !idle.key.endsWith(`\0${started}`)) stop(idle, "replaced by one started another way");
-    const helper = start(request, key, false);
-    armIdle(helper);
+    armIdle(start(request, key, false));
     return true;
   },
   /** Read one WAV in a helper. Aborting stops the reading, and its helper with it. */

@@ -1,6 +1,7 @@
-import { learnNavigation } from "./settingsEditorNavigation";
+import { learnNavigation, useLatestEditorRecord } from "./settingsEditorNavigation";
+import { EditorLoadState, QuestionChoices } from "./SettingsEditorShell";
 import { clearSentDraft, moveMessageDraft, useMessageDraft } from "../lib/localChoice";
-import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Link, Navigate, useLocation, useNavigate, useParams } from "react-router-dom";
 import { create } from "zustand";
 import {
@@ -19,18 +20,18 @@ import { AgentChip, useAgentAvailability } from "../components/agent/AgentChip";
 import { SkillCommandInput } from "../components/agent/SkillCommandInput";
 import { Said } from "../components/review/RunBundle";
 import { WindowActions } from "../components/shell/WorkspaceNavigation";
-import { ConfirmDialog, ErrorState, Icon, InlineError, Loading, Modal, Spinner } from "../components/ui/primitives";
+import { ConfirmDialog, Icon, InlineError, Loading, Modal, Spinner, type IconName } from "../components/ui/primitives";
 import type { ScarletApi } from "../lib/api";
 import { errorMessage } from "../lib/client";
 import { readSettings } from "../lib/settingsSaves";
 import { trackSave } from "../lib/pendingSaves";
 import { computerApi } from "../lib/computerApi";
 import { desktop } from "../lib/desktop";
-import { clock, fileBaseName, nameFieldWidth } from "../lib/format";
+import { clock, fileBaseName, levelDb, nameFieldWidth } from "../lib/format";
 import { isComposing } from "../lib/hotkeys";
 import { taskActivityLabel } from "../lib/taskActivity";
 import { isActiveTask } from "../lib/taskRun";
-import { useEscapeToLeave, useFileDropTarget, useStillOpen } from "../lib/uiHooks";
+import { useEscapeToLeave, useFileDropTarget, useOnReconnect, useStillOpen } from "../lib/uiHooks";
 import { useLearnStore } from "../stores/learn";
 import { useSkillsStore } from "../stores/skills";
 import { useStyleGuidesStore } from "../stores/styleGuides";
@@ -58,8 +59,43 @@ function captionSummary(captionStyle: NonNullable<LearnSession["styleDraft"]["ca
   return parts.join(" · ") || "Custom captions";
 }
 
-function levelDb(db: number): string {
-  return `${String(db).replace("-", "−")} dB`;
+function LearnStyleGroup({ title, children }: { title: string; children: ReactNode }) {
+  return (
+    <section className="learn-group" aria-label={title}>
+      <h3 className="learn-group-title">{title}</h3>
+      <ul className="learn-list">{children}</ul>
+    </section>
+  );
+}
+
+function LearnStyleRow({ icon, name, sub, removeLabel, disabled, onClick, onRemove }: {
+  icon: IconName;
+  name: string;
+  sub: ReactNode;
+  removeLabel: string;
+  disabled: boolean;
+  onClick?: () => void;
+  onRemove: () => void;
+}) {
+  const content = (
+    <>
+      <span className="learn-row-icon"><Icon name={icon} size={13} /></span>
+      <span className="learn-row-text">
+        <span className="learn-row-name">{name}</span>
+        <span className="learn-row-sub">{sub}</span>
+      </span>
+    </>
+  );
+  return (
+    <li className="learn-item-row">
+      {onClick
+        ? <button type="button" className="learn-row-main" onClick={onClick}>{content}</button>
+        : <div className="learn-row-main is-static">{content}</div>}
+      <button type="button" className="btn-icon learn-row-remove" aria-label={removeLabel} title="Remove" disabled={disabled} onClick={onRemove}>
+        <Icon name="x" size={12} />
+      </button>
+    </li>
+  );
 }
 
 export function LearnEditorPage() {
@@ -133,13 +169,7 @@ function LearnEditorView() {
   /** The new study on its way from the engine. */
   const [making, setMaking] = useState<Promise<LearnSession | null>>();
 
-  const session = useMemo(() => {
-    if (isNew) return loaded && loaded.id === createdHere.current ? loaded : null;
-    if (storeSession && loaded) {
-      return storeSession.updatedAt >= loaded.updatedAt ? storeSession : loaded;
-    }
-    return storeSession ?? loaded;
-  }, [isNew, storeSession, loaded]);
+  const session = useLatestEditorRecord(isNew, storeSession, loaded, createdHere);
   // The editor can rename what the study saved. Until the lists are read, the study's own name stands for both.
   const styleName = useStyleGuidesStore(s => s.styleGuides.find(style => style.id === session?.styleGuideId)?.name) ?? session?.name;
   const skillName = useSkillsStore(s => s.skills.find(skill => skill.id === session?.skillId)?.name) ?? session?.name;
@@ -304,12 +334,7 @@ function LearnEditorView() {
     report(activeLearnId, { started: undefined, error: undefined });
   }, [underway, activeLearnId, loaded?.id]);
 
-  useEffect(() => {
-    if (!loadError || isNew) return;
-    const onReconnected = () => setLoadAttempt(n => n + 1);
-    window.addEventListener("scarlet:reconnected", onReconnected);
-    return () => window.removeEventListener("scarlet:reconnected", onReconnected);
-  }, [loadError, isNew]);
+  useOnReconnect(Boolean(loadError) && !isNew, () => setLoadAttempt(n => n + 1));
 
   // Poll while any reference video is still preparing (in case WS reconnects).
   const hasPreparingVideo = Boolean(session?.videos.some(v => v.status === "preparing"));
@@ -595,21 +620,8 @@ function LearnEditorView() {
     </Link>
   );
 
-  if (loadError) {
-    return (
-      <div className="flex-1 min-h-0 flex flex-col">
-        <div className="skill-editor-toolbar" data-tauri-drag-region="deep">{back}</div>
-        <ErrorState title="Couldn’t load study" body={loadError} onRetry={() => setLoadAttempt(n => n + 1)} />
-      </div>
-    );
-  }
-  if (!isNew && !session) {
-    return (
-      <div className="flex-1 min-h-0 flex flex-col">
-        <div className="skill-editor-toolbar" data-tauri-drag-region="deep">{back}</div>
-        <Loading label="Loading study…" />
-      </div>
-    );
+  if (loadError || (!isNew && !session)) {
+    return <EditorLoadState back={back} drag="deep" error={loadError} errorTitle="Couldn’t load study" loadingLabel="Loading study…" onRetry={() => setLoadAttempt(n => n + 1)} />;
   }
 
   const hasDraft = Boolean(session && hasLearnDraftContent(session));
@@ -765,15 +777,7 @@ function LearnEditorView() {
                       <p className="learn-reply-text">
                         {e.question}
                       </p>
-                      {e.questionChoices && e.questionChoices.length > 0 && (
-                        <div className="flex flex-wrap gap-1.5 mt-2">
-                          {e.questionChoices.map(choice => (
-                            <button key={choice} type="button" className="btn-ghost max-w-full whitespace-normal text-left leading-snug text-[12px] py-1 px-2.5" onClick={() => void send(choice)}>
-                              {choice}
-                            </button>
-                          ))}
-                        </div>
-                      )}
+                      <QuestionChoices choices={e.questionChoices} onChoose={choice => void send(choice)} />
                     </div>
                   ) : active ? (
                     <div className="learn-reply" data-state="working" aria-busy>
@@ -966,152 +970,78 @@ function LearnEditorView() {
 
                   <div className="learn-style-rows">
                     {styleDraft.graphics.length > 0 && (
-                      <section className="learn-group" aria-label="Graphics">
-                        <h3 className="learn-group-title">Graphics</h3>
-                        <ul className="learn-list">
-                          {styleDraft.graphics.map(g => (
-                            <li key={g.id} className="learn-item-row">
-                              <button
-                                type="button"
-                                className="learn-row-main"
-                                onClick={() => setSelectedGraphic(g)}
-                              >
-                                <span className="learn-row-icon"><Icon name="image" size={13} /></span>
-                                <span className="learn-row-text">
-                                  <span className="learn-row-name">{g.name}</span>
-                                  <span className="learn-row-sub">{g.placement || g.usageRule || g.kind}</span>
-                                </span>
-                              </button>
-                              <button
-                                type="button"
-                                className="btn-icon learn-row-remove"
-                                aria-label={`Remove ${g.name}`}
-                                title="Remove"
-                                disabled={working || removing}
-                                onClick={() => void removeStylePart({ graphics: styleDraft.graphics.filter(item => item.id !== g.id) })}
-                              >
-                                <Icon name="x" size={12} />
-                              </button>
-                            </li>
-                          ))}
-                        </ul>
-                      </section>
+                      <LearnStyleGroup title="Graphics">
+                        {styleDraft.graphics.map(g => (
+                          <LearnStyleRow
+                            key={g.id}
+                            icon="image"
+                            name={g.name}
+                            sub={g.placement || g.usageRule || g.kind}
+                            removeLabel={`Remove ${g.name}`}
+                            disabled={working || removing}
+                            onClick={() => setSelectedGraphic(g)}
+                            onRemove={() => void removeStylePart({ graphics: styleDraft.graphics.filter(item => item.id !== g.id) })}
+                          />
+                        ))}
+                      </LearnStyleGroup>
                     )}
 
                     {styleDraft.captionStyle && Object.keys(styleDraft.captionStyle).length > 0 && (
-                      <section className="learn-group" aria-label="Captions">
-                        <h3 className="learn-group-title">Captions</h3>
-                        <ul className="learn-list">
-                          <li className="learn-item-row">
-                            <div className="learn-row-main is-static">
-                              <span className="learn-row-icon"><Icon name="captions" size={13} /></span>
-                              <span className="learn-row-text">
-                                <span className="learn-row-name">Caption style</span>
-                                <span className="learn-row-sub">{captionSummary(styleDraft.captionStyle)}</span>
-                              </span>
-                            </div>
-                            <button
-                              type="button"
-                              className="btn-icon learn-row-remove"
-                              aria-label="Remove caption style"
-                              title="Remove"
-                              disabled={working || removing}
-                              onClick={() => void removeStylePart({ captionStyle: null })}
-                            >
-                              <Icon name="x" size={12} />
-                            </button>
-                          </li>
-                        </ul>
-                      </section>
+                      <LearnStyleGroup title="Captions">
+                        <LearnStyleRow
+                          icon="captions"
+                          name="Caption style"
+                          sub={captionSummary(styleDraft.captionStyle)}
+                          removeLabel="Remove caption style"
+                          disabled={working || removing}
+                          onRemove={() => void removeStylePart({ captionStyle: null })}
+                        />
+                      </LearnStyleGroup>
                     )}
 
                     {styleDraft.transitions.length > 0 && (
-                      <section className="learn-group" aria-label="Transitions">
-                        <h3 className="learn-group-title">Transitions</h3>
-                        <ul className="learn-list">
-                          {styleDraft.transitions.map(t => (
-                            <li key={t.id} className="learn-item-row">
-                              <div className="learn-row-main is-static">
-                                <span className="learn-row-icon"><Icon name="transitions" size={13} /></span>
-                                <span className="learn-row-text">
-                                  <span className="learn-row-name">{t.name}</span>
-                                  <span className="learn-row-sub">
-                                    {t.type} · {t.duration}s{t.usageRule ? ` · ${t.usageRule}` : ""}
-                                  </span>
-                                </span>
-                              </div>
-                              <button
-                                type="button"
-                                className="btn-icon learn-row-remove"
-                                aria-label={`Remove ${t.name}`}
-                                title="Remove"
-                                disabled={working || removing}
-                                onClick={() => void removeStylePart({ transitions: styleDraft.transitions.filter(item => item.id !== t.id) })}
-                              >
-                                <Icon name="x" size={12} />
-                              </button>
-                            </li>
-                          ))}
-                        </ul>
-                      </section>
+                      <LearnStyleGroup title="Transitions">
+                        {styleDraft.transitions.map(t => (
+                          <LearnStyleRow
+                            key={t.id}
+                            icon="transitions"
+                            name={t.name}
+                            sub={`${t.type} · ${t.duration}s${t.usageRule ? ` · ${t.usageRule}` : ""}`}
+                            removeLabel={`Remove ${t.name}`}
+                            disabled={working || removing}
+                            onRemove={() => void removeStylePart({ transitions: styleDraft.transitions.filter(item => item.id !== t.id) })}
+                          />
+                        ))}
+                      </LearnStyleGroup>
                     )}
 
                     {styleDraft.sounds.length > 0 && (
-                      <section className="learn-group" aria-label="Sounds">
-                        <h3 className="learn-group-title">Sounds</h3>
-                        <ul className="learn-list">
-                          {styleDraft.sounds.map(s => (
-                            <li key={s.id} className="learn-item-row">
-                              <div className="learn-row-main is-static">
-                                <span className="learn-row-icon"><Icon name="audio" size={13} /></span>
-                                <span className="learn-row-text">
-                                  <span className="learn-row-name">{s.name}</span>
-                                  <span className="learn-row-sub">
-                                    {levelDb(s.volumeDb)}{s.usageRule ? ` · ${s.usageRule}` : ""}
-                                  </span>
-                                </span>
-                              </div>
-                              <button
-                                type="button"
-                                className="btn-icon learn-row-remove"
-                                aria-label={`Remove ${s.name}`}
-                                title="Remove"
-                                disabled={working || removing}
-                                onClick={() => void removeStylePart({ sounds: styleDraft.sounds.filter(item => item.id !== s.id) })}
-                              >
-                                <Icon name="x" size={12} />
-                              </button>
-                            </li>
-                          ))}
-                        </ul>
-                      </section>
+                      <LearnStyleGroup title="Sounds">
+                        {styleDraft.sounds.map(s => (
+                          <LearnStyleRow
+                            key={s.id}
+                            icon="audio"
+                            name={s.name}
+                            sub={`${levelDb(s.volumeDb)}${s.usageRule ? ` · ${s.usageRule}` : ""}`}
+                            removeLabel={`Remove ${s.name}`}
+                            disabled={working || removing}
+                            onRemove={() => void removeStylePart({ sounds: styleDraft.sounds.filter(item => item.id !== s.id) })}
+                          />
+                        ))}
+                      </LearnStyleGroup>
                     )}
 
                     {styleDraft.colorLook && (
-                      <section className="learn-group" aria-label="Color look">
-                        <h3 className="learn-group-title">Color look</h3>
-                        <ul className="learn-list">
-                          <li className="learn-item-row">
-                            <div className="learn-row-main is-static">
-                              <span className="learn-row-icon"><Icon name="bulb" size={13} /></span>
-                              <span className="learn-row-text">
-                                <span className="learn-row-name">{styleDraft.colorLook.name}</span>
-                                <span className="learn-row-sub">{styleDraft.colorLook.notes || "Camera color adjustments"}</span>
-                              </span>
-                            </div>
-                            <button
-                              type="button"
-                              className="btn-icon learn-row-remove"
-                              aria-label="Remove color look"
-                              title="Remove"
-                              disabled={working || removing}
-                              onClick={() => void removeStylePart({ colorLook: null })}
-                            >
-                              <Icon name="x" size={12} />
-                            </button>
-                          </li>
-                        </ul>
-                      </section>
+                      <LearnStyleGroup title="Color look">
+                        <LearnStyleRow
+                          icon="bulb"
+                          name={styleDraft.colorLook.name}
+                          sub={styleDraft.colorLook.notes || "Camera color adjustments"}
+                          removeLabel="Remove color look"
+                          disabled={working || removing}
+                          onRemove={() => void removeStylePart({ colorLook: null })}
+                        />
+                      </LearnStyleGroup>
                     )}
                   </div>
                 </div>

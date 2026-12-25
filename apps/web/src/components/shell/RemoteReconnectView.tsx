@@ -3,6 +3,7 @@ import { Link } from "react-router-dom";
 import { clock as clockLabel, relTime } from "../../lib/format";
 import type { RemoteProjectSnapshot } from "../../lib/remoteSnapshot";
 import { Icon } from "../ui/primitives";
+import { AspectGlyph } from "./VersionSwitcher";
 import "./remote-reconnect.css";
 
 export type RemoteReconnectStatus =
@@ -79,21 +80,6 @@ function aspectDisplay(snapshot: RemoteProjectSnapshot | null): string {
     if (Math.abs(r - 4 / 5) < 0.05) return "4:5";
   }
   return "16:9";
-}
-
-function AspectRect({ aspect }: { aspect: string }) {
-  const [x, y, w, h] = aspect === "9:16"
-    ? [4.5, 1.75, 7, 12.5]
-    : aspect === "1:1"
-      ? [3, 3, 10, 10]
-      : aspect === "4:5"
-        ? [3.5, 2.25, 9, 11.5]
-        : [1.75, 4, 12.5, 8];
-  return (
-    <svg width={14} height={14} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" aria-hidden="true">
-      <rect x={x} y={y} width={w} height={h} rx="1.5" />
-    </svg>
-  );
 }
 
 function rulerTicks(duration: number): number[] {
@@ -324,7 +310,7 @@ function RememberedWorkspace({ snapshot, host }: { snapshot: RemoteProjectSnapsh
           <div className="rr-topbar-end">
             {hasVideo && (
               <span className="rr-version-pill">
-                <AspectRect aspect={aspectLabel} />
+                <AspectGlyph aspect={aspectLabel === "9:16" || aspectLabel === "1:1" || aspectLabel === "4:5" ? aspectLabel : "16:9"} />
                 <span>{branchLabel}</span>
                 <span className="rr-version-sep">·</span>
                 <span className="rr-version-aspect">{aspectLabel}</span>

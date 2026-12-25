@@ -3,14 +3,11 @@ import { createPortal } from "react-dom";
 import type { MediaAsset } from "@scarlet/timeline";
 import { api } from "../../lib/client";
 import { clock } from "../../lib/format";
+import { thumbTime } from "../../lib/upload";
 import { useMediaDragStore } from "../../stores/mediaDrag";
 import { Icon } from "../ui/primitives";
 
 const KIND_LABEL: Record<MediaAsset["kind"], string> = { video: "Video", audio: "Audio", image: "Image", graphic: "Graphic" };
-
-function thumbTime(m: MediaAsset) {
-  return m.duration ? Math.min(1, m.duration / 2) : 0;
-}
 
 function assetMeta(m: MediaAsset) {
   if (m.duration) return `${KIND_LABEL[m.kind]} · ${clock(m.duration)}`;

@@ -1,4 +1,5 @@
-import { sameJson } from "./ids.js";
+import { changedFields } from "./diff.js";
+import { stableStringify } from "./ids.js";
 import { readingBetween } from "./settled.js";
 import { clipRange } from "./time.js";
 import type { TimeRange } from "./schemaBase.js";
@@ -50,32 +51,12 @@ const SWEEP_FAMILIES: ReadonlyArray<{
   },
 ];
 
-function stableStringify(value: unknown): string {
-  if (Array.isArray(value)) return `[${value.map(stableStringify).join(",")}]`;
-  if (value && typeof value === "object") {
-    const entries = Object.entries(value as Record<string, unknown>)
-      .filter(([, v]) => v !== undefined)
-      .sort(([a], [b]) => a.localeCompare(b));
-    return `{${entries.map(([k, v]) => `${JSON.stringify(k)}:${stableStringify(v)}`).join(",")}}`;
-  }
-  return JSON.stringify(value);
-}
-
 function safeRange(clip: Clip): TimeRange | undefined {
   try {
     return clipRange(clip);
   } catch {
     return undefined;
   }
-}
-
-function diffKeys(a: Record<string, unknown>, b: Record<string, unknown>): string[] {
-  const keys = new Set([...Object.keys(a), ...Object.keys(b)]);
-  const changed: string[] = [];
-  for (const key of keys) {
-    if (!sameJson(a[key], b[key])) changed.push(key);
-  }
-  return changed;
 }
 
 function spanOf(ranges: readonly TimeRange[]): { start: number; end: number } | undefined {
@@ -146,7 +127,7 @@ function readBulkSweep(before: Timeline, after: Timeline): BulkSweep | undefined
     const beforeTrack = beforeTracks.get(trackId)!;
     const { clips: _bc, ...bMeta } = beforeTrack;
     const { clips: _ac, ...aMeta } = afterTrack;
-    for (const key of diffKeys(bMeta as Record<string, unknown>, aMeta as Record<string, unknown>)) {
+    for (const key of changedFields(bMeta as Record<string, unknown>, aMeta as Record<string, unknown>)) {
       changedTrackKeys.add(key);
       if (trackId === primaryVideoTrackId || trackId === primaryOnlyAudioTrackId) primaryTrackChanged = true;
     }
@@ -162,7 +143,7 @@ function readBulkSweep(before: Timeline, after: Timeline): BulkSweep | undefined
       continue;
     }
     if (prev.track.id !== next.track.id) return undefined;
-    const keys = diffKeys(prev.clip as unknown as Record<string, unknown>, next.clip as unknown as Record<string, unknown>);
+    const keys = changedFields(prev.clip as unknown as Record<string, unknown>, next.clip as unknown as Record<string, unknown>);
     if (keys.length) updated.push({ track: prev.track, before: prev.clip, after: next.clip, range: next.range, keys });
   }
 

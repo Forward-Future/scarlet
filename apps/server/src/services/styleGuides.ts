@@ -1088,6 +1088,33 @@ export interface ResolvedPromptStyleGuide {
   colorLook?: StyleGuideColorLook & { lutFile?: string; lutPath?: string };
 }
 
+function formatResolvedStyleGuide(ctx: Ctx, g: StyleGuideRecord, reason: ActiveStyleGuide["reason"]): ResolvedPromptStyleGuide {
+  const assets = styleGuideAssetPaths(ctx, g);
+  const lutAsset = g.colorLook?.lutAssetId ? assets.find(a => a.id === g.colorLook!.lutAssetId) : undefined;
+  return {
+    id: g.id,
+    name: g.name,
+    description: g.description,
+    instructions: g.instructions,
+    ...(g.captionStyle && { captionStyle: g.captionStyle }),
+    reason,
+    assets,
+    transitions: g.transitions,
+    graphics: g.graphics.map(gr => ({ ...gr, ...(gr.volumeDb !== undefined && { volumeLinear: dbToLinearGain(gr.volumeDb) }) })),
+    sounds: g.sounds.map(s => ({ ...s, volumeLinear: dbToLinearGain(s.volumeDb) })),
+    ...(g.shots?.length && { shots: g.shots }),
+    ...(g.colorLook && {
+      colorLook: {
+        ...g.colorLook,
+        ...(lutAsset && {
+          lutFile: `${g.id}/assets/${lutAsset.id}/${lutAsset.name}`,
+          lutPath: lutAsset.path,
+        }),
+      },
+    }),
+  };
+}
+
 /**
  * The styles a project editing request or hand-off works from:
  * 1. Those the editor named: picked in the message box (`context.styleGuideIds`) or typed as `@slug` in their own words.
@@ -1121,32 +1148,7 @@ export function resolvePromptStyleGuides(ctx: Ctx, task: Task, activeSkills: rea
   for (const slug of styleGuideMentions(messageText)) addMessage(byName.get(slug));
 
   const format = (guides: StyleGuideRecord[], reason: ActiveStyleGuide["reason"]): ResolvedPromptStyleGuide[] =>
-    guides.map(g => {
-      const assets = styleGuideAssetPaths(ctx, g);
-      const lutAsset = g.colorLook?.lutAssetId ? assets.find(a => a.id === g.colorLook!.lutAssetId) : undefined;
-      return {
-        id: g.id,
-        name: g.name,
-        description: g.description,
-        instructions: g.instructions,
-        ...(g.captionStyle && { captionStyle: g.captionStyle }),
-        reason,
-        assets,
-        transitions: g.transitions,
-        graphics: g.graphics.map(gr => ({ ...gr, ...(gr.volumeDb !== undefined && { volumeLinear: dbToLinearGain(gr.volumeDb) }) })),
-        sounds: g.sounds.map(s => ({ ...s, volumeLinear: dbToLinearGain(s.volumeDb) })),
-        ...(g.shots?.length && { shots: g.shots }),
-        ...(g.colorLook && {
-          colorLook: {
-            ...g.colorLook,
-            ...(lutAsset && {
-              lutFile: `${g.id}/assets/${lutAsset.id}/${lutAsset.name}`,
-              lutPath: lutAsset.path,
-            }),
-          },
-        }),
-      };
-    });
+    guides.map(g => formatResolvedStyleGuide(ctx, g, reason));
 
   if (fromMessage.length) return format(fromMessage, "mentioned");
 
@@ -1178,31 +1180,7 @@ export function resolveActiveStyleGuides(ctx: Ctx, opts: { projectId?: string; t
     }
   }
   const fallback = listStyleGuides(ctx).find(g => g.isDefault);
-  if (!fallback) return [];
-  const assets = styleGuideAssetPaths(ctx, fallback);
-  const lutAsset = fallback.colorLook?.lutAssetId ? assets.find(a => a.id === fallback.colorLook!.lutAssetId) : undefined;
-  return [{
-    id: fallback.id,
-    name: fallback.name,
-    description: fallback.description,
-    instructions: fallback.instructions,
-    ...(fallback.captionStyle && { captionStyle: fallback.captionStyle }),
-    reason: "default",
-    assets,
-    transitions: fallback.transitions,
-    graphics: fallback.graphics.map(gr => ({ ...gr, ...(gr.volumeDb !== undefined && { volumeLinear: dbToLinearGain(gr.volumeDb) }) })),
-    sounds: fallback.sounds.map(s => ({ ...s, volumeLinear: dbToLinearGain(s.volumeDb) })),
-    ...(fallback.shots?.length && { shots: fallback.shots }),
-    ...(fallback.colorLook && {
-      colorLook: {
-        ...fallback.colorLook,
-        ...(lutAsset && {
-          lutFile: `${fallback.id}/assets/${lutAsset.id}/${lutAsset.name}`,
-          lutPath: lutAsset.path,
-        }),
-      },
-    }),
-  }];
+  return fallback ? [formatResolvedStyleGuide(ctx, fallback, "default")] : [];
 }
 
 const MAX_STYLE_GUIDE_EXPORT_BYTES = 4_500_000;
