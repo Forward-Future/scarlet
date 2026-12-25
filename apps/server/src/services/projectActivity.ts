@@ -43,7 +43,8 @@ export async function withActivity(ctx: Ctx, summaries: ProjectSummary[]): Promi
     entry.running ||= row.state === "running";
   }
 
-  const caching = new Set((ctx.db.prepare(`SELECT DISTINCT m.project_id FROM source_cache_requests r JOIN media m ON m.id = r.media_id`)
+  // CROSS JOIN drives from the small source_cache_requests queue without ANALYZE.
+  const caching = new Set((ctx.db.prepare(`SELECT DISTINCT m.project_id FROM source_cache_requests r CROSS JOIN media m ON m.id = r.media_id`)
     .all() as { project_id: string }[]).map(row => row.project_id));
 
   await Promise.all(summaries.map(async ({ id }) => {
