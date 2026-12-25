@@ -1,6 +1,7 @@
 """Preview merge conflicts without changing the checkout, index or release queue."""
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 import subprocess
@@ -60,40 +61,77 @@ def peers(branch, head):
                 yield int(pr["number"]), ref["sha"]
 
 
+def missing_commits(shas):
+    unique = list(dict.fromkeys(shas))
+    if not unique:
+        return set()
+    result = subprocess.run(
+        ["git", "cat-file", "--batch-check=%(objectname) %(objecttype)"],
+        input="\n".join(sha + "^{commit}" for sha in unique) + "\n",
+        text=True,
+        capture_output=True,
+        timeout=90,
+    )
+    if result.returncode != 0:
+        raise RuntimeError(result.stderr.strip() or "git cat-file failed")
+    missing = set()
+    for sha, line in zip(unique, result.stdout.splitlines(), strict=True):
+        if line != f"{sha} commit":
+            missing.add(sha)
+    return missing
+
+
+def fetch_peers(missing):
+    if not missing:
+        return
+    refs = [f"refs/pull/{number}/head" for number, _ in missing]
+    try:
+        git("fetch", "--no-tags", URL + ".git", *refs)
+        return
+    except RuntimeError:
+        if len(refs) == 1:
+            raise
+    for number, _ in missing:
+        git("fetch", "--no-tags", URL + ".git", f"refs/pull/{number}/head")
+
+
 def check(base, head, others):
+    others = list(others)
+    if base == head:
+        print(
+            f"Compared with main and {len(others)} open Scarlet PRs. The release queue checks each PR against main."
+        )
+        return
     tree, paths = preview(base, head)
     if not tree:
         warn("main", paths)
         return
     # Each comparison starts with our change on main. An unrelated pair of
     # open PRs must not cause a warning against this one.
-    tip = (
-        git(
-            "-c",
-            "user.name=Release preview",
-            "-c",
-            "user.email=preview@localhost",
-            "commit-tree",
-            tree,
-            "-p",
-            base,
-            "-p",
-            head,
-            "-m",
-            "Preview on main",
-        )
-        if base != head
-        else base
+    tip = git(
+        "-c",
+        "user.name=Release preview",
+        "-c",
+        "user.email=preview@localhost",
+        "commit-tree",
+        tree,
+        "-p",
+        base,
+        "-p",
+        head,
+        "-m",
+        "Preview on main",
     )
+    absent = missing_commits(sha for _, sha in others)
+    to_fetch = [(number, sha) for number, sha in others if sha in absent]
+    if to_fetch:
+        fetch_peers(to_fetch)
+        absent = missing_commits(sha for _, sha in to_fetch)
     count = 0
     for number, sha in others:
-        if subprocess.run(
-            ["git", "cat-file", "-e", sha + "^{commit}"], capture_output=True
-        ).returncode:
-            git("fetch", "--no-tags", URL + ".git", f"refs/pull/{number}/head")
-            if git("rev-parse", "FETCH_HEAD") != sha:
-                print(f"Skipped changed PR #{number}")
-                continue
+        if sha in absent:
+            print(f"Skipped changed PR #{number}")
+            continue
         # A peer already broken on main is not evidence of a collision.
         if preview(base, sha)[0]:
             merged, paths = preview(tip, sha)
@@ -114,12 +152,17 @@ def main():
         head = git("rev-parse", "--verify", args.pr_head + "^{commit}")
         base = git("rev-parse", "HEAD")
     else:
-        git("fetch", "--no-tags", "origin", "main")
-        base = git("rev-parse", "FETCH_HEAD")
         branch = git("branch", "--show-current")
         # stash create writes only an unreachable object. It never applies,
         # stores, pops or drops a stash and includes staged and tracked edits.
         head = git("stash", "create") or git("rev-parse", "HEAD")
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            fetch_main = pool.submit(git, "fetch", "--no-tags", "origin", "main")
+            peer_list = list(peers(branch, head))
+            fetch_main.result()
+        base = git("rev-parse", "FETCH_HEAD")
+        check(base, head, peer_list)
+        return
     check(base, head, peers(branch, head))
 
 
