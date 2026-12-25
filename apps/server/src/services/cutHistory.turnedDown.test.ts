@@ -2,9 +2,10 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { createProject, diffTimelines, makeMediaClip, timelineFromKeepRanges, type EditOp, type MediaClip, type Project, type TimeRange } from "@scarlet/timeline";
+import { applyOps, createProject, diffTimelines, makeMediaClip, timelineFromKeepRanges, type EditOp, type MediaClip, type Project, type TimeRange } from "@scarlet/timeline";
 import { createApp, type ScarletApp } from "../app.js";
 import { localUser } from "../auth.js";
+import { sharedVersions } from "../repo/versions.js";
 import { proposeChange } from "./changes/propose.js";
 import { recordHistoryEdit, rejectEdits } from "./cutHistory.js";
 import { storeVersion } from "./timeline.js";
@@ -85,4 +86,126 @@ it("reads a pass of cuts as often after many of them were turned down as after o
   });
   expect(looks()).toEqual(plain);
   expect(last).toBe(second);
+});
+
+function deepFreeze<T>(value: T): T {
+  if (value && typeof value === "object" && !Object.isFrozen(value)) {
+    Object.freeze(value);
+    for (const child of Object.values(value as Record<string, unknown>)) deepFreeze(child);
+  }
+  return value;
+}
+
+it("reuses shared timelines on revert and batch reject without mutating cached timelines or leaking rollbacks", () => {
+  const { ctx } = app;
+  const user = localUser(ctx);
+  const { head, look, cut, undo } = interview();
+  const branch = ctx.repos.projects.get(project.id)!.branch ?? "main";
+  const base = head();
+  const first = look(0, 0);
+  const cutA = ctx.repos.changes.get(cut([10, 12]).id)!;
+  const cutB = ctx.repos.changes.get(cut([20, 22]).id)!;
+  const late = look(9, 41);
+
+  const warm = sharedVersions(ctx.repos.versions, project.id);
+  const snapshots = new Map<string, string>();
+  for (const link of ctx.repos.versions.links(project.id)) {
+    const tl = warm(link.version)!;
+    snapshots.set(link.version, JSON.stringify(tl));
+    deepFreeze(tl);
+  }
+
+  const getVersion = vi.spyOn(ctx.repos.versions, "get");
+  const getChange = vi.spyOn(ctx.repos.changes, "get");
+  const reverted = undo(first);
+  const readIds = getVersion.mock.calls.map(([, v]) => v);
+  for (const version of [base, cutA.appliedVersion!, cutB.appliedVersion!]) expect(readIds).not.toContain(version);
+  for (const changeId of [cutA.id, cutB.id, late.id]) {
+    expect(getChange.mock.calls.filter(([id]) => id === changeId).length).toBeLessThanOrEqual(1);
+  }
+  for (const [version, snap] of snapshots) expect(JSON.stringify(warm(version))).toBe(snap);
+
+  // When head === target, planRevert returns selected.parent directly; the stored result stays isolated from the frozen cache.
+  const parentBeforeUndo = warm(late.appliedVersion!)!;
+  expect(Object.isFrozen(parentBeforeUndo)).toBe(true);
+  getVersion.mockClear();
+  const undoneLatest = undo(reverted.change);
+  expect(getVersion.mock.calls.map(([, v]) => v)).not.toContain(late.appliedVersion!);
+  undoneLatest.timeline.name = "caller copy";
+  expect(parentBeforeUndo.name).not.toBe("caller copy");
+
+  // Batch rejecting multiple edits through withoutSaves reuses shared versions and memoizes changes.
+  const a = look(6, 26);
+  const b = look(7, 31);
+  const c = look(8, 36);
+  const sweepBase = head();
+  const sweepOps: EditOp[] = warm(sweepBase)!.tracks[0]!.clips.map(clip => ({ op: "updateClip", clipId: clip.id, patch: { volume: 0.5 } }));
+  const sweepVersion = storeVersion(ctx, project.id, applyOps(warm(sweepBase)!, sweepOps), { parent: sweepBase, changeId: "chg_legacy_sweep" }).version;
+  const ts = new Date().toISOString();
+  ctx.repos.changes.put({
+    id: "chg_legacy_sweep", projectId: project.id, branch, description: "Fade all", author: { type: "agent", id: "codex", name: "Codex" },
+    state: "approved", threadId: "thr_sweep", fromVersion: sweepBase, toVersion: sweepVersion, appliedOnto: sweepBase, appliedVersion: sweepVersion,
+    ops: sweepOps as unknown as Array<Record<string, unknown>>,
+    timelineEdits: [{ label: "1", range: { start: 0, end: 5 } }, { label: "2", range: { start: 5, end: 10 } }, { label: "3", range: { start: 10, end: 15 } }],
+    noteIds: [], renders: [], ranges: [{ start: 0, end: 56 }], createdAt: ts, updatedAt: ts,
+  });
+  ctx.repos.projects.update(project.id, { head: sweepVersion });
+  for (const link of ctx.repos.versions.links(project.id)) deepFreeze(warm(link.version)!);
+
+  getVersion.mockClear();
+  getChange.mockClear();
+  rejectEdits(ctx, user, project.id, a.threadId!, [
+    { changeId: a.id, spot: 0, label: "Look", range: { start: 26, end: 31 } },
+    { changeId: b.id, spot: 0, label: "Look", range: { start: 31, end: 36 } },
+  ], head(), branch);
+  const batchRead = getVersion.mock.calls.map(([, v]) => v);
+  for (const version of [a.appliedVersion!, b.appliedVersion!, c.appliedVersion!]) expect(batchRead).not.toContain(version);
+  expect(getChange.mock.calls.filter(([id]) => id === c.id).length).toBeLessThanOrEqual(1);
+
+  // Collapsed-sweep check in rejectEdits also reuses shared versions instead of calling versions.get.
+  for (const link of ctx.repos.versions.links(project.id)) warm(link.version);
+  getVersion.mockClear();
+  rejectEdits(ctx, user, project.id, "thr_sweep", [
+    { changeId: "chg_legacy_sweep", spot: 0, label: "Fade all", range: { start: 0, end: 56 } },
+  ], head(), branch);
+  expect(getVersion.mock.calls.map(([, v]) => v)).not.toContain(sweepBase);
+  expect(getVersion.mock.calls.map(([, v]) => v)).not.toContain(sweepVersion);
+
+  // An uncommitted version read inside an outer transaction that rolls back never enters sharedVersions.
+  const firstUncommitted = look(5, 21);
+  const secondUncommitted = look(11, 51);
+  let intermediateVersion: string | undefined;
+  let finalVersion: string | undefined;
+  expect(() => ctx.db.transaction(() => {
+    const step1 = rejectEdits(ctx, user, project.id, firstUncommitted.threadId!, [
+      { changeId: firstUncommitted.id, spot: 0, label: "Look", range: { start: 21, end: 26 } },
+    ], head(), branch);
+    intermediateVersion = step1.project.head!;
+    const step2 = rejectEdits(ctx, user, project.id, secondUncommitted.threadId!, [
+      { changeId: secondUncommitted.id, spot: 0, label: "Look", range: { start: 51, end: 56 } },
+    ], intermediateVersion, branch);
+    finalVersion = step2.project.head!;
+    throw new Error("abort batch");
+  })()).toThrow("abort batch");
+  for (const version of [intermediateVersion!, finalVersion!]) {
+    expect(ctx.repos.versions.cachedSize(project.id, version)).toBeUndefined();
+    expect(sharedVersions(ctx.repos.versions, project.id)(version)).toBeUndefined();
+  }
+
+  // A rolled-back recordHistoryEdit leaves neither the database nor sharedVersions holding its uncommitted version.
+  const beforeIds = ctx.repos.versions.ids(project.id);
+  let rolledBackVersion: string | undefined;
+  const origInsert = ctx.repos.versions.insert.bind(ctx.repos.versions);
+  const insertSpy = vi.spyOn(ctx.repos.versions, "insert").mockImplementation((row, validated) => {
+    rolledBackVersion = row.version;
+    return origInsert(row, validated);
+  });
+  const putSpy = vi.spyOn(ctx.repos.changes, "put").mockImplementationOnce(() => { throw new Error("abort revert"); });
+  expect(() => recordHistoryEdit(ctx, user, project.id, secondUncommitted.appliedVersion!, "revert", head(), branch)).toThrow("abort revert");
+  insertSpy.mockRestore();
+  putSpy.mockRestore();
+  expect(rolledBackVersion).toBeTruthy();
+  expect(ctx.repos.versions.ids(project.id)).toEqual(beforeIds);
+  expect(ctx.repos.versions.cachedSize(project.id, rolledBackVersion!)).toBeUndefined();
+  expect(sharedVersions(ctx.repos.versions, project.id)(rolledBackVersion!)).toBeUndefined();
 });

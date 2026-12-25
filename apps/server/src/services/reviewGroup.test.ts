@@ -6,9 +6,10 @@ import { countReviewDecisions, editRevisionCount, matchesEdit, threadTimeline, t
 import { applyOps, createProject, emptyTimeline, makeMediaClip, makeTrack, type TimelineOp } from "@scarlet/timeline";
 import { createApp } from "../app.js";
 import { localUser } from "../auth.js";
+import { sharedVersions } from "../repo/versions.js";
 import { keepEdits, proposeChange, unkeepEdits } from "./changes.js";
 import { rejectEdits } from "./cutHistory.js";
-import { rejectionContext } from "./rejection.js";
+import { expandDecisions, rejectionContext, rejectionPeers, replacedTodo } from "./rejection.js";
 import { createTask } from "./tasks.js";
 import { storeVersion } from "./timeline.js";
 
@@ -259,4 +260,92 @@ it("reads a request's edits once to take out a section of shots it saved one by 
   expect(timeline.tracks).toEqual(first.tracks);
   // On a long video each reading takes a while, and nothing else gets an answer meanwhile.
   expect(lists).toHaveBeenCalledTimes(1);
+});
+
+it("shares version links and cached timelines across rejectionPeers, expandDecisions and rejectionContext", async () => {
+  const { save, request, taskId, ctx, id } = await fixture();
+  const threads = [taskId, request(), request()];
+  const standalone = threads.flatMap((thread, t) => [0, 1].map(i => {
+    const start = t * 4 + i * 1.5;
+    return save([insert(`shot_${t}_${i}`, "screen", start, start + 1)], [row(`Shot ${t}-${i}`, start, start + 1)], null, thread);
+  }));
+  const groupTask = request();
+  const groups = [0, 1].map(g => {
+    const start = 12 + g * 2;
+    const card = save([
+      insert(`card_${g}`, "card", start, start + 1),
+      { op: "addMarker", marker: { id: `todo_g_${g}`, kind: "todo", time: start + 0.5, text: `Check ${g}`, resolved: false } },
+    ], [row(`Card ${g}`, start, start + 1)], `group_${g}`, groupTask);
+    const cue = save([insert(`cue_${g}`, "sound", start, start + 0.5)], [row(`Cue ${g}`, start, start + 0.5)], `group_${g}`, groupTask);
+    return { card, cue, start };
+  });
+  // Also exercise replacedTodo inside rejectionPeers using thread changes already in memory.
+  const asked = save([todo("Fill inset", 1)], [row("Fill inset", 1, 1)], null, threads[0]);
+  const filled = save([insert("filled", "screen", 1, 2), done],
+    [{ ...row("Fill inset", 1, 2), replaces: { changeId: asked.id, spot: 0 } }], null, request(threads[0]));
+
+  const warm = sharedVersions(ctx.repos.versions, id);
+  for (const link of ctx.repos.versions.links(id)) warm(link.version);
+  const project = ctx.repos.projects.withMedia(ctx.repos.projects.get(id)!);
+  const head = ctx.repos.versions.get(id, project.head!)!.timeline;
+
+  const links = vi.spyOn(ctx.repos.versions, "links");
+  const getVersion = vi.spyOn(ctx.repos.versions, "get");
+  const getChange = vi.spyOn(ctx.repos.changes, "get");
+
+  const peers = rejectionPeers(ctx, project, head);
+  for (const change of [...standalone, filled]) peers(change, new Set([0]));
+  expect(links).toHaveBeenCalledTimes(1);
+  expect(getVersion).not.toHaveBeenCalled();
+  expect(getChange).not.toHaveBeenCalled();
+
+  links.mockClear();
+  getVersion.mockClear();
+  getChange.mockClear();
+  const expanded = expandDecisions(ctx, project, head, groups.flatMap(({ card, cue, start }, g) => [
+    { changeId: card.id, spot: 0, label: `Card ${g}`, range: { start, end: start + 1 } },
+    { changeId: cue.id, spot: 0, label: `Cue ${g}`, range: { start, end: start + 0.5 } },
+  ]));
+  expect(expanded).toHaveLength(6);
+  expect(links).toHaveBeenCalledTimes(1);
+  expect(getVersion).not.toHaveBeenCalled();
+  expect(getChange).toHaveBeenCalledTimes(2);
+
+  links.mockClear();
+  getVersion.mockClear();
+  rejectionContext(ctx, project, head, groups[0]!.card, 0);
+  expect(links).toHaveBeenCalledTimes(1);
+  expect(getVersion).not.toHaveBeenCalled();
+});
+
+it("reuses supplied read and changeOf helpers across recursive replacedTodo lookups", async () => {
+  const { save, request, taskId, ctx, id } = await fixture();
+  const asked = save([todo("Show checkout", 5)], [row("Checkout", 5, 5)], null, taskId);
+  const reworded = save([{ op: "updateMarker", markerId: "todo", patch: { text: "Show billing" } }],
+    [{ ...row("Billing", 5, 5), replaces: { changeId: asked.id, spot: 0 } }], null, request(taskId));
+  const finalTodo = save([{ op: "updateMarker", markerId: "todo", patch: { text: "Show invoice" } }],
+    [{ ...row("Invoice", 5, 5), replaces: { changeId: reworded.id, spot: 0 } }], null, request(taskId));
+
+  const shot = save([insert("orig", "screen", 10, 12)], [row("Orig", 10, 12)], null, taskId);
+  const shotTodo = save([{ op: "addMarker", marker: { id: "todo_shot", kind: "todo", time: 10, text: "Replace", resolved: false } }],
+    [{ ...row("Replace", 10, 10), replaces: { changeId: shot.id, spot: 0 } }], null, request(taskId));
+  const shotReword = save([{ op: "updateMarker", markerId: "todo_shot", patch: { text: "Replace now" } }],
+    [{ ...row("Replace now", 10, 10), replaces: { changeId: shotTodo.id, spot: 0 } }], null, request(taskId));
+
+  const warm = sharedVersions(ctx.repos.versions, id);
+  for (const link of ctx.repos.versions.links(id)) warm(link.version);
+  const allChanges = new Map(ctx.repos.changes.select("project_id = ?", [id]).map(c => [c.id, c]));
+  const project = ctx.repos.projects.get(id)!;
+
+  const repoVersions = vi.spyOn(ctx.repos.versions, "get");
+  const repoChanges = vi.spyOn(ctx.repos.changes, "get");
+  const read = vi.fn((version: string) => warm(version));
+  const changeOf = vi.fn((changeId: string) => allChanges.get(changeId) ?? null);
+
+  expect(replacedTodo(ctx, project, { changeId: finalTodo.id, spot: 0 }, { read, changeOf })).toBe(true);
+  expect(changeOf.mock.calls.map(([cid]) => cid)).toEqual([finalTodo.id, reworded.id, asked.id]);
+  expect(read.mock.calls.length).toBeGreaterThanOrEqual(6);
+  expect(replacedTodo(ctx, project, { changeId: shotReword.id, spot: 0 }, { read, changeOf })).toBe(false);
+  expect(repoVersions).not.toHaveBeenCalled();
+  expect(repoChanges).not.toHaveBeenCalled();
 });
