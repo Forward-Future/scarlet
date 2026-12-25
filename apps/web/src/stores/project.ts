@@ -113,7 +113,7 @@ interface ProjectState {
   /** `tries` is the store's own: which try this is at reading the open project again, after a read of it failed. */
   load(id: string, tries?: number, tab?: { workspace?: ProjectData }): Promise<void>;
   loadLearnings(): Promise<void>;
-  refreshHead(projectId?: string): Promise<void>;
+  refreshHead(projectId?: string, opts?: { ifNeeded?: boolean }): Promise<void>;
   loadVersions(): Promise<void>;
   loadBranches(): Promise<void>;
   /** `from: null` starts a new version from the one open now, even before the project has a saved edit. */
@@ -223,12 +223,32 @@ export const useProjectStore = create<ProjectState>((set, get, store) => {
   let headLookup = 0;
   let mediaCheck = 0;
   /** The read of the open project's new working cut that is out, and the one more a burst of new ones asked for. */
-  let headRead: { projectId: string; job: Promise<void>; again?: Promise<void> } | undefined;
+  let headRead: {
+    projectId: string;
+    client: typeof api;
+    epoch: number;
+    lookup: number;
+    head: string | null;
+    job: Promise<void>;
+    again?: Promise<void>;
+    againHead?: string | null;
+    againRevision?: number;
+    againForced: boolean;
+  } | undefined;
   const modelWrites = new Map<string, { choice: Project["chatModel"]; request: ReturnType<typeof api.updateProject> }>();
   const heldProject = createHeldProjectController(modelWrites);
   const { heldFor, showHeld, takeProject } = heldProject;
   const renderLookups = new Set<string>();
   let versionLookup: Promise<void> | undefined;
+  /** The in-flight mix list read for the open project, and at most one trailing read when mix state changes. */
+  let branchLookup: {
+    client: typeof api;
+    projectId: string;
+    epoch: number;
+    key: string;
+    job: Promise<void>;
+    again?: Promise<void>;
+  } | undefined;
   /** The store's one wait to read the open project again, and the project it is for. */
   let readAgain: { id: string; timer: ReturnType<typeof setTimeout> } | undefined;
   const dropReadAgain = () => {
@@ -268,6 +288,7 @@ export const useProjectStore = create<ProjectState>((set, get, store) => {
     if (readAgain && current?.id !== readAgain.id) dropReadAgain();
     if (headAgain && current?.id !== headAgain.id) dropHeadAgain();
     if (headRead && current?.id !== headRead.projectId) headRead = undefined;
+    if (branchLookup && current?.id !== branchLookup.projectId) branchLookup = undefined;
     if (askedEvents && current?.id !== askedEvents.project) askedEvents = undefined;
   });
   const patch = (projectId: string, fn: (d: ProjectData) => Partial<ProjectData>) => {
@@ -410,8 +431,13 @@ export const useProjectStore = create<ProjectState>((set, get, store) => {
     const { learning } = await trackSave(send(projectId));
     patch(projectId, (d) => ({ learnings: upsert(d.learnings ?? [], learning) }));
   };
+  const hasTimeline = (cur: ProjectData | null | undefined, head: string | null | undefined) =>
+    Boolean(head && head !== "draft" && cur?.timeline?.version === head);
   /** Read the open project's working cut and its timeline anew, after the head moved. */
-  const readHead = async (projectId: string) => {
+  const readHead = async (
+    projectId: string,
+    onStart?: (meta: { head: string | null; client: typeof api; epoch: number; lookup: number }) => void,
+  ) => {
     const before = get().current;
     if (before?.id !== projectId) return;
     heldFor(before);
@@ -420,6 +446,7 @@ export const useProjectStore = create<ProjectState>((set, get, store) => {
     const epoch = projectLoad;
     const client = api;
     const check = ++mediaCheck;
+    onStart?.({ head: before.project.head, client, epoch, lookup: request });
     const detail = await client.workspace(projectId);
     if (client !== api || request !== headLookup || epoch !== projectLoad || get().current?.id !== projectId) return;
     versionLookup = undefined;
@@ -452,8 +479,15 @@ export const useProjectStore = create<ProjectState>((set, get, store) => {
     headAgain = { id: projectId, timer: setTimeout(() => {
       headAgain = undefined;
       const now = get().current;
-      if (now?.id === projectId && now.project.head === head) void get().refreshHead(projectId).catch(headUnread(projectId, head, tries + 1));
+      if (now?.id === projectId && now.project.head === head && !hasTimeline(now, head)) {
+        void get().refreshHead(projectId, { ifNeeded: true }).catch(headUnread(projectId, head, tries + 1));
+      }
     }, wait) };
+  };
+  const refreshTimeline = (projectId: string) => {
+    const cur = get().current;
+    if (cur?.id !== projectId || hasTimeline(cur, cur.project.head)) return;
+    return get().refreshHead(projectId, { ifNeeded: true }).catch(headUnread(projectId, cur.project.head));
   };
   // Snapshot before calling the client. The demo can mutate the project it was given.
   const branchSnapshot = ({ id, project }: ProjectData) => ({
@@ -468,7 +502,7 @@ export const useProjectStore = create<ProjectState>((set, get, store) => {
       set({ list: list.map(p => p === was ? saved : p) });
     }
     void get().loadBranches().catch(() => {});
-    if (project.head !== before.head) return get().refreshHead(before.id).catch(headUnread(before.id, project.head));
+    if (project.head !== before.head) return refreshTimeline(before.id);
     if (JSON.stringify(project.settings) !== before.settings) void get().refreshFullRenders();
   };
   // An undo, rejection or edge move was saved. Use the returned timeline when available, otherwise
@@ -476,7 +510,7 @@ export const useProjectStore = create<ProjectState>((set, get, store) => {
   const showEdit = (id: string, { project, change, timeline }: { project: Project; change: Change; timeline?: Timeline }) => {
     replaceChange(change);
     showRewritten(id, project);
-    if (!showReturnedTimeline(id, timeline)) return get().refreshHead(id).catch(headUnread(id, get().current?.project.head));
+    if (!showReturnedTimeline(id, timeline)) return refreshTimeline(id);
   };
   const saveAdjustment = async (id: string, request: Promise<{ project: Project; change: Change }>) => {
     const { project, change } = await trackSave(request);
@@ -565,6 +599,7 @@ export const useProjectStore = create<ProjectState>((set, get, store) => {
       forgetPreviews();
       // A read of the working cut that is out was asked before this one: its answer is dropped, so none waits on it.
       headRead = undefined;
+      branchLookup = undefined;
       const request = ++projectLoad;
       const current = get().current;
       const same = current?.id === id;
@@ -737,16 +772,37 @@ export const useProjectStore = create<ProjectState>((set, get, store) => {
         if (request === projectLoad) patch(id, d => ({ learningsStatus: d.learnings ? undefined : "error" }));
       }
     },
-    async refreshHead(projectId = get().current?.id) {
-      if (!projectId || get().current?.id !== projectId) return;
+    async refreshHead(projectId = get().current?.id, opts?: { ifNeeded?: boolean }) {
+      const cur = get().current;
+      if (!projectId || cur?.id !== projectId) return;
+      const ifNeeded = Boolean(opts?.ifNeeded);
       // One read at a time. A burst of new working cuts while one is out reads once more after it, and every caller
       // in the burst waits for that read: it began after what each of them saw.
-      const out = headRead?.projectId === projectId ? headRead : undefined;
-      if (out) return out.again ??= out.job.catch(() => undefined).then(() => {
-        if (headRead === out) headRead = undefined;
-        return get().refreshHead(projectId);
-      });
-      const read = { projectId, job: readHead(projectId) } as NonNullable<typeof headRead>;
+      const out = headRead?.projectId === projectId && headRead.client === api && headRead.epoch === projectLoad ? headRead : undefined;
+      if (out) {
+        if (ifNeeded && !out.again && out.lookup === headLookup && out.head !== null && out.head !== "draft" && out.head === cur.project.head) {
+          return out.job;
+        }
+        if (!ifNeeded) out.againForced = true;
+        out.againHead = cur.project.head;
+        out.againRevision = cur.project.rowRevision;
+        return out.again ??= out.job.catch(() => undefined).then(() => {
+          if (headRead !== out || out.client !== api || out.epoch !== projectLoad) return;
+          headRead = undefined;
+          const next = get().current;
+          if (!next || next.id !== projectId) return;
+          const rolledBack = next.project.head !== out.againHead &&
+            (out.againRevision === undefined || next.project.rowRevision === undefined || next.project.rowRevision < out.againRevision);
+          if (!out.againForced && !rolledBack && hasTimeline(next, next.project.head)) return;
+          return get().refreshHead(projectId, out.againForced || rolledBack ? undefined : { ifNeeded: true });
+        });
+      }
+      if (ifNeeded && hasTimeline(cur, cur.project.head)) return;
+      const read: NonNullable<typeof headRead> = {
+        projectId, client: api, epoch: projectLoad, lookup: headLookup, head: null, againForced: false,
+        job: Promise.resolve(),
+      };
+      read.job = readHead(projectId, meta => Object.assign(read, meta));
       headRead = read;
       try {
         await read.job;
@@ -793,7 +849,7 @@ export const useProjectStore = create<ProjectState>((set, get, store) => {
           const branchChanged = (project.branch ?? "main") !== (cur.project.branch ?? "main");
           patch(cur.id, () => ({ project }));
           if (branchChanged || settingsChanged) void get().loadBranches().catch(() => {});
-          if (headChanged) void get().refreshHead(cur.id).catch(headUnread(cur.id, ev.project.head));
+          if (headChanged) void refreshTimeline(cur.id);
           else if (settingsChanged) void get().refreshFullRenders();
           break;
         }
@@ -808,6 +864,7 @@ export const useProjectStore = create<ProjectState>((set, get, store) => {
           break;
         }
         case "branches.updated":
+          branchLookup = undefined;
           patch(cur.id, () => ({ branches: ev.branches }));
           break;
         case "media.updated":
@@ -937,15 +994,36 @@ export const useProjectStore = create<ProjectState>((set, get, store) => {
         const project = takeProject(d, res.project);
         return project ? { project } : {};
       });
-      const head = get().current?.project.head;
-      await get().refreshHead(cur.id).catch(headUnread(cur.id, head));
+      await refreshTimeline(cur.id);
       return res;
     },
     async loadBranches() {
       const cur = get().current;
-      if (!cur || !api.branches) return;
-      const { branches } = await api.branches(cur.id);
-      patch(cur.id, () => ({ branches }));
+      const client = api;
+      if (!cur || !client.branches) return;
+      const projectId = cur.id;
+      const epoch = projectLoad;
+      const key = JSON.stringify([cur.project.branch ?? "main", cur.project.branchId ?? null, cur.project.head ?? null, cur.project.settings]);
+      const out = branchLookup?.client === client && branchLookup.projectId === projectId && branchLookup.epoch === epoch
+        ? branchLookup : undefined;
+      if (out) {
+        if (out.key === key && !out.again) return out.job;
+        return out.again ??= out.job.catch(() => undefined).then(() => {
+          if (branchLookup !== out || out.client !== api || out.epoch !== projectLoad) return;
+          branchLookup = undefined;
+          return get().loadBranches();
+        });
+      }
+      const request: NonNullable<typeof branchLookup> = { client, projectId, epoch, key, job: Promise.resolve() };
+      request.job = client.branches(projectId).then(({ branches }) => {
+        if (request === branchLookup && !request.again && client === api && epoch === projectLoad) {
+          patch(projectId, () => ({ branches }));
+        }
+      }).finally(() => {
+        if (branchLookup === request && !request.again) branchLookup = undefined;
+      });
+      branchLookup = request;
+      return request.job;
     },
     async switchBranch(name, opts) {
       const cur = get().current;
