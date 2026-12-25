@@ -140,7 +140,7 @@ it("names each feature once, as area.action", () => {
  * permission choices, and requests with an event of their own (tasks, renders, edit reviews).
  */
 const NOT_FEATURES = new Set([
-  "POST /hosts/register", "POST /hosts/:x/heartbeat", "POST /hosts/:x/claim", "POST /hosts/quota/refresh",
+  "POST /hosts/register", "POST /hosts/:x/heartbeat", "POST /hosts/:x/claim", "POST /hosts/quota/refresh", "POST /hosts/refresh",
   "POST /projects/:x/tasks", "POST /tasks/:x/complete", "POST /projects/:x/renders", "DELETE /renders/:x/owners/:x",
   "POST /projects/:x/renders/priority",
   // A headless script gets a streaming response before its file is saved. Do not count it as an editor action.
