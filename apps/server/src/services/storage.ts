@@ -227,6 +227,17 @@ export function unusedGraphics(ctx: Ctx, id: string, opts?: { olderThanMs?: numb
   return page.value;
 }
 
+// Common generated media IDs share one streaming pass instead of per-candidate LIKE queries.
+// Older or unusual IDs keep the exact LIKE fallback below.
+const generatedMediaId = /^med_[a-z0-9]+$/i;
+// Match SQLite's ASCII-only case folding (LIKE and COLLATE NOCASE) without folding non-ASCII letters.
+const foldAscii = (value: string) => value.replace(/[A-Z]/g, ch => String.fromCharCode(ch.charCodeAt(0) + 32));
+// Positive lookahead catches overlapping quotes (e.g. '"med_a"med_b"'); dotAll + unicode matches any single code point
+// like SQLite LIKE's '_', and explicit ASCII ranges avoid Unicode case folding.
+const quotedGeneratedMediaId = /(?="[mM][eE][dD].([a-zA-Z0-9]+)")/gsu;
+const MANY = Symbol("many");
+const PENDING_TASK_STATES = "('queued', 'claimed', 'running', 'waiting_for_user')";
+
 function timelineMentions(ctx: Ctx, id: string, mediaId: string) {
   return !!ctx.db.prepare("SELECT 1 FROM timeline_versions WHERE project_id = ? AND json LIKE ? LIMIT 1").get(id, `%"${mediaId}"%`);
 }
@@ -249,35 +260,25 @@ function graphicCandidates(ctx: Ctx, id: string, opts: { olderThanMs?: number; n
   const nowMs = opts?.nowMs ?? Date.now();
   const cutoffMs = opts?.olderThanMs ? nowMs - opts.olderThanMs : undefined;
 
-  // One short edit record usually names a graphic that appears in thousands of saved timelines.
-  // Rule those out in one pass. The ordinary checks below still cover older or unusual IDs.
-  const mentioned = new Set<string>();
-  for (const { json } of ctx.db.prepare("SELECT json FROM changes WHERE project_id = ?").iterate(id) as Iterable<{ json: string }>) {
-    for (const match of json.matchAll(/"(med_[A-Za-z0-9_-]+)"/g)) mentioned.add(match[1]!);
-  }
-
-  const candidates = rows.filter(row => !mentioned.has(row.id));
-  if (!candidates.length) return [];
-
   // After a restart the request a graphic was drawn for goes on as another run, which names the first. One drawn by a
   // model the request handed the work to waits for the request as well.
-  const unfinishedRequest = (taskId: string) => {
+  const unfinishedCache = new Map<string, boolean>();
+  const unfinishedRequest = (taskId: string): boolean => {
+    if (unfinishedCache.has(taskId)) return unfinishedCache.get(taskId)!;
     const maker = ctx.repos.tasks.get(taskId);
-    return !!maker && [...new Set([maker, requestOf(ctx, maker)])].some(task => {
+    const active = !!maker && [...new Set([maker, requestOf(ctx, maker)])].some(task => {
       const { where, params } = runAttempts(task.projectId, runRoot(task));
-      return ctx.repos.tasks.count(`${where} AND state IN ('queued', 'claimed', 'running', 'waiting_for_user')`, params) > 0;
+      return ctx.repos.tasks.count(`${where} AND state IN ${PENDING_TASK_STATES}`, params) > 0;
     });
+    unfinishedCache.set(taskId, active);
+    return active;
   };
-  const refChange = ctx.db.prepare(`SELECT 1 FROM changes
-    WHERE project_id = ? AND json LIKE ? LIMIT 1`);
-  const refNote = ctx.db.prepare(`SELECT 1 FROM notes
-    WHERE project_id = ? AND json LIKE ? LIMIT 1`);
-  const refPendingTask = ctx.db.prepare(`SELECT 1 FROM tasks
-    WHERE project_id = ? AND state IN ('queued', 'claimed', 'running', 'waiting_for_user') AND json LIKE ? LIMIT 1`);
-  const linkedTo = dependentMediaFiles(ctx);
 
-  const out: UnusedGraphicFile[] = [];
-  for (const row of candidates) {
+  // Filter age, path shape, and active-request ownership first so we only scan references for surviving candidates.
+  const eligible: Array<{ row: (typeof rows)[number]; asset: MediaAsset; path: string; folded?: string }> = [];
+  const wanted = new Set<string>();
+  let hasNonStandard = false;
+  for (const row of rows) {
     if (cutoffMs !== undefined) {
       const createdMs = Date.parse(row.createdAt);
       if (Number.isNaN(createdMs) || createdMs > cutoffMs) continue;
@@ -285,22 +286,95 @@ function graphicCandidates(ctx: Ctx, id: string, opts: { olderThanMs?: number; n
     const asset = storageAsset(row);
     if (!asset.path || !singleFileName.test(asset.path) || basename(asset.path) !== asset.path) continue;
     if (asset.provenance?.taskId && unfinishedRequest(asset.provenance.taskId)) continue;
-    const needle = `%"${row.id}"%`;
-    if (refChange.get(id, needle) || refNote.get(id, needle) || refPendingTask.get(id, needle) || inTimeline(row.id)) continue;
+    if (generatedMediaId.test(row.id)) {
+      const folded = foldAscii(row.id);
+      wanted.add(folded);
+      eligible.push({ row, asset, path: asset.path, folded });
+    } else {
+      hasNonStandard = true;
+      eligible.push({ row, asset, path: asset.path });
+    }
+  }
+  if (!eligible.length) return [];
 
-    const movie = join(mediaDir, asset.path);
+  // Stream changes, notes (all states), and pending tasks at most once for all generated-ID candidates, stopping early
+  // once every candidate has been accounted for.
+  if (wanted.size) {
+    const scanSources = [
+      "SELECT json FROM changes WHERE project_id = ?",
+      "SELECT json FROM notes WHERE project_id = ?",
+      `SELECT json FROM tasks WHERE project_id = ? AND state IN ${PENDING_TASK_STATES}`,
+    ];
+    for (const sql of scanSources) {
+      if (!wanted.size) break;
+      for (const { json } of ctx.db.prepare(sql).iterate(id) as Iterable<{ json: unknown }>) {
+        if (typeof json !== "string") continue;
+        for (const match of json.matchAll(quotedGeneratedMediaId)) {
+          if (wanted.delete("med_" + foldAscii(match[1]!)) && !wanted.size) break;
+        }
+        if (!wanted.size) break;
+      }
+    }
+  }
+  if (!wanted.size && !hasNonStandard) return [];
+
+  const refChange = hasNonStandard ? ctx.db.prepare(`SELECT 1 FROM changes
+    WHERE project_id = ? AND json LIKE ? LIMIT 1`) : undefined;
+  const refNote = hasNonStandard ? ctx.db.prepare(`SELECT 1 FROM notes
+    WHERE project_id = ? AND json LIKE ? LIMIT 1`) : undefined;
+  const refPendingTask = hasNonStandard ? ctx.db.prepare(`SELECT 1 FROM tasks
+    WHERE project_id = ? AND state IN ${PENDING_TASK_STATES} AND json LIKE ? LIMIT 1`) : undefined;
+  const linkedTo = dependentMediaFiles(ctx);
+
+  let packedOwners: { inProject: Map<string, string | typeof MANY>; global: Map<string, string | typeof MANY> } | undefined;
+  const packedPathCollides = (ownerId: string, mediaFile: string, archive: string): boolean => {
+    if (!packedOwners) {
+      const inProject = new Map<string, string | typeof MANY>();
+      const global = new Map<string, string | typeof MANY>();
+      const record = (map: Map<string, string | typeof MANY>, key: string, entryId: string) => {
+        const prev = map.get(key);
+        if (prev === undefined) map.set(key, entryId);
+        else if (prev !== entryId) map.set(key, MANY);
+      };
+      // Include all media rows (including soft-removed, non-ready, and trashed projects); packedGraphicPath always ends in .mov.zst.
+      for (const entry of ctx.db.prepare(`SELECT id, project_id AS projectId, json_extract(json, '$.path') AS path
+        FROM media
+        WHERE json_type(json, '$.path') = 'text'
+          AND json_extract(json, '$.path') LIKE '%.mov.zst'`).iterate() as
+        Iterable<{ id: string | null; projectId: string; path: string }>) {
+        if (entry.id === null) continue;
+        const key = foldAscii(entry.path);
+        if (entry.projectId === id) record(inProject, key, entry.id);
+        record(global, key, entry.id);
+      }
+      packedOwners = { inProject, global };
+    }
+    const localOwner = packedOwners.inProject.get(foldAscii(mediaFile));
+    if (localOwner !== undefined && localOwner !== ownerId) return true;
+    const globalOwner = packedOwners.global.get(foldAscii(archive));
+    return globalOwner !== undefined && globalOwner !== ownerId;
+  };
+
+  const out: UnusedGraphicFile[] = [];
+  for (const { row, asset, path, folded } of eligible) {
+    if (folded !== undefined) {
+      if (!wanted.has(folded) || inTimeline(row.id)) continue;
+    } else {
+      const needle = `%"${row.id}"%`;
+      if (refChange!.get(id, needle) || refNote!.get(id, needle) || refPendingTask!.get(id, needle) || inTimeline(row.id)) continue;
+    }
+
+    const movie = join(mediaDir, path);
     const original = lstatSync(movie, { throwIfNoEntry: false });
     const archive = packedGraphicPath(mediaDir, asset);
     const packed = archive ? lstatSync(archive, { throwIfNoEntry: false }) : undefined;
     // Only claim a single, unambiguous regular file. A restore may be publishing the movie right now.
     if (original && packed) continue;
-    let mediaFile = asset.path;
+    let mediaFile = path;
     if (!original) {
       if (!archive || !packed?.isFile() || !packed.size) continue;
       mediaFile = basename(archive);
-      if (ctx.db.prepare(`SELECT 1 FROM media WHERE id<>? AND
-          ((project_id=? AND json_extract(json, '$.path')=? COLLATE NOCASE) OR json_extract(json, '$.path')=? COLLATE NOCASE)`)
-          .get(row.id, id, mediaFile, archive)) continue;
+      if (packedPathCollides(row.id, mediaFile, archive)) continue;
     } else if (!original.isFile() || linkedTo(movie)) continue;
 
     const match = asset.graphic?.source ? graphicSourcePath.exec(asset.graphic.source) : null;
@@ -773,10 +847,9 @@ function databaseRevision(ctx: Ctx) {
 /** One pass over saved timelines for all candidate graphics, in small pages. */
 function* draftPages(ctx: Ctx, id: string, age?: { olderThanMs?: number; nowMs?: number }): Generator<void, UnusedGraphicFile[]> {
   // Older, nonstandard IDs keep the original query. The common generated IDs share one scan.
-  const generated = /^med_[a-z0-9]+$/i;
-  const drafts = graphicCandidates(ctx, id, age, key => !generated.test(key) && timelineMentions(ctx, id, key));
+  const drafts = graphicCandidates(ctx, id, age, key => !generatedMediaId.test(key) && timelineMentions(ctx, id, key));
   if (!drafts.length) return [];
-  const remaining = new Set(drafts.filter(d => generated.test(d.mediaId)).map(d => d.mediaId.toLowerCase()));
+  const remaining = new Set(drafts.filter(d => generatedMediaId.test(d.mediaId)).map(d => d.mediaId.toLowerCase()));
   let cursor = "";
   while (remaining.size) {
     // The extra row is the first key of the next page. The composite primary key serves both bounds.
@@ -792,7 +865,7 @@ function* draftPages(ctx: Ctx, id: string, age?: { olderThanMs?: number; nowMs?:
     cursor = next.version;
     yield;
   }
-  return drafts.filter(d => !generated.test(d.mediaId) || remaining.has(d.mediaId.toLowerCase()));
+  return drafts.filter(d => !generatedMediaId.test(d.mediaId) || remaining.has(d.mediaId.toLowerCase()));
 }
 
 /** Inventory and background pruning release the read lock between pages. Discard a scan interrupted by edits. */
