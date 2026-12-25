@@ -1,10 +1,11 @@
 import { CLOSING_LEFTOVERS_MOST, REPEAT_AUDIT_LISTS, isHandOff, taskDialogueOperation, RepeatAuditRequest, type ClosingLeftover, type JoinFragment, type JoinHearing, type PictureCheckFinding,
   type HeardSlip, type QuietDialogue, type ReadBackJoin, type RepeatAuditList, type RepeatEvidence, type ShortPiece, type SilenceLeft, type Task, type WsEvent } from "@scarlet/shared";
-import { makeTimeMap, mergeRanges, timelineDuration, TimeRange, type Change } from "@scarlet/timeline";
+import { makeTimeMap, mergeRanges, timelineDuration, TimeRange, type Change, type Timeline, type TimeMap } from "@scarlet/timeline";
 import type { z } from "zod/v3";
 import { now } from "../db.js";
 import type { Ctx } from "../context.js";
 import { badRequest, conflict } from "../errors.js";
+import { sharedVersions } from "../repo/versions.js";
 import { unreadPlaybackReason } from "./editReadBack.js";
 import { auditDialogueAudio } from "./dialogueRepeatAudit.js";
 import { heardSlips, slipHeard } from "./heardSlips.js";
@@ -163,11 +164,34 @@ export async function readPassRepeats(ctx: Ctx, task: Task, request: z.output<ty
      * or ask for any of them, so all three went to the editor, though each played clean by ear (2026-11-28).
      */
     const unrecommended: { changeId: string; index: number; summary?: string; held?: true; start?: number; end?: number }[] = [];
+    const readShared = sharedVersions(ctx.repos.versions, projectId);
+    const versions = new Map<string, Timeline>([[tl.version, tl]]);
+    let sharedHead: Timeline | undefined;
+    const versionOf = (version: string): Timeline | undefined => {
+      const cached = versions.get(version);
+      if (cached) return cached;
+      const found = readShared(version);
+      // Skip caching misses so a first-cut original stored by prepareCutReview mid-call stays visible.
+      if (found) versions.set(version, found);
+      return found;
+    };
+    const timeMaps = new Map<string, TimeMap>();
+    const timeMapOf = (version: string): TimeMap | undefined => {
+      const cached = timeMaps.get(version);
+      if (cached) return cached;
+      const earlier = versionOf(version);
+      if (!earlier) return undefined;
+      // Share the head timeline once so sourceTimeMap reuses its cached footage index across earlier versions.
+      sharedHead ??= readShared(tl.version) ?? tl;
+      const map = makeTimeMap(earlier, sharedHead, project.settings.fps);
+      timeMaps.set(version, map);
+      return map;
+    };
     const mapRanges = (version: string, ranges: TimeRange[], into: TimeRange[]) => {
       if (version === tl.version) { into.push(...ranges); return; }
-      const earlier = ctx.repos.versions.get(projectId, version);
-      if (!earlier) return;
-      const map = makeTimeMap(earlier.timeline, tl, project.settings.fps);
+      if (!ranges.length) return;
+      const map = timeMapOf(version);
+      if (!map) return;
       for (const r of ranges) {
         const start = map(r.start, "right"), end = map(r.end, "left");
         if (start !== null && end !== null && end > start) into.push({ start, end });
@@ -192,7 +216,7 @@ export async function readPassRepeats(ctx: Ctx, task: Task, request: z.output<ty
     // The proposal lives on the picture frame grid. Its first or last speech frame can straddle that grid.
     const frame = 1 / project.settings.fps;
     // A pending ripple already covers this hearing. It belongs to the pass's review.
-    const changes = ctx.repos.changes.select(`project_id = ? AND (json_extract(json,'$.taskId') IN (SELECT value FROM json_each(?)) OR json_extract(json,'$.threadId') = ?)
+    const changes = ctx.repos.changes.shared(`project_id = ? AND (json_extract(json,'$.taskId') IN (SELECT value FROM json_each(?)) OR json_extract(json,'$.threadId') = ?)
       AND (state = 'ready' OR json_array_length(json_extract(json,'$.restoredCuts')) > 0)`, [projectId, ids, owner.context.threadId ?? root]);
     for (const change of changes) {
       if (change.state === "ready") {
@@ -219,7 +243,13 @@ export async function readPassRepeats(ctx: Ctx, task: Task, request: z.output<ty
         }
       } else if (change.restoredCuts?.length) {
         const { review } = prepareCutReview(ctx, change);
-        if (review) mapRanges(review.original.version, change.restoredCuts.flatMap(i => review.cuts[i]?.removed ?? []), protectedRanges);
+        if (review) {
+          // A first-cut original stored inside this transaction (or any version outside the validated cache) isn't in sharedVersions yet.
+          if (!versions.has(review.original.version) && !ctx.repos.versions.cachedSize(projectId, review.original.version)) {
+            versions.set(review.original.version, review.original);
+          }
+          mapRanges(review.original.version, change.restoredCuts.flatMap(i => review.cuts[i]?.removed ?? []), protectedRanges);
+        }
       }
     }
     // A slip goes by where its word is. Written into the transcript since, the word is a little off where it was heard to
@@ -287,7 +317,6 @@ export async function readPassRepeats(ctx: Ctx, task: Task, request: z.output<ty
     // One the pass kept by reading: the transcript joins a false start to the line said after it, so its words can't
     // show the break. “All— the major AI labs” was kept as “natural delivery of ‘All the major AI labs’” that way, the
     // one of six slips nobody had listened to (2026-12-15). It stays kept. The pass is told, and the final review is shown it.
-    const versionOf = (v: string) => v === tl.version ? tl : ctx.repos.versions.get(projectId, v)?.timeline;
     const keptUnheard = request.listenSeconds ? written.slips.filter(s => kept.has(s.id) && !slipHeard(project, s, heardByAny, versionOf)) : [];
     const keptUnheardNow = keptUnheard.filter(s => request.keep.some(k => k.id === s.id));
     const readBackUnread = unreadPlaybackReason(check.unreadPlayback.filter(join => plays(join.at)));
