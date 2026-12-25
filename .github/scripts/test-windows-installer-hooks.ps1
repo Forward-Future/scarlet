@@ -1,16 +1,22 @@
 # Installs over a Scarlet engine that another program keeps starting, as an AI app using Scarlet's tools does.
 # On 2026-12-22 updates left the old engine behind that way, and the new app refused to start with it.
 $ErrorActionPreference = 'Stop'
-$makensis = @("${env:ProgramFiles(x86)}\NSIS\makensis.exe", "$env:LOCALAPPDATA\tauri\NSIS\makensis.exe") | Where-Object { Test-Path $_ } | Select-Object -First 1
-if (!$makensis) { throw 'NSIS is missing on this runner.' }
 $hooks = (Resolve-Path "$PSScriptRoot\..\..\apps\desktop\src-tauri\windows\hooks.nsh").Path
-$root = Join-Path ([IO.Path]::GetTempPath()) "scarlet-hooks-$([Guid]::NewGuid().ToString('N').Substring(0,8))"
+# The runner's own temp folder: the user's one has a short name (RUNNER~1), which a process's path doesn't show.
+$root = Join-Path ($env:RUNNER_TEMP ?? [IO.Path]::GetTempPath()) "scarlet-hooks-$([Guid]::NewGuid().ToString('N').Substring(0,8))"
 New-Item -ItemType Directory $root | Out-Null
+
+# The runner has no NSIS. This is the copy Tauri builds the installer with (tauri-bundler 2.12).
+$nsis = 'nsis-3.13'
+Invoke-WebRequest "https://github.com/tauri-apps/binary-releases/releases/download/$nsis/$nsis.zip" -OutFile "$root\nsis.zip" -MaximumRetryCount 3 -RetryIntervalSec 5
+if ((Get-FileHash "$root\nsis.zip").Hash -ne 'ba63dffc4410ee89193e1cb5a41989991bd77c61068da17e3156d136b7b0b3d8') { throw 'The NSIS download is not the expected file.' }
+Expand-Archive "$root\nsis.zip" $root
+$makensis = "$root\$nsis\makensis.exe"
 
 # Two engines that only differ in what they are: each runs until it is stopped.
 foreach ($version in 'old','new') {
-    $source = "public class Engine { public const string Version = `"$version`"; public static void Main() { System.Console.Write(Version); System.Threading.Thread.Sleep(600000); } }"
-    powershell.exe -NoProfile -Command "Add-Type -OutputType ConsoleApplication -OutputAssembly '$root\$version.exe' -TypeDefinition '$($source.Replace('"','\"'))'"
+    "public class Engine { public const string Version = `"$version`"; public static void Main() { System.Console.Write(Version); System.Threading.Thread.Sleep(600000); } }" | Set-Content "$root\$version.cs"
+    powershell.exe -NoProfile -Command "Add-Type -OutputType ConsoleApplication -OutputAssembly '$root\$version.exe' -Path '$root\$version.cs'"
     if (!(Test-Path "$root\$version.exe")) { throw "Couldn't build the $version engine." }
 }
 $new = (Get-FileHash "$root\new.exe").Hash
