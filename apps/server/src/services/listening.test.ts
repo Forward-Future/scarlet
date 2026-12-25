@@ -768,6 +768,42 @@ describe("a helper that comes back while the request still works", () => {
   });
 });
 
+// 2026-12-22: a listener whose limit was used up was asked again every five minutes, 51 times, a few checks at once.
+it("waits longer each time a listener's limit is met again, for every request, until it works", async () => {
+  const host = hostWith([{ id: "claude", installed: true }, { id: "gemini", installed: true, loggedIn: true }]);
+  const error = "Rate limit exceeded (429)";
+  const checks = () => ctx.repos.tasks.select("kind = 'listen_check' AND state = 'queued'");
+  const { projectId, createdBy } = request("claude");
+  // Another request each time: the limit is the account's, whichever request met it.
+  const asker = () => { const task = createTask(ctx, { projectId, kind: "edit", agent: "claude", instruction: "Tighten this", createdBy }); return ctx.repos.tasks.put({ ...task, state: "running", hostId: host.id, startedAt: new Date().toISOString() }); };
+  const listen = async () => (await listenFor(ctx, asker().id, ask, 0)).state;
+  const end = (body: Parameters<typeof completeTask>[2]) => {
+    const [check] = checks();
+    completeTask(ctx, ctx.repos.tasks.put({ ...check!, state: "running", hostId: host.id, startedAt: new Date().toISOString() }), body);
+  };
+  vi.useFakeTimers({ toFake: ["Date"] });
+  try {
+    for (const minutes of [5, 10, 20, 40, 60, 60]) {
+      expect(await listen()).toBe("listening");
+      end({ state: "failed", error });
+      vi.setSystemTime(Date.now() + (minutes - 1) * 60_000);
+      ctx.repos.hosts.put({ ...host, lastSeenAt: new Date().toISOString() });
+      expect(await listen()).toBe("unavailable");
+      vi.setSystemTime(Date.now() + 60_000);
+      ctx.repos.hosts.put({ ...host, lastSeenAt: new Date().toISOString() });
+    }
+    // One that works again starts over.
+    expect(await listen()).toBe("listening");
+    end({ state: "done", summary: "A hum." });
+    vi.setSystemTime(Date.now() + 1000);
+    expect(await listen()).toBe("listening");
+    end({ state: "failed", error });
+    vi.setSystemTime(Date.now() + 5 * 60_000);
+    ctx.repos.hosts.put({ ...host, lastSeenAt: new Date().toISOString() });
+    expect(await listen()).toBe("listening");
+  } finally { vi.useRealTimers(); }
+});
+
 it("still retries transient listen failures like crashes", async () => {
   const host = hostWith([{ id: "claude", installed: true }, { id: "gemini", installed: true, loggedIn: true }]);
   const claude = request("claude");

@@ -161,6 +161,34 @@ export function mayTryHelperAgain(failed: Task): boolean {
   return Date.now() - Date.parse(failed.finishedAt ?? "") >= HELPER_RETRY_MS;
 }
 
+const LIMIT_PAUSE_MOST_MS = 60 * 60_000;
+const LIMIT_SEEN_MS = 24 * 60 * 60_000;
+
+/**
+ * The run that last met this model's limit, while helper checks on it should wait. A limit holds for the whole account,
+ * so any request's run counts, and it usually lasts hours: one listener was asked every five minutes 51 times over
+ * (2026-12-22). Each time it is met again the wait doubles, up to an hour. A run that started since and finished ends it.
+ */
+export function limitedNow(ctx: Ctx, agent: string, model?: string): Task | undefined {
+  const recent = ctx.repos.tasks.select(`agent = ? AND state IN ('done', 'failed') AND created_at > ?
+    AND json_extract(json, '$.model') IS ? AND json_extract(json, '$.startedAt') IS NOT NULL AND json_extract(json, '$.finishedAt') IS NOT NULL`,
+    [agent, new Date(Date.now() - LIMIT_SEEN_MS).toISOString(), model ?? null], "json_extract(json, '$.finishedAt') DESC LIMIT 200");
+  let worked = "", met = 0, last: Task | undefined, before = Infinity;
+  for (const task of recent) {
+    if (task.finishedAt! <= worked) break;
+    if (task.state === "done") {
+      if (task.startedAt! > worked) worked = task.startedAt!;
+    } else if (taskFailureReason(task) === "rate_limited") {
+      const at = Date.parse(task.finishedAt!);
+      // Checks run side by side, so several meet it at once.
+      if (before - at >= 60_000) met++;
+      before = at;
+      last ??= task;
+    }
+  }
+  return last && Date.now() - Date.parse(last.finishedAt!) < Math.min(HELPER_RETRY_MS * 2 ** (met - 1), LIMIT_PAUSE_MOST_MS) ? last : undefined;
+}
+
 /** Requests that can edit a project's video. */
 export const PROJECT_EDIT_KINDS = `(${PROJECT_EDIT_TASK_KINDS.map(kind => `'${kind}'`).join(",")})`;
 
@@ -710,6 +738,12 @@ export function completeTask(ctx: Ctx, task: Task, body: CompleteTaskRequest, de
       const queuedListens = ctx.repos.tasks.select("kind IN ('listen_check', 'image_generate') AND state = 'queued' AND agent = ?", [saved.agent]);
       for (const check of queuedListens) {
         if (reason === "model_unavailable" && saved.model && check.model && check.model !== saved.model) continue;
+        cancelTask(ctx, check);
+      }
+    }
+    // Picture checks run on their request's own model, a dozen at a time.
+    if (reason === "rate_limited") {
+      for (const check of ctx.repos.tasks.select("kind = 'area_check' AND state = 'queued' AND agent = ? AND json_extract(json, '$.model') IS ?", [saved.agent, saved.model ?? null])) {
         cancelTask(ctx, check);
       }
     }

@@ -13,7 +13,7 @@ import { WATCH_LOW_MEMORY } from "./pictureWork.js";
 import { computerNameForModelStatus, hostsWithOnline, recordHelperUnavailable } from "./modelValidation.js";
 import { runAttemptIds, runRoot } from "./runAttempts.js";
 import { requireActiveAttempt } from "./taskAttempt.js";
-import { ASSISTANT_UNAVAILABLE_REASONS, FINISHED_TASK, cancelTask, createTask, mayTryHelperAgain } from "./tasks.js";
+import { ASSISTANT_UNAVAILABLE_REASONS, FINISHED_TASK, cancelTask, createTask, limitedNow, mayTryHelperAgain } from "./tasks.js";
 
 /** The passage a request wants heard, and what it wants to know of it: a recording's own seconds, or the edit's. */
 export interface ListenAsk {
@@ -139,7 +139,7 @@ function previousCheck(ctx: Ctx, asker: Task, helper: Listener, kind: "listenChe
 /**
  * If this request's most recent finished listen/watch check on `helper` already failed because the assistant itself is
  * signed out, missing, incompatible, rate-limited, or missing the chosen model, stop spawning new checks on it until it
- * may be tried again. Given a check that was `stopped`, say whether that failure is why: one from before it isn't.
+ * may be tried again. A limit counts whichever request met it. Given a check that was `stopped`, say whether that failure is why: one from before it isn't.
  */
 function unavailableFromPriorFailure(ctx: Ctx, asker: Task, helper: Listener, fallback: string,
   { stopped, automaticListen }: { stopped?: Task; automaticListen?: boolean } = {}): string | undefined {
@@ -159,6 +159,8 @@ function unavailableFromPriorFailure(ctx: Ctx, asker: Task, helper: Listener, fa
       now - Date.parse(task.finishedAt) < (i === 0 ? 60_000 : 10 * 60_000) &&
       ["network", "provider_error"].includes(taskFailureReason(task)))) return fallback;
   }
+  const limited = limitedNow(ctx, helper.agent, helper.model);
+  if (limited && (!stopped || limited.finishedAt! >= stopped.createdAt!)) return limited.error?.trim() || fallback;
   const latest = recent[0];
   if (!latest || latest.state !== "failed") return undefined;
   const reason = taskFailureReason(latest);
