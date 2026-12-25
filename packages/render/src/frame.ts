@@ -292,11 +292,11 @@ export async function cropPicture(jpeg: Buffer, area: readonly [number, number, 
   return stdout;
 }
 
-type TimelineFrameInputs = Pick<GraphOptions, "pictureSource" | "decoder" | "fontDirs" | "lutRoots" | "transitionPacks" | "chromePath" | "captionRenderer">
+export type TimelineFrameInputs = Pick<GraphOptions, "pictureSource" | "decoder" | "fontDirs" | "lutRoots" | "transitionPacks" | "chromePath" | "captionRenderer">
   & Pick<FrameOptions, "onFallback" | "format">;
 const pngOptions = ["-c:v", "png", "-pix_fmt", "rgb24", "-compression_level", "2"];
 
-function frameOptions(project: Project, mediaRoot: string, signal: AbortSignal | undefined, maxDimension: number, inputs?: TimelineFrameInputs): GraphOptions {
+export function frameOptions(project: Project, mediaRoot: string, signal: AbortSignal | undefined, maxDimension: number, inputs?: TimelineFrameInputs): GraphOptions {
   const { width, height } = project.settings;
   const scale = Math.min(1, maxDimension / Math.max(width, height));
   return {
