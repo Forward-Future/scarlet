@@ -73,11 +73,16 @@ export async function annotateMissingAsset<T extends MediaPathRef & { missing?: 
   return { ...asset, missing: true };
 }
 
-/** Most projects only need the first poster candidate checked. Search the rest only if that file is gone. */
-export async function withAvailablePoster(ctx: Ctx, summary: ProjectSummary): Promise<ProjectSummary> {
+interface PosterCandidateRow {
+  id: string;
+  path: unknown;
+  storage: unknown;
+  kind: unknown;
+}
+
+async function resolveAvailablePoster(ctx: Ctx, summary: ProjectSummary, first: MediaPathRef | null): Promise<ProjectSummary> {
   if (!summary.poster) return summary;
   const root = ctx.paths.media(summary.id);
-  const first = ctx.repos.projects.getMedia(summary.poster.mediaId);
   if (first && await resolveMediaFileAsync(root, first)) return summary;
   for (const media of ctx.repos.projects.listMedia(summary.id)) {
     if (media.id !== summary.poster.mediaId && media.kind === "video" && await resolveMediaFileAsync(root, media)) {
@@ -85,6 +90,36 @@ export async function withAvailablePoster(ctx: Ctx, summary: ProjectSummary): Pr
     }
   }
   return { ...summary, poster: null };
+}
+
+/** Most projects only need the first poster candidate checked. Search the rest only if that file is gone. */
+export async function withAvailablePoster(ctx: Ctx, summary: ProjectSummary): Promise<ProjectSummary> {
+  if (!summary.poster) return summary;
+  return resolveAvailablePoster(ctx, summary, ctx.repos.projects.getMedia(summary.poster.mediaId));
+}
+
+/**
+ * Batch-resolve poster availability for `GET /projects` using one SQL query for video candidates, avoiding
+ * per-project `getMedia()` queries and full `MediaAsset` parsing. Non-video rows fall back to `getMedia()`
+ * so `resolveMediaFileAsync` gets the full asset (for example packed graphic restoration).
+ */
+export async function withAvailablePosters(ctx: Ctx, summaries: ProjectSummary[]): Promise<ProjectSummary[]> {
+  const ids = [...new Set(summaries.flatMap(summary => summary.poster ? [summary.poster.mediaId] : []))];
+  if (!ids.length) return summaries;
+  const rows = ctx.db.prepare(
+    `SELECT id, json_extract(json, '$.path') AS path, json_extract(json, '$.storage') AS storage, json_extract(json, '$.kind') AS kind
+     FROM media WHERE id IN (SELECT value FROM json_each(?)) AND removed_at IS NULL`,
+  ).all(JSON.stringify(ids)) as PosterCandidateRow[];
+  const candidates = new Map(rows.map(row => [row.id, row]));
+  return Promise.all(summaries.map(summary => {
+    if (!summary.poster) return summary;
+    const row = candidates.get(summary.poster.mediaId);
+    const first: MediaPathRef | null = !row ? null
+      : row.kind === "video" && typeof row.path === "string" && (row.storage === null || row.storage === "library" || row.storage === "linked")
+        ? (row.storage ? { path: row.path, storage: row.storage } : { path: row.path })
+        : ctx.repos.projects.getMedia(row.id);
+    return resolveAvailablePoster(ctx, summary, first);
+  }));
 }
 
 /** Annotate a list of media assets for a project, avoiding any disk stat when no asset is linked. */

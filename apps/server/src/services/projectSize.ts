@@ -3,8 +3,8 @@ import { isAbsolute, join, resolve, sep } from "node:path";
 import type { ProjectSummary } from "@scarlet/shared";
 import type { Ctx } from "../context.js";
 
-const IDLE_TTL_MS = 30_000;
-const ACTIVE_TTL_MS = 5_000;
+export const IDLE_TTL_MS = 5 * 60_000;
+export const ACTIVE_TTL_MS = 5_000;
 const MAX_CONCURRENT = 6;
 // Keep a large folder moving without filling the filesystem queue during simultaneous library and detail reads.
 const FILE_BATCH_SIZE = 6;
@@ -206,7 +206,7 @@ export async function measureProjectSize(
 
 /**
  * Attach `sizeBytes` and `cacheBytes` to project summaries for `GET /projects` and `GET /projects/:id`.
- * Results are cached briefly per engine context (30 s idle, 5 s while active) and refreshed immediately
+ * Results are cached briefly per engine context (5 min idle, 5 s while active) and refreshed immediately
  * whenever a project's `updatedAt` or `mediaCount` changes or storage cleanup invalidates it.
  * The library can show the last known totals for unchanged projects during a background refresh.
  * A first measurement, an explicit invalidation or a detail request still waits for current figures.
@@ -260,9 +260,9 @@ export async function withProjectSizes(
           .prepare(
             `SELECT project_id, json_extract(json, '$.path') AS path, json_extract(json, '$.fingerprintStamp.size') AS stamped_size
              FROM media
-             WHERE json_extract(json, '$.storage') = 'linked'`,
+             WHERE project_id IN (SELECT value FROM json_each(?)) AND json_extract(json, '$.storage') = 'linked'`,
           )
-          .all() as LinkedMediaRow[]);
+          .all(JSON.stringify([...new Set(stale.map(s => s.id))])) as LinkedMediaRow[]);
 
     for (const row of allLinked) {
       let bucket = linkedByProject.get(row.project_id);

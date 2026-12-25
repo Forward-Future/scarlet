@@ -11,24 +11,27 @@ type MediaStatus = "ingesting" | "ready" | "failed";
 /** MediaAsset plus server-side ingest status (returned by the media routes). */
 export type MediaWithStatus = MediaAsset & { status: MediaStatus; error?: string };
 
-interface ProjectRow {
-  media_folders?: string | null;
-  reference_files?: string | null;
+interface ProjectSummaryRow {
   row_revision?: number;
   completed_threads: string;
-  style_guide?: string | null;
-  chat_model: string | null;
   media_paused: number;
   editing_paused: number;
   archived: number;
   branch: string;
-  branch_id?: string;
   id: string;
   name: string;
   settings: string;
   head: string | null;
   created_at: string;
   updated_at: string;
+}
+
+interface ProjectRow extends ProjectSummaryRow {
+  media_folders?: string | null;
+  reference_files?: string | null;
+  style_guide?: string | null;
+  chat_model: string | null;
+  branch_id?: string;
 }
 
 interface MediaRow {
@@ -312,7 +315,8 @@ export class ProjectsRepo {
 
   /** As `summaries`, for a reader that pauses between steps. */
   *summarySteps(id?: string, counts?: Map<string, ReviewCount>): Generator<void, ProjectSummary[]> {
-    const rows = this.db.indexed(`SELECT p.*, counts.pending, poster.id AS poster_id, json_extract(poster.json, '$.duration') AS poster_duration,
+    const rows = this.db.indexed(`SELECT p.id, p.name, p.settings, p.head, p.completed_threads, p.media_paused, p.editing_paused, p.archived,
+        p.branch, p.created_at, p.updated_at, p.row_revision, p.review_revision, counts.pending, poster.id AS poster_id, json_extract(poster.json, '$.duration') AS poster_duration,
         (SELECT count(*) FROM media WHERE project_id = p.id AND removed_at IS NULL) AS media_count,
         (SELECT duration FROM timeline_versions INDEXED BY timeline_versions_meta WHERE project_id = p.id AND version = p.head) AS head_duration,
         EXISTS(SELECT 1 FROM changes WHERE project_id = p.id AND state IN ('ready','approved')) AS has_changes,
@@ -325,7 +329,7 @@ export class ProjectsRepo {
       LEFT JOIN media poster ON poster.rowid = (
         SELECT rowid FROM media WHERE project_id = p.id AND removed_at IS NULL AND json_extract(json, '$.kind') = 'video' ORDER BY created_at, rowid LIMIT 1
       ) WHERE p.deleted_at IS NULL ${id === undefined ? "" : "AND p.id = ?"} ORDER BY p.updated_at DESC`,
-      s => s.all(...(id === undefined ? [] : [id]))) as Array<ProjectRow & {
+      s => s.all(...(id === undefined ? [] : [id]))) as Array<ProjectSummaryRow & {
         poster_id: string | null; poster_duration: number | null; media_count: number; head_duration: number | null;
         has_changes: number; pending_task: number; open_notes: number; review_revision: number; pending: number | null;
       }>;
@@ -434,7 +438,9 @@ export class ProjectsRepo {
 }
 
 const Header = Project.omit({ media: true });
-function projectHeader(row: ProjectRow, details = true): Omit<Project, "media"> {
+function projectHeader(row: ProjectRow, details?: true): Omit<Project, "media">;
+function projectHeader(row: ProjectSummaryRow, details: false): Omit<Project, "media">;
+function projectHeader(row: ProjectSummaryRow & Partial<ProjectRow>, details = true): Omit<Project, "media"> {
   // Only the open project needs the chat model and the style guide, which can contain a long piece of pasted text.
   return Header.parse({
     ...(details && row.media_folders && { mediaFolders: JSON.parse(row.media_folders) }),

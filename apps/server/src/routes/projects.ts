@@ -5,7 +5,7 @@ import { readReview } from "../services/reviewProjection.js";
 import { reviewForList } from "../services/reviewOnLatest.js";
 import { cancelTask } from "../services/tasks.js";
 import { resumeImportsInBackground } from "../services/ingest.js";
-import { annotateMissingMedia, withAvailablePoster } from "../services/mediaPath.js";
+import { annotateMissingMedia, withAvailablePoster, withAvailablePosters } from "../services/mediaPath.js";
 import { readStillsWhenSeen } from "../services/mediaStills.js";
 import { holdTranscriptions } from "../services/transcription.js";
 import { recoverSourcePreviews } from "../services/sourcePreviews.js";
@@ -47,7 +47,7 @@ export function projectRoutes(ctx: Ctx) {
 
   r.get("/projects", async (c) => {
     const summaries = await withProjectSizes(ctx, await withActivity(ctx, await ctx.repos.projects.librarySummaries()), "library");
-    return c.json({ projects: await Promise.all(summaries.map(summary => withAvailablePoster(ctx, summary))) });
+    return c.json({ projects: await withAvailablePosters(ctx, summaries) });
   });
 
   r.post("/projects", async (c) => {
