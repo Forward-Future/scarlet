@@ -9,36 +9,92 @@
 import type { WsEvent } from "@scarlet/shared";
 import type { ScarletApi } from "../lib/api";
 
-type Previews = Awaited<ReturnType<ScarletApi["renders"]>>;
+export type Previews = Awaited<ReturnType<ScarletApi["renders"]>>;
+export type PreviewRole = "store" | "cache";
 
 /** The player is on screen well before this. An older answer is asked for again. */
-const FRESH_MS = 10_000;
+export const PREVIEW_FRESH_MS = 10_000;
 
-let asked: { client: ScarletApi; projectId: string; at: number; answer: Promise<Previews | undefined> } | undefined;
+let generation = 0;
+let asked: {
+  client: ScarletApi;
+  projectId: string;
+  at: number;
+  answer: Promise<Previews | undefined>;
+  used: Set<PreviewRole>;
+} | undefined;
 
-export function askForPreviews(client: ScarletApi, projectId: string): void {
-  asked = { client, projectId, at: performance.now(), answer: client.renders(projectId, { kind: "full", version: "head" }).catch(() => undefined) };
+export function previewGeneration(): number {
+  return generation;
 }
 
-export function forgetPreviews(): void { asked = undefined; }
+export function askForPreviews(client: ScarletApi, projectId: string): void {
+  asked = {
+    client,
+    projectId,
+    at: performance.now(),
+    answer: client.renders(projectId, { kind: "full", version: "head" }).catch(() => undefined),
+    used: new Set(),
+  };
+}
+
+export function seedPreviews(
+  client: ScarletApi,
+  projectId: string,
+  answer: Promise<Previews | undefined>,
+  usedRole: PreviewRole,
+  expectedGeneration?: number,
+): void {
+  if (expectedGeneration !== undefined && expectedGeneration !== generation) return;
+  asked = {
+    client,
+    projectId,
+    at: performance.now(),
+    answer: answer.catch(() => undefined),
+    used: new Set([usedRole]),
+  };
+}
+
+export function hasPreviews(client: ScarletApi, projectId: string, role: PreviewRole = "cache"): boolean {
+  return Boolean(asked && asked.client === client && asked.projectId === projectId &&
+    !asked.used.has(role) && performance.now() - asked.at <= PREVIEW_FRESH_MS);
+}
+
+export function forgetPreviews(): void {
+  asked = undefined;
+  generation++;
+}
+
+function invalidatesPreviews(ev: WsEvent): boolean {
+  if (ev.type === "render.settings.updated") return true;
+  if (!("projectId" in ev)) return false;
+  return ev.type === "render.updated" ? ev.render.kind === "full" : ev.type === "media.updated" || ev.type === "media.removed";
+}
 
 /** Drop the answer when `ev` may say something newer: about a full preview, or what one is made from. */
 export function noticePreviews(ev: WsEvent): void {
-  if (!asked) return;
-  if (ev.type !== "render.settings.updated") {
-    if (!("projectId" in ev) || ev.projectId !== asked.projectId) return;
-    if (ev.type === "render.updated" ? ev.render.kind !== "full" : ev.type !== "media.updated" && ev.type !== "media.removed") return;
+  if (!invalidatesPreviews(ev)) return;
+  if (asked && (ev.type === "render.settings.updated" || ("projectId" in ev && ev.projectId === asked.projectId))) {
+    forgetPreviews();
+    return;
   }
-  forgetPreviews();
+  generation++;
 }
 
-/** The answer, once, for the cut `context` names (`fullRenderContext`). Nothing when the engine has to be asked. */
-export async function takePreviews(client: ScarletApi, projectId: string, context: string): Promise<Previews | undefined> {
+/** The answer, once per role, for the cut `context` names (`fullRenderContext`). Nothing when the engine has to be asked. */
+export async function takePreviews(
+  client: ScarletApi,
+  projectId: string,
+  context: string,
+  role: PreviewRole = "cache",
+  shouldConsume?: () => boolean,
+): Promise<Previews | undefined> {
   const early = asked;
-  if (!early || early.client !== client || early.projectId !== projectId || performance.now() - early.at > FRESH_MS) return;
+  if (!early || early.client !== client || early.projectId !== projectId || early.used.has(role) || performance.now() - early.at > PREVIEW_FRESH_MS) return;
   const answer = await early.answer;
   // Something else on the page may show another cut and ask first. The answer stays for the one it is about.
-  if (asked !== early || answer?.fullRenderKeys?.context !== context) return;
-  forgetPreviews();
+  if (asked !== early || early.used.has(role) || answer?.fullRenderKeys?.context !== context || (shouldConsume && !shouldConsume())) return;
+  early.used.add(role);
+  if (early.used.has("store") && early.used.has("cache")) asked = undefined;
   return answer;
 }

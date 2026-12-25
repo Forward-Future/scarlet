@@ -36,7 +36,7 @@ import { failure, requestLog } from "../lib/requestLog";
 import { createHeldProjectController, mergeSinceLoad, READ_AGAIN_AFTER_MS, reuseRows, sameVersion, upsert, upsertAnswered, upsertEditingTasks } from "./projectHelpers";
 import { mergeFullRenders, playbackOnLoad, playbackOnMediaUpdate, selectHeadRender, selectRender } from "./projectPlayback";
 import { moveUndoHistory } from "../lib/undo";
-import { askForPreviews, forgetPreviews, noticePreviews } from "./openingPreview";
+import { askForPreviews, forgetPreviews, hasPreviews, noticePreviews, previewGeneration, seedPreviews, takePreviews } from "./openingPreview";
 import { rememberProject } from "../lib/updatePlace";
 import { beginBranchCreate, beginBranchDelete, beginBranchRename, clearVersionPlaces, deleteVersionPlace, renameVersionPlace } from "./versionPlaces";
 import { useUiStore } from "./ui";
@@ -211,6 +211,15 @@ function recoveredLinks(live: MediaAsset[], before: MediaAsset[], checked: Media
 
 export const useProjectStore = create<ProjectState>((set, get, store) => {
   let renderLookup = 0;
+  let fullRenderRead: {
+    client: typeof api;
+    projectId: string;
+    context: string;
+    settingsRev: number;
+    gen: number;
+    epoch: number;
+    promise: Promise<void>;
+  } | undefined;
   let projectLoad = 0;
   let listRevision = 0;
   let listRequest: { client: typeof api; job: Promise<void> } | undefined;
@@ -284,10 +293,14 @@ export const useProjectStore = create<ProjectState>((set, get, store) => {
   };
   // Each wait is the open project's own: it goes when the project is closed or another takes its place.
   store.subscribe(({ current }, previous) => {
-    if (current?.id !== previous.current?.id) dropMediaChecks();
+    if (current?.id !== previous.current?.id) {
+      dropMediaChecks();
+      if (previous.current && (!current || opening?.id !== current.id)) forgetPreviews();
+    }
     if (readAgain && current?.id !== readAgain.id) dropReadAgain();
     if (headAgain && current?.id !== headAgain.id) dropHeadAgain();
     if (headRead && current?.id !== headRead.projectId) headRead = undefined;
+    if (fullRenderRead && current?.id !== fullRenderRead.projectId) fullRenderRead = undefined;
     if (branchLookup && current?.id !== branchLookup.projectId) branchLookup = undefined;
     if (askedEvents && current?.id !== askedEvents.project) askedEvents = undefined;
   });
@@ -304,7 +317,10 @@ export const useProjectStore = create<ProjectState>((set, get, store) => {
     if (cur?.id !== projectId) return;
     const update = playbackOnMediaUpdate(cur, media);
     patch(projectId, () => update);
-    if (update.renderSettingsRevision !== undefined) void get().refreshFullRenders();
+    if (update.renderSettingsRevision !== undefined) {
+      forgetPreviews();
+      void get().refreshFullRenders();
+    }
   };
   // A second pick is in effect immediately, but must reach the same computer after the first, even if it failed.
   const saveModel = async (projectId: string, body: UpdateProjectRequest) => {
@@ -503,7 +519,10 @@ export const useProjectStore = create<ProjectState>((set, get, store) => {
     }
     void get().loadBranches().catch(() => {});
     if (project.head !== before.head) return refreshTimeline(before.id);
-    if (JSON.stringify(project.settings) !== before.settings) void get().refreshFullRenders();
+    if (JSON.stringify(project.settings) !== before.settings) {
+      forgetPreviews();
+      void get().refreshFullRenders();
+    }
   };
   // An undo, rejection or edge move was saved. Use the returned timeline when available, otherwise
   // retry the read independently of the save so a failed refresh never rolls back the edit.
@@ -581,7 +600,10 @@ export const useProjectStore = create<ProjectState>((set, get, store) => {
       listRevision++;
       set({ list: get().list.filter((p) => p.id !== id) });
       clearVersionPlaces(id);
-      if (get().current?.id === id) set({ current: null, status: "idle" });
+      if (get().current?.id === id) {
+        forgetPreviews();
+        set({ current: null, status: "idle" });
+      }
     },
 
     current: null,
@@ -599,6 +621,7 @@ export const useProjectStore = create<ProjectState>((set, get, store) => {
       forgetPreviews();
       // A read of the working cut that is out was asked before this one: its answer is dropped, so none waits on it.
       headRead = undefined;
+      fullRenderRead = undefined;
       branchLookup = undefined;
       const request = ++projectLoad;
       const current = get().current;
@@ -748,6 +771,7 @@ export const useProjectStore = create<ProjectState>((set, get, store) => {
         const errorStatus = err instanceof ScarletApiError ? err.status : null;
         const errorCode = err instanceof ScarletApiError ? err.code : null;
         const missingProjectId = trashedProject || projectNotFound(err, id) ? id : null;
+        if (missingProjectId || (!same && !restored)) forgetPreviews();
         set({ status: "error", error: message, errorStatus, errorCode, trashedProject, missingProjectId,
           current: missingProjectId || (!same && !restored) ? null : get().current });
         if (!trashedProject && get().current?.id === id) {
@@ -850,7 +874,10 @@ export const useProjectStore = create<ProjectState>((set, get, store) => {
           patch(cur.id, () => ({ project }));
           if (branchChanged || settingsChanged) void get().loadBranches().catch(() => {});
           if (headChanged) void refreshTimeline(cur.id);
-          else if (settingsChanged) void get().refreshFullRenders();
+          else if (settingsChanged) {
+            forgetPreviews();
+            void get().refreshFullRenders();
+          }
           break;
         }
         case "branch.historyMoved": {
@@ -942,16 +969,19 @@ export const useProjectStore = create<ProjectState>((set, get, store) => {
       try {
         const { project } = await trackSave(body.chatModel === undefined ? api.updateProject(projectId, body) : saveModel(projectId, body));
         listRevision++;
-        let savedProject = project, stale = false, heldHead: string | null | undefined;
+        let savedProject = project, stale = false, settingsChanged = false, heldHead: string | null | undefined;
         patch(projectId, d => {
           const h = heldFor(d);
           heldHead = h.saved.head;
           if (h.rename === rename) h.rename = undefined;
+          const beforeSettings = JSON.stringify(d.project.settings);
           const shown = takeProject(d, project);
           stale = !shown;
           savedProject = h.saved;
+          settingsChanged = !stale && JSON.stringify(savedProject.settings) !== beforeSettings;
           return { project: shown ?? showHeld(h) };
         });
+        if (settingsChanged) forgetPreviews();
         // The answer can be older than a head the socket brought meanwhile: when the two disagree, the engine says which is
         // current. A read that fails is tried again, as after an undo.
         if (!stale && heldHead !== undefined && heldHead !== project.head) {
@@ -1134,26 +1164,65 @@ export const useProjectStore = create<ProjectState>((set, get, store) => {
       const cur = get().current;
       if (!cur) throw new Error("No project loaded");
       const { render } = await api.requestRender(cur.id, body);
+      if (render.kind === "full") forgetPreviews();
       patch(cur.id, (d) => ({
         // Keep a newer socket update if it arrived before the HTTP response.
         renders: selectRender(cur, render.id) === selectRender(d, render.id) ? upsert(d.renders, render) : d.renders,
       }));
       return render;
     },
-    async refreshFullRenders() {
-      const request = ++renderLookup;
+    refreshFullRenders() {
+      const client = api;
+      const epoch = projectLoad;
       const cur = get().current;
-      if (!cur?.project.head) return;
-      patch(cur.id, () => ({ fullRenderKeys: undefined }));
-      const context = fullRenderContext(cur.project);
-      try {
-        const { renders, fullRenderKeys } = await api.renders(cur.id, { kind: "full", version: "head" });
-        const active = get().current;
-        if (request !== renderLookup || !active || fullRenderContext(active.project) !== context || fullRenderKeys?.context !== context) return;
-        patch(cur.id, d => ({ fullRenderKeys, renders: mergeFullRenders(cur, d, renders, fullRenderKeys) }));
-      } catch {
-        // Playback uses segments until the engine confirms a compatible full render.
+      if (!cur?.project.head) {
+        ++renderLookup;
+        fullRenderRead = undefined;
+        return Promise.resolve();
       }
+      const context = fullRenderContext(cur.project);
+      const settingsRev = cur.renderSettingsRevision ?? 0;
+      const gen = previewGeneration();
+      if (fullRenderRead && fullRenderRead.client === client && fullRenderRead.projectId === cur.id &&
+          fullRenderRead.context === context && fullRenderRead.settingsRev === settingsRev &&
+          fullRenderRead.gen === gen && fullRenderRead.epoch === epoch && cur.fullRenderKeys === undefined) {
+        return fullRenderRead.promise;
+      }
+      const request = ++renderLookup;
+      patch(cur.id, () => ({ fullRenderKeys: undefined }));
+      const stillCurrent = () => {
+        const active = get().current;
+        return request === renderLookup && client === api && epoch === projectLoad &&
+          active?.id === cur.id && fullRenderContext(active.project) === context &&
+          (active.renderSettingsRevision ?? 0) === settingsRev;
+      };
+      const entry: NonNullable<typeof fullRenderRead> = {
+        client, projectId: cur.id, context, settingsRev, gen, epoch, promise: Promise.resolve(),
+      };
+      fullRenderRead = entry;
+      entry.promise = (async () => {
+        try {
+          const early = hasPreviews(client, cur.id, "store")
+            ? await takePreviews(client, cur.id, context, "store", stillCurrent)
+            : undefined;
+          let result = early;
+          if (!result) {
+            if (!stillCurrent()) return;
+            const seedGen = previewGeneration();
+            const pending = client.renders(cur.id, { kind: "full", version: "head" });
+            seedPreviews(client, cur.id, pending, "store", seedGen);
+            result = await pending;
+          }
+          const { renders, fullRenderKeys } = result;
+          if (!stillCurrent() || fullRenderKeys?.context !== context) return;
+          patch(cur.id, d => ({ fullRenderKeys, renders: mergeFullRenders(cur, d, renders, fullRenderKeys) }));
+        } catch {
+          // Playback uses segments until the engine confirms a compatible full render.
+        } finally {
+          if (fullRenderRead === entry) fullRenderRead = undefined;
+        }
+      })();
+      return entry.promise;
     },
     async ensureRender(renderId) {
       const cur = get().current;
@@ -1360,6 +1429,7 @@ export const useProjectStore = create<ProjectState>((set, get, store) => {
 
 /** Another library doesn't have the project the editor was in: neither Back nor the next start opens it. */
 export function forgetOpenProject() {
+  forgetPreviews();
   rememberProject(null);
   useUiStore.setState({ settingsReturnTo: null });
   useProjectStore.setState({ current: null, status: "idle" });

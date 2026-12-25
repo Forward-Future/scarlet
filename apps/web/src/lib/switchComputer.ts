@@ -5,6 +5,7 @@ import { useHostsStore } from "../stores/hosts";
 import { useLearnStore } from "../stores/learn";
 import { useLutsStore } from "../stores/luts";
 import { showComputer } from "../stores/computerScope";
+import { forgetPreviews } from "../stores/openingPreview";
 import { useProjectStore } from "../stores/project";
 import { useSkillsStore } from "../stores/skills";
 import { useStyleGuidesStore } from "../stores/styleGuides";
@@ -67,6 +68,7 @@ function switchComputer(device: string) {
   const { list, listStatus } = useProjectStore.getState();
   libraries.set(from, { list, listStatus });
   setActiveDevice(device);
+  forgetPreviews();
   showComputer(from, device);
   showDraftsOf(device);
   useProjectStore.setState({ listError: null, ...(libraries.get(device) ?? { list: [], listStatus: "idle" }) });
