@@ -24,11 +24,14 @@ const seconds = (n: number) => +n.toFixed(3);
 
 /** Completed edit watch-throughs (not raw-source watches) requested by this run, its earlier attempts, or its hand-offs. */
 export function editWatchIdsFor(ctx: Ctx, task: Task): string[] {
+  const ids = runTaskIds(ctx, task);
+  if (!ids.length) return [];
   const watches = ctx.repos.tasks.select(
     `project_id = ? AND kind = 'listen_check' AND state = 'done'
       AND json_extract(json, '$.context.checksTaskId') IN (SELECT value FROM json_each(?))`,
-    [task.projectId, JSON.stringify(runTaskIds(ctx, task))],
-    "created_at ASC, rowid ASC",
+    [task.projectId, JSON.stringify(ids)],
+    // Unary `+` keeps NO_ANALYZE SQLite from picking `tasks_state` across all `done` tasks across all projects just to avoid sorting by `created_at`, steering it to `tasks_project_state (project_id=? AND state=?)` now and `tasks_by_checks_task` once added.
+    "+created_at ASC, rowid ASC",
   );
   return watches
     .filter(w => Boolean(w.context.watchCheck?.version) && "answer" in helperAnswer(ctx, w))
