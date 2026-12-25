@@ -71,6 +71,7 @@ export const WsEvent = z.discriminatedUnion("type", [
   z.object({ type: z.literal("task.usage"), projectId: Id, taskId: Id, usage: UsageTotals }),
   z.object({ type: z.literal("host.updated"), host: AgentHost }),
   z.object({ type: z.literal("host.quota_refresh"), force: z.boolean().optional() }),
+  z.object({ type: z.literal("host.refresh_agents") }),
   z.object({ type: z.literal("skill.updated"), skill: Skill }),
   z.object({ type: z.literal("skill.deleted"), skillId: Id }),
   z.object({ type: z.literal("style_guide.updated"), styleGuide: StyleGuideRecord }),

@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { AgentHost, ATTEMPT_HEADER, isAgentConfiguredOnHost, TASK_HEADER, Task } from "@scarlet/shared";
+import { AgentHost, ATTEMPT_HEADER, harnessOf, isAgentConfiguredOnHost, TASK_HEADER, Task, type AgentId } from "@scarlet/shared";
 import { z } from "zod/v3";
 import { accessToken } from "../auth.js";
 import { forbidden, conflict } from "../errors.js";
@@ -20,7 +20,7 @@ const post = (body: unknown, signal?: AbortSignal): RequestInit => ({
 });
 const runKey = (task: Task) => createHash("sha256").update(JSON.stringify([task.hostId, task.id, task.startedAt])).digest("hex");
 type Source = { peer: string; host: AgentHost; seen: number };
-type Run = { peer: string; host: string; task: string; start: string; seen: number };
+type Run = { peer: string; host: string; task: string; agent: AgentId; start: string; seen: number };
 
 /** One hop only. An account stays on its computer, and a run stays in its project's queue. */
 export class SharedModels {
@@ -30,6 +30,7 @@ export class SharedModels {
   private waiting = new Set<string>();
   private syncing = false;
   private lastOffer = 0;
+  private lastRescan = 0;
   private lastPeers = new Set<string>();
   private alarm = new AbortController();
 
@@ -78,9 +79,23 @@ export class SharedModels {
     void this.announce(host).catch(() => {});
   }
 
+  /** Underlying provider harnesses currently executing a shared-model task on this computer. */
+  activeAgents(): Set<string> {
+    const active = new Set<string>();
+    for (const run of this.runs.values()) active.add(harnessOf(run.agent));
+    return active;
+  }
+
+  /** Ask online same-account linked computers (or one named peer) to re-scan and re-offer their model lists. */
+  async requestPeerRefresh(peerId?: string): Promise<void> {
+    if (!this.links.enabled()) return;
+    const peers = this.links.peers().filter(p => p.online && this.links.sameAccount(p.id) && (!peerId || p.id === peerId));
+    await Promise.allSettled(peers.map(p => this.send(p.id, "/models/refresh", { rescan: true }).catch(() => {})));
+  }
+
   private advertised(host: AgentHost) {
     return { ...host, agents: host.agents.filter(isAgentConfiguredOnHost).map(a => ({
-      id: a.id, installed: true, loggedIn: a.loggedIn, model: a.model, models: a.models,
+      id: a.id, installed: true, loggedIn: a.loggedIn, ...(a.version && { version: a.version }), model: a.model, models: a.models,
       modelLabels: a.modelLabels, modelOptions: a.modelOptions, auth: a.auth, plan: a.plan, quota: a.quota,
     })) };
   }
@@ -149,7 +164,7 @@ export class SharedModels {
         const modelRun = runKey(task);
         // A late heartbeat for a previous attempt must never cancel its replacement.
         for (const [k, run] of this.runs) if (run.task === task.id) this.runs.delete(k);
-        this.runs.set(modelRun, { peer, host: host.id, task: task.id, start: task.startedAt, seen: Date.now() });
+        this.runs.set(modelRun, { peer, host: host.id, task: task.id, agent: task.agent, start: task.startedAt, seen: Date.now() });
         this.waiting.add(peer);
         return { task: { ...task, modelRun } };
       } catch { /* Another computer can be asleep or running an older release. */ }
@@ -174,6 +189,15 @@ export class SharedModels {
     if (!this.links.sameAccount(peer)) throw forbidden();
     const { ctx } = this.links;
     if (req.method === "POST" && url.pathname === "/models/refresh") {
+      const body = await readBoundedJson(req, 4096).catch(() => null) as { rescan?: unknown } | null;
+      if (body && typeof body === "object" && body.rescan === true) {
+        const now = Date.now();
+        if (now - this.lastRescan >= 5_000) {
+          this.lastRescan = now;
+          ctx.bus.publish({ type: "host.refresh_agents" });
+          this.links.providerUpdates.requestCheck();
+        }
+      }
       for (const host of ctx.repos.hosts.select()) {
         if (this.local.has(host.id) && host.lastSeenAt && Date.now() - Date.parse(host.lastSeenAt) < 90_000)
           void this.send(peer, "/models/offer", { host: this.advertised(host) }).catch(() => {});

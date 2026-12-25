@@ -102,6 +102,11 @@ export function deviceRoutes(ctx: Ctx, access: MediaAccess) {
     if (c.var.editor && providers !== undefined) {
       const due = links.providerUpdates.report(providers);
       if (due.length) reply.providerUpdates = due;
+      if (ctx.options.managedServer) {
+        if (links.providerUpdates.takeCheckRequest()) reply.checkProviders = true;
+        const busy = links.providerUpdates.busyProviders();
+        if (busy.length) reply.busyProviders = busy;
+      }
     }
     return c.json(reply);
   });

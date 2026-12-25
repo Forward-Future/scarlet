@@ -129,6 +129,8 @@ export class AgentHost {
   private wsTimer: NodeJS.Timeout | null = null;
   private loopPromise: Promise<void> | null = null;
   private quotaRefreshPromise: Promise<void> | null = null;
+  private refreshAgentsPromise: Promise<void> | null = null;
+  private refreshAgentsQueued = false;
   private claudeConfirmation?: Promise<SubscriptionQuota | undefined>;
   private quotaQueued: { agents: Set<AgentId> | null; promise: Promise<void> } | null = null;
   private lastQuotaAt = new Map<AgentId, number>();
@@ -326,6 +328,38 @@ export class AgentHost {
   }
 
   // -- registration & heartbeat ---------------------------------------------
+
+  /** Re-detect installed CLIs and push the updated list to the engine (and linked peers). Coalesces overlapping calls. */
+  async refreshAgents(): Promise<void> {
+    if (this.stopped) return;
+    if (this.refreshAgentsPromise) {
+      this.refreshAgentsQueued = true;
+      return this.refreshAgentsPromise;
+    }
+    const run = (async () => {
+      try {
+        const previous = new Map(this.agents.map((a) => [a.id, a]));
+        const fresh = await this.detectAgents();
+        if (this.stopped) return;
+        this.agents = fresh.map((agent) => {
+          const old = previous.get(agent.id);
+          return old?.quota && isQuotaEligible(agent) && old.version === agent.version ? { ...agent, quota: old.quota } : agent;
+        });
+        await this.heartbeat();
+        this.wake();
+      } catch (err) {
+        this.log(`could not refresh assistants: ${errMsg(err)}`);
+      }
+    })().finally(() => {
+      if (this.refreshAgentsPromise === run) this.refreshAgentsPromise = null;
+      if (this.refreshAgentsQueued && !this.stopped) {
+        this.refreshAgentsQueued = false;
+        void this.refreshAgents();
+      }
+    });
+    this.refreshAgentsPromise = run;
+    return run;
+  }
 
   private async detectAgents(): Promise<AgentAvailability[]> {
     const started = performance.now();
@@ -556,6 +590,10 @@ export class AgentHost {
         const ev = JSON.parse(data.toString()) as { type?: string; task?: Task; force?: boolean };
         if (ev.type === "host.quota_refresh") {
           void this.refreshQuotas({ force: Boolean(ev.force) });
+          return;
+        }
+        if (ev.type === "host.refresh_agents") {
+          void this.refreshAgents();
           return;
         }
         if (ev.type !== "task.updated" || !ev.task) return;

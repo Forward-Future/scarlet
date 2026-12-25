@@ -819,6 +819,9 @@ export class ScarletClient extends ClientTransport {
   refreshHostQuota(force = false) {
     return this.post<{ ok: boolean }>("/hosts/quota/refresh", { force });
   }
+  refreshHosts(opts: { local?: boolean; peers?: boolean; peerId?: string } = {}) {
+    return this.post<{ ok: boolean }>("/hosts/refresh", opts);
+  }
 
   // Graphics
   /** Draw a graphic from a page: `options` (GraphicRenderRequest), the page as `html`, and the files it links to as `asset`s. */
