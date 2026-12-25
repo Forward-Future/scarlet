@@ -61,17 +61,12 @@ const sent = (path: string, method = "POST") => mock.requests.filter(r => r.meth
 beforeAll(async () => { mock = await startMockServer(makeState({ transcripts: { m1: transcript } })); });
 afterAll(() => mock.close());
 
-let pristine: { media: MockServer["state"]["project"]["media"]; waveform: MockServer["state"]["waveform"]; head: string | undefined };
 beforeEach(() => {
-  pristine = { media: mock.state.project.media, waveform: mock.state.waveform, head: mock.state.project.head };
-  mock.requests.length = 0;
+  mock.reset(makeState({ transcripts: { m1: transcript } }));
   stderr = vi.spyOn(console, "error").mockImplementation(() => {});
 });
 afterEach(() => {
   stderr.mockRestore();
-  mock.state.project.media = pristine.media;
-  mock.state.project.head = pristine.head;
-  Object.assign(mock.state, { waveform: pristine.waveform, extra: undefined, timeline: null, notes: [], events: [], transcripts: { m1: transcript } });
 });
 
 it("sends the exact review range and timeline version when flagging a named edit", async () => {
@@ -3238,7 +3233,7 @@ describe("hearing and seeing the edit itself", () => {
       expect(sent("/projects/prj_test/edit-audio")[0]!.body).toEqual({ version: "v7", from: 10, to: 14 });
       expect(sent("/projects/prj_test/source-audio")).toHaveLength(0);
       expect(textOf(await call(c, "source_audio", { mediaId: "m2", version: "v7", from: 10, to: 14 }))).toBe("Give a recording (mediaId) or a version of the edit, not both.");
-    } finally { await c.close(); mock.state.project.head = pristine.head; }
+    } finally { await c.close(); }
   });
 
   it("waits for the edit's sound inside the engine, for as long as the call has, and looks again itself only with an older engine", async () => {
@@ -3310,7 +3305,7 @@ describe("hearing and seeing the edit itself", () => {
       expect(events()).toHaveLength(1);
       await ok(c, "dialogue_check_repeats", { version: "v7" });
       expect(sent("/projects/prj_test/tasks/edit-task/repeat-audit").at(-1)!.body).toMatchObject({ listenSeconds: 8 });
-    } finally { await c.close(); mock.state.project.head = pristine.head; }
+    } finally { await c.close(); }
     // A run that can't hear isn't asked for joins it hasn't heard.
     const deaf = await connect({ taskId: "edit-task" });
     try {
@@ -3345,7 +3340,7 @@ describe("hearing and seeing the edit itself", () => {
       // Filtering to one list forwards `only` to the engine without requesting sync.
       await ok(c, "dialogue_check_repeats", { version: "v7", only: "repeats" });
       expect(sent("/projects/prj_test/tasks/edit-task/repeat-audit").at(-1)!.body).toMatchObject({ only: "repeats" });
-    } finally { await c.close(); mock.state.project.head = pristine.head; }
+    } finally { await c.close(); }
   });
 
   it("answers a closing check that outlasts its call, and hands over what it found on the next one", async () => {
@@ -3383,7 +3378,7 @@ describe("hearing and seeing the edit itself", () => {
       await vi.waitFor(() => expect(audits()).toBe(before + 5));
       finish!();
       expect(await after).toMatchObject({ remaining: 1 });
-    } finally { await c.close(); mock.state.project.head = pristine.head; }
+    } finally { await c.close(); }
   });
 
   it("reads the video as a save sent beside the closing check left it", async () => {
@@ -3408,7 +3403,7 @@ describe("hearing and seeing the edit itself", () => {
       mock.state.timeline = { ...timeline!, version: "v7" };
       expect((await call(beside, "dialogue_check_repeats", { version: "v7", keep: [{ id: "a", reason: "Meant" }] })).isError).toBe(true);
       expect(audits()).toHaveLength(before + 3);
-    } finally { await beside.close(); mock.state.project.head = pristine.head; mock.state.timeline = timeline; }
+    } finally { await beside.close(); mock.state.timeline = timeline; }
   });
 
   it("shows the edit sharp, every layer drawn, at the timeline seconds asked for", async () => {
@@ -3439,7 +3434,7 @@ describe("hearing and seeing the edit itself", () => {
         ? reply(res, { pictures: (req.body as { times: number[] }).times.map(time => ({ time, jpeg: "/9j/", ...(time >= 4 && { ends: 4 }) })) }) : false;
       expect(textOf(await ok(c, "timeline_frame", { times: [3.5, 12] })))
         .toBe("The edit (version v7) at 3.500 s, 12.000 s (past the end at 4.000 s, so its last frame), up to 1280px wide, in that order.");
-    } finally { await c.close(); mock.state.project.head = pristine.head; }
+    } finally { await c.close(); }
   });
 
   it.each(["standalone", "edit", "hand_off"])("previews camera and graphic ops together without saving or recording review evidence (%s)", async kind => {
@@ -3496,7 +3491,7 @@ describe("listen", () => {
       const edits = sent("/projects/prj_test/listen").slice(-2).map(r => r.body);
       expect(edits).toEqual([{ taskId: "edit-task", version: "v7", from: 578, to: 584, question: "What is said, and does any point sound like a rough edit?" },
         { taskId: "edit-task", version: "v7", from: 578, to: 584, question: "What is said, and does any point sound like a rough edit?", again: true }]);
-      mock.state.project.head = pristine.head;
+      mock.state.project.head = undefined;
       const long = await call(c, "listen", { mediaId: "m2", from: 0, to: 65, question: "What is said?" });
       expect(textOf(long)).toBe("Choose a passage of up to 60 s: m2 0–65 is 65.00 s. Split a longer passage into consecutive windows of up to 60 s.");
       expect(sent("/projects/prj_test/listen")).toHaveLength(4);
