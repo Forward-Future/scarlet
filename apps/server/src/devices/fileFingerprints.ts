@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { createReadStream } from "node:fs";
 import { open, realpath, stat, type FileHandle } from "node:fs/promises";
+import { hashFile } from "@scarlet/render";
 import type { Ctx } from "../context.js";
 import { conflict } from "../errors.js";
 import { hasFolderMetaTable } from "../services/videoFolders.js";
@@ -229,25 +230,48 @@ interface HashOptions {
 
 /** Senders and receivers must verify the same file was read in full before caching its digest. */
 async function hashUnchangedFile(expected: FingerprintSource, opts: HashOptions): Promise<string> {
-  const hash = createHash("sha256");
+  let digest: string;
   let bytesRead = 0;
-  const stream = createReadStream(expected.realPath, { highWaterMark: 1024 * 1024, signal: opts.signal });
-  try {
-    for await (const chunk of stream) {
-      if (opts.beforeChunk) await opts.beforeChunk();
-      opts.signal?.throwIfAborted();
-      const buf = chunk as Buffer;
-      bytesRead += buf.byteLength;
-      if (bytesRead > expected.size) throw fileChangedError();
-      hash.update(buf);
+  if (opts.beforeChunk) {
+    const hash = createHash("sha256");
+    const stream = createReadStream(expected.realPath, { highWaterMark: 1024 * 1024, signal: opts.signal });
+    try {
+      for await (const chunk of stream) {
+        await opts.beforeChunk();
+        opts.signal?.throwIfAborted();
+        const buf = chunk as Buffer;
+        bytesRead += buf.byteLength;
+        if (bytesRead > expected.size) throw fileChangedError();
+        hash.update(buf);
+      }
+    } finally {
+      stream.destroy();
     }
-  } finally {
-    stream.destroy();
+    digest = hash.digest("hex");
+  } else {
+    opts.signal?.throwIfAborted();
+    const overflow = new AbortController();
+    let grew = false;
+    const signal = opts.signal ? AbortSignal.any([opts.signal, overflow.signal]) : overflow.signal;
+    try {
+      digest = await hashFile(expected.realPath, bytes => {
+        bytesRead = bytes;
+        if (bytes > expected.size) {
+          grew = true;
+          overflow.abort();
+        }
+      }, signal);
+    } catch (error) {
+      opts.signal?.throwIfAborted();
+      if (grew) throw fileChangedError();
+      throw error;
+    }
+    opts.signal?.throwIfAborted();
   }
   if (bytesRead !== expected.size) throw fileChangedError();
   const after = await stat(expected.realPath);
   if (!after.isFile() || !sameTransferStamp(after, expected)) throw fileChangedError();
-  return hash.digest("hex");
+  return digest;
 }
 
 /** Stream-hash a local file to SHA-256, pausing/aborting cleanly, verifying no mid-read mutation, and caching the result. */
