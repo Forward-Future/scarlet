@@ -177,9 +177,12 @@ function readKnownLocalSha256(
   realPath: string,
   info: FileStamp,
   originalPath?: string,
+  skipFingerprintCache = false,
 ): string | undefined {
-  const cached = readCachedFingerprint(ctx, realPath, info);
-  if (cached?.sha256) return cached.sha256;
+  if (!skipFingerprintCache) {
+    const cached = readCachedFingerprint(ctx, realPath, info);
+    if (cached?.sha256) return cached.sha256;
+  }
 
   if (hasFolderMetaTable(ctx)) {
     const folderRow = ctx.db.prepare("SELECT * FROM folder_video_meta WHERE path = ?").get(realPath) as
@@ -218,8 +221,10 @@ export async function inspectLocalFile(
   const quickHash = cached ? cached.quickHash : (await quickFingerprint(realPath, opts.signal)).quickHash;
   const sha256 = (opts.knownSha256 && isValidSha256(opts.knownSha256) ? opts.knownSha256 : undefined)
     ?? cached?.sha256
-    ?? readKnownLocalSha256(ctx, realPath, stamp, filePath);
-  writeCachedFingerprint(ctx, { realPath, ...stamp, quickHash, sha256 });
+    ?? readKnownLocalSha256(ctx, realPath, stamp, filePath, Boolean(cached));
+  if (!cached || (sha256 !== undefined && cached.sha256 !== sha256)) {
+    writeCachedFingerprint(ctx, { realPath, ...stamp, quickHash, sha256 });
+  }
   return { realPath, ...stamp, quickHash, ...(sha256 && { sha256 }) };
 }
 
