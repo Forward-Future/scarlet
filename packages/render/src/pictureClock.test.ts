@@ -68,7 +68,7 @@ it("advances once per frame after a near-half-frame cut on a millisecond recordi
   await ff("-f", "lavfi", "-i", `nullsrc=s=${width}x${height}:r=30000/1001:d=4,geq=lum=40+N:cb=128:cr=128`,
     "-c:v", "ffv1", source);
   await ff("-i", source, "-fps_mode", "passthrough", "-enc_time_base", "1:1000",
-    "-c:v", "libx264", "-qp", "0", "-bf", "0", copy);
+    "-c:v", "libx264", "-preset", "ultrafast", "-qp", "0", "-bf", "0", copy);
   Object.assign(clip, { sourceIn: 0, sourceOut: 3, timelineIn: 52.49137 / fps });
   const stride = width * height * 1.5;
   for (const proxy of [undefined, { file: copy, start: 0 }]) {
@@ -97,7 +97,7 @@ it.each([30, 30000 / 1001])("keeps an inset through the final picture at fractio
   delete project.media[0]!.previewClock;
   asset.path = `inset-${rate}.mp4`;
   await ff("-f", "lavfi", "-i", `color=c=white:s=${width}x${height}:r=${rate}:d=5`,
-    "-c:v", "libx264", "-qp", "0", "-bf", "0", path.join(dir, asset.path));
+    "-c:v", "libx264", "-preset", "ultrafast", "-qp", "0", "-bf", "0", path.join(dir, asset.path));
   const transform = Transform.parse({ scale: 0.3, x: 0.3, y: 0.3 });
   const edges = [0, 10.131 / rate, 20.262 / rate, 30.393 / rate, 40 / rate];
   for (const moving of [false, true]) {
@@ -314,7 +314,7 @@ it("keeps the same source picture when a finer preview clock places it half a mi
   // Both say where their colours are sampled, as H.264 always does: from 9.1, FFmpeg converts a picture by that.
   await ff("-f", "lavfi", "-i", `testsrc2=s=${width}x${height}:r=30000/1001:d=9`, "-c:v", "ffv1", "-chroma_sample_location", "left", source);
   await ff("-i", source, "-vf", "settb=1/16000,setpts=max(0\\,PTS-8)", "-fps_mode", "passthrough",
-    "-enc_time_base", "1:16000", "-c:v", "libx264", "-qp", "0", "-bf", "0", proxy);
+    "-enc_time_base", "1:16000", "-c:v", "libx264", "-preset", "ultrafast", "-qp", "0", "-bf", "0", proxy);
   const whole = await render(0, 253);
   // The section starts at source time 4.537864. The same picture is at 4.538 in the
   // recording and 4.5375 in the copy, so seeking directly there loses it only in the copy.
@@ -344,7 +344,7 @@ it("reads a held screen and a bordered, shadowed inset from smaller copies on th
   await ff("-f", "lavfi", "-i", "nullsrc=s=256x144:r=30000/1001:d=3,geq=lum='40+mod(43*N,160)':cb=105:cr=122," + hd,
     "-c:v", "ffv1", source);
   await ff("-i", source, "-vf", "scale=128:72", "-fps_mode", "passthrough", "-enc_time_base", "1:1000",
-    "-c:v", "libx264", "-qp", "0", "-bf", "0", copy);
+    "-c:v", "libx264", "-preset", "ultrafast", "-qp", "0", "-bf", "0", copy);
   Object.assign(clip, { sourceIn: 0.754, sourceOut: 2.754, timelineIn: 0, freezeFrame: true });
   const inset = makeMediaClip(asset.id, 1.01, 2.51, 0, {
     transform: { x: 0.2, y: 0.2, scale: 0.5, rotation: 0, cropLeft: 0, cropRight: 0, cropTop: 0, cropBottom: 0,
@@ -421,7 +421,7 @@ it.each([[4, 1], [5, 1.23], [6, 0.97], [10, 1.01]])(
     Object.assign(clip, { timelineIn: 0.137, sourceIn: 0, sourceOut: 3, speed });
     // Different brightness on each source frame catches an animation restarting a tick late or early.
     await ff("-f", "lavfi", "-i", `color=white:s=${width}x${height}:r=${rate}:d=3,format=yuva444p,geq=lum=60+5*N:cb=128:cr=128:a=255`,
-      "-c:v", "prores_ks", "-profile:v", "4444", path.join(dir, asset.path));
+      "-c:v", "prores_ks", "-profile:v", "4444", "-q:v", "1", path.join(dir, asset.path));
     const stop = Math.ceil((clip.timelineIn + 3 / speed - .001) * fps);
     const frame = width * height * 1.5;
     const whole = await render(0, stop + 2);
@@ -449,7 +449,7 @@ it.each([
   await ff("-f", "lavfi", "-i", `color=white:s=${width}x${height}:r=30000/1001,format=yuva444p,geq=lum='60+mod(N,150)':cb=128:cr=128:a=255,${hd}`,
     "-frames:v", String(frames), "-vf", `settb=1/913367,setpts=round(N*913367/${rate})`,
     "-fps_mode", "passthrough", "-enc_time_base", "1:913367", "-video_track_timescale", "913367",
-    "-c:v", "prores_ks", "-profile:v", "4444", file);
+    "-c:v", "prores_ks", "-profile:v", "4444", "-q:v", "1", file);
   const source = await probeMedia(file);
   delete project.media[0]!.previewClock;
   Object.assign(asset, { kind: "graphic", graphic: { source: "card.html" }, hasAlpha: true,
@@ -496,7 +496,7 @@ it("keeps a transparent graphic through a fractional join both within and betwee
   Object.assign(clip, { timelineIn: 0, sourceIn: .5, sourceOut: .5 + split });
   timeline.tracks[0]!.clips.push(makeMediaClip(asset.id, 1, 1 + 23 / fps - split, split));
   await ff("-f", "lavfi", "-i", `color=white@0.65:s=${width}x${height}:r=30:d=2,format=yuva444p`,
-    "-c:v", "prores_ks", "-profile:v", "4444", path.join(dir, asset.path));
+    "-c:v", "prores_ks", "-profile:v", "4444", "-q:v", "1", path.join(dir, asset.path));
   const whole = await render(0, 25);
   const stride = width * height * 1.5;
   expect(whole[0]).toBeGreaterThan(100);
@@ -512,7 +512,7 @@ it("preserves a graphic's transparent tail and never shows the next frame beyond
   Object.assign(asset, { kind: "graphic", hasAlpha: true, path: "tail.mov", duration: 2 });
   Object.assign(clip, { timelineIn: 0, sourceIn: .15, sourceOut: 2, speed: .8 });
   await ff("-f", "lavfi", "-i", `color=white:s=${width}x${height}:r=5:d=2,format=yuva444p,geq=lum=200:cb=128:cr=128:a=255*lt(N\\,8)`,
-    "-c:v", "prores_ks", "-profile:v", "4444", path.join(dir, asset.path));
+    "-c:v", "prores_ks", "-profile:v", "4444", "-q:v", "1", path.join(dir, asset.path));
   const frame = width * height * 1.5;
   const whole = await render(0, 75);
   expect(whole[51 * frame]).toBeGreaterThan(150);
@@ -538,7 +538,7 @@ it("never leaks the next scene frame past sourceOut on off-grid 23.976fps B-roll
   // Scene A = luma 180 for frames 0..320 (0..13.347s), Scene B = luma 60 from frame 321 (13.388375s) onward.
   await ff(
     "-f", "lavfi", "-i", `nullsrc=s=${width}x${height}:r=24000/1001:d=14.014,geq=lum='if(lt(N,321),180,60)':cb=128:cr=128,${hd}`,
-    "-c:v", "libx264", "-qp", "0", "-bf", "0", path.join(dir, asset.path),
+    "-c:v", "libx264", "-preset", "ultrafast", "-qp", "0", "-bf", "0", path.join(dir, asset.path),
   );
   // Placed at a fractional frame (like an agent B-roll insert after earlier cuts), trimmed right before frame 321.
   const timelineIn = 889.0314;
@@ -636,7 +636,7 @@ it("never leaks the frame before sourceIn when a clip starts right on a scene cu
   // Scene A = luma 60 for frames 0..47, Scene B = luma 180 from frame 48 (2.002s) onward.
   await ff(
     "-f", "lavfi", "-i", `nullsrc=s=${width}x${height}:r=24000/1001:d=4,geq=lum='if(lt(N,48),60,180)':cb=128:cr=128,${hd}`,
-    "-c:v", "libx264", "-qp", "0", "-bf", "0", path.join(dir, asset.path),
+    "-c:v", "libx264", "-preset", "ultrafast", "-qp", "0", "-bf", "0", path.join(dir, asset.path),
   );
   const clip = makeMediaClip(asset.id, 48 / rate, 3.5, 10.001);
   timeline.tracks[0]!.clips = [clip];
@@ -678,7 +678,7 @@ async function recordedAt(projectFps: number | undefined, name: string, ...encod
 const recorded = (name: string, ...encode: string[]) => recordedAt(30, name, ...encode);
 const zoom = { keyframes: [{ time: 0, transform: { scale: 1 }, ease: "linear" as const }, { time: 2, transform: { scale: 1.2 }, ease: "linear" as const }] };
 /** Pictures stored out of order, as in most recordings. A lossless one has none. */
-const x264 = ["-c:v", "libx264", "-qp", "1", "-bf", "2", "-b_strategy", "0"];
+const x264 = ["-c:v", "libx264", "-preset", "ultrafast", "-qp", "1", "-bf", "2", "-b_strategy", "0"];
 
 /** A recording whose picture comes some milliseconds after its sound, as FFmpeg's own Matroska files and many cameras' do. */
 const afterSound = (late: number, sound: string) => ["-f", "lavfi", "-i", "anullsrc=r=48000:cl=mono:d=1.6", ...numbered(1.5, `settb=1/1000,setpts=PTS+${late},`), "-enc_time_base:v", "1:1000", "-c:a", sound, ...x264];
@@ -759,7 +759,7 @@ it.each([
   ["that says no time for some pictures", "still-order.avi", [...numbered(8, "select='not(between(t,1.001,5.999))',"), "-force_key_frames", "6", "-c:v", "mpeg4", "-q:v", "2", "-bf", "2", "-g", "60"], undefined],
   // A browser gives no rate. An import from before that was noticed saved a clock of a thousand pictures a second.
   ["from a browser", "still.webm", [...numbered(8, "settb=1/1000,setpts='PTS+mod(N*7,17)',select='not(between(t,1.02,5.99))',"), "-enc_time_base", "1:1000",
-    "-c:v", "libvpx", "-crf", "4", "-b:v", "4M", "-g", "60"], { fps: 1000, previewClock: { frameRate: "0/0", startPts: 0, videoStart: 0 } }],
+    "-c:v", "libvpx", "-deadline", "realtime", "-cpu-used", "8", "-crf", "4", "-b:v", "4M", "-g", "60"], { fps: 1000, previewClock: { frameRate: "0/0", startPts: 0, videoStart: 0 } }],
 ] as const)("holds the picture on screen in a recording %s, and in its preview copy", async (_, name, encode, saved) => {
   const { project, timeline, clip, asset, file, seen } = await recorded(name, ...encode);
   if (saved) {
@@ -901,7 +901,7 @@ it("ends on a recording's last picture when its sound runs on a moment longer, a
   }
 });
 
-const leaving = "select='not(between(t,1.001,1.999))',", webm = ["-c:v", "libvpx", "-crf", "4", "-b:v", "4M", "-c:a", "libopus"];
+const leaving = "select='not(between(t,1.001,1.999))',", webm = ["-c:v", "libvpx", "-deadline", "realtime", "-cpu-used", "8", "-crf", "4", "-b:v", "4M", "-c:a", "libopus"];
 // A camera can give twice the rate that its pictures come at, which on record is an uneven one.
 const doubled = ["-bsf:v", "h264_metadata=tick_rate=120"];
 it.each([
@@ -1125,7 +1125,7 @@ it.each([[1, undefined], [1, 30000 / 1001], [3, undefined], [3, 30000 / 1001],
   [1, 30000 / 1001 * (1 + 3.5e-6)], [1, 30000 / 1001 * (1 - 3e-5)]] as const)("plays a long recording evenly whose last picture came %i pictures late, wherever it is cut, and pauses on the picture it plays, in a project at %s", async (late, projectFps) => {
   // Its average rate is a hair under its own. In a project that took the average the two are that far apart by the end.
   const loop = path.join(dir, "loop.mkv"), rate = 30000 / 1001;
-  await ff(...numbered(240 / rate, "", "30000/1001"), "-c:v", "libx264", "-qp", "1", "-bf", "0", "-g", "30", "-keyint_min", "30", "-sc_threshold", "0", "-y", loop);
+  await ff(...numbered(240 / rate, "", "30000/1001"), "-c:v", "libx264", "-preset", "ultrafast", "-qp", "1", "-bf", "0", "-g", "30", "-keyint_min", "30", "-sc_threshold", "0", "-y", loop);
   const { project, clip, asset, seen } = await recordedAt(projectFps, `long-${late}.mp4`, "-stream_loop", "149", "-i", loop, "-c", "copy", "-bsf:v", `setts=ts='TS+if(eq(N,35999),${Math.floor(late * 1000 / rate)},0)'`);
   const { fps } = project.settings, found: string[] = [];
   expect(asset.fps! / rate - 1).toBeCloseTo(-late / 36000, 6);

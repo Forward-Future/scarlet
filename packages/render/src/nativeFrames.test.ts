@@ -37,7 +37,7 @@ it.runIf(process.platform === "darwin" && process.arch === "arm64" && !!nativeFr
       const camera = [224, 107, 26], title = [40, 90, 200];
       const color = (rgb: number[]) => "0x" + Buffer.from(rgb).toString("hex");
       await runFfmpeg(["-f", "lavfi", "-i", `color=c=${color(camera)}:s=1280x720:r=30:d=1,format=gbrp,scale=out_color_matrix=bt709:out_range=tv,format=yuv420p,` +
-        "setparams=range=tv:colorspace=bt709:color_primaries=bt709:color_trc=bt709", "-c:v", "libx264", "-crf", "8", "-threads", "1", join(dir, "camera.mp4")]);
+        "setparams=range=tv:colorspace=bt709:color_primaries=bt709:color_trc=bt709", "-c:v", "libx264", "-preset", "ultrafast", "-crf", "8", "-threads", "1", join(dir, "camera.mp4")]);
       await runFfmpeg(["-f", "lavfi", "-i", `color=c=${color(title)}:s=640x720`, "-frames:v", "1", join(dir, "title.png")]);
       const project = createProject("Colour", { width: 1280, height: 720, fps: 30 });
       project.media.push({ id: "camera", name: "Camera", kind: "video", path: "camera.mp4", ...probeToAssetFields(await probeMedia(join(dir, "camera.mp4"))) },
@@ -71,7 +71,7 @@ it.runIf(process.platform === "darwin" && process.arch === "arm64" && !!nativeFr
       // The Mac reads a black picture before it.
       await runFfmpeg(["-f", "lavfi", "-i", "color=c=0xc0c0c0:s=160x96:r=30000/1001:d=3,setparams=range=tv:colorspace=bt709:color_primaries=bt709:color_trc=bt709",
         "-f", "lavfi", "-i", "anullsrc=r=48000:cl=mono", "-vf", "settb=1/1000,setpts=PTS+1", "-fps_mode", "passthrough", "-enc_time_base:v", "1/1000", "-shortest",
-        "-c:v", "libx264", "-g", "12", "-bf", "0", "-c:a", "aac", join(dir, "camera.mp4")]);
+        "-c:v", "libx264", "-preset", "ultrafast", "-g", "12", "-bf", "0", "-c:a", "aac", join(dir, "camera.mp4")]);
       const probe = await probeMedia(join(dir, "camera.mp4"));
       expect(probe.videoStart).toBe(0.001);
       const dark: string[] = [];
@@ -103,7 +103,7 @@ it.runIf(process.platform === "darwin" && process.arch === "arm64" && !!nativeFr
       for (const own of [24, 30, 60]) {
         // The brightness of each picture tells which one it is.
         await runFfmpeg(["-f", "lavfi", "-i", `nullsrc=s=${width}x${height}:r=${own}:d=${150 / own},geq=lum=40+N:cb=128:cr=128,setparams=range=tv:colorspace=bt709:color_primaries=bt709:color_trc=bt709`,
-          "-c:v", "libx264", "-threads", "1", "-qp", "0", "-bf", "0", "-g", "30", "-video_track_timescale", String(own), join(dir, `${own}.mp4`)]);
+          "-c:v", "libx264", "-preset", "ultrafast", "-threads", "1", "-qp", "0", "-bf", "0", "-g", "30", "-video_track_timescale", String(own), join(dir, `${own}.mp4`)]);
         const probe = await probeMedia(join(dir, `${own}.mp4`));
         expect(probe.videoTimeBase).toBe(`1/${own}`);
         const zoom = { keyframes: [1, 1.1].map((scale, i) => ({ time: i * 2, ease: "linear" as const, transform: Transform.partial().parse({ scale }) })) };
@@ -688,7 +688,7 @@ describe.skipIf(process.platform === "win32")("resident frame helper", () => {
       slices[0]!.output, size, {
         engine: "scarlet", quality: "preview", hwaccel: "auto", pictureOnly: true, mediaRoot: folder, splits: slices, onNativeFrames,
         videoEncoder: { name: "libx264", cacheKey: "test", args: [], pixelFormat: "yuv420p" },
-      }, ["-c:v", "libx264", "-qp", "0", "-pix_fmt", "yuv420p"]);
+      }, ["-c:v", "libx264", "-preset", "ultrafast", "-qp", "0", "-pix_fmt", "yuv420p"]);
     expect(encoded?.duration).toBe(.2);
     expect(onNativeFrames).toHaveBeenCalledWith(6);
     for (const [i, part] of slices.entries()) {

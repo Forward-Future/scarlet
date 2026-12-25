@@ -13,7 +13,7 @@ it("keeps the export canvas when the source changes dimensions halfway through a
   try {
     const ffmpeg = resolveFfmpeg(), fps = 5;
     const picture = async (size: string) => (await runCapture(ffmpeg, ["-v", "error", "-f", "lavfi", "-i",
-      `testsrc2=s=${size}:r=${fps}:d=1,setparams=range=tv:colorspace=bt709`, "-c:v", "libx264", "-bf", "0", "-threads", "1", "-f", "h264", "pipe:1"])).stdout;
+      `testsrc2=s=${size}:r=${fps}:d=1,setparams=range=tv:colorspace=bt709`, "-c:v", "libx264", "-preset", "ultrafast", "-bf", "0", "-threads", "1", "-f", "h264", "pipe:1"])).stdout;
     const source = join(dir, "changing.mp4");
     await runCapture(ffmpeg, ["-v", "error", "-r", String(fps), "-f", "h264", "-i", "pipe:0", "-c:v", "copy", source],
       { stdin: Buffer.concat([await picture("320x180"), await picture("256x144")]) });
@@ -63,7 +63,7 @@ it.each([["the same shape", "160x90", 0], ["another shape", "90x160", 1]])("goes
     const fps = 25, ffmpeg = resolveFfmpeg();
     // Picture n of the recording has brightness 40 + 4n. It changes its size after 25 pictures.
     const part = async (size: string, from: number) => (await runCapture(ffmpeg, ["-v", "error", "-f", "lavfi", "-i",
-      `nullsrc=s=${size}:r=${fps}:d=1,format=yuv420p,geq=lum='40+4*(N+${from})':cb=128:cr=128`, "-c:v", "libx264", "-bf", "0", "-qp", "4", "-f", "h264", "pipe:1"])).stdout;
+      `nullsrc=s=${size}:r=${fps}:d=1,format=yuv420p,geq=lum='40+4*(N+${from})':cb=128:cr=128`, "-c:v", "libx264", "-preset", "ultrafast", "-bf", "0", "-qp", "4", "-f", "h264", "pipe:1"])).stdout;
     const source = join(dir, "resized.mp4");
     await runCapture(ffmpeg, ["-v", "error", "-r", String(fps), "-f", "h264", "-i", "pipe:0", "-c:v", "copy", source], { stdin: Buffer.concat([await part("320x180", 0), await part(second, 25)]) });
     for (const [width, height] of [[320, 180], [480, 270]] as const) for (const look of [{}, { effects: [{ type: "grade", params: { saturation: 0 }, enabled: true }] }, { transform: { ...IDENTITY, cropLeft: 0.25 } }]) {
@@ -89,7 +89,7 @@ it("draws a transition the quick way on a recording that fills the frame, and in
   try {
     const fps = 25, ffmpeg = resolveFfmpeg(), width = 640, height = 360;
     const part = async (size: string) => (await runCapture(ffmpeg, ["-v", "error", "-f", "lavfi", "-i",
-      `color=0xc0c0c0:s=${size}:r=${fps}:d=2,format=yuv420p`, "-c:v", "libx264", "-bf", "0", "-qp", "4", "-f", "h264", "pipe:1"])).stdout;
+      `color=0xc0c0c0:s=${size}:r=${fps}:d=2,format=yuv420p`, "-c:v", "libx264", "-preset", "ultrafast", "-bf", "0", "-qp", "4", "-f", "h264", "pipe:1"])).stdout;
     const source = join(dir, "resized.mp4");
     await runCapture(ffmpeg, ["-v", "error", "-r", String(fps), "-f", "h264", "-i", "pipe:0", "-c:v", "copy", source], { stdin: Buffer.concat([await part("640x360"), await part("180x320")]) });
     const project = createProject("Resized window", { width, height, fps });
@@ -124,7 +124,7 @@ it("draws each picture of a transition in its own shape, whatever size FFmpeg ex
   try {
     const fps = 25, ffmpeg = resolveFfmpeg(), width = 640, height = 360, changes = 26;
     const part = async (size: string, frames: number) => (await runCapture(ffmpeg, ["-v", "error", "-f", "lavfi", "-i",
-      `color=0xc0c0c0:s=${size}:r=${fps},format=yuv420p`, "-frames:v", String(frames), "-c:v", "libx264", "-bf", "0", "-qp", "4", "-f", "h264", "pipe:1"])).stdout;
+      `color=0xc0c0c0:s=${size}:r=${fps},format=yuv420p`, "-frames:v", String(frames), "-c:v", "libx264", "-preset", "ultrafast", "-bf", "0", "-qp", "4", "-f", "h264", "pipe:1"])).stdout;
     const source = join(dir, "resized.mp4");
     await runCapture(ffmpeg, ["-v", "error", "-r", String(fps), "-f", "h264", "-i", "pipe:0", "-c:v", "copy", source],
       { stdin: Buffer.concat([await part("640x360", changes), await part("180x320", 50)]) });

@@ -268,7 +268,7 @@ describe("ffmpeg", () => {
   it("keeps portrait frames upright and unpadded in the completed timeline filmstrip", async () => {
     const portrait = path.join(dir, "portrait-strip.mp4");
     await runCapture(ffmpeg.resolveFfmpeg(), ["-v", "error", "-f", "lavfi", "-i", "testsrc2=s=180x320:r=30:d=1",
-      "-c:v", "libx264", "-threads", "1", portrait]);
+      "-c:v", "libx264", "-preset", "ultrafast", "-threads", "1", portrait]);
     const sheet = path.join(dir, "portrait-strip.jpg");
     await fs.writeFile(sheet, await extractFilmstrip(portrait, [0, 10, 20], 30, undefined, "source-aspect"));
     const { width, height } = await probeMedia(sheet);
@@ -439,7 +439,7 @@ it("keeps a flash and beep aligned when seeking in the original and the complete
   await runCapture(resolveFfmpeg(), ["-v", "error", "-y",
     "-f", "lavfi", "-i", `color=black:s=128x72:r=30:d=6,drawbox=color=white:t=fill:enable='${pulses}'`,
     "-f", "lavfi", "-i", `aevalsrc='0.8*sin(2*PI*1000*t)*(${pulses})':s=48000:d=6`,
-    "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-movflags", "+faststart", "-shortest", original]);
+    "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-c:a", "aac", "-movflags", "+faststart", "-shortest", original]);
   const gpuProxy = path.join(dir, "sync-proxy-gpu.mp4");
   await makeProxy(original, proxy, { height: 64 });
   // Uses the GPU encoder where one works, and libx264 otherwise.
@@ -468,7 +468,7 @@ it("keeps a delayed microphone aligned with the picture in a preview and a deliv
   await runCapture(resolveFfmpeg(), ["-v", "error", "-f", "lavfi", "-i",
     "color=black:s=64x64:r=30:d=1.5,drawbox=color=white:t=fill:enable='gte(t,0.5)'",
     "-itsoffset", "0.5", "-f", "lavfi", "-i", "sine=frequency=440:duration=1:sample_rate=48000",
-    "-c:v", "libx264", "-c:a", "aac", input]);
+    "-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac", input]);
   const project = createProject("Audio offset", { width: 64, height: 64 });
   project.media.push({ id: "mic", name: "camera", kind: "video", path: input, hasAudio: true });
   const timeline = timelineFromKeepRanges(project.id, "mic", [{ start: 0, end: 1.5 }]);
@@ -495,7 +495,7 @@ it("handles cancellation while FFmpeg is writing a proxy checkpoint", async () =
   const output = path.join(dir, "cancel-proxy-output.mp4");
   const checkpointDir = path.join(dir, "cancel-proxy-parts");
   await runCapture(resolveFfmpeg(), ["-v", "error", "-f", "lavfi", "-i", "testsrc2=s=32x32:r=30:d=32",
-    "-c:v", "libx264", input]);
+    "-c:v", "libx264", "-preset", "ultrafast", input]);
   const controller = new AbortController();
   // The first progress report comes from FFmpeg, before the checkpoint is published.
   await expect(makeProxy(input, output, { height: 32, checkpointDir, signal: controller.signal,
@@ -508,7 +508,7 @@ it("handles cancellation while FFmpeg is writing a proxy checkpoint", async () =
 it("reuses the last completed proxy section after interruption and preserves the audio clock", async () => {
   const input = path.join(dir, "long.mp4"), output = path.join(dir, "preview.mp4");
   await runCapture(resolveFfmpeg(), ["-v", "error", "-f", "lavfi", "-i", "testsrc2=s=32x32:r=30000/1001:d=32",
-    "-f", "lavfi", "-i", "sine=d=32", "-c:v", "libx264", "-c:a", "aac", input]);
+    "-f", "lavfi", "-i", "sine=d=32", "-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac", input]);
   const controller = new AbortController(), checkpointDir = path.join(dir, "parts");
   const part = path.join(checkpointDir, "libx264-32", "0.mp4");
   await expect(makeProxy(input, output, { height: 32, checkpointDir, signal: controller.signal, onProgress: () => {
@@ -539,7 +539,7 @@ it("makes a long recording's parts side by side where the hardware decoder can h
   // On a Mac that decodes AVC on its CPU cores, VideoToolbox makes parts from the end while the CPU makes them from the start.
   const input = path.join(dir, "lanes.mp4"), output = path.join(dir, "lanes-preview.mp4");
   await runCapture("ffmpeg", ["-v", "error", "-f", "lavfi", "-i", "testsrc2=s=320x180:r=30000/1001:d=95",
-    "-f", "lavfi", "-i", "sine=d=95", "-c:v", "libx264", "-g", "30", "-c:a", "aac", input]);
+    "-f", "lavfi", "-i", "sine=d=95", "-c:v", "libx264", "-preset", "ultrafast", "-g", "30", "-c:a", "aac", input]);
   const progress: number[] = [];
   const result = await makeProxy(input, output, { height: 90, hwaccel: "auto", checkpointDir: path.join(dir, "lane-parts"), onProgress: p => progress.push(p) });
   expect(result.warnings.filter(w => w.startsWith("VideoToolbox could not"))).toEqual([]);
@@ -556,7 +556,7 @@ it("resumes a recording whose frame rate drifts and keeps each picture at its so
   const input = path.join(dir, "drifting.mp4"), output = path.join(dir, "drifting-preview.mp4");
   await runCapture(resolveFfmpeg(), ["-v", "error", "-f", "lavfi", "-i", "testsrc2=s=32x32:r=30000/1001:d=32",
     "-f", "lavfi", "-i", "sine=d=32", "-vf", "select='not(between(n\\,950\\,951))'", "-fps_mode", "passthrough",
-    "-c:v", "libx264", "-c:a", "aac", input]);
+    "-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac", input]);
   const source = await probeMedia(input);
   expect(source.previewClock).toBeUndefined();
   const controller = new AbortController(), checkpointDir = path.join(dir, "drifting-parts");
@@ -578,7 +578,7 @@ it("resumes a recording whose frame rate drifts and keeps each picture at its so
 it("keeps every later picture when a screen recording holds one frame across an entire checkpoint", async () => {
   const input = path.join(dir, "sparse-screen.mp4"), output = path.join(dir, "sparse-proxy.mp4");
   await runCapture(resolveFfmpeg(), ["-v", "error", "-f", "lavfi", "-i", "testsrc2=s=32x32:r=10:d=72",
-    "-f", "lavfi", "-i", "sine=d=72", "-vf", "select='lt(t,1)+gt(t,65)'", "-fps_mode", "passthrough", "-c:v", "libx264", "-c:a", "aac", input]);
+    "-f", "lavfi", "-i", "sine=d=72", "-vf", "select='lt(t,1)+gt(t,65)'", "-fps_mode", "passthrough", "-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac", input]);
   const checkpointDir = path.join(dir, "sparse-parts"), want = await pictureTimes(input);
   expect(want).toHaveLength(79);
   expect(want.at(-1)).toBe(71.9);
@@ -595,7 +595,7 @@ it("keeps the first picture on its source tick when sound leads by more than a c
   const input = path.join(dir, "late-camera.mp4"), output = path.join(dir, "late-camera-proxy.mp4");
   await runCapture(resolveFfmpeg(), ["-v", "error", "-f", "lavfi", "-i", "testsrc2=s=32x32:r=30000/1001:d=32",
     "-f", "lavfi", "-i", "sine=d=68", "-vf", "setpts=PTS+1057", "-fps_mode", "passthrough",
-    "-movie_timescale", "1000000", "-c:v", "libx264", "-c:a", "aac", input]);
+    "-movie_timescale", "1000000", "-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac", input]);
   await makeProxy(input, output, { height: 32, checkpointDir: path.join(dir, "late-camera-parts") });
   const [want, got] = await Promise.all([pictureTimes(input), pictureTimes(output)]);
   expect(want[0]).toBeCloseTo(35.268567, 6);
@@ -1111,7 +1111,7 @@ describe("render", () => {
   it("reveals the underlying picture when the upper video stream ends before its audio", async () => {
     const source = path.join(dir, "trailing-audio.mp4");
     await runCapture(resolveFfmpeg(), ["-v", "error", "-f", "lavfi", "-i", "color=red:s=64x64:r=30:d=1",
-      "-f", "lavfi", "-i", "anullsrc=r=48000:d=2", "-c:v", "libx264", "-c:a", "aac", source]);
+      "-f", "lavfi", "-i", "anullsrc=r=48000:d=2", "-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac", source]);
     const project = createProject("Layers", { width: 64, height: 64 });
     project.media.push({ id: "top", kind: "video", name: "top", path: source, duration: 2,
       width: 64, height: 64, fps: 30, hasAudio: true, hasAlpha: false });
@@ -1129,7 +1129,7 @@ describe("render", () => {
   it("exports at original quality with the software encoder and 320 kb/s sound, in a cache of its own", async () => {
     const source = path.join(dir, "best-source.mp4");
     await runCapture(resolveFfmpeg(), ["-v", "error", "-f", "lavfi", "-i", "testsrc2=s=128x72:r=30:d=2",
-      "-f", "lavfi", "-i", "anoisesrc=r=48000:d=2:a=0.5", "-ac", "2", "-c:v", "libx264", "-c:a", "aac", "-b:a", "512k", source]);
+      "-f", "lavfi", "-i", "anoisesrc=r=48000:d=2:a=0.5", "-ac", "2", "-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac", "-b:a", "512k", source]);
     const project = createProject("Best", { width: 128, height: 72 });
     project.media.push({ id: "cam", kind: "video", name: "cam", path: source, duration: 2,
       width: 128, height: 72, fps: 30, hasAudio: true, hasAlpha: false });
@@ -1163,7 +1163,7 @@ describe("render", () => {
   it("shows a delayed camera only during its picture stream and preserves the earlier sound", async () => {
     const source = path.join(dir, "delayed-camera.mp4");
     await runCapture(resolveFfmpeg(), ["-v", "error", "-itsoffset", "0.5", "-f", "lavfi", "-i", "color=red:s=64x64:r=30:d=1",
-      "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:d=1.5", "-fps_mode:v", "passthrough", "-c:v", "libx264", "-c:a", "aac", source]);
+      "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:d=1.5", "-fps_mode:v", "passthrough", "-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac", source]);
     const project = createProject("Camera offset", { width: 64, height: 64 });
     project.media.push({ id: "top", kind: "video", name: "top", path: source, duration: 1.5,
       width: 64, height: 64, fps: 30, hasAudio: true, hasAlpha: false });
@@ -1192,7 +1192,7 @@ describe("render", () => {
     const source = path.join(dir, `camera-after-sound.${type}`);
     // Red, then green from its second picture, 33 ms later.
     await runCapture(resolveFfmpeg(), ["-v", "error", "-f", "lavfi", "-i", "color=red:s=64x64:r=30:d=1", "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:d=1.04",
-      "-vf", `drawbox=color=lime:t=fill:enable='gte(n,1)',settb=1/1000,setpts=PTS+${late}`, "-fps_mode:v", "passthrough", "-enc_time_base:v", "1:1000", "-c:v", "libx264", "-c:a", codec, source]);
+      "-vf", `drawbox=color=lime:t=fill:enable='gte(n,1)',settb=1/1000,setpts=PTS+${late}`, "-fps_mode:v", "passthrough", "-enc_time_base:v", "1:1000", "-c:v", "libx264", "-preset", "ultrafast", "-c:a", codec, source]);
     const probe = await probeMedia(source);
     expect(probe.videoStart).toBeCloseTo(late / 1000, 3);
     const project = createProject("Late camera", { width: 64, height: 64 });
@@ -2253,7 +2253,7 @@ describe("render", () => {
           }
           if (attempts.length > 2) expect(drained).toBe(true);
           // Use a portable encoder to produce real sections for the simulated driver.
-          rewritten.splice(pos, args.indexOf("-pix_fmt", pos) - pos, "-c:v", "libx264");
+          rewritten.splice(pos, args.indexOf("-pix_fmt", pos) - pos, "-c:v", "libx264", "-preset", "ultrafast");
         }
         return run(rewritten, { ...options, ffmpegPath: resolveFfmpeg() });
       });
@@ -2304,7 +2304,7 @@ describe("render", () => {
         }
         // Use the local software encoder to produce valid fixture bytes for the simulated NVIDIA driver.
         const rewritten = [...args];
-        rewritten.splice(pos, args.indexOf("-pix_fmt", pos) - pos, "-c:v", "libx264");
+        rewritten.splice(pos, args.indexOf("-pix_fmt", pos) - pos, "-c:v", "libx264", "-preset", "ultrafast");
         return run(rewritten, { ...opts, ffmpegPath: resolveFfmpeg() });
       });
       try {
@@ -3567,7 +3567,7 @@ it("fills rounded 9:16 preview canvases edge-to-edge without leaving a camera sl
   await runCapture(resolveFfmpeg(), [
     "-hide_banner", "-nostdin", "-loglevel", "error", "-y",
     "-f", "lavfi", "-i", "color=c=#101010:s=180x320:r=30:d=0.4,format=yuva444p10le",
-    "-c:v", "prores_ks", "-profile:v", "4", "-pix_fmt", "yuva444p10le", graphicFile,
+    "-c:v", "prores_ks", "-profile:v", "4", "-q:v", "1", "-pix_fmt", "yuva444p10le", graphicFile,
   ]);
 
   const project = createProject("Short", { width: 2160, height: 3840, fps: 30, aspect: "9:16" });

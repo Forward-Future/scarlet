@@ -735,7 +735,7 @@ describe.skipIf(!hasChrome())("drawing a graphic", () => {
 
     // Laid over a blue picture in the render graph, the bar is red and the rest of the frame stays blue.
     const blue = path.join(dir, "blue.mp4");
-    await runCapture(resolveFfmpeg(), ["-v", "error", "-y", "-f", "lavfi", "-i", "color=c=blue:s=320x180:d=2:r=10", "-c:v", "libx264", "-pix_fmt", "yuv420p", blue]);
+    await runCapture(resolveFfmpeg(), ["-v", "error", "-y", "-f", "lavfi", "-i", "color=c=blue:s=320x180:d=2:r=10", "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", blue]);
     const project: Project = createProject("Graphic", { width: 320, height: 180, fps: 10, aspect: "custom" });
     project.media.push(
       { id: "bg", kind: "video", name: "blue.mp4", path: "blue.mp4", duration: 2, fps: 10, width: 320, height: 180, hasAudio: false, hasAlpha: false },
@@ -943,7 +943,7 @@ describe.skipIf(!hasChrome())("drawing a graphic", () => {
   });
 
   it("says what it stopped waiting for, and draws the graphic without it", async () => {
-    await runCapture(resolveFfmpeg(), ["-v", "error", "-y", "-f", "lavfi", "-i", "color=red:s=64x64:d=1:r=10", "-c:v", "libvpx", path.join(dir, "stalls.webm")]);
+    await runCapture(resolveFfmpeg(), ["-v", "error", "-y", "-f", "lavfi", "-i", "color=red:s=64x64:d=1:r=10", "-c:v", "libvpx", "-deadline", "realtime", "-cpu-used", "8", path.join(dir, "stalls.webm")]);
     const htmlFile = path.join(dir, "stalls.html");
     // The clip never finds its moment, on a clock that gets through the half minute at once. The picture never arrives.
     await fs.writeFile(htmlFile, `<!doctype html><video src="stalls.webm" muted preload="auto"></video><p>Hi</p><script>

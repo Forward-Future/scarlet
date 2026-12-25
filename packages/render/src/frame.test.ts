@@ -26,14 +26,14 @@ it("shows footage in its own colours in a JPEG, which is read as BT.601 whatever
     const film = async (name: string, size: string, matrix: "bt709" | "bt601", label: string) => {
       const file = join(dir, name);
       await runCapture(resolveFfmpeg(), ["-v", "error", "-f", "lavfi", "-i", `color=c=0x45cc2b:s=${size}:r=30:d=1,format=gbrp,` +
-        `scale=out_color_matrix=${matrix}:out_range=tv,format=yuv420p,setparams=range=tv:colorspace=${label}`, "-c:v", "libx264", "-crf", "8", "-threads", "1", file]);
+        `scale=out_color_matrix=${matrix}:out_range=tv,format=yuv420p,setparams=range=tv:colorspace=${label}`, "-c:v", "libx264", "-preset", "ultrafast", "-crf", "8", "-threads", "1", file]);
       return file;
     };
     const hd = await film("hd.mp4", "1280x720", "bt709", "bt709");
     // Players read HD that names no colour as BT.709, and smaller footage as BT.601.
     const unnamed = await film("unnamed.mp4", "1280x720", "bt709", "unknown"), sd = await film("sd.mp4", "640x360", "bt601", "unknown");
     const copy = join(dir, "copy.mp4");
-    await runCapture(resolveFfmpeg(), ["-v", "error", "-i", unnamed, "-vf", "scale=640:360", "-c:v", "libx264", "-crf", "8", "-threads", "1", copy]);
+    await runCapture(resolveFfmpeg(), ["-v", "error", "-i", unnamed, "-vf", "scale=640:360", "-c:v", "libx264", "-preset", "ultrafast", "-crf", "8", "-threads", "1", copy]);
     const project = createProject("Colour", { width: 1280, height: 720, fps: 30 });
     project.media.push({ id: "hd", name: "Camera", kind: "video", path: hd, ...probeToAssetFields(await probeMedia(hd)) });
     const timeline = timelineFromKeepRanges(project.id, "hd", [{ start: 0, end: 1 }]);
@@ -93,7 +93,7 @@ it("draws one area of a frame at the width asked for, with the grid over it", as
     const file = join(dir, "halves.mp4");
     // Red on the left half, blue on the right.
     await runCapture(resolveFfmpeg(), ["-v", "error", "-f", "lavfi", "-i", "color=c=red:s=640x360:r=30:d=1,drawbox=x=320:y=0:w=320:h=360:color=blue:t=fill",
-      "-c:v", "libx264", "-pix_fmt", "yuv420p", "-threads", "1", file]);
+      "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-threads", "1", file]);
     const right = await pixels(await extractFrame(file, 0.5, { width: 320, area: [0.5, 0, 1, 1] }), 320);
     expect(right.height).toBe(360);
     const [r, , b] = right.at(20, 180);
@@ -134,7 +134,7 @@ it("falls back once after a frame helper crashes, keeping the same time and inde
   const spy = vi.spyOn(exec, "runCapture");
   try {
     await capture(resolveFfmpeg(), ["-v", "error", "-f", "lavfi", "-i", "testsrc2=s=320x180:r=24:d=2",
-      "-c:v", "libx264", "-threads", "1", file]);
+      "-c:v", "libx264", "-preset", "ultrafast", "-threads", "1", file]);
     const opts = { native: true, format: "png", indexedMp4: true, fps: 24 } as const;
     const expected = await extractFrame(file, 1.2, opts);
     spy.mockClear().mockImplementation((bin, args, options) => {
@@ -181,7 +181,7 @@ it("gives the frame on screen at a time inside a frame, at a frame's start and i
     // Then the same on a clock that counts whole frames, which rounds any time between them.
     for (const [file, clock] of [[fine, []], [coarse, ["-video_track_timescale", "24"]]] as const) {
       await runCapture(resolveFfmpeg(), ["-v", "error", "-f", "lavfi", "-i", "color=red:s=320x180:r=24:d=2",
-        "-vf", "drawbox=color=blue:t=fill:enable=gte(t\\,1)", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-threads", "1", ...clock, file]);
+        "-vf", "drawbox=color=blue:t=fill:enable=gte(t\\,1)", "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-threads", "1", ...clock, file]);
     }
     const colour = async (file: string, t: number, fps?: number) => {
       const [r, , b] = (await pixels(await extractFrame(file, t, { width: 32, fps }), 32)).at(16, 9);
@@ -207,7 +207,7 @@ it("gives the first frame for a time before the video's first frame", async () =
     const file = join(dir, "late.mp4");
     // The picture starts half a second into the file, after its sound.
     await runCapture(resolveFfmpeg(), ["-v", "error", "-f", "lavfi", "-i", "color=red:s=320x180:r=24:d=1", "-f", "lavfi", "-i", "anullsrc=d=1.5",
-      "-vf", "setpts=PTS+0.5/TB", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-threads", "1", file]);
+      "-vf", "setpts=PTS+0.5/TB", "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-c:a", "aac", "-threads", "1", file]);
     const [r, , b] = (await pixels(await extractFrame(file, 0.1, { width: 32, fps: 24 }), 32)).at(16, 9);
     expect(r! - b!).toBeGreaterThan(100);
   } finally { await rm(dir, { recursive: true, force: true }); }
@@ -221,11 +221,11 @@ it("gives the picture on screen in a long pause, and in a file without an index"
     const colours = (until: number) => `drawbox=color=red:t=fill:enable='between(t,0.99,${until}-0.01)',drawbox=color=blue:t=fill:enable='gte(t,${until}-0.01)'`;
     for (const [file, until, outOfOrder] of [[paused, 6, "2"], [long, 18, "0"]] as const) {
       await runCapture(resolveFfmpeg(), ["-v", "error", "-f", "lavfi", "-i", `color=green:s=320x180:r=30:d=${until + 2}`, "-vf", `${colours(until)},select='not(between(t,1.001,${until}-0.001))'`,
-        "-fps_mode", "passthrough", "-force_key_frames", `${until}`, "-c:v", "libx264", "-pix_fmt", "yuv420p", "-bf", outOfOrder, "-b_strategy", "0", "-threads", "1", file]);
+        "-fps_mode", "passthrough", "-force_key_frames", `${until}`, "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-bf", outOfOrder, "-b_strategy", "0", "-threads", "1", file]);
     }
     // A stream is read from its next key picture on, here blue at 6 s.
     await runCapture(resolveFfmpeg(), ["-v", "error", "-f", "lavfi", "-i", "color=green:s=320x180:r=30:d=8", "-vf", colours(6),
-      "-force_key_frames", "6", "-g", "300", "-sc_threshold", "0", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-threads", "1", stream]);
+      "-force_key_frames", "6", "-g", "300", "-sc_threshold", "0", "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-threads", "1", stream]);
     const colour = async (file: string, t: number, fps?: number) => {
       const [r, g, b] = (await pixels(await extractFrame(file, t, { width: 32, fps }), 32)).at(16, 9);
       return r! > 100 ? "red" : b! > 100 ? "blue" : g! > 60 ? "green" : "none";
@@ -267,7 +267,7 @@ it("shows a paused picture in the movie's own colors, from the edit and from its
     await runCapture(resolveFfmpeg(), ["-v", "error", "-f", "lavfi", "-i", "color=c=0xc00000:s=640x360:r=30:d=1,format=rgb24,"
       + "drawbox=x=160:w=160:h=360:color=0x00c000:t=fill,drawbox=x=320:w=160:h=360:color=0xc0c000:t=fill,drawbox=x=480:w=160:h=360:color=0x0000c0:t=fill,"
       + "scale=out_color_matrix=bt709:out_range=tv,format=yuv420p,setparams=range=tv:colorspace=bt709:color_primaries=bt709:color_trc=bt709",
-      "-c:v", "libx264", "-crf", "8", "-threads", "1", file]);
+      "-c:v", "libx264", "-preset", "ultrafast", "-crf", "8", "-threads", "1", file]);
     const media = { id: "m", kind: "video", name: "bars.mp4", path: "bars.mp4", storage: "copied", duration: 1, width: 640, height: 360, fps: 30,
       hasAudio: false, hasAlpha: false } as MediaAsset;
     const project = { id: "p", name: "p", settings: { width: 640, height: 360, fps: 30, sampleRate: 48000 }, media: [media] } as unknown as Project;
@@ -298,7 +298,7 @@ it.runIf(process.platform === "darwin")("gives the same JPEG, byte for byte, fro
     const file = join(dir, "moving.mp4");
     // Moving detail, B-frames and a keyframe every 2 s, so a frame between keyframes decodes from others.
     await runCapture(resolveFfmpeg(), ["-v", "error", "-f", "lavfi", "-i", "testsrc2=s=1280x720:r=30:d=4",
-      "-c:v", "libx264", "-pix_fmt", "yuv420p", "-g", "60", "-bf", "2", "-threads", "1", file]);
+      "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-g", "60", "-bf", "2", "-threads", "1", file]);
     for (const t of [0.5, 1.37, 3.9]) {
       const cpu = await extractFrame(file, t, { width: 640, fps: 30 });
       const fallbacks: string[] = [];
@@ -334,7 +334,7 @@ it("strips PNG colour chunks and lifts iPhone HLG stills to sRGB while leaving v
     await runCapture(ffmpeg, ["-v", "error", "-f", "lavfi", "-i",
       "color=c=0x808080:s=64x64:r=10:d=0.5,format=rgb24,scale=out_color_matrix=bt709:out_range=tv,format=yuv420p," +
       "setparams=range=tv:colorspace=bt709:color_primaries=bt709:color_trc=bt709",
-      "-c:v", "libx264", "-crf", "8", "-threads", "1", sdr]);
+      "-c:v", "libx264", "-preset", "ultrafast", "-crf", "8", "-threads", "1", sdr]);
 
     // Video-derived PNGs must not carry cICP/cHRM/gAMA/iCCP chunks that trigger gamma 2.4 decoding.
     const sdrPng = await extractFrame(sdr, 0.2, { width: 64, format: "png", fps: 10 });

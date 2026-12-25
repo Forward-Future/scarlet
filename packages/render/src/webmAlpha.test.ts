@@ -20,7 +20,7 @@ beforeAll(async () => {
   // A second of green with its left half see-through.
   const swipe = "color=c=#00ff00:s=64x64:r=30:d=1,format=yuva420p,geq=lum='p(X,Y)':cb='p(X,Y)':cr='p(X,Y)':a='if(lt(X,W/2),0,255)'";
   for (const [name, encoder] of [["vp8", "libvpx"], ["vp9", "libvpx-vp9"]] as const) {
-    await make(swipe, "-c:v", encoder, "-pix_fmt", "yuva420p", "-auto-alt-ref", "0", "-b:v", "1M", join(media, `${name}.webm`));
+    await make(swipe, "-c:v", encoder, "-deadline", "realtime", "-cpu-used", "8", "-pix_fmt", "yuva420p", "-auto-alt-ref", "0", "-b:v", "1M", join(media, `${name}.webm`));
   }
   // The same green, all of it solid, as an earlier build drew the WebMs.
   await make("color=c=#00ff00:s=64x64:r=30:d=1,format=rgba", "-c:v", "png", join(media, "solid.mov"));
