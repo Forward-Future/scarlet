@@ -235,9 +235,9 @@ export class SharedLibrary {
     }
     return track;
   }
-  private publishIfChanged() {
+  private publishIfChanged(scan?: ReturnType<SharedLibrary["scan"]>) {
     if (this.ctx.shutdown.aborted) return;
-    const view = this.status();
+    const view = this.buildStatus(Date.now(), scan);
     const sig = JSON.stringify({
       state: view.state,
       kinds: view.kinds,
@@ -270,6 +270,9 @@ export class SharedLibrary {
   }
 
   status(now = Date.now()): LibrarySyncView {
+    return this.buildStatus(now);
+  }
+  private buildStatus(now: number, scan?: ReturnType<SharedLibrary["scan"]>): LibrarySyncView {
     const peers = this.links.enabled() ? this.links.peers() : [];
     const taskModelSync = this.modelStatus(now);
     const peerIds = new Set(peers.map(p => p.id));
@@ -279,9 +282,9 @@ export class SharedLibrary {
     if (!peers.length) {
       return { state: "synced", kinds: emptyKinds("synced"), syncing: false, peers: [], taskModelSync };
     }
-    const scan = this.scan();
-    const { localErrors } = scan;
-    const localMap = this.statusRevisions(scan);
+    const snapshot = scan ?? this.scan();
+    const { localErrors } = snapshot;
+    const localMap = this.statusRevisions(snapshot);
 
     const peerViews: PeerLibrarySync[] = peers.map(peer => {
       const track = this.peerState.get(peer.id);
@@ -559,13 +562,14 @@ export class SharedLibrary {
   }
   private async pull() {
     if (!this.links.enabled()) return;
+    let lastScan: ReturnType<SharedLibrary["scan"]> | undefined;
     for (const peer of this.links.peers().filter(p => p.online)) {
       if (this.ctx.shutdown.aborted) return;
-      await this.pullPeer(peer.id, true);
+      lastScan = await this.pullPeer(peer.id, true);
     }
-    this.publishIfChanged();
+    this.publishIfChanged(lastScan);
   }
-  private async pullPeer(peerId: string, recheckMissing: boolean): Promise<void> {
+  private async pullPeer(peerId: string, recheckMissing: boolean): Promise<ReturnType<SharedLibrary["scan"]> | undefined> {
     const track = this.trackFor(peerId);
     let revisions:Revision[];
     try {
@@ -603,9 +607,11 @@ export class SharedLibrary {
       return;
     }
     if (this.unchecked) this.restoreNames();
-    const {saved, localErrors} = this.scan();
+    const initial = this.scan();
+    const { saved, localErrors } = initial;
     const deleted = new Map(revisions.filter(r => r.deleted && r.kind === "skill").map(r => [r.id,r]));
     const failedKinds = new Set<Kind>();
+    let attempted = false;
     // The style that is the default here comes first: another one taken in as the default clears that here by itself, and
     // what an earlier Scarlet left out of this one would then look taken off there.
     const givesUp = revisions.filter(r => r.kind === "style" && !r.deleted && !localErrors.style && wanted(r,saved.get(itemKey(r.kind,r.id)),peerId)
@@ -616,6 +622,7 @@ export class SharedLibrary {
       if (localErrors[r.kind]) continue;
       const k = itemKey(r.kind,r.id);
       if (!wanted(r,saved.get(k),peerId)) continue;
+      attempted = true;
       try {
         await this.apply(peerId,r,k,deleted);
       } catch(e) {
@@ -632,7 +639,7 @@ export class SharedLibrary {
     for (const kind of sharedLibraryKinds) {
       if (!localErrors[kind] && !failedKinds.has(kind)) delete track.errors[kind];
     }
-    const after = this.scan();
+    const after = attempted ? this.scan() : initial;
     const localMap = this.statusRevisions(after);
     const now = Date.now();
     for (const key of new Set([...localMap.keys(), ...track.revisions.keys()])) {
@@ -642,6 +649,7 @@ export class SharedLibrary {
         track.aheadSince.set(key, now);
       }
     }
+    return after;
   }
   private item(kind:Kind,id:string):Item | null | undefined {
     if (kind === "skill") return this.ctx.repos.skills.get(id);
