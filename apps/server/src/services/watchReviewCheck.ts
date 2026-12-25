@@ -586,7 +586,7 @@ export function* watchReviewCheckSteps(ctx: Ctx, check: Task): Generator<void, W
     if (!reviewed.some(r => r.start < end && start < r.end)) return [];
     return [{ start: seconds(start), end: seconds(end), name: media.name.replace(/\.(mov|mp4|webm|mkv)$/i, "") }];
   })).sort((a, b) => a.start - b.start) : [];
-  const savedShots = final ? savedShotStretches(ctx, head).filter(s => reviewed.some(r => r.start < s.end && s.start < r.end))
+  const savedShots = final ? savedShotStretches(ctx, head, project.settings).filter(s => reviewed.some(r => r.start < s.end && s.start < r.end))
     .map(s => ({ ...s, start: seconds(s.start), end: seconds(s.end) })) : [];
   const offStyle = final ? askedOffStyle(ctx, task, new Set(styles.flatMap(g => [...g.graphics, ...(g.shots ?? []).flatMap(shot => shot.designs ?? [])].map(gr => gr.id)))) : [];
   return {

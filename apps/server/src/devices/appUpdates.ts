@@ -178,9 +178,9 @@ export class AppUpdates {
     this.links.ctx.db.prepare("UPDATE device_peers SET update_request=? WHERE id=? AND removed=0").run(JSON.stringify(record), offer.id);
   }
 
-  /** Keep the last known version through a restart or a lost link, never a cached offer to install. */
+  /** The editor's own computers, never an approved one with another owner. Keeps the last known version through a restart or a lost link, never a cached offer to install. */
   async others(check = false, { fresh = check }: { fresh?: boolean } = {}): Promise<ComputerUpdate[]> {
-    return Promise.all(this.links.peers().map(async (peer): Promise<ComputerUpdate> => {
+    return Promise.all(this.links.peers().filter(peer => this.links.sameAccount(peer.id)).map(async (peer): Promise<ComputerUpdate> => {
       let update: AppUpdateState | null = null;
       if (!peer.online) {
         this.lastPeer.delete(peer.id);

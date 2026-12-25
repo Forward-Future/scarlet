@@ -7099,6 +7099,14 @@ it("keeps server management private even after allowing another owner to edit pr
   expect((await fromOther("/app-update/check", {})).status).toBe(403);
   expect((await fromOther("/api/devices/install-server", { host: "server" })).status).toBe(403);
   local.ctx.options.managedServer = false;
+  // An ordinary computer's updates and restarts are for its own account too, whoever may edit its projects.
+  local.links.updates.report({ version: "1.0.0", release: true, ready: "1.2.3" });
+  expect((await fromOther("/app-update/restart", { ready: "1.2.3" })).status).toBe(403);
+  expect((await fromOther("/app-update/check", {})).status).toBe(403);
+  expect((await fromOther("/app-update")).status).toBe(403);
+  expect(local.links.updates.report({ version: "1.0.0", release: true, ready: "1.2.3" })).toEqual({ restart: null });
+  expect(await local.links.updates.others()).toEqual([]);
+  expect((await fromOther("/api/projects")).status).toBe(200);
   expect((await other.links.request(local.links.id, "/provider-updates")).status).toBe(403);
   expect((await fromOther("/provider-updates/start", { provider: "claude", requestId: crypto.randomUUID() })).status).toBe(403);
   expect((await fromOther("/api/devices/provider-updates/start", { provider: "claude" })).status).toBe(403);

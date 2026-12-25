@@ -560,7 +560,7 @@ export class DeviceLinks {
   /** Linked, also while it can't be reached or its approval can't be read. Only Remove, losing the approval and signing out end that. */
   stillLinked(id: string) { return this.signedIn() && this.row(id)?.removed === 0; }
 
-  /** Project access granted to another owner never grants access to change our model preferences. */
+  /** Project access granted to another owner never grants access to change our model preferences, or to update or restart this computer. */
   sameAccount(id: string) {
     const row = this.row(id);
     if (!this.signedIn() || !row || row.removed || row.requires_approval) return false;
@@ -1515,10 +1515,8 @@ export class DeviceLinks {
     if (download && (req.method === "GET" || req.method === "HEAD")) return downloadHostExport(this.ctx, peerId, download[1]!, req);
     if (url.pathname === "/api/exports" && req.method === "GET") return peerJson({ renders: this.ctx.renders.exports().filter(r => r.export?.deviceId === peerId) });
     if (url.pathname.startsWith("/library/")) return this.library.receive(url.pathname, req, !row.requires_approval);
-    // Updating this computer from another of the editor's: how its update stands, and restarting into it.
-    const managingServer = url.pathname === "/server" ||
-      (this.ctx.options.managedServer && url.pathname.startsWith("/app-update"));
-    if (managingServer && (row.requires_approval || this.last.peers.find(p => p.id === node)?.requiresApproval)) throw forbidden();
+    // Running this computer from another of the editor's: how its updates stand, installing them and restarting.
+    if (/^\/(?:server|app-update|provider-updates)(?:\/|$)/.test(url.pathname) && !this.sameAccount(peerId)) throw forbidden();
     if (url.pathname === "/server" && (req.method === "GET" || req.method === "POST")) {
       const action = req.method === "POST" ? ServerAction.parse(await smallJson(req)) : undefined;
       return Response.json(await serverControl(this.ctx, action));
@@ -1528,12 +1526,8 @@ export class DeviceLinks {
     if (url.pathname === "/app-update/restart" && req.method === "POST") {
       return Response.json(this.updates.ask(RestartAsk.parse(await smallJson(req)).ready), { status: 202 });
     }
-    if (url.pathname === "/provider-updates" && req.method === "GET") {
-      if (!this.sameAccount(peerId)) throw forbidden();
-      return peerJson(this.providerUpdates.peerView());
-    }
+    if (url.pathname === "/provider-updates" && req.method === "GET") return peerJson(this.providerUpdates.peerView());
     if (url.pathname === "/provider-updates/start" && req.method === "POST") {
-      if (!this.sameAccount(peerId)) throw forbidden();
       const ask = ProviderUpdateStartAsk.parse(await smallJson(req));
       const result = this.providerUpdates.ask(ask.provider, ask.requestId, ask.targetVersion);
       return Response.json(result, { status: result.accepted ? 202 : 200 });

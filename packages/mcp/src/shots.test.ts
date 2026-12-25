@@ -4,7 +4,7 @@ import { expect, it } from "vitest";
 import type { RecordingAreas } from "./show-area.js";
 import { unframedBeside } from "./clip-framing.js";
 import { framingReport } from "./framing-report.js";
-import { biggerThanSaved, createShots, saveAskedShot, shotReport, type LaidShot, type ShotUse } from "./shots.js";
+import { biggerThanSaved, createShots, savedShotsSection, saveAskedShot, shotReport, type LaidShot, type ShotUse } from "./shots.js";
 
 const mask = (x: number, width: number): ClipMask => ({ shape: "rect", x, y: 0.5, width, height: 1, feather: 0, invert: false });
 const face = [0.45, 0.2, 0.61, 0.5] as [number, number, number, number], canvas = { width: 1920, height: 1080 };
@@ -44,6 +44,16 @@ it("fills the page's place with the part asked for, over a cut in the footage, a
   expect(shotReport(laid)).not.toHaveProperty("pageCut");
   // One minute of each tells the camera from the screen. Only the camera is looked at further.
   expect([read.filter(m => m === "scr").length, read.filter(m => m === "cam").length]).toEqual([1, 6]);
+});
+
+it("says when a shot was saved in a video of another shape, in the list and in what a save reports", async () => {
+  const tall = { width: 1080, height: 1920 }, upright = { ...project, settings: { ...tall, fps: 30 } } as unknown as Project;
+  const report = shotReport(await shots().lay(video(), upright, { shot: "Page beside me", from: 40, to: 50 }));
+  expect(report.otherShape).toMatch(/^saved in a 16:9 video, and this one is 9:16\. Camera: .+% across, .+% down, where the shot has it at 66\.7–100% across, 0–100% down\. Screen: /);
+  expect(shotReport(await lay({ shot: "Page beside me" }))).not.toHaveProperty("otherShape");
+  const guide = { shots: [beside] } as unknown as Parameters<typeof savedShotsSection>[0];
+  expect(savedShotsSection(guide, tall).join("\n")).toContain("Saved in a 16:9 video, and this one is 9:16, so it won't sit the same here");
+  expect(savedShotsSection(guide, canvas)).toEqual(savedShotsSection(guide));
 });
 
 it("keeps the part asked for clear of the camera in the corner", async () => {
