@@ -6,13 +6,13 @@ import { setImmediate } from "node:timers/promises";
 import { LOCAL_MEDIA_INPUT, resolveFfprobe, runCapture } from "./exec.js";
 import { removeTemporary, renameWithRetry } from "./heldFile.js";
 
-/** About two minutes. Nobody waits for a whole preview, and building its index here would hold up everything else the engine does. */
+/** About two minutes, which is held in memory. Also how many sections of a longer movie are read before other work gets its turn. */
 const MAX_SECTIONS = 32;
-/** All of it is in memory at once. A section of a 540p preview is under a megabyte. */
+/** What a short preview may hold in memory at once. A section of a 540p preview is under a megabyte. */
 const MAX_BYTES = 64 * 1024 * 1024;
-/** What is read of an export at a time, while the piece before it is written. */
+/** What is read of a long movie at a time, while the piece before it is written. */
 const PIECE = 8 * 1024 * 1024;
-/** Sound comes at least this often in an export. A second of large pictures can be more than a player reads ahead. */
+/** Sound comes at least this often in a long movie. A second of large pictures can be more than a player reads ahead. */
 const PICTURES = 1024 * 1024;
 
 class UnsupportedMovie extends Error {}
@@ -434,7 +434,7 @@ export const chunkTables = (counts: number[], offsets: number[], from: number, w
 ];
 
 export interface JoinOptions {
-  /** An export: any number of sections of any size, copied from disk to disk. */
+  /** Copy from disk to disk, as for an export. A preview too long or too big to hold in memory always is. */
   large?: boolean;
   /** Verify hardware H.264 sections as they are copied into an export. */
   checkAvc?: boolean;
@@ -447,22 +447,25 @@ export interface JoinOptions {
  * Write finished pictures, one MP4 a section, and their finished soundtrack as one movie with the index first. Nothing
  * is decoded: the packets and their clocks are the ones FFmpeg would copy. Only starting FFmpeg to move a preview's few
  * hundred kilobytes took longer than all the rest of a cached window, and seconds on a busy computer. An export is
- * written as fast as a plain copy of its files. FFmpeg takes every packet apart and puts it together again, which took
- * three to four times as long (2 GB in 40 sections, DGX Spark, 2026-12-18).
+ * written as fast as a plain copy of its files, and so is a whole preview. FFmpeg takes every packet apart and puts it
+ * together again, which took three to four times as long (2 GB in 40 sections, DGX Spark, 2026-12-18).
  *
  * Takes the plain movies Scarlet's own encoders write, all in one format. Throws for anything else.
  */
 export async function joinMovies(files: string[], audio: { file: string; pictureDurations: number[]; sampleRate: number }, output: string,
   { large = false, wide = false, checkAvc = false, signal }: JoinOptions = {}) {
   const parts = [audio.file, ...files];
+  large ||= files.length > MAX_SECTIONS;
   if (!large) {
-    check(files.length <= MAX_SECTIONS);
     const sizesOnDisk = await Promise.all(parts.map(async file => (await stat(file)).size));
-    check(sizesOnDisk.reduce((sum, size) => sum + size, 0) <= MAX_BYTES);
+    large = sizesOnDisk.reduce((sum, size) => sum + size, 0) > MAX_BYTES;
   }
   // An hour of video has hundreds of sections. They aren't all opened at once.
   const read: Movie[] = [];
-  while (read.length < parts.length) read.push(...await Promise.all(parts.slice(read.length, read.length + MAX_SECTIONS + 1).map(file => readMovie(file, large))));
+  while (read.length < parts.length) {
+    signal?.throwIfAborted();
+    read.push(...await Promise.all(parts.slice(read.length, read.length + MAX_SECTIONS + 1).map(file => readMovie(file, large))));
+  }
   const [sound, ...movies] = read;
   check(sound && sound.movieScale === audio.sampleRate);
   const first = movies[0]!, { scale, skip } = first, description = format(first.stbl("stsd"));
@@ -476,7 +479,7 @@ export async function joinMovies(files: string[], audio: { file: string; picture
     check(movie.scale === scale && movie.skip === skip && format(movie.stbl("stsd")).equals(description));
     const start = Math.round(seconds * scale), before = sizes.length;
     seconds += audio.pictureDurations[i]!;
-    // Everything else the engine does goes on beside a long export's index.
+    // Everything else the engine does goes on beside a long movie's index.
     if (i % MAX_SECTIONS === MAX_SECTIONS - 1) await setImmediate();
     // The next section starts on its own frame, whatever this one's packets add up to.
     if (i + 1 < movies.length) {

@@ -1,7 +1,8 @@
 import fs from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
 import os from "node:os";
 import path from "node:path";
-import { afterAll, beforeAll, expect, it } from "vitest";
+import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import { resolveFfmpeg, resolveFfprobe, runCapture, spawnStats } from "./exec.js";
 import { ambientViewingOf } from "./hdrExport.js";
 import { joinMovies, setMp4AmbientViewing, soundLasts } from "./joinMovies.js";
@@ -64,7 +65,6 @@ it.each([
 it.each([[false, "stco"], [true, "co64"]])("joins an export of many sections from disk to disk, just as FFmpeg copies them (over 4 GB: %s)", async (wide, places) => {
   const { files, audio } = await parts("export-" + places, [60, 75, 122], ["-c:v", "libx264", "-preset", "fast", "-bf", "3", "-g", "48"], undefined, 12);
   const here = path.join(dir, "export-here.mp4"), there = path.join(dir, "export-there.mp4");
-  await expect(joinMovies(files, audio, here)).rejects.toThrow("without FFmpeg");
   await assembleSegments(files, there, { deliveryFps: fps, completedAudio: audio });
   const before = spawnStats.ffmpeg;
   if (wide) await joinMovies(files, audio, here, { large: true, wide, checkAvc: true });
@@ -77,6 +77,60 @@ it.each([[false, "stco"], [true, "co64"]])("joins an export of many sections fro
   expect(bytes.indexOf(places)).toBeGreaterThan(bytes.indexOf("moov"));
   expect(bytes.indexOf(places)).toBeLessThan(bytes.indexOf("mdat"));
 }, 120_000);
+
+it("joins a whole preview of over 32 sections from disk to disk, just as FFmpeg copies them", async () => {
+  const { files, audio } = await parts("whole", [60, 75, 122], ["-c:v", "libx264", "-preset", "fast", "-bf", "3", "-g", "48"], undefined, 12);
+  const here = path.join(dir, "whole-here.mp4"), there = path.join(dir, "whole-there.mp4");
+  await assembleSegments(files, there, { deliveryFps: fps, completedAudio: audio });
+  const before = spawnStats.ffmpeg;
+  await assembleSegments(files, here, { deliveryFps: fps, completedAudio: audio, joinHere: true });
+  expect(spawnStats.ffmpeg).toBe(before);
+  expect(await described(here)).toEqual(await described(there));
+  expect(await packets(here)).toEqual(await packets(there));
+  expect(await decoded(here)).toEqual(await decoded(there));
+
+  // One damaged section: FFmpeg copies the preview, as it did before.
+  const cut = path.join(dir, "whole-cut.mp4");
+  await fs.writeFile(cut, (await fs.readFile(files[1]!)).subarray(0, -500));
+  const damaged = files.with(20, cut);
+  await expect(joinMovies(damaged, audio, here)).rejects.toThrow("without FFmpeg");
+  const fallback = spawnStats.ffmpeg;
+  await assembleSegments(damaged, here, { deliveryFps: fps, completedAudio: audio, joinHere: true });
+  await assembleSegments(damaged, there, { deliveryFps: fps, completedAudio: audio });
+  expect(spawnStats.ffmpeg).toBe(fallback + 2);
+  expect(await fs.readFile(here)).toEqual(await fs.readFile(there));
+}, 120_000);
+
+it("keeps every picture of a long preview on its own frame", async () => {
+  // FFmpeg adds these lengths up in whole microseconds, and its pictures come a little sooner with every section.
+  const { files, audio } = await parts("frames", [20, 25, 31], ["-c:v", "libx264", "-preset", "ultrafast", "-bf", "0"], undefined, 12);
+  const output = path.join(dir, "frames-out.mp4");
+  await assembleSegments(files, output, { completedAudio: audio, joinHere: true });
+  const pictures = (await packets(output)).filter(packet => packet.stream_index === 0);
+  expect(pictures.map(packet => packet.dts)).toEqual(Array.from({ length: 12 * 76 }, (_, i) => i * 1001));
+}, 60_000);
+
+it("stops between groups of sections when a whole preview is cancelled", async () => {
+  const { files, audio } = await parts("stopped", [5, 5], ["-c:v", "libx264", "-preset", "ultrafast"], undefined, 50);
+  const controller = new AbortController(), reason = new Error("The editor moved on."), output = path.join(dir, "stopped-out.mp4");
+  const before = spawnStats.ffmpeg, real = fs.open.bind(fs);
+  let opened = 0;
+  const open = vi.spyOn(fs, "open").mockImplementation(async (...args) => {
+    if (++opened === 1) controller.abort(reason);
+    return real(...args);
+  });
+  syncBuiltinESMExports();
+  try {
+    await expect(assembleSegments(files, output, { completedAudio: audio, joinHere: true, signal: controller.signal })).rejects.toBe(reason);
+  } finally {
+    open.mockRestore();
+    syncBuiltinESMExports();
+  }
+  expect(opened).toBeGreaterThan(0);
+  expect(opened).toBeLessThan(files.length);
+  expect(spawnStats.ffmpeg).toBe(before);
+  await expect(fs.stat(output)).rejects.toThrow();
+}, 60_000);
 
 it("joins an HDR export with everything a screen needs to know of its colours", async context => {
   const encoders = (await ffmpeg("-hide_banner", "-encoders")).stdout.toString();
@@ -140,14 +194,21 @@ it("leaves what it can't join to FFmpeg", async () => {
   await fs.writeFile(cut, (await fs.readFile(small.files[1]!)).subarray(0, 4000));
   await expect(joinMovies([small.files[0]!, cut], small.audio, output)).rejects.toThrow("without FFmpeg");
   await expect(joinMovies(small.files, { ...small.audio, sampleRate: 44100 }, output)).rejects.toThrow("without FFmpeg");
-  // A whole preview is long, and nobody waits for it.
-  await expect(joinMovies(Array(200).fill(small.files[0]!), { ...small.audio, pictureDurations: Array(200).fill(1) }, output)).rejects.toThrow("without FFmpeg");
-  // The same movie with 65 MB of unused space after it is more than it should hold in memory at once.
+  // The same movie with 65 MB of unused space after it is more than it should hold in memory at once. It is copied from disk.
   const huge = path.join(dir, "huge.mp4"), movie = await fs.readFile(small.files[1]!), space = Buffer.from("....free");
   space.writeUInt32BE(65 * 1024 * 1024);
   await fs.writeFile(huge, Buffer.concat([movie, space]));
   await fs.truncate(huge, movie.length + 65 * 1024 * 1024);
-  await expect(joinMovies([small.files[0]!, huge], small.audio, output)).rejects.toThrow("without FFmpeg");
+  const whole = vi.spyOn(fs, "readFile");
+  syncBuiltinESMExports();
+  try {
+    await joinMovies([small.files[0]!, huge], small.audio, output);
+    expect(whole).not.toHaveBeenCalled();
+  } finally {
+    whole.mockRestore();
+    syncBuiltinESMExports();
+  }
+  expect((await packets(output)).filter(packet => packet.stream_index === 0)).toHaveLength(60);
   // Two tracks in one file, as an ordinary recording has.
   const recording = path.join(dir, "recording.mp4");
   await ffmpeg("-i", small.files[0]!, "-i", small.audio.file, "-map", "0:v", "-map", "1:a", "-c", "copy", recording);
