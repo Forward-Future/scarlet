@@ -78,7 +78,7 @@ export interface AssembleOptions {
   pictureDurations?: number[];
   /** Completed gapless AAC program. Keep its MP4 priming edit intact during remux. */
   completedAudio?: { file: string; pictureDurations: number[]; sampleRate: number };
-  /** Copy a short preview's packets here, or a whole export's, and start FFmpeg only for movies this can't join (`joinMovies`). */
+  /** Copy the packets here, an export's always from disk to disk, and start FFmpeg only for movies this can't join (`joinMovies`). */
   joinHere?: boolean | "export";
   /** Each hardware H.264 sample in an export must contain a picture, even on a cache hit. */
   checkAvc?: boolean;
