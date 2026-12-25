@@ -57,6 +57,11 @@ windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Securit
 [target.'cfg(target_os = "linux")'.dependencies]
 webkit2gtk = { version = "2", features = ["v2_40"] }
 
+# Skip DWARF debug symbols for third-party crates in dev and test builds so each checkout links with less CPU, RAM
+# and disk while scarlet-desktop itself keeps full debug info.
+[profile.dev.package."*"]
+debug = 0
+
 [profile.release]
 codegen-units = 1
 lto = true
