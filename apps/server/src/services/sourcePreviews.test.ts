@@ -573,3 +573,12 @@ it("limits source proxy checkpoint encoding to one session while the computer is
     await vi.waitFor(() => expect(engine.encode).toHaveBeenCalledTimes(1));
     expect(engine.encode.mock.calls[0]![2].checkpointConcurrency).toBe(1);
   }));
+
+it("skips resuming queued source previews when prepareSourceProxies is explicitly disabled", () =>
+  withVideos({}, { prepareSourceProxies: false }, async engine => {
+    const { ctx } = engine.app();
+    ctx.db.prepare("INSERT INTO source_cache_requests (media_id, worker_pid) VALUES ('first', NULL)").run();
+    recoverSourcePreviews(ctx);
+    await engine.settle();
+    expect(engine.encode).not.toHaveBeenCalled();
+  }));

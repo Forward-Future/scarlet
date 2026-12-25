@@ -186,6 +186,8 @@ export interface ServerOptions {
   prepareSourceProxies?: boolean;
   /** Read new footage's pictures before a request asks (the desktop engine). It fetches the models it needs. */
   readPicturesAhead?: boolean;
+  /** Scan spoken recordings' dialogue pages ahead of any pass (defaults to enabled; set false to skip speculative scans). */
+  scanDialogueAhead?: boolean;
   /** Run desktop database maintenance, including startup backups and background checkpoints. */
   backgroundCheckpoints?: boolean;
   /** Look up prices for models the shipped price list doesn't have. */

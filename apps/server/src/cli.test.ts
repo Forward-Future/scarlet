@@ -127,6 +127,36 @@ it("prepares new footage in the background and reads its pictures ahead", async 
   await vi.waitFor(() => expect(exits).toHaveLength(1), { timeout: 10_000 });
 });
 
+it("disables speculative background prep with --no-background-prep or SCARLET_BACKGROUND_PREP=0", async ({ onTestFinished }) => {
+  const createApp = vi.fn(() => { throw new Error("no further"); });
+  vi.doMock("./app.js", () => ({ createApp }));
+  onTestFinished(() => vi.doUnmock("./app.js"));
+  await engine("serve", "--no-background-prep", "--data", directory);
+  await vi.waitFor(() => expect(createApp).toHaveBeenCalledWith(expect.objectContaining({
+    prepareSourceProxies: false,
+    readPicturesAhead: false,
+    scanDialogueAhead: false,
+    backgroundCheckpoints: false,
+  })), { timeout: 10_000 });
+  await vi.waitFor(() => expect(exits).toHaveLength(1), { timeout: 10_000 });
+
+  createApp.mockClear();
+  vi.resetModules();
+  const previous = process.env.SCARLET_BACKGROUND_PREP;
+  process.env.SCARLET_BACKGROUND_PREP = "0";
+  onTestFinished(() => {
+    if (previous === undefined) delete process.env.SCARLET_BACKGROUND_PREP;
+    else process.env.SCARLET_BACKGROUND_PREP = previous;
+  });
+  await engine("serve", "--data", directory);
+  await vi.waitFor(() => expect(createApp).toHaveBeenCalledWith(expect.objectContaining({
+    prepareSourceProxies: false,
+    readPicturesAhead: false,
+    scanDialogueAhead: false,
+    backgroundCheckpoints: false,
+  })), { timeout: 10_000 });
+});
+
 it("signals permanent library damage separately so the desktop can stop restarting", async () => {
   // Damage an existing private library. Windows refuses to take ownership of a shared
   // folder containing an unrecognizable database before SQLite can check it.

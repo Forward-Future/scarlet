@@ -192,6 +192,14 @@ it("reads a recording's pages before any pass asks, saves them for the pass, and
     await Promise.all([...ctx.pending]);
     expect(whisper).toHaveBeenCalledTimes(4);
 
+    // Nor when speculative dialogue scanning is disabled in engine options.
+    ctx.repos.projects.update(project.id, { mediaPaused: false });
+    ctx.options.scanDialogueAhead = false;
+    scanAheadOfPasses(ctx, project.id);
+    await Promise.all([...ctx.pending]);
+    ctx.options.scanDialogueAhead = undefined;
+    expect(whisper).toHaveBeenCalledTimes(4);
+
     // An edit laid while its pages are read, that plays another recording's sound and leaves this one silent, ends it too.
     ctx.repos.projects.update(project.id, { mediaPaused: false });
     ctx.repos.projects.putMedia(project.id, { id: "camera", name: "camera", kind: "video", path: "camera.mov", duration: 180, hasAudio: true }, "ready");
