@@ -108,6 +108,36 @@ it("finishes a pass that says it is done with pictures still listed, and keeps w
   expect(done.interrupted).toBeUndefined();
 });
 
+it("keeps the pictures still open on record through a later check that didn't read them, and takes a keep of one", async () => {
+  const { ctx } = workspace;
+  recording("voz");
+  ctx.repos.settings.update({ transcription: { language: "es" } });
+  const task = pass();
+  const version = assemble(task, [["one", "voz", 0, 15, 0]]);
+  const receipt = () => ctx.repos.tasks.get(task.id)!.repeatAudit!;
+  const plain = await check(task, version);
+  await check(task, version, { pictures: { version, findings: [flash, off] } });
+  const open = receipt().left!.filter(l => l.kind === "picture");
+  expect(open.map(l => l.id)).toEqual([flash.id, off.id]);
+  // The next check reads the words alone and says so: what it answers is what it read, as before.
+  expect(await check(task, version)).toEqual(plain);
+  expect(receipt()).toMatchObject({ version, noFindings: false });
+  expect(receipt().left?.filter(l => l.kind === "picture")).toEqual(open);
+  // One of them is kept with its reason, without reading the pictures again.
+  await check(task, version, { keep: [{ id: off.id, reason: "He turns to camera to land the point." }] });
+  expect(receipt().left?.filter(l => l.kind === "picture")).toEqual([open[0]]);
+  expect(await check(task, version, { pictures: { version, findings: [flash, off] } })).toMatchObject({ pictures: [flash] });
+  await check(task, version, { keep: [{ id: "picture-off:screen:voz:9", reason: "Kept." }] }, 400);
+  // Read again, they are what that reading found; on another version, nothing is known of them.
+  await check(task, version, { pictures: { version, findings: [] } });
+  expect(receipt().left?.some(l => l.kind === "picture") ?? false).toBe(false);
+  await check(task, version, { pictures: { version, findings: [flash] } });
+  const next = proposeChange(ctx, localUser(ctx), project.id, { intent: "requested", taskId: task.id, description: "Trim", ops: [{ op: "rippleDelete", start: 12, end: 13 }] }).change.toVersion;
+  await check(task, next);
+  expect(receipt()).toMatchObject({ version: next });
+  expect(receipt().left?.some(l => l.kind === "picture") ?? false).toBe(false);
+});
+
 it("refuses pictures read on another version, and a keep that names none of the findings", async () => {
   const { ctx } = workspace;
   recording("voz");

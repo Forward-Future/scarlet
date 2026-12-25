@@ -862,7 +862,12 @@ fn copy_link(from: &Path, to: &Path) -> bool {
 /// on a Mac: there the name is taken first, and the copy renamed over it.
 fn publish(temp: tempfile::NamedTempFile, to: &Path) -> io::Result<()> {
     let Err(refused) = temp.persist_noclobber(to) else { return Ok(()); };
-    if !matches!(refused.error.kind(), io::ErrorKind::Unsupported | io::ErrorKind::PermissionDenied) { return Err(refused.error); }
+    // Rust doesn't count macOS's ENOTSUP as Unsupported, and exFAT answers with it on recent versions.
+    #[cfg(target_os = "macos")]
+    let unsupported = refused.error.raw_os_error() == Some(libc::ENOTSUP);
+    #[cfg(not(target_os = "macos"))]
+    let unsupported = false;
+    if !unsupported && !matches!(refused.error.kind(), io::ErrorKind::Unsupported | io::ErrorKind::PermissionDenied) { return Err(refused.error); }
     fs::OpenOptions::new().write(true).create_new(true).open(to)?;
     refused.file.persist(to).map_err(|e| { let _ = fs::remove_file(to); e.error })?;
     Ok(())

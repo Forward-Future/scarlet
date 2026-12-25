@@ -559,8 +559,9 @@ export function framingOps(timeline: Timeline, media: readonly MediaAsset[], can
   const fps = canvas.fps && canvas.fps > 0 ? canvas.fps : 30;
   const frameSec = 1 / fps;
   // The same tolerance must govern splits and hold keys. Otherwise an intentional one-frame
-  // offset would be silently lost even with snapping off.
-  const tolerance = opts.snapToCuts ? frameSec : 0;
+  // offset would be silently lost even with snapping off. Off, it takes in rounding alone: a join read out to two
+  // decimals is up to 5 ms off its frame, and the new shot opened on a frame of the framing before it (2026-12-25).
+  const tolerance = opts.snapToCuts ? frameSec : frameSec / 2;
   const edgeSnap = Math.max(frameSec * 1.5, 0.05);
   // A transparent canvas is not a rectangular obstruction. Compare the rendered overlay's
   // solid pixels and the underlying picture separately from the rectangular inset calculation.

@@ -4,7 +4,7 @@ import { expect, it } from "vitest";
 import type { RecordingAreas } from "./show-area.js";
 import { unframedBeside } from "./clip-framing.js";
 import { framingReport } from "./framing-report.js";
-import { biggerThanSaved, createShots, saveAskedShot, shotReport, type LaidShot, type ShotUse } from "./shots.js";
+import { biggerThanSaved, createShots, savedShotsSection, saveAskedShot, shotReport, type LaidShot, type ShotUse } from "./shots.js";
 
 const mask = (x: number, width: number): ClipMask => ({ shape: "rect", x, y: 0.5, width, height: 1, feather: 0, invert: false });
 const face = [0.45, 0.2, 0.61, 0.5] as [number, number, number, number], canvas = { width: 1920, height: 1080 };
@@ -44,6 +44,16 @@ it("fills the page's place with the part asked for, over a cut in the footage, a
   expect(shotReport(laid)).not.toHaveProperty("pageCut");
   // One minute of each tells the camera from the screen. Only the camera is looked at further.
   expect([read.filter(m => m === "scr").length, read.filter(m => m === "cam").length]).toEqual([1, 6]);
+});
+
+it("says when a shot was saved in a video of another shape, in the list and in what a save reports", async () => {
+  const tall = { width: 1080, height: 1920 }, upright = { ...project, settings: { ...tall, fps: 30 } } as unknown as Project;
+  const report = shotReport(await shots().lay(video(), upright, { shot: "Page beside me", from: 40, to: 50 }));
+  expect(report.otherShape).toMatch(/^saved in a 16:9 video, and this one is 9:16\. Camera: .+% across, .+% down, where the shot has it at 66\.7–100% across, 0–100% down\. Screen: /);
+  expect(shotReport(await lay({ shot: "Page beside me" }))).not.toHaveProperty("otherShape");
+  const guide = { shots: [beside] } as unknown as Parameters<typeof savedShotsSection>[0];
+  expect(savedShotsSection(guide, tall).join("\n")).toContain("Saved in a 16:9 video, and this one is 9:16, so it won't sit the same here");
+  expect(savedShotsSection(guide, canvas)).toEqual(savedShotsSection(guide));
 });
 
 it("keeps the part asked for clear of the camera in the corner", async () => {
@@ -199,6 +209,42 @@ it("says what a shot took the place of, how much faster its moves play, and whic
   const first = await laid({ pictures: ["img"] }), again = shotReport(await laid({ pictures: ["img"], to: 40.5, moveIn: true }, first.timeline));
   expect(again).toMatchObject({ replaced: [expect.any(String)], faster: "its moves play 2 times as fast, to fit this stretch" });
   expect(again).not.toHaveProperty("empty");
+});
+
+it("begins a shot's part again, once, when the engine no longer has the drawing begun for its card", async () => {
+  const card = shot("Me beside a card", [
+    { plays: "camera", name: "Camera", source: { width: 3840, height: 2160 }, transform: Transform.parse({ x: -0.18 }) },
+    { plays: "picture", name: "Shade", fixed: true, graphicId: "gfx_shade", transform: Transform.parse({}) },
+    { plays: "picture", name: "Card", transform: Transform.parse({}) },
+  ]);
+  const image = (id: string) => ({ id, name: `${id}.png`, kind: "image", width: 1920, height: 1080 });
+  const withImages = { ...project, media: [...project.media, image("img"), image("shade")] } as unknown as Project;
+  // The engine lets a finished drawing's job go after a quarter of an hour, and finds the drawing when it is asked for again.
+  const run = (forgets: (job: string) => boolean) => {
+    const asked: string[] = [];
+    const client = {
+      activeStyleGuides: async () => ({ styleGuides: [{ id: "sg", name: "house", graphics: [{ id: "gfx_shade", name: "Shade" }], shots: [card] }] }),
+      get: async () => ({ done: false, error: "No detector" }),
+      startGraphicRender: async () => (asked.push("begin"), { status: "queued", jobId: `job${asked.filter(a => a === "begin").length}`, queuePosition: 1, elapsedSeconds: 0 }),
+      waitGraphicRender: async (_project: string, job: string) => {
+        asked.push(job);
+        if (forgets(job)) throw new ScarletApiError(404, "not_found", "graphic render job not found");
+        return { media: image("shade"), missingFonts: [], problems: [] };
+      },
+    } as unknown as ScarletClient;
+    return { asked, shots: createShots({ client, projectId: "prj", recordingAreas: async () => ({ done: true, areas: [], unset: [] }) }) };
+  };
+  const use = { shot: card.name, from: 40, to: 50, camera: "cam" };
+  const late = run(job => job === "job1");
+  await late.shots.card(video(), withImages, use);
+  const [one, other] = await Promise.all([1, 2].map(() => late.shots.lay(video(), withImages, { ...use, pictures: ["img"] })));
+  for (const laid of [one!, other!]) expect(laid.timeline.tracks.flatMap(t => t.clips).some(c => c.kind === "media" && c.mediaId === "shade")).toBe(true);
+  // Two saves that waited for the same drawing join the same new one.
+  expect(late.asked).toEqual(["begin", "job1", "job1", "begin", "job2", "job2"]);
+
+  const never = run(() => true);
+  await expect(never.shots.lay(video(), withImages, { ...use, pictures: ["img"] })).rejects.toThrow("graphic render job not found");
+  expect(never.asked).toEqual(["begin", "job1", "begin", "job2"]);
 });
 
 it("saves a look the editor asked to keep, and says how to try again while the presenter is still being found", async () => {

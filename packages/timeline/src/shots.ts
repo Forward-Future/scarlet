@@ -10,7 +10,7 @@
 import { z } from "zod/v3";
 import { eased } from "./easing.js";
 import { newId } from "./ids.js";
-import { makeMediaClip, makeTrack } from "./builders.js";
+import { ASPECT_PRESETS, makeMediaClip, makeTrack } from "./builders.js";
 import { applyOps, type TimelineOp } from "./ops.js";
 import type { MediaAsset } from "./mediaSchema.js";
 import { Id, RenderColor, Seconds } from "./schemaBase.js";
@@ -554,6 +554,17 @@ export interface PlacedShot {
   faster?: number;
   /** Where each of this moment's pictures lands, where the saved one did, and the sides of the video it runs past, as a taller page than the shot's does. */
   landed: Array<{ mediaId: string; box: ShotBox; saved?: ShotBox; past: Array<"left" | "top" | "right" | "bottom"> }>;
+  /** Set where the shot was saved in a video of another shape: both shapes, and where each recording shows here beside where the shot has it. */
+  reshaped?: { saved: string; here: string; recordings: Array<{ name: string; saved: ShotBox; here: ShotBox }> };
+}
+
+/** How wide a picture is for its height, by name where it has one. */
+const shapeName = ({ width, height }: Size) => Object.entries(ASPECT_PRESETS).find(([, s]) => sameShape(s, { width, height }))?.[0] ?? `${Math.round(width / height * 100) / 100}:1`;
+const sameShape = (a: Size, b: Size) => Math.abs(a.width * b.height / (a.height * b.width) - 1) < 0.01;
+
+/** The shape a shot was saved in and this video's, where they differ. A shot keeps where things sit as fractions of the video, so it doesn't look the same in another shape. */
+export function otherShape(saved: Size | undefined, here: Size): { saved: string; here: string } | undefined {
+  return saved && !sameShape(saved, here) ? { saved: shapeName(saved), here: shapeName(here) } : undefined;
 }
 
 /** How far the presenter may sit from where the shot has them before the camera is fitted: closer than this, the shot's exact numbers stand. */
@@ -609,7 +620,7 @@ export function drawnPageAt(shot: Pick<SavedShot, "layers">): number | undefined
 }
 
 /** Lay a saved shot over a stretch of a timeline: the recordings there framed and moved as it has them, its copies, fixed pictures and this moment's pictures added on tracks in its order. */
-export function placeShot(timeline: Timeline, media: readonly MediaAsset[], shot: Pick<SavedShot, "id" | "name" | "layers">, opts: PlaceShotOptions): PlacedShot {
+export function placeShot(timeline: Timeline, media: readonly MediaAsset[], shot: Pick<SavedShot, "id" | "name" | "layers"> & Partial<Pick<SavedShot, "canvas">>, opts: PlaceShotOptions): PlacedShot {
   const { canvas } = opts;
   const fps = canvas.fps && canvas.fps > 0 ? canvas.fps : 30, frame = 1 / fps;
   const assets = new Map(media.map(m => [m.id, m]));
@@ -1079,7 +1090,14 @@ export function placeShot(timeline: Timeline, media: readonly MediaAsset[], shot
 
   const alsoOver = layersOf(made).filter(l => l.track > lowest() && !own.has(l.clip.id) && during(l.clip, from, to) && !partTracks.has(made.tracks[l.track]!.id))
     .map(l => ({ clipId: l.clip.id, ...(l.clip.kind === "media" && { mediaId: l.clip.mediaId }), from: r4(Math.max(from, l.clip.timelineIn)), to: r4(Math.min(to, clipEnd(l.clip))) }));
-  return { ops, timeline: made, from: r4(from), to: r4(to), layers: [...placed].sort(([a], [b]) => a - b).map(([, layer]) => layer), cuts, replaced, ...(fitted && { fitted }), alsoOver, lengths, landed, shared, noPlace: spare.map(p => p.mediaId), noTime, empty, ...(squeezed < 0.99 && { faster: Math.round(10 / squeezed) / 10 }) };
+  const shapes = otherShape(shot.canvas, canvas), middle = (from + to) / 2;
+  const recordings = shapes ? recorded.flatMap(layer => {
+    const part = parts.get(layer.plays as "camera" | "screen");
+    const clip = part && layersOf(made).map(l => l.clip).find((c): c is MediaClip => c.kind === "media" && c.mediaId === part.mediaId && plays(c, middle) && c.shot?.id === shot.id && shot.layers[c.shot.layer] === layer);
+    const was = placeOf(poseOf(layer.transform), layer.mask, layer.source ?? shot.canvas!, shot.canvas!), now = clip && placeOf(poseAt(clip, middle - clip.timelineIn), clip.mask, size(clip.mediaId), canvas);
+    return was && now ? [{ name: layer.name ?? (layer.plays === "camera" ? "Camera" : "Screen"), saved: was, here: now }] : [];
+  }) : [];
+  return { ops, timeline: made, from: r4(from), to: r4(to), ...(shapes && { reshaped: { ...shapes, recordings } }), layers: [...placed].sort(([a], [b]) => a - b).map(([, layer]) => layer), cuts, replaced, ...(fitted && { fitted }), alsoOver, lengths, landed, shared, noPlace: spare.map(p => p.mediaId), noTime, empty, ...(squeezed < 0.99 && { faster: Math.round(10 / squeezed) / 10 }) };
 }
 
 const blank = (v: string | undefined) => !v?.trim();

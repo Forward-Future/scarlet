@@ -67,10 +67,19 @@ export type UndoStep = {
   changeId: string;
   replacedId: string;
   index: number;
+} | {
+  /** Done on the card of a reply, or of a request that stopped or failed. */
+  kind: "reply";
+  word: "Done";
+  threadId: string;
+  /** What was moved to Done. Anything newer in the conversation has a row of its own to decide. */
+  receipt: string;
 });
 
 /** A call's step, as the page that holds the pass takes it back. */
 export type CallStep = Extract<UndoStep, { kind: "call" }>;
+/** A reply's step, as the page that keeps which replies are done takes it back. */
+export type ReplyStep = Extract<UndoStep, { kind: "reply" }>;
 
 /** A step as it is recorded, before it has its place in the list. */
 type NewStep = UndoStep extends infer S ? S extends UndoStep ? Omit<S, "id"> : never : never;
@@ -276,6 +285,8 @@ export interface UndoOptions {
   getProject?(): { changes: readonly Change[]; tasks: readonly Task[]; handOffs?: readonly Task[] } | undefined;
   /** A request stopped by ⌘Z, shown stopped at once rather than once the engine's event arrives. */
   onTaskUpdated?(task: Task): void;
+  /** Puts a reply moved to Done back in Needs review. */
+  reopenReply?(step: ReplyStep): void;
   /** The page opens what this step puts back and calls `finishUndoNotice` once its card is up: until then it says Undoing…. */
   holdNotice?(step: UndoStep): boolean;
 }
@@ -348,6 +359,7 @@ export async function undoLast(projectId: string, project: { changes: readonly C
       if (!uncall) throw new Error("its pass isn’t open here.");
       await uncall(step);
     }
+    else if (step.kind === "reply") options.reopenReply?.(step);
     else if (step.kind === "callAdjust") {
       const made = project.changes.find(c => c.id === step.changeId);
       if (made?.state === "approved") throw new Error("its pass has been applied since.");

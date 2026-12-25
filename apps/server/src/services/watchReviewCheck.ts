@@ -15,6 +15,7 @@ import { cachedPictureCuts, timelineCutCandidates, warmTimelinePictureCuts } fro
 import { taskSkillContext } from "./skills.js";
 import { resolvePromptStyleGuides, savedShotStretches } from "./styleGuides.js";
 import { requestAnswers, runAttemptIds, runAttempts, runRoot } from "./runAttempts.js";
+import { noHostCanRun } from "./taskQueue.js";
 import { cancelTask, createTask } from "./tasks.js";
 import { resolveTimeline, reviewTimelines, sharedTimeline } from "./timeline.js";
 import { baseCameraIds, hasPictureReview, reviewScope, pictureOverview, visualReviewContext } from "./betweenVisuals.js";
@@ -376,6 +377,19 @@ export function requestReview(ctx: Ctx, task: Task, version: string, question: s
   return check;
 }
 
+/** Why a review waiting to start never will: the model it was made for has signed out or gone since. */
+function reviewerUnavailable(ctx: Ctx, task: Task, check: Task): string | undefined {
+  if (!noHostCanRun(ctx, check)) return;
+  const report = inspectSelectedModels({
+    hosts: hostsWithOnline(ctx),
+    main: { agent: check.agent, ...(check.model && { model: check.model }) },
+    settings: ctx.settings(),
+    computerName: computerNameForModelStatus(ctx, task.context.fromLinkedComputer),
+  });
+  const vision = [...report.explicitHelperIssues, ...report.autoHelperWarnings].find(i => i.role === "vision" && i.agent === check.agent);
+  return (vision ?? report.mainIssue)?.message;
+}
+
 export async function independentReview(ctx: Ctx, task: Task, ask: { version: string; question: string } | { reviewId: string },
   waitMs: number, signal: AbortSignal) {
   const check = "reviewId" in ask ? ctx.repos.tasks.get(ask.reviewId) : requestReview(ctx, task, ask.version, ask.question);
@@ -386,16 +400,23 @@ export async function independentReview(ctx: Ctx, task: Task, ask: { version: st
   const version = check.context.version, reviewId = check.id, deadline = Date.now() + waitMs;
   for (;;) {
     const current = ctx.repos.tasks.get(reviewId);
-    if (!current || current.state === "failed" || current.state === "cancelled")
-      return { state: "failed" as const, reviewId, version, error: current?.error || (current?.state === "cancelled" ? "The editor skipped this review. Finish up without waiting for it." : "Review stopped.") };
+    // First, however the review ended: it is the engine that stops one here, not the editor.
     const head = resolveBranchHeader(ctx, task.projectId, check.context.branch, check.context.branchId).head;
     if (head !== version) {
-      if (current.state !== "done") cancelTask(ctx, current);
+      if (current) cancelTask(ctx, current);
       return { state: "stale" as const, reviewId, version, head };
     }
+    if (!current || current.state === "failed" || current.state === "cancelled")
+      return { state: "failed" as const, reviewId, version, error: current?.error || (current?.state === "cancelled" ? "The editor skipped this review. Finish up without waiting for it." : "Review stopped.") };
     if (current.state === "done") {
       if (!current.summary?.trim()) return { state: "failed" as const, reviewId, version, error: "The reviewer returned no answer." };
       return { state: "done" as const, reviewId, version, answer: current.summary, playback: confirmedPlayback(ctx, check, version) };
+    }
+    const error = current.state === "queued" && reviewerUnavailable(ctx, task, current);
+    if (error) {
+      reviewWarning(ctx, task, "vision", error);
+      cancelTask(ctx, { ...current, error });
+      return { state: "failed" as const, reviewId, version, error };
     }
     if (signal.aborted || Date.now() >= deadline) return { state: "working" as const, reviewId, version };
     await waitFor(ctx.bus, "ws", Math.min(500, deadline - Date.now()), e => e.type === "task.updated" && e.task.id === reviewId, signal);
@@ -565,7 +586,7 @@ export function* watchReviewCheckSteps(ctx: Ctx, check: Task): Generator<void, W
     if (!reviewed.some(r => r.start < end && start < r.end)) return [];
     return [{ start: seconds(start), end: seconds(end), name: media.name.replace(/\.(mov|mp4|webm|mkv)$/i, "") }];
   })).sort((a, b) => a.start - b.start) : [];
-  const savedShots = final ? savedShotStretches(ctx, head).filter(s => reviewed.some(r => r.start < s.end && s.start < r.end))
+  const savedShots = final ? savedShotStretches(ctx, head, project.settings).filter(s => reviewed.some(r => r.start < s.end && s.start < r.end))
     .map(s => ({ ...s, start: seconds(s.start), end: seconds(s.end) })) : [];
   const offStyle = final ? askedOffStyle(ctx, task, new Set(styles.flatMap(g => [...g.graphics, ...(g.shots ?? []).flatMap(shot => shot.designs ?? [])].map(gr => gr.id)))) : [];
   return {

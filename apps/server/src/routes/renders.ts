@@ -78,16 +78,25 @@ function frameSources(ctx: Ctx, project: Project, timeline: Timeline, paths: Map
     if (!fonts || at - fonts.at > FRAME_FONT_RECHECK_MS) fonts = { at, lookup: projectCaptionFonts(ctx, project) };
     return fonts.lookup;
   };
-  return async (range: TimeRange) => {
+  const visibleIn = (range: TimeRange) => tracks.flatMap(({ track, clipsIn }) => {
+    const clips = clipsIn(range.start, range.end).filter(clip => clip.timelineIn < range.end && clipEnd(clip) > range.start);
+    return clips.length ? [{ ...track, clips }] : [];
+  });
+  /**
+   * Whether the picture is iPhone HDR footage and nothing else, so a small one taken from the finished video can be
+   * converted whole, as a still converts the footage alone. Captions, and black around it, come out the same.
+   */
+  const iphoneOnly = (range: TimeRange) => {
+    const clips = iphoneHdr.size ? visibleIn(range).flatMap(track => track.kind === "video" ? track.clips : []) : [];
+    return clips.length > 0 && clips.every(clip => clip.kind === "media" && iphoneHdr.has(clip.mediaId));
+  };
+  const read = async (range: TimeRange) => {
     const files = new Set<string>();
-    const visible = tracks.flatMap(({ track, clipsIn }) => {
-      const clips = clipsIn(range.start, range.end).filter(clip => clip.timelineIn < range.end && clipEnd(clip) > range.start);
-      for (const clip of clips) {
-        const file = clip.kind === "media" && paths.get(clip.mediaId);
-        if (file) files.add(file);
-      }
-      return clips.length ? [{ ...track, clips }] : [];
-    });
+    const visible = visibleIn(range);
+    for (const { clips } of visible) for (const clip of clips) {
+      const file = clip.kind === "media" && paths.get(clip.mediaId);
+      if (file) files.add(file);
+    }
     const frame = { ...timeline, tracks: visible };
     const luts = lutFileStamps(frame, ctx.paths.media(project.id), ctx.paths.lutRoots);
     const captions = captionInputs(ctx, project, frame, range, fontsNow());
@@ -128,6 +137,7 @@ function frameSources(ctx: Ctx, project: Project, timeline: Timeline, paths: Map
       onlyIphone,
     };
   };
+  return { read, iphoneOnly };
 }
 
 /** Raised when every still comes out different, so the window asks again for the ones it holds. 2: in the colours a JPEG is read in. */
@@ -165,7 +175,7 @@ export function renderRoutes(ctx: Ctx) {
   }
   // The strip requests several samples from the same immutable cut. Parse it once.
   let sampledTimeline: Timeline | undefined;
-  let sourcesAt: { projectInputs: string; read: ReturnType<typeof frameSources>; transitionsAt: (start: number, end: number) => TransitionMotion[] } | undefined;
+  let sourcesAt: ReturnType<typeof frameSources> & { projectInputs: string; transitionsAt: (start: number, end: number) => TransitionMotion[] } | undefined;
   let sampledDuration = 0;
   let sampledProject: { revision: string; project: Project; inputs: string; paths: Map<string, string> } | undefined;
   function frameProject(id: string) {
@@ -177,22 +187,28 @@ export function renderRoutes(ctx: Ctx) {
     const paths = new Map(project.media.map(asset => [asset.id, resolve(mediaFilePath(ctx.paths.media(id), asset))]));
     return sampledProject = { revision, project, inputs, paths };
   }
-  r.get("/projects/:id/versions/:version/frame", async c => {
-    const { project, inputs, paths } = frameProject(c.req.param("id"));
-    const version = c.req.param("version");
+  function sampleVersion({ project, inputs, paths }: ReturnType<typeof frameProject>, version: string) {
     if (sampledTimeline?.projectId !== project.id || sampledTimeline.version !== version) {
       sampledTimeline = ctx.repos.versions.get(project.id, version)?.timeline;
       sampledDuration = sampledTimeline ? timelineDuration(sampledTimeline) : 0;
       sourcesAt = undefined;
     }
     const timeline = sampledTimeline;
-    if (!timeline) throw notFound("timeline version");
+    if (!timeline) return;
     if (sourcesAt?.projectInputs !== inputs) {
       const { timeline: picture, motions } = planTransitions(timeline, new Map(project.media.map(asset => [asset.id, asset])), project.settings.fps);
       // Join overlays can be active even when their owning clip hasn't started yet.
       const transitionsAt = intervalCandidates([...motions.values()].flat(), m => m.start, m => m.end);
-      sourcesAt = { projectInputs: inputs, read: frameSources(ctx, project, picture, paths), transitionsAt };
+      sourcesAt = { projectInputs: inputs, ...frameSources(ctx, project, picture, paths), transitionsAt };
     }
+    return { timeline, ...sourcesAt };
+  }
+  r.get("/projects/:id/versions/:version/frame", async c => {
+    const sampled = frameProject(c.req.param("id")), { project, inputs } = sampled;
+    const version = c.req.param("version");
+    const cut = sampleVersion(sampled, version);
+    if (!cut) throw notFound("timeline version");
+    const { timeline, read, transitionsAt } = cut;
     const frame = numberParam(c.req.query("frame"), "frame");
     const { fps, width, height } = project.settings;
     if (!Number.isSafeInteger(frame) || frame < 0 || frame >= Math.ceil(sampledDuration * fps - 1e-6))
@@ -200,7 +216,6 @@ export function renderRoutes(ctx: Ctx) {
     const range = { start: frame / fps, end: (frame + 1) / fps };
     const monitor = c.req.query("view") === "monitor";
     const size = monitor ? 960 : c.req.query("w") === "640" ? 640 : 160;
-    const { read, transitionsAt } = sourcesAt;
     const moves = transitionsAt(range.start, range.end).filter(m => m.start < range.end && m.end > range.start);
     const transitions = moves.length > 0;
     const { layers, dependencies, source, hasIphone, onlyIphone } = await read(range);
@@ -601,9 +616,12 @@ export function renderRoutes(ctx: Ctx) {
     const layout = c.req.query("layout") === "source-aspect" ? "source-aspect" : "16:9";
     const file = await fileInDirectoryAsync(ctx.paths.renders(render.projectId), render.path);
     if (!file) throw notFound("version preview");
-    const key = JSON.stringify(["filmstrip", render.projectId, render.version, render.id, samples, layout]);
+    // The strip takes the place of single stills, so iPhone HDR footage has to be as bright on both.
+    const cut = render.hdrPreview ? undefined : sampleVersion(frameProject(render.projectId), render.version);
+    const iphone = new Set(samples.filter(frame => cut?.iphoneOnly({ start: frame / fps, end: (frame + 1) / fps })));
+    const key = JSON.stringify(["filmstrip", render.projectId, render.version, render.id, samples, layout, ...(iphone.size ? ["iphone-srgb", [...iphone]] : [])]);
     return requestFrame(c.req.raw, render.projectId, key, "timeline", "private, max-age=31536000, immutable",
-      signal => extractFilmstrip(file, samples, fps, signal, layout));
+      signal => extractFilmstrip(file, samples, fps, signal, layout, iphone));
   });
 
   r.get("/renders/:renderId/file", async (c) => {

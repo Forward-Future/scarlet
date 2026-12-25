@@ -102,7 +102,7 @@ export interface WatchReviewCheckContext {
     /** The graphics that play in `scope`, in timeline seconds, with the style graphic each was made from, if one. */
     graphics: Array<{ start: number; end: number; name: string; fromStyle?: string; readabilityWarningCount?: number }>;
     /** The stretches of `scope` laid from the editor's saved shots and still framed as they were saved. */
-    savedShots?: Array<{ start: number; end: number; name: string; when?: string }>;
+    savedShots?: Array<{ start: number; end: number; name: string; when?: string; otherShape?: string }>;
     /** Video B-roll / overlay inserts playing in `scope`, in timeline seconds, so their exact entry and exit edges are checked for flash frames. */
     broll?: Array<{ start: number; end: number; name: string }>;
     pictureReview?: true;
@@ -157,7 +157,7 @@ export interface LayoutCheckContext extends LayoutEvidence {
   styles: Array<{ name: string; applies?: string; instructions: string }>;
   /** Notes the editor left on raw files, each at a second of its recording. */
   editorNotes?: Array<{ recording: string; time: number; text: string }>;
-  savedShots?: Array<{ start: number; end: number; name: string; when?: string }>;
+  savedShots?: Array<{ start: number; end: number; name: string; when?: string; otherShape?: string }>;
 }
 
 export interface LearningCheckContext {
@@ -365,7 +365,7 @@ function styleGuideSection(guide: NonNullable<PromptContext["styleGuide"]>): str
 }
 
 /** Library styles named by the editor, named by an active skill, or applied by default. */
-function libraryStyleGuidesSection(guides: NonNullable<PromptContext["libraryStyleGuides"]>, fallback: PromptContext["defaultStyleGuide"]): string {
+function libraryStyleGuidesSection(guides: NonNullable<PromptContext["libraryStyleGuides"]>, fallback: PromptContext["defaultStyleGuide"], video?: { width: number; height: number }): string {
   const bySkill = guides.some(g => g.reason === "skill");
   const blocks = guides.map(g => {
     const why = g.reason === "mentioned"
@@ -442,7 +442,7 @@ function libraryStyleGuidesSection(guides: NonNullable<PromptContext["librarySty
         }),
       );
     }
-    lines.push(...savedShotsSection(g));
+    lines.push(...savedShotsSection(g, video));
     if (g.sounds?.length) {
       lines.push(
         "",
@@ -1165,7 +1165,7 @@ export function buildPromptParts(ctx: PromptContext): PromptParts {
   if (ctx.promptSuggestions && !ctx.handOff) systemParts.push(
     `Only when a natural next request is clear from the conversation, append a separate final line after your usual closing reply. Start it with \`${PROMPT_SUGGESTION_PREFIX} \` followed by one self-contained request about the video in the editor’s language and voice. Use plain text, at most ${PROMPT_SUGGESTION_MAX} characters. Omit it when unsure. This is an unsent draft. Never act on it or treat it as approval.`,
   );
-  if (ctx.libraryStyleGuides?.length) systemParts.push(libraryStyleGuidesSection(ctx.libraryStyleGuides, ctx.defaultStyleGuide));
+  if (ctx.libraryStyleGuides?.length) systemParts.push(libraryStyleGuidesSection(ctx.libraryStyleGuides, ctx.defaultStyleGuide, typeof ctx.project === "string" ? undefined : ctx.project.project.settings));
 
   // Skills (typically 10k-30k tokens; placing them in the static prefix lets follow-ups and revisions reuse them cached).
   if (ctx.skills.length) {

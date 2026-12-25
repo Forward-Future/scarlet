@@ -39,7 +39,7 @@ export async function layoutCheckContext(ctx: Ctx, check: Task): Promise<LayoutC
   const { words, screens } = heardOn(ctx, project, head);
   const texts = await screensRead(ctx, screens.sources, 4000);
   const root = ctx.repos.tasks.get(runRoot(request)) ?? request, { skills, styleSkills } = taskSkillContext(ctx, request);
-  const savedShots = savedShotStretches(ctx, head), round = (n: number) => Math.round(n * 100) / 100;
+  const savedShots = savedShotStretches(ctx, head, project.settings), round = (n: number) => Math.round(n * 100) / 100;
   const notes = ctx.repos.notes.select("project_id = ? AND state = 'open' AND json_extract(json, '$.mediaId') IS NOT NULL", [project.id]);
   return {
     asked: root.context.asked ?? requestText(root),

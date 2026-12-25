@@ -32,6 +32,7 @@ export class SharedModels {
   private lastOffer = 0;
   private lastRescan = 0;
   private lastPeers = new Set<string>();
+  private lastJoined = 0;
   private alarm = new AbortController();
 
   get wakeSignal(): AbortSignal { return this.alarm.signal; }
@@ -58,6 +59,11 @@ export class SharedModels {
 
   hosts() {
     return [...this.sources.values()].filter(s => s.host.online && this.links.sameAccount(s.peer)).map(s => s.host);
+  }
+
+  /** A linked computer is being reached again, or just was and may not have said yet which models it has. */
+  get settling() {
+    return Date.now() - this.lastJoined < 10_000 || this.links.peers().some(p => p.status === "reconnecting" && this.links.sameAccount(p.id));
   }
 
   private update(peer: string, host: AgentHost) {
@@ -133,6 +139,7 @@ export class SharedModels {
       for (const peer of this.waiting) if (!online.has(peer)) this.waiting.delete(peer);
       const joined = [...online].filter(peer => !this.lastPeers.has(peer));
       this.lastPeers = online;
+      if (joined.length) this.lastJoined = now;
       // When the project computer restarts, the other end may still see an uninterrupted connection.
       // Request a new offer immediately rather than waiting for its next heartbeat.
       for (const peer of joined) void this.send(peer, "/models/refresh", {}).catch(() => {});

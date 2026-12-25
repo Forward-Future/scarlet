@@ -14,7 +14,7 @@ import { clip, humanDuration, logId } from "../logText.js";
 import { FfmpegError, run } from "../render/ffmpeg.js";
 import { assertDiskSpace, freeDiskBytes, isOutOfDiskError, minFreeBytes, outOfDiskError } from "./diskSpace.js";
 import { fetchPublic, publicWebAddress } from "./publicWeb.js";
-import { DOWNLOADERS, VideoDownloader } from "./videoDownloader.js";
+import { DOWNLOADERS, DownloaderTimeout, VideoDownloader } from "./videoDownloader.js";
 import { fetchPreviewThumbnail, sanitizeSearchQuery } from "./webImage.js";
 
 /** The longest part one call saves: a call is one shot of B-roll, and the whole part is held in memory on its way to the task folder. */
@@ -26,6 +26,12 @@ const KEEP_MS = 30 * 60_000;
 /** Per-socket inactivity timeout passed to yt-dlp (seconds) and ffmpeg input streams (microseconds). */
 const SOCKET_TIMEOUT_SECONDS = 15;
 const FFMPEG_INPUT_ARGS = "ffmpeg_i:-rw_timeout 20000000 -reconnect 1 -reconnect_streamed 1 -reconnect_delay_max 5";
+
+/**
+ * How long yt-dlp may take over a page, its captions or a search. The slowest that worked took 80 s (2026-12-21). One
+ * that hung held its caller until that gave up, five minutes later (2026-12-24).
+ */
+const READ_TIMEOUT_MS = 120_000;
 
 /** Bound one clip download so a stalled stream fails promptly instead of hanging until the caller disconnects. */
 export function partTimeoutMs(seconds: number): number {
@@ -124,6 +130,8 @@ export interface WebVideoAbout {
 interface CaptionLine { start: number; text: string }
 interface Captions { language: string; automatic: boolean; lines: CaptionLine[] }
 interface Reading { folder: string; info: string; about: WebVideoAbout; raw: Record<string, unknown>; at: number;
+  /** This reading as `readings` keeps it, to forget it by. */
+  kept?: Promise<Reading>;
   /** The captions being read or read, and the signal of the caller whose read it is. */
   captions?: { read: Promise<Captions | undefined>; signal: AbortSignal } }
 
@@ -161,8 +169,9 @@ const PYINSTALLER_EXTRACT_ERROR = /\[PYI-\d+:ERROR\]|Failed to extract entry/i;
 const WEB_VIDEO_READ_MIN_FREE_BYTES = 64 * 1024 * 1024;
 const WEB_VIDEO_PART_MIN_FREE_BYTES = 128 * 1024 * 1024;
 
-/** Turn a yt-dlp failure into HTTP 507 when it failed from a full temp/library drive, else 502 video_failed. */
+/** Turn a yt-dlp failure into HTTP 507 when it failed from a full temp/library drive, 504 when its time was up, else 502 video_failed. */
 async function classifyYtDlpError(ctx: Ctx, error: Error, fallback: string, what: string): Promise<HttpError> {
+  if (error instanceof DownloaderTimeout) return new HttpError(504, "video_timeout", fallback);
   if (isOutOfDiskError(error)) return outOfDiskError(what);
   const raw = error instanceof FfmpegError ? `${error.stderr}\n${error.message}` : error.message;
   if (PYINSTALLER_EXTRACT_ERROR.test(raw)) {
@@ -178,7 +187,7 @@ async function ytDlp(
   args: string[],
   signal: AbortSignal,
   around?: Awaited<ReturnType<typeof surroundings>>,
-  opts: { playlist?: boolean } = {},
+  opts: { playlist?: boolean; limitMs?: number } = {},
 ): Promise<Buffer> {
   const { ffmpegDir, env } = around ?? await surroundings(ctx);
   const proxy = await startPublicWebProxy();
@@ -207,7 +216,7 @@ async function ytDlp(
         ...(ffmpegDir ? ["--ffmpeg-location", ffmpegDir] : []),
         ...args,
       ],
-      { signal, env: proxiedEnv },
+      { signal, env: proxiedEnv, limitMs: opts.limitMs },
     );
   } finally {
     await proxy.close();
@@ -270,14 +279,19 @@ function read(ctx: Ctx, url: string, signal: AbortSignal): Promise<Reading> {
   const known = readings.get(url);
   if (known) {
     return known.then(r => Date.now() - r.at < KEEP_MS ? r : (forget(url, known), read(ctx, url, signal)),
-      () => { if (readings.get(url) === known) readings.delete(url); return read(ctx, url, signal); });
+      (error: unknown) => {
+        // A caller who waited for a page that never came has waited long enough.
+        if (error instanceof HttpError && error.code === "video_timeout") throw error;
+        if (readings.get(url) === known) readings.delete(url);
+        return read(ctx, url, signal);
+      });
   }
-  const reading = (async () => {
+  const reading = (async (): Promise<Reading> => {
     const began = performance.now();
     await assertDiskSpace(tmpdir(), WEB_VIDEO_READ_MIN_FREE_BYTES, "read this web video", ctx.options.env);
     const folder = await mkdtemp(join(tmpdir(), "scarlet-web-video-"));
     try {
-      const out = await ytDlp(ctx, ["-J", "--", url], signal).catch(async (error: Error) => {
+      const out = await ytDlp(ctx, ["-J", "--", url], signal, undefined, { limitMs: READ_TIMEOUT_MS }).catch(async (error: Error) => {
         if (signal.aborted) throw error;
         ctx.log(`[web-video] couldn't read a video's page after ${took(began)}: ${reasonForLog(error)}`);
         throw await classifyYtDlpError(ctx, error, `Couldn't read that video: ${said(error)}`, "read this web video");
@@ -298,7 +312,7 @@ function read(ctx: Ctx, url: string, signal: AbortSignal): Promise<Reading> {
     }
   })();
   readings.set(url, reading);
-  reading.catch(() => { if (readings.get(url) === reading) readings.delete(url); });
+  reading.then(r => { r.kept = reading; }, () => { if (readings.get(url) === reading) readings.delete(url); });
   // Old readings go as new ones come: each holds only a page's worth of text.
   for (const [key, old] of [...readings].slice(0, -16)) forget(key, old);
   return reading;
@@ -360,7 +374,7 @@ async function readCaptions(ctx: Ctx, reading: Reading, signal: AbortSignal): Pr
   if (!track || !CAPTION_LANG_RE.test(track.language)) { ctx.log("[web-video] the video has no captions to read"); return; }
   const began = performance.now();
   await ytDlp(ctx, ["--load-info-json", reading.info, "--skip-download", track.automatic ? "--write-auto-subs" : "--write-subs",
-    "--sub-langs", track.language, "--sub-format", "json3/vtt/best", "-o", join(reading.folder, "captions")], signal).catch(async (error: Error) => {
+    "--sub-langs", track.language, "--sub-format", "json3/vtt/best", "-o", join(reading.folder, "captions")], signal, undefined, { limitMs: READ_TIMEOUT_MS }).catch(async (error: Error) => {
     if (signal.aborted) throw error;
     ctx.log(`[web-video] couldn't read captions after ${took(began)}: ${reasonForLog(error)}`);
     throw await classifyYtDlpError(ctx, error, `Couldn't read that video's captions: ${said(error)}`, "read that video's captions");
@@ -439,9 +453,10 @@ export async function saveWebVideoPart(
   const timeoutMs = opts.timeoutMs ?? partTimeoutMs(to - range.from);
   const deadline = AbortSignal.timeout(timeoutMs);
   const attemptSignal = AbortSignal.any([signal, deadline]);
+  // Only the reading this part used: another part that failed on it may be downloading from a newer one by now.
+  const forgetReading = () => { if (reading.kept) forget(url, reading.kept); };
   const timedOutError = () => {
-    const known = readings.get(url);
-    if (known) forget(url, known);
+    forgetReading();
     ctx.log(`[web-video] timed out downloading a ${Math.round(to - range.from)} s part for ${logId(projectId)} after ${took(began)}`);
     return new HttpError(504, "video_timeout", `Downloading that part timed out after ${Math.max(1, Math.round(timeoutMs / 1000))} s. Try a shorter stretch, a lower resolution, or a different video.`);
   };
@@ -463,8 +478,7 @@ export async function saveWebVideoPart(
         const err = error instanceof Error ? error : new Error(String(error));
         const rawText = err instanceof FfmpegError ? `${err.stderr}\n${err.message}` : err.message;
         // Signed stream URLs from cached or transient edge readings can return 403/exit code 8; refresh once.
-        const known = readings.get(url);
-        if (known) forget(url, known);
+        forgetReading();
         if (attempt === 0 && !isOutOfDiskError(err) && (wasCached || RETRYABLE_PART_ERROR.test(rawText))) {
           ctx.log(`[web-video] retrying ${Math.round(to - range.from)} s part for ${logId(projectId)} with a fresh reading after ${took(began)}: ${reasonForLog(err)}`);
           await letGo(folder);
@@ -488,8 +502,7 @@ export async function saveWebVideoPart(
       probed = JSON.parse((await run(resolveFfprobe(), ["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height:format=duration",
         "-of", "json", file], { signal: attemptSignal })).toString("utf8")) as { streams?: Array<{ width?: number; height?: number }>; format?: { duration?: string } };
       if (!probed.streams?.[0]?.width || !probed.streams[0].height) {
-        const known = readings.get(url);
-        if (known) forget(url, known);
+        forgetReading();
         if (attempt === 0 && wasCached && !deadline.aborted) {
           ctx.log(`[web-video] retrying ${Math.round(to - range.from)} s part for ${logId(projectId)}: cached reading produced no video track`);
           await letGo(folder);
@@ -589,7 +602,7 @@ export async function searchWebVideos(
     ["--flat-playlist", "-J", "--", `ytsearch${fetchCount}:${query}`],
     signal,
     undefined,
-    { playlist: true },
+    { playlist: true, limitMs: READ_TIMEOUT_MS },
   ).catch(async (error: Error) => {
     if (signal.aborted) throw error;
     ctx.log(`[web-video] search failed after ${took(began)}: ${reasonForLog(error)}`);

@@ -39,7 +39,7 @@ import {
   type UpdateStyleGuideRequest,
   type User,
 } from "@scarlet/shared";
-import { clipEnd, mergeRanges, newId, type Author, type CaptionStyle, type MediaAsset, type MediaKind, type Timeline, type TimeRange } from "@scarlet/timeline";
+import { clipEnd, mergeRanges, newId, otherShape, type Author, type CaptionStyle, type MediaAsset, type MediaKind, type Timeline, type TimeRange } from "@scarlet/timeline";
 import type { Ctx } from "../context.js";
 import { now } from "../db.js";
 import { badRequest, conflict, HttpError, notFound } from "../errors.js";
@@ -70,8 +70,8 @@ const PREVIEW_OUTPUT_WIDTH = 1280;
 
 const chrome = (ctx: Ctx) => findChrome(undefined, ctx.options.env ?? process.env);
 
-/** The stretches of a version laid from the editor's saved shots and still framed as they were saved: the shot's name, and the kind of moment they keep it for. */
-export function savedShotStretches(ctx: Ctx, timeline: Timeline): Array<{ start: number; end: number; name: string; when?: string }> {
+/** The stretches of a version laid from the editor's saved shots and still framed as they were saved: the shot's name, the kind of moment they keep it for, and whether they saw it in a video of another shape than this one. */
+export function savedShotStretches(ctx: Ctx, timeline: Timeline, video?: { width: number; height: number }): Array<{ start: number; end: number; name: string; when?: string; otherShape?: string }> {
   const laid = timeline.tracks.flatMap(t => t.kind === "video" && !t.hidden ? t.clips.filter(c => c.enabled !== false && c.shot) : []);
   if (!laid.length) return [];
   // One the editor has since taken out of their styles isn't their choice any more.
@@ -79,7 +79,9 @@ export function savedShotStretches(ctx: Ctx, timeline: Timeline): Array<{ start:
     // Where the speaker still is as the shot has them. A shot without them is its page, which can be one drawn for the moment.
     const own = (plays: "camera" | "screen") => shot.layers.findIndex(l => l.plays === plays && !l.copy), layer = own("camera") < 0 ? own("screen") : own("camera");
     const ranges: TimeRange[] = laid.filter(c => c.shot!.id === shot.id && c.shot!.layer === layer).map(c => ({ start: c.timelineIn, end: clipEnd(c) }));
-    return mergeRanges(ranges, 0.05).map(({ start, end }) => ({ start, end, name: shot.name, ...(shot.when && { when: shot.when }) }));
+    const shapes = video && otherShape(shot.canvas, video);
+    return mergeRanges(ranges, 0.05).map(({ start, end }) => ({ start, end, name: shot.name, ...(shot.when && { when: shot.when }),
+      ...(shapes && { otherShape: `Saved in a ${shapes.saved} video, and this one is ${shapes.here}, so things don't sit where the editor finished them.` }) }));
   }).sort((a, b) => a.start - b.start || a.end - b.end);
 }
 

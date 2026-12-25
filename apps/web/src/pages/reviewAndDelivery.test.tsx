@@ -747,6 +747,8 @@ it("batches nearby thumbnails from the matching preview and falls back to the ne
   expect(sheet.searchParams.get("version")).toBe("cut-1");
   expect(sheet.searchParams.get("frames")).toBe("60,180");
   expect(sheet.searchParams.get("layout")).toBe("source-aspect");
+  // The window keeps a sheet for good: one drawn before iPhone HDR footage matched its stills has another address.
+  expect(sheet.searchParams.get("rev")).toBe("2");
   await show(strip(8, "cut-1", preview, 9 / 16));
   expect(images()).toHaveLength(6);
   expect(new Set(images().map(img => new URL(img.src).searchParams.get("frames")))).toEqual(new Set(["20,60,100,140,180,220"]));
@@ -1066,6 +1068,79 @@ it("plays a short cut file on its version clock and hands an out-of-window seek 
   expect(session.seek).toHaveBeenLastCalledWith(7);
   expect(usePlayerStore.getState().time).toBe(8);
   expect(play.mock.contexts.filter(el => el !== video)).toHaveLength(0);
+});
+
+/** A Before and After whose whole files are linked to, as a review prepares them. `answer`: what the engine says of a file that won't load. */
+async function pairOfFiles(answer: () => Promise<Response>) {
+  const timeline = data.timeline!;
+  const clock = joinClock([{ start: 4, end: 5 }], timelineDuration(timeline));
+  const session = { seek: vi.fn(), finishSeek: vi.fn(), dispose: vi.fn(), sourceTime: () => 0, bufferThrough: vi.fn(async () => {}) };
+  const open = vi.spyOn(cutStream, "openCutStream").mockReturnValue(session);
+  const asked: string[] = [];
+  vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+    if (init?.method !== "HEAD") return new Response("still");
+    asked.push(String(input));
+    return answer();
+  });
+  vi.spyOn(HTMLMediaElement.prototype, "load").mockImplementation(() => {});
+  const play = vi.spyOn(HTMLMediaElement.prototype, "play").mockResolvedValue();
+  const before = { ...timeline, version: "original" }, after = { ...timeline, version: "applied" };
+  const draw = (side: "before" | "after") => show(<MemoryRouter><CutPreview
+    simple={{ marks: [], cutPlayback: { key: "cut", start: 2, side, beforeFile: "/before.mp4", afterFile: "/after.mp4" } }}
+    workingCache={{ cache: { state: "ready", url: "/working.mp4" }, startCache: () => {} }} draftVersion={side === "before" ? "original" : undefined} draft={side === "before" ? before : undefined}
+    joined={side === "after" ? { version: "applied", timeline: after, clock } : undefined}
+    active hasCut spot={0} autoPlaySource={false} onRetryDraft={() => {}} onMedia={() => {}} /></MemoryRouter>);
+  const fails = async (el: HTMLVideoElement, times = 3) => { for (let i = 0; i < times; i++) await act(async () => { el.dispatchEvent(new Event("error")); }); };
+  return { draw, fails, open, session, asked, play };
+}
+
+it.each([["before", 6, 6], ["after", 6, 5]] as const)("plays the sections of a version whose whole file was cleared since it was linked to, from where it was (%s)", async (side, at, media) => {
+  const { draw, fails, open, session, asked, play } = await pairOfFiles(async () => new Response(null, { status: 404 }));
+  await draw(side);
+  const file = player.element()!;
+  expect(file.getAttribute("src")).toBe(`/${side}.mp4`);
+  await act(async () => { player.seek(at); player.play(); });
+  await fails(file);
+  expect(buttonByText("Retry")).toBeUndefined();
+  expect(player.element()).not.toBe(file);
+  expect(asked).toEqual([`/${side}.mp4`]);
+  expect(open).toHaveBeenCalledOnce();
+  expect(session.seek).toHaveBeenLastCalledWith(media);
+  expect(usePlayerStore.getState().time).toBe(at);
+  expect(play.mock.contexts.filter(el => el === player.element())).toHaveLength(1);
+  // Looking at the other side and back doesn't try the file again.
+  const stream = player.element();
+  await draw(side === "before" ? "after" : "before");
+  await draw(side);
+  expect(player.element()).toBe(stream);
+  expect(container.querySelector(`video[src="/${side}.mp4"]`)).toBeNull();
+});
+
+it("has the sections of a cleared file ready before its side is chosen, without moving the playhead", async () => {
+  const { draw, fails } = await pairOfFiles(async () => new Response(null, { status: 404 }));
+  await draw("after");
+  await act(() => player.seek(7));
+  const shown = player.element(), parked = container.querySelector<HTMLVideoElement>('video[src="/before.mp4"]')!;
+  await fails(parked);
+  expect(container.querySelector('video[src="/before.mp4"]')).toBeNull();
+  expect([player.element(), usePlayerStore.getState().time]).toEqual([shown, 7]);
+  await draw("before");
+  expect(player.element()!.hasAttribute("src")).toBe(false);
+});
+
+it.each([
+  ["the file is there", async () => new Response(null, { status: 200 })],
+  ["the engine can't be reached", async () => { throw new TypeError("Failed to fetch"); }],
+])("still offers Retry for a file of a comparison that won't load when %s", async (_why, answer) => {
+  const { draw, fails, open } = await pairOfFiles(answer);
+  await draw("before");
+  const file = player.element()!;
+  await fails(file, 2);
+  expect(buttonByText("Retry")).toBeUndefined();
+  await fails(file, 1);
+  expect(buttonByText("Retry")).toBeDefined();
+  expect(player.element()).toBe(file);
+  expect(open).not.toHaveBeenCalled();
 });
 
 it("keeps the lanes through the gap between a new working version and its timeline, then holds their stills", async () => {

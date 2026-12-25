@@ -1,6 +1,7 @@
 //! The host the app runs: started for the engine it connects to, and swapped when the engine or its token changes.
 
 use std::collections::{HashMap, HashSet};
+use std::future::Future;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
@@ -293,7 +294,7 @@ impl HostManager {
         let version_of = |status: &HostStatus| status.agents.iter().find(|a| a.id == agent).and_then(|a| a.version.clone());
         let before = version_of(&self.status().await);
         super::update::update(agent, &self.paths.home, self.is_running(agent)).await?;
-        let after = version_of(&self.refresh_agents().await);
+        let after = version_after(agent, before.as_deref(), || async { version_of(&self.refresh_agents().await) }).await?;
         if after == before {
             let _ = super::update::latest_version(agent).await;
             super::update::note_unchanged(agent, after.as_deref());
@@ -358,6 +359,20 @@ impl HostManager {
     }
 }
 
+/// The version `agent`'s CLI answers with once its update ran. One that answered before and doesn't now is missing or
+/// won't start, which isn't "already up to date". The first start of a new copy can be slow, so it's asked twice.
+async fn version_after<F: Future<Output = Option<String>>>(agent: &str, before: Option<&str>, read: impl Fn() -> F) -> Result<Option<String>, String> {
+    let after = read().await;
+    if after.is_some() || before.is_none() {
+        return Ok(after);
+    }
+    if let Some(after) = read().await {
+        return Ok(Some(after));
+    }
+    log::warn!("{agent}: no version could be read after its update; it was {}", before.unwrap_or("?"));
+    Err(format!("The update finished, but {} didn't start.", providers::label(agent)))
+}
+
 /// Whether a run for `run_agent` has `cli`'s program running: its own, and Claude Code for a run with Ollama, LM Studio
 /// or OpenRouter, which go through it.
 pub(super) fn runs_on(run_agent: &str, cli: &str) -> bool {
@@ -372,4 +387,29 @@ pub(super) const DEFAULT_STALL_MINUTES: u64 = 10;
 pub(super) fn run_limits(cfg: &AppConfig) -> (Option<Duration>, Option<Duration>) {
     let minutes = |m: u64| (m > 0).then(|| Duration::from_secs(m.saturating_mul(60)));
     (cfg.timeout_minutes.and_then(minutes), minutes(cfg.stall_minutes.unwrap_or(DEFAULT_STALL_MINUTES)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn an_update_that_leaves_a_cli_unable_to_start_failed() {
+        // What each look at the CLI finds, and the answer with how many looks it took.
+        async fn after(before: Option<&str>, found: &[Option<&str>]) -> (Result<Option<String>, String>, usize) {
+            let looks = AtomicUsize::new(0);
+            let said = version_after("codex", before, || {
+                let version = found[looks.fetch_add(1, Ordering::SeqCst)].map(str::to_string);
+                async move { version }
+            }).await;
+            (said, looks.into_inner())
+        }
+        let found = |version: &str| Ok(Some(version.to_string()));
+        assert_eq!(after(Some("0.171.0"), &[None, None]).await, (Err("The update finished, but Codex didn't start.".into()), 2));
+        // A slow first start is looked at again, and a version read at once isn't.
+        assert_eq!(after(Some("0.171.0"), &[None, Some("0.174.0")]).await, (found("0.174.0"), 2));
+        assert_eq!(after(Some("0.171.0"), &[Some("0.171.0")]).await, (found("0.171.0"), 1));
+        // One that never said its version has lost nothing.
+        assert_eq!(after(None, &[None]).await, (Ok(None), 1));
+    }
 }

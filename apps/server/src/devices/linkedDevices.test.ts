@@ -36,7 +36,7 @@ import { outOfDiskError } from "../services/diskSpace.js";
 import * as driveAuth from "../services/googleDriveAuth.js";
 import * as graphicArchive from "../services/graphicArchive.js";
 import { mendSummaries } from "../services/skills.js";
-import { claimTask } from "../services/taskQueue.js";
+import { claimTask, noHostCanRun } from "../services/taskQueue.js";
 import { createTask } from "../services/tasks.js";
 import { storeVersion } from "../services/timeline.js";
 import { purgeTrash } from "../services/trash.js";
@@ -7099,6 +7099,14 @@ it("keeps server management private even after allowing another owner to edit pr
   expect((await fromOther("/app-update/check", {})).status).toBe(403);
   expect((await fromOther("/api/devices/install-server", { host: "server" })).status).toBe(403);
   local.ctx.options.managedServer = false;
+  // An ordinary computer's updates and restarts are for its own account too, whoever may edit its projects.
+  local.links.updates.report({ version: "1.0.0", release: true, ready: "1.2.3" });
+  expect((await fromOther("/app-update/restart", { ready: "1.2.3" })).status).toBe(403);
+  expect((await fromOther("/app-update/check", {})).status).toBe(403);
+  expect((await fromOther("/app-update")).status).toBe(403);
+  expect(local.links.updates.report({ version: "1.0.0", release: true, ready: "1.2.3" })).toEqual({ restart: null });
+  expect(await local.links.updates.others()).toEqual([]);
+  expect((await fromOther("/api/projects")).status).toBe(200);
   expect((await other.links.request(local.links.id, "/provider-updates")).status).toBe(403);
   expect((await fromOther("/provider-updates/start", { provider: "claude", requestId: crypto.randomUUID() })).status).toBe(403);
   expect((await fromOther("/api/devices/provider-updates/start", { provider: "claude" })).status).toBe(403);
@@ -7171,7 +7179,7 @@ it("updates providers on a managed Scarlet Server over the same account and refr
 
 const sharedAgent = { id: "gemini" as const, installed: true, loggedIn: true, models: ["sample-model"] };
 async function sharedPair() {
-  const { studio, laptop } = await paired();
+  const { studio, laptop, account } = await paired();
   const { host } = await laptop.client.registerHost({ name: "Laptop", platform: "test", agents: [sharedAgent] });
   const claim = () => laptop.client.request<{ task: { id: string; startedAt: string; modelRun: string } | null }>(
     "POST", "/hosts/" + host.id + "/claim", { linkedModels: true, agents: ["gemini"], checkAgents: [] });
@@ -7180,7 +7188,7 @@ async function sharedPair() {
   const chatModel = { agent: sharedAgent.id, model: "sample-model" };
   const { project } = await studio.client.createProject({ name: "Interview", chatModel });
   const ask = () => studio.client.createTask(project.id, { kind: "edit", ...chatModel, instruction: "Describe the video", context: {} });
-  return { studio, laptop, project, chatModel, ask, claim, host };
+  return { studio, laptop, account, project, chatModel, ask, claim, host };
 }
 
 it("runs a shared model on the signed-in computer with prompt, tools, heartbeat and completion at the project", async () => {
@@ -7296,6 +7304,37 @@ it("stops a shared model on cancellation and rejects commands from the old attem
   expect((await laptop.client.heartbeat(host.id, [sharedAgent], [task.id])).cancelled).toContain(task.id);
   await expect(worker.updateProject(project.id, { name: "Late write" })).rejects.toThrow();
   expect((await studio.client.project(project.id)).project.name).toBe("Interview");
+});
+
+it("counts a shared model as gone once its computer has signed out, not while that computer is being reached again", async () => {
+  const { studio, laptop, account, host, ask } = await sharedPair();
+  const { task } = await ask();
+  await studio.client.registerHost({ name: "Studio", platform: "test", agents: [{ id: "gemini", installed: true, loggedIn: false }] });
+  const gone = () => noHostCanRun(studio.ctx, studio.ctx.repos.tasks.get(task.id)!);
+  const offered = async () => (await studio.client.hosts()).hosts.some(h => h.agents.some(a => a.loggedIn));
+  const link = studio.links as unknown as { startedAt: number; models: { lastJoined: number } };
+  link.models.lastJoined = 0;
+  expect(gone()).toBe(false);
+  const net = [...account.computers.values()].find(c => c.options.hostname === "scarlet-mac-studio")!, status = net.status.bind(net);
+  net.status = async () => ({ state: "Starting", peers: [] });
+  link.startedAt = Date.now();
+  await studio.links.refresh();
+  await vi.waitFor(async () => expect(await offered()).toBe(false));
+  expect(gone()).toBe(false);
+  net.status = status;
+  // It is in reach a moment before it says again which models it has.
+  const answers = vi.spyOn(laptop.links.models, "receive").mockImplementation(async () => Response.json({}));
+  await studio.links.refresh();
+  await vi.waitFor(() => expect(studio.links.peers()).toMatchObject([{ status: "online" }]));
+  expect(await offered()).toBe(false);
+  expect(gone()).toBe(false);
+  answers.mockRestore();
+  await laptop.client.heartbeat(host.id, [sharedAgent], []);
+  await vi.waitFor(async () => expect(await offered()).toBe(true));
+  link.models.lastJoined = 0;
+  await laptop.client.heartbeat(host.id, [], []);
+  await vi.waitFor(async () => expect(await offered()).toBe(false));
+  expect(gone()).toBe(true);
 });
 
 it("restores a shared model when the signed-in computer comes back without changing the project", async () => {

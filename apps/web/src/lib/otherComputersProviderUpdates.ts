@@ -168,7 +168,7 @@ export async function runRemoteProviderUpdate(
         pending.delete(peerId);
         continue;
       }
-      if (computer.unavailable === "offline" || computer.unavailable === "reconnecting") {
+      if (computer.unavailable === "offline") {
         issues.push({ name: item.name, error: "Went offline before the update finished." });
         pending.delete(peerId);
         continue;
@@ -178,7 +178,8 @@ export async function runRemoteProviderUpdate(
         pending.delete(peerId);
         continue;
       }
-      if (computer.unavailable === "unreported") {
+      // Reconnecting is a check of the link still under way: one missed answer, with the update going on there.
+      if (computer.unavailable === "unreported" || computer.unavailable === "reconnecting") {
         item.misses++;
         if (item.misses >= MAX_UNREPORTED_MISSES) {
           issues.push({ name: item.name, error: "Lost connection before the update finished." });

@@ -284,6 +284,26 @@ describe("the finished edit, written down by ear", () => {
     expect(listens()).toHaveLength(1);
   });
 
+  it("doesn't count a word cut in two where a listener that takes sound in a tool's result got its next few seconds", async () => {
+    const task = pass();
+    app.ctx.repos.hosts.put({ ...host(), agents: [{ id: "openrouter", installed: true, loggedIn: true, model: "sample/model-hears", models: ["sample/model-hears"],
+      modelOptions: { "sample/model-hears": { efforts: [], speeds: [], inputModalities: ["text", "image", "audio"] } } }] });
+    await hear(task, 0);
+    const [run] = listens();
+    expect(run).toMatchObject({ agent: "openrouter", state: "queued" });
+    claimTask(app.ctx, app.ctx.repos.hosts.get("mac")!, run!.id);
+    const claimed = app.ctx.repos.tasks.get(run!.id)!, { version, from, to } = claimed.context.listenCheck!;
+    // The seams are the prompt's own: where one part it is told to play ends and the next begins.
+    const seams = [...taskPrompt(app.ctx, claimed).instruction.matchAll(/`to` ([\d.]+)/g)].map(m => +m[1]!).filter(t => t < to);
+    expect(seams[0]).toBe(8);
+    const split = words.findIndex(w => w.start <= 8 && w.end >= 8);
+    const text = words.map((w, i) => i === split ? `${w.text.slice(0, 1)}— ${w.text}` : w.text).join(" ").replace("All the", "All— the");
+    appendTaskEvent(app.ctx, claimed, { type: "log", text: "", data: { kind: "helper_delivery", version, from, to, audio: true } });
+    completeTask(app.ctx, app.ctx.repos.tasks.get(run!.id)!, { state: "done", summary: `HEARD\n${text}` });
+    // The false start is still listed: only what the parts themselves cut is left out.
+    expect((await hear(task, 0)).slips.map(s => s.token)).toEqual(["all"]);
+  });
+
   it("starts nothing when the editor turned listening off", async () => {
     const task = pass();
     app.ctx.repos.settings.update({ listening: "off" });

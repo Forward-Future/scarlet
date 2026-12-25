@@ -1,5 +1,5 @@
 import os from "node:os";
-import { continuationChoice, requestOf } from "./taskModels.js";
+import { continuationChoice, endUnavailableHandOff, requestOf } from "./taskModels.js";
 import { beginRevision, harnessResumes, isLayerCheck, planText, questionChoicesOf, taskNeedsTranscripts, taskPlan, taskRecoveryAction, type CompleteTaskRequest, type FailureReason, type RunChoice, type Task } from "@scarlet/shared";
 import { processIsAlive, type Ctx } from "../context.js";
 import { now } from "../db.js";
@@ -16,9 +16,9 @@ import { saveLayers } from "./layerCheck.js";
 import { recoverOrphanedLearnings, skillEditEnded, startLearningCheck } from "./learnings.js";
 import { runAttempts, runRoot } from "./runAttempts.js";
 import { recoveryInstruction, savedChanges } from "./taskRecap.js";
-import { claimInputs } from "./taskQueue.js";
+import { noHostCanRun } from "./taskQueue.js";
 import { latestAttempt } from "./changes/common.js";
-import { assertSelectedModelsAvailable, hostsWithOnline } from "./modelValidation.js";
+import { assertSelectedModelsAvailable } from "./modelValidation.js";
 import { appendTaskEvent, cancelTask, completeTask, createTask, dropOrphanedChecks, dropHandOffs, dropWaitingLooks, FINISHED_TASK, hasTranscript, holdForSessionHost, moveHandOffs, PROJECT_EDIT_KINDS, recordWorkThrough, returnRulesLeftWithQuestions, saveTask, scheduleTaskWakeup, SESSION_HOST_HOLD_MS, settleHandOffs } from "./tasks.js";
 
 export { scheduleTaskWakeup };
@@ -423,6 +423,8 @@ export function recoverTasks(ctx: Ctx, starting = false, inherited = false): voi
       try {
         ctx.db.savepoint(() => {
           const task = ctx.repos.tasks.get(id)!;
+          // Its request was settled earlier in this round, and took it with it.
+          if (FINISHED_TASK.has(task.state)) return;
           // Found dead at startup: Scarlet was closed or crashed mid-run.
           reconcileTask(ctx, task, pid !== null && !alive && task.state === "claimed", starting, seen);
           ctx.bus.taskQueued({ taskId: id, projectId: task.projectId });
@@ -435,16 +437,13 @@ export function recoverTasks(ctx: Ctx, starting = false, inherited = false): voi
     for (const task of ctx.repos.tasks.select("state = 'running' AND host_id IS NULL AND json_extract(json, '$.pendingHandOffs') IS NOT NULL")) {
       try {
         ctx.db.savepoint(() => {
-          // A parent that has returned its result no longer polls hand_off. Only an explicit scan can
-          // distinguish an unavailable specialist from a busy slot or a host still starting up.
-          const hosts = hostsWithOnline(ctx).filter(h => h.online);
+          // A parent that has returned its result no longer polls hand_off, which would have told it.
           for (const id of task.pendingHandOffs!.ids) {
             const child = latestAttempt(ctx, id);
             if (child?.kind !== "hand_off" || child.projectId !== task.projectId || child.context.checksTaskId !== task.id ||
                 child.state !== "queued" || (child.retryAfter && child.retryAfter > now())) continue;
-            if (!hosts.some(h => h.agents.some(a => a.id === child.agent)) || hosts.some(h => claimInputs(ctx, h, child))) continue;
-            // Cancellation settles the parent once all its other specialists are finished, preserving their saves.
-            cancelTask(ctx, child);
+            // Ending it settles the parent once all its other specialists are finished, preserving their saves.
+            if (noHostCanRun(ctx, child)) endUnavailableHandOff(ctx, task, child);
           }
           const current = ctx.repos.tasks.get(task.id);
           if (current?.pendingHandOffs) settleHandOffs(ctx, current);

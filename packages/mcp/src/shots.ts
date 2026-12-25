@@ -1,5 +1,5 @@
 /** Laying the editor's saved shots: which recording is which, where the presenter sits, and the parts Scarlet draws itself. */
-import { clipEnd, describeShot, drawnPageAt, faceStretches, placeShot, usualFace, type MediaAsset, type PageAsk, type PlacedShot, type Project, type ShotBox, type ShotLayer, type ShotPicture, type Timeline } from "@scarlet/timeline";
+import { clipEnd, describeShot, drawnPageAt, faceStretches, otherShape, placeShot, usualFace, type MediaAsset, type PageAsk, type PlacedShot, type Project, type ShotBox, type ShotLayer, type ShotPicture, type Timeline } from "@scarlet/timeline";
 import { areaAt, extractGraphicSlots, isGraphicRenderPending, SaveShotPicture, SaveShotRequest, ScarletApiError, styleGuideDesign, styleGuideShot, type ActiveStyleGuide, type GraphicRenderPending, type GraphicRenderResponse, type ScarletClient, type StyleGuideShot } from "@scarlet/shared";
 import { z } from "zod/v3";
 import { pct1, round3 } from "./analysis.js";
@@ -207,18 +207,30 @@ export function createShots(deps: ShotsDeps) {
       // A refusal is for the call that waits on it to report.
       begun.catch(() => drawing.delete(key));
     }
-    return { begun, finished: () => drawing.delete(key) };
+    // Only this drawing: another call may have begun it anew by now.
+    return { begun, finished: () => { if (drawing.get(key) === begun) drawing.delete(key); } };
   };
 
   /** Draw a part nothing in changes, such as a shade, for the length it plays. The same one at the same length is drawn once. */
   const draw = async (guide: Guide, layer: ShotLayer, seconds: number, shotName: string): Promise<string> => {
-    const what = `“${layer.name ?? "a part"}” of “${shotName}”`, { begun, finished } = begin(guide, layer, seconds);
+    const what = `“${layer.name ?? "a part"}” of “${shotName}”`;
+    let { begun, finished } = begin(guide, layer, seconds), again = false;
     let outcome = await begun;
     try {
       while (isGraphicRenderPending(outcome)) {
         const wait = left(20, 200);
         if (wait <= 1) throw new StillWorking(`Scarlet is still drawing ${what}. Nothing was saved. Call again with the same arguments: it carries on drawing.`);
-        outcome = await client.waitGraphicRender(projectId, outcome.jobId, wait);
+        try {
+          outcome = await client.waitGraphicRender(projectId, outcome.jobId, wait);
+        } catch (error) {
+          // The engine lets a finished drawing's job go after a while, such as one begun for the shot's card. Asked for
+          // again, it finds the drawing.
+          if (again || !(error instanceof ScarletApiError) || error.status !== 404) throw error;
+          again = true;
+          finished();
+          ({ begun, finished } = begin(guide, layer, seconds));
+          outcome = await begun;
+        }
       }
     } catch (error) {
       if (!(error instanceof StillWorking)) finished();
@@ -325,6 +337,8 @@ export function biggerThanSaved({ box, saved }: PlacedShot["landed"][number]): s
 }
 
 /** What laying a shot came to, for the save's result: the clips to revise it by, and anything that isn't as it was saved. */
+const across = ([left, top, right, bottom]: ShotBox) => `${pct1(left)}–${pct1(right)}% across, ${pct1(top)}–${pct1(bottom)}% down`;
+
 export function shotReport(laid: LaidShot) {
   const content = laid.layers.filter(l => l.plays === "picture"), percent = (box: readonly number[]) => box.map(pct1), cut = laid.pages.filter(p => p.hidden >= 0.01), several = new Set(laid.pages.map(p => p.mediaId)).size > 1;
   return {
@@ -333,6 +347,7 @@ export function shotReport(laid: LaidShot) {
     ...(laid.pages.length && { page: { region: percent(laid.pages[0]!.place), shows: laid.pages.map(p => ({ ...(several && { mediaId: p.mediaId }), from: round3(p.from), to: round3(p.to), frame: percent(p.frame), ...(p.hidden >= 0.01 && { hidden: Math.round(p.hidden * 100) }) })) } }),
     ...(cut.length && { pageCut: cut.some(p => !p.asked) ? "The page's place is another shape than what showed there, and `hidden` is the percent of it that no longer shows. Give `show`, the part viewers must see." : "`hidden` is the percent of `show` that doesn't show: past the place's edge, under the camera or outside what viewers may see." }),
     ...(laid.cuts.length && { cuts: laid.cuts.map(c => `${c}: the video shows another layout there, so the move was left out`) }),
+    ...(laid.reshaped && { otherShape: `saved in a ${laid.reshaped.saved} video, and this one is ${laid.reshaped.here}${laid.reshaped.recordings.map(r => `. ${r.name}: ${across(r.here)}, where the shot has it at ${across(r.saved)}`).join("")}. Scarlet laid it with the numbers it was saved with` }),
     ...(laid.fitted && { fitted: `the presenter sits elsewhere in this recording: ${laid.fitted.cropped ? "the camera's crop was moved" : `x ${laid.fitted.here.x}, y ${laid.fitted.here.y}, scale ${laid.fitted.here.scale} instead of ${laid.fitted.saved.x}, ${laid.fitted.saved.y}, ${laid.fitted.saved.scale}`} so they land where the shot had them` }),
     ...(laid.shared.length && { sharedTime: laid.shared.map(s => `${s.mediaId} starts at ${s.from} s: give each picture its own \`from\` to set it`) }),
     ...(laid.lengths.length && { lengths: laid.lengths.map(l => `${l.mediaId} lasts ${l.lasts} s and its place ${l.place} s`) }),
@@ -347,8 +362,8 @@ export function shotReport(laid: LaidShot) {
   };
 }
 
-/** The style's saved shots as a run reads them. */
-export function savedShotsSection(guide: Pick<ActiveStyleGuide, "graphics" | "shots">): string[] {
+/** The style's saved shots as a run reads them. `video` is the size of the one being edited. */
+export function savedShotsSection(guide: Pick<ActiveStyleGuide, "graphics" | "shots">, video?: { width: number; height: number }): string[] {
   if (!guide.shots?.length) return [];
   return [
     "", "### Saved shots",
@@ -363,7 +378,8 @@ export function savedShotsSection(guide: Pick<ActiveStyleGuide, "graphics" | "sh
         return names.length ? [`“${l.name ?? "Its picture"}” takes ${names.join(", ")}${!listed && design!.usageRule ? ` (${design!.usageRule})` : ""}`] : [];
       });
       const shown = describeShot({ ...s, layers: s.layers.filter(l => !l.copy && !l.fixed) });
-      return `- “${s.name}”${s.when ? `: ${s.when}` : ""} (${shown.join("; ")})${takes.length ? `. ${takes.join("; ")}` : ""}`;
+      const shapes = video && otherShape(s.canvas, video);
+      return `- “${s.name}”${s.when ? `: ${s.when}` : ""} (${shown.join("; ")})${shapes ? `. Saved in a ${shapes.saved} video, and this one is ${shapes.here}, so it won't sit the same here` : ""}${takes.length ? `. ${takes.join("; ")}` : ""}`;
     }),
   ];
 }

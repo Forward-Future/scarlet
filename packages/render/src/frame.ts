@@ -225,8 +225,10 @@ async function frameFrom(file: string, tSeconds: number, opts: FrameOptions): Pr
 const indexFallback = (error: unknown) => `The movie's index could not be used (${failureReason(error)}); scanned the file instead.`;
 
 /** Sample a completed CFR preview on its media clock (including MP4 edit lists).
- * Source-aspect cells abut so the timeline can draw each sample in its own time slot. */
-export async function extractFilmstrip(file: string, frames: number[], fps: number, signal?: AbortSignal, layout: "16:9" | "source-aspect" = "16:9") {
+ * Source-aspect cells abut so the timeline can draw each sample in its own time slot.
+ * `iphone`: which of the frames show iPhone HDR footage, converted as a single still of them is (`stillLookFilters`). */
+export async function extractFilmstrip(file: string, frames: number[], fps: number, signal?: AbortSignal, layout: "16:9" | "source-aspect" = "16:9",
+  iphone: ReadonlySet<number> = new Set()) {
   // Decode from one frame before the first sample; fps normalizes any PTS gaps
   // at segment joins to the frame displayed by the finished video.
   const args: string[] = [...FFMPEG_BASE_ARGS];
@@ -238,8 +240,11 @@ export async function extractFilmstrip(file: string, frames: number[], fps: numb
     if (seek) args.push("-threads", "2");
     args.push("-ss", String(origin / fps), "-t", String((group.at(-1)! - origin + 2) / fps), ...LOCAL_MEDIA_INPUT, "-i", file);
     const select = group.map(frame => `eq(n,${frame - origin})`).join("+");
+    // Every cell of a sheet goes through the same filters, so they still join. Only the phone's are changed by them.
+    const lifted = group.flatMap((frame, n) => iphone.has(frame) ? [`eq(n,${n})`] : []).join("+");
+    const look = frames.some(frame => iphone.has(frame)) ? "," + stillLookFilters("iphone", lifted || "0").join(",") : "";
     return `[${i}:v:0]fps=${fps}:round=near,select='${select}',setpts=PTS-STARTPTS,`
-      + `scale=160:90:force_original_aspect_ratio=decrease${padding},setsar=1[cell${i}]`;
+      + `scale=160:90:force_original_aspect_ratio=decrease${look}${padding},setsar=1[cell${i}]`;
   });
   const cells = groups.map((_, i) => `[cell${i}]`).join("");
   const tile = `tile=${frames.length}x1:padding=${layout === "16:9" ? 1 : 0}:color=black`;

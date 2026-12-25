@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
-import { isAddRequest, isProjectEditTask, isRejectRequest, requestTargetKey, requestText, taskSpotRange, type Task, type Thread } from "@scarlet/shared";
+import { isAddRequest, isProjectEditTask, isRejectRequest, requestTargetKey, requestText, locatedSpot, type SpotRangeMapper, type Task, type Thread } from "@scarlet/shared";
 import { useWorkingProgress } from "../../components/review/RunBundle";
 import { draftStorageKey } from "../../stores/draftParts";
 import { useProjectStore } from "../../stores/project";
@@ -29,6 +29,8 @@ export type ConversationRow = {
   answer?: string;
   /** Numeric video time in seconds when the conversation points at a specific spot on the video. */
   at?: number;
+  /** The version `at` is a time on: the video as it ran when the editor asked. `rowsOnCut` says it on the video now. */
+  atVersion?: string;
   answerTime?: string;
   answerRun?: string;
   /** Reply or failure note shown on the review card under the video. */
@@ -45,19 +47,38 @@ export type ConversationRow = {
 
 const typedRequest = (t: Task) => t.createdBy.type === "human" && !isAddRequest(t) && !isRejectRequest(t);
 
-function spotTimeOf(task: Task | undefined, targeted: boolean): number | undefined {
-  if (!task) return undefined;
-  return targeted ? (task.context.mediaId ? undefined : task.context.time) : taskSpotRange(task)?.start;
+function spotTimeOf(task: Task | undefined, targeted: boolean): Pick<ConversationRow, "at" | "atVersion"> {
+  if (!task) return {};
+  const { mediaId, time, version } = task.context;
+  const spot = !targeted ? locatedSpot(task) : mediaId || time === undefined ? undefined : { start: time, version };
+  return spot ? { at: spot.start, ...(spot.version && { atVersion: spot.version }) } : {};
 }
 
-function conversationSpot(thread: Thread, preferred?: Task): { at?: number; spotTask?: Task } {
+function conversationSpot(thread: Thread, preferred?: Task): Pick<ConversationRow, "at" | "atVersion" | "spotTask"> {
   const runs = threadRuns(thread);
   const run = (preferred ? runs.findLast(r => r.task.id === preferred.id || aimOf(r).id === preferred.id) : undefined)
     ?? runs.findLast(r => r.task.state !== "cancelled" && typedRequest(aimOf(r)));
   const request = preferred ?? (run ? aimOf(run) : thread.tasks.findLast(t => t.state !== "cancelled"));
   const targeted = run ? aboutOne(run) : !!(request && (request.context.editIndex !== undefined || request.context.cutIndex !== undefined));
-  const at = spotTimeOf(request, targeted);
-  return { ...(at !== undefined && { at }), ...(request && { spotTask: request }) };
+  return { ...spotTimeOf(request, targeted), ...(request && { spotTask: request }) };
+}
+
+/** Whether a row's time is on another version than `version`, the one on screen. */
+export const onOtherVersion = (row: ConversationRow, version: string | undefined) =>
+  row.at !== undefined && !!row.atVersion && row.atVersion !== "head" && row.atVersion !== version;
+
+/**
+ * The rows with their times on the video as it runs now. An edit made since can move the footage a request was about, or
+ * take it out: with it gone, or its version still being read, the row has no time, frame or place to go to.
+ */
+export function rowsOnCut(rows: ConversationRow[], version: string | undefined, mapSpot: SpotRangeMapper): ConversationRow[] {
+  if (!rows.some(row => onOtherVersion(row, version))) return rows;
+  return rows.map(row => {
+    if (!onOtherVersion(row, version)) return row;
+    const spot = version && mapSpot({ start: row.at!, end: row.at! }, row.atVersion!, version);
+    if (!spot) return { ...row, at: undefined, answerTime: undefined, spotTask: undefined };
+    return { ...row, at: spot.start, ...(row.answerTime && { answerTime: clock(spot.start) }) };
+  });
 }
 
 // A question about an edit shares the original request's thread. Keep the topic
@@ -130,12 +151,12 @@ export function conversationRow(
   const request = aimOf(run);
   const answer = JSON.stringify([task.id, task.finishedAt]);
   const seen = receipt?.answer === answer;
-  const time = spotTimeOf(request, aboutOne(run));
+  const spot = spotTimeOf(request, aboutOne(run));
   const subtitle = createdMixSummary(mixes);
   const replyText = task.reply?.trim() || task.summary?.trim() || undefined;
   return { thread: editConversation(thread, aboutOne(run) ? request : undefined), answer, answerRun: run.root,
-    ...(time !== undefined && { at: time }),
-    answerTime: time === undefined ? undefined : clock(time),
+    ...spot,
+    answerTime: spot.at === undefined ? undefined : clock(spot.at),
     ...(replyText && { replyText }),
     ...(mixes.length > 0 && { mixes }),
     spotTask: request,
@@ -358,11 +379,16 @@ export function useConversations(scope: readonly [string, ...unknown[]], threads
   const finish = useCallback((id: string, receiptKey: string) => {
     record(id, receiptKey, true);
   }, [key]);
+  /** ⌘Z after Done: the reply waits in Needs review again, unless something newer in its conversation was filed since. */
+  const reopen = useCallback((id: string, receiptKey: string) => {
+    save(prev => prev.key !== key || prev.receipts[id]?.answer !== receiptKey
+      ? prev : { key, receipts: { ...prev.receipts, [id]: { answer: receiptKey, done: false } } });
+  }, [key]);
   const markRead = useCallback(() => {
     if (current && answer && unread) read(current.thread.id, answer);
   }, [current, answer, unread, read]);
   return {
-    active, focus, threadForRow, select, rows, workingCount, doneCount, unread, markRead, read, finish,
+    active, focus, threadForRow, select, rows, workingCount, doneCount, unread, markRead, read, finish, reopen,
   };
 }
 

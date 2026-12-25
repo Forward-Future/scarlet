@@ -585,6 +585,26 @@ describe("framingOps", () => {
     expect(close(shownAt(applyOps(tl, moved.ops), 10)!, moved.frames[1]!.frame, 4e-3)).toBe(true);
   });
 
+  it("takes a time that is only a rounding off a cut as the cut, with snapping off", () => {
+    // Joins are read out to 2 decimals: at 30 fps every third frame's time rounds up by 3.3 ms, so frame 371 (12.366667 s) reads 12.37.
+    const cut = 371 / 30, tl = demo([cut], 20);
+    const opens: Framing = { at: 0, show: [0.1, 0.1, 0.4, 0.4], over: 0 };
+    for (const at of [12.37, 12.367, 12.366]) {
+      const show: Framing = { at, show: [0.3, 0.3, 0.6, 0.6], over: 0 };
+      const plan = framingOps(tl, media, { ...canvas, fps: 30 }, [opens, show], { mediaId: "screen" });
+      expect(plan.snappedEdges).toEqual([]);
+      const made = applyOps(tl, plan.ops);
+      // The new shot opens on its own framing, with no frame of the one before it.
+      expect(close(shownAt(made, cut)!, plan.frames[1]!.frame, 4e-3)).toBe(true);
+      expect(close(shownAt(made, cut - 1 / 30)!, plan.frames[0]!.frame, 4e-3)).toBe(true);
+      // Framed alone, or up to that cut, it splits off no scrap of either clip.
+      const alone = framingOps(tl, media, { ...canvas, fps: 30 }, [show], { mediaId: "screen" });
+      expect(alone.ops.filter(op => op.op === "splitClip")).toEqual([]);
+      expect(close(shownAt(applyOps(tl, alone.ops), cut)!, alone.frames[0]!.frame, 4e-3)).toBe(true);
+      expect(framingOps(tl, media, { ...canvas, fps: 30 }, [opens], { mediaId: "screen", to: at }).ops.filter(op => op.op === "splitClip")).toEqual([]);
+    }
+  });
+
   it("snaps rounded framing timestamps onto clip cuts instead of leaving a 1-frame hold flash or wrong-clip lookup", () => {
     const tl = emptyTimeline(createProject("RoundedCuts").id);
     const upper = makeTrack("video", "Camera", "v2");

@@ -2,7 +2,7 @@ import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, u
 import { createStore } from "zustand";
 import { useShallow } from "zustand/react/shallow";
 import { useParams, useSearchParams } from "react-router-dom";
-import { ConversationPanel, indexThreadsByRun, useAnswerVisibility, useConversations, type ConversationRow } from "./Conversations";
+import { ConversationPanel, indexThreadsByRun, onOtherVersion, rowsOnCut, useAnswerVisibility, useConversations, type ConversationRow } from "./Conversations";
 import { cutFrameUrl, timelineFrameUrl } from "../../components/review/thumbs";
 import { ProjectDeskContext } from "../../components/shell/ProjectDeskContext";
 import { ChatRail } from "../../components/shell/ChatRail";
@@ -371,12 +371,6 @@ export function Workspace() {
   const conversations = useConversations([current.id, activeBranch, current.project.branchId],
     conversationThreads, railView.display.sections, threadsByRun, questions, deciding);
   const [openReplyId, setOpenReplyId] = useState<string>();
-  const openReplyRow = openReplyId
-    ? conversations.rows.find(r => r.thread.id === openReplyId && (r.section === "you" || r.section === "done") && !!(r.answer || r.setback))
-    : undefined;
-  useEffect(() => {
-    if (openReplyId && !openReplyRow) setOpenReplyId(undefined);
-  }, [openReplyId, openReplyRow]);
   const railWorkingCount = railView.display.working + conversations.workingCount;
   const railHasCardActionWorking = railView.display.hasCardActionWorking;
   // Remember if the editor manually folded Working during the current batch, so auto-opening doesn't fight them.
@@ -534,6 +528,10 @@ export function Workspace() {
     for (const { range } of locatedRequests) {
       if (range.version && range.version !== "head" && range.version !== timeline?.version) versions.add(range.version);
     }
+    // The replies filed over a project's life can be many: their versions are read once Done shows them.
+    for (const row of conversations.rows) {
+      if ((row.section !== "done" || showDone) && onOtherVersion(row, timeline?.version ?? head ?? undefined)) versions.add(row.atVersion!);
+    }
     if (pendingRequests.length) {
       const activeRuns = new Set(tasks.filter(t => t.state === "claimed" || t.state === "running" || t.state === "waiting_for_user").map(t => t.resumeRootId ?? t.id));
       for (const task of tasks) {
@@ -552,12 +550,20 @@ export function Workspace() {
       }
     }
     return [...versions];
-  }, [pass, passThread, changes, locatedRequests, pendingRequests, tasks, timeline?.version]);
+  }, [pass, passThread, changes, locatedRequests, pendingRequests, tasks, timeline?.version, head, conversations.rows, showDone]);
   const footage = useCarryingFootage(current.id, timeline, carrying, fps);
   const queueMapSpot = useMemo(
     () => mapSpotAcrossTimelines(v => v === timeline?.version ? timeline : footage.at(v), fps),
     [timeline, footage, fps],
   );
+  const conversationRows = useMemo(() => rowsOnCut(conversations.rows, timeline?.version ?? head ?? undefined, queueMapSpot),
+    [conversations.rows, timeline?.version, head, queueMapSpot]);
+  const openReplyRow = openReplyId
+    ? conversationRows.find(r => r.thread.id === openReplyId && (r.section === "you" || r.section === "done") && !!(r.answer || r.setback))
+    : undefined;
+  useEffect(() => {
+    if (openReplyId && !openReplyRow) setOpenReplyId(undefined);
+  }, [openReplyId, openReplyRow]);
   // Tasks retain the clock they were submitted on. A concurrent edit can move or remove that footage.
   const mappedSpotTasks = useMemo(() => {
     const maps = new Map<string, ReturnType<typeof makeTimeMap>>();
@@ -1236,7 +1242,7 @@ export function Workspace() {
   }
   const closeReply = () => { player.pause(); setOpenReplyId(undefined); };
   const reviewableConversations = (section: "you" | "done") =>
-    conversations.rows.filter(r => r.section === section && !!(r.answer || r.setback));
+    conversationRows.filter(r => r.section === section && !!(r.answer || r.setback));
   function finishReply(row: ConversationRow) {
     const receiptKey = row.answer ?? row.setback;
     if (!receiptKey) return;
@@ -1246,6 +1252,8 @@ export function Workspace() {
       setOpenReplyId(undefined);
       return;
     }
+    recordUndo({ kind: "reply", word: "Done", projectId: current.id, branch: activeBranch, branchId: current.project.branchId,
+      threadId: row.thread.id, receipt: receiptKey });
     const replies = reviewableConversations("you");
     const idx = replies.findIndex(r => r.thread.id === row.thread.id);
     const nextReply = idx >= 0
@@ -1993,7 +2001,7 @@ export function Workspace() {
     timeline,
     media,
     rail,
-    conversationRows: conversations.rows,
+    conversationRows,
     rowThumbnail: snapshotRowThumbnail,
     marks: snapshotMarks,
     reviewStatus: current.reviewStatus,
@@ -2522,12 +2530,19 @@ export function Workspace() {
     }, takeBackCall, {
       branch: activeBranch,
       getProject: () => sameMix() ? useProjectStore.getState().current ?? undefined : undefined,
+      reopenReply: s => conversations.reopen(s.threadId, s.receipt),
       onTaskUpdated: task => useProjectStore.getState().applyEvent({ type: "task.updated", projectId: current.id, task }),
       // A Keep, Add or Reject edit taken back opens its edit again: the notice says it's done once that card is up.
       holdNotice: s => (s.kind === "keep" || (s.kind === "revision" && !!s.edit && !!s.threadId)) && threadsNow.current.some(t => t.id === s.threadId),
     }));
     // A call taken back is open on its card already.
     if (!sameMix() || step?.kind === "call") return;
+    // A reply taken back out of Done opens on its card again, as an edit does.
+    if (step?.kind === "reply") {
+      const row = conversationRows.find(r => r.thread.id === step.threadId);
+      if (row) openReply(row);
+      return;
+    }
     if (step?.kind === "callAdjust") {
       const prior = useProjectStore.getState().current?.changes.find(c => c.id === step.replacedId);
       const cut = prior && stagedCuts(prior)[step.index];
@@ -2857,7 +2872,9 @@ export function Workspace() {
         onReply={() => {
           if (useUiStore.getState().speaking) return;
           player.pause(true);
-          openConversation(openReplyRow.thread.id);
+          // With its conversation open already, Reply takes the cursor to its box. Opening it again would close it.
+          if (conversation?.id !== openReplyRow.thread.id || conversations.focus) conversations.select(openReplyRow.thread.id);
+          useUiStore.getState().focusComposer();
         }}
         onDone={openReplyRow.section === "you" ? () => finishReply(openReplyRow) : undefined} /> : undefined;
 
@@ -4413,7 +4430,7 @@ export function Workspace() {
     sample={sampleChange && sampleDuration && cutDuration
       ? { changeId: sampleChange.id, before: sampleDuration, after: cutDuration } : undefined}
     conversations={{
-      rows: conversations.rows, selected: conversation?.id, selectedRow: conversations.focus?.row.key,
+      rows: conversationRows, selected: conversation?.id, selectedRow: conversations.focus?.row.key,
       selectedReply: openReplyRow?.thread.id, open: openConversation, openReply, close: closeConversation,
       // Sample the full composited video frame (layers, framing, graphics, captions), clamping end-of-video edits to the last frame.
       thumbnail: time => cutDuration

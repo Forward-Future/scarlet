@@ -242,6 +242,8 @@ export async function handOff(ctx: Ctx, askerId: string, ask: HandOffAsk, waitMs
       current = next;
     }
     if (current && FINISHED_TASK.has(current.state)) handOffHeard(ctx, current);
+    // One that ended because its model signed out keeps why (`endUnavailableHandOff`).
+    if (current?.state === "cancelled" && current.error) return { state: "unavailable", reason: current.error };
     if (!current || current.state === "cancelled") return { state: "failed", handoffId: run.id, error: "The hand-off was stopped.", by };
     if (current.state === "failed") {
       if (ASSISTANT_UNAVAILABLE_REASONS.has(taskFailureReason(current))) {
@@ -261,18 +263,26 @@ export async function handOff(ctx: Ctx, askerId: string, ask: HandOffAsk, waitMs
       return { state: "done", handoffId: run.id, summary: current.summary?.trim() || "It finished without saying what it did.", changeIds, by };
     }
     if (current.state === "queued" && !signedIn(ctx, { agent: current.agent, ...(current.model && { model: current.model }) })) {
-      cancelTask(ctx, current);
-      const computerName = computerNameForModelStatus(ctx, asker.context.fromLinkedComputer);
-      const where = computerName ? ` on ${computerName}` : " on this computer";
-      const name = current.context.handOff?.name || "this task";
-      const label = by.label ?? by.model ?? by.agent;
-      const reason = `${label}, the model the editor chose for ${name}, isn't signed in${where}. Tell the editor it isn't available instead of silently doing ${name} yourself.`;
-      recordHelperUnavailable(ctx, asker, "task", `${label} (${name}) isn’t signed in${where}.`);
+      const { ended, reason } = endUnavailableHandOff(ctx, asker, current);
+      handOffHeard(ctx, ended);
       return { state: "unavailable", reason };
     }
     if (FINISHED_TASK.has(current.state) || signal?.aborted || Date.now() >= deadline) return { state: "working", handoffId: run.id, by };
     await waitFor(ctx.bus, "ws", Math.min(500, deadline - Date.now()), e => (e.type === "task.updated" && e.task.id === run!.id) || e.type === "host.updated", signal);
   }
+}
+
+/** End a hand-off still waiting for a model no computer has signed in now: the editor is told, and it keeps the reason for its request's model. */
+export function endUnavailableHandOff(ctx: Ctx, asker: Task, run: Task): { ended: Task; reason: string } {
+  const computerName = computerNameForModelStatus(ctx, asker.context.fromLinkedComputer);
+  const where = computerName ? ` on ${computerName}` : " on this computer";
+  const name = run.context.handOff?.name || "this task";
+  const by = named(ctx, { agent: run.agent, ...(run.model && { model: run.model }) });
+  const label = by.label ?? by.model ?? by.agent;
+  const reason = `${label}, the model the editor chose for ${name}, isn't signed in${where}. Tell the editor it isn't available instead of silently doing ${name} yourself.`;
+  // Said first: a request that only waited for this can end with it.
+  recordHelperUnavailable(ctx, asker, "task", `${label} (${name}) isn’t signed in${where}.`);
+  return { ended: cancelTask(ctx, { ...run, error: reason }), reason };
 }
 
 /** The request a hand-off works for, whose edits its saves are. Any other task is its own request. */

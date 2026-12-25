@@ -12,7 +12,7 @@
  * What comes back is evidence: the pass cuts a slip or keeps it with its reason.
  */
 import { createHash } from "node:crypto";
-import { flattenWords, isHandOff, normalizeTranscriptToken, requestTargetKey, SOURCE_AUDIO_MOST, taskDialogueOperation, type HeardSlip, type RepeatAuditResult, type Task } from "@scarlet/shared";
+import { flattenWords, isHandOff, normalizeTranscriptToken, requestTargetKey, SOURCE_AUDIO_IN_RESULT, SOURCE_AUDIO_MOST, taskCapabilities, taskDialogueOperation, type HeardSlip, type RepeatAuditResult, type Task } from "@scarlet/shared";
 import { clipEnd, mergeRanges, sourceToTimeline, timelineDuration, timelineToSource, type Project, type Timeline, type TimeRange, type TranscriptWord } from "@scarlet/timeline";
 import type { Ctx } from "../context.js";
 import { waitFor } from "../events.js";
@@ -29,10 +29,13 @@ import { runTaskIds } from "./watchReviewCheck.js";
 
 /** All a listener is asked. Naming the fault to listen for makes a listener find it, so this only asks for the words. */
 const VERBATIM = "Write down word for word everything said, with hesitations, false starts, repeated and cut-off words as they sound.";
-/** Seconds one listener writes down. It opens the passage as files of up to `SOURCE_AUDIO_MOST`, one after the other. */
+/** Seconds one listener writes down. It opens the passage as files of up to `SOURCE_AUDIO_MOST`, one after the other, or hears it in shorter parts (`partOf`). */
 const PASSAGE = 2 * SOURCE_AUDIO_MOST;
 /** Seconds two passages next to each other share, so a word at the edge of one is well inside the other. */
 const OVERLAP = 3;
+/** Seconds of a passage a listener was given at a time, as its prompt told it (`buildListenCheckParts`): sound in a tool's result comes in short parts. */
+const partOf = (ctx: Ctx, listener: Task) =>
+  taskCapabilities(listener, (ctx.options.env ?? process.env).SCARLET_AGENT_CAPS).audio ? SOURCE_AUDIO_IN_RESULT : SOURCE_AUDIO_MOST;
 /** Seconds either side of where one of a passage's files ends and the next begins: a word cut in two there breaks off in both. */
 const FILE_EDGE = 0.4;
 /** Words at an edge of a passage that speech runs across, where it cuts a word in two. */
@@ -71,8 +74,8 @@ export interface PlayedWord { token: string; start: number; end: number; mediaId
 /** A word that broke off, by where it is in its recording, so it is the same slip on every version that still plays it. */
 export interface FoundSlip { mediaId: string; source: TimeRange; token: string; heard: string; word?: number }
 
-/** The words that break off in what a listener wrote of a passage, placed by the words of the transcript around them. */
-export function slipsIn(answer: string, played: readonly PlayedWord[], passage: TimeRange, duration: number): FoundSlip[] {
+/** The words that break off in what a listener wrote of a passage, placed by the words of the transcript around them. `part` is the seconds it heard at a time. */
+export function slipsIn(answer: string, played: readonly PlayedWord[], passage: TimeRange, duration: number, part = SOURCE_AUDIO_MOST): FoundSlip[] {
   const written = writtenWords(answer);
   const near = played.filter(w => w.end > passage.start - REACHES && w.start < passage.end + REACHES);
   // Read from the end: where the transcript has one “the” for “the— the model”, it is the one the line goes on from.
@@ -85,7 +88,7 @@ export function slipsIn(answer: string, played: readonly PlayedWord[], passage: 
     for (let i = from + step; i >= 0 && i < written.length; i += step) if (placed.has(i)) return placed.get(i);
     return undefined;
   };
-  const files = Array.from({ length: Math.ceil((passage.end - passage.start) / SOURCE_AUDIO_MOST) - 1 }, (_, k) => passage.start + (k + 1) * SOURCE_AUDIO_MOST);
+  const files = Array.from({ length: Math.ceil((passage.end - passage.start) / part) - 1 }, (_, k) => passage.start + (k + 1) * part);
   // A passage that starts in the quiet before a line hears its first word whole: “All—” can be what a line opens on.
   const cutInto = (edge: number) => edge > 0.05 && edge < duration - 0.05 && near.some(w => w.start < edge + REACHES && w.end > edge - REACHES);
   // Where it stops, the transcript can lack what is being said: the last word it hears can always be half a word.
@@ -245,9 +248,9 @@ export async function heardSlips(ctx: Ctx, task: Task, project: Project, tl: Tim
   /** What the listeners wrote: the slips `tl` plays as they were heard, and the footage beside each it no longer does. */
   const read = (runs: readonly Asked[]) => {
     const found: Array<FoundSlip & { at: TimeRange }> = [], changed: Array<TimeRange & { mediaId: string }> = [];
-    for (const { answer, version, passage } of runs) {
+    for (const { run, answer, version, passage } of runs) {
       if (answer === undefined) continue;
-      for (const slip of slipsIn(answer, wordsOn(version), passage, timelineDuration(version))) {
+      for (const slip of slipsIn(answer, wordsOn(version), passage, timelineDuration(version), partOf(ctx, run))) {
         const heardAt = playsAt(project, version, slip).find(p => p.end >= passage.start && p.start <= passage.end);
         if (!heardAt) continue;
         const heard = beside(project, version, heardAt), places = playsAt(project, tl, slip);

@@ -126,6 +126,13 @@ fn blocked(source: Source) -> Option<&'static str> {
         .then_some("Ubuntu asks for your password there to install it. Restart Scarlet on that computer to update it.")
 }
 
+/// Why a restart asked from another computer has to wait: Claude Code, Codex or Gemini is being updated here. npm takes
+/// the old copy away before it downloads the new one, so a restart in between would leave this computer without it.
+fn cli_update_under_way(updating: impl Fn(&str) -> bool) -> Option<String> {
+    let id = PROVIDERS.into_iter().find(|id| updating(id))?;
+    Some(format!("That computer is updating {}. Try again when it’s done.", crate::host::providers::label(id)))
+}
+
 /// Never interrupt a dirty or unresponsive window. Both update paths use the editor's same beforeunload guard.
 async fn restart_if_clean(app: &AppHandle, revision: &str, expires_at: u64) -> Result<(), String> {
     let unavailable = "Couldn’t check for unsaved work. Try again on that computer.";
@@ -313,7 +320,11 @@ pub fn start(app: AppHandle, engine: std::sync::Arc<EngineManager>, host: std::s
             }
             let Some(revision) = reply.restart.filter(|asked| source.is_some() && Some(asked) == ready.as_ref()) else { continue };
             log::info!("[update] another of your computers asked this one to restart into {revision}");
-            if let Err(error) = restart_if_clean(&app, &revision, reply.expires_at.unwrap_or(0)).await {
+            let restarted = match cli_update_under_way(|id| in_flight.contains_key(id) || host.is_updating(id)) {
+                Some(reason) => Err(reason),
+                None => restart_if_clean(&app, &revision, reply.expires_at.unwrap_or(0)).await,
+            };
+            if let Err(error) = restarted {
                 log::warn!("[update] restart into {revision} asked from another computer didn't happen: {error}");
                 failed = Some((revision, error));
             }
@@ -379,5 +390,14 @@ mod tests {
         assert_eq!(report["claude"]["updating"], true);
         assert!(report["claude"].get("requestId").is_none());
         assert!(report["claude"].get("latestVersion").is_none());
+    }
+
+    #[test]
+    fn holds_a_restart_asked_from_another_computer_while_a_cli_updates_here() {
+        assert_eq!(cli_update_under_way(|_| false), None);
+        let said = |id: &'static str| cli_update_under_way(move |updating| updating == id);
+        assert_eq!(said("codex").as_deref(), Some("That computer is updating Codex. Try again when it’s done."));
+        assert_eq!(said("claude").as_deref(), Some("That computer is updating Claude Code. Try again when it’s done."));
+        assert_eq!(said("gemini").as_deref(), Some("That computer is updating Gemini. Try again when it’s done."));
     }
 }

@@ -384,10 +384,13 @@ export function registerTimelineGenerateTools(deps: TimelineGenerateToolsDeps) {
       const before = detail.timeline ?? await headTimelineOrNull();
       if (attempt !== cutAttempt) throw new Error("A newer first cut replaced this attempt.");
       if (was && was.version !== before?.version) throw new Error("The edit changed. Read the current version and send all keeps again.");
-      refusedCut = undefined;
       const description = summary ?? was?.description, reason = why ?? was?.reason;
+      const asked = { keep, rest: settings, version: before?.version, mediaId, description, reason };
+      // A fix can also fail for something other than its keeps, such as sound still being read. Its keeps stand for the
+      // next one, so the rest isn't sent again.
+      refusedCut = was ? asked : undefined;
       const refuse = (message: string): never => {
-        if (attempt === cutAttempt) refusedCut = { keep, rest: settings, version: before?.version, mediaId, description, reason };
+        if (attempt === cutAttempt) refusedCut = asked;
         throw new Error(message + " " + FIX_NEXT);
       };
       if (!description) return refuse("Give a description: one short sentence on what you placed on the timeline. Nothing was saved.");
@@ -519,6 +522,7 @@ export function registerTimelineGenerateTools(deps: TimelineGenerateToolsDeps) {
       if (inSound) refuse(inSound);
       if (attempt !== cutAttempt) throw new Error("A newer first cut replaced this attempt.");
       const result = await propose({ intent, timeline: tl, firstCut: true, description, reason, noteIds }, before);
+      if (refusedCut === asked) refusedCut = undefined;
       const total = ranges.reduce((acc, r) => acc + (r.end - r.start), 0);
       // What the layer covers is evidence: a wrong offset or a short recording shows here, before anything is cut.
       const inset = tl.tracks.find(t => t.id === "v2")?.clips ?? [];
