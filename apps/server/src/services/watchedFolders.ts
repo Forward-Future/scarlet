@@ -174,6 +174,12 @@ function view(row: Row, editor: boolean, full?: Scan["full"]): WatchedFolder {
     results: results.map(({ mediaId, ...result }) => result.error ? result : { ...result, mediaId }) };
 }
 
+function fileSeen(seen: Map<string, string | null>, file: Entry) {
+  if (!seen.has(file.identity)) return false;
+  const failed = seen.get(file.identity);
+  return !failed || failed === file.version;
+}
+
 /** One serial poller per engine. Only watches and completed identities survive a restart, never a half-finished copy. */
 class WatchedFolders {
   private timer?: NodeJS.Timeout;
@@ -203,7 +209,9 @@ class WatchedFolders {
     ctx.bus.on("ws", event => {
       if (event.type !== "media.updated") return;
       const { projectId, media: { id, status } } = event;
-      if (status === "failed") prepared(projectId, id, true);
+      if (status === "failed") {
+        if (ctx.db.prepare("SELECT 1 FROM watched_folders WHERE project_id = ? LIMIT 1").get(projectId)) prepared(projectId, id, true);
+      }
       // From when it is read again, or a look at the folder meanwhile could take it for a new arrival.
       else if (ctx.db.prepare(`SELECT 1 FROM watched_folders w JOIN watched_files f ON f.watch_id = w.id
         WHERE w.project_id = ? AND f.media_id = ? AND f.failed_version IS NOT NULL`).get(projectId, id)) prepared(projectId, id, false);
@@ -412,8 +420,10 @@ class WatchedFolders {
     scan.fullScanAt = at + 60_000;
     const waiting = new Map<string, number>(), full = new Map<string, string>();
     let attempts = 0, tooLarge = Infinity;
+    let seen: Map<string, string | null> | undefined;
     for (const file of files) {
-      if (this.seen(watch.id, file)) continue;
+      seen ??= this.seenByIdentity(watch.id);
+      if (fileSeen(seen, file)) continue;
       const key = file.identity + file.version;
       const since = scan.pending.get(key) ?? at;
       // Two observations separated by a full quiet interval, including after a restart or a failed drive check.
@@ -425,7 +435,11 @@ class WatchedFolders {
       if (file.size < tooLarge) {
         check();
         try {
-          await this.import(watch, file, scan, drive, signal, check);
+          try {
+            await this.import(watch, file, scan, drive, signal, check);
+          } finally {
+            seen = undefined;
+          }
           attempts++;
           if (!this.seen(watch.id, file)) scan.directoryStamp = undefined;
           continue;
@@ -440,6 +454,14 @@ class WatchedFolders {
     }
     scan.pending = waiting;
     scan.full = full;
+  }
+
+  private seenByIdentity(id: string) {
+    const rows = this.ctx.db.prepare("SELECT identity, failed_version FROM watched_files WHERE watch_id = ?")
+      .all(id) as { identity: string; failed_version: string | null }[];
+    const map = new Map<string, string | null>();
+    for (const row of rows) map.set(row.identity, row.failed_version);
+    return map;
   }
 
   private seen(id: string, file: Entry) {
