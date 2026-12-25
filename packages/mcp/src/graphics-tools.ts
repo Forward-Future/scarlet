@@ -87,6 +87,8 @@ interface GraphicsDeps {
   imageGenerator?: Listener;
   /** Ephemeral harness directory (`SCARLET_GEMINI_DIR`) for reading generated images saved in the run's own brain folder. */
   geminiDir?: string;
+  /** The run's own Codex home (`SCARLET_CODEX_HOME`), whose `generated_images` folder holds the images Codex made in it. */
+  codexHome?: string;
   postEvent?(ev: Omit<TaskEvent, "taskId">): Promise<{ posted: boolean; error?: string }>;
   /** The task artifact directory. */
   artifactDir(): Promise<string> | string;
@@ -125,6 +127,31 @@ function imageSlug(prompt: string | undefined): string {
   return slug || "image";
 }
 
+/** Read one regular file whose real path lies inside one of `roots`: no symlink or hard-link escapes, and no larger than a generated image may be. */
+async function readFileInside(roots: readonly string[], filePath: string): Promise<Buffer | undefined> {
+  let real: string;
+  try {
+    real = await realpath(filePath);
+  } catch {
+    return undefined;
+  }
+  if (!roots.some((root) => real.startsWith(`${root}${sep}`))) return undefined;
+  const info = await lstat(real).catch(() => null);
+  if (!info?.isFile() || info.nlink !== 1 || info.size <= 0 || info.size > MAX_SUBMIT_IMAGE_BYTES) return undefined;
+  return readFile(real);
+}
+
+/** Read an image Codex made in this run, strictly inside `<codexHome>/generated_images`, the run's own home. */
+async function readCodexImage(codexHome: string, requestedPath: string): Promise<Buffer | undefined> {
+  const folder = join(codexHome, "generated_images");
+  // A link here could point the root itself elsewhere.
+  if (!(await lstat(folder).catch(() => null))?.isDirectory()) return undefined;
+  const root = await realpath(folder).catch(() => undefined);
+  const trimmed = requestedPath.trim();
+  if (!root || !trimmed) return undefined;
+  return readFileInside([root], isAbsolute(trimmed) ? trimmed : join(root, trimmed));
+}
+
 /** Read a generated image file strictly inside `<geminiDir>/{antigravity-cli,antigravity-acp}/brain` (no symlink or hard-link escapes). */
 async function readBrainImage(geminiDir: string, requestedPath: string): Promise<Buffer | undefined> {
   const brainRoots: string[] = [];
@@ -136,19 +163,7 @@ async function readBrainImage(geminiDir: string, requestedPath: string): Promise
     }
   }
   if (!brainRoots.length) return undefined;
-  const insideBrain = (candidate: string) => brainRoots.some((root) => candidate.startsWith(`${root}${sep}`));
-  const readCheckedFile = async (filePath: string): Promise<Buffer | undefined> => {
-    let real: string;
-    try {
-      real = await realpath(filePath);
-    } catch {
-      return undefined;
-    }
-    if (!insideBrain(real)) return undefined;
-    const info = await lstat(real).catch(() => null);
-    if (!info?.isFile() || info.nlink !== 1 || info.size <= 0 || info.size > MAX_SUBMIT_IMAGE_BYTES) return undefined;
-    return readFile(real);
-  };
+  const readCheckedFile = (filePath: string) => readFileInside(brainRoots, filePath);
 
   const trimmed = requestedPath.trim();
   if (!trimmed) return undefined;
@@ -981,6 +996,7 @@ export function registerGraphics(deps: GraphicsDeps) {
           bytes = await deps.readArtifact(path);
         } catch {
           if (deps.geminiDir) bytes = await readBrainImage(deps.geminiDir, path);
+          else if (deps.codexHome) bytes = await readCodexImage(deps.codexHome, path);
         }
         if (!bytes) {
           return errorText("Could not read that image path. Pass the exact file path returned by the image generator or a file inside your task folder.");

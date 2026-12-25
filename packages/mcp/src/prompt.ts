@@ -886,6 +886,39 @@ function buildImageGenerateParts(job: NonNullable<PromptContext["imageGenerate"]
   return { systemPrompt, contextMessage };
 }
 
+/** Codex makes the image with its own `image_gen` tool, which reads references from local paths and saves in its home. */
+function buildCodexImageGenerateParts(job: NonNullable<PromptContext["imageGenerate"]>, prefix: string): PromptParts {
+  const hasRefs = Boolean(job.references?.length);
+  const step = (n: number) => `${hasRefs ? n + 1 : n}.`;
+  const systemPrompt = [
+    "# You are generating or editing one image for Scarlet, a video editor",
+    "Another run editing a video needs one custom image asset. Make it with your built-in `image_gen` tool.",
+    "Follow these steps without running any shell commands:",
+    ...(hasRefs
+      ? [`1. Call \`${prefix}image_prepare_references\` first so Scarlet saves the reference image(s) into your folder and gives you their exact local paths.`]
+      : []),
+    `${step(1)} Call \`image_gen\` once with a clear, faithful brief that matches the requested subject, style, framing${job.aspectRatio ? `, ${job.aspectRatio} aspect ratio` : ""}${job.transparent ? ", and a genuinely transparent background (real alpha, no backdrop, no checkerboard pattern)" : ""}.${hasRefs ? " Pass the reference paths returned above in its `referenced_image_paths`; you don't need to open them first." : ""}`,
+    `${step(2)} As soon as \`image_gen\` saves the image, call \`${prefix}image_submit\` with its exact saved path (in the \`generated_images\` folder of your Codex home) and an optional concise \`note\`. Don't copy, move or re-encode the file: \`${prefix}image_submit\` reads it directly.`,
+    `${step(3)} Stop right after \`${prefix}image_submit\` succeeds and give a one-line confirmation. If \`image_gen\` is unavailable or can't produce the image, say plainly why without calling \`${prefix}image_submit\`.`,
+  ].join("\n\n");
+
+  const specs: string[] = [];
+  if (job.aspectRatio) specs.push(`- Aspect ratio: ${job.aspectRatio}`);
+  if (job.transparent) specs.push("- Background: genuinely transparent (real alpha, no backdrop or checkerboard)");
+  if (hasRefs) {
+    specs.push(
+      `- Reference images (${job.references!.length}): fetch their local paths with \`${prefix}image_prepare_references\` and pass them to \`image_gen\` in \`referenced_image_paths\`.`,
+      ...job.references!.map((r, i) => `  ${i + 1}. ${r.filename}${r.note ? ` (${r.note})` : ""}`),
+    );
+  }
+  const contextMessage = [
+    `Generate the requested image:\n\n> ${job.prompt.trim().replace(/\n+/g, "\n> ")}`,
+    ...(specs.length ? [specs.join("\n")] : []),
+    `Use \`image_gen\` and submit the saved path with \`${prefix}image_submit\`.`,
+  ].join("\n\n");
+  return { systemPrompt, contextMessage };
+}
+
 function buildLearnParts(ctx: PromptContext, learn: NonNullable<PromptContext["learnSession"]>): PromptParts {
   const { session, earlier, watcher, listener } = learn;
   const caps = ctx.capabilities ?? taskCapabilities(ctx.task);
@@ -1115,7 +1148,10 @@ export function buildPromptParts(ctx: PromptContext): PromptParts {
   if (ctx.areaCheck) return buildAreaCheckParts(ctx.areaCheck, ctx.capabilities?.toolPrefix ?? "");
   if (ctx.watchCheck) return buildWatchCheckParts(ctx.watchCheck, ctx.capabilities ?? taskCapabilities(ctx.task));
   if (ctx.listenCheck) return buildListenCheckParts(ctx.listenCheck, ctx.capabilities ?? taskCapabilities(ctx.task));
-  if (ctx.imageGenerate) return buildImageGenerateParts(ctx.imageGenerate, ctx.capabilities?.toolPrefix ?? "");
+  if (ctx.imageGenerate) {
+    const build = ctx.task?.agent === "codex" ? buildCodexImageGenerateParts : buildImageGenerateParts;
+    return build(ctx.imageGenerate, ctx.capabilities?.toolPrefix ?? "");
+  }
 
   // ---- Static / library-stable prefix (systemPrompt) ----
   const evidenceOnly = ctx.task?.context?.evidenceOnly;

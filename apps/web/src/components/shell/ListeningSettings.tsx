@@ -16,7 +16,7 @@ interface HelperSpec {
   listModels: typeof hearingModels;
   chooseModel: typeof chooseListener;
   offLine: string;
-  missingLine: (name: string) => string;
+  missingLine: (name: string, provider: string) => string;
   activeLine: string;
   loadingLine: string;
   noneLine: string;
@@ -62,10 +62,10 @@ const IMAGE_GENERATION_SPEC: HelperSpec = {
   listModels: imageGenerationModels,
   chooseModel: chooseImageGenerator,
   offLine: "Off: Scarlet only uses your footage, web captures, and drawn motion graphics.",
-  missingLine: name => `Sign in to Gemini to use ${name}, or choose another option.`,
+  missingLine: (name, provider) => `Sign in to ${provider} to use ${name}, or choose another option.`,
   activeLine: "Makes images when needed",
   loadingLine: "Looking for image-generation helpers…",
-  noneLine: "Sign in to Gemini to generate images with Nano Banana.",
+  noneLine: "Sign in to Gemini or Codex to generate images.",
 };
 
 type HelperState = ReturnType<typeof useServerSetting<"listening" | "watching" | "imageGeneration">>;
@@ -147,7 +147,7 @@ function HelperModelRow({ spec, state }: { spec: HelperSpec; state: HelperState 
           {value === "off" ? spec.offLine
             : missingRunner ? "The previous selection is unavailable. Choose an image generator."
             : unavailable ? `${unavailable.name} is no longer available for ${spec.title}. Refresh models or choose another model.`
-            : missing ? <>{spec.missingLine(pickedName!)} {signIn}</>
+            : missing ? <>{spec.missingLine(pickedName!, AGENT_LABEL[savedAgent(picked!) ?? "gemini"])} {signIn}</>
             : chosen?.sampledVision ? "Reviews timestamped frames with sound; can miss motion between frames"
             : chosen ? spec.activeLine
             : status === "loading" ? spec.loadingLine

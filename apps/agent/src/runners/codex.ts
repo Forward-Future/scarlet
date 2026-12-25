@@ -34,7 +34,7 @@ export interface CodexCommand {
 }
 
 export function buildCodexCommand(
-  opts: Pick<RunAgentOptions, "model" | "effort" | "fast" | "serviceTier" | "systemPrompt" | "instruction" | "mcp" | "cwd" | "plan" | "workspace">,
+  opts: Pick<RunAgentOptions, "model" | "effort" | "fast" | "serviceTier" | "systemPrompt" | "instruction" | "mcp" | "cwd" | "plan" | "workspace" | "imageGeneration">,
   bin: string,
   tmpDir: string,
   mxcFallback = false,
@@ -67,7 +67,7 @@ function codexExecutable(bin: string): string | undefined {
 /** Codex features a side check runs without. A request's agent keeps its shell and its look at pictures it made. */
 const CODEX_OFF = ["computer_use", "multi_agent", "plugins", "apps", "hooks"];
 
-function codexConfig(opts: Pick<RunAgentOptions, "mcp" | "plan" | "workspace">, executable: string | undefined, mxcFallback = false, disableProjectDocs = mxcFallback): string[] {
+function codexConfig(opts: Pick<RunAgentOptions, "mcp" | "plan" | "workspace" | "imageGeneration">, executable: string | undefined, mxcFallback = false, disableProjectDocs = mxcFallback): string[] {
   // Forward slashes keep the TOML readable and work for node on Windows.
   const toToml = (p: string) => p.replace(/\\/g, "/");
   const ws = opts.workspace;
@@ -85,6 +85,8 @@ function codexConfig(opts: Pick<RunAgentOptions, "mcp" | "plan" | "workspace">, 
     // and shell/image tools disabled so Codex can still run Scarlet's MCP tools safely.
     ...sandbox,
     ...(allowShell ? CODEX_OFF : ["shell_tool", "view_image", ...CODEX_OFF]).flatMap((feature) => ["--disable", feature]),
+    // An image run needs Codex's own generator. A Codex too old to have it refuses the flag and says so.
+    ...(opts.imageGeneration ? ["--enable", "image_generation"] : []),
     "-c", 'approval_policy="never"',
     // Codex's own usage metrics to OpenAI stay off. Its private home drops the editor's own config.toml, so an opt-out
     // there wouldn't reach it otherwise.
@@ -127,7 +129,7 @@ function codexModelConfig(opts: Pick<RunAgentOptions, "effort" | "serviceTier" |
 
 /** The `app-server` command line `runCodexServer` launches. */
 function codexServerArgs(opts: RunAgentOptions, executable: string | undefined, mxcFallback = false): string[] {
-  return ["app-server", "--strict-config", ...codexConfig({ mcp: opts.mcp, workspace: opts.workspace }, executable, mxcFallback, true),
+  return ["app-server", "--strict-config", ...codexConfig({ mcp: opts.mcp, workspace: opts.workspace, imageGeneration: opts.imageGeneration }, executable, mxcFallback, true),
     "-c", "project_root_markers=[]", "-c", 'cli_auth_credentials_store="file"',
     "-c", `tools.update_plan.enabled=${!!opts.plan}`, "-c", "tools.experimental_request_user_input.enabled=false", "--disable", "goals",
     ...codexModelConfig({ effort: opts.effort })];
@@ -238,6 +240,8 @@ export function codexHomeDir(cwd: string): string {
 }
 
 export async function runCodex(opts: RunAgentOptions): Promise<RunAgentResult> {
+  // Codex saves the images it makes in its home. Scarlet's server takes them from the run's own home and nowhere else.
+  if (opts.imageGeneration) opts = { ...opts, mcp: { ...opts.mcp, env: { ...opts.mcp.env, SCARLET_CODEX_HOME: codexHomeDir(opts.cwd) } } };
   // Scarlet's server reads its variables from Codex's; the shell never gets them (`shell_environment_policy`).
   const env = { ...workspaceEnv(opts.env ?? process.env, opts.workspace), ...opts.mcp.env };
   const bin = await resolveCli("codex", opts.bin, opts.env ?? process.env);

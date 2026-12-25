@@ -1,5 +1,5 @@
 import { AGENT_LABEL, isExtraProvider, modelIdLabel, type AgentAvailability, type AgentHost, type AgentId } from "./agents.js";
-import { chooseImageGenerator, chooseListener, chooseWatcher, harnessGeneratesImages, imageGeneratorForAgent, modelAbilities, modelInputModalities, modelHearsAudioFiles, modelWatchesVideoFiles } from "./capabilities.js";
+import { IMAGE_GENERATORS, chooseImageGenerator, chooseListener, chooseWatcher, imageGeneratorForAgent, modelAbilities, modelInputModalities, modelHearsAudioFiles, modelWatchesVideoFiles } from "./capabilities.js";
 import { REVIEW_TASK_ID, mediaModelKey, type MediaModelSetting, taskModelChoice, type TaskModelType } from "./taskModels.js";
 
 /** Primary CLI subscription providers shown in a stable order on every computer. */
@@ -397,13 +397,12 @@ export function inspectSelectedModels(params: {
     }
 
     // Automatic mode ("auto"): flag as a warning when a capable provider is signed out on this computer.
-    const signedOutCapable = summary.signedOutProviders.find((p) =>
-      role === "vision"
-        ? modelWatchesVideoFiles(p.id, undefined)
-        : role === "hearing"
-        ? modelHearsAudioFiles(p.id, undefined)
-        : harnessGeneratesImages(p.id),
-    );
+    // Automatic image generation prefers the generators in their listed order, so it names the first signed out.
+    const signedOutCapable = role === "imageGeneration"
+      ? IMAGE_GENERATORS.map(g => summary.signedOutProviders.find(p => p.id === g.agent)).find(p => p !== undefined)
+      : summary.signedOutProviders.find((p) =>
+        role === "vision" ? modelWatchesVideoFiles(p.id, undefined) : modelHearsAudioFiles(p.id, undefined),
+      );
     if (signedOutCapable) {
       const reason: ModelUnavailableReason = signedOutCapable.status === "invalid_key" ? "invalid_key" : "signed_out";
       const issue: SelectedModelIssue = {

@@ -324,7 +324,74 @@ describe("image_prepare_references and image_submit helper tools", () => {
   });
 });
 
+describe("image_submit from Codex's own home", () => {
+  it("submits an image Codex saved in the run's home and nothing outside its generated_images folder", async () => {
+    const helperTask = Task.parse({ ...makeImageGenTask(), agent: "codex" });
+    routes["GET /projects/prj_1/tasks/tsk_img_helper"] = () => ({ task: helperTask, events: [] });
+    routes["POST /projects/prj_1/generated-images/img_job_1/result"] = (init) => {
+      const b = JSON.parse(String(init?.body ?? "{}")) as { data: string };
+      return { mimeType: "image/png", width: 1, height: 1, hasAlpha: true, bytes: Buffer.from(b.data, "base64").byteLength };
+    };
+    const codexHome = join(outsideDir, "task.codex");
+    const thread = join(codexHome, "generated_images", "thread-1");
+    mkdirSync(thread, { recursive: true });
+    const made = join(thread, "exec-1.png");
+    writeFileSync(made, PNG_BYTES);
+    const c = await connect({ agent: "codex", taskId: helperTask.id, task: helperTask, codexHome });
+
+    expect((await call(c, "image_submit", { path: made })).isError).toBeFalsy();
+    expect((await call(c, "image_submit", { path: "thread-1/exec-1.png" })).isError).toBeFalsy();
+    const submitted = sent.filter(s => s.key === "POST /projects/prj_1/generated-images/img_job_1/result");
+    expect(submitted.map(s => Buffer.from(body(s).data, "base64").equals(PNG_BYTES))).toEqual([true, true]);
+
+    // The sign-in Codex keeps beside its images, anything else in the home, symlinks and hard links stay out.
+    writeFileSync(join(codexHome, "auth.png"), PNG_BYTES);
+    const secret = join(outsideDir, "secret.png");
+    writeFileSync(secret, PNG_BYTES);
+    symlinkSync(secret, join(thread, "link.png"));
+    linkSync(secret, join(thread, "hard.png"));
+    for (const path of [join(codexHome, "auth.png"), "../auth.png", secret, join(thread, "link.png"), join(thread, "hard.png"), join(thread, "missing.png")]) {
+      const refused = await call(c, "image_submit", { path });
+      expect(refused.isError, path).toBe(true);
+    }
+    expect(sent.filter(s => s.key === "POST /projects/prj_1/generated-images/img_job_1/result")).toHaveLength(2);
+  });
+
+  it("refuses a generated_images folder that links elsewhere", async () => {
+    const helperTask = Task.parse({ ...makeImageGenTask(), agent: "codex" });
+    routes["GET /projects/prj_1/tasks/tsk_img_helper"] = () => ({ task: helperTask, events: [] });
+    const codexHome = join(outsideDir, "task.codex");
+    mkdirSync(codexHome);
+    const decoy = join(outsideDir, "decoy");
+    mkdirSync(decoy);
+    writeFileSync(join(decoy, "made.png"), PNG_BYTES);
+    symlinkSync(decoy, join(codexHome, "generated_images"));
+    const c = await connect({ agent: "codex", taskId: helperTask.id, task: helperTask, codexHome });
+    expect((await call(c, "image_submit", { path: join(codexHome, "generated_images", "made.png") })).isError).toBe(true);
+    expect((await call(c, "image_submit", { path: "made.png" })).isError).toBe(true);
+  });
+});
+
 describe("image generation prompts", () => {
+  it("tells Codex to use its own image_gen tool, pass references by path and submit the saved file", () => {
+    const task = Task.parse({ ...makeImageGenTask(true), agent: "codex" });
+    const parts = buildPromptParts({ project: "Demo", skills: [], task, imageGenerate: task.context.imageGenerate });
+    expect(parts.systemPrompt).toContain("`image_gen`");
+    expect(parts.systemPrompt).toContain("`referenced_image_paths`");
+    expect(parts.systemPrompt).toContain("without running any shell commands");
+    expect(parts.systemPrompt).toContain("image_submit");
+    expect(parts.systemPrompt).not.toContain("image-generator");
+    expect(parts.systemPrompt).toContain("1:1 aspect ratio");
+    expect(parts.systemPrompt).toContain("transparent background");
+    expect(parts.contextMessage).toContain("Red geometric star");
+    expect(parts.contextMessage).toContain("image_prepare_references");
+
+    const plain = Task.parse({ ...makeImageGenTask(), agent: "codex" });
+    const noRefs = buildPromptParts({ project: "Demo", skills: [], task: plain, imageGenerate: plain.context.imageGenerate });
+    expect(noRefs.systemPrompt).not.toContain("image_prepare_references");
+    expect(noRefs.systemPrompt).toMatch(/\n1\. Call `image_gen`/);
+  });
+
   it("renders a dedicated helper prompt for image_generate tasks without shell commands", () => {
     const task = makeImageGenTask(true);
     const parts = buildPromptParts({

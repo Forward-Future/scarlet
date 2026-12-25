@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { AGENT_LABEL, AgentAvailability } from "./agents.js";
-import { listenerKey, agentCapabilities, canHear, harnessGeneratesImages, harnessResumes, modelAbilities, modelInputModalities, modelSeesImages, chooseImageGenerator, chooseListener, chooseWatcher, hearingModels, imageGenerationModels, listenerAmong, modelHearsAudioFiles, modelWatchesVideoFiles, toolWait, watchingModels, workspaceCapabilities } from "./capabilities.js";
+import { listenerKey, agentCapabilities, canHear, harnessResumes, imageGeneratorForAgent, modelAbilities, modelInputModalities, modelSeesImages, chooseImageGenerator, chooseListener, chooseWatcher, hearingModels, imageGenerationModels, listenerAmong, modelHearsAudioFiles, modelWatchesVideoFiles, toolWait, watchingModels, workspaceCapabilities } from "./capabilities.js";
 
 afterEach(() => vi.restoreAllMocks());
 
@@ -269,11 +269,25 @@ describe("Ollama, LM Studio, OpenRouter and a custom endpoint", () => {
 });
 
 describe("image generation helper selection", () => {
-  it("enables image generation only on the Gemini harness", () => {
-    expect(harnessGeneratesImages("gemini")).toBe(true);
-    for (const agent of ["claude", "codex", "openrouter", "ollama", "lmstudio", "custom", undefined, ""]) {
-      expect(harnessGeneratesImages(agent), String(agent)).toBe(false);
+  it("offers image generation on the Gemini and Codex harnesses only", () => {
+    expect(imageGeneratorForAgent("gemini")).toEqual({ agent: "gemini", label: "Nano Banana" });
+    expect(imageGeneratorForAgent("codex")).toEqual({ agent: "codex", label: "Codex image generation" });
+    for (const agent of ["claude", "openrouter", "ollama", "lmstudio", "custom", undefined, ""]) {
+      expect(imageGeneratorForAgent(agent), String(agent)).toBeUndefined();
     }
+  });
+
+  it("prefers Gemini automatically and falls back to Codex, which runs on its own default model", () => {
+    const codex = { id: "codex", installed: true, loggedIn: true, model: "runner-a", models: ["runner-a", "runner-b"] };
+    const gemini = { id: "gemini", installed: true, loggedIn: true, model: "helper-a", models: ["helper-a"] };
+    const codexGenerator = { agent: "codex", label: "Codex image generation" };
+    expect(imageGenerationModels([codex, gemini]).map(g => g.agent)).toEqual(["gemini", "codex"]);
+    expect(chooseImageGenerator([codex, gemini], "auto")).toEqual({ agent: "gemini", label: "Nano Banana", model: "helper-a" });
+    expect(chooseImageGenerator([codex, { ...gemini, loggedIn: false }], "auto")).toEqual({ ...codexGenerator, model: "runner-a" });
+    expect(chooseImageGenerator([codex, gemini], listenerKey(codexGenerator))).toEqual({ ...codexGenerator, model: "runner-a" });
+    expect(chooseImageGenerator([codex, gemini], { model: "codex:runner-b", effort: "low" })).toEqual({ ...codexGenerator, model: "runner-b", effort: "low" });
+    expect(chooseImageGenerator([{ ...codex, loggedIn: false }, gemini], listenerKey(codexGenerator))).toBeUndefined();
+    expect(chooseImageGenerator([codex], "off")).toBeUndefined();
   });
 
   it("lists the built-in generator once, keeping the session model separate", () => {
@@ -283,7 +297,7 @@ describe("image generation helper selection", () => {
       { id: "gemini", installed: true, loggedIn: true, model: "helper-a", models: ["helper-a", "helper-b"] },
     ];
     const generator = { agent: "gemini", label: "Nano Banana" };
-    expect(imageGenerationModels([...hosts, ...hosts])).toEqual([generator]);
+    expect(imageGenerationModels([...hosts, ...hosts])).toEqual([generator, { agent: "codex", label: "Codex image generation" }]);
     const withoutCatalog = [{ id: "gemini", installed: true, loggedIn: true }];
     expect(imageGenerationModels(withoutCatalog)).toEqual([generator]);
     expect(chooseImageGenerator(withoutCatalog)).toEqual(generator);

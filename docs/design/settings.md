@@ -60,7 +60,7 @@ When Codex lists a newer version of a recommended GPT model, Scarlet shows it in
 
 Hearing, Vision and Image generation show the active model or `None` when none is available. The editor removed `Automatic` from all three menus on 2026-12-10. Opening Settings leaves existing defaults alone. Choosing the displayed model saves it as an explicit choice. Only Image generation offers `Off`. When none is signed in, Hearing and Vision describe themselves as optional ways for Scarlet to listen to and watch the edit (2026-12-19).
 
-Image generation lists each available image generator once. The chat models that can ask it to make an image stay out of this list.
+Image generation lists each available image generator once. The chat models that can ask it to make an image stay out of this list. The generators are Nano Banana (Gemini) and Codex image generation; with neither picked, Scarlet uses Nano Banana when Gemini is signed in and Codex otherwise (2026-12-22).
 
 An external tool can request changes to Hearing, Vision, Image generation and Speech transcription. A local permission dialog shows the project, each current and requested choice, and the effect on all projects on this computer. The dialog explains that Hearing, Vision and Image generation sync across the editor’s linked computers and Speech transcription stays on this computer. Cloud transcription warns that audio goes to OpenAI. Apply changes approves only the displayed request. Deny, dismissal and expiration leave the settings unchanged.
 

@@ -42,6 +42,11 @@ const TRANSCRIPTION: readonly Rule[] = [
   ["rate_limited", MODEL_RATE_LIMIT],
 ];
 
+/** The host only passes this flag for image jobs. Older Codex versions can still run other checks. */
+export function imageGeneratorIncompatible(task: Pick<Task, "kind" | "agent" | "error">): boolean {
+  return task.kind === "image_generate" && task.agent === "codex" && /unknown feature flag:?\s*image_generation\b/i.test(task.error ?? "");
+}
+
 const AGENT: readonly Rule[] = [
   ["model_unavailable", new RegExp([
     /model.{0,100}?(?:not (?:found|supported|available)|does ?n[o’']t exist|may not exist|isn['’]t (?:supported|available)|unavailable|not have access)/,
@@ -51,7 +56,7 @@ const AGENT: readonly Rule[] = [
   // The CLI started and refused the options or settings Scarlet starts it with, as an older (or much newer) release
   // does (or a Windows host whose OS build lacks Codex's native MXC sandbox). Without this it reads as a crash.
   ["agent_incompatible", new RegExp([
-    /unknown (?:option|argument|flag|command|subcommand)\b|unrecognized (?:option|argument|subcommand)|unexpected argument|too many arguments/,
+    /unknown (?:option|argument|flag|command|subcommand)\b|unknown feature flag|unrecognized (?:option|argument|subcommand)|unexpected argument|too many arguments/,
     /unknown (?:configuration )?(?:field|key|variant)\b|error loading config|invalid configuration|failed to (?:parse|load) (?:config|configuration)/,
     /native mxc is unavailable|failed to prepare (?:fs |mxc )?sandbox/,
   ].map(re => re.source).join("|"), "i")],

@@ -933,6 +933,17 @@ describe("runCodex", { timeout: 20_000 }, () => {
     expect(given[given.indexOf("project_root_markers=[]") - 1]).toBe("-c");
   });
 
+  it("turns on Codex's image generation only for an image run, and tells Scarlet's tools where its images are saved", async () => {
+    const image = await run(runCodex, { lines: [message("Made it."), completed] }, { imageGeneration: true });
+    const given = await image.args();
+    expect(given[given.indexOf("image_generation") - 1]).toBe("--enable");
+    expect(given).toContain('mcp_servers.scarlet.env_vars=["SCARLET_CODEX_HOME","SCARLET_SERVER","SCARLET_TOKEN"]');
+
+    const plain = await run(runCodex, { lines: [message("Proposed chg_2."), completed] });
+    expect(await plain.args()).not.toContain("image_generation");
+    expect(await plain.args()).toContain('mcp_servers.scarlet.env_vars=["SCARLET_SERVER","SCARLET_TOKEN"]');
+  });
+
   it("falls back to the last agent message, and counts a completed turn as success whatever the exit code", async () => {
     const { result } = await run(runCodex, { lines: [message("First."), message("Proposed chg_3."), completed], code: 1 });
     expect(result).toMatchObject({ ok: true, summary: "Proposed chg_3.", exitCode: 1 });

@@ -98,6 +98,8 @@ interface Prepared extends RunPrompt {
   refusedTool?: string;
   /** The harness's own shell, file and web tools, for a request (`workspace` on the engine's prompt). */
   workspace: boolean;
+  /** The run makes an image with its harness's own generator (`imageGeneration` on the engine's prompt). */
+  imageGeneration?: boolean;
   /** The same prompt for the run relaunched without its harness's shell. */
   promptWithoutShell: () => Promise<RunPrompt>;
   cwd: string;
@@ -829,6 +831,7 @@ export class AgentHost {
       helperTools: p.helperTools,
       refusedTool: p.refusedTool,
       workspace,
+      imageGeneration: p.imageGeneration,
       promptWithoutShell: p.promptWithoutShell,
       cwd: p.cwd,
       mcp: p.mcp,
@@ -1019,6 +1022,7 @@ export class AgentHost {
     // An engine from before helpers leaves them out: the run then has none, as it did.
     const helpers = (prompt as { helperTools?: unknown }).helperTools;
     const helperTools = Array.isArray(helpers) && helpers.every(t => typeof t === "string") && helpers.length ? helpers as string[] : undefined;
+    const imageGeneration = (prompt as { imageGeneration?: unknown }).imageGeneration === true ? true : undefined;
 
     const mcp: McpSpec = {
       command: nodeExecutable(),
@@ -1035,7 +1039,7 @@ export class AgentHost {
       }),
       saysReady: true,
     };
-    return { systemPrompt, instruction, promptJpeg: prompt.promptJpeg, resumeSession, extendedCacheTtl, plan, helperTools, refusedTool, workspace, promptWithoutShell, cwd, mcp };
+    return { systemPrompt, instruction, promptJpeg: prompt.promptJpeg, resumeSession, extendedCacheTtl, plan, helperTools, refusedTool, workspace, imageGeneration, promptWithoutShell, cwd, mcp };
   }
 }
 

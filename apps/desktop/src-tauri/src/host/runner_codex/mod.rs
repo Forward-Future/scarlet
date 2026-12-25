@@ -265,6 +265,11 @@ fn log_fallback(opts: &RunOptions, reason: &str) {
 }
 
 pub async fn run_codex(mut opts: RunOptions) -> RunResult {
+    // Codex saves the pictures it draws in its private home. Scarlet's tools read them from there, and only there.
+    if opts.image_generation {
+        let home = codex_home_dir(&opts.cwd);
+        opts.mcp.env.insert("SCARLET_CODEX_HOME".into(), home.to_string_lossy().into_owned());
+    }
     opts.env.extend(opts.mcp.env.clone());
     let bin = match opts.prepare_cli("codex") {
         Ok(b) => b,

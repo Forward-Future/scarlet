@@ -39,7 +39,7 @@ function entries(options: TranscriptionOptions, hasImportFolders: boolean, stepB
       { label: "Task models", target: labelled("task-models"), keywords: "built-in custom tasks editing tasks motion graphics add task saved configurations presets" },
       { label: "Hearing", target: labelled("hearing"), keywords: "audio sound listening" },
       { label: "Vision", target: labelled("vision"), keywords: "watch video" },
-      { label: "Image generation", target: labelled("image-generation"), keywords: `generate images illustrations ${IMAGE_GENERATORS.map(g => g.label).join(" ")}` },
+      { label: "Image generation", target: labelled("image-generation"), keywords: `generate images illustrations ${IMAGE_GENERATORS.map(g => `${g.label} ${g.keywords}`).join(" ")}` },
     ],
     accounts: [
       { label: "Models shown in the selector", target: "#hosts", keywords: "manage visible models show hide hidden favorites refresh models" },

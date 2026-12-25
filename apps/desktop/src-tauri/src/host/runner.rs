@@ -37,6 +37,8 @@ pub struct RunOptions {
     pub plan: bool,
     /// Scarlet's tools (unprefixed) the run's helper agents may have (`helperTools` in the task's prompt). Empty: none.
     pub helper_tools: Vec<String>,
+    /// Launch the CLI with its own image generation on (`imageGeneration` in the task's prompt). Only Codex has one.
+    pub image_generation: bool,
     /// The engine's words for a run to carry on with after Scarlet refused one of its harness's own tools, `{tool}`
     /// standing for the tool (`refusedTool` in the task's prompt). Only agy needs telling.
     pub refused_tool: Option<String>,
@@ -311,6 +313,7 @@ pub(crate) mod testing {
             task: None,
             plan: false,
             helper_tools: Vec::new(),
+            image_generation: false,
             // The engine always gives these words; a host writes none of its own.
             refused_tool: Some("Scarlet refused {tool}. Carry on.".into()),
             workspace: None,

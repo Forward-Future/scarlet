@@ -300,6 +300,7 @@ function* promptSteps(ctx: Ctx, task: Task, opts: PromptOptions = {},
     // A request may have helpers that watch, hear and read for it and change nothing (none until 2026-12-13).
     ...(isProjectEditTask(task) && !aside && !c.evidenceOnly && { helperTools: [...HELPER_TOOLS] }),
     ...(workspaceTools && { workspace: true }),
+    ...(isImageGenerate(task) && { imageGeneration: true }),
     ...(extendedCacheTtl && { extendedCacheTtl: true }),
     refusedTool: workspaceTools ? REFUSED_OUTSIDE : REFUSED_TOOL,
   };

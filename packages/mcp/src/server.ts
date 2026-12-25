@@ -198,6 +198,8 @@ export interface ScarletMcpContext {
   imageGenerator?: Listener;
   /** Ephemeral harness directory (`SCARLET_GEMINI_DIR`) for reading generated images saved in the run's own brain folder. */
   geminiDir?: string;
+  /** The run's own Codex home (`SCARLET_CODEX_HOME`), for reading the images Codex made in this run. */
+  codexHome?: string;
   /**
    * The kinds of work the editor gave other models in Task models, signed in now, from the engine's answer about the
    * task. With any, the request has `hand_off`.
@@ -641,6 +643,7 @@ export function createScarletMcpServer(workspace: ScarletClient, ctx: ScarletMcp
       tool, client, projectId, session, taskId: ctx.taskId, agent: ctx.agent, task: ctx.task, author: ctx.author, caps, waitLeft,
       imageGenerator: ctx.imageGenerator,
       geminiDir: ctx.geminiDir,
+      codexHome: ctx.codexHome,
       postEvent,
       artifactDir,
       readArtifact: async path => readArtifact(await artifactDir(), path),

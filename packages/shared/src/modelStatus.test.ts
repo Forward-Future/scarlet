@@ -231,4 +231,25 @@ describe("inspectSelectedModels", () => {
     expect(offReport.autoHelperWarnings).toEqual([]);
     expect(offReport.explicitHelperIssues).toEqual([]);
   });
+
+  it("generates images with a signed-in Codex, and names Gemini first when both are signed out", () => {
+    const report = (codexSignedIn: boolean) => inspectSelectedModels({
+      hosts: [
+        studioHost({
+          agents: [
+            { id: "claude", installed: true, loggedIn: true, model: "editor-a", models: ["editor-a"] },
+            { id: "codex", installed: true, loggedIn: codexSignedIn, models: codexSignedIn ? ["runner-a"] : [] },
+            { id: "gemini", installed: true, loggedIn: false, models: [] },
+          ],
+        }),
+      ],
+      main: { agent: "claude", model: "editor-a" },
+      settings: { watching: "off", listening: "off", imageGeneration: "auto", taskModels: [] },
+      computerName: "Mac Studio",
+    });
+    expect(report(true).autoHelperWarnings.filter(i => i.role === "imageGeneration")).toEqual([]);
+    expect(report(false).autoHelperWarnings.filter(i => i.role === "imageGeneration")).toEqual([
+      expect.objectContaining({ agent: "gemini", reason: "signed_out" }),
+    ]);
+  });
 });

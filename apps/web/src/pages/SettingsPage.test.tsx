@@ -1405,6 +1405,12 @@ it.each([["Scarlet updates", ".settings-section-title"], ["release notes", ".abo
   },
 );
 
+it.each(["astra", "codex image"])("finds Image generation by Codex's generator: %s", async term => {
+  await open();
+  await typeInto(settingsSearch(), term);
+  expect(results().map(row => row.textContent)).toEqual(["Image generationModels"]);
+});
+
 it("lists Linked computers once and finds it by service name", async () => {
   linked.available = true;
   await open();
