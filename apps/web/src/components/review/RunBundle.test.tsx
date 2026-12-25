@@ -819,6 +819,9 @@ it("ticks active time, updates reported tokens, and carries both metrics across 
     act(() => vi.advanceTimersByTime(30_000));
     expect(time()).toBe("6s");
   }
+  view.rerender(<RequestMetrics attempts={[{ ...working, state: "running", workedMs: 6000, pendingHandOffs: { ids: ["tsk_child"] } }]} events={{}} />);
+  act(() => vi.advanceTimersByTime(30_000));
+  expect(time()).toBe("6s");
   const claimed = { ...working, startedAt: new Date().toISOString(), workedMs: 6000 };
   view.rerender(<RequestMetrics attempts={[claimed]} events={{}} />);
   act(() => vi.advanceTimersByTime(3000));

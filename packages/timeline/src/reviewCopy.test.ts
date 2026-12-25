@@ -541,3 +541,69 @@ it("does not stretch a short graphic past its duration or across a cut it ended 
     }
   }
 });
+
+it("does not let a microsecond crossfade or inset overhang across a restored cut drift sync", () => {
+  // Base has continuous camera picture on v2 (muted) and camera audio on v2_dialogue across 0–20 s.
+  const base = emptyTimeline("p");
+  base.tracks = [
+    { ...makeTrack("video", "V2", "v2"), clips: [makeMediaClip("cam", 100, 120, 0, { id: "v", volume: 0 })] },
+    { ...makeTrack("video", "Inset", "v4"), clips: [] },
+    { ...makeTrack("audio", "Dialogue", "v2_dialogue"), clips: [makeMediaClip("cam", 100, 120, 0, { id: "a", volume: 1 })] },
+  ];
+  base.version = "base";
+  // Case 1: cut 5.0–7.6 s (2.6 s) out, with an audio crossfade midpoint 40 us before 5.0.
+  const headFade = emptyTimeline("p");
+  headFade.version = "head-fade";
+  headFade.tracks = [
+    {
+      ...makeTrack("video", "V2", "v2"),
+      clips: [
+        makeMediaClip("cam", 100, 105, 0, { id: "v_left", volume: 0 }),
+        makeMediaClip("cam", 107.6, 120, 5, { id: "v_right", volume: 0 }),
+      ],
+    },
+    { ...makeTrack("video", "Inset", "v4"), clips: [] },
+    {
+      ...makeTrack("audio", "Dialogue", "v2_dialogue"),
+      clips: [
+        makeMediaClip("cam", 100, 105.03329, 0, { id: "a_left", volume: 1, audioFadeOut: 0.06666 }),
+        makeMediaClip("cam", 107.56663, 120, 5 - 0.03337, { id: "a_right", volume: 1, audioFadeIn: 0.06666 }),
+      ],
+    },
+  ];
+  const copyFade = reviewCopy(base, headFade, FPS)!;
+  expect(copyFade).toBeDefined();
+  // At t = 6.0 (inside the restored 5..7.6 s passage), v2 plays source 106 (not slipped -2.6 s to 103.4).
+  expect(spans(copyFade, "v2")).toEqual([[0, 20, 100, 120]]);
+  expect(spans(copyFade, "v2_dialogue")).toEqual([[0, 20, 100, 120]]);
+
+  // Case 2: cut 5.0–7.6 s out cleanly on dialogue, with a camera inset on v4 starting 25 us before 5.0.
+  // Before the fix, the 25 us overhang on the left side made the inset fill 5..7.6 s with 107.6..110.2 (2.6 s ahead).
+  const headInset = emptyTimeline("p");
+  headInset.version = "head-inset";
+  headInset.tracks = [
+    {
+      ...makeTrack("video", "V2", "v2"),
+      clips: [
+        makeMediaClip("cam", 100, 105, 0, { id: "v_left", volume: 0 }),
+        makeMediaClip("cam", 107.6, 120, 5, { id: "v_right", volume: 0 }),
+      ],
+    },
+    {
+      ...makeTrack("video", "Inset", "v4"),
+      clips: [makeMediaClip("cam", 107.6, 115, 5 - 0.000025, { id: "inset", volume: 0 })],
+    },
+    {
+      ...makeTrack("audio", "Dialogue", "v2_dialogue"),
+      clips: [
+        makeMediaClip("cam", 100, 105, 0, { id: "a_left", volume: 1 }),
+        makeMediaClip("cam", 107.6, 120, 5, { id: "a_right", volume: 1 }),
+      ],
+    },
+  ];
+  const copyInset = reviewCopy(base, headInset, FPS)!;
+  expect(copyInset).toBeDefined();
+  expect(spans(copyInset, "v4")).toEqual([[5, 15, 105, 115]]);
+  const insetAt6 = copyInset.tracks.find(t => t.id === "v4")!.clips.find(c => c.kind === "media" && c.timelineIn <= 6 && clipEnd(c) > 6)!;
+  expect(insetAt6.kind === "media" && insetAt6.sourceIn + (6 - insetAt6.timelineIn)).toBeCloseTo(106, 3);
+});

@@ -37,7 +37,17 @@ const WIN_EXTS = [".exe", ".cmd", ".bat", ".com"];
 export async function* copiesOnPath(name: string, env: NodeJS.ProcessEnv = process.env): AsyncGenerator<string> {
   const isWin = process.platform === "win32";
   const dirs = (env.PATH ?? env.Path ?? "").split(delimiter).filter(Boolean);
-  if (name === "opencode" && (env.HOME || env.USERPROFILE)) dirs.push(join((env.HOME || env.USERPROFILE)!, ".opencode", "bin"));
+  const home = env.HOME || env.USERPROFILE;
+  if (name === "opencode" && home) dirs.push(join(home, ".opencode", "bin"));
+  // Match the desktop host (`apps/desktop/src-tauri/src/util.rs`): the ChatGPT and Codex macOS apps bundle a Codex CLI.
+  // `SCARLET_APPLICATIONS_DIR` overrides `/Applications` (or disables it when empty) for isolated environments.
+  if (name === "codex" && process.platform === "darwin" && home) {
+    const systemApps = env.SCARLET_APPLICATIONS_DIR ?? "/Applications";
+    for (const apps of [join(home, "Applications"), ...(systemApps ? [systemApps] : [])]) {
+      dirs.push(join(apps, "ChatGPT.app", "Contents", "Resources", "codex-cli", "bin"));
+      dirs.push(join(apps, "Codex.app", "Contents", "Resources"));
+    }
+  }
   const exts = isWin ? (env.PATHEXT ? env.PATHEXT.split(";").map((e) => e.toLowerCase()) : WIN_EXTS) : [""];
   // npm puts an extensionless shell script beside each .cmd shim. Windows can't start it, so it comes last.
   const candidates = isWin ? (extname(name) ? [name] : [...exts.map((e) => name + e), name]) : [name];
