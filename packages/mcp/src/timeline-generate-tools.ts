@@ -435,7 +435,7 @@ export function registerTimelineGenerateTools(deps: TimelineGenerateToolsDeps) {
       // A keep that runs on past the recording plays to its end: ten runs in ten were sent back for a rounded length (to 2026-12-14).
       if (media.duration !== undefined) ranges.forEach((r, i) => {
         if (r.end <= media.duration! + 0.01 || r.start >= media.duration!) return;
-        trimmed.push(`keep[${i}] ends at ${media.duration} s, where the recording does`);
+        trimmed.push(`keep[${i}] ends at ${round3(media.duration!)} s, where the recording does`);
         r.end = media.duration!;
       });
       const placement = placed.evidence;
@@ -444,9 +444,9 @@ export function registerTimelineGenerateTools(deps: TimelineGenerateToolsDeps) {
         throw new Error("Keep ranges must be inside the selected source passage.");
       const problems: string[] = [];
       ranges.forEach((r, i) => {
-        if (r.end <= r.start) problems.push(`keep[${i}]: end (${r.end}) must be greater than start (${r.start})`);
+        if (r.end <= r.start) problems.push(`keep[${i}]: end (${round3(r.end)}) must be greater than start (${round3(r.start)})`);
         if (media.duration !== undefined && r.end > media.duration + 0.01) {
-          problems.push(`keep[${i}]: start ${r.start} is past the recording's end at ${media.duration} s`);
+          problems.push(`keep[${i}]: start ${round3(r.start)} is past the recording's end at ${round3(media.duration)} s`);
         }
       });
       if (revise && problems.length) refuse(`${revise.message}\nNothing was saved.`);

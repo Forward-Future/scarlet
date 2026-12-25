@@ -855,6 +855,7 @@ export class AgentHost {
           return; // Confirm delivery with the engine when the runner stops.
         }
         if (ev.type === "result") return; // summary goes in complete()
+        if (ev.type === "error") lastError = ev.text;
         void events.post({ type: ev.type, text: ev.text, data: ev.data });
       },
     });
@@ -869,6 +870,7 @@ export class AgentHost {
       + `${seen.tool} tool call${seen.tool === 1 ? "" : "s"}, ${seen.error} error${seen.error === 1 ? "" : "s"}${r.usage ? `, ${r.usage.inputTokens + r.usage.outputTokens} tokens` : ""}`);
 
     const runStarted = performance.now();
+    let lastError: string | undefined;
     let result = await run(prepared);
     ended(result, runStarted);
     // One report per claim replaces the last, so a failed resume's tokens go with the fresh run's.
@@ -884,6 +886,7 @@ export class AgentHost {
         }
         setActiveCwd(fresh.cwd);
         const freshStarted = performance.now();
+        lastError = undefined;
         result = await run(fresh, usage);
         ended(result, freshStarted);
       } catch (err) {
@@ -934,7 +937,8 @@ export class AgentHost {
     else if (authFailed) await this.markAgentSignedOut(task.agent);
     const error = confirmedQuota ? "Claude couldn’t finish this request. Try again." : plainAuthError(task.agent, rawError) ?? rawError;
     const summary = confirmedQuota && result.summary === rawError ? undefined : result.summary || undefined;
-    await events.post({ type: "error", text: error });
+    // Runners such as Gemini emit their fatal error via onEvent before returning; avoid posting it twice.
+    if (lastError !== error) await events.post({ type: "error", text: error });
     return complete("failed", summary, error, !!result.timedOut, sessionId);
   }
 

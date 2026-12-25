@@ -6,7 +6,7 @@ import { basename, dirname, extname, isAbsolute, join } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { fileInDirectory, heardAudio, heardAudioKey, isLinkedMedia, mediaFilePath, MissingFilterError, renameWithRetry, resolveMediaFileAsync } from "@scarlet/render";
 import { decodeImportFilename, importLinkFilename, type LibraryMediaFile, type User } from "@scarlet/shared";
-import { clock, hasInitialTimeline, newId, previewPixelHeight, ProjectSettings, videoFormat, type MediaAsset, type MediaKind, type Project } from "@scarlet/timeline";
+import { bestVideoFormat, clock, hasInitialTimeline, newId, previewPixelHeight, ProjectSettings, videoFormat, type MediaAsset, type MediaKind, type Project } from "@scarlet/timeline";
 import { engineIsAlive, type Ctx } from "../context.js";
 import { now } from "../db.js";
 import { readMissingColors } from "./mediaColor.js";
@@ -23,6 +23,7 @@ import { hearsSameTrack, publishMediaSelection, remakeTrackPreview } from "./aud
 import { assertDiskSpace, IMPORT_RESERVE_BYTES } from "./diskSpace.js";
 import { editorFirst } from "./editorFirst.js";
 import { awaitingVideoFormat, chosenAt } from "./filesOnTheWay.js";
+import { PROJECT_EDIT_KINDS } from "./tasks.js";
 import { fingerprintInTurn } from "./fingerprintQueue.js";
 import { downloadGoogleDrive, type ResolvedGoogleDriveFile } from "./googleDrive.js";
 import { downloadImport } from "./importUrl.js";
@@ -894,17 +895,32 @@ export async function ingestMedia(
       const saved = asset.importId && ctx.repos.projects.importedMedia(project.id, asset.importId);
       if (saved) return saved;
       const format = !opts.deferFormat && videoFormat(asset);
+      const activeEdit = ctx.repos.tasks.count(
+        `project_id = ? AND kind IN ${PROJECT_EDIT_KINDS} AND state IN ('claimed','running')`,
+        [project.id],
+      ) > 0;
       // Reading a new timeline can initialize its empty head before the first video has finished importing.
-      const match = format && !ctx.repos.projects.formatSet(project.id) && hasInitialTimeline(current) &&
-        !awaitingVideoFormat(ctx, project.id) &&
+      // Leave an auto-matched non-standard shape (such as a laptop screen recording dropped first) open to a
+      // standard published shape (16:9, 9:16, 1:1, 4:5) arriving before editing starts, while keeping the
+      // first standard shape fixed so adding e.g. 16:9 B-roll does not flip a 9:16 project.
+      const canMatch = !!format && hasInitialTimeline(current) && !awaitingVideoFormat(ctx, project.id);
+      const initialMatch = canMatch && !ctx.repos.projects.formatSet(project.id) &&
         JSON.stringify(current.settings) === JSON.stringify(ProjectSettings.parse({}));
+      const upgradeMatch = canMatch && !activeEdit && ctx.repos.projects.formatMatched(project.id) &&
+        current.settings.aspect === "custom" && format.aspect !== "custom";
       // Allocate the take number under this same write lock, even when two engines finish together.
       if (opts.versionedTake) asset.name = nextTakeName(ctx, project.id, asset.name);
       const media = ctx.repos.projects.putMedia(project.id, asset, "ingesting");
       recordMediaAdded(ctx, asset);
-      if (match) {
-        const updated = ctx.repos.projects.update(project.id, { settings: format });
-        ctx.bus.publish({ type: "project.updated", projectId: project.id, project: updated });
+      if (initialMatch || upgradeMatch) {
+        const nextFormat = upgradeMatch ? bestVideoFormat(ctx.repos.projects.listMedia(project.id)) : format;
+        if (nextFormat) {
+          const keepOpen = !activeEdit && nextFormat.aspect === "custom";
+          const updated = ctx.repos.projects.update(project.id, { settings: nextFormat }, keepOpen);
+          if (JSON.stringify(updated.settings) !== JSON.stringify(current.settings)) {
+            ctx.bus.publish({ type: "project.updated", projectId: project.id, project: updated });
+          }
+        }
       }
       return media;
     }, "immediate")();

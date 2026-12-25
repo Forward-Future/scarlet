@@ -101,11 +101,13 @@ async function runServe(argv: string[]) {
     { DeviceLinks, devices }, { logMachine, settingsLine }, { serve }, { createApp },
     { accessToken, editorToken, localUser, publishDesktopSession }, { attachWebSocket }, { DEFAULT_POSTHOG_KEY, SCARLET_VERSION }, { humanDuration }, { libraryDamaged }, { windowsStartupAccess },
     { importFolder }, { watchLoad }, { isOutOfDiskError },
+    { resolveLocalRuntime },
   ] = await Promise.all([
     import("./devices/links.js"), import("./services/machine.js"),
     import("@hono/node-server"), import("./app.js"), import("./auth.js"), import("./ws.js"),
     import("./telemetry/config.js"), import("./logText.js"), import("./libraryRecovery.js"), import("./privateStorage.js"),
     import("./headless.js"), import("./services/computerLoad.js"), import("./services/diskSpace.js"),
+    import("./transcribe/localRuntime.js"),
   ]);
   const solo = args.solo === true;
   const headless = args.headless === true || process.env.SCARLET_HEADLESS === "1";
@@ -194,7 +196,10 @@ async function runServe(argv: string[]) {
     const telemetry = ctx.telemetry.unavailable ? "unavailable" : ctx.telemetry.active ? "on" : "off";
     ctx.log(`[lifecycle] ready port=${boundPort} version=${SCARLET_VERSION} node=${process.version} solo=${solo} transcription=${transcription} telemetry=${telemetry} startup=${humanDuration(process.uptime() * 1000)} data=${dataDir}`);
     logMachine(line => ctx.log(line), ctx.shutdown, undefined, { dataDir });
-    try { ctx.log(`[lifecycle] settings ${settingsLine(ctx.settings())}`); } catch { /* Unreadable settings are said in the ready line. */ }
+    try {
+      const current = ctx.settings();
+      ctx.log(`[lifecycle] settings ${settingsLine(current, resolveLocalRuntime(ctx, current.transcription).selected)}`);
+    } catch { /* Unreadable settings are said in the ready line. */ }
   };
   // A kit's address names each item in it. Those of a big library take more than the 16 KB Node reads by default.
   const server = serve({ fetch: app.fetch, port, hostname, serverOptions: { maxHeaderSize: 64 * 1024 } }, (info: AddressInfo) => {

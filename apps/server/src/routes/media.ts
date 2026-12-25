@@ -5,7 +5,7 @@ import { existsSync } from "node:fs";
 import { lstat, mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { basename, extname, isAbsolute, join } from "node:path";
 import { MultipartParseError, parseMultipartRequest } from "@remix-run/multipart-parser/future";
-import { clipLogConversion, embedMediaMeta, openSeekableGraphic, packedGraphicPath, fileInDirectoryAsync, graphicFileStamp, indexedFrameInput, heardAudio, heardAudioKey, isLinkedMedia, isStillAsset, LOG_CONVERSION_REVISION, logConversionFromParams, logConversionOf, lookLutText, lutProblem, renameWithRetry, resolveLutFile, resolveMediaFileAsync } from "@scarlet/render";
+import { clipLogConversion, embedMediaMeta, ffprobeAvailable, openSeekableGraphic, packedGraphicPath, fileInDirectoryAsync, graphicFileStamp, indexedFrameInput, heardAudio, heardAudioKey, isLinkedMedia, isStillAsset, LOG_CONVERSION_REVISION, logConversionFromParams, logConversionOf, lookLutText, lutProblem, missingFfprobeMessage, renameWithRetry, resolveLutFile, resolveMediaFileAsync } from "@scarlet/render";
 import { Hono } from "hono";
 import { z } from "zod/v3";
 import { MediaFolderPath, TranscriptionService, AudioTrackSelection, DialogueVoiceRoles, isPlayableMedia, MediaKind, Provenance, WebSource } from "@scarlet/timeline";
@@ -45,6 +45,7 @@ import { fixTranscriptWords } from "../services/transcriptFix.js";
 import { recordingSpeechActivity } from "../services/recordingAudio.js";
 import { jsonBody, numberParam, optionalNumberParam, requireMedia, requireProjectHeader } from "./util.js";
 import { editorFirst } from "../services/editorFirst.js";
+import { scarletRenderAdapter } from "../render/scarletRender.js";
 
 const ImportRequest = z
   .object({
@@ -201,6 +202,9 @@ export function mediaRoutes(ctx: Ctx) {
       let provenance: Provenance | undefined;
       let source: WebSource | undefined;
       const guarded = await guardMediaUpload(ctx.paths.media(project.id), Number(c.req.header("content-length")), ctx.options.env);
+      if (ctx.render.probeMedia === scarletRenderAdapter.probeMedia && !ffprobeAvailable()) {
+        throw badRequest("probe_failed", missingFfprobeMessage());
+      }
       for await (const part of parseMultipartRequest(c.req.raw, { maxFileSize: Infinity })) {
         if (part.name === "file" && part.isFile) {
           if (name) throw badRequest("duplicate_file", "Send one file per upload");

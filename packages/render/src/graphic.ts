@@ -1924,12 +1924,14 @@ export function drawingBrowsers(format: "mov" | "mp4", { cores, memory = 0 }: Dr
 }
 
 /**
- * Join movie parts written with the same settings into `output`, in order, without encoding them again. Each part's
- * length is stated: an MP4 part's own ends where its last frame starts, and its frames would land early.
+ * Join movie parts written with the same settings (constant frame rate, no B-frames) into `output`, in order, without
+ * encoding them again. Omit the concat `duration` directive: ffmpeg parses it in microseconds, which truncates odd
+ * fractional rates (such as VFR-derived screen recordings) so `avg_frame_rate` drifts off the track clock and `r_frame_rate`
+ * snaps to a nearby integer, causing duplicate DTS warnings on short clips.
  */
 async function joinParts(parts: Array<{ file: string; seconds: number }>, output: string, opts: { ffmpegPath?: string; signal?: AbortSignal }) {
   const list = replaceExt(output, ".parts.txt");
-  await writeFile(list, parts.map(p => `file '${p.file.replace(/'/g, "'\\''")}'\nduration ${p.seconds.toFixed(9)}\n`).join(""), { signal: opts.signal });
+  await writeFile(list, parts.map(p => `file '${p.file.replace(/'/g, "'\\''")}'\n`).join(""), { signal: opts.signal });
   try {
     await runCapture(resolveFfmpeg(opts.ffmpegPath), [
       ...FFMPEG_BASE_ARGS, "-y", "-f", "concat", "-safe", "0", "-i", list, "-map", "0:v", "-c", "copy", "-movflags", "+faststart", output,

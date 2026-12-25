@@ -3,7 +3,7 @@ import { cors } from "hono/cors";
 import { matchedRoutes } from "hono/route";
 import type { ContentfulStatusCode } from "hono/utils/http-status";
 import { ZodError } from "zod/v3";
-import { GraphicPageError, MissingFilterError } from "@scarlet/render";
+import { ChromeNotFound, GraphicPageError, MissingFilterError } from "@scarlet/render";
 import { OpError, TimelinePlanningError } from "@scarlet/timeline";
 import { authMiddleware, type AppEnv } from "./auth.js";
 import { createContext, noteEngineStart, type Ctx, type ServerOptions } from "./context.js";
@@ -293,6 +293,9 @@ export function createApp(options: ServerOptions): ScarletApp {
     // A graphic's own page failed. Its writer can fix it when told why, and which files the page couldn't load.
     if (err instanceof GraphicPageError) {
       return c.json({ error: { code: "graphic_page_failed", message: [err.message, ...err.problems].join("\n") } }, 422);
+    }
+    if (err instanceof ChromeNotFound) {
+      return c.json({ error: { code: "chrome_not_found", message: err.message } }, 422);
     }
     if (err instanceof TimelinePlanningError) {
       return c.json({ error: { code: "timeline_limit", message: err.message } }, 422);

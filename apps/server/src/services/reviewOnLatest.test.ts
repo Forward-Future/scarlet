@@ -15,7 +15,7 @@ function setUp(...saved: Timeline[]) {
   const log = vi.fn();
   /** How the versions follow each other, and what the edits that made them did. */
   const links: { version: string; parent: string | null; changeId?: string; revertsVersion?: string }[] = [], changes: Record<string, Pick<Change, "ops">> = {};
-  const ctx = { log, repos: { versions: { get: (_: string, v: string) => versions.has(v) ? { timeline: versions.get(v) } : undefined,
+  const ctx = { log, repos: { projects: { listMedia: () => [] }, versions: { get: (_: string, v: string) => versions.has(v) ? { timeline: versions.get(v) } : undefined,
     ids: () => new Set(versions.keys()), links: () => links, insert }, changes: { get: (id: string) => changes[id] } } } as unknown as Ctx;
   return { ctx, insert, log, read: (v: string) => versions.get(v), links, changes };
 }

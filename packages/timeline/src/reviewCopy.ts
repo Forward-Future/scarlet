@@ -1,12 +1,16 @@
 import { isBlankCaption } from "./captions.js";
+import type { MediaAsset } from "./mediaSchema.js";
 import type { TimeRange } from "./schemaBase.js";
 import type { Clip, MediaClip, Timeline, Track } from "./timelineSchema.js";
 import { shiftClip, straightenCrossfades, trimHead, trimTail } from "./ops.js";
 import { firstIndex, intervalCandidates } from "./intervals.js";
-import { clipDuration, clipEnd, mainFootage, sourceAt, subtractRanges, timelineDuration } from "./time.js";
+import { clipDuration, clipEnd, mainFootage, sourceAt, sourceToTimeline, subtractRanges, timelineDuration } from "./time.js";
 import { CUT_LEAD_SECONDS, CUT_TAIL_SECONDS } from "./cutReview.js";
 import { MAX_PICTURE_OFFSET } from "./pictureSync.js";
 import { sourceTimeMap } from "./timeMap.js";
+
+/** Minimal media metadata used to keep review-copy fills from extending graphics or running past a file's end. */
+export type ReviewMedia = ReadonlyMap<string, Pick<MediaAsset, "kind" | "duration">>;
 
 /** A stretch of footage to lay back, on the passage's own clock, whether the shot after the passage opened with it, and the
  * track it played on. */
@@ -34,14 +38,14 @@ const straightOn = (clip: MediaClip) => !clip.freezeFrame && !clip.reverse && !c
  * the caller keeps `base`. `madeOn` is the version the cuts were saved on, where `base` was built from the video after
  * that save (`playedOver`).
  */
-export function reviewCopy(base: Timeline, head: Timeline, fps: number, madeOn?: Timeline): Timeline | undefined {
+export function reviewCopy(base: Timeline, head: Timeline, fps: number, madeOn?: Timeline, media?: ReviewMedia): Timeline | undefined {
   if (base.version && base.version === head.version) return head;
   const segments = segmentsOf(base, head, fps);
   if (!segments.some(s => s.shift !== null)) return;
   // Nothing left out and nothing moved: the latest version reads as it is.
   if (segments.every(s => s.shift !== null && Math.abs(s.shift) < 0.5 / fps)) return sameClock(base, head, fps) ? head : undefined;
   const footage = footageOf(base), over = playedOver(base, madeOn, fps);
-  const copy = layOut(head, segments, fps, passage => over(footage, passage));
+  const copy = layOut(head, segments, fps, passage => over(footage, passage), media);
   return sameClock(base, copy, fps) ? copy : undefined;
 }
 
@@ -53,7 +57,7 @@ export interface CutPassage { base: Timeline; removed: TimeRange; at: number; ma
  * cut whose earlier version no longer runs beside the latest one (`cutsLineUp`): a shot next to it was made longer, or
  * footage before it moved. `removed` is each passage on it, in the order given; a join holds one passage at most.
  */
-export function putBackPassages(head: Timeline, passages: readonly CutPassage[], fps: number): { timeline: Timeline; removed: TimeRange[] } {
+export function putBackPassages(head: Timeline, passages: readonly CutPassage[], fps: number, media?: ReviewMedia): { timeline: Timeline; removed: TimeRange[] } {
   const segments: Segment[] = [], footage = new Map<Segment, BaseFootage>(), over = new Map<Timeline, ReturnType<typeof playedOver>>();
   const removed: TimeRange[] = [], edges = pictureEdges(head);
   // The video's sound can end a frame after its picture: the footage follows the picture.
@@ -73,7 +77,7 @@ export function putBackPassages(head: Timeline, passages: readonly CutPassage[],
   }
   const end = timelineDuration(head) + added;
   if (end > from) segments.push({ start: from, end, shift: -added });
-  return { timeline: layOut(head, segments, fps, s => footage.get(s)!), removed };
+  return { timeline: layOut(head, segments, fps, s => footage.get(s)!, media), removed };
 }
 
 /** Where the picture cuts. Sound crossfades over a join, so its own edges sit a frame either side. */
@@ -176,7 +180,7 @@ function playedOver(base: Timeline, madeOn: Timeline | undefined, fps: number): 
 }
 
 /** `head` laid out in `segments`, with the footage each passage it left out had put back on every track. */
-function layOut(head: Timeline, segments: Segment[], fps: number, footage: (passage: Segment) => BaseFootage): Timeline {
+function layOut(head: Timeline, segments: Segment[], fps: number, footage: (passage: Segment) => BaseFootage, media?: ReviewMedia): Timeline {
   const near = 0.5 / fps;
   const source = structuredClone(head);
   // A crossfade on a join that comes apart goes back to the straight cut at its centre, as when the cut is put back.
@@ -206,7 +210,7 @@ function layOut(head: Timeline, segments: Segment[], fps: number, footage: (pass
     copy.tracks.push(target);
     indexed.push({ ...indexReviewTrack(target, laid, near), now: new Map(track.clips.map(c => [c.id, c])) });
   }
-  for (const s of segments) if (s.shift === null) putBackPassage(indexed, footage(s), { start: s.start, end: s.end }, 1.5 / fps);
+  for (const s of segments) if (s.shift === null) putBackPassage(indexed, footage(s), { start: s.start, end: s.end }, 1.5 / fps, media);
   for (const { track, removed } of indexed) track.clips = rejoin(track.clips.filter(c => !removed.has(c)).sort((a, b) => a.timelineIn - b.timelineIn), near);
   copy.markers = source.markers.flatMap(m => {
     const time = onBase(segments, m.time, "right");
@@ -316,7 +320,7 @@ function onBase(segments: Segment[], t: number, side: "left" | "right"): number 
   return hit ? t - hit.shift! : null;
 }
 
-function putBackPassage(tracks: ReviewTrack[], footage: BaseFootage, removed: TimeRange, frame: number) {
+function putBackPassage(tracks: ReviewTrack[], footage: BaseFootage, removed: TimeRange, frame: number, media?: ReviewMedia) {
   const { tracks: base, media: baseMedia } = footage;
   const length = removed.end - removed.start, around = { start: removed.start - frame, end: removed.end + frame };
   const sides = tracks.map(index => {
@@ -334,10 +338,11 @@ function putBackPassage(tracks: ReviewTrack[], footage: BaseFootage, removed: Ti
   const anchors = { left: beside("left"), right: beside("right") };
   const laid = sides.map(({ index, left, right }) => {
     // Where the cut ran on into the shot after it, that much looks as that shot does, and the rest as the one before it.
-    const after = right ? piecesFor(right, false, anchors.right, length, frame).filter(p => p.opens || !left) : [];
-    const upTo = left && after[0] ? after[0].timelineIn : length;
     const across = !!left && !!right && index.origin.get(left) === index.origin.get(right);
-    const before = left ? piecesFor(left, true, anchors.left, length, frame, across).filter(p => p.timelineIn < upTo - EPS).map(p => trimTail(p, upTo)) : [];
+    const rawBefore = left ? piecesFor(left, true, anchors.left, length, frame, across, media) : [];
+    const after = right ? piecesFor(right, false, anchors.right, length, frame, false, media).filter(p => p.opens || !rawBefore.length) : [];
+    const upTo = rawBefore.length && after[0] ? after[0].timelineIn : length;
+    const before = rawBefore.filter(p => p.timelineIn < upTo - EPS).map(p => trimTail(p, upTo));
     return [...before.map(p => ({ p, look: left! })), ...after.map(p => ({ p, look: right! }))];
   });
   /**
@@ -354,7 +359,20 @@ function putBackPassage(tracks: ReviewTrack[], footage: BaseFootage, removed: Ti
   for (const [i, { index, track, left, right, ending, starting }] of sides.entries()) {
     const bridged = bridge(index, ending, starting);
     const pieces = laid[i]!.flatMap(({ p, look }) => once(track, p, look.mediaId, p.from).map(p => ({ p, look })));
-    const fills = pieces.filter(({ p }) => p.sourceOut - p.sourceIn > EPS).map(({ p, look }, i): MediaClip => {
+    const minStart = track.kind === "video" && left ? Math.max(removed.start, clipEnd(left)) : removed.start;
+    const maxEnd = track.kind === "video" && right && right !== left ? Math.min(removed.end, right.timelineIn) : removed.end;
+    const fits = (p: Piece) => {
+      if (track.kind !== "video") return p;
+      const start = Math.max(0, minStart - removed.start), end = maxEnd - removed.start;
+      if (end <= start + EPS || clipEnd(p) <= start + EPS || p.timelineIn >= end - EPS) return undefined;
+      let next = p.timelineIn < start ? trimHead(p, start) as Piece : p;
+      if (clipEnd(next) > end + EPS) next = trimTail(next, end) as Piece;
+      return next;
+    };
+    const fills = pieces.flatMap(({ p, look }) => {
+      const trimmed = fits(p);
+      return trimmed && trimmed.sourceOut - trimmed.sourceIn > EPS ? [{ p: trimmed, look }] : [];
+    }).map(({ p, look }, i): MediaClip => {
       const { keyframes: _keyframes, transitionIn: _transitionIn, volumeKeyframes: levels, ...rest } = look;
       // How it plays is its own: a shot held since, which is silent, neither holds nor silences what was cut out beside it.
       return { ...rest, id: `${look.id}~back${Math.round(removed.start * 1000)}-${i}`, timelineIn: removed.start + p.timelineIn,
@@ -430,7 +448,7 @@ interface Beside { track: Track; clip: MediaClip; pieces: Piece[]; there: boolea
  * there. The voice keeps time: a picture slipped against it since for lip sync is slipped as far there, and a recording
  * laid in since plays as far from it as it does beside the passage now.
  */
-function piecesFor(look: MediaClip, isLeft: boolean, beside: Beside[], length: number, frame: number, across = false): Piece[] {
+function piecesFor(look: MediaClip, isLeft: boolean, beside: Beside[], length: number, frame: number, across = false, media?: ReviewMedia): Piece[] {
   const own = beside.find(s => s.clip === look);
   const sounding = (s: Beside) => !s.track.muted && s.clip.volume > 0;
   // Footage that plays its own sound keeps its own time.
@@ -438,7 +456,21 @@ function piecesFor(look: MediaClip, isLeft: boolean, beside: Beside[], length: n
   // A recording laid in since: only footage that ran up to the passage can run on through it.
   const known = own?.there;
   if (!known && !isLeft) return [];
-  const itself = known ? own!.pieces : [runningOn(look, length)];
+  const asset = !known ? media?.get(look.mediaId) : undefined;
+  // A graphic added after the cut that ended right at the join is not a continuous recording: leave it
+  // stopped there so the following shot or any restored original footage can fill the gap instead.
+  if (!known && !across && asset?.kind === "graphic") return [];
+  const limit = !known && !look.freezeFrame && asset?.duration !== undefined && asset.duration > 0 ? asset.duration : undefined;
+  const bound = (pieces: Piece[]) => limit === undefined ? pieces : pieces.flatMap(p => {
+    if (p.freezeFrame || p.reverse || p.sourceOut <= limit + EPS) return [p];
+    if (p.sourceIn >= limit - EPS) return [];
+    if (p.speedKeyframes?.length) {
+      const end = sourceToTimeline(p, limit);
+      return end > p.timelineIn + EPS ? [trimTail(p, end) as Piece] : [];
+    }
+    return [{ ...p, sourceOut: limit }];
+  });
+  const itself = known ? own!.pieces : bound([runningOn(look, length)]);
   // What is held, backwards or on a ramp is in step with nothing, and neither is a graphic that runs across the join.
   if (!straightOn(look) || (!known && across)) return itself;
   const now = (clip: MediaClip) => isLeft ? clip.sourceOut : clip.sourceIn;
@@ -451,7 +483,7 @@ function piecesFor(look: MediaClip, isLeft: boolean, beside: Beside[], length: n
     ?? same.find(s => s.clip.mediaId === look.mediaId) ?? same[0];
   if (!clock || clock === own) return itself;
   const apart = now(look) - now(clock.clip);
-  if (!known) return further(clock.pieces, apart);
+  if (!known) return bound(further(clock.pieces, apart));
   // The same recording further off than lip sync slips it isn't playing in step with the voice beside the passage (a
   // picture held over a cut, say), so it plays what `base` played there.
   const from = then(own!), slip = from === undefined ? 0 : apart - (from - then(clock)!);

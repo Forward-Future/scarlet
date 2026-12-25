@@ -484,7 +484,7 @@ export function registerExportAndTaskTools(deps: ExportAndTaskToolsDeps) {
       "hand_off",
       `Delegate a brief to a model assigned in Settings. Its edits join this request and can change the timeline. ${wait}`,
       { type: z.string().trim().min(1).max(40).optional().describe("The kind of work, by its name in Work the editor gives to other models"),
-        brief: z.string().trim().min(1).max(8000).optional().describe("What the model should make or change, where, and what it needs to know"),
+        brief: z.string().trim().min(1).max(8000).optional().describe("What the model should make or change, where, and what it needs to know (up to 8,000 characters)"),
         handoffId: z.string().min(1).optional().describe("A hand-off already under way, to wait for it") },
       async ({ type, brief, handoffId }) => {
         if (!handoffId && (!type || !brief)) return text("Give the kind of work and a brief, or the handoffId of a hand-off under way.");

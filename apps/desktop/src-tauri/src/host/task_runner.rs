@@ -387,7 +387,19 @@ impl HostRuntime {
         }
 
         // Events: forwarded in order by a consumer task so completion waits for them.
-        let (sink, consumer) = self.forward_events(self.api.for_run(task.model_run.as_deref()), &task.id, task.started_at.clone());
+        let (raw_sink, consumer) = self.forward_events(self.api.for_run(task.model_run.as_deref()), &task.id, task.started_at.clone());
+        let last_error: Arc<std::sync::Mutex<Option<String>>> = Arc::new(std::sync::Mutex::new(None));
+        let sink: runner::EventSink = {
+            let last_error = last_error.clone();
+            Arc::new(move |ev| {
+                if ev.kind == "error" {
+                    if let Ok(mut slot) = last_error.lock() {
+                        *slot = Some(ev.text.clone());
+                    }
+                }
+                raw_sink(ev);
+            })
+        };
 
         let env = detect::runner_env(&task.agent, &self.agents.read().await, &self.agent_env());
         let model = task.model.clone().or_else(|| self.models.get(&task.agent).cloned());
@@ -444,6 +456,9 @@ impl HostRuntime {
                         *r.run_dir.lock().unwrap() = active_dir.clone();
                     }
                     live.set_base(usage.clone());
+                    if let Ok(mut slot) = last_error.lock() {
+                        *slot = None;
+                    }
                     result = run_agent(options(p)).await;
                     self.remove_copied_opencode_auth_if_owner(&task, run.as_ref(), &active_dir).await;
                     log_exit(&task.id, result.exit_code);
@@ -491,7 +506,10 @@ impl HostRuntime {
                 if auth_failed {
                     self.mark_agent_signed_out(&task.agent).await;
                 }
-                self.post_event(&task, "error", error.clone(), None).await;
+                let already_emitted = last_error.lock().ok().and_then(|s| s.clone()).as_deref() == Some(error.as_str());
+                if !already_emitted {
+                    self.post_event(&task, "error", error.clone(), None).await;
+                }
                 self.finish_attempt_in_dir(&task, "failed", summary, Some(error), stopped, result.session_id.clone(), run.as_ref(), &active_dir).await;
                 model_unavailable
             }
