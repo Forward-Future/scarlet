@@ -621,7 +621,7 @@ async function runTranscription(ctx: Ctx, projectId: string, asset: MediaAsset, 
     audioLane(ctx).finish(work, alignment);
     const stored = save(finalized);
     // The run was cancelled while it aligned, so nobody will finish: the saved transcript keeps the times it has.
-    if (!stored && early) keepTimes(ctx, asset.id, task.id);
+    if (!stored && early) keepTimes(ctx, projectId, asset.id, task.id);
     if (stored?.speakerSource && !attribution) {
       const decoded = wav && stamp && asset.path === stored.speakerSource.path && matchesSpeakerStream(stored.speakerSource, heardAudio(asset))
         ? { wav, audio: heardAudio(asset), size: stamp.size, mtimeMs: stamp.mtimeMs, ctimeMs: stamp.ctimeMs } : undefined;
@@ -675,7 +675,7 @@ async function runTranscription(ctx: Ctx, projectId: string, asset: MediaAsset, 
     }
     // An interruption or scheduled network retry keeps the cursor. Any other ending leaves nobody to finish the
     // alignment, so the transcript keeps the times it has.
-    if (early && !(running && recoverable)) keepTimes(ctx, asset.id, task.id);
+    if (early && !(running && recoverable)) keepTimes(ctx, projectId, asset.id, task.id);
     throw e;
   } finally {
     lane.finish(work, alignment);
@@ -707,11 +707,10 @@ export function editorWordFixes(ctx: Ctx, projectId: string, mediaId: string, id
 }
 
 /** Stop waiting for word alignment on a recording's transcript: its times are as final as they will get. */
-function keepTimes(ctx: Ctx, mediaId: string, owner?: string) {
+function keepTimes(ctx: Ctx, projectId: string, mediaId: string, owner?: string) {
   ctx.db.transaction(() => {
-    if (owner && ctx.repos.tasks.select("kind = 'transcribe' AND json_extract(json, '$.context.mediaId') = ?",
-      [mediaId], "created_at DESC, rowid DESC LIMIT 1")[0]?.id !== owner) return;
-    for (const { aligning: _a, ...transcript } of ctx.repos.transcripts.select("media_id = ? AND json_extract(json, '$.aligning') IS NOT NULL", [mediaId])) {
+    if (owner && latestTranscription(ctx, projectId, mediaId)?.id !== owner) return;
+    for (const { aligning: _a, ...transcript } of ctx.repos.transcripts.select("project_id = ? AND media_id = ? AND json_extract(json, '$.aligning') IS NOT NULL", [projectId, mediaId])) {
       ctx.repos.transcripts.put(transcript);
     }
   }, "immediate")();
@@ -730,13 +729,13 @@ export function settleAlignment(ctx: Ctx, media: MediaWithStatus & { projectId: 
   // Reading a transcript never sends a recording to a cloud service, and never repeats a run that failed by itself:
   // both wait for the editor's Retry, and the transcript keeps the times it has.
   const last = latestTranscription(ctx, projectId, media.id);
-  if (!provider || provider.name !== "whispercpp" || last?.state === "cancelled" || (last?.state === "failed" && !last.interrupted)) return keepTimes(ctx, media.id);
+  if (!provider || provider.name !== "whispercpp" || last?.state === "cancelled" || (last?.state === "failed" && !last.interrupted)) return keepTimes(ctx, projectId, media.id);
   // A read may continue an existing local transcript, but a different preset is a new transcription request.
   const partial = ctx.db.prepare(`SELECT json_extract(json, '$.provider') AS provider, json_extract(json, '$.localModel') AS model
     FROM transcripts WHERE id = ? AND media_id = ? AND json_extract(json, '$.aligning') IS NOT NULL`).get(transcriptId, media.id) as
     { provider: string | null; model: string | null } | undefined;
   if (!partial) return;
-  if ((partial.provider && partial.provider !== provider.name) || (partial.model && partial.model !== provider.localModel)) return keepTimes(ctx, media.id);
+  if ((partial.provider && partial.provider !== provider.name) || (partial.model && partial.model !== provider.localModel)) return keepTimes(ctx, projectId, media.id);
   const { projectId: _p, status: _s, error: _e, ...asset } = media;
   const { task, done } = startWithProvider(ctx, projectId, asset, provider, provider.name, undefined, "interrupt",
     { interrupted: last?.interrupted ? last : undefined, stranded: transcriptId });
