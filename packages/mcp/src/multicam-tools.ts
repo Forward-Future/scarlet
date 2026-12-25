@@ -27,7 +27,7 @@ import {
 import { round3 } from "./analysis.js";
 import { fitSync, matchAudio, syncPoints, syncRate, type SyncFit } from "./audio-sync.js";
 import { editReasonInput, makeIntentInput, reviewGroupInput, timelineEditsInput } from "./mcp-schema.js";
-import type { MediaSession } from "./media-session.js";
+import { readWaveformEnvelope, type MediaSession } from "./media-session.js";
 import { requireMediaAsset, type SessionErrorHelpers } from "./media-state.js";
 import {
   correlateSpeakersToCameras,
@@ -131,19 +131,17 @@ export function registerMulticamTools(deps: MulticamToolsDeps) {
   const intentInput = makeIntentInput(Boolean(taskId));
 
   /** Read a recording's full 50 Hz peak envelope (cached per call). */
-  async function readEnvelope(asset: MediaAsset): Promise<Float64Array> {
+  function readEnvelope(asset: MediaAsset): Promise<Float64Array> {
     const count = Math.floor(Math.min(asset.duration ?? 0, MAX_ENVELOPE_SECONDS) * syncRate);
-    if (!carriesAudio(asset) || !(count > 0)) return new Float64Array();
-    const values = new Float64Array(count);
-    for (let start = 0; start < count; start += 10_000) {
-      const end = Math.min(start + 10_000, count);
-      const wave = await readPrepared(asset.id, "waveform", () => client.waveformPeaks(asset.id, start / syncRate, end / syncRate, end - start));
-      if (wave.peaks.length !== end - start) {
-        throw new Error(`The waveform of ${asset.id} covered ${wave.peaks.length} of ${end - start} samples from ${(start / syncRate).toFixed(1)} s. Retry or supply an explicit offset.`);
-      }
-      values.set(wave.peaks, start);
-    }
-    return values;
+    if (!carriesAudio(asset) || !(count > 0)) return Promise.resolve(new Float64Array());
+    return readWaveformEnvelope(
+      asset.id,
+      count,
+      syncRate,
+      readPrepared,
+      (from, to, points) => client.waveformPeaks(asset.id, from, to, points),
+      "Retry or supply an explicit offset.",
+    );
   }
 
   /** Helper to run `timelineSync` reusing an in-memory map of 50 Hz envelopes. */

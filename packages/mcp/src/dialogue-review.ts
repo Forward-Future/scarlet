@@ -3,6 +3,7 @@ import { ScarletApiError, type InspectionResult, type ScarletClient, type SheetR
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import type { z } from "zod/v3";
 import { dbfs } from "./analysis.js";
+import { Lanes } from "./review-prep.js";
 
 interface InspectionReceipt {
   complete: boolean;
@@ -27,6 +28,8 @@ export const MAX_WHOLE_PICTURE_SHEETS = 48;
 /** Activity sheets check every frame in windows up to twelve seconds. Neighbors overlap a little, so frame snapping never leaves a gap. */
 const ACTIVITY_SECONDS = 11.9;
 const OVERLAP = 0.04;
+/** Bound concurrent 59 s waveform reads in one inspection because each triggers server-side voice activity detection. */
+const WAVEFORM_CONCURRENCY = 3;
 
 /** Equal, slightly overlapping activity windows that cover [from, to]. */
 export function activityWindows(from: number, to: number) {
@@ -92,43 +95,82 @@ export async function inspectDialogueSuggestion(client: ScarletClient, change: C
   const whole = images && wholePicture && wholeSheets <= MAX_WHOLE_PICTURE_SHEETS;
 
   let heard = false;
+  const waveformLanes = new Lanes(WAVEFORM_CONCURRENCY);
+  const settle = <T>(run: () => Promise<T>): Promise<T> => {
+    try { return run(); } catch (err) { return Promise.reject(err); }
+  };
   const inspectTarget = async ({ track, asset, a, b, from, to, visible, audible }: Target) => {
     const out: CallToolResult["content"] = [];
     info({ track, mediaId: asset.id, sourceStart: a, sourceEnd: b, visible, audible }, out);
     try {
+      const transcriptPromise = audible
+        ? settle(() => client.transcript(asset.id, { from, to, granularity: "word", audioSources: true }))
+        : undefined;
+      const waveRanges: Array<[number, number]> = [];
       if (audible) {
-        const transcript = await client.transcript(asset.id, { from, to, granularity: "word", audioSources: true }).catch((err: unknown) => {
+        for (let t = from; t < to - 1e-6; t += 59) waveRanges.push([t, Math.min(t + 59, to)]);
+      }
+      const wavePromises = waveRanges.map(([t, end]) =>
+        waveformLanes.run(() => 0, () => client.waveform(asset.id, t, end, 64, false, true)),
+      );
+      const audioWindows: Array<[number, number]> = audible && audio
+        ? (to - from <= 8 ? [[from, to]] : [[from, from + 4], [to - 4, to]])
+        : [];
+      const audioPromises = audioWindows.map(([s, e]) =>
+        settle(() => client.sourceAudio(change.projectId, { mediaId: asset.id, from: s, to: e })),
+      );
+      const short = to - from <= 12;
+      // Return an overview of longer removals and identify windows available for closer inspection.
+      const requests = visible && images
+        ? (short ? [{ from, to, mode: "activity" as const }]
+          : whole ? activityWindows(from, to).map(w => ({ ...w, mode: "activity" as const }))
+          : Array.from({ length: Math.ceil((to - from - 1e-6) / 118) }, (_, i) => ({ from: from + i * 118, to: Math.min(from + (i + 1) * 118, to), mode: "uniform" as const })))
+        : [];
+      const sheetPromises = requests.map(r => settle(() => sheet({ mediaId: asset.id, count: 6, ...r })));
+
+      const [transcriptOutcomes, waveOutcomes, audioOutcomes, sheetOutcomes] = await Promise.all([
+        Promise.allSettled(transcriptPromise ? [transcriptPromise] : []),
+        Promise.allSettled(wavePromises),
+        Promise.allSettled(audioPromises),
+        Promise.allSettled(sheetPromises),
+      ]);
+
+      if (audible) {
+        const transcriptOutcome = transcriptOutcomes[0]!;
+        let transcript: Awaited<ReturnType<ScarletClient["transcript"]>> | null = null;
+        if (transcriptOutcome.status === "fulfilled") {
+          transcript = transcriptOutcome.value;
+        } else {
+          const err: unknown = transcriptOutcome.reason;
           // A recording without a transcript has no words to show. Anything else is a read that failed.
           if (!(err instanceof ScarletApiError && err.status === 404)) unavailable?.(`failed to read the words of ${asset.id} for a cut inspection`, err);
-          return null;
-        });
+        }
         const words = transcript?.segments.flatMap(s => s.words).filter(w => w.end > from && w.start < to);
         info({ words: words?.map(w => [w.start, w.end, w.text, w.speaker ?? w.audioSource ?? null]) ?? null }, out);
-        for (let t = from; t < to - 1e-6; t += 59) {
-          const wf = await client.waveform(asset.id, t, Math.min(t + 59, to), 64, false, true);
+        for (const outcome of waveOutcomes) {
+          if (outcome.status === "rejected") throw outcome.reason;
+          const wf = outcome.value;
           // RMS in dBFS, 64 buckets over the window, as every audio tool reports levels.
           info({ from: wf.from, to: wf.to, voice: wf.speechActivity, levelsDb: wf.rms?.map(dbfs) }, out);
           if (!wf.speechActivity || !wf.rms) receipt.complete = false;
         }
-        if (audio) {
-          const windows = to - from <= 8 ? [[from, to]] : [[from, from + 4], [to - 4, to]];
-          for (const [s, e] of windows) {
-            const { wav } = await client.sourceAudio(change.projectId, { mediaId: asset.id, from: s!, to: e! });
-            if (deliverAudio) out.push(...await deliverAudio(wav, { mediaId: asset.id, from: s!, to: e! }));
-            else out.push({ type: "audio", mimeType: "audio/wav", data: wav });
-          }
+        // Defer deliverAudio until preceding steps succeed so failed reads do not write stray WAV files.
+        for (let i = 0; i < audioWindows.length; i++) {
+          const outcome = audioOutcomes[i]!;
+          if (outcome.status === "rejected") throw outcome.reason;
+          const [s, e] = audioWindows[i]!;
+          const { wav } = outcome.value;
+          if (deliverAudio) out.push(...await deliverAudio(wav, { mediaId: asset.id, from: s, to: e }));
+          else out.push({ type: "audio", mimeType: "audio/wav", data: wav });
         }
         heard = true;
       }
       if (visible) {
         if (!images) { receipt.complete = false; info({ missing: "Frame inspection is unavailable in this session, so the picture of this cut is unchecked." }, out); return out; }
-        const short = to - from <= 12;
-        // Return an overview of longer removals and identify windows available for closer inspection.
-        const requests = short ? [{ from, to, mode: "activity" as const }]
-          : whole ? activityWindows(from, to).map(w => ({ ...w, mode: "activity" as const }))
-          : Array.from({ length: Math.ceil((to - from - 1e-6) / 118) }, (_, i) => ({ from: from + i * 118, to: Math.min(from + (i + 1) * 118, to), mode: "uniform" as const }));
-        const sheets = await Promise.all(requests.map(r => sheet({ mediaId: asset.id, count: 6, ...r })));
-        for (const [i, result] of sheets.entries()) {
+        for (let i = 0; i < requests.length; i++) {
+          const outcome = sheetOutcomes[i]!;
+          if (outcome.status === "rejected") throw outcome.reason;
+          const result = outcome.value;
           const span = `${asset.id} ${requests[i]!.from.toFixed(1)}–${requests[i]!.to.toFixed(1)} s`;
           if (!result.windows.length) throw new Error(`Frames of ${span} are unavailable. Inspect this index again, or mark it ask.`);
           for (const w of result.windows) {

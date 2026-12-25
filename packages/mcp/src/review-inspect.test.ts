@@ -2,12 +2,13 @@ import { existsSync, readFileSync } from "node:fs";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { ScarletClient } from "@scarlet/shared";
-import { emptyTimeline, makeMediaClip, type CutReview } from "@scarlet/timeline";
+import { emptyTimeline, makeMediaClip, type Change, type CutReview, type MediaAsset } from "@scarlet/timeline";
+import { inspectDialogueSuggestion } from "./dialogue-review.js";
 import { createScarletMcpServer } from "./server.js";
 import { makeState, startMockServer, type MockServer } from "./mock-server.js";
 import { ReviewInspections } from "./review-prep.js";
@@ -324,4 +325,165 @@ it("notes when a hearing session skips audio with includeAudio false", async ({ 
   const { call } = await hearingSession(onTestFinished, { moved: false, sound: neverReady(onTestFinished) });
   const footer = texts(await call("dialogue_review_inspect", { index: 3, includeAudio: false })).at(-1);
   expect(footer).toMatchObject({ complete: true, audioSkipped: expect.stringContaining("includeAudio was false") });
+});
+
+describe("inspectDialogueSuggestion concurrency and ordering", () => {
+  const makeFixture = (cutStart: number, cutEnd: number) => {
+    const media: MediaAsset[] = [{ id: "m1", kind: "video", name: "talk.mp4", path: "talk.mp4", duration: 400, width: 1920, height: 1080, fps: 30, hasAudio: true }];
+    const orig = emptyTimeline("prj_test");
+    orig.version = "v1";
+    orig.tracks[0]!.clips.push(makeMediaClip("m1", 0, 400, 0));
+    const rev: CutReview = { original: orig, proposed: orig, firstCut: false, cuts: [{ removed: { start: cutStart, end: cutEnd }, at: cutStart, beforeClip: 0 }] };
+    const change = { id: "chg", projectId: "prj_test", intent: "suggestion", state: "ready", fromVersion: "v1", toVersion: "v2", description: "d", ranges: [{ start: cutStart, end: cutEnd }], renders: [] } as unknown as Change;
+    return { media, rev, change };
+  };
+
+  it("overlaps audible and visible reads, bounds waveform concurrency, and preserves exact output order", async () => {
+    // 10..210 -> padded 8.8..211.2 (202.4 s): 4 waveform chunks, 2 sourceAudio windows, 2 uniform sheets.
+    const { media, rev, change } = makeFixture(10, 210);
+    const gate = () => {
+      let release!: () => void;
+      const promise = new Promise<void>(r => { release = r; });
+      return { promise, release };
+    };
+    let activeTotal = 0, maxTotal = 0;
+    let activeWave = 0, maxWave = 0;
+    const transcriptGate = gate();
+    const waveGates: ReturnType<typeof gate>[] = [];
+    const audioGates: ReturnType<typeof gate>[] = [];
+    const sheetGates: ReturnType<typeof gate>[] = [];
+
+    const client = {
+      transcript: async () => {
+        activeTotal++; maxTotal = Math.max(maxTotal, activeTotal);
+        await transcriptGate.promise;
+        activeTotal--;
+        return { id: "t1", mediaId: "m1", segments: [{ id: "s1", start: 0, end: 400, text: "hello", words: [{ text: "hello", start: 10, end: 10.4 }] }] };
+      },
+      waveform: async (_id: string, from: number, to: number, points: number) => {
+        const g = gate();
+        waveGates.push(g);
+        activeTotal++; maxTotal = Math.max(maxTotal, activeTotal);
+        activeWave++; maxWave = Math.max(maxWave, activeWave);
+        await g.promise;
+        activeWave--; activeTotal--;
+        return { mediaId: "m1", from, to, peaks: Array(points).fill(0.2), rms: Array(points).fill(0.1), speechActivity: [] };
+      },
+      sourceAudio: async (_pid: string, req: { from: number; to: number }) => {
+        const g = gate();
+        audioGates.push(g);
+        activeTotal++; maxTotal = Math.max(maxTotal, activeTotal);
+        await g.promise;
+        activeTotal--;
+        return { wav: Buffer.from(`wav:${req.from.toFixed(1)}`).toString("base64") };
+      },
+    } as unknown as ScarletClient;
+    const delivered: number[] = [];
+    const sheet = async (req: { from?: number; to?: number }) => {
+      const g = gate();
+      sheetGates.push(g);
+      activeTotal++; maxTotal = Math.max(maxTotal, activeTotal);
+      await g.promise;
+      activeTotal--;
+      return { state: "ready" as const, windows: [{ label: "Source", id: "m1", clock: "source" as const, range: { start: req.from!, end: req.to! }, timestamps: [req.from!], columns: 3, jpeg: Buffer.from(`jpg:${req.from!.toFixed(1)}`).toString("base64") }] };
+    };
+    const pending = inspectDialogueSuggestion(client, change, rev, media, 0, {
+      audio: true,
+      images: true,
+      sheet,
+      deliverAudio: async (wav, meta) => {
+        delivered.push(meta.from);
+        return [{ type: "text", text: JSON.stringify({ listen: meta.from, wav }) }];
+      },
+    });
+
+    // Wait for all initial concurrent requests: 1 transcript + 3 waveforms (4th queued) + 2 sourceAudio + 2 sheets = 8.
+    await until(() => activeTotal === 8);
+    expect(waveGates).toHaveLength(3);
+    expect(audioGates).toHaveLength(2);
+    expect(sheetGates).toHaveLength(2);
+    expect(maxWave).toBe(3);
+    expect(maxTotal).toBe(8);
+
+    // Release in reverse order to verify output stays in exact original order.
+    sheetGates[1]!.release();
+    sheetGates[0]!.release();
+    audioGates[1]!.release();
+    audioGates[0]!.release();
+    waveGates[2]!.release();
+    await until(() => waveGates.length === 4);
+    expect(maxWave).toBe(3);
+    waveGates[3]!.release();
+    waveGates[1]!.release();
+    waveGates[0]!.release();
+    transcriptGate.release();
+    const res = await pending;
+
+    expect(delivered).toEqual([8.8, 207.2]);
+    expect(res.receipt).toEqual({ complete: true, picture: [{ id: "m1", start: 10, end: 210 }] });
+
+    const kinds = res.content.map(item => {
+      if (item.type === "image") return "image";
+      if (item.type === "text") {
+        const parsed = JSON.parse(item.text) as Record<string, unknown>;
+        if ("firstPass" in parsed) return "cut";
+        if ("track" in parsed) return "header";
+        if ("words" in parsed) return "words";
+        if ("voice" in parsed) return `wave:${(parsed.from as number).toFixed(1)}`;
+        if ("listen" in parsed) return `audio:${(parsed.listen as number).toFixed(1)}`;
+        if ("source" in parsed) return `sheet:${(parsed.timestamps as number[])[0]!.toFixed(1)}`;
+      }
+      return "other";
+    });
+    expect(kinds).toEqual([
+      "cut",
+      "header",
+      "words",
+      "wave:8.8",
+      "wave:67.8",
+      "wave:126.8",
+      "wave:185.8",
+      "audio:8.8",
+      "audio:207.2",
+      "sheet:8.8",
+      "image",
+      "sheet:126.8",
+      "image",
+    ]);
+  });
+
+  it("defers deliverAudio until waveform succeeds and emits the earliest rejection once", async () => {
+    // 10..150 -> padded 8.8..151.2: 3 waveform chunks, 2 sourceAudio windows, 2 sheets.
+    const { media, rev, change } = makeFixture(10, 150);
+    const deliverAudio = vi.fn(async () => [{ type: "text" as const, text: JSON.stringify({ listen: "wav" }) }]);
+    const unavailable = vi.fn();
+    const wait = (ms: number) => new Promise(r => setTimeout(r, ms));
+    const client = {
+      transcript: async () => { throw new Error("transcript hiccup"); },
+      waveform: async (_id: string, from: number, to: number, points: number) => {
+        if (from < 20) return { mediaId: "m1", from, to, peaks: Array(points).fill(0.1), rms: Array(points).fill(0.05), speechActivity: [] };
+        if (from < 80) { await wait(20); throw new Error("wave 1 failed later"); }
+        throw new Error("wave 2 failed first");
+      },
+      // Resolves immediately before waveform 1 fails; must not trigger deliverAudio.
+      sourceAudio: async () => ({ wav: Buffer.from("RIFF").toString("base64") }),
+    } as unknown as ScarletClient;
+    const sheet = async () => { throw new Error("sheet failed first"); };
+
+    const res = await inspectDialogueSuggestion(client, change, rev, media, 0, {
+      audio: true,
+      images: true,
+      sheet,
+      deliverAudio,
+      unavailable,
+    });
+
+    expect(deliverAudio).not.toHaveBeenCalled();
+    expect(unavailable).toHaveBeenCalledTimes(1);
+    expect(res.receipt).toEqual({ complete: false, picture: [] });
+    const parsed = texts(res as unknown as CallToolResult);
+    expect(parsed.filter(p => "missing" in p)).toEqual([{ missing: "wave 1 failed later" }]);
+    expect(parsed.filter(p => "voice" in p)).toHaveLength(1);
+    expect(parsed.some(p => "source" in p)).toBe(false);
+  });
 });
