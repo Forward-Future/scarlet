@@ -19,7 +19,7 @@ import { recoveryInstruction, savedChanges } from "./taskRecap.js";
 import { noHostCanRun } from "./taskQueue.js";
 import { latestAttempt } from "./changes/common.js";
 import { assertSelectedModelsAvailable } from "./modelValidation.js";
-import { appendTaskEvent, cancelTask, completeTask, createTask, dropOrphanedChecks, dropHandOffs, dropWaitingLooks, FINISHED_TASK, hasTranscript, holdForSessionHost, moveHandOffs, PROJECT_EDIT_KINDS, recordWorkThrough, returnRulesLeftWithQuestions, saveTask, scheduleTaskWakeup, SESSION_HOST_HOLD_MS, settleHandOffs } from "./tasks.js";
+import { appendTaskEvent, cancelTask, completeTask, createTask, dropOrphanedChecks, dropHandOffs, dropWaitingLooks, FINISHED_TASK, hasTranscript, holdForSessionHost, holdSessionsAfterStart, moveHandOffs, PROJECT_EDIT_KINDS, recordWorkThrough, returnRulesLeftWithQuestions, saveTask, scheduleTaskWakeup, SESSION_HOST_RETURN_MS, settleHandOffs } from "./tasks.js";
 
 export { scheduleTaskWakeup };
 
@@ -217,7 +217,7 @@ export function finishRun(ctx: Ctx, task: Task, body: CompleteTaskRequest): Task
         moveHandOffs(ctx, settled, next);
         const retryAt = Date.now() + wait;
         const retryAfter = new Date(retryAt).toISOString();
-        const sessionHoldUntil = next.session && next.sessionHostId ? new Date(retryAt + SESSION_HOST_HOLD_MS).toISOString() : undefined;
+        const sessionHoldUntil = next.session && next.sessionHostId ? new Date(retryAt + SESSION_HOST_RETURN_MS).toISOString() : undefined;
         saveTask(ctx, { ...next, retryAfter, sessionHoldUntil, reconnects: drops + 1 });
         ctx.db.afterCommit(() => scheduleTaskWakeup(ctx, next.id, next.projectId, retryAfter));
         ctx.log(`[task] ${task.id} ${full ? "filled its conversation with sound and video" : afresh ? "was refused partway by its model's provider" : stalled ? "stalled" : "lost its connection"}; trying again as ${next.id} in ${wait / 1000} s (${drops + 1} of ${CONNECTION_RETRY_MS.length})`);
@@ -468,6 +468,11 @@ export function recoverTasks(ctx: Ctx, starting = false, inherited = false): voi
       } catch (err) {
         ctx.log(`[task] couldn’t resume approved rules waiting to save: ${errorMessage(err)}`);
       }
+      try {
+        ctx.db.savepoint(() => holdSessionsAfterStart(ctx));
+      } catch (err) {
+        ctx.log(`[task] couldn’t hold runs for the computers they carry on at: ${errorMessage(err)}`);
+      }
     }
   }, "immediate")();
   try {
@@ -663,7 +668,7 @@ function resumeTask(ctx: Ctx, task: Task, opts: { choice?: RunChoice; afterProje
   ctx.log(`[task] ${id} ${action === "resume" ? "resumed" : "retried"} as ${retry.id}${carriesOn ? " in its CLI session" : ""}`);
   if (carriesOn) {
     const sessionHostId = task.sessionHostId ?? task.hostId ?? undefined;
-    const sessionHoldUntil = holdForSessionHost({ session: task.session, sessionHostId });
+    const sessionHoldUntil = holdForSessionHost({ session: task.session, sessionHostId }, byEditor ? undefined : SESSION_HOST_RETURN_MS);
     const resumed = saveTask(ctx, {
       ...retry,
       session: task.session,

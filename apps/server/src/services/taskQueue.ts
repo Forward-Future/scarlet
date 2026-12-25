@@ -10,7 +10,7 @@ import { startLayerChecks } from "./layerCheck.js";
 import { effectiveRenderLimits } from "./machine.js";
 import { hostsWithOnline } from "./modelValidation.js";
 import { beingCopied } from "./storage.js";
-import { appendTaskEvent, editsDialogue, FINISHED_TASK, pausedWork, saveTask, scheduleTaskWakeup } from "./tasks.js";
+import { appendTaskEvent, editsDialogue, FINISHED_TASK, heldSinceStart, pausedWork, saveTask, scheduleTaskWakeup, SESSION_HOST_RETURN_MS } from "./tasks.js";
 
 const queueLogs = new WeakMap<Ctx, ReturnType<typeof throttledLog>>();
 const SIDE_CHECKS = `(${SIDE_CHECK_KINDS.map(kind => `'${kind}'`).join(",")})`;
@@ -226,11 +226,15 @@ function claimNext(ctx: Ctx, host: AgentHost, taskId?: string, freeAgents?: stri
     const sessionHostId = !taskId && task.session ? task.sessionHostId : undefined;
     const sessionOwner = !!sessionHostId && host.id === sessionHostId;
     const held = !!sessionHostId && !!task.sessionHoldUntil && task.sessionHoldUntil > checkedAt;
-    const ownerOnline = held && !sessionOwner && getHosts().some(h => h.online && h.id === sessionHostId && claimInputs(ctx, h, task, getHosts));
+    const owner = held && !sessionOwner ? getHosts().find(h => h.online && h.id === sessionHostId) : undefined;
+    const ownerOnline = !!owner && !!claimInputs(ctx, owner, task, getHosts);
+    // Scarlet is restarting there, as for an update: it isn't back, or is back and still looking for its models.
+    const ownerReturning = held && !sessionOwner && (owner ? !owner.agents.length
+      : heldSinceStart(ctx, task.id) || !!linkedDevices(ctx)?.models.justLeft(sessionHostId, SESSION_HOST_RETURN_MS));
     const ownerBusy = ownerOnline && !!ctx.db.prepare(
       `SELECT 1 FROM tasks WHERE host_id = ? AND agent = ? AND state IN ('claimed', 'running') AND id != ? AND kind ${isAsideTask({ kind: row.kind }) ? "" : "NOT "}IN ${SIDE_CHECKS} LIMIT 1`,
     ).get(sessionHostId, task.agent, task.id);
-    if (ownerOnline && !ownerBusy) {
+    if (ownerReturning || (ownerOnline && !ownerBusy)) {
       const holdUntil = task.sessionHoldUntil!;
       ctx.db.afterCommit(() => scheduleTaskWakeup(ctx, task.id, task.projectId, holdUntil));
       logBlocked(row, "session_host");

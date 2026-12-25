@@ -26,6 +26,8 @@ type Run = { peer: string; host: string; task: string; agent: AgentId; start: st
 export class SharedModels {
   private local = new Set<string>();
   private sources = new Map<string, Source>();
+  /** When each computer that went away was last here. */
+  private left = new Map<string, number>();
   private runs = new Map<string, Run>();
   private waiting = new Set<string>();
   private syncing = false;
@@ -66,6 +68,12 @@ export class SharedModels {
     return Date.now() - this.lastJoined < 10_000 || this.links.peers().some(p => p.status === "reconnecting" && this.links.sameAccount(p.id));
   }
 
+  /** A computer that went away less than `ms` ago, which may only be restarting. */
+  justLeft(hostId: string, ms: number) {
+    const at = this.left.get(hostId);
+    return at !== undefined && Date.now() - at < ms;
+  }
+
   private update(peer: string, host: AgentHost) {
     const hostId = key(peer, host.id);
     const previous = this.sources.get(hostId);
@@ -73,6 +81,7 @@ export class SharedModels {
     const shared = { ...host, id: hostId, agents, online: agents.length > 0, lastSeenAt: new Date().toISOString() };
     if (!shared.online && !previous) return shared;
     this.sources.set(hostId, { peer, host: shared, seen: Date.now() });
+    this.left.delete(hostId);
     if (previous?.host.online !== shared.online || JSON.stringify(previous.host.agents) !== JSON.stringify(agents))
       this.links.ctx.bus.publish({ type: "host.updated", host: shared });
     return shared;
@@ -133,6 +142,7 @@ export class SharedModels {
       const online = new Set(this.links.peers().filter(p => p.online && this.links.sameAccount(p.id)).map(p => p.id));
       for (const [k, s] of this.sources) if (!online.has(s.peer) || now - s.seen > 45_000) {
         this.sources.delete(k);
+        this.left.set(k, s.seen);
         this.links.ctx.bus.publish({ type: "host.updated", host: { ...s.host, online: false, agents: [] } });
       }
       for (const [k, run] of this.runs) if (now - run.seen > 180_000) this.runs.delete(k);
@@ -192,7 +202,7 @@ export class SharedModels {
       { method: request.method, headers: request.headers, body: request.body, signal: request.signal });
   }
 
-  async receive(peer: string, url: URL, req: Request) {
+  async receive(peer: string, url: URL, req: Request): Promise<Response> {
     if (!this.links.sameAccount(peer)) throw forbidden();
     const { ctx } = this.links;
     if (req.method === "POST" && url.pathname === "/models/refresh") {
