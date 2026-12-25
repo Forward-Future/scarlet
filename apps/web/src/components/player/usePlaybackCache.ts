@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { fullRenderContext, ScarletApiError, type PlaybackCacheStatus, type Render } from "@scarlet/shared";
 import type { Project } from "@scarlet/timeline";
 import { api } from "../../lib/client";
-import { takePreviews } from "../../stores/openingPreview";
+import { forgetPreviews, hasPreviews, PREVIEW_FRESH_MS, previewGeneration, takePreviews, type Previews } from "../../stores/openingPreview";
 import { selectHeadRender, selectRender, useProjectStore } from "../../stores/project";
 import { useUiStore } from "../../stores/ui";
 import { renderCompletion } from "../../lib/renderCompletion";
@@ -43,6 +43,17 @@ export function usePlaybackCache(project: Project, { version, mediaId, automatic
     if (render?.state === "done" && !render.hdrPreview) return { key, cache: renderStatus(render) };
   });
   const start = useRef<() => void>(() => {});
+  type OpenKey = {
+    client: typeof api;
+    id: string;
+    version: string;
+    context: string;
+    settingsRevision: number;
+    storeSettingsRevision: number | undefined;
+    generation: number;
+  };
+  const lastOpenRef = useRef<(OpenKey & { at: number; answer: Previews }) | undefined>(undefined);
+  const pendingOpenRef = useRef<(OpenKey & { promise: Promise<Previews> }) | undefined>(undefined);
   useEffect(() => {
     if (!key) return;
     let live = true, generation = 0;
@@ -85,11 +96,16 @@ export function usePlaybackCache(project: Project, { version, mediaId, automatic
         controller.abort();
       }
     }
-    async function read(action: "open" | "automatic" | "manual" | "poll", pendingId?: string) {
+    async function read(action: "open" | "automatic" | "manual" | "poll", pendingId?: string, allowCache = action === "open") {
       const sequence = ++generation;
       waiting?.abort();
       clearTimeout(timer);
       const prepare = action === "automatic" || action === "manual";
+      if (!allowCache || (!mediaId && prepare)) {
+        lastOpenRef.current = undefined;
+        pendingOpenRef.current = undefined;
+        if (!mediaId && prepare) forgetPreviews();
+      }
       if (prepare) {
         // Taking ownership of a preview already running on open mustn't blink its progress off.
         setResult(previous => previous?.key === key && previous.cache.rendering ? previous : { key, cache: { state: "caching" } });
@@ -113,9 +129,57 @@ export function usePlaybackCache(project: Project, { version, mediaId, automatic
           }
           cache = renderStatus(render, hdrPreview);
         } else {
-          const early = action === "open" ? await takePreviews(api, id, fullRenderContext({ ...project, head: version! })) : undefined;
-          if (!live || sequence !== generation) return;
-          const { renders, fullRenderKeys } = early ?? await api.renders(id, { kind: "full", version });
+          const client = api;
+          const context = version ? fullRenderContext({ ...project, head: version }) : "";
+          const storeRevision = () => {
+            const current = useProjectStore.getState().current;
+            return current?.id === id ? current.renderSettingsRevision ?? 0 : undefined;
+          };
+          const matchesOpen = (entry: OpenKey | undefined, entryClient: typeof api, entryGen: number, entryStoreRev: number | undefined) =>
+            Boolean(entry && entry.client === entryClient && entry.id === id && entry.version === version &&
+              entry.context === context && entry.settingsRevision === settingsRevision &&
+              entry.storeSettingsRevision === entryStoreRev && entry.generation === entryGen);
+          const gen = previewGeneration();
+          const storeSettingsRevision = storeRevision();
+          const cached = allowCache && version && matchesOpen(lastOpenRef.current, client, gen, storeSettingsRevision) &&
+            performance.now() - lastOpenRef.current!.at <= PREVIEW_FRESH_MS ? lastOpenRef.current : undefined;
+          let response: Previews | undefined = cached?.answer;
+          if (!response && allowCache && version && hasPreviews(client, id, "cache")) {
+            response = await takePreviews(client, id, context, "cache", () => live && sequence === generation);
+            if (!live || sequence !== generation) return;
+            if (response && previewGeneration() === gen && storeRevision() === storeSettingsRevision && client === api) {
+              lastOpenRef.current = { client, id, version, context, settingsRevision, storeSettingsRevision, generation: gen, at: performance.now(), answer: response };
+            }
+          }
+          if (!response) {
+            const lookupClient = api;
+            const lookupGen = previewGeneration();
+            const lookupStoreRev = storeRevision();
+            const inFlight = allowCache && version && matchesOpen(pendingOpenRef.current, lookupClient, lookupGen, lookupStoreRev)
+              ? pendingOpenRef.current : undefined;
+            let pending: Promise<Previews>;
+            if (inFlight) {
+              pending = inFlight.promise;
+            } else {
+              pending = lookupClient.renders(id, { kind: "full", version });
+              if (action === "open" && version) {
+                const tracked = { client: lookupClient, id, version, context, settingsRevision, storeSettingsRevision: lookupStoreRev, generation: lookupGen, promise: pending };
+                pendingOpenRef.current = tracked;
+                void pending.then(answer => {
+                  if (pendingOpenRef.current !== tracked) return;
+                  pendingOpenRef.current = undefined;
+                  if (answer.fullRenderKeys?.context === context && previewGeneration() === lookupGen && storeRevision() === lookupStoreRev && lookupClient === api) {
+                    lastOpenRef.current = { client: lookupClient, id, version, context, settingsRevision, storeSettingsRevision: lookupStoreRev, generation: lookupGen, at: performance.now(), answer };
+                  }
+                }, () => {
+                  if (pendingOpenRef.current === tracked) pendingOpenRef.current = undefined;
+                });
+              }
+            }
+            response = await pending;
+            if (!live || sequence !== generation) return;
+          }
+          const { renders, fullRenderKeys } = response;
           const expected = hdrPreview ? fullRenderKeys?.hdrPreview : fullRenderKeys?.preview;
           const matches = renders.filter(r => r.key === expected && r.state !== "cancelled");
           const render = matches.find(r => r.state === "done") ?? matches.find(r => r.state !== "failed") ?? matches[0];
@@ -181,9 +245,12 @@ export function usePlaybackCache(project: Project, { version, mediaId, automatic
     }
     const onReconnected = () => {
       if (!live) return;
+      lastOpenRef.current = undefined;
+      pendingOpenRef.current = undefined;
+      forgetPreviews();
       if (shownState === "failed" || shownState === "caching") {
         reconnectDelay = 1200;
-        void read("open");
+        void read("open", undefined, false);
       }
     };
     window.addEventListener("scarlet:reconnected", onReconnected);
@@ -197,7 +264,7 @@ export function usePlaybackCache(project: Project, { version, mediaId, automatic
       if (ownedId) release(ownedId);
       start.current = () => {};
     };
-  }, [key, id, version, mediaId, sourceRevision, automatic, project.mediaPaused, hdrPreview]);
+  }, [key, id, version, mediaId, sourceRevision, settingsRevision, automatic, project.mediaPaused, hdrPreview]);
   const cache = result?.key === key ? result.cache : undefined;
   return { cache, startCache: () => start.current() };
 }
