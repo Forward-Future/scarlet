@@ -8174,7 +8174,7 @@ it("waits for the latest version with captions when opening an older cut, and re
   const cache = { ...data.renders[0]!, id: "with-later-captions", version: working.version, kind: "full" as const, state: "done" as const };
   const originalCache = { ...cache, id: "without-later-captions", version: after.version };
   vi.mocked(api.renders).mockImplementation(async (_, query) => ({
-    renders: query?.version === working.version ? [cache] : query?.version === after.version ? [originalCache] : [],
+    renders: query?.version === working.version || query?.version === "head" ? [cache] : query?.version === after.version ? [originalCache] : [],
     fullRenderKeys: { context: fullRenderContext(data.project), preview: cache.key, delivery: "delivery" },
   }));
   await show();
