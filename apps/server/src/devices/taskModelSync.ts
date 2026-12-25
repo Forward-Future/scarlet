@@ -122,11 +122,16 @@ export class TaskModelSync {
     this.links.ctx.db.prepare("INSERT OR REPLACE INTO linked_task_models VALUES(1,?)").run(JSON.stringify(snapshot));
   }
 
-  snapshot(models = this.links.ctx.settings()): Snapshot {
+  private readSnapshot(models = this.links.ctx.settings()): { old: Snapshot | undefined; current: Snapshot } {
     const row = this.links.ctx.db.prepare("SELECT json FROM linked_task_models WHERE id=1").get() as { json: string } | undefined;
     const old = row ? JSON.parse(row.json) as Snapshot : undefined;
     // A different Scarlet version may have written these settings while this one was closed.
     const current = local(models, this.links.id, old);
+    return { old, current };
+  }
+
+  snapshot(models = this.links.ctx.settings()): Snapshot {
+    const { old, current } = this.readSnapshot(models);
     if (!sameJson(old, current)) this.save(current);
     return current;
   }
@@ -143,6 +148,10 @@ export class TaskModelSync {
     }
     if ([remote.listening, remote.watching, remote.imageGeneration, ...remote.tasks, ...remote.configurations].some(r => r.time > maxTime)) {
       throw new Error("Linked model timestamp is too far in the future.");
+    }
+    const { old, current } = this.readSnapshot();
+    if (sameJson(old, current) && sameJson(current, merge(current, remote))) {
+      return taskModelRevision(settings(remote));
     }
     const ctx = this.links.ctx;
     ctx.db.transaction(() => {
