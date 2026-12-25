@@ -33,11 +33,14 @@ export const Hello = z.object({ managedServer: z.boolean().optional(), id: Devic
   kind: z.enum(computerKinds).optional().catch(undefined) });
 export type Hello = z.infer<typeof Hello>;
 
+/** On a moved project's records sent packed (packedRecords.ts): the hash of the text they unpack to. */
+export const PACKED_HEADER = "x-scarlet-packed-records";
+
 export const forwardHeaders = (src: Headers) => {
   const out: Record<string, string> = {};
   for (const name of [
     "content-type", "content-length", "accept", "range", "if-none-match", "if-range",
-    "x-scarlet-request-id", "x-scarlet-download", "x-scarlet-offset",
+    "x-scarlet-request-id", "x-scarlet-download", "x-scarlet-offset", PACKED_HEADER,
   ]) {
     const v = src.get(name);
     if (v) out[name] = v;
@@ -217,8 +220,8 @@ export async function sendOverAgent(agent: HttpAgent, path: string, init: Reques
   return toWebResponse(first.response, init.method, held, keep);
 }
 
-/** Text another computer sent, as a request or a reply: it stops reading once there is more than `maxBytes`. */
-export async function readBoundedText(message: Pick<Request, "body">, maxBytes: number): Promise<string> {
+/** What another computer sent, as a request or a reply: it stops reading once there is more than `maxBytes`. */
+export async function readBounded(message: Pick<Request, "body">, maxBytes: number): Promise<Buffer> {
   const reader = message.body?.getReader();
   const chunks: Uint8Array[] = [];
   let bytes = 0;
@@ -233,8 +236,10 @@ export async function readBoundedText(message: Pick<Request, "body">, maxBytes: 
     }
     chunks.push(part.value);
   }
-  return Buffer.concat(chunks).toString("utf8");
+  return Buffer.concat(chunks);
 }
+
+const readBoundedText = async (message: Pick<Request, "body">, maxBytes: number) => (await readBounded(message, maxBytes)).toString("utf8");
 
 export async function readBoundedJson(message: Pick<Request, "body">, maxBytes: number): Promise<unknown> {
   try {

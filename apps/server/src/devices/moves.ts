@@ -19,7 +19,8 @@ import { computeLocalSha256, inspectLocalFile, isValidSha256, sameTransferStamp,
 import { digest, hashFileOnDisk, Id, inside, receiveFile, relativeFile, streamFile } from "./files.js";
 import { type DeviceLinks, jsonRequest } from "./links.js";
 import { checkFiles, fileChanged, importNames, installRows, Manifest, manifestForPeer, mappedTokens, projectRevision, projectRows, snapshot, type SnapshotFile, unreadable } from "./projectSnapshot.js";
-import { DeviceId, readBoundedJson, readBoundedText, readReply } from "./transport.js";
+import { packRecords, readRecords, UNPACK_FAILED, unpacks } from "./packedRecords.js";
+import { DeviceId, PACKED_HEADER, readBoundedJson, readReply } from "./transport.js";
 
 type Incoming = {id:string; peer:string; project:string; target:string; state:string; names:string};
 type Outgoing = {id:string; peer:string; project:string; state:string};
@@ -359,11 +360,17 @@ export class ProjectMoves {
     const call = async <T>(action:string, init:RequestInit = {method:"POST"}, until = signal) =>
       readReply<T>(await this.ask(id, job.destination, action, init, until));
     // An interrupted move skips the files that arrived and carries on from what came of the next one.
+    let theyUnpack: unknown;
     const askStatus = async (): Promise<MoveStatusReply | null> => {
       const res = await this.ask(id, job.destination, "status", { method: "GET" }, signal);
       if (res.ok) return await res.json() as MoveStatusReply;
-      await res.body?.cancel();
-      if (res.status !== 404) throw new HttpError(res.status, "move_status", `Destination returned ${res.status}`);
+      if (res.status !== 404) {
+        await res.body?.cancel();
+        throw new HttpError(res.status, "move_status", `Destination returned ${res.status}`);
+      }
+      // An older Scarlet doesn't say what it unpacks, and gets plain text.
+      const { details } = await readReply(res).catch((error: unknown) => error) as { details?: { unpacks?: unknown } };
+      theyUnpack = details?.unpacks;
       return null;
     };
     try {
@@ -395,7 +402,12 @@ export class ProjectMoves {
       }
 
       if (!status) {
-        const accepted = await call<{ hash: string }>("begin", { method: "POST", body: serialized }).catch(error => {
+        const begin = (init?: RequestInit) => call<{ hash: string }>("begin", init ?? { method: "POST", body: serialized });
+        const packed = await packRecords(serialized, expectedHash, theyUnpack);
+        const accepted = await begin(packed).catch(error => {
+          if (packed && error instanceof HttpError && error.code === UNPACK_FAILED) return begin();
+          throw error;
+        }).catch(error => {
           // Older Scarlet peers stop at half as much.
           if (error instanceof HttpError && error.status === 413)
             throw conflict("move_too_large", "This project has more edit history than Scarlet on the other computer can take. Update Scarlet there and try again.");
@@ -687,7 +699,8 @@ export class ProjectMoves {
       // computer to this one.
       const record = db.prepare("SELECT * FROM linked_incoming WHERE id=? AND (peer=? OR ?)").get(id,peer,Number(action === "discard")) as Incoming | undefined;
       if (action === "status" && req.method === "GET") {
-        if (!record) throw notFound("Transfer");
+        // It begins next.
+        if (!record) throw new HttpError(404, "not_found", "Transfer not found", { unpacks: unpacks() });
         const dir = this.stage(id);
         let hash = "";
         const partials: Record<string, number> = {};
@@ -712,7 +725,7 @@ export class ProjectMoves {
         return Response.json({ state: record.state, hash, parts, partials } satisfies MoveStatusReply);
       }
       if (action === "begin" && req.method === "POST") {
-        const text = await readBoundedText(listIn(req, signal), MAX_MANIFEST_BYTES);
+        const text = await readRecords(listIn(req, signal), req.headers.get(PACKED_HEADER), MAX_MANIFEST_BYTES);
         if (record) {
           if (record.state === "copying") {
             const existingText = readFileSync(join(this.stage(id), "manifest.json"), "utf8");
