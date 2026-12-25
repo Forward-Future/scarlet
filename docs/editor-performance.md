@@ -790,11 +790,12 @@ Measured on December 25, 2026 (M3 Ultra, 28 cores, shared with other work at a l
 
 | The finished soundtrack | Before | After |
 | --- | ---: | ---: |
-| 23 min, 250 clips (4) | 39.3–48.9 s | 9.7–13.0 s |
-| 23 min with loudness and a true-peak limiter on the whole mix (2) | 43.3, 49.2 s | 27.3, 27.3 s |
+| 23 min, 250 clips, median of 4 | 41.0 s (39.3–48.9) | 11.2 s (9.7–13.0) |
+| The same once at a load over 56, with two encoders | 62.6 s | 35.7 s |
+| 23 min with loudness and a true-peak limiter on the whole mix, median of 3 | 44.9 s (43.3–49.2) | 27.3 s (23.3–27.3) |
 
 With such a limiter, the limiter itself is what takes the time: it hears all that came before and runs on one core. The parts are encoded while it plays, from a temporary file of 1.4 GB an hour. An edit under two minutes is encoded as before.
 
-At 252 joins, in speech, music, percussion, clipped and mastered sound, a sweep and speech with silences, the error at a join and in the two seconds after it was as large as in another ordinary encode at the same moments (at the join 0.1 dB more than the single encode on average for speech, 2.2 dB at most; the ordinary encodes 0.2 and 3.3 dB). Packet counts, times, priming and length were the same as the single encode's. These are measurements: nobody had listened to it when this was written.
+At 252 joins, in speech, music, percussion, clipped and mastered sound, a sweep and speech with silences, the error at a join and in the two seconds after it was like that of another ordinary encode at the same moments. Against the single encode it was 2.2 dB larger at worst at a join and 4.0 dB in the two seconds after one, and the other ordinary encodes' 3.3 and 4.3 dB. Packet counts, times, priming and length were the same as the single encode's. These are measurements: nobody had listened to it when this was written.
 
 A soundtrack keeps its name in the cache, so none that is finished is made again. The 128k sound of the smaller export and the 320k of the best one are still encoded in one go. So is an edit of 16 clips or fewer, whose sound is mixed and encoded by one FFmpeg.
