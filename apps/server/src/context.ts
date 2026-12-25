@@ -430,7 +430,7 @@ export function createContext(options: ServerOptions): Omit<Ctx, "renders"> {
     const recent = db.prepare(`SELECT task_id, project_id FROM task_usage GROUP BY task_id ORDER BY max(at) DESC LIMIT 200`)
       .all() as { task_id: string; project_id: string }[];
     for (const r of recent) {
-      const usage = repos.usage.taskTotals(r.task_id);
+      const usage = repos.usage.taskTotals(r.task_id, { projectId: r.project_id });
       if (usage.estimatedApiCostUsd != null) ctx.bus.publish({ type: "task.usage", projectId: r.project_id, taskId: r.task_id, usage });
     }
   };
