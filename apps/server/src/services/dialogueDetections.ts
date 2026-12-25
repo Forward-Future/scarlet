@@ -22,7 +22,9 @@ import { otherVoiceTurns } from "./otherVoiceTurns.js";
 import { appendTaskEvent, editsDialogue, hasTranscript } from "./tasks.js";
 import { AnalysisCache } from "./analysisCache.js";
 import { askFor, audioLane, pageWhisperLane, whisperLane, type AudioWork } from "./audioWork.js";
+import { computerCrowded } from "./computerLoad.js";
 import { editorFirst } from "./editorFirst.js";
+import { availableMemory, effectiveRenderLimits } from "./machine.js";
 import { emissionStore, emissionStorePaths, recordingWav } from "./recordingAudio.js";
 import { VERBATIM_PROMPT as verbatim } from "../transcribe/saidWords.js";
 import { handOver, SEAM_CONTEXT, segmentsWithin } from "../transcribe/seams.js";
@@ -665,7 +667,8 @@ export function dialogueDetector(ctx: Ctx) {
       // It takes the third page from here: a second worker that has yet to load its model has that one read by the time
       // the first gets there, and the last pages would only wait for it.
       const readBeside = async () => {
-        while (two && left.length > 2 && goesOn() && !editorFirst.editorActive() && !lane.reading() && !whisper.has("transcript")) {
+        const lowMemory = () => availableMemory() !== undefined && effectiveRenderLimits(ctx.settings()).lowMemory;
+        while (two && left.length > 2 && goesOn() && !editorFirst.editorActive() && !computerCrowded() && !lowMemory() && !lane.reading() && !whisper.has("transcript")) {
           await readPage(left.splice(2, 1)[0]!, true);
         }
       };

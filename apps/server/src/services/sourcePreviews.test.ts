@@ -9,6 +9,7 @@ import { createApp, type ScarletApp } from "../app.js";
 import { accessToken } from "../auth.js";
 import type { RenderAdapter } from "../render/adapter.js";
 import { scarletRenderAdapter } from "../render/scarletRender.js";
+import * as computerLoad from "./computerLoad.js";
 import * as machine from "./machine.js";
 import { previewIdentity, previewPictures } from "./previewPictures.js";
 import { cacheTimeLeft, prepareSourceProxies, recoverSourcePreviews, wantSourceProxy } from "./sourcePreviews.js";
@@ -561,4 +562,14 @@ it("doesn't multiply extra hardware sessions when the editor opens a second unca
       await vi.waitFor(() => expect(engine.encode).toHaveBeenCalledTimes(id === "first" ? 1 : 2));
     }
     expect(engine.encode.mock.calls.map(([, , opts]) => opts.checkpointConcurrency)).toEqual([3, 1]);
+  }));
+
+it("limits source proxy checkpoint encoding to one session while the computer is crowded", () =>
+  withVideos({}, {}, async engine => {
+    const capacity = vi.spyOn(machine, "effectiveRenderLimits").mockReturnValue({ concurrency: 6, burst: 2, lowMemory: false });
+    const crowded = vi.spyOn(computerLoad, "computerCrowded").mockReturnValue(true);
+    onTestFinished(() => { capacity.mockRestore(); crowded.mockRestore(); });
+    await engine.api("POST", "/media/first/playback-cache");
+    await vi.waitFor(() => expect(engine.encode).toHaveBeenCalledTimes(1));
+    expect(engine.encode.mock.calls[0]![2].checkpointConcurrency).toBe(1);
   }));

@@ -13,6 +13,7 @@ import { LocalWhisperModel } from "../transcribe/localModel.js";
 import { labelTranscript, numberSpeakers, speakerAnalysisVersion, speakerTurnCacheVersion, type SpeakerTurn } from "../transcribe/speakerLabels.js";
 import { AnalysisCache } from "./analysisCache.js";
 import { audioLane } from "./audioWork.js";
+import { computerCrowded } from "./computerLoad.js";
 import { editorFirst } from "./editorFirst.js";
 import { linkedTranscriptId } from "./transcriptReader.js";
 import { speakerGpuRuntime } from "../transcribe/speakerWorker.js";
@@ -250,7 +251,8 @@ export class RecordingSpeakers {
         // has cores for both. It runs on the GPU runtime when one is bundled, and again on the CPU in a fresh worker
         // if that fails.
         const started = Date.now();
-        const turn = <T>(job: () => Promise<T>) => this.beside ? job() : audioLane(ctx).run({ mediaId: media.id, kind: "speakers" }, signal, job);
+        const turn = <T>(job: () => Promise<T>) => this.beside && (priority || this.passWaits.has(media.id) || !computerCrowded())
+          ? job() : audioLane(ctx).run({ mediaId: media.id, kind: "speakers" }, signal, job);
         const bytes = await turn(async () => {
           await ctx.renders.waitForMediaRoom(projectId, signal);
           if (this.gpuFailed || !speakerGpuRuntime()) return runWithShortSegmentRetry(this.gpuFailed);

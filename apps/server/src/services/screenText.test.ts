@@ -25,7 +25,7 @@ it("preserves the shape of long page lines without growing the largest reader ba
 });
 
 it("reads several batches at once only on a computer with cores and memory to spare, and never beside the editor", () => {
-  const GB = 1024 ** 3, studio = { cores: 28, available: 60 * GB, editorActive: false, system: "darwin" };
+  const GB = 1024 ** 3, studio = { cores: 28, available: 60 * GB, editorActive: false, crowded: false, system: "darwin" };
   expect(lineReaders(studio)).toBe(4);
   expect(lineReaders({ ...studio, cores: 16 })).toBe(2);
   expect(lineReaders({ ...studio, cores: 14 })).toBe(1);
@@ -33,6 +33,7 @@ it("reads several batches at once only on a computer with cores and memory to sp
   expect(lineReaders({ ...studio, available: 12 * GB })).toBe(2);
   expect(lineReaders({ ...studio, available: 6 * GB })).toBe(1);
   expect(lineReaders({ ...studio, editorActive: true })).toBe(1);
+  expect(lineReaders({ ...studio, crowded: true })).toBe(1);
   // Windows runs these models on the graphics card, which takes one run at a time.
   expect(lineReaders({ ...studio, system: "win32" })).toBe(1);
   expect(lineReaders({ ...studio, system: "linux" })).toBe(4);
