@@ -71,24 +71,25 @@ async function connect(taskId?: string, workDir?: string, task?: Task, alignment
 beforeAll(async () => {
   mock = await startMockServer(makeState({ transcripts: { m1: transcript } }));
   textOf = (r) => r.content.filter((c) => c.type === "text").map((c) => (c as { text: string }).text).join("\n");
-  client = await connect("task_1");
 });
 
 afterAll(async () => {
-  await client.close();
   await mock.close();
 });
 
-beforeEach(() => {
-  mock.requests.length = 0;
-  mock.state.events.length = 0;
+beforeEach(async () => {
+  mock.reset(makeState({ transcripts: { m1: transcript } }));
+  client = await connect("task_1");
   // The mock has no dialogue-scan or saved-page routes, and the server notes each such miss on stderr.
   // Those lines would bury anything else a run writes there, which still shows.
   const write = console.error;
   vi.spyOn(console, "error").mockImplementation((...args: unknown[]) => { if (!String(args[0]).includes("no mock route")) write(...args); });
 });
 
-afterEach(() => { vi.mocked(console.error).mockRestore(); });
+afterEach(async () => {
+  await client.close();
+  vi.mocked(console.error).mockRestore();
+});
 
 describe("MCP file tools", () => {
   it("saves a page from the web in the artifact directory and says what it holds", async () => {
@@ -1021,8 +1022,24 @@ it("asks for an independent opinion on a named version and collects it only by r
   }
 });
 
+function firstCutTimeline(): Timeline {
+  return {
+    ...timelineFromKeepRanges(mock.state.project.id, "m1", [
+      { start: 0.1, end: 1.9, label: "Hello everyone" },
+      { start: 3.5, end: 5.4, label: "welcome back to the show" },
+    ], { audioMediaId: "m2", crossfade: 0.066 }),
+    version: "v1",
+  };
+}
+
+function seedTimeline(tl: Timeline) {
+  mock.state.timeline = tl;
+  mock.state.project.head = tl.version;
+}
+
 describe("timeline_propose", () => {
   it("accepts an optional reason for a new agent edit and keeps it separate from the chat summary", async () => {
+    seedTimeline(firstCutTimeline());
     const description = "Mark the highlight.";
     let marker = 0;
     const propose = (extra: object = {}) => client.callTool({ name: "timeline_propose", arguments: {
@@ -1064,6 +1081,7 @@ describe("timeline_propose", () => {
   });
 
   it("reuses the timeline it read for a proposal while fresh head reads still reach the engine", async () => {
+    seedTimeline(firstCutTimeline());
     const c = await connect();
     try {
       await c.callTool({ name: "timeline_get", arguments: {} });
@@ -1102,6 +1120,7 @@ describe("timeline_propose", () => {
   });
 
   it("applies valid ops against head, a ripple removal on whole frames", async () => {
+    seedTimeline(firstCutTimeline());
     // At 30 fps: 0.987 s is short of frame 30 and 1.513 s is past frame 45, so frames 30 to 45 come out: 1.0 to 1.5 s.
     const r = (await client.callTool({
       name: "timeline_propose",
@@ -2360,6 +2379,10 @@ describe("transcript tools", () => {
 });
 
 describe("timeline_at and captions_generate", () => {
+  beforeEach(() => {
+    seedTimeline({ ...applyOps(firstCutTimeline(), [{ op: "rippleDelete", start: 1, end: 1.5 }]), version: "v2" });
+  });
+
   it("maps timeline time to source time", async () => {
     // head after first cut + ripple: clip 2 (source 3.5..5.4) now starts at 1.3
     const r = (await client.callTool({ name: "timeline_at", arguments: { time: 2.0 } })) as CallToolResult;
@@ -3138,6 +3161,9 @@ describe("skills_list and misc", () => {
     } finally { Object.assign(mock.state, previous); await editor.close(); }
   });
   it("render_request/render_status and change_list work", async () => {
+    const first = await client.callTool({ name: "timeline_first_cut", arguments: { intent: "requested", mediaId: "m1", keep: [{ start: 0.1, end: 1.9 }], description: "First cut", reason: "Start the edit." } });
+    expect(first.isError).toBeFalsy();
+    mock.requests.length = 0;
     const implicit = await client.callTool({ name: "render_request", arguments: {} });
     expect(implicit.isError).toBe(true);
     expect(mock.requests.filter(q => !q.path.endsWith("/events"))).toHaveLength(0);
@@ -3756,6 +3782,7 @@ it("answers a sheet of one frame and a long window, and a long window in scene m
 
 it("reports distinct prepared picture passages and confirmed review saves during a scan", async () => {
   const original = mock.state.extra;
+  seedTimeline({ ...emptyTimeline(mock.state.project.id), version: "v1" });
   const editor = await connect("milestones");
   mock.state.extra = (req, res) => {
     let result;
