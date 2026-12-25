@@ -4,7 +4,7 @@ import { hasInitialTimeline } from "@scarlet/timeline";
 import { Link, Outlet, useLocation, useNavigate, useParams } from "react-router-dom";
 import { activeDevice, api, errorMessage } from "../../lib/client";
 import { deviceName, projectDevice, rememberDevice } from "../../lib/deviceScope";
-import { cachedComputer, deviceCall, devicesAvailable, reconnectDevice, useFileSends } from "../../lib/linkedDevices";
+import { cachedComputer, deviceCall, devicesAvailable, isHidden, onVisibilityChange, reconnectDevice, useFileSends } from "../../lib/linkedDevices";
 import { loadRemoteSnapshot } from "../../lib/remoteSnapshot";
 import { restoreLinkedExport } from "../../lib/exportJobs";
 import { useHotkeys } from "../../lib/hotkeys";
@@ -40,6 +40,16 @@ const SkillCreator = lazy(async () => ({ default: (await import("../../pages/Ski
 
 /** How often the editor's place in the project is written down. A quit loses at most this much of where they got to. */
 const PLACE_EVERY_MS = 2000;
+/** Between looks for an offline computer while the window is hidden. The engine and the live socket keep trying too. */
+const HIDDEN_LOOK_MS = 60_000;
+
+/** The editor can see the window again, or the network came back while they could: a moment to look at once. */
+function onLookAgain(look: () => void): () => void {
+  const visible = () => { if (!isHidden()) look(); };
+  const stop = onVisibilityChange(visible);
+  window.addEventListener("online", visible);
+  return () => { stop(); window.removeEventListener("online", visible); };
+}
 
 /** A newly discovered API key isn't confirmation of the browser sign-in the editor requested. */
 function DraftSignIn({ onReady }: { onReady(): void }) {
@@ -190,6 +200,25 @@ function useRemoteReconnect(args: {
     let tries = 0;
     let offlinePolls = 0;
     let wasNotOnline = false;
+    let lookNow = false;
+    let next: (() => void) | undefined;
+
+    const run = () => {
+      window.clearTimeout(timer);
+      const step = next;
+      next = undefined;
+      step?.();
+    };
+    const later = (step: () => void, delay: number) => {
+      next = step;
+      timer = window.setTimeout(run, delay);
+    };
+    /** Nobody is waiting on a hidden window: look rarely, and at once when it is shown. */
+    const lookLater = (step: () => void, delay: number) => later(step, isHidden() ? Math.max(delay, HIDDEN_LOOK_MS) : delay);
+    const readAgain = () => {
+      reconnectRealtime();
+      void reloadRef.current();
+    };
 
     const fallbackState = () => {
       if (errorCode === "devices_off") { setStatus("off"); return undefined; }
@@ -203,18 +232,15 @@ function useRemoteReconnect(args: {
       if (!devicesAvailable) {
         const delay = fallbackState();
         if (live && delay) {
-          timer = window.setTimeout(() => {
-            if (!live) return;
-            reconnectRealtime();
-            void reloadRef.current();
-          }, delay);
+          lookLater(readAgain, delay);
         }
         return;
       }
       try {
         // After a failed dial, the engine holds a computer offline for 30 s unless reconnect clears it.
         // Periodically nudge reconnect while waiting on this screen so a waking computer reconnects promptly.
-        const nudge = wasNotOnline && offlinePolls > 0 && offlinePolls % 2 === 0;
+        const nudge = wasNotOnline && (lookNow || (!isHidden() && offlinePolls > 0 && offlinePolls % 2 === 0));
+        lookNow = false;
         const view = nudge
           ? await reconnectDevice(deviceId).catch(() => deviceCall<LinkedDevicesView>(""))
           : await deviceCall<LinkedDevicesView>(wasNotOnline ? "?wait=2.5" : "");
@@ -224,8 +250,7 @@ function useRemoteReconnect(args: {
           // It is there and still turns this computer away: this one was removed on it.
           if (refusals.current > 1) setStatus("removed");
           if (wasNotOnline) {
-            reconnectRealtime();
-            void reloadRef.current();
+            readAgain();
             return;
           }
           // The engine had that computer offline when it refused the project, and has it online now: this computer's own
@@ -235,29 +260,31 @@ function useRemoteReconnect(args: {
           // Wait briefly on repeated attempts so a transient dial failure doesn't spin in a tight loop.
           const wait = justUp ? 100 : tries === 0 ? 1500 : Math.min(5000, 2000 + tries * 1000);
           tries++;
-          timer = window.setTimeout(() => {
-            if (!live) return;
-            reconnectRealtime();
-            void reloadRef.current();
-          }, wait);
+          if (justUp) later(readAgain, wait);
+          else lookLater(readAgain, wait);
           return;
         }
         wasNotOnline = true;
         offlinePolls++;
         if (nextDelayMs) {
-          timer = window.setTimeout(() => void probe(), nextDelayMs);
+          lookLater(() => void probe(), nextDelayMs);
         }
       } catch {
         if (!live) return;
         const delay = fallbackState();
-        if (delay) timer = window.setTimeout(() => void probe(), delay);
+        if (delay) lookLater(() => void probe(), delay);
       }
     };
 
+    const stop = onLookAgain(() => {
+      lookNow = true;
+      run();
+    });
     void probe();
     return () => {
       live = false;
-      if (timer !== undefined) window.clearTimeout(timer);
+      stop();
+      window.clearTimeout(timer);
     };
   }, [active, deviceId, loadStatus, errorCode, errorStatus, applyView]);
 
@@ -412,11 +439,17 @@ export function ProjectLayout({ tabbed = false }: { tabbed?: boolean }) {
   useEffect(() => { if (setup || creatingSkill || showingSending) player.pause(); }, [setup, creatingSkill, showingSending]);
 
   // If an already-opened remote project loses its live socket (e.g. peer slept/restarted), gently nudge reconnectDevice
-  // so Scarlet clears any 30 s offline cooldown and re-establishes the live socket automatically.
+  // so Scarlet clears any 30 s offline cooldown and re-establishes the live socket automatically. Hidden, the socket's own
+  // tries are enough, and the nudge comes as soon as the window is shown.
   useEffect(() => {
     if (!opened || !remoteDevice || !devicesAvailable || wsStatus !== "closed") return;
     let live = true;
+    let busy = false;
+    let again = false;
     const nudge = async () => {
+      if (busy) return;
+      busy = true;
+      again = false;
       try {
         const view = await reconnectDevice(remoteDevice);
         if (!live) return;
@@ -424,9 +457,16 @@ export function ProjectLayout({ tabbed = false }: { tabbed?: boolean }) {
           reconnectRealtime();
         }
       } catch { /* retry on next tick */ }
+      busy = false;
+      if (live && again && !isHidden()) void nudge();
     };
-    const timer = window.setInterval(() => void nudge(), 15_000);
-    return () => { live = false; window.clearInterval(timer); };
+    const timer = window.setInterval(() => { if (!isHidden()) void nudge(); }, 15_000);
+    const stop = onLookAgain(() => {
+      // One that began before may be a dial from before the network came back.
+      again = busy;
+      void nudge();
+    });
+    return () => { live = false; stop(); window.clearInterval(timer); };
   }, [opened, remoteDevice, wsStatus]);
 
   // Restore a visited tab before the first paint of its selected tab button.

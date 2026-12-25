@@ -181,11 +181,12 @@ function pollDelay(interval: number, failures: number) {
 
 type PendingRefresh = "automatic" | "manual";
 
-function isHidden(): boolean {
+/** The window is minimized, covered or on a sleeping display, where the system reports it. */
+export function isHidden(): boolean {
   return typeof document !== "undefined" && document.hidden;
 }
 
-function onVisibilityChange(listener: () => void): () => void {
+export function onVisibilityChange(listener: () => void): () => void {
   if (typeof document === "undefined") return () => {};
   document.addEventListener("visibilitychange", listener);
   return () => document.removeEventListener("visibilitychange", listener);
