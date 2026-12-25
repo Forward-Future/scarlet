@@ -57,8 +57,12 @@ export class FileArrivals {
     const signal = AbortSignal.any([this.links.ctx.shutdown, AbortSignal.timeout(10_000)]);
     const { sends } = Progress.parse(await readReply(await this.links.request(peer, "/files-on-the-way", { signal }, { skipOfflineMark: true })));
     if (this.links.ctx.shutdown.aborted) return;
-    const update = this.db.prepare("UPDATE files_on_the_way SET sent = ?, total = ? WHERE id = ? AND peer = ?");
-    for (const { id, sent, total } of sends) update.run(sent, total, id, peer);
+    if (sends.length) {
+      const update = this.db.prepare("UPDATE files_on_the_way SET sent = ?, total = ? WHERE id = ? AND peer = ? AND (sent != ? OR total != ?)");
+      this.db.unsynced(() => this.db.transaction(() => {
+        for (const { id, sent, total } of sends) update.run(sent, total, id, peer, sent, total);
+      })());
+    }
     this.drop(before.filter(id => !sends.some(send => send.id === id)));
   }
 
