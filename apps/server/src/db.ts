@@ -116,24 +116,34 @@ export class Db {
     else effect();
   }
 
-  /** Returns a function that runs `fn` inside BEGIN/COMMIT (ROLLBACK on throw). */
-  transaction<A extends unknown[], R>(fn: (...args: A) => R, mode: "deferred" | "immediate" = "deferred"): (...args: A) => R {
+  /**
+   * Returns a function that runs `fn` inside BEGIN/COMMIT (ROLLBACK on throw). With `{ unsynced: true }`, runs the
+   * transaction through `unsynced` so `PRAGMA synchronous` is restored before `afterCommit` effects run.
+   */
+  transaction<A extends unknown[], R>(
+    fn: (...args: A) => R,
+    mode: "deferred" | "immediate" = "deferred",
+    opts?: { unsynced?: boolean },
+  ): (...args: A) => R {
     return (...args: A) => {
-      this.raw.exec(mode === "immediate" ? "BEGIN IMMEDIATE" : "BEGIN");
       const effects: Array<() => void> = [];
-      this.commitEffects = effects;
-      let result: R;
-      try {
-        result = fn(...args);
-        this.raw.exec("COMMIT");
-      } catch (e) {
-        // SQLite ends the transaction itself on some errors (a full disk, RAISE(ROLLBACK)); keep that error.
-        // Node before 22.16 has no isTransaction: roll back as before.
-        if (this.raw.isTransaction !== false) this.raw.exec("ROLLBACK");
-        throw e;
-      } finally {
-        this.commitEffects = undefined;
-      }
+      const run = () => {
+        this.raw.exec(mode === "immediate" ? "BEGIN IMMEDIATE" : "BEGIN");
+        this.commitEffects = effects;
+        try {
+          const result = fn(...args);
+          this.raw.exec("COMMIT");
+          return result;
+        } catch (e) {
+          // SQLite ends the transaction itself on some errors (a full disk, RAISE(ROLLBACK)); keep that error.
+          // Node before 22.16 has no isTransaction: roll back as before.
+          if (this.raw.isTransaction !== false) this.raw.exec("ROLLBACK");
+          throw e;
+        } finally {
+          this.commitEffects = undefined;
+        }
+      };
+      const result = opts?.unsynced ? this.unsynced(run) : run();
       for (const effect of effects) {
         try {
           effect();
