@@ -71,6 +71,51 @@ class ConflictTests(unittest.TestCase):
         with patch.object(conflicts, "run", return_value=json.dumps(pages)):
             self.assertEqual(list(conflicts.peers("here", "6")), [(4, "4")])
 
+    def test_skips_fetches_when_head_matches_base(self):
+        output = io.StringIO()
+        with (
+            contextlib.redirect_stdout(output),
+            patch.object(conflicts, "git") as git_mock,
+            patch.object(conflicts, "preview") as preview_mock,
+        ):
+            conflicts.check("abc", "abc", [(10, "def"), (11, "123")])
+        git_mock.assert_not_called()
+        preview_mock.assert_not_called()
+        self.assertIn("2 open Scarlet PRs", output.getvalue())
+
+    def test_batches_missing_peer_fetches_and_skips_moved_pr(self):
+        missing_calls = iter([{"sha1", "sha2"}, {"sha2"}])
+        output = io.StringIO()
+        with (
+            contextlib.redirect_stdout(output),
+            patch.object(conflicts, "preview", return_value=("tree", [])),
+            patch.object(conflicts, "missing_commits", side_effect=missing_calls),
+            patch.object(conflicts, "git", return_value="tip") as git_mock,
+        ):
+            conflicts.check("base", "head", [(7, "sha1"), (8, "sha2"), (9, "sha3")])
+        fetch_calls = [c.args for c in git_mock.call_args_list if c.args and c.args[0] == "fetch"]
+        self.assertEqual(
+            fetch_calls,
+            [("fetch", "--no-tags", conflicts.URL + ".git", "refs/pull/7/head", "refs/pull/8/head")],
+        )
+        self.assertIn("Skipped changed PR #8", output.getvalue())
+        self.assertIn("2 open Scarlet PRs", output.getvalue())
+
+    def test_fetch_peers_falls_back_individually_on_batch_error(self):
+        calls = []
+
+        def fake_git(*args):
+            calls.append(args)
+            if len(args) > 4:
+                raise RuntimeError("one ref disappeared")
+            return ""
+
+        with patch.object(conflicts, "git", side_effect=fake_git):
+            conflicts.fetch_peers([(1, "a"), (2, "b")])
+        self.assertEqual(len(calls), 3)
+        self.assertEqual(calls[1][-1], "refs/pull/1/head")
+        self.assertEqual(calls[2][-1], "refs/pull/2/head")
+
 
 if __name__ == "__main__":
     unittest.main()
