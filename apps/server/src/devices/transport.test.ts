@@ -5,7 +5,8 @@ import { connect } from "node:net";
 import { gunzipSync, gzipSync } from "node:zlib";
 import { getRequestListener } from "@hono/node-server";
 import { afterEach, expect, it } from "vitest";
-import { MAX_PACKED_BYTES, PACK_HEADER, packAnswer, PeerAgent, sendOverAgent, UNPACKED_HEADER } from "./transport.js";
+import { HeldAnswers } from "./heldAnswers.js";
+import { HELD_HEADER, MAX_PACKED_BYTES, PACK_HEADER, packAnswer, PeerAgent, SAME_HEADER, sendOverAgent, UNPACKED_HEADER } from "./transport.js";
 
 const clean: Array<() => void> = [];
 afterEach(() => { for (const f of clean.splice(0).reverse()) f(); });
@@ -24,7 +25,7 @@ async function listening(listener: RequestListener) {
 }
 /** A computer that answers as the link's own listener does. `wire` sees each answer as it leaves. */
 const computer = (answer: (req: Request) => Response, wire?: (r: Response) => void) => listening(getRequestListener(async req => {
-  const out = packAnswer(req, answer(req));
+  const out = await packAnswer(req, answer(req));
   wire?.(out);
   return out;
 }));
@@ -49,12 +50,12 @@ it("packs a large JSON answer and gives the reader the same bytes, length and st
 
 it("sends far fewer bytes", async () => {
   const req = new Request("http://x/", { headers: { [PACK_HEADER]: "gzip" } });
-  const bytes = Buffer.from(await packAnswer(req, json()).arrayBuffer());
+  const bytes = Buffer.from(await (await packAnswer(req, json())).arrayBuffer());
   expect(bytes.length).toBeLessThan(Buffer.byteLength(text) / 3);
   expect(gunzipSync(bytes).toString()).toBe(text);
 });
 
-it("leaves alone what isn't large JSON of a known length", () => {
+it("leaves alone what isn't large JSON of a known length", async () => {
   const ask = (init: RequestInit = {}) => new Request("http://x/", { ...init, headers: { [PACK_HEADER]: "gzip" } });
   const plain = [
     json("{}"),
@@ -68,14 +69,14 @@ it("leaves alone what isn't large JSON of a known length", () => {
     new Response(new Response(text).body, { headers: { "content-type": "application/json" } }),
     new Response(null, { status: 304 }),
   ];
-  for (const answer of plain) expect(packAnswer(ask(), answer)).toBe(answer);
+  for (const answer of plain) expect(await packAnswer(ask(), answer)).toBe(answer);
   const large = json();
-  expect(packAnswer(ask({ method: "HEAD" }), large)).toBe(large);
+  expect(await packAnswer(ask({ method: "HEAD" }), large)).toBe(large);
 });
 
-it("sends an older Scarlet, which doesn't ask, plain JSON", () => {
+it("sends an older Scarlet, which doesn't ask, plain JSON", async () => {
   const answer = json();
-  expect(packAnswer(new Request("http://x/", { headers: { "accept-encoding": "gzip" } }), answer)).toBe(answer);
+  expect(await packAnswer(new Request("http://x/", { headers: { "accept-encoding": "gzip" } }), answer)).toBe(answer);
 });
 
 it("reads the plain JSON an older Scarlet answers with", async () => {
@@ -157,4 +158,99 @@ it("gives its connection back for the next request", async () => {
     await new Promise(r => setImmediate(r));
   }
   expect(connections).toBe(1);
+});
+
+/** Reads `path` as the link does, remembering answers in `held`. */
+const read = async (agent: Agent, held: HeldAnswers, path = "/x", init: RequestInit = {}) => (await sendOverAgent(agent, path, init, held.for("node1"))).text();
+
+it("isn't sent an answer again that it still has, and gets the new one once it changes", async () => {
+  let now = json(), sent: Response | undefined;
+  const agent = await computer(() => now, r => { sent = r; });
+  const held = new HeldAnswers();
+  expect(await read(agent, held)).toBe(text);
+  expect(sent!.headers.has(SAME_HEADER)).toBe(false);
+  now = json(text, { etag: '"b"' });
+  const again = await sendOverAgent(agent, "/x", {}, held.for("node1"));
+  expect(sent!.headers.get(SAME_HEADER)).toBe("1");
+  expect(sent!.body).toBeNull();
+  // Everything but the text is from the answer it was just given.
+  expect(again.status).toBe(200);
+  expect(again.headers.get("etag")).toBe('"b"');
+  expect(again.headers.get("content-length")).toBe(String(Buffer.byteLength(text)));
+  expect(again.headers.has(SAME_HEADER)).toBe(false);
+  expect(await again.text()).toBe(text);
+  // The same length, so only its words tell it apart.
+  const changed = text.replace("word 7 ", "work 7 ");
+  now = json(changed);
+  expect(await read(agent, held)).toBe(changed);
+  now = json(changed);
+  expect(await read(agent, held)).toBe(changed);
+  expect(sent!.headers.get(SAME_HEADER)).toBe("1");
+});
+
+it("passes on a refusal or a failure instead of the answer it has", async () => {
+  let now = json();
+  const agent = await computer(() => now), held = new HeldAnswers();
+  await read(agent, held);
+  for (const status of [403, 404, 500]) {
+    now = json(text, {}, status);
+    const got = await sendOverAgent(agent, "/x", {}, held.for("node1"));
+    expect(got.status).toBe(status);
+    await got.text();
+  }
+});
+
+it("reads again from an older Scarlet, which answers in full whatever it is asked", async () => {
+  const held = new HeldAnswers();
+  await read(await computer(() => json()), held);
+  const older = await listening((_, res) => { res.setHeader("content-type", "application/json"); res.end("{}"); });
+  expect(await read(older, held)).toBe("{}");
+});
+
+it("remembers only whole answers to reads", async () => {
+  const asked: unknown[] = [];
+  let drop = true;
+  const good = gzipSync(text);
+  const agent = await listening((req, res) => {
+    asked.push(req.headers[HELD_HEADER]);
+    res.writeHead(200, { "content-type": "application/json", [UNPACKED_HEADER]: String(Buffer.byteLength(text)) });
+    if (drop) res.write(good.subarray(0, good.length >> 1), () => res.destroy()); else res.end(good);
+  });
+  const held = new HeldAnswers();
+  await expect(read(agent, held)).rejects.toThrow();
+  drop = false;
+  await read(agent, held, "/x", { method: "POST", body: "{}" });
+  await read(agent, held);
+  await read(agent, held, "/y");
+  await read(agent, held, "/x", { method: "POST", body: "{}" });
+  await read(agent, held);
+  expect(asked).toEqual([undefined, undefined, undefined, undefined, undefined, expect.any(String)]);
+});
+
+it("refuses to be told an answer is the same when it has none", async () => {
+  const agent = await listening((_, res) => { res.writeHead(200, { [UNPACKED_HEADER]: "2048", [SAME_HEADER]: "1" }); res.end(); });
+  await expect(sendOverAgent(agent, "/x", {}, new HeldAnswers().for("node1"))).rejects.toThrow();
+});
+
+it("remembers a bounded amount, letting go of the least recently used, and nothing of a computer that is gone", () => {
+  const answer = (bytes: number) => ({ hash: "h", packed: Buffer.alloc(bytes), length: bytes });
+  const held = new HeldAnswers(100), one = held.for("node1"), two = held.for("node2");
+  for (const path of ["/a", "/b", "/c", "/d"]) one.put(path, answer(25));
+  expect(one.get("/a")).toBeDefined();
+  two.put("/a", answer(25));
+  expect(one.get("/b")).toBeUndefined();
+  expect(one.get("/a")).toBeDefined();
+  one.put("/c", answer(26));
+  expect(one.get("/c")).toBeUndefined();
+  held.drop("node1");
+  expect(one.get("/a")).toBeUndefined();
+  expect(two.get("/a")).toBeDefined();
+  // An answer that was on its way when its computer was removed.
+  one.put("/a", answer(1));
+  expect(held.for("node1").get("/a")).toBeUndefined();
+  held.clear();
+  expect(two.get("/a")).toBeUndefined();
+  const after = held.for("node2");
+  for (const path of ["/a", "/b", "/c", "/d"]) after.put(path, answer(25));
+  expect(after.get("/a")).toBeDefined();
 });
