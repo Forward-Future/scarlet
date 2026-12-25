@@ -7138,6 +7138,37 @@ it("coordinates provider updates end-to-end across same-account linked computers
   expect(after.computers[0]?.providers.claude).toMatchObject({ version: "2.1.0", outcome: "updated", requestId });
 });
 
+it("updates providers on a managed Scarlet Server over the same account and refreshes peers on /hosts/refresh", async () => {
+  const { studio, laptop } = await paired();
+  studio.ctx.options.managedServer = true;
+  const studioEditor = editorToken(studio.ctx);
+  const laptopEditor = editorToken(laptop.ctx);
+  await fetch(studio.baseUrl + "/api/devices/app-update", {
+    method: "PUT",
+    headers: { authorization: "Bearer " + studioEditor, "content-type": "application/json" },
+    body: JSON.stringify({
+      version: "0.1.0", release: true,
+      providers: { claude: { installed: true, version: "2.1.352", latestVersion: "2.1.358", updatable: true } },
+    }),
+  });
+  const started = await fetch(laptop.baseUrl + "/api/devices/provider-updates/start", {
+    method: "POST",
+    headers: { authorization: "Bearer " + laptopEditor, "content-type": "application/json" },
+    body: JSON.stringify({ provider: "claude", targetVersion: "2.1.358" }),
+  }).then(r => r.json() as Promise<{ results: { id: string; status: string; requestId?: string }[] }>);
+  expect(started.results).toEqual([expect.objectContaining({ id: studio.links.id, status: "started", requestId: expect.any(String) })]);
+
+  const refreshed: string[] = [];
+  studio.ctx.bus.on("ws", ev => { if (ev.type === "host.refresh_agents") refreshed.push(ev.type); });
+  expect((await fetch(laptop.baseUrl + "/api/hosts/refresh", { method: "POST", headers: { authorization: "Bearer " + laptop.client.token } })).status).toBe(403);
+  expect((await fetch(laptop.baseUrl + "/api/hosts/refresh", {
+    method: "POST",
+    headers: { authorization: "Bearer " + laptopEditor, "content-type": "application/json" },
+    body: JSON.stringify({ local: false, peers: true }),
+  })).status).toBe(200);
+  await vi.waitFor(() => expect(refreshed).toEqual(["host.refresh_agents"]));
+});
+
 const sharedAgent = { id: "gemini" as const, installed: true, loggedIn: true, models: ["sample-model"] };
 async function sharedPair() {
   const { studio, laptop } = await paired();

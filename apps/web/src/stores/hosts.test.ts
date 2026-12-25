@@ -154,3 +154,35 @@ it("waits for refreshed helper choices and ignores older settings that arrive af
   await first;
   expect(useHostsStore.getState().modelSettings?.watching).toBe("auto");
 });
+
+it("keeps local hosts ahead of linked hosts across live updates and overlapping loads", async () => {
+  const local = host("host_local");
+  const linked = host("linked_peer");
+  useHostsStore.setState({ hosts: [local, linked], status: "ready" });
+  const updatedLocal = { ...local, name: "updated" } as AgentHost;
+  useHostsStore.getState().apply(updatedLocal);
+  expect(useHostsStore.getState().hosts.map(h => h.id)).toEqual(["host_local", "linked_peer"]);
+
+  // A live update for the local host arriving while `load()` is in flight must stay in front too.
+  const read = deferred();
+  vi.spyOn(api, "hosts").mockReturnValueOnce(read.promise);
+  const pending = useHostsStore.getState().load();
+  useHostsStore.getState().apply({ ...local, name: "in-flight" } as AgentHost);
+  read.resolve({ hosts: [local, linked] });
+  await pending;
+  expect(useHostsStore.getState().hosts.map(h => [h.id, h.name])).toEqual([
+    ["host_local", "in-flight"],
+    ["linked_peer", "linked_peer"],
+  ]);
+});
+
+it("asks linked computers to refresh their model lists when refreshing on desktop", async () => {
+  vi.stubGlobal("__TAURI_INTERNALS__", {});
+  onTestFinished(() => { vi.unstubAllGlobals(); });
+  vi.spyOn(desktop, "hostRefreshAgents").mockResolvedValue({ agents: [], error: null } as never);
+  vi.spyOn(desktop, "info").mockResolvedValue({ customOpenaiModels: [], customClaudeModels: [], customGeminiModels: [] } as never);
+  vi.spyOn(api, "hosts").mockResolvedValue({ hosts: [] });
+  const refreshPeers = vi.spyOn(client.localApi(), "refreshHosts").mockResolvedValue({ ok: true });
+  await useHostsStore.getState().refreshModels();
+  expect(refreshPeers).toHaveBeenCalledWith({ local: false, peers: true });
+});

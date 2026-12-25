@@ -1479,9 +1479,6 @@ export class DeviceLinks {
     }
     if (url.pathname === "/provider-updates/start" && req.method === "POST") {
       if (!this.sameAccount(peerId)) throw forbidden();
-      if (this.ctx.options.managedServer) {
-        return Response.json({ accepted: false, outcome: "unsupported", error: "Update it directly on that server." });
-      }
       const ask = ProviderUpdateStartAsk.parse(await smallJson(req));
       const result = this.providerUpdates.ask(ask.provider, ask.requestId, ask.targetVersion);
       return Response.json(result, { status: result.accepted ? 202 : 200 });

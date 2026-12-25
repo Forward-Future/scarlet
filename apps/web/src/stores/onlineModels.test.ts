@@ -68,3 +68,29 @@ it("marks models from this install's own lists as Custom, for the CLI they belon
   ]);
   expect(modelChoices(onlineAgents(hosts, [], ["local-test"])).filter(m => m.agent === "claude").map(m => m.label)).toEqual(["Sonnet 5.5", "local-test · Custom"]);
 });
+
+it("prefers this computer's labels over linked hosts and prefers the newer version among linked hosts", () => {
+  const base = buildDb().hosts[0]!;
+  const linkedOld: AgentHost = {
+    ...base, id: "linked_old", online: true,
+    agents: [{ id: "claude", installed: true, loggedIn: true, version: "2.1.352", models: ["opus", "fable"], modelLabels: { opus: "Opus 5.5", fable: "Fable 5.2" } }],
+  };
+  const linkedNew: AgentHost = {
+    ...base, id: "linked_new", online: true,
+    agents: [{ id: "claude", installed: true, loggedIn: true, version: "2.1.358", models: ["opus"], modelLabels: { opus: "Opus 5.6" } }],
+  };
+  const local: AgentHost = {
+    ...base, id: "host_local", online: true,
+    agents: [{ id: "claude", installed: true, loggedIn: true, version: "2.1.358", models: ["opus"], modelLabels: { opus: "Opus 5.6" } }],
+  };
+  // Even when the linked host appears first in the array, the local host's label and order win.
+  expect(modelChoices(onlineAgents([linkedOld, local])).map(m => [m.model, m.label])).toEqual([
+    ["opus", "Opus 5.6"],
+    ["fable", "Fable 5.2"],
+  ]);
+  // Without a local host for Claude, the newer linked CLI version supplies the alias label.
+  expect(modelChoices(onlineAgents([linkedOld, linkedNew])).map(m => [m.model, m.label])).toEqual([
+    ["opus", "Opus 5.6"],
+    ["fable", "Fable 5.2"],
+  ]);
+});

@@ -28,6 +28,8 @@ use crate::util::{child_env, env_remove_ci, stderr_tail_line, CLI_AUTO_UPDATE_OF
 pub const CHECK_EVERY: Duration = Duration::from_secs(6 * 60 * 60);
 /// A lookup that failed (offline, say) is tried again this much sooner.
 const RETRY_AFTER_FAILURE: Duration = Duration::from_secs(30 * 60);
+/// Minimum wait between forced registry checks from manual model refreshes.
+const MIN_FORCE_RECHECK: Duration = Duration::from_secs(30);
 const NPM_REGISTRY: &str = "https://registry.npmjs.org";
 /// Where the Antigravity CLI's own installer reads the newest build for each platform.
 const AGY_MANIFESTS: &str = "https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests";
@@ -229,8 +231,18 @@ pub(crate) fn remember_latest(agent: &str, latest: Option<&str>) {
 
 /// The newest published version of the agent's CLI, from the last lookup while it is fresh.
 pub async fn latest_version(agent: &str) -> Option<String> {
+    latest_version_inner(agent, false).await
+}
+
+async fn latest_version_inner(agent: &str, force: bool) -> Option<String> {
     if let Some(l) = LATEST.lock().unwrap().get(agent) {
-        let fresh_for = if l.latest.is_some() { CHECK_EVERY } else { RETRY_AFTER_FAILURE };
+        let fresh_for = if force {
+            MIN_FORCE_RECHECK
+        } else if l.latest.is_some() {
+            CHECK_EVERY
+        } else {
+            RETRY_AFTER_FAILURE
+        };
         if l.at.elapsed() < fresh_for {
             return l.latest.clone();
         }
@@ -303,11 +315,20 @@ pub fn is_updatable(agent: &str, home: &Path) -> bool {
 
 /// The update to offer for each installed agent in `agents`, by id, looked up as needed.
 pub async fn offers(agents: &[AgentAvailability], env: &HashMap<String, String>) -> Vec<(String, Option<String>)> {
+    offers_inner(agents, env, false).await
+}
+
+/// Same as `offers`, bypassing the 6-hour cache (subject to a short cooldown) after an explicit refresh.
+pub async fn offers_fresh(agents: &[AgentAvailability], env: &HashMap<String, String>) -> Vec<(String, Option<String>)> {
+    offers_inner(agents, env, true).await
+}
+
+async fn offers_inner(agents: &[AgentAvailability], env: &HashMap<String, String>, force: bool) -> Vec<(String, Option<String>)> {
     let mut out = Vec::new();
     for agent in agents {
         // Ollama, LM Studio and OpenRouter aren't CLIs Scarlet updates.
         let offer = if agent.id != "opencode" && agent.installed && agent.version.is_some() && CLI_AGENTS.contains(&agent.id.as_str()) {
-            let latest = latest_version(&agent.id).await;
+            let latest = latest_version_inner(&agent.id, force).await;
             let binary = installed_cli(&agent.id, env).map(PathBuf::from);
             offer(agent, latest.as_deref(), binary.as_deref())
         } else {

@@ -1905,3 +1905,34 @@ it("retries undelivered completions with backoff after transient outages and inc
   expect(completeAttempts).toBe(4);
   expect(receivedBody).toMatchObject({ state: "done", summary: "Finished cut.", sessionId: "sess_retry_1" });
 });
+
+it("re-detects assistants and heartbeats the new version on refreshAgents", async () => {
+  const srv = await startServer();
+  let version = "2.1.352";
+  const seenVersions: (string | undefined)[] = [];
+  const client = new ScarletClient({ baseUrl: srv.server.url, token: "t" });
+  const realHeartbeat = client.heartbeat.bind(client);
+  vi.spyOn(client, "heartbeat").mockImplementation(async (id, agents, running, signal) => {
+    seenVersions.push(agents?.find(a => a.id === "claude")?.version);
+    return realHeartbeat(id, agents, running, signal);
+  });
+  const host = new AgentHost({
+    client,
+    config: { server: srv.server.url, token: "t", hostId: "host_1" },
+    workRoot,
+    runner: async () => ({ ok: true, summary: "" }),
+    detect: async () => [{ id: "claude", installed: true, loggedIn: true, version, models: ["opus"] }],
+    ws: false,
+    heartbeatMs: 60_000,
+    claimWaitSeconds: 1,
+    idlePollMs: 5,
+    log: () => undefined,
+  });
+  const done = (async () => {
+    await vi.waitFor(() => expect(host.hostId).toBeDefined());
+    version = "2.1.358";
+    await host.refreshAgents();
+  })();
+  await startHostAndWait(host, done);
+  expect(seenVersions).toContain("2.1.358");
+});

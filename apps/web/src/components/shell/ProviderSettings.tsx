@@ -98,7 +98,10 @@ export function ProviderSettings({ projectOpen = false, actions = null }: { proj
   // The linked computer's list and provider update status are read alongside this computer's.
   const refresh = {
     ...localRefresh,
-    refresh: async () => { await Promise.all([localRefresh.refresh(), refreshLinkedProjectCatalog(), refreshLinkedProviderUpdates(true)]); },
+    refresh: async () => {
+      await Promise.all([localRefresh.refresh(), refreshLinkedProjectCatalog()]);
+      await refreshLinkedProviderUpdates(true);
+    },
   };
   const [savedHost, setSavedHost] = useState<typeof liveHost>(null);
   const host = savedHost ?? liveHost;

@@ -462,6 +462,20 @@ impl HostRuntime {
                     let _ = me.refresh_quota(force, None).await;
                 });
             }
+            Some("host.refresh_agents") => {
+                let me = self.clone();
+                tauri::async_runtime::spawn(async move {
+                    let env = providers::host_env(&me.paths);
+                    let _ = me.detect_agents(&env).await;
+                    if me.cancel.is_cancelled() {
+                        return;
+                    }
+                    me.heartbeat().await;
+                    me.wake.notify_one();
+                    me.emit_status();
+                    me.check_updates_fresh().await;
+                });
+            }
             Some("task.updated") => {
                 let task = v.get("task");
                 let state = task.and_then(|t| t.get("state")).and_then(Value::as_str);

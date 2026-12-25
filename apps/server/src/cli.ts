@@ -13,7 +13,7 @@
  *
  *   SCARLET_READY {"port":N,"url":"http://127.0.0.1:N","token":"sct_...","editorToken":"sct_...","userId":"usr_...","dataDir":"..."}
  */
-import { existsSync, fstatSync, readdirSync } from "node:fs";
+import { closeSync, existsSync, fstatSync, readdirSync, writeSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { isSea } from "node:sea";
 import { fileURLToPath } from "node:url";
@@ -164,11 +164,15 @@ async function runServe(argv: string[]) {
   process.on("uncaughtException", fatal("an uncaught error"));
   process.on("unhandledRejection", fatal("an unhandled rejection"));
 
+  const managedServer = !solo && !headless && process.env.SCARLET_MANAGED_SERVER === "1";
+  const rawSupervisorFd = managedServer ? process.env.SCARLET_SUPERVISOR_FD : undefined;
+  delete process.env.SCARLET_SUPERVISOR_FD;
+  const supervisorFd = rawSupervisorFd && /^\d+$/.test(rawSupervisorFd) ? Number(rawSupervisorFd) : undefined;
   const { app, ctx } = createApp({
     dataDir,
     skillsSeedDir,
     sampleDir,
-    managedServer: !solo && !headless && process.env.SCARLET_MANAGED_SERVER === "1",
+    managedServer,
     desktopPid: solo ? process.ppid : undefined,
     headless: headless ? { importDir, exportDir } : undefined,
     prepareSourceProxies: true,
@@ -210,6 +214,15 @@ async function runServe(argv: string[]) {
       return;
     }
     const settings = ctx.settings();
+    if (supervisorFd !== undefined && supervisorFd >= 3 && Number.isSafeInteger(supervisorFd)) {
+      try {
+        if (fstatSync(supervisorFd).isFIFO()) {
+          writeSync(supervisorFd, `${JSON.stringify({ editorToken: editorToken(ctx) })}\n`);
+        }
+      } catch { /* Supervisor closed the handshake pipe. */ } finally {
+        try { closeSync(supervisorFd); } catch { /* Already closed. */ }
+      }
+    }
     ready = true;
     console.log(`Scarlet engine listening on ${hostname}:${info.port}`);
     console.log(`  data:          ${dataDir}`);

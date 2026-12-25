@@ -6,6 +6,7 @@ import { accessToken, bearerToken, type AppEnv } from "../auth.js";
 import type { Ctx } from "../context.js";
 import { linkedDevices, devices } from "../devices/links.js";
 import { fromLinkedComputer } from "../devices/origin.js";
+import { DeviceId } from "../devices/transport.js";
 import { forbidden } from "../errors.js";
 import { hostsWithOnline } from "../services/modelValidation.js";
 import { now } from "../db.js";
@@ -132,6 +133,18 @@ export function hostRoutes(ctx: Ctx) {
   r.post("/hosts/quota/refresh", async (c) => {
     const body = await jsonBody(c, z.object({ force: z.boolean().optional() }).optional());
     ctx.bus.publish({ type: "host.quota_refresh", force: Boolean(body?.force) });
+    return c.json({ ok: true });
+  });
+
+  r.post("/hosts/refresh", async (c) => {
+    if (!c.var.editor) throw forbidden("Only the local editor can refresh model lists.");
+    const body = await jsonBody(c, z.object({
+      local: z.boolean().optional(),
+      peers: z.boolean().optional(),
+      peerId: DeviceId.optional(),
+    }).optional());
+    if (body?.local !== false) ctx.bus.publish({ type: "host.refresh_agents" });
+    if (body?.peers) void linkedDevices(ctx)?.models.requestPeerRefresh(body.peerId);
     return c.json({ ok: true });
   });
 

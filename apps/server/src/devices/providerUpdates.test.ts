@@ -186,8 +186,31 @@ it("starts updates only on eligible same-account linked computers and skips miss
     { id: studio, name: "Mac Studio", status: "started", requestId: started[0]!.body.requestId },
     { id: offlineWith, name: "MacBook Air", status: "offline", error: "Offline." },
     { id: older, name: "Old Mac", status: "unsupported", error: "Update Scarlet there to update providers together." },
-    { id: server, name: "Linux Server", status: "unsupported", error: "Update it directly on that server." },
+    { id: server, name: "Linux Server", status: "unsupported", error: "Update Scarlet on that server to update providers together." },
   ]));
   // Already-current, uninstalled, offline-without-claude, and external-owner peers are omitted.
   expect(results).toHaveLength(4);
+});
+
+it("accepts provider update reports from a managed Scarlet Server and reports busy providers", async () => {
+  app.ctx.options.managedServer = true;
+  const providers = { claude: { installed: true, version: "2.1.352", latestVersion: "2.1.358", updatable: true } };
+  // Before the supervisor reports, peerView stays unreported rather than permanently unsupported.
+  expect(links.providerUpdates.peerView()).toEqual({ providers: null });
+  // Workspace token still cannot report or read provider updates on a managed server.
+  expect(await (await req("/app-update", "PUT", { version: "0.1.0", release: true, providers }, workspace)).json()).toEqual({ restart: null });
+  expect(links.providerUpdates.current()).toBeNull();
+
+  // Supervisor report with the local editor token publishes live providers (without managedServer blocking older desktops).
+  expect(await (await req("/app-update", "PUT", { version: "0.1.0", release: true, providers }, editor)).json()).toEqual({ restart: null });
+  expect(links.providerUpdates.peerView()).toEqual({ providers });
+
+  links.providerUpdates.requestCheck();
+  const reply = await (await req("/app-update", "PUT", { version: "0.1.0", release: true, providers }, editor)).json();
+  expect(reply).toEqual({ restart: null, checkProviders: true });
+
+  // Active shared-model runs are reported as busy providers.
+  vi.spyOn(links.models, "activeAgents").mockReturnValue(new Set(["claude"]));
+  const busyReply = await (await req("/app-update", "PUT", { version: "0.1.0", release: true, providers }, editor)).json();
+  expect(busyReply).toEqual({ restart: null, busyProviders: ["claude"] });
 });

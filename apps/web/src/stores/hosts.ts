@@ -1,6 +1,6 @@
 import { create } from "zustand";
-import { AGENT_LABEL, agentCapabilities, CUSTOM_MODEL_HARNESS, isAgentConfiguredOnHost, type AgentAvailability, type AgentHost, type AgentId, type ModelOptions, type ServerSettings, type SubscriptionQuota } from "@scarlet/shared";
-import { activeDevice, errorMessage, IS_MOCK } from "../lib/client";
+import { AGENT_LABEL, agentCapabilities, compareVersions, CUSTOM_MODEL_HARNESS, isAgentConfiguredOnHost, type AgentAvailability, type AgentHost, type AgentId, type ModelOptions, type ServerSettings, type SubscriptionQuota } from "@scarlet/shared";
+import { activeDevice, errorMessage, IS_MOCK, localApi } from "../lib/client";
 import { readSettings } from "../lib/settingsSaves";
 import { computerApi, sameComputer, showsThisComputer } from "../lib/computerApi";
 import { desktop, isDesktop } from "../lib/desktop";
@@ -49,6 +49,23 @@ function clearStartupRetry(reset = false) {
   clearTimeout(startupRetryTimer);
   startupRetryTimer = undefined;
   if (reset) startupRetries = 0;
+}
+
+const isLinkedHost = (host: Pick<AgentHost, "id">) => host.id.startsWith("linked_");
+
+/** Keep this computer's own hosts ahead of shared linked hosts without reordering either group. */
+export function orderHosts(hosts: readonly AgentHost[]): AgentHost[] {
+  const local: AgentHost[] = [];
+  const linked: AgentHost[] = [];
+  for (const host of hosts) (isLinkedHost(host) ? linked : local).push(host);
+  return [...local, ...linked];
+}
+
+/** Update an existing host in place (or append it when new) while keeping local hosts first. */
+export function upsertHost(hosts: readonly AgentHost[], host: AgentHost): AgentHost[] {
+  const index = hosts.findIndex((h) => h.id === host.id);
+  const next = index >= 0 ? hosts.map((h, i) => (i === index ? host : h)) : [...hosts, host];
+  return orderHosts(next);
 }
 
 /** Migrate legacy hidden alias keys on this computer to the concrete version they currently resolve to. */
@@ -105,7 +122,7 @@ export const useHostsStore = create<HostsState>((set, get) => {
       if (seq < shown || !current()) return;
       shown = seq;
       retries = 0;
-      const merged = read.merge(hosts);
+      const merged = orderHosts(read.merge(hosts));
       set({ hosts: merged, status: "ready", error: null });
       pinLocalHiddenAliases(merged);
       if (remoteHostStarting(merged, get())) {
@@ -159,6 +176,10 @@ export const useHostsStore = create<HostsState>((set, get) => {
     pendingRefresh = (async () => {
       let hostError: string | null = null;
       const remote = Boolean(activeDevice) && !showsThisComputer();
+      if (!IS_MOCK && isDesktop()) {
+        // Ask online same-account linked computers (including Scarlet Servers) to re-scan their CLIs too.
+        void localApi().refreshHosts({ local: false, peers: true, ...(remote && activeDevice && { peerId: activeDevice }) }).catch(() => {});
+      }
       if (!IS_MOCK && !remote) {
         const host = await desktop.hostRefreshAgents();
         hostError = host.error;
@@ -222,7 +243,7 @@ export const useHostsStore = create<HostsState>((set, get) => {
   },
   apply(host) {
     reports.set(host.id, host);
-    const next = [...get().hosts.filter((h) => h.id !== host.id), host];
+    const next = upsertHost(get().hosts, host);
     set({ hosts: next });
     pinLocalHiddenAliases(next);
     if (!remoteHostStarting(next, get())) clearStartupRetry(true);
@@ -277,8 +298,10 @@ export function onlineAgents(
   // Every model a CLI offers is listed, including ones its own picker hides.
   const customModels = { openai: customOpenaiModels, claude: customClaudeModels, gemini: customGeminiModels };
   const map = new Map<AgentId, OnlineAgent>();
-  for (const h of hosts) {
+  const labelSource = new Map<string, { linked: boolean; version?: string }>();
+  for (const h of orderHosts(hosts)) {
     if (!h.online) continue;
+    const linked = isLinkedHost(h);
     for (const a of h.agents) {
       // Hosts can advertise models without a login flag. Keep those models selectable,
       // but don't use an advertised catalog as confirmation of a new Google sign-in.
@@ -289,7 +312,15 @@ export function onlineAgents(
         const custom = (Object.keys(CUSTOM_MODEL_HARNESS) as (keyof typeof CUSTOM_MODEL_HARNESS)[])
           .some(maker => CUSTOM_MODEL_HARNESS[maker] === a.id && customModels[maker].includes(id));
         if (!cur.models.includes(id)) cur.models.push(id);
-        cur.modelLabels[id] ??= { name: label, custom };
+        const sourceKey = `${a.id}:${id}`;
+        const prev = labelSource.get(sourceKey);
+        const newerLinked = Boolean(prev?.linked && linked && a.version && (!prev.version || compareVersions(a.version, prev.version) === 1));
+        if (!cur.modelLabels[id] || newerLinked) {
+          cur.modelLabels[id] = { name: label, custom: cur.modelLabels[id]?.custom || custom };
+          labelSource.set(sourceKey, { linked, version: a.version });
+        } else if (custom && !cur.modelLabels[id]!.custom) {
+          cur.modelLabels[id] = { ...cur.modelLabels[id]!, custom: true };
+        }
         (cur.modelOptions[id] ??= []).push(a.modelOptions?.[id]);
       }
       // Either the CLI advertised its default or the host confirmed sign-in without a named catalog.

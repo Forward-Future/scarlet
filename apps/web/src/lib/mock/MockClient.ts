@@ -906,6 +906,10 @@ export class MockClient implements ScarletApi {
     this.requireAuth();
     return this.latency({ ok: true }, 50);
   }
+  async refreshHosts(): Promise<{ ok: boolean }> {
+    this.requireAuth();
+    return this.latency({ ok: true }, 50);
+  }
   async skills(): Promise<{ skills: Skill[] }> {
     this.requireAuth();
     return this.latency({ skills: this.store.db.skills }, 150);

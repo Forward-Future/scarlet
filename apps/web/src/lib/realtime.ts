@@ -95,6 +95,7 @@ export function dispatchWsEvent(ev: WsEvent) {
       useHostsStore.getState().apply(ev.host);
       return;
     case "host.quota_refresh":
+    case "host.refresh_agents":
       return;
     case "skill.updated":
       // Names are unique: one another computer's copy took the place of is gone.

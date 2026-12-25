@@ -24,6 +24,7 @@ interface Client {
 const LOCAL_ONLY_WS_EVENTS = new Set<WsEvent["type"]>([
   "devices.updated",
   "host.quota_refresh",
+  "host.refresh_agents",
   "render.settings.updated",
   "watched_folders.updated",
 ]);

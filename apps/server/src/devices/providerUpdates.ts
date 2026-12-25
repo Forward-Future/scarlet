@@ -1,7 +1,9 @@
 import { randomUUID } from "node:crypto";
 import {
+  harnessOf,
   isVersionAtLeast,
   UPDATABLE_PROVIDERS,
+  type AgentId,
   type ComputerProviderUpdates,
   type ProviderUpdateStartResult,
   type ProviderUpdateState,
@@ -9,7 +11,6 @@ import {
 } from "@scarlet/shared";
 import { z } from "zod/v3";
 import { conflict } from "../errors.js";
-import { HOST_ONLINE_MS } from "../services/modelValidation.js";
 import type { DeviceLinks } from "./links.js";
 
 /** The desktop app reports every 5 s alongside `AppUpdates`; older reports are treated as gone. */
@@ -65,23 +66,41 @@ type PeerFetch =
 
 const NOT_UPDATABLE_MSG = "Couldn’t update automatically. Update it the way it was installed there.";
 const OLDER_SCARLET_MSG = "Update Scarlet there to update providers together.";
-const SERVER_MSG = "Update it directly on that server.";
-
-function isUpdatableProvider(id: string): id is UpdatableProvider {
-  return (UPDATABLE_PROVIDERS as readonly string[]).includes(id);
-}
+const SERVER_MSG = "Update Scarlet on that server to update providers together.";
 
 /**
  * Coordinates Claude Code, Codex and Gemini CLI updates across the editor's own linked computers (same Tailscale
- * account only). Each desktop app reports its installed providers and update progress inside `PUT /devices/app-update`
- * using the local editor token, and receives update requests from the editor's other computers in the reply.
+ * account only), including managed Scarlet Servers. Each desktop app or server supervisor reports its installed
+ * providers and update progress inside `PUT /devices/app-update` using the local editor token, and receives update
+ * requests from the editor's other computers in the reply.
  */
 export class ProviderUpdates {
   private state?: { providers: ProviderMap; at: number };
   private pending = new Map<UpdatableProvider, PendingRequest>();
   private lastPeer = new Map<string, { providers: ProviderMap; at: number; misses: number }>();
+  private checkRequested = false;
 
   constructor(private readonly links: DeviceLinks) {}
+
+  /** Ask the local supervisor (e.g. Scarlet Server) to check for newer provider versions on its next report. */
+  requestCheck(): void {
+    this.checkRequested = true;
+  }
+
+  /** Consume and return whether a fresh provider version check was requested. */
+  takeCheckRequest(): boolean {
+    const requested = this.checkRequested;
+    this.checkRequested = false;
+    return requested;
+  }
+
+  /** Updatable providers currently executing a local or shared-model task on this computer. */
+  busyProviders(): UpdatableProvider[] {
+    const active = this.links.models.activeAgents();
+    const rows = this.links.ctx.db.prepare("SELECT DISTINCT agent FROM tasks WHERE state IN ('claimed','running')").all() as { agent: string }[];
+    for (const row of rows) active.add(harnessOf(row.agent as AgentId));
+    return UPDATABLE_PROVIDERS.filter(p => active.has(p));
+  }
 
   /** Record this computer's latest provider report and return every pending remote request awaiting acknowledgement. */
   report(providers: ProviderMap): DueRequest[] {
@@ -127,27 +146,9 @@ export class ProviderUpdates {
 
   /** Payload answered to a same-account peer calling `GET /provider-updates`. */
   peerView() {
-    if (this.links.ctx.options.managedServer) {
-      const installed = this.managedServerInstalled();
-      return { providers: null, managedServer: true, ...(installed !== undefined && { installed }) };
-    }
+    // Omit `managedServer` here so both current and older desktops read live `providers` from an updated server.
+    // Older Scarlet Servers still return `{ providers: null, managedServer: true, installed }`, which `others()` marks unsupported.
     return { providers: this.current() };
-  }
-
-  /** Installed updatable providers reported by local online hosts on a headless Scarlet Server, when scanned. */
-  private managedServerInstalled(): UpdatableProvider[] | undefined {
-    const now = Date.now();
-    const online = this.links.ctx.repos.hosts.select().filter(h =>
-      h.lastSeenAt && now - Date.parse(h.lastSeenAt) < HOST_ONLINE_MS && h.agents.length > 0,
-    );
-    if (!online.length) return undefined;
-    const found = new Set<UpdatableProvider>();
-    for (const host of online) {
-      for (const agent of host.agents) {
-        if (agent.installed && isUpdatableProvider(agent.id)) found.add(agent.id);
-      }
-    }
-    return [...found];
   }
 
   /** Another same-account computer asks this desktop to update `provider`. */
@@ -189,16 +190,16 @@ export class ProviderUpdates {
       const reply = await this.fetchPeer(peer.id);
       const now = Date.now();
       if (reply.ok) {
-        if (reply.managedServer) {
-          this.lastPeer.delete(peer.id);
-          if (reply.installed !== undefined) this.rememberInstalled(peer.id, reply.installed);
-          return { ...base, managedServer: true, unavailable: "unsupported", providers: {} };
-        }
         if (reply.providers) {
           this.lastPeer.set(peer.id, { providers: reply.providers, at: now, misses: 0 });
           const installed = UPDATABLE_PROVIDERS.filter(p => reply.providers?.[p]?.installed);
           this.rememberInstalled(peer.id, installed);
           return { ...base, providers: reply.providers };
+        }
+        if (reply.managedServer) {
+          this.lastPeer.delete(peer.id);
+          if (reply.installed !== undefined) this.rememberInstalled(peer.id, reply.installed);
+          return { ...base, managedServer: true, unavailable: "unsupported", providers: {} };
         }
         this.lastPeer.delete(peer.id);
         return { ...base, unavailable: "unreported", providers: {} };

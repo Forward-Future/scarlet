@@ -224,8 +224,18 @@ impl HostRuntime {
 
     /// Look up the newest version of each installed CLI and offer the ones Scarlet can update (`update::offers`).
     pub(super) async fn check_updates(&self) {
+        self.check_updates_inner(false).await;
+    }
+
+    /// Look up the newest version of each installed CLI immediately (bypassing the 6-hour cache) after a refresh.
+    pub(super) async fn check_updates_fresh(&self) {
+        self.check_updates_inner(true).await;
+    }
+
+    async fn check_updates_inner(&self, force: bool) {
         let current = self.agents.read().await.clone();
-        let offers = update::offers(&current, &child_env(&self.paths.home)).await;
+        let env = child_env(&self.paths.home);
+        let offers = if force { update::offers_fresh(&current, &env).await } else { update::offers(&current, &env).await };
         if self.cancel.is_cancelled() {
             return;
         }

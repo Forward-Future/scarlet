@@ -230,7 +230,7 @@ impl HostManager {
                     let _ = bg.refresh_quota(true, None).await;
                 });
                 let bg = rt.clone();
-                tauri::async_runtime::spawn(async move { bg.check_updates().await });
+                tauri::async_runtime::spawn(async move { bg.check_updates_fresh().await });
                 let mut status = rt.full_status().await;
                 status.error = status.error.or(catalog_error);
                 status
