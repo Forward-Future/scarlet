@@ -15,7 +15,7 @@
     "start": "pnpm desktop:dev",
     "typecheck": "pnpm -r typecheck",
     "lint": "oxlint --deny-warnings apps packages evals tools scripts .github",
-    "test": "pnpm -r test",
+    "test": "pnpm -r --workspace-concurrency=2 test",
     "test:coverage": "pnpm -r --no-bail exec vitest run --passWithNoTests --coverage --coverage.provider=v8 --coverage.reportOnFailure --coverage.reporter=text-summary --coverage.reporter=json-summary --coverage.include=src/** --coverage.exclude=**/*.test.* --coverage.exclude=**/mock/**",
     "mcp": "node packages/mcp/dist/cli.js",
     "agent": "node apps/agent/dist/cli.js",

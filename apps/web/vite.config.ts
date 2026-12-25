@@ -1,4 +1,5 @@
 import { configDefaults, defineConfig } from "vitest/config";
+import { vitestMaxWorkers } from "../../test/vitestWorkers.mts";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
 
@@ -31,6 +32,7 @@ export default defineConfig(({ command, mode }) => ({
     chunkSizeWarningLimit: 900,
   },
   test: {
+    maxWorkers: vitestMaxWorkers(),
     // The native player layout test measures the same compiled styles as the desktop renderer.
     css: { include: [/\.css\?inline$/] },
     environment: "node",
