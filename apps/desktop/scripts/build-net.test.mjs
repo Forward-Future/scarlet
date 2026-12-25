@@ -46,6 +46,44 @@ esac
   assert.match(readFileSync(notices, "utf8"), /Go license/);
 });
 
+test("reuse scarlet-artifacts only with matching inputs and binary", { skip: process.platform === "win32" }, t => {
+  const root = mkdtempSync(join(tmpdir(), "scarlet-artifacts-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  for (const dir of ["apps/desktop/scripts", "apps/desktop/net/cmd/artifacts", "apps/desktop/net/internal/artifacts", "bin"]) {
+    mkdirSync(join(root, dir), { recursive: true });
+  }
+  for (const name of ["build-net.mjs", "targets.mjs"]) {
+    copyFileSync(new URL(name, import.meta.url), join(root, "apps/desktop/scripts", name));
+  }
+  const go = join(root, "bin/go");
+  writeFileSync(go, `#!/bin/sh
+while [ "$1" != "-o" ]; do shift; done
+echo artifacts-bin > "$2"
+`, { mode: 0o755 });
+  const run = (tool = go) => execFileSync(process.execPath, ["apps/desktop/scripts/build-net.mjs", "--artifacts-only"], {
+    cwd: root, env: { ...process.env, SCARLET_GO: tool }, encoding: "utf8",
+  });
+  const mod = join(root, "apps/desktop/net/go.mod");
+  const src = join(root, "apps/desktop/net/internal/artifacts/files.go");
+  const binary = join(root, "packages/mcp/dist/scarlet-artifacts");
+  writeFileSync(mod, "module scarlet/net\n");
+  writeFileSync(src, "package artifacts\n");
+  run();
+  assert.equal(readFileSync(binary, "utf8").trim(), "artifacts-bin");
+  // A matching receipt must skip invoking Go completely.
+  assert.match(run(join(root, "no-go")), /scarlet-artifacts is up to date/);
+  // Changing a source file or corrupting the binary forces a rebuild.
+  writeFileSync(src, "package artifacts // changed\n");
+  run();
+  assert.match(run(join(root, "no-go")), /scarlet-artifacts is up to date/);
+  writeFileSync(binary, "damaged");
+  run();
+  assert.equal(readFileSync(binary, "utf8").trim(), "artifacts-bin");
+  // Changing unrelated Go files (e.g. Tailscale main.go) leaves the receipt valid.
+  writeFileSync(join(root, "apps/desktop/net/main.go"), "package main // changed\n");
+  assert.match(run(join(root, "no-go")), /scarlet-artifacts is up to date/);
+});
+
 test("two checkouts that fetch the toolchain at once both build, and keep one whole copy", { skip: process.platform === "win32" }, async t => {
   const root = mkdtempSync(join(tmpdir(), "scarlet-net-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));

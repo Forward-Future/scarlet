@@ -150,17 +150,45 @@ async function main() {
   console.log(`[net] wrote ${out} (${(statSync(out).size / 1e6).toFixed(1)} MB)`);
 }
 
+function artifactSources() {
+  const dirs = [join(source, "cmd/artifacts"), join(source, "internal/artifacts")].filter(existsSync);
+  const files = dirs.flatMap(dir => sources(dir).filter(file => !file.endsWith("_test.go")));
+  const mod = join(source, "go.mod");
+  if (existsSync(mod)) files.push(mod);
+  return files.sort();
+}
+
 // Packaged builds use the signed scarlet-net beside the engine. For standalone
 // MCP and source development, build just its standard-library file operations.
 async function artifacts(test) {
+  const outDir = join(here, "../../../packages/mcp/dist");
+  const out = join(outDir, process.platform === "win32" ? "scarlet-artifacts.exe" : "scarlet-artifacts");
+  const receiptFile = join(outDir, ".scarlet-artifacts.receipt");
+  const recipe = !test ? sha(JSON.stringify([process.platform, process.arch, GO,
+    readFileSync(fileURLToPath(import.meta.url), "utf8"),
+    ...artifactSources().map(file => [file.slice(source.length), sha(readFileSync(file))])])) : undefined;
+  const receipt = () => [recipe, sha(readFileSync(out))].join(" ");
+  if (!test && existsSync(out) && statSync(out).size > 0 && existsSync(receiptFile) &&
+      readFileSync(receiptFile, "utf8").trim() === receipt()) {
+    console.log("[net] scarlet-artifacts is up to date");
+    return;
+  }
   const cache = cacheRoot();
   const go = await toolchain(cache);
-  const out = join(here, "../../../packages/mcp/dist", process.platform === "win32" ? "scarlet-artifacts.exe" : "scarlet-artifacts");
-  mkdirSync(dirname(out), { recursive: true });
+  mkdirSync(outDir, { recursive: true });
   const env = { ...process.env, GOPATH: join(cache, "gopath"), GOCACHE: join(cache, "gocache"),
     GOTOOLCHAIN: "local", GOFLAGS: "-mod=readonly", CGO_ENABLED: "0" };
-  const args = test ? ["test", "./internal/artifacts"] : ["build", "-trimpath", "-ldflags", "-s -w -buildid=", "-o", out, "./cmd/artifacts"];
-  execFileSync(go, args, { cwd: source, env, stdio: "inherit" });
+  if (test) {
+    execFileSync(go, ["test", "./internal/artifacts"], { cwd: source, env, stdio: "inherit" });
+    return;
+  }
+  const partial = out + ".partial";
+  execFileSync(go, ["build", "-trimpath", "-ldflags", "-s -w -buildid=", "-o", partial, "./cmd/artifacts"], { cwd: source, env, stdio: "inherit" });
+  if (existsSync(partial)) {
+    chmodSync(partial, 0o755);
+    renameSync(partial, out);
+    writeFileSync(receiptFile, receipt() + "\n");
+  }
 }
 
 if (process.argv.includes("--artifacts-only")) await artifacts(false);
