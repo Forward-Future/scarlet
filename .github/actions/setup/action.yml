@@ -28,6 +28,9 @@ inputs:
   rust-cache-on-failure:
     description: Save the Rust build cache even when the job fails.
     default: "false"
+  artifacts-cache:
+    description: Cache the standalone scarlet-artifacts helper (avoids downloading Go on every build).
+    default: "true"
 
 runs:
   using: composite
@@ -44,6 +47,26 @@ runs:
       if: inputs.pnpm-cache != 'true'
       with:
         node-version: ${{ inputs.node-version }}
+
+    # Reuse scarlet-artifacts without downloading the Go toolchain on every build job. Only main saves
+    # new entries so pull requests cannot evict shared caches under the 10 GB repository limit.
+    - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      if: inputs.artifacts-cache == 'true' && github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+      with:
+        path: |
+          packages/mcp/dist/scarlet-artifacts
+          packages/mcp/dist/scarlet-artifacts.exe
+          packages/mcp/dist/.scarlet-artifacts.receipt
+        key: scarlet-artifacts-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('apps/desktop/scripts/build-net.mjs', 'apps/desktop/net/go.mod', 'apps/desktop/net/cmd/artifacts/**', 'apps/desktop/net/internal/artifacts/**') }}
+
+    - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      if: inputs.artifacts-cache == 'true' && (github.ref != 'refs/heads/main' || github.event_name == 'pull_request')
+      with:
+        path: |
+          packages/mcp/dist/scarlet-artifacts
+          packages/mcp/dist/scarlet-artifacts.exe
+          packages/mcp/dist/.scarlet-artifacts.receipt
+        key: scarlet-artifacts-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('apps/desktop/scripts/build-net.mjs', 'apps/desktop/net/go.mod', 'apps/desktop/net/cmd/artifacts/**', 'apps/desktop/net/internal/artifacts/**') }}
 
     - name: Install
       if: inputs.install == 'true'
@@ -64,3 +87,4 @@ runs:
         workspaces: apps/desktop/src-tauri -> target
         key: ${{ inputs.rust-cache-key }}
         cache-on-failure: ${{ inputs.rust-cache-on-failure }}
+        save-if: ${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' }}
