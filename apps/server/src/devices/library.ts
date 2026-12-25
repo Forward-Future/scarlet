@@ -491,6 +491,8 @@ export class SharedLibrary {
       .map(r => [itemKey(r.kind,r.id),{...r,deleted:!!r.deleted,over:r.deleted && r.fingerprint ? Number(r.fingerprint) : undefined}]));
     const { items: locals, stockSkills: stock, errors: localErrors } = this.readLocals();
     const formats = new Map((this.ctx.db.prepare("SELECT * FROM linked_style_formats").all() as {id:string;time:number;origin:string;format:number;asked:number}[]).map(f => [f.id,f]));
+    const writes: Array<() => void> = [];
+    const edited: string[] = [];
     for (const {kind,id,format:least=1} of locals) if (kind === "style") {
       const r = saved.get(itemKey(kind,id)), f = formats.get(id);
       if (!r || r.deleted) continue;
@@ -498,7 +500,7 @@ export class SharedLibrary {
       r.format = known ? f.format : least;
       r.asked = !!known && !!f.asked;
       // An earlier Scarlet saved it without one. Noted the first time it's seen, before anything is taken off it here.
-      if (!known) this.note(r);
+      if (!known) writes.push(() => this.note(r));
     }
     let time = Date.now();
     const maxAllowed = time + MAX_FUTURE_SKEW_MS;
@@ -511,16 +513,19 @@ export class SharedLibrary {
       const r = {kind,id,time:++time,origin:this.links.id,deleted:false,fingerprint,
         // An edit to a copy that was cut down leaves it cut down, until another computer fills it in. One that was filled in here is whole.
         ...(kind === "style" && {format:old && !old.deleted ? Math.max(Math.ceil(formatOf(old)),least) : STYLE_FORMAT})};
-      this.save(r); saved.set(k,r);
-      if (this.initializedScan && !this.applying) this.localEditsSinceStart.add(k);
+      writes.push(() => this.save(r)); saved.set(k,r);
+      if (this.initializedScan && !this.applying) edited.push(k);
     }
     // A shared skill set back to the text Scarlet ships is a stock skill here again. That isn't a delete elsewhere.
     // Never mark a kind's saved items deleted when that kind couldn't be read locally.
     for (const [k,r] of saved) if (!r.deleted && !localErrors[r.kind] && !current.has(k) && !stock.has(k)) {
       const gone = {...r,over:r.time,time:++time,origin:this.links.id,deleted:true,fingerprint:""};
-      this.record(gone); saved.set(k,gone);
-      if (this.initializedScan && !this.applying) this.localEditsSinceStart.add(k);
+      writes.push(() => this.record(gone)); saved.set(k,gone);
+      if (this.initializedScan && !this.applying) edited.push(k);
     }
+    // Batch writes after reading and diffing so steady-state scans take no write lock and changes commit once.
+    if (writes.length > 0) this.ctx.db.savepoint(() => { for (const write of writes) write(); });
+    for (const k of edited) this.localEditsSinceStart.add(k);
     this.initializedScan = true;
     // Seeding an identical custom copy changes only its provenance. A later release
     // may change its contents, so never acknowledge a revision on the ID alone.
