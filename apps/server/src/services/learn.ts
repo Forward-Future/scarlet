@@ -85,6 +85,13 @@ function checkSafeId(id: string, label: string) {
   if (!SAFE_ID.test(id)) throw badRequest("invalid_id", `Invalid ${label} id.`);
 }
 
+/** Strip the server-internal merge snapshot before sending a Learn session over HTTP or WebSocket. */
+export function publicLearnSession(session: LearnSession): LearnSession {
+  if (!("lastSave" in session)) return session;
+  const { lastSave: _lastSave, ...rest } = session;
+  return rest;
+}
+
 export function listLearnSessions(ctx: Ctx): LearnSession[] {
   return ctx.repos.learnSessions.select("1=1", [], "updated_at DESC, created_at DESC");
 }
@@ -117,7 +124,7 @@ export function createLearnSession(ctx: Ctx, user: User | null, body: CreateLear
     updatedAt: ts,
   });
   const saved = ctx.repos.learnSessions.put(session);
-  ctx.bus.publish({ type: "learn_session.updated", learnSession: saved });
+  ctx.bus.publish({ type: "learn_session.updated", learnSession: publicLearnSession(saved) });
   if (user) {
     logActivity(ctx, {
       projectId: null,
@@ -181,7 +188,7 @@ export function updateLearnSession(
     skillDraft: nextSkill,
     updatedAt: now(),
   });
-  ctx.bus.publish({ type: "learn_session.updated", learnSession: updated });
+  ctx.bus.publish({ type: "learn_session.updated", learnSession: publicLearnSession(updated) });
   if (user && body.name !== undefined && body.name !== session.name) {
     logActivity(ctx, {
       projectId: null,
@@ -476,7 +483,7 @@ function updateVideoInSession(
       videos: current.videos.map(v => (v.id === videoId ? updater(v) : v)),
       updatedAt: now(),
     });
-    ctx.bus.publish({ type: "learn_session.updated", learnSession: updated });
+    ctx.bus.publish({ type: "learn_session.updated", learnSession: publicLearnSession(updated) });
     return updated;
   }, "immediate")();
 }
@@ -616,7 +623,7 @@ async function saveLearnVideo(
         videos: [...current.videos, video],
         updatedAt: now(),
       });
-      ctx.bus.publish({ type: "learn_session.updated", learnSession: updated });
+      ctx.bus.publish({ type: "learn_session.updated", learnSession: publicLearnSession(updated) });
       return updated;
     }, "immediate")();
 
@@ -787,7 +794,7 @@ export async function addLearnVideoFromUrl(
       videos: [...current.videos, video],
       updatedAt: now(),
     });
-    ctx.bus.publish({ type: "learn_session.updated", learnSession: updated });
+    ctx.bus.publish({ type: "learn_session.updated", learnSession: publicLearnSession(updated) });
     return { video, learnSession: updated };
   }, "immediate")();
 
@@ -815,7 +822,7 @@ export function deleteLearnVideo(ctx: Ctx, learnId: string, videoId: string): Le
     ctx.db.afterCommit(() => {
       void rm(learnVideoDir(ctx, learnId, videoId), { recursive: true, force: true }).catch(() => undefined);
       void rm(join(ctx.paths.learnFrames(learnId), videoId), { recursive: true, force: true }).catch(() => undefined);
-      ctx.bus.publish({ type: "learn_session.updated", learnSession: next });
+      ctx.bus.publish({ type: "learn_session.updated", learnSession: publicLearnSession(next) });
     });
     return next;
   }, "immediate")();
@@ -964,7 +971,7 @@ export async function renderLearnPreview(
         styleDraft: { ...current.styleDraft, preview },
         updatedAt: now(),
       });
-      ctx.bus.publish({ type: "learn_session.updated", learnSession: next });
+      ctx.bus.publish({ type: "learn_session.updated", learnSession: publicLearnSession(next) });
       return next;
     }, "immediate")();
 
@@ -1080,7 +1087,7 @@ export function applyLearnTaskDraft(ctx: Ctx, learnId: string, draft: TaskLearnD
     skillDraft: nextSkill,
     updatedAt: now(),
   });
-  ctx.bus.publish({ type: "learn_session.updated", learnSession: updated });
+  ctx.bus.publish({ type: "learn_session.updated", learnSession: publicLearnSession(updated) });
   return updated;
 }
 
@@ -1311,7 +1318,7 @@ export async function saveLearnSessionToLibrary(
       renameWithRetrySync(still.folder, target);
       still.installed = target;
     }
-    ctx.bus.publish({ type: "learn_session.updated", learnSession: updatedSession });
+    ctx.bus.publish({ type: "learn_session.updated", learnSession: publicLearnSession(updatedSession) });
     return { learnSession: updatedSession, styleGuide: savedStyle, skill: savedSkill, copyPreview };
   }, "immediate");
   const { learnSession, styleGuide, skill, copyPreview } = await withLearnStills(ctx, initial, publish);
@@ -1333,7 +1340,7 @@ export async function saveLearnSessionToLibrary(
         const latest = ctx.repos.learnSessions.get(learnId);
         if (!latest?.lastSave) return { learnSession, styleGuide: refreshed, skill };
         const copied = ctx.repos.learnSessions.put({ ...latest, lastSave: { ...latest.lastSave, style: { ...latest.lastSave.style, preview } } });
-        ctx.bus.publish({ type: "learn_session.updated", learnSession: copied });
+        ctx.bus.publish({ type: "learn_session.updated", learnSession: publicLearnSession(copied) });
         return { learnSession: copied, styleGuide: refreshed, skill };
       }, "immediate")();
     } catch (error) {
