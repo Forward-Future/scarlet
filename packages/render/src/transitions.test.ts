@@ -747,7 +747,7 @@ describe("takes on a clock that counts frames", () => {
     // The shades again. A take placed a hair under a whole frame of its file's clock played a frame early, a shade
     // lighter all through, and left its last frame empty.
     // An ordinary movie's clock can count frames too, where its own app wrote it so.
-    const wrong: string[] = [], movie = (rate: number) => ["-c:v", "libx264", "-qp", "0", "-pix_fmt", "yuv420p", "-video_track_timescale", String(rate)];
+    const wrong: string[] = [], movie = (rate: number) => ["-c:v", "libx264", "-preset", "ultrafast", "-qp", "0", "-pix_fmt", "yuv420p", "-video_track_timescale", String(rate)];
     for (const [name, r, rate, encode = ["-c:v", "mpeg4", "-q:v", "2"], ending = "avi"] of [["30", "30", 30], ["29.97", "30000/1001", 30000 / 1001], ["23.976", "24000/1001", 24000 / 1001],
       ["24", "24", 24, movie(24), "mp4"], ["30", "30", 30, movie(30), "mov"], ["60", "60", 60, movie(60), "mp4"]] as const) {
       const file = `shades-${name}.${ending}`;
@@ -796,7 +796,7 @@ describe("takes on a clock that counts frames", () => {
   it.each([["mp4", 24], ["mp4", 30], ["avi", 24], ["avi", 30]] as const)("plays the pictures of a take that starts or ends between two frames as from a finer clock, from an .%s file at %s whose clock counts frames", async (ending, rate) => {
     // The shades again, 7 apart. Every time was cut to whole frames: a take played a picture ahead from its first frame,
     // and the last frame of its cut was empty.
-    const source = ["-f", "lavfi", "-i", `color=c=black:s=64x64:r=${rate}:d=1,geq=lum='16+7*N':cb=128:cr=128`], h264 = ["-c:v", "libx264", "-qp", "0", "-pix_fmt", "yuv420p"];
+    const source = ["-f", "lavfi", "-i", `color=c=black:s=64x64:r=${rate}:d=1,geq=lum='16+7*N':cb=128:cr=128`], h264 = ["-c:v", "libx264", "-preset", "ultrafast", "-qp", "0", "-pix_fmt", "yuv420p"];
     const timed: Project = createProject("Timed", { width: 64, height: 64, fps: rate, aspect: "custom" });
     for (const [id, file, encode] of [["fine", `between-${rate}-fine.mp4`, h264], ["coarse", `between-${rate}.${ending}`, ending === "avi" ? ["-c:v", "mpeg4", "-q:v", "2"] : [...h264, "-video_track_timescale", String(rate)]]] as const) {
       await runCapture(resolveFfmpeg(), ["-hide_banner", "-nostdin", "-loglevel", "error", "-y", ...source, ...encode, path.join(dir, file)]);
@@ -832,7 +832,7 @@ describe("takes on a clock that counts frames", () => {
       const file = `${name}-${rate}.${ending}`;
       await runCapture(resolveFfmpeg(), ["-hide_banner", "-nostdin", "-loglevel", "error", "-y", "-f", "lavfi", "-i", `color=c=black:s=64x64:r=${rate}:d=1,geq=lum='16+7*N':cb=128:cr=128${filter}`,
         ...sound ? ["-f", "lavfi", "-i", `anullsrc=r=48000:cl=mono:d=${sound}`, "-c:a", "alac"] : [], ...filter ? ["-fps_mode", "passthrough"] : [],
-        ...ending === "avi" ? ["-c:v", "mpeg4", "-q:v", "2"] : ["-c:v", "libx264", "-qp", "0", "-pix_fmt", "yuv420p", "-video_track_timescale", String(rate)], path.join(dir, file)]);
+        ...ending === "avi" ? ["-c:v", "mpeg4", "-q:v", "2"] : ["-c:v", "libx264", "-preset", "ultrafast", "-qp", "0", "-pix_fmt", "yuv420p", "-video_track_timescale", String(rate)], path.join(dir, file)]);
       const timed: Project = createProject("Timed", { width: 64, height: 64, fps, aspect: "custom" }), probe = await probeMedia(path.join(dir, file));
       timed.media = [{ id: name, kind: "video", name, path: file, ...probeToAssetFields(probe), previewClock: probe.previewClock }];
       /** Which picture each frame of a take shows, by its shade, from a frame on. Its cuts are given in pictures, and saved to a millionth of a second. */

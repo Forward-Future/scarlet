@@ -187,7 +187,7 @@ describe("engine upgrade bundle — real FFmpeg pixel and audio verification", (
 
   it("cuts a picture into as many blocks as fit in it, of one colour each, and shows every picture of clips that follow each other so", async () => {
     await runCapture(resolveFfmpeg(), ["-v", "error", "-y", "-f", "lavfi", "-i", `color=black:s=${W}x${H}:r=${FPS}:d=1,format=gray,geq=lum='X*128/W+Y*127/H'`,
-      "-c:v", "libx264", "-qp", "0", "-pix_fmt", "yuv444p", path.join(dir, "slope.mp4")]);
+      "-c:v", "libx264", "-preset", "ultrafast", "-qp", "0", "-pix_fmt", "yuv444p", path.join(dir, "slope.mp4")]);
     const project = makeBaseProject(), effects = [{ type: "pixelate", enabled: true, params: { blockSize: 33 } }];
     project.media.push({ id: "slope", kind: "video", name: "Slope", path: "slope.mp4", duration: 1, width: W, height: H, fps: FPS, hasAudio: false, hasAlpha: false });
     const timeline = makeTimeline(project.id, [{ ...makeTrack("video", "V1", "v1"), clips: [makeMediaClip("slope", 0, 0.5, 0, { effects }), makeMediaClip("slope", 0.2, 0.7, 0.5, {
@@ -270,7 +270,7 @@ describe("engine upgrade bundle — real FFmpeg pixel and audio verification", (
     const file = `odd-squares.${ending}`;
     // An older FFmpeg makes a colour of an odd size one smaller.
     await runCapture(resolveFfmpeg(), ["-v", "error", "-y", "-f", "lavfi", "-i", "color=c=black:s=322x182:r=30:d=0.2,format=yuv444p,geq=lum='16+219*mod(floor(X/8)+floor(Y/8),2)':cb=128:cr=128,crop=321:181:0:0:exact=1",
-      ...ending === "png" ? ["-frames:v", "1"] : ["-c:v", "libvpx-vp9", "-crf", "10", "-b:v", "0", "-pix_fmt", "yuv420p"], path.join(dir, file)]);
+      ...ending === "png" ? ["-frames:v", "1"] : ["-c:v", "libvpx-vp9", "-deadline", "realtime", "-cpu-used", "8", "-crf", "10", "-b:v", "0", "-pix_fmt", "yuv420p"], path.join(dir, file)]);
     const project = createProject("Odd", { width: 642, height: 362, fps: 30, aspect: "custom" }), probe = await probeMedia(path.join(dir, file));
     project.media.push({ id: "odd", kind: ending === "png" ? "image" : "video", name: "Squares", path: file, ...probeToAssetFields(probe) });
     const spread = async (params: Record<string, unknown>, x0: number, y0: number, x1: number, y1: number) => {

@@ -12,7 +12,7 @@ it("reads the length of a recording whose container leaves it out, once for as l
   try {
     // A browser's recorder writes WebM as it goes, with no length in the file; FFmpeg does the same writing to a pipe.
     const record = async (name: string, inputs: string[]) => {
-      const { stdout } = await runCapture(resolveFfmpeg(), ["-v", "error", ...inputs, "-c:v", "libvpx", "-c:a", "libopus", "-f", "webm", "pipe:1"]);
+      const { stdout } = await runCapture(resolveFfmpeg(), ["-v", "error", ...inputs, "-c:v", "libvpx", "-deadline", "realtime", "-cpu-used", "8", "-c:a", "libopus", "-f", "webm", "pipe:1"]);
       const file = join(dir, name);
       await writeFile(file, stdout);
       return file;

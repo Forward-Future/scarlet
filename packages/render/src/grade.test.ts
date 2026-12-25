@@ -187,7 +187,7 @@ describe("editable grades in the renderer", () => {
     await ff("-f", "lavfi", "-i", "color=0x2040c0:s=160x96:r=10:d=1,format=yuv420p," + bt709, "-c:v", "libx264", join(dir, "under.mp4"));
     // Drawn on its right half only, in the format of the graphics Scarlet makes.
     await ff("-f", "lavfi", "-i", "color=0xd07030:s=160x96:r=10:d=1,format=rgba,geq=r='r(X,Y)':g='g(X,Y)':b='b(X,Y)':a='255*gt(X,80)'," +
-      "scale=out_color_matrix=bt709:out_range=tv,format=yuva444p10le," + bt709, "-c:v", "prores_ks", "-profile:v", "4444", join(dir, "card.mov"));
+      "scale=out_color_matrix=bt709:out_range=tv,format=yuva444p10le," + bt709, "-c:v", "prores_ks", "-profile:v", "4444", "-q:v", "1", join(dir, "card.mov"));
     const project = createProject("Color", { width: 160, height: 96, fps: 10 });
     project.media.push({ id: "under", kind: "video", name: "Under", path: "under.mp4", width: 160, height: 96, fps: 10, hasAlpha: false },
       { id: "card", kind: "graphic", name: "Card", path: "card.mov", width: 160, height: 96, fps: 10, hasAlpha: true });

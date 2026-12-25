@@ -35,7 +35,7 @@ async function column(file: string, x: number, height: number): Promise<Array<[n
 async function alphaMovie(name: string, color: string): Promise<string> {
   const file = path.join(dir, name);
   await runCapture(resolveFfmpeg(), ["-v", "error", "-y", "-f", "lavfi", "-i", `color=c=${color}:s=64x64:d=1:r=10,format=yuva444p10le`,
-    "-c:v", "prores_ks", "-profile:v", "4444", "-pix_fmt", "yuva444p10le", file]);
+    "-c:v", "prores_ks", "-profile:v", "4444", "-q:v", "1", "-pix_fmt", "yuva444p10le", file]);
   return file;
 }
 
@@ -74,7 +74,7 @@ describe("reading a graphic back", () => {
   it("reads a movie's last frame when its clock rounds that frame a hair early", async () => {
     const file = path.join(dir, "last-frame.mov"), fps = 29.970037973263832;
     await runCapture(resolveFfmpeg(), ["-v", "error", "-y", "-f", "lavfi", "-i", `color=c=red:s=64x64:r=${fps},format=yuva444p10le`, "-frames:v", "270",
-      "-c:v", "prores_ks", "-profile:v", "4444", "-pix_fmt", "yuva444p10le", "-video_track_timescale", "600", file]);
+      "-c:v", "prores_ks", "-profile:v", "4444", "-q:v", "1", "-pix_fmt", "yuva444p10le", "-video_track_timescale", "600", file]);
     // The 270th frame is at 8.97563 s, written as 8.975.
     expect((await graphicCoverage(file, [269 / fps], { width: 64, height: 64 }))[0]).toMatchObject({ opaqueShare: 1 });
   });

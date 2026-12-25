@@ -19,7 +19,7 @@ beforeAll(async () => {
   mediaRoot = await mkdtemp(join(tmpdir(), "scarlet-native-plan-"));
   // Each frame's exact identity can be recovered from a single luma sample.
   await ff("-f", "lavfi", "-i", "nullsrc=s=160x90:r=30:d=5,geq=lum=40+N:cb=128:cr=128,setparams=range=tv:colorspace=bt709",
-    "-c:v", "libx264", "-threads", "1", "-qp", "0", "-bf", "0", join(mediaRoot, "camera.mp4"));
+    "-c:v", "libx264", "-preset", "ultrafast", "-threads", "1", "-qp", "0", "-bf", "0", join(mediaRoot, "camera.mp4"));
   await ff("-i", join(mediaRoot, "camera.mp4"), "-frames:v", "1", "-update", "1", join(mediaRoot, "picture.png"));
   await ff("-i", join(mediaRoot, "camera.mp4"), "-c", "copy", "-bsf:v",
     "h264_metadata=colour_primaries=9:transfer_characteristics=18:matrix_coefficients=9", join(mediaRoot, "hlg.mp4"));
@@ -341,7 +341,7 @@ describe("native picture clock", () => {
     const [over, under = "1"] = own.split("/"), rate = Number(over) / Number(under), long = kind === "long";
     const name = `${kind}-${over}`, exact = kind === "exact", part = join(mediaRoot, `part-${over}.${exact ? "mp4" : "mkv"}`), file = join(mediaRoot, `${name}.mp4`), path = kind === "matroska" ? `${name}.mkv` : `${name}.mp4`;
     await ff("-f", "lavfi", "-i", `nullsrc=s=160x90:r=${own}:d=${150 / rate},geq=lum=40+N:cb=128:cr=128,setparams=range=tv:colorspace=bt709`,
-      "-c:v", "libx264", "-threads", "1", "-qp", "0", "-bf", "0", "-g", "30", "-y", part);
+      "-c:v", "libx264", "-preset", "ultrafast", "-threads", "1", "-qp", "0", "-bf", "0", "-g", "30", "-y", part);
     for (const made of new Set([join(mediaRoot, path), file])) await ff("-stream_loop", long ? "239" : "79", "-i", part,
       ...(kind === "late" ? ["-f", "lavfi", "-i", "anullsrc=r=48000:cl=mono", "-map", "0:v", "-map", "1:a", "-c:a", "aac", "-shortest"] : []), "-c:v", "copy",
       ...(exact ? [] : ["-bsf:v", `setts=ts='round(N*${1000 * Number(under)}/${over})${long ? "+if(eq(N,35999),33,0)" : kind === "late" ? "+1" : ""}'`]), "-y", made);
@@ -388,7 +388,7 @@ describe("native picture clock", () => {
     // Every recording of a camera averages a hair above or below the rate that all their pictures come at. This one's last
     // picture came late.
     const part = join(mediaRoot, "camera-part.mkv"), file = join(mediaRoot, "camera-long.mp4");
-    await ff("-f", "lavfi", "-i", "nullsrc=s=160x90:r=30000/1001:d=5.005,setparams=range=tv:colorspace=bt709", "-c:v", "libx264", "-qp", "0", "-bf", "0", "-g", "30", "-y", part);
+    await ff("-f", "lavfi", "-i", "nullsrc=s=160x90:r=30000/1001:d=5.005,setparams=range=tv:colorspace=bt709", "-c:v", "libx264", "-preset", "ultrafast", "-qp", "0", "-bf", "0", "-g", "30", "-y", part);
     await ff("-stream_loop", "239", "-i", part, "-c:v", "copy", "-bsf:v", "setts=ts='round(N*1001/30)+if(eq(N,35999),33,0)'", "-y", file);
     const probe = await probeMedia(file), { project, timeline, plan } = fixture();
     expect(probe.previewClock).toBeUndefined();
@@ -728,7 +728,7 @@ describe("native picture composition", () => {
     beforeAll(async () => {
       // Labelled as the colors it holds. Naming them for the encoder alone makes FFmpeg 9 convert the picture.
       const source = ["-f", "lavfi", "-i", "nullsrc=s=160x90:r=30:d=1,format=yuv444p,geq=lum=100+X/2:cb=113+Y/3:cr=128,format=yuv420p," +
-        "setparams=colorspace=bt709:color_primaries=bt709:color_trc=bt709", "-c:v", "libx264", "-qp", "0"];
+        "setparams=colorspace=bt709:color_primaries=bt709:color_trc=bt709", "-c:v", "libx264", "-preset", "ultrafast", "-qp", "0"];
       await ff(...source, join(mediaRoot, "map-0.mp4"));
       // The same picture, stored on its side or upside down as a phone does, with the turn that brings it upright.
       for (const [turns, filter] of [[1, "transpose=cclock"], [2, "hflip,vflip"], [3, "transpose=clock"]] as const) {
@@ -936,7 +936,7 @@ describe("native picture composition", () => {
     on("linux");
     const { project, plan } = fixture(makeMediaClip("camera", 0, 1, 0));
     const camera = project.media[0]!;
-    await ff("-f", "lavfi", "-i", "nullsrc=s=160x90:r=30:d=1", "-c:v", "libx264", join(mediaRoot, "unnamed.mp4"));
+    await ff("-f", "lavfi", "-i", "nullsrc=s=160x90:r=30:d=1", "-c:v", "libx264", "-preset", "ultrafast", join(mediaRoot, "unnamed.mp4"));
     camera.path = "unnamed.mp4";
     expect((await plan())!.frames[0]![0]).toHaveProperty("look");
     on("darwin", "x64"); // Apple's engine needs an Apple chip for the table that brings Rec. 601 to the video's colours.
@@ -965,7 +965,7 @@ describe("native picture composition", () => {
     on(platform);
     const { project, plan } = fixture(makeMediaClip("camera", 0, 1, 0));
     const read = async (name: string, ...tags: string[]) => {
-      await ff("-f", "lavfi", "-i", "testsrc2=s=160x90:r=30:d=1,setparams=range=tv:colorspace=bt709:color_primaries=bt709:color_trc=bt709", "-pix_fmt", "yuv444p12le", "-c:v", "prores_ks", "-profile:v", "4444", ...tags, join(mediaRoot, name));
+      await ff("-f", "lavfi", "-i", "testsrc2=s=160x90:r=30:d=1,setparams=range=tv:colorspace=bt709:color_primaries=bt709:color_trc=bt709", "-pix_fmt", "yuv444p12le", "-c:v", "prores_ks", "-profile:v", "4444", "-q:v", "1", ...tags, join(mediaRoot, name));
       project.media[0]!.path = name;
       return plan();
     };
@@ -1001,7 +1001,7 @@ describe("native picture composition", () => {
     beforeAll(async () => {
       const make = async (name: string, clock: keyof typeof clocks, shade = "40+N", ...options: string[]) => {
         await ff("-f", "lavfi", "-i", `nullsrc=s=160x90:r=30:d=${clock === "rounded" ? 6 : 4},geq=lum=${shade}:cb=128:cr=128`, "-vf", clocks[clock], "-fps_mode", "passthrough",
-          "-enc_time_base", "1/600", "-video_track_timescale", "600", "-c:v", "libx264", "-qp", "0", "-g", "20", "-bf", "0", ...options, join(mediaRoot, name));
+          "-enc_time_base", "1/600", "-video_track_timescale", "600", "-c:v", "libx264", "-preset", "ultrafast", "-qp", "0", "-g", "20", "-bf", "0", ...options, join(mediaRoot, name));
       };
       await make("phone.mov", "phone");
       await make("reordered.mp4", "phone", "40+N", "-bf", "3", "-b_strategy", "0");
@@ -1010,7 +1010,7 @@ describe("native picture composition", () => {
       await make("rounded.mp4", "rounded", "40+N", "-enc_time_base", "1/1000", "-video_track_timescale", "90000");
       // The sound starts first. A copy keeps each picture's time, on a clock of its own.
       await ff("-f", "lavfi", "-i", "sine=d=4", "-itsoffset", "0.21", "-i", join(mediaRoot, "phone.mov"), "-map", "1:v", "-map", "0:a", "-c:v", "copy", join(mediaRoot, "late.mp4"));
-      await ff("-i", join(mediaRoot, "phone.mov"), "-vf", "scale=96:54", "-fps_mode", "passthrough", "-enc_time_base", "1/600", "-c:v", "libx264", "-qp", "0", join(mediaRoot, "copy.mp4"));
+      await ff("-i", join(mediaRoot, "phone.mov"), "-vf", "scale=96:54", "-fps_mode", "passthrough", "-enc_time_base", "1/600", "-c:v", "libx264", "-preset", "ultrafast", "-qp", "0", join(mediaRoot, "copy.mp4"));
       await ff("-i", join(mediaRoot, "phone.mov"), "-c", "copy", "-movflags", "frag_keyframe+empty_moov", join(mediaRoot, "fragments.mp4"));
       for (const name of ["camera.mp4", "phone.mov", "reordered.mp4", "screen.mp4", "white.mov", "rounded.mp4", "late.mp4", "copy.mp4"]) {
         const probe = await probeMedia(join(mediaRoot, name)), [, scale] = probe.videoTimeBase!.split("/").map(Number);

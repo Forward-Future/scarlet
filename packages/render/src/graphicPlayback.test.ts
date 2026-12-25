@@ -28,7 +28,7 @@ async function fixture() {
   await runCapture(resolveFfmpeg(), ["-v", "error", "-f", "lavfi", "-i",
     // Labelled as Scarlet labels the graphics it draws.
     "color=c=red@0.5:s=160x96:r=24,format=yuva444p10le,setparams=range=tv:colorspace=bt709:color_primaries=bt709:color_trc=bt709", "-frames:v", "24",
-    "-c:v", "prores_ks", "-profile:v", "4444", "-threads:v", "1", file]);
+    "-c:v", "prores_ks", "-profile:v", "4444", "-q:v", "1", "-threads:v", "1", file]);
   const asset: MediaAsset = { id: "med_title", kind: "graphic", name: "Title", path, duration: 1, width, height, fps,
     hasAudio: false, hasAlpha: true, hash: await hashFile(file), graphic: { source: "graphics/gfx_title/index.html" },
     provenance: { by: "agent" }, previewClock: { frameRate: "24/1", startPts: 0, videoStart: 0 } };

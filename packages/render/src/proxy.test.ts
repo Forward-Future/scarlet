@@ -210,7 +210,7 @@ it("reads a held picture of a graphic once, and makes the same small copy as rea
     // A picture each for frames 0 to 2, one held for 3 to 9 and one to the end, on a clock that skips a tick here and there.
     await exec.runCapture(exec.resolveFfmpeg(), ["-v", "error", "-f", "lavfi", "-i", "color=c=red@0.5:s=320x180:r=30,format=yuva444p10le," +
       "drawbox=w=90:h=70:color=blue:t=fill:enable='eq(n,1)',drawbox=w=90:h=70:color=green:t=fill:enable='between(n,3,9)'," +
-      "settb=1/497233,setpts='N*16574-gte(N,2)-gte(N,5)-gte(N,20)'", "-frames:v", "30", "-c:v", "prores_ks", "-profile:v", "4444", "-threads:v", "1",
+      "settb=1/497233,setpts='N*16574-gte(N,2)-gte(N,5)-gte(N,20)'", "-frames:v", "30", "-c:v", "prores_ks", "-profile:v", "4444", "-q:v", "1", "-threads:v", "1",
       "-fps_mode:v", "passthrough", "-enc_time_base:v", "1/497233", "-video_track_timescale", "497233", whole]);
     expect(await compactGraphicMovie(whole, shared)).toBe(true);
     const run = vi.spyOn(exec, "runFfmpeg");
