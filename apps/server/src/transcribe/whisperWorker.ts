@@ -50,6 +50,8 @@ type Helper = { key: string; child: ChildProcess; named: string; errors: string;
   failure?: string; kill?: ReturnType<typeof setTimeout>; log?: (message: string) => void; startedAt: number; why?: string; gone?: boolean };
 
 const IDLE_MS = 30_000;
+/** Even while an agent is at work, stop an idle helper after 5 minutes so Whisper weights aren't pinned indefinitely (matches crisperWorker.ts). */
+const AGENT_IDLE_TICKS = 10;
 /**
  * The line whisper-cli writes on stderr after everything else it wrote for a request and before its reply. Stdout and
  * stderr are read separately, so a request is done only once both have arrived: its last stderr lines are its own.
@@ -97,10 +99,19 @@ function armIdle(helper: Helper) {
   clearTimeout(helper.idle);
   if (helper.gone || helper.job) return;
   hold(helper, false);
+  let idleTicks = 0;
   const rest = () => {
     helper.idle = setTimeout(() => {
-      if (!helper.job && audioWorker.wanted?.()) return rest();
-      if (!helper.job) stop(helper, "stopped after half a minute idle");
+      if (helper.gone || helper.job) return;
+      idleTicks++;
+      // During an agent run, keep at most one warm idle helper per key and cap its idle lifetime.
+      const keepWarm = Boolean(audioWorker.wanted?.())
+        && idleTicks < AGENT_IDLE_TICKS
+        && ![...helpers].some(other => other !== helper && !other.gone && !other.job && other.key === helper.key);
+      if (keepWarm) return rest();
+      stop(helper, idleTicks > 1
+        ? `stopped after ${humanDuration(idleTicks * IDLE_MS)} idle`
+        : "stopped after half a minute idle");
     }, IDLE_MS);
     helper.idle.unref?.();
   };

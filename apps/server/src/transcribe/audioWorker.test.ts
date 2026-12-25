@@ -324,7 +324,7 @@ describe("the audio helper's queue", () => {
     expect(helper!.killed).toEqual([undefined]);
   });
 
-  it("keeps an idle helper while an agent is at work, and stops it half a minute after", async () => {
+  it("keeps an idle helper while an agent is at work up to 5 minutes, and stops it half a minute after the agent finishes", async () => {
     const worker = await load();
     let atWork = true;
     worker.wanted = () => atWork;
@@ -332,11 +332,24 @@ describe("the audio helper's queue", () => {
     const [helper] = spawned.helpers;
     helper!.reply({ id: 0, result: "a" });
     await first;
-    vi.advanceTimersByTime(10 * 60_000);
+    vi.advanceTimersByTime(4 * 60_000 + 30_000);
     expect(helper!.killed).toEqual([]);
+    // Finishing before the cap releases it half a minute later.
     atWork = false;
     vi.advanceTimersByTime(30_000);
     expect(helper!.killed).toEqual([undefined]);
+
+    // A long-running agent that never comes back to audio still releases the helper after 5 minutes.
+    atWork = true;
+    const second = worker.request(fillers("b.wav"));
+    helper!.emit("exit", null, "SIGTERM");
+    const longIdle = spawned.helpers[1]!;
+    longIdle.reply({ id: 1, result: "b" });
+    await second;
+    vi.advanceTimersByTime(4 * 60_000 + 30_000);
+    expect(longIdle.killed).toEqual([]);
+    vi.advanceTimersByTime(30_000);
+    expect(longIdle.killed).toEqual([undefined]);
   });
 
   it("keeps the idle speech helper while more is sure to come for it, and still frees it when memory is short", async () => {
@@ -394,6 +407,10 @@ describe("the audio helper's queue", () => {
     await readAhead(60);
     expect(spawned.helpers).toHaveLength(2);
     expect(spawned.helpers[1]!.killed).toHaveLength(0);
+    // Past the 5-minute agent idle cap, speech models are freed even if the agent is still active.
+    await readAhead(240);
+    expect(spawned.helpers).toHaveLength(3);
+    expect(spawned.helpers[1]!.killed).toHaveLength(1);
   });
 
   it("lets a kept helper go half a minute after its memory is wanted elsewhere", async () => {
