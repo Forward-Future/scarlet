@@ -4306,7 +4306,7 @@ describe("the workspace and its column of edits", () => {
     setupReview();
     await act(async () => root.render(<MemoryRouter><SimpleWorkspace /></MemoryRouter>));
     const { execFileSync } = await import("node:child_process");
-    const { join } = await import("node:path");
+    const { measureLayoutBinary } = await import("../../../test/measureLayout");
     const styles = await Promise.all([
       import("../../index.css?inline"), import("../../workspace.css?inline"), import("../../simple.css?inline"),
       import("./conversations.css?inline"), import("./simpleWorkspace.css?inline"),
@@ -4334,7 +4334,7 @@ describe("the workspace and its column of edits", () => {
         };
       });
     })()`;
-    const output = execFileSync("xcrun", ["swift", join(import.meta.dirname, "../../../test/measureLayout.swift")], {
+    const output = execFileSync(measureLayoutBinary(), [], {
       input: JSON.stringify({ html, measure }), encoding: "utf8", timeout: 60_000,
     });
     expect(JSON.parse(output)).toEqual(Array(3).fill({ scrolled: true, edgeResizes: false, seamResizes: true }));

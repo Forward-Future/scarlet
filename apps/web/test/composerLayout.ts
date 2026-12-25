@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { join } from "node:path";
+import { measureLayoutBinary } from "./measureLayout";
 import { expect } from "vitest";
 import baseCss from "../src/index.css?inline";
 import workspaceCss from "../src/workspace.css?inline";
@@ -38,7 +38,7 @@ export function checkComposerLayout(states: string[]) {
       send: point(".composer-send"), mic: point(".mic-ready"), attach: point(".composer-attach"),
     } };
   }))`;
-  const result = execFileSync("xcrun", ["swift", join(import.meta.dirname, "measureLayout.swift")], {
+  const result = execFileSync(measureLayoutBinary(), [], {
     input: JSON.stringify({ html, measure }), encoding: "utf8", timeout: 60_000,
   });
   for (const states of JSON.parse(result)) {
