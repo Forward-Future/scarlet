@@ -3,7 +3,7 @@ import { checkAttachments } from "../services/graphics.js";
 import { findStyleGuideAsset } from "../services/styleGuides.js";
 import { z } from "zod/v3";
 import { Id } from "@scarlet/timeline";
-import { CompleteTaskRequest, CreateTaskRequest, ExpectedQuestion, matchesExpectedQuestion, QuestionChoices, questionChoicesOf, EDITING_TOOL_GROUPS, isHandOff, isLayoutCheck, isStyleGuideEdit, PictureMarks, queueWaits, RecordTaskUsageRequest, RepeatAuditRequest, RewordTaskRequest, RunChoice, TaskAttachment, TaskEvent, TaskState, UsageGroupBy, type Task } from "@scarlet/shared";
+import { CompleteTaskRequest, CreateTaskRequest, ExpectedQuestion, matchesExpectedQuestion, QuestionChoices, questionChoicesOf, EDITING_TOOL_GROUPS, isHandOff, isLayoutCheck, isStyleGuideEdit, PictureMarks, queueWaits, RecordTaskUsageRequest, RepeatAuditRequest, RewordTaskRequest, RunChoice, TaskAttachment, TaskEvent, TaskState, UsageGroupBy, type AgentHost, type Task } from "@scarlet/shared";
 import type { AppEnv } from "../auth.js";
 import type { Ctx } from "../context.js";
 import { linkedDevices } from "../devices/links.js";
@@ -26,7 +26,7 @@ import { continueWhenReady, finishRun, interruptTask, retryTask } from "../servi
 import { listenerFor, watcherFor } from "../services/listening.js";
 import { imageGeneratorFor } from "../services/imageGeneration.js";
 import { unreadGuides } from "../services/skills.js";
-import { assertSelectedModelsAvailable } from "../services/modelValidation.js";
+import { assertSelectedModelsAvailable, hostsWithOnline } from "../services/modelValidation.js";
 import { continuationChoice, handOffTypes, skillLead } from "../services/taskModels.js";
 import { requestAttempt, requireActiveAttempt } from "../services/taskAttempt.js";
 
@@ -217,14 +217,16 @@ export function taskRoutes(ctx: Ctx) {
     }
     const view = c.req.query("events");
     const events = view === "none" ? [] : ctx.repos.taskEvents.list(task.id, view === "conversation" ? "conversation" : "all");
+    let hosts: readonly AgentHost[] | undefined;
+    const getHosts = () => (hosts ??= hostsWithOnline(ctx));
     // A request whose model can't hear is told which model listens for it, if one is signed in (its `listen` tool).
-    const listener = listenerFor(ctx, task);
+    const listener = listenerFor(ctx, task, getHosts);
     // And one whose model can't watch video, which model watches for it (its `watch` tool).
-    const watcher = watcherFor(ctx, task);
+    const watcher = watcherFor(ctx, task, getHosts);
     // And which helper generates or edits images for it (its `image_generate` tool).
-    const imageGenerator = imageGeneratorFor(ctx, task);
+    const imageGenerator = imageGeneratorFor(ctx, task, getHosts);
     // A request is told the kinds of work the editor gave other models, signed in now (its `hand_off` tool).
-    const taskModels = handOffTypes(ctx, task).map(({ id, name, description, by }) => ({ id, name, description, by }));
+    const taskModels = handOffTypes(ctx, task, getHosts).map(({ id, name, description, by }) => ({ id, name, description, by }));
     return c.json({ task, checksTaskAttempts: true, events, ...(listener && { listener }), ...(watcher && { watcher }), ...(imageGenerator && { imageGenerator }), ...(taskModels.length && { taskModels }) });
   });
 

@@ -1,7 +1,7 @@
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createProject, type Change } from "@scarlet/timeline";
 import { ATTEMPT_HEADER, DEFAULT_TASK_MODELS, REVIEW_TASK_ID, TASK_HEADER, type AgentAvailability, type AgentHost, type Task } from "@scarlet/shared";
 import { createApp, type ScarletApp } from "../app.js";
@@ -29,6 +29,7 @@ beforeEach(async () => {
   ({ ctx } = workspace);
 });
 afterEach(async () => {
+  vi.restoreAllMocks();
   await ctx.close();
   await rm(dataDir, { recursive: true, force: true });
 });
@@ -702,4 +703,70 @@ it("releases a finished request and its queued follow-up if its unclaimed specia
   expect(ctx.repos.tasks.get(child.id)?.state).toBe("cancelled");
   expect(ctx.repos.tasks.get(parent.id)).toMatchObject({ state: "failed", interrupted: true, error: expect.stringContaining("delegated edit") });
   expect(next()?.id).toBe(follow.id);
+});
+
+it("avoids host reads when all task models are 'same' and shares one read across handOffTypes and GET /tasks/:taskId", async () => {
+  const options = {
+    efforts: [{ id: "low" }, { id: "medium" }, { id: "high" }],
+    speeds: [{ id: "standard" }],
+    defaultEffort: "medium",
+    defaultSpeed: "standard",
+  };
+  hostWith([
+    { id: "claude", installed: true, loggedIn: true, models: ["sample-claude"], modelLabels: { "sample-claude": "Sample Claude" }, modelOptions: { "sample-claude": options } },
+    { id: "gemini", installed: true, loggedIn: true, models: ["sample-gemini"], modelLabels: { "sample-gemini": "Sample Gemini" }, modelOptions: { "sample-gemini": { ...options, inputModalities: ["text", "audio", "video", "image"] } } },
+    { id: "codex", installed: true, loggedIn: true, models: ["sample-codex"], modelLabels: { "sample-codex": "Sample Codex" }, modelOptions: { "sample-codex": options } },
+  ]);
+  const task = request("claude", "sample-claude", { effort: "medium" });
+  const selectSpy = vi.spyOn(ctx.repos.hosts, "select");
+
+  // Default "same" entries never inspect hosts.
+  expect(handOffTypes(ctx, task)).toEqual([]);
+  expect(selectSpy).toHaveBeenCalledTimes(0);
+
+  // Non-edit tasks also never inspect hosts even on GET /tasks/:taskId.
+  const transcribe = createTask(ctx, { projectId: task.projectId, kind: "transcribe", agent: "claude", instruction: "Transcribe", context: {}, createdBy: by });
+  const headers = { Authorization: `Bearer ${accessToken(ctx)}` };
+  expect((await workspace.app.request(`/api/tasks/${transcribe.id}?events=none`, { headers })).status).toBe(200);
+  expect(selectSpy).toHaveBeenCalledTimes(0);
+
+  // Multiple non-"same" entries (including same model with different effort) read hosts once.
+  ctx.repos.settings.update({
+    listening: "gemini:sample-gemini",
+    watching: "gemini:sample-gemini",
+    imageGeneration: "gemini:sample-gemini",
+    taskModels: [
+      { id: "titles", name: "Titles", description: "Titles", model: "gemini:sample-gemini", effort: "high" },
+      { id: "graphics", name: "Graphics", description: "Graphics", model: "codex:sample-codex", effort: "high" },
+      { id: "deep-pass", name: "Deep pass", description: "Deep", model: "claude:sample-claude", effort: "high" },
+      { id: "same-pass", name: "Same pass", description: "Same", model: "claude:sample-claude", effort: "medium" },
+      { id: "default-pass", name: "Default", description: "Default", model: "same" },
+    ],
+  });
+  const offered = handOffTypes(ctx, task);
+  expect(offered.map(t => t.id)).toEqual(["titles", "graphics", "deep-pass"]);
+  expect(selectSpy).toHaveBeenCalledTimes(1);
+
+  // GET /tasks/:taskId shares one read across listenerFor, watcherFor, imageGeneratorFor, and handOffTypes.
+  selectSpy.mockClear();
+  const res = await workspace.app.request(`/api/tasks/${task.id}?events=none`, { headers });
+  expect(res.status).toBe(200);
+  const body = await res.json() as { listener?: unknown; watcher?: unknown; imageGenerator?: unknown; taskModels?: Array<{ id: string }> };
+  expect(body.listener).toBeTruthy();
+  expect(body.watcher).toBeTruthy();
+  expect(body.imageGenerator).toBeTruthy();
+  expect(body.taskModels?.map(t => t.id)).toEqual(["titles", "graphics", "deep-pass"]);
+  expect(selectSpy).toHaveBeenCalledTimes(1);
+
+  // Subsequent request observes updated offline status instead of caching across requests.
+  hostWith([], 120_000);
+  selectSpy.mockClear();
+  const res2 = await workspace.app.request(`/api/tasks/${task.id}?events=none`, { headers });
+  expect(res2.status).toBe(200);
+  const body2 = await res2.json() as { listener?: unknown; watcher?: unknown; imageGenerator?: unknown; taskModels?: unknown[] };
+  expect(body2.listener).toBeUndefined();
+  expect(body2.watcher).toBeUndefined();
+  expect(body2.imageGenerator).toBeUndefined();
+  expect(body2.taskModels).toBeUndefined();
+  expect(selectSpy).toHaveBeenCalledTimes(1);
 });

@@ -1,5 +1,5 @@
 import { auditionRange } from "@scarlet/render";
-import { taskCapabilities, canHear, inspectSelectedModels, isHandOff, isLearnFromVideo, isProjectEditTask, mediaModelKey, parseModelSetting, workspaceCapabilities, WATCH_SECONDS, WATCH_SLOWEST, watchPlays, type AgentId, type Listener, type ListenResult, type Task, type WatchResult } from "@scarlet/shared";
+import { taskCapabilities, canHear, inspectSelectedModels, isHandOff, isLearnFromVideo, isProjectEditTask, mediaModelKey, parseModelSetting, workspaceCapabilities, WATCH_SECONDS, WATCH_SLOWEST, watchPlays, type AgentHost, type AgentId, type Listener, type ListenResult, type Task, type WatchResult } from "@scarlet/shared";
 import { mergeRanges, timelineDuration } from "@scarlet/timeline";
 import type { Ctx } from "../context.js";
 import { badRequest } from "../errors.js";
@@ -76,11 +76,11 @@ export function helperAnswer(ctx: Ctx, task: Task): ReturnType<typeof heardAnswe
  * has one signed in that can. None for a request whose model hears itself: it plays the recording with its own tools.
  * Work handed to another model goes by the same rule, on the model it was handed to.
  */
-export function listenerFor(ctx: Ctx, task: Task): Listener | undefined {
+export function listenerFor(ctx: Ctx, task: Task, getHosts?: () => readonly AgentHost[]): Listener | undefined {
   if (!isProjectEditTask(task) && !isHandOff(task) && !isLearnFromVideo(task)) return undefined;
   const env = (ctx.options.env ?? process.env).SCARLET_AGENT_CAPS;
   if (canHear(workspaceCapabilities(taskCapabilities(task, env)))) return undefined;
-  return mediaHelperFor(ctx, "listening");
+  return mediaHelperFor(ctx, "listening", getHosts);
 }
 
 function helperUnavailableReason(ctx: Ctx, asker: Task, role: "vision" | "hearing"): string {
@@ -300,12 +300,12 @@ export interface WatchAsk {
  * The model that watches video for this request, when the request's own model can't and a host the editor has online
  * has one signed in that can. Follows the editor's Vision setting (`watching`, `chooseWatcher`).
  */
-export function watcherFor(ctx: Ctx, task: Task): Listener | undefined {
+export function watcherFor(ctx: Ctx, task: Task, getHosts?: () => readonly AgentHost[]): Listener | undefined {
   if (!isProjectEditTask(task) && !isHandOff(task) && !isLearnFromVideo(task)) return undefined;
   const env = (ctx.options.env ?? process.env).SCARLET_AGENT_CAPS;
   const caps = workspaceCapabilities(taskCapabilities(task, env));
   if (caps.videoFiles && caps.files) return undefined;
-  return mediaHelperFor(ctx, "watching");
+  return mediaHelperFor(ctx, "watching", getHosts);
 }
 
 /**
