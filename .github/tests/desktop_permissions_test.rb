@@ -27,16 +27,18 @@ class DesktopPermissionsTest < Minitest::Test
     @linux = @linux_workflow.fetch("jobs").fetch("ubuntu")
   end
 
-  def test_parallel_release_optimization_is_limited_to_intel_installers
-    steps = @build.fetch("steps")
-    setup = steps.find { |step| step["uses"] == "./.github/actions/setup" }
-    profile = steps.find { |step| step["run"].to_s.include?("CARGO_PROFILE_RELEASE_LTO=") }
-    assert_equal "matrix.triple == 'x86_64-apple-darwin'", profile.fetch("if")
-    assert_includes profile.fetch("run"), 'CARGO_PROFILE_RELEASE_LTO=thin'
-    assert_includes profile.fetch("run"), 'CARGO_PROFILE_RELEASE_CODEGEN_UNITS=8'
-    assert_operator steps.index(profile), :<, steps.index(setup)
-    assert_includes setup.dig("with", "rust-cache-key"), "matrix.triple == 'x86_64-apple-darwin' && '-thin-8'"
+  def test_parallel_release_optimization_applies_to_all_installers
+    setup = @build.fetch("steps").find { |step| step["uses"] == "./.github/actions/setup" }
+    assert_equal "thin", @build.dig("env", "CARGO_PROFILE_RELEASE_LTO")
+    assert_equal 8, @build.dig("env", "CARGO_PROFILE_RELEASE_CODEGEN_UNITS")
+    assert_equal "${{ matrix.triple }}-thin-8", setup.dig("with", "rust-cache-key")
+    linux_setup = @linux.fetch("steps").find { |step| step["uses"] == "./.github/actions/setup" }
+    assert_equal "thin", @linux.dig("env", "CARGO_PROFILE_RELEASE_LTO")
+    assert_equal 8, @linux.dig("env", "CARGO_PROFILE_RELEASE_CODEGEN_UNITS")
+    assert_equal "linux-desktop-amd64-thin-8", linux_setup.dig("with", "rust-cache-key")
     refute_includes @shell_tests.to_s, "CARGO_PROFILE_RELEASE_LTO"
+    installers = @build.fetch("steps").find { |step| step["name"] == "Build installers" }
+    assert_includes installers.dig("with", "args"), "--bundles app"
   end
 
   def test_main_builds_all_installers

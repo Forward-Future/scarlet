@@ -86,20 +86,14 @@ jobs:
       INSTALLER_CHANNEL: ${{ inputs.early_access && 'early-access' || 'stable' }}
       SIGN_UPDATES: ${{ inputs.release }}
       BUNDLE: apps/desktop/src-tauri/target/${{ matrix.triple }}/release/bundle
+      # Avoid a single-threaded whole-program LTO pass on every installer target while retaining size
+      # optimization, unwinding, stripping, debug symbols and all signing and package checks.
+      CARGO_PROFILE_RELEASE_LTO: thin
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: 8
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
-
-      # The Intel shell spends most of its warm build in a single whole-program
-      # optimization pass. Allow parallel ThinLTO while retaining size optimization,
-      # unwinding, debug symbols and all signing and package checks.
-      - name: Parallelize the Intel Mac release build
-        if: matrix.triple == 'x86_64-apple-darwin'
-        shell: bash
-        run: |
-          echo "CARGO_PROFILE_RELEASE_LTO=thin" >> "$GITHUB_ENV"
-          echo "CARGO_PROFILE_RELEASE_CODEGEN_UNITS=8" >> "$GITHUB_ENV"
 
       # Installs after the version stamp below.
       - uses: ./.github/actions/setup
@@ -109,7 +103,7 @@ jobs:
           rust: true
           rust-targets: ${{ matrix.triple }}
           rust-components: rust-docs
-          rust-cache-key: ${{ matrix.triple }}${{ matrix.triple == 'x86_64-apple-darwin' && '-thin-8' || '' }}
+          rust-cache-key: ${{ matrix.triple }}-thin-8
 
       - &stamp-version
         name: Stamp the shared release version before building
@@ -265,12 +259,14 @@ jobs:
           echo "CARGO_PROFILE_RELEASE_DEBUG=line-tables-only" >> "$GITHUB_ENV"
           echo "CARGO_PROFILE_RELEASE_SPLIT_DEBUGINFO=packed" >> "$GITHUB_ENV"
 
+      # Signed macOS releases immediately rebuild and sign both app and dmg in sign-macos-release.sh,
+      # so skip creating a throwaway unsigned dmg here while still building and verifying the .app.
       - name: Build installers
         uses: tauri-apps/tauri-action@84b9d35b5fc46c1e45415bdb6144030364f7ebc5 # action-v0.6.2
         with:
           projectPath: apps/desktop
           tauriScript: pnpm tauri
-          args: --target ${{ matrix.triple }}
+          args: --target ${{ matrix.triple }}${{ inputs.release && matrix.sign && runner.os == 'macOS' && ' --bundles app' || '' }}
 
       - name: Check the Mac app's code signature
         if: runner.os == 'macOS'

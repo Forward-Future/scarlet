@@ -28,6 +28,8 @@ jobs:
       SCARLET_RELEASE_CHANNEL: stable
       CARGO_INCREMENTAL: 0
       CARGO_PROFILE_TEST_DEBUG: 0
+      CARGO_PROFILE_RELEASE_LTO: thin
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: 8
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -40,7 +42,7 @@ jobs:
           install: false
           rust: true
           rust-components: rust-docs
-          rust-cache-key: linux-desktop-amd64
+          rust-cache-key: linux-desktop-amd64-thin-8
           rust-cache-on-failure: true
 
       - name: Install native build and headless test tools
