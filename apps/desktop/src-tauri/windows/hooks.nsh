@@ -18,6 +18,8 @@
 ; install folder goes in through SCARLET_INSTDIR rather than in the command, which also keeps
 ; any quote or $ in its name out of PowerShell's parsing.
 
+!include LogicLib.nsh
+
 !macro _ScarletStopInstallDirProcesses _id
   StrCmp "$INSTDIR" "" _scarlet_stop_done_${_id}
   IfFileExists "$INSTDIR\*.*" 0 _scarlet_stop_done_${_id}
@@ -37,10 +39,49 @@
   _scarlet_stop_done_${_id}:
 !macroend
 
+; The installer copies the app first, then hundreds of megabytes of resources, and these programs last. An AI app
+; that uses Scarlet's tools starts scarlet-engine.exe again within that time. Windows then keeps the file from being
+; replaced, and the new app refused to start with the old engine (2026-12-22, updates from 0.1.1535 to 0.1.1545).
+; So each program is taken away before anything is copied: nothing can start it, and its name is free for the new one.
+; Windows can't delete a program that is running, but lets it be renamed. The next install deletes the renamed copy.
+; `.github/scripts/test-windows-installer-hooks.ps1` installs over an engine that keeps being started.
+!macro _ScarletClearProgram _name
+  Delete "$INSTDIR\${_name}.*.old"
+  ${For} $0 1 20
+    Delete "$INSTDIR\${_name}"
+    ${IfNot} ${FileExists} "$INSTDIR\${_name}"
+      ${Break}
+    ${EndIf}
+    ; A name of its own: a copy renamed by an earlier install can still be running.
+    System::Call 'Kernel32::GetTickCount()i.r1'
+    Rename "$INSTDIR\${_name}" "$INSTDIR\${_name}.$1.old"
+    ${IfNot} ${FileExists} "$INSTDIR\${_name}"
+      ${Break}
+    ${EndIf}
+    Sleep 100
+  ${Next}
+  Delete "$INSTDIR\${_name}.*.old"
+!macroend
+
+!macro _ScarletClearPrograms
+  Push $0
+  Push $1
+  !insertmacro _ScarletClearProgram "scarlet-engine.exe"
+  !insertmacro _ScarletClearProgram "scarlet-net.exe"
+  !insertmacro _ScarletClearProgram "scarlet-elevenlabs.exe"
+  !insertmacro _ScarletClearProgram "scarlet-frames.exe"
+  !insertmacro _ScarletClearProgram "whisper-cli.exe"
+  Pop $1
+  Pop $0
+  ClearErrors
+!macroend
+
 !macro NSIS_HOOK_PREINSTALL
   !insertmacro _ScarletStopInstallDirProcesses preinstall
+  !insertmacro _ScarletClearPrograms
 !macroend
 
 !macro NSIS_HOOK_PREUNINSTALL
   !insertmacro _ScarletStopInstallDirProcesses preuninstall
+  !insertmacro _ScarletClearPrograms
 !macroend
