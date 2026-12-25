@@ -117,9 +117,9 @@ export function versionChange(before: string, after: string): string {
  * The skill's versions, each with a line that says what it changed: for the history on the skill's page. A version
  * Scarlet wrote is matched to the request that asked for it, the latest one that saved this skill after the version before.
  */
-export function skillHistory(ctx: Ctx, skillId: string) {
+export function skillHistory(ctx: Ctx, skillId: string, edits: ReturnType<typeof skillEdits> = skillEdits(ctx, skillId)) {
   const versions = ctx.repos.skillVersions.list(skillId);
-  const saves = skillEdits(ctx, skillId).filter(task => task.resultSkillId === skillId);
+  const saves = edits.filter(task => task.resultSkillId === skillId);
   // Read by their words: a save keeps the line endings of what it left alone, so a text put back can have others than it had.
   const texts = versions.map(v => v.content.replace(/\r\n/g, "\n"));
   return versions.map((v, i) => {
@@ -288,26 +288,28 @@ function skillsUsedInEdit(ctx: Ctx, task: Task): Set<string> {
   const { lineage, undone } = historyLineage(links, head);
   const applied = new Set(links.flatMap(v => v.changeId && lineage.has(v.version) && !undone.has(v.version) ? [v.changeId] : []));
   if (!applied.size) return new Set();
-  // A completion can list other requests' changes. Read the owner of each actual save in one query.
-  const prior = ctx.repos.tasks.select(`project_id = ? AND id != ? AND state NOT IN ('queued', 'cancelled')
-    AND kind IN (${PROJECT_EDIT_TASK_KINDS.map(() => "?").join(", ")}) AND json_type(json, '$.context.skillIds') = 'array'
-    AND id IN (SELECT json_extract(json, '$.taskId') FROM changes WHERE project_id = ? AND state = 'approved'
-      AND id IN (SELECT value FROM json_each(?)))`,
-  [task.projectId, task.id, ...PROJECT_EDIT_TASK_KINDS, task.projectId, JSON.stringify([...applied])]);
-  return new Set(prior.flatMap(t => t.context.skillIds ?? []));
+  // A completion can list other requests' changes. Read only the skillIds array of each actual save's owner,
+  // driving both tables by primary key (`+project_id` and `+state` keep SQLite off project/state index scans).
+  const rows = ctx.db.prepare(`SELECT DISTINCT json_extract(json, '$.context.skillIds') AS skillIds FROM tasks
+    WHERE +project_id = ? AND id != ? AND state NOT IN ('queued', 'cancelled')
+      AND kind IN (${PROJECT_EDIT_TASK_KINDS.map(() => "?").join(", ")}) AND json_type(json, '$.context.skillIds') = 'array'
+      AND id IN (SELECT json_extract(json, '$.taskId') FROM changes WHERE +project_id = ? AND +state = 'approved'
+        AND id IN (SELECT value FROM json_each(?)))`)
+    .all(task.projectId, task.id, ...PROJECT_EDIT_TASK_KINDS, task.projectId, JSON.stringify([...applied])) as Array<{ skillIds: unknown }>;
+  const used = new Set<string>();
+  for (const row of rows) {
+    if (typeof row.skillIds !== "string") continue;
+    const parsed: unknown = JSON.parse(row.skillIds);
+    if (!Array.isArray(parsed)) continue;
+    for (const id of parsed) if (typeof id === "string" && id.length > 0) used.add(id);
+  }
+  return used;
 }
 
 /** A skill a style is taken from, in full. `described`: the prompt has only its description, not what it says of the style. */
 export type StyleSkill = Skill & { described?: true };
 
-/**
- * The skills a request's prompt carries. A fix that chooses no skill gets the ones the editor ran on this video, in full:
- * none of the 51 follow-ups on one edit had looked theirs up, so rules they had just approved were broken by the next
- * fix and asked for again (2026-12-03). A hand-off also carries in full every enabled skill whose header names its kind of
- * work under `runs:`, so renaming the skill or the kind keeps the link (it once went by a skill named as the kind's id).
- */
-export function taskSkillContext(ctx: Ctx, task: Task): { skills: Skill[]; styleSkills: StyleSkill[]; lookGuides: Skill[] } {
-  const all = ctx.repos.skills.select("1=1", [], "name ASC");
+function buildTaskSkillContext(ctx: Ctx, task: Task, all: Skill[]): { skills: Skill[]; styleSkills: StyleSkill[]; lookGuides: Skill[] } {
   const handOffType = task.kind === "hand_off" ? task.context.handOff?.typeId?.trim().toLowerCase() : undefined;
   const handOffSkills = handOffType ? all.filter(s => s.enabled && skillGuides(s).includes(handOffType)).map(s => s.id) : [];
   const selected = task.context.skillIds?.length
@@ -333,6 +335,16 @@ export function taskSkillContext(ctx: Ctx, task: Task): { skills: Skill[]; style
   return { skills: given, styleSkills: styleSkills.map((s): StyleSkill => described.has(s.id) ? { ...s, described: true } : s), lookGuides };
 }
 
+/**
+ * The skills a request's prompt carries. A fix that chooses no skill gets the ones the editor ran on this video, in full:
+ * none of the 51 follow-ups on one edit had looked theirs up, so rules they had just approved were broken by the next
+ * fix and asked for again (2026-12-03). A hand-off also carries in full every enabled skill whose header names its kind of
+ * work under `runs:`, so renaming the skill or the kind keeps the link (it once went by a skill named as the kind's id).
+ */
+export function taskSkillContext(ctx: Ctx, task: Task): { skills: Skill[]; styleSkills: StyleSkill[]; lookGuides: Skill[] } {
+  return buildTaskSkillContext(ctx, task, ctx.repos.skills.select("1=1", [], "name ASC"));
+}
+
 export function taskSkills(ctx: Ctx, task: Task): Skill[] {
   return taskSkillContext(ctx, task).skills;
 }
@@ -345,9 +357,10 @@ export function taskSkills(ctx: Ctx, task: Task): Skill[] {
  * its looser pace over the pace of the guide the editor chose (2026-12-20).
  */
 export function unreadGuides(ctx: Ctx, task: Task): UnreadGuide[] {
-  const full = taskSkills(ctx, task).filter(skill => !skillLeftToRead(skill));
+  const all = ctx.repos.skills.select("1=1", [], "name ASC");
+  const full = buildTaskSkillContext(ctx, task, all).skills.filter(skill => !skillLeftToRead(skill));
   const carried = new Set(full.map(skill => skill.id)), covered = new Set(full.flatMap(skillReadBefore));
-  return assistantSkills(ctx.repos.skills.select("1=1", [], "name ASC"), undefined, false)
+  return assistantSkills(all, undefined, false)
     .filter(skill => !carried.has(skill.id) && !skill.source?.startsWith("quick-action:"))
     .map(skill => ({ id: skill.id, name: skill.name, before: skillReadBefore(skill) }))
     .filter(guide => guide.before.some(work => !covered.has(work)));
