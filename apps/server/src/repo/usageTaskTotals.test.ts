@@ -141,17 +141,26 @@ it("keeps task_usage_run and avoids full-table scans under both NO_ANALYZE and W
 
   expect(db.prepare("SELECT 1 FROM sqlite_schema WHERE name = 'sqlite_stat1'").get()).toBeUndefined();
 
-  const assertPlans = () => {
-    const unscopedPlan = queryPlan(db, unscopedSql, "tsk_edit", "tsk_edit", "tsk_edit");
-    expect(unscopedPlan).toContain("SCAN tasks");
+  const assertPlans = (targetDb: Db, hasHandedOffIndex: boolean) => {
+    const unscopedPlan = queryPlan(targetDb, unscopedSql, "tsk_edit", "tsk_edit", "tsk_edit");
+    if (hasHandedOffIndex) {
+      expect(unscopedPlan).toContain("SEARCH tasks USING INDEX tasks_handed_off (<expr>=?)");
+      expect(unscopedPlan).not.toContain("SCAN tasks");
+    } else {
+      expect(unscopedPlan).toContain("SCAN tasks");
+    }
 
-    const scopedPlan = queryPlan(db, scopedSql, "tsk_edit", "tsk_edit", "prj_00", "tsk_edit");
+    const scopedPlan = queryPlan(targetDb, scopedSql, "tsk_edit", "tsk_edit", "prj_00", "tsk_edit");
     expect(scopedPlan).toContain("SEARCH task_usage USING INDEX task_usage_run (task_id=?)");
     expect(scopedPlan).not.toContain("task_usage_project");
-    expect(scopedPlan).toContain("SEARCH tasks USING INDEX tasks_project_state (project_id=?)");
+    expect(scopedPlan).toContain(
+      hasHandedOffIndex
+        ? "SEARCH tasks USING INDEX tasks_handed_off (<expr>=?)"
+        : "SEARCH tasks USING INDEX tasks_project_state (project_id=?)",
+    );
     expect(scopedPlan).not.toContain("SCAN tasks");
 
-    const ownOnlyPlan = queryPlan(db, ownOnlySql, "tsk_ho_1", "tsk_ho_1");
+    const ownOnlyPlan = queryPlan(targetDb, ownOnlySql, "tsk_ho_1", "tsk_ho_1");
     expect(ownOnlyPlan).toContain("SEARCH task_usage USING INDEX task_usage_run (task_id=?)");
     expect(ownOnlyPlan).not.toContain("task_usage_project");
     expect(ownOnlyPlan).not.toContain("MULTI-INDEX OR");
@@ -161,10 +170,17 @@ it("keeps task_usage_run and avoids full-table scans under both NO_ANALYZE and W
     expect(ownOnlyPlan).not.toContain("SEARCH tasks ");
   };
 
-  assertPlans();
+  assertPlans(db, true);
   db.exec("ANALYZE");
   expect(db.prepare("SELECT 1 FROM sqlite_schema WHERE name = 'sqlite_stat1'").get()).toBeDefined();
-  assertPlans();
+  assertPlans(db, true);
+
+  // Without `tasks_handed_off`, project scoping still keeps the subquery off a full `tasks` scan.
+  const withoutIndex = seed().db;
+  withoutIndex.exec("DROP INDEX tasks_handed_off");
+  assertPlans(withoutIndex, false);
+  withoutIndex.exec("ANALYZE");
+  assertPlans(withoutIndex, false);
 });
 
 it("matches 1-arg totals when scoped, excludes hand-offs when requested, and ignores other projects", () => {
