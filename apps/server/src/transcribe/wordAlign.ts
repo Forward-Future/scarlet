@@ -398,7 +398,7 @@ async function soundIn(wav: string, gaps: readonly TimeRange[], heard: Map<strin
     try {
       for (const gap of missing) {
         signal.throwIfAborted();
-        heard.set(key(gap), await soundRuns(audio, gap));
+        heard.set(key(gap), await soundRuns(audio, gap, signal));
       }
     } catch (error) {
       // The words keep the older fallback rather than losing the alignment.
@@ -409,36 +409,38 @@ async function soundIn(wav: string, gaps: readonly TimeRange[], heard: Map<strin
   return gap => heard.get(key(gap));
 }
 
-async function soundRuns(audio: Awaited<ReturnType<typeof openWav>>, gap: TimeRange): Promise<TimeRange[]> {
-  const step = Math.round(SOUND_FRAME * SAMPLE_RATE);
+/**
+ * Runs on the engine's own thread, and a gap can be most of a recording, so it reads and measures one voice window at a
+ * time. Each read from the file lets the engine answer other requests, and only one window's audio is in memory.
+ */
+export async function soundRuns(audio: Pick<Awaited<ReturnType<typeof openWav>>, "samples" | "read">, gap: TimeRange, signal: AbortSignal): Promise<TimeRange[]> {
+  const step = Math.round(SOUND_FRAME * SAMPLE_RATE), windowFrames = Math.round(VOICE_WINDOW / SOUND_FRAME);
   const first = Math.floor(gap.start / SOUND_FRAME), last = Math.min(Math.ceil(gap.end / SOUND_FRAME), Math.floor(audio.samples / step));
   if (last <= first) return [];
   const origin = Math.max(0, first * SOUND_FRAME - VOICE_WARMUP);
-  const samples = await audio.read(Math.round(origin * SAMPLE_RATE), last * step);
-  const pcm = Int16Array.from(samples, v => Math.max(-32768, Math.min(32767, Math.round(v * 32768))));
-  const voiced = new Uint8Array(last - first);
-  for (let from = first * SOUND_FRAME; from < last * SOUND_FRAME; from += VOICE_WINDOW) {
+  const sounding = new Uint8Array(last - first);
+  for (let from = first * SOUND_FRAME, frame = first; from < last * SOUND_FRAME; from += VOICE_WINDOW, frame += windowFrames) {
     const to = Math.min(last * SOUND_FRAME, from + VOICE_WINDOW), start = Math.max(origin, from - VOICE_WARMUP);
-    const at = Math.round((start - origin) * SAMPLE_RATE);
-    for (const span of await speechActivityOf(pcm.subarray(at, Math.round((to - origin) * SAMPLE_RATE)), start, from, to)) {
-      for (let f = Math.max(first, Math.floor(span.start / SOUND_FRAME)); f < Math.min(last, Math.ceil(span.end / SOUND_FRAME)); f++) voiced[f - first] = 1;
+    const offset = Math.round(start * SAMPLE_RATE);
+    const samples = await audio.read(offset, Math.round(to * SAMPLE_RATE));
+    signal.throwIfAborted();
+    const pcm = Int16Array.from(samples, v => Math.max(-32768, Math.min(32767, Math.round(v * 32768))));
+    for (const span of await speechActivityOf(pcm, start, from, to)) {
+      for (let f = Math.max(first, Math.floor(span.start / SOUND_FRAME)); f < Math.min(last, Math.ceil(span.end / SOUND_FRAME)); f++) sounding[f - first] = 1;
     }
-  }
-  const offset = Math.round(origin * SAMPLE_RATE);
-  const rms = new Float64Array(last - first), peaks = new Float64Array(last - first);
-  for (let f = first; f < last; f++) {
-    let sum = 0, peak = 0;
-    for (let i = f * step - offset; i < (f + 1) * step - offset; i++) {
-      const v = samples[i] ?? 0;
-      sum += v * v;
-      peak = Math.max(peak, Math.abs(v));
+    for (let f = frame; f < Math.min(last, frame + windowFrames); f++) {
+      let sum = 0, peak = 0;
+      for (let i = f * step - offset; i < (f + 1) * step - offset; i++) {
+        const v = samples[i] ?? 0;
+        sum += v * v;
+        peak = Math.max(peak, Math.abs(v));
+      }
+      if (Math.sqrt(sum / step) > QUIET_RMS || peak > QUIET_PEAK) sounding[f - first] = 1;
     }
-    rms[f - first] = Math.sqrt(sum / step);
-    peaks[f - first] = peak;
   }
   const runs: TimeRange[] = [];
   for (let f = first; f < last; f++) {
-    if (!voiced[f - first] && rms[f - first]! <= QUIET_RMS && peaks[f - first]! <= QUIET_PEAK) continue;
+    if (!sounding[f - first]) continue;
     const start = Math.max(gap.start, f * SOUND_FRAME), end = Math.min(gap.end, (f + 1) * SOUND_FRAME);
     const previous = runs.at(-1);
     if (previous && start - previous.end < CLOSURE_SECONDS) previous.end = end;
