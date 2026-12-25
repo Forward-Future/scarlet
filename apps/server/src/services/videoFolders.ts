@@ -479,9 +479,14 @@ async function indexedTransfers(ctx: Ctx, root: AllowedVideoFolderRoot, signal: 
   return records;
 }
 
+function mayBeVideoName(name: string): boolean {
+  const ext = extname(name).toLowerCase();
+  return VIDEO_EXTENSIONS.has(ext) || ext === ".ts";
+}
+
 async function scanRoot(ctx: Ctx, root: AllowedVideoFolderRoot, libraryReal: string, signal: AbortSignal, onError: FolderReadError) {
   const records: FolderVideoRecord[] = [];
-  for await (const { name, realPath, info } of scanVideoFolder(root.realPath, libraryReal, signal, onError)) {
+  for await (const { name, realPath, info } of scanVideoFolder(root.realPath, libraryReal, signal, onError, mayBeVideoName)) {
     signal.throwIfAborted();
     if (!(await isVideoFile(realPath, error => onError(error, true)))) continue;
     signal.throwIfAborted();
