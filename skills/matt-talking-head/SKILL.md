@@ -65,13 +65,13 @@ Keep me visible about 80–85% of the time, including the hook. Aim for a purpos
 
 ### Real sources
 
-Favor my own footage, demos and the exact links I supplied. Skip web searching for supplied links. For unlinked subjects, seek real footage, photos, portraits, logos or original pages. For claims, show a real screenshot of the specific feature, result or passage or leave the footage alone. Never make a card that just repeats me, even a name or version over a takeaway. A script, aimless scroll or repository listing rarely helps. Show the working product, example or result.
+Favor my own footage, demos and the exact links I supplied. Skip web searching for supplied links. For unlinked subjects, seek real footage, photos, portraits, logos or original pages. For claims, show a real screenshot of the specific feature, result or passage or leave the footage alone. Never make a card that just repeats me, even a name or version over a takeaway. Skip a standalone reading card for a brief label already visible on a live demo or game: stay on the live action and push in or enlarge a crop only if it is too small to read. Always show the original source or reply, never a private prep-note tab or paraphrase. A script, aimless scroll or repository listing rarely helps. Show the working product, example or result.
 
 Keep the original sharp, full resolution and cursor-free. Prefer official, public-domain or appropriately licensed sources. Preserve source URLs, licenses and attribution, and flag uncertain rights. No imitations, invented charts or typed substitutes for screenshots. If the exact source is unavailable, leave it out and mark anything I promised.
 
 Light pages stand out against my dark studio. A narrow capture about 480–560 px wide lets the headline and lead wrap into a readable card. Keep the publication, date, headline and opening context together, roughly 4:5 to 4:3. No skinny headline strips. Wide desktop text that won’t reflow belongs full screen. Preserve the native X post including replies, reposts, likes and views. Only use verified counts.
 
-Show each quoted line once. Keep it still, without scrolling words behind it. Highlight the original words as I say them, clearly visible even on dark pages. Keep names, numbers and technical terms accurate and the source readable on a phone.
+Show each quoted line once. Keep it still, without scrolling words behind it. Highlight the original words as I say them, clearly visible even on dark pages. Highlight only text that matches the words I read aloud (or the exact same fact, such as “50%” for “in half”) — never highlight a loosely related or differently worded line for a vague callback (leave it visible as unhighlighted context). Keep names, numbers and technical terms accurate and the source readable on a phone.
 
 ### Sharing the frame
 

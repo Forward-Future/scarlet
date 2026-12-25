@@ -144,7 +144,7 @@ export const NO_AREA_UNANSWERED_NEXT = "Saved as asked. No area was on record fo
 
 const outsideRows = (outside: readonly ShownOutside[]) => outside.slice(0, 20).map(o => `${o.from}-${o.to} s (${o.clips} clip${o.clips === 1 ? "" : "s"} from ${o.clipId}, ${o.mediaId} at source ${o.source} s): shows [${o.shows.join(", ")}], area [${o.area.join(", ")}], past it ${Object.entries(o.beyond).map(([side, n]) => `${side} ${n}%`).join(", ")}`).join("\n") +
   (outside.length > 20 ? `\n…and ${outside.length - 20} more stretches.` : "");
-const KEEP_INSIDE = "Frame each inside its area: timeline_framing keeps a frame inside it when it can. If the area is wrong for that footage, have its frame looked at again with screen_area `ask` at the source second above, or give it with `set` from that frame";
+const KEEP_INSIDE = "Frame each inside its area: timeline_framing keeps a frame inside it when it can. If the area is wrong for that footage, have its frame looked at again with screen_area `ask` at the source second above, or give it with `set` from that frame — only after looking at the frame and confirming the area itself is wrong; never widen a recorded area just to fit a requested crop (ask the editor when unsure)";
 
 /** Said on a run's next tool result when a look that a save didn't wait for shows a crop of that save goes past its area. */
 export function lateAreaNote(outside: readonly ShownOutside[]): string | undefined {

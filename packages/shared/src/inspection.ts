@@ -282,8 +282,8 @@ export const SCENE_SHEET_SECONDS = 120;
 export const SheetOptions = {
   from: z.number().finite().nonnegative(), to: z.number().finite().positive(),
   count: z.number().int().min(1).max(12).default(9),
-  mode: z.enum(["uniform", "scene", "activity"]).default("uniform"),
-  focus: z.number().finite().nonnegative().optional().describe("Include frames immediately before and at this time"),
+  mode: z.enum(["uniform", "scene", "activity"]).default("uniform").describe(`Sampling mode: uniform, scene (up to ${SCENE_SHEET_SECONDS} s per window), or activity (up to 12 s per window)`),
+  focus: z.number().finite().nonnegative().optional().describe("Include frames immediately before and at this time; must satisfy from <= focus < to (strictly less than to)"),
 };
 export const SheetRequest = z.object({
   ...SheetOptions, mediaId: z.string().min(1).optional(), version: z.string().min(1).optional(),
