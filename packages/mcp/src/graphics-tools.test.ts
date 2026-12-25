@@ -915,6 +915,15 @@ describe("web_capture", () => {
     expect(firstJson(await call(c, "web_capture", { url }))).not.toHaveProperty("stillLoading");
   });
 
+  it("says when the picture was taken while something was still moving, and nothing otherwise", async () => {
+    const url = "https://example.com/chart";
+    routes["POST /projects/prj_1/web-captures"] = () => ({ ...shot(url), stillMoving: true });
+    const c = await connect();
+    expect(firstJson(await call(c, "web_capture", { url })).stillMoving).toContain("still moving");
+    routes["POST /projects/prj_1/web-captures"] = () => shot(url);
+    expect(firstJson(await call(c, "web_capture", { url }))).not.toHaveProperty("stillMoving");
+  });
+
   it("says first that a picture is empty, and where pictures on the page never came", async () => {
     const url = "https://example.com/post", box = { left: 0.03, top: 0.02, right: 0.12, bottom: 0.05 };
     routes["POST /projects/prj_1/web-captures"] = () => ({ ...shot(url), blank: true });

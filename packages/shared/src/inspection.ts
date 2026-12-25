@@ -184,7 +184,8 @@ export interface RepeatAuditResult {
    * What the picture does that the pass has neither changed nor kept: a brief picture, a camera framing shift or jump
    * cut right after returning from full-screen B-roll or a full-screen graphic, a recording off picture while it still
    * shows what it showed, a glide across a screen change, text cut off by the frame's edge, content under an inset,
-   * text too small to read, visible video player controls, or a blank/loading screen. They count in `remaining`.
+   * text too small to read, visible video player controls, a blank/loading screen, or a graphic drawn with problems
+   * that nobody has settled. They count in `remaining`.
    */
   pictures?: PictureCheckFinding[];
   /**
@@ -243,7 +244,7 @@ export const CAMERA_MOTION_GAP_SECONDS = 2;
 /** A picture finding the closing check lists, read by Scarlet's MCP server on the version checked. */
 export const PictureCheckFinding = z.object({
   id: z.string().min(1),
-  kind: z.enum(["brief", "returnFraming", "cameraMotion", "graphicEndBeforeCut", "graphicHoldsDuringReturn", "offPicture", "moveAcrossCut", "clippedText", "underCover", "smallText", "blankScreen", "playerControls"]),
+  kind: z.enum(["brief", "returnFraming", "cameraMotion", "graphicEndBeforeCut", "graphicHoldsDuringReturn", "offPicture", "moveAcrossCut", "clippedText", "underCover", "smallText", "blankScreen", "playerControls", "graphicProblems"]),
   from: z.number().finite(), to: z.number().finite(),
 }).passthrough();
 export type PictureCheckFinding = z.infer<typeof PictureCheckFinding>;

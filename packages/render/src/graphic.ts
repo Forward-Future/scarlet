@@ -2569,6 +2569,8 @@ export interface PageCaptureOptions {
   signal?: AbortSignal;
   /** How long each step of taking the picture may take (default `PAGE_STEP_MS`). */
   stepMs?: number;
+  /** How long a page that moves is waited for (default `PAGE_MOVES_MS`). */
+  movesMs?: number;
   /** How long a page that shows nothing is waited for each time it is opened (default `PAGE_SHOWS_MS`). */
   showsMs?: number;
 }
@@ -2606,6 +2608,8 @@ export interface PageCapture {
   postLinks?: string[];
   /** Something the page asked for hadn't come, and nothing had for `PAGE_LOAD_GRACE_MS`. */
   stillLoading?: true;
+  /** The page was still changing when its picture was taken, after `PAGE_MOVES_MS`: a chart that loops, a video. */
+  stillMoving?: true;
   /** The entire saved picture is one colour, which can be deliberate. */
   uniform?: true;
   /** Missing or unfinished visible images, in fractions of the captured picture. */
@@ -2924,6 +2928,15 @@ const PAGE_PICTURES = String.raw`(height => {
   }
   return { coming: coming.length, missing: [...missing, ...coming].slice(0, 12) };
 })`;
+/**
+ * How long a page that moves is waited for before its picture is taken. A chart that draws itself as the page opens was
+ * caught with one of its two curves missing (2026-12-25).
+ */
+export const PAGE_MOVES_MS = 6_000;
+/** How far apart two looks at a page are, and how much may differ in one that rests: more than a blinking cursor. */
+const PAGE_LOOK_MS = 700, PAGE_RESTS = [[24, 0.0001]] as const;
+/** The most pixels a look at a page has. */
+const PAGE_LOOK_PIXELS = 2_000_000;
 /** How long each step of taking a page's picture may take. One whose script never rests answers nothing. */
 const PAGE_STEP_MS = 60_000;
 
@@ -2985,6 +2998,20 @@ export async function capturePage(opts: PageCaptureOptions): Promise<PageCapture
       const pictures = () => step(evaluate<{ coming: number; missing: NonNullable<PageCapture["missingPictures"]> }>(browser, page, `${PAGE_PICTURES}(${reach})`));
       let shown = await pictures();
       while (shown.coming && performance.now() < picturesUntil) { await pause(200); shown = await pictures(); }
+      // A page that draws itself is waited for until two looks at it are alike. One that never rests is taken as it is, and says so.
+      const tall = Math.min(reach, Math.max(opts.height, opts.fullPage ? await step(evaluate<number>(browser, page, "Math.ceil(document.documentElement.scrollHeight)")) : 0));
+      const lookScale = Math.min(1, 960 / opts.width, Math.sqrt(PAGE_LOOK_PIXELS / (opts.width * tall))) / scale;
+      const look = async () => Buffer.from((await step(browser.send("Page.captureScreenshot", { format: "png", captureBeyondViewport: !!opts.fullPage,
+        clip: { x: 0, y: 0, width: opts.width, height: tall, scale: lookScale } }, page.sessionId)) as { data: string }).data, "base64");
+      const restsBy = performance.now() + (opts.movesMs ?? PAGE_MOVES_MS);
+      let seen = await look(), moving = true;
+      while (moving) {
+        await pause(PAGE_LOOK_MS);
+        const next = await look();
+        moving = !await pngsLookAlike(seen, next, PAGE_RESTS);
+        seen = next;
+        if (performance.now() >= restsBy) break;
+      }
       const facts = await step(evaluate<{ title: string; url: string; text: string; height: number; postLinks: string[]; background?: PageCapture["background"];
         typography?: PageCaptureTypography;
         blocks?: Array<{ left: number; top: number; right: number; bottom: number; fs: number; chars: number; heading?: boolean }>;
@@ -3058,6 +3085,7 @@ export async function capturePage(opts: PageCaptureOptions): Promise<PageCapture
       return { png, title: facts.title, url: facts.url, text: facts.text, ...(quotes && { quotes }),
         ...(facts.background && { background: facts.background }),
         ...(facts.postLinks.length && { postLinks: facts.postLinks }), ...(page.stillLoading && { stillLoading: page.stillLoading }),
+        ...(moving && { stillMoving: true as const }),
         ...(uniform && { uniform }), ...(missingPictures.length && { missingPictures }),
         width: drawn?.width ?? Math.round(opts.width * used), height: drawn?.height ?? Math.round(height * used),
         cssWidth: opts.width, scale: used, ...(facts.typography && { typography: facts.typography }), headings };

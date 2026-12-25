@@ -40,6 +40,7 @@ const PICTURE_SAID: Record<PictureCheckFinding["kind"], string> = {
   smallText: "Text is too small to read",
   blankScreen: "A blank or loading screen shows",
   playerControls: "A video player's controls show",
+  graphicProblems: "A graphic may be hard to read",
 };
 
 /**

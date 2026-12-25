@@ -290,6 +290,12 @@ describe.skipIf(!hasChrome())("taking a page's picture", () => {
         }, ${req.url === "/builds-late" ? 3000 : 0});</script>`);
         return;
       }
+      // A bar that fills the window over three seconds, and one that never stops.
+      if (req.url === "/draws-itself" || req.url === "/never-rests") {
+        res.end(`<!doctype html><title>Chart</title><style>@keyframes grow{from{width:0}to{width:100%}}
+          div{height:100vh;background:#c00;animation:grow ${req.url === "/draws-itself" ? "3s linear forwards" : "2s linear infinite"}}</style><body style="margin:0;background:#fff"><div></div>`);
+        return;
+      }
       if (req.url === "/second-time" || req.url === "/nothing") { res.end("<!doctype html><title>Embed</title><body>"); return; }
       if (req.url === "/one-look") {
         res.end(`<!doctype html><html><body style="margin:0;background:#333;color:oklch(0.95 0 0)"><h1>Review group</h1><p>A page with one look, whatever the reader's browser asks for.</p></body></html>`);
@@ -345,6 +351,15 @@ describe.skipIf(!hasChrome())("taking a page's picture", () => {
     const shoot = (page: string) => capturePage({ url: base + page, width: 400, height: 300, showsMs: 100 });
     await expect(shoot("/error")).rejects.toThrow(/HTTP 404/);
     expect((await shoot("/solid")).uniform).toBe(true);
+  }, 30_000);
+
+  it("waits for a page that draws itself, and says when one never rests", async () => {
+    const shoot = (page: string, more = {}) => capturePage({ url: base + page, width: 400, height: 300, ...more });
+    const [drawn, looping] = await Promise.all([shoot("/draws-itself"), shoot("/never-rests", { movesMs: 1000 })]);
+    // One colour: the bar had filled the window.
+    expect(drawn.uniform).toBe(true);
+    expect(drawn.stillMoving).toBeUndefined();
+    expect(looping.stillMoving).toBe(true);
   }, 30_000);
 
   it("keeps a nearly white design with no text and detail only below the first window", async () => {

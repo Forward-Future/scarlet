@@ -706,7 +706,7 @@ export function registerGraphics(deps: GraphicsDeps) {
       type Box = { left: number; top: number; right: number; bottom: number };
       type Typography = { headingFontPx?: number; bodyFontPx?: number; contentWidth?: number; scrollWidth?: number };
       const shot = await deps.client.post<{ png: string; title: string; url: string; text: string; width: number; height: number; cssWidth?: number; scale?: number;
-        typography?: Typography; background?: "light" | "dark"; postLinks?: string[]; stillLoading?: true; blank?: true; uniform?: true; missingPictures?: Box[];
+        typography?: Typography; background?: "light" | "dark"; postLinks?: string[]; stillLoading?: true; stillMoving?: true; blank?: true; uniform?: true; missingPictures?: Box[];
         headings: Array<{ text: string; box: Box }>; quotes?: Array<{ text: string; matches: Box[][]; edges?: number[] }> }>(
         `/projects/${deps.projectId}/web-captures`, { url, width, height, fullPage, locate, ...(scale !== undefined && { scale }), ...(colorScheme && { colorScheme }) });
       let host = "page";
@@ -751,6 +751,7 @@ export function registerGraphics(deps: GraphicsDeps) {
         ...(colorScheme && shot.background && shot.background !== colorScheme && { backgroundNote: `The site drew itself ${shot.background} though ${colorScheme} was asked for. A highlight on it has to show on ${shot.background}.` }),
         title: shot.title, url: shot.url,
         ...(shot.stillLoading && { stillLoading: "Taken while something on the page was still loading. Look for a picture, a font, its styling or a section that hasn't come." }),
+        ...(shot.stillMoving && { stillMoving: "Taken while something on the page was still moving, such as a chart drawing itself, a slideshow or a video. It may show a moment partway through." }),
         ...(deps.task?.context.evidenceOnly && shot.postLinks?.length && { postLinks: shot.postLinks }),
         headings: shot.headings.map(h => ({ text: h.text, box: { left: round3(h.box.left), top: round3(h.box.top), right: round3(h.box.right), bottom: round3(h.box.bottom) } })),
         ...(shot.quotes && { quotes: shot.quotes }), text: shot.text,

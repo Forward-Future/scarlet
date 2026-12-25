@@ -104,7 +104,7 @@ export function createDialogueRepeatCheck(deps: DialogueRepeatCheckDeps) {
         const graphicEnds = graphicEndsBeforeCut(tl, project.media, project.settings, known);
         const graphicReturnHolds = graphicHoldsDuringReturn(tl, project.media, project.settings);
         const unread = [...new Set([...framed.unread, ...cuts?.unread ?? []])];
-        return { version: tl.version, findings: pictureFindings(tl, brief, framed.framed, framed.words, returns, graphicEnds, graphicReturnHolds, motions), ...(unread.length && { unread }) };
+        return { version: tl.version, findings: pictureFindings(tl, brief, framed.framed, framed.words, returns, graphicEnds, graphicReturnHolds, motions, project.media), ...(unread.length && { unread }) };
       })();
       // "head" names a different version after each save: only a named one is kept, and only an answer, so a read
       // that failed or had unread screen perception is made again at the next check.
