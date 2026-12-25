@@ -7,6 +7,7 @@
     "lib": ["ES2023", "DOM", "DOM.Iterable"],
     "jsx": "react-jsx",
     "noEmit": true,
+    "tsBuildInfoFile": "./tsconfig.tsbuildinfo",
     "declaration": false,
     "declarationMap": false,
     "sourceMap": false,
