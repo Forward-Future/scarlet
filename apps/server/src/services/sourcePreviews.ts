@@ -507,7 +507,8 @@ async function cacheInTurn(ctx: Ctx, id: string): Promise<boolean | "deferred"> 
 
 export function recoverSourcePreviews(ctx: Ctx, projectId?: string) {
   if (ctx.options.prepareSourceProxies === false) return;
-  const requests = ctx.db.prepare(`SELECT m.id, r.worker_pid FROM source_cache_requests r JOIN media m ON m.id = r.media_id
+  // CROSS JOIN drives from the small source_cache_requests queue without ANALYZE.
+  const requests = ctx.db.prepare(`SELECT m.id, r.worker_pid FROM source_cache_requests r CROSS JOIN media m ON m.id = r.media_id
     JOIN projects p ON p.id = m.project_id WHERE p.deleted_at IS NULL AND p.media_paused = 0
     AND (? IS NULL OR p.id = ?)`).all(projectId ?? null, projectId ?? null) as { id: string; worker_pid: number | null }[];
   prepareSourceProxies(ctx, requests.filter(r => !r.worker_pid || !engineIsAlive(ctx, r.worker_pid)).map(row => row.id), true);

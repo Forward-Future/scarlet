@@ -387,7 +387,7 @@ export class ProjectsRepo {
   /** Whether any of these media ids is one of the project's recordings. */
   hasAnyMedia(projectId: string, ids: Iterable<string>): boolean {
     const wanted = [...ids];
-    return wanted.length > 0 && !!this.db.prepare(`SELECT 1 FROM json_each(?) wanted JOIN media m
+    return wanted.length > 0 && !!this.db.prepare(`SELECT 1 FROM json_each(?) AS wanted CROSS JOIN media m
       ON m.id = wanted.value WHERE m.project_id = ? AND m.removed_at IS NULL LIMIT 1`).get(JSON.stringify(wanted), projectId);
   }
 
