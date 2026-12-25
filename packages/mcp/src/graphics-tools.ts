@@ -334,6 +334,19 @@ export function registerGraphics(deps: GraphicsDeps) {
     return content;
   };
 
+  /** Pictures this task has drawn, with when each was ready, to say which the editor still can't see. */
+  const drawn = new Map<string, number>();
+  const notShown = async (justDrawn: string) => {
+    const others = [...drawn].filter(([id]) => id !== justDrawn);
+    if (!others.length) return undefined;
+    const head = await deps.session.headTimelineOrNull();
+    const placedIds = new Set(head?.tracks.flatMap(t => t.clips.flatMap(c => "mediaId" in c ? [c.mediaId] : [])));
+    const waiting = others.filter(([id]) => !placedIds.has(id));
+    if (!waiting.length) return undefined;
+    const minutes = Math.round((Date.now() - Math.min(...waiting.map(([, at]) => at))) / 6000) / 10;
+    return { mediaIds: waiting.map(([id]) => id), longestWaitMinutes: minutes, note: "Drawn earlier in this task and not on the saved timeline, so the editor can't see them yet." };
+  };
+
   tool(
     "graphic_render",
     `Draw a motion graphic and add it to the project's media as a graphic with alpha, to place over the picture with timeline_propose (addClip of the returned mediaId on a video track above the footage; its clip can be shorter than the graphic). To use a saved HTML design from the active style, pass styleGuideId, graphicId, and fields (matching its listed slots, such as screenshot, image, headline, highlight, entryDuration or exitDuration — pass "" or [] to hide optional slots, pass {path} for a file in your task folder, or pass {mediaId, t, area?} to pull a full-native-resolution lossless PNG directly from a project screen recording or camera; when offered, match entryDuration and exitDuration to the camera glides in seconds, including both in the render length. Use 0 for a hard cut with no glide) or replacements (for custom templates without named slots) and omit html: Scarlet fills the saved template on the server so its exact brand geometry, masking, and motion stay intact without redrawing from scratch, and reuses an identical already-rendered graphic automatically. Saved designs keep the project's frame rate automatically (static holds render fast without lowering fps) and keep their layout and entrance motion intact. A saved template holds what its slots hold: pass "" or [] for a slot the content doesn't fill, pass custom html when no saved template fits, and control a saved template through its named fields such as exitDuration: 0 rather than replacing script code. A real picture reaches a slot or a page from a project recording (screen_text finds it, then {mediaId, t, area} or media_frame) or from the live page (web_capture). For a custom graphic with no saved template, send the page as html: a complete HTML document laid out at the project's size (or width/height, the page's own pixels; a revision or style template keeps its page's) and drawn at the video's resolution either way, so text and shapes stay sharp. Keep the outer canvas transparent where the footage should show through, or use an opaque background for full-screen graphics — using viewport units or the frame's pixels. Scarlet reports low highlight contrast, enlarged images, layout issues and animations with identical frames in problems. These warnings do not prevent saving. Unchanged pages and their files can reuse a finished render. The requested checks still run over the current edit. Time: CSS @keyframes animations, Web Animations and SVG animations are paused and set to each frame's time. A page that drives its own clock (canvas, Lottie, procedural DOM/SVG) defines window.scarletSeek(seconds), called before each frame, which may return a promise. Scarlet draws parts of the graphic in parallel tabs, each starting partway through, so window.scarletSeek(seconds) must be deterministic and stateless: compute every visual property (opacity, transform, active beat, counts) directly from seconds instead of relying on CSS transition, incremental previous-frame state, or requestAnimationFrame/setInterval loops. Fonts load from @font-face rules or installed fonts. Link fonts and pictures by absolute path or file URL (an attachment's path works)${deps.caps.files ? " or, with path, by a path relative to the page" : ""}; Scarlet keeps them with the graphic. To revise a rendered graphic, pass basedOn with fields or text replacements, then point the clip at the new mediaId (updateClip). Only custom pages accept revised html with basedOn. For another layout use a new page or saved design. For a different length, pass basedOn and duration to redraw the graphic. Set retime to stretch to scale its motion to the new duration. Changing playback speed on the timeline can skip or repeat frames. Returns the mediaId, the page's path, the box the graphic covers at a few moments (fractions of the frame, left/top/right/bottom), errors the page raised and files it couldn't load${deps.caps.images ? ", and pictures of those moments over the edit at checkAt (pass optional `framing` to preview the graphic over a planned camera side-shift or zoom privately without saving to the live timeline, then pass the same `framing` to timeline_propose when placing the graphic)" : ""}. Long or queued renders keep running on the server and return status "queued" or "rendering" with a jobId instead of timing out — pass that jobId back to graphic_render to collect the finished graphic without re-rendering. A page whose text asks for a font that isn't installed or loaded is not added: missingFonts names each, and installedFonts lists common families this machine has. When the editor named the font, in their words or the style guide, ask them with task_question whether they will add its file or which installed font to use; never substitute it yourself. A font only you chose: pick an installed one and render again. If a render fails with chrome_not_found (no Chrome, Chromium or Edge installed on this computer), do not retry graphic_render in this run — tell the editor clearly so they can install one.`,
@@ -530,7 +543,15 @@ export function registerGraphics(deps: GraphicsDeps) {
           deps.errors?.unavailableOnce?.("the alternative camera preview", err);
         }
       }
+      // A graphic drawn again takes the place of the one it came from.
+      if (args.basedOn && result.media) drawn.delete(args.basedOn);
+      if (result.media && !drawn.has(result.media.id)) drawn.set(result.media.id, Date.now());
+      const waiting = result.media && await notShown(result.media.id).catch((err: unknown) => {
+        deps.errors?.unavailableOnce?.("which drawn graphics are on the timeline", err);
+        return undefined;
+      });
       const summary = {
+        ...(waiting && { notOnTimeline: waiting }),
         ...(narration && { narration }),
         ...(result.media ? { mediaId: result.media.id, name: result.media.name, source: result.source } : { added: false }),
         ...(result.previewOnly && {

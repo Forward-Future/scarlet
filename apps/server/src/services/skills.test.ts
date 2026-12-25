@@ -288,6 +288,12 @@ describe("the skills Scarlet comes with", () => {
     expect(prompt.filter(skillLeftToRead).map(skill => skill.name)).toEqual(["add-captions"]);
   });
 
+  // Showing work early is how Scarlet works with every editor, so its contract says it (packages/mcp/src/prompt.ts).
+  it("leaves when to save to Scarlet's contract", () => {
+    for (const { folder, content } of BUNDLED_SKILLS)
+      expect(content, folder).not.toMatch(/playable passage|see the look early|every \d+ (?:pages|cuts|minutes)|checkpoint|batch size/i);
+  });
+
   it("brings the second example style the dialogue and sound guides it calls, and none of the guides it differs from", () => {
     seedSkillList(app.ctx, BUNDLED_SKILLS);
     const installed = app.ctx.repos.skills.select();

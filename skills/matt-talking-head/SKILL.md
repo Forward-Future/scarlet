@@ -55,8 +55,6 @@ Aim for -14 LUFS with peaks at or below -1 dBTP. With a music bed, use /music-un
 
 ## The picture I want
 
-I want to see the look early. Give me a playable passage with a real visual choice while the rest is taking shape, so I can judge the style and pacing together.
-
 With /frame-screen, show what I read for the entire reading. Let the passage fill the available space and follow it as I move on. Show the whole product, and keep the live demo with my bottom-right inset through the action and result.
 
 My full edit includes finished visuals from /b-roll, /motion-graphics and /find-sources. I want those visuals placed directly. Use /split-edits for brief bridges into and out of clips that carry their own sound.

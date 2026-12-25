@@ -10,8 +10,6 @@ read-before: dialogue_scan, dialogue_apply_cuts
 
 Make the conversation easy to follow with straight picture and audio cuts. Keep the speaker’s meaning, natural rhythm and order of exchange. Keep voice and lips in sync. Leave smoothing, mixing, music, framing, color, cutaways and captions for explicit requests.
 
-On a long recording, save the first finished thought as a playable passage early so I can judge the pacing while you read on. I like to follow the cut as it grows. A later take can still replace the opening.
-
 For a standalone excerpt, start on a complete hook a new viewer can understand. Drop a dangling reply to something outside the excerpt. End on the payoff and give the reaction room. For a dialogue cleanup of a longer video, keep the full story.
 
 ## One complete thought
