@@ -4,7 +4,7 @@ An editor can ask Scarlet to cut a repeated line with an empty skill library. Sc
 
 ## Saving and checking a cut
 
-The editing model chooses what to show first, when to save and how to check its work. A saved passage lets the editor judge picture and pacing together. The harness can keep reading source material while a save finishes.
+The editing model chooses what to show first, when to save and how to check its work. Scarlet's contract tells it that the editor is watching and sees only what is saved, so a finished stretch should reach the timeline early. That holds with every skill deleted, so no skill says it. A saved passage lets the editor judge picture and pacing together. The harness can keep reading source material while a save finishes.
 
 - Save on the version you inspected. The result identifies the saved version and any safety changes. Ask for `includeEvidence` for deeper analysis. Picture times stay where placed unless the model requests alignment. The editor’s protected areas, recorded choices and scope apply to either mode.
 - Correct a refused assembly with `fix` on the same version and recordings. The other keeps stand. Send the whole assembly for new recordings, different sync or a different version.

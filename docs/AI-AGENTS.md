@@ -44,7 +44,7 @@ The layers improve independently. Models and harnesses change every few months, 
 
    If you find the same rule in two of these, delete one. The [short test](skills-and-tools.md#the-short-test) decides where a sentence goes.
 4. **Write for the next model.** Add instructions only for observed failures, and prefer a better tool or measurement to another sentence. Don't script the order of steps or build a fixed pipeline the model must follow; describe what's available and let it choose. An instruction the engine writes itself (a redo, a resumed run) says the goal and what counts as done, not which tools to call in which order. After each model upgrade, run the evals, check which rules the model no longer needs, and remove them.
-   - The model chooses the order, scope of each save and how soon to show a representative passage. Source pages are independent of the timeline. A save returns its version, safety adjustments and unresolved operations. Additional evidence is available on request.
+   - The model chooses the order and scope of each save. `EDITING_CONTRACT` says why to show a finished stretch early: a visual pass on a 23-minute video sourced all of it, then drew more than 50 graphics, and had placed none 32 minutes in (2026-12-25). The contract gives the goal and never a schedule. Source pages are independent of the timeline. A save returns its version, safety adjustments and unresolved operations. Additional evidence is available on request.
 
 ### Tools and perception
 5. **Scarlet measures; the model decides.** Tools return evidence: words, levels in dBFS, voice activity, frames, retake groups, room tone, loudness. The model makes the editorial call.

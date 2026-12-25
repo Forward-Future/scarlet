@@ -664,6 +664,15 @@ describe("saying each thing once", () => {
     }
   });
 
+  it("asks both the main editor and a hand-off to show finished work early, without a save schedule", () => {
+    const handOff = buildSystemPrompt({ project: "", skills: [], task, handOff: { name: "Motion graphics", request: "Add a lower third" } });
+    for (const prompt of [SCARLET_INTRO, handOff]) {
+      expect(prompt).toContain("Get a finished stretch in front of them early");
+      expect(prompt).toContain("You choose which stretch and how much");
+      expect(prompt).not.toMatch(/every \d+ (?:pages|cuts|minutes)|checkpoint|batch size/i);
+    }
+  });
+
   it("keeps the editor’s directions, permissions and verification rules in both editing roles", () => {
     const guide = skill({ id: "skl_frame", name: "frame-demo", source: "bundled", content: "Keep the entire pane visible." });
     const workflow = skill({ content: "Use /frame-demo for the examples." });
