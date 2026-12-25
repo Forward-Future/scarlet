@@ -3,7 +3,7 @@ import { checkAttachments } from "../services/graphics.js";
 import { findStyleGuideAsset } from "../services/styleGuides.js";
 import { z } from "zod/v3";
 import { Id } from "@scarlet/timeline";
-import { CompleteTaskRequest, CreateTaskRequest, ExpectedQuestion, matchesExpectedQuestion, QuestionChoices, questionChoicesOf, EDITING_TOOL_GROUPS, isHandOff, isLayoutCheck, isStyleGuideEdit, PictureMarks, queueWaits, RecordTaskUsageRequest, RepeatAuditRequest, RewordTaskRequest, RunChoice, TaskAttachment, TaskEvent, TaskState, UsageGroupBy, type AgentHost, type Task } from "@scarlet/shared";
+import { CompleteTaskRequest, CreateTaskRequest, ExpectedQuestion, matchesExpectedQuestion, QuestionChoices, questionChoicesOf, EDITING_TOOL_GROUPS, isHandOff, isLayoutCheck, isProjectEditTask, isStyleGuideEdit, PictureMarks, queueWaits, RecordTaskUsageRequest, RepeatAuditRequest, RewordTaskRequest, RunChoice, TaskAttachment, TaskEvent, TaskState, UsageGroupBy, type AgentHost, type Task } from "@scarlet/shared";
 import type { AppEnv } from "../auth.js";
 import type { Ctx } from "../context.js";
 import { linkedDevices } from "../devices/links.js";
@@ -471,10 +471,10 @@ export function taskRoutes(ctx: Ctx) {
     // tool results around it: a pass that read 53.7 million cached tokens left one total and no way to say on what (2026-11-16).
     ctx.log(`[task] usage task=${task.id} input=${usage.inputTokens} cacheRead=${usage.cacheReadTokens} ` +
       `cacheWrite=${usage.cacheWriteTokens} output=${usage.outputTokens} reasoning=${usage.reasoningTokens}`);
-    ctx.bus.publish({ type: "task.usage", projectId: task.projectId, taskId: task.id, usage: ctx.repos.usage.taskTotals(task.id) });
+    ctx.bus.publish({ type: "task.usage", projectId: task.projectId, taskId: task.id, usage: ctx.repos.usage.taskTotals(task.id, { projectId: task.projectId, includeHandOffs: isProjectEditTask(task) }) });
     // A hand-off's tokens count on the request that handed it the work, which is the one the chat shows.
     const asker = isHandOff(task) ? task.context.checksTaskId : undefined;
-    if (asker) ctx.bus.publish({ type: "task.usage", projectId: task.projectId, taskId: asker, usage: ctx.repos.usage.taskTotals(asker) });
+    if (asker) ctx.bus.publish({ type: "task.usage", projectId: task.projectId, taskId: asker, usage: ctx.repos.usage.taskTotals(asker, { projectId: task.projectId }) });
     return c.json({});
   });
 
