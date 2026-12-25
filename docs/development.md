@@ -242,7 +242,7 @@ By default, the desktop host stops an agent after ten minutes without CLI output
 
 If startup finds a damaged render index, Scarlet rebuilds the indexes in a transaction and checks them before retrying once. If the data itself is unreadable, the desktop stops restarting. Use **Report a problem** for help. The desktop log names the active library folder at startup.
 
-At the first launch each UTC day with an existing library, Scarlet starts a private database snapshot before migrations and cleanup. It keeps the two newest verified days under `backups/scarlet-auto-YYYY-MM-DD.db` and skips the copy if it would leave under 4 GiB free. A snapshot contains private project history and settings. Keep it local. Back up the original media separately.
+At the first launch each UTC day with an existing library, Scarlet starts a private database snapshot before migrations and cleanup. It keeps the two newest verified days under `backups/scarlet-auto-YYYY-MM-DD.db` and skips the copy if it would leave under 4 GiB free. When most of the library file is space left by deleted work, the snapshot leaves that space and its old contents out. The library file itself keeps both. A snapshot contains private project history and settings. Keep it local. Back up the original media separately.
 
 1. Quit every copy of Scarlet that uses the library. Copy the entire library folder to a safe location, including the database and any journal files. Keep this copy intact.
 2. Check the date of the newest verified backup. Restoring it rolls back edits, settings and permissions to that date. Footage added since then stays in the library’s `projects` folder, but Scarlet no longer lists it. If newer work matters or no backup exists, stop here and request recovery help.
