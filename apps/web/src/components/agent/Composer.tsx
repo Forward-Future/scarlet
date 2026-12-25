@@ -1140,6 +1140,7 @@ function ComposerBox({ project, conversation, transfer, newRequestHint, thread, 
               title={`Double-check ${scopedDoubleCheck ? "this edit" : "the video"} when done — takes more time and tokens, but usually catches issues.`}
               disabled={busy}
               onClick={e => { blurOnPointerClick(e); setDoubleCheck(on => !on); if (e.detail > 0) inputRef.current?.focus(); }}>
+              <span className="composer-double-check-sheen" aria-hidden="true" />
               <span className="composer-double-check-full">Double-check</span>
               <span className="composer-double-check-short" aria-hidden="true">Check</span>
               <span className="composer-double-check-sw" aria-hidden="true" />
@@ -1181,9 +1182,6 @@ function ComposerBox({ project, conversation, transfer, newRequestHint, thread, 
             <Icon name={showCheck ? "check" : "arrow"} size={19} />
           </button>}
         </div>
-        {showDoubleCheck && doubleCheck && <div className="composer-double-check-note" role="status">
-          Double-checking takes more time and tokens, but usually catches issues.
-        </div>}
         {payingByKey && !voiceBar && <div className="request-limit-hint" role="status">
           <span>{payingByKey} API key (pay per use)</span>
           <button type="button" className="simple-link" aria-haspopup="dialog" title="Sign in with a subscription"
