@@ -12,6 +12,7 @@ import type { Ctx } from "../context.js";
 import { audioWorker } from "../transcribe/audioWorker.js";
 import { LocalWhisperModel } from "../transcribe/localModel.js";
 import { SCREEN_TEXT_MODELS, type ScreenLine } from "../transcribe/screenTextModel.js";
+import { computerCrowded } from "./computerLoad.js";
 import { editorFirst } from "./editorFirst.js";
 import { availableMemory } from "./machine.js";
 import { pictureGrid, pictureReader, r3, readingFrameSize, readingIdentity, withFrames, type ReadingWindow, type VideoMedia } from "./pictureReading.js";
@@ -188,8 +189,8 @@ const GB = 1024 ** 3;
  * less work. Each takes eight threads and 0.4 GB, so a smaller computer, or one where the editor is playing or
  * scrubbing, reads one at a time. So does Windows, whose graphics card reads them.
  */
-export function lineReaders({ cores = availableParallelism(), available = availableMemory() ?? 0, editorActive = editorFirst.editorActive(), system = process.platform as string } = {}): number {
-  if (system === "win32" || editorActive) return 1;
+export function lineReaders({ cores = availableParallelism(), available = availableMemory() ?? 0, editorActive = editorFirst.editorActive(), crowded = computerCrowded(), system = process.platform as string } = {}): number {
+  if (system === "win32" || editorActive || crowded) return 1;
   return cores >= 24 && available >= 16 * GB ? 4 : cores >= 16 && available >= 8 * GB ? 2 : 1;
 }
 

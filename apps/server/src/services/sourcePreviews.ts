@@ -10,6 +10,7 @@ import { clip, logId, throttledLog } from "../logText.js";
 import { errorMessage } from "../util.js";
 import type { MediaWithStatus } from "../repo/projects.js";
 import { fullProxyVariants, legacyFullPicture, previewIdentity, sourceCheckpointDir } from "./previewPictures.js";
+import { computerCrowded } from "./computerLoad.js";
 import { editorFirst } from "./editorFirst.js";
 import { effectiveRenderLimits, type RenderLimits } from "./machine.js";
 
@@ -133,7 +134,7 @@ class SourcePreviews {
     const job: SourcePlaybackCache = { state: "caching", progress: 0 };
     // Direct requests can run beside the import queue. Only the first active recording gets
     // extra sessions, sized to half the normal render budget to leave room for edits.
-    const checkpointConcurrency = this.fullRuns.size ? 1 : Math.max(1, Math.floor(limits.concurrency / 2));
+    const checkpointConcurrency = this.fullRuns.size || computerCrowded() ? 1 : Math.max(1, Math.floor(limits.concurrency / 2));
     this.fullJobs.set(file, job);
     const run = ctx.track((async () => {
       const temp = file + "." + randomUUID() + ".part" + ext;
