@@ -387,7 +387,7 @@ function workClock(task: Task, events: readonly TaskEvent[]) {
 
 /** Active work in this task, including earlier claims when Scarlet recorded them. */
 export function workTime(task: Task, events: readonly TaskEvent[], now: number): number | undefined {
-  const working = isWorkingTask(task.state);
+  const working = isWorkingTask(task.state) && !task.pendingHandOffs;
   const start = Date.parse(task.startedAt ?? "");
   if (task.workedMs !== undefined) {
     return task.workedMs + (working && Number.isFinite(start) ? Math.max(0, now - start) : 0);

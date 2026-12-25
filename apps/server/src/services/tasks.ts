@@ -365,7 +365,7 @@ export function saveTask(ctx: Ctx, task: Task): Task {
 
 /** Close the current claim's clock before it waits, requeues, or finishes. */
 export function recordWorkThrough(task: Task, at: string): Task {
-  if (!task.startedAt || (task.state !== "claimed" && task.state !== "running")) return task;
+  if (!task.startedAt || (task.state !== "claimed" && task.state !== "running") || task.pendingHandOffs) return task;
   const elapsed = Math.max(0, Date.parse(at) - Date.parse(task.startedAt));
   return { ...task, workedMs: (task.workedMs ?? 0) + elapsed };
 }
@@ -590,7 +590,7 @@ function holdFailingQueue(ctx: Ctx, task: Task) {
   ctx.db.afterCommit(() => ctx.log(`[task] queue_paused project=${logId(task.projectId)} reason=${reason} count=${waiting.length}`));
 }
 
-export function completeTask(ctx: Ctx, task: Task, body: CompleteTaskRequest, deferredSuggestion?: string): Task {
+export function completeTask(ctx: Ctx, task: Task, body: CompleteTaskRequest, deferredSuggestion?: string, clockClosed = false): Task {
   if (FINISHED_TASK.has(task.state)) {
     throw conflict("task_finished", `task is already ${task.state}`);
   }
@@ -613,7 +613,7 @@ export function completeTask(ctx: Ctx, task: Task, body: CompleteTaskRequest, de
     if (active.length || unheard.length) {
       const pendingHandOffs = { ids: [...unheard, ...active].map(run => run.id), summary: body.summary, promptSuggestion };
       const sessionHostId = session ? (task.session ? (task.sessionHostId ?? task.hostId ?? undefined) : (task.hostId ?? undefined)) : undefined;
-      const parked = saveTask(ctx, { ...task, state: "running", hostId: null, pendingHandOffs, session, sessionHostId, sessionHoldUntil: undefined, sessionCarriesOn: !!session || undefined,
+      const parked = saveTask(ctx, { ...recordWorkThrough(task, now()), state: "running", hostId: null, pendingHandOffs, session, sessionHostId, sessionHoldUntil: undefined, sessionCarriesOn: !!session || undefined,
         ...(!session && { sessionWorkspaceId: undefined }),
         changeIds: [...new Set([...task.changeIds, ...(body.changeIds ?? [])])] });
       if (active.length) return parked;
@@ -675,7 +675,7 @@ export function completeTask(ctx: Ctx, task: Task, body: CompleteTaskRequest, de
   // The run finished without transcripts it waited for. What it saved stands, and the editor can resume it once they're ready.
   const needsTranscripts = body.state === "done" && task.kind !== "transcribe" ? unmetTranscriptWaits(ctx, task.id) : [];
   const finishedAt = now();
-  const closed = recordWorkThrough(task, finishedAt);
+  const closed = clockClosed ? task : recordWorkThrough(task, finishedAt);
   const withSession: Task = body.sessionId && !closed.session && harnessResumes(closed.agent)
     ? { ...closed, session: { agent: closed.agent, id: body.sessionId }, sessionHostId: closed.hostId ?? closed.sessionHostId ?? undefined }
     : closed.session && !closed.sessionHostId && closed.hostId
@@ -893,7 +893,7 @@ export function settleHandOffs(ctx: Ctx, parent: Task): void {
   // Older releases could wait for a review with no delegated work to resume.
   if (children.length && parent.session && !ctx.repos.projects.header(parent.projectId)?.editingPaused) {
     const sessionHoldUntil = holdForSessionHost(parent);
-    const queued = saveTask(ctx, { ...recordWorkThrough(parent, now()), state: "queued", hostId: null, pendingHandOffs: undefined,
+    const queued = saveTask(ctx, { ...parent, state: "queued", hostId: null, pendingHandOffs: undefined,
       endedHandOffs: pending.ids, sessionHoldUntil, summary: pending.summary ?? parent.summary });
     ctx.log(`[hand-off] ${parent.id} carries on: ${children.map((c, i) => `${c?.id ?? pending.ids[i]} ${c?.state ?? "gone"}`).join(", ")}`);
     ctx.bus.taskQueued({ taskId: queued.id, projectId: queued.projectId });
@@ -903,7 +903,7 @@ export function settleHandOffs(ctx: Ctx, parent: Task): void {
   const incomplete = children.some(c => c?.state !== "done");
   completeTask(ctx, { ...parent, pendingHandOffs: undefined }, incomplete
     ? { state: "failed", interrupted: true, error: "A delegated edit couldn’t finish. Your saved edits are still here. Resume to finish." }
-    : { state: "done", summary: pending.summary }, pending.promptSuggestion);
+    : { state: "done", summary: pending.summary }, pending.promptSuggestion, true);
 }
 
 /** The hand-offs of a request that have ended without its model hearing how. */

@@ -258,6 +258,45 @@ it.each([true, false])("waits for delegated work and rechecks the setting before
   expect(done.promptSuggestion).toBe(enabled ? "Animate the title" : undefined);
 });
 
+it("excludes idle hand-off wait time from a parent task’s workedMs on resume and on direct completion", async () => {
+  const { ctx } = app;
+  const start = Date.parse("2026-12-25T10:00:00.000Z");
+  vi.useFakeTimers({ toFake: ["Date"], now: start });
+  const at = (seconds: number) => vi.setSystemTime(start + seconds * 1000);
+  try {
+    // 1. With resumable session: 30s active, 120s waiting on hand-off, 15s final turn => 45s workedMs.
+    const parent = await claimed();
+    const child = createTask(ctx, { projectId: parent.projectId, kind: "hand_off", agent: parent.agent,
+      context: { checksTaskId: parent.id }, instruction: "Do part", createdBy: { type: "scarlet", name: "Scarlet" } });
+    at(30);
+    const parked = completeTask(ctx, parent, { state: "done", sessionId: "sess-1" });
+    expect(parked.pendingHandOffs?.ids).toEqual([child.id]);
+    expect(parked.workedMs).toBe(30_000);
+    at(150);
+    completeTask(ctx, child, { state: "done", summary: "Done." });
+    expect(ctx.repos.tasks.get(parent.id)).toMatchObject({ state: "queued", workedMs: 30_000 });
+    at(180);
+    const resumed = (await api<{ task: Task }>("POST", `/hosts/${parent.hostId}/claim`, { taskId: parent.id })).body.task;
+    expect(resumed.workedMs).toBe(30_000);
+    at(195);
+    const finished = completeTask(ctx, resumed, { state: "done", summary: "All done." });
+    expect(finished.workedMs).toBe(45_000);
+
+    // 2. Without resumable session: 20s active, 100s waiting on hand-off => 20s workedMs on completion.
+    at(300);
+    const p2 = await claimed();
+    const c2 = createTask(ctx, { projectId: p2.projectId, kind: "hand_off", agent: p2.agent,
+      context: { checksTaskId: p2.id }, instruction: "Do part 2", createdBy: { type: "scarlet", name: "Scarlet" } });
+    at(320);
+    expect(completeTask(ctx, p2, { state: "done", summary: "Waiting." }).workedMs).toBe(20_000);
+    at(420);
+    completeTask(ctx, c2, { state: "done", summary: "Done 2." });
+    expect(ctx.repos.tasks.get(p2.id)).toMatchObject({ state: "done", workedMs: 20_000 });
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 it("keeps ordinary answers intact and discards malformed or unsafe draft lines without losing the reply", () => {
   const ordinary = "Keep SCARLET_NEXT_PROMPT: in this quote.\nAnother line.";
   expect(splitPromptSuggestion(ordinary)).toEqual({ summary: ordinary });

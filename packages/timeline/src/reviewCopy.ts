@@ -196,8 +196,13 @@ function layOut(head: Timeline, segments: Segment[], fps: number, footage: (pass
     for (const s of segments) {
       if (s.shift === null) continue;
       const from = s.start + s.shift, to = s.end + s.shift;
+      const sliver = Math.min(0.001, near);
       for (const clip of overlaps(from, to)) {
         if (clipEnd(clip) <= from + EPS || clip.timelineIn >= to - EPS) continue;
+        // A crossfade midpoint or inset timed a fraction of a millisecond across a segment boundary belongs to the
+        // stretch that holds the clip, not as a microsecond sliver that hijacks `left`/`right` in `putBackPassage`.
+        if (clipEnd(clip) > to + sliver && to - clip.timelineIn <= sliver) continue;
+        if (clip.timelineIn < from - sliver && clipEnd(clip) - from <= sliver) continue;
         let piece: Clip = clip.timelineIn < from ? trimHead(clip, from) : clip;
         if (clipEnd(piece) > to + EPS) piece = trimTail(piece, to);
         piece = shiftClip(piece, -s.shift);
