@@ -232,9 +232,10 @@ export function unnamedMatrix(probe: Pick<ProbeResult, "raw" | "repairYuvTags"> 
  * reads a recording that leaves its length out to its end, and a thumbnail doesn't need that.
  */
 export async function unnamedFileMatrix(file: string, recording?: { width?: number; height?: number }, signal?: AbortSignal) {
-  const bin = resolveFfprobe(), key = probeCacheKey(bin, file);
-  const stamp = probeFileStamp(await stat(file, { bigint: true }).catch(() => undefined)), known = probeCache.get(key)?.stamp;
-  const raw = await readHeaders(file, bin, key, stamp, () => !pendingProbes.has(key) && probeCache.get(key)?.stamp === known, signal)
+  const bin = resolveFfprobe(), key = probeCacheKey(bin, file), known = probeCache.get(key)?.stamp;
+  const stamp = probeFileStamp(await stat(file, { bigint: true }).catch(() => undefined));
+  signal?.throwIfAborted();
+  const raw = await readHeaders(file, bin, key, stamp, known, signal)
     .catch(() => { signal?.throwIfAborted(); return undefined; });
   return unnamedMatrix({ raw }, recording);
 }
@@ -287,10 +288,97 @@ export async function withDecoderFallback<D extends "cuda" | "videotoolbox", T>(
   return result;
 }
 
+interface ProbeCacheEntry {
+  readonly stamp: string;
+  readonly json: string;
+  measured?: number;
+  decoded?: DecodedStill;
+  grid?: TileGrid | null;
+  repairYuvTags?: boolean;
+}
+interface InFlight<T> {
+  readonly stamp: string;
+  readonly result: Promise<T>;
+  readonly stop: AbortController;
+  readers: number;
+}
+
+const PROBE_CACHE_MAX_ENTRIES = 512;
+const PROBE_CACHE_MAX_BYTES = 16 * 1024 * 1024;
+const PROBE_CACHE_MAX_ENTRY_BYTES = 512 * 1024;
+const DECODED_STILL_CACHE_MAX_ENTRIES = 256;
+
 // Import, proxy chunks and render inspection often probe the same MP4. Keep
 // bounded JSON strings so every caller still gets independent mutable metadata.
-const probeCache = new Map<string, { stamp: string; json: string; measured?: number; decoded?: DecodedStill; grid?: TileGrid | null; repairYuvTags?: boolean }>();
-const pendingProbes = new Map<string, { stamp: string; result: Promise<ProbeResult>; stop: AbortController; readers: number }>();
+const probeCache = new Map<string, ProbeCacheEntry>();
+let probeCacheBytes = 0;
+const pendingProbes = new Map<string, InFlight<ProbeResult>>();
+const pendingHeaders = new Map<string, InFlight<string>>();
+const decodedStillCache = new Map<string, { readonly stamp: string; readonly decoded: DecodedStill }>();
+const pendingDecodedStills = new Map<string, InFlight<DecodedStill>>();
+
+function probeEntryBytes(json: string): number {
+  return json.length * 2;
+}
+
+function deleteProbeEntry(key: string): ProbeCacheEntry | undefined {
+  const existing = probeCache.get(key);
+  if (!existing) return undefined;
+  probeCache.delete(key);
+  probeCacheBytes -= probeEntryBytes(existing.json);
+  return existing;
+}
+
+function storeProbeHeaders(key: string, stamp: string, json: string): void {
+  const bytes = probeEntryBytes(json);
+  if (bytes > PROBE_CACHE_MAX_ENTRY_BYTES) return;
+  const previous = deleteProbeEntry(key);
+  // Keep side-fields attached to this stamp, and move the entry to the newest LRU position.
+  const entry: ProbeCacheEntry = previous?.stamp === stamp
+    ? (previous.json === json ? previous : { ...previous, json })
+    : { stamp, json };
+  while (probeCache.size >= PROBE_CACHE_MAX_ENTRIES || probeCacheBytes + bytes > PROBE_CACHE_MAX_BYTES) {
+    const oldest = probeCache.keys().next().value;
+    if (oldest === undefined) break;
+    deleteProbeEntry(oldest);
+  }
+  probeCache.set(key, entry);
+  probeCacheBytes += bytes;
+}
+
+/** Share one in-flight read per `(key, stamp)`, aborting only when the last reader leaves and waiting for it to exit. */
+async function shareInFlight<T>(
+  pending: Map<string, InFlight<T>>,
+  key: string,
+  stamp: string,
+  run: (stop: AbortController) => Promise<T>,
+  signal?: AbortSignal,
+): Promise<T> {
+  signal?.throwIfAborted();
+  let job = pending.get(key);
+  if (job?.stamp !== stamp || job.stop.signal.aborted) {
+    const stop = new AbortController();
+    const result = run(stop).finally(() => {
+      if (pending.get(key)?.stop === stop) pending.delete(key);
+    });
+    job = { stamp, result, stop, readers: 0 };
+    pending.set(key, job);
+  }
+  const active = job;
+  active.readers++;
+  const value = signal ? await new Promise<T>((resolve, reject) => {
+    const cancel = () => {
+      // The last reader waits for the process to exit before rejecting.
+      if (--active.readers === 0) active.stop.abort(signal.reason);
+      else reject(signal.reason);
+    };
+    if (signal.aborted) cancel();
+    else signal.addEventListener("abort", cancel, { once: true });
+    active.result.then(resolve, reject).finally(() => signal.removeEventListener("abort", cancel));
+  }) : await active.result;
+  signal?.throwIfAborted();
+  return value;
+}
 
 /**
  * Seconds a file runs, from reading every packet of its picture and sound once: for a file whose container leaves its
@@ -336,6 +424,7 @@ function probeFileStamp(info: BigIntStats | undefined): string | undefined {
 }
 
 function cachedHeaders(key: string, stamp: string | undefined): FfprobeOutput | undefined {
+  if (!stamp) return;
   const cached = probeCache.get(key);
   if (!cached || cached.stamp !== stamp) return;
   // Keep a file in use ahead of the oldest entry when the bounded cache fills.
@@ -363,31 +452,67 @@ function turnOf(sideData: FfprobeStream["side_data_list"]): number | undefined {
   return turned ? quarterTurns(turned.displaymatrix) : 0;
 }
 
-interface DecodedStill { empty: boolean; rotation?: number; turns: number | undefined }
+interface DecodedStill { readonly empty: boolean; readonly rotation?: number; readonly turns: number | undefined }
 
-/** EXIF orientation is attached to a decoded photo, absent from stream headers. Cache what it says with those headers. */
-async function decodedStill(file: string, bin: string, stamp: string | undefined, signal?: AbortSignal): Promise<DecodedStill> {
-  const entry = probeCache.get(probeCacheKey(bin, file));
-  if (stamp && entry?.stamp === stamp && entry.decoded) return entry.decoded;
+function cachedDecodedStill(key: string, stamp: string | undefined): DecodedStill | undefined {
+  if (!stamp) return undefined;
+  const cached = decodedStillCache.get(key);
+  if (cached?.stamp === stamp) {
+    decodedStillCache.delete(key);
+    decodedStillCache.set(key, cached);
+    return cached.decoded;
+  }
+  const entry = probeCache.get(key);
+  return entry?.stamp === stamp ? entry.decoded : undefined;
+}
+
+function storeDecodedStill(key: string, stamp: string, decoded: DecodedStill): void {
+  decodedStillCache.delete(key);
+  decodedStillCache.set(key, { stamp, decoded });
+  if (decodedStillCache.size > DECODED_STILL_CACHE_MAX_ENTRIES) {
+    decodedStillCache.delete(decodedStillCache.keys().next().value!);
+  }
+  const entry = probeCache.get(key);
+  if (entry?.stamp === stamp) entry.decoded = decoded;
+}
+
+async function readDecodedStill(file: string, bin: string, signal?: AbortSignal): Promise<DecodedStill> {
   const { stdout } = await runCapture(bin, ["-v", "error", "-of", "json", "-select_streams", "v:0",
     "-read_intervals", "%+#1", "-show_frames", "-show_entries", "frame=width:frame_side_data=side_data_type,rotation,displaymatrix",
     ...LOCAL_MEDIA_INPUT, file], { signal });
   const frame = JSON.parse(stdout.toString()).frames?.[0] as { width?: number; side_data_list?: FfprobeStream["side_data_list"] } | undefined;
-  const decoded = {
+  return {
     empty: !frame?.width,
     rotation: frame?.side_data_list?.find(d => d.rotation !== undefined)?.rotation,
     turns: turnOf(frame?.side_data_list),
   };
-  if (stamp && entry?.stamp === stamp) entry.decoded = decoded;
-  return decoded;
+}
+
+/** EXIF orientation is attached to a decoded photo, absent from stream headers. Keep it in its own bounded LRU too,
+ * so `stillNeeds` stays cached when headers were never read or have been evicted from `probeCache`. */
+async function decodedStill(file: string, bin: string, stamp: string | undefined, signal?: AbortSignal, known?: string): Promise<DecodedStill> {
+  if (!stamp) return readDecodedStill(file, bin, signal);
+  const key = probeCacheKey(bin, file);
+  const kept = cachedDecodedStill(key, stamp);
+  if (kept) return kept;
+  return shareInFlight(pendingDecodedStills, key, stamp, async (stop) => {
+    const decoded = await readDecodedStill(file, bin, stop.signal);
+    const existing = decodedStillCache.get(key);
+    const fresh = !existing || existing.stamp === stamp || existing.stamp === known;
+    if (!stop.signal.aborted && pendingDecodedStills.get(key)?.stop === stop && fresh) {
+      storeDecodedStill(key, stamp, decoded);
+    }
+    return decoded;
+  }, signal);
 }
 
 /** How many quarter turns clockwise a photo asks for besides its pixels (undefined for a mirrored one), for the native
  * still readers, which draw the stored pixels. Undefined for one that doesn't decode. */
 export async function stillNeeds(file: string, signal?: AbortSignal): Promise<Pick<DecodedStill, "turns"> | undefined> {
+  const bin = resolveFfprobe(), known = decodedStillCache.get(probeCacheKey(bin, file))?.stamp;
   const stamp = probeFileStamp(await stat(file, { bigint: true }));
   signal?.throwIfAborted();
-  const { empty, turns } = await decodedStill(file, resolveFfprobe(), stamp, signal);
+  const { empty, turns } = await decodedStill(file, bin, stamp, signal, known);
   return empty ? undefined : { turns };
 }
 
@@ -526,6 +651,8 @@ export async function probeMedia(
 ): Promise<ProbeResult> {
   const bin = resolveFfprobe(opts.ffprobePath);
   const key = probeCacheKey(bin, file);
+  const known = probeCache.get(key)?.stamp;
+  const knownStill = decodedStillCache.get(key)?.stamp;
   const info = await stat(file, { bigint: true }).catch(async (error: NodeJS.ErrnoException) => {
     // HDR inspection and preview validation can open the original before a render graph exists.
     const asset = opts.imported;
@@ -545,7 +672,7 @@ export async function probeMedia(
   let job = pendingProbes.get(key);
   if (job?.stamp !== stamp || job.stop.signal.aborted) {
     const stop = new AbortController();
-    const result = readProbe(file, bin, key, stamp, stop.signal, importedDuration(info!, opts.imported)).finally(() => {
+    const result = readProbe(file, bin, key, stamp, stop.signal, importedDuration(info!, opts.imported), known, knownStill).finally(() => {
       if (pendingProbes.get(key)?.stop === stop) pendingProbes.delete(key);
     });
     job = { stamp, result, stop, readers: 0 };
@@ -568,29 +695,36 @@ export async function probeMedia(
   return { ...structuredClone(result), path: file };
 }
 
-/** What ffprobe says of a file, kept while the file stays as it was. */
-async function readHeaders(file: string, bin: string, key: string, stamp: string | undefined, current: () => boolean, signal?: AbortSignal): Promise<FfprobeOutput> {
-  const kept = cachedHeaders(key, stamp);
-  if (kept) return kept;
+async function fetchHeaderSource(file: string, bin: string, signal?: AbortSignal): Promise<string> {
   const { stdout } = await runCapture(
     bin,
     ["-v", "error", "-print_format", "json", "-show_format", "-show_streams", "-show_data", ...LOCAL_MEDIA_INPUT, file],
     { signal },
   );
-  const source = stdout.toString("utf8");
-  const json = JSON.parse(source) as FfprobeOutput;
-  // A slow probe of a replaced file must not evict the replacement's headers.
-  if (stamp && stdout.length <= 128 * 1024 && current()) {
-    // A file that changed takes the newest place too: setting a key that is there keeps its old place.
-    probeCache.delete(key);
-    probeCache.set(key, { stamp, json: source });
-    if (probeCache.size > 32) probeCache.delete(probeCache.keys().next().value!);
-  }
-  return json;
+  return stdout.toString("utf8");
 }
 
-async function readProbe(file: string, bin: string, key: string, stamp?: string, signal?: AbortSignal, savedDuration?: number): Promise<ProbeResult> {
-  const json = await readHeaders(file, bin, key, stamp, () => pendingProbes.get(key)?.stop.signal === signal, signal);
+/** What ffprobe says of a file, kept while the file stays as it was. */
+async function readHeaders(file: string, bin: string, key: string, stamp: string | undefined, known: string | undefined, signal?: AbortSignal): Promise<FfprobeOutput> {
+  const kept = cachedHeaders(key, stamp);
+  if (kept) return kept;
+  if (!stamp) return JSON.parse(await fetchHeaderSource(file, bin, signal)) as FfprobeOutput;
+  const source = await shareInFlight(pendingHeaders, key, stamp, async (stop) => {
+    const raw = await fetchHeaderSource(file, bin, stop.signal);
+    JSON.parse(raw);
+    const existing = probeCache.get(key);
+    // A slow read of a replaced file must not evict the replacement's headers.
+    const fresh = !existing || existing.stamp === stamp || existing.stamp === known;
+    if (!stop.signal.aborted && pendingHeaders.get(key)?.stop === stop && fresh) {
+      storeProbeHeaders(key, stamp, raw);
+    }
+    return raw;
+  }, signal);
+  return JSON.parse(source) as FfprobeOutput;
+}
+
+async function readProbe(file: string, bin: string, key: string, stamp?: string, signal?: AbortSignal, savedDuration?: number, known?: string, knownStill?: string): Promise<ProbeResult> {
+  const json = await readHeaders(file, bin, key, stamp, known, signal);
   const streams = json.streams ?? [];
   // Ignore cover-art "video" streams in audio files.
   const videoStreams = streams.filter(s => s.codec_type === "video");
@@ -643,7 +777,7 @@ async function readProbe(file: string, bin: string, key: string, stamp?: string,
   const grouped = isStillImage && !!json.format?.nb_stream_groups;
   const grid = grouped ? await tileGrid(file, bin, stamp, signal) : undefined;
   const decoded = isStillImage && !grouped
-    ? await decodedStill(file, bin, stamp, signal).catch(() => { signal?.throwIfAborted(); return undefined; }) : undefined;
+    ? await decodedStill(file, bin, stamp, signal, knownStill).catch(() => { signal?.throwIfAborted(); return undefined; }) : undefined;
   // FFprobe takes a file named .jpg for a picture whatever it holds, and gives one it can't read no size. One that was
   // cut short can have its size and still not decode. In the video, either stops every export.
   if (isStillImage && (!(video.width && video.height) || decoded?.empty || (video.codec_name === "tiff" && await isUnreadableTiff(file)))) {
