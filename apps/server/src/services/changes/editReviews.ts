@@ -265,7 +265,15 @@ function applyFlag(ctx: Ctx, projectId: string, task: Task, body: FlagEditReques
 /** The run's attempts: a resumed run is a new task of the same run, and the doubts its earlier attempt raised are its own. */
 function ofRun(ctx: Ctx, task: Task) {
   const root = runRoot(task);
-  return (taskId: string) => taskId === task.id || (ctx.repos.tasks.get(taskId)?.resumeRootId ?? taskId) === root;
+  const seen = new Map<string, boolean>();
+  return (taskId: string) => {
+    if (taskId === task.id) return true;
+    const cached = seen.get(taskId);
+    if (cached !== undefined) return cached;
+    const matches = (ctx.repos.tasks.get(taskId)?.resumeRootId ?? taskId) === root;
+    seen.set(taskId, matches);
+    return matches;
+  };
 }
 
 /**
@@ -296,7 +304,7 @@ export type OpenFlag = NonNullable<RepeatAuditResult["openFlags"]>[number];
  * The doubts this run raised with edit_flag that still hold: each cue raised since the editor last kept its edit.
  * The closing check reports them so a run that went on to fix a flagged spot can take its doubt back.
  */
-export function openFlagsOf(ctx: Ctx, projectId: string, task: Task, changes: readonly Change[] = ctx.repos.changes.select("project_id = ?", [projectId])): OpenFlag[] {
+export function openFlagsOf(ctx: Ctx, projectId: string, task: Task, changes: readonly Change[] = ctx.repos.changes.shared("project_id = ?", [projectId])): OpenFlag[] {
   const sameRun = ofRun(ctx, task);
   const open: OpenFlag[] = [];
   const settled = new Map<string, string>();
