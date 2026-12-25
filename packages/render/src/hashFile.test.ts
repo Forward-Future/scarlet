@@ -1,6 +1,6 @@
 import { createHash, randomBytes } from "node:crypto";
 import { createReadStream, readdirSync } from "node:fs";
-import { mkdtemp, open, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, open, rm, symlink, unlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { performance } from "node:perf_hooks";
@@ -141,5 +141,81 @@ describe("hashing a file on a thread of its own", () => {
     const here = await hashFile(missing).catch(error => error);
     expect(here).toMatchObject({ code: "ENOENT", syscall: "open", path: missing });
     expect(await hashApart(missing).catch(error => error)).toMatchObject({ code: "ENOENT", syscall: "open", path: missing });
+  });
+
+  it("rejects symlinks when noFollow is set without falling back to the calling thread", async () => {
+    const { file: small, digest: smallDigest } = await made("nofollow-small", 16);
+    const large = await empty("nofollow-large", 64 * 1024 * 1024);
+    const largeDigest = await hashFile(large);
+    const smallLink = path.join(dir, "nofollow-small.link");
+    const largeLink = path.join(dir, "nofollow-large.link");
+    const swapLink = path.join(dir, "nofollow-swap.link");
+    await symlink(small, smallLink);
+    await symlink(large, largeLink);
+    await symlink(small, swapLink);
+
+    expect(await hashFile(smallLink)).toBe(smallDigest);
+    expect(await hashFile(largeLink)).toBe(largeDigest);
+    await expect(hashFile(smallLink, undefined, undefined, { noFollow: true })).rejects.toMatchObject({ code: "ELOOP", syscall: "open", path: smallLink });
+    await expect(hashFile(largeLink, undefined, undefined, { noFollow: true })).rejects.toMatchObject({ code: "ELOOP", syscall: "open", path: largeLink });
+
+    // Replace the symlink with a regular file after the worker's open fails; a fallback to hashHere would succeed.
+    drive.code = `{
+      const files = require("node:fs/promises"), fs = require("node:fs"), origOpen = files.open;
+      files.open = async (p, flags, ...rest) => {
+        try { return await origOpen(p, flags, ...rest); }
+        catch (err) {
+          if (err && err.code === "ELOOP") { fs.unlinkSync(p); fs.writeFileSync(p, "replaced"); }
+          throw err;
+        }
+      };
+    }`;
+    try {
+      await expect(hashApart(swapLink, undefined, undefined, { noFollow: true })).rejects.toMatchObject({ code: "ELOOP", syscall: "open", path: swapLink });
+    } finally {
+      drive.code = "";
+    }
+    await unlink(swapLink).catch(() => {});
+
+    // Also verify the fallback check used on platforms without O_NOFOLLOW.
+    drive.code = `{
+      const Module = require("node:module"), origLoad = Module._load;
+      Module._load = function (id, ...rest) {
+        const mod = origLoad.call(this, id, ...rest);
+        if (id === "node:fs") return { ...mod, constants: { ...mod.constants, O_NOFOLLOW: undefined } };
+        return mod;
+      };
+    }`;
+    try {
+      await expect(hashApart(smallLink, undefined, undefined, { noFollow: true })).rejects.toMatchObject({ code: "ELOOP", syscall: "open", path: smallLink });
+      expect(await hashApart(small, undefined, undefined, { noFollow: true })).toBe(smallDigest);
+    } finally {
+      drive.code = "";
+    }
+  });
+
+  it("reports the exact final byte count on completion and honors abort in the final callback", async () => {
+    const emptyFile = (await made("final-empty", 0)).file;
+    const emptyTold: number[] = [];
+    expect(await hashFile(emptyFile, bytes => emptyTold.push(bytes))).toBe(sha256(Buffer.alloc(0)));
+    expect(emptyTold).toEqual([0]);
+
+    const { file: small, digest: smallDigest } = await made("final-small", 12_345);
+    const smallTold: number[] = [];
+    expect(await hashFile(small, bytes => smallTold.push(bytes))).toBe(smallDigest);
+    expect(smallTold.at(-1)).toBe(12_345);
+
+    const largeSize = 64 * 1024 * 1024 + 123;
+    const large = await empty("final-large", largeSize);
+    const largeTold: number[] = [];
+    await hashFile(large, bytes => largeTold.push(bytes));
+    expect(largeTold.at(-1)).toBe(largeSize);
+
+    const emptyAbort = new AbortController();
+    await expect(hashFile(emptyFile, () => emptyAbort.abort("stop"), emptyAbort.signal)).rejects.toMatchObject({ name: "AbortError", code: "ABORT_ERR", cause: "stop" });
+
+    const apartAbort = new AbortController();
+    await expect(hashApart(small, bytes => { if (bytes === 12_345) apartAbort.abort("too-big"); }, apartAbort.signal))
+      .rejects.toMatchObject({ name: "AbortError", code: "ABORT_ERR", cause: "too-big" });
   });
 });

@@ -2,6 +2,7 @@ import { createHash, randomUUID, type Hash } from "node:crypto";
 import type { BigIntStats } from "node:fs";
 import { link, lstat, mkdir, open, rename, rm, truncate, writeFile } from "node:fs/promises";
 import { basename, join } from "node:path";
+import { hashFile } from "@scarlet/render";
 import { z } from "zod/v3";
 import { localUser } from "../auth.js";
 import { now } from "../db.js";
@@ -73,23 +74,12 @@ export async function hashFileSlice(filePath: string, start: number, length: num
   }
 }
 
-async function hashFullFile(filePath: string, signal?: AbortSignal): Promise<string> {
-  const hash = createHash("sha256");
-  const handle = await open(filePath, "r");
-  try {
-    const buf = Buffer.allocUnsafe(1024 * 1024);
-    let pos = 0;
-    for (;;) {
-      signal?.throwIfAborted();
-      const { bytesRead } = await handle.read(buf, 0, buf.byteLength, pos);
-      if (bytesRead === 0) break;
-      hash.update(buf.subarray(0, bytesRead));
-      pos += bytesRead;
-    }
-    return hash.digest("hex");
-  } finally {
-    await handle.close();
-  }
+/** Full-file SHA-256 of a staged upload when a resumed transfer has no running digest. */
+export async function hashFullFile(filePath: string, signal?: AbortSignal): Promise<string> {
+  return hashFile(filePath, undefined, signal).catch(error => {
+    signal?.throwIfAborted();
+    throw error;
+  });
 }
 
 /**
