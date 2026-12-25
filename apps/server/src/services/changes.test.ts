@@ -715,6 +715,31 @@ it("leaves no sub-frame piece of a clip that starts or ends off the frame grid b
   ]);
 });
 
+it("keeps a snapped dialogue cut on an off-grid join within 1 ms of a frame boundary", () => {
+  // At 30 fps, frame 300 is 10.0 s. A join at 9.9994 s sits 0.6 ms off-frame (inside FRAME_SLACK); re-running
+  // onFrame after snapping pulled the cut back onto 10.0 s and left a 0.6 ms sliver clip beside the join.
+  const { ctx } = workspace;
+  const user = localUser(ctx);
+  const task = createTask(ctx, { projectId: project.id, kind: "edit", agent: "codex", instruction: "Clean up dialogue", createdBy: { type: "human", name: "Editor" } });
+  ctx.repos.projects.putMedia(project.id, { id: "cam", name: "cam.mp4", path: "cam.mp4", kind: "video", duration: 100, hasAudio: true }, "ready");
+  const base = proposeChange(ctx, user, project.id, {
+    intent: "requested", taskId: task.id, description: "First cut", skipRender: true,
+    ops: [
+      { op: "addClip", trackId: "v1", clip: { id: "a", kind: "media", mediaId: "cam", timelineIn: 0, sourceIn: 0, sourceOut: 9.9994 } },
+      { op: "addClip", trackId: "v1", clip: { id: "b", kind: "media", mediaId: "cam", timelineIn: 9.9994, sourceIn: 50, sourceOut: 60 } },
+      { op: "addClip", trackId: "v1", clip: { id: "c", kind: "media", mediaId: "cam", timelineIn: 19.9994, sourceIn: 80, sourceOut: 100 } },
+    ],
+  }).change.toVersion;
+  const pass = submitDialogueCuts(ctx, user, project.id, {
+    fromVersion: base, taskId: task.id, description: "Pass",
+    cuts: [{ start: 10.03, end: 11, review: false, kind: "retake", reason: "Cut restart at head of clip b." }],
+  });
+  const applied = pass.changes.find(c => c.intent === "requested")!;
+  expect(applied.ops).toEqual([{ op: "rippleDelete", start: 9.9994, end: 11 }]);
+  const after = ctx.repos.versions.get(project.id, applied.toVersion)!.timeline;
+  expect(after.tracks[0]!.clips.map(c => +(c.sourceOut - c.sourceIn).toFixed(4))).toEqual([9.9994, 8.9994, 20]);
+});
+
 it("takes a whole piece out from join to join when its joins sit between two frames, given as they are or as they are printed", () => {
   const { ctx } = workspace;
   const user = localUser(ctx);

@@ -1488,4 +1488,40 @@ describe("unwritten spoken fillers beside word-addressed cuts", () => {
     expect(kept.end).toBeLessThan(2065.37);
     expect(kept.breath).toContain("breath keep");
   });
+
+  it("skips a zero-duration aligner-unplaced kept neighbor across a single quiet run without swallowing speech islands", () => {
+    // Modeled on "that um [it: 0s] ... says": the aligner collapsed soft "it" onto "um"'s end (2.20-2.20),
+    // leaving 1.2 s of pure silence before "says" (3.54-3.84). Removing "um" should reach into the silence before "says"
+    // rather than stopping at 2.20 and stranding "um"'s tail.
+    const from = 0.5, to = 4.5, step = 0.01;
+    const said = [
+      { start: 1.0, end: 1.3, text: "that" },
+      { start: 2.0, end: 2.2, text: "um" },
+      { start: 2.2, end: 2.2, text: "it" },
+      { start: 3.54, end: 3.84, text: "says" },
+    ];
+    const makeEdges = (island?: [number, number]) => {
+      const db = Array.from({ length: Math.round((to - from) / step) }, (_, i) => {
+        const t = from + i * step;
+        if ((t >= 1.0 && t < 1.3) || (t >= 2.0 && t < 2.22) || (t >= 3.50 && t < 3.84)) return -30;
+        if (island && t >= island[0] && t < island[1]) return -32;
+        return -72;
+      });
+      const rms = db.map(v => 10 ** (v / 20));
+      const voice = [
+        { start: 1.0, end: 1.3 }, { start: 2.0, end: 2.24 },
+        ...(island ? [{ start: island[0], end: island[1] }] : []),
+        { start: 3.48, end: 3.84 },
+      ];
+      return joinEvidence(said, { from, to, peaks: rms, rms, speechActivity: voice })!;
+    };
+    const clean = wordCutRange(said, 1, 1, () => makeEdges());
+    expect(clean.end).toBeGreaterThan(3.3);
+    expect(clean.end).toBeLessThan(3.48);
+    expect(clean.problems).toEqual([]);
+
+    // When a separate speech island sits inside the gap, keep the zero-duration neighbor so the island isn't swallowed.
+    const withIsland = wordCutRange(said, 1, 1, () => makeEdges([2.75, 2.95]));
+    expect(withIsland.end).toBeLessThan(2.75);
+  });
 });
