@@ -1,4 +1,5 @@
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { realpath } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -113,7 +114,7 @@ it("skips rewriting a cached row within 1 ms stamp rounding and leaves malformed
   const { ctx } = makeApp("hit-rounding");
   const file = join(sandbox, "rounded.mp4");
   writeFileSync(file, "rounding tolerance");
-  const realPath = realpathSync(file);
+  const realPath = await realpath(file);
   const info = statSync(realPath);
 
   // Initialize table via a normal lookup.
@@ -274,7 +275,7 @@ it("memoizes positive hasFolderMetaTable checks without caching absence or skipp
   mkdirSync(videoDir, { recursive: true });
   const clip = join(videoDir, "legacy.mp4");
   writeFileSync(clip, "legacy video bytes");
-  const clipReal = realpathSync(clip);
+  const clipReal = await realpath(clip);
   const clipInfo = statSync(clipReal);
   legacyRead.db.exec(`CREATE TABLE folder_video_meta (
     path TEXT PRIMARY KEY,
