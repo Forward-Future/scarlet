@@ -1,5 +1,5 @@
 import { seedSkillList } from "../services/skillSeed.js";
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { once } from "node:events";
 import { execFileSync } from "node:child_process";
 import { appendFile, chmod, mkdir, mkdtemp, open, realpath, readdir, readFile, rename, rm, stat, symlink, truncate, writeFile } from "node:fs/promises";
@@ -24,6 +24,7 @@ import { AppUpdates } from "./appUpdates.js";
 import { DeviceLinks, jsonRequest } from "./links.js";
 import { digest } from "./files.js";
 import { ProjectMoves } from "./moves.js";
+import { PACKED_HEADER } from "./transport.js";
 import * as fingerprints from "./fileFingerprints.js";
 import { fileUpload, FileSends } from "./sends.js";
 import { chassisKind, macBatteryIsBuiltIn, onBattery, runsOnBattery } from "./computerKind.js";
@@ -7447,4 +7448,90 @@ it("destroys sockets and refuses traffic for a peer removed mid-dial", async () 
 
   await studio.links.signOut();
   await laptop.links.signOut();
+});
+
+/** What a project's records are as they reach the other computer, and how each start of a move sent them there. */
+async function longRecords({ studio, laptop }: Awaited<ReturnType<typeof paired>>, name = "Interview ".repeat(20_000)) {
+  const { project } = await projectToMove(studio);
+  studio.ctx.repos.projects.update(project.id, { name });
+  const records = manifestForPeer((await snapshot(studio.ctx, project.id)).manifest);
+  const request = studio.links.request.bind(studio.links);
+  const begins: Array<{ packed: boolean; bytes: number }> = [];
+  let arrived = "";
+  /** Runs in place of the real request. `n` is which start of the move this is. */
+  let begin = (n: number, send: (init?: RequestInit) => Promise<Response>, _init: RequestInit) => { void n; return send(); };
+  let older = false;
+  vi.spyOn(studio.links, "request").mockImplementation(async (peer, path, init = {}, options) => {
+    if (path.endsWith("/status") && older) {
+      const res = await request(peer, path, init, options);
+      return res.ok ? res : Response.json({ error: { code: "not_found", message: "Transfer not found" } }, { status: res.status });
+    }
+    if (path.endsWith("/seal")) arrived = await readFile(join(laptop.root, "device-transfers", path.split("/")[2]!, "manifest.json"), "utf8");
+    if (!path.endsWith("/begin")) return request(peer, path, init, options);
+    begins.push({ packed: new Headers(init.headers).has(PACKED_HEADER), bytes: Buffer.byteLength(init.body as string | Buffer) });
+    return begin(begins.length, (changed = init) => request(peer, path, changed, options), init);
+  });
+  return { project, records, begins, arrived: () => arrived, older: () => { older = true; }, onBegin: (run: typeof begin) => { begin = run; } };
+}
+const nothingLeft = async ({ ctx, root }: { ctx: Ctx; root: string }) => {
+  expect(ctx.db.prepare("SELECT id FROM linked_incoming").all()).toEqual([]);
+  expect(await readdir(join(root, "device-transfers")).catch(() => [])).toEqual([]);
+  expect(ctx.repos.projects.summaries()).toEqual([]);
+};
+
+it.each([false, true])("moves a long edit history packed, with the same records arriving as in plain text (older Scarlet there: %s)", async older => {
+  const both = await paired(), { studio, laptop } = both;
+  const history = await longRecords(both);
+  if (older) history.older();
+  const move = studio.links.moves.start(history.project.id, laptop.links.id);
+  await vi.waitFor(() => expect(move.state, move.error).toBe("done"), { timeout: 60_000 });
+  const plain = Buffer.byteLength(history.records);
+  expect(history.begins).toEqual([{ packed: !older, bytes: older ? plain : expect.any(Number) }]);
+  if (!older) expect(history.begins[0]!.bytes).toBeLessThan(plain / 10);
+  // Byte for byte what an older Scarlet gets.
+  expect(history.arrived() === history.records).toBe(true);
+  const [recording] = laptop.ctx.repos.projects.listMedia(history.project.id);
+  expect((await readFile(join(laptop.ctx.paths.media(history.project.id), recording!.path))).equals(footage)).toBe(true);
+});
+
+it("leaves nothing of a damaged list behind, and sends it again as plain text", async () => {
+  const both = await paired(), { studio, laptop } = both;
+  // Several MB that hardly pack, so the refusal comes while the rest is still on its way.
+  const history = await longRecords(both, randomBytes(6_000_000).toString("base64"));
+  history.onBegin(async (n, send, init) => {
+    if (n > 1) return send();
+    const damaged = Buffer.from(init.body as Buffer);
+    damaged.fill(0, 0, 100);
+    const answer = await send({ ...init, body: damaged });
+    expect(answer.status).toBe(400);
+    await nothingLeft(laptop);
+    return answer;
+  });
+  const move = studio.links.moves.start(history.project.id, laptop.links.id);
+  await vi.waitFor(() => expect(move.state, move.error).toBe("done"), { timeout: 60_000 });
+  expect(history.begins.map(b => b.packed)).toEqual([true, false]);
+  expect(history.arrived() === history.records).toBe(true);
+});
+
+it("takes a move up again when the connection dropped partway through its packed records", async () => {
+  const both = await paired(), { studio, laptop } = both;
+  const history = await longRecords(both), { db } = studio.ctx;
+  const received = vi.spyOn(laptop.links.moves, "receive");
+  history.onBegin(async (n, send, init) => {
+    if (n > 1) return send();
+    const gone = new AbortController(), half = new Uint8Array(init.body as Buffer).slice(0, 100);
+    void send({ ...init, signal: gone.signal, body: new ReadableStream({ start: c => c.enqueue(half) }) }).catch(() => {});
+    await vi.waitFor(() => expect(received.mock.calls.some(call => call[1].endsWith("/begin"))).toBe(true), { timeout: 10_000 });
+    gone.abort();
+    await vi.waitFor(() => expect(received.mock.settledResults.at(-1)?.type).toBe("rejected"), { timeout: 10_000 });
+    await nothingLeft(laptop);
+    throw offline();
+  });
+  const move = studio.links.moves.start(history.project.id, laptop.links.id);
+  await vi.waitFor(() => expect(db.prepare("SELECT worker FROM linked_outgoing WHERE id=?").get(move.id)).toEqual({ worker: null }), { timeout: 20_000 });
+  expect(studio.ctx.repos.projects.header(history.project.id)).toBeTruthy();
+  await studio.links.moves.recover();
+  await vi.waitFor(() => expect(move.state, move.error).toBe("done"), { timeout: 60_000 });
+  expect(history.begins.map(b => b.packed)).toEqual([true, true]);
+  expect(history.arrived() === history.records).toBe(true);
 });
