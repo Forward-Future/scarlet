@@ -3,7 +3,7 @@ import { openingPictures } from "./openingPictures.js";
 import { readReview } from "./reviewProjection.js";
 import { buildPromptParts, type EarlierRequest, type LayoutCheckContext } from "@scarlet/mcp/prompt";
 import { HELPER_TOOLS, taskCapabilities, cutText, finishReview, harnessResumes, wellFormed, isAsideTask, isHandOff, isImageGenerate, isLearnFromVideo, isLayerCheck, isLearningCheck, isListenCheck, isProjectEditTask, isRejectRequest, isSkillEdit, isStyleGuideEdit, PROJECT_EDIT_TASK_KINDS, requestText, usesTaskWorkspace, workspaceCapabilities, type Skill, type Task, type TaskPrompt } from "@scarlet/shared";
-import type { Change, Project } from "@scarlet/timeline";
+import type { Change, MediaAsset, Project } from "@scarlet/timeline";
 import type { Ctx } from "../context.js";
 import { now as nowIso } from "../db.js";
 import { notFound } from "../errors.js";
@@ -23,11 +23,11 @@ import { wantsPromptSuggestion } from "./promptSuggestion.js";
 import { taskSkillContext } from "./skills.js";
 import { listTransitionPacks } from "./transitions.js";
 import { listLuts } from "./luts.js";
-import { listStyleGuides, resolvePromptStyleGuides, styleGuideAssetPaths, styleGuideEdits, styleGuidePreviewBackdropPath } from "./styleGuides.js";
+import { resolvePromptStyleGuides, styleGuideAssetPaths, styleGuideEdits, styleGuidePreviewBackdropPath } from "./styleGuides.js";
 import { pairQuestionsAndAnswers, requestAnswers, runAttempts, runRoot } from "./runAttempts.js";
 import { handOffTypes, requestOf, unavailableHandOffTypes } from "./taskModels.js";
 import { answerHandoffInstruction, answerInstruction, endedHandOffsInstruction, moreFoundInstruction, recoveryInstruction, savedChanges, sinceStoppedInstruction } from "./taskRecap.js";
-import { activeBranchTaskStates, resolveBranchProject } from "./branches.js";
+import { activeBranchTaskStates, resolveBranchHeader } from "./branches.js";
 import { rejectionContext } from "./rejection.js";
 import { resolveTimeline } from "./timeline.js";
 import { workspaceSummarySteps } from "./workspaceState.js";
@@ -79,6 +79,20 @@ export async function hostTaskPrompt(ctx: Ctx, task: Task, opts: PromptOptions =
   return prompt;
 }
 
+// Whether the host launches the CLI with its own to-do tool on, with its shell, file and web tools (every request:
+// the editor's decision of 2026-11-21 that no rule in Scarlet's code picks which run gets them, so what to use them
+// for is the model's call), and what it says when it refuses a tool.
+function launchOptions(task: Task, aside: boolean, plans: boolean, workspaceTools: boolean, extendedCacheTtl: boolean) {
+  return {
+    ...(plans && { plan: true }),
+    // A request may have helpers that watch, hear and read for it and change nothing (none until 2026-12-13).
+    ...(isProjectEditTask(task) && !aside && !task.context.evidenceOnly && { helperTools: [...HELPER_TOOLS] }),
+    ...(workspaceTools && { workspace: true }),
+    ...(extendedCacheTtl && { extendedCacheTtl: true }),
+    refusedTool: workspaceTools ? REFUSED_OUTSIDE : REFUSED_TOOL,
+  };
+}
+
 /**
  * What the agent is told. Every host fetches this, so there is one prompt.
  * After an answer, a host that still has the CLI session that asked continues
@@ -90,8 +104,99 @@ export async function hostTaskPrompt(ctx: Ctx, task: Task, opts: PromptOptions =
  */
 function* promptSteps(ctx: Ctx, task: Task, opts: PromptOptions = {},
   onOpening?: (load: () => ReturnType<typeof openingPictures>) => void): Generator<void, TaskPrompt> {
-  const project = resolveBranchProject(ctx, task.projectId, task.context.branch);
+  const header = resolveBranchHeader(ctx, task.projectId, task.context.branch);
   const c = task.context;
+  // A run that edits no video is told nothing of the video's timeline, the edit it's about or the editor's skills: a
+  // look at one frame, a read for a rule, a skill's revision. An edit's area checks each asked for a prompt, up to 20.
+  // A hand-off edits the video for the request that handed it the work, so it is told what a request is.
+  const handOff = isHandOff(task);
+  const aside = (isAsideTask(task) && !handOff) || task.kind === "skill_from_change";
+  const events = ctx.repos.taskEvents.list(task.id, "questionsAndAnswers");
+  const last = events.at(-1);
+  // It stopped to wait for work it handed off, and hears once that it has ended.
+  const ended = task.endedHandOffs;
+  // It is a repair, and goes on with what the other checks found while it worked.
+  const more = c.reviewRepair?.untold ? moreFoundInstruction(c.reviewRepair) : undefined;
+  const goesOn = [ended && endedHandOffsInstruction(ctx, ended), more].filter(Boolean).join("\n\n");
+  const answered = !goesOn && last?.type === "answer";
+  // A run interrupted before it finished carries on in the CLI session it was working in, when its host still has it.
+  const interrupted = !goesOn && !last && !!task.resumeRootId;
+  const rootId = runRoot(task);
+  // A reply already waiting on an older build may have inherited another request's session or its full text.
+  const inheritedChat = isEditReply(c) && ((task.sessionWorkspaceId && task.sessionWorkspaceId !== rootId)
+    || requestInstruction(task) !== task.instruction);
+  const resumeSession = !opts.fresh && !inheritedChat && (goesOn || answered || interrupted)
+    && task.session?.agent === task.agent && harnessResumes(task.agent) ? task.session.id : undefined;
+  let cachedResumeRoot: Task | null | undefined;
+  const readResumeRoot = () => {
+    if (!task.resumeRootId) return null;
+    if (cachedResumeRoot === undefined) cachedResumeRoot = ctx.repos.tasks.get(task.resumeRootId);
+    return cachedResumeRoot;
+  };
+  const inheritedWorkspaceId = task.sessionWorkspaceId ?? (task.resumeRootId && resumeSession
+    ? (() => {
+        const root = readResumeRoot();
+        return root?.session?.id === resumeSession ? root.sessionWorkspaceId : undefined;
+      })()
+    : undefined);
+  // The run is launched with its harness's to-do tool, and asked to lay out its steps, when the harness has one and the
+  // chat will show the plan. A dialogue pass shows the stages Scarlet measures and a request about one staged cut its
+  // own two, and a skill edit changes no video: none is given the tool or asked, so each runs exactly as it did.
+  const capabilities = taskCapabilities(task, (ctx.options.env ?? process.env).SCARLET_AGENT_CAPS);
+  // A pass too: its run is the longest, and its steps are the model's to keep (passes had none until 2026-12-13).
+  const plans = task.kind !== "skill_from_change" && !isAsideTask(task) && capabilities.plan;
+  const workspaceTools = usesTaskWorkspace(task) && !capabilities.mcpOnly;
+  // A resumed attempt is told where its run stands as it starts, not as it stood when it was put back in line: the
+  // editor may have decided some of what it saved while it waited behind other requests or a pause. One that carries on
+  // in its own session is told only what changed since (`sinceStoppedInstruction`): the session holds the rest, and
+  // never had the edits refused after its last save, the cuts a later part replaced or what the editor decided.
+  const recap = !!task.resumeRootId && !(resumeSession && (goesOn || answered));
+  const readBefore = () => recap
+    ? ctx.repos.tasks.select("project_id = ? AND json_extract(json, '$.retryTaskId') = ?", [task.projectId, task.id])[0]
+    : undefined;
+  const snapshotKey = inheritedWorkspaceId ?? rootId;
+  // Side checks with custom owner/version guards fall through to the full path so their errors stay intact.
+  const canFastResume = Boolean(resumeSession)
+    && !isLearningCheck(task) && task.kind !== "instruction_check" && task.kind !== "watch_review_check";
+  const frozenSnapshot = canFastResume ? loadPromptSnapshot(ctx, snapshotKey) : undefined;
+  if (resumeSession && canFastResume && frozenSnapshot !== undefined) {
+    if (isSkillEdit(task) && !ctx.db.prepare("SELECT 1 FROM skills WHERE id = ?").get(c.skillId ?? "")) {
+      throw notFound("the skill this request revises");
+    }
+    if (isStyleGuideEdit(task) && !ctx.db.prepare("SELECT 1 FROM style_guides WHERE id = ?").get(c.styleGuideId ?? "")) {
+      throw notFound("the style guide this request updates");
+    }
+    if (isLearnFromVideo(task) && !ctx.db.prepare("SELECT 1 FROM learn_sessions WHERE id = ?").get(c.learnSessionId ?? "")) {
+      throw notFound("the Learn study this request is about");
+    }
+    if (!aside && c.changeId && c.cutIndex !== undefined) {
+      const named = ctx.repos.changes.get(c.changeId);
+      if (named?.projectId === task.projectId) passToRevise(ctx, named, task.id, c.cutIndex);
+    }
+    if (!aside && header.head && !ctx.repos.versions.exists(header.id, header.head)) {
+      throw notFound(`version ${header.head}`);
+    }
+    if (c.reviewRepair?.reviewedTaskId) spokenToEditor(ctx, task);
+    if (inheritedWorkspaceId && task.sessionWorkspaceId !== inheritedWorkspaceId) {
+      setTaskSessionWorkspace(ctx, task.id, inheritedWorkspaceId);
+    }
+    const before = readBefore();
+    const since = before ? sinceStoppedInstruction(ctx, before, task.resumeRootId!, task.id) : "";
+    let answerProject: Pick<Project, "media"> = { media: [] };
+    if (answered) {
+      const ids = Array.isArray(last!.data?.mediaIds) ? last!.data.mediaIds.filter((id): id is string => typeof id === "string") : [];
+      if (ids.length) answerProject = { media: ctx.repos.projects.assets(header.id, new Set(ids)) };
+    }
+    return {
+      systemPrompt: wellFormed(frozenSnapshot),
+      instruction: wellFormed(goesOn ? goesOn : answered ? `${answerInstruction(answerProject, last!)}\nContinue the task with that answer.`
+        : `${task.resumesAfterProjectStop ? PAUSED : before?.connectionLost ? RECONNECTED : INTERRUPTED}${since ? `\n\n${since}` : ""}`),
+      resumeSession,
+      ...(inheritedWorkspaceId && { sessionWorkspaceId: inheritedWorkspaceId }),
+      ...launchOptions(task, aside, plans, workspaceTools, isProjectEditTask(task)),
+    };
+  }
+  const project = ctx.repos.projects.withMedia(header);
   const editSkill = isSkillEdit(task) ? ctx.repos.skills.get(c.skillId ?? "") : undefined;
   if (isSkillEdit(task) && !editSkill) throw notFound("the skill this request revises");
   const editGuideRecord = isStyleGuideEdit(task) ? ctx.repos.styleGuides.get(c.styleGuideId ?? "") : undefined;
@@ -130,12 +235,7 @@ function* promptSteps(ctx: Ctx, task: Task, opts: PromptOptions = {},
           }),
       }
     : undefined;
-  // A run that edits no video is told nothing of the video's timeline, the edit it's about or the editor's skills: a
-  // look at one frame, a read for a rule, a skill's revision. An edit's area checks each asked for a prompt, up to 20.
-  // A hand-off edits the video for the request that handed it the work, so it is told what a request is.
-  const handOff = isHandOff(task);
   const owner = handOff ? requestOf(ctx, task) : task;
-  const aside = (isAsideTask(task) && !handOff) || task.kind === "skill_from_change";
   const notes = c.noteIds?.length ? ctx.repos.notes.select("project_id = ? AND id IN (SELECT value FROM json_each(?))", [task.projectId, JSON.stringify(c.noteIds)]) : undefined;
   // A request about one staged cut names the pass as it stood when the editor sent it. A revision ahead of it in the
   // queue, or a later part of the pass, has replaced that pass since, so the agent is told about the pass that waits now
@@ -154,30 +254,11 @@ function* promptSteps(ctx: Ctx, task: Task, opts: PromptOptions = {},
       change = { change: record };
     }
   }
-  const events = ctx.repos.taskEvents.list(task.id, "questionsAndAnswers");
-  const last = events.at(-1);
-  // It stopped to wait for work it handed off, and hears once that it has ended.
-  const ended = task.endedHandOffs;
-  // It is a repair, and goes on with what the other checks found while it worked.
-  const more = c.reviewRepair?.untold ? moreFoundInstruction(c.reviewRepair) : undefined;
-  const goesOn = [ended && endedHandOffsInstruction(ctx, ended), more].filter(Boolean).join("\n\n");
-  const answered = !goesOn && last?.type === "answer";
-  // A run interrupted before it finished carries on in the CLI session it was working in, when its host still has it.
-  const interrupted = !goesOn && !last && !!task.resumeRootId;
-  const rootId = runRoot(task);
-  // A reply already waiting on an older build may have inherited another request's session or its full text.
-  const inheritedChat = isEditReply(c) && ((task.sessionWorkspaceId && task.sessionWorkspaceId !== rootId)
-    || requestInstruction(task) !== task.instruction);
-  const resumeSession = !opts.fresh && !inheritedChat && (goesOn || answered || interrupted)
-    && task.session?.agent === task.agent && harnessResumes(task.agent) ? task.session.id : undefined;
-  // A resumed attempt is told where its run stands as it starts, not as it stood when it was put back in line: the
-  // editor may have decided some of what it saved while it waited behind other requests or a pause. One that carries on
-  // in its own session is told only what changed since (`sinceStoppedInstruction`): the session holds the rest, and
-  // never had the edits refused after its last save, the cuts a later part replaced or what the editor decided.
-  const recap = !!task.resumeRootId && !(resumeSession && (goesOn || answered));
-  const before = recap ? ctx.repos.tasks.select("project_id = ? AND json_extract(json, '$.retryTaskId') = ?", [task.projectId, task.id])[0] : undefined;
+  const before = readBefore();
   // Its system prompt carries the request as first asked, as the session's first prompt did, not a recap of it.
-  const carriesOn = resumeSession && !answered ? ctx.repos.tasks.get(task.resumeRootId ?? task.id) : undefined;
+  const carriesOn = resumeSession && !answered
+    ? (task.resumeRootId ? readResumeRoot() : ctx.repos.tasks.get(task.id))
+    : undefined;
   const ownInstruction = requestInstruction(carriesOn?.projectId === task.projectId ? carriesOn : task);
   const rawInstruction = ownInstruction.trim()
     || (isStyleGuideEdit(task) && c.attachments?.length
@@ -188,27 +269,34 @@ function* promptSteps(ctx: Ctx, task: Task, opts: PromptOptions = {},
     : answered && !resumeSession
     ? answerHandoffInstruction(ctx, task, before)
     : before && !resumeSession ? recoveryInstruction(ctx, before, task.resumeRootId, task.id) : rawInstruction;
-  // A fresh session is told the conversation it is in as it stands now: a reply about one edit just that row's, any other
-  // request its thread's. A resume already has its own request and answers.
-  const asked = resumeSession || !isProjectEditTask(task) || !c.threadId ? request
-    : isEditReply(c) ? followUpInstruction(ctx, task.projectId, c.threadId, request, rootId, task)
-    : threadAsItStands(ctx, task, request);
   const timeline = !aside && project.head ? resolveTimeline(ctx, project, "head") : null;
   const rejection = isRejectRequest(task) && record?.projectId === project.id && c.editIndex !== undefined && timeline
     ? "\n\n" + rejectionContext(ctx, project, timeline, record, c.editIndex) : "";
+  // A new collection starts with an empty task folder. Interrupted attempts still resume their own artifacts.
+  const warmCandidate = !c.evidenceOnly && !opts.fresh && !resumeSession && !task.resumeRootId && !last && !goesOn
+    ? findWarmCandidate(ctx, task)
+    : undefined;
   // A request about one staged cut is told that cut as the pass that waits now has it, after the editor's words as
   // they said them. One saved before Scarlet did this has the reference in its words already, and keeps it.
-  const instruction = asked + rejection + (FROZEN_CUT_REFERENCE.test(asked) || !record || record.projectId !== task.projectId ? ""
-    : aboutStagedCut(record, now?.index ?? c.cutIndex, c));
-  // The run is launched with its harness's to-do tool, and asked to lay out its steps, when the harness has one and the
-  // chat will show the plan. A dialogue pass shows the stages Scarlet measures and a request about one staged cut its
-  // own two, and a skill edit changes no video: none is given the tool or asked, so each runs exactly as it did.
-  const capabilities = taskCapabilities(task, (ctx.options.env ?? process.env).SCARLET_AGENT_CAPS);
-  // A pass too: its run is the longest, and its steps are the model's to keep (passes had none until 2026-12-13).
-  const plans = task.kind !== "skill_from_change" && !isAsideTask(task) && capabilities.plan;
-  const workspaceTools = usesTaskWorkspace(task) && !capabilities.mcpOnly;
-  const told = { ...task, instruction };
+  const formatInstruction = (text: string) =>
+    text + rejection + (FROZEN_CUT_REFERENCE.test(text) || !record || record.projectId !== task.projectId ? ""
+      : aboutStagedCut(record, now?.index ?? c.cutIndex, c));
+  // A fresh session is told the conversation it is in as it stands now: a reply about one edit just that row's, any other
+  // request its thread's. A resume already has its own request and answers.
+  const fullAsked = () => resumeSession || !isProjectEditTask(task) || !c.threadId ? request
+    : isEditReply(c) ? followUpInstruction(ctx, task.projectId, c.threadId, request, rootId, task, undefined, project.media)
+    : threadAsItStands(ctx, task, request, undefined, project.media);
+  // Defer full thread/chat history only when a warm candidate with a snapshot actually exists, so warm misses never run
+  // buildPromptParts twice and warm hits compute only the delta context.
+  const deltaAsked = warmCandidate
+    ? (threadOf(task) === threadOf(warmCandidate.prevTask)
+        ? withoutThread(task, rawInstruction) ?? wordsOf(task)
+        : threadAsItStands(ctx, task, rawInstruction, warmCandidate.sessionId, project.media))
+    : undefined;
+  let instruction = formatInstruction(warmCandidate ? deltaAsked! : fullAsked());
+  const baseTask = now ? { ...task, context: { ...c, changeId: now.change.id, cutIndex: now.index } } : task;
   const { skills, styleSkills, lookGuides } = aside ? { skills: [], styleSkills: [], lookGuides: [] } : taskSkillContext(ctx, task);
+  const graphics = !c.evidenceOnly ? graphicsContext(ctx, project, task, styleSkills) : undefined;
   let workspace;
   if (!aside && !c.evidenceOnly && (isProjectEditTask(task) || handOff)) {
     try {
@@ -219,10 +307,10 @@ function* promptSteps(ctx: Ctx, task: Task, opts: PromptOptions = {},
   const unavailableTaskModels = handOff || c.evidenceOnly ? undefined : unavailableHandOffTypes(ctx, task);
   const promptInput = {
     project: { project, timeline },
-    task: now ? { ...told, context: { ...c, changeId: now.change.id, cutIndex: now.index } } : told,
+    task: { ...baseTask, instruction },
     notes,
     // A request that names no notes is told how many are open, so it needn't list them to find out.
-    openNotes: aside || notes ? undefined : ctx.repos.notes.select("project_id = ? AND state IN ('open', 'in_progress') AND json_extract(json, '$.mediaId') IS NULL", [task.projectId]).length,
+    openNotes: aside || notes ? undefined : ctx.repos.notes.count("project_id = ? AND state IN ('open', 'in_progress') AND json_extract(json, '$.mediaId') IS NULL", [task.projectId]),
     // The editor's notes on raw files hold for every request until they take them off: each one is given them all.
     fileNotes: aside ? undefined : ctx.repos.notes.select("project_id = ? AND state = 'open' AND json_extract(json, '$.mediaId') IS NOT NULL", [task.projectId]),
     change,
@@ -231,7 +319,7 @@ function* promptSteps(ctx: Ctx, task: Task, opts: PromptOptions = {},
     qa: resumeSession ? undefined : handOff
       ? [...(owner.context.reviewRepair?.answers ?? []), ...requestAnswers(ctx, owner)]
       : pairQuestionsAndAnswers(events),
-    earlier: earlierRequests(ctx, task),
+    earlier: warmCandidate ? earlierRequests(ctx, task, warmCandidate.prevTask) : earlierRequests(ctx, task, undefined, readResumeRoot),
     otherVersions: aside || !isProjectEditTask(task) ? undefined : otherVersionsSummary(ctx, project),
     workspace,
     skills,
@@ -257,7 +345,7 @@ function* promptSteps(ctx: Ctx, task: Task, opts: PromptOptions = {},
     timeLimitMinutes: opts.timeLimitMinutes,
     capabilities: { ...(workspaceTools ? workspaceCapabilities(capabilities) : capabilities), plan: plans,
       ...(opts.shell === false && { shell: false }) },
-    ...(!c.evidenceOnly && graphicsContext(ctx, project, task, styleSkills)),
+    ...graphics?.context,
     ...(!aside && !c.evidenceOnly && (() => {
       const packs = listTransitionPacks(ctx);
       return packs.length ? { transitionPacks: packs.map(p => ({ id: p.id, name: p.name, mode: p.mode, duration: p.duration })) } : {};
@@ -268,48 +356,37 @@ function* promptSteps(ctx: Ctx, task: Task, opts: PromptOptions = {},
     })()),
     // The kinds of work the editor gave other models, for a request to hand off; what a hand-off is doing, for one.
     ...(handOff && c.handOff ? { handOff: { name: c.handOff.name, description: c.handOff.description,
-      request: owner.context.reviewRepair?.asked ?? owner.context.asked ?? requestText(owner), ...unknownGraphics(ctx, task, styleSkills) } }
+      request: owner.context.reviewRepair?.asked ?? owner.context.asked ?? requestText(owner), ...unknownGraphics(ctx, task, styleSkills, graphics?.libraryStyleGuides) } }
       : { taskModels: offeredTaskModels, ...(unavailableTaskModels?.length && { unavailableTaskModels }) }),
     hasListener: !aside && Boolean(listenerFor(ctx, task)),
     hasWatcher: !aside && Boolean(watcherFor(ctx, task)),
     hasImageGenerator: !aside && Boolean(imageGeneratorFor(ctx, task)),
   };
-  const { systemPrompt: builtSystemPrompt, contextMessage, includesInstruction } = buildPromptParts(promptInput);
-  const cleanSystemPrompt = wellFormed(builtSystemPrompt);
-  const inheritedWorkspaceId = task.sessionWorkspaceId ?? (task.resumeRootId && resumeSession
-    ? (() => {
-        const root = ctx.repos.tasks.get(task.resumeRootId);
-        return root?.session?.id === resumeSession ? root.sessionWorkspaceId : undefined;
-      })()
-    : undefined);
-  // A new collection starts with an empty task folder. Interrupted attempts still resume their own artifacts.
-  const warm = !c.evidenceOnly && !opts.fresh && !resumeSession && !task.resumeRootId && !last && !goesOn
-    ? findWarmSession(ctx, task, cleanSystemPrompt)
-    : undefined;
+  let parts = buildPromptParts(promptInput);
+  const cleanSystemPrompt = wellFormed(parts.systemPrompt);
+  const warm = warmCandidate && warmCandidate.systemPrompt === cleanSystemPrompt ? warmCandidate : undefined;
+  if (warmCandidate && !warm) {
+    instruction = formatInstruction(fullAsked());
+    parts = buildPromptParts({
+      ...promptInput,
+      task: { ...baseTask, instruction },
+      earlier: earlierRequests(ctx, task, undefined, readResumeRoot),
+    });
+  }
+  const { contextMessage, includesInstruction } = parts;
   const extendedCacheTtl = isProjectEditTask(task) && (
     Boolean(resumeSession || warm)
     || Boolean(offeredTaskModels?.length)
     || c.dialogueOperation === "first-cut"
     || Boolean(workspace && (workspace.mediaProcessing.ingesting > 0 || workspace.mediaProcessing.transcribing > 0))
   );
-  // Whether the host launches the CLI with its own to-do tool on, with its shell, file and web tools (every request:
-  // the editor's decision of 2026-11-21 that no rule in Scarlet's code picks which run gets them, so what to use them
-  // for is the model's call), and what it says when it refuses a tool.
-  const launch = {
-    ...(plans && { plan: true }),
-    // A request may have helpers that watch, hear and read for it and change nothing (none until 2026-12-13).
-    ...(isProjectEditTask(task) && !aside && !c.evidenceOnly && { helperTools: [...HELPER_TOOLS] }),
-    ...(workspaceTools && { workspace: true }),
-    ...(extendedCacheTtl && { extendedCacheTtl: true }),
-    refusedTool: workspaceTools ? REFUSED_OUTSIDE : REFUSED_TOOL,
-  };
+  const launch = launchOptions(task, aside, plans, workspaceTools, extendedCacheTtl);
   if (resumeSession) {
     // Freeze the static system prompt across resumes so edited skills/styles/settings mid-session never bust the cache.
     if (inheritedWorkspaceId && task.sessionWorkspaceId !== inheritedWorkspaceId) {
       setTaskSessionWorkspace(ctx, task.id, inheritedWorkspaceId);
     }
-    const snapshotKey = inheritedWorkspaceId ?? rootId;
-    const frozenSystemPrompt = loadPromptSnapshot(ctx, snapshotKey) ?? cleanSystemPrompt;
+    const frozenSystemPrompt = (canFastResume ? frozenSnapshot : loadPromptSnapshot(ctx, snapshotKey)) ?? cleanSystemPrompt;
     const since = before ? sinceStoppedInstruction(ctx, before, task.resumeRootId!, task.id) : "";
     return {
       systemPrompt: wellFormed(frozenSystemPrompt),
@@ -323,19 +400,8 @@ function* promptSteps(ctx: Ctx, task: Task, opts: PromptOptions = {},
   if (warm) {
     // Carry the warm workspace owner onto this task so any Q&A pause, interrupt, or next follow-up stays in that folder.
     setTaskSessionWorkspace(ctx, task.id, warm.workspaceId);
-    // The session is in this request's conversation already, so all it needs is what this one asks.
-    const deltaAsked = threadOf(task) === threadOf(warm.prevTask)
-      ? withoutThread(task, rawInstruction) ?? wordsOf(task)
-      : threadAsItStands(ctx, task, rawInstruction, warm.sessionId);
-    const deltaInstruction = deltaAsked + rejection + (FROZEN_CUT_REFERENCE.test(deltaAsked) || !record || record.projectId !== task.projectId
-      ? "" : aboutStagedCut(record, now?.index ?? c.cutIndex, c));
-    const deltaParts = buildPromptParts({
-      ...promptInput,
-      task: { ...promptInput.task, instruction: deltaInstruction },
-      earlier: earlierRequests(ctx, task, warm.prevTask),
-    });
     // The warm session already knows its task artifact directory from turn 1.
-    const deltaBody = deltaParts.contextMessage.replace(/^Your task artifact directory is:[^\n]*(?:\n\n)?/, "").trim();
+    const deltaBody = contextMessage.replace(/^Your task artifact directory is:[^\n]*(?:\n\n)?/, "").trim();
     const followUp = [
       "The editor sent a new request on this project. Current project, workspace, and task details are below; check timeline and change states if needed before editing.",
       deltaBody,
@@ -366,12 +432,11 @@ function* promptSteps(ctx: Ctx, task: Task, opts: PromptOptions = {},
 
 /**
  * Look for a warm finished CLI session from the immediately preceding project-edit request on the same project,
- * branch, host, model, and options whose frozen static system prompt matches byte-for-byte.
+ * branch, host, model, and options that has a frozen static system prompt snapshot ready to compare.
  */
-function findWarmSession(
+function findWarmCandidate(
   ctx: Ctx,
   task: Task,
-  systemPrompt: string,
 ): { sessionId: string; workspaceId: string; systemPrompt: string; prevTask: Task } | undefined {
   // Project sessions may already contain the original workflow or activity from other rows.
   if (!isProjectEditTask(task) || task.context.reviewRepair || isEditReply(task.context) || !harnessResumes(task.agent) || !task.hostId) return undefined;
@@ -412,7 +477,7 @@ function findWarmSession(
   ).get(task.projectId, task.id, prev.id, workspaceId, workspaceId, workspaceId, prev.session.id, workspaceId, prevActivity, prev.id);
   if (busy) return undefined;
   const snapshot = loadPromptSnapshot(ctx, workspaceId);
-  if (!snapshot || snapshot !== systemPrompt) return undefined;
+  if (!snapshot) return undefined;
   return { sessionId: prev.session.id, workspaceId, systemPrompt: snapshot, prevTask: prev };
 }
 
@@ -439,10 +504,16 @@ export function savePromptSnapshot(ctx: Ctx, taskId: string, systemPrompt: strin
  * Graphics a hand-off's brief names by id that none of its styles has. A brief once named `gfx_mb_split`, a layout its
  * style didn't have and ruled out, and half the graphics were made in it (2026-12-05).
  */
-function unknownGraphics(ctx: Ctx, task: Task, activeSkills: readonly Skill[]): { unknownGraphics?: string[] } {
+function unknownGraphics(
+  ctx: Ctx,
+  task: Task,
+  activeSkills: readonly Skill[],
+  libraryStyleGuides?: ReturnType<typeof resolvePromptStyleGuides>,
+): { unknownGraphics?: string[] } {
   const named = [...new Set(task.instruction.match(/\bgfx_[A-Za-z0-9_-]+/g) ?? [])];
   if (!named.length) return {};
-  const known = new Set(resolvePromptStyleGuides(ctx, task, activeSkills).flatMap(g => [...g.graphics, ...(g.shots ?? []).flatMap(shot => shot.designs ?? [])].map(gr => gr.id)));
+  const guides = libraryStyleGuides ?? resolvePromptStyleGuides(ctx, task, activeSkills);
+  const known = new Set(guides.flatMap(g => [...g.graphics, ...(g.shots ?? []).flatMap(shot => shot.designs ?? [])].map(gr => gr.id)));
   const unknown = named.filter(id => !known.has(id));
   return unknown.length ? { unknownGraphics: unknown } : {};
 }
@@ -451,15 +522,23 @@ function unknownGraphics(ctx: Ctx, task: Task, activeSkills: readonly Skill[]): 
  * What the editor gave a request for its graphics: the files attached to it and the project's style guide. A request that edits no video is given none.
  */
 function graphicsContext(ctx: Ctx, project: Project, task: Task, activeSkills: readonly Skill[]) {
-  if (task.kind === "skill_from_change" || (isAsideTask(task) && !isHandOff(task))) return {};
+  if (task.kind === "skill_from_change" || (isAsideTask(task) && !isHandOff(task))) {
+    return { context: {}, libraryStyleGuides: undefined };
+  }
   const attachments = (task.context.attachments ?? []).map(a => ({ ...a, mime: a.mime ?? mimeFor(a.name), path: join(ctx.paths.attachments(project.id), a.id, a.name) }));
   const guide = project.styleGuide;
   const guidePath = styleGuidePath(ctx, project.id, guide);
-  const libraryStyleGuides = resolvePromptStyleGuides(ctx, task, activeSkills), fallback = listStyleGuides(ctx).find(g => g.isDefault);
+  const libraryStyleGuides = resolvePromptStyleGuides(ctx, task, activeSkills);
+  const fallback = libraryStyleGuides.length && !libraryStyleGuides.some(g => g.reason === "default")
+    ? ctx.db.prepare("SELECT id, name FROM style_guides WHERE is_default = 1 ORDER BY name COLLATE NOCASE ASC LIMIT 1").get() as { id: string; name: string } | undefined
+    : undefined;
   return {
-    ...(attachments.length && { attachments }),
-    ...(guide && { styleGuide: { name: guide.name, text: guide.text, ...(guidePath && { path: guidePath, mime: mimeFor(guidePath) }) } }),
-    ...(libraryStyleGuides.length && { libraryStyleGuides, ...(fallback && !libraryStyleGuides.some(g => g.id === fallback.id) && { defaultStyleGuide: { name: fallback.name } }) }),
+    libraryStyleGuides,
+    context: {
+      ...(attachments.length && { attachments }),
+      ...(guide && { styleGuide: { name: guide.name, text: guide.text, ...(guidePath && { path: guidePath, mime: mimeFor(guidePath) }) } }),
+      ...(libraryStyleGuides.length && { libraryStyleGuides, ...(fallback && !libraryStyleGuides.some(g => g.id === fallback.id) && { defaultStyleGuide: { name: fallback.name } }) }),
+    },
   };
 }
 
@@ -485,9 +564,12 @@ const CHAT = { requests: 6, chars: 12000, asked: 6000, told: 3, message: 800, ed
 
 const clipped = (text: string, max: number) => (text.trim().length > max ? `${cutText(text.trim(), max).trimEnd()}…` : text.trim());
 
+type ConversationEvents = Record<string, ReturnType<Ctx["repos"]["taskEvents"]["list"]>>;
+
 /** The latest things Scarlet showed the editor while it worked on a request, over all its attempts, each said once. */
-function toldEditor(ctx: Ctx, attempts: Task[]): string[] {
-  const said = attempts.flatMap(t => ctx.repos.taskEvents.list(t.id, "conversation")).filter(e => e.type === "log").map(e => clipped(e.text, CHAT.message));
+function toldEditor(ctx: Ctx, attempts: Task[], byTask?: ConversationEvents): string[] {
+  const said = attempts.flatMap(t => (byTask && Object.hasOwn(byTask, t.id) ? byTask[t.id]! : ctx.repos.taskEvents.list(t.id, "conversation")))
+    .filter(e => e.type === "log").map(e => clipped(e.text, CHAT.message));
   return said.filter((text, i) => text && text !== said[i - 1]).slice(-CHAT.told);
 }
 
@@ -546,13 +628,13 @@ function heldBy(ctx: Ctx, kept: Task): (first: Task, last: Task) => boolean {
  * A run that edits no video is told none of it. `kept`: the request whose session goes on with this one, which is told
  * only what that session doesn't hold. A follow-up to it is sent its new words alone, so its thread's are told here.
  */
-export function earlierRequests(ctx: Ctx, task: Task, kept?: Task): EarlierRequest[] {
+export function earlierRequests(ctx: Ctx, task: Task, kept?: Task, readResumeRoot?: () => Task | null): EarlierRequest[] {
   if (!isProjectEditTask(task) || isEditReply(task.context)) return [];
   const root = runRoot(task);
   const thread = kept && threadOf(kept) === threadOf(task) && toldThread(ctx, task) ? undefined : threadOf(task);
   const held = kept && heldBy(ctx, kept);
   // A resumed attempt is told the chat as it stood when its request was first sent.
-  const since = (task.resumeRootId && ctx.repos.tasks.get(task.resumeRootId)?.createdAt) || task.createdAt;
+  const since = (task.resumeRootId && (readResumeRoot ? readResumeRoot() : ctx.repos.tasks.get(task.resumeRootId))?.createdAt) || task.createdAt;
   const branch = task.context.branch ?? "main";
   const before = ctx.repos.tasks.select("project_id = ? AND created_at < ? AND kind IN (SELECT value FROM json_each(?))",
     [task.projectId, since, JSON.stringify(PROJECT_EDIT_TASK_KINDS)], "created_at DESC, rowid DESC LIMIT 60");
@@ -569,13 +651,14 @@ export function earlierRequests(ctx: Ctx, task: Task, kept?: Task): EarlierReque
     // All the session that ran its last try lacks is how an earlier one had closed.
     const ran = !!kept && last.session?.id === kept.session?.id;
     const replied = ran ? "" : clipped(last.summary?.trim() || last.reply?.trim() || "", CHAT.message);
+    const eventsByTask = ran ? undefined : ctx.repos.taskEvents.conversations(attempts.map(t => t.id));
     const told = upToClosings(attempts, kept?.session?.id).flatMap(part => {
       // A pass's own words are its reply.
       const end = part.at(-1)!, closed = end === last ? "" : clipped(end.reply?.trim() || end.summary?.trim() || "", CHAT.message);
-      return [...(ran ? [] : toldEditor(ctx, part)), ...(closed && closed !== replied ? [closed] : [])];
+      return [...(ran ? [] : toldEditor(ctx, part, eventsByTask)), ...(closed && closed !== replied ? [closed] : [])];
     });
     if (ran && !told.length) continue;
-    const answers = (ran ? [] : attempts).flatMap(t => pairQuestionsAndAnswers(ctx.repos.taskEvents.list(t.id, "questionsAndAnswers"))).slice(-2)
+    const answers = (ran ? [] : attempts).flatMap(t => pairQuestionsAndAnswers(eventsByTask![t.id] ?? [])).slice(-2)
       .map(p => ({ question: clipped(p.question, CHAT.message), answer: clipped(p.answer, CHAT.message) }));
     // A proposal a later part or a revision took over is closed by Scarlet: what replaced it is listed instead.
     const saved = ran ? [] : savedChanges(ctx, attempts).filter(c => !(c.state === "rejected" && c.replacedBy));
@@ -628,10 +711,10 @@ function withoutThread(task: Task, request: string): string | undefined {
  * request still works, that lacks what Scarlet went on to ask, hear, save and say before the follow-up's turn came. The
  * request a thread began with is saved alone, and tried again later it comes after those sent since.
  */
-function threadAsItStands(ctx: Ctx, task: Task, request: string, keptSession?: string): string {
+function threadAsItStands(ctx: Ctx, task: Task, request: string, keptSession?: string, media?: readonly MediaAsset[]): string {
   const asks = withoutThread(task, request);
   return asks === undefined || !toldThread(ctx, task) ? request
-    : followUpInstruction(ctx, task.projectId, threadOf(task), asks, runRoot(task), undefined, keptSession);
+    : followUpInstruction(ctx, task.projectId, threadOf(task), asks, runRoot(task), undefined, keptSession, media);
 }
 
 /** Requests with their tries, oldest first. A quit, a pause or a Retry starts a new try, and new words a new request. */
@@ -651,7 +734,7 @@ function byRequest(tasks: Task[]): Task[][] {
  * person reads as what it asked: its name in the chat, "Undo", doesn't say which edit was put back.
  * `keptSession`: the session being told. A request it ran is only named, but for how an earlier try of it had closed.
  */
-export function followUpInstruction(ctx: Ctx, projectId: string, threadId: string, text: string, before?: string, target?: Task, keptSession?: string): string {
+export function followUpInstruction(ctx: Ctx, projectId: string, threadId: string, text: string, before?: string, target?: Task, keptSession?: string, media?: readonly MediaAsset[]): string {
   // The editor's requests only: a hand-off shares its request's thread, and what it did is in that request's reply.
   const thread = ctx.repos.tasks.select("project_id = ? AND coalesce(json_extract(json, '$.context.threadId'), id) = ? AND kind IN (SELECT value FROM json_each(?))",
     [projectId, threadId, JSON.stringify(PROJECT_EDIT_TASK_KINDS)], "created_at ASC, rowid ASC");
@@ -671,22 +754,44 @@ export function followUpInstruction(ctx: Ctx, projectId: string, threadId: strin
   const lines = [FOLLOW_UP];
   // Their tries as they were made: a request carried on after later ones is the latest Scarlet worked on.
   const tasks = thread.filter(t => requests.some(tries => tries.includes(t)));
+  // What Scarlet showed the editor while it worked on the latest of them: its closing words can point back at it
+  // ("I shared the links above"), and the editor's next words can too.
+  const recent = new Set(tasks.filter(t => requests.some(tries => tries.at(-1) === t)).slice(-CHAT.told));
+  const partsByRequest = requests.map(tries => upToClosings(tries, keptSession));
+  const recentIds = [...new Set(requests.flatMap((tries, i) => {
+    const t = tries.at(-1)!, ran = !!keptSession && t.session?.id === keptSession;
+    return !ran && recent.has(t) ? partsByRequest[i]!.flat().map(p => p.id) : [];
+  }))];
+  const conversations = recentIds.length ? ctx.repos.taskEvents.conversations(recentIds) : undefined;
   // Carry recent Q&A decisions from earlier turns in the thread so a follow-up (including on another model) honors them.
   const qaByTask = new Map<string, Array<{ question: string; answer: string }>>();
   let qaTotal = 0;
   for (let i = tasks.length - 1; i >= 0 && qaTotal < 6; i--) {
     const t = tasks[i]!;
-    const pairs = pairQuestionsAndAnswers(ctx.repos.taskEvents.list(t.id, "questionsAndAnswers"));
+    const events = conversations && Object.hasOwn(conversations, t.id)
+      ? conversations[t.id]!
+      : ctx.repos.taskEvents.list(t.id, "questionsAndAnswers");
+    const pairs = pairQuestionsAndAnswers(events);
     if (!pairs.length) continue;
     const kept = pairs.slice(-(6 - qaTotal));
     qaByTask.set(t.id, kept);
     qaTotal += kept.length;
   }
-  // What Scarlet showed the editor while it worked on the latest of them: its closing words can point back at it
-  // ("I shared the links above"), and the editor's next words can too.
-  const projectMedia = ctx.repos.projects.get(projectId)?.media ?? [];
-  const recent = new Set(tasks.filter(t => requests.some(tries => tries.at(-1) === t)).slice(-CHAT.told));
-  for (const tries of requests) {
+  let projectMedia = media;
+  if (projectMedia === undefined) {
+    const mediaIds = new Set<string>();
+    for (const tries of requests) {
+      const t = tries.at(-1)!;
+      if (!(keptSession && t.session?.id === keptSession) && t.context.mediaIds?.length) {
+        for (const id of t.context.mediaIds) mediaIds.add(id);
+      }
+    }
+    projectMedia = mediaIds.size && ctx.repos.projects.header(projectId)
+      ? ctx.repos.projects.assets(projectId, mediaIds)
+      : [];
+  }
+  for (let i = 0; i < requests.length; i++) {
+    const tries = requests[i]!;
     const t = tries.at(-1)!, ran = !!keptSession && t.session?.id === keptSession;
     lines.push(t.context.reviewRepair ? "- Scarlet followed up during final review." : `- Asked: ${wordsOf(t)}`);
     if (!ran && t.context.mediaIds?.length) {
@@ -698,8 +803,8 @@ export function followUpInstruction(ctx: Ctx, projectId: string, threadId: strin
     }
     // A pass's own words are handed on to the try that carries it on. They are said once.
     const said = new Set<string | undefined>();
-    for (const part of upToClosings(tries, keptSession)) {
-      if (!ran && recent.has(t)) for (const told of toldEditor(ctx, part)) lines.push(`  You told the editor: ${told.replace(/\n+/g, "\n  ")}`);
+    for (const part of partsByRequest[i]!) {
+      if (!ran && recent.has(t)) for (const told of toldEditor(ctx, part, conversations)) lines.push(`  You told the editor: ${told.replace(/\n+/g, "\n  ")}`);
       for (const { question, answer } of ran ? [] : part.flatMap(p => qaByTask.get(p.id) ?? [])) {
         lines.push(`  Asked editor: ${question}`);
         lines.push(`  Editor answered: ${answer}`);
