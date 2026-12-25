@@ -4,7 +4,7 @@
  * request and outside the project's queue, whose edits join the request. The request waits for it and hears back what
  * it saved and said.
  */
-import { AgentId, type RunChoice, skillCommands, skillLeadTasks, inspectSelectedModels, isAgentConfiguredOnHost, isProjectEditTask, REVIEW_TASK_ID, supportedOptions, taskModelChoice, type HandOffModel, type HandOffResult, type Task, type TaskModelType } from "@scarlet/shared";
+import { AgentId, type AgentHost, type RunChoice, skillCommands, skillLeadTasks, inspectSelectedModels, isAgentConfiguredOnHost, isProjectEditTask, REVIEW_TASK_ID, supportedOptions, taskModelChoice, type HandOffModel, type HandOffResult, type Task, type TaskModelType } from "@scarlet/shared";
 import type { Ctx } from "../context.js";
 import { badRequest } from "../errors.js";
 import { waitFor } from "../events.js";
@@ -16,29 +16,31 @@ import { runAttemptIds, runRoot } from "./runAttempts.js";
 import { ASSISTANT_UNAVAILABLE_REASONS, FINISHED_TASK, cancelTask, createTask, handOffHeard, requestedDialogue, saveTask } from "./tasks.js";
 
 type By = HandOffModel;
+type HostLookup = () => readonly AgentHost[];
 
-const onlineHosts = (ctx: Ctx) => hostsWithOnline(ctx).filter(h => h.online);
+const onlineHosts = (ctx: Ctx, getHosts?: HostLookup) => (getHosts ? getHosts() : hostsWithOnline(ctx)).filter(h => h.online);
+const readOnlineHosts = (ctx: Ctx, online?: readonly AgentHost[]) => online ?? onlineHosts(ctx);
 
-function matchingAgents(ctx: Ctx, by: Pick<By, "agent" | "model">) {
-  return onlineHosts(ctx).flatMap(h => h.agents.filter(a => a.id === by.agent && a.installed && a.loggedIn !== false
+function matchingAgents(ctx: Ctx, by: Pick<By, "agent" | "model">, online?: readonly AgentHost[]) {
+  return readOnlineHosts(ctx, online).flatMap(h => h.agents.filter(a => a.id === by.agent && a.installed && a.loggedIn !== false
     // When its list of models couldn't be read, any model may be there. The queue and unavailableHandOffTypes take it so too.
     && (!by.model || a.model === by.model || (a.models ? a.models.includes(by.model) : isAgentConfiguredOnHost(a)))));
 }
 
-function modelProfiles(ctx: Ctx, by: Pick<By, "agent" | "model">) {
-  return matchingAgents(ctx, by)
+function modelProfiles(ctx: Ctx, by: Pick<By, "agent" | "model">, online?: readonly AgentHost[]) {
+  return matchingAgents(ctx, by, online)
     .map(a => a.modelOptions?.[by.model ?? a.model ?? ""])
     .filter((p): p is NonNullable<typeof p> => !!p);
 }
 
 /** Whether a host the editor has online has this model signed in. */
-function signedIn(ctx: Ctx, by: Pick<By, "agent" | "model">): boolean {
-  return matchingAgents(ctx, by).length > 0;
+function signedIn(ctx: Ctx, by: Pick<By, "agent" | "model">, online?: readonly AgentHost[]): boolean {
+  return matchingAgents(ctx, by, online).length > 0;
 }
 
-function resolvedTuning(ctx: Ctx, by: By): Pick<By, "effort" | "serviceTier"> {
+function resolvedTuning(ctx: Ctx, by: By, online?: readonly AgentHost[]): Pick<By, "effort" | "serviceTier"> {
   if (!by.effort && !by.serviceTier) return {};
-  return supportedOptions(modelProfiles(ctx, by), by.effort, by.serviceTier);
+  return supportedOptions(modelProfiles(ctx, by, online), by.effort, by.serviceTier);
 }
 
 /** Only skills explicitly selected for the current request can assign the entire edit.
@@ -75,15 +77,15 @@ function handOffModels(ctx: Ctx) {
 }
 
 /** The model with the name its host gives it ("Gemini 3 Pro"), so the chat and the model running a request say it as the editor reads it. */
-function named(ctx: Ctx, by: By): By {
-  const label = onlineHosts(ctx).flatMap(h => h.agents).find(a => a.id === by.agent && a.modelLabels?.[by.model ?? ""])?.modelLabels?.[by.model ?? ""];
+function named(ctx: Ctx, by: By, online?: readonly AgentHost[]): By {
+  const label = readOnlineHosts(ctx, online).flatMap(h => h.agents).find(a => a.id === by.agent && a.modelLabels?.[by.model ?? ""])?.modelLabels?.[by.model ?? ""];
   return label ? { ...by, label } : by;
 }
 
-function sameModel(ctx: Ctx, task: Pick<Task, "agent" | "model" | "effort" | "fast" | "serviceTier">, by: By): boolean {
+function sameModel(ctx: Ctx, task: Pick<Task, "agent" | "model" | "effort" | "fast" | "serviceTier">, by: By, online?: readonly AgentHost[]): boolean {
   if (task.agent !== by.agent || (task.model ?? "") !== (by.model ?? "")) return false;
-  const tuning = resolvedTuning(ctx, by);
-  const profiles = modelProfiles(ctx, by);
+  const tuning = resolvedTuning(ctx, by, online);
+  const profiles = modelProfiles(ctx, by, online);
   const defaultEffort = profiles.length > 0 && profiles.every(p => p.defaultEffort === profiles[0]?.defaultEffort) ? profiles[0]?.defaultEffort : undefined;
   const defaultSpeed = profiles.length > 0 && profiles.every(p => p.defaultSpeed === profiles[0]?.defaultSpeed) ? profiles[0]?.defaultSpeed : undefined;
   const taskTier = task.serviceTier ?? (task.fast ? "fast" : undefined);
@@ -100,13 +102,17 @@ function sameModel(ctx: Ctx, task: Pick<Task, "agent" | "model" | "effort" | "fa
  * The kinds of work this request hands off: those the editor gave a model (or thinking effort / speed) other than the
  * request's own, signed in on a host that is online. A request of any other kind, and a hand-off itself, hands off nothing.
  */
-export function handOffTypes(ctx: Ctx, task: Task): Array<TaskModelType & { by: By }> {
+export function handOffTypes(ctx: Ctx, task: Task, getHosts?: HostLookup): Array<TaskModelType & { by: By }> {
   if (!isProjectEditTask(task)) return [];
+  let online: readonly AgentHost[] | undefined;
+  const readOnline = () => (online ??= onlineHosts(ctx, getHosts));
   return handOffModels(ctx).flatMap(type => {
     const by = taskModelChoice(type);
-    if (!by || !signedIn(ctx, by) || sameModel(ctx, task, by)) return [];
-    const tuning = resolvedTuning(ctx, by);
-    return [{ ...type, by: named(ctx, { agent: by.agent, ...(by.model && { model: by.model }), ...tuning }) }];
+    if (!by) return [];
+    const current = readOnline();
+    if (!signedIn(ctx, by, current) || sameModel(ctx, task, by, current)) return [];
+    const tuning = resolvedTuning(ctx, by, current);
+    return [{ ...type, by: named(ctx, { agent: by.agent, ...(by.model && { model: by.model }), ...tuning }, current) }];
   });
 }
 

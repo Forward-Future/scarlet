@@ -23,20 +23,21 @@ function usableAgent(host: AgentHost, task: Task) {
 }
 
 type Tuning = Pick<Task, "effort" | "serviceTier" | "fast">;
+type HostLookup = () => readonly AgentHost[];
 
 /**
  * The effort and speed this host runs the request at. A request waits for the host that offers what it asks for. When
  * no online host does, it runs on what the model does offer: a model's list can change while a request is in line
  * (2026-12-14: an update took Fast off the model of an edit it had interrupted, and the edit waited forever).
  */
-function claimTuning(ctx: Ctx, host: AgentHost, task: Task): Tuning | undefined {
+function claimTuning(ctx: Ctx, host: AgentHost, task: Task, getHosts?: HostLookup): Tuning | undefined {
   const { effort, serviceTier } = task;
   const offers = (h: AgentHost) => {
     const options = usableAgent(h, task)?.options;
     return (!effort || !!options?.efforts.some(o => o.id === effort)) && (!serviceTier || !!options?.speeds.some(o => o.id === serviceTier));
   };
   if (offers(host)) return {};
-  if (hostsWithOnline(ctx).some(h => h.online && h.id !== host.id && offers(h))) return undefined;
+  if ((getHosts ? getHosts() : hostsWithOnline(ctx)).some(h => h.online && h.id !== host.id && offers(h))) return undefined;
   const usable = usableAgent(host, task);
   if (!usable) return undefined;
   // No list at all is one that couldn't be read, as when Scarlet starts on a busy computer. It says nothing about the
@@ -47,9 +48,9 @@ function claimTuning(ctx: Ctx, host: AgentHost, task: Task): Tuning | undefined 
   return { ...tuning, ...(serviceTier && !tuning.serviceTier && { fast: undefined }) };
 }
 
-export function claimInputs(ctx: Ctx, host: AgentHost, task: Task): Pick<Task, "hostDefaultModel" | "hostDefaultEffort" | "inputModalities"> & Tuning | undefined {
+export function claimInputs(ctx: Ctx, host: AgentHost, task: Task, getHosts?: HostLookup): Pick<Task, "hostDefaultModel" | "hostDefaultEffort" | "inputModalities"> & Tuning | undefined {
   const { agent, options } = usableAgent(host, task) ?? {};
-  const tuning = agent && claimTuning(ctx, host, task);
+  const tuning = agent && claimTuning(ctx, host, task, getHosts);
   if (!agent || !tuning) return undefined;
   const effort = "effort" in tuning ? tuning.effort : task.effort;
   const inputs = { hostDefaultModel: task.model ? undefined : agent.model, hostDefaultEffort: effort ? undefined : options?.defaultEffort, inputModalities: modelInputModalities([agent], task.agent, task.model) };
@@ -133,12 +134,14 @@ export function claimTask(ctx: Ctx, host: AgentHost, taskId?: string, freeAgents
   return ctx.db.transaction(() => claimNext(ctx, host, taskId, freeAgents, desktopPid, checkAgents), "immediate")();
 }
 
-function claimNext(ctx: Ctx, host: AgentHost, taskId?: string, freeAgents?: string[], desktopPid?: number, checkAgents?: string[]): Task | null {
+function claimNext(ctx: Ctx, host: AgentHost, taskId?: string, freeAgents?: string[], desktopPid?: number, checkAgents?: string[], hosts?: HostLookup): Task | null {
+  let allHosts: readonly AgentHost[] | undefined;
+  const getHosts: HostLookup = hosts ?? (() => (allHosts ??= hostsWithOnline(ctx)));
   if (taskId) {
     const target = ctx.repos.tasks.get(taskId);
     if (!target) return null;
     if (target.state !== "queued") throw conflict("not_queued", `task is ${target.state}`);
-    if (!claimInputs(ctx, host, target)) throw conflict("agent_unavailable", `host has no usable "${target.agent}" agent`);
+    if (!claimInputs(ctx, host, target, getHosts)) throw conflict("agent_unavailable", `host has no usable "${target.agent}" agent`);
   }
   const usable = (free?: string[]) => host.agents.filter(a => a.installed && a.loggedIn !== false && (!free || free.includes(a.id))).map(a => a.id);
   const agents = usable(freeAgents);
@@ -212,8 +215,7 @@ function claimNext(ctx: Ctx, host: AgentHost, taskId?: string, freeAgents?: stri
     const sessionHostId = !taskId && task.session ? task.sessionHostId : undefined;
     const sessionOwner = !!sessionHostId && host.id === sessionHostId;
     const held = !!sessionHostId && !!task.sessionHoldUntil && task.sessionHoldUntil > checkedAt;
-    const onlineHosts = !taskId ? hostsWithOnline(ctx) : undefined;
-    const ownerOnline = held && !sessionOwner && onlineHosts!.some(h => h.online && h.id === sessionHostId && claimInputs(ctx, h, task));
+    const ownerOnline = held && !sessionOwner && getHosts().some(h => h.online && h.id === sessionHostId && claimInputs(ctx, h, task, getHosts));
     const ownerBusy = ownerOnline && !!ctx.db.prepare(
       `SELECT 1 FROM tasks WHERE host_id = ? AND agent = ? AND state IN ('claimed', 'running') AND id != ? AND kind ${isAsideTask({ kind: row.kind }) ? "" : "NOT "}IN ${SIDE_CHECKS} LIMIT 1`,
     ).get(sessionHostId, task.agent, task.id);
@@ -224,9 +226,9 @@ function claimNext(ctx: Ctx, host: AgentHost, taskId?: string, freeAgents?: stri
       continue;
     }
     // A signed-in provider here has first refusal, even if another computer asks first, unless a linked host holds the live CLI session.
-    if (!sessionOwner && host.id.startsWith("linked_") && (onlineHosts ?? hostsWithOnline(ctx)).some(h => h.online &&
-        !h.id.startsWith("linked_") && claimInputs(ctx, h, task))) continue;
-    const inputs = claimInputs(ctx, host, task);
+    if (!sessionOwner && host.id.startsWith("linked_") && getHosts().some(h => h.online &&
+        !h.id.startsWith("linked_") && claimInputs(ctx, h, task, getHosts))) continue;
+    const inputs = claimInputs(ctx, host, task, getHosts);
     if (!inputs) {
       logBlocked(row, "capability");
       continue;
@@ -267,5 +269,5 @@ function claimNext(ctx: Ctx, host: AgentHost, taskId?: string, freeAgents?: stri
   }
   // An agent is free and only another request's turn holds these: they could start now if they change other parts of the video.
   const started = !taskId && checkers ? [...takingTurns].filter(queue => startLayerChecks(ctx, [...queue.byId.values()])) : [];
-  return started.length ? claimNext(ctx, host, taskId, freeAgents, desktopPid, checkAgents) : null;
+  return started.length ? claimNext(ctx, host, taskId, freeAgents, desktopPid, checkAgents, getHosts) : null;
 }
