@@ -12,11 +12,15 @@ export type FrameAt = (time: number, exact?: boolean) => string | undefined;
 
 export interface PreviewStrip { id: string; version: string; fps: number }
 
+/** Raised when every strip comes out different, as the window keeps the ones it holds for good. 2: iPhone HDR footage as bright as its stills. */
+const STRIP_REVISION = "2";
+
 export function stripUrl(preview: PreviewStrip, frames: number[]) {
   const url = new URL(api.fileUrl(`/renders/${encodeURIComponent(preview.id)}/filmstrip`));
   url.searchParams.set("version", preview.version);
   url.searchParams.set("frames", frames.join(","));
   url.searchParams.set("layout", "source-aspect");
+  url.searchParams.set("rev", STRIP_REVISION);
   return url.toString();
 }
 

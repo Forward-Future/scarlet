@@ -3,6 +3,7 @@ import { awaitingVideoFormat, filesOnTheWay, matchArrivedFormat } from "./filesO
 import type { Change, Timeline } from "@scarlet/timeline";
 import type { Ctx } from "../context.js";
 import { now } from "../db.js";
+import { linkedDevices } from "../devices/links.js";
 import { conflict } from "../errors.js";
 import { logId, since, throttledLog } from "../logText.js";
 import { startLayerChecks } from "./layerCheck.js";
@@ -59,6 +60,16 @@ export function claimInputs(ctx: Ctx, host: AgentHost, task: Task, getHosts?: Ho
     if (task.context.watchCheck ? !caps.videoFiles && !caps.sampledVision : !canHear(caps)) return undefined;
   }
   return { ...inputs, ...tuning };
+}
+
+/**
+ * Whether the computers in reach say the model a queued run waits for can't run on any of them. Only an explicit scan
+ * tells that from a busy slot, a host still starting up or a linked computer coming back: those leave the run waiting.
+ */
+export function noHostCanRun(ctx: Ctx, task: Task): boolean {
+  const hosts = hostsWithOnline(ctx).filter(h => h.online);
+  return hosts.some(h => h.agents.some(a => a.id === task.agent)) && !hosts.some(h => claimInputs(ctx, h, task))
+    && !linkedDevices(ctx)?.models.settling;
 }
 
 /** Say in the request's conversation that it runs without the effort or speed it was sent with. */

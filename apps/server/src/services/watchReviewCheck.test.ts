@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createProject, emptyTimeline, makeMediaClip, Transform } from "@scarlet/timeline";
-import { ATTEMPT_HEADER, TASK_HEADER, CLOSING_LEFTOVERS_MOST, REVIEW_TASK_ID, StyleGuideRecord, type ClosingLeftover, type Task } from "@scarlet/shared";
+import { ATTEMPT_HEADER, TASK_HEADER, CLOSING_LEFTOVERS_MOST, REVIEW_TASK_ID, StyleGuideRecord, type AgentAvailability, type ClosingLeftover, type Task } from "@scarlet/shared";
 import type { Change } from "@scarlet/timeline";
 import { createApp, type ScarletApp } from "../app.js";
 import { accessToken, localUser } from "../auth.js";
@@ -240,6 +240,45 @@ it("bounds a dialogue-only review to the mark and stops it when the edit changes
   await expect(independentReview(app.ctx, task, { reviewId: check.id }, 0, new AbortController().signal))
     .resolves.toMatchObject({ state: "stale", version });
   expect(app.ctx.repos.tasks.get(check.id)?.state).toBe("cancelled");
+});
+
+it("says a review of an older version is stale however often it is asked after, not that the editor skipped it", async () => {
+  const { task } = setupEditWithWatch("none");
+  const { id: reviewId, context: { version } } = reviewOf(task);
+  proposeChange(app.ctx, localUser(app.ctx), projectId, { taskId: task.id, intent: "requested", description: "Trim", skipRender: true,
+    ops: [{ op: "rippleDelete", start: 1, end: 2 }] });
+  for (let i = 0; i < 2; i++) await expect(independentReview(app.ctx, task, { reviewId }, 0, new AbortController().signal))
+    .resolves.toEqual({ state: "stale", reviewId, version, head: head().version });
+});
+
+it("ends a review whose model signs out before it starts with why, and waits while that model may only be away", async () => {
+  const { ctx } = app;
+  const { task } = setupEditWithWatch("none");
+  const host = (agents: AgentAvailability[], id = "host", seenAgo = 0) => ctx.repos.hosts.put({ id, userId: "editor", name: id, platform: "test", online: true,
+    lastSeenAt: new Date(Date.now() - seenAgo).toISOString(), agents });
+  const watcher = (loggedIn: boolean): AgentAvailability[] => [{ id: task.agent, installed: true }, { id: "gemini", installed: true, loggedIn, models: ["sample-model"],
+    modelOptions: { "sample-model": { efforts: [], speeds: [], inputModalities: ["video"] } } }];
+  host(watcher(true));
+  ctx.repos.settings.update({ watching: "gemini:sample-model" });
+  const { id: reviewId, agent } = reviewOf(task);
+  expect(agent).toBe("gemini");
+  const ask = () => independentReview(ctx, ctx.repos.tasks.get(task.id)!, { reviewId }, 0, new AbortController().signal);
+  const notices = () => ctx.repos.taskEvents.list(task.id, "conversation").filter(e => e.data?.warning === "model_unavailable");
+  // Busy, not checked in lately, still finding out what is signed in, or signed in on another computer.
+  for (const away of [() => {}, () => host(watcher(true), "host", 120_000), () => host([]), () => { host(watcher(false)); host(watcher(true), "other"); }]) {
+    away();
+    await expect(ask()).resolves.toMatchObject({ state: "working" });
+  }
+  expect(notices()).toEqual([]);
+  host(watcher(true), "other", 120_000);
+  const error = "Gemini is signed out, so Vision (sample-model) can’t run.";
+  // Asked after again, it gives the same reason: the editor skipped nothing.
+  for (let i = 0; i < 2; i++) await expect(ask()).resolves.toEqual({ state: "failed", reviewId, version: head().version, error });
+  expect(ctx.repos.tasks.get(reviewId)?.state).toBe("cancelled");
+  expect(notices()).toEqual([expect.objectContaining({ text: error, data: expect.objectContaining({ role: "vision" }) })]);
+  // The same question asked afresh goes to a model that can answer it.
+  expect(reviewOf(task)).toMatchObject({ state: "queued", agent: task.agent });
+  expect(notices()).toHaveLength(1);
 });
 
 it("only replaces a review that returned no answer when the lead asks again", async () => {

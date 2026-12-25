@@ -2,7 +2,7 @@
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { MemoryRouter } from "react-router-dom";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { ADD_MESSAGE, CREATED_MIX_OFFER, fullRenderContext, REVISED_CHECK, ScarletApiError, Task } from "@scarlet/shared";
 import { applyOps, makeMediaClip, makeTrack, timelineDuration } from "@scarlet/timeline";
 import { ProjectDeskContext } from "../../components/shell/ProjectDeskContext";
@@ -6277,6 +6277,120 @@ describe("the workspace and its column of edits", () => {
     await act(async () => card()!.querySelector<HTMLButtonElement>('[data-log-control="mark-done"]')!.click());
     expect(card()).toBeNull();
     expect([...container.querySelectorAll(".review-sec .review-sec-num")].map(el => el.textContent)).toEqual(["0", "0", "2"]);
+  });
+
+  describe("a reply about a moment of the video", () => {
+    const reply = (id: string, time: number, version: string, over: Partial<Task> = {}) => Task.parse({
+      id, projectId: PRJ, kind: "edit", agent: "claude", instruction: `Is ${id} too long?`, createdBy: { type: "human", name: "Editor" },
+      context: { time, version }, state: "done", summary: `The ${id} is fine.`,
+      createdAt: "2026-12-20T10:00:00.000Z", finishedAt: "2026-12-20T10:02:00.000Z", ...over,
+    });
+    const item = (id: string) => container.querySelector<HTMLElement>(`[data-conversation-key="${id}"]`)!;
+    const row = (id: string) => item(id).querySelector<HTMLButtonElement>(".conversation-row")!;
+    const card = () => container.querySelector<HTMLElement>(".edit-card.is-reply");
+    const click = (button: HTMLElement) => act(async () => { button.click(); });
+    const key = (name: string, over: KeyboardEventInit = {}) => act(async () => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: name, bubbles: true, cancelable: true, ...over }));
+    });
+    const counts = () => [...container.querySelectorAll(".review-sec .review-sec-num")].map(el => el.textContent);
+
+    /** The project as it is once an edit took the first two seconds and 6 to 7 s out of the version the replies were asked on. */
+    async function open(tasks: Task[], cut = true) {
+      vi.spyOn(previews, "useCutFrame").mockImplementation(src => src);
+      const { data } = setupReview();
+      const asset = data.media.find(m => m.kind === "video")!;
+      const kept = (version: string, ...stretches: [number, number][]) => {
+        let at = 0;
+        const clips = stretches.map(([sourceIn, sourceOut]) => {
+          const clip = makeMediaClip(asset.id, sourceIn, sourceOut, at);
+          at += sourceOut - sourceIn;
+          return clip;
+        });
+        return { ...data.timeline!, version, tracks: [{ ...makeTrack("video", "Video"), clips }] };
+      };
+      const asked = kept("asked", [0, 10]), now = kept("now", [2, 6], [7, 10]);
+      const read = vi.spyOn(api, "timeline").mockImplementation(async (_project, version) => {
+        if (version !== "asked") throw new Error("Not asked for");
+        return { timeline: asked };
+      });
+      const timeline = cut ? now : asked;
+      useProjectStore.setState({ current: { ...data, project: { ...data.project, head: timeline.version }, timeline, tasks, changes: [], notes: [] } });
+      const seek = vi.spyOn(player, "seek").mockImplementation(() => {});
+      vi.spyOn(player, "pause").mockImplementation(() => {});
+      await act(async () => root.render(<MemoryRouter><SimpleWorkspace /></MemoryRouter>));
+      for (let i = 0; i < 4; i++) await act(async () => {});
+      return { read, seek };
+    }
+
+    it("is timed on the video as it runs now, and has no time once that footage is gone", async () => {
+      const { seek } = await open([reply("opening", 5, "asked"), reply("pause", 6.5, "asked"), reply("ending", 5, "now")]);
+      // The opening's footage plays two seconds sooner, and nothing says 0:05 for it.
+      expect(row("opening").textContent).toContain("0:03 · New reply");
+      expect(item("opening").querySelector(".review-poster img")?.getAttribute("src")).toContain("/versions/now/frame?frame=90&");
+      await click(row("opening"));
+      expect(seek).toHaveBeenCalledExactlyOnceWith(3, true);
+      expect(card()?.querySelector(".edit-card-time")?.textContent).toBe("0:03");
+      // The pause is no longer in the video.
+      seek.mockClear();
+      expect(row("pause").querySelector(".review-poster-time")).toBeNull();
+      expect(item("pause").querySelector(".review-poster img")).toBeNull();
+      await click(row("pause"));
+      expect(card()?.textContent).toContain("The pause is fine.");
+      expect(card()?.querySelector(".edit-card-time")).toBeNull();
+      expect(seek).not.toHaveBeenCalled();
+      // One asked on the video as it runs now keeps its own time.
+      expect(row("ending").textContent).toContain("0:05 · New reply");
+      await click(row("ending"));
+      expect(seek).toHaveBeenCalledExactlyOnceWith(5, true);
+    });
+
+    it("reads the version of one in Done only once Done is open", async () => {
+      const task = reply("opening", 5, "asked");
+      localStorage.setItem("scarlet.conversations." + JSON.stringify([PRJ, "main", null]), JSON.stringify({
+        opening: { answer: JSON.stringify([task.id, task.finishedAt]), done: true },
+      }));
+      const { read } = await open([task]);
+      expect(counts()).toEqual(["0", "0", "1"]);
+      expect(read).not.toHaveBeenCalled();
+      await click(container.querySelector<HTMLElement>(".review-rail-foot .review-sec:last-of-type")!);
+      for (let i = 0; i < 4; i++) await act(async () => {});
+      expect(row("opening").textContent).toContain("0:03 · Replied");
+    });
+
+    it("goes back to Needs review with its card open when ⌘Z takes back its Done, before the step ahead of it", async () => {
+      const clear = () => useUndoStore.setState({ steps: [], notice: undefined, error: undefined, undoing: undefined });
+      clear();
+      onTestFinished(clear);
+      await open([reply("opening", 5, "asked"), reply("ending", 6, "asked", { createdAt: "2026-12-20T09:00:00.000Z", finishedAt: "2026-12-20T09:01:00.000Z" })], false);
+      recordUndo({ kind: "keep", word: "Keep", projectId: PRJ, threadId: "earlier", refs: [], edit: { changeId: "earlier", spot: 0 } });
+      await click(row("opening"));
+      await key("d");
+      expect(card()?.textContent).toContain("The ending is fine.");
+      expect(counts()).toEqual(["1", "0", "1"]);
+
+      await key("z", { metaKey: true });
+      expect(counts()).toEqual(["2", "0", "0"]);
+      expect(card()?.textContent).toContain("The opening is fine.");
+      expect(card()?.querySelector('[data-log-control="mark-done"]')).not.toBeNull();
+      expect(useUndoStore.getState().steps.map(step => step.kind)).toEqual(["keep"]);
+      expect(useUndoStore.getState().notice).toMatchObject({ phase: "done", word: "done" });
+    });
+
+    it("puts the cursor in the message box when Reply is pressed with its conversation already open", async () => {
+      await open([reply("opening", 5, "asked")], false);
+      await click(row("opening"));
+      await key("r");
+      const panel = container.querySelector<HTMLElement>("#conversation-panel")!;
+      const box = () => panel.querySelector<HTMLTextAreaElement>(".composer-input textarea")!;
+      expect(panel.hidden).toBe(false);
+      for (const press of [() => key("r"), () => click(card()!.querySelector<HTMLElement>('[data-log-control="revise-edit"]')!)]) {
+        await act(async () => box().blur());
+        expect(document.activeElement).not.toBe(box());
+        await press();
+        expect(panel.hidden).toBe(false);
+        expect(document.activeElement).toBe(box());
+      }
+    });
   });
 
   it("keeps timestamps clickable across sent bubbles, replies, answered questions, quotes, and the follow-up box", async () => {

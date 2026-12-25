@@ -230,9 +230,13 @@ export async function readPassRepeats(ctx: Ctx, task: Task, request: z.output<ty
         s.source.start < was.source.end + 0.05 && s.source.end > was.source.start - 0.05);
       if (now) kept.add(now.id);
     }
+    // A check that didn't ask for the pictures says nothing of the ones an earlier check left open on this version: they
+    // stay on the receipt, the one a final review reads, and can still be kept (2026-12-25).
+    const last = owner.repeatAudit;
+    const picturesOpen = !request.pictures && last?.version === tl.version ? (last.left ?? []).filter(l => l.kind === "picture") : [];
     // One kept on an earlier version of this pass stays kept. A run that sent all its reasons again after a save was
     // refused over one the save had settled, and not told which (2026-12-16).
-    const found = new Set([check.repeats, check.silences, check.fragments, check.shortPieces, check.quietPhrases, check.readBack, written.slips, pictureFindings].flatMap(list => list.map(f => f.id)));
+    const found = new Set([check.repeats, check.silences, check.fragments, check.shortPieces, check.quietPhrases, check.readBack, written.slips, pictureFindings, picturesOpen].flatMap(list => list.map(f => f.id)));
     const unknown = request.keep.filter(k => !found.has(k.id) && !kept.has(k.id));
     if (unknown.length)
       throw badRequest("unknown_repeat", `A kept id must match a repeat, a silence, a short piece, a quiet phrase, a divided sentence, a join read back, a slip or a picture found on this version. Leave out ${unknown.map(k => k.id).join(", ")}.`);
@@ -289,7 +293,6 @@ export async function readPassRepeats(ctx: Ctx, task: Task, request: z.output<ty
     const readBackUnread = unreadPlaybackReason(check.unreadPlayback.filter(join => plays(join.at)));
     const unavailable = check.unavailable.map(u => `Couldn’t check ${u.mediaId}: ${u.reason}`);
     if (readBackUnread) unavailable.push(`Scarlet couldn’t check playback at every join. ${readBackUnread}`);
-    const last = owner.repeatAudit;
     const openFlags = openFlagsOf(ctx, projectId, owner);
     // A picture finding is settled once the pass keeps it with its reason, or changes the picture there.
     const pictures = pictureFindings.filter(p => !kept.has(p.id));
@@ -304,13 +307,15 @@ export async function readPassRepeats(ctx: Ctx, task: Task, request: z.output<ty
     const notHeard = wasHeard && notHeardAt.length
       ? { joins: notHeardAt.length, heard: check.played.length - notHeardAt.length, listen: listenWindows(notHeardAt, request.listenSeconds!, timelineDuration(tl)).slice(0, 12) }
       : undefined;
-    const left = leftovers({ repeats, silences, shortPieces, quietPhrases, fragments, readBack, slips: [...slips, ...keptUnheard.map(s => ({ ...s, kept: true as const }))], pictures, joins });
+    const stillOpen = picturesOpen.filter(p => !kept.has(p.id));
+    const read = leftovers({ repeats, silences, shortPieces, quietPhrases, fragments, readBack, slips: [...slips, ...keptUnheard.map(s => ({ ...s, kept: true as const }))], pictures, joins });
+    const left = stillOpen.length ? [...read, ...stillOpen].sort((a, b) => a.start - b.start).slice(0, CLOSING_LEFTOVERS_MOST) : read;
     const noFindings = !check.repeats.length && !check.silences.length && !check.shortPieces.length && !check.quietPhrases.length && !check.fragments.length && !check.readBack.length && !written.slips.length && !joins.length && !unheardJoins.length && !unavailable.length &&
-      !pictureFindings.length;
+      !pictureFindings.length && !picturesOpen.length;
     // The receipt: what this reading left on the version it read, recorded with the request for the editor's window and
     // the evals. It holds nothing open: a pass that says it is done is done (2026-11-21). What an earlier engine noted of
     // sending the pass back for a closing check goes on as it was; the window names such a check while it runs.
-    saveTask(ctx, { ...owner, state: "running", repeatAudit: { version: tl.version, checkedAt: now(), remaining, unavailable, noFindings, returns: last?.returns ?? 0,
+    saveTask(ctx, { ...owner, state: "running", repeatAudit: { version: tl.version, checkedAt: now(), remaining: remaining + stillOpen.length, unavailable, noFindings, returns: last?.returns ?? 0,
       ...(left.length && { left }), ...(wasHeard && { notHeard: notHeardAt.length }),
       ...(last?.totalReturns !== undefined && { totalReturns: last.totalReturns }), ...(last?.queuedAt && { queuedAt: last.queuedAt }) } });
     const lengths: Record<RepeatAuditList, number> = {

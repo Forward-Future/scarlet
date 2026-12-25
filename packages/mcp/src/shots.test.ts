@@ -201,6 +201,42 @@ it("says what a shot took the place of, how much faster its moves play, and whic
   expect(again).not.toHaveProperty("empty");
 });
 
+it("begins a shot's part again, once, when the engine no longer has the drawing begun for its card", async () => {
+  const card = shot("Me beside a card", [
+    { plays: "camera", name: "Camera", source: { width: 3840, height: 2160 }, transform: Transform.parse({ x: -0.18 }) },
+    { plays: "picture", name: "Shade", fixed: true, graphicId: "gfx_shade", transform: Transform.parse({}) },
+    { plays: "picture", name: "Card", transform: Transform.parse({}) },
+  ]);
+  const image = (id: string) => ({ id, name: `${id}.png`, kind: "image", width: 1920, height: 1080 });
+  const withImages = { ...project, media: [...project.media, image("img"), image("shade")] } as unknown as Project;
+  // The engine lets a finished drawing's job go after a quarter of an hour, and finds the drawing when it is asked for again.
+  const run = (forgets: (job: string) => boolean) => {
+    const asked: string[] = [];
+    const client = {
+      activeStyleGuides: async () => ({ styleGuides: [{ id: "sg", name: "house", graphics: [{ id: "gfx_shade", name: "Shade" }], shots: [card] }] }),
+      get: async () => ({ done: false, error: "No detector" }),
+      startGraphicRender: async () => (asked.push("begin"), { status: "queued", jobId: `job${asked.filter(a => a === "begin").length}`, queuePosition: 1, elapsedSeconds: 0 }),
+      waitGraphicRender: async (_project: string, job: string) => {
+        asked.push(job);
+        if (forgets(job)) throw new ScarletApiError(404, "not_found", "graphic render job not found");
+        return { media: image("shade"), missingFonts: [], problems: [] };
+      },
+    } as unknown as ScarletClient;
+    return { asked, shots: createShots({ client, projectId: "prj", recordingAreas: async () => ({ done: true, areas: [], unset: [] }) }) };
+  };
+  const use = { shot: card.name, from: 40, to: 50, camera: "cam" };
+  const late = run(job => job === "job1");
+  await late.shots.card(video(), withImages, use);
+  const [one, other] = await Promise.all([1, 2].map(() => late.shots.lay(video(), withImages, { ...use, pictures: ["img"] })));
+  for (const laid of [one!, other!]) expect(laid.timeline.tracks.flatMap(t => t.clips).some(c => c.kind === "media" && c.mediaId === "shade")).toBe(true);
+  // Two saves that waited for the same drawing join the same new one.
+  expect(late.asked).toEqual(["begin", "job1", "job1", "begin", "job2", "job2"]);
+
+  const never = run(() => true);
+  await expect(never.shots.lay(video(), withImages, { ...use, pictures: ["img"] })).rejects.toThrow("graphic render job not found");
+  expect(never.asked).toEqual(["begin", "job1", "begin", "job2"]);
+});
+
 it("saves a look the editor asked to keep, and says how to try again while the presenter is still being found", async () => {
   const waits: unknown[] = [];
   const client = { saveShot: async (_project: string, body: { name: string; wait?: number }) => {

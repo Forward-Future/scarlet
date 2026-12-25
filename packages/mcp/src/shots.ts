@@ -207,18 +207,30 @@ export function createShots(deps: ShotsDeps) {
       // A refusal is for the call that waits on it to report.
       begun.catch(() => drawing.delete(key));
     }
-    return { begun, finished: () => drawing.delete(key) };
+    // Only this drawing: another call may have begun it anew by now.
+    return { begun, finished: () => { if (drawing.get(key) === begun) drawing.delete(key); } };
   };
 
   /** Draw a part nothing in changes, such as a shade, for the length it plays. The same one at the same length is drawn once. */
   const draw = async (guide: Guide, layer: ShotLayer, seconds: number, shotName: string): Promise<string> => {
-    const what = `“${layer.name ?? "a part"}” of “${shotName}”`, { begun, finished } = begin(guide, layer, seconds);
+    const what = `“${layer.name ?? "a part"}” of “${shotName}”`;
+    let { begun, finished } = begin(guide, layer, seconds), again = false;
     let outcome = await begun;
     try {
       while (isGraphicRenderPending(outcome)) {
         const wait = left(20, 200);
         if (wait <= 1) throw new StillWorking(`Scarlet is still drawing ${what}. Nothing was saved. Call again with the same arguments: it carries on drawing.`);
-        outcome = await client.waitGraphicRender(projectId, outcome.jobId, wait);
+        try {
+          outcome = await client.waitGraphicRender(projectId, outcome.jobId, wait);
+        } catch (error) {
+          // The engine lets a finished drawing's job go after a while, such as one begun for the shot's card. Asked for
+          // again, it finds the drawing.
+          if (again || !(error instanceof ScarletApiError) || error.status !== 404) throw error;
+          again = true;
+          finished();
+          ({ begun, finished } = begin(guide, layer, seconds));
+          outcome = await begun;
+        }
       }
     } catch (error) {
       if (!(error instanceof StillWorking)) finished();

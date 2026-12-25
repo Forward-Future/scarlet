@@ -58,6 +58,29 @@ it("shows footage in its own colours in a JPEG, which is read as BT.601 whatever
   } finally { await rm(dir, { recursive: true, force: true }); }
 });
 
+it("lifts only the iPhone footage on a strip, as a still of each frame does, however its frames are read", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "scarlet-strip-iphone-"));
+  try {
+    const film = join(dir, "video.mp4");
+    // A new colour every second, so each cell shows whether it was read from its own moment.
+    await runCapture(resolveFfmpeg(), ["-v", "error", ...["0x506478", "0x786450", "0x507850", "0x646464"].flatMap(c => ["-f", "lavfi", "-i", `color=c=${c}:s=320x180:r=30:d=4,format=gbrp`]),
+      "-filter_complex", "[0][1][2][3]concat=n=4,scale=out_color_matrix=bt709:out_range=tv,format=yuv420p,setparams=range=tv:colorspace=bt709:color_primaries=bt709:color_trc=bt709",
+      "-c:v", "libx264", "-crf", "8", "-threads", "1", film]);
+    const stills = async (frames: number[], iphone: Set<number>) => Promise.all(frames.map(async frame =>
+      (await pixels(await extractFrame(film, (frame + 0.5) / 30, { width: 160, fps: 30, ...iphone.has(frame) && { sdrLook: "iphone" as const } }), 160)).at(80, 45)));
+    // Seconds apart, each frame is sought by itself. Closer together, one read supplies them all.
+    for (const frames of [[60, 180, 300, 420], [100, 119, 121, 140]]) for (const layout of ["16:9", "source-aspect"] as const) {
+      const iphone = new Set([frames[0]!, frames[2]!]), gap = layout === "16:9" ? 1 : 0;
+      const sheet = await pixels(await extractFilmstrip(film, frames, 30, undefined, layout, iphone), 4 * 160 + 3 * gap);
+      const cells = frames.map((_, i) => sheet.at(i * (160 + gap) + 80, 45)), wanted = await stills(frames, iphone), plain = await stills(frames, new Set());
+      for (const [i, cell] of cells.entries()) {
+        expect(Math.max(...cell.map((v, c) => Math.abs(v - wanted[i]![c]!))), `${layout} frame ${frames[i]}: ${cell}, still ${wanted[i]}`).toBeLessThanOrEqual(3);
+      }
+      expect(cells[0]![1]! - plain[0]![1]!).toBeGreaterThan(6);
+    }
+  } finally { await rm(dir, { recursive: true, force: true }); }
+}, 60_000);
+
 it("reads a recording's headers once for all its pictures, and again once the file has changed", async () => {
   const dir = await mkdtemp(join(tmpdir(), "scarlet-frame-headers-"));
   try {

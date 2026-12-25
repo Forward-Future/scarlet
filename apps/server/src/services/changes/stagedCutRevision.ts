@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { taskDialogueOperation, type StagedCutRevision, type User } from "@scarlet/shared";
-import { cutSliverLimit, frameAligned, isPublishedCall, onFrame, ProjectSettings, snapRangeToCutJoins, timelineCutJoins, timelineDuration, type Change, type CutAssessment } from "@scarlet/timeline";
+import { cutSliverLimit, frameAligned, isPublishedCall, ProjectSettings, snapRangeToCutJoins, timelineCutJoins, timelineDuration, type Change, type CutAssessment, type TimeRange } from "@scarlet/timeline";
 import type { Ctx } from "../../context.js";
 import { now } from "../../db.js";
 import { badRequest, conflict, HttpError, notFound } from "../../errors.js";
@@ -12,6 +12,18 @@ import { prepareCutReview } from "./cutReview.js";
 import { cutCrossfade, storeRevisedCutPreview } from "./joinCrossfades.js";
 import { persistProposal } from "./propose.js";
 import { activeStagedCut, revisedPass, selectedStagedCut } from "./stagedCutLineage.js";
+
+/**
+ * The range asked for, on whole frames, except an edge nobody moved: one within half a frame of where the cut has it stays
+ * there, as a join can sit between two frames, and an end at the end of the video takes all of it. Rounded inward, either
+ * left a few milliseconds of the footage taken out playing beside the cut (2026-12-25).
+ */
+function movedEdges(asked: TimeRange, was: TimeRange | undefined, fps: number, duration: number): TimeRange {
+  const aligned = frameAligned(asked, fps), half = 0.5 / fps;
+  const start = was && Math.abs(asked.start - was.start) < half ? was.start : aligned.start;
+  const end = Math.abs(duration - asked.end) <= 1e-3 ? duration : was && Math.abs(asked.end - was.end) < half ? was.end : aligned.end;
+  return end > start ? { start, end } : aligned;
+}
 
 /**
  * Move one staged cut of a pending dialogue pass. Every other cut and its review note carries over into a
@@ -44,7 +56,12 @@ export function reviseStagedCut(ctx: Ctx, user: User, named: Change, namedIndex:
       if (current.change.id !== requested.change.id || current.index !== requested.index)
         throw badRequest("wrong_cut", "Choose the staged cut selected for this request.");
     }
-    const range = frameAligned(body, project.settings.fps);
+    // Where the named cut has its edges, on the version these times are on. The named pass never changes, so the same
+    // request sent again gets the same range, and with it the same receipt.
+    const namedReview = prepareCutReview(ctx, named).review;
+    const asked = resolveTimeline(ctx, project, body.version ?? named.fromVersion);
+    const place = namedReview?.cuts[namedIndex] && !namedReview.firstCut ? currentCutRanges(ctx, project, named, namedReview, asked)(namedIndex) : undefined;
+    const range = movedEdges(body, place?.kind === "gone" ? undefined : place?.range, project.settings.fps, timelineDuration(asked));
     const write = ["staged-cut", named.id, taskId, namedIndex, range.start, range.end,
       ...(body.version ? [body.version] : []), ...(body.keep ? ["keep"] : []), ...(body.crossfadeFrames !== undefined ? [{ crossfadeFrames: body.crossfadeFrames }] : [])];
     const idFor = (attempt: number) => `chg_${createHash("sha256").update(JSON.stringify(attempt ? [...write, attempt] : write)).digest("hex")}_review`;
@@ -77,9 +94,9 @@ export function reviseStagedCut(ctx: Ctx, user: User, named: Change, namedIndex:
     if (change.intent !== "suggestion" || !change.ops?.length || (change.state !== "ready" && change.state !== "revising"))
       throw conflict("invalid_state", "Only a pending dialogue pass has staged cuts to revise.");
     if (task && FINISHED_TASK.has(task.state)) throw conflict("task_finished", "This task has already finished.");
-    const review = prepareCutReview(ctx, change).review;
+    const review = change === named ? namedReview : prepareCutReview(ctx, change).review;
     if (!review || review.firstCut) throw badRequest("cuts_unsupported", "This edit has no individual cuts.");
-    if (change !== named && !target.carried && prepareCutReview(ctx, named).review?.cuts.length !== review.cuts.length)
+    if (change !== named && !target.carried && namedReview?.cuts.length !== review.cuts.length)
       throw conflict("cut_review_moved", `Change ${named.id} was replaced by ${change.id}, which lists its cuts differently. Find this cut there and revise it on that change.`);
     const cuts = review.cuts.map(c => c.removed);
     const old = cuts[index];
@@ -144,12 +161,8 @@ export function reviseStagedCut(ctx: Ctx, user: User, named: Change, namedIndex:
           }
         }
         const met = snapRangeToCutJoins(range, joins, cutSliverLimit(fps), { min, max });
-        if (met.snapped.length) {
-          effective = {
-            start: met.snapped.some(s => s.side === "start") ? onFrame(met.range.start, fps) : range.start,
-            end: met.snapped.some(s => s.side === "end") ? onFrame(met.range.end, fps) : range.end,
-          };
-        }
+        // The join as it is: put back on a frame a millisecond away, the cut left that millisecond as a clip of its own.
+        if (met.snapped.length) effective = met.range;
       }
     }
     let placement = placeRevision(ctx, project, change, review, index, body, effective, task, scoped, named.fromVersion);

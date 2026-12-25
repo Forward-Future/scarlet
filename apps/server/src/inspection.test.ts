@@ -869,6 +869,48 @@ it("samples a completed preview once per strip and refuses it for another timeli
   expect(Buffer.from(await current.arrayBuffer())).not.toEqual(picture);
 });
 
+it("draws the strip of iPhone HDR footage from a finished preview as bright as its single stills", async () => {
+  const { ctx } = workspace;
+  const { id } = ctx.repos.projects.insert(createProject("Phone footage", { width: 320, height: 180, fps: 25 }));
+  ctx.paths.ensureProject(id);
+  const root = ctx.paths.media(id), make = (...args: string[]) => runCapture(resolveFfmpeg(), ["-v", "error", ...args]);
+  // A mid grey from the phone, and an ordinary one from a screen recording: only the phone's is lifted in a still.
+  await make("-f", "lavfi", "-i", "nullsrc=s=320x180:r=25:d=2,format=yuv420p10le,geq=lum=600:cb=512:cr=512,setparams=range=tv:colorspace=bt2020nc:color_primaries=bt2020:color_trc=arib-std-b67",
+    "-c:v", "ffv1", "-color_primaries", "bt2020", "-color_trc", "arib-std-b67", "-colorspace", "bt2020nc", join(root, "phone.mkv"));
+  await make("-f", "lavfi", "-i", "color=c=0x606060:s=320x180:r=25:d=2,format=yuv420p", "-c:v", "libx264", "-threads", "1", join(root, "desk.mp4"));
+  const video = { kind: "video" as const, hasAudio: false, hasAlpha: false, duration: 2, fps: 25, width: 320, height: 180 };
+  ctx.repos.projects.putMedia(id, { ...video, id: "phone", name: "Phone", path: "phone.mkv",
+    color: { hdr: "hlg", sdrLook: "iphone", primaries: "bt2020", transfer: "arib-std-b67" } } as MediaAsset, "ready");
+  ctx.repos.projects.putMedia(id, { ...video, id: "desk", name: "Desk", path: "desk.mp4" }, "ready");
+  // The phone's picture as it is, closer in, the screen, and the phone's with the screen inset over it.
+  const timeline = emptyTimeline(id);
+  timeline.tracks[0]!.clips = [makeMediaClip("phone", 0, 1, 0), makeMediaClip("phone", 1, 2, 1, { transform: { scale: 1.2, x: 0, y: 0 } }),
+    makeMediaClip("desk", 0, 1, 2), makeMediaClip("phone", 0, 1, 3)];
+  timeline.tracks.push({ ...timeline.tracks[0]!, id: "inset", name: "Inset",
+    clips: [makeMediaClip("desk", 1, 2, 3, { transform: { scale: 0.3, x: 0.3, y: 0.3 } })] });
+  const { version } = storeVersion(ctx, id, timeline, { parent: null });
+  ctx.repos.projects.initializeHead(id, null, version);
+  const { render } = await client.requestRender(id, { kind: "full", quality: "preview", version });
+  await expect.poll(async () => (await client.render(render.id)).render.state, { timeout: 20_000 }).toBe("done");
+  const samples = [12, 37, 62, 87];
+  const greys = async (path: string, params: string, cells: number) => {
+    const response = await workspace.app.request(client.fileUrl(path) + params);
+    expect(response.status).toBe(200);
+    const { stdout } = await runCapture(resolveFfmpeg(), ["-v", "error", "-f", "image2pipe", "-c:v", "mjpeg", "-i", "pipe:0", "-f", "rawvideo", "-pix_fmt", "gray", "pipe:1"],
+      { stdin: Buffer.from(await response.arrayBuffer()) });
+    return Array.from({ length: cells }, (_, i) => stdout[45 * 160 * cells + 160 * i + 60]!);
+  };
+  const stills = (await Promise.all(samples.map(frame => greys(`/projects/${id}/versions/${version}/frame`, `&frame=${frame}`, 1)))).flat();
+  const strip = await greys(`/renders/${render.id}/filmstrip`, `&version=${version}&frames=${samples}&layout=source-aspect`, 4);
+  const plain = await runCapture(resolveFfmpeg(), ["-v", "error", "-ss", "0.5", "-i", join(ctx.paths.renders(id), (await client.render(render.id)).render.path!),
+    "-frames:v", "1", "-vf", "scale=out_range=pc,format=gray", "-f", "rawvideo", "pipe:1"]);
+  // The still is lifted from the movie's own grey, or this would pass with no lift at all.
+  expect(stills[0]! - plain.stdout[90 * 320 + 120]!).toBeGreaterThan(5);
+  for (const i of [0, 1, 2]) expect(Math.abs(strip[i]! - stills[i]!), `sample ${samples[i]}: strip ${strip}, stills ${stills}`).toBeLessThanOrEqual(2);
+  // A lift of the whole picture would be wrong for the screen in the corner, so a mixed one stays as the movie has it.
+  expect(Math.abs(strip[3]! - plain.stdout[90 * 320 + 120]!)).toBeLessThanOrEqual(2);
+}, 60_000);
+
 it("auditions only a short audio range from the selected project before any edit", async () => {
   const request = { mediaId: "m", from: 0.5, to: 1 };
   const wav = Buffer.from((await client.sourceAudio(projectId, request)).wav, "base64");

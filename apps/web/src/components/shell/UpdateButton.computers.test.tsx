@@ -183,6 +183,35 @@ it("keeps ready rows to the version and action, but shows a restart refusal", as
   expect(trigger().textContent).toBe("Update issue");
 });
 
+it("offers this computer’s ready update over another computer’s failed one, also in a project’s header", async () => {
+  function Workspace() { return <UpdateShortcut updates={useUpdateMenu()} workspace />; }
+  const failure = "Couldn’t confirm the restart. Check Scarlet on that computer.";
+  const failed = { ...studio, blocked: failure, error: failure };
+  listed = [failed];
+  await act(async () => root.render(<MemoryRouter><div id="project"><Workspace /></div><div id="everywhere"><UpdateButton /></div></MemoryRouter>));
+  await refresh();
+  const header = () => container.querySelector<HTMLButtonElement>("#project button.update-trigger");
+  const elsewhere = () => container.querySelector<HTMLButtonElement>("#everywhere button.update-trigger")!;
+  // With nothing ready here, the other computer’s problem is what there is to say.
+  expect(elsewhere().textContent).toBe("Update issue");
+  expect(header()).toBeNull();
+
+  status.mockResolvedValue({ ready: "1.6.0", building: null, source: "release" });
+  await refresh();
+  expect(elsewhere().textContent).toBe("Update Scarlet");
+  expect(elsewhere().classList.contains("is-ready")).toBe(true);
+  expect(elsewhere().getAttribute("aria-description")).toBe("Scarlet v1.6.0 is ready to install");
+  expect(header()?.classList.contains("is-ready")).toBe(true);
+  // Its menu still says what went wrong there.
+  await press(elsewhere());
+  expect(document.querySelector('[role="menu"] [role="alert"]')?.textContent).toBe(failure);
+  expect(document.querySelector('[role="menu"] [aria-label="Update this computer"]')).not.toBeNull();
+
+  // This computer’s own problem comes before both.
+  await press(document.querySelector<HTMLButtonElement>('[role="menu"] [aria-label="Update this computer"]')!);
+  expect(elsewhere().classList.contains("is-warn")).toBe(true);
+});
+
 it("shows idle, offline and unknown versions and only offers live updates", async () => {
   listed = [
     studio,

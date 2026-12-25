@@ -1,5 +1,6 @@
 import type { HdrTransfer } from "./hdr.js";
 import { FFMPEG_BASE_ARGS, FfmpegError, failureReason, ffmpegEncoders, fnum, logReason, logRender, resolveFfmpeg, runCapture } from "./exec.js";
+import { MissingAvcPictures } from "./joinMovies.js";
 
 /**
  * The player's preview and a High export. FFmpeg's AAC encoder changes the 3–12 kHz of a voice about 20 dB more at 128 kb/s
@@ -197,6 +198,14 @@ export async function withRenderEncoder<O extends RenderEncoderOptions, R extend
     progress = Math.max(progress, fraction);
     opts.onProgress!(progress);
   });
+  const useNext = async (error: unknown) => {
+    const previous = encoding.name;
+    failed.add(previous);
+    encoding = await select();
+    // Software x264 is already multi-threaded and holds much larger frame buffers per process.
+    concurrency = encoding.name === "libx264" ? Math.min(opts.concurrency ?? 1, 2) : opts.concurrency;
+    warn(`${previous} could not encode this ${exporting ? "export" : "preview"} (${failureReason(error)}); retried with ${encoding.name}.`);
+  };
   for (;;) {
     opts.signal?.throwIfAborted();
     opts.stopBeforeBatch?.throwIfAborted();
@@ -206,6 +215,11 @@ export async function withRenderEncoder<O extends RenderEncoderOptions, R extend
       result.warnings = [...warnings, ...result.warnings];
       return result;
     } catch (error) {
+      // Its section was rendered again already and still lacks a picture: this encoder drops it every time.
+      if (error instanceof MissingAvcPictures && encoding.name !== "libx264" && !opts.signal?.aborted && !opts.stopBeforeBatch?.aborted) {
+        await useNext(error);
+        continue;
+      }
       if (opts.signal?.aborted || opts.stopBeforeBatch?.aborted ||
           !(error instanceof FfmpegError) || !hardwareEncoderGaveUp(error, encoding.name)) throw error;
       // A late failure can discard most of a delivery if we immediately switch encoder keys.
@@ -226,12 +240,7 @@ export async function withRenderEncoder<O extends RenderEncoderOptions, R extend
         logRender(() => `[render] retrying ${encoding.name} one section at a time: ${logReason(error)}`);
         warn(`${encoding.name} ${reason} (${failureReason(error)}) and retried the ${exporting ? "export" : "preview"} one section at a time.`);
       } else {
-        const previous = encoding.name;
-        failed.add(previous);
-        encoding = await select();
-        // Software x264 is already multi-threaded and holds much larger frame buffers per process.
-        concurrency = encoding.name === "libx264" ? Math.min(opts.concurrency ?? 1, 2) : opts.concurrency;
-        warn(`${previous} could not encode this ${exporting ? "export" : "preview"} (${failureReason(error)}); retried with ${encoding.name}.`);
+        await useNext(error);
       }
     }
   }

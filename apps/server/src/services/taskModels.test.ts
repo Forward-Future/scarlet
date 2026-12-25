@@ -705,6 +705,47 @@ it("releases a finished request and its queued follow-up if its unclaimed specia
   expect(next()?.id).toBe(follow.id);
 });
 
+/** A request at work in its own CLI session whose hand-off is still waiting to start when its model signs out. */
+async function signedOutBeforeStart(whileWaiting: (claude: Task) => void) {
+  ctx.repos.settings.update({ taskModels: graphics("gemini:gemini-3-pro"), learningChecks: false });
+  const agents = (loggedIn: boolean) => hostWith([{ id: "claude", installed: true }, { id: "gemini", installed: true, loggedIn, models: ["gemini-3-pro"] }]);
+  const claude = claimTask(ctx, agents(true), request("claude").id)!;
+  ctx.repos.tasks.put({ ...ctx.repos.tasks.get(claude.id)!, session: { agent: "claude", id: "lead" } });
+  const { handoffId } = await handOff(ctx, claude.id, { type: "Motion graphics", brief: "Add a title" }, 0) as { handoffId: string };
+  whileWaiting(ctx.repos.tasks.get(claude.id)!);
+  let wakes = 0;
+  ctx.bus.on("ws", e => { if (e.type === "task.updated" && e.task.id === claude.id && e.task.state === "queued") wakes++; });
+  return { host: agents(false), claude, handoffId, wakes: () => wakes,
+    notices: () => ctx.repos.taskEvents.list(claude.id, "conversation").filter(e => e.data?.warning === "model_unavailable").map(e => e.text) };
+}
+const SIGNED_OUT = { state: "unavailable", reason: "gemini-3-pro, the model the editor chose for Motion graphics, isn't signed in on this computer. " +
+  "Tell the editor it isn't available instead of silently doing Motion graphics yourself." };
+
+it("wakes a request once with why its hand-off never started when the model signed out meanwhile", async () => {
+  const { host, claude, handoffId, wakes, notices } = await signedOutBeforeStart(run => finishRun(ctx, run, { state: "done", summary: "Titles are under way.", sessionId: "lead" }));
+  recoverTasks(ctx);
+  expect(ctx.repos.tasks.get(claude.id)).toMatchObject({ state: "queued", endedHandOffs: [handoffId] });
+  expect(notices()).toEqual(["gemini-3-pro (Motion graphics) isn’t signed in on this computer."]);
+  recoverTasks(ctx);
+  expect(taskPrompt(ctx, claimTask(ctx, host, claude.id)!)).toMatchObject({ resumeSession: "lead", instruction: expect.stringContaining(`handoffId ${handoffId}`) });
+  for (let i = 0; i < 2; i++) expect(await handOff(ctx, claude.id, { handoffId }, 0)).toEqual(SIGNED_OUT);
+  expect(finishRun(ctx, ctx.repos.tasks.get(claude.id)!, { state: "done", summary: "The titles need Gemini." })).toMatchObject({ state: "done", summary: "The titles need Gemini." });
+  recoverTasks(ctx);
+  expect(ctx.repos.tasks.get(claude.id)?.state).toBe("done");
+  expect(wakes()).toBe(1);
+  expect(notices()).toHaveLength(1);
+});
+
+it("doesn't wake a request for a hand-off it was already told couldn't start", async () => {
+  const { claude, handoffId, wakes, notices } = await signedOutBeforeStart(() => {});
+  expect(await handOff(ctx, claude.id, { handoffId }, 0)).toEqual(SIGNED_OUT);
+  expect(finishRun(ctx, ctx.repos.tasks.get(claude.id)!, { state: "done", summary: "The titles need Gemini.", sessionId: "lead" })).toMatchObject({ state: "done" });
+  recoverTasks(ctx);
+  expect(ctx.repos.tasks.get(claude.id)?.state).toBe("done");
+  expect(wakes()).toBe(0);
+  expect(notices()).toEqual(["gemini-3-pro (Motion graphics) isn’t signed in on this computer."]);
+});
+
 it("avoids host reads when all task models are 'same' and shares one read across handOffTypes and GET /tasks/:taskId", async () => {
   const options = {
     efforts: [{ id: "low" }, { id: "medium" }, { id: "high" }],

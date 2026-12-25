@@ -1244,6 +1244,23 @@ it("honors Stop sent just as Scarlet put a run back in line after a quit, a lost
   expect(get(resumed.id).state).toBe("queued");
 });
 
+it("leaves a helper cancelled when its request's lost worker and its own are found in the same round", async () => {
+  const asker = await request();
+  // Two attempts lost their workers before, so the request ends here and takes its helpers with it.
+  for (let i = 0; i < 2; i++) saveTask(app.ctx, { ...createTask(app.ctx, { projectId: project.id, kind: "edit", agent: "claude", instruction: "Tighten the intro",
+    createdBy: editor }), state: "failed", interrupted: true, lostWorker: true, resumeRootId: asker.id });
+  const listen = createTask(app.ctx, { projectId: project.id, kind: "listen_check", agent: "gemini", instruction: "Hear it", context: { checksTaskId: asker.id }, createdBy: scarlet });
+  saveTask(app.ctx, { ...listen, state: "running", startedAt: new Date().toISOString() });
+  for (const { id } of [asker, listen]) app.ctx.db.prepare("UPDATE tasks SET worker_pid = NULL, worker_seen_at = ? WHERE id = ?").run(new Date(Date.now() - 120_000).toISOString(), id);
+  const ends: string[] = [];
+  app.ctx.bus.on("ws", e => { if (e.type === "task.updated" && e.task.id === listen.id) ends.push(e.task.state); });
+  recoverTasks(app.ctx);
+  expect(get(asker.id)).toMatchObject({ state: "failed", lostWorker: true });
+  expect(ends).toEqual(["cancelled"]);
+  expect(get(listen.id)).toMatchObject({ state: "cancelled" });
+  expect(get(listen.id).lostWorker).toBeUndefined();
+});
+
 it("carries an interrupted run on in the CLI session its closing report names, when the report of its start was lost", async () => {
   const first = await request("Tighten the intro", "claude");
   expect(get(first.id).session).toBeUndefined();

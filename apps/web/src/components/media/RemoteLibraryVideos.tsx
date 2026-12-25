@@ -192,6 +192,10 @@ export function remoteImportError(error: unknown, deviceName: string, video: Sel
   if (/provide [`'"]?path[`'"]?,\s*[`'"]?url[`'"]?,(?:\s*[`'"]?attachmentId[`'"]?,)?\s*or\s*[`'"]?(?:attachmentId|mediaId)[`'"]?/i.test(message)) {
     return new Error(`Update Scarlet on ${deviceName} to add videos from its library.`);
   }
+  // Written for the computer it happened on. Shown here as it is, it sends the editor to this one's Settings.
+  if (/\binstall (?:the )?ffmpeg\b[^]*\brestart scarlet\b/i.test(message)) {
+    return new Error(`Install FFmpeg on ${deviceName} in Settings > Media, then restart Scarlet there and try again.`);
+  }
   return new Error(message);
 }
 

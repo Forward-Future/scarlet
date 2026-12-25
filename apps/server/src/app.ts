@@ -14,6 +14,7 @@ import { editorFirst } from "./services/editorFirst.js";
 import { graphicsLoad, recentLoad, watchMachine } from "./services/machine.js";
 import { startFileLog } from "./files.js";
 import { logStateChanges } from "./eventLog.js";
+import { FfmpegError } from "./render/ffmpeg.js";
 import { deviceRoutes } from "./routes/devices.js";
 import { authRoutes } from "./routes/auth.js";
 import { changeRoutes } from "./routes/changes.js";
@@ -308,7 +309,9 @@ export function createApp(options: ServerOptions): ScarletApp {
     }
     // A caller that went away aborts its own work, or the body it was still sending. That is a cancellation, not a
     // fault: no stack in the log, and the same answer the routes that check for it give.
-    const cancelled = err.name === "AbortError" || (err as NodeJS.ErrnoException).code === "ECONNRESET" || err.message === "aborted";
+    // A program that was ended for it (yt-dlp, FFmpeg) says "cancelled".
+    const cancelled = err.name === "AbortError" || (err as NodeJS.ErrnoException).code === "ECONNRESET" || err.message === "aborted"
+      || err instanceof FfmpegError && err.message.endsWith(" cancelled");
     if (cancelled && (c.req.raw.signal?.aborted || ctx.shutdown.aborted)) return new Response(null, { status: ctx.shutdown.aborted ? 503 : 499 });
     if (isOutOfDiskError(err)) {
       const diskErr = outOfDiskError();

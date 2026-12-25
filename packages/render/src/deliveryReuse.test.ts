@@ -60,6 +60,24 @@ it("repairs only H.264 sections with a missing picture and refuses a second bad 
     await expect(fs.stat(middle!)).rejects.toMatchObject({ code: "ENOENT" });
     for (const file of [first!, third!]) expect(await fs.readFile(file)).toEqual(good);
     expect(await fs.readFile(output)).toEqual(previous);
+    if (process.platform === "win32") return;
+    // With no encoder fixed, one that drops the picture each time gives way to the next, which renders every section.
+    const nvenc = path.join(dir, "ffmpeg-nvenc");
+    await fs.writeFile(nvenc, `#!/bin/sh\ncase " $* " in *" -encoders "*) echo ' V....D h264_nvenc NVIDIA'; exit 0;; *" h264_nvenc "*) exit 0;; esac\nexec '${resolveFfmpeg()}' "$@"\n`, { mode: 0o755 });
+    const tried: string[] = [];
+    encode.mockImplementation(async (_project, _timeline, range, file, options) => {
+      const { name } = options.videoEncoder!;
+      tried.push(`${name} ${range.start}`);
+      await fs.writeFile(file, name === "h264_nvenc" && range.start === 1 ? bad : good);
+      return { warnings: [] } as render.RenderResult;
+    });
+    const switched = await renderFullCached(project, timeline, path.join(dir, "cache-auto"), output, {
+      quality: "delivery", mediaRoot: dir, segmentSeconds: 1, exportRange: { start: 0, end: 3 }, hwaccel: "auto", ffmpegPath: nvenc,
+    });
+    expect(tried).toEqual(["h264_nvenc 0", "h264_nvenc 1", "h264_nvenc 2", "h264_nvenc 1", "libx264 0", "libx264 1", "libx264 2"]);
+    expect(switched.encoder).toBe("libx264");
+    expect(switched.warnings).toContainEqual(expect.stringContaining("h264_nvenc could not encode this export"));
+    expect((await decoded(output)).video).toHaveLength(90);
   } finally {
     encode.mockRestore();
     await fs.rm(dir, { recursive: true, force: true });

@@ -4,6 +4,7 @@ import path from "node:path";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { hardwareEncoderFailure, withRenderEncoder } from "./encoder.js";
 import { FfmpegError } from "./exec.js";
+import { MissingAvcPictures } from "./joinMovies.js";
 
 let dir: string;
 let ffmpeg: string;
@@ -75,6 +76,27 @@ it.skipIf(process.platform === "win32").each(["SIGKILL", "SIGTERM"] as const)(
     expect(tried).toEqual(["h264_nvenc"]);
     expect(outcome).toMatchObject({ killedBy: signal });
   });
+
+it.skipIf(process.platform === "win32").each([
+  ["auto", ["h264_nvenc", "libx264"]],
+  ["none", ["libx264"]],
+] as const)("goes on with x264 when a hardware encoder keeps dropping a picture, and refuses it from x264 itself (hardware: %s)", async (hwaccel, expected) => {
+  const tried: string[] = [];
+  const render = (dropping: string) => {
+    tried.length = 0;
+    return withRenderEncoder({ width: 640, height: 360, fps: 30 }, { hwaccel, ffmpegPath: ffmpeg, quality: "delivery", concurrency: 4 }, async (attempt, sectionReady) => {
+      tried.push(attempt.videoEncoder.name);
+      sectionReady();
+      if (attempt.videoEncoder.name === dropping || dropping === "all") throw new MissingAvcPictures(new Map());
+      return { warnings: [] as string[] };
+    });
+  };
+  await expect(render("all")).rejects.toThrow("missing a picture");
+  expect(tried).toEqual(expected);
+  const { warnings } = await render("h264_nvenc");
+  expect(tried).toEqual(expected);
+  expect(warnings).toEqual(hwaccel === "none" ? [] : ["h264_nvenc could not encode this export (A video section is missing a picture.); retried with libx264."]);
+});
 
 it.skipIf(process.platform === "win32")("retries busy hardware sessions at concurrency 1 and caps libx264 fallback concurrency to 2", async () => {
   const attempts: Array<{ encoder: string; concurrency?: number }> = [];

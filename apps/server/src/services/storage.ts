@@ -11,7 +11,7 @@ import { conflict } from "../errors.js";
 import { editorFirst } from "./editorFirst.js";
 import { sweepLeftovers } from "./leftovers.js";
 import { dependentMediaFiles, hasDependentMediaLinks } from "./mediaPath.js";
-import { lastPlayed } from "./playedFiles.js";
+import { lastPlayed, NOTE_EVERY_MS } from "./playedFiles.js";
 import { invalidateProjectSize } from "./projectSize.js";
 import { runAttempts, runRoot } from "./runAttempts.js";
 import { requestOf } from "./taskModels.js";
@@ -25,7 +25,8 @@ const DAY = 24 * HOUR;
 const PLAYBACK_BUDGET = 20 * GB;
 // Keep one prior completed full preview beside the current head so a quick undo stays warm without piling up dozens during long edits.
 const KEEP_SUPERSEDED_FULL_PREVIEWS = 1;
-const SUPERSEDED_PREVIEW_GRACE_MS = 10 * MINUTE;
+// A file that plays on and on is noted only every so often: the last note of one still playing can be that old.
+const SUPERSEDED_PREVIEW_GRACE_MS = NOTE_EVERY_MS + 15 * MINUTE;
 // Leave freshly written previews untouched briefly so callers inspecting or comparing a render right after it finishes still find it.
 const SUPERSEDED_PREVIEW_FRESH_MS = 2 * MINUTE;
 const CACHE_BATCH = 64;
@@ -624,29 +625,30 @@ export interface PruneResult {
   reclaimedBytes: number;
 }
 
-function keepCurrentPreview(ctx: Ctx, projectId: string, head: string | null, keep: Set<string>) {
-  // Keep the latest completed full preview of the project's current head (for SDR and HDR) so reopening stays instant.
-  if (head) {
-    const rows = ctx.db.prepare(`SELECT id, key, json_extract(json, '$.path') AS path,
-        COALESCE(json_extract(json, '$.hdrPreview'), 0) AS hdr
-      FROM renders
-      WHERE project_id = ? AND version = ? AND kind = 'full' AND state = 'done'
-        AND COALESCE(json_extract(json, '$.quality'), 'preview') = 'preview'
-      ORDER BY created_at DESC`).all(projectId, head) as Array<{ id: string; key: string; path: string | null; hdr: number }>;
-    const seen = new Set<number>();
-    for (const row of rows) {
-      if (seen.has(row.hdr)) continue;
-      seen.add(row.hdr);
-      keep.add(`${row.id}.mp4`);
-      keep.add(`${row.key}.mp4`);
-      if (row.path) keep.add(basename(row.path));
-    }
+/** Keep the latest completed full preview of each of these heads (for SDR and HDR), so reopening stays instant. */
+function keepCurrentPreviews(ctx: Ctx, projectId: string, heads: ReadonlyArray<string | null>, keep: Set<string>) {
+  const rows = ctx.db.prepare(`SELECT id, key, version, json_extract(json, '$.path') AS path,
+      COALESCE(json_extract(json, '$.hdrPreview'), 0) AS hdr
+    FROM renders
+    WHERE project_id = ? AND version IN (SELECT value FROM json_each(?)) AND kind = 'full' AND state = 'done'
+      AND COALESCE(json_extract(json, '$.quality'), 'preview') = 'preview'
+    ORDER BY created_at DESC`).all(projectId, JSON.stringify(heads)) as Array<{ id: string; key: string; version: string; path: string | null; hdr: number }>;
+  const seen = new Set<string>();
+  for (const row of rows) {
+    const preview = `${row.hdr} ${row.version}`;
+    if (seen.has(preview)) continue;
+    seen.add(preview);
+    keep.add(`${row.id}.mp4`);
+    keep.add(`${row.key}.mp4`);
+    if (row.path) keep.add(basename(row.path));
   }
 }
 
 function supersededFullPreviewNames(ctx: Ctx, projectId: string, head: string | null): string[] {
   const keep = protectedRenderNames(ctx, projectId, true);
-  keepCurrentPreview(ctx, projectId, head, keep);
+  // Newer previews of the mix being edited supersede nothing of the others: each stands where it was left.
+  const mixes = ctx.db.prepare("SELECT head FROM cut_branches WHERE project_id = ?").all(projectId) as { head: string | null }[];
+  keepCurrentPreviews(ctx, projectId, [head, ...mixes.map(mix => mix.head)], keep);
   const rows = ctx.db.prepare(`SELECT id, key, json_extract(json, '$.path') AS path
     FROM renders
     WHERE project_id = ? AND kind = 'full' AND state = 'done'
@@ -671,8 +673,8 @@ function supersededFullPreviewNames(ctx: Ctx, projectId: string, head: string | 
 
 /**
  * Remove completed full-timeline preview files superseded by newer versions during a long edit, even while an edit
- * task is active. Keeps the current head preview (SDR and HDR), the newest superseded preview for quick undo, any
- * preview the editor played recently, and every protected/export/upload output.
+ * task is active. Keeps the current preview of every mix (SDR and HDR), the newest superseded preview for quick undo,
+ * any preview the editor played recently, and every protected/export/upload output.
  */
 export async function trimSupersededFullPreviews(ctx: Ctx, id: string, nowMs = Date.now()): Promise<PruneResult> {
   const empty: PruneResult = { removed: 0, reclaimedBytes: 0 };
@@ -742,7 +744,7 @@ export function scheduleFullPreviewTrim(ctx: Ctx, projectId: string): void {
 
 function renderRetention(ctx: Ctx, projectId: string, head: string | null) {
   const keep = protectedRenderNames(ctx, projectId);
-  keepCurrentPreview(ctx, projectId, head, keep);
+  keepCurrentPreviews(ctx, projectId, [head], keep);
 
   // Track which render filenames belong to completed exports (kept up to 7 days, or 1 day if superseded by a newer export).
   const exportRows = ctx.db.prepare(`SELECT id, key, json_extract(json, '$.path') AS path,
@@ -938,7 +940,7 @@ async function trimPlaybackCache(ctx: Ctx, projects: { id: string }[], nowMs: nu
           const revision = databaseRevision(ctx);
           if (revision !== protectedRenders?.revision) {
             protectedRenders = { revision, names: protectedRenderNames(ctx, id, true) };
-            keepCurrentPreview(ctx, id, project.head, protectedRenders.names);
+            keepCurrentPreviews(ctx, id, [project.head], protectedRenders.names);
           }
         }
         const links = new Map<string, number>();

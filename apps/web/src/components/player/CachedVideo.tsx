@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { loggedFetch } from "../../lib/client";
 import { player } from "../../lib/player";
 import { isFastStreamSwapping, isPreparedPreview } from "../../lib/fastFileStream";
 import { logId, logPlayRefusal, playbackLog } from "../../lib/playbackLog";
@@ -85,8 +86,10 @@ function watchFileStart(el: HTMLVideoElement) {
 }
 
 /** The completed preview uses one seekable local file and the same timeline clock. */
-export function CachedVideo({ url, preview = false, label, hidden, active, autoPlay, joins, parkedAt, fps = 30, windowed, frameAspect, onHdrFallback }: { preview?: boolean; onHdrFallback?: (reason: "slow" | "error") => void; url: string; label: string; hidden: boolean; active: boolean; autoPlay: boolean; joins?: JoinClock; parkedAt?: number; fps?: number; frameAspect?: number;
-  windowed?: { file: CutPlaybackWindow; duration: number; outOfRange(time: number, playing: boolean): void } }) {
+export function CachedVideo({ url, preview = false, label, hidden, active, autoPlay, joins, parkedAt, fps = 30, windowed, frameAspect, onHdrFallback, onGone }: { preview?: boolean; onHdrFallback?: (reason: "slow" | "error") => void; url: string; label: string; hidden: boolean; active: boolean; autoPlay: boolean; joins?: JoinClock; parkedAt?: number; fps?: number; frameAspect?: number;
+  windowed?: { file: CutPlaybackWindow; duration: number; outOfRange(time: number, playing: boolean): void };
+  /** The file was cleared from the disk, so no Retry can open it: play on from `time` some other way. */
+  onGone?(time: number, playing: boolean): void }) {
   const video = useRef<HTMLVideoElement>(null);
   // Removing a video from the document can leave its file loading until garbage
   // collection. Release detached players after the transport and stream cleanup.
@@ -103,6 +106,8 @@ export function CachedVideo({ url, preview = false, label, hidden, active, autoP
   }, [onHdrFallback, active, hidden]);
   const outside = useRef(windowed?.outOfRange);
   outside.current = windowed?.outOfRange;
+  const gone = useRef(onGone);
+  gone.current = onGone;
   const leavingAt = useRef<number>(undefined);
   const start = windowed?.file.start ?? 0;
   const end = windowed?.file.end;
@@ -145,9 +150,21 @@ export function CachedVideo({ url, preview = false, label, hidden, active, autoP
     }
     const now = performance.now();
     reloaded.current = reloaded.current.filter(time => now - time < RELOAD_WINDOW_MS);
-    if (reloaded.current.length >= RELOADS) { setFailed(true); return; }
+    if (reloaded.current.length >= RELOADS) { void giveUp(el); return; }
     reloaded.current.push(now);
     loadAgain(el, "error");
+  };
+  // A clean-up can clear a version's file after its address was handed out. The element says only that it failed, so the
+  // engine is asked, by a player that has something to play instead.
+  const giveUp = async (el: HTMLVideoElement) => {
+    if (!gone.current) { setFailed(true); return; }
+    const playing = () => player.ownsPlayhead(el) && player.isPlaying();
+    const was = playing();
+    const cleared = await loggedFetch(url, { method: "HEAD", cache: "no-store" }).then(r => r.status === 404, () => false);
+    if (video.current !== el) return;
+    if (!cleared || !gone.current) { setFailed(true); return; }
+    const { time, seeks } = usePlayerStore.getState();
+    gone.current(reloadAt.current?.seeks === seeks ? reloadAt.current.time : time, was || playing());
   };
   useEffect(() => {
     if (!failed) return;

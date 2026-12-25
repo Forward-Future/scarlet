@@ -943,6 +943,39 @@ describe("timeline_first_cut indexed keeps", () => {
     } finally { await editor.close(); }
   });
 
+  it("keeps a refused first cut's keeps when its fix fails for something else, until a first cut is saved", async () => {
+    mock.state.waveform = spokenWaveform;
+    const editor = await connectEditor();
+    const prior = mock.state.extra;
+    const call = (more: object) => editor.callTool({ name: "timeline_first_cut", arguments: { intent: "requested", mediaId: "m1", ...more } }) as Promise<CallToolResult>;
+    const changes = () => mock.requests.filter(r => r.method === "POST" && r.path === "/projects/prj_test/changes");
+    let down = true;
+    mock.state.extra = (req, res) => {
+      if (!down || req.method !== "POST" || req.path !== "/projects/prj_test/changes") return prior?.(req, res) ?? false;
+      res.statusCode = 503;
+      res.setHeader("Content-Type", "application/json");
+      res.end(JSON.stringify({ error: { code: "busy", message: "The engine is busy." } }));
+      return true;
+    };
+    try {
+      const refused = await call({ description: "Kept two passages.", reason: "The rest is setup.", keep: [{ start: 15, end: 14 }, { start: 16, end: 18 }] });
+      expect(textOf(refused)).toContain("Send the corrected ones alone in `fix`");
+      // A word the transcript doesn't have, and an engine that couldn't save: neither is a refusal of the keeps themselves.
+      const unknown = await call({ fix: [{ keep: 0, fromWord: 0, toWord: 900 }] });
+      expect(unknown.isError).toBe(true);
+      expect(textOf(unknown)).not.toContain("No first cut was refused in this run");
+      const failed = await call({ fix: [{ keep: 0, start: 10, end: 12 }] });
+      expect(failed.isError).toBe(true);
+      expect(textOf(failed)).toContain("busy");
+      down = false;
+      const saved = await call({ fix: [{ keep: 0, start: 10, end: 12 }] });
+      expect(saved.isError, textOf(saved)).toBeFalsy();
+      const clips = ProposeChangeRequest.parse(changes().at(-1)!.body).timeline!.tracks[0]!.clips;
+      expect(clips).toMatchObject([{ sourceIn: 10, sourceOut: 12 }, { sourceIn: 16, sourceOut: 18 }]);
+      expect(textOf(await call({ fix: [{ keep: 0, start: 1, end: 2 }] }))).toContain("No first cut was refused in this run");
+    } finally { mock.state.extra = prior; await editor.close(); }
+  });
+
   it("asks for a first cut's description when no earlier call gave one", async () => {
     const editor = await connectEditor();
     try {
