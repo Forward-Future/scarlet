@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, expect, it, vi } from "vitest";
 import { FfmpegError } from "../render/ffmpeg.js";
 import { editorFirst } from "../services/editorFirst.js";
+import { audioWorker } from "./audioWorker.js";
 import { whisperWorker, type WhisperRequest } from "./whisperWorker.js";
 
 /**
@@ -54,7 +55,7 @@ beforeAll(async () => {
   helper = join(dir, "helper.mjs");
   await writeFile(helper, FAKE_HELPER);
 });
-afterEach(() => { whisperWorker.stop(); vi.useRealTimers(); });
+afterEach(() => { audioWorker.wanted = undefined; whisperWorker.stop(); vi.useRealTimers(); });
 afterAll(async () => { await rm(dir, { recursive: true, force: true }); });
 
 let outputs = 0;
@@ -203,4 +204,28 @@ it("frees an idle model without stopping a reading, then reloads it on demand", 
   const second = await read("next.wav");
   expect(second.pid).not.toBe(first.pid);
   expect(await exited(first.pid)).toBe(true);
+});
+
+it("keeps at most one idle helper warm during an agent run and retires it after 5 minutes", async () => {
+  audioWorker.wanted = () => true;
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const a = read("late.wav");
+  const b = read("late.wav");
+  const c = read("late.wav");
+  await vi.advanceTimersByTimeAsync(150);
+  const [first, second, third] = await Promise.all([a, b, c]);
+  expect(new Set([first.pid, second.pid, third.pid]).size).toBe(3);
+  expect(whisperWorker.count()).toEqual({ running: 3, busy: 0 });
+
+  // After 30 seconds, the two extra burst helpers exit while one stays warm.
+  vi.advanceTimersByTime(30_000);
+  expect(whisperWorker.count()).toEqual({ running: 1, busy: 0 });
+
+  // That one helper stays warm until 5 minutes of idleness, then exits even though the agent is still active.
+  vi.advanceTimersByTime(4 * 60_000);
+  expect(whisperWorker.count()).toEqual({ running: 1, busy: 0 });
+  vi.advanceTimersByTime(30_000);
+  expect(whisperWorker.count()).toEqual({ running: 0, busy: 0 });
+  vi.useRealTimers();
+  expect(await Promise.all([first, second, third].map(r => exited(r.pid)))).toEqual([true, true, true]);
 });
