@@ -43,12 +43,14 @@ function parseArgs(argv: string[]) {
 
 const HELP = `scarlet-engine <command> [options]
 
-  serve   [--port 4000] [--data ./data] [--solo | --headless [--import-dir DIR] [--export-dir DIR]]
+  serve   [--port 4000] [--data ./data] [--solo | --headless [--import-dir DIR] [--export-dir DIR]] [--no-background-prep]
           Run the headless Scarlet engine (default command).
           --solo   loopback only, print SCARLET_READY {...} when up (the desktop app).
           --headless  run with no desktop app on 127.0.0.1 only: clients use the access token,
                       and import only files inside --import-dir DIR (none without it).
           --export-dir DIR  allow cli export to save new MP4 files in this folder only.
+          --no-background-prep  skip speculative source proxies, read-ahead picture/dialogue scans,
+                                and startup backup checkpoints (explicit requests still run).
   cli     <command> [options]
           Run a single command against a local engine. Use cli --help for commands.
   mcp     [--server URL] [--token-file PATH] [--project ID|latest] [--data DIR] [--task ID] [--agent X] [--model M] [--workdir DIR]
@@ -56,6 +58,7 @@ const HELP = `scarlet-engine <command> [options]
 
 Environment: SCARLET_PORT, SCARLET_DATA, SCARLET_SKILLS_SEED,
              SCARLET_HEADLESS=1, SCARLET_IMPORT_DIR, SCARLET_EXPORT_DIR,
+             SCARLET_BACKGROUND_PREP=0 (same as --no-background-prep),
              SCARLET_HOST (bind address, default 127.0.0.1),
              OPENAI_API_KEY, ELEVENLABS_API_KEY, ELEVENLABS_TRANSCRIPTION_MODEL (transcription),
              FFMPEG_PATH / FFPROBE_PATH,
@@ -111,9 +114,15 @@ async function runServe(argv: string[]) {
   ]);
   const solo = args.solo === true;
   const headless = args.headless === true || process.env.SCARLET_HEADLESS === "1";
+  let backgroundPrep = true;
   let importDir: string | undefined;
   let exportDir: import("./headless.js").HeadlessOptions["exportDir"];
   try {
+    if (args["no-background-prep"] !== undefined && args["no-background-prep"] !== true) {
+      throw new Error("--no-background-prep takes no value.");
+    }
+    const bgEnv = process.env.SCARLET_BACKGROUND_PREP?.trim().toLowerCase();
+    backgroundPrep = args["no-background-prep"] !== true && bgEnv !== "0" && bgEnv !== "false";
     if (args.headless !== undefined && args.headless !== true) throw new Error("--headless takes no value. Use --import-dir DIR to choose a folder.");
     if (headless && solo) throw new Error("--headless runs the engine without the desktop app. Leave out --solo.");
     if (args["import-dir"] !== undefined && !headless) throw new Error("--import-dir is for a headless engine. Add --headless.");
@@ -177,9 +186,10 @@ async function runServe(argv: string[]) {
     managedServer,
     desktopPid: solo ? process.ppid : undefined,
     headless: headless ? { importDir, exportDir } : undefined,
-    prepareSourceProxies: true,
-    readPicturesAhead: true,
-    backgroundCheckpoints: true,
+    prepareSourceProxies: backgroundPrep,
+    readPicturesAhead: backgroundPrep,
+    scanDialogueAhead: backgroundPrep,
+    backgroundCheckpoints: backgroundPrep,
     // A server operator must opt in. Do not change the desktop library’s saved reporting preference.
     telemetry: { posthogKey: isSea() && (!headless || process.env.SCARLET_TELEMETRY_ENABLED === "1") ? DEFAULT_POSTHOG_KEY : undefined },
     modelPrices: { fetch },

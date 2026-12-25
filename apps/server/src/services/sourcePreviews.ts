@@ -506,6 +506,7 @@ async function cacheInTurn(ctx: Ctx, id: string): Promise<boolean | "deferred"> 
 }
 
 export function recoverSourcePreviews(ctx: Ctx, projectId?: string) {
+  if (ctx.options.prepareSourceProxies === false) return;
   const requests = ctx.db.prepare(`SELECT m.id, r.worker_pid FROM source_cache_requests r JOIN media m ON m.id = r.media_id
     JOIN projects p ON p.id = m.project_id WHERE p.deleted_at IS NULL AND p.media_paused = 0
     AND (? IS NULL OR p.id = ?)`).all(projectId ?? null, projectId ?? null) as { id: string; worker_pid: number | null }[];

@@ -43,6 +43,7 @@ export function passRecordings(ctx: Ctx, projectId: string): MediaAsset[] {
  * them (`scanAhead` in dialogueDetections.ts).
  */
 export function scanAheadOfPasses(ctx: Ctx, projectId: string): void {
+  if (ctx.options.scanDialogueAhead === false) return;
   const project = ctx.repos.projects.get(projectId);
   if (!project || project.mediaPaused) return;
   let recordings = passRecordings(ctx, projectId);

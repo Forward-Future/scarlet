@@ -34,7 +34,7 @@ node apps/server/dist/cli.js serve --headless `
 
 The engine automatically restricts the library folder to the current Windows account on startup.
 
-The engine prints the port and the location of the private token file. Leave the engine running. Its default port is 4000. Keep the library private, separate from the inbox, and use a dedicated library for unattended jobs. Use `--port` or `SCARLET_PORT` to change the port. Omitting the import directory disables imports by local path. Linked computers and desktop folder watches stay inactive. Packaged headless runs leave anonymous reporting off by default. The operator can opt in with `SCARLET_TELEMETRY_ENABLED=1`, subject to the library’s reporting preference.
+The engine prints the port and the location of the private token file. Leave the engine running. Its default port is 4000. Keep the library private, separate from the inbox, and use a dedicated library for unattended jobs. Use `--port` or `SCARLET_PORT` to change the port. Add `--no-background-prep` (or set `SCARLET_BACKGROUND_PREP=0`) to skip speculative source proxies, read-ahead picture and dialogue scans, and startup backup checkpoints in batch runs or benchmarks; explicit requests still run on demand. Omitting the import directory disables imports by local path. Linked computers and desktop folder watches stay inactive. Packaged headless runs leave anonymous reporting off by default. The operator can opt in with `SCARLET_TELEMETRY_ENABLED=1`, subject to the library’s reporting preference.
 
 ## Drive a project
 
