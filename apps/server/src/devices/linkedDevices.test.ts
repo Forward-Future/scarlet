@@ -24,11 +24,12 @@ import { attachWebSocket } from "../ws.js";
 import { AppUpdates } from "./appUpdates.js";
 import { DeviceLinks, jsonRequest } from "./links.js";
 import { digest } from "./files.js";
+import type { HeldAnswers } from "./heldAnswers.js";
 import { ProjectMoves } from "./moves.js";
 import * as fingerprints from "./fileFingerprints.js";
 import { fileUpload, FileSends } from "./sends.js";
 import { chassisKind, macBatteryIsBuiltIn, onBattery, runsOnBattery } from "./computerKind.js";
-import { Hello, PACK_HEADER, readReply, UNPACKED_HEADER } from "./transport.js";
+import { Hello, HELD_HEADER, PACK_HEADER, readReply, UNPACKED_HEADER } from "./transport.js";
 import type { LinkNet, NetFactory, NetOptions, NetStatus } from "./net.js";
 import { importLut, listLuts } from "../services/luts.js";
 import { importTransitionPack, listTransitionPacks } from "../services/transitions.js";
@@ -638,6 +639,35 @@ it("packs a project's large answers for a Scarlet that can read them, and sends 
   expect(await seen.text()).toBe(older.body.toString());
   expect(seen.headers.get("content-length")).toBe(String(older.body.length));
   expect(seen.headers.has(UNPACKED_HEADER)).toBe(false);
+});
+
+it("doesn't send a project again that hasn't changed after the connection drops, and forgets it with the computer", async () => {
+  const { studio, laptop, account } = await paired();
+  const { project } = await studio.client.createProject({ name: "Interview" });
+  const note = "One long interview ".repeat(600);
+  studio.ctx.repos.projects.update(project.id, { name: note });
+  const [there] = [...account.computers.values()] as [Computer];
+  const asked: unknown[] = [];
+  (there as unknown as { servers: Server[] }).servers[0]!.prependListener("request", (req: IncomingMessage) => {
+    if (req.url === "/api/projects/" + project.id) asked.push(!!req.headers[HELD_HEADER]);
+  });
+  const read = async () => {
+    const answer = await fetch(`${laptop.baseUrl}/api/devices/to/${studio.links.id}/api/projects/${project.id}`, { headers: { authorization: "Bearer " + laptop.token } });
+    return (await answer.json() as { project: { name: string } }).project?.name;
+  };
+  expect(await read()).toBe(note);
+  there.online = false;
+  await laptop.links.refresh();
+  there.online = true;
+  await vi.waitFor(async () => { await laptop.links.reconnect(studio.links.id); expect(await read()).toBe(note); }, { timeout: 5000 });
+  studio.ctx.repos.projects.update(project.id, { name: note + "changed" });
+  expect(await read()).toBe(note + "changed");
+  expect(asked[0]).toBe(false);
+  expect(asked.slice(1).every(Boolean)).toBe(true);
+  const { held } = laptop.links as unknown as { held: HeldAnswers };
+  expect(held.for(there.node).get("/api/projects/" + project.id)).toBeDefined();
+  await laptop.links.remove(studio.links.id);
+  expect(held.for(there.node).get("/api/projects/" + project.id)).toBeUndefined();
 });
 
 it("lets a same-account editor import from Drive directly on the Studio only after opt-in, without exposing account controls", async () => {

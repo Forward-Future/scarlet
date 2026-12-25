@@ -13,6 +13,7 @@ import { ensureColumn } from "../db.js";
 import { badRequest, conflict, forbidden, HttpError, notFound } from "../errors.js";
 import { throttledLog } from "../logText.js";
 import { detectComputerKind } from "./computerKind.js";
+import { HeldAnswers } from "./heldAnswers.js";
 import { DeviceId, EarlierRun, Hello, PeerAgent, forwardHeaders, isClientAbort, packAnswer, readBoundedJson, readReply, send, sendOverAgent, UPTIME_HEADER } from "./transport.js";
 import { linkedConnectorRoute, markConnectorPeer } from "./connectorAccess.js";
 import { EXTERNAL_PEER_HEADER, PEER_HEADER, peerJson } from "./origin.js";
@@ -217,6 +218,8 @@ export class DeviceLinks {
   /** When each connection from here to another computer was made. */
   private readonly dialed = new WeakMap<Duplex, number>();
   private agents = new Map<string, PeerAgent>();
+  /** Outlives a dropped connection, which is when a window reads its project again. */
+  private held = new HeldAnswers();
   private health = new Map<string, PeerHealth>();
   private probing = new Map<string, Promise<boolean>>();
   private polling = new Map<string, Promise<DeviceProjects>>();
@@ -783,6 +786,7 @@ export class DeviceLinks {
     this.probing.clear();
     this.polling.clear();
     this.greeting.clear();
+    this.held.clear();
     this.server?.close();
     this.server = undefined;
     this.library.stop();
@@ -862,6 +866,7 @@ export class DeviceLinks {
     this.health.delete(node);
     this.unreachable.delete(node);
     this.dropPeerConnections(node);
+    this.held.drop(node);
     if (peer) void this.incomingSends.dropForPeer(peer.id).catch(() => {});
     this.letGo();
     this.notifyChanged(true);
@@ -1236,7 +1241,7 @@ export class DeviceLinks {
   async request(id: string, path: string, init: RequestInit = {}, options?: { skipOfflineMark?: boolean }): Promise<Response> {
     const row = await this.ensurePeerReady(id);
     try {
-      const response = await this.ask(row.node, () => sendOverAgent(this.agentFor(row.node), path, init));
+      const response = await this.ask(row.node, () => sendOverAgent(this.agentFor(row.node), path, init, this.held.for(row.node)));
       if (response.status === 410) void this.verifyPeer(row.node, row.id, { showReconnecting: false });
       else if (response.status !== 502 && response.status !== 503 && response.status !== 504) {
         this.noteAlive(row.node);
@@ -1372,7 +1377,7 @@ export class DeviceLinks {
         // scarlet-net keeps a connection open and gives it to whichever computer asks next, so it belongs to the latest.
         if (!this.sockets.has(incoming.socket)) incoming.socket.once("close", () => this.sockets.delete(incoming.socket));
         this.sockets.set(incoming.socket, node);
-        return packAnswer(req, await this.receive(req, node));
+        return await packAnswer(req, await this.receive(req, node));
       } catch (error) { return errorResponse(error); }
       finally {
         const started = this.net?.startedAt;
