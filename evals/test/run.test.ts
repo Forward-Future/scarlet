@@ -9,7 +9,7 @@ import type { Evaluation } from "../src/evaluate.ts";
 import { readJson } from "../src/paths.ts";
 import { runMarkdown, type TrialRow } from "../src/report.ts";
 import { wordDigest } from "../../packages/mcp/src/transcript-digest.ts";
-import { branchName, DEFAULT_CONFIG, positiveNumber, resolveConfigs, runTrial, scorecardGap, selectTrialSkills, trialTranscripts, waitForTask } from "../src/run.ts";
+import { branchName, DEFAULT_CONFIG, positiveNumber, resolveConfigs, runByKey, runTrial, scorecardGap, selectTrialSkills, trialTranscripts, waitForTask } from "../src/run.ts";
 import { cut, lines, media } from "./fixtures.ts";
 
 // A trial waits 10 seconds between its status checks.
@@ -182,4 +182,48 @@ it("saves the cut a pass left playing, with the cuts it settled as it finished, 
     log.mockRestore();
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+it("runs distinct projects concurrently up to the limit while serializing trials on the same project", async () => {
+  const items = [
+    { project: "p1", id: "p1-1" },
+    { project: "p1", id: "p1-2" },
+    { project: "p2", id: "p2-1" },
+    { project: "p2", id: "p2-2" },
+    { project: "p3", id: "p3-1" },
+  ];
+  const activeByProject = new Map<string, number>();
+  const startedOrder: string[] = [];
+  let inFlight = 0, maxInFlight = 0;
+  const gates = new Map<string, () => void>();
+  const wait = (id: string) => new Promise<void>(resolve => { gates.set(id, resolve); });
+  const promise = runByKey(items, {
+    key: x => x.project,
+    concurrency: 2,
+    run: async x => {
+      const n = (activeByProject.get(x.project) ?? 0) + 1;
+      expect(n, `${x.project} overlapped`).toBe(1);
+      activeByProject.set(x.project, n);
+      inFlight++;
+      maxInFlight = Math.max(maxInFlight, inFlight);
+      startedOrder.push(x.id);
+      await wait(x.id);
+      inFlight--;
+      activeByProject.set(x.project, 0);
+      return x.id;
+    },
+    shouldStopKey: id => id === "p1-1",
+  });
+  await Promise.resolve();
+  expect(startedOrder).toEqual(["p1-1", "p2-1"]);
+  gates.get("p1-1")!();
+  for (let i = 0; i < 4; i++) await Promise.resolve();
+  // p1 stopped after p1-1, so p3-1 starts next instead of p1-2.
+  expect(startedOrder).toEqual(["p1-1", "p2-1", "p3-1"]);
+  gates.get("p2-1")!();
+  gates.get("p3-1")!();
+  for (let i = 0; i < 4; i++) await Promise.resolve();
+  gates.get("p2-2")!();
+  expect(await promise).toEqual(["p1-1", "p2-1", "p2-2", "p3-1"]);
+  expect(maxInFlight).toBe(2);
 });
