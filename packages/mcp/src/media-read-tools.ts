@@ -25,7 +25,7 @@ import { fitSync, matchAudio, syncPoints, syncRate } from "./audio-sync.js";
 import { referenceAtSecondary, SAID_ON_SCREEN_WAIT, saidOnScreen, secondaryAtReference } from "./said-on-screen.js";
 import type { ScreenLine } from "./screen-reading.js";
 import { describeGapSound, GAP_SECONDS, type GapSound } from "./gap-sound.js";
-import type { MediaSession } from "./media-session.js";
+import { readWaveformEnvelope, type MediaSession } from "./media-session.js";
 import { eachRecording, RecordingList, recordingsAsked, requireMediaAsset, type SessionErrorHelpers } from "./media-state.js";
 import { json, text, type ToolRegistrar } from "./tool-result.js";
 
@@ -396,20 +396,17 @@ export function registerMediaReadTools(deps: MediaReadToolsDeps) {
       if (referenceId === secondaryId) throw new Error("referenceId and secondaryId are the same recording. Choose two different recordings.");
       const { project } = await getProject();
       const first = requireMediaAsset(project, referenceId), second = requireMediaAsset(project, secondaryId);
-      async function envelope(media: MediaAsset) {
-        const { id } = media;
+      function envelope(media: MediaAsset) {
         const count = Math.floor((media.duration ?? 0) * syncRate);
-        if (media.hasAudio === false || !(count > 0)) return new Float64Array();
-        const values = new Float64Array(count);
-        for (let start = 0; start < count; start += 10000) {
-          const end = Math.min(start + 10000, count);
-          const wave = await readPrepared(id, "waveform", () => client.waveformPeaks(id, start / syncRate, end / syncRate, end - start));
-          if (wave.peaks.length !== end - start) {
-            throw new Error(`The waveform of ${id} covered ${wave.peaks.length} of ${end - start} samples from ${(start / syncRate).toFixed(1)} s. Retry; a truncated source needs a sync point from the editor.`);
-          }
-          values.set(wave.peaks, start);
-        }
-        return values;
+        if (media.hasAudio === false || !(count > 0)) return Promise.resolve(new Float64Array());
+        return readWaveformEnvelope(
+          media.id,
+          count,
+          syncRate,
+          readPrepared,
+          (from, to, points) => client.waveformPeaks(media.id, from, to, points),
+          "Retry; a truncated source needs a sync point from the editor.",
+        );
       }
       const [reference, secondary] = await Promise.all([envelope(first), envelope(second)]);
       const match = matchAudio(reference, secondary);
