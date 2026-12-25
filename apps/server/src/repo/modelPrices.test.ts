@@ -125,3 +125,78 @@ it("never fetches without being given a way to, and keeps the list it has when a
   expect(log).toHaveBeenCalledWith(expect.stringContaining("HTTP 503"));
   expect(failing.rates("gpt-9-sol", undefined, undefined)).toEqual([2, 10, 0.1, 2.5]);
 });
+
+const flush = () => new Promise<void>(r => setTimeout(r, 0));
+const MINUTE_MS = 60 * 1000;
+const HOUR_MS = 60 * MINUTE_MS;
+const DAY_MS = 24 * HOUR_MS;
+
+it("waits for a fresh kept list before fetching on missed() during startup", async () => {
+  const file = join(dir, "model-prices.json");
+  const now = Date.parse(at);
+  await writeFile(file, JSON.stringify({ fetchedAt: new Date(now - MINUTE_MS).toISOString(), models: {} }));
+  const get = vi.fn(async () => new Response(JSON.stringify(raw)));
+  const prices = new ModelPrices({ file, fetch: get as unknown as typeof fetch, now: () => now }, empty);
+
+  for (let i = 0; i < 10; i++) prices.missed();
+  await prices.ready();
+  await prices.ready();
+  await flush();
+  expect(get).not.toHaveBeenCalled();
+});
+
+it("coalesces startup missed() calls into one refresh when the kept list is stale", async () => {
+  const file = join(dir, "model-prices.json");
+  const now = Date.parse(at);
+  await writeFile(file, JSON.stringify({ fetchedAt: new Date(now - 2 * DAY_MS).toISOString(), models: {} }));
+  const get = vi.fn(async () => new Response(JSON.stringify(raw)));
+  const prices = new ModelPrices({ file, fetch: get as unknown as typeof fetch, now: () => now }, empty);
+  const updated = vi.fn();
+  prices.onUpdate = updated;
+
+  for (let i = 0; i < 10; i++) prices.missed();
+  await vi.waitFor(() => expect(updated).toHaveBeenCalledTimes(1));
+  await flush();
+  expect(get).toHaveBeenCalledTimes(1);
+});
+
+it("keeps the daily cooldown when a stale kept list loads alongside a failed startup miss", async () => {
+  const file = join(dir, "model-prices.json");
+  let now = Date.parse(at);
+  await writeFile(file, JSON.stringify({ fetchedAt: new Date(now - 2 * DAY_MS).toISOString(), models: {} }));
+  const get = vi.fn(async () => new Response("nope", { status: 503 }));
+  const log = vi.fn();
+  const prices = new ModelPrices({ file, fetch: get as unknown as typeof fetch, now: () => now, log }, empty);
+
+  prices.missed();
+  await vi.waitFor(() => expect(log).toHaveBeenCalledTimes(1));
+  await flush();
+  for (let i = 0; i < 5; i++) {
+    now += 10 * MINUTE_MS;
+    prices.missed();
+    await flush();
+  }
+  expect(get).toHaveBeenCalledTimes(1);
+});
+
+it("keeps explicit refresh() unconditional during startup without rewinding lastTry", async () => {
+  const file = join(dir, "model-prices.json");
+  let now = Date.parse(at);
+
+  await writeFile(file, JSON.stringify({ fetchedAt: new Date(now - MINUTE_MS).toISOString(), models: {} }));
+  const ok = vi.fn(async () => new Response(JSON.stringify(raw)));
+  const fresh = new ModelPrices({ file, fetch: ok as unknown as typeof fetch, now: () => now }, empty);
+  expect(await fresh.refresh()).toBe(true);
+  expect(ok).toHaveBeenCalledTimes(1);
+
+  await writeFile(file, JSON.stringify({ fetchedAt: new Date(now - 2 * DAY_MS).toISOString(), models: {} }));
+  const fail = vi.fn(async () => new Response("nope", { status: 503 }));
+  const stale = new ModelPrices({ file, fetch: fail as unknown as typeof fetch, now: () => now }, empty);
+  expect(await stale.refresh()).toBe(false);
+  expect(fail).toHaveBeenCalledTimes(1);
+
+  now += HOUR_MS;
+  stale.missed();
+  await flush();
+  expect(fail).toHaveBeenCalledTimes(1);
+});

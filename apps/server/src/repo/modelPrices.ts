@@ -100,6 +100,7 @@ export class ModelPrices implements PriceLookup {
   private fetched: PriceList | undefined;
   private lastTry = 0;
   private loading: Promise<void> | undefined;
+  private pendingMiss = false;
   private refreshing: Promise<boolean> | undefined;
   private readonly now: () => number;
   /** Told when a fetched list replaced the one in use, so totals shown already can be priced again. */
@@ -116,10 +117,12 @@ export class ModelPrices implements PriceLookup {
       if (list && typeof list.fetchedAt === "string" && list.models && typeof list.models === "object") {
         // A list kept from before this build would hide the newer prices it shipped with.
         if (Date.parse(list.fetchedAt) > Date.parse(this.snapshot.fetchedAt)) this.fetched = list;
-        this.lastTry = Date.parse(list.fetchedAt) || 0;
+        this.lastTry = Math.max(this.lastTry, Date.parse(list.fetchedAt) || 0);
       }
     } catch {
       // No list fetched yet.
+    } finally {
+      this.loading = undefined;
     }
   }
 
@@ -135,7 +138,18 @@ export class ModelPrices implements PriceLookup {
   }
 
   missed(): void {
-    if (!this.opts.fetch || this.refreshing || this.now() - this.lastTry < DAY_MS) return;
+    if (!this.opts.fetch || this.refreshing) return;
+    if (this.loading) {
+      if (this.pendingMiss) return;
+      this.pendingMiss = true;
+      const done = () => {
+        this.pendingMiss = false;
+        if (!this.refreshing && this.now() - this.lastTry >= DAY_MS) void this.refresh();
+      };
+      void this.loading.then(done, done);
+      return;
+    }
+    if (this.now() - this.lastTry < DAY_MS) return;
     void this.refresh();
   }
 
