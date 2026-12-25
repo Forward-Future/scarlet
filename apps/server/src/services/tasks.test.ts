@@ -13,7 +13,7 @@ import { claimTask } from "./taskQueue.js";
 import { splitPromptSuggestion } from "./promptSuggestion.js";
 import { pairQuestionsAndAnswers } from "./runAttempts.js";
 import { earlierRequests, taskPrompt } from "./taskPrompts.js";
-import { recoverTasks } from "./taskRecovery.js";
+import { interruptTask, recoverTasks } from "./taskRecovery.js";
 import { runAttemptIds } from "./runAttempts.js";
 import { learningCheckContext } from "./learnings.js";
 import { seedSkillList } from "./skillSeed.js";
@@ -2233,6 +2233,51 @@ it("holds a re-queued session for its linked computer when online and idle, and 
   restoreHeld(new Date(Date.now() - 1_000).toISOString());
   const afterExpiry = claimEdit(local)!;
   expect(afterExpiry.id).toBe(parent.id);
+});
+
+// 2026-12-24: an update restarted Scarlet mid-edit. Its computer was back 13 s later without its models, so a linked
+// computer took the edit and started it over.
+it("waits for the computer that was running an edit to come back after a restart", () => {
+  const { ctx } = app;
+  const owner = localUser(ctx);
+  const agents = [{ id: "codex" as const, installed: true, loggedIn: true }];
+  const putHost = (id: string, found = agents, lastSeenAt = new Date().toISOString()) =>
+    ctx.repos.hosts.put({ id, name: id, userId: owner.id, platform: "darwin", agents: found, online: true, lastSeenAt });
+  const claimEdit = (host: ReturnType<typeof putHost>) => claimTask(ctx, host, undefined, ["codex"], undefined, []);
+  const local = putHost("local_host");
+  const linked = putHost("linked_peer1");
+  const edit = createTask(ctx, { projectId: project.id, kind: "edit", agent: "codex", instruction: "Edit video", createdBy: { type: "human", name: owner.name } });
+  const running = appendTaskEvent(ctx, claimEdit(local)!, { type: "log", text: "init", data: { kind: "init", sessionId: "sess_1" } }).task;
+  expect(running.id).toBe(edit.id);
+
+  vi.useFakeTimers({ toFake: ["Date"] });
+  try {
+    // Scarlet quits for an update that takes longer than the hold, and opens again.
+    interruptTask(ctx, edit.id);
+    vi.setSystemTime(Date.now() + 3 * 60_000);
+    putHost(linked.id);
+    recoverTasks(ctx, true);
+    const resumed = ctx.repos.tasks.get(ctx.repos.tasks.get(edit.id)!.retryTaskId!)!;
+    expect(resumed).toMatchObject({ state: "queued", session: { id: "sess_1" }, sessionHostId: local.id });
+
+    // Its own computer hasn't reported back, then has, but is still looking for its models.
+    expect(claimEdit(linked)).toBeNull();
+    vi.setSystemTime(Date.now() + 13_000);
+    putHost(local.id, []);
+    expect(claimEdit(linked)).toBeNull();
+    const back = claimEdit(putHost(local.id))!;
+    expect(back).toMatchObject({ id: resumed.id, hostId: local.id, session: { id: "sess_1" } });
+
+    // One that doesn't come back gives the edit up after a minute.
+    interruptTask(ctx, back.id);
+    vi.setSystemTime(Date.now() + 3 * 60_000);
+    recoverTasks(ctx, true);
+    expect(claimEdit(putHost(linked.id))).toBeNull();
+    vi.setSystemTime(Date.now() + 61_000);
+    expect(claimEdit(putHost(linked.id))?.hostId).toBe(linked.id);
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 it("queues one follow-up final check when an edit, timestamped request, or revision with doubleCheck finishes with saved changes", async () => {

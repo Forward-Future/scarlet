@@ -61,15 +61,39 @@ const WARM_SESSION_TTL_MS = 10 * 60_000;
 const WARM_SESSION_MAX_CONTEXT = 120_000;
 /** How long a re-queued task with a live CLI session waits for the computer holding that session when it is online and idle. */
 export const SESSION_HOST_HOLD_MS = 15_000;
+/**
+ * The same wait when a restart cut the run short: the computer holding the session has to open Scarlet again and look
+ * for its models first. Without it, another computer took the edit seconds later and started it over (2026-12-24).
+ */
+export const SESSION_HOST_RETURN_MS = 60_000;
 const DOUBLE_CHECK_INSTRUCTION =
   "Run a thorough final check on the current video. Watch and listen where needed, and check pacing, cuts, audio, captions, framing, graphics, and any spoken directions or notes against what was asked and the project’s skills and style guides. Fix clear mistakes, flag anything that needs the editor’s call, and leave what already works alone.";
 const SCOPED_DOUBLE_CHECK_INSTRUCTION =
   "Double-check the edit just made against what was asked and the project’s skills and style guides. Watch and listen to the affected passage where needed, verify pacing, cuts, audio, captions, framing, graphics, and surrounding joins, fix clear mistakes, flag anything that needs the editor’s call, and leave unrelated parts of the video alone.";
 
 /** Expiry timestamp holding a re-queued task for the host that owns its CLI session, or undefined when none is recorded. */
-export function holdForSessionHost(task: Pick<Task, "session" | "sessionHostId">): string | undefined {
-  return task.session && task.sessionHostId ? new Date(Date.now() + SESSION_HOST_HOLD_MS).toISOString() : undefined;
+export function holdForSessionHost(task: Pick<Task, "session" | "sessionHostId">, wait = SESSION_HOST_HOLD_MS): string | undefined {
+  return task.session && task.sessionHostId ? new Date(Date.now() + wait).toISOString() : undefined;
 }
+
+const restartHolds = new WeakMap<Ctx, Set<string>>();
+
+/**
+ * Scarlet has just started, and nothing has said yet which computers are here: a queued task that carries on in a CLI
+ * session waits afresh for the computer holding it, however long the restart took.
+ */
+export function holdSessionsAfterStart(ctx: Ctx): void {
+  const held = new Set<string>();
+  for (const task of ctx.repos.tasks.select("state = 'queued' AND json_type(json, '$.session') = 'object' AND json_extract(json, '$.sessionHostId') IS NOT NULL")) {
+    const from = Math.max(Date.now(), Date.parse(task.retryAfter ?? "") || 0);
+    ctx.repos.tasks.put({ ...task, sessionHoldUntil: new Date(from + SESSION_HOST_RETURN_MS).toISOString() });
+    held.add(task.id);
+  }
+  restartHolds.set(ctx, held);
+}
+
+/** Whether a task's hold began as Scarlet started, before its computer could report back. */
+export const heldSinceStart = (ctx: Ctx, taskId: string) => !!restartHolds.get(ctx)?.has(taskId);
 
 const wakeupTimers = new WeakMap<Ctx, Map<string, { at: number; timer: ReturnType<typeof setTimeout> }>>();
 
