@@ -393,3 +393,47 @@ it("finishes a library read during continuous edits without caching a superseded
   expect(read).toHaveBeenCalledTimes(2);
   expect(db.prepare("SELECT * FROM project_review_counts").all()).toEqual([]);
 });
+
+it("omits project detail columns in summarySteps while preserving header fields and review counts", () => {
+  const suggestion = addSuggestion(repos);
+  const { projectId } = suggestion;
+  repos.projects.saveStyleGuide(projectId, { name: "Brand", text: "G".repeat(10_000), savedAt: "2026-12-01T00:00:00.000Z" });
+  repos.projects.saveCompletedThreads(projectId, { done_thread: "filed" });
+  repos.projects.setEditingPaused(projectId, true);
+  repos.projects.update(projectId, {
+    mediaPaused: true,
+    archived: true,
+    chatModel: { agent: "claude", model: "sample-model" },
+  });
+  repos.projects.putMedia(projectId, { id: "cam", name: "Cam.mp4", kind: "video", path: "cam.mp4", duration: 6 }, "ready");
+  const full = repos.projects.header(projectId)!;
+
+  const indexed = vi.spyOn(db, "indexed");
+  const [summary] = repos.projects.summaries();
+  expect(repos.projects.summaries(projectId)).toEqual([summary]);
+  try {
+    expect(indexed).toHaveBeenCalled();
+    for (const [sql] of indexed.mock.calls) {
+      if (!sql.includes("FROM projects p")) continue;
+      expect(sql).not.toMatch(/\bp\.\*/);
+      expect(sql).not.toMatch(/\b(style_guide|media_folders|reference_files|chat_model|branch_id)\b/);
+      expect(sql).toContain("p.review_revision");
+    }
+  } finally { indexed.mockRestore(); }
+  const { styleGuide: _sg, chatModel: _cm, mediaFolders: _mf, referenceFiles: _rf, branchId: _bi, ...expectedHeader } = full;
+  expect(summary).toEqual({
+    ...expectedHeader,
+    mediaCount: 1,
+    pendingChanges: 1,
+    openNotes: 0,
+    poster: { mediaId: "cam", time: 2 },
+    duration: undefined,
+  });
+  expect(summary).not.toHaveProperty("styleGuide");
+  expect(summary).not.toHaveProperty("chatModel");
+  expect(summary?.branchId).toBeUndefined();
+
+  // Updating review_revision invalidates the cached count read by summarySteps.
+  repos.changes.put({ ...suggestion, state: "approved" });
+  expect(repos.projects.summaries(projectId)[0]!.pendingChanges).toBe(0);
+});
