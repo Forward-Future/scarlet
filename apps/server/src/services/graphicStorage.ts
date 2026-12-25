@@ -30,15 +30,73 @@ export async function prepareGraphicMovie(source: string, work: string, signal: 
   }
 }
 
-function idle(ctx: Ctx, project: string) {
+const MANY = Symbol("many");
+type PathOwner = string | typeof MANY;
+type PathIndex = { byProject: Map<string, PathOwner>; byPath: Map<string, PathOwner> };
+type PassCache = { existingTables: Set<string>; paths?: PathIndex };
+
+// Match SQLite's ASCII-only COLLATE NOCASE rather than Unicode case folding.
+const foldAscii = (s: string) => s.replace(/[A-Z]/g, c => c.toLowerCase());
+
+function recordPathOwner(map: Map<string, PathOwner>, key: string, id: string) {
+  const existing = map.get(key);
+  if (existing === undefined) map.set(key, id);
+  else if (existing !== id) map.set(key, MANY);
+}
+
+function ownedByOther(map: Map<string, PathOwner>, key: string, id: string) {
+  const existing = map.get(key);
+  return existing !== undefined && existing !== id;
+}
+
+function loadPathIndex(ctx: Ctx): PathIndex {
+  const byProject = new Map<string, PathOwner>();
+  const byPath = new Map<string, PathOwner>();
+  // Include every media row (non-ready, soft-removed, and deleted projects) to match the live SQL scan.
+  const rows = ctx.db.prepare("SELECT id, project_id, json_extract(json, '$.path') AS path FROM media")
+    .all() as { id: string; project_id: string; path: unknown }[];
+  for (const row of rows) {
+    if (typeof row.path !== "string") continue;
+    const folded = foldAscii(row.path);
+    recordPathOwner(byProject, `${row.project_id}\0${folded}`, row.id);
+    recordPathOwner(byPath, folded, row.id);
+  }
+  return { byProject, byPath };
+}
+
+function hasPathCollision(ctx: Ctx, id: string, project: string, relPath: string, absPath: string, cache?: PassCache) {
+  if (!cache) {
+    return !!ctx.db.prepare(`SELECT 1 FROM media WHERE id<>? AND
+      ((project_id=? AND json_extract(json,'$.path') COLLATE NOCASE IN (?,?))
+        OR json_extract(json,'$.path') COLLATE NOCASE IN (?,?))`)
+      .get(id, project, relPath, relPath + ".zst", absPath, absPath + ".zst");
+  }
+  const index = cache.paths ??= loadPathIndex(ctx);
+  const rel = foldAscii(relPath);
+  const abs = foldAscii(absPath);
+  return ownedByOther(index.byProject, `${project}\0${rel}`, id) ||
+    ownedByOther(index.byProject, `${project}\0${rel}.zst`, id) ||
+    ownedByOther(index.byPath, abs, id) ||
+    ownedByOther(index.byPath, `${abs}.zst`, id);
+}
+
+function tableExists(ctx: Ctx, name: string, cache?: PassCache) {
+  if (cache?.existingTables.has(name)) return true;
+  const exists = !!ctx.db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(name);
+  // Only cache presence so tables created mid-pass during linking or hand-off are still noticed.
+  if (exists) cache?.existingTables.add(name);
+  return exists;
+}
+
+function idle(ctx: Ctx, project: string, cache?: PassCache) {
   if (ctx.shutdown.aborted || editorFirst.editorActive() || projectBusy(ctx, project)) return false;
   if (!ctx.db.prepare("SELECT 1 FROM projects WHERE id = ? AND deleted_at IS NULL AND media_paused = 0").get(project)) return false;
   // A paused move resumes against a snapshot of both the media rows and file sizes.
-  return !ctx.db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='linked_outgoing'").get() ||
+  return !tableExists(ctx, "linked_outgoing", cache) ||
     !ctx.db.prepare("SELECT 1 FROM linked_outgoing WHERE project=?").get(project);
 }
 
-function candidate(ctx: Ctx, id: string) {
+function candidate(ctx: Ctx, id: string, cache?: PassCache) {
   const m = ctx.repos.projects.getMedia(id);
   if (!m || m.status !== "ready" || m.kind !== "graphic" || m.provenance?.by !== "agent" ||
       (m.storage !== undefined && m.storage !== "library") || m.hasAudio || !m.hash || !/^[a-f0-9]{64}$/.test(m.hash) ||
@@ -50,14 +108,11 @@ function candidate(ctx: Ctx, id: string) {
   const path = join(dir, m.path);
   const info = lstatSync(path, { throwIfNoEntry: false });
   if (!info?.isFile()) return;
-  if (ctx.db.prepare(`SELECT 1 FROM media WHERE id<>? AND
-      ((project_id=? AND json_extract(json,'$.path') COLLATE NOCASE IN (?,?))
-        OR json_extract(json,'$.path') COLLATE NOCASE IN (?,?))`)
-      .get(id, project, m.path, m.path + ".zst", path, path + ".zst")) return;
-  if (ctx.db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='linked_sends'").get() &&
+  if (hasPathCollision(ctx, id, project, m.path, path, cache)) return;
+  if (tableExists(ctx, "linked_sends", cache) &&
       ctx.db.prepare("SELECT 1 FROM linked_sends s, json_each(s.job,'$.items') i WHERE json_extract(i.value,'$.source')=?")
         .get(path)) return;
-  if (ctx.db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='linked_handoff_graphics'").get() &&
+  if (tableExists(ctx, "linked_handoff_graphics", cache) &&
       ctx.db.prepare("SELECT 1 FROM linked_handoff_graphics WHERE media_id=? AND until_ms>=?").get(id, Date.now())) return;
   return { project, id, path, info, hash: m.hash };
 }
@@ -165,10 +220,11 @@ async function* storedGraphics(ctx: Ctx, inspected: Map<string, string>, order: 
 export async function compactStoredGraphics(ctx: Ctx, inspected = new Map<string, string>(), unsupportedVolumes = new Set<number>()) {
   await recover(ctx);
   let changed = 0;
+  const cache: PassCache = { existingTables: new Set() };
   for await (const row of storedGraphics(ctx, inspected, "DESC")) {
     try {
-      const asset = candidate(ctx, row.id);
-      if (!asset || asset.info.nlink !== 1 || unsupportedVolumes.has(asset.info.dev) || !idle(ctx, asset.project)) continue;
+      const asset = candidate(ctx, row.id, cache);
+      if (!asset || asset.info.nlink !== 1 || unsupportedVolumes.has(asset.info.dev) || !idle(ctx, asset.project, cache)) continue;
       const work = join(ctx.paths.tmp, "graphic-" + randomUUID());
       const signal = ctx.mediaSignal(asset.project);
       await mkdir(work, { mode: 0o700 });
@@ -225,17 +281,18 @@ export async function archiveStoredGraphics(ctx: Ctx, skipped = new Map<string, 
   if (!seekableGraphicsSupported() || ctx.shutdown.aborted || editorFirst.editorActive() || encoding(ctx)) return 0;
   let changed = 0;
   const cold = new Map<string, boolean>();
+  const cache: PassCache = { existingTables: new Set() };
   for await (const { id, project_id: project } of storedGraphics(ctx, skipped, "ASC")) {
-    if (!cold.has(project)) cold.set(project, idle(ctx, project) && graphicsAreCold(ctx, project));
+    if (!cold.has(project)) cold.set(project, idle(ctx, project, cache) && graphicsAreCold(ctx, project));
     if (!cold.get(project)) continue;
     let volume: number | undefined;
     try {
-      const asset = candidate(ctx, id);
+      const asset = candidate(ctx, id, cache);
       if (!asset || asset.info.nlink !== 1 || asset.info.size < 1024 * 1024) continue;
       volume = asset.info.dev;
       if (unsupportedVolumes.has(volume)) continue;
       if (encoding(ctx)) break;
-      if (!idle(ctx, project) || !graphicsAreCold(ctx, project)) { cold.set(project, false); continue; }
+      if (!idle(ctx, project, cache) || !graphicsAreCold(ctx, project)) { cold.set(project, false); continue; }
       const archive = asset.path + ".zst";
       // Never replace an unexpected file. A crash between publication and unlink may leave both good copies.
       if (lstatSync(archive, { throwIfNoEntry: false })) continue;
