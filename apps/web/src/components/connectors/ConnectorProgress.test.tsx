@@ -52,6 +52,22 @@ afterEach(async () => {
   vi.unstubAllGlobals();
 });
 
+it("shows a Google Photos transcode with indeterminate progress until its size is known", async () => {
+  jobs = [{ ...camera, size: 0, received: 1024, transcoded: true }];
+  await act(async () => root.render(<ConnectorProgress projectId="interview" provider="google-photos" />));
+  expect(connectors).toHaveBeenCalledWith(null, "google-photos");
+  expect(el.textContent).toContain("Google Photos transcode");
+  expect(el.textContent).not.toContain("100%");
+  expect(el.textContent).not.toContain(" of ");
+  expect(el.querySelector("progress")?.hasAttribute("value")).toBe(false);
+  await click("Pause");
+  expect(drive.change).toHaveBeenCalledWith("interview", camera.id, "pause");
+  jobs = [{ ...camera, size: 0, received: 0, transcoded: true, state: "paused" }];
+  await changed();
+  expect(el.textContent).toContain("Paused");
+  expect(el.textContent).not.toContain("Downloading");
+});
+
 it("shows multi-gigabyte progress on the project computer and controls the selected download there", async () => {
   await mount("interview", "studio");
   expect(connectors).toHaveBeenCalledWith("studio");

@@ -4,6 +4,7 @@ import { setSdrPreview, useSdrPreview } from "../components/player/hdrPreview";
 import { SettingsSearch } from "./SettingsSearch";
 import { NarrationConnection } from "../components/connectors/NarrationConnection";
 import { DriveConnection } from "../components/connectors/DriveConnection";
+import { GooglePhotosSettings } from "../components/connectors/GooglePhotosSettings";
 import elevenLabsWordmark from "../assets/providers/elevenlabs-wordmark.svg";
 import { ImportExportSettings } from "./ImportExportSettings";
 import { SettingsRevision } from "../components/shell/useServerSetting";
@@ -800,6 +801,7 @@ export function SettingsPage() {
             {tab === "connectors" && (
               <>
                 <DriveConnection />
+                <GooglePhotosSettings returnTo={returnTo} />
                 <NarrationConnection />
                 <YouTubeSettings />
               </>

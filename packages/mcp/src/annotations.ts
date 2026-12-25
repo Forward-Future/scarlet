@@ -17,7 +17,7 @@ const READ_TOOLS = new Set<string>([
   "transcript_get", "transcript_search", "waveform_get", "sound_picture", "media_profile", "music_beats", "audio_sync",
   "dialogue_scan", "dialogue_check_join", "dialogue_review_inspect",
   "change_get", "change_list", "notes_list", "render_status", "export_report", "mix_loudness", "skills_list",
-  "edits_list", "mix_list", "version_history", "tasks_list", "scarlet_status", "media_wait",
+  "edits_list", "mix_list", "version_history", "tasks_list", "scarlet_status", "media_wait", "google_photos_wait",
   "color_analyze", "color_match", "color_track", "media_frame", "timeline_frame", "frame_contact_sheet", "frame_contact_sheet_batch", "change_review_cut", "source_audio", "listen", "watch_video", "watch", "playback_confirm",
   "screen_text", "screen_reading", "screen_motion", "faces", "lip_sync", "multicam_analyze", "graphic_get", "attachment_read", "style_guide_get", "style_guide_preview_get",
   "learn_session_get", "learn_video_frame", "learn_video_clip", "learn_video_audio", "learn_watch", "learn_listen",
@@ -39,6 +39,6 @@ export function toolAnnotations(name: ScarletToolName | string): ToolAnnotations
   if (name === "hand_off" || name === "independent_review") return handsOff;
   if (name === "web_image" || name === "web_sound" || name === "web_capture" || name === "web_video") return fromWeb;
   if (name === "narration_options") return fromWeb;
-  if (name === "narration_generate") return { ...write, openWorldHint: true };
+  if (name === "narration_generate" || name === "google_photos_picker") return { ...write, openWorldHint: true };
   return READ_TOOLS.has(name) ? read : write;
 }

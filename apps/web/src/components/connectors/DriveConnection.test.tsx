@@ -4,7 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { connectors, type ConnectorStatus } from "../../lib/connectors";
 import { desktop } from "../../lib/desktop";
-import { DriveConnection } from "./DriveConnection";
+import { DriveConnection, GooglePhotosConnection } from "./DriveConnection";
 
 const drive = vi.hoisted(() => ({
   status: vi.fn(), connect: vi.fn(), cancel: vi.fn(), disconnect: vi.fn(), allowLinked: vi.fn(),
@@ -48,6 +48,21 @@ afterEach(async () => {
   vi.restoreAllMocks();
   vi.useRealTimers();
   vi.unstubAllGlobals();
+});
+
+it("connects just the selected Photos account locally without a linked-computers toggle", async () => {
+  await act(async () => root.render(<GooglePhotosConnection />));
+  expect(el.textContent).toContain("Google Photos");
+  await click("Connect Google Photos");
+  expect(desktop.openUrl).toHaveBeenCalledWith(authUrl);
+  status = connected;
+  await advance(1200);
+  expect(el.textContent).toContain(connected.account);
+  expect(sharing()).toBeNull();
+  expect(vi.mocked(connectors).mock.calls.every(([device, provider]) => !device && provider === "google-photos")).toBe(true);
+  await click("Disconnect");
+  await click("Disconnect", el.querySelector("dialog")!);
+  expect(drive.disconnect).toHaveBeenCalledOnce();
 });
 
 it("opens Google in the external browser, waits for sign-in and returns the picker to the local account", async () => {
