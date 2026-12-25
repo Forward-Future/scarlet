@@ -17,7 +17,7 @@ export const MAC_RUNTIME_PATTERN = new RegExp([
   String.raw`["']darwin["']\s*[!=]==?\s*process\.platform\b`,
   String.raw`\bos\.platform\(\)`,
   String.raw`\bxcrun\b`,
-  String.raw`measureLayout\.swift`,
+  String.raw`measureLayout(?:\.swift|Binary\b)`,
   String.raw`\bnativeFrameBinary\b`,
   String.raw`\bnative-playback\b`,
   String.raw`\b(?:hdiutil|codesign|plutil|osascript|pbcopy|pbpaste|otool|lipo|sw_vers|vm_stat|pmset|sysctl)\b`,
@@ -78,7 +78,7 @@ export function findSwiftHelperPattern(root = repoRoot) {
     for (const entry of readdirSync(testDir)) {
       if (!/\.(?:ts|tsx|mjs)$/.test(entry)) continue;
       const full = join(testDir, entry);
-      if (statSync(full).isFile() && readFileSync(full, "utf8").includes("measureLayout.swift")) {
+      if (statSync(full).isFile() && /measureLayout(?:\.swift|Binary\b)/.test(readFileSync(full, "utf8"))) {
         helpers.add(entry.replace(/\.[^.]+$/, ""));
       }
     }

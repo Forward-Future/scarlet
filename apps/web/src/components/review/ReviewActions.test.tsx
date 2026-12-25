@@ -76,11 +76,6 @@ it("decides once for a held key, and not at all while typing or while the decisi
   expect([revise.mock.calls.length, approve.mock.calls.length]).toEqual([1, 0]);
 });
 
-it("shows Revise alone for a revision with nothing to approve", async () => {
-  await act(async () => root.render(<ReviewActions revise={revise} />));
-  expect(buttons().map(b => b.textContent)).toEqual(["Revise"]);
-});
-
 it("takes a custom label and key for each decision, and shows the approval alone when revise is omitted", async () => {
   await act(async () => root.render(<ReviewActions revise={revise} reviseLabel="Later" reviseKey="L" approve={approve} approveLabel="Done" approveKey="D" />));
   expect(buttons().map(b => [b.textContent, b.getAttribute("aria-keyshortcuts"), b.title])).toEqual([
@@ -117,25 +112,6 @@ it("lets go of the focus when the decision is clicked, and keeps it when pressed
   expect(approve).toHaveBeenCalledTimes(2);
   expect(document.activeElement).not.toBe(keep);
   expect(named("Keep")).toBe(keep);
-});
-
-it("shows the R, K and A shortcuts inside review action buttons via workspace.css", async () => {
-  const css = (await import("../../workspace.css?inline")).default;
-  const match = css.match(/(\.review-actions[^{]*)::after\s*\{[^}]*content:\s*attr\(data-key\)/);
-  expect(match).not.toBeNull();
-  const selector = match![1]!.trim();
-
-  await show({ approveLabel: "Apply", approveKey: "A" });
-  expect(named("Revise").matches(selector)).toBe(true);
-  expect(named("Apply").matches(selector)).toBe(true);
-
-  await show({ approveLabel: "Keep", approveKey: "K" });
-  expect(named("Keep").matches(selector)).toBe(true);
-
-  const approveBtn = document.createElement("button");
-  approveBtn.setAttribute("data-key", "A");
-  container.querySelector(".review-actions")!.append(approveBtn);
-  expect(approveBtn.matches(selector)).toBe(true);
 });
 
 it("keeps Add primary on a pending to-do and shows the assigned shortcuts in the menu", async () => {

@@ -21,13 +21,14 @@ const drive = vi.hoisted(() => ({
   path: "",
   back: Promise.withResolvers<void>(),
   blocked: new Set<string>(),
+  realpaths: new Set<string>(),
   pending: 0,
   wake: undefined as (() => void) | undefined,
 }));
 vi.mock("node:fs/promises", async real => {
   const fs = await real<typeof import("node:fs/promises")>();
   const bump = () => { const wake = drive.wake; drive.wake = undefined; wake?.(); };
-  const waits = <A extends unknown[], T>(call: (...args: A) => Promise<T>) => async (...args: A) => {
+  const waits = <A extends unknown[], T>(call: (...args: A) => Promise<T>, onDone?: (target: string) => void) => async (...args: A) => {
     const target = String(args[0]);
     if (drive.path && target.startsWith(drive.path)) {
       const { back, blocked } = drive;
@@ -37,9 +38,9 @@ vi.mock("node:fs/promises", async real => {
       return call(...args);
     }
     drive.pending++;
-    try { return await call(...args); } finally { drive.pending--; bump(); }
+    try { return await call(...args); } finally { onDone?.(target); drive.pending--; bump(); }
   };
-  return { ...fs, stat: waits(fs.stat), lstat: waits(fs.lstat), realpath: waits(fs.realpath), mkdir: waits(fs.mkdir),
+  return { ...fs, stat: waits(fs.stat), lstat: waits(fs.lstat), realpath: waits(fs.realpath, target => drive.realpaths.add(target)), mkdir: waits(fs.mkdir),
     readdir: waits(fs.readdir), open: waits(fs.open) };
 });
 
@@ -64,15 +65,16 @@ afterEach(async () => {
 });
 
 function stopsAnswering(shouldAdvanceTime = true) {
-  Object.assign(drive, { path: join(root, "drive"), back: Promise.withResolvers<void>(), blocked: new Set<string>() });
+  Object.assign(drive, { path: join(root, "drive"), back: Promise.withResolvers<void>(), blocked: new Set<string>(), realpaths: new Set<string>() });
   // The clock still runs, for the folders that do answer. The tests only skip the wait for this drive.
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"], shouldAdvanceTime });
 }
-async function waitForStuckDrive() {
+async function waitForStuckDrive(mustFinish?: string) {
+  const ready = () => drive.blocked.size > 0 && drive.pending === 0 && (!mustFinish || drive.realpaths.has(mustFinish));
   while (true) {
-    if (drive.blocked.size > 0 && drive.pending === 0) {
+    if (ready()) {
       await new Promise<void>(resolve => setImmediate(resolve));
-      if (drive.blocked.size > 0 && drive.pending === 0) return;
+      if (ready()) return;
     }
     await new Promise<void>(resolve => { drive.wake = resolve; });
   }
@@ -143,7 +145,7 @@ it("still opens whole-computer starting places while a standard folder's drive d
   const standards = standardVideoFoldersFor(userHome, process.platform, ctx.options.env);
   const request = browseVideos(ctx, userHome, defaultVideoFolders(ctx), "root", 0, new AbortController().signal, standards);
   // Wait until real folder checks (including Downloads) finish before advancing past the stuck drive's 500 ms timeout.
-  await waitForStuckDrive();
+  await waitForStuckDrive(join(userHome, "Downloads"));
   await vi.advanceTimersByTimeAsync(500);
   vi.useRealTimers();
   const { directories } = await request;

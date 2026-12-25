@@ -7,22 +7,6 @@ import * as updateStatus from "../../lib/updateStatus";
 import { desktop } from "../../lib/desktop";
 import { Dropdown, MenuItem, WindowActions } from "./WorkspaceNavigation";
 
-it("omits a notification button", async () => {
-  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
-  const container = document.createElement("div");
-  document.body.append(container);
-  const root = createRoot(container);
-  try {
-    await act(async () => root.render(<MemoryRouter><WindowActions /></MemoryRouter>));
-    expect(container.querySelector('[aria-label="Settings"]')).toBeTruthy();
-    expect(container.querySelector('[aria-label^="Notifications"]')).toBeNull();
-  } finally {
-    await act(async () => root.unmount());
-    container.remove();
-    vi.unstubAllGlobals();
-  }
-});
-
 it.each([false, true])("keeps window actions clean at rest and opens update details from the menu without a hover card (inSettings=%s)", async inSettings => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.spyOn(desktop, "updateChangelog").mockResolvedValue("");

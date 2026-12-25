@@ -1,4 +1,3 @@
-// @vitest-environment happy-dom
 import { expect, it } from "vitest";
 import type { ThreadEdit } from "@scarlet/shared";
 import { decidedPassCalls, passForYouOrder, rejectedCallEdits, rejectedCallIndex, rejectedCallRef } from "./passCalls";

@@ -64,7 +64,7 @@ it("repairs only H.264 sections with a missing picture and refuses a second bad 
     encode.mockRestore();
     await fs.rm(dir, { recursive: true, force: true });
   }
-}, 60_000);
+});
 
 /** Hash every decoded frame and block of samples, including their presentation times. */
 async function decoded(file: string) {

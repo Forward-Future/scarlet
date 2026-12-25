@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { applyOps, emptyTimeline, makeMediaClip, makeTrack, type Change, type TimeRange, type Timeline } from "@scarlet/timeline";
 import type { CutAdjustOptions } from "../../components/review/TimelineCutTrim";
 import type { Call } from "../../lib/passCalls";
-import { cutLockText, footageEnds, meetingCuts, useCutAdjust } from "./useCutAdjust";
+import { footageEnds, meetingCuts, useCutAdjust } from "./useCutAdjust";
 import { cutsOnVersion } from "./useCallListen";
 
 vi.mock("../../components/transcript/useTranscriptWindow", () => ({ useTranscriptWindow: () => ({ transcripts: [] }) }));
@@ -161,11 +161,4 @@ describe("an applied cut's edges", () => {
     expect(adjust?.locked).toBeUndefined();
   });
 
-  it("say plainly what holds a cut", () => {
-    expect(cutLockText({ why: "transition" })).toBe("Can’t drag this cut: a transition sits on it. Revise (R) to change it.");
-    expect(cutLockText({ why: "across", clip: { kind: "caption", id: "c" } as never, track: { kind: "video" } as never }))
-      .toBe("Can’t drag this cut: a caption runs across it. Revise (R) to change it.");
-    expect(cutLockText({ why: "across", clip: { kind: "media", id: "m" } as never, track: { kind: "audio" } as never }))
-      .toBe("Can’t drag this cut: a sound runs across it. Revise (R) to change it.");
-  });
 });

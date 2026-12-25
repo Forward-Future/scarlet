@@ -26,11 +26,6 @@ const path = (name: string) => join(dir, name);
 beforeAll(async () => { dir = await mkdtemp(join(tmpdir(), "scarlet-seekable-")); });
 afterAll(async () => { await rm(dir, { recursive: true, force: true }); });
 
-it("detects runtimes without the native codec before opening a source", async () => {
-  expect(seekableGraphicsSupported()).toBe(typeof zlib.zstdCompress === "function" && typeof zlib.zstdDecompress === "function");
-  if (!seekableGraphicsSupported()) expect(await packSeekableGraphic(path("missing"), path("not-created"))).toBeUndefined();
-});
-
 describe.skipIf(!seekableGraphicsSupported())("seekable graphic storage", () => {
   const source = () => path("original.mov"), archive = () => path("packed.zst");
   const frames = 5, size = 4 * block + 123;

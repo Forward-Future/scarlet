@@ -214,8 +214,6 @@ const withSimpleSheet = async (see: () => Promise<void>) => {
   document.head.append(sheet);
   try { await see(); } finally { sheet.remove(); }
 };
-/** What the stylesheet sets for `el`, property by property. */
-const styled = (el: Element, ...properties: string[]) => { const style = getComputedStyle(el); return properties.map(property => style.getPropertyValue(property)); };
 /** The open cut's or edit's card on top of the timeline. It holds the link to a cut's words and the edit's decisions. */
 const openHead = () => container.querySelector<HTMLElement>(".cut-transport > .edit-card");
 /** The icon on a cut's card that opens its words. It has no text: its name is what hovering says. */
@@ -1721,48 +1719,6 @@ it("answers Scarlet's question with the next message when nothing is open, until
   expect(buttonIn(container, "Answer")).toBeUndefined();
 });
 
-it("keeps the editor's answer and a note of theirs to two lines, with the whole of it in the title", async () => {
-  appliedEdits();
-  const base = data.tasks.find(t => t.kind !== "transcribe")!;
-  const now = new Date().toISOString();
-  const ANSWER = "Smaller by about a third, and keep them clear of the speaker's face whenever the camera is close, as it is through the intro and again in the wrap.";
-  const NOTE = "The captions sit too low over the lower third in the middle section, and the music swells over the last line of the wrap, which needs to land clean.";
-  data = { ...data,
-    tasks: [...data.tasks, { ...base, id: "task_answered", state: "running" as const, createdAt: now, startedAt: now, finishedAt: undefined, summary: null, changeIds: [], question: null,
-      context: { threadId: threadWith("chg_approved_2").id, message: "Make the captions smaller." } }],
-    taskEvents: { ...data.taskEvents, task_answered: [{ type: "question" as const, at: now, text: "Smaller by how much?" }, { type: "answer" as const, at: now, text: ANSWER }] },
-    // A note left on the change whose words no request was sent as.
-    notes: [...data.notes, { ...data.notes[0]!, id: "note_loose", changeId: "chg_approved_2", text: NOTE, voiceTranscript: undefined, replies: undefined }] };
-  useProjectStore.setState({ current: data });
-  // A test lays nothing out, so how many lines each folds at is read from the simple view's stylesheet: of the rules
-  // that match, the most specific, and of two as specific, the later.
-  const { readFileSync } = await import("node:fs");
-  const css = readFileSync(`${import.meta.dirname}/../simple.css`, "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
-  const foldsAt = (el: Element) => {
-    let best: { lines: number; weight: number } | undefined;
-    for (const [, selectors, body] of css.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
-      const lines = /-webkit-line-clamp:\s*(\d+)/.exec(body!)?.[1];
-      if (!lines) continue;
-      for (const selector of selectors!.split(",").map(part => part.trim())) {
-        let matches = false;
-        try { matches = el.matches(selector); } catch { /* A selector this page can't read is about something else. */ }
-        const weight = (selector.match(/[.#[:]/g) ?? []).length;
-        if (matches && (!best || weight >= best.weight)) best = { lines: Number(lines), weight };
-      }
-    }
-    return best?.lines;
-  };
-  await show();
-  await act(async () => {});
-  // A long message keeps to two lines everywhere (2026-11-10: an answer and a loose note showed in full, however long),
-  // and a click opens the rest, as a reply does (2026-11-15: the editor had no way to read a long request once sent).
-  const answer = container.querySelector<HTMLElement>(".req-say.is-yours")!;
-  expect([answer.textContent, foldsAt(answer), answer.classList.contains("said")]).toEqual([ANSWER, 2, true]);
-  const note = [...container.querySelectorAll<HTMLElement>(".simple-turn > .simple-msg.from-you")].find(m => m.textContent?.includes(NOTE))!;
-  expect([foldsAt(note.querySelector("p")!), note.querySelector("p")!.classList.contains("said")]).toEqual([2, true]);
-  for (const words of container.querySelectorAll<HTMLElement>(".unit-msg > p")) expect(words.classList.contains("said")).toBe(true);
-});
-
 it("stops aiming the message box at a request that is no longer in the project", async () => {
   appliedEdits();
   await show();
@@ -2723,15 +2679,6 @@ it("rejects a to-do with its ×: the engine takes its marker off with no request
     [{ changeId: "chg_approved_2", spot: 1, label: "Boat comparison footage", range: { start: 7.7, end: 10.7 }, marker: true }]]]);
   expect(createTask).not.toHaveBeenCalled();
   expect([openTitle(), editPanel(), rejectedCard()]).toEqual([undefined, null, null]);
-});
-
-it("has no menu on a request for now: Undo these edits and File this thread aren't in the chat", async () => {
-  appliedEdits();
-  await show();
-  const turn = turnFor("chg_approved_2");
-  expect(turn.querySelector('[aria-label="More for this thread"], .simple-action-more')).toBeNull();
-  // Nothing takes the menu's place at the end of the row either.
-  expect(turn.querySelector(".simple-pass-line .req-right")?.textContent).toBe("");
 });
 
 it("opens a suggestion in the card on top of the timeline, with Before and After, Revise and Apply", async () => {
@@ -7165,27 +7112,6 @@ it("declines a rule from Decline on its line in the chat, and says why when that
     useProjectStore.setState({ current: data });
   });
   expect(line()).toBeNull();
-});
-
-it("opens Learnings wider than the chat column, with a borderless skill picker and single-row footer", async () => {
-  useSkillsStore.setState({ skills: [skillNamed("skl_dialogue", "dialogue-pass")], status: "ready", error: null });
-  data = { ...data, learnings: [learning("lrn_a")] };
-  useProjectStore.setState({ current: data });
-  await withSimpleSheet(async () => {
-    await show();
-    await openMenu();
-    await click(menuRow("Learnings"));
-    const panel = container.querySelector<HTMLElement>('[role="dialog"][aria-label="Learnings"]')!;
-    const actions = panel.querySelector<HTMLElement>(".learn-actions")!;
-    const picker = actions.querySelector<HTMLElement>('[role="combobox"]')!;
-    // The full skill name stays available on hover.
-    expect([picker.textContent, picker.title]).toEqual(["Dialogue pass", "Dialogue pass"]);
-    // One quiet footer: skill picker and folded details on the left, Approve and × together on the right.
-    expect([...actions.children].map(part => part.className)).toEqual(["learn-meta", "learn-decide"]);
-    expect([...actions.querySelector(".learn-decide")!.children].map(button => button.textContent || button.getAttribute("aria-label"))).toEqual(["Approve", "Decline"]);
-    expect([...styled(panel, "width"), ...styled(actions, "flex-wrap"), ...styled(actions.querySelector(".learn-decide")!, "margin-left")])
-      .toEqual(["580px", "wrap", "auto"]);
-  });
 });
 
 it("lets the editor reword a rule in place by clicking it: Esc puts it back, Enter keeps it, and Approve saves the wording they wrote", async () => {

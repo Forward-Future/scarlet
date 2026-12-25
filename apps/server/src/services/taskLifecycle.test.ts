@@ -1,7 +1,8 @@
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it as vitestIt, vi } from "vitest";
+import { partedIt } from "../../../../test/parts";
 import { createProject, timelineFromKeepRanges, type Change, type Project } from "@scarlet/timeline";
 import { ATTEMPT_HEADER, TASK_HEADER, type Task, type TaskPrompt } from "@scarlet/shared";
 import { createApp, type ScarletApp } from "../app.js";
@@ -12,6 +13,9 @@ import { appendTaskEvent, createTask, saveTask } from "./tasks.js";
 import { recoverTasks } from "./taskRecovery.js";
 import { storeVersion } from "./timeline.js";
 import * as machine from "./machine.js";
+
+/** A full run spreads this file's tests over taskLifecycle.part*.test.ts. */
+const it = partedIt(vitestIt);
 
 let dataDir: string;
 let app: ScarletApp;

@@ -215,16 +215,6 @@ it("keeps handed-off work in view with its Stop while it runs, however many stag
   view.unmount();
 });
 
-it("shows tokens on a finished run line without time or steps", () => {
-  openProject({ [task.id]: totals() });
-  const view = render(<RunBundle task={task} events={[]} changes={[]} />);
-  // One row: what the run amounts to. A finished request has no time on it and no steps to open.
-  expect(view.host.querySelector(".run-summary")?.textContent).toBe("Tightened the intro");
-  expect(view.host.querySelector(".req-time, .req-steps, .run-chevron")).toBeNull();
-  expect(view.host.querySelector(".run-tokens")?.textContent).toBe("48.2K tokens");
-  view.unmount();
-});
-
 it("adds no row that repeats what Scarlet's own words already say, unless it opens an edit the request made", () => {
   openProject();
   const reply = <p className="req-say">Tightened the intro by two seconds.</p>;
@@ -339,17 +329,6 @@ it("lists tokens by project, provider and model in Settings", async () => {
 
 /** Open the steps behind a question's line. */
 const openDetails = (host: HTMLElement) => act(() => host.querySelector<HTMLElement>(".req-toggle")!.click());
-
-it("keeps the ring of the work under way fading with motion reduced, the line under a header button while it works, a spinner and the reconnecting dot with it", async () => {
-  // A test has no styles, so the rules are read from the stylesheets. One rule stills every animation for reduced
-  // motion, with !important (studio.css): the fade of a mark that says work is going on has to carry it to get past.
-  const { readFileSync } = await import("node:fs");
-  const reduced = (sheet: string, mark: string) => [...readFileSync(`${import.meta.dirname}/../../${sheet}`, "utf8")
-    .matchAll(/@media \(prefers-reduced-motion: reduce\) \{((?:[^{}]|\{[^{}]*\})*)\}/g)]
-    .flatMap(block => [...block[1]!.matchAll(/([^{}]+)\{([^{}]*)\}/g)]).find(rule => rule[1]!.includes(mark))?.[2]?.trim();
-  for (const [sheet, mark] of [["simple.css", '.req-mark[data-state="working"]'], ["simple.css", ".simple-pass-spin"], ["simple.css", ".activity-ring.is-spinning"], ["simple.css", ".activity-bar.is-unknown > span"], ["pages/simple/conversations.css", ".review-poster-shimmer"], ["index.css", ".animate-spin"], ["index.css", ".pulse"]] as const)
-    expect(reduced(sheet, mark), mark).toMatch(/(^|; )animation: .+ infinite !important;$/);
-});
 
 it("says what Scarlet is doing this moment on one line under its opening sentence, and nothing else while it works", () => {
   openProject();

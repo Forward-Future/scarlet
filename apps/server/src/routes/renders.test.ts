@@ -43,6 +43,8 @@ vi.mock("../render/loudness.js", async real => {
 beforeEach(() => {
   directory = mkdtempSync(join(tmpdir(), "scarlet-render-routes-test-"));
   fails = false;
+  // Isolate from the host's live memory and the initial async macOS memory probe.
+  vi.spyOn(machine, "effectiveRenderLimits").mockReturnValue({ concurrency: 2, burst: 0, lowMemory: false });
   loudness.fails = false;
   workspace = createApp({
     dataDir: directory, skillsSeedDir: join(directory, "empty-seed"), env: {}, log: () => {},

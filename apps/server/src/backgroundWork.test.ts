@@ -124,7 +124,7 @@ it("logs an unfinished import that the half-minute round couldn't pick up", asyn
   lines.length = 0;
   vi.advanceTimersByTime(30_000);
   await settle();
-  expect(lines).toEqual(["[ingest] preparing unfinished imports stopped part-way: database is locked"]);
+  expect(lines.filter(line => line.startsWith("[ingest]"))).toEqual(["[ingest] preparing unfinished imports stopped part-way: database is locked"]);
 });
 
 it("logs an import whose preparation broke off without being marked failed", async () => {

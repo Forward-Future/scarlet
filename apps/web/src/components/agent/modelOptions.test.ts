@@ -2,7 +2,7 @@
 import { describe, expect, it } from "vitest";
 import type { ModelOptions } from "@scarlet/shared";
 import { effortLevel, normalizeSpeedTier, optionLabel, orderEfforts, supportedOptions } from "./modelOptions";
-import { formatQuotaTooltip, formatRelativeAge, formatResetCountdown, isQuotaStale, minRemainingPercent, providerShortName, summaryBuckets } from "./subscriptionQuota";
+import { formatQuotaTooltip, formatRelativeAge, formatResetCountdown, isQuotaStale, minRemainingPercent, summaryBuckets } from "./subscriptionQuota";
 
 const profile = (efforts: string[], speeds: string[]) =>
   ({ efforts: efforts.map(id => ({ id })), speeds: speeds.map(id => ({ id })) }) as unknown as ModelOptions;
@@ -103,8 +103,4 @@ describe("subscription quota", () => {
     expect(isQuotaStale({ fetchedAt: fresh, buckets: [{ id: "3p-w", label: "7d", remainingPercent: 100, resetsAt: "1970-01-01T00:00:00Z" }] }, now)).toBe(false);
   });
 
-  it("names a provider without its tool suffix", () => {
-    expect(providerShortName("claude")).toBe("Claude");
-    expect(providerShortName("codex")).toBe("Codex");
-  });
 });

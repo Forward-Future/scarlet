@@ -7,7 +7,7 @@ import { api } from "../../lib/client";
 import { buildDb, PRJ } from "../../lib/mock/fixtures";
 import { useProjectStore, type ProjectData } from "../../stores/project";
 import { READ_AGAIN_AFTER_MS } from "../../stores/projectHelpers";
-import { addInstruction, RejectEdit, rejectInstruction, ThreadStatus } from "./ThreadEdits";
+import { RejectEdit, rejectInstruction, ThreadStatus } from "./ThreadEdits";
 import { revisionWord, useThreadEdits } from "./threadEditState";
 import { ProjectDeskContext } from "../shell/ProjectDeskContext";
 import { ProjectTabCache } from "../../stores/projectTabCache";
@@ -290,11 +290,6 @@ it("says Needs your answer, not Revising…, while the request about a cut or ed
   // Whatever the request was, it is the editor's turn; answered, Scarlet is on it again.
   expect(revisionWord({ id: "t1", state: "waiting_for_user" }, { rejecting: true, nextQueuedId: "t1" })).toBe("Needs your answer");
   expect(revisionWord({ id: "t1", state: "running" })).toBe("Revising…");
-});
-
-it("words the request to add a to-do with what it asks for", () => {
-  expect(addInstruction("Add the other boat renders")).toBe("The editor asked you to add what this to-do asks for: “Add the other boat renders”. Make or find it, put it in the video at this spot, and mark the to-do resolved.");
-  expect(addInstruction()).toMatch(/^The editor asked you to add what this to-do asks for\. /);
 });
 
 it("refreshes edit positions and retries engine rejection on 409 cut_changed instead of spawning an AI task", async () => {

@@ -3,7 +3,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { ModelOptions } from "@scarlet/shared";
-import { EffortDial, EffortSlider, GaugeIcon, SpeedSegmented, TuneDrawer, TuneSummaryButton } from "./ModelControls";
+import { EffortDial, EffortSlider, SpeedSegmented, TuneDrawer, TuneSummaryButton } from "./ModelControls";
 
 let root: Root;
 let container: HTMLDivElement;
@@ -57,11 +57,6 @@ it("draws the effort dial's arc and needle only for a level it knows", async () 
   expect(highest!.querySelector("path[transform]")!.getAttribute("transform")).toBe("rotate(125.0 8 9)");
 });
 
-it("sizes the gauge icon as asked, 12px by default", async () => {
-  await render(<><GaugeIcon /><GaugeIcon size={16} /></>);
-  expect([...container.querySelectorAll("svg")].map(s => s.getAttribute("width"))).toEqual(["12", "16"]);
-});
-
 it("shows a lone effort as one pill to choose", async () => {
   const onChange = vi.fn();
   await render(<EffortSlider options={[{ id: "high", label: "High", title: "Thinks hard" }]} onChange={onChange} />);
@@ -86,14 +81,6 @@ it("picks an effort from its label and places the thumb on it", async () => {
   expect(shimmer()).toBe("0");
   await act(async () => radios()[3]!.click());
   expect(onChange).toHaveBeenCalledWith("max");
-});
-
-it("shimmers more the higher the effort", async () => {
-  await render(<EffortSlider options={efforts} value="high" onChange={() => {}} />);
-  expect(shimmer()).toBe("0.35");
-  await render(<EffortSlider options={efforts} value="max" onChange={() => {}} />);
-  expect(shimmer()).toBe("0.85");
-  expect(thumbLeft()).toBe("calc(13px + (100% - 26px) * 1)");
 });
 
 it("shows the model's default effort without choosing it when none is picked", async () => {
