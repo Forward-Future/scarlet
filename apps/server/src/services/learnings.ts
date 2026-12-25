@@ -577,12 +577,12 @@ export function startDecisionCheck(ctx: Ctx, projectId: string, threadId: string
     if (!project || project.editingPaused || !ctx.settings().learningChecks || !hasEnabledSkill(ctx)) return;
     const asked = ctx.repos.tasks.get(threadId);
     if (!asked || asked.projectId !== projectId || !editsDialogue(asked.kind) || asked.createdBy.type !== "human") return;
+    if (ctx.db.prepare("SELECT 1 FROM tasks WHERE state = 'queued' AND kind = 'learning_check' LIMIT 1").get()) return;
     // The editor's own requests: a hand-off shares the thread, and runs on the model a kind of work was given to, not the chat's.
     const latest = ctx.repos.tasks.select("project_id = ? AND json_extract(json, '$.context.threadId') = ? AND kind IN ('edit', 'note', 'revise') AND json_extract(json, '$.createdBy.type') = 'human'",
       [projectId, threadId], "created_at DESC, rowid DESC LIMIT 1")[0] ?? asked;
     if (latest.agent === "api" || threadWaitsOnEditor(ctx, projectId, threadId)) return;
     if (assistantUnavailableForLearning(ctx, latest.agent, latest.model)) return;
-    if (ctx.repos.tasks.count("kind = 'learning_check' AND state = 'queued'")) return;
     const check = createTask(ctx, {
       projectId, kind: "learning_check", agent: latest.agent, model: latest.model, effort: latest.effort, fast: latest.fast, serviceTier: latest.serviceTier,
       instruction: "Read the editor’s decisions for a standing rule.", context: { checksTaskId: asked.id, readsDecisions: true }, createdBy: latest.createdBy,
@@ -600,9 +600,10 @@ export function startDecisionCheck(ctx: Ctx, projectId: string, threadId: string
  * so a check starts once their deciding is done.
  */
 function threadWaitsOnEditor(ctx: Ctx, projectId: string, threadId: string): boolean {
-  if (ctx.repos.tasks.count(`project_id = ? AND json_extract(json, '$.context.threadId') = ? AND kind IN ('edit', 'note', 'revise')
-    AND state NOT IN (${[...FINISHED_TASK].map(s => `'${s}'`).join(",")})`, [projectId, threadId])) return true;
-  const changes = ctx.repos.changes.select("project_id = ? AND json_extract(json, '$.threadId') = ?", [projectId, threadId]);
+  // State order matches `tasks_thread_pending` so SQLite uses the partial index.
+  if (ctx.repos.tasks.count(`project_id = ? AND coalesce(json_extract(json, '$.context.threadId'), id) = ? AND kind IN ('edit', 'note', 'revise')
+    AND state IN ('claimed','running','waiting_for_user','queued')`, [projectId, threadId])) return true;
+  const changes = ctx.repos.changes.shared("project_id = ? AND json_extract(json, '$.threadId') = ?", [projectId, threadId]);
   // A version that a revision replaced stays marked as revising, and waits for nothing. A revision still at work is a run, counted above.
   if (changes.some(c => c.state === "ready")) return true;
   const key = (changeId: string, spot: number) => `${changeId}:${spot}`;
@@ -623,7 +624,7 @@ function threadWaitsOnEditor(ctx: Ctx, projectId: string, threadId: string): boo
       if (edit.check && !keptHere(change, spot) && !replaced.has(key(change.id, spot))) return true;
   }
   // Doubts this request raised about edits other requests made.
-  const flagged = ctx.repos.changes.select("project_id = ? AND json_extract(json, '$.flags') IS NOT NULL", [projectId]);
+  const flagged = ctx.repos.changes.shared("project_id = ? AND json_extract(json, '$.flags') IS NOT NULL", [projectId]);
   for (const change of flagged) {
     for (const flag of change.flags ?? []) {
       if (ctx.repos.tasks.get(flag.taskId)?.context.threadId !== threadId) continue;
