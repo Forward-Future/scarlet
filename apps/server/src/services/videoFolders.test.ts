@@ -18,7 +18,7 @@ import * as copies from "./steadyCopy.js";
 
 vi.mock("node:fs/promises", async real => {
   const fs = await real<typeof import("node:fs/promises")>();
-  return { ...fs, link: vi.fn(fs.link), rename: vi.fn(fs.rename), rm: vi.fn(fs.rm) };
+  return { ...fs, link: vi.fn(fs.link), rename: vi.fn(fs.rename), rm: vi.fn(fs.rm), stat: vi.fn(fs.stat) };
 });
 /** A received video stays in its project when its folder takes over two seconds, as it can on a busy test machine. */
 const saving = vi.hoisted(() => ({ timeoutMs: 30_000 as number | undefined }));
@@ -51,6 +51,7 @@ afterEach(async () => {
   vi.mocked(link).mockReset().mockImplementation(disk.link);
   vi.mocked(rename).mockReset().mockImplementation(disk.rename);
   vi.mocked(rm).mockReset().mockImplementation(disk.rm);
+  vi.mocked(stat).mockReset().mockImplementation(disk.stat);
   saving.timeoutMs = 30_000;
   if (!workspace.ctx.shutdown.aborted) await workspace.ctx.close();
   rmSync(sandbox, { recursive: true, force: true });
@@ -553,5 +554,37 @@ it("restores a moved transfer when claiming the final filename fails", async () 
     expect(readdirSync(defaultVideoFolder(ctx))).toEqual([]);
   } finally {
     clone.mockRestore();
+  }
+});
+
+it("skips stat on non-video regular files while still checking uppercase extensions, .ts files, and extensionless symlinks", async () => {
+  const { ctx } = workspace;
+  const folder = defaultVideoFolder(ctx);
+  const hiddenTargets = join(folder, ".targets");
+  mkdirSync(hiddenTargets, { recursive: true });
+  for (const name of ["notes.txt", "report.pdf", "photo.jpg", "archive.zip"]) {
+    writeFileSync(join(folder, name), "ignored");
+  }
+  writeFileSync(join(folder, "clip.mp4"), "video");
+  writeFileSync(join(folder, "camera.MOV"), "video");
+  writeFileSync(join(folder, "script.ts"), "export const x = 1;\n");
+  const mpegTs = Buffer.alloc(188 * 4, 0);
+  for (let i = 0; i < 4; i++) mpegTs[i * 188] = 0x47;
+  writeFileSync(join(folder, "broadcast.ts"), mpegTs);
+  writeFileSync(join(folder, "CAPTURE.TS"), mpegTs);
+  const linkedTarget = join(hiddenTargets, "real.mp4");
+  writeFileSync(linkedTarget, "linked");
+  symlinkSync(linkedTarget, join(folder, "latest"));
+
+  vi.mocked(stat).mockClear();
+  const videos = await listFolderVideos(ctx, { probeMissing: false });
+  expect(videos.map(v => v.name).sort()).toEqual(["CAPTURE.TS", "broadcast.ts", "camera.MOV", "clip.mp4", "latest"]);
+
+  const statted = new Set(vi.mocked(stat).mock.calls.map(([target]) => basename(String(target))));
+  for (const skipped of ["notes.txt", "report.pdf", "photo.jpg", "archive.zip"]) {
+    expect(statted).not.toContain(skipped);
+  }
+  for (const checked of ["clip.mp4", "camera.MOV", "script.ts", "broadcast.ts", "CAPTURE.TS", "real.mp4"]) {
+    expect(statted).toContain(checked);
   }
 });
