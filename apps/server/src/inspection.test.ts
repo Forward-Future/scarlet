@@ -1,4 +1,4 @@
-import { copyFile, mkdir, mkdtemp, rename, rm, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
@@ -59,6 +59,151 @@ it("exports a selected range at a chosen output height through the engine", asyn
   const output = await probeMedia(join(workspace.ctx.paths.renders(projectId), path!));
   expect(output.height).toBe(144);
   expect(output.duration).toBeCloseTo(1, 1);
+});
+
+it("inspects and saves a spherical camera move, and requires a fresh look when its angle changes", async () => {
+  const { ctx } = workspace;
+  const { id } = ctx.repos.projects.insert(createProject("Panorama", { width: 320, height: 180, fps: 25 }));
+  ctx.paths.ensureProject(id);
+  const root = ctx.paths.media(id);
+  await runCapture(resolveFfmpeg(), ["-v", "error", "-f", "lavfi", "-i", "color=red:s=320x160:r=25:d=1",
+    "-vf", "drawbox=x=160:y=0:w=160:h=160:color=blue:t=fill", "-c:v", "libx264", "-threads", "1", join(root, "panorama.mp4")]);
+  ctx.repos.projects.putMedia(id, { id: "sphere", kind: "video", name: "Panorama", path: "panorama.mp4",
+    hasAudio: false, duration: 1, fps: 25, width: 320, height: 160, projection: "equirectangular" }, "ready");
+  const draft = emptyTimeline(id);
+  draft.tracks[0]!.clips = [makeMediaClip("sphere", 0, 1, 0, { id: "panorama" })];
+  const { version } = storeVersion(ctx, id, draft, { parent: null });
+  ctx.repos.projects.initializeHead(id, null, version);
+  const editor = new Client({ name: "test", version: "1" });
+  const [engineSide, editorSide] = InMemoryTransport.createLinkedPair();
+  const server = createScarletMcpServer(client, { projectId: id, author: { type: "human", name: "Editor" }, fetch: fetchFromWorkspace });
+  await server.connect(engineSide);
+  await editor.connect(editorSide);
+  const call = (name: string, args: Record<string, unknown>) => editor.callTool({ name, arguments: args }) as Promise<CallToolResult>;
+  const pose = (yaw: number) => ({ yaw, pitch: 0, roll: 0, fov: 60 });
+  const color = async (result: CallToolResult, index = 0) => {
+    expect(result.isError, result.content.find(block => block.type === "text")?.text).toBeFalsy();
+    const image = result.content.filter(block => block.type === "image")[index]!;
+    const { stdout: pixels } = await runCapture(resolveFfmpeg(), ["-v", "error", "-f", "image2pipe", "-c:v", "mjpeg", "-i", "pipe:0",
+      "-vf", "crop=2:2:(iw-2)/2:(ih-2)/2", "-pix_fmt", "rgb24", "-f", "rawvideo", "pipe:1"], { stdin: Buffer.from(image.data, "base64") });
+    return Array.from(pixels.subarray(0, 3));
+  };
+  const isRed = ([red, green, blue]: number[]) => red! > 180 && green! < 50 && blue! < 50;
+  const isBlue = ([red, green, blue]: number[]) => blue! > 180 && red! < 50 && green! < 50;
+  const memory = vi.spyOn(machine, "effectiveRenderLimits").mockReturnValue({ concurrency: 2, burst: 0, lowMemory: false });
+  try {
+    expect(isRed(await color(await call("media_frame", { mediaId: "sphere", t: 0.2, width: 320, sphericalCamera: pose(-90) })))).toBe(true);
+    expect(isBlue(await color(await call("media_frame", { mediaId: "sphere", t: 0.2, width: 320, sphericalCamera: pose(90) })))).toBe(true);
+    const sphericalCamera = { ...pose(-90), keyframes: [{ ...pose(-90), time: 0, ease: "linear" }, { ...pose(75), time: 0.8, ease: "linear" }] };
+    const saved = await call("timeline_propose", { fromVersion: version, intent: "requested", autoApprove: true,
+      description: "Panned across the panorama", reason: "The request called for the view to turn.",
+      ops: [{ op: "updateClip", clipId: "panorama", patch: { sphericalCamera } }] });
+    const answer = saved.content.find(block => block.type === "text")!.text;
+    expect(saved.isError, answer).toBeFalsy();
+    const { toVersion } = JSON.parse(answer);
+    expect(ctx.repos.versions.get(id, toVersion)!.timeline.tracks[0]!.clips[0]).toMatchObject({ sphericalCamera });
+    const frames = await call("timeline_frame", { version: toVersion, times: [0.12, 0.72], width: 320 });
+    expect(isRed(await color(frames))).toBe(true);
+    expect(isBlue(await color(frames, 1))).toBe(true);
+
+    const update = (patch: Record<string, unknown>) => ({ op: "updateClip" as const, clipId: "panorama", patch });
+    const turned = proposeChange(ctx, localUser(ctx), id, { autoApprove: true, description: "Turn the view to the right",
+      ops: [update({ sphericalCamera: pose(90) })] }).change;
+    expect(turned.state).toBe("approved");
+    const crop = (fromVersion: string) => call("timeline_propose", { fromVersion, intent: "requested", autoApprove: true,
+      description: "Crop the view", reason: "Keep the requested detail in the frame.",
+      ops: [update({ transform: { cropLeft: 0.1 } })] });
+    const stale = await crop(turned.toVersion);
+    expect(stale.isError).toBe(true);
+    expect(stale.content[0]).toMatchObject({ text: expect.stringContaining("stale_framing") });
+    expect(ctx.repos.projects.header(id)!.head).toBe(turned.toVersion);
+
+    const current = await call("timeline_frame", { version: turned.toVersion, times: [0.12, 0.72], width: 320 });
+    expect(isBlue(await color(current))).toBe(true);
+    const quieter = proposeChange(ctx, localUser(ctx), id, { autoApprove: true, description: "Lower the volume",
+      ops: [update({ volume: 0.8 })] }).change;
+    expect(quieter.state).toBe("approved");
+    const cropped = await crop(quieter.toVersion);
+    const cropAnswer = cropped.content.find(block => block.type === "text")!.text;
+    expect(cropped.isError, cropAnswer).toBeFalsy();
+    const { timeline } = await client.timeline(id, JSON.parse(cropAnswer).toVersion);
+    expect(timeline.tracks[0]!.clips[0]).toMatchObject({ volume: 0.8, transform: { cropLeft: 0.1 }, sphericalCamera: pose(90) });
+  } finally {
+    memory.mockRestore();
+    await editor.close();
+  }
+});
+
+it("inspects and reframes previously imported tagged 360° footage without reimporting it", async () => {
+  const { ctx } = workspace;
+  const { id } = ctx.repos.projects.insert(createProject("Older panorama", { width: 320, height: 180, fps: 25 }));
+  ctx.paths.ensureProject(id);
+  const root = ctx.paths.media(id);
+  const plain = join(root, "plain.mp4");
+  await runCapture(resolveFfmpeg(), ["-v", "error", "-f", "lavfi", "-i", "testsrc2=s=320x160:r=25:d=1",
+    "-c:v", "libx264", "-threads", "1", plain]);
+  // Add a monoscopic full-sphere projection box to the AVC sample entry. The fixture's moov follows its media data.
+  const mp4 = await readFile(plain);
+  const box = (name: string, ...parts: Buffer[]) => {
+    const header = Buffer.alloc(8);
+    header.writeUInt32BE(8 + parts.reduce((sum, part) => sum + part.length, 0));
+    header.write(name, 4, "ascii");
+    return Buffer.concat([header, ...parts]);
+  };
+  const tag = box("sv3d", box("svhd", Buffer.alloc(4), Buffer.from("Scarlet test\0")),
+    box("proj", box("prhd", Buffer.alloc(16)), box("equi", Buffer.alloc(20))));
+  let start = 0, end = mp4.length;
+  for (const name of ["moov", "trak", "mdia", "minf", "stbl", "stsd", "avc1"]) {
+    while (start + 8 <= end && mp4.toString("ascii", start + 4, start + 8) !== name) {
+      start += mp4.readUInt32BE(start);
+    }
+    if (start + 8 > end) throw new Error(`Missing MP4 box ${name}`);
+    end = start + mp4.readUInt32BE(start);
+    mp4.writeUInt32BE(end - start + tag.length, start);
+    start += name === "stsd" ? 16 : 8;
+  }
+  const tagged = Buffer.concat([mp4.subarray(0, end), tag, mp4.subarray(end)]);
+  await writeFile(join(root, "inspect.mp4"), tagged);
+  await writeFile(join(root, "reframe.mp4"), tagged);
+  expect((await probeMedia(join(root, "reframe.mp4"))).projection).toBe("equirectangular");
+  for (const mediaId of ["inspect", "reframe", "plain"]) {
+    ctx.repos.projects.putMedia(id, { id: mediaId, kind: "video", name: mediaId, path: `${mediaId}.mp4`,
+      width: 320, height: 160, fps: 25, duration: 1, hasAudio: false }, "ready");
+  }
+  const timeline = emptyTimeline(id);
+  timeline.tracks[0]!.clips = ["reframe", "plain"].map((mediaId, i) => makeMediaClip(mediaId, 0, 1, i, { id: mediaId }));
+  const { version } = storeVersion(ctx, id, timeline, { parent: null });
+  ctx.repos.projects.initializeHead(id, null, version);
+  const request = (path: string, body?: object) => workspace.app.request(`/api/projects/${id}/${path}`, {
+    headers: { Authorization: `Bearer ${accessToken(ctx)}`, "Content-Type": "application/json" },
+    ...(body && { method: "POST", body: JSON.stringify(body) }),
+  });
+  const inspect = (mediaId: string) => request(`media/${mediaId}/frame?sphericalCamera=90,0,0,60&w=320`);
+  const pose = { yaw: 90, pitch: 0, roll: 0, fov: 60 };
+  const reframe = (mediaId: string) => request("changes?summary=true", {
+    description: "Reframed the shot", fromVersion: version, autoApprove: true,
+    ops: [{ op: "updateClip", clipId: mediaId, patch: { sphericalCamera: pose } }],
+  });
+  const memory = vi.spyOn(machine, "effectiveRenderLimits").mockReturnValue({ concurrency: 2, burst: 0, lowMemory: false });
+  try {
+    const opened = await client.projectInfo(id);
+    expect(opened.project.media.find(media => media.id === "reframe")?.projection).toBeUndefined();
+    const inspected = await inspect("inspect");
+    expect(inspected.status).toBe(200);
+    expect(inspected.headers.get("content-type")).toContain("image/jpeg");
+    expect(ctx.repos.projects.getMedia("inspect")?.projection).toBe("equirectangular");
+    const saved = await reframe("reframe");
+    expect(saved.status, await saved.clone().text()).toBe(201);
+    const { change } = await saved.json();
+    const { timeline: reframed } = await client.timeline(id, change.toVersion);
+    expect(reframed.tracks[0]!.clips[0]).toMatchObject({ sphericalCamera: pose });
+    expect(ctx.repos.projects.getMedia("reframe")?.projection).toBe("equirectangular");
+    for (const response of [await inspect("plain"), await reframe("plain")]) {
+      expect(response.status).toBe(400);
+      expect(await response.json()).toMatchObject({ error: { code: "unsupported_projection" } });
+    }
+    expect(ctx.repos.projects.listMedia(id).map(media => media.id).sort()).toEqual(["inspect", "plain", "reframe"]);
+  } finally { memory.mockRestore(); }
 });
 
 it("keeps the synchronized presenter in the bottom right of the full dialogue draft and proposed cut", async () => {
@@ -966,6 +1111,7 @@ it("requires another look before framing a shot whose overlay changed sides", as
   const framing = (left: number) => ({ mediaId: "camera", trackId: "v1", intent: "requested", to: 3,
     framings: [{ at: 1, show: [left, 12.5, left + 75, 87.5], over: 0 }], reason: "Leave room beside the presenter for the card." });
   const look = { times: [1.6], width: 320 };
+  const memory = vi.spyOn(machine, "effectiveRenderLimits").mockReturnValue({ concurrency: 2, burst: 0, lowMemory: false });
   try {
     await checked("media_frame", { mediaId: "camera", t: 1.6, width: 320 });
     await checked("screen_area", { mediaId: "camera", set: [{ at: 1.6, area: [0, 0, 100, 100] }] });
@@ -996,8 +1142,11 @@ it("requires another look before framing a shot whose overlay changed sides", as
     const { timeline: framed } = await client.timeline(id, saved.toVersion);
     expect(framed.tracks[0]!.clips.find(c => c.timelineIn === 1)).toMatchObject({ volume: .8, transform: { cropLeft: 0, cropRight: .25 } });
     expect(framed.tracks.find(t => t.id === "cards")!.clips[0]).toMatchObject({ id: "overlay", transform: { x: -.25 } });
-  } finally { await editor.close(); }
-});
+  } finally {
+    memory.mockRestore();
+    await editor.close();
+  }
+}, 20000);
 
 it("selects a four-frame menu that opens and disappears between normal screen thumbnails", async () => {
   const file = join(workspace.ctx.paths.media(projectId), "menu.mp4");

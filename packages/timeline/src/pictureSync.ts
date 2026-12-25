@@ -299,6 +299,7 @@ export function pictureSyncOps(timeline: Timeline, media: readonly MediaAsset[],
     const cut = trimHead(trimTail(shifted, end), start);
     ops.push({ op: "updateClip", clipId: clip.id, patch: { ...silent, sourceIn: Math.max(0, cut.sourceIn),
       sourceOut: Math.min(duration, cut.sourceOut), timelineIn: cut.timelineIn, ...(cut.keyframes && { keyframes: cut.keyframes }),
+      ...(cut.sphericalCamera && { sphericalCamera: cut.sphericalCamera }),
       ...(cut.speedKeyframes && { speedKeyframes: cut.speedKeyframes }), ...(cut.volumeKeyframes && { volumeKeyframes: cut.volumeKeyframes }) } });
     report.moved.push({ clipId: clip.id, by });
   }

@@ -4,6 +4,7 @@ import type { Clip, MediaClip, Timeline, Track } from "./timelineSchema.js";
 import { shiftClip, straightenCrossfades, trimHead, trimTail } from "./ops.js";
 import { firstIndex, intervalCandidates } from "./intervals.js";
 import { clipDuration, clipEnd, mainFootage, sourceAt, subtractRanges, timelineDuration } from "./time.js";
+import { sphericalCameraAt } from "./sphericalCamera.js";
 import { CUT_LEAD_SECONDS, CUT_TAIL_SECONDS } from "./cutReview.js";
 import { MAX_PICTURE_OFFSET } from "./pictureSync.js";
 import { sourceTimeMap } from "./timeMap.js";
@@ -228,6 +229,7 @@ function rejoin(clips: Clip[], near: number): Clip[] {
     const last = out.at(-1);
     if (last?.kind === "media" && clip.kind === "media" && last.mediaId === clip.mediaId && last.speed === clip.speed && !clip.transitionIn &&
         !last.keyframes?.length && !clip.keyframes?.length && !last.volumeKeyframes?.length && !clip.volumeKeyframes?.length && straightOn(last) && !last.audioFadeOut && !last.videoFadeOut && !clip.audioFadeIn && !clip.videoFadeIn &&
+        !last.sphericalCamera?.keyframes?.length && !clip.sphericalCamera?.keyframes?.length &&
         Math.abs(clip.timelineIn - clipEnd(last)) <= near && Math.abs(clip.sourceIn - last.sourceOut) <= near * clip.speed && look(last) === look(clip)) {
       out[out.length - 1] = { ...last, sourceOut: clip.sourceOut, audioFadeOut: clip.audioFadeOut, videoFadeOut: clip.videoFadeOut };
     } else out.push(clip);
@@ -355,9 +357,10 @@ function putBackPassage(tracks: ReviewTrack[], footage: BaseFootage, removed: Ti
     const bridged = bridge(index, ending, starting);
     const pieces = laid[i]!.flatMap(({ p, look }) => once(track, p, look.mediaId, p.from).map(p => ({ p, look })));
     const fills = pieces.filter(({ p }) => p.sourceOut - p.sourceIn > EPS).map(({ p, look }, i): MediaClip => {
-      const { keyframes: _keyframes, transitionIn: _transitionIn, volumeKeyframes: levels, ...rest } = look;
+      const { keyframes: _keyframes, transitionIn: _transitionIn, sphericalCamera, volumeKeyframes: levels, ...rest } = look;
       // How it plays is its own: a shot held since, which is silent, neither holds nor silences what was cut out beside it.
       return { ...rest, id: `${look.id}~back${Math.round(removed.start * 1000)}-${i}`, timelineIn: removed.start + p.timelineIn,
+        ...(sphericalCamera && { sphericalCamera: sphericalCameraAt(sphericalCamera, look === left ? clipDuration(look) : 0) }),
         sourceIn: p.sourceIn, sourceOut: p.sourceOut, speed: p.speed, freezeFrame: p.freezeFrame, reverse: p.reverse, speedKeyframes: p.speedKeyframes,
         // Each level change stays at the moment it was made for. A cut leaves the ones over the footage it takes on the clip beside it, past its edge.
         ...(levels?.length && { volumeKeyframes: levels.map(k => ({ ...k, time: k.time + look.timelineIn - removed.start - p.timelineIn })) }),

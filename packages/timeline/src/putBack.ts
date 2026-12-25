@@ -13,6 +13,7 @@ import { MAX_PICTURE_OFFSET } from "./pictureSync.js";
 import { inSync } from "./splitJoin.js";
 import { makeTimeMap, unplayedRanges } from "./timeMap.js";
 import { clipDuration, clipEnd, mainFootage, sourceAt, sourceToTimeline, timelineDuration, uniqueId } from "./time.js";
+import { shiftSphericalCamera } from "./sphericalCamera.js";
 
 const onRamp = (clip: MediaClip) => !!clip.speedKeyframes?.length && !clip.reverse && !clip.freezeFrame;
 /** How long `clip` would play on past its end to reach `source` in its recording: at its speed, or along its ramp. */
@@ -102,7 +103,7 @@ export function putBackCut(head: Timeline, at: number, length: number, fps: numb
         if (left.mediaId !== right.mediaId || left.speed !== right.speed || left.freezeFrame || !!right.reverse !== back
           || Math.abs((back ? (left.sourceIn - right.sourceOut) / left.speed : playsOnTo(left, right.sourceIn)) - length) > 1 / fps) return;
         joined = until = { ...left, [edge]: right[opens], audioFadeOut: 0, videoFadeOut: 0 };
-        if (!apart?.(right.id) && alike(unplaced(left), unplaced(right), near)) {
+        if (!apart?.(right.id) && !left.sphericalCamera?.keyframes?.length && alike(unplaced(left), unplaced(right), near)) {
           joined = { ...until, [edge]: right[edge], audioFadeOut: right.audioFadeOut, videoFadeOut: right.videoFadeOut,
             ...(right.splitEdit && { splitEdit: { ...left.splitEdit, ...right.splitEdit } }) };
           dropped = right;
@@ -258,6 +259,7 @@ function reachTo(clip: MediaClip, was: MediaClip, side: "start" | "end", by: num
     ...(side === "end" ? { audioFadeOut: was.audioFadeOut, videoFadeOut: was.videoFadeOut } : {
       audioFadeIn: was.audioFadeIn, videoFadeIn: was.videoFadeIn,
       ...(clip.keyframes?.length && { keyframes: later(clip.keyframes) }),
+      ...(clip.sphericalCamera?.keyframes?.length && { sphericalCamera: shiftSphericalCamera(clip.sphericalCamera, by) }),
       ...(clip.volumeKeyframes?.length && { volumeKeyframes: later(clip.volumeKeyframes) }),
       ...(clip.speedKeyframes?.length && { speedKeyframes: later(clip.speedKeyframes) }),
     }),
@@ -1447,6 +1449,7 @@ export function adjustCut(head: Timeline, at: number, length: number, deltaStart
         ...(right.keyframes?.length && {
           keyframes: right.keyframes.map(k => ({ ...k, time: k.time + keyShift })),
         }),
+        ...(right.sphericalCamera?.keyframes?.length && { sphericalCamera: shiftSphericalCamera(right.sphericalCamera, keyShift) }),
         ...(right.volumeKeyframes?.length && {
           volumeKeyframes: right.volumeKeyframes.map(k => ({ ...k, time: k.time + keyShift })),
         }),
@@ -1487,6 +1490,9 @@ export function adjustCut(head: Timeline, at: number, length: number, deltaStart
         audioFadeIn: fadeIn,
         ...(rightExt > 1e-6 && nextRight.keyframes?.length && {
           keyframes: nextRight.keyframes.map(k => ({ ...k, time: k.time + rightExt })),
+        }),
+        ...(rightExt > 1e-6 && nextRight.sphericalCamera?.keyframes?.length && {
+          sphericalCamera: shiftSphericalCamera(nextRight.sphericalCamera, rightExt),
         }),
         ...(rightExt > 1e-6 && nextRight.volumeKeyframes?.length && {
           volumeKeyframes: nextRight.volumeKeyframes.map(k => ({ ...k, time: k.time + rightExt })),

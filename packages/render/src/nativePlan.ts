@@ -538,6 +538,7 @@ export async function nativePlan(project: Project, timeline: Timeline, opts: Nat
       const still = isStillAsset(asset), held = still || !!clip.freezeFrame;
       const atCut = held && endsAtCut(clip, plan.timeline.tracks, fps);
       if (!holdsFrame(p, fps, held && !atCut)) continue;
+      if (clip.sphericalCamera) return fallback("360° camera");
       if (clip.reverse && !clip.freezeFrame) return fallback("reverse");
       const blend = nativeBlend(clip);
       if (clip.blendMode && clip.blendMode !== "normal" && (!blend || opts.outputHdr)) return fallback("blend mode");
