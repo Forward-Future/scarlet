@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import type { FileSend } from "@scarlet/shared";
 import { execFileSync } from "node:child_process";
-import { join } from "node:path";
+import { measureLayoutBinary } from "../../../test/measureLayout";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { MemoryRouter } from "react-router-dom";
@@ -38,7 +38,7 @@ function measureProjects(markup: string, measure: string) {
       body { margin: 0; background: var(--color-bg); color: var(--color-fg); font-family: var(--font-sans); font-size: 13px; }
     </style>${markup}`;
 
-  return execFileSync("xcrun", ["swift", join(import.meta.dirname, "../../../test/measureLayout.swift")], {
+  return execFileSync(measureLayoutBinary(), [], {
     input: JSON.stringify({ html, measure }), encoding: "utf8", timeout: 90_000,
   });
 }
