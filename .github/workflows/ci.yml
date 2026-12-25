@@ -4,10 +4,39 @@ on:
   workflow_call:
 
 jobs:
+  # Map PR changed files to the affected workspace scopes. Non-PR runs (such as Desktop releases) and any
+  # unreadable diff, root config, workflow, or shared helper change fail open with every scope enabled.
+  changes:
+    name: Detect affected checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      web: ${{ steps.detect.outputs.web }}
+      render: ${{ steps.detect.outputs.render }}
+      server: ${{ steps.detect.outputs.server }}
+      rust: ${{ steps.detect.outputs.rust }}
+      python: ${{ steps.detect.outputs.python }}
+      other: ${{ steps.detect.outputs.other }}
+      macos: ${{ steps.detect.outputs.macos }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          # Depth 2 includes both parents of GitHub's synthetic pull_request merge commit (HEAD^1 and HEAD^2).
+          fetch-depth: 2
+          sparse-checkout: |
+            .github/scripts/ci-changes.mjs
+          sparse-checkout-cone-mode: false
+      - name: Classify changed files
+        id: detect
+        run: node .github/scripts/ci-changes.mjs
+
   # Each platform's heavy Vitest suites run sharded across parallel runners and report through one summary job
   # whose name matches the required branch-protection context on main.
   linux-render:
     name: Linux render (${{ matrix.shard }}/3)
+    needs: [changes]
+    if: needs.changes.outputs.render == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     strategy:
@@ -89,6 +118,8 @@ jobs:
 
   linux-web:
     name: Linux web (${{ matrix.shard }}/2)
+    needs: [changes]
+    if: needs.changes.outputs.web == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 25
     strategy:
@@ -106,6 +137,8 @@ jobs:
 
   linux-server:
     name: Linux engine (${{ matrix.shard }}/2)
+    needs: [changes]
+    if: needs.changes.outputs.server == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 25
     strategy:
@@ -126,6 +159,8 @@ jobs:
 
   linux-other:
     name: Linux packages and CLI
+    needs: [changes]
+    if: needs.changes.outputs.other == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
@@ -142,9 +177,11 @@ jobs:
       - name: Test the evals' scoring
         run: node_modules/.bin/vitest run --config evals/vitest.config.ts
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        if: needs.changes.outputs.python == 'true'
         with:
           python-version: '3.12'
       - name: Test transcription adapter and installer
+        if: needs.changes.outputs.python == 'true'
         run: python -B -m unittest discover -s integrations/transcription/crisperwhisper
 
   # Single summary check preserving the required branch-protection context name across all Linux jobs.
@@ -153,36 +190,42 @@ jobs:
     name: Build and test (Linux)
     runs-on: ubuntu-latest
     timeout-minutes: 5
-    needs: [linux-render, linux-web, linux-server, linux-other]
+    needs: [changes, linux-render, linux-web, linux-server, linux-other]
     if: always()
     env:
+      CHANGES: ${{ needs.changes.result }}
       RENDER: ${{ needs.linux-render.result }}
       WEB: ${{ needs.linux-web.result }}
       SERVER: ${{ needs.linux-server.result }}
       OTHER: ${{ needs.linux-other.result }}
     steps:
-      - name: Verify all Linux checks passed
+      - name: Verify all Linux checks passed or were skipped
         run: |
+          if [ "$CHANGES" != "success" ]; then
+            echo "Change detection finished with: $CHANGES"
+            exit 1
+          fi
           for result in "$RENDER" "$WEB" "$SERVER" "$OTHER"; do
-            if [ "$result" != "success" ]; then
+            if [ "$result" != "success" ] && [ "$result" != "skipped" ]; then
               echo "Linux checks finished with: render=$RENDER web=$WEB server=$SERVER other=$OTHER"
               exit 1
             fi
           done
 
-  macos:
-    name: Build and test (macOS)
+  macos-run:
+    name: macOS
+    needs: [changes]
+    if: needs.changes.outputs.macos == 'true'
     runs-on: macos-26
     timeout-minutes: 45
     env:
-      RUST_TESTS: 'true'
+      RUST_TESTS: ${{ needs.changes.outputs.rust == 'true' }}
     steps:
       - *checkout
-      - &setup-rust
-        uses: ./.github/actions/setup
+      - uses: ./.github/actions/setup
         with:
           node-version: 22
-          rust: true
+          rust: ${{ env.RUST_TESTS }}
       - *cache-ffmpeg
       - *setup-ffmpeg
       - *cache-browser
@@ -190,7 +233,7 @@ jobs:
       - name: Build (the desktop package's build script is a no-op here)
         run: pnpm -r build
       # On pull requests, Linux runs the full cross-platform JS/TS test suite with zero queue.
-      # Keep Mac PR checks fast (freeing the 5-runner macOS cap) by running macOS-specific tests plus full Rust tests.
+      # Keep Mac PR checks fast (freeing the 5-runner macOS cap) by running macOS-specific tests plus Rust when touched.
       - name: Test macOS-specific packages
         if: github.event_name == 'pull_request'
         run: node scripts/run-macos-pr-tests.mjs
@@ -202,19 +245,40 @@ jobs:
         if: github.event_name != 'pull_request'
         run: pnpm -r --filter '!@scarlet/web' --filter '!@scarlet/server' test
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        if: needs.changes.outputs.python == 'true'
         with:
           python-version: '3.12'
       - name: Test transcription adapter and installer
+        if: needs.changes.outputs.python == 'true'
         run: python -B -m unittest discover -s integrations/transcription/crisperwhisper
       - name: Rust tests
+        if: env.RUST_TESTS == 'true'
         working-directory: apps/desktop/src-tauri
         env:
           CARGO_PROFILE_TEST_DEBUG: 0
         run: cargo test --locked
 
+  # Single summary check preserving the required branch-protection context name on docs-only PRs without booting a Mac.
+  macos:
+    name: Build and test (macOS)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    needs: [changes, macos-run]
+    if: always()
+    env:
+      CHANGES: ${{ needs.changes.result }}
+      MACOS: ${{ needs.macos-run.result }}
+    steps:
+      - name: Verify macOS check passed or was skipped
+        run: |
+          if [ "$CHANGES" != "success" ] || { [ "$MACOS" != "success" ] && [ "$MACOS" != "skipped" ]; }; then
+            echo "macOS check finished with: changes=$CHANGES macos=$MACOS"
+            exit 1
+          fi
+
   # The full engine suite used to wait for both the renderer and the render
   # tests on main. Give it a separate Mac so it can run during those suites.
-  # PRs already cover the Mac-specific engine tests in macos.
+  # PRs already cover the Mac-specific engine tests in macos-run.
   macos-engine:
     name: macOS engine
     if: github.ref == 'refs/heads/main' && github.event_name == 'repository_dispatch'
@@ -233,6 +297,8 @@ jobs:
 
   windows-render:
     name: Windows render (${{ matrix.shard }}/4)
+    needs: [changes]
+    if: needs.changes.outputs.render == 'true'
     runs-on: windows-latest
     timeout-minutes: 35
     strategy:
@@ -256,6 +322,8 @@ jobs:
 
   windows-web:
     name: Windows web (${{ matrix.shard }}/2)
+    needs: [changes]
+    if: needs.changes.outputs.web == 'true'
     runs-on: windows-latest
     timeout-minutes: 30
     strategy:
@@ -275,6 +343,8 @@ jobs:
 
   windows-other:
     name: Windows packages and CLI
+    needs: [changes]
+    if: needs.changes.outputs.other == 'true'
     runs-on: windows-latest
     timeout-minutes: 30
     steps:
@@ -299,18 +369,25 @@ jobs:
           pnpm -r --workspace-concurrency=2 --filter '!@scarlet/web' --filter '!@scarlet/render' --filter '!@scarlet/server' test
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        if: needs.changes.outputs.python == 'true'
         with:
           python-version: '3.12'
       - name: Test transcription adapter and installer
+        if: needs.changes.outputs.python == 'true'
         run: python -B -m unittest discover -s integrations/transcription/crisperwhisper
 
   windows-rust:
     name: Windows Rust
+    needs: [changes]
+    if: needs.changes.outputs.rust == 'true'
     runs-on: windows-latest
     timeout-minutes: 30
     steps:
       - *checkout
-      - *setup-rust
+      - uses: ./.github/actions/setup
+        with:
+          node-version: 22
+          rust: true
       - *build-server
       - name: Rust tests
         working-directory: apps/desktop/src-tauri
@@ -326,18 +403,23 @@ jobs:
     name: Build and test (Windows)
     runs-on: ubuntu-latest
     timeout-minutes: 5
-    needs: [windows-render, windows-web, windows-other, windows-rust]
+    needs: [changes, windows-render, windows-web, windows-other, windows-rust]
     if: always()
     env:
+      CHANGES: ${{ needs.changes.result }}
       RENDER: ${{ needs.windows-render.result }}
       WEB: ${{ needs.windows-web.result }}
       OTHER: ${{ needs.windows-other.result }}
       RUST: ${{ needs.windows-rust.result }}
     steps:
-      - name: Verify all Windows checks passed
+      - name: Verify all Windows checks passed or were skipped
         run: |
+          if [ "$CHANGES" != "success" ]; then
+            echo "Change detection finished with: $CHANGES"
+            exit 1
+          fi
           for result in "$RENDER" "$WEB" "$OTHER" "$RUST"; do
-            if [ "$result" != "success" ]; then
+            if [ "$result" != "success" ] && [ "$result" != "skipped" ]; then
               echo "Windows checks finished with: render=$RENDER web=$WEB other=$OTHER rust=$RUST"
               exit 1
             fi
@@ -347,6 +429,8 @@ jobs:
   # several times as long there as anywhere else. Run them across 10 parallel Windows shards.
   windows-engine-shard:
     name: Windows engine (${{ matrix.shard }}/10)
+    needs: [changes]
+    if: needs.changes.outputs.server == 'true'
     runs-on: windows-latest
     timeout-minutes: 30
     strategy:
@@ -375,12 +459,15 @@ jobs:
     name: Build and test (Windows engine)
     runs-on: ubuntu-latest
     timeout-minutes: 5
-    needs: [windows-engine-shard]
+    needs: [changes, windows-engine-shard]
     if: always()
+    env:
+      CHANGES: ${{ needs.changes.result }}
+      SHARDS: ${{ needs.windows-engine-shard.result }}
     steps:
-      - name: Verify all Windows engine shards passed
+      - name: Verify all Windows engine shards passed or were skipped
         run: |
-          if [ "${{ needs.windows-engine-shard.result }}" != "success" ]; then
-            echo "Windows engine shards finished with status: ${{ needs.windows-engine-shard.result }}"
+          if [ "$CHANGES" != "success" ] || { [ "$SHARDS" != "success" ] && [ "$SHARDS" != "skipped" ]; }; then
+            echo "Windows engine shards finished with: changes=$CHANGES shards=$SHARDS"
             exit 1
           fi
