@@ -779,3 +779,22 @@ Seen and left:
 ```sh
 MODELS="/path/to/local/models" SCARLET_BIN_DIR="/Applications/Scarlet.app/Contents/MacOS" node apps/server/scripts/bench-pass-prep.mjs <recording>...
 ```
+
+## The sound of a long edit, encoded side by side
+
+The app's log of 2026-12-17 to 12-25 held 39 finished previews of 238–561 sections. In 19 of them the last thing the preview waited for was one FFmpeg encoding the whole soundtrack to AAC on one core. Now a soundtrack of two minutes or more is encoded in parts of 30 s, on up to a quarter of the cores and at most eight (two on a computer with twice as much work as cores), and the parts are written as one file (`packages/render/src/soundParts.ts`).
+
+Each part starts four to six seconds before the one ahead of it ends. It takes over right after a packet that both encoders made alike, byte for byte, so every packet is still decoded after the one its encoder made before it. Where two parts have no such packet they are encoded again as one, and with more than one in eight joins like that, as in a steady tone, one encoder does the whole, as it does whenever anything fails.
+
+Measured on December 25, 2026 (M3 Ultra, 28 cores, shared with other work at a load of 30–50), main `597e88c9` and this branch in turn, with the sections already mixed:
+
+| The finished soundtrack | Before | After |
+| --- | ---: | ---: |
+| 23 min, 250 clips (4) | 39.3–48.9 s | 9.7–13.0 s |
+| 23 min with loudness and a true-peak limiter on the whole mix (2) | 43.3, 49.2 s | 27.3, 27.3 s |
+
+With such a limiter, the limiter itself is what takes the time: it hears all that came before and runs on one core. The parts are encoded while it plays, from a temporary file of 1.4 GB an hour. An edit under two minutes is encoded as before.
+
+At 252 joins, in speech, music, percussion, clipped and mastered sound, a sweep and speech with silences, the error at a join and in the two seconds after it was as large as in another ordinary encode at the same moments (at the join 0.1 dB more than the single encode on average for speech, 2.2 dB at most; the ordinary encodes 0.2 and 3.3 dB). Packet counts, times, priming and length were the same as the single encode's. These are measurements: nobody had listened to it when this was written.
+
+A soundtrack keeps its name in the cache, so none that is finished is made again. The 128k sound of the smaller export and the 320k of the best one are still encoded in one go. So is an edit of 16 clips or fewer, whose sound is mixed and encoded by one FFmpeg.

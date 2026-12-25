@@ -28,8 +28,8 @@ const OVERLAP = 3 * SETTLE;
 /** Packets between two entries of the file's index, about a second. */
 const INDEXED = 47;
 
-/** FFmpeg's input and filter for the samples from `from` up to `to`. `name` is free for a file of its own. */
-export type SoundPart = (from: number, to: number, name: string) => Promise<{ input: string[]; filter: string }>;
+/** FFmpeg's input and filter for the samples from `from` up to `to`, once they are there. `name` is free for a file of its own. */
+export type SoundPart = (from: number, to: number, name: string, signal: AbortSignal) => Promise<{ input: string[]; filter: string }>;
 
 export interface PartsOptions {
   part: SoundPart;
@@ -93,7 +93,7 @@ export async function encodeInParts({ part, samples, sampleRate, channels, bitra
   const encode = async (p: Part, signal: AbortSignal) => {
     const name = `part-${encodes++}`, file = path.join(dir, `${name}.m4a`);
     const from = p.from * FRAME, to = Math.min(samples, (p.to - 1) * FRAME);
-    const { input, filter } = await part(from, to, name);
+    const { input, filter } = await part(from, to, name, signal);
     await runFfmpeg(["-y", "-xerror", ...input, "-map", "0:a:0", "-map_chapters", "-1", "-af", filter, "-c:a", "aac", "-b:a", bitrate,
       "-ar", String(sampleRate), "-ac", String(channels), "-movie_timescale", String(sampleRate), file], { ffmpegPath, signal });
     const movie = await readMovie(file, true);

@@ -6,6 +6,7 @@ import { hash } from "node:crypto";
 import fs from "node:fs/promises";
 import { availableParallelism } from "node:os";
 import path from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { clipEnd, firstIndex, planSegments, stableStringify, timelineDuration } from "@scarlet/timeline";
 import type { Clip, Effect, MediaAsset, MediaClip, Project, Timeline, TimeRange, Track } from "@scarlet/timeline";
 import { openedOnGap } from "./audioSeek.js";
@@ -214,6 +215,34 @@ let encoders = 0;
 const MOST_UNCOMPRESSED = 4 * 1024 ** 3;
 
 /**
+ * Play the effects on the whole mix into `file`, `size` bytes of plain samples. They can take as long as the encoding,
+ * so a part is encoded as soon as they have got to its end.
+ */
+function writeEffects(args: string[], file: string, size: number, { ffmpegPath, signal }: RenderOptions) {
+  const stopped = new AbortController();
+  let ended = false;
+  const whole = runFfmpeg(["-y", "-xerror", ...args, file], { ffmpegPath, signal: signal ? AbortSignal.any([signal, stopped.signal]) : stopped.signal })
+    .then(async () => {
+      if ((await fs.stat(file)).size !== size) throw new Error("The sound's effects did not last as long as the edit.");
+      ended = true;
+    });
+  // Whoever waits for it hears of a failure.
+  whole.catch(() => {});
+  return {
+    whole,
+    async reaches(bytes: number, signal: AbortSignal) {
+      while (!ended && await fs.stat(file).then(written => written.size, () => 0) < bytes) {
+        await Promise.race([whole, delay(50, undefined, { signal })]);
+      }
+    },
+    async stop() {
+      stopped.abort();
+      await whole.catch(() => {});
+    },
+  };
+}
+
+/**
  * The finished soundtrack encoded in parts side by side, or false when one encoder has to do it, as for a short one, on
  * a small computer or one with others under way, or when anything at all goes wrong here. What it writes plays as one
  * continuous encode.
@@ -230,20 +259,22 @@ async function encodeSideBySide(mixes: ReturnType<typeof sectionMixes>, chain: s
   const began = Date.now();
   try {
     return await withTempDir(temp, "parts-", async dir => {
-      let part: SoundPart;
+      let part: SoundPart, effects: ReturnType<typeof writeEffects> | undefined;
       if (chain) {
         // A limiter or compressor hears all that came before, so the effects play once over the whole video. Their
         // output is kept in the encoder's own format, floating point, which changes no sample.
-        const size = samples * channels * 4, { bavail, bsize } = await fs.statfs(dir);
+        const frame = channels * 4, size = samples * frame, { bavail, bsize } = await fs.statfs(dir);
         if (size > MOST_UNCOMPRESSED || size > bavail * bsize / 4) return false;
         const whole = path.join(dir, "whole.f32"), format = ["-f", "f32le", "-ar", String(sampleRate), "-ac", String(channels)];
-        await runFfmpeg(["-y", "-xerror", "-f", "concat", "-safe", "0", "-i", path.join(temp, "sound.txt"), "-map", "0:a:0",
-          "-af", chain, ...format, whole], { ffmpegPath, signal });
-        if ((await fs.stat(whole)).size !== size) return false;
-        part = async (from, to) => ({
-          input: [...format, "-skip_initial_bytes", String(from * channels * 4), "-i", whole],
-          filter: `atrim=end_sample=${to - from},${sampleClock}`,
-        });
+        const playing = effects = writeEffects(["-f", "concat", "-safe", "0", "-i", path.join(temp, "sound.txt"), "-map", "0:a:0",
+          "-af", chain, ...format], whole, size, opts);
+        part = async (from, to, _name, signal) => {
+          await playing.reaches(to * frame, signal);
+          return {
+            input: [...format, "-skip_initial_bytes", String(from * frame), "-i", whole],
+            filter: `atrim=end_sample=${to - from},${sampleClock}`,
+          };
+        };
       } else {
         const ends: number[] = [];
         for (const mix of mixes) ends.push((ends.at(-1) ?? 0) + mix.samples);
@@ -257,7 +288,11 @@ async function encodeSideBySide(mixes: ReturnType<typeof sectionMixes>, chain: s
           };
         };
       }
-      const joined = await encodeInParts({ part, samples, sampleRate, channels, bitrate, workers, dir, output, ffmpegPath, signal });
+      let joined: number;
+      try {
+        joined = await encodeInParts({ part, samples, sampleRate, channels, bitrate, workers, dir, output, ffmpegPath, signal });
+        if (joined) await effects?.whole;
+      } finally { await effects?.stop(); }
       if (joined) await checkProgramLength(output, sampleRate, samples, opts);
       logRender(() => joined ? `[render] sound encoded parts=${joined} workers=${workers} ms=${Date.now() - began}`
         : `[render] The sound's parts found no safe place to join in ${logElapsed(Date.now() - began)}, so it is encoded in one go.`);

@@ -161,6 +161,17 @@ it("falls back to one encoder when a part's is killed, and stops with everything
   expect(killed.whole).toBe(1);
   expect((await fs.readFile(killed.file!)).equals(await fs.readFile(plain.file!))).toBe(true);
 
+  // The same when the effects on the whole mix fail.
+  const effects: Effect[] = [{ type: "limiter", params: {}, enabled: true }];
+  const limited = await render(path.join(cache, "plain"), edit(0.8, effects), { concurrency: 1 });
+  let limiting = 0;
+  const broken = await render(path.join(cache, "effects"), edit(0.8, effects), {}, args => {
+    if (args.at(-1)!.endsWith("whole.f32") && ++limiting) throw new FfmpegError("killed", "ffmpeg", args, null, "", true, "SIGKILL");
+  });
+  expect(limiting).toBe(1);
+  expect(broken.whole).toBe(1);
+  expect((await fs.readFile(broken.file!)).equals(await fs.readFile(limited.file!))).toBe(true);
+
   const leave = new AbortController(), left = new Error("left");
   const gone = await render(path.join(cache, "left"), edit(0.8), { signal: leave.signal }, args => {
     if (args.at(-1)!.endsWith("part-1.m4a")) setTimeout(() => leave.abort(left), 50);
