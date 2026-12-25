@@ -1515,9 +1515,9 @@ export class RenderQueue {
         }
         last = t;
         quietProgress(this.ctx, `render progress (${id})`, () => {
-          const upd = this.update(id, r => r.state === "running"
+          const upd = this.ctx.db.unsynced(() => this.update(id, r => r.state === "running"
             ? { progress, remainingSeconds, ...(cachedRanges && { cachedRanges }), ...(reused && { reused }) }
-            : undefined);
+            : undefined));
           if (upd) this.ctx.bus.publish({ type: "render.updated", projectId: upd.projectId, render: upd });
         });
       };
