@@ -786,11 +786,11 @@ The app's log of 2026-12-17 to 12-25 held 39 finished previews of 238–561 sect
 
 Each part starts four to six seconds before the one ahead of it ends. It takes over right after a packet that both encoders made alike, byte for byte, so every packet is still decoded after the one its encoder made before it. Where two parts have no such packet they are encoded again as one, and with more than one in eight joins like that, as in a steady tone, one encoder does the whole, as it does whenever anything fails.
 
-Measured on December 25, 2026 (M3 Ultra, 28 cores, shared with other work at a load of 30–50), main `597e88c9` and this branch in turn, with the sections already mixed:
+Measured on December 25, 2026 (M3 Ultra, 28 cores, shared with other work at a load of 19–49), main `597e88c9` and this branch in turn, with the sections already mixed:
 
 | The finished soundtrack | Before | After |
 | --- | ---: | ---: |
-| 23 min, 250 clips, median of 4 | 41.0 s (39.3–48.9) | 11.2 s (9.7–13.0) |
+| 23 min, 250 clips, median of 5 | 41.7 s (39.3–48.9) | 10.3 s (7.4–13.0) |
 | The same once at a load over 56, with two encoders | 62.6 s | 35.7 s |
 | 23 min with loudness and a true-peak limiter on the whole mix, median of 3 | 44.9 s (43.3–49.2) | 27.3 s (23.3–27.3) |
 
