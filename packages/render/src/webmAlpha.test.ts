@@ -1,10 +1,12 @@
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import fs from "node:fs";
+import { mkdir, mkdtemp, rm, unlink, writeFile } from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createProject, makeMediaClip, type MediaAsset, type MediaClip, type Timeline } from "@scarlet/timeline";
 import { afterAll, afterEach, beforeAll, expect, it, vi } from "vitest";
 import * as ffmpeg from "./exec.js";
-import { buildFilterGraph, makeProxy, renderFullCached, resolveFfmpeg, runCapture, segmentKey, type GraphOptions, type SegmentKeyOptions } from "./index.js";
+import { buildFilterGraph, makeProxy, renderFullCached, resolveFfmpeg, runCapture, segmentKey, transitionPackStamps, webmAlphaPacks, type GraphOptions, type SegmentKeyOptions } from "./index.js";
 
 const size = 64;
 let root: string, media: string, library: string;
@@ -26,7 +28,7 @@ beforeAll(async () => {
   await make("color=c=#00ff00:s=64x64:r=30:d=1,format=rgba", "-c:v", "png", join(media, "solid.mov"));
 });
 afterAll(() => rm(root, { recursive: true, force: true }));
-afterEach(() => { vi.restoreAllMocks(); });
+afterEach(() => { vi.restoreAllMocks(); syncBuiltinESMExports(); });
 
 const camera: MediaAsset = { id: "camera", kind: "video", name: "Camera", path: "camera.mp4", hash: "camera", duration: 8, fps: 30, width: size, height: size, hasAudio: false, hasAlpha: false };
 const graphic = (path: string): MediaAsset => ({ id: "sticker", kind: "graphic", name: "Sticker", path, hash: "sticker", duration: 1, fps: 30, width: size, height: size, hasAudio: false, hasAlpha: true });
@@ -118,4 +120,58 @@ it("says that an FFmpeg without libvpx plays one solid", async () => {
   await graph.cleanup();
   expect(graph.args).not.toContain("libvpx-vp9");
   expect(graph.warnings).toEqual([expect.stringContaining("transparency")]);
+});
+
+it("caches transitions/index.json by resolved path and stat, invalidates on change or deletion, and bounds cache size", async () => {
+  const base = await mkdtemp(join(tmpdir(), "scarlet-txp-cache-"));
+  try {
+    const makeLib = async (name: string, packs: unknown) => {
+      const libRoot = join(base, name);
+      const txDir = join(libRoot, "transitions");
+      const mediaA = join(libRoot, "projects", "a", "media");
+      const mediaB = join(libRoot, "projects", "b", "media");
+      await mkdir(txDir, { recursive: true });
+      await mkdir(mediaA, { recursive: true });
+      await mkdir(mediaB, { recursive: true });
+      const indexPath = join(txDir, "index.json");
+      await writeFile(indexPath, JSON.stringify(packs));
+      return { libRoot, txDir, mediaA, mediaB, indexPath };
+    };
+
+    const first = await makeLib("lib-0", [{ id: "txp_a", path: "a.webm" }]);
+    const moves = [{ type: "pack" as const, packId: "txp_a", packMode: "alpha" as const }];
+    const reads = vi.spyOn(fs, "readFileSync");
+    syncBuiltinESMExports();
+    const indexReads = (p: string) => reads.mock.calls.filter(([arg]) => String(arg) === p).length;
+
+    // Two different projects share the single cache entry, and back-to-back calls read index.json once.
+    expect(webmAlphaPacks(moves, first.mediaA)).toEqual(["txp_a"]);
+    expect(transitionPackStamps(moves, first.mediaA)).toEqual([["txp_a", null]]);
+    expect(webmAlphaPacks(moves, first.mediaB)).toEqual(["txp_a"]);
+    expect(transitionPackStamps(moves, first.mediaB)).toEqual([["txp_a", null]]);
+    expect(indexReads(first.indexPath)).toBe(1);
+
+    // Updating index.json invalidates immediately.
+    await writeFile(first.indexPath, JSON.stringify([{ id: "txp_a", path: "a.mov" }]));
+    expect(webmAlphaPacks(moves, first.mediaA)).toEqual([]);
+    expect(indexReads(first.indexPath)).toBe(2);
+
+    // Deleting clears cache without caching a negative result; recreating is picked up immediately.
+    await unlink(first.indexPath);
+    expect(webmAlphaPacks(moves, first.mediaA)).toEqual([]);
+    expect(indexReads(first.indexPath)).toBe(2);
+    await writeFile(first.indexPath, JSON.stringify([{ id: "txp_a", path: "recreated.webm" }]));
+    expect(webmAlphaPacks(moves, first.mediaA)).toEqual(["txp_a"]);
+    expect(indexReads(first.indexPath)).toBe(3);
+
+    // Filling 16 additional distinct index paths evicts the oldest entry (first).
+    for (let i = 1; i <= 16; i++) {
+      const other = await makeLib(`lib-${i}`, [{ id: "txp_a", path: `p${i}.webm` }]);
+      expect(webmAlphaPacks(moves, other.mediaA)).toEqual(["txp_a"]);
+    }
+    expect(webmAlphaPacks(moves, first.mediaA)).toEqual(["txp_a"]);
+    expect(indexReads(first.indexPath)).toBe(4);
+  } finally {
+    await rm(base, { recursive: true, force: true });
+  }
 });

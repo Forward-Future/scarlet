@@ -13,12 +13,34 @@ const WEBM = /\.(webm|mkv)$/i;
 
 export const webmAlpha = (asset: Pick<MediaAsset, "path" | "hasAlpha">) => !!asset.hasAlpha && WEBM.test(asset.path);
 
+type LibraryPacks = ReadonlyArray<{ id?: string; path?: string } | null>;
+const LIBRARY_PACKS_CACHE_LIMIT = 16;
+const libraryPacksCache = new Map<string, { stamp: string; packs: LibraryPacks }>();
+
 /** The library's list of transition packs, as the graph reads it. */
-function libraryPacks(mediaRoot: string): Array<{ id?: string; path?: string } | null> {
+function libraryPacks(mediaRoot: string): LibraryPacks {
+  const indexPath = path.resolve(mediaRoot, "../../../transitions/index.json");
   try {
-    const packs: unknown = JSON.parse(readFileSync(path.resolve(mediaRoot, "../../../transitions/index.json"), "utf8"));
-    return Array.isArray(packs) ? packs : [];
-  } catch { return []; }
+    const st = statSync(indexPath, { bigint: true, throwIfNoEntry: false });
+    if (!st) {
+      libraryPacksCache.delete(indexPath);
+      return [];
+    }
+    const stamp = `${st.dev}:${st.ino}:${st.size}:${st.mtimeNs}:${st.ctimeNs}`;
+    const cached = libraryPacksCache.get(indexPath);
+    if (cached?.stamp === stamp) return cached.packs;
+    const parsed: unknown = JSON.parse(readFileSync(indexPath, "utf8"));
+    const packs: LibraryPacks = Array.isArray(parsed) ? parsed : [];
+    if (cached) libraryPacksCache.delete(indexPath);
+    else if (libraryPacksCache.size >= LIBRARY_PACKS_CACHE_LIMIT) {
+      libraryPacksCache.delete(libraryPacksCache.keys().next().value!);
+    }
+    libraryPacksCache.set(indexPath, { stamp, packs });
+    return packs;
+  } catch {
+    libraryPacksCache.delete(indexPath);
+    return [];
+  }
 }
 
 /** The see-through packs these transitions play from a WebM. Each one's file is found as the graph finds it. */

@@ -481,10 +481,11 @@ export function computeRenderContentKey(
   legacyTransitions = false,
   sources?: SourceStats,
   previousRevision?: PreviousRenderRevision,
+  fonts?: CaptionFonts,
 ): string | undefined {
   if (input.kind === "export") {
     const source = computeRenderContentKey(ctx, versions, project, { ...input, kind: "full", range: null },
-      output, "export", legacyTransitions, sources, previousRevision);
+      output, "export", legacyTransitions, sources, previousRevision, fonts);
     return source && "export-v1-" + sha256(stableStringify([source, input.version, input.range, input.exportOptions])) + ASSEMBLY_REVISION;
   }
   const full = input.kind === "full" && input.range === null;
@@ -525,7 +526,7 @@ export function computeRenderContentKey(
   // Only during recovery, verify the original, wider set of stamps before upgrading the queued job.
   const scope = previousMix === 4 && (masterSoundEffects(entry.timeline).length || hasScopedLoudness(entry.timeline)) ? entry : window;
   const { timeline, sourceIds } = scope;
-  const captions = captionInputs(ctx, project, window.timeline, range, undefined, beforeSectionColor || input.audioOnly || input.exportOptions?.omitCaptions);
+  const captions = captionInputs(ctx, project, window.timeline, range, fonts, beforeSectionColor || input.audioOnly || input.exportOptions?.omitCaptions);
   const root = ctx.paths.media(project.id);
   const moves = entry.hasTransitions
     ? window.timeline.tracks.flatMap(track => track.clips.flatMap(clip => clip.kind === "media" && clip.transitionIn || [])) : [];
