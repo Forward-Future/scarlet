@@ -822,6 +822,8 @@ export class RailStore {
   private listeners = new Set<() => void>();
   private version = 0;
   private openingLists = 0;
+  /** The requests that reported since the brief holds in Needs review were last brought up to date. */
+  private unsettled = new Set<string>();
 
   get opening() { return this.openingLists > 0; }
 
@@ -865,7 +867,13 @@ export class RailStore {
     for (const key of keys) this.arrived.set(key, together);
   }
 
+  /**
+   * One draw can bring a report from every request. The holds follow once, when the column is next read or a request
+   * reports again, so the column isn't combined anew for each of them.
+   */
   private syncLinger() {
+    if (!this.unsettled.size) return;
+    this.unsettled.clear();
     if (!this.infos.size) return;
     const unifiedRows = this.unifiedRows();
     const callKeys = new Set(unifiedRows.filter(u => u.isCall).map(u => u.key));
@@ -889,6 +897,7 @@ export class RailStore {
   }
 
   private onLingerChange() {
+    this.syncLinger();
     const nextHeld = new Set<string>();
     const left: string[] = [];
     for (const key of this.prevHeldKeys) {
@@ -901,6 +910,7 @@ export class RailStore {
   }
 
   resetLinger() {
+    this.syncLinger();
     this.linger.dispose();
     for (const together of this.arrived.values()) clearTimeout(together.timer);
     this.arrived.clear();
@@ -909,6 +919,7 @@ export class RailStore {
   }
 
   dispose() {
+    this.unsettled.clear();
     this.linger.dispose();
     for (const together of this.arrived.values()) clearTimeout(together.timer);
     this.arrived.clear();
@@ -917,13 +928,15 @@ export class RailStore {
 
   /** A request reports its rows and edits. With nothing, it has left. */
   report(threadId: string, info?: RailInfo) {
+    // What this request's rows were a moment ago says whether one was just decided: settle that before replacing them.
+    if (this.unsettled.has(threadId)) this.syncLinger();
     if (!info) {
       this.latest.delete(threadId);
       this.signatures.delete(threadId);
       this.viewSignatures.delete(threadId);
       if (this.infos.delete(threadId)) {
         this.infosChanged();
-        this.syncLinger();
+        this.unsettled.add(threadId);
         this.changed();
       }
       return;
@@ -941,7 +954,7 @@ export class RailStore {
     this.infosChanged();
     // Readers are told only when the data changed, as before.
     if (dataChanged) {
-      this.syncLinger();
+      this.unsettled.add(threadId);
       this.changed();
     }
   }
@@ -993,6 +1006,7 @@ export class RailStore {
   }
 
   view(): RailView {
+    this.syncLinger();
     if (this.cachedView) return this.cachedView;
     const sending = this.sendingRevision;
     const rows = this.unifiedRows();
