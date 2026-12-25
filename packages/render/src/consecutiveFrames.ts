@@ -4,8 +4,9 @@ import { dirname, join } from "node:path";
 import { clipEnd, type Project, type Timeline, type TimeRange } from "@scarlet/timeline";
 import { FFMPEG_BASE_ARGS, hardwarePictureTimeout, LOCAL_MEDIA_INPUT, resolveFfmpeg, resolveFfprobe, runCapture } from "./exec.js";
 import { frameOptions, JPEG_COLOR, type TimelineFrameInputs } from "./frame.js";
-import { buildFilterGraph, type FilterGraph } from "./graph.js";
+import { buildFilterGraph, type FilterGraph, type GraphOptions } from "./graph.js";
 import { parseRate, probeMedia } from "./probe.js";
+import { withTempDir } from "./segmentUtils.js";
 
 /** Two pictures are no quicker together, and one read holds its turn for at most a page of them. */
 const FEWEST = 3, MOST = 12;
@@ -95,9 +96,14 @@ async function drawTogether(frames: Frame[], signal?: AbortSignal): Promise<Buff
 export async function renderConsecutiveFramesFFmpeg(project: Project, timeline: Timeline, ranges: TimeRange[], mediaRoot: string,
   signal?: AbortSignal, maxDimension = 160, inputs?: Omit<TimelineFrameInputs, "format">): Promise<Array<Buffer | undefined>> {
   signal?.throwIfAborted();
-  const drawn = ranges.map((): Buffer | undefined => undefined);
-  if (ranges.length < FEWEST || ranges.length > MOST) return drawn;
-  const options = frameOptions(project, mediaRoot, signal, maxDimension, inputs);
+  if (ranges.length < FEWEST || ranges.length > MOST) return ranges.map(() => undefined);
+  // One folder holds all of theirs and is removed once: among the 22,000 in a Mac's temporary folder, making one took 0.1 s (2026-12-25).
+  return withTempDir(undefined, "scarlet-frames-", tempDir =>
+    drawFrames(project, timeline, ranges, { ...frameOptions(project, mediaRoot, signal, maxDimension, inputs), tempDir }));
+}
+
+async function drawFrames(project: Project, timeline: Timeline, ranges: TimeRange[], options: GraphOptions): Promise<Array<Buffer | undefined>> {
+  const { signal } = options, drawn = ranges.map((): Buffer | undefined => undefined);
   const graphs: FilterGraph[] = [], frames: Frame[] = [];
   try {
     let same: string | undefined, tick = 0;
@@ -130,8 +136,6 @@ export async function renderConsecutiveFramesFFmpeg(project: Project, timeline: 
   } catch {
     // Those that are drawn by now are whole.
     signal?.throwIfAborted();
-  } finally {
-    await Promise.all(graphs.map(graph => graph.cleanup()));
   }
   return drawn;
 }
