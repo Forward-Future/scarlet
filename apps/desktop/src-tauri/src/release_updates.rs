@@ -815,6 +815,22 @@ mod tests {
     }
 
     #[test]
+    fn windows_installer_clears_every_program_it_copies_last() {
+        let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let hooks = std::fs::read_to_string(manifest_dir.join("windows/hooks.nsh")).unwrap();
+        let config: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(manifest_dir.join("tauri.windows.conf.json")).unwrap(),
+        ).unwrap();
+        for program in config["bundle"]["externalBin"].as_array().unwrap() {
+            let name = program.as_str().unwrap().rsplit('/').next().unwrap();
+            assert!(hooks.contains(&format!("!insertmacro _ScarletClearProgram \"{name}.exe\"")), "{name}");
+        }
+        // Cleared once its own copies have stopped, and before the installer copies anything.
+        let install = hooks.split("!macro NSIS_HOOK_PREINSTALL").nth(1).unwrap().split("!macroend").next().unwrap();
+        assert!(install.find("_ScarletStopInstallDirProcesses").unwrap() < install.find("_ScarletClearPrograms").unwrap());
+    }
+
+    #[test]
     fn repeated_periodic_update_messages_are_deduplicated_until_status_changes() {
         let mut inner = Inner::default();
         assert!(remember_note(&mut inner, "release update: check failed: timeout".into()));
