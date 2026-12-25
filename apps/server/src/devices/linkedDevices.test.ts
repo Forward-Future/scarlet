@@ -7278,3 +7278,142 @@ it("restores a shared model when the signed-in computer comes back without chang
   expect((await studio.client.hosts()).hosts).toEqual([]);
   expect((await studio.client.project(project.id)).project.chatModel).toEqual(chatModel);
 });
+
+interface LinksInternals {
+  net?: Computer;
+  server?: Server;
+  timer?: NodeJS.Timeout;
+  fastStartupTimer?: NodeJS.Timeout;
+  opening?: Promise<void>;
+  lastError: string;
+  netStatusFailures: number;
+  startedAt: number;
+  listed: number;
+  sockets: Map<Socket, string>;
+  health: Map<string, unknown>;
+  listen(gen: number): Promise<number | undefined>;
+  stop(): void;
+  dialDirect(node: string, ips: string[]): Promise<Socket>;
+  forget(node: string, removed: number): void;
+  rowByNode(node: string): { id: string; node: string; removed: number } | undefined;
+}
+
+it("does not spawn a helper or timers when stopped while start is listening", async () => {
+  const account = new Account();
+  account.approve = true;
+  const local = await machine("Desktop", account);
+  const internals = local.links as unknown as LinksInternals;
+  let releaseListen!: (port: number) => void;
+  const pendingListen = new Promise<number>(resolve => { releaseListen = resolve; });
+  vi.spyOn(internals, "listen").mockImplementationOnce(() => pendingListen);
+
+  const signing = local.links.signIn();
+  await vi.waitFor(() => expect(internals.opening).toBeDefined());
+  internals.stop();
+  releaseListen(45123);
+  await signing;
+
+  expect(account.computers.size).toBe(0);
+  expect(internals.net).toBeUndefined();
+  expect(internals.timer).toBeUndefined();
+  expect(internals.fastStartupTimer).toBeUndefined();
+  expect(internals.opening).toBeUndefined();
+});
+
+it("keeps a concurrent sign-in intact during a slow sign-out and clears stale error state on stop", async () => {
+  const account = new Account();
+  account.approve = true;
+  const local = await machine("Desktop", account);
+  const internals = local.links as unknown as LinksInternals;
+  await local.links.signIn();
+  const firstNet = internals.net!;
+  internals.lastError = "stale failure";
+  internals.netStatusFailures = 4;
+  internals.listed = 12345;
+
+  let finishLogout!: () => void;
+  const origLogout = firstNet.logout.bind(firstNet);
+  vi.spyOn(firstNet, "logout").mockImplementationOnce(async () => {
+    await new Promise<void>(resolve => { finishLogout = resolve; });
+    return origLogout();
+  });
+
+  const signingOut = local.links.signOut();
+  await vi.waitFor(() => expect(finishLogout).toBeTypeOf("function"));
+  expect(local.links.signedIn()).toBe(false);
+  expect(internals.lastError).toBe("");
+  expect(internals.netStatusFailures).toBe(0);
+  expect(internals.startedAt).toBe(0);
+  expect(internals.listed).toBe(0);
+
+  const signedInView = await local.links.signIn();
+  const secondNet = internals.net!;
+  expect(secondNet).not.toBe(firstNet);
+  expect(signedInView.state).toBe("on");
+
+  finishLogout();
+  await signingOut;
+  expect(firstNet.stopped).toBe(true);
+  expect(secondNet.stopped).toBe(false);
+  expect(local.links.signedIn()).toBe(true);
+  expect(internals.net).toBe(secondNet);
+  await local.links.signOut();
+});
+
+it("ignores a late sign-in response after sign-out cancels it", async () => {
+  const account = new Account();
+  account.approve = true;
+  const local = await machine("Desktop", account);
+  const internals = local.links as unknown as LinksInternals;
+
+  let finishLogin!: () => void;
+  const origLogin = Computer.prototype.login;
+  vi.spyOn(Computer.prototype, "login").mockImplementationOnce(async function (this: Computer) {
+    await new Promise<void>(resolve => { finishLogin = resolve; });
+    return origLogin.call(this);
+  });
+
+  const signingIn = local.links.signIn();
+  await vi.waitFor(() => expect(finishLogin).toBeTypeOf("function"));
+  const firstNet = internals.net!;
+  await local.links.signOut();
+  finishLogin();
+  const view = await signingIn;
+  expect(view.state).toBe("off");
+  expect(local.links.signedIn()).toBe(false);
+  expect(internals.net).toBeUndefined();
+  expect(firstNet.stopped).toBe(true);
+});
+
+it("destroys sockets and refuses traffic for a peer removed mid-dial", async () => {
+  const { studio, laptop, account } = await paired();
+  const internals = studio.links as unknown as LinksInternals;
+  const laptopNode = studio.links.peers()[0] ? (studio.ctx.db.prepare("SELECT node FROM device_peers WHERE id=?").get(laptop.links.id) as { node: string }).node : "";
+  expect(laptopNode).toBeTruthy();
+  const laptopIp = account.computers.get(laptopNode)!.ip;
+
+  const studioNet = internals.net!;
+  const origDial = studioNet.dial.bind(studioNet);
+  let releaseDial!: () => void;
+  let dialedSocket: Socket | undefined;
+  vi.spyOn(studioNet, "dial").mockImplementationOnce(async (ip, signal, node) => {
+    const sock = await origDial(ip, signal, node);
+    dialedSocket = sock;
+    await new Promise<void>(resolve => { releaseDial = resolve; });
+    return sock;
+  });
+
+  const dialing = internals.dialDirect(laptopNode, [laptopIp]);
+  const rejected = expect(dialing).rejects.toMatchObject({ status: 403 });
+  await vi.waitFor(() => expect(releaseDial).toBeTypeOf("function"));
+  internals.forget(laptopNode, 1);
+  releaseDial();
+
+  await rejected;
+  expect(dialedSocket?.destroyed).toBe(true);
+  expect([...internals.sockets.values()]).not.toContain(laptopNode);
+  expect(internals.health.has(laptopNode)).toBe(false);
+
+  await studio.links.signOut();
+  await laptop.links.signOut();
+});

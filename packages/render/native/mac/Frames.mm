@@ -1437,17 +1437,18 @@ static bool goesOn(NSDictionary *last, NSDictionary *layer, double rate) {
         if (nv12) {
             id<MTLComputeCommandEncoder> pack = [commands computeCommandEncoder];
             require(pack, @"No color converter");
-            [pack setComputePipelineState:converter];
-            [pack setTexture:attachment.texture atIndex:0];
-            [pack setBuffer:packed offset:0 atIndex:0];
-            [pack setBytes:&packing length:sizeof(packing) atIndex:1];
-            if (direct) {
-                auto surface = (__bridge CVPixelBufferRef)target;
-                [pack setTexture:texture(textures, surface, hdr ? MTLPixelFormatR16Unorm : MTLPixelFormatR8Unorm, 0, held) atIndex:1];
-                [pack setTexture:texture(textures, surface, hdr ? MTLPixelFormatRG16Unorm : MTLPixelFormatRG8Unorm, 1, held) atIndex:2];
-            }
-            [pack dispatchThreads:MTLSizeMake(w/2,h/2,1) threadsPerThreadgroup:MTLSizeMake(16,16,1)];
-            [pack endEncoding];
+            @try {
+                [pack setComputePipelineState:converter];
+                [pack setTexture:attachment.texture atIndex:0];
+                [pack setBuffer:packed offset:0 atIndex:0];
+                [pack setBytes:&packing length:sizeof(packing) atIndex:1];
+                if (direct) {
+                    auto surface = (__bridge CVPixelBufferRef)target;
+                    [pack setTexture:texture(textures, surface, hdr ? MTLPixelFormatR16Unorm : MTLPixelFormatR8Unorm, 0, held) atIndex:1];
+                    [pack setTexture:texture(textures, surface, hdr ? MTLPixelFormatRG16Unorm : MTLPixelFormatRG8Unorm, 1, held) atIndex:2];
+                }
+                [pack dispatchThreads:MTLSizeMake(w/2,h/2,1) threadsPerThreadgroup:MTLSizeMake(16,16,1)];
+            } @finally { [pack endEncoding]; }
         }
         [commands commit];
         if (direct) {
