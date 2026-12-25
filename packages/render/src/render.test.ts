@@ -11,6 +11,7 @@ import { effectKind } from "./effects.js";
 import * as ffmpeg from "./exec.js";
 import { JPEG_COLOR } from "./frame.js";
 import * as joiner from "./joinMovies.js";
+import { platformDecoder } from "./platformDecode.js";
 import * as programAudio from "./programAudio.js";
 import { pictureTimeline, segmentInfo } from "./segmentKey.js";
 import { STILL_COLORS, VIDEO_COLORS } from "./videoColors.js";
@@ -1215,6 +1216,8 @@ describe("render", () => {
   it("encodes adjacent preview sections from one decode exactly as if each were rendered alone", async () => {
     const { project, timeline } = fixture();
     const cacheDir = path.join(dir, "run-cache");
+    // Warm one-time FFmpeg capability probes so the spawn count does not depend on earlier tests.
+    await Promise.all([ffmpegVersion(), ffmpeg.ffmpegFilters(), ffmpeg.agreesColor(), platformDecoder()]);
     const before = spawnStats.ffmpeg;
     const run = await renderFullCached(project, timeline, cacheDir, path.join(dir, "run.mp4"), { mediaRoot: dir, height: 180, segmentSeconds: 1 });
     expect(run.segments.length).toBeGreaterThan(2);
@@ -2469,7 +2472,7 @@ describe("render", () => {
     const range = { start: 0, end: 2 };
     const first = new AbortController();
     const options = { mediaRoot: dir, height: 90 };
-    await ffmpegVersion();
+    await Promise.all([ffmpegVersion(), ffmpeg.ffmpegFilters(), ffmpeg.agreesColor(), platformDecoder()]);
     const before = spawnStats.ffmpeg;
     const results = await Promise.allSettled([
       renderPlaybackSegment(project, timeline, range, cache, path.join(dir, "leaving.mp4"), { ...options, signal: first.signal }),
