@@ -5885,6 +5885,34 @@ describe("the workspace and its column of edits", () => {
     }
   });
 
+  it("shows scoped double-checks for timestamped edits and revisions in Working with Skip without marking the edit Revising", async () => {
+    const { data } = setupReview();
+    const version = data.project.head!;
+    const approved = data.changes.find(c => c.id === "chg_approved_2")!;
+    const parent = Task.parse({ id: "tsk_spot", projectId: PRJ, kind: "note", agent: "claude", state: "done",
+      instruction: "Zoom in at 0:04", createdBy: { type: "human", name: "Editor" },
+      context: { time: 4, version }, changeIds: ["chg_spot"] });
+    const spotCheck = Task.parse({ id: "tsk_spot_check", projectId: PRJ, kind: "edit", agent: "claude", state: "running",
+      instruction: "Double-check the edit just made", createdBy: { type: "human", name: "Editor" },
+      context: { finalReview: true, message: "Final check", checksTaskId: parent.id, threadId: parent.id, time: 4, version } });
+    const revCheck = Task.parse({ id: "tsk_rev_check", projectId: PRJ, kind: "edit", agent: "claude", state: "running",
+      instruction: "Double-check the edit just made", createdBy: { type: "human", name: "Editor" },
+      context: { finalReview: true, message: "Final check", checksTaskId: approved.taskId!, threadId: approved.threadId ?? approved.id,
+        changeId: approved.id, editIndex: 0, time: 2, version } });
+    const baseTasks = data.tasks.filter(t => t.id === approved.taskId || t.id === approved.threadId);
+    useProjectStore.setState({ current: { ...data, tasks: [...baseTasks, parent, spotCheck, revCheck], changes: [approved], notes: [] } });
+    await act(async () => root.render(<MemoryRouter><SimpleWorkspace /></MemoryRouter>));
+    const working = container.querySelector('.review-sec-body[aria-label="Working"]')!;
+    const checkRows = [...working.querySelectorAll<HTMLLIElement>("li.is-optional-check")];
+    expect(checkRows).toHaveLength(2);
+    for (const row of checkRows) {
+      expect(row.querySelector(".simple-edit-words")?.firstChild?.textContent).toBe("Double-checking your edit");
+      expect(row.querySelector(".review-work-step")?.textContent).toBe("Ready to watch now");
+      expect(row.querySelector('button[data-log-control="skip-final-check"]')?.textContent).toBe("Skip");
+    }
+    expect(working.textContent).not.toContain("Revising…");
+  });
+
   it("explains a wait for final review on the status and clears the hint when work starts", async () => {
     const { data } = setupReview();
     const version = data.project.head!;

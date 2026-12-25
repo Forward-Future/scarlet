@@ -171,6 +171,8 @@ export const ReviseRequest = ModelTuning.extend({
   assignTo: z.string().optional(),
   /** Proceed even when an explicitly selected Vision or Hearing model isn't available. */
   allowUnavailableHelpers: z.boolean().optional(),
+  /** Queue a follow-up double-check once this revision finishes with saved changes. */
+  doubleCheck: z.literal(true).optional(),
 });
 export type ReviseRequest = z.infer<typeof ReviseRequest>;
 
@@ -237,6 +239,8 @@ export const CreateNoteRequest = ModelTuning.extend({
   changeId: Id.optional(),
   /** Proceed even when an explicitly selected Vision or Hearing model isn't available. */
   allowUnavailableHelpers: z.boolean().optional(),
+  /** Queue a follow-up double-check once this edit finishes with saved changes (ignored for unassigned notes). */
+  doubleCheck: z.literal(true).optional(),
 });
 export const UpdateNoteRequest = Note.pick({ text: true, state: true, assignedTo: true }).partial();
 export type CreateNoteRequest = z.infer<typeof CreateNoteRequest>;

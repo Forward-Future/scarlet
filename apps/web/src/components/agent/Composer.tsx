@@ -398,6 +398,7 @@ function ComposerBox({ project, conversation, transfer, newRequestHint, thread, 
     const attachments = files?.length ? files : undefined;
     const refs = mediaIds?.length ? mediaIds : undefined;
     const allowUnavailableHelpers = opts?.allowUnavailableHelpers ? true : undefined;
+    const shouldDoubleCheck = opts?.doubleCheck ? true : undefined;
     const carried = (attachments || refs)
       ? { ...(attachments && { attachments }), ...(refs && { mediaIds: refs }), ...(drawn && { pictureMarks: drawn }) }
       : undefined;
@@ -420,7 +421,7 @@ function ComposerBox({ project, conversation, transfer, newRequestHint, thread, 
       const position = anchor && { ...requestPosition(anchor), ...stoppedAt() };
       // A revision takes no files or referenced media, so one that carries some is a request in the thread, as a reply is.
       if (revising && !carried) {
-        const task = await revise(revising.id, { ...mix, text, skillIds, ...assignment(effective), ...(position && { position }), ...(allowUnavailableHelpers && { allowUnavailableHelpers }) });
+        const task = await revise(revising.id, { ...mix, text, skillIds, ...assignment(effective), ...(position && { position }), ...(allowUnavailableHelpers && { allowUnavailableHelpers }), ...(shouldDoubleCheck && { doubleCheck: true }) });
         recordEditReview(project.id, anchor, "revise");
         if (task) recordRevision(task);
         return true;
@@ -432,13 +433,13 @@ function ComposerBox({ project, conversation, transfer, newRequestHint, thread, 
       // A note at a moment takes no files or referenced media, so a message that carries some is a request about that moment.
       context = { skillIds, ...guides, version: anchor.version ?? head, time: anchor.time, end: anchor.end, clipIds: anchor.clipIds, markedRange: requestPosition(anchor).markedRange, ...carried };
     } else if (anchor) {
-      const { task } = await createNote(project.id, { ...mix, skillIds, time: anchor.time, end: anchor.end, clipIds: anchor.clipIds, text, version: anchor.version ?? head, ...assignment(effective), ...(allowUnavailableHelpers && { allowUnavailableHelpers }) });
+      const { task } = await createNote(project.id, { ...mix, skillIds, time: anchor.time, end: anchor.end, clipIds: anchor.clipIds, text, version: anchor.version ?? head, ...assignment(effective), ...(allowUnavailableHelpers && { allowUnavailableHelpers }), ...(shouldDoubleCheck && { doubleCheck: true }) });
       if (task) onCreated?.(task);
       return true;
     } else {
-      context = { skillIds, ...guides, version: head, ...carried, ...(opts?.doubleCheck && { doubleCheck: true }) };
+      context = { skillIds, ...guides, version: head, ...carried };
     }
-    const task = await createTask(project.id, { kind: "edit", ...effective, ...(fromNote && { fromNoteId: fromNote.id }), instruction: text, context: { ...context, ...mix, ...(allowUnavailableHelpers && { allowUnavailableHelpers }) } });
+    const task = await createTask(project.id, { kind: "edit", ...effective, ...(fromNote && { fromNoteId: fromNote.id }), instruction: text, context: { ...context, ...mix, ...(allowUnavailableHelpers && { allowUnavailableHelpers }), ...(shouldDoubleCheck && { doubleCheck: true }) } });
     // A reply stays in its thread; anything else is a new request the page goes to.
     if (!replying) onCreated?.(task);
     else if (!conversation) {
@@ -546,7 +547,7 @@ function ComposerBox({ project, conversation, transfer, newRequestHint, thread, 
           commandSkillIds(draft), commandStyleGuideIds(draft), filesFor(),
         ]);
         // Only the editor’s words choose skills, styles and timestamps. Quoted words are context.
-        const requestDoubleCheck = canDoubleCheckRef.current && doubleCheck && !displayAnchor && !noteMode && !question && !replying && !fromNote;
+        const requestDoubleCheck = canDoubleCheckRef.current && doubleCheck && !noteMode && !question;
         done(await send(withReplyQuote([text, ...named].join(" "), replyQuote), displayAnchor, skillIds, files, drawn, styleGuideIds, mediaIds,
           requestDoubleCheck ? { ...opts, doubleCheck: true } : opts));
         if (requestDoubleCheck) setDoubleCheck(false);
@@ -988,17 +989,17 @@ function ComposerBox({ project, conversation, transfer, newRequestHint, thread, 
         inputRef.current?.focus();
       } else pickTarget("whole");
     }} />;
-  const supportsDoubleCheck = !rewording && !noteMode && !fromNote && !replying && !question
-    && !conversation && !tag && !marked && !aimItem && !displayAnchor;
+  const supportsDoubleCheck = !rewording && !noteMode && !question;
   canDoubleCheckRef.current = supportsDoubleCheck;
-  const showDoubleCheck = supportsDoubleCheck && !offerSignIn && !voiceBar
-    && !!(targetPicker || timelineLabel === "Whole video");
+  const showDoubleCheck = supportsDoubleCheck && !offerSignIn && !voiceBar && !pickingRange;
+  const scopedDoubleCheck = !!(fromNote || displayAnchor || marked || shownRange || aimItem);
   useEffect(() => {
     if (!supportsDoubleCheck && doubleCheck) setDoubleCheck(false);
   }, [supportsDoubleCheck, doubleCheck]);
   useEffect(() => {
     setDoubleCheck(false);
-  }, [project.id, owner]);
+  }, [project.id, owner, displayAnchor?.changeId, displayAnchor?.editIndex, displayAnchor?.cutIndex, fromNote?.id]);
+  const targetControl = targetPicker || (footerAim ? aimLine : timelineLabel && <span className="composer-timeline-label">{timelineLabel}</span>);
   const editor = (
     <div className="composer-input">
       <div className="composer-context-row">
@@ -1122,20 +1123,7 @@ function ComposerBox({ project, conversation, transfer, newRequestHint, thread, 
               setError("");
               attach(project.id, files);
             }} />}
-          {targetPicker || (footerAim ? aimLine : timelineLabel && <span className="composer-timeline-label">{timelineLabel}</span>)}
-          {showDoubleCheck && <>
-            <span className="composer-double-check-sep" aria-hidden="true" />
-            <button type="button" className={doubleCheck ? "composer-double-check is-on" : "composer-double-check"}
-              role="switch" aria-checked={doubleCheck} aria-label="Double-check when done"
-              data-log-control="toggle-double-check"
-              title="Double-check the video when done — takes more time and tokens, but usually catches issues."
-              disabled={busy || pickingRange}
-              onClick={e => { blurOnPointerClick(e); setDoubleCheck(on => !on); if (e.detail > 0) inputRef.current?.focus(); }}>
-              <span className="composer-double-check-full">Double-check</span>
-              <span className="composer-double-check-short" aria-hidden="true">Check</span>
-              <span className="composer-double-check-sw" aria-hidden="true" />
-            </button>
-          </>}
+          {targetControl}
           {wordTag && <span className="composer-tag" title={tagAct}>
             <span className="composer-tag-name">{wordTag}</span>
             {wordTag === "Answer" && answerNote && <span className="composer-tag-note">{answerNote}</span>}
@@ -1144,6 +1132,19 @@ function ComposerBox({ project, conversation, transfer, newRequestHint, thread, 
               aria-label={newEditInstead}
               title={recording || heard ? "Waits until what you’re saying is sent" : "New edit instead"} onClick={takeOffTarget}><Icon name="x" size={10} /></button>
           </span>}
+          {showDoubleCheck && <>
+            {(targetControl || wordTag) && <span className="composer-double-check-sep" aria-hidden="true" />}
+            <button type="button" className={doubleCheck ? "composer-double-check is-on" : "composer-double-check"}
+              role="switch" aria-checked={doubleCheck} aria-label="Double-check when done"
+              data-log-control="toggle-double-check"
+              title={`Double-check ${scopedDoubleCheck ? "this edit" : "the video"} when done — takes more time and tokens, but usually catches issues.`}
+              disabled={busy}
+              onClick={e => { blurOnPointerClick(e); setDoubleCheck(on => !on); if (e.detail > 0) inputRef.current?.focus(); }}>
+              <span className="composer-double-check-full">Double-check</span>
+              <span className="composer-double-check-short" aria-hidden="true">Check</span>
+              <span className="composer-double-check-sw" aria-hidden="true" />
+            </button>
+          </>}
           {/* The reason is only for a mic with no agent to talk to. While transcribing, the bar shows Transcribing… and Cancel. */}
           <MicButton
             startStream={liveDictation && !activeComputer.remote

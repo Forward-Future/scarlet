@@ -216,7 +216,7 @@ export const Task = z.object({
       sample: z.literal(true).optional(),
       /** Include context for the saved edit, even without prior watch-throughs. */
       finalReview: z.literal(true).optional(),
-      /** Editor toggled double-check on before sending this whole-video edit so Scarlet queues a final check once it finishes. */
+      /** Editor toggled double-check on before sending this edit so Scarlet queues a final check once it finishes. */
       doubleCheck: z.literal(true).optional(),
       /** The completed request placed supporting pictures on the reviewed timeline. A repair of what this check finds has its pictures looked at again. */
       pictureReview: z.literal(true).optional(),

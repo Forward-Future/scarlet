@@ -230,7 +230,7 @@ export function callRevisions(pass: Change, tasks: readonly Task[], changes: rea
       const revisions = byCall.get(index) ?? [];
       const staged = previous && reviewReasons(previous, stagedCuts(previous).map(removed => ({ removed })))[index]?.join(" ");
       // A recheck Scarlet asked for itself has no words of the editor's to show.
-      revisions.unshift({ note: isRecheck(task) ? undefined : requestText(task),
+      revisions.unshift({ note: isRecheck(task) || task.context.finalReview ? undefined : requestText(task),
         reason: previous?.cutAssessments?.find(a => a.index === index)?.reason ?? (staged || undefined) });
       byCall.set(index, revisions);
     }

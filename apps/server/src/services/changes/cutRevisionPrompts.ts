@@ -109,7 +109,7 @@ export function reviseChange(ctx: Ctx, user: User, change: Change, body: ReviseR
     effort: body.effort,
     serviceTier: body.serviceTier,
     instruction: body.text,
-    context: { branch: project.branch, branchId: project.branchId, skillIds: body.skillIds, changeId: change.id, noteIds: [note.id], ...position, version: note.version, time: position?.time ?? note.time, end: position ? position.end : note.end, threadId: threadOfChange(ctx, change), message: body.text },
+    context: { branch: project.branch, branchId: project.branchId, skillIds: body.skillIds, changeId: change.id, noteIds: [note.id], ...position, version: note.version, time: position?.time ?? note.time, end: position ? position.end : note.end, threadId: threadOfChange(ctx, change), message: body.text, ...(body.doubleCheck && { doubleCheck: true }) },
     createdBy: actorFor(user),
   });
   const saved = saveChange(ctx, { ...beginRevision(change, task), noteIds: [...change.noteIds, note.id] });

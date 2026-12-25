@@ -27,6 +27,7 @@ export interface CreateNoteInput {
   serviceTier?: string;
   changeId?: string;
   allowUnavailableHelpers?: boolean;
+  doubleCheck?: true;
 }
 
 /** Source notes belong to one file and are saved for the editor's later requests. */
@@ -94,6 +95,7 @@ export async function createNote(ctx: Ctx, user: User, projectId: string, input:
         context: {
           ...(lead && original && { projectChoiceAtDispatch: original }),
           ...(input.allowUnavailableHelpers && { allowUnavailableHelpers: true }),
+          ...(input.doubleCheck && { doubleCheck: true }),
           branch: project.branch,
           branchId: project.branchId,
           skillIds: input.skillIds,
