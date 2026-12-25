@@ -297,3 +297,85 @@ it("counts footage versions have in common once, and shares none too large for i
   expect(versions.map(read).every((t, i) => t === first[i])).toBe(true);
   expect(load).not.toHaveBeenCalled();
 });
+
+/** A history whose versions are counted as `size` bytes each, and what reading it decodes. */
+function decodes(id: string, size: number) {
+  vi.spyOn(repos.versions, "cachedSize").mockReturnValue(size);
+  const load = vi.spyOn(repos.versions, "get");
+  return (versions: string[], project = id) => {
+    load.mockClear();
+    const read = sharedVersions(repos.versions, project);
+    for (const version of versions) expect(read(version)).toBeDefined();
+    return load.mock.calls.length;
+  };
+}
+
+/** As `interview`, but every save moves every clip, so the versions have no footage in common. */
+function shifted(saves: number) {
+  const { id } = repos.projects.insert(createProject("Shifted"));
+  const base = timelineFromKeepRanges(id, "med_a", Array.from({ length: 20 }, (_, i) => ({ start: i * 10, end: i * 10 + 8 })));
+  const versions = Array.from({ length: saves }, (_, i) => `v${i}`);
+  for (const [i, version] of versions.entries()) {
+    const timeline = structuredClone(base);
+    for (const clip of timeline.tracks[0]!.clips as MediaClip[]) clip.volume = (i + 1) / 1000;
+    repos.versions.insert({ version, projectId: id, parent: i ? `v${i - 1}` : null, changeId: null, createdAt: "2030-01-01T00:00:00.000Z", timeline });
+  }
+  return { id, versions };
+}
+
+const MiB = 1024 * 1024;
+
+it("decodes again only about as much of a history as its budget has no room for", () => {
+  // About 63 of the 70 fit.
+  const { id, versions } = shifted(70), decoded = decodes(id, MiB);
+  const alone = new Map(versions.map(version => [version, repos.versions.get(id, version)!.timeline]));
+  expect(decoded(versions)).toBe(70);
+  for (const order of [versions, versions, versions, versions.toReversed(), versions.toReversed(), versions]) {
+    expect(decoded(order)).toBeLessThanOrEqual(25);
+  }
+  const read = sharedVersions(repos.versions, id);
+  for (const version of versions) expect(read(version)).toEqual(alone.get(version));
+});
+
+it("keeps what is read again and again near the head of a history too long to keep", () => {
+  const { id, versions } = shifted(90), decoded = decodes(id, MiB), near = versions.slice(-24);
+  for (const walk of [versions, versions.toReversed()]) {
+    decoded(walk);
+    decoded(walk);
+    decoded(near);
+    expect(decoded(near)).toBe(0);
+    expect(decoded(near.toReversed())).toBe(0);
+  }
+});
+
+it("gives the project being read the room, and the other what is left", () => {
+  // Each fits alone, and both together do not.
+  const a = shifted(40), b = shifted(40), decoded = decodes(a.id, MiB);
+  decoded(a.versions);
+  expect(decoded(b.versions, b.id)).toBe(40);
+  expect(decoded(b.versions, b.id)).toBe(0);
+  for (let i = 0; i < 3; i++) for (const { id, versions } of [a, b]) {
+    expect(decoded(versions, id)).toBeLessThanOrEqual(20);
+    expect(decoded(versions, id)).toBe(0);
+  }
+});
+
+it("counts a clip for as long as any version kept has it", () => {
+  // Every other save moves every clip, and the one after it changes one.
+  const { id } = repos.projects.insert(createProject("Interview"));
+  let timeline = timelineFromKeepRanges(id, "med_a", Array.from({ length: 20 }, (_, i) => ({ start: i * 10, end: i * 10 + 8 })));
+  const versions = Array.from({ length: 300 }, (_, i) => `v${i}`);
+  for (const [i, version] of versions.entries()) {
+    timeline = structuredClone(timeline);
+    for (const clip of (timeline.tracks[0]!.clips as MediaClip[]).slice(0, i % 2 ? 1 : 20)) clip.volume = (i + 1) / 1000;
+    repos.versions.insert({ version, projectId: id, parent: i ? `v${i - 1}` : null, changeId: null, createdAt: "2030-01-01T00:00:00.000Z", timeline });
+  }
+  const decoded = decodes(id, MiB);
+  for (let i = 0; i < 4; i++) decoded(versions);
+  // With nothing more to decode, a reader finds only what is kept.
+  vi.spyOn(repos.versions, "get").mockReturnValue(null);
+  const kept = versions.flatMap(version => sharedVersions(repos.versions, id)(version) ?? []);
+  const clips = new Set(kept.flatMap(t => t.tracks.flatMap(track => track.clips)));
+  expect(kept.length).toBeGreaterThan(20);
+  expect(clips.size / 20 * MiB).toBeLessThanOrEqual(64 * MiB);
+});

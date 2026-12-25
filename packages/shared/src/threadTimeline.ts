@@ -107,6 +107,20 @@ interface Jump extends TimeRange { at: number; from: number; to: number }
 /** A reader for one fixed history can share split calculations across its threads. */
 export type ReviewVersionReader = ((version: string) => Timeline | undefined) & { clipMutations?: typeof clipMutations };
 
+interface Lineage { lineage: ReadonlySet<string>; undone: ReadonlySet<string>; lineageList: readonly string[]; lineageDepth: ReadonlyMap<string, number> }
+const lineages = new WeakMap<ReviewVersionLink[], { head: string; known: Lineage }>();
+
+/** Every thread of a list is read against the same history and head, so what they come to is worked out once for all of them. */
+function lineageOf(links: ReviewVersionLink[], head: string): Lineage {
+  const last = lineages.get(links);
+  if (last?.head === head) return last.known;
+  const { lineage, undone } = historyLineage(links, head);
+  const lineageList = [...lineage];
+  const known = { lineage, undone, lineageList, lineageDepth: new Map(lineageList.map((version, i) => [version, lineageList.length - 1 - i])) };
+  lineages.set(links, { head, known });
+  return known;
+}
+
 /** Return playable ranges on the working cut, never mixing clocks from different versions or branches. */
 export function threadTimeline(...args: Parameters<typeof threadTimelineSteps>): ThreadEdit[] {
   return finishReview(threadTimelineSteps(...args));
@@ -114,7 +128,7 @@ export function threadTimeline(...args: Parameters<typeof threadTimelineSteps>):
 
 export function* threadTimelineSteps(thread: Thread, head: Timeline, links: ReviewVersionLink[],
   readVersion: ReviewVersionReader, fps: number, media?: ProjectFiles, projectChanges?: readonly Change[], keptCalls?: KeptCallRanges): Generator<void, ThreadEdit[]> {
-  const { lineage, undone } = historyLineage(links, head.version);
+  const { lineage, undone, lineageList, lineageDepth } = lineageOf(links, head.version);
   const duration = timelineDuration(head);
   if (!duration) return [];
   // The reader already budgets decoded history across threads. Keep only the immediate
@@ -145,9 +159,6 @@ export function* threadTimelineSteps(thread: Thread, head: Timeline, links: Revi
   };
   const read = (version: string) => sourceFor(version).timeline;
   const visible = (v: string) => !undone.has(v) && (v === head.version || lineage.has(v));
-  const lineageDepth = new Map<string, number>();
-  const lineageList = [...lineage];
-  for (let i = 0; i < lineageList.length; i++) lineageDepth.set(lineageList[i]!, lineageList.length - 1 - i);
   const isAfter = (other: Change, origin: Change) => {
     const a = lineageDepth.get(other.appliedVersion ?? other.toVersion);
     const b = lineageDepth.get(origin.appliedVersion ?? origin.toVersion);
