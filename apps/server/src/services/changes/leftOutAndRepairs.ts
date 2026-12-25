@@ -18,7 +18,8 @@ export function retireOtherVersions(ctx: Ctx, applied: Change): Change[] {
   if (applied.intent !== "suggestion" || !applied.cutReasons?.length) return [];
   const thread = threadOfChange(ctx, applied);
   // A version a finished revision replaced stays as it is: it holds nothing, and the applied pass's history reads through it.
-  return ctx.repos.changes.select(`project_id = ? AND id != ? AND json_extract(json, '$.intent') = 'suggestion'
+  return ctx.repos.changes.select(`project_id = ? AND id != ? AND state IN ('ready','revising')
+    AND json_extract(json, '$.intent') = 'suggestion'
     AND json_extract(json, '$.fromVersion') = ? AND json_array_length(coalesce(json_extract(json, '$.cutReasons'), '[]')) > 0
     AND (state = 'ready' OR (state = 'revising' AND NOT EXISTS (SELECT 1 FROM changes made JOIN tasks rv ON rv.id = json_extract(made.json, '$.taskId')
       WHERE made.project_id = changes.project_id AND rv.kind = 'revise' AND json_extract(rv.json, '$.context.changeId') = changes.id)))`,
