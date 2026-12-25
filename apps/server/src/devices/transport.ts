@@ -1,6 +1,7 @@
 import { Agent as HttpAgent, request as httpRequest, type ClientRequestArgs, type IncomingMessage } from "node:http";
-import { Readable, type Duplex } from "node:stream";
+import { Readable, Transform, type Duplex } from "node:stream";
 import { pipeline } from "node:stream/promises";
+import { createGunzip, createGzip } from "node:zlib";
 import { computerKinds } from "@scarlet/shared";
 import { z } from "zod/v3";
 import { HttpError } from "../errors.js";
@@ -9,6 +10,16 @@ import { HttpError } from "../errors.js";
 export const LINK_PORT = 43872;
 /** How long the Scarlet that answers has been running, in ms. */
 export const UPTIME_HEADER = "x-scarlet-uptime";
+/**
+ * Between two Scarlets a large JSON answer travels gzipped: the one asking says it can unpack it, the one answering says
+ * how long it is unpacked. A Scarlet from before either knows neither, and both get plain JSON. The headers are the link's
+ * own because scarlet-net's proxy (Go's) asks for and undoes the standard encoding before an answer leaves the computer.
+ */
+export const PACK_HEADER = "x-scarlet-pack";
+export const UNPACKED_HEADER = "x-scarlet-unpacked";
+/** A larger answer goes as it is, and one that says it unpacks to more is refused. */
+export const MAX_PACKED_BYTES = 64 * 1024 * 1024;
+const MIN_PACKED_BYTES = 1024;
 /** The connection led to a Scarlet that has stopped since. Another one runs there now. */
 export class EarlierRun extends Error {}
 export const DeviceId = z.string().uuid();
@@ -60,6 +71,37 @@ export class PeerAgent extends HttpAgent {
   }
 }
 
+/** The link's answer to another computer, gzipped when that computer can read it and it is JSON large enough to gain. */
+export function packAnswer(req: Request, response: Response): Response {
+  // A stream has no length to give, so it is never held up here.
+  const bytes = Number(response.headers.get("content-length"));
+  if (req.headers.get(PACK_HEADER) !== "gzip" || req.method === "HEAD" || !response.body || response.status === 206 ||
+      !(bytes >= MIN_PACKED_BYTES && bytes <= MAX_PACKED_BYTES) || response.headers.has("content-encoding") ||
+      !/^application\/json(?:;|$)/i.test(response.headers.get("content-type") ?? "")) return response;
+  const headers = new Headers(response.headers);
+  headers.delete("content-length");
+  headers.set(UNPACKED_HEADER, String(bytes));
+  const gzip = createGzip({ chunkSize: 64 * 1024 });
+  // A failure on either side ends both, and the other computer sees an answer cut short.
+  pipeline(Readable.fromWeb(response.body as never), gzip).catch(() => {});
+  return new Response(Readable.toWeb(gzip) as ReadableStream<Uint8Array>, { status: response.status, headers });
+}
+
+/** Unpacks an answer to exactly the length it said, or fails. */
+function unpack(response: IncomingMessage, length: number): Readable {
+  let bytes = 0;
+  const exact = new Transform({
+    transform(chunk: Buffer, _, done) {
+      bytes += chunk.length;
+      if (bytes > length) done(new Error("The answer is longer than it said."));
+      else done(null, chunk);
+    },
+    flush(done) { done(bytes === length ? null : new Error("The answer is shorter than it said.")); },
+  });
+  pipeline(response, createGunzip({ chunkSize: 64 * 1024 }), exact).catch(() => {});
+  return exact;
+}
+
 function toWebResponse(response: IncomingMessage, method?: string): Response {
   const headers = new Headers();
   for (const name of ["content-type","content-length","content-range","accept-ranges","content-disposition","cache-control","etag","last-modified","x-scarlet-next-start","x-scarlet-playback-deferred","x-scarlet-progressive","x-scarlet-playback-windows",UPTIME_HEADER]) {
@@ -68,7 +110,15 @@ function toWebResponse(response: IncomingMessage, method?: string): Response {
   }
   const status = response.statusCode ?? 502;
   if (method === "HEAD" || [204, 304].includes(status)) { response.resume(); return new Response(null, { status, headers }); }
-  return new Response(Readable.toWeb(response) as ReadableStream<Uint8Array>, { status, headers });
+  const unpacked = response.headers[UNPACKED_HEADER];
+  if (unpacked === undefined) return new Response(Readable.toWeb(response) as ReadableStream<Uint8Array>, { status, headers });
+  const length = Number(unpacked);
+  if (!Number.isInteger(length) || length < 0 || length > MAX_PACKED_BYTES) {
+    response.destroy();
+    throw new HttpError(502, "linked_device", "The other device sent an answer that can’t be read.");
+  }
+  headers.set("content-length", String(length));
+  return new Response(Readable.toWeb(unpack(response, length)) as ReadableStream<Uint8Array>, { status, headers });
 }
 
 export async function send(socket: Duplex, path: string, init: RequestInit = {}): Promise<Response> {
@@ -89,6 +139,8 @@ export async function send(socket: Duplex, path: string, init: RequestInit = {})
  */
 export async function sendOverAgent(agent: HttpAgent, path: string, init: RequestInit = {}): Promise<Response> {
   const replayable = init.body == null || typeof init.body === "string" || Buffer.isBuffer(init.body);
+  const headers = forwardHeaders(new Headers(init.headers));
+  if (init.method !== "HEAD" && !headers.range) headers[PACK_HEADER] = "gzip";
   const attempt = () => new Promise<{ response: IncomingMessage } | { retry: true }>((resolve, reject) => {
     let settled = false;
     const req = httpRequest({
@@ -97,7 +149,7 @@ export async function sendOverAgent(agent: HttpAgent, path: string, init: Reques
       port: LINK_PORT,
       method: init.method ?? "GET",
       path,
-      headers: forwardHeaders(new Headers(init.headers)),
+      headers,
       signal: init.signal ?? undefined,
     }, response => {
       if (settled) { response.resume(); return; }

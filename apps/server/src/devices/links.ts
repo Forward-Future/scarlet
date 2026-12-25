@@ -13,7 +13,7 @@ import { ensureColumn } from "../db.js";
 import { badRequest, conflict, forbidden, HttpError, notFound } from "../errors.js";
 import { throttledLog } from "../logText.js";
 import { detectComputerKind } from "./computerKind.js";
-import { DeviceId, EarlierRun, Hello, PeerAgent, forwardHeaders, isClientAbort, readBoundedJson, readReply, send, sendOverAgent, UPTIME_HEADER } from "./transport.js";
+import { DeviceId, EarlierRun, Hello, PeerAgent, forwardHeaders, isClientAbort, packAnswer, readBoundedJson, readReply, send, sendOverAgent, UPTIME_HEADER } from "./transport.js";
 import { linkedConnectorRoute, markConnectorPeer } from "./connectorAccess.js";
 import { EXTERNAL_PEER_HEADER, PEER_HEADER, peerJson } from "./origin.js";
 import { computerName, netBinary, netHostname, TailnetNet, type LinkNet, type NetFactory, type NetPeer, type NetStatus } from "./net.js";
@@ -1372,7 +1372,7 @@ export class DeviceLinks {
         // scarlet-net keeps a connection open and gives it to whichever computer asks next, so it belongs to the latest.
         if (!this.sockets.has(incoming.socket)) incoming.socket.once("close", () => this.sockets.delete(incoming.socket));
         this.sockets.set(incoming.socket, node);
-        return await this.receive(req, node);
+        return packAnswer(req, await this.receive(req, node));
       } catch (error) { return errorResponse(error); }
       finally {
         const started = this.net?.startedAt;

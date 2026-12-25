@@ -6,6 +6,7 @@ import { appendFile, chmod, mkdir, mkdtemp, open, realpath, readdir, readFile, r
 import { Agent, createServer, request as httpRequest, type IncomingMessage, type RequestOptions, type Server } from "node:http";
 import { connect, type AddressInfo, type Socket } from "node:net";
 import { tmpdir } from "node:os";
+import { createGunzip, gunzipSync } from "node:zlib";
 import { basename, dirname, join } from "node:path";
 import { serve } from "@hono/node-server";
 import { AgentId, DEFAULT_TASK_MODELS, Render, REVIEW_TASK_ID, ScarletClient, StyleGuideColorLook, TASK_HEADER, TASK_MODELS_MAX, taskModelRevision, UsageResponse, type ComputerKind, type FileSend, type ProjectMove } from "@scarlet/shared";
@@ -27,7 +28,7 @@ import { ProjectMoves } from "./moves.js";
 import * as fingerprints from "./fileFingerprints.js";
 import { fileUpload, FileSends } from "./sends.js";
 import { chassisKind, macBatteryIsBuiltIn, onBattery, runsOnBattery } from "./computerKind.js";
-import { Hello, readReply } from "./transport.js";
+import { Hello, PACK_HEADER, readReply, UNPACKED_HEADER } from "./transport.js";
 import type { LinkNet, NetFactory, NetOptions, NetStatus } from "./net.js";
 import { importLut, listLuts } from "../services/luts.js";
 import { importTransitionPack, listTransitionPacks } from "../services/transitions.js";
@@ -135,7 +136,14 @@ class Computer implements LinkNet {
     const [host,forward]=this.options.forward.split(":") as [string,string];
     const tag={"x-scarlet-net":this.options.token,"x-scarlet-computer":caller};
     const server=createServer((req,res)=>{
-      const up=httpRequest({host,port:+forward,method:req.method,path:req.url,agent:false,headers:{...req.headers,...tag}},r=>{res.writeHead(r.statusCode!,r.headers);r.pipe(res);});
+      // As Go's transport does: it asks for gzip when the caller didn't name an encoding, and undoes it before passing the answer on.
+      const gzips=!req.headers["accept-encoding"]&&!req.headers.range&&req.method!=="HEAD";
+      const up=httpRequest({host,port:+forward,method:req.method,path:req.url,agent:false,headers:{...req.headers,...gzips&&{"accept-encoding":"gzip"},...tag}},r=>{
+        const headers={...r.headers};
+        if (!gzips||headers["content-encoding"]!=="gzip") { res.writeHead(r.statusCode!,headers);r.pipe(res);return; }
+        delete headers["content-encoding"]; delete headers["content-length"];
+        res.writeHead(r.statusCode!,headers);r.pipe(createGunzip()).pipe(res);
+      });
       up.on("error",()=>res.destroy()); req.pipe(up);
       // As Go's ReverseProxy does: a caller that goes away ends the request it was making.
       res.on("close",()=>{ if (!res.writableFinished) up.destroy(); });
@@ -603,6 +611,33 @@ it("keeps Connectors private from another account even after both computers appr
   expect((await driveRequest(proxy, editor, "/search", {})).status).toBe(403);
   expect((await fromOther(drivePath + "/projects/prj_test/imports")).status).toBe(403);
   expect(status).not.toHaveBeenCalled();
+});
+
+it("packs a project's large answers for a Scarlet that can read them, and sends an older one plain JSON", async () => {
+  const { studio, laptop, account } = await paired();
+  const { project } = await studio.client.createProject({ name: "Interview" });
+  studio.ctx.repos.projects.update(project.id, { name: "One long interview ".repeat(600) });
+  const path = "/api/projects/" + project.id;
+  const [there, here] = [...account.computers.values()] as [Computer, Computer];
+  // What crosses the network, as each Scarlet asks for it.
+  const port = await there.proxy(here.node);
+  const wire = (headers: Record<string, string>) => new Promise<{ headers: IncomingMessage["headers"]; body: Buffer }>((resolve, reject) => {
+    httpRequest({ host: "127.0.0.1", port, path, headers, agent: false }, async res => {
+      const chunks: Buffer[] = [];
+      for await (const chunk of res) chunks.push(chunk as Buffer);
+      resolve({ headers: res.headers, body: Buffer.concat(chunks) });
+    }).on("error", reject).end();
+  });
+  const older = await wire({}), newer = await wire({ [PACK_HEADER]: "gzip" });
+  expect(older.headers[UNPACKED_HEADER]).toBeUndefined();
+  expect(JSON.parse(older.body.toString()).project.id).toBe(project.id);
+  expect(newer.body.length).toBeLessThan(older.body.length / 3);
+  expect(gunzipSync(newer.body).equals(older.body)).toBe(true);
+  // The window gets what it always got, with nothing of the link's own on it.
+  const seen = await fetch(`${laptop.baseUrl}/api/devices/to/${studio.links.id}${path}`, { headers: { authorization: "Bearer " + laptop.token } });
+  expect(await seen.text()).toBe(older.body.toString());
+  expect(seen.headers.get("content-length")).toBe(String(older.body.length));
+  expect(seen.headers.has(UNPACKED_HEADER)).toBe(false);
 });
 
 it("lets a same-account editor import from Drive directly on the Studio only after opt-in, without exposing account controls", async () => {
