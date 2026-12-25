@@ -102,6 +102,19 @@ it("cleans up a killed backup only once the previous engine releases its lock", 
   expect(readdirSync(dir).filter(n => n.endsWith(".db"))).toHaveLength(1);
 });
 
+it("lets go of the backup lock before it returns when there is nothing to copy", async () => {
+  // A damaged library stops the engine straight away, and Windows can't remove a file that is still open.
+  writeFileSync(file, Buffer.alloc(4096, 42));
+  const dir = join(directory, "backups");
+  mkdirSync(dir);
+  for (const name of [".scarlet-backup.tmp", ".scarlet-backup-small.tmp"]) writeFileSync(join(dir, name), "half a copy");
+  const saving = backUpLibrary(file, vi.fn());
+  const lock = new DatabaseSync(join(dir, ".scarlet-backup-lock"));
+  try { expect(() => lock.exec("BEGIN EXCLUSIVE")).not.toThrow(); } finally { lock.close(); }
+  await saving;
+  expect(readdirSync(dir)).toEqual([".scarlet-backup-lock"]);
+});
+
 it("does not follow a linked backup directory", async () => {
   interruptedRender();
   const outside = join(directory, "other");

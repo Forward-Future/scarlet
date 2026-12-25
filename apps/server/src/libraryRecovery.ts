@@ -86,9 +86,11 @@ function roomFor(dir: string, bytes: number) {
 
 const snapshotName = /^scarlet-auto-\d{4}-\d{2}-\d{2}\.db$/;
 
+const incomplete = ["", "-wal", "-shm", "-journal"];
+
 // Any file step can wait seconds for a drive still writing a large copy. Keep these off the engine thread.
 async function discardIncomplete(path: string) {
-  for (const suffix of ["", "-wal", "-shm", "-journal"]) await rm(path + suffix, { force: true });
+  for (const suffix of incomplete) await rm(path + suffix, { force: true });
 }
 
 /** Open a WAL read transaction synchronously before migrations and startup cleanup. The copy can then
@@ -110,9 +112,10 @@ export async function backUpLibrary(file: string, log: (message: string) => void
     if (existing && (!existing.isFile() || existing.nlink !== 1)) return;
     lock = new DatabaseSync(lockFile);
     try { lock.exec("BEGIN EXCLUSIVE"); } catch { return; }
-    temporary = join(dir, ".scarlet-backup.tmp");
-    small = join(dir, ".scarlet-backup-small.tmp");
-    for (const suffix of ["", "-wal", "-shm", "-journal"]) rmSync(temporary + suffix, { force: true });
+    const full = join(dir, ".scarlet-backup.tmp");
+    const smaller = join(dir, ".scarlet-backup-small.tmp");
+    for (const suffix of incomplete) rmSync(full + suffix, { force: true });
+    try { for (const suffix of incomplete) rmSync(smaller + suffix, { force: true }); } catch { /* The full copy doesn't need it gone. */ }
     if (lstatSync(target, { throwIfNoEntry: false })) return;
     let used: number, size: number;
     const source = new DatabaseSync(file, { readOnly: true });
@@ -128,6 +131,9 @@ export async function backUpLibrary(file: string, log: (message: string) => void
         log("[db] Skipped library backup because disk space is low");
         return;
       }
+      // Until here there is nothing to clean up, so an early return lets go of the lock without waiting.
+      temporary = full;
+      small = smaller;
       writeFileSync(temporary, "", { mode: 0o600, flag: "wx" });
       await backup(source, temporary, { rate: 128 });
     } finally { source.close(); }
