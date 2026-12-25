@@ -63,6 +63,23 @@ describe("reviewing one thread on the working interview timeline", () => {
     expect(restored.find(e => e.spot === 3)?.range).toEqual(named[3]!.range);
   });
 
+  it("works out a history once for all its threads, and again for another head", () => {
+    const history = [...links, { version: "undo", parent: "v2", revertsVersion: "v2" }];
+    const batch = { ...change, timelineEdits: [{ label: "Opening", range: { start: 12, end: 19 } }] };
+    const second = { ...batch, id: "second", threadId: "another", fromVersion: "v1", toVersion: "v2" };
+    const review = [thread([batch]), thread([second])], undo = { ...head, version: "undo" };
+    const look = vi.spyOn(timeline, "historyLineage");
+    try {
+      const edits = (on: Timeline, versions: typeof history) => review.map(t => threadTimeline(t, on, versions, () => earlier, 30));
+      const shared = [head, undo, head].map(on => edits(on, history));
+      expect(look).toHaveBeenCalledTimes(3);
+      expect(shared).toEqual([head, undo, head].map(on => review.map(t => threadTimeline(t, on, [...history], () => earlier, 30))));
+      expect(shared[1]).not.toEqual(shared[0]);
+    } finally {
+      look.mockRestore();
+    }
+  });
+
   it("reads each cut an agent named to the second as the cut it made, wherever its join falls between hundredths", () => {
     // A fit-length request named its five cuts to the hundredth of a second, and the joins its removals made fell between
     // those: three of them listed as edits that weren't cuts, and the request said it made edits, not what it took out (2026-11-15).
