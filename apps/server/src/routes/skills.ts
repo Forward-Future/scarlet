@@ -39,7 +39,8 @@ export function skillRoutes(ctx: Ctx) {
 
   r.get("/skills/:skillId", (c) => {
     const skill = requireSkill(c.req.param("skillId"));
-    return c.json({ skill, versions: skillHistory(ctx, skill.id), edits: skillEdits(ctx, skill.id) });
+    const edits = skillEdits(ctx, skill.id);
+    return c.json({ skill, versions: skillHistory(ctx, skill.id, edits), edits });
   });
 
   r.put("/skills/:skillId", async (c) => {
