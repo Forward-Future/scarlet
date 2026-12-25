@@ -13,7 +13,7 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use sha2::{Digest, Sha256};
+use ring::digest;
 use tauri::{AppHandle, Manager};
 use tauri_plugin_updater::{OnBeforeRequest, Update, Updater, UpdaterExt};
 
@@ -263,7 +263,7 @@ struct Package {
 }
 
 fn sha256(bytes: &[u8]) -> String {
-    format!("{:x}", Sha256::digest(bytes))
+    digest::digest(&digest::SHA256, bytes).as_ref().iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
 fn keep(bytes: &[u8]) -> Result<Arc<Package>, String> {
@@ -724,6 +724,18 @@ mod tests {
     fn ubuntu_installs_a_release_with_apt_so_new_dependencies_come_too() {
         assert!(LINUX_INSTALL.contains("/usr/bin/apt-get install -y -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confnew"));
         assert!(apt_install(b"<html>not a package</html>", "").unwrap_err().contains("isn't a Debian package"));
+    }
+
+    /// Ubuntu's install script compares this with what `sha256sum` prints, so its form matters as much as its value.
+    #[test]
+    fn a_releases_fingerprint_is_the_one_every_other_sha256_gives() {
+        use sha2::Digest;
+        assert_eq!(sha256(b""), "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
+        assert_eq!(sha256(b"abc"), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+        let bytes: Vec<u8> = (0..300_007u32).map(|n| ((n * 31) >> 3) as u8).collect();
+        for length in [1, 55, 56, 63, 64, 65, 4096, bytes.len()] {
+            assert_eq!(sha256(&bytes[..length]), format!("{:x}", sha2::Sha256::digest(&bytes[..length])), "{length} bytes");
+        }
     }
 
     #[test]

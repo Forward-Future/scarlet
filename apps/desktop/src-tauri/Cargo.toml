@@ -34,6 +34,9 @@ hostname = "0.4"
 tempfile = "3"
 flate2 = "1"
 sha2 = "0.10"
+# Already in the build through rustls. Its SHA-256 uses the processor's own instructions on Apple silicon; sha2 0.10
+# doesn't there, and a release is about 200 MB.
+ring = "0.17"
 regex = "1"
 url = "2"
 uuid = { version = "1", features = ["v4"] }
