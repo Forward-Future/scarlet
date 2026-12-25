@@ -3,7 +3,8 @@ import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { crc32, deflateSync } from "node:zlib";
 import { applyOps, ClipMask, createProject, emptyTimeline, makeMediaClip, makeTrack, planTransitions, Transform, TransformKeyframe, type MediaAsset, type MediaClip } from "@scarlet/timeline";
-import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it as vitestIt, vi } from "vitest";
+import { partedIt } from "../../../test/parts";
 import { resolveFfmpeg, resolveFfprobe, runCapture } from "./exec.js";
 import { buildFilterGraph } from "./graph.js";
 import { easeExpr, pictureEase } from "./graphTransform.js";
@@ -11,6 +12,9 @@ import { usesLook } from "./nativeLooks.js";
 import { nativePlan, type NativeLayer, type NativePlanOptions } from "./nativePlan.js";
 import { probeMedia, probeToAssetFields } from "./probe.js";
 import { segmentInfo, segmentKey } from "./segmentKey.js";
+
+/** A full run spreads this file's tests over nativePlan.part*.test.ts. */
+const it = partedIt(vitestIt);
 
 const width = 160, height = 90, fps = 30;
 let mediaRoot: string;

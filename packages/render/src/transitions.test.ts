@@ -1,13 +1,17 @@
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it as vitestIt } from "vitest";
+import { partedIt } from "../../../test/parts";
 import { BUILTIN_TRANSITIONS, ClipMask, Transform, clipEnd, createProject, makeMediaClip, type MediaClip, type Project, type Timeline, type Transition } from "@scarlet/timeline";
 import { buildFilterGraph, ffColor, renderFullCached, renderPlaybackSegment, runCapture, segmentKey, type GraphOptions } from "./index.js";
 import { planTransitions } from "./transitions.js";
 import { resolveFfmpeg } from "./exec.js";
 import { probeMedia, probeToAssetFields } from "./probe.js";
 import { segmentTimelines } from "./segmentUtils.js";
+
+/** A full run spreads this file's tests over transitions.part*.test.ts. */
+const it = partedIt(vitestIt);
 
 let dir: string;
 const size = 64 * 64 * 3;

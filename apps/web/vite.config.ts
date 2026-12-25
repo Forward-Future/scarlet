@@ -38,9 +38,10 @@ export default defineConfig(({ command, mode }) => ({
     testTimeout: 20_000,
     setupFiles: ["src/lib/domTestSetup.ts"],
     include: ["src/**/*.test.{ts,tsx}"],
-    // SimpleWorkspace.test.tsx is one long file that would hold a full run on one worker for minutes. A full run
-    // spreads it over its part files instead; named on the command line, it runs whole on its own.
-    exclude: [...configDefaults.exclude, ...(process.argv.some(arg => arg.includes("SimpleWorkspace.test"))
-      ? ["src/pages/SimpleWorkspace.part*.test.tsx"] : ["src/pages/SimpleWorkspace.test.tsx"])],
+    // These long files would each hold a full run on one worker for minutes. A full run spreads them over their part
+    // files instead; named on the command line, each runs whole on its own.
+    exclude: [...configDefaults.exclude, ...["src/pages/SimpleWorkspace", "src/pages/simple/Workspace.rail"].map(file =>
+      process.argv.some(arg => arg.includes(`${file.split("/").pop()}.test`))
+        ? `${file}.part*.test.tsx` : `${file}.test.tsx`)],
   },
 }));

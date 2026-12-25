@@ -2,7 +2,8 @@ import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { afterAll, beforeAll, expect, it } from "vitest";
+import { afterAll, beforeAll, expect, it as vitestIt } from "vitest";
+import { partedIt } from "../../../test/parts";
 import { clipEnd, createProject, emptyTimeline, makeMediaClip, sourceOffsetAt, Transform, type MediaAsset, type MediaClip } from "@scarlet/timeline";
 import { resolveFfmpeg, runCapture } from "./exec.js";
 import { buildFilterGraph } from "./graph.js";
@@ -11,6 +12,9 @@ import { nativePlan } from "./nativePlan.js";
 import { parseRate, probeMedia, probeToAssetFields } from "./probe.js";
 import { makeProxy } from "./proxy.js";
 import { segmentKey } from "./segmentKey.js";
+
+/** A full run spreads this file's tests over pictureClock.part*.test.ts. */
+const it = partedIt(vitestIt);
 
 let dir: string;
 const fps = 29.970052;
