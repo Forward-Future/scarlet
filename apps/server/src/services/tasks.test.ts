@@ -80,8 +80,8 @@ it("delivers an explicit evidence-only scope to the host and MCP with the reques
   expect(prompt.systemPrompt).not.toContain("SCARLET_NEXT_PROMPT:");
   expect(prompt.instruction).toContain("/tmp/evidence");
   expect(prompt.instruction).toContain("Gather evidence from this stretch.");
-  expect(prompt.instruction).toContain("2.00 s");
-  expect(prompt.instruction).toContain("8.00 s");
+  expect(prompt.instruction).toContain("2.000 s");
+  expect(prompt.instruction).toContain("8.000 s");
   const done = completeTask(app.ctx, task, { state: "done", summary: "Collected evidence." });
   expect(done.changeIds).toEqual([]);
   expect(app.ctx.repos.tasks.select("project_id = ?", [task.projectId]).map(t => t.id)).toEqual([task.id]);
