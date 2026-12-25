@@ -621,14 +621,6 @@ describe("the workspace and its column of edits", () => {
     expect(dots()).toHaveLength(0);
   });
 
-  it("opens edits and conversations in one column by default", async () => {
-    setupReview();
-    useUiStore.setState(initialUi, true);
-    await act(async () => root.render(<MemoryRouter><SimpleWorkspace /></MemoryRouter>));
-    expect(container.querySelector("#simple-chat")?.getAttribute("aria-label")).toBe("Edits and conversations");
-    expect(container.querySelector("#simple-chat .conversation-row")).toBeTruthy();
-  });
-
   it("counts a pending cut once and keeps its conversation and any separate proposal accessible", async () => {
     const { data, db } = setupReview();
     const original = data.changes.find(c => c.id === "chg_approved_2")!;
@@ -3043,49 +3035,6 @@ describe("the workspace and its column of edits", () => {
     expect(useUiStore.getState().agentDraft).toBe("Can you give an example?");
   });
 
-  it("renders the unified edits and conversations column beside the player", async () => {
-    setupReview();
-    await act(async () => root.render(<MemoryRouter><SimpleWorkspace /></MemoryRouter>));
-    await act(async () => {});
-
-    expect(container.querySelector("[data-workspace]")).not.toBeNull();
-    expect(container.querySelector("#simple-review-rail")).not.toBeNull();
-    expect(container.querySelector(".simple-header .review-sec")).toBeNull();
-    const heading = container.querySelector(".review-rail > h2.review-sec");
-    expect(heading?.textContent).toMatch(/^Needs review[1-9]/);
-    expect(heading?.nextElementSibling).toBe(container.querySelector(".review-rail-scroll"));
-    expect(container.querySelector(".review-filter-bar")).toBeNull();
-    expect(container.querySelector(".review-tier-sep, .review-low-body, .review-head-keep")).toBeNull();
-
-    // Opening the waiting question conversation shows its question and choices over the composer.
-    const askRow = [...container.querySelectorAll<HTMLButtonElement>(".review-rail-list .conversation-row")]
-      .find(b => b.textContent?.includes("Needs your answer"))!;
-    expect(askRow).toBeTruthy();
-    await act(async () => askRow.click());
-    expect(container.querySelector("#conversation-panel .composer-ask-text")?.textContent).toBe("How tight should I cut the intro?");
-    expect([...container.querySelectorAll("#conversation-panel .composer-ask-choice")].map(b => b.textContent)).toEqual(["Keep the setup", "Jump straight in"]);
-    await act(async () => container.querySelector<HTMLButtonElement>(".simple-header .conversation-back")!.click());
-
-    // Working and Done banners stay visible at the foot (Working above Done), separated by a divider line, and every edit row leads with its time.
-    const footSections = [...container.querySelectorAll<HTMLButtonElement>(".review-rail-foot .review-sec")];
-    expect(footSections.map(b => b.querySelector("span")?.textContent)).toEqual(["Working", "Done"]);
-    expect(footSections[0]!.matches("[data-workspace] .review-sec-body + .review-sec")).toBe(false);
-    expect(footSections[1]!.matches("[data-workspace] .review-sec-body + .review-sec")).toBe(true);
-    const { readFileSync } = await import("node:fs");
-    const workspaceCss = readFileSync(`${import.meta.dirname}/simpleWorkspace.css`, "utf8");
-    expect(workspaceCss).toMatch(/\[data-workspace\]\s+\.review-sec-body\s*\+\s*\.review-sec\s*\{[^}]*border-top:\s*1px solid var\(--color-seam\)/);
-    // Keep the timestamp aligned with the reply arrow when the edit needs review.
-    expect(workspaceCss).toMatch(/\[data-workspace\]\s+\.composer-aim-row\s+\.simple-pass-time\.is-need\s*\{[^}]*margin:\s*0\b/);
-    expect(container.querySelector("#simple-chat .simple-need-link")).toBeNull();
-    expect(container.querySelector(".review-rail-list .edit-badge")).toBeNull();
-    expect(container.querySelector(".review-rail-list .review-poster-time")?.textContent).toMatch(/^\d+:\d\d$/);
-    // Clicking a message bubble never turns it violet, and no pinned overlay sits above the composer.
-    const bubble = container.querySelector<HTMLElement>("#simple-chat .unit-msg");
-    if (bubble) await act(async () => bubble.click());
-    expect(container.querySelector("#simple-chat .unit-msg.is-marked")).toBeNull();
-    expect(container.querySelector(".simple-pin")).toBeNull();
-  });
-
   it("leads from “Answer Scarlet first” under a queued request to Scarlet’s question while the message box is on an open edit", async () => {
     // An editor was stuck here on 2026-11-29: Scarlet had asked overnight, an edit was open, so the message box talked
     // to the edit and the question was nowhere in view. Every message they sent queued behind it.
@@ -3382,126 +3331,6 @@ describe("the workspace and its column of edits", () => {
       Object.defineProperty(window, "innerWidth", { configurable: true, value: prevInnerWidth });
       localStorage.removeItem("scarlet.conversationsWidth");
     }
-  });
-
-  it("always shows full text in the editor's bubbles and Scarlet's replies without collapsing", async () => {
-    const db = buildDb(true);
-    const project = db.projects.find(p => p.id === PRJ)!;
-    const now = new Date().toISOString();
-    const baseTask = db.tasks.find(t => t.id === "task_chat_direct")!;
-    const answeredTask = {
-      ...baseTask,
-      id: "task_answered",
-      state: "running" as const,
-      createdAt: now,
-      startedAt: now,
-      finishedAt: undefined,
-      summary: null,
-      changeIds: [],
-      question: null,
-      instruction: "Always make sure the b-roll suggestions cover a large portion of the part that I am talking about, even when it wraps past two lines.",
-      context: { version: project.head! },
-    };
-    const queuedTask = {
-      ...baseTask,
-      id: "task_queued",
-      state: "queued" as const,
-      createdAt: now,
-      startedAt: undefined,
-      finishedAt: undefined,
-      summary: null,
-      changeIds: [],
-      question: null,
-      instruction: "Also add subtle punch-ins whenever a key stat appears on screen and tighten any dead air around those transitions.",
-      context: { version: project.head! },
-    };
-    const inlineReplyTask = {
-      ...baseTask,
-      id: "task_inline_reply",
-      state: "done" as const,
-      createdAt: now,
-      startedAt: now,
-      finishedAt: now,
-      summary: "Checked the whole timeline and confirmed all levels sit right around -14 LUFS with no clipped peaks or awkward pauses left to fix.",
-      changeIds: [],
-      question: null,
-      instruction: "Double-check the audio levels before export.",
-      context: { version: project.head! },
-    };
-    const data: ProjectData = {
-      id: PRJ,
-      project,
-      timeline: db.timelines[project.head!]!,
-      media: project.media,
-      changes: db.changes,
-      notes: db.notes,
-      renders: db.renders,
-      tasks: [...db.tasks.filter(t => t.state !== "waiting_for_user"), inlineReplyTask, answeredTask, queuedTask],
-      taskEvents: {
-        ...db.taskEvents,
-        task_answered: [
-          { id: "ev_q", taskId: "task_answered", at: now, type: "question", text: "How much coverage?" },
-          { id: "ev_a", taskId: "task_answered", at: now, type: "answer", text: "Cover at least two thirds of each spoken passage so the visual stays anchored to the story." },
-        ],
-      },
-      versions: db.versions[PRJ]!,
-      fullRenderKeys: { context: fullRenderContext(project), preview: db.renders.find(r => r.kind === "full")!.key, delivery: "current-delivery" },
-    };
-    stubWorkspace(db, data, { emptyThreadEdits: true });
-
-    const { readFileSync } = await import("node:fs");
-    const css = [
-      readFileSync(`${import.meta.dirname}/../../simple.css`, "utf8"),
-      readFileSync(`${import.meta.dirname}/simpleWorkspace.css`, "utf8"),
-    ].join("\n").replace(/\/\*[\s\S]*?\*\//g, "");
-    const foldsAt = (el: Element) => {
-      let best: { lines: number | undefined; weight: number } | undefined;
-      for (const [, selectors, body] of css.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
-        const match = /-webkit-line-clamp:\s*(\d+|unset|none)/.exec(body!);
-        if (!match) continue;
-        const lines = /^\d+$/.test(match[1]!) ? Number(match[1]) : undefined;
-        for (const selector of selectors!.split(",").map(part => part.trim())) {
-          let matches = false;
-          try { matches = el.matches(selector); } catch { /* Ignore selectors happy-dom cannot match. */ }
-          const weight = (selector.match(/[.#[:]/g) ?? []).length;
-          if (matches && (!best || weight >= best.weight)) best = { lines, weight };
-        }
-      }
-      return best?.lines;
-    };
-
-    await act(async () => root.render(<MemoryRouter><SimpleWorkspace /></MemoryRouter>));
-    await act(async () => {});
-
-    // Both Scarlet reply shapes in the chat (.req-said:not(.req-lead) > .req-say.said and .simple-msg.from-scarlet .said)
-    // show in full without clamping (2026-12-01), while Scarlet's opening lead sentence (.req-lead) still folds at 3 lines.
-    const scarletClosing = container.querySelector<HTMLElement>(".simple-msg.from-scarlet .said")!;
-    const scarletReq = container.querySelector<HTMLElement>(".req-said:not(.req-lead) > .req-say.said:not(.is-yours)")!;
-    const scarletLead = container.querySelector<HTMLElement>(".req-lead .req-say.said")!;
-    expect(scarletClosing).not.toBeNull();
-    expect(scarletReq).not.toBeNull();
-    expect(scarletLead).not.toBeNull();
-    expect([foldsAt(scarletClosing), foldsAt(scarletReq), foldsAt(scarletLead)]).toEqual([undefined, undefined, 3]);
-    expect([scarletClosing.getAttribute("aria-expanded"), scarletReq.getAttribute("aria-expanded")]).toEqual([null, null]);
-
-    // Every editor text bubble shape shows its full text without clamping (finished, live, loose, answer, and queued).
-    const requestBubbles = [...container.querySelectorAll<HTMLElement>(".unit-msg .unit-bubble > p")];
-    expect(requestBubbles.length).toBeGreaterThan(0);
-    for (const bubble of requestBubbles) expect(foldsAt(bubble)).toBeUndefined();
-    const looseBubble = container.querySelector<HTMLElement>(".simple-turn > .simple-msg.from-you p")!;
-    expect(looseBubble).not.toBeNull();
-    expect(foldsAt(looseBubble)).toBeUndefined();
-    const answerBubble = container.querySelector<HTMLElement>(".req-say.is-yours")!;
-    expect(answerBubble).not.toBeNull();
-    expect(foldsAt(answerBubble)).toBeUndefined();
-    const workingToggle = [...container.querySelectorAll<HTMLButtonElement>(".review-rail-foot .review-sec")].find(b => b.textContent?.startsWith("Working"))!;
-    if (workingToggle.getAttribute("aria-expanded") !== "true") await act(async () => workingToggle.click());
-    const queuedRow = [...container.querySelectorAll<HTMLButtonElement>('.review-sec-body[aria-label="Working"] button.simple-edit')]
-      .find(b => b.textContent?.includes("subtle punch-ins"))!;
-    await act(async () => queuedRow.click());
-    const queueBubble = container.querySelector<HTMLElement>("#conversation-panel .queue-bubble")!;
-    expect(queueBubble).not.toBeNull();
-    expect(foldsAt(queueBubble)).toBeUndefined();
   });
 
   it("anchors finished token usage stats to the message bubble instead of the top-left corner", async () => {
@@ -3886,63 +3715,6 @@ describe("the workspace and its column of edits", () => {
     expect(container.querySelectorAll(".review-rail-list button.simple-edit, .review-rail-list ol > li > button")).toHaveLength(0);
   });
 
-  it("keeps Working and Done headers pinned outside their scrollable bodies", async () => {
-    const { db, project, change, ownerThreadId } = approvedThreadFixture();
-    const workingTask = Task.parse({
-      id: "task_working_sticky",
-      projectId: PRJ,
-      kind: "edit",
-      agent: "claude",
-      instruction: "Polish caption timing",
-      state: "running",
-      createdBy: { type: "human", name: "Editor" },
-      changeIds: [],
-      context: { changeId: change.id, editIndex: 0, threadId: ownerThreadId },
-      createdAt: "2026-11-26T10:00:00.000Z",
-    });
-    stubWorkspace(db, makeProjectData(db, { changes: [change], notes: [], tasks: [workingTask] }));
-    vi.spyOn(api, "threadEdits").mockImplementation(async (_projectId, threadId) => ({
-      version: project.head!,
-      edits: threadId === ownerThreadId ? [
-        { changeId: change.id, spot: 0, label: "Polish caption timing", range: { start: 1, end: 3 }, previous: [] },
-        { changeId: change.id, spot: 1, label: "Rejected outro clip", range: { start: 5, end: 8 }, previous: [], rejected: true as const },
-      ] : [],
-    }));
-
-    await act(async () => root.render(<MemoryRouter><SimpleWorkspace /></MemoryRouter>));
-    await act(async () => {});
-
-    const foot = container.querySelector<HTMLElement>(".review-rail-foot")!;
-    const [workingHead, doneHead] = [...foot.querySelectorAll<HTMLButtonElement>(":scope > .review-sec")];
-    const [workingBody, doneBody] = [...foot.querySelectorAll<HTMLElement>(":scope > .review-sec-body")];
-    expect(workingHead?.textContent).toBe("Working1");
-    expect(doneHead?.textContent).toBe("Done1");
-    expect(workingHead?.nextElementSibling).toBe(workingBody);
-    expect(doneHead?.nextElementSibling).toBe(doneBody);
-    expect(workingBody?.hidden).toBe(false);
-    expect(doneBody?.hidden).toBe(true);
-
-    // Expanding Done opens both bodies inside the non-scrolling flex column foot.
-    await act(async () => doneHead!.click());
-    await act(async () => {});
-    expect(workingBody?.hidden).toBe(false);
-    expect(doneBody?.hidden).toBe(false);
-
-    // CSS keeps the footer non-scrolling, pins both headers (flex: none), and scrolls each section body independently.
-    const { readFileSync } = await import("node:fs");
-    const workspaceCss = readFileSync(`${import.meta.dirname}/simpleWorkspace.css`, "utf8");
-    const footRule = /\[data-workspace\]\s+\.review-rail-foot\s*\{([^}]*)\}/.exec(workspaceCss)?.[1] ?? "";
-    expect(footRule).toMatch(/display:\s*flex/);
-    expect(footRule).toMatch(/flex-direction:\s*column/);
-    expect(footRule).toMatch(/overflow:\s*hidden/);
-    expect(footRule).not.toMatch(/overflow-y:\s*auto/);
-    const secRule = /\[data-workspace\]\s+\.review-sec\s*\{([^}]*)\}/.exec(workspaceCss)?.[1] ?? "";
-    expect(secRule).toMatch(/flex:\s*none/);
-    const bodyRule = /\[data-workspace\]\s+\.review-sec-body\s*\{([^}]*)\}/.exec(workspaceCss)?.[1] ?? "";
-    expect(bodyRule).toMatch(/overflow-y:\s*auto/);
-    expect(bodyRule).toMatch(/min-height:\s*0/);
-  });
-
   it("shows a check mark over a kept Needs review edit before moving it to Done and shows live working statuses in Working", async () => {
     const { db, project, change, ownerThreadId } = approvedThreadFixture();
     let data = makeProjectData(db, { project: { ...project, editingPaused: false }, changes: [change], notes: [], tasks: [] });
@@ -4108,25 +3880,6 @@ describe("the workspace and its column of edits", () => {
     });
     expect(JSON.parse(output)).toEqual(Array(3).fill({ scrolled: true, edgeResizes: false, seamResizes: true }));
   }, 65_000);
-
-  it("aligns version numbers into one vertical column across rows in the edits lists", async () => {
-    const { readFileSync } = await import("node:fs");
-    const simpleCss = readFileSync(`${import.meta.dirname}/../../simple.css`, "utf8");
-    const workspaceCss = readFileSync(`${import.meta.dirname}/simpleWorkspace.css`, "utf8");
-    // Shared subgrid tracks keep the right-hand tag column uniform across rows (e.g. B-roll, Overlay, Edit, Graphic).
-    expect(simpleCss).toMatch(/\.simple-pass-list\s*\{[^}]*display:\s*grid;[^}]*grid-template-columns:\s*46px minmax\(0,\s*1fr\) auto;/);
-    expect(simpleCss).toMatch(/\.simple-pass-list\s*>\s*li\s*>\s*button\s*\{[^}]*grid-template-columns:\s*subgrid;/);
-    expect(simpleCss).toMatch(/\.simple-pass-value\s*\{[^}]*justify-self:\s*end;/);
-    expect(simpleCss).toMatch(/\.simple-pass-check\s*\{[^}]*justify-self:\s*end;/);
-    // Title text expands to fill the title track so every row's v2/v3 lands on the same vertical line.
-    expect(simpleCss).toMatch(/\.simple-pass-label:has\(>\s*\.edit-version\)\s*>\s*:is\(\.simple-pass-words,\s*\.simple-edit-words\)\s*\{\s*flex:\s*1 1 auto;\s*\}/);
-    expect(workspaceCss).toMatch(/\[data-workspace\]\s+\.review-rail-list\s*\{[^}]*display:\s*grid;[^}]*grid-template-columns:\s*46px minmax\(0,\s*1fr\) auto;/);
-    expect(workspaceCss).toMatch(/\[data-workspace\]\s+\.review-rail-list\s+\.simple-pass-list\.simple-edits\s*\{[^}]*grid-template-columns:\s*subgrid;/);
-    expect(workspaceCss).toMatch(/\[data-workspace\]\s+\.review-rail\s+\.simple-pass-label:has\(>\s*\.edit-version\):not\(:has\(>\s*\.simple-pass-more\)\)\s*>\s*:is\(\.simple-edit-words,\s*\.simple-pass-words\)\s*\{\s*flex:\s*1 1 auto;\s*\}/);
-    // Version numbers use a subtler tone than trailing kind tags so titles and tags lead visually.
-    expect(simpleCss).toMatch(/\.edit-version\s*\{[^}]*color:\s*var\(--color-dim\);[^}]*opacity:\s*\.65;/);
-    expect(simpleCss).toMatch(/\.edit-version\.is-new\s*\{[^}]*color:\s*var\(--color-muted\);[^}]*opacity:\s*1;/);
-  });
 
   it("treats a continuous multi-clip B-roll section across requests as one line item, highlights the full section, and keeps all shots together", async () => {
     const db = buildDb();

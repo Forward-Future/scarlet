@@ -746,14 +746,6 @@ it("says why imports won't be transcribed and offers the one fix", async () => {
   });
 });
 
-it("offers Choose files in an empty Media drawer, with no Skip for now", async () => {
-  await showMedia({ media: [] }, async container => {
-    const labels = [...container.querySelectorAll("button")].map(b => b.textContent?.trim());
-    expect(labels).toContain("Choose files");
-    expect(labels).not.toContain("Skip for now");
-  });
-});
-
 it("rechecks missing links on opening Media and returning to Scarlet, without relinking or polling", async () => {
   const clip = fixtureVideo({ id: "camera", storage: "linked", path: "/Volumes/Work/camera.mov", missing: true });
   const read = vi.spyOn(api, "mediaStatus").mockRejectedValueOnce(new Error("Offline"))

@@ -1,13 +1,14 @@
 import { chmod, copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
-import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { agentCapabilities, ScarletClient, type AgentCapabilities, type Task } from "@scarlet/shared";
 import { createScarletMcpServer } from "@scarlet/mcp";
 import { embedCaptureMeta, embedMediaMeta, findChrome, hasChrome, renderGraphicStill, resolveFfmpeg, runCapture } from "@scarlet/render";
+import * as machine from "./services/machine.js";
 import * as screenText from "./services/screenText.js";
 import * as stillText from "./services/stillText.js";
 import { accessToken } from "./auth.js";
@@ -37,9 +38,15 @@ beforeAll(async () => {
 });
 
 afterAll(async () => {
+  vi.restoreAllMocks();
   for (const s of sessions) await s.close();
   await workspace?.ctx.close();
   if (dir) await rm(dir, { recursive: true, force: true });
+});
+
+beforeEach(() => {
+  // Isolate check-picture rendering from the host's live memory pressure (and restore after tests calling restoreAllMocks).
+  vi.spyOn(machine, "effectiveRenderLimits").mockReturnValue({ concurrency: 2, burst: 0, lowMemory: false });
 });
 
 describe("the style guide and attachments", () => {

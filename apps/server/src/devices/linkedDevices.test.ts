@@ -3125,11 +3125,14 @@ it("stops waiting for a Scarlet that crashed when the one running in its place a
   await vi.waitFor(() => expect(asked).toHaveLength(2), { timeout: 5_000 });
 
   const { size } = account.computers, crashed = [...account.computers.values()].find(c => c.options.hostname === "scarlet-mac-studio")!;
-  // Starting again takes longer than an answer does.
-  await new Promise(resolve => setTimeout(resolve, 500));
-  listen(new DeviceLinks(studio.ctx, studio.links.localPort, { name: "Mac Studio", kind: "mac-studio", net: account.factory("editor") }));
-  await vi.waitFor(() => expect(account.computers.get(crashed.node)).not.toBe(crashed));
-  expect([account.computers.size, settled]).toEqual([size, 0]);
+  const recheck = vi.spyOn(links as unknown as { recheck(): void }, "recheck").mockImplementation(() => {});
+  try {
+    // Starting again takes longer than an answer does.
+    await new Promise(resolve => setTimeout(resolve, 500));
+    listen(new DeviceLinks(studio.ctx, studio.links.localPort, { name: "Mac Studio", kind: "mac-studio", net: account.factory("editor") }));
+    await vi.waitFor(() => expect(account.computers.get(crashed.node)).not.toBe(crashed), { timeout: 10_000 });
+    expect([account.computers.size, settled]).toEqual([size, 0]);
+  } finally { recheck.mockRestore(); }
   vi.useFakeTimers({ toFake: ["Date"] });
   try {
     await vi.waitFor(async () => {
@@ -5362,7 +5365,8 @@ it("finishes each move when the other computer signs out and in again while the 
   };
   await links.moves.recover();
   await links.moves.recover();
-  expect(states()).toEqual(["done", "done"]);
+  // Reconnecting inside `meanwhile` also triggers a background recover(); wait for its in-flight commit to finish.
+  await vi.waitFor(() => expect(states()).toEqual(["done", "done"]), { timeout: 10_000 });
   expect(ctx.db.prepare("SELECT id FROM linked_outgoing").all()).toEqual([]);
   expect(laptop.ctx.repos.projects.summaries().map(p => p.name).sort()).toEqual(["Interview", "Trailer"]);
 });

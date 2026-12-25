@@ -516,12 +516,13 @@ class UpdateTest(unittest.TestCase):
 
         attend = updater.Attendant()
         window = threading.Thread(target=click)
+        sleep_secs = f"30.125{os.getpid() % 10000:04d}"
         with patch.object(updater, "busy", return_value=True), (updater.CACHE / "build.log").open("w") as transcript:
             window.start()
             started = time.monotonic()
             try:
                 with self.assertRaises(updater.Restarting):
-                    updater.run_step(["/bin/sh", "-c", f"sleep 30.125; touch {marker}"], transcript, attend)
+                    updater.run_step(["/bin/sh", "-c", f"sleep {sleep_secs}; touch {marker}"], transcript, attend)
             finally:
                 attend.close()
                 window.join(5)
@@ -533,7 +534,7 @@ class UpdateTest(unittest.TestCase):
         # What the command started stops with it.
         for _ in range(100):
             left = [line for line in subprocess.run(["/bin/ps", "-axww", "-o", "args="], capture_output=True, text=True).stdout.splitlines()
-                    if line.strip() == "sleep 30.125"]
+                    if line.strip() == f"sleep {sleep_secs}"]
             if not left:
                 break
             time.sleep(0.05)

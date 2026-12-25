@@ -1,7 +1,8 @@
 import { mkdtempSync, rmSync, statSync, truncateSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it as vitestIt, vi } from "vitest";
+import { partedIt } from "../../../../test/parts";
 import { createProject, timelineFromKeepRanges, type Project } from "@scarlet/timeline";
 import { ATTEMPT_HEADER, TASK_HEADER, type WsEvent, type YouTubePublishRequest, type YouTubeUploadJob } from "@scarlet/shared";
 import { createApp, type ScarletApp } from "../app.js";
@@ -11,6 +12,9 @@ import { scarletRenderAdapter } from "../render/scarletRender.js";
 import { pruneCaches } from "./storage.js";
 import { storeVersion } from "./timeline.js";
 import { getYouTubeStatus } from "./youtubeAuth.js";
+
+/** A full run spreads this file's tests over youtubePublish.part*.test.ts. */
+const it = partedIt(vitestIt);
 import {
   cancelYouTubeUpload,
   getYouTubeUpload,

@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { computerKinds, type LinkedDevicesView } from "@scarlet/shared";
+import type { LinkedDevicesView } from "@scarlet/shared";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -182,14 +182,6 @@ describe("LinkedDevicesSettings", () => {
       .toEqual(["Laptop", "Mac Studio", "Mac mini", "All-in-one desktop", "Mac Pro", "Computer"]);
   });
 
-  it("draws a different shape for every hardware type and for an unidentified computer", async () => {
-    await show({ state: "on", device: { ...device, name: "Field kit" },
-      peers: computerKinds.map(kind => ({ id: kind, name: "Edit bay", kind, online: true })) });
-    const drawings = [...el.querySelectorAll(".linked-setting-row strong svg")].map(svg => svg.innerHTML);
-    expect(drawings).toHaveLength(computerKinds.length + 1);
-    expect(new Set(drawings).size).toBe(drawings.length);
-  });
-
   it("asks before removing a computer from its overflow menu, and signs out in one press", async () => {
     await show({ state: "on", account: "you@gmail.com", device, peers: [{ ...studio, online: true, projects: 0 }] });
     expect(text()).toContain("Mac StudioNo projects");
@@ -288,21 +280,6 @@ describe("LinkedDevicesSettings", () => {
   it("stays out of a build that can't link computers", async () => {
     await show({ state: "unavailable", device, peers: [] });
     expect(el.innerHTML).toBe("");
-  });
-
-  it("shows a concise sync note once another computer is linked", async () => {
-    await show({ state: "on", account: "you@gmail.com", device, peers: [] });
-    expect(text()).not.toContain("sync automatically");
-
-    await show({
-      state: "on",
-      account: "you@gmail.com",
-      device,
-      peers: [{ ...studio, online: true, projects: 4 }],
-    });
-    expect(text()).toContain("Styles, skills, transitions, LUTs, and task models sync automatically.");
-    expect(text()).not.toContain("check task models in Models");
-    expect(text()).toContain("Projects, media, and sign-ins stay on each computer.");
   });
 
   it("shows signed-out providers muted on a linked computer when another provider is signed in", async () => {

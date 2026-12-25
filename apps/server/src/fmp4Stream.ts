@@ -121,7 +121,7 @@ export async function serveFmp4Stream(req: Request, file: string, opts: Fmp4Stre
       proc.stdout.off("end", onEnd);
       proc.stdout.off("error", onFail);
       proc.off("error", onFail);
-      proc.off("exit", onFail);
+      proc.off("close", onFail);
       signal.removeEventListener("abort", onAbort);
       resolve(value);
     };
@@ -137,7 +137,7 @@ export async function serveFmp4Stream(req: Request, file: string, opts: Fmp4Stre
     proc.stdout.once("end", onEnd);
     proc.stdout.once("error", onFail);
     proc.once("error", onFail);
-    proc.once("exit", onFail);
+    proc.once("close", onFail);
     signal.addEventListener("abort", onAbort, { once: true });
     if (signal.aborted) onAbort();
   });

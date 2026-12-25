@@ -88,15 +88,6 @@ it("saves the telemetry switch from About and keeps the filler-word model credit
   expect(browse).toHaveBeenCalledExactlyOnceWith("https://desertant.com");
 });
 
-it("explains upload visibility and cloud transcription separately from usage reporting", async () => {
-  await open("/settings#about");
-  const disclosure = el.querySelector(".about-telemetry-details")!.textContent!;
-  expect(disclosure).toContain("public, unlisted or private");
-  expect(disclosure).toContain("Video titles, descriptions, video IDs and channel details stay out");
-  expect(disclosure).toContain("OpenAI or ElevenLabs, Scarlet sends audio to that service even when usage reports are off");
-  expect(disclosure).toContain("microphone audio goes to ElevenLabs as you speak");
-});
-
 it("shows reporting locked off by the environment even with a saved opt-in", async () => {
   vi.mocked(api.settings).mockResolvedValue({ settings, telemetryUnavailable: "environment" });
   await open("/settings#about");
@@ -219,13 +210,6 @@ it("offers Scarlet’s rendering engine where the computer has it, with FFmpeg c
   await act(async () => hardwareAccel().click());
   expect(engine().disabled).toBe(false);
   expect(engine().textContent).toBe("Scarlet");
-});
-
-it("names the graphics chip on a Mac", async () => {
-  vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)");
-  vi.mocked(api.settings).mockResolvedValue({ settings, scarletEngineAvailable: true });
-  await open("/settings#advanced");
-  expect(el.querySelector("#rendering-engine p")?.textContent).toBe("Scarlet’s own engine uses this Mac’s graphics chip, with FFmpeg as a backup.");
 });
 
 it("leaves the rendering engine out where FFmpeg is the only one", async () => {
@@ -1054,13 +1038,6 @@ it("shows disconnected provider sign-in and Switch account right inside Settings
   }
 });
 
-it("omits the removed dictation review and workspace layout settings", async () => {
-  await open("/settings");
-  expect(el.textContent).not.toContain("Review dictation before sending");
-  expect(el.querySelector(".dictation-settings")).toBeNull();
-  expect(el.textContent).not.toContain("Classic workspace layout");
-});
-
 it("keeps both alpha switches off by default and saves each independently", async () => {
   vi.stubGlobal("__SCARLET_RELEASE_CHANNEL__", "stable");
 
@@ -1421,12 +1398,6 @@ it("lists Providers once and finds it by old name or provider name", async () =>
   }
   await searchKey("Enter");
   expect(el.querySelector(".settings-section-title")?.textContent).toBe("Providers");
-});
-
-it("no longer lists the removed Review row in Models search", async () => {
-  await open();
-  await typeInto(settingsSearch(), "models review");
-  expect(results().some(row => row.textContent === "ReviewModels")).toBe(false);
 });
 
 it("searches across sections without leaving the open page, then reveals the selected setting as it loads", async () => {

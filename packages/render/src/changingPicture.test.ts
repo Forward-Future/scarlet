@@ -82,7 +82,7 @@ it.each([["the same shape", "160x90", 0], ["another shape", "90x160", 1]])("goes
       } finally { await graph.cleanup(); }
     }
   } finally { await rm(dir, { recursive: true, force: true }); }
-}, 60_000);
+});
 
 it("draws a transition the quick way on a recording that fills the frame, and in its own shape on one that has changed", async () => {
   const dir = await mkdtemp(join(tmpdir(), "scarlet-changing-transition-"));

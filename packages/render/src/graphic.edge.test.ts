@@ -373,7 +373,7 @@ describe.skipIf(!hasChrome())("taking a page's picture", () => {
     expect([capture.png.readUInt32BE(16), capture.png.readUInt32BE(20)]).toEqual([7680, 4320]);
     // Headings stay fractions of the picture, whatever its density.
     expect(capture.headings[0]).toMatchObject({ text: "Opening", box: { left: 0, top: 0, right: 1 } });
-  }, process.platform === "win32" ? 180_000 : 60_000);
+  });
 
   it("locates only the quoted words on each line of the actual capture, including inline markup and repeated phrases", async () => {
     const opts = { url: `${base}/quote`, width: 400, height: 300, scale: 2,
@@ -436,7 +436,7 @@ describe.skipIf(!hasChrome())("taking a page's picture", () => {
     expect([fitted.scale, fitted.width, fitted.height]).toEqual([3, 5760, 27000]);
     const cut = await capturePage({ url: `${base}/long`, width: 1920, height: 1080, scale: 4, fullPage: true });
     expect([cut.scale, cut.width, cut.height]).toEqual([4, 7680, 5208 * 4]);
-  }, process.platform === "win32" ? 180_000 : 60_000);
+  });
 
   it("draws every part of a whole page taller than Chrome draws in one go, each where it is on the page", async () => {
     // 12,000 CSS pixels at 1920 wide fit one picture at 2.5×: 30,000 pixels tall, past the 16,384 Chrome draws at once.
@@ -483,13 +483,13 @@ describe.skipIf(!hasChrome())("taking a page's picture", () => {
     const file = path.join(dir, "face.png");
     await fs.writeFile(file, shot.png);
     expect((await column(file, 24, 300))[24]).toEqual(expect.arrayContaining([expect.closeTo(255, -1), expect.closeTo(0, -1)]));
-  }, 60_000);
+  });
 
   it("opens a page that shows nothing once more, and says so when it still doesn't", async () => {
     expect(await capturePage({ url: `${base}/second-time`, width: 400, height: 300, showsMs: 500 })).toMatchObject({ text: expect.stringContaining("Built late") });
     expect(opened).toBe(2);
     await expect(capturePage({ url: `${base}/nothing`, width: 400, height: 300, showsMs: 500 })).rejects.toThrow(/stayed blank/);
-  }, 60_000);
+  });
 
   it("closes a message box a page opens, and gives up on a page whose script never ends", async () => {
     const shoot = (page: string, stepMs?: number) => capturePage({ url: base + page, width: 320, height: 200, stepMs, signal: AbortSignal.timeout(45_000) })

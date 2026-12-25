@@ -109,5 +109,5 @@ describe("colour tables for the GPU helper", () => {
     expect(existsSync(first!)).toBe(true);
     expect(await table(1)).toBe(second);
     expect(existsSync(second!)).toBe(true);
-  }, 60_000);
+  });
 });

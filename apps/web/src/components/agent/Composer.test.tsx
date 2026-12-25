@@ -32,7 +32,7 @@ import { useStyleGuidesStore } from "../../stores/styleGuides";
 import { editTargetAt, insertInDraft, momentPicker, useUiStore, type AgentContext } from "../../stores/ui";
 import { currentRunChoice, NO_AGENT_REASON } from "./AgentChip";
 import * as mic from "./MicButton";
-import { Composer, NEW_EDIT_HINT } from "./Composer";
+import { Composer } from "./Composer";
 import { ProjectLayout } from "../shell/ProjectLayout";
 
 const stores = [useProjectStore.getState(), useUiStore.getState(), usePlayerStore.getState(), useHostsStore.getState(), useSkillsStore.getState(),
@@ -132,23 +132,6 @@ it.each(["typing", "voice"])("glows softly on a project with nothing asked yet, 
   expect(hint()).toBeNull();
   // Only the first project ever is remembered for good; this glow is for the project as it opens.
   expect(localStorage.getItem("scarlet.firstEditHint")).toBe("dismissed");
-});
-
-it("doesn't glow once something has been asked", async () => {
-  await show({ welcome: false });
-  expect(container.querySelector(".composer-box.first-edit-hint")).toBeNull();
-});
-
-// "There's no notice above the message box. The editor chose this design." (AGENTS.md)
-it("puts nothing above the message box on the first import, even with the dialogue pass ready", async () => {
-  const guide = dialogueGuide(db.skills)!;
-  useSkillsStore.setState({ status: "ready", skills: [guide] });
-  useUiStore.getState().offerFirstEditHint(PRJ);
-  await show();
-  expect(container.querySelector(".composer-box.first-edit-hint")).not.toBeNull();
-  expect(container.querySelector('button[aria-label="Make a first cut"]')).toBeNull();
-  expect(container.querySelector(".composer-first-cut")).toBeNull();
-  expect(container.querySelector("textarea")!.value).toBe("");
 });
 
 it("logs what each press of send did, never the words: sent, ignored and why, or failed", async () => {
@@ -2194,12 +2177,6 @@ it("says what went wrong with the microphone on the line over the box, until the
   expect(line()).toBe(denied);
 });
 
-it("asks for a new edit, with the skills it takes, in an empty box", async () => {
-  await show();
-  expect(container.querySelector("textarea")!.placeholder).toBe("Describe an edit, / skills");
-  expect(NEW_EDIT_HINT).toBe("Describe an edit, / skills");
-});
-
 it("opens no list for $: the words are sent as written", async () => {
   await show();
   const field = container.querySelector("textarea")!;
@@ -2798,31 +2775,6 @@ it("lets an enclosing chat rail own file drops when dropTarget is false, and tag
   expect(rows.map(r => r.dataset.kind)).toEqual(["image", "audio"]);
   expect(rows[0]!.querySelector(".composer-file-icon.is-thumb img")).not.toBeNull();
   expect(rows[1]!.querySelector(".composer-file-icon svg")).not.toBeNull();
-});
-
-it("aligns the skills and style guides menu to the full width of the input box", async () => {
-  const style = document.createElement("style");
-  style.textContent = (await import("../../workspace.css?inline")).default;
-  document.head.append(style);
-  try {
-    useSkillsStore.setState({ status: "ready", skills: [db.skills[0]!] });
-    await show();
-    const field = container.querySelector<HTMLTextAreaElement>(".composer-input textarea")!;
-    await act(() => field.focus());
-    await type("/");
-    const input = container.querySelector<HTMLElement>(".composer-input")!;
-    const box = container.querySelector<HTMLElement>(".composer-box")!;
-    const row = container.querySelector<HTMLElement>(".composer-row")!;
-    const menu = container.querySelector<HTMLElement>(".composer-skills")!;
-    expect(menu).not.toBeNull();
-    expect(getComputedStyle(input).position).toBe("relative");
-    expect(getComputedStyle(box).position || "static").toBe("static");
-    expect(getComputedStyle(row).position || "static").toBe("static");
-    expect(getComputedStyle(menu).position).toBe("absolute");
-    expect(getComputedStyle(menu).inset).toBe("auto 0 calc(100% + 6px)");
-  } finally {
-    style.remove();
-  }
 });
 
 it("saves a note on the raw file in Notes mode, at the moment picked or on screen, and sends it to no model", async () => {

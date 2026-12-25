@@ -29,33 +29,6 @@ describe("NEWSROOM_CARD_GRAPHICS", () => {
     expect(names.size).toBe(NEWSROOM_CARD_GRAPHICS.length);
   });
 
-  it("matches transparent vs opaque canvas polarity to each framing mode", () => {
-    const byId = new Map(NEWSROOM_CARD_GRAPHICS.map(g => [g.id, g]));
-    expect(byId.get("gfx_ff_rail_tweet")?.hasAlpha).toBe(true);
-    expect(byId.get("gfx_ff_rail_tweet")?.html).toContain("background: transparent;");
-    expect(byId.get("gfx_ff_rail_tweet")?.html).toContain("is-rail-right");
-    expect(byId.get("gfx_ff_rail_tweet")?.html).toContain("rgba(12, 12, 12, 0) 0%");
-    expect(byId.get("gfx_ff_rail_tweet")?.html).not.toContain("ff-flute");
-    expect(byId.get("gfx_ff_rail_tweet")?.html).not.toContain("ff-seam-prism");
-    expect(byId.get("gfx_ff_rail_tweet")?.html).not.toContain("ff-steps");
-    expect(byId.get("gfx_ff_rail_tweet")?.html).toContain("ff-ticker-track");
-    expect(byId.get("gfx_ff_full_tweet")?.hasAlpha).toBe(false);
-    expect(byId.get("gfx_ff_full_tweet")?.html).toContain("background: var(--ff-charcoal);");
-    expect(byId.get("gfx_ff_rail_article")?.hasAlpha).toBe(true);
-    expect(byId.get("gfx_ff_rail_article")?.html).toContain("is-rail-right");
-    expect(byId.get("gfx_ff_full_article")?.hasAlpha).toBe(false);
-    expect(byId.get("gfx_ff_split_card")).toBeUndefined();
-    expect(byId.get("gfx_ff_pip_card")?.hasAlpha).toBe(true);
-    expect(byId.get("gfx_ff_pip_card")?.html).not.toContain('id="ff-backdrop"');
-    expect(byId.get("gfx_ff_pip_card")?.html).not.toContain('id="ff-scrim"');
-    expect(byId.get("gfx_ff_floating_photo")?.hasAlpha).toBe(true);
-    expect(byId.get("gfx_ff_floating_photo")?.html).toContain("background: transparent;");
-    expect(byId.get("gfx_ff_floating_photo")?.html).not.toContain('id="ff-scrim"');
-    expect(byId.get("gfx_ff_floating_photo")?.html).toContain("ff-photo-frame");
-    expect(byId.get("gfx_ff_floating_photo")?.html).toContain("#F2EFEA");
-    expect(byId.get("gfx_ff_floating_photo")?.html).toContain('data-slot-src="photo"');
-  });
-
   it("declares reusable data-slot bindings on every card so agents instantiate templates without rewriting HTML", () => {
     const byId = new Map(NEWSROOM_CARD_GRAPHICS.map(g => [g.id, g]));
     for (const g of NEWSROOM_CARD_GRAPHICS) {

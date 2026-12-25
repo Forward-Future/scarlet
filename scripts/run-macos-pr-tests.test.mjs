@@ -13,6 +13,7 @@ test("MAC_RUNTIME_PATTERN ignores comments and mock platform strings", () => {
   assert.equal(MAC_RUNTIME_PATTERN.test('if (process.platform === "darwin") return;'), true);
   assert.equal(MAC_RUNTIME_PATTERN.test('it.runIf(process.platform === "darwin")("x", () => {})'), true);
   assert.equal(MAC_RUNTIME_PATTERN.test('execFileSync("xcrun", ["swift", "measureLayout.swift"])'), true);
+  assert.equal(MAC_RUNTIME_PATTERN.test('execFileSync(measureLayoutBinary(), [])'), true);
   assert.equal(MAC_RUNTIME_PATTERN.test('if (os.platform() === "darwin") {}'), true);
 });
 

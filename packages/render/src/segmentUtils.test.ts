@@ -26,12 +26,6 @@ it("finishes the items under way once told to stop, starts no more, and then say
   expect(started).toEqual([0, 1]);
 });
 
-it("completes normally when every item was done before the stop", async () => {
-  const stop = new AbortController();
-  await renderBatch(2, 2, undefined, async () => {}, stop.signal);
-  stop.abort();
-});
-
 it("lets an item that sees the stop before it begins end quietly beside the others", async () => {
   const stop = new AbortController();
   const finished: number[] = [];

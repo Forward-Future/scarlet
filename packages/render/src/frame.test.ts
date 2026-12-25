@@ -429,4 +429,4 @@ it("strips PNG colour chunks and lifts iPhone HLG stills to sRGB while leaving v
     const renderedRgb = await pngRgb(renderedPngNoLift, 64, 32, 32);
     for (const ch of renderedRgb) expect(Math.abs(ch - movieCode)).toBeLessThanOrEqual(4);
   } finally { await rm(dir, { recursive: true, force: true }); }
-}, 60_000);
+});

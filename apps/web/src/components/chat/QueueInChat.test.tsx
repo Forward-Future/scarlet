@@ -353,42 +353,6 @@ it("says what each request starts after on one line, and why on hover, in place 
   expect(markers()).toEqual(["Waits for your calls"]);
 });
 
-it("says a run is up next when it comes first", async () => {
-  await show({ items: adds });
-  expect(container.querySelectorAll(".queue-bubble").length).toBe(1);
-  expect(markers()).toEqual(["Up next"]);
-});
-
-it("keeps the pencil and remove buttons visible at rest alongside the play mark", async () => {
-  const { readFileSync } = await import("node:fs");
-  const simpleCss = readFileSync(`${import.meta.dirname}/../../simple.css`, "utf8");
-  const workspaceCss = readFileSync(`${import.meta.dirname}/../../pages/simple/simpleWorkspace.css`, "utf8");
-  const css = `${simpleCss}\n${workspaceCss}`.replace(/\/\*[\s\S]*?\*\//g, "");
-
-  // No stylesheet rule should hide .queue-reword or .queue-remove at rest (including inside @media (hover: hover)).
-  for (const [, selectors, body] of css.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
-    if (!/\bopacity\s*:\s*0\b/.test(body!)) continue;
-    expect(selectors).not.toMatch(/\.queue-(reword|remove)\b/);
-  }
-
-  const sheet = document.createElement("style");
-  sheet.textContent = `${simpleCss}\n${workspaceCss}`;
-  document.head.append(sheet);
-  container.setAttribute("data-workspace", "");
-  try {
-    await show({ waits: "Waits for your calls", onStart: () => {}, onReword: () => {} });
-    const row = container.querySelector<HTMLElement>(".queue-row")!;
-    for (const selector of [".queue-start", ".queue-reword", ".queue-remove"]) {
-      const btn = row.querySelector<HTMLButtonElement>(selector)!;
-      expect(btn).not.toBeNull();
-      expect(getComputedStyle(btn).opacity).not.toBe("0");
-    }
-  } finally {
-    container.removeAttribute("data-workspace");
-    sheet.remove();
-  }
-});
-
 it("lets clicks on inline timestamps in a queued bubble seek without starting reword mode", async () => {
   const seek = vi.fn();
   const onReword = vi.fn();

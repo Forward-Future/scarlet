@@ -158,7 +158,7 @@ it("leaves an export with a section that is cut short while it is read to FFmpeg
   await refused;
   const reason = new Error("The export was stopped.");
   await expect(assembleSegments(files, output, { completedAudio: audio, joinHere: "export", signal: AbortSignal.abort(reason) })).rejects.toBe(reason);
-}, 60_000);
+});
 
 it("reads how long a soundtrack plays as ffprobe does", async () => {
   const probed = async (file: string) => {
@@ -278,4 +278,4 @@ it("stamps and replaces amve on HEVC MP4s (tail and faststart), preserves it thr
   const sdrProxy = path.join(dir, "hevc-proxy.mp4");
   await makeProxy(s1, sdrProxy, { height: 90, hwaccel: "none" });
   expect(ambientViewingOf(await probeMedia(sdrProxy))).toBeUndefined();
-}, 60_000);
+});

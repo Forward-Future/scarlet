@@ -13,6 +13,7 @@ import { createProject, emptyTimeline, type Project } from "@scarlet/timeline";
 import type { GraphicRenderResponse, Task, TaskAttachment, TaskPrompt } from "@scarlet/shared";
 import { createApp, type ScarletApp } from "../app.js";
 import { accessToken, editorToken } from "../auth.js";
+import * as machine from "../services/machine.js";
 import { appendTaskEvent, createTask, saveTask } from "../services/tasks.js";
 import { purgeTrash } from "../services/trash.js";
 import { storeVersion } from "../services/timeline.js";
@@ -22,6 +23,8 @@ let workspace: ScarletApp;
 let project: Project;
 
 beforeEach(() => {
+  // Isolate check-picture rendering from the host's live memory pressure.
+  vi.spyOn(machine, "effectiveRenderLimits").mockReturnValue({ concurrency: 2, burst: 0, lowMemory: false });
   directory = mkdtempSync(join(tmpdir(), "scarlet-graphics-routes-test-"));
   workspace = createApp({ dataDir: directory, skillsSeedDir: join(directory, "empty-seed"), env: hasChrome() ? { SCARLET_CHROME: findChrome() } : {}, log: () => {} });
   project = workspace.ctx.repos.projects.insert(createProject("Graphics", { width: 320, height: 180, fps: 10, aspect: "custom" }));

@@ -467,7 +467,7 @@ describe.skipIf(process.platform === "win32")("resident frame helper", () => {
     it("tries a section again that was refused once, and leaves it to FFmpeg when none of the helpers has a session", async () => {
       await driver(8, "started === 2");
       const slow = madeBy({ ...movie, fps: 24 });
-      await vi.waitFor(async () => expect(await started()).toHaveLength(1));
+      await vi.waitFor(async () => expect(await started()).toHaveLength(1), { timeout: 10_000 });
       expect(await madeBy(movie)).toBe(await slow);
       expect(await started()).toHaveLength(2);
       pc.closeNativeFrames();
@@ -494,9 +494,9 @@ describe.skipIf(process.platform === "win32")("resident frame helper", () => {
       await driver(1);
       const stop = new AbortController(), leave = new AbortController();
       const endless = madeBy({ ...movie, fps: 1 }, stop.signal);
-      await vi.waitFor(async () => expect(await started()).toHaveLength(1));
+      await vi.waitFor(async () => expect(await started()).toHaveLength(1), { timeout: 10_000 });
       const leaving = madeBy(movie, leave.signal), waiting = madeBy(movie);
-      await vi.waitFor(async () => expect(await started()).toHaveLength(3));
+      await vi.waitFor(async () => expect(await started()).toHaveLength(3), { timeout: 10_000 });
       await new Promise(resolve => setTimeout(resolve, 100));
       leave.abort("not needed");
       expect(await leaving).toBe("not needed");

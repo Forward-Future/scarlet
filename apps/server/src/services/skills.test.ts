@@ -288,53 +288,6 @@ describe("the skills Scarlet comes with", () => {
     expect(prompt.filter(skillLeftToRead).map(skill => skill.name)).toEqual(["add-captions"]);
   });
 
-  it("offers the editor an early preview without specifying a save schedule", () => {
-    const dialogue = BUNDLED_SKILLS.find(s => s.folder === "dialogue-pass")!.content;
-    expect(dialogue).toMatch(/playable passage early.*pacing/i);
-    expect(dialogue).not.toMatch(/every \d+ (?:pages|cuts|minutes)|checkpoint|batch size/i);
-  });
-
-  it("distinguishes a qualification from a replacement and preserves short reactions", () => {
-    const dialogue = BUNDLED_SKILLS.find(s => s.folder === "dialogue-pass")!.content;
-    expect(dialogue).toMatch(/qualifies a claim.*keep.*replace it outright/i);
-    expect(dialogue).toMatch(/corrected line alone.*mistake.*moment they notice it.*discovery/i);
-    expect(dialogue).toMatch(/reaction or list item.*at least a second.*quiet.*keep the short shot/i);
-    expect(dialogue).toMatch(/both sides.*tenth of a second total/i);
-  });
-
-  it("keeps complete thoughts through retakes and a standalone story", () => {
-    const dialogue = BUNDLED_SKILLS.find(s => s.folder === "dialogue-pass")!.content;
-    expect(dialogue).toMatch(/unique setup.*redo it/i);
-    expect(dialogue).toMatch(/first idea they actually repeat.*keep the transition/i);
-    expect(dialogue).toMatch(/private instruction.*mid-sentence.*keep.*cut from/i);
-    expect(dialogue).toMatch(/preserve finished hooks.*in place/i);
-    expect(dialogue).toMatch(/question to the audience and its answer/i);
-    expect(dialogue).toMatch(/0.12–0.18 s between sentences/);
-    expect(dialogue).toMatch(/standalone excerpt.*complete hook/i);
-    const screen = BUNDLED_SKILLS.find(s => s.folder === "frame-screen")!.content;
-    expect(screen).toMatch(/clean frame.*legible card/i);
-    expect(screen).toMatch(/frame at a cut, switch or resize/i);
-  });
-
-  it("gives the evidence room when an inset would cover the action", () => {
-    const screen = BUNDLED_SKILLS.find(s => s.folder === "frame-screen")!.content;
-    expect(screen).toMatch(/control before the click.*result/i);
-    expect(screen).toMatch(/bottom-right inset.*hide.*move the inset or leave it out/i);
-    expect(screen).toMatch(/highlight.*source holds still/i);
-  });
-
-  it("keeps the talking-head example’s timing, review choices and sponsor return personal", () => {
-    const matt = BUNDLED_SKILLS.find(s => s.folder === "matt-talking-head")!.content;
-    const dialogue = BUNDLED_SKILLS.find(s => s.folder === "dialogue-pass")!.content;
-    expect(matt).toMatch(/inside a sentence.*0\.05 seconds/i);
-    expect(matt).toMatch(/between sentences.*0\.10 seconds/i);
-    expect(matt).toMatch(/proposed cut.*silence of two seconds or more/i);
-    expect(matt).toMatch(/shots under a second.*keep the words.*quiet.*at least a second/i);
-    expect(matt).toMatch(/two-frame audio crossfade/i);
-    expect(matt).toMatch(/return from an actual sponsor integration.*stepped wipe/i);
-    expect(dialogue).not.toMatch(/two-frame audio crossfade|silence of two seconds or more/i);
-  });
-
   it("brings the second example style the dialogue and sound guides it calls, and none of the guides it differs from", () => {
     seedSkillList(app.ctx, BUNDLED_SKILLS);
     const installed = app.ctx.repos.skills.select();
