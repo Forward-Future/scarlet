@@ -115,7 +115,8 @@ class DesktopPermissionsTest < Minitest::Test
   end
 
   def test_reusable_ci_does_not_leave_checkout_credentials_for_builds_or_tests
-    %w[build-and-test macos-engine windows-engine-shard].each do |name|
+    %w[linux-render linux-web linux-server linux-other macos macos-engine
+       windows-render windows-web windows-other windows-rust windows-engine-shard].each do |name|
       steps = @ci.fetch(name).fetch("steps")
       checkouts = steps.select { |step| step["uses"].to_s.start_with?("actions/checkout@") }
       refute_empty checkouts, name
@@ -124,45 +125,50 @@ class DesktopPermissionsTest < Minitest::Test
   end
 
   def test_prs_compile_and_test_the_desktop_shell
-    job = @ci.fetch("build-and-test")
-    rust = job.dig("strategy", "matrix", "include").to_h { |entry| [entry.fetch("name"), entry["rust"]] }
-    assert_equal({"Linux" => nil, "macOS" => "always", "Windows" => "always"}, rust)
-    assert_equal "${{ matrix.rust == 'always' }}",
-      job.dig("env", "RUST_TESTS")
-    setup = job.fetch("steps").find { |step| step["uses"] == "./.github/actions/setup" }
-    assert_equal "${{ env.RUST_TESTS }}", setup.dig("with", "rust")
-    tests = job.fetch("steps").find { |step| step["name"] == "Rust tests" }
-    assert_equal "env.RUST_TESTS == 'true'", tests.fetch("if")
-    assert_includes tests.fetch("run"), "cargo test --locked"
-    mac_pr = job.fetch("steps").select { |step| step["if"] == "runner.os == 'macOS' && github.event_name == 'pull_request'" }.map { |step| step["run"] }
+    macos = @ci.fetch("macos")
+    assert_equal "Build and test (macOS)", macos.fetch("name")
+    assert_equal "macos-26", macos.fetch("runs-on")
+    assert_equal true, macos.fetch("steps").find { |s| s["uses"] == "./.github/actions/setup" }.dig("with", "rust")
+    assert_includes macos.fetch("steps").find { |s| s["name"] == "Rust tests" }.fetch("run"), "cargo test --locked"
+    mac_pr = macos.fetch("steps").select { |step| step["if"] == "github.event_name == 'pull_request'" }.map { |step| step["run"] }
     assert_includes mac_pr, "node scripts/run-macos-pr-tests.mjs"
-    mac_full = job.fetch("steps").select { |step| step["if"] == "runner.os == 'macOS' && github.event_name != 'pull_request'" }.map { |step| step["run"] }
+    mac_full = macos.fetch("steps").select { |step| step["if"] == "github.event_name != 'pull_request'" }.map { |step| step["run"] }
     assert_includes mac_full, "pnpm --filter @scarlet/web test"
     assert_includes mac_full, "pnpm -r --filter '!@scarlet/web' --filter '!@scarlet/server' test"
-    shard = @ci.fetch("windows-engine-shard")
-    assert_equal "windows-latest", shard.fetch("runs-on")
-    assert_equal [1, 2, 3, 4], shard.dig("strategy", "matrix", "shard")
-    # Every part runs, and no test falls between them.
-    count = shard.dig("strategy", "matrix", "shard").length
-    assert_equal "Windows engine (${{ matrix.shard }}/#{count})", shard.fetch("name")
-    assert_equal 1, shard.fetch("steps").count { |step| step["run"].to_s.include?("--shard=${{ matrix.shard }}/#{count} ") }
-    summary = @ci.fetch("windows-engine")
-    assert_equal "Build and test (Windows engine)", summary.fetch("name")
-    assert_equal ["windows-engine-shard"], summary.fetch("needs")
+
+    win_rust = @ci.fetch("windows-rust")
+    assert_equal "windows-latest", win_rust.fetch("runs-on")
+    assert_equal true, win_rust.fetch("steps").find { |s| s["uses"] == "./.github/actions/setup" }.dig("with", "rust")
+    assert_includes win_rust.fetch("steps").find { |s| s["name"] == "Rust tests" }.fetch("run"), "cargo test --locked"
+
+    # Every sharded job runs all shards 1..N without gaps.
+    {
+      "linux-render" => 3, "linux-web" => 2, "linux-server" => 2,
+      "windows-render" => 4, "windows-web" => 2, "windows-engine-shard" => 10,
+    }.each do |name, count|
+      job = @ci.fetch(name)
+      assert_equal (1..count).to_a, job.dig("strategy", "matrix", "shard"), name
+      assert_equal 1, job.fetch("steps").count { |s| s["run"].to_s.include?("--shard=${{ matrix.shard }}/#{count}") }, name
+    end
+
+    # Required branch-protection summary context names stay intact.
+    assert_equal "Build and test (Linux)", @ci.fetch("linux").fetch("name")
+    assert_equal %w[linux-render linux-web linux-server linux-other], @ci.fetch("linux").fetch("needs")
+    assert_equal "Build and test (Windows)", @ci.fetch("windows").fetch("name")
+    assert_equal %w[windows-render windows-web windows-other windows-rust], @ci.fetch("windows").fetch("needs")
+    assert_equal "Build and test (Windows engine)", @ci.fetch("windows-engine").fetch("name")
+    assert_equal ["windows-engine-shard"], @ci.fetch("windows-engine").fetch("needs")
   end
 
   def test_full_mac_engine_suite_runs_in_parallel_only_on_main
-    main = @ci.fetch("build-and-test")
+    macos = @ci.fetch("macos")
     engine = @ci.fetch("macos-engine")
     assert_equal "#{MAIN} && github.event_name == 'repository_dispatch'", engine.fetch("if")
     refute engine.key?("needs")
     refute engine.key?("continue-on-error")
-    mac = main.dig("strategy", "matrix", "include").find { |target| target["name"] == "macOS" }
-    assert_equal mac.fetch("os"), engine.fetch("runs-on")
-    # Keep the same checkout, Node version, pinned media tools, browser and workspace build.
-    setup = main.fetch("steps").take_while { |step| step["run"] != "pnpm -r build" }
-    assert_equal setup, engine.fetch("steps").take(setup.length)
-    assert_equal ["pnpm -r build", "pnpm --filter @scarlet/server test"], engine.fetch("steps").drop(setup.length).map { |step| step.fetch("run") }
+    assert_equal macos.fetch("runs-on"), engine.fetch("runs-on")
+    assert_includes engine.fetch("steps").map { |s| s["run"] }, "pnpm --filter @scarlet/server... build"
+    assert_includes engine.fetch("steps").map { |s| s["run"] }, "pnpm --filter @scarlet/server test"
     assert_includes @jobs.dig("publish", "needs"), "ci"
   end
 
