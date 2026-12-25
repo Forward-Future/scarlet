@@ -327,6 +327,26 @@ it.each(["missing", "crash", "twice", "stopped", "superseded", "saved", "quota",
   } finally { vi.useRealTimers(); }
 });
 
+// 2026-12-19: 62 picture checks failed one after another in a minute once their model's limit was used up.
+it("starts no more picture checks once their model's limit is used up", async () => {
+  const { ctx } = workspace, screen = { ...recordings.screen!, id: "limited" };
+  ctx.repos.projects.putMedia(projectId, screen, "ready");
+  await editShowAreas(ctx, screen, { set: [{ at: 100, area: [0.125, 30 / 180, 0.625, 140 / 180] }] });
+  const checks = () => ctx.repos.tasks.select("kind = 'area_check' AND json_extract(json, '$.context.areaCheck.mediaId') = ?", [screen.id], "rowid");
+  const seconds = [700, 1000];
+  const model = "limited-model", limited = { ...asker(), model };
+  ctx.repos.tasks.put(limited);
+  const look = askAreas(ctx, screen, { seconds, taskId: limited.id, waitMs: 20_000, again: true });
+  await vi.waitFor(() => expect(checks().length).toBeGreaterThan(1), { timeout: 15_000 });
+  completeTask(ctx, start(checks()[0]!), { state: "failed", error: "You've hit your usage limit" });
+  expect(await look).toMatchObject({ answered: 0, waiting: 0 });
+  expect(checks().slice(1).map(check => check.state)).toEqual(checks().slice(1).map(() => "cancelled"));
+
+  const asked = checks().length;
+  expect(await askAreas(ctx, screen, { seconds, taskId: limited.id, waitMs: 3000, again: true })).toEqual({ asked: 0, answered: 0, waiting: 0 });
+  expect(checks()).toHaveLength(asked);
+});
+
 it("goes on to the other stretches of a recording whose first look found a window", async () => {
   const { ctx } = workspace, screen = recordings.screen!;
   const answers = answering(screen, at => at < 600 ? [0.125, 30 / 180, 0.625, 140 / 180] : [0.375, 30 / 180, 0.875, 140 / 180]);
