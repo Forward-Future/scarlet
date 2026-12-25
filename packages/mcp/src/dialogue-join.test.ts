@@ -1524,4 +1524,37 @@ describe("unwritten spoken fillers beside word-addressed cuts", () => {
     const withIsland = wordCutRange(said, 1, 1, () => makeEdges([2.75, 2.95]));
     expect(withIsland.end).toBeLessThan(2.75);
   });
+
+  it("does not label a room-tone stop closure as in sound or suggest a louder point as quieter", () => {
+    const said = [
+      { start: .7, end: 1, text: "these" },
+      { start: 1, end: 1.72, text: "complaints" },
+      { start: 1.74, end: 2.0, text: "and" },
+      { start: 3.6, end: 3.9, text: "next" },
+    ];
+    const talk = [{ start: .7, end: 2.0 }, { start: 3.6, end: 3.9 }];
+    const dbToRms = (db: number) => 10 ** (db / 20);
+    // Stop closure inside “complaints” at 1.60–1.62 s is -71 dBFS (below room-tone dip bar -55 dBFS),
+    // “s” sounds on at -40 dBFS, and the measured pauses sit at -64 dBFS (louder than the -71 dBFS closure).
+    const rms = Array.from({ length: 500 }, (_, i) => {
+      const t = i / 100;
+      if (i >= 160 && i <= 162) return dbToRms(-71);
+      if (i >= 163 && i <= 172) return dbToRms(-28);
+      return talk.some(v => v.start <= t && t < v.end) ? dbToRms(-28) : dbToRms(-64);
+    });
+    const closurePage: JoinPage = {
+      mediaId: "mic",
+      start: 0,
+      end: 5,
+      edges: joinEvidence(said, { from: 0, to: 5, peaks: rms, rms, speechActivity: talk }),
+    };
+    const { p, tl } = fixture();
+    const held = checkDialogueJoin(tl, p, { start: 1.625, end: 3.5 }, [closurePage], { start: 1.625, end: 3.5 });
+    expect(held.status).toBe("review");
+    expect(held.reason).not.toContain("in sound");
+    expect(held.reason).toContain("The start sits at room tone (-71 dBFS) outside a measured pause");
+    expect(held.reason).toContain("nearest measured pause");
+    expect(held.reason).not.toContain("nearest quiet or low point");
+    expect(held.reason).not.toContain("1.615 s");
+  });
 });
