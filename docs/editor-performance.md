@@ -780,6 +780,14 @@ Seen and left:
 MODELS="/path/to/local/models" SCARLET_BIN_DIR="/Applications/Scarlet.app/Contents/MacOS" node apps/server/scripts/bench-pass-prep.mjs <recording>...
 ```
 
+## The sound of a speed ramp
+
+A ramp is stretched in steps of up to 0.08 s, about 13 for each second it lasts, and all of them play in one FFmpeg. They were joined one after another, so the first step went through every later join, and each was handed the whole recording to take its own part from. Twice as long a ramp took five or six times as long to play.
+
+Neighbouring steps are now joined first, then those pairs, and so on. A long ramp's recording is first cut into stretches of 16 steps (`joinStretches` and `stretchSlices` in `packages/render/src/graph.ts`). Every sample is the same as before, so sound that is finished keeps its name. That was checked byte for byte on 600 random clips: ramps, steady speeds, backwards, with fades and effects, in mono and stereo, from WAV, FLAC, AAC and AC-3, whole and in the parts that playback joins. Cleaning up a voice can't be compared so, since its model gives slightly different sound each time it runs, before and after. It was checked with that model taken out.
+
+What is left grows with the number of filters: FFmpeg looks through all of them for each step of its work. Mixing long ramps in the 10-second sections of a busy edit would avoid that too, but its joins are not the same samples.
+
 ## The sound of a long edit, encoded side by side
 
 The app's log of 2026-12-17 to 12-25 held 39 finished previews of 238–561 sections. In 19 of them the last thing the preview waited for was one FFmpeg encoding the whole soundtrack to AAC on one core. Now a soundtrack of two minutes or more is encoded in parts of 30 s, on up to a quarter of the cores and at most eight (two on a computer with twice as much work as cores), and the parts are written as one file (`packages/render/src/soundParts.ts`).
