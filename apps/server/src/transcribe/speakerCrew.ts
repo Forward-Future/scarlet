@@ -110,6 +110,8 @@ export class SpeakerCrew {
   private readonly files: string[];
   private failure: Error | undefined;
   private atWork: number;
+  /** Told when every session has nothing left to do, or one has failed. */
+  private rested: (() => void) | undefined;
 
   constructor(private readonly options: SpeakerCrewOptions) {
     const { samples, sessions, threads, scratch } = options;
@@ -142,6 +144,7 @@ export class SpeakerCrew {
         job.resolve(answer);
       }
       this.hand();
+      this.rest();
     });
     session.worker.on("error", error => this.fail(error as Error));
     session.worker.on("exit", () => this.fail(new Error("A speaker session stopped.")));
@@ -212,6 +215,11 @@ export class SpeakerCrew {
     this.failure ??= error;
     this.tidy();
     for (const job of [...this.crew.map(s => s.job), ...this.waiting.splice(0)]) job?.reject(this.failure);
+    this.rest();
+  }
+
+  private rest() {
+    if (this.failure || this.crew.every(s => s.ready && !s.job)) this.rested?.();
   }
 
   /** The sessions have read the models, or never will. */
@@ -219,8 +227,12 @@ export class SpeakerCrew {
     for (const file of this.files) rmSync(file, { force: true });
   }
 
-  /** Let the process end: a thread is never stopped in the middle of a run (inferenceCrew.ts). */
-  close() {
+  /**
+   * Let the process end, once every session has nothing left to do. A thread stopped while the library loads a model or
+   * runs one takes the whole process down with it, a finished answer too.
+   */
+  async close() {
+    await new Promise<void>(resolve => { this.rested = resolve; this.rest(); });
     for (const { worker } of this.crew) worker.unref();
   }
 }

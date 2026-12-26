@@ -78,7 +78,7 @@ export async function runSpeakerWorker(wav: string, segmentation: string, embedd
       const voiced: Array<SpeakerTurn & { voice?: Float32Array }> = turns.map(turn => ({ ...turn }));
       excerpts.forEach(({ index }, i) => { if (voices[i]) voiced[index]!.voice = voices[i]; });
       return clusterExcerpts(voiced);
-    } finally { crew.close(); }
+    } finally { await crew.close(); }
   }
   const handle = addon.createOfflineSpeakerDiarization({
     segmentation: { pyannote: { model: segmentation, windowShiftRatio: .25 }, numThreads, provider },

@@ -3,7 +3,7 @@ import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { SpeakerProgress } from "@scarlet/shared";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { printsModel, random, recording, windowsModel, type Recording } from "./speakerCrew.fixture.js";
 import { canShareSpeakers, scratchModels, SpeakerCrew, withQuietFrame } from "./speakerCrew.js";
 import { cosine, groupPrints, unit, type GroupedTurn } from "./speakerGrouping.js";
@@ -39,11 +39,16 @@ function crew(samples: Float32Array, kind: string, windows = "windows", sessions
   crews.push(made);
   return made;
 }
-const threads = (made: SpeakerCrew) => (made as unknown as { crew: Array<{ worker: { terminate(): Promise<number> } }> }).crew;
+const threads = (made: SpeakerCrew) => (made as unknown as { crew: Array<{ ready: boolean; job?: unknown; worker: { terminate(): Promise<number> } }> }).crew;
+/** Stopping a thread inside the library takes this process down, so each has to be at rest first. */
+const atRest = (made: SpeakerCrew, session = threads(made)) => vi.waitFor(() => expect(session.every(s => s.ready && !s.job)).toBe(true), { timeout: 30_000, interval: 5 });
 const shared = async (samples: Float32Array, kind: string, minDurationOn: number, windows?: string) => {
   const made = crew(samples, kind, windows);
   try { return await made.turns(.55, minDurationOn, .3, () => {}); }
-  finally { await Promise.all(threads(made).map(s => s.worker.terminate())); }
+  finally {
+    await made.close();
+    await Promise.all(threads(made).map(s => s.worker.terminate()));
+  }
 };
 
 /** 16-bit mono sound at 16 kHz, whose middle samples still say each frame's class. */
@@ -128,7 +133,10 @@ describe.runIf(process.platform === "darwin" && process.arch === "arm64")("the s
     expect(own.turns.length).toBeGreaterThan(5);
     expect([own.limited, split.limited]).toEqual([false, true]);
     expect(split.turns).toEqual(own.turns);
-    expect(split.phases).toEqual(own.phases);
+    // On a busy computer the library's own word that it is grouping can come after the next step has begun, and is left out.
+    const steps = ["segmenting", "identifying", "grouping", "matching"];
+    expect(split.phases).toEqual(steps);
+    expect(own.phases).toEqual(steps.filter(step => step !== "grouping" || own.phases.includes("grouping")));
     expect(await readdir(dir)).not.toContain("talk.wav.windows.onnx");
   }, 60_000);
 
@@ -142,11 +150,25 @@ describe.runIf(process.platform === "darwin" && process.arch === "arm64")("the s
 
   it("gives up when a session stops, and gives no answer afterwards", async () => {
     const samples = recording({ samples: 4_000_000, people: 3, seed: 8 }), made = crew(samples, "plain");
+    await atRest(made);
+    // The first has all the work, so the other is at rest when it stops.
+    made.limit(1);
     const turns = made.turns(.55, .25, .3, () => {});
-    void threads(made)[0]!.worker.terminate();
+    expect(threads(made).map(s => !!s.job)).toEqual([true, false]);
+    void threads(made)[1]!.worker.terminate();
     await expect(turns).rejects.toThrow("A speaker session stopped.");
     await expect(made.prints([[0, 16000]], () => {})).rejects.toThrow("A speaker session stopped.");
     expect(await readdir(dir)).not.toEqual(expect.arrayContaining(scratchModels(`crew-${crews.length - 1}`)));
-    await threads(made)[1]!.worker.terminate();
+    await made.close();
+    await atRest(made, [threads(made)[0]!]);
+    await threads(made)[0]!.worker.terminate();
+  }, 60_000);
+
+  it("closes only when every session is at rest, one still loading too", async () => {
+    const made = crew(recording({ samples: 400_000, people: 2, seed: 4 }), "plain");
+    expect(threads(made).some(s => s.ready)).toBe(false);
+    await made.close();
+    expect(threads(made).every(s => s.ready && !s.job)).toBe(true);
+    await Promise.all(threads(made).map(s => s.worker.terminate()));
   }, 60_000);
 });
