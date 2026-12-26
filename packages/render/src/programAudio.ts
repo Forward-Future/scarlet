@@ -31,7 +31,7 @@ import {
 } from "./masterSound.js";
 import type { RenderOptions } from "./render.js";
 import { soundLasts } from "./joinMovies.js";
-import { encodeInParts, MIN_PARTS_SECONDS, type SoundPart } from "./soundParts.js";
+import { encodeInParts, encodeInTwo, MIN_PARTS_SECONDS, type SoundPart } from "./soundParts.js";
 import { shareAudio, type SharedAudio } from "./sharedAudio.js";
 import { DELIVERY_AUDIO_REVISION } from "./segmentKey.js";
 import { isStretched } from "./stretchedSound.js";
@@ -306,7 +306,9 @@ async function encodeSideBySide(source: SoundSource, samples: number, project: P
       }
       let joined: number;
       try {
-        joined = await encodeInParts({ part, samples, sampleRate, channels, bitrate, workers, dir, output, ffmpegPath, signal });
+        const sound = { part, samples, sampleRate, channels, bitrate, dir, output, ffmpegPath, signal };
+        // Half of a mix that is still played would be late to start on. Its parts can follow it.
+        joined = workers === 2 && !playing ? await encodeInTwo(sound) : await encodeInParts({ ...sound, workers });
         if (joined) await playing?.whole;
       } finally { await playing?.stop(); }
       if (joined) await checkProgramLength(output, sampleRate, samples, opts);
