@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { renameSync } from "node:fs";
 import { mkdir, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -99,7 +100,13 @@ export function inspectionRoutes(ctx: Ctx) {
   const WATCH_EDIT_AHEAD = 4;
   const editPieces = new DrawnPieces(join(ctx.paths.tmp, "watch-edit"), 3);
   // Pieces a previous run left behind belong to no one now.
-  void rm(join(ctx.paths.tmp, "watch-edit"), { recursive: true, force: true }).catch(() => {});
+  // They are moved aside before anything can be drawn: cleared where they are, they took the first new pieces with them
+  // on a slow computer. If that can't be finished, leftovers.ts clears them by this name.
+  const left = join(ctx.paths.tmp, `watch-edit-${randomUUID()}`);
+  try {
+    renameSync(join(ctx.paths.tmp, "watch-edit"), left);
+    void rm(left, { recursive: true, force: true }).catch(() => {});
+  } catch { /* There are none, or something holds one open. New pieces go beside them. */ }
   const r = new Hono<AppEnv>();
   const dialogue = sharedDialogueDetector(ctx);
   // One transcript attempt per source per pass, so a failing provider is not retried on every page.
