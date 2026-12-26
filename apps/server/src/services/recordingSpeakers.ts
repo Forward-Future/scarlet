@@ -18,6 +18,7 @@ import { computerCrowded } from "./computerLoad.js";
 import { editorFirst } from "./editorFirst.js";
 import { linkedTranscriptId } from "./transcriptReader.js";
 import { availableMemory, effectiveRenderLimits } from "./machine.js";
+import { fromSameRecording } from "./sameRecording.js";
 import { scratchModels, sharedSpeakersSystem } from "../transcribe/speakerCrew.js";
 import { speakerGpuRuntime } from "../transcribe/speakerWorker.js";
 import { humanDuration } from "../logText.js";
@@ -102,6 +103,14 @@ const speakerKey = (media: MediaAsset) => media.voiceRoles ? speakerAudio(media)
 const turnsKey = (file: string, info: { size: number; mtimeMs: number; ctimeMs: number }, audioKey: unknown) =>
   createHash("sha256").update(JSON.stringify([speakerTurnCacheVersion, file, info.size, info.mtimeMs, info.ctimeMs, audioKey ?? null])).digest("hex");
 const turnsFile = (ctx: Pick<Ctx, "paths">, projectId: string, key: string) => join(ctx.paths.waveforms(projectId), `speakers-${key}.json`);
+
+/** Undefined when the file isn't there or isn't whole. The turns can be found again from the recording. */
+async function readTurns(file: string): Promise<SpeakerTurn[] | undefined> {
+  try {
+    const turns: SpeakerTurn[] = JSON.parse(await readFile(file, "utf8"));
+    if (Array.isArray(turns) && turns.every(t => t && Number.isFinite(t.start) && Number.isFinite(t.end) && t.end > t.start && Number.isInteger(t.speaker) && t.speaker >= 0)) return turns;
+  } catch { /* Absent or incomplete. */ }
+}
 
 /** Where the speaker turns of a recording are saved, named for its file as it is now. Nothing once the file is gone. */
 export async function savedSpeakerTurns(ctx: Pick<Ctx, "paths">, projectId: string, media: MediaAsset) {
@@ -251,15 +260,29 @@ export class RecordingSpeakers {
     const saved = turnsFile(ctx, projectId, key);
     const analyse = async (signal: AbortSignal): Promise<SpeakerTurn[]> => {
       signal.throwIfAborted();
-      try {
-        const result: SpeakerTurn[] = JSON.parse(await readFile(saved, "utf8"));
-        if (Array.isArray(result) && result.every(t => t && Number.isFinite(t.start) && Number.isFinite(t.end) && t.end > t.start && Number.isInteger(t.speaker) && t.speaker >= 0)) return result;
-      } catch { /* An absent or incomplete cache can be rebuilt from the source. */ }
+      const kept = await readTurns(saved);
+      if (kept) return kept;
+      const keep = async (turns: SpeakerTurn[]) => {
+        const tmp = saved + "." + randomUUID() + ".tmp";
+        try {
+          await mkdir(dir, { recursive: true });
+          await writeFile(tmp, JSON.stringify(turns));
+          signal.throwIfAborted();
+          await renameWithRetry(tmp, saved, signal);
+        } finally { await removeTemporary(tmp); }
+        return turns;
+      };
+      // Who speaks when, by number: no names. Which microphone is whose is the editor's word, and stays in its project.
+      const elsewhere = media.voiceRoles ? undefined : await fromSameRecording(ctx, { ...media, projectId }, "speakers", async other => {
+        const file = await savedSpeakerTurns(ctx, other.projectId, other);
+        return file ? readTurns(file) : undefined;
+      });
+      signal.throwIfAborted();
+      if (elsewhere) return keep(elsewhere);
       await ctx.renders.waitForMediaRoom(projectId, signal);
       const reuse = decoded && decoded.size === info.size && decoded.mtimeMs === info.mtimeMs && decoded.ctimeMs === info.ctimeMs &&
         matchesSpeakerStream(media, decoded.audio);
       const wav = reuse ? decoded.wav : join(ctx.paths.tmp, randomUUID() + ".wav");
-      const tmp = saved + "." + randomUUID() + ".tmp";
       const report = (progress: SpeakerProgress | null) => {
         const previous = this.active.get(media.id)?.progress;
         if (progress && previous?.phase === progress.phase && previous.percent === progress.percent) return;
@@ -355,14 +378,10 @@ export class RecordingSpeakers {
         });
         const turns = numberSpeakers(JSON.parse(bytes.toString()));
         if (Date.now() - started >= 30_000) ctx.log(`[speakers] ${media.id}: analysed in ${humanDuration(Date.now() - started)}`);
-        await mkdir(dir, { recursive: true });
-        await writeFile(tmp, JSON.stringify(turns));
-        signal.throwIfAborted();
-        await renameWithRetry(tmp, saved, signal);
-        return turns;
+        return await keep(turns);
       } finally {
         report(null);
-        await Promise.all([!reuse && removeTemporary(wav), removeTemporary(tmp), ...scratchModels(wav).map(file => removeTemporary(file))]);
+        await Promise.all([!reuse && removeTemporary(wav), ...scratchModels(wav).map(file => removeTemporary(file))]);
       }
     };
     const pauseAbort = new AbortController();

@@ -666,6 +666,8 @@ const LOOKUP_INDEXES: Record<string, string> = {
   // A saved version's small fields, read without its timeline: the timeline is stored before them in the row, so a
   // read of the row walks every page of it. The library's lengths, a project's history and its links read this.
   timeline_versions_meta: "ON timeline_versions(project_id, version, parent, change_id, created_at, duration, timeline_name, author, description)",
+  // The same recording in another project, whose readings are used there (services/sameRecording.ts).
+  media_by_hash: "ON media(json_extract(json, '$.hash')) WHERE json_extract(json, '$.hash') IS NOT NULL",
   // The few edits that undo a version, so a project's history parses only those edits to find what they undid.
   changes_reverts: "ON changes(id) WHERE json_extract(json, '$.revertsVersion') IS NOT NULL",
   // The edits the editor kept something in, which the runs hear of on most of their calls.
