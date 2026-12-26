@@ -1,4 +1,4 @@
-from contextlib import ExitStack, redirect_stderr
+from contextlib import ExitStack, nullcontext, redirect_stderr
 from io import StringIO
 import json
 import os
@@ -11,7 +11,8 @@ import unittest
 from unittest.mock import Mock, patch
 from types import SimpleNamespace
 
-from crisper_cli import (Piece, Word, accelerate_engine, forget_recognizer, preferred_device, quiet_threshold_db,
+from crisper_cli import (Piece, Word, accelerate_engine, forget_recognizer, lean_greedy,
+                         lean_loop_allowed, preferred_device, quiet_threshold_db,
                          recognize_locally, recognizer_on, reconcile, restore_times, save_json, sounding_pieces,
                          whisper_json)
 import crisper_cli
@@ -24,6 +25,46 @@ except ImportError:
 
 def stamp(word, start, end):
     return SimpleNamespace(word=word, start=start, end=end)
+
+
+class Row:
+    """The few things a tensor does in `lean_greedy`, on nested lists."""
+
+    def __init__(self, data):
+        self.data = data
+
+    @property
+    def shape(self):
+        shape, data = [], self.data
+        while isinstance(data, list):
+            shape.append(len(data))
+            data = data[0]
+        return tuple(shape)
+
+    def __len__(self): return len(self.data)
+    def __int__(self): return int(self.data[0])
+    def __add__(self, n): return Row([v + n for v in self.data])
+    def __setitem__(self, i, value): self.data[i] = value
+    def tolist(self): return self.data
+    def clone(self): return Row(list(self.data))
+    def to(self, _where): return self
+    def argmax(self, _dim): return Row([row.index(max(row)) for row in self.data])
+    def masked_fill(self, mask, value): return Row([[value if m else v for v, m in zip(row, mask.data)] for row in self.data])
+
+    def __getitem__(self, at):
+        if isinstance(at, (int, slice)):
+            return Row(self.data[at])
+        if at[1] is None:
+            return Row([[v] for v in self.data])
+        return Row([row[at[1]] for row in self.data])
+
+
+class LeanTorch:
+    bool = float32 = long = None
+    no_grad = staticmethod(nullcontext)
+    tensor = staticmethod(lambda data, device=None, dtype=None: Row(data))
+    arange = staticmethod(lambda n, device=None: Row(list(range(n))))
+    zeros = staticmethod(lambda n, dtype=None: Row([False] * n))
 
 
 def steps(*runs):
@@ -434,6 +475,108 @@ runpy.run_path(sys.argv[0], run_name="__main__")
             with self.assertRaisesRegex(RuntimeError, "decoder failed"):
                 engine._cross_attention_rows("boom", [10, 11], [20, 21])
             self.assertEqual(cfg._attn_implementation, "sdpa")
+
+    def lean_engine(self, scores, vocab=8, limit=20):
+        """An engine whose decoder gives `scores[n]` at the nth step, with the calls it got."""
+        calls = []
+
+        def decoder(**kwargs):
+            calls.append(kwargs)
+            return SimpleNamespace(last_hidden_state=Row([kwargs["input_ids"].data[0]]), past_key_values=f"cache {len(calls)}")
+
+        def proj_out(hidden):
+            # Only the last position's scores matter. The others would choose token 7.
+            return Row([[[0] * (vocab - 1) + [99]] * (len(hidden.data[0]) - 1) + [scores[len(calls) - 1]]])
+
+        config = SimpleNamespace(vocab_size=vocab, max_target_positions=limit)
+        model = SimpleNamespace(config=config, model=SimpleNamespace(decoder=decoder), proj_out=proj_out, training=False,
+                                generation_config=SimpleNamespace(to_diff_dict=lambda: {"eos_token_id": 5, "suppress_tokens": [1]}))
+        return SimpleNamespace(model=model, eot_id=5, device=SimpleNamespace(type="mps")), calls
+
+    def test_lean_loop_takes_the_best_allowed_token_until_the_end_token(self):
+        engine, calls = self.lean_engine([[0, 9, 8, 7, 0, 0, 0, 0], [0, 9, 8, 7, 0, 0, 0, 0], [0, 9, 3, 3, 0, 8, 0, 0]])
+        # Token 1 is never allowed, and token 2 only not as the first.
+        self.assertEqual(lean_greedy(LeanTorch, engine, "heard", [6, 4], 10, {2}, [1]), [3, 2, 5])
+        self.assertEqual([(c["input_ids"].data, c["cache_position"].data, c["past_key_values"]) for c in calls],
+                         [([[6, 4]], [0, 1], None), ([[3]], [2], "cache 1"), ([[2]], [3], "cache 2")])
+        self.assertTrue(all(c["encoder_hidden_states"] == "heard" and c["use_cache"] is True for c in calls))
+
+    def test_lean_loop_stops_at_the_token_limit_and_takes_the_first_of_equal_scores(self):
+        engine, calls = self.lean_engine([[0, 0, 4, 4, 0, 0, 0, 0]] * 9)
+        self.assertEqual(lean_greedy(LeanTorch, engine, "heard", [6], 3, None, []), [2, 2, 2])
+        self.assertEqual(len(calls), 3)
+
+    def test_lean_loop_refuses_what_it_does_not_know(self):
+        engine, calls = self.lean_engine([[0] * 8] * 9)
+        with self.assertRaises(ValueError):
+            lean_greedy(LeanTorch, engine, "heard", [6] * 11, 10, None, [])
+        with self.assertRaises(IndexError):
+            lean_greedy(LeanTorch, engine, "heard", [6], 3, None, [8])
+        self.assertEqual(calls, [])
+        engine.model.proj_out = lambda _hidden: Row([[[0] * 9]])
+        with self.assertRaisesRegex(RuntimeError, "another shape"):
+            lean_greedy(LeanTorch, engine, "heard", [6], 3, None, [])
+
+    def test_lean_loop_runs_only_where_it_was_compared(self):
+        engine, _ = self.lean_engine([])
+        versions = dict(crisper_cli.LEAN_LOOP_VERSIONS)
+        with patch.object(crisper_cli.metadata, "version", lambda name: versions[name]), \
+             patch.object(crisper_cli.sys, "platform", "darwin"), patch.dict(os.environ):
+            os.environ.pop("SCARLET_CRISPER_LIBRARY_LOOP", None)
+            self.assertTrue(lean_loop_allowed(engine))
+            with patch.dict(os.environ, SCARLET_CRISPER_LIBRARY_LOOP="1"):
+                self.assertFalse(lean_loop_allowed(engine))
+            for platform in ("win32", "linux"):
+                with patch.object(crisper_cli.sys, "platform", platform):
+                    self.assertFalse(lean_loop_allowed(engine))
+            for device in ("cpu", "cuda"):
+                engine.device.type = device
+                self.assertFalse(lean_loop_allowed(engine))
+            engine.device.type = "mps"
+            for name, version in crisper_cli.LEAN_LOOP_VERSIONS.items():
+                versions[name] = version + ".1"
+                self.assertFalse(lean_loop_allowed(engine))
+                versions[name] = version
+            for settings in ({"eos_token_id": 5, "repetition_penalty": 1.1}, {"eos_token_id": 6}, {"eos_token_id": [5, 6]},
+                             {"eos_token_id": 5, "return_timestamps": True}, {"eos_token_id": 5, "begin_suppress_tokens": [5]}):
+                engine.model.generation_config.to_diff_dict = lambda settings=settings: settings
+                self.assertFalse(lean_loop_allowed(engine))
+        with patch.object(crisper_cli.metadata, "version", side_effect=crisper_cli.metadata.PackageNotFoundError):
+            self.assertFalse(lean_loop_allowed(engine))
+
+    def test_decodes_with_the_librarys_loop_for_good_once_the_lean_one_fails(self):
+        generated, lean = [], Mock(side_effect=[[20, 99], RuntimeError("MPS backend out of memory\nmore"), [7]])
+        cfg = SimpleNamespace(_attn_implementation="eager")
+        decoder = Mock(return_value=SimpleNamespace(cross_attentions=[SimpleNamespace(shape=(1, 1, 2, 2))]))
+
+        def generate(**kwargs):
+            generated.append(kwargs["max_new_tokens"])
+            return SimpleNamespace(sequences=Row([[10, 20, 99]]))
+
+        model = SimpleNamespace(config=cfg, proj_out=None, generate=generate, model=SimpleNamespace(
+            config=cfg, encoder=lambda features: SimpleNamespace(last_hidden_state=("encoded", features)), decoder=decoder))
+        engine = SimpleNamespace(model=model, device="mps", eot_id=99, _resolve_suppress=lambda s: s or [1],
+                                 _resolved_alignment_heads=lambda: [], **{name: None for name in (
+                                     "_run_generate", "_run_generate_with_attention", "_cross_attention_rows",
+                                     "eot_probability", "greedy_stops_and_decode")})
+        torch = Mock(no_grad=LeanTorch.no_grad, tensor=LeanTorch.tensor)
+        torch.zeros.return_value = Mock(**{"__itruediv__": lambda self, _n: self}, spec=["__itruediv__", "detach"])
+        torch.zeros.return_value.detach.return_value.cpu.return_value.numpy.return_value.astype.return_value = "times"
+        mods = {"numpy": Mock(), "torch": torch, "transformers": SimpleNamespace(LogitsProcessorList=list),
+                "transformers.modeling_outputs": SimpleNamespace(BaseModelOutput=lambda last_hidden_state: SimpleNamespace(
+                    last_hidden_state=last_hidden_state)),
+                "crisperwhisper.transformers_engine": SimpleNamespace(_EotGate=Mock(), _FirstStepBan=Mock())}
+        said = StringIO()
+        with patch.dict(sys.modules, mods), patch("crisper_cli.lean_loop_allowed", return_value=True), \
+             patch("crisper_cli.lean_greedy", lean), redirect_stderr(said):
+            self.assertTrue(accelerate_engine(engine))
+            self.assertEqual(engine._run_generate_with_attention("a", [10], 64, ban_first={3}), ([20, 99], "times"))
+            self.assertEqual(lean.call_args.args[2:], (("encoded", "a"), [10], 64, {3}, [1]))
+            self.assertEqual(generated, [])
+            for _ in range(2):
+                self.assertEqual(engine._run_generate_with_attention("a", [10], 64), ([20, 99], "times"))
+        self.assertEqual((lean.call_count, generated), (2, [64, 64]))
+        self.assertEqual(said.getvalue(), "crisperwhisper decoding with the library's loop: MPS backend out of memory\n")
 
     @unittest.skipUnless(numpy, "numpy measures the levels")
     @patch("crisper_cli.recognize_locally")
