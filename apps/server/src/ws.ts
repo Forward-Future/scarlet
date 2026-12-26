@@ -1,7 +1,7 @@
 import type { IncomingMessage, Server } from "node:http";
 import type { Duplex } from "node:stream";
 import { WebSocketServer, type WebSocket } from "ws";
-import { LIVE_DICTATION_PATH, WsClientMessage, type ResourcePressure, type WsEvent } from "@scarlet/shared";
+import { LIBRARY_PROJECT_ID, LIVE_DICTATION_PATH, WsClientMessage, type ResourcePressure, type WsEvent } from "@scarlet/shared";
 import { bearerToken, isEditorSession, resolveToken } from "./auth.js";
 import type { Ctx } from "./context.js";
 import { PEER_HEADER, peerMediaValue } from "./devices/origin.js";
@@ -63,8 +63,9 @@ export function attachWebSocket(server: Server, ctx: Ctx, otherUpgrade?: (req: I
       const sendResources = (projectId: string, resources: ResourcePressure) => {
         ws.send(JSON.stringify({ type: "project.resources", projectId, resources } satisfies WsEvent));
       };
+      const hasProject = () => [...client.projects].some(id => id !== LIBRARY_PROJECT_ID);
       const onResources = (resources: ResourcePressure) => {
-        if (ws.readyState === ws.OPEN) for (const id of client.projects) sendResources(id, resources);
+        if (ws.readyState === ws.OPEN) for (const id of client.projects) if (id !== LIBRARY_PROJECT_ID) sendResources(id, resources);
       };
       clients.add(client);
       ctx.log(`[ws] a client connected (${clients.size} open)`);
@@ -88,20 +89,26 @@ export function attachWebSocket(server: Server, ctx: Ctx, otherUpgrade?: (req: I
           }
           const m = parsed.data;
           if (m.type === "subscribe") {
-            const found = !!ctx.repos.projects.header(m.projectId);
+            const library = !client.peer && m.projectId === LIBRARY_PROJECT_ID;
+            const found = library || !!ctx.repos.projects.header(m.projectId);
             ctx.log(`[ws] a client ${found ? "follows" : "asked to follow an unknown project,"} ${m.projectId}`);
             if (found) {
-              keepGraphicsReady(ctx, m.projectId);
-              const resources = ctx.renders.resourceSnapshot();
-              if (!client.projects.size) ctx.bus.on("resources.changed", onResources);
-              client.projects.add(m.projectId);
-              ws.send(JSON.stringify({ type: "media.speakerProgress", projectId: m.projectId, active: ctx.speakers.progressFor(m.projectId) } satisfies WsEvent));
-              sendResources(m.projectId, resources);
+              if (library) {
+                client.projects.add(m.projectId);
+              } else {
+                keepGraphicsReady(ctx, m.projectId);
+                // Read before attaching `onResources` so the first project subscriber triggers disk sampling.
+                const resources = ctx.renders.resourceSnapshot();
+                if (!hasProject()) ctx.bus.on("resources.changed", onResources);
+                client.projects.add(m.projectId);
+                ws.send(JSON.stringify({ type: "media.speakerProgress", projectId: m.projectId, active: ctx.speakers.progressFor(m.projectId) } satisfies WsEvent));
+                sendResources(m.projectId, resources);
+              }
             }
             ws.send(JSON.stringify({ type: "project.subscribed", projectId: m.projectId, found } satisfies WsEvent));
           } else if (m.type === "unsubscribe") {
             client.projects.delete(m.projectId);
-            if (!client.projects.size) ctx.bus.off("resources.changed", onResources);
+            if (!hasProject()) ctx.bus.off("resources.changed", onResources);
           } else if (m.type === "ping") ws.send(JSON.stringify({ type: "pong" }));
         } catch (error) {
           ctx.log(`[ws] couldn’t handle a client’s message: ${error instanceof Error ? error.message : String(error)}`);

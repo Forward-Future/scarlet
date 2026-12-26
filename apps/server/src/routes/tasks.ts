@@ -3,7 +3,7 @@ import { checkAttachments } from "../services/graphics.js";
 import { findStyleGuideAsset } from "../services/styleGuides.js";
 import { z } from "zod/v3";
 import { Id } from "@scarlet/timeline";
-import { CompleteTaskRequest, CreateTaskRequest, ExpectedQuestion, matchesExpectedQuestion, QuestionChoices, questionChoicesOf, EDITING_TOOL_GROUPS, isHandOff, isLayoutCheck, isProjectEditTask, isStyleGuideEdit, PictureMarks, queueWaits, RecordTaskUsageRequest, RepeatAuditRequest, RewordTaskRequest, RunChoice, TaskAttachment, TaskEvent, TaskState, UsageGroupBy, type AgentHost, type Task } from "@scarlet/shared";
+import { CompleteTaskRequest, CreateTaskRequest, ExpectedQuestion, matchesExpectedQuestion, QuestionChoices, questionChoicesOf, EDITING_TOOL_GROUPS, isHandOff, isLayoutCheck, isProjectEditTask, isStyleGuideEdit, LIBRARY_PROJECT_ID, PictureMarks, queueWaits, RecordTaskUsageRequest, RepeatAuditRequest, RewordTaskRequest, RunChoice, TaskAttachment, TaskEvent, TaskState, UsageGroupBy, type AgentHost, type Task } from "@scarlet/shared";
 import type { AppEnv } from "../auth.js";
 import type { Ctx } from "../context.js";
 import { linkedDevices } from "../devices/links.js";
@@ -392,7 +392,7 @@ export function taskRoutes(ctx: Ctx) {
       };
       const { task: updated } = appendTaskEvent(ctx, prepared, { type: "answer", text: answerText, ...(Object.keys(data).length && { data }) });
       if (switched) ctx.log(`[task] ${task.id} changed selection on answer`);
-      logActivity(ctx, { projectId: task.projectId, actor: actorFor(c.var.user), type: "question.answered", summary: `${c.var.user.name} answered ${agentName(updated.agent)}: ${quote(answerText, 120)}`, data: { taskId: task.id, threadId: task.context.threadId, question: task.question } });
+      logActivity(ctx, { projectId: task.projectId === LIBRARY_PROJECT_ID ? null : task.projectId, actor: actorFor(c.var.user), type: "question.answered", summary: `${c.var.user.name} answered ${agentName(updated.agent)}: ${quote(answerText, 120)}`, data: { taskId: task.id, threadId: task.context.threadId, question: task.question } });
       return updated;
     }, "immediate")();
     return c.json({ task: updated });
@@ -501,12 +501,12 @@ export function taskRoutes(ctx: Ctx) {
 
   // What quitting would stop, in every project out of the trash: the desktop app asks before it closes on any of it.
   r.get("/under-way", (c) => {
-    const count = (sql: string) => (ctx.db.prepare(sql).get() as { n: number }).n;
+    const count = (sql: string, ...params: unknown[]) => (ctx.db.prepare(sql).get(...params) as { n: number }).n;
     const live = "project_id IN (SELECT id FROM projects WHERE deleted_at IS NULL)";
     const requests = `kind IN ${PROJECT_EDIT_KINDS} AND project_id IN (SELECT id FROM projects WHERE deleted_at IS NULL AND editing_paused = 0)`;
-    // Quitting stops a skill Scarlet writes or revises too, and it carries on at the next launch as a request does.
+    // Quitting stops a skill, style or Learn run too, and it carries on at the next launch as a request does.
     // A learning check isn't run again, and the request it reads is counted already.
-    const runs = `kind IN ('edit','note','revise','skill_edit','style_guide_edit','learn_from_video','skill_from_change') AND ${live}`;
+    const runs = `kind IN ('edit','note','revise','skill_edit','style_guide_edit','learn_from_video','skill_from_change') AND (${live} OR project_id = ?)`;
     // A request held for Continue, an answer or calls will wait for the editor after a quit too.
     const queued = ctx.repos.tasks.select(`state = 'queued' AND ${requests}`).filter(task => !task.heldAfterFailures);
     let waiting = 0;
@@ -519,7 +519,7 @@ export function taskRoutes(ctx: Ctx) {
     // An export that has rendered and is still being saved to its file is one too: its owner lets go once it is saved.
     // An active YouTube upload (rendering or uploading chunks) also resumes automatically across restart.
     return c.json({
-      edits: count(`SELECT count(*) AS n FROM tasks WHERE ${runs} AND state IN ('claimed','running')`),
+      edits: count(`SELECT count(*) AS n FROM tasks WHERE ${runs} AND state IN ('claimed','running')`, LIBRARY_PROJECT_ID),
       queued: waiting,
       exports: count(`SELECT count(*) AS n FROM renders WHERE ${live} AND state IN ('queued','running','done') AND json_extract(json, '$.export.owner') IS NOT NULL`)
         + count(`SELECT count(*) AS n FROM youtube_uploads WHERE ${live} AND state IN ('queued','rendering','uploading')`),

@@ -7,6 +7,7 @@ import {
   AddLearnVideoUrlRequest,
   CreateLearnSessionRequest,
   LearnPreviewRenderRequest,
+  LIBRARY_PROJECT_ID,
   RunLearnRequest,
   SaveLearnToLibraryRequest,
   TaskLearnDraft,
@@ -263,8 +264,6 @@ export function learnRoutes(ctx: Ctx) {
       if (!prompt && !videoIds.length) {
         throw badRequest("empty_learn_request", "Drop a reference video or type a message first.");
       }
-      const home = ctx.db.prepare("SELECT id FROM projects WHERE deleted_at IS NULL ORDER BY updated_at DESC LIMIT 1").get() as { id: string } | undefined;
-      if (!home) throw conflict("no_project", "Create a project first. Scarlet runs its requests from one.");
       const instruction = prompt || `Study the reference ${videoIds.length === 1 ? "video" : "videos"} and build a matching Style and Skill.`;
       const agent = body.agent ?? ctx.settings().defaultAgent;
       assertSelectedModelsAvailable(ctx, {
@@ -273,7 +272,7 @@ export function learnRoutes(ctx: Ctx) {
         kind: "learn_from_video",
       });
       const task = createTask(ctx, {
-        projectId: home.id,
+        projectId: LIBRARY_PROJECT_ID,
         kind: "learn_from_video",
         agent,
         model: body.model,

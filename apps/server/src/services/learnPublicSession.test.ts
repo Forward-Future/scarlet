@@ -2,7 +2,6 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { createProject, type Project } from "@scarlet/timeline";
 import {
   ATTEMPT_HEADER,
   LearnSession,
@@ -102,7 +101,6 @@ describe("publicLearnSession", () => {
 describe("Learn HTTP responses and WebSocket events omit lastSave", () => {
   let directory: string;
   let workspace: ScarletApp;
-  let project: Project;
   let published: LearnSession[];
   let ffmpegSpy: ReturnType<typeof vi.spyOn>;
 
@@ -123,9 +121,6 @@ describe("Learn HTTP responses and WebSocket events omit lastSave", () => {
     };
     ffmpegSpy = vi.spyOn(ffmpeg, "run").mockResolvedValue(Buffer.alloc(0));
     still.fn.mockReset();
-    project = workspace.ctx.repos.projects.insert(
-      createProject("Learn Public Test", { width: 1280, height: 720, fps: 30, aspect: "16:9" }),
-    );
     published = [];
     workspace.ctx.bus.on("ws", (event: WsEvent) => {
       if (event.type === "learn_session.updated") published.push(event.learnSession);
@@ -272,7 +267,7 @@ describe("Learn HTTP responses and WebSocket events omit lastSave", () => {
     const { task } = await runRes.json() as { task: Task };
     const startedAt = new Date().toISOString();
     saveTask(workspace.ctx, { ...task, state: "running", hostId: "host_1", startedAt });
-    const draftRes = await api("POST", `/projects/${project.id}/tasks/${task.id}/learn-draft`, {
+    const draftRes = await api("POST", `/projects/${task.projectId}/tasks/${task.id}/learn-draft`, {
       learnSessionId: created.id,
       hostId: "host_1",
       style: { instructions: "Use crisp lower thirds with dark backdrop and subtle border." },

@@ -1,6 +1,6 @@
 import { Hono, type Context } from "hono";
 import { z } from "zod/v3";
-import { AgentId, ApproveLearningRequest, ClarifyLearningRequest, EditSkillRequest, ReviseLearningRequest, SettleSkillConflictRequest, SkillTextEditRequest, SkillSlug, SuggestLearningRequest, TaskSkillDraft, UpdateSkillRequest, UpsertSkillRequest, keepEndings, savedLearningIds, skillEditTarget, skillTaskTarget, type Learning, type Skill } from "@scarlet/shared";
+import { AgentId, ApproveLearningRequest, ClarifyLearningRequest, EditSkillRequest, LIBRARY_PROJECT_ID, ReviseLearningRequest, SettleSkillConflictRequest, SkillTextEditRequest, SkillSlug, SuggestLearningRequest, TaskSkillDraft, UpdateSkillRequest, UpsertSkillRequest, keepEndings, savedLearningIds, skillEditTarget, skillTaskTarget, type Learning, type Skill } from "@scarlet/shared";
 import type { AppEnv } from "../auth.js";
 import type { Ctx } from "../context.js";
 import { editSkillText, requireVersion } from "../services/skillTextEdits.js";
@@ -79,8 +79,7 @@ export function skillRoutes(ctx: Ctx) {
     return c.json({});
   });
 
-  // The editor describes a change and an agent rewrites the skill. Agent runs belong to a project, so this one
-  // borrows the project worked on last. It reads and changes nothing there, and stays out of its conversation and queue.
+  // The editor describes a change and a model rewrites the skill. Runs under the library scope so it needs no local project.
   r.post("/skills/:skillId/edit", async (c) => {
     const body = await jsonBody(c, EditSkillRequest);
     const user = c.var.user;
@@ -88,10 +87,8 @@ export function skillRoutes(ctx: Ctx) {
       const skill = requireSkill(c.req.param("skillId"));
       const running = latestSkillEdit(ctx, skill.id);
       if (running && !FINISHED_TASK.has(running.state)) throw conflict("skill_edit_running", "Scarlet is already revising this skill");
-      const home = ctx.db.prepare("SELECT id FROM projects WHERE deleted_at IS NULL ORDER BY updated_at DESC LIMIT 1").get() as { id: string } | undefined;
-      if (!home) throw conflict("no_project", "Create a project first. Scarlet runs its requests from one.");
       const task = createTask(ctx, {
-        projectId: home.id,
+        projectId: LIBRARY_PROJECT_ID,
         kind: "skill_edit",
         agent: body.agent ?? ctx.settings().defaultAgent,
         model: body.model,

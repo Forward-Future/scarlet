@@ -4,7 +4,7 @@
  * event emitter that plays the role of the WebSocket: renders progress,
  * tasks stream log lines, a change becomes ready, uploads finish ingesting.
  */
-import { archivedMixName, relocateBranchHistory, buildThreads, threadTimeline, taskNeedsTranscripts, taskRecoveryAction, takeChanges, ScarletApiError, isAsideTask, isProjectEditTask, isSkillEdit, ReviseLearningRequest } from "@scarlet/shared";
+import { archivedMixName, relocateBranchHistory, buildThreads, threadTimeline, taskNeedsTranscripts, taskRecoveryAction, takeChanges, LIBRARY_PROJECT_ID, ScarletApiError, isAsideTask, isProjectEditTask, isSkillEdit, ReviseLearningRequest } from "@scarlet/shared";
 import { appliedReviewChange } from "@scarlet/timeline";
 import type { KeptCallRanges, ApproveLearningRequest, EditSkillRequest, Learning, RunChoice, UsageGroupBy, UsageResponse } from "@scarlet/shared";
 import type {
@@ -1187,9 +1187,7 @@ export class MockClient implements ScarletApi {
     this.requireAuth();
     const guide = this.store.db.styleGuides.find(g => g.id === styleGuideId);
     if (!guide) throw new ScarletApiError(404, "not_found", "style not found");
-    const home = this.store.db.projects[0];
-    if (!home) throw new ScarletApiError(409, "no_project", "Create a project first. Scarlet runs its requests from one.");
-    const task = this.store.makeTask(home.id, {
+    const task = this.store.makeTask(LIBRARY_PROJECT_ID, {
       kind: "style_guide_edit",
       agent: body.agent ?? this.store.db.settings.defaultAgent,
       model: body.model,
@@ -1692,10 +1690,8 @@ export class MockClient implements ScarletApi {
     this.requireAuth();
     const session = this.store.db.learnSessions.find(s => s.id === learnId);
     if (!session) throw notFound("Learn study");
-    const home = this.store.db.projects[0];
-    if (!home) throw new ScarletApiError(409, "no_project", "Create a project first.");
     const instruction = body.prompt.trim() || "Study the reference videos and build a matching Style and Skill.";
-    const task = this.store.makeTask(home.id, {
+    const task = this.store.makeTask(LIBRARY_PROJECT_ID, {
       kind: "learn_from_video",
       agent: body.agent ?? this.store.db.settings.defaultAgent,
       model: body.model,

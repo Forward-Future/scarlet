@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest";
-import type { Task } from "@scarlet/shared";
+import { LIBRARY_PROJECT_ID, type Task } from "@scarlet/shared";
 import { openDb } from "../db.js";
 import { UsageRepo } from "./usage.js";
 
@@ -10,7 +10,7 @@ afterEach(() => {
   else process.env.TZ = zone;
 });
 
-const task = (id: string) => ({ id, projectId: "prj_1", agent: "claude", model: "opus", context: {} }) as Task;
+const task = (id: string, projectId = "prj_1") => ({ id, projectId, agent: "claude", model: "opus", context: {} }) as Task;
 const tokens = (inputTokens: number) => ({ inputTokens, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, reasoningTokens: 0 });
 
 // The engine runs on the editor's own machine: "Today" in Settings → Usage is their day, not the day in UTC.
@@ -29,4 +29,11 @@ it("groups runs by the day on the editor's own clock, not the UTC day", () => {
   usage.record(task("tsk_next"), tokens(1), "2026-11-24T17:59:00.000Z");
   const days = usage.summary("day").groups;
   expect(days.map(g => [g.key, g.runs, g.totalTokens])).toEqual([["2026-11-24", 1, 1], ["2026-11-23", 2, 110]]);
+});
+
+it("labels library-scope usage as Library in reports only when present", () => {
+  const usage = new UsageRepo(openDb(":memory:"));
+  expect(usage.report(false).projects).toEqual([]);
+  usage.record(task("tsk_lib", LIBRARY_PROJECT_ID), tokens(42), "2026-12-25T20:00:00.000Z");
+  expect(usage.report(false).projects).toEqual([{ id: LIBRARY_PROJECT_ID, name: "Library", trashed: false }]);
 });
