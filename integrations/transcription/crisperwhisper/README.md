@@ -36,4 +36,15 @@ The adapter does not read long quiet. A stretch of 2 s or more under -60 dBFS (o
 
 The adapter runs Whisper's encoder and autoregressive decode with PyTorch SDPA (reusing each chunk's encoder output across decode, repair, early-EOT recovery, and timing) and captures cross-attention for word timing in one parallel teacher-forced decoder pass instead of materializing every layer's attention tensors on every generated token.
 
+On the Metal GPU the adapter writes the tokens with a short loop of its own (`lean_greedy`) around the model's own decoder. The library's `generate` does the same arithmetic with a lot around it: it detects the language again for every chunk, copies the cache to the CPU and back, and waits for the GPU several times a token. The words, the times and every score are the same to the bit. It runs only on macOS and only with the library versions and generation settings it was compared with (`LEAN_LOOP_VERSIONS`). Windows, Linux, the CPU and any other version keep the library's loop, and so does the rest of a worker's life after the lean loop meets anything unexpected, with a line saying so on stderr. Set `SCARLET_CRISPER_LIBRARY_LOOP=1` in Scarlet's environment to keep the library's loop everywhere.
+
+To repeat the comparison, before naming a new version or after changing the loop, run this from this directory with the installed checkpoint. It downloads nothing and prints counts, never words. `--part 1/10` runs a tenth of it, and a recording's path in place of `--made` compares on that recording.
+
+```sh
+MODELS="$HOME/Library/Application Support/com.forwardfuture.scarlet/data/models/crisperwhisper"
+"$MODELS/venv/bin/python" -B compare_loops.py -m "$MODELS/model/model.safetensors" --made --scores
+```
+
+Scarlet keeps the words it read under the adapter's contents, so changing the adapter reads recordings again. The adapter's `scarlet-reads-as` line keeps them for a change that alters no word or time. It stops counting as soon as anything else in the file changes: after such a change put the new hash at its end (the engine's `localRuntime.test.ts` prints it), and after one that can alter a word or a time delete the line.
+
 The adapter maps Scarlet’s example-style dialogue prompt to CrisperWhisper’s native verbatim mode. It writes spoken hesitations and false starts as words, omits acoustic event labels, and preserves the model’s attention timestamps. A spoken word present in the full text but absent from the timing stream receives an interpolated interval marked `timing_source: interpolated` in the adapter JSON. If a clip ends abruptly, a decoded suffix with zero audio remaining is omitted. Automatic language selection uses the checkpoint’s language detector on the opening audio. Scarlet can refine the resulting word times in its alignment stage.

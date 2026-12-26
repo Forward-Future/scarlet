@@ -6,6 +6,7 @@ import ctypes
 from dataclasses import dataclass
 from difflib import SequenceMatcher
 import gc
+from importlib import metadata
 from itertools import accumulate
 import json
 import logging
@@ -530,6 +531,75 @@ def local_asr_slot():
 _recognizer = {}
 
 
+# The libraries the lean loop below was compared with, score for score (`compare_loops.py`). With any other version,
+# device or generation setting the library's own loop runs, so a new version is compared before it is added here.
+# The next line keeps the pages saved by the adapter before the lean loop (`adapterReading` in localRuntime.ts).
+# scarlet-reads-as: 6a466b705ac8a307774d9b9e14c59f0d6e92ab640d452fdf8a1520fd29da045e 2c36e9bb0df03b26d91b22cd307b48c614edd95a522f9726df49fb0b32084303 12583c4b5cb7901eb85a2a37752f43687658f9140cbbe7b6163e1d480566b7a9
+LEAN_LOOP_VERSIONS = {"crisperwhisper": "2.1.0", "torch": "2.15.0", "transformers": "4.57.6"}
+# What the checkpoint's generation settings may name: none of these changes a greedy decode from a given prefix.
+LEAN_LOOP_SETTINGS = {
+    "alignment_heads", "bos_token_id", "decoder_start_token_id", "eos_token_id", "forced_decoder_ids",
+    "is_multilingual", "lang_to_id", "max_initial_timestamp_index", "max_length", "no_timestamps_token_id",
+    "pad_token_id", "prev_sot_token_id", "return_timestamps", "suppress_tokens", "task_to_id", "transformers_version",
+}
+
+
+def lean_loop_allowed(engine):
+    """Whether `lean_greedy` stands in for the library's loop: on Metal, with exactly what it was checked against.
+    SCARLET_CRISPER_LIBRARY_LOOP=1 keeps the library's loop."""
+    if os.environ.get("SCARLET_CRISPER_LIBRARY_LOOP", "") not in ("", "0"):
+        return False
+    try:
+        if sys.platform != "darwin" or engine.device.type != "mps" or engine.model.training:
+            return False
+        if any(metadata.version(name) != version for name, version in LEAN_LOOP_VERSIONS.items()):
+            return False
+        settings = engine.model.generation_config.to_diff_dict()
+        return (set(settings) <= LEAN_LOOP_SETTINGS and not settings.get("return_timestamps")
+                and settings.get("forced_decoder_ids") is None and settings.get("eos_token_id") == engine.eot_id
+                and isinstance(engine.eot_id, int))
+    except Exception:
+        return False
+
+
+def lean_greedy(torch, engine, hidden, prefix, max_new, ban_first, suppress):
+    """The tokens `model.generate` writes for a greedy decode, the end token included, without what it does around the
+    decoder: it detects the language again for every chunk, copies the whole cache to the CPU and back, and waits for
+    the GPU several times a token. The model's own decoder and cache do the arithmetic, on the same inputs in the same
+    shapes, so every score is the same to the bit."""
+    model = engine.model
+    vocab = model.config.vocab_size
+    if not prefix or len(prefix) + max_new > model.config.max_target_positions:
+        raise ValueError("the prompt and the tokens to write don't fit the decoder")
+    # Built on the CPU, where an id outside the vocabulary is an error.
+    later = torch.zeros(vocab, dtype=torch.bool)
+    for token in suppress:
+        later[token] = True
+    first = later.clone()
+    for token in ban_first or ():
+        first[token] = True
+    banned, later = first.to(engine.device), later.to(engine.device)
+    ids = torch.tensor([list(prefix)], device=engine.device, dtype=torch.long)
+    position = torch.arange(len(prefix), device=engine.device)
+    cache, tokens = None, []
+    with torch.no_grad():
+        while len(tokens) < max_new:
+            out = model.model.decoder(input_ids=ids, encoder_hidden_states=hidden, past_key_values=cache,
+                                      use_cache=True, cache_position=position)
+            # Every position is scored, as the library does, though only the last is read: scored alone, the prompt's
+            # last position came out 0.004 different.
+            logits = model.proj_out(out.last_hidden_state)
+            if tuple(logits.shape) != (1, len(position), vocab) or out.past_key_values is None:
+                raise RuntimeError("the decoder answered in another shape")
+            best = logits[:, -1].to(torch.float32).masked_fill(banned, float("-inf")).argmax(-1)
+            tokens.append(int(best))
+            if tokens[-1] == engine.eot_id:
+                break
+            cache, banned = out.past_key_values, later
+            ids, position = best[:, None], position[-1:] + 1
+    return tokens
+
+
 def accelerate_engine(engine):
     """Speed up CrisperWhisper's HuggingFace Transformers engine (~3x on MPS, ~1.8x on CPU, half the GPU memory).
 
@@ -564,6 +634,7 @@ def accelerate_engine(engine):
         return False
 
     enc_cache = {"features": None, "hidden": None}
+    lean = {"on": lean_loop_allowed(engine)}
 
     def set_attn(impl):
         config._attn_implementation = impl
@@ -655,14 +726,8 @@ def accelerate_engine(engine):
             lps = torch.log_softmax(logits, dim=-1).gather(1, ids_t[:, None])[:, 0].cpu().numpy().astype(np.float32)
         return attn, lps
 
-    def fast_run_generate_with_attention(features, prefix, max_new, *, ban_first=None, suppress_tokens=None,
-                                         return_logprobs=False):
-        if max_new <= 0:
-            empty = np.zeros((0, 0), dtype=np.float32)
-            return ([], empty, np.zeros((0,), dtype=np.float32)) if return_logprobs else ([], empty)
-        enc_out = encode_once(features)
+    def library_greedy(enc_out, prefix, max_new, ban_first, sup):
         dec = torch.tensor([list(prefix)], device=engine.device, dtype=torch.long)
-        sup = engine._resolve_suppress(suppress_tokens)
         kwargs = dict(
             encoder_outputs=enc_out,
             decoder_input_ids=dec,
@@ -681,7 +746,27 @@ def accelerate_engine(engine):
         with torch.no_grad():
             out = model.generate(**kwargs)
         seq = [int(t) for t in out.sequences[0].tolist()]
-        gen_ids = seq[len(prefix):] if seq[:len(prefix)] == list(prefix) else seq
+        return seq[len(prefix):] if seq[:len(prefix)] == list(prefix) else seq
+
+    def fast_run_generate_with_attention(features, prefix, max_new, *, ban_first=None, suppress_tokens=None,
+                                         return_logprobs=False):
+        if max_new <= 0:
+            empty = np.zeros((0, 0), dtype=np.float32)
+            return ([], empty, np.zeros((0,), dtype=np.float32)) if return_logprobs else ([], empty)
+        enc_out = encode_once(features)
+        sup = engine._resolve_suppress(suppress_tokens)
+        gen_ids = None
+        if lean["on"]:
+            set_attn("sdpa")
+            try:
+                gen_ids = lean_greedy(torch, engine, enc_out.last_hidden_state, prefix, int(max_new), ban_first, sup)
+            except Exception as error:
+                # Left before the library's loop starts, so the traceback lets go of the tensors.
+                lean["on"] = False
+                reason = str(error).partition("\n")[0][:300] or type(error).__name__
+                print(f"crisperwhisper decoding with the library's loop: {reason}", file=sys.stderr, flush=True)
+        if gen_ids is None:
+            gen_ids = library_greedy(enc_out, prefix, max_new, ban_first, sup)
         if return_logprobs:
             attn, lps = fast_cross_attention(features, prefix, gen_ids, return_logprobs=True)
             return gen_ids, attn, lps
@@ -749,6 +834,7 @@ def accelerate_engine(engine):
     if hasattr(engine, "token_logprobs_for_tokens"):
         engine.token_logprobs_for_tokens = fast_token_logprobs_for_tokens
     engine._clear_encoder_cache = clear_cache
+    engine._lean_loop = lean
     set_attn("sdpa")
     return True
 
