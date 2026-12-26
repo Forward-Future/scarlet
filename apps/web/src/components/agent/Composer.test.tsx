@@ -3396,7 +3396,8 @@ it("offers an optional Double-check switch for whole-video, timestamped, and rev
 
   await act(async () => toggle()!.click());
   expect(toggle()!.getAttribute("aria-checked")).toBe("true");
-  expect(note()?.textContent).toContain("takes more time and tokens, but usually catches issues");
+  expect(toggle()!.classList.contains("is-on")).toBe(true);
+  expect(note()).toBeNull();
 
   await type("Tighten the whole video");
   await submit();
