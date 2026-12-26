@@ -6,7 +6,7 @@ import { createProject, emptyTimeline, makeMediaClip, type Effect, type Project,
 import * as ffmpeg from "./exec.js";
 import { FfmpegError, resolveFfmpeg, resolveFfprobe, runCapture } from "./exec.js";
 import { renderProgramAudio } from "./programAudio.js";
-import { encodeInParts, type PartsOptions } from "./soundParts.js";
+import { encodeInParts, tooFewJoins, type PartsOptions } from "./soundParts.js";
 
 // Four encoders side by side when it has nothing else to do.
 const computer = vi.hoisted(() => ({ cores: 16, load: 0 }));
@@ -75,12 +75,36 @@ it("writes the same file however many encoders there are", async () => {
   expect(four!.equals(two!)).toBe(true);
 });
 
-it("encodes two parts with no packet in common as one, and leaves more of them to a single encoder", async () => {
-  const made = await temporary("apart"), quieter = (names: string[]) => (name: string) => names.includes(name) ? ",volume=0.9" : "";
-  expect(await encode(made, {}, quieter(["part-3"]))).toBe(3);
-  expect((await described(path.join(made, "joined.m4a"))).streams[0]).toMatchObject({ start_pts: 0, duration_ts: SAMPLES });
-  // It differs from the part on either side.
-  expect(await encode(await temporary("none"), {}, quieter(["part-1"]))).toBe(0);
+it("encodes parts with no packet in common as one, and leaves them to a single encoder when the first ones have none", async () => {
+  // A part that is quieter differs from the one on either side.
+  const quieter = (names: string[]) => (name: string) => names.includes(name) ? ",volume=0.9" : "";
+  const missing: [string[], number][] = [[["part-3"], 3], [["part-2"], 2], [["part-1"], 0]];
+  for (const workers of [2, 4]) for (const [names, joined] of missing) {
+    const made = await temporary(`apart-${workers}-${names[0]}`);
+    expect(await encode(made, { workers }, quieter(names)), names[0]).toBe(joined);
+    if (joined) expect((await described(path.join(made, "joined.m4a"))).streams[0]).toMatchObject({ start_pts: 0, duration_ts: SAMPLES });
+  }
+});
+
+it("soon gives up on a sound with nothing in common, and goes on past a hard stretch in a long one", () => {
+  /** Joins looked at before one encoder has to do it. `found` says how each of them went. */
+  const looked = (joins: number, workers: number, found: (n: number) => boolean) => {
+    for (let n = 0, missing = 0; n < joins; n++) {
+      if (!found(n)) missing++;
+      if (tooFewJoins(missing, n + 1, joins, workers)) return n + 1;
+    }
+    return undefined;
+  };
+  for (const workers of [2, 3, 8]) {
+    expect(looked(4, workers, () => false)).toBe(2);
+    expect(looked(91, workers, () => false)).toBeLessThanOrEqual(10);
+    // One in three missing, as in music, is worth it at any length.
+    for (const joins of [4, 9, 23, 91]) expect(looked(joins, workers, n => n % 3 !== 1)).toBeUndefined();
+  }
+  // Six in a row, a quarter of the way in. With two encoders, doing half of it again takes as long as one encoder does.
+  const hard = (n: number) => n < 6 ? n % 2 === 0 : n >= 12;
+  expect(looked(91, 3, hard)).toBeUndefined();
+  expect(looked(91, 2, hard)).toBeLessThan(12);
 });
 
 const edit = (volume = 1, audioEffects: Effect[] = [], seconds = SECONDS - 1, clips = 20): Timeline => {
