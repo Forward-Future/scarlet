@@ -72,14 +72,20 @@ async function findJoin(before: Part, next: Part): Promise<number | undefined> {
   return join;
 }
 
-/** More joins than this without a packet in common, and one encoder is as quick: a steady tone rarely has any. */
-const mostMissing = (joins: number) => Math.max(1, Math.floor(joins / 8));
+/**
+ * Whether one encoder will be as quick, with `missing` of the first `tested` of `joins` without a packet in common.
+ * Dense stereo sound may never have one, which the first few joins show. Music lacks one at a third or half of them, and
+ * is still sooner done in parts. So it goes by the share so far, and a long soundtrack is allowed a hard stretch. Not
+ * with two encoders: they make up for little that is encoded twice.
+ */
+export const tooFewJoins = (missing: number, tested: number, joins: number, workers: number) =>
+  missing >= 1 + tested / 2 + (workers > 2 ? Math.floor(joins / 20) : 0);
 class NoSafeJoin extends Error {}
 
 /**
  * Encode `samples` of sound into `output`, an M4A as FFmpeg writes one: the same packets at the same times, with the
- * same priming. Says how many encodes it was joined from, or 0 where they had too little in common. The result doesn't
- * depend on `workers`. Throws when an encoder fails or writes something unexpected.
+ * same priming. Says how many encodes it was joined from, or 0 where they had too little in common. What it writes doesn't
+ * depend on `workers`, only how soon it gives up. Throws when an encoder fails or writes something unexpected.
  */
 export async function encodeInParts({ part, samples, sampleRate, channels, bitrate, workers, dir, output, ffmpegPath, signal }: PartsOptions): Promise<number> {
   const total = Math.ceil(samples / FRAME) + 1, length = Math.round(PART_SECONDS * sampleRate / FRAME);
@@ -87,8 +93,7 @@ export async function encodeInParts({ part, samples, sampleRate, channels, bitra
   let parts: Part[] = Array.from({ length: count }, (_, i) => ({ from: i * length, to: i + 1 < count ? (i + 1) * length + OVERLAP : total }));
   // The last part can be shorter than an overlap.
   for (const p of parts) p.to = Math.min(p.to, total);
-  const allowed = mostMissing(count - 1);
-  let missing = 0, encodes = 0;
+  let missing = 0, tested = 0, encodes = 0;
 
   const encode = async (p: Part, signal: AbortSignal) => {
     const name = `part-${encodes++}`, file = path.join(dir, `${name}.m4a`);
@@ -105,13 +110,19 @@ export async function encodeInParts({ part, samples, sampleRate, channels, bitra
   for (;;) {
     const joins: (Promise<number | undefined> | undefined)[] = [], all = parts;
     const waiting = all.filter(p => !p.movie);
+    // Judged from the start on, whichever is found first, so that the same sound always goes the same way.
+    const results: boolean[] = [], order = all.flatMap((p, n) => n + 1 < all.length && !(p.movie && all[n + 1]!.movie) ? [n] : []);
     try {
       await renderBatch(waiting.length, workers, signal, async (i, signal) => {
         await encode(waiting[i]!, signal);
         const at = all.indexOf(waiting[i]!);
         for (const n of [at - 1, at]) {
           if (joins[n] || !all[n]?.movie || !all[n + 1]?.movie) continue;
-          if (await (joins[n] = findJoin(all[n]!, all[n + 1]!)) === undefined && ++missing > allowed) throw new NoSafeJoin();
+          results[n] = await (joins[n] = findJoin(all[n]!, all[n + 1]!)) !== undefined;
+          while (order.length && results[order[0]!] !== undefined) {
+            if (!results[order.shift()!]) missing++;
+            if (tooFewJoins(missing, ++tested, count - 1, workers)) throw new NoSafeJoin();
+          }
         }
       });
     } catch (error) {
