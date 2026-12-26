@@ -977,6 +977,27 @@ it.each([["graphic", "sticker.webm", 200], ["video", "sticker.webm", 200], ["vid
     expect(still.status).toBe(status);
   });
 
+it.each([["graphic", 200], ["video", 304]] as const)("redraws a still the window holds only where a range could leave lines in it (%s)", async (kind, status) => {
+  const { ctx } = workspace;
+  ctx.repos.projects.update(project.id, { settings: { width: 160, height: 90, fps: 25 } });
+  const file = join(ctx.paths.media(project.id), "camera.mp4");
+  mkdirSync(ctx.paths.media(project.id), { recursive: true });
+  makeSolidClip(file, "blue");
+  ctx.repos.projects.putMedia(project.id, { id: "shot", kind, name: "Shot", path: "camera.mp4", duration: 1, width: 160, height: 90, fps: 25, hasAudio: false, hasAlpha: false }, "ready");
+  const cut = timelineFromKeepRanges(project.id, "shot", [{ start: 0, end: 1 }]);
+  (cut.tracks[0]!.clips[0] as MediaClip).effects = [{ type: "grade", enabled: true, params: { exposure: 0.2, qualifier: { luma: [0.2, 0.8] } } }];
+  const { version } = storeVersion(ctx, project.id, cut, { parent: null });
+  // The tag an earlier build gave this still.
+  const { effects, volume, audioFadeIn, audioFadeOut, ...picture } = ctx.repos.versions.get(project.id, version)!.timeline.tracks[0]!.clips[0] as MediaClip;
+  const { settings, media } = ctx.repos.projects.get(project.id)!, s = statSync(file);
+  const held = frameKey([project.id, [cut.background, null, [{ kind: "video", clips: [{ ...picture, original: true, effects }] }]], 10, 160, frameKey([settings, media], false),
+    [[file, s.dev, s.ino, s.size, s.mtimeMs, s.ctimeMs]]], false);
+  const still = await workspace.app.request(`/api/projects/${project.id}/versions/${version}/frame?frame=10&format=160x90@25`, {
+    headers: { Authorization: `Bearer ${accessToken(ctx)}`, "If-None-Match": `"${held}"` },
+  });
+  expect(still.status).toBe(status);
+});
+
 it("redraws a frame the window holds only where a photo that ends in its first half was left out", async () => {
   const { ctx } = workspace;
   ctx.repos.projects.update(project.id, { settings: { width: 160, height: 90, fps: 25 } });

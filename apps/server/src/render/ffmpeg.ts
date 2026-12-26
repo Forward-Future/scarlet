@@ -11,6 +11,8 @@ export interface RunOptions {
   onStdoutBytes?: (total: number) => void;
   /** Open an IPC channel for a Node worker that reports progress alongside its stdout result. */
   onMessage?: (message: unknown) => void;
+  /** Called with the program once it is started. */
+  onStart?: (child: ChildProcess) => void;
   signal?: AbortSignal;
   /** Called with 0..1 as ffmpeg reports `out_time_us` (requires `-progress pipe:1`). */
   onProgress?: (p: number) => void;
@@ -50,6 +52,7 @@ function start(bin: string, args: string[], opts: RunOptions): Promise<Buffer> {
     const child = spawn(bin, args, { windowsHide: true, stdio: opts.onMessage ? ["ignore", "pipe", "pipe", "ipc"] : ["ignore", "pipe", "pipe"], ...(opts.env && { env: opts.env }) });
     editorFirst.adoptChild(child);
     if (opts.onMessage) child.on("message", opts.onMessage);
+    opts.onStart?.(child);
     const out: Buffer[] = [];
     let outBytes = 0;
     let err = "";

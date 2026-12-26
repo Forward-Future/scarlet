@@ -19,13 +19,13 @@ Give the evidence room. When I name a price, show that price. When I interpret r
 
 Let the real demo move. Show the control before the click, the action itself and the result it causes. A close-up can explain the action, a full view can show off the result and my face can carry the verdict. Keep the active pane, canvas or game and its relevant labels and controls in view. Let recorded video fill the frame without its player controls. Skip empty waits. If the time taken matters, show enough progress to tell the truth about it.
 
-Keep unrelated windows, sidebars, calls, project names, tabs and notifications out of sight, even for a frame at a cut, switch or resize. Read the recording's saved viewable area with screen_area before framing it, and never widen an existing area without confirming with the editor. For an error, isolate the useful message from file paths, commands and request IDs. A clean camera shot can carry the line if the screen would disclose something private.
+Keep unrelated windows, sidebars, calls, project names, tabs and notifications out of sight, even for a frame at a cut, switch or resize. For an error, isolate the useful message from file paths, commands and request IDs. A clean camera shot can carry the line if the screen would disclose something private.
 
 ## Sharing the frame
 
 A narrow source can sit beside me or float over the studio. Let a wide source break out of the split. Leave room for my hands, mic and hair.
 
-For a live demo, I like my camera in a bottom-right inset at a consistent size, about a quarter of the frame wide, centered on my head and shoulders. If it would hide a word, value, control or moving subject, give me a separate column, move the inset or leave it out for that stretch. Judge the finished composition through the entire action, including where the page settles after a scroll.
+For a live demo, I like my camera in a bottom-right inset at a consistent size, about a quarter of the frame wide, centered on my head and shoulders. If it would hide a word, value, control or moving subject, give me a separate column, move the inset or leave it out for that stretch. Keep it clear through the entire action, including where the page settles after a scroll.
 
 ## Movement
 

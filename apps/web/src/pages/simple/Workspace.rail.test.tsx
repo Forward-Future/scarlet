@@ -2061,6 +2061,36 @@ describe("the workspace and its column of edits", () => {
     }
   });
 
+  it("says what an edit with no note of its own did at the top of its conversation", async () => {
+    const { db, data } = setupReview();
+    const oldHosts = useHostsStore.getState();
+    const change = data.changes.find(c => c.id === "chg_approved_2")!;
+    const first = Task.parse({ id: "opening", projectId: PRJ, kind: "edit", agent: "claude",
+      instruction: "Polish the opening", createdBy: { type: "human", name: "Editor" }, state: "done",
+      changeIds: [change.id], summary: "Made two edits.", createdAt: "2026-11-24T10:00:00.000Z" });
+    vi.mocked(api.threadEdits).mockResolvedValue({ version: data.project.head!, edits: [
+      { changeId: change.id, spot: 0, label: "Slow push", range: { start: 0, end: 2 }, previous: [], kind: "zoom" },
+      { changeId: change.id, spot: 1, label: "Trimmed the pause", range: { start: 4, end: 4 }, previous: [], kind: "cut",
+        beforeCut: { version: "ver_0", removed: { start: 4, end: 7 } } },
+    ] });
+    try {
+      useHostsStore.setState({ hosts: db.hosts });
+      useProjectStore.setState({ current: { ...data, tasks: [first], changes: [{ ...change, ops: [] }], notes: [] } });
+      await act(async () => root.render(<MemoryRouter><SimpleWorkspace /></MemoryRouter>));
+      const done = [...container.querySelectorAll<HTMLButtonElement>("button.review-sec")].find(b => b.textContent?.includes("Done"))!;
+      await act(async () => done.click());
+      const said = async (row: number) => {
+        await act(async () => container.querySelectorAll<HTMLButtonElement>(".review-rail .edit-conversation button")[row]!.click());
+        return container.querySelector("#conversation-panel .simple-msg.from-scarlet")?.textContent;
+      };
+      expect(await said(0)).toContain("Zoom · 2.0 s");
+      await act(async () => container.querySelector<HTMLButtonElement>(".simple-header .conversation-back")!.click());
+      expect(await said(1)).toContain("Cut 0:04 – 0:07 · 3.0 s");
+    } finally {
+      useHostsStore.setState(oldHosts, true);
+    }
+  });
+
   it.each(["separate saves", "flags on earlier edits"])("keeps shared progress and questions out of each edit with %s", async source => {
     const { data } = setupReview();
     const changes = data.changes.filter(c => c.id === "chg_approved_1" || c.id === "chg_approved_2")

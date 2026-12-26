@@ -539,7 +539,15 @@ describe("the skills Scarlet comes with", () => {
     expect(unreadGuides(ctx, pass).filter(guide => guide.before.some(work => work.startsWith("dialogue")))).toEqual([]);
     // One that shares a tool with it and is for other work besides stays listed.
     const graphics = createTask(ctx, { ...base, kind: "edit", instruction: "/motion-graphics", context: { skillIds: [named("motion-graphics").id] } });
-    expect(unread(graphics)).toContain("b-roll");
+    expect(unreadGuides(ctx, graphics).find(g => g.name === "b-roll")?.before).toEqual(["web_video"]);
+    // A second pacing guide with one additional tool should only be offered for that tool.
+    const pace = named("my-pace");
+    updateSkill(ctx, editor, pace, { content: pace.content.replace("dialogue_apply_cuts", "dialogue_apply_cuts, timeline_join_audit") });
+    expect(unreadGuides(ctx, pass).find(g => g.name === "my-pace")?.before).toEqual(["timeline_join_audit"]);
+    // The short workflow already gives its own pace, but doesn't guide ordinary dialogue requests.
+    const short = createTask(ctx, { ...base, kind: "edit", instruction: "/short", context: { skillIds: [named("short").id] } });
+    expect(unreadGuides(ctx, short).flatMap(g => g.before)).not.toContain("dialogue_scan");
+    expect(unread(plain)).not.toContain("short");
     // House rules of the editor's own are in an open request's prompt already.
     expect(unread(plain)).not.toContain("my-titles");
     expect(unread(plain)).not.toContain("color-match");

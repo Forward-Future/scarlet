@@ -11,6 +11,7 @@ import { createReadStream, createWriteStream } from "node:fs";
 import { open } from "node:fs/promises";
 import path from "node:path";
 import { pipeline } from "node:stream/promises";
+import { setTimeout as delay } from "node:timers/promises";
 import { runFfmpeg } from "./exec.js";
 import { box, check, chunkTables, has, having, numbers, readMovie, runLengths, table, type Movie } from "./joinMovies.js";
 import { renderBatch } from "./segmentUtils.js";
@@ -82,30 +83,111 @@ export const tooFewJoins = (missing: number, tested: number, joins: number, work
   missing >= 1 + tested / 2 + (workers > 2 ? Math.floor(joins / 20) : 0);
 class NoSafeJoin extends Error {}
 
+/** Encode the packets of `p`, or stop when `signal` says so. `format` is how they are written to `file`. */
+async function encodePackets(p: Part, name: string, file: string, format: string[],
+  { part, samples, sampleRate, channels, bitrate, ffmpegPath }: Omit<PartsOptions, "workers">, signal: AbortSignal) {
+  const { input, filter } = await part(p.from * FRAME, Math.min(samples, (p.to - 1) * FRAME), name, signal);
+  await runFfmpeg(["-y", "-xerror", ...input, "-map", "0:a:0", "-map_chapters", "-1", "-af", filter, "-c:a", "aac", "-b:a", bitrate,
+    "-ar", String(sampleRate), "-ac", String(channels), ...format, file], { ffmpegPath, signal });
+}
+
+async function encodeMovie(p: Part, name: string, opts: Omit<PartsOptions, "workers">, signal: AbortSignal): Promise<Movie> {
+  const file = path.join(opts.dir, `${name}.m4a`);
+  await encodePackets(p, name, file, ["-movie_timescale", String(opts.sampleRate)], opts, signal);
+  const movie = await readMovie(file, true);
+  check(movie.sizes.length === p.to - p.from && movie.scale === opts.sampleRate && movie.skip === FRAME
+    && movie.ticks.every((n, i) => n === FRAME || i === movie.ticks.length - 1));
+  return movie;
+}
+
+/** The AAC packets in a file that FFmpeg may still be writing, as many as are there, each without the header that says how long it is. */
+async function* growingPackets(name: string, ended: () => boolean, signal: AbortSignal) {
+  const file = await open(name), chunk = Buffer.allocUnsafe(1024 * 1024);
+  try {
+    for (let rest = Buffer.alloc(0), last = false; !last;) {
+      // Asked before reading, since the end can be written in between.
+      last = ended();
+      const { bytesRead } = await file.read(chunk, 0, chunk.length);
+      let at = 0;
+      const packets: Buffer[] = [];
+      rest = Buffer.concat([rest, chunk.subarray(0, bytesRead)]);
+      while (rest.length >= at + 7) {
+        // One packet behind each header, and no checksum.
+        check(rest.readUInt16BE(at) >>> 4 === 0xfff && rest[at + 1]! & 1 && !(rest[at + 6]! & 3));
+        const size = (rest.readUInt32BE(at + 3) >>> 13) & 0x1fff;
+        check(size > 7);
+        if (rest.length < at + size) break;
+        packets.push(rest.subarray(at + 7, at += size));
+      }
+      yield packets;
+      rest = rest.subarray(at);
+      if (bytesRead) last = false;
+      else if (!last) await delay(25, undefined, { signal });
+      else check(!rest.length);
+    }
+  } finally { await file.close(); }
+}
+
+/**
+ * `encodeInParts` for two encoders, which make up for little that is encoded twice. One starts at the beginning and the
+ * other in the middle. The first goes on past the middle until it makes a packet that the second made too, once that one
+ * had as long to settle as a part has. If it never does, it has encoded the whole by itself, no later than it would have
+ * alone. Says how many encodes are in `output`.
+ */
+export async function encodeInTwo(opts: Omit<PartsOptions, "workers">): Promise<number> {
+  const { samples, sampleRate, dir, output, signal } = opts;
+  const total = Math.ceil(samples / FRAME) + 1, middle = Math.round(total / 2);
+  const growing = path.join(dir, "part-0.aac"), kept = path.join(dir, "part-0.raw");
+  const enough = new AbortController(), sizes: number[] = [];
+  let ended = false, later!: Movie, join: number | undefined;
+  await renderBatch(2, 2, signal, async (i, signal) => {
+    if (!i) {
+      try {
+        await encodePackets({ from: 0, to: total }, "part-0", growing, ["-f", "adts"], opts, AbortSignal.any([signal, enough.signal]));
+        ended = true;
+      } catch (error) {
+        if (!enough.signal.aborted || signal.aborted) throw error;
+      }
+      return;
+    }
+    later = await encodeMovie({ from: middle, to: total }, "part-1", opts, signal);
+    await pipeline(async function* () {
+      for await (const packets of growingPackets(growing, () => ended, signal)) {
+        for (const [i, packet] of packets.entries()) {
+          const n = sizes.push(packet.length) - 1 - middle;
+          if (n < OVERLAP || later.sizes[n] !== packet.length || !packet.equals(await read(later, n, n + 1))) continue;
+          join = middle + n + 1;
+          yield Buffer.concat(packets.slice(0, i + 1));
+          return;
+        }
+        yield Buffer.concat(packets);
+      }
+    }, createWriteStream(kept), { signal });
+    enough.abort();
+  });
+  const until = join ?? total;
+  check(sizes.length === until);
+  const ticks = new Uint32Array(until).fill(FRAME);
+  if (until === total) ticks[total - 1] = later.ticks.at(-1)!;
+  const parts = [{ movie: { ...later, file: kept, start: 0, sizes: Uint32Array.from(sizes), ticks }, from: 0, to: until }];
+  if (until < total) parts.push({ movie: later, from: until - middle, to: total - middle });
+  await writeParts(parts, samples, sampleRate, output, signal, later);
+  return parts.length;
+}
+
 /**
  * Encode `samples` of sound into `output`, an M4A as FFmpeg writes one: the same packets at the same times, with the
  * same priming. Says how many encodes it was joined from, or 0 where they had too little in common. What it writes doesn't
  * depend on `workers`, only how soon it gives up. Throws when an encoder fails or writes something unexpected.
  */
-export async function encodeInParts({ part, samples, sampleRate, channels, bitrate, workers, dir, output, ffmpegPath, signal }: PartsOptions): Promise<number> {
+export async function encodeInParts({ workers, ...opts }: PartsOptions): Promise<number> {
+  const { samples, sampleRate, output, signal } = opts;
   const total = Math.ceil(samples / FRAME) + 1, length = Math.round(PART_SECONDS * sampleRate / FRAME);
   const count = Math.max(1, Math.round(total / length));
   let parts: Part[] = Array.from({ length: count }, (_, i) => ({ from: i * length, to: i + 1 < count ? (i + 1) * length + OVERLAP : total }));
   // The last part can be shorter than an overlap.
   for (const p of parts) p.to = Math.min(p.to, total);
   let missing = 0, tested = 0, encodes = 0;
-
-  const encode = async (p: Part, signal: AbortSignal) => {
-    const name = `part-${encodes++}`, file = path.join(dir, `${name}.m4a`);
-    const from = p.from * FRAME, to = Math.min(samples, (p.to - 1) * FRAME);
-    const { input, filter } = await part(from, to, name, signal);
-    await runFfmpeg(["-y", "-xerror", ...input, "-map", "0:a:0", "-map_chapters", "-1", "-af", filter, "-c:a", "aac", "-b:a", bitrate,
-      "-ar", String(sampleRate), "-ac", String(channels), "-movie_timescale", String(sampleRate), file], { ffmpegPath, signal });
-    const movie = await readMovie(file, true);
-    check(movie.sizes.length === p.to - p.from && movie.scale === sampleRate && movie.skip === FRAME
-      && movie.ticks.every((n, i) => n === FRAME || i === movie.ticks.length - 1));
-    p.movie = movie;
-  };
 
   for (;;) {
     const joins: (Promise<number | undefined> | undefined)[] = [], all = parts;
@@ -114,7 +196,7 @@ export async function encodeInParts({ part, samples, sampleRate, channels, bitra
     const results: boolean[] = [], order = all.flatMap((p, n) => n + 1 < all.length && !(p.movie && all[n + 1]!.movie) ? [n] : []);
     try {
       await renderBatch(waiting.length, workers, signal, async (i, signal) => {
-        await encode(waiting[i]!, signal);
+        waiting[i]!.movie = await encodeMovie(waiting[i]!, `part-${encodes++}`, opts, signal);
         const at = all.indexOf(waiting[i]!);
         for (const n of [at - 1, at]) {
           if (joins[n] || !all[n]?.movie || !all[n + 1]?.movie) continue;
@@ -151,9 +233,9 @@ function sayRates(stsd: Buffer, highest: number, average: number) {
   return having(stsd, { [HIGHEST]: highest, [AVERAGE]: average });
 }
 
-/** Write packets `from` up to `to` of each movie as one, with the index first. */
-async function writeParts(parts: { movie: Movie; from: number; to: number }[], samples: number, sampleRate: number, output: string, signal?: AbortSignal) {
-  const first = parts[0]!.movie, sizes: number[] = [], ticks: number[] = [];
+/** Write packets `from` up to `to` of each movie as one, with the index first. It is described as FFmpeg described `first`. */
+async function writeParts(parts: { movie: Movie; from: number; to: number }[], samples: number, sampleRate: number, output: string, signal?: AbortSignal, first = parts[0]!.movie) {
+  const sizes: number[] = [], ticks: number[] = [];
   // Every part is the same encoder's, with the same settings. Only the measured rates may differ.
   const format = sayRates(first.stbl("stsd"), 0, 0);
   let highest = 0;

@@ -281,6 +281,32 @@ it("ends a review whose model signs out before it starts with why, and waits whi
   expect(notices()).toHaveLength(1);
 });
 
+it("retires pending and completed reviews when the editor answers without changing the version", async () => {
+  const { ctx } = app;
+  const { task } = setupEditWithWatch("none");
+  const before = reviewOf(task);
+  done(before, "Keep it.");
+  const pending = requestReview(ctx, task, head().version, "Check timing.");
+  const answer = (text: string) => {
+    const waiting = appendTaskEvent(ctx, ctx.repos.tasks.get(task.id)!, { type: "question", text: "Keep this chart?" }).task;
+    const queued = appendTaskEvent(ctx, waiting, { type: "answer", text }).task;
+    saveTask(ctx, { ...queued, state: "running" });
+  };
+  answer("Use the new chart instead.");
+  for (const review of [before, pending]) {
+    await expect(independentReview(ctx, task, { reviewId: review.id }, 0, new AbortController().signal))
+      .resolves.toMatchObject({ state: "failed", error: expect.stringContaining("editor answered") });
+  }
+  expect(ctx.repos.tasks.get(pending.id)?.state).toBe("cancelled");
+  const fresh = reviewOf(task);
+  expect(fresh.id).not.toBe(before.id);
+  expect(watchReviewCheckContext(ctx, fresh).answers?.at(-1)?.answer).toBe("Use the new chart instead.");
+  expect(reviewOf(task).id).toBe(fresh.id);
+  answer("Keep the original.");
+  expect(reviewOf(task).id).not.toBe(fresh.id);
+  expect(ctx.repos.tasks.get(fresh.id)?.state).toBe("cancelled");
+});
+
 it("only replaces a review that returned no answer when the lead asks again", async () => {
   const { task } = setupEditWithWatch("none");
   const check = reviewOf(task);

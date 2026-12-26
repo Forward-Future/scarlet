@@ -1,11 +1,12 @@
 import { createHash, randomUUID } from "node:crypto";
+import type { ChildProcess } from "node:child_process";
 import type { Stats } from "node:fs";
 import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { isSea } from "node:sea";
 import { fileURLToPath } from "node:url";
 import { heardAudio, heardAudioKey, removeTemporary, renameWithRetry, resolveMediaFileAsync, type HeardAudio } from "@scarlet/render";
-import { SpeakerProgress } from "@scarlet/shared";
+import { SpeakerProgress, type ServerSettings } from "@scarlet/shared";
 import { newId, type MediaAsset, type Transcript } from "@scarlet/timeline";
 import type { Ctx } from "../context.js";
 import { extractWav, run } from "../render/ffmpeg.js";
@@ -16,15 +17,17 @@ import { audioLane } from "./audioWork.js";
 import { computerCrowded } from "./computerLoad.js";
 import { editorFirst } from "./editorFirst.js";
 import { linkedTranscriptId } from "./transcriptReader.js";
+import { availableMemory, effectiveRenderLimits } from "./machine.js";
+import { scratchModels, sharedSpeakersSystem } from "../transcribe/speakerCrew.js";
 import { speakerGpuRuntime } from "../transcribe/speakerWorker.js";
 import { humanDuration } from "../logText.js";
-import { availableParallelism } from "node:os";
+import { availableParallelism, totalmem } from "node:os";
 
 /**
  * Whether speaker analysis runs beside the engine's audio lane instead of taking a turn in it. A dialogue pass's
  * first scan page waits for the whole recording's speakers, and in the lane they waited behind Whisper and then
  * ran alone: on 2026-11-07 two recordings' analyses held a pass's first page for five minutes after its transcript.
- * On the CPU the worker uses two to four threads, and a 58-minute recording took 82 s alone and 83 s beside Whisper,
+ * On the CPU one session of the worker uses two to four threads, and a 58-minute recording took 82 s alone and 83 s beside Whisper,
  * which took 20.2 s alone and 20.9 s beside it (M5 Max, 18 cores, Whisper on the GPU). So with cores to spare it
  * runs at once. A small machine keeps it in the lane, and so does the GPU runtime, which would share the GPU with
  * Whisper and hasn't been measured beside it.
@@ -40,6 +43,28 @@ export function speakersRunBeside(cores = availableParallelism(), gpuRuntime = !
  */
 export function speakersAtOnce(cores = availableParallelism(), beside = speakersRunBeside(cores)) {
   return beside && cores >= 16 ? 2 : 1;
+}
+
+/** What one more session of the two models takes, with room to spare. */
+const SESSION_BYTES = 0.6 * 1024 ** 3;
+
+/**
+ * How many sessions may work on speakers at once, over every recording (speakerCrew.ts). Each has the four threads an
+ * analysis always had from 16 cores up, so that is over half the cores, and 16 of them at most. Fewer cores keep the one
+ * session of two threads.
+ */
+const mostSessions = (cores: number) => cores < 16 ? 1 : Math.min(4, Math.floor(cores / 7));
+
+/**
+ * How many sessions an analysis that starts now is shared among, with `running` others under way. One where more would
+ * leave the computer low on memory, or it can't say how much is free: a session's memory comes back only when its
+ * analysis ends. One too where the library isn't the one the shared work was compared with.
+ */
+export function speakerSessions(settings: Pick<ServerSettings, "render">, running = 0, { cores = availableParallelism(), available = availableMemory(), memory = totalmem(), system = `${process.platform}-${process.arch}` } = {}) {
+  if (available === undefined || system !== sharedSpeakersSystem) return 1;
+  let sessions = Math.min(mostSessions(cores), running ? 2 : Infinity);
+  while (sessions > 1 && effectiveRenderLimits(settings, { available: available - (sessions - 1) * SESSION_BYTES, memory }).lowMemory) sessions--;
+  return sessions;
 }
 
 const segmentation = {
@@ -90,6 +115,9 @@ export function matchesSpeakerStream(media: MediaAsset, decoded?: HeardAudio) {
   return heardAudioKey(decoded) === heardAudioKey(speakerAudio(media));
 }
 
+/** How often a shared analysis is told how much of the computer it may use. */
+const SHARE_CHECK_MS = 500;
+
 const SHORT_SEGMENT_ERROR = /this segment is too short/i;
 const SHORT_SEGMENT_RETRY_MIN_DURATIONS = [0.5, 1] as const;
 
@@ -120,12 +148,50 @@ export class RecordingSpeakers {
   private gpuFailed = false;
   /** Analysis runs beside the audio lane rather than in it. Decided by the machine; tests set it. */
   beside = speakersRunBeside();
+  /** How many sessions may work on speakers at once, and what decides how many an analysis starts with. Tests set them. */
+  most = mostSessions(availableParallelism());
+  sessionsFor = speakerSessions;
+  /** Sharing an analysis among sessions failed where the library's own session then finished, so that is used until the engine restarts. */
+  private sharingFailed = false;
+  /** Analyses shared among sessions now, and how many of those may be at work. */
+  private readonly shared = new Map<ChildProcess, { mediaId: string; sessions: number; atWork: number }>();
+  private sharing: ReturnType<typeof setInterval> | undefined;
+  /** Speaker workers running now, shared or not. */
+  private running = 0;
   /** How many of a dialogue pass's requests are waiting for each recording's analysis, by media id. */
   private readonly passWaits = new Map<string, number>();
 
   constructor(root: string) {
     this.segmentation = new LocalWhisperModel(join(root, "models"), segmentation);
     this.embedding = new LocalWhisperModel(join(root, "models"), embedding);
+  }
+
+  /**
+   * Tell the shared analyses how many of their sessions may be at work: their part of `mostSessions`, or one, as an
+   * analysis always had, while the editor plays, or while the computer is full and nobody waits for the recording.
+   */
+  private readonly share = () => {
+    for (const [child, shared] of this.shared) {
+      const back = editorFirst.editorActive() || (computerCrowded() && !this.passWaits.has(shared.mediaId));
+      const atWork = back ? 1 : Math.max(1, Math.min(shared.sessions, Math.floor(this.most / this.running)));
+      if (atWork === shared.atWork) continue;
+      shared.atWork = atWork;
+      if (child.connected) child.send({ sessions: atWork }, () => {});
+    }
+  };
+
+  private startSharing(mediaId: string, sessions: number, child: ChildProcess) {
+    this.shared.set(child, { mediaId, sessions, atWork: sessions });
+    child.once("close", () => this.stopSharing(child));
+    if (!this.sharing) this.sharing = setInterval(this.share, SHARE_CHECK_MS).unref();
+    this.share();
+  }
+
+  private stopSharing(child: ChildProcess) {
+    this.shared.delete(child);
+    if (this.shared.size) return;
+    clearInterval(this.sharing);
+    this.sharing = undefined;
   }
 
   progressFor(projectId: string): Record<string, SpeakerProgress> {
@@ -213,20 +279,25 @@ export class RecordingSpeakers {
         report({ phase: "models" });
         const models = await Promise.all([this.segmentation.get(signal), this.embedding.get(signal)]);
         const args = isSea() ? [] : [fileURLToPath(new URL("../../dist/cli.js", import.meta.url))];
-        const diarize = (cpuOnly: boolean, minDurationOn?: number) => run(process.execPath, [
-          ...args,
-          "diarize-audio",
-          wav,
-          ...models,
-          ...(minDurationOn !== undefined ? [`--min-duration-on=${minDurationOn}`] : []),
-          ...(cpuOnly ? ["cpu"] : []),
-        ], {
-          signal,
-          onMessage: message => {
-            const progress = SpeakerProgress.safeParse(message);
-            if (progress.success) report(progress.data);
-          },
-        });
+        const diarize = (cpuOnly: boolean, minDurationOn?: number, sessions = 1) => {
+          this.running++;
+          return run(process.execPath, [
+            ...args,
+            "diarize-audio",
+            wav,
+            ...models,
+            ...(minDurationOn !== undefined ? [`--min-duration-on=${minDurationOn}`] : []),
+            ...(cpuOnly ? ["cpu"] : []),
+            ...(sessions > 1 ? [`--sessions=${sessions}`] : []),
+          ], {
+            signal,
+            ...(sessions > 1 && { onStart: (child: ChildProcess) => this.startSharing(media.id, sessions, child) }),
+            onMessage: message => {
+              const progress = SpeakerProgress.safeParse(message);
+              if (progress.success) report(progress.data);
+            },
+          }).finally(() => { this.running--; });
+        };
         const runWithShortSegmentRetry = async (cpuOnly: boolean): Promise<Buffer> => {
           try {
             return await diarize(cpuOnly);
@@ -255,6 +326,18 @@ export class RecordingSpeakers {
           ? job() : audioLane(ctx).run({ mediaId: media.id, kind: "speakers" }, signal, job);
         const bytes = await turn(async () => {
           await ctx.renders.waitForMediaRoom(projectId, signal);
+          const sessions = this.beside && !this.sharingFailed && !speakerGpuRuntime() ? this.sessionsFor(ctx.settings(), this.running) : 1;
+          if (sessions > 1) {
+            try { return await diarize(false, undefined, sessions); }
+            catch (error) {
+              signal.throwIfAborted();
+              ctx.log(`[speakers] ${media.id}: an analysis shared among ${sessions} sessions failed and runs again in one: ${(error as Error).message}`);
+              // The library's own session decides, retries and errors included.
+              const alone = await runWithShortSegmentRetry(false);
+              this.sharingFailed = true;
+              return alone;
+            }
+          }
           if (this.gpuFailed || !speakerGpuRuntime()) return runWithShortSegmentRetry(this.gpuFailed);
           try { return await runWithShortSegmentRetry(false); }
           catch (error) {
@@ -279,7 +362,7 @@ export class RecordingSpeakers {
         return turns;
       } finally {
         report(null);
-        await Promise.all([!reuse && removeTemporary(wav), removeTemporary(tmp)]);
+        await Promise.all([!reuse && removeTemporary(wav), removeTemporary(tmp), ...scratchModels(wav).map(file => removeTemporary(file))]);
       }
     };
     const pauseAbort = new AbortController();
