@@ -1,6 +1,7 @@
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { once } from "node:events";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import os, { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it as vitestIt, vi, onTestFinished } from "vitest";
@@ -2963,6 +2964,11 @@ it.each((["playback", "full", "export"] as const).flatMap(kind =>
       camera.keyframes = [{ time: 0, ease: "linear", transform: { scale: 0.7 } }, { time: 1, ease: "linear", transform: { scale: 1 } }];
     }
     if (camera.kind === "media" && revision === "before-selection-steps") {
+      // A computer with little memory keeps the formula, and the names.
+      vi.spyOn(os, "totalmem").mockReturnValue(16 * 1024 ** 3);
+      syncBuiltinESMExports();
+      // After the spies are taken away.
+      onTestFinished(syncBuiltinESMExports);
       camera.effects = [{ type: "grade", enabled: true, params: { exposure: 0.2, qualifier: { hue: 30, width: 30 } } }];
     }
     // A cut left this take shorter than its fade-out.
