@@ -47,7 +47,6 @@ import { NO_INDEX, OWN_CLOCK, PICTURE_EDGE, ROUNDED, beatOf, breaksRate, counted
 import { packedGraphicPath, restoreGraphicFile } from "./graphicRestore.js";
 import { checkedGraphicFile } from "./graphicKey.js";
 import { audioEffectDelay, effectFilters, effectKind, hasAlphaVaryingEffect, hasSdrGrade, logConversionFilters, onlyColors, playedEffects, staticOnStill } from "./effects.js";
-import { pixelsOf } from "./gradeSelection.js";
 import { convertTransfer, transferTag } from "./hdrConversion.js";
 import { canZscale, stillLookFilters, toneMapChain, type HdrTransfer, type SdrLook } from "./hdr.js";
 import { clipSoundContext, heardFades, isStretchedPart, masterSoundEffects, samplePlacement, sectionMixSpan, sourceSampleOverride, withSoundContext, type SectionClock } from "./masterSound.js";
@@ -254,8 +253,6 @@ interface MediaPicture {
   /** How often its last picture is repeated to reach the end of the clip (`heldPictures`). */
   repeats: number;
   sourceYuv?: boolean | string;
-  singlePixels?: number;
-  sourcePixels: number;
   /** Into the finished video's colours (`recordingColors`), before anything else is done to the picture. */
   colors: string[];
   toneMap: string[];
@@ -596,7 +593,7 @@ async function writeFilterGraph(
     return Math.max(clip.sourceIn, end - (rate ? 1 / rate : 0));
   };
 
-  const videoForMedia = async (clip: MediaClip, idx: number, p: Placement, { copyOpaque, still, tiles, cudaScale, resizes, unpaired, sharedStart, opening, clock, held, heldStatic, short, filled, trimByEnd, lag = 0, repeats, sourceYuv, colors, toneMap, stillLook, shrinks, sourceHdr, singlePixels, sourcePixels, tf, smooth, source, opaque, effects: clipEffects, sourceWindow, rampSlices }: MediaPicture) => {
+  const videoForMedia = async (clip: MediaClip, idx: number, p: Placement, { copyOpaque, still, tiles, cudaScale, resizes, unpaired, sharedStart, opening, clock, held, heldStatic, short, filled, trimByEnd, lag = 0, repeats, sourceYuv, colors, toneMap, stillLook, shrinks, sourceHdr, tf, smooth, source, opaque, effects: clipEffects, sourceWindow, rampSlices }: MediaPicture) => {
     const speed = clip.speed ?? 1;
     const tenBit = !!hdrOutput && !!sourceHdr;
     const freeze = Boolean(clip.freezeFrame) || Boolean(heldStatic);
@@ -610,7 +607,7 @@ async function writeFilterGraph(
     const div = speed !== 1 && !still ? `/${fnum(speed)}` : "";
     const localStart = videoClockStart(clip, p.local0, clipEffects);
     const pictureFilters = effectFilters(clipEffects, "video", {
-      ...effectCtx, sourceYuv, singlePixels, sourcePixels, still, tenBit: tenBit && !source?.hasAlpha, constantAlpha: opaque && !still && !freeze && staticOnStill(clipEffects),
+      ...effectCtx, sourceYuv, still, tenBit: tenBit && !source?.hasAlpha, constantAlpha: opaque && !still && !freeze && staticOnStill(clipEffects),
       gradeClock: {
         localStart, sourceStart: reversed ? reverseFrameStart(clip, sourceWindow?.end ?? clip.sourceOut) : (sourceWindow?.start ?? clip.sourceIn),
         speed: freeze || still || opts.singleFrame ? 0 : reversed ? -speed : speed, ramp: rampSlices,
@@ -1468,9 +1465,6 @@ async function writeFilterGraph(
           ],
           stillLook: opts.singleFrame && !hdrOutput && color?.hdr === "hlg" && color?.sdrLook === "iphone" ? stillLookFilters("iphone") : [],
           shrinks: Boolean(shrinks),
-          // A preview copy is read at about the size it's shown.
-          singlePixels: !opts.singleFrame ? undefined : proxy || shrinks ? W * H : pixelsOf(asset) || undefined,
-          sourcePixels: pixelsOf(asset),
           tf,
           smooth,
           source: { width: photo?.width ?? asset.width, height: photo?.height ?? asset.height, hasAlpha: asset.hasAlpha, sar: (smooth || motionsOf(clip.id).length) && !still ? sampleAspectRatio(await verifiedProbe(asset)) : 1 },

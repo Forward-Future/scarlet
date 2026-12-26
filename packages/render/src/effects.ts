@@ -7,11 +7,10 @@ import { roundedCornersFilter } from "./alpha.js";
 import { escapeFilterPath } from "./filterPath.js";
 export { escapeFilterPath } from "./filterPath.js";
 import { fileInDirectory, missingInDirectory } from "./assetPath.js";
-import { Grade, type Effect } from "@scarlet/timeline";
+import type { Effect } from "@scarlet/timeline";
 import { fnum } from "./exec.js";
 import { colorBalanceFilter } from "./colorBalance.js";
 import { gradeFilter, type GradeClock } from "./grade.js";
-import { takesSteps } from "./gradeSelection.js";
 import { voiceModelFile } from "./voiceModel.js";
 import { logConversionFromParams, logLutFile, type LogConversion } from "./logConversion.js";
 import { drawableLut } from "./lutFile.js";
@@ -27,10 +26,6 @@ export interface EffectContext {
   gradeClock?: GradeClock;
   /** Preserve the camera's original YUV samples outside a local grade, including superwhites. The layout they are stored in, if known. */
   sourceYuv?: boolean | string;
-  /** About how many pixels the picture has here, where only one is drawn and never a video. */
-  singlePixels?: number;
-  /** How many pixels the recording has (`takesSteps`). */
-  sourcePixels?: number;
   /** Optional extra trusted directories (such as library-wide style guides) where `.cube`/`.3dl` LUTs may live. */
   lutRoots?: readonly string[];
   /** Optional allocator for unique FFmpeg pad prefixes when an effect builds an internal split/overlay branch. */
@@ -114,15 +109,6 @@ export function hasColorBalance(effects: readonly Effect[] | undefined): boolean
   return (effects ?? []).some(({ enabled, type, params }) => enabled !== false && (
     type === "colorBalance" ? params?.preserveLightness !== false && params?.pl !== false :
       (type === "whiteBalance" || type === "color") && [params?.warmth, params?.temperature, params?.tint].some(v => num(v, 0) !== 0)));
-}
-
-/** Whether any enabled grade is limited to a range whose weight comes from whole-plane steps (`qualifierPlane`). */
-export function hasSteppedSelection(effects: readonly Effect[] | undefined, sourcePixels?: number): boolean {
-  return (effects ?? []).some(({ enabled, type, params }) => {
-    if (enabled === false || type !== "grade" || !params?.qualifier) return false;
-    const grade = Grade.safeParse(params);
-    return grade.success && !!grade.data.qualifier && takesSteps(grade.data.qualifier, sourcePixels);
-  });
 }
 
 /** Picture effects measured in the pixels of the picture they are given: a blur's reach, a block's size, a grain's dot. */

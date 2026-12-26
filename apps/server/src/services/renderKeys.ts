@@ -462,7 +462,7 @@ function playbackSegmentKey(entry: RenderVersion, scope: RenderVersion | RenderW
 }
 
 export type PreviousRenderRevision = PreviousMix | "before-frame-placement" | "before-overlay-end" | "before-native-pictures"
-  | "other-renderer" | "before-selection-steps" | "before-selection-steps-other-renderer" | "before-ramp-audio" | "before-ramp-audio-other-renderer"
+  | "other-renderer" | "before-ramp-audio" | "before-ramp-audio-other-renderer"
   | "before-trim-tail" | "before-trim-tail-other-renderer"
   | "before-graphic-hold" | "before-graphic-hold-other-renderer"
   | "before-video-colors" | "before-video-colors-other-renderer"
@@ -500,10 +500,6 @@ export function computeRenderContentKey(
   const hdr = input.hdrPreview ? "-hdr" : output.accelerateHdrExports ? "-hdr-vt" : "";
   // `nativePictureKey` leaves HDR to the encoder it is given, which isn't chosen yet here.
   const encoder = hwaccel + hdr + (hdr && engine ? "-" + engine : "");
-  // Everything older came before the steps of a range too. They are the newest change, so the rules below needn't know them.
-  const beforeSelection = (previousRevision !== undefined && previousRevision !== "other-renderer") || legacyTransitions;
-  if (previousRevision === "before-selection-steps") previousRevision = undefined;
-  else if (previousRevision === "before-selection-steps-other-renderer") previousRevision = "other-renderer";
   // Either picture renderer may have been available when a job was queued.
   const otherRenderer = previousRevision === "other-renderer" || previousRevision === "before-ramp-audio-other-renderer" ||
     previousRevision === "before-trim-tail-other-renderer" || previousRevision === "before-graphic-hold-other-renderer" ||
@@ -557,7 +553,6 @@ export function computeRenderContentKey(
     previousColors: beforeColors || input.audioOnly,
     ...(input.hdrPreview || best ? { hdrPicture: HDR_PICTURE_REVISION } : {}),
     ...(captions && { captionRenderer: captions.renderer }),
-    previousSelection: beforeSelection || input.audioOnly,
     packs,
   };
   const assets = project.media.filter(asset => sourceIds.has(asset.id)).sort((a, b) => a.id.localeCompare(b.id));

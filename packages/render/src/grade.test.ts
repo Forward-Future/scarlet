@@ -1,19 +1,12 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createProject, emptyTimeline, gradeMaskWeight, gradePixel, gradeQualifierWeight, makeMediaClip, type Grade } from "@scarlet/timeline";
-import { effectFilters, hasSdrGrade, hasSteppedSelection } from "./effects.js";
+import { effectFilters, hasSdrGrade } from "./effects.js";
 import { resolveFfmpeg, runCapture } from "./exec.js";
 import { qualifierPlane } from "./gradeSelection.js";
 import { buildFilterGraph } from "./graph.js";
-import { renderRange } from "./render.js";
-import { segmentKey } from "./segmentKey.js";
-import { renderFullCached } from "./segments.js";
-
-// A computer with room for the steps of a range (`takesSteps`), whatever this one has.
-const computer = vi.hoisted(() => ({ gb: 16 }));
-vi.mock("node:os", async load => ({ ...await load<typeof import("node:os")>(), totalmem: () => computer.gb * 1024 ** 3 }));
 
 const ff = async (...args: string[]) => (await runCapture(resolveFfmpeg(), ["-v", "error", "-y", ...args])).stdout;
 let dir: string;
@@ -111,170 +104,32 @@ describe("editable grades in the renderer", () => {
     }
   });
 
-  it.each<{ qualifier: NonNullable<Grade["qualifier"]>; steps: boolean }>([
-    { qualifier: { hue: 30, width: 30 }, steps: true }, { qualifier: { hue: 355, width: 20 }, steps: true }, { qualifier: { hue: 0, width: 8 }, steps: true },
-    { qualifier: { hue: 200, width: 5 }, steps: true }, { qualifier: { hue: 90, width: 120 }, steps: true }, { qualifier: { hue: 60, width: 25 }, steps: true }, { qualifier: { hue: 140, width: 180, softness: 1 }, steps: true }, { qualifier: { hue: 60, width: 60, invert: true }, steps: true },
-    { qualifier: { luma: [.3, .6] }, steps: true }, { qualifier: { luma: [0, .4] }, steps: true }, { qualifier: { saturation: [.2, .8] }, steps: true }, { qualifier: { saturation: [.5, 1], invert: true }, steps: true },
-    { qualifier: { hue: 30, width: 40, saturation: [.1, 1], luma: [.2, .9] }, steps: true }, { qualifier: { hue: 300, width: 40, saturation: [0, 1] }, steps: true },
-    { qualifier: { saturation: [.1, .7], luma: [.2, .9], invert: true }, steps: true },
-    // One bit either way could select a pixel or not, or show in ten bits.
-    { qualifier: { hue: 200, width: 30, softness: 0 }, steps: false }, { qualifier: { hue: 200, width: .5 }, steps: false }, { qualifier: { luma: [.4, .41] }, steps: false }, { qualifier: { hue: 200, width: 4 }, steps: false },
-  ])("weighs every colour of a range as its formula does ($qualifier)", async ({ qualifier, steps }) => {
-    // Shades of eight bits and finer ones, two channels alike, grays, pure colours, and very dark or pale ones.
-    const size = 128, count = size * size, picture = new Uint16Array(count * 3);
-    let seed = 1;
-    const random = () => (seed = (seed * 48271) % 2147483647) / 2147483647;
-    for (let i = 0; i < count; i++) {
-      let rgb = [random(), random(), random()];
-      const kind = i % 8;
-      if (kind < 3) rgb = rgb.map(v => Math.round(v * 255) / 255);
-      else if (kind === 3) rgb[(i >> 3) % 3] = rgb[((i >> 3) + 1) % 3]!;
-      else if (kind === 4) rgb.fill(rgb[0]!);
-      else if (kind === 5) rgb = rgb.map(Math.round);
-      else rgb = rgb.map(v => kind === 6 ? v * .02 : .5 + v * .01);
-      [1, 2, 0].forEach((c, plane) => { picture[plane * count + i] = Math.round(rgb[c]! * 65535); });
+  it.each<NonNullable<Grade["qualifier"]>>([
+    ...[0, 30, 75, 120, 200, 285, 360].map(hue => ({ hue, width: 35 })),
+    { hue: 30, width: 90 }, { hue: 210, width: 130 }, { hue: 100, width: 180 }, { hue: 30, width: 180, softness: 0 }, { hue: 45, width: 25, softness: 0 },
+    { hue: 300, width: 60, softness: 1 }, { hue: 15, width: 40, invert: true }, { luma: [0, .4] }, { luma: [.6, 1] }, { luma: [.3, .7], invert: true },
+    { luma: [0, 1] }, { saturation: [.3, 1] }, { saturation: [0, .3] }, { saturation: [.2, .8], softness: 0 },
+    { hue: 30, width: 40, saturation: [.1, 1], luma: [.2, .9] }, { hue: 200, width: 100, saturation: [.2, .7], luma: [.1, .6], softness: .5, invert: true },
+  ])("weighs every color by the formula, whichever quick test settles it (%j)", async qualifier => {
+    // Colors all over, grays and near grays, black, and hues right at both ends of the range and of its soft edges.
+    const { hue = 0, width = 30, softness = .2 } = qualifier, side = 128, colors: number[][] = [];
+    let seed = 7;
+    const random = () => (seed = seed * 48271 % 2147483647) / 2147483647;
+    for (let i = 0; i < side * side; i++) {
+      const top = random(), saturation = random(), edge = [1, 1 - softness][i >> 3 & 1]! + (random() - .5) * 1e-3;
+      const at = i % 4 ? random() * 360 : (hue + (i & 4 ? 1 : -1) * width * edge + 720) % 360;
+      const channel = (n: number) => { const k = (n + at / 60) % 6; return top - top * saturation * Math.max(0, Math.min(k, 4 - k, 1)); };
+      colors.push((i % 16 === 1 ? [top, top, top] : i % 16 === 2 ? [0, 0, 0] : i % 16 === 3 ? [top, top + 2e-5, top] : [channel(5), channel(3), channel(1)])
+        .map(value => Math.min(65535, Math.round(value * 65535))));
     }
-    const plane = qualifierPlane(qualifier, 1, "test");
-    const draw = async (filter: string) => samples((await runCapture(resolveFfmpeg(), ["-v", "error", "-f", "rawvideo", "-pix_fmt", "gbrp16le", "-s", `${size}x${size}`, "-i", "-",
-      "-vf", filter, "-f", "rawvideo", "-pix_fmt", "gray16le", "-"], { stdin: Buffer.from(picture.buffer) })).stdout);
-    const drawn = await draw(plane);
-    expect(drawn.length).toBe(count);
-    let furthest = 0, ends = 0;
-    for (let i = 0; i < count; i++) {
-      const rgb = [picture[2 * count + i]! / 65535, picture[i]! / 65535, picture[count + i]! / 65535];
-      const weight = 65535 * gradeQualifierWeight(qualifier, rgb), off = Math.abs(drawn[i]! - weight);
-      furthest = Math.max(furthest, off);
-      if (weight === 0 || weight === 65535) ends = Math.max(ends, off);
-    }
-    // Three quarters of a level of a ten-bit picture's 1023. What is wholly in or out of the range stays so.
-    expect(furthest).toBeLessThan(steps ? 48 : 1.001);
-    expect(ends).toBeLessThanOrEqual(2);
-    expect(plane.includes("geq")).toBe(!steps);
-    // Before 6.0, `threshold` took two equal values the other way. Swapping both pairs does the same here.
-    const older = plane.replace(/(\[\w+\])(\[\w+\])(\[\w+\])(\[\w+\])threshold/g, "$2$1$4$3threshold");
-    if (older !== plane) expect(await draw(older)).toEqual(drawn);
-  });
-
-  it("draws a small single picture by the formula and a video of any size in steps", async () => {
-    const project = createProject("Color", { width: 160, height: 96, fps: 10 });
-    const drawn = async (width: number, height: number, singleFrame: boolean) => {
-      project.media = [{ id: "m", kind: "video", name: "Camera", path: "clip.mp4", width, height, fps: 10, hasAlpha: false }];
-      const timeline = emptyTimeline(project.id);
-      timeline.tracks[0]!.clips = [makeMediaClip("m", 0, 1, 0, { effects: [effect({ exposure: .3, qualifier: { hue: 30, width: 30 } })] })];
-      const graph = await buildFilterGraph(project, timeline, { start: 0, end: 1 }, { mediaRoot: dir, width, height, singleFrame });
-      try { return [...graph.pictures.values()].some(picture => picture.steps.join().includes("geq")) ? "formula" : "steps"; } finally { await graph.cleanup(); }
-    };
-    expect(await drawn(640, 360, true)).toBe("formula");
-    expect(await drawn(1920, 1080, true)).toBe("steps");
-    expect(await drawn(640, 360, false)).toBe("steps");
-  });
-
-  it("names saved pictures anew only where a range is weighed in steps", () => {
-    const project = createProject("Color", { width: 160, height: 96, fps: 10 });
-    project.media.push({ id: "m", kind: "video", name: "Camera", path: "clip.mp4", width: 160, height: 96, fps: 10, hasAlpha: false });
-    const changed = (params: Grade, enabled = true) => {
-      const timeline = emptyTimeline(project.id);
-      timeline.tracks[0]!.clips = [makeMediaClip("m", 0, 1, 0, { effects: [{ ...effect(params), enabled }] })];
-      const [now, before] = [undefined, true].map(previousSelection => segmentKey(project, timeline, { start: 0, end: 1 }, { quality: "preview", pictureOnly: true, previousSelection }));
-      expect(hasSteppedSelection([{ ...effect(params), enabled }])).toBe(now !== before);
-      return now !== before;
-    };
-    expect(changed({ exposure: .3, qualifier: { hue: 30, width: 30 } })).toBe(true);
-    expect(changed({ exposure: .3, qualifier: { hue: 30, width: 30 } }, false)).toBe(false);
-    expect(changed({ exposure: .3, qualifier: { hue: 30, width: 30, softness: 0 } })).toBe(false);
-    expect(changed({ exposure: .3 })).toBe(false);
-    expect(changed({ exposure: .3, mask: { keyframes: [{ time: 0, box: [0, 0, .5, .5] }, { time: 1, box: [.5, .5, 1, 1] }] } })).toBe(false);
-  });
-
-  it("keeps to the formula, and to the names of its pictures, on a computer with little memory", async () => {
-    const params: Grade = { exposure: .3, qualifier: { hue: 30, width: 40, saturation: [.1, 1], luma: [.2, .9] } };
-    const project = createProject("Color", { width: 160, height: 96, fps: 10 });
-    project.media.push({ id: "m", kind: "video", name: "Camera", path: "clip.mp4", width: 160, height: 96, fps: 10, hasAlpha: false });
-    const timeline = emptyTimeline(project.id);
-    timeline.tracks[0]!.clips = [makeMediaClip("m", 0, 1, 0, { effects: [effect(params)] })];
-    const key = (previousSelection?: boolean) => segmentKey(project, timeline, { start: 0, end: 1 }, { quality: "preview", pictureOnly: true, previousSelection });
-    const before = key(true);
-    try {
-      // What a computer sold with 12 or 16 GB says it has is a little less.
-      for (const [gb, steps] of [[7.8, false], [8, false], [11.6, true], [15.5, true]] as const) {
-        computer.gb = gb;
-        expect(filters(params).includes("geq"), `${gb} GB`).toBe(!steps);
-        // The name says which of the two drew it, so sections of both never end up in one video.
-        expect(key() === before, `${gb} GB`).toBe(!steps);
-      }
-      // 8K footage is graded at its own size, and takes four times as much.
-      project.media[0] = { ...project.media[0]!, width: 7680, height: 4320 };
-      const large = key(true);
-      for (const [gb, steps] of [[16, false], [32, false], [48, true]] as const) {
-        computer.gb = gb;
-        const graph = await buildFilterGraph(project, timeline, { start: 0, end: 1 }, { mediaRoot: dir, width: 160, height: 90 });
-        try { expect([...graph.pictures.values()].some(picture => picture.steps.join().includes("geq")), `${gb} GB, 8K`).toBe(!steps); } finally { await graph.cleanup(); }
-        expect(key() === large, `${gb} GB, 8K`).toBe(!steps);
-      }
-    } finally { computer.gb = 16; }
-  });
-
-  it("draws a finished video of joined sections as one uncut render, with a range that changes over the edit", async () => {
-    const project = createProject("Color", { width: 160, height: 96, fps: 10 });
-    await ff("-f", "lavfi", "-i", "gradients=s=160x96:r=10:d=6:c0=red:c1=blue:c2=green:c3=yellow:n=4:speed=0.05:seed=3", "-vf", "scale=out_color_matrix=bt709:out_range=tv,format=yuv420p",
-      "-c:v", "libx264", "-qp", "0", "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "tv", join(dir, "moving.mp4"));
-    project.media.push({ id: "m", kind: "video", name: "Camera", path: "moving.mp4", width: 160, height: 96, fps: 10, duration: 6, hasAudio: false });
-    const ranges: Grade["qualifier"][] = [{ hue: 30, width: 40, saturation: [.1, 1], luma: [.1, .9] }, { hue: 220, width: 45 }, undefined, { luma: [0, .45] }, { hue: 90, width: 100, invert: true }, { hue: 30, width: 30, softness: 0 }];
-    const timeline = emptyTimeline(project.id);
-    // The clips change in the middle of a section, not where two of them meet.
-    timeline.tracks[0]!.clips = ranges.map((qualifier, i) => makeMediaClip("m", i * .9, (i + 1) * .9, i * .9, { effects: [effect({ exposure: .8, saturation: 1.6, qualifier })] }));
-    const lossless = { name: "libx264", args: ["-qp", "0", "-preset", "ultrafast"], pixelFormat: "yuv420p", cacheKey: "lossless" };
-    const options = { mediaRoot: dir, tempDir: dir, quality: "delivery" as const, engine: "ffmpeg" as const, videoEncoder: lossless };
-    const pictures = async (name: string) => {
-      const cache = await mkdtemp(join(dir, "sections-")), file = join(dir, `${name}.mp4`);
-      const { segments } = await renderFullCached(project, timeline, cache, file, { ...options, segmentSeconds: 1, concurrency: 2 });
-      expect(segments.length).toBeGreaterThan(3);
-      return ff("-i", file, "-map", "0:v", "-f", "rawvideo", "-pix_fmt", "yuv420p", "-");
-    };
-    const joined = await pictures("joined"), uncut = join(dir, "uncut.mp4");
-    expect(joined.length).toBe(54 * 160 * 96 * 1.5);
-    await renderRange(project, timeline, { start: 0, end: 5.4 }, uncut, { ...options, pictureOnly: true });
-    expect((await ff("-i", uncut, "-f", "rawvideo", "-pix_fmt", "yuv420p", "-")).equals(joined)).toBe(true);
-    // A computer with little memory draws the whole of it by the formula, as before the steps.
-    computer.gb = 8;
-    try {
-      const formula = await pictures("formula");
-      let furthest = 0;
-      for (let i = 0; i < joined.length; i++) furthest = Math.max(furthest, Math.abs(joined[i]! - formula[i]!));
-      expect(formula.length).toBe(joined.length);
-      expect(furthest).toBeLessThanOrEqual(1);
-    } finally { computer.gb = 16; }
-  }, 60_000);
-
-  // FFmpeg 9 leaves half of each thread's last row empty as it drops the transparency of a 16-bit RGB picture.
-  it.each<[string, "card" | "camera", Grade, Grade?]>([
-    ["a graphic, by brightness", "card", { exposure: .5, qualifier: { luma: [.2, .9] } }],
-    ["a graphic, where the range takes in black", "card", { exposure: .5, qualifier: { luma: [0, .3] } }],
-    ["a graphic, by color and saturation", "card", { exposure: .5, qualifier: { hue: 24, width: 90, saturation: [.2, 1] } }],
-    ["a recording with another effect first", "camera", { exposure: .5, qualifier: { hue: 24, width: 20 } }, { contrast: 1.05 }],
-    ["a recording with a range first", "camera", { exposure: .3, qualifier: { luma: [.2, .9] } }, { exposure: .2, qualifier: { hue: 24, width: 30 } }],
-  ])("corrects every row of one color alike in steps in %s", async (_, source, grade, first) => {
-    const card = source === "card", path = card ? "solid.mov" : "solid.mp4";
-    await ff("-f", "lavfi", "-i", `color=0xd07030:s=322x180:r=10:d=1,format=${card ? "yuva444p10le" : "yuv420p"}`,
-      ...(card ? ["-c:v", "prores_ks", "-profile:v", "4444"] : ["-c:v", "libx264"]), join(dir, path));
-    const project = createProject("Color", { width: 322, height: 180, fps: 10 });
-    project.media.push({ id: "m", kind: card ? "graphic" : "video", name: "Solid", path, width: 322, height: 180, fps: 10, hasAlpha: card });
-    const timeline = emptyTimeline(project.id), effects = [...(first ? [effect(first)] : []), effect(grade)];
-    expect(hasSteppedSelection([effect(grade)])).toBe(true);
-    timeline.tracks[0]!.clips = [makeMediaClip("m", 0, 1, 0, { effects })];
-    const graph = await buildFilterGraph(project, timeline, { start: 0, end: .2 }, { mediaRoot: dir, tempDir: dir, pictureOnly: true });
-    try {
-      // One row was lost for each thread, so it asks for four on any computer.
-      const { stdout, stderr } = await runCapture(resolveFfmpeg(), ["-v", "verbose", "-filter_complex_threads", "4", ...graph.args, "-frames:v", "1", "-pix_fmt", "rgb24", "-f", "rawvideo", "-"]);
-      expect(stdout.length).toBe(322 * 180 * 3);
-      const off = [];
-      for (let y = 0; y < 180; y++) for (let x = 0; x < 322; x++) {
-        if ([0, 1, 2].some(c => Math.abs(stdout[3 * (322 * y + x) + c]! - stdout[c]!) > 8)) { off.push(`row ${y} from ${x}`); break; }
-      }
-      expect(off).toEqual([]);
-      // Nor does it ask an FFmpeg without the fault for that conversion.
-      expect(stderr.toString().split("\n").filter(line => /fmt:gbrap(1\d)[lb]e .*-> .*fmt:gbrp\1[lb]e|fmt:gbrp(1\d)[lb]e .*-> .*fmt:gbrap\2[lb]e/.test(line))).toEqual([]);
-    } finally { await graph.cleanup(); }
+    const picture = join(dir, "colors.raw");
+    await writeFile(picture, Uint16Array.from([1, 2, 0].flatMap(c => colors.map(color => color[c]!))));
+    const weights = samples(await ff("-f", "rawvideo", "-pix_fmt", "gbrp16le", "-s", `${side}x${side}`, "-i", picture,
+      "-vf", qualifierPlane(qualifier, 1), "-f", "rawvideo", "-pix_fmt", "gray16le", "-"));
+    expect(weights.length).toBe(colors.length);
+    // FFmpeg drops the fraction, and the two work out a hue in a different order.
+    const wrong = colors.filter((color, i) => Math.abs(weights[i]! - 65535 * gradeQualifierWeight(qualifier, color.map(value => value / 65535))) > 1.001);
+    expect(wrong).toEqual([]);
   });
 
   it("prevents a local grade from changing the preceding grade or white balance outside its mask", async () => {
