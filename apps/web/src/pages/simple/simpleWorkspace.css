@@ -235,13 +235,13 @@
   62% { transform: translateX(8.6px) scaleX(.92) scaleY(1.05); background-color: #191224; }
   100% { transform: translateX(8px) scaleX(1) scaleY(1); background-color: #191224; }
 }
-@container (min-width: 403px) and (max-width: 448px) {
+@container (min-width: 415px) and (max-width: 458px) {
   [data-workspace] .composer-actions:has(.composer-picked-target, .composer-aim-line, .composer-timeline-label .composer-aim-time) .composer-double-check-full { display: none; }
   [data-workspace] .composer-actions:has(.composer-picked-target, .composer-aim-line, .composer-timeline-label .composer-aim-time) .composer-double-check-short { display: inline; }
 }
 /* At narrow widths, keep Double-check on its own row for every edit target so long ranges never wrap the send buttons
    or shift the typing line and controls when switching between Whole video, a frame, a range, and a revision. */
-@container (max-width: 402px) {
+@container (max-width: 414px) {
   [data-workspace] .composer-actions:has(.composer-double-check) {
     flex-wrap: wrap; row-gap: 0;
   }
