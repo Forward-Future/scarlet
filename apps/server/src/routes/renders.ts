@@ -1,7 +1,7 @@
 import { resolve } from "node:path";
 import { stat } from "node:fs/promises";
 import { createHash, randomUUID } from "node:crypto";
-import { TRANSITION_RENDER_REVISION, effectKind, extractFrame, extractFilmstrip, fileInDirectory, fileInDirectoryAsync, graphicFileStamp, isStillAsset, lutFileStamps, mediaFilePath, nativePictureKey, packFiles, parseRate, probeMedia, renderTimelineFrame, timelinePreviewDecoder, transitionPackStamps, webmAlpha, webmAlphaPacks, type CaptionFonts } from "@scarlet/render";
+import { TRANSITION_RENDER_REVISION, effectKind, extractFrame, extractFilmstrip, fileInDirectory, fileInDirectoryAsync, graphicFileStamp, isStillAsset, lutFileStamps, mediaFilePath, nativePictureKey, packFiles, parseRate, probeMedia, readsRangeInRgb, renderTimelineFrame, timelinePreviewDecoder, transitionPackStamps, webmAlpha, webmAlphaPacks, type CaptionFonts } from "@scarlet/render";
 import { clipEnd, intervalCandidates, isPlaybackWindow, previewPixelHeight, FILMSTRIP_SEEK_BATCH, MAX_CUT_PLAYBACK_SECONDS, planTransitions, snapToFrame, timelineDuration, type MediaAsset, type Project, type Timeline, type TimeRange, type TransitionMotion } from "@scarlet/timeline";
 import { Hono } from "hono";
 import { z } from "zod/v3";
@@ -65,6 +65,9 @@ function frameSources(ctx: Ctx, project: Project, timeline: Timeline, paths: Map
   const graphics = new Map(project.media.filter(asset => asset.kind === "graphic").map(asset => [paths.get(asset.id)!, asset]));
   // The window can still hold a still with one of these drawn solid. An import can call one a video.
   const seeThrough = new Set(project.media.filter(asset => webmAlpha(asset)).map(asset => paths.get(asset.id)!));
+  const assets = new Map(project.media.map(asset => [asset.id, asset]));
+  const rangeInRgb = (visible: Timeline["tracks"]) => visible.some(track => track.kind === "video" && track.clips.some(clip =>
+    clip.kind === "media" && readsRangeInRgb([...clip.effects, ...track.effects ?? []], assets.get(clip.mediaId))));
   const stills = new Set(project.media.filter(asset => isStillAsset(asset)).map(asset => asset.id));
   const iphoneHdr = new Set(project.media.filter(asset => asset.color?.hdr === "hlg" && asset.color?.sdrLook === "iphone").map(asset => asset.id));
   const aligned = new Map<string, AlignedSource>(project.media.filter(asset => asset.kind === "video" && asset.hasAlpha === false && asset.fps === fps &&
@@ -132,7 +135,9 @@ function frameSources(ctx: Ctx, project: Project, timeline: Timeline, paths: Map
     return {
       layers,
       source: plainSourceFrame(visible, range, project, aligned),
-      dependencies: [...stamps, ...luts, ...(captions ? [captions] : []), ...(hasIphone ? ["iphone-srgb"] : [])],
+      dependencies: [...stamps, ...luts, ...(captions ? [captions] : []), ...(hasIphone ? ["iphone-srgb"] : []),
+        // The window can still hold a still with thin lines in it.
+        ...(rangeInRgb(visible) ? ["range-rows"] : [])],
       hasIphone,
       onlyIphone,
     };

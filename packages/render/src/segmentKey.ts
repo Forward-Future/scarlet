@@ -61,6 +61,8 @@ export interface SegmentKeyOptions {
   previousHeldEnd?: boolean;
   /** Verify a queued job from before every section was drawn and labelled in one colour space. */
   previousSectionColor?: boolean;
+  /** Verify a queued job from before a range kept the ends of some rows (`readsRangeInRgb`). */
+  previousRangeRows?: boolean;
   /** Verify a queued job from before a recording that stands still showed what is on screen. */
   previousOnScreen?: boolean;
   /** Verify a queued job from before a moving clip's border and shadow had room on every side (`needsEdgeRoom`). */
@@ -121,6 +123,18 @@ export function usesRevisedProxyClock(project: Project, timeline: Timeline, rang
     return asset.previewClock.startPts === 0 && needed <= previewPixelHeight(asset, 480) &&
       Math.abs(framesPerChunk - Math.round(framesPerChunk)) > 1e-6 && sourceEnd > SOURCE_PREVIEW_SECONDS;
   }));
+}
+
+/**
+ * Whether a grade limited to a range finds it in a picture with transparency: a graphic's, a photo's, or one that something
+ * else changed first. FFmpeg 9 lost half of some rows of such a picture on the way, so they missed the correction. A
+ * recording graded first is read from its own samples, which were whole.
+ */
+export function readsRangeInRgb(effects: MediaClip["effects"], asset: MediaAsset | undefined): boolean {
+  const shown = effects.filter(e => e.enabled !== false && e.type !== "fromLog" && effectKind(e.type) === "video");
+  if (!shown.some(e => e.type === "grade" && e.params.qualifier)) return false;
+  const camera = asset?.kind === "video" && !asset.hasAlpha && !asset.color?.hdr && !clipLogConversion(asset.color, effects);
+  return shown.some(({ type, params }, i) => type === "grade" && !!params.qualifier && (i > 0 || !!params.matte || !camera));
 }
 
 function mediaFingerprint(asset: MediaAsset | undefined, format: SegmentKeyOptions) {
@@ -422,6 +436,9 @@ function plannedSegmentKey(project: Project, timeline: Timeline, range: TimeRang
         .map(c => {
           const keyed = segmentClip(c, range, media, project.settings, t, timeline.tracks, o,
             legacyTransitions && c.kind !== "media" ? undefined : transitions.motions.get(c.id), useChromeCaptions);
+          // Sets just these sections apart from the ones cached with thin lines in them.
+          if (keyed && !o.previousRangeRows && t.kind === "video" && !t.hidden && c.kind === "media" &&
+            readsRangeInRgb([...c.effects, ...t.effects ?? []], media.get(c.mediaId))) return { ...keyed, rangeRows: true };
           // An export an update interrupted is checked by the key it was queued with, which said nothing of these.
           return keyed && c.kind === "caption" && useChromeCaptions && !t.hidden && !o.previousGraphicHold && !o.previousClipSound
             ? { ...keyed, ...captionFixes(c, c.style?.highlightColor ?? t.captionStyle?.highlightColor ?? timeline.captionStyle?.highlightColor) } : keyed;

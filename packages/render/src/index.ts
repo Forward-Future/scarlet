@@ -25,7 +25,7 @@ export * from "./webmAlpha.js";
 export * from "./render.js";
 export * from "./renderEta.js";
 export * from "./segments.js";
-export { captionFaces, captionFontStamps, captionFonts, type CaptionFace, type CaptionFonts } from "./segmentKey.js";
+export { captionFaces, captionFontStamps, captionFonts, readsRangeInRgb, type CaptionFace, type CaptionFonts } from "./segmentKey.js";
 export * from "./inspection.js";
 export { NO_INDEX, hasSteadyRate, isUneven, sampledInput, standsStill } from "./pictureSeek.js";
 export * from "./soundPicture.js";
