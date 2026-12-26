@@ -1,12 +1,13 @@
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { afterAll, beforeAll, beforeEach, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { createProject, emptyTimeline, makeMediaClip, type Effect, type Project, type Timeline } from "@scarlet/timeline";
 import * as ffmpeg from "./exec.js";
 import { FfmpegError, resolveFfmpeg, resolveFfprobe, runCapture } from "./exec.js";
 import { renderProgramAudio } from "./programAudio.js";
-import { encodeInParts, tooFewJoins, type PartsOptions } from "./soundParts.js";
+import { readMovie } from "./joinMovies.js";
+import { encodeInParts, encodeInTwo, tooFewJoins, type PartsOptions } from "./soundParts.js";
 
 // Four encoders side by side when it has nothing else to do.
 const computer = vi.hoisted(() => ({ cores: 16, load: 0 }));
@@ -107,12 +108,65 @@ it("soon gives up on a sound with nothing in common, and goes on past a hard str
   expect(looked(91, 2, hard)).toBeLessThan(12);
 });
 
+describe("with two encoders", () => {
+  /** Both encodes of `source`, with the packets of the one that starts in the middle, and those of a single encode. */
+  const inTwo = async (name: string, source = wav, change = "", samples = SAMPLES) => {
+    const made = await temporary(name), output = path.join(made, "joined.m4a"), one = path.join(made, "one.m4a");
+    const encodes = await encodeInTwo({
+      part: async (from, to, name) => ({ input: ["-i", source], filter: `atrim=start_sample=${from}:end_sample=${to},asettb=1/sr,asetpts=N${name === "part-1" ? change : ""}` }),
+      samples, sampleRate: SR, channels: 2, bitrate: "256k", dir: made, output,
+    });
+    await run("-i", source, "-af", `atrim=end_sample=${samples},asettb=1/sr,asetpts=N`, "-c:a", "aac", "-b:a", "256k", "-movie_timescale", String(SR), one);
+    const [joined, later, single] = await Promise.all([output, path.join(made, "part-1.m4a"), one].map(async file => {
+      const movie = await readMovie(file), [data] = movie.packets() as Buffer[];
+      let at = 0;
+      return Array.from(movie.sizes, size => data!.subarray(at, at += size));
+    }));
+    return { encodes, output, one, joined: joined!, later: later!, single: single! };
+  };
+
+  it("goes from the one that began first to the other after a packet both made alike, some time past the middle", async () => {
+    const { encodes, output, one, joined, later, single } = await inTwo("two");
+    expect(encodes).toBe(2);
+    expect(await described(output)).toEqual(await described(one));
+    expect(joined.length).toBe(single.length);
+    const middle = single.length - later.length;
+    // The first packet that differs from the single encode's is past the join. All up to there are its own.
+    const same = joined.findIndex((packet, n) => !packet.equals(single[n]!)), until = same < 0 ? joined.length : same;
+    expect(until).toBeGreaterThan(middle + 6 * SR / 1024);
+    expect(joined.slice(until).every((packet, i) => packet.equals(later[until - middle + i]!))).toBe(true);
+    expect((await decoded("-i", output)).length).toBe(SAMPLES * 2);
+  });
+
+  it("leaves the whole to the first when they have nothing in common, just as one encoder writes it", async () => {
+    const { encodes, output, one, joined, single } = await inTwo("two-apart", wav, ",volume=0.9");
+    expect(encodes).toBe(1);
+    expect(await described(output)).toEqual(await described(one));
+    expect(joined.length).toBe(single.length);
+    expect(joined.every((packet, n) => packet.equals(single[n]!))).toBe(true);
+  });
+
+  it.each([0, 1])("stops the other when one of them fails (%i)", async failing => {
+    const original = ffmpeg.runFfmpeg;
+    let running = 0;
+    const spy = vi.spyOn(ffmpeg, "runFfmpeg").mockImplementation(async (args, options) => {
+      if (args.at(-1)!.includes(`part-${failing}.`)) throw new FfmpegError("killed", "ffmpeg", args, null, "", true, "SIGKILL");
+      running++;
+      try { return await original(args, options); } finally { running--; }
+    });
+    try {
+      await expect(inTwo(`two-killed-${failing}`)).rejects.toThrow("killed");
+      expect(running).toBe(0);
+    } finally { spy.mockRestore(); }
+  });
+});
+
 const edit = (volume = 1, audioEffects: Effect[] = [], seconds = SECONDS - 1, clips = 20): Timeline => {
   const timeline = emptyTimeline(project.id), length = seconds / clips;
   timeline.tracks[1]!.clips = Array.from({ length: clips }, (_, i) => ({ ...makeMediaClip("beat", i * length, (i + 1) * length, i * length), volume }));
   return { ...timeline, audioEffects };
 };
-const isPart = (args: string[]) => /part-\d+\.m4a$/.test(args.at(-1)!);
+const isPart = (args: string[]) => /part-\d+\.(m4a|aac)$/.test(args.at(-1)!);
 /** Render with every FFmpeg watched, and say how many encoded parts and how many the whole soundtrack. */
 async function render(cache: string, timeline: Timeline, opts: Partial<Parameters<typeof renderProgramAudio>[3]> = {}, before?: (args: string[]) => void, beside?: Timeline, after?: (args: string[]) => Promise<void>) {
   await fs.mkdir(cache, { recursive: true });
@@ -253,12 +307,16 @@ it("keeps to one encoder for a short edit, the other bit rates and a lossless fi
 it("has as many encoders as a quarter of the cores, two on a busy computer, and never more for a second soundtrack", async () => {
   const free = await render(path.join(dir, "free"), edit(0.7));
   expect(free).toMatchObject({ whole: 0, most: 4 });
-  // A second one beside it takes the room that is left, or one encoder of its own.
+  // A second one beside it takes the room that is left, or one encoder of its own. With two, a soundtrack is two parts.
   const both = await render(path.join(dir, "both"), edit(0.75), {}, undefined, edit(0.65));
-  expect(both.parts).toBeGreaterThanOrEqual(4);
+  expect(both.parts).toBeGreaterThanOrEqual(2);
   expect(both.most).toBeLessThanOrEqual(4);
   computer.load = 33;
-  expect(await render(path.join(dir, "busy"), edit(0.7))).toMatchObject({ whole: 0, most: 2 });
+  // Two do the whole and its second half, or parts of a mix that is still played.
+  expect(await render(path.join(dir, "busy"), edit(0.7))).toMatchObject({ parts: 2, whole: 0, most: 2 });
+  const played = await render(path.join(dir, "busy-few"), few(0.7));
+  expect(played).toMatchObject({ whole: 0, most: 2 });
+  expect(played.parts).toBeGreaterThanOrEqual(4);
 });
 
 it("falls back to one encoder when a part's is killed, and stops with everything cleared away when nobody waits", async () => {

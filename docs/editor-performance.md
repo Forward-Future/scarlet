@@ -808,6 +808,23 @@ At 252 joins, in speech, music, percussion, clipped and mastered sound, a sweep 
 
 A soundtrack keeps its name in the cache, so none that is finished is made again. The 128k sound of the smaller export and the 320k of the best one are still encoded in one go. An edit of 16 clips or fewer, whose sound one FFmpeg mixed and encoded, was at first left as it was; it follows below.
 
+### With two encoders
+
+With two encoders, on a computer with 8 to 11 cores or a busy one, trying parts of 30 s and giving up cost up to 1.9 times what one encoder takes, since two make up for little that is done twice. They now share an edit of more than 16 clips differently (`encodeInTwo`). One encodes from the start and the other from the middle. The first goes on past the middle until it makes a packet that the second made too, byte for byte, once the second has had 6 s to settle, the most a part has at any other join. The first then stops. If there is no such packet, it has encoded the whole by itself.
+
+Measured on December 26, 2026 on the same Mac, encoding alone with two encoders. The shorter lengths were timed twice at a load of 11–13 (the slower is given; the two were within 0.1 s), 12 minutes once at a load of 26–29. Each cell has one encoder, parts of 30 s, and this:
+
+| Sound, seconds | 2½ min | 5 min | 12 min |
+| --- | ---: | ---: | ---: |
+| Speech | 2.5 / 1.8 / 1.6 | 5.1 / 3.2 / 2.8 | 13.2 / 8.4 / 8.2 |
+| Music | 2.1 / 2.5 / 1.3 | 4.1 / 3.6 / 2.4 | 10.1 / 8.0 / 5.2 |
+| Speech over music | 2.2 / 2.5 / 1.3 | 4.2 / 3.7 / 2.4 | 11.8 / 10.1 / 7.3 |
+| Speech over dense music | 2.2 / 1.5 / 1.4 | 4.1 / 3.5 / 2.3 | 11.2 / 16.9 / 9.3 |
+| Noise like rain | 1.5 / 2.3 / 1.5 | 3.0 / 3.8 / 3.1 | 9.6 / 9.6 / 4.1 |
+| A tone | 1.8 / 2.0 / 1.8 | 3.5 / 6.5 / 2.0 | 11.4 / 12.7 / 4.5 |
+
+Where the two have nothing in common, it takes up to 4% longer than one encoder. At 12 of these joins the error against the source was at most 0.1 dB larger than the single encode's in the 0.1 s around the join, 1.9 dB in the two seconds after it, and 0.3 dB over the rest of the file. An edit of 16 clips or fewer, or with effects on the whole mix, keeps to parts of 30 s here: its mix is encoded while it plays, and the middle would come late. With two encoders the finished file is no longer the same to the byte as with more.
+
 ### Edits of a few clips
 
 One FFmpeg still mixes such an edit from start to end. From two minutes on, it now writes the mix uncompressed to a temporary file, and the parts are encoded from that file while it grows. The file takes 1.4 GB for an hour of stereo at 48 kHz and is removed at the end. It isn't made when it would take more than a quarter of the free space, or when all such files together would pass 4 GB, about three hours. One FFmpeg then does it all, as before, and as it does when anything fails.
@@ -832,7 +849,7 @@ Measuring the loudness of an edit of a few clips still takes one FFmpeg, with no
 
 At first one encoder did the whole as soon as more than one join in eight had no packet in common. Dense stereo sound misses more than that, so much music was encoded in parts for a while and then all over again, which took longer than before there were parts. Missing one is no reason to stop, since the two parts are encoded again as one. What counts is how much would be done twice.
 
-It now goes by the share of joins missing so far, counted from the start of the sound: at one more than half, one encoder takes over. A long soundtrack is allowed one more for every 20 joins, to get past a hard stretch, unless there are only two encoders, which make up for little that is done twice (`tooFewJoins`). A higher limit on the whole count was worse: with half of all joins allowed, sound that never matches was only given up near the end.
+It now goes by the share of joins missing so far, counted from the start of the sound: at one more than half, one encoder takes over. A long soundtrack is allowed one more for every 20 joins, to get past a hard stretch, unless there are only two encoders, which make up for little that is done twice (`tooFewJoins`). Two now do that only for a mix that is still played (“With two encoders”, above). A higher limit on the whole count was worse: with half of all joins allowed, sound that never matches was only given up near the end.
 
 Measured on December 26, 2026 on the same Mac at a load of 4–19, medians of three, encoding alone:
 
