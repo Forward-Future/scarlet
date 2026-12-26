@@ -1,4 +1,5 @@
-import type { Grade } from "@scarlet/timeline";
+import { totalmem } from "node:os";
+import type { Grade, MediaAsset } from "@scarlet/timeline";
 
 // The selection is computed from the source, before any of the correction. A LUT alone can
 // lose a narrow hue or luma interval entirely if the interval falls between its grid points.
@@ -157,20 +158,31 @@ function qualifierSteps(q: Qualifier, mix: number, tag: string) {
   return [`scale=iw:ih,format=gbrp16le,extractplanes=r+g+b${r}${g}${b}`, ...splits, ...lines].join(";");
 }
 
-/** Whether `qualifierPlane` takes the whole-plane steps for this range in a video. */
-export function takesSteps(q: Qualifier) {
-  return (q.hue !== undefined || limited(q.saturation) || limited(q.luma)) && furthestOff(q) <= CLOSE_ENOUGH;
+/**
+ * The steps hold on to more pictures than the formula does: up to 0.7 GB more for a job in 4K. Three such jobs could
+ * then fill a computer with 8 GB, which keeps the formula. From 12 GB up, Scarlet runs no more jobs than leave 3 GB for
+ * each. A recording of more than ten million pixels, which is graded at its own size, needs as much more memory. This
+ * goes by the memory a computer has, never by what is free, so every section of a video is drawn alike.
+ */
+const roomForSteps = (pixels: number) => totalmem() >= 11 * 1024 ** 3 * Math.max(1, pixels / 1e7);
+
+/** What a recording counts for in `takesSteps`: the same for its sections' names as when they are drawn, from a preview copy too. */
+export const pixelsOf = (asset: MediaAsset | undefined) => (asset?.width ?? 0) * (asset?.height ?? 0);
+
+/** Whether `qualifierPlane` takes the whole-plane steps for this range in a video. `pixels` are the recording's, where there is one. */
+export function takesSteps(q: Qualifier, pixels = 0) {
+  return roomForSteps(pixels) && (q.hue !== undefined || limited(q.saturation) || limited(q.luma)) && furthestOff(q) <= CLOSE_ENOUGH;
 }
 
 /**
  * A 16-bit gray plane of how much of the correction each pixel gets. The formula works it out exactly but slowly, so
- * the whole-plane steps stand in wherever they can be shown to give the same picture to within a level. A hard edge or
- * a very narrow range, where the smallest difference in a color can select a pixel or not, keeps the formula. So does a
- * single picture of under a million pixels, which is drawn sooner than the tables are made. A video never does for its
- * size, so all its sections agree.
+ * the whole-plane steps stand in wherever they can be shown to give the same picture to within a level, on a computer
+ * with the memory for them. A hard edge or a very narrow range, where the smallest difference in a color can select a
+ * pixel or not, keeps the formula. So does a single picture of under a million pixels, which is drawn sooner than the
+ * tables are made. A video never does for its size, so all its sections agree.
  */
-export function qualifierPlane(q: Qualifier, mix: number, tag: string, singlePixels = Infinity) {
-  return takesSteps(q) && singlePixels >= 1_000_000 ? qualifierSteps(q, mix, tag) : qualifierFormula(q, mix);
+export function qualifierPlane(q: Qualifier, mix: number, tag: string, singlePixels = Infinity, sourcePixels?: number) {
+  return takesSteps(q, sourcePixels) && singlePixels >= 1_000_000 ? qualifierSteps(q, mix, tag) : qualifierFormula(q, mix);
 }
 
 /** A 33-point cube has about two degrees between adjacent saturated hue samples, and farther

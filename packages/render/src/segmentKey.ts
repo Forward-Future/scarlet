@@ -6,6 +6,7 @@ import { statSync } from "node:fs";
 import path from "node:path";
 import { clipEnd, isBlankCaption, mediaSourceWindow, pictureOrder, previewPixelHeight, sha256, SOURCE_PREVIEW_SECONDS, stableStringify } from "@scarlet/timeline";
 import type { Clip, MediaAsset, MediaClip, Project, Timeline, TimeRange, Track, TransitionPlan } from "@scarlet/timeline";
+import { pixelsOf } from "./gradeSelection.js";
 import { audioEffectDelay, effectKind, hasColorBalance, hasPixelSizedEffect, hasRevisedRegion, hasRevisedSound, hasSteppedSelection, lutName } from "./effects.js";
 import { captionCues } from "./captionCues.js";
 import { captionFixes, captionRendererKind } from "./chromeCaptions.js";
@@ -295,7 +296,7 @@ function segmentClip(clip: Clip, range: TimeRange, media: Map<string, MediaAsset
   // A blurred or pixelated region that ends past the picture's edge (`hasRevisedRegion`), on the clip or its track.
   const revisedRegion = (!format.previousClipSound && track.kind === "video" && !track.hidden && hasRevisedRegion(mergedEffects)) || undefined;
   // The weight of a grade's range can differ by a hair from before. Set those clips apart, so a video never has some of each.
-  const steppedSelection = (!format.previousSelection && track.kind === "video" && !track.hidden && hasSteppedSelection(mergedEffects)) || undefined;
+  const steppedSelection = (!format.previousSelection && track.kind === "video" && !track.hidden && hasSteppedSelection(mergedEffects, pixelsOf(asset))) || undefined;
   // Animated transforms render with subpixel `perspective` instead of integer `scale:eval=frame` + `overlay`.
   // Tagging only clips that actually animate invalidates previously cached shaky segments without disturbing others.
   // Clips using animated crop/rotation, masks, or extended easing use MOTION_TRANSFORM_REVISION so old cached renders never collide.

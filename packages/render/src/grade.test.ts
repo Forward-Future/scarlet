@@ -1,13 +1,19 @@
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { createProject, emptyTimeline, gradeMaskWeight, gradePixel, gradeQualifierWeight, makeMediaClip, type Grade } from "@scarlet/timeline";
 import { effectFilters, hasSdrGrade, hasSteppedSelection } from "./effects.js";
 import { resolveFfmpeg, runCapture } from "./exec.js";
 import { qualifierPlane } from "./gradeSelection.js";
 import { buildFilterGraph } from "./graph.js";
+import { renderRange } from "./render.js";
 import { segmentKey } from "./segmentKey.js";
+import { renderFullCached } from "./segments.js";
+
+// A computer with room for the steps of a range (`takesSteps`), whatever this one has.
+const computer = vi.hoisted(() => ({ gb: 16 }));
+vi.mock("node:os", async load => ({ ...await load<typeof import("node:os")>(), totalmem: () => computer.gb * 1024 ** 3 }));
 
 const ff = async (...args: string[]) => (await runCapture(resolveFfmpeg(), ["-v", "error", "-y", ...args])).stdout;
 let dir: string;
@@ -179,6 +185,66 @@ describe("editable grades in the renderer", () => {
     expect(changed({ exposure: .3 })).toBe(false);
     expect(changed({ exposure: .3, mask: { keyframes: [{ time: 0, box: [0, 0, .5, .5] }, { time: 1, box: [.5, .5, 1, 1] }] } })).toBe(false);
   });
+
+  it("keeps to the formula, and to the names of its pictures, on a computer with little memory", async () => {
+    const params: Grade = { exposure: .3, qualifier: { hue: 30, width: 40, saturation: [.1, 1], luma: [.2, .9] } };
+    const project = createProject("Color", { width: 160, height: 96, fps: 10 });
+    project.media.push({ id: "m", kind: "video", name: "Camera", path: "clip.mp4", width: 160, height: 96, fps: 10, hasAlpha: false });
+    const timeline = emptyTimeline(project.id);
+    timeline.tracks[0]!.clips = [makeMediaClip("m", 0, 1, 0, { effects: [effect(params)] })];
+    const key = (previousSelection?: boolean) => segmentKey(project, timeline, { start: 0, end: 1 }, { quality: "preview", pictureOnly: true, previousSelection });
+    const before = key(true);
+    try {
+      // What a computer sold with 12 or 16 GB says it has is a little less.
+      for (const [gb, steps] of [[7.8, false], [8, false], [11.6, true], [15.5, true]] as const) {
+        computer.gb = gb;
+        expect(filters(params).includes("geq"), `${gb} GB`).toBe(!steps);
+        // The name says which of the two drew it, so sections of both never end up in one video.
+        expect(key() === before, `${gb} GB`).toBe(!steps);
+      }
+      // 8K footage is graded at its own size, and takes four times as much.
+      project.media[0] = { ...project.media[0]!, width: 7680, height: 4320 };
+      const large = key(true);
+      for (const [gb, steps] of [[16, false], [32, false], [48, true]] as const) {
+        computer.gb = gb;
+        const graph = await buildFilterGraph(project, timeline, { start: 0, end: 1 }, { mediaRoot: dir, width: 160, height: 90 });
+        try { expect([...graph.pictures.values()].some(picture => picture.steps.join().includes("geq")), `${gb} GB, 8K`).toBe(!steps); } finally { await graph.cleanup(); }
+        expect(key() === large, `${gb} GB, 8K`).toBe(!steps);
+      }
+    } finally { computer.gb = 16; }
+  });
+
+  it("draws a finished video of joined sections as one uncut render, with a range that changes over the edit", async () => {
+    const project = createProject("Color", { width: 160, height: 96, fps: 10 });
+    await ff("-f", "lavfi", "-i", "gradients=s=160x96:r=10:d=6:c0=red:c1=blue:c2=green:c3=yellow:n=4:speed=0.05:seed=3", "-vf", "scale=out_color_matrix=bt709:out_range=tv,format=yuv420p",
+      "-c:v", "libx264", "-qp", "0", "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "tv", join(dir, "moving.mp4"));
+    project.media.push({ id: "m", kind: "video", name: "Camera", path: "moving.mp4", width: 160, height: 96, fps: 10, duration: 6, hasAudio: false });
+    const ranges: Grade["qualifier"][] = [{ hue: 30, width: 40, saturation: [.1, 1], luma: [.1, .9] }, { hue: 220, width: 45 }, undefined, { luma: [0, .45] }, { hue: 90, width: 100, invert: true }, { hue: 30, width: 30, softness: 0 }];
+    const timeline = emptyTimeline(project.id);
+    // The clips change in the middle of a section, not where two of them meet.
+    timeline.tracks[0]!.clips = ranges.map((qualifier, i) => makeMediaClip("m", i * .9, (i + 1) * .9, i * .9, { effects: [effect({ exposure: .8, saturation: 1.6, qualifier })] }));
+    const lossless = { name: "libx264", args: ["-qp", "0", "-preset", "ultrafast"], pixelFormat: "yuv420p", cacheKey: "lossless" };
+    const options = { mediaRoot: dir, tempDir: dir, quality: "delivery" as const, engine: "ffmpeg" as const, videoEncoder: lossless };
+    const pictures = async (name: string) => {
+      const cache = await mkdtemp(join(dir, "sections-")), file = join(dir, `${name}.mp4`);
+      const { segments } = await renderFullCached(project, timeline, cache, file, { ...options, segmentSeconds: 1, concurrency: 2 });
+      expect(segments.length).toBeGreaterThan(3);
+      return ff("-i", file, "-map", "0:v", "-f", "rawvideo", "-pix_fmt", "yuv420p", "-");
+    };
+    const joined = await pictures("joined"), uncut = join(dir, "uncut.mp4");
+    expect(joined.length).toBe(54 * 160 * 96 * 1.5);
+    await renderRange(project, timeline, { start: 0, end: 5.4 }, uncut, { ...options, pictureOnly: true });
+    expect((await ff("-i", uncut, "-f", "rawvideo", "-pix_fmt", "yuv420p", "-")).equals(joined)).toBe(true);
+    // A computer with little memory draws the whole of it by the formula, as before the steps.
+    computer.gb = 8;
+    try {
+      const formula = await pictures("formula");
+      let furthest = 0;
+      for (let i = 0; i < joined.length; i++) furthest = Math.max(furthest, Math.abs(joined[i]! - formula[i]!));
+      expect(formula.length).toBe(joined.length);
+      expect(furthest).toBeLessThanOrEqual(1);
+    } finally { computer.gb = 16; }
+  }, 60_000);
 
   it("prevents a local grade from changing the preceding grade or white balance outside its mask", async () => {
     const local = effect({ exposure: .5, mask: { shape: "rect", box: [.8,0,1,1], feather: 0 } });

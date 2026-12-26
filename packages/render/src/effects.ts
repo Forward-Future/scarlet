@@ -29,6 +29,8 @@ export interface EffectContext {
   sourceYuv?: boolean | string;
   /** About how many pixels the picture has here, where only one is drawn and never a video. */
   singlePixels?: number;
+  /** How many pixels the recording has (`takesSteps`). */
+  sourcePixels?: number;
   /** Optional extra trusted directories (such as library-wide style guides) where `.cube`/`.3dl` LUTs may live. */
   lutRoots?: readonly string[];
   /** Optional allocator for unique FFmpeg pad prefixes when an effect builds an internal split/overlay branch. */
@@ -115,11 +117,11 @@ export function hasColorBalance(effects: readonly Effect[] | undefined): boolean
 }
 
 /** Whether any enabled grade is limited to a range whose weight comes from whole-plane steps (`qualifierPlane`). */
-export function hasSteppedSelection(effects: readonly Effect[] | undefined): boolean {
+export function hasSteppedSelection(effects: readonly Effect[] | undefined, sourcePixels?: number): boolean {
   return (effects ?? []).some(({ enabled, type, params }) => {
     if (enabled === false || type !== "grade" || !params?.qualifier) return false;
     const grade = Grade.safeParse(params);
-    return grade.success && !!grade.data.qualifier && takesSteps(grade.data.qualifier);
+    return grade.success && !!grade.data.qualifier && takesSteps(grade.data.qualifier, sourcePixels);
   });
 }
 

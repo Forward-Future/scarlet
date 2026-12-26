@@ -105,10 +105,10 @@ function spatialMask(mask: GradeMask, clock: GradeClock | undefined, yuv: boolea
     : `${trim}extractplanes=g,geq=lum='${expr}':i=nearest,format=gbrap16le`;
 }
 
-function coverage(mask: Grade["mask"], qualifier: Grade["qualifier"], clock: GradeClock | undefined, yuv: boolean, mix: number, tag: string, singlePixels?: number) {
+function coverage(mask: Grade["mask"], qualifier: Grade["qualifier"], clock: GradeClock | undefined, yuv: boolean, mix: number, tag: string, ctx: EffectContext) {
   if (!qualifier) return spatialMask(mask!, clock, yuv, false);
   return [
-    qualifierPlane(qualifier, mix, tag, singlePixels),
+    qualifierPlane(qualifier, mix, tag, ctx.singlePixels, ctx.sourcePixels),
     ...(mask ? [spatialMask(mask, clock, yuv, true)] : []),
     // Replicate the weight into all planes, including chroma. RGB-to-YUV conversion here
     // would instead give the chroma planes a constant half-strength mask.
@@ -136,7 +136,7 @@ export function gradeFilter(params: Record<string, unknown>, ctx: EffectContext)
   return [
     `${yuv ? layout : "scale=iw:ih,format=gbrap16le,"}split=3[${tag}a][${tag}b][${tag}c]`,
     `[${tag}b]${yuv ? `scale=iw:ih,format=gbrp16le,${correction},scale=iw:ih` : correction}[${tag}graded]`,
-    `[${tag}c]${coverage(mask, key, ctx.gradeClock, yuv, mix, tag, ctx.singlePixels)}[${tag}weight]`,
+    `[${tag}c]${coverage(mask, key, ctx.gradeClock, yuv, mix, tag, ctx)}[${tag}weight]`,
     ...(grade.matte ? [`[${tag}a]lutrgb=r=0:g=0:b=0[${tag}black]`] : []),
     `[${tag}${grade.matte ? "black" : "a"}][${tag}graded][${tag}weight]maskedmerge=planes=7`,
   ].join(";");
