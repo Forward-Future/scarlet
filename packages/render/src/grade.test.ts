@@ -2,10 +2,12 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { createProject, emptyTimeline, gradeMaskWeight, gradePixel, makeMediaClip, type Grade } from "@scarlet/timeline";
-import { effectFilters, hasSdrGrade } from "./effects.js";
+import { createProject, emptyTimeline, gradeMaskWeight, gradePixel, gradeQualifierWeight, makeMediaClip, type Grade } from "@scarlet/timeline";
+import { effectFilters, hasSdrGrade, hasSteppedSelection } from "./effects.js";
 import { resolveFfmpeg, runCapture } from "./exec.js";
+import { qualifierPlane } from "./gradeSelection.js";
 import { buildFilterGraph } from "./graph.js";
+import { segmentKey } from "./segmentKey.js";
 
 const ff = async (...args: string[]) => (await runCapture(resolveFfmpeg(), ["-v", "error", "-y", ...args])).stdout;
 let dir: string;
@@ -18,6 +20,7 @@ const effect = (params: Grade) => ({ type: "grade", enabled: true, params });
 const filters = (grade: Grade) => effectFilters([effect(grade)], "video", {
   mediaRoot: dir, tempDir: dir, warn: message => { throw new Error(message); },
 }).join(",");
+const samples = (deep: Buffer) => new Uint16Array(new Uint8Array(deep).buffer);
 const sample = (buf: Buffer, x: number, y: number, i = 0) => {
   const start = 4 * ((i * 96 + y) * 160 + x);
   return [...buf.subarray(start, start + 4)];
@@ -100,6 +103,77 @@ describe("editable grades in the renderer", () => {
       reference.forEach((v,i) => expect(Math.abs(result[i]! - 255*v)).toBeLessThan(2));
       expect(result[3]).toBe(127);
     }
+  });
+
+  // The mask's flat parts are filled in without the sum for each sample. Every sample must be what the sum gives.
+  it.each((["ellipse", "rect"] as const).flatMap(shape => [0, .02, .3, 1].flatMap(feather => [false, true].map(invert => ({ shape, feather, invert })))))(
+    "draws every sample of a moving mask as its formula gives it ($shape, feather $feather, invert $invert)", async options => {
+      const [w, h, rate] = [97, 55, 4];
+      const mask = { ...options, keyframes: [{ time: 0, box: [0, .1, .3, .8] }, { time: 1, box: [.4, 0, 1, 1] }, { time: 2, box: [.9, .6, 1, .62] }] };
+      const drawn = samples(await ff("-f", "lavfi", "-i", `color=gray:s=${w}x${h}:r=${rate}:d=2,format=gbrap16le`,
+        "-vf", filters({ mask, matte: true }), "-f", "rawvideo", "-pix_fmt", "gbrap16le", "-"));
+      expect(drawn.length).toBe(w * h * 4 * rate * 2);
+      let furthest = 0;
+      for (let i = 0; i < rate * 2; i++) for (let y = 0; y < h; y++) for (let x = 0; x < w; x++)
+        furthest = Math.max(furthest, Math.abs(drawn[(i * 4 * h + y) * w + x]! - 65535 * gradeMaskWeight(mask, (x + .5) / w, (y + .5) / h, i / rate)));
+      expect(furthest).toBeLessThan(1.001);
+    });
+
+  it.each<{ qualifier: NonNullable<Grade["qualifier"]>; steps: boolean }>([
+    { qualifier: { hue: 30, width: 30 }, steps: true }, { qualifier: { hue: 355, width: 20 }, steps: true }, { qualifier: { hue: 0, width: 8 }, steps: true },
+    { qualifier: { hue: 200, width: 5 }, steps: true }, { qualifier: { hue: 140, width: 180, softness: 1 }, steps: true }, { qualifier: { hue: 60, width: 60, invert: true }, steps: true },
+    { qualifier: { luma: [.3, .6] }, steps: true }, { qualifier: { luma: [0, .4] }, steps: true }, { qualifier: { saturation: [.2, .8] }, steps: true }, { qualifier: { saturation: [.5, 1], invert: true }, steps: true },
+    { qualifier: { hue: 30, width: 40, saturation: [.1, 1], luma: [.2, .9] }, steps: true }, { qualifier: { hue: 300, width: 40, saturation: [0, 1] }, steps: true },
+    { qualifier: { saturation: [.1, .7], luma: [.2, .9], invert: true }, steps: true },
+    // One bit either way could select a pixel or not.
+    { qualifier: { hue: 200, width: 30, softness: 0 }, steps: false }, { qualifier: { hue: 200, width: .5 }, steps: false }, { qualifier: { luma: [.4, .41] }, steps: false },
+  ])("weighs every colour of a range as its formula does ($qualifier)", async ({ qualifier, steps }) => {
+    // Shades of eight bits and finer ones, two channels alike, grays, pure colours, and very dark or pale ones.
+    const size = 128, count = size * size, picture = new Uint16Array(count * 3);
+    let seed = 1;
+    const random = () => (seed = (seed * 48271) % 2147483647) / 2147483647;
+    for (let i = 0; i < count; i++) {
+      let rgb = [random(), random(), random()];
+      const kind = i % 8;
+      if (kind < 3) rgb = rgb.map(v => Math.round(v * 255) / 255);
+      else if (kind === 3) rgb[1 + (i >> 3) % 2] = rgb[0]!;
+      else if (kind === 4) rgb.fill(rgb[0]!);
+      else if (kind === 5) rgb = rgb.map(Math.round);
+      else rgb = rgb.map(v => kind === 6 ? v * .02 : .5 + v * .01);
+      [1, 2, 0].forEach((c, plane) => { picture[plane * count + i] = Math.round(rgb[c]! * 65535); });
+    }
+    const plane = qualifierPlane(qualifier, 1, "test");
+    const drawn = samples((await runCapture(resolveFfmpeg(), ["-v", "error", "-f", "rawvideo", "-pix_fmt", "gbrp16le", "-s", `${size}x${size}`, "-i", "-",
+      "-vf", plane, "-f", "rawvideo", "-pix_fmt", "gray16le", "-"], { stdin: Buffer.from(picture.buffer) })).stdout);
+    expect(drawn.length).toBe(count);
+    let furthest = 0;
+    for (let i = 0; i < count; i++) {
+      const rgb = [picture[2 * count + i]! / 65535, picture[i]! / 65535, picture[count + i]! / 65535];
+      const weight = 65535 * gradeQualifierWeight(qualifier, rgb);
+      furthest = Math.max(furthest, Math.abs(drawn[i]! - weight));
+      // What is wholly in or out of the range stays so.
+      if (weight === 0 || weight === 65535) expect(Math.abs(drawn[i]! - weight)).toBeLessThanOrEqual(2);
+    }
+    // Half a level of an eight-bit picture's 255.
+    expect(furthest).toBeLessThan(steps ? 128 : 1.001);
+    expect(plane.includes("geq")).toBe(!steps);
+  });
+
+  it("names saved pictures anew only where a range is weighed in steps", () => {
+    const project = createProject("Color", { width: 160, height: 96, fps: 10 });
+    project.media.push({ id: "m", kind: "video", name: "Camera", path: "clip.mp4", width: 160, height: 96, fps: 10, hasAlpha: false });
+    const changed = (params: Grade, enabled = true) => {
+      const timeline = emptyTimeline(project.id);
+      timeline.tracks[0]!.clips = [makeMediaClip("m", 0, 1, 0, { effects: [{ ...effect(params), enabled }] })];
+      const [now, before] = [undefined, true].map(previousSelection => segmentKey(project, timeline, { start: 0, end: 1 }, { quality: "preview", pictureOnly: true, previousSelection }));
+      expect(hasSteppedSelection([{ ...effect(params), enabled }])).toBe(now !== before);
+      return now !== before;
+    };
+    expect(changed({ exposure: .3, qualifier: { hue: 30, width: 30 } })).toBe(true);
+    expect(changed({ exposure: .3, qualifier: { hue: 30, width: 30 } }, false)).toBe(false);
+    expect(changed({ exposure: .3, qualifier: { hue: 30, width: 30, softness: 0 } })).toBe(false);
+    expect(changed({ exposure: .3 })).toBe(false);
+    expect(changed({ exposure: .3, mask: { keyframes: [{ time: 0, box: [0, 0, .5, .5] }, { time: 1, box: [.5, .5, 1, 1] }] } })).toBe(false);
   });
 
   it("prevents a local grade from changing the preceding grade or white balance outside its mask", async () => {
