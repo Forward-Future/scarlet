@@ -383,7 +383,9 @@ it("checks a worker's arguments before starting it", async () => {
   await engine("diarize-audio", "a.wav", "segmentation.onnx");
   vi.resetModules();
   await engine("diarize-audio", "a.wav", "segmentation.onnx", "embedding.onnx", "gpu");
-  expect(exits).toEqual([2, 2]);
+  vi.resetModules();
+  await engine("diarize-audio", "a.wav", "segmentation.onnx", "embedding.onnx", "--sessions=40");
+  expect(exits).toEqual([2, 2, 2]);
   vi.resetModules(); exits.length = 0;
   await engine("model-catalog", "copilot", "/usr/local/bin/copilot");
   vi.resetModules();
@@ -408,6 +410,10 @@ it("runs speaker analysis on the GPU unless told to stay on the CPU, and writes 
   await engine("diarize-audio", "a.wav", "segmentation.onnx", "embedding.onnx", "--min-duration-on=0.5");
   await vi.waitFor(() => expect(written).toHaveLength(3));
   expect(workers.runSpeakerWorker).toHaveBeenLastCalledWith("a.wav", "segmentation.onnx", "embedding.onnx", expect.any(Function), false, 0.5);
+  vi.resetModules();
+  await engine("diarize-audio", "a.wav", "segmentation.onnx", "embedding.onnx", "--sessions=4");
+  await vi.waitFor(() => expect(written).toHaveLength(4));
+  expect(workers.runSpeakerWorker).toHaveBeenLastCalledWith("a.wav", "segmentation.onnx", "embedding.onnx", expect.any(Function), false, 0.25, { sessions: 4, onLimit: expect.any(Function) });
   expect(exits).toEqual([]);
 
   vi.resetModules();

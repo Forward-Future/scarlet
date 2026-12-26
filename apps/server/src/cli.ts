@@ -311,11 +311,13 @@ if (command === "review-spots") {
     process.exit(1);
   });
 } else if (command === "diarize-audio") {
-  // Optional trailing flags: "cpu" skips the GPU runtime; "--min-duration-on=<seconds>" raises the minimum turn length.
-  if (rest.length < 3 || rest.length > 5) process.exit(2);
+  // Optional trailing flags: "cpu" skips the GPU runtime; "--min-duration-on=<seconds>" raises the minimum turn length;
+  // "--sessions=<count>" shares the work among so many sessions, and a message { sessions } sets how many are at work.
+  if (rest.length < 3 || rest.length > 6) process.exit(2);
   let cpuOnly = false;
   let minDurationOn = 0.25;
   let hasMinDuration = false;
+  let sessions = 1;
   for (const flag of rest.slice(3)) {
     if (flag === "cpu" && !cpuOnly) {
       cpuOnly = true;
@@ -324,13 +326,22 @@ if (command === "review-spots") {
       if (!Number.isFinite(value) || value <= 0 || value > 10) process.exit(2);
       minDurationOn = value;
       hasMinDuration = true;
+    } else if (/^--sessions=[2-8]$/.test(flag) && sessions === 1) {
+      sessions = Number(flag.slice("--sessions=".length));
     } else {
       process.exit(2);
     }
   }
   import("./transcribe/speakerWorker.js").then(async ({ runSpeakerWorker }) => {
     const onProgress = (progress: unknown) => process.send?.(progress);
-    const turns = hasMinDuration
+    const onLimit = (limit: (sessions: number) => void) => {
+      process.on("message", (message: { sessions?: unknown } | null) => { if (Number.isInteger(message?.sessions)) limit(message!.sessions as number); });
+      // Listening alone would keep this process from ending.
+      process.channel?.unref();
+    };
+    const turns = sessions > 1
+      ? await runSpeakerWorker(rest[0]!, rest[1]!, rest[2]!, onProgress, cpuOnly, minDurationOn, { sessions, onLimit })
+      : hasMinDuration
       ? await runSpeakerWorker(rest[0]!, rest[1]!, rest[2]!, onProgress, cpuOnly, minDurationOn)
       : await runSpeakerWorker(rest[0]!, rest[1]!, rest[2]!, onProgress, cpuOnly);
     process.stdout.write(JSON.stringify(turns));

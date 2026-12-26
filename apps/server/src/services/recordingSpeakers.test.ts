@@ -1,4 +1,6 @@
 import fs, { mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
+import type { ChildProcess } from "node:child_process";
+import { EventEmitter } from "node:events";
 import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -9,7 +11,8 @@ import * as ffmpeg from "../render/ffmpeg.js";
 import { LocalWhisperModel } from "../transcribe/localModel.js";
 import { speakerAnalysisVersion } from "../transcribe/speakerLabels.js";
 import * as speakerWorker from "../transcribe/speakerWorker.js";
-import { speakerRetryDelayMs, speakersAtOnce, speakersRunBeside } from "./recordingSpeakers.js";
+import { editorFirst } from "./editorFirst.js";
+import { speakerRetryDelayMs, speakersAtOnce, speakerSessions, speakersRunBeside } from "./recordingSpeakers.js";
 
 /** An engine whose decode, model downloads and worker program are faked; mocks a bundled GPU runtime unless `gpu: false`. */
 async function speakerFixture(opts: { gpu?: boolean; beside?: boolean; projectName?: string } = {}) {
@@ -29,6 +32,8 @@ async function speakerFixture(opts: { gpu?: boolean; beside?: boolean; projectNa
     ctx.speakers.beside = false;
   }
   if (opts.beside !== undefined) ctx.speakers.beside = opts.beside;
+  // One worker an analysis, whatever the machine running the test. The tests of sharing set more.
+  ctx.speakers.sessionsFor = () => 1;
   vi.spyOn(LocalWhisperModel.prototype, "get").mockResolvedValue("model");
   vi.spyOn(ffmpeg, "extractWav").mockImplementation(async (_file, wav) => { await writeFile(wav, "pcm"); });
   // The runtimes whose worker fails, and the runtime of each worker the engine started.
@@ -355,4 +360,89 @@ it("backs off repeated speaker analysis failures from 5m to 30m to 6h", () => {
   expect(speakerRetryDelayMs(2)).toBe(30 * 60_000);
   expect(speakerRetryDelayMs(3)).toBe(6 * 60 * 60_000);
   expect(speakerRetryDelayMs(8)).toBe(6 * 60 * 60_000);
+});
+
+it("shares an analysis only with cores and memory to spare, and where it was compared with the library", () => {
+  const GB = 1024 ** 3, settings = { render: { concurrency: 2, concurrencyChosen: false } } as Parameters<typeof speakerSessions>[0];
+  const sessions = (cores: number, available: number | undefined, memory: number, running = 0, system = "darwin-arm64") =>
+    speakerSessions(settings, running, { cores, available, memory, system });
+  // Under 16 cores nothing changes, however much memory is free.
+  expect([8, 12, 15, 16, 18, 24, 28, 64].map(cores => sessions(cores, 60 * GB, 96 * GB))).toEqual([1, 1, 1, 2, 2, 3, 4, 4]);
+  // Each session more has to leave the computer the memory it needs: 6.4 GB of 64.
+  expect([20, 8, 7.5, 6.5, 1].map(free => sessions(28, free * GB, 64 * GB))).toEqual([4, 3, 2, 1, 1]);
+  expect(sessions(28, 60 * GB, 96 * GB, 1)).toBe(2);
+  // A Mac that can't say how much memory is free, and the systems the shared work wasn't compared on.
+  expect(speakerSessions(settings, 0, { cores: 28, memory: 96 * GB, system: "darwin-arm64", available: undefined })).toBe(1);
+  expect(["darwin-x64", "win32-x64", "linux-x64", "linux-arm64"].map(system => sessions(28, 60 * GB, 96 * GB, 0, system))).toEqual([1, 1, 1, 1]);
+});
+
+/** Speaker workers that run until the test ends them, each with what it was started with and told. */
+function sharedWorkers() {
+  const workers: Array<{ sessions: number; told: unknown[]; end(error?: Error): void }> = [];
+  vi.spyOn(ffmpeg, "run").mockImplementation((_bin, args, opts) => new Promise((resolve, reject) => {
+    const told: unknown[] = [];
+    const child = Object.assign(new EventEmitter(), { connected: true, send: (message: unknown) => told.push(message) });
+    const settle = (done: () => void) => { child.emit("close"); done(); };
+    opts?.signal?.addEventListener("abort", () => settle(() => reject(opts.signal!.reason)), { once: true });
+    workers.push({ told, sessions: Number(args.find(a => a.startsWith("--sessions="))?.slice("--sessions=".length) ?? 1),
+      end: error => settle(() => error ? reject(error) : resolve(Buffer.from('[{"start":0,"end":1,"speaker":0}]'))) });
+    opts?.onStart?.(child as unknown as ChildProcess);
+  }));
+  return workers;
+}
+
+it("gives a shared analysis to the library's own session when it fails, and keeps to that session once it finished", async () => {
+  const { ctx, project, recording, said } = await speakerFixture({ gpu: false, beside: true });
+  ctx.speakers.sessionsFor = () => 4;
+  const workers = sharedWorkers();
+  const turns = async (name: string) => ctx.speakers.turns(ctx, project.id, await recording(name));
+  const first = turns("first");
+  await vi.waitFor(() => expect(workers).toHaveLength(1), { timeout: 10_000 });
+  workers[0]!.end(new Error("a session ran out of memory"));
+  await vi.waitFor(() => expect(workers).toHaveLength(2), { timeout: 10_000 });
+  workers[1]!.end();
+  expect(await first).toEqual([{ start: 0, end: 1, speaker: 1 }]);
+  const second = turns("second");
+  await vi.waitFor(() => expect(workers).toHaveLength(3), { timeout: 10_000 });
+  workers[2]!.end();
+  await second;
+  expect(workers.map(w => w.sessions)).toEqual([4, 1, 1]);
+  expect(said()).toEqual([expect.stringContaining("a session ran out of memory")]);
+});
+
+it("goes on sharing after a recording neither way could read, and starts no second worker for an analysis that was stopped", async () => {
+  const { ctx, project, recording, said } = await speakerFixture({ gpu: false, beside: true });
+  ctx.speakers.sessionsFor = () => 2;
+  const workers = sharedWorkers();
+  const unreadable = ctx.speakers.turns(ctx, project.id, await recording("unreadable"));
+  unreadable.catch(() => {});
+  for (const n of [1, 2]) {
+    await vi.waitFor(() => expect(workers).toHaveLength(n), { timeout: 10_000 });
+    workers[n - 1]!.end(new Error("unreadable audio"));
+  }
+  await expect(unreadable).rejects.toThrow("unreadable audio");
+  const stopped = ctx.speakers.turns(ctx, project.id, await recording("stopped"));
+  stopped.catch(() => {});
+  await vi.waitFor(() => expect(workers).toHaveLength(3), { timeout: 10_000 });
+  ctx.stopMedia(project.id);
+  await expect(stopped).rejects.toThrow();
+  expect(workers.map(w => w.sessions)).toEqual([2, 1, 2]);
+  expect(said()).toHaveLength(1);
+});
+
+it("has one session at work while the editor plays, and shares them between recordings", async () => {
+  const { ctx, project, recording } = await speakerFixture({ gpu: false, beside: true });
+  ctx.speakers.sessionsFor = (_settings, running) => running ? 2 : 4;
+  ctx.speakers.most = 4;
+  const playing = vi.spyOn(editorFirst, "editorActive").mockReturnValue(false);
+  const workers = sharedWorkers();
+  const camera = ctx.speakers.turns(ctx, project.id, await recording("camera"), undefined, true);
+  await vi.waitFor(() => expect(workers).toHaveLength(1), { timeout: 10_000 });
+  expect(workers[0]!.told).toEqual([]);
+  playing.mockReturnValue(true);
+  await vi.waitFor(() => expect(workers[0]!.told).toEqual([{ sessions: 1 }]), { timeout: 10_000 });
+  playing.mockReturnValue(false);
+  await vi.waitFor(() => expect(workers[0]!.told.at(-1)).toEqual({ sessions: 4 }), { timeout: 10_000 });
+  workers[0]!.end();
+  await camera;
 });
