@@ -2941,7 +2941,7 @@ it.each(["playback", "full", "export"] as const)("rebuilds %s with the updated a
 });
 
 it.each((["playback", "full", "export"] as const).flatMap(kind =>
-  (["before-frame-placement", "before-trim-tail", "before-graphic-hold", "before-video-colors", "before-clip-sound", "before-held-end", "before-section-color", "before-on-screen", "before-edge-room"] as const).map(revision => ({ kind, revision }))),
+  (["before-frame-placement", "before-trim-tail", "before-graphic-hold", "before-video-colors", "before-clip-sound", "before-held-end", "before-section-color", "before-on-screen", "before-edge-room", "before-selection-steps"] as const).map(revision => ({ kind, revision }))),
 )("rebuilds $kind after a fractional cut without losing a queued job ($revision)", async ({ kind, revision }) => {
   const { ctx } = workspace;
   // A phone's pictures come unevenly.
@@ -2961,6 +2961,9 @@ it.each((["playback", "full", "export"] as const).flatMap(kind =>
     if (camera.kind === "media" && revision === "before-edge-room") {
       camera.transform = Transform.parse({ borderWidth: 12 });
       camera.keyframes = [{ time: 0, ease: "linear", transform: { scale: 0.7 } }, { time: 1, ease: "linear", transform: { scale: 1 } }];
+    }
+    if (camera.kind === "media" && revision === "before-selection-steps") {
+      camera.effects = [{ type: "grade", enabled: true, params: { exposure: 0.2, qualifier: { hue: 30, width: 30 } } }];
     }
     // A cut left this take shorter than its fade-out.
     if (camera.kind === "media" && revision === "before-clip-sound") camera.audioFadeOut = 3;

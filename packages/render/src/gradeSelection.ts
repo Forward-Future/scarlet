@@ -15,28 +15,162 @@ function edge(distance: string, softness: number) {
   return `(st(6,clip((1-(${distance}))/${softness},0,1));ld(6)*ld(6)*(3-2*ld(6)))`;
 }
 
-function hueWeight(center: number, width: number, softness: number) {
+function hueDistance(center: number, width: number) {
   const delta = `abs(${H}-${center})`;
-  return `if(${D},${edge(`min(${delta},360-${delta})/${width}`, softness)},0)`;
+  return `min(${delta},360-${delta})/${width}`;
 }
 
-export function qualifierPlane(q: NonNullable<Grade["qualifier"]>, mix: number) {
+function hueWeight(center: number, width: number, softness: number) {
+  return `if(${D},${edge(hueDistance(center, width), softness)},0)`;
+}
+
+type Qualifier = NonNullable<Grade["qualifier"]>;
+
+/** The weight of a saturation or luma within its limits. */
+function rangeWeight(value: string, limits: number[], fade: number) {
+  const lo = limits[0]!, hi = limits[1]!;
+  if (lo === 0 && hi === 1) return "1";
+  const normalized = `(2*${value}-${lo}-${hi})/${hi-lo}`;
+  return edge(lo === 0 ? normalized : hi === 1 ? `-(${normalized})` : `abs(${normalized})`, fade);
+}
+
+/** The selection as one formula for every pixel: exact, and many times slower than the rest of a grade. */
+function qualifierFormula(q: Qualifier, mix: number) {
   const fade = q.softness ?? .2;
-  const range = (value: string, limits: number[]) => {
-    const lo = limits[0]!, hi = limits[1]!;
-    if (lo === 0 && hi === 1) return "1";
-    const normalized = `(2*${value}-${lo}-${hi})/${hi-lo}`;
-    return edge(lo === 0 ? normalized : hi === 1 ? `-(${normalized})` : `abs(${normalized})`, fade);
-  };
   const setup = [rgb, ...(q.hue !== undefined || q.saturation ? [chroma] : []), ...(q.hue !== undefined ? [hue] : [])];
   const factors = [
     ...(q.hue !== undefined ? [hueWeight(q.hue, q.width!, fade)] : []),
-    ...(q.saturation ? [range(S, q.saturation)] : []),
-    ...(q.luma ? [range(Y, q.luma)] : []),
+    ...(q.saturation ? [rangeWeight(S, q.saturation, fade)] : []),
+    ...(q.luma ? [rangeWeight(Y, q.luma, fade)] : []),
   ].join("*");
   // geq computes only the red plane, then extractplanes gives a 16-bit grayscale weight.
   const expr = [...setup, `${65535 * mix}*(${q.invert ? "1-" : ""}${factors})`].join(";");
   return `scale=iw:ih,format=gbrp16le,geq=r='${expr}':g=0:b=0:i=nearest,extractplanes=r`;
+}
+
+/** Whether the limits leave anything out. */
+const limited = (limits: number[] | undefined) => !!limits && !(limits[0] === 0 && limits[1] === 1);
+
+/**
+ * The most the steps of `qualifierSteps` can move a weight from the formula's, in 65535ths. A hue is measured to within
+ * 30/65535 of a degree, a saturation to within 0.5/65535 and a luma to within 0.65/65535. A soft edge climbs at most 1.5
+ * times as fast as a straight one. The weights themselves are rounded by up to 3.
+ */
+function furthestOff(q: Qualifier) {
+  const half = (limits: number[]) => (limits[1]! - limits[0]!) / 2;
+  return 3 + 1.5 / (q.softness ?? .2) * ((q.hue === undefined ? 0 : 30 / q.width!)
+    + (limited(q.saturation) ? 0.5 / half(q.saturation!) : 0) + (limited(q.luma) ? 0.65 / half(q.luma!) : 0));
+}
+
+// Three quarters of a level of a ten-bit picture's 1023, so the corrected picture stays within one level.
+const CLOSE_ENOUGH = 48;
+
+/** The six orders of the channels, brightest first, and the hue as the middle one goes from the darkest (0) to the brightest (1). */
+const SECTORS = [["r", "g", "b", "60*F"], ["g", "r", "b", "120-60*F"], ["g", "b", "r", "120+60*F"],
+  ["b", "g", "r", "240-60*F"], ["b", "r", "g", "240+60*F"], ["r", "b", "g", "mod(360-60*F,360)"]] as const;
+
+/**
+ * The selection from steps over whole planes and tables of one value, each of which FFmpeg does in a pass of its own.
+ * Every FFmpeg since 5.1 has to draw the same, so two of its steps are kept away from: `blend`'s own division, which
+ * overflows on bright samples in some builds, and a `threshold` whose answer matters where both sides are equal, which
+ * changed in 6.0. The divisions are short sums instead.
+ */
+function qualifierSteps(q: Qualifier, mix: number, tag: string) {
+  const fade = q.softness ?? .2;
+  const lines: string[] = [], uses = new Map<string, number>();
+  let planes = 0;
+  const plane = () => `[${tag}q${planes++}]`;
+  /** Reads a plane. One that is read more than once is split at the end. */
+  const read = (name: string) => {
+    const n = uses.get(name) ?? 0;
+    uses.set(name, n + 1);
+    return `${name.slice(0, -1)}u${n}]`;
+  };
+  const step = (filter: string, ...from: string[]) => {
+    const to = plane();
+    lines.push(`${from.map(read).join("")}${filter}${to}`);
+    return to;
+  };
+  const blend = (mode: string, a: string, b: string) => step(`blend=all_mode=${mode}`, a, b);
+  /**
+   * `a / b` from `from` to 65535, or 0 where `b` is. FFmpeg's threads can share the sum, so it can't store anything, and
+   * it drops the fraction of what it gives.
+   */
+  const ratio = (a: string, b: string, from: number) => step(`blend=all_expr='if(B,min(65535,${65535 - from}*A/B+${from + .5}),0)'`, a, b);
+
+  const [wantHue, wantSaturation, wantLuma] = [q.hue !== undefined, limited(q.saturation), limited(q.luma)];
+  const several = [wantHue, wantSaturation, wantLuma].filter(Boolean).length > 1;
+  // Half of the finished weight. `lut` holds a gray plane to 65280, so the two halves are added at the end.
+  const half = (weight: string) => `round(${65535 * mix}*(${q.invert ? "1-" : ""}${weight})/2)`;
+  // blend multiplies in 32 bits with a sign: 46340 squared is the most that fits.
+  const table = (weight: string) => `lut=c0='${several ? `round(46340*${weight})` : half(weight)}'`;
+  const weights: string[] = [];
+  const [r, g, b] = [plane(), plane(), plane()], channel = { r, g, b };
+  if (wantLuma) {
+    // Red and blue are mixed first: their rounding then counts for little. Both mixes drop half a step on average.
+    const mixed = (share: number, a: string, b: string) => step(`blend=all_mode=normal:all_opacity=${share}`, a, b);
+    const luma = mixed(0.2848, mixed(0.2126 / 0.2848, r, b), g);
+    weights.push(step(table(rangeWeight("((val+0.6424)/65535)", q.luma!, fade)), luma));
+  }
+  // A sector spans 60 degrees. One that ends before the selection begins is left out.
+  const sectors = wantHue ? SECTORS.map((_, i) => Math.abs((30 + 60 * i - q.hue! + 540) % 360 - 180) < 30 + q.width!) : [];
+  const alone = sectors.filter(Boolean).length === 1;
+  let bottom!: string, spread!: string, less!: string, more!: string;
+  if (wantSaturation || wantHue && !alone) {
+    [more, less] = [blend("lighten", r, g), blend("darken", r, g)];
+    const top = blend("lighten", more, b);
+    bottom = blend("darken", less, b);
+    spread = blend("subtract", top, bottom);
+    if (wantSaturation) weights.push(step(table(rangeWeight("(val/65535)", q.saturation!, fade)), ratio(spread, top, 0)));
+  }
+  if (wantHue) {
+    /** The weights in one order of the channels. A gray has no hue: 0 is kept for it. */
+    const order = (i: number, part: string) =>
+      step(table(`if(val,st(5,${SECTORS[i]![3].replace("F", "((val-1)/65534)")});${edge(hueDistance(q.hue!, q.width!), fade)},0)`), part);
+    if (alone) {
+      // The selection ends within one order of the channels. Any other order comes out as one of its two ends, where the
+      // weight is 0, so nothing has to be told apart.
+      const i = sectors.indexOf(true), [first, second, last] = SECTORS[i]!;
+      const above = (name: "r" | "g" | "b") => blend("subtract", channel[name], channel[last]);
+      weights.push(order(i, ratio(above(second), above(first), 1)));
+    } else {
+      const middle = blend("lighten", less, blend("darken", more, b));
+      const part = ratio(blend("subtract", middle, bottom), spread, 1);
+      let none: string | undefined;
+      const nothing = () => none ??= step(table("0"), part);
+      const [rgb, grb, gbr, bgr, brg, rbg] = sectors.map((selected, i) => selected ? order(i, part) : undefined);
+      // Two channels alike have the same hue in either order, so it doesn't matter which side `threshold` takes them to.
+      const larger = (a: string, b: string, first: string | undefined, second: string | undefined) =>
+        first || second ? step("threshold", a, b, second ?? nothing(), first ?? nothing()) : undefined;
+      weights.push(larger(r, g, larger(g, b, rgb, larger(r, b, rbg, brg)), larger(r, b, grb, larger(g, b, gbr, bgr)))!);
+    }
+  }
+  let full = 46340;
+  const product = weights.reduce((a, b) => {
+    full = Math.floor(full * 46340 / 65535);
+    return blend("multiply", a, b);
+  });
+  const halves = several ? step(`lut=c0='${half(`min(1,val/${full})`)}'`, product) : product;
+  // The two halves of a full weight are 32768 each. The sum stops at 65535.
+  lines.push(`${read(halves)}${read(halves)}blend=all_mode=addition,format=gray16le`);
+  const splits = [...uses].map(([name, n]) => `${name}${n > 1 ? `split=${n}` : "null"}${Array.from({ length: n }, (_, i) => `${name.slice(0, -1)}u${i}]`).join("")}`);
+  return [`scale=iw:ih,format=gbrp16le,extractplanes=r+g+b${r}${g}${b}`, ...splits, ...lines].join(";");
+}
+
+/** Whether `qualifierPlane` takes the whole-plane steps for this range in a video. */
+export function takesSteps(q: Qualifier) {
+  return (q.hue !== undefined || limited(q.saturation) || limited(q.luma)) && furthestOff(q) <= CLOSE_ENOUGH;
+}
+
+/**
+ * A 16-bit gray plane of how much of the correction each pixel gets. The formula works it out exactly but slowly, so
+ * the whole-plane steps stand in wherever they can be shown to give the same picture to within a level. A hard edge or
+ * a very narrow range, where the smallest difference in a color can select a pixel or not, keeps the formula. So does a
+ * single picture of under a million pixels, which is drawn sooner than the tables are made. A video never does for its
+ * size, so all its sections agree.
+ */
+export function qualifierPlane(q: Qualifier, mix: number, tag: string, singlePixels = Infinity) {
+  return takesSteps(q) && singlePixels >= 1_000_000 ? qualifierSteps(q, mix, tag) : qualifierFormula(q, mix);
 }
 
 /** A 33-point cube has about two degrees between adjacent saturated hue samples, and farther

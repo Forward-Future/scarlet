@@ -6,7 +6,7 @@ import { statSync } from "node:fs";
 import path from "node:path";
 import { clipEnd, isBlankCaption, mediaSourceWindow, pictureOrder, previewPixelHeight, sha256, SOURCE_PREVIEW_SECONDS, stableStringify } from "@scarlet/timeline";
 import type { Clip, MediaAsset, MediaClip, Project, Timeline, TimeRange, Track, TransitionPlan } from "@scarlet/timeline";
-import { audioEffectDelay, effectKind, hasColorBalance, hasPixelSizedEffect, hasRevisedRegion, hasRevisedSound, lutName } from "./effects.js";
+import { audioEffectDelay, effectKind, hasColorBalance, hasPixelSizedEffect, hasRevisedRegion, hasRevisedSound, hasSteppedSelection, lutName } from "./effects.js";
 import { captionCues } from "./captionCues.js";
 import { captionFixes, captionRendererKind } from "./chromeCaptions.js";
 import { familyFiles, resolveFontFile, resolveWebFontFile, type CaptionFontWeight, type FontOptions } from "./fonts.js";
@@ -65,6 +65,8 @@ export interface SegmentKeyOptions {
   previousOnScreen?: boolean;
   /** Verify a queued job from before a moving clip's border and shadow had room on every side (`needsEdgeRoom`). */
   previousEdgeRoom?: boolean;
+  /** Verify a queued job from before a grade's range was measured in steps (`hasSteppedSelection`). */
+  previousSelection?: boolean;
   /** Verify a queued job from before every picture left in the video's colours, whatever it is stored in (`recordingColors`). */
   previousColors?: boolean;
   /** A whole program is split into picture sections after this fingerprint is taken. */
@@ -292,6 +294,8 @@ function segmentClip(clip: Clip, range: TimeRange, media: Map<string, MediaAsset
   const colorBalance = (!format.previousColors && track.kind === "video" && !track.hidden && hasColorBalance(mergedEffects)) || undefined;
   // A blurred or pixelated region that ends past the picture's edge (`hasRevisedRegion`), on the clip or its track.
   const revisedRegion = (!format.previousClipSound && track.kind === "video" && !track.hidden && hasRevisedRegion(mergedEffects)) || undefined;
+  // The weight of a grade's range can differ by a hair from before. Set those clips apart, so a video never has some of each.
+  const steppedSelection = (!format.previousSelection && track.kind === "video" && !track.hidden && hasSteppedSelection(mergedEffects)) || undefined;
   // Animated transforms render with subpixel `perspective` instead of integer `scale:eval=frame` + `overlay`.
   // Tagging only clips that actually animate invalidates previously cached shaky segments without disturbing others.
   // Clips using animated crop/rotation, masks, or extended easing use MOTION_TRANSFORM_REVISION so old cached renders never collide.
@@ -374,7 +378,7 @@ function segmentClip(clip: Clip, range: TimeRange, media: Map<string, MediaAsset
   if (!renderSourceHash(asset) || mergedEffects.some(effect => effect.enabled && effect.type === "lut" && (beforeCounted || !format.luts?.some(([name]) => name === lutName(effect.params))))) {
     // Pending/legacy sources retain the old placement-sensitive identity, and so do LUTs whose files aren't said beside
     // it. With those said, a cut no longer redraws every later shot that has a look from a LUT.
-    return { ...rest, timelineIn, range, media: mediaFingerprint(asset, format), pictureClock, fileClock, frameFill, lastFrame, endSlack, trimTail, heldEnd, heldStart, pastEnd, onScreen, graphicHold, lateTail, rampAudio, revisedSound, soundContext, sampleWindow, fullPicture, colorBalance, revisedRegion, frameClock, motion, smoothTransform, edgeRoom, fromLog, pictureFadeLead, ...clipSound };
+    return { ...rest, timelineIn, range, media: mediaFingerprint(asset, format), pictureClock, fileClock, frameFill, lastFrame, endSlack, trimTail, heldEnd, heldStart, pastEnd, onScreen, graphicHold, lateTail, rampAudio, revisedSound, soundContext, sampleWindow, fullPicture, colorBalance, revisedRegion, steppedSelection, frameClock, motion, smoothTransform, edgeRoom, fromLog, pictureFadeLead, ...clipSound };
   }
   const { sourceIn, sourceOut: _out, ...input } = rest;
   const audioStart = rest.audioFadeIn || rest.audioFadeOut || rest.volumeKeyframes?.length ? p.local0 : 0;
@@ -388,7 +392,7 @@ function segmentClip(clip: Clip, range: TimeRange, media: Map<string, MediaAsset
   return { ...input, ...(beforeCounted ? {} : keyedTimes(rest)), placement, media: mediaFingerprint(asset, format),
     seek: fnum(freeze ? sourceIn : win!.start), sourceDuration: fnum(freeze ? p.vis : win!.duration),
     videoStart: fnum(videoStart), audioStart: fnum(audioStart), rampStart, shift: fnum(p.pos - videoStart), delaySamples: format.pictureOnly ? undefined : Math.round(p.pos * settings.sampleRate),
-    pictureClock, fileClock, videoFadeStart: fadeStart(rest.videoFadeOut), audioFadeStart: fadeStart(rest.audioFadeOut), frameFill, lastFrame, endSlack, trimTail, heldEnd, heldStart, pastEnd, onScreen, graphicHold, lateTail, rampAudio, revisedSound, soundContext, sampleWindow, fullPicture, colorBalance, revisedRegion, frameClock, motion, smoothTransform, edgeRoom, fromLog, pictureFadeLead, ...clipSound };
+    pictureClock, fileClock, videoFadeStart: fadeStart(rest.videoFadeOut), audioFadeStart: fadeStart(rest.audioFadeOut), frameFill, lastFrame, endSlack, trimTail, heldEnd, heldStart, pastEnd, onScreen, graphicHold, lateTail, rampAudio, revisedSound, soundContext, sampleWindow, fullPicture, colorBalance, revisedRegion, steppedSelection, frameClock, motion, smoothTransform, edgeRoom, fromLog, pictureFadeLead, ...clipSound };
 }
 
 /** Fingerprint the rendered window independently of its absolute timeline position. */
