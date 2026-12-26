@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -78,6 +78,19 @@ async function settledTwoPieces() {
   while (pending.size) await Promise.allSettled([...pending]);
   return media;
 }
+
+it("clears the clips an earlier run left without touching one made right after it starts", async () => {
+  const folder = join(workspace.ctx.paths.tmp, "watch-edit"), left = join(folder, "earlier"), fresh = join(folder, "fresh", "0-60.mp4");
+  await workspace.ctx.close();
+  // Enough for the clearing to be still at work when the first clip is made.
+  for (let i = 0; i < 50; i++) { mkdirSync(join(left, String(i)), { recursive: true }); writeFileSync(join(left, String(i), "0-60.mp4"), "old"); }
+  workspace = createApp({ dataDir: directory, skillsSeedDir: join(directory, "empty-seed"), env: {}, log: () => {} });
+  expect(existsSync(left)).toBe(false);
+  mkdirSync(join(folder, "fresh"), { recursive: true });
+  writeFileSync(fresh, "new");
+  await vi.waitFor(() => expect(readdirSync(workspace.ctx.paths.tmp).filter(name => name.startsWith("watch-edit"))).toEqual(["watch-edit"]), { timeout: 20_000 });
+  expect(existsSync(fresh)).toBe(true);
+}, 30_000);
 
 it("returns the requested edited sound right to both edges, without rendering a picture", async () => {
   await twoPieces();
