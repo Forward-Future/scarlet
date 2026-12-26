@@ -109,7 +109,7 @@ export const scarletRenderAdapter: RenderAdapter = {
     const result = await R.makeProxy(input, output, { ...opts, hwaccel: hwaccel(opts as RenderOptions) });
     // A scrub window is a few seconds of work, made as the editor scrubs: only what it fell back from is kept.
     for (const warning of result.warnings) R.logRender(`[media] proxy: ${R.logReason(warning, 300)}`, `proxy-warning:${warning}`);
-    if (!opts.range) {
+    if (!opts.range && !result.reused) {
       R.logRender(`[media] proxy encoded with ${result.encoder ?? "libx264"} in ${R.logElapsed(Date.now() - started)}: ` +
         `${result.duration.toFixed(1)} s, ${result.hasVideo ? (opts.height ? `${opts.height}p` : "default height") : "sound only"}${result.warnings.length ? `, ${result.warnings.length} fallbacks` : ""}`);
     }

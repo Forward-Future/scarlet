@@ -12,6 +12,7 @@ import type { MediaWithStatus } from "../repo/projects.js";
 import { fullProxyVariants, legacyFullPicture, previewIdentity, sourceCheckpointDir } from "./previewPictures.js";
 import { computerCrowded } from "./computerLoad.js";
 import { editorFirst } from "./editorFirst.js";
+import { rememberFinishedCopy, takeFinishedCopy, type FinishedCopy } from "./finishedCopies.js";
 import { effectiveRenderLimits, type RenderLimits } from "./machine.js";
 
 type SourceMedia = MediaWithStatus & { projectId: string };
@@ -148,6 +149,10 @@ class SourcePreviews {
       };
       ctx.log(`[media] proxy_started ${target}`);
       let interrupted = false;
+      // A copy named by the recording's own fingerprint may already be finished in another project.
+      const name = basename(file);
+      const shareable = media.kind === "video" && !!identity.shared && name.includes(identity.shared);
+      let recipe: string | undefined, taken: FinishedCopy | undefined;
       try {
         await mkdir(ctx.paths.proxies(media.projectId), { recursive: true });
         signal.throwIfAborted();
@@ -159,6 +164,11 @@ class SourcePreviews {
           takePriorityTime: () => takePriorityTime(ctx, media.id),
           onFallback: stage => ctx.log(`[media] proxy_fallback ${target} stage=${stage}`),
           onProgress: p => { job.progress = p; job.remainingSeconds = timeLeft(p); },
+          ...(shareable ? { takeFinished: async (made: string) => {
+            recipe = made;
+            taken = await takeFinishedCopy(ctx, media, name, made, temp, signal);
+            return !!taken;
+          } } : {}),
         });
         await identity.check();
         signal.throwIfAborted();
@@ -176,6 +186,8 @@ class SourcePreviews {
           await rm(checkpointDir, { recursive: true, force: true, maxRetries: 5 }).catch(error => ctx.log(`[media] ${media.id} couldn’t remove its source checkpoints: ${error}`));
         }
         this.fullJobs.delete(file);
+        // The editor has the copy by now. Reading it back only lets a later project take it.
+        if (recipe) await rememberFinishedCopy(ctx, media.projectId, file, recipe, signal, taken);
       } catch (error) {
         interrupted = signal.aborted;
         delete job.remainingSeconds;
