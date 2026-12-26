@@ -784,7 +784,7 @@ MODELS="/path/to/local/models" SCARLET_BIN_DIR="/Applications/Scarlet.app/Conten
 
 The app's log of 2026-12-17 to 12-25 held 39 finished previews of 238–561 sections. In 19 of them the last thing the preview waited for was one FFmpeg encoding the whole soundtrack to AAC on one core. Now a soundtrack of two minutes or more is encoded in parts of 30 s, on up to a quarter of the cores and at most eight (two on a computer with twice as much work as cores), and the parts are written as one file (`packages/render/src/soundParts.ts`).
 
-Each part starts four to six seconds before the one ahead of it ends. It takes over right after a packet that both encoders made alike, byte for byte, so every packet is still decoded after the one its encoder made before it. Where two parts have no such packet they are encoded again as one, and with more than one in eight joins like that, as in a steady tone, one encoder does the whole, as it does whenever anything fails.
+Each part starts four to six seconds before the one ahead of it ends. It takes over right after a packet that both encoders made alike, byte for byte, so every packet is still decoded after the one its encoder made before it. Where two parts have no such packet they are encoded again as one. Where too many joins are like that, one encoder does the whole, as it does whenever anything fails (“When the parts have little in common”, below).
 
 Measured on December 25, 2026 (M3 Ultra, 28 cores, shared with other work at a load of 19–49), main `597e88c9` and this branch in turn, with the sections already mixed:
 
@@ -818,4 +818,26 @@ Measured on December 25, 2026 on the same Mac at a load of 5–16 (25 in the hou
 
 In an hour of computer speech over a soft tone, the parts were as close to the mix as one encoder: 41.2 dB against 41.0, and 30.5 against 29.3 in the worst second. Three other ordinary encodes had 40.8–40.9 and 28.3–30.3. Any encode misses a moment now and then, for some 10 ms: four single encodes had 6–13 such spots in the hour and the parts 16, none of them within 0.1 s of a join and three in the two seconds after one, where chance would put one. Apple's decoder gave the same picture.
 
-Where the parts have too little in common, the try costs its own time: 3.0 s became 4.1 s for one mix of two and a half minutes. Measuring the loudness of an edit of a few clips still takes one FFmpeg, with no encoder in it.
+Measuring the loudness of an edit of a few clips still takes one FFmpeg, with no encoder in it.
+
+### When the parts have little in common
+
+At first one encoder did the whole as soon as more than one join in eight had no packet in common. Dense stereo sound misses more than that, so much music was encoded in parts for a while and then all over again, which took longer than before there were parts. Missing one is no reason to stop, since the two parts are encoded again as one. What counts is how much would be done twice.
+
+It now goes by the share of joins missing so far, counted from the start of the sound: at one more than half, one encoder takes over. A long soundtrack is allowed one more for every 20 joins, to get past a hard stretch, unless there are only two encoders, which make up for little that is done twice (`tooFewJoins`). A higher limit on the whole count was worse: with half of all joins allowed, sound that never matches was only given up near the end.
+
+Measured on December 26, 2026 on the same Mac at a load of 4–19, medians of three, encoding alone:
+
+| Sound, encoders | One encoder | One in eight | Now |
+| --- | ---: | ---: | ---: |
+| 46 min of music, three | 35.7 s | 48.1 s | 19.5 s |
+| 12 min of music, three | 9.4 s | 11.2 s | 6.2 s |
+| 12 min of music, eight | 9.7 s | 10.1 s | 3.9 s |
+| 12 min of music, two (n=2) | 9.3 s | 11.4 s | 8.1 s |
+| 5 min of music, two | 3.9 s | 6.0 s | 4.5 s |
+| 12 min of speech, three | 8.4 s | 4.0 s | 4.1 s |
+| 12 min of noise like rain, which never matches, three | 6.5 s | 7.2 s | 7.2 s |
+| 2½ min of it, two | 1.4 s | 2.2 s | 2.2 s |
+| 5 min of speech over dense music, two (n=2) | 5.0 s | 6.9 s | 8.4 s |
+
+So sound that never matches still pays for the try, 0.4 to 0.8 s here at any length up to 12 minutes, and with two encoders sound that matches at about half of its joins can lose more than before.
