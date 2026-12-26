@@ -155,7 +155,8 @@ function qualifierSteps(q: Qualifier, mix: number, tag: string) {
   // The two halves of a full weight are 32768 each. The sum stops at 65535.
   lines.push(`${read(halves)}${read(halves)}blend=all_mode=addition,format=gray16le`);
   const splits = [...uses].map(([name, n]) => `${name}${n > 1 ? `split=${n}` : "null"}${Array.from({ length: n }, (_, i) => `${name.slice(0, -1)}u${i}]`).join("")}`);
-  return [`scale=iw:ih,format=gbrp16le,extractplanes=r+g+b${r}${g}${b}`, ...splits, ...lines].join(";");
+  // A picture with transparency keeps it here: FFmpeg 9 loses half of some rows when it only drops that.
+  return [`scale=iw:ih,format=gbrp16le|gbrap16le,extractplanes=r+g+b${r}${g}${b}`, ...splits, ...lines].join(";");
 }
 
 /**

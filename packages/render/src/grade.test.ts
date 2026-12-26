@@ -246,6 +246,37 @@ describe("editable grades in the renderer", () => {
     } finally { computer.gb = 16; }
   }, 60_000);
 
+  // FFmpeg 9 leaves half of each thread's last row empty as it drops the transparency of a 16-bit RGB picture.
+  it.each<[string, "card" | "camera", Grade, Grade?]>([
+    ["a graphic, by brightness", "card", { exposure: .5, qualifier: { luma: [.2, .9] } }],
+    ["a graphic, where the range takes in black", "card", { exposure: .5, qualifier: { luma: [0, .3] } }],
+    ["a graphic, by color and saturation", "card", { exposure: .5, qualifier: { hue: 24, width: 90, saturation: [.2, 1] } }],
+    ["a recording with another effect first", "camera", { exposure: .5, qualifier: { hue: 24, width: 20 } }, { contrast: 1.05 }],
+    ["a recording with a range first", "camera", { exposure: .3, qualifier: { luma: [.2, .9] } }, { exposure: .2, qualifier: { hue: 24, width: 30 } }],
+  ])("corrects every row of one color alike in steps in %s", async (_, source, grade, first) => {
+    const card = source === "card", path = card ? "solid.mov" : "solid.mp4";
+    await ff("-f", "lavfi", "-i", `color=0xd07030:s=322x180:r=10:d=1,format=${card ? "yuva444p10le" : "yuv420p"}`,
+      ...(card ? ["-c:v", "prores_ks", "-profile:v", "4444"] : ["-c:v", "libx264"]), join(dir, path));
+    const project = createProject("Color", { width: 322, height: 180, fps: 10 });
+    project.media.push({ id: "m", kind: card ? "graphic" : "video", name: "Solid", path, width: 322, height: 180, fps: 10, hasAlpha: card });
+    const timeline = emptyTimeline(project.id), effects = [...(first ? [effect(first)] : []), effect(grade)];
+    expect(hasSteppedSelection([effect(grade)])).toBe(true);
+    timeline.tracks[0]!.clips = [makeMediaClip("m", 0, 1, 0, { effects })];
+    const graph = await buildFilterGraph(project, timeline, { start: 0, end: .2 }, { mediaRoot: dir, tempDir: dir, pictureOnly: true });
+    try {
+      // One row was lost for each thread, so it asks for four on any computer.
+      const { stdout, stderr } = await runCapture(resolveFfmpeg(), ["-v", "verbose", "-filter_complex_threads", "4", ...graph.args, "-frames:v", "1", "-pix_fmt", "rgb24", "-f", "rawvideo", "-"]);
+      expect(stdout.length).toBe(322 * 180 * 3);
+      const off = [];
+      for (let y = 0; y < 180; y++) for (let x = 0; x < 322; x++) {
+        if ([0, 1, 2].some(c => Math.abs(stdout[3 * (322 * y + x) + c]! - stdout[c]!) > 8)) { off.push(`row ${y} from ${x}`); break; }
+      }
+      expect(off).toEqual([]);
+      // Nor does it ask an FFmpeg without the fault for that conversion.
+      expect(stderr.toString().split("\n").filter(line => /fmt:gbrap(1\d)[lb]e .*-> .*fmt:gbrp\1[lb]e|fmt:gbrp(1\d)[lb]e .*-> .*fmt:gbrap\2[lb]e/.test(line))).toEqual([]);
+    } finally { await graph.cleanup(); }
+  });
+
   it("prevents a local grade from changing the preceding grade or white balance outside its mask", async () => {
     const local = effect({ exposure: .5, mask: { shape: "rect", box: [.8,0,1,1], feather: 0 } });
     for (const first of [effect({ contrast: .9 }), { type: "whiteBalance", enabled: true, params: { warmth: .3 } }]) {
