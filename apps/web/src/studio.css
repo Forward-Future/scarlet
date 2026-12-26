@@ -900,6 +900,9 @@
 /* The scroll bar's room is kept on a short section too, so the page doesn't step sideways from one section to the next. */
 .settings-scroll { flex: 1; min-height: 0; overflow-y: auto; scrollbar-gutter: stable; }
 .settings-page { max-width: 860px; }
+/* All media lands after the page is drawn and makes it longer. Unless the page is drawn as one group, WebKit then keeps
+   a picture the size of the window for good, about 16 MB on a sharp screen, each time the editor comes back here. */
+.settings-page[data-section="media"] { isolation: isolate; }
 .settings-page[data-section="style-guides"] { max-width: 1050px; }
 .settings-page .page-heading { align-items: center; gap: 12px; margin-bottom: 16px; }
 .settings-section-title { font-size: clamp(24px, 2.4vw, 32px); line-height: 1.13; font-weight: 600; letter-spacing: -.028em; }
