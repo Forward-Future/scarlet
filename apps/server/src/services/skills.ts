@@ -219,7 +219,7 @@ export function updateSkill(ctx: Ctx, user: User | null, existing: Skill, body: 
 }
 
 /** The editor's choice between two wordings of the same lines, edited on two computers. */
-export function settleConflict(ctx: Ctx, user: User | null, skill: Skill, { createdAt, use, change }: SettleSkillConflictRequest): Skill {
+export function settleConflict(ctx: Ctx, user: User | null, skill: Skill, { createdAt, use, change }: SettleSkillConflictRequest) {
   const asked = skill.conflicts?.find(c => c.createdAt === createdAt);
   if (!asked) throw conflict("already_settled", "You already chose between these.");
   const other = withOtherWording(skill, ctx.repos.skillVersions.list(skill.id), asked);
@@ -232,12 +232,14 @@ export function settleConflict(ctx: Ctx, user: User | null, skill: Skill, { crea
   // Nothing but empty lines left to choose between is nothing to ask.
   const asks = content.replace(/\s+/g, "") !== left.replace(/\s+/g, "");
   const conflicts = skill.conflicts!.filter(c => asks || c !== asked);
-  const saved = updateSkill(ctx, user, { ...skill, conflicts: conflicts.length ? conflicts : undefined }, { content });
-  if (!asks) return saved;
-  const beside = ctx.repos.skillVersions.list(skill.id).at(-1)?.createdAt;
-  const next = ctx.repos.skills.put({ ...saved, conflicts: conflicts.map(c => c === asked ? { ...asked, content: left, beside } : c) });
-  ctx.bus.publish({ type: "skill.updated", skill: next });
-  return next;
+  return { skill, content, save: () => {
+    const saved = updateSkill(ctx, user, { ...skill, conflicts: conflicts.length ? conflicts : undefined }, { content });
+    if (!asks) return saved;
+    const beside = ctx.repos.skillVersions.list(skill.id).at(-1)?.createdAt;
+    const next = ctx.repos.skills.put({ ...saved, conflicts: conflicts.map(c => c === asked ? { ...asked, content: left, beside } : c) });
+    ctx.bus.publish({ type: "skill.updated", skill: next });
+    return next;
+  } };
 }
 
 /**

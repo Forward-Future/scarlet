@@ -43,6 +43,7 @@ import { actorFor, logActivity, quote } from "./activity.js";
 import { assertDiskSpace } from "./diskSpace.js";
 import { editorFirst } from "./editorFirst.js";
 import { adoptLinkedFiles, attachmentName, convertUnreadablePictures, swapInFolder } from "./graphics.js";
+import { checkRewrite } from "./skillChecks.js";
 import { mergeLearnStyle, mergeValue, withoutLostPairings, type LearnStyleValues } from "./learnMerge.js";
 import { pictureLane } from "./pictureWork.js";
 import { createSkill, offerWording, parseFrontmatter, updateSkill } from "./skills.js";
@@ -1205,7 +1206,7 @@ export async function saveLearnSessionToLibrary(
   }
   const slug = parsedSlug.data;
 
-  const publish = ctx.db.transaction((stills: Map<string, PreparedStill>) => {
+  const prepare = () => {
     const current = ctx.repos.learnSessions.get(learnId);
     if (!current) throw notFound(`learn session ${learnId}`);
 
@@ -1245,6 +1246,19 @@ export async function saveLearnSessionToLibrary(
     const skillDesc = callingStyle(k.description.trim()) || `Match the editing pace, structure, and @${styleName} look learned from reference videos.`;
     const learned = { description: skillDesc, content: skillMarkdown(slug, styleName, skillDesc, callingStyle(k.instructions)) };
 
+    // The header has the skill's own name on every side, so a rename is never one of the lines to choose between.
+    const named = (text: string) => parseFrontmatter(text).name ? text.replace(/^name:.*$/m, `name: ${skillName}`) : text;
+    const merged = existingSkill ? mergeText(named(callingStyle(before.skill.content)), named(callingStyle(existingSkill.content)), named(learned.content)) : undefined;
+    return { current, existingStyle, existingSkill, s, learnStyle, before, styleName, skillName, callingStyle, learned, merged };
+  };
+
+  const draft = prepare();
+  const verify = draft.existingSkill && draft.merged
+    ? await checkRewrite(ctx, { skill: draft.existingSkill, content: draft.merged.text }) : undefined;
+  const publish = ctx.db.transaction((stills: Map<string, PreparedStill>) => {
+    const { current, existingStyle, existingSkill, s, learnStyle, before, styleName, skillName, callingStyle, learned, merged } = prepare();
+    if (existingSkill?.id !== draft.existingSkill?.id) throw conflict("skill_changed", "The skill changed. Save the study again.");
+    if (existingSkill && merged) verify!(existingSkill, merged.text);
     const first = withoutLostPairings(learnStyle);
     const { style, lastSave } = existingStyle ? mergeLearnStyle(before.style, existingStyle, learnStyle) : { style: first, lastSave: first };
     // A style keeps only the stills its look names now: one an earlier save copied (they keep the frame's id) goes once nothing in the style uses it.
@@ -1274,10 +1288,7 @@ export async function saveLearnSessionToLibrary(
       : createStyleGuide(ctx, user, { name: slug, ...style }, { source: `learn:${current.id}`, assets });
 
     let savedSkill: Skill;
-    if (existingSkill) {
-      // The header has the skill's own name on every side, so a rename is never one of the lines to choose between.
-      const named = (text: string) => parseFrontmatter(text).name ? text.replace(/^name:.*$/m, `name: ${skillName}`) : text;
-      const merged = mergeText(named(callingStyle(before.skill.content)), named(callingStyle(existingSkill.content)), named(learned.content));
+    if (existingSkill && merged) {
       savedSkill = updateSkill(ctx, user, existingSkill, {
         name: skillName,
         description: mergeValue(callingStyle(before.skill.description), callingStyle(existingSkill.description), learned.description),

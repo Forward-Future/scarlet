@@ -993,6 +993,22 @@ describe("runCodex", { timeout: 20_000 }, () => {
 describe("runGemini", { timeout: 20_000 }, () => {
   const upd = (update: Record<string, unknown>) => JSON.stringify({ jsonrpc: "2.0", method: "session/update", params: { sessionId: "g1", update } });
 
+  it("offers no tools to a private picture trial, even when a request names a Scarlet tool", async () => {
+    const trial: RunAgentFn = opts => runGemini({ ...opts, mcp: null, workspace: undefined, resumeSession: undefined,
+      promptJpeg: "b3BlbmluZw==", bin: bins.get(runGemini) ?? bin });
+    const { stdin } = await run(trial, { acp: true, lines: [
+      JSON.stringify({ jsonrpc: "2.0", id: 99, method: "session/request_permission", params: {
+        toolCall: { name: "mcp__scarlet__timeline_get" },
+        options: [{ optionId: "allow", kind: "allow_once" }, { optionId: "deny", kind: "reject_once" }],
+      } }),
+      upd({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "[]" } }),
+    ] }, { agent: "gemini" });
+    const sent = (await stdin()).trim().split("\n").map(line => JSON.parse(line));
+    expect(sent.find(m => m.method === "session/new").params.mcpServers).toEqual([]);
+    expect(sent.find(m => m.method === "session/prompt").params.prompt[1].type).toBe("image");
+    expect(sent.find(m => m.id === 99).result.outcome.optionId).toBe("deny");
+  });
+
   it("runs an ACP session with Scarlet's prompt, model/effort config, MCP-only permissions, and usage", async () => {
     const { result, events, cwd, stdin, args } = await run(runGemini, {
       acp: true,

@@ -14,6 +14,7 @@ import type { Ctx } from "../context.js";
 import { conflict, HttpError, notFound } from "../errors.js";
 import { assertDiskSpace } from "../services/diskSpace.js";
 import { deleteLut, isValidLutFilename, MAX_LUT_BYTES, readLuts, setLinkedLut } from "../services/luts.js";
+import { checkPinnedText } from "../services/skillChecks.js";
 import { deleteSkill, findDuplicateSkill, mirrorSkill, outOfBoxSkill, unmirrorSkill } from "../services/skills.js";
 import { deleteStyleGuide, findDuplicateStyleGuide, listStyleGuides } from "../services/styleGuides.js";
 import { deleteTransitionPack, isValidTransitionFilename, MAX_TRANSITION_PACK_BYTES, readTransitionPacks, setLinkedTransition } from "../services/transitions.js";
@@ -724,6 +725,7 @@ export class SharedLibrary {
       }
     }
     const placed = Skill.parse({...merged.skill,id});
+    for (const local of [mine, other]) if (local) checkPinnedText(this.ctx, local, placed.content);
     const changed = !sameSkill(placed,skill) || merged.versions.length !== versions.length;
     this.ctx.db.transaction(() => {
       for (const old of [mine,other]) if (old && old.id !== id) replaceSkill(this.ctx,old,id);
