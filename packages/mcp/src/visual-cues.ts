@@ -74,6 +74,19 @@ export async function visualWords(tl: Timeline, spans: Span[], read: MediaSessio
   return timelineWords(spoken, transcripts, range);
 }
 
+/** Transcript evidence at a picture change, on the audible edit's clock. An empty list says nothing about silence. */
+export async function framingWords(tl: Timeline, times: number[], read: MediaSession["transcriptWords"]) {
+  const words = await visualWords(tl, times.map(from => ({ from, to: from })), read);
+  return times.map(at => {
+    const nearby = words.filter(w => w.end > at - reach && w.start < at + reach);
+    const before = nearby.filter(w => w.end <= at).slice(-3);
+    const across = nearby.filter(w => w.start <= at && at < w.end);
+    const after = nearby.filter(w => w.start > at).slice(0, 3);
+    return [...before, ...across, ...after].sort((a, b) => a.start - b.start)
+      .map(({ text, start, end }) => ({ text, start, end }));
+  });
+}
+
 const text = (words: TimelineWord[]) => words.map(w => w.text).join(" ");
 const middle = (w: TimelineWord) => (w.start + w.end) / 2;
 
