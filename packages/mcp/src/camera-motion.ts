@@ -1,5 +1,5 @@
 import { CAMERA_MOTION_GAP_SECONDS } from "@scarlet/shared";
-import { clipEnd, sameJson, type MediaAsset, type MediaClip, type Timeline } from "@scarlet/timeline";
+import { clipEnd, sameJson, timelineToSource, type MediaAsset, type MediaClip, type Timeline } from "@scarlet/timeline";
 import { round2, round3 } from "./analysis.js";
 import { BRIEF_PICTURE_SECONDS, sourceOnScreen } from "./brief-pictures.js";
 import { boxArea, fillsCanvas, frameInRegionShown, visibleCanvasBox } from "./framing.js";
@@ -40,6 +40,16 @@ export interface CameraMotionIssue {
   nextToZoom?: number;
 }
 
+export interface FramingChange {
+  at: number;
+  over: number;
+  mediaId: string;
+  clip: string;
+  fromZoom: number;
+  toZoom: number;
+  sourceJump?: number;
+}
+
 export interface CameraMotionOptions {
   /** Max steady hold (seconds) between zooming out and zooming right back in. Defaults to `CAMERA_MOTION_GAP_SECONDS` (2 s). */
   gapSeconds?: number;
@@ -68,6 +78,7 @@ interface CutEvent {
   startClipId: string;
   endClipId: string;
   seamless: boolean;
+  sourceJump?: number;
 }
 
 type FramingEvent = MoveEvent | CutEvent;
@@ -173,6 +184,20 @@ export function cameraMotions(
   canvas: { width: number; height: number },
   opts: CameraMotionOptions = {},
 ): CameraMotionIssue[] {
+  return scanMotion(timeline, media, canvas, opts);
+}
+
+/** Individual framing changes on the saved edit, independent of any motion findings. */
+export function framingChanges(timeline: Timeline, media: readonly MediaAsset[], canvas: { width: number; height: number }) {
+  const changes: FramingChange[] = [];
+  scanMotion(timeline, media, canvas, {}, changes);
+  return changes.sort((a, b) => a.at - b.at);
+}
+
+function scanMotion(
+  timeline: Timeline, media: readonly MediaAsset[], canvas: { width: number; height: number },
+  opts: CameraMotionOptions, changes?: FramingChange[],
+): CameraMotionIssue[] {
   const gapSeconds = opts.gapSeconds ?? CAMERA_MOTION_GAP_SECONDS, holdUnder = opts.holdUnder ?? 0;
   const { layers, byTrack, layersDesc } = visibleOpaqueLayers(timeline, media, canvas);
   if (!layers.length) return [];
@@ -221,6 +246,8 @@ export function cameraMotions(
   };
 
   const found: CameraMotionIssue[] = [];
+  // The timing readout includes small steps too. Keep the existing issue detector's thresholds separate.
+  const changed = changes ? framingMovedSlightly : framingChanged;
 
   for (const [trackOrder, trackLayers] of byTrack) {
     // Partition this track into contiguous same-recording runs of main-sized clips.
@@ -253,12 +280,13 @@ export function cameraMotions(
           if (!coveredAtSeam(trackOrder, seam)) {
             const prevState = framingStateAt(prev.clip, Math.max(0, clipEnd(prev.clip) - prev.clip.timelineIn - 1e-4), prev.source, canvas);
             const nextState = framingStateAt(c, 0, layer.source, canvas);
-            if (prevState && nextState && framingChanged(prevState, nextState)) {
+            if (prevState && nextState && changed(prevState, nextState)) {
               const seamless = Math.abs(c.sourceIn - prev.clip.sourceOut) <= 0.05 &&
                 (c.speed ?? 1) === (prev.clip.speed ?? 1) && !c.reverse && !prev.clip.reverse;
               cuts.push({
                 kind: "cut", from: seam, to: seam, fromState: prevState, toState: nextState,
                 startClipId: prev.clip.id, endClipId: c.id, seamless,
+                ...(changes && { sourceJump: round3(timelineToSource(c, seam) - timelineToSource(prev.clip, clipEnd(prev.clip))) }),
               });
             }
           }
@@ -278,7 +306,7 @@ export function cameraMotions(
             if (atB <= cStart + 1e-4 || atB >= cEnd - 1e-4 || coveredAtSeam(trackOrder, atB)) continue;
             const beforeState = framingStateAt(c, Math.max(0, localB - 1e-3), layer.source, canvas);
             const afterState = framingStateAt(c, Math.min(cEnd - cStart, localB + 1e-3), layer.source, canvas);
-            if (beforeState && afterState && framingChanged(beforeState, afterState)) {
+            if (beforeState && afterState && changed(beforeState, afterState)) {
               cuts.push({
                 kind: "cut", from: atB, to: atB, fromState: beforeState, toState: afterState,
                 startClipId: c.id, endClipId: c.id, seamless: true,
@@ -316,6 +344,16 @@ export function cameraMotions(
         }
       }
 
+      if (changes) {
+        for (const event of [...cuts, ...mergedMoves]) {
+          changes.push({
+            at: round3(event.from), over: round3(event.to - event.from), mediaId, clip: event.kind === "cut" ? event.endClipId : event.startClipId,
+            fromZoom: round3(event.fromState.zoom), toZoom: round3(event.toState.zoom),
+            ...(event.kind === "cut" && event.sourceJump !== undefined && { sourceJump: event.sourceJump }),
+          });
+        }
+        continue;
+      }
       const significantMoves = mergedMoves.filter(m => framingChanged(m.fromState, m.toState));
       if (!significantMoves.length && !(holdUnder && cuts.length > 1)) continue;
 

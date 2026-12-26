@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { applyOps, clipEnd, ClipMask, emptyTimeline, makeMediaClip, makeTrack, Transform, type MediaAsset } from "@scarlet/timeline";
 import { graphicEndsBeforeCut, graphicHoldsDuringReturn } from "./brief-pictures.js";
 import { maskRectAt, pictureBox } from "./framing.js";
-import { changedInserts, graphicChecks, insertCues, insertFrames, visualWords } from "./visual-cues.js";
+import { changedInserts, framingWords, graphicChecks, insertCues, insertFrames, visualWords } from "./visual-cues.js";
 
 const media: MediaAsset[] = [
   { id: "card", name: "Plan", kind: "graphic", path: "card.mov" },
@@ -30,6 +30,15 @@ function scene() {
 }
 
 describe("checking pictures against the saved narration", () => {
+  it("uses the audible clock across a speed change and a source jump, reading a recording once", async () => {
+    const { tl, read } = scene();
+    const [inside, gap] = await framingWords(tl, [1.25, 3], read);
+    expect(inside).toContainEqual({ text: "the", start: 1, end: 1.5 });
+    expect(gap?.slice(2, 4)).toEqual([{ text: "delay", start: 2, end: 2.5 }, { text: "of", start: 3.01, end: 3.2 }]);
+    expect(read.mock.calls).toEqual([["camera", false]]);
+    expect(await framingWords(tl, [1, 3], async () => null)).toEqual([[], []]);
+  });
+
   it("shows a reading continuing past a retimed graphic, and the parked recording's matching frame", async () => {
     const { tl, read } = scene();
     expect(await insertCues(null, tl, media, read)).toEqual({ version: "saved", inserts: [{

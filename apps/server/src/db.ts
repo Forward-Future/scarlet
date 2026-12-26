@@ -204,6 +204,18 @@ function initializeDb(db: Db, log: (line: string) => void) {
   // linked computers did that every few seconds: about 1 MB/s on an idle engine, and a freeze whenever the drive was busy
   // (2026-12-13). Those files never hold saved work, so keeping them in memory leaves every save as durable as before.
   db.pragma("temp_store = MEMORY");
+  // A library with nothing in it yet has nothing to lose, so its many small steps don't each wait for the drive, which
+  // takes a Windows computer an estimated second. A power cut leaves some first part of the steps, as it always could, and
+  // the next start does the rest. Any other library waits at every step.
+  if (db.prepare("SELECT 1 FROM sqlite_schema LIMIT 1").get() || db.pragma("user_version", { simple: true }) !== 0) return installSchema(db, log);
+  db.unsynced(() => installSchema(db, log));
+  // Now wait once for all of it, before anything of the editor's is saved. Saving the version again, as it stands,
+  // is a write like any other, and that puts the whole journal on the drive with it.
+  db.transaction(() => db.pragma(`user_version = ${db.pragma("user_version", { simple: true })}`), "immediate")();
+}
+
+/** Bring a library's tables, indexes and triggers up to date. Each step is safe to stop after and to repeat. */
+function installSchema(db: Db, log: (line: string) => void) {
   migrate(db, undefined, log);
   // These private in-flight results can coexist with a newer library schema used by another Scarlet build.
   db.exec(`CREATE TABLE IF NOT EXISTS transcription_work (

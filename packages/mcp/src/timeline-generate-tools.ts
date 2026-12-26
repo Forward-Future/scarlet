@@ -42,6 +42,7 @@ import {
 } from "./analysis.js";
 import { BriefPicturesInput, type RecordingCut } from "./brief-pictures.js";
 import { CAMERA_MOTION_NEXT, newCameraMotions } from "./camera-motion.js";
+import { framingWords } from "./visual-cues.js";
 import { parseSubRip } from "./subrip.js";
 import { firstCutRanges, KeepsNeedRevision, type FirstCutKeep } from "./first-cut-ranges.js";
 import { cornerOf, CORNERS, coverOnText, frameShown, boxInCorner, type Box } from "./framing.js";
@@ -93,7 +94,7 @@ export function registerTimelineGenerateTools(deps: TimelineGenerateToolsDeps) {
   tool(
     "timeline_framing",
     "Frame part of a recording over a stretch of timeline. Each show box is in source percentages. On a screen recording, read screen_area first (or pass within) and keep show inside the recorded viewable area; saves that reach past it are refused. The frame fits it in the whole video or the chosen region, moves over the requested duration and holds through the next framing or to. Clips outside the stretch retain their framing. A later save covering the same stretch in this request and review group revises the earlier framing unless you supply timelineEdits. " +
-      "Use preview to inspect without saving or includeEvidence for details with the save. Both report frame and region in percent, zoom, source pixels per output pixel, hold times, hidden areas, covers, screen changes and available text measurements" +
+      "Use preview to inspect without saving or includeEvidence for details with the save. Both report frame and region in percent, zoom, source pixels per output pixel, hold times, hidden areas, covers, screen changes, available text measurements and nearby transcript words with start and end in timeline seconds at each framing start" +
       (caps.images ? `, with up to ${FRAMING_PICTURES} pictures of settled frames per call.` : "."),
     {
       intent: intentInput,
@@ -213,6 +214,7 @@ export function registerTimelineGenerateTools(deps: TimelineGenerateToolsDeps) {
         .flatMap(t => t.clips.filter((c): c is MediaClip => c.kind === "media" && c.enabled !== false && c.mediaId === mediaId))
         .find(c => c.timelineIn <= firstAt + 1e-6 && firstAt < clipEnd(c) - 1e-6);
       const initialFrame = beforeClip ? frameShown(beforeClip, Math.max(0, firstAt - beforeClip.timelineIn), mediaSize, project.settings) : null;
+      const speech = await framingWords(laid, plan.frames.map(f => f.at), transcriptWords).catch(withoutOnce("the words at framing changes", undefined));
       const report = plan.frames.map((f, i) => {
         const show = fraction(framings[i]!.show);
         const region = f.region ?? [0, 0, 1, 1] as Box;
@@ -232,7 +234,7 @@ export function registerTimelineGenerateTools(deps: TimelineGenerateToolsDeps) {
         const screenHit = f.arrives === "move" && prevFrame && cuts
           ? moveCrossesScreenChange(mediaRun, f.at, f.settles, prevFrame, f.frame, { cuts }) : undefined;
         return {
-          at: f.at, ...(f.region && { region: percent(f.region) }), arrives: f.arrives, settles: f.settles, holds: f.holds, frame: percent(f.frame), zoom: round2(f.zoom), sourcePixels: round2(f.sourcePixels),
+          at: f.at, ...(speech?.[i]?.length && { words: speech[i] }), ...(f.region && { region: percent(f.region) }), arrives: f.arrives, settles: f.settles, holds: f.holds, frame: percent(f.frame), zoom: round2(f.zoom), sourcePixels: round2(f.sourcePixels),
           ...(screenHit && { screenChanged: true as const, screenChangeAt: screenHit.at }),
           ...(f.hidden >= 0.005 && { hidden: Math.round(f.hidden * 100) }),
           ...(f.wider && { wider: Math.round(f.wider * 100) }),

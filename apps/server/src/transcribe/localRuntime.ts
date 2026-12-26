@@ -111,7 +111,21 @@ export function resolveLocalRuntime(ctx: Pick<Ctx, "paths" | "whisperCli" | "whi
  * its times, and on some systems its folder, change while what it reads doesn't. Nothing for a script known by its file.
  */
 export async function releaseAdapterHash(ctx: Pick<Ctx, "crisperAdapter">, script: string | undefined) {
-  return script && script === ctx.crisperAdapter ? createHash("sha256").update(await readFile(script)).digest("hex") : undefined;
+  return script && script === ctx.crisperAdapter ? adapterReading(await readFile(script)) : undefined;
+}
+
+/**
+ * The hash saved words are kept under. An adapter that reads faster but gives the same words and times names the one it
+ * reads the same as, so a recording isn't read again for nothing. The line holds that adapter's hash, its hash with
+ * Windows line endings (a Windows build's copy has them), and the hash of the file without the line: once anything else
+ * in the file changes the line no longer counts, and what the adapter reads is its own until someone says otherwise.
+ */
+export function adapterReading(content: Buffer) {
+  const sha = (data: Buffer | string) => createHash("sha256").update(data).digest("hex");
+  const text = content.toString("utf8"), unix = text.replaceAll("\r\n", "\n");
+  const line = /^# scarlet-reads-as: ([0-9a-f]{64}) ([0-9a-f]{64}) ([0-9a-f]{64})\n/m.exec(unix);
+  if (!line || sha(unix.replace(line[0], "")) !== line[3]) return sha(content);
+  return text === unix ? line[1]! : line[2]!;
 }
 
 export async function resolvedBinary(binary: string) {

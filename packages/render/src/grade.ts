@@ -89,17 +89,37 @@ function spatialMask(mask: GradeMask, clock: GradeClock | undefined, yuv: boolea
         `(${fnum(x, 9)}+${fnum(dx, 9)}*clip((ld(0)-${fnum(a.time, 9)})/${fnum(b.time-a.time, 9)},0,1))`;
     }, "ld(0)");
   };
-  const setup = [`st(0,${sourceTime(clock)})`, ...[0,1,2,3].map(i => `st(${i + 1},${edge(i)})`)].join(";");
-  const x = "((2*(X+0.5)/W-ld(1)-ld(3))/(ld(3)-ld(1)))";
-  const y = "((2*(Y+0.5)/H-ld(2)-ld(4))/(ld(4)-ld(2)))";
-  const radius = mask.shape === "rect" ? `max(abs(${x}),abs(${y}))` : `hypot(${x},${y})`;
+  // Everything that is the same along a row is worked out at its first sample. Three stretches of a row have a known
+  // weight: left and right of the mask (0) and its unfeathered middle (1). Only the feather between them needs the
+  // distance worked out for each sample. The stretches stop a hundredth of a sample and a millionth of the mask's size
+  // short of where they could. Rounding is over a hundred thousand times smaller, even in a 16K picture, so the full sum
+  // still decides every sample at an edge, and the weights are those of the full sum everywhere.
   const feather = mask.feather ?? 0.2;
+  const rect = mask.shape === "rect";
+  /** Half the width, in samples, of the row's part of the mask within `radius` of its middle. Below 0, so empty, where there is none. */
+  const reach = (radius: number, slack: string) => {
+    const r = fnum(radius, 12);
+    const across = rect ? r : `sqrt(${r}*${r}-ld(2)*ld(2))`;
+    return `if(lt(abs(ld(2)),${r}),W*ld(4)/2*${across}${slack},-1)`;
+  };
+  const setup = [
+    `st(0,${sourceTime(clock)})`, ...[0,1,2,3].map(i => `st(${i + 1},${edge(i)})`),
+    "st(2,(2*(Y+0.5)/H-ld(2)-ld(4))/(ld(4)-ld(2)))", "st(4,ld(3)-ld(1))", "st(0,W*(ld(1)+ld(3))/2-0.5)",
+    // Both edges are in the full sum's part, also on a row that only touches one.
+    `st(5,${reach(1.000001, "+0.01")})`, "st(7,ld(0)-ld(5))", "st(9,ld(0)+ld(5))",
+    `st(5,${reach(1 - feather - 0.000001, "-0.01")})`, "st(8,ld(0)+ld(5))", "st(0,ld(0)-ld(5))",
+  ].join(";");
+  const x = "((2*(X+0.5)/W-ld(1)-ld(3))/ld(4))";
+  const radius = rect ? `max(abs(${x}),abs(ld(2)))` : `hypot(${x},ld(2))`;
   const weight = feather ? `st(5,clip((1-${radius})/${fnum(feather, 12)},0,1));ld(5)*ld(5)*(3-2*ld(5))` : `lte(${radius},1)`;
   // Fill each YUV plane to its full numeric range, then evaluate at that plane's sample centers.
   // p(0,0) gives 255, 1023, etc. for its negotiated depth. Legal white is too low for full coverage.
   const trim = moving || qualified ? "" : "trim=end_frame=1,";
   const level = qualified ? "p(X,Y)" : yuv ? "ld(6)" : "65535";
-  const expr = `if(eq(X,0),${setup}${yuv && !qualified ? ";st(6,p(0,0))" : ""});${level}*${mask.invert ? `(1-(${weight}))` : `(${weight})`}`;
+  const [outside, inside] = mask.invert ? [level, "0"] : ["0", level];
+  const expr = `ifnot(X,${setup}${yuv && !qualified ? ";st(6,p(0,0))" : ""});` +
+    `if(gt(X,ld(9)),${outside},if(lt(X,ld(7)),${outside},if(gt(X,ld(0))*lt(X,ld(8)),${inside},` +
+    `${level}*${mask.invert ? `(1-(${weight}))` : `(${weight})`})))`;
   if (qualified) return `geq=lum='${expr}':i=nearest`;
   return yuv ? `${trim}lutyuv=y=65535:u=65535:v=65535,geq=lum='${expr}':i=nearest`
     : `${trim}extractplanes=g,geq=lum='${expr}':i=nearest,format=gbrap16le`;
