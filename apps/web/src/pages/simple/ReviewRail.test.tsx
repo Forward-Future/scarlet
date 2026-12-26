@@ -279,7 +279,7 @@ it("only stops or removes the chosen Working row and keeps timestamps and handed
     rows: [
       graphic(0, 80, "Online payment checkout", {
         place: "working", pending: true, busy: true, word: "Adding…", workingStatus: "Adding…",
-        workingTaskIds: ["task_0"], workingRunId: "task_0", isCardAction: true, tipDetail: "Looking through your edits",
+        workingTaskIds: ["task_0"], workingRunId: "task_0", isCardAction: true, tip: () => ({ detail: "Looking through your edits" }),
       }),
       graphic(1, 343, "A plain message and its scrambled text", {
         place: "working", pending: true, busy: true, word: "Adding…", workingStatus: "Opus 5.5",
@@ -571,12 +571,12 @@ it("shows the kind of a previously kept safe edit and no Unkeep on any Done row"
       rows: [
         graphic(0, 0, "Sync count", {
           place: "done", decided: true, decision: "Kept", safeEdit: true, editKind: "cut", value: "Cut",
-          tipMeta: "Cut 0:00 – 0:44 · 44 s · Kept",
+          tip: () => ({ meta: "Cut 0:00 – 0:44 · 44 s · Kept" }),
           members: [{ threadId: "t1", edit: safeEdit }],
         }),
         graphic(1, 10, "Tighten pause", {
           place: "done", decided: true, decision: "Kept", safeEdit: false, editKind: "cut", value: "Cut",
-          tipMeta: "Cut 0:10 – 0:12 · 2 s · Kept",
+          tip: () => ({ meta: "Cut 0:10 – 0:12 · 2 s · Kept" }),
           members: [{ threadId: "t1", edit: flaggedEdit }],
         }),
       ],
@@ -1008,7 +1008,7 @@ it("shows only elapsed work on edits, sums resumed attempts and freezes when pau
       rows: [
         graphic(0, 10, "/matt-talking-head", {
           place: "working", pending: true, busy: true, word: "Working…", workingStatus: "Working…",
-          workingTaskIds: [activeAttempt.id], workingRunId: prevAttempt.id, open: undefined, tipMeta: "Whole video",
+          workingTaskIds: [activeAttempt.id], workingRunId: prevAttempt.id, open: undefined, tip: () => ({ meta: "Whole video" }),
         }),
         graphic(1, 25, "Paused zoom", {
           place: "working", pending: true, busy: false, word: "Paused", workingStatus: "Paused",
@@ -1112,10 +1112,10 @@ it("omits hover and focus tooltips on edit and conversation cards in Edits and c
       threadOrder: 0, listLoaded: true,
       rows: [
         graphic(0, 12, "Trim awkward pause", {
-          place: "you", needs: true, tipMeta: "Cut 0:12 – 0:14 · 2 s", tipDetail: "Check the join.",
+          place: "you", needs: true, tip: () => ({ meta: "Cut 0:12 – 0:14 · 2 s", detail: "Check the join." }),
         }),
         graphic(1, 30, "Punch in on reveal", {
-          place: "done", decided: true, decision: "Kept", tipMeta: "Zoom · 120% · Kept",
+          place: "done", decided: true, decision: "Kept", tip: () => ({ meta: "Zoom · 120% · Kept" }),
         }),
       ],
     });

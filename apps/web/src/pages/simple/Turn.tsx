@@ -37,7 +37,7 @@ import { RevisionRecovery } from "./RevisionRecovery";
 import { ReplyJumpPill } from "./ReplyJumpPill";
 import { fallbackRevisionTitle, revisionActionLabel, RevisionTargetHeader, type RevisionTargetInfo } from "./RevisionTargetHeader";
 import { PassSummary, ThreadResult } from "./PassSummary";
-import { useReviewRailReporter } from "./railStore";
+import { useReviewRailReporter, useRowWords } from "./railStore";
 import type { useConversations } from "./Conversations";
 import { callRowKey, isWorking, letGo, noop, PAUSED_HINT, tagOf, type ChatActions, type Nest, type PassList, type ReportReviewMarkers } from "./types";
 import { ReportLink } from "../../components/shell/ReportLink";
@@ -871,6 +871,10 @@ export const Turn = memo(function Turn({ projectId, history, thread, threadOrder
   // Keep the full thread for reporting the rail and its markers. Only narrow the messages in the panel.
   const visible = (run: Run) => run === owner || inConversation(run);
   const shared = conversationFocus?.originalIds.size ? conversationFocus : undefined;
+  // The edit's own note, or what its row says when it has none.
+  const note = shared?.edit && editNote(shared.edit);
+  const ownNote = note && note !== shared?.row.label ? note : undefined;
+  const rowWords = useRowWords(ownNote ? undefined : shared?.row);
   const nodes = entries.flatMap((item, i) => {
     if (item.kind === "change" && folded.has(item.change.id)) return [];
     const run = item.taskId ? runOf.get(item.taskId) : undefined;
@@ -893,10 +897,9 @@ export const Turn = memo(function Turn({ projectId, history, thread, threadOrder
   for (const run of runs) if (!placed.has(run.root) && visible(run) && !settled(run) && !handledInRail(run)) nodes.push(unit(run));
   // Edits with no request behind them, such as an older change, still list in a card of their own.
   if (!owner && hasRows) nodes.push(<div key="edits" className="req">{editLists()}</div>);
-  const note = shared?.edit && editNote(shared.edit);
   return <section ref={section} className="simple-turn" data-log-label="Edit thread" aria-label={conversationFocus?.thread.title ?? thread.title} data-thread={thread.id}>
     {shared && <div className="simple-msg from-scarlet">
-      <Said full text={note && note !== shared.row.label ? note : shared.row.tipDetail || shared.row.tipMeta || shared.row.label} trail={<>
+      <Said full text={ownNote ?? rowWords ?? ""} trail={<>
         {shared.row.open && <ReplyJumpPill count={1} time={shared.row.displayAt} active={shared.row.on} onClick={shared.row.open} />}
         <button type="button" className="simple-link original-request" aria-expanded={shared.showOriginal} onClick={shared.toggleOriginal}>
           Original request<Icon name="chevron" size={12} />
