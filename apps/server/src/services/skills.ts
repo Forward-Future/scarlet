@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { lstatSync, rmdirSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { followsHeader, guidesFor, LIBRARY_PROJECT_ID, parseFrontmatter, PROJECT_EDIT_TASK_KINDS, savedLearningIds, Skill, skillCommands, skillExtends, skillGuides, skillInherits, skillLeftToRead, skillLookupLine, skillOnRequest, skillReadBefore, takeChanges, textChanges, withOtherWording, type SettleSkillConflictRequest, type SkillConflict, type Task, type UnreadGuide, type UpsertSkillRequest, type User } from "@scarlet/shared";
+import { followsHeader, guidesFor, LIBRARY_PROJECT_ID, parseFrontmatter, PROJECT_EDIT_TASK_KINDS, savedLearningIds, Skill, skillCommands, skillCovers, skillExtends, skillGuides, skillInherits, skillLeftToRead, skillLookupLine, skillOnRequest, skillReadBefore, takeChanges, textChanges, withOtherWording, type SettleSkillConflictRequest, type SkillConflict, type Task, type UnreadGuide, type UpsertSkillRequest, type User } from "@scarlet/shared";
 import type { Author } from "@scarlet/timeline";
 import { historyLineage, newId } from "@scarlet/timeline";
 import type { Ctx } from "../context.js";
@@ -330,8 +330,8 @@ function buildTaskSkillContext(ctx: Ctx, task: Task, all: Skill[]): { skills: Sk
   const lookIds = new Set(all.filter(s => task.kind === "edit" && s.enabled && skillGuides(s).includes("look")).map(s => s.id));
   const lookGuides = skills.filter(s => lookIds.has(s.id));
   // Resolve the style from the original text, even when a specialist needs only a workflow's description.
-  const given = selected?.length && handOffSkills.length && task.context.handOff
-    ? specialistSkills(skills, all, selected, handOffSkills, task.context.handOff.brief) : skills;
+  const given = handOffType && task.context.handOff
+    ? specialistSkills(skills, all, selected ?? [], handOffSkills, task.context.handOff.brief) : skills;
   // A specialist may get a workflow the editor chose by its description: that one still says when its style applies.
   const leftToRead = new Set(skills.filter(skillLeftToRead).map(s => s.id));
   const described = new Set(given.filter(s => leftToRead.has(s.id) && skillLeftToRead(s)).map(s => s.id));
@@ -362,11 +362,11 @@ export function taskSkills(ctx: Ctx, task: Task): Skill[] {
 export function unreadGuides(ctx: Ctx, task: Task): UnreadGuide[] {
   const all = ctx.repos.skills.select("1=1", [], "name ASC");
   const full = buildTaskSkillContext(ctx, task, all).skills.filter(skill => !skillLeftToRead(skill));
-  const carried = new Set(full.map(skill => skill.id)), covered = new Set(full.flatMap(skillReadBefore));
+  const carried = new Set(full.map(skill => skill.id)), covered = new Set(full.flatMap(skillCovers));
   return assistantSkills(all, undefined, false)
     .filter(skill => !carried.has(skill.id) && !skill.source?.startsWith("quick-action:"))
-    .map(skill => ({ id: skill.id, name: skill.name, before: skillReadBefore(skill) }))
-    .filter(guide => guide.before.some(work => !covered.has(work)));
+    .map(skill => ({ id: skill.id, name: skill.name, before: skillReadBefore(skill).filter(work => !covered.has(work)) }))
+    .filter(guide => guide.before.length > 0);
 }
 
 function onDemand(skill: Skill): Skill {
@@ -377,6 +377,19 @@ function onDemand(skill: Skill): Skill {
  * own branch in full, including workflows that tell it how to do that pass. The editor's words,
  * explicit inheritance, and anything singled out in the brief always travel with it. */
 function specialistSkills(skills: Skill[], library: Skill[], selected: string[], specialists: string[], brief: string): Skill[] {
+  const focused = selected.length && specialists.length ? focusWorkflow(skills, selected, specialists) : skills;
+  // Resolve the brief against the enabled library, even if the parent never mentioned this guide.
+  // Expanding a pinned parent again would pull unrelated passes back into the specialist's prompt.
+  const named = skillCommands(brief).flatMap(c => guidesFor(c.name, library)).map(s => s.id).filter(id => !selected.includes(id));
+  const roots = selected.length ? named : [...specialists, ...named];
+  if (!roots.length) return focused;
+  const full = new Set(focused.filter(s => !skillLeftToRead(s)).map(s => s.id));
+  const extra = assistantSkills(library, roots, true).filter(s => !full.has(s.id));
+  const added = new Set(extra.map(s => s.id));
+  return [...extra, ...focused.filter(s => !added.has(s.id))];
+}
+
+function focusWorkflow(skills: Skill[], selected: string[], specialists: string[]): Skill[] {
   const callers = new Map<string, string[]>();
   for (const skill of skills) {
     for (const base of skillExtends(skill).flatMap(name => guidesFor(name, skills))) {
@@ -389,15 +402,10 @@ function specialistSkills(skills: Skill[], library: Skill[], selected: string[],
   // Iteration includes newly discovered callers. A cycle visits each guide just once.
   for (const id of upstream) for (const caller of callers.get(id) ?? []) upstream.add(caller);
 
-  // Briefs often name the already pinned parent. Expanding it a second time would pull every pass back in.
-  const named = skillCommands(brief).flatMap(c => guidesFor(c.name, skills)).filter(s => !selected.includes(s.id));
   const inherited = skills.flatMap(skillInherits).flatMap(name => guidesFor(name, skills));
-  const roots = [...specialists, ...[...inherited, ...named].map(s => s.id)];
+  const roots = [...specialists, ...inherited.map(s => s.id)];
   const full = new Set([...selected, ...upstream, ...assistantSkills(skills, roots, true).map(s => s.id)]);
-  // A guide the workflow leaves for when the editor asks is read in full by the specialist whose brief names it.
-  const asked = new Set(named.map(s => s.id));
-  return skills.map(skill => asked.has(skill.id) ? library.find(s => s.id === skill.id) ?? skill
-    : full.has(skill.id) || !outOfBoxSkill(skill) ? skill : onDemand(skill));
+  return skills.map(skill => full.has(skill.id) || !outOfBoxSkill(skill) ? skill : onDemand(skill));
 }
 
 // Pinned skills guide the prompt. The agent can look up any enabled skill.

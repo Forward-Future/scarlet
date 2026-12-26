@@ -51,6 +51,7 @@ export {
   dialogueShortcut,
   guidesFor,
   skillCommands,
+  skillCovers,
   skillOnRequest,
   skillReadBefore,
   skillExtends,

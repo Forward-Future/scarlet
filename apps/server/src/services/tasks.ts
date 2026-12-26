@@ -462,6 +462,8 @@ export function appendTaskEvent(ctx: Ctx, task: Task, ev: TaskEvent): { task: Ta
     next = { ...next, workedMs: pausedWork(ctx, task), state: "queued", hostId: null, sessionHostId, sessionHoldUntil, question: null, questionAt: undefined, questionChoices: undefined, endedHandOffs: undefined,
       ...(operation && operation !== taskDialogueOperation(task) && { context: { ...task.context, dialogueOperation: operation, dialogueRange: undefined }, repeatAudit: undefined }),
       ...(task.cutConflict && { cutConflict: { ...task.cutConflict, answered: true, retried: undefined } }) };
+    // The reviewer read the earlier brief. Its answer is obsolete even if the video hasn't changed.
+    if (editsDialogue(task.kind)) for (const check of openChecks(ctx, task, "watch_review_check")) cancelTask(ctx, check);
     // A layer check sees only the original request. An answer can broaden it, so those words alone can no
     // longer establish that another edit is independent. Keep any known restriction on moving footage.
     if (editsDialogue(task.kind) && !requestTargetKey(task)) {

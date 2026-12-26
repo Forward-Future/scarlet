@@ -12,7 +12,7 @@ import { taskFailureReason } from "../telemetry/failureReason.js";
 import { threadOf } from "./changes/common.js";
 import { handedOffBy } from "./handOffScope.js";
 import { computerNameForModelStatus, hostsWithOnline, recordHelperUnavailable } from "./modelValidation.js";
-import { runAttemptIds, runRoot } from "./runAttempts.js";
+import { latestAnswerId, runAttemptIds, runRoot } from "./runAttempts.js";
 import { ASSISTANT_UNAVAILABLE_REASONS, FINISHED_TASK, cancelTask, createTask, handOffHeard, requestedDialogue, saveTask } from "./tasks.js";
 
 type By = HandOffModel;
@@ -197,16 +197,14 @@ export async function handOff(ctx: Ctx, askerId: string, ask: HandOffAsk, waitMs
     }
     const brief = ask.brief?.trim();
     if (!brief) throw badRequest("bad_request", "Say what the model should do in `brief`.");
-    const answer = ctx.db.prepare(`SELECT id FROM task_events INDEXED BY task_events_kind
-      WHERE task_id IN (${attempts.sql}) AND event_kind = 'answer' ORDER BY rowid DESC LIMIT 1`)
-      .get(...attempts.params) as { id: string } | undefined;
+    const answerId = latestAnswerId(ctx, asker);
     const context = { ...sharedContext(asker), threadId: threadOf(asker), checksTaskId: asker.id,
-      handOff: { typeId: type.id, name: type.name, ...(type.description && { description: type.description }), brief, ...(answer && { answerId: answer.id }) } };
+      handOff: { typeId: type.id, name: type.name, ...(type.description && { description: type.description }), brief, ...(answerId && { answerId }) } };
     // Never start a second writer beside an active one. Only a completed result for the current answer is reusable.
     run = mine().find(t => t.context.handOff?.typeId === type.id && t.context.handOff.brief === brief &&
-      (!FINISHED_TASK.has(t.state) || (t.state === "done" && t.context.handOff.answerId === answer?.id)));
+      (!FINISHED_TASK.has(t.state) || (t.state === "done" && t.context.handOff.answerId === answerId)));
     // An unclaimed job has nothing to restart. A reconnect, by contrast, can already have saved work and a session.
-    if (run?.state === "queued" && !run.startedAt && !run.resumeRootId && run.context.handOff?.answerId !== answer?.id) {
+    if (run?.state === "queued" && !run.startedAt && !run.resumeRootId && run.context.handOff?.answerId !== answerId) {
       run = saveTask(ctx, { ...run, context: { ...run.context, ...context } });
     }
     if (!run) {

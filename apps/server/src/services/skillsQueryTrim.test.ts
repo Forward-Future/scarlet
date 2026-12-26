@@ -2,12 +2,11 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { skillLeftToRead, skillReadBefore } from "@scarlet/shared";
 import { createProject, emptyTimeline } from "@scarlet/timeline";
 import { createApp, type ScarletApp } from "../app.js";
 import { accessToken } from "../auth.js";
 import type { Ctx } from "../context.js";
-import { assistantSkills, createSkill, skillEdits, skillHistory, taskSkillContext, taskSkills, unreadGuides, updateSkill } from "./skills.js";
+import { createSkill, skillEdits, skillHistory, taskSkillContext, unreadGuides, updateSkill } from "./skills.js";
 import { createTask, saveTask } from "./tasks.js";
 import { storeVersion } from "./timeline.js";
 
@@ -338,17 +337,12 @@ describe("skill query trimming", () => {
     expect(trace.calls.filter(c => c.sql.includes("FROM skills"))).toHaveLength(1);
     expect(selectCalls).toBe(1);
 
-    // Baseline computation with two independent reads.
-    const full = taskSkills(ctx, task).filter(skill => !skillLeftToRead(skill));
-    const carried = new Set(full.map(skill => skill.id));
-    const covered = new Set(full.flatMap(skillReadBefore));
-    const expected = assistantSkills(ctx.repos.skills.select("1=1", [], "name ASC"), undefined, false)
-      .filter(skill => !carried.has(skill.id) && !skill.source?.startsWith("quick-action:"))
-      .map(skill => ({ id: skill.id, name: skill.name, before: skillReadBefore(skill) }))
-      .filter(guide => guide.before.some(work => !covered.has(work)));
-
-    expect(guides).toEqual(expected);
-    expect(guides.map(g => g.id)).toEqual([onReq.id, partial.id, stock.id]);
+    // The base pass already guides tool_one. Only suggest the partial pass for tool_two.
+    expect(guides).toEqual([
+      { id: onReq.id, name: onReq.name, before: ["tool_three"] },
+      { id: partial.id, name: partial.name, before: ["tool_two"] },
+      { id: stock.id, name: stock.name, before: ["tool_six"] },
+    ]);
   });
 
   it("reuses skillEdits in GET /skills/:skillId and skillHistory without mutating edits or breaking 2-arg callers", async () => {

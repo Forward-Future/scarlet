@@ -122,6 +122,17 @@ describe("a guide's other header lines", () => {
 });
 
 describe("skillOperation", () => {
+  it("leaves optional dialogue work out of the requested operation, including through nested guides", () => {
+    const local = skill("nearby", header("runs: tighten-pauses-here"));
+    const titles = skill("titles", header("on-request: dialogue-pass, nearby", "Only on request, /dialogue-pass or /nearby."));
+    const show = skill("show", "Use /titles.");
+    const library = [local, titles, show];
+    expect(dialogueCommand("/show", library)).toBeUndefined();
+    expect(dialogueCommand("/show /nearby", library)).toBe("local-pauses");
+    expect(dialogueCommand("/dialogue-pass /titles", library)).toBe("first-cut");
+    expect(skillOperation(skill("full", header("on-request: tighten-pauses-here", "/tighten-pauses-here or /dialogue-pass")), [])).toBe("first-cut");
+  });
+
   it("starts the command a skill runs", () => {
     const s = skill("tight", header("runs: tighten-pauses-here, dialogue-pass"));
     expect(skillOperation(s, [s])).toBe("local-pauses");

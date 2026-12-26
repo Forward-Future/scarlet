@@ -3,6 +3,7 @@ name: short
 description: Make a standalone vertical Reel, TikTok or YouTube Short with an immediate hook, a fast payoff, varied framing and bold captions.
 category: Getting started
 suggested: 2
+covers: dialogue_scan, dialogue_apply_cuts
 ---
 
 # Make a short

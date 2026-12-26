@@ -14,7 +14,7 @@ import { versionJoins } from "./joinsHeard.js";
 import { cachedPictureCuts, timelineCutCandidates, warmTimelinePictureCuts } from "./pictureCuts.js";
 import { taskSkillContext } from "./skills.js";
 import { resolvePromptStyleGuides, savedShotStretches } from "./styleGuides.js";
-import { requestAnswers, runAttemptIds, runAttempts, runRoot } from "./runAttempts.js";
+import { latestAnswerId, requestAnswers, runAttemptIds, runAttempts, runRoot } from "./runAttempts.js";
 import { noHostCanRun } from "./taskQueue.js";
 import { cancelTask, createTask } from "./tasks.js";
 import { resolveTimeline, reviewTimelines, sharedTimeline } from "./timeline.js";
@@ -338,7 +338,8 @@ export function requestReview(ctx: Ctx, task: Task, version: string, question: s
   const previous = ctx.repos.tasks.select(
     `project_id = ? AND kind = 'watch_review_check' AND json_extract(json, '$.context.checksTaskId') = ?
       AND json_extract(json, '$.context.version') = ? AND state NOT IN ('failed', 'cancelled')`, [task.projectId, task.id, version]);
-  const same = previous.find(t => t.instruction === question && (t.state !== "done" || t.summary?.trim()));
+  const reviewAnswerId = latestAnswerId(ctx, task);
+  const same = previous.find(t => t.context.reviewAnswerId === reviewAnswerId && t.instruction === question && (t.state !== "done" || t.summary?.trim()));
   if (same) return same;
   const changes = runChanges(ctx, task).filter(c => c.state === "approved");
   const instructionChanges = changes.filter(c => c.cutReasons?.some(cut => cut.kind === "coaching")).map(c => c.id);
@@ -369,7 +370,7 @@ export function requestReview(ctx: Ctx, task: Task, version: string, question: s
     fast: automaticLead && !by.serviceTier ? task.fast : undefined,
     instruction: question,
     context: {
-      checksTaskId: task.id, watchCheckIds: editWatchIdsFor(ctx, task), instructionChanges,
+      checksTaskId: task.id, watchCheckIds: editWatchIdsFor(ctx, task), instructionChanges, reviewAnswerId,
       finalReview: true, ...(pictures && { pictureReview: true }),
       branch: project.branch,
       branchId: project.branchId,
@@ -408,6 +409,9 @@ export async function independentReview(ctx: Ctx, task: Task, ask: { version: st
     if (head !== version) {
       if (current) cancelTask(ctx, current);
       return { state: "stale" as const, reviewId, version, head };
+    }
+    if (check.context.reviewAnswerId !== latestAnswerId(ctx, task)) {
+      return { state: "failed" as const, reviewId, version, error: "The editor answered after this review was requested. Ask again with their latest instructions." };
     }
     if (!current || current.state === "failed" || current.state === "cancelled")
       return { state: "failed" as const, reviewId, version, error: current?.error || (current?.state === "cancelled" ? "The editor skipped this review. Finish up without waiting for it." : "Review stopped.") };
