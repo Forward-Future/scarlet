@@ -210,6 +210,8 @@ export const Task = z.object({
       recheckingInstructions: z.literal(true).optional(),
       /** Completed edit watch-through task ids reviewed by a watch_review_check. */
       watchCheckIds: z.array(Id).optional(),
+      /** The latest editor answer when this independent review was requested. */
+      reviewAnswerId: Id.optional(),
       /** One fresh look if the edit moved during the watch review check. */
       recheckingWatchReview: z.literal(true).optional(),
       /** Pre-seeded demo request in the built-in sample project, not sent by the editor. */

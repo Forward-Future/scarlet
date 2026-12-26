@@ -76,6 +76,11 @@ export function skillReadBefore(skill: Pick<Skill, "content">): string[] {
   return headerList(skill.content, "read-before");
 }
 
+/** Work already covered when this guide is present, without suggesting it on unrelated requests. */
+export function skillCovers(skill: Pick<Skill, "content">): string[] {
+  return [...skillReadBefore(skill), ...headerList(skill.content, "covers")];
+}
+
 /**
  * The guides a skill calls only for what the editor may ask for beside it, such as captions or a hook, from
  * `on-request:` in its header. A prompt carries those as a description to read from, and the rest in full.
@@ -150,7 +155,10 @@ export function skillOperation(skill: Skill, library: readonly Skill[], seen = n
   seen.add(skill.id);
   const own = skillRuns(skill)[0];
   if (own) return builtIn(own)!.operation;
+  // An optional call can supply advice later. It cannot set the scope of this request.
+  const optional = skillOnRequest(skill);
   for (const base of skillExtends(skill)) {
+    if (optional.includes(base)) continue;
     const guide = calledSkill(base, library);
     const operation = (guide && !seen.has(guide.id) && skillOperation(guide, library, seen)) || builtIn(base)?.operation;
     if (operation) return operation;

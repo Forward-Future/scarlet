@@ -618,6 +618,32 @@ it("defers only incidental stock workflows on a specialist hand-off and keeps th
   expect(taskSkillContext(ctx, handoff)).toEqual(original);
 });
 
+it.each([true, false])("includes guides named outside the workflow and their dependencies, pinned=%s", pinned => {
+  const add = (name: string, content: string, enabled = true) => ctx.repos.skills.put({
+    id: "skl_" + name, name, description: name, scope: "team", ownerId: null, projectId: null,
+    content, enabled, version: 1, source: "bundled",
+  });
+  const parent = add("show", "---\non-request: labels\n---\nOnly when asked, /labels.");
+  const specialist = add("draw", "---\nruns: pictures\nextends: base\n---\nDraw.");
+  const base = add("base", "Use the grid.");
+  const labels = add("labels", "Labels use /type.");
+  const type = add("type", "Plain text.");
+  const named = add("extra", "Follow @another-style.");
+  add("off", "Disabled.", false);
+  const task = request();
+  const handoff: Task = { ...task, kind: "hand_off", context: {
+    ...task.context, skillIds: pinned ? [parent.id] : undefined,
+    handOff: { typeId: "pictures", name: "Pictures", brief: "Use /labels and /extra, skip /off." },
+  } };
+  const result = taskSkillContext(ctx, handoff);
+  for (const guide of [specialist, base, labels, type, named]) expect(result.skills).toContainEqual(guide);
+  expect(result.skills.map(s => s.name)).not.toContain("off");
+  expect(result.skills.filter(s => s.id === labels.id)).toHaveLength(1);
+  expect(result.styleSkills.map(s => s.id)).not.toContain(named.id);
+  handoff.context.handOff!.typeId = "unlinked";
+  expect(taskSkillContext(ctx, handoff).skills).toContainEqual(named);
+});
+
 it("includes the matching enabled motion-graphics skill in full on motion-graphics hand-offs", async () => {
   ctx.repos.settings.update({ taskModels: graphics("gemini:gemini-3-pro") });
   const host = hostWith([
