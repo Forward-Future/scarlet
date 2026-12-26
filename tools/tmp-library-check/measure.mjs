@@ -100,46 +100,49 @@ function time(root, names, rounds) {
   }
   return times;
 }
-const show = (label, times) => { for (const [name, list] of Object.entries(times)) console.log(`${String(label).padEnd(16)}${name.padEnd(24)}median ${(median(list) / 1000).toFixed(2)} s   range ${(Math.min(...list) / 1000).toFixed(2)}-${(Math.max(...list) / 1000).toFixed(2)}  n=${list.length}`); };
+const show = (label, times) => { for (const [name, list] of Object.entries(times)) console.log(`${String(label).padEnd(20)}${name.padEnd(24)}median ${(median(list) / 1000).toFixed(2)} s   range ${(Math.min(...list) / 1000).toFixed(2)}-${(Math.max(...list) / 1000).toFixed(2)}  n=${list.length}`); };
 
 console.log(`cpu ${cpus()[0].model} x${cpus().length}`);
 try { console.log(ps("$s=Get-MpComputerStatus; \"Defender real-time: $($s.RealTimeProtectionEnabled)\"; $PSVersionTable.PSVersion.ToString()")); } catch { console.log("Defender status unavailable"); }
 
 if (process.argv.includes("--times")) {
-  const all = Object.keys(variants);
-  for (const count of [500, 2000, 8000]) {
-    const root = library(count);
-    show(count + " files", time(root, all, 3));
-    rmSync(root, { recursive: true, force: true });
-  }
-  const large = library(32000);
-  show("32000 files", time(large, ["today", "seen before", "- compiled, parallel"], 1));
-  rmSync(large, { recursive: true, force: true });
-  // A volume opened afresh has none of its folders or access lists in memory, like the first launch after a restart.
-  try {
-    const disk = join(work, "cold.vhdx"), script = join(work, "disk.txt");
-    const diskpart = text => { writeFileSync(script, text); execFileSync("diskpart", ["/s", script], { stdio: "pipe" }); };
-    const attach = `select vdisk file="${disk}"\r\nattach vdisk\r\n`, detach = `select vdisk file="${disk}"\r\ndetach vdisk\r\n`;
-    diskpart(`create vdisk file="${disk}" maximum=2000 type=expandable\r\n${attach}create partition primary\r\nformat fs=ntfs quick\r\nassign letter=S\r\n`);
-    mkdirSync("S:\\work");
-    const root = "S:\\work\\library";
+  const disk = join(work, "cold.vhdx"), script = join(work, "disk.txt");
+  writeFileSync(script, `create vdisk file="${disk}" maximum=6000 type=expandable\r\nselect vdisk file="${disk}"\r\nattach vdisk\r\ncreate partition primary\r\nformat fs=ntfs quick\r\nassign letter=S\r\n`);
+  execFileSync("diskpart", ["/s", script], { stdio: "pipe" });
+  // Dismounting drops everything Windows remembers about the volume. The next use mounts it again and reads the disk.
+  const forget = () => execFileSync("fsutil", ["volume", "dismount", "S:"], { stdio: "pipe" });
+  const defender = () => { try { return ps("(Get-MpComputerStatus).RealTimeProtectionEnabled").trim(); } catch { return "unknown"; } };
+  const roots = {};
+  for (const count of [8000, 40000, 100000]) {
+    const root = roots[count] = "S:\\library-" + count;
     mkdirSync(root);
     today(root, "Directory");
-    for (let folder = 0; folder < 40; folder++) {
-      const dir = join(root, "projects", "part_" + folder);
-      mkdirSync(dir, { recursive: true });
-      for (let file = 0; file < 200; file++) writeFileSync(join(dir, `segment-${file}.bin`), "fixture");
+    for (let made = 0, folder; made < count; made++) {
+      if (made % 200 === 0) mkdirSync(folder = join(root, "projects", "prj_" + Math.floor(made / 2000), "segments", "part_" + made / 200), { recursive: true });
+      writeFileSync(join(folder, `segment-${made}.bin`), "fixture");
     }
-    const cold = { "today": [], "seen before": [] };
-    for (let round = 0; round < 6; round++) {
-      diskpart(detach); diskpart(attach);
-      const name = round % 2 ? "seen before" : "today", started = performance.now();
-      variants[name](root);
-      cold[name].push(performance.now() - started);
+    console.log("made " + count);
+  }
+  const measure = label => {
+    for (const [count, root] of Object.entries(roots)) {
+      const cold = {}, warm = {};
+      for (let round = 0; round < 3; round++) for (const name of ["today", "seen before", "- compiled, parallel"]) {
+        for (const [times, fresh] of [[cold, true], [warm, false]]) {
+          if (fresh) forget();
+          const started = performance.now();
+          variants[name](root);
+          (times[name] ??= []).push(performance.now() - started);
+        }
+      }
+      show(`${count} cold${label}`, cold);
+      show(`${count} warm${label}`, warm);
     }
-    show("8000 reopened", cold);
-    diskpart(detach);
-  } catch (error) { console.log("Reopened volume not measured: " + error.message.split("\n")[0], String(error.stdout ?? "").slice(-300)); }
+  };
+  console.log("Defender real-time: " + defender());
+  measure("");
+  try { ps("Set-Service WinDefend -StartupType Automatic -ErrorAction SilentlyContinue; Start-Service WinDefend -ErrorAction SilentlyContinue; Set-MpPreference -DisableRealtimeMonitoring $false; Get-MpPreference | Select-Object -ExpandProperty ExclusionPath | ForEach-Object { Remove-MpPreference -ExclusionPath $_ }; Start-Sleep 10"); } catch (error) { console.log("Defender could not be turned on: " + String(error.stderr).split("\n")[0]); }
+  console.log("Defender real-time: " + defender());
+  if (defender() === "True") measure(" AV");
 }
 
 // ---- The same verdict, the same repairs and the same access lists afterwards, in every bad case.
