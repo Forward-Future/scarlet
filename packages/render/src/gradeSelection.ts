@@ -32,15 +32,15 @@ const NEAR = 0.001;
  */
 function quickly(q: Qualifier, fade: number, formula: string, none: string, whole: string) {
   const tests: { setup?: string; possible: string; sure: string }[] = [];
-  /** Tests of a `value` that runs from 0 to `most`. */
-  const between = (value: string, most: (share: number, near: number) => string, [lo, hi]: number[]) => {
-    const within = (soft: number, near: number) => {
-      const [from, to] = [most(lo! + soft, near), most(hi! - soft, -near)];
-      return lo === 0 ? `lt(${value},${to})` : hi === 1 ? `gt(${value},${from})` : `between(${value},${from},${to})`;
+  /** Tests of a `value` against its limits. The formula is left a range that is soft all the way in. */
+  const between = (value: string, limit: (share: number, near: 1 | -1) => string, [lo, hi]: number[]) => {
+    const within = (soft: number, near: 1 | -1) => {
+      const above = `gt(${value},${limit(lo! + soft, near)})`, below = `lte(${value},${limit(hi! - soft, near === 1 ? -1 : 1)})`;
+      return lo === 0 ? below : hi === 1 ? above : `if(${above},${below})`;
     };
-    return { possible: within(0, -NEAR), sure: within((hi! - lo!) / 2 * fade, NEAR) };
+    return { possible: within(0, -1), sure: fade < 1 ? within((hi! - lo!) / 2 * fade, 1) : "0" };
   };
-  if (limited(q.luma)) tests.push({ setup: `st(3,${Y})`, ...between("ld(3)", (share, near) => `${share * 65535 + near}`, q.luma!) });
+  if (limited(q.luma)) tests.push({ setup: `st(3,${Y})`, ...between("ld(3)", (share, near) => `${share * 65535 + near * NEAR}`, q.luma!) });
   if (q.hue !== undefined) {
     const hue = q.hue, width = q.width!;
     /**
@@ -56,14 +56,15 @@ function quickly(q: Qualifier, fade: number, formula: string, none: string, whol
     };
     const within = (reach: number, near: number) => reach >= 180 ? "1"
       : `if(${beside(hue - reach, 1, near)},${reach <= 90 ? "" : "1,"}${beside(hue + reach, -1, near)})`;
-    // Every gray is on the line itself, where a soft edge has no weight yet. A hard edge and an inverted range are told apart there.
-    const full = width * (1 - fade), soft = fade * width >= 0.1 && !q.invert;
+    // Every gray is on the line itself, where a soft edge has no weight yet. One of under a degree is left to the formula.
+    const full = width * (1 - fade), soft = fade * width >= 1;
     // The formula is left a selection of nearly every hue, which has no grays, and one that is soft all the way in.
     tests.push({ possible: within(width, soft ? 0 : -NEAR), sure: full > 0 && full < 180 ? within(full, NEAR) : "0" });
   }
   if (limited(q.saturation)) tests.push({
     setup: `st(5,max(${R},max(${G},${B})));st(4,ld(5)-min(${R},min(${G},${B})))`,
-    ...between("ld(4)", (share, near) => `${share}*ld(5)${near < 0 ? "-" : "+"}${NEAR}`, q.saturation!),
+    // Black counts as no saturation, which these tell too: nothing is above a share of 0, and 0 is not below it.
+    ...between("ld(4)", (share, near) => `${share + near * 1e-7}*ld(5)`, q.saturation!),
   });
   const sure = tests.map(test => test.sure);
   const rest = sure.includes("0") ? `(${formula})` : sure.length ? `if(${sure.reduce((a, b) => `if(${a},${b})`)},${whole},(${formula}))` : whole;
