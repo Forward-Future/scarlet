@@ -71,8 +71,8 @@ export interface PassRow {
   on: boolean;
   open?: () => void;
   fresh: boolean;
-  /** Summary and detail for the edit’s conversation. */
-  tip: RowTooltipInfo;
+  /** Summary and detail for the edit’s conversation, worked out when it asks. */
+  tip: () => RowTooltipInfo;
 }
 
 /** A row as a list draws it: one edit or call, or a moment, with the tab it is under. */
@@ -178,7 +178,7 @@ export function passEntries(
       const sentTask = sent ? taskById.get(sent.id) : undefined;
       const busy = !!sent && isWorking(sent.state);
       const workingStatus = busy ? (handedOffAt(sent) ?? word) : word;
-      const tip = editRowTooltip(e, { change: changeForEdit(thread, e.changeId), ...rail, status: word ?? decision, by: modelAt(sent) });
+      const tip = () => editRowTooltip(e, { change: changeForEdit(thread, e.changeId), ...rail, status: word ?? decision, by: modelAt(sent) });
       const isCardAction = (!!sentTask && (isAddRequest(sentTask) || isRejectRequest(sentTask))) || adding(e);
       return [{ key, id: editKey(e.previous[0] ?? e), was: e.previous.map(editKey),
         at, displayAt, mark: displayAt, hover: { threadId: thread.id, editKey: key },
@@ -200,7 +200,7 @@ export function passEntries(
       const callWord = c.state === "revising" ? (revisionWord(c.run, { recheck: !!c.run && isRecheck(c.run), nextQueuedId: actions.nextQueuedId, queuedWord: actions.queuedWord }) ?? "Revising…") : undefined;
       const callBusy = c.state === "revising" && isWorking(c.run?.state);
       const callWorkingStatus = callBusy ? (handedOffAt(c.run) ?? callWord) : callWord;
-      const tip = callRowTooltip({ summary: c.summary, reason: c.reason, tag: c.tag, range: c.range, length: c.length, state: c.state, earlier: c.earlier, word: callWord, by: modelAt(c.run) });
+      const tip = () => callRowTooltip({ summary: c.summary, reason: c.reason, tag: c.tag, range: c.range, length: c.length, state: c.state, earlier: c.earlier, word: callWord, by: modelAt(c.run) });
       const callTask = c.run ? taskById.get(c.run.id) : undefined;
       const callIsCardAction = !!callTask && (isAddRequest(callTask) || isRejectRequest(callTask));
       return { key: callRowKey(c), id: callRowKey(c), at: c.start, displayAt: c.start, mark: c.at,
@@ -222,7 +222,7 @@ export function passEntries(
     ...rejected.flatMap((e): PassRow[] => {
       const forYou = isForYouRejected(e);
       const key = editKey(e);
-      const tip = editRowTooltip(e, { change: changeForEdit(thread, e.changeId), ...rail });
+      const tip = () => editRowTooltip(e, { change: changeForEdit(thread, e.changeId), ...rail });
       return [{ key, id: editKey(e.previous[0] ?? e), was: e.previous.map(editKey), at: e.range.start, displayAt: e.range.start, mark: undefined,
         hover: { threadId: thread.id, editKey: key },
         label: e.label, n: 0, decision: "Rejected",
@@ -242,7 +242,7 @@ export function passEntries(
         value: c.approved ? "Kept" : "Rejected", word: undefined,
         revised: false, rejected: !c.approved, skipped: false, forYou: true, onlyForYou: true, busy: false, pending: false, needs: false, asks: false,
         decided: c.approved, version: 0, on: !c.approved && !!showing && matchesEdit(showing, ref),
-        open: c.approved ? undefined : () => actions.openEdit(thread, ref), fresh: false, tip: decidedCallRowTooltip(c) };
+        open: c.approved ? undefined : () => actions.openEdit(thread, ref), fresh: false, tip: () => decidedCallRowTooltip(c) };
     }),
   ].sort((a, b) => a.at - b.at);
   // Rows go by moments, at the time of the first of its edits. The moment's row stands for all of them: ticked once
@@ -272,7 +272,7 @@ export function passEntries(
     const sent = members.find(m => m.asks) ?? members.find(m => m.busy) ?? members.find(m => m.word === "Up next") ?? members.find(m => m.pending);
     const more = others.length === 1 ? `+ ${(others[0]!.beforeCut ? "cut" : editKindWord(others[0] as ThreadEdit)?.toLowerCase()) ?? "1 edit"}` : `+ ${others.length} edits`;
     const allDecided = members.every(m => m.decided);
-    const momentTip = momentRowTooltip(main.label, members.map(m => ({ label: m.label, value: m.value, kind: m.tip.meta })),
+    const momentTip = () => momentRowTooltip(main.label, members.map(m => ({ label: m.label, value: m.value, kind: m.tip().meta })),
       sent?.word ?? (allDecided ? main.decision ?? "Kept" : undefined));
     entries.push({ key: main.key, row: { ...main, displayAt: Math.min(...members.map(m => m.displayAt)), on: main.on && !actions.showingSingle,
       decided: allDecided, decision: allDecided ? main.decision ?? "Kept" : undefined, word: sent?.word ?? main.word, asks: !!sent?.asks, busy: !sent?.asks && members.some(m => m.busy),

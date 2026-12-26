@@ -3535,8 +3535,8 @@ export function Workspace() {
         busy,
         on: activePendingSpot?.task.id === task.id,
         version: 0,
-        tipMeta: isFinalCheck ? (scopedCheck ? "Checking the saved edit — safe to watch or skip" : "Checking the saved video — safe to watch or skip")
-          : noTime?.full ?? (display.end > display.start ? `${preciseRange(display.start, display.end)} · ${lengthLabel(display.end - display.start)}` : clockLabel(display.start)),
+        tip: () => ({ meta: isFinalCheck ? (scopedCheck ? "Checking the saved edit — safe to watch or skip" : "Checking the saved video — safe to watch or skip")
+          : noTime?.full ?? (display.end > display.start ? `${preciseRange(display.start, display.end)} · ${lengthLabel(display.end - display.start)}` : clockLabel(display.start)) }),
         logControl: "open-edit",
         logLabel: isFinalCheck ? "Final check" : "Working edit",
         open: range ? () => openPendingSpotRef.current(task.id, range) : undefined,
@@ -3569,7 +3569,7 @@ export function Workspace() {
         busy,
         on: false,
         version: 0,
-        tipMeta: "Second-opinion check on the saved video — safe to watch or skip",
+        tip: () => ({ meta: "Second-opinion check on the saved video — safe to watch or skip" }),
         logControl: "open-edit",
         logLabel: "Final check",
         showInChat: parent ? () => showRequestInChat(rootOf(parent)) : undefined,

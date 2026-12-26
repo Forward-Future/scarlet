@@ -157,8 +157,7 @@ export function PassSummary({ projectId, thread, threadOrder = 0, edits, rejecte
       version: row.version,
       fresh: row.fresh,
       spent: spent.get(row.key),
-      tipMeta: row.tip.meta,
-      tipDetail: row.tip.detail,
+      tip: row.tip,
       logControl: "open-pass-item",
       logLabel: momentKey ? "Moment" : "Pass item",
       open: row.open,
@@ -326,25 +325,24 @@ export function ThreadResult({ projectId, thread, threadOrder = 0, edits, reject
         edit: e,
         busy: isWorking(revising(e)?.state),
       }));
-      const shownChange = changeForEdit(thread, shown.changeId);
-      const rowTip = editRowTooltip(shown, {
-        change: shownChange,
-        timeline,
-        media,
-        fps,
-        places: rowEdits.length,
-        status: word ?? decision,
-        by: modelAt(revisingNow),
-      });
-      const brollShotLabels = continuousBroll
-        ? [...new Set(rowEdits.map(e => editRowTitle(e).trim()).filter(Boolean))]
-        : [];
-      const brollTipMeta = continuousBroll
-        ? ["B-roll", stretch.end > stretch.start ? lengthLabel(stretch.end - stretch.start) : undefined, decided ? decision : undefined].filter(Boolean).join(" · ")
-        : undefined;
-      const brollTipDetail = continuousBroll && brollShotLabels.length > 1
-        ? (brollShotLabels.length <= 3 ? brollShotLabels.join("\n") : `${brollShotLabels[0]}\n${brollShotLabels[1]}\nand ${brollShotLabels.length - 2} more`)
-        : undefined;
+      const tip = () => {
+        const rowTip = editRowTooltip(shown, {
+          change: changeForEdit(thread, shown.changeId),
+          timeline,
+          media,
+          fps,
+          places: rowEdits.length,
+          status: word ?? decision,
+          by: modelAt(revisingNow),
+        });
+        if (!continuousBroll) return { meta: rowTip.meta, detail: rowTip.detail ?? checkTitle };
+        const shots = [...new Set(rowEdits.map(e => editRowTitle(e).trim()).filter(Boolean))];
+        return {
+          meta: ["B-roll", stretch.end > stretch.start ? lengthLabel(stretch.end - stretch.start) : undefined, decided ? decision : undefined].filter(Boolean).join(" · "),
+          detail: (shots.length <= 1 ? undefined : shots.length <= 3 ? shots.join("\n") : `${shots[0]}\n${shots[1]}\nand ${shots.length - 2} more`)
+            ?? rowTip.detail ?? checkTitle,
+        };
+      };
       const rowWas = [...new Set(rowEdits.flatMap(e => [editKey(e), ...e.previous.map(editKey)]).filter(k => k !== key))];
       return {
         key,
@@ -388,8 +386,7 @@ export function ThreadResult({ projectId, thread, threadOrder = 0, edits, reject
         on,
         version,
         spent: spentText,
-        tipMeta: brollTipMeta ?? rowTip.meta,
-        tipDetail: brollTipDetail ?? rowTip.detail ?? checkTitle,
+        tip,
         logControl: "open-edit",
         logLabel: "Edit",
         open: () => actions.openEdit(thread, shown),
@@ -403,7 +400,7 @@ export function ThreadResult({ projectId, thread, threadOrder = 0, edits, reject
       const key = editKey(e);
       const rowNests = nests.filter(n => n.key === key);
       const on = !!showing && (matchesEdit(showing, e) || matchesEdit(e as ThreadEdit, showing));
-      const goneTip = editRowTooltip(e, { change: changeForEdit(thread, e.changeId), timeline, media, fps });
+      const tip = () => editRowTooltip(e, { change: changeForEdit(thread, e.changeId), timeline, media, fps });
       return {
         key,
         was: e.previous.map(editKey),
@@ -433,8 +430,7 @@ export function ThreadResult({ projectId, thread, threadOrder = 0, edits, reject
         hasNeedNest: rowNests.some(n => !!n.needs),
         on,
         version: 0,
-        tipMeta: goneTip.meta,
-        tipDetail: goneTip.detail,
+        tip,
         logControl: "open-edit",
         logLabel: "Rejected edit",
         open: () => actions.openEdit(thread, e),
