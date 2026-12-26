@@ -12,6 +12,7 @@ import { LocalWhisperModel } from "../transcribe/localModel.js";
 import { speakerAnalysisVersion } from "../transcribe/speakerLabels.js";
 import * as speakerWorker from "../transcribe/speakerWorker.js";
 import { editorFirst } from "./editorFirst.js";
+import * as machine from "./machine.js";
 import { speakerRetryDelayMs, speakersAtOnce, speakerSessions, speakersRunBeside } from "./recordingSpeakers.js";
 
 /** An engine whose decode, model downloads and worker program are faked; mocks a bundled GPU runtime unless `gpu: false`. */
@@ -372,7 +373,9 @@ it("shares an analysis only with cores and memory to spare, and where it was com
   expect([20, 8, 7.5, 6.5, 1].map(free => sessions(28, free * GB, 64 * GB))).toEqual([4, 3, 2, 1, 1]);
   expect(sessions(28, 60 * GB, 96 * GB, 1)).toBe(2);
   // A Mac that can't say how much memory is free, and the systems the shared work wasn't compared on.
-  expect(speakerSessions(settings, 0, { cores: 28, memory: 96 * GB, system: "darwin-arm64", available: undefined })).toBe(1);
+  vi.spyOn(machine, "availableMemory").mockReturnValue(undefined);
+  onTestFinished(() => { vi.restoreAllMocks(); });
+  expect(sessions(28, undefined, 96 * GB)).toBe(1);
   expect(["darwin-x64", "win32-x64", "linux-x64", "linux-arm64"].map(system => sessions(28, 60 * GB, 96 * GB, 0, system))).toEqual([1, 1, 1, 1]);
 });
 
