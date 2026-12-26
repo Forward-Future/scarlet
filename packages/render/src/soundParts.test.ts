@@ -135,7 +135,9 @@ describe("with two encoders", () => {
     const same = joined.findIndex((packet, n) => !packet.equals(single[n]!)), until = same < 0 ? joined.length : same;
     expect(until).toBeGreaterThan(middle + 6 * SR / 1024);
     expect(joined.slice(until).every((packet, i) => packet.equals(later[until - middle + i]!))).toBe(true);
-    expect((await decoded("-i", output)).length).toBe(SAMPLES * 2);
+    // FFmpeg 8 plays the padding at the end of any encode, and 9 doesn't.
+    const [two, alone] = await Promise.all([output, one].map(file => decoded("-i", file)));
+    expect(two!.length).toBe(alone!.length);
   });
 
   it("leaves the whole to the first when they have nothing in common, just as one encoder writes it", async () => {
