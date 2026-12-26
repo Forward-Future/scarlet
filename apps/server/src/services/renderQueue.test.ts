@@ -2969,6 +2969,16 @@ it.each((["playback", "full", "export"] as const).flatMap(kind =>
   await expectRebuiltAfterRevision(kind, v, { start: 0, end: 4 }, revision);
 });
 
+it.each(["playback", "full", "export"] as const)("rebuilds %s where a range could leave lines in the picture without losing a queued job", async kind => {
+  const { ctx } = workspace;
+  ctx.repos.projects.putMedia(project.id, { id: "camera", kind: "video", name: "Camera", path: "camera.mp4", duration: 30, fps: project.settings.fps, hasAudio: true }, "ready");
+  const timeline = timelineFromKeepRanges(project.id, "camera", [{ start: 0, end: 4 }]);
+  timeline.tracks[0]!.clips = [makeMediaClip("camera", 0, 4, 0, { effects: [
+    { type: "contrast", enabled: true, params: { value: 1.1 } }, { type: "grade", enabled: true, params: { exposure: 0.2, qualifier: { luma: [0.2, 0.8] } } },
+  ] })];
+  await expectRebuiltAfterRevision(kind, storeVersion(ctx, project.id, timeline, { parent: version }).version, { start: 0, end: 4 }, "before-range-rows");
+});
+
 it("makes an export of many clips again only when its sound changed where its sections meet", () => {
   const { ctx } = workspace;
   ctx.repos.projects.putMedia(project.id, { id: "camera", kind: "video", name: "Camera", path: "camera.mp4",

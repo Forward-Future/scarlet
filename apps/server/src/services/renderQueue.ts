@@ -253,6 +253,8 @@ export class RenderQueue {
           sameQueuedSource(previousKey, priorRevision("other-renderer")) ||
           sameQueuedSource(previousKey, priorRevision("before-edge-room")) ||
           sameQueuedSource(previousKey, priorRevision("before-edge-room-other-renderer")) ||
+          sameQueuedSource(previousKey, priorRevision("before-range-rows")) ||
+          sameQueuedSource(previousKey, priorRevision("before-range-rows-other-renderer")) ||
           sameQueuedSource(previousKey, priorRevision("before-on-screen")) ||
           sameQueuedSource(previousKey, priorRevision("before-on-screen-other-renderer")) ||
           sameQueuedSource(previousKey, priorRevision("before-section-color")) ||

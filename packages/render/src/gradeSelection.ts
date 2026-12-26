@@ -36,7 +36,9 @@ export function qualifierPlane(q: NonNullable<Grade["qualifier"]>, mix: number) 
   ].join("*");
   // geq computes only the red plane, then extractplanes gives a 16-bit grayscale weight.
   const expr = [...setup, `${65535 * mix}*(${q.invert ? "1-" : ""}${factors})`].join(";");
-  return `scale=iw:ih,format=gbrp16le,geq=r='${expr}':g=0:b=0:i=nearest,extractplanes=r`;
+  // A picture with transparency keeps it here: FFmpeg 9 loses half of some rows when it only drops that. One without
+  // still takes the layout without.
+  return `scale=iw:ih,format=gbrp16le|gbrap16le,geq=r='${expr}':g=0:b=0:a=0:i=nearest,extractplanes=r`;
 }
 
 /** A 33-point cube has about two degrees between adjacent saturated hue samples, and farther
