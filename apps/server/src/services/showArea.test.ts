@@ -331,7 +331,8 @@ it.each(["missing", "crash", "twice", "stopped", "superseded", "saved", "quota",
 it("starts no more picture checks once their model's limit is used up", async () => {
   const { ctx } = workspace, screen = { ...recordings.screen!, id: "limited" };
   ctx.repos.projects.putMedia(projectId, screen, "ready");
-  await editShowAreas(ctx, screen, { set: [{ at: 100, area: [0.125, 30 / 180, 0.625, 140 / 180] }] });
+  // The whole picture needs nothing read from the recording, which can take a slow computer longer than the waits below.
+  await editShowAreas(ctx, screen, { set: [{ at: 100, area: [0, 0, 1, 1] }] });
   const checks = () => ctx.repos.tasks.select("kind = 'area_check' AND json_extract(json, '$.context.areaCheck.mediaId') = ?", [screen.id], "rowid");
   const seconds = [700, 1000];
   const model = "limited-model", limited = { ...asker(), model };
