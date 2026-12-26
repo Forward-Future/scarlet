@@ -339,13 +339,13 @@ export class WhisperCppProvider implements TranscriptionProvider {
   }
 
   async transcribeWav(wav: string, tmpDir: string, signal?: AbortSignal, language?: string, prompt?: string, onProgress?: (fraction: number) => void,
-    dictation?: boolean, onHold?: TranscribeInput["onHold"], ahead?: boolean) {
+    dictation?: boolean, onHold?: TranscribeInput["onHold"], ahead?: TranscribeInput["ahead"]) {
     return (await this.recognize(wav, tmpDir, signal, language, prompt, onProgress, dictation, onHold, ahead)).result;
   }
 
   /** The words of one WAV, and which of the bundled builds read it where there is a GPU one. */
   private async recognize(wav: string, tmpDir: string, signal?: AbortSignal, language?: string, prompt?: string, onProgress?: (fraction: number) => void,
-    dictation?: boolean, onHold?: TranscribeInput["onHold"], ahead?: boolean):
+    dictation?: boolean, onHold?: TranscribeInput["onHold"], ahead?: TranscribeInput["ahead"]):
   Promise<{ result: TranscribeResult; build?: "GPU" | "CPU" }> {
     // whisper-cli's WAV loader (miniaudio) exits with code 11 on a valid 0-sample WAV.
     if (await isEmptyWav(wav)) {
@@ -400,7 +400,7 @@ export class WhisperCppProvider implements TranscriptionProvider {
   }
 
   private async runWhisper(binary: string, model: string | undefined, wav: string, tmpDir: string, signal?: AbortSignal, language?: string, prompt?: string,
-    onProgress?: (fraction: number) => void, onHold?: TranscribeInput["onHold"], ahead?: boolean) {
+    onProgress?: (fraction: number) => void, onHold?: TranscribeInput["onHold"], ahead?: TranscribeInput["ahead"]) {
     const portable = binary === this.opts.binary ? this.opts.portableBinary : undefined;
     const read = (fallback: boolean) => this.readOnDevice(fallback && portable ? portable : binary, fallback && !portable,
       model, wav, tmpDir, signal, language, prompt, onProgress, onHold, ahead);
@@ -427,7 +427,7 @@ export class WhisperCppProvider implements TranscriptionProvider {
   }
 
   private async readOnDevice(binary: string, cpu: boolean, model: string | undefined, wav: string, tmpDir: string, signal?: AbortSignal, language?: string,
-    prompt?: string, onProgress?: (fraction: number) => void, onHold?: TranscribeInput["onHold"], ahead?: boolean) {
+    prompt?: string, onProgress?: (fraction: number) => void, onHold?: TranscribeInput["onHold"], ahead?: TranscribeInput["ahead"]) {
     const base = join(tmpDir, newId("wcpp"));
     let waiting = false;
     const hold = (now: boolean) => {
@@ -460,6 +460,7 @@ export class WhisperCppProvider implements TranscriptionProvider {
           this.opts.log?.("[transcribe] This CrisperWhisper adapter can't stay running between readings, so it starts once for each window until Scarlet restarts.");
         }
       }
+      if (ahead === "second") throw new Error("Only a CrisperWhisper adapter that stays running has a second worker.");
       const args = script ? ["-I", "-B", script] : [];
       if (model) args.push("-m", model);
       if (cpu) args.push("--no-gpu");

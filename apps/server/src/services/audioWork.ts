@@ -302,7 +302,8 @@ const PAGE_WHISPER_MEMORY = 16 * 1024 ** 3;
  * first: one Whisper run leaves the GPU room for another. Three minutes of a recording read a minute at a time took
  * 2.75 s one after another and 1.84 s all at once, two minutes 1.40 s at once, with the same words (M5 Max,
  * 2026-11-26). In one lane the pages and the reread took turns, minute by minute. A Mac with less memory keeps the one
- * lane. CrisperWhisper has lanes of its own only with the memory for two.
+ * lane. CrisperWhisper has lanes of its own only with the memory for two, and offers a pass's first page to its second
+ * worker before the recording has its words (`readWords` in dialogueDetections.ts).
  */
 export function pageWhisperLane(ctx: { paths: { root: string }; log?: (message: string) => void }, separate: WhisperLanes | undefined,
   memory = totalmem()): AudioLane {

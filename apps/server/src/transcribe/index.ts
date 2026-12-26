@@ -28,8 +28,8 @@ export interface TranscribeInput {
   language?: string;
   /** Words the editor said to Scarlet and waits on: a few seconds, read for what they say, not when. */
   dictation?: boolean;
-  /** A dialogue window read while the one before it still is, with more to follow (crisperWorker.ts). */
-  ahead?: boolean;
+  /** A dialogue window read while the one before it still is, with more to follow. `"second"`: only a second worker may read it (crisperWorker.ts). */
+  ahead?: boolean | "second";
   /** Scratch directory for wav chunks. */
   tmpDir: string;
   /** Optional caller-owned destination for the full 16 kHz mono decode produced by local Whisper. */
