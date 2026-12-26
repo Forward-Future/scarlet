@@ -50,6 +50,8 @@ import type { SessionErrorHelpers } from "./media-state.js";
 import type { FrameAdjustment, ProposePipeline } from "./propose-pipeline.js";
 import { InsetFraming, InsetPresenter, syncPictureOps } from "./sync-layout.js";
 import { sourceRangeToTimeline, sourceToTimeline, timelineWords } from "./timeline-perception.js";
+import { framingChanges } from "./camera-motion.js";
+import { framingWords } from "./visual-cues.js";
 import { expandDips, type DipReport } from "./music-dips.js";
 import { proposalGrades, videoSources } from "./grade-patch.js";
 import { DOUBLED_SOUND, doubledSoundText, FAST_RELEASE, fastReleases, IGNORED_VALUES, ignoredValues, introducedStretchedGraphics, layeredSoundFound, OPS_DOC, STRETCHED_GRAPHIC, stretchedGraphicText, timelineEffectDefaults, unreadOpFields, validateOps } from "./timeline-validation.js";
@@ -103,7 +105,7 @@ export function registerTimelineTools(deps: TimelineToolsDeps) {
     "timeline_get",
     (authoring ? "Read the timeline version approved for the requested skill." : "Read a timeline version (default head).") + ` summary: per track, each clip with id, label, timeline in–out (timecodes and seconds), source range, speed, volume, fades, framing (scale, x, y, rotation, crops), mask, effects and transition in, plus markers. Pass optional from/to (TIMELINE seconds) to read one stretch; long summaries page automatically with a from cursor. full: the Timeline JSON with every clip property (transforms, masks, keyframes, effects, caption styles), taking from/to and paging the same way; ${FULL_TIMELINE_DEFAULTS} Read one stretch in full rather than the whole timeline.${saveTimeline ? " To work out many exact times or ops in a script, give path: full is saved to that file and only its version and clip counts come back." : ""} Clip ids are what ops reference. A media clip lasts (sourceOut - sourceIn) / speed on the timeline.`,
     { version: z.string().optional().describe(authoring ? "Defaults to the approved version" : "Version id; default head"),
-      format: z.enum(["summary", "full", "sources"]).default("summary").describe("sources counts visible cuts and grades by recording and track."),
+      format: z.enum(["summary", "full", "sources", "framing"]).default("summary").describe("sources counts visible cuts and grades by recording and track. framing lists main-picture changes within each recording, zoom ratios, duration (over, zero for a step), and nearby transcript words at each start in timeline seconds. At clip boundaries sourceJump is the signed change in source seconds. Limit start times with from/to and continue from nextFrom. Missing words do not establish silence."),
       from: z.number().finite().nonnegative().optional().describe("Optional start in TIMELINE seconds"),
       to: z.number().finite().positive().optional().describe("Optional exclusive end in TIMELINE seconds"),
       ...(saveTimeline && { path: z.string().trim().min(1).optional().describe("File in the task artifact directory to save full to instead, e.g. timeline.json") }) },
@@ -115,6 +117,27 @@ export function registerTimelineTools(deps: TimelineToolsDeps) {
       }
       if (from !== undefined && to !== undefined && to <= from) throw new Error("to must be greater than from.");
       const tl = await getTimeline(authoring?.version ?? version);
+      if (format === "framing") {
+        if (path) throw new Error("path saves the full timeline. Omit path to read framing changes.");
+        const { project } = await getProject();
+        const changes = framingChanges(tl, project.media, project.settings)
+          .filter(c => c.at >= (from ?? 0) && c.at < (to ?? Infinity));
+        // Limit transcript reads to one page, keeping changes on the same frame together.
+        let end = 50;
+        while (end < changes.length && changes[end]!.at === changes[end - 1]!.at) end++;
+        const page = changes.slice(0, end);
+        const speech = await framingWords(tl, page.map(c => c.at), transcriptWords);
+        const framings = [];
+        let left = (caps.resultChars ?? DEFAULT_RESULT_CHARS) - 180;
+        for (const [i, change] of page.entries()) {
+          const row = { ...change, words: speech[i] };
+          left -= JSON.stringify(row).length + 1;
+          // Keep simultaneous changes together so the time cursor never skips a layer.
+          if (left < 0 && i && change.at !== page[i - 1]!.at) break;
+          framings.push(row);
+        }
+        return json({ version: tl.version, framings, nextFrom: changes[framings.length]?.at });
+      }
       if (path && saveTimeline) {
         const full = fullTimelinePage(tl, { from, to }), saved = JSON.parse(full) as { page?: string; tracks: Array<{ id: string; name?: string; clips: unknown[] }>; markers: unknown[] };
         return json({ path: await saveTimeline(path, Buffer.from(full)), version: tl.version, duration: round3(timelineDuration(tl)), ...(saved.page && { page: saved.page }),

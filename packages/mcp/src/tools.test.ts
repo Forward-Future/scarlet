@@ -8,7 +8,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import type { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { agentCapabilities, EDITING_TOOL_GROUPS, ScarletApiError, ScarletClient, Task } from "@scarlet/shared";
-import { applyOps, clipEnd, clipGainAt, emptyTimeline, makeMediaClip, OpError, replayOps, timelineDuration, type MediaClip, type Note, type Timeline, type TimelineOp, type Transcript } from "@scarlet/timeline";
+import { applyOps, clipEnd, clipGainAt, emptyTimeline, makeMediaClip, OpError, replayOps, timelineDuration, Transform, type MediaClip, type Note, type Timeline, type TimelineOp, type Transcript } from "@scarlet/timeline";
 import { z } from "zod/v3";
 import { toolAnnotations } from "./annotations.js";
 import { syncRate } from "./audio-sync.js";
@@ -487,6 +487,50 @@ describe("timeline_framing", () => {
   afterEach(() => { mock.state.extra = undefined; });
   const proposed = () => sent("/projects/prj_test/changes").map(r => r.body as { ops: Array<{ op: string; clipId: string; patch: { transform: Record<string, number>; keyframes: unknown[] } }> });
   const framings = [{ at: 0, show: [25, 20, 70, 70], within: [20, 5, 90, 95] }, { at: 9.5, show: [30, 28, 52, 40] }];
+
+  it("shows timed speech at planned and saved zooms without moving them or adding review items", async () => {
+    const c = await connect();
+    try {
+      const plan = { mediaId: "scr", framings: [
+        { at: 0, show: [0, 0, 100, 100], over: 0 },
+        { at: 0.8, show: [25, 25, 75, 75], over: 0 },
+        { at: 1.45, show: [0, 0, 100, 100], over: 0 },
+      ] };
+      const words = transcript.segments[0]!.words;
+      const preview = JSON.parse(((await ok(c, "timeline_framing", { ...plan, preview: true })).content[0] as { text: string }).text);
+      expect(preview.framings[1]).toMatchObject({ at: 0.8, words });
+      expect(preview.framings[2]).toMatchObject({ at: 1.45, words });
+      expect(proposed()).toHaveLength(0);
+      const result = await ok(c, "timeline_framing", { ...plan, includeEvidence: true });
+      expect(textOf(result)).toContain('"text":"everyone","start":0.6,"end":1');
+      const saved = JSON.parse(textOf(await ok(c, "timeline_get", { format: "framing", to: 2 })));
+      expect(saved.framings).toMatchObject([
+        { at: 0.8, over: 0, mediaId: "scr", words },
+        { at: 1.45, over: 0, mediaId: "scr", words },
+      ]);
+      expect(saved.framings[0]).not.toHaveProperty("sourceJump");
+      const range = JSON.parse(textOf(await ok(c, "timeline_get", { format: "framing", from: 0.8, to: 1.45 })));
+      expect(range.framings).toEqual([saved.framings[0]]);
+      expect(proposed()).toHaveLength(1);
+    } finally { await c.close(); }
+  });
+
+  it("pages saved framing changes on source cuts without starting transcription", async () => {
+    const tl = mock.state.timeline!;
+    tl.tracks = [tl.tracks[0]!];
+    tl.tracks[0]!.clips = Array.from({ length: 52 }, (_, i) => makeMediaClip("scr", 2 * i, 2 * i + 1, i, {
+      id: `shot_${i}`, volume: 0, transform: Transform.parse({ scale: i % 2 ? 1.02 : 1 }),
+    }));
+    const c = await connect();
+    try {
+      const read = async (from: number) => JSON.parse(textOf(await ok(c, "timeline_get", { format: "framing", from })));
+      const first = await read(0);
+      expect(first.framings[0]).toMatchObject({ at: 1, clip: "shot_1", sourceJump: 1, words: [] });
+      expect(first.nextFrom).toBe(51);
+      expect((await read(first.nextFrom)).framings).toMatchObject([{ at: 51, clip: "shot_51" }]);
+      expect(mock.requests.some(r => r.path.includes("transcri"))).toBe(false);
+    } finally { await c.close(); }
+  });
 
   it("saves a framing-only proposal once, with or without an empty ops list", async () => {
     const c = await connect();
