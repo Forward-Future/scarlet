@@ -819,3 +819,11 @@ Measured on December 25, 2026 on the same Mac at a load of 5–16 (25 in the hou
 In an hour of computer speech over a soft tone, the parts were as close to the mix as one encoder: 41.2 dB against 41.0, and 30.5 against 29.3 in the worst second. Three other ordinary encodes had 40.8–40.9 and 28.3–30.3. Any encode misses a moment now and then, for some 10 ms: four single encodes had 6–13 such spots in the hour and the parts 16, none of them within 0.1 s of a join and three in the two seconds after one, where chance would put one. Apple's decoder gave the same picture.
 
 Where the parts have too little in common, the try costs its own time: 3.0 s became 4.1 s for one mix of two and a half minutes. Measuring the loudness of an edit of a few clips still takes one FFmpeg, with no encoder in it.
+
+## The sound of a speed ramp
+
+A ramp is stretched in steps of up to 0.08 s, about 13 for each second it lasts, and all of them play in one FFmpeg. They were joined one after another, so the first step went through every later join, and each was handed the whole recording to take its own part from. Twice as long a ramp took five or six times as long to play.
+
+Neighbouring steps are now joined first, then those pairs, and so on. A long ramp's recording is first cut into stretches of 16 steps (`joinStretches` and `stretchSlices` in `packages/render/src/graph.ts`). Every sample is the same as before, so sound that is finished keeps its name. That was checked byte for byte on 600 random clips: ramps, steady speeds, backwards, with fades and effects, in mono and stereo, from WAV, FLAC, AAC and AC-3, whole and in the parts that playback joins. Cleaning up a voice can't be compared so, since its model gives slightly different sound each time it runs, before and after. It was checked with that model taken out.
+
+What is left grows with the number of filters: FFmpeg looks through all of them for each step of its work. Mixing long ramps in the 10-second sections of a busy edit would avoid that too, but its joins are not the same samples.
