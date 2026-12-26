@@ -160,6 +160,37 @@ describe("editable grades in the renderer", () => {
       }
     });
 
+  // The mask's flat parts are filled in without the sum for each sample. Every sample must be what the sum gives.
+  const moving = [{ time: 0, box: [0, .1, .3, .8] }, { time: 1, box: [.4, 0, 1, 1] }, { time: 2, box: [.9, .6, 1, .62] }];
+  const wide = [{ time: 0, box: [.1234567, .1, .7, .9] }, { time: 1, box: [.3, 0, 1, 1] }, { time: 2, box: [.5, 0, .5002, 1] }];
+  it.each([{ w: 97, h: 55, keys: moving }, { w: 7680, h: 9, keys: wide }].flatMap(size => (["ellipse", "rect"] as const).flatMap(shape =>
+    [0, .02, .3, 1].flatMap(feather => [false, true].map(invert => ({ ...size, shape, feather, invert }))))))(
+    "draws every sample of a moving mask as one sum does ($w wide, $shape, feather $feather, invert $invert)", async ({ w, h, keys, shape, feather, invert }) => {
+      const edge = (k: number) => {
+        const between = (a: number, b: number) => `(${keys[a]!.box[k]}+(${(keys[b]!.box[k]! - keys[a]!.box[k]!).toFixed(9)})*clip(ld(0)-${a},0,1))`;
+        return `if(lt(ld(0),1),${between(0, 1)},${between(1, 2)})`;
+      };
+      const x = "((2*(X+0.5)/W-ld(1)-ld(3))/(ld(3)-ld(1)))", y = "((2*(Y+0.5)/H-ld(2)-ld(4))/(ld(4)-ld(2)))";
+      const radius = shape === "rect" ? `max(abs(${x}),abs(${y}))` : `hypot(${x},${y})`;
+      const weight = feather ? `st(5,clip((1-${radius})/${feather},0,1));ld(5)*ld(5)*(3-2*ld(5))` : `lte(${radius},1)`;
+      const sum = `st(0,T);${[0, 1, 2, 3].map(k => `st(${k + 1},${edge(k)})`).join(";")};65535*${invert ? `(1-(${weight}))` : `(${weight})`}`;
+      const draw = (filter: string) => ff("-f", "lavfi", "-i", `color=gray:s=${w}x${h}:r=4:d=2,format=gbrap16le`,
+        "-vf", `${filter},extractplanes=g`, "-f", "rawvideo", "-pix_fmt", "gray16le", "-");
+      const [drawn, summed] = await Promise.all([
+        draw(filters({ mask: { shape, feather, invert, keyframes: keys }, matte: true })),
+        draw(`extractplanes=g,geq=lum='${sum}':i=nearest,format=gbrap16le`),
+      ]);
+      expect(drawn.length).toBe(w * h * 2 * 8);
+      expect(drawn.equals(summed)).toBe(true);
+      const weights = new Uint16Array(new Uint8Array(drawn).buffer);
+      let furthest = 0;
+      for (let i = 0; i < 8; i++) for (let row = 0; row < h; row++) for (let column = 0; column < w; column++) {
+        const wanted = 65535 * gradeMaskWeight({ shape, feather, invert, keyframes: keys }, (column + .5) / w, (row + .5) / h, i / 4);
+        furthest = Math.max(furthest, Math.abs(weights[(i * h + row) * w + column]! - wanted));
+      }
+      expect(furthest).toBeLessThan(1.001);
+    });
+
   it.skipIf(process.platform !== "darwin")("draws a grade limited to a range alike from the Mac's graphics chip and its processor", async () => {
     const file = "camera.mp4", bt709 = "setparams=range=tv:colorspace=bt709:color_primaries=bt709:color_trc=bt709";
     // From dark to light in one colour: a virtual Mac's decoder, as GitHub has, blurs colours where two of them meet.
