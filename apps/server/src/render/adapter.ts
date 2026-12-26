@@ -110,7 +110,7 @@ export interface RenderEncoding { encoder: string; rendered: number }
 
 export interface RenderAdapter {
   probeMedia(path: string, signal?: AbortSignal): Promise<ProbeResult>;
-  hashFile(path: string, onBytesRead?: (bytes: number) => void, signal?: AbortSignal): Promise<string>;
+  hashFile(path: string, onBytesRead?: (bytes: number) => void, signal?: AbortSignal, options?: { hold?: Int32Array }): Promise<string>;
   extractWaveformFull(path: string, duration: number, pointsPerSecond: number, onProgress?: (fraction: number) => void, signal?: AbortSignal,
     audio?: { audioTrack?: MediaAsset["audioTrack"]; audioStreamCount?: number }): Promise<BinaryWaveformCache | WaveformData>;
   waveformFromCache(cache: WaveformCache, from: number, to: number, points: number): WaveformData;
