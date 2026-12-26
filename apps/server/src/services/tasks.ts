@@ -9,10 +9,12 @@ import {
   isImageGenerate,
   isLayerCheck,
   isLayoutCheck,
+  isLearnFromVideo,
   isLearningCheck,
   isProjectEditTask,
   isSkillEdit,
   isStyleGuideEdit,
+  LIBRARY_PROJECT_ID,
   limitSparesModel,
   planText,
   PROJECT_EDIT_TASK_KINDS,
@@ -448,10 +450,10 @@ export function appendTaskEvent(ctx: Ctx, task: Task, ev: TaskEvent): { task: Ta
   if (task.state === "claimed") next = { ...next, state: "running", startedAt: next.startedAt ?? receivedAt };
   if (ev.type === "question") {
     next = { ...recordWorkThrough(next, receivedAt), state: "waiting_for_user", question: ev.text, questionAt: event.at ?? receivedAt, questionChoices: questionChoicesOf(ev.data) };
+    const library = task.projectId === LIBRARY_PROJECT_ID;
     notify(ctx, `Agent question: ${ev.text.slice(0, 80)}`, {
       body: ev.text,
-      projectId: task.projectId,
-      link: reviewItemPath(task.projectId, task.id),
+      ...(library ? {} : { projectId: task.projectId, link: reviewItemPath(task.projectId, task.id) }),
     });
   } else if (ev.type === "answer") {
     const operation = editsDialogue(task.kind) && requestedDialogue(ctx, ev.text);
@@ -793,7 +795,7 @@ export function completeTask(ctx: Ctx, task: Task, body: CompleteTaskRequest, de
   const did = handOff ? `${saved.context.handOff?.name ?? "a hand-off"}: ${quote(saved.instruction)}` : quote(asked);
   // A learning check, layer check, layout check or batch summary is Scarlet's own reading. None needs an entry in the activity log.
   if (saved.kind !== "instruction_check" && saved.kind !== "watch_review_check" && !isLearningCheck(saved) && !isLayerCheck(saved) && !isLayoutCheck(saved) && !isBatchSummary(saved) && !isImageGenerate(saved)) logActivity(ctx, {
-    projectId: isSkillEdit(saved) || isStyleGuideEdit(saved) ? null : saved.projectId,
+    projectId: isSkillEdit(saved) || isStyleGuideEdit(saved) || isLearnFromVideo(saved) || saved.projectId === LIBRARY_PROJECT_ID ? null : saved.projectId,
     actor: { type: "agent", id: saved.agent, name: saved.agent, model: saved.model },
     type: `${handOff ? "hand_off" : "request"}.${body.state}`,
     summary:
@@ -1086,7 +1088,7 @@ export function startBeforeCalls(ctx: Ctx, user: User, task: Task): Task {
   if (task.state !== "queued") throw conflict("already_started", "Scarlet has already started on this request.");
   if (task.startsBeforeCalls) return task;
   const saved = saveTask(ctx, { ...task, startsBeforeCalls: true });
-  logActivity(ctx, { projectId: task.projectId, actor: actorFor(user), type: "request.started_early",
+  logActivity(ctx, { projectId: task.projectId === LIBRARY_PROJECT_ID ? null : task.projectId, actor: actorFor(user), type: "request.started_early",
     summary: `${user.name} started a waiting request early: ${quote(task.context.message ?? task.instruction, 120)}`,
     data: { taskId: task.id, threadId: task.context.threadId } });
   ctx.log(`[task] ${task.id} told to start without waiting for the editor's calls or files on their way`);
@@ -1135,7 +1137,7 @@ export function rewordTask(ctx: Ctx, user: User, task: Task, text: string, skill
       ...(run && { assignedTo: agentTarget(saved.agent, saved.model) }) });
     ctx.bus.publish({ type: "note.updated", projectId: reworded.projectId, note: reworded });
   }
-  logActivity(ctx, { projectId: task.projectId, actor: actorFor(user), type: "request.reworded",
+  logActivity(ctx, { projectId: task.projectId === LIBRARY_PROJECT_ID ? null : task.projectId, actor: actorFor(user), type: "request.reworded",
     summary: `${user.name} changed a waiting request to: ${quote(text, 120)}`, data: { taskId: task.id, threadId: task.context.threadId } });
   ctx.log(`[task] ${task.id} reworded while queued`);
   // The new words are read for a standing rule as the first were. A check still reading the old ones stops.

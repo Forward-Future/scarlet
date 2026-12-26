@@ -1,4 +1,4 @@
-import type { AgentUsage, Task, UsageCategory, UsageEntry, UsageGroup, UsageGroupBy, UsageResponse, UsageTotals } from "@scarlet/shared";
+import { LIBRARY_PROJECT_ID, type AgentUsage, type Task, type UsageCategory, type UsageEntry, type UsageGroup, type UsageGroupBy, type UsageResponse, type UsageTotals } from "@scarlet/shared";
 import { newId } from "@scarlet/timeline";
 import { now, type Db } from "../db.js";
 import { estimateApiTokenCost, priceLabel, speedTier } from "./apiTokenCost.js";
@@ -169,6 +169,10 @@ export class UsageRepo {
       const rows = this.db.prepare(`SELECT id, name, deleted_at IS NOT NULL AS trashed FROM projects
         WHERE id IN (SELECT DISTINCT project_id FROM task_usage)`).all() as { id: string; name: string; trashed: number }[];
       const projects = rows.map(row => ({ ...row, trashed: !!row.trashed }));
+      if (!projects.some(p => p.id === LIBRARY_PROJECT_ID) &&
+          this.db.prepare("SELECT 1 FROM task_usage WHERE project_id = ? LIMIT 1").get(LIBRARY_PROJECT_ID)) {
+        projects.push({ id: LIBRARY_PROJECT_ID, name: "Library", trashed: false });
+      }
       if (includeRuns) return { ...summary, projects, ...this.entries() };
       const breakdowns = { agent: this.groups("agent"), model: this.groups("model"), day: this.groups("day") };
       return { ...summary, projects, breakdowns };

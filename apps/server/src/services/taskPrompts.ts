@@ -2,7 +2,7 @@ import { join } from "node:path";
 import { openingPictures } from "./openingPictures.js";
 import { readReview } from "./reviewProjection.js";
 import { buildPromptParts, type EarlierRequest, type LayoutCheckContext } from "@scarlet/mcp/prompt";
-import { HELPER_TOOLS, taskCapabilities, cutText, finishReview, harnessResumes, wellFormed, isAsideTask, isHandOff, isImageGenerate, isLearnFromVideo, isLayerCheck, isLearningCheck, isListenCheck, isProjectEditTask, isRejectRequest, isSkillEdit, isStyleGuideEdit, PROJECT_EDIT_TASK_KINDS, requestText, usesTaskWorkspace, workspaceCapabilities, type Skill, type Task, type TaskPrompt } from "@scarlet/shared";
+import { HELPER_TOOLS, taskCapabilities, cutText, finishReview, harnessResumes, wellFormed, isAsideTask, isHandOff, isImageGenerate, isLearnFromVideo, isLayerCheck, isLearningCheck, isLibraryTask, isListenCheck, isProjectEditTask, isRejectRequest, isSkillEdit, isStyleGuideEdit, LIBRARY_PROJECT_ID, PROJECT_EDIT_TASK_KINDS, requestText, usesTaskWorkspace, workspaceCapabilities, type Skill, type Task, type TaskPrompt } from "@scarlet/shared";
 import type { Change, MediaAsset, Project } from "@scarlet/timeline";
 import type { Ctx } from "../context.js";
 import { now as nowIso } from "../db.js";
@@ -104,8 +104,10 @@ function launchOptions(task: Task, aside: boolean, plans: boolean, workspaceTool
  */
 function* promptSteps(ctx: Ctx, task: Task, opts: PromptOptions = {},
   onOpening?: (load: () => ReturnType<typeof openingPictures>) => void): Generator<void, TaskPrompt> {
-  const header = resolveBranchHeader(ctx, task.projectId, task.context.branch);
   const c = task.context;
+  const header = task.projectId === LIBRARY_PROJECT_ID && isLibraryTask(task)
+    ? undefined
+    : resolveBranchHeader(ctx, task.projectId, c.branch);
   // A run that edits no video is told nothing of the video's timeline, the edit it's about or the editor's skills: a
   // look at one frame, a read for a rule, a skill's revision. An edit's area checks each asked for a prompt, up to 20.
   // A hand-off edits the video for the request that handed it the work, so it is told what a request is.
@@ -173,7 +175,7 @@ function* promptSteps(ctx: Ctx, task: Task, opts: PromptOptions = {},
       const named = ctx.repos.changes.get(c.changeId);
       if (named?.projectId === task.projectId) passToRevise(ctx, named, task.id, c.cutIndex);
     }
-    if (!aside && header.head && !ctx.repos.versions.exists(header.id, header.head)) {
+    if (!aside && header?.head && !ctx.repos.versions.exists(header.id, header.head)) {
       throw notFound(`version ${header.head}`);
     }
     if (c.reviewRepair?.reviewedTaskId) spokenToEditor(ctx, task);
@@ -185,7 +187,7 @@ function* promptSteps(ctx: Ctx, task: Task, opts: PromptOptions = {},
     let answerProject: Pick<Project, "media"> = { media: [] };
     if (answered) {
       const ids = Array.isArray(last!.data?.mediaIds) ? last!.data.mediaIds.filter((id): id is string => typeof id === "string") : [];
-      if (ids.length) answerProject = { media: ctx.repos.projects.assets(header.id, new Set(ids)) };
+      if (ids.length && header) answerProject = { media: ctx.repos.projects.assets(header.id, new Set(ids)) };
     }
     return {
       systemPrompt: wellFormed(frozenSnapshot),
@@ -196,7 +198,7 @@ function* promptSteps(ctx: Ctx, task: Task, opts: PromptOptions = {},
       ...launchOptions(task, aside, plans, workspaceTools, isProjectEditTask(task)),
     };
   }
-  const project = ctx.repos.projects.withMedia(header);
+  const project = header ? ctx.repos.projects.withMedia(header) : undefined;
   const editSkill = isSkillEdit(task) ? ctx.repos.skills.get(c.skillId ?? "") : undefined;
   if (isSkillEdit(task) && !editSkill) throw notFound("the skill this request revises");
   const editGuideRecord = isStyleGuideEdit(task) ? ctx.repos.styleGuides.get(c.styleGuideId ?? "") : undefined;
@@ -269,8 +271,8 @@ function* promptSteps(ctx: Ctx, task: Task, opts: PromptOptions = {},
     : answered && !resumeSession
     ? answerHandoffInstruction(ctx, task, before)
     : before && !resumeSession ? recoveryInstruction(ctx, before, task.resumeRootId, task.id) : rawInstruction;
-  const timeline = !aside && project.head ? resolveTimeline(ctx, project, "head") : null;
-  const rejection = isRejectRequest(task) && record?.projectId === project.id && c.editIndex !== undefined && timeline
+  const timeline = !aside && project?.head ? resolveTimeline(ctx, project, "head") : null;
+  const rejection = isRejectRequest(task) && project && record?.projectId === project.id && c.editIndex !== undefined && timeline
     ? "\n\n" + rejectionContext(ctx, project, timeline, record, c.editIndex) : "";
   // A new collection starts with an empty task folder. Interrupted attempts still resume their own artifacts.
   const warmCandidate = !c.evidenceOnly && !opts.fresh && !resumeSession && !task.resumeRootId && !last && !goesOn
@@ -284,21 +286,21 @@ function* promptSteps(ctx: Ctx, task: Task, opts: PromptOptions = {},
   // A fresh session is told the conversation it is in as it stands now: a reply about one edit just that row's, any other
   // request its thread's. A resume already has its own request and answers.
   const fullAsked = () => resumeSession || !isProjectEditTask(task) || !c.threadId ? request
-    : isEditReply(c) ? followUpInstruction(ctx, task.projectId, c.threadId, request, rootId, task, undefined, project.media)
-    : threadAsItStands(ctx, task, request, undefined, project.media);
+    : isEditReply(c) ? followUpInstruction(ctx, task.projectId, c.threadId, request, rootId, task, undefined, project?.media)
+    : threadAsItStands(ctx, task, request, undefined, project?.media);
   // Defer full thread/chat history only when a warm candidate with a snapshot actually exists, so warm misses never run
   // buildPromptParts twice and warm hits compute only the delta context.
   const deltaAsked = warmCandidate
     ? (threadOf(task) === threadOf(warmCandidate.prevTask)
         ? withoutThread(task, rawInstruction) ?? wordsOf(task)
-        : threadAsItStands(ctx, task, rawInstruction, warmCandidate.sessionId, project.media))
+        : threadAsItStands(ctx, task, rawInstruction, warmCandidate.sessionId, project?.media))
     : undefined;
   let instruction = formatInstruction(warmCandidate ? deltaAsked! : fullAsked());
   const baseTask = now ? { ...task, context: { ...c, changeId: now.change.id, cutIndex: now.index } } : task;
   const { skills, styleSkills, lookGuides } = aside ? { skills: [], styleSkills: [], lookGuides: [] } : taskSkillContext(ctx, task);
-  const graphics = !c.evidenceOnly ? graphicsContext(ctx, project, task, styleSkills) : undefined;
+  const graphics = !c.evidenceOnly && project ? graphicsContext(ctx, project, task, styleSkills) : undefined;
   let workspace;
-  if (!aside && !c.evidenceOnly && (isProjectEditTask(task) || handOff)) {
+  if (!aside && !c.evidenceOnly && project && (isProjectEditTask(task) || handOff)) {
     try {
       workspace = yield* workspaceSummarySteps(ctx, project.id, task.context.branch ?? project.branch);
     } catch { /* A missing summary must not prevent the request from starting. */ }
@@ -306,7 +308,7 @@ function* promptSteps(ctx: Ctx, task: Task, opts: PromptOptions = {},
   const offeredTaskModels = handOff || c.evidenceOnly ? undefined : handOffTypes(ctx, task);
   const unavailableTaskModels = handOff || c.evidenceOnly ? undefined : unavailableHandOffTypes(ctx, task);
   const promptInput = {
-    project: { project, timeline },
+    project: project ? { project, timeline } : "",
     task: { ...baseTask, instruction },
     notes,
     // A request that names no notes is told how many are open, so it needn't list them to find out.
@@ -320,7 +322,7 @@ function* promptSteps(ctx: Ctx, task: Task, opts: PromptOptions = {},
       ? [...(owner.context.reviewRepair?.answers ?? []), ...requestAnswers(ctx, owner)]
       : pairQuestionsAndAnswers(events),
     earlier: warmCandidate ? earlierRequests(ctx, task, warmCandidate.prevTask) : earlierRequests(ctx, task, undefined, readResumeRoot),
-    otherVersions: aside || !isProjectEditTask(task) ? undefined : otherVersionsSummary(ctx, project),
+    otherVersions: aside || !isProjectEditTask(task) || !project ? undefined : otherVersionsSummary(ctx, project),
     workspace,
     skills,
     editSkill: editSkill ?? undefined,
@@ -390,7 +392,7 @@ function* promptSteps(ctx: Ctx, task: Task, opts: PromptOptions = {},
     const since = before ? sinceStoppedInstruction(ctx, before, task.resumeRootId!, task.id) : "";
     return {
       systemPrompt: wellFormed(frozenSystemPrompt),
-      instruction: wellFormed(goesOn ? goesOn : answered ? `${answerInstruction(project, last!)}\nContinue the task with that answer.`
+      instruction: wellFormed(goesOn ? goesOn : answered ? `${answerInstruction(project ?? { media: [] }, last!)}\nContinue the task with that answer.`
         : `${task.resumesAfterProjectStop ? PAUSED : before?.connectionLost ? RECONNECTED : INTERRUPTED}${since ? `\n\n${since}` : ""}`),
       resumeSession,
       ...(inheritedWorkspaceId && { sessionWorkspaceId: inheritedWorkspaceId }),
@@ -418,7 +420,7 @@ function* promptSteps(ctx: Ctx, task: Task, opts: PromptOptions = {},
     setTaskSessionWorkspace(ctx, task.id, undefined);
   }
   // MCP-only hosts can deliver image tool results but carry only text in the opening message.
-  if (timeline) onOpening?.(() => openingPictures(ctx, project, timeline, task, lookGuides,
+  if (timeline && project) onOpening?.(() => openingPictures(ctx, project, timeline, task, lookGuides,
     Boolean(promptInput.styleGuide || promptInput.libraryStyleGuides?.length),
     capabilities.mcpOnly ? { ...capabilities, images: false } : capabilities));
   savePromptSnapshot(ctx, rootId, cleanSystemPrompt);

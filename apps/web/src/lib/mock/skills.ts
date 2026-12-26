@@ -1,4 +1,4 @@
-import { AGENT_LABEL, ScarletApiError, isSkillEdit, ReviseLearningRequest, type ApproveLearningRequest, type EditSkillRequest, type Learning, type Skill, type UpdateSkillRequest, type UpsertSkillRequest } from "@scarlet/shared";
+import { AGENT_LABEL, LIBRARY_PROJECT_ID, ScarletApiError, isSkillEdit, ReviseLearningRequest, type ApproveLearningRequest, type EditSkillRequest, type Learning, type Skill, type UpdateSkillRequest, type UpsertSkillRequest } from "@scarlet/shared";
 import { newId } from "@scarlet/timeline";
 import { withEditorRequest, withLearning } from "./skillText";
 import type { MockStore } from "./store";
@@ -20,9 +20,7 @@ export function editSkill(store: MockStore, skillId: string, body: EditSkillRequ
   if (store.db.tasks.some(t => isSkillEdit(t) && t.context.skillId === skillId && !isFinished(t.state))) {
     throw new ScarletApiError(409, "skill_edit_running", "Scarlet is already revising this skill");
   }
-  const home = store.db.projects[0];
-  if (!home) throw new ScarletApiError(409, "no_project", "Create a project first. Scarlet runs its requests from one.");
-  const task = store.makeTask(home.id, { kind: "skill_edit", agent: body.agent ?? store.db.settings.defaultAgent, model: body.model, effort: body.effort,
+  const task = store.makeTask(LIBRARY_PROJECT_ID, { kind: "skill_edit", agent: body.agent ?? store.db.settings.defaultAgent, model: body.model, effort: body.effort,
     serviceTier: body.serviceTier, instruction: body.prompt, context: { skillId } });
   const isCancelled = () => task.state === "cancelled";
   void (async () => {

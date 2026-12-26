@@ -598,19 +598,28 @@ export function savedLearningIds(task: Pick<Task, "kind" | "context">): string[]
   return task.context.learningIds ?? (task.context.learningId ? [task.context.learningId] : []);
 }
 
-/** A request to revise a skill. It isn't about the project it runs in. */
+/** Reserved project id for library-wide tasks (skills, styles, Learn) that belong to no video project. */
+export const LIBRARY_PROJECT_ID = "library";
+
+/** A request to revise a skill. It isn't about a video project. */
 export function isSkillEdit(task: Pick<Task, "kind">): boolean {
   return task.kind === "skill_edit";
 }
 
-/** A request to design or revise a style guide. It isn't about the project it runs in. */
+/** A request to design or revise a style guide. It isn't about a video project. */
 export function isStyleGuideEdit(task: Pick<Task, "kind">): boolean {
   return task.kind === "style_guide_edit";
 }
 
-/** A request to study reference videos in Learn mode. It isn't about the project it runs in. */
+/** A request to study reference videos in Learn mode. It isn't about a video project. */
 export function isLearnFromVideo(task: Pick<Task, "kind">): boolean {
   return task.kind === "learn_from_video";
+}
+
+/** A task scoped to the library rather than a project, including Learn watch/listen helpers it spawns. */
+export function isLibraryTask(task: Pick<Task, "kind" | "context">): boolean {
+  return isSkillEdit(task) || isStyleGuideEdit(task) || isLearnFromVideo(task)
+    || (isListenCheck(task) && Boolean(task.context.listenCheck?.learnSessionId || task.context.watchCheck?.learnSessionId));
 }
 
 /** The check that reads a request for a standing rule. It runs beside the request and edits nothing. */

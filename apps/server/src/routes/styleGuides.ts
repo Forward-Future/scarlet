@@ -8,6 +8,7 @@ import {
   EditStyleGuideRequest,
   ImportStyleGuideMediaRequest,
   ImportStyleGuideSoundRequest,
+  LIBRARY_PROJECT_ID,
   SetStyleGuidePreviewBackdropRequest,
   StyleGuideGraphic,
   StyleGuidePreviewRenderRequest,
@@ -207,8 +208,7 @@ export function styleGuideRoutes(ctx: Ctx) {
     return c.json({});
   });
 
-  // Design or update a style guide in chat. Like skill edits, borrows the most recent live project to run on a host
-  // while staying completely out of that project's conversation and queue.
+  // Design or update a style guide in chat. Runs under the library scope so it needs no local project.
   r.post("/style-guides/:styleGuideId/edit", async (c) => {
     const id = c.req.param("styleGuideId");
     const body = await jsonBody(c, EditStyleGuideRequest);
@@ -216,17 +216,13 @@ export function styleGuideRoutes(ctx: Ctx) {
     const task = ctx.db.transaction(() => {
       const guide = requireStyleGuide(id);
       requireNoStyleGuideEdit(ctx, guide.id);
-      const home = ctx.db
-        .prepare("SELECT id FROM projects WHERE deleted_at IS NULL ORDER BY updated_at DESC LIMIT 1")
-        .get() as { id: string } | undefined;
-      if (!home) throw conflict("no_project", "Create a project first. Scarlet runs its requests from one.");
       const known = new Set(guide.assets.map(a => a.id));
       const attachments = body.attachments?.filter(a => known.has(a.id));
       if (!body.prompt && !attachments?.length) {
         throw badRequest("empty_prompt", "Describe a look or attach a file.");
       }
       const task = createTask(ctx, {
-        projectId: home.id,
+        projectId: LIBRARY_PROJECT_ID,
         kind: "style_guide_edit",
         agent: body.agent ?? ctx.settings().defaultAgent,
         model: body.model,

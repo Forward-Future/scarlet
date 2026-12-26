@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { lstatSync, rmdirSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { followsHeader, guidesFor, parseFrontmatter, PROJECT_EDIT_TASK_KINDS, savedLearningIds, Skill, skillCommands, skillExtends, skillGuides, skillInherits, skillLeftToRead, skillLookupLine, skillOnRequest, skillReadBefore, takeChanges, textChanges, withOtherWording, type SettleSkillConflictRequest, type SkillConflict, type Task, type UnreadGuide, type UpsertSkillRequest, type User } from "@scarlet/shared";
+import { followsHeader, guidesFor, LIBRARY_PROJECT_ID, parseFrontmatter, PROJECT_EDIT_TASK_KINDS, savedLearningIds, Skill, skillCommands, skillExtends, skillGuides, skillInherits, skillLeftToRead, skillLookupLine, skillOnRequest, skillReadBefore, takeChanges, textChanges, withOtherWording, type SettleSkillConflictRequest, type SkillConflict, type Task, type UnreadGuide, type UpsertSkillRequest, type User } from "@scarlet/shared";
 import type { Author } from "@scarlet/timeline";
 import { historyLineage, newId } from "@scarlet/timeline";
 import type { Ctx } from "../context.js";
@@ -282,6 +282,7 @@ const MADE_WITH = "The editor made this video with this skill. What it says they
 
 /** Follow the edit's history, including saves shared with a fork, excluding saves made only in another mix or undone. */
 function skillsUsedInEdit(ctx: Ctx, task: Task): Set<string> {
+  if (task.projectId === LIBRARY_PROJECT_ID) return new Set();
   const { head } = resolveBranchHeader(ctx, task.projectId, task.context.branch, task.context.branchId);
   if (!head) return new Set();
   const links = ctx.repos.versions.links(task.projectId);

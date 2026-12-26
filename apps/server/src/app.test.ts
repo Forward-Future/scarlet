@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import type { Change, MediaAsset, Note, Project, Timeline } from "@scarlet/timeline";
-import type { ActivityEntry, AgentHost, Learning, Render, Skill, SkillVersion, Task, TaskEvent, User } from "@scarlet/shared";
+import { LIBRARY_PROJECT_ID, type ActivityEntry, type AgentHost, type Learning, type Render, type Skill, type SkillVersion, type Task, type TaskEvent, type User } from "@scarlet/shared";
 import { createApp, type ScarletApp } from "./app.js";
 import { accessToken, localUser, publishDesktopSession, resolveToken } from "./auth.js";
 import { migrateQuickActions } from "./services/migrateQuickActions.js";
@@ -779,17 +779,15 @@ describe("scarlet server", () => {
     const running = (await api<{ task: Task }>("POST", `/projects/${project.id}/tasks`, { body: { agent: "claude", instruction: "Tighten the intro" } })).json.task;
     expect((await api<{ task: Task | null }>("POST", `/hosts/${host.id}/claim`, { body: { taskId: running.id } })).json.task?.id).toBe(running.id);
 
-    // The request runs from the project worked on last.
-    await new Promise(resolve => setTimeout(resolve, 5));
-    scarlet.ctx.repos.projects.touch(project.id);
+    // The request runs under the library scope, outside any project.
     const asked = await api<{ task: Task }>("POST", `/skills/${skill.id}/edit`, { body: { prompt: "Never cut laughter.", agent: "claude" } });
     expect(asked.status).toBe(201);
     const task = asked.json.task;
-    expect(task.projectId).toBe(project.id);
+    expect(task.projectId).toBe(LIBRARY_PROJECT_ID);
     expect(task).toMatchObject({ kind: "skill_edit", instruction: "Never cut laughter.", context: { skillId: skill.id } });
     expect((await api("POST", `/skills/${skill.id}/edit`, { body: { prompt: "And again." } })).status).toBe(409);
     expect((await api("POST", `/projects/${project.id}/tasks`, { body: { kind: "skill_edit", agent: "claude", instruction: "x", context: task.context } })).status).toBe(400);
-    const listed = (await api<{ tasks: Task[] }>("GET", `/projects/${task.projectId}/tasks`)).json.tasks.map(t => t.id);
+    const listed = (await api<{ tasks: Task[] }>("GET", `/projects/${project.id}/tasks`)).json.tasks.map(t => t.id);
     expect(listed).not.toContain(task.id);
 
     const endpoint = `/projects/${task.projectId}/tasks/${task.id}/skill-edit`;
@@ -1587,15 +1585,13 @@ describe("scarlet server", () => {
     for (const open of [asked.id, check.id]) await api("POST", `/tasks/${open}/cancel`);
   });
 
-  it("stops the skill edits waiting in a project when it goes to the trash, so they don't hold their skills", async () => {
+  it("keeps direct skill edits alive when a project goes to the trash, while cancelling project-bound learning saves", async () => {
     const skill = async (name: string) => (await api<{ skill: Skill }>("POST", "/skills", { body: { name, content: `# ${name}` } })).json.skill;
-    const asked = await skill("trashed-asked"), learned = await skill("trashed-learned"), unsure = await skill("trashed-unsure");
+    const asked = await skill("trashed-asked"), learned = await skill("trashed-learned"), unsure = await skill("trashed-unsure"), legacy = await skill("trashed-legacy");
     const home = (await api<{ project: Project }>("POST", "/projects", { body: { name: "Trashed with skill edits" } })).json.project;
-    // A skill's edit runs from the project worked on last.
-    await new Promise(resolve => setTimeout(resolve, 5));
-    scarlet.ctx.repos.projects.touch(home.id);
+    // A direct skill edit runs in the library scope, independent of any project.
     const edit = (await api<{ task: Task }>("POST", `/skills/${asked.id}/edit`, { body: { prompt: "Never cut laughter.", agent: "claude" } })).json.task;
-    expect(edit).toMatchObject({ kind: "skill_edit", projectId: home.id, state: "queued" });
+    expect(edit).toMatchObject({ kind: "skill_edit", projectId: LIBRARY_PROJECT_ID, state: "queued" });
     // A rule approved in that project is saved from it.
     const request = (await api<{ task: Task }>("POST", `/projects/${home.id}/tasks`, { body: { agent: "claude", instruction: "Keep the breath before the punchline." } })).json.task;
     const check = scarlet.ctx.repos.tasks.select("kind = 'learning_check' AND json_extract(json, '$.context.checksTaskId') = ?", [request.id])[0]!;
@@ -1603,23 +1599,22 @@ describe("scarlet server", () => {
     const rule = (await api<{ learning: Learning }>("POST", `/projects/${home.id}/tasks/${check.id}/learnings`, { body: { rule: "Leave the breath before a punchline.", skill: learned.id } })).json.learning;
     const saving = (await api<{ learning: Learning }>("POST", `/projects/${home.id}/learnings/${rule.id}/approve`, { body: {} })).json.learning;
     expect(scarlet.ctx.repos.tasks.get(saving.editTaskId!)).toMatchObject({ kind: "skill_edit", projectId: home.id, state: "queued" });
-    // A third edit has asked the editor a question.
+    // A direct edit that asked a question also stays alive when the project is trashed.
     const question = (await api<{ task: Task }>("POST", `/skills/${unsure.id}/edit`, { body: { prompt: "Shorten it.", agent: "claude" } })).json.task;
     const claimed = (await api<{ task: Task }>("POST", `/hosts/${host.id}/claim`, { body: { taskId: question.id } })).json.task;
     expect((await api<{ waiting: boolean }>("POST", `/tasks/${question.id}/question`, { body: { startedAt: claimed.startedAt, text: "Which part?" } })).json.waiting).toBe(true);
+    // An older skill edit still attached to the trashed project is cancelled so it doesn't hold its skill.
+    const borrowed = scarlet.ctx.repos.tasks.put({
+      ...edit, id: "tsk_legacy_skill_edit", projectId: home.id, context: { skillId: legacy.id },
+    });
 
     expect((await api("DELETE", `/projects/${home.id}`)).status).toBe(200);
-    // No host takes a request in a trashed project. Left waiting there, each edit would hold its skill until the project came back.
     const state = (id: string) => scarlet.ctx.repos.tasks.get(id)!.state;
-    expect([edit.id, saving.editTaskId!, question.id].map(state)).toEqual(["cancelled", "cancelled", "cancelled"]);
+    expect([edit.id, question.id, saving.editTaskId!, borrowed.id].map(state)).toEqual(["queued", "waiting_for_user", "cancelled", "cancelled"]);
     expect(scarlet.ctx.repos.learnings.get(rule.id)).toMatchObject({ state: "suggested", error: "Saving was stopped." });
     // The project's own request still waits for Restore.
     expect(state(request.id)).toBe("queued");
-    // The skill can be revised again, from another project.
-    const again = await api<{ task: Task }>("POST", `/skills/${asked.id}/edit`, { body: { prompt: "Never cut laughter.", agent: "claude" } });
-    expect(again.status).toBe(201);
-    expect(again.json.task.projectId).not.toBe(home.id);
-    await api("POST", `/tasks/${again.json.task.id}/cancel`);
+    for (const id of [edit.id, question.id]) await api("POST", `/tasks/${id}/cancel`);
   });
 
   it("moves saved actions into distinct skills once and retires the actions endpoint", async () => {

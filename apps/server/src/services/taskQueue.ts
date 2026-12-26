@@ -1,4 +1,4 @@
-import { canHear, heldForFiles, isAsideTask, mapSpotAcrossTimelines, modelInputModalities, PROJECT_EDIT_TASK_KINDS, queueBlocker, SIDE_CHECK_KINDS, supportedOptions, taskCapabilities, type AgentHost, type QueueChange, type Task, type TaskKind } from "@scarlet/shared";
+import { canHear, heldForFiles, isAsideTask, LIBRARY_PROJECT_ID, mapSpotAcrossTimelines, modelInputModalities, PROJECT_EDIT_TASK_KINDS, queueBlocker, SIDE_CHECK_KINDS, supportedOptions, taskCapabilities, type AgentHost, type QueueChange, type Task, type TaskKind } from "@scarlet/shared";
 import { awaitingVideoFormat, filesOnTheWay, matchArrivedFormat } from "./filesOnTheWay.js";
 import type { Change, Timeline } from "@scarlet/timeline";
 import type { Ctx } from "../context.js";
@@ -167,19 +167,21 @@ function claimNext(ctx: Ctx, host: AgentHost, taskId?: string, freeAgents?: stri
   // requests for other hosts and requests being reworded, since they can hold up later work. A look at a frame or a
   // listen serves the run that asked for it, and starts only while that run is at work.
   const checkedAt = now();
-  const rows = ctx.db.prepare(`SELECT q.id, q.project_id, q.kind, q.json, q.created_at, p.editing_paused,
+  const rows = ctx.db.prepare(`SELECT q.id, q.project_id, q.kind, q.json, q.created_at, coalesce(p.editing_paused, 0) AS editing_paused,
     coalesce(json_extract(q.json, '$.rewordingUntil') > ?, 0) AS rewording,
-    coalesce(json_extract(q.json, '$.retryAfter') > ?, 0) AS reconnecting FROM tasks q JOIN projects p ON p.id = q.project_id
+    coalesce(json_extract(q.json, '$.retryAfter') > ?, 0) AS reconnecting FROM tasks q LEFT JOIN projects p ON p.id = q.project_id
     LEFT JOIN tasks root ON root.id = json_extract(q.json, '$.resumeRootId')
     LEFT JOIN tasks asker ON q.kind IN ('area_check', 'listen_check', 'watch_review_check', 'instruction_check', 'layout_check', 'image_generate', 'hand_off', 'layer_check', 'learning_check') AND asker.id = json_extract(q.json, '$.context.checksTaskId')
-    WHERE p.deleted_at IS NULL AND q.state = 'queued' AND ${filter}
-    AND (p.editing_paused = 0 OR q.kind NOT IN ${HELD_WHILE_PAUSED})
+    WHERE ((p.id IS NOT NULL AND p.deleted_at IS NULL)
+      OR (q.project_id = ? AND (q.kind IN ('skill_edit', 'style_guide_edit', 'learn_from_video')
+        OR (q.kind = 'listen_check' AND asker.kind = 'learn_from_video')))) AND q.state = 'queued' AND ${filter}
+    AND (coalesce(p.editing_paused, 0) = 0 OR q.kind NOT IN ${HELD_WHILE_PAUSED})
     AND coalesce(json_extract(q.json, '$.heldAfterFailures'), 0) = 0
     AND coalesce(json_extract(asker.json, '$.heldAfterFailures'), 0) = 0
     AND (q.kind NOT IN ('area_check', 'listen_check', 'watch_review_check', 'instruction_check', 'layout_check', 'image_generate', 'hand_off') OR asker.state IN ('claimed', 'running')) AND q.kind NOT IN ('broll_make', 'batch_summary')
     ORDER BY coalesce(q.kind NOT IN ('layer_check', 'learning_check') AND asker.state IN ('claimed', 'running'), 0) DESC,
       coalesce(root.created_at, q.created_at), coalesce(root.rowid, q.rowid), q.rowid`)
-    .iterate(checkedAt, checkedAt, ...filterArgs) as Iterable<{
+    .iterate(checkedAt, checkedAt, LIBRARY_PROJECT_ID, ...filterArgs) as Iterable<{
       id: string; project_id: string; kind: TaskKind; json: string; created_at: string; editing_paused: number; rewording: number; reconnecting: number;
     }>;
   function readQueue(projectId: string, editingPaused: boolean) {

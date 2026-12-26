@@ -168,16 +168,16 @@ describe("Learn mode server routes", () => {
     saveTask(workspace.ctx, { ...task, state: "running", hostId: "host_1", startedAt });
     const attemptHeaders = { [TASK_HEADER]: task.id, [ATTEMPT_HEADER]: startedAt };
 
-    // Attempting to mutate the borrowed project fails with 403
+    // Attempting to mutate any project fails with 400 (task belongs to library scope)
     const blockedEdit = await api("POST", `/projects/${project.id}/changes`, {
       baseVersion: "ver_1",
       description: "Should be blocked",
       ops: [],
     }, attemptHeaders);
-    expect(blockedEdit.status).toBe(403);
+    expect(blockedEdit.status).toBe(400);
 
     // Authorized draft save updates name, styleDraft, and skillDraft
-    const draftRes = await api("POST", `/projects/${project.id}/tasks/${task.id}/learn-draft`, {
+    const draftRes = await api("POST", `/projects/${task.projectId}/tasks/${task.id}/learn-draft`, {
       learnSessionId: created.id,
       hostId: "host_1",
       name: "clean-commentary",
@@ -204,7 +204,7 @@ describe("Learn mode server routes", () => {
     expect(draftRes.status).toBe(200);
 
     // Follow-up draft omitting graphic HTML preserves saved HTML
-    const draft2Res = await api("POST", `/projects/${project.id}/tasks/${task.id}/learn-draft`, {
+    const draft2Res = await api("POST", `/projects/${task.projectId}/tasks/${task.id}/learn-draft`, {
       learnSessionId: created.id,
       hostId: "host_1",
       style: {

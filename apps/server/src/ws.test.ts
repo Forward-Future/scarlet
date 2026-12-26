@@ -7,7 +7,7 @@ import { PassThrough } from "node:stream";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { WebSocket, type WebSocketServer } from "ws";
 import { createProject, type Project } from "@scarlet/timeline";
-import { Render, WsEvent } from "@scarlet/shared";
+import { LIBRARY_PROJECT_ID, Render, WsEvent } from "@scarlet/shared";
 import * as machine from "./services/machine.js";
 import * as storage from "./services/storage.js";
 import { PEER_HEADER } from "./devices/origin.js";
@@ -357,4 +357,27 @@ it("tells another computer about an export, a run and a failure without this com
     { body: sent, link: `/p/${projectId}?thread=tsk_run` },
   ]);
   expect(JSON.stringify(peer.events())).not.toContain("Client X");
+});
+
+it("lets a local host subscribe to the library scope without a project row, and refuses linked peers", async () => {
+  const local = await client(), peer = await client(undefined, { [PEER_HEADER]: "1" });
+  for (const c of [local, peer]) {
+    c.say({ type: "subscribe", projectId: LIBRARY_PROJECT_ID });
+    await c.settled();
+  }
+  expect(local.events()).toEqual([{ type: "project.subscribed", projectId: LIBRARY_PROJECT_ID, found: true }]);
+  expect(workspace.ctx.bus.listenerCount("resources.changed")).toBe(0);
+  expect(peer.events()).toEqual([{ type: "project.subscribed", projectId: LIBRARY_PROJECT_ID, found: false }]);
+  workspace.ctx.bus.publish({
+    type: "task.updated",
+    projectId: LIBRARY_PROJECT_ID,
+    task: {
+      id: "tsk_lib", projectId: LIBRARY_PROJECT_ID, kind: "skill_edit", agent: "claude",
+      instruction: "Tighten", state: "cancelled", context: {}, createdBy: { type: "human", name: "Editor" },
+      hostId: null, changeIds: [], question: null, summary: null,
+    },
+  });
+  await Promise.all([local.settled(), peer.settled()]);
+  expect(local.events()).toContainEqual(expect.objectContaining({ type: "task.updated", projectId: LIBRARY_PROJECT_ID }));
+  expect(peer.events()).toEqual([{ type: "project.subscribed", projectId: LIBRARY_PROJECT_ID, found: false }]);
 });
