@@ -83,14 +83,14 @@ it("encodes two parts with no packet in common as one, and leaves more of them t
   expect(await encode(await temporary("none"), {}, quieter(["part-1"]))).toBe(0);
 });
 
-const edit = (volume = 1, audioEffects: Effect[] = [], seconds = SECONDS - 1): Timeline => {
-  const timeline = emptyTimeline(project.id), length = seconds / 20;
-  timeline.tracks[1]!.clips = Array.from({ length: 20 }, (_, i) => ({ ...makeMediaClip("beat", i * length, (i + 1) * length, i * length), volume }));
+const edit = (volume = 1, audioEffects: Effect[] = [], seconds = SECONDS - 1, clips = 20): Timeline => {
+  const timeline = emptyTimeline(project.id), length = seconds / clips;
+  timeline.tracks[1]!.clips = Array.from({ length: clips }, (_, i) => ({ ...makeMediaClip("beat", i * length, (i + 1) * length, i * length), volume }));
   return { ...timeline, audioEffects };
 };
 const isPart = (args: string[]) => /part-\d+\.m4a$/.test(args.at(-1)!);
 /** Render with every FFmpeg watched, and say how many encoded parts and how many the whole soundtrack. */
-async function render(cache: string, timeline: Timeline, opts: Partial<Parameters<typeof renderProgramAudio>[3]> = {}, before?: (args: string[]) => void, beside?: Timeline) {
+async function render(cache: string, timeline: Timeline, opts: Partial<Parameters<typeof renderProgramAudio>[3]> = {}, before?: (args: string[]) => void, beside?: Timeline, after?: (args: string[]) => Promise<void>) {
   await fs.mkdir(cache, { recursive: true });
   const tempDir = path.join(cache, "temp"), original = ffmpeg.runFfmpeg;
   await fs.mkdir(tempDir, { recursive: true });
@@ -100,7 +100,14 @@ async function render(cache: string, timeline: Timeline, opts: Partial<Parameter
     before?.(args);
     running++;
     if (isPart(args)) most = Math.max(most, ++encoding);
-    try { return await original(args, options); } finally { running--; if (isPart(args)) encoding--; }
+    try {
+      const result = await original(args, options);
+      await after?.(args);
+      return result;
+    } finally {
+      running--;
+      if (isPart(args)) encoding--;
+    }
   });
   try {
     const [result] = await Promise.all([timeline, ...beside ? [beside] : []].map(edit => renderProgramAudio(project, edit, cache, { mediaRoot: dir, tempDir, ...opts }).then(file => ({ file }), (error: unknown) => ({ error }))));
@@ -132,8 +139,86 @@ it.each<[string, Effect[]]>([
   expect(10 * Math.log10(sum / apart)).toBeGreaterThan(15);
 });
 
+/** The same edit in three clips, which one FFmpeg mixes in one go. */
+const few = (volume?: number, effects?: Effect[], seconds?: number) => edit(volume, effects, seconds, 3);
+
+it.each<[string, () => Timeline, Partial<Parameters<typeof renderProgramAudio>[3]>?]>([
+  ["", () => few()],
+  [" over full scale", () => few(6)],
+  [" with a limiter on the whole mix", () => few(3, [{ type: "limiter", params: {}, enabled: true }])],
+  [" at another speed, with fades", () => {
+    const timeline = few(1, [], 100);
+    timeline.tracks[1]!.clips = [makeMediaClip("beat", 0, 62, 0, { speed: 0.5, audioFadeIn: 1, audioFadeOut: 2 })];
+    return timeline;
+  }],
+  [" in part", () => few(), { exportRange: { start: 1.7, end: 122.9 } }],
+])("encodes a long edit of a few clips%s in parts, from exactly what one encoder hears", async (name, timeline, opts) => {
+  const at = path.join(dir, `few${name.length}`), kept = path.join(at, "kept.f32"), again = path.join(at, "again.m4a");
+  const one = await render(path.join(at, "one"), timeline(), { ...opts, concurrency: 1 });
+  expect(one).toMatchObject({ parts: 0, whole: 1 });
+  const many = await render(path.join(at, "parts"), timeline(), opts, undefined, undefined, async args => {
+    if (args.at(-1)!.endsWith("whole.f32")) await fs.copyFile(args.at(-1)!, kept);
+  });
+  expect(many).toMatchObject({ whole: 0 });
+  expect(many.parts).toBeGreaterThanOrEqual(4);
+  // One name, so a soundtrack finished by an earlier version is used as it is, by previews and exports alike.
+  expect(path.basename(many.file!)).toBe(path.basename(one.file!));
+  expect(await render(path.join(at, "one"), timeline(), opts)).toMatchObject({ parts: 0, whole: 0 });
+  expect(await described(many.file!)).toEqual(await described(one.file!));
+  // The mix the parts were cut from, encoded in one go, is the soundtrack as it always was, to the byte.
+  await run("-f", "f32le", "-ar", String(SR), "-ac", "2", "-i", kept, "-af", "asettb=1/sr,asetpts=N", "-c:a", "aac", "-b:a", "256k", "-movie_timescale", String(SR), again);
+  expect((await fs.readFile(again)).equals(await fs.readFile(one.file!))).toBe(true);
+});
+
+it("mixes a few clips in one go when the disk is nearly full, and has one uncompressed mix at a time in what is left", async () => {
+  const cache = path.join(dir, "disk"), size = Math.round((SECONDS - 1) * SR) * 8, { statfs } = fs;
+  const space = (free: number) => vi.spyOn(fs, "statfs").mockImplementation((async (at: string) => ({ ...await statfs(at), bsize: 1, bavail: free })) as unknown as typeof fs.statfs);
+  let spy = space(4 * size - 1);
+  try {
+    expect(await render(path.join(cache, "full"), few())).toMatchObject({ parts: 0, whole: 1 });
+    spy.mockRestore();
+    spy = space(4 * size);
+    expect((await render(path.join(cache, "enough"), few())).whole).toBe(0);
+    let mixes = 0;
+    // Two encoders each, so that there would be room for both.
+    const both = await render(path.join(cache, "both"), few(0.9), { concurrency: 2 }, args => { if (args.at(-1)!.endsWith("whole.f32")) mixes++; }, few(0.8));
+    expect(mixes).toBe(1);
+    expect(both.whole).toBe(1);
+  } finally { spy.mockRestore(); }
+});
+
+it("falls back to one FFmpeg for a few clips when their mix or a part fails or comes out short, and clears everything away when nobody waits", async () => {
+  const cache = path.join(dir, "few-interrupted"), plain = await render(path.join(cache, "plain"), few(0.8), { concurrency: 1 });
+  const same = async (file: string) => (await fs.readFile(file)).equals(await fs.readFile(plain.file!));
+  for (const name of ["whole.f32", "part-1.m4a"]) {
+    let failed = 0;
+    const killed = await render(path.join(cache, name), few(0.8), {}, args => {
+      if (args.at(-1)!.endsWith(name) && ++failed) throw new FfmpegError("killed", "ffmpeg", args, null, "", true, "SIGKILL");
+    });
+    expect([failed, killed.whole, await same(killed.file!)]).toEqual([1, 1, true]);
+  }
+  // A mix that ends early without a word, as from a drive that is taken away.
+  const short = await render(path.join(cache, "short"), few(0.8), {}, args => {
+    if (args.at(-1)!.endsWith("whole.f32")) args.splice(-1, 0, "-t", "70");
+  });
+  expect([short.whole, await same(short.file!)]).toEqual([1, true]);
+
+  for (const name of ["whole.f32", "part-1.m4a"]) {
+    const leave = new AbortController(), left = new Error("left"), at = path.join(cache, `left-${name}`);
+    const gone = await render(at, few(0.8), { signal: leave.signal }, args => {
+      if (args.at(-1)!.endsWith(name)) setTimeout(() => leave.abort(left), 50);
+    });
+    expect(gone).toMatchObject({ error: left, whole: 0 });
+    expect((await fs.readdir(at)).filter(file => file.startsWith("program-"))).toEqual([]);
+  }
+});
+
 it("keeps to one encoder for a short edit, the other bit rates and a lossless file", async () => {
   const cache = path.join(dir, "one-encoder");
+  expect(await render(cache, few(0.9, [], 60))).toMatchObject({ parts: 0, whole: 1 });
+  expect(await render(cache, few(0.9), { best: true })).toMatchObject({ parts: 0, whole: 1 });
+  expect(await render(cache, few(0.9), { quality: "preview", exportHeight: 720 })).toMatchObject({ parts: 0, whole: 1 });
+  expect(await render(cache, few(0.9), { wavDirectory: await temporary("few-lossless") })).toMatchObject({ parts: 0, whole: 0 });
   expect(await render(cache, edit(0.9, [], 60))).toMatchObject({ parts: 0, whole: 1 });
   expect(await render(cache, edit(0.9), { best: true })).toMatchObject({ parts: 0, whole: 1 });
   expect(await render(cache, edit(0.9), { quality: "preview", exportHeight: 720 })).toMatchObject({ parts: 0, whole: 1 });

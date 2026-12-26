@@ -798,4 +798,24 @@ With such a limiter, the limiter itself is what takes the time: it hears all tha
 
 At 252 joins, in speech, music, percussion, clipped and mastered sound, a sweep and speech with silences, the error at a join and in the two seconds after it was like that of another ordinary encode at the same moments. Against the single encode it was 2.2 dB larger at worst at a join and 4.0 dB in the two seconds after one, and the other ordinary encodes' 3.3 and 4.3 dB. Packet counts, times, priming and length were the same as the single encode's. These are measurements: nobody had listened to it when this was written.
 
-A soundtrack keeps its name in the cache, so none that is finished is made again. The 128k sound of the smaller export and the 320k of the best one are still encoded in one go. So is an edit of 16 clips or fewer, whose sound is mixed and encoded by one FFmpeg.
+A soundtrack keeps its name in the cache, so none that is finished is made again. The 128k sound of the smaller export and the 320k of the best one are still encoded in one go. An edit of 16 clips or fewer, whose sound one FFmpeg mixed and encoded, was at first left as it was; it follows below.
+
+### Edits of a few clips
+
+One FFmpeg still mixes such an edit from start to end. From two minutes on, it now writes the mix uncompressed to a temporary file, and the parts are encoded from that file while it grows. The file takes 1.4 GB for an hour of stereo at 48 kHz and is removed at the end. It isn't made when it would take more than a quarter of the free space, or when all such files together would pass 4 GB, about three hours. One FFmpeg then does it all, as before, and as it does when anything fails.
+
+The mix is kept in floating point, the encoder's own format. A 24-bit file would cut off peaks over full scale. The graph also has to end in that format by name: a speed change otherwise works in other numbers for a file than for the encoder. Kept so, the mix encoded in one go is the earlier soundtrack to the byte.
+
+Measured on December 25, 2026 on the same Mac at a load of 5–16 (25 in the hour made from nothing), old and new in turn:
+
+| Export | Before | After |
+| --- | ---: | ---: |
+| 26 min, 10 clips, pictures already made, median of 5 | 30.0 s (29.7–30.1) | 6.2 s (6.2–6.3) |
+| 60 min uncut, pictures already made, median of 3 | 91.6 s | 17.4 s |
+| 60 min uncut, 640×360, nothing made yet, once | 98.3 s | 39.3 s |
+| 3 min of 4K, nothing made yet, median of 3 | 25.3 s | 25.4 s |
+| 1 min, sound alone, median of 5 | 1.06 s | 1.04 s |
+
+In an hour of computer speech over a soft tone, the parts were as close to the mix as one encoder: 41.2 dB against 41.0, and 30.5 against 29.3 in the worst second. Three other ordinary encodes had 40.8–40.9 and 28.3–30.3. Any encode misses a moment now and then, for some 10 ms: four single encodes had 6–13 such spots in the hour and the parts 16, none of them within 0.1 s of a join and three in the two seconds after one, where chance would put one. Apple's decoder gave the same picture.
+
+Where the parts have too little in common, the try costs its own time: 3.0 s became 4.1 s for one mix of two and a half minutes. Measuring the loudness of an edit of a few clips still takes one FFmpeg, with no encoder in it.
