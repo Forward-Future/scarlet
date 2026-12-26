@@ -2060,6 +2060,25 @@ it("does not acknowledge different built-in text under the same shared ID", asyn
   expect(studio.ctx.repos.skills.get(id)?.content).toBe(content);
 });
 
+it("keeps private skill checks local and catches a lost passage arriving from another computer", async () => {
+  const {studio,laptop,settle,id}=await sharing("Keep the dial.\n");
+  const folder = join(studio.ctx.paths.root, "skill-checks", id);
+  await mkdir(folder, { recursive: true });
+  await writeFile(join(folder, "suite.json"), JSON.stringify({
+    version: 1, model: "sample-model", preserve: ["Keep the dial."],
+    cases: [{ request: "Show the instrument.", layers: [
+      { file: "private.mp4", visible: [{ label: "Dial", area: [0,0,1,1] }] },
+    ] }],
+  }));
+  await laptop.client.updateSkill(id, { content: "Lose the dial.\n" });
+  await settle();
+  expect(studio.ctx.repos.skills.get(id)?.content).toBe("Keep the dial.\n");
+  await expect(stat(join(laptop.ctx.paths.root, "skill-checks", id))).rejects.toMatchObject({ code: "ENOENT" });
+  await laptop.client.updateSkill(id, { content: "Keep the dial.\nAnd the hands.\n" });
+  await settle();
+  expect(studio.ctx.repos.skills.get(id)?.content).toContain("And the hands.");
+});
+
 it("combines edits made to one skill on two computers, keeping both histories",async()=>{
   const {studio,laptop,settle,id}=await sharing("Cut tight.\n\nUse blue.\n");
   await laptop.client.updateSkill(id,{content:"Cut loose.\n\nUse blue.\n"});

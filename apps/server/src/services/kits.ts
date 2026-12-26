@@ -26,6 +26,7 @@ import { actorFor, logActivity, quote } from "./activity.js";
 import { assertDiskSpace } from "./diskSpace.js";
 import { keepSkillMirror, startKitImport, withImportFiles } from "./kitHistory.js";
 import { deleteLut, importLut, listLuts, MAX_LUT_BYTES, readLuts, writeLuts } from "./luts.js";
+import { checkRewrite } from "./skillChecks.js";
 import { exampleSkill } from "./skillSeed.js";
 import { createSkill, outOfBoxSkill, updateSkill } from "./skills.js";
 import { eachText, localText, portableText } from "./styleFolder.js";
@@ -398,6 +399,14 @@ export function importKit(ctx: Ctx, user: User, body: z.output<typeof ImportKitR
     /** Make way for the kit's: the editor's own stays, under another name, so nothing made with it changes. */
     const old = (item: { kind: KitKind; to: string }) => free(item.kind, item.to, "old");
 
+    const rewrites = new Map<string, Awaited<ReturnType<typeof checkRewrite>>>();
+    for (const item of of("skill").filter(i => i.action === "replace" && !i.turns)) {
+      const skill = ctx.repos.skills.get(item.local!.id);
+      if (!skill) throw conflict("skill_changed", "Open the kit again. A skill changed during import.");
+      const source = manifest.skills.find(s => s.id === item.id)!;
+      const content = renamedSkill(renameReferences(source.content, renamed), source.name, item.to);
+      rewrites.set(item.id, await checkRewrite(ctx, { skill, content }));
+    }
     const stage = join(ctx.paths.tmp, `kit-${randomUUID()}`);
     const cleanup: Array<() => Promise<void>> = [];
     try {
@@ -490,6 +499,7 @@ export function importKit(ctx: Ctx, user: User, body: z.output<typeof ImportKitR
             continue;
           }
           const text = { description: renameReferences(skillSummary(source), renamed), content: renamedSkill(renameReferences(source.content, renamed), name, item.to) };
+          if (current) rewrites.get(item.id)!(current, text.content);
           const saved = current ? updateSkill(ctx, user, current, { ...text, enabled: item.status === "update" ? current.enabled : enabled })
             : createSkill(ctx, user, { name: item.to, ...text, enabled, favorite }, { source: "kit" });
           // A customized stock guide is still read when its work comes up, not into every request.

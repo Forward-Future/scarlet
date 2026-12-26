@@ -16,6 +16,7 @@ import { inside } from "../devices/files.js";
 import { badRequest, conflict, notFound } from "../errors.js";
 import { atomicWriteFileSync } from "../util.js";
 import { listLuts, readLuts, writeLuts } from "./luts.js";
+import { checkPinnedText } from "./skillChecks.js";
 import { deleteSkill, skillDiskPath, updateSkill } from "./skills.js";
 import { deleteStyleGuide, listStyleGuides, updateStyleGuide } from "./styleGuides.js";
 import { listTransitionPacks, readTransitionPacks, writeTransitionPacks } from "./transitions.js";
@@ -359,6 +360,7 @@ function restoreSkill(ctx: Ctx, user: User, files: ImportFiles, current: Skill, 
   // Removing an imported copy does not opt out of a built-in skill it was based on.
   if (!previous) return deleteSkill(ctx, { ...current, bundledName: undefined }, user);
   // Undo is itself a new version. Restore the stock marker too, if the import customized a built-in skill.
+  checkPinnedText(ctx, current, previous.content);
   const restored = updateSkill(ctx, user, current, previous);
   const saved = ctx.repos.skills.put({ ...restored, source: previous.source, bundledName: previous.bundledName });
   ctx.bus.publish({ type: "skill.updated", skill: saved });
