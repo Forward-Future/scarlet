@@ -1,9 +1,9 @@
+# TEMPORARY, on a draft only: measures the Windows library check without queueing the full checks. Restored before review.
 name: Pull request checks
 
 on:
-  # Closing or merging a PR starts a run in its group that cancels the checks still running, then does nothing.
   pull_request:
-    types: [opened, synchronize, reopened, closed]
+    types: [opened, synchronize]
 
 permissions:
   contents: read
@@ -13,37 +13,23 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  fast:
-    name: Build, type-check and smoke tests
-    if: github.event.action != 'closed'
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
+  measure:
+    name: Measure the Windows library check (${{ matrix.part }})
+    runs-on: windows-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [times, verdicts]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
-      - uses: ./.github/actions/setup
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
-          node-version: 22
-      # Under a second: the linter's correctness rules (.oxlintrc.json), before anything is built.
-      - name: Lint
-        run: pnpm lint
-      # Workspace builds run tsc in dependency order. The renderer type-checks before Vite builds it.
-      - name: Build and type-check the workspace
-        run: pnpm -r build
-      - name: Test release scheduling and conflict detection
-        run: python3 -B -m unittest discover -s scripts -p 'test_release_*.py'
-      - name: Test the Scarlet Server supervisor
-        run: python3 -B -m unittest discover -s scripts -p 'test_scarlet_server.py'
-      - name: Check release version fields
-        run: node apps/desktop/scripts/release-version.mjs check
-      - name: Check installer preparation
-        run: node --test .github/scripts/prepare-desktop-build.test.mjs .github/scripts/ci-changes.test.mjs
-      - name: Smoke-test timeline edits and the project API
+          node-version: 24
+      - shell: powershell
         run: |
-          pnpm --filter @scarlet/timeline exec vitest run src/timeline.test.ts
-          pnpm --filter @scarlet/server exec vitest run src/projectScope.test.ts
-
-  platforms:
-    if: github.event.action != 'closed'
-    uses: ./.github/workflows/ci.yml
+          ./.github/scripts/use-windows-test-owner.ps1
+          node tools/tmp-library-check/measure.mjs --${{ matrix.part }}
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
