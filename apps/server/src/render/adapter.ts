@@ -133,6 +133,8 @@ export interface RenderAdapter {
     height?: number; audioTrack?: MediaAsset["audioTrack"]; checkpointDir?: string; checkpointConcurrency?: number;
     takePriorityTime?: () => number | undefined; range?: TimeRange; hwaccel?: RenderOptions["hwaccel"];
     preserveAlpha?: boolean; log?: LogConversion; signal?: AbortSignal; onProgress?: (p: number) => void; onFallback?: (stage: "decode" | "encode") => void;
+    /** Asked with all that shapes the copy besides the recording's bytes. True when `output` now holds a finished one. The fallback adapter never asks. */
+    takeFinished?: (recipe: string) => Promise<boolean>;
   }): Promise<void>;
   /** True when footage proxies can be encoded on the GPU. The fallback adapter never can. */
   hardwareProxies?(hwaccel: RenderOptions["hwaccel"]): Promise<boolean>;

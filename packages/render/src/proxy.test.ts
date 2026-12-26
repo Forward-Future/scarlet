@@ -291,3 +291,49 @@ it("opens a short copy on the picture on screen, with its sound in step", async 
     }
   } finally { await rm(dir, { recursive: true, force: true }); }
 });
+
+it("offers a finished copy by a recipe that changes with whatever shapes it, and encodes nothing when it is taken", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "scarlet-proxy-recipe-"));
+  const source = {
+    videoStartPts: 0, videoStart: 0, fps: 30, hasVideo: true, hasAudio: true, videoCodec: "h264", duration: 20, width: 1920, height: 1080,
+    audioStreams: [{}, {}], previewClock: { frameRate: "30/1", startPts: 0 },
+  } as probe.ProbeResult;
+  const probed = vi.spyOn(probe, "probeMedia").mockResolvedValue(source);
+  const version = vi.spyOn(exec, "ffmpegVersion").mockResolvedValue("ffmpeg version 9");
+  const encode = vi.spyOn(exec, "runFfmpeg").mockResolvedValue({ stderr: "" });
+  const output = join(dir, "copy.mp4");
+  const recipe = async (input = "source.mp4", opts: Parameters<typeof makeProxy>[2] = {}) => {
+    let told: string | undefined;
+    const progress: number[] = [];
+    const result = await makeProxy(input, output, { height: 540, hwaccel: "none", onProgress: p => progress.push(p), ...opts,
+      takeFinished: async made => { told = made; return true; } });
+    expect(result.reused).toBe(true);
+    expect(progress).toEqual([1]);
+    return told;
+  };
+  try {
+    const usual = await recipe();
+    expect(await recipe("elsewhere/again.MP4")).toBe(usual);
+    const others = [await recipe("source.mkv"), await recipe(undefined, { height: 720 }), await recipe(undefined, { audioTrack: 1 }), await recipe(undefined, { audioTrack: "all" })];
+    probed.mockResolvedValue({ ...source, color: { hdr: "hlg" } } as probe.ProbeResult);
+    others.push(await recipe());
+    probed.mockResolvedValue(source);
+    vi.spyOn(encoder, "resolveEncoding").mockResolvedValueOnce({ name: "h264_nvenc", cacheKey: "h264_nvenc", args: ["-cq", "28"], pixelFormat: "yuv420p" });
+    others.push(await recipe());
+    version.mockResolvedValue("ffmpeg version 10");
+    others.push(await recipe());
+    expect(new Set([usual, ...others]).size).toBe(others.length + 1);
+    expect(encode).not.toHaveBeenCalled();
+    // Not taken, it is encoded. A short window and an FFmpeg that can't be named are never offered.
+    await makeProxy("source.mp4", output, { hwaccel: "none", takeFinished: async () => false });
+    expect(encode).toHaveBeenCalledTimes(1);
+    const never = vi.fn(async () => true);
+    await makeProxy("source.mp4", output, { hwaccel: "none", range: { start: 0, end: 8 }, takeFinished: never });
+    version.mockRejectedValue(new Error("no version"));
+    await makeProxy("source.mp4", output, { hwaccel: "none", takeFinished: never });
+    expect(never).not.toHaveBeenCalled();
+  } finally {
+    vi.restoreAllMocks();
+    await rm(dir, { recursive: true, force: true });
+  }
+});

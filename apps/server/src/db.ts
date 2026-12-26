@@ -310,6 +310,12 @@ function installSchema(db: Db, log: (line: string) => void) {
   CREATE INDEX IF NOT EXISTS idx_url_imports_project ON url_imports(project_id, created_at ASC);`);
   // When the player was last handed each playback file, by the file's number on its drive and its size (services/playedFiles.ts).
   db.exec("CREATE TABLE IF NOT EXISTS played_files (file TEXT PRIMARY KEY, played_at INTEGER NOT NULL) WITHOUT ROWID;");
+  // The whole preview copies in each project, so another with the same recording can take one (services/finishedCopies.ts).
+  db.exec(`CREATE TABLE IF NOT EXISTS finished_copies (
+    name TEXT NOT NULL, project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    recipe TEXT NOT NULL, size INTEGER NOT NULL, hash TEXT NOT NULL, PRIMARY KEY (name, project_id)
+  ) WITHOUT ROWID;
+  CREATE INDEX IF NOT EXISTS finished_copies_project ON finished_copies(project_id);`);
   // What came from an editing kit: which item here an item of its maker's became, and what both were then.
   db.exec(`CREATE TABLE IF NOT EXISTS kit_items (
     source_id TEXT PRIMARY KEY, local_id TEXT NOT NULL, source_hash TEXT NOT NULL, local_hash TEXT NOT NULL
