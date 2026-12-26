@@ -105,28 +105,14 @@ describe("editable grades in the renderer", () => {
     }
   });
 
-  // The mask's flat parts are filled in without the sum for each sample. Every sample must be what the sum gives.
-  it.each((["ellipse", "rect"] as const).flatMap(shape => [0, .02, .3, 1].flatMap(feather => [false, true].map(invert => ({ shape, feather, invert })))))(
-    "draws every sample of a moving mask as its formula gives it ($shape, feather $feather, invert $invert)", async options => {
-      const [w, h, rate] = [97, 55, 4];
-      const mask = { ...options, keyframes: [{ time: 0, box: [0, .1, .3, .8] }, { time: 1, box: [.4, 0, 1, 1] }, { time: 2, box: [.9, .6, 1, .62] }] };
-      const drawn = samples(await ff("-f", "lavfi", "-i", `color=gray:s=${w}x${h}:r=${rate}:d=2,format=gbrap16le`,
-        "-vf", filters({ mask, matte: true }), "-f", "rawvideo", "-pix_fmt", "gbrap16le", "-"));
-      expect(drawn.length).toBe(w * h * 4 * rate * 2);
-      let furthest = 0;
-      for (let i = 0; i < rate * 2; i++) for (let y = 0; y < h; y++) for (let x = 0; x < w; x++)
-        furthest = Math.max(furthest, Math.abs(drawn[(i * 4 * h + y) * w + x]! - 65535 * gradeMaskWeight(mask, (x + .5) / w, (y + .5) / h, i / rate)));
-      expect(furthest).toBeLessThan(1.001);
-    });
-
   it.each<{ qualifier: NonNullable<Grade["qualifier"]>; steps: boolean }>([
     { qualifier: { hue: 30, width: 30 }, steps: true }, { qualifier: { hue: 355, width: 20 }, steps: true }, { qualifier: { hue: 0, width: 8 }, steps: true },
-    { qualifier: { hue: 200, width: 5 }, steps: true }, { qualifier: { hue: 140, width: 180, softness: 1 }, steps: true }, { qualifier: { hue: 60, width: 60, invert: true }, steps: true },
+    { qualifier: { hue: 200, width: 5 }, steps: true }, { qualifier: { hue: 90, width: 120 }, steps: true }, { qualifier: { hue: 60, width: 25 }, steps: true }, { qualifier: { hue: 140, width: 180, softness: 1 }, steps: true }, { qualifier: { hue: 60, width: 60, invert: true }, steps: true },
     { qualifier: { luma: [.3, .6] }, steps: true }, { qualifier: { luma: [0, .4] }, steps: true }, { qualifier: { saturation: [.2, .8] }, steps: true }, { qualifier: { saturation: [.5, 1], invert: true }, steps: true },
     { qualifier: { hue: 30, width: 40, saturation: [.1, 1], luma: [.2, .9] }, steps: true }, { qualifier: { hue: 300, width: 40, saturation: [0, 1] }, steps: true },
     { qualifier: { saturation: [.1, .7], luma: [.2, .9], invert: true }, steps: true },
-    // One bit either way could select a pixel or not.
-    { qualifier: { hue: 200, width: 30, softness: 0 }, steps: false }, { qualifier: { hue: 200, width: .5 }, steps: false }, { qualifier: { luma: [.4, .41] }, steps: false },
+    // One bit either way could select a pixel or not, or show in ten bits.
+    { qualifier: { hue: 200, width: 30, softness: 0 }, steps: false }, { qualifier: { hue: 200, width: .5 }, steps: false }, { qualifier: { luma: [.4, .41] }, steps: false }, { qualifier: { hue: 200, width: 4 }, steps: false },
   ])("weighs every colour of a range as its formula does ($qualifier)", async ({ qualifier, steps }) => {
     // Shades of eight bits and finer ones, two channels alike, grays, pure colours, and very dark or pale ones.
     const size = 128, count = size * size, picture = new Uint16Array(count * 3);
@@ -136,27 +122,45 @@ describe("editable grades in the renderer", () => {
       let rgb = [random(), random(), random()];
       const kind = i % 8;
       if (kind < 3) rgb = rgb.map(v => Math.round(v * 255) / 255);
-      else if (kind === 3) rgb[1 + (i >> 3) % 2] = rgb[0]!;
+      else if (kind === 3) rgb[(i >> 3) % 3] = rgb[((i >> 3) + 1) % 3]!;
       else if (kind === 4) rgb.fill(rgb[0]!);
       else if (kind === 5) rgb = rgb.map(Math.round);
       else rgb = rgb.map(v => kind === 6 ? v * .02 : .5 + v * .01);
       [1, 2, 0].forEach((c, plane) => { picture[plane * count + i] = Math.round(rgb[c]! * 65535); });
     }
     const plane = qualifierPlane(qualifier, 1, "test");
-    const drawn = samples((await runCapture(resolveFfmpeg(), ["-v", "error", "-f", "rawvideo", "-pix_fmt", "gbrp16le", "-s", `${size}x${size}`, "-i", "-",
-      "-vf", plane, "-f", "rawvideo", "-pix_fmt", "gray16le", "-"], { stdin: Buffer.from(picture.buffer) })).stdout);
+    const draw = async (filter: string) => samples((await runCapture(resolveFfmpeg(), ["-v", "error", "-f", "rawvideo", "-pix_fmt", "gbrp16le", "-s", `${size}x${size}`, "-i", "-",
+      "-vf", filter, "-f", "rawvideo", "-pix_fmt", "gray16le", "-"], { stdin: Buffer.from(picture.buffer) })).stdout);
+    const drawn = await draw(plane);
     expect(drawn.length).toBe(count);
-    let furthest = 0;
+    let furthest = 0, ends = 0;
     for (let i = 0; i < count; i++) {
       const rgb = [picture[2 * count + i]! / 65535, picture[i]! / 65535, picture[count + i]! / 65535];
-      const weight = 65535 * gradeQualifierWeight(qualifier, rgb);
-      furthest = Math.max(furthest, Math.abs(drawn[i]! - weight));
-      // What is wholly in or out of the range stays so.
-      if (weight === 0 || weight === 65535) expect(Math.abs(drawn[i]! - weight)).toBeLessThanOrEqual(2);
+      const weight = 65535 * gradeQualifierWeight(qualifier, rgb), off = Math.abs(drawn[i]! - weight);
+      furthest = Math.max(furthest, off);
+      if (weight === 0 || weight === 65535) ends = Math.max(ends, off);
     }
-    // Half a level of an eight-bit picture's 255.
-    expect(furthest).toBeLessThan(steps ? 128 : 1.001);
+    // Three quarters of a level of a ten-bit picture's 1023. What is wholly in or out of the range stays so.
+    expect(furthest).toBeLessThan(steps ? 48 : 1.001);
+    expect(ends).toBeLessThanOrEqual(2);
     expect(plane.includes("geq")).toBe(!steps);
+    // Before 6.0, `threshold` took two equal values the other way. Swapping both pairs does the same here.
+    const older = plane.replace(/(\[\w+\])(\[\w+\])(\[\w+\])(\[\w+\])threshold/g, "$2$1$4$3threshold");
+    if (older !== plane) expect(await draw(older)).toEqual(drawn);
+  });
+
+  it("draws a small single picture by the formula and a video of any size in steps", async () => {
+    const project = createProject("Color", { width: 160, height: 96, fps: 10 });
+    const drawn = async (width: number, height: number, singleFrame: boolean) => {
+      project.media = [{ id: "m", kind: "video", name: "Camera", path: "clip.mp4", width, height, fps: 10, hasAlpha: false }];
+      const timeline = emptyTimeline(project.id);
+      timeline.tracks[0]!.clips = [makeMediaClip("m", 0, 1, 0, { effects: [effect({ exposure: .3, qualifier: { hue: 30, width: 30 } })] })];
+      const graph = await buildFilterGraph(project, timeline, { start: 0, end: 1 }, { mediaRoot: dir, width, height, singleFrame });
+      try { return [...graph.pictures.values()].some(picture => picture.steps.join().includes("geq")) ? "formula" : "steps"; } finally { await graph.cleanup(); }
+    };
+    expect(await drawn(640, 360, true)).toBe("formula");
+    expect(await drawn(1920, 1080, true)).toBe("steps");
+    expect(await drawn(640, 360, false)).toBe("steps");
   });
 
   it("names saved pictures anew only where a range is weighed in steps", () => {

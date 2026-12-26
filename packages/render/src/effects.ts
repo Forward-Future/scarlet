@@ -27,6 +27,8 @@ export interface EffectContext {
   gradeClock?: GradeClock;
   /** Preserve the camera's original YUV samples outside a local grade, including superwhites. The layout they are stored in, if known. */
   sourceYuv?: boolean | string;
+  /** About how many pixels the picture has here, where only one is drawn and never a video. */
+  singlePixels?: number;
   /** Optional extra trusted directories (such as library-wide style guides) where `.cube`/`.3dl` LUTs may live. */
   lutRoots?: readonly string[];
   /** Optional allocator for unique FFmpeg pad prefixes when an effect builds an internal split/overlay branch. */
