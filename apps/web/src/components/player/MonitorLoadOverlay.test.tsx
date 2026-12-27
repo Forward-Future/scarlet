@@ -10,6 +10,7 @@ import {
   type LeadInFrames,
 } from "./MonitorLoadOverlay";
 import { holdBeforeRelease } from "./useMonitorPicture";
+import { usePlayerStore } from "../../stores/player";
 
 let root: Root;
 let container: HTMLDivElement;
@@ -20,7 +21,8 @@ interface HarnessProps {
   disabled?: boolean;
   canWatchBefore?: boolean;
   transitionKey?: string;
-  leadIn?: LeadInFrames;
+  leadIn?: LeadInFrames | (() => LeadInFrames);
+  initialPicture?: string;
   videoWaiting?: boolean;
   waitStage?: string;
   waitProgress?: string;
@@ -36,6 +38,7 @@ function Harness({
   canWatchBefore = false,
   transitionKey = "cut-1:after",
   leadIn = { fast: "/frames/fast.jpg", sharp: "/frames/sharp.jpg" },
+  initialPicture,
   videoWaiting = false,
   waitStage,
   waitProgress,
@@ -61,7 +64,8 @@ function Harness({
         applyingEdits={applyingEdits}
         disabled={disabled}
         transitionKey={transitionKey}
-        resolveLeadIn={() => leadIn}
+        initialPicture={initialPicture}
+        resolveLeadIn={typeof leadIn === "function" ? leadIn : () => leadIn}
         canWatchBefore={canWatchBefore}
       />
     </div>
@@ -367,4 +371,112 @@ it("does not carry the previous edit's rendering card or fade over the next edit
   expect(overlay()?.dataset.leaving).toBe("true");
   await render({ file: "/ready.mp4", transitionKey: "ready" });
   expect(card()).toBeNull();
+});
+
+/** A monitor that opens on a project with nothing remembered: each still the engine is asked for is answered by hand. */
+function openingMonitor() {
+  const requests: { src: string; signal: AbortSignal; answer(ok?: boolean): Promise<void> }[] = [];
+  vi.stubGlobal("fetch", vi.fn<typeof fetch>((src, init) => new Promise((resolve, reject) => {
+    const signal = init!.signal!;
+    signal.addEventListener("abort", () => reject(signal.reason));
+    requests.push({ src: String(src), signal, answer: (ok = true) => act(async () => {
+      resolve(new Response(ok ? "picture" : null, { status: ok ? 200 : 500 }));
+      await vi.advanceTimersByTimeAsync(0);
+    }) });
+  })));
+  let made = 0;
+  vi.spyOn(URL, "createObjectURL").mockImplementation(() => `blob:still-${++made}`);
+  vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => {});
+  const images: HTMLImageElement[] = [];
+  const NativeImage = window.Image;
+  vi.stubGlobal("Image", class extends NativeImage {
+    constructor() { super(); images.push(this); }
+  });
+  usePlayerStore.setState({ time: 12, scrubGesture: undefined });
+  const show = (props: HarnessProps & { version?: string } = {}) => render({
+    leadIn: () => ({ fast: "/frames/fast.jpg", sharp: `/projects/p/versions/${props.version ?? "v1"}/frame?frame=${Math.floor(usePlayerStore.getState().time * 30)}` }),
+    ...props,
+  });
+  const decodeStills = () => act(async () => { for (const image of images) if (image.src.startsWith("blob:")) image.onload?.(new Event("load")); });
+  const move = (time: number) => act(async () => usePlayerStore.setState({ time }));
+  const held = () => container.querySelector<HTMLImageElement>(".monitor-load-held img")?.getAttribute("src");
+  return { requests, show, decodeStills, move, held };
+}
+
+it("opens on the still at the playhead, kept through the switch to the finished file, with no card and no second request", async () => {
+  const { requests, show, decodeStills, held } = openingMonitor();
+  await show();
+  // The finished file takes the first player's place before the still is in. That used to give the still up.
+  await show({ file: "/finished.mp4" });
+  expect(requests.map(r => [r.src, r.signal.aborted])).toEqual([["/projects/p/versions/v1/frame?frame=360", false]]);
+  await requests[0]!.answer();
+  await decodeStills();
+  expect(held()).toBe("blob:still-1");
+  expect(card()).toBeNull();
+  // A longer wait dims that same picture under the card, never the small fast still.
+  await show({ file: "/finished.mp4", openingJoin: true });
+  await after(MONITOR_LOAD_GRACE_MS);
+  expect(still()?.getAttribute("src")).toBe("blob:still-1");
+  expect(still()?.dataset.loaded).toBe("true");
+  expect(card()).not.toBeNull();
+  expect(requests).toHaveLength(1);
+});
+
+it("gives the opening still up once the video can draw", async () => {
+  const { requests, show, decodeStills, held } = openingMonitor();
+  const drawn = () => {
+    const video = container.querySelector("video")!;
+    Object.defineProperties(video, { readyState: { configurable: true, value: 4 }, videoWidth: { configurable: true, value: 1920 } });
+    return act(async () => { video.dispatchEvent(new Event("seeked")); });
+  };
+  await show();
+  await requests[0]!.answer();
+  await decodeStills();
+  expect(held()).toBe("blob:still-1");
+  await drawn();
+  expect(overlay()).toBeNull();
+  await act(async () => root.render(null));
+  // The video can also win the race.
+  await show();
+  await drawn();
+  expect(requests[1]!.signal.aborted).toBe(true);
+  expect(overlay()).toBeNull();
+});
+
+it("never opens on a still from another moment or version", async () => {
+  const { requests, show, decodeStills, move, held } = openingMonitor();
+  await show();
+  // The saved place is restored just after the player mounts, and an edit can land while the still is made.
+  await move(700);
+  await show({ version: "v2" });
+  expect(requests.map(r => [r.src, r.signal.aborted])).toEqual([
+    ["/projects/p/versions/v1/frame?frame=360", true],
+    ["/projects/p/versions/v1/frame?frame=21000", true],
+    ["/projects/p/versions/v2/frame?frame=21000", false],
+  ]);
+  await requests[2]!.answer();
+  await decodeStills();
+  expect(held()).toBe("blob:still-1");
+  // The editor moves on before the video is ready. The still goes, and dragging doesn't ask for one a frame.
+  await move(701);
+  expect(held()).toBeUndefined();
+  await move(702);
+  await move(703);
+  expect(requests.slice(3).filter(r => !r.signal.aborted)).toEqual([]);
+  expect(requests.length).toBeLessThanOrEqual(4);
+});
+
+it("opens as before when the still fails, the monitor has a picture to hold, or there is no video to show", async () => {
+  const { requests, show, decodeStills, held } = openingMonitor();
+  await show();
+  await requests[0]!.answer(false);
+  await decodeStills();
+  expect(overlay()).toBeNull();
+  await act(async () => root.render(null));
+  await show({ initialPicture: "/poster.jpg" });
+  expect(held()).toBe("/poster.jpg");
+  await act(async () => root.render(null));
+  await show({ disabled: true });
+  expect(overlay()).toBeNull();
+  expect(requests).toHaveLength(1);
 });

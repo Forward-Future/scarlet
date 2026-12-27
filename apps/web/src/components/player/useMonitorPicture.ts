@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import { usePlayerStore } from "../../stores/player";
+import { useCutFrame } from "../review/previewFrame";
 import type { ProjectTabState } from "../../stores/projectTabCache";
 
 type Monitor = RefObject<HTMLDivElement | null>;
@@ -88,6 +89,45 @@ export function holdBeforeRelease(video: HTMLVideoElement) {
 }
 
 type Picture = HTMLCanvasElement | HTMLImageElement | string;
+
+/** The exact frame at the playhead, for a monitor that opens with no earlier picture to hold. */
+export interface OpeningStill { src: string; url: string; image: HTMLImageElement }
+
+/**
+ * The project the app starts on has no last picture, so its monitor stayed black until the file could draw. The
+ * first player's own still can't cover that: it is given up when the finished file takes over. Ask here, where the
+ * swap doesn't cancel it. The address names the version, format and frame, and a still is only returned while it is
+ * the one wanted, so it can't show another moment. It ends with the first real picture, a failure, or a moved playhead.
+ */
+export function useOpeningStill(monitor: Monitor, disabled: boolean, initial: Picture | undefined, resolve: () => string | undefined) {
+  const [over, setOver] = useState(!!initial);
+  const wanted = usePlayerStore(s => over || disabled || s.scrubGesture ? undefined : resolve());
+  const url = useCutFrame(wanted);
+  const [still, setStill] = useState<OpeningStill>();
+  useEffect(() => {
+    // A still that failed is an empty address: the ordinary wait goes on as if there were none.
+    if (!wanted || !url || url === "data:,") return;
+    const image = new Image();
+    image.alt = "";
+    image.draggable = false;
+    image.onload = () => setStill({ src: wanted, url, image });
+    image.src = url;
+    return () => { image.onload = null; };
+  }, [wanted, url]);
+  useEffect(() => { if (still && still.src !== wanted) setOver(true); }, [still, wanted]);
+  useEffect(() => {
+    const root = monitor.current;
+    if (over || !root) return;
+    const check = () => {
+      if (activeVideos(root).some(v => decoded(v) || v.error || v.hasAttribute("data-picture-failed"))) setOver(true);
+    };
+    const events = ["loadeddata", "playing", "canplay", "seeked", "error"];
+    for (const name of events) root.addEventListener(name, check, true);
+    check();
+    return () => { for (const name of events) root.removeEventListener(name, check, true); };
+  }, [monitor, over]);
+  return still && still.src === wanted ? still : undefined;
+}
 
 /**
  * A file can be swapped without a selection change when a cache finishes. Observe the actual decoder
