@@ -1,10 +1,11 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { createProject, emptyTimeline, gradeMaskWeight, gradePixel, makeMediaClip, type Grade } from "@scarlet/timeline";
+import { createProject, emptyTimeline, gradeMaskWeight, gradePixel, gradeQualifierWeight, makeMediaClip, type Grade } from "@scarlet/timeline";
 import { effectFilters, hasSdrGrade } from "./effects.js";
 import { resolveFfmpeg, runCapture } from "./exec.js";
+import { qualifierPlane } from "./gradeSelection.js";
 import { buildFilterGraph } from "./graph.js";
 
 const ff = async (...args: string[]) => (await runCapture(resolveFfmpeg(), ["-v", "error", "-y", ...args])).stdout;
@@ -18,6 +19,7 @@ const effect = (params: Grade) => ({ type: "grade", enabled: true, params });
 const filters = (grade: Grade) => effectFilters([effect(grade)], "video", {
   mediaRoot: dir, tempDir: dir, warn: message => { throw new Error(message); },
 }).join(",");
+const samples = (deep: Buffer) => new Uint16Array(new Uint8Array(deep).buffer);
 const sample = (buf: Buffer, x: number, y: number, i = 0) => {
   const start = 4 * ((i * 96 + y) * 160 + x);
   return [...buf.subarray(start, start + 4)];
@@ -100,6 +102,34 @@ describe("editable grades in the renderer", () => {
       reference.forEach((v,i) => expect(Math.abs(result[i]! - 255*v)).toBeLessThan(2));
       expect(result[3]).toBe(127);
     }
+  });
+
+  it.each<NonNullable<Grade["qualifier"]>>([
+    ...[0, 30, 75, 120, 200, 285, 360].map(hue => ({ hue, width: 35 })),
+    { hue: 30, width: 90 }, { hue: 210, width: 130 }, { hue: 100, width: 180 }, { hue: 30, width: 180, softness: 0 }, { hue: 45, width: 25, softness: 0 },
+    { hue: 300, width: 60, softness: 1 }, { hue: 15, width: 40, invert: true }, { luma: [0, .4] }, { luma: [.6, 1] }, { luma: [.3, .7], invert: true },
+    { luma: [0, 1] }, { saturation: [.3, 1] }, { saturation: [0, .3] }, { saturation: [.2, .8], softness: 0 },
+    { hue: 30, width: 40, saturation: [.1, 1], luma: [.2, .9] }, { hue: 200, width: 100, saturation: [.2, .7], luma: [.1, .6], softness: .5, invert: true },
+  ])("weighs every color by the formula, whichever quick test settles it (%j)", async qualifier => {
+    // Colors all over, grays and near grays, black, and hues right at both ends of the range and of its soft edges.
+    const { hue = 0, width = 30, softness = .2 } = qualifier, side = 128, colors: number[][] = [];
+    let seed = 7;
+    const random = () => (seed = seed * 48271 % 2147483647) / 2147483647;
+    for (let i = 0; i < side * side; i++) {
+      const top = random(), saturation = random(), edge = [1, 1 - softness][i >> 3 & 1]! + (random() - .5) * 1e-3;
+      const at = i % 4 ? random() * 360 : (hue + (i & 4 ? 1 : -1) * width * edge + 720) % 360;
+      const channel = (n: number) => { const k = (n + at / 60) % 6; return top - top * saturation * Math.max(0, Math.min(k, 4 - k, 1)); };
+      colors.push((i % 16 === 1 ? [top, top, top] : i % 16 === 2 ? [0, 0, 0] : i % 16 === 3 ? [top, top + 2e-5, top] : [channel(5), channel(3), channel(1)])
+        .map(value => Math.min(65535, Math.round(value * 65535))));
+    }
+    const picture = join(dir, "colors.raw");
+    await writeFile(picture, Uint16Array.from([1, 2, 0].flatMap(c => colors.map(color => color[c]!))));
+    const weights = samples(await ff("-f", "rawvideo", "-pix_fmt", "gbrp16le", "-s", `${side}x${side}`, "-i", picture,
+      "-vf", qualifierPlane(qualifier, 1), "-f", "rawvideo", "-pix_fmt", "gray16le", "-"));
+    expect(weights.length).toBe(colors.length);
+    // FFmpeg drops the fraction, and the two work out a hue in a different order.
+    const wrong = colors.filter((color, i) => Math.abs(weights[i]! - 65535 * gradeQualifierWeight(qualifier, color.map(value => value / 65535))) > 1.001);
+    expect(wrong).toEqual([]);
   });
 
   it("prevents a local grade from changing the preceding grade or white balance outside its mask", async () => {
