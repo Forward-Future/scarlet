@@ -22,7 +22,7 @@ export const LearnVideoKeyFrame = z.object({
 });
 export type LearnVideoKeyFrame = z.infer<typeof LearnVideoKeyFrame>;
 
-/** Deterministic FFmpeg measurements extracted from a reference video before the model studies it. */
+/** Measurements extracted from a reference video before the model studies it. */
 export const LearnVideoMeasurements = z.object({
   cutsPerMinute: z.number().nonnegative().optional(),
   medianShotSeconds: z.number().nonnegative().optional(),
@@ -30,6 +30,14 @@ export const LearnVideoMeasurements = z.object({
   integratedLufs: z.number().optional(),
   loudnessRangeLu: z.number().nonnegative().optional(),
   truePeakDbfs: z.number().optional(),
+  /** Listening suggestions only. Captions can lag and a voice detector can pick up music. */
+  speechGaps: z.object({
+    source: z.enum(["captions", "local transcript", "voice activity"]),
+    through: z.number().positive(),
+    hasTranscript: z.boolean().optional(),
+    windows: z.array(z.object({ start: z.number().nonnegative(), end: z.number().positive() })).max(5),
+  }).optional(),
+  /** Older studies measured silence in the entire mix. Never use these fields for speech timing. */
   pausesPerMinute: z.number().nonnegative().optional(),
   medianPauseSeconds: z.number().nonnegative().optional(),
   pausesOver1s: z.number().int().nonnegative().optional(),
@@ -41,6 +49,8 @@ export const LearnVideo = z.object({
   id: Id,
   name: z.string().trim().min(1).max(255),
   source: z.enum(["upload", "url"]),
+  /** When present, this recording is context for one finished video, never another style example. */
+  originalFor: Id.optional(),
   sourceUrl: z.string().max(2048).optional(),
   duration: z.number().nonnegative().optional(),
   fps: z.number().positive().optional(),
@@ -52,6 +62,11 @@ export const LearnVideo = z.object({
   error: z.string().max(500).optional(),
   posterUpdatedAt: z.string().datetime().optional(),
   measurements: LearnVideoMeasurements.optional(),
+  /** A grid of consecutive samples, separate from stills usable as color references. */
+  closingSheet: z.object({
+    frameId: Id,
+    timestamps: z.array(z.number().nonnegative()).min(2).max(36),
+  }).optional(),
   keyFrames: z.array(LearnVideoKeyFrame).max(24).default([]),
   createdAt: z.string().datetime(),
 });
@@ -100,11 +115,25 @@ export function learnStudyName(text: string): string {
   return slugifyStyleGuideName(text).slice(0, MAX_LEARN_NAME).replace(/-$/, "");
 }
 
+const LearnChoice = z.object({
+  rule: z.string().trim().min(1).max(240),
+  videoIds: z.array(Id).min(1).max(12).describe("Distinct finished video IDs supporting this rule."),
+  fromOriginal: z.boolean().optional().describe("True when comparing these videos with their originals revealed this choice."),
+}).strict();
+
+// Keep previously saved reviews readable. New reviews are short enough to scan beside the footage.
+const LearnReview = z.object({
+  choices: z.array(LearnChoice).max(12),
+  note: z.string().trim().max(320).optional(),
+}).strict();
+
 /** A Learn session: reference videos, live Style + Skill drafts, and optional links to saved library records. */
 export const LearnSession = z.object({
   id: Id,
   /** Slug for the saved @style and /skill. One the editor renamed keeps its own until this changes. Empty while untitled. */
   name: z.string().max(MAX_LEARN_NAME).default(""),
+  review: LearnReview.extend({ finishedCount: z.number().int().min(0).max(12) }).optional(),
+  needsStudy: z.boolean().optional(),
   videos: z.array(LearnVideo).max(12).default([]),
   styleDraft: LearnStyleDraft.default({}),
   skillDraft: LearnSkillDraft.default({}),
@@ -161,6 +190,12 @@ export type RunLearnRequest = z.infer<typeof RunLearnRequest>;
 
 /** What Scarlet saves to a Learn session during an active `learn_from_video` task. */
 export const TaskLearnDraft = z.object({
+  review: z.object({
+    choices: z.array(LearnChoice.extend({
+      rule: z.string().trim().min(1).max(88).describe("One everyday editing choice in a short sentence. Leave technical settings, measurements and jargon in the detailed drafts."),
+    })).min(1).max(6),
+    note: z.string().trim().max(110).optional().describe("Only if useful, one plain sentence explaining a choice left out."),
+  }).strict().optional(),
   name: SkillSlug.optional().describe("Suggested slug for an untitled study. Once the study has a name, it keeps it."),
   style: TaskStyleGuideDraft.optional(),
   skill: z.object({

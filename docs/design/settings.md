@@ -87,3 +87,9 @@ Quitting or updating gives automatic settings changes time to finish saving in o
 Settings → Media → Video folders has Browse from linked computers. Whole computer (default) allows same-account linked computers to browse the computer, including connected drives. Folders below allows browsing only the default folder and enabled folders. Off keeps the existing video list. Only the editor on this computer can change the setting, and computers with a different Tailscale owner stay excluded from folder browsing. Linked computers can see folder names and preview and copy videos within that scope, subject to system permissions. (2026-12-16)
 
 Settings uses consistent spacing below page headings and tighter spacing between sections. In short windows the sidebar groups sit closer together. Search lists Linked computers once (2026-12-16). Search lists Providers once and also matches Accounts (2026-12-21).
+
+## Learn from finished videos (2026-12-26)
+
+A new study opens on one drop area. Choose videos or drop one or more finished videos to study them together. Each thumbnail has Add original for its own recording. An original helps explain an edit and never counts as another finished example. What I learned shows up to six short choices in plain language, with a count of how many finished videos show each one. Technical settings stay in Details. From original marks a choice revealed by comparison.
+
+Save keeps the style and skill together. Add videos continues the study and Update saves to the same pair. Details keeps the conversation, Compare and both drafts available. Paste a link or add instructions opens that same view for a custom request.

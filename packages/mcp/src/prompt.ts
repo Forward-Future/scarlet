@@ -904,16 +904,21 @@ function buildLearnParts(ctx: PromptContext, learn: NonNullable<PromptContext["l
       v.width && v.height ? `${v.width}×${v.height}` : undefined,
       m?.cutsPerMinute !== undefined ? `${m.cutsPerMinute} cuts/min (median shot ${m.medianShotSeconds ?? "?"}s)` : undefined,
       m?.integratedLufs !== undefined ? `${m.integratedLufs} LUFS (LRA ${m.loudnessRangeLu ?? "?"} LU, peak ${m.truePeakDbfs ?? "?"} dBFS)` : undefined,
-      m?.pausesPerMinute !== undefined ? `${m.pausesPerMinute} pauses/min (median ${m.medianPauseSeconds ?? "?"}s, ${m.pausesOver1s ?? 0} ≥1s)` : undefined,
+      m?.speechGaps?.windows.length
+        ? `Possible breaks in speech (${m.speechGaps.source}, sampled through ${m.speechGaps.through}s): ${m.speechGaps.windows.map(w => `${w.start}–${w.end}s`).join(", ")}`
+        : undefined,
+      m?.speechGaps?.hasTranscript ? `Timed words available (${m.speechGaps.source}, through ${m.speechGaps.through}s)` : undefined,
+      v.closingSheet ? `Closing motion sequence: frameId ${v.closingSheet.frameId} (${v.closingSheet.timestamps[0]}–${v.closingSheet.timestamps.at(-1)}s)` : undefined,
     ].filter(Boolean).join(" · ");
     const frames = v.keyFrames.length
       ? `  Key frames: ${v.keyFrames.map(f => `${f.id} (${f.time.toFixed(1)}s${f.label ? ` ${f.label}` : ""})`).join(", ")}`
       : "  Key frames: none extracted yet";
-    return `${i + 1}. "${v.name}" (videoId \`${v.id}\`, status: ${v.status}${stats ? ` — ${stats}` : ""})\n${frames}`;
+    const role = v.originalFor ? `original recording for ${v.originalFor}` : "finished video";
+    return `${i + 1}. ${role} "${v.name}" (videoId \`${v.id}\`, status: ${v.status}${stats ? ` — ${stats}` : ""})\n${frames}`;
   });
 
   const inspectionTools = [
-    "- `learn_session_get` reads the latest videos, measurements, key frames, and current Style/Skill drafts.",
+    "- `learn_session_get` reads the latest videos, measurements, key frames, available timed transcripts and current Style/Skill drafts.",
     "- `learn_video_frame` opens any key frame (`frameId`) or arbitrary second (`t`) as an image so you can inspect typography, exact colors, lower thirds, callout boxes, captions, framing, and color look.",
     canWatchDirect
       ? "- `learn_video_clip` saves a compact MP4 stretch to your task folder so you can watch transitions, pacing and motion curves directly."
@@ -945,11 +950,11 @@ Your job is to watch, listen to, and measure the editor's reference videos, then
 ${inspectionTools}
 
 ## How to study accurately
-- Ground pacing, loudness, and pause targets in Scarlet's deterministic FFmpeg measurements first — never invent numbers you did not measure.
-- Inspect frames across the **beginning, middle visual highlights, and closing/outro** of each video with \`learn_video_frame\` so you see every recurring title card, lower third, callout, caption style, and color look.
-- ${canWatchDirect || watcher ? "Watch at least one representative opening/mid stretch" : "Inspect closely spaced frames across a transition"} and ${canHearDirect || listener ? "listen to a representative audio stretch" : "check the audio measurements"} so you catch motion timing, transitions, sound effects, and delivery rhythm — not just static layouts.
+- Use the measured pacing and loudness as evidence. Music and action can continue when narration stops. Caption, transcript and voice detection gaps are leads, never limits on pauses. ${canHearDirect || listener ? "Listen across a long possible speech break with context on both sides. Capture when the speaker lets the footage carry the story." : "Leave narration timing open where you cannot hear it."}
+- Inspect opening, highlights and closing frames with \`learn_video_frame\`. Check transitions in motion, including the closing sequence sheet when present. ${canWatchDirect || watcher ? "Watch a representative passage and look closer at changes between shots." : "Compare closely spaced frames around changes."} Match the observed movement, direction and timing in the drafts. Where the change itself is unseen, leave it unspecified.
 - **Zero topic leakage**: Every rule, graphic template, caption sample, and preview card must work on ANY future video. Never copy speaker names, channel names, episode topics, products, URLs, or quotes from the reference videos into the Style, Skill, or preview — use generic placeholder text (e.g. "Speaker Name", "Key Takeaway", "Section Title").
-- **Compare across multiple videos**: When 2+ reference videos are present, capture what stays consistent across them. If they noticeably disagree on an important choice (e.g. one uses bold captions and another doesn't, or one has a music bed and another is dry), ask 1–2 concise \`task_question\` prompts with clear \`choices\` rather than guessing.
+- Save a \`review\` with \`learn_save_draft\`. Give the editor a few short, concrete actions they can recognize at a glance, including distinctive timing and transitions. Keep settings, codes and measurements in Details. Reconsider earlier choices against all the selected finished videos. Cite only videos where you observed each choice. With one example describe what you see, without guessing what was cut.
+${videos.some(v => v.originalFor) ? "- Compare corresponding moments in each original and its finished video on their own clocks. Use the original only as evidence of what the editor changed or kept. Mark choices revealed by that comparison with `fromOriginal` and cite the corresponding finished video IDs.\n" : ""}- **Compare across multiple videos**: When 2+ finished videos are present, capture what stays consistent across them. If they noticeably disagree on an important choice (e.g. one uses bold captions and another doesn't, or one has a music bed and another is dry), ask 1–2 concise \`task_question\` prompts with clear \`choices\` rather than guessing.
 - **Render the Style preview**: After saving your draft with \`learn_save_draft\`, render a clean 16:9 Style preview with \`learn_preview_render\` showcasing the learned lower third, callout/chapter graphic, and caption look over a neutral dark studio backdrop (using generic placeholder copy), and visually inspect the returned image to make sure typography, spacing, and contrast match the reference.
 - Built-in starter sound effects available for \`style.sounds\`:
 ${starterSfxList}

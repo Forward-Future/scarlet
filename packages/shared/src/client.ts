@@ -1139,10 +1139,10 @@ export class ScarletClient extends ClientTransport {
   deleteLearnSession(learnId: string) {
     return this.delete<Record<string, never>>(`/learn/${apiPathId(learnId)}`);
   }
-  uploadLearnVideo(learnId: string, file: Blob | { path: string }, name?: string) {
+  uploadLearnVideo(learnId: string, file: Blob | { path: string; originalFor?: string }, name?: string) {
     const path = `/learn/${apiPathId(learnId)}/videos`;
     if (!(file instanceof Blob)) {
-      return this.post<{ video: LearnVideo; learnSession: LearnSession }>(path, { path: file.path });
+      return this.post<{ video: LearnVideo; learnSession: LearnSession }>(path, { path: file.path, originalFor: file.originalFor });
     }
     const fd = new FormData();
     fd.append("file", file, name ?? (typeof File !== "undefined" && file instanceof File ? file.name : "reference.mp4"));
@@ -1153,6 +1153,11 @@ export class ScarletClient extends ClientTransport {
   }
   deleteLearnVideo(learnId: string, videoId: string) {
     return this.delete<{ learnSession: LearnSession }>(`/learn/${apiPathId(learnId)}/videos/${apiPathId(videoId)}`);
+  }
+  learnVideoTranscript(learnId: string, videoId: string) {
+    return this.get<{ videoId: string; source: string; transcript: string }>(
+      `/learn/${apiPathId(learnId)}/videos/${apiPathId(videoId)}/transcript`,
+    );
   }
   learnVideoPosterUrl(learnId: string, videoId: string, updatedAt?: string) {
     return this.fileUrl(

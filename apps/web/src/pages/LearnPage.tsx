@@ -14,7 +14,8 @@ import { ConfirmDialog, EmptyState, ErrorState, Icon, Loading } from "../compone
 /** `style` is what the style it saved is called now, once the styles are read: the editor can rename it. */
 function sessionSummary(session: LearnSession, style = session.name): string {
   const bits: string[] = [];
-  if (session.videos.length) bits.push(`${session.videos.length} ${session.videos.length === 1 ? "video" : "videos"}`);
+  const count = session.videos.filter(v => !v.originalFor).length;
+  if (count) bits.push(`${count} ${count === 1 ? "video" : "videos"}`);
   if (session.savedAt && session.name) bits.push(`Saved as @${style}`);
   else if (session.styleDraft.preview || session.skillDraft.instructions.trim()) bits.push("Draft ready");
   bits.push(relTime(session.updatedAt));
@@ -92,14 +93,14 @@ export function LearnPage() {
           </Link>
         </SettingsSectionActions>
         <p className="mb-4 text-muted">
-          Drop reference videos or paste links so Scarlet can study their look and pacing into a linked Style and Skill.
+          Drop finished videos to learn a style and skill you can use together.
         </p>
 
         {sessions.length === 0 ? (
           <EmptyState
             icon="film"
             title="No studies yet"
-            body="Drop 1–3 reference videos here, or start a new study and paste a YouTube link."
+            body="Drop one or more finished videos here, or start a new study to paste a YouTube link."
             action={
               <Link className="btn-primary" to="/settings/learn/new">
                 <Icon name="plus" size={12} /> New study
@@ -152,7 +153,7 @@ export function LearnPage() {
 
         {dropping && (
           <div className="sg-drop-overlay" aria-hidden="true">
-            Drop reference videos to start a new Learn study
+            Drop finished videos to start a new study
           </div>
         )}
       </div>
