@@ -5,6 +5,7 @@ import { createMemoryRouter, RouterProvider, type RouteObject } from "react-rout
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { LearnSession, Skill, StyleGuideRecord, Task } from "@scarlet/shared";
 import { dropTargets } from "../lib/dropTargets";
+import { desktop } from "../lib/desktop";
 import { api } from "../lib/client";
 import { buildDb } from "../lib/mock/fixtures";
 import { useAuthStore } from "../stores/auth";
@@ -45,6 +46,12 @@ const alerts = (view: View) => [...view.el.querySelectorAll('[role="alert"]')].m
 /** Waits for the page's own reads and saves to be drawn. */
 const settle = () => act(async () => { await new Promise(resolve => setTimeout(resolve)); });
 
+const action = (view: View, text: string) => [...view.el.querySelectorAll("button")].find(b => b.textContent === text);
+async function openDetails(view: View) {
+  const toggle = action(view, "Details") ?? action(view, "Paste a link or add instructions");
+  if (toggle) await act(async () => toggle.click());
+}
+
 async function type(view: View, selector: string, words: string) {
   const box = view.el.querySelector<HTMLInputElement | HTMLTextAreaElement>(selector)!;
   await act(async () => {
@@ -77,6 +84,76 @@ describe("LearnEditorPage", () => {
     useAuthStore.setState(useAuthStore.getInitialState());
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
+  });
+
+  it("studies a picker batch once, preserving all examples when adding one original", async () => {
+    const demo = buildDb().learnSessions[0]!;
+    let study: LearnSession = { ...demo, id: "lrn_batch", videos: [], name: "" };
+    vi.spyOn(api, "createLearnSession").mockResolvedValue({ learnSession: study });
+    vi.spyOn(api, "learnSession").mockImplementation(async () => ({ learnSession: study, edits: [] }));
+    vi.spyOn(desktop, "pickFiles").mockResolvedValue(["/a.mov", "/b.mov", "/c.mov"]);
+    vi.spyOn(desktop, "pickFile").mockResolvedValue("/original.mov");
+    const upload = vi.spyOn(api, "uploadLearnVideo").mockImplementation(async (_, file) => {
+      if (file instanceof Blob) throw new Error("Expected a local video");
+      const id = file.path.slice(1);
+      const video = { ...demo.videos[0]!, id, name: id, originalFor: file.originalFor };
+      study = { ...study, videos: [...study.videos, video], needsStudy: true };
+      return { video, learnSession: study };
+    });
+    const run = vi.spyOn(api, "runLearn").mockResolvedValue({ task: learnTask({ state: "done" }) });
+    const view = mountLearn("/settings/learn/new");
+    try {
+      await view.render();
+      await act(async () => action(view, "Choose videos")!.click());
+      await settle();
+      expect(run).toHaveBeenCalledExactlyOnceWith(study.id, expect.objectContaining({ videoIds: ["a.mov", "b.mov", "c.mov"] }));
+      await act(async () => button(view, "Add original for b.mov").click());
+      await settle();
+      expect(upload).toHaveBeenLastCalledWith(study.id, { path: "/original.mov", originalFor: "b.mov" });
+      expect(run).toHaveBeenCalledTimes(2);
+      expect(run.mock.calls[1]![1].videoIds).toEqual(["a.mov", "b.mov", "c.mov", "original.mov"]);
+      study = { ...study, needsStudy: false, review: { finishedCount: 3, choices: [
+        { rule: "Open directly.", videoIds: ["a.mov", "c.mov"] },
+        { rule: "Cut the setup.", videoIds: ["b.mov"], fromOriginal: true },
+      ] } };
+      await act(async () => view.router.navigate("/settings/learn"));
+      await act(async () => view.router.navigate(`/settings/learn/${study.id}`));
+      expect(view.el.textContent).toContain("3 finished videos");
+      expect(view.el.textContent).toContain("2 of 3");
+      expect(view.el.textContent).toContain("From original");
+      expect(run).toHaveBeenCalledTimes(2);
+    } finally {
+      await view.unmount();
+    }
+  });
+
+  it.each(["ready", "failed", "stopped"])("waits for preparation after a drop (%s)", async outcome => {
+    const demo = buildDb().learnSessions[0]!;
+    const study: LearnSession = { ...demo, id: "lrn_" + outcome, videos: [] };
+    const video = { ...demo.videos[0]!, status: "preparing" as const };
+    let latest = study;
+    vi.spyOn(api, "learnSession").mockImplementation(async () => ({ learnSession: latest, edits: [] }));
+    vi.spyOn(api, "uploadLearnVideo").mockImplementation(async () => {
+      latest = { ...study, videos: [video], needsStudy: true };
+      return { learnSession: latest, video };
+    });
+    const run = vi.spyOn(api, "runLearn").mockResolvedValue({ task: learnTask({ state: "done" }) });
+    const view = mountLearn(`/settings/learn/${study.id}`);
+    try {
+      await view.render();
+      vi.useFakeTimers();
+      await act(async () => dropTargets.get(view.el.querySelector(".skill-editor-body")!)!.drop(["/a.mov"]));
+      expect(view.el.textContent).toContain("Preparing videos");
+      expect(run).not.toHaveBeenCalled();
+      if (outcome === "stopped") await act(async () => action(view, "Stop")!.click());
+      latest = { ...latest, videos: [{ ...video, status: outcome === "failed" ? "failed" : "ready" }] };
+      await act(async () => vi.advanceTimersByTimeAsync(1600).then(() => undefined));
+      expect(run).toHaveBeenCalledTimes(outcome === "ready" ? 1 : 0);
+      if (outcome === "failed") expect(view.el.textContent).toContain("Remove it to continue");
+    } finally {
+      vi.useRealTimers();
+      await view.unmount();
+    }
   });
 
   it("shows the calm empty drop canvas before studying and extracts pasted URLs on send", async () => {
@@ -112,7 +189,8 @@ describe("LearnEditorPage", () => {
     const view = mountLearn("/settings/learn/new");
     try {
       await view.render();
-      expect(view.el.textContent).toContain("Drop videos anywhere");
+      expect(view.el.textContent).toContain("Drop one or more finished videos here");
+      await openDetails(view);
       expect(view.el.textContent).toContain("Or paste a YouTube link in chat.");
 
       const box = view.el.querySelector<HTMLTextAreaElement>("textarea")!;
@@ -143,6 +221,7 @@ describe("LearnEditorPage", () => {
     const field = () => view.el.querySelector<HTMLTextAreaElement>("textarea")!;
     try {
       await view.render();
+      await openDetails(view);
       await act(async () => {
         Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(field(), "Study this pacing");
         field().dispatchEvent(new Event("input", { bubbles: true }));
@@ -154,8 +233,10 @@ describe("LearnEditorPage", () => {
       await act(async () => view.el.querySelector<HTMLButtonElement>('button[aria-label="Send"]')!.click());
       expect(run).toHaveBeenCalled();
       await act(async () => view.router.navigate("/settings/learn/new"));
+      await openDetails(view);
       expect(field().value).toBe("");
       await act(async () => view.router.navigate(`/settings/learn/${session.id}`));
+      await openDetails(view);
       expect(field().value).toBe("Study this pacing");
     } finally {
       await view.unmount();
@@ -170,6 +251,7 @@ describe("LearnEditorPage", () => {
     const view = mountLearn("/settings/learn/new");
     try {
       await view.render();
+      await openDetails(view);
       const zone = view.el.querySelector<HTMLElement>(".skill-editor-body[data-file-drop]")!;
       await act(async () => dropTargets.get(zone)!.drop(["/reference.mov"]));
       await act(async () => view.router.navigate("/settings"));
@@ -196,6 +278,7 @@ describe("LearnEditorPage", () => {
     const view = mountLearn(`/settings/learn/${demo.id}`);
     try {
       await view.render();
+      await openDetails(view);
       // Style tab active by default
       expect(view.el.textContent).toContain("Lower third");
       expect(view.el.textContent).toContain("Stat callout card");
@@ -233,6 +316,7 @@ describe("LearnEditorPage", () => {
     const links = () => [...view.el.querySelectorAll<HTMLAnchorElement>(".learn-saved-link")].map(link => [link.textContent, link.title]);
     try {
       await view.render();
+      await openDetails(view);
       // Until the lists are read, the study's own name stands for both.
       expect(links()).toEqual([["@my-brand", "@my-brand"], ["/my-brand", "/my-brand"]]);
       await act(async () => {
@@ -254,6 +338,7 @@ describe("LearnEditorPage", () => {
     const view = mountLearn(`/settings/learn/${demo.id}?tab=skill`);
     try {
       await view.render();
+      await openDetails(view);
       const summary = view.el.querySelector<HTMLInputElement>("#learn-skill-desc")!;
       const button = Array.from(view.el.querySelectorAll("button")).find(b => b.textContent?.trim() === "Save")!;
       await act(async () => {
@@ -305,7 +390,7 @@ describe("LearnEditorPage", () => {
     try {
       await view.render();
       expect(view.router.state.location.pathname).toBe("/settings/learn/new");
-      expect(view.el.textContent).toContain("Drop videos anywhere");
+      expect(view.el.textContent).toContain("Drop one or more finished videos here");
     } finally {
       await view.unmount();
     }
@@ -324,6 +409,7 @@ describe("LearnEditorPage", () => {
       useAuthStore.setState({ status: "ready" });
       const view = mountLearn("/settings/learn/new", learnNavigation.route);
       await view.render();
+      await openDetails(view);
       await type(view, "#learn-name", "My Brand");
       await type(view, "textarea", "Fast cuts");
       await act(async () => button(view, "Send").click());
@@ -350,6 +436,7 @@ describe("LearnEditorPage", () => {
         await act(async () => view.router.navigate(`/settings/learn/${other.id}`));
         expect(view.el.querySelector(".learn-user-bubble")).toBeNull();
         await act(async () => view.router.navigate(`/settings/learn/${study.id}`));
+        await openDetails(view);
         expect(view.el.textContent).toContain("Learned the pace.");
       } finally {
         await view.unmount();
@@ -387,6 +474,7 @@ describe("LearnEditorPage", () => {
     };
     try {
       await view.render();
+      await openDetails(view);
       await drop("/b-roll/first.mov", "/b-roll/huge.mov", "/b-roll/second.mov", "/b-roll/gone.mov", "/b-roll/huge-too.mov", "/b-roll/third.mov");
       expect(upload).toHaveBeenCalledTimes(6);
       expect(names()).toEqual(["first.mov", "second.mov", "third.mov"]);
@@ -416,6 +504,7 @@ describe("LearnEditorPage", () => {
     const go = async (view: View, path: string) => {
       await act(async () => view.router.navigate(path));
       await settle();
+      await openDetails(view);
     };
     beforeEach(() => {
       study = {
@@ -444,6 +533,7 @@ describe("LearnEditorPage", () => {
       const view = mountLearn(`/settings/learn/${study.id}`);
       try {
         await view.render();
+        await openDetails(view);
         await drop(view, "/b-roll/first.mov", "/b-roll/second.mov", "/b-roll/third.mov");
         await finish("first.mov");
         await act(async () => studyButton(view).click());
@@ -462,6 +552,7 @@ describe("LearnEditorPage", () => {
       const view = mountLearn(`/settings/learn/${study.id}`);
       try {
         await view.render();
+        await openDetails(view);
         await drop(view, "/b-roll/first.mov", "/b-roll/gone.mov");
         await type(view, "textarea", "Fast cuts");
         await act(async () => button(view, "Send").click());
@@ -486,6 +577,7 @@ describe("LearnEditorPage", () => {
       const view = mountLearn("/settings/learn/new");
       try {
         await view.render();
+        await openDetails(view);
         await drop(view, "/b-roll/first.mov");
         await type(view, "textarea", "Fast cuts");
         await act(async () => button(view, "Send").click());
@@ -505,6 +597,7 @@ describe("LearnEditorPage", () => {
       const view = mountLearn(`/settings/learn/${study.id}`);
       try {
         await view.render();
+        await openDetails(view);
         await drop(view, "/b-roll/first.mov", "/b-roll/second.mov");
         await finish("first.mov");
         await go(view, "/settings/learn");
@@ -526,6 +619,7 @@ describe("LearnEditorPage", () => {
       const view = mountLearn(`/settings/learn/${study.id}`);
       try {
         await view.render();
+        await openDetails(view);
         await drop(view, "/b-roll/first.mov", "/b-roll/second.mov");
         await finish("first.mov");
         await act(async () => studyButton(view).click());
@@ -548,6 +642,7 @@ describe("LearnEditorPage", () => {
       const view = mountLearn(`/settings/learn/${study.id}`);
       try {
         await view.render();
+        await openDetails(view);
         await drop(view, "/b-roll/first.mov", "/b-roll/gone.mov");
         await type(view, "textarea", "Fast cuts");
         await act(async () => button(view, "Send").click());
@@ -572,6 +667,7 @@ describe("LearnEditorPage", () => {
       const view = mountLearn(`/settings/learn/${study.id}`);
       try {
         await view.render();
+        await openDetails(view);
         await drop(view, "/b-roll/first.mov");
         await type(view, "textarea", "Fast cuts");
         await act(async () => button(view, "Send").click());
@@ -607,11 +703,13 @@ describe("LearnEditorPage", () => {
     const zone = () => view.el.querySelector<HTMLElement>(".skill-editor-body[data-file-drop]");
     try {
       await view.render();
+      await openDetails(view);
       expect(zone()).toBeNull();
       expect(button(view, "Add reference video").disabled).toBe(true);
       expect(view.el.textContent).not.toMatch(/Drop videos anywhere|paste a YouTube link/);
 
       await act(async () => view.el.querySelector<HTMLButtonElement>(".learn-turn-stop")!.click());
+      await openDetails(view);
       expect(dropTargets.has(zone()!)).toBe(true);
       expect(button(view, "Add reference video").disabled).toBe(false);
       expect(view.el.textContent).toContain("Drop videos anywhere");
@@ -634,6 +732,7 @@ describe("LearnEditorPage", () => {
     const view = mountLearn(`/settings/learn/${study.id}`);
     try {
       await view.render();
+      await openDetails(view);
       await act(async () => button(view, "Remove Lower third").click());
       await act(async () => button(view, "Remove Stat callout card").click());
       expect(update.mock.calls.map(([, body]) => body.styleDraft!.graphics!.map(g => g.name))).toEqual([["Stat callout card"]]);
@@ -662,6 +761,7 @@ describe("LearnEditorPage", () => {
     const field = () => view.el.querySelector<HTMLInputElement>("#learn-name")!;
     try {
       await view.render();
+      await openDetails(view);
       await type(view, "#learn-name", long);
       await type(view, "textarea", "Fast cuts");
       await act(async () => button(view, "Send").click());

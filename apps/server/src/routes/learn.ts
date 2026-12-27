@@ -37,6 +37,7 @@ import {
   learnEdits,
   learnGraphicThumbnail,
   learnPreviewImagePath,
+  learnTranscriptPath,
   learnVideoKeyFramePath,
   learnVideoPosterPath,
   listLearnSessions,
@@ -106,9 +107,9 @@ export function learnRoutes(ctx: Ctx) {
 
     if (c.req.header("content-type")?.startsWith("application/json")) {
       requireLibraryPathAccess(c);
-      const body = await jsonBody(c, z.object({ path: z.string().min(1).max(4096) }).strict());
+      const body = await jsonBody(c, z.object({ path: z.string().min(1).max(4096), originalFor: z.string().min(1).optional() }).strict());
       if (!isAbsolute(body.path)) throw badRequest("bad_path", "Video path must be absolute.");
-      const res = await addLearnVideoFromPath(ctx, learnId, body.path, signal);
+      const res = await addLearnVideoFromPath(ctx, learnId, body.path, signal, body.originalFor);
       return c.json({ ...res, learnSession: publicLearnSession(res.learnSession) }, 201);
     }
 
@@ -153,6 +154,17 @@ export function learnRoutes(ctx: Ctx) {
     return new Response(new Uint8Array(bytes), {
       headers: { "Content-Type": "image/jpeg", "Cache-Control": "private, max-age=3600" },
     });
+  });
+
+  r.get("/learn/:learnId/videos/:videoId/transcript", async (c) => {
+    const session = requireLearn(c.req.param("learnId"));
+    const video = session.videos.find(v => v.id === c.req.param("videoId"));
+    if (!video?.measurements?.speechGaps?.hasTranscript) throw notFound("reference transcript");
+    const transcript = await readFile(learnTranscriptPath(ctx, session.id, video.id), "utf8").catch(() => {
+      throw notFound("reference transcript");
+    });
+    c.header("Cache-Control", "no-store");
+    return c.json({ videoId: video.id, source: video.measurements.speechGaps.source, transcript });
   });
 
   // Pre-extracted smart key frame for Compare view & agent inspection.
@@ -264,7 +276,13 @@ export function learnRoutes(ctx: Ctx) {
       if (!prompt && !videoIds.length) {
         throw badRequest("empty_learn_request", "Drop a reference video or type a message first.");
       }
-      const instruction = prompt || `Study the reference ${videoIds.length === 1 ? "video" : "videos"} and build a matching Style and Skill.`;
+      const hasOriginal = session.videos.some(v => v.originalFor && videoIds.includes(v.id));
+      if (session.videos.some(v => v.originalFor && videoIds.includes(v.id) && !videoIds.includes(v.originalFor))) {
+        throw badRequest("missing_finished_video", "Include the finished video with its original recording.");
+      }
+      const instruction = prompt || (hasOriginal
+        ? "Study the finished videos and compare each with its available original to build a matching Style and Skill."
+        : `Study the reference ${videoIds.length === 1 ? "video" : "videos"} and build a matching Style and Skill.`);
       const agent = body.agent ?? ctx.settings().defaultAgent;
       assertSelectedModelsAvailable(ctx, {
         agent,
