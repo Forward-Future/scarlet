@@ -425,6 +425,45 @@ describe("where a second worker fits", () => {
     } finally { audioWorker.wanted = previousWanted; }
   });
 
+  it("has only the second read what only it may, before what is read ahead, and leaves it waiting where there is none", async () => {
+    const first = reading("held1.wav"), window = reading("window.wav", { ahead: true }), only = reading("only.wav", { ahead: "second" });
+    const second = await only.reading;
+    expect(second.served).toBe(1);
+    expect(await window.reading).toMatchObject({ pid: second.pid, served: 2 });
+    await finish("held1.wav");
+    expect((await first.reading).pid).not.toBe(second.pid);
+    // The first is free, and still leaves it to whoever has it queued elsewhere.
+    crisperWorker.roomForTwo = false;
+    const turn = new AbortController(), left = reading("left.wav", { ahead: "second", signal: turn.signal });
+    expect((await read("after.wav")).pid).toBe((await first.reading).pid);
+    expect(left.done).toBe(false);
+    turn.abort(new Error("its turn came"));
+    await expect(left.reading).rejects.toThrow("its turn came");
+    expect(left.lines).toEqual([]);
+  });
+
+  it.each([["dies", "crowd.wav"], ["loses the GPU", "gpu.wav"]])("fails what only the second may read when it %s, and the first reads on", async (_why, wav) => {
+    const first = reading("held1.wav");
+    await begun(first.lines);
+    await expect(reading(wav, { ahead: "second" }).reading).rejects.toThrow("The second CrisperWhisper worker couldn't read this.");
+    expect(first.done).toBe(false);
+    await finish("held1.wav");
+    expect((await first.reading).served).toBe(1);
+  });
+
+  it("fails what only the second may read when that one gets no memory", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const first = reading("held1.wav");
+    await waitUntil(() => first.lines.length > 0);
+    await writeFile(join(dir, "full"), String((await started())[0]));
+    const only = reading("a.wav", { ahead: "second" }), failed = expect(only.reading).rejects.toThrow("The second CrisperWhisper worker couldn't read this.");
+    await waitUntil(() => only.lines.length > 0);
+    vi.advanceTimersByTime(5_100);
+    await failed;
+    await finish("held1.wav");
+    await first.reading;
+  });
+
   it("gives its reading back to the first, to read next, when the second gets no memory within five seconds", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const first = reading("held1.wav");

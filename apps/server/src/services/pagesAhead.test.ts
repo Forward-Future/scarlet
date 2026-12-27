@@ -31,7 +31,7 @@ describe.skipIf(process.platform === "win32")("reading pages ahead of any pass w
   let dir: string, app: ReturnType<typeof createApp>, ctx: Ctx, project: Project, logged: string[];
   const roomForTwo = crisperWorker.roomForTwo;
   /** The pages CrisperWhisper is reading, by where they start, each until it is let go. `begun`: every one it began, in order. */
-  let reading: Map<number, { end(): void; fail(error: Error): void }>, begun: number[], ahead: number[], most: number;
+  let reading: Map<number, { end(): void; fail(error: Error): void }>, begun: number[], ahead: number[], beside: number[], most: number;
   /** Pages end as soon as they begin. */
   let quick: boolean;
 
@@ -53,6 +53,7 @@ describe.skipIf(process.platform === "win32")("reading pages ahead of any pass w
     reading = new Map();
     begun = [];
     ahead = [];
+    beside = [];
     most = 0;
     quick = false;
     vi.spyOn(ctx.speakers, "turns").mockResolvedValue([]);
@@ -66,13 +67,16 @@ describe.skipIf(process.platform === "win32")("reading pages ahead of any pass w
     vi.spyOn(WhisperCppProvider.prototype, "transcribeWav").mockImplementation(async (wav, _tmp, signal, _language, _prompt, _progress, _dictation, _onHold, early) => {
       const from = readFileSync(wav).readInt16LE(44) - 1, start = from ? from + SEAM_CONTEXT : 0;
       begun.push(start);
-      if (early) ahead.push(start);
+      if (early === "second") beside.push(start);
+      else if (early) ahead.push(start);
       if (!quick) {
+        let page!: { end(): void; fail(error: Error): void };
         await new Promise<void>((resolve, reject) => {
-          reading.set(start, { end: resolve, fail: reject });
+          reading.set(start, page = { end: resolve, fail: reject });
           most = Math.max(most, reading.size);
           signal?.addEventListener("abort", () => reject(signal.reason), { once: true });
-        }).finally(() => reading.delete(start));
+          // The page may be another's by now: one the second worker was stopped on is read again.
+        }).finally(() => { if (reading.get(start) === page) reading.delete(start); });
       }
       return { language: "en", segments: [{ id: `s${start}`, start: SEAM_CONTEXT + 1, end: SEAM_CONTEXT + 2, text: `page ${start}`, words: [{ text: `page ${start}`, start: SEAM_CONTEXT + 1, end: SEAM_CONTEXT + 2 }] }] };
     });
@@ -86,9 +90,13 @@ describe.skipIf(process.platform === "win32")("reading pages ahead of any pass w
     await rm(dir, { recursive: true, force: true });
   });
 
-  function add(id: string, duration = SECONDS): MediaAsset {
+  function addUnread(id: string, duration = SECONDS): MediaAsset {
     const media = ctx.repos.projects.putMedia(project.id, { id, name: id, kind: "audio", path: `${id}.wav`, duration, hasAudio: true }, "ready");
     writeFileSync(join(ctx.paths.media(project.id), media.path), id);
+    return media;
+  }
+  function add(id: string, duration = SECONDS): MediaAsset {
+    const media = addUnread(id, duration);
     ctx.repos.transcripts.put({ id: `trs_${id}`, projectId: project.id, mediaId: id,
       segments: [{ id: "s", start: 1, end: 2, text: "hello", words: [{ text: "hello", start: 1, end: 2 }] }] });
     return ctx.repos.projects.putMedia(project.id, { ...media, transcriptId: `trs_${id}` }, "ready");
@@ -271,5 +279,110 @@ describe.skipIf(process.platform === "win32")("reading pages ahead of any pass w
     await both;
     expect(most).toBe(2);
     expect(saved()).toHaveLength(2 * STARTS.length);
+  });
+
+  describe("a pass's first page while its recording's transcript is read", () => {
+    /** The transcript has the first worker until `end`. */
+    function transcribing(media: MediaAsset) {
+      const gate = Promise.withResolvers<void>(), lane = whisperLane(ctx, "crisperwhisper");
+      return { end: gate.resolve, done: lane.run({ mediaId: media.id, kind: "transcript" }, undefined, () => gate.promise) };
+    }
+    function pass(media: MediaAsset) {
+      const task = createTask(ctx, { projectId: project.id, kind: "edit", agent: "api", instruction: "First cut", state: "running",
+        context: { dialogueOperation: "first-cut" }, createdBy: { type: "scarlet", name: "Scarlet" } });
+      return sharedDialogueDetector(ctx).start(project.id, media, 0, media.duration!, task.id);
+    }
+    const idle = () => audioLane(ctx).idle && whisperLane(ctx, "crisperwhisper").idle && pageWhisperLane(ctx, "crisperwhisper").idle;
+    const finished = () => Promise.all([...ctx.pending]);
+
+    it("is read by the second worker, alone, and saved as the first worker saves it", async () => {
+      const media = addUnread("mic");
+      crisperWorker.roomForTwo = false;
+      quick = true;
+      await pass(media);
+      await finished();
+      expect(beside).toEqual([]);
+      const alone = saved();
+      expect(alone).toHaveLength(STARTS.length);
+      ctx.db.prepare("DELETE FROM dialogue_scan_pages").run();
+      begun = [];
+
+      crisperWorker.roomForTwo = true;
+      quick = false;
+      const transcript = transcribing(media);
+      await pass(media);
+      await waitFor(() => expect(underWay()).toEqual([0]));
+      expect(beside).toEqual([0]);
+      reading.get(0)!.end();
+      await waitFor(() => expect(saved()).toHaveLength(1));
+      // The second page waits for the transcript, as it did.
+      await aMoment();
+      expect(begun).toEqual([0]);
+      quick = true;
+      transcript.end();
+      await transcript.done;
+      await finished();
+      expect(begun).toEqual(STARTS);
+      expect(beside).toEqual([0]);
+      expect(saved()).toEqual(alone);
+      expect(idle()).toBe(true);
+    });
+
+    it("is read in its turn when the second worker fails", async () => {
+      const media = addUnread("mic"), transcript = transcribing(media);
+      await pass(media);
+      await waitFor(() => expect(underWay()).toEqual([0]));
+      reading.get(0)!.fail(new Error("the second worker died"));
+      await aMoment();
+      expect(begun).toEqual([0]);
+      transcript.end();
+      await waitFor(() => expect(begun).toEqual([0, 0]));
+      expect(beside).toEqual([0]);
+      quick = true;
+      reading.get(0)!.end();
+      await finished();
+      expect(saved()).toHaveLength(STARTS.length);
+      expect(idle()).toBe(true);
+    });
+
+    it("isn't waited for once its turn comes: the first worker reads it, and the second stops", async () => {
+      const media = addUnread("mic"), transcript = transcribing(media);
+      await pass(media);
+      await waitFor(() => expect(beside).toEqual([0]));
+      transcript.end();
+      await waitFor(() => expect(begun).toEqual([0, 0]));
+      await waitFor(() => expect(underWay()).toEqual([0]));
+      expect(beside).toEqual([0]);
+      quick = true;
+      reading.get(0)!.end();
+      await finished();
+      expect(saved()).toHaveLength(STARTS.length);
+      expect(idle()).toBe(true);
+    });
+
+    it("stops with the project while the second worker reads it", async () => {
+      const media = addUnread("mic"), transcript = transcribing(media);
+      await pass(media);
+      await waitFor(() => expect(underWay()).toEqual([0]));
+      ctx.stopMedia(project.id, true);
+      await waitFor(() => expect(underWay()).toEqual([]));
+      transcript.end();
+      await finished();
+      expect(begun).toEqual([0]);
+      expect(saved()).toEqual([]);
+      expect(idle()).toBe(true);
+    });
+
+    it("is left to the first worker when the recording is short, as loading a second model would only hold up its words", async () => {
+      const media = addUnread("short", 170), transcript = transcribing(media);
+      await pass(media);
+      await aMoment();
+      expect(begun).toEqual([]);
+      quick = true;
+      transcript.end();
+      await finished();
+      expect(begun).toEqual([0, 58, 116]);
+      expect(beside).toEqual([]);
+    });
   });
 });
