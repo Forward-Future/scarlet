@@ -1255,7 +1255,8 @@ it("shares the paused frame with the loading overlay when both need the same pic
     void fetchFrame(sharp, controller.signal).catch(() => {});
     await act(() => labeled("Position in the video").dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true })));
     expect(container.querySelector('img[alt="Selected edit frame"]')).toBeTruthy();
-    const requests = frames.mock.calls.filter(([url]) => new URL(String(url)).searchParams.get("view") === "monitor");
+    // The still the monitor opened on is given up with its moment.
+    const requests = frames.mock.calls.filter(([url, init]) => new URL(String(url)).searchParams.get("view") === "monitor" && !init!.signal!.aborted);
     expect(requests.map(([url]) => String(url))).toEqual([sharp]);
     controller.abort();
     // The paused frame still needs the same response.

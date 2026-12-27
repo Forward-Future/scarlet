@@ -423,6 +423,9 @@ function usePoster(video: React.RefObject<HTMLVideoElement | null>, project: Pro
   formatKey: string, joins?: JoinClock, tab?: Pick<ProjectTabState, "poster">, openingTime?: number) {
   const branch = project.branch ?? "main";
   const revision = useProjectStore(s => tab && s.current?.id === project.id ? s.current.renderSettingsRevision : undefined);
+  // Opening a project restores the saved playhead just after this player first renders.
+  const [restored, setRestored] = useState(false);
+  const opening = useRef(true);
   const wanted = useMemo(() => {
     // The old tab still owns the shared clock until its layout cleanup runs.
     const time = openingTime ?? usePlayerStore.getState().time;
@@ -433,7 +436,7 @@ function usePoster(video: React.RefObject<HTMLVideoElement | null>, project: Pro
     // The version the stream plays, which the engine has whatever copy of its timeline this is.
     const frame = last >= 0 ? cutFrameUrl(project, { ...timeline, version }, Math.max(0, Math.min(at, last)), true, true) : undefined;
     return { time, url: interactiveFrameUrl(frame) };
-  }, [timeline, version, formatKey, branch]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [timeline, version, formatKey, branch, restored]); // eslint-disable-line react-hooks/exhaustive-deps
   const [picture, setPicture] = useState(() => {
     if (!wanted.url) return;
     if (tab) return tab.poster?.url === wanted.url && tab.poster.revision === revision ? tab.poster.picture : undefined;
@@ -441,6 +444,10 @@ function usePoster(video: React.RefObject<HTMLVideoElement | null>, project: Pro
   });
   const { url, time } = wanted;
   useEffect(() => {
+    const first = opening.current;
+    opening.current = false;
+    // Ask for the restored moment alone, not the start of the video, which would show in its place.
+    if (first && openingTime === undefined && usePlayerStore.getState().time !== time) return setRestored(true);
     if (!url) return setPicture(undefined);
     // A relink can replace the footage without changing the version or frame URL.
     if (tab?.poster?.url === url && tab.poster.revision === revision) return setPicture(tab.poster.picture);
