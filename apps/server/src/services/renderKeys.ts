@@ -403,7 +403,7 @@ export function windowRenderVersion(entry: RenderVersion, range: TimeRange, sett
 export type SourceStats = ReadonlyMap<string, Stats | undefined>;
 
 /** Undefined: missing or unreadable. */
-function statNow(file: string): Stats | undefined {
+export function statNow(file: string): Stats | undefined {
   try { return statSync(file, { throwIfNoEntry: false }); } catch { return undefined; }
 }
 

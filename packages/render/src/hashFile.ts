@@ -11,6 +11,8 @@ const NOFOLLOW_FLAGS = constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0);
 export interface HashFileOptions {
   /** Refuse to follow a symbolic link at the final path component. */
   noFollow?: boolean;
+  /** A large file's thread rests while this is 1, for a second at most before its next block. Shared memory, so it is heard mid-read. */
+  hold?: Int32Array;
 }
 
 const abortError = (signal: AbortSignal) =>
@@ -32,6 +34,7 @@ export const HASH_THREAD = `
   const BLOCK = 4 * 1024 * 1024, TELL_MS = 100;
   const target = typeof workerData === "string" ? workerData : workerData.file;
   const noFollow = typeof workerData === "object" && !!workerData?.noFollow;
+  const hold = typeof workerData === "object" ? workerData?.hold : undefined;
   const checkNoFollow = noFollow && !constants.O_NOFOLLOW;
   const symlinkError = () => Object.assign(
     new Error("ELOOP: too many symbolic links encountered, open '" + target + "'"),
@@ -60,6 +63,7 @@ export const HASH_THREAD = `
       };
       let block = Buffer.allocUnsafeSlow(BLOCK), other = Buffer.allocUnsafeSlow(BLOCK), bytes = 0, told = Date.now();
       for (let filling = fill(block, 0), filled = BLOCK; filled === BLOCK; [block, other] = [other, block]) {
+        if (hold) Atomics.wait(hold, 0, 1, 1000);
         filled = await filling;
         if (filled === BLOCK) filling = fill(other, bytes + BLOCK);
         hash.update(block.subarray(0, filled));
@@ -90,7 +94,7 @@ export function hashApart(
     // Cancelled, a file that can't be read, or a thread that couldn't run: reading it here says which, or does it.
     const here = () => hashHere(file, onBytesRead, signal, options).then(resolve, reject);
     let worker: Worker;
-    try { worker = new Worker(HASH_THREAD, { eval: true, workerData: noFollow ? { file, noFollow: true } : file }); }
+    try { worker = new Worker(HASH_THREAD, { eval: true, workerData: noFollow || options?.hold ? { file, noFollow, hold: options?.hold } : file }); }
     catch { return void here(); }
     const stop = () => void worker.terminate();
     signal?.addEventListener("abort", stop, { once: true });

@@ -151,7 +151,7 @@ export function readCachedFingerprint(
   };
 }
 
-function writeCachedFingerprint(ctx: Ctx, entry: LocalFileInspection) {
+export function writeCachedFingerprint(ctx: Ctx, entry: LocalFileInspection) {
   ensureFingerprintTable(ctx);
   ctx.db.prepare(`INSERT INTO file_fingerprints (path, size, mtime_ms, ctime_ms, quick_hash, sha256)
     VALUES (?, ?, ?, ?, ?, ?)

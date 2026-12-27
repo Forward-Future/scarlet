@@ -90,6 +90,21 @@ describe("hashing a file on a thread of its own", () => {
     expect(told.at(-1)).toBe(size);
   });
 
+  it("rests while it is held, reads on when let go, and still stops when cancelled", async () => {
+    const { file, digest } = await made("held", 3 * BLOCK + 5), hold = new Int32Array(new SharedArrayBuffer(4));
+    Atomics.store(hold, 0, 1);
+    const cancel = new AbortController(), stopped = hashApart(file, undefined, cancel.signal, { hold });
+    cancel.abort();
+    await expect(stopped).rejects.toMatchObject({ name: "AbortError" });
+    const read = hashApart(file, undefined, undefined, { hold });
+    Atomics.store(hold, 0, 0);
+    Atomics.notify(hold, 0);
+    expect(await read).toBe(digest);
+    // Never let go, it goes on at its slowest and ends all the same.
+    Atomics.store(hold, 0, 1);
+    expect(await hashApart(file, undefined, undefined, { hold })).toBe(digest);
+  });
+
   it("stops at once when cancelled, before it starts and part-way, as reading here does", async () => {
     const file = await empty("cancelled", 2 * 1024 ** 3), small = (await made("small", 10)).file;
     const gone = new AbortController();

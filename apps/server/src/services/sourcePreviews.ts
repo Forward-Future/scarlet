@@ -14,6 +14,7 @@ import { computerCrowded } from "./computerLoad.js";
 import { editorFirst } from "./editorFirst.js";
 import { rememberFinishedCopy, takeFinishedCopy, type FinishedCopy } from "./finishedCopies.js";
 import { effectiveRenderLimits, type RenderLimits } from "./machine.js";
+import { changedTimes, sameBytes } from "./sameBytes.js";
 
 type SourceMedia = MediaWithStatus & { projectId: string };
 type SourcePlaybackCache = PlaybackCacheStatus & Pick<SourceCacheStatus, "queued">;
@@ -100,6 +101,18 @@ class SourcePreviews {
     return (await this.fullTarget(ctx, media, fileKey)).readyFile;
   }
 
+  /**
+   * Whether the copy made before the recording's times changed is of the file as it is now. The file is read only where
+   * there is such a copy to win back: making another would read it whole as well, and encode it.
+   */
+  private async provenCopy(ctx: Ctx, media: SourceMedia, signal: AbortSignal): Promise<boolean> {
+    const times = await changedTimes(ctx, media);
+    if (!times || !(await this.fullTarget(ctx, { ...media, fingerprintStamp: times })).readyFile) return false;
+    if (!await sameBytes(ctx, media, signal)) return false;
+    const current = ctx.repos.projects.getMedia(media.id);
+    return !!current && !cacheSourceChanged(ctx, media) && !!(await this.fullTarget(ctx, current)).readyFile;
+  }
+
   async full(ctx: Ctx, media: SourceMedia, prepare: boolean, poll?: CachePoll): Promise<{ status: SourcePlaybackCache; run?: Promise<void> }> {
     if (media.kind !== "video" && !(media.kind === "graphic" && media.duration && media.fps)) throw badRequest("not_video", "Choose a video to cache.");
     const mediaSignal = prepare ? ctx.mediaSignal(media.projectId) : undefined;
@@ -147,13 +160,20 @@ class SourcePreviews {
         ctx.log(`[media] proxy_finished ${target} outcome=${outcome} elapsed_ms=${Math.round(performance.now() - started)}` +
           (reason ? ` reason=${reason}` : ""));
       };
-      ctx.log(`[media] proxy_started ${target}`);
       let interrupted = false;
       // A copy named by the recording's own fingerprint may already be finished in another project.
       const name = basename(file);
       const shareable = media.kind === "video" && !!identity.shared && name.includes(identity.shared);
       let recipe: string | undefined, taken: FinishedCopy | undefined;
       try {
+        if (await this.provenCopy(ctx, media, signal)) {
+          this.fullJobs.delete(file);
+          ctx.log(`[media] proxy_kept ${target}`);
+          ctx.bus.publish({ type: "media.previewReady", projectId: media.projectId, mediaId: media.id });
+          return;
+        }
+        signal.throwIfAborted();
+        ctx.log(`[media] proxy_started ${target}`);
         await mkdir(ctx.paths.proxies(media.projectId), { recursive: true });
         signal.throwIfAborted();
         if (identity.missingMovie) await restoreGraphicFile(ctx.paths.media(media.projectId), media, signal);
@@ -170,7 +190,11 @@ class SourcePreviews {
             return !!taken;
           } } : {}),
         });
-        await identity.check();
+        await identity.check().catch(async (error: unknown) => {
+          // Tagged or opened while its copy was made. The copy is named by the fingerprint the file had when it began, so
+          // it is that file's copy if the bytes are still those.
+          if (!identity.shared || !basename(file).includes(identity.shared) || !await sameBytes(ctx, media, signal)) throw error;
+        });
         signal.throwIfAborted();
         if (cacheSourceChanged(ctx, media)) {
           interrupted = true;

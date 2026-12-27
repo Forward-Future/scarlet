@@ -1,4 +1,5 @@
 import { mkdirSync, rmSync, statSync } from "node:fs";
+import { readdir } from "node:fs/promises";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { isLinkedMedia, mediaFilePath, type CaptionFonts } from "@scarlet/render";
@@ -36,6 +37,7 @@ import {
   renderVersionSections,
   resolveRenderVersion,
   sameQueuedSource,
+  statNow,
   statSourceFiles,
   windowRenderVersion,
   workerAlive,
@@ -47,6 +49,7 @@ import {
   type SourceStats,
 } from "./renderKeys.js";
 import { releaseIdleHelpers, scarletMemory } from "./scarletMemory.js";
+import { otherTimes, sameBytesWithin } from "./sameBytes.js";
 import { prepareSourceProxies, sourcePreviewMemoryChanged, wantSourceProxy } from "./sourcePreviews.js";
 import { previewPictures } from "./previewPictures.js";
 import { CRITICAL_DISK_BYTES, isLibraryDiskCritical, libraryDisk, libraryDiskSync, relieveDiskSpaceIfLow, scheduleFullPreviewTrim, trimForLowDisk } from "./storage.js";
@@ -1434,6 +1437,19 @@ export class RenderQueue {
     for (const check of this.pausedBatches) check();
   }
 
+  /**
+   * The whole video's preview gives a recording that was tagged or copied back a moment to be proven the same, so its
+   * finished sections are used and not drawn again. No longer than drawing them takes on a fast computer, a thirtieth of
+   * the video's length, and only where there are sections. What the editor is watching, and an export, never wait.
+   */
+  private async keepSections(render: Render, changed: readonly MediaAsset[], signal: AbortSignal) {
+    if (!(await readdir(this.ctx.paths.segments(render.projectId)).catch(() => [])).length) return;
+    const { duration } = this.version({ id: render.projectId, head: null }, render.version);
+    // Asked to make way for something the editor waits on, it stops waiting too.
+    const drain = this.running.get(render.id)?.drain?.signal;
+    await sameBytesWithin(this.ctx, changed.map(asset => ({ ...asset, projectId: render.projectId })), duration * 1000 / 30, drain ? AbortSignal.any([signal, drain]) : signal);
+  }
+
   private async run(job: RenderJob, signal: AbortSignal) {
     const { id } = job;
     let render = this.update(id, r => r.state === "queued" ? { state: "running", progress: 0, reused: undefined, remainingSeconds: undefined } : undefined);
@@ -1458,6 +1474,18 @@ export class RenderQueue {
       const linked = this.linkedSourceFiles(render.projectId, render.version, upgrading ? undefined : sourceWindow(render));
       const sources = linked && await statSourceFiles(linked);
       if (signal.aborted) return;
+      if (!upgrading && isFullPreview(render) && !render.export) {
+        // Files in the project's own folder are read on the spot. A preview of files nobody touched starts as it always did.
+        const root = this.ctx.paths.media(render.projectId);
+        const changed = this.sourceAssets(render.projectId, render.version).filter(asset => {
+          const file = mediaFilePath(root, asset);
+          return otherTimes(asset, sources ? sources.get(file) : statNow(file));
+        });
+        if (changed.length) {
+          await this.keepSections(render, changed, signal);
+          if (signal.aborted) return;
+        }
+      }
       let queuedKey: string | undefined;
       const outer = this.sources;
       if (sources) this.sources = outer ? new Map([...outer, ...sources]) : sources;
