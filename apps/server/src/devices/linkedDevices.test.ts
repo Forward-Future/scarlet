@@ -5394,16 +5394,19 @@ it("finishes each move when the other computer signs out and in again while the 
   account.keepsPlaces = true;
   const { ctx, links } = studio, request = links.request.bind(links);
   let meanwhile = async () => {};
+  const asked = new Set<string>(), { finishing } = links.moves as unknown as { finishing: Set<string> };
   const away = vi.spyOn(links, "request").mockImplementation(async (peer, path, init, options) => {
     if (!path.endsWith("/commit")) return request(peer, path, init, options);
     await meanwhile();
+    asked.add(path);
     throw offline();
   });
   const states = () => links.moves.list().map(m => m.state);
-  for (const name of ["Interview", "Trailer"]) {
+  for (const [i, name] of ["Interview", "Trailer"].entries()) {
     const { project } = await studio.client.createProject({ name });
     links.moves.start(project.id, laptop.links.id);
-    await vi.waitFor(() => expect(states().at(-1)).toBe("finishing"), { timeout: 10_000 });
+    // The other computer has been asked and couldn't be reached. One still asking would go on by itself after the restart below.
+    await vi.waitFor(() => expect([states().at(-1), asked.size, finishing.size]).toEqual(["finishing", i + 1, 0]), { timeout: 10_000 });
   }
   // Scarlet starts again here and asks about the first.
   (links.moves as unknown as { jobs: Map<string, unknown> }).jobs.clear();
