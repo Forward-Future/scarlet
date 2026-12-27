@@ -12,7 +12,7 @@ import type { Clip, Effect, MediaAsset, MediaClip, Project, Timeline, TimeRange,
 import { openedOnGap } from "./audioSeek.js";
 import { audioEffectDelay, effectFilters, hasRevisedSound } from "./effects.js";
 import { BEST_AUDIO_BITRATE, COMPRESSED_AUDIO_BITRATE, PROGRAM_AUDIO_BITRATE } from "./encoder.js";
-import { fnum, logElapsed, logReason, logRender, machineBusy, resolveFfprobe, runCapture, runFfmpeg, sampleCount, withStreamInfoFallback } from "./exec.js";
+import { fnum, logElapsed, logReason, logRender, machineBusy, resolveFfmpeg, resolveFfprobe, runCapture, runFfmpeg, sampleCount, withStreamInfoFallback } from "./exec.js";
 import { buildFilterGraph } from "./graph.js";
 import { clipPlacement } from "./graphTransform.js";
 import {
@@ -256,6 +256,34 @@ function writeWhole(args: string[], file: string, size: number, { ffmpegPath, si
 type SoundSource = { mixes: ReturnType<typeof sectionMixes> } | { play: string[] };
 
 /**
+ * Where each encoded part of a soundtrack is kept, beside the sections it is made from, or nothing when they can't be
+ * told apart safely. The name says all that decides its bytes: the sections and where it starts and ends in them, how it
+ * is encoded, and the FFmpeg that does it. A section made again can sound a little different under its old name, as a
+ * cleaned-up voice does, so the name has each file's size and time too.
+ */
+async function keptParts(mixes: ReturnType<typeof sectionMixes>, sections: (from: number, to: number) => { first: number; last: number; before: number },
+  format: (string | number)[], { ffmpegPath, signal }: RenderOptions) {
+  try {
+    const [build, files] = await Promise.all([
+      // All it prints, asked each time: FFmpeg can be replaced while Scarlet runs, by a build with the same version.
+      runCapture(resolveFfmpeg(ffmpegPath), ["-version"], { signal }).then(({ stdout }) => stdout.toString()),
+      Promise.all(mixes.map(async ({ file }) => {
+        const { size, mtimeMs } = await fs.stat(file);
+        return [path.basename(file), size, mtimeMs];
+      })),
+    ]);
+    return (from: number, to: number) => {
+      const { first, last, before } = sections(from, to);
+      const key = hash("sha256", stableStringify(["aac-part-1", build, format, from - before, to - before, files.slice(first, last)]));
+      return path.join(path.dirname(mixes[first]!.file), `part-${key}.m4a`);
+    };
+  } catch {
+    signal?.throwIfAborted();
+    return undefined;
+  }
+}
+
+/**
  * The finished soundtrack encoded in parts side by side, or false when one encoder has to do it, as for a short one, on
  * a small computer or one with others under way, or when anything at all goes wrong here. What it writes plays as one
  * continuous encode.
@@ -274,7 +302,7 @@ async function encodeSideBySide(source: SoundSource, samples: number, project: P
   try {
     // An engine that is killed leaves this behind, for a later start to clear by its name (`leftovers.ts`).
     return await withTempDir(temp, "scarlet-sound-", async dir => {
-      let part: SoundPart, playing: ReturnType<typeof writeWhole> | undefined;
+      let part: SoundPart, keep: ((from: number, to: number) => string | undefined) | undefined, playing: ReturnType<typeof writeWhole> | undefined;
       if ("play" in source) {
         // A few clips are mixed in one go, and a limiter or compressor on the whole mix hears all that came before. So
         // either plays once over the whole video. What comes out is kept in the encoder's own format, floating point,
@@ -294,10 +322,14 @@ async function encodeSideBySide(source: SoundSource, samples: number, project: P
       } else {
         const { mixes } = source, ends: number[] = [];
         for (const mix of mixes) ends.push((ends.at(-1) ?? 0) + mix.samples);
-        part = async (from, to, name) => {
+        const sections = (from: number, to: number) => {
           const first = firstIndex(ends, end => end > from), last = firstIndex(ends, end => end >= to);
-          const list = path.join(dir, `${name}.txt`), before = first ? ends[first - 1]! : 0;
-          await fs.writeFile(list, mixes.slice(first, last + 1).map(mix => concatFile(mix.file)).join("\n") + "\n");
+          return { first, last: last + 1, before: first ? ends[first - 1]! : 0 };
+        };
+        if (workers > 2) keep = await keptParts(mixes, sections, [bitrate, sampleRate, channels], opts);
+        part = async (from, to, name) => {
+          const { first, last, before } = sections(from, to), list = path.join(dir, `${name}.txt`);
+          await fs.writeFile(list, mixes.slice(first, last).map(mix => concatFile(mix.file)).join("\n") + "\n");
           return {
             input: ["-f", "concat", "-safe", "0", "-i", list],
             filter: `atrim=start_sample=${from - before}:end_sample=${to - before},${sampleClock}`,
@@ -308,7 +340,7 @@ async function encodeSideBySide(source: SoundSource, samples: number, project: P
       try {
         const sound = { part, samples, sampleRate, channels, bitrate, dir, output, ffmpegPath, signal };
         // Half of a mix that is still played would be late to start on. Its parts can follow it.
-        joined = workers === 2 && !playing ? await encodeInTwo(sound) : await encodeInParts({ ...sound, workers });
+        joined = workers === 2 && !playing ? await encodeInTwo(sound) : await encodeInParts({ ...sound, workers, kept: keep });
         if (joined) await playing?.whole;
       } finally { await playing?.stop(); }
       if (joined) await checkProgramLength(output, sampleRate, samples, opts);

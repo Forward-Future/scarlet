@@ -866,3 +866,28 @@ Measured on December 26, 2026 on the same Mac at a load of 4–19, medians of th
 | 5 min of speech over dense music, two (n=2) | 5.0 s | 6.9 s | 8.4 s |
 
 So sound that never matches still pays for the try, 0.4 to 0.8 s here at any length up to 12 minutes, and with two encoders sound that matches at about half of its joins can lose more than before.
+
+### The parts of the last soundtrack
+
+A change to one clip's volume still encoded the whole soundtrack again. Each part is now kept in the project's render cache, under a name made of everything that decides its bytes: the mixed sections it is cut from, with their sizes and times, where it starts and ends in them, the bit rate, sample rate and channels, and all that FFmpeg says of its build (`keptParts`, `keptMovie`). It ends with a hash of its name and contents. One that is missing, short or damaged is encoded again. The finished file is the same to the byte with and without kept parts.
+
+Measured on December 26, 2026 (M3 Ultra, 28 cores, load 13–56), both builds in turn, medians of five, first encodes of 45 and 90 minutes of three. Computer speech, and Apple's ringtones as music, in clips of 14 s:
+
+| The finished soundtrack, seconds | Speech, before | After | Music, before | After |
+| --- | ---: | ---: | ---: | ---: |
+| 10 min, one clip's volume | 7.7 | 1.4 | 3.1 | 0.7 |
+| 45 min, one clip's volume | 12.1 | 1.1 | 12.1 | 1.7 |
+| 90 min, one clip's volume | 23.0 | 1.3 | 20.7 | 2.0 |
+| 10 min, a trim in the middle | 2.5 | 1.7 | 3.2 | 2.5 |
+| 45 min, a trim in the middle | 12.7 | 6.5 | 11.8 | 7.4 |
+| 90 min, a trim in the middle | 22.5 | 12.2 | 20.4 | 11.5 |
+| 45 min, first encode | 12.2 | 12.2 | 11.6 | 11.5 |
+| 90 min, first encode | 23.1 | 23.0 | 20.9 | 21.1 |
+
+The runs of 10 minutes of speech were the noisiest (6.6–9.1 s before, 1.3–2.3 after). The whole finished preview of a 9.5-minute edit went from 2.2 to 0.9 s after a volume change (eight changes each), and FFmpeg's processor time from 15.1 s to 0.9–1.7. A change to captions alone encoded nothing before either.
+
+The parts of a first encode add 27 MB for 10 minutes of speech or music, 110–150 MB for 45 and 216–307 MB for 90. A volume change adds 2–4 MB, and a trim in the middle about half as much as the first encode. Clear cache, the size limit and the clean-up count them like other sections.
+
+What comes after a trim is encoded again, so one near the start gains nothing. A packet is 1,024 samples, and a trim seldom moves the later sound by a whole number of them: of trims by 1 to 3,000 frames at 48 kHz, 0.1% at 29.97 frames a second, 6% at 30 and 12.5% at 25. The packets after any other are different ones in a fresh encode too.
+
+There is no gain with two encoders (8 to 11 cores, or a busy computer): their soundtrack is cut in two, not in parts of 30 s, and is another file. It took the same time before and after with 8 cores, which was set in the code on the same Mac; with 12 set so, a volume change went from 7.1 to 1.0 s for 10 minutes of speech. Nor is there any for 16 clips or fewer, for effects on the whole mix, or for sound with too little in common (8.1 and 7.7 s for 10 minutes that never matches at its start).

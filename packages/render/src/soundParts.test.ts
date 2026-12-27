@@ -348,3 +348,121 @@ it("falls back to one encoder when a part's is killed, and stops with everything
   expect(gone).toMatchObject({ error: left, whole: 0 });
   expect((await fs.readdir(path.join(cache, "left"))).filter(name => name.startsWith("program-"))).toEqual([]);
 });
+
+describe("with the parts of earlier soundtracks kept", () => {
+  /** The long edit with one clip a little quieter, which changes one of its sections. */
+  const quieter = (clip: number, timeline = edit(0.6)) => {
+    timeline.tracks[1]!.clips = timeline.tracks[1]!.clips.map((old, i) => i === clip ? { ...old, volume: 0.5 } : old);
+    return timeline;
+  };
+  const keptParts = async (cache: string) => (await fs.readdir(cache)).filter(name => /^part-[a-f0-9]{64}\.m4a$/.test(name)).sort();
+  const same = async (a: string, b: string) => (await fs.readFile(a)).equals(await fs.readFile(b));
+  /** The soundtrack of `timeline` with nothing kept from any other. */
+  const fresh = async (name: string, timeline: Timeline) => {
+    const made = await render(path.join(dir, "fresh", name), timeline);
+    expect(made).toMatchObject({ whole: 0 });
+    return { file: made.file!, parts: made.parts };
+  };
+
+  it("encodes only what a change to one clip can be heard in, and writes the same file to the byte", async () => {
+    const cache = path.join(dir, "kept");
+    await render(cache, edit(0.6));
+    for (const clip of [1, 10, 19]) {
+      const again = await render(cache, quieter(clip)), alone = await fresh(`clip-${clip}`, quieter(clip));
+      // One part, or two where they overlap, and what those are encoded again as when they have nothing in common.
+      expect(again.parts, `clip ${clip}`).toBeLessThan(alone.parts);
+      expect(again.whole).toBe(0);
+      expect(await same(again.file!, alone.file), `clip ${clip}`).toBe(true);
+    }
+    // With all of them kept there is nothing to encode.
+    const { file } = await render(cache, edit(0.6)), before = await fs.readFile(file!);
+    await fs.rm(file!);
+    expect(await render(cache, edit(0.6))).toMatchObject({ parts: 0, whole: 0 });
+    expect((await fs.readFile(file!)).equals(before)).toBe(true);
+  });
+
+  it("encodes a part again when the kept one is damaged, short, empty, gone or another part's", async () => {
+    const cache = path.join(dir, "kept-damaged"), made = await render(cache, edit(0.6)), before = await fs.readFile(made.file!);
+    const parts = await keptParts(cache), whole = await Promise.all(parts.map(name => fs.readFile(path.join(cache, name))));
+    expect(parts.length).toBe(made.parts);
+    const damage: Record<string, (file: string, data: Buffer) => Promise<void>> = {
+      // One wrong bit in the sound, which leaves the file's index as it was.
+      damaged: (file, data) => { const wrong = Buffer.from(data); wrong[data.length >> 1]! ^= 1; return fs.writeFile(file, wrong); },
+      short: (file, data) => fs.writeFile(file, data.subarray(0, data.length >> 1)),
+      empty: file => fs.writeFile(file, ""),
+      gone: file => fs.rm(file),
+      other: file => fs.writeFile(file, whole[1]!),
+    };
+    for (const [name, change] of Object.entries(damage)) {
+      await change(path.join(cache, parts[0]!), whole[0]!);
+      await fs.rm(made.file!);
+      expect(await render(cache, edit(0.6)), name).toMatchObject({ parts: 1, whole: 0 });
+      expect((await fs.readFile(made.file!)).equals(before), name).toBe(true);
+      expect((await fs.readFile(path.join(cache, parts[0]!))).equals(whole[0]!), name).toBe(true);
+    }
+    expect(await keptParts(cache)).toEqual(parts);
+  });
+
+  it("keeps the parts of each FFmpeg and of a section made again apart", async () => {
+    const cache = path.join(dir, "kept-apart"), made = await render(cache, edit(0.6)), first = await keptParts(cache);
+    const capture = ffmpeg.runCapture;
+    let build = "another build";
+    const spy = vi.spyOn(ffmpeg, "runCapture").mockImplementation((bin, args, opts) => {
+      if (args[0] !== "-version") return capture(bin, args, opts);
+      return build ? Promise.resolve({ stdout: Buffer.from(build), stderr: "" }) : Promise.reject(new Error("no answer"));
+    });
+    try {
+      await fs.rm(made.file!);
+      expect((await render(cache, edit(0.6))).parts).toBe(made.parts);
+      expect((await keptParts(cache)).length).toBe(2 * first.length);
+      // Without a word from FFmpeg nothing is kept or used, and all goes on as before.
+      build = "";
+      await fs.rm(made.file!);
+      expect(await render(cache, edit(0.6))).toMatchObject({ parts: made.parts, whole: 0 });
+      expect((await keptParts(cache)).length).toBe(2 * first.length);
+    } finally { spy.mockRestore(); }
+    const section = (await fs.readdir(cache)).filter(name => name.startsWith("mix-")).sort()[0]!;
+    await fs.utimes(path.join(cache, section), new Date(), new Date(Date.now() - 60_000));
+    await fs.rm(made.file!);
+    const { parts } = await render(cache, edit(0.6));
+    expect(parts).toBeGreaterThan(0);
+    expect(parts).toBeLessThan(made.parts);
+  });
+
+  it("leaves nothing half-written when nobody waits any longer, and goes on from the parts that were done", async () => {
+    const cache = path.join(dir, "kept-left"), leave = new AbortController(), left = new Error("left");
+    // The fourth part starts once one of the first three is kept. `render` looks for half-written files and for encoders that still run.
+    const gone = await render(cache, edit(0.6), { signal: leave.signal, concurrency: 3 }, undefined, undefined, async args => {
+      if (isPart(args) && (await keptParts(cache)).length) leave.abort(left);
+    });
+    expect(gone).toMatchObject({ error: left, whole: 0 });
+    expect((await keptParts(cache)).length).toBeGreaterThan(0);
+    const again = await render(cache, edit(0.6)), alone = await fresh("left", edit(0.6));
+    expect(again.parts).toBeLessThan(alone.parts);
+    expect(await same(again.file!, alone.file)).toBe(true);
+  });
+
+  it("goes on without them when they can't be saved", async () => {
+    const cache = path.join(dir, "kept-full"), made = await render(cache, edit(0.6)), before = await fs.readFile(made.file!);
+    // A folder where each has to go, with something in it.
+    for (const name of [...await keptParts(cache), path.basename(made.file!)]) {
+      await fs.rm(path.join(cache, name));
+      if (name.startsWith("part-")) await fs.mkdir(path.join(cache, name, "inside"), { recursive: true });
+    }
+    expect(await render(cache, edit(0.6))).toMatchObject({ parts: made.parts, whole: 0 });
+    expect((await fs.readFile(made.file!)).equals(before)).toBe(true);
+  });
+
+  it("neither uses nor keeps any with two encoders, whose soundtrack is another file", async () => {
+    const cache = path.join(dir, "kept-two"), two = await render(cache, edit(0.6), { concurrency: 2 });
+    expect(two).toMatchObject({ parts: 2, whole: 0 });
+    expect(await keptParts(cache)).toEqual([]);
+    const before = await fs.readFile(two.file!);
+    await fs.rm(two.file!);
+    await render(cache, edit(0.6));
+    expect((await keptParts(cache)).length).toBeGreaterThan(0);
+    await fs.rm(two.file!);
+    expect(await render(cache, edit(0.6), { concurrency: 2 })).toMatchObject({ parts: 2, whole: 0 });
+    expect((await fs.readFile(two.file!)).equals(before)).toBe(true);
+  });
+});
