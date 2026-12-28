@@ -8,6 +8,7 @@ import type { RenderAdapter } from "../render/adapter.js";
 import { scarletRenderAdapter } from "../render/scarletRender.js";
 import * as machine from "./machine.js";
 import { sourcePreviews } from "./sourcePreviews.js";
+import { pruneCaches } from "./storage.js";
 import * as steadyCopy from "./steadyCopy.js";
 
 const MOVIE = "a finished preview copy ".repeat(4096);
@@ -66,7 +67,10 @@ const noted = () => (app.ctx.db.prepare("SELECT count(*) AS n FROM finished_copi
 it("takes a recording's finished copy from another project, as a file of its own that looks new to cleanup", async () => {
   const first = project(), second = project();
   const from = await prepare(first);
-  utimesSync(from, new Date(0), new Date(0));
+  // Old enough to detect a preserved timestamp, recent enough to survive low-disk cleanup.
+  const earlier = new Date(Date.now() - 2 * 3_600_000);
+  utimesSync(from, earlier, earlier);
+  await pruneCaches(app.ctx, { freeBytes: 6 * 1024 ** 3 });
   const to = await prepare(second);
   expect(encodes).toBe(1);
   expect(readFileSync(to, "utf8")).toBe(MOVIE);
