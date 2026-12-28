@@ -24,6 +24,7 @@ import {
   skillCommands,
   splitAgentTarget,
   taskDialogueOperation,
+  taskWorkStart,
   TaskPlan,
   TaskState,
   type CompleteTaskRequest,
@@ -378,21 +379,40 @@ export function createTask(
   return task;
 }
 
-export function saveTask(ctx: Ctx, task: Task): Task {
+export function saveTask(ctx: Ctx, task: Task, workEndedAt?: string): Task {
   const finishedRevision = task.kind === "revise" && FINISHED_TASK.has(task.state);
   const persist = () => {
     const saved = ctx.repos.tasks.put(task);
     if (finishedRevision) restoreUnreplacedProposal(ctx, saved);
+    if (isHandOff(saved)) updateHandOffClock(ctx, saved, workEndedAt);
     ctx.bus.publish({ type: "task.updated", projectId: saved.projectId, task: saved });
     return saved;
   };
   return finishedRevision && !ctx.db.inTransaction ? ctx.db.transaction(persist, "immediate")() : persist();
 }
 
-/** Close the current claim's clock before it waits, requeues, or finishes. */
+const working = (task: Task) => task.state === "claimed" || task.state === "running";
+
+/** The request has one clock, even when several hand-offs overlap. Stop it when the last worker pauses or ends. */
+function updateHandOffClock(ctx: Ctx, child: Task, workEndedAt?: string) {
+  if (!child.context.checksTaskId) return;
+  const parent = ctx.repos.tasks.get(child.context.checksTaskId);
+  if (!parent?.pendingHandOffs || parent.projectId !== child.projectId) return;
+  const pending = parent.pendingHandOffs;
+  const active = working(child);
+  if (active === !!pending.workingSince) return;
+  if (!active && openChecks(ctx, parent, "hand_off").some(working)) return;
+  saveTask(ctx, {
+    ...recordWorkThrough(parent, workEndedAt ?? now()),
+    pendingHandOffs: { ...pending, workingSince: active ? child.startedAt ?? now() : undefined },
+  });
+}
+
+/** Close the current stretch of work before it waits, requeues, or finishes. */
 export function recordWorkThrough(task: Task, at: string): Task {
-  if (!task.startedAt || (task.state !== "claimed" && task.state !== "running") || task.pendingHandOffs) return task;
-  const elapsed = Math.max(0, Date.parse(at) - Date.parse(task.startedAt));
+  const start = taskWorkStart(task);
+  if (!start || !working(task)) return task;
+  const elapsed = Math.max(0, Date.parse(at) - Date.parse(start));
   return { ...task, workedMs: (task.workedMs ?? 0) + elapsed };
 }
 
@@ -639,9 +659,11 @@ export function completeTask(ctx: Ctx, task: Task, body: CompleteTaskRequest, de
     // One can end, or fail, while the model is busy with the rest. Told not to ask after it, the model hasn't heard.
     const unheard = session ? unheardHandOffs(ctx, task) : [];
     if (active.length || unheard.length) {
-      const pendingHandOffs = { ids: [...unheard, ...active].map(run => run.id), summary: body.summary, promptSuggestion };
+      const at = now();
+      const pendingHandOffs = { ids: [...unheard, ...active].map(run => run.id), summary: body.summary, promptSuggestion,
+        workingSince: active.some(working) ? at : undefined };
       const sessionHostId = session ? (task.session ? (task.sessionHostId ?? task.hostId ?? undefined) : (task.hostId ?? undefined)) : undefined;
-      const parked = saveTask(ctx, { ...recordWorkThrough(task, now()), state: "running", hostId: null, pendingHandOffs, session, sessionHostId, sessionHoldUntil: undefined, sessionCarriesOn: !!session || undefined,
+      const parked = saveTask(ctx, { ...recordWorkThrough(task, at), state: "running", hostId: null, pendingHandOffs, session, sessionHostId, sessionHoldUntil: undefined, sessionCarriesOn: !!session || undefined,
         ...(!session && { sessionWorkspaceId: undefined }),
         changeIds: [...new Set([...task.changeIds, ...(body.changeIds ?? [])])] });
       if (active.length) return parked;

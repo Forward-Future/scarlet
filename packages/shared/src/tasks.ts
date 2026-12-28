@@ -375,7 +375,11 @@ export const Task = z.object({
    * The editor's model has finished, but these delegated edits are still saving against this request. With none, a
    * repair waits for what the request's other checks find (`checksAtWork`).
    */
-  pendingHandOffs: z.object({ ids: z.array(Id), summary: z.string().optional(), promptSuggestion: PromptSuggestion.optional() }).optional(),
+  pendingHandOffs: z.object({
+    ids: z.array(Id), summary: z.string().optional(), promptSuggestion: PromptSuggestion.optional(),
+    /** Start of the current stretch with at least one delegate working after the main claim ended. */
+    workingSince: z.string().datetime().optional(),
+  }).optional(),
   /** Those delegated edits have ended, and the editor's model hasn't heard it yet: its session carries on with that. */
   endedHandOffs: z.array(Id).min(1).optional(),
   /** This hand-off has ended, and the model that asked for it was told how. */
@@ -506,6 +510,11 @@ export const Task = z.object({
   finishedAt: z.string().datetime().optional(),
 });
 export type Task = z.infer<typeof Task>;
+
+/** A parked request keeps its original claim timestamp, but only delegated work can advance its clock. */
+export function taskWorkStart(task: Task) {
+  return task.pendingHandOffs ? task.pendingHandOffs.workingSince : task.startedAt;
+}
 
 export function taskCapabilities(task: Pick<Task, "agent" | "model" | "hostDefaultModel" | "inputModalities"> | undefined, override?: string) {
   return agentCapabilities(task?.agent, override, task?.model ?? task?.hostDefaultModel, task?.inputModalities);
