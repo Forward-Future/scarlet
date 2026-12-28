@@ -329,10 +329,10 @@ export function resumeProjectEditing(ctx: Ctx, projectId: string, requested: Run
 function settleTask(ctx: Ctx, task: Task, unstarted: boolean, quit: boolean, lastSeen?: string | null): Task {
   const finishedAt = now();
   const sessionHostId = task.session ? (task.sessionHostId ?? task.hostId ?? undefined) : undefined;
-  const finish = (saved: Partial<Task>) => {
+  const finish = (saved: Partial<Task>, workEndedAt?: string) => {
     // A run cut short while Scarlet stayed open lost its worker. It's marked before it's reported, so it's reported as a crash.
     const lostWorker = !quit && saved.state === "failed" && saved.interrupted;
-    const finished = saveTask(ctx, { ...task, hostId: null, sessionHostId, sessionHoldUntil: undefined, finishedAt, ...saved, ...(lostWorker && { lostWorker: true }) });
+    const finished = saveTask(ctx, { ...task, hostId: null, sessionHostId, sessionHoldUntil: undefined, finishedAt, ...saved, ...(lostWorker && { lostWorker: true }) }, workEndedAt);
     recordTaskFinished(ctx, finished);
     return finished;
   };
@@ -361,21 +361,22 @@ function settleTask(ctx: Ctx, task: Task, unstarted: boolean, quit: boolean, las
     .get(task.id) as { type: string; text: string; at: string; choices: string | null } | undefined;
   // An interrupt reported by a live worker stops now. A lost worker is measured through its latest activity.
   const observed = [task.startedAt, lastSeen, lastEvent?.at].filter((at): at is string => !!at && at <= finishedAt).sort().at(-1);
-  const { workedMs } = recordWorkThrough(task, lastSeen === undefined ? finishedAt : observed ?? finishedAt);
+  const workEndedAt = lastSeen === undefined ? finishedAt : observed ?? finishedAt;
+  const { workedMs } = recordWorkThrough(task, workEndedAt);
   if (task.resultSkillId) return finish({ state: "done", changeIds, workedMs, summary: "The skill was saved before the interruption." });
   if (task.resultStyleGuideId) return finish({ state: "done", changeIds, workedMs, summary: "The style was updated before the interruption." });
   if (lastEvent?.type === "question") return saveTask(ctx, { ...recordWorkThrough(task, lastEvent.at),
-    changeIds, state: "waiting_for_user", question: lastEvent.text, questionAt: lastEvent.at, questionChoices: lastEvent.choices ? questionChoicesOf({ choices: JSON.parse(lastEvent.choices) }) : undefined, hostId: null, sessionHostId, sessionHoldUntil: undefined });
+    changeIds, state: "waiting_for_user", question: lastEvent.text, questionAt: lastEvent.at, questionChoices: lastEvent.choices ? questionChoicesOf({ choices: JSON.parse(lastEvent.choices) }) : undefined, hostId: null, sessionHostId, sessionHoldUntil: undefined }, lastEvent.at);
   // Preserve the answer and task workspace of requests stranded by the old host protocol.
   const pendingAnswer = task.state === "running" && lastEvent?.type === "answer" && lastEvent.at >= (task.startedAt ?? "");
   if ((unstarted && !changeIds.length) || pendingAnswer) {
     const sessionHoldUntil = pendingAnswer ? holdForSessionHost({ session: task.session, sessionHostId }) : undefined;
-    const queued = saveTask(ctx, { ...task, workedMs: pendingAnswer ? task.workedMs : workedMs, changeIds, state: "queued", hostId: null, sessionHostId, sessionHoldUntil, question: null, questionAt: undefined, questionChoices: undefined });
+    const queued = saveTask(ctx, { ...task, workedMs: pendingAnswer ? task.workedMs : workedMs, changeIds, state: "queued", hostId: null, sessionHostId, sessionHoldUntil, question: null, questionAt: undefined, questionChoices: undefined }, workEndedAt);
     if (sessionHoldUntil) ctx.db.afterCommit(() => scheduleTaskWakeup(ctx, queued.id, queued.projectId, sessionHoldUntil));
     return queued;
   }
   return finish({ state: "failed", interrupted: true, changeIds, workedMs, error: changeIds.length
-    ? "The agent was interrupted after saving changes." : "The editing request was interrupted before a result was saved." });
+    ? "The agent was interrupted after saving changes." : "The editing request was interrupted before a result was saved." }, workEndedAt);
 }
 
 /** `quit`: Scarlet is quitting. Otherwise the run's engine went away while Scarlet stayed open, which counts as a lost worker. */

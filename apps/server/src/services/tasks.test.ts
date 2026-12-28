@@ -258,6 +258,69 @@ it.each([true, false])("waits for delegated work and rechecks the setting before
   expect(done.promptSuggestion).toBe(enabled ? "Animate the title" : undefined);
 });
 
+it("counts delegated work once across overlapping claims, idle gaps and the original request resuming", async () => {
+  const { ctx } = app;
+  const start = Date.parse("2026-12-25T10:00:00.000Z");
+  vi.useFakeTimers({ toFake: ["Date"], now: start });
+  const at = (seconds: number) => vi.setSystemTime(start + seconds * 1000);
+  try {
+    const parent = await claimed();
+    const current = () => ctx.repos.tasks.get(parent.id)!;
+    const delegate = (instruction: string) => createTask(ctx, { projectId: parent.projectId, kind: "hand_off",
+      agent: parent.agent, context: { checksTaskId: parent.id }, instruction, createdBy: { type: "scarlet", name: "Scarlet" } });
+    const claim = (child: Task) => saveTask(ctx, { ...child, state: "claimed", startedAt: new Date().toISOString(), workedMs: 0 });
+    at(652);
+    const visual = claim(delegate("Edit the visuals"));
+    const titles = delegate("Check titles");
+    const credits = delegate("Add credits");
+    at(660);
+    const parked = completeTask(ctx, parent, { state: "done", sessionId: "session" });
+    expect(parked.workedMs).toBe(660_000);
+    expect(parked.pendingHandOffs?.workingSince).toBe(new Date().toISOString());
+    at(670);
+    const second = claim(titles);
+    at(680);
+    completeTask(ctx, visual, { state: "done" });
+    at(690);
+    completeTask(ctx, second, { state: "done" });
+    expect(current().workedMs).toBe(690_000);
+    expect(current().pendingHandOffs?.workingSince).toBeUndefined();
+    at(750);
+    const third = claim(credits);
+    expect(current().pendingHandOffs?.workingSince).toBe(new Date().toISOString());
+    at(760);
+    completeTask(ctx, third, { state: "done" });
+    expect(current()).toMatchObject({ state: "queued", workedMs: 700_000 });
+    at(780);
+    const resumed = (await api<{ task: Task }>("POST", `/hosts/${parent.hostId}/claim`, { taskId: parent.id })).body.task;
+    at(785);
+    expect(completeTask(ctx, resumed, { state: "done" }).workedMs).toBe(705_000);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("stops the request clock at the last activity of a lost hand-off until its retry starts", async () => {
+  const { ctx } = app;
+  const start = Date.parse("2026-12-25T10:00:00.000Z");
+  vi.useFakeTimers({ toFake: ["Date"], now: start });
+  try {
+    const parent = await claimed();
+    const child = createTask(ctx, { projectId: parent.projectId, kind: "hand_off", agent: parent.agent,
+      context: { checksTaskId: parent.id }, instruction: "Add titles", createdBy: { type: "scarlet", name: "Scarlet" } });
+    saveTask(ctx, { ...child, state: "running", startedAt: new Date().toISOString(), workedMs: 0 });
+    vi.setSystemTime(start + 10_000);
+    completeTask(ctx, parent, { state: "done" });
+    ctx.db.prepare("UPDATE tasks SET worker_seen_at = ? WHERE id = ?").run(new Date(start + 20_000).toISOString(), child.id);
+    vi.setSystemTime(start + 120_000);
+    recoverTasks(ctx);
+    expect(ctx.repos.tasks.get(parent.id)?.workedMs).toBe(20_000);
+    expect(ctx.repos.tasks.get(parent.id)?.pendingHandOffs?.workingSince).toBeUndefined();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 it("excludes idle hand-off wait time from a parent task’s workedMs on resume and on direct completion", async () => {
   const { ctx } = app;
   const start = Date.parse("2026-12-25T10:00:00.000Z");

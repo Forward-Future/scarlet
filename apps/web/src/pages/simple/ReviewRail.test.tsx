@@ -906,6 +906,31 @@ it("starts a conversation timer on the first claim and never counts time in the 
   }
 });
 
+it("keeps the Working timer moving while a visual pass takes over the request", async () => {
+  const store = new RailStore();
+  const ago = (seconds: number) => new Date(Date.now() - seconds * 1000).toISOString();
+  const parent = Task.parse({
+    id: "edit", projectId: PRJ, kind: "edit", agent: "claude", instruction: "Edit the interview",
+    createdBy: { type: "human", name: "Editor" }, state: "running", createdAt: ago(660),
+    startedAt: ago(660), workedMs: 660_000, pendingHandOffs: { ids: ["visual"], workingSince: ago(0) },
+  });
+  const visual = Task.parse({ ...parent, id: "visual", kind: "hand_off", context: { checksTaskId: parent.id },
+    createdAt: ago(8), startedAt: ago(8), workedMs: 0, pendingHandOffs: undefined });
+  const thread = buildThreads({ changes: [], tasks: [parent], notes: [] })[0]!;
+  useProjectStore.setState({ current: { ...useProjectStore.getState().current!, tasks: [parent], handOffs: [visual] } });
+  const elapsed = () => container.querySelector(".conversation-row .review-work-elapsed-time")?.textContent;
+  try {
+    await act(async () => root.render(<ReviewRail projectId={PRJ} store={store}
+      conversations={emptyConversations({ rows: [{ thread, section: "working" }] })}
+      open={{ working: true, done: false }} onOpen={vi.fn()} />));
+    expect(elapsed()).toBe("11m 0s");
+    act(() => { vi.advanceTimersByTime(5000); });
+    expect(elapsed()).toBe("11m 5s");
+  } finally {
+    store.dispose();
+  }
+});
+
 it("counts the reviewed request and check once through repair retries, excluding other requests in the thread", async () => {
   const store = new RailStore();
   const ago = (seconds: number) => new Date(Date.now() - seconds * 1000).toISOString();
