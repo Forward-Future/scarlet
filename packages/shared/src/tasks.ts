@@ -327,6 +327,7 @@ export const Task = z.object({
   hostId: Id.nullable().default(null),
   /** The claiming host's inputs for this attempt, shared by its prompt and tools. */
   inputModalities: ModelOptions.shape.inputModalities,
+  outputModalities: ModelOptions.shape.outputModalities,
   /** Preserve the host's default for this attempt without changing what the editor selected. */
   hostDefaultModel: z.string().optional(),
   /** The effort the model ran this attempt at when the request named none. The request itself still names none. */

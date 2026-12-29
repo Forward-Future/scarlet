@@ -3,7 +3,7 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { MemoryRouter } from "react-router-dom";
 import { expect, it, onTestFinished, vi } from "vitest";
-import { AgentId, harnessGeneratesImages, type ServerSettings } from "@scarlet/shared";
+import type { ServerSettings } from "@scarlet/shared";
 import { buildDb } from "../../lib/mock/fixtures";
 import { useHostsStore } from "../../stores/hosts";
 import { useUiStore } from "../../stores/ui";
@@ -588,6 +588,32 @@ it("shows the active Hearing and Vision models and lets the editor save each cho
   expect(container.querySelector("#hearing-model")?.className).toContain("is-muted");
 });
 
+it("saves each image output model separately from Codex and excludes vision-only models", async () => {
+  const { container, update, shown, show } = setupTaskModels({ imageGeneration: "auto" }, "img");
+  await show([
+    { id: "codex", installed: true, models: ["session"], modelOptions: {
+      session: { efforts: [], speeds: [], imageGeneration: true },
+    } },
+    { id: "custom", installed: true, loggedIn: true, models: [], modelOptions: {
+      reader: { efforts: [], speeds: [], inputModalities: ["image"] },
+      maker: { efforts: [], speeds: [], outputModalities: ["image"] },
+      other: { efforts: [], speeds: [], outputModalities: ["image"] },
+    } },
+  ]);
+  const click = async (selector: string) => act(async () => container.querySelector<HTMLButtonElement>(selector)!.click());
+  expect(shown("image-generation-model")).toBe("GPT Image");
+  await click("#image-generation-model");
+  await click('[aria-label="Providers"] [aria-label="Custom endpoint"]');
+  expect(container.querySelector('[role=radio][aria-label$=" · reader"]')).toBeNull();
+  await click('[role=radio][aria-label$=" · maker"]');
+  expect(update).toHaveBeenLastCalledWith({ imageGeneration: "custom:maker" });
+  expect(shown("image-generation-model")).toBe("maker");
+  if (!container.querySelector('[aria-label="Models"]')) await click("#image-generation-model");
+  await click('[role=radio][aria-label$=" · other"]');
+  expect(update).toHaveBeenLastCalledWith({ imageGeneration: "custom:other" });
+  expect(shown("image-generation-model")).toBe("other");
+});
+
 it("shows only image generators, including when an earlier selection named a chat model", async () => {
   const tm = setupTaskModels({ imageGeneration: "auto" }, "img");
   const { container, update, status, shown, show } = tm;
@@ -602,7 +628,7 @@ it("shows only image generators, including when an earlier selection named a cha
   };
   await show([claude]);
   expect(shown("image-generation-model")).toBe("None");
-  expect(status("image-generation-heading")).toContain("Sign in to Gemini to generate images with Nano Banana");
+  expect(status("image-generation-heading")).toContain("Connect a provider that can generate images");
 
   await show([claude, gemini]);
   expect(shown("image-generation-model")).toBe("Nano Banana");
@@ -653,7 +679,7 @@ it("shows only image generators, including when an earlier selection named a cha
 it.each(["listening", "watching", "imageGeneration"] as const)("saves and restores %s options independently", async key => {
   const model = "example";
   const profile = { efforts: [{ id: "first" }, { id: "second" }], defaultEffort: "first", speeds: [{ id: "express" }] };
-  const provider = { id: AgentId.options.find(harnessGeneratesImages)!, installed: true, loggedIn: true, models: [model],
+  const provider = { id: "gemini" as const, installed: true, loggedIn: true, models: [model],
     modelOptions: { [model]: { ...profile, inputModalities: ["audio", "video"] } } };
   const original = buildDb().settings;
   const tm = setupTaskModels({ [key]: "auto" }, "opt");

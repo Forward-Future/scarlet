@@ -125,12 +125,15 @@ function imageSlug(prompt: string | undefined): string {
   return slug || "image";
 }
 
-/** Read a generated image file strictly inside `<geminiDir>/{antigravity-cli,antigravity-acp}/brain` (no symlink or hard-link escapes). */
-async function readBrainImage(geminiDir: string, requestedPath: string): Promise<Buffer | undefined> {
+/** Search only this task’s private generator output. Never read the account’s shared home. */
+async function readGeneratorImage(home: string, folders: string[], requestedPath: string): Promise<Buffer | undefined> {
   const brainRoots: string[] = [];
-  for (const subdir of ["antigravity-cli", "antigravity-acp"]) {
+  const base = await realpath(home).catch(() => undefined);
+  if (!base || !(await lstat(home)).isDirectory()) return undefined;
+  for (const folder of folders) {
     try {
-      brainRoots.push(await realpath(join(geminiDir, subdir, "brain")));
+      const root = join(base, folder);
+      if (await realpath(root) === root) brainRoots.push(root);
     } catch {
       // Directory may not exist yet for this harness variant.
     }
@@ -980,13 +983,21 @@ export function registerGraphics(deps: GraphicsDeps) {
       async () => {
         const refs = job.references ?? [];
         if (!refs.length) return json({ references: [] });
+        const pictures: ToolResult["content"] = [];
         const downloaded: Array<{ id: string; path: string; note?: string }> = [];
         for (const ref of refs) {
           const bytes = await client.generatedImageReferenceBytes(deps.projectId, job.jobId, ref.id);
+          if (deps.agent === "codex") {
+            // The side check has no shell or file viewer. Send the images to the tool in context.
+            const mimeType = ref.filename.endsWith(".png") ? "image/png" : ref.filename.endsWith(".webp") ? "image/webp" : "image/jpeg";
+            pictures.push({ type: "image", mimeType, data: Buffer.from(bytes).toString("base64") });
+          }
           const localPath = await deps.writeArtifact(join("refs", ref.filename), Buffer.from(bytes));
           downloaded.push({ id: ref.id, path: localPath, ...(ref.note && { note: ref.note }) });
         }
-        return json({ references: downloaded });
+        const result = json({ references: downloaded });
+        result.content.push(...pictures);
+        return result;
       },
     );
 
@@ -1002,7 +1013,14 @@ export function registerGraphics(deps: GraphicsDeps) {
         try {
           bytes = await deps.readArtifact(path);
         } catch {
-          if (deps.geminiDir) bytes = await readBrainImage(deps.geminiDir, path);
+          if (deps.agent === "codex") {
+            const artifacts = await deps.artifactDir();
+            if (basename(artifacts) === "artifacts") {
+              bytes = await readGeneratorImage(dirname(artifacts) + ".codex", ["generated_images"], path);
+            }
+          } else if (deps.geminiDir) {
+            bytes = await readGeneratorImage(deps.geminiDir, ["antigravity-cli/brain", "antigravity-acp/brain"], path);
+          }
         }
         if (!bytes) {
           return errorText("Could not read that image path. Pass the exact file path returned by the image generator or a file inside your task folder.");

@@ -1,4 +1,4 @@
-import { canHear, heldForFiles, isAsideTask, LIBRARY_PROJECT_ID, mapSpotAcrossTimelines, modelInputModalities, PROJECT_EDIT_TASK_KINDS, queueBlocker, SIDE_CHECK_KINDS, supportedOptions, taskCapabilities, type AgentHost, type QueueChange, type Task, type TaskKind } from "@scarlet/shared";
+import { chooseImageGenerator, listenerKey, canHear, heldForFiles, isAsideTask, LIBRARY_PROJECT_ID, mapSpotAcrossTimelines, modelInputModalities, PROJECT_EDIT_TASK_KINDS, queueBlocker, SIDE_CHECK_KINDS, supportedOptions, taskCapabilities, type AgentHost, type QueueChange, type Task, type TaskKind } from "@scarlet/shared";
 import { awaitingVideoFormat, filesOnTheWay, matchArrivedFormat } from "./filesOnTheWay.js";
 import type { Change, Timeline } from "@scarlet/timeline";
 import type { Ctx } from "../context.js";
@@ -19,7 +19,10 @@ const HELD_WHILE_PAUSED = `(${[...PROJECT_EDIT_TASK_KINDS, "learning_check", "in
 
 function usableAgent(host: AgentHost, task: Task) {
   const agent = host.agents.find(a => a.id === task.agent && a.installed && a.loggedIn !== false);
-  if (!agent || (task.model && agent.models && !agent.models.includes(task.model) && agent.model !== task.model)) return undefined;
+  if (!agent) return undefined;
+  if (task.kind === "image_generate") {
+    if (!chooseImageGenerator([agent], listenerKey(task))) return undefined;
+  } else if (task.model && agent.models && !agent.models.includes(task.model) && agent.model !== task.model) return undefined;
   return { agent, options: agent.modelOptions?.[task.model ?? agent.model ?? ""] };
 }
 
@@ -49,12 +52,13 @@ function claimTuning(ctx: Ctx, host: AgentHost, task: Task, getHosts?: HostLooku
   return { ...tuning, ...(serviceTier && !tuning.serviceTier && { fast: undefined }) };
 }
 
-export function claimInputs(ctx: Ctx, host: AgentHost, task: Task, getHosts?: HostLookup): Pick<Task, "hostDefaultModel" | "hostDefaultEffort" | "inputModalities"> & Tuning | undefined {
+export function claimInputs(ctx: Ctx, host: AgentHost, task: Task, getHosts?: HostLookup): Pick<Task, "hostDefaultModel" | "hostDefaultEffort" | "inputModalities" | "outputModalities"> & Tuning | undefined {
   const { agent, options } = usableAgent(host, task) ?? {};
   const tuning = agent && claimTuning(ctx, host, task, getHosts);
   if (!agent || !tuning) return undefined;
   const effort = "effort" in tuning ? tuning.effort : task.effort;
   const inputs = { hostDefaultModel: task.model ? undefined : agent.model, hostDefaultEffort: effort ? undefined : options?.defaultEffort, inputModalities: modelInputModalities([agent], task.agent, task.model) };
+  if (task.kind === "image_generate" && options?.outputModalities) return { ...inputs, outputModalities: options.outputModalities, ...tuning };
   if (task.kind === "listen_check") {
     const caps = taskCapabilities({ agent: task.agent, model: task.model, ...inputs });
     if (task.context.watchCheck ? !caps.videoFiles && !caps.sampledVision : !canHear(caps)) return undefined;

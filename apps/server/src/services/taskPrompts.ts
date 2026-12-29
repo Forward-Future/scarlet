@@ -147,7 +147,7 @@ function* promptSteps(ctx: Ctx, task: Task, opts: PromptOptions = {},
   const capabilities = taskCapabilities(task, (ctx.options.env ?? process.env).SCARLET_AGENT_CAPS);
   // A pass too: its run is the longest, and its steps are the model's to keep (passes had none until 2026-12-13).
   const plans = task.kind !== "skill_from_change" && !isAsideTask(task) && capabilities.plan;
-  const workspaceTools = usesTaskWorkspace(task) && !capabilities.mcpOnly;
+  const workspaceTools = usesTaskWorkspace(task) && !capabilities.mcpOnly && (!isImageGenerate(task) || task.agent === "gemini");
   // A resumed attempt is told where its run stands as it starts, not as it stood when it was put back in line: the
   // editor may have decided some of what it saved while it waited behind other requests or a pause. One that carries on
   // in its own session is told only what changed since (`sinceStoppedInstruction`): the session holds the rest, and
