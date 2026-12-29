@@ -72,6 +72,37 @@ it("gives each source, generated solid and subtitle file a distinct name in the 
   }
 });
 
+it("keeps timeline names writable and distinct in a long handoff folder", async () => {
+  const ctx = { paths: { media: () => "" }, log() {} } as unknown as Ctx;
+  const project = createProject("Interview");
+  const timeline = emptyTimeline(project.id);
+  const { files } = await buildHandoff(ctx, project, timeline, "/" + "映".repeat(85));
+  const names = files.map(file => file.path);
+  expect(names.every(name => Buffer.byteLength(name) <= 255)).toBe(true);
+  for (const ending of [".fcpxml", ".otio", " Premiere.xml"]) {
+    const name = names.find(name => name.endsWith(ending));
+    expect(name).toBeTruthy();
+    expect(files.find(file => file.path === "Read me.txt")).toMatchObject({ text: expect.stringContaining(name!) });
+  }
+});
+
+it("keeps drop-frame timecode even when the camera starts at zero", async () => {
+  const root = await mkdtemp(join(tmpdir(), "scarlet-handoff-zero-"));
+  try {
+    await runCapture(resolveFfmpeg(), [
+      "-v", "error", "-f", "lavfi", "-i", "color=s=64x64:r=30000/1001:d=0.2",
+      "-c:v", "libx264", "-threads", "1", "-timecode", "00:00:00;00", join(root, "camera.mov"),
+    ]);
+    const ctx = { paths: { media: () => root, tmp: root }, log() {} } as unknown as Ctx;
+    const project = createProject("Handoff", { width: 64, height: 64, fps: 29.97 });
+    project.media = [{ id: "cam", kind: "video", name: "Camera.mov", path: "camera.mov", fps: 29.97, duration: 0.2 }];
+    const timeline = emptyTimeline(project.id);
+    timeline.tracks[0]!.clips = [makeMediaClip("cam", 0, 0.2, 0)];
+    const xml = premiereXml(await buildHandoff(ctx, project, timeline, join(root, "Transfer")));
+    expect(xml).toContain("<frame>0</frame><displayformat>DF</displayformat>");
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
 it("preserves a solid's transparency in the actual PNG copied to other editors", async () => {
   const root = await mkdtemp(join(tmpdir(), "scarlet-handoff-alpha-"));
   try {
@@ -81,9 +112,10 @@ it("preserves a solid's transparency in the actual PNG copied to other editors",
     timeline.tracks[0]!.clips = [
       { id: "solid", kind: "color", color: "#ff000080", timelineIn: 0, timelineOut: 1, enabled: true, opacity: 1 },
     ];
-    const { files } = await buildHandoff(ctx, project, timeline, join(root, "Transfer"));
+    const { files, mediaBytes } = await buildHandoff(ctx, project, timeline, join(root, "Transfer"));
     const still = files.find(file => file.path.endsWith(".png"));
     if (!still || !("source" in still)) throw new Error("Expected a generated colour still");
+    expect(mediaBytes).toBe((await stat(still.source)).size);
     const { stdout } = await runCapture(resolveFfmpeg(), [
       "-v", "error", "-i", still.source, "-vf", "crop=1:1", "-pix_fmt", "rgba", "-f", "rawvideo", "pipe:1",
     ]);

@@ -363,6 +363,35 @@ it("only offers a completed current full export and never overwrites a previous 
   expect(await readdir(other)).not.toContain("Export");
 });
 
+it("backs up the active format when two mixes share the same timeline", async () => {
+  const { ctx } = workspace;
+  const { version } = await footage();
+  const settings = ctx.repos.projects.header(id)!.settings;
+  const save = async (key: string, projectSettings: typeof settings, createdAt: string) => {
+    const path = key + ".mp4";
+    await writeFile(join(ctx.paths.renders(id), path), key);
+    ctx.repos.renders.put({ id: "rnd_" + key, projectId: id, version, kind: "export", quality: "delivery",
+      path, key, projectSettings, state: "done", progress: 1, range: null, createdAt });
+  };
+  await save("vertical", { ...settings, aspect: "9:16", width: 1080, height: 1920 }, "2026-01-02T00:00:00.000Z");
+  expect((await (await api("GET", url)).json()).exportBytes).toBe(0);
+  await save("wide", settings, "2026-01-01T00:00:00.000Z");
+  const folder = await backup(true);
+  expect(await readFile(join(folder, "Export", "Interview.mp4"), "utf8")).toBe("wide");
+});
+
+it("keeps a project name that Windows reserves out of backup filenames", async () => {
+  const { ctx } = workspace;
+  const { version } = await footage();
+  ctx.repos.projects.update(id, { name: "CON.test" });
+  await writeFile(join(ctx.paths.renders(id), "final.mp4"), "final");
+  ctx.repos.renders.put({ id: "rnd_final", projectId: id, version, kind: "full", quality: "delivery",
+    path: "final.mp4", key: "final", state: "done", progress: 1, range: null, createdAt: new Date().toISOString() });
+  const folder = await backup(true);
+  expect(basename(folder)).toMatch(/^CON_\.test /);
+  expect(await readFile(join(folder, "Export", "CON_.test.mp4"), "utf8")).toBe("final");
+});
+
 it("opens an offline copy in a clean library after the entire source library is gone", async () => {
   const { outside } = await footage();
   const folder = await backup();
