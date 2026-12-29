@@ -10,7 +10,7 @@ import type { RecorderResult } from "./recorder";
  * engine's /speech route, then hands the text to `onText`.
  * Supports aborting an in-flight transcription and retrying the last failed clip.
  */
-export function useSpeech(onText: (text: string, recording: RecorderResult) => void | Promise<void>, onError: (message: string) => void) {
+export function useSpeech(onText: (text: string, recording: RecorderResult) => void | Promise<void>, onError: (message: string) => void, target = api) {
   const [busy, setBusy] = useState(false);
   const [canRetry, setCanRetry] = useState(false);
   const [signInRequired, setSignInRequired] = useState(false);
@@ -33,7 +33,7 @@ export function useSpeech(onText: (text: string, recording: RecorderResult) => v
   }, []);
 
   const handle = async (recording: RecorderResult, refreshWorkspace = false, deliver = onText) => {
-    const client = recording.localOnly ? localApi() : api;
+    const client = recording.localOnly ? localApi() : target;
     const ac = new AbortController();
     controller.current = ac;
     lastFailed.current = null;
@@ -109,7 +109,7 @@ export function useSpeech(onText: (text: string, recording: RecorderResult) => v
     setSigningIn(true);
     onError("Finish signing in in your browser.");
     try {
-      await api.connectElevenLabs();
+      await target.connectElevenLabs();
       setSignInRequired(false);
       onError("ElevenLabs is connected. Retry to transcribe your recording.");
     } catch (error) {

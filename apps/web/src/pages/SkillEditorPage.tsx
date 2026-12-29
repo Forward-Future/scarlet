@@ -4,7 +4,7 @@ import { trackSave } from "../lib/pendingSaves";
 import { clearSentDraft, useMessageDraft } from "../lib/localChoice";
 import { WindowActions } from "../components/shell/WorkspaceNavigation";
 import { PreferenceSelect } from "../components/ui/PreferenceSelect";
-import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useBlocker, useNavigate, useParams } from "react-router-dom";
 import { conflictPlace, expectedQuestionOf, ScarletApiError, skillSummary, textChanges, withOtherWording, type Skill, type SkillVersion, type Task } from "@scarlet/shared";
 import { AgentChip, useAgentAvailability } from "../components/agent/AgentChip";
@@ -22,7 +22,7 @@ import { useSkillsStore } from "../stores/skills";
 import { ConfirmDialog, Icon, InlineError, Modal, Spinner, Toggle } from "../components/ui/primitives";
 import { SyncStatus } from "../components/ui/SyncStatus";
 import { Said } from "../components/review/RunBundle";
-import { SkillCommandInput } from "../components/agent/SkillCommandInput";
+import { SettingsPrompt } from "./SettingsPrompt";
 import { MarkedKeywords, SkillInstructions } from "../components/agent/SkillInstructions";
 import { normalizeSkillLines, revealSkillMatch, useSkillFind } from "../components/agent/SkillFind";
 import { draftSummary, pageOf, readDraft, readKept, writeDraft, type Draft, type SavedSkill } from "./skills/skillDrafts";
@@ -83,9 +83,8 @@ export function SkillEditorPage({ onReturnToEdit }: { onReturnToEdit?: () => voi
   const setEdit = (task: Task) => setEdits(all => all.some(t => t.id === task.id) ? all.map(t => t.id === task.id ? task : t) : [...all, task]);
   const thread = useRef<HTMLDivElement>(null);
   const box = useRef<HTMLTextAreaElement>(null);
-  const askId = useId();
   const messageKey = `scarlet.skillMessage.v1/${skillId ?? "new"}`;
-  const [ask, setAsk] = useMessageDraft(messageKey);
+  const [ask] = useMessageDraft(messageKey);
   const [sending, setSending] = useState(false);
   const [askErr, setAskErr] = useState<string | null>(null);
   const { effective, unavailableReason } = useAgentAvailability();
@@ -522,19 +521,10 @@ export function SkillEditorPage({ onReturnToEdit }: { onReturnToEdit?: () => voi
             <div className="composer-dock">
               <InlineError>{askErr}</InlineError>
               <div className="composer-input">
-                <div className="composer-box">
-                  <div className="composer-row">
-                    <SkillCommandInput inputRef={box} value={ask} skills={[]} plain id={askId} disabled={boxOff}
-                      ariaLabel={question ? "Answer Scarlet" : "Tell Scarlet what to change in this skill"}
-                      placeholder={question ? "Answer Scarlet…" : "Tell Scarlet what to change…"}
-                      onChange={text => { setAsk(text); setAskErr(null); }} onSubmit={() => void send()} />
-                    {sending && <Spinner className="size-3.5 shrink-0" />}
-                    {typed && <button ref={sendButton} type="button" className="btn-primary composer-send shrink-0" aria-label="Send" title="Send"
-                      disabled={sending || (working && !question)} onClick={() => void send()}>
-                      <Icon name="arrow" size={15} />
-                    </button>}
-                  </div>
-                </div>
+                <SettingsPrompt key={messageKey} draftKey={messageKey} inputRef={box} sendButton={sendButton}
+                  label="Tell Scarlet what to change in this skill" placeholder="Tell Scarlet what to change…"
+                  edit={edit} disabled={boxOff} busy={sending} canSend={typed}
+                  clearError={() => setAskErr(null)} onSend={send} />
               </div>
             </div>
           </aside>

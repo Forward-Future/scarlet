@@ -1,7 +1,7 @@
 import { learnNavigation, useLatestEditorRecord } from "./settingsEditorNavigation";
 import { EditorLoadState, QuestionChoices } from "./SettingsEditorShell";
 import { clearSentDraft, moveMessageDraft, useMessageDraft } from "../lib/localChoice";
-import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Link, Navigate, useLocation, useNavigate, useParams } from "react-router-dom";
 import { create } from "zustand";
 import {
@@ -17,7 +17,7 @@ import {
   type UpdateLearnStyleDraftRequest,
 } from "@scarlet/shared";
 import { AgentChip, useAgentAvailability } from "../components/agent/AgentChip";
-import { SkillCommandInput } from "../components/agent/SkillCommandInput";
+import { SettingsPrompt } from "./SettingsPrompt";
 import { Said } from "../components/review/RunBundle";
 import { WindowActions } from "../components/shell/WorkspaceNavigation";
 import { ConfirmDialog, Icon, InlineError, Loading, Modal, Spinner, type IconName } from "../components/ui/primitives";
@@ -203,7 +203,7 @@ function LearnEditorView() {
   const [edits, setEdits] = useState<Task[]>([]);
   const [activeEvents, setActiveEvents] = useState<TaskEvent[]>([]);
   const messageKey = (id?: string) => `scarlet.learnMessage.v1/${id ?? "new"}`;
-  const [ask, setAsk] = useMessageDraft(messageKey(learnId));
+  const [ask] = useMessageDraft(messageKey(learnId));
   const [sending, setSending] = useState(false);
   const [removing, setRemoving] = useState(false);
   const [savingToLibrary, setSavingToLibrary] = useState(false);
@@ -213,7 +213,6 @@ function LearnEditorView() {
   const threadRef = useRef<HTMLDivElement>(null);
   const boxRef = useRef<HTMLTextAreaElement>(null);
   const sendButton = useRef<HTMLButtonElement>(null);
-  const askId = useId();
   const { effective, unavailableReason } = useAgentAvailability();
 
   const edit = edits.at(-1);
@@ -869,46 +868,23 @@ function LearnEditorView() {
             <InlineError>{askErr}</InlineError>
             {underway?.waiting && <button type="button" className="simple-link" onClick={stop}>Stop</button>}
             <div className="composer-input">
-              <div className="composer-box">
-                <div className="composer-row">
-                  <button
-                    type="button"
-                    className="btn-icon shrink-0 text-muted hover:text-fg"
-                    aria-label="Add reference video"
-                    title="Add reference video"
-                    disabled={working || busy}
-                    onClick={() => void pickVideos()}
-                  >
-                    <Icon name="paperclip" size={14} />
-                  </button>
-                  <SkillCommandInput
-                    inputRef={boxRef}
-                    value={ask}
-                    skills={[]}
-                    plain
-                    id={askId}
-                    disabled={boxOff}
-                    ariaLabel={question ? "Answer Scarlet" : "Paste a link or ask Scarlet to tweak anything"}
-                    placeholder={question ? "Answer Scarlet…" : "Paste a link or ask Scarlet to tweak anything…"}
-                    onChange={text => { setAsk(text); setAskErr(null); }}
-                    onSubmit={() => void send()}
-                  />
-                  {(busy || making || !!underway?.copies?.length) && <Spinner className="size-3.5 shrink-0" />}
-                  {canSend && (
-                    <button
-                      ref={sendButton}
-                      type="button"
-                      className="btn-primary composer-send shrink-0"
-                      aria-label="Send"
-                      title="Send"
-                      disabled={busy || boxOff}
-                      onClick={() => void send()}
-                    >
-                      <Icon name="arrow" size={15} />
-                    </button>
-                  )}
-                </div>
-              </div>
+              <SettingsPrompt key={messageKey(learnId)} draftKey={messageKey(learnId)} inputRef={boxRef} sendButton={sendButton}
+                label="Paste a link or ask Scarlet to tweak anything" placeholder="Paste a link or ask Scarlet to tweak anything…"
+                attachmentIds={session?.videos.map(video => video.id)} busy={busy || savingToLibrary || removing} spinning={!!(busy || making || underway?.copies?.length)}
+                edit={edit} disabled={boxOff} canSend={canSend}
+                clearError={() => setAskErr(null)} onSend={send}
+              >
+                <button
+                  type="button"
+                  className="btn-icon shrink-0 text-muted hover:text-fg"
+                  aria-label="Add reference video"
+                  title="Add reference video"
+                  disabled={working || busy}
+                  onClick={() => void pickVideos()}
+                >
+                  <Icon name="paperclip" size={14} />
+                </button>
+              </SettingsPrompt>
             </div>
           </div>
         </aside>

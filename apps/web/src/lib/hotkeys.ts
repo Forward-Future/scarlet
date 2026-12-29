@@ -4,7 +4,7 @@ import { isComposing } from "./composing";
 import { keyboardFocused } from "./focusRing";
 import { player } from "./player";
 import { usePlayerStore } from "../stores/player";
-import { matchesShortcut, SHORTCUT_ACTIONS, useShortcutsStore, type KeyEventLike } from "../stores/shortcuts";
+import { matchesShortcut, matchesShortcutRelease, SHORTCUT_ACTIONS, useShortcutsStore, type KeyEventLike } from "../stores/shortcuts";
 import { markedRangeOf, useUiStore } from "../stores/ui";
 
 export { isComposing };
@@ -187,6 +187,32 @@ export function useHotkeys(onDown: KeyHandler, onUp?: KeyHandler, owner?: RefObj
       window.removeEventListener("keyup", u);
     };
   }, [owner, covered]);
+}
+
+/** Hold to talk only on the visible page and outside text fields. */
+export function useVoiceHold(id?: string) {
+  useEffect(() => {
+    const release = () => useUiStore.getState().setVoiceHold(false);
+    window.addEventListener("blur", release);
+    return () => {
+      window.removeEventListener("blur", release);
+      release();
+    };
+  }, [id]);
+
+  // Hold V (customizable): push-to-talk. Whoever owns the voice (composer or the item in focus) listens.
+  useHotkeys(
+    (e) => {
+      const ui = useUiStore.getState();
+      if (matchesShortcut(e, "voiceHold")) {
+        if (!e.repeat) ui.setVoiceHold(true);
+        e.preventDefault();
+      }
+    },
+    (e) => {
+      if (matchesShortcutRelease(e, "voiceHold")) useUiStore.getState().setVoiceHold(false);
+    },
+  );
 }
 
 export const COMPARE_KEY = "\\";

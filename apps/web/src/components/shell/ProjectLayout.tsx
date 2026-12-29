@@ -7,8 +7,8 @@ import { deviceName, projectDevice, rememberDevice } from "../../lib/deviceScope
 import { cachedComputer, deviceCall, devicesAvailable, isHidden, onVisibilityChange, reconnectDevice, useFileSends } from "../../lib/linkedDevices";
 import { loadRemoteSnapshot } from "../../lib/remoteSnapshot";
 import { restoreLinkedExport } from "../../lib/exportJobs";
-import { useHotkeys } from "../../lib/hotkeys";
-import { matchesShortcut, matchesShortcutRelease } from "../../stores/shortcuts";
+import { useVoiceHold } from "../../lib/hotkeys";
+import { matchesShortcut } from "../../stores/shortcuts";
 import { PageCovered } from "../../lib/pageVisibility";
 import { player } from "../../lib/player";
 import { leaveProject, reconnectRealtime } from "../../lib/realtime";
@@ -480,14 +480,7 @@ export function ProjectLayout({ tabbed = false }: { tabbed?: boolean }) {
     };
   }, [id, load]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  useEffect(() => {
-    const release = () => useUiStore.getState().setVoiceHold(false);
-    window.addEventListener("blur", release);
-    return () => {
-      window.removeEventListener("blur", release);
-      release();
-    };
-  }, [id]);
+  useVoiceHold(id);
 
   // Scarlet reopens the project that was on screen when it closed. The library forgets it once it is shown: this
   // view also unmounts while the engine restarts or the app quits, which must not forget the project.
@@ -526,20 +519,6 @@ export function ProjectLayout({ tabbed = false }: { tabbed?: boolean }) {
     // Project settings left open by a shortcut to another page would be open again on the way back, or on the next project.
     useUiStore.setState({ agentSetupOpen: false, projectSettingsOpen: false, composerFocus: 0 });
   }, [editorId]);
-
-  // Hold V (customizable): push-to-talk. Whoever owns the voice (composer or the item in focus) listens.
-  useHotkeys(
-    (e) => {
-      const ui = useUiStore.getState();
-      if (matchesShortcut(e, "voiceHold")) {
-        if (!e.repeat) ui.setVoiceHold(true);
-        e.preventDefault();
-      }
-    },
-    (e) => {
-      if (matchesShortcutRelease(e, "voiceHold")) useUiStore.getState().setVoiceHold(false);
-    },
-  );
 
   // A note's link shows the edit history, so it waits for it.
   const needsHistory = query.has("note");
