@@ -103,7 +103,7 @@ export function DictationBar({ opening, transcribing, sending, readLevel, showPr
             </button>
             {live && hint && !pending && <div className="mic-hint">
               <button type="button" onClick={toggle}>Click to see live transcription</button>
-              <button type="button" aria-label="Dismiss hint" onClick={dismiss}><Icon name="x" size={12} /></button>
+              <button type="button" aria-label="Dismiss hint" title="Dismiss hint" onClick={dismiss}><Icon name="x" size={12} /></button>
             </div>}
           </div>
           <button type="button" className="mic-circle mic-stop" disabled={!!pending}

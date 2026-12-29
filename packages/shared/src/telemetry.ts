@@ -139,6 +139,7 @@ const FEATURES = [
   ["PATCH", "/notes/:noteId", "note.update"],
   ["PATCH", "/projects/:projectId/notes/:noteId", "note.update"],
   ["POST", "/speech", "speech.dictate"],
+  ["POST", "/speech/local/final", "speech.dictate"],
 
   ["PATCH", "/settings", "settings.update"],
   ["POST", "/projects/:id/media-preferences", "settings.update"],
